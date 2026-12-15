@@ -1,6 +1,6 @@
 # AxiomCap 0.1
 
-Android 网络调试工具，支持在手机上抓取流量、暂停 HTTP 交换、修改放行、独立重放和设置联网规则。面向已获授权的应用与服务。设计目标见 [.dev](.dev/README.md)，本版验证范围见[验收记录](docs/validation.md)。
+Android 网络调试工具，支持在手机上抓取流量、暂停 HTTP 交换、修改放行、独立重放和设置联网规则。面向已获授权的应用与服务。设计目标见 [.dev](.dev/README.md)，界面设计见[设计稿 V1](docs/design/AxiomCap-UI-V1.pdf)与[设计规范](docs/design/UI-SPEC.md)，本版验证范围见[验收记录](docs/validation.md)。
 
 ## 快速体验
 
