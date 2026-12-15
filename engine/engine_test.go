@@ -219,8 +219,8 @@ func TestGuardScope(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatal(w.Code)
 	}
-	x := waitFor(t, r.Engine, func(x Exchange) bool { return x.Session == r.session })
-	if x.Request != nil || x.Response != nil || x.Path != "" || x.RuleName == "" {
+	x := r.guardSnapshot(0).(map[string]any)["Hits"].([]guardEvent)[0]
+	if x.RuleName == "" || x.Host != "api.test" || x.State != "已阻断" {
 		t.Fatal("protection persisted HTTP content or lost reason")
 	}
 	f.Host = ""
@@ -506,9 +506,40 @@ func TestLocalBlockedDeliveredStatus(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatalf("guard block code=%d", w.Code)
 	}
-	gx := waitFor(t, r.Engine, func(x Exchange) bool { return x.Session == r.session && x.State == "已阻断" })
-	if gx.Code != 0 || gx.DeliveredCode != 403 || gx.Delivered != nil || gx.Request != nil || gx.Response != nil {
+	gx := r.guardSnapshot(0).(map[string]any)["Hits"].([]guardEvent)[0]
+	if gx.DeliveredCode != 403 || gx.State != "已阻断" {
 		t.Fatalf("guard block mismatch: %+v", gx)
+	}
+}
+
+func TestGuardLogDoesNotEvictCaptures(t *testing.T) {
+	e := newEngine()
+	e.switchMode(Config{Mode: "debug"})
+	capture := e.session
+	e.put(Exchange{Summary: Summary{Session: capture, ID: "keep", Path: "/items"}})
+	e.switchMode(Config{Mode: "guard"})
+	rev := e.rev
+	for i := 0; i < 620; i++ {
+		x := e.record(flow{Host: "api.test"}, e.session)
+		x.At = int64(i)
+		x.Path = "/private"
+		x.Request = &Message{Body: []byte("private")}
+		block := rule("block", "")
+		x.hit(&block)
+		e.put(x)
+	}
+	if e.snapshot(rev) != nil || e.dropped != 0 || len(e.rows) != 1 || e.rows["keep"].Path != "/items" {
+		t.Fatal("guard changed the capture buffer")
+	}
+	log := e.guardSnapshot(0).(map[string]any)
+	hits := log["Hits"].([]guardEvent)
+	data, _ := json.Marshal(hits)
+	if len(hits) != 500 || hits[0].At != 619 || bytes.Contains(data, []byte("private")) || bytes.Contains(data, []byte("Request")) {
+		t.Fatal("invalid guard metadata")
+	}
+	e.put(Exchange{Summary: Summary{Session: capture, ID: "child", Parent: "keep"}})
+	if len(e.rows) != 2 || e.guardSnapshot(log["Rev"].(int64)) != nil {
+		t.Fatal("replay leaked into guard")
 	}
 }
 

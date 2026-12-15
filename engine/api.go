@@ -89,8 +89,10 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		err := e.connectTun(ctx, file, owner, cert)
 		if err != nil {
 			e.switchMode(Config{Mode: "off"})
+			return nil, err
 		}
-		return nil, err
+		_, session, _ := e.config()
+		return map[string]string{"Session": session}, nil
 	case "cert":
 		lifecycle.Lock()
 		defer lifecycle.Unlock()
@@ -128,6 +130,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return nil, nil
 	case "snapshot":
 		return e.snapshot(cmd.Rev), nil
+	case "guardHits":
+		return e.guardSnapshot(cmd.Rev), nil
 	case "detail":
 		if x, ok := e.lookup(cmd.ID); ok {
 			return x, nil

@@ -37,7 +37,7 @@ fun ImportSheet(app: CapApp, close: () -> Unit) {
                     app.filterSession = out.str("Session")
                     app.filter = RecordFilter()
                     app.category = 0
-                    app.tab = 3
+                    app.tab = 2
                     app.selected = out.str("ID")
                     close()
                 }
@@ -57,7 +57,9 @@ data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val 
     val endAt =
         listOfNotNull(
                 meta?.endAt?.takeIf { it > 0 },
-                rows.maxOfOrNull { it.optLong("At") + it.optLong("Duration") + it.optLong("WaitMs") },
+                rows.maxOfOrNull {
+                    it.optLong("At") + it.optLong("Duration") + it.optLong("WaitMs")
+                },
             )
             .maxOrNull()
     val count = maxOf(rows.size, saved?.count ?: 0)
@@ -69,10 +71,7 @@ data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val 
             }
             .singleOrNull()
             .orEmpty()
-    val source =
-        first?.str("Source")?.ifEmpty { null }
-            ?: meta?.source?.ifEmpty { null }
-            ?: "本地存档"
+    val source = first?.str("Source")?.ifEmpty { null } ?: meta?.source?.ifEmpty { null } ?: "本地存档"
     val offline = source == "离线明文"
     val offlineTitle = first?.title() ?: meta?.offlineTitle?.ifEmpty { null } ?: "离线明文"
     val apps = meta?.apps.orEmpty() + rows.mapNotNull { it.str("App").ifBlank { null } }
@@ -82,10 +81,7 @@ data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val 
     val modified = maxOf(rows.count { it.modified() }, meta?.modified ?: 0)
     val blocked = maxOf(rows.count { it.str("State") == "已阻断" }, meta?.blocked ?: 0)
     val hasActivity =
-        replays > 0 ||
-            modified > 0 ||
-            (meta?.hits ?: 0) > 0 ||
-            rows.any { it.hits().isNotEmpty() }
+        replays > 0 || modified > 0 || (meta?.hits ?: 0) > 0 || rows.any { it.hits().isNotEmpty() }
 
     fun displayTitle(label: (String) -> String) =
         when {
@@ -107,11 +103,11 @@ data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val 
 
 @Composable
 fun CapApp.sessions(): List<Session> =
-    remember(rows, saved, session, running) {
+    remember(rows, saved, session, debug) {
         val groups = rows.groupBy { it.str("Session") }
         val files = saved.associateBy { it.session }
         (groups.keys + files.keys)
-            .map { Session(it, groups[it].orEmpty(), files[it], running && it == session) }
+            .map { Session(it, groups[it].orEmpty(), files[it], debug && it == session) }
             .sortedByDescending { it.at }
     }
 
@@ -128,7 +124,13 @@ fun SessionRow(app: CapApp, s: Session, compact: Boolean = false, action: (Strin
             AppIcon(s.appId)
             Column(Modifier.weight(1f)) {
                 HLine {
-                    Label(s.displayTitle(app::label), Modifier.weight(1f), 16, bold = true, lines = 1)
+                    Label(
+                        s.displayTitle(app::label),
+                        Modifier.weight(1f),
+                        16,
+                        bold = true,
+                        lines = 1,
+                    )
                     val end = s.endAt
                     Label(
                         stamp(s.at, "HH:mm") + if (end != null) " – " + stamp(end, "HH:mm") else "",
@@ -185,12 +187,7 @@ fun SessionRow(app: CapApp, s: Session, compact: Boolean = false, action: (Strin
             }
             if (!s.active) {
                 HLine(Modifier.padding(start = 55.dp), 5) {
-                    val counts =
-                        listOf(
-                            s.replays to "重放",
-                            s.modified to "修改",
-                            s.blocked to "阻断",
-                        )
+                    val counts = listOf(s.replays to "重放", s.modified to "修改", s.blocked to "阻断")
                     Label(
                         counts
                             .filter { it.first > 0 }
@@ -229,8 +226,7 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
                     0 -> s.saved != null
                     1 -> s.saved == null && !s.offline
                     else -> s.offline
-                }) &&
-                    (!filtered || s.hasActivity) && s.matches(query, app::label)
+                }) && (!filtered || s.hasActivity) && s.matches(query, app::label)
             }
             .let { if (sort) it.reversed() else it }
     Column {

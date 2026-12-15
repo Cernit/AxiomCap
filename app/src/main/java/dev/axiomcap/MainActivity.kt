@@ -23,7 +23,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
     private val app
@@ -35,7 +34,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.light(0, 0),
             navigationBarStyle = SystemBarStyle.light(0, 0),
         )
-        jump(intent)
+        if (savedInstanceState == null) jump(intent)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (isActive) {
@@ -53,19 +52,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun jump(intent: Intent) {
-        if (intent.getBooleanExtra("pending", false)) {
-            app.selected = ""
-            app.tab = 1
-            app.breakTab = 0
-            app.filterSession = ""
-            app.openQueue++
+        if (intent.getBooleanExtra("askStop", false) && app.debug) {
+            app.confirmStop = true
+            return
         }
+        val guard = intent.getBooleanExtra("guard", false) && app.guarding
+        val pending = intent.getBooleanExtra("pending", false)
+        if (!guard && !pending && !(app.debug && intent.getBooleanExtra("capture", false))) return
+        app.selected = ""
+        app.filterSession = ""
+        app.panel = if (guard) Panel.GUARD else null
+        app.tab = if (pending) 1 else 0
+        app.breakTab = 0
+        app.openQueue++
     }
 }
 
 @Composable
 fun Workspace(app: CapApp) {
     var config by rememberSaveable { mutableStateOf(false) }
+    var pickTarget by rememberSaveable { mutableStateOf(false) }
     var next by rememberSaveable { mutableStateOf("") }
     var ask by remember { mutableStateOf("") }
     var rule by remember { mutableStateOf<Json?>(null) }
@@ -74,6 +80,7 @@ fun Workspace(app: CapApp) {
     val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     LaunchedEffect(app.openQueue) {
         if (app.openQueue > 0) {
+            pickTarget = false
             filtering = false
             config = false
             ask = ""
@@ -95,7 +102,7 @@ fun Workspace(app: CapApp) {
                     duration = SnackbarDuration.Short,
                 ) == SnackbarResult.ActionPerformed
             )
-                rule = app.rules.find { it.str("ID") == target }
+                rule = app.allRules.find { it.str("ID") == target }
             app.message = ""
         }
     }
@@ -120,10 +127,18 @@ fun Workspace(app: CapApp) {
         else prepare()
     }
     fun change(mode: String) {
+        if (app.busy) return
         next = mode
         when {
-            app.debug -> ask = "stop"
-            app.running -> ask = "switch"
+            mode == "off" && app.debug ->
+                if (Bridge.invoke("health").optInt("Pending") == 0) app.stopCapture()
+                else {
+                    app.confirmStop = true
+                    app.work { app.refresh() }
+                }
+            mode == "off" -> ask = "disable"
+            mode == "debug" && app.guarding -> ask = "switch"
+            app.running -> return
             app.hasVpn -> ask = "vpn"
             else -> authorize()
         }
@@ -141,13 +156,21 @@ fun Workspace(app: CapApp) {
     val primary =
         rule == null &&
             !config &&
+            !pickTarget &&
+            app.panel == null &&
             !filtering &&
             app.selected.isEmpty() &&
             app.verifying == null &&
             !history
     Box(Modifier.fillMaxSize().background(White).windowInsetsPadding(WindowInsets.safeDrawing)) {
         when {
-            rule != null -> RuleEditor(app, rule!!) { rule = null }
+            rule != null -> key(rule) { RuleEditor(app, rule!!, ::add) { rule = null } }
+            pickTarget ->
+                AppPicker(app, app.setup.target, { pickTarget = false }) { target ->
+                    if (target != app.setup.target)
+                        app.configure(app.setup.copy(target = target, host = ""))
+                    pickTarget = false
+                }
             config ->
                 Configuration(app, { config = false }) {
                     config = false
@@ -159,9 +182,13 @@ fun Workspace(app: CapApp) {
             filtering -> FilterPage(app) { filtering = false }
             app.selected.isNotEmpty() -> key(app.selected) { Detail(app, ::settings, ::add) }
             app.verifying != null -> RuleDetail(app, ::add) { app.verifying = null }
+            app.panel == Panel.GUARD -> Rules(app, ::settings, ::change, ::add, guardPage = true)
+            app.panel == Panel.INTERCEPT -> SessionRules(app, ::add)
             history ->
-                Page("会话记录", { app.filterSession = "" }) {
-                    Traffic(app, ::settings, ::change, { filtering = true }, ::importSample)
+                pages.SaveableStateProvider("history-" + app.filterSession) {
+                    Page("会话记录", { app.filterSession = "" }) {
+                        Traffic(app, ::settings, ::change, { filtering = true }, ::importSample)
+                    }
                 }
             else ->
                 Column(Modifier.fillMaxSize()) {
@@ -175,10 +202,10 @@ fun Workspace(app: CapApp) {
                                         ::change,
                                         { filtering = true },
                                         ::importSample,
+                                        { pickTarget = true },
                                     )
-                                1,
-                                2 -> Rules(app, ::settings, ::change, ::add)
-                                3 -> Sessions(app, ::importSample)
+                                1 -> Rules(app, ::settings, ::change, ::add)
+                                2 -> Sessions(app, ::importSample)
                             }
                         }
                     }
@@ -204,76 +231,47 @@ fun Workspace(app: CapApp) {
             authorize()
         }
     if (ask == "switch")
-        Confirm(if (next == "off") "全部停止" else "切换工作模式", "当前连接将断开，已有记录保留。", "确认", { ask = "" }) {
-            if (next == "off") app.stop() else app.start(next)
-        }
-    if (ask == "stop") StopSheet(app) { ask = "" }
-}
-
-@Composable
-private fun StopSheet(app: CapApp, close: () -> Unit) {
-    val session = app.session
-    val count = app.rows.count { it.str("Session") == session }
-    var save by remember { mutableStateOf(false) }
-    val rules = app.rules.filter { !it.isBreakpoint() && it.optBoolean("Enabled") }
-    val restricted = rules.count { it.deep() }
-    fun finish(guard: Boolean) {
-        close()
-        if (guard) {
-            app.start("guard")
-            app.tab = 2
-            app.guardTab = 0
-        } else app.stop()
-        app.work {
-            // VPN switching completes asynchronously in CaptureService.
-            snapshotFlow { app.busy }.first { !it }
-            app.refresh()
-            if (save && count > 0) app.save(session)
-        }
-    }
-    Sheet("结束本次抓包", close) {
-        Note("${app.setup.displayName()}  ·  ${elapsed(app.started)}  ·  $count 条记录")
-        DividerLine()
-        Section("保存本次会话") { Toggle(save, "保存本次会话", count > 0) { save = it } }
-        Note(if (count > 0) "原始内容将保存在本机，可能包含敏感信息。" else "还没有可保存的记录。")
-        Gap(12)
-        DividerLine()
-        Gap(10)
-        Section("保留日常防护", app.setup.displayName())
-        Note(
-            "作用于${app.setup.scope}。${rules.size-restricted} 条基础规则，$restricted 条 HTTP 规则将暂挂。只记录命中信息，停止保存正文。"
-        )
-        if (app.pending.isNotEmpty()) Note("当前连接将断开，${app.pending.size} 个等待项将终止。", true)
-        Gap(14)
-        Act("结束抓包并返回防护", Modifier.fillMaxWidth().gutter()) { finish(true) }
-        Column(
-            Modifier.fillMaxWidth().clickable { finish(false) }.padding(vertical = 18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        Confirm(
+            "抓包期间暂停日常防护",
+            "本地 VPN 将切换到抓包，当前连接会断开。全部日常防护将暂停，停止抓包后自动恢复。",
+            "暂停防护并抓包",
+            { ask = "" },
         ) {
-            Label("全部停止", size = 16, color = Danger, bold = true)
-            Gap(6)
-            Label("停止抓包和防护", size = 13, color = Muted)
+            if (app.guarding) app.start("debug")
         }
-    }
+    if (ask == "disable")
+        Confirm("关闭日常防护", "当前连接将断开，防护规则将停止执行。", "关闭防护", { ask = "" }) {
+            if (app.guarding) app.stop()
+        }
+    if (app.confirmStop && app.debug)
+        Confirm(
+            "停止抓包",
+            if (app.pending.isEmpty()) "当前连接将断开，等待中的断点将终止。"
+            else "当前连接将断开，仍在等待的 ${app.pending.size} 个断点将终止。",
+            "停止抓包",
+            { app.confirmStop = false },
+        ) {
+            app.stopCapture()
+        }
 }
 
 @Composable
 private fun Navigation(app: CapApp) {
     DividerLine(false)
     HLine(Modifier.fillMaxWidth(), 0) {
-        listOf("抓包", "断点", "防护", "历史").forEachIndexed { i, title ->
+        listOf("抓包", "断点", "历史").forEachIndexed { i, title ->
             val selected = app.tab == i
             val color = if (selected) Active else Muted
             Column(
                 Modifier.weight(1f)
                     .selectable(selected, role = Role.Tab) { app.tab = i }
-                    .heightIn(min = 74.dp)
-                    .padding(top = 13.dp, bottom = 9.dp),
+                    .heightIn(min = 66.dp)
+                    .padding(top = 10.dp, bottom = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box {
                     IconLine(
-                        listOf(Glyph.Activity, Glyph.Break, Glyph.ShieldCheck, Glyph.History)[i],
+                        listOf(Glyph.Activity, Glyph.Break, Glyph.History)[i],
                         color,
                         24,
                         if (selected) 2.45f else 1.75f,
@@ -295,7 +293,7 @@ private fun Navigation(app: CapApp) {
                             )
                         }
                 }
-                Gap(6)
+                Gap(3)
                 Label(title, size = 13, color = color, bold = selected)
             }
         }

@@ -29,11 +29,10 @@ import kotlinx.coroutines.*
 fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
     var target by rememberSaveable { mutableStateOf(app.setup.target) }
     var host by rememberSaveable { mutableStateOf(app.setup.host) }
-    var protect by rememberSaveable { mutableStateOf(app.setup.protect) }
     var section by rememberSaveable { mutableStateOf("") }
     val valid = host.isEmpty() || target.isNotEmpty() && validDomain(host)
     fun save() {
-        app.configure(Setup("vpn", target, host, protect))
+        app.configure(Setup("vpn", target, host))
     }
     val cert =
         rememberLauncherForActivityResult(
@@ -67,13 +66,6 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
             Note("HTTP/1.x 支持断点和重放。TCP / UDP 记录可见的连接信息，HTTP/2 与 QUIC 不解析正文。")
             Note("仅调试已获授权的应用。内存保留最近 500 条记录，内容预算 16 MiB，单侧正文预览 64 KiB。")
         }
-    if (section == "停止")
-        Confirm("全部停止并配置", "当前连接将断开，${app.pending.size} 个等待项将终止。", "全部停止", { section = "" }) {
-            app.stop()
-            target = app.setup.target
-            host = app.setup.host
-            protect = app.setup.protect
-        }
     if (section == "HTTPS 调试")
         Sheet(section, { section = "" }) {
             Note("默认透传 TLS。仅对指定测试应用与完整域名启用调试，请让自己的测试构建信任导出的证书。证书不受信任可能导致连接失败。")
@@ -98,7 +90,7 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
         close,
         action = { Link("设备信息") { section = "设备信息" } },
         footer = {
-            if (app.running) Footer("全部停止并配置", "返回", close) { section = "停止" }
+            if (app.debug) Footer("返回", click = close)
             else
                 Footer(
                     "开始抓包",
@@ -117,25 +109,25 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
         },
     ) {
         Scroll {
-            if (app.running) Note("会话正在运行，更改采集方式需要先停止。")
+            if (app.debug) Note("正在抓包。停止后可更改采集设置。")
             Gap(4)
             Section("目标应用")
             HLine(
                 Modifier.fillMaxWidth()
-                    .clickable(enabled = !app.running) { section = "应用" }
+                    .clickable(enabled = !app.debug && !app.busy) { section = "应用" }
                     .gutter()
                     .heightIn(min = 76.dp),
                 14,
             ) {
                 AppIdentity(target)
-                if (!app.running) IconLine(Glyph.ChevronRight, Faint, 18)
+                if (!app.debug && !app.busy) IconLine(Glyph.ChevronRight, Faint, 18)
             }
             Gap(8)
             DividerLine(false)
             Gap(10)
             Section("采集方式", "无需 Root")
             Mode("eBPF 旁路", "需要 Root 和兼容的系统，当前版本未接入。")
-            Mode("本地 VPN", "记录连接和明文 HTTP，默认透传 HTTPS。", true, !app.running) {}
+            Mode("本地 VPN", "记录连接和明文 HTTP，默认透传 HTTPS。", true, !app.debug && !app.busy) {}
             Mode("原始包旁路", "需要 Root 权限，当前版本未接入。")
             Gap(10)
             Section("HTTPS 调试")
@@ -143,7 +135,7 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
                 "调试代理 (MITM)",
                 host.ifEmpty { "未启用" },
                 click =
-                    if (app.running) null
+                    if (app.debug || app.busy) null
                     else {
                         { section = "HTTPS 调试" }
                     },
@@ -159,25 +151,13 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
                     )
                 }
                 val permit =
-                    rememberLauncherForActivityResult(
-                        ActivityResultContracts.RequestPermission()
-                    ) {
+                    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
                         allowed = it
                     }
                 if (!allowed)
                     InfoRow("局域网访问", "按需授权") {
                         permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
                     }
-            }
-            Gap(8)
-            DividerLine()
-            HLine(Modifier.gutter().padding(vertical = 10.dp)) {
-                IconLine(Glyph.ShieldCheck, Body, 18)
-                Column(Modifier.weight(1f)) {
-                    Label("抓包期间继续执行防护规则", size = 15, bold = true)
-                    Label(if (protect) "仅在匹配条件可见时生效" else "断点规则仍然生效", size = 13, color = Muted)
-                }
-                Toggle(protect, "抓包期间继续执行防护规则", !app.running) { protect = it }
             }
         }
     }
@@ -256,10 +236,16 @@ fun RowScope.AppIdentity(id: String, name: String = appName(id)) {
 private data class Choice(val name: String, val id: String, val uid: Int)
 
 @Composable
-fun AppPicker(app: CapApp, initial: String, close: () -> Unit, pick: (String) -> Unit) {
+fun AppPicker(
+    app: CapApp,
+    initial: String,
+    close: () -> Unit,
+    title: String = "选择目标应用",
+    pick: (String) -> Unit,
+) {
     var search by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf(initial) }
-    var all by rememberSaveable { mutableStateOf(false) }
+    var all by rememberSaveable { mutableStateOf(initial.isEmpty()) }
     val choices by
         produceState<List<Choice>>(emptyList()) {
             value =
@@ -282,7 +268,7 @@ fun AppPicker(app: CapApp, initial: String, close: () -> Unit, pick: (String) ->
                 }
         }
     Page(
-        "选择目标应用",
+        title,
         close,
         footer = {
             Footer("确认选择", "取消", close, all || selected.isNotBlank()) {
@@ -298,7 +284,7 @@ fun AppPicker(app: CapApp, initial: String, close: () -> Unit, pick: (String) ->
         }
         Gap(10)
         Section(
-            if (all) "采集全部应用" else "选择要采集的应用",
+            if (all) "全部应用" else "选择应用",
             if (all) "不含自身" else if (selected.isBlank()) "单选" else "已选 1 个",
         )
         LazyColumn(Modifier.weight(1f)) {
@@ -313,7 +299,10 @@ fun AppPicker(app: CapApp, initial: String, close: () -> Unit, pick: (String) ->
                 val on = all || selected == item.id
                 HLine(
                     Modifier.fillMaxWidth()
-                        .selectable(on, !all, Role.RadioButton) { selected = item.id }
+                        .selectable(on, role = Role.RadioButton) {
+                            all = false
+                            selected = item.id
+                        }
                         .gutter()
                         .heightIn(min = 78.dp),
                     14,

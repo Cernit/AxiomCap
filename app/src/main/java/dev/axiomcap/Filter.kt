@@ -10,10 +10,18 @@ import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
+fun Json.isFailure(): Boolean {
+    val state = str("State")
+    return optInt("Code") in 400..599 ||
+        state.endsWith("失败") ||
+        state in listOf("请求不完整", "响应不完整", "交付中断", "请求无效")
+}
+
 data class RecordFilter(
     val query: String = "",
     val target: String = "",
     val host: String = "",
+    val exactHost: Boolean = false,
     val minutes: Int = 0,
     val protocols: Set<String> = emptySet(),
     val methods: Set<String> = emptySet(),
@@ -25,10 +33,11 @@ data class RecordFilter(
         if (
             category == 1 && !x.http() ||
                 category == 2 && x.http() ||
-                category == 3 && x.str("State") != "已阻断"
+                category == 3 && !x.isFailure()
         )
             return false
         if (target != "" && target != x.str("App")) return false
+        if (exactHost && host.isNotEmpty() && !host.equals(x.str("Host"), true)) return false
         if (host != "" && listOf("IP", "Host").none { x.str(it).contains(host, true) }) return false
         if (minutes > 0 && x.optLong("At") < System.currentTimeMillis() - minutes * 60000L)
             return false
@@ -41,7 +50,8 @@ data class RecordFilter(
                 content == 2 && !x.optBoolean("Partial") ||
                 content == 3 && protocol != "TLS" ||
                 content == 4 && !x.modified() ||
-                content == 5 && x.str("Parent") == ""
+                content == 5 && x.str("Parent") == "" ||
+                content == 6 && x.str("State") != "已阻断"
         )
             return false
         if (breakpoint && x.hits().none { it.isBreakpoint() }) return false
@@ -76,7 +86,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
     var open by remember { mutableStateOf("") }
     val times = mapOf(0 to "不限", 5 to "最近 5 分钟", 15 to "最近 15 分钟", 60 to "最近 1 小时")
     val statuses = mapOf(0 to "不限", 2 to "2xx", 3 to "3xx", 4 to "4xx", 5 to "5xx")
-    val contents = listOf("不限", "可重放", "内容不完整", "加密连接", "已修改", "独立重放")
+    val contents = listOf("不限", "可重放", "内容不完整", "加密连接", "已修改", "独立重放", "已阻断")
     Page(
         "筛选记录",
         close,
@@ -133,7 +143,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
         Sheet(open, { open = "" }) {
             if (open == "域名或 IP") {
                 Entry(f.host, Modifier.fillMaxWidth().gutter(), open) {
-                    f = f.copy(host = it.trim())
+                    f = f.copy(host = it.trim(), exactHost = false)
                 }
                 Gap(14)
                 Act("确定", Modifier.fillMaxWidth().gutter()) { open = "" }

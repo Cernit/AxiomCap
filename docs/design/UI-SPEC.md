@@ -1,5 +1,7 @@
 # AxiomCap UI 设计规范（V1）
 
+> 本文记录 V1。当前导航、会话和拦截交互以[抓包工作区](CAPTURE-FIRST.md)为准。
+
 配套视觉稿：[AxiomCap-UI-V1.pdf](AxiomCap-UI-V1.pdf)（共 10 页，30 屏，Android 基准画布 `412 × 892 dp`）。
 
 本文档面向 AI 与 Android（Jetpack Compose）开发落地，记录与视觉稿严格一致的 Design Tokens、组件规格、30 屏索引及关键交互约束。

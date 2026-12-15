@@ -151,7 +151,8 @@ class WorkspaceTest {
                 ui.activity.setContent {
                     MaterialTheme(colorScheme = theme) {
                         if (closed) Workspace(app)
-                        else ExchangeEditor(app, hold, replay = false, live = live) { closed = true }
+                        else
+                            ExchangeEditor(app, hold, replay = false, live = live) { closed = true }
                     }
                 }
             }
@@ -193,16 +194,18 @@ class WorkspaceTest {
                         )
                     )
                 app.mode = "guard"
-                app.tab = 2
+                app.panel = Panel.GUARD
                 app.guardTab = 0
             }
             ui.onNodeWithText("已启用 · 暂挂").assertIsDisplayed()
             ui.onNodeWithContentDescription("path").assertIsOn().assertIsNotEnabled()
             ui.onNodeWithText("命中记录", substring = true).performClick()
-            ui.onNodeWithContentDescription("返回").assertDoesNotExist()
+            ui.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()
+            ui.onNodeWithText("开始抓包").assertIsDisplayed()
         } finally {
             ui.runOnIdle {
                 app.mode = "off"
+                app.panel = null
                 app.rules = oldRules
                 app.tab = 0
                 app.guardTab = 0
@@ -266,7 +269,7 @@ class WorkspaceTest {
     fun settingsPreservesVpnSetupAndNormalizesLegacyBackend() {
         val app = ui.activity.application as CapApp
         val original = app.setup
-        val vpn = Setup("vpn", target = "dev.axiomcap.probe", host = "api.test", protect = false)
+        val vpn = Setup("vpn", target = "dev.axiomcap.probe", host = "api.test")
         try {
             ui.runOnIdle {
                 app.stop()
@@ -352,11 +355,9 @@ class WorkspaceTest {
             ui.runOnIdle {
                 Bridge.invoke("delete", "Session" to sessionId)
                 app.reloadFiles()
-                app.tab = 3
+                app.tab = 2
             }
-            ui.waitUntil(5000) {
-                app.saved.firstOrNull { it.session == sessionId }?.meta != null
-            }
+            ui.waitUntil(5000) { app.saved.firstOrNull { it.session == sessionId }?.meta != null }
             assertTrue(app.rows.none { it.str("Session") == sessionId })
 
             fun checkSearches() {
@@ -417,7 +418,10 @@ class WorkspaceTest {
             )
         val filter4xx = RecordFilter(status = 4)
         assertTrue(filter4xx.matches(blocked, 0))
-        assertTrue(filter4xx.matches(blocked, 3))
+        assertFalse(filter4xx.matches(blocked, 3))
+        assertTrue(RecordFilter(content = 6).matches(blocked, 0))
+        assertTrue(RecordFilter().matches(ok.copy().put("Code", 503), 3))
+        assertTrue(RecordFilter().matches(ok.copy().put("State", "握手失败"), 3))
         assertFalse(filter4xx.matches(ok, 0))
         assertFalse(RecordFilter(status = 2).matches(blocked, 0))
         assertTrue(RecordFilter(status = 2).matches(ok, 0))
@@ -449,11 +453,7 @@ class WorkspaceTest {
                         "Hits" to
                             JSONArray()
                                 .put(
-                                    json(
-                                        "ID" to "b1",
-                                        "Name" to "block-ads",
-                                        "Action" to "block",
-                                    )
+                                    json("ID" to "b1", "Name" to "block-ads", "Action" to "block")
                                 ),
                         "Code" to 0,
                         "DeliveredCode" to 403,
@@ -537,8 +537,8 @@ class WorkspaceTest {
             ui.onNodeWithText("403 Forbidden").assertIsDisplayed()
             ui.runOnIdle {
                 app.selected = ""
-                app.filter = RecordFilter()
-                app.category = 3
+                app.filter = RecordFilter(content = 6)
+                app.category = 0
             }
             waitText("/ads")
             ui.onNodeWithText("/items?page=1").assertDoesNotExist()
@@ -563,7 +563,11 @@ class WorkspaceTest {
         var seedFile: File? = null
         LocalOrigin().use { origin ->
             try {
-                val respBody = Base64.encodeToString("""{"page":"1","items":["oak"]}""".toByteArray(), Base64.NO_WRAP)
+                val respBody =
+                    Base64.encodeToString(
+                        """{"page":"1","items":["oak"]}""".toByteArray(),
+                        Base64.NO_WRAP,
+                    )
                 val rows =
                     (0 until 500).map { i ->
                         json(
@@ -618,9 +622,7 @@ class WorkspaceTest {
                         .put("URL", "http://127.0.0.1:${origin.port}/items?page=501")
                 val child =
                     Bridge.invoke("replay", "Original" to originRow, "Edit" to copy).str("ID")
-                ui.waitUntil(5000) {
-                    Bridge.invoke("detail", "ID" to child).str("State") == "已完成"
-                }
+                ui.waitUntil(5000) { Bridge.invoke("detail", "ID" to child).str("State") == "已完成" }
                 sync {
                     app.refresh()
                     app.save(sessionId)
@@ -638,6 +640,117 @@ class WorkspaceTest {
                 }
                 seedFile?.delete()
             }
+        }
+    }
+
+    @Test
+    fun captureAndGuardHaveIndependentScopesAndRules() {
+        val app = ui.activity.application as CapApp
+        val original = app.setup
+        val guardTarget = app.guardTarget
+        val oldRules = app.rules
+        val guard = json("ID" to "g", "Action" to "block", "Host" to "api.test", "Enabled" to true)
+        val breakpoint =
+            json("ID" to "b", "Action" to "request", "Host" to "api.test", "Enabled" to true)
+        fun ids(mode: String) =
+            app.config(mode).getJSONArray("Rules").objects().map { it.str("ID") }
+        try {
+            ui.runOnIdle {
+                app.stop()
+                app.configureGuard("test.guard")
+                app.configure(Setup(target = "test.capture", host = "api.test"))
+                app.rules =
+                    listOf(guard, breakpoint, guard.copy().put("ID", "deep").put("Path", "/ads"))
+                assertEquals(listOf("g"), ids("guard"))
+                assertEquals(listOf("b"), ids("debug"))
+                assertEquals("test.guard", app.config("guard").str("Target"))
+                assertEquals("", app.config("guard").str("TLSHost"))
+                app.activated("guard", "g1")
+                app.activated("debug", "c1")
+                assertTrue(app.resumeGuard)
+                val local =
+                    guard.independentRule(app.guardTarget).put("CaptureSession", app.session)
+                app.update(local)
+                assertEquals("test.guard", local.str("App"))
+                assertNotEquals(guard.str("ID"), local.str("ID"))
+                assertEquals(listOf("b", local.str("ID")), ids("debug"))
+                assertEquals(listOf("g"), ids("guard"))
+                val copy = local.guardCopy("test.capture")
+                assertFalse(copy.has("CaptureSession"))
+                assertFalse(copy.has("ID"))
+                assertFalse(copy.optBoolean("Enabled"))
+                app.activated("guard", "g2")
+                assertEquals("c1", app.session)
+                assertFalse(app.resumeGuard)
+                assertTrue(app.sessionRules.isEmpty())
+                assertEquals(listOf("b"), ids("debug"))
+            }
+        } finally {
+            ui.runOnIdle {
+                app.stop()
+                app.rules = oldRules
+                app.session = ""
+                app.configure(original)
+                app.configureGuard(guardTarget)
+            }
+        }
+    }
+
+    @Test
+    fun stopKeepsTrafficAndFiltersUntilNewCapture() {
+        val app = ui.activity.application as CapApp
+        val sessionId = "4b60a2fb10d637149ceff000"
+        val row =
+            json(
+                "ID" to "stopped-row",
+                "Session" to sessionId,
+                "At" to System.currentTimeMillis(),
+                "Source" to "本地 VPN",
+                "Method" to "GET",
+                "Host" to "api.test",
+                "Path" to "/trace",
+                "State" to "已完成",
+                "Code" to 200,
+            )
+        val seed = seedSession(sessionId, listOf(row))
+        try {
+            sync {
+                app.tab = 0
+                app.activated("debug", sessionId)
+                app.refresh()
+                app.filter = RecordFilter(host = "api.test")
+                app.category = 1
+            }
+            waitText("/trace")
+            ui.onNodeWithText("防护").assertDoesNotExist()
+            ui.onNodeWithText("停止").performClick()
+            waitText("已停止")
+            ui.onNodeWithText("/trace").assertIsDisplayed()
+            ui.onNodeWithText("保存").assertExists()
+            ui.onNodeWithText("新抓包").assertExists()
+            assertEquals("api.test", app.filter.host)
+            assertEquals(1, app.category)
+            ui.onNodeWithContentDescription("更多操作").performClick()
+            ui.onNodeWithText("日常防护").performClick()
+            ui.onNodeWithText("适用应用").assertIsDisplayed()
+            ui.onNodeWithContentDescription("返回").performClick()
+            waitText("/trace")
+            ui.onNodeWithText("保存").performClick()
+            ui.onNodeWithText("保存到本机").performClick()
+            ui.waitUntil(5000) { app.saved.any { it.session == sessionId } }
+            ui.onNodeWithText("新抓包").performClick()
+            ui.onNodeWithText("开始抓包").assertIsDisplayed()
+            ui.onNodeWithText("抓包期间继续执行防护规则").assertDoesNotExist()
+        } finally {
+            ui.runOnIdle {
+                app.panel = null
+                app.stop()
+                app.filter = RecordFilter()
+                app.category = 0
+                app.session = ""
+                app.remove(sessionId)
+            }
+            seed.delete()
         }
     }
 }

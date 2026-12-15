@@ -36,8 +36,7 @@ fun Json.deliveredCode() =
 fun Json.clientCode() = deliveredCode().takeIf { it > 0 } ?: optInt("Code")
 
 private fun JSONArray?.strings(): Set<String> =
-    if (this == null) emptySet()
-    else buildSet { for (i in 0 until length()) add(optString(i)) }
+    if (this == null) emptySet() else buildSet { for (i in 0 until length()) add(optString(i)) }
 
 fun Json.deep() =
     listOf("Method", "Path", "Header").any { str(it).isNotBlank() } ||
@@ -80,12 +79,7 @@ object Bridge {
     }
 }
 
-data class Setup(
-    val backend: String = "vpn",
-    val target: String = "",
-    val host: String = "",
-    val protect: Boolean = true,
-) {
+data class Setup(val backend: String = "vpn", val target: String = "", val host: String = "") {
     val title
         get() = if (host.isNotEmpty()) "VPN + HTTPS 调试" else "本地 VPN"
 
@@ -158,6 +152,11 @@ data class Saved(
     val meta: SavedMeta? = null,
 )
 
+enum class Panel {
+    GUARD,
+    INTERCEPT,
+}
+
 class CapApp : Application() {
     val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -165,14 +164,58 @@ class CapApp : Application() {
     var mode by mutableStateOf("off")
     var setup by mutableStateOf(Setup())
     var started by mutableLongStateOf(0L)
+    var stopped by mutableLongStateOf(0L)
+    var captureSetup by mutableStateOf(Setup())
+    var guardTarget by mutableStateOf("")
+        private set
+
+    var panel by mutableStateOf<Panel?>(null)
+    var resumeGuard by mutableStateOf(false)
+    var restoreFailed by mutableStateOf(false)
+    var sessionRules by mutableStateOf<List<Json>>(emptyList())
+        private set
+
+    var guardHits by mutableStateOf<List<Json>>(emptyList())
+        private set
+
+    private var guardRev = 0L
+    val allRules
+        get() = rules + sessionRules
+
+    val guarding
+        get() = mode == "guard"
+
+    val reviewing
+        get() = !debug && session.isNotEmpty() && rows.any { it.str("Session") == session }
+
+    val currentSetup
+        get() = if (debug || reviewing) captureSetup else setup
+
+    val dirtySessions = mutableStateListOf<String>()
     var pendingAlerts by mutableStateOf(true)
     var breakTab by mutableIntStateOf(0)
     var guardTab by mutableIntStateOf(0)
     var messageRule by mutableStateOf<String?>(null)
     var replayDraft by mutableStateOf<Pair<String, Json>?>(null)
-    var filter by mutableStateOf(RecordFilter())
-    var category by mutableIntStateOf(0)
+    private val filters = mutableStateMapOf<String, RecordFilter>()
+    private val categories = mutableStateMapOf<String, Int>()
+    val viewedSession
+        get() = filterSession.ifBlank { session }
+
+    var filter: RecordFilter
+        get() = filters[viewedSession] ?: RecordFilter()
+        set(value) {
+            filters[viewedSession] = value
+        }
+
+    var category: Int
+        get() = categories[viewedSession] ?: 0
+        set(value) {
+            categories[viewedSession] = value
+        }
+
     var openQueue by mutableIntStateOf(0)
+    var confirmStop by mutableStateOf(false)
     var verifying by mutableStateOf<Json?>(null)
     var busy by mutableStateOf(false)
     var rules by mutableStateOf<List<Json>>(emptyList())
@@ -215,14 +258,21 @@ class CapApp : Application() {
         if (prefs.getString("backend", backend) != backend) {
             prefs.edit { putString("backend", backend) }
         }
-        setup =
-            Setup(
-                backend,
-                prefs.getString("target", "")!!,
-                prefs.getString("host", "")!!,
-                prefs.getBoolean("protect", true),
-            )
+        setup = Setup(backend, prefs.getString("target", "")!!, prefs.getString("host", "")!!)
+        // Freeze the old shared scope once. Changing the capture target must never widen guard.
+        guardTarget = prefs.getString("guardTarget", setup.target)!!
+        if (!prefs.contains("guardTarget"))
+            prefs.edit {
+                putString("guardTarget", guardTarget)
+                remove("protect")
+            }
         reloadFiles()
+    }
+
+    fun configureGuard(target: String) {
+        check(!guarding && !resumeGuard && !busy)
+        guardTarget = target
+        prefs.edit { putString("guardTarget", target) }
     }
 
     fun label(id: String): String =
@@ -246,7 +296,6 @@ class CapApp : Application() {
             putString("backend", normalized.backend)
             putString("target", normalized.target)
             putString("host", normalized.host)
-            putBoolean("protect", normalized.protect)
         }
     }
 
@@ -255,62 +304,108 @@ class CapApp : Application() {
         prefs.edit { putBoolean("pendingAlerts", on) }
     }
 
-    fun config(next: String) =
-        json(
+    fun config(next: String): Json {
+        val activeRules =
+            when (next) {
+                "debug" -> rules.filter { it.isBreakpoint() } + sessionRules
+                "guard" ->
+                    rules.filter { it.str("Action") in listOf("allow", "block") && !it.deep() }
+                else -> emptyList()
+            }
+        return json(
             "Mode" to next,
-            "Backend" to setup.backend,
-            "Target" to setup.target,
-            "TLSHost" to setup.host,
-            "Rules" to
-                JSONArray(
-                    if (next == "debug" && !setup.protect) rules.filter { it.isBreakpoint() }
-                    else rules
-                ),
+            "Backend" to "vpn",
+            "Target" to if (next == "guard") guardTarget else setup.target,
+            "TLSHost" to if (next == "debug") setup.host else "",
+            "Rules" to JSONArray(activeRules),
         )
-
-    fun update(rule: Json, delete: Boolean = false) {
-        val list = rules.toMutableList()
-        val index = list.indexOfFirst { it.str("ID") == rule.str("ID") }
-        if (index < 0) list.add(rule.put("ID", UUID.randomUUID().toString()))
-        else if (delete) list.removeAt(index) else list[index] = rule
-        if (
-            !delete &&
-                index >= 0 &&
-                rule.optBoolean("Enabled") != rules[index].optBoolean("Enabled")
-        )
-            rule.put("ChangedAt", System.currentTimeMillis())
-        rules = list
-        prefs.edit { putString("rules", JSONArray(rules).toString()) }
-        Bridge.invoke("rules", "Config" to config(mode))
     }
 
-    fun applicability(r: Json): String =
+    fun update(rule: Json, delete: Boolean = false) {
+        val temporary = rule.has("CaptureSession")
+        if (temporary && (!debug || rule.str("CaptureSession") != session)) {
+            message = "抓包已结束，临时规则未保存"
+            return
+        }
+        val list = (if (temporary) sessionRules else rules).toMutableList()
+        val index = list.indexOfFirst { it.str("ID") == rule.str("ID") }
         when {
+            index < 0 && (delete || rule.has("ID")) -> return
+            index < 0 -> list.add(rule.put("ID", UUID.randomUUID().toString()))
+            delete -> list.removeAt(index)
+            else -> {
+                if (rule.optBoolean("Enabled") != list[index].optBoolean("Enabled"))
+                    rule.put("ChangedAt", System.currentTimeMillis())
+                list[index] = rule
+            }
+        }
+        if (temporary) sessionRules = list
+        else {
+            rules = list
+            prefs.edit { putString("rules", JSONArray(rules).toString()) }
+        }
+        // Editing an unrelated collection must not reconfigure the running tunnel.
+        if (running && debug == (temporary || rule.isBreakpoint()))
+            Bridge.invoke("rules", "Config" to config(mode))
+    }
+
+    fun applicability(r: Json): String {
+        val forCapture = r.isBreakpoint() || r.has("CaptureSession")
+        val target = if (forCapture) setup.target else guardTarget
+        return when {
             !r.optBoolean("Enabled") -> "已停用"
-            !running -> "等待启动"
-            debug && !setup.protect && !r.isBreakpoint() -> "抓包期间未开启防护"
-            setup.target.isNotEmpty() && r.str("App") !in listOf("", setup.target) -> "不在采集范围"
-            r.deep() && !debug -> "防护不可见 HTTP 字段"
+            !forCapture && r.deep() -> "防护不可见 HTTP 字段"
+            target.isNotEmpty() && r.str("App") !in listOf("", target) -> "不在应用范围"
+            forCapture && !debug -> "等待抓包"
+            !forCapture && !guarding -> if (resumeGuard) "已暂停" else "等待开启防护"
             r.deep() && (setup.host.isBlank() || r.str("Host") !in listOf("", setup.host)) ->
                 "仅明文 HTTP/1.1"
             r.deep() -> "仅可解析的 HTTP/1.1"
             r.str("Host").isNotEmpty() -> "仅已知域名"
             else -> "生效中"
         }
+    }
 
     fun start(next: String) {
-        started = System.currentTimeMillis()
-        category = 0
-        filter = RecordFilter()
-        filterSession = ""
+        if (busy || next == mode) return
         busy = true
         runCatching {
                 startForegroundService(Intent(this, CaptureService::class.java).setAction(next))
             }
             .onFailure {
                 busy = false
-                message = it.message.orEmpty()
+                message = it.message ?: "启动失败"
             }
+    }
+
+    // Only a successfully established capture replaces the session under inspection.
+    fun activated(next: String, id: String) {
+        if (next == "debug") {
+            resumeGuard = guarding
+            captureSetup = setup
+            started = System.currentTimeMillis()
+            stopped = 0L
+            session = id
+            filterSession = ""
+            dropped = 0
+        } else {
+            if (debug) endSession()
+            resumeGuard = false
+        }
+        mode = next
+        work { refresh() }
+    }
+
+    private fun endSession() {
+        confirmStop = false
+        stopped = System.currentTimeMillis()
+        sessionRules = emptyList()
+        if (panel == Panel.INTERCEPT) panel = null
+    }
+
+    fun stopCapture() {
+        if (!debug || busy) return
+        if (resumeGuard) start("guard") else stop()
     }
 
     fun stop() {
@@ -320,8 +415,11 @@ class CapApp : Application() {
 
     fun shutdown() {
         Bridge.invoke("switch", "Config" to config("off"))
+        if (debug) endSession()
+        resumeGuard = false
         mode = "off"
         busy = false
+        work { refresh() }
     }
 
     suspend fun refresh() {
@@ -329,8 +427,15 @@ class CapApp : Application() {
         if (snapshot.has("Rev") && snapshot.getLong("Rev") > rev) {
             rows = snapshot.getJSONArray("Rows").objects().sortedByDescending { it.optLong("At") }
             rev = snapshot.getLong("Rev")
-            session = snapshot.str("Session")
             dropped = snapshot.optInt("Dropped")
+        }
+        if (panel == Panel.GUARD) {
+            val log =
+                withContext(Dispatchers.Default) { Bridge.invoke("guardHits", "Rev" to guardRev) }
+            if (log.optLong("Rev") > guardRev) {
+                guardRev = log.getLong("Rev")
+                guardHits = log.getJSONArray("Hits").objects()
+            }
         }
     }
 
@@ -350,6 +455,8 @@ class CapApp : Application() {
                 Bridge.invoke("replay", "Original" to origin, "Edit" to edit)
             }
         refresh()
+        val id = origin.str("Session")
+        if (id !in dirtySessions) dirtySessions.add(id)
         selected = reply.str("ID")
     }
 
@@ -469,6 +576,7 @@ class CapApp : Application() {
             }
         }
         reloadFiles()
+        dirtySessions.remove(id)
         message = "已保存到应用私有目录"
     }
 
@@ -480,8 +588,6 @@ class CapApp : Application() {
                 refresh()
             }
         filterSession = id
-        category = 0
-        filter = RecordFilter()
     }
 
     fun remove(id: String) = work {
@@ -490,6 +596,10 @@ class CapApp : Application() {
             replayDraft = null
         saved.firstOrNull { it.session == id }?.let { check(it.file.delete()) { "文件删除失败" } }
         reloadFiles()
+        filters.remove(id)
+        categories.remove(id)
+        dirtySessions.remove(id)
+        if (session == id) session = ""
         if (filterSession == id) filterSession = ""
         refresh()
     }

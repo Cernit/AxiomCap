@@ -186,10 +186,36 @@ fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
             { connection = false }
         } else ::back,
         action = {
-            TinyButton(Glyph.ShieldPlus, "新建防护规则") { create(x.draft("block", app.number(x))) }
             Box {
                 TinyButton(Glyph.EllipsisVertical, "更多操作") { menu = true }
                 DropdownMenu(menu, { menu = false }) {
+                    val live = app.debug && x.str("Session") == app.session
+                    if (x.str("Host").isNotEmpty())
+                        DropdownMenuItem(
+                            text = { Label("筛选同域名记录") },
+                            onClick = {
+                                menu = false
+                                if (x.str("Session") == app.session) {
+                                    app.tab = 0
+                                    app.filterSession = ""
+                                } else app.filterSession = x.str("Session")
+                                app.category = 0
+                                app.filter = RecordFilter(host = x.str("Host"), exactHost = true)
+                                back()
+                            },
+                        )
+                    DropdownMenuItem(
+                        text = { Label(if (live) "创建拦截规则" else "复制规则到日常防护") },
+                        onClick = {
+                            menu = false
+                            val draft = x.draft("block", app.number(x))
+                            if (draft.str("App").isBlank()) draft.put("UnknownApp", true)
+                            create(
+                                if (live) draft.put("CaptureSession", app.session)
+                                else draft.guardCopy("")
+                            )
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Label("采集设置") },
                         onClick = {
@@ -268,7 +294,9 @@ fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
                             else "请求未发往服务端，无上游响应。以下为本地交付给客户端的响应。",
                             true,
                         )
-                        key(tab) { MessageContent(x, delivered, true, local = true) { full = true } }
+                        key(tab) {
+                            MessageContent(x, delivered, true, local = true) { full = true }
+                        }
                     }
                     else -> {
                         if (tab == 2 && response != null && delivered != null && !x.modified()) {
@@ -291,7 +319,10 @@ fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
 @Composable
 private fun HitInfo(app: CapApp, x: Json, create: (Json) -> Unit) {
     x.hits().forEach { h ->
-        val rule = app.rules.find { it.str("ID") == h.str("ID") }
+        val rule =
+            app.allRules.find {
+                it.str("ID") == h.str("ID") && (it.isBreakpoint() || it.has("CaptureSession"))
+            }
         InfoRow(
             "命中规则",
             h.str("Name"),
@@ -301,7 +332,7 @@ private fun HitInfo(app: CapApp, x: Json, create: (Json) -> Unit) {
                     { create(rule) }
                 },
         )
-        if (rule == null) Note("规则已删除")
+        if (rule == null) Note("该规则已失效或已删除")
         else if (rule.optBoolean("Enabled"))
             Link("停用规则", Danger) { app.update(rule.copy().put("Enabled", false)) }
     }
