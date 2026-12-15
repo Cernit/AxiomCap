@@ -52,18 +52,57 @@ fun ImportSheet(app: CapApp, close: () -> Unit) {
 }
 
 data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val active: Boolean) {
+    private val meta = saved?.meta
     val at = saved?.time ?: rows.last().optLong("At")
-    val count = rows.size.takeIf { it > 0 } ?: saved?.count ?: 0
+    val endAt =
+        listOfNotNull(
+                meta?.endAt?.takeIf { it > 0 },
+                rows.maxOfOrNull { it.optLong("At") + it.optLong("Duration") + it.optLong("WaitMs") },
+            )
+            .maxOrNull()
+    val count = maxOf(rows.size, saved?.count ?: 0)
     val first = rows.lastOrNull()
     val appId =
-        rows
-            .filter { it.str("Parent").isEmpty() }
-            .map { it.str("App") }
-            .distinct()
+        buildSet {
+                meta?.primaryApps?.let(::addAll)
+                rows.filter { it.str("Parent").isEmpty() }.forEach { add(it.str("App")) }
+            }
             .singleOrNull()
             .orEmpty()
-    val source = first?.str("Source") ?: "本地存档"
+    val source =
+        first?.str("Source")?.ifEmpty { null }
+            ?: meta?.source?.ifEmpty { null }
+            ?: "本地存档"
     val offline = source == "离线明文"
+    val offlineTitle = first?.title() ?: meta?.offlineTitle?.ifEmpty { null } ?: "离线明文"
+    val apps = meta?.apps.orEmpty() + rows.mapNotNull { it.str("App").ifBlank { null } }
+    val hosts = meta?.hosts.orEmpty() + rows.mapNotNull { it.str("Host").ifBlank { null } }
+    val ips = meta?.ips.orEmpty() + rows.mapNotNull { it.str("IP").ifBlank { null } }
+    val replays = maxOf(rows.count { it.str("Parent") != "" }, meta?.replays ?: 0)
+    val modified = maxOf(rows.count { it.modified() }, meta?.modified ?: 0)
+    val blocked = maxOf(rows.count { it.str("State") == "已阻断" }, meta?.blocked ?: 0)
+    val hasActivity =
+        replays > 0 ||
+            modified > 0 ||
+            (meta?.hits ?: 0) > 0 ||
+            rows.any { it.hits().isNotEmpty() }
+
+    fun displayTitle(label: (String) -> String) =
+        when {
+            offline -> offlineTitle
+            rows.isEmpty() && meta == null -> "已保存会话 · " + id.take(6)
+            else -> label(appId)
+        }
+
+    fun matches(query: String, label: (String) -> String): Boolean {
+        val q = query.trim()
+        if (q.isEmpty()) return true
+        return id.contains(q, true) ||
+            displayTitle(label).contains(q, true) ||
+            hosts.any { it.contains(q, true) } ||
+            ips.any { it.contains(q, true) } ||
+            apps.any { it.contains(q, true) || label(it).contains(q, true) }
+    }
 }
 
 @Composable
@@ -74,14 +113,6 @@ fun CapApp.sessions(): List<Session> =
         (groups.keys + files.keys)
             .map { Session(it, groups[it].orEmpty(), files[it], running && it == session) }
             .sortedByDescending { it.at }
-    }
-
-@Composable
-private fun Session.title() =
-    when {
-        offline -> first?.title() ?: "离线明文"
-        rows.isEmpty() -> "已保存会话 · " + id.take(6)
-        else -> appName(appId)
     }
 
 @Composable
@@ -97,11 +128,8 @@ fun SessionRow(app: CapApp, s: Session, compact: Boolean = false, action: (Strin
             AppIcon(s.appId)
             Column(Modifier.weight(1f)) {
                 HLine {
-                    Label(s.title(), Modifier.weight(1f), 16, bold = true, lines = 1)
-                    val end =
-                        s.rows.firstOrNull()?.let {
-                            it.optLong("At") + it.optLong("Duration") + it.optLong("WaitMs")
-                        }
+                    Label(s.displayTitle(app::label), Modifier.weight(1f), 16, bold = true, lines = 1)
+                    val end = s.endAt
                     Label(
                         stamp(s.at, "HH:mm") + if (end != null) " – " + stamp(end, "HH:mm") else "",
                         color = Body,
@@ -159,9 +187,9 @@ fun SessionRow(app: CapApp, s: Session, compact: Boolean = false, action: (Strin
                 HLine(Modifier.padding(start = 55.dp), 5) {
                     val counts =
                         listOf(
-                            s.rows.count { it.str("Parent") != "" } to "重放",
-                            s.rows.count { it.modified() } to "修改",
-                            s.rows.count { it.str("State") == "已阻断" } to "阻断",
+                            s.replays to "重放",
+                            s.modified to "修改",
+                            s.blocked to "阻断",
                         )
                     Label(
                         counts
@@ -202,16 +230,7 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
                     1 -> s.saved == null && !s.offline
                     else -> s.offline
                 }) &&
-                    (!filtered ||
-                        s.rows.any {
-                            it.modified() || it.hits().isNotEmpty() || it.str("Parent").isNotEmpty()
-                        }) &&
-                    (query.isBlank() ||
-                        s.id.contains(query, true) ||
-                        s.title().contains(query, true) ||
-                        s.rows.any {
-                            it.title().contains(query, true) || it.str("App").contains(query, true)
-                        })
+                    (!filtered || s.hasActivity) && s.matches(query, app::label)
             }
             .let { if (sort) it.reversed() else it }
     Column {

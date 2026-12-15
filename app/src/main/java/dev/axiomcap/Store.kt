@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.util.AtomicFile
 import androidx.compose.runtime.*
 import androidx.core.content.edit
 import java.io.File
@@ -30,6 +29,15 @@ fun Json.title() = str("Host").ifBlank { str("IP").ifBlank { "未知目标" } }
 fun Json.hits() = optJSONArray("Hits")?.objects().orEmpty()
 
 fun Json.ticket() = str("Ticket").isNotEmpty()
+
+fun Json.deliveredCode() =
+    optInt("DeliveredCode").takeIf { it > 0 } ?: optJSONObject("Delivered")?.optInt("Code") ?: 0
+
+fun Json.clientCode() = deliveredCode().takeIf { it > 0 } ?: optInt("Code")
+
+private fun JSONArray?.strings(): Set<String> =
+    if (this == null) emptySet()
+    else buildSet { for (i in 0 until length()) add(optString(i)) }
 
 fun Json.deep() =
     listOf("Method", "Path", "Header").any { str(it).isNotBlank() } ||
@@ -90,7 +98,70 @@ data class Setup(
         get() = if (lab) "内置测试客户端" else target.ifBlank { "全部应用（不含自身）" }
 }
 
-data class Saved(val session: String, val time: Long, val count: Int, val file: File)
+data class SavedMeta(
+    val startAt: Long = 0L,
+    val endAt: Long = 0L,
+    val count: Int = 0,
+    val appId: String = "",
+    val source: String = "",
+    val offlineTitle: String = "",
+    val apps: Set<String> = emptySet(),
+    val primaryApps: Set<String> = emptySet(),
+    val hosts: Set<String> = emptySet(),
+    val ips: Set<String> = emptySet(),
+    val replays: Int = 0,
+    val modified: Int = 0,
+    val blocked: Int = 0,
+    val hits: Int = 0,
+) {
+    fun toJson(fileSize: Long, lastModified: Long) =
+        json(
+            "FileSize" to fileSize,
+            "LastModified" to lastModified,
+            "StartAt" to startAt,
+            "EndAt" to endAt,
+            "Count" to count,
+            "App" to appId,
+            "Source" to source,
+            "OfflineTitle" to offlineTitle,
+            "Apps" to JSONArray(apps.toList()),
+            "PrimaryApps" to JSONArray(primaryApps.toList()),
+            "Hosts" to JSONArray(hosts.toList()),
+            "IPs" to JSONArray(ips.toList()),
+            "Replays" to replays,
+            "Modified" to modified,
+            "Blocked" to blocked,
+            "Hits" to hits,
+        )
+
+    companion object {
+        fun fromJson(j: Json) =
+            SavedMeta(
+                startAt = j.optLong("StartAt"),
+                endAt = j.optLong("EndAt"),
+                count = j.optInt("Count"),
+                appId = j.str("App"),
+                source = j.str("Source"),
+                offlineTitle = j.str("OfflineTitle"),
+                apps = j.optJSONArray("Apps").strings(),
+                primaryApps = j.optJSONArray("PrimaryApps").strings(),
+                hosts = j.optJSONArray("Hosts").strings(),
+                ips = j.optJSONArray("IPs").strings(),
+                replays = j.optInt("Replays"),
+                modified = j.optInt("Modified"),
+                blocked = j.optInt("Blocked"),
+                hits = j.optInt("Hits"),
+            )
+    }
+}
+
+data class Saved(
+    val session: String,
+    val time: Long,
+    val count: Int,
+    val file: File,
+    val meta: SavedMeta? = null,
+)
 
 class CapApp : Application() {
     val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
@@ -119,6 +190,10 @@ class CapApp : Application() {
     var selected by mutableStateOf("")
     var filterSession by mutableStateOf("")
     var saved by mutableStateOf<List<Saved>>(emptyList())
+    private var savedSetup = Setup()
+    private var temporaryLab = false
+    private val indexLock = Any()
+    private val appLabels = mutableMapOf<String, String>()
     private var rev = 0L
     val running
         get() = mode != "off"
@@ -144,23 +219,51 @@ class CapApp : Application() {
         Bridge.app = this
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
-        setup =
+        savedSetup =
             Setup(
                 prefs.getString("backend", "vpn")!!,
                 prefs.getString("target", "")!!,
                 prefs.getString("host", "")!!,
                 prefs.getBoolean("protect", true),
             )
+        setup = savedSetup
         reloadFiles()
     }
 
+    fun label(id: String): String =
+        when (id) {
+            LAB -> "内置测试客户端"
+            "" -> "全部应用"
+            else ->
+                appLabels.getOrPut(id) {
+                    runCatching {
+                            packageManager
+                                .getApplicationLabel(packageManager.getApplicationInfo(id, 0))
+                                .toString()
+                        }
+                        .getOrDefault(id)
+                }
+        }
+
     fun configure(next: Setup) {
+        savedSetup = next
+        temporaryLab = false
         setup = next
         prefs.edit {
             putString("backend", next.backend)
             putString("target", next.target)
             putString("host", next.host)
             putBoolean("protect", next.protect)
+        }
+    }
+
+    fun enterLab() {
+        temporaryLab = !savedSetup.lab
+        setup = savedSetup.copy(backend = "lab")
+        start("debug")
+        if (!running) {
+            setup = savedSetup
+            temporaryLab = false
         }
     }
 
@@ -173,8 +276,8 @@ class CapApp : Application() {
         json(
             "Mode" to next,
             "Backend" to setup.backend,
-            "Target" to setup.target,
-            "TLSHost" to setup.host,
+            "Target" to if (setup.lab) "" else setup.target,
+            "TLSHost" to if (setup.lab) "" else setup.host,
             "Rules" to
                 JSONArray(
                     if (next == "debug" && !setup.protect) rules.filter { it.isBreakpoint() }
@@ -250,6 +353,10 @@ class CapApp : Application() {
         Bridge.invoke("switch", "Config" to config("off"))
         mode = "off"
         busy = false
+        if (temporaryLab) {
+            setup = savedSetup
+            temporaryLab = false
+        }
     }
 
     suspend fun refresh() {
@@ -293,17 +400,79 @@ class CapApp : Application() {
         selected = reply.str("ID")
     }
 
-    private fun reloadFiles() {
-        saved =
+    private fun readIndex(): Json =
+        runCatching { Json(prefs.getString("saved_index", "{}") ?: "{}") }.getOrElse { Json() }
+
+    private fun writeIndex(index: Json, sync: Boolean = false) {
+        prefs.edit(commit = sync) { putString("saved_index", index.toString()) }
+    }
+
+    fun reloadFiles() {
+        val index = synchronized(indexLock) { readIndex() }
+        val existing = mutableSetOf<String>()
+        val missing = mutableListOf<File>()
+        val list =
             filesDir
                 .listFiles()
                 .orEmpty()
                 .mapNotNull {
                     if (it.extension != "json") return@mapNotNull null
                     val p = it.nameWithoutExtension.split("_")
-                    if (p.size != 3) null else Saved(p[0], p[1].toLong(), p[2].toInt(), it)
+                    val time = p.getOrNull(1)?.toLongOrNull()
+                    val count = p.getOrNull(2)?.toIntOrNull()
+                    if (p.size != 3 || time == null || count == null) return@mapNotNull null
+                    existing.add(it.name)
+                    val cached =
+                        index
+                            .optJSONObject(it.name)
+                            ?.takeIf { e ->
+                                e.optLong("FileSize") == it.length() &&
+                                    e.optLong("LastModified") == it.lastModified()
+                            }
+                            ?.let { e -> SavedMeta.fromJson(e) }
+                    if (cached == null) missing.add(it)
+                    Saved(p[0], time, count, it, cached)
                 }
                 .sortedByDescending { it.time }
+        saved = list
+        synchronized(indexLock) {
+            val stale = index.keys().asSequence().filter { it !in existing }.toList()
+            if (stale.isNotEmpty()) {
+                stale.forEach { index.remove(it) }
+                writeIndex(index)
+            }
+        }
+        if (missing.isNotEmpty()) {
+            tasks.launch {
+                val loaded =
+                    withContext(Dispatchers.IO) {
+                        val scanned = mutableMapOf<String, SavedMeta>()
+                        for (file in missing) {
+                            if (!file.exists()) continue
+                            val size = file.length()
+                            val mtime = file.lastModified()
+                            runCatching { Bridge.invoke("meta", "Path" to file.path) }
+                                .onSuccess { reply ->
+                                    val meta = SavedMeta.fromJson(reply)
+                                    scanned[file.name] = meta
+                                    synchronized(indexLock) {
+                                        val next = readIndex()
+                                        next.put(file.name, meta.toJson(size, mtime))
+                                        writeIndex(next, sync = true)
+                                    }
+                                }
+                        }
+                        scanned
+                    }
+                if (loaded.isNotEmpty()) {
+                    saved =
+                        saved.map { item ->
+                            val meta = loaded[item.file.name]
+                            if (meta != null && item.meta == null) item.copy(meta = meta) else item
+                        }
+                }
+            }
+        }
     }
 
     suspend fun archive(id: String): ByteArray =
@@ -321,20 +490,30 @@ class CapApp : Application() {
         val group = rows.filter { it.str("Session") == id }
         check(group.isNotEmpty()) { "没有可保存的记录" }
         val previous = saved.firstOrNull { it.session == id }
-        check(previous == null || group.size >= previous.count) { "内存中仅有部分记录，请先打开存档再更新" }
-        val data = archive(id)
-        val file = File(filesDir, "${id}_${group.last().optLong("At")}_${group.size}.json")
         withContext(Dispatchers.IO) {
-            val atomic = AtomicFile(file)
-            val stream = atomic.startWrite()
+            val tmp = File(filesDir, ".tmp_${id}_${UUID.randomUUID()}")
             try {
-                stream.write(data)
-                atomic.finishWrite(stream)
+                val reply =
+                    Bridge.invoke(
+                        "archive",
+                        "Session" to id,
+                        "Path" to (previous?.file?.path ?: ""),
+                        "Out" to tmp.path,
+                    )
+                val meta = SavedMeta.fromJson(reply)
+                val file = File(filesDir, "${id}_${meta.startAt}_${meta.count}.json")
+                check(tmp.renameTo(file)) { "保存存档失败" }
+                if (previous != null && previous.file != file) previous.file.delete()
+                synchronized(indexLock) {
+                    val index = readIndex()
+                    if (previous != null && previous.file != file) index.remove(previous.file.name)
+                    index.put(file.name, meta.toJson(file.length(), file.lastModified()))
+                    writeIndex(index, sync = true)
+                }
             } catch (e: Exception) {
-                atomic.failWrite(stream)
+                tmp.delete()
                 throw e
             }
-            saved.firstOrNull { it.session == id && it.file != file }?.file?.delete()
         }
         reloadFiles()
         message = "已保存到应用私有目录"

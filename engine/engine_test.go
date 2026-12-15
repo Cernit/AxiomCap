@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -349,5 +354,317 @@ func TestGuardDebugGuardAndRestore(t *testing.T) {
 	e.switchMode(Config{Mode: "off"})
 	if e.cfg.match(flow{Host: "api.test", App: "probe"}, nil, 0, "block") != nil {
 		t.Fatal("still blocking")
+	}
+}
+
+func TestStreamingSSEOrderAndCancel(t *testing.T) {
+	for _, mode := range []string{"debug", "guard"} {
+		t.Run(mode, func(t *testing.T) {
+			sentFirst := make(chan struct{})
+			sendSecond := make(chan struct{})
+			originDone := make(chan struct{})
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				defer close(originDone)
+				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				fmt.Fprint(w, "data: 1\n\n")
+				w.(http.Flusher).Flush()
+				close(sentFirst)
+				select {
+				case <-sendSecond:
+					fmt.Fprint(w, "data: 2\n\n")
+					w.(http.Flusher).Flush()
+					fmt.Fprint(w, "data: 3\n\n")
+					w.(http.Flusher).Flush()
+				case <-req.Context().Done():
+					return
+				}
+				<-req.Context().Done()
+			}))
+			defer origin.Close()
+
+			e := newEngine()
+			e.switchMode(Config{Mode: mode, Backend: "vpn", Rules: []Rule{{Action: "block", Enabled: true, Host: "other.test"}}})
+			defer e.switchMode(Config{Mode: "off"})
+
+			handlerDone := make(chan struct{})
+			h := e.handler(flow{App: "probe", IP: "127.0.0.1", Source: "test"}, origin.Listener.Addr().String(), false, e.session)
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(handlerDone)
+				h(w, r)
+			}))
+			defer front.Close()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, "GET", front.URL+"/events", nil)
+			resp, err := front.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+
+			<-sentFirst
+			reader := bufio.NewReader(resp.Body)
+			readLine := func() string {
+				t.Helper()
+				ch := make(chan string, 1)
+				go func() {
+					line, _ := reader.ReadString('\n')
+					ch <- line
+				}()
+				select {
+				case line := <-ch:
+					return line
+				case <-time.After(1 * time.Second):
+					t.Fatal("timed out waiting for streamed SSE line")
+					return ""
+				}
+			}
+
+			if got := readLine(); got != "data: 1\n" {
+				t.Fatalf("first event = %q", got)
+			}
+			_ = readLine() // blank separator line
+			close(sendSecond)
+			if got := readLine(); got != "data: 2\n" {
+				t.Fatalf("second event = %q", got)
+			}
+			_ = readLine()
+			if got := readLine(); got != "data: 3\n" {
+				t.Fatalf("third event = %q", got)
+			}
+
+			// Cancel client and ensure proxy forwarding and upstream finish promptly.
+			cancel()
+			resp.Body.Close()
+			select {
+			case <-handlerDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("proxy handler did not finish after client cancel")
+			}
+			select {
+			case <-originDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("origin request was not cancelled after client disconnect")
+			}
+		})
+	}
+}
+
+func TestHostHeaderRuleMatching(t *testing.T) {
+	r := setup(t, Rule{ID: "h", Name: "host-hdr", Action: "block", Enabled: true, Header: "Host: api.test"})
+	blocked := <-r.fetch(t.Context(), "/ads")
+	if blocked.code != 403 || r.count.Load() != 0 {
+		t.Fatalf("expected 403 with 0 upstream calls, got code=%d count=%d", blocked.code, r.count.Load())
+	}
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", r.front.URL+"/ads", nil)
+	req.Host = "other.test"
+	resp, err := r.front.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || r.count.Load() != 1 {
+		t.Fatalf("expected non-matching host to pass, got code=%d count=%d", resp.StatusCode, r.count.Load())
+	}
+	// Case-insensitive host header name and value.
+	r.rules([]Rule{{ID: "h2", Name: "host-ci", Action: "block", Enabled: true, Header: "host: API.TEST"}})
+	blockedCI := <-r.fetch(t.Context(), "/ads")
+	if blockedCI.code != 403 || r.count.Load() != 1 {
+		t.Fatalf("expected case-insensitive Host header match, got code=%d count=%d", blockedCI.code, r.count.Load())
+	}
+}
+
+func TestLocalBlockedDeliveredStatus(t *testing.T) {
+	r := setup(t, rule("block", "/ads"))
+	blocked := <-r.fetch(t.Context(), "/ads")
+	if blocked.code != 403 || r.count.Load() != 0 {
+		t.Fatalf("blocked=%+v count=%d", blocked, r.count.Load())
+	}
+	bx := waitFor(t, r.Engine, func(x Exchange) bool { return x.State == "已阻断" && x.Path == "/ads" })
+	if bx.Code != 0 || bx.Response != nil {
+		t.Fatalf("blocked exchange must not claim upstream response: Code=%d Response=%v", bx.Code, bx.Response)
+	}
+	if bx.DeliveredCode != 403 || bx.Delivered == nil || bx.Delivered.Code != 403 {
+		t.Fatalf("expected local delivered 403: DeliveredCode=%d Delivered=%+v", bx.DeliveredCode, bx.Delivered)
+	}
+
+	ok := <-r.fetch(t.Context(), "/feed")
+	if ok.code != 200 || r.count.Load() != 1 {
+		t.Fatalf("feed=%+v count=%d", ok, r.count.Load())
+	}
+	fx := waitFor(t, r.Engine, func(x Exchange) bool { return x.State == "已完成" && x.Path == "/feed" })
+	if fx.Code != 200 || fx.DeliveredCode != 0 || fx.Delivered != nil || fx.Response == nil {
+		t.Fatalf("normal response mismatch: %+v", fx)
+	}
+
+	// Guard mode block records metadata DeliveredCode=403 without persisting bodies.
+	r.switchMode(Config{Mode: "guard", Rules: []Rule{rule("block", "")}})
+	in := httptest.NewRequest("GET", "http://api.test/ads", nil)
+	w := httptest.NewRecorder()
+	r.handler(flow{App: "probe", Host: "api.test", IP: "127.0.0.1"}, "", false, r.session).ServeHTTP(w, in)
+	if w.Code != 403 {
+		t.Fatalf("guard block code=%d", w.Code)
+	}
+	gx := waitFor(t, r.Engine, func(x Exchange) bool { return x.Session == r.session && x.State == "已阻断" })
+	if gx.Code != 0 || gx.DeliveredCode != 403 || gx.Delivered != nil || gx.Request != nil || gx.Response != nil {
+		t.Fatalf("guard block mismatch: %+v", gx)
+	}
+}
+
+func TestArchiveMergeRowLimitByteLimitAndMeta(t *testing.T) {
+	dir := t.TempDir()
+	e := newEngine()
+	e.switchMode(Config{Mode: "debug", Backend: "lab"})
+	sess := e.session
+	base := time.Now().UnixMilli()
+
+	// 1. Fill to rowLimit (500) and archive to disk.
+	var firstIDs []string
+	for i := 0; i < rowLimit; i++ {
+		x := e.record(flow{App: "dev.axiomcap.lab", IP: "127.0.0.1", Host: "lab.axiom.test", Source: "本机实验", Protocol: "HTTP/1.1"}, sess)
+		x.At = base + int64(i)
+		x.State = "已完成"
+		x.Code = 200
+		x.Method = "GET"
+		x.Path = fmt.Sprintf("/items?page=%d", i)
+		e.put(x)
+		firstIDs = append(firstIDs, x.ID)
+	}
+	archivePath := filepath.Join(dir, "session.json")
+	out, err := e.execute(command{Op: "archive", Session: sess, Out: archivePath}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := out.(archiveMeta)
+	if meta.Count != rowLimit || meta.StartAt != base || meta.App != "dev.axiomcap.lab" || len(meta.Hosts) != 1 || meta.Hosts[0] != "lab.axiom.test" || len(meta.IPs) != 1 || meta.IPs[0] != "127.0.0.1" {
+		t.Fatalf("unexpected meta: %+v", meta)
+	}
+
+	// Add a replay that evicts firstIDs[0] from memory.
+	replay := e.record(flow{App: "AxiomCap", IP: "10.0.2.2", Host: "api.test", Source: "独立重放", Protocol: "HTTP/1.1"}, sess)
+	replay.At = base + int64(rowLimit)
+	replay.Parent = firstIDs[len(firstIDs)-1]
+	replay.State = "已完成"
+	replay.Code = 200
+	e.put(replay)
+	if _, ok := e.lookup(firstIDs[0]); ok {
+		t.Fatal("expected oldest row to be evicted from memory")
+	}
+
+	updatedPath := filepath.Join(dir, "session_updated.json")
+	out2, err := e.execute(command{Op: "archive", Session: sess, Path: archivePath, Out: updatedPath}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta2 := out2.(archiveMeta)
+	if meta2.Count != rowLimit+1 || meta2.StartAt != base || meta2.Replays != 1 {
+		t.Fatalf("unexpected merged meta: %+v", meta2)
+	}
+	data, err := os.ReadFile(updatedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct{ Rows []Exchange }
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	gotIDs := map[string]bool{}
+	for _, x := range saved.Rows {
+		gotIDs[x.ID] = true
+	}
+	for _, id := range firstIDs {
+		if !gotIDs[id] {
+			t.Fatalf("lost original ID %s after rowLimit merge", id)
+		}
+	}
+	if !gotIDs[replay.ID] {
+		t.Fatal("missing replay ID after rowLimit merge")
+	}
+
+	// Verify meta op matches on cold read.
+	coldMeta, err := e.execute(command{Op: "meta", Path: updatedPath}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := coldMeta.(archiveMeta)
+	if cm.Count != rowLimit+1 || cm.Replays != 1 || cm.App != "dev.axiomcap.lab" {
+		t.Fatalf("cold meta mismatch: %+v", cm)
+	}
+
+	// 2. Test 16 MiB byteLimit eviction + merge archive.
+	e2 := newEngine()
+	e2.switchMode(Config{Mode: "debug", Backend: "vpn"})
+	sess2 := e2.session
+	chunk := bytes.Repeat([]byte("x"), bodyLimit)
+	var bigIDs []string
+	// Each row weighs ~128 KiB (req+resp), so 128 rows = ~16 MiB (well below rowLimit 500).
+	for i := 0; i < 128; i++ {
+		x := e2.record(flow{App: "dev.axiomcap.probe", IP: "10.0.2.2", Host: "10.0.2.2", Source: "本地 VPN", Protocol: "HTTP/1.1"}, sess2)
+		x.At = base + int64(i)
+		x.State = "已完成"
+		x.Code = 200
+		x.Request = &Message{Method: "POST", URL: "http://10.0.2.2:8888/upload", Body: chunk, Size: bodyLimit}
+		x.Response = &Message{Code: 200, Body: chunk, Size: bodyLimit}
+		e2.put(x)
+		bigIDs = append(bigIDs, x.ID)
+	}
+	// Record what actually fit before first save.
+	bigPath := filepath.Join(dir, "big.json")
+	if _, err := e2.execute(command{Op: "archive", Session: sess2, Out: bigPath}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rawBig, _ := os.ReadFile(bigPath)
+	var beforeBig struct{ Rows []Exchange }
+	_ = json.Unmarshal(rawBig, &beforeBig)
+	if len(beforeBig.Rows) >= rowLimit || len(beforeBig.Rows) < 100 {
+		t.Fatalf("expected byteLimit-bounded count < rowLimit, got %d", len(beforeBig.Rows))
+	}
+	// Add 2 more heavy replay rows to force byteLimit eviction (not rowLimit!).
+	var newBigIDs []string
+	for i := 0; i < 2; i++ {
+		rx := e2.record(flow{App: "AxiomCap", IP: "10.0.2.2", Host: "10.0.2.2", Source: "独立重放", Protocol: "HTTP/1.1"}, sess2)
+		rx.At = base + 1000 + int64(i)
+		rx.Parent = beforeBig.Rows[len(beforeBig.Rows)-1].ID
+		rx.State = "已完成"
+		rx.Code = 200
+		rx.Request = &Message{Method: "POST", URL: "http://10.0.2.2:8888/upload", Body: chunk, Size: bodyLimit}
+		rx.Response = &Message{Code: 200, Body: chunk, Size: bodyLimit}
+		e2.put(rx)
+		newBigIDs = append(newBigIDs, rx.ID)
+	}
+	if _, ok := e2.lookup(beforeBig.Rows[0].ID); ok {
+		t.Fatal("expected byteLimit to evict oldest big row from memory")
+	}
+	bigUpdated := filepath.Join(dir, "big_updated.json")
+	if _, err := e2.execute(command{Op: "archive", Session: sess2, Path: bigPath, Out: bigUpdated}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rawBigAfter, _ := os.ReadFile(bigUpdated)
+	var afterBig struct{ Rows []Exchange }
+	_ = json.Unmarshal(rawBigAfter, &afterBig)
+	if len(afterBig.Rows) != len(beforeBig.Rows)+2 {
+		t.Fatalf("expected %d rows after byteLimit merge, got %d", len(beforeBig.Rows)+2, len(afterBig.Rows))
+	}
+	afterSet := map[string]bool{}
+	for _, x := range afterBig.Rows {
+		afterSet[x.ID] = true
+	}
+	for _, x := range beforeBig.Rows {
+		if !afterSet[x.ID] {
+			t.Fatalf("lost big row %s after 16 MiB merge", x.ID)
+		}
+	}
+	for _, id := range newBigIDs {
+		if !afterSet[id] {
+			t.Fatalf("missing new replay %s after 16 MiB merge", id)
+		}
+	}
+
+	// 3. Corrupt existing archive must fail cleanly without overwriting.
+	corrupt := filepath.Join(dir, "corrupt.json")
+	_ = os.WriteFile(corrupt, []byte("{broken"), 0o600)
+	if _, err := e2.execute(command{Op: "archive", Session: sess2, Path: corrupt, Out: filepath.Join(dir, "nope.json")}, nil); err == nil {
+		t.Fatal("expected error when existing archive is corrupt")
 	}
 }

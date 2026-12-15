@@ -35,7 +35,7 @@ data class RecordFilter(
         val protocol = if (x.http()) "HTTP" else x.str("Protocol").substringBefore('/')
         if (protocols.isNotEmpty() && protocol !in protocols) return false
         if (methods.isNotEmpty() && x.str("Method") !in methods) return false
-        if (status > 0 && x.optInt("Code") / 100 != status) return false
+        if (status > 0 && x.clientCode() / 100 != status) return false
         if (
             content == 1 && !x.optBoolean("CanReplay") ||
                 content == 2 && !x.optBoolean("Partial") ||
@@ -60,7 +60,8 @@ data class RecordFilter(
                     "Code",
                 )
                 .any { x.str(it).contains(query.trim(), true) } ||
-            stamp(x.optLong("At"), "MM-dd HH:mm:ss").contains(query.trim())
+            stamp(x.optLong("At"), "MM-dd HH:mm:ss").contains(query.trim()) ||
+            x.clientCode().takeIf { it > 0 }?.toString()?.contains(query.trim()) == true
     }
 }
 
@@ -137,6 +138,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
                 Gap(14)
                 Act("确定", Modifier.fillMaxWidth().gutter()) { open = "" }
             } else {
+                if (open == "响应状态") Note("按客户端实际收到的状态码筛选，含本地阻断或修改后返回的状态码。")
                 val options =
                     when (open) {
                         "目标应用" ->

@@ -37,7 +37,7 @@ type Summary struct {
 	State, Note, RuleID, RuleName, RequestAction, ResponseAction, Ticket string
 	PreparationMs, UpstreamMs, WaitMs                                    int64
 	At, Duration, Deadline, Size                                         int64
-	Code                                                                 int
+	Code, DeliveredCode                                                  int
 	Partial, CanReplay                                                   bool
 }
 type Exchange struct {
@@ -162,10 +162,26 @@ func (r Rule) matches(f flow, req *http.Request, code int, debug bool) bool {
 	}
 	if r.Header != "" {
 		name, value, _ := strings.Cut(r.Header, ":")
+		headerName := strings.TrimSpace(name)
+		want := strings.TrimSpace(value)
 		matched := false
-		for _, v := range req.Header.Values(strings.TrimSpace(name)) {
-			if strings.TrimSpace(value) == "" || v == strings.TrimSpace(value) {
-				matched = true
+		if strings.EqualFold(headerName, "Host") {
+			hosts := req.Header.Values("Host")
+			if req.Host != "" {
+				hosts = append([]string{req.Host}, hosts...)
+			}
+			for _, v := range hosts {
+				if want == "" || strings.EqualFold(strings.TrimSpace(v), want) {
+					matched = true
+					break
+				}
+			}
+		} else {
+			for _, v := range req.Header.Values(headerName) {
+				if want == "" || v == want {
+					matched = true
+					break
+				}
 			}
 		}
 		if !matched {

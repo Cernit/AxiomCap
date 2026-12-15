@@ -34,9 +34,7 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
     var section by rememberSaveable { mutableStateOf("") }
     val valid = lab || host.isEmpty() || target.isNotEmpty() && validDomain(host)
     fun save() {
-        app.configure(
-            if (lab) Setup("lab", protect = protect) else Setup("vpn", target, host, protect)
-        )
+        app.configure(Setup(if (lab) "lab" else "vpn", target, host, protect))
     }
     val cert =
         rememberLauncherForActivityResult(
@@ -74,6 +72,10 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
     if (section == "停止")
         Confirm("全部停止并配置", "当前连接将断开，${app.pending.size} 个等待项将终止。", "全部停止", { section = "" }) {
             app.stop()
+            lab = app.setup.lab
+            target = app.setup.target
+            host = app.setup.host
+            protect = app.setup.protect
         }
     if (section == "HTTPS 调试")
         Sheet(section, { section = "" }) {
@@ -172,7 +174,7 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
                             permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
                         }
                 }
-            } else Note("内置客户端支持断点、重放和防护切换，不接管其他应用流量。")
+            } else Note("内置客户端支持断点、重放和防护切换，防护仅作用于内置测试客户端，不接管其他应用流量。")
             Gap(8)
             DividerLine()
             HLine(Modifier.gutter().padding(vertical = 10.dp)) {

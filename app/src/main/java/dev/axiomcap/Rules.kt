@@ -81,7 +81,9 @@ fun Rules(app: CapApp, settings: () -> Unit, change: (String) -> Unit, edit: (Js
                     IconLine(Glyph.ShieldCheck, Ink, 21)
                     Label(
                         when {
+                            guard && app.setup.lab -> "实验防护中 · 仅内置客户端"
                             guard -> "防护中"
+                            app.debug && app.setup.protect && app.setup.lab -> "抓包期间防护中 · 仅内置客户端"
                             app.debug && app.setup.protect -> "抓包期间防护中"
                             else -> "防护未启动"
                         },
@@ -102,7 +104,16 @@ fun Rules(app: CapApp, settings: () -> Unit, change: (String) -> Unit, edit: (Js
                     Label("今日 00:00 起", color = Muted)
                 }
                 Gap(6)
-                Note(if (app.debug) "调试期间按采集设置执行防护规则。" else "只记录命中信息，不保存请求或响应正文。")
+                Note(
+                    when {
+                        app.setup.lab && (guard || app.debug && app.setup.protect) ->
+                            "当前为本机实验，防护仅作用于内置测试客户端，不接管其他应用流量。" +
+                                if (app.debug) "调试期间按采集设置执行防护规则。" else "只记录命中信息，不保存请求或响应正文。"
+                        app.debug -> "作用于${app.setup.scope}。调试期间按采集设置执行防护规则。"
+                        guard -> "作用于${app.setup.scope}。只记录命中信息，不保存请求或响应正文。"
+                        else -> "当前配置：${app.setup.title} · ${app.setup.scope}。只记录命中信息，不保存请求或响应正文。"
+                    }
+                )
                 Gap(12)
                 DividerLine(false)
             }
@@ -549,7 +560,8 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
                     picker = true
                 }
             if (field == "路径") Note("精确匹配路径，忽略查询参数。")
-            if (field == "请求头") Note("填写头名称，或名称与值，如 Accept: application/json。")
+            if (field == "请求头")
+                Note("填写头名称，或名称与值，如 Accept: application/json 或 Host: api.test。日常防护请优先填写「域名」。")
             Gap(12)
             Footer("确定", "取消", { field = "" }) {
                 val v = entry.trim()

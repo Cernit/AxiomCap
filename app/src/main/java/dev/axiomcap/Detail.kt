@@ -17,8 +17,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
-fun Json.status(): String {
-    val code = optInt("Code")
+fun statusText(code: Int): String {
     val reason =
         when (code) {
             200 -> "OK"
@@ -35,7 +34,15 @@ fun Json.status(): String {
             502 -> "Bad Gateway"
             else -> ""
         }
-    return if (code == 0) str("State") else "$code $reason".trim()
+    return "$code $reason".trim()
+}
+
+fun Json.status(): String {
+    val code = optInt("Code")
+    if (code > 0) return statusText(code)
+    val delivered = deliveredCode()
+    if (delivered > 0) return statusText(delivered) + "（本地）"
+    return str("State")
 }
 
 @Composable
@@ -137,6 +144,8 @@ fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
     }
     val request = x.optJSONObject("Request")
     val response = x.optJSONObject("Response")
+    val sent = x.optJSONObject("Sent")
+    val delivered = x.optJSONObject("Delivered")
     if (replay && request != null) {
         ExchangeEditor(app, x, true, true) { replay = false }
         return
@@ -146,20 +155,27 @@ fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
         Comparison(app, x, parent, ::back, { compare = false }) { replay = true }
         return
     }
-    if (
-        result &&
-            (x.has("Sent") && !x.isNull("Sent") || x.has("Delivered") && !x.isNull("Delivered"))
-    ) {
+    if (result && x.modified() && (sent != null || delivered != null)) {
         Delivery(app, x, ::back) { result = false }
         return
     }
     val http = request != null && !connection
     var tab by remember {
-        mutableIntStateOf(if (response != null) 2 else if (request != null) 1 else 0)
+        mutableIntStateOf(
+            when {
+                response != null -> 2
+                delivered != null -> 0
+                request != null -> 1
+                else -> 0
+            }
+        )
     }
-    val message = if (tab == 2) response else request
+    val message = if (tab == 2) (response ?: delivered) else request
     if (full && message != null) {
-        Page(if (tab == 2) "响应正文" else "请求正文", { full = false }) {
+        Page(
+            if (tab == 2) (if (response == null) "本地响应正文" else "响应正文") else "请求正文",
+            { full = false },
+        ) {
             Scroll { Payload(message, tab == 2, null) }
         }
         return
@@ -246,7 +262,23 @@ fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
                     tab == 0 -> Overview(app, x, create) { connection = true }
                     message == null ->
                         Empty(Glyph.Info, x.str("State"), x.str("Note").ifBlank { "尚未取得响应。" })
-                    else -> key(tab) { MessageContent(x, message, tab == 2) { full = true } }
+                    tab == 2 && response == null && delivered != null -> {
+                        Note(
+                            if (x.str("State") == "发送失败") "未取得上游响应。以下为本地交付给客户端的响应。"
+                            else "请求未发往服务端，无上游响应。以下为本地交付给客户端的响应。",
+                            true,
+                        )
+                        key(tab) { MessageContent(x, delivered, true, local = true) { full = true } }
+                    }
+                    else -> {
+                        if (tab == 2 && response != null && delivered != null && !x.modified()) {
+                            Note(
+                                "上游已返回 ${statusText(response.optInt("Code"))}，因「${x.str("State")}」实际向客户端本地返回了 ${statusText(delivered.optInt("Code"))}。",
+                                true,
+                            )
+                        }
+                        key(tab) { MessageContent(x, message, tab == 2) { full = true } }
+                    }
                 }
                 if (!x.optBoolean("CanReplay")) Note("缺少可复用的完整请求，无法重放。", true)
                 if (x.str("Source") == "离线明文") Note(x.str("Note"))
@@ -297,6 +329,10 @@ private fun Connection(app: CapApp, x: Json, create: (Json) -> Unit) {
         )
     InfoRow("连接时间", stamp(x.optLong("At"), "HH:mm:ss.SSS"), true)
     InfoRow("状态", x.str("State"))
+    if (x.optInt("Code") == 0 && x.deliveredCode() > 0) {
+        InfoRow("上游响应", "未发送 · 无上游响应")
+        InfoRow("本地交付", statusText(x.deliveredCode()), true)
+    }
     if (x.str("Connection") != "") InfoRow("连接 ID", x.str("Connection"), true)
     if (x.optLong("Size") > 0)
         InfoRow(
@@ -334,7 +370,19 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
         stamp(x.optLong("At"), "HH:mm:ss.SSS"),
         true,
     )
-    InfoRow("响应状态", x.status(), true)
+    val code = x.optInt("Code")
+    val deliveredCode = x.deliveredCode()
+    when {
+        code > 0 && deliveredCode > 0 -> {
+            InfoRow("上游响应", statusText(code), true)
+            InfoRow(if (x.modified()) "修改后交付" else "本地交付", statusText(deliveredCode), true)
+        }
+        code == 0 && deliveredCode > 0 -> {
+            InfoRow("上游响应", if (x.str("State") == "发送失败") "未取得上游响应" else "未发送 · 无上游响应")
+            InfoRow("本地交付", "${statusText(deliveredCode)} · ${x.str("State")}", true)
+        }
+        else -> InfoRow("响应状态", x.status(), true)
+    }
     if (x.str("Source") != "离线明文") {
         val total = x.optLong("Duration")
         val prep = x.optLong("PreparationMs")
@@ -391,14 +439,20 @@ fun Metrics(vararg items: Pair<String, String>) {
 }
 
 @Composable
-private fun MessageContent(x: Json, m: Json, response: Boolean, full: () -> Unit) {
+private fun MessageContent(
+    x: Json,
+    m: Json,
+    response: Boolean,
+    local: Boolean = false,
+    full: () -> Unit,
+) {
     var expanded by remember { mutableStateOf(!response) }
     var masked by remember { mutableStateOf(true) }
     val h = m.optJSONObject("Headers")
     val count = h?.length() ?: 0
     if (response) {
         Metrics(
-            "状态码" to m.status(),
+            (if (local) "本地状态码" else "状态码") to m.status(),
             "总耗时" to if (x.str("Source") == "离线明文") "未知" else "${x.optLong("Duration")} ms",
             "正文大小" to bytes(m.optLong("Size")),
         )
@@ -528,8 +582,8 @@ private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit)
                     add("修改后的请求" to sent)
                 }
                 if (delivered != null) {
-                    add("服务端原始响应" to x.getJSONObject("Response"))
-                    add("修改后的响应" to delivered)
+                    x.optJSONObject("Response")?.let { add("服务端原始响应" to it) }
+                    add((if (x.modified()) "修改后的响应" else "本地交付响应") to delivered)
                 }
             }
             messages.forEach { (title, m) ->

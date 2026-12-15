@@ -240,8 +240,15 @@ private fun StopSheet(app: CapApp, close: () -> Unit) {
         Gap(12)
         DividerLine()
         Gap(10)
-        Section("保留日常防护")
-        Note("${rules.size-restricted} 条基础规则，$restricted 条 HTTP 规则将暂挂。只记录命中信息，停止保存正文。")
+        Section(
+            if (app.setup.lab) "保留实验防护" else "保留日常防护",
+            if (app.setup.lab) "仅内置测试客户端" else app.setup.displayName(),
+        )
+        Note(
+            (if (app.setup.lab) "本机实验模式下，防护仅作用于内置测试客户端，不接管其他应用流量。"
+            else "作用于${app.setup.scope}。") +
+                "${rules.size-restricted} 条基础规则，$restricted 条 HTTP 规则将暂挂。只记录命中信息，停止保存正文。"
+        )
         if (app.pending.isNotEmpty()) Note("当前连接将断开，${app.pending.size} 个等待项将终止。", true)
         Gap(14)
         Act("结束抓包并返回防护", Modifier.fillMaxWidth().gutter()) { finish(true) }

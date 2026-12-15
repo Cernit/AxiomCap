@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -177,7 +178,28 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 		}
 		fail := func(state string, code int, reason string) {
 			x.State, x.Note = state, reason
-			record()
+			if in.Context().Err() == nil {
+				x.DeliveredCode = code
+				body := "AxiomCap: " + state + "\n"
+				if active {
+					x.Delivered = &Message{
+						Code: code,
+						Headers: http.Header{
+							"Content-Type":           {"text/plain; charset=utf-8"},
+							"X-Content-Type-Options": {"nosniff"},
+						},
+						Body: []byte(body),
+						Size: int64(len(body)),
+					}
+				}
+			}
+			if active {
+				record()
+			} else if len(x.Hits) > 0 {
+				x.Duration = (time.Since(start) - waited).Milliseconds()
+				x.WaitMs = waited.Milliseconds()
+				e.put(x)
+			}
 			http.Error(w, "AxiomCap: "+state, code)
 		}
 		rule := c.match(meta, in, 0, "block", "allow")
@@ -186,12 +208,12 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 			x.Request = &Message{Method: in.Method, URL: scheme + "://" + in.Host + x.Path, Headers: in.Header.Clone(), Size: in.ContentLength, Partial: in.ContentLength != 0}
 		}
 		x.hit(rule)
-		if !active && rule != nil {
-			e.put(x)
-		}
 		if rule != nil && rule.Action == "block" {
 			fail("已阻断", 403, "请求未发送")
 			return
+		}
+		if !active && rule != nil {
+			e.put(x)
 		}
 		up := in.Clone(in.Context())
 		up.RequestURI = ""
@@ -287,10 +309,18 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 		if up.Method == "HEAD" || code == 304 {
 			length = 0
 		}
+		stream := length < 0 || (isEventStream(h) && length != 0)
 		if active {
 			x.Code = code
 			x.Response = &Message{Code: code, Headers: h.Clone()}
-			complete, err := captureBody(x.Response, resp.Body, length)
+			var complete bool
+			var err error
+			if stream {
+				x.Response.Size = length
+				x.Response.Partial = true
+			} else {
+				complete, err = captureBody(x.Response, resp.Body, length)
+			}
 			if err != nil {
 				fail("响应不完整", 502, err.Error())
 				return
@@ -305,6 +335,7 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 					if d.Edit != nil {
 						out = d.Edit
 						x.Delivered = out
+						x.DeliveredCode = out.Code
 					}
 				}
 				h, code, length = out.Headers, out.Code, out.Size
@@ -327,7 +358,7 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 			w.Header().Set("Content-Length", h.Get("Content-Length"))
 		}
 		w.WriteHeader(code)
-		n, err := io.Copy(w, src)
+		n, err := copyResponse(w, src, stream)
 		if responsePreview != nil {
 			x.Response = responsePreview.finish(x.Response, err != nil)
 		}
@@ -342,6 +373,39 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 		record()
 		if err != nil {
 			panic(http.ErrAbortHandler)
+		}
+	}
+}
+func isEventStream(h http.Header) bool {
+	mediaType, _, err := mime.ParseMediaType(h.Get("Content-Type"))
+	return err == nil && strings.EqualFold(mediaType, "text/event-stream")
+}
+func copyResponse(w http.ResponseWriter, src io.Reader, flush bool) (int64, error) {
+	if !flush {
+		return io.Copy(w, src)
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.Flush()
+	buf := make([]byte, 32<<10)
+	var total int64
+	for {
+		nr, rerr := src.Read(buf)
+		if nr > 0 {
+			nw, werr := w.Write(buf[:nr])
+			total += int64(nw)
+			_ = rc.Flush()
+			if werr != nil {
+				return total, werr
+			}
+			if nw != nr {
+				return total, io.ErrShortWrite
+			}
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				return total, nil
+			}
+			return total, rerr
 		}
 	}
 }

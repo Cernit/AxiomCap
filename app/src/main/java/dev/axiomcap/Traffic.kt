@@ -114,7 +114,7 @@ fun Traffic(
                         ) {
                             VerticalDivider(Modifier.height(12.dp), color = Line)
                             IconLine(Glyph.ShieldCheck, Body, 14)
-                            Label("防护中", size = 13, color = Body)
+                            Label(if (app.setup.lab) "仅内置防护" else "防护中", size = 13, color = Body)
                         }
                     }
                 }
@@ -211,6 +211,7 @@ private fun Idle(app: CapApp, change: (String) -> Unit, importSample: () -> Unit
             Label(
                 when {
                     app.busy -> "正在启动"
+                    guard && app.setup.lab -> "本机实验防护中"
                     guard -> "日常防护中"
                     else -> "已全部停止"
                 },
@@ -219,7 +220,13 @@ private fun Idle(app: CapApp, change: (String) -> Unit, importSample: () -> Unit
             )
         }
         Gap(8)
-        Note(if (guard) "只记录规则命中信息，不保存请求或响应正文。" else "当前未采集流量，也未执行防护规则。")
+        Note(
+            when {
+                guard && app.setup.lab -> "防护仅作用于内置测试客户端，不接管其他应用流量。只记录规则命中信息，不保存请求或响应正文。"
+                guard -> "作用于${app.setup.scope}。只记录规则命中信息，不保存请求或响应正文。"
+                else -> "当前未采集流量，也未执行防护规则。"
+            }
+        )
         Gap(22)
         HLine(Modifier.fillMaxWidth().gutter(), 12) {
             Act(if (guard) "临时调试" else "开始抓包", Modifier.weight(1.42f), enabled = !app.busy) {
@@ -256,8 +263,7 @@ private fun Idle(app: CapApp, change: (String) -> Unit, importSample: () -> Unit
         Section("快捷入口")
         if (!guard)
             InfoRow("本机实验", "无需 VPN", icon = Glyph.FlaskConical, color = Muted) {
-                app.configure(Setup("lab"))
-                app.start("debug")
+                app.enterLab()
             }
         InfoRow("导入明文记录", "HTTP/1.x", icon = Glyph.Import, color = Muted, click = importSample)
     }
@@ -357,7 +363,8 @@ private fun CaptureStatus(app: CapApp, stop: () -> Unit) {
 
 @Composable
 fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false) {
-    val code = x.optInt("Code")
+    val code = x.clientCode()
+    val deliveredCode = x.deliveredCode()
     val state = x.str("State")
     val blocked = state == "已阻断"
     val http = x.http()
@@ -437,7 +444,10 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false) {
             Gap(4)
             Label(
                 when {
-                    blocked -> "规则 " + app.ruleNo(x.str("RuleID"))
+                    blocked ->
+                        (if (deliveredCode > 0) "本地 $deliveredCode · " else "") +
+                            "规则 " +
+                            app.ruleNo(x.str("RuleID"))
                     x.optBoolean("Partial") -> "不完整"
                     !http -> bytes(x.optLong("Size"))
                     else -> "${x.optLong("Duration")} ms"
