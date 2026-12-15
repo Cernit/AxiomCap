@@ -27,14 +27,13 @@ import kotlinx.coroutines.*
 
 @Composable
 fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
-    var lab by rememberSaveable { mutableStateOf(app.setup.lab) }
     var target by rememberSaveable { mutableStateOf(app.setup.target) }
     var host by rememberSaveable { mutableStateOf(app.setup.host) }
     var protect by rememberSaveable { mutableStateOf(app.setup.protect) }
     var section by rememberSaveable { mutableStateOf("") }
-    val valid = lab || host.isEmpty() || target.isNotEmpty() && validDomain(host)
+    val valid = host.isEmpty() || target.isNotEmpty() && validDomain(host)
     fun save() {
-        app.configure(Setup(if (lab) "lab" else "vpn", target, host, protect))
+        app.configure(Setup("vpn", target, host, protect))
     }
     val cert =
         rememberLauncherForActivityResult(
@@ -56,7 +55,6 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
         AppPicker(app, target, { section = "" }) {
             if (it != target) host = ""
             target = it
-            lab = false
             section = ""
         }
         return
@@ -65,14 +63,13 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
         Sheet(section, { section = "" }) {
             InfoRow("设备", Build.MODEL)
             InfoRow("系统", "Android " + Build.VERSION.RELEASE)
-            InfoRow("可用采集方式", "本地 VPN、本机实验")
+            InfoRow("可用采集方式", "本地 VPN")
             Note("HTTP/1.x 支持断点和重放。TCP / UDP 记录可见的连接信息，HTTP/2 与 QUIC 不解析正文。")
             Note("仅调试已获授权的应用。内存保留最近 500 条记录，内容预算 16 MiB，单侧正文预览 64 KiB。")
         }
     if (section == "停止")
         Confirm("全部停止并配置", "当前连接将断开，${app.pending.size} 个等待项将终止。", "全部停止", { section = "" }) {
             app.stop()
-            lab = app.setup.lab
             target = app.setup.target
             host = app.setup.host
             protect = app.setup.protect
@@ -130,7 +127,7 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
                     .heightIn(min = 76.dp),
                 14,
             ) {
-                AppIdentity(if (lab) LAB else target)
+                AppIdentity(target)
                 if (!app.running) IconLine(Glyph.ChevronRight, Faint, 18)
             }
             Gap(8)
@@ -138,43 +135,40 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
             Gap(10)
             Section("采集方式", "无需 Root")
             Mode("eBPF 旁路", "需要 Root 和兼容的系统，当前版本未接入。")
-            Mode("本地 VPN", "记录连接和明文 HTTP，默认透传 HTTPS。", !lab, !app.running) { lab = false }
+            Mode("本地 VPN", "记录连接和明文 HTTP，默认透传 HTTPS。", true, !app.running) {}
             Mode("原始包旁路", "需要 Root 权限，当前版本未接入。")
-            Mode("本机实验", "仅访问本机测试服务，无需 VPN。", lab, !app.running) { lab = true }
             Gap(10)
-            if (!lab) {
-                Section("HTTPS 调试")
-                InfoRow(
-                    "调试代理 (MITM)",
-                    host.ifEmpty { "未启用" },
-                    click =
-                        if (app.running) null
-                        else {
-                            { section = "HTTPS 调试" }
-                        },
-                )
-                if (!app.running && remember(app.running) { app.hasVpn })
-                    Note("当前有其他 VPN 在运行，授权后可能会断开。", true)
-                else Note("完整请求可以重放。HTTPS 断点需开启调试代理。")
-                if (Build.VERSION.SDK_INT >= 37) {
-                    var allowed by remember {
-                        mutableStateOf(
-                            app.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) ==
-                                PackageManager.PERMISSION_GRANTED
-                        )
-                    }
-                    val permit =
-                        rememberLauncherForActivityResult(
-                            ActivityResultContracts.RequestPermission()
-                        ) {
-                            allowed = it
-                        }
-                    if (!allowed)
-                        InfoRow("局域网访问", "按需授权") {
-                            permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-                        }
+            Section("HTTPS 调试")
+            InfoRow(
+                "调试代理 (MITM)",
+                host.ifEmpty { "未启用" },
+                click =
+                    if (app.running) null
+                    else {
+                        { section = "HTTPS 调试" }
+                    },
+            )
+            if (!app.running && remember(app.running) { app.hasVpn })
+                Note("当前有其他 VPN 在运行，授权后可能会断开。取消可保留原连接。", true)
+            else Note("完整请求可以重放。HTTPS 断点需开启调试代理。")
+            if (Build.VERSION.SDK_INT >= 37) {
+                var allowed by remember {
+                    mutableStateOf(
+                        app.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+                            PackageManager.PERMISSION_GRANTED
+                    )
                 }
-            } else Note("内置客户端支持断点、重放和防护切换，防护仅作用于内置测试客户端，不接管其他应用流量。")
+                val permit =
+                    rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission()
+                    ) {
+                        allowed = it
+                    }
+                if (!allowed)
+                    InfoRow("局域网访问", "按需授权") {
+                        permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                    }
+            }
             Gap(8)
             DividerLine()
             HLine(Modifier.gutter().padding(vertical = 10.dp)) {
@@ -232,7 +226,7 @@ fun AppIcon(id: String) {
     val pm = LocalContext.current.packageManager
     val bitmap by
         produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, id) {
-            if (id != "" && id != LAB)
+            if (id != "")
                 value =
                     withContext(Dispatchers.IO) {
                         runCatching { pm.getApplicationIcon(id).toBitmap(108, 108).asImageBitmap() }
@@ -245,16 +239,7 @@ fun AppIcon(id: String) {
     ) {
         val icon = bitmap
         if (icon != null) Image(icon, null, Modifier.fillMaxSize())
-        else
-            IconLine(
-                when (id) {
-                    LAB -> Glyph.FlaskConical
-                    "" -> Glyph.LayoutGrid
-                    else -> Glyph.Package
-                },
-                Body,
-                23,
-            )
+        else IconLine(if (id == "") Glyph.LayoutGrid else Glyph.Package, Body, 23)
     }
 }
 

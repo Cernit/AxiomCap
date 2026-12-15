@@ -44,8 +44,6 @@ fun Json.deep() =
         optInt("Code") != 0 ||
         str("Action") in listOf("request", "response")
 
-const val LAB = "dev.axiomcap.lab"
-
 object Bridge {
     lateinit var app: CapApp
 
@@ -88,14 +86,11 @@ data class Setup(
     val host: String = "",
     val protect: Boolean = true,
 ) {
-    val lab
-        get() = backend == "lab"
-
     val title
-        get() = if (lab) "本机实验" else if (host.isNotEmpty()) "VPN + HTTPS 调试" else "本地 VPN"
+        get() = if (host.isNotEmpty()) "VPN + HTTPS 调试" else "本地 VPN"
 
     val scope
-        get() = if (lab) "内置测试客户端" else target.ifBlank { "全部应用（不含自身）" }
+        get() = target.ifBlank { "全部应用（不含自身）" }
 }
 
 data class SavedMeta(
@@ -186,12 +181,9 @@ class CapApp : Application() {
     var dropped by mutableIntStateOf(0)
     var tab by mutableIntStateOf(0)
     var message by mutableStateOf("")
-    var receipt by mutableStateOf("")
     var selected by mutableStateOf("")
     var filterSession by mutableStateOf("")
     var saved by mutableStateOf<List<Saved>>(emptyList())
-    private var savedSetup = Setup()
-    private var temporaryLab = false
     private val indexLock = Any()
     private val appLabels = mutableMapOf<String, String>()
     private var rev = 0L
@@ -219,20 +211,22 @@ class CapApp : Application() {
         Bridge.app = this
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
-        savedSetup =
+        val backend = "vpn"
+        if (prefs.getString("backend", backend) != backend) {
+            prefs.edit { putString("backend", backend) }
+        }
+        setup =
             Setup(
-                prefs.getString("backend", "vpn")!!,
+                backend,
                 prefs.getString("target", "")!!,
                 prefs.getString("host", "")!!,
                 prefs.getBoolean("protect", true),
             )
-        setup = savedSetup
         reloadFiles()
     }
 
     fun label(id: String): String =
         when (id) {
-            LAB -> "内置测试客户端"
             "" -> "全部应用"
             else ->
                 appLabels.getOrPut(id) {
@@ -246,24 +240,13 @@ class CapApp : Application() {
         }
 
     fun configure(next: Setup) {
-        savedSetup = next
-        temporaryLab = false
-        setup = next
+        val normalized = if (next.backend == "vpn") next else next.copy(backend = "vpn")
+        setup = normalized
         prefs.edit {
-            putString("backend", next.backend)
-            putString("target", next.target)
-            putString("host", next.host)
-            putBoolean("protect", next.protect)
-        }
-    }
-
-    fun enterLab() {
-        temporaryLab = !savedSetup.lab
-        setup = savedSetup.copy(backend = "lab")
-        start("debug")
-        if (!running) {
-            setup = savedSetup
-            temporaryLab = false
+            putString("backend", normalized.backend)
+            putString("target", normalized.target)
+            putString("host", normalized.host)
+            putBoolean("protect", normalized.protect)
         }
     }
 
@@ -276,8 +259,8 @@ class CapApp : Application() {
         json(
             "Mode" to next,
             "Backend" to setup.backend,
-            "Target" to if (setup.lab) "" else setup.target,
-            "TLSHost" to if (setup.lab) "" else setup.host,
+            "Target" to setup.target,
+            "TLSHost" to setup.host,
             "Rules" to
                 JSONArray(
                     if (next == "debug" && !setup.protect) rules.filter { it.isBreakpoint() }
@@ -306,15 +289,10 @@ class CapApp : Application() {
             !r.optBoolean("Enabled") -> "已停用"
             !running -> "等待启动"
             debug && !setup.protect && !r.isBreakpoint() -> "抓包期间未开启防护"
-            setup.lab && r.str("App") !in listOf("", LAB) -> "不在实验范围"
-            !setup.lab &&
-                (r.str("App") == LAB ||
-                    setup.target.isNotEmpty() && r.str("App") !in listOf("", setup.target)) ->
-                "不在采集范围"
+            setup.target.isNotEmpty() && r.str("App") !in listOf("", setup.target) -> "不在采集范围"
             r.deep() && !debug -> "防护不可见 HTTP 字段"
-            r.deep() &&
-                !setup.lab &&
-                (setup.host.isBlank() || r.str("Host") !in listOf("", setup.host)) -> "仅明文 HTTP/1.1"
+            r.deep() && (setup.host.isBlank() || r.str("Host") !in listOf("", setup.host)) ->
+                "仅明文 HTTP/1.1"
             r.deep() -> "仅可解析的 HTTP/1.1"
             r.str("Host").isNotEmpty() -> "仅已知域名"
             else -> "生效中"
@@ -325,27 +303,18 @@ class CapApp : Application() {
         category = 0
         filter = RecordFilter()
         filterSession = ""
-        receipt = ""
-        if (setup.lab) {
-            runCatching {
-                    Bridge.invoke("switch", "Config" to config(next))
-                    mode = next
-                }
-                .onFailure { message = it.message.orEmpty() }
-        } else {
-            busy = true
-            runCatching {
-                    startForegroundService(Intent(this, CaptureService::class.java).setAction(next))
-                }
-                .onFailure {
-                    busy = false
-                    message = it.message.orEmpty()
-                }
-        }
+        busy = true
+        runCatching {
+                startForegroundService(Intent(this, CaptureService::class.java).setAction(next))
+            }
+            .onFailure {
+                busy = false
+                message = it.message.orEmpty()
+            }
     }
 
     fun stop() {
-        if (!setup.lab && running) stopService(Intent(this, CaptureService::class.java))
+        if (running) stopService(Intent(this, CaptureService::class.java))
         shutdown()
     }
 
@@ -353,10 +322,6 @@ class CapApp : Application() {
         Bridge.invoke("switch", "Config" to config("off"))
         mode = "off"
         busy = false
-        if (temporaryLab) {
-            setup = savedSetup
-            temporaryLab = false
-        }
     }
 
     suspend fun refresh() {
@@ -376,18 +341,6 @@ class CapApp : Application() {
             } catch (ex: Exception) {
                 message = ex.message ?: "操作失败"
             }
-        }
-    }
-
-    fun sample(path: String) {
-        receipt = "测试客户端等待中…"
-        work {
-            receipt =
-                withContext(Dispatchers.IO) {
-                    runCatching { Bridge.invoke("sample", "Path" to path).str("Result") }
-                        .getOrElse { "客户端已断开" }
-                }
-            refresh()
         }
     }
 

@@ -515,14 +515,14 @@ func TestLocalBlockedDeliveredStatus(t *testing.T) {
 func TestArchiveMergeRowLimitByteLimitAndMeta(t *testing.T) {
 	dir := t.TempDir()
 	e := newEngine()
-	e.switchMode(Config{Mode: "debug", Backend: "lab"})
+	e.switchMode(Config{Mode: "debug", Backend: "vpn"})
 	sess := e.session
 	base := time.Now().UnixMilli()
 
 	// 1. Fill to rowLimit (500) and archive to disk.
 	var firstIDs []string
 	for i := 0; i < rowLimit; i++ {
-		x := e.record(flow{App: "dev.axiomcap.lab", IP: "127.0.0.1", Host: "lab.axiom.test", Source: "本机实验", Protocol: "HTTP/1.1"}, sess)
+		x := e.record(flow{App: "dev.axiomcap.probe", IP: "10.0.2.2", Host: "api.example.test", Source: "本地 VPN", Protocol: "HTTP/1.1"}, sess)
 		x.At = base + int64(i)
 		x.State = "已完成"
 		x.Code = 200
@@ -537,7 +537,7 @@ func TestArchiveMergeRowLimitByteLimitAndMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta := out.(archiveMeta)
-	if meta.Count != rowLimit || meta.StartAt != base || meta.App != "dev.axiomcap.lab" || len(meta.Hosts) != 1 || meta.Hosts[0] != "lab.axiom.test" || len(meta.IPs) != 1 || meta.IPs[0] != "127.0.0.1" {
+	if meta.Count != rowLimit || meta.StartAt != base || meta.App != "dev.axiomcap.probe" || len(meta.Hosts) != 1 || meta.Hosts[0] != "api.example.test" || len(meta.IPs) != 1 || meta.IPs[0] != "10.0.2.2" {
 		t.Fatalf("unexpected meta: %+v", meta)
 	}
 
@@ -588,7 +588,7 @@ func TestArchiveMergeRowLimitByteLimitAndMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 	cm := coldMeta.(archiveMeta)
-	if cm.Count != rowLimit+1 || cm.Replays != 1 || cm.App != "dev.axiomcap.lab" {
+	if cm.Count != rowLimit+1 || cm.Replays != 1 || cm.App != "dev.axiomcap.probe" {
 		t.Fatalf("cold meta mismatch: %+v", cm)
 	}
 
@@ -666,5 +666,18 @@ func TestArchiveMergeRowLimitByteLimitAndMeta(t *testing.T) {
 	_ = os.WriteFile(corrupt, []byte("{broken"), 0o600)
 	if _, err := e2.execute(command{Op: "archive", Session: sess2, Path: corrupt, Out: filepath.Join(dir, "nope.json")}, nil); err == nil {
 		t.Fatal("expected error when existing archive is corrupt")
+	}
+}
+
+func TestBuiltInLabBackendRemoved(t *testing.T) {
+	e := newEngine()
+	if _, err := e.execute(command{Op: "switch", Config: Config{Mode: "debug", Backend: "lab"}}, nil); err == nil {
+		t.Fatal("expected lab backend switch to fail")
+	}
+	if _, err := e.execute(command{Op: "sample", Path: "/items"}, nil); err == nil {
+		t.Fatal("expected sample op to fail")
+	}
+	if _, err := e.execute(command{Op: "switch", Config: Config{Mode: "debug", Backend: "vpn"}}, nil); err == nil {
+		t.Fatal("expected vpn switch without valid FD to fail")
 	}
 }

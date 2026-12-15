@@ -111,7 +111,7 @@ class CaptureService : VpnService() {
     private fun finishCapture() {
         active = false
         handler.removeCallbacks(monitor)
-        if (!app.setup.lab) app.shutdown()
+        app.shutdown()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -126,7 +126,7 @@ class CaptureService : VpnService() {
     override fun onDestroy() {
         active = false
         handler.removeCallbacks(monitor)
-        if (app.running && !app.setup.lab) app.shutdown()
+        if (app.running) app.shutdown()
         super.onDestroy()
     }
 }

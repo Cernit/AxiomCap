@@ -1,5 +1,11 @@
 package dev.axiomcap
 
+import android.util.Base64
+import androidx.activity.compose.setContent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -21,101 +27,188 @@ class WorkspaceTest {
         ui.waitUntil(8000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    private fun lab(rules: List<Json> = emptyList(), block: (CapApp) -> Unit) {
+    private fun sync(block: suspend () -> Unit) = runBlocking {
+        withContext(Dispatchers.Main) { block() }
+    }
+
+    private fun seedSession(sessionId: String, rows: List<Json>): File {
+        val file = File.createTempFile(sessionId, ".json", ui.activity.cacheDir)
+        val array = JSONArray()
+        rows.forEach { array.put(it) }
+        file.writeText(json("Version" to 1, "Rows" to array).toString())
+        Bridge.invoke("open", "Path" to file.path)
+        return file
+    }
+
+    @Test
+    fun replayCopyAndCompare() {
         val app = ui.activity.application as CapApp
-        val previous = app.setup
-        val oldRules = app.rules
-        try {
-            ui.runOnIdle {
-                app.tab = 0
-                app.breakTab = 0
-                app.guardTab = 0
-                app.rules = rules
-                app.configure(Setup("lab"))
-                app.start("debug")
-            }
-            block(app)
-        } finally {
-            ui.runOnIdle {
-                app.selected = ""
-                app.stop()
-                app.rules = oldRules
-                app.configure(previous)
-                app.tab = 0
+        val sessionId = "replayui01"
+        var seedFile: File? = null
+        LocalOrigin().use { origin ->
+            try {
+                val origBody = """{"page":"1","items":["oak","lime"]}"""
+                val row =
+                    json(
+                        "ID" to "replay_orig1",
+                        "Session" to sessionId,
+                        "At" to System.currentTimeMillis(),
+                        "Duration" to 15,
+                        "Source" to "本地 VPN",
+                        "App" to "dev.axiomcap.probe",
+                        "IP" to "127.0.0.1",
+                        "Port" to origin.port,
+                        "Host" to "127.0.0.1",
+                        "Protocol" to "HTTP/1.1",
+                        "Method" to "GET",
+                        "Path" to "/items?page=1",
+                        "State" to "已完成",
+                        "Code" to 200,
+                        "CanReplay" to true,
+                        "Request" to
+                            json(
+                                "Method" to "GET",
+                                "URL" to "http://127.0.0.1:${origin.port}/items?page=1",
+                                "Headers" to json("Accept" to JSONArray().put("application/json")),
+                                "Body" to "",
+                                "Size" to 0,
+                            ),
+                        "Response" to
+                            json(
+                                "Code" to 200,
+                                "Headers" to
+                                    json("Content-Type" to JSONArray().put("application/json")),
+                                "Body" to
+                                    Base64.encodeToString(origBody.toByteArray(), Base64.NO_WRAP),
+                                "Size" to origBody.length,
+                            ),
+                    )
+                seedFile = seedSession(sessionId, listOf(row))
+                sync {
+                    app.refresh()
+                    app.filterSession = sessionId
+                    app.category = 0
+                    app.filter = RecordFilter()
+                    app.selected = ""
+                }
+                waitText("/items?page=1")
+                ui.onNodeWithText("/items?page=1").performClick()
+                waitText("响应正文")
+                ui.onNodeWithText("历史").assertDoesNotExist()
+                ui.onNodeWithText("请求").performClick()
+                ui.onNodeWithText("正文为空", substring = true).assertExists()
+                ui.onNodeWithText("独立重放").performClick()
+                ui.onNodeWithContentDescription("参数值").performTextReplacement("2")
+                androidx.test.espresso.Espresso.closeSoftKeyboard()
+                ui.onNodeWithText("发送重放").assertIsDisplayed().performClick()
+                waitText("发送新请求")
+                ui.onNodeWithText("发送新请求").performClick()
+                waitText("3 处变化")
+                ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("items[1]"))
+                ui.onNodeWithText("items[1]").assertIsDisplayed()
+                assertTrue(origin.requests.contains("/items?page=2"))
+                ui.onNodeWithText("查看原记录").performClick()
+                waitText("/items?page=1")
+            } finally {
+                ui.runOnIdle {
+                    app.selected = ""
+                    app.filterSession = ""
+                    app.tab = 0
+                }
+                runCatching { Bridge.invoke("delete", "Session" to sessionId) }
+                sync { app.refresh() }
+                seedFile?.delete()
             }
         }
     }
 
     @Test
-    fun replayCopyAndCompare() = lab { app ->
-        ui.onNodeWithText("GET /items").performClick()
-        waitText("/items?page=1")
-        ui.onNodeWithText("/items?page=1").performClick()
-        waitText("响应正文")
-        ui.onNodeWithText("历史").assertDoesNotExist()
-        ui.onNodeWithText("请求").performClick()
-        ui.onNodeWithText("正文为空", substring = true).assertExists()
-        ui.onNodeWithText("独立重放").performClick()
-        ui.onNodeWithContentDescription("参数值").performTextReplacement("2")
-        androidx.test.espresso.Espresso.closeSoftKeyboard()
-        ui.onNodeWithText("发送重放").assertIsDisplayed().performClick()
-        waitText("发送新请求")
-        ui.onNodeWithText("发送新请求").performClick()
-        waitText("3 处变化")
-        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("items[1]"))
-        ui.onNodeWithText("items[1]").assertIsDisplayed()
-        assertTrue(app.receipt.contains("松树"))
-        ui.onNodeWithText("查看原记录").performClick()
-        waitText("/items?page=1")
-    }
-
-    @Test
-    fun expiredBreakpointPreservesUnsentText() =
-        lab(
-            listOf(
-                json("Enabled" to true, "Action" to "response", "Path" to "/items", "ID" to "break")
+    fun expiredBreakpointPreservesUnsentText() {
+        val app = ui.activity.application as CapApp
+        var live by mutableStateOf(true)
+        var closed by mutableStateOf(false)
+        val body = """{"page":"1","items":["oak","lime"]}"""
+        val hold =
+            json(
+                "ID" to "bp_expired_1",
+                "Method" to "GET",
+                "Path" to "/items?page=1",
+                "Host" to "api.example.test",
+                "Source" to "本地 VPN",
+                "State" to "等待响应",
+                "Ticket" to "tok_expired_1",
+                "Deadline" to (System.currentTimeMillis() + 60_000L),
+                "Response" to
+                    json(
+                        "Code" to 200,
+                        "Headers" to json("Content-Type" to JSONArray().put("application/json")),
+                        "Body" to Base64.encodeToString(body.toByteArray(), Base64.NO_WRAP),
+                        "Size" to body.length,
+                    ),
             )
-        ) { app ->
-            ui.onNodeWithText("GET /items").performClick()
-            ui.waitUntil(8000) { app.pending.isNotEmpty() }
-            ui.onNodeWithText("断点").performClick()
-            ui.onNodeWithText("/items?page=1").performClick()
+        try {
+            ui.runOnUiThread {
+                ui.activity.setContent {
+                    MaterialTheme(colorScheme = theme) {
+                        if (closed) Workspace(app)
+                        else ExchangeEditor(app, hold, replay = false, live = live) { closed = true }
+                    }
+                }
+            }
             waitText("响应尚未交付")
             ui.onNodeWithContentDescription("编辑正文").performTextReplacement("[")
             ui.onNodeWithText("JSON 无效").assertExists()
             ui.onNodeWithContentDescription("编辑正文").performTextReplacement("[123]")
             ui.onNodeWithText("JSON 有效").assertExists()
-            ui.runOnIdle { app.stop() }
+            ui.runOnIdle { live = false }
             waitText("已失效")
             ui.onNodeWithText("修改后放行").assertDoesNotExist()
             ui.onNodeWithContentDescription("编辑正文").assertDoesNotExist()
             ui.onNodeWithText("[123]").assertExists()
             ui.onNodeWithText("返回等待队列").performClick()
             ui.onNodeWithText("暂无等待中的断点").assertExists()
+        } finally {
+            ui.runOnIdle {
+                app.tab = 0
+                app.breakTab = 0
+                app.filterSession = ""
+            }
         }
+    }
 
     @Test
-    fun guardKeepsPathRuleEnabledButSuspended() =
-        lab(
-            listOf(
-                json(
-                    "Enabled" to true,
-                    "Action" to "block",
-                    "Path" to "/ads",
-                    "Name" to "path",
-                    "ID" to "r1",
-                )
-            )
-        ) { app ->
+    fun guardKeepsPathRuleEnabledButSuspended() {
+        val app = ui.activity.application as CapApp
+        val oldRules = app.rules
+        try {
             ui.runOnIdle {
-                app.start("guard")
+                app.rules =
+                    listOf(
+                        json(
+                            "Enabled" to true,
+                            "Action" to "block",
+                            "Path" to "/ads",
+                            "Name" to "path",
+                            "ID" to "r1",
+                        )
+                    )
+                app.mode = "guard"
                 app.tab = 2
+                app.guardTab = 0
             }
             ui.onNodeWithText("已启用 · 暂挂").assertIsDisplayed()
             ui.onNodeWithContentDescription("path").assertIsOn().assertIsNotEnabled()
             ui.onNodeWithText("命中记录", substring = true).performClick()
             ui.onNodeWithContentDescription("返回").assertDoesNotExist()
+        } finally {
+            ui.runOnIdle {
+                app.mode = "off"
+                app.rules = oldRules
+                app.tab = 0
+                app.guardTab = 0
+            }
         }
+    }
 
     @Test
     fun combinedFilterMatchesAcrossDimensions() {
@@ -170,7 +263,7 @@ class WorkspaceTest {
     }
 
     @Test
-    fun labEntryPreservesVpnSetupAndShowsScope() {
+    fun settingsPreservesVpnSetupAndNormalizesLegacyBackend() {
         val app = ui.activity.application as CapApp
         val original = app.setup
         val vpn = Setup("vpn", target = "dev.axiomcap.probe", host = "api.test", protect = false)
@@ -181,37 +274,20 @@ class WorkspaceTest {
                 app.tab = 0
                 app.guardTab = 0
             }
-            // 1. Quick-entry lab does not overwrite VPN config and restores it on stop.
-            ui.onNodeWithText("无需 VPN").performClick()
-            ui.waitUntil(5000) { app.debug && app.setup.lab }
-            assertEquals("", app.config("debug").str("Target"))
-            assertEquals("", app.config("debug").str("TLSHost"))
-            ui.onNodeWithText("停止").performClick()
-            waitText("结束抓包并返回防护")
-            ui.onNodeWithText("本机实验模式下，防护仅作用于内置测试客户端", substring = true).assertIsDisplayed()
-            ui.onNodeWithText("结束抓包并返回防护").performClick()
-            ui.waitUntil(5000) { app.mode == "guard" && app.tab == 2 && app.guardTab == 0 }
-            ui.onNodeWithText("仅内置客户端", substring = true).assertIsDisplayed()
-            ui.runOnIdle { app.tab = 0 }
-            waitText("本机实验防护中")
-            ui.onNodeWithText("防护仅作用于内置测试客户端", substring = true).assertIsDisplayed()
-            ui.runOnIdle { app.stop() }
-            assertEquals(vpn, app.setup)
-
-            // 2. Switching to lab via Settings preserves target, host, and protect when returning to VPN.
-            ui.runOnIdle { app.tab = 0 }
-            ui.onNodeWithContentDescription("采集设置").performClick()
-            waitText("本机实验")
-            ui.onNodeWithText("本机实验").performClick()
-            ui.onNodeWithText("仅保存").performClick()
-            ui.waitUntil(5000) { app.setup.lab }
-            assertEquals(vpn.copy(backend = "lab"), app.setup)
+            ui.onNodeWithText("导入明文记录").assertIsDisplayed()
+            ui.onNodeWithText("本机实验").assertDoesNotExist()
+            ui.onNodeWithText("无需 VPN").assertDoesNotExist()
 
             ui.onNodeWithContentDescription("采集设置").performClick()
             waitText("本地 VPN")
-            ui.onNodeWithText("本地 VPN").performClick()
+            ui.onNodeWithText("本机实验").assertDoesNotExist()
+            ui.onNodeWithText("调试代理 (MITM)").assertIsDisplayed()
             ui.onNodeWithText("仅保存").performClick()
-            ui.waitUntil(5000) { !app.setup.lab }
+            assertEquals(vpn, app.setup)
+            assertEquals("dev.axiomcap.probe", app.config("debug").str("Target"))
+            assertEquals("api.test", app.config("debug").str("TLSHost"))
+
+            ui.runOnIdle { app.configure(vpn.copy(backend = "lab")) }
             assertEquals(vpn, app.setup)
         } finally {
             ui.runOnIdle {
@@ -323,7 +399,7 @@ class WorkspaceTest {
             json(
                 "Method" to "GET",
                 "Protocol" to "HTTP/1.1",
-                "Host" to "lab.axiom.test",
+                "Host" to "api.example.test",
                 "Path" to "/ads",
                 "State" to "已阻断",
                 "Code" to 0,
@@ -333,7 +409,7 @@ class WorkspaceTest {
             json(
                 "Method" to "GET",
                 "Protocol" to "HTTP/1.1",
-                "Host" to "lab.axiom.test",
+                "Host" to "api.example.test",
                 "Path" to "/feed",
                 "State" to "已完成",
                 "Code" to 200,
@@ -346,24 +422,108 @@ class WorkspaceTest {
         assertFalse(RecordFilter(status = 2).matches(blocked, 0))
         assertTrue(RecordFilter(status = 2).matches(ok, 0))
 
-        lab(
-            listOf(
-                json(
-                    "Enabled" to true,
-                    "Action" to "block",
-                    "Path" to "/ads",
-                    "Name" to "block-ads",
-                    "ID" to "b1",
-                )
+        val app = ui.activity.application as CapApp
+        val sessionId = "blockedui01"
+        val now = System.currentTimeMillis()
+        val blockedBody = "AxiomCap: 已阻断\n"
+        val seedFile =
+            seedSession(
+                sessionId,
+                listOf(
+                    json(
+                        "ID" to "blk_ads",
+                        "Session" to sessionId,
+                        "At" to now,
+                        "Duration" to 2,
+                        "Source" to "本地 VPN",
+                        "App" to "dev.axiomcap.probe",
+                        "IP" to "10.0.2.2",
+                        "Port" to 8888,
+                        "Host" to "api.example.test",
+                        "Protocol" to "HTTP/1.1",
+                        "Method" to "GET",
+                        "Path" to "/ads",
+                        "State" to "已阻断",
+                        "RuleID" to "b1",
+                        "RuleName" to "block-ads",
+                        "Hits" to
+                            JSONArray()
+                                .put(
+                                    json(
+                                        "ID" to "b1",
+                                        "Name" to "block-ads",
+                                        "Action" to "block",
+                                    )
+                                ),
+                        "Code" to 0,
+                        "DeliveredCode" to 403,
+                        "Request" to
+                            json(
+                                "Method" to "GET",
+                                "URL" to "http://api.example.test/ads",
+                                "Headers" to json(),
+                                "Body" to "",
+                                "Size" to 0,
+                            ),
+                        "Delivered" to
+                            json(
+                                "Code" to 403,
+                                "Headers" to
+                                    json(
+                                        "Content-Type" to
+                                            JSONArray().put("text/plain; charset=utf-8")
+                                    ),
+                                "Body" to
+                                    Base64.encodeToString(
+                                        blockedBody.toByteArray(),
+                                        Base64.NO_WRAP,
+                                    ),
+                                "Size" to blockedBody.toByteArray().size,
+                            ),
+                    ),
+                    json(
+                        "ID" to "ok_items",
+                        "Session" to sessionId,
+                        "At" to now + 10,
+                        "Duration" to 12,
+                        "Source" to "本地 VPN",
+                        "App" to "dev.axiomcap.probe",
+                        "IP" to "10.0.2.2",
+                        "Port" to 8888,
+                        "Host" to "api.example.test",
+                        "Protocol" to "HTTP/1.1",
+                        "Method" to "GET",
+                        "Path" to "/items?page=1",
+                        "State" to "已完成",
+                        "Code" to 200,
+                        "DeliveredCode" to 0,
+                        "Request" to
+                            json(
+                                "Method" to "GET",
+                                "URL" to "http://api.example.test/items?page=1",
+                                "Headers" to json(),
+                                "Body" to "",
+                                "Size" to 0,
+                            ),
+                        "Response" to
+                            json(
+                                "Code" to 200,
+                                "Headers" to
+                                    json("Content-Type" to JSONArray().put("application/json")),
+                                "Body" to Base64.encodeToString("[]".toByteArray(), Base64.NO_WRAP),
+                                "Size" to 2,
+                            ),
+                    ),
+                ),
             )
-        ) { app ->
-            ui.onNodeWithText("GET /ads").performClick()
-            waitText("/ads")
-            ui.onNodeWithText("GET /items").performClick()
-            waitText("/items?page=1")
-
+        try {
+            sync {
+                app.refresh()
+                app.filterSession = sessionId
+                app.category = 0
+                app.filter = RecordFilter(status = 4)
+            }
             // 4xx filter includes locally blocked /ads and excludes 200 /items.
-            ui.runOnIdle { app.filter = RecordFilter(status = 4) }
             waitText("/ads")
             ui.onNodeWithText("本地 403", substring = true).assertIsDisplayed()
             ui.onNodeWithText("/items?page=1").assertDoesNotExist()
@@ -382,55 +542,101 @@ class WorkspaceTest {
             }
             waitText("/ads")
             ui.onNodeWithText("/items?page=1").assertDoesNotExist()
-            ui.runOnIdle { app.category = 0 }
+        } finally {
+            ui.runOnIdle {
+                app.selected = ""
+                app.filterSession = ""
+                app.filter = RecordFilter()
+                app.category = 0
+            }
+            runCatching { Bridge.invoke("delete", "Session" to sessionId) }
+            sync { app.refresh() }
+            seedFile.delete()
         }
     }
 
     @Test
     fun archiveUpdatePreservesEvictedRecords() {
         val app = ui.activity.application as CapApp
-        val original = app.setup
-        fun sync(block: suspend () -> Unit) = runBlocking {
-            withContext(Dispatchers.Main) { block() }
-        }
-        val config = json("Mode" to "debug", "Backend" to "lab", "Rules" to JSONArray())
-        Bridge.invoke("switch", "Config" to config)
-        val session = Bridge.invoke("snapshot").str("Session")
-        try {
-            repeat(500) { i -> Bridge.invoke("sample", "Path" to "/items?page=$i") }
-            Bridge.invoke("switch", "Config" to json("Mode" to "off"))
-            sync {
-                app.refresh()
-                app.save(session)
-            }
-            val beforeFile = app.saved.first { it.session == session }.file
-            val beforeIds =
-                Json(beforeFile.readText()).getJSONArray("Rows").objects().map { it.str("ID") }
-            assertEquals(500, beforeIds.size)
+        val sessionId = "evictmerge01"
+        val base = System.currentTimeMillis()
+        var seedFile: File? = null
+        LocalOrigin().use { origin ->
+            try {
+                val respBody = Base64.encodeToString("""{"page":"1","items":["oak"]}""".toByteArray(), Base64.NO_WRAP)
+                val rows =
+                    (0 until 500).map { i ->
+                        json(
+                            "ID" to "evict_$i",
+                            "Session" to sessionId,
+                            "At" to base + i,
+                            "Duration" to 5,
+                            "Source" to "本地 VPN",
+                            "App" to "dev.axiomcap.probe",
+                            "IP" to "127.0.0.1",
+                            "Port" to origin.port,
+                            "Host" to "127.0.0.1",
+                            "Protocol" to "HTTP/1.1",
+                            "Method" to "GET",
+                            "Path" to "/items?page=$i",
+                            "State" to "已完成",
+                            "Code" to 200,
+                            "CanReplay" to true,
+                            "Request" to
+                                json(
+                                    "Method" to "GET",
+                                    "URL" to "http://127.0.0.1:${origin.port}/items?page=$i",
+                                    "Headers" to json(),
+                                    "Body" to "",
+                                    "Size" to 0,
+                                ),
+                            "Response" to
+                                json(
+                                    "Code" to 200,
+                                    "Headers" to
+                                        json("Content-Type" to JSONArray().put("application/json")),
+                                    "Body" to respBody,
+                                    "Size" to 28,
+                                ),
+                        )
+                    }
+                seedFile = seedSession(sessionId, rows)
+                sync {
+                    app.refresh()
+                    app.save(sessionId)
+                }
+                val beforeFile = app.saved.first { it.session == sessionId }.file
+                val beforeIds =
+                    Json(beforeFile.readText()).getJSONArray("Rows").objects().map { it.str("ID") }
+                assertEquals(500, beforeIds.size)
 
-            val origin = Bridge.invoke("detail", "ID" to beforeIds.last())
-            val copy =
-                origin
-                    .getJSONObject("Request")
-                    .copy()
-                    .put("URL", "http://lab.axiom.test/items?page=501")
-            val child = Bridge.invoke("replay", "Original" to origin, "Edit" to copy).str("ID")
-            ui.waitUntil(5000) { Bridge.invoke("detail", "ID" to child).str("State") == "已完成" }
-            sync {
-                app.refresh()
-                app.save(session)
-            }
-            val afterFile = app.saved.first { it.session == session }.file
-            val afterIds =
-                Json(afterFile.readText()).getJSONArray("Rows").objects().map { it.str("ID") }
-            assertEquals(501, afterIds.size)
-            assertTrue(afterIds.contains(child))
-            assertEquals(emptySet<String>(), beforeIds.toSet() - afterIds.toSet())
-        } finally {
-            ui.runOnIdle {
-                app.stop()
-                app.remove(session)
-                app.configure(original)
+                val originRow = Bridge.invoke("detail", "ID" to beforeIds.last())
+                val copy =
+                    originRow
+                        .getJSONObject("Request")
+                        .copy()
+                        .put("URL", "http://127.0.0.1:${origin.port}/items?page=501")
+                val child =
+                    Bridge.invoke("replay", "Original" to originRow, "Edit" to copy).str("ID")
+                ui.waitUntil(5000) {
+                    Bridge.invoke("detail", "ID" to child).str("State") == "已完成"
+                }
+                sync {
+                    app.refresh()
+                    app.save(sessionId)
+                }
+                val afterFile = app.saved.first { it.session == sessionId }.file
+                val afterIds =
+                    Json(afterFile.readText()).getJSONArray("Rows").objects().map { it.str("ID") }
+                assertEquals(501, afterIds.size)
+                assertTrue(afterIds.contains(child))
+                assertEquals(emptySet<String>(), beforeIds.toSet() - afterIds.toSet())
+            } finally {
+                ui.runOnIdle {
+                    app.stop()
+                    app.remove(sessionId)
+                }
+                seedFile?.delete()
             }
         }
     }

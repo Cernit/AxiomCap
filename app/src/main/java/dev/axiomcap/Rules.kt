@@ -81,9 +81,7 @@ fun Rules(app: CapApp, settings: () -> Unit, change: (String) -> Unit, edit: (Js
                     IconLine(Glyph.ShieldCheck, Ink, 21)
                     Label(
                         when {
-                            guard && app.setup.lab -> "实验防护中 · 仅内置客户端"
                             guard -> "防护中"
-                            app.debug && app.setup.protect && app.setup.lab -> "抓包期间防护中 · 仅内置客户端"
                             app.debug && app.setup.protect -> "抓包期间防护中"
                             else -> "防护未启动"
                         },
@@ -106,9 +104,6 @@ fun Rules(app: CapApp, settings: () -> Unit, change: (String) -> Unit, edit: (Js
                 Gap(6)
                 Note(
                     when {
-                        app.setup.lab && (guard || app.debug && app.setup.protect) ->
-                            "当前为本机实验，防护仅作用于内置测试客户端，不接管其他应用流量。" +
-                                if (app.debug) "调试期间按采集设置执行防护规则。" else "只记录命中信息，不保存请求或响应正文。"
                         app.debug -> "作用于${app.setup.scope}。调试期间按采集设置执行防护规则。"
                         guard -> "作用于${app.setup.scope}。只记录命中信息，不保存请求或响应正文。"
                         else -> "当前配置：${app.setup.title} · ${app.setup.scope}。只记录命中信息，不保存请求或响应正文。"
@@ -303,7 +298,7 @@ private fun Queue(app: CapApp, pending: List<Json>) {
     LazyColumn(Modifier.fillMaxSize()) {
         if (pending.isEmpty())
             item {
-                Empty(Glyph.Break, "暂无等待中的断点", "命中后最多等待 60 秒，超时自动终止。\n后台通知适用于本地 VPN。") {
+                Empty(Glyph.Break, "暂无等待中的断点", "切换应用后，可从后台通知直接返回这里。\n命中后最多等待 60 秒，超时自动终止。") {
                     Act("查看断点规则", Modifier.widthIn(min = 160.dp), Style.Alt) { app.breakTab = 1 }
                 }
             }
@@ -376,7 +371,7 @@ private fun Queue(app: CapApp, pending: List<Json>) {
                     }
                 }
                 Gap(20)
-                Note("每条请求最多等待 60 秒，超时自动终止。后台通知适用于本地 VPN。")
+                Note("切换应用后，可从后台通知直接返回这里。每条请求最多等待 60 秒，超时自动终止。")
             }
         }
     }
@@ -624,15 +619,10 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
             if (extra || header != "")
                 InfoRow("请求头", header.ifEmpty { "不限" }, true) { edit("请求头", header) }
             if (extra || editing) InfoRow("规则名", name.ifEmpty { "自动生成" }) { edit("规则名", name) }
-            HLine(Modifier.padding(horizontal = 10.dp)) {
-                if (!extra) Link("添加条件", icon = Glyph.Plus) { extra = true }
-                if (app.setup.lab && target != LAB)
-                    Link("填入本机实验目标") {
-                        host = "lab.axiom.test"
-                        target = LAB
-                        ip = ""
-                    }
-            }
+            if (!extra)
+                Box(Modifier.padding(horizontal = 10.dp)) {
+                    Link("添加条件", icon = Glyph.Plus) { extra = true }
+                }
             Gap(16)
             if (bp) Note("保存后，请在目标应用中重新发起请求。仅可解析且完整的 HTTP/1.x 交换可以暂停。")
             else {

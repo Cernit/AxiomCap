@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -257,79 +256,4 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn) {
 			return
 		}
 	}
-}
-func (e *Engine) startLab() error {
-	if e.labAddress != "" {
-		return nil
-	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return err
-	}
-	e.labAddress = listener.Addr().String()
-	srv := &http.Server{ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("X-Axiom-Lab", "origin")
-		page := r.URL.Query().Get("page")
-		if page == "" {
-			page = "1"
-		}
-		items := `["松树","银杏"]`
-		if page == "2" {
-			items = `["枫树","白桦"]`
-		}
-		if strings.HasPrefix(r.URL.Path, "/ads") {
-			items = `["演示广告"]`
-		}
-		fmt.Fprintf(w, `{"page":%q,"items":%s}`, page, items)
-	})}
-	go srv.Serve(listener)
-	return nil
-}
-
-type labClient struct {
-	net.Conn
-	traffic *trafficCounters
-}
-
-func (c labClient) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	c.traffic.down.Add(int64(n))
-	return n, err
-}
-
-func (c labClient) Write(p []byte) (int, error) {
-	n, err := c.Conn.Write(p)
-	c.traffic.up.Add(int64(n))
-	return n, err
-}
-
-func (e *Engine) sample(path string) (string, error) {
-	c, session, ctx := e.config()
-	if c.Mode == "off" || c.Backend != "lab" {
-		return "", fmt.Errorf("请先开启本机实验")
-	}
-	client, server := net.Pipe()
-	defer client.Close()
-	f := flow{Connection: uid(), App: "dev.axiomcap.lab", IP: "127.0.0.1", Host: "lab.axiom.test", Source: "本机实验"}
-	raw := &bufferedConn{Conn: server, reader: server, closed: make(chan struct{})}
-	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
-	defer stop()
-	go e.serve(ctx, raw, e.handler(f, e.labAddress, false, session))
-	req, err := http.NewRequest("GET", "http://lab.axiom.test"+path, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Close = true
-	client = labClient{client, e.counters()}
-	if err = req.Write(client); err != nil {
-		return "", err
-	}
-	resp, err := http.ReadResponse(bufio.NewReader(client), req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
-	return fmt.Sprintf("客户端收到 %d · %s", resp.StatusCode, b), err
 }

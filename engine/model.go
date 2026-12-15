@@ -86,7 +86,6 @@ type Engine struct {
 	pending       map[string]waiting
 	used, dropped int
 	timeout       time.Duration
-	labAddress    string
 }
 
 func newEngine() *Engine {

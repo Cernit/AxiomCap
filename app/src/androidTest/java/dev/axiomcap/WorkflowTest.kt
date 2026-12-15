@@ -4,36 +4,105 @@ import android.util.Base64
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.BufferedReader
 import java.io.File
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
 import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+internal class LocalOrigin : AutoCloseable {
+    private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+    val port: Int = server.localPort
+    val requests = CopyOnWriteArrayList<String>()
+    private val worker =
+        Thread {
+                while (!server.isClosed) {
+                    val socket = runCatching { server.accept() }.getOrNull() ?: break
+                    Thread { handle(socket) }.start()
+                }
+            }
+            .apply {
+                isDaemon = true
+                start()
+            }
+
+    private fun handle(socket: Socket) {
+        socket.use { s ->
+            s.soTimeout = 5000
+            val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+            val requestLine = reader.readLine() ?: return
+            val target = requestLine.split(" ").getOrNull(1) ?: "/"
+            requests.add(target)
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+            }
+            val page = target.substringAfter("page=", "1").substringBefore("&")
+            val items = if (page == "2") """["pine","fir"]""" else """["oak","lime"]"""
+            val body = """{"page":"$page","items":$items}""".toByteArray(Charsets.UTF_8)
+            val header =
+                "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${body.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+            s.getOutputStream().write(header.toByteArray(Charsets.UTF_8))
+            s.getOutputStream().write(body)
+            s.getOutputStream().flush()
+        }
+    }
+
+    override fun close() {
+        runCatching { server.close() }
+        worker.interrupt()
+    }
+}
+
 @RunWith(AndroidJUnit4::class)
 class WorkflowTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun labScreen() {
+    fun realCaptureModesAndNoBuiltInClient() {
         val app = ui.activity.application as CapApp
-        val original = app.setup
         try {
             ui.runOnIdle {
-                app.configure(Setup("lab"))
-                app.start("debug")
+                app.stop()
+                app.selected = ""
+                app.filterSession = ""
                 app.tab = 0
             }
-            ui.onNodeWithText("GET /ads").performClick()
-            ui.waitUntil(5000) { app.receipt.startsWith("客户端收到") }
-            ui.onNodeWithText("客户端收到", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("导入明文记录").assertIsDisplayed()
+            ui.onNodeWithText("本机实验").assertDoesNotExist()
+            ui.onNodeWithText("无需 VPN").assertDoesNotExist()
+
+            ui.onNodeWithContentDescription("采集设置").performClick()
+            ui.onNodeWithText("本地 VPN").assertIsDisplayed()
+            ui.onNodeWithText("eBPF 旁路").assertIsDisplayed()
+            ui.onNodeWithText("原始包旁路").assertIsDisplayed()
+            ui.onNodeWithText("调试代理 (MITM)").assertIsDisplayed()
+            ui.onNodeWithText("本机实验").assertDoesNotExist()
+
+            ui.onNodeWithText("设备信息").performClick()
+            ui.onNodeWithText("可用采集方式").assertIsDisplayed()
+            ui.onNodeWithText("本机实验", substring = true).assertDoesNotExist()
+
+            assertThrows(IllegalStateException::class.java) {
+                Bridge.invoke("switch", "Config" to json("Mode" to "debug", "Backend" to "lab"))
+            }
+            assertThrows(IllegalStateException::class.java) {
+                Bridge.invoke("sample", "Path" to "/items?page=1")
+            }
         } finally {
             ui.runOnIdle {
                 app.stop()
-                app.configure(original)
+                app.tab = 0
             }
         }
     }
@@ -56,13 +125,7 @@ class WorkflowTest {
     }
 
     @Test
-    fun captureEditArchiveReplay() {
-        val rule =
-            json("Enabled" to true, "Action" to "response", "Path" to "/items", "ID" to "pause")
-        val setup = json("Mode" to "debug", "Backend" to "lab", "Rules" to JSONArray().put(rule))
-        fun stop() {
-            Bridge.invoke("switch", "Config" to json("Mode" to "off"))
-        }
+    fun archiveReloadAndIndependentReplay() {
         fun waitFor(predicate: (Json) -> Boolean): Json {
             repeat(100) {
                 Bridge.invoke("snapshot")
@@ -76,50 +139,93 @@ class WorkflowTest {
             }
             error("record did not reach expected state")
         }
-        val file = File.createTempFile("roundtrip", ".json", ui.activity.cacheDir)
-        try {
-            Bridge.invoke("switch", "Config" to setup)
-            val call =
-                CompletableFuture.supplyAsync { Bridge.invoke("sample", "Path" to "/items?page=1") }
-            val row = waitFor { it.ticket() }
-            assertFalse(call.isDone)
-            val edited =
-                json(
-                    "Code" to 200,
-                    "Body" to Base64.encodeToString("[]".toByteArray(), Base64.NO_WRAP),
+        val sessionId = "workflow_replay01"
+        val rowId = "wf_row01"
+        val seedFile = File.createTempFile("seed", ".json", ui.activity.cacheDir)
+        val archiveFile = File.createTempFile("roundtrip", ".json", ui.activity.cacheDir)
+        LocalOrigin().use { origin ->
+            try {
+                val origBody = """{"page":"1","items":["oak","lime"]}"""
+                val editedBody = "[]"
+                val row =
+                    json(
+                        "ID" to rowId,
+                        "Session" to sessionId,
+                        "At" to System.currentTimeMillis(),
+                        "Duration" to 12,
+                        "Source" to "本地 VPN",
+                        "App" to "dev.axiomcap.probe",
+                        "IP" to "127.0.0.1",
+                        "Port" to origin.port,
+                        "Host" to "127.0.0.1",
+                        "Protocol" to "HTTP/1.1",
+                        "Method" to "GET",
+                        "Path" to "/items?page=1",
+                        "State" to "已修改",
+                        "ResponseAction" to "修改放行",
+                        "Code" to 200,
+                        "DeliveredCode" to 200,
+                        "CanReplay" to true,
+                        "Request" to
+                            json(
+                                "Method" to "GET",
+                                "URL" to "http://127.0.0.1:${origin.port}/items?page=1",
+                                "Headers" to json("Accept" to JSONArray().put("application/json")),
+                                "Body" to "",
+                                "Size" to 0,
+                            ),
+                        "Response" to
+                            json(
+                                "Code" to 200,
+                                "Headers" to
+                                    json("Content-Type" to JSONArray().put("application/json")),
+                                "Body" to
+                                    Base64.encodeToString(origBody.toByteArray(), Base64.NO_WRAP),
+                                "Size" to origBody.length,
+                            ),
+                        "Delivered" to
+                            json(
+                                "Code" to 200,
+                                "Headers" to
+                                    json("Content-Type" to JSONArray().put("application/json")),
+                                "Body" to
+                                    Base64.encodeToString(editedBody.toByteArray(), Base64.NO_WRAP),
+                                "Size" to editedBody.length,
+                            ),
+                    )
+                seedFile.writeText(json("Version" to 1, "Rows" to JSONArray().put(row)).toString())
+                Bridge.invoke("open", "Path" to seedFile.path)
+                archiveFile.writeBytes(Bridge.bytes("archive", "Session" to sessionId))
+                Bridge.invoke("delete", "Session" to sessionId)
+                Bridge.invoke("open", "Path" to archiveFile.path)
+
+                val stored = Bridge.invoke("detail", "ID" to rowId)
+                assertNotEquals(
+                    stored.getJSONObject("Delivered").str("Body"),
+                    stored.getJSONObject("Response").str("Body"),
                 )
-            Bridge.invoke(
-                "resolve",
-                "Action" to "修改放行",
-                "Token" to row.str("Ticket"),
-                "Edit" to edited,
-            )
-            assertTrue(call.get(5, TimeUnit.SECONDS).str("Result").endsWith("[]"))
-            stop()
-            val id = row.str("Session")
-            file.writeBytes(Bridge.bytes("archive", "Session" to id))
-            Bridge.invoke("delete", "Session" to id)
-            Bridge.invoke("open", "Path" to file.path)
-            val stored = Bridge.invoke("detail", "ID" to row.str("ID"))
-            assertNotEquals(
-                stored.getJSONObject("Delivered").str("Body"),
-                stored.getJSONObject("Response").str("Body"),
-            )
-            val copy =
-                stored
-                    .getJSONObject("Request")
-                    .copy()
-                    .put("URL", "http://lab.axiom.test/items?page=2")
-            val child = Bridge.invoke("replay", "Original" to stored, "Edit" to copy)
-            val result = waitFor { it.str("ID") == child.str("ID") && it.str("State") == "已完成" }
-            assertEquals(row.str("ID"), result.str("Parent"))
-            val detail = Bridge.invoke("detail", "ID" to result.str("ID"))
-            val body =
-                String(Base64.decode(detail.getJSONObject("Response").str("Body"), Base64.DEFAULT))
-            assertEquals("2", Json(body).str("page"))
-        } finally {
-            file.delete()
-            stop()
+                val copy =
+                    stored
+                        .getJSONObject("Request")
+                        .copy()
+                        .put("URL", "http://127.0.0.1:${origin.port}/items?page=2")
+                val child = Bridge.invoke("replay", "Original" to stored, "Edit" to copy)
+                val result = waitFor {
+                    it.str("ID") == child.str("ID") && it.str("State") == "已完成"
+                }
+                assertEquals(rowId, result.str("Parent"))
+                val detail = Bridge.invoke("detail", "ID" to result.str("ID"))
+                val body =
+                    String(
+                        Base64.decode(detail.getJSONObject("Response").str("Body"), Base64.DEFAULT)
+                    )
+                assertEquals("2", Json(body).str("page"))
+                assertTrue(origin.requests.contains("/items?page=2"))
+            } finally {
+                runCatching { Bridge.invoke("delete", "Session" to sessionId) }
+                seedFile.delete()
+                archiveFile.delete()
+            }
         }
     }
 }

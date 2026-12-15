@@ -453,11 +453,7 @@ func (e *Engine) replay(parent Exchange, m *Message) (string, error) {
 		req, err := requestFrom(ctx, m)
 		var resp *http.Response
 		if err == nil {
-			address := ""
-			if (parent.Source == "本机实验" || parent.Host == "lab.axiom.test") && u.Host == "lab.axiom.test" && u.Scheme == "http" {
-				address = e.labAddress
-			}
-			resp, err = transport(address).RoundTrip(req)
+			resp, err = transport("").RoundTrip(req)
 		}
 		if err == nil {
 			defer resp.Body.Close()

@@ -65,14 +65,10 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			e.switchMode(c)
 			return nil, nil
 		}
-		if c.Backend == "lab" {
-			if err := e.startLab(); err != nil {
-				return nil, err
-			}
-			e.switchMode(c)
-			return nil, nil
+		if c.Backend != "vpn" {
+			return nil, fmt.Errorf("当前版本仅支持本地 VPN")
 		}
-		if cmd.FD < 0 || c.Backend != "vpn" {
+		if cmd.FD <= 0 {
 			return nil, fmt.Errorf("VPN 未建立")
 		}
 		file := os.NewFile(uintptr(cmd.FD), "tun")
@@ -146,19 +142,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		if cmd.Original == nil {
 			return nil, errors.New("缺少原始记录")
 		}
-		if cmd.Original.Source == "本机实验" || cmd.Original.Host == "lab.axiom.test" {
-			lifecycle.Lock()
-			err := e.startLab()
-			lifecycle.Unlock()
-			if err != nil {
-				return nil, err
-			}
-		}
 		id, err := e.replay(*cmd.Original, cmd.Edit)
 		return map[string]string{"ID": id}, err
-	case "sample":
-		s, err := e.sample(cmd.Path)
-		return map[string]string{"Result": s}, err
 	case "meta":
 		data, err := os.ReadFile(cmd.Path)
 		if err != nil {

@@ -24,7 +24,6 @@ fun appName(id: String): String {
     val pm = LocalContext.current.packageManager
     return remember(id) {
         when (id) {
-            LAB -> "内置测试客户端"
             "" -> "全部应用"
             else ->
                 runCatching { pm.getApplicationLabel(pm.getApplicationInfo(id, 0)).toString() }
@@ -33,7 +32,7 @@ fun appName(id: String): String {
     }
 }
 
-@Composable fun Setup.displayName() = appName(if (lab) LAB else target)
+@Composable fun Setup.displayName() = appName(target)
 
 fun elapsed(start: Long, now: Long = System.currentTimeMillis()): String {
     val sec = ((now - start) / 1000).coerceAtLeast(0)
@@ -114,7 +113,7 @@ fun Traffic(
                         ) {
                             VerticalDivider(Modifier.height(12.dp), color = Line)
                             IconLine(Glyph.ShieldCheck, Body, 14)
-                            Label(if (app.setup.lab) "仅内置防护" else "防护中", size = 13, color = Body)
+                            Label("防护中", size = 13, color = Body)
                         }
                     }
                 }
@@ -126,7 +125,6 @@ fun Traffic(
                 return
             }
             CaptureStatus(app) { change("off") }
-            if (app.setup.lab) Lab(app)
         }
         Tabs(
             listOf("全部  ${rows.size}", "HTTP", "连接", "已阻断"),
@@ -150,7 +148,7 @@ fun Traffic(
         if (app.dropped > 0) Note("内存容量有限，已移出 ${app.dropped} 条记录", true)
         val multi =
             rows.filter { it.str("Parent").isEmpty() }.map { it.str("App") }.distinct().size > 1 ||
-                (!history && !app.setup.lab && app.setup.target.isEmpty())
+                (!history && app.setup.target.isEmpty())
         LazyColumn(Modifier.fillMaxSize()) {
             if (matches.isEmpty())
                 item {
@@ -166,13 +164,10 @@ fun Traffic(
                         Empty(
                             Glyph.Activity,
                             if (waiting) "正在等待第一条记录" else "没有匹配的记录",
-                            when {
-                                !waiting -> "试试更改筛选条件"
-                                app.setup.lab -> "选择上方的请求开始实验。"
-                                else -> "在 ${app.setup.displayName()} 中发起请求即可。\n切换应用后，抓包会在后台继续。"
-                            },
+                            if (waiting) "在 ${app.setup.displayName()} 中发起请求即可。\n切换应用后，抓包会在后台继续。"
+                            else "试试更改筛选条件",
                         ) {
-                            if (waiting && !app.setup.lab && app.setup.target.isNotEmpty()) {
+                            if (waiting && app.setup.target.isNotEmpty()) {
                                 Act(
                                     "打开 ${app.setup.displayName()}",
                                     Modifier.widthIn(min = 188.dp),
@@ -211,7 +206,6 @@ private fun Idle(app: CapApp, change: (String) -> Unit, importSample: () -> Unit
             Label(
                 when {
                     app.busy -> "正在启动"
-                    guard && app.setup.lab -> "本机实验防护中"
                     guard -> "日常防护中"
                     else -> "已全部停止"
                 },
@@ -221,11 +215,8 @@ private fun Idle(app: CapApp, change: (String) -> Unit, importSample: () -> Unit
         }
         Gap(8)
         Note(
-            when {
-                guard && app.setup.lab -> "防护仅作用于内置测试客户端，不接管其他应用流量。只记录规则命中信息，不保存请求或响应正文。"
-                guard -> "作用于${app.setup.scope}。只记录规则命中信息，不保存请求或响应正文。"
-                else -> "当前未采集流量，也未执行防护规则。"
-            }
+            if (guard) "作用于${app.setup.scope}。只记录规则命中信息，不保存请求或响应正文。"
+            else "当前未采集流量，也未执行防护规则。"
         )
         Gap(22)
         HLine(Modifier.fillMaxWidth().gutter(), 12) {
@@ -241,7 +232,6 @@ private fun Idle(app: CapApp, change: (String) -> Unit, importSample: () -> Unit
                 if (guard) app.tab = 2 else change("guard")
             }
         }
-        if (guard && app.setup.lab) Lab(app)
         Gap(32)
         DividerLine(false)
         Gap(14)
@@ -261,27 +251,7 @@ private fun Idle(app: CapApp, change: (String) -> Unit, importSample: () -> Unit
         recent.forEach { SessionRow(app, it, true) }
         Gap(16)
         Section("快捷入口")
-        if (!guard)
-            InfoRow("本机实验", "无需 VPN", icon = Glyph.FlaskConical, color = Muted) {
-                app.enterLab()
-            }
         InfoRow("导入明文记录", "HTTP/1.x", icon = Glyph.Import, color = Muted, click = importSample)
-    }
-}
-
-@Composable
-private fun Lab(app: CapApp) {
-    Column(Modifier.fillMaxWidth().background(Base).gutter().padding(vertical = 10.dp)) {
-        HLine {
-            Act("GET /items", Modifier.weight(1f), Style.Alt, height = 38, size = 14) {
-                app.sample("/items?page=1")
-            }
-            Act("GET /ads", Modifier.weight(1f), Style.Alt, height = 38, size = 14) {
-                app.sample("/ads")
-            }
-        }
-        Gap(6)
-        Label(app.receipt.ifBlank { "仅访问本机测试服务" }, size = 13, color = Muted, lines = 3)
     }
 }
 
