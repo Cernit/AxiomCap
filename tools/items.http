@@ -1,0 +1,9 @@
+GET /items?page=1 HTTP/1.1
+Host: 10.0.2.2:8888
+Accept: application/json
+
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 3
+
+[]

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Axiom Probe</string>
+    <string name="endpoint">Emulator  ·  10.0.2.2:8888</string>
+    <string name="get_path">GET %1$s</string>
+</resources>

@@ -1,0 +1,350 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	bodyLimit = 64 << 10
+	rowLimit  = 500
+	byteLimit = 16 << 20
+)
+
+// Message holds the wire payload. JSON encodes Body as base64, including binary data.
+type Message struct {
+	Method, URL string
+	Code        int
+	Headers     http.Header
+	Body        []byte
+	Size        int64
+	Partial     bool
+}
+type Hit struct{ ID, Name, Action string }
+type Summary struct {
+	Hits                                                                 []Hit
+	Connection                                                           string
+	Port                                                                 int
+	ID, Session, Parent, Source, App, IP, Host, Protocol, Method, Path   string
+	State, Note, RuleID, RuleName, RequestAction, ResponseAction, Ticket string
+	At, Duration, Deadline, Size                                         int64
+	Code                                                                 int
+	Partial, CanReplay                                                   bool
+}
+type Exchange struct {
+	Summary
+	Request, Response, Sent, Delivered *Message
+}
+type Rule struct {
+	ID, Name, Action, App, Host, IP, Path, Method, Header string
+	Code                                                  int
+	Enabled                                               bool
+}
+type Config struct {
+	Mode, Backend, Target, TLSHost string
+	Rules                          []Rule
+}
+type flow struct {
+	App, IP, Host, Protocol, Source, Connection string
+	Port                                        int
+}
+type decision struct {
+	Action string
+	Edit   *Message
+}
+type waiting struct {
+	id       string
+	answer   chan decision
+	ctx      context.Context
+	deadline time.Time
+}
+type Engine struct {
+	mu            sync.Mutex
+	cfg           Config
+	session       string
+	current       context.Context
+	cancel        context.CancelFunc
+	rev           int64
+	rows          map[string]Exchange
+	order         []string
+	pending       map[string]waiting
+	used, dropped int
+	timeout       time.Duration
+	labAddress    string
+}
+
+func newEngine() *Engine {
+	return &Engine{cfg: Config{Mode: "off"}, rows: map[string]Exchange{}, pending: map[string]waiting{}, timeout: 60 * time.Second, rev: 1}
+}
+func uid() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+func (e *Engine) config() (Config, string, context.Context) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cfg, e.session, e.current
+}
+func (e *Engine) switchMode(c Config) context.Context {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cancel != nil {
+		e.cancel()
+	}
+	for token, p := range e.pending {
+		e.finishLocked(token, p, decision{Action: "切换模式，已终止"})
+	}
+	for id, x := range e.rows {
+		if x.Session == e.session && x.Parent == "" {
+			switch x.State {
+			case "连接中", "已连接", "等待上游", "传输中":
+				x.State = "切换模式，已中断"
+				x.Duration = time.Now().UnixMilli() - x.At
+				e.rows[id] = x
+			}
+		}
+	}
+	e.cfg = c
+	e.current, e.cancel = context.WithCancel(context.Background())
+	e.session = uid()
+	if c.Mode == "off" {
+		e.cancel()
+	}
+	e.rev++
+	return e.current
+}
+func (e *Engine) rules(r []Rule) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cfg.Rules = r
+	e.rev++
+}
+func domain(s string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), ".")) }
+func hostname(s string) string {
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		return domain(h)
+	}
+	return domain(strings.Trim(s, "[]"))
+}
+
+// Rules have conjunctive conditions. Missing evidence never matches a condition.
+func (r Rule) matches(f flow, req *http.Request, code int, debug bool) bool {
+	if !r.Enabled || r.App != "" && r.App != f.App ||
+		r.Host != "" && domain(r.Host) != domain(f.Host) ||
+		r.IP != "" && !net.ParseIP(r.IP).Equal(net.ParseIP(f.IP)) {
+		return false
+	}
+	deep := r.Method != "" || r.Path != "" || r.Header != "" || r.Code != 0 || r.Action == "request" || r.Action == "response"
+	if deep && (!debug || req == nil) {
+		return false
+	}
+	if r.Code != 0 && r.Code != code || r.Method != "" && !strings.EqualFold(req.Method, r.Method) ||
+		r.Path != "" && req.URL.EscapedPath() != r.Path {
+		return false
+	}
+	if r.Header != "" {
+		name, value, _ := strings.Cut(r.Header, ":")
+		matched := false
+		for _, v := range req.Header.Values(strings.TrimSpace(name)) {
+			if strings.TrimSpace(value) == "" || v == strings.TrimSpace(value) {
+				matched = true
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+func (c Config) match(f flow, req *http.Request, code int, actions ...string) *Rule {
+	if c.Mode == "off" {
+		return nil
+	}
+	for _, action := range actions {
+		for i := range c.Rules {
+			r := &c.Rules[i]
+			if r.Action == action && r.matches(f, req, code, c.Mode == "debug") {
+				return r
+			}
+		}
+	}
+	return nil
+}
+func (e *Engine) responseRule(session string, f flow, req *http.Request, code int) *Rule {
+	c, s, _ := e.config()
+	if s != session {
+		return nil
+	}
+	return c.match(f, req, code, "response")
+}
+
+func (e *Engine) record(f flow, session string) Exchange {
+	return Exchange{Summary: Summary{ID: uid(), Session: session, At: time.Now().UnixMilli(), State: "连接中",
+		Connection: f.Connection, Port: f.Port, Source: f.Source, App: f.App, IP: f.IP, Host: f.Host, Protocol: f.Protocol}}
+}
+func (x *Exchange) hit(r *Rule) {
+	if r != nil {
+		x.Hits = append(x.Hits, Hit{r.ID, r.Name, r.Action})
+		x.RuleID, x.RuleName = r.ID, r.Name
+		if r.Action == "block" {
+			x.State = "已阻断"
+		}
+		if r.Action == "allow" {
+			x.State = "已放行"
+		}
+	}
+}
+func (x Exchange) weight() int {
+	n := len(x.Path)
+	for _, m := range []*Message{x.Request, x.Sent, x.Response, x.Delivered} {
+		if m == nil {
+			continue
+		}
+		n += len(m.Body) + len(m.URL)
+		for k, vs := range m.Headers {
+			n += len(k)
+			for _, s := range vs {
+				n += len(s)
+			}
+		}
+	}
+	return n
+}
+func (e *Engine) put(x Exchange) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// Late socket callbacks must not resurrect a stopped or deleted session.
+	if e.current != nil && x.Session != e.session && x.Parent == "" {
+		return
+	}
+	e.putLocked(x)
+}
+func (e *Engine) putLocked(x Exchange) {
+	x.Partial = x.Request != nil && x.Request.Partial || x.Response != nil && x.Response.Partial
+	if old, ok := e.rows[x.ID]; ok {
+		e.used -= old.weight()
+	} else {
+		e.order = append(e.order, x.ID)
+	}
+	e.rows[x.ID] = x
+	e.used += x.weight()
+	e.rev++
+	for len(e.order) > rowLimit || e.used > byteLimit {
+		idx := -1
+		for i, k := range e.order {
+			if e.rows[k].Ticket == "" {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		id := e.order[idx]
+		e.order = append(e.order[:idx], e.order[idx+1:]...)
+		e.used -= e.rows[id].weight()
+		delete(e.rows, id)
+		e.dropped++
+	}
+}
+func (e *Engine) lookup(id string) (Exchange, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	x, ok := e.rows[id]
+	return x, ok
+}
+func (e *Engine) snapshot(rev int64) any {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if rev == e.rev {
+		return nil
+	}
+	rows := make([]Summary, 0, len(e.order))
+	for i := len(e.order) - 1; i >= 0; i-- {
+		rows = append(rows, e.rows[e.order[i]].Summary)
+	}
+	return map[string]any{"Rev": e.rev, "Session": e.session, "Rows": rows, "Dropped": e.dropped, "Pending": len(e.pending)}
+}
+func (e *Engine) pause(ctx context.Context, x *Exchange, stage string, r *Rule) decision {
+	e.mu.Lock()
+	if ctx.Err() != nil || e.session != x.Session || len(e.pending) >= 32 || x.weight() > byteLimit/32 {
+		e.mu.Unlock()
+		return decision{Action: "已失效或超出等待上限"}
+	}
+	p := waiting{x.ID, make(chan decision, 1), ctx, time.Now().Add(e.timeout)}
+	token := uid()
+	e.pending[token] = p
+	x.hit(r)
+	x.Ticket, x.Deadline = token, p.deadline.UnixMilli()
+	x.State = "等待请求"
+	if stage == "response" {
+		x.State = "等待响应"
+	}
+	e.putLocked(*x)
+	e.mu.Unlock()
+	timer := time.NewTimer(time.Until(p.deadline))
+	defer timer.Stop()
+	var d decision
+	select {
+	case d = <-p.answer:
+	case <-ctx.Done():
+		e.resolve(token, decision{Action: "连接已取消"})
+		d = <-p.answer
+	case <-timer.C:
+		e.resolve(token, decision{Action: "等待超时，已终止"})
+		d = <-p.answer
+	}
+	x.Ticket, x.Deadline = "", 0
+	if stage == "request" {
+		x.RequestAction = d.Action
+	} else {
+		x.ResponseAction = d.Action
+	}
+	return d
+}
+func (e *Engine) finishLocked(token string, p waiting, d decision) {
+	delete(e.pending, token)
+	x := e.rows[p.id]
+	x.Ticket, x.Deadline = "", 0
+	if x.State == "等待请求" {
+		x.RequestAction = d.Action
+	} else {
+		x.ResponseAction = d.Action
+	}
+	x.State = d.Action
+	e.putLocked(x)
+	p.answer <- d
+}
+func (e *Engine) resolve(token string, d decision) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, ok := e.pending[token]
+	if !ok {
+		return fmt.Errorf("断点已失效")
+	}
+	if p.ctx.Err() != nil || !time.Now().Before(p.deadline) {
+		if p.ctx.Err() != nil {
+			d = decision{Action: "连接已取消"}
+		} else {
+			d = decision{Action: "等待超时，已终止"}
+		}
+		e.finishLocked(token, p, d)
+		return fmt.Errorf("%s", d.Action)
+	}
+	if d.Edit != nil {
+		row := e.rows[p.id]
+		if err := validate(d.Edit, row.State == "等待请求"); err != nil {
+			return err
+		}
+	}
+	e.finishLocked(token, p, d)
+	return nil
+}

@@ -1,0 +1,115 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"os"
+
+	"gvisor.dev/gvisor/pkg/buffer"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+	"gvisor.dev/gvisor/pkg/waiter"
+)
+
+type ownerLookup func(int, string, int, string, int) string
+
+func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLookup, cert *tls.Certificate) error {
+	s := stack.New(stack.Options{
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
+	})
+	device := channel.New(1024, 1500, "")
+	const nic = 1
+	for _, err := range []tcpip.Error{s.CreateNIC(nic, device), s.SetPromiscuousMode(nic, true), s.SetSpoofing(nic, true)} {
+		if err != nil {
+			s.Destroy()
+			file.Close()
+			return fmt.Errorf("建立网络栈失败 · %s", err.String())
+		}
+	}
+	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: nic}, {Destination: header.IPv6EmptySubnet, NIC: nic}})
+	meta := func(proto int, id stack.TransportEndpointID) flow {
+		ip, port := id.LocalAddress.String(), int(id.LocalPort)
+		app := owner(proto, id.RemoteAddress.String(), int(id.RemotePort), ip, port)
+		return flow{Connection: uid(), IP: ip, Port: port, App: app, Source: "本地 VPN"}
+	}
+	th := tcp.NewForwarder(s, 0, 512, func(r *tcp.ForwarderRequest) {
+		var w waiter.Queue
+		id := r.ID()
+		ep, err := r.CreateEndpoint(&w)
+		r.Complete(err != nil)
+		if err != nil {
+			return
+		}
+		go e.tcp(ctx, meta(6, id), gonet.NewTCPConn(&w, ep), cert)
+	})
+	uh := udp.NewForwarder(s, func(r *udp.ForwarderRequest) {
+		var w waiter.Queue
+		id := r.ID()
+		ep, err := r.CreateEndpoint(&w)
+		if err != nil {
+			return
+		}
+		go func() { e.udp(ctx, meta(17, id), gonet.NewUDPConn(&w, ep)) }()
+	})
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, th.HandlePacket)
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, uh.HandlePacket)
+	stop := func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.current == ctx && ctx.Err() == nil {
+			e.cancel()
+		}
+	}
+	go func() {
+		defer stop()
+		buf := make([]byte, 65535)
+		for {
+			n, err := file.Read(buf)
+			if err != nil {
+				return
+			}
+			if n < 1 {
+				continue
+			}
+			var proto tcpip.NetworkProtocolNumber
+			switch buf[0] >> 4 {
+			case 4:
+				proto = ipv4.ProtocolNumber
+			case 6:
+				proto = ipv6.ProtocolNumber
+			default:
+				continue
+			}
+			p := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), buf[:n]...))})
+			device.InjectInbound(proto, p)
+			p.DecRef()
+		}
+	}()
+	go func() {
+		defer stop()
+		for {
+			p := device.ReadContext(ctx)
+			if p == nil {
+				return
+			}
+			v := p.ToView()
+			p.DecRef()
+			_, err := file.Write(v.AsSlice())
+			v.Release()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	context.AfterFunc(ctx, func() { file.Close(); device.Close(); s.Destroy() })
+	return nil
+}

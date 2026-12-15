@@ -1,0 +1,353 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type result struct {
+	code int
+	body string
+}
+type rig struct {
+	*Engine
+	front  *httptest.Server
+	count  atomic.Int32
+	origin chan string
+}
+
+func setup(t *testing.T, rules ...Rule) *rig {
+	t.Helper()
+	r := &rig{Engine: newEngine(), origin: make(chan string, 20)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.count.Add(1)
+		r.origin <- req.URL.RequestURI()
+		w.Header().Set("X-Original", "yes")
+		if req.URL.Path == "/large" {
+			w.Write(bytes.Repeat([]byte("a"), bodyLimit+1))
+			return
+		}
+		if req.URL.Path == "/upload" {
+			io.Copy(io.Discard, req.Body)
+		}
+		w.Write([]byte(`["oak"]`))
+	}))
+	t.Cleanup(server.Close)
+	r.switchMode(Config{Mode: "debug", Backend: "vpn", Rules: rules})
+	r.front = httptest.NewServer(r.handler(flow{App: "probe", IP: "127.0.0.1", Source: "test"}, server.Listener.Addr().String(), false, r.session))
+	t.Cleanup(r.front.Close)
+	t.Cleanup(func() { r.switchMode(Config{Mode: "off"}) })
+	return r
+}
+func (r *rig) fetch(ctx context.Context, path string) <-chan result {
+	ch := make(chan result, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, "GET", r.front.URL+path, nil)
+		req.Host = "api.test"
+		resp, err := r.front.Client().Do(req)
+		if err != nil {
+			ch <- result{0, err.Error()}
+			return
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		ch <- result{resp.StatusCode, string(b)}
+	}()
+	return ch
+}
+func waitFor(t *testing.T, e *Engine, match func(Exchange) bool) Exchange {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		e.mu.Lock()
+		for _, x := range e.rows {
+			if match(x) {
+				e.mu.Unlock()
+				return x
+			}
+		}
+		e.mu.Unlock()
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("state never reached: %+v", e.snapshot(0))
+	return Exchange{}
+}
+func pending(t *testing.T, e *Engine) Exchange {
+	t.Helper()
+	return waitFor(t, e, func(x Exchange) bool { return x.Ticket != "" })
+}
+func rule(action, path string) Rule {
+	return Rule{ID: action + path, Name: "test", Action: action, App: "probe", Host: "api.test", Path: path, Enabled: true}
+}
+
+func TestBreakpointsAndIndependentReplay(t *testing.T) {
+	r := setup(t, rule("request", "/items"), rule("response", "/items"))
+	client := r.fetch(t.Context(), "/items?page=1")
+	first := pending(t, r.Engine)
+	if r.count.Load() != 0 {
+		t.Fatal("upstream contacted before decision")
+	}
+	m := *first.Request
+	m.URL = "http://api.test/items?page=2"
+	if err := r.resolve(first.Ticket, decision{edit, &m}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.resolve(first.Ticket, decision{Action: pass}); err == nil {
+		t.Fatal("double submit")
+	}
+	second := pending(t, r.Engine)
+	if second.ID != first.ID || second.Ticket == first.Ticket || <-r.origin != "/items?page=2" {
+		t.Fatal("phase correlation or edit failed")
+	}
+	select {
+	case <-client:
+		t.Fatal("client received response before decision")
+	default:
+	}
+	if err := r.resolve(second.Ticket, decision{edit, &Message{Code: 201, Body: []byte("[]")}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-client; got != (result{201, "[]"}) || r.count.Load() != 1 {
+		t.Fatal(got)
+	}
+	x, _ := r.lookup(second.ID)
+	if x.Request.URL != "http://api.test/items?page=1" || x.Sent.URL != m.URL || string(x.Response.Body) != `["oak"]` || x.Delivered.Code != 201 {
+		t.Fatalf("%+v", x)
+	}
+	r.switchMode(Config{Mode: "off"})
+	m2 := *x.Request
+
+	// Replay uses a separate outbound request, independent of the stopped proxy.
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.RawQuery != "page=3" {
+			t.Error(req.URL)
+		}
+		w.WriteHeader(202)
+	}))
+	defer origin.Close()
+	m2.URL = origin.URL + "/items?page=3"
+	id, err := r.replay(x, &m2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed := waitFor(t, r.Engine, func(y Exchange) bool { return y.ID == id && y.Code == 202 })
+	if replayed.Parent != first.ID || r.count.Load() != 1 {
+		t.Fatal("replay contaminated original")
+	}
+}
+
+func TestTrafficContinuesAndAbort(t *testing.T) {
+	r := setup(t, rule("request", "/a"))
+	a := r.fetch(t.Context(), "/a")
+	p := pending(t, r.Engine)
+	if (<-r.fetch(t.Context(), "/b")).code != 200 {
+		t.Fatal("independent request stalled")
+	}
+	if err := r.resolve(p.Ticket, decision{Action: abort}); err != nil {
+		t.Fatal(err)
+	}
+	if (<-a).code != 502 || r.count.Load() != 1 || <-r.origin != "/b" {
+		t.Fatal("aborted request forwarded")
+	}
+}
+func TestCancelTimeoutSwitch(t *testing.T) {
+	for _, mode := range []string{"timeout", "switch", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			r := setup(t, rule("request", "/a"))
+			if mode == "timeout" {
+				r.timeout = 150 * time.Millisecond
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			res := r.fetch(ctx, "/a")
+			p := pending(t, r.Engine)
+			switch mode {
+			case "cancel":
+				cancel()
+			case "switch":
+				r.switchMode(Config{Mode: "guard"})
+			}
+			<-res
+			x := waitFor(t, r.Engine, func(x Exchange) bool { return x.ID == p.ID && x.RequestAction != "" })
+			if r.resolve(p.Ticket, decision{Action: pass}) == nil || r.count.Load() != 0 || x.Ticket != "" {
+				t.Fatal("expired action accepted")
+			}
+		})
+	}
+}
+
+func TestGuardScope(t *testing.T) {
+	path := rule("block", "/ads")
+	r := setup(t, path)
+	if (<-r.fetch(t.Context(), "/ads?x=1")).code != 403 {
+		t.Fatal("missed path")
+	}
+	if (<-r.fetch(t.Context(), "/feed")).code != 200 {
+		t.Fatal("broadened rule")
+	}
+	r.switchMode(Config{Mode: "guard", Rules: []Rule{path}})
+
+	f := flow{Host: "api.test", IP: "127.0.0.1", App: "probe"}
+	in, _ := http.NewRequest("GET", "http://api.test/ads", nil)
+	if r.cfg.match(f, in, 0, "block") != nil {
+		t.Fatal("path matched in guard")
+	}
+	full := rule("block", "")
+	allow := rule("allow", "")
+	r.rules([]Rule{allow, full})
+	if r.cfg.match(f, nil, 0, "block", "allow").ID != full.ID {
+		t.Fatal("wrong priority")
+	}
+	handler := r.handler(f, "", false, r.session)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, in)
+	if w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	x := waitFor(t, r.Engine, func(x Exchange) bool { return x.Session == r.session })
+	if x.Request != nil || x.Response != nil || x.Path != "" || x.RuleName == "" {
+		t.Fatal("protection persisted HTTP content or lost reason")
+	}
+	f.Host = ""
+	if r.cfg.match(f, nil, 0, "block") != nil {
+		t.Fatal("matched invisible hostname")
+	}
+	full.Enabled = false
+	r.rules([]Rule{full})
+	f.Host = "api.test"
+	if r.cfg.match(f, nil, 0, "block") != nil {
+		t.Fatal("disabled rule executed")
+	}
+}
+func TestLargeTransfers(t *testing.T) {
+	r := setup(t, rule("response", "/large"))
+	got := <-r.fetch(t.Context(), "/large")
+	if len(got.body) != bodyLimit+1 {
+		t.Fatal("truncated real response")
+	}
+	x := waitFor(t, r.Engine, func(x Exchange) bool { return x.State == "已完成" })
+	if !x.Response.Partial || len(x.Response.Body) != bodyLimit || !x.CanReplay {
+		t.Fatal("bad partial state")
+	}
+	b := bytes.Repeat([]byte("b"), bodyLimit+10)
+	resp, err := r.front.Client().Post(r.front.URL+"/upload", "text/plain", bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	upload := waitFor(t, r.Engine, func(x Exchange) bool { return x.Path == "/upload" && x.State == "已完成" })
+	if upload.CanReplay || !upload.Request.Partial {
+		t.Fatal("partial request marked replayable")
+	}
+}
+func TestTLSClientHelloAndScopedCert(t *testing.T) {
+	dir := t.TempDir()
+	cert, ca, err := certificate(dir, "service.test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ca, "PRIVATE") {
+		t.Fatal("private key in exported cert")
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM([]byte(ca))
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- tls.Client(a, &tls.Config{ServerName: "service.test", RootCAs: roots}).HandshakeContext(ctx)
+	}()
+	name, reader := hello(b, b)
+	if name != "service.test" {
+		t.Fatalf("SNI: %q", name)
+	}
+	server := tls.Server(&bufferedConn{Conn: b, reader: reader, closed: make(chan struct{})}, &tls.Config{Certificates: []tls.Certificate{*cert}})
+	if err = server.HandshakeContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = certificate(dir, "other.test", false); err == nil {
+		t.Fatal("wrong hostname accepted")
+	}
+}
+func TestBoundedHistory(t *testing.T) {
+	e := newEngine()
+	for i := 0; i < rowLimit+2; i++ {
+		e.put(e.record(flow{}, "test"))
+	}
+	if len(e.rows) != rowLimit || e.dropped != 2 {
+		t.Fatal(len(e.rows), e.dropped)
+	}
+}
+
+func TestOfflineObservation(t *testing.T) {
+	e := newEngine()
+	e.switchMode(Config{Mode: "debug", Rules: []Rule{{Action: "request", Enabled: true}}})
+	for _, test := range []struct {
+		data   string
+		replay bool
+		code   int
+	}{
+		{"GET /items?page=1 HTTP/1.1\r\nHost: api.test\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]", true, 200},
+		{"GET /feed HTTP/1.1\r\nHost: api.test\r\n\r\n", true, 0},
+		{"POST /items HTTP/1.1\r\nHost: api.test\r\nContent-Length: 20\r\n\r\nabc", false, 0},
+		{"partial plaintext", false, 0},
+		{"GET /feed HTTP/1.1\r\nHost: api.test\r\n\r\nunrelated", false, 0},
+	} {
+		out, err := e.importHTTP([]byte(test.data), "https")
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, _ := e.lookup(out.(map[string]string)["ID"])
+		if x.CanReplay != test.replay || x.Code != test.code || x.Ticket != "" || x.App != "" || x.Session == e.session {
+			t.Fatalf("%+v", x)
+		}
+	}
+}
+
+func TestGuardDebugGuardAndRestore(t *testing.T) {
+	e := newEngine()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.Write([]byte("ok")) }))
+	defer upstream.Close()
+	guard := rule("block", "")
+	path := rule("block", "/ads")
+	run := func(mode string, rules []Rule, path string) int {
+		e.switchMode(Config{Mode: mode, Rules: rules})
+		h := e.handler(flow{App: "probe"}, upstream.Listener.Addr().String(), false, e.session)
+		in := httptest.NewRequest("GET", "http://api.test"+path, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, in)
+		return w.Code
+	}
+	for _, mode := range []string{"guard", "debug", "guard"} {
+		if run(mode, []Rule{guard, path}, "/feed") != 403 {
+			t.Fatalf("rule lost in %s", mode)
+		}
+	}
+	guard.Enabled = false
+	if run("guard", []Rule{guard, path}, "/ads") != 200 || run("guard", []Rule{guard, path}, "/feed") != 200 {
+		t.Fatal("blocked in guard mode")
+	}
+	if run("debug", []Rule{guard, path}, "/ads") != 403 {
+		t.Fatal("path missed")
+	}
+	e.switchMode(Config{Mode: "off"})
+	if e.cfg.match(flow{Host: "api.test", App: "probe"}, nil, 0, "block") != nil {
+		t.Fatal("still blocking")
+	}
+}
