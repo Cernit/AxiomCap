@@ -286,6 +286,24 @@ func (e *Engine) startLab() error {
 	go srv.Serve(listener)
 	return nil
 }
+
+type labClient struct {
+	net.Conn
+	traffic *trafficCounters
+}
+
+func (c labClient) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.traffic.down.Add(int64(n))
+	return n, err
+}
+
+func (c labClient) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.traffic.up.Add(int64(n))
+	return n, err
+}
+
 func (e *Engine) sample(path string) (string, error) {
 	c, session, ctx := e.config()
 	if c.Mode == "off" || c.Backend != "lab" {
@@ -303,6 +321,7 @@ func (e *Engine) sample(path string) (string, error) {
 		return "", err
 	}
 	req.Close = true
+	client = labClient{client, e.counters()}
 	if err = req.Write(client); err != nil {
 		return "", err
 	}

@@ -170,6 +170,7 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 		var waited time.Duration
 		record := func() {
 			x.Duration = (time.Since(start) - waited).Milliseconds()
+			x.WaitMs = waited.Milliseconds()
 			if active {
 				e.put(x)
 			}
@@ -258,7 +259,10 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 			fail("连接已取消", 502, "请求未发送")
 			return
 		}
+		x.PreparationMs = (time.Since(start) - waited).Milliseconds()
+		upstreamStart := time.Now()
 		resp, err := transport(address).RoundTrip(up)
+		x.UpstreamMs = time.Since(upstreamStart).Milliseconds()
 		if err != nil {
 			fail("发送失败", 502, err.Error())
 			return

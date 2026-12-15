@@ -3,19 +3,19 @@ package dev.axiomcap
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 @Composable
-fun Sessions(app: CapApp) {
-    var want by remember { mutableStateOf("") }
-    var id by rememberSaveable { mutableStateOf("") }
-    var importing by remember { mutableStateOf(false) }
+fun ImportSheet(app: CapApp, close: () -> Unit) {
     var scheme by rememberSaveable { mutableIntStateOf(0) }
     val picker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -35,124 +35,374 @@ fun Sessions(app: CapApp) {
                         }
                     app.refresh()
                     app.filterSession = out.str("Session")
-                    app.tab = 0
+                    app.filter = RecordFilter()
+                    app.category = 0
+                    app.tab = 3
                     app.selected = out.str("ID")
+                    close()
                 }
+        }
+    Sheet("导入明文记录", close) {
+        Note("选择已获授权的 HTTP/1.x 原始请求文件，可紧接对应响应。每份不超过 1 MiB，不含日志前缀。")
+        Section("原始协议")
+        Box(Modifier.gutter()) { Segments(listOf("HTTPS", "HTTP"), scheme) { scheme = it } }
+        Note("只读导入，不触发断点或发送请求。")
+        Footer("选择明文文件", "取消", close) { picker.launch(arrayOf("*/*")) }
+    }
+}
+
+data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val active: Boolean) {
+    val at = saved?.time ?: rows.last().optLong("At")
+    val count = rows.size.takeIf { it > 0 } ?: saved?.count ?: 0
+    val first = rows.lastOrNull()
+    val appId =
+        rows
+            .filter { it.str("Parent").isEmpty() }
+            .map { it.str("App") }
+            .distinct()
+            .singleOrNull()
+            .orEmpty()
+    val source = first?.str("Source") ?: "本地存档"
+    val offline = source == "离线明文"
+}
+
+@Composable
+fun CapApp.sessions(): List<Session> =
+    remember(rows, saved, session, running) {
+        val groups = rows.groupBy { it.str("Session") }
+        val files = saved.associateBy { it.session }
+        (groups.keys + files.keys)
+            .map { Session(it, groups[it].orEmpty(), files[it], running && it == session) }
+            .sortedByDescending { it.at }
+    }
+
+@Composable
+private fun Session.title() =
+    when {
+        offline -> first?.title() ?: "离线明文"
+        rows.isEmpty() -> "已保存会话 · " + id.take(6)
+        else -> appName(appId)
+    }
+
+@Composable
+fun SessionRow(app: CapApp, s: Session, compact: Boolean = false, action: (String) -> Unit = {}) {
+    var menu by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth()
+            .clickable { app.open(s.id) }
+            .gutter()
+            .padding(vertical = if (compact) 22.dp else 14.dp)
+    ) {
+        HLine(space = 14) {
+            AppIcon(s.appId)
+            Column(Modifier.weight(1f)) {
+                HLine {
+                    Label(s.title(), Modifier.weight(1f), 16, bold = true, lines = 1)
+                    val end =
+                        s.rows.firstOrNull()?.let {
+                            it.optLong("At") + it.optLong("Duration") + it.optLong("WaitMs")
+                        }
+                    Label(
+                        stamp(s.at, "HH:mm") + if (end != null) " – " + stamp(end, "HH:mm") else "",
+                        color = Body,
+                    )
+                }
+                Gap(5)
+                HLine {
+                    Label(
+                        s.source + if (s.active) " · 进行中" else "",
+                        Modifier.weight(1f),
+                        13,
+                        Muted,
+                        lines = 1,
+                    )
+                    if (compact) Label("${s.count} 条记录", size = 13, color = Muted)
+                }
+            }
+        }
+        if (!compact) {
+            HLine(Modifier.padding(start = 55.dp)) {
+                val size =
+                    s.saved?.file?.length() ?: s.rows.sumOf { it.optLong("Size").coerceAtLeast(0) }
+                Label("${s.count} 条记录  ·  ${bytes(size)}", Modifier.weight(1f), 13, Muted)
+                if (!s.active) {
+                    Box {
+                        TinyButton(Glyph.EllipsisVertical, "会话操作", Muted, 40, 19) { menu = true }
+                        DropdownMenu(menu, { menu = false }) {
+                            if (s.rows.isNotEmpty())
+                                DropdownMenuItem(
+                                    text = { Label(if (s.saved == null) "保存" else "更新存档") },
+                                    onClick = {
+                                        menu = false
+                                        action("保存")
+                                    },
+                                )
+                            DropdownMenuItem(
+                                text = { Label("导出") },
+                                onClick = {
+                                    menu = false
+                                    action("导出")
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Label("删除", color = Danger) },
+                                onClick = {
+                                    menu = false
+                                    action("删除")
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            if (!s.active) {
+                HLine(Modifier.padding(start = 55.dp), 5) {
+                    val counts =
+                        listOf(
+                            s.rows.count { it.str("Parent") != "" } to "重放",
+                            s.rows.count { it.modified() } to "修改",
+                            s.rows.count { it.str("State") == "已阻断" } to "阻断",
+                        )
+                    Label(
+                        counts
+                            .filter { it.first > 0 }
+                            .joinToString("   ") { "${it.first} 次${it.second}" },
+                        Modifier.weight(1f),
+                        13,
+                        Body,
+                    )
+                    if (s.saved == null) Link("保存") { action("保存") }
+                    Link("导出", icon = Glyph.Upload) { action("导出") }
+                }
+            }
+        }
+    }
+    DividerLine()
+}
+
+@Composable
+fun Sessions(app: CapApp, importSample: () -> Unit) {
+    val groups = app.sessions()
+    var index by rememberSaveable {
+        mutableIntStateOf(
+            if (groups.any { it.saved != null }) 0
+            else if (groups.firstOrNull()?.offline == true) 2 else 1
+        )
+    }
+    var query by rememberSaveable { mutableStateOf("") }
+    var want by rememberSaveable { mutableStateOf("") }
+    var id by rememberSaveable { mutableStateOf("") }
+    var filtered by rememberSaveable { mutableStateOf(false) }
+    var sort by rememberSaveable { mutableStateOf(false) }
+    val shown =
+        groups
+            .filter { s ->
+                (when (index) {
+                    0 -> s.saved != null
+                    1 -> s.saved == null && !s.offline
+                    else -> s.offline
+                }) &&
+                    (!filtered ||
+                        s.rows.any {
+                            it.modified() || it.hits().isNotEmpty() || it.str("Parent").isNotEmpty()
+                        }) &&
+                    (query.isBlank() ||
+                        s.id.contains(query, true) ||
+                        s.title().contains(query, true) ||
+                        s.rows.any {
+                            it.title().contains(query, true) || it.str("App").contains(query, true)
+                        })
+            }
+            .let { if (sort) it.reversed() else it }
+    Column {
+        AppBar("会话历史") {
+            TinyButton(Glyph.Import, "导入明文记录", onClick = importSample)
+            TinyButton(Glyph.EllipsisVertical, "历史选项") { want = "选项" }
+        }
+        HLine(Modifier.padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 14.dp)) {
+            Search(query, "搜索应用、域名或会话", Modifier.weight(1f)) { query = it }
+            TinyButton(Glyph.ListFilter, "筛选会话", if (filtered) Active else Ink) { want = "选项" }
+        }
+        Tabs(listOf("已保存", "临时记录", "离线导入"), index) { index = it }
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (filtered) item { Link("仅看重放、修改或命中规则 · 清除") { filtered = false } }
+            if (shown.isEmpty())
+                item {
+                    Empty(
+                        Glyph.History,
+                        "暂无会话",
+                        if (index == 2) "导入 HTTP/1.x 明文文件后，可在这里回看。" else "会话默认仅在内存中保留，停止后可以手动保存。",
+                    ) {
+                        if (index == 2)
+                            Act(
+                                "导入明文记录",
+                                Modifier.widthIn(min = 168.dp),
+                                Style.Alt,
+                                click = importSample,
+                            )
+                    }
+                }
+            shown
+                .groupBy { stamp(it.at, "yyyyMMdd") }
+                .forEach { (day, group) ->
+                    item {
+                        Gap(10)
+                        Section(
+                            if (day == stamp(System.currentTimeMillis(), "yyyyMMdd")) "今天"
+                            else stamp(group.first().at, "yyyy 年"),
+                            stamp(group.first().at, "MM 月 dd 日"),
+                        )
+                    }
+                    items(group, key = { it.id }) { s ->
+                        SessionRow(app, s) {
+                            id = s.id
+                            want = it
+                        }
+                    }
+                }
+        }
+    }
+    val op = want
+    when (op) {
+        "选项" ->
+            Sheet("历史选项", { want = "" }) {
+                Section("仅看重放、修改或命中规则") { Toggle(filtered, "筛选会话") { filtered = it } }
+                Section("按最早时间排序") { Toggle(sort, "按最早时间排序") { sort = it } }
+                Note("临时记录仅保留在内存中。已保存的会话可在重启后打开。")
+            }
+        "导出" -> ExportSheet(app, id) { want = "" }
+        "保存",
+        "删除" ->
+            Confirm(
+                op + "会话",
+                if (op == "保存") "原始头部、Cookie 和正文将保存在应用私有目录。再次保存会更新存档。" else "将删除内存记录与本地存档，无法撤销。",
+                op,
+                { want = "" },
+            ) {
+                if (op == "保存")
+                    app.work {
+                        app.save(id)
+                        index = 0
+                    }
+                else app.remove(id)
+            }
+    }
+}
+
+val sensitiveHeaders =
+    setOf(
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
+        "x-auth-token",
+    )
+
+data class ExportCopy(
+    val data: ByteArray,
+    val count: Int,
+    val partial: Int,
+    val preview: List<String>,
+)
+
+fun exportCopy(source: ByteArray, mask: Boolean): ExportCopy {
+    val archive = Json(String(source))
+    val rows = archive.getJSONArray("Rows").objects()
+    val preview = linkedSetOf<String>()
+    for (row in rows) for (key in listOf("Request", "Response", "Sent", "Delivered")) {
+        val headers = row.optJSONObject(key)?.optJSONObject("Headers") ?: continue
+        for (name in headers.keys().asSequence().toList()) {
+            if (name.lowercase() !in sensitiveHeaders) continue
+            val values = headers.getJSONArray(name)
+            for (i in 0 until values.length()) {
+                if (mask) values.put(i, "••••••")
+                if (preview.size < 30) preview.add(name + ": " + values.getString(i).take(120))
+            }
+        }
+    }
+    return ExportCopy(
+        if (mask) archive.toString().toByteArray() else source,
+        rows.size,
+        rows.count { it.optBoolean("Partial") },
+        preview.toList(),
+    )
+}
+
+@Composable
+private fun ExportSheet(app: CapApp, id: String, close: () -> Unit) {
+    var mask by rememberSaveable { mutableStateOf(true) }
+    var all by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val copy by
+        key(mask, id) {
+            produceState<ExportCopy?>(null) {
+                value = null
+                try {
+                    value =
+                        withContext(Dispatchers.IO) {
+                            val file = app.saved.find { it.session == id }
+                            exportCopy(file?.file?.readBytes() ?: app.archive(id), mask)
+                        }
+                } catch (e: java.util.concurrent.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    app.message = e.message ?: "读取失败"
+                    close()
+                }
+            }
         }
     val export =
         rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/json")
         ) { uri ->
+            busy = false
             if (uri != null)
                 app.work {
-                    val saved = app.saved.find { it.session == id }
-                    val bytes =
-                        if (saved != null) withContext(Dispatchers.IO) { saved.file.readBytes() }
-                        else app.archive(id)
+                    val data = checkNotNull(copy) { "请重新选择保存位置" }.data
                     withContext(Dispatchers.IO) {
-                        checkNotNull(app.contentResolver.openOutputStream(uri)).use {
-                            it.write(bytes)
+                        checkNotNull(app.contentResolver.openOutputStream(uri, "wt")).use {
+                            it.write(data)
                         }
                     }
                     app.message = "已导出 JSON 文件"
+                    close()
                 }
         }
-    val actionForSession = want
-    if (want != "")
-        Confirm(
-            want + "会话",
-            when (want) {
-                "删除" -> "将删除该会话的内存记录与本地存档，无法撤销。"
-                "保存" -> "会话含原始头部、Cookie 和正文，保存在应用私有目录。再次保存会更新该存档。"
-                else -> "导出完整 JSON，可能含认证信息、Cookie 与正文。已存档的会话导出上次保存版本。"
-            },
-            want,
-            { want = "" },
-        ) {
-            when (actionForSession) {
-                "保存" -> app.save(id)
-                "删除" -> app.remove(id)
-                else -> export.launch("AxiomCap-${id.take(8)}.json")
-            }
+    Sheet("导出会话", close) {
+        Note(
+            if (copy == null) "准备预览…"
+            else
+                "${copy?.count} 条记录" +
+                    if (app.saved.any { it.session == id }) "  ·  上次保存的版本" else ""
+        )
+        InfoRow("导出格式", "JSON")
+        InfoRow("记录版本", "原始与修改版本")
+        Gap(12)
+        Section("遮盖敏感请求头和响应头") { Toggle(mask, "遮盖敏感头", !busy) { mask = it } }
+        Note(if (mask) "只遮盖导出副本，本机保留原始记录。" else "导出文件将包含原始认证信息。", !mask)
+        Gap(10)
+        val preview = copy?.preview.orEmpty()
+        Section(if (mask) "脱敏预览" else "原值预览") {
+            if (preview.size > 2) Link(if (all) "收起" else "展开样本") { all = !all }
         }
-    val groups = app.rows.groupBy { it.str("Session") }
-    val files = app.saved.associateBy { it.session }
-    val ids =
-        (groups.keys + files.keys).sortedByDescending {
-            files[it]?.time ?: groups[it]?.last()?.optLong("At") ?: 0
-        }
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Gap,
-    ) {
-        item {
-            Panel {
-                HLine {
-                    Label(
-                        "离线明文",
-                        size = 16,
-                        color = Ink,
-                        bold = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Link(if (importing) "收起" else "导入样本") { importing = !importing }
-                }
-                if (importing) {
-                    Label(
-                        "选择已获授权的 HTTP/1.x 原始请求文件，可紧接一条对应响应。每份不超过 1 MiB，不含日志前缀。下方选择原始协议。",
-                        size = 13,
-                        color = Muted,
-                    )
-                    Tabs(listOf("HTTPS", "HTTP"), scheme) { scheme = it }
-                    Act("选择明文文件", Modifier.fillMaxWidth()) { picker.launch(arrayOf("*/*")) }
-                    Label("只读导入，不触发断点或发送请求。", size = 13, color = Muted)
-                }
-            }
-        }
-        item { Label("记录默认仅在内存保留。停止后可手动保存会话，已保存内容可在应用重启后查看。", size = 14, color = Muted) }
-        if (ids.isEmpty()) item { Empty(Glyph.History, "暂无会话", "完成一次抓包后，在这里查看与保存记录") }
-        items(ids, key = { it }) { sid ->
-            val rows = groups[sid]
-            val saved = files[sid]
-            val active = sid == app.session && app.running
-            fun ask(op: String) {
-                id = sid
-                want = op
-            }
-            Panel(onClick = { app.open(sid) }) {
-                HLine {
-                    Label(
-                        stamp(saved?.time ?: rows!!.last().optLong("At"), "MM-dd  HH:mm:ss"),
-                        size = 16,
-                        color = Ink,
-                        bold = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Badge(
-                        when {
-                            active -> "进行中"
-                            saved != null -> "已保存"
-                            else -> "内存"
-                        },
-                        if (active || saved != null) Pine else Muted,
-                    )
-                    IconLine(Glyph.Arrow, Muted, 18)
-                }
-                Label(
-                    "${rows?.size ?: saved?.count} 条记录  ·  " +
-                        (rows?.last()?.str("Source") ?: "本地存档"),
-                    size = 13,
-                    color = Muted,
-                )
-                if (!active)
-                    HLine {
-                        if (rows != null) Link(if (saved == null) "保存" else "更新存档") { ask("保存") }
-                        Link("导出") { ask("导出") }
-                        Spacer(Modifier.weight(1f))
-                        Link("删除", Danger) { ask("删除") }
-                    }
-            }
+        Label(
+            preview.take(if (all) 30 else 2).joinToString("\n").ifEmpty { "未发现已知敏感头" },
+            Modifier.fillMaxWidth().background(Base).gutter().padding(vertical = 15.dp),
+            14,
+            Body,
+            mono = true,
+        )
+        Gap(16)
+        Note(
+            (if ((copy?.partial ?: 0) > 0) "${copy?.partial} 条内容不完整，只导出已抓取的部分。\n" else "") +
+                "地址和正文仍可能包含敏感数据。",
+            true,
+        )
+        Gap(14)
+        Footer("选择保存位置", "取消", close, copy != null && !busy) {
+            busy = true
+            export.launch("AxiomCap-${id.take(8)}.json")
         }
     }
 }

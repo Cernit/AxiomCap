@@ -1,13 +1,17 @@
 package dev.axiomcap
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
@@ -15,81 +19,73 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.*
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.Dialog
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-val Base = Color(0xfff4f6f8)
-val Ink = Color(0xff142c35)
-val Muted = Color(0xff60747c)
-val Line = Color(0xffe3e9eb)
-val Pine = Color(0xff086952)
-val Mist = Color(0xffddf4ea)
-val Mint = Color(0xff78ebc1)
-val Danger = Color(0xffb63c3b)
-val Gold = Color(0xffa96207)
-val Blue = Color(0xff285eb1)
+val Ink = Color(0xff191a1c)
+val Body = Color(0xff3f4145)
+val Muted = Color(0xff64676e)
+val Faint = Color(0xff797c82)
+val Dim = Color(0xffa2a4a8)
+val Hair = Color(0xffe3e3e3)
+val Line = Color(0xffcfcfd0)
 val White = Color.White
-val Round = RoundedCornerShape(18.dp)
-val Soft = RoundedCornerShape(12.dp)
-val Gap = Arrangement.spacedBy(12.dp)
+val Base = Color(0xfff6f6f5)
+val Shade = Color(0xffefefee)
+val Accent = Color(0xffff5523)
+val Active = Color(0xffc33d10)
+val Wash = Color(0xfffff0e7)
+val Danger = Color(0xffba332a)
+val Rose = Color(0xfffcece9)
+val RedLine = Color(0xffe5b4b0)
+val Green = Color(0xff14724f)
+val Pale = Color(0xffe5f5eb)
+val GreenLine = Color(0xffb4dec8)
+val Blue = Color(0xff2850a4)
+val Gold = Color(0xff965410)
+val Amber = Color(0xfffff4df)
+val AmberLine = Color(0xffead1a7)
+val Soft = RoundedCornerShape(7.dp)
+val Mono =
+    FontFamily(
+        Font(R.font.jetbrains_regular),
+        Font(R.font.jetbrains_medium, FontWeight.Medium),
+        Font(R.font.jetbrains_semibold, FontWeight.SemiBold),
+    )
 val theme =
     lightColorScheme(
-        primary = Pine,
+        primary = Ink,
         onPrimary = White,
         surface = White,
-        background = Base,
+        background = White,
         onBackground = Ink,
         onSurface = Ink,
         onSurfaceVariant = Muted,
+        surfaceContainer = White,
         surfaceContainerHigh = White,
-        secondaryContainer = Mist,
-        onSecondaryContainer = Pine,
+        secondaryContainer = Wash,
+        onSecondaryContainer = Active,
         outline = Line,
         error = Danger,
     )
 
-enum class Glyph(val d: String) {
-    Traffic("M3 13H7L10 4L14 20L17 10L19 13H22"),
-    Break("M12 2L21.5 12L12 22L2.5 12Z M10 10V14 M14 10V14"),
-    Guard("M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6Z M8 12L11 15L16 9"),
-    History("M4 7V2M4 7H9M4 7A9 9 0 1 1 3 15M12 7V12L15.5 14"),
-    Tune(
-        "M3 7H8 M12 7H21 M3 17H13 M17 17H21 M12 7A2 2 0 1 1 8 7A2 2 0 1 1 12 7 M17 17A2 2 0 1 1 13 17A2 2 0 1 1 17 17"
-    ),
-    Arrow("M9 6L15 12L9 18"),
-    Back("M20 12H4M11 5L4 12L11 19"),
-    Close("M6 6L18 18M6 18L18 6"),
-    Search("M17 10.5A6.5 6.5 0 1 1 4 10.5A6.5 6.5 0 1 1 17 10.5 M15 15L21 21"),
-    Plus("M4 12H20 M12 4V20"),
-    Send("M3 4L22 12L3 20L6 12Z M6 12H14"),
-    Box("M3 7L12 2L21 7V17L12 22L3 17Z M3 7L12 12L21 7 M12 12V22 M7.5 4.5L16.5 9.5"),
-    Target(
-        "M20 12A8 8 0 1 1 4 12A8 8 0 1 1 20 12 M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12 M12 2V5 M12 19V22 M2 12H5 M19 12H22"
-    ),
-    Network(
-        "M15 5A3 3 0 1 1 9 5A3 3 0 1 1 15 5 M8 18A3 3 0 1 1 2 18A3 3 0 1 1 8 18 M22 18A3 3 0 1 1 16 18A3 3 0 1 1 22 18 M12 8V11M5 15V11H19V15"
-    ),
-    Flask("M9 3H15 M10 3V9L4 19Q3 21 6 21H18Q21 21 20 19L14 9V3 M8 14H16"),
-    Check("M4 12L10 18L20 6"),
-    Play("M7 4L20 12L7 20Z"),
-    Stop("M6 6H18V18H6Z"),
-    Info("M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12 M12 11V16M12 7.5V8"),
-}
+fun Modifier.gutter() = padding(horizontal = 20.dp)
+
+fun Modifier.tap(click: (() -> Unit)?) = if (click != null) clickable(onClick = click) else this
 
 @Composable
-fun IconLine(kind: Glyph, color: Color = Ink, dp: Int = 22) {
+fun IconLine(kind: Glyph, color: Color = Body, dp: Int = 22, stroke: Float = 1.85f) {
     val path = remember(kind) { PathParser().parsePathString(kind.d).toPath() }
     Canvas(Modifier.size(dp.dp)) {
         scale(size.width / 24f, pivot = Offset.Zero) {
             drawPath(
                 path,
                 color,
-                style =
-                    if (kind == Glyph.Play || kind == Glyph.Stop) Fill
-                    else Stroke(1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
         }
     }
@@ -104,36 +100,22 @@ fun Label(
     bold: Boolean = false,
     lines: Int = Int.MAX_VALUE,
     mono: Boolean = false,
+    align: TextAlign? = null,
+    weight: FontWeight =
+        if (bold) FontWeight.SemiBold else if (mono) FontWeight.Medium else FontWeight.Normal,
 ) {
     Text(
         value,
         modifier,
         color,
         fontSize = size.sp,
-        fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal,
-        fontFamily = if (mono) FontFamily.Monospace else FontFamily.SansSerif,
-        lineHeight = (size + 6).sp,
+        fontWeight = weight,
+        fontFamily = if (mono) Mono else FontFamily.SansSerif,
+        lineHeight = (size + 7).sp,
         maxLines = lines,
         overflow = TextOverflow.Ellipsis,
         letterSpacing = 0.sp,
-    )
-}
-
-@Composable
-fun Panel(
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(
-        modifier
-            .fillMaxWidth()
-            .clip(Round)
-            .background(White)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
-        content = content,
+        textAlign = align,
     )
 }
 
@@ -147,131 +129,287 @@ fun HLine(modifier: Modifier = Modifier, space: Int = 9, content: @Composable Ro
     )
 }
 
+@Composable fun Gap(height: Int) = Spacer(Modifier.height(height.dp))
+
 @Composable
-fun Badge(value: String, color: Color = Pine, bg: Color = color.copy(alpha = .09f)) {
-    Label(
-        value,
-        size = 12,
-        color = color,
-        bold = true,
-        modifier =
-            Modifier.clip(RoundedCornerShape(7.dp))
-                .background(bg)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-        lines = 1,
-    )
+fun DividerLine(inset: Boolean = true) =
+    HorizontalDivider(if (inset) Modifier.gutter() else Modifier, color = Hair)
+
+@Composable
+fun TinyButton(
+    icon: Glyph,
+    desc: String,
+    color: Color = Ink,
+    box: Int = 48,
+    size: Int = 22,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.size(box.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = desc },
+        contentAlignment = Alignment.Center,
+    ) {
+        IconLine(icon, color, size, 1.9f)
+    }
 }
 
 @Composable
-fun TinyButton(icon: Glyph, desc: String, color: Color = Ink, onClick: () -> Unit) {
-    Box(
-        Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onClick).semantics {
-            contentDescription = desc
-        },
-        contentAlignment = Alignment.Center,
+fun Link(text: String, color: Color = Body, icon: Glyph? = null, click: () -> Unit) {
+    HLine(
+        Modifier.clip(Soft)
+            .clickable(role = Role.Button, onClick = click)
+            .heightIn(min = 46.dp)
+            .padding(horizontal = 10.dp),
+        7,
     ) {
-        IconLine(icon, color)
+        if (icon != null) IconLine(icon, color, 17)
+        Label(text, size = 15, color = color, weight = FontWeight.Medium)
     }
+}
+
+enum class Style {
+    Main,
+    Alt,
+    DangerAlt,
+    Text,
 }
 
 @Composable
 fun Act(
     text: String,
     modifier: Modifier = Modifier,
-    icon: Glyph? = null,
-    bg: Color = Pine,
-    fg: Color = White,
+    style: Style = Style.Main,
     enabled: Boolean = true,
+    icon: Glyph? = null,
+    height: Int = 50,
+    size: Int = 16,
     click: () -> Unit,
 ) {
-    Button(
-        onClick = click,
-        modifier = modifier.heightIn(min = 46.dp),
-        enabled = enabled,
-        shape = Soft,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = bg, contentColor = fg),
-    ) {
-        if (icon != null) {
-            IconLine(icon, if (enabled) fg else Muted, 18)
-            Spacer(Modifier.width(6.dp))
+    val shape = RoundedCornerShape(8.dp)
+    val color =
+        when {
+            !enabled -> Dim
+            style == Style.Main -> White
+            style == Style.DangerAlt -> Danger
+            style == Style.Text -> Body
+            else -> Ink
         }
-        Label(text, size = 14, color = if (enabled) fg else Muted, bold = true)
+    Row(
+        modifier
+            .heightIn(min = height.dp)
+            .clip(shape)
+            .background(
+                if (style == Style.Main) (if (enabled) Ink else Shade) else Color.Transparent
+            )
+            .then(
+                if (style == Style.Alt || style == Style.DangerAlt)
+                    Modifier.border(1.dp, if (style == Style.DangerAlt) RedLine else Line, shape)
+                else Modifier
+            )
+            .clickable(enabled = enabled, role = Role.Button, onClick = click)
+            .padding(horizontal = 5.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) IconLine(icon, color, 18)
+        Label(
+            text,
+            size = size,
+            color = color,
+            weight = FontWeight.Medium,
+            align = TextAlign.Center,
+        )
     }
 }
 
 @Composable
-fun Link(text: String, color: Color = Pine, click: () -> Unit) {
-    TextButton(click, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)) {
-        Label(text, size = 14, color = color, bold = true)
+fun Pill(text: String, icon: Glyph? = null, color: Color = Body, click: (() -> Unit)? = null) {
+    val bg =
+        when (color) {
+            Green -> Pale
+            Gold -> Amber
+            Danger -> Rose
+            else -> White
+        }
+    val line =
+        when (color) {
+            Green -> GreenLine
+            Gold -> AmberLine
+            Danger -> RedLine
+            else -> Line
+        }
+    HLine(
+        Modifier.clip(Soft)
+            .background(bg)
+            .border(1.dp, line, Soft)
+            .tap(click)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        4,
+    ) {
+        if (icon != null) IconLine(icon, color, 14)
+        Label(text, size = 12, color = color, weight = FontWeight.Medium)
     }
 }
 
 @Composable
-fun Field(
-    title: String,
+fun Toggle(checked: Boolean, desc: String, enabled: Boolean = true, change: (Boolean) -> Unit) {
+    Box(
+        Modifier.size(42.dp, 48.dp)
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change)
+            .semantics { contentDescription = desc },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(42.dp, 24.dp)
+                .background(if (!enabled) Dim else if (checked) Ink else Line, CircleShape)
+                .padding(3.dp)
+        ) {
+            Box(
+                Modifier.align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
+                    .size(18.dp)
+                    .background(White, CircleShape)
+            )
+        }
+    }
+}
+
+@Composable
+fun Entry(
     value: String,
     modifier: Modifier = Modifier,
+    hint: String = "",
     multi: Boolean = false,
-    example: String = "",
+    mono: Boolean = true,
+    description: String = hint,
+    minRows: Int = if (multi) 4 else 1,
     set: (String) -> Unit,
 ) {
-    OutlinedTextField(
+    var focus by remember { mutableStateOf(false) }
+    BasicTextField(
         value,
         set,
-        modifier.fillMaxWidth(),
-        label = { Text(title) },
-        shape = Soft,
-        placeholder =
-            if (example.isEmpty()) null
-            else {
-                { Text(example, color = Muted) }
-            },
+        modifier
+            .onFocusChanged { focus = it.isFocused }
+            .semantics { contentDescription = description }
+            .heightIn(min = 48.dp)
+            .border(if (focus) 1.35.dp else 1.dp, if (focus) Ink else Line, Soft)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         singleLine = !multi,
-        minLines = if (multi) 3 else 1,
-        maxLines = if (multi) 9 else 1,
-        textStyle = TextStyle(color = Ink, fontSize = 15.sp, lineHeight = 21.sp),
+        minLines = minRows,
+        maxLines = if (multi) 12 else 1,
+        cursorBrush = SolidColor(Accent),
+        textStyle =
+            TextStyle(
+                color = Ink,
+                fontSize = 15.sp,
+                fontFamily = if (mono) Mono else FontFamily.SansSerif,
+                lineHeight = 23.sp,
+            ),
+        decorationBox = { field ->
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Label(hint, color = Muted, lines = 1)
+                field()
+            }
+        },
     )
 }
 
 @Composable
-fun Search(value: String, hint: String, onValue: (String) -> Unit) {
+fun Search(value: String, hint: String, modifier: Modifier = Modifier, onValue: (String) -> Unit) {
     HLine(
-        Modifier.fillMaxWidth()
+        modifier
             .clip(Soft)
-            .background(White)
-            .height(48.dp)
-            .padding(horizontal = 12.dp)
+            .background(Base)
+            .heightIn(min = 46.dp)
+            .padding(start = 12.dp, end = 4.dp)
     ) {
-        IconLine(Glyph.Search, Muted, 20)
+        IconLine(Glyph.Search, Muted, 19)
         BasicTextField(
             value,
             onValue,
-            Modifier.weight(1f),
+            Modifier.weight(1f).semantics { contentDescription = hint }.padding(vertical = 11.dp),
             singleLine = true,
-            textStyle = TextStyle(fontSize = 14.sp, color = Ink),
+            cursorBrush = SolidColor(Accent),
+            textStyle = TextStyle(fontSize = 15.sp, color = Ink),
             decorationBox = { field ->
-                if (value.isEmpty()) Label(hint, size = 14, color = Muted, lines = 1)
-                field()
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) Label(hint, color = Muted, lines = 1)
+                    field()
+                }
             },
         )
-        if (value.isNotEmpty()) TinyButton(Glyph.Close, "清除搜索") { onValue("") }
+        if (value.isNotEmpty()) TinyButton(Glyph.CircleX, "清除搜索", Muted, 40, 18) { onValue("") }
     }
 }
 
 @Composable
-fun Tabs(options: List<String>, index: Int, select: (Int) -> Unit) {
-    HLine(Modifier.fillMaxWidth().clip(Soft).background(Line).padding(4.dp), 3) {
+fun Tabs(
+    options: List<String>,
+    index: Int,
+    action: @Composable () -> Unit = {},
+    select: (Int) -> Unit,
+) {
+    Box {
+        HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = Hair)
+        HLine(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(IntrinsicSize.Min), 0) {
+            options.forEachIndexed { i, name ->
+                val on = index == i
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp).selectable(
+                        on,
+                        role = Role.Tab,
+                    ) {
+                        select(i)
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Label(
+                        name,
+                        Modifier.padding(vertical = 10.dp),
+                        15,
+                        if (on) Ink else Muted,
+                        on,
+                        align = TextAlign.Center,
+                    )
+                    if (on)
+                        Box(
+                            Modifier.align(Alignment.BottomCenter)
+                                .size(32.dp, 3.dp)
+                                .background(Accent)
+                        )
+                }
+            }
+            action()
+        }
+    }
+}
+
+@Composable
+fun Segments(options: List<String>, index: Int, height: Int = 44, select: (Int) -> Unit) {
+    HLine(
+        Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(Soft).border(1.dp, Line, Soft),
+        0,
+    ) {
         options.forEachIndexed { i, name ->
+            val selected = i == index
+            if (i > 0 && !selected && index != i - 1) VerticalDivider(color = Line)
             Box(
                 Modifier.weight(1f)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (index == i) White else Color.Transparent)
-                    .clickable { select(i) }
-                    .padding(vertical = 9.dp),
+                    .fillMaxHeight()
+                    .heightIn(min = height.dp)
+                    .background(if (selected) Ink else Color.Transparent)
+                    .selectable(selected, role = Role.RadioButton) { select(i) }
+                    .padding(vertical = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Label(name, size = 13, color = if (index == i) Pine else Muted, bold = index == i)
+                Label(
+                    name,
+                    color = if (selected) White else Body,
+                    weight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    align = TextAlign.Center,
+                )
             }
         }
     }
@@ -279,74 +417,197 @@ fun Tabs(options: List<String>, index: Int, select: (Int) -> Unit) {
 
 @Composable
 fun Section(title: String, sub: String = "", action: @Composable () -> Unit = {}) {
-    HLine(Modifier.fillMaxWidth().heightIn(min = 38.dp)) {
-        Label(title, size = 17, color = Ink, bold = true)
-        if (sub.isNotEmpty()) Badge(sub, Muted)
-        Spacer(Modifier.weight(1f))
+    HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
+        Label(title, Modifier.weight(1f), 16, bold = true)
+        if (sub.isNotEmpty())
+            Label(sub, Modifier.widthIn(max = 158.dp), size = 13, color = Muted, lines = 2)
         action()
+    }
+}
+
+@Composable
+fun InfoRow(
+    title: String,
+    value: String,
+    mono: Boolean = false,
+    color: Color = Ink,
+    icon: Glyph? = null,
+    click: (() -> Unit)? = null,
+) {
+    HLine(
+        Modifier.fillMaxWidth().tap(click).gutter().heightIn(min = 55.dp).padding(vertical = 8.dp)
+    ) {
+        if (icon != null) IconLine(icon, Body, 19)
+        Label(
+            title,
+            Modifier.widthIn(max = 148.dp),
+            size = 15,
+            color = if (click != null) Body else Muted,
+        )
+        Label(
+            value,
+            Modifier.weight(1f),
+            size = if (mono) 14 else 15,
+            color = color,
+            mono = mono,
+            weight = FontWeight.Medium,
+            align = TextAlign.End,
+        )
+        if (click != null) IconLine(Glyph.ChevronRight, Faint, 17)
+    }
+    DividerLine()
+}
+
+@Composable
+fun Note(text: String, warning: Boolean = false) {
+    Row(
+        Modifier.fillMaxWidth().gutter().padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        if (warning) Box(Modifier.padding(top = 2.dp)) { IconLine(Glyph.TriangleAlert, Gold, 17) }
+        Label(text, size = 14, color = if (warning) Gold else Muted)
     }
 }
 
 @Composable
 fun Empty(icon: Glyph, title: String, hint: String, action: @Composable () -> Unit = {}) {
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 10.dp),
+        Modifier.fillMaxWidth().padding(vertical = 54.dp, horizontal = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            Modifier.size(56.dp).clip(CircleShape).background(Color(0xffe4eeed)),
-            contentAlignment = Alignment.Center,
-        ) {
-            IconLine(icon, Pine, 27)
-        }
-        Label(title, size = 16, color = Ink, bold = true)
-        Label(hint, size = 13, color = Muted)
+        IconLine(icon, Muted, 36, 1.7f)
+        Gap(26)
+        Label(title, size = 18, bold = true, align = TextAlign.Center)
+        Gap(14)
+        Label(hint, color = Muted, align = TextAlign.Center)
+        Gap(30)
         action()
     }
 }
 
 @Composable
-fun Confirm(title: String, detail: String, yes: String, close: () -> Unit, accept: () -> Unit) {
-    AlertDialog(
+fun Confirm(
+    title: String,
+    detail: String,
+    yes: String,
+    close: () -> Unit,
+    preview: @Composable () -> Unit = {},
+    accept: () -> Unit,
+) {
+    Dialog(
         onDismissRequest = close,
-        title = { Label(title, size = 19, color = Ink, bold = true) },
-        text = { Label(detail, size = 15, color = Muted) },
-        confirmButton = {
-            Link(yes) {
-                close()
-                accept()
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            Modifier.padding(horizontal = 26.dp)
+                .widthIn(max = 450.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(White)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Label(title, size = 21, bold = true)
+            preview()
+            Label(detail, size = 15, color = Body)
+            HLine {
+                Act("取消", Modifier.weight(1f), Style.Text, click = close)
+                Act(yes, Modifier.weight(1.6f), size = 15) {
+                    close()
+                    accept()
+                }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Sheet(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = White,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        dragHandle = {
+            Box(Modifier.padding(vertical = 10.dp).size(40.dp, 4.dp).background(Line, CircleShape))
         },
-        dismissButton = { Link("取消", Muted, close) },
-    )
+    ) {
+        HLine(Modifier.padding(start = 20.dp, end = 8.dp)) {
+            Label(title, Modifier.weight(1f), 21, bold = true)
+            TinyButton(Glyph.X, "关闭", Muted, onClick = close)
+        }
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun AppBar(
+    title: String,
+    back: (() -> Unit)? = null,
+    action: @Composable RowScope.() -> Unit = {},
+) {
+    HLine(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 7.dp), 0) {
+        if (back != null) TinyButton(Glyph.ArrowLeft, "返回", box = 56, size = 24, onClick = back)
+        Label(
+            title,
+            Modifier.weight(1f).padding(start = if (back == null) 20.dp else 4.dp),
+            if (back == null) 24 else 20,
+            bold = true,
+        )
+        action()
+    }
 }
 
 @Composable
 fun Page(
     title: String,
     back: () -> Unit,
-    action: @Composable () -> Unit = {},
-    content: @Composable () -> Unit,
+    action: @Composable RowScope.() -> Unit = {},
+    footer: @Composable () -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    androidx.activity.compose.BackHandler(onBack = back)
-    Column(Modifier.fillMaxSize().background(Base)) {
-        HLine(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp)) {
-            TinyButton(Glyph.Back, "返回", onClick = back)
-            Label(title, size = 19, color = Ink, bold = true, modifier = Modifier.weight(1f))
-            action()
-        }
-        content()
+    BackHandler(onBack = back)
+    Column(Modifier.fillMaxSize().background(White)) {
+        AppBar(title, back, action)
+        Column(Modifier.fillMaxWidth().weight(1f), content = content)
+        footer()
+    }
+}
+
+@Composable
+fun FooterRow(content: @Composable RowScope.() -> Unit) {
+    DividerLine(false)
+    HLine(Modifier.fillMaxWidth().gutter().padding(top = 15.dp, bottom = 11.dp), 10, content)
+}
+
+@Composable
+fun Footer(
+    main: String,
+    alt: String = "",
+    back: () -> Unit = {},
+    enabled: Boolean = true,
+    click: () -> Unit,
+) {
+    FooterRow {
+        if (alt.isNotEmpty())
+            Act(
+                alt,
+                Modifier.weight(133f),
+                if (alt == "取消") Style.Text else Style.Alt,
+                click = back,
+            )
+        Act(main, Modifier.weight(227f), enabled = enabled, click = click)
     }
 }
 
 @Composable
 fun Scroll(content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 32.dp),
-        verticalArrangement = Gap,
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
         content = content,
     )
 }

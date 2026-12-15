@@ -1,0 +1,441 @@
+package dev.axiomcap
+
+import android.net.Uri
+import android.util.Base64
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import kotlinx.coroutines.*
+import org.json.JSONArray
+
+private fun buildEdit(
+    m: Json,
+    method: String,
+    url: String,
+    code: String,
+    headers: String,
+    body: String,
+): Json {
+    val h = Json()
+    for (line in headers.lines().filter { it.isNotBlank() }) {
+        val name = line.substringBefore(':').trim()
+        require(name.isNotEmpty() && ':' in line) { "请按每行一个名称与值填写头部" }
+        val key =
+            name.lowercase().split("-").joinToString("-") { it.replaceFirstChar(Char::uppercase) }
+        if (key in listOf("Content-Length", "Host", "Transfer-Encoding", "Connection")) continue
+        val list = h.optJSONArray(key) ?: JSONArray()
+        h.put(key, list.put(line.substringAfter(':').trim()))
+    }
+    val data = if (m.body().text() != null) body.toByteArray() else m.body()
+    require(data.size <= 65536) { "正文超过 64 KiB" }
+    return json(
+        "Method" to method,
+        "URL" to url,
+        "Code" to (code.toIntOrNull() ?: 0),
+        "Headers" to h,
+        "Body" to Base64.encodeToString(data, Base64.NO_WRAP),
+    )
+}
+
+@Composable
+fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: () -> Unit) {
+    val request = replay || x.str("State") == "等待请求"
+    val m = x.getJSONObject(if (request) "Request" else "Response")
+    val id = x.str("ID")
+    val initial = remember {
+        if (replay) app.replayDraft?.takeIf { it.first == id }?.second ?: m else m
+    }
+    val raw = remember { m.body().text() }
+    var method by remember { mutableStateOf(initial.str("Method")) }
+    var url by remember { mutableStateOf(initial.str("URL")) }
+    var code by remember { mutableStateOf(initial.str("Code")) }
+    var headers by remember { mutableStateOf(initial.headers()) }
+    var body by remember { mutableStateOf(initial.body().text().orEmpty()) }
+    var error by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    var full by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(true) }
+    var tab by remember {
+        mutableIntStateOf(if (replay || request && raw.isNullOrEmpty()) 0 else 2)
+    }
+    val seconds = if (replay) 0 else x.seconds(rememberNow())
+    val expired = !replay && (!live || seconds <= 0)
+    val originalHeaders = remember(m) { m.headers() }
+    val changed =
+        body != raw.orEmpty() ||
+            method != m.str("Method") ||
+            url != m.str("URL") ||
+            code != m.str("Code") ||
+            headers != originalHeaders
+    val isJson =
+        raw != null &&
+            (m.type().contains("json", true) ||
+                raw.trimStart().startsWith("{") ||
+                raw.trimStart().startsWith("["))
+    val valid = remember(body) { !isJson || validJson(body) }
+    fun queue() {
+        close()
+        app.filterSession = ""
+        app.tab = 1
+        app.breakTab = 0
+    }
+    fun reset() {
+        method = m.str("Method")
+        url = m.str("URL")
+        code = m.str("Code")
+        headers = m.headers()
+        body = raw.orEmpty()
+        app.replayDraft = null
+        error = ""
+    }
+    fun commit(action: String) {
+        if (submitting || expired) return
+        val edit =
+            if (action == "修改放行" || replay)
+                runCatching { buildEdit(m, method, url, code, headers, body) }
+                    .getOrElse {
+                        error = it.message.orEmpty()
+                        return
+                    }
+            else null
+        if (action == "保存副本") {
+            app.replayDraft = id to checkNotNull(edit)
+            app.message = "已在内存中保存副本，再次编辑此记录时可继续"
+            return
+        }
+        submitting = true
+        app.work {
+            try {
+                if (replay) {
+                    app.replay(x, checkNotNull(edit))
+                    app.replayDraft = null
+                } else {
+                    Bridge.invoke(
+                        "resolve",
+                        "Token" to x.str("Ticket"),
+                        "Action" to action,
+                        "Edit" to edit,
+                    )
+                    close()
+                    app.refresh()
+                    app.message = action
+                }
+            } finally {
+                submitting = false
+            }
+        }
+    }
+    if (confirm && replay)
+        Confirm(
+            "发送一条新请求？",
+            "服务端将再次收到请求，可能重复提交数据。新响应只在这里显示，原应用不会收到。",
+            "发送新请求",
+            { confirm = false },
+            preview = {
+                val target = url.toUri()
+                val path =
+                    target.encodedPath.orEmpty().ifEmpty { "/" } +
+                        target.encodedQuery?.let { "?$it" }.orEmpty()
+                Label("$method  $path", size = 16, mono = true)
+                Label(
+                    if (target.encodedAuthority == null) url
+                    else "${target.scheme}://${target.encodedAuthority}",
+                    color = Muted,
+                )
+            },
+        ) {
+            commit("重放")
+        }
+    if (full && !expired) {
+        Page("编辑正文", { full = false }, action = { Link("完成") { full = false } }) {
+            Scroll {
+                if (isJson) Section(if (valid) "JSON 有效" else "JSON 无效")
+                CodeBox(body, original = raw) { body = it }
+            }
+        }
+        return
+    }
+    val title =
+        when {
+            replay -> "独立重放"
+            request -> "请求断点"
+            else -> "响应断点"
+        }
+    Page(
+        title,
+        close,
+        action = {
+            if (replay) Link("重置") { reset() } else Link("队列 (${app.pending.size})") { queue() }
+        },
+        footer = {
+            if (error != "" && !expired) Note(error, true)
+            when {
+                expired -> Footer("返回等待队列") { queue() }
+                replay -> Footer("发送重放", "保存副本", { commit("保存副本") }, !submitting) { confirm = true }
+                else ->
+                    FooterRow {
+                        Act(
+                            if (request) "终止请求" else "终止交付",
+                            Modifier.weight(100f),
+                            Style.DangerAlt,
+                            !submitting,
+                            size = 14,
+                        ) {
+                            commit("已终止")
+                        }
+                        Act("原样放行", Modifier.weight(102f), Style.Alt, !submitting, size = 14) {
+                            commit("原样放行")
+                        }
+                        Act(
+                            "修改后放行",
+                            Modifier.weight(150f),
+                            enabled = !submitting && changed,
+                            size = 14,
+                        ) {
+                            commit("修改放行")
+                        }
+                    }
+            }
+        },
+    ) {
+        Scroll {
+            if (replay) {
+                InfoRow("原记录 ${app.number(x)}", x.str("Source"), click = close)
+                Gap(12)
+                Section("请求地址")
+                HLine(Modifier.gutter()) {
+                    Entry(method, Modifier.width(86.dp), "方法") { method = it.uppercase().trim() }
+                    Entry(url, Modifier.weight(1f), "目标地址与参数", multi = true, minRows = 1) {
+                        url = it.trim()
+                    }
+                }
+                Gap(18)
+            } else {
+                RequestTitle(app, x)
+                DividerLine(false)
+                if (expired) {
+                    HLine(Modifier.gutter().padding(top = 18.dp)) {
+                        IconLine(Glyph.CircleOff, Muted, 20)
+                        val latest = app.rows.find { it.str("ID") == id }
+                        Label(
+                            latest
+                                ?.str(if (request) "RequestAction" else "ResponseAction")
+                                .orEmpty()
+                                .ifBlank { "等待已结束" },
+                            Modifier.weight(1f),
+                            16,
+                            bold = true,
+                        )
+                        Label("已失效", color = Muted)
+                    }
+                    Note("编辑内容未发送，无法继续放行或终止。")
+                } else {
+                    HLine(Modifier.gutter().heightIn(min = 56.dp)) {
+                        repeat(2) { Box(Modifier.size(4.dp, 16.dp).background(Accent, Soft)) }
+                        Label(
+                            if (request) "请求尚未发送" else "响应尚未交付",
+                            Modifier.weight(1f),
+                            16,
+                            bold = true,
+                        )
+                        Label("剩余 $seconds 秒", color = Active, bold = true)
+                    }
+                    Box(Modifier.gutter()) { Countdown(seconds) }
+                    HLine(Modifier.gutter().padding(vertical = 11.dp)) {
+                        Label(
+                            if (request) "等待超时将终止请求" else "等待超时将终止交付",
+                            Modifier.weight(1f),
+                            13,
+                            Muted,
+                        )
+                        Label("已等待 ${60-seconds} 秒", size = 13, color = Muted)
+                    }
+                }
+            }
+            val params = url.substringAfter('?', "").split('&').filter { it.isNotEmpty() }
+            val prefix = if (request) "请求" else "响应"
+            val count = headers.lines().count { it.isNotBlank() }
+            Tabs(
+                listOf(
+                    if (request) "参数  ${params.size}" else "状态码  $code",
+                    "${prefix}头  $count",
+                    "${prefix}正文",
+                ),
+                tab,
+            ) {
+                tab = it
+            }
+            when (tab) {
+                0 -> {
+                    Gap(12)
+                    if (expired) BodyText(if (request) "$method $url" else code, dim = true)
+                    else if (request) {
+                        if (!replay) {
+                            HLine(Modifier.gutter()) {
+                                Entry(method, Modifier.width(86.dp), "方法") {
+                                    method = it.uppercase().trim()
+                                }
+                                Entry(
+                                    url,
+                                    Modifier.weight(1f),
+                                    "目标地址与参数",
+                                    multi = true,
+                                    minRows = 1,
+                                ) {
+                                    url = it.trim()
+                                }
+                            }
+                        }
+                        Section("查询参数")
+                        QueryEditor(url) { url = it }
+                    } else
+                        Entry(code, Modifier.gutter().fillMaxWidth(), "响应状态") { code = it.trim() }
+                }
+                1 -> {
+                    Gap(14)
+                    if (expired) BodyText(headers, dim = true)
+                    else {
+                        Entry(headers, Modifier.gutter().fillMaxWidth(), "头部（每行一项）", true) {
+                            headers = it
+                        }
+                        Note("Host 与长度自动计算。编辑器显示真实字段，请留意认证信息。")
+                    }
+                }
+                2 -> {
+                    Section("原始正文", m.type().take(18)) {
+                        Pill(
+                            if (expanded) "收起" else "展开",
+                            if (expanded) Glyph.ChevronUp else Glyph.ChevronDown,
+                        ) {
+                            expanded = !expanded
+                        }
+                    }
+                    if (expanded) BodyText(raw?.ifEmpty { "正文为空  ·  0 B" } ?: "二进制或压缩内容")
+                    Gap(6)
+                    when {
+                        raw == null -> Note("将保留原二进制正文，不支持文本改写。", true)
+                        expired -> {
+                            Section("未发送的修改")
+                            BodyText(body, dim = true)
+                        }
+                        else -> {
+                            HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 50.dp), 5) {
+                                Label("编辑正文", Modifier.weight(1f), 15, bold = true)
+                                if (isJson)
+                                    Pill(
+                                        if (valid) "JSON 有效" else "JSON 无效",
+                                        if (valid) Glyph.CircleCheck else Glyph.CircleX,
+                                        if (valid) Green else Danger,
+                                    )
+                                Pill("全屏", Glyph.Maximize2) { full = true }
+                                Pill("还原", Glyph.RotateCcw) { body = raw }
+                            }
+                            CodeBox(body, original = raw) { body = it }
+                        }
+                    }
+                }
+            }
+            Gap(20)
+            if (expired) Note("此交换已失效，仅保留修改内容供核对。")
+            else {
+                if (replay) {
+                    DividerLine(false)
+                    Gap(12)
+                    Section("修改预览", if (changed) "已修改" else "无改动")
+                    val before = m.str("Method") + " " + m.str("URL")
+                    val after = "$method $url"
+                    ChangePreview("原请求", before, after, true)
+                    ChangePreview("重放", after, before, false)
+                }
+                if (raw != null && body != raw) {
+                    val first = raw.commonPrefixWith(body).count { it == '\n' } + 1
+                    Label(
+                        "已修改正文（${raw.toByteArray().size} B 改为 ${body.toByteArray().size} B，第 $first 行起）。",
+                        Modifier.gutter(),
+                        14,
+                        bold = true,
+                    )
+                }
+                if (headers != originalHeaders) Note("已修改${prefix}头。")
+                Note(
+                    when {
+                        replay -> "使用 AxiomCap 当前的网络出口。新响应只在重放记录中显示。"
+                        request -> "放行后将发往服务端，终止后服务端不会收到本次请求。"
+                        else -> "响应将交付原应用。终止交付无法撤销服务端已执行的操作。"
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueryEditor(url: String, update: (String) -> Unit) {
+    val root = url.substringBefore('?')
+    val pairs = url.substringAfter('?', "").split('&').filter { it.isNotEmpty() }
+    fun save(next: List<String>) {
+        update(root + if (next.isEmpty()) "" else "?" + next.joinToString("&"))
+    }
+    pairs.forEachIndexed { i, pair ->
+        val name = pair.substringBefore('=')
+        val value = pair.substringAfter('=', "")
+        HLine(Modifier.gutter().padding(vertical = 5.dp)) {
+            Entry(Uri.decode(name), Modifier.weight(1f), "参数名") {
+                save(pairs.toMutableList().apply { set(i, Uri.encode(it) + "=" + value) })
+            }
+            Entry(Uri.decode(value), Modifier.weight(1.1f), "参数值") {
+                save(pairs.toMutableList().apply { set(i, name + "=" + Uri.encode(it)) })
+            }
+            TinyButton(Glyph.CircleMinus, "删除参数", Muted, 36, 20) {
+                save(pairs.filterIndexed { j, _ -> i != j })
+            }
+        }
+    }
+    Box(Modifier.padding(horizontal = 10.dp)) {
+        Link("添加参数", icon = Glyph.Plus) { save(pairs + "=") }
+    }
+}
+
+@Composable
+private fun ChangePreview(title: String, text: String, other: String, before: Boolean) {
+    val sameMethodAndHost =
+        text.substringBefore("://") == other.substringBefore("://") &&
+            text.substringAfter("://").substringBefore('/') ==
+                other.substringAfter("://").substringBefore('/')
+    fun short(s: String) =
+        if (sameMethodAndHost) "/" + s.substringAfter("://").substringAfter('/', "") else s
+    val value = short(text)
+    val reference = short(other)
+    val start = value.commonPrefixWith(reference).length
+    val end = value.length - value.drop(start).commonSuffixWith(reference.drop(start)).length
+    HLine(Modifier.gutter().heightIn(min = 40.dp)) {
+        Label(title, Modifier.width(76.dp), color = Muted)
+        Text(
+            buildAnnotatedString {
+                append(value)
+                if (start < end)
+                    addStyle(
+                        SpanStyle(
+                            color = if (before) Danger else Green,
+                            background = if (before) Rose else Pale,
+                        ),
+                        start,
+                        end,
+                    )
+            },
+            color = Ink,
+            fontFamily = Mono,
+            fontSize = 15.sp,
+        )
+    }
+}

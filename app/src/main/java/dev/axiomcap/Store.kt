@@ -74,7 +74,12 @@ object Bridge {
     }
 }
 
-data class Setup(val backend: String = "vpn", val target: String = "", val host: String = "") {
+data class Setup(
+    val backend: String = "vpn",
+    val target: String = "",
+    val host: String = "",
+    val protect: Boolean = true,
+) {
     val lab
         get() = backend == "lab"
 
@@ -93,7 +98,16 @@ class CapApp : Application() {
     private val prefs by lazy { getSharedPreferences("workspace", MODE_PRIVATE) }
     var mode by mutableStateOf("off")
     var setup by mutableStateOf(Setup())
-    var returnGuard by mutableStateOf(false)
+    var started by mutableLongStateOf(0L)
+    var pendingAlerts by mutableStateOf(true)
+    var breakTab by mutableIntStateOf(0)
+    var guardTab by mutableIntStateOf(0)
+    var messageRule by mutableStateOf<String?>(null)
+    var replayDraft by mutableStateOf<Pair<String, Json>?>(null)
+    var filter by mutableStateOf(RecordFilter())
+    var category by mutableIntStateOf(0)
+    var openQueue by mutableIntStateOf(0)
+    var verifying by mutableStateOf<Json?>(null)
     var busy by mutableStateOf(false)
     var rules by mutableStateOf<List<Json>>(emptyList())
     var rows by mutableStateOf<List<Json>>(emptyList())
@@ -129,11 +143,13 @@ class CapApp : Application() {
         super.onCreate()
         Bridge.app = this
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
+        pendingAlerts = prefs.getBoolean("pendingAlerts", true)
         setup =
             Setup(
                 prefs.getString("backend", "vpn")!!,
                 prefs.getString("target", "")!!,
                 prefs.getString("host", "")!!,
+                prefs.getBoolean("protect", true),
             )
         reloadFiles()
     }
@@ -144,7 +160,13 @@ class CapApp : Application() {
             putString("backend", next.backend)
             putString("target", next.target)
             putString("host", next.host)
+            putBoolean("protect", next.protect)
         }
+    }
+
+    fun setAlerts(on: Boolean) {
+        pendingAlerts = on
+        prefs.edit { putBoolean("pendingAlerts", on) }
     }
 
     fun config(next: String) =
@@ -153,7 +175,11 @@ class CapApp : Application() {
             "Backend" to setup.backend,
             "Target" to setup.target,
             "TLSHost" to setup.host,
-            "Rules" to JSONArray(rules),
+            "Rules" to
+                JSONArray(
+                    if (next == "debug" && !setup.protect) rules.filter { it.isBreakpoint() }
+                    else rules
+                ),
         )
 
     fun update(rule: Json, delete: Boolean = false) {
@@ -161,6 +187,12 @@ class CapApp : Application() {
         val index = list.indexOfFirst { it.str("ID") == rule.str("ID") }
         if (index < 0) list.add(rule.put("ID", UUID.randomUUID().toString()))
         else if (delete) list.removeAt(index) else list[index] = rule
+        if (
+            !delete &&
+                index >= 0 &&
+                rule.optBoolean("Enabled") != rules[index].optBoolean("Enabled")
+        )
+            rule.put("ChangedAt", System.currentTimeMillis())
         rules = list
         prefs.edit { putString("rules", JSONArray(rules).toString()) }
         Bridge.invoke("rules", "Config" to config(mode))
@@ -170,6 +202,7 @@ class CapApp : Application() {
         when {
             !r.optBoolean("Enabled") -> "已停用"
             !running -> "等待启动"
+            debug && !setup.protect && !r.isBreakpoint() -> "抓包期间未开启防护"
             setup.lab && r.str("App") !in listOf("", LAB) -> "不在实验范围"
             !setup.lab &&
                 (r.str("App") == LAB ||
@@ -185,7 +218,9 @@ class CapApp : Application() {
         }
 
     fun start(next: String) {
-        returnGuard = next == "debug" && mode == "guard"
+        started = System.currentTimeMillis()
+        category = 0
+        filter = RecordFilter()
         filterSession = ""
         receipt = ""
         if (setup.lab) {
@@ -215,7 +250,6 @@ class CapApp : Application() {
         Bridge.invoke("switch", "Config" to config("off"))
         mode = "off"
         busy = false
-        returnGuard = false
     }
 
     suspend fun refresh() {
@@ -250,14 +284,12 @@ class CapApp : Application() {
         }
     }
 
-    fun replay(origin: Json, edit: Json) = work {
+    suspend fun replay(origin: Json, edit: Json) {
         val reply =
             withContext(Dispatchers.Default) {
                 Bridge.invoke("replay", "Original" to origin, "Edit" to edit)
             }
         refresh()
-        filterSession = ""
-        tab = 0
         selected = reply.str("ID")
     }
 
@@ -285,8 +317,9 @@ class CapApp : Application() {
             data
         }
 
-    fun save(id: String) = work {
+    suspend fun save(id: String) {
         val group = rows.filter { it.str("Session") == id }
+        check(group.isNotEmpty()) { "没有可保存的记录" }
         val previous = saved.firstOrNull { it.session == id }
         check(previous == null || group.size >= previous.count) { "内存中仅有部分记录，请先打开存档再更新" }
         val data = archive(id)
@@ -315,11 +348,14 @@ class CapApp : Application() {
                 refresh()
             }
         filterSession = id
-        tab = 0
+        category = 0
+        filter = RecordFilter()
     }
 
     fun remove(id: String) = work {
         Bridge.invoke("delete", "Session" to id)
+        if (rows.any { it.str("Session") == id && it.str("ID") == replayDraft?.first })
+            replayDraft = null
         saved.firstOrNull { it.session == id }?.let { check(it.file.delete()) { "文件删除失败" } }
         reloadFiles()
         if (filterSession == id) filterSession = ""

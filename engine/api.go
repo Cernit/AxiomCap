@@ -85,6 +85,11 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return map[string]string{"PEM": pub}, err
 	case "rules":
 		e.rules(cmd.Config.Rules)
+	case "traffic":
+		if t := e.counters(); t != nil {
+			return map[string]int64{"Up": t.up.Load(), "Down": t.down.Load()}, nil
+		}
+		return nil, nil
 	case "health":
 		e.mu.Lock()
 		defer e.mu.Unlock()

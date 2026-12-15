@@ -57,7 +57,7 @@ class CaptureService : VpnService() {
                     finishCapture()
                     return
                 }
-                val n = health.optInt("Pending")
+                val n = if (app.pendingAlerts) health.optInt("Pending") else 0
                 if (n != lastPending) {
                     notifications.notify(41, notice(n))
                     lastPending = n

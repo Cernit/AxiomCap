@@ -27,6 +27,7 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
 	device := channel.New(1024, 1500, "")
+	traffic := e.counters()
 	const nic = 1
 	for _, err := range []tcpip.Error{s.CreateNIC(nic, device), s.SetPromiscuousMode(nic, true), s.SetSpoofing(nic, true)} {
 		if err != nil {
@@ -90,6 +91,7 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 				continue
 			}
 			p := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), buf[:n]...))})
+			traffic.up.Add(int64(n))
 			device.InjectInbound(proto, p)
 			p.DecRef()
 		}
@@ -103,7 +105,8 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 			}
 			v := p.ToView()
 			p.DecRef()
-			_, err := file.Write(v.AsSlice())
+			n, err := file.Write(v.AsSlice())
+			traffic.down.Add(int64(n))
 			v.Release()
 			if err != nil {
 				return

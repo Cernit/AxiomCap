@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +35,7 @@ type Summary struct {
 	Port                                                                 int
 	ID, Session, Parent, Source, App, IP, Host, Protocol, Method, Path   string
 	State, Note, RuleID, RuleName, RequestAction, ResponseAction, Ticket string
+	PreparationMs, UpstreamMs, WaitMs                                    int64
 	At, Duration, Deadline, Size                                         int64
 	Code                                                                 int
 	Partial, CanReplay                                                   bool
@@ -65,7 +67,14 @@ type waiting struct {
 	ctx      context.Context
 	deadline time.Time
 }
+
+// Each capture owns its counters so callbacks from a closing tunnel cannot
+// affect the next session's rate display.
+type trafficCounters struct {
+	up, down atomic.Int64
+}
 type Engine struct {
+	traffic       *trafficCounters
 	mu            sync.Mutex
 	cfg           Config
 	session       string
@@ -112,6 +121,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 			}
 		}
 	}
+	e.traffic = &trafficCounters{}
 	e.cfg = c
 	e.current, e.cancel = context.WithCancel(context.Background())
 	e.session = uid()
@@ -347,4 +357,10 @@ func (e *Engine) resolve(token string, d decision) error {
 	}
 	e.finishLocked(token, p, d)
 	return nil
+}
+
+func (e *Engine) counters() *trafficCounters {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.traffic
 }
