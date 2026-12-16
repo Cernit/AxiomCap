@@ -71,11 +71,12 @@ fun CapApp.ruleNo(id: String): String {
 @Composable
 fun Traffic(
     app: CapApp,
-    configure: () -> Unit,
+    openMethod: () -> Unit,
     change: (String) -> Unit,
     filter: () -> Unit,
     importSample: () -> Unit,
     pickTarget: () -> Unit = {},
+    openCertificate: () -> Unit = {},
 ) {
     val history = app.filterSession.isNotBlank()
     val current = app.viewedSession
@@ -94,10 +95,9 @@ fun Traffic(
                 }
             if (!app.debug && !app.reviewing) {
                 AppBar("抓包") {
-                    TinyButton(Glyph.Settings, "采集设置", onClick = configure)
-                    CaptureMenu(app, configure, false)
+                    CaptureMenu(app, openMethod, openCertificate, false)
                 }
-                Idle(app, change, importSample, pickTarget, configure)
+                Idle(app, change, importSample, pickTarget, openMethod, openCertificate)
                 return
             }
             HLine(
@@ -113,17 +113,13 @@ fun Traffic(
                         searching = false
                     }
                 } else {
-                    Column(Modifier.weight(1f).clickable(onClick = configure)) {
-                        HLine(space = 5) {
-                            Label(
-                                setup.displayName(),
-                                Modifier.weight(1f, fill = false),
-                                22,
-                                bold = true,
-                                lines = 1,
-                            )
-                            IconLine(Glyph.ChevronDown, Ink, 17)
-                        }
+                    Column(Modifier.weight(1f)) {
+                        Label(
+                            setup.displayName(),
+                            size = 22,
+                            bold = true,
+                            lines = 1,
+                        )
                         Label(
                             setup.title,
                             size = 13,
@@ -133,7 +129,7 @@ fun Traffic(
                     }
                     TinyButton(Glyph.Search, "搜索记录") { searching = true }
                 }
-                CaptureMenu(app, configure, true, showRate) { showRate = !showRate }
+                CaptureMenu(app, openMethod, openCertificate, true, showRate) { showRate = !showRate }
             }
             if (app.debug) CaptureStatus(app, showRate) { change("off") }
             else Stopped(app, current)
@@ -227,8 +223,9 @@ fun Traffic(
 @Composable
 private fun CaptureMenu(
     app: CapApp,
-    configure: () -> Unit,
-    showSettings: Boolean,
+    openMethod: () -> Unit,
+    openCertificate: () -> Unit,
+    showOptions: Boolean,
     showRate: Boolean = true,
     toggleRate: () -> Unit = {},
 ) {
@@ -236,15 +233,24 @@ private fun CaptureMenu(
     Box {
         TinyButton(Glyph.EllipsisVertical, "更多操作") { open = true }
         DropdownMenu(open, { open = false }) {
-            if (showSettings)
+            if (showOptions) {
                 DropdownMenuItem(
-                    text = { Label("采集设置") },
-                    leadingIcon = { IconLine(Glyph.Settings) },
+                    text = { Label("抓包方式") },
+                    leadingIcon = { IconLine(Glyph.Activity) },
                     onClick = {
                         open = false
-                        configure()
+                        openMethod()
                     },
                 )
+                DropdownMenuItem(
+                    text = { Label("HTTPS 抓包") },
+                    leadingIcon = { IconLine(Glyph.LockKeyhole) },
+                    onClick = {
+                        open = false
+                        openCertificate()
+                    },
+                )
+            }
             if (app.debug)
                 DropdownMenuItem(
                     text = { Label(if (showRate) "收起速率图" else "显示速率图") },
@@ -345,11 +351,10 @@ private fun Idle(
     change: (String) -> Unit,
     importSample: () -> Unit,
     pickTarget: () -> Unit,
-    configure: () -> Unit,
+    openMethod: () -> Unit,
+    openCertificate: () -> Unit,
 ) {
     val setup = app.setup
-    var showCertificate by rememberSaveable { mutableStateOf(false) }
-    if (showCertificate) CertificateSheet(app) { showCertificate = false }
     Scroll {
         Gap(10)
         Section("目标应用")
@@ -364,7 +369,7 @@ private fun Idle(
             IconLine(Glyph.ChevronRight, Faint, 18)
         }
         DividerLine()
-        InfoRow("采集方式", "本地 VPN", click = configure)
+        InfoRow("抓包方式", "本地 VPN", click = openMethod)
         InfoRow(
             "HTTPS",
             when {
@@ -373,13 +378,10 @@ private fun Idle(
                 else -> "加密透传"
             },
             color = if (setup.https) Green else Ink,
-        ) { showCertificate = true }
+            click = openCertificate,
+        )
         val count = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") }
-        if (count > 0)
-            InfoRow("已启用断点", "$count 条") {
-                app.tab = 1
-                app.breakTab = 1
-            }
+        if (count > 0) InfoRow("已启用断点", "$count 条")
         Gap(20)
         Act(
             if (app.busy) "正在启动" else "开始抓包",
@@ -393,21 +395,7 @@ private fun Idle(
         Note("记录暂存在内存中，停止后可继续分析或保存。")
         Gap(24)
         DividerLine(false)
-        Gap(10)
-        Section("最近会话") {
-            HLine(Modifier.clickable { app.tab = 2 }.heightIn(min = 44.dp), 4) {
-                Label("全部历史", color = Muted)
-                IconLine(Glyph.ChevronRight, Muted, 17)
-            }
-        }
-        val recent = app.sessions().take(2)
-        if (recent.isEmpty()) {
-            Gap(8)
-            Note("暂无会话")
-            Gap(20)
-            DividerLine()
-        }
-        recent.forEach { SessionRow(app, it, true) }
+        Gap(8)
         InfoRow("导入明文记录", "HTTP/1.x", icon = Glyph.Import, color = Muted, click = importSample)
     }
 }

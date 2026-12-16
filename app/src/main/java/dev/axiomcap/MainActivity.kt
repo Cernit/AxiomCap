@@ -77,8 +77,9 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun Workspace(app: CapApp) {
-    var config by rememberSaveable { mutableStateOf(false) }
+    var captureMethod by rememberSaveable { mutableStateOf(false) }
     var pickTarget by rememberSaveable { mutableStateOf(false) }
+    var certificate by rememberSaveable { mutableStateOf(false) }
     var next by rememberSaveable { mutableStateOf("") }
     var ask by remember { mutableStateOf("") }
     var rule by remember { mutableStateOf<Json?>(null) }
@@ -88,8 +89,9 @@ fun Workspace(app: CapApp) {
     LaunchedEffect(app.openQueue) {
         if (app.openQueue > 0) {
             pickTarget = false
+            certificate = false
             filtering = false
-            config = false
+            captureMethod = false
             ask = ""
             rule = null
             importing = false
@@ -150,8 +152,8 @@ fun Workspace(app: CapApp) {
             else -> authorize()
         }
     }
-    fun settings() {
-        config = true
+    fun openMethod() {
+        captureMethod = true
     }
     fun add(draft: Json) {
         rule = draft
@@ -162,21 +164,18 @@ fun Workspace(app: CapApp) {
     val history = app.filterSession.isNotEmpty()
     val primary =
         rule == null &&
-            !config &&
-            !pickTarget &&
             app.panel == null &&
             !filtering &&
             app.selected.isEmpty() &&
             app.verifying == null &&
             !history
+    BackHandler(enabled = primary && app.tab != 0) { app.tab = 0 }
     Box(Modifier.fillMaxSize().background(White).windowInsetsPadding(WindowInsets.safeDrawing)) {
         when {
             rule != null -> key(rule) { RuleEditor(app, rule!!, ::add) { rule = null } }
-            pickTarget -> CaptureTargetPicker(app) { pickTarget = false }
-            config -> Configuration(app) { config = false }
             filtering -> FilterPage(app) { filtering = false }
             app.verifying != null -> RuleDetail(app, ::add) { app.verifying = null }
-            app.panel == Panel.GUARD -> Rules(app, ::settings, ::change, ::add, guardPage = true)
+            app.panel == Panel.GUARD -> Rules(app, ::change, ::add, guardPage = true)
             app.panel == Panel.INTERCEPT -> SessionRules(app, ::add)
             else -> {
                 val preview = app.selected.isNotEmpty()
@@ -185,7 +184,14 @@ fun Workspace(app: CapApp) {
                     if (history)
                         pages.SaveableStateProvider("history-" + app.filterSession) {
                             Page("会话记录", { app.filterSession = "" }) {
-                                Traffic(app, ::settings, ::change, { filtering = true }, ::importSample)
+                                Traffic(
+                                    app,
+                                    ::openMethod,
+                                    ::change,
+                                    { filtering = true },
+                                    ::importSample,
+                                    openCertificate = { certificate = true },
+                                )
                             }
                         }
                     else
@@ -196,13 +202,14 @@ fun Workspace(app: CapApp) {
                                         0 ->
                                             Traffic(
                                                 app,
-                                                ::settings,
+                                                ::openMethod,
                                                 ::change,
                                                 { filtering = true },
                                                 ::importSample,
                                                 { pickTarget = true },
+                                                { certificate = true },
                                             )
-                                        1 -> Rules(app, ::settings, ::change, ::add)
+                                        1 -> Rules(app, ::change, ::add)
                                         2 -> Sessions(app, ::importSample)
                                     }
                                 }
@@ -212,7 +219,7 @@ fun Workspace(app: CapApp) {
                 }
                 if (preview)
                     Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
-                        Detail(app, ::settings, ::add)
+                        Detail(app, { certificate = true }, ::add)
                     }
             }
         }
@@ -229,6 +236,9 @@ fun Workspace(app: CapApp) {
             )
         }
     }
+    if (pickTarget) CaptureTargetPicker(app) { pickTarget = false }
+    if (captureMethod) CaptureMethodSheet(app) { captureMethod = false }
+    if (certificate) CertificateSheet(app) { certificate = false }
     if (importing) ImportSheet(app) { importing = false }
     if (ask == "vpn")
         Confirm("检测到其他 VPN", "继续授权可能替换现有 VPN，改变网络出口。取消可保留原连接。", "继续授权", { ask = "" }) {

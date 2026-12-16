@@ -156,19 +156,19 @@ private fun PreviewNavigation(app: CapApp) {
 }
 
 @Composable
-fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
+fun Detail(app: CapApp, openCertificate: () -> Unit, create: (Json) -> Unit) {
     val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.clearFocus() }
     // Carry only the chosen tab between records. Scroll, masking and edits are per record.
     val selectedTab = remember { mutableIntStateOf(-1) }
-    key(app.selected) { RecordDetail(app, selectedTab, settings, create) }
+    key(app.selected) { RecordDetail(app, selectedTab, openCertificate, create) }
 }
 
 @Composable
 private fun RecordDetail(
     app: CapApp,
     selectedTab: MutableIntState,
-    settings: () -> Unit,
+    openCertificate: () -> Unit,
     create: (Json) -> Unit,
 ) {
     val id = app.selected
@@ -289,13 +289,6 @@ private fun RecordDetail(
                             )
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Label("采集设置") },
-                        onClick = {
-                            menu = false
-                            settings()
-                        },
-                    )
                     if (http) {
                         DropdownMenuItem(
                             text = { Label("请求断点") },
@@ -333,12 +326,17 @@ private fun RecordDetail(
         },
         footer = {
             if (!http)
-                Footer(
-                    "采集设置",
-                    if (connection) "返回详情" else "返回列表",
-                    { if (connection) connection = false else back() },
-                    click = settings,
-                )
+                if (x.str("Protocol") == "TLS")
+                    Footer(
+                        "HTTPS 抓包",
+                        if (connection) "返回详情" else "返回列表",
+                        { if (connection) connection = false else back() },
+                        click = openCertificate,
+                    )
+                else
+                    Footer(if (connection) "返回详情" else "返回列表") {
+                        if (connection) connection = false else back()
+                    }
             else
                 Footer(
                     "独立重放",
@@ -446,7 +444,7 @@ private fun Connection(app: CapApp, x: Json, create: (Json) -> Unit) {
             true,
         )
     HitInfo(app, x, create)
-    if (encrypted) Note("指定单个应用并安装抓包证书后，重新开始抓包。仅支持解析新建的 HTTP/1.x 连接。")
+    if (encrypted) Note("安装抓包证书后，重新开始抓包即可解析支持的 HTTPS 连接。仅支持解析新建的 HTTP/1.x 连接。")
 }
 
 @Composable

@@ -37,17 +37,19 @@ fun ImportSheet(app: CapApp, close: () -> Unit) {
                     app.filterSession = out.str("Session")
                     app.filter = RecordFilter()
                     app.category = 0
-                    app.tab = 2
                     app.selected = out.str("ID")
                     close()
                 }
         }
-    Sheet("导入明文记录", close) {
+    Sheet(
+        "导入明文记录",
+        close,
+        footer = { Footer("选择明文文件", "取消", close) { picker.launch(arrayOf("*/*")) } },
+    ) {
         Note("选择已获授权的 HTTP/1.x 原始请求文件，可紧接对应响应。每份不超过 1 MiB，不含日志前缀。")
         Section("原始协议")
         Box(Modifier.gutter()) { Segments(listOf("HTTPS", "HTTP"), scheme) { scheme = it } }
-        Note("只读导入，不触发断点或发送请求。")
-        Footer("选择明文文件", "取消", close) { picker.launch(arrayOf("*/*")) }
+        Note("只读导入，不触发断点或发送请求。导入后可在「历史 → 离线导入」中回看。")
     }
 }
 
@@ -112,13 +114,13 @@ fun CapApp.sessions(): List<Session> =
     }
 
 @Composable
-fun SessionRow(app: CapApp, s: Session, compact: Boolean = false, action: (String) -> Unit = {}) {
+fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit = {}) {
     var menu by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth()
             .clickable { app.open(s.id) }
             .gutter()
-            .padding(vertical = if (compact) 22.dp else 14.dp)
+            .padding(vertical = 14.dp)
     ) {
         HLine(space = 14) {
             AppIcon(s.appId)
@@ -146,59 +148,56 @@ fun SessionRow(app: CapApp, s: Session, compact: Boolean = false, action: (Strin
                         Muted,
                         lines = 1,
                     )
-                    if (compact) Label("${s.count} 条记录", size = 13, color = Muted)
                 }
             }
         }
-        if (!compact) {
-            HLine(Modifier.padding(start = 55.dp)) {
-                val size =
-                    s.saved?.file?.length() ?: s.rows.sumOf { it.optLong("Size").coerceAtLeast(0) }
-                Label("${s.count} 条记录  ·  ${bytes(size)}", Modifier.weight(1f), 13, Muted)
-                if (!s.active) {
-                    Box {
-                        TinyButton(Glyph.EllipsisVertical, "会话操作", Muted, 40, 19) { menu = true }
-                        DropdownMenu(menu, { menu = false }) {
-                            if (s.rows.isNotEmpty())
-                                DropdownMenuItem(
-                                    text = { Label(if (s.saved == null) "保存" else "更新存档") },
-                                    onClick = {
-                                        menu = false
-                                        action("保存")
-                                    },
-                                )
+        HLine(Modifier.padding(start = 55.dp)) {
+            val size =
+                s.saved?.file?.length() ?: s.rows.sumOf { it.optLong("Size").coerceAtLeast(0) }
+            Label("${s.count} 条记录  ·  ${bytes(size)}", Modifier.weight(1f), 13, Muted)
+            if (!s.active) {
+                Box {
+                    TinyButton(Glyph.EllipsisVertical, "会话操作", Muted, 40, 19) { menu = true }
+                    DropdownMenu(menu, { menu = false }) {
+                        if (s.rows.isNotEmpty())
                             DropdownMenuItem(
-                                text = { Label("导出") },
+                                text = { Label(if (s.saved == null) "保存" else "更新存档") },
                                 onClick = {
                                     menu = false
-                                    action("导出")
+                                    action("保存")
                                 },
                             )
-                            DropdownMenuItem(
-                                text = { Label("删除", color = Danger) },
-                                onClick = {
-                                    menu = false
-                                    action("删除")
-                                },
-                            )
-                        }
+                        DropdownMenuItem(
+                            text = { Label("导出") },
+                            onClick = {
+                                menu = false
+                                action("导出")
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Label("删除", color = Danger) },
+                            onClick = {
+                                menu = false
+                                action("删除")
+                            },
+                        )
                     }
                 }
             }
-            if (!s.active) {
-                HLine(Modifier.padding(start = 55.dp), 5) {
-                    val counts = listOf(s.replays to "重放", s.modified to "修改", s.blocked to "阻断")
-                    Label(
-                        counts
-                            .filter { it.first > 0 }
-                            .joinToString("   ") { "${it.first} 次${it.second}" },
-                        Modifier.weight(1f),
-                        13,
-                        Body,
-                    )
-                    if (s.saved == null) Link("保存") { action("保存") }
-                    Link("导出", icon = Glyph.Upload) { action("导出") }
-                }
+        }
+        if (!s.active) {
+            HLine(Modifier.padding(start = 55.dp), 5) {
+                val counts = listOf(s.replays to "重放", s.modified to "修改", s.blocked to "阻断")
+                Label(
+                    counts
+                        .filter { it.first > 0 }
+                        .joinToString("   ") { "${it.first} 次${it.second}" },
+                    Modifier.weight(1f),
+                    13,
+                    Body,
+                )
+                if (s.saved == null) Link("保存") { action("保存") }
+                Link("导出", icon = Glyph.Upload) { action("导出") }
             }
         }
     }

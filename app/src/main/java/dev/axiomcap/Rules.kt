@@ -42,7 +42,6 @@ fun Countdown(seconds: Long) {
 @Composable
 fun Rules(
     app: CapApp,
-    settings: () -> Unit,
     change: (String) -> Unit,
     edit: (Json) -> Unit,
     guardPage: Boolean = false,
@@ -52,13 +51,6 @@ fun Rules(
     if (guardPage) {
         BackHandler { app.panel = null }
         LaunchedEffect(Unit) { app.refresh() }
-        if (targetPicker) {
-            AppPicker(app, app.guardTarget, { targetPicker = false }, "防护范围") {
-                if (!app.guarding && !app.resumeGuard && !app.busy) app.configureGuard(it)
-                targetPicker = false
-            }
-            return
-        }
     }
     val rules = app.rules.filter { it.isBreakpoint() == bp }
     val hits =
@@ -89,7 +81,6 @@ fun Rules(
                     blocksOnly = !blocksOnly
                 }
             } else {
-                if (bp) TinyButton(Glyph.Settings, "采集设置", onClick = settings)
                 TinyButton(Glyph.Plus, if (bp) "新建断点" else "新建防护规则") {
                     edit(json("Action" to if (bp) "request" else "block"))
                 }
@@ -303,6 +294,11 @@ fun Rules(
                 }
             }
     }
+    if (guardPage && targetPicker)
+        AppPicker(app, app.guardTarget, { targetPicker = false }, "防护范围") {
+            if (!app.guarding && !app.resumeGuard && !app.busy) app.configureGuard(it)
+            targetPicker = false
+        }
 }
 
 @Composable
@@ -486,13 +482,11 @@ fun RuleEditor(app: CapApp, initial: Json, copyToGuard: (Json) -> Unit, close: (
     var picker by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var delete by remember { mutableStateOf(false) }
-    if (picker) {
+    if (picker)
         AppPicker(app, target, { picker = false }) {
             target = it
             picker = false
         }
-        return
-    }
     if (delete)
         Confirm("删除这条规则", "历史记录仍保留当时的命中原因。", "删除", { delete = false }) {
             app.update(initial, true)
@@ -750,7 +744,7 @@ private fun ScopePreview(app: CapApp, rule: Json) {
             Label(if (!applies) "不匹配" else if (block) "阻断" else "放行", size = 13, color = color)
         }
     }
-    Note("以上按已捕获请求预览本条规则，实际执行还取决于采集方式及其他规则。")
+    Note("以上按已捕获请求预览本条规则，实际执行还取决于抓包方式及其他规则。")
 }
 
 fun Json.independentRule(scope: String): Json =

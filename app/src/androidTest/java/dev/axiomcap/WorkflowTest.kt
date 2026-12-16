@@ -82,15 +82,16 @@ class WorkflowTest {
             ui.onNodeWithText("本机实验").assertDoesNotExist()
             ui.onNodeWithText("无需 VPN").assertDoesNotExist()
 
-            ui.onNodeWithContentDescription("采集设置").performClick()
-            ui.onNodeWithText("本地 VPN").assertIsDisplayed()
+            ui.onNodeWithContentDescription("采集设置").assertDoesNotExist()
+            ui.onNodeWithText("抓包方式").performClick()
+            ui.onNodeWithText("底层方式").assertIsDisplayed()
             ui.onNodeWithText("eBPF 旁路").assertIsDisplayed()
             ui.onNodeWithText("原始包旁路").assertIsDisplayed()
-            ui.onNodeWithText("抓包证书").assertIsDisplayed()
+            ui.onNodeWithText("抓包证书").assertDoesNotExist()
             ui.onNodeWithText("本机实验").assertDoesNotExist()
 
             ui.onNodeWithText("设备信息").performClick()
-            ui.onNodeWithText("可用采集方式").assertIsDisplayed()
+            ui.onNodeWithText("可用抓包方式").assertIsDisplayed()
             ui.onNodeWithText("本机实验", substring = true).assertDoesNotExist()
 
             assertThrows(IllegalStateException::class.java) {

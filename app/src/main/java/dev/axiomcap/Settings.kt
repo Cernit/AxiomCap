@@ -26,70 +26,44 @@ import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.*
 
 @Composable
-fun Configuration(app: CapApp, close: () -> Unit) {
-    var section by rememberSaveable { mutableStateOf("") }
-    val setup = app.setup
-    if (section == "应用") {
-        CaptureTargetPicker(app) { section = "" }
-        return
-    }
-    if (section == "设备信息")
-        Sheet(section, { section = "" }) {
+fun CaptureMethodSheet(app: CapApp, close: () -> Unit) {
+    var showInfo by rememberSaveable { mutableStateOf(false) }
+    Sheet("抓包方式", close) {
+        if (app.debug) Note("正在抓包。当前会话使用本地 VPN。")
+        Section("底层方式", "无需 Root")
+        Mode("本地 VPN", "记录网络连接，抓取 HTTP 和受支持的 HTTPS 内容。", on = true)
+        Mode("eBPF 旁路", "需要 Root 和兼容的系统，当前版本未接入。")
+        Mode("原始包旁路", "需要 Root 权限，当前版本未接入。")
+        if (!app.running && remember(app.running) { app.hasVpn })
+            Note("当前有其他 VPN 在运行，授权后可能会断开。取消可保留原连接。", true)
+        if (Build.VERSION.SDK_INT >= 37) {
+            var allowed by remember {
+                mutableStateOf(
+                    app.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+                        PackageManager.PERMISSION_GRANTED
+                )
+            }
+            val permit =
+                rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+                    allowed = it
+                }
+            if (!allowed)
+                InfoRow("局域网访问", "按需授权") {
+                    permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                }
+        }
+        HLine(
+            Modifier.fillMaxWidth().clickable { showInfo = !showInfo }.gutter().heightIn(min = 54.dp)
+        ) {
+            Label("设备信息", Modifier.weight(1f), 15, Body)
+            IconLine(if (showInfo) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
+        }
+        if (showInfo) {
             InfoRow("设备", Build.MODEL)
             InfoRow("系统", "Android " + Build.VERSION.RELEASE)
-            InfoRow("可用采集方式", "本地 VPN")
+            InfoRow("可用抓包方式", "本地 VPN")
             Note("HTTP/1.x 支持断点和重放。TCP / UDP 记录可见的连接信息，HTTP/2 与 QUIC 不解析正文。")
             Note("请仅对已获授权的应用抓包。内存保留最近 500 条记录，内容预算 16 MiB，单侧正文预览 64 KiB。")
-        }
-    if (section == "HTTPS") CertificateSheet(app) { section = "" }
-    Page("采集设置", close, action = { Link("设备信息") { section = "设备信息" } }) {
-        Scroll {
-            if (app.debug) Note("正在抓包。停止后可更改采集设置。")
-            Gap(4)
-            Section("目标应用")
-            HLine(
-                Modifier.fillMaxWidth()
-                    .clickable(enabled = !app.debug && !app.busy) { section = "应用" }
-                    .gutter()
-                    .heightIn(min = 76.dp),
-                14,
-            ) {
-                AppIdentity(setup.target)
-                if (!app.debug && !app.busy) IconLine(Glyph.ChevronRight, Faint, 18)
-            }
-            Gap(8)
-            DividerLine(false)
-            Gap(10)
-            Section("采集方式", "无需 Root")
-            Mode("本地 VPN", "记录网络连接，抓取 HTTP 和受支持的 HTTPS 内容。", on = true)
-            Mode("eBPF 旁路", "需要 Root 和兼容的系统，当前版本未接入。")
-            Mode("原始包旁路", "需要 Root 权限，当前版本未接入。")
-            Gap(10)
-            Section("HTTPS 抓包")
-            InfoRow(
-                "抓包证书",
-                app.certificate?.summary ?: "检测中…",
-                color = if (setup.https) Green else Ink,
-            ) { section = "HTTPS" }
-            Note(app.httpsHint())
-            if (!app.running && remember(app.running) { app.hasVpn })
-                Note("当前有其他 VPN 在运行，授权后可能会断开。取消可保留原连接。", true)
-            if (Build.VERSION.SDK_INT >= 37) {
-                var allowed by remember {
-                    mutableStateOf(
-                        app.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) ==
-                            PackageManager.PERMISSION_GRANTED
-                    )
-                }
-                val permit =
-                    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-                        allowed = it
-                    }
-                if (!allowed)
-                    InfoRow("局域网访问", "按需授权") {
-                        permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-                    }
-            }
         }
     }
 }
@@ -152,7 +126,7 @@ private data class Choice(val name: String, val id: String, val uid: Int)
 
 @Composable
 fun CaptureTargetPicker(app: CapApp, close: () -> Unit) {
-    AppPicker(app, app.setup.target, close, immediate = true) { target ->
+    AppPicker(app, app.setup.target, close) { target ->
         if (!app.debug && !app.busy && target != app.setup.target)
             app.configure(Setup(target = target))
         close()
@@ -165,7 +139,6 @@ fun AppPicker(
     initial: String,
     close: () -> Unit,
     title: String = "选择目标应用",
-    immediate: Boolean = false,
     pick: (String) -> Unit,
 ) {
     var search by rememberSaveable { mutableStateOf("") }
@@ -192,14 +165,15 @@ fun AppPicker(
                         .sortedWith(compareBy({ it.id != initial }, { it.name.lowercase() }))
                 }
         }
-    Page(
+    Sheet(
         title,
         close,
+        scrollable = false,
+        modifier = Modifier.fillMaxHeight(0.86f),
         footer = {
-            if (!immediate)
-                Footer("确认选择", "取消", close, all || selected.isNotBlank()) {
-                    pick(if (all) "" else selected)
-                }
+            Footer("确认选择", "取消", close, all || selected.isNotBlank()) {
+                pick(if (all) "" else selected)
+            }
         },
     ) {
         Gap(10)
@@ -207,14 +181,26 @@ fun AppPicker(
         Gap(14)
         Box(Modifier.gutter()) {
             Segments(listOf("指定应用", "全部应用"), if (all) 1 else 0) {
-                if (immediate && it == 1) pick("") else all = it == 1
+                all = it == 1
+                if (all) search = ""
             }
         }
         Gap(10)
-        Section(
-            if (all) "全部应用" else "选择应用",
-            if (all) "不含自身" else if (selected.isBlank()) "单选" else "已选 1 个",
-        )
+        if (all) {
+            Section("已选范围", "不含 AxiomCap 自身")
+            HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 76.dp), 14) {
+                AppIcon("")
+                Column(Modifier.weight(1f)) {
+                    Label("全部应用（不含自身）", size = 16, bold = true, lines = 1)
+                    Gap(4)
+                    Label("包含已安装与后台应用，点下方任意应用可改回单选", size = 13, color = Muted, lines = 2)
+                }
+                IconLine(Glyph.CircleCheck, Ink, 20)
+            }
+            DividerLine()
+        } else {
+            Section("选择应用", if (selected.isBlank()) "请选择 1 个" else "已选 1 个")
+        }
         LazyColumn(Modifier.weight(1f)) {
             items(
                 choices.filter {
@@ -228,11 +214,8 @@ fun AppPicker(
                 HLine(
                     Modifier.fillMaxWidth()
                         .selectable(on, role = Role.RadioButton) {
-                            if (immediate) pick(item.id)
-                            else {
-                                all = false
-                                selected = item.id
-                            }
+                            all = false
+                            selected = item.id
                         }
                         .gutter()
                         .heightIn(min = 78.dp),
@@ -253,6 +236,9 @@ fun AppPicker(
                 HorizontalDivider(Modifier.padding(start = 75.dp, end = 20.dp), color = Hair)
             }
         }
-        Note("当前支持单个指定应用或全部应用。无法确认来源的流量会标为「未知」。")
+        Note(
+            if (all) "已选择全部应用，点「确认选择」生效。无法确认来源的流量会标为「未知」。"
+            else "当前支持单个指定应用或全部应用。无法确认来源的流量会标为「未知」。"
+        )
     }
 }

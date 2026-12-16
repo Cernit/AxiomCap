@@ -101,10 +101,9 @@ class CertificateTest {
             ui.runOnUiThread {
                 app.configure(Setup(target = "dev.axiomcap.probe"))
                 ui.activity.setContent {
-                    MaterialTheme(colorScheme = theme) { Configuration(app) {} }
+                    MaterialTheme(colorScheme = theme) { CertificateSheet(app) {} }
                 }
             }
-            ui.onNodeWithText("抓包证书").performScrollTo().performClick()
             ui.onNodeWithContentDescription("测试域名，留空关闭").assertDoesNotExist()
             ui.onNodeWithText("导出 Magisk / KernelSU 模块").assertIsEnabled()
             ui.onNodeWithText("安装模块后，重启设备即可。").assertExists()

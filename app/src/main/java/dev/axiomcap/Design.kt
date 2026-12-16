@@ -526,7 +526,14 @@ fun Confirm(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Sheet(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun Sheet(
+    title: String,
+    close: () -> Unit,
+    scrollable: Boolean = true,
+    modifier: Modifier = Modifier,
+    footer: @Composable () -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
     ModalBottomSheet(
         onDismissRequest = close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -536,14 +543,24 @@ fun Sheet(title: String, close: () -> Unit, content: @Composable ColumnScope.() 
             Box(Modifier.padding(vertical = 10.dp).size(40.dp, 4.dp).background(Line, CircleShape))
         },
     ) {
-        HLine(Modifier.padding(start = 20.dp, end = 8.dp)) {
-            Label(title, Modifier.weight(1f), 21, bold = true)
-            TinyButton(Glyph.X, "关闭", Muted, onClick = close)
+        Column(modifier.fillMaxWidth()) {
+            HLine(Modifier.padding(start = 20.dp, end = 8.dp)) {
+                Label(title, Modifier.weight(1f), 21, bold = true)
+                TinyButton(Glyph.X, "关闭", Muted, onClick = close)
+            }
+            if (scrollable) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 12.dp),
+                    content = content,
+                )
+            } else {
+                Column(Modifier.fillMaxWidth().weight(1f), content = content)
+            }
+            footer()
         }
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
-            content = content,
-        )
     }
 }
 

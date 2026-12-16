@@ -266,7 +266,7 @@ class WorkspaceTest {
     }
 
     @Test
-    fun settingsAppliesTargetImmediatelyAndNormalizesLegacyBackend() {
+    fun settingsRequiresPickerConfirmationAndUnifiesHomeNavigation() {
         val app = ui.activity.application as CapApp
         val original = app.setup
         val vpn = Setup("vpn", target = "dev.axiomcap.probe", https = true)
@@ -278,28 +278,68 @@ class WorkspaceTest {
                 app.guardTab = 0
             }
             ui.onNodeWithText("导入明文记录").assertIsDisplayed()
+            ui.onNodeWithText("最近会话").assertDoesNotExist()
             ui.onNodeWithText("本机实验").assertDoesNotExist()
             ui.onNodeWithText("无需 VPN").assertDoesNotExist()
+            ui.onNodeWithContentDescription("采集设置").assertDoesNotExist()
 
-            ui.onNodeWithContentDescription("采集设置").performClick()
-            waitText("本地 VPN")
-            ui.onNodeWithText("本机实验").assertDoesNotExist()
-            ui.onNodeWithText("抓包证书").assertIsDisplayed()
+            // Home clickable entries uniformly open overlay sheets with a close button.
+            ui.onNodeWithText("抓包方式").performClick()
+            ui.onNodeWithText("底层方式").assertIsDisplayed()
+            ui.onNodeWithText("eBPF 旁路").assertIsDisplayed()
+            ui.onNodeWithText("原始包旁路").assertIsDisplayed()
+            ui.onNodeWithText("抓包证书").assertDoesNotExist()
             ui.onNodeWithText("仅保存").assertDoesNotExist()
-            ui.onNodeWithText("开始抓包").assertDoesNotExist()
+            ui.onNodeWithContentDescription("关闭").performClick()
+            ui.onNodeWithText("开始抓包").assertIsDisplayed()
+
+            ui.onNodeWithText("HTTPS").performClick()
+            ui.onNodeWithText("HTTPS 抓包").assertIsDisplayed()
+            ui.onNodeWithContentDescription("关闭").performClick()
+            ui.onNodeWithText("开始抓包").assertIsDisplayed()
+
+            ui.onNodeWithText("导入明文记录").performClick()
+            ui.onNodeWithText("选择明文文件").assertIsDisplayed()
+            ui.onNodeWithContentDescription("关闭").performClick()
+            ui.onNodeWithText("开始抓包").assertIsDisplayed()
+
+            // Breakpoint tab has no duplicate settings gear, and Back returns to Capture.
+            ui.onNodeWithText("断点").performClick()
+            ui.onNodeWithContentDescription("采集设置").assertDoesNotExist()
+            androidx.test.espresso.Espresso.pressBack()
+            ui.onNodeWithText("开始抓包").assertIsDisplayed()
+
+            // History tab Back also returns to Capture instead of exiting the app.
+            ui.onNodeWithText("历史").performClick()
+            waitText("会话历史")
+            androidx.test.espresso.Espresso.pressBack()
+            ui.onNodeWithText("开始抓包").assertIsDisplayed()
+
             assertEquals(vpn.target, app.config("debug").str("Target"))
             val https = app.certificate?.usable() == true
             assertEquals(https, app.config("debug").getBoolean("HTTPS"))
+
+            // Target picker opens as an overlay sheet and waits for explicit confirmation.
             ui.onNode(hasText(vpn.target) and hasClickAction()).performClick()
-            ui.onNodeWithText("确认选择").assertDoesNotExist()
+            ui.onNodeWithText("选择目标应用").assertIsDisplayed()
+            ui.onNodeWithText("确认选择").assertIsDisplayed()
             ui.onNode(hasText("全部应用") and hasClickAction()).performClick()
-            ui.onNodeWithText("采集设置").assertIsDisplayed()
+            ui.onNodeWithText("选择目标应用").assertIsDisplayed()
+            ui.onNodeWithText("全部应用（不含自身）").assertIsDisplayed()
+            assertEquals(vpn.target, app.setup.target)
+            ui.onNodeWithText("取消").performClick()
+            ui.onNodeWithText("选择目标应用").assertDoesNotExist()
+            assertEquals(vpn.target, app.setup.target)
+
+            ui.onNode(hasText(vpn.target) and hasClickAction()).performClick()
+            ui.onNode(hasText("全部应用") and hasClickAction()).performClick()
+            ui.onNodeWithText("确认选择").performClick()
+            ui.onNodeWithText("选择目标应用").assertDoesNotExist()
             assertEquals("", app.setup.target)
             assertEquals(https, app.config("debug").getBoolean("HTTPS"))
             val prefs = app.getSharedPreferences("workspace", 0)
             assertEquals("", prefs.getString("target", "missing"))
             assertFalse(prefs.contains("https"))
-            ui.onNodeWithContentDescription("返回").performClick()
             ui.onNodeWithText(if (https) "可抓取内容" else "加密透传").assertIsDisplayed()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
@@ -824,7 +864,7 @@ class WorkspaceTest {
             ui.onNodeWithText("新抓包").performClick()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
             ui.onNodeWithText("抓包期间继续执行防护规则").assertDoesNotExist()
-            ui.onNodeWithText("最近会话").assertExists()
+            ui.onNodeWithText("最近会话").assertDoesNotExist()
             assertTrue(app.rows.any { it.str("Session") == sessionId })
             assertFalse(app.running)
         } finally {
