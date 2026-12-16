@@ -26,19 +26,11 @@ import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.*
 
 @Composable
-fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
-    var target by rememberSaveable { mutableStateOf(app.setup.target) }
-    var https by rememberSaveable { mutableStateOf(app.setup.https) }
+fun Configuration(app: CapApp, close: () -> Unit) {
     var section by rememberSaveable { mutableStateOf("") }
-    fun save() {
-        app.configure(Setup("vpn", target, https))
-    }
+    val setup = app.setup
     if (section == "应用") {
-        AppPicker(app, target, { section = "" }) {
-            if (it != target) https = false
-            target = it
-            section = ""
-        }
+        CaptureTargetPicker(app) { section = "" }
         return
     }
     if (section == "设备信息")
@@ -47,33 +39,10 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
             InfoRow("系统", "Android " + Build.VERSION.RELEASE)
             InfoRow("可用采集方式", "本地 VPN")
             Note("HTTP/1.x 支持断点和重放。TCP / UDP 记录可见的连接信息，HTTP/2 与 QUIC 不解析正文。")
-            Note("仅调试已获授权的应用。内存保留最近 500 条记录，内容预算 16 MiB，单侧正文预览 64 KiB。")
+            Note("请仅对已获授权的应用抓包。内存保留最近 500 条记录，内容预算 16 MiB，单侧正文预览 64 KiB。")
         }
-    if (section == "HTTPS 调试")
-        Sheet(section, { section = "" }) {
-            CertificateSettings(app, https, target.isNotBlank()) { https = it }
-            Act("完成", Modifier.gutter().fillMaxWidth()) { section = "" }
-        }
-    Page(
-        "采集设置",
-        close,
-        action = { Link("设备信息") { section = "设备信息" } },
-        footer = {
-            if (app.debug) Footer("返回", click = close)
-            else
-                Footer(
-                    "开始抓包",
-                    "仅保存",
-                    {
-                        save()
-                        close()
-                    },
-                ) {
-                    save()
-                    start()
-                }
-        },
-    ) {
+    if (section == "HTTPS") CertificateSheet(app) { section = "" }
+    Page("采集设置", close, action = { Link("设备信息") { section = "设备信息" } }) {
         Scroll {
             if (app.debug) Note("正在抓包。停止后可更改采集设置。")
             Gap(4)
@@ -85,30 +54,26 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
                     .heightIn(min = 76.dp),
                 14,
             ) {
-                AppIdentity(target)
+                AppIdentity(setup.target)
                 if (!app.debug && !app.busy) IconLine(Glyph.ChevronRight, Faint, 18)
             }
             Gap(8)
             DividerLine(false)
             Gap(10)
             Section("采集方式", "无需 Root")
+            Mode("本地 VPN", "记录网络连接，抓取 HTTP 和受支持的 HTTPS 内容。", on = true)
             Mode("eBPF 旁路", "需要 Root 和兼容的系统，当前版本未接入。")
-            Mode("本地 VPN", "记录连接和明文 HTTP，默认透传 HTTPS。", true, !app.debug && !app.busy) {}
             Mode("原始包旁路", "需要 Root 权限，当前版本未接入。")
             Gap(10)
-            Section("HTTPS 调试")
+            Section("HTTPS 抓包")
             InfoRow(
-                "调试代理 (MITM)",
-                if (https) "已启用" else "未启用",
-                click =
-                    if (app.debug || app.busy) null
-                    else {
-                        { section = "HTTPS 调试" }
-                    },
-            )
+                "抓包证书",
+                app.certificate?.summary ?: "检测中…",
+                color = if (setup.https) Green else Ink,
+            ) { section = "HTTPS" }
+            Note(app.httpsHint())
             if (!app.running && remember(app.running) { app.hasVpn })
                 Note("当前有其他 VPN 在运行，授权后可能会断开。取消可保留原连接。", true)
-            else Note("完整请求可以重放。HTTPS 断点需开启调试代理。")
             if (Build.VERSION.SDK_INT >= 37) {
                 var allowed by remember {
                     mutableStateOf(
@@ -130,36 +95,20 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
 }
 
 @Composable
-private fun Mode(
-    title: String,
-    description: String,
-    on: Boolean = false,
-    enabled: Boolean = false,
-    click: (() -> Unit)? = null,
-) {
+private fun Mode(title: String, description: String, on: Boolean = false) {
     HLine(
         Modifier.fillMaxWidth()
-            .then(
-                if (click != null) Modifier.selectable(on, enabled, Role.RadioButton, click)
-                else Modifier
-            )
             .gutter()
             .heightIn(min = 76.dp)
             .padding(vertical = 10.dp)
     ) {
         Column(Modifier.weight(1f)) {
-            Label(title, size = 16, color = if (click == null) Muted else Ink, bold = on)
+            Label(title, size = 16, color = if (on) Ink else Muted, bold = on)
             Gap(3)
             Label(description, size = 13, color = Muted)
         }
-        if (click == null) IconLine(Glyph.LockKeyhole, Faint, 18)
-        else
-            Box(
-                Modifier.size(20.dp).border(2.dp, if (on) Ink else Dim, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (on) Box(Modifier.size(10.dp).background(Ink, CircleShape))
-            }
+        if (on) IconLine(Glyph.CircleCheck, Active, 20)
+        else IconLine(Glyph.LockKeyhole, Faint, 18)
     }
     DividerLine()
 }
@@ -202,11 +151,21 @@ fun RowScope.AppIdentity(id: String, name: String = appName(id)) {
 private data class Choice(val name: String, val id: String, val uid: Int)
 
 @Composable
+fun CaptureTargetPicker(app: CapApp, close: () -> Unit) {
+    AppPicker(app, app.setup.target, close, immediate = true) { target ->
+        if (!app.debug && !app.busy && target != app.setup.target)
+            app.configure(Setup(target = target))
+        close()
+    }
+}
+
+@Composable
 fun AppPicker(
     app: CapApp,
     initial: String,
     close: () -> Unit,
     title: String = "选择目标应用",
+    immediate: Boolean = false,
     pick: (String) -> Unit,
 ) {
     var search by rememberSaveable { mutableStateOf("") }
@@ -237,16 +196,19 @@ fun AppPicker(
         title,
         close,
         footer = {
-            Footer("确认选择", "取消", close, all || selected.isNotBlank()) {
-                pick(if (all) "" else selected)
-            }
+            if (!immediate)
+                Footer("确认选择", "取消", close, all || selected.isNotBlank()) {
+                    pick(if (all) "" else selected)
+                }
         },
     ) {
         Gap(10)
         Search(search, "搜索应用名称、包名或 UID", Modifier.fillMaxWidth().gutter()) { search = it }
         Gap(14)
         Box(Modifier.gutter()) {
-            Segments(listOf("指定应用", "全部应用"), if (all) 1 else 0) { all = it == 1 }
+            Segments(listOf("指定应用", "全部应用"), if (all) 1 else 0) {
+                if (immediate && it == 1) pick("") else all = it == 1
+            }
         }
         Gap(10)
         Section(
@@ -266,8 +228,11 @@ fun AppPicker(
                 HLine(
                     Modifier.fillMaxWidth()
                         .selectable(on, role = Role.RadioButton) {
-                            all = false
-                            selected = item.id
+                            if (immediate) pick(item.id)
+                            else {
+                                all = false
+                                selected = item.id
+                            }
                         }
                         .gutter()
                         .heightIn(min = 78.dp),

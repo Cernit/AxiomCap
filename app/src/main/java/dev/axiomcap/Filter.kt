@@ -17,6 +17,10 @@ fun Json.isFailure(): Boolean {
         state in listOf("请求不完整", "响应不完整", "交付中断", "请求无效")
 }
 
+private val searchFields = listOf(
+    "App", "Host", "IP", "Path", "Method", "Protocol", "Source", "Connection", "RuleName", "State", "Code"
+)
+
 data class RecordFilter(
     val query: String = "",
     val target: String = "",
@@ -29,6 +33,8 @@ data class RecordFilter(
     val content: Int = 0,
     val breakpoint: Boolean = false,
 ) {
+    private val term = query.trim()
+
     fun matches(x: Json, category: Int): Boolean {
         if (
             category == 1 && !x.http() ||
@@ -38,50 +44,41 @@ data class RecordFilter(
             return false
         if (target != "" && target != x.str("App")) return false
         if (exactHost && host.isNotEmpty() && !host.equals(x.str("Host"), true)) return false
-        if (host != "" && listOf("IP", "Host").none { x.str(it).contains(host, true) }) return false
+        if (
+            !exactHost && host.isNotEmpty() &&
+                !x.str("IP").contains(host, true) && !x.str("Host").contains(host, true)
+        )
+            return false
         if (minutes > 0 && x.optLong("At") < System.currentTimeMillis() - minutes * 60000L)
             return false
-        val protocol = if (x.http()) "HTTP" else x.str("Protocol").substringBefore('/')
-        if (protocols.isNotEmpty() && protocol !in protocols) return false
+        if (protocols.isNotEmpty() || content == 3) {
+            val protocol = if (x.http()) "HTTP" else x.str("Protocol").substringBefore('/')
+            if (protocols.isNotEmpty() && protocol !in protocols) return false
+            if (content == 3 && protocol != "TLS") return false
+        }
         if (methods.isNotEmpty() && x.str("Method") !in methods) return false
         if (status > 0 && x.clientCode() / 100 != status) return false
         if (
             content == 1 && !x.optBoolean("CanReplay") ||
                 content == 2 && !x.optBoolean("Partial") ||
-                content == 3 && protocol != "TLS" ||
                 content == 4 && !x.modified() ||
                 content == 5 && x.str("Parent") == "" ||
                 content == 6 && x.str("State") != "已阻断"
         )
             return false
         if (breakpoint && x.hits().none { it.isBreakpoint() }) return false
-        return query.isBlank() ||
-            listOf(
-                    "App",
-                    "Host",
-                    "IP",
-                    "Path",
-                    "Method",
-                    "Protocol",
-                    "Source",
-                    "Connection",
-                    "RuleName",
-                    "State",
-                    "Code",
-                )
-                .any { x.str(it).contains(query.trim(), true) } ||
-            stamp(x.optLong("At"), "MM-dd HH:mm:ss").contains(query.trim()) ||
-            x.clientCode().takeIf { it > 0 }?.toString()?.contains(query.trim()) == true
+        return term.isEmpty() ||
+            searchFields.any { x.str(it).contains(term, true) } ||
+            x.clientCode().takeIf { it > 0 }?.toString()?.contains(term) == true ||
+            (term.all { it.isDigit() || it in "- :" } &&
+                stamp(x.optLong("At"), "MM-dd HH:mm:ss").contains(term))
     }
 }
 
 @Composable
 fun FilterPage(app: CapApp, close: () -> Unit) {
     var f by remember { mutableStateOf(app.filter) }
-    val rows =
-        remember(app.rows, app.filterSession, app.session) {
-            app.rows.filter { it.str("Session") == app.filterSession.ifBlank { app.session } }
-        }
+    val rows = app.viewedRows
     val count = remember(rows, app.category, f) { rows.count { f.matches(it, app.category) } }
     var open by remember { mutableStateOf("") }
     val times = mapOf(0 to "不限", 5 to "最近 5 分钟", 15 to "最近 15 分钟", 60 to "最近 1 小时")

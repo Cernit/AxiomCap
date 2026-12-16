@@ -2,6 +2,7 @@ package dev.axiomcap
 
 import android.net.InetAddresses
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -13,6 +14,8 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -76,7 +79,7 @@ fun RequestTitle(app: CapApp, x: Json) {
             )
                 IconLine(Glyph.LockKeyhole, Muted, 15)
             Label(if (x.http()) x.title() else x.endpoint(), Modifier.weight(1f), 14, Muted)
-            Label(x.str("Source"), size = 13, color = Muted)
+            Label(x.str("Source").sourceLabel(), size = 13, color = Muted)
         }
     }
 }
@@ -99,9 +102,79 @@ private fun Json.draft(action: String, number: String): Json {
 }
 
 @Composable
-fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
+internal fun PreviewPage(
+    app: CapApp,
+    title: String,
+    back: () -> Unit,
+    action: @Composable RowScope.() -> Unit = {},
+    footer: @Composable () -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    BackHandler(onBack = back)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Box(
+            Modifier.fillMaxSize()
+                .background(Ink.copy(alpha = .34f))
+                .clickable(interactionSource = null, indication = null) { app.selected = "" }
+                .semantics { contentDescription = "返回记录列表" }
+        )
+        Surface(
+            Modifier.widthIn(max = 760.dp).fillMaxWidth().fillMaxHeight(.8f)
+                .semantics { paneTitle = title },
+            color = White,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        ) {
+            Column {
+                HLine(Modifier.fillMaxWidth().padding(horizontal = 6.dp).heightIn(min = 56.dp), 0) {
+                    TinyButton(Glyph.X, "关闭预览") { app.selected = "" }
+                    Label(title, Modifier.weight(1f), 18, bold = true, lines = 1)
+                    PreviewNavigation(app)
+                    action()
+                }
+                DividerLine(false)
+                Column(Modifier.fillMaxWidth().weight(1f), content = content)
+                footer()
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewNavigation(app: CapApp) {
+    val rows =
+        if (app.filterSession.isEmpty() && app.tab == 1) app.breakpointHistory
+        else app.filteredRows
     val id = app.selected
-    val summary = app.rows.firstOrNull { it.str("ID") == id }
+    val index = remember(rows, id) { rows.indexOfFirst { it.str("ID") == id } }
+    if (index < 0 || rows.size < 2) return
+    TinyButton(Glyph.ChevronUp, "上一条记录", enabled = index > 0) {
+        app.selected = rows[index - 1].str("ID")
+    }
+    TinyButton(Glyph.ChevronDown, "下一条记录", enabled = index < rows.lastIndex) {
+        app.selected = rows[index + 1].str("ID")
+    }
+}
+
+@Composable
+fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
+    val focus = LocalFocusManager.current
+    LaunchedEffect(Unit) { focus.clearFocus() }
+    // Carry only the chosen tab between records. Scroll, masking and edits are per record.
+    val selectedTab = remember { mutableIntStateOf(-1) }
+    key(app.selected) { RecordDetail(app, selectedTab, settings, create) }
+}
+
+@Composable
+private fun RecordDetail(
+    app: CapApp,
+    selectedTab: MutableIntState,
+    settings: () -> Unit,
+    create: (Json) -> Unit,
+) {
+    val id = app.selected
+    val summary by remember(id) {
+        derivedStateOf { app.rows.firstOrNull { it.str("ID") == id } }
+    }
     var record by remember { mutableStateOf<Json?>(null) }
     var original by remember { mutableStateOf<Json?>(null) }
     var pending by remember { mutableStateOf<Json?>(null) }
@@ -115,7 +188,7 @@ fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
     fun back() {
         app.selected = ""
     }
-    LaunchedEffect(summary?.toString()) {
+    LaunchedEffect(summary) {
         runCatching { withContext(Dispatchers.Default) { Bridge.invoke("detail", "ID" to id) } }
             .onSuccess { x ->
                 record = x
@@ -139,7 +212,10 @@ fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
     }
     val x = record
     if (x == null) {
-        Page("记录详情", ::back) { Empty(Glyph.Info, issue.ifEmpty { "正在读取记录" }, "") }
+        PreviewPage(app, "记录预览", ::back) {
+            if (issue.isNotEmpty()) Empty(Glyph.Info, issue, "")
+            else LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
         return
     }
     val request = x.optJSONObject("Request")
@@ -160,15 +236,11 @@ fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
         return
     }
     val http = request != null && !connection
-    var tab by remember {
-        mutableIntStateOf(
-            when {
-                response != null -> 2
-                delivered != null -> 0
-                request != null -> 1
-                else -> 0
-            }
-        )
+    val tab = selectedTab.intValue.takeIf { it >= 0 } ?: when {
+        response != null -> 2
+        delivered != null -> 0
+        request != null -> 1
+        else -> 0
     }
     val message = if (tab == 2) (response ?: delivered) else request
     if (full && message != null) {
@@ -180,8 +252,9 @@ fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
         }
         return
     }
-    Page(
-        if (http) "记录详情" else "连接详情",
+    PreviewPage(
+        app,
+        if (http) "请求预览" else "连接详情",
         if (connection) {
             { connection = false }
         } else ::back,
@@ -283,7 +356,7 @@ fun Detail(app: CapApp, settings: () -> Unit, create: (Json) -> Unit) {
                 DividerLine(false)
                 Connection(app, x, create)
             } else {
-                Tabs(listOf("概览", "请求", "响应"), tab) { tab = it }
+                Tabs(listOf("概览", "请求", "响应"), tab) { selectedTab.intValue = it }
                 when {
                     tab == 0 -> Overview(app, x, create) { connection = true }
                     message == null ->
@@ -373,7 +446,7 @@ private fun Connection(app: CapApp, x: Json, create: (Json) -> Unit) {
             true,
         )
     HitInfo(app, x, create)
-    if (encrypted) Note("启用调试代理后，需要重新建立连接。")
+    if (encrypted) Note("指定单个应用并安装抓包证书后，重新开始抓包。仅支持解析新建的 HTTP/1.x 连接。")
 }
 
 @Composable
@@ -559,7 +632,7 @@ private fun Payload(m: Json, response: Boolean, full: (() -> Unit)?) {
                     clip.setClipEntry(ClipEntry(android.content.ClipData.newPlainText(title, text)))
                 }
             }
-            if (full != null) TinyButton(Glyph.Maximize2, "全屏", Body, 40, 18, full)
+            if (full != null) TinyButton(Glyph.Maximize2, "全屏", Body, 40, 18, onClick = full)
         }
     }
     if (partial)
@@ -587,7 +660,7 @@ private fun Payload(m: Json, response: Boolean, full: (() -> Unit)?) {
 private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit) {
     val delivered = x.optJSONObject("Delivered")
     val sent = x.optJSONObject("Sent")
-    Page("处理结果", back, footer = { Footer("返回列表", "记录详情", detail, click = back) }) {
+    PreviewPage(app, "处理结果", back, footer = { Footer("返回列表", "记录详情", detail, click = back) }) {
         Scroll {
             RequestTitle(app, x)
             DividerLine(false)

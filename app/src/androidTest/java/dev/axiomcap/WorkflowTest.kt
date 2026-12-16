@@ -86,7 +86,7 @@ class WorkflowTest {
             ui.onNodeWithText("本地 VPN").assertIsDisplayed()
             ui.onNodeWithText("eBPF 旁路").assertIsDisplayed()
             ui.onNodeWithText("原始包旁路").assertIsDisplayed()
-            ui.onNodeWithText("调试代理 (MITM)").assertIsDisplayed()
+            ui.onNodeWithText("抓包证书").assertIsDisplayed()
             ui.onNodeWithText("本机实验").assertDoesNotExist()
 
             ui.onNodeWithText("设备信息").performClick()

@@ -22,14 +22,15 @@ import kotlinx.coroutines.*
 
 @Composable
 fun appName(id: String): String {
-    val pm = LocalContext.current.packageManager
-    return remember(id) {
-        when (id) {
-            "" -> "全部应用"
-            else ->
-                runCatching { pm.getApplicationLabel(pm.getApplicationInfo(id, 0)).toString() }
-                    .getOrDefault(id)
+    if (id.isEmpty()) return "全部应用"
+    if (id == "归属未知" || id.startsWith("UID ")) return id
+    val app = LocalContext.current.applicationContext as CapApp
+    app.cachedLabel(id)?.let { return it }
+    return key(id) {
+        val name by produceState(id) {
+            value = withContext(Dispatchers.IO) { app.label(id) }
         }
+        name
     }
 }
 
@@ -52,7 +53,7 @@ fun Json.methodColor() =
 fun Json.endpoint() =
     str("IP").ifEmpty { "地址未知" } + if (optInt("Port") > 0) ":" + str("Port") else ""
 
-fun Json.modified() = listOf("RequestAction", "ResponseAction").any { str(it) == "修改放行" }
+fun Json.modified() = str("RequestAction") == "修改放行" || str("ResponseAction") == "修改放行"
 
 fun Json.http() = str("Method").isNotBlank() || str("Source") == "离线明文"
 
@@ -81,11 +82,8 @@ fun Traffic(
     val setup = app.currentSetup
     var showRate by rememberSaveable { mutableStateOf(true) }
     var searching by rememberSaveable(current) { mutableStateOf(false) }
-    val rows = remember(app.rows, current) { app.rows.filter { it.str("Session") == current } }
-    val matches =
-        remember(rows, app.filter, app.category) {
-            rows.filter { app.filter.matches(it, app.category) }
-        }
+    val rows = app.viewedRows
+    val matches = app.filteredRows
     Column(Modifier.fillMaxSize()) {
         if (!history) {
             if (app.restoreFailed)
@@ -127,7 +125,7 @@ fun Traffic(
                             IconLine(Glyph.ChevronDown, Ink, 17)
                         }
                         Label(
-                            if (!setup.https) "本地 VPN  ·  HTTPS 透传" else setup.title,
+                            setup.title,
                             size = 13,
                             color = Muted,
                             lines = 1,
@@ -138,7 +136,7 @@ fun Traffic(
                 CaptureMenu(app, configure, true, showRate) { showRate = !showRate }
             }
             if (app.debug) CaptureStatus(app, showRate) { change("off") }
-            else Stopped(app, current, configure)
+            else Stopped(app, current)
             val active = app.sessionRules.count { it.optBoolean("Enabled") }
             if (active > 0)
                 HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
@@ -173,9 +171,10 @@ fun Traffic(
                 Link("重置") { app.filter = RecordFilter() }
             }
         if (!history && app.dropped > 0) Note("内存容量有限，已移出 ${app.dropped} 条记录", true)
-        val multi =
-            rows.filter { it.str("Parent").isEmpty() }.map { it.str("App") }.distinct().size > 1 ||
-                (!history && setup.target.isEmpty())
+        val multi = (!history && setup.target.isEmpty()) || remember(rows) {
+            val first = rows.firstOrNull { it.str("Parent").isEmpty() }?.str("App")
+            rows.any { it.str("Parent").isEmpty() && it.str("App") != first }
+        }
         val listState = key(current) { rememberLazyListState() }
         LazyColumn(Modifier.fillMaxSize(), state = listState) {
             if (matches.isEmpty())
@@ -218,7 +217,9 @@ fun Traffic(
                         }
                     }
                 }
-            items(matches, key = { it.str("ID") }) { TrafficRow(app, it, multi) }
+            items(matches, key = { it.str("ID") }, contentType = { "traffic" }) {
+                TrafficRow(app, it, multi)
+            }
         }
     }
 }
@@ -283,7 +284,7 @@ private fun CaptureMenu(
 }
 
 @Composable
-private fun Stopped(app: CapApp, id: String, configure: () -> Unit) {
+private fun Stopped(app: CapApp, id: String) {
     var saving by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     val saved = app.saved.any { it.session == id }
@@ -333,7 +334,7 @@ private fun Stopped(app: CapApp, id: String, configure: () -> Unit) {
             icon = Glyph.Plus,
             height = 42,
             size = 14,
-            click = configure,
+            click = { app.session = "" },
         )
     }
 }
@@ -346,6 +347,9 @@ private fun Idle(
     pickTarget: () -> Unit,
     configure: () -> Unit,
 ) {
+    val setup = app.setup
+    var showCertificate by rememberSaveable { mutableStateOf(false) }
+    if (showCertificate) CertificateSheet(app) { showCertificate = false }
     Scroll {
         Gap(10)
         Section("目标应用")
@@ -356,12 +360,20 @@ private fun Idle(
                 .heightIn(min = 76.dp),
             14,
         ) {
-            AppIdentity(app.setup.target)
+            AppIdentity(setup.target)
             IconLine(Glyph.ChevronRight, Faint, 18)
         }
         DividerLine()
         InfoRow("采集方式", "本地 VPN", click = configure)
-        InfoRow("HTTPS", if (app.setup.https) "调试已开启" else "加密透传", click = configure)
+        InfoRow(
+            "HTTPS",
+            when {
+                setup.https -> "可抓取内容"
+                app.certificate == null && setup.target.isNotBlank() -> "检测中…"
+                else -> "加密透传"
+            },
+            color = if (setup.https) Green else Ink,
+        ) { showCertificate = true }
         val count = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") }
         if (count > 0)
             InfoRow("已启用断点", "$count 条") {
@@ -510,7 +522,7 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false) {
             )
             Gap(4)
             Label(
-                stamp(x.optLong("At")),
+                remember(x.optLong("At")) { stamp(x.optLong("At")) },
                 size = 12,
                 color = Muted,
                 mono = true,

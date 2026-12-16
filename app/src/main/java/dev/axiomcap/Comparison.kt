@@ -67,7 +67,8 @@ fun Comparison(
             value =
                 withContext(Dispatchers.Default) { parent?.fields(tab).orEmpty() to x.fields(tab) }
         }
-    Page(
+    PreviewPage(
+        app,
         "重放对比",
         back,
         action = { TinyButton(Glyph.History, "重放记录详情", onClick = detail) },

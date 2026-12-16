@@ -673,3 +673,46 @@ func TestBuiltInLabBackendRemoved(t *testing.T) {
 		t.Fatal("expected vpn switch without valid FD to fail")
 	}
 }
+
+func TestSnapshotChangesAndCurrentOrder(t *testing.T) {
+	e := newEngine()
+	e.switchMode(Config{Mode: "debug"})
+	session := e.session
+	for i := 0; i < rowLimit; i++ {
+		e.put(Exchange{Summary: Summary{ID: fmt.Sprintf("id-%03d", i), Session: session, State: "已完成"}})
+	}
+	full := e.snapshot(0).(map[string]any)
+	rev := full["Rev"].(int64)
+	if len(full["Rows"].([]Summary)) != rowLimit || e.snapshot(rev) != nil {
+		t.Fatal("initial or unchanged snapshot is incorrect")
+	}
+
+	x, _ := e.lookup("id-010")
+	x.State = "传输中"
+	e.put(x)
+	e.put(Exchange{Summary: Summary{ID: "newest", Session: session, State: "已完成"}})
+	delta := e.snapshot(rev).(map[string]any)
+	changed := delta["Rows"].([]Summary)
+	order := delta["Order"].([]string)
+	if len(changed) != 2 || changed[0].ID != "newest" || changed[1].ID != x.ID || changed[1].State != x.State {
+		t.Fatal("expected only new and changed rows", changed)
+	}
+	if len(order) != rowLimit || order[0] != "newest" || order[len(order)-1] != "id-001" || delta["Dropped"] != 1 {
+		t.Fatal("eviction not reflected in current order", order)
+	}
+
+	rev = e.rev
+	e.switchMode(Config{Mode: "off"})
+	changed = e.snapshot(rev).(map[string]any)["Rows"].([]Summary)
+	if len(changed) != 1 || changed[0].ID != x.ID || changed[0].State != "切换模式，已中断" {
+		t.Fatal("expected interrupted row", changed)
+	}
+	rev = e.rev
+	if _, err := e.execute(command{Op: "delete", Session: session}, nil); err != nil {
+		t.Fatal(err)
+	}
+	deleted := e.snapshot(rev).(map[string]any)
+	if len(deleted["Rows"].([]Summary)) != 0 || len(deleted["Order"].([]string)) != 0 {
+		t.Fatal("deleted rows are still present")
+	}
+}

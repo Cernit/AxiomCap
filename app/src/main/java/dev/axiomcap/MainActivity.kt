@@ -19,7 +19,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.*
 import kotlinx.coroutines.*
@@ -44,6 +46,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent { MaterialTheme(colorScheme = dev.axiomcap.theme) { Workspace(app) } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch { app.refreshCertificate() }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -165,52 +172,49 @@ fun Workspace(app: CapApp) {
     Box(Modifier.fillMaxSize().background(White).windowInsetsPadding(WindowInsets.safeDrawing)) {
         when {
             rule != null -> key(rule) { RuleEditor(app, rule!!, ::add) { rule = null } }
-            pickTarget ->
-                AppPicker(app, app.setup.target, { pickTarget = false }) { target ->
-                    if (target != app.setup.target)
-                        app.configure(app.setup.copy(target = target, https = false))
-                    pickTarget = false
-                }
-            config ->
-                Configuration(app, { config = false }) {
-                    config = false
-                    app.tab = 0
-                    app.selected = ""
-                    app.filterSession = ""
-                    change("debug")
-                }
+            pickTarget -> CaptureTargetPicker(app) { pickTarget = false }
+            config -> Configuration(app) { config = false }
             filtering -> FilterPage(app) { filtering = false }
-            app.selected.isNotEmpty() -> key(app.selected) { Detail(app, ::settings, ::add) }
             app.verifying != null -> RuleDetail(app, ::add) { app.verifying = null }
             app.panel == Panel.GUARD -> Rules(app, ::settings, ::change, ::add, guardPage = true)
             app.panel == Panel.INTERCEPT -> SessionRules(app, ::add)
-            history ->
-                pages.SaveableStateProvider("history-" + app.filterSession) {
-                    Page("会话记录", { app.filterSession = "" }) {
-                        Traffic(app, ::settings, ::change, { filtering = true }, ::importSample)
-                    }
-                }
-            else ->
-                Column(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(1f)) {
-                        pages.SaveableStateProvider(app.tab) {
-                            when (app.tab) {
-                                0 ->
-                                    Traffic(
-                                        app,
-                                        ::settings,
-                                        ::change,
-                                        { filtering = true },
-                                        ::importSample,
-                                        { pickTarget = true },
-                                    )
-                                1 -> Rules(app, ::settings, ::change, ::add)
-                                2 -> Sessions(app, ::importSample)
+            else -> {
+                val preview = app.selected.isNotEmpty()
+                // Keep the list and its exact scroll position alive behind the preview.
+                Box(if (preview) Modifier.clearAndSetSemantics {} else Modifier) {
+                    if (history)
+                        pages.SaveableStateProvider("history-" + app.filterSession) {
+                            Page("会话记录", { app.filterSession = "" }) {
+                                Traffic(app, ::settings, ::change, { filtering = true }, ::importSample)
                             }
                         }
-                    }
-                    Navigation(app)
+                    else
+                        Column(Modifier.fillMaxSize()) {
+                            Box(Modifier.weight(1f)) {
+                                pages.SaveableStateProvider(app.tab) {
+                                    when (app.tab) {
+                                        0 ->
+                                            Traffic(
+                                                app,
+                                                ::settings,
+                                                ::change,
+                                                { filtering = true },
+                                                ::importSample,
+                                                { pickTarget = true },
+                                            )
+                                        1 -> Rules(app, ::settings, ::change, ::add)
+                                        2 -> Sessions(app, ::importSample)
+                                    }
+                                }
+                            }
+                            Navigation(app)
+                        }
                 }
+                if (preview)
+                    Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
+                        Detail(app, ::settings, ::add)
+                    }
+            }
         }
         SnackbarHost(
             snack,

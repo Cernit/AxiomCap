@@ -149,7 +149,7 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 			return
 		}
 		_ = t.SetDeadline(time.Time{})
-		f.Source = "VPN · 调试证书"
+		f.Source = "VPN · HTTPS 抓包"
 		e.serve(ctx, &bufferedConn{Conn: t, reader: t, closed: make(chan struct{})}, e.handler(f, f.addr(), true, session))
 		return
 	}

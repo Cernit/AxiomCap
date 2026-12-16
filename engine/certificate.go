@@ -27,7 +27,7 @@ type caSigner struct {
 func (s caSigner) Public() crypto.PublicKey { return s.key }
 func (s caSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if opts.HashFunc() != crypto.SHA256 || len(digest) != crypto.SHA256.Size() || s.sign == nil {
-		return nil, errors.New("调试证书签名不可用")
+		return nil, errors.New("HTTPS 抓包证书签名不可用")
 	}
 	return s.sign(digest)
 }
@@ -60,15 +60,15 @@ func (e *Engine) captureCA(c Config, der []byte) (*debugCA, error) {
 		return nil, nil
 	}
 	if c.Target == "" {
-		return nil, errors.New("需指定测试应用")
+		return nil, errors.New("HTTPS 抓包需要指定应用")
 	}
 	root, err := x509.ParseCertificate(der)
 	if err != nil || !root.IsCA || root.CheckSignatureFrom(root) != nil {
-		return nil, errors.New("请先导出并信任 AxiomCap 调试证书")
+		return nil, errors.New("请先导出并信任 AxiomCap HTTPS 抓包证书")
 	}
 	now := time.Now()
 	if now.Before(root.NotBefore) || !now.Before(root.NotAfter) {
-		return nil, errors.New("调试证书不在有效期内，请检查时间或重新导出并安装")
+		return nil, errors.New("HTTPS 抓包证书不在有效期内，请检查时间或重新导出并安装")
 	}
 	return &debugCA{root: root, signer: caSigner{root.PublicKey, e.signDigest}, leaves: make(map[string]*tls.Certificate)}, nil
 }
@@ -99,7 +99,7 @@ func (ca *debugCA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, er
 	defer ca.mu.Unlock()
 	now := time.Now()
 	if now.Before(ca.root.NotBefore) || !now.Before(ca.root.NotAfter) {
-		return nil, errors.New("调试证书不在有效期内")
+		return nil, errors.New("HTTPS 抓包证书不在有效期内")
 	}
 	if cached := ca.leaves[host]; cached != nil && !now.Before(cached.Leaf.NotBefore) && now.Before(cached.Leaf.NotAfter) {
 		return cached, nil

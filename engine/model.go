@@ -51,6 +51,7 @@ type Summary struct {
 type Exchange struct {
 	Summary
 	Request, Response, Sent, Delivered *Message
+	changedAt                          int64 // Engine revision, never serialized into archives.
 }
 type Rule struct {
 	ID, Name, Action, App, Host, IP, Path, Method, Header string
@@ -122,12 +123,14 @@ func (e *Engine) switchMode(c Config) context.Context {
 	for token, p := range e.pending {
 		e.finishLocked(token, p, decision{Action: "切换模式，已终止"})
 	}
+	e.rev++
 	for id, x := range e.rows {
 		if x.Session == e.session && x.Parent == "" {
 			switch x.State {
 			case "连接中", "已连接", "等待上游", "传输中":
 				x.State = "切换模式，已中断"
 				x.Duration = time.Now().UnixMilli() - x.At
+				x.changedAt = e.rev
 				e.rows[id] = x
 			}
 		}
@@ -139,7 +142,6 @@ func (e *Engine) switchMode(c Config) context.Context {
 	if c.Mode == "off" {
 		e.cancel()
 	}
-	e.rev++
 	return e.current
 }
 func (e *Engine) rules(r []Rule) {
@@ -300,9 +302,10 @@ func (e *Engine) putLocked(x Exchange) {
 	} else {
 		e.order = append(e.order, x.ID)
 	}
+	e.rev++
+	x.changedAt = e.rev
 	e.rows[x.ID] = x
 	e.used += x.weight()
-	e.rev++
 	for len(e.order) > rowLimit || e.used > byteLimit {
 		idx := -1
 		for i, k := range e.order {
@@ -333,11 +336,18 @@ func (e *Engine) snapshot(rev int64) any {
 	if rev == e.rev {
 		return nil
 	}
-	rows := make([]Summary, 0, len(e.order))
+	// Every revision carries current IDs in display order, so clients can drop
+	// evictions/deletions without retaining a change log or re-parsing all rows.
+	order := make([]string, 0, len(e.order))
+	rows := []Summary{}
 	for i := len(e.order) - 1; i >= 0; i-- {
-		rows = append(rows, e.rows[e.order[i]].Summary)
+		x := e.rows[e.order[i]]
+		order = append(order, x.ID)
+		if rev == 0 || x.changedAt > rev {
+			rows = append(rows, x.Summary)
+		}
 	}
-	return map[string]any{"Rev": e.rev, "Session": e.session, "Rows": rows, "Dropped": e.dropped, "Pending": len(e.pending)}
+	return map[string]any{"Rev": e.rev, "Session": e.session, "Order": order, "Rows": rows, "Dropped": e.dropped, "Pending": len(e.pending)}
 }
 func (e *Engine) pause(ctx context.Context, x *Exchange, stage string, r *Rule) decision {
 	e.mu.Lock()

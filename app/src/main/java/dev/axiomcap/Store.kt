@@ -9,7 +9,10 @@ import androidx.core.content.edit
 import java.io.File
 import java.net.InetSocketAddress
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,6 +26,9 @@ fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 fun Json.str(key: String) = if (isNull(key)) "" else optString(key)
 
 fun Json.copy() = Json(toString())
+
+// Present old archives with the current label without changing their stored content.
+fun String.sourceLabel() = if (this == "VPN · 调试证书") "VPN · HTTPS 抓包" else this
 
 fun Json.title() = str("Host").ifBlank { str("IP").ifBlank { "未知目标" } }
 
@@ -83,7 +89,7 @@ object Bridge {
 
 data class Setup(val backend: String = "vpn", val target: String = "", val https: Boolean = false) {
     val title
-        get() = if (https) "VPN + HTTPS 调试" else "本地 VPN"
+        get() = if (https) "本地 VPN  ·  HTTPS 抓包" else "本地 VPN  ·  HTTPS 加密透传"
 
     val scope
         get() = target.ifBlank { "全部应用（不含自身）" }
@@ -164,7 +170,18 @@ class CapApp : Application() {
     val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { getSharedPreferences("workspace", MODE_PRIVATE) }
     var mode by mutableStateOf("off")
-    var setup by mutableStateOf(Setup())
+    private var captureTarget by mutableStateOf("")
+    private val certificateLock = Mutex()
+    internal var certificate by mutableStateOf<CertificateStatus?>(null)
+        private set
+
+    val setup
+        get() =
+            Setup(
+                target = captureTarget,
+                https = captureTarget.isNotBlank() && certificate?.usable() == true,
+            )
+
     var started by mutableLongStateOf(0L)
     var stopped by mutableLongStateOf(0L)
     var captureSetup by mutableStateOf(Setup())
@@ -216,6 +233,20 @@ class CapApp : Application() {
             categories[viewedSession] = value
         }
 
+    val viewedRows by derivedStateOf(structuralEqualityPolicy()) {
+        val id = viewedSession
+        rows.filter { it.str("Session") == id }
+    }
+    val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
+        val f = filter
+        val index = category
+        if (index == 0 && f == RecordFilter()) viewedRows
+        else viewedRows.filter { f.matches(it, index) }
+    }
+    val breakpointHistory by derivedStateOf(structuralEqualityPolicy()) {
+        rows.filter { x -> !x.ticket() && x.hits().any { it.isBreakpoint() } }
+    }
+
     var openQueue by mutableIntStateOf(0)
     var confirmStop by mutableStateOf(false)
     var verifying by mutableStateOf<Json?>(null)
@@ -230,7 +261,7 @@ class CapApp : Application() {
     var filterSession by mutableStateOf("")
     var saved by mutableStateOf<List<Saved>>(emptyList())
     private val indexLock = Any()
-    private val appLabels = mutableMapOf<String, String>()
+    private val appLabels = ConcurrentHashMap<String, String>()
     private var rev = 0L
     val running
         get() = mode != "off"
@@ -238,8 +269,7 @@ class CapApp : Application() {
     val debug
         get() = mode == "debug"
 
-    val pending
-        get() = rows.filter { it.ticket() }
+    val pending by derivedStateOf(structuralEqualityPolicy()) { rows.filter { it.ticket() } }
 
     // The active network alone misses VPNs restricted to other applications.
     @Suppress("DEPRECATION")
@@ -256,16 +286,19 @@ class CapApp : Application() {
         Bridge.app = this
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
-        val backend = "vpn"
-        if (prefs.getString("backend", backend) != backend) {
-            prefs.edit { putString("backend", backend) }
-        }
-        val target = prefs.getString("target", "")!!
-        // Never widen a legacy single-host opt-in to all connections on upgrade.
-        if (prefs.contains("host")) prefs.edit { remove("host") }
-        setup = Setup(backend, target, target.isNotBlank() && prefs.getBoolean("https", false))
+        captureTarget = prefs.getString("target", "")!!
+        if (
+            prefs.contains("host") ||
+                prefs.contains("https") ||
+                prefs.getString("backend", "vpn") != "vpn"
+        )
+            prefs.edit {
+                remove("host")
+                remove("https")
+                putString("backend", "vpn")
+            }
         // Freeze the old shared scope once. Changing the capture target must never widen guard.
-        guardTarget = prefs.getString("guardTarget", setup.target)!!
+        guardTarget = prefs.getString("guardTarget", captureTarget)!!
         if (!prefs.contains("guardTarget"))
             prefs.edit {
                 putString("guardTarget", guardTarget)
@@ -280,11 +313,13 @@ class CapApp : Application() {
         prefs.edit { putString("guardTarget", target) }
     }
 
+    fun cachedLabel(id: String) = appLabels[id]
+
     fun label(id: String): String =
         when (id) {
             "" -> "全部应用"
             else ->
-                appLabels.getOrPut(id) {
+                appLabels.computeIfAbsent(id) {
                     runCatching {
                             packageManager
                                 .getApplicationLabel(packageManager.getApplicationInfo(id, 0))
@@ -295,12 +330,16 @@ class CapApp : Application() {
         }
 
     fun configure(next: Setup) {
-        val normalized = next.copy(backend = "vpn", https = next.https && next.target.isNotBlank())
-        setup = normalized
+        captureTarget = next.target
         prefs.edit {
-            putString("backend", normalized.backend)
-            putString("target", normalized.target)
-            putBoolean("https", normalized.https)
+            putString("backend", "vpn")
+            putString("target", next.target)
+        }
+    }
+
+    suspend fun refreshCertificate() {
+        certificateLock.withLock {
+            certificate = withContext(Dispatchers.IO) { CertificateStatus.read() }
         }
     }
 
@@ -310,6 +349,7 @@ class CapApp : Application() {
     }
 
     fun config(next: String): Json {
+        val capture = if (debug) captureSetup else setup
         val activeRules =
             when (next) {
                 "debug" -> rules.filter { it.isBreakpoint() } + sessionRules
@@ -320,8 +360,8 @@ class CapApp : Application() {
         return json(
             "Mode" to next,
             "Backend" to "vpn",
-            "Target" to if (next == "guard") guardTarget else setup.target,
-            "HTTPS" to (next == "debug" && setup.https && setup.target.isNotBlank()),
+            "Target" to if (next == "guard") guardTarget else capture.target,
+            "HTTPS" to (next == "debug" && capture.https),
             "Rules" to JSONArray(activeRules),
         )
     }
@@ -363,7 +403,7 @@ class CapApp : Application() {
             target.isNotEmpty() && r.str("App") !in listOf("", target) -> "不在应用范围"
             forCapture && !debug -> "等待抓包"
             !forCapture && !guarding -> if (resumeGuard) "已暂停" else "等待开启防护"
-            r.deep() && !setup.https -> "仅明文 HTTP/1.1"
+            r.deep() && !captureSetup.https -> "仅明文 HTTP/1.1"
             r.deep() -> "仅可解析的 HTTP/1.1"
             r.str("Host").isNotEmpty() -> "仅已知域名"
             else -> "生效中"
@@ -373,13 +413,15 @@ class CapApp : Application() {
     fun start(next: String) {
         if (busy || next == mode) return
         busy = true
-        runCatching {
-                startForegroundService(Intent(this, CaptureService::class.java).setAction(next))
-            }
-            .onFailure {
+        tasks.launch {
+            try {
+                if (next == "debug") refreshCertificate()
+                startForegroundService(Intent(this@CapApp, CaptureService::class.java).setAction(next))
+            } catch (ex: Exception) {
                 busy = false
-                message = it.message ?: "启动失败"
+                message = ex.message ?: "启动失败"
             }
+        }
     }
 
     // Only a successfully established capture replaces the session under inspection.
@@ -426,12 +468,26 @@ class CapApp : Application() {
         work { refresh() }
     }
 
+    private data class RowSnapshot(val rev: Long, val rows: List<Json>, val dropped: Int)
+
     suspend fun refresh() {
-        val snapshot = withContext(Dispatchers.Default) { Bridge.invoke("snapshot", "Rev" to rev) }
-        if (snapshot.has("Rev") && snapshot.getLong("Rev") > rev) {
-            rows = snapshot.getJSONArray("Rows").objects().sortedByDescending { it.optLong("At") }
-            rev = snapshot.getLong("Rev")
-            dropped = snapshot.optInt("Dropped")
+        // Pair the revision with its immutable row references before leaving the main thread.
+        val since = rev
+        val previous = rows
+        val update = withContext(Dispatchers.Default) {
+            val snapshot = Bridge.invoke("snapshot", "Rev" to since)
+            if (!snapshot.has("Rev")) return@withContext null
+            val byId = previous.associateByTo(HashMap()) { it.str("ID") }
+            snapshot.getJSONArray("Rows").objects().forEach { byId[it.str("ID")] = it }
+            val order = snapshot.getJSONArray("Order")
+            val sorted = List(order.length()) { byId.getValue(order.getString(it)) }
+                .sortedByDescending { it.optLong("At") }
+            RowSnapshot(snapshot.getLong("Rev"), sorted, snapshot.optInt("Dropped"))
+        }
+        if (update != null && update.rev > rev) {
+            rev = update.rev
+            rows = update.rows
+            dropped = update.dropped
         }
         if (panel == Panel.GUARD) {
             val log =

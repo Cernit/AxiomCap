@@ -22,9 +22,11 @@ import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 val Ink = Color(0xff191a1c)
 val Body = Color(0xff3f4145)
@@ -142,16 +144,17 @@ fun TinyButton(
     color: Color = Ink,
     box: Int = 48,
     size: Int = 22,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Box(
         Modifier.size(box.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = desc },
         contentAlignment = Alignment.Center,
     ) {
-        IconLine(icon, color, size, 1.9f)
+        IconLine(icon, if (enabled) color else Line, size, 1.9f)
     }
 }
 
@@ -612,8 +615,14 @@ fun Scroll(content: @Composable ColumnScope.() -> Unit) {
     )
 }
 
-fun stamp(time: Long, pattern: String = "HH:mm:ss") =
-    SimpleDateFormat(pattern, Locale.CHINA).format(Date(time))
+private val timestampFormats = ConcurrentHashMap<String, DateTimeFormatter>()
+
+fun stamp(time: Long, pattern: String = "HH:mm:ss"): String {
+    val formatter = timestampFormats.computeIfAbsent(pattern) {
+        DateTimeFormatter.ofPattern(it, Locale.CHINA)
+    }
+    return formatter.format(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()))
+}
 
 fun bytes(n: Long) =
     when {

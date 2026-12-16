@@ -266,7 +266,7 @@ class WorkspaceTest {
     }
 
     @Test
-    fun settingsPreservesVpnSetupAndNormalizesLegacyBackend() {
+    fun settingsAppliesTargetImmediatelyAndNormalizesLegacyBackend() {
         val app = ui.activity.application as CapApp
         val original = app.setup
         val vpn = Setup("vpn", target = "dev.axiomcap.probe", https = true)
@@ -284,14 +284,27 @@ class WorkspaceTest {
             ui.onNodeWithContentDescription("采集设置").performClick()
             waitText("本地 VPN")
             ui.onNodeWithText("本机实验").assertDoesNotExist()
-            ui.onNodeWithText("调试代理 (MITM)").assertIsDisplayed()
-            ui.onNodeWithText("仅保存").performClick()
-            assertEquals(vpn, app.setup)
-            assertEquals("dev.axiomcap.probe", app.config("debug").str("Target"))
-            assertTrue(app.config("debug").getBoolean("HTTPS"))
+            ui.onNodeWithText("抓包证书").assertIsDisplayed()
+            ui.onNodeWithText("仅保存").assertDoesNotExist()
+            ui.onNodeWithText("开始抓包").assertDoesNotExist()
+            assertEquals(vpn.target, app.config("debug").str("Target"))
+            assertEquals(app.certificate?.usable() == true, app.config("debug").getBoolean("HTTPS"))
+            ui.onNode(hasText(vpn.target) and hasClickAction()).performClick()
+            ui.onNodeWithText("确认选择").assertDoesNotExist()
+            ui.onNode(hasText("全部应用") and hasClickAction()).performClick()
+            ui.onNodeWithText("采集设置").assertIsDisplayed()
+            assertEquals("", app.setup.target)
+            assertFalse(app.config("debug").getBoolean("HTTPS"))
+            val prefs = app.getSharedPreferences("workspace", 0)
+            assertEquals("", prefs.getString("target", "missing"))
+            assertFalse(prefs.contains("https"))
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.onNodeWithText("加密透传").assertIsDisplayed()
+            ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
             ui.runOnIdle { app.configure(vpn.copy(backend = "lab")) }
-            assertEquals(vpn, app.setup)
+            assertEquals("vpn", app.setup.backend)
+            assertEquals(vpn.target, app.setup.target)
         } finally {
             ui.runOnIdle {
                 app.stop()
@@ -556,6 +569,73 @@ class WorkspaceTest {
     }
 
     @Test
+    fun previewNavigatesFilteredRowsAndReturnsToTheSameScrollPosition() {
+        val app = ui.activity.application as CapApp
+        val sessionId = "preview500"
+        val now = System.currentTimeMillis()
+        val seed = seedSession(sessionId, (0 until 500).map { i ->
+            json(
+                "ID" to "preview_$i",
+                "Session" to sessionId,
+                "At" to now + i,
+                "Method" to "GET",
+                "Path" to "/trace/$i",
+                "Host" to if (i % 2 == 0) "api.test" else "other.test",
+                "Protocol" to "HTTP/1.1",
+                "State" to "已完成",
+                "Code" to 200,
+                "Request" to json("Method" to "GET", "URL" to "http://api.test/trace/$i"),
+                "Response" to json("Code" to 200, "Body" to "W10=", "Size" to 2),
+            )
+        })
+        try {
+            sync {
+                app.refresh()
+                app.filterSession = sessionId
+                app.filter = RecordFilter(host = "api.test")
+                app.category = 1
+            }
+            waitText("api.test  ·  250 条记录")
+            ui.onNode(hasScrollToIndexAction()).performScrollToIndex(110)
+            val row = ui.onNodeWithText("/trace/278")
+            val top = row.fetchSemanticsNode().boundsInRoot.top
+            row.performClick()
+            waitText("请求预览")
+            ui.onNodeWithText("请求").performClick()
+            ui.onNodeWithContentDescription("下一条记录").performClick()
+            waitText("/trace/276")
+            ui.onNodeWithText("请求").assertIsSelected()
+            ui.onNodeWithText("请求头").assertExists()
+            ui.onNodeWithContentDescription("上一条记录").performClick()
+            waitText("/trace/278")
+            ui.onNodeWithContentDescription("返回记录列表").performTouchInput {
+                click(percentOffset(.5f, .08f))
+            }
+            ui.onNodeWithContentDescription("关闭预览").assertDoesNotExist()
+            assertEquals(top, row.fetchSemanticsNode().boundsInRoot.top, 1f)
+            ui.onNodeWithText("/trace/276").performClick()
+            waitText("请求预览")
+            ui.onNodeWithContentDescription("关闭预览").performClick()
+            row.performClick()
+            waitText("请求预览")
+            androidx.test.espresso.Espresso.pressBack()
+            ui.onNodeWithText("会话记录").assertIsDisplayed()
+            assertEquals(top, row.fetchSemanticsNode().boundsInRoot.top, 1f)
+            assertEquals("api.test", app.filter.host)
+            assertEquals(1, app.category)
+        } finally {
+            ui.runOnIdle {
+                app.selected = ""
+                app.filterSession = ""
+                app.tab = 0
+            }
+            Bridge.invoke("delete", "Session" to sessionId)
+            sync { app.refresh() }
+            seed.delete()
+        }
+    }
+
+    @Test
     fun archiveUpdatePreservesEvictedRecords() {
         val app = ui.activity.application as CapApp
         val sessionId = "evictmerge01"
@@ -609,6 +689,7 @@ class WorkspaceTest {
                     app.refresh()
                     app.save(sessionId)
                 }
+                val unchanged = app.rows.first { it.str("ID") == "evict_499" }
                 val beforeFile = app.saved.first { it.session == sessionId }.file
                 val beforeIds =
                     Json(beforeFile.readText()).getJSONArray("Rows").objects().map { it.str("ID") }
@@ -627,6 +708,7 @@ class WorkspaceTest {
                     app.refresh()
                     app.save(sessionId)
                 }
+                assertSame(unchanged, app.rows.first { it.str("ID") == "evict_499" })
                 val afterFile = app.saved.first { it.session == sessionId }.file
                 val afterIds =
                     Json(afterFile.readText()).getJSONArray("Rows").objects().map { it.str("ID") }
@@ -741,6 +823,9 @@ class WorkspaceTest {
             ui.onNodeWithText("新抓包").performClick()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
             ui.onNodeWithText("抓包期间继续执行防护规则").assertDoesNotExist()
+            ui.onNodeWithText("最近会话").assertExists()
+            assertTrue(app.rows.any { it.str("Session") == sessionId })
+            assertFalse(app.running)
         } finally {
             ui.runOnIdle {
                 app.panel = null

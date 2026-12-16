@@ -28,7 +28,7 @@ class CaptureService : VpnService() {
             .setContentTitle(
                 when {
                     n > 0 -> "$n 个断点等待处理"
-                    app.debug -> "AxiomCap · 专业调试"
+                    app.debug -> "AxiomCap · 抓包中"
                     else -> "AxiomCap · 日常防护"
                 }
             )
@@ -164,10 +164,7 @@ class CaptureService : VpnService() {
         require(target != packageName) { "不能选择 AxiomCap 自身" }
         if (target.isEmpty()) builder.addDisallowedApplication(packageName)
         else builder.addAllowedApplication(target)
-        val ca =
-            if (config.optBoolean("HTTPS"))
-                checkNotNull(DebugCa.load()) { "请先在 HTTPS 调试中导出并安装调试证书" }.encoded
-            else null
+        val ca = if (config.optBoolean("HTTPS")) app.certificate?.ca?.encoded else null
         val tun = checkNotNull(builder.establish()) { "VPN 建立失败" }
         val result =
             Bridge.invoke("switch", "Config" to config, "Data" to ca, "FD" to tun.detachFd())

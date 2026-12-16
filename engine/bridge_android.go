@@ -16,7 +16,7 @@ func init() {
 		var signature [72]byte // DER-encoded P-256 ECDSA signature
 		n := C.signDigest(unsafe.Pointer(&digest[0]), unsafe.Pointer(&signature[0]), C.int(len(signature)))
 		if n == 0 {
-			return nil, errors.New("无法使用 Android Keystore 签发调试证书")
+			return nil, errors.New("无法使用 Android Keystore 签发HTTPS 抓包证书")
 		}
 		return signature[:n], nil
 	}

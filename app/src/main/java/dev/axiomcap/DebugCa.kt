@@ -29,6 +29,39 @@ internal enum class CaLocation(val title: String) {
     UNKNOWN("无法读取设备证书库"),
 }
 
+internal data class CertificateStatus(val ca: DebugCa?, val location: CaLocation) {
+    val installed
+        get() =
+            location == CaLocation.SYSTEM ||
+                location == CaLocation.USER ||
+                location == CaLocation.BOTH
+
+    fun usable(now: Long = System.currentTimeMillis()): Boolean {
+        val cert = ca?.certificate ?: return false
+        return installed && now >= cert.notBefore.time && now < cert.notAfter.time
+    }
+
+    val summary: String
+        get() =
+            when {
+                location == CaLocation.UNKNOWN -> "无法检测"
+                location == CaLocation.DIFFERENT -> "证书不匹配"
+                !installed -> "未安装"
+                !usable() -> "证书无效"
+                else -> "已安装"
+            }
+
+    companion object {
+        fun read(): CertificateStatus =
+            try {
+                val ca = DebugCa.load()
+                CertificateStatus(ca, ca?.deviceLocation() ?: CaLocation.ABSENT)
+            } catch (_: Exception) {
+                CertificateStatus(null, CaLocation.UNKNOWN)
+            }
+    }
+}
+
 internal class DebugCa(val certificate: X509Certificate) {
     val fingerprint = certificate.encoded.sha256()
 
@@ -90,11 +123,11 @@ internal class DebugCa(val certificate: X509Certificate) {
         val props =
             """
             id=axiomcap_ca
-            name=AxiomCap Debug CA
+            name=AxiomCap HTTPS CA
             version=1.0
             versionCode=1
             author=AxiomCap
-            description=Local debug CA. SHA-256 $fingerprint. Remove after testing and reboot.
+            description=Local HTTPS capture CA. SHA-256 $fingerprint. Remove after testing and reboot.
         """
                 .trimIndent() + "\n"
         val script = context.assets.open("ca/install-ca.sh").use { it.readBytes() }
@@ -148,7 +181,7 @@ internal class DebugCa(val certificate: X509Certificate) {
                 CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream())
                     as X509Certificate
             cert.verify(pair.public)
-            check(cert.basicConstraints >= 0) { "调试 CA 无效" }
+            check(cert.basicConstraints >= 0) { "HTTPS 抓包证书无效" }
             // Replace the placeholder certificate, keeping the non-exportable private key.
             keys.setKeyEntry(ALIAS, pair.private, null, arrayOf(cert))
             return DebugCa(cert)

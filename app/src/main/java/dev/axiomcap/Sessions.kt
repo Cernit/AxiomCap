@@ -140,7 +140,7 @@ fun SessionRow(app: CapApp, s: Session, compact: Boolean = false, action: (Strin
                 Gap(5)
                 HLine {
                     Label(
-                        s.source + if (s.active) " · 进行中" else "",
+                        s.source.sourceLabel() + if (s.active) " · 进行中" else "",
                         Modifier.weight(1f),
                         13,
                         Muted,

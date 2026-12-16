@@ -2,9 +2,18 @@
 
 以下结果限于所列样本，对应[设计验收场景](../.dev/03-acceptance.md)。
 
-## 按应用调试 HTTPS 与证书安装检测
+## 请求预览、采集设置与长列表
 
-2026-12-16 在 macOS ARM64 主机上验证了[调试证书配置](../README.md#配置调试证书)。
+2026-12-16，在 Pixel 6（Android 12）和 Pixel 10（Android 17）只读模拟器上各通过 19 项仪器测试。
+
+- [工作区测试](../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt) 从 500 条记录中按域名筛出 250 条，滚动到第 111 条，切换到「请求」后前后浏览，验证相邻记录遵循过滤顺序并保留页签。点预览外侧、点关闭按钮和系统返回键均可退出。关闭后核对筛选条件和列表位置。另覆盖目标选择立即持久化、停止后保存及「新抓包」返回首页。
+- [证书测试](../app/src/androidTest/java/dev/axiomcap/CertificateTest.kt) 验证有效期与不同证书库匹配结果，检查面板只读检测、已移除的开关和全部应用模式透传。本轮未在真机安装证书，也未验证外部应用的 HTTPS 往返。
+- [引擎测试](../engine/engine_test.go) 在满 500 条时修改一条、新增一条。增量快照只返回这两条摘要和保留记录的 ID 顺序。另验证淘汰、停止中断、会话删除。通过 `go vet ./...` 和 `go test -race -count=2 ./...`。
+- 在 Pixel 6 模拟器用含三个应用的 500 条合成 HTTP 记录，对改动前后的调试包各做三轮滑动。每轮预热后连续上滑八次，`dumpsys gfxinfo` 报告的第 95 百分位帧耗时分别在 14–20 ms 和 14–19 ms 之间。结果有波动，仅覆盖静态会话，未测量真机持续抓包时的帧率。
+
+## 按应用调试 HTTPS 与证书安装检测（旧版手动开关）
+
+2026-12-16 在 macOS ARM64 主机上验证了[抓包证书配置](../README.md#安装抓包证书)。
 
 - Pixel 6（Android 12）和 Pixel 10（Android 17）只读模拟器各通过 17 项仪器测试。[证书测试](../app/src/androidTest/java/dev/axiomcap/CertificateTest.kt) 覆盖无域名开关、调试和防护范围隔离、Keystore 证书复用、ZIP 内容与只读检测。利用内存证书库验证了系统、用户、两处均有、同名不同证书与哈希冲突。
 - 在 Android 12 使用系统文件选择器导出 `axiomcap-ca.zip` 与 `axiomcap-ca.crt`，逐字节核对公开证书。OpenSSL 的 `subject_hash_old` 与 ZIP 内的 `2a0e98f0.0` 一致。手动运行启动脚本后，系统证书从 129 张增至 130 张，面板显示已安装。移除临时挂载后恢复为 129 张。

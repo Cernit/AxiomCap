@@ -62,7 +62,7 @@ fun Rules(
     }
     val rules = app.rules.filter { it.isBreakpoint() == bp }
     val hits =
-        if (bp) app.rows.filter { x -> !x.ticket() && x.hits().any { it.isBreakpoint() } }
+        if (bp) app.breakpointHistory
         else app.guardHits
     val pending = app.pending.sortedBy { it.optLong("Deadline") }
     val guard = app.mode == "guard"

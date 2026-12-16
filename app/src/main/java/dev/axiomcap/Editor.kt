@@ -210,7 +210,7 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
     ) {
         Scroll {
             if (replay) {
-                InfoRow("原记录 ${app.number(x)}", x.str("Source"), click = close)
+                InfoRow("原记录 ${app.number(x)}", x.str("Source").sourceLabel(), click = close)
                 Gap(12)
                 Section("请求地址")
                 HLine(Modifier.gutter()) {

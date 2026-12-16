@@ -64,29 +64,44 @@ class CertificateTest {
     }
 
     @Test
-    fun httpsNeedsOnlyTheSelectedAppAndStatusIsReadOnly() {
+    fun onlyMatchingAndCurrentlyValidCertificatesEnableCapture() {
+        val ca = DebugCa.load(generate = true)!!
+        for (location in CaLocation.entries) {
+            val state = CertificateStatus(ca, location)
+            val expected = location in setOf(CaLocation.SYSTEM, CaLocation.USER, CaLocation.BOTH)
+            assertEquals(expected, state.usable())
+            assertFalse(state.usable(ca.certificate.notBefore.time - 1))
+            assertFalse(state.usable(ca.certificate.notAfter.time))
+        }
+        assertFalse(CertificateStatus(null, CaLocation.ABSENT).usable())
+    }
+
+    @Test
+    fun httpsFollowsTheInstalledCertificateWithoutAnOptInSwitch() {
         val app = ui.activity.application as CapApp
         val previous = app.setup
         val ca = DebugCa.load()
         try {
             ui.runOnUiThread {
-                app.setup = Setup(target = "dev.axiomcap.probe")
+                app.configure(Setup(target = "dev.axiomcap.probe"))
                 ui.activity.setContent {
-                    MaterialTheme(colorScheme = theme) { Configuration(app, {}, {}) }
+                    MaterialTheme(colorScheme = theme) { Configuration(app) {} }
                 }
             }
-            ui.onNodeWithText("调试代理 (MITM)").performScrollTo().performClick()
+            ui.onNodeWithText("抓包证书").performScrollTo().performClick()
             ui.onNodeWithContentDescription("测试域名，留空关闭").assertDoesNotExist()
             ui.onNodeWithText("导出 Magisk / KernelSU 模块").assertIsEnabled()
-            ui.onNodeWithText("导出调试证书").assertIsEnabled()
+            ui.onNodeWithText("导出抓包证书").assertIsEnabled()
             ui.onNodeWithText("重新检测").performClick()
-            val status = ca?.deviceLocation()?.title ?: "尚未生成，首次导出时创建"
+            val location = ca?.deviceLocation() ?: CaLocation.ABSENT
+            val status = if (location == CaLocation.ABSENT) "未安装抓包证书" else location.title
             ui.waitUntil(8000) { ui.onAllNodesWithText(status).fetchSemanticsNodes().isNotEmpty() }
             assertEquals(ca?.fingerprint, DebugCa.load()?.fingerprint)
-            ui.onNodeWithContentDescription("开启 HTTPS 调试").assertIsOff().performClick().assertIsOn()
-            ui.onNodeWithText("完成").performScrollTo().performClick()
-            ui.onNodeWithText("仅保存").performClick()
-            assertTrue(app.config("debug").getBoolean("HTTPS"))
+            ui.onNodeWithContentDescription("开启 HTTPS 调试").assertDoesNotExist()
+            ui.onNodeWithText("仅保存").assertDoesNotExist()
+            ui.onNodeWithContentDescription("关闭").performClick()
+            val installed = ca?.let { CertificateStatus(it, it.deviceLocation()).usable() } == true
+            assertEquals(installed, app.config("debug").getBoolean("HTTPS"))
             assertFalse(app.config("debug").has("TLSHost"))
             assertFalse(app.config("guard").getBoolean("HTTPS"))
             ui.runOnIdle { app.configure(Setup(https = true)) }
