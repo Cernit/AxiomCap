@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ca_module_description">用于 AxiomCap HTTPS 抓包的系统 CA 证书</string>
+</resources>

@@ -126,6 +126,11 @@ internal class DebugCa(val certificate: X509Certificate) {
 
     fun module(context: Context): ByteArray {
         certificate.checkValidity()
+        val description =
+            context
+                .getString(R.string.ca_module_description)
+                .replace(Regex("[\\r\\n]+"), " ")
+                .trim()
         val props =
             """
             id=axiomcap_ca
@@ -133,7 +138,7 @@ internal class DebugCa(val certificate: X509Certificate) {
             version=1.0
             versionCode=1
             author=AxiomCap
-            description=Local HTTPS capture CA. SHA-256 $fingerprint. Remove after testing and reboot.
+            description=$description
         """
                 .trimIndent() + "\n"
         val script = context.assets.open("ca/install-ca.sh").use { it.readBytes() }
@@ -144,7 +149,7 @@ internal class DebugCa(val certificate: X509Certificate) {
                 zip.write(bytes)
                 zip.closeEntry()
             }
-            add("module.prop", props.toByteArray())
+            add("module.prop", props.toByteArray(Charsets.UTF_8))
             add("ca/$subjectHash.0", pem())
             add("post-fs-data.sh", script)
             add("service.sh", script)
