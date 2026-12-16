@@ -168,7 +168,7 @@ fun Workspace(app: CapApp) {
             pickTarget ->
                 AppPicker(app, app.setup.target, { pickTarget = false }) { target ->
                     if (target != app.setup.target)
-                        app.configure(app.setup.copy(target = target, host = ""))
+                        app.configure(app.setup.copy(target = target, https = false))
                     pickTarget = false
                 }
             config ->

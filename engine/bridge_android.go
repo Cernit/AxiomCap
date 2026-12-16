@@ -3,9 +3,24 @@ package main
 /*
 #include <stdlib.h>
 char *lookup(int, char *, int, char *, int);
+int signDigest(const void *, void *, int);
 */
 import "C"
-import "unsafe"
+import (
+	"errors"
+	"unsafe"
+)
+
+func init() {
+	runtimeEngine.signDigest = func(digest []byte) ([]byte, error) {
+		var signature [72]byte // DER-encoded P-256 ECDSA signature
+		n := C.signDigest(unsafe.Pointer(&digest[0]), unsafe.Pointer(&signature[0]), C.int(len(signature)))
+		if n == 0 {
+			return nil, errors.New("无法使用 Android Keystore 签发调试证书")
+		}
+		return signature[:n], nil
+	}
+}
 
 func owner(proto int, local string, lp int, remote string, rp int) string {
 	a, b := C.CString(local), C.CString(remote)

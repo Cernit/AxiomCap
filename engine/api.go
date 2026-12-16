@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,13 +12,13 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
-	Data                                           []byte
-	Op, ID, Session, Token, Action, Path, Out, Dir string
-	FD                                             int
-	Rev                                            int64
-	Config                                         Config
-	Edit                                           *Message
-	Original                                       *Exchange
+	Data                                      []byte
+	Op, ID, Session, Token, Action, Path, Out string
+	FD                                        int
+	Rev                                       int64
+	Config                                    Config
+	Edit                                      *Message
+	Original                                  *Exchange
 }
 
 type archiveMeta struct {
@@ -72,21 +71,13 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			return nil, fmt.Errorf("VPN 未建立")
 		}
 		file := os.NewFile(uintptr(cmd.FD), "tun")
-		var cert *tls.Certificate
-		if c.TLSHost != "" && c.Mode == "debug" {
-			if c.Target == "" {
-				file.Close()
-				return nil, fmt.Errorf("需指定测试应用")
-			}
-			var err error
-			cert, _, err = certificate(cmd.Dir, c.TLSHost, false)
-			if err != nil {
-				file.Close()
-				return nil, err
-			}
+		ca, err := e.captureCA(c, cmd.Data)
+		if err != nil {
+			file.Close()
+			return nil, err
 		}
 		ctx := e.switchMode(c)
-		err := e.connectTun(ctx, file, owner, cert)
+		err = e.connectTun(ctx, file, owner, ca)
 		if err != nil {
 			e.switchMode(Config{Mode: "off"})
 			return nil, err
@@ -94,10 +85,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		_, session, _ := e.config()
 		return map[string]string{"Session": session}, nil
 	case "cert":
-		lifecycle.Lock()
-		defer lifecycle.Unlock()
-		_, pub, err := certificate(cmd.Dir, cmd.Config.TLSHost, true)
-		return map[string]string{"PEM": pub}, err
+		der, err := e.issueCA(cmd.Data)
+		return map[string][]byte{"DER": der}, err
 	case "rules":
 		e.rules(cmd.Config.Rules)
 	case "traffic":

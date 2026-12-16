@@ -4,17 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -253,41 +249,6 @@ func TestLargeTransfers(t *testing.T) {
 	upload := waitFor(t, r.Engine, func(x Exchange) bool { return x.Path == "/upload" && x.State == "已完成" })
 	if upload.CanReplay || !upload.Request.Partial {
 		t.Fatal("partial request marked replayable")
-	}
-}
-func TestTLSClientHelloAndScopedCert(t *testing.T) {
-	dir := t.TempDir()
-	cert, ca, err := certificate(dir, "service.test", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(ca, "PRIVATE") {
-		t.Fatal("private key in exported cert")
-	}
-	roots := x509.NewCertPool()
-	roots.AppendCertsFromPEM([]byte(ca))
-	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- tls.Client(a, &tls.Config{ServerName: "service.test", RootCAs: roots}).HandshakeContext(ctx)
-	}()
-	name, reader := hello(b, b)
-	if name != "service.test" {
-		t.Fatalf("SNI: %q", name)
-	}
-	server := tls.Server(&bufferedConn{Conn: b, reader: reader, closed: make(chan struct{})}, &tls.Config{Certificates: []tls.Certificate{*cert}})
-	if err = server.HandshakeContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err = <-done; err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err = certificate(dir, "other.test", false); err == nil {
-		t.Fatal("wrong hostname accepted")
 	}
 }
 func TestBoundedHistory(t *testing.T) {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"os"
 
@@ -21,7 +20,7 @@ import (
 
 type ownerLookup func(int, string, int, string, int) string
 
-func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLookup, cert *tls.Certificate) error {
+func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLookup, ca *debugCA) error {
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
@@ -50,7 +49,7 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 		if err != nil {
 			return
 		}
-		go e.tcp(ctx, meta(6, id), gonet.NewTCPConn(&w, ep), cert)
+		go e.tcp(ctx, meta(6, id), gonet.NewTCPConn(&w, ep), ca)
 	})
 	uh := udp.NewForwarder(s, func(r *udp.ForwarderRequest) {
 		var w waiter.Queue

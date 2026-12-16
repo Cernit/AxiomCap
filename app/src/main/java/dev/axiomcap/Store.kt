@@ -67,8 +67,10 @@ object Bridge {
             .getOrDefault("")
     }
 
+    @JvmStatic private fun signCertificate(digest: ByteArray) = DebugCa.signDigest(digest)
+
     fun bytes(op: String, vararg args: Pair<String, Any?>) =
-        call(json("Op" to op, "Dir" to app.noBackupFilesDir.path, *args).toString().toByteArray())
+        call(json("Op" to op, *args).toString().toByteArray())
 
     fun invoke(op: String, vararg args: Pair<String, Any?>): Json {
         val data = bytes(op, *args)
@@ -79,9 +81,9 @@ object Bridge {
     }
 }
 
-data class Setup(val backend: String = "vpn", val target: String = "", val host: String = "") {
+data class Setup(val backend: String = "vpn", val target: String = "", val https: Boolean = false) {
     val title
-        get() = if (host.isNotEmpty()) "VPN + HTTPS 调试" else "本地 VPN"
+        get() = if (https) "VPN + HTTPS 调试" else "本地 VPN"
 
     val scope
         get() = target.ifBlank { "全部应用（不含自身）" }
@@ -258,7 +260,10 @@ class CapApp : Application() {
         if (prefs.getString("backend", backend) != backend) {
             prefs.edit { putString("backend", backend) }
         }
-        setup = Setup(backend, prefs.getString("target", "")!!, prefs.getString("host", "")!!)
+        val target = prefs.getString("target", "")!!
+        // Never widen a legacy single-host opt-in to all connections on upgrade.
+        if (prefs.contains("host")) prefs.edit { remove("host") }
+        setup = Setup(backend, target, target.isNotBlank() && prefs.getBoolean("https", false))
         // Freeze the old shared scope once. Changing the capture target must never widen guard.
         guardTarget = prefs.getString("guardTarget", setup.target)!!
         if (!prefs.contains("guardTarget"))
@@ -290,12 +295,12 @@ class CapApp : Application() {
         }
 
     fun configure(next: Setup) {
-        val normalized = if (next.backend == "vpn") next else next.copy(backend = "vpn")
+        val normalized = next.copy(backend = "vpn", https = next.https && next.target.isNotBlank())
         setup = normalized
         prefs.edit {
             putString("backend", normalized.backend)
             putString("target", normalized.target)
-            putString("host", normalized.host)
+            putBoolean("https", normalized.https)
         }
     }
 
@@ -316,7 +321,7 @@ class CapApp : Application() {
             "Mode" to next,
             "Backend" to "vpn",
             "Target" to if (next == "guard") guardTarget else setup.target,
-            "TLSHost" to if (next == "debug") setup.host else "",
+            "HTTPS" to (next == "debug" && setup.https && setup.target.isNotBlank()),
             "Rules" to JSONArray(activeRules),
         )
     }
@@ -358,8 +363,7 @@ class CapApp : Application() {
             target.isNotEmpty() && r.str("App") !in listOf("", target) -> "不在应用范围"
             forCapture && !debug -> "等待抓包"
             !forCapture && !guarding -> if (resumeGuard) "已暂停" else "等待开启防护"
-            r.deep() && (setup.host.isBlank() || r.str("Host") !in listOf("", setup.host)) ->
-                "仅明文 HTTP/1.1"
+            r.deep() && !setup.https -> "仅明文 HTTP/1.1"
             r.deep() -> "仅可解析的 HTTP/1.1"
             r.str("Host").isNotEmpty() -> "仅已知域名"
             else -> "生效中"

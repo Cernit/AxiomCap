@@ -58,8 +58,9 @@ type Rule struct {
 	Enabled                                               bool
 }
 type Config struct {
-	Mode, Backend, Target, TLSHost string
-	Rules                          []Rule
+	Mode, Backend, Target string
+	HTTPS                 bool
+	Rules                 []Rule
 }
 type flow struct {
 	App, IP, Host, Protocol, Source, Connection string
@@ -82,6 +83,7 @@ type trafficCounters struct {
 	up, down atomic.Int64
 }
 type Engine struct {
+	signDigest    func([]byte) ([]byte, error)
 	traffic       *trafficCounters
 	mu            sync.Mutex
 	cfg           Config

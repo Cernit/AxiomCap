@@ -269,7 +269,7 @@ class WorkspaceTest {
     fun settingsPreservesVpnSetupAndNormalizesLegacyBackend() {
         val app = ui.activity.application as CapApp
         val original = app.setup
-        val vpn = Setup("vpn", target = "dev.axiomcap.probe", host = "api.test")
+        val vpn = Setup("vpn", target = "dev.axiomcap.probe", https = true)
         try {
             ui.runOnIdle {
                 app.stop()
@@ -288,7 +288,7 @@ class WorkspaceTest {
             ui.onNodeWithText("仅保存").performClick()
             assertEquals(vpn, app.setup)
             assertEquals("dev.axiomcap.probe", app.config("debug").str("Target"))
-            assertEquals("api.test", app.config("debug").str("TLSHost"))
+            assertTrue(app.config("debug").getBoolean("HTTPS"))
 
             ui.runOnIdle { app.configure(vpn.copy(backend = "lab")) }
             assertEquals(vpn, app.setup)
@@ -658,13 +658,13 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.stop()
                 app.configureGuard("test.guard")
-                app.configure(Setup(target = "test.capture", host = "api.test"))
+                app.configure(Setup(target = "test.capture", https = true))
                 app.rules =
                     listOf(guard, breakpoint, guard.copy().put("ID", "deep").put("Path", "/ads"))
                 assertEquals(listOf("g"), ids("guard"))
                 assertEquals(listOf("b"), ids("debug"))
                 assertEquals("test.guard", app.config("guard").str("Target"))
-                assertEquals("", app.config("guard").str("TLSHost"))
+                assertFalse(app.config("guard").getBoolean("HTTPS"))
                 app.activated("guard", "g1")
                 app.activated("debug", "c1")
                 assertTrue(app.resumeGuard)

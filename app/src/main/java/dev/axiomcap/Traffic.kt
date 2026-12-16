@@ -127,7 +127,7 @@ fun Traffic(
                             IconLine(Glyph.ChevronDown, Ink, 17)
                         }
                         Label(
-                            if (setup.host.isEmpty()) "本地 VPN  ·  HTTPS 透传" else setup.title,
+                            if (!setup.https) "本地 VPN  ·  HTTPS 透传" else setup.title,
                             size = 13,
                             color = Muted,
                             lines = 1,
@@ -361,7 +361,7 @@ private fun Idle(
         }
         DividerLine()
         InfoRow("采集方式", "本地 VPN", click = configure)
-        InfoRow("HTTPS", app.setup.host.ifEmpty { "加密透传" }, click = configure)
+        InfoRow("HTTPS", if (app.setup.https) "调试已开启" else "加密透传", click = configure)
         val count = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") }
         if (count > 0)
             InfoRow("已启用断点", "$count 条") {

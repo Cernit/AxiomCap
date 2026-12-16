@@ -5,6 +5,7 @@
 static JavaVM *vm;
 static jclass bridge;
 static jmethodID owner;
+static jmethodID signCertificate;
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved) {
     JNIEnv *env;
     if ((*jvm)->GetEnv(jvm, (void **) &env, JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
@@ -13,7 +14,36 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved) {
     if (!cls) return JNI_ERR;
     bridge = (*env)->NewGlobalRef(env, cls);
     owner = (*env)->GetStaticMethodID(env, cls, "owner", "(ILjava/lang/String;ILjava/lang/String;I)Ljava/lang/String;");
-    return owner ? JNI_VERSION_1_6 : JNI_ERR;
+    signCertificate = (*env)->GetStaticMethodID(env, cls, "signCertificate", "([B)[B");
+    return owner && signCertificate ? JNI_VERSION_1_6 : JNI_ERR;
+}
+
+// Called on both the exporting Java thread and Go's TLS handshake threads.
+int signDigest(const void *digest, void *out, int capacity) {
+    JNIEnv *env;
+    int attach = (*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6) != JNI_OK;
+    if (attach && (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return 0;
+    int size = 0;
+    jbyteArray input = (*env)->NewByteArray(env, 32);
+    if (input) {
+        (*env)->SetByteArrayRegion(env, input, 0, 32, digest);
+        jbyteArray result = (*env)->CallStaticObjectMethod(env, bridge, signCertificate, input);
+        if (!(*env)->ExceptionCheck(env) && result) {
+            int n = (*env)->GetArrayLength(env, result);
+            if (n > 0 && n <= capacity) {
+                (*env)->GetByteArrayRegion(env, result, 0, n, out);
+                size = n;
+            }
+            (*env)->DeleteLocalRef(env, result);
+        }
+        (*env)->DeleteLocalRef(env, input);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        size = 0;
+    }
+    if (attach) (*vm)->DetachCurrentThread(vm);
+    return size;
 }
 char *lookup(int proto, char *src, int sport, char *dst, int dport) {
     JNIEnv *env;

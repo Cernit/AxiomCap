@@ -160,7 +160,7 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 		scheme := "http"
 		if secure {
 			if meta.Host != f.Host {
-				http.Error(w, "Host does not match the configured test domain", 421)
+				http.Error(w, "Host does not match TLS server name", 421)
 				return
 			}
 			scheme = "https"

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -53,15 +54,18 @@ type inspectConn struct {
 
 func (s inspectConn) Read(b []byte) (int, error) { return s.r.Read(b) }
 func (s inspectConn) Write([]byte) (int, error)  { return 0, io.EOF }
-func hello(conn net.Conn, r io.Reader) (string, io.Reader) {
+func hello(conn net.Conn, r io.Reader) (string, bool, io.Reader) {
 	var saved bytes.Buffer
 	var name string
+	var http1 bool
 	probe := inspectConn{conn, io.TeeReader(io.LimitReader(r, 65536), &saved)}
 	_ = tls.Server(probe, &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
 		name = domain(h.ServerName)
+		// Preserve other TLS protocols, including clients that require HTTP/2.
+		http1 = len(h.SupportedProtos) == 0 || slices.Contains(h.SupportedProtos, "http/1.1")
 		return nil, io.EOF
 	}}).Handshake()
-	return name, io.MultiReader(&saved, r)
+	return name, http1, io.MultiReader(&saved, r)
 }
 func (f flow) addr() string { return net.JoinHostPort(f.IP, strconv.Itoa(f.Port)) }
 func inspectPort(port int) bool {
@@ -72,7 +76,11 @@ func inspectPort(port int) bool {
 	return false
 }
 
-func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, cert *tls.Certificate) {
+func (c Config) debugHTTPS(f flow) bool {
+	return c.Mode == "debug" && c.HTTPS && c.Target != "" && f.App == c.Target && validServerName(f.Host)
+}
+
+func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -95,9 +103,10 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, cert *tls.Certi
 		_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
 		if b, err := reader.Peek(1); err == nil {
 			if b[0] == 22 {
-				f.Host, data = hello(conn, reader)
+				var http1 bool
+				f.Host, http1, data = hello(conn, reader)
 				f.Protocol = "TLS"
-				secure = c.Mode == "debug" && cert != nil && c.Target != "" && f.App == c.Target && f.Host != "" && domain(c.TLSHost) == f.Host
+				secure = http1 && ca != nil && c.debugHTTPS(f)
 			} else if b[0] >= 'A' && b[0] <= 'Z' {
 				prefix, _ := reader.Peek(4)
 				switch string(prefix) {
@@ -131,7 +140,7 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, cert *tls.Certi
 	}
 	if secure {
 		raw := &bufferedConn{Conn: conn, reader: data, closed: make(chan struct{})}
-		t := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{*cert}, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS12})
+		t := tls.Server(raw, &tls.Config{GetCertificate: ca.certificate, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS12})
 		_ = t.SetDeadline(time.Now().Add(12 * time.Second))
 		if err := t.HandshakeContext(ctx); err != nil {
 			x.State = "握手失败"

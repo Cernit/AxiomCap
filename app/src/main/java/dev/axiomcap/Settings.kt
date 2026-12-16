@@ -28,31 +28,14 @@ import kotlinx.coroutines.*
 @Composable
 fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
     var target by rememberSaveable { mutableStateOf(app.setup.target) }
-    var host by rememberSaveable { mutableStateOf(app.setup.host) }
+    var https by rememberSaveable { mutableStateOf(app.setup.https) }
     var section by rememberSaveable { mutableStateOf("") }
-    val valid = host.isEmpty() || target.isNotEmpty() && validDomain(host)
     fun save() {
-        app.configure(Setup("vpn", target, host))
+        app.configure(Setup("vpn", target, https))
     }
-    val cert =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.CreateDocument("application/x-x509-ca-cert")
-        ) { uri ->
-            if (uri != null)
-                app.work {
-                    withContext(Dispatchers.IO) {
-                        val pem =
-                            Bridge.invoke("cert", "Config" to json("TLSHost" to host)).str("PEM")
-                        checkNotNull(app.contentResolver.openOutputStream(uri)).use {
-                            it.write(pem.toByteArray())
-                        }
-                    }
-                    app.message = "已导出公开证书，有效期 30 天"
-                }
-        }
     if (section == "应用") {
         AppPicker(app, target, { section = "" }) {
-            if (it != target) host = ""
+            if (it != target) https = false
             target = it
             section = ""
         }
@@ -68,22 +51,8 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
         }
     if (section == "HTTPS 调试")
         Sheet(section, { section = "" }) {
-            Note("默认透传 TLS。仅对指定测试应用与完整域名启用调试，请让自己的测试构建信任导出的证书。证书不受信任可能导致连接失败。")
-            if (target.isEmpty()) Note("请先指定一个测试应用。", true)
-            Entry(host, Modifier.gutter().fillMaxWidth(), "测试域名，留空关闭") {
-                host = it.trim().lowercase()
-            }
-            Gap(12)
-            Act(
-                "导出调试证书",
-                Modifier.gutter().fillMaxWidth(),
-                Style.Alt,
-                enabled = target.isNotBlank() && validDomain(host),
-            ) {
-                cert.launch("axiom-$host.crt")
-            }
-            Gap(12)
-            Act("完成", Modifier.gutter().fillMaxWidth(), enabled = valid) { section = "" }
+            CertificateSettings(app, https, target.isNotBlank()) { https = it }
+            Act("完成", Modifier.gutter().fillMaxWidth()) { section = "" }
         }
     Page(
         "采集设置",
@@ -96,12 +65,9 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
                     "开始抓包",
                     "仅保存",
                     {
-                        if (valid) {
-                            save()
-                            close()
-                        } else section = "HTTPS 调试"
+                        save()
+                        close()
                     },
-                    valid,
                 ) {
                     save()
                     start()
@@ -133,7 +99,7 @@ fun Configuration(app: CapApp, close: () -> Unit, start: () -> Unit) {
             Section("HTTPS 调试")
             InfoRow(
                 "调试代理 (MITM)",
-                host.ifEmpty { "未启用" },
+                if (https) "已启用" else "未启用",
                 click =
                     if (app.debug || app.busy) null
                     else {

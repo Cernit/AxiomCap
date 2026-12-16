@@ -1,72 +1,136 @@
 package main
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/pem"
-	"fmt"
+	"errors"
+	"io"
 	"math/big"
-	"os"
-	"path/filepath"
+	"net"
 	"strings"
+	"sync"
 	"time"
 )
 
-// Issue one leaf for one development hostname. Only the leaf key is retained.
-// The CA key is never written to disk or exposed to Android clients.
-func certificate(dir, host string, generate bool) (*tls.Certificate, string, error) {
-	host = domain(host)
-	if dir == "" || !strings.Contains(host, ".") || strings.ContainsAny(host, "* /:@") || len(host) > 253 {
-		return nil, "", fmt.Errorf("需要单个测试域名")
+// The signing key stays in Android Keystore. Only the public key and
+// SHA-256 digests of certificates cross the bridge.
+type caSigner struct {
+	key  crypto.PublicKey
+	sign func([]byte) ([]byte, error)
+}
+
+func (s caSigner) Public() crypto.PublicKey { return s.key }
+func (s caSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if opts.HashFunc() != crypto.SHA256 || len(digest) != crypto.SHA256.Size() || s.sign == nil {
+		return nil, errors.New("调试证书签名不可用")
 	}
-	path := filepath.Join(dir, fmt.Sprintf("%x.pem", sha256.Sum256([]byte(host))))
-	if blob, err := os.ReadFile(path); err == nil {
-		pair, err := tls.X509KeyPair(blob, blob)
-		if err == nil && len(pair.Certificate) == 2 && pair.Leaf != nil && time.Now().Before(pair.Leaf.NotAfter) && pair.Leaf.VerifyHostname(host) == nil {
-			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pair.Certificate[1]})
-			return &pair, string(ca), nil
-		}
-	}
-	if !generate {
-		return nil, "", fmt.Errorf("请先导出并在测试应用内信任该域名的调试证书")
+	return s.sign(digest)
+}
+
+func (e *Engine) issueCA(public []byte) ([]byte, error) {
+	key, err := x509.ParsePKIXPublicKey(public)
+	if err != nil {
+		return nil, err
 	}
 	now := time.Now()
+	root := &x509.Certificate{
+		SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: "AxiomCap Debug CA"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(30 * 24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	return x509.CreateCertificate(rand.Reader, root, root, key, caSigner{key, e.signDigest})
+}
+
+// Each capture owns a bounded cache. No leaf key is persisted or shared
+// with the next target application.
+type debugCA struct {
+	root   *x509.Certificate
+	signer caSigner
+	mu     sync.Mutex
+	leaves map[string]*tls.Certificate
+}
+
+func (e *Engine) captureCA(c Config, der []byte) (*debugCA, error) {
+	if !c.HTTPS || c.Mode != "debug" {
+		return nil, nil
+	}
+	if c.Target == "" {
+		return nil, errors.New("需指定测试应用")
+	}
+	root, err := x509.ParseCertificate(der)
+	if err != nil || !root.IsCA || root.CheckSignatureFrom(root) != nil {
+		return nil, errors.New("请先导出并信任 AxiomCap 调试证书")
+	}
+	now := time.Now()
+	if now.Before(root.NotBefore) || !now.Before(root.NotAfter) {
+		return nil, errors.New("调试证书不在有效期内，请检查时间或重新导出并安装")
+	}
+	return &debugCA{root: root, signer: caSigner{root.PublicKey, e.signDigest}, leaves: make(map[string]*tls.Certificate)}, nil
+}
+
+func validServerName(host string) bool {
+	if len(host) == 0 || len(host) > 253 || net.ParseIP(host) != nil {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, ch := range label {
+			if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (ca *debugCA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	host := domain(hello.ServerName)
+	if !validServerName(host) {
+		return nil, errors.New("无效的 TLS 服务器名称")
+	}
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	now := time.Now()
+	if now.Before(ca.root.NotBefore) || !now.Before(ca.root.NotAfter) {
+		return nil, errors.New("调试证书不在有效期内")
+	}
+	if cached := ca.leaves[host]; cached != nil && !now.Before(cached.Leaf.NotBefore) && now.Before(cached.Leaf.NotAfter) {
+		return cached, nil
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	root := &x509.Certificate{SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: "AxiomCap Test · " + host},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(30 * 24 * time.Hour), IsCA: true, BasicConstraintsValid: true,
-		MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
-		PermittedDNSDomainsCritical: true, PermittedDNSDomains: []string{host}}
-	ca, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
+	leaf := &x509.Certificate{
+		SerialNumber: big.NewInt(now.UnixNano()), DNSNames: []string{host},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	if leaf.NotAfter.After(ca.root.NotAfter) {
+		leaf.NotAfter = ca.root.NotAfter
+	}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, ca.root, &key.PublicKey, ca.signer)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	parsed, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(now.UnixNano() + 1), Subject: pkix.Name{CommonName: host},
-		NotBefore: root.NotBefore, NotAfter: root.NotAfter, DNSNames: []string{host}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, leaf, root, &priv.PublicKey, key)
-	if err != nil {
-		return nil, "", err
+	cert := &tls.Certificate{Certificate: [][]byte{der, ca.root.Raw}, PrivateKey: key, Leaf: parsed}
+	if len(ca.leaves) >= 128 {
+		for name := range ca.leaves {
+			delete(ca.leaves, name)
+			break
+		}
 	}
-	sk, err := x509.MarshalECPrivateKey(priv)
-	if err != nil {
-		return nil, "", err
-	}
-	blob := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	blob = append(blob, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca})...)
-	blob = append(blob, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: sk})...)
-	if err := os.WriteFile(path, blob, 0600); err != nil {
-		return nil, "", err
-	}
-	return certificate(dir, host, false)
+	ca.leaves[host] = cert
+	return cert, nil
 }
