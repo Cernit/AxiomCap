@@ -2,9 +2,12 @@ package dev.axiomcap
 
 import android.app.*
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import java.util.concurrent.Executors
 
 class CaptureService : VpnService() {
     private val app
@@ -12,9 +15,14 @@ class CaptureService : VpnService() {
 
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
     private val handler = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "axiomcap-capture").apply { isDaemon = true }
+    }
     private var lastPending = -1
     private var lastWaiting = false
     private var active = false
+    private var verifyTicks = 0
+    @Volatile private var verifyingRoot = false
 
     private fun notice(n: Int, waiting: Boolean = false): Notification {
         val jump =
@@ -23,6 +31,12 @@ class CaptureService : VpnService() {
                 .putExtra("guard", app.guarding)
                 .putExtra("capture", app.debug)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val subtitle =
+            when {
+                n > 0 -> "点按处理，超时将终止"
+                app.guarding -> app.guardTarget.ifBlank { "全部应用（不含自身）" }
+                else -> "${app.captureSetup.backendLabel} · ${app.captureSetup.scope}"
+            }
         return Notification.Builder(this, "vpn")
             .setSmallIcon(R.drawable.notify)
             .setContentTitle(
@@ -32,11 +46,7 @@ class CaptureService : VpnService() {
                     else -> "AxiomCap · 日常防护"
                 }
             )
-            .setContentText(
-                if (n > 0) "点按处理，超时将终止"
-                else if (app.guarding) app.guardTarget.ifBlank { "全部应用（不含自身）" }
-                else app.captureSetup.scope
-            )
+            .setContentText(subtitle)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(PendingIntent.getActivity(this, 1, jump, flags))
@@ -70,10 +80,38 @@ class CaptureService : VpnService() {
             override fun run() {
                 if (!active || !app.running) return
                 val health = Bridge.invoke("health")
+                val backend = app.activeBackend
                 if (!health.optBoolean("Healthy")) {
-                    app.message = "VPN 已断开，停止处理流量"
+                    app.message =
+                        if (backend == "tproxy") "Root 透明代理已断开，停止处理流量"
+                        else "VPN 已断开，停止处理流量"
                     finishCapture()
                     return
+                }
+                if (backend == "tproxy") {
+                    if (!app.rootProxyAlive()) {
+                        app.message = "Root 透明代理已断开，停止处理流量"
+                        finishCapture()
+                        return
+                    }
+                    verifyTicks++
+                    val shouldPing = if (app.debug) verifyTicks >= 8 else true
+                    if (shouldPing && !verifyingRoot) {
+                        verifyTicks = 0
+                        verifyingRoot = true
+                        worker.execute {
+                            val ok = app.verifyRootProxy()
+                            verifyingRoot = false
+                            if (!ok) {
+                                handler.post {
+                                    if (active && app.running && app.activeBackend == "tproxy") {
+                                        app.message = "Root 透明代理规则已失效，停止处理流量"
+                                        finishCapture()
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 val count = health.optInt("Pending")
                 val waiting = count > 0
@@ -116,40 +154,112 @@ class CaptureService : VpnService() {
             }
         val wasGuard = app.guarding
         val restoring = mode == "guard" && app.debug && app.resumeGuard
+        val targetConfig = app.config(mode)
+        val fallbackGuardConfig = if (wasGuard && mode == "debug") app.config("guard") else null
+        val ca = if (targetConfig.optBoolean("HTTPS")) app.certificate?.ca?.encoded else null
         notifications.createNotificationChannel(
             NotificationChannel("vpn", "网络服务", NotificationManager.IMPORTANCE_LOW)
         )
-        try {
-            // Do not publish a new mode until the tunnel and engine both succeeded.
-            if (!active)
-                startForeground(
-                    41,
-                    Notification.Builder(this, "vpn")
-                        .setSmallIcon(R.drawable.notify)
-                        .setContentTitle("AxiomCap · 正在启动")
-                        .build(),
-                )
-            activate(mode)
-            if (mode == "guard") app.restoreFailed = false
-            if (restoring) app.message = "日常防护已恢复"
-        } catch (ex: Exception) {
-            val reason = ex.message ?: "VPN 启动失败"
-            if (wasGuard && mode == "debug" && runCatching { activate("guard") }.isSuccess) {
-                app.message = "抓包启动失败，已恢复防护 · $reason"
-            } else {
-                app.restoreFailed = restoring || wasGuard
-                app.message = if (app.restoreFailed) "日常防护未恢复 · $reason" else reason
-                finishCapture()
+        // Do not publish a new mode until the backend and engine both succeeded.
+        if (!active)
+            startForeground(
+                41,
+                Notification.Builder(this, "vpn")
+                    .setSmallIcon(R.drawable.notify)
+                    .setContentTitle("AxiomCap · 正在启动")
+                    .build(),
+            )
+        worker.execute {
+            try {
+                val (session, backend) = activateConfig(targetConfig, ca)
+                handler.post {
+                    app.activated(mode, session, backend)
+                    if (mode == "guard") app.restoreFailed = false
+                    if (restoring) app.message = "日常防护已恢复"
+                    startForeground(41, notice(0))
+                    active = true
+                    lastPending = 0
+                    lastWaiting = false
+                    verifyTicks = 0
+                    handler.removeCallbacks(monitor)
+                    handler.post(monitor)
+                    app.busy = false
+                }
+            } catch (ex: Exception) {
+                val reason =
+                    ex.message
+                        ?: if (targetConfig.str("Backend") == "tproxy") "Root 透明代理启动失败"
+                        else "VPN 启动失败"
+                val restored =
+                    if (fallbackGuardConfig != null) {
+                        runCatching { activateConfig(fallbackGuardConfig, null) }.getOrNull()
+                    } else null
+                handler.post {
+                    if (restored != null) {
+                        app.activated("guard", restored.first, restored.second)
+                        startForeground(41, notice(0))
+                        active = true
+                        lastPending = 0
+                        lastWaiting = false
+                        verifyTicks = 0
+                        handler.removeCallbacks(monitor)
+                        handler.post(monitor)
+                        app.message = "抓包启动失败，已恢复防护 · $reason"
+                        app.busy = false
+                    } else {
+                        app.restoreFailed = restoring || wasGuard
+                        app.message = if (app.restoreFailed) "日常防护未恢复 · $reason" else reason
+                        finishCapture()
+                    }
+                }
             }
-        } finally {
-            app.busy = false
         }
         return START_NOT_STICKY
     }
 
-    private fun activate(mode: String) {
-        val config = app.config(mode)
+    private fun activateConfig(config: Json, ca: String?): Pair<String, String> {
+        val backend = normalizeBackend(config.str("Backend"))
+        val target = config.str("Target")
+        require(target != packageName) { "不能选择 AxiomCap 自身" }
+        return if (backend == "tproxy") activateTProxy(config, ca, target)
+        else activateVpn(config, ca, target)
+    }
+
+    private fun activateTProxy(config: Json, ca: String?, target: String): Pair<String, String> {
+        val targetUid =
+            if (target.isEmpty()) null
+            else
+                try {
+                    packageManager.getApplicationInfo(target, 0).uid
+                } catch (_: PackageManager.NameNotFoundException) {
+                    error("未找到目标应用")
+                }
+        // Acquire Root before disrupting any running guard tunnel or engine state.
+        val proxy = RootProxy.open()
+        var switched = false
+        try {
+            app.closeRootProxy()
+            val result = Bridge.invoke("switch", "Config" to config, "Data" to ca)
+            switched = true
+            val session = result.getString("Session")
+            val port4 = result.optInt("Port4")
+            val port6 = result.optInt("Port6")
+            app.attachBackend(proxy, "tproxy", target)
+            proxy.setup(Process.myUid(), targetUid, port4, port6)
+            return session to "tproxy"
+        } catch (ex: Exception) {
+            app.closeRootProxy()
+            proxy.close()
+            if (switched) {
+                runCatching { Bridge.invoke("switch", "Config" to json("Mode" to "off")) }
+            }
+            throw ex
+        }
+    }
+
+    private fun activateVpn(config: Json, ca: String?, target: String): Pair<String, String> {
         check(prepare(this) == null) { "缺少 VPN 授权" }
+        app.closeRootProxy()
         val builder =
             Builder()
                 .setSession("AxiomCap")
@@ -160,26 +270,29 @@ class CaptureService : VpnService() {
                 .addRoute("::", 0)
                 .setBlocking(false)
                 .setMetered(false)
-        val target = config.str("Target")
-        require(target != packageName) { "不能选择 AxiomCap 自身" }
         if (target.isEmpty()) builder.addDisallowedApplication(packageName)
         else builder.addAllowedApplication(target)
-        val ca = if (config.optBoolean("HTTPS")) app.certificate?.ca?.encoded else null
         val tun = checkNotNull(builder.establish()) { "VPN 建立失败" }
+        app.attachBackend(null, "vpn", target)
         val result =
             Bridge.invoke("switch", "Config" to config, "Data" to ca, "FD" to tun.detachFd())
-        app.activated(mode, result.getString("Session"))
-        startForeground(41, notice(0))
-        active = true
-        lastPending = 0
-        lastWaiting = false
-        handler.removeCallbacks(monitor)
-        handler.post(monitor)
+        return result.getString("Session") to "vpn"
     }
 
     private fun finishCapture() {
         active = false
         handler.removeCallbacks(monitor)
+        if (app.hasRootProxy()) {
+            worker.execute {
+                app.closeRootProxy()
+                handler.post {
+                    app.shutdown()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+            return
+        }
         app.shutdown()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -187,7 +300,7 @@ class CaptureService : VpnService() {
 
     override fun onRevoke() {
         handler.post {
-            if (!active || !app.running) return@post
+            if (!active || !app.running || app.activeBackend != "vpn") return@post
             app.message = "VPN 权限已被收回"
             finishCapture()
         }
@@ -196,6 +309,13 @@ class CaptureService : VpnService() {
     override fun onDestroy() {
         active = false
         handler.removeCallbacks(monitor)
+        val hadRoot = app.hasRootProxy()
+        if (hadRoot) {
+            val cleanup = Thread({ app.closeRootProxy() }, "axiomcap-root-stop")
+            cleanup.start()
+            runCatching { cleanup.join(2_000L) }
+        }
+        worker.shutdownNow()
         if (app.running) app.shutdown()
         super.onDestroy()
     }

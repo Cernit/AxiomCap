@@ -85,6 +85,7 @@ type trafficCounters struct {
 }
 type Engine struct {
 	signDigest    func([]byte) ([]byte, error)
+	originalDst   func(*net.TCPConn) (net.IP, int, error)
 	traffic       *trafficCounters
 	mu            sync.Mutex
 	cfg           Config

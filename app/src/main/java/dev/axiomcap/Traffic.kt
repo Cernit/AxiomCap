@@ -369,7 +369,7 @@ private fun Idle(
             IconLine(Glyph.ChevronRight, Faint, 18)
         }
         DividerLine()
-        InfoRow("抓包方式", "本地 VPN", click = openMethod)
+        InfoRow("抓包方式", setup.backendLabel, click = openMethod)
         InfoRow(
             "HTTPS",
             when {

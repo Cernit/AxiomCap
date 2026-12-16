@@ -85,14 +85,42 @@ class WorkflowTest {
             ui.onNodeWithContentDescription("采集设置").assertDoesNotExist()
             ui.onNodeWithText("抓包方式").performClick()
             ui.onNodeWithText("底层方式").assertIsDisplayed()
+            ui.onNodeWithText("Root 透明代理").assertIsDisplayed()
             ui.onNodeWithText("eBPF 旁路").assertIsDisplayed()
-            ui.onNodeWithText("原始包旁路").assertIsDisplayed()
+            ui.onNodeWithText("原始包旁路").assertDoesNotExist()
             ui.onNodeWithText("抓包证书").assertDoesNotExist()
             ui.onNodeWithText("本机实验").assertDoesNotExist()
+
+            ui.onNode(hasText("Root 透明代理") and isSelectable()).performClick()
+            ui.waitForIdle()
+            assertEquals("tproxy", app.setup.backend)
+            assertEquals("tproxy", app.config("debug").str("Backend"))
+            ui.onNode(hasText("本地 VPN") and isSelectable()).performClick()
+            ui.waitForIdle()
+            assertEquals("vpn", app.setup.backend)
 
             ui.onNodeWithText("设备信息").performClick()
             ui.onNodeWithText("可用抓包方式").assertIsDisplayed()
             ui.onNodeWithText("本机实验", substring = true).assertDoesNotExist()
+
+            val tproxy =
+                Bridge.invoke("switch", "Config" to json("Mode" to "debug", "Backend" to "tproxy"))
+            assertTrue(tproxy.optInt("Port4") > 0)
+            assertTrue(tproxy.str("Session").isNotEmpty())
+            Bridge.invoke("switch", "Config" to json("Mode" to "off"))
+
+            val keys4 = RootProxy.procKeys("10.0.2.15", 54321, "10.0.2.2", 8888)
+            assertNotNull(keys4)
+            assertEquals("0F02000A:D431", keys4!!.v4Local)
+            assertEquals("0202000A:22B8", keys4.v4Remote)
+            assertEquals("0000000000000000FFFF00000F02000A:D431", keys4.v6Local)
+            assertEquals("0000000000000000FFFF00000202000A:22B8", keys4.v6Remote)
+            assertEquals("D431", keys4.localPortHex)
+
+            val keys6 = RootProxy.procKeys("2001:db8::1", 44321, "2606:2800:220:1::1", 443)
+            assertNotNull(keys6)
+            assertEquals("-", keys6!!.v4Local)
+            assertTrue(keys6.v6Remote.endsWith(":01BB"))
 
             assertThrows(IllegalStateException::class.java) {
                 Bridge.invoke("switch", "Config" to json("Mode" to "debug", "Backend" to "lab"))

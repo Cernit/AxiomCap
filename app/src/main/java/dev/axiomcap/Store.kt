@@ -61,6 +61,13 @@ object Bridge {
     @JvmStatic
     fun owner(protocol: Int, local: String, lp: Int, remote: String, rp: Int): String {
         return runCatching {
+                if (app.activeBackend == "tproxy") {
+                    val target = app.activeTarget
+                    if (target.isNotEmpty()) return@runCatching target
+                    val uid = app.lookupRootUid(local, lp, remote, rp)
+                    return@runCatching if (uid < 0) ""
+                    else app.packageManager.getPackagesForUid(uid)?.singleOrNull() ?: "UID $uid"
+                }
                 val uid =
                     app.connectivity.getConnectionOwnerUid(
                         protocol,
@@ -87,9 +94,17 @@ object Bridge {
     }
 }
 
+fun normalizeBackend(backend: String?): String = if (backend == "tproxy") "tproxy" else "vpn"
+
 data class Setup(val backend: String = "vpn", val target: String = "", val https: Boolean = false) {
+    val isRootProxy
+        get() = backend == "tproxy"
+
+    val backendLabel
+        get() = if (isRootProxy) "Root 透明代理" else "本地 VPN"
+
     val title
-        get() = if (https) "本地 VPN  ·  HTTPS 抓包" else "本地 VPN  ·  HTTPS 加密透传"
+        get() = "$backendLabel  ·  " + if (https) "HTTPS 抓包" else "HTTPS 加密透传"
 
     val scope
         get() = target.ifBlank { "全部应用（不含自身）" }
@@ -170,19 +185,66 @@ class CapApp : Application() {
     val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { getSharedPreferences("workspace", MODE_PRIVATE) }
     var mode by mutableStateOf("off")
+    private var captureBackend by mutableStateOf("vpn")
     private var captureTarget by mutableStateOf("")
     private val certificateLock = Mutex()
     internal var certificate by mutableStateOf<CertificateStatus?>(null)
         private set
 
     val setup
-        get() = Setup(target = captureTarget, https = certificate?.usable() == true)
+        get() =
+            Setup(
+                backend = captureBackend,
+                target = captureTarget,
+                https = certificate?.usable() == true,
+            )
 
     var started by mutableLongStateOf(0L)
     var stopped by mutableLongStateOf(0L)
     var captureSetup by mutableStateOf(Setup())
     var guardTarget by mutableStateOf("")
         private set
+    var guardBackend by mutableStateOf("vpn")
+        private set
+
+    private val rootLock = Any()
+    @Volatile internal var activeBackend: String = "vpn"
+        private set
+    @Volatile internal var activeTarget: String = ""
+        private set
+    @Volatile private var rootProxy: RootProxy? = null
+
+    internal fun attachBackend(proxy: RootProxy?, backend: String, target: String) {
+        val old =
+            synchronized(rootLock) {
+                val prev = rootProxy
+                rootProxy = if (backend == "tproxy") proxy else null
+                activeBackend = normalizeBackend(backend)
+                activeTarget = target
+                if (prev !== proxy) prev else null
+            }
+        old?.close()
+    }
+
+    internal fun closeRootProxy() {
+        val prev =
+            synchronized(rootLock) {
+                val p = rootProxy
+                rootProxy = null
+                p
+            }
+        prev?.close()
+    }
+
+    internal fun hasRootProxy(): Boolean = synchronized(rootLock) { rootProxy != null }
+
+    internal fun rootProxyAlive(): Boolean = synchronized(rootLock) { rootProxy?.alive == true }
+
+    internal fun verifyRootProxy(): Boolean =
+        synchronized(rootLock) { rootProxy }?.verifyHealthy() == true
+
+    internal fun lookupRootUid(local: String, lp: Int, remote: String, rp: Int): Int =
+        synchronized(rootLock) { rootProxy }?.lookupUid(local, lp, remote, rp) ?: -1
 
     var panel by mutableStateOf<Panel?>(null)
     var resumeGuard by mutableStateOf(false)
@@ -283,15 +345,17 @@ class CapApp : Application() {
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
         captureTarget = prefs.getString("target", "")!!
+        val savedBackend = normalizeBackend(prefs.getString("backend", "vpn"))
+        captureBackend = savedBackend
         if (
             prefs.contains("host") ||
                 prefs.contains("https") ||
-                prefs.getString("backend", "vpn") != "vpn"
+                prefs.getString("backend", "vpn") != savedBackend
         )
             prefs.edit {
                 remove("host")
                 remove("https")
-                putString("backend", "vpn")
+                putString("backend", savedBackend)
             }
         // Freeze the old shared scope once. Changing the capture target must never widen guard.
         guardTarget = prefs.getString("guardTarget", captureTarget)!!
@@ -326,9 +390,11 @@ class CapApp : Application() {
         }
 
     fun configure(next: Setup) {
+        val backend = normalizeBackend(next.backend)
+        captureBackend = backend
         captureTarget = next.target
         prefs.edit {
-            putString("backend", "vpn")
+            putString("backend", backend)
             putString("target", next.target)
         }
     }
@@ -346,6 +412,12 @@ class CapApp : Application() {
 
     fun config(next: String): Json {
         val capture = if (debug) captureSetup else setup
+        val backend =
+            when (next) {
+                "guard" -> if (guarding || resumeGuard) guardBackend else setup.backend
+                "debug" -> capture.backend
+                else -> "vpn"
+            }
         val activeRules =
             when (next) {
                 "debug" -> rules.filter { it.isBreakpoint() } + sessionRules
@@ -355,7 +427,7 @@ class CapApp : Application() {
             }
         return json(
             "Mode" to next,
-            "Backend" to "vpn",
+            "Backend" to backend,
             "Target" to if (next == "guard") guardTarget else capture.target,
             "HTTPS" to (next == "debug" && capture.https),
             "Rules" to JSONArray(activeRules),
@@ -421,10 +493,10 @@ class CapApp : Application() {
     }
 
     // Only a successfully established capture replaces the session under inspection.
-    fun activated(next: String, id: String) {
+    fun activated(next: String, id: String, backend: String = setup.backend) {
         if (next == "debug") {
             resumeGuard = guarding
-            captureSetup = setup
+            captureSetup = setup.copy(backend = normalizeBackend(backend))
             started = System.currentTimeMillis()
             stopped = 0L
             session = id
@@ -432,6 +504,7 @@ class CapApp : Application() {
             dropped = 0
         } else {
             if (debug) endSession()
+            guardBackend = normalizeBackend(backend)
             resumeGuard = false
         }
         mode = next
@@ -451,11 +524,23 @@ class CapApp : Application() {
     }
 
     fun stop() {
+        if (hasRootProxy()) {
+            busy = true
+            tasks.launch {
+                withContext(Dispatchers.IO) { closeRootProxy() }
+                if (running) stopService(Intent(this@CapApp, CaptureService::class.java))
+                shutdown()
+            }
+            return
+        }
         if (running) stopService(Intent(this, CaptureService::class.java))
         shutdown()
     }
 
     fun shutdown() {
+        if (hasRootProxy()) closeRootProxy()
+        activeBackend = "vpn"
+        activeTarget = ""
         Bridge.invoke("switch", "Config" to config("off"))
         if (debug) endSession()
         resumeGuard = false

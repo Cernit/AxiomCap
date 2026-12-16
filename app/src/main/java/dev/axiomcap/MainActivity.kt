@@ -120,7 +120,14 @@ fun Workspace(app: CapApp) {
             if (it.resultCode == ComponentActivity.RESULT_OK) app.start(next)
             else app.message = "未获得 VPN 授权，未启动"
         }
+    fun targetBackend(mode: String): String =
+        if (mode == "guard" && (app.guarding || app.resumeGuard)) app.guardBackend
+        else app.setup.backend
     fun prepare() {
+        if (targetBackend(next) == "tproxy") {
+            app.start(next)
+            return
+        }
         val intent = VpnService.prepare(app)
         if (intent == null) app.start(next) else vpn.launch(intent)
     }
@@ -148,7 +155,7 @@ fun Workspace(app: CapApp) {
             mode == "off" -> ask = "disable"
             mode == "debug" && app.guarding -> ask = "switch"
             app.running -> return
-            app.hasVpn -> ask = "vpn"
+            app.hasVpn && targetBackend(mode) == "vpn" -> ask = "vpn"
             else -> authorize()
         }
     }
@@ -247,11 +254,14 @@ fun Workspace(app: CapApp) {
     if (ask == "switch")
         Confirm(
             "抓包期间暂停日常防护",
-            "本地 VPN 将切换到抓包，当前连接会断开。全部日常防护将暂停，停止抓包后自动恢复。",
+            "${if (app.guardBackend == "tproxy") "Root 透明代理" else "本地 VPN"}将切换到抓包，当前连接会断开。全部日常防护将暂停，停止抓包后自动恢复。",
             "暂停防护并抓包",
             { ask = "" },
         ) {
-            if (app.guarding) app.start("debug")
+            if (app.guarding) {
+                next = "debug"
+                authorize()
+            }
         }
     if (ask == "disable")
         Confirm("关闭日常防护", "当前连接将断开，防护规则将停止执行。", "关闭防护", { ask = "" }) {

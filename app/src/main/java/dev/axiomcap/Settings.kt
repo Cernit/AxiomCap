@@ -28,14 +28,43 @@ import kotlinx.coroutines.*
 @Composable
 fun CaptureMethodSheet(app: CapApp, close: () -> Unit) {
     var showInfo by rememberSaveable { mutableStateOf(false) }
+    val selected = if (app.debug) app.captureSetup.backend else app.setup.backend
+    val editable = !app.debug && !app.busy
+    val hasSu = remember { RootProxy.hasSuBinary() }
+    fun select(backend: String) {
+        if (editable && backend != app.setup.backend) {
+            app.configure(app.setup.copy(backend = backend))
+        }
+    }
     Sheet("抓包方式", close) {
-        if (app.debug) Note("正在抓包。当前会话使用本地 VPN。")
-        Section("底层方式", "无需 Root")
-        Mode("本地 VPN", "记录网络连接，抓取 HTTP 和受支持的 HTTPS 内容。", on = true)
-        Mode("eBPF 旁路", "需要 Root 和兼容的系统，当前版本未接入。")
-        Mode("原始包旁路", "需要 Root 权限，当前版本未接入。")
-        if (!app.running && remember(app.running) { app.hasVpn })
+        if (app.debug) Note("正在抓包。当前会话使用${app.captureSetup.backendLabel}，停止抓包后可切换。")
+        Section("底层方式", if (selected == "tproxy") "需要 Root" else "无需 Root")
+        Mode(
+            "本地 VPN",
+            "无需 Root。记录网络连接，抓取 HTTP 和受支持的 HTTPS 内容。",
+            on = selected == "vpn",
+            enabled = editable,
+        ) {
+            select("vpn")
+        }
+        Mode(
+            "Root 透明代理",
+            "需要 Root 权限。不占用系统 VPN，可与其他代理共存，抓取 TCP / HTTP 和受支持的 HTTPS 内容。",
+            on = selected == "tproxy",
+            enabled = editable,
+        ) {
+            select("tproxy")
+        }
+        Mode("eBPF 旁路", "需要 Root 和兼容的系统，当前版本未接入。", locked = true)
+        if (selected == "vpn" && !app.running && remember(app.running) { app.hasVpn })
             Note("当前有其他 VPN 在运行，授权后可能会断开。取消可保留原连接。", true)
+        if (selected == "tproxy")
+            Note(
+                if (remember(app.running) { app.hasVpn })
+                    "当前检测到其他 VPN。Root 透明代理通过系统 iptables / ip6tables 转发本机 TCP，不会断开现有 VPN；UDP / DNS 与 QUIC 保持直连。"
+                else
+                    "通过系统 iptables / ip6tables 转发本机 TCP，不占用系统 VPN；UDP / DNS 与 QUIC 保持直连。停止或退出时自动清理规则。"
+            )
         if (Build.VERSION.SDK_INT >= 37) {
             var allowed by remember {
                 mutableStateOf(
@@ -61,28 +90,56 @@ fun CaptureMethodSheet(app: CapApp, close: () -> Unit) {
         if (showInfo) {
             InfoRow("设备", Build.MODEL)
             InfoRow("系统", "Android " + Build.VERSION.RELEASE)
-            InfoRow("可用抓包方式", "本地 VPN")
-            Note("HTTP/1.x 支持断点和重放。TCP / UDP 记录可见的连接信息，HTTP/2 与 QUIC 不解析正文。")
+            InfoRow(
+                "可用抓包方式",
+                if (hasSu) "本地 VPN、Root 透明代理" else "本地 VPN、Root 透明代理（需 Root）",
+            )
+            Note("HTTP/1.x 支持断点和重放。本地 VPN 记录 TCP / UDP 连接信息；Root 透明代理转发本机 TCP，不拦截 UDP / DNS 与 QUIC。HTTP/2 与 QUIC 不解析正文。")
             Note("请仅对已获授权的应用抓包。内存保留最近 500 条记录，内容预算 16 MiB，单侧正文预览 64 KiB。")
         }
     }
 }
 
 @Composable
-private fun Mode(title: String, description: String, on: Boolean = false) {
+private fun Mode(
+    title: String,
+    description: String,
+    on: Boolean = false,
+    enabled: Boolean = false,
+    locked: Boolean = false,
+    click: (() -> Unit)? = null,
+) {
+    val interactive = !locked && enabled && click != null
     HLine(
         Modifier.fillMaxWidth()
+            .then(
+                if (interactive)
+                    Modifier.selectable(on, role = Role.RadioButton, onClick = click)
+                else Modifier
+            )
             .gutter()
             .heightIn(min = 76.dp)
             .padding(vertical = 10.dp)
     ) {
         Column(Modifier.weight(1f)) {
-            Label(title, size = 16, color = if (on) Ink else Muted, bold = on)
+            Label(
+                title,
+                size = 16,
+                color = if (locked) Muted else Ink,
+                bold = on,
+            )
             Gap(3)
             Label(description, size = 13, color = Muted)
         }
-        if (on) IconLine(Glyph.CircleCheck, Active, 20)
-        else IconLine(Glyph.LockKeyhole, Faint, 18)
+        when {
+            locked -> IconLine(Glyph.LockKeyhole, Faint, 18)
+            on -> IconLine(Glyph.CircleCheck, Active, 20)
+            else ->
+                Box(
+                    Modifier.size(20.dp)
+                        .border(1.5.dp, if (enabled) Dim else Line, CircleShape)
+                )
+        }
     }
     DividerLine()
 }
@@ -128,7 +185,7 @@ private data class Choice(val name: String, val id: String, val uid: Int)
 fun CaptureTargetPicker(app: CapApp, close: () -> Unit) {
     AppPicker(app, app.setup.target, close) { target ->
         if (!app.debug && !app.busy && target != app.setup.target)
-            app.configure(Setup(target = target))
+            app.configure(app.setup.copy(target = target))
         close()
     }
 }

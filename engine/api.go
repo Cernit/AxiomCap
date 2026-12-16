@@ -64,26 +64,41 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			e.switchMode(c)
 			return nil, nil
 		}
-		if c.Backend != "vpn" {
-			return nil, fmt.Errorf("当前版本仅支持本地 VPN")
+		switch c.Backend {
+		case "vpn":
+			if cmd.FD <= 0 {
+				return nil, fmt.Errorf("VPN 未建立")
+			}
+			file := os.NewFile(uintptr(cmd.FD), "tun")
+			ca, err := e.captureCA(c, cmd.Data)
+			if err != nil {
+				file.Close()
+				return nil, err
+			}
+			ctx := e.switchMode(c)
+			err = e.connectTun(ctx, file, owner, ca)
+			if err != nil {
+				e.switchMode(Config{Mode: "off"})
+				return nil, err
+			}
+			_, session, _ := e.config()
+			return map[string]string{"Session": session}, nil
+		case "tproxy":
+			ca, err := e.captureCA(c, cmd.Data)
+			if err != nil {
+				return nil, err
+			}
+			ln4, ln6, err := e.listenTProxy()
+			if err != nil {
+				return nil, err
+			}
+			ctx := e.switchMode(c)
+			port4, port6 := e.connectTProxy(ctx, ln4, ln6, owner, ca)
+			_, session, _ := e.config()
+			return map[string]any{"Session": session, "Port4": port4, "Port6": port6}, nil
+		default:
+			return nil, fmt.Errorf("当前版本仅支持本地 VPN 和 Root 透明代理")
 		}
-		if cmd.FD <= 0 {
-			return nil, fmt.Errorf("VPN 未建立")
-		}
-		file := os.NewFile(uintptr(cmd.FD), "tun")
-		ca, err := e.captureCA(c, cmd.Data)
-		if err != nil {
-			file.Close()
-			return nil, err
-		}
-		ctx := e.switchMode(c)
-		err = e.connectTun(ctx, file, owner, ca)
-		if err != nil {
-			e.switchMode(Config{Mode: "off"})
-			return nil, err
-		}
-		_, session, _ := e.config()
-		return map[string]string{"Session": session}, nil
 	case "cert":
 		der, err := e.issueCA(cmd.Data)
 		return map[string][]byte{"DER": der}, err

@@ -150,7 +150,11 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 			return
 		}
 		_ = t.SetDeadline(time.Time{})
-		f.Source = "VPN · HTTPS 抓包"
+		if c.Backend == "tproxy" {
+			f.Source = "Root 透明代理 · HTTPS 抓包"
+		} else {
+			f.Source = "VPN · HTTPS 抓包"
+		}
 		e.serve(ctx, &bufferedConn{Conn: t, reader: t, closed: make(chan struct{})}, e.handler(f, f.addr(), true, session))
 		return
 	}
