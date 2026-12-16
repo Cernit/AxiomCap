@@ -369,7 +369,7 @@ private fun Idle(
             "HTTPS",
             when {
                 setup.https -> "可抓取内容"
-                app.certificate == null && setup.target.isNotBlank() -> "检测中…"
+                app.certificate == null -> "检测中…"
                 else -> "加密透传"
             },
             color = if (setup.https) Green else Ink,

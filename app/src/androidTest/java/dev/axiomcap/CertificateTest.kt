@@ -5,8 +5,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.IOException
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
+import java.time.ZoneOffset
 import java.util.Base64
 import java.util.zip.ZipInputStream
 import org.junit.Assert.*
@@ -20,9 +22,12 @@ class CertificateTest {
 
     @Test
     fun moduleAndCrtReuseTheKeystoreCA() {
-        val ca = DebugCa.load(generate = true)!!
+        val module = DebugCa.export { it.module(ui.activity) }
+        val ca = DebugCa.load()!!
+        val issued = ca.certificate.notBefore.toInstant().plusSeconds(3600).atZone(ZoneOffset.UTC)
+        assertEquals(issued.year + 99, ca.certificate.notAfter.toInstant().atZone(ZoneOffset.UTC).year)
         val files = buildMap {
-            ZipInputStream(ca.module(ui.activity).inputStream()).use { zip ->
+            ZipInputStream(module.inputStream()).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     assertNull(put(entry.name, zip.readBytes()))
@@ -32,8 +37,8 @@ class CertificateTest {
         // Checked independently with openssl x509 -subject_hash_old.
         val name = "ca/2a0e98f0.0"
         assertEquals(setOf("module.prop", name, "post-fs-data.sh", "service.sh"), files.keys)
-        assertArrayEquals(DebugCa.load()!!.pem(), files.getValue(name))
-        assertArrayEquals(DebugCa.load(generate = true)!!.pem(), files.getValue(name))
+        assertArrayEquals(ca.pem(), files.getValue(name))
+        assertArrayEquals(DebugCa.export { it.pem() }, files.getValue(name))
         assertFalse(files.values.any { String(it).contains("PRIVATE KEY") })
         val props = String(files.getValue("module.prop"))
         assertTrue(props.startsWith("id=axiomcap_ca\n"))
@@ -45,8 +50,17 @@ class CertificateTest {
     }
 
     @Test
+    fun failedExportKeepsCurrentCertificate() {
+        val before = DebugCa.load()
+        assertThrows(IOException::class.java) {
+            DebugCa.export { throw IOException("write failed") }
+        }
+        assertEquals(before?.fingerprint, DebugCa.load()?.fingerprint)
+    }
+
+    @Test
     fun comparesTheWholeCertificateAcrossStoresAndHashCollisions() {
-        val ca = DebugCa.load(generate = true)!!
+        val ca = DebugCa.export { it }
         // Reissue against the same public key without replacing the device's active CA.
         val key = Base64.getEncoder().encodeToString(ca.certificate.publicKey.encoded)
         val der = Base64.getDecoder().decode(Bridge.invoke("cert", "Data" to key).getString("DER"))
@@ -65,7 +79,7 @@ class CertificateTest {
 
     @Test
     fun onlyMatchingAndCurrentlyValidCertificatesEnableCapture() {
-        val ca = DebugCa.load(generate = true)!!
+        val ca = DebugCa.export { it }
         for (location in CaLocation.entries) {
             val state = CertificateStatus(ca, location)
             val expected = location in setOf(CaLocation.SYSTEM, CaLocation.USER, CaLocation.BOTH)
@@ -91,6 +105,7 @@ class CertificateTest {
             ui.onNodeWithText("抓包证书").performScrollTo().performClick()
             ui.onNodeWithContentDescription("测试域名，留空关闭").assertDoesNotExist()
             ui.onNodeWithText("导出 Magisk / KernelSU 模块").assertIsEnabled()
+            ui.onNodeWithText("安装模块后，重启设备即可。").assertExists()
             ui.onNodeWithText("导出抓包证书").assertIsEnabled()
             ui.onNodeWithText("重新检测").performClick()
             val location = ca?.deviceLocation() ?: CaLocation.ABSENT
@@ -104,8 +119,12 @@ class CertificateTest {
             assertEquals(installed, app.config("debug").getBoolean("HTTPS"))
             assertFalse(app.config("debug").has("TLSHost"))
             assertFalse(app.config("guard").getBoolean("HTTPS"))
-            ui.runOnIdle { app.configure(Setup(https = true)) }
-            assertFalse(app.setup.https)
+            val hint = app.httpsHint()
+            ui.runOnIdle { app.configure(Setup(https = !installed)) }
+            assertEquals("", app.setup.target)
+            assertEquals(installed, app.config("debug").getBoolean("HTTPS"))
+            assertEquals(hint, app.httpsHint())
+            assertFalse(app.config("guard").getBoolean("HTTPS"))
         } finally {
             ui.runOnIdle { app.configure(previous) }
         }

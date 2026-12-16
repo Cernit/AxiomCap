@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.ByteArrayOutputStream
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -13,6 +14,7 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -64,6 +66,10 @@ internal data class CertificateStatus(val ca: DebugCa?, val location: CaLocation
 
 internal class DebugCa(val certificate: X509Certificate) {
     val fingerprint = certificate.encoded.sha256()
+
+    // Older exports covered 30 days plus one hour of clock skew.
+    val legacyLifetime =
+        certificate.notAfter.time - certificate.notBefore.time <= TimeUnit.DAYS.toMillis(31)
 
     // Android's X509_NAME_hash_old is the low 32 bits of MD5 in little-endian
     // order. It is a file index only, never evidence that a CA matches.
@@ -152,19 +158,35 @@ internal class DebugCa(val certificate: X509Certificate) {
 
         private fun store() = KeyStore.getInstance(STORE).apply { load(null) }
 
+        private fun KeyStore.currentCa() =
+            (getCertificate(ALIAS) as? X509Certificate)
+                ?.takeIf { it.basicConstraints >= 0 }
+                ?.let(::DebugCa)
+
+        @Synchronized fun load(): DebugCa? = store().currentCa()
+
         // Only an explicit export may create or renew the device's debug CA.
         @Synchronized
-        fun load(generate: Boolean = false): DebugCa? {
+        fun <T> export(write: (DebugCa) -> T): T {
             val keys = store()
-            val current = keys.getCertificate(ALIAS) as? X509Certificate
-            if (current != null && current.basicConstraints >= 0) {
-                if (!generate || current.notAfter.time > System.currentTimeMillis()) {
-                    if (generate) current.checkValidity()
-                    return DebugCa(current)
-                }
-            }
-            if (!generate) return null
+            val current = keys.currentCa()
+            val cert = current?.certificate
+            val pair =
+                if (cert != null && cert.notAfter.time > System.currentTimeMillis()) {
+                    cert.checkValidity()
+                    if (!current.legacyLifetime) return write(current)
+                    // Keep the signing key so an active session can finish.
+                    KeyPair(cert.publicKey, keys.getKey(ALIAS, null) as PrivateKey)
+                } else generateKeyPair()
 
+            val ca = issue(pair)
+            // A failed write must leave a working legacy certificate in place.
+            val result = write(ca)
+            keys.setKeyEntry(ALIAS, pair.private, null, arrayOf(ca.certificate))
+            return result
+        }
+
+        private fun generateKeyPair(): KeyPair {
             val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, STORE)
             generator.initialize(
                 KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
@@ -172,7 +194,10 @@ internal class DebugCa(val certificate: X509Certificate) {
                     .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
                     .build()
             )
-            val pair = generator.generateKeyPair()
+            return generator.generateKeyPair()
+        }
+
+        private fun issue(pair: KeyPair): DebugCa {
             val publicKey = Base64.getEncoder().encodeToString(pair.public.encoded)
             val der =
                 Base64.getDecoder()
@@ -182,8 +207,6 @@ internal class DebugCa(val certificate: X509Certificate) {
                     as X509Certificate
             cert.verify(pair.public)
             check(cert.basicConstraints >= 0) { "HTTPS 抓包证书无效" }
-            // Replace the placeholder certificate, keeping the non-exportable private key.
-            keys.setKeyEntry(ALIAS, pair.private, null, arrayOf(cert))
             return DebugCa(cert)
         }
 

@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func testAuthority(t *testing.T) (*Engine, *debugCA) {
+func testAuthority(t *testing.T, target string) (*Engine, *debugCA) {
 	t.Helper()
 	e := newEngine()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -33,7 +33,7 @@ func testAuthority(t *testing.T) (*Engine, *debugCA) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Mode: "debug", HTTPS: true, Target: "probe", Rules: []Rule{{Enabled: true, Path: "/local", Action: "block"}}}
+	cfg := Config{Mode: "debug", HTTPS: true, Target: target, Rules: []Rule{{Enabled: true, Path: "/local", Action: "block"}}}
 	ca, err := e.captureCA(cfg, der)
 	if err != nil {
 		t.Fatal(err)
@@ -43,17 +43,29 @@ func testAuthority(t *testing.T) (*Engine, *debugCA) {
 }
 
 func TestHTTPSForSelectedApp(t *testing.T) {
-	e, ca := testAuthority(t)
-	cfg, _, ctx := e.config()
+	checkHTTPS(t, "probe", "probe")
+}
+
+func TestHTTPSForAllApps(t *testing.T) {
+	checkHTTPS(t, "", "other")
+}
+
+func checkHTTPS(t *testing.T, target, secondApp string) {
+	t.Helper()
+	e, ca := testAuthority(t, target)
+	_, _, ctx := e.config()
 	defer e.switchMode(Config{Mode: "off"})
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.root)
-	for _, host := range []string{"api.service.test", "images.other.test", "api.service.test"} {
-		t.Run(host, func(t *testing.T) {
+	for _, req := range []struct{ app, host string }{
+		{"probe", "api.service.test"}, {secondApp, "images.other.test"}, {secondApp, "api.service.test"},
+	} {
+		t.Run(req.app+"/"+req.host, func(t *testing.T) {
+			host := req.host
 			a, b := net.Pipe()
 			defer a.Close()
 			a.SetDeadline(time.Now().Add(3 * time.Second))
-			go e.tcp(ctx, flow{App: cfg.Target, IP: "127.0.0.1", Port: 443}, b, ca)
+			go e.tcp(ctx, flow{App: req.app, IP: "127.0.0.1", Port: 443}, b, ca)
 			client := tls.Client(a, &tls.Config{ServerName: host, RootCAs: roots})
 			if err := client.Handshake(); err != nil {
 				t.Fatal(err)
@@ -74,7 +86,7 @@ func TestHTTPSForSelectedApp(t *testing.T) {
 				t.Fatal(resp.Status)
 			}
 			waitFor(t, e, func(x Exchange) bool {
-				return x.App == cfg.Target && x.Host == host && x.Protocol == "HTTPS/1.1" && x.DeliveredCode == 403
+				return x.App == req.app && x.Host == host && x.Protocol == "HTTPS/1.1" && x.DeliveredCode == 403
 			})
 		})
 	}
@@ -84,20 +96,21 @@ func TestHTTPSForSelectedApp(t *testing.T) {
 }
 
 func TestHTTPSRequiresAppAndValidSNI(t *testing.T) {
-	e, ca := testAuthority(t)
+	e, ca := testAuthority(t, "probe")
 	cfg, _, _ := e.config()
 	for _, f := range []flow{{Host: "a.test"}, {App: "other", Host: "a.test"}, {App: "probe"}, {App: "probe", Host: "*.test"}, {App: "probe", Host: "127.0.0.1"}, {App: "probe", Host: "a.test:443"}} {
 		if cfg.debugHTTPS(f) {
 			t.Errorf("unexpected TLS handling for %+v", f)
 		}
 	}
-	for _, c := range []Config{{Mode: "debug", Target: "probe"}, {Mode: "guard", Target: "probe", HTTPS: true}} {
+	for _, c := range []Config{{Mode: "debug"}, {Mode: "guard", HTTPS: true}, {Mode: "guard", Target: "probe", HTTPS: true}} {
 		if cert, err := e.captureCA(c, ca.root.Raw); err != nil || cert != nil || c.debugHTTPS(flow{App: "probe", Host: "a.test"}) {
 			t.Fatal("expected passthrough", c)
 		}
 	}
-	if _, err := e.captureCA(Config{Mode: "debug", HTTPS: true}, ca.root.Raw); err == nil {
-		t.Fatal("all applications accepted")
+	cfg.Target = ""
+	if cfg.debugHTTPS(flow{Host: "a.test"}) || cfg.debugHTTPS(flow{App: "other", Host: "*.test"}) {
+		t.Fatal("unknown owner or invalid SNI accepted")
 	}
 	if _, err := e.captureCA(cfg, nil); err == nil {
 		t.Fatal("missing CA accepted")
@@ -106,7 +119,10 @@ func TestHTTPSRequiresAppAndValidSNI(t *testing.T) {
 
 func TestHTTPSRenewalAndExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		e, ca := testAuthority(t)
+		e, ca := testAuthority(t, "")
+		if want := time.Now().AddDate(99, 0, 0); !ca.root.NotAfter.Equal(want) {
+			t.Fatalf("CA expiry = %v, want %v", ca.root.NotAfter, want)
+		}
 		cfg, _, _ := e.config()
 		hello := &tls.ClientHelloInfo{ServerName: "service.test"}
 		first, err := ca.certificate(hello)
@@ -116,12 +132,12 @@ func TestHTTPSRenewalAndExpiry(t *testing.T) {
 		if again, err := ca.certificate(hello); err != nil || first != again {
 			t.Fatal("certificate not cached", err)
 		}
-		time.Sleep(29*24*time.Hour + time.Minute)
+		time.Sleep(time.Until(ca.root.NotAfter) - time.Hour)
 		later, err := ca.certificate(hello)
-		if err != nil || later == first || later.Leaf.NotAfter.After(ca.root.NotAfter) {
+		if err != nil || later == first || !later.Leaf.NotAfter.Equal(ca.root.NotAfter) {
 			t.Fatal("bad leaf lifetime", err)
 		}
-		time.Sleep(24 * time.Hour)
+		time.Sleep(time.Until(ca.root.NotAfter))
 		if _, err := ca.certificate(hello); err == nil {
 			t.Fatal("expired CA signed a leaf")
 		}

@@ -288,18 +288,19 @@ class WorkspaceTest {
             ui.onNodeWithText("仅保存").assertDoesNotExist()
             ui.onNodeWithText("开始抓包").assertDoesNotExist()
             assertEquals(vpn.target, app.config("debug").str("Target"))
-            assertEquals(app.certificate?.usable() == true, app.config("debug").getBoolean("HTTPS"))
+            val https = app.certificate?.usable() == true
+            assertEquals(https, app.config("debug").getBoolean("HTTPS"))
             ui.onNode(hasText(vpn.target) and hasClickAction()).performClick()
             ui.onNodeWithText("确认选择").assertDoesNotExist()
             ui.onNode(hasText("全部应用") and hasClickAction()).performClick()
             ui.onNodeWithText("采集设置").assertIsDisplayed()
             assertEquals("", app.setup.target)
-            assertFalse(app.config("debug").getBoolean("HTTPS"))
+            assertEquals(https, app.config("debug").getBoolean("HTTPS"))
             val prefs = app.getSharedPreferences("workspace", 0)
             assertEquals("", prefs.getString("target", "missing"))
             assertFalse(prefs.contains("https"))
             ui.onNodeWithContentDescription("返回").performClick()
-            ui.onNodeWithText("加密透传").assertIsDisplayed()
+            ui.onNodeWithText(if (https) "可抓取内容" else "加密透传").assertIsDisplayed()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
             ui.runOnIdle { app.configure(vpn.copy(backend = "lab")) }

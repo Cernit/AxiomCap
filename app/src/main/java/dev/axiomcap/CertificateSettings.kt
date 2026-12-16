@@ -11,14 +11,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 internal fun CapApp.httpsHint(): String {
-    val current = setup
+    val https = setup.https
     return when {
-        current.target.isBlank() && certificate?.usable() == true ->
-            "全部应用模式下，HTTPS 加密透传。选择单个应用即可抓取支持的 HTTPS 内容。"
-        current.target.isBlank() -> "全部应用模式下，HTTPS 加密透传。抓取内容需指定一个应用并安装证书。"
         certificate == null -> "正在检测抓包证书…"
-        debug && captureSetup.https != current.https -> "证书状态已变化，重新开始抓包后生效。"
-        current.https -> "抓包时自动解析所选应用支持的 HTTPS 请求和响应。"
+        debug && captureSetup.https != https -> "证书状态已变化，重新开始抓包后生效。"
+        https -> "抓包时自动解析支持的 HTTPS 请求和响应。"
         else -> "HTTPS 加密透传，只显示连接信息。安装有效证书后，下次抓包时自动解析。"
     }
 }
@@ -52,12 +49,13 @@ private fun CertificateSettings(app: CapApp) {
         app.work {
             try {
                 withContext(Dispatchers.IO) {
-                    val ca = checkNotNull(DebugCa.load(generate = true))
-                    val bytes = if (module) ca.module(app) else ca.pem()
-                    checkNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "无法写入文件" }
-                        .use { it.write(bytes) }
+                    DebugCa.export { ca ->
+                        val bytes = if (module) ca.module(app) else ca.pem()
+                        checkNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "无法写入文件" }
+                            .use { it.write(bytes) }
+                    }
                 }
-                result = Result.success(if (module) "已导出 ZIP，安装并重启后生效。" else "已导出公开证书。")
+                result = Result.success(if (module) "已导出模块。" else "已导出公开证书。")
             } catch (ex: Exception) {
                 result = Result.failure(ex)
             } finally {
@@ -89,7 +87,7 @@ private fun CertificateSettings(app: CapApp) {
     Act("导出 Magisk / KernelSU 模块", Modifier.gutter().fillMaxWidth(), Style.Alt, !saving) {
         zip.launch("axiomcap-ca.zip")
     }
-    Note("在 Root 管理器中安装 ZIP 并重启。其他应用也可能信任此系统 CA。测试后请移除模块并重启。", true)
+    Note("安装模块后，重启设备即可。")
     Gap(6)
 }
 
@@ -107,7 +105,7 @@ private fun CertificateDetails(state: CertificateStatus?, checking: Boolean, rec
         Link("重新检测", click = recheck)
     }
     if (ca == null) {
-        Note("首次导出时生成证书，有效期 30 天。更换应用无需重装。导出的文件不含私钥。")
+        Note("首次导出时生成证书，有效期 99 年。导出的文件不含私钥。")
     }
     ca?.let {
         val now = System.currentTimeMillis()
@@ -124,6 +122,7 @@ private fun CertificateDetails(state: CertificateStatus?, checking: Boolean, rec
                 else -> "有效期至 $date"
             }
         Label(advice, Modifier.gutter(), 13, color = if (expired || future) Danger else Muted)
+        if (it.legacyLifetime && !expired && !future) Note("重新导出并安装，即可换用有效期为 99 年的证书。")
         Gap(5)
         HLine(Modifier.gutter()) {
             Label("SHA-256", size = 12, color = Muted)

@@ -176,11 +176,7 @@ class CapApp : Application() {
         private set
 
     val setup
-        get() =
-            Setup(
-                target = captureTarget,
-                https = captureTarget.isNotBlank() && certificate?.usable() == true,
-            )
+        get() = Setup(target = captureTarget, https = certificate?.usable() == true)
 
     var started by mutableLongStateOf(0L)
     var stopped by mutableLongStateOf(0L)

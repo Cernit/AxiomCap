@@ -77,7 +77,8 @@ func inspectPort(port int) bool {
 }
 
 func (c Config) debugHTTPS(f flow) bool {
-	return c.Mode == "debug" && c.HTTPS && c.Target != "" && f.App == c.Target && validServerName(f.Host)
+	return c.Mode == "debug" && c.HTTPS && validServerName(f.Host) &&
+		f.App != "" && (c.Target == "" || f.App == c.Target)
 }
 
 func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {

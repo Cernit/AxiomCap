@@ -40,14 +40,13 @@ func (e *Engine) issueCA(public []byte) ([]byte, error) {
 	now := time.Now()
 	root := &x509.Certificate{
 		SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: "AxiomCap Debug CA"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(30 * 24 * time.Hour),
+		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(99, 0, 0),
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign,
 	}
 	return x509.CreateCertificate(rand.Reader, root, root, key, caSigner{key, e.signDigest})
 }
 
-// Each capture owns a bounded cache. No leaf key is persisted or shared
-// with the next target application.
+// Each capture owns a bounded cache. Leaf keys never outlive the session.
 type debugCA struct {
 	root   *x509.Certificate
 	signer caSigner
@@ -58,9 +57,6 @@ type debugCA struct {
 func (e *Engine) captureCA(c Config, der []byte) (*debugCA, error) {
 	if !c.HTTPS || c.Mode != "debug" {
 		return nil, nil
-	}
-	if c.Target == "" {
-		return nil, errors.New("HTTPS 抓包需要指定应用")
 	}
 	root, err := x509.ParseCertificate(der)
 	if err != nil || !root.IsCA || root.CheckSignatureFrom(root) != nil {
