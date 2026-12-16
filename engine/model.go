@@ -47,6 +47,7 @@ type Summary struct {
 	At, Duration, Deadline, Size                                         int64
 	Code, DeliveredCode                                                  int
 	Partial, CanReplay                                                   bool
+	ReadOnly                                                             bool `json:",omitempty"`
 }
 type Exchange struct {
 	Summary
@@ -60,6 +61,10 @@ type Rule struct {
 }
 type Config struct {
 	Mode, Backend, Target string
+	ObserverPort          int
+	ObserverToken         string
+	AutoObserver          bool
+	UIDFiltered           bool
 	HTTPS                 bool
 	Rules                 []Rule
 }
@@ -92,6 +97,8 @@ type Engine struct {
 	session       string
 	current       context.Context
 	cancel        context.CancelFunc
+	backendIssue  string
+	skipped       int
 	rev           int64
 	rows          map[string]Exchange
 	order         []string
@@ -137,6 +144,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 		}
 	}
 	e.traffic = &trafficCounters{}
+	e.backendIssue, e.skipped = "", 0
 	e.cfg = c
 	e.current, e.cancel = context.WithCancel(context.Background())
 	e.session = uid()
@@ -148,6 +156,9 @@ func (e *Engine) switchMode(c Config) context.Context {
 func (e *Engine) rules(r []Rule) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.cfg.Backend == "ecapture" {
+		return
+	}
 	e.cfg.Rules = r
 	e.rev++
 }

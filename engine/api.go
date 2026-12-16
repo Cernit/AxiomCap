@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"sync"
 )
 
@@ -12,13 +13,13 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
-	Data                                      []byte
-	Op, ID, Session, Token, Action, Path, Out string
-	FD                                        int
-	Rev                                       int64
-	Config                                    Config
-	Edit                                      *Message
-	Original                                  *Exchange
+	Data                                             []byte
+	Op, ID, Session, Token, Action, Path, Out, Proxy string
+	FD                                               int
+	Rev                                              int64
+	Config                                           Config
+	Edit                                             *Message
+	Original                                         *Exchange
 }
 
 type archiveMeta struct {
@@ -65,6 +66,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			return nil, nil
 		}
 		switch c.Backend {
+		case "ecapture":
+			return e.startObserver(c)
 		case "vpn":
 			if cmd.FD <= 0 {
 				return nil, fmt.Errorf("VPN 未建立")
@@ -97,8 +100,25 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			_, session, _ := e.config()
 			return map[string]any{"Session": session, "Port4": port4, "Port6": port6}, nil
 		default:
-			return nil, fmt.Errorf("当前版本仅支持本地 VPN 和 Root 透明代理")
+			return nil, fmt.Errorf("不支持的抓包方式")
 		}
+	case "observerPackage", "observerInstall", "observerImport":
+		p, err := androidObserver(runtime.GOARCH)
+		if err != nil {
+			return nil, err
+		}
+		switch cmd.Op {
+		case "observerInstall":
+			return nil, p.install(cmd.Path, cmd.Proxy)
+		case "observerImport":
+			if cmd.FD <= 0 {
+				return nil, errors.New("无法读取压缩包")
+			}
+			file := os.NewFile(uintptr(cmd.FD), "release")
+			defer file.Close()
+			return nil, p.unpack(cmd.Path, file)
+		}
+		return p, nil
 	case "cert":
 		der, err := e.issueCA(cmd.Data)
 		return map[string][]byte{"DER": der}, err
@@ -112,7 +132,10 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	case "health":
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		return map[string]any{"Healthy": e.current != nil && e.current.Err() == nil, "Pending": len(e.pending)}, nil
+		return map[string]any{
+			"Healthy": e.current != nil && e.current.Err() == nil, "Pending": len(e.pending),
+			"Issue": e.backendIssue, "Skipped": e.skipped,
+		}, nil
 	case "import":
 		return e.importHTTP(cmd.Data, cmd.Action)
 	case "open":

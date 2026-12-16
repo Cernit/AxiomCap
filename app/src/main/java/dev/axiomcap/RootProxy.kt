@@ -183,19 +183,19 @@ internal class RootProxy private constructor(
             }
         }
 
-        private fun spawnSu(): Process {
+        internal fun spawnSu(vararg args: String): Process {
             var last: Exception? = null
             for (candidate in SU_PATHS) {
                 if (candidate != "su" && !runCatching { File(candidate).exists() }.getOrDefault(false)) {
                     continue
                 }
                 try {
-                    return ProcessBuilder(candidate).start()
+                    return ProcessBuilder(candidate, *args).start()
                 } catch (ex: IOException) {
                     last = ex
                 }
             }
-            throw IllegalStateException("未检测到 su，无法启动 Root 透明代理", last)
+            throw IllegalStateException("未检测到 su，无法获取 Root 权限", last)
         }
 
         internal fun procKeys(

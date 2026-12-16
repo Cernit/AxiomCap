@@ -24,7 +24,7 @@
             android:foregroundServiceType="specialUse" android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-initiated local VPN or Root transparent proxy for network inspection and traffic filtering"/>
+                android:value="User-initiated network inspection via local VPN, Root transparent proxy, or read-only local eCapture eBPF capture"/>
             <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false"/>
         </service>
     </application>

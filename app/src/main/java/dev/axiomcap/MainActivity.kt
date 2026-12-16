@@ -120,11 +120,8 @@ fun Workspace(app: CapApp) {
             if (it.resultCode == ComponentActivity.RESULT_OK) app.start(next)
             else app.message = "未获得 VPN 授权，未启动"
         }
-    fun targetBackend(mode: String): String =
-        if (mode == "guard" && (app.guarding || app.resumeGuard)) app.guardBackend
-        else app.setup.backend
     fun prepare() {
-        if (targetBackend(next) == "tproxy") {
+        if (!app.targetBackend(next).requiresVpn) {
             app.start(next)
             return
         }
@@ -155,7 +152,9 @@ fun Workspace(app: CapApp) {
             mode == "off" -> ask = "disable"
             mode == "debug" && app.guarding -> ask = "switch"
             app.running -> return
-            app.hasVpn && targetBackend(mode) == "vpn" -> ask = "vpn"
+            mode == "guard" && !app.targetBackend(mode).controlsTraffic ->
+                app.message = "开启防护前，请先选择本地 VPN 或 Root 透明代理"
+            app.hasVpn && app.targetBackend(mode).requiresVpn -> ask = "vpn"
             else -> authorize()
         }
     }

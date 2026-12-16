@@ -94,20 +94,47 @@ object Bridge {
     }
 }
 
-fun normalizeBackend(backend: String?): String = if (backend == "tproxy") "tproxy" else "vpn"
+enum class Backend(
+    val id: String,
+    val label: String,
+    val requiresVpn: Boolean = false,
+    val controlsTraffic: Boolean = true,
+    val supportsRate: Boolean = true,
+) {
+    VPN("vpn", "本地 VPN", requiresVpn = true),
+    ROOT_PROXY("tproxy", "Root 透明代理"),
+    ECAPTURE("ecapture", "eBPF 旁路", controlsTraffic = false, supportsRate = false);
 
-data class Setup(val backend: String = "vpn", val target: String = "", val https: Boolean = false) {
-    val isRootProxy
-        get() = backend == "tproxy"
+    companion object {
+        fun from(id: String?) = entries.firstOrNull { it.id == id } ?: VPN
+    }
+}
 
-    val backendLabel
-        get() = if (isRootProxy) "Root 透明代理" else "本地 VPN"
+data class Setup(
+    val backend: String = "vpn",
+    val target: String = "",
+    val https: Boolean = false,
+    val observerPort: Int = 28257,
+    val autoObserver: Boolean = true,
+) {
+    val capabilities get() = Backend.from(backend)
+
+    val managed get() = capabilities == Backend.ECAPTURE && autoObserver
+
+    val backendLabel get() = capabilities.label
 
     val title
-        get() = "$backendLabel  ·  " + if (https) "HTTPS 抓包" else "HTTPS 加密透传"
+        get() = "$backendLabel  ·  " + when {
+            managed -> "eCapture 只读"
+            !capabilities.controlsTraffic -> "手动订阅"
+            https -> "HTTPS 抓包"
+            else -> "HTTPS 加密透传"
+        }
 
     val scope
-        get() = target.ifBlank { "全部应用（不含自身）" }
+        get() = target.ifBlank {
+            if (capabilities.controlsTraffic || managed) "全部应用（不含自身）" else "采集器上报范围"
+        }
 }
 
 data class SavedMeta(
@@ -186,6 +213,10 @@ class CapApp : Application() {
     private val prefs by lazy { getSharedPreferences("workspace", MODE_PRIVATE) }
     var mode by mutableStateOf("off")
     private var captureBackend by mutableStateOf("vpn")
+    internal val collector by lazy { CollectorPackage(this) }
+    private var autoObserver by mutableStateOf(true)
+    private var observerPort by mutableIntStateOf(28257)
+    internal var skippedEvents by mutableIntStateOf(0)
     private var captureTarget by mutableStateOf("")
     private val certificateLock = Mutex()
     internal var certificate by mutableStateOf<CertificateStatus?>(null)
@@ -196,7 +227,9 @@ class CapApp : Application() {
             Setup(
                 backend = captureBackend,
                 target = captureTarget,
-                https = certificate?.usable() == true,
+                https = Backend.from(captureBackend).controlsTraffic && certificate?.usable() == true,
+                observerPort = observerPort,
+                autoObserver = autoObserver,
             )
 
     var started by mutableLongStateOf(0L)
@@ -212,39 +245,39 @@ class CapApp : Application() {
         private set
     @Volatile internal var activeTarget: String = ""
         private set
-    @Volatile private var rootProxy: RootProxy? = null
+    @Volatile private var rootSession: AutoCloseable? = null
 
-    internal fun attachBackend(proxy: RootProxy?, backend: String, target: String) {
+    internal fun attachBackend(session: AutoCloseable?, backend: String, target: String) {
         val old =
             synchronized(rootLock) {
-                val prev = rootProxy
-                rootProxy = if (backend == "tproxy") proxy else null
-                activeBackend = normalizeBackend(backend)
+                val prev = rootSession
+                rootSession = session
+                activeBackend = Backend.from(backend).id
                 activeTarget = target
-                if (prev !== proxy) prev else null
+                if (prev !== session) prev else null
             }
         old?.close()
     }
 
-    internal fun closeRootProxy() {
+    internal fun closeRootSession() {
         val prev =
             synchronized(rootLock) {
-                val p = rootProxy
-                rootProxy = null
+                val p = rootSession
+                rootSession = null
                 p
             }
         prev?.close()
     }
 
-    internal fun hasRootProxy(): Boolean = synchronized(rootLock) { rootProxy != null }
+    internal fun hasRootSession(): Boolean = synchronized(rootLock) { rootSession != null }
 
-    internal fun rootProxyAlive(): Boolean = synchronized(rootLock) { rootProxy?.alive == true }
+    internal fun rootProxyAlive(): Boolean = synchronized(rootLock) { (rootSession as? RootProxy)?.alive == true }
 
     internal fun verifyRootProxy(): Boolean =
-        synchronized(rootLock) { rootProxy }?.verifyHealthy() == true
+        synchronized(rootLock) { rootSession as? RootProxy }?.verifyHealthy() == true
 
     internal fun lookupRootUid(local: String, lp: Int, remote: String, rp: Int): Int =
-        synchronized(rootLock) { rootProxy }?.lookupUid(local, lp, remote, rp) ?: -1
+        synchronized(rootLock) { rootSession as? RootProxy }?.lookupUid(local, lp, remote, rp) ?: -1
 
     var panel by mutableStateOf<Panel?>(null)
     var resumeGuard by mutableStateOf(false)
@@ -345,7 +378,9 @@ class CapApp : Application() {
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
         captureTarget = prefs.getString("target", "")!!
-        val savedBackend = normalizeBackend(prefs.getString("backend", "vpn"))
+        val savedBackend = Backend.from(prefs.getString("backend", "vpn")).id
+        autoObserver = prefs.getBoolean("autoObserver", !prefs.contains("observerPort"))
+        observerPort = prefs.getInt("observerPort", 28257)
         captureBackend = savedBackend
         if (
             prefs.contains("host") ||
@@ -390,12 +425,16 @@ class CapApp : Application() {
         }
 
     fun configure(next: Setup) {
-        val backend = normalizeBackend(next.backend)
+        val backend = next.capabilities.id
         captureBackend = backend
         captureTarget = next.target
+        observerPort = next.observerPort
+        autoObserver = next.autoObserver
         prefs.edit {
             putString("backend", backend)
             putString("target", next.target)
+            putInt("observerPort", observerPort)
+            putBoolean("autoObserver", autoObserver)
         }
     }
 
@@ -410,33 +449,38 @@ class CapApp : Application() {
         prefs.edit { putBoolean("pendingAlerts", on) }
     }
 
+    fun targetBackend(next: String): Backend =
+        when {
+            next == "guard" && (guarding || resumeGuard) -> Backend.from(guardBackend)
+            next == "debug" && debug -> captureSetup.capabilities
+            else -> setup.capabilities
+        }
+
     fun config(next: String): Json {
         val capture = if (debug) captureSetup else setup
-        val backend =
-            when (next) {
-                "guard" -> if (guarding || resumeGuard) guardBackend else setup.backend
-                "debug" -> capture.backend
-                else -> "vpn"
-            }
+        val backend = targetBackend(next)
         val activeRules =
-            when (next) {
-                "debug" -> rules.filter { it.isBreakpoint() } + sessionRules
-                "guard" ->
+            when {
+                !backend.controlsTraffic -> emptyList()
+                next == "debug" -> rules.filter { it.isBreakpoint() } + sessionRules
+                next == "guard" ->
                     rules.filter { it.str("Action") in listOf("allow", "block") && !it.deep() }
                 else -> emptyList()
             }
         return json(
             "Mode" to next,
-            "Backend" to backend,
+            "Backend" to backend.id,
+            "ObserverPort" to capture.observerPort,
+            "AutoObserver" to (next == "debug" && capture.managed),
             "Target" to if (next == "guard") guardTarget else capture.target,
-            "HTTPS" to (next == "debug" && capture.https),
+            "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
             "Rules" to JSONArray(activeRules),
         )
     }
 
     fun update(rule: Json, delete: Boolean = false) {
         val temporary = rule.has("CaptureSession")
-        if (temporary && (!debug || rule.str("CaptureSession") != session)) {
+        if (temporary && (!debug || !captureSetup.capabilities.controlsTraffic || rule.str("CaptureSession") != session)) {
             message = "抓包已结束，临时规则未保存"
             return
         }
@@ -468,6 +512,7 @@ class CapApp : Application() {
         return when {
             !r.optBoolean("Enabled") -> "已停用"
             !forCapture && r.deep() -> "防护不可见 HTTP 字段"
+            forCapture && !targetBackend("debug").controlsTraffic -> "旁路只读，断点不生效"
             target.isNotEmpty() && r.str("App") !in listOf("", target) -> "不在应用范围"
             forCapture && !debug -> "等待抓包"
             !forCapture && !guarding -> if (resumeGuard) "已暂停" else "等待开启防护"
@@ -483,7 +528,7 @@ class CapApp : Application() {
         busy = true
         tasks.launch {
             try {
-                if (next == "debug") refreshCertificate()
+                if (next == "debug" && setup.capabilities.controlsTraffic) refreshCertificate()
                 startForegroundService(Intent(this@CapApp, CaptureService::class.java).setAction(next))
             } catch (ex: Exception) {
                 busy = false
@@ -496,7 +541,8 @@ class CapApp : Application() {
     fun activated(next: String, id: String, backend: String = setup.backend) {
         if (next == "debug") {
             resumeGuard = guarding
-            captureSetup = setup.copy(backend = normalizeBackend(backend))
+            captureSetup = setup.copy(backend = Backend.from(backend).id)
+            skippedEvents = 0
             started = System.currentTimeMillis()
             stopped = 0L
             session = id
@@ -504,7 +550,7 @@ class CapApp : Application() {
             dropped = 0
         } else {
             if (debug) endSession()
-            guardBackend = normalizeBackend(backend)
+            guardBackend = Backend.from(backend).id
             resumeGuard = false
         }
         mode = next
@@ -524,10 +570,10 @@ class CapApp : Application() {
     }
 
     fun stop() {
-        if (hasRootProxy()) {
+        if (hasRootSession()) {
             busy = true
             tasks.launch {
-                withContext(Dispatchers.IO) { closeRootProxy() }
+                withContext(Dispatchers.IO) { closeRootSession() }
                 if (running) stopService(Intent(this@CapApp, CaptureService::class.java))
                 shutdown()
             }
@@ -538,7 +584,7 @@ class CapApp : Application() {
     }
 
     fun shutdown() {
-        if (hasRootProxy()) closeRootProxy()
+        if (hasRootSession()) closeRootSession()
         activeBackend = "vpn"
         activeTarget = ""
         Bridge.invoke("switch", "Config" to config("off"))

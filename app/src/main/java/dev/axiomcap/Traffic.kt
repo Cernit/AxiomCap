@@ -50,8 +50,12 @@ fun Json.methodColor() =
         else -> Blue
     }
 
-fun Json.endpoint() =
-    str("IP").ifEmpty { "地址未知" } + if (optInt("Port") > 0) ":" + str("Port") else ""
+fun Json.endpoint(): String {
+    val ip = str("IP").ifEmpty { "地址未知" }
+    val port = optInt("Port")
+    if (port <= 0) return ip
+    return if (':' in ip) "[$ip]:$port" else "$ip:$port"
+}
 
 fun Json.modified() = str("RequestAction") == "修改放行" || str("ResponseAction") == "修改放行"
 
@@ -131,7 +135,7 @@ fun Traffic(
                 }
                 CaptureMenu(app, openMethod, openCertificate, true, showRate) { showRate = !showRate }
             }
-            if (app.debug) CaptureStatus(app, showRate) { change("off") }
+            if (app.debug) CaptureStatus(app, showRate && setup.capabilities.supportsRate) { change("off") }
             else Stopped(app, current)
             val active = app.sessionRules.count { it.optBoolean("Enabled") }
             if (active > 0)
@@ -167,6 +171,8 @@ fun Traffic(
                 Link("重置") { app.filter = RecordFilter() }
             }
         if (!history && app.dropped > 0) Note("内存容量有限，已移出 ${app.dropped} 条记录", true)
+        if (!history && !setup.capabilities.controlsTraffic && app.skippedEvents > 0)
+            Note("已跳过 ${app.skippedEvents} 个范围外、无法识别或无法配对的事件。")
         val multi = (!history && setup.target.isEmpty()) || remember(rows) {
             val first = rows.firstOrNull { it.str("Parent").isEmpty() }?.str("App")
             rows.any { it.str("Parent").isEmpty() && it.str("App") != first }
@@ -187,7 +193,12 @@ fun Traffic(
                         Empty(
                             Glyph.Activity,
                             if (waiting) "正在等待第一条记录" else "没有匹配的记录",
-                            if (waiting) "在 ${app.setup.displayName()} 中发起请求即可。\n切换应用后，抓包会在后台继续。"
+                            if (waiting && !setup.capabilities.controlsTraffic)
+                                if (setup.managed)
+                                    "已启动 eCapture 旁路抓包。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原的请求，只读模式不触发断点。"
+                                else
+                                    "已连接本机 eCapture。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原且符合应用范围的请求。"
+                            else if (waiting) "在 ${app.setup.displayName()} 中发起请求即可。\n切换应用后，抓包会在后台继续。"
                             else "试试更改筛选条件",
                         ) {
                             if (waiting && app.setup.target.isNotEmpty()) {
@@ -242,7 +253,7 @@ private fun CaptureMenu(
                         openMethod()
                     },
                 )
-                DropdownMenuItem(
+                if (app.currentSetup.capabilities.controlsTraffic) DropdownMenuItem(
                     text = { Label("HTTPS 抓包") },
                     leadingIcon = { IconLine(Glyph.LockKeyhole) },
                     onClick = {
@@ -251,7 +262,7 @@ private fun CaptureMenu(
                     },
                 )
             }
-            if (app.debug)
+            if (app.debug && app.captureSetup.capabilities.supportsRate)
                 DropdownMenuItem(
                     text = { Label(if (showRate) "收起速率图" else "显示速率图") },
                     leadingIcon = { IconLine(Glyph.Activity) },
@@ -260,7 +271,7 @@ private fun CaptureMenu(
                         toggleRate()
                     },
                 )
-            if (app.debug)
+            if (app.debug && app.captureSetup.capabilities.controlsTraffic)
                 DropdownMenuItem(
                     text = { Label("本次拦截") },
                     leadingIcon = { IconLine(Glyph.Ban) },
@@ -365,28 +376,55 @@ private fun Idle(
                 .heightIn(min = 76.dp),
             14,
         ) {
-            AppIdentity(setup.target)
+            if (setup.capabilities.controlsTraffic || setup.managed) AppIdentity(setup.target)
+            else AppIdentity(setup.target, scope = "按 eCapture 上报范围")
             IconLine(Glyph.ChevronRight, Faint, 18)
         }
         DividerLine()
         InfoRow("抓包方式", setup.backendLabel, click = openMethod)
-        InfoRow(
-            "HTTPS",
-            when {
-                setup.https -> "可抓取内容"
-                app.certificate == null -> "检测中…"
-                else -> "加密透传"
-            },
-            color = if (setup.https) Green else Ink,
-            click = openCertificate,
-        )
-        val count = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") }
-        if (count > 0) InfoRow("已启用断点", "$count 条")
+        if (setup.capabilities.controlsTraffic) {
+            InfoRow(
+                "HTTPS",
+                when {
+                    setup.https -> "可抓取内容"
+                    app.certificate == null -> "检测中…"
+                    else -> "加密透传"
+                },
+                color = if (setup.https) Green else Ink,
+                click = openCertificate,
+            )
+            val count = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") }
+            if (count > 0) InfoRow("已启用断点", "$count 条")
+        } else if (setup.managed) {
+            val pkg = app.collector
+            InfoRow(
+                "eCapture",
+                when {
+                    pkg.installing -> "安装并校验中…"
+                    pkg.installed -> "${pkg.version} · 已安装"
+                    else -> "去安装"
+                },
+                color = if (pkg.installed) Green else Active,
+                click = openMethod,
+            )
+            Note("需要 Root 和兼容内核。免证书抓取受支持的 HTTPS 内容，不占用系统 VPN。只读模式，断点和拦截不生效。")
+        } else {
+            InfoRow("eCapture 订阅", "127.0.0.1:${setup.observerPort}", true, click = openMethod)
+            Note("免证书只读观察。按上报的进程名筛选，断点和拦截不生效。停止时只断开订阅。")
+            Act("切换为自动启停", Modifier.gutter().fillMaxWidth(), Style.Text, enabled = !app.busy) {
+                app.configure(setup.copy(autoObserver = true))
+            }
+            if (setup.observerPort !in 1..65535) Note("请在抓包方式中填写有效端口。", true)
+        }
         Gap(20)
         Act(
             if (app.busy) "正在启动" else "开始抓包",
             Modifier.fillMaxWidth().gutter(),
-            enabled = !app.busy,
+            enabled = !app.busy && when {
+                setup.managed -> app.collector.installed
+                setup.capabilities.controlsTraffic -> true
+                else -> setup.observerPort in 1..65535
+            },
             icon = Glyph.Activity,
         ) {
             change("debug")
@@ -566,6 +604,7 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false) {
                             "规则 " +
                             app.ruleNo(x.str("RuleID"))
                     x.optBoolean("Partial") -> "不完整"
+                    x.optBoolean("ReadOnly") && code == 0 -> "只读"
                     !http -> bytes(x.optLong("Size"))
                     else -> "${x.optLong("Duration")} ms"
                 },

@@ -236,6 +236,8 @@ private fun RecordDetail(
         return
     }
     val http = request != null && !connection
+    val observed = x.optBoolean("ReadOnly")
+    val readOnly = observed || (app.debug && !app.captureSetup.capabilities.controlsTraffic)
     val tab = selectedTab.intValue.takeIf { it >= 0 } ?: when {
         response != null -> 2
         delivered != null -> 0
@@ -262,7 +264,7 @@ private fun RecordDetail(
             Box {
                 TinyButton(Glyph.EllipsisVertical, "更多操作") { menu = true }
                 DropdownMenu(menu, { menu = false }) {
-                    val live = app.debug && x.str("Session") == app.session
+                    val live = !readOnly && app.debug && x.str("Session") == app.session
                     if (x.str("Host").isNotEmpty())
                         DropdownMenuItem(
                             text = { Label("筛选同域名记录") },
@@ -289,7 +291,7 @@ private fun RecordDetail(
                             )
                         },
                     )
-                    if (http) {
+                    if (http && !readOnly) {
                         DropdownMenuItem(
                             text = { Label("请求断点") },
                             onClick = {
@@ -340,7 +342,7 @@ private fun RecordDetail(
             else
                 Footer(
                     "独立重放",
-                    "设置断点",
+                    if (readOnly) "" else "设置断点",
                     { create(x.draft(if (tab == 2) "response" else "request", app.number(x))) },
                     x.optBoolean("CanReplay"),
                 ) {
@@ -354,6 +356,7 @@ private fun RecordDetail(
                 DividerLine(false)
                 Connection(app, x, create)
             } else {
+                if (observed) Note("旁路只读，无法暂停或修改原始请求。")
                 Tabs(listOf("概览", "请求", "响应"), tab) { selectedTab.intValue = it }
                 when {
                     tab == 0 -> Overview(app, x, create) { connection = true }
@@ -454,8 +457,11 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
     HLine(Modifier.gutter().heightIn(min = 88.dp), 14) {
         if (id.isNotEmpty() && !id.startsWith("UID ")) {
             AppIdentity(id)
-            IconLine(Glyph.CircleCheck, Green, 16)
-            Label("已确认", size = 13, color = Muted)
+            if (x.optBoolean("ReadOnly")) Label("旁路只读", size = 13, color = Muted)
+            else {
+                IconLine(Glyph.CircleCheck, Green, 16)
+                Label("已确认", size = 13, color = Muted)
+            }
         } else Label(id.ifEmpty { "归属未知" }, color = Muted)
     }
     DividerLine()
@@ -485,7 +491,7 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
         }
         else -> InfoRow("响应状态", x.status(), true)
     }
-    if (x.str("Source") != "离线明文") {
+    if (x.str("Source") != "离线明文" && !(x.optBoolean("ReadOnly") && code == 0)) {
         val total = x.optLong("Duration")
         val prep = x.optLong("PreparationMs")
         val upstream = x.optLong("UpstreamMs")
@@ -524,7 +530,8 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
     }
     HitInfo(app, x, create)
     if (x.str("Note") != "" && x.str("Source") != "离线明文") Note(x.str("Note"))
-    Note("设置断点将作用于后续新请求。")
+    if (!x.optBoolean("ReadOnly") && app.targetBackend("debug").controlsTraffic)
+        Note("设置断点将作用于后续新请求。")
 }
 
 @Composable

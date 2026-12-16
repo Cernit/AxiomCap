@@ -87,6 +87,8 @@ fun Rules(
             }
         }
         if (bp) {
+            if (!app.targetBackend("debug").controlsTraffic)
+                Note("旁路观察期间断点不生效。已保存的规则可在下次使用 VPN 或透明代理时生效。")
             Tabs(listOf("待处理  ${pending.size}", "断点规则", "处理记录"), app.breakTab) { app.breakTab = it }
             if (app.breakTab == 0) {
                 Queue(app, pending)
@@ -108,13 +110,15 @@ fun Rules(
                     )
                     if (app.resumeGuard) Link("取消自动恢复") { app.resumeGuard = false }
                     else
-                        Toggle(guard, "日常防护", !app.busy && !app.debug) {
+                        Toggle(guard, "日常防护", !app.busy && !app.debug && app.targetBackend("guard").controlsTraffic) {
                             change(if (it) "guard" else "off")
                         }
                 }
                 Note(
                     when {
                         app.resumeGuard -> "抓包结束后按原范围自动恢复。"
+                        !app.targetBackend("guard").controlsTraffic ->
+                            "旁路不执行防护规则。开启前请先选择本地 VPN 或 Root 透明代理。"
                         app.debug -> "抓包中，可编辑防护规则，停止抓包后可开启。"
                         else -> "仅保留最近 500 条命中信息，不保存请求或响应正文。"
                     }
@@ -651,7 +655,11 @@ fun RuleEditor(app: CapApp, initial: Json, copyToGuard: (Json) -> Unit, close: (
                     Link("添加条件", icon = Glyph.Plus) { extra = true }
                 }
             Gap(16)
-            if (bp) Note("保存后，请在目标应用中重新发起请求。仅可解析且完整的 HTTP/1.x 交换可以暂停。")
+            if (bp) Note(
+                if (app.targetBackend("debug").controlsTraffic)
+                    "保存后，请在目标应用中重新发起请求。仅可解析且完整的 HTTP/1.x 交换可以暂停。"
+                else "可预先保存断点，旁路观察期间不生效。"
+            )
             else {
                 if (temporary) {
                     Section("范围预览", "仅本次抓包")

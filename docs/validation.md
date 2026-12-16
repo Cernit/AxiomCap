@@ -2,6 +2,17 @@
 
 以下结果限于所列样本，对应[设计验收场景](../.dev/03-acceptance.md)。
 
+## eCapture 安装、启停与只读订阅
+
+2026-12-16，Pixel 6（Android 12）和 Pixel 10（Android 17）只读模拟器各通过 25 项仪器测试。双 ABI 调试包构建通过，Android Lint 报告 0 个错误、6 条警告（5 条版本提示，1 条已有的 Compose 参数顺序提示）。
+
+- [Android 测试](../app/src/androidTest/java/dev/axiomcap/ObserverTest.kt) 使用本机 WebSocket 测试服务和 [v2.12.0 LogEntry 序列化的合成消息](../app/src/androidTest/assets/ecapture-v2.frames)。覆盖选择旁路、端口和配置、前台服务、JNI、请求列表与预览。单次 GET 和 200 响应合并为一条 54 ms 的只读记录，可独立重放，无断点入口。停止后测试服务检测到连接关闭，应用保留保存入口。端口不可用时不启动 VPN，也不替换旧会话。
+- [Go 测试](../engine/ecapture_test.go) 覆盖握手与异常消息、禁止旁路防护与规则、进程名筛选、HTTP/1.x 顺序配对、HTTP/2 两个流逆序返回、二进制正文、截断和淘汰、停止后拒绝迟到记录、归档重开及向本机服务独立重放。通过 `go mod verify`、`go vet ./...` 和 `go test -race -count=2 ./...`。
+- [安装器测试](../engine/ecapture_install_test.go) 覆盖架构、两层 SHA-256 校验、解压成员和权限、失败保留旧版、临时文件清理及随机订阅路径。另用 [v2.12.0 官方发布包](https://github.com/gojue/ecapture/releases/tag/v2.12.0) 实测了 ARM64 和 x86_64 两份压缩包的解压及哈希。两台 ARM64 模拟器均通过应用内下载、校验、移除和离线导入测试。下载测试使用 Android 系统 HTTP 代理。
+- Android 仪器测试还覆盖了普通应用的搜索与选择、无匹配结果提示、全部应用、取消时保留配置、启动失败时关闭子进程、停止时保留外部进程。另用独立的 Android 12 ARM64 测试模拟器（内核 5.10）执行了[启动脚本](../app/src/main/assets/ecapture.sh)，确认错误哈希和提前退出得到处理。官方采集器就绪后关闭控制管道，观察到进程退出，临时目录已清空。
+- 真实采集验证使用临时构建的调试版 probe，经 HTTPS 访问宿主机受控的 `/items?page=1`。官方 eCapture 上报的两条消息都没有进程名，AxiomCap 依据已限定的 UID 合并为一条状态码 200 的记录。对照组只改变采集 UID，同一请求仍返回 200，工作区没有产生记录。默认 probe 仍使用 HTTP，临时 HTTPS 证书与测试代码不随应用交付。
+- 真实探针由模拟器的 Root 测试 shell 启动，订阅走应用 JNI。尚未在 KernelSU 或 Magisk 真机验证授权弹窗和完整启停链路。不同 TLS 库、与既有代理共存、异常断电和持续高吞吐仍需进一步测试。
+
 ## 全部应用 HTTPS 抓包与证书升级
 
 2026-12-16，Pixel 6（Android 12，已安装用户 CA）和 Pixel 10（Android 17，未安装 CA）只读模拟器各通过 20 项仪器测试。切换目标应用不改变 HTTPS 状态。Android Lint 无错误，保留 5 条版本提示。
@@ -74,4 +85,4 @@ adb install -r probe/build/outputs/apk/debug/probe-debug.apk
 - [引擎测试](../engine/engine_test.go) 包括 9 个顶层测试。已通过 `go mod verify`、`go vet ./...` 和 `go test -race -count=5 ./...`。并发验证使用独立 HTTP/1.1 请求。
 - [Android 测试](../app/src/androidTest/java/dev/axiomcap/WorkflowTest.kt) 在两个模拟器上各执行 3 项。覆盖 Compose 实验入口、JNI 断点与存档重放、离线明文。两套构建及 Android Lint 均通过。
 - 证书测试使用本地 TLS 客户端与服务端，验证 ClientHello 域名识别、握手、证书作用域及仅导出公开证书。未对外部应用的完整 HTTPS 调试链路、证书固定、IPv6、加密 DNS 或 UDP 压力进行设备验收。
-- A02、A03、A07、A14 所需的 Root 旁路、eCapture 同条件对照、HTTP/2 多路断点和既有代理出口对照尚未覆盖。性能候选值没有作为验收结果。
+- A02、A03、A07、A14 所需的真机 Root 旁路、eCapture 同条件对照、HTTP/2 多路断点和既有代理出口对照尚未覆盖。性能候选值没有作为验收结果。
