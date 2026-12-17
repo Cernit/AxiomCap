@@ -19,3 +19,5 @@ rootProject.name = "AxiomCap"
 include(":app")
 
 include(":probe")
+
+include(":netlab")

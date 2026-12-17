@@ -1,0 +1,166 @@
+package dev.netlab
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okio.Buffer
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+import java.io.IOException
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class Exchange(
+    val code: Int,
+    val protocol: String,
+    val bytes: Long,
+    val headers: String,
+    val preview: String,
+    val truncated: Boolean = false
+)
+
+data class Record(
+    val sample: Sample,
+    val id: String,
+    val time: String,
+    val elapsedMs: Long,
+    val sent: String,
+    val response: Exchange?,
+    val error: String?
+)
+
+private const val MAX_READ = 1024L * 1024
+private const val PREVIEW = 2048L
+private const val WS_TEXT = "NetLab · 你好"
+private val wsBytes = byteArrayOf(0, 1, 2, 3, 127, -1).toByteString()
+
+private fun Buffer.preview(type: MediaType?): String {
+    val text = type?.type == "text" || type?.subtype?.let {
+        "json" in it || "xml" in it || "form" in it || "javascript" in it
+    } == true || type?.type == "multipart"
+    val length = minOf(size, PREVIEW)
+    val more = size > length
+    val value = if (text) readString(length, type?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
+        else readByteString(minOf(length, 128L)).hex()
+    return value + if (more || !exhausted()) "…" else ""
+}
+
+private fun Request.describe(socket: Boolean): String = buildString {
+    append(headers)
+    if (socket) {
+        append("\n文本  $WS_TEXT\n二进制  ${wsBytes.hex()}")
+    } else if (body != null) {
+        val payload = checkNotNull(body)
+        val type = payload.contentType() ?: header("Content-Type")?.toMediaTypeOrNull()
+        if (payload.contentType() != null) appendLine("Content-Type: $type")
+        val buffer = Buffer()
+        payload.writeTo(buffer)
+        appendLine("请求体  ${buffer.size} B")
+        append("\n" + buffer.preview(type ?: "text/plain".toMediaType()))
+    }
+}
+
+private fun Response.exchange(): Exchange {
+    val buffer = Buffer()
+    body?.source()?.let { source ->
+        while (buffer.size <= MAX_READ) {
+            if (source.read(buffer, minOf(8192L, MAX_READ + 1 - buffer.size)) == -1L) break
+        }
+    }
+    val size = buffer.size
+    val summary = generateSequence(this) { it.priorResponse }.toList().asReversed().joinToString("\n") {
+        "${it.code}  ${it.request.url}\n${it.networkResponse?.headers ?: it.headers}"
+    }
+    val connection = listOfNotNull(protocol.toString(), handshake?.tlsVersion?.javaName).joinToString(" · ")
+    return Exchange(code, connection, minOf(size, MAX_READ), summary,
+        buffer.preview(body?.contentType()), size > MAX_READ)
+}
+
+class Transport(private val client: OkHttpClient = OkHttpClient.Builder()
+    .callTimeout(12, TimeUnit.SECONDS)
+    .connectTimeout(6, TimeUnit.SECONDS)
+    .build()
+) {
+    suspend fun send(sample: Sample): Record {
+        val id = UUID.randomUUID().toString().take(8)
+        val request = sample.request.newBuilder().header("X-NetLab-Id", id).apply {
+            if (sample.request.header("User-Agent") == null) header("User-Agent", "NetLab/1.0")
+        }.build()
+        val time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
+        val start = System.nanoTime()
+        var response: Exchange? = null
+        var error: String? = null
+        try {
+            response = if (sample.socket) websocket(request) else http(request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "${e.javaClass.simpleName}  ${e.message.orEmpty()}"
+        }
+        return Record(sample, id, time, (System.nanoTime() - start) / 1_000_000,
+            request.describe(sample.socket), response, error)
+    }
+
+    private suspend fun http(request: Request) = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
+            override fun onResponse(call: Call, response: Response) {
+                continuation.resumeWith(runCatching { response.use { it.exchange() } })
+            }
+        })
+    }
+
+    private suspend fun websocket(request: Request): Exchange = withTimeoutOrNull(12_000) {
+        suspendCancellableCoroutine { continuation ->
+            val socket = client.newWebSocket(request, object : WebSocketListener() {
+                lateinit var handshake: Response
+                var gotText = false
+                var binary = false
+
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    handshake = response
+                    webSocket.send(WS_TEXT)
+                    webSocket.send(wsBytes)
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (text == WS_TEXT) gotText = true
+                    if (gotText && binary) webSocket.close(1000, "done")
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    if (bytes == wsBytes) binary = true
+                    if (gotText && binary) webSocket.close(1000, "done")
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (!gotText || !binary) {
+                        continuation.resumeWithException(IOException("缺少回显，连接已关闭 ($code)"))
+                        return
+                    }
+                    continuation.resume(Exchange(handshake.code, "WebSocket",
+                        WS_TEXT.toByteArray().size.toLong() + wsBytes.size, handshake.headers.toString(),
+                        "文本  $WS_TEXT\n二进制  ${wsBytes.hex()}\n关闭码  $code"))
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    continuation.resumeWithException(t)
+                }
+            })
+            continuation.invokeOnCancellation { socket.cancel() }
+        }
+    } ?: throw IOException("等待 WebSocket 回显超时")
+}

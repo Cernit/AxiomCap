@@ -1,0 +1,4 @@
+<network-security-config>
+    <!-- Allow HTTP and WS samples while keeping Android's default TLS trust settings. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -4,7 +4,9 @@ Android 网络调试工具，支持在手机上抓取流量、暂停 HTTP 交换
 
 ## 快速体验
 
-在 Android 10 或更高版本的 arm64-v8a 或 x86_64 设备上安装调试 APK。无需 Root。不提供内置测试客户端，可直接调试真实应用，或在模拟器中配合独立的 [probe](probe) 应用与 `python3 tools/origin.py` 体验（步骤见[验收记录](docs/validation.md)）：
+在 Android 10 或更高版本的 arm64-v8a 或 x86_64 设备上安装调试 APK。无需 Root。手机上可单独安装 [NetLab](netlab/README.md)，在 AxiomCap 中选择 `dev.netlab` 并开始抓包，再到 NetLab 的「请求库」点「HTTP 明文」查看第一条请求。
+
+以下重放和断点示例使用模拟器上的独立 [probe](probe) 应用与 `python3 tools/origin.py`，环境准备见[验收记录](docs/validation.md)。
 
 1. 在 **抓包** 页点目标应用，选择单个应用（如 Axiom Probe）或 **全部应用** 并点 **确认选择**。回到抓包页点 **开始抓包**，随后在目标应用中发起请求。
 2. 点一条 HTTP 记录打开预览，用上下箭头切换同一列表中的记录，点预览外侧回到原位置。点 **独立重放**，把地址中的 `page=1` 改为 `page=2`，确认发送。重放结果引用原记录，原应用保留第一次收到的内容。
