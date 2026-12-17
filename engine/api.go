@@ -14,6 +14,7 @@ var lifecycle sync.Mutex
 
 type command struct {
 	Script                                           Script
+	Changes                                          []rewrite
 	Highlight, Comment                               string
 	Search                                           searchOptions
 	Data                                             []byte
@@ -146,8 +147,13 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		e.rules(cmd.Config.Rules, cmd.Config.Scripts...)
 	case "checkScript":
 		return nil, checkScript(cmd.Script)
+	case "generateScript":
+		source, err := generateScript(cmd.Action, cmd.Changes)
+		return map[string]string{"Source": source}, err
 	case "testScript":
 		return e.testScript(cmd.Script, cmd.ID)
+	case "scriptSample":
+		return e.scriptSample(cmd.ID)
 	case "traffic":
 		if t := e.counters(); t != nil {
 			return map[string]int64{"Up": t.up.Load(), "Down": t.down.Load()}, nil

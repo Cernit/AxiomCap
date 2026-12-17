@@ -69,6 +69,243 @@ class ScriptTest {
         tap("新建脚本")
     }
 
+    private fun assertHeaderAboveBody(name: String) {
+        val key = ui.onNodeWithText(name).fetchSemanticsNode().boundsInRoot
+        val value = ui.onNodeWithContentDescription("头部 $name").fetchSemanticsNode().boundsInRoot
+        val body = ui.onNodeWithContentDescription("编辑正文").fetchSemanticsNode().boundsInRoot
+        assertTrue(key.right <= value.left)
+        assertEquals(key.center.y, value.center.y, 1f)
+        assertTrue(value.bottom <= body.top)
+    }
+
+    @Test
+    fun packetPluginKeepsBothTabsAndReopensOnlyEdits() {
+        ui.onNodeWithContentDescription("更多操作").performClick()
+        tap("快速改包")
+        waitFor("Pine")
+        assertHeaderAboveBody("content-type")
+        ui.onNodeWithText("替换正文文本").assertDoesNotExist()
+        ui.onNodeWithText("保存为插件").assertIsNotEnabled()
+        val body = ui.onNodeWithContentDescription("编辑正文")
+        val text = """{"items":[{"name":"Pear","stock":3}]}"""
+        ui.onNodeWithContentDescription("全屏编辑正文").performSemanticsAction(SemanticsActions.OnClick)
+        ui.onNodeWithText("保存为插件").assertDoesNotExist()
+        body.performTextReplacement(text)
+        tap("完成")
+        tap("请求")
+        val accept = ui.onNodeWithContentDescription("头部 accept")
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("头部 accept"))
+        assertHeaderAboveBody("accept")
+        accept.assertTextEquals("application/json").performTextReplacement("text/plain")
+        ui.activityRule.scenario.recreate()
+        waitFor("text/plain")
+        accept.assertTextEquals("text/plain")
+        tap("离线试跑")
+        waitFor("试跑结果")
+        ui.onNodeWithText("accept: text/plain", substring = true, ignoreCase = true).assertExists()
+        tap("继续编辑")
+        tap("响应")
+        body.assertTextEquals(text)
+        tap("离线试跑")
+        waitFor("试跑结果")
+        ui.onNodeWithText(text).assertExists()
+        tap("原始")
+        waitFor("Pine")
+        tap("继续编辑")
+        tap("保存为插件")
+        ui.onNodeWithContentDescription("插件名称（可选）").performTextReplacement("双向插件")
+        tap("保存插件")
+        waitFor("已启用 0 / 1")
+        ui.onNodeWithContentDescription("启用 双向插件").assertIsOff().performClick()
+        tap("确认启用")
+        waitFor("已启用 1 / 1")
+        ui.runOnIdle {
+            val saved = app.readScripts().single()
+            assertEquals(text, saved.plugin!!.response.body)
+            assertNull(saved.plugin!!.request.body)
+            assertFalse(saved.toLocalJson().toString().contains("Pine"))
+            val parts = app.config("debug").getJSONArray("Scripts").objects()
+            assertEquals(listOf("request", "response"), parts.map { it.str("Action") })
+            assertTrue(parts.all { !it.has("PacketPlugin") && it.str("Name") == saved.name })
+            assertFalse(parts.first().str("Source").contains("request.body"))
+            assertFalse(parts.last().str("Source").contains("content-type"))
+            assertEquals(0, app.config("guard").getJSONArray("Scripts").length())
+        }
+        tap("双向插件")
+        body.assertTextEquals(text)
+        tap("还原")
+        tap("请求")
+        accept.assertTextEquals("text/plain")
+        tap("保存为插件")
+        tap("保存插件")
+        waitFor("已启用 0 / 1")
+        ui.runOnIdle {
+            val saved = app.readScripts().single()
+            assertFalse(saved.enabled)
+            assertFalse(saved.stages().single().response)
+            assertFalse(saved.toLocalJson().toString().contains("Pear"))
+        }
+    }
+
+    @Test
+    fun packetPluginEditsOneRepeatedHeaderAndLeavesBodyLive() {
+        val data = "POST /items?page=1 HTTP/1.1\r\nHost: shop.example.test\r\n" +
+            "Cookie: private-cookie\r\nX-Tag: one\r\nX-Tag: two\r\nX-Keep: private-other\r\n" +
+            "Content-Length: 8\r\n\r\noriginalHTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nold"
+        val ref = Bridge.invoke("import", "Action" to "http", "Data" to Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP))
+        session = ref.str("Session")
+        val before = Bridge.invoke("detail", "ID" to ref.str("ID"))
+        runBlocking {
+            withContext(Dispatchers.Main) {
+                app.refresh()
+                app.filterSession = session
+                app.selected = ref.str("ID")
+            }
+        }
+        waitFor("请求预览")
+        tap("请求")
+        ui.onNodeWithContentDescription("更多操作").performClick()
+        tap("快速改包")
+        waitFor("x-tag")
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("编辑正文"))
+        ui.onNodeWithText("private-cookie", substring = true).assertDoesNotExist()
+        val body = ui.onNodeWithContentDescription("编辑正文")
+        body.assertTextEquals("original").performTextReplacement("")
+        tap("还原")
+        body.assertTextEquals("original")
+        ui.onNodeWithText("保存为插件").assertIsNotEnabled()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("头部 x-tag #2"))
+        val second = ui.onNodeWithContentDescription("头部 x-tag #2")
+        val height = second.fetchSemanticsNode().boundsInRoot.height
+        second.assertTextEquals("two").performTextReplacement("long-value-".repeat(30))
+        assertEquals(height, second.fetchSemanticsNode().boundsInRoot.height, 1f)
+        ui.onNodeWithContentDescription("还原 x-tag #2").performSemanticsAction(SemanticsActions.OnClick)
+        second.assertTextEquals("two").performTextReplacement("new")
+        tap("离线试跑")
+        waitFor("试跑结果")
+        ui.onNodeWithText("x-tag: one\nx-tag: new", substring = true, ignoreCase = true).assertExists()
+        ui.onNodeWithText("original").assertExists()
+        tap("继续编辑")
+        tap("保存为插件")
+        ui.onNodeWithContentDescription("匹配路径").assertTextEquals("/items")
+        ui.onNodeWithContentDescription("方法").assertTextEquals("POST")
+        tap("保存插件")
+        waitFor("已启用 0 / 1")
+        ui.runOnIdle {
+            val saved = app.readScripts().single()
+            val part = saved.stages().single()
+            assertFalse(part.response)
+            assertEquals(mapOf(HeaderLine("x-tag", 1) to "new"), saved.plugin!!.request.headers)
+            assertNull(saved.plugin!!.request.body)
+            for (secret in listOf("original", "private-cookie", "private-other", "page=1"))
+                assertFalse(saved.toLocalJson().toString().contains(secret))
+            assertEquals(before.toString(), Bridge.invoke("detail", "ID" to ref.str("ID")).toString())
+        }
+    }
+
+    @Test
+    fun ruleRewritePicksFieldsAndPersistsEditableSteps() {
+        ui.onNodeWithContentDescription("更多操作").performClick()
+        tap("JavaScript 脚本")
+        tap("按规则改写")
+        ui.onNodeWithContentDescription("脚本代码").assertDoesNotExist()
+        ui.onNodeWithContentDescription("改包名称（可选）").performTextReplacement("库存测试")
+        tap("替换正文文本")
+        tap("修改 JSON 字段")
+        tap("从报文选")
+        tap("items[1].stock")
+        ui.onNodeWithContentDescription("新值，如 9 或 \"Lime\"").performTextReplacement("9")
+        tap("添加修改")
+        tap("修改状态码")
+        ui.onNodeWithContentDescription("新状态码，如 201").performTextReplacement("201")
+        ui.onNodeWithContentDescription("上移第 2 项").performSemanticsAction(SemanticsActions.OnClick)
+        ui.onNode(hasText("1") and hasText("修改状态码")).assertExists()
+        ui.activityRule.scenario.recreate()
+        waitFor("保存改包")
+        ui.onNode(hasText("1") and hasText("修改状态码")).assertExists()
+        ui.onNodeWithContentDescription("字段路径，如 items[1].stock").assertTextEquals("items[1].stock")
+        tap("查看脚本")
+        waitFor("response.status = 201")
+        ui.onNodeWithContentDescription("关闭").performClick()
+        tap("离线试跑")
+        waitFor("试跑结果")
+        ui.onNodeWithText("201 Created").assertExists()
+        ui.onNodeWithText("\"stock\":9", substring = true).assertExists()
+        tap("继续编辑")
+        tap("保存改包")
+        waitFor("已启用 0 / 1")
+        ui.onNodeWithContentDescription("启用 库存测试").assertIsOff().performClick()
+        tap("确认启用")
+        waitFor("已启用 1 / 1")
+        ui.runOnIdle {
+            val saved = app.readScripts().single()
+            assertEquals(listOf(RewriteKind.STATUS, RewriteKind.JSON), saved.changes.map { it.kind })
+            assertFalse(saved.source.contains("Pine"))
+            val config = app.config("debug").getJSONArray("Scripts").getJSONObject(0)
+            assertEquals(saved.source, config.str("Source"))
+            assertFalse(config.has("Changes"))
+        }
+        tap("库存测试")
+        ui.onNodeWithContentDescription("移除第 1 项").performSemanticsAction(SemanticsActions.OnClick)
+        ui.onNodeWithContentDescription("新值，如 9 或 \"Lime\"").performTextReplacement("0")
+        tap("保存改包")
+        waitFor("已启用 0 / 1")
+        ui.runOnIdle {
+            val saved = app.readScripts().single()
+            assertEquals("0", saved.changes.single().value)
+            assertFalse(saved.enabled)
+            assertFalse(saved.source.contains("response.status"))
+        }
+    }
+
+    @Test
+    fun ruleRequestUsesRecordScopeAndRejectsProtectedHeaders() {
+        val data = "GET /items?page=1&flag HTTP/1.1\r\nHost: shop.example.test\r\nCookie: private\r\n\r\n" +
+            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nold"
+        val ref = Bridge.invoke("import", "Action" to "http", "Data" to Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP))
+        session = ref.str("Session")
+        runBlocking {
+            withContext(Dispatchers.Main) {
+                app.refresh()
+                app.filterSession = session
+                app.selected = ref.str("ID")
+            }
+        }
+        waitFor("请求预览")
+        tap("请求")
+        ui.onNodeWithContentDescription("更多操作").performClick()
+        tap("用脚本试跑")
+        tap("按规则改写")
+        ui.onNodeWithContentDescription("匹配路径").assertTextEquals("/items")
+        ui.onNodeWithContentDescription("方法").assertTextEquals("GET")
+        tap("替换正文文本")
+        tap("设置头部")
+        ui.onNodeWithContentDescription("头部名称").performTextReplacement("Cookie")
+        tap("保存改包")
+        waitFor("头部名称无效或受保护")
+        ui.runOnIdle { assertTrue(app.scripts.isEmpty()) }
+        tap("设置头部")
+        tap("设置查询参数")
+        tap("从报文选")
+        tap("page")
+        ui.onNodeWithContentDescription("查询参数值").performTextReplacement("2")
+        tap("离线试跑")
+        waitFor("试跑结果")
+        ui.onNodeWithText("/items?page=2&flag", substring = true).assertExists()
+        ui.onNodeWithText("private", substring = true).assertDoesNotExist()
+        tap("原始")
+        ui.onNodeWithText("/items?page=1&flag", substring = true).assertExists()
+        tap("继续编辑")
+        tap("保存改包")
+        waitFor("已启用 0 / 1")
+        ui.runOnIdle {
+            val saved = app.readScripts().single()
+            assertFalse(saved.response)
+            assertEquals("shop.example.test", saved.host)
+            assertEquals("/items", saved.path)
+        }
+    }
+
     @Test
     fun previewPersistEnableEditAndDelete() {
         create()

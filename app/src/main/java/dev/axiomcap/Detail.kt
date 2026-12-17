@@ -194,7 +194,7 @@ private fun RecordDetail(
     var annotating by remember { mutableStateOf(false) }
     var inspecting by remember { mutableStateOf(false) }
     var comparing by remember { mutableStateOf(false) }
-    var scripts by rememberSaveable { mutableStateOf(false) }
+    var scripts by rememberSaveable { mutableStateOf<AnalysisTool?>(null) }
     var full by remember { mutableIntStateOf(-1) }
     var connection by remember { mutableStateOf(false) }
     val search = if (app.filterSession.isEmpty() && app.tab == 1) null else app.filter.text
@@ -230,9 +230,10 @@ private fun RecordDetail(
     }
     // A running capture may evict the selected row. Let the editor discard
     // the preview and keep its draft so the user can pick another sample.
-    if (scripts) {
+    if (scripts != null) {
         val sample = record ?: summary ?: json("ID" to id)
-        ScriptPage(app, sample, selectedTab.intValue != 1 && sample.optInt("Code") > 0) { scripts = false }
+        ScriptPage(app, sample, selectedTab.intValue != 1 && sample.optInt("Code") > 0,
+            startQuick = scripts == AnalysisTool.REWRITE) { scripts = null }
         return
     }
     val x = record
@@ -347,14 +348,26 @@ private fun RecordDetail(
                                 comparing = true
                             },
                         )
-                        if (request.str("URL").isNotBlank()) DropdownMenuItem(
-                            text = { Label("用脚本试跑") },
-                            leadingIcon = { IconLine(Glyph.Code) },
-                            onClick = {
-                                menu = false
-                                scripts = true
-                            },
-                        )
+                        if (request.str("URL").isNotBlank()) {
+                            DropdownMenuItem(
+                                text = { Label("快速改包") },
+                                leadingIcon = { IconLine(Glyph.Pencil) },
+                                onClick = {
+                                    menu = false
+                                    selectedTab.intValue = tab
+                                    scripts = AnalysisTool.REWRITE
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Label("用脚本试跑") },
+                                leadingIcon = { IconLine(Glyph.Code) },
+                                onClick = {
+                                    menu = false
+                                    selectedTab.intValue = tab
+                                    scripts = AnalysisTool.SCRIPTS
+                                },
+                            )
+                        }
                     }
                     if (x.str("Host").isNotEmpty())
                         DropdownMenuItem(

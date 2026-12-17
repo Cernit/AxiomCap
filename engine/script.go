@@ -267,20 +267,50 @@ func (x *Exchange) applyScript(ctx context.Context, s *Script, skip string) *Mes
 	return edited
 }
 
-func (e *Engine) testScript(s Script, id string) (scriptPreview, error) {
-	x := Exchange{
+func (e *Engine) scriptExchange(id string) (Exchange, error) {
+	if id != "" {
+		x, found := e.lookup(id)
+		if !found {
+			return Exchange{}, errors.New("记录已移出内存")
+		}
+		return x, nil
+	}
+	return Exchange{
 		Summary: Summary{App: "dev.axiomcap.probe", Host: "shop.example.test", Protocol: "HTTPS/2"},
 		Request: &Message{Method: "GET", URL: "https://shop.example.test/v2/items?page=1",
 			Headers: http.Header{"Accept": {"application/json"}}},
 		Response: &Message{Code: 200, Headers: http.Header{"Content-Type": {"application/json"}},
 			Body: []byte(`{"items":[{"name":"Pine","stock":4},{"name":"Lime","stock":12}]}`)},
+	}, nil
+}
+
+// Expose only editable originals. A missing or partial response must not
+// prevent the user from editing a complete request (and vice versa).
+func (e *Engine) scriptSample(id string) (map[string]scriptMessage, error) {
+	x, err := e.scriptExchange(id)
+	if err != nil {
+		return nil, err
 	}
-	if id != "" {
-		var found bool
-		x, found = e.lookup(id)
-		if !found {
-			return scriptPreview{}, errors.New("记录已移出内存")
+	if x.Request == nil || x.Request.URL == "" {
+		return nil, errors.New("缺少可用的 HTTP 请求")
+	}
+	if err := reserveScript(context.Background()); err != nil {
+		return nil, err
+	}
+	defer func() { <-scriptSlots }()
+	out := make(map[string]scriptMessage)
+	for stage, msg := range map[string]*Message{"request": x.Request, "response": x.Response} {
+		if msg != nil && !msg.Partial && len(msg.Body) <= bodyLimit {
+			out[stage] = exposeMessage(msg)
 		}
+	}
+	return out, nil
+}
+
+func (e *Engine) testScript(s Script, id string) (scriptPreview, error) {
+	x, err := e.scriptExchange(id)
+	if err != nil {
+		return scriptPreview{}, err
 	}
 	_, result, err := x.runScript(context.Background(), s, true)
 	if err == nil {

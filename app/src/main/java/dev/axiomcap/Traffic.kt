@@ -273,6 +273,14 @@ private fun CaptureMenu(
                     },
                 )
             DropdownMenuItem(
+                text = { Label("快速改包") },
+                leadingIcon = { IconLine(Glyph.Pencil) },
+                onClick = {
+                    open = false
+                    analyze(AnalysisTool.REWRITE)
+                },
+            )
+            DropdownMenuItem(
                 text = { Label("JavaScript 脚本") },
                 leadingIcon = { IconLine(Glyph.Code) },
                 onClick = {

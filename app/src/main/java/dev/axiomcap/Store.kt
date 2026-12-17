@@ -485,7 +485,7 @@ class CapApp : Application() {
             "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
             "Rules" to JSONArray(activeRules),
             "Scripts" to JSONArray(
-                if (next == "debug" && backend.controlsTraffic) enabledScripts.map { it.toJson() }
+                if (next == "debug" && backend.controlsTraffic) enabledScripts.flatMap { it.stages() }.map { it.toJson() }
                 else emptyList<Json>()
             ),
         )
@@ -498,7 +498,7 @@ class CapApp : Application() {
         check(!busy) { "抓包方式正在切换，请稍后再试" }
         require(next.size <= MAX_SCRIPTS) { "最多保存 $MAX_SCRIPTS 个脚本" }
         val previous = enabledScripts
-        scriptPrefs.edit { putString("scripts", JSONArray(next.map { it.toJson() }).toString()) }
+        scriptPrefs.edit { putString("scripts", JSONArray(next.map { it.toLocalJson() }).toString()) }
         scripts = next
         if (debug && captureSetup.capabilities.controlsTraffic && previous != enabledScripts)
             Bridge.invoke("rules", "Config" to config(mode))

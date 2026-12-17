@@ -96,6 +96,7 @@ fun CodeBox(
     active: Int = -1,
     onLayout: ((TextLayoutResult) -> Unit)? = null,
     javascript: Boolean = false,
+    scrollEditor: Boolean = javascript,
     acceptEdit: ((String) -> Boolean)? = null,
     set: ((String) -> Unit)? = null,
 ) {
@@ -110,10 +111,10 @@ fun CodeBox(
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     var field by remember { mutableStateOf<TextFieldValue?>(null) }
     val current = if (editable) field?.takeIf { it.text == text } ?: TextFieldValue(text) else null
-    val scriptScroll = if (javascript && editable) rememberScrollState() else null
+    val editorScroll = if (scrollEditor && editable) rememberScrollState() else null
     val gutter = when {
         hex -> 0.dp
-        !editable || (javascript && text.count { it == '\n' } >= 999) -> 46.dp
+        !editable || (scrollEditor && text.count { it == '\n' } >= 999) -> 46.dp
         else -> 32.dp
     }
     val numberPaint = remember {
@@ -146,10 +147,10 @@ fun CodeBox(
                 numberPaint.textSize = 12.sp.toPx()
                 // Long scripts can have thousands of logical lines. Draw only
                 // the visible numbers, without numbering soft-wrapped lines.
-                val top = (scriptScroll?.value ?: 0) - 14.dp.toPx()
-                val first = if (scriptScroll == null) 0 else result.getLineForVerticalPosition(top)
-                val last = if (scriptScroll == null) result.lineCount - 1
-                    else result.getLineForVerticalPosition(top + scriptScroll.viewportSize)
+                val top = (editorScroll?.value ?: 0) - 14.dp.toPx()
+                val first = if (editorScroll == null) 0 else result.getLineForVerticalPosition(top)
+                val last = if (editorScroll == null) result.lineCount - 1
+                    else result.getLineForVerticalPosition(top + editorScroll.viewportSize)
                 var n = firstLine
                 var cursor = 0
                 for (i in first..last) {
@@ -168,8 +169,8 @@ fun CodeBox(
             }
             .padding(start = if (hex) 20.dp else gutter + 14.dp, end = 16.dp)
     // Scroll the gutter and source together, keeping the editor frame fixed.
-    val viewport = if (scriptScroll != null) Modifier.verticalScroll(scriptScroll) else Modifier
-    Box(modifier.fillMaxWidth().then(outer).then(viewport), propagateMinConstraints = scriptScroll != null) {
+    val viewport = if (editorScroll != null) Modifier.verticalScroll(editorScroll) else Modifier
+    Box(modifier.fillMaxWidth().then(outer).then(viewport), propagateMinConstraints = editorScroll != null) {
         if (set != null && current != null) {
             BasicTextField(
                 current,

@@ -1,6 +1,6 @@
 # AxiomCap 0.1
 
-Android 网络调试工具，支持在手机上抓取流量、[分析会话](#在手机上分析会话)、暂停 HTTP 交换、修改放行、[用 JavaScript 改写报文](#javascript-脚本)、独立重放和设置联网规则。面向已获授权的应用与服务。当前交互见[抓包工作区](docs/design/CAPTURE-FIRST.md)，验证范围见[验收记录](docs/validation.md)。[设计稿 V1](docs/design/AxiomCap-UI-V1.pdf) 和[原设计规范](docs/design/UI-SPEC.md) 保留作历史参考。
+Android 网络调试工具，支持在手机上抓取流量、[分析会话](#在手机上分析会话)、暂停 HTTP 交换、修改放行、[快速改包](#快速改包)、[用 JavaScript 改写报文](#javascript-脚本)、独立重放和设置联网规则。面向已获授权的应用与服务。当前交互见[抓包工作区](docs/design/CAPTURE-FIRST.md)，验证范围见[验收记录](docs/validation.md)。[设计稿 V1](docs/design/AxiomCap-UI-V1.pdf) 和[原设计规范](docs/design/UI-SPEC.md) 保留作历史参考。
 
 ## 快速体验
 
@@ -39,6 +39,19 @@ Android 网络调试工具，支持在手机上抓取流量、[分析会话](#�
 全文搜索是当前会话的内存快照，与列表条件叠加。新增记录或内容变化后点 **重新搜索**。只检索已保留的可读文本，包含支持的解压预览，跳过常见敏感头的值、二进制及未解析的离线 HTTP 片段。URL、正文和备注本身仍可能包含敏感信息。导出已有存档时使用上次保存的版本，默认不包含备注，需单独开启 **包含备注**。
 
 这些交互参考了 Burp Suite 的 [HTTP 历史筛选](https://portswigger.net/burp/documentation/desktop/tools/proxy/http-history/filter-settings)、[Inspector](https://portswigger.net/burp/documentation/desktop/tools/inspector)、[Comparer](https://portswigger.net/burp/documentation/desktop/tools/comparer) 和 [Decoder](https://portswigger.net/burp/documentation/desktop/tools/decoder)。
+
+## 快速改包
+
+1. 打开一条 HTTP 记录，点 **请求预览 → ⋮ → 快速改包**。也可以从 **抓包 → ⋮ → 快速改包** 或 **分析 → 快速改包** 进入，点 **原始报文** 选一条内存记录或使用内置样本。
+2. 在 **请求**、**响应** 两页直接修改正文和头部值。点正文右侧的展开图标可全屏编辑。切换页签会保留两边的修改，点 **还原** 或头部旁的回转箭头可撤销单项修改。
+3. 点 **离线试跑**，对比当前页的 **原始** 和 **试跑后**。试跑只处理副本，不发请求。点 **保存为插件**，核对修改摘要、名称和匹配范围，再点 **保存插件**。由记录新建时会预填应用、方法、主机和路径，路径忽略查询参数。
+4. 在 **JavaScript 脚本** 列表开启插件并确认。请求和响应共用一个开关，修改后保存会自动停用。再次打开时可以直接编辑已保存的内容，或选择原始报文试跑。
+
+**正文按整段替换**。例如把内置响应中 Lime 的库存从 12 改为 9，启用后匹配的响应都会交付修改后的完整商品列表。清空输入框会把正文替换为空。只改头部时，每次请求或响应仍使用自己的正文。
+
+**头部逐条替换**。例如只改第二条 `X-Tag`，就只替换以后报文中的第二条同名头，其他值保持不变。缺少该条时跳过。常见敏感头和传输字段由引擎保留。插件只保存匹配条件、改过的整段正文、改过的头部及生成的脚本。保存前请检查正文和自定义头中是否有敏感数据。
+
+点 **查看脚本** 可以查看和复制当前页生成的 JavaScript。插件只在有修改的阶段参与脚本匹配，执行顺序和限制见下节。如果只想改动 JSON 中的某个字段并保留其他动态值，点 **JavaScript 脚本 → 按规则改写**。这里也支持查找替换、增删头部、设置查询参数、修改同站点路径、请求方法和响应状态码。
 
 ## JavaScript 脚本
 
