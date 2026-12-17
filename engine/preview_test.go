@@ -177,6 +177,8 @@ func TestProtocolSamples(t *testing.T) {
 	}{
 		{"grpc-web-h2.http", "HTTPS/2", "gRPC-Web", "7"},
 		{"events-h3.http", "HTTPS/3", "SSE", ""},
+		{"items-before.http", "HTTPS/1.1", "", ""},
+		{"items-after.http", "HTTPS/1.1", "", ""},
 	} {
 		data, err := os.ReadFile("../tools/" + sample.name)
 		if err != nil {

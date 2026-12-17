@@ -3,57 +3,144 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
-import org.json.JSONArray
-import org.json.JSONTokener
 
-private fun Json.fields(tab: Int): Map<String, String> {
-    if (tab == 0) {
-        val url = optJSONObject("Request")?.str("URL") ?: return emptyMap()
-        val uri = url.toUri()
-        return uri.queryParameterNames.associateWith {
-            uri.getQueryParameters(it).joinToString(", ")
+@Composable
+fun RecordComparer(app: CapApp, first: Json?, close: () -> Unit) {
+    var a by remember { mutableStateOf(first) }
+    var b by remember { mutableStateOf<Json?>(null) }
+    var choosing by remember { mutableIntStateOf(if (first == null) 0 else 1) }
+    if (choosing >= 0) {
+        val left = choosing == 0
+        val other = if (left) b else a
+        key(choosing) {
+            ComparePicker(
+                app, if (left) "A" else "B", other,
+                back = {
+                    when {
+                        a != null && b != null -> choosing = -1
+                        first == null && !left -> choosing = 0
+                        else -> close()
+                    }
+                },
+            ) { record ->
+                if (left) a = record else b = record
+                choosing = if (b == null) 1 else -1
+            }
+        }
+        return
+    }
+    val before = a ?: return
+    val after = b ?: return
+    Page(
+        "记录对比",
+        close,
+        action = {
+            Link("交换", icon = Glyph.Compare) {
+                a = after
+                b = before
+            }
+        },
+    ) {
+        ComparisonTable(before, after, replay = false) {
+            CompareSource(app, before, "A") { choosing = 0 }
+            CompareSource(app, after, "B") { choosing = 1 }
         }
     }
-    val m = optJSONObject("Response") ?: return emptyMap()
-    if (tab == 1) {
-        return buildMap {
-            for (group in listOf("Headers", "Trailers")) {
-                val fields = m.optJSONObject(group) ?: continue
-                val prefix = if (group == "Trailers") "尾部 · " else ""
-                fields.keys().asSequence().forEach { k ->
-                    put(prefix + k, if (k.lowercase() in sensitiveHeaders) "••••••" else fields.str(k))
+}
+
+@Composable
+private fun ComparePicker(
+    app: CapApp,
+    slot: String,
+    other: Json?,
+    back: () -> Unit,
+    choose: (Json) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val current = app.viewedSession
+    val candidates = remember(app.rows, other) {
+        app.rows.filter { it.http() && !it.ticket() && it.str("ID") != other?.str("ID") }
+    }
+    var all by remember { mutableStateOf(candidates.none { it.str("Session") == current }) }
+    val choices = remember(query, candidates, all, current) {
+        val filter = RecordFilter(query = query)
+        candidates.filter { (all || it.str("Session") == current) && filter.matches(it, 0) }
+    }
+    var loading by remember { mutableStateOf(false) }
+    var issue by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    Page("选择记录 $slot", back) {
+        if (other != null) CompareSource(app, other, if (slot == "A") "B" else "A")
+        Gap(12)
+        Search(query, "搜索路径、域名或备注", Modifier.gutter().fillMaxWidth()) { query = it }
+        Gap(12)
+        Box(Modifier.gutter()) {
+            Segments(listOf("当前会话", "所有内存记录"), if (all) 1 else 0, 40) { all = it == 1 }
+        }
+        Note("选择一条 HTTP 记录进行本地对比。可先在历史中打开其他会话。")
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (issue.isNotEmpty()) Note(issue, true)
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (choices.isEmpty()) item {
+                Empty(Glyph.Compare, "没有可选的记录", "需要两条不同的 HTTP 记录，等待处理的断点不参与对比。")
+            }
+            items(choices, key = { it.str("ID") }) { row ->
+                CompareSource(app, row, "") {
+                    if (!loading) {
+                        loading = true
+                        scope.launch {
+                            try {
+                                val record = withContext(Dispatchers.Default) {
+                                    Bridge.invoke("detail", "ID" to row.str("ID"))
+                                }
+                                choose(record)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                issue = e.message ?: "读取记录失败"
+                            } finally {
+                                loading = false
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-    val data = m.body()
-    if (data.isEmpty()) return mapOf("正文" to "0 B")
-    val text = m.formattedBody(data)
-    if (!validJson(text)) return mapOf("正文" to text.take(500))
-    val values = linkedMapOf<String, String>()
-    fun flatten(path: String, value: Any) {
-        if (values.size >= 500) return
-        when {
-            value is Json && value.length() > 0 ->
-                value.keys().asSequence().forEach { k ->
-                    flatten(if (path == "") k else "$path.$k", value.get(k))
-                }
-            value is JSONArray && value.length() > 0 ->
-                for (i in 0 until value.length()) flatten("$path[$i]", value.get(i))
-            else ->
-                values[path.ifBlank { "正文" }] =
-                    if (value is String) Json.quote(value) else value.toString()
+}
+
+@Composable
+private fun CompareSource(app: CapApp, x: Json, slot: String, click: (() -> Unit)? = null) {
+    HLine(Modifier.fillMaxWidth().recordMark(x).tap(click).gutter().padding(vertical = 10.dp)) {
+        if (slot.isNotEmpty()) Pill(slot, color = if (slot == "A") Danger else Green)
+        Column(Modifier.weight(1f)) {
+            HLine(space = 7) {
+                Label(x.str("Method").ifBlank { "HTTP" }, color = x.methodColor(), mono = true)
+                Label(x.str("Path").ifEmpty { x.title() }, Modifier.weight(1f), mono = true, lines = 2)
+                Label(x.clientCode().takeIf { it > 0 }?.toString() ?: "—", mono = true)
+            }
+            Gap(3)
+            Label(
+                x.str("Origin").ifEmpty { x.title() } + "  ·  " + app.number(x) + "  ·  " +
+                    stamp(x.optLong("At"), "MM-dd HH:mm:ss"),
+                size = 12, color = Muted, lines = 2,
+            )
+            if (slot.isEmpty() && x.str("Comment").isNotEmpty())
+                Label(x.str("Comment"), size = 13, color = Body, lines = 1)
         }
+        if (click != null) IconLine(Glyph.ChevronRight, Faint, 16)
     }
-    flatten("", JSONTokener(text).nextValue())
-    return values
+    DividerLine()
 }
 
 @Composable
@@ -65,13 +152,6 @@ fun Comparison(
     detail: () -> Unit,
     edit: () -> Unit,
 ) {
-    var tab by remember { mutableIntStateOf(2) }
-    var only by remember { mutableStateOf(true) }
-    val fields by
-        produceState<Pair<Map<String, String>, Map<String, String>>?>(null, parent, x, tab) {
-            value =
-                withContext(Dispatchers.Default) { parent?.fields(tab).orEmpty() to x.fields(tab) }
-        }
     PreviewPage(
         app,
         "重放对比",
@@ -87,100 +167,187 @@ fun Comparison(
             )
         },
     ) {
-        LazyColumn {
-            item {
-                RequestTitle(app, x)
-                DividerLine(false)
-                if (parent == null) Note("原记录不在当前内存中。", true)
-                if (x.str("State") != "已完成") Note(x.str("State") + "  " + x.str("Note"), true)
+        ComparisonTable(parent, x, replay = true, detail = detail) {
+            RequestTitle(app, x)
+            DividerLine(false)
+            if (parent == null) Note("原记录不在当前内存中。", true)
+            if (x.str("State") != "已完成") Note(x.str("State") + "  " + x.str("Note"), true)
+        }
+    }
+}
+
+@Composable
+private fun ComparisonTable(
+    a: Json?,
+    b: Json,
+    replay: Boolean,
+    detail: (() -> Unit)? = null,
+    heading: @Composable () -> Unit,
+) {
+    var response by remember {
+        mutableStateOf(replay || a?.comparisonMessage(true, false) != null || b.comparisonMessage(true, false) != null)
+    }
+    var part by remember { mutableStateOf(if (response) ComparePart.BODY else ComparePart.PARAMETERS) }
+    var only by remember { mutableStateOf(true) }
+    var edited by remember { mutableStateOf(false) }
+    val before = a?.comparisonMessage(response, edited)
+    val after = b.comparisonMessage(response, edited)
+    val data by key(before, after, part) {
+        produceState<Differences?>(null) {
+            value = withContext(Dispatchers.Default) { compareMessages(before, after, part) }
+        }
+    }
+    val labels = if (replay) "原记录" to "重放" else "A" to "B"
+    val tabs = if (response) listOf("响应头", "响应正文", "原始字节")
+        else listOf("请求参数", "请求头", "请求正文", "原始字节")
+    val offset = if (response) 1 else 0
+    val versionKey = if (response) "Delivered" else "Sent"
+    val versions = listOfNotNull(a, b).any {
+        !it.isNull(versionKey) && (!response || !it.isNull("Response"))
+    }
+    var expanded by remember(before, after, part) { mutableStateOf<FieldDiff?>(null) }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            heading()
+            if (response) {
+                fun timing(x: Json?) = if (x == null || x.str("Source") == "离线明文") "—"
+                    else "${x.optLong("Duration")} ms"
                 listOf(
-                        Triple(
-                            "响应",
-                            if (parent == null) "原记录" else "原记录 " + app.number(parent),
-                            "重放",
-                        ),
-                        Triple("状态码", parent?.status(), x.status()),
-                        Triple(
-                            "耗时",
-                            parent?.let { "${it.optLong("Duration")} ms" },
-                            "${x.optLong("Duration")} ms",
-                        ),
-                        Triple(
-                            "正文大小",
-                            parent?.let { bytes(it.optLong("Size")) },
-                            bytes(x.optLong("Size")),
-                        ),
-                    )
-                    .forEachIndexed { i, (field, a, b) ->
-                        HLine(Modifier.gutter().heightIn(min = 46.dp)) {
-                            Label(field, Modifier.weight(.75f), color = Muted)
-                            Label(a ?: "—", Modifier.weight(1f), mono = i != 0, lines = 2)
-                            Label(b, Modifier.weight(1f), mono = i != 0, lines = 2)
-                        }
-                        DividerLine()
+                    Triple("响应", labels.first, labels.second),
+                    Triple("状态码", before?.status(), after?.status()),
+                    Triple("耗时", timing(a), timing(b)),
+                    Triple("正文大小", before?.let { bytes(it.optLong("Size")) }, after?.let { bytes(it.optLong("Size")) }),
+                ).forEachIndexed { i, (field, left, right) ->
+                    HLine(Modifier.gutter().heightIn(min = 37.dp)) {
+                        Label(field, Modifier.weight(.75f), 13, Muted)
+                        Label(left ?: "—", Modifier.weight(1f), 13, mono = i != 0, lines = 2)
+                        Label(right ?: "—", Modifier.weight(1f), 13, mono = i != 0, lines = 2)
                     }
-                Tabs(listOf("请求参数", "响应头", "响应正文"), tab) { tab = it }
-            }
-            val pair = fields
-            if (pair != null) {
-                val (before, after) = pair
-                val keys = before.keys + after.keys
-                val diff = keys.filter { before[it] != after[it] }
-                val visible = if (only) diff else keys.toList()
-                item {
-                    Section("${diff.size} 处变化", "仅看差异") { Toggle(only, "仅看差异") { only = it } }
-                    if (
-                        tab == 2 &&
-                            (x.optBoolean("Partial") || parent?.optBoolean("Partial") == true)
-                    )
-                        Note("内容不完整，仅比较已采集部分。", true)
-                    if (tab == 1) Note("敏感头已遮盖。")
-                    if (tab == 2 && (before.size >= 500 || after.size >= 500)) Note("仅比较前 500 个字段。")
-                    if (tab == 2 && "正文" in keys) Note("文本仅预览前 500 字符，二进制内容请查看记录详情。")
-                    HLine(
-                        Modifier.fillMaxWidth().background(Base).gutter().padding(vertical = 6.dp)
-                    ) {
-                        Label("字段", Modifier.weight(1f), 13, Muted)
-                        Label("原值 / 重放值", size = 13, color = Muted)
-                    }
-                    if (visible.isEmpty()) Note("没有可显示的字段差异。")
-                }
-                items(visible) { key ->
-                    val changed = before[key] != after[key]
-                    Column(Modifier.gutter().padding(vertical = 10.dp)) {
-                        Label(key, color = Body, mono = true)
-                        Gap(6)
-                        HLine {
-                            Box(Modifier.weight(1f)) {
-                                Label(
-                                    before[key] ?: "—",
-                                    Modifier.background(if (changed) Rose else Base, Soft)
-                                        .padding(5.dp),
-                                    14,
-                                    if (changed) Danger else Body,
-                                    mono = true,
-                                )
-                            }
-                            IconLine(Glyph.ArrowRight, Faint, 16)
-                            Box(Modifier.weight(1f)) {
-                                Label(
-                                    after[key] ?: "—",
-                                    Modifier.background(if (changed) Pale else Base, Soft)
-                                        .padding(5.dp),
-                                    14,
-                                    if (changed) Green else Body,
-                                    mono = true,
-                                )
-                            }
-                        }
-                    }
-                    DividerLine()
                 }
             }
+            Gap(10)
+            Box(Modifier.gutter()) {
+                Segments(listOf("请求", "响应"), if (response) 1 else 0, 40) {
+                    response = it == 1
+                    if (response && part == ComparePart.PARAMETERS) part = ComparePart.BODY
+                    edited = false
+                }
+            }
+            if (versions) {
+                val label = if (response) "比较实际交付版本" else "比较实际发送版本"
+                HLine(Modifier.gutter()) {
+                    Label(label, Modifier.weight(1f), color = Body)
+                    Toggle(edited, label) { edited = it }
+                }
+            }
+            if (response && listOfNotNull(a, b).any { it.isNull("Response") && !it.isNull("Delivered") })
+                Note("无上游响应的记录使用本地交付版本。")
+            Tabs(tabs, part.ordinal - offset) { part = ComparePart.entries[it + offset] }
+        }
+        val result = data
+        if (result == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        else {
+            val changed = result.fields.filter { it.changed }
+            val visible = if (only) changed else result.fields
+            val byteMode = result.byteChanges != null
             item {
-                Gap(12)
-                InfoRow("查看重放请求与响应", "记录详情", click = detail)
+                val count = if (byteMode) "${result.byteChanges} 字节不同" else "${changed.size} 处变化"
+                Section(count, "仅看差异") { Toggle(only, "仅看差异") { only = it } }
+                result.notices.forEach { Note(it) }
+                if (visible.isEmpty()) Note(if (result.fields.isEmpty()) "没有可比较的内容。" else "已比较的内容没有差异。")
+                else
+                    HLine(Modifier.fillMaxWidth().background(Base).gutter().padding(vertical = 7.dp)) {
+                        Label(if (byteMode) "字节偏移" else "字段", Modifier.weight(1f), 13, Muted)
+                        Label("${labels.first}  →  ${labels.second}", size = 13, color = Muted)
+                    }
+            }
+            items(visible) { field -> DifferenceRow(field, byteMode) { expanded = field } }
+        }
+        item {
+            Gap(12)
+            if (detail != null) InfoRow("查看重放请求与响应", "记录详情", click = detail)
+            Gap(12)
+        }
+    }
+    expanded?.let { f ->
+        Sheet("差异详情", { expanded = null }) {
+            Label(f.name, Modifier.gutter(), mono = true)
+            listOf(labels.first to f.a, labels.second to f.b).forEach { (label, value) ->
+                Section(label) { if (value != null) CopyTextButton("复制$label", value) }
+                BodyText(value ?: "—")
             }
         }
     }
+}
+
+@Composable
+private fun DifferenceRow(field: FieldDiff, bytes: Boolean, expand: () -> Unit) {
+    val a = field.a
+    val b = field.b
+    val long = maxOf(a?.length ?: 0, b?.length ?: 0) > 96 || a?.contains('\n') == true || b?.contains('\n') == true
+    Column(Modifier.fillMaxWidth().clickable(onClick = expand).gutter().padding(vertical = 10.dp)) {
+        HLine {
+            Label(field.name, Modifier.weight(1f), color = Body, mono = true, lines = 3)
+            if (long) Label("展开", size = 12, color = Active)
+        }
+        Gap(6)
+        if (bytes || long) {
+            DiffValue(a, b, Danger, Rose, bytes, Modifier.fillMaxWidth())
+            Gap(4)
+            DiffValue(b, a, Green, Pale, bytes, Modifier.fillMaxWidth())
+        } else HLine {
+            DiffValue(a, b, Danger, Rose, false, Modifier.weight(1f))
+            IconLine(Glyph.ArrowRight, Faint, 16)
+            DiffValue(b, a, Green, Pale, false, Modifier.weight(1f))
+        }
+    }
+    DividerLine()
+}
+
+@Composable
+private fun DiffValue(
+    value: String?,
+    other: String?,
+    color: Color,
+    background: Color,
+    bytes: Boolean,
+    modifier: Modifier,
+) {
+    val changed = value != other
+    val line = remember(value, other, bytes, color) {
+        buildAnnotatedString {
+            val style = SpanStyle(color = color, fontWeight = FontWeight.SemiBold)
+            if (value == null) append("—")
+            else if (value.isEmpty()) append("（空）")
+            else if (bytes) {
+                append(value)
+                for (i in value.indices step 3) {
+                    if (other == null || !other.regionMatches(i, value, i, 2))
+                        addStyle(style, i, i + 2)
+                }
+            } else {
+                val start = if (other == null || !changed) 0 else value.commonPrefixWith(other).length
+                var cut = if (value.length > 160) (start - 30).coerceIn(0, value.length - 120) else 0
+                if (cut > 0 && value[cut].isLowSurrogate()) cut--
+                var end = minOf(value.length, cut + 160)
+                if (end < value.length && value[end].isLowSurrogate()) end--
+                if (cut > 0) append("…")
+                val offset = length
+                append(value.substring(cut, end))
+                if (end < value.length) append("…")
+                if (changed && start < end) {
+                    val last = value.length - value.drop(start).commonSuffixWith(other.orEmpty().drop(start)).length
+                    if (last > start) addStyle(style, offset + start - cut, offset + minOf(end, last) - cut)
+                }
+            }
+        }
+    }
+    Text(
+        line,
+        modifier.background(if (changed) background else Base, Soft).padding(6.dp),
+        color = if (changed) Ink else Body,
+        fontSize = 14.sp,
+        lineHeight = 21.sp,
+        fontFamily = Mono,
+    )
 }

@@ -1,6 +1,28 @@
 # 0.1 验收记录
 
-以下结果限于所列样本，对应[设计验收场景](../.dev/03-acceptance.md)。
+以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
+
+## 会话分析和重放草稿
+
+2026-12-17。按[离线体验步骤](../README.md#不联网试一次)在 Android 12 上从系统文件选择器导入两份样本。跨会话对比准确显示 `items[1].stock` 从 12 变为 9。检查器保留两个 `tag`、无等号的 `flag` 和空值 `empty=`。将 `state` 的解码值继续用 Base64 解码，得到 `{"page":1}`。搜索 `Lime` 后全屏正文定位至对应字段。
+
+| 环境 | 结果 |
+| --- | --- |
+| macOS arm64，Go 1.26.5 | `go mod tidy -diff`、`go mod verify`、`go vet ./...` 通过。65 项测试及 1 个模糊测试的种子用例全部通过 5 轮随机顺序竞态检查，无跳过。 |
+| Pixel 6，Android 12，4 KiB 页 | 开启下节所述的专用 Root 测试环境，48 项仪器测试全部通过。另在设备上直接执行 8 项 ARM64 引擎测试，全部通过。 |
+| Pixel 10，Android 17，16 KiB 页 | 默认仪器测试 46 项通过，2 项 Root 用例按条件跳过。另在设备上直接执行 8 项 ARM64 引擎测试，全部通过。 |
+| 构建 | Debug、测试 APK 和未签名 Release 构建成功。app 与 probe 的 Debug Lint 无问题。Debug 和测试包通过签名验证。两种应用构建均通过 `zipalign -c -P 16 4`，arm64-v8a 与 x86_64 的引擎库、TUN 辅助程序均通过 16 KiB 段对齐检查，同架构文件在两种构建中校验和一致。 |
+
+[15 项新增仪器测试](../app/src/androidTest/java/dev/axiomcap/AnalysisTest.kt)覆盖搜索范围与隐私、匹配消息和修改版本导航、压缩 JSON 原文定位、跨页查找、标注保存与导出、站点归并、字段和字节差异、参数与编解码、独立草稿和容量清理。使用回环服务确认保存副本、取消发送均不产生请求，确认发送后只收到一次修改后的请求，结果归入原会话。另在 360dp 宽、字体倍率 1.15 的环境检查搜索面板和编解码的键盘交互。
+
+原生测试见[历史与检索](../engine/history_test.go)和[编解码](../engine/decoder_test.go)，包括装入 501 条记录后仅返回保留的 500 条、并发更新保留用户备注、拒绝超限的解压结果。复验新增应用用例时，在专用模拟器上安装 Debug 与测试 APK，指定其 `ANDROID_SERIAL` 后执行以下命令。
+
+```sh
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.AnalysisTest dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
+(cd engine && go test -race -shuffle=on -count=5 ./...)
+```
+
+**边界与观察**　本轮使用只读模拟器，没有在实体设备验证。开发初期在 Android 12 一次冷启动回归中，应用选择器测试结束销毁 Activity 时曾出现 Compose `SlotWriter` 越界异常。连续 5 轮 `ObserverTest`、后续完整回归及最终构建上额外 11 次进程冷启动复测（Android 12 上 8 次、Android 17 上 3 次）均未复现，根因尚未确认。
 
 ## Root 透明代理的 UDP 和 HTTP/3
 

@@ -79,6 +79,7 @@ fun Traffic(
     change: (String) -> Unit,
     filter: () -> Unit,
     importSample: () -> Unit,
+    analyze: (AnalysisTool) -> Unit,
     pickTarget: () -> Unit = {},
     openCertificate: () -> Unit = {},
 ) {
@@ -99,7 +100,7 @@ fun Traffic(
                 }
             if (!app.debug && !app.reviewing) {
                 AppBar("抓包") {
-                    CaptureMenu(app, openMethod, openCertificate, false)
+                    CaptureMenu(app, openMethod, openCertificate, false, analyze)
                 }
                 Idle(app, change, importSample, pickTarget, openMethod, openCertificate)
                 return
@@ -132,8 +133,9 @@ fun Traffic(
                         )
                     }
                     TinyButton(Glyph.Search, "搜索记录") { searching = true }
+                    AnalysisLink { analyze(AnalysisTool.MENU) }
                 }
-                CaptureMenu(app, openMethod, openCertificate, true, showRate) { showRate = !showRate }
+                CaptureMenu(app, openMethod, openCertificate, true, analyze, showRate) { showRate = !showRate }
             }
             if (app.debug) {
                 CaptureStatus(app, showRate && setup.capabilities.supportsRate) { change("off") }
@@ -163,13 +165,16 @@ fun Traffic(
         }
         if ((if (searching) app.filter.copy(query = "") else app.filter) != RecordFilter())
             HLine(Modifier.fillMaxWidth().background(Base).gutter()) {
-                val scope = app.filter.host.ifBlank { "已筛选" }
+                val scope = app.filter.label
                 Label(
-                    "$scope  ·  ${matches.size} 条记录",
+                    if (app.filter.text != null || scope.length > 20) scope else "$scope  ·  ${matches.size} 条记录",
                     Modifier.weight(1f),
                     color = Active,
                     lines = 1,
                 )
+                if (app.filter.text != null || scope.length > 20)
+                    Label("${matches.size} 条", color = Active)
+                if (app.filter.text != null) Link("重新搜索") { analyze(AnalysisTool.SEARCH) }
                 Link("重置") { app.filter = RecordFilter() }
             }
         if (!history && app.dropped > 0) Note("内存容量有限，已移出 ${app.dropped} 条记录", true)
@@ -227,7 +232,7 @@ fun Traffic(
                     }
                 }
             items(matches, key = { it.str("ID") }, contentType = { "traffic" }) {
-                TrafficRow(app, it, multi)
+                TrafficRow(app, it, multi, app.filter.text?.hits?.get(it.str("ID")))
             }
         }
     }
@@ -239,6 +244,7 @@ private fun CaptureMenu(
     openMethod: () -> Unit,
     openCertificate: () -> Unit,
     showOptions: Boolean,
+    analyze: (AnalysisTool) -> Unit,
     showRate: Boolean = true,
     toggleRate: () -> Unit = {},
 ) {
@@ -246,6 +252,24 @@ private fun CaptureMenu(
     Box {
         TinyButton(Glyph.EllipsisVertical, "更多操作") { open = true }
         DropdownMenu(open, { open = false }) {
+            if (!showOptions && app.replayDrafts.isNotEmpty())
+                DropdownMenuItem(
+                    text = { Label("重放草稿") },
+                    leadingIcon = { IconLine(Glyph.Pencil) },
+                    onClick = {
+                        open = false
+                        analyze(AnalysisTool.DRAFTS)
+                    },
+                )
+            if (!showOptions)
+                DropdownMenuItem(
+                    text = { Label("编解码") },
+                    leadingIcon = { IconLine(Glyph.Code) },
+                    onClick = {
+                        open = false
+                        analyze(AnalysisTool.DECODER)
+                    },
+                )
             if (showOptions) {
                 DropdownMenuItem(
                     text = { Label("抓包方式") },
@@ -330,7 +354,7 @@ private fun Stopped(app: CapApp, id: String) {
                 when {
                     saving -> "保存中"
                     !saved -> "仅在内存"
-                    dirty -> "有新记录"
+                    dirty -> "有未保存更改"
                     else -> "已保存"
                 }
             Label(elapsed(app.started, app.stopped) + " · " + status, size = 12, color = Muted)
@@ -519,7 +543,30 @@ private fun CaptureStatus(app: CapApp, showRate: Boolean, stop: () -> Unit) {
 }
 
 @Composable
-fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false) {
+fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false, hit: TextHit? = null) {
+    var annotating by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().recordMark(x)
+            .combinedClickable(
+                onLongClickLabel = "标记与备注",
+                onLongClick = { annotating = true },
+                onClick = { app.selected = x.str("ID") },
+            )
+    ) {
+        TrafficData(app, x, multi)
+        if (x.str("Comment").isNotEmpty() && hit?.field != "comment")
+            HLine(Modifier.gutter().padding(bottom = 8.dp), 6) {
+                IconLine(Glyph.Pencil, Muted, 13)
+                Label(x.str("Comment"), Modifier.weight(1f), 13, Body, lines = 1)
+            }
+        if (hit != null) SearchExcerpt(hit)
+    }
+    DividerLine()
+    if (annotating) AnnotationSheet(app, x) { annotating = false }
+}
+
+@Composable
+private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
     val code = x.clientCode()
     val deliveredCode = x.deliveredCode()
     val state = x.str("State")
@@ -534,7 +581,6 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false) {
         }
     HLine(
         Modifier.fillMaxWidth()
-            .clickable { app.selected = x.str("ID") }
             .heightIn(min = 60.dp)
             .gutter()
             .padding(vertical = 7.dp),
@@ -571,6 +617,7 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false) {
         }
         Column(horizontalAlignment = Alignment.End) {
             HLine(space = 4) {
+                if (x.str("ID") in app.replayDrafts) Label("草稿", size = 12, color = Blue)
                 if (x.modified()) Label("已修改", size = 12, color = Active)
                 if (x.str("Parent") != "") Label("重放", size = 12, color = Active)
                 when {
@@ -618,5 +665,4 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false) {
             )
         }
     }
-    DividerLine()
 }

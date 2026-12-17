@@ -1,0 +1,9 @@
+GET /v2/items?run=before&state=eyJwYWdlIjoxfQ%3D%3D&tag=tea&tag=ice&flag&empty= HTTP/1.1
+Host: shop.example.test
+Accept: application/json
+
+HTTP/1.1 200 OK
+Content-Type: application/json
+Connection: close
+
+{"items":[{"name":"Pine","stock":4},{"name":"Lime","stock":12}]}

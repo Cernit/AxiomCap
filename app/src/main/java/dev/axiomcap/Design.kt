@@ -41,6 +41,7 @@ val Shade = Color(0xffefefee)
 val Accent = Color(0xffff5523)
 val Active = Color(0xffc33d10)
 val Wash = Color(0xfffff0e7)
+val ColorMatch = Color(0xffffd1b8)
 val Danger = Color(0xffba332a)
 val Rose = Color(0xfffcece9)
 val RedLine = Color(0xffe5b4b0)
@@ -529,8 +530,8 @@ fun Confirm(
 fun Sheet(
     title: String,
     close: () -> Unit,
-    scrollable: Boolean = true,
     modifier: Modifier = Modifier,
+    scrollable: Boolean = true,
     footer: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {

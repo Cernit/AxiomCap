@@ -1,0 +1,555 @@
+package dev.axiomcap
+
+import android.util.Base64
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.espresso.Espresso
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class AnalysisTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    private val app get() = ui.activity.application as CapApp
+    private val session = UUID.randomUUID().toString()
+    private val now = System.currentTimeMillis()
+
+    private fun sync(job: suspend () -> Unit) = runBlocking {
+        withContext(Dispatchers.Main) { job() }
+    }
+
+    private fun waitText(value: String, substring: Boolean = false) {
+        ui.waitUntil(8000) {
+            ui.onAllNodesWithText(value, substring = substring).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun tap(value: String) {
+        waitText(value)
+        ui.onNodeWithText(value).performClick()
+    }
+
+    private fun msg(body: String, type: String = "application/json") = json(
+        "Headers" to json("Content-Type" to JSONArray().put(type)),
+        "Body" to Base64.encodeToString(body.toByteArray(), Base64.NO_WRAP),
+        "Size" to body.toByteArray().size,
+    )
+
+    private fun row(index: Int, path: String, payload: String, code: Int = 200, port: Int = 443): Json {
+        val url = "https://api.example.test:$port$path"
+        val request = msg("q=old+value&q=%2B&flag&empty=", FORM_TYPE)
+            .put("Method", "POST").put("URL", url)
+        request.getJSONObject("Headers").put("Cookie", JSONArray().put("name=private-cookie; next=hidden"))
+        val response = msg(payload).put("Code", code)
+        response.getJSONObject("Headers").put("Set-Cookie", JSONArray().put("foo=cookie-value; Path=/"))
+        return json(
+            "ID" to "${index}analysis$session",
+            "Session" to session, "At" to now + index,
+            "Host" to "api.example.test", "Method" to "POST", "Path" to path,
+            "Protocol" to "HTTPS/2", "Code" to code, "State" to "已完成",
+            "Duration" to (10L * index), "Source" to "本地 VPN",
+            "CanReplay" to true, "Request" to request, "Response" to response,
+            "Size" to response.optLong("Size"),
+        )
+    }
+
+    private val pathA = "/items?page=1"
+    private val pathB = "/items?page=2"
+    private val pathC = "/other?data=eyJhIjoxfQ%3D%3D"
+    private fun seed(additional: List<Json> = emptyList()) {
+        val rows = listOf(
+            row(1, pathA, """{"items":["oak","lime"]}"""),
+            row(2, pathB, """{"items":["oak","pine"]}""", 503),
+            row(3, pathC, """{"items":["rice"]}""", port = 8443),
+        ) + additional
+        val file = File.createTempFile("review", ".json", ui.activity.cacheDir)
+        try {
+            file.writeText(json("Version" to 1, "Rows" to JSONArray(rows)).toString())
+            Bridge.invoke("open", "Path" to file.path)
+        } finally {
+            file.delete()
+        }
+        sync {
+            app.refresh()
+            app.filterSession = session
+            app.filter = RecordFilter()
+            app.category = 0
+            app.tab = 0
+            app.selected = ""
+        }
+        waitText(additional.lastOrNull()?.str("Path") ?: pathA)
+    }
+
+    @After
+    fun clean() {
+        ui.runOnIdle {
+            app.selected = ""
+            app.filterSession = ""
+            app.tab = 0
+            app.remove(session)
+        }
+        ui.waitUntil(5000) { app.rows.none { it.str("Session") == session } }
+    }
+
+    @Test
+    fun searchFiltersMaskedHeadersAndNavigatesInDisplayOrder() {
+        seed()
+        assertTrue(TextQuery("private-cookie", "headers").search(session).hits.isEmpty())
+        assertTrue(TextQuery("cookie-value").search(session).hits.isEmpty())
+        assertEquals(3, TextQuery("q=old+value", "requestBody").search(session).hits.size)
+        assertEquals(0, TextQuery("OAK", "responseBody", caseSensitive = true).search(session).hits.size)
+        tap("分析")
+        tap("全文搜索")
+        tap("响应正文")
+        ui.onNodeWithContentDescription("正则表达式").performClick()
+        val term = ui.onNodeWithContentDescription("输入要查找的内容")
+        term.performTextReplacement("[")
+        Espresso.closeSoftKeyboard()
+        tap("搜索并筛选")
+        waitText("正则表达式无效", true)
+        term.performTextReplacement("O.k")
+        Espresso.closeSoftKeyboard()
+        tap("搜索并筛选")
+        waitText("搜索「O.k」")
+        ui.onNodeWithText("2 条").assertExists()
+        ui.onNodeWithText(pathC).assertDoesNotExist()
+        tap(pathB)
+        waitText("请求预览")
+        ui.onNodeWithText("响应").assertIsSelected()
+        ui.onNodeWithContentDescription("下一条记录").performClick()
+        waitText(pathA)
+        ui.onNodeWithContentDescription("下一条记录").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("关闭预览").performClick()
+        tap("重新搜索")
+        tap("移除条件")
+        waitText(pathC)
+    }
+
+    @Test
+    fun searchOpensTheMatchedStreamMessageAndResponseHeaders() {
+        val messages = JSONArray()
+        repeat(20) { i ->
+            messages.put(msg(if (i == 2) "needle frame" else "frame $i", "text/plain")
+                .put("At", now + i).put("Kind", "文本"))
+        }
+        val socket = row(4, "/live", "", 101)
+            .put("Application", "WebSocket").put("MessageCount", 26).put("Messages", messages)
+        seed(listOf(socket))
+        val match = TextQuery("needle", "messages").search(session)
+        assertEquals(9, match.hits.values.single().messageIndex)
+        sync { app.filter = RecordFilter(text = match) }
+        tap("/live")
+        waitText("needle frame")
+        ui.onNodeWithText("needle frame").assertIsDisplayed()
+        ui.onNodeWithContentDescription("关闭预览").performClick()
+        sync { app.filter = RecordFilter(text = TextQuery("Set-Cookie", "headers").search(session)) }
+        tap(pathB)
+        waitText("Set-Cookie")
+        ui.onNodeWithText("响应").assertIsSelected()
+        ui.onNodeWithText("••••••").assertIsDisplayed()
+        ui.onNodeWithText("cookie-value", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun searchAndInspectUseTheMatchingEditedVersion() {
+        val path = "/versions?set=initial"
+        val edited = row(4, path, "original response")
+        val sent = edited.getJSONObject("Request").copy()
+            .put("URL", "https://api.example.test/versions?set=updated")
+        edited.put("Sent", sent)
+            .put("Delivered", msg("delivered response", "text/plain").put("Code", 201))
+            .put("State", "已修改").put("RequestAction", "修改放行").put("ResponseAction", "修改放行")
+        seed(listOf(edited))
+        val matches = TextQuery("updated", "request").search(session)
+        sync { app.filter = RecordFilter(text = matches) }
+        tap(path)
+        waitText("updated")
+        tap("检查参数")
+        waitText("updated")
+        Espresso.pressBack()
+        tap("原始请求")
+        waitText("initial")
+        ui.onNodeWithContentDescription("关闭预览").performClick()
+        val response = TextQuery("delivered", "responseBody").search(session)
+        sync { app.filter = RecordFilter(text = response) }
+        tap(path)
+        waitText("delivered response")
+        ui.onNodeWithContentDescription("全屏").performScrollTo().performClick()
+        waitText("交付响应正文")
+        ui.onNodeWithContentDescription("在正文中查找").assertTextContains("delivered")
+        Espresso.pressBack()
+        tap("上游响应")
+        waitText("original response")
+        ui.onNodeWithText("delivered response").assertDoesNotExist()
+    }
+
+    @Test
+    fun annotationFilterArchiveAndExport() {
+        seed()
+        ui.onNodeWithText(pathA).performTouchInput { longClick() }
+        waitText("标记与备注")
+        ui.onNodeWithContentDescription("蓝色").performClick()
+        ui.onNodeWithContentDescription("填写备注").performTextReplacement("蓝色样本")
+        Espresso.closeSoftKeyboard()
+        tap("应用标记")
+        waitText("蓝色样本")
+        ui.onNodeWithContentDescription("筛选记录").performClick()
+        tap("标记与备注")
+        tap("蓝色")
+        tap("查看 1 条匹配记录")
+        waitText("蓝色  ·  1 条记录")
+        ui.onNodeWithText(pathB).assertDoesNotExist()
+        assertTrue(app.dirtySessions.contains(session))
+        tap("保存")
+        tap("保存到本机")
+        ui.waitUntil(5000) { session !in app.dirtySessions }
+        val saved = app.saved.first { it.session == session }
+        assertEquals(1, saved.meta?.annotations)
+        assertTrue(Session(session, emptyList(), saved, false).annotated)
+        val source = saved.file.readBytes()
+        val masked = exportCopy(source, true)
+        assertEquals(1, masked.comments)
+        assertFalse(String(masked.data).contains("蓝色样本"))
+        assertFalse(String(masked.data).contains("private-cookie"))
+        assertTrue(String(exportCopy(source, true, true).data).contains("蓝色样本"))
+        assertTrue(String(source).contains("private-cookie"))
+        Bridge.invoke("delete", "Session" to session)
+        Bridge.invoke("open", "Path" to saved.file.path)
+        sync { app.refresh() }
+        assertEquals("蓝色样本", app.filteredRows.single().str("Comment"))
+        val byNote = TextQuery("样本", "comment").search(session)
+        sync { app.filter = app.filter.copy(text = byNote) }
+        tap(pathA)
+        waitText("蓝色样本")
+        tap("蓝色样本")
+        tap("清空")
+        tap("应用标记")
+        ui.waitUntil(5000) { app.filteredRows.isEmpty() && session in app.dirtySessions }
+        assertTrue(app.filter.text!!.hits.isEmpty())
+        ui.onNodeWithContentDescription("关闭预览").performClick()
+        tap("更新")
+        tap("保存到本机")
+        ui.waitUntil(5000) { session !in app.dirtySessions }
+        assertEquals(0, app.saved.first { it.session == session }.meta?.annotations)
+        assertFalse(saved.file.readText().contains("蓝色样本"))
+    }
+
+    @Test
+    fun siteMapKeepsPortsAndGroupsOnlyQueryVariants() {
+        seed()
+        val rows = app.viewedRows
+        assertEquals(2, observedSites(rows, "", false).size)
+        assertEquals(2, observedSites(rows, "/items", true).single().routes.single().records.size)
+        assertEquals(listOf(pathA, pathB, pathC),
+            RecordFilter(mime = "application/json", order = RowOrder.OLDEST).select(rows, 0).map { it.str("Path") })
+        val site = SiteScope("https://api.example.test", "POST", "/items")
+        assertTrue(site.matches(rows.last()))
+        for (variant in listOf("/items/", "/items/sub", "/%69tems", "/items%2F"))
+            assertFalse(site.matches(rows.last().copy().put("Path", variant)))
+        tap("分析")
+        tap("站点地图")
+        waitText("2 个站点 · 2 个接口")
+        tap("https://api.example.test")
+        tap("/items")
+        waitText("POST /items  ·  2 条记录")
+        ui.onNodeWithText(pathB).assertExists()
+        ui.onNodeWithText(pathC).assertDoesNotExist()
+        tap("异常")
+        ui.onNodeWithText(pathB).assertExists()
+        ui.onNodeWithText(pathA).assertDoesNotExist()
+    }
+
+    @Test
+    fun inspectAndDecodeKeepsCookiesMaskedAndReturnsToSource() {
+        seed()
+        tap(pathC)
+        waitText("请求预览")
+        tap("请求")
+        tap("检查参数")
+        waitText("参数检查器")
+        waitText("old value")
+        ui.onNodeWithText("+").assertExists()
+        ui.onNodeWithText("private-cookie", substring = true).assertDoesNotExist()
+        tap("原始值")
+        ui.onNodeWithText("old+value").assertExists()
+        ui.onNodeWithText("eyJhIjoxfQ%3D%3D").assertExists()
+        ui.onAllNodesWithContentDescription("转换参数值 1")[0].performClick()
+        waitText("编解码")
+        tap("URL")
+        waitText("eyJhIjoxfQ==")
+        tap("Base64")
+        waitText("""{"a":1}""")
+        tap("格式与摘要")
+        tap("格式化 JSON")
+        waitText("{\n  \"a\": 1\n}")
+        tap("撤销")
+        waitText("""{"a":1}""")
+        Espresso.pressBack()
+        waitText("参数检查器")
+        tap("显示 Cookie")
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("private-cookie"))
+        ui.onNodeWithText("private-cookie").assertIsDisplayed()
+        tap("遮盖 Cookie")
+        ui.onNodeWithText("private-cookie").assertDoesNotExist()
+        Espresso.pressBack()
+        waitText("请求预览")
+        ui.onNodeWithText("请求").assertIsSelected()
+        assertEquals(pathC, app.viewedRows.first().str("Path"))
+    }
+
+    @Test
+    fun compareIndependentRecordsAndSwitchBetweenRepresentations() {
+        seed()
+        tap("分析")
+        tap("记录对比")
+        waitText("选择记录 A")
+        tap(pathA)
+        waitText("选择记录 B")
+        tap(pathB)
+        waitText("1 处变化")
+        ui.onNodeWithText("items[1]").assertExists()
+        tap("原始字节")
+        waitText("字节不同", true)
+        tap("请求")
+        tap("请求参数")
+        waitText("查询 · page")
+        tap("请求头")
+        waitText("0 处变化")
+        ui.onNodeWithContentDescription("仅看差异").performClick()
+        waitText("••••••")
+        ui.onNodeWithText("private-cookie", substring = true).assertDoesNotExist()
+        tap("交换")
+        ui.runOnIdle { assertEquals(3, app.viewedRows.size) }
+        Espresso.pressBack()
+        waitText("会话记录")
+    }
+
+    @Test
+    fun diffPreservesNonUniqueKeysNumbersLongTextAndRawBytes() {
+        val a = msg("""{"a.b":1,"a":{"b":2},"id":99999999999999999999,"id":"four"}""")
+        val b = msg("""{"a.b":1,"a":{"b":3},"id":99999999999999999998,"id":"five"}""")
+        val json = compareMessages(a, b, ComparePart.BODY)
+        assertEquals(listOf("a.b", "id", "id#2"), json.fields.filter { it.changed }.map { it.name })
+        assertEquals("99999999999999999999", json.fields.first { it.name == "id" }.a)
+        val long = "a".repeat(16384)
+        assertTrue(compareMessages(msg(long), msg(long + "x"), ComparePart.BODY).fields.single().changed)
+        val inserted = compareMessages(msg("a\nb\nc"), msg("a\nnew\nb\nc"), ComparePart.BODY)
+        assertEquals("new", inserted.fields.single { it.changed }.b)
+        val bytes = compareMessages(msg("\u0000a"), msg("\u0000bc"), ComparePart.BODY)
+        assertEquals(2, bytes.byteChanges)
+        val repeated = compareMessages(
+            msg("q=a&q=x", FORM_TYPE), msg("q=a&q=y", FORM_TYPE), ComparePart.PARAMETERS
+        )
+        assertEquals("表单 · q #2", repeated.fields.single { it.changed }.name)
+        assertEquals("a+b", Parameter("a+b", false).decode("a+b"))
+        assertEquals("a b", Parameter("a+b", true).decode("a+b"))
+        assertEquals("city=a+b%2Bc", Parameter("city", true).replaceValue("a b+c"))
+        assertEquals("/path?x=1#frag", "/path?a=z#frag".withQuery("x=1"))
+        assertEquals("", "/path#frag?not-a-query".encodedQuery())
+    }
+
+    @Test
+    fun compareStillFindsChangesBeyondStructuredDisplayLimits() {
+        val prefix = "x=1&".repeat(2000)
+        assertEquals(2001, prefix.parameterCount())
+        assertEquals(0, "".parameterCount())
+        assertEquals("00…", "00🍊".preview(3))
+        val form = compareMessages(msg(prefix + "q=1", FORM_TYPE), msg(prefix + "q=2", FORM_TYPE), ComparePart.PARAMETERS)
+        assertTrue(form.notices.single().contains("512"))
+        assertTrue(form.fields.single { it.changed }.b!!.endsWith("q=2"))
+        val before = "[" + "1,".repeat(600)
+        val large = compareMessages(msg(before + "2]"), msg(before + "3]"), ComparePart.BODY)
+        assertTrue(large.fields.single().changed)
+        assertTrue(large.notices.single().contains("JSON"))
+        assertEquals(2, compareMessages(msg("{}"), msg("""{"正文":{}}"""), ComparePart.BODY)
+            .fields.count { it.changed })
+        val encoded = "abc".repeat(2000).toByteArray()
+        assertTrue(renderBody(encoded, 2, encoded.size).contains("1768  62 63"))
+    }
+
+    @Test
+    fun decoderReturnsBinaryWithoutReplacingInvalidUtf8() {
+        val raw = byteArrayOf(0, 0xff.toByte(), 0xe1.toByte(), 0x7a)
+        val gzip = transformBytes("gzip.encode", raw)
+        val transport = transformBytes("base64url.encode", gzip)
+        val back = transformBytes("base64url.decode", transport)
+        assertArrayEquals(raw, transformBytes("gzip.decode", back))
+        assertEquals("00ffe17a", String(transformBytes("hex.encode", raw)))
+        assertThrows(IllegalStateException::class.java) { transformBytes("url.decode", "%ZZ".toByteArray()) }
+    }
+
+    @Test
+    fun bodySearchJumpsBetweenPagesAndPreservesText() {
+        val long = "行\r\n".repeat(180) + "a".repeat(4095) + "🍊" + "\n".repeat(20)
+        val pages = textPages(long)
+        assertEquals(long, pages.joinToString("") { long.substring(it.start, it.end) })
+        assertTrue(pages.none { long[it.start].isLowSurrogate() })
+        assertEquals(listOf(0, 3), textMatches("AB-ab", "ab"))
+        assertEquals(listOf(3), textMatches("AB-ab", "ab", caseSensitive = true))
+        val body = (1..300).joinToString("\n") {
+            if (it == 14 || it == 244) "find-me at $it" else "reference $it"
+        }
+        seed(listOf(row(4, "/long", body)))
+        sync {
+            app.filter = RecordFilter(text = TextQuery("find-me", "responseBody").search(session))
+        }
+        tap("/long")
+        waitText("响应正文")
+        ui.onNodeWithContentDescription("全屏").performScrollTo().performClick()
+        waitText("1 / 2")
+        ui.onNodeWithContentDescription("在正文中查找").assertTextContains("find-me")
+        ui.onNodeWithText("find-me at 14", substring = true).assertExists()
+        ui.onNodeWithContentDescription("下一处匹配").performClick()
+        waitText("2 / 2")
+        waitText("4 / 4")
+        ui.onNodeWithText("find-me at 244", substring = true).assertExists()
+        ui.onNodeWithContentDescription("发送正文到编解码").performClick()
+        waitText("编解码")
+        Espresso.pressBack()
+        waitText("2 / 2")
+        waitText("4 / 4")
+        ui.onNodeWithContentDescription("上一处匹配").performClick()
+        waitText("1 / 4")
+        Espresso.pressBack()
+        waitText("请求预览")
+    }
+
+    @Test
+    fun searchCanFindCompactJsonInsideCompressedBytes() {
+        val record = row(4, "/compressed", "")
+        val encoded = transformBytes("gzip.encode", """{"n":2,"N":2}""".toByteArray())
+        val response = record.getJSONObject("Response")
+        response.put("Body", Base64.encodeToString(encoded, Base64.NO_WRAP)).put("Size", encoded.size)
+        response.getJSONObject("Headers").put("Content-Encoding", JSONArray().put("gzip"))
+        seed(listOf(record))
+        val search = TextQuery("\"N\":2", "responseBody", caseSensitive = true).search(session)
+        sync { app.filter = RecordFilter(text = search) }
+        tap("/compressed")
+        waitText("响应正文")
+        ui.onNodeWithContentDescription("全屏").performScrollTo().performClick()
+        waitText("1 / 1")
+        ui.onNodeWithText("解压原文").assertIsSelected()
+        ui.onNodeWithContentDescription("区分大小写").assertIsOn().performClick()
+        waitText("1 / 2")
+        tap("格式化")
+        waitText("0 项")
+        ui.onNodeWithText("格式化").assertIsSelected()
+    }
+
+    @Test
+    fun savedDraftFromHomeSendsOnlyAfterConfirmationAndReturnsToItsSession() {
+        LocalOrigin().use { origin ->
+            val host = "http://127.0.0.1:${origin.port}"
+            val path = "/draft?page=1"
+            val record = row(4, path, """{"page":"1","items":["oak","lime"]}""")
+                .put("Host", "127.0.0.1").put("IP", "127.0.0.1").put("Port", origin.port)
+                .put("Protocol", "HTTP/1.1").put("Method", "GET")
+                .put("Request", msg("").put("Method", "GET").put("URL", host + path))
+            seed(listOf(record))
+            tap(path)
+            waitText("请求预览")
+            tap("独立重放")
+            ui.onNodeWithContentDescription("参数值").performTextReplacement("2")
+            Espresso.closeSoftKeyboard()
+            tap("保存副本")
+            Espresso.pressBack()
+            waitText("请求预览")
+            ui.onNodeWithContentDescription("关闭预览").performClick()
+            Espresso.pressBack()
+            waitText("开始抓包")
+            ui.onNodeWithContentDescription("更多操作").performClick()
+            tap("重放草稿")
+            tap("$host/draft?page=2")
+            tap("发送重放")
+            tap("取消")
+            assertTrue(origin.requests.isEmpty())
+            tap("发送重放")
+            tap("发送新请求")
+            waitText("重放对比")
+            waitText("3 处变化")
+            assertEquals(listOf("/draft?page=2"), origin.requests.toList())
+            ui.runOnIdle {
+                assertEquals(session, app.viewedSession)
+                assertFalse(record.str("ID") in app.replayDrafts)
+                assertEquals(record.str("ID"), app.rows.single { it.str("ID") == app.selected }.str("Parent"))
+            }
+            Espresso.pressBack()
+            waitText("会话记录")
+            ui.onNodeWithText("/draft?page=2").assertExists()
+            ui.onNodeWithText(path).assertExists()
+        }
+    }
+
+    @Test
+    fun draftLimitsPreserveOtherEditsAndEvictionClearsExcerpts() {
+        seed((4..13).map { row(it, "/test$it", "draft example") })
+        val source = app.viewedRows.map { Bridge.invoke("detail", "ID" to it.str("ID")) }
+        val hits = TextQuery("draft example", "responseBody").search(session)
+        sync {
+            app.filter = RecordFilter(text = hits)
+            val last = source.last()
+            for (x in source.dropLast(1)) assertNull(app.storeDraft(x, x.getJSONObject("Request")))
+            assertTrue(app.storeDraft(last, last.getJSONObject("Request"))!!.contains("12"))
+            assertTrue(app.storeDraft(source.first(), json("Body" to "x".repeat(2 * 1024 * 1024)))!!.contains("MiB"))
+            assertEquals(12, app.replayDrafts.size)
+            assertEquals(source.first().getJSONObject("Request"), app.replayDrafts.getValue(source.first().str("ID")).edit)
+            Bridge.invoke("delete", "Session" to session)
+            app.refresh()
+            assertTrue(app.replayDrafts.isEmpty())
+            assertNull(app.filter.text)
+        }
+    }
+
+    @Test
+    fun independentFormDraftsSurviveSwitchAndOnlyResetTheirOwnSource() {
+        seed()
+        fun saveDraft(path: String, value: String) {
+            tap(path)
+            waitText("请求预览")
+            tap("独立重放")
+            val entry = ui.onAllNodesWithContentDescription("表单值")[0]
+            entry.performScrollTo().performTextReplacement(value)
+            Espresso.closeSoftKeyboard()
+            tap("保存副本")
+            Espresso.pressBack()
+            waitText("请求预览")
+            ui.onNodeWithContentDescription("关闭预览").performClick()
+        }
+        saveDraft(pathA, "new + first")
+        saveDraft(pathB, "second")
+        val first = "1analysis$session"
+        val second = "2analysis$session"
+        ui.runOnIdle {
+            assertEquals("q=new+%2B+first&q=%2B&flag&empty=", app.replayDrafts.getValue(first).edit.body().text())
+            assertEquals("q=second&q=%2B&flag&empty=", app.replayDrafts.getValue(second).edit.body().text())
+        }
+        tap("分析")
+        tap("重放草稿")
+        tap("https://api.example.test:443$pathA")
+        waitText("独立重放")
+        ui.onAllNodesWithContentDescription("表单值")[0].assertTextContains("new + first")
+        tap("重置")
+        ui.runOnIdle {
+            assertFalse(first in app.replayDrafts)
+            assertTrue(second in app.replayDrafts)
+            assertEquals(3, app.viewedRows.size)
+        }
+        Espresso.pressBack()
+        waitText("重放草稿")
+        ui.onNodeWithContentDescription("移除草稿").performClick()
+        tap("移除")
+        waitText("暂无重放草稿")
+        assertEquals("q=old+value&q=%2B&flag&empty=",
+            Bridge.invoke("detail", "ID" to first).getJSONObject("Request").body().text())
+    }
+}

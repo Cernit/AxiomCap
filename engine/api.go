@@ -13,6 +13,8 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	Highlight, Comment                               string
+	Search                                           searchOptions
 	Data                                             []byte
 	Op, ID, Session, Token, Action, Path, Out, Proxy string
 	FD                                               int
@@ -37,6 +39,7 @@ type archiveMeta struct {
 	Modified     int
 	Blocked      int
 	Hits         int
+	Annotations  int
 }
 
 func handle(input []byte, owner ownerLookup) []byte {
@@ -156,6 +159,13 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.importHTTP(cmd.Data, cmd.Action)
 	case "preview":
 		return bodyPreview(cmd.Edit), nil
+	case "annotate":
+		return nil, e.annotate(cmd.Session, cmd.ID, cmd.Highlight, cmd.Comment)
+	case "search":
+		return e.search(cmd.Session, cmd.Search)
+	case "transform":
+		data, err := transform(cmd.Action, cmd.Data)
+		return map[string][]byte{"Data": data}, err
 	case "open":
 		data, err := os.ReadFile(cmd.Path)
 		if err != nil {
@@ -374,6 +384,9 @@ func summarizeArchive(rows []Exchange) archiveMeta {
 		}
 		if len(x.Hits) > 0 {
 			meta.Hits++
+		}
+		if x.Highlight != "" || x.Comment != "" {
+			meta.Annotations++
 		}
 	}
 	if len(meta.PrimaryApps) == 1 {

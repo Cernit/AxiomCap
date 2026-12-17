@@ -82,6 +82,8 @@ data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val 
     val replays = maxOf(rows.count { it.str("Parent") != "" }, meta?.replays ?: 0)
     val modified = maxOf(rows.count { it.modified() }, meta?.modified ?: 0)
     val blocked = maxOf(rows.count { it.str("State") == "已阻断" }, meta?.blocked ?: 0)
+    val annotated = rows.any { it.annotated() } ||
+        (rows.size < (saved?.count ?: 0) && (meta?.annotations ?: 0) > 0)
     val hasActivity =
         replays > 0 || modified > 0 || (meta?.hits ?: 0) > 0 || rows.any { it.hits().isNotEmpty() }
 
@@ -148,6 +150,7 @@ fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit = {}) {
                         Muted,
                         lines = 1,
                     )
+                    if (s.annotated) Pill("有标注", Glyph.Pencil)
                 }
             }
         }
@@ -197,6 +200,7 @@ fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit = {}) {
                     Body,
                 )
                 if (s.saved == null) Link("保存") { action("保存") }
+                else if (s.id in app.dirtySessions) Link("更新存档", Active) { action("保存") }
                 Link("导出", icon = Glyph.Upload) { action("导出") }
             }
         }
@@ -217,6 +221,7 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
     var want by rememberSaveable { mutableStateOf("") }
     var id by rememberSaveable { mutableStateOf("") }
     var filtered by rememberSaveable { mutableStateOf(false) }
+    var annotated by rememberSaveable { mutableStateOf(false) }
     var sort by rememberSaveable { mutableStateOf(false) }
     val shown =
         groups
@@ -225,7 +230,7 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
                     0 -> s.saved != null
                     1 -> s.saved == null && !s.offline
                     else -> s.offline
-                }) && (!filtered || s.hasActivity) && s.matches(query, app::label)
+                }) && (!filtered || s.hasActivity) && (!annotated || s.annotated) && s.matches(query, app::label)
             }
             .let { if (sort) it.reversed() else it }
     Column {
@@ -235,11 +240,12 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
         }
         HLine(Modifier.padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 14.dp)) {
             Search(query, "搜索应用、域名或会话", Modifier.weight(1f)) { query = it }
-            TinyButton(Glyph.ListFilter, "筛选会话", if (filtered) Active else Ink) { want = "选项" }
+            TinyButton(Glyph.ListFilter, "筛选会话", if (filtered || annotated) Active else Ink) { want = "选项" }
         }
         Tabs(listOf("已保存", "临时记录", "离线导入"), index) { index = it }
         LazyColumn(Modifier.fillMaxSize()) {
             if (filtered) item { Link("仅看重放、修改或命中规则 · 清除") { filtered = false } }
+            if (annotated) item { Link("仅看有标记或备注的会话 · 清除") { annotated = false } }
             if (shown.isEmpty())
                 item {
                     Empty(
@@ -281,6 +287,7 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
         "选项" ->
             Sheet("历史选项", { want = "" }) {
                 Section("仅看重放、修改或命中规则") { Toggle(filtered, "筛选会话") { filtered = it } }
+                Section("仅看有标记或备注的会话") { Toggle(annotated, "仅看有标注的会话") { annotated = it } }
                 Section("按最早时间排序") { Toggle(sort, "按最早时间排序") { sort = it } }
                 Note("临时记录仅保留在内存中。已保存的会话可在重启后打开。")
             }
@@ -303,6 +310,34 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
     }
 }
 
+@Composable
+fun HistorySaveAction(app: CapApp) {
+    val session = app.viewedSession
+    if (session !in app.dirtySessions || app.debug && session == app.session) return
+    var confirm by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    val exists = app.saved.any { it.session == session }
+    val label = if (exists) "更新存档" else "保存会话"
+    if (saving) Label("保存中", color = Muted)
+    else Link(if (exists) "更新" else "保存", Active) { confirm = true }
+    if (confirm)
+        Confirm(
+            label,
+            "原始请求、响应和备注可能包含敏感信息，将保存在应用私有目录。",
+            "保存到本机",
+            { confirm = false },
+        ) {
+            saving = true
+            app.work {
+                try {
+                    app.save(session)
+                } finally {
+                    saving = false
+                }
+            }
+        }
+}
+
 val sensitiveHeaders =
     setOf(
         "authorization",
@@ -318,12 +353,15 @@ data class ExportCopy(
     val count: Int,
     val partial: Int,
     val preview: List<String>,
+    val comments: Int,
 )
 
-fun exportCopy(source: ByteArray, mask: Boolean): ExportCopy {
+fun exportCopy(source: ByteArray, mask: Boolean, includeComments: Boolean = false): ExportCopy {
     val archive = Json(String(source))
     val rows = archive.getJSONArray("Rows").objects()
     val preview = linkedSetOf<String>()
+    val comments = rows.count { it.str("Comment").isNotEmpty() }
+    if (!includeComments) rows.forEach { it.remove("Comment") }
     for (row in rows) for (key in listOf("Request", "Response", "Sent", "Delivered")) {
         val message = row.optJSONObject(key) ?: continue
         for (group in listOf("Headers", "Trailers")) {
@@ -339,27 +377,29 @@ fun exportCopy(source: ByteArray, mask: Boolean): ExportCopy {
         }
     }
     return ExportCopy(
-        if (mask) archive.toString().toByteArray() else source,
+        if (mask || !includeComments && comments > 0) archive.toString().toByteArray() else source,
         rows.size,
         rows.count { it.optBoolean("Partial") },
         preview.toList(),
+        comments,
     )
 }
 
 @Composable
 private fun ExportSheet(app: CapApp, id: String, close: () -> Unit) {
     var mask by rememberSaveable { mutableStateOf(true) }
+    var includeComments by rememberSaveable { mutableStateOf(false) }
     var all by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val copy by
-        key(mask, id) {
+        key(mask, includeComments, id) {
             produceState<ExportCopy?>(null) {
                 value = null
                 try {
                     value =
                         withContext(Dispatchers.IO) {
                             val file = app.saved.find { it.session == id }
-                            exportCopy(file?.file?.readBytes() ?: app.archive(id), mask)
+                            exportCopy(file?.file?.readBytes() ?: app.archive(id), mask, includeComments)
                         }
                 } catch (e: java.util.concurrent.CancellationException) {
                     throw e
@@ -395,6 +435,12 @@ private fun ExportSheet(app: CapApp, id: String, close: () -> Unit) {
         )
         InfoRow("导出格式", "JSON")
         InfoRow("记录版本", "原始与修改版本")
+        if ((copy?.comments ?: 0) > 0) {
+            Section("包含备注", "${copy?.comments} 条") {
+                Toggle(includeComments, "包含备注", !busy) { includeComments = it }
+            }
+            if (includeComments) Note("备注将按原文导出，请先核对敏感信息。", true)
+        }
         Gap(12)
         Section("遮盖敏感头部和尾部字段") { Toggle(mask, "遮盖敏感头", !busy) { mask = it } }
         Note(if (mask) "只遮盖导出副本，本机保留原始记录。" else "导出文件将包含原始认证信息。", !mask)

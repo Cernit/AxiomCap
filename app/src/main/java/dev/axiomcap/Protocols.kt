@@ -2,8 +2,12 @@ package dev.axiomcap
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,22 +74,35 @@ fun ProtocolInfo(x: Json) {
 }
 
 @Composable
-fun StreamMessages(x: Json) {
+fun StreamMessages(x: Json, initialIndex: Int = 0) {
     val messages = x.optJSONArray("Messages")?.objects().orEmpty()
     val count = x.optInt("MessageCount")
-    var selected by remember { mutableIntStateOf(-1) }
+    var selected by remember { mutableIntStateOf(initialIndex) }
+    val anchor = remember { BringIntoViewRequester() }
+    val targetHeight = with(LocalDensity.current) { 124.dp.toPx() }
     Section("消息", "共 $count 条")
     if (messages.isEmpty()) {
         Note("尚未收到完整消息。")
         return
     }
     if (count > messages.size) Note("仅保留最近 ${messages.size} 条消息，较早的消息已移出。")
+    if (initialIndex > 0 && initialIndex <= count - messages.size)
+        Note("匹配的消息已移出预览，可重新搜索当前消息。", true)
+    LaunchedEffect(initialIndex) {
+        if (initialIndex in (count - messages.size + 1)..count) {
+            withFrameNanos { }
+            // Bring the beginning of the expanded payload into view with its header.
+            anchor.bringIntoView(Rect(0f, 0f, 1f, targetHeight))
+        }
+    }
     messages.asReversed().forEachIndexed { i, m ->
         val index = count - i
         val outgoing = m.optBoolean("Outgoing")
         val open = selected == index
         HLine(
-            Modifier.fillMaxWidth().clickable { selected = if (open) -1 else index }
+            Modifier.fillMaxWidth()
+                .then(if (index == initialIndex) Modifier.bringIntoViewRequester(anchor) else Modifier)
+                .clickable { selected = if (open) -1 else index }
                 .gutter().heightIn(min = 52.dp).padding(vertical = 6.dp)
         ) {
             Label(if (outgoing) "发送" else "接收", size = 13, color = if (outgoing) Blue else Green)

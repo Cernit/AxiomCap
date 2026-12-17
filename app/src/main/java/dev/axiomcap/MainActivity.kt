@@ -84,6 +84,7 @@ fun Workspace(app: CapApp) {
     var ask by remember { mutableStateOf("") }
     var rule by remember { mutableStateOf<Json?>(null) }
     var filtering by remember { mutableStateOf(false) }
+    var analysis by remember(app.viewedSession, app.openQueue) { mutableStateOf<AnalysisTool?>(null) }
     var importing by rememberSaveable { mutableStateOf(false) }
     val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     LaunchedEffect(app.openQueue) {
@@ -171,6 +172,7 @@ fun Workspace(app: CapApp) {
     val primary =
         rule == null &&
             app.panel == null &&
+            analysis == null &&
             !filtering &&
             app.selected.isEmpty() &&
             app.verifying == null &&
@@ -186,16 +188,25 @@ fun Workspace(app: CapApp) {
             else -> {
                 val preview = app.selected.isNotEmpty()
                 // Keep the list and its exact scroll position alive behind the preview.
-                Box(if (preview) Modifier.clearAndSetSemantics {} else Modifier) {
+                val covered = preview || analysis?.fullPage == true
+                Box(if (covered) Modifier.clearAndSetSemantics {} else Modifier) {
                     if (history)
                         pages.SaveableStateProvider("history-" + app.filterSession) {
-                            Page("会话记录", { app.filterSession = "" }) {
+                            Page(
+                                "会话记录",
+                                { app.filterSession = "" },
+                                action = {
+                                    HistorySaveAction(app)
+                                    AnalysisLink { analysis = AnalysisTool.MENU }
+                                },
+                            ) {
                                 Traffic(
                                     app,
                                     ::openMethod,
                                     ::change,
                                     { filtering = true },
                                     ::importSample,
+                                    { analysis = it },
                                     openCertificate = { certificate = true },
                                 )
                             }
@@ -212,6 +223,7 @@ fun Workspace(app: CapApp) {
                                                 ::change,
                                                 { filtering = true },
                                                 ::importSample,
+                                                { analysis = it },
                                                 { pickTarget = true },
                                                 { certificate = true },
                                             )
@@ -222,6 +234,9 @@ fun Workspace(app: CapApp) {
                             }
                             Navigation(app)
                         }
+                }
+                analysis?.let { tool ->
+                    Analysis(app, tool) { analysis = it }
                 }
                 if (preview)
                     Surface(Modifier.fillMaxSize(), color = Color.Transparent) {

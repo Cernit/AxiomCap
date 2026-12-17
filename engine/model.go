@@ -41,6 +41,8 @@ type guardEvent struct {
 	Hits                                         []Hit
 }
 type Summary struct {
+	Highlight, Comment                                                   string `json:",omitempty"`
+	Origin, ResponseType                                                 string `json:",omitempty"`
 	MessageCount                                                         int    `json:",omitempty"`
 	StreamID                                                             string `json:",omitempty"`
 	Hits                                                                 []Hit
@@ -364,11 +366,14 @@ func (e *Engine) guardSnapshot(rev int64) any {
 	return map[string]any{"Rev": e.guardRev, "Hits": hits}
 }
 func (e *Engine) putLocked(x Exchange) {
+	x.describeHistory()
 	x.Partial = x.Request != nil && x.Request.Partial || x.Response != nil && x.Response.Partial || x.MessageCount > len(x.Messages)
 	for _, m := range x.Messages {
 		x.Partial = x.Partial || m.Partial
 	}
 	if old, ok := e.rows[x.ID]; ok {
+		// A socket callback can have an older copy than the one the user annotated.
+		x.Highlight, x.Comment = old.Highlight, old.Comment
 		e.used -= old.weight()
 	} else {
 		e.order = append(e.order, x.ID)

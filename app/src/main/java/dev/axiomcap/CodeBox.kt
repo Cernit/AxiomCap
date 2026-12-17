@@ -23,8 +23,6 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
-import org.json.JSONArray
-import org.json.JSONTokener
 
 fun Json.body() = Base64.decode(str("Body"), Base64.DEFAULT)
 
@@ -70,7 +68,7 @@ private fun highlight(text: String, original: String? = null): AnnotatedString =
         if (original != null && original != text) {
             val start = text.commonPrefixWith(original).length
             val end = text.length - text.drop(start).commonSuffixWith(original.drop(start)).length
-            if (start < end) addStyle(SpanStyle(background = Color(0xffffd1b8)), start, end)
+            if (start < end) addStyle(SpanStyle(background = ColorMatch), start, end)
         }
         if (text.length < 32768 && text.trimStart().firstOrNull() in listOf('{', '[')) {
             jsonToken.findAll(text).take(2000).forEach { m ->
@@ -92,6 +90,10 @@ fun CodeBox(
     hex: Boolean = false,
     dim: Boolean = false,
     original: String? = null,
+    firstLine: Int = 1,
+    matches: List<TextRange> = emptyList(),
+    active: Int = -1,
+    onLayout: ((TextLayoutResult) -> Unit)? = null,
     set: ((String) -> Unit)? = null,
 ) {
     val editable = set != null
@@ -133,7 +135,7 @@ fun CodeBox(
                 }
                 drawLine(Hair, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
                 numberPaint.textSize = 12.sp.toPx()
-                var n = 0
+                var n = firstLine - 1
                 repeat(result.lineCount) { i ->
                     val offset = result.getLineStart(i)
                     if (offset == 0 || text.getOrNull(offset - 1) == '\n') {
@@ -170,14 +172,31 @@ fun CodeBox(
         } else
             SelectionContainer {
                 val rich =
-                    remember(text, dim, hex) {
-                        if (dim || hex) AnnotatedString(text) else highlight(text)
+                    remember(text, dim, hex, matches, active) {
+                        val normal = if (dim || hex) AnnotatedString(text) else highlight(text)
+                        if (matches.isEmpty()) normal else buildAnnotatedString {
+                            append(normal)
+                            matches.forEach { range ->
+                                val selected = range.start == active
+                                addStyle(
+                                    SpanStyle(
+                                        color = if (selected) White else Ink,
+                                        background = if (selected) Active else ColorMatch,
+                                    ),
+                                    range.start,
+                                    range.end,
+                                )
+                            }
+                        }
                     }
                 Text(
                     rich,
                     if (hex) content.horizontalScroll(rememberScrollState()) else content,
                     style = style,
-                    onTextLayout = { layout = it },
+                    onTextLayout = {
+                        layout = it
+                        onLayout?.invoke(it)
+                    },
                 )
             }
     }
@@ -185,18 +204,17 @@ fun CodeBox(
 
 @Composable
 fun BodyText(text: String, hex: Boolean = false, dim: Boolean = false) {
-    val lines = remember(text) { text.lines() }
-    if (lines.size <= 120 && text.length <= 8192) CodeBox(text, hex = hex, dim = dim)
+    val pages = remember(text) { textPages(text) }
+    if (pages.size == 1) CodeBox(text, hex = hex, dim = dim)
     else {
-        val parts =
-            remember(text) { lines.chunked(100).flatMap { it.joinToString("\n").chunked(8192) } }
         var page by remember(text) { mutableIntStateOf(0) }
         HLine(Modifier.gutter()) {
             Act("上一页", Modifier.weight(1f), Style.Text, page > 0) { page-- }
-            Label("${page+1} / ${parts.size}", color = Muted)
-            Act("下一页", Modifier.weight(1f), Style.Text, page < parts.lastIndex) { page++ }
+            Label("${page+1} / ${pages.size}", color = Muted)
+            Act("下一页", Modifier.weight(1f), Style.Text, page < pages.lastIndex) { page++ }
         }
-        CodeBox(parts[page], hex = hex, dim = dim)
+        val range = pages[page]
+        CodeBox(text.substring(range.start, range.end), hex = hex, dim = dim, firstLine = range.line)
     }
 }
 
@@ -226,30 +244,26 @@ fun ByteArray.text(): String? =
         .getOrNull()
         ?.takeUnless { '\u0000' in it }
 
-fun renderBody(data: ByteArray, tab: Int): String {
-    if (tab == 2)
-        return data
-            .take(4096)
-            .chunked(8)
-            .mapIndexed { i, chunk ->
-                "%04x  ".format(i * 8) +
-                    chunk.joinToString(" ") { "%02x".format(it) }.padEnd(23) +
-                    "   " +
-                    chunk
-                        .map { if (it.toInt() in 32..126) it.toInt().toChar() else '.' }
-                        .joinToString("")
-            }
-            .joinToString("\n") + if (data.size > 4096) "\n仅预览前 4096 字节" else ""
-    val raw = data.text() ?: return "二进制或压缩内容，可切换十六进制"
-    if (tab == 0) return raw
-    return runCatching {
-            when (val o = JSONTokener(raw).nextValue()) {
-                is Json -> o.toString(2)
-                is JSONArray -> o.toString(2)
-                else -> raw
+private val displayHex = HexFormat { bytes { byteSeparator = " " } }
+
+fun renderBody(data: ByteArray, tab: Int, hexLimit: Int = 4096): String {
+    if (tab == 2) return buildString {
+        val limit = minOf(data.size, hexLimit)
+        for (start in 0 until limit step 8) {
+            if (start > 0) append('\n')
+            val end = minOf(start + 8, limit)
+            append(start.toString(16).padStart(4, '0')).append("  ")
+            append(data.toHexString(start, end, displayHex).padEnd(23)).append("   ")
+            for (i in start until end) {
+                val code = data[i].toInt()
+                append(if (code in 32..126) code.toChar() else '.')
             }
         }
-        .getOrDefault(raw)
+        if (data.size > limit) append("\n仅预览前 $limit 字节")
+    }
+    val raw = data.text() ?: return "二进制或压缩内容，可切换十六进制"
+    if (tab == 0 || raw.firstOrNull { !it.isWhitespace() } !in listOf('{', '[')) return raw
+    return runCatching { transformBytes("json.pretty", data).decodeToString() }.getOrDefault(raw)
 }
 
 fun java.io.InputStream.readBytesLimited(limit: Int): ByteArray {

@@ -1,0 +1,202 @@
+package dev.axiomcap
+
+import android.content.ClipData
+import android.os.PersistableBundle
+import android.util.Base64
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+
+internal fun transformBytes(action: String, input: ByteArray): ByteArray {
+    val response = Bridge.invoke(
+        "transform",
+        "Action" to action,
+        "Data" to Base64.encodeToString(input, Base64.NO_WRAP),
+    )
+    return Base64.decode(response.str("Data"), Base64.DEFAULT)
+}
+
+private val codecs = linkedMapOf(
+    "url" to "URL",
+    "form" to "表单",
+    "base64" to "Base64",
+    "base64url" to "Base64URL",
+    "hex" to "十六进制",
+    "gzip" to "Gzip",
+    "json" to "JSON 字符串",
+)
+
+private val formats = linkedMapOf(
+    "json.pretty" to "格式化 JSON",
+    "json.compact" to "紧凑 JSON",
+    "sha256" to "SHA-256",
+)
+
+private data class Step(val description: String, val result: ByteArray)
+
+@Composable
+fun CopyTextButton(label: String, value: String?) {
+    val clipboard = LocalClipboard.current
+    val app = LocalContext.current.applicationContext as CapApp
+    val scope = rememberCoroutineScope()
+    TinyButton(Glyph.Copy, label, Body, 44, 18, enabled = value != null) {
+        if (value == null) return@TinyButton
+        if (value.length > 384 * 1024) {
+            app.message = "文本超过剪贴板上限，请选中片段复制"
+            return@TinyButton
+        }
+        scope.launch {
+            val clip = ClipData.newPlainText(label, value)
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+            try {
+                clipboard.setClipEntry(ClipEntry(clip))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                app.message = "复制失败，请选中片段复制"
+            }
+        }
+    }
+}
+
+@Composable
+fun DecoderPage(initial: ByteArray?, close: () -> Unit) {
+    // Never save captured bytes to a Bundle. Keep binary input as bytes even
+    // when the display falls back to a hexadecimal representation.
+    val initialText = remember { initial?.takeIf { it.size <= 8192 }?.text() }
+    var source by remember { mutableStateOf(initial?.takeIf { initialText == null }) }
+    var input by remember { mutableStateOf(initialText.orEmpty()) }
+    var steps by remember { mutableStateOf(emptyList<Step>()) }
+    var tab by remember { mutableIntStateOf(0) }
+    var error by remember { mutableStateOf(if ((initial?.size ?: 0) > 256 * 1024) "输入超过 256 KiB" else "") }
+    var busy by remember { mutableStateOf(false) }
+    var revision by remember { mutableIntStateOf(0) }
+    val inputBytes = remember(source, input) { source ?: input.toByteArray() }
+    val output = steps.lastOrNull()?.result
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    LaunchedEffect(Unit) { focus.clearFocus() }
+    val tabs = listOf("解码", "编码", "格式与摘要")
+    fun run(action: String, description: String) {
+        if (busy) return
+        val bytes = output ?: inputBytes
+        val version = revision
+        busy = true
+        error = ""
+        focus.clearFocus()
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.Default) { transformBytes(action, bytes) }
+                if (version == revision) steps = steps + Step(description, result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (version == revision) error = description + "失败，" + (e.message ?: "请核对输入")
+            } finally {
+                busy = false
+            }
+        }
+    }
+    Page(
+        "编解码",
+        close,
+        action = {
+            Link("清空") {
+                revision++
+                source = null
+                input = ""
+                steps = emptyList()
+                error = ""
+            }
+        },
+    ) {
+        Scroll {
+            Section("输入", bytes(inputBytes.size.toLong()))
+            if (source == null)
+                Entry(input, Modifier.gutter().fillMaxWidth(), "输入或粘贴文本", true, minRows = 3) {
+                    revision++
+                    input = it
+                    error = if (it.toByteArray().size > 256 * 1024) "输入超过 256 KiB" else ""
+                    steps = emptyList()
+                }
+            else {
+                val preview = remember(inputBytes) {
+                    inputBytes.text()?.take(200) ?: renderBody(inputBytes.copyOf(minOf(inputBytes.size, 32)), 2)
+                }
+                Label(
+                    preview, Modifier.fillMaxWidth().background(Base).gutter().padding(vertical = 12.dp),
+                    mono = true, lines = 4,
+                )
+                Note("输入仅显示片段，每一步使用完整的选中数据。")
+            }
+            Gap(14)
+            Box(Modifier.gutter()) { Segments(tabs, tab, 40) { tab = it } }
+            Gap(10)
+            val actions = if (tab == 2) formats else codecs
+            Column(Modifier.gutter(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                actions.entries.chunked(3).forEach { group ->
+                    HLine(space = 8) {
+                        group.forEach { (key, label) ->
+                            Act(
+                                label, Modifier.weight(1f), Style.Alt,
+                                !busy && steps.size < 12 && (output != null || inputBytes.size in 1..256 * 1024),
+                                height = 43, size = 13,
+                            ) {
+                                val op = when (tab) {
+                                    0 -> "$key.decode"
+                                    1 -> "$key.encode"
+                                    else -> key
+                                }
+                                run(op, if (tab == 2) label else "$label ${tabs[tab]}")
+                            }
+                        }
+                        repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+            if (error.isNotEmpty()) Note(error, true)
+            if (output != null) {
+                HLine(Modifier.gutter().heightIn(min = 54.dp)) {
+                    Label(
+                        steps.joinToString("  →  ") { it.description },
+                        Modifier.weight(1f),
+                        13,
+                        Active,
+                    )
+                    Link("撤销", icon = Glyph.RotateCcw) {
+                        revision++
+                        steps = steps.dropLast(1)
+                        error = ""
+                    }
+                }
+                val text = remember(output) { output.text() }
+                var hex by remember(output) { mutableStateOf(text == null) }
+                val displayed = remember(output, hex) { if (hex) output.toHexString() else text.orEmpty() }
+                DividerLine(false)
+                Section("结果", bytes(output.size.toLong())) {
+                    if (text != null)
+                        Pill(if (hex) "显示文本" else "显示十六进制") { hex = !hex }
+                    CopyTextButton(if (hex) "复制十六进制" else "复制结果", displayed)
+                }
+                if (text == null) Note("二进制结果以十六进制显示，下一步使用原始字节。")
+                if (displayed.isEmpty()) Note("转换结果为空。") else BodyText(displayed)
+                Note(if (steps.size == 12) "已达到 12 步上限，可撤销或清空。" else "继续选择操作可处理上一步的结果。")
+            } else {
+                Gap(8)
+                if (tab != 2) Note("URL 按单个参数处理，保留加号。表单解码将加号转为空格。")
+                Note("仅在本机处理，不会修改原记录。支持连续转换，每步上限 256 KiB。")
+            }
+        }
+    }
+}

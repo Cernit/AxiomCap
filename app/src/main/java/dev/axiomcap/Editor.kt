@@ -1,6 +1,5 @@
 package dev.axiomcap
 
-import android.net.Uri
 import android.util.Base64
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -52,7 +51,7 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
     val m = x.getJSONObject(if (request) "Request" else "Response")
     val id = x.str("ID")
     val initial = remember {
-        if (replay) app.replayDraft?.takeIf { it.first == id }?.second ?: m else m
+        if (replay) app.replayDrafts[id]?.edit ?: m else m
     }
     val raw = remember { m.body().text() }
     var method by remember { mutableStateOf(initial.str("Method")) }
@@ -95,7 +94,7 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
         code = m.str("Code")
         headers = m.headers()
         body = raw.orEmpty()
-        app.replayDraft = null
+        app.replayDrafts.remove(id)
         error = ""
     }
     fun commit(action: String) {
@@ -109,8 +108,8 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
                     }
             else null
         if (action == "保存副本") {
-            app.replayDraft = id to checkNotNull(edit)
-            app.message = "已在内存中保存副本，再次编辑此记录时可继续"
+            error = app.storeDraft(x, checkNotNull(edit)).orEmpty()
+            if (error.isEmpty()) app.message = "副本已暂存，可从「分析 → 重放草稿」继续编辑"
             return
         }
         submitting = true
@@ -118,7 +117,7 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
             try {
                 if (replay) {
                     app.replay(x, checkNotNull(edit))
-                    app.replayDraft = null
+                    app.replayDrafts.remove(id)
                 } else {
                     Bridge.invoke(
                         "resolve",
@@ -262,12 +261,17 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
                     }
                 }
             }
-            val params = url.substringAfter('?', "").split('&').filter { it.isNotEmpty() }
+            val query = remember(url) { url.encodedQuery() }
+            val queryCount = remember(query) { query.parameterCount() }
+            val form = request && raw != null && !m.encoded() && headers.lineSequence().any {
+                it.substringBefore(':').trim().equals("Content-Type", true) &&
+                    it.substringAfter(':').substringBefore(';').trim().equals(FORM_TYPE, true)
+            }
             val prefix = if (request) "请求" else "响应"
             val count = headers.lines().count { it.isNotBlank() }
             Tabs(
                 listOf(
-                    if (request) "参数  ${params.size}" else "状态码  $code",
+                    if (request) "参数  $queryCount" else "状态码  $code",
                     "${prefix}头  $count",
                     "${prefix}正文",
                 ),
@@ -297,7 +301,13 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
                             }
                         }
                         Section("查询参数")
-                        QueryEditor(url) { url = it }
+                        ParameterEditor(query, false) { url = url.withQuery(it) }
+                        if (form) {
+                            Gap(10)
+                            Section("表单参数")
+                            ParameterEditor(body, true) { body = it }
+                            Note("表单参数和请求正文同步更新，加号按空格处理。")
+                        }
                     } else
                         Entry(code, Modifier.gutter().fillMaxWidth(), "响应状态") { code = it.trim() }
                 }
@@ -380,29 +390,35 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
 }
 
 @Composable
-private fun QueryEditor(url: String, update: (String) -> Unit) {
-    val root = url.substringBefore('?')
-    val pairs = url.substringAfter('?', "").split('&').filter { it.isNotEmpty() }
-    fun save(next: List<String>) {
-        update(root + if (next.isEmpty()) "" else "?" + next.joinToString("&"))
+private fun ParameterEditor(input: String, form: Boolean, update: (String) -> Unit) {
+    val pairs = remember(input, form) { parameters(input, form).take(65).toList() }
+    if (pairs.size > 64) {
+        Note(if (form) "表单超过 64 项，请直接编辑正文。" else "查询参数超过 64 项，请直接编辑地址。")
+        return
+    }
+    val label = if (form) "表单" else "参数"
+    fun save(at: Int, replacement: String?) {
+        val next = pairs.map { it.raw }.toMutableList()
+        if (replacement == null) next.removeAt(at)
+        else if (at == pairs.size) next.add(replacement)
+        else next[at] = replacement
+        update(next.joinToString("&"))
     }
     pairs.forEachIndexed { i, pair ->
-        val name = pair.substringBefore('=')
-        val value = pair.substringAfter('=', "")
         HLine(Modifier.gutter().padding(vertical = 5.dp)) {
-            Entry(Uri.decode(name), Modifier.weight(1f), "参数名") {
-                save(pairs.toMutableList().apply { set(i, Uri.encode(it) + "=" + value) })
+            Entry(pair.decode(pair.name), Modifier.weight(1f), "${label}名") {
+                save(i, pair.rename(it))
             }
-            Entry(Uri.decode(value), Modifier.weight(1.1f), "参数值") {
-                save(pairs.toMutableList().apply { set(i, name + "=" + Uri.encode(it)) })
+            Entry(pair.decode(pair.value), Modifier.weight(1.1f), "${label}值") {
+                save(i, pair.replaceValue(it))
             }
-            TinyButton(Glyph.CircleMinus, "删除参数", Muted, 36, 20) {
-                save(pairs.filterIndexed { j, _ -> i != j })
+            TinyButton(Glyph.CircleMinus, "删除${label}", Muted, 36, 20) {
+                save(i, null)
             }
         }
     }
     Box(Modifier.padding(horizontal = 10.dp)) {
-        Link("添加参数", icon = Glyph.Plus) { save(pairs + "=") }
+        Link(if (form) "添加表单参数" else "添加参数", icon = Glyph.Plus) { save(pairs.size, "=") }
     }
 }
 

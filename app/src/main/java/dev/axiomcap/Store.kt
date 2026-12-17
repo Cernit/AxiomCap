@@ -152,6 +152,7 @@ data class SavedMeta(
     val modified: Int = 0,
     val blocked: Int = 0,
     val hits: Int = 0,
+    val annotations: Int = 0,
 ) {
     fun toJson(fileSize: Long, lastModified: Long) =
         json(
@@ -171,6 +172,7 @@ data class SavedMeta(
             "Modified" to modified,
             "Blocked" to blocked,
             "Hits" to hits,
+            "Annotations" to annotations,
         )
 
     companion object {
@@ -190,6 +192,7 @@ data class SavedMeta(
                 modified = j.optInt("Modified"),
                 blocked = j.optInt("Blocked"),
                 hits = j.optInt("Hits"),
+                annotations = j.optInt("Annotations"),
             )
     }
 }
@@ -304,11 +307,12 @@ class CapApp : Application() {
         get() = if (debug || reviewing) captureSetup else setup
 
     val dirtySessions = mutableStateListOf<String>()
+    private val changes = mutableMapOf<String, Long>()
     var pendingAlerts by mutableStateOf(true)
     var breakTab by mutableIntStateOf(0)
     var guardTab by mutableIntStateOf(0)
     var messageRule by mutableStateOf<String?>(null)
-    var replayDraft by mutableStateOf<Pair<String, Json>?>(null)
+    val replayDrafts = mutableStateMapOf<String, ReplayDraft>()
     private val filters = mutableStateMapOf<String, RecordFilter>()
     private val categories = mutableStateMapOf<String, Int>()
     val viewedSession
@@ -331,10 +335,7 @@ class CapApp : Application() {
         rows.filter { it.str("Session") == id }
     }
     val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
-        val f = filter
-        val index = category
-        if (index == 0 && f == RecordFilter()) viewedRows
-        else viewedRows.filter { f.matches(it, index) }
+        filter.select(viewedRows, category)
     }
     val breakpointHistory by derivedStateOf(structuralEqualityPolicy()) {
         rows.filter { x -> !x.ticket() && x.hits().any { it.isBreakpoint() } }
@@ -620,6 +621,17 @@ class CapApp : Application() {
             rev = update.rev
             rows = update.rows
             dropped = update.dropped
+            // Don't retain drafts or search excerpts beyond their source records.
+            if (replayDrafts.isNotEmpty() || filters.values.any { it.text != null }) {
+                val retained = rows.mapTo(hashSetOf()) { it.str("ID") }
+                replayDrafts.keys.toList().filterNot { it in retained }.forEach(replayDrafts::remove)
+                val sessions = rows.mapTo(hashSetOf()) { it.str("Session") }
+                filters.toMap().forEach { (id, f) ->
+                    val result = f.text ?: return@forEach
+                    val live = if (id in sessions) result.retained(retained) else null
+                    if (live !== result) filters[id] = f.copy(text = live)
+                }
+            }
         }
         if (panel == Panel.GUARD) {
             val log =
@@ -648,8 +660,34 @@ class CapApp : Application() {
             }
         refresh()
         val id = origin.str("Session")
-        if (id !in dirtySessions) dirtySessions.add(id)
+        markChanged(id)
+        if (viewedSession != id) filterSession = id
         selected = reply.str("ID")
+    }
+
+    private fun markChanged(id: String) {
+        changes[id] = (changes[id] ?: 0L) + 1
+        if (id !in dirtySessions) dirtySessions.add(id)
+    }
+
+    suspend fun annotate(row: Json, highlight: String, comment: String) {
+        val id = row.str("Session")
+        val record = row.str("ID")
+        Bridge.invoke(
+            "annotate",
+            "Session" to id,
+            "ID" to record,
+            "Highlight" to highlight,
+            "Comment" to comment,
+        )
+        val f = filters[id]
+        val result = f?.text
+        if (result?.hits?.get(record)?.field == "comment" && row.str("Comment") != comment.trim()) {
+            // Don't leave a deleted note visible in a point-in-time search excerpt.
+            filters[id] = f.copy(text = result.retained(result.hits.keys - record))
+        }
+        markChanged(id)
+        refresh()
     }
 
     private fun readIndex(): Json =
@@ -741,6 +779,7 @@ class CapApp : Application() {
     suspend fun save(id: String) {
         val group = rows.filter { it.str("Session") == id }
         check(group.isNotEmpty()) { "没有可保存的记录" }
+        val version = changes[id]
         val previous = saved.firstOrNull { it.session == id }
         withContext(Dispatchers.IO) {
             val tmp = File(filesDir, ".tmp_${id}_${UUID.randomUUID()}")
@@ -768,7 +807,7 @@ class CapApp : Application() {
             }
         }
         reloadFiles()
-        dirtySessions.remove(id)
+        if (changes[id] == version) dirtySessions.remove(id)
         message = "已保存到应用私有目录"
     }
 
@@ -784,12 +823,12 @@ class CapApp : Application() {
 
     fun remove(id: String) = work {
         Bridge.invoke("delete", "Session" to id)
-        if (rows.any { it.str("Session") == id && it.str("ID") == replayDraft?.first })
-            replayDraft = null
+        replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.id) }
         saved.firstOrNull { it.session == id }?.let { check(it.file.delete()) { "文件删除失败" } }
         reloadFiles()
         filters.remove(id)
         categories.remove(id)
+        changes.remove(id)
         dirtySessions.remove(id)
         if (session == id) session = ""
         if (filterSession == id) filterSession = ""
