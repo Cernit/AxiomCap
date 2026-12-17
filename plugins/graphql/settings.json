@@ -1,0 +1,4 @@
+[
+  {"id":"showVariables","title":"显示变量","type":"boolean","default":true},
+  {"id":"markErrors","title":"标记 GraphQL 错误","type":"boolean","default":true}
+]

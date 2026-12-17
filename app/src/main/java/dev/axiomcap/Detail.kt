@@ -192,6 +192,7 @@ private fun RecordDetail(
     var replay by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var annotating by remember { mutableStateOf(false) }
+    var pluginView by rememberSaveable { mutableStateOf(false) }
     var inspecting by remember { mutableStateOf(false) }
     var comparing by remember { mutableStateOf(false) }
     var scripts by rememberSaveable { mutableStateOf<AnalysisTool?>(null) }
@@ -242,6 +243,13 @@ private fun RecordDetail(
             if (issue.isNotEmpty()) Empty(Glyph.Info, issue, "")
             else LinearProgressIndicator(Modifier.fillMaxWidth())
         }
+        return
+    }
+    val inspectors = remember(x, app.plugins.items) {
+        app.plugins.actions.filter { it.kind == "inspectors" && it.plugin.matches(x) }
+    }
+    if (pluginView && inspectors.isNotEmpty()) {
+        PluginInspectors(app, x, inspectors) { pluginView = false }
         return
     }
     val request = x.optJSONObject("Request")
@@ -456,6 +464,10 @@ private fun RecordDetail(
     ) {
         Scroll {
             RequestTitle(app, x)
+            if (inspectors.isNotEmpty())
+                InfoRow("插件分析", inspectors.singleOrNull()?.title ?: "${inspectors.size} 项", icon = Glyph.Package) {
+                    pluginView = true
+                }
             if (x.annotated()) AnnotationSummary(x) { annotating = true }
             if (!http) {
                 DividerLine(false)

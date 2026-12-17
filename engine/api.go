@@ -13,6 +13,7 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	Plugin                                           pluginOptions
 	Script                                           Script
 	Changes                                          []rewrite
 	Highlight, Comment                               string
@@ -145,6 +146,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return map[string][]byte{"DER": der}, err
 	case "rules":
 		e.rules(cmd.Config.Rules, cmd.Config.Scripts...)
+	case "plugin":
+		return e.pluginCommand(cmd)
 	case "checkScript":
 		return nil, checkScript(cmd.Script)
 	case "generateScript":

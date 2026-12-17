@@ -102,9 +102,7 @@ fun Traffic(
                 AppBar("抓包") {
                     CaptureMenu(app, openMethod, openCertificate, false, analyze)
                 }
-                Idle(app, change, importSample, pickTarget, openMethod, openCertificate) {
-                    analyze(AnalysisTool.SCRIPTS)
-                }
+                Idle(app, change, importSample, pickTarget, openMethod, openCertificate, analyze)
                 return
             }
             HLine(
@@ -288,6 +286,14 @@ private fun CaptureMenu(
                     analyze(AnalysisTool.SCRIPTS)
                 },
             )
+            DropdownMenuItem(
+                text = { Label("插件") },
+                leadingIcon = { IconLine(Glyph.Package) },
+                onClick = {
+                    open = false
+                    analyze(AnalysisTool.PLUGINS)
+                },
+            )
             if (showOptions) {
                 DropdownMenuItem(
                     text = { Label("抓包方式") },
@@ -408,7 +414,7 @@ private fun Idle(
     pickTarget: () -> Unit,
     openMethod: () -> Unit,
     openCertificate: () -> Unit,
-    openScripts: () -> Unit,
+    analyze: (AnalysisTool) -> Unit,
 ) {
     val setup = app.setup
     Scroll {
@@ -441,7 +447,7 @@ private fun Idle(
             val count = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") }
             if (count > 0) InfoRow("已启用断点", "$count 条")
             if (app.enabledScripts.isNotEmpty())
-                InfoRow("已启用脚本", "${app.enabledScripts.size} 个", color = Active, click = openScripts)
+                InfoRow("已启用脚本", "${app.enabledScripts.size} 个", color = Active) { analyze(AnalysisTool.SCRIPTS) }
         } else if (setup.managed) {
             val pkg = app.collector
             InfoRow(
@@ -463,6 +469,8 @@ private fun Idle(
             }
             if (setup.observerPort !in 1..65535) Note("请在抓包方式中填写有效端口。", true)
         }
+        if (app.plugins.enabled.isNotEmpty())
+            InfoRow("已启用插件", "${app.plugins.enabled.size} 个", color = Active) { analyze(AnalysisTool.PLUGINS) }
         Gap(20)
         Act(
             if (app.busy) "正在启动" else "开始抓包",
@@ -575,6 +583,7 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false, hit: TextHit? = nul
             )
     ) {
         TrafficData(app, x, multi)
+        if (app.plugins.items.isNotEmpty()) PluginTags(app, x)
         if (x.str("Comment").isNotEmpty() && hit?.field != "comment")
             HLine(Modifier.gutter().padding(bottom = 8.dp), 6) {
                 IconLine(Glyph.Pencil, Muted, 13)
@@ -639,7 +648,10 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
         Column(horizontalAlignment = Alignment.End) {
             HLine(space = 4) {
                 if (x.str("ID") in app.replayDrafts) Label("草稿", size = 12, color = Blue)
-                if (x.has("ScriptRuns")) Label("JS", size = 12, color = Blue, mono = true)
+                if (x.has("ScriptRuns")) {
+                    val plugin = x.optJSONArray("ScriptRuns")?.objects()?.any { it.has("PluginID") } == true
+                    Label(if (plugin) "插件" else "JS", size = 12, color = Blue, mono = !plugin)
+                }
                 if (x.modified()) Label("已修改", size = 12, color = Active)
                 if (x.str("Parent") != "") Label("重放", size = 12, color = Active)
                 when {

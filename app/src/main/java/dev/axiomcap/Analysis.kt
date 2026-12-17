@@ -12,6 +12,8 @@ enum class AnalysisTool(val fullPage: Boolean = true) {
     DECODER,
     REWRITE,
     SCRIPTS,
+    PLUGINS,
+    PLUGIN_TOOLS,
 }
 
 @Composable
@@ -30,6 +32,9 @@ fun Analysis(app: CapApp, tool: AnalysisTool, select: (AnalysisTool?) -> Unit) {
                 InfoRow("编解码", "文本与二进制转换", icon = Glyph.Code) { select(AnalysisTool.DECODER) }
                 InfoRow("快速改包", "按条件修改请求和响应", icon = Glyph.Pencil) { select(AnalysisTool.REWRITE) }
                 InfoRow("JavaScript 脚本", "编辑与离线试跑", icon = Glyph.Code) { select(AnalysisTool.SCRIPTS) }
+                InfoRow("插件", "管理与安装", icon = Glyph.Package) { select(AnalysisTool.PLUGINS) }
+                if (app.plugins.tools.isNotEmpty())
+                    InfoRow("插件工具", "${app.plugins.tools.size} 项", icon = Glyph.LayoutGrid) { select(AnalysisTool.PLUGIN_TOOLS) }
                 Gap(6)
                 Note("长按列表中的记录可添加颜色标记和备注。")
             }
@@ -38,6 +43,8 @@ fun Analysis(app: CapApp, tool: AnalysisTool, select: (AnalysisTool?) -> Unit) {
                 app.filter = app.filter.copy(text = it)
                 close()
             }
+        AnalysisTool.PLUGINS, AnalysisTool.PLUGIN_TOOLS ->
+            Surface { PluginsPage(app, tool == AnalysisTool.PLUGIN_TOOLS, ::close) }
         AnalysisTool.SITES -> Surface { SiteMapPage(app, ::close) }
         AnalysisTool.COMPARE -> Surface { RecordComparer(app, null, ::close) }
         AnalysisTool.DRAFTS -> Surface { ReplayDraftPage(app, ::close) }

@@ -1,0 +1,14 @@
+{
+  "id": "dev.axiomcap.graphql",
+  "name": "GraphQL 助手",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "AxiomCap",
+  "description": "识别 JSON 格式的 GraphQL 请求，在列表显示操作名称，在详情里展开查询、变量和错误。",
+  "permissions": ["request.body.read", "response.body.read"],
+  "scope": {"method": "POST"},
+  "contributes": {
+    "inspectors": [{"id": "query", "title": "GraphQL 查询"}],
+    "annotations": [{"id": "operation", "title": "操作名称"}]
+  }
+}

@@ -243,7 +243,7 @@ internal fun ScriptRuns(x: Json) {
         val result = run.str("Result")
         val duration = run.optLong("Duration").let { if (it > 0) " · $it ms" else "" }
         InfoRow(
-            "${phase}脚本",
+            if (run.has("PluginID")) "${phase}插件" else "${phase}脚本",
             "${run.str("Name")} · $result$duration",
             color = when (result) {
                 "已修改" -> Active

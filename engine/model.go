@@ -75,6 +75,7 @@ type Rule struct {
 	Enabled                                               bool
 }
 type Config struct {
+	plugins               *pluginHost
 	Mode, Backend, Target string
 	ObserverPort          int
 	ObserverToken         string
@@ -106,6 +107,7 @@ type trafficCounters struct {
 	up, down atomic.Int64
 }
 type Engine struct {
+	plugins pluginHost
 	// Nil in production, so every upstream TLS connection uses system trust.
 	originRoots   *x509.CertPool
 	signDigest    func([]byte) ([]byte, error)
@@ -182,9 +184,13 @@ func (e *Engine) switchMode(c Config) context.Context {
 	}
 	e.traffic = &trafficCounters{}
 	e.backendIssue, e.skipped = "", 0
+	if c.Mode == "debug" && c.Backend != "ecapture" {
+		c.plugins = &e.plugins
+	}
 	e.cfg = c
 	e.current, e.cancel = context.WithCancel(context.Background())
 	e.session = uid()
+	e.plugins.resetSession(e.session)
 	if c.Mode == "off" {
 		e.cancel()
 	}
@@ -297,7 +303,7 @@ func (x *Exchange) hit(r *Rule) {
 func (x Exchange) weight() int {
 	n := len(x.Path)
 	for _, run := range x.ScriptRuns {
-		n += len(run.Name) + len(run.Action) + len(run.Result)
+		n += len(run.PluginID) + len(run.Name) + len(run.Action) + len(run.Result)
 	}
 	if x.DNS != nil {
 		n += len(x.DNS.Name) + len(x.DNS.Type) + len(x.DNS.Code)

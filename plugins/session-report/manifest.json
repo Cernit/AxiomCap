@@ -1,0 +1,13 @@
+{
+  "id": "dev.axiomcap.report",
+  "name": "会话报告",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "AxiomCap",
+  "description": "按域名统计 HTTP 请求次数、异常状态码和平均耗时，支持导出 Markdown 报告。",
+  "permissions": ["session.read"],
+  "contributes": {
+    "analyzers": [{"id":"hosts","title":"域名耗时统计"}],
+    "exporters": [{"id":"markdown","title":"导出会话报告","extension":"md"}]
+  }
+}

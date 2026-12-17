@@ -21,6 +21,7 @@ import (
 type Script struct {
 	Rule
 	Source string
+	plugin *pluginBinding
 }
 
 func (c Config) matchScript(f flow, req *http.Request, code int, stage string) *Script {
@@ -33,10 +34,13 @@ func (c Config) matchScript(f flow, req *http.Request, code int, stage string) *
 			return s
 		}
 	}
+	if c.plugins != nil {
+		return c.plugins.match(f, req, code, stage)
+	}
 	return nil
 }
 
-func checkScript(s Script) error {
+func checkScope(s Rule) error {
 	if s.Action != "request" && s.Action != "response" {
 		return errors.New("请选择请求或响应阶段")
 	}
@@ -51,6 +55,13 @@ func checkScript(s Script) error {
 	}
 	if s.Method != "" && (len(s.Method) > 32 || !httpguts.ValidHeaderFieldName(s.Method) || strings.EqualFold(s.Method, "CONNECT")) {
 		return errors.New("请检查 HTTP 方法")
+	}
+	return nil
+}
+
+func checkScript(s Script) error {
+	if err := checkScope(s.Rule); err != nil {
+		return err
 	}
 	if err := reserveScript(context.Background()); err != nil {
 		return err
@@ -80,13 +91,19 @@ func privateScriptHeader(key string) bool {
 }
 
 func exposeMessage(m *Message) scriptMessage {
+	return exposeParts(m, true, true)
+}
+
+func exposeParts(m *Message, headers, body bool) scriptMessage {
 	view := scriptMessage{Method: m.Method, URL: m.URL, Status: m.Code, Headers: make(http.Header)}
-	for k, vs := range cleanHeaders(m.Headers) {
-		if !privateScriptHeader(k) && len(vs) != 0 && !slices.ContainsFunc(vs, func(v string) bool { return !utf8.ValidString(v) }) {
-			view.Headers[strings.ToLower(k)] = vs
+	if headers {
+		for k, vs := range cleanHeaders(m.Headers) {
+			if !privateScriptHeader(k) && len(vs) != 0 && !slices.ContainsFunc(vs, func(v string) bool { return !utf8.ValidString(v) }) {
+				view.Headers[strings.ToLower(k)] = vs
+			}
 		}
 	}
-	if m.Partial || len(m.Body) > bodyLimit {
+	if !body || m.Partial || len(m.Body) > bodyLimit {
 		return view
 	}
 	data := m.Body
@@ -183,6 +200,7 @@ func applyScriptEdit(original *Message, before, after scriptMessage, method stri
 }
 
 type scriptRun struct {
+	PluginID             string `json:",omitempty"`
 	Name, Action, Result string
 	Duration             int64
 }
@@ -215,6 +233,10 @@ func (x Exchange) runScript(ctx context.Context, s Script, preview bool) (*Messa
 		return nil, result, err
 	}
 	defer func() { <-scriptSlots }()
+	if s.plugin != nil {
+		edit, err := s.plugin.rewrite(ctx, x, m)
+		return edit, result, err
+	}
 	in := scriptInput{
 		Request: exposeMessage(x.Request),
 		Context: map[string]string{"stage": s.Action, "app": x.App, "host": x.Host, "protocol": x.Protocol},
@@ -245,7 +267,13 @@ func (x Exchange) runScript(ctx context.Context, s Script, preview bool) (*Messa
 // text, or script-defined error messages that might contain request data.
 func (x *Exchange) applyScript(ctx context.Context, s *Script, skip string) *Message {
 	run := scriptRun{Name: s.Name, Action: s.Action, Result: skip}
-	defer func() { x.ScriptRuns = append(x.ScriptRuns, run) }()
+	defer func() {
+		if s.plugin != nil {
+			run.PluginID = s.ID
+			s.plugin.record(run.Result, run.Duration)
+		}
+		x.ScriptRuns = append(x.ScriptRuns, run)
+	}()
 	if skip != "" {
 		return nil
 	}

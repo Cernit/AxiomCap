@@ -54,3 +54,21 @@ dependencies {
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.10.4")
 }
+
+// The bundled catalog uses the same single-file packages as local imports.
+val pluginAssets = layout.buildDirectory.dir("generated/pluginAssets")
+val bundledPlugins = rootProject.file("plugins").listFiles().orEmpty().filter { it.isDirectory }.map { dir ->
+    tasks.register<Zip>("bundlePlugin" + dir.name.replace("-", "")) {
+        from(dir)
+        archiveFileName.set(dir.name + ".axplugin")
+        destinationDirectory.set(layout.buildDirectory.dir("bundledPlugins/" + dir.name))
+        isPreserveFileTimestamps = false
+        isReproducibleFileOrder = true
+    }
+}
+val pluginCatalog = tasks.register<Sync>("pluginCatalog") {
+    from(bundledPlugins)
+    into(pluginAssets.map { it.dir("plugins") })
+}
+android.sourceSets["main"].assets.directories.add(pluginAssets.get().asFile.path)
+tasks.named("preBuild") { dependsOn(pluginCatalog) }

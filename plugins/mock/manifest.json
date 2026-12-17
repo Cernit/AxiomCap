@@ -1,0 +1,15 @@
+{
+  "id": "dev.axiomcap.mock",
+  "name": "Mock 响应",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "AxiomCap",
+  "description": "替换上游返回的文本正文和状态码。原始请求仍会发往服务器，默认只匹配示例主机。",
+  "scope": {"host":"shop.example.test","method":"GET","path":"/v2/items"},
+  "permissions": ["response.body.read","response.headers.read","response.write"],
+  "settings": [
+    {"id":"status","title":"响应状态码","type":"select","options":["200","201","400","404","500"]},
+    {"id":"body","title":"JSON 响应正文","type":"multiline","default":"{\"code\":0,\"message\":\"Mock from AxiomCap\"}"}
+  ],
+  "contributes": {"response":[{"id":"mock","title":"替换 JSON 响应"}]}
+}

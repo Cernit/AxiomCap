@@ -88,12 +88,28 @@ func evalScript(ctx context.Context, source string, input *scriptInput) (out scr
 	if strings.TrimSpace(source) == "" || len(source) > scriptSourceLimit {
 		return out, errors.New("脚本不能为空或超过 32 KiB")
 	}
+	data, err := json.Marshal(input)
+	if err != nil {
+		return out, errors.New("脚本输入无法编码")
+	}
+	raw, err := evalJS(ctx, scriptDriver, source, data, input == nil || input.Preview)
+	if err != nil {
+		return out, err
+	}
+	if json.Unmarshal(raw, &out) != nil {
+		return scriptOutput{}, errScriptVM
+	}
+	return out, nil
+}
+
+// Both drivers run in a fresh, bounded VM. A driver is always compiled into
+// the app. Neither a package nor captured data can supply the host driver.
+func evalJS(ctx context.Context, driverText, source string, data []byte, disclose bool) ([]byte, error) {
+	if len(data) > 1<<20 {
+		return nil, errors.New("脚本输入过大")
+	}
 	ctx, cancel := context.WithTimeout(ctx, scriptTimeout)
 	defer cancel()
-	data, err := json.Marshal(input)
-	if err != nil || len(data) > 1<<20 {
-		return out, errors.New("脚本输入过大或无法编码")
-	}
 
 	// QuickJS records the native stack boundary at runtime creation.
 	runtime.LockOSThread()
@@ -111,39 +127,39 @@ func evalScript(ctx context.Context, source string, input *scriptInput) (out scr
 	})
 	js := vm.NewBareContext()
 	if js == nil {
-		return out, errScriptVM
+		return nil, errScriptVM
 	}
 	defer js.Close()
-	driver := js.Eval(scriptDriver, quickjs.EvalFileName("axiom.js"))
+	driver := js.Eval(driverText, quickjs.EvalFileName("axiom.js"))
 	defer driver.Free()
 	code := js.NewString(source)
 	defer code.Free()
 	arg := js.ParseJSON(string(data))
 	defer arg.Free()
 	if !driver.IsFunction() || code.IsException() || arg.IsException() {
-		return out, errScriptVM
+		return nil, errScriptVM
 	}
 	result := driver.Execute(js.Globals(), code, arg)
 	defer result.Free()
 	if ctx.Err() != nil {
-		return out, errScriptTimeout
+		return nil, errScriptTimeout
 	}
 	if result.IsException() {
 		// Exception content may include captured data. Only disclose it to the
 		// local editor, never to exchange summaries, archives or system logs.
-		if input == nil || input.Preview {
+		if disclose {
 			if ex := js.Exception(); ex != nil {
-				return out, scriptError(ex, source)
+				return nil, scriptError(ex, source)
 			}
 		}
-		return out, errScriptVM
+		return nil, errScriptVM
 	}
 	if !result.IsString() {
-		return out, errScriptVM
+		return nil, errScriptVM
 	}
 	raw := result.ToString()
-	if len(raw) > 1<<20 || json.Unmarshal([]byte(raw), &out) != nil {
-		return scriptOutput{}, errScriptVM
+	if len(raw) > 1<<20 {
+		return nil, errScriptVM
 	}
-	return out, nil
+	return []byte(raw), nil
 }

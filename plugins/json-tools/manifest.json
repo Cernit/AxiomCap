@@ -1,0 +1,18 @@
+{
+  "id": "dev.axiomcap.json",
+  "name": "JSON 工具箱",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "AxiomCap",
+  "description": "在编解码中解析多层转义的 JSON，或按键名排序。独立工具可以按路径提取字段，只记住上一次的路径。",
+  "permissions": ["storage"],
+  "settings": [{"id":"indent","title":"缩进空格数","type":"select","options":["2","4"]}],
+  "contributes": {
+    "decoders": [{"id":"unwrap","title":"多层 JSON"}],
+    "encoders": [{"id":"sort","title":"按键排序"}],
+    "tools": [{"id":"extract","title":"提取 JSON 字段","fields":[
+      {"id":"data","type":"multiline","title":"JSON 文本","default":"{\"items\":[{\"name\":\"Lime\"}]}"},
+      {"id":"path","type":"text","title":"字段路径（留空沿用上次）"}
+    ]}]
+  }
+}

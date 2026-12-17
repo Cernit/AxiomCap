@@ -218,6 +218,7 @@ class CapApp : Application() {
     internal var scripts by mutableStateOf<List<UserScript>>(emptyList())
         private set
 
+    internal val plugins = PluginManager(this)
     internal val enabledScripts get() = scripts.filter { it.enabled }
     var mode by mutableStateOf("off")
     private var captureBackend by mutableStateOf("vpn")
@@ -383,6 +384,7 @@ class CapApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Bridge.app = this
+        plugins.initialize()
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
         scripts = readScripts()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
@@ -555,6 +557,7 @@ class CapApp : Application() {
         busy = true
         tasks.launch {
             try {
+                if (next == "debug") plugins.awaitReady()
                 if (next == "debug" && setup.capabilities.controlsTraffic) refreshCertificate()
                 startForegroundService(Intent(this@CapApp, CaptureService::class.java).setAction(next))
             } catch (ex: Exception) {
@@ -643,6 +646,7 @@ class CapApp : Application() {
         if (update != null && update.rev > rev) {
             rev = update.rev
             rows = update.rows
+            plugins.retainTags(rows)
             dropped = update.dropped
             // Don't retain drafts or search excerpts beyond their source records.
             if (replayDrafts.isNotEmpty() || filters.values.any { it.text != null }) {

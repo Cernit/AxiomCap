@@ -2,6 +2,32 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## 插件
+
+2026-12-17。按[插件说明](../README.md#插件)在 Android 12 ARM64 只读模拟器中安装「业务状态码」，确认安装后默认停用。授权后强制停止应用并冷启动，抓包首页仍显示已启用 1 个插件。另用[外部客户端测试](#复现外部客户端测试)的本地服务、Axiom Probe 和系统文件选择器验证从电脑导入、运行及导出。只抓 Probe 的流量，测试包限制为 `dev.axiomcap.probe`、`GET`、`10.0.2.2`、`/items`，声明请求改写、响应改写、会话存储和列表标签。
+
+| 操作 | 本地服务收到 | 客户端和列表 |
+| --- | --- | --- |
+| 连续请求两次 `/items?page=1` | 两次 `/items?page=2` | Probe 两次都收到第 2 页的 `pine`，计数依次为 1、2，列表显示两个「商品列表」标签 |
+| 请求 `/feed` | `/feed` | 内容不变，无插件标签 |
+| 在同一次抓包中停用并再次请求 | `/items?page=1` | 第 1 页的 `oak` 和 `lime`，之前的动态标签随停用消失 |
+
+导出包和导入包的 SHA-256 一致。卸载后应用插件目录只剩索引。另从[接口文档](plugins.md)的示例直接生成安装包，用引擎验证 GET 记录的耗时标签与详情结果。
+
+- [引擎测试](../engine/plugin_test.go)和[签名测试](../engine/plugin_catalog_test.go)覆盖 ZIP 路径与大小、检查期间不执行入口、权限裁剪、改写顺序、断点、超时、并发撤销、数据隔离、升级回退、输出限制、订阅签名、目录版本和包摘要。Android 12（4 KiB 页）与 Android 17（16 KiB 页）各通过 3 轮 ARM64 插件测试，每轮 9 项。macOS 通过 `go mod verify`、`go mod tidy -diff`、`go vet ./...` 以及 `go test -race -count=5 -shuffle=on ./...`。
+- [Android 插件测试](../app/src/androidTest/java/dev/axiomcap/PluginTest.kt)覆盖授权、设置、界面重建、卸载、多个分析与标签同时运行、JSON 结构浏览、工具输入、编解码撤销、会话报告预览和签名目录。公钥、签名、索引与下载数据使用本地测试向量，未连接外部仓库。测试需要插件列表为空的专用模拟器。
+- Android 12 和 Android 17 在默认尺寸下各通过 60 项，另有 2 项专用 Root 测试按条件跳过。Android 17 首轮模拟器在工作区测试期间因图形缓冲区错误退出，切换到主机图形后端后完整通过。
+- 全量回归后补充了空表格行的校验和反例，防止插件返回 `rows: [null]` 时界面尝试读取空行。重新构建后，两版 Android 各重新通过 3 轮引擎插件测试及 4 项插件界面测试。其间 Android 12 模拟器的共享网络连接中断，重启测试实例后完成界面测试。
+- Android 12 在 360dp 宽、字体倍率 1.15 下也通过了插件专项测试。原有应用选择器测试 `observerPickerSupportsAnyAppAndAllAppsWithoutManualSubscription` 在该尺寸下找不到「确认选择」。同环境下用改动前的 `e5455de` 构建也复现这一问题。
+- Debug APK 和测试包通过签名校验，Debug 和未签名 Release 通过 16 KiB 对齐检查，均含与构建产物一致的 5 个插件包。Debug Lint 无错误，保留一条 Gradle 版本更新提示。此次未在真机或 Root 透明代理上验证插件。
+
+在已安装调试包与测试包的专用模拟器上，可单独复验插件。
+
+```sh
+(cd engine && go test -race -run '^TestPlugin' ./...)
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.PluginTest dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## 快速改包
 
 2026-12-17。按[快速改包](../README.md#快速改包)操作，在 Android 12 ARM64 模拟器上直接编辑内置响应正文。使用 360dp 宽、字体倍率 1.15 的窗口检查键盘显示和全屏编辑。[10 项脚本仪器测试](../app/src/androidTest/java/dev/axiomcap/ScriptTest.kt)通过，覆盖以下场景。

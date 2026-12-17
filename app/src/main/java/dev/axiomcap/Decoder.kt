@@ -73,6 +73,7 @@ fun CopyTextButton(label: String, value: String?) {
 fun DecoderPage(initial: ByteArray?, close: () -> Unit) {
     // Never save captured bytes to a Bundle. Keep binary input as bytes even
     // when the display falls back to a hexadecimal representation.
+    val plugins = (LocalContext.current.applicationContext as CapApp).plugins
     val initialText = remember { initial?.takeIf { it.size <= 8192 }?.text() }
     var source by remember { mutableStateOf(initial?.takeIf { initialText == null }) }
     var input by remember { mutableStateOf(initialText.orEmpty()) }
@@ -87,7 +88,7 @@ fun DecoderPage(initial: ByteArray?, close: () -> Unit) {
     val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.clearFocus() }
     val tabs = listOf("解码", "编码", "格式与摘要")
-    fun run(action: String, description: String) {
+    fun run(action: String, description: String, extension: PluginAction? = null) {
         if (busy) return
         val bytes = output ?: inputBytes
         val version = revision
@@ -96,7 +97,9 @@ fun DecoderPage(initial: ByteArray?, close: () -> Unit) {
         focus.clearFocus()
         scope.launch {
             try {
-                val result = withContext(Dispatchers.Default) { transformBytes(action, bytes) }
+                val result = withContext(Dispatchers.Default) {
+                    extension?.run(data = bytes)?.pluginData() ?: transformBytes(action, bytes)
+                }
                 if (version == revision) steps = steps + Step(description, result)
             } catch (e: CancellationException) {
                 throw e
@@ -161,6 +164,18 @@ fun DecoderPage(initial: ByteArray?, close: () -> Unit) {
                             }
                         }
                         repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            if (tab != 2) {
+                val kind = if (tab == 0) "decoders" else "encoders"
+                val extensions = plugins.actions.filter { it.kind == kind }
+                if (extensions.isNotEmpty()) {
+                    Section("插件${tabs[tab]}")
+                    extensions.forEach { action ->
+                        val ready = !busy && steps.size < 12 && (output != null || inputBytes.size in 1..256 * 1024)
+                        InfoRow(action.title, action.plugin.pkg.name, icon = Glyph.Package,
+                            click = if (ready) ({ run("", action.title, action) }) else null)
                     }
                 }
             }

@@ -1,0 +1,165 @@
+# AxiomCap 插件 API 1
+
+[安装与使用](../README.md#插件) · [随应用提供的五个示例](../plugins) · [验收记录](validation.md#插件)
+
+## 一个可运行的插件
+
+在电脑上准备两个 UTF-8 文件。将两个文件直接放进 ZIP 根目录，将后缀改为 `.axplugin`。在手机上点「抓包 → ⋮ → 插件 → 导入」，确认安装，核对权限后启用。打开匹配的 HTTP 记录，列表会显示状态标签，点「插件分析」可以看耗时。
+
+`manifest.json`
+
+```json
+{
+  "id": "dev.example.timing",
+  "name": "接口耗时",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "Example",
+  "description": "按耗时显示标签并检查 HTTP 状态。",
+  "entry": "main.js",
+  "scope": { "method": "GET" },
+  "permissions": [],
+  "settings": [
+    { "id": "threshold", "type": "select", "title": "慢请求阈值（毫秒）", "options": ["200", "500", "1000"] }
+  ],
+  "contributes": {
+    "annotations": [{ "id": "speed", "title": "耗时标签" }],
+    "inspectors": [{ "id": "info", "title": "接口耗时" }]
+  }
+}
+```
+
+`main.js`
+
+```js
+axiom.registerAnnotation("speed", ctx => {
+    if (!ctx.status) return null;
+    const slow = ctx.duration >= Number(axiom.settings.get("threshold"));
+    return {text: ctx.duration + " ms", color: slow ? "orange" : "green"};
+});
+
+axiom.registerInspector("info", ctx => ({
+    sections: [{
+        title: ctx.host,
+        rows: [
+            ["方法", ctx.method],
+            ["状态码", ctx.status ? String(ctx.status) : "暂无"],
+            ["耗时", ctx.duration + " ms"]
+        ]
+    }]
+}));
+```
+
+## 包和生命周期
+
+- 每个 AxiomCap 实例最多安装 16 个插件，按 `id` 区分。`id` 使用分点小写标识符，至少两段，每段以字母开头，允许数字、下划线和连字符。版本格式为 `1.0.0` 或 `1.0.0-beta.1`。`entry` 默认为 `main.js`。
+- ZIP 文件和解压后总大小各不超过 256 KiB，最多 32 项，包含目录。只放入 `manifest.json`、`.js`、可选的 `settings.json`、`README.md`、`icon.png`。图标最多 256 × 256 像素和 32 KiB。文件名使用 ASCII 字母、数字、点、下划线和连字符，目录用 `/` 分隔，不含隐藏文件、重复路径、父目录、绝对路径、加密文件或符号链接。
+- 包内模块使用相对**包根目录**的完整路径，例如 `const parse = require("lib/query.js")`，子模块通过 `module.exports` 或 `exports` 导出。模块缓存只在本次调用内有效。参见 [GraphQL 助手](../plugins/graphql)。
+- 导入和安装时只校验文件、清单和语法。确认启用时加载入口，检查每个声明是否恰好注册一次。入口顶层只做注册、读取设置和加载包内模块，报文与存储在回调内访问。每次调用均加载全新的 QuickJS 运行时，仅支持同步代码。不要把跨请求数据放在全局变量。
+- 配置或修改范围后自动停用。相同 ID 的新包需要确认替换，上一份包可回退。替换与回退保留用户选择的范围，但不继承设置、私有数据或启用状态。卸载删除包及配置。导出直接复制原始 ZIP 字节，包含源码与包内默认值，请勿将密钥写进包。
+- 在应用进程内执行，JS 堆上限 8 MiB，单次 JS 执行上限 150 ms。没有文件系统、定时器、网络客户端、Android 反射或外部模块加载接口。仅使用可信来源的代码，尤其是可以改写流量或保存数据的插件。
+
+## 扩展点
+
+`contributes` 每组为数组，每项有 `id` 和可选的 `title`。同组 ID 唯一，首位为英文字母，随后可用字母、数字、下划线和连字符，总长最多 48 个字符。一个包可声明 1 至 16 项。用 `axiom.register…(id, callback)` 注册。
+
+| 分组 | 注册函数 | 调用与返回值 |
+| --- | --- | --- |
+| `inspectors` | `registerInspector` | 用户打开记录的「插件分析」时接收 `ctx`，返回面板或 `null` |
+| `annotations` | `registerAnnotation` | 可见行异步计算。接收 `ctx`，返回 `{text, color}` 或 `null`。文字最多 48 字，颜色可选 `blue`、`green`、`red`、`orange`、`gold`、`gray` |
+| `decoders` | `registerDecoder` | 用户点解码操作后接收 `(text, ctx)`，返回字符串或 `{base64: "..."}` |
+| `encoders` | `registerEncoder` | 同上，出现在编码页。两者可和内置步骤串联及撤销 |
+| `tools` | `registerTool` | 独立工具，接收 `ctx.params` 所在的上下文对象，返回面板 |
+| `analyzers` | `registerAnalyzer` | 需 `session.read`，接收含 `rows` 的上下文，返回面板 |
+| `exporters` | `registerExporter` | 需 `session.read`，接收含 `rows` 的上下文，返回 UTF-8 文本。用户预览后选择保存位置。扩展项的 `extension` 可选 `txt`、`json`、`csv`、`md`、`xml` 或 `yaml` |
+| `request` | `registerRequest` | 需 `request.write`，修改 `ctx.request`。本组最多一项 |
+| `response` | `registerResponse` | 需 `response.write`，修改 `ctx.response`。本组最多一项 |
+
+### 记录与权限
+
+`scope` 可包含 `app`（包名）、`host`（精确主机或 IP，无端口）、`method`（HTTP 方法）、`path`（以 `/` 开头的编码路径，不含查询串）。按原始请求匹配，留空表示不限，多个条件需同时满足。清单给出初始值，用户可在设置中调整。此范围对详情、标签、会话摘要和实时改写生效。手动提交的编解码输入、独立工具表单与会话范围无关。
+
+记录回调的 `ctx` 和会话分析、导出的 `ctx.rows[]` 都有摘要字段 `app`、`host`、`protocol`、`method`、`path`、`status`、`duration`（毫秒）、`size`、`at`（Unix 毫秒）、`partial`。`path` 去掉查询串。`status` 是原始上游状态，未取得响应时为 0。`rows` 取当前会话已加载、符合插件范围的全部记录摘要，包含连接记录，不套用界面筛选，不附加头部或正文。
+
+详情、标签、请求和响应回调还可访问 `ctx.request` 和 `ctx.response`。没有对应报文时为 `null`。使用原始请求和上游响应，包含 `method` 或 `status`，分析视图还包含 `partial`。附加字段必须在 `permissions` 中声明。引擎按允许的字段构造输入，写权限不附赠读取权限。
+
+| 权限 | 允许的操作 |
+| --- | --- |
+| `request.url.read` | 读取 `request.url`，含查询参数 |
+| `request.headers.read`、`response.headers.read` | 读取对应 `headers`。头名小写，单值为字符串，多值为字符串数组。Cookie、Authorization 等常见敏感头和传输字段由引擎保留 |
+| `request.body.read`、`response.body.read` | 读取对应 `body`。完整 UTF-8 文本可读，压缩响应尝试解压，二进制、压缩请求、不完整或超限正文为 `null`。详情分析另有完整原始字节的 `bodyBase64` |
+| `request.write`、`response.write` | 在相应回调中改写方法或状态码。完整 URL、头部、文本正文的改写另需对应读取权限 |
+| `session.read` | 在会话分析和导出时查看匹配范围内的摘要列表 |
+| `storage` | 使用 `axiom.storage`。插件私有数据可跨重启保留，只能在独立工具、会话分析和详情分析中写入 |
+| `session.storage` | 在当前抓包会话中使用 `axiom.session`。实时改写可以写入，属于该会话的分析回调可以读取。停用、切换会话或停止抓包时清空 |
+
+编解码操作只接收当前输入。第一个参数和 `ctx.text` 是 UTF-8 文本，无法解码时为 `null`，`ctx.base64` 始终提供原始字节的标准 Base64。单步输入输出各最多 256 KiB。会话文本导出上限也是 256 KiB。源码、参数、上下文与数据编码后的总 VM 输入及输出各有 1 MiB 上限。
+
+### 实时改写
+
+仅在本地 VPN 或 Root 透明代理的可控调试抓包中执行。阻断、同阶段手动断点优先，随后按脚本列表、已安装插件列表依次查找。请求和响应各选第一个命中项。无修改、跳过、失败或超时都不会改跑下一项。流式、大于 64 KiB 的正文及协议升级遵守[脚本限制](../README.md#javascript-脚本)。日常防护、eBPF 旁路和独立重放不执行实时改写。
+
+```js
+axiom.registerRequest("page", ctx => {
+    ctx.request.url = ctx.request.url.replace("page=1", "page=2");
+    axiom.session.set("requests", (axiom.session.get("requests") || 0) + 1);
+});
+```
+
+上面需要在 `contributes.request` 声明 `{"id":"page"}`，并授予 `request.write`、`request.url.read` 和 `session.storage`。只能改写同协议、主机和端口下的目标。改头部使用 `ctx.response.headers["x-debug"] = "demo"`，删除单个头用 `delete`，不要删除整个 `headers`。不可写入未授权字段、受保护的头部或为 `null` 的正文。Go 会重新检查结果。响应改写发生在收到上游响应之后，原请求仍会发送。参见 [Mock 响应](../plugins/mock)。
+
+### 设置、输入和持久化
+
+`settings` 可以写在清单中，也可单独放在根目录 `settings.json`，二选一。独立工具、分析、导出扩展项可另带 `fields` 数组。两种表单共用格式。
+
+```json
+[
+  {"id":"visible","title":"显示变量","type":"boolean","default":true},
+  {"id":"field","title":"字段名","type":"text","default":"code"},
+  {"id":"content","title":"输入","type":"multiline"},
+  {"id":"mode","title":"模式","type":"select","options":["完整","简要"]}
+]
+```
+
+每组最多 16 项。文本每项最多 4 KiB，下拉列表 1 至 16 项。省略 `default` 时采用 `false`、空字符串或首个选项。设置通过 `axiom.settings.get("field")` 获取，本次表单通过 `ctx.params.content` 获取。带输入的工具在用户点「运行」后执行，没有输入的工具在打开时执行。
+
+`axiom.storage` 和 `axiom.session` 均提供 `get(key)`、`set(key, value)` 和 `remove(key)`。键为 1 至 64 个 JS 字符，值应能用 JSON 表示。每个存储区上限 128 项、16 KiB。仅在结果校验成功且插件仍有效时提交写入。并发写入冲突时放弃过期的结果。避免保存敏感信息，用户可从插件详情清除私有数据。
+
+### 原生面板
+
+```js
+return {
+    sections: [
+        {title: "状态", badge: "已解析", text: "找到 2 项"},
+        {title: "提示", warning: "正文不完整"},
+        {title: "字段", rows: [["名称", "值"], ["page", "2"]]},
+        {title: "变量", json: {page: 2, limit: 10}},
+        {title: "查询", code: "query Items { items }", collapsed: true}
+    ]
+};
+```
+
+宿主负责折叠、复制、表格翻页、JSON 层级浏览和文本渲染。`sections` 必须是数组，最多 32 节。表格合计最多 500 行，每行包含 1 至 8 个字符串单元格。每个单元格或提示最多 4 KiB，单节正文最多 16 KiB，标题与标签各最多 256 字节。`code` 和 `json` 选一种。整个面板返回值上限 128 KiB，跨边界 JSON 嵌套最多 32 层。没有匹配内容时可返回 `null`。
+
+## 签名订阅源
+
+用户可在插件库添加最多 8 个来源。每个来源需要 HTTPS 目录文件地址和从可信渠道获得的 Base64 Ed25519 原始公钥（32 字节）。只在添加、手动刷新或点下载时访问网络。地址不能含身份信息、查询串或片段。不跟随重定向。目录缓存留在本机，移除订阅不卸载已安装插件。
+
+目录文件是最多 128 KiB 的 UTF-8 JSON。`index` 是下述索引原始 UTF-8 字节的标准 Base64，`signature` 是对这些原始字节计算的 Ed25519 签名的标准 Base64。外层只有这两个字段。下方的摘要是格式占位值。
+
+```json
+{
+  "name": "Example",
+  "revision": 1,
+  "packages": [{
+    "id": "dev.example.timing",
+    "name": "接口耗时",
+    "version": "1.0.0",
+    "description": "检查 HTTP 响应时间",
+    "file": "packages/timing.axplugin",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }]
+}
+```
+
+索引最多 64 个包，`revision` 为递增正整数，内容改变时必须增加。`file` 为同一目录下的相对路径。验证签名后再解析目录，下载时核对包的 SHA-256、ID、名称和版本。校验成功仍需用户确认安装和授权。目录签名证明索引和包与指定公钥匹配，插件行为仍需用户自行判断。本地导入的包不要求签名。
