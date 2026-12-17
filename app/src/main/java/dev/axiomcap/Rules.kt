@@ -123,6 +123,7 @@ fun Rules(
                         else -> "仅保留最近 500 条命中信息，不保存请求或响应正文。"
                     }
                 )
+                if (guard) app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
                 InfoRow(
                     "适用应用",
                     appName(app.guardTarget),
@@ -657,7 +658,7 @@ fun RuleEditor(app: CapApp, initial: Json, copyToGuard: (Json) -> Unit, close: (
             Gap(16)
             if (bp) Note(
                 if (app.targetBackend("debug").controlsTraffic)
-                    "保存后，请在目标应用中重新发起请求。仅可解析且完整的 HTTP/1.x 交换可以暂停。"
+                    "保存后，请在目标应用中重新发起请求。可暂停已完整取得的 HTTP/1.x、HTTP/2 和 HTTP/3 请求或响应。长连接消息仅供查看。"
                 else "可预先保存断点，旁路观察期间不生效。"
             )
             else {

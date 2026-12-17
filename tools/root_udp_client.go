@@ -1,0 +1,175 @@
+// Standalone client for RootProxyTest on the Android emulator. Built from
+// engine/ using that module's quic-go, never included in the APK.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"golang.org/x/net/dns/dnsmessage"
+)
+
+func request(roots *x509.CertPool, addr string, version quic.Version) error {
+	tr := &http3.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: roots},
+		QUICConfig:      &quic.Config{Versions: []quic.Version{version}},
+		Dial: func(ctx context.Context, _ string, cfg *tls.Config, conf *quic.Config) (*quic.Conn, error) {
+			return quic.DialAddr(ctx, addr, cfg, conf)
+		},
+	}
+	defer tr.Close()
+	return expectBlocked(tr, 3)
+}
+
+func tcpRequest(roots *x509.CertPool) error {
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: roots},
+		Protocols:       new(http.Protocols),
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "tcp4", "192.0.2.7:443")
+		},
+	}
+	tr.Protocols.SetHTTP2(true)
+	defer tr.CloseIdleConnections()
+	return expectBlocked(tr, 2)
+}
+
+func expectBlocked(tr http.RoundTripper, major int) error {
+	client := http.Client{Transport: tr, Timeout: 4 * time.Second}
+	resp, err := client.Get("https://udp.axiom.test/local")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusForbidden || resp.ProtoMajor != major {
+		return fmt.Errorf("unexpected response %s %d", resp.Proto, resp.StatusCode)
+	}
+	return nil
+}
+
+var echoPorts = []int{18881, 18882}
+
+// Run on the host. Only the emulator loopback alias can reach these
+// local origins from the guest.
+func serve() {
+	for _, port := range echoPorts {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+		if err != nil {
+			panic(err)
+		}
+		go func() {
+			buf := make([]byte, 65535)
+			for {
+				n, peer, err := c.ReadFromUDP(buf)
+				if err != nil {
+					return
+				}
+				c.WriteToUDP(buf[:n], peer)
+			}
+		}()
+	}
+	fmt.Println("UDP echo ready")
+	select {}
+}
+
+func datagrams() error {
+	// Send to two destinations from one unconnected socket. Replies must
+	// retain their original source, payload and datagram boundary.
+	c, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(4 * time.Second))
+	for _, size := range []int{17, 1350, 4096} {
+		for _, port := range echoPorts {
+			dest := &net.UDPAddr{IP: net.IPv4(10, 0, 2, 2), Port: port}
+			msg := bytes.Repeat([]byte{byte(port)}, size)
+			if _, err := c.WriteToUDP(msg, dest); err != nil {
+				return err
+			}
+			buf := make([]byte, 65535)
+			n, peer, err := c.ReadFromUDP(buf)
+			if err != nil {
+				return fmt.Errorf("echo port %d size %d: %w", port, size, err)
+			}
+			if !bytes.Equal(msg, buf[:n]) || peer.String() != dest.String() {
+				return fmt.Errorf("bad %d byte reply from %v, want %d from %v", n, peer, size, dest)
+			}
+		}
+	}
+	// Exercise connected socket attribution, too. A domain rule rejects
+	// the DNS query locally; the instrumentation checks its recorded name.
+	dns, err := net.Dial("udp4", "192.0.2.7:53")
+	if err != nil {
+		return err
+	}
+	defer dns.Close()
+	q := dnsmessage.Message{Header: dnsmessage.Header{ID: 42}, Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("blocked.axiom.test."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+	wire, err := q.Pack()
+	if err != nil {
+		return err
+	}
+	dns.SetDeadline(time.Now().Add(300 * time.Millisecond))
+	if _, err = dns.Write(wire); err != nil {
+		return err
+	}
+	if _, err = dns.Read(make([]byte, 512)); !os.IsTimeout(err) {
+		return fmt.Errorf("expected DNS block, got %v", err)
+	}
+	return nil
+}
+
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "serve" {
+		serve()
+		return
+	}
+	if len(os.Args) != 2 {
+		fmt.Println("expected the public debug CA")
+		return
+	}
+	der, err := base64.StdEncoding.DecodeString(os.Args[1])
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	for _, addr := range []string{"192.0.2.7:443", "[2001:db8::7]:8443"} {
+		for _, version := range []quic.Version{quic.Version1, quic.Version2} {
+			if err := request(roots, addr, version); err != nil {
+				fmt.Println(addr, version, err)
+				return
+			}
+		}
+	}
+	if err := tcpRequest(roots); err != nil {
+		fmt.Println("HTTP/2", err)
+		return
+	}
+	if err := datagrams(); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println("OK")
+}

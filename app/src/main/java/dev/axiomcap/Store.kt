@@ -64,7 +64,7 @@ object Bridge {
                 if (app.activeBackend == "tproxy") {
                     val target = app.activeTarget
                     if (target.isNotEmpty()) return@runCatching target
-                    val uid = app.lookupRootUid(local, lp, remote, rp)
+                    val uid = app.lookupRootUid(protocol, local, lp, remote, rp)
                     return@runCatching if (uid < 0) ""
                     else app.packageManager.getPackagesForUid(uid)?.singleOrNull() ?: "UID $uid"
                 }
@@ -240,6 +240,8 @@ class CapApp : Application() {
     var guardBackend by mutableStateOf("vpn")
         private set
 
+    internal var rootCoverage by mutableStateOf<RootCoverage?>(null)
+        private set
     private val rootLock = Any()
     @Volatile internal var activeBackend: String = "vpn"
         private set
@@ -276,8 +278,8 @@ class CapApp : Application() {
     internal fun verifyRootProxy(): Boolean =
         synchronized(rootLock) { rootSession as? RootProxy }?.verifyHealthy() == true
 
-    internal fun lookupRootUid(local: String, lp: Int, remote: String, rp: Int): Int =
-        synchronized(rootLock) { rootSession as? RootProxy }?.lookupUid(local, lp, remote, rp) ?: -1
+    internal fun lookupRootUid(protocol: Int, local: String, lp: Int, remote: String, rp: Int): Int =
+        synchronized(rootLock) { rootSession as? RootProxy }?.lookupUid(protocol, local, lp, remote, rp) ?: -1
 
     var panel by mutableStateOf<Panel?>(null)
     var resumeGuard by mutableStateOf(false)
@@ -516,8 +518,9 @@ class CapApp : Application() {
             target.isNotEmpty() && r.str("App") !in listOf("", target) -> "不在应用范围"
             forCapture && !debug -> "等待抓包"
             !forCapture && !guarding -> if (resumeGuard) "已暂停" else "等待开启防护"
-            r.deep() && !captureSetup.https -> "仅明文 HTTP/1.1"
-            r.deep() -> "仅可解析的 HTTP/1.1"
+            r.deep() && !captureSetup.https -> "明文 HTTP/1.x 和 h2c"
+            r.deep() && (captureSetup.capabilities == Backend.VPN || rootCoverage?.udp == true) -> "可解析的 HTTP/1.x、2、3"
+            r.deep() -> "可解析的 HTTP/1.x 和 HTTP/2"
             r.str("Host").isNotEmpty() -> "仅已知域名"
             else -> "生效中"
         }
@@ -539,6 +542,7 @@ class CapApp : Application() {
 
     // Only a successfully established capture replaces the session under inspection.
     fun activated(next: String, id: String, backend: String = setup.backend) {
+        rootCoverage = (rootSession as? RootProxy)?.coverage
         if (next == "debug") {
             resumeGuard = guarding
             captureSetup = setup.copy(backend = Backend.from(backend).id)
@@ -585,6 +589,7 @@ class CapApp : Application() {
 
     fun shutdown() {
         if (hasRootSession()) closeRootSession()
+        rootCoverage = null
         activeBackend = "vpn"
         activeTarget = ""
         Bridge.invoke("switch", "Config" to config("off"))

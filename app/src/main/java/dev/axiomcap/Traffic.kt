@@ -135,8 +135,10 @@ fun Traffic(
                 }
                 CaptureMenu(app, openMethod, openCertificate, true, showRate) { showRate = !showRate }
             }
-            if (app.debug) CaptureStatus(app, showRate && setup.capabilities.supportsRate) { change("off") }
-            else Stopped(app, current)
+            if (app.debug) {
+                CaptureStatus(app, showRate && setup.capabilities.supportsRate) { change("off") }
+                app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
+            } else Stopped(app, current)
             val active = app.sessionRules.count { it.optBoolean("Enabled") }
             if (active > 0)
                 HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
@@ -434,7 +436,7 @@ private fun Idle(
         Gap(24)
         DividerLine(false)
         Gap(8)
-        InfoRow("导入明文记录", "HTTP/1.x", icon = Glyph.Import, color = Muted, click = importSample)
+        InfoRow("导入明文记录", "HTTP/1.x、2、3", icon = Glyph.Import, color = Muted, click = importSample)
     }
 }
 
@@ -523,7 +525,7 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false) {
     val state = x.str("State")
     val blocked = state == "已阻断"
     val http = x.http()
-    val tls = x.str("Protocol") == "TLS"
+    val tls = x.encryptedConnection()
     val secondary =
         when {
             blocked -> appName(x.str("App").ifEmpty { "归属未知" })
@@ -559,7 +561,7 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false) {
             Label(x.str("Path").ifBlank { x.title() }, size = 14, mono = true, lines = 1)
             Gap(4)
             Label(
-                secondary +
+                x.protocolHint().let { if (it.isEmpty()) secondary else "$it  ·  $secondary" } +
                     if (multi && !blocked) "  ·  " + appName(x.str("App").ifBlank { "归属未知" })
                     else "",
                 size = 13,
@@ -603,6 +605,8 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false) {
                         (if (deliveredCode > 0) "本地 $deliveredCode · " else "") +
                             "规则 " +
                             app.ruleNo(x.str("RuleID"))
+                    x.optInt("MessageCount") > 0 -> "${x.optInt("MessageCount")} 条消息"
+                    x.str("GRPCStatus").isNotEmpty() -> "gRPC " + x.str("GRPCStatus")
                     x.optBoolean("Partial") -> "不完整"
                     x.optBoolean("ReadOnly") && code == 0 -> "只读"
                     !http -> bytes(x.optLong("Size"))

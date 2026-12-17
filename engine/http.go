@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -39,11 +41,17 @@ func validate(m *Message, request bool) error {
 		return fmt.Errorf("请检查状态码和正文，204 与 304 不能有正文")
 	}
 	total := 0
-	for k, vs := range m.Headers {
-		for _, v := range vs {
-			total += len(k) + len(v)
-			if !httpguts.ValidHeaderFieldName(k) || !httpguts.ValidHeaderFieldValue(v) || total > 64<<10 {
-				return fmt.Errorf("请求头或响应头不合法")
+	for i, fields := range []http.Header{m.Headers, m.Trailers} {
+		for k, vs := range fields {
+			if !httpguts.ValidHeaderFieldName(k) || i == 1 && !httpguts.ValidTrailerHeader(k) {
+				return fmt.Errorf("请求头、响应头或尾部字段不合法")
+			}
+			total += len(k)
+			for _, v := range vs {
+				total += len(v) + 2
+				if !httpguts.ValidHeaderFieldValue(v) || total > 64<<10 {
+					return fmt.Errorf("请求头、响应头或尾部字段不合法")
+				}
 			}
 		}
 	}
@@ -51,34 +59,68 @@ func validate(m *Message, request bool) error {
 	return nil
 }
 func cleanHeaders(h http.Header) http.Header {
-	out := h.Clone()
-	if out == nil {
-		out = make(http.Header)
+	out := make(http.Header, len(h))
+	for k, vs := range h {
+		key := http.CanonicalHeaderKey(k)
+		out[key] = append(out[key], vs...)
 	}
-	for _, name := range strings.Split(out.Get("Connection"), ",") {
-		out.Del(strings.TrimSpace(name))
+	for _, line := range out.Values("Connection") {
+		for _, name := range strings.Split(line, ",") {
+			out.Del(strings.TrimSpace(name))
+		}
 	}
 	for _, k := range []string{"Host", "Connection", "Transfer-Encoding", "Content-Length", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "Proxy-Connection", "TE", "Trailer", "Upgrade", "Expect"} {
 		out.Del(k)
 	}
 	return out
 }
+func requestHeaders(h http.Header) http.Header {
+	out := cleanHeaders(h)
+	// The one permitted TE value on HTTP/2 and HTTP/3. gRPC relies on it.
+	if httpguts.HeaderValuesContainsToken(h.Values("Te"), "trailers") {
+		out.Set("Te", "trailers")
+	}
+	if _, ok := out["User-Agent"]; !ok {
+		out["User-Agent"] = nil
+	}
+	return out
+}
+
+func trailers(h http.Header) http.Header {
+	if len(h) == 0 {
+		return nil
+	}
+	t := h.Clone()
+	for k, vs := range t {
+		if len(vs) == 0 || !httpguts.ValidTrailerHeader(k) {
+			delete(t, k)
+		}
+	}
+	return t
+}
+
 func requestFrom(ctx context.Context, m *Message) (*http.Request, error) {
 	r, err := http.NewRequestWithContext(ctx, m.Method, m.URL, bytes.NewReader(m.Body))
 	if err != nil {
 		return nil, err
 	}
-	r.Header = cleanHeaders(m.Headers)
-	if _, ok := r.Header["User-Agent"]; !ok {
-		r.Header["User-Agent"] = nil
+	r.Header = requestHeaders(m.Headers)
+	r.Trailer = trailers(m.Trailers)
+	if len(r.Trailer) != 0 {
+		r.ContentLength = -1
 	}
 	return r, nil
 }
-func transport(dest string) *http.Transport {
+func (e *Engine) transport(dest string, major int, secure bool) *http.Transport {
+	protos := new(http.Protocols)
+	protos.SetHTTP1(secure || major != 2)
+	protos.SetHTTP2(secure && major == 2)
+	protos.SetUnencryptedHTTP2(!secure && major == 2)
 	return &http.Transport{
-		DisableCompression: true, DisableKeepAlives: true, TLSHandshakeTimeout: 15 * time.Second,
+		Protocols: protos, DisableCompression: true, DisableKeepAlives: major == 1,
+		IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 15 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second, MaxResponseHeaderBytes: 128 << 10,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: e.originRoots},
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			if dest != "" {
 				address = dest
@@ -111,6 +153,7 @@ func (p *preview) finish(m *Message, failed bool) *Message {
 // Snapshot under lock and keep unfinished uploads ineligible for replay.
 type upload struct {
 	reader   io.Reader
+	in, out  *http.Request
 	mu       sync.Mutex
 	captured preview
 	eof      bool
@@ -122,6 +165,12 @@ func (u *upload) Read(b []byte) (int, error) {
 	defer u.mu.Unlock()
 	_, _ = u.captured.Write(b[:n])
 	u.eof = err == io.EOF
+	if u.eof && u.in != nil && u.out.Trailer != nil {
+		// Transport can have copied the request before the last body read.
+		// Populate its existing, pre-announced map, including for HTTP/1.1.
+		clear(u.out.Trailer)
+		maps.Copy(u.out.Trailer, trailers(u.in.Trailer))
+	}
 	return n, err
 }
 func (u *upload) snapshot(m *Message, expected int64) *Message {
@@ -130,6 +179,9 @@ func (u *upload) snapshot(m *Message, expected int64) *Message {
 	incomplete := expected < 0 && !u.eof || expected >= 0 && u.captured.n != expected
 	result := u.captured.finish(m, incomplete)
 	result.Body = bytes.Clone(result.Body)
+	if u.eof && u.in != nil {
+		result.Trailers = u.out.Trailer.Clone()
+	}
 	return result
 }
 
@@ -148,6 +200,10 @@ func captureBody(m *Message, body io.Reader, length int64) (bool, error) {
 	return true, nil
 }
 func (e *Engine) handler(f flow, dest string, secure bool, session string) http.HandlerFunc {
+	return e.proxy(f, secure, session, e.transport(dest, 1, secure))
+}
+
+func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTripper) http.HandlerFunc {
 	return func(w http.ResponseWriter, in *http.Request) {
 		c, s, _ := e.config()
 		if s != session || c.Mode == "off" {
@@ -165,15 +221,23 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 			}
 			scheme = "https"
 		}
-		meta.Protocol = strings.ToUpper(scheme) + "/1.1"
+		meta.Protocol = httpVersion(secure, in.ProtoMajor, in.ProtoMinor)
+		meta.Application = httpApplication(in.Header)
 		x := e.record(meta, s)
+		if id, ok := in.Body.(interface{ StreamID() quic.StreamID }); ok {
+			x.StreamID = strconv.FormatInt(int64(id.StreamID()), 10)
+		}
 		start := time.Now()
 		var waited time.Duration
+		recorded := false
 		record := func() {
 			x.Duration = (time.Since(start) - waited).Milliseconds()
 			x.WaitMs = waited.Milliseconds()
-			if active {
+			if recorded {
+				e.updateCapture(x)
+			} else if active {
 				e.put(x)
+				recorded = true
 			}
 		}
 		fail := func(state string, code int, reason string) {
@@ -212,18 +276,33 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 			fail("已阻断", 403, "请求未发送")
 			return
 		}
+		if in.Method == http.MethodConnect {
+			fail("不支持的隧道", 501, "无法将 CONNECT 作为普通请求转发")
+			return
+		}
 		if !active && rule != nil {
 			e.put(x)
 		}
 		up := in.Clone(in.Context())
 		up.RequestURI = ""
 		up.URL.Scheme, up.URL.Host = scheme, in.Host
-		up.Header = cleanHeaders(in.Header)
-		if in.Header.Get("Upgrade") != "" {
+		up.Header = requestHeaders(in.Header)
+		up.Close = false
+		upgrade := in.ProtoMajor == 1 && in.Header.Get("Upgrade") != "" && httpguts.HeaderValuesContainsToken(in.Header.Values("Connection"), "upgrade")
+		if upgrade {
 			up.Header.Set("Connection", "Upgrade")
 			up.Header.Set("Upgrade", in.Header.Get("Upgrade"))
+			if strings.EqualFold(in.Header.Get("Upgrade"), "h2c") &&
+				httpguts.HeaderValuesContainsToken(in.Header.Values("Connection"), "HTTP2-Settings") {
+				up.Header.Set("Connection", "Upgrade, HTTP2-Settings")
+				up.Header.Set("HTTP2-Settings", in.Header.Get("HTTP2-Settings"))
+			}
 		}
-		address := dest
+		if !active {
+			// In guard mode forward declared trailers directly without retaining a body.
+			up.Trailer = in.Trailer
+		}
+		rt := origin
 		var requestPreview *upload
 		check := func(stage string, r *Rule) (decision, bool) {
 			before := time.Now()
@@ -240,37 +319,52 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 			return d, true
 		}
 		if active {
-			complete, err := captureBody(x.Request, in.Body, in.ContentLength)
+			reqRule := c.match(meta, in, 0, "request")
+			var body io.Reader = in.Body
+			if reqRule != nil && in.ProtoMajor >= 2 && in.ContentLength < 0 {
+				body, up.ContentLength = probeBody(body)
+			}
+			complete, err := captureBody(x.Request, body, up.ContentLength)
 			if err != nil {
 				fail("请求不完整", 400, err.Error())
 				return
 			}
-			x.CanReplay = complete && in.Header.Get("Upgrade") == ""
+			x.CanReplay = complete && !upgrade && strings.HasPrefix(x.Path, "/")
 			if complete {
-				if in.ContentLength > 0 {
+				x.Request.Trailers = trailers(in.Trailer)
+				up.Trailer = x.Request.Trailers.Clone()
+				if up.ContentLength > 0 || len(up.Trailer) > 0 {
 					up.Body = io.NopCloser(bytes.NewReader(x.Request.Body))
 				} else {
 					up.Body = nil
 				}
 			} else {
-				requestPreview = &upload{reader: in.Body}
+				if in.ProtoMajor >= 2 && up.Trailer == nil {
+					up.Trailer = make(http.Header)
+				}
+				requestPreview = &upload{reader: body, in: in, out: up}
 				up.Body = io.NopCloser(requestPreview)
-				x.Note = "流式或超过 64 KiB，跳过请求断点"
+				if reqRule != nil {
+					x.Note = "流式或超过 64 KiB，跳过请求断点"
+				}
 			}
-			if r := c.match(meta, in, 0, "request"); r != nil && x.CanReplay {
-				d, ok := check("request", r)
+			if reqRule != nil && x.CanReplay {
+				d, ok := check("request", reqRule)
 				if !ok {
 					return
 				}
 				if d.Edit != nil {
-					x.Sent = d.Edit
+					x.Sent = withTrailers(d.Edit, x.Request)
 					up, err = requestFrom(in.Context(), x.Sent)
 					if err != nil {
 						fail("请求无效", 400, err.Error())
 						return
 					}
 					if up.URL.Host != in.Host || up.URL.Scheme != scheme {
-						address = ""
+						// An edited target must not inherit the original pinned address.
+						var closeTransport func()
+						rt, closeTransport = e.independentTransport(meta.Protocol, meta.Transport, up.URL)
+						defer closeTransport()
 					}
 				}
 			}
@@ -283,31 +377,52 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 		}
 		x.PreparationMs = (time.Since(start) - waited).Milliseconds()
 		upstreamStart := time.Now()
-		resp, err := transport(address).RoundTrip(up)
+		resp, err := rt.RoundTrip(up)
 		x.UpstreamMs = time.Since(upstreamStart).Milliseconds()
+		finishUpload := func() {
+			if requestPreview != nil {
+				x.Request = requestPreview.snapshot(x.Request, up.ContentLength)
+				x.CanReplay = !x.Request.Partial && !upgrade && strings.HasPrefix(x.Path, "/")
+			}
+		}
+		finishUpload()
 		if err != nil {
 			fail("发送失败", 502, err.Error())
 			return
 		}
 		defer resp.Body.Close()
-		if requestPreview != nil {
-			x.Request = requestPreview.snapshot(x.Request, up.ContentLength)
-			x.CanReplay = !x.Request.Partial
+		x.UpstreamProtocol = httpVersion(up.URL.Scheme == "https", resp.ProtoMajor, resp.ProtoMinor)
+		if x.Application == "" {
+			x.Application = httpApplication(resp.Header)
 		}
 		if resp.StatusCode == 101 {
+			if !upgrade || !strings.EqualFold(in.Header.Get("Upgrade"), resp.Header.Get("Upgrade")) {
+				fail("升级失败", 502, "上游升级协议与请求不符")
+				return
+			}
+			x.CanReplay = false
 			x.State = "协议升级"
 			x.Code = 101
-			x.Note = "长连接仅透传，未采集消息"
+			x.Response = &Message{Code: 101, Headers: resp.Header.Clone()}
+			if x.Application != "WebSocket" {
+				x.Note = "协议升级后透传"
+			}
 			record()
-			tunnelUpgrade(w, resp)
+			e.tunnelUpgrade(w, resp, x, active)
 			return
 		}
 		h, code := resp.Header, resp.StatusCode
 		var src io.Reader = resp.Body
 		var responsePreview *preview
+		var progress func()
 		length := resp.ContentLength
-		if up.Method == "HEAD" || code == 304 {
+		if up.Method == "HEAD" || code == 304 || code == 204 {
 			length = 0
+		}
+		announced := resp.Trailer.Clone()
+		respRule := e.responseRule(s, meta, in, code)
+		if active && respRule != nil && in.ProtoMajor >= 2 && length < 0 && !isEventStream(h) {
+			src, length = probeBody(src)
 		}
 		stream := length < 0 || (isEventStream(h) && length != 0)
 		if active {
@@ -319,21 +434,23 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 				x.Response.Size = length
 				x.Response.Partial = true
 			} else {
-				complete, err = captureBody(x.Response, resp.Body, length)
+				complete, err = captureBody(x.Response, src, length)
 			}
 			if err != nil {
 				fail("响应不完整", 502, err.Error())
 				return
 			}
 			if complete {
+				x.Response.Trailers = trailers(resp.Trailer)
+				x.describeResponse()
 				out := x.Response
-				if r := e.responseRule(s, meta, in, code); r != nil {
-					d, ok := check("response", r)
+				if respRule != nil {
+					d, ok := check("response", respRule)
 					if !ok {
 						return
 					}
 					if d.Edit != nil {
-						out = d.Edit
+						out = withTrailers(d.Edit, x.Response)
 						x.Delivered = out
 						x.DeliveredCode = out.Code
 					}
@@ -343,24 +460,61 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 			} else {
 				responsePreview = &preview{}
 				src = io.TeeReader(src, responsePreview)
-				x.Note = "流式或超过 64 KiB，跳过响应断点"
+				if respRule != nil {
+					x.Note = "流式或超过 64 KiB，跳过响应断点"
+				}
 				x.State = "传输中"
 				record()
+				if stream {
+					// Long-running SSE and RPC streams may never reach EOF. Publish
+					// immutable snapshots, throttled while the preview still grows.
+					var last time.Time
+					progress = func() {
+						if x.Size >= bodyLimit || time.Since(last) < 250*time.Millisecond {
+							return
+						}
+						last = time.Now()
+						finishUpload()
+						x.Response = responsePreview.finish(x.Response, true)
+						x.Response.Body = bytes.Clone(x.Response.Body)
+						x.Size = responsePreview.n
+						record()
+					}
+				}
 			}
 		}
 		for k, v := range cleanHeaders(h) {
 			w.Header()[k] = v
 		}
-		if length >= 0 && code != 204 && code != 304 {
+		for k := range announced {
+			if httpguts.ValidTrailerHeader(k) {
+				w.Header().Add("Trailer", k)
+			}
+		}
+		if length >= 0 && code != 204 && code != 304 && (in.ProtoMajor >= 2 || len(announced) == 0) {
 			w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 		}
 		if in.Method == "HEAD" && h.Get("Content-Length") != "" {
 			w.Header().Set("Content-Length", h.Get("Content-Length"))
 		}
 		w.WriteHeader(code)
-		n, err := copyResponse(w, src, stream)
+		n, err := copyResponse(w, src, stream, progress)
+		finishUpload()
+		var tail http.Header
+		if err == nil {
+			tail = trailers(resp.Trailer)
+			for k, v := range tail {
+				// HTTP/2 and HTTP/3 can send previously unannounced trailers.
+				if _, ok := announced[k]; !ok {
+					k = http.TrailerPrefix + k
+				}
+				w.Header()[k] = v
+			}
+		}
 		if responsePreview != nil {
 			x.Response = responsePreview.finish(x.Response, err != nil)
+			x.Response.Trailers = tail
+			x.describeResponse()
 		}
 		x.Size = n
 		x.State = "已完成"
@@ -376,16 +530,43 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 		}
 	}
 }
+
+func withTrailers(edited, original *Message) *Message {
+	m := *edited
+	m.Trailers = original.Trailers
+	return &m
+}
+
+func (x *Exchange) describeResponse() {
+	if x.Response == nil {
+		return
+	}
+	if x.Application == "" {
+		x.Application = httpApplication(x.Response.Headers)
+	}
+	x.describeDNS()
+	if x.Application == "gRPC" || x.Application == "gRPC-Web" {
+		x.GRPCStatus = grpcStatus(x.Response.Trailers.Get("Grpc-Status"))
+		if x.GRPCStatus == "" {
+			x.GRPCStatus = grpcStatus(x.Response.Headers.Get("Grpc-Status"))
+		}
+		if x.GRPCStatus == "" && x.Application == "gRPC-Web" {
+			x.GRPCStatus = webStatus(x.Response)
+		}
+	}
+}
 func isEventStream(h http.Header) bool {
 	mediaType, _, err := mime.ParseMediaType(h.Get("Content-Type"))
 	return err == nil && strings.EqualFold(mediaType, "text/event-stream")
 }
-func copyResponse(w http.ResponseWriter, src io.Reader, flush bool) (int64, error) {
+func copyResponse(w http.ResponseWriter, src io.Reader, flush bool, progress func()) (int64, error) {
 	if !flush {
 		return io.Copy(w, src)
 	}
 	rc := http.NewResponseController(w)
-	_ = rc.Flush()
+	if err := rc.Flush(); err != nil {
+		return 0, err
+	}
 	buf := make([]byte, 32<<10)
 	var total int64
 	for {
@@ -393,12 +574,17 @@ func copyResponse(w http.ResponseWriter, src io.Reader, flush bool) (int64, erro
 		if nr > 0 {
 			nw, werr := w.Write(buf[:nr])
 			total += int64(nw)
-			_ = rc.Flush()
 			if werr != nil {
 				return total, werr
 			}
 			if nw != nr {
 				return total, io.ErrShortWrite
+			}
+			if err := rc.Flush(); err != nil {
+				return total, err
+			}
+			if progress != nil {
+				progress()
 			}
 		}
 		if rerr != nil {
@@ -409,32 +595,18 @@ func copyResponse(w http.ResponseWriter, src io.Reader, flush bool) (int64, erro
 		}
 	}
 }
-func tunnelUpgrade(w http.ResponseWriter, resp *http.Response) {
-	up, ok := resp.Body.(io.ReadWriteCloser)
-	if !ok {
-		return
-	}
-	conn, rw, err := w.(http.Hijacker).Hijack()
-	if err != nil {
-		return
-	}
-	defer conn.Close()
-	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
-	_ = resp.Header.Write(rw)
-	_, _ = rw.WriteString("\r\n")
-	_ = rw.Flush()
-	go func() { _, _ = io.Copy(up, rw); _ = up.Close() }()
-	_, _ = io.Copy(conn, up)
-}
 func (e *Engine) replay(parent Exchange, m *Message) (string, error) {
 	if !parent.CanReplay || parent.Request == nil || parent.Request.Partial {
 		return "", fmt.Errorf("原始请求不完整")
+	}
+	if m != nil {
+		m = withTrailers(m, parent.Request)
 	}
 	if err := validate(m, true); err != nil {
 		return "", err
 	}
 	u, _ := url.Parse(m.URL)
-	x := e.record(flow{App: "AxiomCap", Source: "独立重放", Host: u.Hostname(), Protocol: strings.ToUpper(u.Scheme) + "/1.1"}, parent.Session)
+	x := e.record(flow{App: "AxiomCap", Source: "独立重放", Host: u.Hostname(), Protocol: strings.ToUpper(u.Scheme), Application: httpApplication(m.Headers)}, parent.Session)
 	x.Parent, x.Request, x.Path, x.Method, x.CanReplay = parent.ID, m, u.RequestURI(), m.Method, true
 	x.State = "发送中"
 	e.put(x)
@@ -444,7 +616,14 @@ func (e *Engine) replay(parent Exchange, m *Message) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
-			if peer, ok := info.Conn.RemoteAddr().(*net.TCPAddr); ok {
+			switch peer := info.Conn.RemoteAddr().(type) {
+			case *net.TCPAddr:
+				x.Transport = "TCP"
+				x.IP = peer.IP.String()
+				x.Port = peer.Port
+				x.Connection = uid()
+			case *net.UDPAddr:
+				x.Transport = "QUIC " + replayQUICVersion(parent.Transport).String()
 				x.IP = peer.IP.String()
 				x.Port = peer.Port
 				x.Connection = uid()
@@ -453,14 +632,21 @@ func (e *Engine) replay(parent Exchange, m *Message) (string, error) {
 		req, err := requestFrom(ctx, m)
 		var resp *http.Response
 		if err == nil {
-			resp, err = transport("").RoundTrip(req)
+			tr, closeTransport := e.independentTransport(parent.Protocol, parent.Transport, req.URL)
+			defer closeTransport()
+			resp, err = tr.RoundTrip(req)
 		}
 		if err == nil {
 			defer resp.Body.Close()
+			x.Protocol = httpVersion(u.Scheme == "https", resp.ProtoMajor, resp.ProtoMinor)
+			if resp.TLS != nil {
+				x.ALPN = resp.TLS.NegotiatedProtocol
+			}
 			x.Code = resp.StatusCode
 			var p preview
 			_, err = io.Copy(&p, resp.Body)
-			x.Response = p.finish(&Message{Code: x.Code, Headers: resp.Header.Clone()}, err != nil)
+			x.Response = p.finish(&Message{Code: x.Code, Headers: resp.Header.Clone(), Trailers: trailers(resp.Trailer)}, err != nil)
+			x.describeResponse()
 			x.Partial = x.Response.Partial
 			x.Size = p.n
 		}

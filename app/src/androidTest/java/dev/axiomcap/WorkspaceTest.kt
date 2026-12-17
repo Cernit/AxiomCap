@@ -244,6 +244,97 @@ class WorkspaceTest {
     }
 
     @Test
+    fun protocolFiltersPreserveApplicationAndTransport() {
+        val h3 = json(
+            "Method" to "POST", "Protocol" to "HTTPS/3", "Application" to "DoH",
+            "Transport" to "QUIC v2", "ALPN" to "h3", "StreamID" to "0",
+        )
+        for (tag in listOf("HTTP", "HTTP/3", "QUIC", "DoH", "DNS"))
+            assertTrue(RecordFilter(protocols = setOf(tag)).matches(h3, 1))
+        assertFalse(RecordFilter(protocols = setOf("HTTP/2", "TLS")).matches(h3, 1))
+        assertFalse(RecordFilter(content = 3).matches(h3, 0))
+        assertTrue(RecordFilter(query = "http/3").matches(h3, 0))
+        val opaque = json("Protocol" to "QUIC", "ALPN" to "h3")
+        assertTrue(RecordFilter(protocols = setOf("QUIC"), content = 3).matches(opaque, 2))
+        assertFalse(RecordFilter(protocols = setOf("HTTP/3")).matches(opaque, 0))
+        val grpc = json(
+            "Method" to "POST", "Protocol" to "HTTPS/2", "Application" to "gRPC",
+            "Code" to 200, "GRPCStatus" to "7",
+        )
+        assertTrue(RecordFilter(protocols = setOf("HTTP/2")).matches(grpc, 3))
+        assertTrue(RecordFilter(query = "grpc").matches(grpc, 1))
+        assertFalse(RecordFilter().matches(grpc.put("GRPCStatus", "0"), 3))
+    }
+
+    @Test
+    fun archiveDisplaysMessagesAndMasksTrailers() {
+        val app = ui.activity.application as CapApp
+        val session = "archiveprotocol01"
+        val ws = json(
+            "ID" to "protocol_ws", "Session" to session, "At" to System.currentTimeMillis(),
+            "Host" to "api.test", "Path" to "/live", "Source" to "本地 VPN",
+            "Protocol" to "HTTPS/1.1", "Application" to "WebSocket", "Method" to "GET",
+            "Code" to 101, "State" to "连接结束", "MessageCount" to 1,
+            "Messages" to JSONArray().put(json(
+                "At" to System.currentTimeMillis(), "Kind" to "文本", "Size" to 5,
+                "Outgoing" to true, "Body" to "aGVsbG8=",
+            )),
+            "Request" to json("Method" to "GET", "URL" to "https://api.test/live"),
+            "Response" to json("Code" to 101),
+        )
+        val rpc = json(
+            "ID" to "protocol_rpc", "Session" to session, "At" to System.currentTimeMillis(),
+            "Host" to "api.test", "Path" to "/example.Service/Call", "Source" to "本地 VPN",
+            "Protocol" to "HTTPS/2", "Application" to "gRPC", "Method" to "POST",
+            "Code" to 200, "State" to "已完成", "GRPCStatus" to "7",
+            "Request" to json("Method" to "POST", "URL" to "https://api.test/example.Service/Call"),
+            "Response" to json(
+                "Code" to 200,
+                "Headers" to json("Content-Type" to JSONArray().put("application/grpc")),
+                "Body" to "AAAAAARwb25n",
+                "Size" to 9,
+                "Trailers" to json(
+                    "Grpc-Status" to JSONArray().put("7"),
+                    "Authorization" to JSONArray().put("never-show"),
+                ),
+            ),
+        )
+        val seed = seedSession(session, listOf(ws, rpc))
+        try {
+            sync {
+                app.refresh()
+                app.filterSession = session
+                app.category = 0
+                app.filter = RecordFilter()
+                app.selected = ""
+            }
+            waitText("/live")
+            ui.onNodeWithText("/live").performClick()
+            waitText("共 1 条")
+            ui.onNodeWithText("发送").performClick()
+            waitText("hello")
+            ui.onNodeWithText("独立重放").assertDoesNotExist()
+            ui.onNodeWithContentDescription("上一条记录").performClick()
+            waitText("尾部字段")
+            ui.onNodeWithText("Grpc-Status").assertExists()
+            ui.onNodeWithText("never-show").assertDoesNotExist()
+            ui.onNodeWithText("••••••").assertExists()
+            waitText("1 · 消息")
+            // Scroll the format selector below the frame into view so the
+            // frame isn't at the bottom edge while the preview is laid out.
+            ui.onNodeWithText("十六进制").performScrollTo()
+            ui.waitForIdle()
+            ui.onNodeWithText("1 · 消息").assertIsDisplayed().performClick()
+            waitText("pong")
+        } finally {
+            ui.runOnIdle { app.selected = ""; app.filterSession = "" }
+            Bridge.invoke("delete", "Session" to session)
+            sync { app.refresh() }
+            seed.delete()
+        }
+    }
+
+    @Test
     fun exportMasksAllVersionsWithoutChangingArchive() {
         val row = json("Partial" to true)
         listOf("Request", "Response", "Sent", "Delivered").forEach { version ->
@@ -253,7 +344,14 @@ class WorkspaceTest {
                     "Set-Cookie" to JSONArray().put("secret1").put("secret2"),
                     "Accept" to JSONArray().put("text/plain"),
                 )
-            row.put(version, json("Headers" to headers, "URL" to "https://example.test/items"))
+            row.put(
+                version,
+                json(
+                    "Headers" to headers,
+                    "Trailers" to json("X-Api-Key" to JSONArray().put("secret3")),
+                    "URL" to "https://example.test/items",
+                ),
+            )
         }
         val archive = json("Rows" to JSONArray().put(row)).toString().toByteArray()
         val masked = exportCopy(archive, true)

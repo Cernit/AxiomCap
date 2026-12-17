@@ -5,16 +5,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
-	"golang.org/x/net/dns/dnsmessage"
+	"golang.org/x/net/http2"
 )
 
 type bufferedConn struct {
@@ -31,7 +31,8 @@ func (c *bufferedConn) Close() error {
 }
 
 type singleListener struct {
-	client *bufferedConn
+	client net.Conn
+	closed <-chan struct{}
 	sent   bool
 }
 
@@ -40,7 +41,7 @@ func (l *singleListener) Accept() (net.Conn, error) {
 		l.sent = true
 		return l.client, nil
 	}
-	<-l.client.closed
+	<-l.closed
 	return nil, net.ErrClosed
 }
 func (l *singleListener) Close() error   { return l.client.Close() }
@@ -54,31 +55,114 @@ type inspectConn struct {
 
 func (s inspectConn) Read(b []byte) (int, error) { return s.r.Read(b) }
 func (s inspectConn) Write([]byte) (int, error)  { return 0, io.EOF }
-func hello(conn net.Conn, r io.Reader) (string, bool, io.Reader) {
+
+type clientHello struct {
+	host   string
+	protos []string
+}
+
+func (ch clientHello) offers(proto string) bool { return slices.Contains(ch.protos, proto) }
+
+func visibleALPN(protos []string) string {
+	var values []string
+	for _, proto := range protos {
+		if len(values) == 8 {
+			break
+		}
+		if len(proto) > 0 && len(proto) <= 32 && strings.IndexFunc(proto, func(r rune) bool { return r < 33 || r > 126 }) == -1 {
+			values = append(values, proto)
+		}
+	}
+	return strings.Join(values, ", ")
+}
+
+func hello(conn net.Conn, r io.Reader) (clientHello, io.Reader) {
 	var saved bytes.Buffer
-	var name string
-	var http1 bool
+	var ch clientHello
 	probe := inspectConn{conn, io.TeeReader(io.LimitReader(r, 65536), &saved)}
 	_ = tls.Server(probe, &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-		name = domain(h.ServerName)
-		// Preserve other TLS protocols, including clients that require HTTP/2.
-		http1 = len(h.SupportedProtos) == 0 || slices.Contains(h.SupportedProtos, "http/1.1")
+		ch = clientHello{domain(h.ServerName), h.SupportedProtos}
 		return nil, io.EOF
 	}}).Handshake()
-	return name, http1, io.MultiReader(&saved, r)
+	return ch, io.MultiReader(&saved, r)
 }
 func (f flow) addr() string { return net.JoinHostPort(f.IP, strconv.Itoa(f.Port)) }
 func inspectPort(port int) bool {
 	switch port {
-	case 80, 443, 3000, 5000, 8000, 8080, 8081, 8443, 8888, 9000:
+	case 80, 443, 853, 3000, 5000, 8000, 8080, 8081, 8443, 8888, 9000, 9090, 50051:
 		return true
 	}
 	return false
 }
 
+func (c Config) httpsSource() string {
+	if c.Backend == "tproxy" {
+		return "Root 透明代理 · HTTPS 抓包"
+	}
+	return "VPN · HTTPS 抓包"
+}
+
 func (c Config) debugHTTPS(f flow) bool {
 	return c.Mode == "debug" && c.HTTPS && validServerName(f.Host) &&
 		f.App != "" && (c.Target == "" || f.App == c.Target)
+}
+
+func (c Config) inspect() bool {
+	if c.Mode == "debug" {
+		return true
+	}
+	for _, r := range c.Rules {
+		if r.Enabled && r.Host != "" && (r.Action == "block" || r.Action == "allow") {
+			return true
+		}
+	}
+	return false
+}
+
+// Wait only briefly on unknown ports. A server-first protocol must not wait for
+// a client greeting. Once a TLS record starts, allow for a fragmented hello.
+func inspectTCP(conn net.Conn, reader *bufio.Reader, f *flow) (clientHello, io.Reader) {
+	delay := 150 * time.Millisecond
+	if inspectPort(f.Port) {
+		delay = 8 * time.Second
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(delay))
+	defer conn.SetReadDeadline(time.Time{})
+	if b, err := reader.Peek(1); err == nil {
+		switch {
+		case b[0] == 0x10:
+			if proto := mqttProtocol(reader); proto != "" {
+				f.Protocol = proto
+			}
+		case b[0] == 22:
+			prefix, err := reader.Peek(3)
+			if err != nil || prefix[1] != 3 || prefix[2] > 4 {
+				break
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+			ch, data := hello(conn, reader)
+			f.Host, f.Protocol, f.ALPN = ch.host, "TLS", visibleALPN(ch.protos)
+			f.Application = tlsApplication(ch)
+			return ch, data
+		case b[0] >= 'A' && b[0] <= 'Z':
+			prefix, _ := reader.Peek(4)
+			if string(prefix) == "PRI " {
+				p, _ := reader.Peek(len(http2.ClientPreface))
+				if string(p) == http2.ClientPreface {
+					f.Protocol = "HTTP/2"
+				}
+			} else if isHTTP1(reader) {
+				f.Protocol = "HTTP/1.1"
+			}
+		}
+	}
+	if f.Protocol == "TCP" {
+		b, _ := reader.Peek(min(1024, reader.Buffered()))
+		if proto := tcpProtocol(b, f.Port); proto != "" {
+			f.Protocol = proto
+		}
+	}
+	return clientHello{}, reader
 }
 
 func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
@@ -89,47 +173,33 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 	if ctx != active || ctx.Err() != nil {
 		return
 	}
-	f.Protocol = "TCP"
+	f.Protocol, f.Transport = "TCP", "TCP"
 	reader := bufio.NewReader(conn)
-	var data io.Reader = reader
-	httpMode, secure := false, false
-	inspect := c.Mode == "debug"
-	for _, r := range c.Rules {
-		if r.Enabled && r.Host != "" && (r.Action == "block" || r.Action == "allow") {
-			inspect = true
-			break
-		}
+	if f.Port == 53 && c.inspect() {
+		e.dnsTCP(ctx, f, conn, reader, session)
+		return
 	}
-	if inspect && inspectPort(f.Port) {
-		_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
-		if b, err := reader.Peek(1); err == nil {
-			if b[0] == 22 {
-				var http1 bool
-				f.Host, http1, data = hello(conn, reader)
-				f.Protocol = "TLS"
-				secure = http1 && ca != nil && c.debugHTTPS(f)
-			} else if b[0] >= 'A' && b[0] <= 'Z' {
-				prefix, _ := reader.Peek(4)
-				switch string(prefix) {
-				case "GET ", "POST", "PUT ", "PATC", "DELE", "HEAD", "OPTI", "TRAC":
-					httpMode = true
-				}
-			}
-		}
-		_ = conn.SetReadDeadline(time.Time{})
+	var data io.Reader = reader
+	var ch clientHello
+	if c.inspect() {
+		ch, data = inspectTCP(conn, reader, &f)
 	}
 	if ctx.Err() != nil {
 		return
 	}
-	if httpMode {
-		client := &bufferedConn{Conn: conn, reader: data, closed: make(chan struct{})}
-		e.serve(ctx, client, e.handler(f, f.addr(), false, session))
+	client := &bufferedConn{Conn: conn, reader: data, closed: make(chan struct{})}
+	switch f.Protocol {
+	case "HTTP/1.1":
+		e.serve(ctx, client, client.closed, e.handler(f, f.addr(), false, session))
+		return
+	case "HTTP/2":
+		e.serveH2(ctx, client, client.closed, f, false, session)
 		return
 	}
 	x := e.record(f, session)
 	x.Note = "未解析正文 · " + f.addr()
 	if f.Protocol == "TLS" {
-		x.Note = "TLS 加密，未捕获 HTTP 正文 · " + f.addr()
+		x.Note = "TLS 加密透传 · " + f.addr()
 	}
 	r := c.match(f, nil, 0, "block", "allow")
 	x.hit(r)
@@ -139,9 +209,9 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 			return
 		}
 	}
-	if secure {
-		raw := &bufferedConn{Conn: conn, reader: data, closed: make(chan struct{})}
-		t := tls.Server(raw, &tls.Config{GetCertificate: ca.certificate, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS12})
+	if f.Protocol == "TLS" && ca != nil && c.debugHTTPS(f) &&
+		(ch.offers("h2") || ch.offers("http/1.1") || len(ch.protos) == 0 && inspectPort(f.Port) && f.Port != 853) {
+		t := tls.Server(client, &tls.Config{GetCertificate: ca.certificate, NextProtos: []string{"h2", "http/1.1"}, MinVersion: tls.VersionTLS12})
 		_ = t.SetDeadline(time.Now().Add(12 * time.Second))
 		if err := t.HandshakeContext(ctx); err != nil {
 			x.State = "握手失败"
@@ -150,21 +220,26 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 			return
 		}
 		_ = t.SetDeadline(time.Time{})
-		if c.Backend == "tproxy" {
-			f.Source = "Root 透明代理 · HTTPS 抓包"
-		} else {
-			f.Source = "VPN · HTTPS 抓包"
+		f.ALPN = t.ConnectionState().NegotiatedProtocol
+		f.Source = c.httpsSource()
+		if f.ALPN == "h2" {
+			e.serveH2(ctx, t, client.closed, f, true, session)
+			return
 		}
-		e.serve(ctx, &bufferedConn{Conn: t, reader: t, closed: make(chan struct{})}, e.handler(f, f.addr(), true, session))
+		e.serve(ctx, t, client.closed, e.handler(f, f.addr(), true, session))
 		return
 	}
-	if c.Mode == "debug" {
+	e.relayTCP(ctx, conn, data, f.addr(), x, c.Mode == "debug")
+}
+
+func (e *Engine) relayTCP(ctx context.Context, conn net.Conn, data io.Reader, dest string, x Exchange, debug bool) {
+	if debug {
 		e.put(x)
 	}
 	d := net.Dialer{Timeout: 12 * time.Second}
-	remote, err := d.DialContext(ctx, "tcp", f.addr())
+	remote, err := d.DialContext(ctx, "tcp", dest)
 	if err != nil {
-		if c.Mode == "debug" {
+		if debug {
 			x.State = "连接失败"
 			x.Note = err.Error()
 			e.put(x)
@@ -174,100 +249,65 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 	defer remote.Close()
 	cancel := context.AfterFunc(ctx, func() { _ = remote.Close() })
 	defer cancel()
-	if c.Mode == "debug" {
+	if debug {
 		x.State = "已连接"
 		e.put(x)
+	}
+	if debug && strings.HasPrefix(x.Protocol, "MQTT/") {
+		x.Note = "仅保留 PUBLISH 主题与消息预览"
+		e.put(x)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e.relayMQTT(remote, data, x, true)
+			_ = remote.(*net.TCPConn).CloseWrite()
+		}()
+		e.relayMQTT(conn, remote, x, false)
+		_ = conn.Close()
+		_ = remote.Close()
+		<-done
+		e.endMessages(x.ID)
+		return
 	}
 	go func() {
 		_, _ = io.Copy(remote, data)
 		_ = remote.(*net.TCPConn).CloseWrite()
 	}()
-	n, _ := io.Copy(conn, remote)
-	if c.Mode == "debug" {
+	var src io.Reader = remote
+	if debug && x.Protocol == "TCP" {
+		reader := bufio.NewReader(remote)
+		if _, err := reader.Peek(1); err == nil {
+			b, _ := reader.Peek(min(1024, reader.Buffered()))
+			if proto := tcpProtocol(b, x.Port); proto != "" {
+				x.Protocol = proto
+				e.put(x)
+			}
+		}
+		src = reader
+	}
+	n, _ := io.Copy(conn, src)
+	if debug {
 		x.Size = n
 		x.State = "连接结束"
 		x.Duration = time.Now().UnixMilli() - x.At
 		e.put(x)
 	}
 }
-func (e *Engine) serve(ctx context.Context, client *bufferedConn, h http.Handler) {
-	server := http.Server{Handler: h, ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 128 << 10,
+func (e *Engine) serve(ctx context.Context, client net.Conn, closed <-chan struct{}, h http.Handler) {
+	protos := new(http.Protocols)
+	protos.SetHTTP1(true)
+	protos.SetHTTP2(true)
+	protos.SetUnencryptedHTTP2(true)
+	server := http.Server{Handler: h, Protocols: protos, HTTP2: &http.HTTP2Config{MaxConcurrentStreams: 128},
+		ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 128 << 10,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
-	_ = server.Serve(&singleListener{client: client})
+	_ = server.Serve(&singleListener{client: client, closed: closed})
 }
-func dnsName(buf []byte) string {
-	var p dnsmessage.Parser
-	h, err := p.Start(buf)
-	if err != nil || h.Response {
-		return ""
-	}
-	q, err := p.Question()
-	if err != nil {
-		return ""
-	}
-	return domain(q.Name.String())
-}
-func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn) {
-	defer conn.Close()
-	cancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer cancel()
-	f.Protocol = "UDP"
-	if f.Port == 53 {
-		f.Protocol = "DNS"
-	}
-	if f.Port == 443 {
-		f.Protocol = "UDP/443"
-	}
-	buf := make([]byte, 65535)
-	var upstream net.Conn
-	for {
-		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-		n, err := conn.Read(buf)
-		if err != nil {
-			return
-		}
-		c, s, active := e.config()
-		if ctx != active || ctx.Err() != nil {
-			return
-		}
-		if f.Port == 53 {
-			f.Host = dnsName(buf[:n])
-		}
-		r := c.match(f, nil, 0, "block", "allow")
-		if r != nil || c.Mode == "debug" && (upstream == nil || f.Port == 53) {
-			x := e.record(f, s)
-			x.State = "数据报"
-			x.Note = fmt.Sprintf("%s · 未解析正文", f.addr())
-			x.Size = int64(n)
-			x.hit(r)
-			e.put(x)
-		}
-		if r != nil && r.Action == "block" {
-			continue
-		}
-		if upstream == nil {
-			d := net.Dialer{Timeout: 10 * time.Second}
-			upstream, err = d.DialContext(ctx, "udp", f.addr())
-			if err != nil {
-				return
-			}
-			defer upstream.Close()
-			go func(remote net.Conn) {
-				b := make([]byte, 65535)
-				for {
-					count, err := remote.Read(b)
-					if err != nil {
-						return
-					}
-					_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-					if _, err = conn.Write(b[:count]); err != nil {
-						return
-					}
-				}
-			}(upstream)
-		}
-		if _, err = upstream.Write(buf[:n]); err != nil {
-			return
-		}
-	}
+
+// Each downstream connection owns one upstream pool. Streams share a transport,
+// never decisions, request contexts or mutable exchange data.
+func (e *Engine) serveH2(ctx context.Context, conn net.Conn, closed <-chan struct{}, f flow, secure bool, session string) {
+	tr := e.transport(f.addr(), 2, secure)
+	defer tr.CloseIdleConnections()
+	e.serve(ctx, conn, closed, e.proxy(f, secure, session, tr))
 }

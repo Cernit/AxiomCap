@@ -238,7 +238,10 @@ private fun RecordDetail(
     val http = request != null && !connection
     val observed = x.optBoolean("ReadOnly")
     val readOnly = observed || (app.debug && !app.captureSetup.capabilities.controlsTraffic)
-    val tab = selectedTab.intValue.takeIf { it >= 0 } ?: when {
+    val socket = x.str("Application") == "WebSocket" && x.optInt("Code") == 101
+    val tabs = if (socket) listOf("概览", "请求", "响应", "消息") else listOf("概览", "请求", "响应")
+    val tab = selectedTab.intValue.takeIf { it in tabs.indices } ?: when {
+        socket -> 3
         response != null -> 2
         delivered != null -> 0
         request != null -> 1
@@ -291,7 +294,7 @@ private fun RecordDetail(
                             )
                         },
                     )
-                    if (http && !readOnly) {
+                    if (http && !readOnly && !socket) {
                         DropdownMenuItem(
                             text = { Label("请求断点") },
                             onClick = {
@@ -327,8 +330,8 @@ private fun RecordDetail(
             }
         },
         footer = {
-            if (!http)
-                if (x.str("Protocol") == "TLS")
+            if (!http || socket)
+                if (x.canSuggestCertificate())
                     Footer(
                         "HTTPS 抓包",
                         if (connection) "返回详情" else "返回列表",
@@ -357,9 +360,10 @@ private fun RecordDetail(
                 Connection(app, x, create)
             } else {
                 if (observed) Note("旁路只读，无法暂停或修改原始请求。")
-                Tabs(listOf("概览", "请求", "响应"), tab) { selectedTab.intValue = it }
+                Tabs(tabs, tab) { selectedTab.intValue = it }
                 when {
                     tab == 0 -> Overview(app, x, create) { connection = true }
+                    tab == 3 -> StreamMessages(x)
                     message == null ->
                         Empty(Glyph.Info, x.str("State"), x.str("Note").ifBlank { "尚未取得响应。" })
                     tab == 2 && response == null && delivered != null -> {
@@ -382,7 +386,7 @@ private fun RecordDetail(
                         key(tab) { MessageContent(x, message, tab == 2) { full = true } }
                     }
                 }
-                if (!x.optBoolean("CanReplay")) Note("缺少可复用的完整请求，无法重放。", true)
+                if (!socket && !x.optBoolean("CanReplay")) Note("缺少可复用的完整请求，无法重放。", true)
                 if (x.str("Source") == "离线明文") Note(x.str("Note"))
                 if (x.str("Parent") != "" && parent == null) Note("原记录不在当前内存中。", true)
             }
@@ -414,21 +418,23 @@ private fun HitInfo(app: CapApp, x: Json, create: (Json) -> Unit) {
 
 @Composable
 private fun Connection(app: CapApp, x: Json, create: (Json) -> Unit) {
-    val encrypted = x.str("Protocol") == "TLS"
+    val encrypted = x.encryptedConnection()
     Gap(18)
-    Section(if (encrypted) "HTTPS 内容已加密" else "连接信息") {
+    Section(if (encrypted) "加密连接" else "连接信息") {
         if (encrypted) IconLine(Glyph.LockKeyhole, Body, 20)
     }
     if (encrypted) Note("只能查看连接信息。未取得请求路径、请求头和正文，无法独立重放。")
-    else if (x.str("Note") != "") Note(x.str("Note"))
+    if (x.str("Note") != "") Note(x.str("Note"))
     InfoRow("归属应用", appName(x.str("App").ifBlank { "归属未知" }))
-    InfoRow("传输协议", x.str("Protocol"), true)
+    InfoRow("协议", x.str("Protocol"), true)
+    ProtocolInfo(x)
     if (x.str("Host") != "")
         InfoRow(
             "域名依据",
             when (x.str("Protocol")) {
                 "TLS" -> "TLS SNI"
-                "DNS" -> "DNS 查询"
+                "QUIC" -> "QUIC 握手中的 TLS SNI"
+                "DNS", "mDNS", "LLMNR" -> "DNS 查询"
                 else -> "HTTP Host"
             },
         )
@@ -441,13 +447,17 @@ private fun Connection(app: CapApp, x: Json, create: (Json) -> Unit) {
     if (x.str("Connection") != "") InfoRow("连接 ID", x.str("Connection"), true)
     if (x.optLong("Size") > 0)
         InfoRow(
-            if (x.str("Protocol").startsWith("UDP") || x.str("Protocol") == "DNS") "数据报大小"
+            if (x.has("DNS") && !x.http()) "查询大小"
+            else if (x.str("Transport") == "UDP" || x.str("Protocol") == "QUIC") "首个数据报"
+            else if (x.str("Protocol").startsWith("UDP") || x.str("Protocol") == "DNS") "数据报大小"
             else "已接收",
             bytes(x.optLong("Size")),
             true,
         )
     HitInfo(app, x, create)
-    if (encrypted) Note("安装抓包证书后，重新开始抓包即可解析支持的 HTTPS 连接。仅支持解析新建的 HTTP/1.x 连接。")
+    if (x.canSuggestCertificate())
+        Note("应用信任抓包证书后，重新开始抓包可解析受支持的新 HTTPS 连接。HTTP/3 还需要当前抓包方式支持 UDP 转发。")
+    if (!x.http() && x.has("Messages")) StreamMessages(x)
 }
 
 @Composable
@@ -473,6 +483,7 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
             click = connection,
         )
     InfoRow("协议", x.str("Protocol"), true)
+    ProtocolInfo(x)
     InfoRow(
         if (x.str("Source") == "离线明文") "导入时间" else "开始时间",
         stamp(x.optLong("At"), "HH:mm:ss.SSS"),
@@ -530,7 +541,7 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
     }
     HitInfo(app, x, create)
     if (x.str("Note") != "" && x.str("Source") != "离线明文") Note(x.str("Note"))
-    if (!x.optBoolean("ReadOnly") && app.targetBackend("debug").controlsTraffic)
+    if (!x.optBoolean("ReadOnly") && x.optInt("Code") != 101 && app.targetBackend("debug").controlsTraffic)
         Note("设置断点将作用于后续新请求。")
 }
 
@@ -555,10 +566,6 @@ private fun MessageContent(
     local: Boolean = false,
     full: () -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(!response) }
-    var masked by remember { mutableStateOf(true) }
-    val h = m.optJSONObject("Headers")
-    val count = h?.length() ?: 0
     if (response) {
         Metrics(
             (if (local) "本地状态码" else "状态码") to m.status(),
@@ -576,10 +583,23 @@ private fun MessageContent(
             }
         } else if (m.str("URL") != "") InfoRow("请求地址", m.str("URL"), true)
     }
+    MessageFields(if (response) "响应头" else "请求头", m.optJSONObject("Headers"), !response)
+    m.optJSONObject("Trailers")?.let { MessageFields("尾部字段", it, true) }
+    if (response && x.str("GRPCStatus").isNotEmpty())
+        InfoRow("gRPC 状态", x.str("GRPCStatus"), true, if (x.isFailure()) Danger else Green)
+    Gap(8)
+    Payload(m, response, full)
+}
+
+@Composable
+private fun MessageFields(title: String, h: Json?, initiallyOpen: Boolean) {
+    var expanded by remember { mutableStateOf(initiallyOpen) }
+    var masked by remember { mutableStateOf(true) }
+    val count = h?.length() ?: 0
     HLine(
         Modifier.fillMaxWidth().clickable { expanded = !expanded }.gutter().heightIn(min = 56.dp)
     ) {
-        Label(if (response) "响应头" else "请求头", Modifier.weight(1f), 15, Body, !response)
+        Label(title, Modifier.weight(1f), 15, Body, initiallyOpen)
         if (expanded && count > 0)
             Pill(if (masked) "已遮盖" else "显示原值", if (masked) Glyph.EyeOff else Glyph.Eye) {
                 masked = !masked
@@ -591,7 +611,7 @@ private fun MessageContent(
         SelectionContainer {
             Column {
                 h.keys().asSequence().sorted().forEach { k ->
-                    val values = h.getJSONArray(k)
+                    val values = h.optJSONArray(k) ?: return@forEach
                     HLine(Modifier.gutter().heightIn(min = 46.dp).padding(vertical = 8.dp)) {
                         Label(k, Modifier.weight(1f), 13, Body, mono = true)
                         Label(
@@ -611,8 +631,6 @@ private fun MessageContent(
             }
         }
     else DividerLine()
-    Gap(8)
-    Payload(m, response, full)
 }
 
 @Composable
@@ -620,14 +638,20 @@ private fun Payload(m: Json, response: Boolean, full: (() -> Unit)?) {
     val data = remember(m) { m.body() }
     val partial = m.optBoolean("Partial")
     val title = if (response) "响应正文" else "请求正文"
-    var tab by remember { mutableIntStateOf(if (data.text() == null && !m.gzip()) 2 else 0) }
-    val text by
-        produceState("正在处理…", m, tab) {
-            value =
-                withContext(Dispatchers.Default) {
-                    renderBody(data, listOf(1, 0, 2)[tab], m.gzip())
-                }
+    var tab by remember { mutableIntStateOf(if (data.text() == null && !m.encoded() && !m.protobuf()) 2 else 0) }
+    val view by produceState<Json?>(null, m) {
+        value = withContext(Dispatchers.Default) { m.bodyPreview() }
+    }
+    val text by produceState("正在处理…", m, view, tab) {
+        val preview = view ?: return@produceState
+        value = withContext(Dispatchers.Default) {
+            when (tab) {
+                0 -> m.formattedBody(data, preview)
+                1 -> renderBody(data, 0)
+                else -> renderBody(data, 2)
+            }
         }
+    }
     val clip = LocalClipboard.current
     val scope = rememberCoroutineScope()
     Section(title, if (data.isEmpty()) bytes(m.optLong("Size")) else m.type().take(24)) {
@@ -649,6 +673,14 @@ private fun Payload(m: Json, response: Boolean, full: (() -> Unit)?) {
     if (data.isEmpty()) {
         if (!partial) Note("正文为空  ·  0 B")
         return
+    }
+    view?.let { preview ->
+        if (preview.str("Notice").isNotEmpty()) Note(preview.str("Notice"), true)
+        preview.optJSONArray("Frames")?.let { RpcMessages(it.objects()) }
+        if (preview.str("Fields").isNotEmpty() && tab == 0)
+            Note("Protobuf 按字段号显示编码值。原始类型和字段名需对照 .proto 文件。")
+        if (!preview.isNull("Body") && tab == 0)
+            Note("已解压 " + preview.str("Encoding") + " · 原始和十六进制保留传输内容")
     }
     Gap(4)
     Box(Modifier.gutter()) { Segments(listOf("格式化", "原始", "十六进制"), tab, 40) { tab = it } }
@@ -704,9 +736,14 @@ private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit)
                 if (m.headers().isNotEmpty())
                     Link(if (expanded) "收起头部" else "查看头部") { expanded = !expanded }
                 if (expanded) Label(m.headers(true), Modifier.gutter(), 13, mono = true)
-                BodyText(
-                    if (m.body().isEmpty()) "正文为空  ·  0 B" else renderBody(m.body(), 1, m.gzip())
-                )
+                m.optJSONObject("Trailers")?.let { MessageFields("尾部字段", it, false) }
+                val text by produceState("正在处理…", m) {
+                    value = withContext(Dispatchers.Default) {
+                        val raw = m.body()
+                        if (raw.isEmpty()) "正文为空  ·  0 B" else m.formattedBody(raw)
+                    }
+                }
+                BodyText(text)
             }
             Note("修改仅作用于这次交换。")
         }

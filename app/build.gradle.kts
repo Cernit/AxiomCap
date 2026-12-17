@@ -4,6 +4,7 @@ plugins {
 }
 
 val nativeDir = layout.buildDirectory.dir("generated/engine")
+val tunAssets = layout.buildDirectory.dir("generated/tunAssets")
 val sdk = androidComponents.sdkComponents.sdkDirectory
 val abis = providers.gradleProperty("axiom.abis").orElse("arm64-v8a,x86_64")
 val buildEngine =
@@ -11,13 +12,14 @@ val buildEngine =
         workingDir(rootProject.file("engine"))
         inputs.files(
             fileTree(workingDir) {
-                include("*.go", "*.c", "*.h", "go.*", "build.sh")
+                include("*.go", "*.c", "root/tun.c", "*.h", "go.*", "build.sh")
                 exclude("*_test.go")
             }
         )
         inputs.property("abis", abis)
         outputs.dir(nativeDir)
-        commandLine("bash", "build.sh", sdk.get().asFile, nativeDir.get().asFile, abis.get())
+        outputs.dir(tunAssets)
+        commandLine("bash", "build.sh", sdk.get().asFile, nativeDir.get().asFile, abis.get(), tunAssets.get().asFile)
     }
 
 android {
@@ -37,6 +39,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    sourceSets["main"].assets.directories.add(tunAssets.get().asFile.path)
     sourceSets["main"].jniLibs.directories.add(nativeDir.get().asFile.path)
 }
 

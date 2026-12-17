@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -24,6 +26,7 @@ type Message struct {
 	Method, URL string
 	Code        int
 	Headers     http.Header
+	Trailers    http.Header `json:",omitempty"`
 	Body        []byte
 	Size        int64
 	Partial     bool
@@ -38,6 +41,8 @@ type guardEvent struct {
 	Hits                                         []Hit
 }
 type Summary struct {
+	MessageCount                                                         int    `json:",omitempty"`
+	StreamID                                                             string `json:",omitempty"`
 	Hits                                                                 []Hit
 	Connection                                                           string
 	Port                                                                 int
@@ -47,12 +52,19 @@ type Summary struct {
 	At, Duration, Deadline, Size                                         int64
 	Code, DeliveredCode                                                  int
 	Partial, CanReplay                                                   bool
-	ReadOnly                                                             bool `json:",omitempty"`
+	ReadOnly                                                             bool   `json:",omitempty"`
+	Transport                                                            string `json:",omitempty"`
+	Application                                                          string `json:",omitempty"`
+	ALPN                                                                 string `json:",omitempty"`
+	UpstreamProtocol                                                     string `json:",omitempty"`
+	GRPCStatus                                                           string `json:",omitempty"`
 }
 type Exchange struct {
 	Summary
+	DNS                                *DNSInfo `json:",omitempty"`
 	Request, Response, Sent, Delivered *Message
-	changedAt                          int64 // Engine revision, never serialized into archives.
+	Messages                           []StreamMessage `json:",omitempty"`
+	changedAt                          int64           // Engine revision, never serialized into archives.
 }
 type Rule struct {
 	ID, Name, Action, App, Host, IP, Path, Method, Header string
@@ -70,6 +82,7 @@ type Config struct {
 }
 type flow struct {
 	App, IP, Host, Protocol, Source, Connection string
+	Transport, Application, ALPN                string
 	Port                                        int
 }
 type decision struct {
@@ -89,6 +102,8 @@ type trafficCounters struct {
 	up, down atomic.Int64
 }
 type Engine struct {
+	// Nil in production, so every upstream TLS connection uses system trust.
+	originRoots   *x509.CertPool
 	signDigest    func([]byte) ([]byte, error)
 	originalDst   func(*net.TCPConn) (net.IP, int, error)
 	traffic       *trafficCounters
@@ -122,6 +137,24 @@ func (e *Engine) config() (Config, string, context.Context) {
 	defer e.mu.Unlock()
 	return e.cfg, e.session, e.current
 }
+
+// Close the session's listening sockets and TUN before a switch returns.
+// AfterFunc alone can leave the old port accepting connections after stop.
+// Only ingress descriptors belong here, never a handler that needs e.mu.
+func (e *Engine) ownIngress(ctx context.Context, fd io.Closer) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.current != ctx || ctx.Err() != nil {
+		_ = fd.Close()
+		return
+	}
+	cancel := e.cancel
+	e.cancel = sync.OnceFunc(func() {
+		cancel()
+		_ = fd.Close()
+	})
+}
+
 func (e *Engine) switchMode(c Config) context.Context {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -135,7 +168,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 	for id, x := range e.rows {
 		if x.Session == e.session && x.Parent == "" {
 			switch x.State {
-			case "连接中", "已连接", "等待上游", "传输中":
+			case "连接中", "已连接", "等待上游", "传输中", "协议升级":
 				x.State = "切换模式，已中断"
 				x.Duration = time.Now().UnixMilli() - x.At
 				x.changedAt = e.rev
@@ -239,6 +272,7 @@ func (e *Engine) responseRule(session string, f flow, req *http.Request, code in
 
 func (e *Engine) record(f flow, session string) Exchange {
 	return Exchange{Summary: Summary{ID: uid(), Session: session, At: time.Now().UnixMilli(), State: "连接中",
+		Transport: f.Transport, Application: f.Application, ALPN: f.ALPN,
 		Connection: f.Connection, Port: f.Port, Source: f.Source, App: f.App, IP: f.IP, Host: f.Host, Protocol: f.Protocol}}
 }
 func (x *Exchange) hit(r *Rule) {
@@ -255,15 +289,26 @@ func (x *Exchange) hit(r *Rule) {
 }
 func (x Exchange) weight() int {
 	n := len(x.Path)
+	if x.DNS != nil {
+		n += len(x.DNS.Name) + len(x.DNS.Type) + len(x.DNS.Code)
+		for _, a := range x.DNS.Answers {
+			n += len(a)
+		}
+	}
+	for _, msg := range x.Messages {
+		n += msg.weight()
+	}
 	for _, m := range []*Message{x.Request, x.Sent, x.Response, x.Delivered} {
 		if m == nil {
 			continue
 		}
 		n += len(m.Body) + len(m.URL)
-		for k, vs := range m.Headers {
-			n += len(k)
-			for _, s := range vs {
-				n += len(s)
+		for _, fields := range []http.Header{m.Headers, m.Trailers} {
+			for k, vs := range fields {
+				n += len(k)
+				for _, s := range vs {
+					n += len(s)
+				}
 			}
 		}
 	}
@@ -295,6 +340,17 @@ func (e *Engine) put(x Exchange) {
 	}
 	e.putLocked(x)
 }
+
+// Long-running exchanges can outlive their slot in the bounded session.
+// Progress or late responses must not reinsert a deleted or evicted row.
+func (e *Engine) updateCapture(x Exchange) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, found := e.rows[x.ID]; found && x.Session == e.session && e.cfg.Mode == "debug" {
+		e.putLocked(x)
+	}
+}
+
 func (e *Engine) guardSnapshot(rev int64) any {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -308,7 +364,10 @@ func (e *Engine) guardSnapshot(rev int64) any {
 	return map[string]any{"Rev": e.guardRev, "Hits": hits}
 }
 func (e *Engine) putLocked(x Exchange) {
-	x.Partial = x.Request != nil && x.Request.Partial || x.Response != nil && x.Response.Partial
+	x.Partial = x.Request != nil && x.Request.Partial || x.Response != nil && x.Response.Partial || x.MessageCount > len(x.Messages)
+	for _, m := range x.Messages {
+		x.Partial = x.Partial || m.Partial
+	}
 	if old, ok := e.rows[x.ID]; ok {
 		e.used -= old.weight()
 	} else {

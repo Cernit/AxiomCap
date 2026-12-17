@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -166,25 +165,6 @@ func (m *observerText) message() (key streamKey, at int64, authority string, dat
 	return streamKey{m.connection, m.stream, proto}, t.UnixMilli(), authority, raw
 }
 
-// HTTP/2 TEXT contains a reconstructed HTTP start line and headers, not
-// frames. Accept the short HTTP/2 spelling as well as HTTP/2.0.
-func observedReader(data []byte, h2 bool) *bufio.Reader {
-	if h2 {
-		start, rest, ok := bytes.Cut(data, []byte{'\n'})
-		if ok {
-			line := strings.TrimSuffix(string(start), "\r")
-			switch {
-			case strings.HasSuffix(line, " HTTP/2"):
-				line += ".0"
-			case strings.HasPrefix(line, "HTTP/2 "):
-				line = "HTTP/2.0 " + line[len("HTTP/2 "):]
-			}
-			return bufio.NewReader(io.MultiReader(strings.NewReader(line+"\r\n"), bytes.NewReader(rest)))
-		}
-	}
-	return bufio.NewReader(bytes.NewReader(data))
-}
-
 func (o *observer) resolveApp(m *observerText) string {
 	app := m.app()
 	if !o.uidFiltered {
@@ -221,7 +201,7 @@ func (o *observer) observe(m *observerText) bool {
 		if !inScope {
 			return false
 		}
-		r := observedReader(data, h2)
+		r := decodedHTTP(bytes.NewReader(data))
 		req, err := http.ReadRequest(r)
 		if err != nil || req.Method == "CONNECT" || (req.ProtoMajor == 2) != h2 ||
 			req.ProtoMajor < 1 || req.ProtoMajor > 2 || !strings.HasPrefix(req.RequestURI, "/") {
@@ -239,8 +219,8 @@ func (o *observer) observe(m *observerText) bool {
 			ip = addr.String()
 		}
 		x := e.record(flow{App: app, Source: "eBPF 旁路 · eCapture", Protocol: "HTTPS/" + strings.TrimPrefix(key.protocol, "http/"),
-			Connection: key.connection, Host: hostname(host), IP: ip, Port: m.port}, o.session)
-		x.At, x.ReadOnly, x.Method, x.Path = at, true, req.Method, req.RequestURI
+			Connection: key.connection, Transport: "TCP", Application: httpApplication(req.Header), Host: hostname(host), IP: ip, Port: m.port}, o.session)
+		x.At, x.ReadOnly, x.Method, x.Path, x.StreamID = at, true, req.Method, req.RequestURI, key.stream
 		x.State, x.Note = "已观察", "尚未观察到匹配的响应"
 		x.Request = sampleBody(req.Body, &Message{Method: req.Method, URL: "https://" + host + x.Path, Headers: req.Header.Clone()})
 		if _, err := r.Peek(1); err == nil {
@@ -251,7 +231,8 @@ func (o *observer) observe(m *observerText) bool {
 				x.Request.Partial = true
 			}
 		}
-		x.CanReplay = validate(x.Request, true) == nil && req.Header.Get("Upgrade") == "" && len(req.Trailer) == 0
+		x.Request.Trailers = trailers(req.Trailer)
+		x.CanReplay = validate(x.Request, true) == nil && req.Header.Get("Upgrade") == ""
 		if !x.CanReplay {
 			x.Note = "请求不完整或不支持独立重放"
 		}
@@ -265,7 +246,7 @@ func (o *observer) observe(m *observerText) bool {
 	}
 	id := o.waiting[index].id
 	// Informational responses do not consume a request.
-	r := observedReader(data, h2)
+	r := decodedHTTP(bytes.NewReader(data))
 	x, found := e.lookup(id)
 	resp, err := http.ReadResponse(r, &http.Request{Method: x.Method})
 	if err == nil && resp.StatusCode < 200 && resp.StatusCode != 101 {
@@ -288,6 +269,8 @@ func (o *observer) observe(m *observerText) bool {
 	if _, err := r.Peek(1); err == nil {
 		x.Response.Partial = true
 	}
+	x.Response.Trailers = trailers(resp.Trailer)
+	x.describeResponse()
 	x.Size, x.Duration, x.State = x.Response.Size, at-x.At, "已完成"
 	if x.CanReplay {
 		x.Note = ""
@@ -295,11 +278,6 @@ func (o *observer) observe(m *observerText) bool {
 	if x.Response.Partial {
 		x.State = "响应不完整"
 	}
-	// Avoid resurrecting a row evicted while decoding its response.
-	e.mu.Lock()
-	if _, ok := e.rows[id]; ok && e.session == o.session {
-		e.putLocked(x)
-	}
-	e.mu.Unlock()
+	e.updateCapture(x)
 	return true
 }

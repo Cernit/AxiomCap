@@ -87,6 +87,17 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			_, session, _ := e.config()
 			return map[string]string{"Session": session}, nil
 		case "tproxy":
+			// The optional descriptor belongs to the engine even if the CA
+			// or TCP setup fails. Never route UDP until its reader is ready.
+			var tun *os.File
+			if cmd.FD > 0 {
+				tun = os.NewFile(uintptr(cmd.FD), "root-udp")
+				defer func() {
+					if tun != nil {
+						tun.Close()
+					}
+				}()
+			}
 			ca, err := e.captureCA(c, cmd.Data)
 			if err != nil {
 				return nil, err
@@ -97,8 +108,13 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			}
 			ctx := e.switchMode(c)
 			port4, port6 := e.connectTProxy(ctx, ln4, ln6, owner, ca)
+			udp := false
+			if tun != nil {
+				udp = e.connectTun(ctx, tun, owner, ca) == nil
+				tun = nil // connectTun owns it, including on error
+			}
 			_, session, _ := e.config()
-			return map[string]any{"Session": session, "Port4": port4, "Port6": port6}, nil
+			return map[string]any{"Session": session, "Port4": port4, "Port6": port6, "UDP": udp}, nil
 		default:
 			return nil, fmt.Errorf("不支持的抓包方式")
 		}
@@ -138,6 +154,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		}, nil
 	case "import":
 		return e.importHTTP(cmd.Data, cmd.Action)
+	case "preview":
+		return bodyPreview(cmd.Edit), nil
 	case "open":
 		data, err := os.ReadFile(cmd.Path)
 		if err != nil {

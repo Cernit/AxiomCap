@@ -21,9 +21,18 @@ import (
 type ownerLookup func(int, string, int, string, int) string
 
 func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLookup, ca *debugCA) error {
+	c, _, _ := e.config()
+	source := "本地 VPN"
+	transports := []stack.TransportProtocolFactory{udp.NewProtocol}
+	if c.Backend == "tproxy" {
+		// Only UDP enters this device. Root TCP stays on the REDIRECT listeners.
+		source = "Root 透明代理"
+	} else {
+		transports = append(transports, tcp.NewProtocol)
+	}
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
-		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
+		TransportProtocols: transports,
 	})
 	device := channel.New(1024, 1500, "")
 	traffic := e.counters()
@@ -38,29 +47,35 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: nic}, {Destination: header.IPv6EmptySubnet, NIC: nic}})
 	meta := func(proto int, id stack.TransportEndpointID) flow {
 		ip, port := id.LocalAddress.String(), int(id.LocalPort)
-		app := owner(proto, id.RemoteAddress.String(), int(id.RemotePort), ip, port)
-		return flow{Connection: uid(), IP: ip, Port: port, App: app, Source: "本地 VPN"}
+		var app string
+		if owner != nil {
+			app = owner(proto, id.RemoteAddress.String(), int(id.RemotePort), ip, port)
+		}
+		return flow{Connection: uid(), IP: ip, Port: port, App: app, Source: source}
 	}
-	th := tcp.NewForwarder(s, 0, 512, func(r *tcp.ForwarderRequest) {
+	if c.Backend != "tproxy" {
+		th := tcp.NewForwarder(s, 0, 512, func(r *tcp.ForwarderRequest) {
+			var w waiter.Queue
+			id := r.ID()
+			ep, err := r.CreateEndpoint(&w)
+			r.Complete(err != nil)
+			if err != nil {
+				return
+			}
+			go e.tcp(ctx, meta(6, id), gonet.NewTCPConn(&w, ep), ca)
+		})
+		s.SetTransportProtocolHandler(tcp.ProtocolNumber, th.HandlePacket)
+	}
+	uh := udp.NewForwarder(s, func(r *udp.ForwarderRequest) bool {
 		var w waiter.Queue
 		id := r.ID()
 		ep, err := r.CreateEndpoint(&w)
-		r.Complete(err != nil)
 		if err != nil {
-			return
+			return false
 		}
-		go e.tcp(ctx, meta(6, id), gonet.NewTCPConn(&w, ep), ca)
+		go func() { e.udp(ctx, meta(17, id), gonet.NewUDPConn(&w, ep), ca) }()
+		return true
 	})
-	uh := udp.NewForwarder(s, func(r *udp.ForwarderRequest) {
-		var w waiter.Queue
-		id := r.ID()
-		ep, err := r.CreateEndpoint(&w)
-		if err != nil {
-			return
-		}
-		go func() { e.udp(ctx, meta(17, id), gonet.NewUDPConn(&w, ep)) }()
-	})
-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, th.HandlePacket)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, uh.HandlePacket)
 	stop := func() {
 		e.mu.Lock()
@@ -69,6 +84,7 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 			e.cancel()
 		}
 	}
+	e.ownIngress(ctx, file)
 	go func() {
 		defer stop()
 		buf := make([]byte, 65535)
@@ -112,6 +128,6 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 			}
 		}
 	}()
-	context.AfterFunc(ctx, func() { file.Close(); device.Close(); s.Destroy() })
+	context.AfterFunc(ctx, func() { device.Close(); s.Destroy() })
 	return nil
 }

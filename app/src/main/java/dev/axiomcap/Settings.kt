@@ -48,7 +48,7 @@ fun CaptureMethodSheet(app: CapApp, close: () -> Unit) {
         )
         Mode(
             "本地 VPN",
-            "无需 Root。记录网络连接，抓取 HTTP 和受支持的 HTTPS 内容。",
+            "无需 Root。支持 HTTP/1.x、HTTP/2 和基于 QUIC 的 HTTP/3。",
             on = selected == "vpn",
             enabled = editable,
         ) {
@@ -56,7 +56,7 @@ fun CaptureMethodSheet(app: CapApp, close: () -> Unit) {
         }
         Mode(
             "Root 透明代理",
-            "需要 Root 权限。不占用系统 VPN，可与其他代理共存，抓取 TCP / HTTP 和受支持的 HTTPS 内容。",
+            "不占用系统 VPN。支持 HTTP/1.x、HTTP/2，设备支持 UDP 转发时也可抓取 HTTP/3 和 DNS。",
             on = selected == "tproxy",
             enabled = editable,
         ) {
@@ -129,13 +129,19 @@ fun CaptureMethodSheet(app: CapApp, close: () -> Unit) {
         }
         if (selected == "vpn" && !app.running && remember(app.running) { app.hasVpn })
             Note("当前有其他 VPN 在运行，授权后可能会断开。取消可保留原连接。", true)
-        if (selected == "tproxy")
-            Note(
-                if (remember(app.running) { app.hasVpn })
-                    "当前检测到其他 VPN。Root 透明代理通过系统 iptables / ip6tables 转发本机 TCP，不会断开现有 VPN；UDP / DNS 与 QUIC 保持直连。"
-                else
-                    "通过系统 iptables / ip6tables 转发本机 TCP，不占用系统 VPN；UDP / DNS 与 QUIC 保持直连。停止或退出时自动清理规则。"
-            )
+        if (selected == "tproxy") {
+            if (remember(app.running) { app.hasVpn })
+                Note("当前有其他 VPN 在运行。Root 透明代理不会要求切换 VPN。")
+            Note("通过系统规则转发 TCP，用临时 TUN 网卡接收 UDP。启动时分别检测 IPv4 和 IPv6，不支持的流量保持直连。停止后自动清理。")
+            if (app.debug) app.rootCoverage?.let {
+                InfoRow("本次 UDP 转发", when {
+                    it.udp4 && it.udp6 -> "IPv4 和 IPv6"
+                    it.udp4 -> "仅 IPv4"
+                    it.udp6 -> "仅 IPv6"
+                    else -> "不可用"
+                })
+            }
+        }
         if (Build.VERSION.SDK_INT >= 37) {
             var allowed by remember {
                 mutableStateOf(
@@ -165,7 +171,7 @@ fun CaptureMethodSheet(app: CapApp, close: () -> Unit) {
                 "可用抓包方式",
                 "本地 VPN、Root 透明代理${if (hasSu) "" else "（需 Root）"}、eBPF 旁路",
             )
-            Note("VPN 和透明代理可暂停受支持的 HTTP/1.x 交换。旁路只读，支持查看 eCapture 还原的 HTTP/1.x 和 HTTP/2 消息。")
+            Note("本地 VPN 和 Root 透明代理可暂停完整的 HTTP/1.x、HTTP/2 和 HTTP/3 交换。HTTP/3 需要 UDP 转发和 HTTPS 抓包。旁路仅查看 eCapture 还原的 HTTP/1.x 和 HTTP/2。")
             Note("请仅对已获授权的应用抓包。内存保留最近 500 条记录，内容预算 16 MiB，单侧正文预览 64 KiB。")
         }
     }

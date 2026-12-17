@@ -46,7 +46,7 @@ fun ImportSheet(app: CapApp, close: () -> Unit) {
         close,
         footer = { Footer("选择明文文件", "取消", close) { picker.launch(arrayOf("*/*")) } },
     ) {
-        Note("选择已获授权的 HTTP/1.x 原始请求文件，可紧接对应响应。每份不超过 1 MiB，不含日志前缀。")
+        Note("选择已获授权的单次 HTTP 明文请求，可紧接对应响应。HTTP/2、HTTP/3 需还原为带 Host 的文本格式，有请求正文时请写明 Content-Length。每份不超过 1 MiB。")
         Section("原始协议")
         Box(Modifier.gutter()) { Segments(listOf("HTTPS", "HTTP"), scheme) { scheme = it } }
         Note("只读导入，不触发断点或发送请求。导入后可在「历史 → 离线导入」中回看。")
@@ -245,7 +245,7 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
                     Empty(
                         Glyph.History,
                         "暂无会话",
-                        if (index == 2) "导入 HTTP/1.x 明文文件后，可在这里回看。" else "会话默认仅在内存中保留，停止后可以手动保存。",
+                        if (index == 2) "导入 HTTP 明文文件后，可在这里回看。" else "会话默认仅在内存中保留，停止后可以手动保存。",
                     ) {
                         if (index == 2)
                             Act(
@@ -325,13 +325,16 @@ fun exportCopy(source: ByteArray, mask: Boolean): ExportCopy {
     val rows = archive.getJSONArray("Rows").objects()
     val preview = linkedSetOf<String>()
     for (row in rows) for (key in listOf("Request", "Response", "Sent", "Delivered")) {
-        val headers = row.optJSONObject(key)?.optJSONObject("Headers") ?: continue
-        for (name in headers.keys().asSequence().toList()) {
-            if (name.lowercase() !in sensitiveHeaders) continue
-            val values = headers.getJSONArray(name)
-            for (i in 0 until values.length()) {
-                if (mask) values.put(i, "••••••")
-                if (preview.size < 30) preview.add(name + ": " + values.getString(i).take(120))
+        val message = row.optJSONObject(key) ?: continue
+        for (group in listOf("Headers", "Trailers")) {
+            val headers = message.optJSONObject(group) ?: continue
+            for (name in headers.keys().asSequence().toList()) {
+                if (name.lowercase() !in sensitiveHeaders) continue
+                val values = headers.optJSONArray(name) ?: continue
+                for (i in 0 until values.length()) {
+                    if (mask) values.put(i, "••••••")
+                    if (preview.size < 30) preview.add(name + ": " + values.getString(i).take(120))
+                }
             }
         }
     }
@@ -393,7 +396,7 @@ private fun ExportSheet(app: CapApp, id: String, close: () -> Unit) {
         InfoRow("导出格式", "JSON")
         InfoRow("记录版本", "原始与修改版本")
         Gap(12)
-        Section("遮盖敏感请求头和响应头") { Toggle(mask, "遮盖敏感头", !busy) { mask = it } }
+        Section("遮盖敏感头部和尾部字段") { Toggle(mask, "遮盖敏感头", !busy) { mask = it } }
         Note(if (mask) "只遮盖导出副本，本机保留原始记录。" else "导出文件将包含原始认证信息。", !mask)
         Gap(10)
         val preview = copy?.preview.orEmpty()
@@ -410,7 +413,7 @@ private fun ExportSheet(app: CapApp, id: String, close: () -> Unit) {
         Gap(16)
         Note(
             (if ((copy?.partial ?: 0) > 0) "${copy?.partial} 条内容不完整，只导出已抓取的部分。\n" else "") +
-                "地址和正文仍可能包含敏感数据。",
+                "地址、正文、DNS 查询和长连接消息仍可能包含敏感数据。",
             true,
         )
         Gap(14)

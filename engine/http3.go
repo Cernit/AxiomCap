@@ -1,0 +1,86 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+)
+
+// Pin the socket family to the known peer. On macOS we observed IPv4
+// replies lost on dual-stack wildcard sockets even for loopback traffic.
+func dialQUIC(ctx context.Context, dest string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+	peer, err := net.ResolveUDPAddr("udp", dest)
+	if err != nil {
+		return nil, err
+	}
+	network := "udp6"
+	if peer.IP.To4() != nil {
+		network = "udp4"
+	}
+	socket, err := net.ListenUDP(network, nil)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := quic.Dial(ctx, socket, peer, tlsCfg, cfg)
+	if err != nil {
+		socket.Close()
+		return nil, err
+	}
+	// quic.Dial leaves ownership of its PacketConn with the caller.
+	context.AfterFunc(conn.Context(), func() { socket.Close() })
+	return conn, nil
+}
+
+// The socket goes to the original UDP endpoint, including alternate H3
+// ports. TLS still authenticates the authority of the HTTP request.
+func (e *Engine) h3Transport(dest string, version quic.Version) *http3.Transport {
+	tr := &http3.Transport{
+		TLSClientConfig:    &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: e.originRoots},
+		QUICConfig:         &quic.Config{Versions: []quic.Version{version}, HandshakeIdleTimeout: 12 * time.Second, MaxIdleTimeout: 90 * time.Second},
+		DisableCompression: true, MaxResponseHeaderBytes: 128 << 10,
+	}
+	if dest != "" {
+		tr.Dial = func(ctx context.Context, _ string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+			return dialQUIC(ctx, dest, tlsCfg, cfg)
+		}
+	}
+	return tr
+}
+
+func replayQUICVersion(transport string) quic.Version {
+	if transport == "QUIC v2" {
+		return quic.Version2
+	}
+	return quic.Version1
+}
+
+func (e *Engine) independentTransport(proto, transport string, u *url.URL) (http.RoundTripper, func()) {
+	secure := u.Scheme == "https"
+	if secure && (strings.HasSuffix(proto, "/3") || strings.HasSuffix(proto, "/3.0")) {
+		// Keep the transport's DNS resolution for hostnames. An IP literal
+		// already determines the socket family and needs no lookup.
+		dest := ""
+		if net.ParseIP(u.Hostname()) != nil {
+			port := u.Port()
+			if port == "" {
+				port = "443"
+			}
+			dest = net.JoinHostPort(u.Hostname(), port)
+		}
+		tr := e.h3Transport(dest, replayQUICVersion(transport))
+		return tr, func() { _ = tr.Close() }
+	}
+	major := 1
+	if strings.HasSuffix(proto, "/2") || strings.HasSuffix(proto, "/2.0") {
+		major = 2
+	}
+	tr := e.transport("", major, secure)
+	return tr, tr.CloseIdleConnections
+}

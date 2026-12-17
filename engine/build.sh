@@ -14,15 +14,17 @@ if [[ ! "$3" =~ ^(arm64-v8a|x86_64)(,(arm64-v8a|x86_64))*$ ]]; then
 fi
 export GOOS=android CGO_ENABLED=1
 export CGO_LDFLAGS="-Wl,-z,max-page-size=16384"
-mkdir -p "$out"
+assets="${4:-$out/../tunAssets}/root-tun"
+mkdir -p "$out" "$assets"
 for abi in arm64-v8a x86_64; do
-  if [[ ",$3," != *",$abi,"* ]]; then rm -f "$out/$abi/libaxiom.so"; continue; fi
+  if [[ ",$3," != *",$abi,"* ]]; then rm -f "$out/$abi/libaxiom.so" "$assets/$abi"; continue; fi
   case "$abi" in
     arm64-v8a) export GOARCH=arm64; cpu=aarch64 ;;
     x86_64) export GOARCH=amd64; cpu=x86_64 ;;
   esac
   export CC="$ndk/toolchains/llvm/prebuilt/$host/bin/$cpu-linux-android29-clang"
   mkdir -p "$out/$abi"
+  "$CC" -Os -Wall -Wextra -Werror -fPIE -pie -Wl,-z,max-page-size=16384 -s root/tun.c -o "$assets/$abi"
   go build -buildmode=c-shared -trimpath -ldflags="-s -w" -o "$out/$abi/libaxiom.so" .
   rm -f "$out/$abi/libaxiom.h"
 done

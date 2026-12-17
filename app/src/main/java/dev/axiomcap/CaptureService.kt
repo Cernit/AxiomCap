@@ -294,19 +294,23 @@ class CaptureService : VpnService() {
     }
 
     private fun activateTProxy(config: Json, ca: String?, target: String): Pair<String, String> {
-        val targetUid = targetUid(target)
+        val uid = targetUid(target)
         // Acquire Root before disrupting any running guard tunnel or engine state.
-        val proxy = RootProxy.open()
+        val proxy = RootProxy.open(this)
         var switched = false
         try {
+            check(!destroyed && uid == targetUid(target)) { "抓包服务或目标应用已变更，请重试" }
             app.closeRootSession()
-            val result = Bridge.invoke("switch", "Config" to config, "Data" to ca)
+            val result = proxy.openUdp(this).use { tun ->
+                Bridge.invoke("switch", "Config" to config, "Data" to ca, "FD" to (tun?.detachFd() ?: 0))
+            }
             switched = true
             val session = result.getString("Session")
             val port4 = result.optInt("Port4")
             val port6 = result.optInt("Port6")
             app.attachBackend(proxy, "tproxy", target)
-            proxy.setup(Process.myUid(), targetUid, port4, port6)
+            proxy.setup(Process.myUid(), uid, port4, port6, result.optBoolean("UDP"))
+            check(!destroyed) { "抓包服务已关闭" }
             return session to "tproxy"
         } catch (ex: Exception) {
             app.closeRootSession()

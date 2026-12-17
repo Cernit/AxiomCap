@@ -1,0 +1,153 @@
+package dev.axiomcap
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val opaqueProtocols = setOf("QUIC", "TLS", "DTLS")
+private val dnsProtocols = setOf("DoH", "DoT", "DoQ", "mDNS", "LLMNR")
+
+fun Json.encryptedConnection() = !http() && str("Protocol") in opaqueProtocols
+
+fun Json.canSuggestCertificate() =
+    encryptedConnection() && str("Application").isBlank() && when (str("Protocol")) {
+        "TLS" -> str("ALPN").isEmpty() || str("ALPN").split(", ").any { it == "h2" || it == "http/1.1" }
+        "QUIC" -> "h3" in str("ALPN").split(", ")
+        else -> false
+    }
+
+// A request can match several layers, for example HTTP, HTTP/3, QUIC and DoH.
+// Keep the broad HTTP filter compatible with sessions saved by older builds.
+fun Json.protocolTags(): Set<String> = buildSet {
+    val proto = str("Protocol")
+    if (http()) {
+        add("HTTP")
+        when (proto.substringAfter('/', "").substringBefore('.')) {
+            "1" -> add("HTTP/1.x")
+            "2" -> add("HTTP/2")
+            "3" -> {
+                add("HTTP/3")
+                add("QUIC")
+            }
+        }
+    } else {
+        proto.substringBefore('/').takeIf { it.isNotBlank() }?.let { add(it) }
+    }
+    str("Application").takeIf { it.isNotBlank() }?.let { add(it) }
+    if (any { it in dnsProtocols }) add("DNS")
+}
+
+fun Json.protocolHint(): String = when {
+    str("Application") == "WebSocket" -> "WS"
+    str("Application").isNotEmpty() -> str("Application")
+    http() && str("Protocol").endsWith("/2") -> "H2"
+    http() && str("Protocol").endsWith("/3") -> "H3"
+    else -> ""
+}
+
+@Composable
+fun ProtocolInfo(x: Json) {
+    val transport = x.str("Transport")
+    if (transport.isNotEmpty() && transport != x.str("Protocol")) InfoRow("传输层", transport, true)
+    if (x.str("Application").isNotEmpty()) InfoRow("应用协议", x.str("Application"), true)
+    if (x.str("ALPN").isNotEmpty())
+        InfoRow(if (x.encryptedConnection()) "客户端 ALPN" else "协商 ALPN", x.str("ALPN"), true)
+    if (x.str("UpstreamProtocol").isNotEmpty()) InfoRow("上游协议", x.str("UpstreamProtocol"), true)
+    if (x.str("StreamID").isNotEmpty()) InfoRow("流 ID", x.str("StreamID"), true)
+    if (x.str("GRPCStatus").isNotEmpty())
+        InfoRow("gRPC 状态", x.str("GRPCStatus"), true, if (x.str("GRPCStatus") == "0") Green else Danger)
+    val dns = x.optJSONObject("DNS") ?: return
+    InfoRow("DNS 查询", dns.str("Type") + "  " + dns.str("Name"), true)
+    if (dns.str("Code").isNotEmpty()) InfoRow("DNS 结果", dns.str("Code"), true)
+    val answers = dns.optJSONArray("Answers")
+    if (answers != null)
+        for (i in 0 until answers.length()) InfoRow("记录 ${i+1}", answers.getString(i), true)
+    if (dns.optBoolean("Truncated")) Note("DNS 应答或预览不完整。", true)
+}
+
+@Composable
+fun StreamMessages(x: Json) {
+    val messages = x.optJSONArray("Messages")?.objects().orEmpty()
+    val count = x.optInt("MessageCount")
+    var selected by remember { mutableIntStateOf(-1) }
+    Section("消息", "共 $count 条")
+    if (messages.isEmpty()) {
+        Note("尚未收到完整消息。")
+        return
+    }
+    if (count > messages.size) Note("仅保留最近 ${messages.size} 条消息，较早的消息已移出。")
+    messages.asReversed().forEachIndexed { i, m ->
+        val index = count - i
+        val outgoing = m.optBoolean("Outgoing")
+        val open = selected == index
+        HLine(
+            Modifier.fillMaxWidth().clickable { selected = if (open) -1 else index }
+                .gutter().heightIn(min = 52.dp).padding(vertical = 6.dp)
+        ) {
+            Label(if (outgoing) "发送" else "接收", size = 13, color = if (outgoing) Blue else Green)
+            Column(Modifier.weight(1f)) {
+                Label(m.str("Kind"), mono = true)
+                Label(stamp(m.optLong("At"), "HH:mm:ss.SSS"), size = 12, color = Muted, mono = true)
+            }
+            Label(bytes(m.optLong("Size")), size = 13, color = Muted, mono = true)
+            IconLine(if (open) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
+        }
+        if (open) {
+            if (m.str("Topic").isNotEmpty()) InfoRow("主题", m.str("Topic"), true)
+            if (m.optBoolean("Partial")) Note("消息预览已截断。", true)
+            if (m.str("Encoding").isNotEmpty()) Note("保留压缩数据 · " + m.str("Encoding"))
+            if (m.str("Body").isNotEmpty()) {
+                val raw = remember(m) { m.body() }
+                val hex = remember(raw) { raw.text() == null || m.str("Encoding").isNotEmpty() }
+                val text by produceState("正在处理…", raw) {
+                    value = withContext(Dispatchers.Default) { renderBody(raw, if (hex) 2 else 0) }
+                }
+                BodyText(text, hex = hex)
+            } else Note(if (m.optLong("Size") == 0L) "空消息" else "仅记录控制包类型和长度。")
+        }
+        DividerLine()
+    }
+}
+
+@Composable
+fun RpcMessages(frames: List<Json>) {
+    var selected by remember { mutableIntStateOf(-1) }
+    Section("RPC 消息", "已解析 ${frames.size} 条")
+    frames.forEachIndexed { index, frame ->
+        val open = selected == index
+        val encoding = frame.str("Encoding")
+        HLine(
+            Modifier.fillMaxWidth().clickable { selected = if (open) -1 else index }
+                .gutter().heightIn(min = 44.dp).padding(vertical = 6.dp)
+        ) {
+            Label("${index + 1} · " + frame.str("Kind"), Modifier.weight(1f))
+            if (encoding.isNotEmpty()) Label(encoding.take(18), size = 12, color = Muted)
+            Label(bytes(frame.optLong("Size")), size = 13, color = Muted, mono = true)
+            IconLine(if (open) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
+        }
+        if (open) {
+            if (frame.optBoolean("Partial")) Note("消息预览不完整或暂不支持该压缩编码。", true)
+            if (frame.str("Kind") == "尾部字段") {
+                Note("gRPC-Web 尾部字段随正文传输，可在原始字节中查看。")
+            } else if (!frame.isNull("Body")) {
+                val data = remember(frame) { frame.body() }
+                val fields = frame.str("Fields")
+                if (fields.isNotEmpty()) Note("Protobuf 按字段号显示编码值。")
+                val hex = remember(data) { fields.isEmpty() && data.text() == null }
+                val text by produceState("正在处理…", data, fields) {
+                    value = withContext(Dispatchers.Default) {
+                        fields.ifEmpty {
+                            if (data.isEmpty()) "空消息" else renderBody(data, if (hex) 2 else 1)
+                        }
+                    }
+                }
+                BodyText(text, hex = hex)
+            }
+        }
+        DividerLine()
+    }
+}

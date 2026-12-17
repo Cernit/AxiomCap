@@ -22,7 +22,6 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONTokener
@@ -201,14 +200,33 @@ fun BodyText(text: String, hex: Boolean = false, dim: Boolean = false) {
     }
 }
 
-fun Json.gzip() = optJSONObject("Headers")?.optJSONArray("Content-Encoding")?.optString(0) == "gzip"
+fun Json.encoded() =
+    !optJSONObject("Headers")?.optJSONArray("Content-Encoding")?.optString(0).isNullOrBlank()
+
+fun Json.protobuf() = when (type().trim().lowercase()) {
+    "application/protobuf", "application/x-protobuf", "application/proto" -> true
+    else -> false
+}
+
+// Called from a background dispatcher. The Go decoder returns a bounded view,
+// leaving the bytes used by the editor, archive and replay unchanged.
+fun Json.bodyPreview(): Json {
+    val media = type().lowercase()
+    if (!encoded() && !protobuf() && !media.startsWith("application/grpc") && !media.startsWith("application/connect+"))
+        return Json()
+    return runCatching { Bridge.invoke("preview", "Edit" to this) }
+        .getOrElse { json("Notice" to "正文预览失败，可查看原始字节") }
+}
+
+fun Json.formattedBody(raw: ByteArray, view: Json = bodyPreview()) =
+    view.str("Fields").ifEmpty { renderBody(if (view.isNull("Body")) raw else view.body(), 1) }
 
 fun ByteArray.text(): String? =
     runCatching { decodeToString(throwOnInvalidSequence = true) }
         .getOrNull()
         ?.takeUnless { '\u0000' in it }
 
-fun renderBody(data: ByteArray, tab: Int, gzip: Boolean): String {
+fun renderBody(data: ByteArray, tab: Int): String {
     if (tab == 2)
         return data
             .take(4096)
@@ -222,14 +240,7 @@ fun renderBody(data: ByteArray, tab: Int, gzip: Boolean): String {
                         .joinToString("")
             }
             .joinToString("\n") + if (data.size > 4096) "\n仅预览前 4096 字节" else ""
-    val decoded =
-        if (tab == 1 && gzip)
-            runCatching {
-                    GZIPInputStream(data.inputStream()).use { it.readBytesLimited(256 * 1024) }
-                }
-                .getOrDefault(data)
-        else data
-    val raw = decoded.text() ?: return "二进制或压缩内容，可切换十六进制"
+    val raw = data.text() ?: return "二进制或压缩内容，可切换十六进制"
     if (tab == 0) return raw
     return runCatching {
             when (val o = JSONTokener(raw).nextValue()) {

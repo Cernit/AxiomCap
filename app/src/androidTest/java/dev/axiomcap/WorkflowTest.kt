@@ -154,6 +154,55 @@ class WorkflowTest {
     }
 
     @Test
+    fun protobufWirePreviewPreservesOriginalBytes() {
+        val wire = byteArrayOf(8, 42)
+        val message = json(
+            "Headers" to json("Content-Type" to JSONArray().put("application/protobuf")),
+            "Body" to Base64.encodeToString(wire, Base64.NO_WRAP),
+        )
+        assertEquals("#1  varint  42", message.formattedBody(message.body()))
+        assertArrayEquals(wire, message.body())
+    }
+
+    @Test
+    fun previewDoesNotChangeCompressedBytes() {
+        val output = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(output).use { it.write("测试正文".toByteArray()) }
+        val wire = output.toByteArray()
+        val message = json(
+            "Headers" to json("Content-Encoding" to JSONArray().put("gzip")),
+            "Body" to Base64.encodeToString(wire, Base64.NO_WRAP),
+            "Size" to wire.size,
+        )
+        assertEquals("测试正文", message.formattedBody(message.body()))
+        assertArrayEquals(wire, message.body())
+    }
+
+    @Test
+    fun importDecodedMultiplexedExchanges() {
+        for (version in listOf("2", "3")) {
+            val data =
+                "GET /events HTTP/$version\r\nHost: api.test\r\n\r\n" +
+                    "HTTP/$version 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: ok\n\n"
+            val imported = Bridge.invoke(
+                "import", "Action" to "https",
+                "Data" to Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP),
+            )
+            try {
+                val row = Bridge.invoke("detail", "ID" to imported.str("ID"))
+                assertFalse(row.ticket())
+                assertTrue(row.optBoolean("CanReplay"))
+                assertEquals("HTTPS/$version", row.str("Protocol"))
+                assertEquals("SSE", row.str("Application"))
+                assertTrue("HTTP/$version" in row.protocolTags())
+                assertEquals("data: ok\n\n", row.getJSONObject("Response").body().decodeToString())
+            } finally {
+                Bridge.invoke("delete", "Session" to imported.str("Session"))
+            }
+        }
+    }
+
+    @Test
     fun archiveReloadAndIndependentReplay() {
         fun waitFor(predicate: (Json) -> Boolean): Json {
             repeat(100) {

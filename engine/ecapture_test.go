@@ -271,7 +271,7 @@ func TestObserverStreamsAndLimits(t *testing.T) {
 		}
 	}
 	for _, x := range e.rows {
-		if x.Protocol != "HTTPS/2" || !x.CanReplay || x.Request.URL != "https://example.test"+x.Path ||
+		if x.Protocol != "HTTPS/2" || x.StreamID != x.Path[1:] || x.Transport != "TCP" || !x.CanReplay || x.Request.URL != "https://example.test"+x.Path ||
 			string(x.Request.Body) != "hello" || string(x.Response.Body) != x.Path[1:]+"\n" {
 			t.Fatal(x)
 		}

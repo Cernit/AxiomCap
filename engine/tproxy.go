@@ -75,16 +75,12 @@ func (e *Engine) connectTProxy(ctx context.Context, ln4, ln6 net.Listener, owner
 			go e.handleTProxyConn(ctx, conn, listenPort, traffic, owner, ca)
 		}
 	}
+	e.ownIngress(ctx, ln4)
 	go acceptLoop(ln4, port4, true)
 	if ln6 != nil {
+		e.ownIngress(ctx, ln6)
 		go acceptLoop(ln6, port6, false)
 	}
-	context.AfterFunc(ctx, func() {
-		_ = ln4.Close()
-		if ln6 != nil {
-			_ = ln6.Close()
-		}
-	})
 	return port4, port6
 }
 

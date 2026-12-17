@@ -2,6 +2,59 @@
 
 以下结果限于所列样本，对应[设计验收场景](../.dev/03-acceptance.md)。
 
+## Root 透明代理的 UDP 和 HTTP/3
+
+2026-12-17。Android 12 ARM64 只读模拟器使用测试 shell 获取 Root，SELinux 保持 enforcing。[设备测试](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)运行正式的网卡辅助程序、转发脚本、应用 JNI 和引擎。测试只把独立客户端所在的 shell UID 送入代理。应用端使用实际套接字归属查询，测试客户端仅信任传入的本机调试 CA，未向系统安装证书。
+
+- **协议与来源**。同一会话在 IPv4 的 443 和 IPv6 的 8443 端口分别发起 QUIC v1、v2 的 HTTP/3 请求，另发起 IPv4 TCP 上的 HTTP/2 请求。五次请求都在应用内按路径规则返回 403。核对客户端协议、ALPN、QUIC 版本、应用归属、目标 IP、Root 来源和双向流量。该模拟器缺少 IPv6 NAT 表，IPv6 UDP 仍生效。
+- **数据报**。同一未连接套接字依次访问宿主机的两个本地 UDP 回显服务，17、1350、4096 字节的数据报均收到原始内容，来源 IP 和端口一致。另用已连接的 UDP 套接字验证根据查询名阻断 DNS。
+- **降级和停止**。预先占用 IPv4 策略路由优先级 9971，外部规则保留，IPv6 UDP 独立工作。移除运行中的 IPv6 策略后健康检查失败。关闭控制管道模拟应用退出，确认转发链和路由消失。另验证无 TUN 时保留 TCP。两个模拟器分别重复执行 100 次 TCP 关闭测试，停止返回后旧监听端口不可连接。
+- **主机和设备引擎**。57 项 Go 测试和解析器种子在 macOS 上通过 5 轮随机顺序竞态检查。覆盖 [TUN 接入及文件描述符释放](../engine/tun_protocol_test.go)、[IPv6 HTTP/3 上游](../engine/quic_test.go)、[按流断点和编辑](../engine/multiplex_test.go)、[独立重放](../engine/replay_protocol_test.go)。曾在改动前后复现双栈 UDP 套接字接收 IPv4 回包超时。已知目标 IP 时按地址族建套接字，三项曾超时的测试各连续通过 60 次。Android 12 和 Android 17 各通过 18 项 ARM64 原生网络测试。
+- **HTTP/3 双向编辑**。在 Root 模式的 QUIC v2 测试中，请求断点把 `page=1` 改为 `page=2`，IPv6 上游确认收到修改后的参数。响应断点把上游的 200 和原文改为 201 和 `edited`。客户端收到修改后的响应，记录保留上游和实际交付的状态码。
+- **应用与构建**。Android 12 上通过 33 项仪器测试。Android 17 上通过 31 项，跳过两项需要 Root 的测试。Debug 与未签名 Release 均构建成功，已核验 Debug 签名、两份 APK 的对齐，以及 arm64-v8a 和 x86_64 引擎库与 TUN 辅助程序的 16 KiB 段对齐。
+
+**复验条件**。使用专用 Android 12 ARM64 userdebug 模拟器，需有 IPv4、IPv6 路由，且测试 shell 可执行 `su 0 sh`。只连接这一台模拟器，或设置 `ANDROID_SERIAL`。测试会临时修改网络规则并生成或复用测试应用的调试 CA。默认仪器测试不执行两项需要 Root 的用例。先在仓库根目录的一个终端启动[回显服务](../tools/root_udp_client.go)，结束后用 Ctrl+C 关闭。
+
+```sh
+(cd engine && go run ../tools/root_udp_client.go serve)
+```
+
+另一个终端运行以下命令。
+
+```sh
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+(cd engine && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o ../app/build/axiomcap-h3 ../tools/root_udp_client.go)
+adb push app/build/axiomcap-h3 /data/local/tmp/axiomcap-h3
+adb shell chmod 755 /data/local/tmp/axiomcap-h3
+adb shell am instrument -w -e rootUdp yes -e class dev.axiomcap.RootProxyTest dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
+adb shell rm -f /data/local/tmp/axiomcap-h3
+```
+
+**验证边界**。设备上的 HTTP 请求由路径规则本地响应，实际 HTTP/3 上游往返使用引擎测试的本地 TLS 服务。Android 17 模拟器没有运行 Root 脚本。未验证 Magisk 或 KernelSU 真机授权、与其他 VPN 并行运行、长期吞吐或不同厂商内核的兼容性。
+
+## HTTP/2、HTTP/3 及消息协议
+
+2026-12-17。当前支持范围见[协议支持](../README.md#协议支持)。下方日期更早的验收记录只对应当时版本。
+
+- **主机**。macOS arm64 和 Go 1.26.5。`go mod tidy -diff`、`go mod verify`、`go vet ./...` 通过。`go test -race -shuffle=on -count=5 ./...` 中 55 项测试均通过 5 轮，无跳过。主机语句覆盖率 84.4%。最终版 `FuzzProtocolParsers` 使用 3 个工作进程运行 2 分钟，完成 1,374,100 次输入，未发现崩溃。
+- **Android**。Pixel 6（Android 12，4 KiB 页）和 Pixel 10（Android 17，16 KiB 页）两个只读模拟器各通过 30 项应用仪器测试和 23 项设备端 ARM64 Go 协议测试。Debug 与未签名 Release 均构建成功，两个 APK 中的 arm64-v8a、x86_64 原生库逐字节一致。已核验 Debug 签名、两份原生库的 16 KiB 段对齐及两个 APK 的对齐。Android Lint 无错误，app 有 5 条版本提示和 1 条已有的 Compose 参数顺序提示，probe 无警告。
+- **多路复用**。[真实本地 TCP 和 UDP 服务](../engine/multiplex_test.go)验证 h2c、只提供 h2 的 TLS 客户端与 HTTP/3。当一条流等待断点时，同连接其他流能完成或命中拦截。覆盖请求及响应修改、取消后票据失效、gRPC 双向流与尾部状态、SSE 更新与淘汰、已知与未知长度的大正文回显。上游只支持 HTTP/1.1 时核对了实际协商版本及发送次数。
+- **QUIC 与重放**。[QUIC 测试](../engine/quic_test.go)覆盖 v1、v2、按可见服务器名阻断、非 HTTP 的 DoQ、缺少调试 CA、应用未知或不匹配、损坏的首包和后续大数据报。检查透传时的数据报边界和原始内容。[独立重放](../engine/replay_protocol_test.go)在 h2c、TLS HTTP/2、两种 QUIC 版本上核对请求和响应尾部字段，并验证不受信的上游证书不会被接受。
+- **消息与工作区**。[解析和预览](../engine/preview_test.go)覆盖 Protobuf、gRPC-Web 的分段 Base64 与内嵌状态、Connect、gzip、deflate、Brotli、Zstandard、解压上限与离线样本。[WebSocket](../engine/websocket_test.go)覆盖压缩、分片和中途控制帧。[其他协议](../engine/protocol_test.go)覆盖并行 A / AAAA、HTTPS 记录、TCP DNS、HTTP/3 上的 DoH GET / POST、MQTT 和协议特征。[工作区](../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt)及[流程测试](../app/src/androidTest/java/dev/axiomcap/WorkflowTest.kt)通过 JNI 验证导入、筛选、打开存档、展开消息、预览和尾部字段遮盖。
+
+**复验边界**。[TUN 集成测试](../engine/tun_protocol_test.go)用第二个 gVisor 网络栈模拟客户端，以数据报套接字对替代 TUN 文件描述符。IPv4、IPv6 流量均经过正式引擎的转发入口，用路径规则在本地返回 403。应用归属和测试 CA 由测试提供。上游往返使用本地测试服务，未连接第三方站点。模拟器运行 QUIC 时系统只提供了 512 KiB 的 UDP 接收缓冲区，未调整系统配置。以上结果不代表真机持续吞吐、真实运营商网络表现或所有应用的证书兼容性。
+
+**复验命令**。在仓库根目录执行，仪器测试使用专用测试模拟器。
+
+```sh
+(cd engine && go mod verify && go vet ./... && go test -race -shuffle=on -count=5 ./...)
+(cd engine && go test -run '^$' -fuzz '^FuzzProtocolParsers$' -parallel 3 -fuzztime 2m)
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintDebug :probe:lintDebug
+./gradlew :app:connectedDebugAndroidTest
+```
+
 ## eCapture 安装、启停与只读订阅
 
 2026-12-16，Pixel 6（Android 12）和 Pixel 10（Android 17）只读模拟器各通过 25 项仪器测试。双 ABI 调试包构建通过，Android Lint 报告 0 个错误、6 条警告（5 条版本提示，1 条已有的 Compose 参数顺序提示）。

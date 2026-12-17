@@ -23,14 +23,19 @@ private fun Json.fields(tab: Int): Map<String, String> {
     }
     val m = optJSONObject("Response") ?: return emptyMap()
     if (tab == 1) {
-        val headers = m.optJSONObject("Headers") ?: return emptyMap()
-        return headers.keys().asSequence().associateWith { k ->
-            if (k.lowercase() in sensitiveHeaders) "••••••" else headers.str(k)
+        return buildMap {
+            for (group in listOf("Headers", "Trailers")) {
+                val fields = m.optJSONObject(group) ?: continue
+                val prefix = if (group == "Trailers") "尾部 · " else ""
+                fields.keys().asSequence().forEach { k ->
+                    put(prefix + k, if (k.lowercase() in sensitiveHeaders) "••••••" else fields.str(k))
+                }
+            }
         }
     }
     val data = m.body()
     if (data.isEmpty()) return mapOf("正文" to "0 B")
-    val text = renderBody(data, 1, m.gzip())
+    val text = m.formattedBody(data)
     if (!validJson(text)) return mapOf("正文" to text.take(500))
     val values = linkedMapOf<String, String>()
     fun flatten(path: String, value: Any) {

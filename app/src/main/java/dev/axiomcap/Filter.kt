@@ -13,12 +13,14 @@ import kotlinx.coroutines.*
 fun Json.isFailure(): Boolean {
     val state = str("State")
     return optInt("Code") in 400..599 ||
+        (str("GRPCStatus").toIntOrNull() ?: 0) != 0 ||
         state.endsWith("失败") ||
         state in listOf("请求不完整", "响应不完整", "交付中断", "请求无效")
 }
 
 private val searchFields = listOf(
-    "App", "Host", "IP", "Path", "Method", "Protocol", "Source", "Connection", "RuleName", "State", "Code"
+    "App", "Host", "IP", "Path", "Method", "Protocol", "Source", "Connection", "RuleName", "State", "Code",
+    "Transport", "Application", "ALPN", "UpstreamProtocol", "StreamID", "GRPCStatus"
 )
 
 data class RecordFilter(
@@ -51,11 +53,8 @@ data class RecordFilter(
             return false
         if (minutes > 0 && x.optLong("At") < System.currentTimeMillis() - minutes * 60000L)
             return false
-        if (protocols.isNotEmpty() || content == 3) {
-            val protocol = if (x.http()) "HTTP" else x.str("Protocol").substringBefore('/')
-            if (protocols.isNotEmpty() && protocol !in protocols) return false
-            if (content == 3 && protocol != "TLS") return false
-        }
+        if (protocols.isNotEmpty() && x.protocolTags().none { it in protocols }) return false
+        if (content == 3 && !x.encryptedConnection()) return false
         if (methods.isNotEmpty() && x.str("Method") !in methods) return false
         if (status > 0 && x.clientCode() / 100 != status) return false
         if (
@@ -69,6 +68,7 @@ data class RecordFilter(
         if (breakpoint && x.hits().none { it.isBreakpoint() }) return false
         return term.isEmpty() ||
             searchFields.any { x.str(it).contains(term, true) } ||
+            x.protocolTags().any { it.contains(term, true) } ||
             x.clientCode().takeIf { it > 0 }?.toString()?.contains(term) == true ||
             (term.all { it.isDigit() || it in "- :" } &&
                 stamp(x.optLong("At"), "MM-dd HH:mm:ss").contains(term))
@@ -107,11 +107,8 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             Gap(14)
             Chips(
                 "协议",
-                (listOf("HTTP", "TLS", "DNS") +
-                        rows
-                            .map { it.str("Protocol").substringBefore('/') }
-                            .filter { it in listOf("TCP", "UDP") })
-                    .distinct(),
+                (listOf("HTTP", "HTTP/2", "HTTP/3", "QUIC", "TLS", "DNS") +
+                    rows.flatMap { it.protocolTags() } + f.protocols).distinct(),
                 f.protocols,
             ) {
                 f = f.copy(protocols = it)
@@ -193,11 +190,11 @@ private fun Chips(
                             name == "全部" && values.isEmpty() ||
                             name == "更多" && values.any { it !in choices }
                     Act(
-                        name,
+                        if (name == "WebSocket") "WS" else name,
                         Modifier.weight(1f),
                         if (on) Style.Main else Style.Alt,
                         height = 40,
-                        size = 14,
+                        size = if (name.length > 6) 12 else 14,
                     ) {
                         when (name) {
                             "全部" -> change(emptySet())

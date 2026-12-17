@@ -1,0 +1,178 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/binary"
+	"errors"
+	"net"
+	"sync/atomic"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
+)
+
+// This is only a cheap prefilter. Don't label a datagram QUIC or act on its
+// SNI until quic-go has authenticated and reassembled a real ClientHello.
+func initialVersion(b []byte) quic.Version {
+	if len(b) < 1200 || b[0]&0xc0 != 0xc0 {
+		return 0
+	}
+	version := quic.Version(binary.BigEndian.Uint32(b[1:]))
+	kind := (b[0] >> 4) & 3
+	if !(version == quic.Version1 && kind == 0 || version == quic.Version2 && kind == 1) {
+		return 0
+	}
+	if b[5] < 8 || b[5] > 20 {
+		return 0
+	}
+	b = b[6+int(b[5]):]
+	if b[0] > 20 {
+		return 0
+	}
+	b = b[1+int(b[0]):]
+	token, n, err := quicvarint.Parse(b)
+	if err != nil || token > uint64(len(b)-n) {
+		return 0
+	}
+	b = b[n+int(token):]
+	length, n, err := quicvarint.Parse(b)
+	if err != nil || length < 20 || length > uint64(len(b)-n) {
+		return 0
+	}
+	return version
+}
+
+// A gonet UDP endpoint is already connected to a single app socket. Before
+// committing to HTTP/3, save the original datagrams and suppress ALL writes
+// (including ACKs and TLS alerts). For passthrough the listener is stopped
+// first, then the exact buffered datagrams go to the true destination.
+type quicEndpoint struct {
+	net.Conn
+	peer      net.Addr
+	scratch   []byte
+	pending   [][]byte // touched only by ReadFrom until Transport.Close returns
+	committed atomic.Bool
+}
+
+func (p *quicEndpoint) ReadFrom(b []byte) (int, net.Addr, error) {
+	if p.committed.Load() {
+		p.pending, p.scratch = nil, nil
+		n, err := p.Read(b)
+		return n, p.peer, err
+	}
+	if len(p.pending) >= 32 {
+		return 0, nil, net.ErrClosed
+	}
+	var data []byte
+	if len(p.pending) == 0 {
+		data = p.scratch
+	} else {
+		buf := p.scratch[:cap(p.scratch)]
+		n, err := p.Read(buf)
+		if err != nil {
+			return 0, nil, err
+		}
+		data = buf[:n]
+	}
+	p.pending = append(p.pending, bytes.Clone(data))
+	if len(data) > len(b) {
+		return 0, nil, net.ErrClosed
+	}
+	return copy(b, data), p.peer, nil
+}
+
+func (p *quicEndpoint) WriteTo(b []byte, _ net.Addr) (int, error) {
+	if !p.committed.Load() {
+		return len(b), nil
+	}
+	return p.Write(b)
+}
+
+// inspectQUIC either serves one authenticated HTTP/3 connection, or returns
+// every original datagram for the existing UDP policy and forwarding path.
+func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first []byte, version quic.Version, ca *debugCA) (flow, [][]byte) {
+	peer := conn.RemoteAddr()
+	if peer == nil {
+		return f, [][]byte{first}
+	}
+	endpoint := &quicEndpoint{Conn: conn, peer: peer, scratch: first}
+	tr := &quic.Transport{Conn: endpoint}
+	offer := make(chan clientHello, 1)
+	decision := make(chan struct{})
+	var claimed atomic.Bool
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS13, NextProtos: []string{http3.NextProtoH3},
+		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+			if !claimed.CompareAndSwap(false, true) {
+				return nil, errors.New("unexpected second QUIC connection")
+			}
+			offer <- clientHello{domain(h.ServerName), h.SupportedProtos}
+			<-decision
+			if !endpoint.committed.Load() {
+				return nil, errors.New("QUIC passthrough")
+			}
+			return nil, nil
+		},
+	}
+	if ca != nil {
+		tlsCfg.GetCertificate = ca.certificate
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+	ln, err := tr.Listen(tlsCfg, &quic.Config{
+		Versions: []quic.Version{version}, HandshakeIdleTimeout: 12 * time.Second,
+		MaxIdleTimeout: 90 * time.Second, MaxIncomingStreams: 128,
+	})
+	if err != nil {
+		close(decision)
+		_ = tr.Close()
+		return f, [][]byte{first}
+	}
+	var ch clientHello
+	select {
+	case ch = <-offer:
+		f.Protocol, f.Transport = "QUIC", "QUIC "+version.String()
+		f.Host, f.ALPN, f.Application = ch.host, visibleALPN(ch.protos), tlsApplication(ch)
+	case <-ctx.Done():
+	case <-time.After(300 * time.Millisecond):
+	}
+	c, session, active := e.config()
+	if active == ctx && ctx.Err() == nil && ca != nil && c.debugHTTPS(f) && ch.offers(http3.NextProtoH3) &&
+		c.match(f, nil, 0, "block") == nil {
+		endpoint.committed.Store(true)
+	}
+	close(decision)
+	if !endpoint.committed.Load() {
+		_ = tr.Close()
+		if len(endpoint.pending) == 0 {
+			return f, [][]byte{first}
+		}
+		return f, endpoint.pending
+	}
+	defer tr.Close()
+	defer ln.Close()
+	f.Source, f.ALPN = c.httpsSource(), http3.NextProtoH3
+	handshake, cancel := context.WithTimeout(ctx, 12*time.Second)
+	client, err := ln.Accept(handshake)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			x := e.record(f, session)
+			x.State, x.Note = "握手失败", "检查测试应用证书信任与 HTTP/3 协商 · "+err.Error()
+			e.put(x)
+		}
+		return f, nil
+	}
+	defer client.CloseWithError(0, "")
+	up := e.h3Transport(f.addr(), version)
+	defer up.Close()
+	srv := http3.Server{
+		Handler: e.proxy(f, true, session, up), MaxHeaderBytes: 128 << 10,
+		ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 90 * time.Second,
+	}
+	_ = srv.ServeQUICConn(client)
+	return f, nil
+}

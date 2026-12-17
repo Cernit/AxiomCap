@@ -1,7 +1,14 @@
 package dev.axiomcap
 
+import android.content.Context
 import android.net.InetAddresses
+import android.net.LocalServerSocket
+import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.Process as OsProcess
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
@@ -10,7 +17,9 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -24,6 +33,29 @@ internal data class ProcLookupKeys(
     val localPortHex: String,
 )
 
+internal data class RootCoverage(val tcp6: Boolean, val udp4: Boolean, val udp6: Boolean) {
+    val udp get() = udp4 || udp6
+    val status get() = listOfNotNull(
+        if (tcp6) null else "IPv6 TCP 直连",
+        when {
+            !udp -> "UDP 直连，HTTP/3 不可用"
+            !udp6 -> "IPv6 UDP 直连"
+            !udp4 -> "IPv4 UDP 直连"
+            else -> null
+        },
+    ).joinToString(" · ")
+
+    companion object {
+        fun parse(reply: String): RootCoverage {
+            val parts = reply.split(' ')
+            check(parts.size == 4 && parts[0] == "OK" && parts.drop(1).all { it == "0" || it == "1" }) {
+                reply.removePrefix("ERR").trim().ifEmpty { "配置透明代理规则失败" }
+            }
+            return RootCoverage(parts[1] == "1", parts[2] == "1", parts[3] == "1")
+        }
+    }
+}
+
 internal class RootProxy private constructor(
     private val process: Process,
     private val writer: BufferedWriter,
@@ -35,31 +67,63 @@ internal class RootProxy private constructor(
         Thread(r, "axiomcap-root-io").apply { isDaemon = true }
     }
     @Volatile private var closed = false
-    @Volatile var ipv6Active: Boolean = false
+    @Volatile var coverage: RootCoverage? = null
         private set
 
     val alive: Boolean
         get() = !closed && process.isAlive
 
-    fun setup(myUid: Int, targetUid: Int?, port4: Int, port6: Int): Boolean {
+    // The Root shell replies after its one-shot helper has sent the fd and exited.
+    // Unsupported devices continue with the existing TCP proxy.
+    fun openUdp(context: Context): ParcelFileDescriptor? = runCatching {
+        val apk = context.applicationInfo.sourceDir
+        require(apk.matches(Regex("/[a-zA-Z0-9/._+=~-]+")))
+        val abi = Build.SUPPORTED_ABIS.first { it == "arm64-v8a" || it == "x86_64" }
+        val digest = context.assets.open("root-tun/$abi").use {
+            MessageDigest.getInstance("SHA-256").digest(it.readBytes())
+                .joinToString("") { b -> "%02x".format(b) }
+        }
+        val token = UUID.randomUUID().toString().replace("-", "")
+        val socket = "axiomcap-$token"
+        val iface = "acudp${token.take(8)}"
+        LocalServerSocket(socket).use { server ->
+            val reply = command("TUN ${OsProcess.myUid()} $apk $abi $socket $iface $digest", 8_000L)
+            check(reply == "TUN")
+            val poll = StructPollfd().apply {
+                fd = server.fileDescriptor
+                events = OsConstants.POLLIN.toShort()
+            }
+            check(Os.poll(arrayOf(poll), 1500) == 1 && (poll.revents.toInt() and OsConstants.POLLIN) != 0)
+            server.accept().use { sender ->
+                check(sender.peerCredentials.uid == 0)
+                sender.soTimeout = 1500
+                val marker = sender.inputStream.read()
+                val fds = sender.ancillaryFileDescriptors.orEmpty()
+                try {
+                    check(marker == 'T'.code && fds.size == 1)
+                    ParcelFileDescriptor.dup(fds.single())
+                } finally {
+                    fds.forEach { Os.close(it) }
+                }
+            }
+        }
+    }.getOrNull()
+
+    fun setup(myUid: Int, targetUid: Int?, port4: Int, port6: Int, udp: Boolean) {
+        require(myUid > 0 && (targetUid == null || targetUid >= 0 && targetUid != myUid)) { "无效的目标 UID" }
         require(port4 in 1..65535) { "无效的 IPv4 监听端口" }
         require(port6 in 0..65535) { "无效的 IPv6 监听端口" }
         val target = targetUid?.toString() ?: "-"
-        val reply = command("SETUP $myUid $target $port4 $port6", 12_000L)
-        if (!reply.startsWith("OK")) {
-            error(reply.removePrefix("ERR").trim().ifEmpty { "配置透明代理规则失败" })
-        }
-        ipv6Active = reply.contains("v6")
-        return ipv6Active
+        coverage = RootCoverage.parse(command("SETUP $myUid $target $port4 $port6 ${if (udp) 1 else 0}", 12_000L))
     }
 
-    fun lookupUid(localIp: String, localPort: Int, remoteIp: String, remotePort: Int): Int {
-        if (!alive) return -1
+    fun lookupUid(protocol: Int, localIp: String, localPort: Int, remoteIp: String, remotePort: Int): Int {
+        if (!alive || protocol != 6 && protocol != 17) return -1
         val keys = procKeys(localIp, localPort, remoteIp, remotePort) ?: return -1
         return runCatching {
             val reply =
                 command(
-                    "UID ${keys.v4Local} ${keys.v4Remote} ${keys.v6Local} ${keys.v6Remote} ${keys.localPortHex} ${OsProcess.myUid()}",
+                    "UID ${keys.v4Local} ${keys.v4Remote} ${keys.v6Local} ${keys.v6Remote} ${keys.localPortHex} $protocol",
                     1_500L,
                 )
             if (reply.startsWith("UID ")) reply.substring(4).trim().toIntOrNull() ?: -1 else -1
@@ -83,7 +147,7 @@ internal class RootProxy private constructor(
                 }
             }
             runCatching { writer.close() }
-            runCatching { reader.close() }
+            // A timed-out read can hold the BufferedReader lock until the shell exits.
             if (process.isAlive) {
                 runCatching {
                     if (!process.waitFor(1_500L, TimeUnit.MILLISECONDS)) {
@@ -91,6 +155,7 @@ internal class RootProxy private constructor(
                     }
                 }
             }
+            runCatching { reader.close() }
             readerPool.shutdownNow()
         }
     }
@@ -143,8 +208,12 @@ internal class RootProxy private constructor(
             }
         }
 
-        fun open(): RootProxy {
-            val process = spawnSu()
+        fun open(context: Context): RootProxy {
+            val script = context.assets.open("root_proxy.sh").bufferedReader().use { it.readText() }
+            return start(spawnSu(), script)
+        }
+
+        internal fun start(process: Process, script: String): RootProxy {
             val stderr = StringBuilder()
             Thread({
                     runCatching {
@@ -168,7 +237,7 @@ internal class RootProxy private constructor(
             val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
             val proxy = RootProxy(process, writer, reader, stderr)
             try {
-                writer.write(BOOTSTRAP_SCRIPT)
+                writer.write(script.trimEnd() + "\n")
                 writer.flush()
                 val ready = proxy.readLineTimed(15_000L)
                 when {
@@ -242,200 +311,5 @@ internal class RootProxy private constructor(
             System.arraycopy(v4, 0, mapped, 12, 4)
             return formatV6(mapped)
         }
-
-        private val BOOTSTRAP_SCRIPT =
-            """
-            PATH="/system/bin:/system/xbin:/product/bin:/vendor/bin:/sbin:${'$'}PATH"
-            export PATH
-            set +e
-            if [ "$(id -u 2>/dev/null)" != "0" ]; then
-              echo "ERR 需要 Root 权限"
-              exit 1
-            fi
-            if ! command -v iptables >/dev/null 2>&1; then
-              echo "ERR 系统缺少 iptables"
-              exit 1
-            fi
-            CHAIN="AXIOMCAP_OUT"
-            W4=""
-            if iptables -w 5 -t nat -L OUTPUT >/dev/null 2>&1; then
-              W4="5"
-            elif iptables -w -t nat -L OUTPUT >/dev/null 2>&1; then
-              W4="w"
-            fi
-            W6=""
-            if command -v ip6tables >/dev/null 2>&1; then
-              if ip6tables -w 5 -t nat -L OUTPUT >/dev/null 2>&1; then
-                W6="5"
-              elif ip6tables -w -t nat -L OUTPUT >/dev/null 2>&1; then
-                W6="w"
-              fi
-            fi
-            ipt4() {
-              case "${'$'}W4" in
-                5) iptables -w 5 "${'$'}@" ;;
-                w) iptables -w "${'$'}@" ;;
-                *) iptables "${'$'}@" ;;
-              esac
-            }
-            ipt6() {
-              case "${'$'}W6" in
-                5) ip6tables -w 5 "${'$'}@" ;;
-                w) ip6tables -w "${'$'}@" ;;
-                *) ip6tables "${'$'}@" ;;
-              esac
-            }
-            cleanup_v4() {
-              while ipt4 -t nat -D OUTPUT -p tcp -j "${'$'}CHAIN" >/dev/null 2>&1; do :; done
-              ipt4 -t nat -F "${'$'}CHAIN" >/dev/null 2>&1 || true
-              ipt4 -t nat -X "${'$'}CHAIN" >/dev/null 2>&1 || true
-            }
-            cleanup_v6() {
-              command -v ip6tables >/dev/null 2>&1 || return 0
-              while ipt6 -t nat -D OUTPUT -p tcp -j "${'$'}CHAIN" >/dev/null 2>&1; do :; done
-              ipt6 -t nat -F "${'$'}CHAIN" >/dev/null 2>&1 || true
-              ipt6 -t nat -X "${'$'}CHAIN" >/dev/null 2>&1 || true
-            }
-            cleanup() {
-              cleanup_v4
-              cleanup_v6
-            }
-            trap cleanup EXIT INT TERM HUP
-            setup_rules() {
-              my_uid="${'$'}1"
-              target_uid="${'$'}2"
-              port4="${'$'}3"
-              port6="${'$'}4"
-              cleanup
-              if ! ipt4 -t nat -N "${'$'}CHAIN" 2>/dev/null; then
-                echo "ERR 无法创建 iptables 链，请确认内核支持 nat 表"
-                return 1
-              fi
-              if ! ipt4 -t nat -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}my_uid" -j RETURN 2>/dev/null; then
-                cleanup
-                echo "ERR 内核不支持 iptables owner 匹配"
-                return 1
-              fi
-              ipt4 -t nat -A "${'$'}CHAIN" -o lo -j RETURN 2>/dev/null
-              ipt4 -t nat -A "${'$'}CHAIN" -d 0.0.0.0/8 -j RETURN 2>/dev/null
-              ipt4 -t nat -A "${'$'}CHAIN" -d 127.0.0.0/8 -j RETURN 2>/dev/null
-              ipt4 -t nat -A "${'$'}CHAIN" -d 224.0.0.0/4 -j RETURN 2>/dev/null
-              ipt4 -t nat -A "${'$'}CHAIN" -d 240.0.0.0/4 -j RETURN 2>/dev/null
-              ipt4 -t nat -A "${'$'}CHAIN" -m mark --mark 0x20000/0x20000 -j RETURN 2>/dev/null || true
-              if [ "${'$'}target_uid" = "-" ]; then
-                if ! ipt4 -t nat -A "${'$'}CHAIN" -p tcp -j REDIRECT --to-ports "${'$'}port4" 2>/dev/null; then
-                  cleanup
-                  echo "ERR 内核不支持 iptables REDIRECT 转发"
-                  return 1
-                fi
-              else
-                if ! ipt4 -t nat -A "${'$'}CHAIN" -p tcp -m owner --uid-owner "${'$'}target_uid" -j REDIRECT --to-ports "${'$'}port4" 2>/dev/null; then
-                  cleanup
-                  echo "ERR 内核不支持按应用 UID 转发 TCP"
-                  return 1
-                fi
-              fi
-              if ! ipt4 -t nat -I OUTPUT 1 -p tcp -j "${'$'}CHAIN" 2>/dev/null; then
-                cleanup
-                echo "ERR 无法挂载 iptables OUTPUT 规则"
-                return 1
-              fi
-              v6="v4only"
-              if [ "${'$'}port6" -gt 0 ] 2>/dev/null && command -v ip6tables >/dev/null 2>&1; then
-                if ipt6 -t nat -N "${'$'}CHAIN" 2>/dev/null \
-                  && ipt6 -t nat -A "${'$'}CHAIN" -m owner --uid-owner "${'$'}my_uid" -j RETURN 2>/dev/null \
-                  && ipt6 -t nat -A "${'$'}CHAIN" -o lo -j RETURN 2>/dev/null \
-                  && ipt6 -t nat -A "${'$'}CHAIN" -d ::/128 -j RETURN 2>/dev/null \
-                  && ipt6 -t nat -A "${'$'}CHAIN" -d ::1/128 -j RETURN 2>/dev/null \
-                  && ipt6 -t nat -A "${'$'}CHAIN" -d fe80::/10 -j RETURN 2>/dev/null \
-                  && ipt6 -t nat -A "${'$'}CHAIN" -d ff00::/8 -j RETURN 2>/dev/null; then
-                  ipt6 -t nat -A "${'$'}CHAIN" -m mark --mark 0x20000/0x20000 -j RETURN 2>/dev/null || true
-                  v6_ok=0
-                  if [ "${'$'}target_uid" = "-" ]; then
-                    ipt6 -t nat -A "${'$'}CHAIN" -p tcp -j REDIRECT --to-ports "${'$'}port6" 2>/dev/null \
-                      && ipt6 -t nat -I OUTPUT 1 -p tcp -j "${'$'}CHAIN" 2>/dev/null && v6_ok=1
-                  else
-                    ipt6 -t nat -A "${'$'}CHAIN" -p tcp -m owner --uid-owner "${'$'}target_uid" -j REDIRECT --to-ports "${'$'}port6" 2>/dev/null \
-                      && ipt6 -t nat -I OUTPUT 1 -p tcp -j "${'$'}CHAIN" 2>/dev/null && v6_ok=1
-                  fi
-                  if [ "${'$'}v6_ok" = "1" ]; then
-                    v6="v6"
-                  else
-                    cleanup_v6
-                  fi
-                else
-                  cleanup_v6
-                fi
-              fi
-              echo "OK ${'$'}v6"
-            }
-            FOUND=""
-            lookup_file() {
-              f="${'$'}1"
-              loc_want="${'$'}2"
-              rem_want="${'$'}3"
-              port_hex="${'$'}4"
-              skip_uid="${'$'}5"
-              fb=""
-              FOUND=""
-              [ -r "${'$'}f" ] || return 1
-              while read -r sl loc rem st q tr rt uid rest; do
-                if [ "${'$'}rem" = "${'$'}rem_want" ]; then
-                  if [ "${'$'}loc" = "${'$'}loc_want" ]; then
-                    FOUND="${'$'}uid"
-                    return 0
-                  fi
-                  case "${'$'}loc" in
-                    *:"${'$'}port_hex")
-                      if [ "${'$'}uid" != "${'$'}skip_uid" ] && [ -z "${'$'}fb" ]; then
-                        fb="${'$'}uid"
-                      fi
-                      ;;
-                  esac
-                fi
-              done < "${'$'}f"
-              if [ -n "${'$'}fb" ]; then
-                FOUND="${'$'}fb"
-                return 0
-              fi
-              return 1
-            }
-            echo "READY"
-            while read -r cmd a1 a2 a3 a4 a5 a6; do
-              case "${'$'}cmd" in
-                SETUP)
-                  setup_rules "${'$'}a1" "${'$'}a2" "${'$'}a3" "${'$'}a4"
-                  ;;
-                UID)
-                  FOUND=""
-                  if [ "${'$'}a1" != "-" ]; then
-                    lookup_file /proc/net/tcp "${'$'}a1" "${'$'}a2" "${'$'}a5" "${'$'}a6" 2>/dev/null
-                  fi
-                  if [ -z "${'$'}FOUND" ] && [ "${'$'}a3" != "-" ]; then
-                    lookup_file /proc/net/tcp6 "${'$'}a3" "${'$'}a4" "${'$'}a5" "${'$'}a6" 2>/dev/null
-                  fi
-                  if [ -n "${'$'}FOUND" ]; then
-                    echo "UID ${'$'}FOUND"
-                  else
-                    echo "UID -1"
-                  fi
-                  ;;
-                PING)
-                  if ipt4 -t nat -C OUTPUT -p tcp -j "${'$'}CHAIN" >/dev/null 2>&1; then
-                    echo "PONG"
-                  else
-                    echo "ERR 透明代理规则已被外部清除"
-                  fi
-                  ;;
-                STOP)
-                  cleanup
-                  trap - EXIT INT TERM HUP
-                  echo "OK"
-                  exit 0
-                  ;;
-              esac
-            done
-            """
-                .trimIndent() + "\n"
     }
 }

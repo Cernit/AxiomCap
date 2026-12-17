@@ -1,0 +1,11 @@
+POST /demo.Inventory/Find HTTP/2
+Host: api.example.test
+Content-Type: application/grpc-web-text+json
+Content-Length: 29
+
+AAAAAA97Iml0ZW0iOiJkZW1vIn0=
+HTTP/2 200 OK
+Content-Type: application/grpc-web-text+json
+Content-Length: 109
+
+AAAAABN7ImF2YWlsYWJsZSI6ZmFsc2V9gAAAADNncnBjLXN0YXR1czogNw0KZ3JwYy1tZXNzYWdlOiBwZXJtaXNzaW9uJTIwZGVuaWVkDQo=

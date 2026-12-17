@@ -66,7 +66,7 @@ func TestTProxyHTTPSAndOwnerAndTraffic(t *testing.T) {
 
 	reply := out.(map[string]any)
 	port4 := reply["Port4"].(int)
-	if port4 <= 0 || reply["Session"].(string) == "" {
+	if port4 <= 0 || reply["Session"].(string) == "" || reply["UDP"] != false {
 		t.Fatalf("unexpected switch reply: %+v", reply)
 	}
 

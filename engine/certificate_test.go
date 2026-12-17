@@ -164,13 +164,14 @@ func TestTLSHelloPreservesOtherProtocols(t *testing.T) {
 			client := tls.Client(a, &tls.Config{ServerName: "api.service.test", NextProtos: test.protos})
 			_ = client.Handshake()
 		}()
-		name, http1, data := hello(b, b)
+		ch, data := hello(b, b)
+		name, http1 := ch.host, len(ch.protos) == 0 || ch.offers("http/1.1")
 		header := make([]byte, 1)
 		n, err := data.Read(header)
 		a.Close()
 		b.Close()
 		<-done
-		if name != "api.service.test" || http1 != test.wantHTTP1 || n != 1 || err != nil || header[0] != 22 {
+		if ch.offers("h2") != (len(test.protos) > 0 && test.protos[0] == "h2") || name != "api.service.test" || http1 != test.wantHTTP1 || n != 1 || err != nil || header[0] != 22 {
 			t.Fatalf("ALPN=%v name=%s http1=%t, header=%v err=%v", test.protos, name, http1, header, err)
 		}
 	}
