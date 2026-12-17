@@ -76,7 +76,7 @@ func pluginSummary(x Exchange) map[string]any {
 		"status": x.Code, "duration": x.Duration, "size": x.Size, "at": x.At, "partial": x.Partial}
 }
 
-func (m pluginManifest) message(msg *Message, stage string, view scriptMessage, binary bool) map[string]any {
+func (m pluginManifest) message(msg *Message, stage string, view scriptMessage, binary bool, at int64) map[string]any {
 	fields := map[string]any{"partial": msg.Partial}
 	if stage == "request" {
 		fields["method"] = view.Method
@@ -88,6 +88,9 @@ func (m pluginManifest) message(msg *Message, stage string, view scriptMessage, 
 	}
 	if m.allows(stage + ".headers.read") {
 		fields["headers"] = view.Headers
+	}
+	if m.allows("headers.metadata") {
+		fields["metadata"] = headerMetadata(msg, at)
 	}
 	if m.allows(stage + ".body.read") {
 		fields["body"] = view.Body
@@ -104,11 +107,11 @@ func (m pluginManifest) context(x Exchange, binary bool) (map[string]any, script
 	var req, resp scriptMessage
 	if x.Request != nil {
 		req = exposeParts(x.Request, m.allows("request.headers.read"), m.allows("request.body.read"))
-		data["request"] = m.message(x.Request, "request", req, binary)
+		data["request"] = m.message(x.Request, "request", req, binary, x.At)
 	}
 	if x.Response != nil {
 		resp = exposeParts(x.Response, m.allows("response.headers.read"), m.allows("response.body.read"))
-		data["response"] = m.message(x.Response, "response", resp, binary)
+		data["response"] = m.message(x.Response, "response", resp, binary, x.At+x.Duration+x.WaitMs)
 	}
 	return data, req, resp
 }
@@ -212,6 +215,7 @@ func (b pluginBinding) rewrite(ctx context.Context, x Exchange, msg *Message) (*
 	}
 	visible := data[b.kind].(map[string]any)
 	delete(visible, "partial")
+	delete(visible, "metadata")
 	in, rev, err := b.input(data, x.Session)
 	if err != nil {
 		return nil, err

@@ -25,10 +25,11 @@ internal fun ExtensionCenter(
     response: Boolean = true,
     startQuick: Boolean = false,
     startTools: Boolean = false,
+    startLibrary: Boolean = false,
     close: () -> Unit,
 ) {
     val manager = app.plugins
-    var tab by rememberSaveable { mutableStateOf(if (startTools) ExtensionTab.TOOLS else ExtensionTab.MINE) }
+    var tab by rememberSaveable { mutableStateOf(if (startLibrary) ExtensionTab.LIBRARY else if (startTools) ExtensionTab.TOOLS else ExtensionTab.MINE) }
     var stage by rememberSaveable { mutableStateOf<RewriteStage?>(null) }
     var creating by rememberSaveable { mutableStateOf(false) }
     var direct by rememberSaveable { mutableStateOf(startQuick && app.scripts.size < MAX_SCRIPTS) }
@@ -141,7 +142,7 @@ internal fun ExtensionCenter(
                     { if (it.enabled) toggle(it, false) else enabling = it.extensionKey },
                     ::togglePlugin, ::newScript, { tab = ExtensionTab.LIBRARY })
                 ExtensionTab.ORDER -> RewriteOrderView(app, stage, focus, { stage = it }, ::open)
-                ExtensionTab.LIBRARY -> PluginLibrary(app, { sources = true }) { candidate = it }
+                ExtensionTab.LIBRARY -> PluginLibrary(app, { sources = true }, if (startLibrary) "passive" else null) { candidate = it }
                 ExtensionTab.TOOLS -> PluginTools(app) { tool = it.key }
             }
         }

@@ -54,6 +54,8 @@ data class RecordFilter(
     val minMillis: Long = 0,
     val minBytes: Long = 0,
     val paused: Boolean = false,
+    val since: Long = 0L,
+    val until: Long = 0L,
 ) {
     private val term = query.trim()
     val effective get() = if (paused) RecordFilter() else this
@@ -61,6 +63,7 @@ data class RecordFilter(
     val label: String
         get() = when {
             paused -> "筛选已暂停"
+            since > 0 -> stamp(since) + if (until > 0) " – " + stamp(until) else " 之后"
             text != null -> (if (text.query.negative) "排除" else "搜索") + "「${text.query.term}」"
             site != null -> site.label
             inScope -> "目标范围内"
@@ -89,6 +92,7 @@ data class RecordFilter(
                 category == 3 && !x.isFailure()
         )
             return false
+        if (since > 0 && x.optLong("At") < since || until > 0 && x.optLong("At") >= until) return false
         if (site != null && !site.matches(x)) return false
         if (text != null && x.str("ID") !in text.ids) return false
         if (inScope && !included(x) || withResponse && x.clientCode() <= 0 ||

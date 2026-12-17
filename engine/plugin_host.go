@@ -48,6 +48,7 @@ type pluginMemory struct {
 	events   []pluginEvent
 	session  json.RawMessage
 	revision uint64
+	sequence uint64
 }
 
 type installedPlugin struct {
@@ -70,6 +71,7 @@ func (h *pluginHost) resetSession(id string) {
 	h.session = id
 	for _, p := range h.list {
 		p.mem.session = nil
+		p.mem.sequence = 0
 		p.mem.revision++
 	}
 }
@@ -298,6 +300,9 @@ func (h *pluginHost) change(cmd command) error {
 			}
 		}
 	case "enable":
+		if len(p.pkg.Manifest.Contributes["responders"]) != 0 && p.saved.Scope.Host == "" {
+			return errors.New("本地应答必须指定精确主机名或 IP")
+		}
 		if err := p.pkg.check(true, p.saved.Values); err != nil {
 			return err
 		}

@@ -44,6 +44,10 @@ type guardEvent struct {
 	Hits                                         []Hit
 }
 type Summary struct {
+	Simulation                                                           *simulation `json:",omitempty"`
+	TLSReason                                                            string      `json:",omitempty"`
+	Scan                                                                 string      `json:",omitempty"`
+	Findings                                                             []finding   `json:",omitempty"`
 	ScriptRuns                                                           []scriptRun `json:",omitempty"`
 	Highlight, Comment                                                   string      `json:",omitempty"`
 	Origin, ResponseType                                                 string      `json:",omitempty"`
@@ -73,6 +77,8 @@ type Exchange struct {
 	Request, Response, Sent, Delivered *Message
 	Messages                           []StreamMessage `json:",omitempty"`
 	changedAt                          int64           // Engine revision, never serialized into archives.
+	scanPhase                          int
+	writtenAt                          int64
 }
 type Rule struct {
 	ID, Name, Action, App, Host, IP, Path, Method, Header string
@@ -80,6 +86,9 @@ type Rule struct {
 	Enabled                                               bool
 }
 type Config struct {
+	Recording             *recordingOptions
+	Network               *networkProfile
+	TLS                   httpsPolicy
 	plugins               *pluginHost
 	Mode, Backend, Target string
 	ObserverPort          int
@@ -92,6 +101,7 @@ type Config struct {
 	RewriteOrder          map[string][]string
 }
 type flow struct {
+	TLSReason                                   string
 	App, IP, Host, Protocol, Source, Connection string
 	Transport, Application, ALPN                string
 	Port                                        int
@@ -113,31 +123,38 @@ type trafficCounters struct {
 	up, down atomic.Int64
 }
 type Engine struct {
-	plugins pluginHost
+	plugins        pluginHost
+	passive        passiveQueue
+	moments        map[string][]moment
+	recordings     map[string]*recorder
+	lastRecorder   *recorder
+	recordingIndex recordIndexCache
 	// Nil in production, so every upstream TLS connection uses system trust.
-	originRoots   *x509.CertPool
-	signDigest    func([]byte) ([]byte, error)
-	originalDst   func(*net.TCPConn) (net.IP, int, error)
-	traffic       *trafficCounters
-	mu            sync.Mutex
-	cfg           Config
-	session       string
-	current       context.Context
-	cancel        context.CancelFunc
-	backendIssue  string
-	skipped       int
-	rev           int64
-	rows          map[string]Exchange
-	order         []string
-	guardLog      []guardEvent
-	guardRev      int64
-	pending       map[string]waiting
-	used, dropped int
-	timeout       time.Duration
+	originRoots    *x509.CertPool
+	signDigest     func([]byte) ([]byte, error)
+	originalDst    func(*net.TCPConn) (net.IP, int, error)
+	traffic        *trafficCounters
+	mu             sync.Mutex
+	cfg            Config
+	session        string
+	current        context.Context
+	cancel         context.CancelFunc
+	backendIssue   string
+	skipped        int
+	rev            int64
+	rows           map[string]Exchange
+	order          []string
+	guardLog       []guardEvent
+	guardRev       int64
+	pending        map[string]waiting
+	used, dropped  int
+	lastCapture    string
+	captureDropped int
+	timeout        time.Duration
 }
 
 func newEngine() *Engine {
-	return &Engine{cfg: Config{Mode: "off"}, rows: map[string]Exchange{}, pending: map[string]waiting{}, timeout: 60 * time.Second, rev: 1}
+	return &Engine{moments: make(map[string][]moment), cfg: Config{Mode: "off"}, rows: map[string]Exchange{}, pending: map[string]waiting{}, timeout: 60 * time.Second, rev: 1}
 }
 func uid() string {
 	var b [12]byte
@@ -180,22 +197,38 @@ func (e *Engine) switchMode(c Config) context.Context {
 	for id, x := range e.rows {
 		if x.Session == e.session && x.Parent == "" {
 			switch x.State {
-			case "连接中", "已连接", "等待上游", "传输中", "协议升级":
+			case "连接中", "已连接", "等待上游", "传输中", "协议升级", "模拟延迟":
 				x.State = "切换模式，已中断"
 				x.Duration = time.Now().UnixMilli() - x.At
 				x.changedAt = e.rev
 				e.rows[id] = x
+				if x.Scan != "pending" {
+					e.writeRecordLocked(x)
+				}
 			}
 		}
 	}
+	e.stopRecordingLocked()
 	e.traffic = &trafficCounters{}
 	e.backendIssue, e.skipped = "", 0
 	if c.Mode == "debug" && c.Backend != "ecapture" {
 		c.plugins = &e.plugins
 	}
+	recording := c.Recording
+	c.Recording = nil
 	e.cfg = c
 	e.current, e.cancel = context.WithCancel(context.Background())
+	previous := e.session
 	e.session = uid()
+	e.pruneMomentsLocked(previous)
+	if c.Mode == "debug" {
+		e.lastRecorder = nil
+		if recording != nil {
+			e.startRecordingLocked(*recording, c)
+		}
+		e.lastCapture = e.session
+		e.captureDropped = 0
+	}
 	e.plugins.resetSession(e.session)
 	if c.Mode == "off" {
 		e.cancel()
@@ -210,6 +243,8 @@ func (e *Engine) updateRules(c Config) {
 	}
 	e.cfg.Rules = c.Rules
 	if e.cfg.Mode == "debug" {
+		e.cfg.TLS = c.TLS
+		e.cfg.Network = c.Network
 		e.cfg.Scripts = c.Scripts
 		e.cfg.RewriteOrder = c.RewriteOrder
 	}
@@ -293,7 +328,7 @@ func (e *Engine) responseHooks(session string, f flow, req *http.Request, code i
 func (e *Engine) record(f flow, session string) Exchange {
 	return Exchange{Summary: Summary{ID: uid(), Session: session, At: time.Now().UnixMilli(), State: "连接中",
 		Transport: f.Transport, Application: f.Application, ALPN: f.ALPN,
-		Connection: f.Connection, Port: f.Port, Source: f.Source, App: f.App, IP: f.IP, Host: f.Host, Protocol: f.Protocol}}
+		Connection: f.Connection, TLSReason: f.TLSReason, Port: f.Port, Source: f.Source, App: f.App, IP: f.IP, Host: f.Host, Protocol: f.Protocol}}
 }
 func (x *Exchange) hit(r *Rule) {
 	if r != nil {
@@ -309,6 +344,9 @@ func (x *Exchange) hit(r *Rule) {
 }
 func (x Exchange) weight() int {
 	n := len(x.Path)
+	for _, f := range x.Findings {
+		n += f.weight()
+	}
 	for _, run := range x.ScriptRuns {
 		n += len(run.PluginID) + len(run.Name) + len(run.Action) + len(run.Result)
 	}
@@ -369,8 +407,24 @@ func (e *Engine) put(x Exchange) {
 func (e *Engine) updateCapture(x Exchange) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if _, found := e.rows[x.ID]; found && x.Session == e.session && e.cfg.Mode == "debug" {
-		e.putLocked(x)
+	if x.Session == e.session && e.cfg.Mode == "debug" {
+		if _, found := e.rows[x.ID]; found {
+			e.putLocked(x)
+		} else if e.recordings[x.Session] != nil && x.State != "传输中" {
+			x.describeHistory()
+			x.Partial = x.Request != nil && x.Request.Partial || x.Response != nil && x.Response.Partial || x.MessageCount > len(x.Messages)
+			if old, ok := e.passive.detached[x.ID]; ok {
+				x.Scan, x.Findings, x.scanPhase = old.Scan, old.Findings, old.scanPhase
+				x.Comment, x.Highlight = old.Comment, old.Highlight
+			}
+			e.enqueueChecksLocked(&x, false)
+			if x.Scan == "pending" {
+				e.detachLocked(x)
+			} else {
+				e.passive.release(x.ID)
+				e.writeRecordLocked(x)
+			}
+		}
 	}
 }
 
@@ -392,17 +446,26 @@ func (e *Engine) putLocked(x Exchange) {
 	for _, m := range x.Messages {
 		x.Partial = x.Partial || m.Partial
 	}
-	if old, ok := e.rows[x.ID]; ok {
+	old, existed := e.rows[x.ID]
+	if existed {
+		x.writtenAt = old.writtenAt
 		// A socket callback can have an older copy than the one the user annotated.
 		x.Highlight, x.Comment = old.Highlight, old.Comment
+		x.Scan, x.Findings, x.scanPhase = old.Scan, old.Findings, old.scanPhase
 		e.used -= old.weight()
 	} else {
 		e.order = append(e.order, x.ID)
 	}
+	e.enqueueChecksLocked(&x, false)
+	e.recordProgressLocked(&x, old, existed)
 	e.rev++
 	x.changedAt = e.rev
 	e.rows[x.ID] = x
 	e.used += x.weight()
+	e.trimLocked()
+}
+
+func (e *Engine) trimLocked() {
 	for len(e.order) > rowLimit || e.used > byteLimit {
 		idx := -1
 		for i, k := range e.order {
@@ -415,9 +478,15 @@ func (e *Engine) putLocked(x Exchange) {
 			break
 		}
 		id := e.order[idx]
+		e.detachLocked(e.rows[id])
 		e.order = append(e.order[:idx], e.order[idx+1:]...)
-		e.used -= e.rows[id].weight()
+		if e.rows[id].Session == e.lastCapture && e.lastCapture != "" {
+			e.captureDropped++
+		}
+		x := e.rows[id]
+		e.used -= x.weight()
 		delete(e.rows, id)
+		e.pruneMomentsLocked(x.Session)
 		e.dropped++
 	}
 }
@@ -444,7 +513,7 @@ func (e *Engine) snapshot(rev int64) any {
 			rows = append(rows, x.Summary)
 		}
 	}
-	return map[string]any{"Rev": e.rev, "Session": e.session, "Order": order, "Rows": rows, "Dropped": e.dropped, "Pending": len(e.pending)}
+	return map[string]any{"Rev": e.rev, "Session": e.session, "Order": order, "Rows": rows, "Dropped": e.dropped, "CaptureDropped": e.captureDropped, "Pending": len(e.pending)}
 }
 func (e *Engine) pause(ctx context.Context, x *Exchange, stage string, r *Rule) decision {
 	e.mu.Lock()

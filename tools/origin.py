@@ -14,7 +14,13 @@ class Origin(BaseHTTPRequestHandler):
         if url.path != '/items':
             items = [url.path]
         data = json.dumps(dict(page=page, items=items)).encode()
+        if url.path == '/large':
+            # Long single-line JSON and an intentionally incomplete cookie for
+            # the emulator's passive checks. No live account or real secret.
+            data = b'{"notice":"synthetic fixture","items":[' + b','.join([b'"0123456789a"'] * 27000) + b']}\n'
         self.send_response(200)
+        if url.path == '/large':
+            self.send_header('Set-Cookie', 'sessionid=fixture; Path=/')
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()

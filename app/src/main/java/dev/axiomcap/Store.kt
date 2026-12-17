@@ -210,7 +210,7 @@ enum class Panel {
     INTERCEPT,
 }
 
-internal data class PreviewRef(val id: String, val messageIndex: Int = 0)
+internal data class PreviewRef(val id: String, val messageIndex: Int = 0, val initialTab: Int = -1)
 
 class CapApp : Application() {
     val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
@@ -245,6 +245,31 @@ class CapApp : Application() {
                 observerPort = observerPort,
                 autoObserver = autoObserver,
             )
+
+    internal val recordings by lazy { RecordingStore(this) }
+    internal var recordingOptions by mutableStateOf<RecordingOptions?>(null)
+    internal var recordingStatus by mutableStateOf<RecordingStatus?>(null)
+    internal var networkProfile by mutableStateOf<NetworkProfile?>(null)
+        private set
+
+    internal fun updateNetworkProfile(next: NetworkProfile?) {
+        check(!busy) { "正在切换抓包方式" }
+        if (next != null) Bridge.invoke("validateNetwork", "Config" to json("Network" to next.toJson()))
+        networkProfile = next
+        if (debug && captureSetup.capabilities.controlsTraffic) Bridge.invoke("rules", "Config" to config(mode))
+    }
+
+    internal var httpsPolicy by mutableStateOf(HttpsPolicy())
+        private set
+
+    internal fun updateHttpsPolicy(next: HttpsPolicy) {
+        check(!busy) { "正在切换抓包方式" }
+        val value = next.toJson()
+        Bridge.invoke("validateTLS", "Config" to json("TLS" to value))
+        httpsPolicy = next
+        prefs.edit { putString("httpsPolicy", value.toString()) }
+        if (debug && captureSetup.capabilities.controlsTraffic) Bridge.invoke("rules", "Config" to config(mode))
+    }
 
     var started by mutableLongStateOf(0L)
     var stopped by mutableLongStateOf(0L)
@@ -347,13 +372,21 @@ class CapApp : Application() {
         rows.filter { it.str("Session") == id }
     }
     val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
-        filter.effective.select(viewedRows, category, analysisSettings.scope.matcher())
+        val retained = frozenIds?.takeIf { debug && viewedSession == session }
+        val source = if (retained == null) viewedRows else viewedRows.filter { it.str("ID") in retained }
+        filter.effective.select(source, category, analysisSettings.scope.matcher())
     }
     val breakpointHistory by derivedStateOf(structuralEqualityPolicy()) {
         rows.filter { x -> !x.ticket() && x.hits().any { it.isBreakpoint() } }
     }
 
     var openQueue by mutableIntStateOf(0)
+    internal val moments = mutableStateMapOf<String, List<CaptureMoment>>()
+    internal val viewedMoments get() = moments[viewedSession].orEmpty()
+    internal var frozenIds by mutableStateOf<Set<String>?>(null)
+    internal var floatingControls by mutableStateOf(false)
+    internal var quickAction by mutableStateOf("")
+    internal var openChecks by mutableStateOf(false)
     var confirmStop by mutableStateOf(false)
     var verifying by mutableStateOf<Json?>(null)
     var busy by mutableStateOf(false)
@@ -410,6 +443,7 @@ class CapApp : Application() {
         plugins.initialize()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
         captureTarget = prefs.getString("target", "")!!
+        httpsPolicy = HttpsPolicy.read(prefs.getString("httpsPolicy", null))
         val savedBackend = Backend.from(prefs.getString("backend", "vpn")).id
         autoObserver = prefs.getBoolean("autoObserver", !prefs.contains("observerPort"))
         observerPort = prefs.getInt("observerPort", 28257)
@@ -457,6 +491,10 @@ class CapApp : Application() {
         }
 
     fun configure(next: Setup) {
+        if (next.backend != captureBackend || next.target != captureTarget) {
+            networkProfile = null
+            if (!debug) recordingOptions = null
+        }
         val backend = next.capabilities.id
         captureBackend = backend
         captureTarget = next.target
@@ -506,6 +544,8 @@ class CapApp : Application() {
             "AutoObserver" to (next == "debug" && capture.managed),
             "Target" to if (next == "guard") guardTarget else capture.target,
             "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
+            "Network" to if (next == "debug" && backend.controlsTraffic) networkProfile?.toJson() else null,
+            "TLS" to if (next == "debug" && backend.controlsTraffic) httpsPolicy.toJson() else null,
             "Rules" to JSONArray(activeRules),
             "RewriteOrder" to if (next == "debug" && backend.controlsTraffic) rewritePlan.order.toJson() else null,
             "Scripts" to JSONArray(
@@ -622,6 +662,8 @@ class CapApp : Application() {
             started = System.currentTimeMillis()
             stopped = 0L
             session = id
+            recordingStatus = if (recordingOptions == null) null else Bridge.invoke("recordStatus").asRecordingStatus()
+            recordingOptions = null
             filterSession = ""
             dropped = 0
         } else {
@@ -636,8 +678,41 @@ class CapApp : Application() {
     private fun endSession() {
         confirmStop = false
         stopped = System.currentTimeMillis()
+        frozenIds = null
+        floatingControls = false
         sessionRules = emptyList()
+        networkProfile = null
+        val writing = recordingStatus?.id
+        if (writing != null) work {
+            do {
+                val s = Bridge.invoke("recordStatus").asRecordingStatus() ?: return@work
+                if (s.id != writing || recordingStatus?.id != writing) return@work
+                recordingStatus = s
+                if (!s.closing) break
+                delay(250)
+            } while (recordingStatus?.id == writing)
+        }
         if (panel == Panel.INTERCEPT) panel = null
+    }
+
+    internal fun markMoment(label: String = ""): CaptureMoment? {
+        if (!debug || busy) return null
+        return runCatching {
+            val m = Bridge.invoke("markMoment", "Session" to session, "Comment" to label).asMoment()
+            moments[session] = moments[session].orEmpty() + m
+            m
+        }.onFailure { message = it.message.orEmpty() }.getOrNull()
+    }
+
+    internal fun freezeList() {
+        if (!debug || busy) return
+        frozenIds = if (frozenIds != null) null else Bridge.invoke("captureView", "Session" to session).optJSONArray("IDs").strings()
+    }
+
+    internal fun clearView() {
+        if (!debug || busy) return
+        frozenIds = null
+        filters[session] = (filters[session] ?: RecordFilter()).copy(since = System.currentTimeMillis(), until = 0, paused = false)
     }
 
     fun stopCapture() {
@@ -686,12 +761,16 @@ class CapApp : Application() {
             val order = snapshot.getJSONArray("Order")
             val sorted = List(order.length()) { byId.getValue(order.getString(it)) }
                 .sortedByDescending { it.optLong("At") }
-            RowSnapshot(snapshot.getLong("Rev"), sorted, snapshot.optInt("Dropped"))
+            RowSnapshot(snapshot.getLong("Rev"), sorted, snapshot.optInt("CaptureDropped"))
         }
         if (update != null && update.rev > rev) {
             rev = update.rev
             rows = update.rows
             plugins.retainTags(rows)
+            if (moments.isNotEmpty()) {
+                val alive = rows.mapTo(hashSetOf(session)) { it.str("Session") }
+                moments.keys.toList().filterNot { it in alive }.forEach { moments.remove(it) }
+            }
             dropped = update.dropped
             // Don't retain drafts or search excerpts beyond their source records.
             if (replayDrafts.isNotEmpty() || filters.values.any { it.text != null }) {
@@ -740,6 +819,15 @@ class CapApp : Application() {
     private fun markChanged(id: String) {
         changes[id] = (changes[id] ?: 0L) + 1
         if (id !in dirtySessions) dirtySessions.add(id)
+    }
+
+    internal suspend fun recheck(id: String) {
+        val count = withContext(Dispatchers.Default) {
+            Bridge.invoke("recheck", "Session" to id).getInt("Count")
+        }
+        markChanged(id)
+        refresh()
+        message = "已提交 $count 条请求"
     }
 
     suspend fun markRecords(id: String, records: List<String>, highlight: String): Int {
@@ -899,7 +987,8 @@ class CapApp : Application() {
         saved
             .firstOrNull { it.session == id }
             ?.let {
-                withContext(Dispatchers.IO) { Bridge.invoke("open", "Path" to it.file.path) }
+                val stored = withContext(Dispatchers.IO) { Bridge.invoke("open", "Path" to it.file.path).moments() }
+                if (stored.isNotEmpty() && id !in moments) moments[id] = stored
                 refresh()
             }
         filterSession = id
@@ -911,6 +1000,7 @@ class CapApp : Application() {
         saved.firstOrNull { it.session == id }?.let { check(it.file.delete()) { "文件删除失败" } }
         reloadFiles()
         filters.remove(id)
+        moments.remove(id)
         categories.remove(id)
         changes.remove(id)
         dirtySessions.remove(id)

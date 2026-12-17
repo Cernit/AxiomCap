@@ -1,0 +1,93 @@
+{
+  "id": "dev.axiomcap.passive",
+  "name": "被动安全检查",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "AxiomCap",
+  "description": "抓包时自动检查 HTTP 明文传输、敏感字段、Cookie、重定向和调试信息。只读原始请求与上游响应，不发送探测请求。命中线索需要人工核对。",
+  "permissions": ["passive.run", "headers.metadata", "request.url.read", "request.headers.read", "request.body.read", "response.headers.read", "response.body.read"],
+  "settings": [
+    {"id":"plain","title":"提示普通 HTTP 明文请求","type":"boolean","default":true},
+    {"id":"privacy","title":"检查隐私字段","type":"boolean","default":true},
+    {"id":"cookies","title":"检查 Cookie 属性","type":"boolean","default":true},
+    {"id":"diagnostics","title":"检查调试信息","type":"boolean","default":true}
+  ],
+  "contributes": {
+    "passive": [{
+      "id":"traffic",
+      "title":"自动检查 HTTP 交换",
+      "issues":[
+        {
+          "id":"clearAuth","title":"认证信息经明文 HTTP 传输","severity":"high","confidence":"certain",
+          "location":"request.headers","evidence":"HTTP 请求包含非空认证头或 Cookie。检查时只读取了头名。",
+          "advice":"确认是否为测试流量。改用 HTTPS，并在客户端限制明文请求。"
+        },
+        {
+          "id":"clearSecrets","title":"明文请求正文含疑似凭据","severity":"high","confidence":"firm",
+          "location":"request.body","evidence":"HTTP 表单或 JSON 中出现非空的密码、令牌、验证码或密钥字段。",
+          "advice":"确认字段用途和数据来源，改用 HTTPS 传输敏感信息。"
+        },
+        {
+          "id":"clearResponse","title":"明文响应正文含疑似凭据","severity":"high","confidence":"firm",
+          "location":"response.body","evidence":"HTTP 响应 JSON 中出现非空的密码、令牌、验证码或密钥字段。",
+          "advice":"核对响应字段，移除不必要的敏感信息并使用 HTTPS。"
+        },
+        {
+          "id":"clearHttp","title":"使用明文 HTTP","severity":"low","confidence":"certain",
+          "location":"request.url","evidence":"原始请求地址使用 http 协议，传输内容未受 TLS 保护。",
+          "advice":"确认是否为受控的本地测试或公开内容。生产接口优先使用 HTTPS。"
+        },
+        {
+          "id":"querySecret","title":"查询参数含疑似凭据","severity":"medium","confidence":"firm",
+          "location":"request.url","evidence":"查询串包含非空的密码、令牌、验证码、会话 ID 或密钥字段，可能被访问日志记录。",
+          "advice":"核对参数用途。通过 HTTPS 使用认证头或请求正文，并遮盖日志中的敏感值。"
+        },
+        {
+          "id":"queryPrivate","title":"查询参数含疑似个人信息","severity":"low","confidence":"tentative",
+          "location":"request.url","evidence":"查询串出现非空的邮箱、手机号、证件号或设备标识字段。",
+          "advice":"核对字段实际含义、用途和日志保留策略，减少在 URL 中传递标识符。"
+        },
+        {
+          "id":"device","title":"请求携带设备标识或位置字段","severity":"info","confidence":"tentative",
+          "location":"request.body","evidence":"表单或 JSON 包含设备标识、经度或纬度字段。字段名无法说明数据是否真实。",
+          "advice":"核对收集时机、必要性、接收方及用户授权。"
+        },
+        {
+          "id":"password","title":"响应返回疑似密码字段","severity":"medium","confidence":"tentative",
+          "location":"response.body","evidence":"响应 JSON 中出现非空且未明显遮盖的 password、passwd 或 pwd 字段。",
+          "advice":"核对是否为回显服务或测试数据。业务接口应避免返回密码。"
+        },
+        {
+          "id":"publicCache","title":"疑似凭据响应允许共享缓存","severity":"medium","confidence":"firm",
+          "location":"response.headers","evidence":"响应 JSON 含疑似凭据，Cache-Control 声明 public 且未声明 no-store 或 private。",
+          "advice":"确认响应是否因用户而异。敏感响应可使用 Cache-Control: no-store。"
+        },
+        {
+          "id":"cookiePlain","title":"Cookie 缺少 Secure 属性","severity":"low","confidence":"certain",
+          "location":"response.headers","evidence":"至少一条有效的 Set-Cookie 没有 Secure 属性。未向插件提供 Cookie 值。",
+          "advice":"核对 Cookie 用途。会话 Cookie 应只在 HTTPS 下传输。"
+        },
+        {
+          "id":"cookieScript","title":"Cookie 可供网页脚本读取","severity":"info","confidence":"firm",
+          "location":"response.headers","evidence":"至少一条 Set-Cookie 没有 HttpOnly。此项主要适用于浏览器和 WebView。",
+          "advice":"确认该 Cookie 是否需要脚本访问。仅服务端使用的会话 Cookie 可加 HttpOnly。"
+        },
+        {
+          "id":"sameSite","title":"SameSite=None 未搭配 Secure","severity":"low","confidence":"certain",
+          "location":"response.headers","evidence":"同一条 Set-Cookie 声明了 SameSite=None，却没有 Secure，浏览器可能拒绝接收。",
+          "advice":"确认是否需要跨站 Cookie。需要时使用 HTTPS 并同时设置 Secure。"
+        },
+        {
+          "id":"downgrade","title":"HTTPS 重定向指向 HTTP","severity":"medium","confidence":"certain",
+          "location":"response.headers","evidence":"HTTPS 重定向响应的 Location 指向明文 HTTP。尚不能断定客户端已跟随。",
+          "advice":"核对跳转目标，确保整个跳转链都使用 HTTPS。"
+        },
+        {
+          "id":"stackTrace","title":"响应疑似暴露异常堆栈","severity":"low","confidence":"firm",
+          "location":"response.body","evidence":"正文中同时出现异常标识与调用栈或源码行号特征。",
+          "advice":"确认是否为开发环境。生产响应应移除调试细节，在受控的服务端日志中保留诊断信息。"
+        }
+      ]
+    }]
+  }
+}

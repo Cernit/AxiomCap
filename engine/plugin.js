@@ -34,7 +34,8 @@
     const names = {
         Inspector: "inspectors", Annotation: "annotations",
         Decoder: "decoders", Encoder: "encoders", Tool: "tools",
-        Analyzer: "analyzers", Exporter: "exporters", Request: "request", Response: "response"
+        Analyzer: "analyzers", Exporter: "exporters", Request: "request", Response: "response",
+        Passive: "passive", Responder: "responders"
     };
     for (const [name, kind] of Object.entries(names)) {
         const group = registrations[kind] = Object.create(null);
@@ -65,15 +66,30 @@
 
     const ctx = input.ctx;
     const kind = input.kind;
-    for (const message of [ctx.request, ctx.response]) {
-        if (!message || !message.headers) continue;
+    function prepare(message) {
+        if (!message || !message.headers) return;
         const fields = Object.create(null);
         for (const [key, values] of Object.entries(message.headers))
             fields[key] = values.length === 1 ? values[0] : values;
         message.headers = fields;
     }
-    const message = ctx[kind];
     const callback = registrations[kind][input.key];
+    if (kind === "passive") {
+        result.value = ctx.batch.map(row => {
+            prepare(row.request);
+            prepare(row.response);
+            try {
+                const issues = callback(row);
+                return Array.isArray(issues) ? issues : null;
+            } catch (_) {
+                return null;
+            }
+        });
+        return stringify(result);
+    }
+    prepare(ctx.request);
+    prepare(ctx.response);
+    const message = ctx[kind];
     const value = kind === "decoders" || kind === "encoders" ? callback(ctx.text, ctx) : callback(ctx);
     if (value && typeof value.then === "function") throw new TypeError("仅支持同步插件");
     if (kind === "request" || kind === "response") {

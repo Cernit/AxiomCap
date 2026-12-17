@@ -34,6 +34,12 @@ fun appName(id: String): String {
     }
 }
 
+internal val CapApp.canStartCapture get() = !busy && when {
+    setup.managed -> collector.installed
+    setup.capabilities.controlsTraffic -> true
+    else -> setup.observerPort in 1..65535
+}
+
 @Composable fun Setup.displayName() = appName(target)
 
 fun elapsed(start: Long, now: Long = System.currentTimeMillis()): String {
@@ -92,6 +98,15 @@ fun Traffic(
     var searching by rememberSaveable(current) { mutableStateOf(false) }
     val rows = app.viewedRows
     val matches = app.filteredRows
+    var marking by rememberSaveable(current) { mutableStateOf(false) }
+    if (marking) TimePicker(app) { marking = false }
+    val markers = app.viewedMoments
+    val criteria = app.filter.effective
+    val marks = remember(matches, markers, criteria, app.frozenIds) {
+        if (criteria.order !in setOf(RowOrder.NEWEST, RowOrder.OLDEST) || app.frozenIds != null) emptyMap()
+        else momentPositions(matches, markers.filter { it.at >= criteria.since && (criteria.until == 0L || it.at < criteria.until) },
+            criteria.order == RowOrder.OLDEST)
+    }
     Column(Modifier.fillMaxSize()) {
         if (!history) {
             if (app.restoreFailed)
@@ -128,7 +143,8 @@ fun Traffic(
                             lines = 1,
                         )
                         Label(
-                            setup.title,
+                            if (app.debug && setup.capabilities.controlsTraffic && app.httpsPolicy.bypass)
+                                setup.backendLabel + "  ·  HTTPS 加密透传" else setup.title,
                             size = 13,
                             color = Muted,
                             lines = 1,
@@ -143,6 +159,8 @@ fun Traffic(
                 CaptureStatus(app, showRate && setup.capabilities.supportsRate) { change("off") }
                 app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
             } else Stopped(app, current)
+            RecordingBanner(app) { analyze(if (app.debug) AnalysisTool.OPTIONS else AnalysisTool.RECORDINGS) }
+            if (app.debug && app.networkProfile != null) NetworkBanner(app) { analyze(AnalysisTool.OPTIONS) }
             val active = app.sessionRules.count { it.optBoolean("Enabled") }
             if (active > 0)
                 HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
@@ -150,6 +168,11 @@ fun Traffic(
                     Label("本次拦截  $active 条", Modifier.weight(1f), color = Active)
                     Link("管理", Active) { app.panel = Panel.INTERCEPT }
                 }
+        }
+        if (!history && app.debug) CaptureActions(app) { marking = true }
+        else if (markers.isNotEmpty()) HLine(Modifier.fillMaxWidth().gutter()) {
+            Label("${markers.size} 个时间标记", Modifier.weight(1f), color = Muted, size = 13)
+            Link("按标记筛选", Active) { marking = true }
         }
         Tabs(
             listOf("全部  ${rows.size}", "HTTP", "连接", "异常"),
@@ -183,6 +206,7 @@ fun Traffic(
                 }
                 Link("重置") { app.filter = RecordFilter() }
             }
+        PassiveStatus(app, rows) { analyze(AnalysisTool.CHECKS) }
         if (!history && app.dropped > 0) Note("内存容量有限，已移出 ${app.dropped} 条记录", true)
         if (!history && !setup.capabilities.controlsTraffic && app.skippedEvents > 0)
             Note("已跳过 ${app.skippedEvents} 个范围外、无法识别或无法配对的事件。")
@@ -191,6 +215,13 @@ fun Traffic(
             rows.any { it.str("Parent").isEmpty() && it.str("App") != first }
         }
         val listState = key(current) { rememberLazyListState() }
+        // Preserve position on ordinary refresh, but reveal the buffered rows
+        // when the user explicitly resumes the list.
+        var wasFrozen by remember(current) { mutableStateOf(false) }
+        LaunchedEffect(app.frozenIds, current) {
+            if (wasFrozen && app.frozenIds == null && !history) listState.scrollToItem(0)
+            wasFrozen = app.frozenIds != null
+        }
         LazyColumn(Modifier.fillMaxSize(), state = listState) {
             if (matches.isEmpty())
                 item {
@@ -237,9 +268,11 @@ fun Traffic(
                         }
                     }
                 }
-            items(matches, key = { it.str("ID") }, contentType = { "traffic" }) {
-                TrafficRow(app, it, multi, app.filter.effective.text?.hits?.get(it.str("ID")))
+            itemsIndexed(matches, key = { _, row -> row.str("ID") }, contentType = { _, _ -> "traffic" }) { i, row ->
+                marks[i]?.forEach { MomentLine(it) { marking = true } }
+                TrafficRow(app, row, multi, criteria.text?.hits?.get(row.str("ID")))
             }
+            marks[matches.size]?.forEach { m -> item(key = m.id) { MomentLine(m) { marking = true } } }
         }
     }
 }
@@ -292,6 +325,10 @@ private fun CaptureMenu(
                     analyze(AnalysisTool.EXTENSIONS)
                 },
             )
+            DropdownMenuItem(text = { Label("抓包选项") }, leadingIcon = { IconLine(Glyph.Settings) }, onClick = {
+                open = false
+                analyze(AnalysisTool.OPTIONS)
+            })
             if (showOptions) {
                 DropdownMenuItem(
                     text = { Label("抓包方式") },
@@ -300,6 +337,11 @@ private fun CaptureMenu(
                         open = false
                         openMethod()
                     },
+                )
+                DropdownMenuItem(
+                    text = { Label("抓包诊断") },
+                    leadingIcon = { IconLine(Glyph.Activity) },
+                    onClick = { open = false; analyze(AnalysisTool.DIAGNOSIS) },
                 )
                 if (app.currentSetup.capabilities.controlsTraffic) DropdownMenuItem(
                     text = { Label("HTTPS 抓包") },
@@ -355,7 +397,7 @@ private fun Stopped(app: CapApp, id: String) {
     val saved = app.saved.any { it.session == id }
     val dirty = id in app.dirtySessions
     if (confirm)
-        Confirm("保存本次会话", "原始请求和响应将保存在应用私有目录，可能含敏感信息。", "保存到本机", { confirm = false }) {
+        Confirm("保存本次会话", "单独保存当前内存中的记录，不包含另存的大正文。原始请求和响应将保存在应用私有目录，可能含敏感信息。", "保存到本机", { confirm = false }) {
             saving = true
             app.work {
                 try {
@@ -375,6 +417,7 @@ private fun Stopped(app: CapApp, id: String) {
             val status =
                 when {
                     saving -> "保存中"
+                    !saved && app.recordingStatus?.id == id -> "持续抓包"
                     !saved -> "仅在内存"
                     dirty -> "有未保存更改"
                     else -> "已保存"
@@ -435,11 +478,12 @@ private fun Idle(
             InfoRow(
                 "HTTPS",
                 when {
-                    setup.https -> "可抓取内容"
+                    app.httpsPolicy.bypass -> "全部透传"
+                    setup.https -> "证书就绪 · 尝试解析"
                     app.certificate == null -> "检测中…"
                     else -> "加密透传"
                 },
-                color = if (setup.https) Green else Ink,
+                color = if (setup.https && !app.httpsPolicy.bypass) Green else Ink,
                 click = openCertificate,
             )
             val count = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") }
@@ -465,23 +509,25 @@ private fun Idle(
             }
             if (setup.observerPort !in 1..65535) Note("请在抓包方式中填写有效端口。", true)
         }
+        InfoRow("抓包选项", app.optionsLabel, color = if (app.networkProfile != null || app.recordingOptions != null) Gold else Muted,
+            icon = Glyph.Settings) { analyze(AnalysisTool.OPTIONS) }
+        val checks = app.plugins.enabled.count { "passive" in it.pkg.kinds }
+        InfoRow("被动检查", if (checks > 0) "已启用 $checks 个插件" else "选择插件",
+            color = if (checks > 0) Active else Muted, icon = Glyph.ShieldCheck) { analyze(AnalysisTool.CHECKS) }
         if (app.enabledExtensionCount > 0)
             InfoRow("已启用扩展", "${app.enabledExtensionCount} 项", color = Active) { analyze(AnalysisTool.EXTENSIONS) }
         Gap(20)
         Act(
             if (app.busy) "正在启动" else "开始抓包",
             Modifier.fillMaxWidth().gutter(),
-            enabled = !app.busy && when {
-                setup.managed -> app.collector.installed
-                setup.capabilities.controlsTraffic -> true
-                else -> setup.observerPort in 1..65535
-            },
+            enabled = app.canStartCapture,
             icon = Glyph.Activity,
         ) {
             change("debug")
         }
         Gap(10)
-        Note("记录暂存在内存中，停止后可继续分析或保存。")
+        Note(if (app.recordingOptions != null) "本次将加密保存到「会话历史 → 持续抓包」。"
+            else "记录暂存在内存中，停止后可继续分析或保存。")
         Gap(24)
         DividerLine(false)
         Gap(8)
@@ -579,6 +625,8 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false, hit: TextHit? = nul
             )
     ) {
         TrafficData(app, x, multi)
+        if (x.has("Simulation")) Label("弱网模拟 · " + x.simulationLabel(), Modifier.gutter().padding(bottom = 6.dp), 12, Gold, lines = 2)
+        FindingBadge(x)
         if (app.plugins.items.isNotEmpty()) PluginTags(app, x)
         if (x.str("Comment").isNotEmpty() && hit?.field != "comment")
             HLine(Modifier.gutter().padding(bottom = 8.dp), 6) {
@@ -644,7 +692,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
         Column(horizontalAlignment = Alignment.End) {
             HLine(space = 4) {
                 if (app.replayDrafts.values.any { it.id == x.str("ID") }) Label("草稿", size = 12, color = Blue)
-                if (x.has("ScriptRuns")) Label("扩展", size = 12, color = Blue)
+                if (x.has("ScriptRuns")) Label(if (state.startsWith("本地应答")) "本地" else "扩展", size = 12, color = Blue)
                 if (x.modified()) Label("已修改", size = 12, color = Active)
                 if (x.str("Parent") != "") Label("重放", size = 12, color = Active)
                 when {

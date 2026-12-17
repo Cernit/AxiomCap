@@ -114,7 +114,7 @@ internal fun ScriptRuns(x: Json) {
         val result = run.str("Result")
         val duration = run.optLong("Duration").let { if (it > 0) " · $it ms" else "" }
         InfoRow(
-            "${phase}改写",
+            if (run.str("Action") == "responders") "本地应答" else "${phase}改写",
             "${run.str("Name")} · $result$duration",
             color = when (result) {
                 "已修改" -> Active

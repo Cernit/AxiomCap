@@ -14,6 +14,8 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	Since, Until                                     int64
+	Offset                                           int
 	IDs                                              []string
 	HAR                                              harOptions
 	Messages                                         messageQuery
@@ -69,8 +71,41 @@ func handle(input []byte, owner ownerLookup) []byte {
 	b, _ := json.Marshal(value)
 	return b
 }
+
+// Check the same conditions when a saved configuration is loaded and when
+// it is edited. A malformed exclusion must not turn into implicit opt-in.
+func (c Config) validateCapture() error {
+	if err := c.TLS.validate(); err != nil {
+		return err
+	}
+	if err := c.Network.validate(); err != nil {
+		return err
+	}
+	if c.Recording != nil && (c.Mode != "debug" || !c.Recording.valid()) {
+		return errors.New("持续抓包设置无效")
+	}
+	return nil
+}
+
 func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	switch cmd.Op {
+	case "captureView":
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.cfg.Mode != "debug" || e.session != cmd.Session {
+			return nil, errors.New("本次抓包已结束")
+		}
+		var ids []string
+		for id, row := range e.rows {
+			if row.Session == cmd.Session {
+				ids = append(ids, id)
+			}
+		}
+		return map[string]any{"IDs": ids}, nil
+	case "markMoment":
+		return e.markMoment(cmd.Session, cmd.Comment)
+	case "recordList", "recordPage", "recordDetail", "recordSlice", "recordExport", "recordDelete", "recordStatus":
+		return e.recordCommand(cmd)
 	case "switch":
 		lifecycle.Lock()
 		defer lifecycle.Unlock()
@@ -78,6 +113,12 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		if c.Mode == "off" {
 			e.switchMode(c)
 			return nil, nil
+		}
+		if err := c.validateCapture(); err != nil {
+			if cmd.FD > 0 && (c.Backend == "vpn" || c.Backend == "tproxy") {
+				os.NewFile(uintptr(cmd.FD), "tun").Close()
+			}
+			return nil, err
 		}
 		switch c.Backend {
 		case "ecapture":
@@ -152,10 +193,19 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	case "cert":
 		der, err := e.issueCA(cmd.Data)
 		return map[string][]byte{"DER": der}, err
+	case "validateNetwork":
+		return nil, cmd.Config.Network.validate()
+	case "validateTLS":
+		return nil, cmd.Config.TLS.validate()
 	case "rules":
+		if err := cmd.Config.validateCapture(); err != nil {
+			return nil, err
+		}
 		e.updateRules(cmd.Config)
 	case "plugin":
 		return e.pluginCommand(cmd)
+	case "recheck":
+		return e.recheck(cmd.Session)
 	case "checkScript":
 		return nil, checkScript(cmd.Script)
 	case "packageScript":
@@ -176,9 +226,31 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	case "health":
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		flagged, high, visible := 0, 0, 0
+		if e.cfg.Mode == "debug" {
+			for _, x := range e.rows {
+				if x.Session != e.session {
+					continue
+				}
+				if x.Parent == "" {
+					visible++
+				}
+				if len(x.Findings) > 0 {
+					flagged++
+					if x.Findings[0].Severity == "high" {
+						high++
+					}
+				}
+			}
+		}
+		var recording any
+		if e.cfg.Mode == "debug" && e.lastRecorder != nil {
+			recording = e.lastRecorder.state()
+		}
 		return map[string]any{
+			"Recording": recording, "Count": visible + e.captureDropped,
 			"Healthy": e.current != nil && e.current.Err() == nil, "Pending": len(e.pending),
-			"Issue": e.backendIssue, "Skipped": e.skipped,
+			"Issue": e.backendIssue, "Skipped": e.skipped, "Flagged": flagged, "High": high,
 		}, nil
 	case "import":
 		return e.importHTTP(cmd.Data, cmd.Action)
@@ -208,18 +280,24 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		var saved struct{ Rows []Exchange }
+		var saved archiveData
 		if err := json.Unmarshal(data, &saved); err != nil {
 			return nil, err
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		if len(saved.Moments) > 0 && len(saved.Moments) <= maxMoments && len(saved.Rows) > 0 {
+			id := saved.Rows[0].Session
+			if _, exists := e.moments[id]; !exists && id != e.session {
+				e.moments[id] = saved.Moments
+			}
+		}
 		for _, x := range saved.Rows {
 			if _, found := e.rows[x.ID]; !found {
 				e.putLocked(x)
 			}
 		}
-		return nil, nil
+		return map[string]any{"Moments": saved.Moments}, nil
 	case "snapshot":
 		return e.snapshot(cmd.Rev), nil
 	case "guardHits":
@@ -251,13 +329,13 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		var saved struct{ Rows []Exchange }
+		var saved archiveData
 		if err := json.Unmarshal(data, &saved); err != nil {
 			return nil, err
 		}
 		return summarizeArchive(saved.Rows), nil
 	case "archive":
-		var prev struct{ Rows []Exchange }
+		var prev archiveData
 		if cmd.Path != "" {
 			data, err := os.ReadFile(cmd.Path)
 			if err != nil {
@@ -274,11 +352,19 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			if x.Session != cmd.Session {
 				continue
 			}
+			if x.Scan == "pending" {
+				e.mu.Unlock()
+				return nil, errors.New("插件正在检查，完成后即可保存")
+			}
 			if x.Ticket != "" || x.State == "发送中" || x.State == "等待上游" {
 				e.mu.Unlock()
 				return nil, fmt.Errorf("请先处理等待中的请求")
 			}
 			live = append(live, x)
+		}
+		marks := e.moments[cmd.Session]
+		if len(marks) == 0 {
+			marks = prev.Moments
 		}
 		e.mu.Unlock()
 		if len(live) == 0 {
@@ -286,12 +372,16 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		}
 		rows := mergeExchanges(prev.Rows, live)
 		if cmd.Out != "" {
-			if err := writeArchiveFile(cmd.Out, rows); err != nil {
+			if err := writeArchiveFile(cmd.Out, rows, marks...); err != nil {
 				return nil, err
 			}
 			return summarizeArchive(rows), nil
 		}
-		return map[string]any{"Version": 1, "Rows": rows}, nil
+		result := map[string]any{"Version": 1, "Rows": rows}
+		if len(marks) > 0 {
+			result["Moments"] = marks
+		}
+		return result, nil
 	case "delete":
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -307,6 +397,11 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		keep := make([]string, 0, len(e.order))
 		for _, id := range e.order {
 			if x := e.rows[id]; x.Session == cmd.Session {
+				// Removing the in-memory session must not discard an in-flight
+				// check that the independent recording is still draining.
+				if x.Scan == "pending" {
+					e.detachLocked(x)
+				}
 				e.used -= x.weight()
 				delete(e.rows, id)
 			} else {
@@ -314,6 +409,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			}
 		}
 		e.order = keep
+		e.pruneMomentsLocked(cmd.Session)
 		e.rev++
 	default:
 		return nil, errors.New("未知操作")
@@ -348,14 +444,14 @@ func mergeExchanges(prev, live []Exchange) []Exchange {
 	return merged
 }
 
-func writeArchiveFile(path string, rows []Exchange) error {
+func writeArchiveFile(path string, rows []Exchange, marks ...moment) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	enc := json.NewEncoder(f)
 	enc.SetEscapeHTML(false)
-	err = enc.Encode(map[string]any{"Version": 1, "Rows": rows})
+	err = enc.Encode(archiveData{Version: 1, Rows: rows, Moments: marks})
 	if err == nil {
 		err = f.Sync()
 	}

@@ -11,8 +11,12 @@ import androidx.compose.ui.unit.dp
 
 enum class AnalysisTool(val fullPage: Boolean = true) {
     MENU(false),
+    OPTIONS(false),
     SEARCH(false),
     SITES,
+    CHECKS,
+    RECORDINGS,
+    DIAGNOSIS,
     SCOPE,
     MESSAGES,
     TIMELINE,
@@ -37,6 +41,8 @@ private fun AnalysisMenu(app: CapApp, select: (AnalysisTool?) -> Unit) {
     val drafts = app.replayDrafts.size
     val tools = listOf(
         ToolEntry(AnalysisTool.SEARCH, Glyph.Search, "全文搜索", "头部、正文和消息"),
+        ToolEntry(AnalysisTool.DIAGNOSIS, Glyph.Activity, "抓包诊断", "连接、解析与缺失原因"),
+        ToolEntry(AnalysisTool.CHECKS, Glyph.ShieldCheck, "被动检查", "插件发现与证据"),
         ToolEntry(AnalysisTool.SCOPE, Glyph.ListFilter, "目标范围", if (rules > 0) "已启用 $rules 条规则" else "设置主机和路径"),
         ToolEntry(AnalysisTool.SITES, Glyph.LayoutGrid, "站点地图", "站点、目录和接口"),
         ToolEntry(AnalysisTool.TIMELINE, Glyph.Activity, "请求时间线", "瀑布图和耗时排行"),
@@ -83,6 +89,7 @@ fun Analysis(app: CapApp, tool: AnalysisTool, select: (AnalysisTool?) -> Unit) {
     fun close() = select(null)
     when (tool) {
         AnalysisTool.MENU -> AnalysisMenu(app, select)
+        AnalysisTool.OPTIONS -> CaptureOptions(app, ::close)
         AnalysisTool.SELECT -> Surface { SelectRecords(app, ::close) }
         AnalysisTool.SEARCH ->
             TextSearchSheet(app.viewedSession, app.filter.text, ::close) {
@@ -94,6 +101,9 @@ fun Analysis(app: CapApp, tool: AnalysisTool, select: (AnalysisTool?) -> Unit) {
                 ExtensionCenter(app, startTools = tool == AnalysisTool.PLUGIN_TOOLS,
                     startQuick = tool == AnalysisTool.REWRITE, close = ::close)
             }
+        AnalysisTool.DIAGNOSIS -> Surface { DiagnosisPage(app, ::close) }
+        AnalysisTool.RECORDINGS -> Surface { RecordingsPage(app, ::close) }
+        AnalysisTool.CHECKS -> Surface { PassivePage(app, ::close) }
         AnalysisTool.SITES -> Surface { SiteMapPage(app, ::close) }
         AnalysisTool.MESSAGES -> Surface { MessageHistoryPage(app, ::close) }
         AnalysisTool.TIMELINE -> Surface { TimelinePage(app, ::close) }

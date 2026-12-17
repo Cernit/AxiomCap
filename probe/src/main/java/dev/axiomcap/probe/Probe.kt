@@ -42,7 +42,7 @@ class Probe : Activity() {
             }
         )
         panel.addView(TextView(this).apply { setText(R.string.endpoint) })
-        for (path in listOf("/items?page=1", "/ads", "/feed")) {
+        for (path in listOf("/items?page=1", "/ads", "/feed", "/large")) {
             panel.addView(
                 Button(this).apply {
                     text = getString(R.string.get_path, path)
@@ -62,7 +62,21 @@ class Probe : Activity() {
                                             val body =
                                                 if (code >= 400) c.errorStream else c.inputStream
                                             "$code · " +
-                                                body?.bufferedReader()?.use { it.readLine() }
+                                                body?.bufferedReader()?.use { input ->
+                                                    // Drain the whole response so the capture can finish,
+                                                    // without laying out a multi-MiB line in TextView.
+                                                    val preview = StringBuilder()
+                                                    val buf = CharArray(4096)
+                                                    var chars = 0L
+                                                    while (true) {
+                                                        val n = input.read(buf)
+                                                        if (n < 0) break
+                                                        if (preview.length < 256)
+                                                            preview.append(buf, 0, minOf(n, 256 - preview.length))
+                                                        chars += n
+                                                    }
+                                                    preview.toString() + if (chars > 256) "… ($chars chars)" else ""
+                                                }
                                         } finally {
                                             c.disconnect()
                                         }

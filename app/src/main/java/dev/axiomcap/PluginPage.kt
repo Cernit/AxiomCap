@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 @Composable
-internal fun PluginLibrary(app: CapApp, sources: () -> Unit, choose: (PluginCandidate) -> Unit) {
+internal fun PluginLibrary(app: CapApp, sources: () -> Unit, prioritize: String?, choose: (PluginCandidate) -> Unit) {
     var packages by remember { mutableStateOf<List<PluginCandidate>?>(null) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -39,7 +39,7 @@ internal fun PluginLibrary(app: CapApp, sources: () -> Unit, choose: (PluginCand
         Section("随应用提供", "本地可用")
         if (error.isNotEmpty()) Note(error, true) else if (packages == null)
             LinearProgressIndicator(Modifier.fillMaxWidth())
-        packages?.forEach { candidate ->
+        packages?.sortedByDescending { prioritize != null && prioritize in it.pkg.kinds }?.forEach { candidate ->
             val pkg = candidate.pkg
             val old = app.plugins.items.find { it.pkg.id == pkg.id }
             val same = old?.pkg?.digest == pkg.digest
@@ -112,9 +112,12 @@ internal fun PluginGrants(pkg: PluginPackage, scope: Json) {
     if ("tools" in pkg.kinds) Label("读取在插件工具中输入的内容", color = Body)
     pkg.permissions.forEach {
         Gap(4)
-        Label("· " + (pluginPermissions[it] ?: it), color = if (it.endsWith(".write")) Danger else Body)
+        Label("· " + (pluginPermissions[it] ?: it), color = if (it.endsWith(".write") || it == "response.provide") Danger else Body)
     }
-    if (pkg.rewrites) {
+    if ("responders" in pkg.kinds) {
+        Gap(7)
+        Label("仅处理本地 VPN、Root 代理解析到的 HTTP。拦截优先，其次由首个匹配的本地应答插件处理，跳过断点和改写。应答失败也不会转发。", color = Gold)
+    } else if (pkg.rewrites) {
         Gap(7)
         Label("对当前及以后的本地 VPN、Root 透明代理抓包生效。改动会随报文发出或交付。", color = Gold)
     }
@@ -139,6 +142,8 @@ internal fun PluginIdentity(pkg: PluginPackage, modifier: Modifier, active: Bool
             if (icon != null) Image(icon, null, Modifier.fillMaxSize())
             else IconLine(
                 when (pkg.kinds.first()) {
+                    "passive" -> Glyph.ShieldCheck
+                    "responders" -> Glyph.ArrowLeft
                     "inspectors" -> Glyph.Search
                     "annotations" -> Glyph.Pencil
                     "decoders", "encoders" -> Glyph.Code
@@ -177,7 +182,7 @@ internal fun PluginDetail(
     fun back() { page = "" }
     val action = plugin.actions.find { it.key == page }
     when {
-        page == "settings" -> PluginSettings(manager, plugin, ::back)
+        page == "settings" -> PluginSettings(app, plugin, ::back)
         page == "source" || page == "events" -> PluginInfoPage(pkg, page, ::back)
         action != null && plugin.enabled -> PluginActionPage(app, action, close = ::back)
         else -> {
@@ -203,6 +208,13 @@ internal fun PluginDetail(
                     }
                     if (pkg.rewrites && !app.targetBackend("debug").controlsTraffic)
                         Note("eBPF 旁路只读。报文改写仅在本地 VPN 或 Root 透明代理抓包时生效。", true)
+                    if ("passive" in pkg.kinds) {
+                        val issues = pkg.entries("passive").flatMap { it.optJSONArray("issues")?.objects().orEmpty() }
+                        var expanded by remember { mutableStateOf(false) }
+                        InfoRow("检查规则", "${issues.size} 项 · " + if (expanded) "收起" else "展开") { expanded = !expanded }
+                        if (expanded) issues.forEach { FindingDescription(it) }
+                        Note("启用后自动检查新抓到的 HTTP 请求，结果出现在抓包列表和「被动检查」。停用会保留已生成的结果。")
+                    }
                     if ("inspectors" in pkg.kinds) Note("在匹配的记录详情中点「插件分析」。")
                     if ("encoders" in pkg.kinds || "decoders" in pkg.kinds) Note("启用后可在「编解码」选择插件操作。")
                     if (plugin.actions.any { it.needsSession }) Note("打开会话后从「分析 → 插件工具」运行。")
@@ -246,9 +258,50 @@ internal fun PluginDetail(
 }
 
 @Composable
-private fun PluginSettings(manager: PluginManager, plugin: AppPlugin, close: () -> Unit) {
+private fun PluginSettings(app: CapApp, plugin: AppPlugin, close: () -> Unit) {
+    val manager = app.plugins
+    var picking by remember { mutableStateOf(false) }
+    var sample by remember { mutableStateOf<Pair<Json, Json>?>(null) }
+    val sampleFields = plugin.pkg.settings.filter { it.has("sample") }
+    val coroutine = rememberCoroutineScope()
     var values by remember { mutableStateOf(plugin.values) }
     var scope by remember { mutableStateOf(plugin.scope) }
+    if (picking) ScriptSamples(app, { picking = false }, "从记录填入设置") { id ->
+        picking = false
+        coroutine.launch {
+            try {
+                val msg = withContext(Dispatchers.Default) { Bridge.invoke("scriptSample", "ID" to id) }
+                val response = msg.optJSONObject("response") ?: error("该记录没有可用的原始响应")
+                val row = if (id.isEmpty()) null else app.rows.firstOrNull { it.str("ID") == id } ?: error("记录已移出内存")
+                val draft = UserScript.draft(row, true)
+                val filled = values.copy()
+                for (field in sampleFields) {
+                    val content = when (field.str("sample")) {
+                        "response.body" -> {
+                            require(!response.isNull("body")) { "请选择有完整文本响应的记录" }
+                            response.str("body")
+                        }
+                        "response.status" -> response.str("status")
+                        else -> {
+                            val type = response.optJSONObject("headers")?.optJSONArray("content-type")?.optString(0)
+                            json("Content-Type" to type.orEmpty().ifBlank { "text/plain" }, "Cache-Control" to "no-store").toString()
+                        }
+                    }
+                    require(content.toByteArray().size <= 4096) { "所选响应超过插件设置的 4 KiB 限制" }
+                    filled.put(field.str("id"), content)
+                }
+                sample = json("app" to draft.appId, "host" to draft.host, "method" to (row?.str("Method") ?: "GET"),
+                    "path" to (row?.str("Path")?.substringBefore('?') ?: "/v2/items")) to filled
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { app.message = e.message ?: "无法读取记录" }
+        }
+    }
+    sample?.let { (target, filled) ->
+        Confirm("从响应填入设置？", "将更新匹配范围和以下字段。正文可能含敏感数据，保存前请检查。其他设置保持不变。", "填入", { sample = null }, preview = {
+            Label(target.scopeTitle(), bold = true)
+            Label(sampleFields.joinToString("、") { it.str("title") }, color = Body)
+        }) { scope = target; values = filled }
+    }
     Page("设置与范围", close, footer = {
         Footer(if (plugin.enabled) "保存并停用" else "保存设置", "取消", close, !manager.busy) {
             val next = json()
@@ -261,6 +314,7 @@ private fun PluginSettings(manager: PluginManager, plugin: AppPlugin, close: () 
     }) {
         Scroll {
             if (plugin.pkg.settings.isNotEmpty()) {
+                if (sampleFields.isNotEmpty()) InfoRow("从记录填入设置", "原始响应与范围", icon = Glyph.Import) { picking = true }
                 Section("插件设置")
                 PluginFields(plugin.pkg.settings, values) { values = it }
             }
@@ -268,12 +322,16 @@ private fun PluginSettings(manager: PluginManager, plugin: AppPlugin, close: () 
                 Section("作用范围")
                 listOf("app" to "应用包名", "host" to "精确主机名或 IP", "method" to "HTTP 方法", "path" to "编码路径，如 /items")
                     .forEach { (key, title) ->
-                        Entry(scope.str(key), Modifier.gutter().fillMaxWidth(), title) {
+                        if ("responders" in plugin.pkg.kinds)
+                            Label(title, Modifier.gutter().padding(bottom = 4.dp), size = 13, color = Muted)
+                        Entry(scope.str(key), Modifier.gutter().fillMaxWidth(), title, description = title) {
                             if (it.length <= 2048) scope = scope.copy().put(key, it)
                         }
                         Gap(10)
                     }
-                Note("留空表示不限。所有条件需同时满足，路径忽略查询参数。此范围不限制手动输入的工具或编解码数据。")
+                if ("responders" in plugin.pkg.kinds)
+                    Note("本地应答必须指定主机。空路径会覆盖该主机全部接口。路径匹配忽略查询串。", true)
+                else Note("留空表示不限。所有条件需同时满足，路径忽略查询参数。此范围不限制手动输入的工具或编解码数据。")
             }
             if (plugin.enabled) Note("保存后插件会停用，请重新确认权限和范围。", true)
         }

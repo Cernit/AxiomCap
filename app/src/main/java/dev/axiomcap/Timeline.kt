@@ -18,7 +18,7 @@ private fun Long.durationLabel() = when {
 }
 
 private fun Json.measuredResponse() =
-    hasTiming() && optInt("Code") >= 200 &&
+    hasTiming() && !has("Simulation") && optInt("Code") >= 200 &&
         str("State") in listOf("已完成", "已修改") && !ticket() &&
         optLong("Duration", -1) >= 0
 
@@ -53,6 +53,8 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit) {
     val rows = if (all) app.viewedRows else app.filteredRows
     val timeline = remember(rows) { RequestTimeline(rows) }
     val stats = timeline.latency
+    var marking by remember { mutableStateOf(false) }
+    if (marking) TimePicker(app) { marking = false; all = false }
     Page("请求时间线", close, action = {
         TinyButton(Glyph.Info, "统计说明") { help = true }
     }) {
@@ -101,6 +103,13 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit) {
             }
             val refs = remember(order) { order.map { PreviewRef(it.str("ID")) } }
             val span = if (ranked) timeline.longest else timeline.span
+            val criteria = if (all) RecordFilter() else app.filter.effective
+            val markers = app.viewedMoments
+            val marks = remember(order, markers, criteria) {
+                if (ranked) emptyMap() else momentPositions(order, markers.filter {
+                    it.at >= criteria.since && (criteria.until == 0L || it.at < criteria.until)
+                }, true)
+            }
             HLine(Modifier.fillMaxWidth().background(Base).gutter().padding(vertical = 10.dp), 5) {
                 Label(if (ranked) "0 ms" else stamp(timeline.start, "HH:mm:ss.SSS"), mono = true, size = 12)
                 Spacer(Modifier.weight(1f))
@@ -113,9 +122,11 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit) {
                     Empty(Glyph.Activity, "暂无可排名的请求", "只对已完成且有上游响应和耗时记录的请求进行排名。")
                 }
                 itemsIndexed(order, key = { _, x -> x.str("ID") }) { index, row ->
+                    marks[index]?.forEach { MomentLine(it) { marking = true } }
                     val start = if (ranked) 0L else row.optLong("At") - timeline.start
                     TimelineRow(row, start, span, ranked) { app.previewInOrder(refs[index], refs) }
                 }
+                marks[order.size]?.forEach { m -> item(key = m.id) { MomentLine(m) { marking = true } } }
             }
         }
     }
@@ -123,7 +134,7 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit) {
         Note("瀑布图按原始开始时间对齐。条形覆盖已记录的总时长，包括断点等待。耗时排行和分位数均扣除断点等待。")
         Note("蓝色表示常规记录，红色表示异常。橙色圆点表示有断点等待。没有真实计时的记录只显示开始位置。")
         Note("P50 和 P95 取已完成或已修改、取得上游响应的 HTTP 请求。按耗时从小到大排列后取第 50% 和 95% 的位置，向上取整。无样本时显示 —。")
-        Note("未完成、仅本地响应、升级连接和无计时的离线样本不计入分位数。统计与列表一样，只包含已加载的记录。")
+        Note("未完成、仅本地响应、升级连接和无计时的离线样本和弱网模拟记录不计入分位数。统计与列表一样，只包含已加载的记录。")
     }
 }
 

@@ -102,11 +102,6 @@ func (c Config) httpsSource() string {
 	return "VPN · HTTPS 抓包"
 }
 
-func (c Config) debugHTTPS(f flow) bool {
-	return c.Mode == "debug" && c.HTTPS && validServerName(f.Host) &&
-		f.App != "" && (c.Target == "" || f.App == c.Target)
-}
-
 func (c Config) inspect() bool {
 	if c.Mode == "debug" {
 		return true
@@ -209,12 +204,15 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 			return
 		}
 	}
-	if f.Protocol == "TLS" && ca != nil && c.debugHTTPS(f) &&
-		(ch.offers("h2") || ch.offers("http/1.1") || len(ch.protos) == 0 && inspectPort(f.Port) && f.Port != 853) {
+	if f.Protocol == "TLS" {
+		x.TLSReason = c.tlsDecision(f, ca, ch.offers("h2") || ch.offers("http/1.1") || len(ch.protos) == 0 && inspectPort(f.Port) && f.Port != 853)
+	}
+	if f.Protocol == "TLS" && x.TLSReason == "" {
 		t := tls.Server(client, &tls.Config{GetCertificate: ca.certificate, NextProtos: []string{"h2", "http/1.1"}, MinVersion: tls.VersionTLS12})
 		_ = t.SetDeadline(time.Now().Add(12 * time.Second))
 		if err := t.HandshakeContext(ctx); err != nil {
 			x.State = "握手失败"
+			x.TLSReason = "handshake"
 			x.Note = "检查测试应用证书信任与 ALPN · " + err.Error()
 			e.put(x)
 			return

@@ -1,0 +1,172 @@
+package dev.axiomcap
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import org.json.JSONArray
+
+internal data class HttpsPolicy(
+    val bypass: Boolean = false,
+    val only: List<String> = emptyList(),
+    val exclude: List<String> = emptyList(),
+) {
+    val summary get() = when {
+        bypass -> "全部透传"
+        only.isEmpty() && exclude.isEmpty() -> "自动尝试"
+        else -> (if (only.isEmpty()) "自动尝试" else "仅 ${only.size} 项") + " · 透传 ${exclude.size} 项"
+    }
+
+    fun toJson() = json("Bypass" to bypass, "Only" to JSONArray(only), "Exclude" to JSONArray(exclude))
+
+    companion object {
+        fun read(raw: String?) = if (raw == null) HttpsPolicy() else runCatching {
+            val data = Json(raw)
+            val policy = HttpsPolicy(data.getBoolean("Bypass"), data.getJSONArray("Only").pluginStrings(), data.getJSONArray("Exclude").pluginStrings())
+            Bridge.invoke("validateTLS", "Config" to json("TLS" to policy.toJson()))
+            policy
+        }.getOrElse { HttpsPolicy(bypass = true) }
+
+        fun parseLines(text: String) = text.lineSequence().map { it.trim().lowercase().removeSuffix(".") }
+            .filter { it.isNotBlank() }.distinct().toList()
+    }
+}
+
+@Composable
+internal fun HttpsScopeEditor(app: CapApp) {
+    val policy = app.httpsPolicy
+    var editing by rememberSaveable { mutableStateOf(false) }
+    InfoRow("HTTPS 解析范围", policy.summary, color = Active, icon = Glyph.ListFilter) { editing = !editing }
+    if (!editing) return
+    var only by remember(policy) { mutableStateOf(policy.only.joinToString("\n")) }
+    var exclude by remember(policy) { mutableStateOf(policy.exclude.joinToString("\n")) }
+    var bypass by remember(policy) { mutableStateOf(policy.bypass) }
+    var error by remember { mutableStateOf("") }
+    Column(Modifier.gutter()) {
+        Segments(listOf("按域名尝试解析", "全部透传"), if (bypass) 1 else 0) { bypass = it == 1 }
+    }
+    if (!bypass) {
+        Note("每行一个域名。*.example.test 匹配下级域名，不包含 example.test。域名来自握手信息，不按 IP 猜测。")
+        Section("仅尝试这些域名", "留空表示全部")
+        Entry(only, Modifier.fillMaxWidth().gutter(), "api.example.test", true, description = "仅尝试解析的域名", minRows = 2) {
+            if (it.length <= 32768) only = it
+        }
+        Section("始终加密透传", "排除优先")
+        Entry(exclude, Modifier.fillMaxWidth().gutter(), "*.example.test", true, description = "始终透传的域名", minRows = 2) {
+            if (it.length <= 32768) exclude = it
+        }
+    }
+    Note("所有抓包目标共用。保存后仅影响本地 VPN 和 Root 代理的新连接。透传时无法使用 HTTP 断点、改写和本地应答。")
+    if (error.isNotEmpty()) Note(error, true)
+    HLine(Modifier.gutter().padding(bottom = 12.dp)) {
+        Act("取消", Modifier.weight(1f), Style.Alt) { editing = false }
+        Act("保存范围", Modifier.weight(1.5f), enabled = !app.busy) {
+            runCatching {
+                val next = if (bypass) policy.copy(bypass = true)
+                    else HttpsPolicy(false, HttpsPolicy.parseLines(only), HttpsPolicy.parseLines(exclude))
+                app.updateHttpsPolicy(next)
+            }.onSuccess { editing = false }.onFailure { error = it.message ?: "请检查域名" }
+        }
+    }
+}
+
+private val reasons = linkedMapOf(
+    "handshake" to ("调试握手失败" to "检查目标应用是否信任抓包证书，以及双方的协议支持。仅凭失败无法判断是否有证书固定。"),
+    "ca" to ("抓包证书未就绪" to "抓包开始时没有可用证书。请检查证书状态，安装后重新开始抓包。"),
+    "owner" to ("归属应用未知" to "系统未能确认套接字归属，已保持加密透传。"),
+    "sni" to ("未取得有效服务器名" to "握手中没有可用的域名，无法按域名解析。"),
+    "alpn" to ("未匹配支持的协议" to "客户端未提供可接管的 HTTP 协议，保留原始连接。"),
+    "scope" to ("不在解析范围" to "域名不在本次尝试解析的名单内。"),
+    "excluded" to ("域名已排除" to "按 HTTPS 解析范围保持加密透传。"),
+    "bypass" to ("已选择全部透传" to "本次连接未参与 HTTPS 解析。"),
+    "target" to ("不属于所选应用" to "套接字的可见归属和目标不匹配。"),
+)
+
+@Composable
+internal fun HttpsDecision(app: CapApp, x: Json) {
+    val reason = reasons[x.str("TLSReason")]
+    if (reason != null) Note(reason.first + " · " + reason.second, x.str("TLSReason") == "handshake")
+    val host = x.str("Host").lowercase().removeSuffix(".")
+    if (host.isBlank() || x.optBoolean("ReadOnly") || x.str("Parent").isNotEmpty() || x.str("Source") == HAR_SOURCE ||
+        x.str("Source") == "离线明文" || app.httpsPolicy.bypass || host in app.httpsPolicy.exclude) return
+    var confirm by remember { mutableStateOf(false) }
+    if (reason != null) InfoRow("加入 HTTPS 透传", host, true, Active) { confirm = true }
+    else if (x.str("Protocol").startsWith("HTTPS/"))
+        InfoRow("HTTPS 解析范围", "透传此域名", color = Muted) { confirm = true }
+    if (confirm) Confirm("透传此域名？", "所有应用到 $host 的新连接将保持加密，不再处理其中的 HTTP 断点、改写和本地应答。可以在 HTTPS 解析范围中移除。", "加入透传", { confirm = false }) {
+        app.work {
+            app.updateHttpsPolicy(app.httpsPolicy.copy(exclude = app.httpsPolicy.exclude + host))
+            app.message = "已加入透传，重新连接后生效"
+        }
+    }
+}
+
+@Composable
+internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
+    val session = app.viewedSession
+    val loaded = app.viewedRows
+    val rows = remember(loaded) { loaded.filter { it.str("Parent").isEmpty() } }
+    val current = session.isNotEmpty() && app.session == session && app.filterSession.isEmpty()
+    val live = current && app.debug
+    val setup = if (current) app.captureSetup else app.setup
+    var certificates by remember { mutableStateOf(false) }
+    val parsed = rows.filter { it.http() }
+    val tls = rows.filter { it.has("TLSReason") }
+    val handshake = tls.count { it.str("TLSReason") == "handshake" }
+    val incomplete = rows.filter { it.optBoolean("Partial") }
+    fun preview(group: List<Json>) {
+        val refs = group.map { PreviewRef(it.str("ID"), initialTab = 0) }
+        if (refs.isNotEmpty()) app.previewInOrder(refs.first(), refs)
+    }
+    Page("抓包诊断", close) {
+        LazyColumn {
+            if (current) item {
+                Section(setup.backendLabel, if (live) "正在抓包" else "已停止")
+                InfoRow("抓包目标", setup.scope)
+                if (setup.capabilities.controlsTraffic) {
+                    InfoRow("开始时的证书", if (setup.https) "就绪，按范围尝试解析" else "未就绪", icon = Glyph.LockKeyhole) { certificates = true }
+                    InfoRow("当前 HTTPS 范围", app.httpsPolicy.summary, color = Active) { certificates = true }
+                    if (live) app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
+                } else {
+                    Note("旁路仅能显示成功还原的 HTTP。跳过 ${app.skippedEvents} 个范围外、无法识别或未配对的事件。")
+                }
+            }
+            item {
+                Section("已加载的采集记录", "${rows.size} 条")
+                Metrics("HTTP 请求" to parsed.size.toString(), "加密透传" to (tls.size - handshake).toString(), "握手失败" to handshake.toString())
+                Note("按整个已加载会话统计，不含独立重放。HTTP 按请求计，握手和透传按连接记录计，不能据此计算解密率。")
+                if (live && rows.isEmpty())
+                    Note("请在目标应用新建连接，检查抓包目标和网络状态。缓存命中、已有长连接或未覆盖的协议可能不会产生新记录。", true)
+                if (current && app.dropped > 0) Note("内存已移出本会话 ${app.dropped} 条记录。", true)
+                if (app.filteredRows.size < loaded.size) Note("当前列表条件隐藏了 ${loaded.size - app.filteredRows.size} 条记录。")
+            }
+            items(reasons.keys.toList()) { key ->
+                val group = tls.filter { it.str("TLSReason") == key }
+                if (group.isNotEmpty()) {
+                    val reason = reasons.getValue(key)
+                    InfoRow(reason.first, "${group.size} 条", color = if (key == "handshake") Gold else Active) { preview(group) }
+                    Note(reason.second)
+                }
+            }
+            item {
+                Section("记录明细", "点击逐条浏览")
+                for ((title, group) in listOf(
+                    "已解析 HTTPS" to parsed.filter { it.str("Protocol").startsWith("HTTPS/") },
+                    "已解析明文 HTTP" to parsed.filter { it.str("Protocol").startsWith("HTTP/") },
+                    "连接或上游异常" to rows.filter { it.isFailure() && it.str("TLSReason") != "handshake" },
+                    "未确认应用归属" to rows.filter { it.str("App").isEmpty() },
+                    "截断或不完整" to incomplete,
+                    "断点或扩展跳过" to rows.filter { r -> r.str("Note").contains("跳过") ||
+                        r.optJSONArray("ScriptRuns")?.objects()?.any { it.str("Result").contains("跳过") } == true },
+                )) {
+                    if (group.isNotEmpty()) InfoRow(title, "${group.size} 条", color = Active) { preview(group) }
+                }
+                if (incomplete.isNotEmpty()) Note("流式传输、正文预览上限或连接中断都可能导致内容不完整，点记录核对具体状态。")
+            }
+        }
+    }
+    if (certificates) CertificateSheet(app) { certificates = false }
+}

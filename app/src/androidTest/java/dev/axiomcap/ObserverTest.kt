@@ -8,12 +8,14 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.DataOutputStream
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -25,7 +27,7 @@ class ObserverTest {
 
     // Golden binary messages serialized with upstream v2.12.0 LogEntry.
     // Heartbeat, GET /observed?page=1, then 200 "pong" 54 ms later.
-    private fun publish(server: ServerSocket, disconnected: CountDownLatch) {
+    private fun publish(server: ServerSocket, disconnected: CountDownLatch, sensitiveSample: Boolean = false) {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
         val frames = assets.open("ecapture-v2.frames").bufferedReader().use { it.readLines() }
         thread(isDaemon = true) {
@@ -44,7 +46,10 @@ class ObserverTest {
                 output.writeBytes("Sec-WebSocket-Accept: " + Base64.encodeToString(digest, Base64.NO_WRAP) + "\r\n")
                 output.writeBytes("Sec-WebSocket-Protocol: ecapture.v2\r\n\r\n")
                 for (frame in frames) {
-                    val bytes = Base64.decode(frame, Base64.DEFAULT)
+                    val original = Base64.decode(frame, Base64.DEFAULT)
+                    // Both fields are six ASCII bytes so the protobuf lengths stay valid.
+                    val bytes = if (!sensitiveSample) original else String(original, Charsets.ISO_8859_1)
+                        .replace("page=1", "pwd=xy").toByteArray(Charsets.ISO_8859_1)
                     output.writeByte(0x82)
                     if (bytes.size < 126) output.writeByte(bytes.size)
                     else {
@@ -230,6 +235,125 @@ class ObserverTest {
                 app.stop()
                 app.session = session
                 app.configure(original)
+            }
+        }
+    }
+
+    @Test
+    fun pluginFindingsAreAutomaticAndEncryptedRecordingsSurviveMemoryDeletion() {
+        val app = ui.activity.application as CapApp
+        val original = app.setup
+        ui.waitUntil(8000) { !app.plugins.busy }
+        org.junit.Assume.assumeTrue(!app.running && app.plugins.items.isEmpty())
+        val raw = app.assets.open("plugins/passive.axplugin").use { it.boundedBytes() }
+        val pkg = inspectPlugin(raw).pkg
+        val disconnected = CountDownLatch(1)
+        var session = ""
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            try {
+                publish(server, disconnected, sensitiveSample = true)
+                pkg.call("install", "Data" to raw.pluginData())
+                pkg.call("enable")
+                ui.runOnIdle {
+                    app.plugins.refresh()
+                    app.session = ""
+                    app.tab = 0
+                    app.selected = ""
+                    app.filterSession = ""
+                    app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
+                }
+                ui.onNodeWithText("抓包选项").performScrollTo().performClick()
+                ui.onNodeWithText("持续抓包").performClick()
+                ui.onNodeWithText("下一次抓包启用").performClick()
+                ui.runOnIdle {
+                    assertEquals(RecordingOptions(), app.recordingOptions)
+                    assertFalse(app.config("debug").has("Recording"))
+                    assertFalse(app.config("guard").has("Recording"))
+                    app.start("debug")
+                }
+                ui.waitUntil(10000) { app.debug && app.viewedRows.any { it.optInt("Code") == 200 && it.str("Scan") == "done" } }
+                session = app.session
+                assertNull(app.recordingOptions)
+                val x = app.viewedRows.single()
+                val issues = x.getJSONArray("Findings")
+                assertEquals("querySecret", issues.getJSONObject(0).str("id"))
+                assertFalse(issues.toString().contains("pwd=xy"))
+                assertEquals(1, Bridge.invoke("health").optInt("Flagged"))
+                ui.onNodeWithText("打点").performClick()
+                ui.onNodeWithText("时间标记 1").assertExists()
+                val marker = app.viewedMoments.single()
+                ui.onNodeWithText("暂停列表").performClick()
+                assertEquals(setOf(x.str("ID")), app.frozenIds)
+                ui.onNodeWithText("恢复列表 +0").performClick()
+                assertNull(app.frozenIds)
+                ui.onNodeWithText("清屏").performClick()
+                ui.runOnIdle {
+                    assertTrue(app.filter.since >= marker.at)
+                    assertEquals(1, app.viewedRows.size)
+                }
+                ui.onNodeWithText("重置").performClick()
+                ui.onNodeWithText("被动检查").performClick()
+                ui.onNodeWithText("有发现的请求").assertExists()
+                ui.onNodeWithText(issues.getJSONObject(0).str("title")).performClick()
+                ui.onNodeWithText("GET  /observed").performClick()
+                ui.waitUntil(5000) { app.selected == x.str("ID") }
+                ui.onNodeWithContentDescription("关闭预览").performClick()
+                ui.onNodeWithContentDescription("返回").performClick()
+                ui.runOnIdle { app.stopCapture() }
+                ui.waitUntil(6000) { !app.running && app.recordingStatus?.count == 1 && !app.recordingStatus!!.closing }
+                ui.onNodeWithText("查看存档发现").performClick()
+                ui.waitUntil(5000) { ui.onAllNodesWithText("匹配 1 / 1 条").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithText("时间标记").performClick()
+                ui.onNodeWithText(marker.label).assertExists()
+                ui.onNodeWithText("所有时间").performClick()
+                ui.onNodeWithText("/observed").performClick()
+                ui.waitUntil(5000) { ui.onAllNodesWithText("存档详情").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithText("被动检查 · 1 项").performClick()
+                ui.onNodeWithText("查看证据").performScrollTo().performClick()
+                ui.onNodeWithText("查询参数").assertExists()
+                ui.onNodeWithText("pwd").assertExists()
+                ui.onNodeWithText("响应").performClick()
+                ui.onNodeWithText("导出正文").assertExists()
+                assertTrue(disconnected.await(3, TimeUnit.SECONDS))
+                val onDisk = File(app.noBackupFilesDir, "recordings/$session")
+                assertTrue(onDisk.isDirectory)
+                for (file in onDisk.listFiles()!!) {
+                    val content = file.readBytes().toString(Charsets.ISO_8859_1)
+                    assertFalse(content.contains("example.test"))
+                    assertFalse(content.contains("pwd=xy"))
+                    assertFalse(content.contains("querySecret"))
+                }
+                Bridge.invoke("delete", "Session" to session)
+                val store = RecordingStore(app)
+                runBlocking {
+                    val items = store.read("recordList").getJSONArray("Items").objects()
+                    assertTrue(items.any { it.str("ID") == session && !it.optBoolean("Active") })
+                    val page = store.read("recordPage", session, "Action" to "issues", "Token" to "observed")
+                    assertEquals(listOf(marker), page.moments())
+                    val row = page.getJSONArray("Rows").objects().single()
+                    assertEquals("/observed", row.str("Path"))
+                    val result = store.read("recordDetail", session, "Rev" to row.getLong("Offset"), "ID" to row.str("ID"))
+                    assertEquals(issues.toString(), result.getJSONObject("Row").getJSONArray("Findings").toString())
+                    assertEquals(4, result.getJSONObject("Stored").getInt("res"))
+                }
+            } finally {
+                ui.runOnIdle {
+                    app.stop()
+                    app.configure(original)
+                    app.selected = ""
+                    app.filterSession = ""
+                    app.session = ""
+                    app.openQueue++
+                    app.recordingOptions = null
+                    app.recordingStatus = null
+                }
+                if (session.isNotEmpty()) {
+                    Bridge.invoke("delete", "Session" to session)
+                    ui.waitUntil(6000) { !Bridge.invoke("recordStatus").optBoolean("Closing") }
+                    runBlocking { app.recordings.read("recordDelete", session) }
+                }
+                pkg.call("remove")
+                ui.runOnIdle { app.plugins.refresh() }
             }
         }
     }

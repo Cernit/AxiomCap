@@ -18,6 +18,11 @@ import org.json.JSONTokener
 @Composable
 internal fun PluginFields(fields: List<Json>, values: Json, change: (Json) -> Unit) {
     fields.forEach { field ->
+        field.optJSONObject("visibleWhen")?.let { condition ->
+            val source = condition.str("field")
+            val selected = values.opt(source) ?: fields.firstOrNull { it.str("id") == source }?.opt("default")
+            if (selected !in condition.getJSONArray("values").pluginStrings()) return@forEach
+        }
         val id = field.str("id")
         val title = field.str("title")
         val value = values.opt(id) ?: field.get("default")

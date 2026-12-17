@@ -15,7 +15,8 @@ internal fun CapApp.httpsHint(): String {
     return when {
         certificate == null -> "正在检测抓包证书…"
         debug && captureSetup.https != https -> "证书状态已变化，重新开始抓包后生效。"
-        https -> "抓包时自动解析支持的 HTTPS 请求和响应。"
+        httpsPolicy.bypass -> "当前设置为全部透传。只展示连接信息。"
+        https -> "证书已就绪。仅在目标应用信任且协议与范围匹配时，才能解析新连接。"
         else -> "HTTPS 加密透传，只显示连接信息。安装有效证书后，下次抓包时自动解析。"
     }
 }
@@ -72,6 +73,7 @@ private fun CertificateSettings(app: CapApp) {
         rememberLauncherForActivityResult(CreateDocument("application/zip")) { export(it, true) }
 
     Note(app.httpsHint())
+    HttpsScopeEditor(app)
     DividerLine()
     Column(Modifier.heightIn(min = 124.dp)) {
         CertificateDetails(app.certificate, checking, ::recheck)

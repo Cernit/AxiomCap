@@ -75,12 +75,12 @@ class PluginTest {
         return app.plugins.enabled.first { it.pkg.id == pkg.id }
     }
 
-    private fun sample(): Json {
+    private fun sample(responseHeaders: String = ""): Json {
         val post = """{"query":"query Basket { items }","variables":{"section":"store"}}"""
         val body = """{"code":420,"message":"sold out","errors":[{"message":"test error"}]}"""
         val data = "POST /graphql?token=hidden HTTP/1.1\r\nHost: shop.example.test\r\n" +
             "Content-Type: application/json\r\nContent-Length: ${post.length}\r\n\r\n$post" +
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n$body"
+            "HTTP/1.1 200 OK\r\n${responseHeaders}Content-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n$body"
         val ref = Bridge.invoke("import", "Action" to "http", "Data" to data.toByteArray().pluginData())
         session = ref.str("Session")
         runBlocking {
@@ -129,6 +129,68 @@ class PluginTest {
         ui.onAllNodesWithText("卸载插件").onLast().performSemanticsAction(SemanticsActions.OnClick)
         waitFor("还没有扩展")
         assertTrue(app.plugins.items.isEmpty())
+    }
+
+    @Test
+    fun localProviderPrefillsOnlyAuthorizedFieldsAndFiltersModes() {
+        sample("Set-Cookie: private=ignore-this\r\nX-Debug: do-not-copy\r\n")
+        ui.runOnIdle { app.filterSession = "" }
+        openPlugins()
+        tap("浏览插件库")
+        tap("本地 Mock")
+        tap("确认安装")
+        tap("设置与范围")
+        ui.onNodeWithText("顺序模式的响应列表（JSON 数组）").assertDoesNotExist()
+        ui.onNodeWithText("查询模式的参数名").assertDoesNotExist()
+        tap("固定响应")
+        tap("按顺序，循环")
+        waitFor("顺序模式的响应列表（JSON 数组）")
+        tap("按顺序，循环")
+        tap("按查询参数")
+        waitFor("查询模式的参数名")
+        ui.onNodeWithText("顺序模式的响应列表（JSON 数组）").assertDoesNotExist()
+        tap("按查询参数")
+        tap("固定响应")
+        tap("从记录填入设置")
+        tap("POST  /graphql?token=hidden")
+        tap("填入")
+        tap("保存设置")
+        waitFor("插件详情")
+        ui.runOnIdle {
+            val p = app.plugins.items.single()
+            assertFalse(p.enabled)
+            assertEquals("POST", p.scope.str("method"))
+            assertEquals("/graphql", p.scope.str("path"))
+            assertEquals("shop.example.test", p.scope.str("host"))
+            assertFalse(p.scope.toString().contains("hidden"))
+            assertTrue(p.values.str("body").contains("sold out"))
+            assertEquals("200", p.values.str("status"))
+            val headers = Json(p.values.str("headers"))
+            assertEquals(setOf("Content-Type", "Cache-Control"), headers.keys().asSequence().toSet())
+            assertEquals("application/json", headers.str("Content-Type"))
+            assertEquals("no-store", headers.str("Cache-Control"))
+        }
+    }
+
+    @Test
+    fun onlyExplicitRecheckReadsAnImportedSession() {
+        install("passive")
+        val imported = sample()
+        ui.runOnIdle {
+            assertFalse(app.viewedRows.single().has("Scan"))
+            assertTrue(app.viewedRows.single().str("Path").contains("hidden"))
+        }
+        runBlocking { withContext(Dispatchers.Main) { app.recheck(session) } }
+        ui.waitUntil(6000) { app.viewedRows.singleOrNull()?.str("Scan") == "done" }
+        val x = Bridge.invoke("detail", "ID" to imported.str("ID"))
+        assertTrue(x.getJSONArray("Findings").objects().any { it.str("id") == "querySecret" })
+        assertFalse(x.getJSONArray("Findings").toString().contains("hidden"))
+        assertTrue(x.getJSONObject("Request").str("URL").contains("hidden"))
+        tap("被动检查")
+        waitFor("查询参数含疑似凭据")
+        tap("查询参数含疑似凭据")
+        waitFor("POST  /graphql")
+        ui.onAllNodesWithText("hidden", substring = true).assertCountEquals(0)
     }
 
     @Test

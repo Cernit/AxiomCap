@@ -191,6 +191,20 @@ class AnalysisTest {
         tap("上游响应")
         waitText("original response")
         ui.onNodeWithText("delivered response").assertDoesNotExist()
+
+        // An explicit passive evidence link must take precedence over both
+        // the selected search version and the default modification summary.
+        val evidence = PreviewRef(edited.str("ID"), initialTab = 2)
+        for (keepSearch in listOf(true, false)) {
+            ui.onNodeWithContentDescription("关闭预览").performClick()
+            sync {
+                if (!keepSearch) app.filter = RecordFilter()
+                app.previewInOrder(evidence, listOf(evidence))
+            }
+            waitText("original response")
+            ui.onNodeWithText("响应").assertIsSelected()
+            ui.onNodeWithText("delivered response").assertDoesNotExist()
+        }
     }
 
     @Test

@@ -59,6 +59,9 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 				x.Note = f.addr() + " · 未解析正文"
 				if f.Protocol == "QUIC" {
 					x.Note = "QUIC 加密透传 · " + f.addr()
+					if r != nil && r.Action == "block" {
+						x.TLSReason = ""
+					}
 				}
 				x.Size = int64(len(packets[0]))
 				x.hit(r)

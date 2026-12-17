@@ -59,6 +59,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun jump(intent: Intent) {
+        TileLaunch.consume(intent)?.let { requested ->
+            if (app.busy || app.debug != (requested == "off")) return
+            app.selected = ""
+            app.filterSession = ""
+            app.tab = 0
+            app.panel = null
+            app.quickAction = requested
+            app.openQueue++
+            return
+        }
         if (intent.getBooleanExtra("askStop", false) && app.debug) {
             app.confirmStop = true
             return
@@ -71,6 +81,7 @@ class MainActivity : ComponentActivity() {
         app.panel = if (guard) Panel.GUARD else null
         app.tab = if (pending) 1 else 0
         app.breakTab = 0
+        app.openChecks = app.debug && !pending && intent.getBooleanExtra("checks", false)
         app.openQueue++
     }
 }
@@ -87,8 +98,10 @@ fun Workspace(app: CapApp) {
     var analysis by rememberSaveable(app.viewedSession, app.openQueue) { mutableStateOf<AnalysisTool?>(null) }
     var importing by rememberSaveable { mutableStateOf(false) }
     val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    var handledQueue by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(app.openQueue) {
-        if (app.openQueue > 0) {
+        if (app.openQueue > 0 && handledQueue != app.openQueue) {
+            handledQueue = app.openQueue
             pickTarget = false
             certificate = false
             filtering = false
@@ -97,6 +110,10 @@ fun Workspace(app: CapApp) {
             rule = null
             importing = false
             app.verifying = null
+            if (app.openChecks) {
+                analysis = AnalysisTool.CHECKS
+                app.openChecks = false
+            }
         }
     }
     val snack = remember { SnackbarHostState() }
@@ -162,6 +179,17 @@ fun Workspace(app: CapApp) {
                 app.message = "开启防护前，请先选择本地 VPN 或 Root 透明代理"
             app.hasVpn && app.targetBackend(mode).requiresVpn -> ask = "vpn"
             else -> authorize()
+        }
+    }
+    LaunchedEffect(app.quickAction) {
+        val action = app.quickAction.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        app.quickAction = ""
+        when {
+            action == "off" && app.debug -> change("off")
+            action != "debug" || app.debug -> Unit
+            !app.canStartCapture -> captureMethod = true
+            app.reviewing -> ask = "restart"
+            else -> change("debug")
         }
     }
     fun openMethod() {
@@ -268,6 +296,10 @@ fun Workspace(app: CapApp) {
     if (captureMethod) CaptureMethodSheet(app) { captureMethod = false }
     if (certificate) CertificateSheet(app) { certificate = false }
     if (importing) ImportSheet(app) { importing = false }
+    if (ask == "restart")
+        Confirm("开始新抓包？", "当前记录可从会话历史继续查看。临时记录可能被新流量移出内存。", "开始抓包", { ask = "" }) {
+            change("debug")
+        }
     if (ask == "vpn")
         Confirm("检测到其他 VPN", "继续授权可能替换现有 VPN，改变网络出口。取消可保留原连接。", "继续授权", { ask = "" }) {
             authorize()

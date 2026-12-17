@@ -1,6 +1,6 @@
 # AxiomCap 插件 API 1
 
-[安装与使用](../README.md#插件) · [随应用提供的五个示例](../plugins) · [验收记录](validation.md#插件)
+[安装与使用](../README.md#插件) · [随应用提供的七个示例](../plugins) · [验收记录](validation.md#插件)
 
 ## 一个可运行的插件
 
@@ -55,7 +55,7 @@ axiom.registerInspector("info", ctx => ({
 - 每个 AxiomCap 实例最多安装 16 个插件，按 `id` 区分。`id` 使用分点小写标识符，至少两段，每段以字母开头，允许数字、下划线和连字符。版本格式为 `1.0.0` 或 `1.0.0-beta.1`。`entry` 默认为 `main.js`。
 - ZIP 文件和解压后总大小各不超过 256 KiB，最多 32 项，包含目录。只放入 `manifest.json`、`.js`、可选的 `settings.json`、`README.md`、`icon.png`。图标最多 256 × 256 像素和 32 KiB。文件名使用 ASCII 字母、数字、点、下划线和连字符，目录用 `/` 分隔，不含隐藏文件、重复路径、父目录、绝对路径、加密文件或符号链接。
 - 包内模块使用相对**包根目录**的完整路径，例如 `const parse = require("lib/query.js")`，子模块通过 `module.exports` 或 `exports` 导出。模块缓存只在本次调用内有效。参见 [GraphQL 助手](../plugins/graphql)。
-- 导入和安装时只校验文件、清单和语法。确认启用时加载入口，检查每个声明是否恰好注册一次。入口顶层只做注册、读取设置和加载包内模块，报文与存储在回调内访问。每次调用均加载全新的 QuickJS 运行时，仅支持同步代码。不要把跨请求数据放在全局变量。
+- 导入和安装时只校验文件、清单和语法。确认启用时加载入口，检查每个声明是否恰好注册一次。入口顶层只做注册、读取设置和加载包内模块，报文与存储在回调内访问。每次调用加载全新的 QuickJS 运行时，仅支持同步代码。自动检查的一次调用可以批量处理多条记录。不要把跨请求数据放在全局变量。
 - 配置或修改范围后自动停用。相同 ID 的新包需要确认替换，上一份包可回退。替换与回退保留用户选择的范围，但不继承设置、私有数据或启用状态。卸载删除包及配置。导出直接复制原始 ZIP 字节，包含源码与包内默认值，请勿将密钥写进包。
 - 在应用进程内执行，JS 堆上限 8 MiB，单次 JS 执行上限 150 ms。没有文件系统、定时器、网络客户端、Android 反射或外部模块加载接口。仅使用可信来源的代码，尤其是可以改写流量或保存数据的插件。
 
@@ -72,16 +72,18 @@ axiom.registerInspector("info", ctx => ({
 | `tools` | `registerTool` | 独立工具，接收 `ctx.params` 所在的上下文对象，返回面板 |
 | `analyzers` | `registerAnalyzer` | 需 `session.read`，接收含 `rows` 的上下文，返回面板 |
 | `exporters` | `registerExporter` | 需 `session.read`，接收含 `rows` 的上下文，返回 UTF-8 文本。用户预览后选择保存位置。扩展项的 `extension` 可选 `txt`、`json`、`csv`、`md`、`xml` 或 `yaml` |
+| `passive` | `registerPassive` | 需 `passive.run`。收到单条记录的只读视图，返回清单中的风险规则 ID 数组。本组最多一项 |
+| `responders` | `registerResponder` | 需 `response.provide`。在请求转发前提供本地响应，本组最多一项 |
 | `request` | `registerRequest` | 需 `request.write`，修改 `ctx.request`。本组最多一项 |
 | `response` | `registerResponse` | 需 `response.write`，修改 `ctx.response`。本组最多一项 |
 
 ### 记录与权限
 
-`scope` 可包含 `app`（包名）、`host`（精确主机或 IP，无端口）、`method`（HTTP 方法）、`path`（以 `/` 开头的编码路径，不含查询串）。按原始请求匹配，留空表示不限，多个条件需同时满足。清单给出初始值，用户可在设置中调整。此范围对详情、标签、会话摘要和实时改写生效。手动提交的编解码输入、独立工具表单与会话范围无关。
+`scope` 可包含 `app`（包名）、`host`（精确主机或 IP，无端口）、`method`（HTTP 方法）、`path`（以 `/` 开头的编码路径，不含查询串）。按原始请求匹配，留空表示不限，多个条件需同时满足。清单给出初始值，用户可在设置中调整。此范围对详情、标签、会话摘要、自动检查、本地应答和实时改写生效。本地应答在启用时要求非空主机。手动提交的编解码输入、独立工具表单与会话范围无关。
 
 记录回调的 `ctx` 和会话分析、导出的 `ctx.rows[]` 都有摘要字段 `app`、`host`、`protocol`、`method`、`path`、`status`、`duration`（毫秒）、`size`、`at`（Unix 毫秒）、`partial`。`path` 去掉查询串。`status` 是原始上游状态，未取得响应时为 0。`rows` 取当前会话已加载、符合插件范围的全部记录摘要，包含连接记录，不套用界面筛选，不附加头部或正文。
 
-详情、标签、请求和响应回调还可访问 `ctx.request` 和 `ctx.response`。没有对应报文时为 `null`。使用原始请求和上游响应，包含 `method` 或 `status`，分析视图还包含 `partial`。附加字段必须在 `permissions` 中声明。引擎按允许的字段构造输入，写权限不附赠读取权限。
+详情、标签、被动检查、本地应答、请求和响应回调还可访问 `ctx.request` 和 `ctx.response`。没有对应报文时为 `null`。使用原始请求和上游响应，包含 `method` 或 `status`，分析视图还包含 `partial`。附加字段必须在 `permissions` 中声明。引擎按允许的字段构造输入，写权限不附赠读取权限。
 
 | 权限 | 允许的操作 |
 | --- | --- |
@@ -89,11 +91,76 @@ axiom.registerInspector("info", ctx => ({
 | `request.headers.read`、`response.headers.read` | 读取对应 `headers`。头名小写，单值为字符串，多值为字符串数组。Cookie、Authorization 等常见敏感头和传输字段由引擎保留 |
 | `request.body.read`、`response.body.read` | 读取对应 `body`。完整 UTF-8 文本可读，压缩响应尝试解压，二进制、压缩请求、不完整或超限正文为 `null`。详情分析另有完整原始字节的 `bodyBase64` |
 | `request.write`、`response.write` | 在相应回调中改写方法或状态码。完整 URL、头部、文本正文的改写另需对应读取权限 |
+| `passive.run` | 对符合范围的原始 HTTP 交换自动执行只读检查。URL、头部和正文仍由各自的权限控制 |
+| `headers.metadata` | 读取 `message.metadata.present` 中非空敏感头的名称及 `message.metadata.cookies` 的属性布尔值。不会提供 Cookie 的名、值、路径或域 |
+| `response.provide` | 直接生成本地响应，不向上游发送该 HTTP 请求 |
 | `session.read` | 在会话分析和导出时查看匹配范围内的摘要列表 |
 | `storage` | 使用 `axiom.storage`。插件私有数据可跨重启保留，只能在独立工具、会话分析和详情分析中写入 |
 | `session.storage` | 在当前抓包会话中使用 `axiom.session`。实时改写可以写入，属于该会话的分析回调可以读取。停用、切换会话或停止抓包时清空 |
 
 编解码操作只接收当前输入。第一个参数和 `ctx.text` 是 UTF-8 文本，无法解码时为 `null`，`ctx.base64` 始终提供原始字节的标准 Base64。单步输入输出各最多 256 KiB。会话文本导出上限也是 256 KiB。源码、参数、上下文与数据编码后的总 VM 输入及输出各有 1 MiB 上限。
+
+### 被动检查
+
+[被动安全检查示例](../plugins/passive) 实现了抓包时的自动检查。交互参考 [Burp 的实时被动任务](https://portswigger.net/burp/documentation/desktop/running-scans/live-tasks)。可对照 OWASP 的[查询字符串信息暴露](https://community.owasp.org/vulnerabilities/Information_exposure_through_query_strings_in_url)和[会话管理指南](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)核实 URL 与 Cookie 线索。
+
+下面的清单片段声明一项只需要摘要信息的检查。规则和识别逻辑都随插件安装，卸载不改变引擎的网络行为。
+
+```json
+{
+  "permissions": ["passive.run"],
+  "contributes": {
+    "passive": [{
+      "id": "transport",
+      "title": "检查传输协议",
+      "issues": [{
+        "id": "plain",
+        "title": "明文 HTTP",
+        "severity": "low",
+        "confidence": "certain",
+        "location": "request.url",
+        "evidence": "原始请求地址使用 HTTP。",
+        "advice": "核对环境，在生产服务使用 HTTPS。"
+      }]
+    }]
+  }
+}
+```
+
+```js
+axiom.registerPassive("transport", ctx => ctx.scheme === "http" ? ["plain"] : []);
+```
+
+- `ctx.scheme` 从原始请求的 HTTP 地址提取。发出请求时可能尚无响应，后续到达的响应会触发更新。每次返回这条记录**当前完整的发现列表**。同一规则重复返回会去重。规则条数 1 至 32，标题、静态证据、建议分别不超过 64、200、240 个字符。
+- `severity` 取 `high`、`medium`、`low`、`info`。`confidence` 取 `certain`、`firm`、`tentative`。`location` 取 `request.url`、`request.headers`、`request.body`、`response.headers` 或 `response.body`。引擎仅接受已声明的 ID，不允许把动态字段原值拼进证据、通知或标签。单条记录合并各插件的发现，按级别保留前 24 项。
+- `headers.metadata` 独立授权。每侧最多提供 64 组有效 Set-Cookie 属性，字段为 `secure`、`httpOnly`、`sameSite`、`sameSiteNone`。常见敏感头的原值仍由宿主保管。正文与 URL 可能含敏感信息，启用前请核对作用范围。
+- 检查线程与实时修改、手动工具分开。最多排队 512 个任务，按记录 ID 合并阶段更新，合并相同会话和插件集合的一批记录，每批最多 12 条，按约 128 KiB 的记录成本分批，压缩正文在受限解压后按实际大小再分组，大记录单独执行。网络路径无需等待检查完成。载入较多插件、超时或超过队列时，界面会标明未完成。持续抓包最多额外保留 8 MiB 的待检查淘汰记录，完成后只写回该存档。
+- 自动检查仅用于新抓到的 HTTP 交换，包括旁路已还原的明文。日常防护、加载存档、导入和独立重放不会触发。手动重查只处理会话已加载、符合范围的原始记录。停用插件会停止新任务并丢弃未发布的结果，已记录的发现仍可查看。
+
+### 本地应答
+
+[本地 Mock 示例](../plugins/local-mock) 在插件内实现固定返回、顺序、循环、查询参数匹配以及模板校验。宿主根据已授权范围选择首个应答插件，为每次匹配分配从 1 开始的会话内 `ctx.sequence`。序号按匹配顺序分配，弱网中断和取消也占用序号。
+
+```json
+{
+  "scope": {"host": "api.example.test", "method": "GET", "path": "/items"},
+  "permissions": ["response.provide"],
+  "contributes": {"responders": [{"id": "example", "title": "本地返回测试数据"}]}
+}
+```
+
+```js
+axiom.registerResponder("example", ctx => ({
+  status: 200,
+  headers: {"Content-Type": "application/json", "Cache-Control": "no-store"},
+  body: JSON.stringify({attempt: ctx.sequence}),
+  delayMs: 200
+}));
+```
+
+- 支持 200 至 599 的状态码，暂不支持 206。204、205、304 必须没有正文，HEAD 不交付正文。最多 64 个单值响应头，禁止传输控制头和保留的敏感头。正文为 UTF-8 文本，最多 64 KiB。延迟 0 至 30000 毫秒，由宿主在 JS 返回后执行。
+- 精确匹配原始请求的应用、主机、方法、编码路径。空路径覆盖主机所有接口。阻断先执行。本地应答命中后不进入请求或响应断点、改写、上游转发或备用插件。插件繁忙、返回格式不合法或执行失败会返回本地错误，客户端取消则结束交付。清单授权只对可控代理中的可解析 HTTP 生效。
+- 选「从记录填入设置」后用户需明确确认。设置中的 `sample` 可填 `response.status`、`response.body` 或 `response.headers`，只支持文本字段。正文需为完整可读文本且不超过 4 KiB。头部只复制 Content-Type，另设 Cache-Control 为 no-store。匹配路径移除查询串。导出的插件包不含个人设置。
 
 ### 实时改写
 
@@ -120,6 +187,8 @@ axiom.registerRequest("page", ctx => {
   {"id":"mode","title":"模式","type":"select","options":["完整","简要"]}
 ]
 ```
+
+字段可用 `"visibleWhen":{"field":"mode","values":["完整"]}` 限定显示条件。只能引用表单中前置、无条件的下拉列表和已声明选项。隐藏时保留用户设置，插件应自行按模式读取。
 
 每组最多 16 项。文本每项最多 4 KiB，下拉列表 1 至 16 项。省略 `default` 时采用 `false`、空字符串或首个选项。设置通过 `axiom.settings.get("field")` 获取，本次表单通过 `ctx.params.content` 获取。带输入的工具在用户点「运行」后执行，没有输入的工具在打开时执行。
 

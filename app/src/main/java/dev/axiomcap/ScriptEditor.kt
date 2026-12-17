@@ -292,13 +292,13 @@ internal fun ScriptEditor(
 }
 
 @Composable
-internal fun ScriptSamples(app: CapApp, close: () -> Unit, select: (String) -> Unit) {
+internal fun ScriptSamples(app: CapApp, close: () -> Unit, title: String = "试跑数据", select: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     val records = app.rows.filter { x ->
         x.str("Method").isNotBlank() &&
             listOf("Path", "Host", "Method", "App").any { x.str(it).contains(query.trim(), true) }
     }
-    Sheet("试跑数据", close, scrollable = false) {
+    Sheet(title, close, scrollable = false) {
         InfoRow("内置样本", "GET  /v2/items", mono = true) { select("") }
         Gap(10)
         Search(query, "搜索内存中的 HTTP 记录", Modifier.gutter()) { query = it }

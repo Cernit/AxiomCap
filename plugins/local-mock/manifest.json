@@ -1,0 +1,21 @@
+{
+  "id":"dev.axiomcap.local-mock",
+  "name":"本地 Mock",
+  "version":"1.0.0",
+  "apiVersion":1,
+  "author":"AxiomCap",
+  "description":"直接在手机上返回测试响应，命中后不转发。可按查询参数选取响应，或在一次抓包内依次返回多种结果。请先设置精确主机与接口。",
+  "scope":{"host":"shop.example.test","method":"GET","path":"/v2/items"},
+  "permissions":["response.provide","request.url.read"],
+  "settings":[
+    {"id":"mode","title":"返回方式","type":"select","options":["固定响应","按顺序，最后一项重复","按顺序，循环","按查询参数"]},
+    {"id":"status","sample":"response.status","title":"状态码","type":"text","default":"200"},
+    {"id":"delay","title":"延迟毫秒（0 至 30000）","type":"text","default":"0"},
+    {"id":"headers","sample":"response.headers","title":"响应头（JSON 对象）","type":"multiline","default":"{\"Content-Type\":\"application/json; charset=utf-8\",\"Cache-Control\":\"no-store\"}"},
+    {"id":"body","sample":"response.body","title":"响应正文（固定或默认）","type":"multiline","default":"{\"code\":0,\"items\":[]}"},
+    {"id":"steps","visibleWhen":{"field":"mode","values":["按顺序，最后一项重复","按顺序，循环"]},"title":"顺序模式的响应列表（JSON 数组）","type":"multiline","default":"[{\"status\":503,\"body\":{\"message\":\"busy\"}},{\"status\":200,\"delayMs\":250,\"body\":{\"items\":[]}}]"},
+    {"id":"key","visibleWhen":{"field":"mode","values":["按查询参数"]},"title":"查询模式的参数名","type":"text","default":"page"},
+    {"id":"cases","visibleWhen":{"field":"mode","values":["按查询参数"]},"title":"参数值对应的响应（JSON 对象）","type":"multiline","default":"{\"2\":{\"status\":404,\"body\":{\"message\":\"missing\"}}}"}
+  ],
+  "contributes":{"responders":[{"id":"local","title":"按场景返回测试响应"}]}
+}

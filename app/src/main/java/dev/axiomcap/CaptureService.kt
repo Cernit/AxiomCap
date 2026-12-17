@@ -15,26 +15,32 @@ class CaptureService : VpnService() {
 
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
     private val handler = Handler(Looper.getMainLooper())
+    private val floating by lazy { FloatingControls(app) }
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "axiomcap-capture").apply { isDaemon = true }
     }
     private var lastPending = -1
     private var lastWaiting = false
+    private var lastReport = ""
+    private var lastMarks = 0
+    private val markCount get() = if (app.debug) app.moments[app.session]?.size ?: 0 else 0
     private var active = false
     @Volatile private var destroyed = false
     private var verifyTicks = 0
     @Volatile private var verifyingRoot = false
 
-    private fun notice(n: Int, waiting: Boolean = false): Notification {
+    private fun notice(n: Int, waiting: Boolean = false, report: String = ""): Notification {
         val jump =
             Intent(this, MainActivity::class.java)
                 .putExtra("pending", n > 0)
                 .putExtra("guard", app.guarding)
                 .putExtra("capture", app.debug)
+                .putExtra("checks", n == 0 && report.isNotEmpty())
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val subtitle =
             when {
                 n > 0 -> "点按处理，超时将终止"
+                report.isNotEmpty() -> report
                 app.guarding -> app.guardTarget.ifBlank { "全部应用（不含自身）" }
                 else -> "${app.captureSetup.backendLabel} · ${app.captureSetup.scope}"
             }
@@ -43,7 +49,7 @@ class CaptureService : VpnService() {
             .setContentTitle(
                 when {
                     n > 0 -> "$n 个断点等待处理"
-                    app.debug -> "AxiomCap · 抓包中"
+                    app.debug -> "AxiomCap · 抓包中" + if (markCount > 0) " · 已打点 $markCount 次" else ""
                     else -> "AxiomCap · 日常防护"
                 }
             )
@@ -51,6 +57,12 @@ class CaptureService : VpnService() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(PendingIntent.getActivity(this, 1, jump, flags))
+            .apply {
+                if (app.debug) addAction(Notification.Action.Builder(null, "打点",
+                    PendingIntent.getService(this@CaptureService, 5,
+                        Intent(this@CaptureService, CaptureService::class.java).setAction("mark")
+                            .putExtra("session", app.session), flags)).build())
+            }
             .addAction(
                 Notification.Action.Builder(
                         null,
@@ -87,6 +99,7 @@ class CaptureService : VpnService() {
                 val health = Bridge.invoke("health")
                 val backend = app.activeBackend
                 app.skippedEvents = health.optInt("Skipped")
+                if (app.debug) app.recordingStatus = health.optJSONObject("Recording")?.asRecordingStatus()
                 if (!health.optBoolean("Healthy")) {
                     app.message = health.str("Issue").ifEmpty {
                         "${Backend.from(backend).label}已断开，停止处理流量"
@@ -121,12 +134,24 @@ class CaptureService : VpnService() {
                         }
                     }
                 }
+                floating.update(health)
                 val count = health.optInt("Pending")
                 val waiting = count > 0
                 val n = if (app.pendingAlerts) count else 0
-                if (n != lastPending || lastWaiting != waiting) {
+                val flagged = health.optInt("Flagged")
+                val high = health.optInt("High")
+                val disk = app.recordingStatus?.takeIf { app.debug && it.id == app.session }
+                val report = when {
+                    disk != null && (disk.high > high || disk.flagged > flagged && disk.high >= high) ->
+                        "持续抓包 · ${disk.flagged} 条有发现 · 含高风险 ${disk.high} 条"
+                    flagged > 0 -> "被动检查 · $flagged 条有发现" + if (high > 0) " · 含高风险 $high 条" else ""
+                    else -> ""
+                }
+                if (n != lastPending || lastWaiting != waiting || lastReport != report || lastMarks != markCount) {
+                    lastMarks = markCount
                     lastWaiting = waiting
-                    notifications.notify(41, notice(n, waiting))
+                    notifications.notify(41, notice(n, waiting, report))
+                    lastReport = report
                     lastPending = n
                 }
                 handler.postDelayed(this, if (app.debug) 650L else 15000L)
@@ -135,6 +160,12 @@ class CaptureService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        if (action == "mark") {
+            if (app.debug && !app.busy && intent.getStringExtra("session") == app.session) {
+                app.markMoment()?.let { floating.feedback("打点成功") }
+            } else if (!app.running && !app.busy) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (app.busy && (action == "end" || action == "off")) return START_NOT_STICKY
         val mode =
             when (action) {
@@ -165,6 +196,7 @@ class CaptureService : VpnService() {
         val wasGuard = app.guarding
         val restoring = mode == "guard" && app.debug && app.resumeGuard
         val targetConfig = app.config(mode)
+        val recording = if (mode == "debug") app.recordingOptions else null
         val fallbackGuardConfig = if (wasGuard && mode == "debug") app.config("guard") else null
         val ca = if (targetConfig.optBoolean("HTTPS")) app.certificate?.ca?.encoded else null
         notifications.createNotificationChannel(
@@ -183,15 +215,23 @@ class CaptureService : VpnService() {
             try {
                 // Stop collecting before waiting for guard authorization.
                 if (restoring && app.activeBackend == Backend.ECAPTURE.id) app.closeRootSession()
-                val (session, backend) = activateConfig(targetConfig, ca)
+                val (session, backend) = try {
+                    if (recording != null) targetConfig.put("Recording", app.recordings.config(recording))
+                    activateConfig(targetConfig, ca)
+                } finally {
+                    targetConfig.remove("Recording")
+                }
                 handler.post {
                     if (destroyed) return@post
+                    if (mode != "debug") floating.hide()
                     app.activated(mode, session, backend)
                     if (mode == "guard") app.restoreFailed = false
                     if (restoring) app.message = "日常防护已恢复"
                     startForeground(41, notice(0))
                     active = true
                     lastPending = 0
+                    lastReport = ""
+                    lastMarks = 0
                     lastWaiting = false
                     verifyTicks = 0
                     handler.removeCallbacks(monitor)
@@ -345,6 +385,7 @@ class CaptureService : VpnService() {
     }
 
     private fun finishCapture() {
+        floating.hide()
         active = false
         handler.removeCallbacks(monitor)
         if (app.hasRootSession()) {
@@ -375,6 +416,7 @@ class CaptureService : VpnService() {
 
     override fun onDestroy() {
         destroyed = true
+        floating.hide()
         active = false
         worker.shutdownNow()
         handler.removeCallbacks(monitor)

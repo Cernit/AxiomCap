@@ -140,7 +140,8 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	case <-time.After(300 * time.Millisecond):
 	}
 	c, session, active := e.config()
-	if active == ctx && ctx.Err() == nil && ca != nil && c.debugHTTPS(f) && ch.offers(http3.NextProtoH3) &&
+	f.TLSReason = c.tlsDecision(f, ca, ch.offers(http3.NextProtoH3))
+	if active == ctx && ctx.Err() == nil && f.TLSReason == "" &&
 		c.match(f, nil, 0, "block") == nil {
 		endpoint.committed.Store(true)
 	}
@@ -161,6 +162,7 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	if err != nil {
 		if ctx.Err() == nil {
 			x := e.record(f, session)
+			x.TLSReason = "handshake"
 			x.State, x.Note = "握手失败", "检查测试应用证书信任与 HTTP/3 协商 · "+err.Error()
 			e.put(x)
 		}

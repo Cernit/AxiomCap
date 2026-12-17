@@ -364,6 +364,75 @@ class WorkspaceTest {
     }
 
     @Test
+    fun networkAndHttpsOptionsAreScopedToDebugCapture() {
+        val app = ui.activity.application as CapApp
+        val original = app.setup
+        val originalPolicy = app.httpsPolicy
+        val originalNetwork = app.networkProfile
+        val originalRecording = app.recordingOptions
+        fun fill(field: String, value: String) {
+            ui.onNodeWithContentDescription(field).performScrollTo().performTextReplacement(value)
+            androidx.test.espresso.Espresso.closeSoftKeyboard()
+        }
+        try {
+            ui.runOnIdle {
+                app.stop()
+                app.session = ""
+                app.selected = ""
+                app.filterSession = ""
+                app.tab = 0
+                app.configure(Setup("vpn"))
+                app.updateHttpsPolicy(HttpsPolicy())
+                app.updateNetworkProfile(null)
+            }
+            ui.onNodeWithText("HTTPS").performScrollTo().performClick()
+            ui.onNodeWithText("HTTPS 解析范围").performScrollTo().performClick()
+            fill("仅尝试解析的域名", "*.Example.Test.\n*.example.test")
+            fill("始终透传的域名", "private.example.test")
+            ui.onNodeWithText("保存范围").performScrollTo().performClick()
+            assertEquals(HttpsPolicy(false, listOf("*.example.test"), listOf("private.example.test")), app.httpsPolicy)
+            ui.onNodeWithContentDescription("关闭").performClick()
+            ui.onNodeWithText("抓包选项").performScrollTo().performClick()
+            ui.onNodeWithText("弱网模拟").performClick()
+            ui.onNodeWithText("下次抓包应用").performClick()
+            ui.onNodeWithText("请选择单个应用或指定测试主机").assertIsDisplayed()
+            assertNull(app.networkProfile)
+            fill("精确主机名或 IP", "api.example.test")
+            fill("方法", "get")
+            fill("精确路径，如 /items", "/items")
+            ui.onNodeWithText("高延迟").performClick()
+            ui.onNodeWithText("下次抓包应用").performClick()
+            ui.onNodeWithText("确认启用").performClick()
+            ui.waitUntil(5000) { app.networkProfile != null }
+            ui.runOnIdle {
+                val capture = app.config("debug")
+                assertEquals("private.example.test", capture.getJSONObject("TLS").getJSONArray("Exclude").getString(0))
+                val network = capture.getJSONObject("Network")
+                assertEquals("api.example.test", network.str("Host"))
+                assertEquals("/items", network.str("Path"))
+                assertEquals("GET", network.str("Method"))
+                assertEquals(1500, network.optInt("DelayMs"))
+                assertFalse(app.config("guard").has("Network"))
+                assertFalse(app.config("guard").has("TLS"))
+                app.recordingOptions = RecordingOptions()
+                app.configure(Setup("vpn", target = "dev.axiomcap.probe"))
+                assertNull(app.networkProfile)
+                assertNull(app.recordingOptions)
+                assertEquals(1, app.httpsPolicy.only.size)
+                app.configure(Setup("ecapture"))
+                assertFalse(app.config("debug").has("TLS"))
+            }
+        } finally {
+            ui.runOnIdle {
+                app.configure(original)
+                app.updateHttpsPolicy(originalPolicy)
+                app.updateNetworkProfile(originalNetwork)
+                app.recordingOptions = originalRecording
+            }
+        }
+    }
+
+    @Test
     fun settingsRequiresPickerConfirmationAndUnifiesHomeNavigation() {
         val app = ui.activity.application as CapApp
         val original = app.setup
@@ -445,7 +514,7 @@ class WorkspaceTest {
             assertEquals("", prefs.getString("target", "missing"))
             assertEquals("tproxy", prefs.getString("backend", "missing"))
             assertFalse(prefs.contains("https"))
-            ui.onNodeWithText(if (https) "可抓取内容" else "加密透传").assertIsDisplayed()
+            ui.onNodeWithText(if (https) "证书就绪 · 尝试解析" else "加密透传").assertIsDisplayed()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
             ui.runOnIdle { app.configure(vpn.copy(backend = "lab")) }

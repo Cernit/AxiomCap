@@ -20,6 +20,8 @@ internal val pluginKinds = linkedMapOf(
     "exporters" to "会话导出",
     "request" to "请求改写",
     "response" to "响应改写",
+    "passive" to "被动检查",
+    "responders" to "本地应答",
 )
 
 internal val pluginPermissions = mapOf(
@@ -30,6 +32,9 @@ internal val pluginPermissions = mapOf(
     "response.body.read" to "读取响应正文",
     "request.write" to "自动改写请求",
     "response.write" to "自动改写响应",
+    "passive.run" to "抓包时自动检查匹配的 HTTP 记录并报告发现",
+    "headers.metadata" to "读取敏感头是否存在和 Cookie 属性，不含原值",
+    "response.provide" to "直接返回本地响应，命中后不会发送到上游",
     "session.read" to "读取当前会话范围内的记录摘要",
     "storage" to "在本机保存插件私有数据",
     "session.storage" to "在本次抓包中跨请求共享数据",
@@ -51,7 +56,7 @@ internal class PluginPackage(data: Json) {
     val initialScope = manifest.getJSONObject("scope")
     val kinds = pluginKinds.keys.filter { (manifest.getJSONObject("contributes").optJSONArray(it)?.length() ?: 0) > 0 }
     val features = kinds.joinToString(" · ") { pluginKinds.getValue(it) }
-    val rewrites = "request" in kinds || "response" in kinds
+    val rewrites = "request" in kinds || "response" in kinds || "responders" in kinds
     val usesRecords = kinds.any { it !in listOf("encoders", "decoders", "tools") }
     fun entries(kind: String) = manifest.getJSONObject("contributes").optJSONArray(kind)?.objects().orEmpty()
 }

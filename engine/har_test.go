@@ -417,3 +417,43 @@ func TestHARImportLimitsAndMalformedEntries(t *testing.T) {
 		}
 	}
 }
+
+func TestHARSamplePassiveReviewRequiresExplicitAction(t *testing.T) {
+	e := newEngine()
+	pluginCall(t, e, installTestPlugin(t, e, bundled(t, "passive")))
+	// Importing a second session while capturing must never authorize an
+	// automatic review or let findings escape into the live notification.
+	e.switchMode(Config{Mode: "debug"})
+	defer e.switchMode(Config{Mode: "off"})
+	report := commitHAR(t, e, sampleHAR(t))
+	rows, err := e.harRows(command{Session: report.Session})
+	if err != nil || len(rows) != 6 {
+		t.Fatal(err, len(rows))
+	}
+	for _, x := range rows {
+		if x.Scan != "" || x.Findings != nil {
+			t.Fatal("automatic access to imported row", x.ID)
+		}
+	}
+	if _, err := e.recheck(report.Session); err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range rows {
+		x := waitFor(t, e, func(x Exchange) bool { return x.ID == row.ID && x.Scan == "done" })
+		want := ""
+		if i == 0 {
+			want = "cookiePlain,cookieScript"
+		}
+		if got := strings.Join(fieldIDs(x), ","); got != want {
+			t.Fatal(i, got, want)
+		}
+		raw, _ := json.Marshal(x.Findings)
+		if bytes.Contains(raw, []byte("sample-only")) || x.CanReplay {
+			t.Fatal("private value or replay leaked")
+		}
+	}
+	status, err := e.execute(command{Op: "health"}, nil)
+	if err != nil || status.(map[string]any)["Flagged"] != 0 {
+		t.Fatal(status, err)
+	}
+}

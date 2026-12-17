@@ -225,6 +225,11 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
             else if (groups.firstOrNull()?.offline == true) 2 else 1
         )
     }
+    var recordings by rememberSaveable { mutableStateOf(false) }
+    if (recordings) {
+        RecordingsPage(app) { recordings = false }
+        return
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var want by rememberSaveable { mutableStateOf("") }
     var id by rememberSaveable { mutableStateOf("") }
@@ -243,6 +248,7 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
             .let { if (sort) it.reversed() else it }
     Column {
         AppBar("会话历史") {
+            Link("持续抓包", Active) { recordings = true }
             TinyButton(Glyph.Import, "导入明文记录", onClick = importSample)
             TinyButton(Glyph.EllipsisVertical, "历史选项") { want = "选项" }
         }
@@ -368,7 +374,8 @@ fun exportCopy(source: ByteArray, mask: Boolean, includeComments: Boolean = fals
     val archive = Json(String(source))
     val rows = archive.getJSONArray("Rows").objects()
     val preview = linkedSetOf<String>()
-    val comments = rows.count { it.str("Comment").isNotEmpty() }
+    val comments = rows.count { it.str("Comment").isNotEmpty() } + (archive.optJSONArray("Moments")?.length() ?: 0)
+    if (!includeComments) archive.remove("Moments")
     if (!includeComments) rows.forEach { it.remove("Comment") }
     for (row in rows) for (key in listOf("Request", "Response", "Sent", "Delivered")) {
         val message = row.optJSONObject(key) ?: continue
@@ -453,7 +460,8 @@ private fun ExportSheet(app: CapApp, id: String, close: () -> Unit) {
             Section("包含备注", "${copy?.comments} 条") {
                 Toggle(includeComments, "包含备注", !busy) { includeComments = it }
             }
-            if (includeComments) Note("备注将按原文导出，请先核对敏感信息。", true)
+            if (includeComments) Note("备注和时间标记将按原文导出，请先核对敏感信息。", true)
+            else Note("默认移除备注和时间标记。")
         }
         Gap(12)
         Section("遮盖敏感头部和尾部字段") { Toggle(mask, "遮盖敏感头", !busy) { mask = it } }

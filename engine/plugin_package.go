@@ -50,12 +50,21 @@ func (s pluginScope) validate() error {
 	return checkScope(s.rule("request"))
 }
 
+// Only an earlier, unconditional select can drive visibility. Conditions
+// never evaluate plugin code or change the values sent to the sandbox.
+type fieldVisibility struct {
+	Field  string   `json:"field"`
+	Values []string `json:"values"`
+}
+
 type pluginField struct {
-	ID      string   `json:"id"`
-	Title   string   `json:"title"`
-	Type    string   `json:"type"`
-	Options []string `json:"options,omitempty"`
-	Default any      `json:"default"`
+	VisibleWhen *fieldVisibility `json:"visibleWhen,omitempty"`
+	ID          string           `json:"id"`
+	Title       string           `json:"title"`
+	Type        string           `json:"type"`
+	Options     []string         `json:"options,omitempty"`
+	Default     any              `json:"default"`
+	Sample      string           `json:"sample,omitempty"`
 }
 
 type contribution struct {
@@ -63,6 +72,7 @@ type contribution struct {
 	Title     string        `json:"title"`
 	Fields    []pluginField `json:"fields,omitempty"`
 	Extension string        `json:"extension,omitempty"`
+	Issues    []issueSpec   `json:"issues,omitempty"`
 }
 
 type pluginManifest struct {
@@ -121,6 +131,23 @@ func validateFields(fields []pluginField) error {
 			return errors.New("表单字段名称或 ID 无效、重复")
 		}
 		seen[f.ID] = true
+		if condition := f.VisibleWhen; condition != nil {
+			n := slices.IndexFunc(fields[:i], func(prev pluginField) bool {
+				return prev.ID == condition.Field && prev.Type == "select" && prev.VisibleWhen == nil
+			})
+			if n < 0 || len(condition.Values) == 0 || len(condition.Values) > 16 {
+				return errors.New("显示条件必须引用前面的下拉列表并指定选项")
+			}
+			for j, v := range condition.Values {
+				if !slices.Contains(fields[n].Options, v) || slices.Contains(condition.Values[:j], v) {
+					return errors.New("显示条件包含未知或重复的选项")
+				}
+			}
+		}
+		if f.Sample != "" && (f.Type != "text" && f.Type != "multiline" ||
+			!slices.Contains([]string{"response.status", "response.body", "response.headers"}, f.Sample)) {
+			return errors.New("样本来源或字段类型无效")
+		}
 		if f.Type == "select" {
 			if len(f.Options) == 0 || len(f.Options) > 16 {
 				return errors.New("下拉列表须有 1 至 16 个选项")
@@ -190,7 +217,8 @@ func (m *pluginManifest) validate(files map[string]string) error {
 	for i, p := range m.Permissions {
 		switch p {
 		case "request.url.read", "request.headers.read", "response.headers.read", "request.body.read", "response.body.read",
-			"request.write", "response.write", "session.read", "storage", "session.storage":
+			"request.write", "response.write", "session.read", "storage", "session.storage",
+			"passive.run", "headers.metadata", "response.provide":
 		default:
 			return errors.New("包含未知权限")
 		}
@@ -202,6 +230,17 @@ func (m *pluginManifest) validate(files map[string]string) error {
 	for kind, items := range m.Contributes {
 		switch kind {
 		case "inspectors", "annotations", "decoders", "encoders", "tools":
+		case "passive":
+			if len(items) != 1 || !m.allows("passive.run") {
+				return errors.New("自动检查需声明一个处理器与 passive.run 权限")
+			}
+			if err := validateIssues(items[0].Issues); err != nil {
+				return err
+			}
+		case "responders":
+			if len(items) != 1 || !m.allows("response.provide") {
+				return errors.New("本地应答需声明一个处理器与 response.provide 权限")
+			}
 		case "analyzers", "exporters":
 			if !m.allows("session.read") {
 				return errors.New("会话分析与导出须声明 session.read")
@@ -216,6 +255,9 @@ func (m *pluginManifest) validate(files map[string]string) error {
 		seen := map[string]bool{}
 		for i := range items {
 			item := &items[i]
+			if item.Issues != nil && kind != "passive" {
+				return errors.New("只有自动检查可以声明 issues")
+			}
 			if item.Title == "" {
 				item.Title = item.ID
 			}

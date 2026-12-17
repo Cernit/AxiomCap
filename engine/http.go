@@ -134,13 +134,16 @@ func (e *Engine) transport(dest string, major int, secure bool) *http.Transport 
 // For known short messages read before forwarding. Unknown-length and large
 // messages are forwarded incrementally, retaining a bounded preview only.
 type preview struct {
+	tail *bodyTail
 	data []byte
 	n    int64
 }
 
 func (p *preview) Write(b []byte) (int, error) {
 	p.n += int64(len(b))
-	p.data = append(p.data, b[:min(len(b), bodyLimit-len(p.data))]...)
+	n := min(len(b), bodyLimit-len(p.data))
+	p.data = append(p.data, b[:n]...)
+	p.tail.add(b[n:])
 	return len(b), nil
 }
 func (p *preview) finish(m *Message, failed bool) *Message {
@@ -165,6 +168,9 @@ func (u *upload) Read(b []byte) (int, error) {
 	defer u.mu.Unlock()
 	_, _ = u.captured.Write(b[:n])
 	u.eof = err == io.EOF
+	if err != nil || (u.out != nil && u.out.ContentLength >= 0 && u.captured.n == u.out.ContentLength) {
+		u.captured.tail.flush()
+	}
 	if u.eof && u.in != nil && u.out.Trailer != nil {
 		// Transport can have copied the request before the last body read.
 		// Populate its existing, pre-announced map, including for HTTP/1.1.
@@ -280,6 +286,59 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 			fail("不支持的隧道", 501, "无法将 CONNECT 作为普通请求转发")
 			return
 		}
+		var provider *pluginBinding
+		var seq uint64
+		if active && c.plugins != nil {
+			provider, seq = c.plugins.responder(meta, in, s)
+		}
+		if sim := c.simulate(meta, in); sim != nil {
+			x.Simulation = sim
+			if sim.DelayMs > 0 {
+				x.State = "模拟延迟"
+				record()
+				request := *x.Request
+				x.Request = &request // the published pre-delay snapshot must remain immutable
+			}
+			if err := waitNetwork(in.Context(), time.Duration(sim.DelayMs)*time.Millisecond); err != nil || sim.Disconnect {
+				x.State, x.Note = "模拟中断", "弱网模拟，未发送到上游"
+				if err != nil && !sim.Disconnect {
+					x.State = "模拟期间取消"
+				}
+				record()
+				panic(http.ErrAbortHandler)
+			}
+		}
+		// An authorized local provider owns the whole exchange. Even a busy
+		// VM, malformed output or cancellation cannot fall through to the
+		// origin, a breakpoint or another rewrite.
+		if provider != nil {
+			var err error
+			x.Delivered, err = provider.respond(in, &x, seq)
+			if err != nil {
+				fail("本地应答失败", 502, "未发送到上游 · "+err.Error())
+				return
+			}
+			out := x.Delivered
+			x.DeliveredCode, x.State, x.Note = out.Code, "本地应答", "由扩展直接交付，未发送到上游"
+			for k, v := range out.Headers {
+				w.Header()[k] = v
+			}
+			if out.Code != 204 && out.Code != 304 {
+				w.Header().Set("Content-Length", strconv.FormatInt(out.Size, 10))
+			}
+			w.WriteHeader(out.Code)
+			if len(out.Body) > 0 {
+				x.Size, err = copyResponse(w, x.Simulation.download(in.Context(), bytes.NewReader(out.Body)), false, nil)
+			}
+			if err != nil {
+				x.State = "本地交付中断"
+			}
+			record()
+			if err != nil {
+				panic(http.ErrAbortHandler)
+			}
+			return
+		}
 		if !active && rule != nil {
 			e.put(x)
 		}
@@ -343,7 +402,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 				if in.ProtoMajor >= 2 && up.Trailer == nil {
 					up.Trailer = make(http.Header)
 				}
-				requestPreview = &upload{reader: body, in: in, out: up}
+				requestPreview = &upload{reader: body, in: in, out: up, captured: preview{tail: e.bodyTail(s, x.ID, "req")}}
 				up.Body = io.NopCloser(requestPreview)
 				if reqRule != nil {
 					x.Note = "流式或超过 64 KiB，跳过请求断点"
@@ -393,6 +452,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		}
 		x.PreparationMs = (time.Since(start) - waited).Milliseconds()
 		upstreamStart := time.Now()
+		x.Simulation.upload(up)
 		resp, err := rt.RoundTrip(up)
 		x.UpstreamMs = time.Since(upstreamStart).Milliseconds()
 		finishUpload := func() {
@@ -494,7 +554,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 				h, code, length = out.Headers, out.Code, out.Size
 				src = bytes.NewReader(out.Body)
 			} else {
-				responsePreview = &preview{}
+				responsePreview = &preview{tail: e.bodyTail(s, x.ID, "res")}
 				src = io.TeeReader(src, responsePreview)
 				if respRule != nil {
 					x.Note = "流式或超过 64 KiB，跳过响应断点"
@@ -534,7 +594,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 			w.Header().Set("Content-Length", h.Get("Content-Length"))
 		}
 		w.WriteHeader(code)
-		n, err := copyResponse(w, src, stream, progress)
+		n, err := copyResponse(w, x.Simulation.download(in.Context(), src), stream || x.Simulation != nil && x.Simulation.DownKiB > 0, progress)
 		finishUpload()
 		var tail http.Header
 		if err == nil {
@@ -548,6 +608,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 			}
 		}
 		if responsePreview != nil {
+			responsePreview.tail.flush()
 			x.Response = responsePreview.finish(x.Response, err != nil)
 			x.Response.Trailers = tail
 			x.describeResponse()

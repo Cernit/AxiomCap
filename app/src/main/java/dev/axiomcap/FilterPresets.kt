@@ -105,7 +105,7 @@ internal fun PresetSheet(
         if (problem.isNotBlank()) Note(problem, true)
         Footer(if (busy) "正在读取…" else "保存为预设", "取消", close, !busy && !duplicate && name.isNotBlank()) {
             try {
-                val preset = FilterPreset(name.trim(), category, criteria.copy(text = null), criteria.text?.query)
+                val preset = FilterPreset(name.trim(), category, criteria.copy(text = null, since = 0L, until = 0L), criteria.text?.query)
                 settings.savePresets(listOf(preset) + presets)
                 name = ""
                 problem = ""
@@ -118,6 +118,7 @@ internal fun PresetSheet(
         Entry(name, Modifier.fillMaxWidth().gutter(), "预设名称", mono = false) { if (it.length <= 32) name = it }
         if (duplicate) Note("已有同名预设，请换一个名称。", true)
         Note("分类、条件、排序和搜索词会保存在本机。使用时在当前会话重新检索，目标范围沿用最新规则。")
+        if (criteria.since > 0) Note("当前会话的时间标记范围不保存到预设。")
         if (presets.isNotEmpty()) Section("选择预设", "选择后可继续调整")
         presets.forEach { preset ->
             HLine(Modifier.fillMaxWidth().clickable(enabled = !busy) {

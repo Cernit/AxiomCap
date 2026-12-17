@@ -176,7 +176,7 @@ fun Detail(app: CapApp, openCertificate: () -> Unit, create: (Json) -> Unit) {
     key(app.preview) {
         var input by remember { mutableStateOf<ByteArray?>(null) }
         var frame by remember { mutableStateOf<Pair<Int, Json>?>(null) }
-        val tab = if (app.preview.messageIndex == 0) selectedTab else remember { mutableIntStateOf(-1) }
+        val tab = if (app.preview.messageIndex == 0 && app.preview.initialTab < 0) selectedTab else remember { mutableIntStateOf(app.preview.initialTab) }
         val decode: (ByteArray) -> Unit = { input = it }
         // Keep the inspector/reader and its current match and scroll position alive.
         Box(Modifier.fillMaxSize()) {
@@ -225,9 +225,12 @@ private fun RecordDetail(
     var connection by remember { mutableStateOf(false) }
     val search = if (app.filterSession.isEmpty() && app.tab == 1) null else app.filter.effective.text
     val messageIndex = app.preview.messageIndex
-    val hit = search?.hits?.get(id)?.takeIf { messageIndex == 0 }
-    var compare by remember { mutableStateOf(hit == null) }
-    var result by remember { mutableStateOf(hit == null) }
+    // An explicit evidence or diagnosis link always targets the original
+    // message, even if a search happened to match a rewritten copy.
+    val explicitTab = app.preview.initialTab >= 0
+    val hit = search?.hits?.get(id)?.takeIf { messageIndex == 0 && !explicitTab }
+    var compare by remember { mutableStateOf(hit == null && !explicitTab) }
+    var result by remember { mutableStateOf(hit == null && !explicitTab) }
     var showSent by remember { mutableStateOf(hit?.version == "Sent") }
     var showDelivered by remember { mutableStateOf(hit?.version == "Delivered") }
     fun back() {
@@ -499,6 +502,13 @@ private fun RecordDetail(
     ) {
         Scroll {
             RequestTitle(app, x)
+            if (x.has("TLSReason")) HttpsDecision(app, x)
+            if (x.has("Simulation")) Note("弱网模拟 · " + x.simulationLabel(), true)
+            RecordFindings(x) { evidenceTab ->
+                selectedTab.intValue = evidenceTab
+                showSent = false
+                showDelivered = false
+            }
             if (inspectors.isNotEmpty())
                 InfoRow("插件分析", inspectors.singleOrNull()?.title ?: "${inspectors.size} 项", icon = Glyph.Package) {
                     pluginView = true
@@ -548,7 +558,11 @@ private fun RecordDetail(
                         }
                     }
                 }
-                if (!har && !socket && !x.optBoolean("CanReplay")) Note("缺少可复用的完整请求，无法重放。", true)
+                if (!har && !socket && !x.optBoolean("CanReplay")) {
+                    if (x.optJSONArray("ScriptRuns")?.objects()?.any { it.str("Action") == "responders" } == true)
+                        Note("本地应答不提供独立重放，以免误发到上游。")
+                    else Note("缺少可复用的完整请求，无法重放。", true)
+                }
                 if (x.str("Source") == "离线明文") Note(x.str("Note"))
                 if (x.str("Parent") != "" && parent == null) Note("原记录不在当前内存中。", true)
             }
@@ -651,6 +665,7 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
         )
     InfoRow("协议", x.str("Protocol"), true)
     ProtocolInfo(x)
+    if (x.str("Protocol").startsWith("HTTPS/") && !x.has("TLSReason")) HttpsDecision(app, x)
     InfoRow(
         if (x.str("Source") == "离线明文") "导入时间" else "开始时间",
         stamp(x.optLong("At"), "HH:mm:ss.SSS"),
@@ -727,7 +742,7 @@ fun Metrics(vararg items: Pair<String, String>) {
 }
 
 @Composable
-private fun MessageContent(
+internal fun MessageContent(
     x: Json,
     m: Json,
     response: Boolean,
@@ -762,7 +777,8 @@ private fun MessageContent(
             InfoRow("参数检查器", "表单、Cookie 与 JSON", click = inspect)
         }
     }
-    val hitHeader = hit?.field == "headers"
+    val hitHeader = hit?.field == "headers" ||
+        x.optJSONArray("Findings")?.objects()?.any { it.str("location") == "response.headers" } == true
     MessageFields(if (response) "响应头" else "请求头", m.optJSONObject("Headers"), !response || hitHeader)
     m.optJSONObject("Trailers")?.let { MessageFields("尾部字段", it, true) }
     if (response && x.str("GRPCStatus").isNotEmpty())
@@ -853,7 +869,7 @@ private fun Payload(m: Json, response: Boolean, full: (Int) -> Unit, decode: (By
     }
     if (partial)
         Note(
-            if (data.size >= 65536) "${title}已截断，仅保留前 64 KiB。预览上限不影响正文转发。"
+            if (data.size >= 65536) "${title}预览仅显示前 64 KiB。预览上限不影响正文转发。"
             else "正文不完整，已取得 ${bytes(data.size.toLong())}。",
             true,
         )

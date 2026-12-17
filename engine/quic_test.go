@@ -77,6 +77,7 @@ func TestQUICSelection(t *testing.T) {
 	}{
 		{"QUICv2", "probe", true, true, quic.Version2},
 		{"no CA", "probe", false, false, quic.Version1},
+		{"excluded", "probe", true, false, quic.Version2},
 		{"unknown app", "", true, false, quic.Version2},
 		{"other app", "other", true, false, quic.Version1},
 	} {
@@ -89,6 +90,9 @@ func TestQUICSelection(t *testing.T) {
 			cert, err := ca.certificate(&tls.ClientHelloInfo{ServerName: "api.test"})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "excluded" {
+				e.updateRules(Config{TLS: httpsPolicy{Exclude: []string{"*.test"}}, Rules: []Rule{rule("block", "/local")}})
 			}
 			if !tc.withCA {
 				ca = nil
@@ -106,6 +110,9 @@ func TestQUICSelection(t *testing.T) {
 			x := waitFor(t, e, func(x Exchange) bool { return x.State == "已完成" || x.State == "数据报" })
 			if x.Transport != "QUIC "+tc.version.String() || x.Host != "api.test" || x.ALPN != "h3" {
 				t.Fatal(x)
+			}
+			if tc.name == "excluded" && x.TLSReason != "excluded" {
+				t.Fatal(x.TLSReason)
 			}
 			if tc.capture {
 				if x.Protocol != "HTTPS/3" || x.Request == nil || x.Response == nil || x.UpstreamProtocol != "HTTPS/3" || !x.CanReplay {
