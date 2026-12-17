@@ -36,7 +36,9 @@ func bodyPreview(m *Message) (view bodyView) {
 	decodeMu.Lock()
 	defer decodeMu.Unlock()
 	data := m.Body
-	view.Encoding = strings.ToLower(strings.Join(m.Headers.Values("Content-Encoding"), ","))
+	if !m.Decoded {
+		view.Encoding = strings.ToLower(strings.Join(m.Headers.Values("Content-Encoding"), ","))
+	}
 	if view.Encoding != "" && view.Encoding != "identity" {
 		chain := strings.Split(view.Encoding, ",")
 		if len(chain) > 3 {

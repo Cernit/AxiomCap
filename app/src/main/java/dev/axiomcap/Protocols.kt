@@ -74,13 +74,22 @@ fun ProtocolInfo(x: Json) {
 }
 
 @Composable
-fun StreamMessages(x: Json, initialIndex: Int = 0) {
+fun StreamMessages(
+    x: Json, initialIndex: Int, decode: (ByteArray) -> Unit, openMessage: (Int, Json) -> Unit,
+) {
     val messages = x.optJSONArray("Messages")?.objects().orEmpty()
     val count = x.optInt("MessageCount")
-    var selected by remember { mutableIntStateOf(initialIndex) }
+    var selected by remember(initialIndex) { mutableIntStateOf(initialIndex) }
+    var all by remember(initialIndex) { mutableStateOf(initialIndex == 0) }
+    val retained = initialIndex in (count - messages.size + 1)..count
     val anchor = remember { BringIntoViewRequester() }
     val targetHeight = with(LocalDensity.current) { 124.dp.toPx() }
-    Section("消息", "共 $count 条")
+    Section("消息", "共 $count 条") {
+        if (retained && messages.size > 1) Link(if (all) "仅当前消息" else "全部消息", Active) {
+            all = !all
+            selected = initialIndex
+        }
+    }
     if (messages.isEmpty()) {
         Note("尚未收到完整消息。")
         return
@@ -88,8 +97,8 @@ fun StreamMessages(x: Json, initialIndex: Int = 0) {
     if (count > messages.size) Note("仅保留最近 ${messages.size} 条消息，较早的消息已移出。")
     if (initialIndex > 0 && initialIndex <= count - messages.size)
         Note("匹配的消息已移出预览，可重新搜索当前消息。", true)
-    LaunchedEffect(initialIndex) {
-        if (initialIndex in (count - messages.size + 1)..count) {
+    LaunchedEffect(initialIndex, all) {
+        if (all && retained) {
             withFrameNanos { }
             // Bring the beginning of the expanded payload into view with its header.
             anchor.bringIntoView(Rect(0f, 0f, 1f, targetHeight))
@@ -97,6 +106,7 @@ fun StreamMessages(x: Json, initialIndex: Int = 0) {
     }
     messages.asReversed().forEachIndexed { i, m ->
         val index = count - i
+        if (!all && retained && index != initialIndex) return@forEachIndexed
         val outgoing = m.optBoolean("Outgoing")
         val open = selected == index
         HLine(
@@ -107,7 +117,7 @@ fun StreamMessages(x: Json, initialIndex: Int = 0) {
         ) {
             Label(if (outgoing) "发送" else "接收", size = 13, color = if (outgoing) Blue else Green)
             Column(Modifier.weight(1f)) {
-                Label(m.str("Kind"), mono = true)
+                Label("#$index  " + m.str("Kind"), mono = true)
                 Label(stamp(m.optLong("At"), "HH:mm:ss.SSS"), size = 12, color = Muted, mono = true)
             }
             Label(bytes(m.optLong("Size")), size = 13, color = Muted, mono = true)
@@ -115,11 +125,17 @@ fun StreamMessages(x: Json, initialIndex: Int = 0) {
         }
         if (open) {
             if (m.str("Topic").isNotEmpty()) InfoRow("主题", m.str("Topic"), true)
+            if (m.str("CloseInfo").isNotEmpty()) InfoRow("关闭状态", m.str("CloseInfo"), true)
             if (m.optBoolean("Partial")) Note("消息预览已截断。", true)
             if (m.str("Encoding").isNotEmpty()) Note("保留压缩数据 · " + m.str("Encoding"))
             if (m.str("Body").isNotEmpty()) {
                 val raw = remember(m) { m.body() }
                 val hex = remember(raw) { raw.text() == null || m.str("Encoding").isNotEmpty() }
+                HLine(Modifier.gutter()) {
+                    Link("发送消息到编解码", Active, Glyph.Code) { decode(raw) }
+                    Spacer(Modifier.weight(1f))
+                    TinyButton(Glyph.Maximize2, "全屏查看消息") { openMessage(index, m) }
+                }
                 val text by produceState("正在处理…", raw) {
                     value = withContext(Dispatchers.Default) { renderBody(raw, if (hex) 2 else 0) }
                 }

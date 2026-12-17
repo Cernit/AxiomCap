@@ -1,9 +1,12 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"slices"
+	"strconv"
 	"time"
+	"unicode/utf8"
 )
 
 var errUnknownFrame = errors.New("unrecognized message framing")
@@ -12,14 +15,28 @@ var errUnknownFrame = errors.New("unrecognized message framing")
 // The retained tail is bounded by both count and bytes, including on idle,
 // long-lived connections with a large number of zero-length messages.
 type StreamMessage struct {
-	At       int64
-	Outgoing bool
-	Kind     string
-	Size     int64
-	Body     []byte `json:",omitempty"`
-	Partial  bool   `json:",omitempty"`
-	Encoding string `json:",omitempty"`
-	Topic    string `json:",omitempty"`
+	At        int64
+	Outgoing  bool
+	Kind      string
+	Size      int64
+	Body      []byte `json:",omitempty"`
+	Partial   bool   `json:",omitempty"`
+	Encoding  string `json:",omitempty"`
+	Topic     string `json:",omitempty"`
+	CloseInfo string `json:",omitempty"` // Derived on a copy when opening a detail.
+}
+
+// RFC 6455 §5.5.1. Keep the original control bytes. Display the optional
+// debugging reason as a quoted value so control characters stay escaped.
+func (m StreamMessage) closeInfo() string {
+	if m.Kind != "Close" || m.Partial || m.Encoding != "" || len(m.Body) < 2 || len(m.Body) > 125 {
+		return ""
+	}
+	code := strconv.Itoa(int(binary.BigEndian.Uint16(m.Body)))
+	if reason := m.Body[2:]; len(reason) > 0 && utf8.Valid(reason) {
+		return code + " · " + strconv.Quote(string(reason))
+	}
+	return code
 }
 
 func (m StreamMessage) weight() int {

@@ -10,11 +10,11 @@ import androidx.compose.ui.unit.dp
 // The URL path stays escaped. /a%2Fb, /a/b and /a/b/ are distinct routes.
 // Only the query is omitted, so pages of the same resource stay together.
 data class SiteScope(val origin: String, val method: String = "", val path: String = "") {
-    val label get() = if (method.isEmpty()) origin else "$method $path"
+    val label get() = if (method.isEmpty()) origin + path else "$method $path"
 
     fun matches(row: Json) =
-        row.str("Origin") == origin && (method.isEmpty() ||
-            row.str("Method") == method && row.str("Path").substringBefore('?') == path)
+        row.str("Origin") == origin && if (method.isEmpty()) row.str("Path").substringBefore('?').startsWith(path)
+        else row.str("Method") == method && row.str("Path").substringBefore('?') == path
 }
 
 internal data class Route(val scope: SiteScope, val records: List<Json>) {
@@ -26,6 +26,19 @@ internal data class Route(val scope: SiteScope, val records: List<Json>) {
 internal data class Site(val origin: String, val routes: List<Route>) {
     val count = routes.sumOf { it.records.size }
     val failures = routes.sumOf { it.failures }
+}
+
+// Build one visible level at a time. Even a deeply nested path costs only
+// one string scan and cannot overflow the stack or allocate a node per slash.
+internal class SiteLevel(site: Site, val prefix: String) {
+    private val groups = site.routes.filter { it.scope.path.startsWith(prefix) }.groupBy { route ->
+        val path = route.scope.path
+        val boundary = path.indexOf('/', prefix.length)
+        if (boundary < 0) "" else path.take(boundary + 1)
+    }
+    val routes = groups[""].orEmpty()
+    val folders = groups.filterKeys { it.isNotEmpty() }
+    val parent = prefix.dropLast(1).substringBeforeLast('/', "") + "/"
 }
 
 internal fun observedSites(rows: List<Json>, query: String, errorsFirst: Boolean): List<Site> {
@@ -58,14 +71,18 @@ internal fun observedSites(rows: List<Json>, query: String, errorsFirst: Boolean
 fun SiteMapPage(app: CapApp, close: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var errorsFirst by remember { mutableStateOf(false) }
+    var directories by remember { mutableStateOf(false) }
+    val prefixes = remember(query) { mutableStateMapOf<String, String>() }
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
-    val base = app.filter.copy(site = null)
+    val base = app.filter.effective.copy(site = null)
+    val targets = app.analysisSettings.scope
+    var adding by remember { mutableStateOf<SiteScope?>(null) }
     val narrowed = base != RecordFilter() || app.category != 0
     var all by remember { mutableStateOf(app.category == 2) }
     val source = app.viewedRows
     val category = app.category
-    val sites = remember(source, query, all, base, category, errorsFirst) {
-        val rows = if (all) source else base.select(source, category)
+    val sites = remember(source, query, all, base, category, errorsFirst, targets) {
+        val rows = if (all) source else base.select(source, category, targets.matcher())
         observedSites(rows, query, errorsFirst)
     }
     fun show(scope: SiteScope) {
@@ -73,7 +90,10 @@ fun SiteMapPage(app: CapApp, close: () -> Unit) {
         app.category = if (all) 0 else category
         close()
     }
-    Page("站点地图", close) {
+    adding?.let { ScopeEditor(app, { adding = null }, initial = it.origin, path = it.path) }
+    Page("站点地图", close, action = {
+        Link(if (directories) "平铺列表" else "按目录", Active, Glyph.LayoutGrid) { directories = !directories }
+    }) {
         Gap(8)
         Search(query, "搜索站点、方法或路径", Modifier.gutter().fillMaxWidth()) { query = it }
         if (narrowed) {
@@ -122,13 +142,42 @@ fun SiteMapPage(app: CapApp, close: () -> Unit) {
                             )
                         }
                         Link("整站", Active) { show(SiteScope(site.origin)) }
+                        TinyButton(Glyph.Plus, "添加站点到目标范围", box = 40) { adding = SiteScope(site.origin) }
                     }
                     DividerLine(false)
                 }
-                if (open)
-                    items(site.routes, key = { it.scope.method + " " + it.scope.origin + " " + it.scope.path }) { route ->
+                if (open) {
+                    val level = if (directories) SiteLevel(site, prefixes[site.origin] ?: "/") else null
+                    if (level != null) {
+                        if (level.prefix != "/") item(key = "parent " + site.origin) {
+                            HLine(Modifier.fillMaxWidth().clickable { prefixes[site.origin] = level.parent }
+                                .gutter().heightIn(min = 48.dp)) {
+                                IconLine(Glyph.ArrowUp, Active, 18)
+                                Label("上一级", color = Active)
+                                Label(level.prefix, Modifier.weight(1f), color = Muted, mono = true, lines = 2)
+                                Link("根目录") { prefixes.remove(site.origin) }
+                            }
+                            DividerLine()
+                        }
+                        level.folders.forEach { (dir, routes) ->
+                            item(key = "dir " + site.origin + dir) {
+                                HLine(Modifier.fillMaxWidth().clickable { prefixes[site.origin] = dir }
+                                    .gutter().heightIn(min = 56.dp)) {
+                                    IconLine(Glyph.ChevronRight, Muted, 18)
+                                    Label(dir.removePrefix(level.prefix), Modifier.weight(1f), mono = true, lines = 2)
+                                    Label("${routes.size} 个接口", size = 13, color = Muted)
+                                    Link("筛选", Active) { show(SiteScope(site.origin, path = dir)) }
+                                }
+                                DividerLine()
+                            }
+                        }
+                    }
+                    items(level?.routes ?: site.routes, key = { it.scope.method + " " + it.scope.origin + " " + it.scope.path }) { route ->
                         HLine(
-                            Modifier.fillMaxWidth().clickable { show(route.scope) }
+                            Modifier.fillMaxWidth().combinedClickable(
+                                onLongClickLabel = "添加到目标范围", onLongClick = { adding = route.scope },
+                                onClick = { show(route.scope) },
+                            )
                                 .gutter().padding(vertical = 13.dp),
                             9,
                         ) {
@@ -152,11 +201,12 @@ fun SiteMapPage(app: CapApp, close: () -> Unit) {
                         }
                         DividerLine()
                     }
+                }
             }
             if (sites.isNotEmpty())
                 item {
                     Gap(8)
-                    Note("按原始请求的站点、方法和路径汇总，不区分查询参数。状态码以客户端收到的版本为准。点击接口可筛选记录。")
+                    Note("按原始请求的站点、方法和路径汇总，忽略查询参数。状态码以客户端收到的版本为准。点击筛选记录，长按接口可添加到目标范围。")
                     Gap(16)
                 }
         }

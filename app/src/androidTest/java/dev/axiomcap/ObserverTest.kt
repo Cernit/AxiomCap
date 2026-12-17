@@ -131,11 +131,11 @@ class ObserverTest {
                 ui.onAllNodesWithText("没有匹配的应用", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
             search.performTextReplacement(ordinary)
-            ui.onNode(hasText(ordinary) and isSelectable()).performClick()
+            ui.onNode(hasText(ordinary) and isSelectable()).assertIsDisplayed().performClick()
             ui.runOnIdle { assertEquals(managed, app.setup) }
             ui.onNodeWithText("改用手动订阅").assertDoesNotExist()
             ui.onNodeWithText("连接信息").assertDoesNotExist()
-            ui.onNodeWithText("确认选择").performClick()
+            ui.onNodeWithText("确认选择").assertIsDisplayed().performClick()
             ui.runOnIdle {
                 assertEquals(managed.copy(target = ordinary), app.setup)
                 assertEquals(ordinary, app.config("debug").str("Target"))

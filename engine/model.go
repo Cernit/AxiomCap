@@ -21,7 +21,8 @@ const (
 	byteLimit = 16 << 20
 )
 
-// Message holds the wire payload. JSON encodes Body as base64, including binary data.
+// Body contains the wire payload or the decoded content supplied by a HAR.
+// JSON encodes Body as base64, including binary data.
 type Message struct {
 	Method, URL string
 	Code        int
@@ -30,6 +31,8 @@ type Message struct {
 	Body        []byte
 	Size        int64
 	Partial     bool
+	Decoded     bool   `json:",omitempty"` // Imported HTTP content already decoded by its producer.
+	WireSize    *int64 `json:",omitempty"` // Optional transfer length when it differs from Size.
 }
 type Hit struct{ ID, Name, Action string }
 
@@ -44,6 +47,7 @@ type Summary struct {
 	ScriptRuns                                                           []scriptRun `json:",omitempty"`
 	Highlight, Comment                                                   string      `json:",omitempty"`
 	Origin, ResponseType                                                 string      `json:",omitempty"`
+	HasParameters                                                        bool        `json:",omitempty"`
 	MessageCount                                                         int         `json:",omitempty"`
 	StreamID                                                             string      `json:",omitempty"`
 	Hits                                                                 []Hit
@@ -56,6 +60,7 @@ type Summary struct {
 	Code, DeliveredCode                                                  int
 	Partial, CanReplay                                                   bool
 	ReadOnly                                                             bool   `json:",omitempty"`
+	TimingMissing                                                        bool   `json:",omitempty"`
 	Transport                                                            string `json:",omitempty"`
 	Application                                                          string `json:",omitempty"`
 	ALPN                                                                 string `json:",omitempty"`

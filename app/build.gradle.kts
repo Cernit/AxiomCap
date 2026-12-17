@@ -32,6 +32,8 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        // Package dependent native libraries only for ABIs that include libaxiom.
+        ndk { abiFilters.addAll(abis.get().split(',')) }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
@@ -72,3 +74,12 @@ val pluginCatalog = tasks.register<Sync>("pluginCatalog") {
 }
 android.sourceSets["main"].assets.directories.add(pluginAssets.get().asFile.path)
 tasks.named("preBuild") { dependsOn(pluginCatalog) }
+
+// Use the same offline exchanges in the app, the walkthrough and engine tests.
+val sampleAssets = layout.buildDirectory.dir("generated/sampleAssets")
+val bundleAnalysisSample = tasks.register<Sync>("bundleAnalysisSample") {
+    from(rootProject.file("tools/shop.har"))
+    into(sampleAssets.map { it.dir("samples") })
+}
+android.sourceSets["main"].assets.directories.add(sampleAssets.get().asFile.path)
+tasks.named("preBuild") { dependsOn(bundleAnalysisSample) }

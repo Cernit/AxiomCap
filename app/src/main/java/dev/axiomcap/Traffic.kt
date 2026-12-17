@@ -61,6 +61,8 @@ fun Json.modified() = str("RequestAction") == "修改放行" || str("ResponseAct
 
 fun Json.http() = str("Method").isNotBlank() || str("Source") == "离线明文"
 
+internal fun Json.hasTiming() = str("Source") != "离线明文" && !optBoolean("TimingMissing")
+
 fun CapApp.number(x: Json) = "#" + x.str("ID").take(5)
 
 fun CapApp.ruleNo(id: String): String {
@@ -111,7 +113,7 @@ fun Traffic(
             ) {
                 if (searching) {
                     Search(app.filter.query, "搜索域名、路径或状态码", Modifier.weight(1f)) {
-                        app.filter = app.filter.copy(query = it)
+                        app.filter = app.filter.copy(query = it, paused = false)
                     }
                     TinyButton(Glyph.X, "关闭搜索") {
                         app.filter = app.filter.copy(query = "")
@@ -174,7 +176,11 @@ fun Traffic(
                 )
                 if (app.filter.text != null || scope.length > 20)
                     Label("${matches.size} 条", color = Active)
-                if (app.filter.text != null) Link("重新搜索") { analyze(AnalysisTool.SEARCH) }
+                if (app.filter.effective.text != null) Link("重新搜索") { analyze(AnalysisTool.SEARCH) }
+                TinyButton(if (app.filter.paused) Glyph.EyeOff else Glyph.Eye,
+                    if (app.filter.paused) "恢复筛选" else "暂停筛选", box = 40, size = 19) {
+                    app.filter = app.filter.copy(paused = !app.filter.paused)
+                }
                 Link("重置") { app.filter = RecordFilter() }
             }
         if (!history && app.dropped > 0) Note("内存容量有限，已移出 ${app.dropped} 条记录", true)
@@ -232,7 +238,7 @@ fun Traffic(
                     }
                 }
             items(matches, key = { it.str("ID") }, contentType = { "traffic" }) {
-                TrafficRow(app, it, multi, app.filter.text?.hits?.get(it.str("ID")))
+                TrafficRow(app, it, multi, app.filter.effective.text?.hits?.get(it.str("ID")))
             }
         }
     }
@@ -252,7 +258,7 @@ private fun CaptureMenu(
     Box {
         TinyButton(Glyph.EllipsisVertical, "更多操作") { open = true }
         DropdownMenu(open, { open = false }) {
-            if (!showOptions && app.replayDrafts.isNotEmpty())
+            if (!showOptions && (app.replayDrafts.isNotEmpty() || app.rows.any { it.str("Parent").isNotEmpty() }))
                 DropdownMenuItem(
                     text = { Label("重放草稿") },
                     leadingIcon = { IconLine(Glyph.Pencil) },
@@ -479,7 +485,7 @@ private fun Idle(
         Gap(24)
         DividerLine(false)
         Gap(8)
-        InfoRow("导入明文记录", "HTTP/1.x、2、3", icon = Glyph.Import, color = Muted, click = importSample)
+        InfoRow("导入明文记录", "HTTP / HAR 1.2", icon = Glyph.Import, color = Muted, click = importSample)
     }
 }
 
@@ -637,7 +643,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
         }
         Column(horizontalAlignment = Alignment.End) {
             HLine(space = 4) {
-                if (x.str("ID") in app.replayDrafts) Label("草稿", size = 12, color = Blue)
+                if (app.replayDrafts.values.any { it.id == x.str("ID") }) Label("草稿", size = 12, color = Blue)
                 if (x.has("ScriptRuns")) Label("扩展", size = 12, color = Blue)
                 if (x.modified()) Label("已修改", size = 12, color = Active)
                 if (x.str("Parent") != "") Label("重放", size = 12, color = Active)
@@ -677,6 +683,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
                     x.str("GRPCStatus").isNotEmpty() -> "gRPC " + x.str("GRPCStatus")
                     x.optBoolean("Partial") -> "不完整"
                     x.optBoolean("ReadOnly") && code == 0 -> "只读"
+                    !x.hasTiming() -> "无计时"
                     !http -> bytes(x.optLong("Size"))
                     else -> "${x.optLong("Duration")} ms"
                 },

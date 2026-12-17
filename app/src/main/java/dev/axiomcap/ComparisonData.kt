@@ -1,8 +1,5 @@
 package dev.axiomcap
 
-import android.util.JsonReader
-import android.util.JsonToken
-
 internal enum class ComparePart { PARAMETERS, HEADERS, BODY, BYTES }
 
 internal data class FieldDiff(val name: String, val a: String?, val b: String?) {
@@ -42,9 +39,6 @@ private fun Json?.headerFields(): Map<String, String> = buildMap {
     }
 }
 
-private val simpleName = Regex("""[\p{L}\p{N}_-]+""")
-private fun fieldName(name: String) = if (simpleName.matches(name)) name else "[" + Json.quote(name) + "]"
-
 private fun Json?.parameterFields(notices: MutableSet<String>): Map<String, String> {
     if (this == null) return emptyMap()
     val url = str("URL")
@@ -82,56 +76,6 @@ private fun Json.comparisonText(notices: MutableSet<String>): String? {
     if (view.isNull("Body")) return if (view.str("Notice").isEmpty()) body().text() else null
     notices.add("正文按解压后的文本比较，原始字节保留传输编码。")
     return view.body().text()
-}
-
-// Read tokens directly so duplicate names and large numbers survive. Quoted
-// bracket paths distinguish {"a.b":1} from {"a":{"b":1}}. If the structural
-// view exceeds its bounds fall back to comparing the entire retained text.
-internal fun jsonFields(text: String): Map<String, String>? {
-    if (text.firstOrNull { !it.isWhitespace() } !in listOf('{', '[')) return null
-    return runCatching {
-        val fields = linkedMapOf<String, String>()
-        var pathBudget = 256 * 1024
-        JsonReader(text.reader()).use { reader ->
-            fun visit(path: String, depth: Int) {
-                pathBudget -= path.length
-                check(depth <= 64 && fields.size < 500 && pathBudget >= 0)
-                when (reader.peek()) {
-                    JsonToken.BEGIN_OBJECT -> {
-                        reader.beginObject()
-                        if (!reader.hasNext()) fields[path.ifEmpty { "$" }] = "{}"
-                        val counts = mutableMapOf<String, Int>()
-                        while (reader.hasNext()) {
-                            val name = fieldName(reader.nextName())
-                            val n = (counts[name] ?: 0) + 1
-                            counts[name] = n
-                            val sep = if (path.isEmpty() || name.startsWith("[")) "" else "."
-                            visit(path + sep + name + if (n == 1) "" else "#$n", depth + 1)
-                        }
-                        reader.endObject()
-                    }
-                    JsonToken.BEGIN_ARRAY -> {
-                        reader.beginArray()
-                        if (!reader.hasNext()) fields[path.ifEmpty { "$" }] = "[]"
-                        var i = 0
-                        while (reader.hasNext()) visit("$path[${i++}]", depth + 1)
-                        reader.endArray()
-                    }
-                    JsonToken.STRING -> fields[path] = Json.quote(reader.nextString())
-                    JsonToken.NUMBER -> fields[path] = reader.nextString()
-                    JsonToken.BOOLEAN -> fields[path] = reader.nextBoolean().toString()
-                    JsonToken.NULL -> {
-                        reader.nextNull()
-                        fields[path] = "null"
-                    }
-                    else -> error("无效的 JSON")
-                }
-            }
-            visit("", 0)
-            check(reader.peek() == JsonToken.END_DOCUMENT)
-        }
-        fields
-    }.getOrNull()
 }
 
 private val byteFormat = HexFormat { bytes { byteSeparator = " " } }

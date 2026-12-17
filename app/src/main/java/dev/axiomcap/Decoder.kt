@@ -31,6 +31,8 @@ private val codecs = linkedMapOf(
     "base64url" to "Base64URL",
     "hex" to "十六进制",
     "gzip" to "Gzip",
+    "zlib" to "Zlib",
+    "html" to "HTML 实体",
     "json" to "JSON 字符串",
 )
 
@@ -41,6 +43,15 @@ private val formats = linkedMapOf(
 )
 
 private data class Step(val description: String, val result: ByteArray)
+
+private fun smartDecode(bytes: ByteArray, remaining: Int): List<Step> =
+    Bridge.invoke(
+        "smartDecode",
+        "Data" to Base64.encodeToString(bytes, Base64.NO_WRAP),
+        "MaxSteps" to remaining,
+    ).getJSONArray("Steps").objects().map {
+        Step(codecs.getValue(it.str("Codec")) + " 解码", Base64.decode(it.str("Data"), Base64.DEFAULT))
+    }
 
 @Composable
 fun CopyTextButton(label: String, value: String?) {
@@ -88,19 +99,25 @@ fun DecoderPage(initial: ByteArray?, close: () -> Unit) {
     val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.clearFocus() }
     val tabs = listOf("解码", "编码", "格式与摘要")
+    val ready = !busy && steps.size < 12 && (output != null || inputBytes.size in 1..256 * 1024)
     fun run(action: String, description: String, extension: PluginAction? = null) {
-        if (busy) return
+        if (busy || !ready) return
         val bytes = output ?: inputBytes
+        val remaining = 12 - steps.size
         val version = revision
         busy = true
         error = ""
         focus.clearFocus()
         scope.launch {
             try {
-                val result = withContext(Dispatchers.Default) {
-                    extension?.run(data = bytes)?.pluginData() ?: transformBytes(action, bytes)
+                val additions = withContext(Dispatchers.Default) {
+                    if (action == "smart") smartDecode(bytes, remaining)
+                    else {
+                        val result = extension?.run(data = bytes)?.pluginData() ?: transformBytes(action, bytes)
+                        listOf(Step(description, result))
+                    }
                 }
-                if (version == revision) steps = steps + Step(description, result)
+                if (version == revision) steps = steps + additions
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -124,7 +141,11 @@ fun DecoderPage(initial: ByteArray?, close: () -> Unit) {
         },
     ) {
         Scroll {
-            Section("输入", bytes(inputBytes.size.toLong()))
+            Section("输入", bytes(inputBytes.size.toLong())) {
+                Act("智能解码", style = Style.Alt, enabled = ready, height = 40, size = 14) {
+                    run("smart", "智能解码")
+                }
+            }
             if (source == null)
                 Entry(input, Modifier.gutter().fillMaxWidth(), "输入或粘贴文本", true, minRows = 3) {
                     revision++
@@ -140,7 +161,8 @@ fun DecoderPage(initial: ByteArray?, close: () -> Unit) {
                     preview, Modifier.fillMaxWidth().background(Base).gutter().padding(vertical = 12.dp),
                     mono = true, lines = 4,
                 )
-                Note("输入仅显示片段，每一步使用完整的选中数据。")
+                if (inputBytes.size > 32) Note("此处预览部分内容，每一步使用完整的选中数据。")
+                else Note("以十六进制显示，转换时使用原始字节。")
             }
             Gap(14)
             Box(Modifier.gutter()) { Segments(tabs, tab, 40) { tab = it } }
@@ -152,7 +174,7 @@ fun DecoderPage(initial: ByteArray?, close: () -> Unit) {
                         group.forEach { (key, label) ->
                             Act(
                                 label, Modifier.weight(1f), Style.Alt,
-                                !busy && steps.size < 12 && (output != null || inputBytes.size in 1..256 * 1024),
+                                ready,
                                 height = 43, size = 13,
                             ) {
                                 val op = when (tab) {
@@ -173,7 +195,6 @@ fun DecoderPage(initial: ByteArray?, close: () -> Unit) {
                 if (extensions.isNotEmpty()) {
                     Section("插件${tabs[tab]}")
                     extensions.forEach { action ->
-                        val ready = !busy && steps.size < 12 && (output != null || inputBytes.size in 1..256 * 1024)
                         InfoRow(action.title, action.plugin.pkg.name, icon = Glyph.Package,
                             click = if (ready) ({ run("", action.title, action) }) else null)
                     }
@@ -210,7 +231,7 @@ fun DecoderPage(initial: ByteArray?, close: () -> Unit) {
             } else {
                 Gap(8)
                 if (tab != 2) Note("URL 按单个参数处理，保留加号。表单解码将加号转为空格。")
-                Note("仅在本机处理，不会修改原记录。支持连续转换，每步上限 256 KiB。")
+                Note("智能解码每次最多尝试 6 层，可逐步撤销。仅在本机处理，每步上限 256 KiB。")
             }
         }
     }

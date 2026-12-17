@@ -104,12 +104,27 @@ private fun inspectParameters(request: Json, response: Json?, masked: Boolean): 
 }
 
 @Composable
-fun InspectorPage(request: Json, response: Json?, decode: (ByteArray) -> Unit, close: () -> Unit) {
+fun InspectorPage(
+    request: Json, response: Json?, decode: (ByteArray) -> Unit, initialPart: Int = 0, close: () -> Unit,
+) {
+    var part by remember { mutableIntStateOf(initialPart) }
     var raw by remember { mutableStateOf(false) }
     var masked by remember { mutableStateOf(true) }
     var expanded by remember(masked, raw) { mutableStateOf<Pair<String, String>?>(null) }
     val query = remember(request) { request.str("URL").encodedQuery() }
     val state = rememberLazyListState()
+    val documents by key(request, response) {
+        produceState<Map<Int, InspectedJson>?>(null) {
+            value = withContext(Dispatchers.Default) {
+                buildMap {
+                    request.inspectJson()?.let { put(1, it) }
+                    response?.inspectJson()?.let { put(2, it) }
+                }
+            }
+        }
+    }
+    val parts = listOf(0) + documents.orEmpty().keys
+    val active = part.takeIf { it in parts } ?: 0
     val groups by key(request, response, masked) {
         produceState<List<ParameterGroup>?>(null) {
             value = withContext(Dispatchers.Default) { inspectParameters(request, response, masked) }
@@ -119,12 +134,24 @@ fun InspectorPage(request: Json, response: Json?, decode: (ByteArray) -> Unit, c
         "参数检查器",
         close,
         action = {
-            if (groups?.any { it.cookie } == true)
+            if (active == 0 && groups?.any { it.cookie } == true)
                 Link(if (masked) "显示 Cookie" else "遮盖 Cookie", icon = if (masked) Glyph.EyeOff else Glyph.Eye) {
                     masked = !masked
                 }
         },
     ) {
+        if (documents == null && part != 0) {
+            Note("正在读取 JSON 字段…")
+            return@Page
+        }
+        if (parts.size > 1) {
+            val labels = listOf("参数", "请求 JSON", "响应 JSON")
+            Tabs(parts.map { labels[it] }, parts.indexOf(active)) { part = parts[it] }
+        }
+        documents?.get(active)?.let { document ->
+            key(active) { JsonInspector(document, decode) }
+            return@Page
+        }
         Gap(8)
         Box(Modifier.gutter()) {
             Segments(listOf("解码值", "原始值"), if (raw) 1 else 0, 40) { raw = it == 1 }

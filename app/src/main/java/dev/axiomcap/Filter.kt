@@ -47,13 +47,23 @@ data class RecordFilter(
     val site: SiteScope? = null,
     val text: TextResults? = null,
     val order: RowOrder = RowOrder.NEWEST,
+    val inScope: Boolean = false,
+    val withResponse: Boolean = false,
+    val withParameters: Boolean = false,
+    val hideStatic: Boolean = false,
+    val minMillis: Long = 0,
+    val minBytes: Long = 0,
+    val paused: Boolean = false,
 ) {
     private val term = query.trim()
+    val effective get() = if (paused) RecordFilter() else this
 
     val label: String
         get() = when {
-            text != null -> "搜索「${text.query.term}」"
+            paused -> "筛选已暂停"
+            text != null -> (if (text.query.negative) "排除" else "搜索") + "「${text.query.term}」"
             site != null -> site.label
+            inScope -> "目标范围内"
             host.isNotEmpty() -> host
             annotation.isNotEmpty() -> annotationChoices[annotation] ?: "已标记"
             mime.isNotEmpty() -> mime
@@ -61,9 +71,9 @@ data class RecordFilter(
             else -> "已筛选"
         }
 
-    fun select(rows: List<Json>, category: Int): List<Json> {
+    fun select(rows: List<Json>, category: Int, included: (Json) -> Boolean = { false }): List<Json> {
         if (category == 0 && this == RecordFilter()) return rows
-        val selected = rows.filter { matches(it, category) }
+        val selected = rows.filter { matches(it, category, included) }
         return when (order) {
             RowOrder.NEWEST -> selected
             RowOrder.OLDEST -> selected.asReversed()
@@ -72,7 +82,7 @@ data class RecordFilter(
         }
     }
 
-    fun matches(x: Json, category: Int): Boolean {
+    fun matches(x: Json, category: Int, included: (Json) -> Boolean = { false }): Boolean {
         if (
             category == 1 && !x.http() ||
                 category == 2 && x.http() ||
@@ -80,7 +90,13 @@ data class RecordFilter(
         )
             return false
         if (site != null && !site.matches(x)) return false
-        if (text != null && x.str("ID") !in text.hits) return false
+        if (text != null && x.str("ID") !in text.ids) return false
+        if (inScope && !included(x) || withResponse && x.clientCode() <= 0 ||
+            withParameters && !x.optBoolean("HasParameters")) return false
+        if (minMillis > 0 && x.optLong("Duration") < minMillis ||
+            minBytes > 0 && x.optLong("Size") < minBytes) return false
+        if (hideStatic && x.str("Path").substringBefore('?').substringAfterLast('.', "").lowercase() in staticTypes)
+            return false
         if (mime.isNotEmpty() && mime != x.str("ResponseType")) return false
         when (annotation) {
             "" -> Unit
@@ -120,22 +136,45 @@ data class RecordFilter(
     }
 }
 
+private val staticTypes = setOf("css", "js", "mjs", "map", "jpg", "jpeg", "png", "webp", "svg", "avif",
+    "gif", "ico", "woff", "woff2", "ttf", "eot", "otf")
+
 @Composable
 fun FilterPage(app: CapApp, close: () -> Unit) {
-    var f by remember { mutableStateOf(app.filter) }
+    var f by remember { mutableStateOf(app.filter.copy(paused = false)) }
+    var category by remember { mutableIntStateOf(app.category) }
     val rows = app.viewedRows
-    val count = remember(rows, app.category, f) { rows.count { f.matches(it, app.category) } }
+    val scope = app.analysisSettings.scope
+    val count = remember(rows, category, f, scope) {
+        val matchesScope = scope.matcher()
+        rows.count { f.matches(it, category, matchesScope) }
+    }
     var open by remember { mutableStateOf("") }
+    if (open == "目标范围") {
+        TargetScopePage(app, { open = "" }) {
+            f = f.copy(inScope = true)
+            if (category == 2) category = 0
+            open = ""
+        }
+        return
+    }
     val times = mapOf(0 to "不限", 5 to "最近 5 分钟", 15 to "最近 15 分钟", 60 to "最近 1 小时")
-    val statuses = mapOf(0 to "不限", 2 to "2xx", 3 to "3xx", 4 to "4xx", 5 to "5xx")
+    val statuses = mapOf(0 to "不限", 1 to "1xx", 2 to "2xx", 3 to "3xx", 4 to "4xx", 5 to "5xx")
     val contents = listOf("不限", "可重放", "内容不完整", "加密连接", "已修改", "独立重放", "已阻断")
     Page(
         "筛选记录",
         close,
-        action = { Link("重置") { f = RecordFilter() } },
+        action = {
+            Link("预设", Active) { open = "预设" }
+            Link("重置") {
+                f = RecordFilter()
+                category = 0
+            }
+        },
         footer = {
             Footer("查看 $count 条匹配记录", "取消", close) {
                 app.filter = f
+                app.category = category
                 close()
             }
         },
@@ -146,7 +185,19 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
                 f = f.copy(query = it)
             }
             Gap(14)
+            Box(Modifier.gutter()) {
+                Segments(listOf("全部", "HTTP", "连接", "异常"), category, 40) { category = it }
+            }
+            Gap(8)
             InfoRow("全文搜索", f.text?.query?.term ?: "不限", icon = Glyph.Search) { open = "全文搜索" }
+            HLine(Modifier.fillMaxWidth().clickable { open = "目标范围" }.gutter().heightIn(min = 55.dp)) {
+                Label("仅看目标范围", Modifier.weight(1f), 15, Body)
+                Link(if (scope.active.isEmpty()) "设置" else "管理 (${scope.active.size})", Active) { open = "目标范围" }
+                Toggle(f.inScope, "仅看目标范围") {
+                    if (it && scope.active.isEmpty()) open = "目标范围" else f = f.copy(inScope = it)
+                }
+            }
+            DividerLine()
             f.site?.let { site ->
                 HLine(Modifier.gutter().heightIn(min = 55.dp)) {
                     Label("站点地图", color = Muted)
@@ -183,6 +234,14 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             InfoRow("响应状态", statuses.getValue(f.status)) { open = "响应状态" }
             InfoRow("响应类型", f.mime.ifBlank { "不限" }) { open = "响应类型" }
             InfoRow("内容状态", contents[f.content]) { open = "内容状态" }
+            InfoRow("耗时与大小", listOfNotNull(
+                f.minMillis.takeIf { it > 0 }?.let { "≥ $it ms" },
+                f.minBytes.takeIf { it > 0 }?.let { "≥ $it B" }
+            ).joinToString(" · ").ifEmpty { "不限" }) { open = "耗时与大小" }
+            Section("只看有响应的请求") { Toggle(f.withResponse, "只看有响应的请求") { f = f.copy(withResponse = it) } }
+            Section("带查询或表单参数") { Toggle(f.withParameters, "带查询或表单参数") { f = f.copy(withParameters = it) } }
+            Section("隐藏静态资源") { Toggle(f.hideStatic, "隐藏静态资源") { f = f.copy(hideStatic = it) } }
+            if (f.hideStatic) Note("按路径后缀隐藏常见的图片、字体、JS、CSS 和源映射文件。")
             Gap(12)
             HLine(Modifier.gutter()) {
                 Label("只看断点命中", Modifier.weight(1f), 15, Body)
@@ -190,7 +249,33 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             }
         }
     }
-    if (open == "全文搜索")
+    if (open == "预设")
+        PresetSheet(app, f, category, { open = "" }) { next, tab ->
+            f = next
+            category = tab
+            open = ""
+        }
+    else if (open == "耗时与大小") {
+        var duration by remember { mutableStateOf(f.minMillis.takeIf { it > 0 }?.toString().orEmpty()) }
+        var size by remember { mutableStateOf(f.minBytes.takeIf { it > 0 }?.toString().orEmpty()) }
+        Sheet(open, { open = "" }, footer = {
+            Footer("应用下限", "取消", { open = "" }) {
+                f = f.copy(minMillis = duration.toLongOrNull() ?: 0, minBytes = size.toLongOrNull() ?: 0)
+                open = ""
+            }
+        }) {
+            Section("最短耗时", "毫秒")
+            Entry(duration, Modifier.fillMaxWidth().gutter(), "最短耗时（ms）") {
+                if (it.length <= 12 && it.all { c -> c in '0'..'9' }) duration = it
+            }
+            Section("最小内容大小", "字节")
+            Entry(size, Modifier.fillMaxWidth().gutter(), "最小内容大小（B）") {
+                if (it.length <= 12 && it.all { c -> c in '0'..'9' }) size = it
+            }
+            Note("留空或填 0 表示不限。耗时不含断点等待，大小沿用列表中的内容大小。")
+        }
+    }
+    else if (open == "全文搜索")
         TextSearchSheet(app.viewedSession, f.text, { open = "" }) {
             f = f.copy(text = it)
             open = ""

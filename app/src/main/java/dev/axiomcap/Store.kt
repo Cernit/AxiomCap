@@ -41,7 +41,7 @@ fun Json.deliveredCode() =
 
 fun Json.clientCode() = deliveredCode().takeIf { it > 0 } ?: optInt("Code")
 
-private fun JSONArray?.strings(): Set<String> =
+internal fun JSONArray?.strings(): Set<String> =
     if (this == null) emptySet() else buildSet { for (i in 0 until length()) add(optString(i)) }
 
 fun Json.deep() =
@@ -210,6 +210,8 @@ enum class Panel {
     INTERCEPT,
 }
 
+internal data class PreviewRef(val id: String, val messageIndex: Int = 0)
+
 class CapApp : Application() {
     val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -322,6 +324,7 @@ class CapApp : Application() {
     var guardTab by mutableIntStateOf(0)
     var messageRule by mutableStateOf<String?>(null)
     val replayDrafts = mutableStateMapOf<String, ReplayDraft>()
+    internal val analysisSettings by lazy { AnalysisSettings(getSharedPreferences("analysis", MODE_PRIVATE)) }
     private val filters = mutableStateMapOf<String, RecordFilter>()
     private val categories = mutableStateMapOf<String, Int>()
     val viewedSession
@@ -344,7 +347,7 @@ class CapApp : Application() {
         rows.filter { it.str("Session") == id }
     }
     val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
-        filter.select(viewedRows, category)
+        filter.effective.select(viewedRows, category, analysisSettings.scope.matcher())
     }
     val breakpointHistory by derivedStateOf(structuralEqualityPolicy()) {
         rows.filter { x -> !x.ticket() && x.hits().any { it.isBreakpoint() } }
@@ -360,7 +363,21 @@ class CapApp : Application() {
     var dropped by mutableIntStateOf(0)
     var tab by mutableIntStateOf(0)
     var message by mutableStateOf("")
-    var selected by mutableStateOf("")
+    internal var preview by mutableStateOf(PreviewRef(""))
+        private set
+    internal var previewOrder by mutableStateOf<List<PreviewRef>>(emptyList())
+        private set
+    var selected: String
+        get() = preview.id
+        set(value) {
+            previewOrder = emptyList()
+            preview = PreviewRef(value)
+        }
+
+    internal fun previewInOrder(item: PreviewRef, order: List<PreviewRef>) {
+        previewOrder = order
+        preview = item
+    }
     var filterSession by mutableStateOf("")
     var saved by mutableStateOf<List<Saved>>(emptyList())
     private val indexLock = Any()
@@ -679,7 +696,7 @@ class CapApp : Application() {
             // Don't retain drafts or search excerpts beyond their source records.
             if (replayDrafts.isNotEmpty() || filters.values.any { it.text != null }) {
                 val retained = rows.mapTo(hashSetOf()) { it.str("ID") }
-                replayDrafts.keys.toList().filterNot { it in retained }.forEach(replayDrafts::remove)
+                replayDrafts.values.filterNot { it.id in retained }.forEach { replayDrafts.remove(it.key) }
                 val sessions = rows.mapTo(hashSetOf()) { it.str("Session") }
                 filters.toMap().forEach { (id, f) ->
                     val result = f.text ?: return@forEach
@@ -723,6 +740,18 @@ class CapApp : Application() {
     private fun markChanged(id: String) {
         changes[id] = (changes[id] ?: 0L) + 1
         if (id !in dirtySessions) dirtySessions.add(id)
+    }
+
+    suspend fun markRecords(id: String, records: List<String>, highlight: String): Int {
+        val changed = withContext(Dispatchers.Default) {
+            Bridge.invoke("markRecords", "Session" to id, "IDs" to JSONArray(records),
+                "Highlight" to highlight).getInt("Changed")
+        }
+        if (changed > 0) {
+            markChanged(id)
+            refresh()
+        }
+        return changed
     }
 
     suspend fun annotate(row: Json, highlight: String, comment: String) {
@@ -878,7 +907,7 @@ class CapApp : Application() {
 
     fun remove(id: String) = work {
         Bridge.invoke("delete", "Session" to id)
-        replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.id) }
+        replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.key) }
         saved.firstOrNull { it.session == id }?.let { check(it.file.delete()) { "文件删除失败" } }
         reloadFiles()
         filters.remove(id)

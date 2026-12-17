@@ -14,83 +14,138 @@ data class ReplayDraft(
     val edit: Json,
     val size: Int,
     val savedAt: Long = System.currentTimeMillis(),
+    val createdAt: Long = savedAt,
+    val key: String = id,
+    val name: String = "",
+    val group: String = "",
+    val note: String = "",
 )
 
-// At most one independent draft per original. Never silently discard another
-// draft to make room, and never persist the unmasked headers in preferences.
-internal fun CapApp.storeDraft(x: Json, edit: Json): String? {
+// Keep one quick slot keyed by the source, plus any explicitly named copies.
+// Only the source ID links these copies to traffic. Never persist raw edits.
+internal fun CapApp.storeDraft(
+    x: Json, edit: Json, key: String = x.str("ID"),
+    name: String = replayDrafts[key]?.name.orEmpty(),
+    group: String = replayDrafts[key]?.group.orEmpty(),
+    note: String = replayDrafts[key]?.note.orEmpty(),
+): String? {
     val id = x.str("ID")
-    if (rows.none { it.str("ID") == id }) return "原记录已移出内存"
-    val other = replayDrafts.values.filter { it.id != id }
+    if (rows.none { it.str("ID") == id && it.str("Session") == x.str("Session") }) return "原记录已移出内存"
+    if (replayDrafts[key]?.id?.let { it != id } == true) return "无法覆盖其他记录的副本"
+    if (key != id && name.isBlank()) return "请填写副本名称"
+    if (name.length > 32 || group.length > 24 || note.length > 240) return "名称、分组或备注过长"
+    val other = replayDrafts.values.filter { it.key != key }
+    if (name.isNotBlank() && other.any { it.id == id && it.name == name.trim() && it.group == group.trim() })
+        return "同一原记录在该组内已有同名副本"
     if (other.size >= 12) return "最多保留 12 份草稿，请先移除不需要的副本"
-    val size = edit.toString().toByteArray().size
+    val size = edit.toString().toByteArray().size + (name + group + note).toByteArray().size
     if (other.sumOf { it.size } + size > 2 * 1024 * 1024)
         return "草稿总量超过 2 MiB，请先移除不需要的副本"
-    replayDrafts[id] = ReplayDraft(id, x.str("Session"), edit, size)
+    replayDrafts[key] = ReplayDraft(id, x.str("Session"), edit, size, key = key,
+        createdAt = replayDrafts[key]?.createdAt ?: System.currentTimeMillis(),
+        name = name.trim(), group = group.trim(), note = note.trim())
     return null
 }
 
 @Composable
 fun ReplayDraftPage(app: CapApp, close: () -> Unit) {
+    WithRecordComparison(app) { compare -> ReplayWorkspace(app, close, compare) }
+}
+
+@Composable
+private fun ReplayWorkspace(app: CapApp, close: () -> Unit, compare: (String, String) -> Unit) {
     val drafts = app.replayDrafts.values.sortedByDescending { it.savedAt }
-    var editing by remember { mutableStateOf<Json?>(null) }
+    var editing by remember { mutableStateOf<Pair<Json, String>?>(null) }
     var removing by remember { mutableStateOf<ReplayDraft?>(null) }
+    var renaming by remember { mutableStateOf<ReplayDraft?>(null) }
+    var query by remember { mutableStateOf("") }
+    var tab by remember { mutableIntStateOf(0) }
+    val history = remember(app.rows) { app.rows.filter { it.str("Parent").isNotEmpty() } }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(app.selected) {
-        if (app.selected.isNotBlank()) close()
+        if (app.selected.isNotBlank() && editing != null) close()
     }
     val source = editing
     if (source != null) {
-        ExchangeEditor(app, source, replay = true, live = true) { editing = null }
+        ExchangeEditor(app, source.first, replay = true, live = true, initialKey = source.second) { editing = null }
         return
     }
+    val shown = drafts.filter { draft ->
+        listOf(draft.name, draft.group, draft.note, draft.edit.str("URL"), draft.edit.str("Method"))
+            .any { it.contains(query.trim(), true) }
+    }
     Page("重放草稿", close) {
+        Tabs(listOf("副本  ${drafts.size}", "发送历史  ${history.size}"), tab) { tab = it }
+        if (tab == 1) {
+            ReplayHistory(app, history, compare)
+            return@Page
+        }
         if (drafts.isEmpty()) {
-            Empty(Glyph.Pencil, "暂无重放草稿", "在「独立重放」里点「保存副本」，就能保留本次编辑。")
+            Empty(Glyph.Pencil, "暂无重放草稿", "在「独立重放」里点「保存副本」保留临时编辑，或用「另存为」创建多个命名副本。")
         } else {
-            Note("每条记录可保留一份副本，共 ${drafts.size} / 12 份。草稿不随会话存档，发送、重置或原记录移出内存后清除。")
+            Gap(10)
+            Search(query, "搜索副本、分组、地址或备注", Modifier.gutter().fillMaxWidth()) { query = it }
+            Note("已用 ${drafts.size} / 12 份 · ${bytes(drafts.sumOf { it.size.toLong() })} / 2 MiB。草稿只在内存中保留，原记录移出时一并清除。")
             LazyColumn(Modifier.fillMaxSize()) {
-                items(drafts, key = { it.id }) { draft ->
-                    HLine(
-                        Modifier.fillMaxWidth()
-                            .clickable(enabled = !loading) {
-                                loading = true
-                                scope.launch {
-                                    try {
-                                        editing = withContext(Dispatchers.Default) {
-                                            Bridge.invoke("detail", "ID" to draft.id)
+                if (shown.isEmpty()) item { Note("没有匹配的副本。") }
+                shown.groupBy { it.group }.forEach { (group, entries) ->
+                    item { Section(group.ifEmpty { "未分组" }, "${entries.size} 份") }
+                    items(entries, key = { it.key }) { draft ->
+                        HLine(
+                            Modifier.fillMaxWidth()
+                                .clickable(enabled = !loading) {
+                                    loading = true
+                                    scope.launch {
+                                        try {
+                                            val record = withContext(Dispatchers.Default) {
+                                                Bridge.invoke("detail", "ID" to draft.id)
+                                            }
+                                            if (draft.key in app.replayDrafts) editing = record to draft.key
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            app.message = e.message ?: "无法打开草稿"
+                                        } finally {
+                                            loading = false
                                         }
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        app.message = e.message ?: "无法打开草稿"
-                                    } finally {
-                                        loading = false
                                     }
                                 }
+                                .gutter().padding(vertical = 12.dp)
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                if (draft.name.isNotEmpty()) {
+                                    Label(draft.name, bold = true, lines = 2)
+                                    Gap(4)
+                                }
+                                HLine {
+                                    Label(draft.edit.str("Method"), mono = true, color = draft.edit.methodColor())
+                                    Label("#" + draft.id.take(5), Modifier.weight(1f), color = Muted, mono = true)
+                                    Label(stamp(draft.savedAt), color = Muted, size = 12, mono = true)
+                                }
+                                Gap(6)
+                                Label(draft.edit.str("URL"), mono = true, lines = 3)
+                                if (draft.note.isNotBlank()) Label(draft.note, color = Muted, size = 13, lines = 2)
                             }
-                            .gutter().padding(vertical = 12.dp)
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            HLine {
-                                Label(draft.edit.str("Method"), mono = true, color = draft.edit.methodColor())
-                                Label("#" + draft.id.take(5), Modifier.weight(1f), color = Muted, mono = true)
-                                Label(stamp(draft.savedAt), color = Muted, size = 12, mono = true)
-                            }
-                            Gap(6)
-                            Label(draft.edit.str("URL"), mono = true, lines = 3)
+                            if (draft.key != draft.id)
+                                TinyButton(Glyph.Pencil, "编辑副本信息", box = 40) { renaming = draft }
+                            TinyButton(Glyph.CircleMinus, "移除草稿", Danger, box = 40) { removing = draft }
                         }
-                        TinyButton(Glyph.CircleMinus, "移除草稿", Danger) { removing = draft }
+                        DividerLine()
                     }
-                    DividerLine()
                 }
             }
         }
     }
     removing?.let { draft ->
         Confirm("移除草稿", "将丢弃这份副本的修改。原记录保持不变。", "移除", { removing = null }) {
-            app.replayDrafts.remove(draft.id)
+            app.replayDrafts.remove(draft.key)
+        }
+    }
+    renaming?.let { draft ->
+        DraftNameSheet(draft, { renaming = null }) { name, group, note ->
+            if (draft.key !in app.replayDrafts) "原记录已移出内存"
+            else app.storeDraft(json("ID" to draft.id, "Session" to draft.session), draft.edit, draft.key, name, group, note)
         }
     }
 }

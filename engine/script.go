@@ -127,7 +127,7 @@ func exposeParts(m *Message, headers, body bool) scriptMessage {
 	}
 	data := m.Body
 	encoding := strings.ToLower(strings.TrimSpace(strings.Join(m.Headers.Values("Content-Encoding"), ",")))
-	if encoding != "" && encoding != "identity" {
+	if !m.Decoded && encoding != "" && encoding != "identity" {
 		// Only a modified response may be delivered uncompressed. An origin
 		// may require its request encoding, so leave encoded uploads opaque.
 		if m.Code == 0 {

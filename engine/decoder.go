@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"compress/zlib"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"net/url"
 	"strings"
@@ -67,9 +69,23 @@ func transform(action string, input []byte) ([]byte, error) {
 		if err != nil {
 			return nil, errors.New("每个字节应为两位十六进制数字")
 		}
-	case "gzip.encode":
+	case "html.encode", "html.decode":
+		if !utf8.Valid(input) {
+			return nil, errors.New("HTML 实体转换需要 UTF-8 文本")
+		}
+		if action == "html.encode" {
+			out = []byte(html.EscapeString(string(input)))
+		} else {
+			out = []byte(html.UnescapeString(string(input)))
+		}
+	case "gzip.encode", "zlib.encode":
 		var b bytes.Buffer
-		w := gzip.NewWriter(&b)
+		var w io.WriteCloser
+		if action == "gzip.encode" {
+			w = gzip.NewWriter(&b)
+		} else {
+			w = zlib.NewWriter(&b)
+		}
 		if _, err := w.Write(input); err != nil {
 			return nil, err
 		}
@@ -77,6 +93,17 @@ func transform(action string, input []byte) ([]byte, error) {
 			return nil, err
 		}
 		out = b.Bytes()
+	case "zlib.decode":
+		src := bytes.NewReader(input)
+		reader, err := zlib.NewReader(src)
+		if err != nil {
+			return nil, errors.New("需要带 Zlib 头的压缩数据")
+		}
+		defer reader.Close()
+		out, err = io.ReadAll(io.LimitReader(reader, decodedLimit+1))
+		if err != nil || (len(out) <= decodedLimit && src.Len() != 0) {
+			return nil, errors.New("Zlib 数据不完整或含有额外内容")
+		}
 	case "gzip.decode":
 		var err error
 		out, err = decompress(input, "gzip", decodedLimit)

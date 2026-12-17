@@ -16,6 +16,11 @@ import kotlinx.coroutines.*
 
 @Composable
 fun ImportSheet(app: CapApp, close: () -> Unit) {
+    var har by rememberSaveable { mutableStateOf(false) }
+    if (har) {
+        HarImportSheet(app, close) { har = false }
+        return
+    }
     var scheme by rememberSaveable { mutableIntStateOf(0) }
     val picker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -46,6 +51,8 @@ fun ImportSheet(app: CapApp, close: () -> Unit) {
         close,
         footer = { Footer("选择明文文件", "取消", close) { picker.launch(arrayOf("*/*")) } },
     ) {
+        Gap(10)
+        Box(Modifier.gutter()) { Segments(listOf("HTTP 明文", "HAR 1.2"), 0) { har = it == 1 } }
         Note("选择已获授权的单次 HTTP 明文请求，可紧接对应响应。HTTP/2、HTTP/3 需还原为带 Host 的文本格式，有请求正文时请写明 Content-Length。每份不超过 1 MiB。")
         Section("原始协议")
         Box(Modifier.gutter()) { Segments(listOf("HTTPS", "HTTP"), scheme) { scheme = it } }
@@ -74,7 +81,7 @@ data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val 
             .singleOrNull()
             .orEmpty()
     val source = first?.str("Source")?.ifEmpty { null } ?: meta?.source?.ifEmpty { null } ?: "本地存档"
-    val offline = source == "离线明文"
+    val offline = source == "离线明文" || source == HAR_SOURCE
     val offlineTitle = first?.title() ?: meta?.offlineTitle?.ifEmpty { null } ?: "离线明文"
     val apps = meta?.apps.orEmpty() + rows.mapNotNull { it.str("App").ifBlank { null } }
     val hosts = meta?.hosts.orEmpty() + rows.mapNotNull { it.str("Host").ifBlank { null } }
@@ -89,6 +96,7 @@ data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val 
 
     fun displayTitle(label: (String) -> String) =
         when {
+            source == HAR_SOURCE && hosts.size > 1 -> "HAR · ${hosts.size} 个主机"
             offline -> offlineTitle
             rows.isEmpty() && meta == null -> "已保存会话 · " + id.take(6)
             else -> label(appId)
@@ -251,7 +259,7 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
                     Empty(
                         Glyph.History,
                         "暂无会话",
-                        if (index == 2) "导入 HTTP 明文文件后，可在这里回看。" else "会话默认仅在内存中保留，停止后可以手动保存。",
+                        if (index == 2) "导入 HTTP 明文或 HAR 文件后，可在这里回看。" else "会话默认仅在内存中保留，停止后可以手动保存。",
                     ) {
                         if (index == 2)
                             Act(
@@ -313,10 +321,10 @@ fun Sessions(app: CapApp, importSample: () -> Unit) {
 @Composable
 fun HistorySaveAction(app: CapApp) {
     val session = app.viewedSession
-    if (session !in app.dirtySessions || app.debug && session == app.session) return
+    val exists = app.saved.any { it.session == session }
+    if (exists && session !in app.dirtySessions || app.debug && session == app.session || app.viewedRows.isEmpty()) return
     var confirm by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    val exists = app.saved.any { it.session == session }
     val label = if (exists) "更新存档" else "保存会话"
     if (saving) Label("保存中", color = Muted)
     else Link(if (exists) "更新" else "保存", Active) { confirm = true }
@@ -387,6 +395,11 @@ fun exportCopy(source: ByteArray, mask: Boolean, includeComments: Boolean = fals
 
 @Composable
 private fun ExportSheet(app: CapApp, id: String, close: () -> Unit) {
+    var har by rememberSaveable { mutableStateOf(false) }
+    if (har) {
+        HarExportSheet(app, id, close = close, switchToJSON = { har = false })
+        return
+    }
     var mask by rememberSaveable { mutableStateOf(true) }
     var includeComments by rememberSaveable { mutableStateOf(false) }
     var all by remember { mutableStateOf(false) }
@@ -427,13 +440,14 @@ private fun ExportSheet(app: CapApp, id: String, close: () -> Unit) {
                 }
         }
     Sheet("导出会话", close) {
+        Gap(10)
+        Box(Modifier.gutter()) { Segments(listOf("JSON", "HAR 1.2"), 0) { har = it == 1 } }
         Note(
             if (copy == null) "准备预览…"
             else
                 "${copy?.count} 条记录" +
                     if (app.saved.any { it.session == id }) "  ·  上次保存的版本" else ""
         )
-        InfoRow("导出格式", "JSON")
         InfoRow("记录版本", "原始与修改版本")
         if ((copy?.comments ?: 0) > 0) {
             Section("包含备注", "${copy?.comments} 条") {

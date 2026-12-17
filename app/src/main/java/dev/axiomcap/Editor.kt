@@ -8,11 +8,13 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import java.util.UUID
 import kotlinx.coroutines.*
 import org.json.JSONArray
 
@@ -46,13 +48,18 @@ private fun buildEdit(
 }
 
 @Composable
-fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: () -> Unit) {
+fun ExchangeEditor(
+    app: CapApp, x: Json, replay: Boolean, live: Boolean, initialKey: String = x.str("ID"), close: () -> Unit,
+) {
     val request = replay || x.str("State") == "等待请求"
+    val focus = LocalFocusManager.current
     val m = x.getJSONObject(if (request) "Request" else "Response")
     val id = x.str("ID")
-    val initial = remember {
-        if (replay) app.replayDrafts[id]?.edit ?: m else m
-    }
+    var draftKey by remember { mutableStateOf(initialKey) }
+    val initial = remember { if (replay) app.replayDrafts[initialKey]?.edit ?: m else m }
+    var saveAs by remember { mutableStateOf(false) }
+    var history by remember { mutableStateOf(false) }
+    var unsaved by remember { mutableStateOf(false) }
     val raw = remember { m.body().text() }
     var method by remember { mutableStateOf(initial.str("Method")) }
     var url by remember { mutableStateOf(initial.str("URL")) }
@@ -88,28 +95,50 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
         app.tab = 1
         app.breakTab = 0
     }
-    fun reset() {
-        method = m.str("Method")
-        url = m.str("URL")
-        code = m.str("Code")
-        headers = m.headers()
-        body = raw.orEmpty()
-        app.replayDrafts.remove(id)
+    fun load(version: Json) {
+        focus.clearFocus()
+        method = version.str("Method")
+        url = version.str("URL")
+        code = version.str("Code")
+        headers = version.headers()
+        body = version.body().text().orEmpty()
+        unsaved = false
         error = ""
+    }
+    fun reset() {
+        if (draftKey == id) app.replayDrafts.remove(id)
+        load(app.replayDrafts[draftKey]?.edit ?: m)
+    }
+    fun copyEdit() = buildEdit(m, method, url, code, headers, body)
+    fun changeDraft(next: String) {
+        if (submitting || next == draftKey) return
+        if (unsaved) {
+            val copy = runCatching { copyEdit() }.getOrElse {
+                error = it.message.orEmpty()
+                return
+            }
+            error = app.storeDraft(x, copy, draftKey).orEmpty()
+            if (error.isNotEmpty()) return
+        }
+        draftKey = next
+        load(app.replayDrafts[next]?.edit ?: m)
     }
     fun commit(action: String) {
         if (submitting || expired) return
         val edit =
             if (action == "修改放行" || replay)
-                runCatching { buildEdit(m, method, url, code, headers, body) }
+                runCatching { copyEdit() }
                     .getOrElse {
                         error = it.message.orEmpty()
                         return
                     }
             else null
         if (action == "保存副本") {
-            error = app.storeDraft(x, checkNotNull(edit)).orEmpty()
-            if (error.isEmpty()) app.message = "副本已暂存，可从「分析 → 重放草稿」继续编辑"
+            error = app.storeDraft(x, checkNotNull(edit), draftKey).orEmpty()
+            if (error.isEmpty()) {
+                unsaved = false
+                app.message = "副本已暂存，可从「分析 → 重放草稿」继续编辑"
+            }
             return
         }
         submitting = true
@@ -117,7 +146,7 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
             try {
                 if (replay) {
                     app.replay(x, checkNotNull(edit))
-                    app.replayDrafts.remove(id)
+                    if (draftKey == id) app.replayDrafts.remove(id)
                 } else {
                     Bridge.invoke(
                         "resolve",
@@ -134,10 +163,32 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
             }
         }
     }
+    if (saveAs) DraftNameSheet(null, { saveAs = false }) { name, group, note ->
+        val next = UUID.randomUUID().toString()
+        runCatching {
+            app.storeDraft(x, copyEdit(), next, name, group, note).also { issue ->
+                if (issue == null) {
+                    focus.clearFocus()
+                    draftKey = next
+                    unsaved = false
+                    error = ""
+                }
+            }
+        }.getOrElse { it.message ?: "无法创建副本" }
+    }
+    if (history) ReplayVersionSheet(app, x, { history = false }) { previous ->
+        val data = previous.body()
+        require(if (raw == null) data.contentEquals(m.body()) else data.text() != null) {
+            "该版本的二进制正文不同，请直接打开对应的重放记录"
+        }
+        load(previous)
+        unsaved = true
+    }
     if (confirm && replay)
         Confirm(
             "发送一条新请求？",
-            "服务端将再次收到请求，可能重复提交数据。新响应只在这里显示，原应用不会收到。",
+            "服务端将再次收到请求，可能重复提交数据。新响应只在这里显示，原应用不会收到。" +
+                if (draftKey != id && unsaved) "本次编辑尚未保存，命名副本会保留上次保存的版本。" else "",
             "发送新请求",
             { confirm = false },
             preview = {
@@ -159,7 +210,7 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
         Page("编辑正文", { full = false }, action = { Link("完成") { full = false } }) {
             Scroll {
                 if (isJson) Section(if (valid) "JSON 有效" else "JSON 无效")
-                CodeBox(body, original = raw) { body = it }
+                CodeBox(body, original = raw) { body = it; unsaved = true }
             }
         }
         return
@@ -174,7 +225,11 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
         title,
         close,
         action = {
-            if (replay) Link("重置") { reset() } else Link("队列 (${app.pending.size})") { queue() }
+            if (replay) {
+                TinyButton(Glyph.History, "发送历史", enabled = !submitting) { history = true }
+                Link("另存为", Active) { if (!submitting) saveAs = true }
+                Link(if (draftKey == id) "重置" else "还原") { if (!submitting) reset() }
+            } else Link("队列 (${app.pending.size})") { queue() }
         },
         footer = {
             if (error != "" && !expired) Note(error, true)
@@ -207,15 +262,18 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
             }
         },
     ) {
+        if (replay) DraftTabs(app, id, draftKey, ::changeDraft)
         Scroll {
             if (replay) {
                 InfoRow("原记录 ${app.number(x)}", x.str("Source").sourceLabel(), click = close)
+                app.replayDrafts[draftKey]?.note?.takeIf { it.isNotBlank() }?.let { Note(it) }
                 Gap(12)
                 Section("请求地址")
                 HLine(Modifier.gutter()) {
-                    Entry(method, Modifier.width(86.dp), "方法") { method = it.uppercase().trim() }
+                    Entry(method, Modifier.width(86.dp), "方法") { method = it.uppercase().trim(); unsaved = true }
                     Entry(url, Modifier.weight(1f), "目标地址与参数", multi = true, minRows = 1) {
                         url = it.trim()
+                        unsaved = true
                     }
                 }
                 Gap(18)
@@ -301,11 +359,11 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
                             }
                         }
                         Section("查询参数")
-                        ParameterEditor(query, false) { url = url.withQuery(it) }
+                        ParameterEditor(query, false) { url = url.withQuery(it); unsaved = true }
                         if (form) {
                             Gap(10)
                             Section("表单参数")
-                            ParameterEditor(body, true) { body = it }
+                            ParameterEditor(body, true) { body = it; unsaved = true }
                             Note("表单参数和请求正文同步更新，加号按空格处理。")
                         }
                     } else
@@ -317,6 +375,7 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
                     else {
                         Entry(headers, Modifier.gutter().fillMaxWidth(), "头部（每行一项）", true) {
                             headers = it
+                            unsaved = true
                         }
                         Note("Host 与长度自动计算。编辑器显示真实字段，请留意认证信息。")
                     }
@@ -348,9 +407,9 @@ fun ExchangeEditor(app: CapApp, x: Json, replay: Boolean, live: Boolean, close: 
                                         if (valid) Green else Danger,
                                     )
                                 Pill("全屏", Glyph.Maximize2) { full = true }
-                                Pill("还原", Glyph.RotateCcw) { body = raw }
+                                Pill("还原", Glyph.RotateCcw) { body = raw; unsaved = true }
                             }
-                            CodeBox(body, original = raw) { body = it }
+                            CodeBox(body, original = raw) { body = it; unsaved = true }
                         }
                     }
                 }

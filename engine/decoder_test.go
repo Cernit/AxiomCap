@@ -7,9 +7,9 @@ import (
 )
 
 func TestDecoderRoundTrips(t *testing.T) {
-	for _, kind := range []string{"url", "form", "base64", "base64url", "hex", "gzip", "json"} {
+	for _, kind := range []string{"url", "form", "base64", "base64url", "hex", "gzip", "zlib", "html", "json"} {
 		input := []byte("松 🍊+ /?&\"\n\t%\x00")
-		if kind != "json" {
+		if kind != "json" && kind != "html" {
 			input = append(input, 0xfb, 0xff, 0x8a)
 		}
 		original := bytes.Clone(input)
@@ -26,6 +26,7 @@ func TestDecoderRoundTrips(t *testing.T) {
 		{"url.decode", "a+b%20c", "a+b c"},
 		{"form.decode", "a+b%20c", "a b c"},
 		{"hex.decode", "41 42\n43", "ABC"},
+		{"html.decode", "&lt;hi&gt;&amp;&#x677e;", "<hi>&松"},
 		{"base64.decode", "YQ", "a"},
 		{"json.compact", " { \"n\": 99999999999999999999, \"n\": 2 } ", "{\"n\":99999999999999999999,\"n\":2}"},
 		{"json.pretty", "[1,2]", "[\n  1,\n  2\n]"},
@@ -57,5 +58,13 @@ func TestDecoderLimits(t *testing.T) {
 	}
 	if _, err = transform("gzip.decode", append(encoded, encoded...)); err == nil {
 		t.Fatal("accepted oversized result")
+	}
+	encoded, _ = transform("zlib.encode", raw)
+	if _, err = transform("zlib.decode", append(encoded, 1)); err == nil {
+		t.Fatal("accepted extra data after zlib")
+	}
+	encoded, _ = transform("zlib.encode", raw[:100])
+	if _, err = transform("zlib.decode", encoded[:len(encoded)-1]); err == nil {
+		t.Fatal("accepted invalid zlib checksum")
 	}
 }

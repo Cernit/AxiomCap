@@ -242,7 +242,7 @@ fun BodyText(text: String, hex: Boolean = false, dim: Boolean = false) {
 }
 
 fun Json.encoded() =
-    !optJSONObject("Headers")?.optJSONArray("Content-Encoding")?.optString(0).isNullOrBlank()
+    !optBoolean("Decoded") && !optJSONObject("Headers")?.optJSONArray("Content-Encoding")?.optString(0).isNullOrBlank()
 
 fun Json.protobuf() = when (type().trim().lowercase()) {
     "application/protobuf", "application/x-protobuf", "application/proto" -> true

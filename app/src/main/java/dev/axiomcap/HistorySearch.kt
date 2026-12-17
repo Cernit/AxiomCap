@@ -41,6 +41,7 @@ data class TextQuery(
     val scope: String = "all",
     val caseSensitive: Boolean = false,
     val regex: Boolean = false,
+    val negative: Boolean = false,
 ) {
     fun search(session: String): TextResults {
         val args = json(
@@ -56,7 +57,8 @@ data class TextQuery(
                 it.optInt("MessageIndex"), it.str("Version"), it.str("Field"),
             )
         }
-        return TextResults(this, hits, reply.optInt("Count"), reply.optInt("Partial"))
+        val ids = if (negative) reply.optJSONArray("Unmatched").strings() else hits.keys
+        return TextResults(this, if (negative) emptyMap() else hits, reply.optInt("Count"), reply.optInt("Partial"), ids)
     }
 }
 
@@ -66,11 +68,12 @@ class TextResults(
     val hits: Map<String, TextHit>,
     val scanned: Int,
     val partial: Int,
+    val ids: Set<String> = hits.keys,
 ) {
     fun retained(ids: Set<String>): TextResults {
-        if (hits.isEmpty() || hits.keys.all { it in ids }) return this
+        if (this.ids.all { it in ids }) return this
         val remaining = hits.filterKeys { it in ids }
-        return TextResults(query, remaining, scanned, partial)
+        return TextResults(query, remaining, scanned, partial, this.ids.intersect(ids))
     }
 }
 
@@ -162,8 +165,10 @@ fun TextSearchSheet(
             Toggle(q.regex, "正则表达式") { q = q.copy(regex = it) }
         }
         if (q.regex) Note("使用 RE2 语法，不支持环视或反向引用。")
+        Section("排除匹配记录") { Toggle(q.negative, "排除匹配记录") { q = q.copy(negative = it) } }
+        if (q.negative) Note("只显示本次检索未命中的记录，也包含没有可读内容的记录。")
         if (current != null)
-            Note("上次搜索了 ${current.scanned} 条记录（${current.partial} 条不完整），命中 ${current.hits.size} 条。")
+            Note("上次搜索了 ${current.scanned} 条记录（${current.partial} 条不完整），保留 ${current.ids.size} 条。")
         Note("搜索本会话在内存中的记录，与列表筛选叠加。每条显示第一处匹配，新增或变更后可重新搜索。")
         Note("只查找可读文本，支持解压预览。敏感头的值、二进制和未解析的 HTTP 片段会跳过。")
     }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 )
 
@@ -13,6 +14,10 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	IDs                                              []string
+	HAR                                              harOptions
+	Messages                                         messageQuery
+	MaxSteps                                         int
 	Plugin                                           pluginOptions
 	Script                                           Script
 	Changes                                          []rewrite
@@ -57,6 +62,9 @@ func handle(input []byte, owner ownerLookup) []byte {
 	}
 	if value == nil {
 		return nil
+	}
+	if raw, ok := value.(json.RawMessage); ok {
+		return raw
 	}
 	b, _ := json.Marshal(value)
 	return b
@@ -174,15 +182,27 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		}, nil
 	case "import":
 		return e.importHTTP(cmd.Data, cmd.Action)
+	case "inspectHAR", "importHAR":
+		return e.importHAR(cmd)
+	case "previewHAR", "exportHAR":
+		return e.exportHAR(cmd)
 	case "preview":
 		return bodyPreview(cmd.Edit), nil
 	case "annotate":
 		return nil, e.annotate(cmd.Session, cmd.ID, cmd.Highlight, cmd.Comment)
+	case "markRecords":
+		changed, err := e.markRecords(cmd.Session, cmd.IDs, cmd.Highlight)
+		return map[string]int{"Changed": changed}, err
 	case "search":
 		return e.search(cmd.Session, cmd.Search)
+	case "messages":
+		return e.messageHistory(cmd.Session, cmd.Messages)
 	case "transform":
 		data, err := transform(cmd.Action, cmd.Data)
 		return map[string][]byte{"Data": data}, err
+	case "smartDecode":
+		steps, err := smartDecode(cmd.Data, cmd.MaxSteps)
+		return map[string]any{"Steps": steps}, err
 	case "open":
 		data, err := os.ReadFile(cmd.Path)
 		if err != nil {
@@ -206,6 +226,12 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.guardSnapshot(cmd.Rev), nil
 	case "detail":
 		if x, ok := e.lookup(cmd.ID); ok {
+			if x.Application == "WebSocket" {
+				x.Messages = slices.Clone(x.Messages)
+				for i := range x.Messages {
+					x.Messages[i].CloseInfo = x.Messages[i].closeInfo()
+				}
+			}
 			return x, nil
 		}
 		return nil, errors.New("记录已移出内存")
@@ -414,7 +440,7 @@ func summarizeArchive(rows []Exchange) archiveMeta {
 	} else {
 		meta.Source = "本地存档"
 	}
-	if meta.Source == "离线明文" {
+	if meta.Source == "离线明文" || meta.Source == harSource {
 		switch {
 		case earliest.Host != "":
 			meta.OfflineTitle = earliest.Host

@@ -29,9 +29,10 @@ type searchHit struct {
 }
 
 type searchResult struct {
-	Matches []searchHit
-	Count   int
-	Partial int
+	Matches   []searchHit
+	Unmatched []string
+	Count     int
+	Partial   int
 }
 
 func (o searchOptions) compile() (*regexp.Regexp, error) {
@@ -87,6 +88,9 @@ func (e *Engine) search(session string, o searchOptions) (searchResult, error) {
 		}
 		if hit := findInExchange(x, o.Scope, pattern); hit != nil {
 			out.Matches = append(out.Matches, *hit)
+		} else {
+			// Negative search must exclude rows that arrived after this snapshot.
+			out.Unmatched = append(out.Unmatched, x.ID)
 		}
 	}
 	return out, nil
@@ -213,7 +217,7 @@ func findInExchange(x Exchange, scope string, pattern *regexp.Regexp) *searchHit
 			continue
 		}
 		data := m.Body
-		if m.Headers.Get("Content-Encoding") != "" {
+		if !m.Decoded && m.Headers.Get("Content-Encoding") != "" {
 			view := bodyPreview(m)
 			if view.Body == nil && view.Notice != "" {
 				continue
@@ -231,7 +235,7 @@ func findInExchange(x Exchange, scope string, pattern *regexp.Regexp) *searchHit
 		for i, m := range x.Messages {
 			index := x.MessageCount - len(x.Messages) + i + 1
 			area := "消息 #" + strconv.Itoa(index)
-			if find(area+" · 主题", 3, m.Topic) || m.Encoding == "" && text(area, 3, m.Body) {
+			if find(area+" · 主题", 3, m.Topic) || find(area, 3, string(m.searchableBody())) {
 				hit.MessageIndex = index
 				return hit
 			}

@@ -20,6 +20,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -270,6 +271,7 @@ fun CaptureTargetPicker(app: CapApp, close: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppPicker(
     app: CapApp,
@@ -319,17 +321,24 @@ fun AppPicker(
             }
         },
     ) {
+        // On compact screens the keyboard and the expanded range description
+        // can otherwise leave the results list with zero height.
+        val focus = LocalFocusManager.current
+        val keyboard = WindowInsets.isImeVisible
         Gap(10)
         Search(search, "搜索应用名称、包名或 UID", Modifier.fillMaxWidth().gutter()) { search = it }
         Gap(14)
         Box(Modifier.gutter()) {
             Segments(listOf("指定应用", "全部应用"), if (all) 1 else 0) {
+                focus.clearFocus()
                 all = it == 1
                 if (all) search = ""
             }
         }
         Gap(10)
-        if (all) {
+        if (all && (keyboard || search.isNotEmpty())) {
+            Section("已选全部应用", "点结果改为单选")
+        } else if (all) {
             Section("已选范围", if (manualObserver) "按采集器上报范围" else "不含 AxiomCap 自身")
             HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 76.dp), 14) {
                 AppIcon("")
@@ -363,6 +372,7 @@ fun AppPicker(
                         .selectable(on, role = Role.RadioButton) {
                             all = false
                             selected = item.id
+                            focus.clearFocus()
                         }
                         .gutter()
                         .heightIn(min = 78.dp),
@@ -383,7 +393,7 @@ fun AppPicker(
                 HorizontalDivider(Modifier.padding(start = 75.dp, end = 20.dp), color = Hair)
             }
         }
-        Note(
+        if (!keyboard) Note(
             when {
                 manualObserver -> "手动订阅只筛选收到的消息，不改变采集器范围。指定应用仅保留进程名与包名匹配的消息，来源未知时跳过。"
                 all -> "已选择全部应用，点「确认选择」生效。无法确认来源的流量会标为「未知」。"

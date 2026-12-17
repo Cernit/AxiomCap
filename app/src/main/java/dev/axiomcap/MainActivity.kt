@@ -104,16 +104,21 @@ fun Workspace(app: CapApp) {
         if (app.message.isNotEmpty()) {
             snack.currentSnackbarData?.dismiss()
             val target = app.messageRule
+            val message = app.message
             app.messageRule = null
-            if (
-                snack.showSnackbar(
-                    app.message,
-                    if (target != null) "查看" else null,
-                    duration = SnackbarDuration.Short,
-                ) == SnackbarResult.ActionPerformed
-            )
-                rule = app.allRules.find { it.str("ID") == target }
-            app.message = ""
+            try {
+                if (
+                    snack.showSnackbar(
+                        message,
+                        if (target != null) "查看" else null,
+                        duration = SnackbarDuration.Short,
+                    ) == SnackbarResult.ActionPerformed
+                )
+                    rule = app.allRules.find { it.str("ID") == target }
+            } finally {
+                // Do not show an already-consumed toast over a new activity.
+                if (app.message == message) app.message = ""
+            }
         }
     }
     val vpn =
@@ -236,7 +241,9 @@ fun Workspace(app: CapApp) {
                         }
                 }
                 analysis?.let { tool ->
-                    Analysis(app, tool) { analysis = it }
+                    Box(if (preview) Modifier.clearAndSetSemantics {} else Modifier) {
+                        Analysis(app, tool) { analysis = it }
+                    }
                 }
                 if (preview)
                     Surface(Modifier.fillMaxSize(), color = Color.Transparent) {

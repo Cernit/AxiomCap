@@ -2,6 +2,42 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## 会话分析、重放与 HAR
+
+2026-12-17。使用两个独立的 ARM64 模拟器，Android 12 为 4 KiB 页，Android 17 为 16 KiB 页。测试数据来自仓库内示例和本机回显服务。
+
+| 验证过程 | 观察结果 |
+| --- | --- |
+| 从系统文件选择器导入 [shop.har](../tools/shop.har)，再用[内置示例](../README.md#用商城示例排查慢请求)复核 | 6 条 HTTP 记录、2 个主机、1 条异常。P50 为 164 ms，P95 为 910 ms。第 2 页首次耗时 910 ms，返回 503，重试耗时 254 ms，返回 200。按时间先后勾选两条第 1 页记录，响应差异中 `items[0].stock` 从 12 变为 9。 |
+| 导出已保存的 6 条记录，再单独导出选中的 2 条 | 开启查询串和正文时，6 条记录的地址、耗时、响应正文与样本一致。默认设置导出的两条耗时分别为 135 和 164 ms，不含查询串、正文、备注或原始 Cookie 值。两份文件及原样本均通过 `har-schema@2.0.0` 的 HAR 校验。 |
+| 在 Android 17 先安装 `5cdb1dd` 的调试包，导入 [items-before.http](../tools/items-before.http)，加紫色标记和备注，保存并强制停止，随后覆盖安装新版 | 旧存档文件逐字节一致。原标记、备注和重复的 `tag` 参数均可查看。从站点地图加入 `shop.example.test`，保存筛选预设，冷启动后应用于商城示例，保留 5 条请求，排除静态站点的 CSS。 |
+| 按[外部客户端测试](#复现外部客户端测试)在 Android 12 只抓 Axiom Probe。先选中 3 条记录，再让 Probe 请求 `/ads` | 退出多选后列表有 4 条。含查询串和正文的 HAR 只包含两条 `/items?page=1` 和一条 `/feed`，全部为 200，文件通过 HAR 校验。 |
+| 停止抓包，把查询参数改为 `page=2`，另存为 `PageTwo`，确认发送一次 | 本机服务只收到一次新请求。响应对比准确列出 `page`、`items[0]` 和 `items[1]` 三处变化。原记录保留第 1 页的 `oak` 和 `lime`，重放草稿有 1 份副本、1 条发送历史。 |
+
+另启动 [NetLab 本地回显服务](../netlab/README.md#使用本地回显服务)，在 Android 12 只抓 `dev.netlab`。切到「模拟器」目标，执行 18 个本地样例，再单独执行 2 次 WebSocket。服务只监听电脑的回环地址。虚拟 Wi-Fi 访问宿主机时曾出现连接中断，改走该模拟器的虚拟以太网后完成测试。
+
+- 计入两次重定向后共 22 条交换，其中 3 条为 WebSocket 握手。3 条连接共 18 条消息。选择接收方向，搜索 `netlab`，新连接加入后命中数从 2 变成 3。连续点「下一条消息」按顺序定位到不同连接中的第 3 条消息。二进制回显的原始值与编解码输入均为 `00 01 02 03 7f ff`。保存后覆盖安装，关闭帧显示 `1000 · "done"` 和 `03 e8 64 6f 6e 65`，存档文件字节不变。
+- 主动开启查询串和正文后，HAR 中 22 条记录的地址、状态码、耗时和响应内容均与抓包数据核对一致。64 KiB 的二进制响应通过 Base64 还原。Gzip 的传输长度为 183 B，解压后为 214 B，导回应用后可以查看 14 个 JSON 字段。文件通过 HAR 校验。重新导入时有 1 条二进制请求正文不完整，0 条跳过。时间线计入 19 条样本，`/delay/2` 排名第一，耗时约 2 秒。
+- 回显服务把 Cookie 原值写入响应正文。开启正文时，即使开启头部遮盖也能在预览看到 1 条重复值警告，预览本身不显示原值。每条交换最多检查 16 个长度至少为 4 字节的已遮盖值，范围限于本条记录将导出的文本正文。这个提示无法覆盖所有敏感内容。
+
+[Android 测试](../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt)覆盖目录边界、目标范围、预设、反向搜索、消息定位、分位数、多选、JSON 字段和命名副本。[HAR 测试](../engine/har_test.go)覆盖版本选择、遮盖、二进制、压缩与解压后的长度、预览与确认之间的数据变化及容量限制。[消息测试](../engine/message_history_test.go)覆盖分页、消息淘汰和并发更新。[解码测试](../engine/smart_decode_test.go)覆盖分层识别和输出边界。
+
+本次回归结果如下。
+
+- Android 12 和 Android 17 在默认尺寸下各通过 76 项，另有 2 项专用 Root 测试按条件跳过。Android 12 在 360 dp 宽、字体倍率 1.15 下也通过 76 项，同样跳过 2 项。两个模拟器上的安装包均与本地调试包的 SHA-256 一致。
+- Android 15 ARM64 真机通过 ADB 覆盖安装，安装包 SHA-256 与本地调试包一致。冷启动耗时 749 ms，原有目标应用和抓包方式保留。内置 HAR 预览显示 6 条 HTTP 记录，内容不完整和跳过均为 0。此次真机验证未导入记录、启动抓包或测试 Root 透明代理。
+- 修复了首次打开 HAR 导出面板时偶尔不显示统计的问题。面板打开后再生成预览，统计和保存按钮读取同一份结果。两台模拟器各连续通过 30 次冷启动导出预览测试。
+- 在小屏幕上搜索应用时，软键盘会挤掉结果列表。搜索时收起说明、选中后关闭键盘，已通过[应用选择器测试](../app/src/androidTest/java/dev/axiomcap/ObserverTest.kt)和手动输入包名选择 NetLab 的验证。
+- `go mod verify`、`go mod tidy -diff`、`go vet ./...` 和 `go test -race -shuffle=on -count=3 ./...` 通过。每轮运行 113 项常规测试和一组协议解析种子测试。
+- 调试包、测试包和未签名 Release 包构建成功，Lint、调试包与测试包签名、16 KiB 对齐检查通过。分别检查了 ARM64、x86_64 单架构和双架构打包。调试包和 Release 包内置的 `shop.har` 均与仓库样本逐字节一致。
+
+可在已安装当前调试包及测试包的专用模拟器上单独复验。下列命令中的 `ANDROID_SERIAL` 应指向该模拟器。
+
+```sh
+(cd engine && go test -race -run '^(TestHAR|TestMessageHistory|TestMessageProtocol|TestTextSearch|TestSmartDecode|TestMarkSelection)' ./...)
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.ReviewTest dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## 扩展中心
 
 2026-12-17。在独立的 Android 12 ARM64 模拟器上，从 `1406891` 构建旧版，保存一份已启用的双向快速改包和一份停用的响应脚本，再安装并启用「Mock 响应」「业务状态码」。覆盖安装新版后，「我的扩展」显示已启用 3 / 4，旧版的匹配范围和开关保留。请求顺序中只有双向改包，响应顺序为改包、停用的脚本、Mock。点冲突提示的「调整」，将 Mock 上移两次，强制停止后冷启动，确认只有响应顺序改变。
@@ -26,7 +62,7 @@
 - [Android 插件测试](../app/src/androidTest/java/dev/axiomcap/PluginTest.kt)覆盖授权、设置、界面重建、卸载、多个分析与标签同时运行、JSON 结构浏览、工具输入、编解码撤销、会话报告预览和签名目录。公钥、签名、索引与下载数据使用本地测试向量，未连接外部仓库。测试需要插件列表为空的专用模拟器。
 - Android 12 和 Android 17 在默认尺寸下各通过 60 项，另有 2 项专用 Root 测试按条件跳过。Android 17 首轮模拟器在工作区测试期间因图形缓冲区错误退出，切换到主机图形后端后完整通过。
 - 全量回归后补充了空表格行的校验和反例，防止插件返回 `rows: [null]` 时界面尝试读取空行。重新构建后，两版 Android 各重新通过 3 轮引擎插件测试及 4 项插件界面测试。其间 Android 12 模拟器的共享网络连接中断，重启测试实例后完成界面测试。
-- Android 12 在 360dp 宽、字体倍率 1.15 下也通过了插件专项测试。原有应用选择器测试 `observerPickerSupportsAnyAppAndAllAppsWithoutManualSubscription` 在该尺寸下找不到「确认选择」。同环境下用改动前的 `e5455de` 构建也复现这一问题。
+- Android 12 在 360dp 宽、字体倍率 1.15 下也通过了插件专项测试。原有应用选择器测试 `observerPickerSupportsAnyAppAndAllAppsWithoutManualSubscription` 在该尺寸下找不到「确认选择」。同环境下用改动前的 `e5455de` 构建也复现这一问题。此问题已在后续[会话分析验收](#会话分析重放与-har)中修复并回归。
 - Debug APK 和测试包通过签名校验，Debug 和未签名 Release 通过 16 KiB 对齐检查，均含与构建产物一致的 5 个插件包。Debug Lint 无错误，保留一条 Gradle 版本更新提示。此次未在真机或 Root 透明代理上验证插件。
 
 在已安装调试包与测试包的专用模拟器上，可单独复验插件。
@@ -78,7 +114,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.ScriptTest
 
 ## 会话分析和重放草稿
 
-2026-12-17。按[离线体验步骤](../README.md#不联网试一次)在 Android 12 上从系统文件选择器导入两份样本。跨会话对比准确显示 `items[1].stock` 从 12 变为 9。检查器保留两个 `tag`、无等号的 `flag` 和空值 `empty=`。将 `state` 的解码值继续用 Base64 解码，得到 `{"page":1}`。搜索 `Lime` 后全屏正文定位至对应字段。
+2026-12-17。按[离线体验步骤](../README.md#用两份-http-明文对比)在 Android 12 上从系统文件选择器导入两份样本。跨会话对比准确显示 `items[1].stock` 从 12 变为 9。检查器保留两个 `tag`、无等号的 `flag` 和空值 `empty=`。将 `state` 的解码值继续用 Base64 解码，得到 `{"page":1}`。搜索 `Lime` 后全屏正文定位至对应字段。
 
 | 环境 | 结果 |
 | --- | --- |

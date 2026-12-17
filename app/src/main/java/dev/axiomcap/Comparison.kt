@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -15,10 +16,43 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 
 @Composable
-fun RecordComparer(app: CapApp, first: Json?, close: () -> Unit) {
+internal fun WithRecordComparison(
+    app: CapApp, content: @Composable (compare: (String, String) -> Unit) -> Unit,
+) {
+    var requested by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var records by remember { mutableStateOf<Pair<Json, Json>?>(null) }
+    LaunchedEffect(requested) {
+        val ids = requested ?: return@LaunchedEffect
+        try {
+            records = withContext(Dispatchers.Default) {
+                Bridge.invoke("detail", "ID" to ids.first) to Bridge.invoke("detail", "ID" to ids.second)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            requested = null
+            app.message = e.message ?: "无法读取所选记录"
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        Box(if (records == null) Modifier else Modifier.clearAndSetSemantics {}) {
+            content { a, b -> if (requested == null) requested = a to b }
+        }
+        if (requested != null && records == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        records?.let { (a, b) ->
+            RecordComparer(app, a, b) {
+                records = null
+                requested = null
+            }
+        }
+    }
+}
+
+@Composable
+fun RecordComparer(app: CapApp, first: Json?, second: Json? = null, close: () -> Unit) {
     var a by remember { mutableStateOf(first) }
-    var b by remember { mutableStateOf<Json?>(null) }
-    var choosing by remember { mutableIntStateOf(if (first == null) 0 else 1) }
+    var b by remember { mutableStateOf(second) }
+    var choosing by remember { mutableIntStateOf(if (first == null) 0 else if (second == null) 1 else -1) }
     if (choosing >= 0) {
         val left = choosing == 0
         val other = if (left) b else a
@@ -210,7 +244,7 @@ private fun ComparisonTable(
         item {
             heading()
             if (response) {
-                fun timing(x: Json?) = if (x == null || x.str("Source") == "离线明文") "—"
+                fun timing(x: Json?) = if (x == null || !x.hasTiming()) "—"
                     else "${x.optLong("Duration")} ms"
                 listOf(
                     Triple("响应", labels.first, labels.second),

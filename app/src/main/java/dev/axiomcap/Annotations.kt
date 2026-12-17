@@ -98,34 +98,39 @@ fun AnnotationSheet(app: CapApp, x: Json, close: () -> Unit) {
                     comment = ""
                 }
         }
-        HLine(Modifier.fillMaxWidth().gutter(), 2) {
-            (listOf("") + markers.keys).forEach { key ->
-                val marker = markers[key]
-                val selected = key == highlight
-                Box(
-                    Modifier.weight(1f).height(48.dp)
-                        .selectable(selected, role = Role.RadioButton) { highlight = key }
-                        .semantics { contentDescription = marker?.name ?: "无颜色" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        Modifier.size(38.dp)
-                            .then(if (selected) Modifier.border(1.5.dp, Ink, CircleShape) else Modifier)
-                            .padding(5.dp)
-                            .background(marker?.color ?: Shade, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (marker == null) IconLine(Glyph.Ban, Muted, 18)
-                        else if (selected) IconLine(Glyph.Check, White, 17, 2.5f)
-                    }
-                }
-            }
-        }
+        MarkerPicker(highlight) { highlight = it }
         Section("备注", "$count / 500")
         Entry(comment, Modifier.fillMaxWidth().gutter(), "填写备注", multi = true, mono = false) {
             comment = it
         }
         if (count > 500) Note("备注超过 500 个字符，请精简后再保存。", true)
         Note("标记和备注随会话保存。返回列表后可按颜色或备注筛选，导出默认不含备注。")
+    }
+}
+
+@Composable
+internal fun MarkerPicker(highlight: String?, change: (String) -> Unit) {
+    HLine(Modifier.fillMaxWidth().gutter(), 2) {
+        (listOf("") + markers.keys).forEach { key ->
+            val marker = markers[key]
+            val selected = key == highlight
+            Box(
+                Modifier.weight(1f).height(48.dp)
+                    .selectable(selected, role = Role.RadioButton) { change(key) }
+                    .semantics { contentDescription = marker?.name ?: "无颜色" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(38.dp)
+                        .then(if (selected) Modifier.border(1.5.dp, Ink, CircleShape) else Modifier)
+                        .padding(5.dp)
+                        .background(marker?.color ?: Shade, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (marker == null) IconLine(Glyph.Ban, Muted, 18)
+                    else if (selected) IconLine(Glyph.Check, White, 17, 2.5f)
+                }
+            }
+        }
     }
 }

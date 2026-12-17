@@ -10,6 +10,45 @@ import (
 	"unicode/utf8"
 )
 
+func TestMarkSelectionIsAtomicAndKeepsNotes(t *testing.T) {
+	e := newEngine()
+	for _, id := range []string{"a", "b", "c"} {
+		x := e.record(flow{}, "s")
+		x.ID, x.Comment, x.Highlight = id, "note "+id, "blue"
+		e.put(x)
+	}
+	other := e.record(flow{}, "other")
+	other.ID = "d"
+	e.put(other)
+	before := e.rev
+	for _, ids := range [][]string{nil, {"a", "d"}, {"b", "missing"}, make([]string, rowLimit+1)} {
+		if n, err := e.markRecords("s", ids, "orange"); n != 0 || err == nil || e.rev != before {
+			t.Fatal("unexpected partial mark")
+		}
+	}
+	if n, err := e.markRecords("s", []string{"a"}, "gray"); n != 0 || err == nil || e.rev != before {
+		t.Fatal("invalid color accepted")
+	}
+	if n, err := e.markRecords("s", []string{"a", "b", "a"}, "green"); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	for _, id := range []string{"a", "b"} {
+		x, _ := e.lookup(id)
+		if x.Highlight != "green" || x.Comment != "note "+id || x.changedAt != before+1 {
+			t.Fatalf("bad metadata for %s", id)
+		}
+	}
+	if n, err := e.markRecords("s", []string{"a"}, "green"); n != 0 || err != nil || e.rev != before+1 {
+		t.Fatal("mark should be idempotent")
+	}
+	if n, err := e.markRecords("s", []string{"b"}, ""); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	if e.rows["c"].Highlight != "blue" || e.rows["b"].Comment != "note b" || e.rows["b"].Highlight != "" {
+		t.Fatal("unrelated color or note changed")
+	}
+}
+
 func TestHistoryAnnotations(t *testing.T) {
 	e := newEngine()
 	x := e.record(flow{}, "review")

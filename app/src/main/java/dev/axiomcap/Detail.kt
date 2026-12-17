@@ -139,6 +139,20 @@ internal fun PreviewPage(
 
 @Composable
 private fun PreviewNavigation(app: CapApp) {
+    if (app.previewOrder.isNotEmpty()) {
+        val order = app.previewOrder
+        val cursor = order.indexOf(app.preview)
+        if (cursor >= 0 && order.size > 1) {
+            val label = if (app.preview.messageIndex > 0) "消息" else "记录"
+            TinyButton(Glyph.ChevronUp, "上一条$label", enabled = cursor > 0) {
+                app.previewInOrder(order[cursor - 1], order)
+            }
+            TinyButton(Glyph.ChevronDown, "下一条$label", enabled = cursor < order.lastIndex) {
+                app.previewInOrder(order[cursor + 1], order)
+            }
+        }
+        return
+    }
     val rows =
         if (app.filterSession.isEmpty() && app.tab == 1) app.breakpointHistory
         else app.filteredRows
@@ -159,12 +173,21 @@ fun Detail(app: CapApp, openCertificate: () -> Unit, create: (Json) -> Unit) {
     LaunchedEffect(Unit) { focus.clearFocus() }
     // Carry only the chosen tab between records. Scroll, masking and edits are per record.
     val selectedTab = rememberSaveable { mutableIntStateOf(-1) }
-    key(app.selected) {
+    key(app.preview) {
         var input by remember { mutableStateOf<ByteArray?>(null) }
+        var frame by remember { mutableStateOf<Pair<Int, Json>?>(null) }
+        val tab = if (app.preview.messageIndex == 0) selectedTab else remember { mutableIntStateOf(-1) }
+        val decode: (ByteArray) -> Unit = { input = it }
         // Keep the inspector/reader and its current match and scroll position alive.
         Box(Modifier.fillMaxSize()) {
-            Box(if (input == null) Modifier else Modifier.clearAndSetSemantics {}) {
-                RecordDetail(app, selectedTab, openCertificate, create) { input = it }
+            Box(if (input == null && frame == null) Modifier else Modifier.clearAndSetSemantics {}) {
+                RecordDetail(app, tab, openCertificate, create, decode) { index, m -> frame = index to m }
+            }
+            frame?.let { (index, message) ->
+                Surface(Modifier.fillMaxSize().then(if (input == null) Modifier else Modifier.clearAndSetSemantics {})) {
+                    val binary = remember(message) { message.str("Encoding").isNotEmpty() || message.body().text() == null }
+                    BodyReader("消息 #$index", message, if (binary) 2 else 0, "", false, decode) { frame = null }
+                }
             }
             input?.let { bytes ->
                 Surface(Modifier.fillMaxSize()) { DecoderPage(bytes) { input = null } }
@@ -180,6 +203,7 @@ private fun RecordDetail(
     openCertificate: () -> Unit,
     create: (Json) -> Unit,
     decode: (ByteArray) -> Unit,
+    openMessage: (Int, Json) -> Unit,
 ) {
     val id = app.selected
     val summary by remember(id) {
@@ -192,14 +216,16 @@ private fun RecordDetail(
     var replay by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var annotating by remember { mutableStateOf(false) }
+    var scopeEditor by remember { mutableStateOf(false) }
     var pluginView by rememberSaveable { mutableStateOf(false) }
-    var inspecting by remember { mutableStateOf(false) }
+    var inspecting by remember { mutableIntStateOf(-1) }
     var comparing by remember { mutableStateOf(false) }
     var scripts by rememberSaveable { mutableStateOf<AnalysisTool?>(null) }
     var full by remember { mutableIntStateOf(-1) }
     var connection by remember { mutableStateOf(false) }
-    val search = if (app.filterSession.isEmpty() && app.tab == 1) null else app.filter.text
-    val hit = search?.hits?.get(id)
+    val search = if (app.filterSession.isEmpty() && app.tab == 1) null else app.filter.effective.text
+    val messageIndex = app.preview.messageIndex
+    val hit = search?.hits?.get(id)?.takeIf { messageIndex == 0 }
     var compare by remember { mutableStateOf(hit == null) }
     var result by remember { mutableStateOf(hit == null) }
     var showSent by remember { mutableStateOf(hit?.version == "Sent") }
@@ -226,7 +252,7 @@ private fun RecordDetail(
     }
     val hold = pending
     if (hold != null) {
-        ExchangeEditor(app, hold, false, summary?.str("Ticket") == hold.str("Ticket"), ::back)
+        ExchangeEditor(app, hold, false, summary?.str("Ticket") == hold.str("Ticket"), close = ::back)
         return
     }
     // A running capture may evict the selected row. Let the editor discard
@@ -259,12 +285,14 @@ private fun RecordDetail(
     val shownRequest = if (showSent && sent != null) sent else request
     val shownResponse = if (showDelivered && delivered != null) delivered else response ?: delivered
     if (annotating) AnnotationSheet(app, x) { annotating = false }
+    if (scopeEditor) ScopeEditor(app, { scopeEditor = false }, initial = x.str("Origin"),
+        path = x.str("Path").substringBefore('?'))
     if (comparing) {
         RecordComparer(app, x) { comparing = false }
         return
     }
-    if (inspecting && shownRequest != null) {
-        InspectorPage(shownRequest, shownResponse, decode) { inspecting = false }
+    if (inspecting >= 0 && shownRequest != null) {
+        InspectorPage(shownRequest, shownResponse, decode, inspecting) { inspecting = -1 }
         return
     }
     if (replay && request != null) {
@@ -282,8 +310,9 @@ private fun RecordDetail(
     }
     val http = request != null && !connection
     val observed = x.optBoolean("ReadOnly")
+    val har = x.str("Source") == HAR_SOURCE
     val readOnly = observed || (app.debug && !app.captureSetup.capabilities.controlsTraffic)
-    val socket = x.str("Application") == "WebSocket" && x.optInt("Code") == 101
+    val socket = !har && x.str("Application") == "WebSocket" && x.optInt("Code") == 101
     val tabs = if (socket) listOf("概览", "请求", "响应", "消息") else listOf("概览", "请求", "响应")
     val tab = selectedTab.intValue.takeIf { it in tabs.indices } ?: hit?.tab?.takeIf { it in tabs.indices } ?: when {
         socket -> 3
@@ -345,7 +374,7 @@ private fun RecordDetail(
                             leadingIcon = { IconLine(Glyph.Code) },
                             onClick = {
                                 menu = false
-                                inspecting = true
+                                inspecting = 0
                             },
                         )
                         DropdownMenuItem(
@@ -377,6 +406,12 @@ private fun RecordDetail(
                             )
                         }
                     }
+                    if (http && x.str("Origin").isNotEmpty())
+                        DropdownMenuItem(
+                            text = { Label("添加到目标范围") },
+                            leadingIcon = { IconLine(Glyph.ListFilter) },
+                            onClick = { menu = false; scopeEditor = true },
+                        )
                     if (x.str("Host").isNotEmpty())
                         DropdownMenuItem(
                             text = { Label("筛选同域名记录") },
@@ -439,7 +474,7 @@ private fun RecordDetail(
             }
         },
         footer = {
-            if (!http || socket)
+            if (!http || socket || har)
                 if (x.canSuggestCertificate())
                     Footer(
                         "HTTPS 抓包",
@@ -471,9 +506,10 @@ private fun RecordDetail(
             if (x.annotated()) AnnotationSummary(x) { annotating = true }
             if (!http) {
                 DividerLine(false)
-                Connection(app, x, create, hit?.messageIndex ?: 0)
+                Connection(app, x, create, hit?.messageIndex ?: messageIndex, decode, openMessage)
             } else {
-                if (observed) Note("旁路只读，无法暂停或修改原始请求。")
+                if (har) Note(x.str("Note"))
+                else if (observed) Note("旁路只读，无法暂停或修改原始请求。")
                 Tabs(tabs, tab) { selectedTab.intValue = it }
                 if (tab == 1 && sent != null || tab == 2 && delivered != null && response != null) {
                     Gap(10)
@@ -487,7 +523,7 @@ private fun RecordDetail(
                 }
                 when {
                     tab == 0 -> Overview(app, x, create) { connection = true }
-                    tab == 3 -> StreamMessages(x, hit?.messageIndex ?: 0)
+                    tab == 3 -> StreamMessages(x, hit?.messageIndex ?: messageIndex, decode, openMessage)
                     message == null ->
                         Empty(Glyph.Info, x.str("State"), x.str("Note").ifBlank { "尚未取得响应。" })
                     tab == 2 && response == null && delivered != null -> {
@@ -497,7 +533,7 @@ private fun RecordDetail(
                             true,
                         )
                         key(tab) {
-                            MessageContent(x, delivered, true, matching, { inspecting = true }, decode, local = true) { full = it }
+                            MessageContent(x, delivered, true, matching, { inspecting = 2 }, decode, local = true) { full = it }
                         }
                     }
                     else -> {
@@ -508,11 +544,11 @@ private fun RecordDetail(
                             )
                         }
                         key(tab, version) {
-                            MessageContent(x, message, tab == 2, matching, { inspecting = true }, decode) { full = it }
+                            MessageContent(x, message, tab == 2, matching, { inspecting = if (tab == 2) 2 else 0 }, decode) { full = it }
                         }
                     }
                 }
-                if (!socket && !x.optBoolean("CanReplay")) Note("缺少可复用的完整请求，无法重放。", true)
+                if (!har && !socket && !x.optBoolean("CanReplay")) Note("缺少可复用的完整请求，无法重放。", true)
                 if (x.str("Source") == "离线明文") Note(x.str("Note"))
                 if (x.str("Parent") != "" && parent == null) Note("原记录不在当前内存中。", true)
             }
@@ -543,8 +579,13 @@ private fun HitInfo(app: CapApp, x: Json, create: (Json) -> Unit) {
 }
 
 @Composable
-private fun Connection(app: CapApp, x: Json, create: (Json) -> Unit, messageIndex: Int) {
+private fun Connection(
+    app: CapApp, x: Json, create: (Json) -> Unit, messageIndex: Int,
+    decode: (ByteArray) -> Unit, openMessage: (Int, Json) -> Unit,
+) {
     val encrypted = x.encryptedConnection()
+    val stream = !x.http() && x.has("Messages")
+    if (stream && messageIndex > 0) StreamMessages(x, messageIndex, decode, openMessage)
     Gap(18)
     Section(if (encrypted) "加密连接" else "连接信息") {
         if (encrypted) IconLine(Glyph.LockKeyhole, Body, 20)
@@ -583,7 +624,7 @@ private fun Connection(app: CapApp, x: Json, create: (Json) -> Unit, messageInde
     HitInfo(app, x, create)
     if (x.canSuggestCertificate())
         Note("应用信任抓包证书后，重新开始抓包可解析受支持的新 HTTPS 连接。HTTP/3 还需要当前抓包方式支持 UDP 转发。")
-    if (!x.http() && x.has("Messages")) StreamMessages(x, messageIndex)
+    if (stream && messageIndex == 0) StreamMessages(x, 0, decode, openMessage)
 }
 
 @Composable
@@ -628,7 +669,7 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
         }
         else -> InfoRow("响应状态", x.status(), true)
     }
-    if (x.str("Source") != "离线明文" && !(x.optBoolean("ReadOnly") && code == 0)) {
+    if (x.hasTiming() && !(x.optBoolean("ReadOnly") && code == 0)) {
         val total = x.optLong("Duration")
         val prep = x.optLong("PreparationMs")
         val upstream = x.optLong("UpstreamMs")
@@ -667,7 +708,7 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
     }
     ScriptRuns(x)
     HitInfo(app, x, create)
-    if (x.str("Note") != "" && x.str("Source") != "离线明文") Note(x.str("Note"))
+    if (x.str("Note") != "" && x.str("Source") !in listOf("离线明文", HAR_SOURCE)) Note(x.str("Note"))
     if (!x.optBoolean("ReadOnly") && x.optInt("Code") != 101 && app.targetBackend("debug").controlsTraffic)
         Note("设置断点将作用于后续新请求。")
 }
@@ -699,10 +740,12 @@ private fun MessageContent(
     if (response) {
         Metrics(
             (if (local) "本地状态码" else "状态码") to m.status(),
-            "总耗时" to if (x.str("Source") == "离线明文") "未知" else "${x.optLong("Duration")} ms",
+            "总耗时" to if (x.hasTiming()) "${x.optLong("Duration")} ms" else "未知",
             "正文大小" to bytes(m.optLong("Size")),
         )
         DividerLine()
+        if (m.type().contains("json", true) && m.str("Body").isNotEmpty())
+            InfoRow("检查 JSON", "搜索和复制字段", click = inspect)
     } else {
         val query = remember(m) { m.str("URL").encodedQuery() }
         val count = remember(query) { query.parameterCount() }
@@ -716,7 +759,7 @@ private fun MessageContent(
             if (count > 6) InfoRow("查看更多参数", "$count 项", click = inspect)
         } else if (m.str("URL") != "") {
             InfoRow("请求地址", m.str("URL"), true)
-            InfoRow("参数检查器", "表单与 Cookie", click = inspect)
+            InfoRow("参数检查器", "表单、Cookie 与 JSON", click = inspect)
         }
     }
     val hitHeader = hit?.field == "headers"
