@@ -11,8 +11,7 @@ enum class AnalysisTool(val fullPage: Boolean = true) {
     DRAFTS,
     DECODER,
     REWRITE,
-    SCRIPTS,
-    PLUGINS,
+    EXTENSIONS,
     PLUGIN_TOOLS,
 }
 
@@ -31,8 +30,7 @@ fun Analysis(app: CapApp, tool: AnalysisTool, select: (AnalysisTool?) -> Unit) {
                 InfoRow("重放草稿", "${app.replayDrafts.size} 份", icon = Glyph.Pencil) { select(AnalysisTool.DRAFTS) }
                 InfoRow("编解码", "文本与二进制转换", icon = Glyph.Code) { select(AnalysisTool.DECODER) }
                 InfoRow("快速改包", "按条件修改请求和响应", icon = Glyph.Pencil) { select(AnalysisTool.REWRITE) }
-                InfoRow("JavaScript 脚本", "编辑与离线试跑", icon = Glyph.Code) { select(AnalysisTool.SCRIPTS) }
-                InfoRow("插件", "管理与安装", icon = Glyph.Package) { select(AnalysisTool.PLUGINS) }
+                InfoRow("扩展中心", "改包、脚本与插件", icon = Glyph.Package) { select(AnalysisTool.EXTENSIONS) }
                 if (app.plugins.tools.isNotEmpty())
                     InfoRow("插件工具", "${app.plugins.tools.size} 项", icon = Glyph.LayoutGrid) { select(AnalysisTool.PLUGIN_TOOLS) }
                 Gap(6)
@@ -43,13 +41,14 @@ fun Analysis(app: CapApp, tool: AnalysisTool, select: (AnalysisTool?) -> Unit) {
                 app.filter = app.filter.copy(text = it)
                 close()
             }
-        AnalysisTool.PLUGINS, AnalysisTool.PLUGIN_TOOLS ->
-            Surface { PluginsPage(app, tool == AnalysisTool.PLUGIN_TOOLS, ::close) }
+        AnalysisTool.EXTENSIONS, AnalysisTool.PLUGIN_TOOLS, AnalysisTool.REWRITE ->
+            Surface {
+                ExtensionCenter(app, startTools = tool == AnalysisTool.PLUGIN_TOOLS,
+                    startQuick = tool == AnalysisTool.REWRITE, close = ::close)
+            }
         AnalysisTool.SITES -> Surface { SiteMapPage(app, ::close) }
         AnalysisTool.COMPARE -> Surface { RecordComparer(app, null, ::close) }
         AnalysisTool.DRAFTS -> Surface { ReplayDraftPage(app, ::close) }
         AnalysisTool.DECODER -> Surface { DecoderPage(null, ::close) }
-        AnalysisTool.REWRITE -> Surface { ScriptPage(app, startQuick = true, close = ::close) }
-        AnalysisTool.SCRIPTS -> Surface { ScriptPage(app, close = ::close) }
     }
 }

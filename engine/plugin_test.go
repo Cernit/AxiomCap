@@ -418,3 +418,79 @@ func TestPluginOutputLimits(t *testing.T) {
 		t.Fatal("excessive nesting")
 	}
 }
+
+func TestMixedRewriteOrder(t *testing.T) {
+	r := setup(t)
+	c := installTestPlugin(t, r.Engine, pluginZip(t, "manifest.json", testManifest, "main.js", testPluginJS))
+	pluginCall(t, r.Engine, c)
+	req := script("request", "/items", `request.url += "?script"`)
+	resp := script("response", "/items", `response.status = 202`)
+	// Namespaces must stay independent even with identical IDs.
+	req.ID, resp.ID = c.ID, c.ID
+	s, p := "script:"+c.ID, "plugin:"+c.ID
+	cfg := Config{Scripts: []Script{req, resp}, RewriteOrder: map[string][]string{
+		"request":  {"plugin:removed", p, s},
+		"response": {s, p},
+	}}
+	check := func(path string, status int, body string) {
+		t.Helper()
+		if _, err := r.execute(command{Op: "rules", Config: cfg}, nil); err != nil {
+			t.Fatal(err)
+		}
+		got := <-r.fetch(t.Context(), "/items")
+		if origin := <-r.origin; origin != path || got.code != status || got.body != body {
+			t.Fatalf("origin %q, response %+v", origin, got)
+		}
+	}
+	check("/items?page=2", 202, `["oak"]`)
+	cfg.RewriteOrder["request"], cfg.RewriteOrder["response"] = []string{s, p}, []string{p, s}
+	check("/items?script", 201, `["oak"]1`)
+	// A no-op or failure is final for its stage.
+	cfg.Scripts[0].Source = "return"
+	check("/items", 201, `["oak"]1`)
+	cfg.Scripts[0].Source = "throw Error()"
+	check("/items", 201, `["oak"]1`)
+	cfg.Scripts[0].Enabled = false
+	check("/items?page=2", 201, `["oak"]2`)
+	c.Action = "disable"
+	pluginCall(t, r.Engine, c)
+	check("/items", 202, `["oak"]`)
+}
+
+func TestPackageScript(t *testing.T) {
+	r := setup(t)
+	for _, s := range []Script{
+		script("request", "/items", `if (response !== null || context.stage !== "request") throw Error()
+			request.url += "?page=2"; console.log(request.url); return 1 //`),
+		script("response", "/items", `if (context.app !== "probe" || !Object.isFrozen(request.headers) ||
+			'partial' in request || request.url.endsWith("?page=2")) throw Error()
+			response.headers["x-array"] = ["one", "two"]
+			response.status = 201; response.body += "!"`),
+	} {
+		data, err := packageScript(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := packageScript(s)
+		if err != nil || !bytes.Equal(data, second) {
+			t.Fatal("same script produced a different package", err)
+		}
+		p, err := parsePlugin(data)
+		if err != nil || len(p.Files) != 2 || p.Manifest.Scope.Path != s.Path ||
+			p.Manifest.allows("storage") || p.Manifest.allows("request.write") != (s.Action == "request") ||
+			p.Manifest.allows("response.write") != (s.Action == "response") {
+			t.Fatal(p, err)
+		}
+		c := installTestPlugin(t, r.Engine, data)
+		pluginCall(t, r.Engine, c)
+	}
+	if got := <-r.fetch(t.Context(), "/items"); got.code != 201 || got.body != `["oak"]!` || <-r.origin != "/items?page=2" {
+		t.Fatal(got)
+	}
+	if got := <-r.fetch(t.Context(), "/other"); got.code != 200 || got.body != `["oak"]` || <-r.origin != "/other" {
+		t.Fatal(got)
+	}
+	if _, err := packageScript(script("request", "", "const =")); err == nil {
+		t.Fatal("packaged invalid script")
+	}
+}

@@ -18,101 +18,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 @Composable
-internal fun PluginsPage(app: CapApp, startTools: Boolean, close: () -> Unit) {
-    val manager = app.plugins
-    var tab by rememberSaveable { mutableIntStateOf(if (startTools) 2 else 0) }
-    var selected by rememberSaveable { mutableStateOf("") }
-    var sources by rememberSaveable { mutableStateOf(false) }
-    var tool by rememberSaveable { mutableStateOf("") }
-    val currentTool = manager.tools.find { it.key == tool }
-    var candidate by remember { mutableStateOf<PluginCandidate?>(null) }
-    var enabling by remember { mutableStateOf<AppPlugin?>(null) }
-    var importing by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            importing = true
-            app.work {
-                try {
-                    candidate = withContext(Dispatchers.IO) {
-                        val bytes = app.contentResolver.openInputStream(uri)?.use { it.boundedBytes() }
-                        inspectPlugin(bytes ?: error("无法读取插件包"))
-                    }
-                } finally {
-                    importing = false
-                }
-            }
-        }
-    }
-    fun toggle(plugin: AppPlugin) {
-        if (plugin.enabled) manager.change(plugin.pkg, "disable") else enabling = plugin
-    }
-    val detail = manager.items.find { it.pkg.id == selected }
-    val preview = candidate
-    when {
-        currentTool != null -> PluginActionPage(app, currentTool) { tool = "" }
-        preview != null -> InstallPreview(manager, preview, { candidate = null }) {
-            candidate = null
-            sources = false
-            tab = 0
-            selected = preview.pkg.id
-        }
-        sources -> PluginSources(app, { sources = false }) { candidate = it }
-        detail != null -> key(detail.pkg.digest) {
-            PluginDetail(app, detail, { toggle(detail) }) { selected = "" }
-        }
-        else -> Page(
-            "插件", close,
-            action = {
-                Link("导入", icon = Glyph.Import) {
-                    if (!manager.busy && !importing) picker.launch(arrayOf("*/*"))
-                }
-            },
-        ) {
-            Tabs(listOf("已安装", "插件库", "工具"), tab) { tab = it }
-            if (manager.busy || importing) LinearProgressIndicator(Modifier.fillMaxWidth())
-            when (tab) {
-                0 -> Scroll {
-                    if (manager.items.isEmpty() && !manager.busy)
-                        Empty(Glyph.Package, "还没有安装插件", "从插件库选择功能，或导入本地 .axplugin 文件。安装后由你决定授权范围。") {
-                            Act("浏览插件库", Modifier.fillMaxWidth()) { tab = 1 }
-                        }
-                    else if (manager.items.isNotEmpty()) {
-                        Section("我的插件", "已启用 ${manager.enabled.size} / ${manager.items.size}")
-                        manager.items.forEachIndexed { index, plugin ->
-                            val pkg = plugin.pkg
-                            HLine(Modifier.fillMaxWidth().clickable { selected = pkg.id }.gutter().padding(vertical = 12.dp)) {
-                                PluginIdentity(pkg, Modifier.weight(1f), plugin.enabled)
-                                if (index > 0) TinyButton(Glyph.ArrowUp, "上移 ${pkg.name}", Muted, 36, 17, !manager.busy) {
-                                    manager.change(pkg, "up")
-                                }
-                                Toggle(plugin.enabled, "启用 ${pkg.name}", !manager.busy) { toggle(plugin) }
-                            }
-                            DividerLine()
-                        }
-                        if (manager.items.any { it.pkg.rewrites })
-                            Note("请求和响应各执行第一条匹配的改写。手动断点和已有脚本优先，之后按插件列表顺序匹配。")
-                    }
-                    Note("插件与应用在同一进程内运行，仅安装可信来源的插件。原有脚本和快速改包仍在「JavaScript 脚本」中管理。")
-                }
-                1 -> PluginLibrary(app, { sources = true }) { candidate = it }
-                else -> PluginTools(app) { tool = it.key }
-            }
-        }
-    }
-    enabling?.let { p ->
-        Confirm(
-            "启用插件？", "请核对权限和范围。正文和地址可能包含敏感信息，请仅启用你信任的代码。",
-            "确认启用", { enabling = null },
-            preview = {
-                PluginIdentity(p.pkg, Modifier.fillMaxWidth())
-                Column { PluginGrants(p.pkg, p.scope) }
-            },
-        ) { manager.change(p.pkg, "enable") }
-    }
-}
-
-@Composable
-private fun PluginLibrary(app: CapApp, sources: () -> Unit, choose: (PluginCandidate) -> Unit) {
+internal fun PluginLibrary(app: CapApp, sources: () -> Unit, choose: (PluginCandidate) -> Unit) {
     var packages by remember { mutableStateOf<List<PluginCandidate>?>(null) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -148,12 +54,14 @@ private fun PluginLibrary(app: CapApp, sources: () -> Unit, choose: (PluginCandi
             }
             DividerLine()
         }
-        Note("也可用右上角「导入」安装或更新 .axplugin 文件。相同 ID 会在确认后替换。")
+        Note("也可导入本地 .axplugin 文件。相同 ID 会在确认后替换。")
     }
 }
 
 @Composable
-private fun InstallPreview(manager: PluginManager, candidate: PluginCandidate, close: () -> Unit, done: () -> Unit) {
+internal fun InstallPreview(
+    manager: PluginManager, candidate: PluginCandidate, export: ((String) -> Unit)?, close: () -> Unit, done: () -> Unit,
+) {
     val pkg = candidate.pkg
     val old = manager.items.find { it.pkg.id == pkg.id }
     val same = old?.pkg?.digest == pkg.digest
@@ -175,6 +83,10 @@ private fun InstallPreview(manager: PluginManager, candidate: PluginCandidate, c
                 }
             }
             if (candidate.verifiedHost.isNotEmpty()) Note("已验证订阅目录签名和安装包摘要 · " + candidate.verifiedHost)
+            if (export != null) {
+                Note("原脚本会保留。插件包含脚本源码和匹配范围，请在分享前检查敏感信息。")
+                InfoRow("导出插件", ".axplugin", icon = Glyph.Upload) { export("${pkg.id}-${pkg.version}.axplugin") }
+            }
             PluginMetadata(pkg)
             if (same) Note("已安装完全相同的插件包。")
             else if (old != null) {
@@ -190,7 +102,7 @@ private fun InstallPreview(manager: PluginManager, candidate: PluginCandidate, c
 }
 
 @Composable
-private fun PluginGrants(pkg: PluginPackage, scope: Json) {
+internal fun PluginGrants(pkg: PluginPackage, scope: Json) {
     if (pkg.usesRecords) {
         Label(scope.scopeTitle(), color = Active)
         Gap(6)
@@ -209,7 +121,7 @@ private fun PluginGrants(pkg: PluginPackage, scope: Json) {
 }
 
 @Composable
-private fun PluginIdentity(pkg: PluginPackage, modifier: Modifier, active: Boolean = false) {
+internal fun PluginIdentity(pkg: PluginPackage, modifier: Modifier, active: Boolean = false) {
     val icon = remember(pkg.icon) {
         if (pkg.icon.isBlank()) null else {
             val data = Base64.decode(pkg.icon, Base64.DEFAULT)
@@ -255,7 +167,9 @@ private fun PluginMetadata(pkg: PluginPackage) {
 }
 
 @Composable
-private fun PluginDetail(app: CapApp, plugin: AppPlugin, toggle: () -> Unit, close: () -> Unit) {
+internal fun PluginDetail(
+    app: CapApp, plugin: AppPlugin, toggle: () -> Unit, order: (RewriteStage, String) -> Unit, close: () -> Unit,
+) {
     val pkg = plugin.pkg
     val manager = app.plugins
     var page by rememberSaveable { mutableStateOf("") }
@@ -276,6 +190,7 @@ private fun PluginDetail(app: CapApp, plugin: AppPlugin, toggle: () -> Unit, clo
                         PluginIdentity(pkg, Modifier.weight(1f), plugin.enabled)
                         Toggle(plugin.enabled, "启用 ${pkg.name}", !manager.busy) { toggle() }
                     }
+                    RewriteWarnings(app.rewritePlan, plugin.extensionKey, order)
                     if (pkg.description.isNotEmpty()) Note(pkg.description)
                     if (pkg.settings.isNotEmpty() || pkg.usesRecords)
                         InfoRow("设置与范围", if (pkg.usesRecords) plugin.scope.scopeTitle() else "配置", icon = Glyph.Settings) {

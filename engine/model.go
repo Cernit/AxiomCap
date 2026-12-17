@@ -84,6 +84,7 @@ type Config struct {
 	HTTPS                 bool
 	Rules                 []Rule
 	Scripts               []Script
+	RewriteOrder          map[string][]string
 }
 type flow struct {
 	App, IP, Host, Protocol, Source, Connection string
@@ -196,15 +197,16 @@ func (e *Engine) switchMode(c Config) context.Context {
 	}
 	return e.current
 }
-func (e *Engine) rules(r []Rule, scripts ...Script) {
+func (e *Engine) updateRules(c Config) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.cfg.Backend == "ecapture" {
 		return
 	}
-	e.cfg.Rules = r
+	e.cfg.Rules = c.Rules
 	if e.cfg.Mode == "debug" {
-		e.cfg.Scripts = scripts
+		e.cfg.Scripts = c.Scripts
+		e.cfg.RewriteOrder = c.RewriteOrder
 	}
 	e.rev++
 }

@@ -127,12 +127,16 @@ internal class PluginManager(private val app: CapApp) {
         private set
     var busy by mutableStateOf(false)
         private set
+    var loaded = false
+        private set
     val enabled get() = items.filter { it.enabled }
     val actions get() = enabled.flatMap { it.actions }
     val tools get() = actions.filter { it.kind == "tools" || it.needsSession }
 
     private fun accept(list: Json) {
         items = list.getJSONArray("Items").objects().map(::AppPlugin)
+        loaded = true
+        app.syncPluginOrder()
         tags.evictAll()
     }
 

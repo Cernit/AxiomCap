@@ -145,11 +145,14 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		der, err := e.issueCA(cmd.Data)
 		return map[string][]byte{"DER": der}, err
 	case "rules":
-		e.rules(cmd.Config.Rules, cmd.Config.Scripts...)
+		e.updateRules(cmd.Config)
 	case "plugin":
 		return e.pluginCommand(cmd)
 	case "checkScript":
 		return nil, checkScript(cmd.Script)
+	case "packageScript":
+		data, err := packageScript(cmd.Script)
+		return map[string][]byte{"Data": data}, err
 	case "generateScript":
 		source, err := generateScript(cmd.Action, cmd.Changes)
 		return map[string]string{"Source": source}, err

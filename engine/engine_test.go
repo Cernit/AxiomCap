@@ -27,6 +27,10 @@ type rig struct {
 	origin chan string
 }
 
+func (e *Engine) rules(r []Rule, scripts ...Script) {
+	e.updateRules(Config{Rules: r, Scripts: scripts})
+}
+
 func setup(t *testing.T, rules ...Rule) *rig {
 	t.Helper()
 	r := &rig{Engine: newEngine(), origin: make(chan string, 20)}

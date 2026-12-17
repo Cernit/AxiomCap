@@ -233,7 +233,7 @@ private fun RecordDetail(
     // the preview and keep its draft so the user can pick another sample.
     if (scripts != null) {
         val sample = record ?: summary ?: json("ID" to id)
-        ScriptPage(app, sample, selectedTab.intValue != 1 && sample.optInt("Code") > 0,
+        ExtensionCenter(app, sample, selectedTab.intValue != 1 && sample.optInt("Code") > 0,
             startQuick = scripts == AnalysisTool.REWRITE) { scripts = null }
         return
     }
@@ -372,7 +372,7 @@ private fun RecordDetail(
                                 onClick = {
                                     menu = false
                                     selectedTab.intValue = tab
-                                    scripts = AnalysisTool.SCRIPTS
+                                    scripts = AnalysisTool.EXTENSIONS
                                 },
                             )
                         }

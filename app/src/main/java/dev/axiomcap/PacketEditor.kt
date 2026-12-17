@@ -90,7 +90,7 @@ internal fun PacketEditor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: "未能处理插件"
+                error = e.message ?: "未能处理改包"
             } finally {
                 busy = false
             }
@@ -117,7 +117,7 @@ internal fun PacketEditor(
         val entries = app.scripts
         app.updateScripts(if (creating) entries + next else entries.map { if (it.id == next.id) next else it })
         close()
-        app.message = if (next.enabled) "已保存插件" else "已保存插件，打开开关后生效"
+        app.message = if (next.enabled) "已保存改包" else "已保存到扩展中心，启用后生效"
     }
     fun back() {
         if (script == initial) cancel() else confirm = "discard"
@@ -160,29 +160,29 @@ internal fun PacketEditor(
         }
     }
     when (confirm) {
-        "discard" -> Confirm("放弃修改？", "未保存的插件修改将丢失。", "放弃修改", { confirm = "" }, accept = cancel)
+        "discard" -> Confirm("放弃修改？", "离开后将丢失未保存的改动。", "放弃修改", { confirm = "" }, accept = cancel)
         "sample" -> Confirm("切换报文？", "选用其他报文会重置修改和匹配范围。", "选择报文", { confirm = "" }) {
             choosing = true
         }
-        "delete" -> Confirm("删除插件？", "将停用并删除「${initial.name}」，已保存的抓包记录保持不变。", "删除", { confirm = "" }) {
+        "delete" -> Confirm("删除改包？", "将停用并删除「${initial.name}」，已保存的抓包记录保持不变。", "删除", { confirm = "" }) {
             operate {
                 app.updateScripts(app.scripts.filterNot { it.id == initial.id })
                 close()
             }
         }
     }
-    if (saving) Sheet("保存改包插件", { if (!busy) saving = false }, footer = {
+    if (saving) Sheet("保存快速改包", { if (!busy) saving = false }, footer = {
         if (error.isNotEmpty()) Note(error, true)
-        Footer("保存插件", enabled = !busy && !app.busy, click = ::save)
+        Footer("确认保存", enabled = !busy && !app.busy, click = ::save)
     }) {
         Label(plugin.summary, Modifier.gutter(), color = Active, bold = true)
         Gap(12)
-        Entry(script.name, Modifier.fillMaxWidth().gutter(), "插件名称（可选）", mono = false) {
+        Entry(script.name, Modifier.fillMaxWidth().gutter(), "改包名称（可选）", mono = false) {
             edit(script.copy(name = it))
         }
         ScriptScope(script, ::edit)
         Note("修改的整段正文和头部值会保存在本机，并用于后续匹配的报文。请检查是否含有个人信息。")
-        if (initial.enabled) Note("修改后保存会停用插件，需重新启用。", true)
+        if (initial.enabled) Note("修改后保存会停用改包，需重新启用。", true)
     }
     source?.let { code ->
         Sheet("生成的 JavaScript", { source = null }) {
@@ -203,7 +203,7 @@ internal fun PacketEditor(
         FooterRow {
             Act("离线试跑", Modifier.weight(1f), Style.Alt, !busy && edits.changed && message != null,
                 size = 15, click = ::preview)
-            Act("保存为插件", Modifier.weight(1f), enabled = !busy && plugin.changed, size = 15) {
+            Act("保存改包", Modifier.weight(1f), enabled = !busy && plugin.changed, size = 15) {
                 focus.clearFocus()
                 error = ""
                 saving = true
@@ -228,7 +228,7 @@ internal fun PacketEditor(
             id != null && sample == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             sample?.isFailure == true -> Note(sample?.exceptionOrNull()?.message ?: "无法读取报文", true)
             id != null && message == null -> Note("此阶段没有完整报文，或正文超过 64 KiB。")
-            id == null -> Note("仅显示插件中保存的修改。点「原始报文」选择样本即可预览和试跑。")
+            id == null -> Note("仅显示已保存的修改。点「原始报文」选择样本即可预览和试跑。")
         }
         if (message != null || edits.changed) key(id, stage) {
             PacketFields(

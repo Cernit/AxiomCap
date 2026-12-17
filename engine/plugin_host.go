@@ -74,21 +74,30 @@ func (h *pluginHost) resetSession(id string) {
 	}
 }
 
-func (h *pluginHost) match(f flow, req *http.Request, code int, stage string) *Script {
+func (h *pluginHost) match(f flow, req *http.Request, code int, stage string, order []string, rank int) *Script {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	var best *Script
 	for _, p := range h.list {
 		items := p.pkg.Manifest.Contributes[stage]
 		if !p.saved.Enabled || len(items) == 0 {
 			continue
 		}
+		n := rewriteRank(order, "plugin:"+p.pkg.Manifest.ID)
+		if n >= rank {
+			continue
+		}
 		r := p.saved.Scope.rule(stage)
 		if r.matches(f, req, code, true) {
 			r.ID, r.Name = p.pkg.Manifest.ID, p.pkg.Manifest.Name
-			return &Script{Rule: r, plugin: &pluginBinding{h, p, stage, items[0]}}
+			best = &Script{Rule: r, plugin: &pluginBinding{h, p, stage, items[0]}}
+			rank = n
+			if rank == 0 {
+				break
+			}
 		}
 	}
-	return nil
+	return best
 }
 
 func (b pluginBinding) record(result string, duration int64) {

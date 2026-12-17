@@ -48,7 +48,10 @@ internal fun highlightScript(text: String) = buildAnnotatedString {
 }
 
 @Composable
-internal fun ScriptEditor(app: CapApp, initial: UserScript, recordId: String, cancel: () -> Unit, close: () -> Unit) {
+internal fun ScriptEditor(
+    app: CapApp, initial: UserScript, recordId: String, cancel: () -> Unit, close: () -> Unit,
+    showPlugin: (PluginCandidate) -> Unit,
+) {
     // Only retain the source, filters and record reference across recreation.
     // Never put captured payloads, logs or runtime errors into saved state.
     var script by rememberSaveable(stateSaver = scriptSaver) { mutableStateOf(initial) }
@@ -132,7 +135,7 @@ internal fun ScriptEditor(app: CapApp, initial: UserScript, recordId: String, ca
         val entries = app.scripts
         app.updateScripts(if (creating) entries + next else entries.map { if (it.id == next.id) next else it })
         close()
-        app.message = if (next.enabled) "已保存" else "已保存脚本，开启开关后才会自动执行"
+        app.message = if (next.enabled) "已保存" else "已保存到扩展中心，启用后生效"
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) operate {
@@ -167,7 +170,7 @@ internal fun ScriptEditor(app: CapApp, initial: UserScript, recordId: String, ca
         choosing = false
     }
     when (confirm) {
-        "delete" -> Confirm("删除脚本？", "将停用并删除「${initial.name}」，已保存的抓包记录保持不变。", "删除", { confirm = "" }) {
+        "delete" -> Confirm(if (script.quick) "删除改包？" else "删除脚本？", "将停用并删除「${initial.name}」，已保存的抓包记录保持不变。", "删除", { confirm = "" }) {
             operate {
                 app.updateScripts(app.scripts.filterNot { it.id == initial.id })
                 close()
@@ -267,7 +270,18 @@ internal fun ScriptEditor(app: CapApp, initial: UserScript, recordId: String, ca
                             }
                         }
                         ScriptScope(script, ::edit)
-                        if (initial.enabled) Note("更改后保存会停用脚本，需重新启用。", true)
+                        if (initial.enabled) Note("更改后保存会停用此项，需重新启用。", true)
+                        if (!creating && !script.quick) {
+                            InfoRow("生成插件", "安装或导出 .axplugin", icon = Glyph.Package) {
+                                if (script != initial) error = "请先保存脚本修改，再生成插件"
+                                else operate {
+                                    showPlugin(withContext(Dispatchers.Default) {
+                                        val bytes = Bridge.invoke("packageScript", "Script" to initial.toJson()).pluginData()
+                                        inspectPlugin(bytes)
+                                    })
+                                }
+                            }
+                        }
                     }
                 }
             }

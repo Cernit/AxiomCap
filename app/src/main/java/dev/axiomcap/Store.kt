@@ -220,6 +220,9 @@ class CapApp : Application() {
 
     internal val plugins = PluginManager(this)
     internal val enabledScripts get() = scripts.filter { it.enabled }
+    private var savedOrder by mutableStateOf<RewriteOrder>(emptyMap())
+    internal val rewritePlan by derivedStateOf { RewritePlan(scripts, plugins.items, savedOrder) }
+    internal val enabledExtensionCount get() = enabledScripts.size + plugins.enabled.size
     var mode by mutableStateOf("off")
     private var captureBackend by mutableStateOf("vpn")
     internal val collector by lazy { CollectorPackage(this) }
@@ -384,9 +387,10 @@ class CapApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Bridge.app = this
-        plugins.initialize()
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
         scripts = readScripts()
+        savedOrder = readRewriteOrder()
+        plugins.initialize()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
         captureTarget = prefs.getString("target", "")!!
         val savedBackend = Backend.from(prefs.getString("backend", "vpn")).id
@@ -486,6 +490,7 @@ class CapApp : Application() {
             "Target" to if (next == "guard") guardTarget else capture.target,
             "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
             "Rules" to JSONArray(activeRules),
+            "RewriteOrder" to if (next == "debug" && backend.controlsTraffic) rewritePlan.order.toJson() else null,
             "Scripts" to JSONArray(
                 if (next == "debug" && backend.controlsTraffic) enabledScripts.flatMap { it.stages() }.map { it.toJson() }
                 else emptyList<Json>()
@@ -496,14 +501,37 @@ class CapApp : Application() {
     internal fun readScripts(): List<UserScript> =
         JSONArray(scriptPrefs.getString("scripts", "[]")).objects().map { UserScript.from(it) }
 
+    internal fun readRewriteOrder() = Json(scriptPrefs.getString("rewriteOrder", "{}")!!).rewriteOrder()
+
+    internal fun moveRewrite(stage: RewriteStage, key: String, offset: Int) {
+        if (busy || plugins.busy) return
+        val keys = rewritePlan.order.getValue(stage).toMutableList()
+        val from = keys.indexOf(key)
+        if (from < 0 || from + offset !in keys.indices) return
+        keys.add(from + offset, keys.removeAt(from))
+        saveExtensions(rewritePlan.order + (stage to keys))
+    }
+
+    internal fun syncPluginOrder() {
+        if (savedOrder != rewritePlan.order) saveExtensions(rewritePlan.order)
+    }
+
+    private fun saveExtensions(order: RewriteOrder, saveScripts: Boolean = false) {
+        savedOrder = order
+        scriptPrefs.edit {
+            putString("rewriteOrder", order.toJson().toString())
+            if (saveScripts) putString("scripts", JSONArray(scripts.map { it.toLocalJson() }).toString())
+        }
+        if (debug && captureSetup.capabilities.controlsTraffic)
+            Bridge.invoke("rules", "Config" to config(mode))
+    }
+
     internal fun updateScripts(next: List<UserScript>) {
         check(!busy) { "抓包方式正在切换，请稍后再试" }
-        require(next.size <= MAX_SCRIPTS) { "最多保存 $MAX_SCRIPTS 个脚本" }
-        val previous = enabledScripts
-        scriptPrefs.edit { putString("scripts", JSONArray(next.map { it.toLocalJson() }).toString()) }
+        require(next.size <= MAX_SCRIPTS) { "改包和脚本合计最多保存 $MAX_SCRIPTS 项" }
         scripts = next
-        if (debug && captureSetup.capabilities.controlsTraffic && previous != enabledScripts)
-            Bridge.invoke("rules", "Config" to config(mode))
+        // Never prune plugin positions while the on-disk catalog is still loading.
+        saveExtensions(if (plugins.loaded) rewritePlan.order else savedOrder, saveScripts = true)
     }
 
     fun update(rule: Json, delete: Boolean = false) {

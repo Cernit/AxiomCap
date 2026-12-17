@@ -65,7 +65,7 @@ class ScriptTest {
 
     private fun create() {
         ui.onNodeWithContentDescription("更多操作").performClick()
-        tap("JavaScript 脚本")
+        tap("扩展中心")
         tap("新建脚本")
     }
 
@@ -85,11 +85,11 @@ class ScriptTest {
         waitFor("Pine")
         assertHeaderAboveBody("content-type")
         ui.onNodeWithText("替换正文文本").assertDoesNotExist()
-        ui.onNodeWithText("保存为插件").assertIsNotEnabled()
+        ui.onNodeWithText("保存改包").assertIsNotEnabled()
         val body = ui.onNodeWithContentDescription("编辑正文")
         val text = """{"items":[{"name":"Pear","stock":3}]}"""
         ui.onNodeWithContentDescription("全屏编辑正文").performSemanticsAction(SemanticsActions.OnClick)
-        ui.onNodeWithText("保存为插件").assertDoesNotExist()
+        ui.onNodeWithText("保存改包").assertDoesNotExist()
         body.performTextReplacement(text)
         tap("完成")
         tap("请求")
@@ -112,11 +112,11 @@ class ScriptTest {
         tap("原始")
         waitFor("Pine")
         tap("继续编辑")
-        tap("保存为插件")
-        ui.onNodeWithContentDescription("插件名称（可选）").performTextReplacement("双向插件")
-        tap("保存插件")
+        tap("保存改包")
+        ui.onNodeWithContentDescription("改包名称（可选）").performTextReplacement("双向改包")
+        tap("确认保存")
         waitFor("已启用 0 / 1")
-        ui.onNodeWithContentDescription("启用 双向插件").assertIsOff().performClick()
+        ui.onNodeWithContentDescription("启用 双向改包").assertIsOff().performClick()
         tap("确认启用")
         waitFor("已启用 1 / 1")
         ui.runOnIdle {
@@ -131,13 +131,13 @@ class ScriptTest {
             assertFalse(parts.last().str("Source").contains("content-type"))
             assertEquals(0, app.config("guard").getJSONArray("Scripts").length())
         }
-        tap("双向插件")
+        tap("双向改包")
         body.assertTextEquals(text)
         tap("还原")
         tap("请求")
         accept.assertTextEquals("text/plain")
-        tap("保存为插件")
-        tap("保存插件")
+        tap("保存改包")
+        tap("确认保存")
         waitFor("已启用 0 / 1")
         ui.runOnIdle {
             val saved = app.readScripts().single()
@@ -173,7 +173,7 @@ class ScriptTest {
         body.assertTextEquals("original").performTextReplacement("")
         tap("还原")
         body.assertTextEquals("original")
-        ui.onNodeWithText("保存为插件").assertIsNotEnabled()
+        ui.onNodeWithText("保存改包").assertIsNotEnabled()
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("头部 x-tag #2"))
         val second = ui.onNodeWithContentDescription("头部 x-tag #2")
         val height = second.fetchSemanticsNode().boundsInRoot.height
@@ -186,10 +186,10 @@ class ScriptTest {
         ui.onNodeWithText("x-tag: one\nx-tag: new", substring = true, ignoreCase = true).assertExists()
         ui.onNodeWithText("original").assertExists()
         tap("继续编辑")
-        tap("保存为插件")
+        tap("保存改包")
         ui.onNodeWithContentDescription("匹配路径").assertTextEquals("/items")
         ui.onNodeWithContentDescription("方法").assertTextEquals("POST")
-        tap("保存插件")
+        tap("确认保存")
         waitFor("已启用 0 / 1")
         ui.runOnIdle {
             val saved = app.readScripts().single()
@@ -206,7 +206,7 @@ class ScriptTest {
     @Test
     fun ruleRewritePicksFieldsAndPersistsEditableSteps() {
         ui.onNodeWithContentDescription("更多操作").performClick()
-        tap("JavaScript 脚本")
+        tap("扩展中心")
         tap("按规则改写")
         ui.onNodeWithContentDescription("脚本代码").assertDoesNotExist()
         ui.onNodeWithContentDescription("改包名称（可选）").performTextReplacement("库存测试")
@@ -355,7 +355,7 @@ class ScriptTest {
         tap("删除")
         waitFor("删除脚本？")
         ui.onNode(hasText("删除") and hasAnyAncestor(isDialog())).performClick()
-        waitFor("用脚本调试 HTTP")
+        waitFor("还没有扩展")
         ui.runOnIdle { assertTrue(app.readScripts().isEmpty()) }
     }
 
@@ -423,16 +423,20 @@ class ScriptTest {
         tap("保存脚本")
         waitFor("已启用 0 / 1")
         tap("新建")
+        tap("新建脚本")
         tap("请求发送前")
         ui.onNodeWithContentDescription("脚本名称").performTextReplacement("第二份")
         tap("保存脚本")
         waitFor("已启用 0 / 2")
+        tap("改写顺序")
         ui.onNodeWithContentDescription("上移 第二份").performClick()
         ui.runOnIdle {
             val entries = app.readScripts()
-            assertEquals(listOf("第二份", "第一份"), entries.map { it.name })
-            assertEquals("/v2/items", entries.last().path)
-            assertFalse(entries.last().response)
+            val keys = entries.reversed().map { it.extensionKey }
+            assertEquals(keys, app.readRewriteOrder().getValue(RewriteStage.REQUEST))
+            assertEquals(keys, app.config("debug").getJSONObject("RewriteOrder").getJSONArray("request").pluginStrings())
+            assertEquals("/v2/items", entries.first().path)
+            assertFalse(entries.first().response)
         }
     }
 

@@ -279,19 +279,11 @@ private fun CaptureMenu(
                 },
             )
             DropdownMenuItem(
-                text = { Label("JavaScript 脚本") },
-                leadingIcon = { IconLine(Glyph.Code) },
-                onClick = {
-                    open = false
-                    analyze(AnalysisTool.SCRIPTS)
-                },
-            )
-            DropdownMenuItem(
-                text = { Label("插件") },
+                text = { Label("扩展中心") },
                 leadingIcon = { IconLine(Glyph.Package) },
                 onClick = {
                     open = false
-                    analyze(AnalysisTool.PLUGINS)
+                    analyze(AnalysisTool.EXTENSIONS)
                 },
             )
             if (showOptions) {
@@ -446,8 +438,6 @@ private fun Idle(
             )
             val count = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") }
             if (count > 0) InfoRow("已启用断点", "$count 条")
-            if (app.enabledScripts.isNotEmpty())
-                InfoRow("已启用脚本", "${app.enabledScripts.size} 个", color = Active) { analyze(AnalysisTool.SCRIPTS) }
         } else if (setup.managed) {
             val pkg = app.collector
             InfoRow(
@@ -469,8 +459,8 @@ private fun Idle(
             }
             if (setup.observerPort !in 1..65535) Note("请在抓包方式中填写有效端口。", true)
         }
-        if (app.plugins.enabled.isNotEmpty())
-            InfoRow("已启用插件", "${app.plugins.enabled.size} 个", color = Active) { analyze(AnalysisTool.PLUGINS) }
+        if (app.enabledExtensionCount > 0)
+            InfoRow("已启用扩展", "${app.enabledExtensionCount} 项", color = Active) { analyze(AnalysisTool.EXTENSIONS) }
         Gap(20)
         Act(
             if (app.busy) "正在启动" else "开始抓包",
@@ -648,10 +638,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
         Column(horizontalAlignment = Alignment.End) {
             HLine(space = 4) {
                 if (x.str("ID") in app.replayDrafts) Label("草稿", size = 12, color = Blue)
-                if (x.has("ScriptRuns")) {
-                    val plugin = x.optJSONArray("ScriptRuns")?.objects()?.any { it.has("PluginID") } == true
-                    Label(if (plugin) "插件" else "JS", size = 12, color = Blue, mono = !plugin)
-                }
+                if (x.has("ScriptRuns")) Label("扩展", size = 12, color = Blue)
                 if (x.modified()) Label("已修改", size = 12, color = Active)
                 if (x.str("Parent") != "") Label("重放", size = 12, color = Active)
                 when {

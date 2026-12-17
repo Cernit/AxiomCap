@@ -24,20 +24,39 @@ type Script struct {
 	plugin *pluginBinding
 }
 
+// Order only ranks candidates. Missing IDs follow the saved scripts-then-plugins
+// order, including when an older client supplies no order at all.
+func rewriteRank(order []string, key string) int {
+	if i := slices.Index(order, key); i >= 0 {
+		return i
+	}
+	return len(order)
+}
+
 func (c Config) matchScript(f flow, req *http.Request, code int, stage string) *Script {
 	if c.Mode != "debug" || c.Backend == "ecapture" {
 		return nil
 	}
+	order := c.RewriteOrder[stage]
+	var best *Script
+	rank := len(order) + 1
 	for i := range c.Scripts {
 		s := &c.Scripts[i]
 		if s.Action == stage && s.matches(f, req, code, true) {
-			return s
+			if n := rewriteRank(order, "script:"+s.ID); n < rank {
+				best, rank = s, n
+				if rank == 0 {
+					return best
+				}
+			}
 		}
 	}
 	if c.plugins != nil {
-		return c.plugins.match(f, req, code, stage)
+		if p := c.plugins.match(f, req, code, stage, order, rank); p != nil {
+			return p
+		}
 	}
-	return nil
+	return best
 }
 
 func checkScope(s Rule) error {

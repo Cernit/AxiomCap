@@ -26,7 +26,7 @@ class PluginTest {
     fun prepare() {
         ui.waitUntil(8000) { !app.plugins.busy }
         ui.runOnIdle {
-            isolated = app.plugins.items.isEmpty() && !app.running
+            isolated = app.plugins.items.isEmpty() && app.scripts.isEmpty() && !app.running
             if (isolated) {
                 app.session = ""
                 app.filterSession = ""
@@ -34,7 +34,7 @@ class PluginTest {
                 app.tab = 0
             }
         }
-        assumeTrue("Requires an emulator with an empty plugin list", isolated)
+        assumeTrue("Requires an emulator with no scripts or plugins", isolated)
     }
 
     @After
@@ -44,6 +44,7 @@ class PluginTest {
         app.plugins.items.forEach { it.pkg.call("remove") }
         ui.runOnIdle {
             app.plugins.refresh()
+            app.updateScripts(emptyList())
             app.selected = ""
             app.filterSession = ""
             if (session.isNotEmpty()) app.remove(session)
@@ -61,7 +62,7 @@ class PluginTest {
 
     private fun openPlugins() {
         ui.onNodeWithContentDescription("更多操作").performClick()
-        tap("插件")
+        tap("扩展中心")
     }
 
     private fun install(asset: String): AppPlugin {
@@ -126,7 +127,7 @@ class PluginTest {
         tap("卸载插件")
         waitFor("卸载插件？")
         ui.onAllNodesWithText("卸载插件").onLast().performSemanticsAction(SemanticsActions.OnClick)
-        waitFor("还没有安装插件")
+        waitFor("还没有扩展")
         assertTrue(app.plugins.items.isEmpty())
     }
 
@@ -225,5 +226,74 @@ class PluginTest {
         assertTrue(runCatching { signedCatalog(source) { _, _ -> envelope.take(50).toByteArray() } }.isFailure)
         for (url in listOf("http://example.test/repo","https://user@example.test/file","file:///secret","https://example.test/a?key=b"))
             assertTrue(runCatching { sourceUri(url) }.isFailure)
+    }
+
+    @Test
+    fun mixedRewriteOrderAndCoverage() {
+        val script = UserScript(id = "one", name = "库存", enabled = true, host = "SHOP.example.test.",
+            plugin = PacketPlugin(PacketEdits(body = "a"), PacketEdits(body = "b")).compile())
+        ui.runOnIdle { app.updateScripts(listOf(script)) }
+        val mock = install("mock")
+        install("business")
+        val response = RewriteStage.RESPONSE
+        val request = RewriteStage.REQUEST
+        val original = listOf(script.extensionKey, mock.extensionKey)
+        val legacy = RewritePlan(listOf(script), app.plugins.items, emptyMap())
+        assertEquals(original, legacy.order[response])
+        assertEquals(listOf(script.extensionKey), legacy.order[request])
+        openPlugins()
+        waitFor("响应改写不会执行，已由「库存」覆盖")
+        tap("调整")
+        ui.onNodeWithText("业务状态码").assertDoesNotExist()
+        ui.onNodeWithContentDescription("上移 Mock 响应").performClick()
+        waitFor("响应范围部分重叠，重叠时优先执行「Mock 响应」")
+        ui.activityRule.scenario.recreate()
+        waitFor("响应范围部分重叠，重叠时优先执行「Mock 响应」")
+        ui.runOnIdle {
+            assertEquals(original.reversed(), app.readRewriteOrder()[response])
+            assertEquals(listOf(script.extensionKey), app.readRewriteOrder()[request])
+            assertEquals(app.readRewriteOrder(), app.config("debug").getJSONObject("RewriteOrder").rewriteOrder())
+            assertFalse(app.config("guard").has("RewriteOrder"))
+            assertFalse(app.config("off").has("RewriteOrder"))
+        }
+        tap("我的扩展")
+        ui.onNodeWithContentDescription("启用 Mock 响应").performSemanticsAction(SemanticsActions.OnClick)
+        ui.waitUntil(8000) { app.plugins.enabled.none { it.extensionKey == mock.extensionKey } }
+        ui.onNodeWithText("调整").assertDoesNotExist()
+        ui.onNodeWithContentDescription("启用 Mock 响应").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("启用后本项优先", true)
+        tap("确认启用")
+        waitFor("响应范围部分重叠", true)
+        ui.runOnIdle {
+            assertEquals(original.reversed(), app.readRewriteOrder()[response])
+            app.updateScripts(listOf(script.copy(path = "/something-else")))
+            assertNull(app.rewritePlan.warning(response, script.extensionKey))
+            app.updateScripts(emptyList())
+            assertEquals(listOf(mock.extensionKey), app.readRewriteOrder()[response])
+        }
+    }
+
+    @Test
+    fun packageSavedScriptKeepsOriginalAndRequiresPermission() {
+        val script = UserScript(id = "example", name = "库存", enabled = true, method = "GET",
+            host = "shop.example.test", path = "/v2/items", source = "response.status = 201")
+        ui.runOnIdle { app.updateScripts(listOf(script)) }
+        openPlugins()
+        tap("库存")
+        tap("生成插件")
+        waitFor("导出插件")
+        waitFor("自动改写响应", true)
+        ui.onNodeWithText("自动改写请求", substring = true).assertDoesNotExist()
+        tap("确认安装")
+        waitFor("插件详情")
+        val plugin = app.plugins.items.single()
+        assertEquals(script.host, plugin.scope.str("host"))
+        assertEquals(script.path, plugin.scope.str("path"))
+        assertFalse(plugin.enabled)
+        assertEquals(script, app.readScripts().single())
+        ui.onNodeWithContentDescription("启用 库存（插件）").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("响应改写不会执行", true)
+        tap("取消")
+        assertTrue(app.plugins.enabled.isEmpty())
     }
 }
