@@ -46,9 +46,9 @@ func validate(m *Message, request bool) error {
 			if !httpguts.ValidHeaderFieldName(k) || i == 1 && !httpguts.ValidTrailerHeader(k) {
 				return fmt.Errorf("请求头、响应头或尾部字段不合法")
 			}
-			total += len(k)
 			for _, v := range vs {
-				total += len(v) + 2
+				// Each value of a repeated header sends the name again.
+				total += len(k) + len(v) + 4
 				if !httpguts.ValidHeaderFieldValue(v) || total > 64<<10 {
 					return fmt.Errorf("请求头、响应头或尾部字段不合法")
 				}
@@ -320,8 +320,9 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		}
 		if active {
 			reqRule := c.match(meta, in, 0, "request")
+			reqScript := c.matchScript(meta, in, 0, "request")
 			var body io.Reader = in.Body
-			if reqRule != nil && in.ProtoMajor >= 2 && in.ContentLength < 0 {
+			if !upgrade && in.ContentLength < 0 && shouldProbeBody(in.ProtoMajor, reqRule, reqScript) {
 				body, up.ContentLength = probeBody(body)
 			}
 			complete, err := captureBody(x.Request, body, up.ContentLength)
@@ -348,6 +349,19 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 					x.Note = "流式或超过 64 KiB，跳过请求断点"
 				}
 			}
+			if reqScript != nil {
+				skip := ""
+				switch {
+				case !x.CanReplay:
+					skip = "流式、大正文或协议升级，已跳过"
+				case reqRule != nil:
+					skip = "手动断点优先，已跳过"
+				}
+				x.Sent = x.applyScript(in.Context(), reqScript, skip)
+				if x.Sent != nil {
+					x.RequestAction = edit
+				}
+			}
 			if reqRule != nil && x.CanReplay {
 				d, ok := check("request", reqRule)
 				if !ok {
@@ -355,17 +369,19 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 				}
 				if d.Edit != nil {
 					x.Sent = withTrailers(d.Edit, x.Request)
-					up, err = requestFrom(in.Context(), x.Sent)
-					if err != nil {
-						fail("请求无效", 400, err.Error())
-						return
-					}
-					if up.URL.Host != in.Host || up.URL.Scheme != scheme {
-						// An edited target must not inherit the original pinned address.
-						var closeTransport func()
-						rt, closeTransport = e.independentTransport(meta.Protocol, meta.Transport, up.URL)
-						defer closeTransport()
-					}
+				}
+			}
+			if x.Sent != nil {
+				up, err = requestFrom(in.Context(), x.Sent)
+				if err != nil {
+					fail("请求无效", 400, err.Error())
+					return
+				}
+				if up.URL.Host != in.Host || up.URL.Scheme != scheme {
+					// An edited target must not inherit the original pinned address.
+					var closeTransport func()
+					rt, closeTransport = e.independentTransport(meta.Protocol, meta.Transport, up.URL)
+					defer closeTransport()
 				}
 			}
 			x.State = "等待上游"
@@ -420,8 +436,8 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 			length = 0
 		}
 		announced := resp.Trailer.Clone()
-		respRule := e.responseRule(s, meta, in, code)
-		if active && respRule != nil && in.ProtoMajor >= 2 && length < 0 && !isEventStream(h) {
+		respRule, respScript := e.responseHooks(s, meta, in, code)
+		if active && !upgrade && length < 0 && shouldProbeBody(in.ProtoMajor, respRule, respScript) && !isEventStream(h) {
 			src, length = probeBody(src)
 		}
 		stream := length < 0 || (isEventStream(h) && length != 0)
@@ -443,17 +459,37 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 			if complete {
 				x.Response.Trailers = trailers(resp.Trailer)
 				x.describeResponse()
-				out := x.Response
+			}
+			if respScript != nil {
+				skip := ""
+				switch {
+				case !complete || upgrade || isEventStream(h):
+					skip = "流式、大正文或协议升级，已跳过"
+				case respRule != nil:
+					skip = "手动断点优先，已跳过"
+				case up.URL.Host != in.Host || up.URL.Scheme != scheme:
+					skip = "请求目标已改变，已跳过"
+				}
+				x.Delivered = x.applyScript(in.Context(), respScript, skip)
+				if x.Delivered != nil {
+					x.ResponseAction = edit
+					x.DeliveredCode = x.Delivered.Code
+				}
+			}
+			if complete {
 				if respRule != nil {
 					d, ok := check("response", respRule)
 					if !ok {
 						return
 					}
 					if d.Edit != nil {
-						out = withTrailers(d.Edit, x.Response)
-						x.Delivered = out
-						x.DeliveredCode = out.Code
+						x.Delivered = withTrailers(d.Edit, x.Response)
+						x.DeliveredCode = x.Delivered.Code
 					}
+				}
+				out := x.Response
+				if x.Delivered != nil {
+					out = x.Delivered
 				}
 				h, code, length = out.Headers, out.Code, out.Size
 				src = bytes.NewReader(out.Body)

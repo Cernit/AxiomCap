@@ -12,7 +12,7 @@ val buildEngine =
         workingDir(rootProject.file("engine"))
         inputs.files(
             fileTree(workingDir) {
-                include("*.go", "*.c", "root/tun.c", "*.h", "go.*", "build.sh")
+                include("*.go", "*.js", "*.c", "root/tun.c", "*.h", "go.*", "build.sh")
                 exclude("*_test.go")
             }
         )

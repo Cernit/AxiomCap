@@ -2,6 +2,36 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## JavaScript 脚本
+
+2026-12-17。按[外部客户端测试](#复现外部客户端测试)准备宿主机和 Android 12 ARM64 模拟器。用本地 VPN 只抓 Axiom Probe 的流量，点击 `/items?page=1`。从原记录的「⋮ → 用脚本试跑」新建两份脚本，分别导入 [page.js](../tools/scripts/page.js) 和 [items.js](../tools/scripts/items.js)。限制应用为 `dev.axiomcap.probe`、方法为 GET、主机为 `10.0.2.2`、路径为 `/items`。两个阶段分别试跑和保存后，在同一次抓包中启用，再停用。
+
+| 操作 | 受控服务端收到 | Probe 收到 |
+| --- | --- | --- |
+| 启用前 | `/items?page=1` | 第 1 页，`oak`、`lime` |
+| 离线试跑 | 无新增请求 | 原记录不变 |
+| 同时启用请求和响应脚本 | 一次 `/items?page=2` | 第 2 页，仅 `pine` |
+| 停用两份脚本 | `/items?page=1` | 第 1 页，`oak`、`lime` |
+
+不匹配的 `/ads` 正常交付。停止抓包、保存会话，核对存档中同时保留原始请求、实际发送的请求、含 `pine` 和 `fir` 的上游响应、只含 `pine` 的交付正文及两次执行摘要。存档没有附带脚本源码或控制台日志。另在启用两份脚本后覆盖安装调试包，确认冷启动首页显示已启用 2 份，开始抓包后再次得到第 2 页的 `pine`，`/feed` 原样交付。
+
+- **引擎**　macOS arm64、Go 1.26.5 通过 `go mod tidy -diff`、`go mod verify`、`go vet ./...`。78 项测试和 1 个模糊测试的种子用例通过 5 轮随机顺序竞态检查。另在 Android 12（4 KiB 页）和 Android 17（16 KiB 页）分别运行 3 轮 [13 项 ARM64 脚本测试](../engine/script_test.go)。覆盖 HTTP/1.1 分块读写、h2c、HTTPS/2、HTTPS/3、压缩正文、尾部字段、长流和大正文、规则顺序、并发、取消、超时、非法改写及重放隔离。
+- **执行开销**　开发机 Apple M5 同时运行模拟器回归时，改写响应头、小 JSON 和约 60 KiB 的 JSON 各执行 1,500 次，单次均值约为 0.63、0.66 和 2.60 ms。另连续改写小 JSON 10,000 次，全部成功。计时包括新建运行时、数据转换、执行、验证和释放，不含网络和界面开销。手机上的延迟与内存占用需在目标设备上另测。
+- **应用**　Android 12 和 Android 17 模拟器各通过 52 项默认仪器测试，另有 2 项专用 Root 用例按条件跳过。两台模拟器分别复跑 [6 项脚本仪器测试](../app/src/androidTest/java/dev/axiomcap/ScriptTest.kt)两轮，全部通过。复跑时 Android 12 使用 360dp 宽、字体倍率 1.15。覆盖离线试跑、敏感头、记录移出、编辑器重建、脚本排序、启用确认、修改后停用、删除与模式隔离。手动导入 32,767 字节、超过 8,000 行的脚本，确认能独立滚动代码、全屏编辑和试跑。超限输入回归确认代码与光标位置同时保留。
+- **构建**　Debug、测试 APK 和未签名 Release 构建成功。Debug 和测试包通过签名验证。两种应用构建都通过 `zipalign -c -P 16 4`，arm64-v8a 和 x86_64 的引擎库与 TUN 辅助程序均通过 16 KiB 段对齐检查，同架构文件在两种构建中逐字节一致。已核对两份 QuickJS 许可文本。Debug Lint 无错误，app 有一条 Gradle 版本更新提示，probe 无警告。
+- **真机**　Android 15 ARM64 设备覆盖安装后正常启动，安装包 SHA-256 与本机构建产物一致。分别用内置样本试跑请求和响应脚本，两个阶段都成功添加 `x-debug: AxiomCap`。本次真机验证未开启抓包，也未保存或启用脚本。
+
+复验时先指定专用模拟器的 `ANDROID_SERIAL`，在仓库根目录执行以下命令。用法及使用限制见[脚本说明](../README.md#javascript-脚本)。
+
+```sh
+(cd engine && go test -race -shuffle=on -count=5 ./...)
+(cd engine && go test -run '^$' -bench '^BenchmarkScriptResponse$' -benchtime=1500x)
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.ScriptTest dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## 会话分析和重放草稿
 
 2026-12-17。按[离线体验步骤](../README.md#不联网试一次)在 Android 12 上从系统文件选择器导入两份样本。跨会话对比准确显示 `items[1].stock` 从 12 变为 9。检查器保留两个 `tag`、无等号的 `flag` 和空值 `empty=`。将 `state` 的解码值继续用 Base64 解码，得到 `{"page":1}`。搜索 `Lime` 后全屏正文定位至对应字段。

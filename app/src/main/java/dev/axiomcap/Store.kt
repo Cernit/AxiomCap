@@ -214,6 +214,11 @@ class CapApp : Application() {
     val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { getSharedPreferences("workspace", MODE_PRIVATE) }
+    private val scriptPrefs by lazy { getSharedPreferences("javascript", MODE_PRIVATE) }
+    internal var scripts by mutableStateOf<List<UserScript>>(emptyList())
+        private set
+
+    internal val enabledScripts get() = scripts.filter { it.enabled }
     var mode by mutableStateOf("off")
     private var captureBackend by mutableStateOf("vpn")
     internal val collector by lazy { CollectorPackage(this) }
@@ -379,6 +384,7 @@ class CapApp : Application() {
         super.onCreate()
         Bridge.app = this
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
+        scripts = readScripts()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
         captureTarget = prefs.getString("target", "")!!
         val savedBackend = Backend.from(prefs.getString("backend", "vpn")).id
@@ -478,7 +484,24 @@ class CapApp : Application() {
             "Target" to if (next == "guard") guardTarget else capture.target,
             "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
             "Rules" to JSONArray(activeRules),
+            "Scripts" to JSONArray(
+                if (next == "debug" && backend.controlsTraffic) enabledScripts.map { it.toJson() }
+                else emptyList<Json>()
+            ),
         )
+    }
+
+    internal fun readScripts(): List<UserScript> =
+        JSONArray(scriptPrefs.getString("scripts", "[]")).objects().map { UserScript.from(it) }
+
+    internal fun updateScripts(next: List<UserScript>) {
+        check(!busy) { "抓包方式正在切换，请稍后再试" }
+        require(next.size <= MAX_SCRIPTS) { "最多保存 $MAX_SCRIPTS 个脚本" }
+        val previous = enabledScripts
+        scriptPrefs.edit { putString("scripts", JSONArray(next.map { it.toJson() }).toString()) }
+        scripts = next
+        if (debug && captureSetup.capabilities.controlsTraffic && previous != enabledScripts)
+            Bridge.invoke("rules", "Config" to config(mode))
     }
 
     fun update(rule: Json, delete: Boolean = false) {

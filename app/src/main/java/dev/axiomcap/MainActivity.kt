@@ -84,7 +84,7 @@ fun Workspace(app: CapApp) {
     var ask by remember { mutableStateOf("") }
     var rule by remember { mutableStateOf<Json?>(null) }
     var filtering by remember { mutableStateOf(false) }
-    var analysis by remember(app.viewedSession, app.openQueue) { mutableStateOf<AnalysisTool?>(null) }
+    var analysis by rememberSaveable(app.viewedSession, app.openQueue) { mutableStateOf<AnalysisTool?>(null) }
     var importing by rememberSaveable { mutableStateOf(false) }
     val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     LaunchedEffect(app.openQueue) {

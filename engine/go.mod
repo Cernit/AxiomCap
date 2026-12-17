@@ -4,6 +4,7 @@ go 1.26.3
 
 require (
 	github.com/andybalholm/brotli v1.3.0
+	github.com/buke/quickjs-go v0.7.8
 	github.com/gorilla/websocket v1.5.3
 	github.com/klauspost/compress v1.21.0
 	github.com/quic-go/quic-go v0.66.0

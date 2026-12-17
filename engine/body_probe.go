@@ -7,10 +7,18 @@ import (
 	"time"
 )
 
-// HTTP/2 and HTTP/3 often omit Content-Length, even on empty requests.
-// Only probe when a breakpoint needs a complete message. If a stream stays
-// open, forward the available prefix immediately, including any read already
-// in flight, then switch to the source. Never wait for EOF on a duplex stream.
+// Active scripts can also handle short, chunked HTTP/1 bodies. When a
+// breakpoint takes priority, keep its existing HTTP/2 and HTTP/3 behavior.
+func shouldProbeBody(major int, breakpoint *Rule, script *Script) bool {
+	if breakpoint != nil {
+		return major >= 2
+	}
+	return script != nil
+}
+
+// If a stream stays open, forward the available prefix immediately, including
+// any read already in flight, then switch to the source. Never wait for EOF
+// on a duplex stream.
 type bodyProbe struct {
 	src    io.Reader
 	data   []byte

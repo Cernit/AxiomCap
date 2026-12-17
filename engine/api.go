@@ -13,6 +13,7 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	Script                                           Script
 	Highlight, Comment                               string
 	Search                                           searchOptions
 	Data                                             []byte
@@ -142,7 +143,11 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		der, err := e.issueCA(cmd.Data)
 		return map[string][]byte{"DER": der}, err
 	case "rules":
-		e.rules(cmd.Config.Rules)
+		e.rules(cmd.Config.Rules, cmd.Config.Scripts...)
+	case "checkScript":
+		return nil, checkScript(cmd.Script)
+	case "testScript":
+		return e.testScript(cmd.Script, cmd.ID)
 	case "traffic":
 		if t := e.counters(); t != nil {
 			return map[string]int64{"Up": t.up.Load(), "Down": t.down.Load()}, nil

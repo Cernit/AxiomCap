@@ -1,6 +1,6 @@
 # AxiomCap 0.1
 
-Android 网络调试工具，支持在手机上抓取流量、[分析会话](#在手机上分析会话)、暂停 HTTP 交换、修改放行、独立重放和设置联网规则。面向已获授权的应用与服务。当前交互见[抓包工作区](docs/design/CAPTURE-FIRST.md)，验证范围见[验收记录](docs/validation.md)。[设计稿 V1](docs/design/AxiomCap-UI-V1.pdf) 和[原设计规范](docs/design/UI-SPEC.md) 保留作历史参考。
+Android 网络调试工具，支持在手机上抓取流量、[分析会话](#在手机上分析会话)、暂停 HTTP 交换、修改放行、[用 JavaScript 改写报文](#javascript-脚本)、独立重放和设置联网规则。面向已获授权的应用与服务。当前交互见[抓包工作区](docs/design/CAPTURE-FIRST.md)，验证范围见[验收记录](docs/validation.md)。[设计稿 V1](docs/design/AxiomCap-UI-V1.pdf) 和[原设计规范](docs/design/UI-SPEC.md) 保留作历史参考。
 
 ## 快速体验
 
@@ -39,6 +39,39 @@ Android 网络调试工具，支持在手机上抓取流量、[分析会话](#�
 全文搜索是当前会话的内存快照，与列表条件叠加。新增记录或内容变化后点 **重新搜索**。只检索已保留的可读文本，包含支持的解压预览，跳过常见敏感头的值、二进制及未解析的离线 HTTP 片段。URL、正文和备注本身仍可能包含敏感信息。导出已有存档时使用上次保存的版本，默认不包含备注，需单独开启 **包含备注**。
 
 这些交互参考了 Burp Suite 的 [HTTP 历史筛选](https://portswigger.net/burp/documentation/desktop/tools/proxy/http-history/filter-settings)、[Inspector](https://portswigger.net/burp/documentation/desktop/tools/inspector)、[Comparer](https://portswigger.net/burp/documentation/desktop/tools/comparer) 和 [Decoder](https://portswigger.net/burp/documentation/desktop/tools/decoder)。
+
+## JavaScript 脚本
+
+1. 点 **抓包 → ⋮ → JavaScript 脚本 → 新建脚本**，保留 **响应交付前**，粘贴下面的代码。也可以从 **分析 → JavaScript 脚本** 进入，或点 **导入** 加载本地 UTF-8 `.js` 文件。
+2. 点 **离线试跑**。内置样本中 Lime 的库存是 12，切到 **试跑后** 可看到 9。也可以在 **试跑数据** 选择内存中的 HTTP 记录，或直接从 **请求预览 → ⋮ → 用脚本试跑** 进入。试跑使用原始报文的副本，忽略开关和匹配条件，显示是否匹配，不发请求。
+3. 需要自动改写时，把示例主机 `shop.example.test` 换成自己的测试主机，核对匹配范围，保存后打开开关并确认。由记录新建时会预填匹配条件。**新建或修改后保存的脚本默认关闭**。启用后对当前和以后的可控抓包生效，直到停用。列表标有 **JS** 的记录可在概览查看执行结果，在请求和响应页核对实际发送或交付的版本。
+
+```js
+if (response.body) {
+  const data = JSON.parse(response.body)
+  if (data.items?.[1]) {
+    console.log(data.items[1].name, data.items[1].stock)
+    data.items[1].stock = 9
+    response.body = JSON.stringify(data)
+  }
+}
+```
+
+直接写同步 JavaScript，修改对象即可。可导入的示例有[请求翻页](tools/scripts/page.js)和[响应只保留第一项](tools/scripts/items.js)。两份示例都可以用内置样本单独试跑。
+
+| 对象 | 用法 |
+| --- | --- |
+| `request` | 请求发送前可改 `method`、`url`、`headers`、`body`，只能改同协议、同主机、同端口下的路径和查询参数。响应阶段只读，内容为原始请求。 |
+| `response` | 请求阶段为 `null`。响应交付前可改 `status`、`headers`、`body`。 |
+| `headers` 和 `body` | 头部名称用小写，值为字符串或字符串数组，用 `delete` 删除。正文为 UTF-8 字符串，无法读取时为只读的 `null`。支持单层 gzip、deflate、Brotli、Zstandard 响应解压，修改正文后按未压缩内容交付。压缩的请求正文只读。 |
+| `context` | 只读。提供 `stage`（`request` 或 `response`）、`app`、`host` 和 `protocol`。 |
+| `console` | 试跑时显示 `log`、`info`、`warn`、`error` 和脚本返回值。自动执行时不保留输出。 |
+
+**匹配和顺序**　仅在本地 VPN 或 Root 透明代理抓包时自动处理已解析的 HTTP。应用包名、方法、主机名或 IP（不含端口）、编码路径都按原始请求匹配，路径忽略查询参数。留空表示不限，所有已填条件需同时满足。阻断优先，同阶段命中手动断点就跳过脚本。请求和响应各取列表中第一条已启用且匹配的脚本，可用上箭头调整顺序。日常防护、eBPF 旁路和独立重放不执行脚本。
+
+**使用限制**　最多保存 16 份脚本，每份 32 KiB。每次执行使用独立的 QuickJS 运行时，限时 150 ms，JS 堆限额 8 MiB。流式、协议升级或超过 64 KiB 的报文跳过对应阶段。超时、执行出错、引擎繁忙或修改不合法时，保留原报文。
+
+**隐私**　只运行信任的代码。脚本与应用在同一进程内执行，无文件、网络、模块加载或定时器接口。引擎保留常见敏感头和传输相关字段，但 URL、正文和自定义头仍可能含敏感信息，脚本的修改会随报文发出或交付。源码保存在应用私有目录。会话可包含脚本名称、执行结果、耗时及报文版本，不自动附带源码、控制台输出或脚本抛出的错误文本。
 
 ## 按需拦截与日常防护
 
@@ -85,7 +118,7 @@ Android 网络调试工具，支持在手机上抓取流量、[分析会话](#�
 | TLS、其他 QUIC、DTLS | 加密透传或按连接规则阻断。可见 ALPN 时标注 DoT、DoQ、MQTT 等。单凭 UDP 443 不判定为 QUIC。 |
 | 其他协议 | 按流量特征标注 SSH、SMTP、IMAP、POP3、FTP、VNC、MySQL、Redis、AMQP、STOMP、SOCKS5、RTSP、SIP、BitTorrent、STUN、TURN、NTP、DHCP、SSDP、CoAP 等。保留原始转发方式，不做报文编辑。 |
 
-**预览限制**。HTTP/2、HTTP/3 命中断点但长度未知时，最多等待约 100 毫秒尝试取齐短正文。未读完就继续流式转发。WebSocket 和 MQTT 每条连接最多保留最近 64 条消息，共约 64 KiB。格式化视图支持 gzip、deflate、Brotli 和 Zstandard，解压预览上限 256 KiB。原始字节、存档和重放内容不受格式化影响。
+**预览限制**。正文长度未知时，HTTP/2、HTTP/3 的断点和各 HTTP 版本的脚本最多等待约 100 毫秒尝试取齐短正文。未读完就继续流式转发。WebSocket 和 MQTT 每条连接最多保留最近 64 条消息，共约 64 KiB。格式化视图支持 gzip、deflate、Brotli 和 Zstandard，解压预览上限 256 KiB。原始字节、存档和重放内容不受格式化影响。
 
 **离线体验**。可直接导入 [HTTP/1.1](tools/items.http)、[HTTP/2 与 gRPC-Web](tools/grpc-web-h2.http) 或 [HTTP/3 与 SSE](tools/events-h3.http)。后两份选择 HTTPS。gRPC-Web 示例的 HTTP 状态为 200，RPC 状态为 7，可在异常筛选和响应消息中查看。这两份使用保留测试域名，供本地查看。
 
@@ -125,7 +158,7 @@ APK 不含 eCapture 可执行文件或解密 SDK，需要[兼容的内核](https
 
 ## 构建和验证
 
-使用 macOS 或 Linux，安装 Android SDK Platform 37、Build Tools 36.0.0、NDK 28.2.13676358、Go 1.26.3 或更新版本，并确保 Gradle 所在环境能找到 `go`。本地使用 Go 1.26.5、JDK 25 和 27 验证。配置 `ANDROID_HOME` 或在未纳入版本管理的 `local.properties` 指定 `sdk.dir`。首次构建需要下载 Maven 和 Go 依赖。
+使用 macOS 或 Linux，安装 Android SDK Platform 37、Build Tools 36.0.0、NDK 28.2.13676358、Go 1.26.3 或更新版本，并确保 Gradle 所在环境能找到 `go`。本地使用 Go 1.26.5、JDK 25 和 27 验证。配置 `ANDROID_HOME` 或在未纳入版本管理的 `local.properties` 指定 `sdk.dir`。首次构建需要下载 Maven 和 Go 依赖。QuickJS 通过 [quickjs-go](https://github.com/buke/quickjs-go/tree/v0.7.8) 编入引擎，手机无需另装运行时。本机运行 Go 测试需启用 cgo 并安装 C 编译器。
 
 ```sh
 ./gradlew :app:assembleDebug

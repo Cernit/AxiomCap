@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -94,6 +95,8 @@ fun CodeBox(
     matches: List<TextRange> = emptyList(),
     active: Int = -1,
     onLayout: ((TextLayoutResult) -> Unit)? = null,
+    javascript: Boolean = false,
+    acceptEdit: ((String) -> Boolean)? = null,
     set: ((String) -> Unit)? = null,
 ) {
     val editable = set != null
@@ -105,8 +108,14 @@ fun CodeBox(
             lineHeight = 25.sp,
         )
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    var selection by remember { mutableStateOf(TextRange.Zero) }
-    val gutter = if (hex) 0.dp else if (editable) 32.dp else 46.dp
+    var field by remember { mutableStateOf<TextFieldValue?>(null) }
+    val current = if (editable) field?.takeIf { it.text == text } ?: TextFieldValue(text) else null
+    val scriptScroll = if (javascript && editable) rememberScrollState() else null
+    val gutter = when {
+        hex -> 0.dp
+        !editable || (javascript && text.count { it == '\n' } >= 999) -> 46.dp
+        else -> 32.dp
+    }
     val numberPaint = remember {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             typeface = android.graphics.Typeface.MONOSPACE
@@ -126,7 +135,7 @@ fun CodeBox(
                 val result = layout ?: return@drawBehind
                 if (hex || result.layoutInput.text.text != text) return@drawBehind
                 val x = gutter.toPx()
-                val line = result.getLineForOffset(selection.start.coerceIn(0, text.length))
+                val line = result.getLineForOffset(current?.selection?.start ?: 0)
                 if (editable) {
                     val y = result.getLineTop(line)
                     val h = result.getLineBottom(line) - y
@@ -135,13 +144,21 @@ fun CodeBox(
                 }
                 drawLine(Hair, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
                 numberPaint.textSize = 12.sp.toPx()
-                var n = firstLine - 1
-                repeat(result.lineCount) { i ->
+                // Long scripts can have thousands of logical lines. Draw only
+                // the visible numbers, without numbering soft-wrapped lines.
+                val top = (scriptScroll?.value ?: 0) - 14.dp.toPx()
+                val first = if (scriptScroll == null) 0 else result.getLineForVerticalPosition(top)
+                val last = if (scriptScroll == null) result.lineCount - 1
+                    else result.getLineForVerticalPosition(top + scriptScroll.viewportSize)
+                var n = firstLine
+                var cursor = 0
+                for (i in first..last) {
                     val offset = result.getLineStart(i)
+                    while (cursor < offset) if (text[cursor++] == '\n') n++
                     if (offset == 0 || text.getOrNull(offset - 1) == '\n') {
                         numberPaint.color = (if (editable && i == line) Active else Faint).toArgb()
                         drawContext.canvas.nativeCanvas.drawText(
-                            (++n).toString(),
+                            n.toString(),
                             x - 9.dp.toPx(),
                             result.getLineBaseline(i),
                             numberPaint,
@@ -150,29 +167,34 @@ fun CodeBox(
                 }
             }
             .padding(start = if (hex) 20.dp else gutter + 14.dp, end = 16.dp)
-    Box(modifier.fillMaxWidth().then(outer)) {
-        if (set != null) {
-            var field by remember { mutableStateOf(TextFieldValue(text)) }
-            val current = if (field.text == text) field else TextFieldValue(text)
+    // Scroll the gutter and source together, keeping the editor frame fixed.
+    val viewport = if (scriptScroll != null) Modifier.verticalScroll(scriptScroll) else Modifier
+    Box(modifier.fillMaxWidth().then(outer).then(viewport), propagateMinConstraints = scriptScroll != null) {
+        if (set != null && current != null) {
             BasicTextField(
                 current,
                 {
-                    field = it
-                    selection = it.selection
-                    set(it.text)
+                    if (it.text == current.text || acceptEdit?.invoke(it.text) != false) {
+                        field = it
+                        if (it.text != current.text) set(it.text)
+                    }
                 },
-                content.semantics { contentDescription = "编辑正文" },
+                content.semantics { contentDescription = if (javascript) "脚本代码" else "编辑正文" },
+                minLines = if (javascript) 6 else 1,
+                keyboardOptions = if (javascript) KeyboardOptions(autoCorrectEnabled = false) else KeyboardOptions.Default,
                 textStyle = style,
                 cursorBrush = SolidColor(Accent),
                 onTextLayout = { layout = it },
                 visualTransformation = {
-                    TransformedText(highlight(it.text, original), OffsetMapping.Identity)
+                    val rich = if (javascript) highlightScript(it.text) else highlight(it.text, original)
+                    TransformedText(rich, OffsetMapping.Identity)
                 },
             )
         } else
             SelectionContainer {
                 val rich =
-                    remember(text, dim, hex, matches, active) {
+                    remember(text, dim, hex, javascript, matches, active) {
+                        if (javascript) return@remember highlightScript(text)
                         val normal = if (dim || hex) AnnotatedString(text) else highlight(text)
                         if (matches.isEmpty()) normal else buildAnnotatedString {
                             append(normal)

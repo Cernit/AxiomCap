@@ -10,6 +10,7 @@ enum class AnalysisTool(val fullPage: Boolean = true) {
     COMPARE,
     DRAFTS,
     DECODER,
+    SCRIPTS,
 }
 
 @Composable
@@ -26,6 +27,7 @@ fun Analysis(app: CapApp, tool: AnalysisTool, select: (AnalysisTool?) -> Unit) {
                 InfoRow("记录对比", "选择两条 HTTP 记录", icon = Glyph.Compare) { select(AnalysisTool.COMPARE) }
                 InfoRow("重放草稿", "${app.replayDrafts.size} 份", icon = Glyph.Pencil) { select(AnalysisTool.DRAFTS) }
                 InfoRow("编解码", "文本与二进制转换", icon = Glyph.Code) { select(AnalysisTool.DECODER) }
+                InfoRow("JavaScript 脚本", "编辑与离线试跑", icon = Glyph.Code) { select(AnalysisTool.SCRIPTS) }
                 Gap(6)
                 Note("长按列表中的记录可添加颜色标记和备注。")
             }
@@ -38,5 +40,6 @@ fun Analysis(app: CapApp, tool: AnalysisTool, select: (AnalysisTool?) -> Unit) {
         AnalysisTool.COMPARE -> Surface { RecordComparer(app, null, ::close) }
         AnalysisTool.DRAFTS -> Surface { ReplayDraftPage(app, ::close) }
         AnalysisTool.DECODER -> Surface { DecoderPage(null, ::close) }
+        AnalysisTool.SCRIPTS -> Surface { ScriptPage(app, close = ::close) }
     }
 }

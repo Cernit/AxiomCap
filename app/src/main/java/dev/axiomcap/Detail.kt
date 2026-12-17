@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
@@ -157,7 +158,7 @@ fun Detail(app: CapApp, openCertificate: () -> Unit, create: (Json) -> Unit) {
     val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.clearFocus() }
     // Carry only the chosen tab between records. Scroll, masking and edits are per record.
-    val selectedTab = remember { mutableIntStateOf(-1) }
+    val selectedTab = rememberSaveable { mutableIntStateOf(-1) }
     key(app.selected) {
         var input by remember { mutableStateOf<ByteArray?>(null) }
         // Keep the inspector/reader and its current match and scroll position alive.
@@ -193,6 +194,7 @@ private fun RecordDetail(
     var annotating by remember { mutableStateOf(false) }
     var inspecting by remember { mutableStateOf(false) }
     var comparing by remember { mutableStateOf(false) }
+    var scripts by rememberSaveable { mutableStateOf(false) }
     var full by remember { mutableIntStateOf(-1) }
     var connection by remember { mutableStateOf(false) }
     val search = if (app.filterSession.isEmpty() && app.tab == 1) null else app.filter.text
@@ -224,6 +226,13 @@ private fun RecordDetail(
     val hold = pending
     if (hold != null) {
         ExchangeEditor(app, hold, false, summary?.str("Ticket") == hold.str("Ticket"), ::back)
+        return
+    }
+    // A running capture may evict the selected row. Let the editor discard
+    // the preview and keep its draft so the user can pick another sample.
+    if (scripts) {
+        val sample = record ?: summary ?: json("ID" to id)
+        ScriptPage(app, sample, selectedTab.intValue != 1 && sample.optInt("Code") > 0) { scripts = false }
         return
     }
     val x = record
@@ -336,6 +345,14 @@ private fun RecordDetail(
                             onClick = {
                                 menu = false
                                 comparing = true
+                            },
+                        )
+                        if (request.str("URL").isNotBlank()) DropdownMenuItem(
+                            text = { Label("用脚本试跑") },
+                            leadingIcon = { IconLine(Glyph.Code) },
+                            onClick = {
+                                menu = false
+                                scripts = true
                             },
                         )
                     }
@@ -623,6 +640,7 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
     listOf("RequestAction" to "请求", "ResponseAction" to "响应").forEach { (k, label) ->
         if (x.str(k) != "") InfoRow(label, x.str(k))
     }
+    ScriptRuns(x)
     HitInfo(app, x, create)
     if (x.str("Note") != "" && x.str("Source") != "离线明文") Note(x.str("Note"))
     if (!x.optBoolean("ReadOnly") && x.optInt("Code") != 101 && app.targetBackend("debug").controlsTraffic)
@@ -819,6 +837,7 @@ private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit)
                 "断点等待" to "${x.optLong("WaitMs")} ms",
             )
             DividerLine(false)
+            ScriptRuns(x)
             val messages = buildList {
                 if (sent != null) {
                     add("原始请求" to x.getJSONObject("Request"))

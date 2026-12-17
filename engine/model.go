@@ -41,10 +41,11 @@ type guardEvent struct {
 	Hits                                         []Hit
 }
 type Summary struct {
-	Highlight, Comment                                                   string `json:",omitempty"`
-	Origin, ResponseType                                                 string `json:",omitempty"`
-	MessageCount                                                         int    `json:",omitempty"`
-	StreamID                                                             string `json:",omitempty"`
+	ScriptRuns                                                           []scriptRun `json:",omitempty"`
+	Highlight, Comment                                                   string      `json:",omitempty"`
+	Origin, ResponseType                                                 string      `json:",omitempty"`
+	MessageCount                                                         int         `json:",omitempty"`
+	StreamID                                                             string      `json:",omitempty"`
 	Hits                                                                 []Hit
 	Connection                                                           string
 	Port                                                                 int
@@ -81,6 +82,7 @@ type Config struct {
 	UIDFiltered           bool
 	HTTPS                 bool
 	Rules                 []Rule
+	Scripts               []Script
 }
 type flow struct {
 	App, IP, Host, Protocol, Source, Connection string
@@ -188,13 +190,16 @@ func (e *Engine) switchMode(c Config) context.Context {
 	}
 	return e.current
 }
-func (e *Engine) rules(r []Rule) {
+func (e *Engine) rules(r []Rule, scripts ...Script) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.cfg.Backend == "ecapture" {
 		return
 	}
 	e.cfg.Rules = r
+	if e.cfg.Mode == "debug" {
+		e.cfg.Scripts = scripts
+	}
 	e.rev++
 }
 func domain(s string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), ".")) }
@@ -264,12 +269,12 @@ func (c Config) match(f flow, req *http.Request, code int, actions ...string) *R
 	}
 	return nil
 }
-func (e *Engine) responseRule(session string, f flow, req *http.Request, code int) *Rule {
+func (e *Engine) responseHooks(session string, f flow, req *http.Request, code int) (*Rule, *Script) {
 	c, s, _ := e.config()
 	if s != session {
-		return nil
+		return nil, nil
 	}
-	return c.match(f, req, code, "response")
+	return c.match(f, req, code, "response"), c.matchScript(f, req, code, "response")
 }
 
 func (e *Engine) record(f flow, session string) Exchange {
@@ -291,6 +296,9 @@ func (x *Exchange) hit(r *Rule) {
 }
 func (x Exchange) weight() int {
 	n := len(x.Path)
+	for _, run := range x.ScriptRuns {
+		n += len(run.Name) + len(run.Action) + len(run.Result)
+	}
 	if x.DNS != nil {
 		n += len(x.DNS.Name) + len(x.DNS.Type) + len(x.DNS.Code)
 		for _, a := range x.DNS.Answers {

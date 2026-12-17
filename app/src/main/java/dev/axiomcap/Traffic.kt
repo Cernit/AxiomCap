@@ -102,7 +102,9 @@ fun Traffic(
                 AppBar("抓包") {
                     CaptureMenu(app, openMethod, openCertificate, false, analyze)
                 }
-                Idle(app, change, importSample, pickTarget, openMethod, openCertificate)
+                Idle(app, change, importSample, pickTarget, openMethod, openCertificate) {
+                    analyze(AnalysisTool.SCRIPTS)
+                }
                 return
             }
             HLine(
@@ -270,6 +272,14 @@ private fun CaptureMenu(
                         analyze(AnalysisTool.DECODER)
                     },
                 )
+            DropdownMenuItem(
+                text = { Label("JavaScript 脚本") },
+                leadingIcon = { IconLine(Glyph.Code) },
+                onClick = {
+                    open = false
+                    analyze(AnalysisTool.SCRIPTS)
+                },
+            )
             if (showOptions) {
                 DropdownMenuItem(
                     text = { Label("抓包方式") },
@@ -390,6 +400,7 @@ private fun Idle(
     pickTarget: () -> Unit,
     openMethod: () -> Unit,
     openCertificate: () -> Unit,
+    openScripts: () -> Unit,
 ) {
     val setup = app.setup
     Scroll {
@@ -421,6 +432,8 @@ private fun Idle(
             )
             val count = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") }
             if (count > 0) InfoRow("已启用断点", "$count 条")
+            if (app.enabledScripts.isNotEmpty())
+                InfoRow("已启用脚本", "${app.enabledScripts.size} 个", color = Active, click = openScripts)
         } else if (setup.managed) {
             val pkg = app.collector
             InfoRow(
@@ -618,6 +631,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
         Column(horizontalAlignment = Alignment.End) {
             HLine(space = 4) {
                 if (x.str("ID") in app.replayDrafts) Label("草稿", size = 12, color = Blue)
+                if (x.has("ScriptRuns")) Label("JS", size = 12, color = Blue, mono = true)
                 if (x.modified()) Label("已修改", size = 12, color = Active)
                 if (x.str("Parent") != "") Label("重放", size = 12, color = Active)
                 when {
