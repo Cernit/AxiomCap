@@ -88,17 +88,29 @@ class Transport(private val client: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(6, TimeUnit.SECONDS)
     .build()
 ) {
+    // Request and response breakpoints can each wait for 60 seconds.
+    private val breakpointClient = client.newBuilder()
+        .callTimeout(135, TimeUnit.SECONDS)
+        .readTimeout(135, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+
     suspend fun send(sample: Sample): Record {
         val id = UUID.randomUUID().toString().take(8)
         val request = sample.request.newBuilder().header("X-NetLab-Id", id).apply {
             if (sample.request.header("User-Agent") == null) header("User-Agent", "NetLab/1.0")
+            if (sample.waitForBreakpoints) header("Connection", "close")
         }.build()
         val time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
         val start = System.nanoTime()
         var response: Exchange? = null
         var error: String? = null
         try {
-            response = if (sample.socket) websocket(request) else http(request)
+            response = when {
+                sample.socket -> websocket(request)
+                sample.waitForBreakpoints -> http(request, breakpointClient)
+                else -> http(request, client)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -108,8 +120,8 @@ class Transport(private val client: OkHttpClient = OkHttpClient.Builder()
             request.describe(sample.socket), response, error)
     }
 
-    private suspend fun http(request: Request) = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(request)
+    private suspend fun http(request: Request, httpClient: OkHttpClient) = suspendCancellableCoroutine { continuation ->
+        val call = httpClient.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)

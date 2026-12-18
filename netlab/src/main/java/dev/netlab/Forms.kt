@@ -88,8 +88,11 @@ fun TargetDialog(model: LabModel, onClose: () -> Unit) {
     var ws by rememberSaveable { mutableStateOf(model.target.socket) }
     var error by remember(base, ws) { mutableStateOf<String?>(null) }
     Sheet("测试目标", onClose) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            listOf("公共" to Target.Public, "模拟器" to Target.Emulator, "USB" to Target.Usb).forEach { (label, target) ->
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                "公共" to Target.Public, "模拟器" to Target.Emulator,
+                "USB" to Target.Usb, "验收" to Target.Acceptance
+            ).forEach { (label, target) ->
                 FilterChip(selected = base == target.base && ws == target.socket, onClick = {
                     base = target.base
                     ws = target.socket
@@ -101,9 +104,11 @@ fun TargetDialog(model: LabModel, onClose: () -> Unit) {
             base = it
         }
         Field("WebSocket 回显地址 · 留空停用", ws) { ws = it }
-        Text(when (base) {
-            Target.Emulator.base -> "请先在电脑上运行 netlab/echo.py。"
-            Target.Usb.base -> "请先运行 netlab/echo.py 和 adb reverse tcp:8765 tcp:8765。"
+        Text(when {
+            base == Target.Acceptance.base && ws.isBlank() ->
+                "模拟器专用。在电脑上运行 python3 tools/origin.py，可测试断点、重放、拦截和弱网。"
+            base == Target.Emulator.base -> "请先在电脑上运行 netlab/echo.py。"
+            base == Target.Usb.base -> "请先运行 netlab/echo.py 和 adb reverse tcp:8765 tcp:8765。"
             else -> "请求库会向以上地址发送示例数据。公共服务需联网，可能记录请求。"
         }, color = Muted, fontSize = 13.sp)
         if (Build.VERSION.SDK_INT >= 37) {

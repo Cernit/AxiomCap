@@ -10,9 +10,9 @@ Android 网络调试工具，支持在手机上抓取流量、[分析会话](#�
 
 在 Android 10 或更高版本的 arm64-v8a 或 x86_64 设备上安装调试 APK。无需 Root。手机上可单独安装 [NetLab](netlab/README.md)，在 AxiomCap 中选择 `dev.netlab` 并开始抓包，再到 NetLab 的「请求库」点「HTTP 明文」查看第一条请求。
 
-以下重放和断点示例使用模拟器上的独立 [probe](probe) 应用与 `python3 tools/origin.py`，环境准备见[验收记录](docs/validation.md)。
+要在模拟器上体验重放和断点，在电脑上运行 `python3 tools/origin.py`，在 NetLab 里选择 **目标 → 验收 → 保存目标**。安装步骤见[复现外部客户端测试](docs/validation.md#复现外部客户端测试)。
 
-1. 在 **抓包** 页点目标应用，选择单个应用（如 Axiom Probe）或 **全部应用** 并点 **确认选择**。回到抓包页点 **开始抓包**，随后在目标应用中发起请求。
+1. 在 **抓包** 页点目标应用，选择 NetLab 并点 **确认选择**。回到抓包页点 **开始抓包**，随后在 NetLab 的「请求库」点 `/items?page=1`。
 2. 点一条 HTTP 记录打开预览，用上下箭头切换同一列表中的记录，点预览外侧回到原位置。点 **独立重放**，把地址中的 `page=1` 改为 `page=2`，确认发送。重放结果引用原记录，原应用保留第一次收到的内容。
 3. 点 **查看原记录**，在响应页点 **设置断点**，选择 **响应交付前** 并保存。再次在目标应用中发起请求，在 **断点** 页打开等待项，把正文改成 `[]`，点 **修改后放行**。详情保留服务端原响应和修改交付版本。
 4. 点 **停止**，保留当前请求列表、筛选与阅读位置。有等待中的断点时需确认终止。可继续独立重放，或点 **保存** 将原始会话存到本机。点 **新抓包** 回到抓包首页，确认目标后再开始另一会话。
@@ -272,7 +272,7 @@ APK 不含 eCapture 可执行文件或解密 SDK，需要[兼容的内核](https
 ./gradlew :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 (cd engine && go vet ./... && go test -race ./...)
-./gradlew :app:lintDebug :probe:lintDebug
+./gradlew :app:lintDebug :netlab:lintDebug :netlab:testDebugUnitTest
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
@@ -280,7 +280,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 - [app](app/src/main/java/dev/axiomcap) 是 Kotlin / Jetpack Compose 工作区、Android VPN 前台服务、权限与存档管理。
 - [engine](engine) 是 Go 引擎，使用 gVisor 用户态网络栈。Gradle 调用 [build.sh](engine/build.sh) 生成 JNI 共享库和[临时网卡辅助程序](engine/root/tun.c)。[Root 脚本](app/src/main/assets/root_proxy.sh)从本机安装包提取并校验辅助程序，网卡描述符交给应用后辅助程序退出。规则、断点、HTTP 处理、重放和离线解析共享交换模型。
-- [probe](probe) 是独立 UID 的验收客户端，仅用于模拟器，配合 [origin.py](tools/origin.py) 核对真实请求。它不会被打包进主应用。
+- [NetLab](netlab/README.md) 是独立安装的抓包测试应用，支持真机和模拟器。模拟器上的「验收」目标配合 [origin.py](tools/origin.py) 核对真实请求。
 - 引擎依赖版本见 [go.mod](engine/go.mod)，随包附带[许可文本](app/src/main/assets/notices)。
 
 ## 本版边界

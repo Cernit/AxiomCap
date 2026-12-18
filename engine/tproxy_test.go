@@ -45,7 +45,7 @@ func TestTProxyHTTPSAndOwnerAndTraffic(t *testing.T) {
 	var seenDstIP string
 	owner := func(proto int, local string, lp int, remote string, rp int) string {
 		seenProto, seenDstIP, seenDstPort = proto, remote, rp
-		return "dev.axiomcap.probe"
+		return "dev.netlab"
 	}
 
 	out, err := e.execute(command{
@@ -54,7 +54,7 @@ func TestTProxyHTTPSAndOwnerAndTraffic(t *testing.T) {
 		Config: Config{
 			Mode:    "debug",
 			Backend: "tproxy",
-			Target:  "dev.axiomcap.probe",
+			Target:  "dev.netlab",
 			HTTPS:   true,
 			Rules:   []Rule{{ID: "b1", Name: "block-local", Action: "block", Enabled: true, Path: "/local"}},
 		},
@@ -99,7 +99,7 @@ func TestTProxyHTTPSAndOwnerAndTraffic(t *testing.T) {
 	x := waitFor(t, e, func(x Exchange) bool {
 		return x.Path == "/local" && x.DeliveredCode == 403
 	})
-	if x.Source != "Root 透明代理 · HTTPS 抓包" || x.App != "dev.axiomcap.probe" || x.Host != "api.service.test" || x.Protocol != "HTTPS/1.1" {
+	if x.Source != "Root 透明代理 · HTTPS 抓包" || x.App != "dev.netlab" || x.Host != "api.service.test" || x.Protocol != "HTTPS/1.1" {
 		t.Fatalf("unexpected exchange: %+v", x)
 	}
 	if seenProto != 6 || seenDstIP != "198.51.100.10" || seenDstPort != 443 {
@@ -142,7 +142,7 @@ func TestTProxyPassthroughSelfLoopRejectionAndTeardown(t *testing.T) {
 	out, err := e.execute(command{
 		Op:     "switch",
 		Config: Config{Mode: "debug", Backend: "tproxy"},
-	}, func(int, string, int, string, int) string { return "dev.axiomcap.probe" })
+	}, func(int, string, int, string, int) string { return "dev.netlab" })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestTProxyPassthroughSelfLoopRejectionAndTeardown(t *testing.T) {
 		t.Fatalf("passthrough got %q err=%v", string(got), err)
 	}
 	x := waitFor(t, e, func(x Exchange) bool { return x.State == "连接结束" && x.Source == "Root 透明代理" })
-	if x.Port != echoPort || x.App != "dev.axiomcap.probe" {
+	if x.Port != echoPort || x.App != "dev.netlab" {
 		t.Fatalf("unexpected passthrough record: %+v", x)
 	}
 
@@ -207,7 +207,7 @@ func TestTProxyGuardBlocksByTLSServerName(t *testing.T) {
 			Backend: "tproxy",
 			Rules:   []Rule{{ID: "g1", Name: "block-ads", Action: "block", Host: "ads.example.test", Enabled: true}},
 		},
-	}, func(int, string, int, string, int) string { return "dev.axiomcap.probe" })
+	}, func(int, string, int, string, int) string { return "dev.netlab" })
 	if err != nil {
 		t.Fatal(err)
 	}

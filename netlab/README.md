@@ -18,6 +18,21 @@ adb install -r netlab/build/outputs/apk/debug/netlab-debug.apk
 
 公共模式有 19 项，覆盖 GET 查询参数、JSON、表单、multipart 文件、二进制上传与下载、PATCH、DELETE、HEAD、OPTIONS、Cookie、明文 HTTP、两次重定向、Gzip、流式响应、延迟、404、500 和 WebSocket 文本及二进制回显。
 
+## 在模拟器上验收 AxiomCap
+
+在仓库根目录运行 `python3 tools/origin.py`。服务仅监听电脑的 `127.0.0.1:8888`，终端会打印实际收到的请求。在 NetLab 里点「目标 → 验收 → 保存目标」，在 AxiomCap 里只抓取 `dev.netlab`。Android 17 及以上需分别为两款应用授予局域网权限。
+
+「验收」通过 `http://10.0.2.2:8888` 发送以下四个 GET 请求。可单独点按或依次发送全部，在「记录」中查看实际收到的响应。
+
+| 请求 | 验证方法 |
+| --- | --- |
+| `/items?page=1` | 用请求断点或独立重放把页码改为 2，对照第一页的 oak、lime 和第二页的 pine、fir |
+| `/ads` | 按路径拦截，检查客户端收到 403，服务端没有新增请求 |
+| `/feed` | 与被拦截的路径对照，验证同一主机的其他请求仍可通过 |
+| `/large` | 检查弱网限速、大响应和 Cookie 属性提示。要完整保留正文，在 AxiomCap 抓包选项中选择单侧 1 MiB |
+
+这四个预设每次单独建立连接，等待上限为 135 秒，允许先后处理请求和响应断点。普通请求仍限时 12 秒。详细操作见[验收记录](../docs/validation.md#复现外部客户端测试)。
+
 ## 使用本地回显服务
 
 在电脑上执行以下命令并保持进程运行。首次运行时 uv 需下载 aiohttp。若已有安装了 aiohttp 的 Python 3.9+ 环境，也可直接运行 `python3 netlab/echo.py`。

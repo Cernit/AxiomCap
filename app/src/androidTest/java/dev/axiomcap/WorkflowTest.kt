@@ -232,7 +232,7 @@ class WorkflowTest {
                         "At" to System.currentTimeMillis(),
                         "Duration" to 12,
                         "Source" to "本地 VPN",
-                        "App" to "dev.axiomcap.probe",
+                        "App" to "dev.netlab",
                         "IP" to "127.0.0.1",
                         "Port" to origin.port,
                         "Host" to "127.0.0.1",

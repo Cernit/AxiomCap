@@ -2,6 +2,12 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## NetLab 验收目标
+
+2026-12-18。测试客户端已统一为 [NetLab](../netlab/README.md#在模拟器上验收-axiomcap)。下文实测记录中的 Probe 是当时使用的旧客户端，已从工程移除。复现旧用例时，请将抓包目标、规则、插件和脚本的应用范围改为 `dev.netlab`，在 NetLab 中选择「验收」。
+
+在 Android 12 ARM64 只读模拟器上，本地 VPN 只抓 NetLab。「发送全部」后，服务端与抓包列表均有四条 GET 请求，全部返回 200。NetLab 读到 `/large` 的 378,041 字节正文。随后再次请求 `/items?page=1`，在响应断点把正文改为 `[]` 后放行。NetLab 显示 200、2 字节、耗时 40,494 ms，服务端只新增一条请求。
+
 ## 弱网模拟插件
 
 2026-12-18。使用下文的 Android 12 ARM64 模拟器、本地 VPN、Probe 和本机测试服务。只抓取 Probe。模拟器 Wi-Fi 下直接访问本机服务失败，切换到模拟器移动网络，确认能访问测试服务后完成对照。
@@ -19,17 +25,17 @@
 
 ### 在模拟器复现一次抓包
 
-1. 在仓库根目录运行 `python3 tools/origin.py`，服务仅监听 `127.0.0.1:8888`。在专用模拟器安装调试应用和 [Axiom Probe](../probe/src/main/java/dev/axiomcap/probe/Probe.kt)。使用本地 VPN，只选择 `dev.axiomcap.probe`。
-2. 安装并启用[被动安全检查](../plugins/passive)。安装[本地 Mock](../plugins/local-mock)，把主机设为 `10.0.2.2`，方法设为 `GET`，路径设为 `/items`，使用默认固定响应，保存后再启用。可把两个插件的范围都限定在 Probe。
-3. 打开「抓包选项」，为下一次抓包启用持续抓包，单侧正文保留 1 MiB。可在此开启悬浮控制。如需模拟慢网，从「扩展中心 → 插件库」安装[弱网模拟](../plugins/weak-network)，保留「弱网」预设，确认范围和参数后启用。开始抓包后，在 Probe 中点 `/items?page=1`、`/ads`、`/large`、`/feed`。在两次请求间打点，尝试暂停列表、恢复和清屏。
-4. Probe 的 `/items` 收到 `200` 和 `{"code":0,"items":[]}`。本机服务只收到另外三个请求。抓包列表自动出现风险标记，`/large` 出现明文传输和两条 Cookie 属性提示。点 Cookie 发现可回到响应头。检查期间未额外请求测试服务。
+1. 按[外部客户端测试](#复现外部客户端测试)准备本地服务和模拟器，在 NetLab 选择「验收」。使用本地 VPN，只选择 `dev.netlab`。
+2. 安装并启用[被动安全检查](../plugins/passive)。安装[本地 Mock](../plugins/local-mock)，把主机设为 `10.0.2.2`，方法设为 `GET`，路径设为 `/items`，使用默认固定响应，保存后再启用。可把两个插件的范围都限定在 NetLab。
+3. 打开「抓包选项」，为下一次抓包启用持续抓包，单侧正文保留 1 MiB。可在此开启悬浮控制。如需模拟慢网，从「扩展中心 → 插件库」安装[弱网模拟](../plugins/weak-network)，保留「弱网」预设，确认范围和参数后启用。开始抓包后，在 NetLab 中点 `/items?page=1`、`/ads`、`/large`、`/feed`。在两次请求间打点，尝试暂停列表、恢复和清屏。
+4. 在 NetLab 的「记录」中确认 `/items` 收到 `200` 和 `{"code":0,"items":[]}`。本机服务只收到另外三个请求。抓包列表自动出现风险标记，`/large` 出现明文传输和两条 Cookie 属性提示。点 Cookie 发现可回到响应头。检查期间未额外请求测试服务。
 5. 停止后从「历史 → 持续抓包」进入，按「有发现」「大正文」或时间标记筛选。打开 `/large` 的响应，正文共 378,041 字节，可分 6 段查看。仅对这份合成样本，选择「导出正文」后可以用下面的摘要核对字节。
 
 ```text
 6d76065126aafd194fdd2d595eb93736748f5763fdea63a1752a627a340b9f37
 ```
 
-**实测记录**　Android 12 上从快速设置磁贴启动，拖动并展开悬浮控件，打点两次。暂停期间新增 1 条，恢复后可见，标记区间选出 4 条中的 3 条。弱网预设下，大响应样本一次耗时 3278 ms，其中模拟等待 307 ms，下行上限 128 KiB/s。早期 Probe 把整段长文本绘制到屏幕，触发模拟器低内存回收。在冷启动后从加密文件恢复已落盘记录，导出的同一份测试正文逐字节一致。现有 Probe 读完整个响应，只显示前 256 个字符。
+**实测记录**　Android 12 上从快速设置磁贴启动，拖动并展开悬浮控件，打点两次。暂停期间新增 1 条，恢复后可见，标记区间选出 4 条中的 3 条。弱网预设下，大响应样本一次耗时 3278 ms，其中模拟等待 307 ms，下行上限 128 KiB/s。早期 Probe 把整段长文本绘制到屏幕，触发模拟器低内存回收。在冷启动后从加密文件恢复已落盘记录，导出的同一份测试正文逐字节一致。当时修复后的 Probe 读完整个响应，只显示前 256 个字符。
 
 ### 专项覆盖
 
@@ -112,7 +118,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.ReviewTest
 
 ## 插件
 
-2026-12-17。按[插件说明](../README.md#插件)在 Android 12 ARM64 只读模拟器中安装「业务状态码」，确认安装后默认停用。授权后强制停止应用并冷启动，抓包首页仍显示已启用 1 个插件。另用[外部客户端测试](#复现外部客户端测试)的本地服务、Axiom Probe 和系统文件选择器验证从电脑导入、运行及导出。只抓 Probe 的流量，测试包限制为 `dev.axiomcap.probe`、`GET`、`10.0.2.2`、`/items`，声明请求改写、响应改写、会话存储和列表标签。
+2026-12-17。按[插件说明](../README.md#插件)在 Android 12 ARM64 只读模拟器中安装「业务状态码」，确认安装后默认停用。授权后强制停止应用并冷启动，抓包首页仍显示已启用 1 个插件。另用[外部客户端测试](#复现外部客户端测试)的本地服务、Axiom Probe 和系统文件选择器验证从电脑导入、运行及导出。只抓 Probe 的流量，测试包限制为该应用、`GET`、`10.0.2.2`、`/items`，声明请求改写、响应改写、会话存储和列表标签。
 
 | 操作 | 本地服务收到 | 客户端和列表 |
 | --- | --- | --- |
@@ -148,7 +154,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.PluginTest
 
 ## JavaScript 脚本
 
-2026-12-17。按[外部客户端测试](#复现外部客户端测试)准备宿主机和 Android 12 ARM64 模拟器。用本地 VPN 只抓 Axiom Probe 的流量，点击 `/items?page=1`。从原记录的「⋮ → 用脚本试跑」新建两份脚本，分别导入 [page.js](../tools/scripts/page.js) 和 [items.js](../tools/scripts/items.js)。限制应用为 `dev.axiomcap.probe`、方法为 GET、主机为 `10.0.2.2`、路径为 `/items`。两个阶段分别试跑和保存后，在同一次抓包中启用，再停用。
+2026-12-17。按[外部客户端测试](#复现外部客户端测试)准备宿主机和 Android 12 ARM64 模拟器。用本地 VPN 只抓 Axiom Probe 的流量，点击 `/items?page=1`。从原记录的「⋮ → 用脚本试跑」新建两份脚本，分别导入 [page.js](../tools/scripts/page.js) 和 [items.js](../tools/scripts/items.js)。限制应用为当时的测试客户端、方法为 GET、主机为 `10.0.2.2`、路径为 `/items`。两个阶段分别试跑和保存后，在同一次抓包中启用，再停用。
 
 | 操作 | 受控服务端收到 | Probe 收到 |
 | --- | --- | --- |
@@ -247,7 +253,7 @@ adb shell rm -f /data/local/tmp/axiomcap-h3
 ```sh
 (cd engine && go mod verify && go vet ./... && go test -race -shuffle=on -count=5 ./...)
 (cd engine && go test -run '^$' -fuzz '^FuzzProtocolParsers$' -parallel 3 -fuzztime 2m)
-./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintDebug :probe:lintDebug
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:lintDebug :netlab:lintDebug :netlab:testDebugUnitTest
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
@@ -259,7 +265,7 @@ adb shell rm -f /data/local/tmp/axiomcap-h3
 - [Go 测试](../engine/ecapture_test.go) 覆盖握手与异常消息、禁止旁路防护与规则、进程名筛选、HTTP/1.x 顺序配对、HTTP/2 两个流逆序返回、二进制正文、截断和淘汰、停止后拒绝迟到记录、归档重开及向本机服务独立重放。通过 `go mod verify`、`go vet ./...` 和 `go test -race -count=2 ./...`。
 - [安装器测试](../engine/ecapture_install_test.go) 覆盖架构、两层 SHA-256 校验、解压成员和权限、失败保留旧版、临时文件清理及随机订阅路径。另用 [v2.12.0 官方发布包](https://github.com/gojue/ecapture/releases/tag/v2.12.0) 实测了 ARM64 和 x86_64 两份压缩包的解压及哈希。两台 ARM64 模拟器均通过应用内下载、校验、移除和离线导入测试。下载测试使用 Android 系统 HTTP 代理。
 - Android 仪器测试还覆盖了普通应用的搜索与选择、无匹配结果提示、全部应用、取消时保留配置、启动失败时关闭子进程、停止时保留外部进程。另用独立的 Android 12 ARM64 测试模拟器（内核 5.10）执行了[启动脚本](../app/src/main/assets/ecapture.sh)，确认错误哈希和提前退出得到处理。官方采集器就绪后关闭控制管道，观察到进程退出，临时目录已清空。
-- 真实采集验证使用临时构建的调试版 probe，经 HTTPS 访问宿主机受控的 `/items?page=1`。官方 eCapture 上报的两条消息都没有进程名，AxiomCap 依据已限定的 UID 合并为一条状态码 200 的记录。对照组只改变采集 UID，同一请求仍返回 200，工作区没有产生记录。默认 probe 仍使用 HTTP，临时 HTTPS 证书与测试代码不随应用交付。
+- 真实采集验证使用临时构建的调试版 probe，经 HTTPS 访问宿主机受控的 `/items?page=1`。官方 eCapture 上报的两条消息都没有进程名，AxiomCap 依据已限定的 UID 合并为一条状态码 200 的记录。对照组只改变采集 UID，同一请求仍返回 200，工作区没有产生记录。当时的默认 Probe 使用 HTTP，临时 HTTPS 证书与测试代码不随应用交付。
 - 真实探针由模拟器的 Root 测试 shell 启动，订阅走应用 JNI。尚未在 KernelSU 或 Magisk 真机验证授权弹窗和完整启停链路。不同 TLS 库、与既有代理共存、异常断电和持续高吞吐仍需进一步测试。
 
 ## 全部应用 HTTPS 抓包与证书升级
@@ -304,17 +310,17 @@ adb shell rm -f /data/local/tmp/axiomcap-h3
 在宿主机项目根目录运行 `python3 tools/origin.py`。服务仅监听 `127.0.0.1:8888`，可在终端核对实际到达的路径与次数。另开终端安装主应用与独立测试应用。
 
 ```sh
-./gradlew :app:assembleDebug :probe:assembleDebug
+./gradlew :app:assembleDebug :netlab:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb install -r probe/build/outputs/apk/debug/probe-debug.apk
+adb install -r netlab/build/outputs/apk/debug/netlab-debug.apk
 ```
 
-1. 使用 Android Emulator，在 AxiomCap 中将 VPN 目标设为 Axiom Probe。Android 17 环境中，给 Probe 和 AxiomCap 分别授予局域网权限。AxiomCap 的授权入口在采集设置中。
-2. 开始抓包，在 Probe 里点 GET /items。检查服务端、Probe、抓包记录三处的页码与状态码。
-3. 在记录详情添加请求断点。再触发一次请求。等待时检查服务端日志，修改为 `page=2` 后放行，再检查实际收到的结果。
-4. 从 /ads 记录右上角的更多菜单创建本次拦截，分别触发 /ads 和 /feed。停止抓包后新建会话，再触发一次，确认临时规则已失效。
-5. 停止抓包后打开第一页记录，选择独立重放并修改页码，确认发送。对照服务端新增的一条日志和工作区中的响应差异。
-6. 测试结束后停止抓包。如果开启了日常防护，在防护页单独关闭。用 Ctrl+C 结束本地服务。Probe 只访问模拟器宿主机地址 `10.0.2.2:8888`。
+1. 在 Android Emulator 上打开 NetLab，点「目标 → 验收 → 保存目标」。在 AxiomCap 中将本地 VPN 目标设为 NetLab（`dev.netlab`）。Android 17 及以上分别在 NetLab 的目标面板和 AxiomCap 的采集设置中授予局域网权限。
+2. 开始抓包，在 NetLab 的「请求库」点 `/items?page=1`。检查服务端日志、NetLab 的「记录」和抓包记录三处的页码与状态码。
+3. 打开第一页记录，选择独立重放，把页码改为 `page=2` 并确认发送。核对服务端新增的一条日志和工作区中的响应差异。NetLab 仍只收到第一页。
+4. 在原记录详情添加请求断点。在 NetLab 再点一次 `/items?page=1`，等待时检查服务端没有新增日志。修改为 `page=2` 后放行，确认 NetLab 收到第二页。
+5. 在 NetLab 发送一次 `/ads`，从抓包记录右上角的更多菜单创建本次拦截，再分别触发 `/ads` 和 `/feed`。停止抓包后新建会话，再触发一次，确认临时规则已失效。
+6. 测试结束后停止抓包。如果开启了日常防护，在防护页单独关闭。用 Ctrl+C 结束本地服务。
 
 ## 改版前的实测结果
 

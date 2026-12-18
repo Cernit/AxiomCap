@@ -1,4 +1,4 @@
-"""Controlled HTTP origin for the separate Axiom Probe app on Android Emulator."""
+"""Controlled HTTP origin for NetLab's acceptance preset on Android Emulator."""
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit

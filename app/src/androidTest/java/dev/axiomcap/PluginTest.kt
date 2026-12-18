@@ -134,7 +134,7 @@ class PluginTest {
     @Test
     fun networkProfileRequiresScopeAndApprovalAndExpiresWithCapture() {
         val original = app.setup
-        val target = "dev.axiomcap.probe"
+        val target = "dev.netlab"
         fun toggle() = ui.onNodeWithContentDescription("启用 弱网模拟").performSemanticsAction(SemanticsActions.OnClick)
         fun back() = ui.onNodeWithContentDescription("返回").performClick()
         try {

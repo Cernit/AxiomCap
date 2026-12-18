@@ -13,6 +13,7 @@ data class Target(val base: String, val socket: String) {
         val Public = Target("https://httpbin.org", "wss://ws.postman-echo.com/raw")
         val Emulator = Target("http://10.0.2.2:8765", "ws://10.0.2.2:8765/ws")
         val Usb = Target("http://127.0.0.1:8765", "ws://127.0.0.1:8765/ws")
+        val Acceptance = Target("http://10.0.2.2:8888", "")
     }
 
     fun validate() {
@@ -30,7 +31,12 @@ private fun socketRequest(url: String): Request {
     return Request.Builder().url(url).build()
 }
 
-data class Sample(val title: String, val request: Request, val socket: Boolean = false) {
+data class Sample(
+    val title: String,
+    val request: Request,
+    val socket: Boolean = false,
+    val waitForBreakpoints: Boolean = false
+) {
     val method get() = if (socket) "WS" else request.method
     val url get() = request.url.toString().let { if (socket) it.replaceFirst("http", "ws") else it }
 }
@@ -46,7 +52,15 @@ fun samples(target: Target): List<Sample> = buildList {
         configure: Request.Builder.() -> Unit = {}
     ) {
         val request = Request.Builder().url(base + path).method(method, body).apply(configure).build()
-        add(Sample(title, request))
+        add(Sample(title, request, waitForBreakpoints = target == Target.Acceptance))
+    }
+
+    if (target == Target.Acceptance) {
+        addHttp("分页 · 断点与重放", "GET", "/items?page=1")
+        addHttp("广告 · 路径拦截", "GET", "/ads")
+        addHttp("信息流 · 对照请求", "GET", "/feed")
+        addHttp("大响应 · 弱网与 Cookie 检查", "GET", "/large")
+        return@buildList
     }
 
     addHttp("查询参数", "GET", "/get?q=抓包测试&tag=one&tag=two")

@@ -99,7 +99,7 @@ class CertificateTest {
         val ca = DebugCa.load()
         try {
             ui.runOnUiThread {
-                app.configure(Setup(target = "dev.axiomcap.probe"))
+                app.configure(Setup(target = "dev.netlab"))
                 ui.activity.setContent {
                     MaterialTheme(colorScheme = theme) { CertificateSheet(app) {} }
                 }

@@ -5,15 +5,51 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.FormBody
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPOutputStream
 
 class NetLabTest {
+    @Test fun acceptancePresetOnlySendsTheFourLocalRequests() {
+        val target = Target("http://10.0.2.2:8888", "")
+        assertEquals(Target.Acceptance, target)
+        val requests = samples(target)
+        assertEquals(listOf("/items?page=1", "/ads", "/feed", "/large").map { target.base + it },
+            requests.map { it.url })
+        assertTrue(requests.all { it.method == "GET" && it.waitForBreakpoints })
+        for (other in listOf(Target.Public, Target.Usb, Target.Emulator, Target("http://example.test", ""))) {
+            assertTrue(samples(other).none { it.waitForBreakpoints })
+        }
+    }
+
+    @Test fun acceptanceWaitsForBothBreakpointsWithoutChangingNormalTimeouts() = runBlocking {
+        val timeouts = mutableListOf<Pair<Long, Int>>()
+        val transport = Transport(OkHttpClient.Builder()
+            .callTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val callMs = TimeUnit.NANOSECONDS.toMillis(chain.call().timeout().timeoutNanos())
+                timeouts.add(callMs to chain.readTimeoutMillis())
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").body("{}".toResponseBody()).build()
+            }.build())
+        val acceptance = transport.send(samples(Target.Acceptance).first())
+        val ordinary = transport.send(samples(Target.Emulator).first())
+        assertEquals(200, acceptance.response?.code)
+        assertEquals(200, ordinary.response?.code)
+        assertTrue(acceptance.sent.contains("Connection: close"))
+        assertFalse(ordinary.sent.contains("Connection: close"))
+        assertEquals(listOf(135_000L to 135_000, 12_000L to 10_000), timeouts)
+    }
+
     @Test fun catalogPreservesTheSelectedHostAndProtocol() {
         val public = samples(Target.Public)
         assertEquals(19, public.size)

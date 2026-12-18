@@ -323,7 +323,7 @@ func (e *Engine) scriptExchange(id string) (Exchange, error) {
 		return x, nil
 	}
 	return Exchange{
-		Summary: Summary{App: "dev.axiomcap.probe", Host: "shop.example.test", Protocol: "HTTPS/2"},
+		Summary: Summary{App: "dev.netlab", Host: "shop.example.test", Protocol: "HTTPS/2"},
 		Request: &Message{Method: "GET", URL: "https://shop.example.test/v2/items?page=1",
 			Headers: http.Header{"Accept": {"application/json"}}},
 		Response: &Message{Code: 200, Headers: http.Header{"Content-Type": {"application/json"}},

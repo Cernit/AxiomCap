@@ -55,7 +55,7 @@ class WorkspaceTest {
                         "At" to System.currentTimeMillis(),
                         "Duration" to 15,
                         "Source" to "本地 VPN",
-                        "App" to "dev.axiomcap.probe",
+                        "App" to "dev.netlab",
                         "IP" to "127.0.0.1",
                         "Port" to origin.port,
                         "Host" to "127.0.0.1",
@@ -400,7 +400,7 @@ class WorkspaceTest {
                 assertFalse(app.config("guard").has("Network"))
                 assertFalse(app.config("guard").has("TLS"))
                 app.recordingOptions = RecordingOptions()
-                app.configure(Setup("vpn", target = "dev.axiomcap.probe"))
+                app.configure(Setup("vpn", target = "dev.netlab"))
                 assertNull(app.recordingOptions)
                 assertEquals(1, app.httpsPolicy.only.size)
                 app.configure(Setup("ecapture"))
@@ -419,7 +419,7 @@ class WorkspaceTest {
     fun settingsRequiresPickerConfirmationAndUnifiesHomeNavigation() {
         val app = ui.activity.application as CapApp
         val original = app.setup
-        val vpn = Setup("vpn", target = "dev.axiomcap.probe", https = true)
+        val vpn = Setup("vpn", target = "dev.netlab", https = true)
         try {
             ui.runOnIdle {
                 app.stop()
@@ -530,7 +530,7 @@ class WorkspaceTest {
                                 "At" to now,
                                 "Duration" to 12,
                                 "Source" to "本地 VPN",
-                                "App" to "dev.axiomcap.probe",
+                                "App" to "dev.netlab",
                                 "IP" to "10.0.2.2",
                                 "Port" to 8888,
                                 "Host" to "10.0.2.2",
@@ -548,7 +548,7 @@ class WorkspaceTest {
                                 "At" to now + 50,
                                 "Duration" to 8,
                                 "Source" to "本地 VPN",
-                                "App" to "dev.axiomcap.probe",
+                                "App" to "dev.netlab",
                                 "IP" to "10.0.2.2",
                                 "Port" to 8888,
                                 "Host" to "api.test",
@@ -572,7 +572,7 @@ class WorkspaceTest {
             assertTrue(app.rows.none { it.str("Session") == sessionId })
 
             fun checkSearches() {
-                for (q in listOf("10.0.2.2", "api.test", "dev.axiomcap.probe")) {
+                for (q in listOf("10.0.2.2", "api.test", "dev.netlab")) {
                     ui.onNodeWithContentDescription("搜索应用、域名或会话").performTextReplacement(q)
                     ui.waitUntil(5000) {
                         ui.onAllNodesWithText("2 条记录", substring = true)
@@ -651,7 +651,7 @@ class WorkspaceTest {
                         "At" to now,
                         "Duration" to 2,
                         "Source" to "本地 VPN",
-                        "App" to "dev.axiomcap.probe",
+                        "App" to "dev.netlab",
                         "IP" to "10.0.2.2",
                         "Port" to 8888,
                         "Host" to "api.example.test",
@@ -698,7 +698,7 @@ class WorkspaceTest {
                         "At" to now + 10,
                         "Duration" to 12,
                         "Source" to "本地 VPN",
-                        "App" to "dev.axiomcap.probe",
+                        "App" to "dev.netlab",
                         "IP" to "10.0.2.2",
                         "Port" to 8888,
                         "Host" to "api.example.test",
@@ -854,7 +854,7 @@ class WorkspaceTest {
                             "At" to base + i,
                             "Duration" to 5,
                             "Source" to "本地 VPN",
-                            "App" to "dev.axiomcap.probe",
+                            "App" to "dev.netlab",
                             "IP" to "127.0.0.1",
                             "Port" to origin.port,
                             "Host" to "127.0.0.1",

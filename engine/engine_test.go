@@ -518,7 +518,7 @@ func TestArchiveMergeRowLimitByteLimitAndMeta(t *testing.T) {
 	// 1. Fill to rowLimit (500) and archive to disk.
 	var firstIDs []string
 	for i := 0; i < rowLimit; i++ {
-		x := e.record(flow{App: "dev.axiomcap.probe", IP: "10.0.2.2", Host: "api.example.test", Source: "本地 VPN", Protocol: "HTTP/1.1"}, sess)
+		x := e.record(flow{App: "dev.netlab", IP: "10.0.2.2", Host: "api.example.test", Source: "本地 VPN", Protocol: "HTTP/1.1"}, sess)
 		x.At = base + int64(i)
 		x.State = "已完成"
 		x.Code = 200
@@ -533,7 +533,7 @@ func TestArchiveMergeRowLimitByteLimitAndMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta := out.(archiveMeta)
-	if meta.Count != rowLimit || meta.StartAt != base || meta.App != "dev.axiomcap.probe" || len(meta.Hosts) != 1 || meta.Hosts[0] != "api.example.test" || len(meta.IPs) != 1 || meta.IPs[0] != "10.0.2.2" {
+	if meta.Count != rowLimit || meta.StartAt != base || meta.App != "dev.netlab" || len(meta.Hosts) != 1 || meta.Hosts[0] != "api.example.test" || len(meta.IPs) != 1 || meta.IPs[0] != "10.0.2.2" {
 		t.Fatalf("unexpected meta: %+v", meta)
 	}
 
@@ -584,7 +584,7 @@ func TestArchiveMergeRowLimitByteLimitAndMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 	cm := coldMeta.(archiveMeta)
-	if cm.Count != rowLimit+1 || cm.Replays != 1 || cm.App != "dev.axiomcap.probe" {
+	if cm.Count != rowLimit+1 || cm.Replays != 1 || cm.App != "dev.netlab" {
 		t.Fatalf("cold meta mismatch: %+v", cm)
 	}
 
@@ -596,7 +596,7 @@ func TestArchiveMergeRowLimitByteLimitAndMeta(t *testing.T) {
 	var bigIDs []string
 	// Each row weighs ~128 KiB (req+resp), so 128 rows = ~16 MiB (well below rowLimit 500).
 	for i := 0; i < 128; i++ {
-		x := e2.record(flow{App: "dev.axiomcap.probe", IP: "10.0.2.2", Host: "10.0.2.2", Source: "本地 VPN", Protocol: "HTTP/1.1"}, sess2)
+		x := e2.record(flow{App: "dev.netlab", IP: "10.0.2.2", Host: "10.0.2.2", Source: "本地 VPN", Protocol: "HTTP/1.1"}, sess2)
 		x.At = base + int64(i)
 		x.State = "已完成"
 		x.Code = 200

@@ -77,7 +77,8 @@ private fun NetLab(model: LabModel) {
             Text("NetLab", Modifier.padding(start = 10.dp, end = 16.dp), fontSize = 24.sp, fontWeight = Bold)
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { settings = true }, enabled = running == null) {
-                Text("目标  ·  " + library.first().request.url.host, Modifier.weight(1f, fill = false),
+                val label = if (model.target == Target.Acceptance) "验收" else library.first().request.url.host
+                Text("目标  ·  $label", Modifier.weight(1f, fill = false),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, fontSize = 13.sp)
                 Text("  ▾", color = Mint)
             }
