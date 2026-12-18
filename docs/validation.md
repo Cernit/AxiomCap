@@ -2,6 +2,27 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## NetLab 真机局域网连接
+
+2026-12-18。使用 macOS 和同一 Wi-Fi 上的 Android 15 真机。按[连接说明](../netlab/README.md#使用本地回显服务)运行新版脚本，核对 8765 同时监听回环和 Wi-Fi 的私有 IPv4，8766、8767 仅监听回环。
+
+- 通过 ADB 从真机请求 `/health`，收到 HTTP 200 和 NetLab 服务标识。Protobuf 的响应与[离线样本](../tools/netlab-protobuf.http)逐字节相同，库存从 12 变为 9。SSE 收到 3 个事件，WebSocket 升级为 101，文本和二进制回显正确，关闭码为 1000。
+- 在指定内网地址的模式下，使用 `run-as dev.netlab` 验证过商品接口及 Protobuf。熄屏后系统曾限制应用后台联网，同期 ADB 终端仍可连接。以上为真机网络测试，未更改设备的省电或 VPN 配置。
+- [服务端测试](../netlab/test_echo.py)覆盖自动识别、离线回退、限定监听地址、拒绝通配和公网地址，以及健康检查。客户端的 53 项本机联调同时通过。
+
+## NetLab 场景库
+
+2026-12-18。按 [NetLab 使用说明](../netlab/README.md#使用本地回显服务)在电脑上启动回显服务，Android 12 和 Android 17 ARM64 模拟器选择「模拟器」目标，两台均收到 53/53 个响应或回显。虚拟 Wi-Fi 访问宿主机时遇到 EOF，改用模拟器的虚拟以太网后完成。本轮全量场景限于模拟器和本地服务。
+
+- Android 12 上用 AxiomCap 本地 VPN 只抓 `dev.netlab`。计入两次重定向，抓包和服务端均新增 55 条记录。「异常」有 HTTP 404、500、503，以及 HTTP 200、gRPC 状态 7 的 gRPC-Web 请求。
+- Android 17 模拟器用 `adb reverse` 转发三个端口，「USB」收到 53/53 个响应或回显。Android 12 在「局域网」填写模拟器宿主机别名 `10.0.2.2`，收到 50/50 个响应或回显，服务端共 52 条 HTTP 和 WS 日志。此项只验证了客户端选路，没有对外开放端口。
+- `/proto/gzip` 的格式化预览解压后显示 [Item](../netlab/inventory.proto) 的 10 个顶层字段编号，包含「青柠」、两个 9 号标签和 10 号库存值 9。两条 MQTT 连接各有 9 条消息，5.0 的收发 PUBLISH 均为 `netlab/item` 的 67 字节 Protobuf。WebSocket 有 6 条消息。
+- 长按「Protobuf · 商品库存」，把末尾字节从 `0c` 改为 `07`，发送前未产生流量。AxiomCap 预览显示请求的 10 号字段为 7，响应为 9。通过系统文件选择器导入 [409 字节离线样本](../tools/netlab-protobuf.http)，两侧正文均为完整的 67 字节，库存为 12 和 9。
+- 启用「GraphQL 助手」「业务状态码」和「被动安全检查」。同为 HTTP 200 的记录分别显示 FindItem、GraphQL 错误、业务成功和业务异常 1001。`/checks/profile` 有 7 项发现，`/checks/public` 只有明文传输提示。
+- 勾选「等待断点」，把 `/v2/items?page=1&run=before` 的响应库存从 12 改为 9，保留摘要头。NetLab 在 20,911 ms 后读到 200 和 54 字节正文，提示 SHA-256 不符。停用断点后，原「验收」目标的四条 GET 仍各到达一次并返回 200。
+- [客户端与回显服务对照](../netlab/src/test/java/dev/netlab/EchoIntegrationTest.kt)还核对了 gRPC-Web 帧压缩与尾部状态、Connect 结束帧、原生 gRPC 的 HTTP/2 尾部字段和两种 DNS 查询编码。运行方法见 [NetLab 测试](../netlab/README.md#测试)。
+- JDK 25、27 各通过 18 项 JVM 测试，含 2 项本地服务联调。两台模拟器各通过 5 项[界面测试](../netlab/src/androidTest/java/dev/netlab/LibraryTest.kt)，Android 12 另用 320 dp 宽、1.15 倍字体复测。Debug 和未签名 Release 构建通过，Lint 仅提示 NetLab 允许明文流量。
+
 ## NetLab 验收目标
 
 2026-12-18。测试客户端已统一为 [NetLab](../netlab/README.md#在模拟器上验收-axiomcap)。下文实测记录中的 Probe 是当时使用的旧客户端，已从工程移除。复现旧用例时，请将抓包目标、规则、插件和脚本的应用范围改为 `dev.netlab`，在 NetLab 中选择「验收」。
@@ -84,7 +105,7 @@ go test -run '^$' -bench '^BenchmarkRecording$' -benchmem
 | 按[外部客户端测试](#复现外部客户端测试)在 Android 12 只抓 Axiom Probe。先选中 3 条记录，再让 Probe 请求 `/ads` | 退出多选后列表有 4 条。含查询串和正文的 HAR 只包含两条 `/items?page=1` 和一条 `/feed`，全部为 200，文件通过 HAR 校验。 |
 | 停止抓包，把查询参数改为 `page=2`，另存为 `PageTwo`，确认发送一次 | 本机服务只收到一次新请求。响应对比准确列出 `page`、`items[0]` 和 `items[1]` 三处变化。原记录保留第 1 页的 `oak` 和 `lime`，重放草稿有 1 份副本、1 条发送历史。 |
 
-另启动 [NetLab 本地回显服务](../netlab/README.md#使用本地回显服务)，在 Android 12 只抓 `dev.netlab`。切到「模拟器」目标，执行 18 个本地样例，再单独执行 2 次 WebSocket。服务只监听电脑的回环地址。虚拟 Wi-Fi 访问宿主机时曾出现连接中断，改走该模拟器的虚拟以太网后完成测试。
+另启动 [NetLab 本地回显服务](../netlab/README.md#使用本地回显服务)，在 Android 12 只抓 `dev.netlab`。切到「模拟器」目标，执行当时的 18 个本地样例，再单独执行 2 次 WebSocket。服务只监听电脑的回环地址。虚拟 Wi-Fi 访问宿主机时曾出现连接中断，改走该模拟器的虚拟以太网后完成测试。
 
 - 计入两次重定向后共 22 条交换，其中 3 条为 WebSocket 握手。3 条连接共 18 条消息。选择接收方向，搜索 `netlab`，新连接加入后命中数从 2 变成 3。连续点「下一条消息」按顺序定位到不同连接中的第 3 条消息。二进制回显的原始值与编解码输入均为 `00 01 02 03 7f ff`。保存后覆盖安装，关闭帧显示 `1000 · "done"` 和 `03 e8 64 6f 6e 65`，存档文件字节不变。
 - 主动开启查询串和正文后，HAR 中 22 条记录的地址、状态码、耗时和响应内容均与抓包数据核对一致。64 KiB 的二进制响应通过 Base64 还原。Gzip 的传输长度为 183 B，解压后为 214 B，导回应用后可以查看 14 个 JSON 字段。文件通过 HAR 校验。重新导入时有 1 条二进制请求正文不完整，0 条跳过。时间线计入 19 条样本，`/delay/2` 排名第一，耗时约 2 秒。

@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package netlab.v1;
+
+// Shared by the HTTP, gRPC, gRPC-Web and Connect samples.
+message Item {
+  uint32 id = 1;
+  string name = 2;
+  fixed32 color = 3;
+  fixed64 serial = 4;
+  bytes icon = 5;
+  repeated uint32 bins = 6;
+  message Store {
+    string city = 1;
+    uint32 level = 2;
+  }
+  Store store = 7;
+  sint32 adjustment = 8;
+  repeated string tags = 9;
+  uint32 stock = 10;
+}
+
+service Inventory {
+  rpc Watch(Item) returns (stream Item);
+}

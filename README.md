@@ -10,6 +10,10 @@ Android 网络调试工具，支持在手机上抓取流量、[分析会话](#�
 
 在 Android 10 或更高版本的 arm64-v8a 或 x86_64 设备上安装调试 APK。无需 Root。手机上可单独安装 [NetLab](netlab/README.md)，在 AxiomCap 中选择 `dev.netlab` 并开始抓包，再到 NetLab 的「请求库」点「HTTP 明文」查看第一条请求。
 
+**按场景抓包**。在可信网络的电脑上运行 `uv run netlab/echo.py`。真机选择 **目标 → 局域网**，填终端打印的电脑 IP 并保存。Android Emulator 选择 **目标 → 模拟器**。仅需本机服务时可加 `--local-only`。详见 [NetLab 连接说明](netlab/README.md#使用本地回显服务)。
+
+可以先发「商城 · 库存与重试」对比 503 和 200，或发「Protobuf」对照 [inventory.proto](netlab/inventory.proto) 检查库存从 12 变为 9。也可直接导入 [Protobuf 离线样本](tools/netlab-protobuf.http)，原始协议选 HTTP。
+
 要在模拟器上体验重放和断点，在电脑上运行 `python3 tools/origin.py`，在 NetLab 里选择 **目标 → 验收 → 保存目标**。安装步骤见[复现外部客户端测试](docs/validation.md#复现外部客户端测试)。
 
 1. 在 **抓包** 页点目标应用，选择 NetLab 并点 **确认选择**。回到抓包页点 **开始抓包**，随后在 NetLab 的「请求库」点 `/items?page=1`。
@@ -280,7 +284,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 - [app](app/src/main/java/dev/axiomcap) 是 Kotlin / Jetpack Compose 工作区、Android VPN 前台服务、权限与存档管理。
 - [engine](engine) 是 Go 引擎，使用 gVisor 用户态网络栈。Gradle 调用 [build.sh](engine/build.sh) 生成 JNI 共享库和[临时网卡辅助程序](engine/root/tun.c)。[Root 脚本](app/src/main/assets/root_proxy.sh)从本机安装包提取并校验辅助程序，网卡描述符交给应用后辅助程序退出。规则、断点、HTTP 处理、重放和离线解析共享交换模型。
-- [NetLab](netlab/README.md) 是独立安装的抓包测试应用，支持真机和模拟器。模拟器上的「验收」目标配合 [origin.py](tools/origin.py) 核对真实请求。
+- [NetLab](netlab/README.md) 是独立安装的抓包测试应用。配合 [echo.py](netlab/echo.py) 可复现 Protobuf、RPC、长连接、插件和弱网等场景。「验收」目标仍配合 [origin.py](tools/origin.py) 使用。
 - 引擎依赖版本见 [go.mod](engine/go.mod)，随包附带[许可文本](app/src/main/assets/notices)。
 
 ## 本版边界

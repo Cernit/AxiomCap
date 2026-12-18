@@ -1,6 +1,7 @@
 package dev.netlab
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -9,20 +10,20 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<LabModel>()
@@ -65,19 +67,52 @@ private fun NetLab(model: LabModel) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var detail by remember { mutableStateOf<Record?>(null) }
+    var pendingEdit by remember { mutableStateOf<Pair<String, Draft>?>(null) }
+    var scene by rememberSaveable(model.target) { mutableStateOf<Scene?>(null) }
+    var query by rememberSaveable(model.target) { mutableStateOf("") }
     val running = model.running
-    val latest = model.history.firstOrNull()
+    val latest = model.latest
     val library = remember(model.target) { samples(model.target) }
-    BackHandler(tab != 0) { tab = 0 }
+    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val focus = LocalFocusManager.current
+    val context = LocalContext.current
+    fun edit(draft: Draft) {
+        pendingEdit = null
+        model.draft = draft
+        detail = null
+        tab = 1
+    }
+    fun copySample(sample: Sample) {
+        focus.clearFocus()
+        val draft = sample.toDraft()
+        when {
+            draft == null -> Toast.makeText(context, "此请求不支持自定义编辑", Toast.LENGTH_SHORT).show()
+            model.hasCustomDraft && model.draft != draft -> pendingEdit = sample.title to draft
+            else -> edit(draft)
+        }
+    }
+
+    BackHandler(tab != 0 || scene != null || query.isNotEmpty()) {
+        when {
+            tab != 0 -> tab = 0
+            scene != null -> scene = null
+            else -> query = ""
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(Background).safeDrawingPadding().imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+        if (!typing) Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.ic_netlab), null, Modifier.size(36.dp))
             Text("NetLab", Modifier.padding(start = 10.dp, end = 16.dp), fontSize = 24.sp, fontWeight = Bold)
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { settings = true }, enabled = running == null) {
-                val label = if (model.target == Target.Acceptance) "验收" else library.first().request.url.host
+                val label = when (model.target) {
+                    Target.Acceptance -> "验收"
+                    Target.Emulator -> "模拟器"
+                    Target.Usb -> "USB"
+                    else -> model.target.base.toHttpUrl().host
+                }
                 Text("目标  ·  $label", Modifier.weight(1f, fill = false),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, color = Muted, fontSize = 13.sp)
                 Text("  ▾", color = Mint)
@@ -96,12 +131,13 @@ private fun NetLab(model: LabModel) {
         HorizontalDivider(color = Line)
         Box(Modifier.weight(1f)) {
             when (tab) {
-                0 -> Library(library, running == null, model::send)
+                0 -> Library(model, library, scene, { scene = it }, query, { query = it }, typing,
+                    onTarget = { settings = true }, onEdit = ::copySample)
                 1 -> Composer(model)
                 else -> History(model) { detail = it }
             }
         }
-        if (running != null || tab != 2 && (latest != null || model.summary != null)) {
+        if (running != null || !typing && tab != 2 && (latest != null || model.summary != null)) {
             Row(Modifier.fillMaxWidth().background(Panel).clickable(enabled = running == null) {
                 if (model.summary != null) tab = 2 else detail = latest
             }.padding(start = 20.dp, end = 10.dp).heightIn(min = 66.dp),
@@ -122,64 +158,23 @@ private fun NetLab(model: LabModel) {
         }
     }
     if (settings) TargetDialog(model, onClose = { settings = false })
-    detail?.let { DetailDialog(it, onClose = { detail = null }) }
-}
-
-@Composable
-private fun Library(library: List<Sample>, enabled: Boolean, send: (List<Sample>) -> Unit) {
-    LazyColumn(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth().clip(Round).background(Color(0xff19352e))
-                .clickable(enabled = enabled) { send(library) }.padding(start = 18.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Canvas(Modifier.size(42.dp)) {
-                    drawCircle(Mint)
-                    val w = size.width
-                    drawPath(Path().apply {
-                        moveTo(w * .40f, w * .32f)
-                        lineTo(w * .69f, w * .5f)
-                        lineTo(w * .40f, w * .68f)
-                        close()
-                    }, Background)
-                }
-                Column(Modifier.padding(start = 14.dp, top = 18.dp, bottom = 18.dp).weight(1f)) {
-                    Text("发送全部", fontSize = 19.sp, fontWeight = Bold, color = Mint)
-                    Text("依次发送 ${library.size} 个请求", Modifier.padding(top = 4.dp),
-                        fontSize = 13.sp, color = Color(0xffaed2c4))
-                }
-                PacketArt()
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-        items(library) { sample ->
-            val url = sample.request.url
-            val path = if (sample.socket || sample.url.startsWith("http://httpbin.org/")) sample.url
-                else url.encodedPath + (url.query?.let { "?$it" } ?: "")
-            Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { send(listOf(sample)) }
-                .padding(vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
-                Method(sample.method)
-                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                    Text(sample.title, fontWeight = FontWeight.Medium, fontSize = 16.sp)
-                    Text(path, Modifier.padding(top = 3.dp), color = Muted, fontFamily = Mono,
-                        fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Canvas(Modifier.padding(end = 5.dp).size(20.dp)) {
-                    scale(size.width / 20, Offset.Zero) {
-                        drawPath(Path().apply {
-                            moveTo(2f, 2f); lineTo(18f, 10f); lineTo(2f, 18f); lineTo(5f, 10f)
-                            close(); moveTo(5f, 10f); lineTo(11f, 10f)
-                        }, if (enabled) Muted else Line, style = Stroke(1.5f))
-                    }
-                }
-            }
-            HorizontalDivider(color = Line)
-        }
+    if (pendingEdit == null) detail?.let { record ->
+        DetailDialog(record, onClose = { detail = null }, onEdit = ::copySample)
+    }
+    pendingEdit?.let { (title, replacement) ->
+        AlertDialog(
+            onDismissRequest = { pendingEdit = null },
+            title = { Text("替换自定义草稿？") },
+            text = { Text("当前草稿已有内容。替换后可继续编辑「$title」，不会自动发送。") },
+            confirmButton = { TextButton(onClick = { edit(replacement) }) { Text("替换草稿") } },
+            dismissButton = { TextButton(onClick = { pendingEdit = null }) { Text("保留草稿") } }
+        )
     }
 }
 
 @Composable
-private fun PacketArt() {
-    Canvas(Modifier.size(100.dp, 92.dp)) {
+fun PacketArt() {
+    Canvas(Modifier.size(78.dp, 69.dp)) {
         scale(size.width / 100, Offset.Zero) {
             for (i in 2 downTo 0) {
                 val y = 16f + i * 13
@@ -213,6 +208,10 @@ fun Method(method: String) {
 @Composable
 fun Status(record: Record) {
     val code = record.response?.code
-    Text(code?.toString() ?: "失败", fontWeight = Bold, fontFamily = Mono,
-        color = if (code == null || code >= 400) Coral else Mint)
+    Text(if (code == 0) "回显" else code?.toString() ?: "失败", fontWeight = Bold, fontFamily = Mono,
+        color = when {
+            code == null || record.difference != null -> Coral
+            code >= 400 -> Color(0xffffc078)
+            else -> Mint
+        })
 }

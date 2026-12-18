@@ -9,6 +9,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import okio.ByteString.Companion.encodeUtf8
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -24,9 +25,9 @@ class NetLabTest {
         val requests = samples(target)
         assertEquals(listOf("/items?page=1", "/ads", "/feed", "/large").map { target.base + it },
             requests.map { it.url })
-        assertTrue(requests.all { it.method == "GET" && it.waitForBreakpoints })
+        assertTrue(requests.all { it is HttpSample && it.method == "GET" && it.waitForBreakpoints })
         for (other in listOf(Target.Public, Target.Usb, Target.Emulator, Target("http://example.test", ""))) {
-            assertTrue(samples(other).none { it.waitForBreakpoints })
+            assertTrue(samples(other).none { it is HttpSample && it.waitForBreakpoints })
         }
     }
 
@@ -52,22 +53,24 @@ class NetLabTest {
 
     @Test fun catalogPreservesTheSelectedHostAndProtocol() {
         val public = samples(Target.Public)
-        assertEquals(19, public.size)
+        assertEquals(2, public.count { it.scene == Scene.Protobuf })
+        assertTrue(public.none { it !is HttpSample || it.h2c || it.url.contains("fixture-only") })
         assertEquals(methods.toSet() + "WS", public.map { it.method }.toSet())
         assertTrue(public.any { it.url.startsWith("http://") })
         assertTrue(public.any { it.url.startsWith("wss://") })
 
         val custom = samples(Target("https://example.test:9010/lab/", ""))
         assertTrue(custom.all { it.url.startsWith("https://example.test:9010/lab/") })
-        assertTrue(samples(Target.Usb).all { it.request.url.host == "127.0.0.1" })
+        assertTrue(samples(Target.Usb).all { java.net.URI(it.url).host == "127.0.0.1" })
         assertThrows(IllegalArgumentException::class.java) { samples(Target("http://test?query=1", "")) }
         assertThrows(IllegalArgumentException::class.java) { samples(Target("https://test", "http://test")) }
     }
 
     @Test fun encodedQueryAndDistinctRequestBodies() {
-        val tests = samples(Target.Emulator).map { it.request }
-        assertEquals(listOf("one", "two"), tests.first().url.queryParameterValues("tag"))
-        assertEquals("抓包测试", tests.first().url.queryParameter("q"))
+        val tests = samples(Target.Emulator).filterIsInstance<HttpSample>().map { it.request }
+        val query = tests.single { it.url.queryParameter("q") != null }.url
+        assertEquals(listOf("one", "two"), query.queryParameterValues("tag"))
+        assertEquals("抓包测试", query.queryParameter("q"))
         val bodies = tests.mapNotNull { it.body }
         val form = bodies.filterIsInstance<FormBody>().single()
         assertEquals("中文 & a+b=c", form.value(1))
@@ -143,6 +146,20 @@ class NetLabTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test fun unchangedStatusCanStillCarryARewrittenBody() = runBlocking {
+        val digest = "stock=12".encodeUtf8().sha256().hex()
+        val transport = Transport(OkHttpClient.Builder().addInterceptor { chain ->
+            val value = chain.request().url.queryParameter("value")
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .header("X-NetLab-Body-SHA256", digest).body("stock=$value".toResponseBody()).build()
+        }.build())
+        suspend fun get(value: Int) = transport.send(Draft(url = "http://example.test/?value=$value").sample())
+        assertNull(get(12).difference)
+        val changed = get(9)
+        assertEquals(200, changed.response?.code)
+        assertTrue(changed.difference!!.contains("SHA-256"))
     }
 
     private fun localRequest(server: HttpServer) = runBlocking {

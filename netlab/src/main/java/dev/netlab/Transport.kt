@@ -23,7 +23,9 @@ data class Exchange(
     val bytes: Long,
     val headers: String,
     val preview: String,
-    val truncated: Boolean = false
+    val truncated: Boolean = false,
+    val mediaType: String? = null,
+    val bodyChanged: Boolean = false,
 )
 
 data class Record(
@@ -33,21 +35,34 @@ data class Record(
     val elapsedMs: Long,
     val sent: String,
     val response: Exchange?,
-    val error: String?
-)
+    val error: String?,
+    val batchId: String? = null,
+) {
+    // Intentional 4xx/5xx responses are useful samples. A difference can also
+    // be the expected result of a breakpoint, mock or rewrite in AxiomCap.
+    val difference: String? get() {
+        val reply = response ?: return null
+        return when {
+            sample.expectedCode != null && sample.expectedCode != reply.code -> "原始状态应为 ${sample.expectedCode}"
+            sample.expectedType != null && sample.expectedType != reply.mediaType -> "原始类型应为 ${sample.expectedType}"
+            reply.bodyChanged -> "正文与回显服务的 SHA-256 不符"
+            else -> null
+        }
+    }
+}
 
 private const val MAX_READ = 1024L * 1024
 private const val PREVIEW = 2048L
 private const val WS_TEXT = "NetLab · 你好"
 private val wsBytes = byteArrayOf(0, 1, 2, 3, 127, -1).toByteString()
 
+internal fun MediaType.isText() = type == "text" || type == "multipart" ||
+    listOf("json", "xml", "form", "javascript", "grpc-web-text").any { it in subtype }
+
 private fun Buffer.preview(type: MediaType?): String {
-    val text = type?.type == "text" || type?.subtype?.let {
-        "json" in it || "xml" in it || "form" in it || "javascript" in it
-    } == true || type?.type == "multipart"
     val length = minOf(size, PREVIEW)
     val more = size > length
-    val value = if (text) readString(length, type?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
+    val value = if (type?.isText() == true) readString(length, type.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
         else readByteString(minOf(length, 128L)).hex()
     return value + if (more || !exhausted()) "…" else ""
 }
@@ -63,7 +78,8 @@ private fun Request.describe(socket: Boolean): String = buildString {
         val buffer = Buffer()
         payload.writeTo(buffer)
         appendLine("请求体  ${buffer.size} B")
-        append("\n" + buffer.preview(type ?: "text/plain".toMediaType()))
+        val previewType = if (header("Content-Encoding") == null) type ?: "text/plain".toMediaType() else null
+        append("\n" + buffer.preview(previewType))
     }
 }
 
@@ -78,9 +94,18 @@ private fun Response.exchange(): Exchange {
     val summary = generateSequence(this) { it.priorResponse }.toList().asReversed().joinToString("\n") {
         "${it.code}  ${it.request.url}\n${it.networkResponse?.headers ?: it.headers}"
     }
+    val trailers = if (networkResponse != null && size <= MAX_READ) trailers().toString() else ""
+    val headers = if (trailers.isBlank()) summary else summary + "\n尾部字段\n" + trailers
     val connection = listOfNotNull(protocol.toString(), handshake?.tlsVersion?.javaName).joinToString(" · ")
-    return Exchange(code, connection, minOf(size, MAX_READ), summary,
-        buffer.preview(body?.contentType()), size > MAX_READ)
+    val type = body?.contentType()
+    // OkHttp removes Content-Encoding after transparent gzip decoding. Keep
+    // other encodings as wire bytes rather than interpreting them as UTF-8.
+    val previewType = type.takeIf { header("Content-Encoding") == null }
+    val original = header("X-NetLab-Body-SHA256")
+    val changed = original != null && request.method != "HEAD" && size <= MAX_READ &&
+        original.matches(Regex("[0-9a-fA-F]{64}")) && !buffer.sha256().hex().equals(original, ignoreCase = true)
+    return Exchange(code, connection, minOf(size, MAX_READ), headers, buffer.preview(previewType),
+        size > MAX_READ, type?.let { "${it.type}/${it.subtype}" }, changed)
 }
 
 class Transport(private val client: OkHttpClient = OkHttpClient.Builder()
@@ -92,32 +117,49 @@ class Transport(private val client: OkHttpClient = OkHttpClient.Builder()
     private val breakpointClient = client.newBuilder()
         .callTimeout(135, TimeUnit.SECONDS)
         .readTimeout(135, TimeUnit.SECONDS)
+        .writeTimeout(135, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .build()
 
-    suspend fun send(sample: Sample): Record {
+    private fun OkHttpClient.grpc() = newBuilder().protocols(listOf(Protocol.H2_PRIOR_KNOWLEDGE))
+        .followRedirects(false).build()
+    private val grpcClient = client.grpc()
+    private val breakpointGrpcClient = breakpointClient.grpc()
+
+    suspend fun send(sample: Sample, batchId: String? = null): Record {
         val id = UUID.randomUUID().toString().take(8)
-        val request = sample.request.newBuilder().header("X-NetLab-Id", id).apply {
-            if (sample.request.header("User-Agent") == null) header("User-Agent", "NetLab/1.0")
-            if (sample.waitForBreakpoints) header("Connection", "close")
-        }.build()
         val time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
         val start = System.nanoTime()
         var response: Exchange? = null
+        var sent = ""
         var error: String? = null
         try {
-            response = when {
-                sample.socket -> websocket(request)
-                sample.waitForBreakpoints -> http(request, breakpointClient)
-                else -> http(request, client)
+            response = when (sample) {
+                is MqttSample -> {
+                    sent = sample.describe(id)
+                    sample.send(id, client.dispatcher.executorService)
+                }
+                is HttpSample -> {
+                    val request = sample.request.newBuilder().header("X-NetLab-Id", id).apply {
+                        if (sample.request.header("User-Agent") == null) header("User-Agent", "NetLab/1.0")
+                        if (batchId != null) header("X-NetLab-Run", batchId)
+                        if (sample.waitForBreakpoints && !sample.h2c && !sample.socket) header("Connection", "close")
+                    }.build()
+                    sent = request.describe(sample.socket)
+                    when {
+                        sample.socket -> websocket(request)
+                        sample.h2c -> http(request, if (sample.waitForBreakpoints) breakpointGrpcClient else grpcClient)
+                        sample.waitForBreakpoints -> http(request, breakpointClient)
+                        else -> http(request, client)
+                    }
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             error = "${e.javaClass.simpleName}  ${e.message.orEmpty()}"
         }
-        return Record(sample, id, time, (System.nanoTime() - start) / 1_000_000,
-            request.describe(sample.socket), response, error)
+        return Record(sample, id, time, (System.nanoTime() - start) / 1_000_000, sent, response, error, batchId)
     }
 
     private suspend fun http(request: Request, httpClient: OkHttpClient) = suspendCancellableCoroutine { continuation ->
