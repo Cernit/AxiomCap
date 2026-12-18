@@ -4,7 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -20,7 +23,6 @@ internal fun CaptureMethodGuide(
     // Daily protection may be using Root while the picker configures a different session.
     val coverage = rootCoverage.takeIf { live && selected == Backend.ROOT_PROXY }
     Page("抓包方式对比", back) {
-        DividerLine(false)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val width = maxWidth / LocalDensity.current.fontScale
             val stacked = width < 340.dp
@@ -33,9 +35,11 @@ internal fun CaptureMethodGuide(
                     Gap(8)
                 }
                 stickyHeader {
+                    @Composable
                     fun title(method: Backend, label: String = method.label) = Cell(
                         if (width < 240.dp) label.replace(' ', '\n') else label,
-                        if (selected == method) Active else Ink,
+                        if (selected == method) Ink else Body,
+                        current = selected == method,
                     )
                     ComparisonRow(
                         stacked, "对比项", title(Backend.VPN), title(Backend.ROOT_PROXY, "Root 代理"),
@@ -63,16 +67,17 @@ private fun Suggestion(stacked: Boolean, method: Backend, advice: String) {
     }
 }
 
-private data class Cell(val text: String, val color: Color = Body)
+private data class Cell(val text: String, val color: Color = Color.Unspecified, val current: Boolean = false)
 
-private val supported = Cell("支持", Green)
-private val unsupported = Cell("不支持", Muted)
-private val reported = Cell("依赖采集器", Gold)
-private val readOnly = Cell("只读")
-private val needsTrust = Cell("需信任", Gold)
-private val passthrough = Cell("加密透传")
-private val mayFail = Cell("可能失败", Gold)
+private val supported @Composable get() = Cell("支持", Green)
+private val unsupported @Composable get() = Cell("不支持", Muted)
+private val reported @Composable get() = Cell("依赖采集器", Gold)
+private val readOnly @Composable get() = Cell("只读")
+private val needsTrust @Composable get() = Cell("需信任", Gold)
+private val passthrough @Composable get() = Cell("加密透传")
+private val mayFail @Composable get() = Cell("可能失败", Gold)
 
+@Composable
 private fun forwarding(enabled: Boolean?) = when (enabled) {
     null -> Cell("启动检测", Gold)
     true -> Cell("已转发", Green)
@@ -98,7 +103,7 @@ private fun CertificateSupport(stacked: Boolean) {
     ComparisonRow(stacked, "抓包 CA", needsTrust, needsTrust, Cell("无需"))
     ComparisonRow(stacked, "未装 CA", passthrough, passthrough, reported)
     ComparisonRow(stacked, "证书固定", mayFail, mayFail, reported)
-    Note("本地 VPN 和 Root 代理都需要有效的抓包证书。首页「HTTPS」显示证书就绪后，目标应用还要信任它。解析新连接时还需确认应用归属和范围内的服务器名（SNI）。")
+    Note("本地 VPN 和 Root 代理都需要有效的抓包证书。首页「HTTPS 解析」显示证书就绪后，目标应用还要信任它。解析新连接时还需确认应用归属和范围内的服务器名（SNI）。")
     Note("证书固定（SSL Pinning）可能导致应用拒绝抓包证书，即使已装为系统 CA。仅凭握手失败无法确认原因。可将域名加入 HTTPS 透传后重连。")
     Note("旁路不替换证书，也不解除证书固定。只有 eCapture 支持目标应用的 TLS 实现并成功还原消息，才能看到明文。")
 }
@@ -144,16 +149,33 @@ private fun DebugSupport(stacked: Boolean) {
 private fun ComparisonRow(
     stacked: Boolean, name: String, vpn: Cell, root: Cell, observer: Cell, header: Boolean = false,
 ) {
-    Column(Modifier.fillMaxWidth().background(if (header) Base else White)) {
+    Column(Modifier.fillMaxWidth().background(if (header) Base else Paper)) {
         if (stacked && !header) Label(name, Modifier.gutter().padding(top = 10.dp), bold = true)
-        HLine(Modifier.gutter().heightIn(min = 42.dp).padding(vertical = 7.dp), 0) {
-            if (!stacked) Label(name, Modifier.weight(1.4f), 13, if (header) Muted else Ink, bold = header)
+        HLine(Modifier.gutter().height(IntrinsicSize.Min), 0) {
+            if (!stacked) Label(name, Modifier.weight(1.4f).padding(vertical = 7.dp), 13, if (header) Muted else Ink, bold = header)
             @Composable
             fun entry(method: Backend, cell: Cell) {
                 val semantics = Modifier.semantics {
                     if (header) heading() else contentDescription = "$name，${method.label}，${cell.text}"
                 }
-                Label(cell.text, Modifier.weight(1f).then(semantics), 13, cell.color, header, align = TextAlign.Center)
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().heightIn(min = if (header) 44.dp else 42.dp).then(semantics),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Label(
+                        cell.text, Modifier.padding(vertical = 7.dp), 13,
+                        if (cell.color == Color.Unspecified) Body else cell.color,
+                        weight = when {
+                            cell.current -> FontWeight.Bold
+                            header -> FontWeight.Medium
+                            else -> FontWeight.Normal
+                        },
+                        align = TextAlign.Center,
+                    )
+                    if (cell.current) Box(
+                        Modifier.align(Alignment.BottomCenter).size(24.dp, 3.dp).background(Ink, CircleShape)
+                    )
+                }
             }
             entry(Backend.VPN, vpn)
             entry(Backend.ROOT_PROXY, root)

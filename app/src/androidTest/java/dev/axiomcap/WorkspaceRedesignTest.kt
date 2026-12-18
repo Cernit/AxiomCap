@@ -1,0 +1,275 @@
+package dev.axiomcap
+
+import android.content.Context
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.espresso.Espresso
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class WorkspaceRedesignTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    private lateinit var app: CapApp
+    private lateinit var restore: () -> Unit
+    private val imported = mutableSetOf<String>()
+
+    @Before fun prepare() {
+        app = ui.activity.application as CapApp
+        ui.runOnIdle {
+            val theme = app.appearance
+            val tab = app.tab
+            val source = app.analysisSource
+            val analysis = app.analysisTab
+            val timeline = app.timelineMode
+            val tools = app.toolsTab
+            val rules = app.ruleTab
+            val recent = app.recentFeatures
+            val history = app.filterSession
+            restore = {
+                app.selected = ""
+                app.filterSession = history
+                app.analysisSource = source
+                app.analysisTab = analysis
+                app.timelineMode = timeline
+                app.toolsTab = tools
+                app.ruleTab = rules
+                app.recentFeatures = recent
+                app.tab = tab
+                app.setAppearance(theme)
+            }
+            app.tab = WorkspaceTab.CAPTURE
+            app.toolsTab = ToolsTab.BOX
+            app.analysisSource = ""
+            app.analysisTab = AnalysisTab.OVERVIEW
+            app.timelineMode = false
+            app.filterSession = ""
+            app.selected = ""
+        }
+    }
+
+    @After fun clean() {
+        ui.runOnIdle {
+            restore()
+            imported.forEach(app::remove)
+        }
+        ui.waitUntil(5000) { app.rows.none { it.str("Session") in imported } }
+    }
+
+    private fun waitFor(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        try {
+            ui.waitUntil(8000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+        } catch (timeout: ComposeTimeoutException) {
+            throw AssertionError("Missing ${matcher.description}", timeout)
+        }
+        return ui.onNode(matcher)
+    }
+
+    private fun label(text: String) = waitFor(hasText(text))
+    private fun tap(text: String) { label(text).performClick() }
+    private fun icon(text: String) = waitFor(hasContentDescription(text))
+    private fun tab(text: String) = waitFor(hasText(text) and isSelectable())
+    private fun sample() {
+        val id = app.readHar(null, app.readHar(null)).getString("Session")
+        imported.add(id)
+        runBlocking(Dispatchers.Main) {
+            app.refresh()
+            app.imported(id)
+        }
+        label("分析此会话")
+    }
+
+    @Test fun everyWorkspaceHasThemeAndKeepsSelectedTabAcrossRecreation() {
+        for (name in listOf("抓包", "分析", "规则", "历史", "工具")) {
+            tab(name).performClick().assertIsSelected()
+            icon("更多操作").performClick()
+            label("主题").assertIsDisplayed()
+            if (name == "工具") {
+                tap("深色")
+                ui.activityRule.scenario.recreate()
+                tab("深色").assertIsSelected()
+                assertEquals("DARK", app.getSharedPreferences("workspace", Context.MODE_PRIVATE)
+                    .getString("appearance", ""))
+                tap("跟随系统")
+                ui.runOnIdle { assertEquals(Appearance.SYSTEM, app.appearance) }
+            }
+            icon("关闭").performClick()
+            tab(name).assertIsSelected()
+        }
+    }
+
+    @Test fun finderResolvesAliasesAndOpensTheCorrectRuleTab() {
+        assertEquals(Feature.WEAK, findFeatures("我想设置一下弱网").first())
+        assertEquals(Feature.WEAK, findFeatures("RUOWANG").first())
+        assertEquals(Feature.RANK, findFeatures("慢请求").first())
+        assertEquals(Feature.HTTPS, findFeatures("证书安装").first())
+        assertTrue(Feature.IMPORT in findFeatures("导入"))
+        assertTrue(findFeatures("no such tool").isEmpty())
+        tab("历史").performClick()
+        icon("更多操作").performClick()
+        tap("找功能")
+        icon("搜索功能").performTextReplacement("gaibao")
+        label(Feature.QUICK.location)
+        icon("搜索功能").performTextReplacement("duandian")
+        tap("断点规则")
+        tab("规则").assertIsSelected()
+        tab("断点").assertIsSelected()
+        ui.runOnIdle { assertEquals(Feature.BREAKPOINTS, app.recentFeatures.first()) }
+    }
+
+    @Test fun importPreviewDoesNotCreateASessionUntilConfirmed() {
+        val before = ui.runOnIdle { app.rows.map { it.str("ID") } }
+        tab("历史").performClick()
+        tap("导入")
+        label("导入 6 条记录").assertIsEnabled()
+        label("2 个")
+        label("异常记录")
+        icon("关闭").performClick()
+        ui.runOnIdle { assertEquals(before, app.rows.map { it.str("ID") }) }
+        tap("导入")
+        tap("导入 6 条记录")
+        ui.waitUntil(5000) { app.filterSession.isNotEmpty() }
+        imported.add(app.filterSession)
+        label("分析此会话")
+        ui.runOnIdle {
+            assertEquals(6, app.viewedRows.size)
+            assertTrue(app.viewedRows.all { it.str("Source") == HAR_SOURCE })
+            assertTrue(app.saved.none { it.session == app.filterSession })
+        }
+        Espresso.pressBack()
+        tab("已导入").performClick().assertIsSelected()
+        waitFor(hasText("HAR 导入", substring = true))
+    }
+
+    @Test fun retryComparisonCanSwapSidesAndReturnToOnlyTheFailedRequest() {
+        sample()
+        tab("异常").performClick()
+        tap("503")
+        label("导入记录只读，不支持重放或断点")
+        tap("对比下一次请求")
+        label("减少 656 ms")
+        icon("交换").performClick()
+        label("增加 656 ms")
+        tap("完成")
+        label("对比下一次请求")
+        Espresso.pressBack()
+        tab("异常").assertIsSelected()
+        ui.runOnIdle { assertEquals(503, app.filteredRows.single().clientCode()) }
+    }
+
+    @Test fun inlineBodySearchAndExportShareTheFilteredSelection() {
+        sample()
+        icon("搜索当前会话记录").performTextReplacement("try again")
+        Espresso.closeSoftKeyboard()
+        ui.waitUntil(5000) { app.inlineResults != null && app.filteredRows.size == 1 }
+        ui.runOnIdle { assertEquals(503, app.filteredRows.single().clientCode()) }
+        icon("导出").performClick()
+        label("已选记录 · 1 条")
+        waitFor(hasText("1 条 HTTP 记录", substring = true))
+        tap("JSON")
+        label("1 条记录")
+        ui.runOnIdle { app.filter = RecordFilter() }
+        tap("HAR 1.2")
+        label("已选记录 · 1 条")
+        waitFor(hasText("1 条 HTTP 记录", substring = true))
+        tap("取消")
+        ui.runOnIdle { assertEquals(6, app.filteredRows.size) }
+    }
+
+    @Test fun historicalAnalysisHasItsOwnTabsAndOrderedRecordLinks() {
+        sample()
+        tab("异常").performClick()
+        tap("分析此会话")
+        tab("耗时").performClick()
+        tap("503")
+        ui.runOnIdle {
+            assertEquals(6, app.previewOrder.size)
+            assertEquals(app.previewOrder.first().id, app.selected)
+        }
+        Espresso.pressBack()
+        tab("耗时").assertIsSelected()
+        tab("站点").performClick()
+        tap("/v2/items")
+        tap("在列表中查看")
+        label("分析此会话")
+        ui.runOnIdle {
+            assertEquals(4, app.filteredRows.size)
+            assertTrue(app.filteredRows.all { it.str("Path").startsWith("/v2/items?") })
+            assertEquals(0, app.category)
+        }
+    }
+
+    @Test fun analysisSourcePickerDoesNotReplaceTheCurrentCapture() {
+        sample()
+        val source = app.filterSession
+        val previous = app.session
+        Espresso.pressBack()
+        ui.runOnIdle { app.analysisSource = "" }
+        tab("分析").performClick()
+        if (previous.isEmpty()) tap("选择历史会话") else icon("切换分析会话").performClick()
+        label("选择分析会话")
+        waitFor(hasText("HAR · 2 个主机") and hasClickAction()).performClick()
+        label("耗时最长的请求")
+        ui.runOnIdle {
+            assertEquals(source, app.viewedSession)
+            assertEquals(previous, app.session)
+            assertTrue(app.filterSession.isEmpty())
+        }
+        tab("抓包").performClick()
+        ui.runOnIdle { assertEquals(previous, app.viewedSession) }
+        tab("分析").performClick()
+        ui.runOnIdle { assertEquals(source, app.viewedSession) }
+    }
+
+    @Test fun quickRewriteUsesTheChosenCopyAndNeverEditsTheSource() {
+        sample()
+        val preview = app.viewedRows.single { it.str("Path") == "/v2/cart/preview" }
+        val id = preview.str("ID")
+        fun original() = Bridge.invoke("detail", "ID" to id).getJSONObject("Response").str("Body")
+        val initial = original()
+        Espresso.pressBack()
+        tab("工具").performClick()
+        tap("快速改包")
+        tap("从请求记录填入")
+        icon("搜索内存中的 HTTP 记录").performTextReplacement("cart/preview")
+        tap("POST  /v2/cart/preview")
+        waitFor(hasText("Lime", substring = true))
+        label("保存改包").assertIsNotEnabled()
+        icon("编辑正文").performTextReplacement("""{"qty":3}""")
+        Espresso.closeSoftKeyboard()
+        label("保存改包").assertIsEnabled()
+        assertEquals(initial, original())
+    }
+
+    @Test fun jsonCopyCannotExposeOtherRowsOrUncheckedFields() {
+        fun payload() = json("URL" to "https://test.invalid/data?token=secret",
+            "Headers" to json("Cookie" to JSONArray().put("secret")),
+            "Trailers" to json("x-api-key" to JSONArray().put("secret")), "Body" to "c2VjcmV0")
+        val row = json("ID" to "selected", "Path" to "/data?token=secret", "Comment" to "secret",
+            "Request" to payload(), "Sent" to payload(), "Response" to payload(), "Delivered" to payload(),
+            "Messages" to JSONArray().put("secret"), "DNS" to json("Name" to "secret"))
+        val source = json("Rows" to JSONArray().put(row).put(json("ID" to "other", "Host" to "secret")),
+            "Moments" to JSONArray().put(json("Note" to "secret"))).toString().toByteArray()
+        val copy = exportCopy(source, true, selectedIds = listOf("selected"), includeQuery = false, includeBodies = false)
+        assertEquals(1, copy.count)
+        assertFalse(String(copy.data).contains("secret"))
+        assertFalse(String(copy.data).contains("c2VjcmV0"))
+        val selected = Json(String(copy.data)).getJSONArray("Rows").getJSONObject(0)
+        assertEquals("/data", selected.str("Path"))
+        for (part in listOf("Request", "Sent", "Response", "Delivered")) {
+            val message = selected.getJSONObject(part)
+            assertEquals("https://test.invalid/data", message.str("URL"))
+            assertTrue(message.optBoolean("Partial"))
+            assertFalse(message.has("Body"))
+        }
+        assertTrue(String(source).contains("secret"))
+        assertThrows(IllegalStateException::class.java) {
+            exportCopy(source, true, selectedIds = listOf("selected", "evicted"))
+        }
+        assertThrows(IllegalArgumentException::class.java) { exportCopy(source, true, selectedIds = emptyList()) }
+    }
+}

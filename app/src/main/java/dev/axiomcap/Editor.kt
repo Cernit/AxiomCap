@@ -92,8 +92,8 @@ fun ExchangeEditor(
     fun queue() {
         close()
         app.filterSession = ""
-        app.tab = 1
-        app.breakTab = 0
+        app.tab = WorkspaceTab.RULES
+        app.ruleTab = RuleTab.BREAKPOINTS
     }
     fun load(version: Json) {
         focus.clearFocus()
@@ -137,7 +137,7 @@ fun ExchangeEditor(
             error = app.storeDraft(x, checkNotNull(edit), draftKey).orEmpty()
             if (error.isEmpty()) {
                 unsaved = false
-                app.message = "副本已暂存，可从「分析 → 重放草稿」继续编辑"
+                app.message = "副本已暂存，可从「工具 → 重放草稿」继续编辑"
             }
             return
         }
@@ -186,7 +186,7 @@ fun ExchangeEditor(
     }
     if (confirm && replay)
         Confirm(
-            "发送一条新请求？",
+            "确认独立重放？",
             "服务端将再次收到请求，可能重复提交数据。新响应只在这里显示，原应用不会收到。" +
                 if (draftKey != id && unsaved) "本次编辑尚未保存，命名副本会保留上次保存的版本。" else "",
             "发送新请求",
@@ -218,8 +218,7 @@ fun ExchangeEditor(
     val title =
         when {
             replay -> "独立重放"
-            request -> "请求断点"
-            else -> "响应断点"
+            else -> "处理断点"
         }
     Page(
         title,
@@ -227,15 +226,19 @@ fun ExchangeEditor(
         action = {
             if (replay) {
                 TinyButton(Glyph.History, "发送历史", enabled = !submitting) { history = true }
-                Link("另存为", Active) { if (!submitting) saveAs = true }
-                Link(if (draftKey == id) "重置" else "还原") { if (!submitting) reset() }
+                Link("另存为") { if (!submitting) saveAs = true }
+                Link("存为草稿", Active, Glyph.BookmarkPlus) { if (!submitting) commit("保存副本") }
             } else Link("队列 (${app.pending.size})") { queue() }
         },
         footer = {
             if (error != "" && !expired) Note(error, true)
             when {
                 expired -> Footer("返回等待队列") { queue() }
-                replay -> Footer("发送重放", "保存副本", { commit("保存副本") }, !submitting) { confirm = true }
+                replay -> Dock {
+                    Act(if (draftKey == id) "重置" else "还原", Modifier.weight(1f), Style.Alt, enabled = !submitting,
+                        height = 46) { reset() }
+                    Act("确认发送", Modifier.weight(1.4f), enabled = !submitting, icon = Glyph.Send, height = 46) { confirm = true }
+                }
                 else ->
                     FooterRow {
                         Act(
@@ -265,7 +268,8 @@ fun ExchangeEditor(
         if (replay) DraftTabs(app, id, draftKey, ::changeDraft)
         Scroll {
             if (replay) {
-                InfoRow("原记录 ${app.number(x)}", x.str("Source").sourceLabel(), click = close)
+                Notice("正在编辑独立副本，保留原始请求。")
+                InfoRow("查看原记录", app.number(x) + " · " + x.str("Source").sourceLabel(), icon = Glyph.FileCode2, click = close)
                 app.replayDrafts[draftKey]?.note?.takeIf { it.isNotBlank() }?.let { Note(it) }
                 Gap(12)
                 Section("请求地址")
@@ -278,6 +282,13 @@ fun ExchangeEditor(
                 }
                 Gap(18)
             } else {
+                if (!expired) {
+                    HLine(Modifier.fillMaxWidth().background(Wash).gutter().heightIn(min = 42.dp)) {
+                        Label(if (request) "请求发出前" else "响应交付前", Modifier.weight(1f), 14, Active, bold = true)
+                        Label("$seconds s", color = Active, mono = true, bold = true)
+                    }
+                    Countdown(seconds)
+                }
                 RequestTitle(app, x)
                 DividerLine(false)
                 if (expired) {
@@ -297,25 +308,9 @@ fun ExchangeEditor(
                     }
                     Note("编辑内容未发送，无法继续放行或终止。")
                 } else {
-                    HLine(Modifier.gutter().heightIn(min = 56.dp)) {
-                        repeat(2) { Box(Modifier.size(4.dp, 16.dp).background(Accent, Soft)) }
-                        Label(
-                            if (request) "请求尚未发送" else "响应尚未交付",
-                            Modifier.weight(1f),
-                            16,
-                            bold = true,
-                        )
-                        Label("剩余 $seconds 秒", color = Active, bold = true)
-                    }
-                    Box(Modifier.gutter()) { Countdown(seconds) }
-                    HLine(Modifier.gutter().padding(vertical = 11.dp)) {
-                        Label(
-                            if (request) "等待超时将终止请求" else "等待超时将终止交付",
-                            Modifier.weight(1f),
-                            13,
-                            Muted,
-                        )
-                        Label("已等待 ${60-seconds} 秒", size = 13, color = Muted)
+                    HLine(Modifier.gutter().heightIn(min = 42.dp)) {
+                        Label(if (request) "请求尚未发送" else "响应尚未交付", Modifier.weight(1f), 13, Muted)
+                        Label("等待超时将终止" + if (request) "请求" else "交付", size = 13, color = Muted)
                     }
                 }
             }
@@ -381,7 +376,7 @@ fun ExchangeEditor(
                     }
                 }
                 2 -> {
-                    Section("原始正文", m.type().take(18)) {
+                    Section(if (!replay && !request) "上游响应正文" else "原始正文", m.type().take(18)) {
                         Pill(
                             if (expanded) "收起" else "展开",
                             if (expanded) Glyph.ChevronUp else Glyph.ChevronDown,
@@ -410,6 +405,9 @@ fun ExchangeEditor(
                                 Pill("还原", Glyph.RotateCcw) { body = raw; unsaved = true }
                             }
                             CodeBox(body, original = raw) { body = it; unsaved = true }
+                            if (!replay) Notice("原文 ${raw.toByteArray().size} B · 修改后 ${body.toByteArray().size} B" +
+                                if (isJson) (if (valid) " · JSON 有效" else " · JSON 无效") else "",
+                                if (valid) Tone.GREEN else Tone.GOLD, if (valid) Glyph.CircleCheck else Glyph.TriangleAlert)
                         }
                     }
                 }

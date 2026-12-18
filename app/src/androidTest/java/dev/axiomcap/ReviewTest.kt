@@ -81,7 +81,7 @@ class ReviewTest {
             app.filterSession = session
             app.filter = RecordFilter()
             app.category = 0
-            app.tab = 0
+            app.tab = WorkspaceTab.CAPTURE
             app.selected = ""
         }
         waitText(pathC)
@@ -100,7 +100,7 @@ class ReviewTest {
         ui.runOnIdle {
             app.selected = ""
             app.filterSession = ""
-            app.tab = 0
+            app.tab = WorkspaceTab.CAPTURE
             app.analysisSettings.setTarget(previousScope)
             app.analysisSettings.savePresets(previousPresets)
             app.remove(session)
@@ -146,16 +146,18 @@ class ReviewTest {
 
     @Test fun scopePresetsDirectoryAndPausePreserveSource() {
         seed()
-        tap("分析")
-        tap("站点地图")
+        tap("分析此会话")
+        tap("站点")
+        tap("详细站点地图")
         tap("按目录")
         tap("v1/")
         tap("orders/")
         tap(pathA.substringBefore('?'))
-        waitText("GET /v1/orders/1  ·  1 条记录")
+        waitText("GET /v1/orders/1")
+        ui.onNodeWithText("1 条").assertExists()
         tap("重置")
         tap(pathA)
-        waitText("请求预览")
+        waitText("请求详情")
         ui.onNodeWithContentDescription("更多操作").performClick()
         tap("添加到目标范围")
         tap("仅当前路径")
@@ -165,11 +167,13 @@ class ReviewTest {
         ui.onNodeWithContentDescription("精确路径").performClick()
         waitText("本会话匹配 2 条")
         tap("保存规则")
-        ui.onNodeWithContentDescription("关闭预览").performClick()
-        tap("分析")
+        ui.onNodeWithContentDescription("返回").performClick()
+        tap("分析此会话")
+        tap("站点")
         tap("目标范围")
         tap("仅看范围内记录")
-        waitText("目标范围内  ·  2 条记录")
+        waitText("目标范围内")
+        ui.onNodeWithText("2 条").assertExists()
         ui.onNodeWithText(pathC).assertDoesNotExist()
         ui.onNodeWithContentDescription("暂停筛选").performClick()
         waitText(pathC)
@@ -188,7 +192,8 @@ class ReviewTest {
         tap("预设")
         tap("订单")
         tap("查看 2 条匹配记录")
-        waitText("目标范围内  ·  2 条记录")
+        waitText("目标范围内")
+        ui.onNodeWithText("2 条").assertExists()
         val restored = AnalysisSettings(app.getSharedPreferences("analysis", Context.MODE_PRIVATE))
         assertTrue(restored.presets.single().criteria.inScope)
         assertEquals("https://api.example.test/v1", restored.scope.rules.single().address)
@@ -210,8 +215,7 @@ class ReviewTest {
         assertFalse(raw.contains(session))
         assertEquals(preset, FilterPreset.from(Json(raw)))
         assertEquals(pathB, preset.applyTo(session).select(app.viewedRows, 1).single().str("Path"))
-        tap("分析")
-        tap("全文搜索")
+        ui.onNodeWithContentDescription("全文搜索").performClick()
         tap("响应正文")
         ui.onNodeWithContentDescription("输入要查找的内容").performTextReplacement("value\":1")
         Espresso.closeSoftKeyboard()
@@ -228,7 +232,7 @@ class ReviewTest {
             "Body" to Base64.encodeToString(raw, Base64.NO_WRAP), "Size" to raw.size)
         seed(record(4, "/closed", code = 101).put("Application", "WebSocket")
             .put("MessageCount", 1).put("Messages", JSONArray().put(frame)))
-        tap("分析")
+        tap("分析此会话")
         tap("消息历史")
         waitText("1 条消息")
         ui.onNodeWithContentDescription("搜索消息正文或主题").performTextReplacement("1000")
@@ -256,7 +260,7 @@ class ReviewTest {
             "Messages" to JSONArray().put(frame(2, "second echo", false, "PUBLISH").put("Topic", "demo/topic")),
         )
         seed(ws, mqtt)
-        tap("分析")
+        tap("分析此会话")
         tap("消息历史")
         waitText("3 条消息")
         ui.onNodeWithContentDescription("筛选消息").performClick()
@@ -280,7 +284,7 @@ class ReviewTest {
         Espresso.closeSoftKeyboard()
         waitText("2 条消息")
         tap("latest echo")
-        waitText("请求预览")
+        waitText("请求详情")
         waitText("发送消息到编解码")
         ui.runOnIdle {
             assertEquals(12, app.preview.messageIndex)
@@ -305,7 +309,7 @@ class ReviewTest {
         Espresso.pressBack()
         ui.onNodeWithContentDescription("上一条消息").performClick()
         waitText("latest echo")
-        ui.onNodeWithContentDescription("关闭预览").performClick()
+        ui.onNodeWithContentDescription("返回").performClick()
         waitText("2 条消息")
         ui.runOnIdle { assertTrue(app.previewOrder.isEmpty()) }
     }
@@ -321,18 +325,20 @@ class ReviewTest {
         assertEquals(240L, timeline.latency.percentile(95))
         assertEquals(2440L, timeline.span)
         assertEquals(1, timeline.failures)
-        tap("分析")
-        tap("请求时间线")
+        tap("分析此会话")
+        tap("耗时")
+        tap("详细时间线")
         waitText("4 条计入分位数")
         tap("耗时排行")
         tap("/slow")
-        waitText("请求预览")
+        waitText("请求详情")
         ui.onNodeWithContentDescription("下一条记录").performClick()
         ui.runOnIdle { assertEquals("$session-3", app.selected) }
-        ui.onNodeWithContentDescription("关闭预览").performClick()
+        ui.onNodeWithContentDescription("返回").performClick()
         tap("按接口")
         tap("/slow")
-        waitText("GET /slow  ·  1 条记录")
+        waitText("GET /slow")
+        ui.onNodeWithText("1 条").assertExists()
         ui.onNodeWithText(pathA).assertDoesNotExist()
     }
 
@@ -359,7 +365,7 @@ class ReviewTest {
         seed(original)
         tap("/nested")
         tap("响应")
-        tap("检查 JSON")
+        ui.onNodeWithText("检查 JSON 字段").performScrollTo().performClick()
         waitText("items[0].id#2")
         ui.onNodeWithText("9007199254740994").assertExists()
         tap("items[0].id#2")
@@ -472,12 +478,12 @@ class ReviewTest {
             tap("列表 / 第三页")
             ui.onNodeWithContentDescription("参数值").assertTextContains("4")
             page("3")
-            tap("保存副本")
+            tap("存为草稿")
             tap("列表 / 第二页")
-            tap("发送重放")
+            tap("确认发送")
             tap("取消")
             assertTrue(origin.requests.isEmpty())
-            tap("发送重放")
+            tap("确认发送")
             tap("发送新请求")
             waitText("重放对比")
             ui.waitUntil(5000) { origin.requests.size == 1 && app.rows.any { it.str("Parent") == original.str("ID") && it.optInt("Code") == 200 } }
@@ -485,7 +491,7 @@ class ReviewTest {
             tap("独立重放")
             tap("列表 / 第三页")
             ui.onNodeWithContentDescription("参数值").assertTextContains("3")
-            tap("发送重放")
+            tap("确认发送")
             tap("发送新请求")
             waitText("重放对比")
             ui.waitUntil(5000) { app.rows.count { it.str("Parent") == original.str("ID") && it.optInt("Code") == 200 } == 2 }
@@ -495,8 +501,10 @@ class ReviewTest {
             ui.onNodeWithContentDescription("参数值").assertTextContains("2")
             Espresso.pressBack()
             waitText("重放对比")
-            ui.onNodeWithContentDescription("关闭预览").performClick()
-            tap("分析")
+            ui.onNodeWithContentDescription("返回").performClick()
+            Espresso.pressBack()
+            tap("工具")
+            tap("工具箱")
             tap("重放草稿")
             waitText("列表")
             ui.onNodeWithText("第二页").assertExists()
@@ -505,7 +513,7 @@ class ReviewTest {
             ui.onAllNodesWithText("选作 A")[0].performClick()
             tap("与 A 对比")
             waitText("记录对比")
-            waitText("3 处变化")
+            waitText("items[1]")
             tap("请求")
             tap("请求参数")
             waitText("查询 · page")
@@ -524,8 +532,7 @@ class ReviewTest {
         sync {
             app.annotate(app.viewedRows.single { it.str("Path") == pathA }, "red", "保留原备注")
         }
-        tap("分析")
-        tap("多选记录")
+        tap("多选")
         waitText("全选结果 (3)")
         ui.onNodeWithText("对比").assertIsNotEnabled()
         tap(pathA)
@@ -534,7 +541,10 @@ class ReviewTest {
         waitText("已选 2 条")
         tap("对比")
         waitText("记录对比")
-        waitText("1 处变化")
+        waitText("只看差异")
+        waitText("value")
+        ui.onNodeWithText("减少 40 ms").assertDoesNotExist()
+        ui.onNodeWithText("增加 40 ms").assertExists()
         Espresso.pressBack()
         waitText("已选 2 条")
         tap("标记颜色")
@@ -545,7 +555,7 @@ class ReviewTest {
         ui.waitUntil(5000) { app.viewedRows.count { it.str("Highlight") == "blue" } == 2 }
         assertEquals("保留原备注", app.viewedRows.single { it.str("Path") == pathA }.str("Comment"))
         assertFalse(app.viewedRows.single { it.str("Path") == pathC }.annotated())
-        tap("导出 HAR")
+        tap("导出")
         waitText("已选记录 · 2 条")
         waitText("2 条 HTTP 记录", true)
         tap("取消")
@@ -567,24 +577,25 @@ class ReviewTest {
         val sessions = app.rows.map { it.str("Session") }.toSet()
         sync {
             app.filterSession = ""
-            app.tab = 2
+            app.tab = WorkspaceTab.HISTORY
         }
-        ui.onNodeWithContentDescription("导入明文记录").performClick()
-        tap("HAR 1.2")
-        tap("预览内置示例")
-        waitText("商城示例预览")
+        tap("导入")
+        waitText("导入预览")
+        ui.onNodeWithText("HAR 1.2").assertIsSelected()
+        ui.onNodeWithText("shop.har").assertExists()
         assertEquals(sessions, app.rows.map { it.str("Session") }.toSet())
         ui.activityRule.scenario.recreate()
-        waitText("商城示例预览")
+        waitText("导入预览")
         try {
             tap("导入 6 条记录")
-            waitText("会话记录")
+            waitText("分析此会话")
             val records = app.viewedRows
             assertEquals(6, records.size)
             assertTrue(records.all { it.str("Source") == HAR_SOURCE && !it.optBoolean("CanReplay") })
             assertEquals(1, records.count { it.isFailure() })
-            tap("分析")
-            tap("请求时间线")
+            tap("分析此会话")
+            tap("耗时")
+            tap("详细时间线")
             waitText("6 / 1")
             waitText("164 ms")
             waitText("910 ms")
@@ -603,8 +614,7 @@ class ReviewTest {
         val echo = record(4, "/cookies").put("Response", message("""{"cookie":"$secret"}""").put("Code", 200))
         echo.getJSONObject("Request").getJSONObject("Headers").put("Cookie", JSONArray().put(secret))
         seed(echo)
-        tap("分析")
-        tap("导出 HAR")
+        ui.onNodeWithContentDescription("导出").performClick()
         waitText("4 条 HTTP 记录", true)
         val warning = "有 1 条记录的正文包含已遮盖的头部原值"
         ui.onNodeWithText(warning, substring = true).assertDoesNotExist()
@@ -620,9 +630,8 @@ class ReviewTest {
         seed()
         sync { app.category = 3 }
         ui.runOnIdle { assertEquals(listOf(pathB), app.filteredRows.map { it.str("Path") }) }
-        tap("分析")
-        tap("导出 HAR")
-        waitText("当前列表 · 1 条")
+        ui.onNodeWithContentDescription("导出").performClick()
+        waitText("已选记录 · 1 条")
         waitText("1 条 HTTP 记录", true)
         ui.onNodeWithContentDescription("遮盖 HAR 敏感头").assertIsOn()
         ui.onNodeWithContentDescription("包含查询串").assertIsOff().performClick()
@@ -652,6 +661,8 @@ class ReviewTest {
                 app.filterSession = imported
             }
             tap(pathB)
+            waitText("导入记录只读", true)
+            tap("概览")
             waitText("HAR 仅供离线分析", true)
             ui.onNodeWithText("独立重放").assertDoesNotExist()
             ui.onNodeWithText("设置断点").assertDoesNotExist()

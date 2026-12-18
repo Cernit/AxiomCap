@@ -59,7 +59,8 @@ func TestHAROfflineImportAndRoundTrip(t *testing.T) {
 	e.switchMode(Config{Mode: "guard"})
 	defer e.switchMode(Config{Mode: "off"})
 	report := commitHAR(t, e, append([]byte{0xef, 0xbb, 0xbf}, sampleHAR(t)...))
-	if report.Count != 6 || report.Comments != 1 || report.Partial != 0 || report.Skipped != 0 || len(e.guardLog) != 0 {
+	if report.Count != 6 || report.Hosts != 2 || report.Failures != 1 || report.Comments != 1 ||
+		report.Partial != 0 || report.Skipped != 0 || len(e.guardLog) != 0 {
 		t.Fatalf("report: %+v", report)
 	}
 	rows, _ := e.harRows(command{Session: report.Session})

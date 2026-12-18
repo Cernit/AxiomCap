@@ -60,13 +60,16 @@ internal fun HarImportSheet(app: CapApp, close: () -> Unit, switchToHttp: () -> 
     fun pick() {
         if (!busy) picker.launch(arrayOf("*/*"))
     }
-    Sheet("导入明文记录", close, footer = {
+    // Previewing the bundled sample is local and side-effect free. The commit
+    // still rechecks both the file digest and potential memory evictions.
+    LaunchedEffect(Unit) { if (report == null && file == null) inspect(null) }
+    Sheet("导入记录", close, previewHeight = 600.dp, footer = {
         if (issue.isNotEmpty()) Note(issue, true)
         val preview = report
         if (preview == null) {
             Footer(if (busy) "正在预览…" else "选择 HAR 文件", "取消", close, !busy, ::pick)
         } else {
-            Footer(if (busy) "正在导入…" else "导入 ${preview.optInt("Count")} 条记录", "重新选择", ::pick, !busy) {
+            Footer(if (busy) "正在导入…" else "导入 ${preview.optInt("Count")} 条记录", enabled = !busy) {
                 val uri = file
                 busy = true
                 issue = ""
@@ -74,10 +77,7 @@ internal fun HarImportSheet(app: CapApp, close: () -> Unit, switchToHttp: () -> 
                     try {
                         val result = withContext(Dispatchers.IO) { app.readHar(uri, preview) }
                         app.refresh()
-                        app.filterSession = result.getString("Session")
-                        app.filter = RecordFilter()
-                        app.category = 0
-                        app.selected = ""
+                        app.imported(result.getString("Session"))
                         close()
                     } catch (e: Exception) {
                         previewText = null
@@ -91,20 +91,34 @@ internal fun HarImportSheet(app: CapApp, close: () -> Unit, switchToHttp: () -> 
     }) {
         Gap(10)
         Box(Modifier.gutter()) {
-            Segments(listOf("HTTP 明文", "HAR 1.2"), 1) { if (!busy && it == 0) switchToHttp() }
+            Segments(listOf("HAR 1.2", "HTTP 明文"), 0) { if (!busy && it == 1) switchToHttp() }
         }
-        Note("导入浏览器等工具保存的 HAR 1.2 文件。最多 16 MiB、500 条记录。只在本机分析，不发送请求。")
-        if (!busy && report == null)
-            InfoRow("预览内置示例", "6 条商城请求", icon = Glyph.LayoutGrid) { inspect(null) }
+        Gap(14)
+        GroupCard {
+            if (file == null) {
+                Setting("shop.har", Glyph.FileJson, subtitle = "商城 · 库存与重试", tone = Tone.BLUE,
+                    trailing = { Tag("内置示例", Tone.BLUE) })
+            } else Setting("预览内置示例", Glyph.FileJson, "shop.har", tone = Tone.BLUE) { inspect(null) }
+            DividerLine()
+            Setting(if (file == null) "选择 HAR 文件" else "重新选择文件", Glyph.FileInput,
+                if (file == null) "最多 16 MiB" else "本地文件") { pick() }
+        }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         report?.let { r ->
-            Section(if (file == null) "商城示例预览" else "导入预览", bytes(r.optLong("Bytes")))
-            if (file == null) Note("示例含两次库存查询、一次 503 和成功重试。可在「分析 → 请求时间线」查看。")
-            Metrics("HTTP 记录" to r.str("Count"), "内容不完整" to r.str("Partial"), "跳过" to r.str("Skipped"))
-            if (r.optInt("Skipped") > 0) Note("已跳过地址、起始时间或字段不支持的条目。", true)
+            Section("导入预览", bytes(r.optLong("Bytes")))
+            InfoRow("HTTP 记录", "${r.optInt("Count")} 条")
+            InfoRow("主机", "${r.optInt("Hosts")} 个")
+            HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 48.dp)) {
+                Label("异常记录", Modifier.weight(1f), 15, Body)
+                val failures = r.optInt("Failures")
+                Tag(failures.toString(), if (failures > 0) Tone.RED else Tone.NEUTRAL, code = true)
+            }
+            if (r.optInt("Partial") > 0) InfoRow("内容不完整", "${r.optInt("Partial")} 条")
+            if (r.optInt("Skipped") > 0) Note("已跳过 ${r.optInt("Skipped")} 条地址、起始时间或字段不支持的记录。", true)
             if (r.optInt("Evictions") > 0)
                 Note("导入将从内存移出 ${r.optInt("Evictions")} 条较早的记录。未保存的内容会丢失。", true)
-            Note("新会话可在「历史 → 离线导入」查看。每侧正文保留前 64 KiB，文件中的头、正文和备注可能含敏感数据。")
+            Notice(if (file == null) "本次仅导入内置示例。导入的会话为只读，保存后才能长期保留。"
+                else "只在本机分析，不发送请求。每侧正文保留前 64 KiB，文件中的头、正文和备注可能含敏感数据。保存后才能长期保留。")
         }
     }
 }
@@ -125,7 +139,7 @@ internal fun HarExportSheet(
     app: CapApp, id: String, close: () -> Unit,
     selectedIds: List<String>? = null, switchToJSON: (() -> Unit)? = null,
 ) {
-    val filtered = switchToJSON == null
+    val filtered = selectedIds != null || switchToJSON == null
     val ids = if (filtered) rememberSaveable(id) {
         (selectedIds ?: app.filteredRows.map { it.str("ID") }).toTypedArray()
     } else null
@@ -168,7 +182,7 @@ internal fun HarExportSheet(
     }
     val preview = report
     val problem = issue
-    Sheet(if (filtered) "导出 HAR" else "导出会话", close, footer = {
+    Sheet(if (filtered) "导出记录" else "导出会话", close, previewHeight = 695.dp, footer = {
         if (problem.isNotEmpty()) Note(problem, true)
         Footer(if (busy) "正在导出…" else "选择保存位置", "取消", close, preview != null && !busy) {
             val snapshot = options.copy().put("Digest", preview?.str("Digest") ?: return@Footer)
@@ -192,7 +206,7 @@ internal fun HarExportSheet(
         if (switchToJSON != null) {
             Gap(10)
             Box(Modifier.gutter()) {
-                Segments(listOf("JSON", "HAR 1.2"), 1) { if (!busy && it == 0) switchToJSON() }
+                Segments(listOf("HAR 1.2", "JSON"), 0) { if (!busy && it == 1) switchToJSON() }
             }
         }
         val source = when {

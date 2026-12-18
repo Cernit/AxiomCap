@@ -76,9 +76,11 @@ class WorkflowTest {
                 app.stop()
                 app.selected = ""
                 app.filterSession = ""
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
             }
-            ui.onNodeWithText("导入明文记录").assertIsDisplayed()
+            ui.onNodeWithText("开始抓包").assertIsDisplayed()
+            ui.onNodeWithText("历史").assertIsDisplayed()
+            ui.onNodeWithText("工具").assertIsDisplayed()
             ui.onNodeWithText("本机实验").assertDoesNotExist()
             ui.onNodeWithText("无需 VPN").assertDoesNotExist()
 
@@ -131,7 +133,7 @@ class WorkflowTest {
         } finally {
             ui.runOnIdle {
                 app.stop()
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
             }
         }
     }

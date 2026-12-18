@@ -29,6 +29,7 @@ type harOptions struct {
 
 type harReport struct {
 	Session, Digest                                             string
+	Hosts, Failures                                             int
 	Count, Partial, Skipped, Evictions, Comments, OmittedBodies int
 	Echoed                                                      int
 	Bytes                                                       int

@@ -34,14 +34,14 @@ private val jsToken = Regex(
         """|\b(?:const|let|var|if|else|function|return|for|while|of|in|try|catch|throw|new|delete|true|false|null|undefined|request|response|context|console|JSON|\d+)\b"""
 )
 
-internal fun highlightScript(text: String) = buildAnnotatedString {
+internal fun highlightScript(text: String, colors: WorkspaceColors) = buildAnnotatedString {
     append(text)
     jsToken.findAll(text).take(1000).forEach { token ->
         val color = when {
-            token.value.startsWith("/") -> Muted
-            token.value.first() in "\"'" -> Green
-            token.value in scriptNames -> Blue
-            else -> Active
+            token.value.startsWith("/") -> colors.muted
+            token.value.first() in "\"'" -> colors.green
+            token.value in scriptNames -> colors.blue
+            else -> colors.active
         }
         addStyle(SpanStyle(color = color), token.range.first, token.range.last + 1)
     }
@@ -135,7 +135,7 @@ internal fun ScriptEditor(
         val entries = app.scripts
         app.updateScripts(if (creating) entries + next else entries.map { if (it.id == next.id) next else it })
         close()
-        app.message = if (next.enabled) "已保存" else "已保存到扩展中心，启用后生效"
+        app.message = if (next.enabled) "已保存" else "已保存到「规则 → 改写」，启用后生效"
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) operate {

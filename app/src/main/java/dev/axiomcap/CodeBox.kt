@@ -63,22 +63,22 @@ fun validJson(text: String): Boolean =
 private val jsonToken =
     Regex(""""(?:\\.|[^"\\])*"\s*:?|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b""")
 
-private fun highlight(text: String, original: String? = null): AnnotatedString =
+private fun highlight(colors: WorkspaceColors, text: String, original: String? = null): AnnotatedString =
     buildAnnotatedString {
         append(text)
         if (original != null && original != text) {
             val start = text.commonPrefixWith(original).length
             val end = text.length - text.drop(start).commonSuffixWith(original.drop(start)).length
-            if (start < end) addStyle(SpanStyle(background = ColorMatch), start, end)
+            if (start < end) addStyle(SpanStyle(background = colors.colorMatch), start, end)
         }
         if (text.length < 32768 && text.trimStart().firstOrNull() in listOf('{', '[')) {
             jsonToken.findAll(text).take(2000).forEach { m ->
-                if (!m.value.endsWith(':'))
-                    addStyle(
-                        SpanStyle(color = if (m.value.startsWith('"')) Blue else Active),
-                        m.range.first,
-                        m.range.last + 1,
-                    )
+                val color = when {
+                    m.value.endsWith(':') -> colors.blue
+                    m.value.startsWith('"') -> colors.green
+                    else -> colors.active
+                }
+                addStyle(SpanStyle(color = color), m.range.first, m.range.last + 1)
             }
         }
     }
@@ -100,6 +100,7 @@ fun CodeBox(
     acceptEdit: ((String) -> Boolean)? = null,
     set: ((String) -> Unit)? = null,
 ) {
+    val colors = LocalPalette.current
     val editable = set != null
     val style =
         TextStyle(
@@ -140,10 +141,10 @@ fun CodeBox(
                 if (editable) {
                     val y = result.getLineTop(line)
                     val h = result.getLineBottom(line) - y
-                    drawRect(Wash, Offset(0f, y), Size(size.width, h))
-                    drawRect(Accent, Offset(0f, y), Size(3.dp.toPx(), h))
+                    drawRect(colors.wash, Offset(0f, y), Size(size.width, h))
+                    drawRect(colors.accent, Offset(0f, y), Size(3.dp.toPx(), h))
                 }
-                drawLine(Hair, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+                drawLine(colors.hair, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
                 numberPaint.textSize = 12.sp.toPx()
                 // Long scripts can have thousands of logical lines. Draw only
                 // the visible numbers, without numbering soft-wrapped lines.
@@ -157,7 +158,7 @@ fun CodeBox(
                     val offset = result.getLineStart(i)
                     while (cursor < offset) if (text[cursor++] == '\n') n++
                     if (offset == 0 || text.getOrNull(offset - 1) == '\n') {
-                        numberPaint.color = (if (editable && i == line) Active else Faint).toArgb()
+                        numberPaint.color = (if (editable && i == line) colors.active else colors.faint).toArgb()
                         drawContext.canvas.nativeCanvas.drawText(
                             n.toString(),
                             x - 9.dp.toPx(),
@@ -187,24 +188,24 @@ fun CodeBox(
                 cursorBrush = SolidColor(Accent),
                 onTextLayout = { layout = it },
                 visualTransformation = {
-                    val rich = if (javascript) highlightScript(it.text) else highlight(it.text, original)
+                    val rich = if (javascript) highlightScript(it.text, colors) else highlight(colors, it.text, original)
                     TransformedText(rich, OffsetMapping.Identity)
                 },
             )
         } else
             SelectionContainer {
                 val rich =
-                    remember(text, dim, hex, javascript, matches, active) {
-                        if (javascript) return@remember highlightScript(text)
-                        val normal = if (dim || hex) AnnotatedString(text) else highlight(text)
+                    remember(text, dim, hex, javascript, matches, active, colors) {
+                        if (javascript) return@remember highlightScript(text, colors)
+                        val normal = if (dim || hex) AnnotatedString(text) else highlight(colors, text)
                         if (matches.isEmpty()) normal else buildAnnotatedString {
                             append(normal)
                             matches.forEach { range ->
                                 val selected = range.start == active
                                 addStyle(
                                     SpanStyle(
-                                        color = if (selected) White else Ink,
-                                        background = if (selected) Active else ColorMatch,
+                                        color = if (selected) colors.paper else colors.ink,
+                                        background = if (selected) colors.active else colors.colorMatch,
                                     ),
                                     range.start,
                                     range.end,

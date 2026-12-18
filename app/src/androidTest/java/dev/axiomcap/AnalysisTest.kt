@@ -84,7 +84,7 @@ class AnalysisTest {
             app.filterSession = session
             app.filter = RecordFilter()
             app.category = 0
-            app.tab = 0
+            app.tab = WorkspaceTab.CAPTURE
             app.selected = ""
         }
         waitText(additional.lastOrNull()?.str("Path") ?: pathA)
@@ -95,7 +95,7 @@ class AnalysisTest {
         ui.runOnIdle {
             app.selected = ""
             app.filterSession = ""
-            app.tab = 0
+            app.tab = WorkspaceTab.CAPTURE
             app.remove(session)
         }
         ui.waitUntil(5000) { app.rows.none { it.str("Session") == session } }
@@ -108,8 +108,7 @@ class AnalysisTest {
         assertTrue(TextQuery("cookie-value").search(session).hits.isEmpty())
         assertEquals(3, TextQuery("q=old+value", "requestBody").search(session).hits.size)
         assertEquals(0, TextQuery("OAK", "responseBody", caseSensitive = true).search(session).hits.size)
-        tap("分析")
-        tap("全文搜索")
+        ui.onNodeWithContentDescription("全文搜索").performClick()
         tap("响应正文")
         ui.onNodeWithContentDescription("正则表达式").performClick()
         val term = ui.onNodeWithContentDescription("输入要查找的内容")
@@ -124,12 +123,12 @@ class AnalysisTest {
         ui.onNodeWithText("2 条").assertExists()
         ui.onNodeWithText(pathC).assertDoesNotExist()
         tap(pathB)
-        waitText("请求预览")
+        waitText("请求详情")
         ui.onNodeWithText("响应").assertIsSelected()
         ui.onNodeWithContentDescription("下一条记录").performClick()
         waitText(pathA)
         ui.onNodeWithContentDescription("下一条记录").assertIsNotEnabled()
-        ui.onNodeWithContentDescription("关闭预览").performClick()
+        ui.onNodeWithContentDescription("返回").performClick()
         tap("重新搜索")
         tap("移除条件")
         waitText(pathC)
@@ -151,7 +150,7 @@ class AnalysisTest {
         tap("/live")
         waitText("needle frame")
         ui.onNodeWithText("needle frame").assertIsDisplayed()
-        ui.onNodeWithContentDescription("关闭预览").performClick()
+        ui.onNodeWithContentDescription("返回").performClick()
         sync { app.filter = RecordFilter(text = TextQuery("Set-Cookie", "headers").search(session)) }
         tap(pathB)
         waitText("Set-Cookie")
@@ -179,7 +178,7 @@ class AnalysisTest {
         Espresso.pressBack()
         tap("原始请求")
         waitText("initial")
-        ui.onNodeWithContentDescription("关闭预览").performClick()
+        ui.onNodeWithContentDescription("返回").performClick()
         val response = TextQuery("delivered", "responseBody").search(session)
         sync { app.filter = RecordFilter(text = response) }
         tap(path)
@@ -196,7 +195,7 @@ class AnalysisTest {
         // the selected search version and the default modification summary.
         val evidence = PreviewRef(edited.str("ID"), initialTab = 2)
         for (keepSearch in listOf(true, false)) {
-            ui.onNodeWithContentDescription("关闭预览").performClick()
+            ui.onNodeWithContentDescription("返回").performClick()
             sync {
                 if (!keepSearch) app.filter = RecordFilter()
                 app.previewInOrder(evidence, listOf(evidence))
@@ -221,10 +220,11 @@ class AnalysisTest {
         tap("标记与备注")
         tap("蓝色")
         tap("查看 1 条匹配记录")
-        waitText("蓝色  ·  1 条记录")
+        waitText("蓝色")
+        ui.onNodeWithText("1 条").assertExists()
         ui.onNodeWithText(pathB).assertDoesNotExist()
         assertTrue(app.dirtySessions.contains(session))
-        tap("保存")
+        tap("保存会话")
         tap("保存到本机")
         ui.waitUntil(5000) { session !in app.dirtySessions }
         val saved = app.saved.first { it.session == session }
@@ -250,8 +250,8 @@ class AnalysisTest {
         tap("应用标记")
         ui.waitUntil(5000) { app.filteredRows.isEmpty() && session in app.dirtySessions }
         assertTrue(app.filter.text!!.hits.isEmpty())
-        ui.onNodeWithContentDescription("关闭预览").performClick()
-        tap("更新")
+        ui.onNodeWithContentDescription("返回").performClick()
+        tap("更新存档")
         tap("保存到本机")
         ui.waitUntil(5000) { session !in app.dirtySessions }
         assertEquals(0, app.saved.first { it.session == session }.meta?.annotations)
@@ -270,12 +270,14 @@ class AnalysisTest {
         assertTrue(site.matches(rows.last()))
         for (variant in listOf("/items/", "/items/sub", "/%69tems", "/items%2F"))
             assertFalse(site.matches(rows.last().copy().put("Path", variant)))
-        tap("分析")
-        tap("站点地图")
+        tap("分析此会话")
+        tap("站点")
+        tap("详细站点地图")
         waitText("2 个站点 · 2 个接口")
         tap("https://api.example.test")
         tap("/items")
-        waitText("POST /items  ·  2 条记录")
+        waitText("POST /items")
+        ui.onNodeWithText("2 条").assertExists()
         ui.onNodeWithText(pathB).assertExists()
         ui.onNodeWithText(pathC).assertDoesNotExist()
         tap("异常")
@@ -287,7 +289,7 @@ class AnalysisTest {
     fun inspectAndDecodeKeepsCookiesMaskedAndReturnsToSource() {
         seed()
         tap(pathC)
-        waitText("请求预览")
+        waitText("请求详情")
         tap("请求")
         tap("检查参数")
         waitText("参数检查器")
@@ -316,7 +318,7 @@ class AnalysisTest {
         tap("遮盖 Cookie")
         ui.onNodeWithText("private-cookie").assertDoesNotExist()
         Espresso.pressBack()
-        waitText("请求预览")
+        waitText("请求详情")
         ui.onNodeWithText("请求").assertIsSelected()
         assertEquals(pathC, app.viewedRows.first().str("Path"))
     }
@@ -324,28 +326,30 @@ class AnalysisTest {
     @Test
     fun compareIndependentRecordsAndSwitchBetweenRepresentations() {
         seed()
-        tap("分析")
+        tap("分析此会话")
         tap("记录对比")
         waitText("选择记录 A")
         tap(pathA)
         waitText("选择记录 B")
         tap(pathB)
-        waitText("1 处变化")
-        ui.onNodeWithText("items[1]").assertExists()
+        waitText("items[1]")
+        ui.onNodeWithText("只看差异").assertExists()
         tap("原始字节")
         waitText("字节不同", true)
         tap("请求")
         tap("请求参数")
         waitText("查询 · page")
         tap("请求头")
-        waitText("0 处变化")
+        waitText("0 个字段")
         ui.onNodeWithContentDescription("仅看差异").performClick()
         waitText("••••••")
         ui.onNodeWithText("private-cookie", substring = true).assertDoesNotExist()
-        tap("交换")
+        ui.onNodeWithContentDescription("交换").performClick()
         ui.runOnIdle { assertEquals(3, app.viewedRows.size) }
         Espresso.pressBack()
-        waitText("会话记录")
+        waitText("会话分析")
+        Espresso.pressBack()
+        waitText("分析此会话")
     }
 
     @Test
@@ -435,7 +439,7 @@ class AnalysisTest {
         ui.onNodeWithContentDescription("上一处匹配").performClick()
         waitText("1 / 4")
         Espresso.pressBack()
-        waitText("请求预览")
+        waitText("请求详情")
     }
 
     @Test
@@ -471,26 +475,27 @@ class AnalysisTest {
                 .put("Request", msg("").put("Method", "GET").put("URL", host + path))
             seed(listOf(record))
             tap(path)
-            waitText("请求预览")
+            waitText("请求详情")
             tap("独立重放")
             ui.onNodeWithContentDescription("参数值").performTextReplacement("2")
             Espresso.closeSoftKeyboard()
-            tap("保存副本")
+            tap("存为草稿")
             Espresso.pressBack()
-            waitText("请求预览")
-            ui.onNodeWithContentDescription("关闭预览").performClick()
+            waitText("请求详情")
+            ui.onNodeWithContentDescription("返回").performClick()
             Espresso.pressBack()
             waitText("开始抓包")
-            ui.onNodeWithContentDescription("更多操作").performClick()
+            tap("工具")
+            tap("工具箱")
             tap("重放草稿")
             tap("$host/draft?page=2")
-            tap("发送重放")
+            tap("确认发送")
             tap("取消")
             assertTrue(origin.requests.isEmpty())
-            tap("发送重放")
+            tap("确认发送")
             tap("发送新请求")
             waitText("重放对比")
-            waitText("3 处变化")
+            waitText("items[1]")
             assertEquals(listOf("/draft?page=2"), origin.requests.toList())
             ui.runOnIdle {
                 assertEquals(session, app.viewedSession)
@@ -498,7 +503,7 @@ class AnalysisTest {
                 assertEquals(record.str("ID"), app.rows.single { it.str("ID") == app.selected }.str("Parent"))
             }
             Espresso.pressBack()
-            waitText("会话记录")
+            waitText("分析此会话")
             ui.onNodeWithText("/draft?page=2").assertExists()
             ui.onNodeWithText(path).assertExists()
         }
@@ -529,15 +534,15 @@ class AnalysisTest {
         seed()
         fun saveDraft(path: String, value: String) {
             tap(path)
-            waitText("请求预览")
+            waitText("请求详情")
             tap("独立重放")
             val entry = ui.onAllNodesWithContentDescription("表单值")[0]
             entry.performScrollTo().performTextReplacement(value)
             Espresso.closeSoftKeyboard()
-            tap("保存副本")
+            tap("存为草稿")
             Espresso.pressBack()
-            waitText("请求预览")
-            ui.onNodeWithContentDescription("关闭预览").performClick()
+            waitText("请求详情")
+            ui.onNodeWithContentDescription("返回").performClick()
         }
         saveDraft(pathA, "new + first")
         saveDraft(pathB, "second")
@@ -547,7 +552,9 @@ class AnalysisTest {
             assertEquals("q=new+%2B+first&q=%2B&flag&empty=", app.replayDrafts.getValue(first).edit.body().text())
             assertEquals("q=second&q=%2B&flag&empty=", app.replayDrafts.getValue(second).edit.body().text())
         }
-        tap("分析")
+        Espresso.pressBack()
+        tap("工具")
+        tap("工具箱")
         tap("重放草稿")
         tap("https://api.example.test:443$pathA")
         waitText("独立重放")
@@ -556,7 +563,7 @@ class AnalysisTest {
         ui.runOnIdle {
             assertFalse(first in app.replayDrafts)
             assertTrue(second in app.replayDrafts)
-            assertEquals(3, app.viewedRows.size)
+            assertEquals(3, app.rows.count { it.str("Session") == session })
         }
         Espresso.pressBack()
         waitText("重放草稿")

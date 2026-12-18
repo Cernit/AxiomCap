@@ -8,6 +8,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -22,62 +24,21 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Dialog
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
-val Ink = Color(0xff191a1c)
-val Body = Color(0xff3f4145)
-val Muted = Color(0xff64676e)
-val Faint = Color(0xff797c82)
-val Dim = Color(0xffa2a4a8)
-val Hair = Color(0xffe3e3e3)
-val Line = Color(0xffcfcfd0)
-val White = Color.White
-val Base = Color(0xfff6f6f5)
-val Shade = Color(0xffefefee)
-val Accent = Color(0xffff5523)
-val Active = Color(0xffc33d10)
-val Wash = Color(0xfffff0e7)
-val ColorMatch = Color(0xffffd1b8)
-val Danger = Color(0xffba332a)
-val Rose = Color(0xfffcece9)
-val RedLine = Color(0xffe5b4b0)
-val Green = Color(0xff14724f)
-val Pale = Color(0xffe5f5eb)
-val GreenLine = Color(0xffb4dec8)
-val Blue = Color(0xff2850a4)
-val Gold = Color(0xff965410)
-val Amber = Color(0xfffff4df)
-val AmberLine = Color(0xffead1a7)
-val Soft = RoundedCornerShape(7.dp)
+val Soft = RoundedCornerShape(11.dp)
 val Mono =
     FontFamily(
         Font(R.font.jetbrains_regular),
         Font(R.font.jetbrains_medium, FontWeight.Medium),
         Font(R.font.jetbrains_semibold, FontWeight.SemiBold),
     )
-val theme =
-    lightColorScheme(
-        primary = Ink,
-        onPrimary = White,
-        surface = White,
-        background = White,
-        onBackground = Ink,
-        onSurface = Ink,
-        onSurfaceVariant = Muted,
-        surfaceContainer = White,
-        surfaceContainerHigh = White,
-        secondaryContainer = Wash,
-        onSecondaryContainer = Active,
-        outline = Line,
-        error = Danger,
-    )
 
-fun Modifier.gutter() = padding(horizontal = 20.dp)
+fun Modifier.gutter() = padding(horizontal = 18.dp)
 
 fun Modifier.tap(click: (() -> Unit)?) = if (click != null) clickable(onClick = click) else this
 
@@ -118,7 +79,7 @@ fun Label(
         lineHeight = (size + 7).sp,
         maxLines = lines,
         overflow = TextOverflow.Ellipsis,
-        letterSpacing = 0.sp,
+        letterSpacing = if (mono) (-0.035).em else 0.sp,
         textAlign = align,
     )
 }
@@ -167,10 +128,10 @@ fun Link(text: String, color: Color = Body, icon: Glyph? = null, click: () -> Un
             .clickable(role = Role.Button, onClick = click)
             .heightIn(min = 46.dp)
             .padding(horizontal = 10.dp),
-        7,
+        5,
     ) {
         if (icon != null) IconLine(icon, color, 17)
-        Label(text, size = 15, color = color, weight = FontWeight.Medium)
+        Label(text, size = 14, color = color, weight = FontWeight.Medium)
     }
 }
 
@@ -188,15 +149,19 @@ fun Act(
     style: Style = Style.Main,
     enabled: Boolean = true,
     icon: Glyph? = null,
-    height: Int = 50,
-    size: Int = 16,
+    height: Int = 48,
+    size: Int = 15,
     click: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(when {
+        height >= 52 -> 15.dp
+        height >= 48 -> 13.dp
+        else -> 11.dp
+    })
     val color =
         when {
             !enabled -> Dim
-            style == Style.Main -> White
+            style == Style.Main -> Paper
             style == Style.DangerAlt -> Danger
             style == Style.Text -> Body
             else -> Ink
@@ -236,7 +201,7 @@ fun Pill(text: String, icon: Glyph? = null, color: Color = Body, click: (() -> U
             Green -> Pale
             Gold -> Amber
             Danger -> Rose
-            else -> White
+            else -> Paper
         }
     val line =
         when (color) {
@@ -268,13 +233,13 @@ fun Toggle(checked: Boolean, desc: String, enabled: Boolean = true, change: (Boo
     ) {
         Box(
             Modifier.size(42.dp, 24.dp)
-                .background(if (!enabled) Dim else if (checked) Ink else Line, CircleShape)
+                .background(if (!enabled) Dim else if (checked) Active else Line, CircleShape)
                 .padding(3.dp)
         ) {
             Box(
                 Modifier.align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
                     .size(18.dp)
-                    .background(White, CircleShape)
+                    .background(if (checked) Paper else Color.White, CircleShape)
             )
         }
     }
@@ -300,6 +265,7 @@ fun Entry(
             .onFocusChanged { focus = it.isFocused }
             .semantics { contentDescription = description }
             .heightIn(min = 48.dp)
+            .background(Subtle, Soft)
             .border(if (focus) 1.35.dp else 1.dp, if (focus) Ink else Line, Soft)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         singleLine = !multi,
@@ -324,22 +290,34 @@ fun Entry(
 }
 
 @Composable
-fun Search(value: String, hint: String, modifier: Modifier = Modifier, onValue: (String) -> Unit) {
+fun Search(
+    value: String,
+    hint: String,
+    modifier: Modifier = Modifier,
+    description: String = hint,
+    submit: (() -> Unit)? = null,
+    leadingAction: (() -> Unit)? = null,
+    onValue: (String) -> Unit,
+) {
     HLine(
         modifier
             .clip(Soft)
             .background(Base)
-            .heightIn(min = 46.dp)
-            .padding(start = 12.dp, end = 4.dp)
+            .heightIn(min = 42.dp)
+            .padding(start = if (leadingAction == null) 12.dp else 0.dp, end = 4.dp),
+        if (leadingAction == null) 8 else 0,
     ) {
-        IconLine(Glyph.Search, Muted, 19)
+        if (leadingAction == null) IconLine(Glyph.Search, Muted, 18)
+        else TinyButton(Glyph.Search, "全文搜索", Muted, 40, 18, onClick = leadingAction)
         BasicTextField(
             value,
             onValue,
-            Modifier.weight(1f).semantics { contentDescription = hint }.padding(vertical = 11.dp),
+            Modifier.weight(1f).semantics { contentDescription = description }.padding(vertical = 9.dp),
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { submit?.invoke() ?: defaultKeyboardAction(ImeAction.Done) }),
             cursorBrush = SolidColor(Accent),
-            textStyle = TextStyle(fontSize = 15.sp, color = Ink),
+            textStyle = TextStyle(fontSize = 14.sp, color = Ink),
             decorationBox = { field ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) Label(hint, color = Muted, lines = 1)
@@ -347,7 +325,7 @@ fun Search(value: String, hint: String, modifier: Modifier = Modifier, onValue: 
                 }
             },
         )
-        if (value.isNotEmpty()) TinyButton(Glyph.CircleX, "清除搜索", Muted, 40, 18) { onValue("") }
+        if (value.isNotEmpty()) TinyButton(Glyph.X, "清除搜索", Muted, 40, 18) { onValue("") }
     }
 }
 
@@ -364,18 +342,15 @@ fun Tabs(
             options.forEachIndexed { i, name ->
                 val on = index == i
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp).selectable(
-                        on,
-                        role = Role.Tab,
-                    ) {
-                        select(i)
-                    },
+                    Modifier.weight(if (options.size >= 5) name.length.coerceIn(2, 4).toFloat() + 0.8f else 1f)
+                        .fillMaxHeight().heightIn(min = 48.dp)
+                        .selectable(on, role = Role.Tab) { select(i) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Label(
                         name,
                         Modifier.padding(vertical = 10.dp),
-                        15,
+                        14,
                         if (on) Ink else Muted,
                         on,
                         align = TextAlign.Center,
@@ -383,8 +358,8 @@ fun Tabs(
                     if (on)
                         Box(
                             Modifier.align(Alignment.BottomCenter)
-                                .size(32.dp, 3.dp)
-                                .background(Accent)
+                                .size(24.dp, 3.dp)
+                                .background(Accent, CircleShape)
                         )
                 }
             }
@@ -394,29 +369,36 @@ fun Tabs(
 }
 
 @Composable
-fun Segments(options: List<String>, index: Int, height: Int = 44, select: (Int) -> Unit) {
+fun Segments(
+    options: List<String>, index: Int, height: Int = 42,
+    icons: List<Glyph> = emptyList(), select: (Int) -> Unit,
+) {
     HLine(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(Soft).border(1.dp, Line, Soft),
-        0,
+        Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(Soft).background(Base).padding(3.dp),
+        2,
     ) {
         options.forEachIndexed { i, name ->
             val selected = i == index
-            if (i > 0 && !selected && index != i - 1) VerticalDivider(color = Line)
-            Box(
+            HLine(
                 Modifier.weight(1f)
                     .fillMaxHeight()
-                    .heightIn(min = height.dp)
-                    .background(if (selected) Ink else Color.Transparent)
+                    .heightIn(min = (height - 6).dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (selected) Paper else Color.Transparent)
                     .selectable(selected, role = Role.RadioButton) { select(i) }
-                    .padding(vertical = 7.dp),
-                contentAlignment = Alignment.Center,
+                    .padding(horizontal = 2.dp, vertical = 6.dp),
+                5,
             ) {
+                Spacer(Modifier.weight(1f))
+                icons.getOrNull(i)?.let { IconLine(it, if (selected) Active else Muted, 17, if (selected) 2.3f else 1.8f) }
                 Label(
                     name,
-                    color = if (selected) White else Body,
-                    weight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    size = if (icons.isEmpty()) 13 else 14,
+                    color = if (selected) Ink else Muted,
+                    weight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     align = TextAlign.Center,
                 )
+                Spacer(Modifier.weight(1f))
             }
         }
     }
@@ -424,8 +406,8 @@ fun Segments(options: List<String>, index: Int, height: Int = 44, select: (Int) 
 
 @Composable
 fun Section(title: String, sub: String = "", action: @Composable () -> Unit = {}) {
-    HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
-        Label(title, Modifier.weight(1f), 16, bold = true)
+    HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 46.dp)) {
+        Label(title, Modifier.weight(1f), 15, bold = true)
         if (sub.isNotEmpty())
             Label(sub, Modifier.widthIn(max = 158.dp), size = 13, color = Muted, lines = 2)
         action()
@@ -501,29 +483,15 @@ fun Confirm(
     preview: @Composable () -> Unit = {},
     accept: () -> Unit,
 ) {
-    Dialog(
-        onDismissRequest = close,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            Modifier.padding(horizontal = 26.dp)
-                .widthIn(max = 450.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(White)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Label(title, size = 21, bold = true)
-            preview()
+    Sheet(title, close, footer = {
+        Footer(yes, "取消", close) {
+            close()
+            accept()
+        }
+    }) {
+        Column(Modifier.gutter().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Label(detail, size = 15, color = Body)
-            HLine {
-                Act("取消", Modifier.weight(1f), Style.Text, click = close)
-                Act(yes, Modifier.weight(1.6f), size = 15) {
-                    close()
-                    accept()
-                }
-            }
+            preview()
         }
     }
 }
@@ -535,27 +503,32 @@ fun Sheet(
     close: () -> Unit,
     modifier: Modifier = Modifier,
     scrollable: Boolean = true,
+    previewHeight: Dp = Dp.Unspecified,
     footer: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     ModalBottomSheet(
         onDismissRequest = close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = White,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        containerColor = Paper,
+        scrimColor = LocalPalette.current.veil,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = {
-            Box(Modifier.padding(vertical = 10.dp).size(40.dp, 4.dp).background(Line, CircleShape))
+            Box(Modifier.padding(top = 9.dp, bottom = 3.dp).size(34.dp, 4.dp).background(Line, CircleShape))
         },
     ) {
-        Column(modifier.fillMaxWidth()) {
-            HLine(Modifier.padding(start = 20.dp, end = 8.dp)) {
-                Label(title, Modifier.weight(1f), 21, bold = true)
+        // Keep both anchors stable while an asynchronous file preview is loading.
+        // On short displays the sheet still respects the available height and scrolls.
+        val frame = if (previewHeight.isSpecified) modifier.height(previewHeight) else modifier
+        Column(frame.fillMaxWidth()) {
+            HLine(Modifier.padding(start = 18.dp, end = 8.dp)) {
+                Label(title, Modifier.weight(1f), 18, bold = true, lines = 2)
                 TinyButton(Glyph.X, "关闭", Muted, onClick = close)
             }
             if (scrollable) {
                 Column(
                     Modifier.fillMaxWidth()
-                        .weight(1f, fill = false)
+                        .weight(1f, fill = previewHeight.isSpecified)
                         .verticalScroll(rememberScrollState())
                         .padding(bottom = 12.dp),
                     content = content,
@@ -574,13 +547,13 @@ fun AppBar(
     back: (() -> Unit)? = null,
     action: @Composable RowScope.() -> Unit = {},
 ) {
-    HLine(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 7.dp), 0) {
+    HLine(Modifier.fillMaxWidth().heightIn(min = if (back == null) 60.dp else 56.dp).padding(end = 7.dp), 0) {
         if (back != null) TinyButton(Glyph.ArrowLeft, "返回", box = 56, size = 24, onClick = back)
         Label(
             title,
-            Modifier.weight(1f).padding(start = if (back == null) 20.dp else 4.dp),
-            if (back == null) 24 else 20,
-            bold = true,
+            Modifier.weight(1f).padding(start = if (back == null) 18.dp else 4.dp),
+            if (back == null) 24 else 18,
+            bold = true, lines = 2,
         )
         action()
     }
@@ -595,8 +568,9 @@ fun Page(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     BackHandler(onBack = back)
-    Column(Modifier.fillMaxSize().background(White)) {
+    Column(Modifier.fillMaxSize().background(Paper)) {
         AppBar(title, back, action)
+        DividerLine(false)
         Column(Modifier.fillMaxWidth().weight(1f), content = content)
         footer()
     }
@@ -605,7 +579,7 @@ fun Page(
 @Composable
 fun FooterRow(content: @Composable RowScope.() -> Unit) {
     DividerLine(false)
-    HLine(Modifier.fillMaxWidth().gutter().padding(top = 15.dp, bottom = 11.dp), 10, content)
+    HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 10.dp), 10, content)
 }
 
 @Composable

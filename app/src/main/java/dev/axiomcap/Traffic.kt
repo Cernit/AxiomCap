@@ -7,18 +7,22 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.conflate
 
 @Composable
 fun appName(id: String): String {
@@ -47,12 +51,13 @@ fun elapsed(start: Long, now: Long = System.currentTimeMillis()): String {
     return "%02d:%02d:%02d".format(Locale.ROOT, sec / 3600, sec / 60 % 60, sec % 60)
 }
 
+@Composable
 fun Json.methodColor() =
     when (str("Method")) {
         "" -> Muted
         "GET",
         "HEAD",
-        "OPTIONS" -> Body
+        "OPTIONS" -> Green
         else -> Blue
     }
 
@@ -81,468 +86,551 @@ fun CapApp.ruleNo(id: String): String {
 }
 
 @Composable
-fun Traffic(
-    app: CapApp,
-    openMethod: () -> Unit,
-    change: (String) -> Unit,
-    filter: () -> Unit,
-    importSample: () -> Unit,
-    analyze: (AnalysisTool) -> Unit,
-    pickTarget: () -> Unit = {},
-    openCertificate: () -> Unit = {},
-) {
-    val history = app.filterSession.isNotBlank()
-    val current = app.viewedSession
-    val setup = app.currentSetup
-    var showRate by rememberSaveable { mutableStateOf(true) }
-    var searching by rememberSaveable(current) { mutableStateOf(false) }
-    val rows = app.viewedRows
-    val matches = app.filteredRows
-    var marking by rememberSaveable(current) { mutableStateOf(false) }
-    if (marking) TimePicker(app) { marking = false }
-    val markers = app.viewedMoments
-    val criteria = app.filter.effective
-    val marks = remember(matches, markers, criteria, app.frozenIds) {
-        if (criteria.order !in setOf(RowOrder.NEWEST, RowOrder.OLDEST) || app.frozenIds != null) emptyMap()
-        else momentPositions(matches, markers.filter { it.at >= criteria.since && (criteria.until == 0L || it.at < criteria.until) },
-            criteria.order == RowOrder.OLDEST)
-    }
-    Column(Modifier.fillMaxSize()) {
-        if (!history) {
-            if (app.restoreFailed)
-                HLine(Modifier.fillMaxWidth().background(Amber).gutter()) {
-                    Label("日常防护未恢复", Modifier.weight(1f), color = Gold)
-                    if (!app.debug) Link("重试", Gold) { change("guard") }
-                    TinyButton(Glyph.X, "关闭提示", Gold, 40) { app.restoreFailed = false }
+internal fun Traffic(nav: WorkspaceNavigator, change: (String) -> Unit) {
+    val app = nav.app
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val compact = maxHeight < 500.dp
+        val inlineStatus = compact && nav.hasCapture && maxWidth >= 600.dp
+        Column(Modifier.fillMaxSize()) {
+            BrandBar(nav.hasCapture, { nav.push(WorkspacePage.OPTIONS) }, { nav.push(WorkspacePage.MORE) }) {
+                if (inlineStatus) Box(Modifier.weight(1.6f).clickable { nav.push(WorkspacePage.SESSION) }.gutter()) {
+                    MonitorTitle(app)
                 }
-            if (!app.debug && !app.reviewing) {
-                AppBar("抓包") {
-                    CaptureMenu(app, openMethod, openCertificate, false, analyze)
-                }
-                Idle(app, change, importSample, pickTarget, openMethod, openCertificate, analyze)
-                return
             }
-            HLine(
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 6.dp).heightIn(min = 68.dp),
-                0,
-            ) {
-                if (searching) {
-                    Search(app.filter.query, "搜索域名、路径或状态码", Modifier.weight(1f)) {
-                        app.filter = app.filter.copy(query = it, paused = false)
-                    }
-                    TinyButton(Glyph.X, "关闭搜索") {
-                        app.filter = app.filter.copy(query = "")
-                        searching = false
-                    }
-                } else {
-                    Column(Modifier.weight(1f)) {
-                        Label(
-                            setup.displayName(),
-                            size = 22,
-                            bold = true,
-                            lines = 1,
-                        )
-                        Label(
-                            if (app.debug && setup.capabilities.controlsTraffic && app.httpsPolicy.bypass)
-                                setup.backendLabel + "  ·  HTTPS 加密透传" else setup.title,
-                            size = 13,
-                            color = Muted,
-                            lines = 1,
-                        )
-                    }
-                    TinyButton(Glyph.Search, "搜索记录") { searching = true }
-                    AnalysisLink { analyze(AnalysisTool.MENU) }
-                }
-                CaptureMenu(app, openMethod, openCertificate, true, analyze, showRate) { showRate = !showRate }
+            if (app.restoreFailed) HLine(Modifier.fillMaxWidth().background(Amber).gutter()) {
+                Label("日常防护未恢复", Modifier.weight(1f), color = Gold)
+                if (!app.debug) Link("重试", Gold) { change("guard") }
+                TinyButton(Glyph.X, "关闭提示", Gold, 40) { app.restoreFailed = false }
             }
-            if (app.debug) {
-                CaptureStatus(app, showRate && setup.capabilities.supportsRate) { change("off") }
-                app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
-            } else Stopped(app, current)
-            RecordingBanner(app) { analyze(if (app.debug) AnalysisTool.OPTIONS else AnalysisTool.RECORDINGS) }
-            if (app.debug) NetworkBanner(app) { analyze(AnalysisTool.EXTENSIONS) }
-            val active = app.sessionRules.count { it.optBoolean("Enabled") }
-            if (active > 0)
-                HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
-                    IconLine(Glyph.Ban, Active, 16)
-                    Label("本次拦截  $active 条", Modifier.weight(1f), color = Active)
-                    Link("管理", Active) { app.panel = Panel.INTERCEPT }
-                }
-        }
-        if (!history && app.debug) CaptureActions(app) { marking = true }
-        else if (markers.isNotEmpty()) HLine(Modifier.fillMaxWidth().gutter()) {
-            Label("${markers.size} 个时间标记", Modifier.weight(1f), color = Muted, size = 13)
-            Link("按标记筛选", Active) { marking = true }
-        }
-        Tabs(
-            listOf("全部  ${rows.size}", "HTTP", "连接", "异常"),
-            app.category,
-            action = {
-                TinyButton(
-                    Glyph.ListFilter,
-                    "筛选记录",
-                    if (app.filter != RecordFilter()) Active else Ink,
-                    onClick = filter,
-                )
-            },
-        ) {
-            app.category = it
-        }
-        if ((if (searching) app.filter.copy(query = "") else app.filter) != RecordFilter())
-            HLine(Modifier.fillMaxWidth().background(Base).gutter()) {
-                val scope = app.filter.label
-                Label(
-                    if (app.filter.text != null || scope.length > 20) scope else "$scope  ·  ${matches.size} 条记录",
-                    Modifier.weight(1f),
-                    color = Active,
-                    lines = 1,
-                )
-                if (app.filter.text != null || scope.length > 20)
-                    Label("${matches.size} 条", color = Active)
-                if (app.filter.effective.text != null) Link("重新搜索") { analyze(AnalysisTool.SEARCH) }
-                TinyButton(if (app.filter.paused) Glyph.EyeOff else Glyph.Eye,
-                    if (app.filter.paused) "恢复筛选" else "暂停筛选", box = 40, size = 19) {
-                    app.filter = app.filter.copy(paused = !app.filter.paused)
-                }
-                Link("重置") { app.filter = RecordFilter() }
+            if (!nav.hasCapture) {
+                Idle(nav) { change("debug") }
+                return@Column
             }
-        PassiveStatus(app, rows) { analyze(AnalysisTool.CHECKS) }
-        if (!history && app.dropped > 0) Note("内存容量有限，已移出 ${app.dropped} 条记录", true)
-        if (!history && !setup.capabilities.controlsTraffic && app.skippedEvents > 0)
-            Note("已跳过 ${app.skippedEvents} 个范围外、无法识别或无法配对的事件。")
-        val multi = (!history && setup.target.isEmpty()) || remember(rows) {
-            val first = rows.firstOrNull { it.str("Parent").isEmpty() }?.str("App")
-            rows.any { it.str("Parent").isEmpty() && it.str("App") != first }
-        }
-        val listState = key(current) { rememberLazyListState() }
-        // Preserve position on ordinary refresh, but reveal the buffered rows
-        // when the user explicitly resumes the list.
-        var wasFrozen by remember(current) { mutableStateOf(false) }
-        LaunchedEffect(app.frozenIds, current) {
-            if (wasFrozen && app.frozenIds == null && !history) listState.scrollToItem(0)
-            wasFrozen = app.frozenIds != null
-        }
-        LazyColumn(Modifier.fillMaxSize(), state = listState) {
-            if (matches.isEmpty())
-                item {
-                    val waiting =
-                        rows.isEmpty() &&
-                            !history &&
-                            app.category == 0 &&
-                            app.filter == RecordFilter()
-                    Column(
-                        Modifier.fillParentMaxHeight().verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Empty(
-                            Glyph.Activity,
-                            if (waiting) "正在等待第一条记录" else "没有匹配的记录",
-                            if (waiting && !setup.capabilities.controlsTraffic)
-                                if (setup.managed)
-                                    "已启动 eCapture 旁路抓包。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原的请求，只读模式不触发断点。"
-                                else
-                                    "已连接本机 eCapture。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原且符合应用范围的请求。"
-                            else if (waiting) "在 ${app.setup.displayName()} 中发起请求即可。\n切换应用后，抓包会在后台继续。"
-                            else "试试更改筛选条件",
-                        ) {
-                            if (waiting && app.setup.target.isNotEmpty()) {
-                                Act(
-                                    "打开 ${app.setup.displayName()}",
-                                    Modifier.widthIn(min = 188.dp),
-                                    Style.Alt,
-                                ) {
-                                    val intent =
-                                        app.packageManager.getLaunchIntentForPackage(
-                                            app.setup.target
-                                        )
-                                    if (intent != null)
-                                        runCatching { app.startActivity(intent) }
-                                            .onFailure { app.message = "无法打开目标应用" }
-                                    else app.message = "无法打开目标应用"
-                                }
-                            } else if (!waiting)
-                                Link("清除筛选") {
-                                    app.category = 0
-                                    app.filter = RecordFilter()
-                                }
-                        }
-                    }
-                }
-            itemsIndexed(matches, key = { _, row -> row.str("ID") }, contentType = { _, _ -> "traffic" }) { i, row ->
-                marks[i]?.forEach { MomentLine(it) { marking = true } }
-                TrafficRow(app, row, multi, criteria.text?.hits?.get(row.str("ID")))
+            if (!compact) CaptureMonitor(nav)
+            Box(Modifier.weight(1f)) { RecordList(nav) }
+            if (app.debug) CaptureActions(app, { nav.push(WorkspacePage.MARKS) }) { change("off") }
+            else Dock {
+                DockAction("导出", Glyph.Share, Modifier.weight(.73f)) { nav.push(WorkspacePage.EXPORT) }
+                SaveSessionButton(app, Modifier.weight(1.2f))
+                Act("新抓包", Modifier.weight(1.2f), enabled = !app.busy, icon = Glyph.Plus, height = 42,
+                    size = 14, click = app::newCapture)
             }
-            marks[matches.size]?.forEach { m -> item(key = m.id) { MomentLine(m) { marking = true } } }
         }
     }
 }
 
 @Composable
-private fun CaptureMenu(
-    app: CapApp,
-    openMethod: () -> Unit,
-    openCertificate: () -> Unit,
-    showOptions: Boolean,
-    analyze: (AnalysisTool) -> Unit,
-    showRate: Boolean = true,
-    toggleRate: () -> Unit = {},
-) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        TinyButton(Glyph.EllipsisVertical, "更多操作") { open = true }
-        DropdownMenu(open, { open = false }) {
-            if (!showOptions && (app.replayDrafts.isNotEmpty() || app.rows.any { it.str("Parent").isNotEmpty() }))
-                DropdownMenuItem(
-                    text = { Label("重放草稿") },
-                    leadingIcon = { IconLine(Glyph.Pencil) },
-                    onClick = {
-                        open = false
-                        analyze(AnalysisTool.DRAFTS)
-                    },
-                )
-            if (!showOptions)
-                DropdownMenuItem(
-                    text = { Label("编解码") },
-                    leadingIcon = { IconLine(Glyph.Code) },
-                    onClick = {
-                        open = false
-                        analyze(AnalysisTool.DECODER)
-                    },
-                )
-            DropdownMenuItem(
-                text = { Label("快速改包") },
-                leadingIcon = { IconLine(Glyph.Pencil) },
-                onClick = {
-                    open = false
-                    analyze(AnalysisTool.REWRITE)
-                },
-            )
-            DropdownMenuItem(
-                text = { Label("扩展中心") },
-                leadingIcon = { IconLine(Glyph.Package) },
-                onClick = {
-                    open = false
-                    analyze(AnalysisTool.EXTENSIONS)
-                },
-            )
-            DropdownMenuItem(text = { Label("抓包选项") }, leadingIcon = { IconLine(Glyph.Settings) }, onClick = {
-                open = false
-                analyze(AnalysisTool.OPTIONS)
-            })
-            if (showOptions) {
-                DropdownMenuItem(
-                    text = { Label("抓包方式") },
-                    leadingIcon = { IconLine(Glyph.Activity) },
-                    onClick = {
-                        open = false
-                        openMethod()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Label("抓包诊断") },
-                    leadingIcon = { IconLine(Glyph.Activity) },
-                    onClick = { open = false; analyze(AnalysisTool.DIAGNOSIS) },
-                )
-                if (app.currentSetup.capabilities.controlsTraffic) DropdownMenuItem(
-                    text = { Label("HTTPS 抓包") },
-                    leadingIcon = { IconLine(Glyph.LockKeyhole) },
-                    onClick = {
-                        open = false
-                        openCertificate()
-                    },
-                )
+private fun ColumnScope.Idle(nav: WorkspaceNavigator, start: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+        val compact = maxHeight < 560.dp || maxWidth / LocalDensity.current.fontScale < 320.dp
+        if (maxWidth >= 620.dp && maxHeight < 560.dp) {
+            // Keep the target and start action together on short landscape displays.
+            Row(Modifier.fillMaxSize()) {
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        TargetCard(nav, compact = true)
+                        StartNotices(nav)
+                    }
+                    StartButton(nav, compact = true, showHint = false, start)
+                }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    CaptureSettings(nav, compact = true)
+                }
             }
-            if (app.debug && app.captureSetup.capabilities.supportsRate)
-                DropdownMenuItem(
-                    text = { Label(if (showRate) "收起速率图" else "显示速率图") },
-                    leadingIcon = { IconLine(Glyph.Activity) },
-                    onClick = {
-                        open = false
-                        toggleRate()
-                    },
-                )
-            if (app.debug && app.captureSetup.capabilities.controlsTraffic)
-                DropdownMenuItem(
-                    text = { Label("本次拦截") },
-                    leadingIcon = { IconLine(Glyph.Ban) },
-                    onClick = {
-                        open = false
-                        app.panel = Panel.INTERCEPT
-                    },
-                )
-            DropdownMenuItem(
-                text = {
-                    Label(
-                        when {
-                            app.guarding -> "日常防护 · 运行中"
-                            app.resumeGuard -> "日常防护 · 已暂停"
-                            else -> "日常防护"
-                        }
-                    )
-                },
-                leadingIcon = { IconLine(Glyph.ShieldCheck) },
-                onClick = {
-                    open = false
-                    app.panel = Panel.GUARD
-                },
-            )
+        } else {
+            val showHint = maxHeight >= 380.dp
+            Column(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                    if (!compact) Gap(12)
+                    TargetCard(nav, compact)
+                    Gap(if (compact) 6 else 14)
+                    CaptureSettings(nav, compact)
+                    StartNotices(nav)
+                    Gap(12)
+                }
+                StartButton(nav, compact, showHint, start)
+            }
         }
     }
 }
 
 @Composable
-private fun Stopped(app: CapApp, id: String) {
-    var saving by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf(false) }
-    val saved = app.saved.any { it.session == id }
-    val dirty = id in app.dirtySessions
-    if (confirm)
-        Confirm("保存本次会话", "单独保存当前内存中的记录，不包含另存的大正文。原始请求和响应将保存在应用私有目录，可能含敏感信息。", "保存到本机", { confirm = false }) {
-            saving = true
-            app.work {
-                try {
-                    app.save(id)
-                } finally {
-                    saving = false
-                }
-            }
-        }
-    HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 102.dp), 8) {
-        Column(Modifier.weight(1f)) {
-            HLine(space = 7) {
-                Box(Modifier.size(9.dp).background(Dim, CircleShape))
-                Label("已停止", size = 16, bold = true)
-            }
-            Gap(5)
-            val status =
-                when {
-                    saving -> "保存中"
-                    !saved && app.recordingStatus?.id == id -> "持续抓包"
-                    !saved -> "仅在内存"
-                    dirty -> "有未保存更改"
-                    else -> "已保存"
-                }
-            Label(elapsed(app.started, app.stopped) + " · " + status, size = 12, color = Muted)
-        }
-        if (!saved || dirty)
-            Act(
-                if (saved) "更新" else "保存",
-                Modifier.width(64.dp),
-                Style.Alt,
-                !saving,
-                height = 42,
-                size = 14,
-            ) {
-                confirm = true
-            }
-        Act(
-            "新抓包",
-            Modifier.width(90.dp),
-            enabled = !app.busy && !saving,
-            icon = Glyph.Plus,
-            height = 42,
-            size = 14,
-            click = { app.session = "" },
-        )
-    }
-}
-
-@Composable
-private fun Idle(
-    app: CapApp,
-    change: (String) -> Unit,
-    importSample: () -> Unit,
-    pickTarget: () -> Unit,
-    openMethod: () -> Unit,
-    openCertificate: () -> Unit,
-    analyze: (AnalysisTool) -> Unit,
-) {
+private fun TargetCard(nav: WorkspaceNavigator, compact: Boolean) {
+    val app = nav.app
     val setup = app.setup
-    Scroll {
-        Gap(10)
-        Section("目标应用")
+    val target = setup.displayName()
+    val allApps = setup.target.isEmpty() && (setup.capabilities.controlsTraffic || setup.managed)
+    HomeTitle("目标应用", compact)
+    GroupCard {
         HLine(
-            Modifier.fillMaxWidth()
-                .clickable(enabled = !app.busy, onClick = pickTarget)
-                .gutter()
-                .heightIn(min = 76.dp),
-            14,
+            Modifier.fillMaxWidth().clickable(!app.busy) { nav.push(WorkspacePage.TARGET) }
+                .heightIn(min = if (compact) 72.dp else 90.dp).padding(if (compact) 12.dp else 16.dp),
+            if (compact) 9 else 13,
         ) {
-            if (setup.capabilities.controlsTraffic || setup.managed) AppIdentity(setup.target)
-            else AppIdentity(setup.target, scope = "按 eCapture 上报范围")
-            IconLine(Glyph.ChevronRight, Faint, 18)
+            AppIcon(setup.target, if (compact) 40 else 52)
+            Column(Modifier.weight(1f)) {
+                Label(target, size = if (compact) 17 else 19, bold = true, lines = 1)
+                Gap(3)
+                Label(if (compact && allApps) "不含 AxiomCap" else setup.scope,
+                    size = 13, color = Muted, lines = 2)
+            }
+            HLine(space = 3) {
+                Label("更换", color = Active, weight = FontWeight.Medium)
+                IconLine(Glyph.ChevronRight, Active, 17)
+            }
         }
+    }
+}
+
+@Composable
+private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
+    val app = nav.app
+    val setup = app.setup
+    val backend = setup.capabilities
+    val invalid = !app.busy && !app.canStartCapture
+    val https = setup.https && !app.httpsPolicy.bypass
+    fun method() = nav.push(WorkspacePage.METHOD)
+    fun hint(text: String) = if (compact) "" else text
+    HomeTitle("抓包设置", compact)
+    GroupCard {
+        Setting("抓包方式", Glyph.Network, setup.backendLabel, hint(when (backend) {
+            Backend.VPN -> "无需 Root"
+            Backend.ROOT_PROXY -> "需要 Root"
+            Backend.ECAPTURE -> "只读抓包"
+        }), tall = !compact, onClick = ::method)
         DividerLine()
-        InfoRow("抓包方式", setup.backendLabel, click = openMethod)
-        if (setup.capabilities.controlsTraffic) {
-            InfoRow(
-                "HTTPS",
+        if (backend.controlsTraffic) {
+            Setting(
+                "HTTPS 解析", Glyph.LockKeyhole,
                 when {
                     app.httpsPolicy.bypass -> "全部透传"
-                    setup.https -> "证书就绪 · 尝试解析"
+                    https -> "证书就绪"
                     app.certificate == null -> "检测中…"
                     else -> "加密透传"
                 },
-                color = if (setup.https && !app.httpsPolicy.bypass) Green else Ink,
-                click = openCertificate,
-            )
-            val count = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") }
-            if (count > 0) InfoRow("已启用断点", "$count 条")
-        } else if (setup.managed) {
-            val pkg = app.collector
-            InfoRow(
-                "eCapture",
+                hint(if (https) "仅适用于信任证书的应用" else "仅记录加密连接信息"),
+                valueColor = if (https) Green else Muted, tall = !compact,
+            ) { nav.push(WorkspacePage.CERTIFICATE) }
+        } else {
+            val collector = app.collector
+            Setting(
+                "eCapture", Glyph.MonitorCheck,
                 when {
-                    pkg.installing -> "安装并校验中…"
-                    pkg.installed -> "${pkg.version} · 已安装"
+                    !setup.managed -> if (invalid) "检查端口" else "127.0.0.1:${setup.observerPort}"
+                    collector.installing -> "安装并校验中…"
+                    collector.installed -> "${collector.version} · 已安装"
                     else -> "去安装"
                 },
-                color = if (pkg.installed) Green else Active,
-                click = openMethod,
+                hint(if (setup.managed) "自动启停" else "手动订阅"),
+                valueColor = if (invalid) Active else Muted, tall = !compact, onClick = ::method,
             )
-            Note("需要 Root 和兼容内核。免证书抓取受支持的 HTTPS 内容，不占用系统 VPN。只读模式，断点和拦截不生效。")
+        }
+        DividerLine()
+        Setting(
+            "抓包选项", Glyph.Settings2, app.optionsLabel,
+            hint(if (app.recordingOptions == null) "停止后可保存记录" else "记录加密保存到本机"), tall = !compact,
+        ) { nav.push(WorkspacePage.OPTIONS) }
+    }
+}
+
+@Composable
+private fun StartNotices(nav: WorkspaceNavigator) {
+    val app = nav.app
+    val setup = app.setup
+    val invalid = !app.busy && !app.canStartCapture
+    if (!setup.capabilities.controlsTraffic) {
+        val hint = when {
+            invalid && setup.managed -> "自动启停需要 Root 和兼容内核，请先安装 eCapture。"
+            invalid -> "请在抓包方式中填写有效的订阅端口。"
+            setup.managed -> "旁路抓包只读，断点、拦截和改写不生效。"
+            else -> "手动订阅只读，停止抓包仅断开订阅，采集器需单独停止。"
+        }
+        Notice(hint, Tone.GOLD, Glyph.TriangleAlert) { nav.push(WorkspacePage.METHOD) }
+    } else CaptureEffects(nav)
+    if (app.guarding) Notice("日常防护正在运行，抓包时将暂时停用。", Tone.GOLD)
+}
+
+@Composable
+private fun StartButton(nav: WorkspaceNavigator, compact: Boolean, showHint: Boolean, start: () -> Unit) {
+    val app = nav.app
+    val setup = app.setup
+    val invalid = !app.busy && !app.canStartCapture
+    val next = if (setup.target.isBlank()) "切到要测试的应用" else "去「${setup.displayName()}」"
+    if (showHint) Label(
+        if (compact) "开始后，切到目标应用发起请求。" else "开始后，${next}操作，再回来查看请求。",
+        Modifier.fillMaxWidth().gutter().padding(vertical = 6.dp), 13, Muted, align = TextAlign.Center, lines = 2,
+    )
+    Act(
+        when {
+            app.busy -> "正在切换…"
+            invalid -> "检查抓包方式"
+            else -> "开始抓包"
+        },
+        Modifier.fillMaxWidth().gutter().padding(top = 6.dp, bottom = if (compact) 9.dp else 15.dp),
+        enabled = !app.busy, icon = if (invalid) Glyph.Settings2 else Glyph.Play, height = 52, size = 16,
+    ) { if (invalid) nav.push(WorkspacePage.METHOD) else start() }
+}
+
+@Composable
+private fun HomeTitle(title: String, compact: Boolean) {
+    Label(title, Modifier.gutter().padding(top = if (compact) 6.dp else 14.dp, bottom = if (compact) 6.dp else 10.dp),
+        if (compact) 14 else 16, bold = true)
+}
+
+@Composable
+private fun CaptureEffects(nav: WorkspaceNavigator) {
+    val app = nav.app
+    val target = app.setup.target
+    fun applies(id: String) = target.isEmpty() || id.isEmpty() || target == id
+    val breaks = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") && applies(it.str("App")) }
+    val scripts = app.enabledScripts.count { applies(it.appId) }
+    val plugins = app.plugins.enabled.filter { !it.pkg.shapesNetwork && it.pkg.usesRecords && applies(it.scope.str("app")) }
+    val effects = buildList {
+        if (breaks > 0) add("$breaks 条断点规则")
+        if (scripts > 0) add("$scripts 条改写规则")
+        addAll(plugins.take(3).map { it.pkg.name })
+        if (plugins.size > 3) add("另有 ${plugins.size - 3} 个插件")
+    }
+    if (effects.isNotEmpty()) Notice(effects.joinToString("、") + "已启用，将按各自范围匹配。", Tone.GOLD) {
+        when {
+            breaks > 0 -> nav.rules(RuleTab.BREAKPOINTS)
+            scripts > 0 -> nav.rules(RuleTab.REWRITES)
+            else -> nav.tools(ToolsTab.INSTALLED)
+        }
+    }
+    NetworkBanner(app) { nav.launch(Feature.WEAK) }
+}
+
+@Composable
+private fun MonitorTitle(app: CapApp) {
+    val setup = app.captureSetup
+    val live = app.debug
+    HLine(Modifier.fillMaxWidth(), 8) {
+        AppIcon(setup.target, 30)
+        HLine(Modifier.weight(1f), 6) {
+            Label(setup.displayName(), Modifier.weight(1f, false), 17, bold = true, lines = 1)
+            IconLine(Glyph.ChevronDown, Body, 15)
+        }
+        if (live) Box(Modifier.size(14.dp).background(Wash, CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(7.dp).background(Accent, CircleShape))
+        }
+        Label(if (live) "抓包中" else "已停止", size = 13, color = Body)
+        Label(elapsed(app.started, if (live) rememberNow() else app.stopped), size = 13, mono = true)
+    }
+}
+
+@Composable
+private fun CaptureMonitor(nav: WorkspaceNavigator) {
+    val app = nav.app
+    val setup = app.captureSetup
+    val live = app.debug
+    Column(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "查看本次抓包") {
+            nav.push(WorkspacePage.SESSION)
+        }.gutter().padding(top = 12.dp, bottom = 20.dp),
+    ) {
+        MonitorTitle(app)
+        if (live && app.showRate && setup.capabilities.supportsRate) {
+            Gap(14)
+            RateChart(app)
         } else {
-            InfoRow("eCapture 订阅", "127.0.0.1:${setup.observerPort}", true, click = openMethod)
-            Note("免证书只读观察。按上报的进程名筛选，断点和拦截不生效。停止时只断开订阅。")
-            Act("切换为自动启停", Modifier.gutter().fillMaxWidth(), Style.Text, enabled = !app.busy) {
-                app.configure(setup.copy(autoObserver = true))
+            if (!live) {
+                Gap(16)
+                DividerLine(false)
             }
-            if (setup.observerPort !in 1..65535) Note("请在抓包方式中填写有效端口。", true)
+            Gap(if (live) 10 else 14)
+            HLine {
+                Label("${setup.backendLabel} · ${app.viewedRows.size} 条记录", Modifier.weight(1f), 13, Muted)
+                Label(if (live && !setup.capabilities.controlsTraffic) "只读模式" else app.sessionStatus(app.session),
+                    size = 13, weight = FontWeight.Medium)
+            }
         }
-        InfoRow("抓包选项", app.optionsLabel, color = if (app.recordingOptions != null) Gold else Muted,
-            icon = Glyph.Settings) { analyze(AnalysisTool.OPTIONS) }
-        NetworkBanner(app) { analyze(AnalysisTool.EXTENSIONS) }
-        val checks = app.plugins.enabled.count { "passive" in it.pkg.kinds }
-        InfoRow("被动检查", if (checks > 0) "已启用 $checks 个插件" else "选择插件",
-            color = if (checks > 0) Active else Muted, icon = Glyph.ShieldCheck) { analyze(AnalysisTool.CHECKS) }
-        if (app.enabledExtensionCount > 0)
-            InfoRow("已启用扩展", "${app.enabledExtensionCount} 项", color = Active) { analyze(AnalysisTool.EXTENSIONS) }
-        Gap(20)
-        Act(
-            if (app.busy) "正在启动" else "开始抓包",
-            Modifier.fillMaxWidth().gutter(),
-            enabled = app.canStartCapture,
-            icon = Glyph.Activity,
-        ) {
-            change("debug")
+    }
+}
+
+internal fun CapApp.sessionStatus(id: String): String = when {
+    saved.any { it.session == id } -> if (id in dirtySessions) "有更改" else "已保存"
+    recordingStatus?.id == id -> "持续抓包"
+    else -> "仅在内存"
+}
+
+@Composable
+internal fun CaptureSessionSheet(nav: WorkspaceNavigator) {
+    val app = nav.app
+    val setup = app.captureSetup
+    Sheet("本次抓包", nav::back, footer = {
+        Box(Modifier.gutter().padding(vertical = 12.dp)) {
+            Act(if (app.debug) "停止并新建抓包" else "新抓包", Modifier.fillMaxWidth(), Style.Alt,
+                enabled = !app.busy, icon = Glyph.Plus) { nav.launch(Feature.NEW) }
         }
-        Gap(10)
-        Note(if (app.recordingOptions != null) "本次将加密保存到「会话历史 → 持续抓包」。"
-            else "记录暂存在内存中，停止后可继续分析或保存。")
-        Gap(24)
-        DividerLine(false)
-        Gap(8)
-        InfoRow("导入明文记录", "HTTP / HAR 1.2", icon = Glyph.Import, color = Muted, click = importSample)
+    }) {
+        HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 12.dp), 12) {
+            AppIdentity(setup.target, scope = setup.scope)
+            Tag(if (app.debug) "抓包中" else app.sessionStatus(app.session), if (app.debug) Tone.ORANGE else Tone.NEUTRAL)
+        }
+        InfoRow("抓包方式", setup.backendLabel)
+        InfoRow("HTTPS", when {
+            !setup.capabilities.controlsTraffic -> "eBPF 旁路"
+            !setup.https || app.httpsPolicy.bypass -> "加密透传"
+            else -> "尝试解析"
+        })
+        InfoRow("记录", "${app.viewedRows.size} 条 · " + elapsed(app.started, if (app.debug) rememberNow() else app.stopped))
+        if (app.debug && setup.target.isNotBlank()) Setting("打开目标", Glyph.Smartphone, setup.displayName()) {
+            nav.back()
+            app.launchTarget()
+        }
+        Setting("抓包选项", Glyph.Settings2) { nav.push(WorkspacePage.OPTIONS) }
+        Setting("时间标记", Glyph.Flag, "${app.viewedMoments.size} 个") { nav.push(WorkspacePage.MARKS) }
+        Setting("抓包诊断", Glyph.Stethoscope) { nav.push(WorkspacePage.DIAGNOSIS) }
+        Setting("导出当前列表", Glyph.Share, "${app.filteredRows.count(Json::http)} 条 HTTP") { nav.push(WorkspacePage.EXPORT) }
+        Setting("导入记录", Glyph.FileInput, "HTTP / HAR") { nav.launch(Feature.IMPORT) }
+    }
+}
+
+@Composable
+internal fun RecordList(nav: WorkspaceNavigator) {
+    val app = nav.app
+    val current = app.viewedSession
+    val history = nav.history
+    val rows = app.viewedRows
+    val source = app.visibleSource
+    val matches = app.filteredRows
+    val markers = app.viewedMoments
+    val criteria = app.filter.effective
+    val marks = remember(matches, markers, criteria, app.frozenIds) {
+        if (criteria.order !in setOf(RowOrder.NEWEST, RowOrder.OLDEST) || app.frozenIds != null && !history) emptyMap()
+        else momentPositions(matches, markers.filter { it.at >= criteria.since && (criteria.until == 0L || it.at < criteria.until) },
+            criteria.order == RowOrder.OLDEST)
+    }
+    val list = key(current) { rememberLazyListState() }
+    val query = criteria.query.trim()
+    var searching by remember(current, query) { mutableStateOf(query.isNotEmpty()) }
+    // Search only the visible session, off the UI thread. Conflate revisions so that a busy
+    // capture cannot keep cancelling an expensive scan of the bodies.
+    LaunchedEffect(current, query) {
+        if (query.isEmpty() || current.isEmpty()) {
+            if (app.inlineSearch?.first == current) app.inlineSearch = null
+            searching = false
+            return@LaunchedEffect
+        }
+        delay(240)
+        snapshotFlow { app.viewedRows }.conflate().collect { observed ->
+            try {
+                val results = withContext(Dispatchers.Default) { TextQuery(query).search(current) }
+                if (app.viewedSession == current && app.filter.effective.query.trim() == query) {
+                    val retained = app.viewedRows.mapTo(mutableSetOf()) { it.str("ID") }
+                    if (observed != app.viewedRows) {
+                        val before = observed.associateBy { it.str("ID") }
+                        app.viewedRows.filter { it.str("Comment") != before[it.str("ID")]?.str("Comment") }
+                            .forEach { retained.remove(it.str("ID")) }
+                    }
+                    app.inlineSearch = current to results.retained(retained)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                app.message = e.message ?: "正文搜索失败"
+            } finally {
+                searching = false
+            }
+        }
+    }
+    var wasFrozen by remember(current) { mutableStateOf(false) }
+    LaunchedEffect(app.frozenIds, current) {
+        if (wasFrozen && app.frozenIds == null && !history) list.scrollToItem(0)
+        wasFrozen = app.frozenIds != null
+    }
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxSize()) {
+        if (!history && app.debug) {
+            NetworkBanner(app) { nav.launch(Feature.WEAK) }
+            if (app.frozenIds != null) HLine(
+                Modifier.fillMaxWidth().background(Base).clickable { app.freezeList() }.gutter().heightIn(min = 40.dp)
+            ) {
+                IconLine(Glyph.Pause, Body, 15)
+                Label("列表已暂停，抓包仍在继续", Modifier.weight(1f), 13, Body)
+                Label("恢复 +${rows.size - source.size}", size = 13, color = Active, bold = true)
+            }
+        }
+        val search: @Composable () -> Unit = {
+            HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp), 5) {
+                Search(
+                    app.filter.query, "搜索域名、路径或正文", Modifier.weight(1f),
+                    description = "搜索当前会话记录", leadingAction = { nav.push(WorkspacePage.SEARCH) },
+                ) {
+                    if (it.codePointCount(0, it.length) <= 256) {
+                        app.filter = app.filter.copy(query = it, paused = false)
+                        list.requestScrollToItem(0)
+                    }
+                }
+                val active = app.filter.copy(query = "") != RecordFilter()
+                HLine(Modifier.clip(Soft).background(if (active) Wash else Paper)
+                    .clickable(role = Role.Button) { nav.push(WorkspacePage.FILTER) }
+                    .semantics { contentDescription = "筛选记录" }.heightIn(min = 44.dp).padding(horizontal = 6.dp), 5) {
+                    IconLine(Glyph.ListFilter, if (active) Active else Ink, 18)
+                    Label("筛选", color = if (active) Active else Ink, weight = FontWeight.Medium)
+                }
+            }
+        }
+        val tabs: @Composable () -> Unit = {
+            RecordTabs(source.size, remember(source) { source.count(Json::isFailure) }, app.category,
+                select = {
+                    app.category = it
+                    scope.launch { list.scrollToItem(0) }
+                },
+                multi = { nav.push(WorkspacePage.SELECT) },
+            )
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth / LocalDensity.current.fontScale >= 660.dp) {
+                HLine(Modifier.fillMaxWidth(), 0) {
+                    Box(Modifier.weight(1f)) { search() }
+                    Box(Modifier.weight(1.16f)) { tabs() }
+                }
+            } else Column {
+                search()
+                tabs()
+            }
+        }
+        if (app.filter.copy(query = "") != RecordFilter()) FilterSummary(nav, matches.size)
+        val multi = (!history && app.currentSetup.target.isEmpty()) || remember(rows) {
+            val first = rows.firstOrNull { it.str("Parent").isEmpty() }?.str("App")
+            rows.any { it.str("Parent").isEmpty() && it.str("App") != first }
+        }
+        val quick = app.inlineResults
+        LazyColumn(Modifier.fillMaxSize(), state = list) {
+            item(key = "notices") { ListNotices(nav, rows) }
+            if (matches.isEmpty()) item {
+                if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else NoRecords(nav)
+            }
+            itemsIndexed(matches, key = { _, row -> row.str("ID") }, contentType = { _, _ -> "traffic" }) { i, row ->
+                marks[i]?.forEach { MomentLine(it) { nav.push(WorkspacePage.MARKS) } }
+                val id = row.str("ID")
+                val hit = criteria.text?.hits?.get(id) ?: quick?.hits?.get(id)?.takeIf { it.field.isNotBlank() }
+                TrafficRow(app, row, multi, hit)
+            }
+            marks[matches.size]?.forEach { m -> item(key = m.id) {
+                MomentLine(m) { nav.push(WorkspacePage.MARKS) }
+            } }
+        }
+    }
+}
+
+@Composable
+private fun RecordTabs(count: Int, errors: Int, selected: Int, select: (Int) -> Unit, multi: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val small = maxWidth / androidx.compose.ui.platform.LocalDensity.current.fontScale < 365.dp
+        val font = if (small) 13 else 14
+        HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = Hair)
+        HLine(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(IntrinsicSize.Min), 0) {
+            listOf("全部", "HTTP", "连接", "异常").forEachIndexed { i, label ->
+                val on = i == selected
+                val text = if (on) Ink else Muted
+                Box(
+                    Modifier.weight(if (i == 0 || i == 3) 1.3f else 1f).fillMaxHeight().heightIn(min = 47.dp)
+                        .selectable(on, role = Role.Tab) { select(i) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HLine(space = 4) {
+                        Label(label, size = font, color = text, bold = on)
+                        if (i == 0) Label("$count", size = 12, color = text, bold = on)
+                        if (i == 3 && errors > 0) Label(
+                            "$errors", Modifier.background(Rose, RoundedCornerShape(5.dp)).padding(horizontal = 4.dp),
+                            11, Danger, bold = true,
+                        )
+                    }
+                    if (on) Box(Modifier.align(Alignment.BottomCenter).size(24.dp, 3.dp).background(Accent, CircleShape))
+                }
+            }
+            VerticalDivider(Modifier.height(15.dp), color = Hair)
+            HLine(Modifier.clickable(role = Role.Button, onClick = multi).heightIn(min = 44.dp)
+                .padding(horizontal = if (small) 6.dp else 11.dp), 4) {
+                IconLine(Glyph.SquareCheckBig, Body, 16)
+                Label("多选", size = 13, color = Body, weight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterSummary(nav: WorkspaceNavigator, count: Int) {
+    val app = nav.app
+    HLine(Modifier.fillMaxWidth().background(Subtle).padding(start = 18.dp, end = 6.dp), 4) {
+        Label(app.filter.label, Modifier.weight(1f), 13, Active, lines = 1)
+        Label("$count 条", size = 13, color = Active)
+        if (app.filter.effective.text != null) Link("重新搜索") { nav.push(WorkspacePage.SEARCH) }
+        TinyButton(if (app.filter.paused) Glyph.EyeOff else Glyph.Eye,
+            if (app.filter.paused) "恢复筛选" else "暂停筛选", box = 40, size = 18) {
+            app.filter = app.filter.copy(paused = !app.filter.paused)
+        }
+        Link("重置", Active) { app.filter = RecordFilter() }
+    }
+}
+
+@Composable
+private fun ListNotices(nav: WorkspaceNavigator, rows: List<Json>) {
+    val app = nav.app
+    if (!nav.history) {
+        if (app.debug) app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
+        RecordingBanner(app) { nav.push(if (app.debug) WorkspacePage.OPTIONS else WorkspacePage.RECORDINGS) }
+        val active = app.sessionRules.count { it.optBoolean("Enabled") }
+        if (active > 0) HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
+            IconLine(Glyph.Ban, Active, 16)
+            Label("本次拦截  $active 条", Modifier.weight(1f), color = Active)
+            Link("管理", Active) { nav.rules(RuleTab.INTERCEPT) }
+        }
+        if (app.dropped > 0) Note("内存容量有限，已移出 ${app.dropped} 条记录", true)
+        if (!app.currentSetup.capabilities.controlsTraffic && app.skippedEvents > 0)
+            Note("已跳过 ${app.skippedEvents} 个范围外、无法识别或无法配对的事件。")
+    }
+    if ((nav.history || !app.debug) && app.viewedMoments.isNotEmpty()) {
+        HLine(Modifier.fillMaxWidth().gutter()) {
+            Label("${app.viewedMoments.size} 个时间标记", Modifier.weight(1f), 13, Muted)
+            Link("按标记筛选", Active) { nav.push(WorkspacePage.MARKS) }
+        }
+    }
+    PassiveStatus(app, rows) { nav.analysis(AnalysisTab.CHECKS) }
+}
+
+@Composable
+private fun NoRecords(nav: WorkspaceNavigator) {
+    val app = nav.app
+    val waiting = app.viewedRows.isEmpty() && !nav.history && app.debug && app.category == 0 && app.filter == RecordFilter()
+    val setup = app.currentSetup
+    val cleared = app.filter.since > 0
+    Empty(
+        if (waiting) Glyph.Activity else Glyph.SearchX,
+        when {
+            waiting -> "正在等待第一条记录"
+            cleared -> "当前时间范围内没有记录"
+            else -> "没有匹配的记录"
+        },
+        when {
+            waiting && setup.managed -> "已启动 eCapture 旁路抓包。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原的请求，只读模式不触发断点。"
+            waiting && !setup.capabilities.controlsTraffic -> "已连接本机 eCapture。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原且符合应用范围的请求。"
+            waiting -> "在 ${setup.displayName()} 中发起请求即可。\n切换应用后，抓包会在后台继续。"
+            cleared -> "之前的记录仍保留在本次会话中。"
+            else -> "试试其他关键词或清除筛选。"
+        },
+    ) {
+        if (waiting && setup.target.isNotEmpty()) {
+            Act("打开 ${setup.displayName()}", Modifier.widthIn(min = 188.dp), Style.Alt, click = app::launchTarget)
+        } else if (cleared) Link("恢复之前的记录") {
+            app.filter = app.filter.copy(since = 0, until = 0)
+        } else if (!waiting) Link("清除筛选") {
+            app.category = 0
+            app.filter = RecordFilter()
+        }
     }
 }
 
 private data class Rate(val up: Float = 0f, val down: Float = 0f)
 
 @Composable
-private fun CaptureStatus(app: CapApp, showRate: Boolean, stop: () -> Unit) {
+private fun RateChart(app: CapApp) {
     var rates by remember(app.started) { mutableStateOf(emptyList<Rate>()) }
-    LaunchedEffect(app.started, showRate) {
-        if (!showRate) return@LaunchedEffect
+    LaunchedEffect(app.started) {
         var previous = Bridge.invoke("traffic")
         var time = SystemClock.elapsedRealtime()
         while (isActive) {
@@ -557,27 +645,12 @@ private fun CaptureStatus(app: CapApp, showRate: Boolean, stop: () -> Unit) {
             time = now
         }
     }
-    Gap(4)
-    HLine(Modifier.fillMaxWidth().gutter(), 10) {
-        Box(Modifier.size(10.dp).background(Accent, CircleShape))
-        Label("抓包中", size = 16, bold = true)
-        Label(elapsed(app.started, rememberNow()), Modifier.weight(1f), 19, mono = true, lines = 1)
-        HLine(
-            Modifier.clip(Soft)
-                .background(Ink)
-                .clickable(enabled = !app.busy, onClick = stop)
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        ) {
-            Box(Modifier.size(10.dp).background(White, RoundedCornerShape(2.dp)))
-            Label("停止", size = 14, color = White, bold = true)
-        }
-    }
-    if (!showRate) return
-    HLine(Modifier.gutter().padding(vertical = 4.dp), 14) {
+    HLine(Modifier.fillMaxWidth(), 15) {
+        val colors = LocalPalette.current
         Canvas(Modifier.weight(1f).height(48.dp)) {
             val mid = size.height * .43f
             drawLine(
-                Dim,
+                colors.dim,
                 Offset(0f, mid),
                 Offset(size.width, mid),
                 1.dp.toPx(),
@@ -589,8 +662,8 @@ private fun CaptureStatus(app: CapApp, showRate: Boolean, stop: () -> Unit) {
                 val x = (70 - rates.size + i) * step
                 val up = (mid - 4.dp.toPx()) * r.up / maxRate
                 val down = (size.height - mid - 4.dp.toPx()) * r.down / maxRate
-                drawRect(Body, Offset(x, mid - up - 1.dp.toPx()), Size(step * .56f, up))
-                drawRect(Accent, Offset(x, mid + 1.dp.toPx()), Size(step * .56f, down))
+                drawRect(colors.body, Offset(x, mid - up - 1.dp.toPx()), Size(step * .56f, up))
+                drawRect(colors.accent, Offset(x, mid + 1.dp.toPx()), Size(step * .56f, down))
             }
         }
         val last = rates.lastOrNull() ?: Rate()
@@ -605,7 +678,7 @@ private fun CaptureStatus(app: CapApp, showRate: Boolean, stop: () -> Unit) {
                     )
                     Label(
                         if (v > 0 && v < 1) "%.1f".format(v) else v.roundToInt().toString(),
-                        mono = true,
+                        size = 13, mono = true,
                     )
                     Label("KB/s", size = 12, color = Muted)
                 }
@@ -648,86 +721,61 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
     val blocked = state == "已阻断"
     val http = x.http()
     val tls = x.encryptedConnection()
-    val secondary =
-        when {
-            blocked -> appName(x.str("App").ifEmpty { "归属未知" })
-            http -> x.title()
-            else -> x.endpoint()
-        }
+    val failure = x.isFailure()
+    val compact = app.compactRows
+    val secondary = when {
+        blocked -> appName(x.str("App").ifEmpty { "归属未知" })
+        http -> x.title()
+        else -> x.endpoint()
+    }
+    val annotations = buildList {
+        if (app.replayDrafts.values.any { it.id == x.str("ID") }) add("草稿")
+        if (x.has("ScriptRuns")) add(if (state.startsWith("本地应答")) "本地" else "扩展")
+        if (x.modified()) add("已修改")
+        if (x.str("Parent").isNotEmpty()) add("重放")
+        x.protocolHint().takeIf { it.isNotBlank() }?.let(::add)
+    }
+    val meta = (annotations + secondary).joinToString(" · ") +
+        if (multi && !blocked) " · " + appName(x.str("App").ifBlank { "归属未知" }) else ""
     HLine(
-        Modifier.fillMaxWidth()
-            .heightIn(min = 60.dp)
-            .gutter()
-            .padding(vertical = 7.dp),
+        Modifier.fillMaxWidth().heightIn(min = if (compact) 49.dp else 61.dp)
+            .gutter().padding(vertical = if (compact) 4.dp else 9.dp),
         8,
     ) {
-        Column(Modifier.widthIn(min = 66.dp)) {
+        Column(Modifier.widthIn(min = 51.dp, max = 74.dp)) {
             Label(
                 x.str("Method").ifEmpty { x.str("Protocol").substringBefore("/") },
-                size = 14,
-                mono = true,
-                color = x.methodColor(),
-                lines = 1,
+                size = 13, mono = true, color = x.methodColor(), lines = 1, bold = true,
             )
-            Gap(4)
+            if (!compact) Gap(4)
             Label(
                 remember(x.optLong("At")) { stamp(x.optLong("At")) },
-                size = 12,
-                color = Muted,
-                mono = true,
-                weight = FontWeight.Normal,
+                size = 11, color = Muted, mono = true, weight = FontWeight.Normal, lines = 1,
             )
         }
         Column(Modifier.weight(1f)) {
-            Label(x.str("Path").ifBlank { x.title() }, size = 14, mono = true, lines = 1)
-            Gap(4)
-            Label(
-                x.protocolHint().let { if (it.isEmpty()) secondary else "$it  ·  $secondary" } +
-                    if (multi && !blocked) "  ·  " + appName(x.str("App").ifBlank { "归属未知" })
-                    else "",
-                size = 13,
-                color = Muted,
-                lines = 1,
-            )
+            Endpoint(x.str("Path").ifBlank { x.title() })
+            if (!compact) Gap(4)
+            Label(meta, size = 12, color = Muted, lines = 1)
         }
-        Column(horizontalAlignment = Alignment.End) {
-            HLine(space = 4) {
-                if (app.replayDrafts.values.any { it.id == x.str("ID") }) Label("草稿", size = 12, color = Blue)
-                if (x.has("ScriptRuns")) Label(if (state.startsWith("本地应答")) "本地" else "扩展", size = 12, color = Blue)
-                if (x.modified()) Label("已修改", size = 12, color = Active)
-                if (x.str("Parent") != "") Label("重放", size = 12, color = Active)
-                when {
-                    blocked -> {
-                        IconLine(Glyph.Ban, Danger, 14)
-                        Label(state, size = 13, color = Danger)
-                    }
-                    x.ticket() -> Label(state, size = 13, color = Active)
-                    state.contains("失败") ||
-                        state.contains("终止") ||
-                        state.contains("中断") ||
-                        state.contains("取消") ->
-                        Label(state, Modifier.widthIn(max = 86.dp), 13, Danger, lines = 1)
-                    tls -> {
-                        IconLine(Glyph.LockKeyhole, Muted, 14)
-                        Label("加密", size = 13, color = Muted)
-                    }
-                    code > 0 ->
-                        Label(
-                            "$code",
-                            size = 15,
-                            color = if (code >= 400) Danger else Ink,
-                            mono = true,
-                        )
-                    else -> Label(state, Modifier.widthIn(max = 84.dp), 13, Muted, lines = 1)
+        Column(Modifier.widthIn(max = 106.dp), horizontalAlignment = Alignment.End) {
+            when {
+                blocked -> Tag(state, Tone.RED)
+                x.ticket() -> Tag(state, Tone.ORANGE)
+                state.contains("失败") || state.contains("终止") || state.contains("中断") ||
+                    state.contains("取消") -> Label(state, size = 13, color = Danger, lines = 1)
+                tls -> HLine(space = 3) {
+                    IconLine(Glyph.LockKeyhole, Muted, 13)
+                    Label("加密", size = 13, color = Muted)
                 }
+                code > 0 -> StatusCode(code)
+                else -> Label(state, size = 13, color = Muted, lines = 1)
             }
-            Gap(4)
+            if (!compact) Gap(3)
             Label(
                 when {
-                    blocked ->
-                        (if (deliveredCode > 0) "本地 $deliveredCode · " else "") +
-                            "规则 " +
-                            app.ruleNo(x.str("RuleID"))
+                    blocked -> (if (deliveredCode > 0) "本地 $deliveredCode · " else "") +
+                        "规则 " + app.ruleNo(x.str("RuleID"))
                     x.optInt("MessageCount") > 0 -> "${x.optInt("MessageCount")} 条消息"
                     x.str("GRPCStatus").isNotEmpty() -> "gRPC " + x.str("GRPCStatus")
                     x.optBoolean("Partial") -> "不完整"
@@ -736,9 +784,8 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
                     !http -> bytes(x.optLong("Size"))
                     else -> "${x.optLong("Duration")} ms"
                 },
-                size = 12,
-                color = Muted,
-                mono = true,
+                size = 12, color = if (failure) Danger else Muted, mono = true, align = TextAlign.End,
+                weight = if (failure) FontWeight.SemiBold else FontWeight.Normal,
             )
         }
     }

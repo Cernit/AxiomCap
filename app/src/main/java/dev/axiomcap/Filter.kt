@@ -74,9 +74,10 @@ data class RecordFilter(
             else -> "已筛选"
         }
 
-    fun select(rows: List<Json>, category: Int, included: (Json) -> Boolean = { false }): List<Json> {
+    fun select(rows: List<Json>, category: Int, included: (Json) -> Boolean = { false },
+        inlineHits: Set<String> = emptySet()): List<Json> {
         if (category == 0 && this == RecordFilter()) return rows
-        val selected = rows.filter { matches(it, category, included) }
+        val selected = rows.filter { matches(it, category, included, inlineHits) }
         return when (order) {
             RowOrder.NEWEST -> selected
             RowOrder.OLDEST -> selected.asReversed()
@@ -85,7 +86,8 @@ data class RecordFilter(
         }
     }
 
-    fun matches(x: Json, category: Int, included: (Json) -> Boolean = { false }): Boolean {
+    fun matches(x: Json, category: Int, included: (Json) -> Boolean = { false },
+        inlineHits: Set<String> = emptySet()): Boolean {
         if (
             category == 1 && !x.http() ||
                 category == 2 && x.http() ||
@@ -131,7 +133,7 @@ data class RecordFilter(
         )
             return false
         if (breakpoint && x.hits().none { it.isBreakpoint() }) return false
-        return term.isEmpty() ||
+        return term.isEmpty() || x.str("ID") in inlineHits ||
             searchFields.any { x.str(it).contains(term, true) } ||
             x.protocolTags().any { it.contains(term, true) } ||
             x.clientCode().takeIf { it > 0 }?.toString()?.contains(term) == true ||
@@ -147,11 +149,12 @@ private val staticTypes = setOf("css", "js", "mjs", "map", "jpg", "jpeg", "png",
 fun FilterPage(app: CapApp, close: () -> Unit) {
     var f by remember { mutableStateOf(app.filter.copy(paused = false)) }
     var category by remember { mutableIntStateOf(app.category) }
-    val rows = app.viewedRows
+    val rows = app.visibleSource
     val scope = app.analysisSettings.scope
-    val count = remember(rows, category, f, scope) {
+    val inline = app.inlineResults?.takeIf { it.query.term == f.query.trim() }
+    val count = remember(rows, category, f, scope, inline) {
         val matchesScope = scope.matcher()
-        rows.count { f.matches(it, category, matchesScope) }
+        rows.count { f.matches(it, category, matchesScope, inline?.ids.orEmpty()) }
     }
     var open by remember { mutableStateOf("") }
     if (open == "目标范围") {

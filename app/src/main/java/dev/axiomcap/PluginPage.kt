@@ -43,7 +43,7 @@ internal fun PluginLibrary(app: CapApp, sources: () -> Unit, prioritize: String?
             val pkg = candidate.pkg
             val old = app.plugins.items.find { it.pkg.id == pkg.id }
             val same = old?.pkg?.digest == pkg.digest
-            Column(Modifier.fillMaxWidth().clickable(!same) { choose(candidate) }.gutter().padding(vertical = 14.dp)) {
+            Column(Modifier.fillMaxWidth().clickable { choose(candidate) }.gutter().padding(vertical = 14.dp)) {
                 HLine {
                     PluginIdentity(pkg, Modifier.weight(1f))
                     if (same) Pill("已安装", Glyph.Check, Green)
@@ -229,7 +229,7 @@ internal fun PluginDetail(
                     }
                     if ("inspectors" in pkg.kinds) Note("在匹配的记录详情中点「插件分析」。")
                     if ("encoders" in pkg.kinds || "decoders" in pkg.kinds) Note("启用后可在「编解码」选择插件操作。")
-                    if (plugin.actions.any { it.needsSession }) Note("打开会话后从「分析 → 插件工具」运行。")
+                    if (plugin.actions.any { it.needsSession }) Note("打开会话后从「分析 → 概览 → 插件工具」运行。")
                     Section("权限")
                     Column(Modifier.gutter()) { PluginGrants(pkg, scopeLabel) }
                     Gap(12)
@@ -270,7 +270,7 @@ internal fun PluginDetail(
 }
 
 @Composable
-private fun PluginSettings(app: CapApp, plugin: AppPlugin, close: () -> Unit) {
+internal fun PluginSettings(app: CapApp, plugin: AppPlugin, close: () -> Unit) {
     val manager = app.plugins
     var picking by remember { mutableStateOf(false) }
     var sample by remember { mutableStateOf<Pair<Json, Json>?>(null) }

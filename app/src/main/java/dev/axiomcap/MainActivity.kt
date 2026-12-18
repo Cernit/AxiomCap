@@ -7,20 +7,16 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
+import androidx.core.view.WindowCompat
 import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.*
@@ -32,10 +28,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(0, 0),
-            navigationBarStyle = SystemBarStyle.light(0, 0),
-        )
+        enableEdgeToEdge()
         if (savedInstanceState == null) jump(intent)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -45,7 +38,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        setContent { MaterialTheme(colorScheme = dev.axiomcap.theme) { Workspace(app) } }
+        setContent {
+            WorkspaceTheme(app.appearance) { dark ->
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !dark
+                        isAppearanceLightNavigationBars = !dark
+                    }
+                }
+                Workspace(app)
+            }
+        }
     }
 
     override fun onResume() {
@@ -63,8 +66,7 @@ class MainActivity : ComponentActivity() {
             if (app.busy || app.debug != (requested == "off")) return
             app.selected = ""
             app.filterSession = ""
-            app.tab = 0
-            app.panel = null
+            app.tab = WorkspaceTab.CAPTURE
             app.quickAction = requested
             app.openQueue++
             return
@@ -78,44 +80,37 @@ class MainActivity : ComponentActivity() {
         if (!guard && !pending && !(app.debug && intent.getBooleanExtra("capture", false))) return
         app.selected = ""
         app.filterSession = ""
-        app.panel = if (guard) Panel.GUARD else null
-        app.tab = if (pending) 1 else 0
-        app.breakTab = 0
-        app.openChecks = app.debug && !pending && intent.getBooleanExtra("checks", false)
+        when {
+            guard || pending -> {
+                app.tab = WorkspaceTab.RULES
+                app.ruleTab = if (guard) RuleTab.GUARD else RuleTab.BREAKPOINTS
+                app.guardTab = 0
+            }
+            intent.getBooleanExtra("checks", false) -> {
+                app.tab = WorkspaceTab.ANALYSIS
+                app.analysisSource = ""
+                app.analysisTab = AnalysisTab.CHECKS
+            }
+            else -> app.tab = WorkspaceTab.CAPTURE
+        }
         app.openQueue++
     }
 }
 
-private enum class MethodView { PICKER, GUIDE }
-
 @Composable
 fun Workspace(app: CapApp) {
-    var captureMethod by rememberSaveable { mutableStateOf<MethodView?>(null) }
-    var pickTarget by rememberSaveable { mutableStateOf(false) }
-    var certificate by rememberSaveable { mutableStateOf(false) }
+    val nav = rememberWorkspaceNavigator(app)
     var next by rememberSaveable { mutableStateOf("") }
     var ask by remember { mutableStateOf("") }
     var rule by remember { mutableStateOf<Json?>(null) }
-    var filtering by remember { mutableStateOf(false) }
-    var analysis by rememberSaveable(app.viewedSession, app.openQueue) { mutableStateOf<AnalysisTool?>(null) }
-    var importing by rememberSaveable { mutableStateOf(false) }
-    val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var handledQueue by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(app.openQueue) {
         if (app.openQueue > 0 && handledQueue != app.openQueue) {
             handledQueue = app.openQueue
-            pickTarget = false
-            certificate = false
-            filtering = false
-            captureMethod = null
+            nav.reset()
             ask = ""
             rule = null
-            importing = false
             app.verifying = null
-            if (app.openChecks) {
-                analysis = AnalysisTool.CHECKS
-                app.openChecks = false
-            }
         }
     }
     val snack = remember { SnackbarHostState() }
@@ -189,121 +184,47 @@ fun Workspace(app: CapApp) {
         when {
             action == "off" && app.debug -> change("off")
             action != "debug" || app.debug -> Unit
-            !app.canStartCapture -> captureMethod = MethodView.PICKER
+            !app.canStartCapture -> nav.push(WorkspacePage.METHOD)
             app.reviewing -> ask = "restart"
             else -> change("debug")
         }
     }
-    fun openMethod() {
-        captureMethod = MethodView.PICKER
-    }
     fun add(draft: Json) {
         rule = draft
     }
-    fun importSample() {
-        importing = true
-    }
-    val history = app.filterSession.isNotEmpty()
-    val primary =
-        rule == null &&
-            app.panel == null &&
-            analysis == null &&
-            !filtering &&
-            app.selected.isEmpty() &&
-            app.verifying == null &&
-            !history
-    BackHandler(enabled = primary && app.tab != 0) { app.tab = 0 }
-    Box(Modifier.fillMaxSize().background(White).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    val primary = rule == null && app.verifying == null && !nav.active
+    BackHandler(enabled = primary && app.tab != WorkspaceTab.CAPTURE) { nav.navigate(WorkspaceTab.CAPTURE) }
+    Box(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val editing = rule != null || app.verifying != null
+        Box(if (editing) Modifier.clearAndSetSemantics {} else Modifier) {
+            WorkspacePages(nav, ::change, ::add)
+        }
         when {
             rule != null -> key(rule) { RuleEditor(app, rule!!, ::add) { rule = null } }
-            filtering -> FilterPage(app) { filtering = false }
             app.verifying != null -> RuleDetail(app, ::add) { app.verifying = null }
-            app.panel == Panel.GUARD -> Rules(app, ::change, ::add, guardPage = true)
-            app.panel == Panel.INTERCEPT -> SessionRules(app, ::add)
-            else -> {
-                val preview = app.selected.isNotEmpty()
-                // Keep the list and its exact scroll position alive behind the preview.
-                val covered = preview || analysis?.fullPage == true || captureMethod == MethodView.GUIDE
-                Box(if (covered) Modifier.clearAndSetSemantics {} else Modifier) {
-                    if (history)
-                        pages.SaveableStateProvider("history-" + app.filterSession) {
-                            Page(
-                                "会话记录",
-                                { app.filterSession = "" },
-                                action = {
-                                    HistorySaveAction(app)
-                                    AnalysisLink { analysis = AnalysisTool.MENU }
-                                },
-                            ) {
-                                Traffic(
-                                    app,
-                                    ::openMethod,
-                                    ::change,
-                                    { filtering = true },
-                                    ::importSample,
-                                    { analysis = it },
-                                    openCertificate = { certificate = true },
-                                )
-                            }
-                        }
-                    else
-                        Column(Modifier.fillMaxSize()) {
-                            Box(Modifier.weight(1f)) {
-                                pages.SaveableStateProvider(app.tab) {
-                                    when (app.tab) {
-                                        0 ->
-                                            Traffic(
-                                                app,
-                                                ::openMethod,
-                                                ::change,
-                                                { filtering = true },
-                                                ::importSample,
-                                                { analysis = it },
-                                                { pickTarget = true },
-                                                { certificate = true },
-                                            )
-                                        1 -> Rules(app, ::change, ::add)
-                                        2 -> Sessions(app, ::importSample)
-                                    }
-                                }
-                            }
-                            Navigation(app)
-                        }
-                }
-                analysis?.let { tool ->
-                    Box(if (preview) Modifier.clearAndSetSemantics {} else Modifier) {
-                        Analysis(app, tool) { analysis = it }
-                    }
-                }
-                if (preview)
-                    Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
-                        Detail(app, { certificate = true }, ::add)
-                    }
-                if (captureMethod == MethodView.GUIDE) Surface {
-                    CaptureMethodGuide(app.methodSetup.capabilities, app.debug, app.rootCoverage, ::openMethod)
-                }
-            }
+            !nav.extensions.active -> WorkspaceSheets(nav)
+        }
+        val bottomInset = when {
+            !primary -> 80
+            app.tab == WorkspaceTab.CAPTURE -> if (app.pending.isEmpty()) 134 else 178
+            app.pending.isNotEmpty() -> 118
+            else -> 74
         }
         SnackbarHost(
             snack,
-            Modifier.align(Alignment.BottomCenter).padding(bottom = if (primary) 74.dp else 80.dp),
+            Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset.dp),
         ) {
             Snackbar(
                 it,
                 containerColor = Ink,
-                contentColor = White,
-                actionColor = White,
+                contentColor = Paper,
+                actionColor = Paper,
                 shape = Soft,
             )
         }
     }
-    if (pickTarget) CaptureTargetPicker(app) { pickTarget = false }
-    if (captureMethod == MethodView.PICKER)
-        CaptureMethodSheet(app, compare = { captureMethod = MethodView.GUIDE }) { captureMethod = null }
-    if (certificate) CertificateSheet(app) { certificate = false }
-    if (importing) ImportSheet(app) { importing = false }
     if (ask == "restart")
-        Confirm("开始新抓包？", "当前记录可从会话历史继续查看。临时记录可能被新流量移出内存。", "开始抓包", { ask = "" }) {
+        Confirm("开始新抓包？", "当前记录可从「历史」继续查看。临时记录可能被新流量移出内存。", "开始抓包", { ask = "" }) {
             change("debug")
         }
     if (ask == "vpn")
@@ -336,49 +257,4 @@ fun Workspace(app: CapApp) {
         ) {
             app.stopCapture()
         }
-}
-
-@Composable
-private fun Navigation(app: CapApp) {
-    DividerLine(false)
-    HLine(Modifier.fillMaxWidth(), 0) {
-        listOf("抓包", "断点", "历史").forEachIndexed { i, title ->
-            val selected = app.tab == i
-            val color = if (selected) Active else Muted
-            Column(
-                Modifier.weight(1f)
-                    .selectable(selected, role = Role.Tab) { app.tab = i }
-                    .heightIn(min = 66.dp)
-                    .padding(top = 10.dp, bottom = 7.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box {
-                    IconLine(
-                        listOf(Glyph.Activity, Glyph.Break, Glyph.History)[i],
-                        color,
-                        24,
-                        if (selected) 2.45f else 1.75f,
-                    )
-                    if (i == 1 && app.pending.isNotEmpty())
-                        Box(
-                            Modifier.align(Alignment.TopEnd)
-                                .offset(13.dp, (-6).dp)
-                                .size(19.dp)
-                                .background(Active, CircleShape)
-                                .border(1.dp, White, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Label(
-                                app.pending.size.toString(),
-                                size = 10,
-                                color = White,
-                                bold = true,
-                            )
-                        }
-                }
-                Gap(3)
-                Label(title, size = 13, color = color, bold = selected)
-            }
-        }
-    }
 }

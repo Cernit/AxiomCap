@@ -217,7 +217,7 @@ internal fun TargetScopePage(app: CapApp, close: () -> Unit, use: () -> Unit) {
                 DividerLine(false)
             }
             if (scope.rules.isEmpty()) item {
-                Empty(Glyph.ListFilter, "尚未添加范围规则", "从站点地图或请求预览添加，也可以在这里填写主机、端口和路径。") {
+                Empty(Glyph.ListFilter, "尚未添加范围规则", "从站点地图或请求详情添加，也可以在这里填写主机、端口和路径。") {
                     Act("添加范围规则", style = Style.Alt) { edit = -1 }
                 }
             }

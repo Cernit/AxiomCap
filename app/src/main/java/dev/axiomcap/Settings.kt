@@ -43,7 +43,7 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
     }
     Sheet("抓包方式", close) {
         if (app.debug) Note("正在抓包。当前会话使用${app.captureSetup.backendLabel}，停止抓包后可切换。")
-        Section("底层方式") { Link("对比与建议", Active, Glyph.Compare, compare) }
+        Section("底层方式") { Link("对比与建议", Muted, Glyph.Columns2, compare) }
         Mode(
             Backend.VPN.label,
             "无需 Root，占用系统 VPN。支持 HTTP/1.x、HTTP/2 和 HTTP/3。",
@@ -196,11 +196,11 @@ private fun Mode(
             Label(description, size = 13, color = Muted)
         }
         when {
-            on -> IconLine(Glyph.CircleCheck, Active, 20)
+            on -> IconLine(Glyph.CircleCheck, Ink, 20)
             else ->
                 Box(
                     Modifier.size(20.dp)
-                        .border(1.5.dp, if (enabled) Dim else Line, CircleShape)
+                        .border(1.5.dp, if (enabled) Faint else Line, CircleShape)
                 )
         }
     }
@@ -211,24 +211,25 @@ fun validDomain(s: String) =
     Patterns.DOMAIN_NAME.matcher(s).matches() && !InetAddresses.isNumericAddress(s)
 
 @Composable
-fun AppIcon(id: String) {
+fun AppIcon(id: String, size: Int = 41) {
     val pm = LocalContext.current.packageManager
     val bitmap by
         produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, id) {
+            value = null
             if (id != "")
                 value =
                     withContext(Dispatchers.IO) {
-                        runCatching { pm.getApplicationIcon(id).toBitmap(108, 108).asImageBitmap() }
+                        runCatching { pm.getApplicationIcon(id).toBitmap(144, 144).asImageBitmap() }
                             .getOrNull()
                     }
         }
     Box(
-        Modifier.size(41.dp).clip(RoundedCornerShape(11.dp)).background(Shade),
+        Modifier.size(size.dp).clip(RoundedCornerShape(28)).background(if (id.isEmpty()) Sky else Base),
         contentAlignment = Alignment.Center,
     ) {
         val icon = bitmap
         if (icon != null) Image(icon, null, Modifier.fillMaxSize())
-        else IconLine(if (id == "") Glyph.LayoutGrid else Glyph.Package, Body, 23)
+        else IconLine(if (id == "") Glyph.LayoutGrid else Glyph.Package, if (id.isEmpty()) Blue else Muted, size * 55 / 100)
     }
 }
 
@@ -371,11 +372,11 @@ fun AppPicker(
                     Box(
                         Modifier.size(19.dp)
                             .clip(shape)
-                            .background(if (on) if (all) Dim else Ink else White)
+                            .background(if (on) if (all) Dim else Ink else Paper)
                             .border(1.5.dp, if (on && !all) Ink else Dim, shape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (on) IconLine(Glyph.Check, White, 14, 3f)
+                        if (on) IconLine(Glyph.Check, Paper, 14, 3f)
                     }
                 }
                 HorizontalDivider(Modifier.padding(start = 75.dp, end = 20.dp), color = Hair)

@@ -31,7 +31,7 @@ class PluginTest {
                 app.session = ""
                 app.filterSession = ""
                 app.selected = ""
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
             }
         }
         assumeTrue("Requires an emulator with no scripts or plugins", isolated)
@@ -61,8 +61,8 @@ class PluginTest {
     }
 
     private fun openPlugins() {
-        ui.onNodeWithContentDescription("更多操作").performClick()
-        tap("扩展中心")
+        tap("工具")
+        tap("已安装")
     }
 
     private fun install(asset: String): AppPlugin {
@@ -127,7 +127,7 @@ class PluginTest {
         tap("卸载插件")
         waitFor("卸载插件？")
         ui.onAllNodesWithText("卸载插件").onLast().performSemanticsAction(SemanticsActions.OnClick)
-        waitFor("还没有扩展")
+        waitFor("还没有插件", true)
         assertTrue(app.plugins.items.isEmpty())
     }
 
@@ -183,7 +183,7 @@ class PluginTest {
             tap("确认启用")
             ui.waitUntil(5000) { app.plugins.network != null }
             back()
-            back()
+            tap("抓包")
             waitFor("下次抓包模拟 · 1500 ± 300 ms")
             // Only start the engine's loopback listener. No root or traffic redirection.
             ui.runOnIdle {
@@ -301,7 +301,7 @@ class PluginTest {
         assertEquals(before, Bridge.invoke("detail", "ID" to ref.str("ID")).toString())
         assertFalse(business.pkg.call("events").toString().contains("sold out"))
         ui.runOnIdle { app.selected = "" }
-        tap("分析")
+        tap("分析此会话")
         tap("插件工具")
         tap("域名耗时统计")
         waitFor("HTTP · 1 个主机")
@@ -318,15 +318,15 @@ class PluginTest {
     fun independentToolsAndDecoderSteps() {
         val tools = install("json-tools")
         install("mock")
-        openPlugins()
         tap("工具")
+        tap("工具箱")
+        tap("插件工具")
         tap("提取 JSON 字段")
         tap("运行")
         waitFor("items.0.name")
         waitFor("Lime", true)
         ui.onNodeWithContentDescription("返回").performClick()
         ui.onNodeWithContentDescription("返回").performClick()
-        ui.onNodeWithContentDescription("更多操作").performClick()
         tap("编解码")
         ui.onNodeWithContentDescription("输入或粘贴文本").performTextReplacement("\"{\\\"item\\\":4}\"")
         tap("多层 JSON")
@@ -400,7 +400,7 @@ class PluginTest {
             assertFalse(app.config("guard").has("RewriteOrder"))
             assertFalse(app.config("off").has("RewriteOrder"))
         }
-        tap("我的扩展")
+        ui.onNodeWithContentDescription("返回").performClick()
         ui.onNodeWithContentDescription("启用 Mock 响应").performSemanticsAction(SemanticsActions.OnClick)
         ui.waitUntil(8000) { app.plugins.enabled.none { it.extensionKey == mock.extensionKey } }
         ui.onNodeWithText("调整").assertDoesNotExist()
@@ -422,7 +422,8 @@ class PluginTest {
         val script = UserScript(id = "example", name = "库存", enabled = true, method = "GET",
             host = "shop.example.test", path = "/v2/items", source = "response.status = 201")
         ui.runOnIdle { app.updateScripts(listOf(script)) }
-        openPlugins()
+        tap("规则")
+        tap("改写")
         tap("库存")
         tap("生成插件")
         waitFor("导出插件")

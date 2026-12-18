@@ -48,7 +48,7 @@ private fun RecordSelection(app: CapApp, close: () -> Unit, compare: (String, St
             Act("对比", Modifier.weight(.8f), Style.Alt, canCompare, size = 14) {
                 compare(selected[0], selected[1])
             }
-            Act("导出 HAR", Modifier.weight(1.2f), enabled = ready && chosen.any(Json::http), size = 14) {
+            Act("导出", Modifier.weight(1.2f), enabled = ready, size = 14) {
                 exporting = true
             }
         }
@@ -120,13 +120,13 @@ private fun RecordSelection(app: CapApp, close: () -> Unit, compare: (String, St
             if (!ready) Note("部分记录已移出内存，请返回重新选择。", true)
         }
     }
-    if (exporting) HarExportSheet(app, session, close = { exporting = false }, selectedIds = selected)
+    if (exporting) RecordExportSheet(app, session, chosen) { exporting = false }
 }
 
 @Composable
 private fun SelectionRow(row: Json, selected: Boolean, slot: String, toggle: (Boolean) -> Unit) {
     HLine(
-        Modifier.fillMaxWidth().background(if (selected) Wash else White).recordMark(row)
+        Modifier.fillMaxWidth().background(if (selected) Wash else Paper).recordMark(row)
             .toggleable(selected, role = Role.Checkbox, onValueChange = toggle)
             .gutter().padding(vertical = 10.dp),
         space = 12,
@@ -134,7 +134,7 @@ private fun SelectionRow(row: Json, selected: Boolean, slot: String, toggle: (Bo
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
             if (slot.isEmpty()) Checkbox(selected, null)
             else Box(Modifier.fillMaxSize().background(Ink, Soft), contentAlignment = Alignment.Center) {
-                Label(slot, color = White, bold = true, mono = true)
+                Label(slot, color = Paper, bold = true, mono = true)
             }
         }
         Column(Modifier.weight(1f)) {

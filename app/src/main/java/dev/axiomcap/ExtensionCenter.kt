@@ -8,40 +8,160 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
-private enum class ExtensionTab(val title: String) {
-    MINE("我的扩展"), ORDER("改写顺序"), LIBRARY("插件库"), TOOLS("工具")
+internal enum class ExtensionPage { NONE, TRIAL, REWRITES, INSTALLED, LIBRARY, TOOLS, ORDER }
+
+internal enum class PacketSource { CHOOSE, RECORD }
+
+@Stable
+internal class ExtensionState(val app: CapApp) {
+    var page by mutableStateOf(ExtensionPage.NONE)
+    var selected by mutableStateOf("")
+    var stage by mutableStateOf<RewriteStage?>(null)
+    var focus by mutableStateOf("")
+    var sample by mutableStateOf("")
+    var packetSource by mutableStateOf<PacketSource?>(null)
+    var enabling by mutableStateOf("")
+    var bundle by mutableStateOf("")
+    var shortcut by mutableStateOf("")
+    var candidate by mutableStateOf<PluginCandidate?>(null)
+    var importing by mutableStateOf(false)
+    var sources by mutableStateOf(false)
+    var tool by mutableStateOf("")
+    val fullScreen get() = page != ExtensionPage.NONE || selected.isNotEmpty() ||
+        candidate != null || sources || tool.isNotEmpty()
+    val active get() = fullScreen || packetSource != null || bundle.isNotEmpty() || importing || enabling.isNotEmpty()
+
+    fun reset() {
+        page = ExtensionPage.NONE
+        selected = ""
+        focus = ""
+        stage = null
+        sample = ""
+        packetSource = null
+        enabling = ""
+        bundle = ""
+        shortcut = ""
+        candidate = null
+        importing = false
+        sources = false
+        tool = ""
+    }
+
+    fun quickRewrite() {
+        if (app.rows.any { it.str("Method").isNotBlank() }) packetSource = PacketSource.CHOOSE
+        else create("quick")
+    }
+
+    fun create(mode: String, recordId: String = "") {
+        packetSource = null
+        if (app.scripts.size >= MAX_SCRIPTS) {
+            app.message = "改包和脚本已达 $MAX_SCRIPTS 项，请先删除不需要的项目"
+        } else {
+            sample = recordId
+            selected = mode
+        }
+    }
+
+    fun order(phase: RewriteStage? = null, key: String = "") {
+        selected = ""
+        focus = key
+        stage = phase
+        page = ExtensionPage.ORDER
+    }
+
+    fun bundled(name: String) { bundle = name }
+    fun tools() { page = ExtensionPage.TOOLS }
+    fun importPlugin() { if (!app.plugins.busy) importing = true }
+    fun open(key: String) {
+        focus = key
+        selected = key
+    }
+    fun toggle(plugin: AppPlugin) {
+        if (plugin.enabled) app.plugins.change(plugin.pkg, "disable") else enabling = plugin.extensionKey
+    }
+    fun update(script: UserScript, enabled: Boolean) {
+        if (!app.busy) app.updateScripts(app.scripts.map { if (it.id == script.id) it.copy(enabled = enabled) else it })
+    }
+    fun choose(pkg: PluginCandidate) {
+        val installed = app.plugins.items.find { it.pkg.digest == pkg.pkg.digest }
+        if (installed != null) open(installed.extensionKey) else candidate = pkg
+    }
 }
 
 @Composable
+internal fun rememberExtensions(app: CapApp, initial: ExtensionState.() -> Unit = {}): ExtensionState =
+    rememberSaveable(saver = listSaver(
+        save = { s: ExtensionState ->
+            listOf(s.page.name, s.selected, s.focus, s.stage?.name.orEmpty(), s.sample,
+                s.bundle, s.shortcut, s.sources.toString(), s.tool, s.packetSource?.name.orEmpty())
+        },
+        restore = { saved ->
+            ExtensionState(app).apply {
+                page = ExtensionPage.valueOf(saved[0])
+                selected = saved[1]
+                focus = saved[2]
+                stage = saved[3].takeIf { it.isNotEmpty() }?.let(RewriteStage::valueOf)
+                sample = saved[4]
+                bundle = saved[5]
+                shortcut = saved[6]
+                sources = saved[7].toBoolean()
+                tool = saved[8]
+                packetSource = saved[9].takeIf { it.isNotEmpty() }?.let(PacketSource::valueOf)
+            }
+        },
+    )) { ExtensionState(app).apply(initial) }
+
+@Composable
+internal fun Tools(nav: WorkspaceNavigator) {
+    val app = nav.app
+    val state = nav.extensions
+    val tabs = rememberSaveableStateHolder()
+    Column(Modifier.fillMaxSize()) {
+        AppBar("工具") {
+            TinyButton(Glyph.PackagePlus, "导入插件") { nav.launch(Feature.IMPORT_PLUGIN) }
+            MoreButton { nav.push(WorkspacePage.MORE) }
+        }
+        Tabs(ToolsTab.entries.map { it.title }, app.toolsTab.ordinal) { app.toolsTab = ToolsTab.entries[it] }
+        if (app.plugins.busy || state.importing || state.bundle.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+        tabs.SaveableStateProvider(app.toolsTab.name) {
+            when (app.toolsTab) {
+                ToolsTab.BOX -> Toolbox(app, nav::launch)
+                ToolsTab.CATALOG -> PluginLibrary(app, { state.sources = true }, null, state::choose)
+                ToolsTab.INSTALLED -> InstalledPlugins(state) { app.toolsTab = ToolsTab.CATALOG }
+            }
+        }
+    }
+}
+
+// A detail can supply a specific exchange without changing the workspace's current page.
+@Composable
 internal fun ExtensionCenter(
-    app: CapApp,
-    record: Json? = null,
-    response: Boolean = true,
-    startQuick: Boolean = false,
-    startTools: Boolean = false,
-    startLibrary: Boolean = false,
-    close: () -> Unit,
+    app: CapApp, record: Json? = null, response: Boolean = true, startQuick: Boolean = false,
+    startLibrary: Boolean = false, close: () -> Unit,
 ) {
+    val state = rememberExtensions(app) {
+        when {
+            startQuick -> create("quick")
+            record != null -> page = ExtensionPage.TRIAL
+            startLibrary -> page = ExtensionPage.LIBRARY
+            else -> page = ExtensionPage.INSTALLED
+        }
+    }
+    if (!state.active) LaunchedEffect(Unit) { close() }
+    ExtensionFlow(state, record, response)
+}
+
+@Composable
+internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response: Boolean = true) = with(state) {
     val manager = app.plugins
-    var tab by rememberSaveable { mutableStateOf(if (startLibrary) ExtensionTab.LIBRARY else if (startTools) ExtensionTab.TOOLS else ExtensionTab.MINE) }
-    var stage by rememberSaveable { mutableStateOf<RewriteStage?>(null) }
-    var creating by rememberSaveable { mutableStateOf(false) }
-    var direct by rememberSaveable { mutableStateOf(startQuick && app.scripts.size < MAX_SCRIPTS) }
-    var testing by rememberSaveable { mutableStateOf(record != null && !startQuick) }
-    var focus by rememberSaveable { mutableStateOf("") }
-    var selected by rememberSaveable { mutableStateOf("") }
-    var sources by rememberSaveable { mutableStateOf(false) }
-    var tool by rememberSaveable { mutableStateOf("") }
-    var candidate by remember { mutableStateOf<PluginCandidate?>(null) }
-    var enabling by remember { mutableStateOf("") }
-    var importing by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        importing = false
         if (uri != null) {
             importing = true
             app.work {
@@ -56,100 +176,118 @@ internal fun ExtensionCenter(
             }
         }
     }
-    fun importPlugin() {
-        creating = false
-        if (!manager.busy && !importing) picker.launch(arrayOf("*/*"))
+    if (importing) LaunchedEffect(Unit) { picker.launch(arrayOf("*/*")) }
+    if (bundle.isNotEmpty()) LaunchedEffect(bundle) {
+        val name = bundle
+        try {
+            manager.awaitReady()
+            val pkg = withContext(Dispatchers.IO) {
+                app.assets.open("plugins/$name.axplugin").use { inspectPlugin(it.boundedBytes()) }
+            }
+            val installed = manager.items.find { it.pkg.id == pkg.pkg.id }
+            // A replacement with the same ID may expose different fields or permissions.
+            if (installed == null || installed.pkg.digest == pkg.pkg.digest) shortcut = name
+            if (installed == null) candidate = pkg else open(installed.extensionKey)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { app.message = e.message ?: "无法读取内置插件" }
+        finally { if (bundle == name) bundle = "" }
     }
-    fun newScript(mode: String) {
-        creating = false
-        if (app.scripts.size >= MAX_SCRIPTS) app.message = "改包和脚本已达 $MAX_SCRIPTS 项，请先删除不需要的项目"
-        else selected = mode
+    when (packetSource) {
+        PacketSource.CHOOSE -> Sheet("快速改包", { packetSource = null }) {
+            Setting("从请求记录填入", Glyph.FileInput, "已加载的 HTTP 记录") { packetSource = PacketSource.RECORD }
+            DividerLine()
+            Setting("手动填写", Glyph.SquarePen, "从内置样本开始") { create("quick") }
+        }
+        PacketSource.RECORD -> ScriptSamples(app, { packetSource = PacketSource.CHOOSE }, "选择原始记录") {
+            create("quick", it)
+        }
+        null -> Unit
     }
-    fun toggle(script: UserScript, on: Boolean) {
-        if (!app.busy) app.updateScripts(app.scripts.map { if (it.id == script.id) it.copy(enabled = on) else it })
+    val source = record ?: sample.takeIf { it.isNotEmpty() }?.let { id ->
+        app.rows.firstOrNull { it.str("ID") == id }
     }
-    fun togglePlugin(plugin: AppPlugin) {
-        if (plugin.enabled) manager.change(plugin.pkg, "disable") else enabling = plugin.extensionKey
-    }
-    fun open(key: String) {
-        focus = key
-        selected = key
-    }
-    fun showMine() {
-        if (direct || selected in listOf("js", "quick", "rules")) focus = app.scripts.lastOrNull()?.extensionKey.orEmpty()
-        direct = false
-        testing = false
-        selected = ""
-        tab = ExtensionTab.MINE
-    }
-    fun showOrder(phase: RewriteStage, key: String) {
-        selected = ""
-        focus = key
-        stage = phase
-        tab = ExtensionTab.ORDER
-    }
-    val script = when (if (direct) "quick" else selected) {
-        "quick" -> packetDraft(record, response)
-        "rules" -> UserScript.draft(record, response).copy(source = "", changes = listOf(Rewrite()))
-        "js" -> UserScript.draft(record, response)
+    val script = when (selected) {
+        "quick" -> packetDraft(source, response)
+        "rules" -> UserScript.draft(source, response).copy(source = "", changes = listOf(Rewrite()))
+        "js" -> UserScript.draft(source, response)
         else -> app.scripts.find { it.extensionKey == selected }
     }
     val detail = manager.items.find { it.extensionKey == selected }
     val currentTool = manager.tools.find { it.key == tool }
     val preview = candidate
     val plan = app.rewritePlan
+    fun back() {
+        selected = ""
+        sample = ""
+        shortcut = ""
+    }
     when {
         currentTool != null -> PluginActionPage(app, currentTool) { tool = "" }
         preview != null -> {
             val export = if (script != null) rememberPluginWriter(app, "application/octet-stream") { preview.data } else null
-            InstallPreview(manager, preview, export, { candidate = null }) {
+            InstallPreview(manager, preview, export, { candidate = null; shortcut = "" }) {
                 candidate = null
                 sources = false
-                showMine()
+                if (page == ExtensionPage.LIBRARY) page = ExtensionPage.INSTALLED
+                else if (app.tab == WorkspaceTab.TOOLS && app.toolsTab == ToolsTab.CATALOG) app.toolsTab = ToolsTab.INSTALLED
                 open("plugin:${preview.pkg.id}")
             }
         }
-        sources -> PluginSources(app, { sources = false }) { candidate = it }
+        sources -> PluginSources(app, { sources = false }, ::choose)
         detail != null -> key(detail.pkg.digest) {
-            PluginDetail(app, detail, { togglePlugin(detail) }, ::showOrder) { selected = "" }
+            when (shortcut) {
+                "weak-network" -> NetworkSettings(app, detail, { shortcut = "" }, ::back)
+                "local-mock" -> PluginSettings(app, detail) { shortcut = "" }
+                else -> PluginDetail(app, detail, { toggle(detail) }, ::order, ::back)
+            }
         }
         script != null -> {
-            fun cancel() { if (direct) close() else selected = "" }
-            if (script.plugin != null) PacketEditor(app, script, record?.str("ID"), ::cancel, ::showMine)
-            else ScriptEditor(app, script, record?.str("ID").orEmpty(), ::cancel, ::showMine) { candidate = it }
+            fun saved() {
+                focus = if (selected in listOf("js", "quick", "rules"))
+                    app.scripts.lastOrNull()?.extensionKey.orEmpty() else selected
+                back()
+                if (record != null) page = ExtensionPage.REWRITES
+                else if (page == ExtensionPage.NONE) {
+                    app.tab = WorkspaceTab.RULES
+                    app.ruleTab = RuleTab.REWRITES
+                }
+            }
+            if (script.plugin != null)
+                PacketEditor(app, script, source?.str("ID") ?: sample.ifEmpty { null }, ::back, ::saved)
+            else ScriptEditor(app, script, source?.str("ID").orEmpty(), ::back, ::saved) { candidate = it }
         }
-        testing && record != null -> Page("用脚本试跑", close) {
+        selected.isNotEmpty() || tool.isNotEmpty() -> LaunchedEffect(selected, tool) {
+            manager.awaitReady()
+            if (manager.items.none { it.extensionKey == selected } && manager.tools.none { it.key == tool }) {
+                back()
+                tool = ""
+            }
+        }
+        page == ExtensionPage.TRIAL && record != null -> Page("用脚本试跑", ::reset) {
             Scroll {
                 InfoRow("试跑记录 " + app.number(record), record.title(), mono = true)
                 if (app.rows.none { it.str("ID") == record.str("ID") })
                     Note("记录已移出内存，请在编辑器中重新选择试跑数据。", true)
                 else Note("使用原始报文的副本试跑，不会发送请求。")
-                CreateActions(::newScript)
+                CreateActions(::create)
                 if (app.scripts.isNotEmpty()) Section("使用已有改写")
-                app.scripts.forEach { item ->
-                    InfoRow(item.name, item.phase) { open(item.extensionKey) }
-                }
+                app.scripts.forEach { item -> InfoRow(item.name, item.phase) { open(item.extensionKey) } }
             }
         }
-        else -> Page("扩展中心", close, action = {
-            if (tab == ExtensionTab.LIBRARY) Link("导入", icon = Glyph.Import, click = ::importPlugin)
-            else Link("新建", icon = Glyph.Plus) { creating = true }
+        page == ExtensionPage.REWRITES -> Page("改写", ::reset) { RewriteWorkspace(state) }
+        page == ExtensionPage.ORDER -> Page("改写顺序", ::reset) {
+            RewriteOrderView(app, stage, focus, { stage = it }, ::open)
+        }
+        page == ExtensionPage.LIBRARY || page == ExtensionPage.INSTALLED -> Page("插件管理", ::reset, action = {
+            Link("导入", icon = Glyph.Import, click = ::importPlugin)
         }) {
-            Tabs(ExtensionTab.entries.map { it.title }, tab.ordinal) { tab = ExtensionTab.entries[it] }
-            if (manager.busy || importing) LinearProgressIndicator(Modifier.fillMaxWidth())
-            when (tab) {
-                ExtensionTab.MINE -> MyExtensions(app, focus, ::open, ::showOrder,
-                    { if (it.enabled) toggle(it, false) else enabling = it.extensionKey },
-                    ::togglePlugin, ::newScript, { tab = ExtensionTab.LIBRARY })
-                ExtensionTab.ORDER -> RewriteOrderView(app, stage, focus, { stage = it }, ::open)
-                ExtensionTab.LIBRARY -> PluginLibrary(app, { sources = true }, if (startLibrary) "passive" else null) { candidate = it }
-                ExtensionTab.TOOLS -> PluginTools(app) { tool = it.key }
+            Tabs(listOf("插件库", "已安装"), if (page == ExtensionPage.LIBRARY) 0 else 1) {
+                page = if (it == 0) ExtensionPage.LIBRARY else ExtensionPage.INSTALLED
             }
+            if (page == ExtensionPage.LIBRARY) PluginLibrary(app, { sources = true }, "passive", ::choose)
+            else InstalledPlugins(state) { page = ExtensionPage.LIBRARY }
         }
-    }
-    if (creating) Sheet("新建扩展", { creating = false }) {
-        CreateActions(::newScript)
-        InfoRow("导入插件", ".axplugin 文件", icon = Glyph.Import, click = ::importPlugin)
+        page == ExtensionPage.TOOLS -> Page("插件工具", ::reset) { PluginTools(app) { tool = it.key } }
     }
     app.scripts.find { it.extensionKey == enabling }?.let { item ->
         val visual = item.plugin != null || item.quick
@@ -165,7 +303,7 @@ internal fun ExtensionCenter(
                 if (item.quick) Label(item.changes.joinToString(" → ") { it.kind.title }, color = Body)
                 EnableWarnings(plan, item.extensionKey)
             },
-        ) { toggle(item, true) }
+        ) { update(item, true) }
     }
     manager.items.find { it.extensionKey == enabling }?.let { p ->
         if (p.pkg.shapesNetwork) NetworkConfirmation(app, p) { enabling = "" }
@@ -196,49 +334,91 @@ private fun EnableWarnings(plan: RewritePlan, key: String) {
 }
 
 @Composable
-private fun MyExtensions(
-    app: CapApp, focus: String, select: (String) -> Unit, order: (RewriteStage, String) -> Unit,
-    toggle: (UserScript) -> Unit, togglePlugin: (AppPlugin) -> Unit,
-    create: (String) -> Unit, library: () -> Unit,
-) {
+private fun InstalledPlugins(state: ExtensionState, library: () -> Unit) {
+    val app = state.app
     val plugins = app.plugins.items
-    val count = app.scripts.size + plugins.size
-    val controls = app.targetBackend("debug").controlsTraffic
-    val plan = app.rewritePlan
     Scroll {
-        if (count == 0) {
-            Section("还没有扩展")
-            CreateActions(create)
-            InfoRow("浏览插件库", "安装现成的工具", icon = Glyph.Package, click = library)
-            Note("新建或安装后默认关闭，你可以先试跑或查看源码。")
-            return@Scroll
+        Section("已安装插件", "已启用 ${app.plugins.enabled.size} / ${plugins.size}") {
+            Link("浏览插件库", Active, Glyph.PackagePlus, library)
         }
-        Section("全部", "已启用 ${app.enabledExtensionCount} / $count")
-        if (app.scripts.size >= MAX_SCRIPTS) Note("改包和脚本已达 $MAX_SCRIPTS 项，删除后可继续新建。", true)
-        if (!controls && plan.stages.values.any { it.isNotEmpty() })
-            Note("eBPF 旁路只读，自动改写仅在本地 VPN 或 Root 透明代理抓包时生效。", true)
-        app.scripts.forEach { item ->
-            ExtensionRow(item.extensionKey, item.name, item.enabled, !app.busy, plan, focus, select, order, { toggle(item) }) {
-                HLine(space = 12) {
-                    Box(Modifier.size(42.dp).clip(Soft).background(if (item.enabled) Wash else Base), Alignment.Center) {
-                        IconLine(when {
-                            item.plugin != null -> Glyph.Pencil
-                            item.quick -> Glyph.ListFilter
-                            else -> Glyph.Code
-                        }, if (item.enabled) Active else Body)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Label(item.name, size = 16, bold = true, lines = 2)
-                        Gap(4)
-                        Label("${item.kindTitle} · ${item.phase}", size = 13, color = if (item.enabled) Active else Muted)
-                    }
+        if (plugins.isEmpty()) Note("还没有插件。可从插件库安装，也可导入本地 .axplugin 文件。")
+        plugins.forEach { item ->
+            ExtensionRow(item.extensionKey, item.pkg.name, item.enabled, !app.plugins.busy, app.rewritePlan,
+                state.focus, state::open, state::order, { state.toggle(item) }) {
+                PluginIdentity(item.pkg, Modifier.fillMaxWidth(), item.enabled)
+            }
+        }
+        // A plugin earlier in the order can shadow a script shown on the Rules tab.
+        val plan = app.rewritePlan
+        val pluginKeys = plugins.map { it.extensionKey }.toSet()
+        for ((stage, entries) in plan.stages) {
+            entries.forEachIndexed { index, entry ->
+                if (entry.key !in pluginKeys && entries.take(index).any {
+                    it.enabled && it.key in pluginKeys && it.scope.overlaps(entry.scope)
+                }) plan.warning(stage, entry.key)?.let { warning ->
+                    Notice("${entry.name} · $warning", Tone.GOLD, Glyph.TriangleAlert) { state.order(stage, entry.key) }
                 }
             }
         }
-        plugins.forEach { item ->
-            ExtensionRow(item.extensionKey, item.pkg.name, item.enabled, !app.plugins.busy, plan, focus, select, order,
-                { togglePlugin(item) }) {
-                PluginIdentity(item.pkg, Modifier.fillMaxWidth(), item.enabled)
+        if (app.plugins.tools.isNotEmpty()) InfoRow("插件工具", "${app.plugins.tools.size} 项", icon = Glyph.LayoutGrid, click = state::tools)
+    }
+}
+
+@Composable
+internal fun RewriteWorkspace(state: ExtensionState) {
+    val app = state.app
+    val plan = app.rewritePlan
+    val plugins = app.plugins.items.filter { it.pkg.rewrites || "responders" in it.pkg.kinds }
+    Scroll {
+        Section("新建改写")
+        GroupCard {
+            Setting("快速改包", Glyph.SquarePen, subtitle = "修改请求或响应", tone = Tone.ORANGE,
+                onClick = state::quickRewrite)
+            DividerLine()
+            Setting("按规则改写", Glyph.ListFilter, "匹配并替换") { state.create("rules") }
+            DividerLine()
+            Setting("新建脚本", Glyph.FileCode2, "JavaScript") { state.create("js") }
+        }
+        val count = app.scripts.size
+        Section("我的改写", if (count > 0) "已启用 ${app.scripts.count { it.enabled }} / $count" else "") {
+            Link("调整顺序", icon = Glyph.ArrowUpDown) { state.order() }
+        }
+        if (app.scripts.size >= MAX_SCRIPTS) Note("改包和脚本已达 $MAX_SCRIPTS 项，删除后可继续新建。", true)
+        if (!app.targetBackend("debug").controlsTraffic && plan.stages.values.any { it.isNotEmpty() })
+            Note("eBPF 旁路只读，自动改写仅在本地 VPN 或 Root 透明代理抓包时生效。", true)
+        if (app.scripts.isEmpty()) Note("还没有改写。新建后默认关闭，可以先用报文副本试跑。")
+        else GroupCard {
+            app.scripts.forEachIndexed { index, item ->
+                if (index > 0) DividerLine()
+                HLine(Modifier.rowAnchor(item.extensionKey == state.focus).fillMaxWidth().clickable {
+                    state.open(item.extensionKey)
+                }.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        HLine {
+                            Label(item.name, Modifier.weight(1f, false), 15, bold = true, lines = 2)
+                            Tag(item.phase)
+                        }
+                        Gap(4)
+                        Label(item.scope, size = 13, color = Muted, mono = true, lines = 2)
+                    }
+                    Toggle(item.enabled, "启用 ${item.name}", !app.busy) {
+                        if (item.enabled) state.update(item, false) else state.enabling = item.extensionKey
+                    }
+                }
+                RewriteWarnings(plan, item.extensionKey, state::order)
+            }
+        }
+        Section("相关插件")
+        GroupCard {
+            Setting("本地 Mock", Glyph.FlaskConical, "设置与范围") { state.bundled("local-mock") }
+            plugins.forEach { plugin ->
+                if (plugin.pkg.id != "dev.axiomcap.local-mock") {
+                    DividerLine()
+                    Setting(plugin.pkg.name, Glyph.Puzzle, if (plugin.enabled) "已启用" else "已停用") {
+                        state.open(plugin.extensionKey)
+                    }
+                }
+                RewriteWarnings(plan, plugin.extensionKey, state::order)
             }
         }
     }

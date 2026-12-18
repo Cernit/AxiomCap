@@ -117,7 +117,7 @@ internal fun PacketEditor(
         val entries = app.scripts
         app.updateScripts(if (creating) entries + next else entries.map { if (it.id == next.id) next else it })
         close()
-        app.message = if (next.enabled) "已保存改包" else "已保存到扩展中心，启用后生效"
+        app.message = if (next.enabled) "已保存改包" else "已保存到「规则 → 改写」，启用后生效"
     }
     fun back() {
         if (script == initial) cancel() else confirm = "discard"

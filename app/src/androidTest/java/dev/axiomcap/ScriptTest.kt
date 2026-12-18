@@ -34,7 +34,7 @@ class ScriptTest {
             app.configure(setup.copy(backend = "vpn"))
             app.selected = ""
             app.filterSession = ""
-            app.tab = 0
+            app.tab = WorkspaceTab.CAPTURE
             app.session = ""
         }
     }
@@ -64,8 +64,8 @@ class ScriptTest {
     }
 
     private fun create() {
-        ui.onNodeWithContentDescription("更多操作").performClick()
-        tap("扩展中心")
+        tap("规则")
+        tap("改写")
         tap("新建脚本")
     }
 
@@ -80,7 +80,7 @@ class ScriptTest {
 
     @Test
     fun packetPluginKeepsBothTabsAndReopensOnlyEdits() {
-        ui.onNodeWithContentDescription("更多操作").performClick()
+        tap("工具")
         tap("快速改包")
         waitFor("Pine")
         assertHeaderAboveBody("content-type")
@@ -162,7 +162,7 @@ class ScriptTest {
                 app.selected = ref.str("ID")
             }
         }
-        waitFor("请求预览")
+        waitFor("请求详情")
         tap("请求")
         ui.onNodeWithContentDescription("更多操作").performClick()
         tap("快速改包")
@@ -205,8 +205,8 @@ class ScriptTest {
 
     @Test
     fun ruleRewritePicksFieldsAndPersistsEditableSteps() {
-        ui.onNodeWithContentDescription("更多操作").performClick()
-        tap("扩展中心")
+        tap("规则")
+        tap("改写")
         tap("按规则改写")
         ui.onNodeWithContentDescription("脚本代码").assertDoesNotExist()
         ui.onNodeWithContentDescription("改包名称（可选）").performTextReplacement("库存测试")
@@ -271,7 +271,7 @@ class ScriptTest {
                 app.selected = ref.str("ID")
             }
         }
-        waitFor("请求预览")
+        waitFor("请求详情")
         tap("请求")
         ui.onNodeWithContentDescription("更多操作").performClick()
         tap("用脚本试跑")
@@ -354,8 +354,8 @@ class ScriptTest {
         tap("改动库存")
         tap("删除")
         waitFor("删除脚本？")
-        ui.onNode(hasText("删除") and hasAnyAncestor(isDialog())).performClick()
-        waitFor("还没有扩展")
+        ui.onAllNodesWithText("删除").onLast().performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("还没有改写")
         ui.runOnIdle { assertTrue(app.readScripts().isEmpty()) }
     }
 
@@ -422,13 +422,12 @@ class ScriptTest {
         tap("继续编辑")
         tap("保存脚本")
         waitFor("已启用 0 / 1")
-        tap("新建")
         tap("新建脚本")
         tap("请求发送前")
         ui.onNodeWithContentDescription("脚本名称").performTextReplacement("第二份")
         tap("保存脚本")
         waitFor("已启用 0 / 2")
-        tap("改写顺序")
+        tap("调整顺序")
         ui.onNodeWithContentDescription("上移 第二份").performClick()
         ui.runOnIdle {
             val entries = app.readScripts()
@@ -457,7 +456,7 @@ class ScriptTest {
                     app.selected = id
                 }
             }
-            waitFor("请求预览")
+            waitFor("请求详情")
             ui.onNodeWithContentDescription("更多操作").performClick()
             tap("用脚本试跑")
             tap("新建脚本")

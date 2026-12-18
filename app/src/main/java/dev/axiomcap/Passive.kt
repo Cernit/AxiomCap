@@ -18,6 +18,7 @@ private val locations = mapOf(
 private fun Json.findings() = optJSONArray("Findings")?.objects().orEmpty()
 private fun Json.evidenceTab() = if (str("location").startsWith("response.")) 2 else 1
 private fun Json.level() = levels[str("severity")] ?: "提示"
+@Composable
 private fun Json.tint() = when (str("severity")) {
     "high" -> Danger
     "medium" -> Gold
@@ -123,6 +124,7 @@ internal fun RecordFindings(x: Json, archived: Boolean = false, inspect: (Int) -
 
 private class FindingGroup(val issue: Json, val host: String) {
     val records = mutableListOf<Json>()
+    fun key() = listOf(issue.str("plugin"), issue.str("version"), issue.str("id"), host).joinToString("/")
 }
 
 private fun groupedFindings(rows: List<Json>): List<FindingGroup> {
@@ -136,7 +138,64 @@ private fun groupedFindings(rows: List<Json>): List<FindingGroup> {
 }
 
 @Composable
-internal fun PassivePage(app: CapApp, close: () -> Unit) {
+internal fun ChecksOverview(nav: WorkspaceNavigator, rows: List<Json>) {
+    val app = nav.app
+    val plugins = app.plugins.items.filter { "passive" in it.pkg.kinds }
+    val enabled = plugins.filter { it.enabled }
+    val stats = remember(rows) { CheckSummary(rows) }
+    val groups = remember(stats) { groupedFindings(stats.flagged) }
+    val session = app.viewedSession
+    val live = app.debug && app.session == session
+    var confirm by remember { mutableStateOf(false) }
+    fun configure() {
+        nav.extensions.page = if (plugins.isEmpty()) ExtensionPage.LIBRARY else ExtensionPage.INSTALLED
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        item {
+            Section("被动检查") { Link("检查插件", icon = Glyph.Puzzle, click = ::configure) }
+            if (stats.pending > 0) Note("还有 ${stats.pending} 条正在检查…")
+            if (stats.incomplete > 0 || stats.limited > 0)
+                Notice("${stats.incomplete} 条未完整检查，${stats.limited} 条内容不完整。查看检查详情。", Tone.GOLD) {
+                    nav.push(WorkspacePage.CHECKS)
+                }
+        }
+        items(groups, key = { it.key() }) { group ->
+            val issue = group.issue
+            Setting(issue.str("title"), Glyph.ShieldAlert, subtitle = "${group.host} · ${group.records.size} 条",
+                tone = Tone.GOLD, trailing = { Pill(issue.level(), color = issue.tint()) }) {
+                nav.finding = group.key()
+                nav.push(WorkspacePage.CHECKS)
+            }
+            DividerLine()
+        }
+        item {
+            when {
+                enabled.isEmpty() && groups.isEmpty() -> Empty(Glyph.ShieldCheck, "检查插件未开启", "启用后可在这里查看发现和对应的原始记录。") {
+                    Act(if (plugins.isEmpty()) "选择检查插件" else "前往启用插件", icon = Glyph.Puzzle, click = ::configure)
+                }
+                stats.checked > 0 && groups.isEmpty() -> Notice("已检查 ${stats.checked} 条，目前未发现提示项。", Tone.GREEN, Glyph.ShieldCheck)
+                stats.checked == 0 && stats.pending == 0 && groups.isEmpty() -> Note(
+                    if (live) "等待可检查的 HTTP 请求。" else "这份会话尚未检查。原始内容只在本机用于检查。"
+                )
+            }
+            if (!live && enabled.isNotEmpty() && rows.isNotEmpty() && stats.pending == 0) {
+                Gap(10)
+                Act("检查已加载的记录", Modifier.fillMaxWidth().gutter(), Style.Alt, icon = Glyph.Scan) { confirm = true }
+            }
+            InfoRow("检查详情", "已检查 ${stats.checked} 条 · ${stats.flagged.size} 条有发现", icon = Glyph.ShieldCheck) { nav.push(WorkspacePage.CHECKS) }
+            Section("抓包状态")
+            GroupCard {
+                Setting("抓包诊断", Glyph.Stethoscope, "握手、透传与截断") { nav.push(WorkspacePage.DIAGNOSIS) }
+            }
+        }
+    }
+    if (confirm) Confirm("检查已加载的记录？",
+        "已启用的检查插件将读取此会话已保留且匹配范围的原始请求和响应，替换这些记录的检查结果。不会发送请求。",
+        "开始检查", { confirm = false }) { app.work { app.recheck(session) } }
+}
+
+@Composable
+internal fun PassivePage(app: CapApp, close: () -> Unit, initial: String = "") {
     val rows = app.viewedRows
     val session = app.viewedSession
     val plugins = app.plugins.items.filter { "passive" in it.pkg.kinds }
@@ -152,9 +211,8 @@ internal fun PassivePage(app: CapApp, close: () -> Unit) {
     val groups = remember(stats) { groupedFindings(stats.flagged) }
     var configure by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
-    var selected by rememberSaveable { mutableStateOf("") }
+    var selected by rememberSaveable { mutableStateOf(initial) }
     var severity by rememberSaveable { mutableStateOf("") }
-    fun FindingGroup.key() = listOf(issue.str("plugin"), issue.str("version"), issue.str("id"), host).joinToString("/")
     if (configure) {
         ExtensionCenter(app, startLibrary = plugins.isEmpty()) { configure = false }
         return
@@ -162,7 +220,10 @@ internal fun PassivePage(app: CapApp, close: () -> Unit) {
     val focus = groups.find { it.key() == selected }
     if (focus != null) {
         val refs = focus.records.map { PreviewRef(it.str("ID"), initialTab = focus.issue.evidenceTab()) }
-        Page("检查发现", { selected = "" }) {
+        Page("检查结果", { if (initial.isNotBlank()) close() else selected = "" }, footer = {
+            val response = focus.issue.evidenceTab() == 2
+            Footer(if (response) "查看原始响应" else "查看原始请求") { app.previewInOrder(refs.first(), refs) }
+        }) {
             LazyColumn {
                 item {
                     FindingDescription(focus.issue)
@@ -195,7 +256,7 @@ internal fun PassivePage(app: CapApp, close: () -> Unit) {
                     val label = "${disk.flagged} 条有发现 · 高风险 ${disk.high} 条"
                     if (active || disk.closing) {
                         InfoRow("已写入存档", label, color = if (disk.high > 0) Danger else Body)
-                        Note("存档包含已移出列表的记录，停止写入后可从会话历史查看。")
+                        Note("存档包含已移出列表的记录，停止写入后可从「历史」查看。")
                     } else InfoRow("查看存档发现", label, color = Active) { archived = true }
                     if (disk.unchecked > 0) Note("存档中有 ${disk.unchecked} 条未完成检查。", true)
                 }

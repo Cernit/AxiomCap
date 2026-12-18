@@ -52,43 +52,96 @@ internal fun WithRecordComparison(
 fun RecordComparer(app: CapApp, first: Json?, second: Json? = null, close: () -> Unit) {
     var a by remember { mutableStateOf(first) }
     var b by remember { mutableStateOf(second) }
+    var restart by remember { mutableStateOf(false) }
+    var candidate by remember { mutableStateOf<Json?>(null) }
     var choosing by remember { mutableIntStateOf(if (first == null) 0 else if (second == null) 1 else -1) }
     if (choosing >= 0) {
         val left = choosing == 0
-        val other = if (left) b else a
+        val other = if (restart) candidate else if (left) b else a
         key(choosing) {
             ComparePicker(
                 app, if (left) "A" else "B", other,
                 back = {
                     when {
+                        restart -> {
+                            restart = false
+                            candidate = null
+                            choosing = -1
+                        }
                         a != null && b != null -> choosing = -1
                         first == null && !left -> choosing = 0
                         else -> close()
                     }
                 },
             ) { record ->
-                if (left) a = record else b = record
-                choosing = if (b == null) 1 else -1
+                when {
+                    restart && left -> {
+                        candidate = record
+                        choosing = 1
+                    }
+                    restart -> {
+                        a = candidate
+                        b = record
+                        candidate = null
+                        restart = false
+                        choosing = -1
+                    }
+                    else -> {
+                        if (left) a = record else b = record
+                        choosing = if (b == null) 1 else -1
+                    }
+                }
             }
         }
         return
     }
     val before = a ?: return
     val after = b ?: return
-    Page(
-        "记录对比",
-        close,
-        action = {
-            Link("交换", icon = Glyph.Compare) {
+    Page("记录对比", close, footer = {
+        Dock {
+            Act("重选记录", Modifier.weight(1f), Style.Alt, icon = Glyph.ListFilter, height = 44) {
+                restart = true
+                choosing = 0
+            }
+            Act("完成", Modifier.weight(1.3f), icon = Glyph.Check, height = 44, click = close)
+        }
+    }) {
+        ComparisonTable(before, after, replay = false) {
+            CompareHeader(before, after, { choosing = 0 }, { choosing = 1 }) {
                 a = after
                 b = before
             }
-        },
-    ) {
-        ComparisonTable(before, after, replay = false) {
-            CompareSource(app, before, "A") { choosing = 0 }
-            CompareSource(app, after, "B") { choosing = 1 }
         }
+    }
+}
+
+@Composable
+private fun CompareHeader(
+    a: Json, b: Json, left: (() -> Unit)? = null, right: (() -> Unit)? = null, swap: () -> Unit,
+) {
+    @Composable
+    fun RowScope.Side(row: Json, slot: String, open: (() -> Unit)?) {
+        Column(Modifier.weight(1f).tap(open).padding(vertical = 10.dp)) {
+            HLine(space = 6) {
+                Tag(slot, if (slot == "A") Tone.NEUTRAL else Tone.BLUE, code = true)
+                Label(stamp(row.optLong("At")), size = 12, mono = true, color = Muted)
+            }
+            Gap(4)
+            Endpoint(row.str("Path").ifEmpty { row.title() }, size = 13, lines = 2)
+            if (a.str("Origin") != b.str("Origin") || a.str("Method") != b.str("Method"))
+                Label(row.str("Method") + " " + row.title(), size = 12, color = Muted, lines = 2, mono = true)
+            Gap(4)
+            HLine(space = 6) {
+                if (row.clientCode() > 0) StatusCode(row.clientCode()) else Label(row.str("State"), size = 12, color = Body)
+                if (row.hasTiming()) Label(row.optLong("Duration").durationLabel(), size = 12, mono = true,
+                    color = if (row.optLong("Duration") >= 500) Active else Muted)
+            }
+        }
+    }
+    HLine(Modifier.fillMaxWidth().gutter(), 6) {
+        Side(a, "A", left)
+        TinyButton(Glyph.Compare, "交换", box = 42, onClick = swap)
+        Side(b, "B", right)
     }
 }
 
@@ -186,6 +239,7 @@ fun Comparison(
     detail: () -> Unit,
     edit: () -> Unit,
 ) {
+    var reversed by remember { mutableStateOf(false) }
     PreviewPage(
         app,
         "重放对比",
@@ -201,10 +255,16 @@ fun Comparison(
             )
         },
     ) {
-        ComparisonTable(parent, x, replay = true, detail = detail) {
-            RequestTitle(app, x)
-            DividerLine(false)
-            if (parent == null) Note("原记录不在当前内存中。", true)
+        val before = if (reversed && parent != null) x else parent
+        val after = if (reversed && parent != null) parent else x
+        ComparisonTable(before, after, replay = true, reversed = reversed, detail = detail) {
+            if (before != null) {
+                CompareHeader(before, after) { reversed = !reversed }
+                Label(if (reversed) "A 重放 · B 原记录" else "A 原记录 · B 重放", Modifier.gutter(), 12, Muted)
+            } else {
+                RequestTitle(app, x)
+                Note("原记录不在当前内存中。", true)
+            }
             if (x.str("State") != "已完成") Note(x.str("State") + "  " + x.str("Note"), true)
         }
     }
@@ -215,6 +275,7 @@ private fun ComparisonTable(
     a: Json?,
     b: Json,
     replay: Boolean,
+    reversed: Boolean = false,
     detail: (() -> Unit)? = null,
     heading: @Composable () -> Unit,
 ) {
@@ -231,7 +292,7 @@ private fun ComparisonTable(
             value = withContext(Dispatchers.Default) { compareMessages(before, after, part) }
         }
     }
-    val labels = if (replay) "原记录" to "重放" else "A" to "B"
+    val labels = if (!replay) "A" to "B" else if (reversed) "重放" to "原记录" else "原记录" to "重放"
     val tabs = if (response) listOf("响应头", "响应正文", "原始字节")
         else listOf("请求参数", "请求头", "请求正文", "原始字节")
     val offset = if (response) 1 else 0
@@ -243,29 +304,10 @@ private fun ComparisonTable(
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             heading()
-            if (response) {
-                fun timing(x: Json?) = if (x == null || !x.hasTiming()) "—"
-                    else "${x.optLong("Duration")} ms"
-                listOf(
-                    Triple("响应", labels.first, labels.second),
-                    Triple("状态码", before?.status(), after?.status()),
-                    Triple("耗时", timing(a), timing(b)),
-                    Triple("正文大小", before?.let { bytes(it.optLong("Size")) }, after?.let { bytes(it.optLong("Size")) }),
-                ).forEachIndexed { i, (field, left, right) ->
-                    HLine(Modifier.gutter().heightIn(min = 37.dp)) {
-                        Label(field, Modifier.weight(.75f), 13, Muted)
-                        Label(left ?: "—", Modifier.weight(1f), 13, mono = i != 0, lines = 2)
-                        Label(right ?: "—", Modifier.weight(1f), 13, mono = i != 0, lines = 2)
-                    }
-                }
-            }
-            Gap(10)
-            Box(Modifier.gutter()) {
-                Segments(listOf("请求", "响应"), if (response) 1 else 0, 40) {
-                    response = it == 1
-                    if (response && part == ComparePart.PARAMETERS) part = ComparePart.BODY
-                    edited = false
-                }
+            Tabs(listOf("请求", "响应"), if (response) 1 else 0) {
+                response = it == 1
+                if (response && part == ComparePart.PARAMETERS) part = ComparePart.BODY
+                edited = false
             }
             if (versions) {
                 val label = if (response) "比较实际交付版本" else "比较实际发送版本"
@@ -276,26 +318,40 @@ private fun ComparisonTable(
             }
             if (response && listOfNotNull(a, b).any { it.isNull("Response") && !it.isNull("Delivered") })
                 Note("无上游响应的记录使用本地交付版本。")
-            Tabs(tabs, part.ordinal - offset) { part = ComparePart.entries[it + offset] }
+            Box(Modifier.gutter().padding(top = 10.dp)) {
+                Segments(tabs, part.ordinal - offset, 36) { part = ComparePart.entries[it + offset] }
+            }
         }
         val result = data
         if (result == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         else {
-            val changed = result.fields.filter { it.changed }
-            val visible = if (only) changed else result.fields
             val byteMode = result.byteChanges != null
+            val summary = if (response && part == ComparePart.BODY) {
+                fun timing(x: Json?) = if (x == null || !x.hasTiming()) null else "${x.optLong("Duration")} ms"
+                listOf(
+                    FieldDiff("状态码", before?.str("Code"), after?.str("Code")),
+                    FieldDiff("耗时", timing(a), timing(b)),
+                    FieldDiff("响应大小", before?.let { bytes(it.optLong("Size")) }, after?.let { bytes(it.optLong("Size")) }),
+                )
+            } else emptyList()
+            val fields = summary + result.fields
+            val changed = fields.filter { it.changed }
+            val visible = if (only) changed else fields
             item {
-                val count = if (byteMode) "${result.byteChanges} 字节不同" else "${changed.size} 处变化"
-                Section(count, "仅看差异") { Toggle(only, "仅看差异") { only = it } }
+                HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 48.dp), 7) {
+                    val count = if (byteMode) "${result.byteChanges} 字节不同" else "${visible.size} 个字段"
+                    Label(count, Modifier.weight(1f), 13, Muted)
+                    Label("只看差异", size = 13, color = Body)
+                    Toggle(only, "仅看差异") { only = it }
+                }
                 result.notices.forEach { Note(it) }
-                if (visible.isEmpty()) Note(if (result.fields.isEmpty()) "没有可比较的内容。" else "已比较的内容没有差异。")
-                else
-                    HLine(Modifier.fillMaxWidth().background(Base).gutter().padding(vertical = 7.dp)) {
-                        Label(if (byteMode) "字节偏移" else "字段", Modifier.weight(1f), 13, Muted)
-                        Label("${labels.first}  →  ${labels.second}", size = 13, color = Muted)
-                    }
+                if (visible.isEmpty()) Note(if (fields.isEmpty()) "没有可比较的内容。" else "已比较的内容没有差异。")
             }
-            items(visible) { field -> DifferenceRow(field, byteMode) { expanded = field } }
+            items(visible) { field ->
+                val delta = if (summary.getOrNull(1) === field && a?.hasTiming() == true && b.hasTiming())
+                    b.optLong("Duration") - a.optLong("Duration") else 0L
+                DifferenceRow(field, byteMode, delta) { expanded = field }
+            }
         }
         item {
             Gap(12)
@@ -315,13 +371,15 @@ private fun ComparisonTable(
 }
 
 @Composable
-private fun DifferenceRow(field: FieldDiff, bytes: Boolean, expand: () -> Unit) {
+private fun DifferenceRow(field: FieldDiff, bytes: Boolean, delta: Long, expand: () -> Unit) {
     val a = field.a
     val b = field.b
     val long = maxOf(a?.length ?: 0, b?.length ?: 0) > 96 || a?.contains('\n') == true || b?.contains('\n') == true
-    Column(Modifier.fillMaxWidth().clickable(onClick = expand).gutter().padding(vertical = 10.dp)) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = expand).gutter().padding(vertical = 6.dp)) {
         HLine {
             Label(field.name, Modifier.weight(1f), color = Body, mono = true, lines = 3)
+            if (delta != 0L) Label(if (delta < 0L) "减少 ${-delta} ms" else "增加 $delta ms",
+                size = 12, color = if (delta < 0) Green else Danger)
             if (long) Label("展开", size = 12, color = Active)
         }
         Gap(6)
@@ -331,11 +389,9 @@ private fun DifferenceRow(field: FieldDiff, bytes: Boolean, expand: () -> Unit) 
             DiffValue(b, a, Green, Pale, bytes, Modifier.fillMaxWidth())
         } else HLine {
             DiffValue(a, b, Danger, Rose, false, Modifier.weight(1f))
-            IconLine(Glyph.ArrowRight, Faint, 16)
             DiffValue(b, a, Green, Pale, false, Modifier.weight(1f))
         }
     }
-    DividerLine()
 }
 
 @Composable
@@ -380,8 +436,8 @@ private fun DiffValue(
         line,
         modifier.background(if (changed) background else Base, Soft).padding(6.dp),
         color = if (changed) Ink else Body,
-        fontSize = 14.sp,
-        lineHeight = 21.sp,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
         fontFamily = Mono,
     )
 }

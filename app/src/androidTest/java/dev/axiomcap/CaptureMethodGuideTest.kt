@@ -32,11 +32,13 @@ class CaptureMethodGuideTest {
             ui.runOnIdle {
                 app.stop()
                 app.session = ""
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
                 app.configure(manual)
             }
             ui.onNodeWithText("抓包方式").performClick()
-            ui.onNodeWithText("对比与建议").performClick()
+            ui.onNodeWithText("设备信息").performScrollTo().performClick()
+            ui.onNodeWithText("可用抓包方式").assertExists()
+            ui.onNodeWithText("对比与建议").performScrollTo().performClick()
             ui.onNodeWithText("抓包方式对比").assertIsDisplayed()
             ui.onNodeWithText("已选 · eBPF 旁路").assertIsDisplayed()
             ui.onNodeWithText("底层方式").assertDoesNotExist()
@@ -49,6 +51,7 @@ class CaptureMethodGuideTest {
             checkCell("独立重放，eBPF 旁路，支持")
             Espresso.pressBack()
             ui.onNode(hasText("eBPF 旁路") and isSelectable()).assertIsSelected()
+            ui.onNodeWithText("可用抓包方式").assertExists()
             ui.onNodeWithContentDescription("eCapture 订阅端口").assertTextContains("23456")
             ui.onNodeWithContentDescription("关闭").performClick()
             ui.runOnIdle {

@@ -68,7 +68,7 @@ internal fun observedSites(rows: List<Json>, query: String, errorsFirst: Boolean
 }
 
 @Composable
-fun SiteMapPage(app: CapApp, close: () -> Unit) {
+fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
     var query by remember { mutableStateOf("") }
     var errorsFirst by remember { mutableStateOf(false) }
     var directories by remember { mutableStateOf(false) }
@@ -80,15 +80,16 @@ fun SiteMapPage(app: CapApp, close: () -> Unit) {
     val narrowed = base != RecordFilter() || app.category != 0
     var all by remember { mutableStateOf(app.category == 2) }
     val source = app.viewedRows
+    val inlineHits = app.inlineResults?.ids.orEmpty()
     val category = app.category
-    val sites = remember(source, query, all, base, category, errorsFirst, targets) {
-        val rows = if (all) source else base.select(source, category, targets.matcher())
+    val sites = remember(source, query, all, base, category, errorsFirst, targets, inlineHits) {
+        val rows = if (all) source else base.select(source, category, targets.matcher(), inlineHits)
         observedSites(rows, query, errorsFirst)
     }
     fun show(scope: SiteScope) {
         app.filter = (if (all) RecordFilter() else base).copy(site = scope)
         app.category = if (all) 0 else category
-        close()
+        apply()
     }
     adding?.let { ScopeEditor(app, { adding = null }, initial = it.origin, path = it.path) }
     Page("站点地图", close, action = {

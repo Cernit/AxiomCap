@@ -205,17 +205,33 @@ data class Saved(
     val meta: SavedMeta? = null,
 )
 
-enum class Panel {
-    GUARD,
-    INTERCEPT,
-}
-
 internal data class PreviewRef(val id: String, val messageIndex: Int = 0, val initialTab: Int = -1)
 
 class CapApp : Application() {
     val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { getSharedPreferences("workspace", MODE_PRIVATE) }
+    internal var appearance by mutableStateOf(Appearance.SYSTEM)
+        private set
+    internal var compactRows by mutableStateOf(false)
+        private set
+    internal var showRate by mutableStateOf(true)
+        private set
+
+    internal fun setAppearance(value: Appearance) {
+        appearance = value
+        prefs.edit { putString("appearance", value.name) }
+    }
+
+    internal fun setListDisplay(compact: Boolean = compactRows, rate: Boolean = showRate) {
+        compactRows = compact
+        showRate = rate
+        prefs.edit {
+            putBoolean("compactRows", compact)
+            putBoolean("showRate", rate)
+        }
+    }
+
     private val scriptPrefs by lazy { getSharedPreferences("javascript", MODE_PRIVATE) }
     internal var scripts by mutableStateOf<List<UserScript>>(emptyList())
         private set
@@ -311,7 +327,6 @@ class CapApp : Application() {
     internal fun lookupRootUid(protocol: Int, local: String, lp: Int, remote: String, rp: Int): Int =
         synchronized(rootLock) { rootSession as? RootProxy }?.lookupUid(protocol, local, lp, remote, rp) ?: -1
 
-    var panel by mutableStateOf<Panel?>(null)
     var resumeGuard by mutableStateOf(false)
     var restoreFailed by mutableStateOf(false)
     var sessionRules by mutableStateOf<List<Json>>(emptyList())
@@ -336,7 +351,12 @@ class CapApp : Application() {
     val dirtySessions = mutableStateListOf<String>()
     private val changes = mutableMapOf<String, Long>()
     var pendingAlerts by mutableStateOf(true)
-    var breakTab by mutableIntStateOf(0)
+    internal var ruleTab by mutableStateOf(RuleTab.BREAKPOINTS)
+    internal var toolsTab by mutableStateOf(ToolsTab.BOX)
+    internal var analysisTab by mutableStateOf(AnalysisTab.OVERVIEW)
+    internal var timelineMode by mutableStateOf(false)
+    internal var analysisSource by mutableStateOf("")
+    internal var recentFeatures by mutableStateOf<List<Feature>>(emptyList())
     var guardTab by mutableIntStateOf(0)
     var messageRule by mutableStateOf<String?>(null)
     val replayDrafts = mutableStateMapOf<String, ReplayDraft>()
@@ -344,7 +364,13 @@ class CapApp : Application() {
     private val filters = mutableStateMapOf<String, RecordFilter>()
     private val categories = mutableStateMapOf<String, Int>()
     val viewedSession
-        get() = filterSession.ifBlank { session }
+        get() = filterSession.ifBlank {
+            when (tab) {
+                WorkspaceTab.CAPTURE -> session
+                WorkspaceTab.ANALYSIS -> analysisSource.ifBlank { session }
+                else -> session.ifBlank { analysisSource }
+            }
+        }
 
     var filter: RecordFilter
         get() = filters[viewedSession] ?: RecordFilter()
@@ -362,10 +388,18 @@ class CapApp : Application() {
         val id = viewedSession
         rows.filter { it.str("Session") == id }
     }
-    val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
+    // Inline search augments summary matches. The advanced search remains an independent snapshot filter.
+    internal var inlineSearch by mutableStateOf<Pair<String, TextResults>?>(null)
+    internal val inlineResults get() = inlineSearch?.takeIf { (id, results) ->
+        id == viewedSession && results.query.term == filter.effective.query.trim()
+    }?.second
+
+    internal val visibleSource by derivedStateOf(structuralEqualityPolicy()) {
         val retained = frozenIds?.takeIf { debug && viewedSession == session }
-        val source = if (retained == null) viewedRows else viewedRows.filter { it.str("ID") in retained }
-        filter.effective.select(source, category, analysisSettings.scope.matcher())
+        if (retained == null) viewedRows else viewedRows.filter { it.str("ID") in retained }
+    }
+    val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
+        filter.effective.select(visibleSource, category, analysisSettings.scope.matcher(), inlineResults?.ids.orEmpty())
     }
     val breakpointHistory by derivedStateOf(structuralEqualityPolicy()) {
         rows.filter { x -> !x.ticket() && x.hits().any { it.isBreakpoint() } }
@@ -377,7 +411,6 @@ class CapApp : Application() {
     internal var frozenIds by mutableStateOf<Set<String>?>(null)
     internal var floatingControls by mutableStateOf(false)
     internal var quickAction by mutableStateOf("")
-    internal var openChecks by mutableStateOf(false)
     var confirmStop by mutableStateOf(false)
     var verifying by mutableStateOf<Json?>(null)
     var busy by mutableStateOf(false)
@@ -385,7 +418,7 @@ class CapApp : Application() {
     var rows by mutableStateOf<List<Json>>(emptyList())
     var session by mutableStateOf("")
     var dropped by mutableIntStateOf(0)
-    var tab by mutableIntStateOf(0)
+    var tab by mutableStateOf(WorkspaceTab.CAPTURE)
     var message by mutableStateOf("")
     internal var preview by mutableStateOf(PreviewRef(""))
         private set
@@ -428,6 +461,9 @@ class CapApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Bridge.app = this
+        appearance = Appearance.entries.find { it.name == prefs.getString("appearance", null) } ?: Appearance.SYSTEM
+        compactRows = prefs.getBoolean("compactRows", false)
+        showRate = prefs.getBoolean("showRate", true)
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
         scripts = readScripts()
         savedOrder = readRewriteOrder()
@@ -652,6 +688,9 @@ class CapApp : Application() {
             started = System.currentTimeMillis()
             stopped = 0L
             session = id
+            analysisSource = ""
+            analysisTab = AnalysisTab.OVERVIEW
+            timelineMode = false
             recordingStatus = if (recordingOptions == null) null else Bridge.invoke("recordStatus").asRecordingStatus()
             recordingOptions = null
             filterSession = ""
@@ -682,7 +721,6 @@ class CapApp : Application() {
                 delay(250)
             } while (recordingStatus?.id == writing)
         }
-        if (panel == Panel.INTERCEPT) panel = null
     }
 
     internal fun markMoment(label: String = ""): CaptureMoment? {
@@ -764,10 +802,14 @@ class CapApp : Application() {
             }
             dropped = update.dropped
             // Don't retain drafts or search excerpts beyond their source records.
-            if (replayDrafts.isNotEmpty() || filters.values.any { it.text != null }) {
+            if (replayDrafts.isNotEmpty() || filters.values.any { it.text != null } || inlineSearch != null) {
                 val retained = rows.mapTo(hashSetOf()) { it.str("ID") }
                 replayDrafts.values.filterNot { it.id in retained }.forEach { replayDrafts.remove(it.key) }
                 val sessions = rows.mapTo(hashSetOf()) { it.str("Session") }
+                inlineSearch?.let { (id, result) ->
+                    if (id !in sessions) inlineSearch = null
+                    else if (result.ids.any { it !in retained }) inlineSearch = id to result.retained(retained)
+                }
                 filters.toMap().forEach { (id, f) ->
                     val result = f.text ?: return@forEach
                     val live = if (id in sessions) result.retained(retained) else null
@@ -775,7 +817,7 @@ class CapApp : Application() {
                 }
             }
         }
-        if (panel == Panel.GUARD) {
+        if (tab == WorkspaceTab.RULES && ruleTab == RuleTab.GUARD) {
             val log =
                 withContext(Dispatchers.Default) { Bridge.invoke("guardHits", "Rev" to guardRev) }
             if (log.optLong("Rev") > guardRev) {
@@ -843,6 +885,7 @@ class CapApp : Application() {
             "Highlight" to highlight,
             "Comment" to comment,
         )
+        if (inlineSearch?.first == id) inlineSearch = null
         val f = filters[id]
         val result = f?.text
         if (result?.hits?.get(record)?.field == "comment" && row.str("Comment") != comment.trim()) {
@@ -974,7 +1017,7 @@ class CapApp : Application() {
         message = "已保存到应用私有目录"
     }
 
-    fun open(id: String) = work {
+    internal suspend fun loadSession(id: String) {
         saved
             .firstOrNull { it.session == id }
             ?.let {
@@ -982,7 +1025,38 @@ class CapApp : Application() {
                 if (stored.isNotEmpty() && id !in moments) moments[id] = stored
                 refresh()
             }
+    }
+
+    fun open(id: String) = work {
+        loadSession(id)
         filterSession = id
+        if (session.isEmpty()) analysisSource = id
+    }
+
+    internal fun imported(id: String, record: String = "") {
+        tab = WorkspaceTab.HISTORY
+        filterSession = id
+        if (session.isEmpty()) analysisSource = id
+        filter = RecordFilter()
+        category = 0
+        selected = record
+    }
+
+    internal fun showRecords(id: String, criteria: RecordFilter, kind: Int = 0) {
+        if (id == session) {
+            filterSession = ""
+            tab = WorkspaceTab.CAPTURE
+        } else filterSession = id
+        filter = criteria
+        category = kind
+    }
+
+    internal fun newCapture() {
+        if (debug || busy) return
+        session = ""
+        filterSession = ""
+        analysisSource = ""
+        tab = WorkspaceTab.CAPTURE
     }
 
     fun remove(id: String) = work {
@@ -991,11 +1065,13 @@ class CapApp : Application() {
         saved.firstOrNull { it.session == id }?.let { check(it.file.delete()) { "文件删除失败" } }
         reloadFiles()
         filters.remove(id)
+        if (inlineSearch?.first == id) inlineSearch = null
         moments.remove(id)
         categories.remove(id)
         changes.remove(id)
         dirtySessions.remove(id)
         if (session == id) session = ""
+        if (analysisSource == id) analysisSource = ""
         if (filterSession == id) filterSession = ""
         refresh()
     }

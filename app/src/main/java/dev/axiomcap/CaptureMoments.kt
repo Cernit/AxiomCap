@@ -2,6 +2,9 @@ package dev.axiomcap
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -33,28 +36,31 @@ internal fun momentPositions(
 @Composable
 internal fun MomentLine(m: CaptureMoment, select: () -> Unit) {
     HLine(Modifier.fillMaxWidth().background(Wash).clickable(onClick = select).gutter().heightIn(min = 40.dp), 8) {
-        IconLine(Glyph.History, Active, 15)
+        IconLine(Glyph.Flag, Active, 15)
         Label(m.label, Modifier.weight(1f), size = 13, bold = true, color = Active, lines = 1)
         Label(stamp(m.at, "HH:mm:ss.SSS"), color = Active, mono = true, size = 13)
     }
 }
 
 @Composable
-internal fun CaptureActions(app: CapApp, open: () -> Unit) {
+internal fun CaptureActions(app: CapApp, open: () -> Unit, stop: () -> Unit) {
     val frozen = app.frozenIds != null
-    val hidden = if (frozen) app.viewedRows.count { it.str("ID") !in app.frozenIds.orEmpty() } else 0
-    HLine(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp), 0) {
-        Link("打点", Active, Glyph.Plus) {
-            app.markMoment()?.let { app.message = "已添加 ${it.label}" }
+    Dock {
+        DockAction(if (frozen) "恢复列表" else "暂停列表", if (frozen) Glyph.Play else Glyph.Pause,
+            Modifier.weight(1.3f), if (frozen) Active else Ink, enabled = !app.busy, click = app::freezeList)
+        DockAction("打点", Glyph.Flag, Modifier.weight(1f), enabled = !app.busy, click = open)
+        DockAction("清屏", Glyph.Eraser, Modifier.weight(1f), enabled = !app.busy) {
+            app.clearView()
+            app.message = "仅清空显示，重置筛选可恢复记录"
         }
-        Link("时间标记" + if (app.viewedMoments.isNotEmpty()) " ${app.viewedMoments.size}" else "", click = open)
-        Link(if (frozen) "恢复列表 +$hidden" else "暂停列表", if (frozen) Active else Body) {
-            app.freezeList()
-            if (app.frozenIds != null) app.message = "已暂停显示新记录，抓包与断点继续运行"
+        HLine(
+            Modifier.clip(Soft).background(Ink).clickable(!app.busy, role = Role.Button, onClick = stop)
+                .heightIn(min = 42.dp).padding(horizontal = 15.dp), 8,
+        ) {
+            Box(Modifier.size(11.dp).background(if (LocalPalette.current.dark) androidx.compose.ui.graphics.Color(0xffc33d10)
+                else Accent, RoundedCornerShape(3.dp)))
+            Label("停止", color = Paper, bold = true)
         }
-        Link("清屏") { app.clearView() }
-        val target = app.captureSetup.target
-        if (target.isNotEmpty()) Link("打开目标", Active) { app.launchTarget() }
     }
 }
 

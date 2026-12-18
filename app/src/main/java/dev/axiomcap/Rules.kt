@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.InetAddresses
 import android.os.Build
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -34,376 +33,342 @@ fun Json.seconds(now: Long) = ((optLong("Deadline") - now + 999) / 1000).coerceI
 
 @Composable
 fun Countdown(seconds: Long) {
-    Box(Modifier.fillMaxWidth().height(2.dp).background(Hair)) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(seconds / 60f).background(Accent))
+    Box(Modifier.fillMaxWidth().height(6.dp).background(Hair, CircleShape)) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(seconds / 60f).background(Accent, CircleShape))
     }
 }
 
 @Composable
-fun Rules(
-    app: CapApp,
-    change: (String) -> Unit,
-    edit: (Json) -> Unit,
-    guardPage: Boolean = false,
-) {
-    val bp = !guardPage
-    var targetPicker by rememberSaveable { mutableStateOf(false) }
-    if (guardPage) {
-        BackHandler { app.panel = null }
-        LaunchedEffect(Unit) { app.refresh() }
-    }
-    val rules = app.rules.filter { it.isBreakpoint() == bp }
-    val hits =
-        if (bp) app.breakpointHistory
-        else app.guardHits
-    val pending = app.pending.sortedBy { it.optLong("Deadline") }
-    val guard = app.mode == "guard"
-    val today = stamp(System.currentTimeMillis(), "yyyyMMdd")
-    val recent = hits.filter { stamp(it.optLong("At"), "yyyyMMdd") == today }
-    var search by rememberSaveable { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var blocksOnly by rememberSaveable { mutableStateOf(false) }
-    val guardHits = !bp && app.guardTab == 1
+internal fun Rules(nav: WorkspaceNavigator, change: (String) -> Unit, edit: (Json) -> Unit) {
+    val app = nav.app
+    val tabs = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize()) {
-        AppBar(
-            if (bp) "断点" else "日常防护",
-            if (bp) null
-            else {
-                { app.panel = null }
-            },
-        ) {
-            if (guardHits) {
-                TinyButton(Glyph.Search, "搜索命中") {
-                    search = !search
-                    query = ""
-                }
-                TinyButton(Glyph.ListFilter, "仅看阻断", if (blocksOnly) Active else Ink) {
-                    blocksOnly = !blocksOnly
-                }
-            } else {
-                TinyButton(Glyph.Plus, if (bp) "新建断点" else "新建防护规则") {
-                    edit(json("Action" to if (bp) "request" else "block"))
-                }
+        AppBar("规则") {
+            TinyButton(Glyph.Bell, "断点通知") { nav.push(WorkspacePage.NOTIFICATIONS) }
+            MoreButton { nav.push(WorkspacePage.MORE) }
+        }
+        Tabs(RuleTab.entries.map { it.title }, app.ruleTab.ordinal) { app.ruleTab = RuleTab.entries[it] }
+        tabs.SaveableStateProvider(app.ruleTab.name) {
+            when (app.ruleTab) {
+                RuleTab.BREAKPOINTS -> Breakpoints(app, edit)
+                RuleTab.REWRITES -> RewriteWorkspace(nav.extensions)
+                RuleTab.INTERCEPT -> SessionRules(nav, edit)
+                RuleTab.GUARD -> Protection(app, change, edit)
             }
         }
-        if (bp) {
+    }
+}
+
+@Composable
+internal fun PendingLink(app: CapApp) {
+    val entry = app.pending.minByOrNull { it.optLong("Deadline") } ?: return
+    HLine(
+        Modifier.fillMaxWidth().background(Wash).clickable { app.selected = entry.str("ID") }
+            .gutter().heightIn(min = 44.dp), 7,
+    ) {
+        IconLine(Glyph.CirclePause, Active, 18)
+        Label("${app.pending.size} 个断点待处理", size = 13, bold = true, color = Active)
+        Label("${entry.seconds(rememberNow())} s", Modifier.weight(1f), 13, Active, mono = true)
+        Label("立即处理", size = 13, color = Active, bold = true)
+        IconLine(Glyph.ChevronRight, Active, 16)
+    }
+}
+
+@Composable
+internal fun NotificationSheet(app: CapApp, close: () -> Unit) {
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        app.setAlerts(it)
+        if (!it) app.message = "系统通知未授权"
+    }
+    val allowed = Build.VERSION.SDK_INT < 33 ||
+        app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    Sheet("断点通知", close) {
+        Setting("后台命中通知", Glyph.Bell, subtitle = "切到目标应用后也能收到断点提醒", trailing = {
+            Toggle(app.pendingAlerts && allowed, "后台命中通知") {
+                if (it && !allowed) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                else app.setAlerts(it)
+            }
+        })
+        Notice("每条请求最多等待 60 秒，超时自动终止。关闭提醒不会改变断点规则。")
+        Act("完成", Modifier.fillMaxWidth().gutter(), click = close)
+    }
+}
+
+private fun CapApp.passUnmodified(entries: List<Json>) = work {
+    val n = withContext(Dispatchers.Default) {
+        entries.count { x ->
+            runCatching { Bridge.invoke("resolve", "Token" to x.str("Ticket"), "Action" to "原样放行") }.isSuccess
+        }
+    }
+    refresh()
+    message = "已放行 $n 项" + if (n < entries.size) "，其余已失效" else ""
+}
+
+@Composable
+private fun Breakpoints(app: CapApp, edit: (Json) -> Unit) {
+    val pending = app.pending.sortedBy { it.optLong("Deadline") }
+    val rules = app.rules.filter(Json::isBreakpoint)
+    val history = app.breakpointHistory
+    val state = rememberLazyListState()
+    LaunchedEffect(pending.firstOrNull()?.str("Ticket")) {
+        if (pending.isNotEmpty()) state.scrollToItem(0)
+    }
+    LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(bottom = 20.dp)) {
+        item {
             if (!app.targetBackend("debug").controlsTraffic)
-                Note("旁路观察期间断点不生效。已保存的规则可在下次使用 VPN 或透明代理时生效。")
-            Tabs(listOf("待处理  ${pending.size}", "断点规则", "处理记录"), app.breakTab) { app.breakTab = it }
-            if (app.breakTab == 0) {
-                Queue(app, pending)
-                return
+                Notice("旁路观察期间断点不生效。已保存的规则可在下次使用 VPN 或透明代理时生效。", Tone.GOLD)
+            Section("等待处理") {
+                Tag(pending.size.toString(), if (pending.isEmpty()) Tone.NEUTRAL else Tone.ORANGE)
             }
-        } else {
-            if (!guardHits) {
-                HLine(Modifier.gutter().heightIn(min = 60.dp), 12) {
-                    IconLine(Glyph.ShieldCheck, Ink, 21)
-                    Label(
-                        when {
-                            guard -> "防护中"
-                            app.resumeGuard -> "已暂停"
-                            else -> "防护未开启"
-                        },
-                        Modifier.weight(1f),
-                        16,
-                        bold = true,
-                    )
-                    if (app.resumeGuard) Link("取消自动恢复") { app.resumeGuard = false }
-                    else
-                        Toggle(guard, "日常防护", !app.busy && !app.debug && app.targetBackend("guard").controlsTraffic) {
-                            change(if (it) "guard" else "off")
-                        }
-                }
-                Note(
-                    when {
-                        app.resumeGuard -> "抓包结束后按原范围自动恢复。"
-                        !app.targetBackend("guard").controlsTraffic ->
-                            "旁路不执行防护规则。开启前请先选择本地 VPN 或 Root 透明代理。"
-                        app.debug -> "抓包中，可编辑防护规则，停止抓包后可开启。"
-                        else -> "仅保留最近 500 条命中信息，不保存请求或响应正文。"
-                    }
-                )
-                if (guard) app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
-                InfoRow(
-                    "适用应用",
-                    appName(app.guardTarget),
-                    click =
-                        if (guard || app.resumeGuard || app.busy) null
-                        else {
-                            { targetPicker = true }
-                        },
-                )
-                InfoRow("今日阻断", "${recent.count { it.str("State") == "已阻断" }} 次 · 最近 500 条内")
-            }
-            if (search && guardHits)
-                Search(query, "搜索应用、域名或规则", Modifier.gutter().fillMaxWidth()) { query = it }
-            Tabs(listOf("防护规则  ${rules.size}", "命中记录  ${hits.size}"), app.guardTab) {
-                app.guardTab = it
+            if (pending.isEmpty()) GroupCard {
+                Setting("暂无等待中的断点", Glyph.CirclePause,
+                    subtitle = if (app.debug) "命中时可从任意主页进入处理" else "下一次可控抓包时生效",
+                    trailing = { IconLine(Glyph.Check, Green, 19) })
             }
         }
-        if (guardHits) {
-            val filtered =
-                hits.filter { x ->
-                    (!blocksOnly || x.str("State") == "已阻断") &&
-                        listOf("Host", "IP", "App", "RuleName").any {
-                            x.str(it).contains(query, true)
+        items(pending, key = { it.str("Ticket") }) { x ->
+            GroupCard {
+                Column(Modifier.fillMaxWidth().clickable { app.selected = x.str("ID") }.padding(16.dp)) {
+                    val seconds = x.seconds(rememberNow())
+                    HLine {
+                        Tag(if (x.str("State") == "等待请求") "请求发出前" else "响应交付前", Tone.ORANGE)
+                        Spacer(Modifier.weight(1f))
+                        Label("$seconds s", color = Active, mono = true, bold = true)
+                    }
+                    Gap(12)
+                    Countdown(seconds)
+                    Gap(14)
+                    HLine {
+                        Label(x.str("Method"), color = x.methodColor(), mono = true, bold = true)
+                        Endpoint(x.str("Path"), Modifier.weight(1f), lines = 2)
+                    }
+                    Gap(4)
+                    Label(x.title() + " · " + appName(x.str("App").ifBlank { "归属未知" }),
+                        size = 13, color = Muted, lines = 2)
+                    Gap(12)
+                    HLine {
+                        Act("原样放行", Modifier.weight(1f), Style.Alt, seconds > 0, height = 42, size = 14) {
+                            app.passUnmodified(listOf(x))
                         }
+                        Act("查看并处理", Modifier.weight(1f), enabled = seconds > 0,
+                            icon = Glyph.ArrowRight, height = 42, size = 14) { app.selected = x.str("ID") }
+                    }
                 }
-            var expanded by rememberSaveable { mutableStateOf("") }
-            LazyColumn(Modifier.fillMaxSize()) {
-                if (blocksOnly) item { Link("仅看阻断 · 清除筛选") { blocksOnly = false } }
-                if (filtered.isEmpty())
-                    item { Empty(Glyph.ShieldCheck, "暂无命中记录", "符合条件的记录会显示在这里。") }
-                filtered
-                    .groupBy { stamp(it.optLong("At"), "yyyyMMdd") }
-                    .forEach { (day, rows) ->
-                        item {
-                            Section(
-                                if (day == today) "今天"
-                                else stamp(rows.first().optLong("At"), "MM 月 dd 日"),
-                                "共阻断 ${rows.count{it.str("State")=="已阻断"}} 次",
-                            )
-                        }
-                        items(rows, key = { it.str("ID") }) { x ->
-                            val id = x.str("ID")
-                            val hit = x.hits().first { !it.isBreakpoint() }
-                            val r = rules.find { it.str("ID") == hit.str("ID") }
-                            val blocked = hit.str("Action") == "block"
-                            val on = expanded == id
-                            HLine(
-                                Modifier.fillMaxWidth()
-                                    .clickable { expanded = if (on) "" else id }
-                                    .gutter()
-                                    .padding(vertical = 12.dp)
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Label(x.title(), size = 16, mono = true, lines = 1)
-                                    Gap(5)
-                                    Label(
-                                        appName(x.str("App").ifBlank { "归属未知" }) +
-                                            if (!on)
-                                                "  ·  规则 ${app.ruleNo(hit.str("ID"))} ${actions[hit.str("Action")]}"
-                                            else "",
-                                        size = 13,
-                                        color = Muted,
-                                    )
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Label(stamp(x.optLong("At")), size = 13, color = Muted)
-                                    Gap(6)
-                                    if (on)
-                                        Label(
-                                            if (blocked) "已阻断" else "已放行",
-                                            color = if (blocked) Danger else Green,
-                                        )
-                                    else IconLine(Glyph.ChevronDown, Muted, 16)
-                                }
-                            }
-                            if (on)
-                                Column(Modifier.background(Base).padding(vertical = 8.dp)) {
-                                    InfoRow("命中规则", hit.str("Name"))
-                                    if (r != null) {
-                                        InfoRow("当前条件", r.conditions())
-                                        HLine(Modifier.gutter().padding(vertical = 10.dp), 12) {
-                                            Act("查看规则", Modifier.weight(1f), Style.Alt) {
-                                                app.verifying = r
-                                            }
-                                            if (r.optBoolean("Enabled"))
-                                                Act("停用规则", Modifier.weight(1f), Style.DangerAlt) {
-                                                    val changed = r.copy().put("Enabled", false)
-                                                    app.update(changed)
-                                                    app.verifying = changed
-                                                }
-                                        }
-                                    } else Note("该规则已删除")
-                                    InfoRow("协议", x.str("Protocol"))
-                                    InfoRow("目标地址", x.endpoint())
-                                    if (x.deliveredCode() > 0)
-                                        InfoRow("本地状态码", x.deliveredCode().toString())
-                                }
-                            DividerLine()
-                        }
+            }
+            Gap(9)
+        }
+        if (pending.size > 1) item {
+            Act("全部原样放行 (${pending.size})", Modifier.gutter().fillMaxWidth(), Style.Alt, icon = Glyph.CheckCheck) {
+                app.passUnmodified(pending)
+            }
+        }
+        item {
+            Gap(10)
+            Section("断点规则") { Link("添加", Active, Glyph.Plus) { edit(json("Action" to "request")) } }
+            if (rules.isEmpty()) Notice("从请求详情设置断点，可自动带入匹配条件。")
+        }
+        ruleRows(app, rules, history, edit)
+        item {
+            Gap(8)
+            Section("处理记录")
+            if (history.isEmpty()) Label("还没有处理过断点。", Modifier.gutter(), 13, Muted)
+        }
+        items(history, key = { it.str("ID") }) { TrafficRow(app, it) }
+    }
+}
+
+private fun LazyListScope.ruleRows(app: CapApp, rules: List<Json>, hits: List<Json>, edit: (Json) -> Unit) {
+    val today = stamp(System.currentTimeMillis(), "yyyyMMdd")
+    items(rules, key = { "rule-" + it.str("ID") }) { r ->
+        val enabled = r.optBoolean("Enabled")
+        val guard = !r.isBreakpoint() && !r.has("CaptureSession")
+        val suspended = guard && r.deep() && enabled
+        val count = remember(r, hits, today) {
+            hits.count { x -> stamp(x.optLong("At"), "yyyyMMdd") == today &&
+                x.hits().any { it.str("ID") == r.str("ID") } }
+        }
+        GroupCard {
+            HLine(Modifier.fillMaxWidth().clickable { edit(r) }.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    HLine(space = 6) {
+                        Label(r.str("Name"), Modifier.weight(1f, false), 15, bold = true, lines = 2)
+                        Tag(when (r.str("Action")) {
+                            "request" -> "请求发出前"
+                            "response" -> "响应交付前"
+                            else -> actions[r.str("Action")].orEmpty()
+                        }, if (r.isBreakpoint()) Tone.ORANGE else Tone.NEUTRAL)
+                    }
+                    Gap(3)
+                    Label(r.conditions(), color = Muted, size = 12, mono = true, lines = 2)
+                    if (suspended) {
+                        Tag("已启用 · 暂挂", Tone.GOLD)
+                        Label("无法执行，日常防护看不到 HTTP 字段。", size = 13, color = Gold)
+                    } else if (enabled || count > 0) {
+                        Label(app.applicability(r) + if (count > 0) " · 今日命中 $count 次" else "",
+                            size = 12, color = Muted)
+                    }
+                }
+                Toggle(enabled, r.str("Name"), !suspended && !app.busy) {
+                    app.update(r.copy().put("Enabled", it))
+                }
+            }
+        }
+        Gap(6)
+    }
+}
+
+@Composable
+private fun Protection(app: CapApp, change: (String) -> Unit, edit: (Json) -> Unit) {
+    val rules = app.rules.filterNot(Json::isBreakpoint)
+    val hits = app.guardHits
+    LaunchedEffect(Unit) { app.refresh() }
+    if (app.guardTab == 1) {
+        GuardHits(app, rules, hits)
+        return
+    }
+    var targetPicker by rememberSaveable { mutableStateOf(false) }
+    if (targetPicker) AppPicker(app, app.guardTarget, { targetPicker = false }, "防护范围") {
+        if (!app.guarding && !app.resumeGuard && !app.busy) app.configureGuard(it)
+        targetPicker = false
+    }
+    val guard = app.guarding
+    val today = stamp(System.currentTimeMillis(), "yyyyMMdd")
+    val blocked = hits.count { it.str("State") == "已阻断" && stamp(it.optLong("At"), "yyyyMMdd") == today }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 16.dp)) {
+        item {
+            GroupCard {
+                Setting("日常防护", Glyph.ShieldCheck, subtitle = when {
+                    guard -> "运行中"
+                    app.resumeGuard -> "已暂停，停止抓包后自动恢复"
+                    else -> "未开启"
+                }, trailing = {
+                    if (app.resumeGuard) Link("取消自动恢复") { app.resumeGuard = false }
+                    else Toggle(guard, "日常防护", !app.busy && !app.debug && app.targetBackend("guard").controlsTraffic) {
+                        change(if (it) "guard" else "off")
+                    }
+                })
+                DividerLine()
+                Setting("适用应用", Glyph.Smartphone, appName(app.guardTarget),
+                    onClick = if (guard || app.resumeGuard || app.busy) null else ({ targetPicker = true }))
+            }
+            when {
+                !app.targetBackend("guard").controlsTraffic ->
+                    Notice("旁路不执行防护规则。开启前请先选择本地 VPN 或 Root 透明代理。", Tone.GOLD)
+                app.debug && !app.resumeGuard -> Notice("抓包中可编辑防护规则，停止抓包后可开启。")
+            }
+            if (guard) app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Notice(it, Tone.GOLD) }
+            Gap(8)
+            Section("防护规则") { Link("添加", Active, Glyph.Plus) { edit(json("Action" to "block")) } }
+            if (rules.isEmpty()) Notice("目前没有防护规则。防护规则与本次抓包的拦截规则分开管理。")
+        }
+        ruleRows(app, rules, hits, edit)
+        item {
+            GroupCard {
+                Setting("命中记录", Glyph.History, "${hits.size} 条", "今日阻断 $blocked 次") { app.guardTab = 1 }
+            }
+            Note("仅保留最近 500 条命中信息，不保存请求或响应正文。")
+        }
+    }
+}
+
+@Composable
+private fun GuardHits(app: CapApp, rules: List<Json>, hits: List<Json>) {
+    val today = stamp(System.currentTimeMillis(), "yyyyMMdd")
+    var search by rememberSaveable { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var blocksOnly by rememberSaveable { mutableStateOf(false) }
+    Page("命中记录", { app.guardTab = 0 }, action = {
+        TinyButton(Glyph.Search, "搜索命中") {
+            search = !search
+            query = ""
+        }
+        TinyButton(Glyph.ListFilter, "仅看阻断", if (blocksOnly) Active else Ink) {
+            blocksOnly = !blocksOnly
+        }
+    }) {
+        if (search) Search(query, "搜索应用、域名或规则", Modifier.gutter().fillMaxWidth()) { query = it }
+        val filtered =
+            hits.filter { x ->
+                (!blocksOnly || x.str("State") == "已阻断") &&
+                    listOf("Host", "IP", "App", "RuleName").any {
+                        x.str(it).contains(query, true)
                     }
             }
-        } else if (bp && app.breakTab == 2) {
-            LazyColumn {
-                if (hits.isEmpty())
-                    item { Empty(Glyph.History, "暂无处理记录", "完成断点处理后，在这里核对原始版本与实际版本。") }
-                items(hits, key = { it.str("ID") }) { TrafficRow(app, it) }
-            }
-        } else
-            LazyColumn(Modifier.fillMaxSize()) {
-                if (rules.isEmpty())
+        var expanded by rememberSaveable { mutableStateOf("") }
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (blocksOnly) item { Link("仅看阻断 · 清除筛选") { blocksOnly = false } }
+            if (filtered.isEmpty())
+                item { Empty(Glyph.ShieldCheck, "暂无命中记录", "符合条件的记录会显示在这里。") }
+            filtered
+                .groupBy { stamp(it.optLong("At"), "yyyyMMdd") }
+                .forEach { (day, rows) ->
                     item {
-                        Empty(
-                            if (bp) Glyph.Break else Glyph.ShieldCheck,
-                            if (bp) "还没有断点" else "还没有防护规则",
-                            "从记录详情创建，或手动填写匹配条件。",
-                        ) {
-                            Act(
-                                if (bp) "新建断点" else "新建防护规则",
-                                Modifier.widthIn(min = 164.dp),
-                                Style.Alt,
-                            ) {
-                                edit(json("Action" to if (bp) "request" else "block"))
-                            }
-                        }
+                        Section(
+                            if (day == today) "今天"
+                            else stamp(rows.first().optLong("At"), "MM 月 dd 日"),
+                            "共阻断 ${rows.count{it.str("State")=="已阻断"}} 次",
+                        )
                     }
-                items(rules, key = { it.str("ID") }) { r ->
-                    val on = r.optBoolean("Enabled")
-                    val suspended = !bp && r.deep() && on
-                    val n = recent.count { x -> x.hits().any { it.str("ID") == r.str("ID") } }
-                    Column(
-                        Modifier.fillMaxWidth()
-                            .clickable { edit(r) }
-                            .gutter()
-                            .padding(vertical = 16.dp)
-                    ) {
-                        HLine {
+                    items(rows, key = { it.str("ID") }) { x ->
+                        val id = x.str("ID")
+                        val hit = x.hits().first { !it.isBreakpoint() }
+                        val r = rules.find { it.str("ID") == hit.str("ID") }
+                        val blocked = hit.str("Action") == "block"
+                        val on = expanded == id
+                        HLine(
+                            Modifier.fillMaxWidth()
+                                .clickable { expanded = if (on) "" else id }
+                                .gutter()
+                                .padding(vertical = 12.dp)
+                        ) {
                             Column(Modifier.weight(1f)) {
+                                Label(x.title(), size = 16, mono = true, lines = 1)
+                                Gap(5)
                                 Label(
-                                    if (bp) r.str("Name")
-                                    else
-                                        r.str("Host").ifEmpty { r.str("IP") } +
-                                            r.str("Path").ifEmpty {
-                                                if (r.str("Host") == "" && r.str("IP") == "")
-                                                    r.str("Name")
-                                                else ""
-                                            },
-                                    size = 16,
-                                    mono = !bp,
-                                    bold = bp,
-                                )
-                                Gap(6)
-                                Label(
-                                    "${app.ruleNo(r.str("ID"))}  ·  ${appName(r.str("App"))}  ·  ${actions[r.str("Action")]}",
+                                    appName(x.str("App").ifBlank { "归属未知" }) +
+                                        if (!on)
+                                            "  ·  规则 ${app.ruleNo(hit.str("ID"))} ${actions[hit.str("Action")]}"
+                                        else "",
                                     size = 13,
                                     color = Muted,
                                 )
                             }
-                            if (suspended) Pill("已启用 · 暂挂", color = Gold)
-                            Toggle(on, r.str("Name"), !suspended) {
-                                app.update(r.copy().put("Enabled", it))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Label(stamp(x.optLong("At")), size = 13, color = Muted)
+                                Gap(6)
+                                if (on)
+                                    Label(
+                                        if (blocked) "已阻断" else "已放行",
+                                        color = if (blocked) Danger else Green,
+                                    )
+                                else IconLine(Glyph.ChevronDown, Muted, 16)
                             }
                         }
-                        Gap(8)
-                        if (bp) Label(r.conditions(), color = Muted)
-                        if (suspended)
-                            HLine {
-                                IconLine(Glyph.TriangleAlert, Gold, 16)
-                                Label("无法执行，日常防护看不到 HTTP 字段。", color = Gold)
-                            }
-                        else Label("${app.applicability(r)}，今日命中 $n 次", color = Body)
-                    }
-                    DividerLine()
-                }
-            }
-    }
-    if (guardPage && targetPicker)
-        AppPicker(app, app.guardTarget, { targetPicker = false }, "防护范围") {
-            if (!app.guarding && !app.resumeGuard && !app.busy) app.configureGuard(it)
-            targetPicker = false
-        }
-}
-
-@Composable
-private fun Queue(app: CapApp, pending: List<Json>) {
-    val permission =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-            app.setAlerts(it)
-            if (!it) app.message = "系统通知未授权"
-        }
-    val allowed =
-        Build.VERSION.SDK_INT < 33 ||
-            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-    HLine(Modifier.fillMaxWidth().background(Base).gutter().heightIn(min = 52.dp)) {
-        IconLine(Glyph.Bell, Body, 18)
-        Label("后台命中通知", Modifier.weight(1f), 15, bold = true)
-        Toggle(app.pendingAlerts && allowed, "后台命中通知") {
-            if (it && !allowed) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            else app.setAlerts(it)
-        }
-    }
-    DividerLine(false)
-    LazyColumn(Modifier.fillMaxSize()) {
-        if (pending.isEmpty())
-            item {
-                Empty(Glyph.Break, "暂无等待中的断点", "切换应用后，可从后台通知直接返回这里。\n命中后最多等待 60 秒，超时自动终止。") {
-                    Act("查看断点规则", Modifier.widthIn(min = 160.dp), Style.Alt) { app.breakTab = 1 }
-                }
-            }
-        else {
-            item { Section("等待处理", "按剩余时间排序") { IconLine(Glyph.ArrowDownWideNarrow, Muted, 17) } }
-            items(pending, key = { it.str("Ticket") }) { x ->
-                val request = x.str("State") == "等待请求"
-                val seconds = x.seconds(rememberNow())
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clickable { app.selected = x.str("ID") }
-                        .gutter()
-                        .padding(vertical = 16.dp)
-                ) {
-                    HLine {
-                        Label(if (request) "请求断点" else "响应断点", bold = true)
-                        Label(app.number(x), Modifier.weight(1f), color = Muted, mono = true)
-                        Label("剩余 $seconds 秒", color = Active, bold = true)
-                    }
-                    Gap(10)
-                    Countdown(seconds)
-                    Gap(14)
-                    HLine {
-                        Label(x.str("Method"), size = 17, color = x.methodColor(), mono = true)
-                        Label(x.str("Path"), Modifier.weight(1f), 17, mono = true, lines = 1)
-                        IconLine(Glyph.ChevronRight, Faint, 17)
-                    }
-                    Gap(6)
-                    Label(x.title(), color = Muted)
-                    Gap(6)
-                    HLine {
-                        Label(
-                            if (request) "请求还未发往服务端。" else "服务端已返回，应用还没有收到。",
-                            Modifier.weight(1f),
-                            color = Body,
-                        )
-                        Label(
-                            appName(x.str("App").ifBlank { "归属未知" }),
-                            Modifier.widthIn(max = 108.dp),
-                            13,
-                            Muted,
-                            lines = 1,
-                        )
-                    }
-                }
-                DividerLine()
-            }
-            item {
-                Gap(24)
-                Act(
-                    "全部原样放行 (${pending.size})",
-                    Modifier.gutter().fillMaxWidth(),
-                    Style.Alt,
-                    icon = Glyph.CheckCheck,
-                ) {
-                    app.work {
-                        val n =
-                            pending.count { x ->
-                                runCatching {
-                                        Bridge.invoke(
-                                            "resolve",
-                                            "Token" to x.str("Ticket"),
-                                            "Action" to "原样放行",
-                                        )
+                        if (on)
+                            Column(Modifier.background(Base).padding(vertical = 8.dp)) {
+                                InfoRow("命中规则", hit.str("Name"))
+                                if (r != null) {
+                                    InfoRow("当前条件", r.conditions())
+                                    HLine(Modifier.gutter().padding(vertical = 10.dp), 12) {
+                                        Act("查看规则", Modifier.weight(1f), Style.Alt) {
+                                            app.verifying = r
+                                        }
+                                        if (r.optBoolean("Enabled"))
+                                            Act("停用规则", Modifier.weight(1f), Style.DangerAlt) {
+                                                val changed = r.copy().put("Enabled", false)
+                                                app.update(changed)
+                                                app.verifying = changed
+                                            }
                                     }
-                                    .isSuccess
+                                } else Note("该规则已删除")
+                                InfoRow("协议", x.str("Protocol"))
+                                InfoRow("目标地址", x.endpoint())
+                                if (x.deliveredCode() > 0)
+                                    InfoRow("本地状态码", x.deliveredCode().toString())
                             }
-                        app.refresh()
-                        app.message = "已放行 $n 项" + if (n < pending.size) "，其余已失效" else ""
+                        DividerLine()
                     }
                 }
-                Gap(20)
-                Note("切换应用后，可从后台通知直接返回这里。每条请求最多等待 60 秒，超时自动终止。")
-            }
         }
     }
 }
@@ -765,58 +730,41 @@ fun Json.independentRule(scope: String): Json =
 fun Json.guardCopy(scope: String) =
     independentRule(scope).put("GuardCopy", true).put("Enabled", false)
 
+
 @Composable
-fun SessionRules(app: CapApp, edit: (Json) -> Unit) {
-    var importing by remember { mutableStateOf(false) }
-    Page(
-        "本次拦截",
-        { app.panel = null },
-        action = {
-            TinyButton(Glyph.Plus, "新建临时规则") {
-                edit(
-                    json(
-                        "Action" to "block",
-                        "CaptureSession" to app.session,
-                        "App" to app.captureSetup.target,
-                    )
-                )
-            }
-        },
-    ) {
-        Note("仅影响本次抓包的后续流量。停止后规则失效，命中原因随记录保留。")
-        HLine(Modifier.gutter()) { Link("从防护规则复制", icon = Glyph.Copy) { importing = true } }
-        DividerLine(false)
-        LazyColumn(Modifier.fillMaxSize()) {
-            if (app.sessionRules.isEmpty())
-                item { Empty(Glyph.Ban, "未启用本次拦截", "从记录详情创建规则，或点右上角添加。") }
-            items(app.sessionRules, key = { it.str("ID") }) { r ->
-                HLine(
-                    Modifier.fillMaxWidth().clickable { edit(r) }.gutter().padding(vertical = 12.dp)
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Label(r.str("Name"), size = 16, bold = true)
-                        Label(r.conditions(), size = 13, color = Body)
-                        Label(app.applicability(r), size = 13, color = Muted)
-                    }
-                    Toggle(r.optBoolean("Enabled"), r.str("Name")) {
-                        app.update(r.copy().put("Enabled", it))
-                    }
+private fun SessionRules(nav: WorkspaceNavigator, edit: (Json) -> Unit) {
+    val app = nav.app
+    if (!app.debug || !app.captureSetup.capabilities.controlsTraffic) {
+        Scroll {
+            Empty(Glyph.ShieldBan, "本次拦截暂不可用", "使用本地 VPN 或 Root 透明代理抓包时，可临时阻断或放行匹配请求。") {
+                Act("前往抓包", Modifier.widthIn(min = 144.dp), Style.Alt, icon = Glyph.Activity) {
+                    nav.navigate(WorkspaceTab.CAPTURE)
                 }
-                DividerLine()
             }
+        }
+        return
+    }
+    var importing by remember { mutableStateOf(false) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        item {
+            Notice("仅影响本次抓包的后续流量。停止后规则失效，命中原因随记录保留。")
+            Section("临时规则") {
+                Link("添加", Active, Glyph.Plus) {
+                    edit(json("Action" to "block", "CaptureSession" to app.session, "App" to app.captureSetup.target))
+                }
+            }
+            if (app.sessionRules.isEmpty()) Empty(Glyph.ShieldBan, "没有临时规则", "可从请求详情带入匹配条件。")
+        }
+        ruleRows(app, app.sessionRules, app.viewedRows, edit)
+        item { Setting("从日常防护复制", Glyph.Copy) { importing = true } }
+    }
+    if (importing) Sheet("从日常防护复制", { importing = false }) {
+        val available = app.rules.filterNot { it.isBreakpoint() }
+        if (available.isEmpty()) Note("暂无可复制的防护规则。")
+        else Note("复制到本次抓包后默认停用，确认范围并启用后生效。")
+        for (r in available) InfoRow(r.str("Name"), r.conditions()) {
+            importing = false
+            edit(r.independentRule(app.guardTarget).put("CaptureSession", app.session).put("Enabled", false))
         }
     }
-    if (importing)
-        Sheet("从防护规则复制", { importing = false }) {
-            val available = app.rules.filterNot { it.isBreakpoint() }
-            if (available.isEmpty()) Note("暂无可复制的防护规则。")
-            for (r in available) InfoRow(r.str("Name"), r.conditions()) {
-                importing = false
-                edit(
-                    r.independentRule(app.guardTarget)
-                        .put("CaptureSession", app.session)
-                        .put("Enabled", true)
-                )
-            }
-        }
 }

@@ -8,34 +8,42 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 
-private data class Marker(val name: String, val color: Color)
-
 private val markers = linkedMapOf(
-    "orange" to Marker("橙色", Accent),
-    "red" to Marker("红色", Danger),
-    "green" to Marker("绿色", Green),
-    "blue" to Marker("蓝色", Blue),
-    "purple" to Marker("紫色", Color(0xff7849ab)),
+    "orange" to "橙色",
+    "red" to "红色",
+    "green" to "绿色",
+    "blue" to "蓝色",
+    "purple" to "紫色",
 )
 
+@Composable
+private fun markerColor(id: String) = when (id) {
+    "orange" -> Accent
+    "red" -> Danger
+    "green" -> Green
+    "blue" -> Blue
+    "purple" -> Violet
+    else -> Shade
+}
+
 val annotationChoices =
-    mapOf("" to "不限", "any" to "有标记或备注", "note" to "有备注", "color" to "有颜色标记") +
-        markers.mapValues { it.value.name }
+    mapOf("" to "不限", "any" to "有标记或备注", "note" to "有备注", "color" to "有颜色标记") + markers
 
 fun Json.annotated() = str("Highlight").isNotEmpty() || str("Comment").isNotEmpty()
 
+@Composable
 fun Modifier.recordMark(x: Json): Modifier {
     val marker = markers[x.str("Highlight")] ?: return this
-    return semantics { stateDescription = marker.name + "标记" }
+    val color = markerColor(x.str("Highlight"))
+    return semantics { stateDescription = marker + "标记" }
         .drawBehind {
             val xPos = 7.dp.toPx()
             drawLine(
-                marker.color,
+                color,
                 Offset(xPos, 12.dp.toPx()),
                 Offset(xPos, size.height - 12.dp.toPx()),
                 4.dp.toPx(),
@@ -48,9 +56,9 @@ fun Modifier.recordMark(x: Json): Modifier {
 fun AnnotationSummary(x: Json, click: () -> Unit) {
     val marker = markers[x.str("Highlight")]
     HLine(Modifier.fillMaxWidth().clickable(onClick = click).gutter().padding(bottom = 12.dp)) {
-        if (marker != null) Box(Modifier.size(10.dp).background(marker.color, CircleShape))
+        if (marker != null) Box(Modifier.size(10.dp).background(markerColor(x.str("Highlight")), CircleShape))
         Label(
-            x.str("Comment").ifEmpty { marker?.name.orEmpty() + "标记" },
+            x.str("Comment").ifEmpty { marker.orEmpty() + "标记" },
             Modifier.weight(1f),
             14,
             Body,
@@ -91,7 +99,7 @@ fun AnnotationSheet(app: CapApp, x: Json, close: () -> Unit) {
             mono = true,
             lines = 2,
         )
-        Section("标记颜色", markers[highlight]?.name ?: "无颜色") {
+        Section("标记颜色", markers[highlight] ?: "无颜色") {
             if (highlight.isNotEmpty() || comment.isNotEmpty())
                 Link("清空") {
                     highlight = ""
@@ -117,18 +125,18 @@ internal fun MarkerPicker(highlight: String?, change: (String) -> Unit) {
             Box(
                 Modifier.weight(1f).height(48.dp)
                     .selectable(selected, role = Role.RadioButton) { change(key) }
-                    .semantics { contentDescription = marker?.name ?: "无颜色" },
+                    .semantics { contentDescription = marker ?: "无颜色" },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     Modifier.size(38.dp)
                         .then(if (selected) Modifier.border(1.5.dp, Ink, CircleShape) else Modifier)
                         .padding(5.dp)
-                        .background(marker?.color ?: Shade, CircleShape),
+                        .background(markerColor(key), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (marker == null) IconLine(Glyph.Ban, Muted, 18)
-                    else if (selected) IconLine(Glyph.Check, White, 17, 2.5f)
+                    else if (selected) IconLine(Glyph.Check, Paper, 17, 2.5f)
                 }
             }
         }

@@ -1,0 +1,218 @@
+package dev.axiomcap
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+
+enum class WorkspaceTab(val title: String, val icon: Glyph) {
+    CAPTURE("抓包", Glyph.Activity),
+    ANALYSIS("分析", Glyph.ChartNoAxesColumn),
+    RULES("规则", Glyph.SlidersHorizontal),
+    TOOLS("工具", Glyph.LayoutGrid),
+    HISTORY("历史", Glyph.History),
+}
+
+internal enum class RuleTab(val title: String) {
+    BREAKPOINTS("断点"), REWRITES("改写"), INTERCEPT("本次拦截"), GUARD("日常防护"),
+}
+
+internal enum class ToolsTab(val title: String) {
+    BOX("工具箱"), CATALOG("插件库"), INSTALLED("已安装"),
+}
+
+internal enum class AnalysisTab(val title: String) {
+    OVERVIEW("概览"), TIMING("耗时"), SITES("站点"), CHECKS("检查"),
+}
+
+// The same destinations drive the toolbox, search results and shortcuts in other pages.
+internal enum class Feature(
+    val title: String, val icon: Glyph, val section: WorkspaceTab, private val group: String,
+    val aliases: String, val tone: Tone = Tone.NEUTRAL,
+) {
+    HTTPS("HTTPS 解析", Glyph.LockKeyhole, WorkspaceTab.CAPTURE, "抓包选项",
+        "证书 抓包证书 透传 ssl ca 证书安装 解密 zhengshu", Tone.GREEN),
+    SEARCH("全文搜索", Glyph.Search, WorkspaceTab.CAPTURE, "搜索记录",
+        "快速搜索 查找 正文 域名 路径 状态码 搜记录 搜索请求 正则表达式"),
+    SELECT("多选记录", Glyph.SquareCheckBig, WorkspaceTab.CAPTURE, "多选", "批量 标记 备注"),
+    SCOPE("目标范围", Glyph.Scan, WorkspaceTab.CAPTURE, "筛选", "范围 主机 路径 域名 过滤 scope"),
+    METHOD("抓包方式", Glyph.Network, WorkspaceTab.CAPTURE, "抓包选项",
+        "本地 vpn 透明代理 root ebpf 旁路 ecapture 设备信息 采集方式"),
+    GUIDE("抓包方式对比", Glyph.TableProperties, WorkspaceTab.CAPTURE, "抓包方式",
+        "对比与建议 方式对比 怎么选 协议支持 转发范围 证书固定 HTTP/3 QUIC UDP IPv6"),
+    OPTIONS("抓包选项", Glyph.Settings2, WorkspaceTab.CAPTURE, "抓包选项",
+        "悬浮控制 悬浮窗 磁贴 设置 持续抓包 速率图 紧凑列表"),
+    TARGET("目标应用", Glyph.Smartphone, WorkspaceTab.CAPTURE, "开始前", "选择应用 包名 切换 目标 全部应用"),
+    FILTER("筛选记录", Glyph.ListFilter, WorkspaceTab.CAPTURE, "筛选", "预设 保存预设 标记 备注 筛选 排序 打点"),
+    NEW("新抓包", Glyph.Plus, WorkspaceTab.CAPTURE, "开始前", "开始抓包 停止 选择目标 启动"),
+
+    RANK("耗时排行", Glyph.ChartNoAxesGantt, WorkspaceTab.ANALYSIS, "耗时",
+        "慢请求 p50 p95 耗时分析 延迟 接口慢 耗时排名 慢接口 超时 slow manqingqiu", Tone.ORANGE),
+    TIMELINE("请求时间线", Glyph.ChartGantt, WorkspaceTab.ANALYSIS, "耗时", "时间轴 瀑布图 时间线", Tone.ORANGE),
+    SITES("站点地图", Glyph.Network, WorkspaceTab.ANALYSIS, "站点", "域名 网址 接口 路径 目录 site map", Tone.BLUE),
+    CHECKS("被动检查", Glyph.ShieldCheck, WorkspaceTab.ANALYSIS, "检查", "安全 cookie 被动安全检查 漏报 风险 安全检查", Tone.GREEN),
+    DIAGNOSIS("抓包诊断", Glyph.Stethoscope, WorkspaceTab.ANALYSIS, "概览", "没流量 抓不到 透传 失败 排查 证书 诊断", Tone.GREEN),
+    MESSAGES("消息历史", Glyph.MessagesSquare, WorkspaceTab.ANALYSIS, "概览", "ws wss websocket mqtt", Tone.VIOLET),
+    COMPARE("记录对比", Glyph.Columns2, WorkspaceTab.ANALYSIS, "概览", "对照 比较 比对 请求差异 diff compare duibi", Tone.BLUE),
+
+    BREAKPOINTS("断点规则", Glyph.CirclePause, WorkspaceTab.RULES, "断点",
+        "等待队列 请求暂停 处理 待处理 放行 breakpoint duandian", Tone.ORANGE),
+    QUICK("快速改包", Glyph.SquarePen, WorkspaceTab.RULES, "改写", "改请求 修改响应 rewrite gaibao", Tone.BLUE),
+    SCRIPT("新建脚本", Glyph.FileCode2, WorkspaceTab.RULES, "改写", "js javascript 脚本 插件 jiaoben", Tone.VIOLET),
+    REWRITES("改写规则", Glyph.ListFilter, WorkspaceTab.RULES, "改写", "按规则改写 替换 管理脚本 我的扩展", Tone.BLUE),
+    ORDER("改写顺序", Glyph.ArrowUpDown, WorkspaceTab.RULES, "改写", "优先级 顺序 排序 冲突"),
+    INTERCEPT("本次拦截", Glyph.ShieldBan, WorkspaceTab.RULES, "本次拦截", "阻断 域名 临时 屏蔽 放行 拦截规则 lanjie", Tone.ORANGE),
+    GUARD("日常防护", Glyph.ShieldCheck, WorkspaceTab.RULES, "日常防护", "长期 常驻 防火墙 拦截 黑名单 保护 guard fanghu", Tone.GREEN),
+
+    DRAFTS("重放草稿", Glyph.Repeat2, WorkspaceTab.TOOLS, "请求调试", "独立重放 重发 草稿 副本 发送历史 replay chongfang", Tone.GREEN),
+    WEAK("弱网模拟", Glyph.Gauge, WorkspaceTab.TOOLS, "模拟与检查",
+        "模拟弱网 慢网络 限速 抖动 丢包 延迟 ruowang slow network", Tone.ORANGE),
+    MOCK("本地 Mock", Glyph.FlaskConical, WorkspaceTab.TOOLS, "模拟与检查", "拦截 返回 本地应答 模拟响应 503", Tone.VIOLET),
+    DECODER("编解码", Glyph.Binary, WorkspaceTab.TOOLS, "数据处理",
+        "智能解码 base64 url gzip json 格式化 转换 编码 decode code bianjiema", Tone.BLUE),
+    JSON("JSON 工具箱", Glyph.Braces, WorkspaceTab.TOOLS, "数据处理", "json 数据 提取字段 格式化", Tone.VIOLET),
+    LIBRARY("插件库", Glyph.PackagePlus, WorkspaceTab.TOOLS, "插件库", "扩展中心 安装插件 订阅源 chajian plugin", Tone.VIOLET),
+    INSTALLED("我的插件", Glyph.Puzzle, WorkspaceTab.TOOLS, "已安装", "扩展中心 管理插件 设置与范围 我的扩展", Tone.BLUE),
+    IMPORT_PLUGIN("导入插件", Glyph.Package, WorkspaceTab.TOOLS, "导入插件", "axplugin 本地插件 安装包"),
+    PLUGIN_TOOLS("插件工具", Glyph.LayoutGrid, WorkspaceTab.TOOLS, "工具箱", "独立工具 会话分析 会话导出"),
+
+    IMPORT("导入记录", Glyph.FileInput, WorkspaceTab.HISTORY, "导入", "导入明文记录 离线 har http 示例 商城 导入文件 daoru", Tone.GREEN),
+    EXPORT("导出 HAR", Glyph.Share, WorkspaceTab.HISTORY, "会话导出", "脱敏 分享 保存 导出记录 har json daochu", Tone.GREEN),
+    HISTORY("会话历史", Glyph.History, WorkspaceTab.HISTORY, "", "存档 持续抓包 回看 内存 旧记录 历史会话");
+
+    val location get() = section.title + if (group.isEmpty()) "" else " · $group"
+}
+
+private val fillers = Regex("我想|我要|如何|怎么|哪里|在哪|找一下|设置一下|[？?]")
+private val spaces = Regex("\\s+")
+
+internal fun findFeatures(query: String): List<Feature> {
+    val words = query.lowercase().replace(fillers, "").trim().split(spaces)
+    fun score(feature: Feature): Int {
+        val title = feature.title.lowercase()
+        val aliases = feature.aliases.lowercase()
+        var total = 0
+        for (word in words) total += when {
+            title == word -> 20
+            word in title -> 10
+            word in aliases -> 4
+            word in feature.location.lowercase() -> 1
+            else -> return 0
+        }
+        return total
+    }
+    return Feature.entries.map { it to score(it) }.filter { it.second > 0 }
+        .sortedByDescending { it.second }.map { it.first }
+}
+
+private val toolboxGroups = listOf(
+    "请求调试" to listOf(Feature.DRAFTS, Feature.QUICK, Feature.SCRIPT, Feature.COMPARE),
+    "模拟与检查" to listOf(Feature.WEAK, Feature.MOCK, Feature.CHECKS, Feature.DIAGNOSIS),
+    "数据处理" to listOf(Feature.DECODER, Feature.JSON, Feature.IMPORT, Feature.EXPORT),
+)
+
+@Composable
+internal fun Toolbox(app: CapApp, open: (Feature) -> Unit) {
+    Scroll {
+        toolboxGroups.forEach { (title, items) ->
+            Section(title)
+            FeatureGrid(items, open)
+            DividerLine(false)
+        }
+        if (app.plugins.tools.isNotEmpty()) {
+            InfoRow("插件工具", "${app.plugins.tools.size} 项", icon = Glyph.Puzzle) { open(Feature.PLUGIN_TOOLS) }
+        }
+    }
+}
+
+@Composable
+private fun FeatureGrid(items: List<Feature>, open: (Feature) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+        val columns = if (maxWidth / LocalDensity.current.fontScale < 268.dp) 2 else 4
+        Column {
+            items.chunked(columns).forEach { group ->
+                HLine(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 20.dp), 4) {
+                    group.forEach { feature ->
+                        Column(
+                            Modifier.weight(1f).clip(Soft)
+                                .clickable(role = Role.Button) { open(feature) }.padding(vertical = 3.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Symbol(feature.icon, feature.tone, 45)
+                            Gap(7)
+                            Label(
+                                if (feature == Feature.JSON) "JSON 工具" else feature.title,
+                                size = 13, color = Body, align = TextAlign.Center, weight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                    repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FindFeature(recent: List<Feature>, close: () -> Unit, open: (Feature) -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    val results = remember(query) { findFeatures(query) }
+    Page("找功能", close) {
+        Gap(12)
+        Search(
+            query, "搜索弱网、证书、改包等功能", Modifier.fillMaxWidth().gutter().focusRequester(focus),
+            description = "搜索功能", submit = { if (query.isNotBlank()) results.firstOrNull()?.let(open) },
+        ) { query = it }
+        Gap(8)
+        LaunchedEffect(Unit) { focus.requestFocus() }
+        key(query) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+                fun LazyListScope.group(title: String, choices: List<Feature>) {
+                    item { Section(title) { Tag(choices.size.toString()) } }
+                    items(choices, key = { it.name }) { feature ->
+                        Box(Modifier.padding(horizontal = 4.dp)) {
+                            Setting(feature.title, feature.icon, subtitle = feature.location, tone = feature.tone) { open(feature) }
+                        }
+                        DividerLine()
+                    }
+                }
+                when {
+                    query.isBlank() -> {
+                        if (recent.isNotEmpty()) item {
+                            Section("最近使用")
+                            FeatureGrid(recent, open)
+                        }
+                        item {
+                            Section("常用搜索")
+                            HLine(Modifier.horizontalScroll(rememberScrollState()).gutter(), 8) {
+                                listOf("弱网", "证书", "导入", "慢请求", "脚本").forEach { term ->
+                                    Act(term, Modifier.widthIn(min = if (term.length == 2) 54.dp else 67.dp),
+                                        Style.Alt, height = 40, size = 13) { query = term }
+                                }
+                            }
+                            Gap(14)
+                        }
+                        WorkspaceTab.entries.forEach { tab -> group(tab.title, results.filter { it.section == tab }) }
+                    }
+                    results.isEmpty() -> item {
+                        Empty(Glyph.SearchX, "未找到相关功能", "可以搜“证书”“慢请求”“重放”或“脚本”。") {
+                            Link("查看全部功能", Active) { query = "" }
+                        }
+                    }
+                    else -> group("匹配功能", results)
+                }
+            }
+        }
+    }
+}

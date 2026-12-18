@@ -72,7 +72,7 @@ class ObserverTest {
             ui.runOnIdle {
                 app.stop()
                 app.session = ""
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
                 app.selected = ""
                 app.configure(Setup("ecapture", observerPort = 23456, autoObserver = true))
                 assertTrue(app.config("debug").optBoolean("AutoObserver"))
@@ -81,9 +81,14 @@ class ObserverTest {
             }
             ui.onNodeWithText("全部应用").assertExists()
             ui.onNodeWithText("选择抓包范围").assertDoesNotExist()
-            if (app.collector.installed) ui.onNodeWithText("开始抓包").assertIsEnabled()
-            else ui.onNodeWithText("开始抓包").assertIsNotEnabled()
-            ui.onNodeWithText("抓包方式").performClick()
+            if (app.collector.installed) {
+                ui.onNodeWithText("开始抓包").assertIsEnabled()
+                ui.onNodeWithText("抓包方式").performClick()
+            } else {
+                ui.onNodeWithText("开始抓包").assertDoesNotExist()
+                ui.onNodeWithText("检查抓包方式").assertIsEnabled().performClick()
+                assertFalse(app.running)
+            }
             if (!app.collector.installed) {
                 ui.onNodeWithText("下载并安装 eCapture").assertIsEnabled()
                 ui.onNodeWithText("导入官方压缩包").assertExists()
@@ -119,7 +124,7 @@ class ObserverTest {
                 app.stop()
                 app.session = ""
                 app.selected = ""
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
                 app.configure(managed)
             }
             ui.onNode(hasText("全部应用") and hasClickAction()).performClick()
@@ -257,7 +262,7 @@ class ObserverTest {
                 ui.runOnIdle {
                     app.plugins.refresh()
                     app.session = ""
-                    app.tab = 0
+                    app.tab = WorkspaceTab.CAPTURE
                     app.selected = ""
                     app.filterSession = ""
                     app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
@@ -265,6 +270,7 @@ class ObserverTest {
                 ui.onNodeWithText("抓包选项").performScrollTo().performClick()
                 ui.onNodeWithText("持续抓包").performClick()
                 ui.onNodeWithText("下一次抓包启用").performClick()
+                ui.onNodeWithText("完成").performClick()
                 ui.runOnIdle {
                     assertEquals(RecordingOptions(), app.recordingOptions)
                     assertFalse(app.config("debug").has("Recording"))
@@ -280,11 +286,13 @@ class ObserverTest {
                 assertFalse(issues.toString().contains("pwd=xy"))
                 assertEquals(1, Bridge.invoke("health").optInt("Flagged"))
                 ui.onNodeWithText("打点").performClick()
-                ui.onNodeWithText("时间标记 1").assertExists()
+                ui.onNodeWithText("现在打点").performClick()
+                ui.onNodeWithText("标记 1").assertExists()
                 val marker = app.viewedMoments.single()
                 ui.onNodeWithText("暂停列表").performClick()
                 assertEquals(setOf(x.str("ID")), app.frozenIds)
-                ui.onNodeWithText("恢复列表 +0").performClick()
+                ui.onNodeWithText("恢复 +0").assertExists()
+                ui.onNodeWithText("恢复列表").performClick()
                 assertNull(app.frozenIds)
                 ui.onNodeWithText("清屏").performClick()
                 ui.runOnIdle {
@@ -293,11 +301,12 @@ class ObserverTest {
                 }
                 ui.onNodeWithText("重置").performClick()
                 ui.onNodeWithText("被动检查").performClick()
+                ui.onNodeWithText("检查详情").performClick()
                 ui.onNodeWithText("有发现的请求").assertExists()
                 ui.onNodeWithText(issues.getJSONObject(0).str("title")).performClick()
                 ui.onNodeWithText("GET  /observed").performClick()
                 ui.waitUntil(5000) { app.selected == x.str("ID") }
-                ui.onNodeWithContentDescription("关闭预览").performClick()
+                ui.onNodeWithContentDescription("返回").performClick()
                 ui.onNodeWithContentDescription("返回").performClick()
                 ui.runOnIdle { app.stopCapture() }
                 ui.waitUntil(6000) { !app.running && app.recordingStatus?.count == 1 && !app.recordingStatus!!.closing }
@@ -370,7 +379,7 @@ class ObserverTest {
                 ui.runOnIdle {
                     app.stop()
                     app.session = ""
-                    app.tab = 0
+                    app.tab = WorkspaceTab.CAPTURE
                     app.selected = ""
                     app.filterSession = ""
                     app.configure(Setup(observerPort = server.localPort, autoObserver = false))
@@ -379,7 +388,7 @@ class ObserverTest {
                 ui.onNode(hasText("eBPF 旁路") and isSelectable()).performClick()
                 ui.onNodeWithContentDescription("eCapture 订阅端口").assertTextContains(server.localPort.toString())
                 ui.onNodeWithContentDescription("关闭").performClick()
-                ui.onNodeWithText("eCapture 订阅").assertExists()
+                ui.onNodeWithText("手动订阅").assertExists()
                 ui.onNodeWithText("HTTPS").assertDoesNotExist()
                 ui.runOnIdle {
                     val cfg = app.config("debug")
@@ -403,11 +412,11 @@ class ObserverTest {
                 ui.waitUntil(5000) { ui.onAllNodesWithText("独立重放").fetchSemanticsNodes().isNotEmpty() }
                 ui.onNodeWithText("独立重放").assertIsEnabled()
                 ui.onNodeWithText("设置断点").assertDoesNotExist()
-                ui.onNodeWithContentDescription("关闭预览").performClick()
+                ui.onNodeWithContentDescription("返回").performClick()
                 ui.onNodeWithText("停止").performClick()
                 ui.waitUntil(5000) { !app.running }
                 assertTrue(disconnected.await(3, TimeUnit.SECONDS))
-                ui.onNodeWithText("保存").assertExists()
+                ui.onNodeWithText("保存会话").assertExists()
             } finally {
                 ui.runOnIdle {
                     app.stop()

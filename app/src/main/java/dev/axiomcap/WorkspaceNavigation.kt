@@ -1,0 +1,158 @@
+package dev.axiomcap
+
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+
+internal enum class WorkspacePage(val modal: Boolean = false) {
+    MORE(true), METHOD(true), TARGET(true), CERTIFICATE(true), OPTIONS(true), IMPORT(true),
+    SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), NO_SESSION(true),
+    NOTIFICATIONS(true), NEW_CAPTURE(true),
+    FIND, GUIDE, FILTER, SELECT, SITES, CHECKS, RECORDING, RECORDINGS, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
+    COMPARE, DRAFTS, DECODER, ARCHIVE_ANALYSIS,
+}
+
+@Stable
+internal class WorkspaceNavigator(
+    val app: CapApp,
+    val extensions: ExtensionState,
+    restored: List<WorkspacePage> = emptyList(),
+) {
+    var archiveTab by mutableStateOf(AnalysisTab.OVERVIEW)
+    var finding by mutableStateOf("")
+    var recording by mutableStateOf("")
+    var stack by mutableStateOf(restored)
+        private set
+
+    val page get() = stack.lastOrNull()
+    val archive get() = WorkspacePage.ARCHIVE_ANALYSIS in stack
+    val history get() = app.filterSession.isNotBlank()
+    val hasCapture get() = app.debug || app.reviewing
+    val active get() = page != null || extensions.active || history || app.selected.isNotEmpty()
+
+    fun push(next: WorkspacePage) {
+        if (page != next) stack = stack + next
+    }
+
+    fun back() {
+        if (page == WorkspacePage.CHECKS) finding = ""
+        if (stack.isNotEmpty()) stack = stack.dropLast(1)
+    }
+
+    fun reset() {
+        stack = emptyList()
+        finding = ""
+        extensions.reset()
+    }
+
+    fun navigate(tab: WorkspaceTab) {
+        reset()
+        app.filterSession = ""
+        app.tab = tab
+    }
+
+    fun rules(tab: RuleTab) {
+        navigate(WorkspaceTab.RULES)
+        app.ruleTab = tab
+        if (tab == RuleTab.GUARD) app.guardTab = 0
+    }
+
+    fun tools(tab: ToolsTab) {
+        navigate(WorkspaceTab.TOOLS)
+        app.toolsTab = tab
+    }
+
+    fun analysis(tab: AnalysisTab) {
+        if (history) {
+            archiveTab = tab
+            if (!archive) push(WorkspacePage.ARCHIVE_ANALYSIS)
+        } else {
+            if (app.tab != WorkspaceTab.ANALYSIS && hasCapture) app.analysisSource = ""
+            navigate(WorkspaceTab.ANALYSIS)
+            app.analysisTab = tab
+        }
+    }
+
+    fun list(filter: RecordFilter, category: Int = 0) {
+        val id = app.viewedSession
+        reset()
+        app.showRecords(id, filter, category)
+    }
+
+    private fun sessionPage(next: WorkspacePage) {
+        if (app.viewedSession.isEmpty()) push(WorkspacePage.NO_SESSION)
+        else push(next)
+    }
+
+    fun launch(feature: Feature) {
+        if (page == WorkspacePage.FIND || page == WorkspacePage.MORE ||
+            page == WorkspacePage.SESSION || page == WorkspacePage.NO_SESSION) back()
+        app.recentFeatures = (listOf(feature) + (app.recentFeatures - feature)).take(4)
+        when (feature) {
+            Feature.HTTPS -> push(WorkspacePage.CERTIFICATE)
+            Feature.METHOD -> push(WorkspacePage.METHOD)
+            Feature.GUIDE -> {
+                push(WorkspacePage.METHOD)
+                push(WorkspacePage.GUIDE)
+            }
+            Feature.OPTIONS -> push(WorkspacePage.OPTIONS)
+            Feature.TARGET -> push(if (hasCapture) WorkspacePage.SESSION else WorkspacePage.TARGET)
+            Feature.NEW -> if (app.debug) push(WorkspacePage.NEW_CAPTURE) else {
+                reset()
+                app.newCapture()
+            }
+            Feature.SCOPE -> push(WorkspacePage.SCOPE)
+            Feature.SEARCH, Feature.FILTER, Feature.SELECT -> {
+                if (!history && !hasCapture && app.viewedSession.isNotEmpty()) app.filterSession = app.viewedSession
+                else if (!history) navigate(WorkspaceTab.CAPTURE)
+                sessionPage(when (feature) {
+                    Feature.SEARCH -> WorkspacePage.SEARCH
+                    Feature.FILTER -> WorkspacePage.FILTER
+                    else -> WorkspacePage.SELECT
+                })
+            }
+            Feature.RANK, Feature.TIMELINE -> {
+                app.timelineMode = feature == Feature.TIMELINE
+                analysis(AnalysisTab.TIMING)
+            }
+            Feature.SITES -> analysis(AnalysisTab.SITES)
+            Feature.CHECKS -> analysis(AnalysisTab.CHECKS)
+            Feature.DIAGNOSIS -> sessionPage(WorkspacePage.DIAGNOSIS)
+            Feature.MESSAGES -> sessionPage(WorkspacePage.MESSAGES)
+            Feature.COMPARE -> sessionPage(WorkspacePage.COMPARE)
+            Feature.BREAKPOINTS -> rules(RuleTab.BREAKPOINTS)
+            Feature.REWRITES -> rules(RuleTab.REWRITES)
+            Feature.INTERCEPT -> rules(RuleTab.INTERCEPT)
+            Feature.GUARD -> rules(RuleTab.GUARD)
+            Feature.QUICK -> extensions.quickRewrite()
+            Feature.SCRIPT -> extensions.create("js")
+            Feature.ORDER -> extensions.order()
+            Feature.DRAFTS -> push(WorkspacePage.DRAFTS)
+            Feature.WEAK -> extensions.bundled("weak-network")
+            Feature.MOCK -> extensions.bundled("local-mock")
+            Feature.JSON -> extensions.bundled("json-tools")
+            Feature.DECODER -> push(WorkspacePage.DECODER)
+            Feature.LIBRARY -> tools(ToolsTab.CATALOG)
+            Feature.INSTALLED -> tools(ToolsTab.INSTALLED)
+            Feature.IMPORT_PLUGIN -> extensions.importPlugin()
+            Feature.PLUGIN_TOOLS -> extensions.tools()
+            Feature.IMPORT -> push(WorkspacePage.IMPORT)
+            Feature.EXPORT -> sessionPage(WorkspacePage.EXPORT)
+            Feature.HISTORY -> navigate(WorkspaceTab.HISTORY)
+        }
+    }
+}
+
+@Composable
+internal fun rememberWorkspaceNavigator(app: CapApp): WorkspaceNavigator {
+    val extensions = rememberExtensions(app)
+    return rememberSaveable(saver = listSaver(
+        save = { nav: WorkspaceNavigator -> listOf(nav.recording, nav.archiveTab.name) + nav.stack.map { it.name } },
+        restore = { saved ->
+            WorkspaceNavigator(app, extensions, saved.drop(2).map(WorkspacePage::valueOf)).apply {
+                recording = saved[0]
+                archiveTab = AnalysisTab.valueOf(saved[1])
+            }
+        },
+    )) { WorkspaceNavigator(app, extensions) }
+}

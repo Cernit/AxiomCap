@@ -113,9 +113,9 @@ internal fun ShortcutOptions(app: CapApp) {
     fun configure(on: Boolean) {
         if (on && !Settings.canDrawOverlays(app)) request = true else app.floatingControls = on
     }
-    Section("悬浮控制", if (app.debug) "本次抓包" else "下次抓包") {
+    Setting("悬浮控制", Glyph.PanelsTopLeft, subtitle = if (app.debug) "本次抓包" else "下次抓包", trailing = {
         Toggle(app.floatingControls, "悬浮控制", !app.busy, ::configure)
-    }
+    })
     if (app.floatingControls) Note("拖动计数条可移动，点按展开操作。仅显示数量，不显示请求内容。停止抓包时自动关闭。")
     if (Build.VERSION.SDK_INT >= 33) {
         InfoRow("快速设置磁贴", "添加到通知栏", color = Active, icon = Glyph.LayoutGrid) {

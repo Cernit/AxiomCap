@@ -11,13 +11,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
-private fun Long.durationLabel() = when {
+internal fun Long.durationLabel() = when {
     this < 1000 -> "$this ms"
     this < 60000 -> "%.2f s".format(Locale.ROOT, this / 1000.0)
     else -> "%.1f min".format(Locale.ROOT, this / 60000.0)
 }
 
-private fun Json.measuredResponse() =
+internal fun Json.measuredResponse() =
     hasTiming() && !has("Simulation") && optInt("Code") >= 200 &&
         str("State") in listOf("已完成", "已修改") && !ticket() &&
         optLong("Duration", -1) >= 0
@@ -43,10 +43,10 @@ internal class RequestTimeline(source: List<Json>) {
             .thenByDescending { it.first.records.size })
 }
 
-private fun Json.elapsedMillis() = optLong("Duration").coerceAtLeast(0) + optLong("WaitMs").coerceAtLeast(0)
+internal fun Json.elapsedMillis() = optLong("Duration").coerceAtLeast(0) + optLong("WaitMs").coerceAtLeast(0)
 
 @Composable
-internal fun TimelinePage(app: CapApp, close: () -> Unit) {
+internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
     var all by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
     var help by remember { mutableStateOf(false) }
@@ -74,7 +74,7 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit) {
                     Column(Modifier.fillMaxWidth().clickable {
                         app.filter = (if (all) RecordFilter() else app.filter.effective).copy(site = route.scope)
                         if (all) app.category = 0
-                        close()
+                        apply()
                     }.gutter().padding(vertical = 12.dp)) {
                         HLine {
                             Label(route.scope.method, mono = true, color = route.records.first().methodColor())
@@ -163,22 +163,23 @@ private fun TimelineRow(row: Json, start: Long, span: Long, ranked: Boolean, ope
             }
             Label(label, size = 13, bold = true)
         }
+        val colors = LocalPalette.current
         Canvas(Modifier.fillMaxWidth().height(16.dp)) {
             val scale = size.width / span.coerceAtLeast(1)
             repeat(5) { i ->
                 val at = i * size.width / 4
-                drawLine(Hair, Offset(at, 0f), Offset(at, size.height), 1.dp.toPx())
+                drawLine(colors.hair, Offset(at, 0f), Offset(at, size.height), 1.dp.toPx())
             }
-            drawLine(Shade, Offset(0f, center.y), Offset(size.width, center.y), 1.dp.toPx())
+            drawLine(colors.shade, Offset(0f, center.y), Offset(size.width, center.y), 1.dp.toPx())
             val left = (start * scale).coerceIn(0f, size.width)
             val width = (elapsed * scale).coerceIn(0f, size.width - left)
             if (measured && width >= 2.dp.toPx()) {
                 drawRect(color, Offset(left, center.y - 3.dp.toPx()), Size(width, 6.dp.toPx()))
             } else {
-                drawLine(if (measured) color else Muted, Offset(left, center.y - 2.dp.toPx()),
+                drawLine(if (measured) color else colors.muted, Offset(left, center.y - 2.dp.toPx()),
                     Offset(left, center.y + 2.dp.toPx()), 2.dp.toPx(), StrokeCap.Round)
             }
-            if (wait > 0) drawCircle(Accent, 3.dp.toPx(), Offset(left + width, center.y))
+            if (wait > 0) drawCircle(colors.accent, 3.dp.toPx(), Offset(left + width, center.y))
         }
     }
     DividerLine()

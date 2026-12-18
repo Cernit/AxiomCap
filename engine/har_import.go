@@ -53,6 +53,7 @@ func (e *Engine) importHAR(cmd command) (harReport, error) {
 	}
 	session := uid()
 	rows := []Exchange{}
+	hosts := make(map[string]struct{})
 	weight := 0
 	for reader.More() {
 		if len(rows)+report.Skipped >= rowLimit {
@@ -82,12 +83,17 @@ func (e *Engine) importHAR(cmd command) (harReport, error) {
 		if x.Comment != "" {
 			report.Comments++
 		}
+		hosts[x.Host] = struct{}{}
+		if x.Code >= 400 && x.Code <= 599 {
+			report.Failures++
+		}
 		rows = append(rows, x)
 	}
 	if len(rows) == 0 {
 		return report, errors.New("没有有效的 HTTP 记录，请检查请求地址、时间和头部格式")
 	}
 	report.Count = len(rows)
+	report.Hosts = len(hosts)
 	slices.SortStableFunc(rows, func(a, b Exchange) int { return cmp.Compare(a.At, b.At) })
 
 	// Simulate the exact eviction order before writing anything. Waiting rows

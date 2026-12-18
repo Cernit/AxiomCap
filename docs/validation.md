@@ -2,6 +2,17 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## Android 五页工作区
+
+2026-12-18。对照[交互稿](design/WORKSPACE-PREVIEW.md)，在独立的 Android 12（API 31，4 KiB 内存页）和 Android 17（API 37，16 KiB 内存页）ARM64 模拟器上验证。未在真机上复测 Root 透明代理与 eBPF 旁路。
+
+- **设备回归**　两台模拟器各通过 96 项，共 192 项，零失败、零跳过。通过 AndroidJUnitRunner 的 `testFile` 指定测试清单，涵盖 12 个测试类。[RootProxyTest](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt) 仅执行 `coverageAndFallback`。需要显式启用 `rootUdp` 的两项专项测试未列入常规回归。
+- **实时抓包**　Android 12 仅选择 NetLab，通过本地 VPN 访问宿主机的测试服务。前四条请求均返回 200。暂停列表期间新增一条，恢复后可见五条。打点、清屏、重置筛选后，五条记录和标记仍在。
+- **跨页断点与弱网**　在工具页看到响应断点倒计时，点「立即处理」后原样放行，回到工具页。NetLab 收到 200。停止时六条记录与一个标记均可保存。另一次抓包对 NetLab 启用高延迟预设，单条请求记录了 1315 ms 模拟延迟，客户端用时 1322 ms。
+- **离线回看**　内置商城 HAR 预览为六条记录、两个主机、一条异常。会话耗时 P50 为 164 ms，P95 为 910 ms。保存后冷启动，用路径关键词 `items` 找回会话。对比 503 与后续 200，耗时从 910 ms 降至 254 ms。返回后列表仍只显示异常。仅筛选异常后，经系统文件选择器导出的 HAR 和 JSON 各含一条 503，默认均未带查询串与响应正文。
+- **显示适配**　Android 17 切换深色后重启应用，主题仍保留。横竖屏切换后异常筛选仍生效。在 320 dp 宽、1.15 倍字体下复测[工作区交互](../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt)、抓包方式对比与历史冷启动搜索，共 12 项通过。
+- **构建与配套测试**　Debug、测试 APK、未签名 Release 均构建通过。Debug 通过签名与 16 KiB ZIP 对齐检查。两个包内的 ARM64 和 x86_64 原生库均通过 16 KiB 加载段对齐检查。应用 Lint 未发现问题。Go 引擎常规测试、竞态检测与 `go vet` 通过。NetLab 回显服务仅监听本机，客户端 18 项测试（含两项联调）和服务端 5 项测试通过。NetLab Lint 仍有一项允许明文流量的警告。
+
 ## NetLab 真机局域网连接
 
 2026-12-18。使用 macOS 和同一 Wi-Fi 上的 Android 15 真机。按[连接说明](../netlab/README.md#使用本地回显服务)运行新版脚本，核对 8765 同时监听回环和 Wi-Fi 的私有 IPv4，8766、8767 仅监听回环。

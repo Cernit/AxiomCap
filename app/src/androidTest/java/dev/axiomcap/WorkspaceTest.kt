@@ -100,10 +100,10 @@ class WorkspaceTest {
                 ui.onNodeWithText("独立重放").performClick()
                 ui.onNodeWithContentDescription("参数值").performTextReplacement("2")
                 androidx.test.espresso.Espresso.closeSoftKeyboard()
-                ui.onNodeWithText("发送重放").assertIsDisplayed().performClick()
+                ui.onNodeWithText("确认发送").assertIsDisplayed().performClick()
                 waitText("发送新请求")
                 ui.onNodeWithText("发送新请求").performClick()
-                waitText("3 处变化")
+                waitText("只看差异")
                 ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("items[1]"))
                 ui.onNodeWithText("items[1]").assertIsDisplayed()
                 assertTrue(origin.requests.contains("/items?page=2"))
@@ -113,7 +113,7 @@ class WorkspaceTest {
                 ui.runOnIdle {
                     app.selected = ""
                     app.filterSession = ""
-                    app.tab = 0
+                    app.tab = WorkspaceTab.CAPTURE
                 }
                 runCatching { Bridge.invoke("delete", "Session" to sessionId) }
                 sync { app.refresh() }
@@ -170,8 +170,8 @@ class WorkspaceTest {
             ui.onNodeWithText("暂无等待中的断点").assertExists()
         } finally {
             ui.runOnIdle {
-                app.tab = 0
-                app.breakTab = 0
+                app.tab = WorkspaceTab.CAPTURE
+                app.ruleTab = RuleTab.BREAKPOINTS
                 app.filterSession = ""
             }
         }
@@ -194,20 +194,23 @@ class WorkspaceTest {
                         )
                     )
                 app.mode = "guard"
-                app.panel = Panel.GUARD
+                app.tab = WorkspaceTab.RULES
+                app.ruleTab = RuleTab.GUARD
                 app.guardTab = 0
             }
             ui.onNodeWithText("已启用 · 暂挂").assertIsDisplayed()
             ui.onNodeWithContentDescription("path").assertIsOn().assertIsNotEnabled()
             ui.onNodeWithText("命中记录", substring = true).performClick()
             ui.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()
+            ui.onNodeWithText("适用应用").assertIsDisplayed()
+            ui.onNodeWithText("抓包").performClick()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
         } finally {
             ui.runOnIdle {
                 app.mode = "off"
-                app.panel = null
+                app.ruleTab = RuleTab.BREAKPOINTS
                 app.rules = oldRules
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
                 app.guardTab = 0
             }
         }
@@ -320,11 +323,7 @@ class WorkspaceTest {
             ui.onNodeWithText("never-show").assertDoesNotExist()
             ui.onNodeWithText("••••••").assertExists()
             waitText("1 · 消息")
-            // Scroll the format selector below the frame into view so the
-            // frame isn't at the bottom edge while the preview is laid out.
-            ui.onNodeWithText("十六进制").performScrollTo()
-            ui.waitForIdle()
-            ui.onNodeWithText("1 · 消息").assertIsDisplayed().performClick()
+            ui.onNodeWithText("1 · 消息").performScrollTo().assertIsDisplayed().performClick()
             waitText("pong")
         } finally {
             ui.runOnIdle { app.selected = ""; app.filterSession = "" }
@@ -379,11 +378,11 @@ class WorkspaceTest {
                 app.session = ""
                 app.selected = ""
                 app.filterSession = ""
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
                 app.configure(Setup("vpn"))
                 app.updateHttpsPolicy(HttpsPolicy())
             }
-            ui.onNodeWithText("HTTPS").performScrollTo().performClick()
+            ui.onNodeWithText("HTTPS 解析").performScrollTo().performClick()
             ui.onNodeWithText("HTTPS 解析范围").performScrollTo().performClick()
             fill("仅尝试解析的域名", "*.Example.Test.\n*.example.test")
             fill("始终透传的域名", "private.example.test")
@@ -424,10 +423,11 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.stop()
                 app.configure(vpn)
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
                 app.guardTab = 0
             }
-            ui.onNodeWithText("导入明文记录").assertIsDisplayed()
+            ui.onNodeWithText("导入明文记录").assertDoesNotExist()
+            WorkspaceTab.entries.forEach { ui.onNode(hasText(it.title) and isSelectable()).assertIsDisplayed() }
             ui.onNodeWithText("最近会话").assertDoesNotExist()
             ui.onNodeWithText("本机实验").assertDoesNotExist()
             ui.onNodeWithText("无需 VPN").assertDoesNotExist()
@@ -448,17 +448,22 @@ class WorkspaceTest {
             ui.onNodeWithText("Root 透明代理").assertIsDisplayed()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
-            ui.onNodeWithText("HTTPS").performClick()
+            ui.onNodeWithText("HTTPS 解析").performClick()
             ui.onNodeWithText("HTTPS 抓包").assertIsDisplayed()
             ui.onNodeWithContentDescription("关闭").performClick()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
-            ui.onNodeWithText("导入明文记录").performClick()
+            ui.onNodeWithText("历史").performClick()
+            ui.onNodeWithText("导入").performClick()
+            waitText("导入预览")
+            ui.onNodeWithText("HTTP 明文").performClick()
             ui.onNodeWithText("选择明文文件").assertIsDisplayed()
             ui.onNodeWithContentDescription("关闭").performClick()
+            ui.onNodeWithText("抓包").performClick()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
             // Breakpoint tab has no duplicate settings gear, and Back returns to Capture.
+            ui.onNodeWithText("规则").performClick()
             ui.onNodeWithText("断点").performClick()
             ui.onNodeWithContentDescription("采集设置").assertDoesNotExist()
             androidx.test.espresso.Espresso.pressBack()
@@ -466,7 +471,7 @@ class WorkspaceTest {
 
             // History tab Back also returns to Capture instead of exiting the app.
             ui.onNodeWithText("历史").performClick()
-            waitText("会话历史")
+            waitText("已导入")
             androidx.test.espresso.Espresso.pressBack()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
@@ -475,7 +480,7 @@ class WorkspaceTest {
             assertEquals(https, app.config("debug").getBoolean("HTTPS"))
 
             // Target picker opens as an overlay sheet and waits for explicit confirmation.
-            ui.onNode(hasText(vpn.target) and hasClickAction()).performClick()
+            ui.onNodeWithText("更换").performClick()
             ui.onNodeWithText("选择目标应用").assertIsDisplayed()
             ui.onNodeWithText("确认选择").assertIsDisplayed()
             ui.onNode(hasText("全部应用") and hasClickAction()).performClick()
@@ -486,7 +491,7 @@ class WorkspaceTest {
             ui.onNodeWithText("选择目标应用").assertDoesNotExist()
             assertEquals(vpn.target, app.setup.target)
 
-            ui.onNode(hasText(vpn.target) and hasClickAction()).performClick()
+            ui.onNodeWithText("更换").performClick()
             ui.onNode(hasText("全部应用") and hasClickAction()).performClick()
             ui.onNodeWithText("确认选择").performClick()
             ui.onNodeWithText("选择目标应用").assertDoesNotExist()
@@ -497,7 +502,7 @@ class WorkspaceTest {
             assertEquals("", prefs.getString("target", "missing"))
             assertEquals("tproxy", prefs.getString("backend", "missing"))
             assertFalse(prefs.contains("https"))
-            ui.onNodeWithText(if (https) "证书就绪 · 尝试解析" else "加密透传").assertIsDisplayed()
+            ui.onNodeWithText(if (https) "证书就绪" else "加密透传").assertIsDisplayed()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
             ui.runOnIdle { app.configure(vpn.copy(backend = "lab")) }
@@ -507,7 +512,7 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.stop()
                 app.configure(original)
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
             }
         }
     }
@@ -537,6 +542,7 @@ class WorkspaceTest {
                                 "Protocol" to "HTTP/1.1",
                                 "Method" to "GET",
                                 "Path" to "/feed",
+                                "Comment" to "cold search example",
                                 "State" to "已完成",
                                 "Code" to 200,
                             )
@@ -566,24 +572,24 @@ class WorkspaceTest {
             ui.runOnIdle {
                 Bridge.invoke("delete", "Session" to sessionId)
                 app.reloadFiles()
-                app.tab = 2
+                app.tab = WorkspaceTab.HISTORY
             }
             ui.waitUntil(5000) { app.saved.firstOrNull { it.session == sessionId }?.meta != null }
             assertTrue(app.rows.none { it.str("Session") == sessionId })
 
             fun checkSearches() {
-                for (q in listOf("10.0.2.2", "api.test", "dev.netlab")) {
-                    ui.onNodeWithContentDescription("搜索应用、域名或会话").performTextReplacement(q)
+                for (q in listOf("10.0.2.2", "api.test", "dev.netlab", "/items", "cold search example")) {
+                    ui.onNodeWithContentDescription("搜索会话、主机或备注").performTextReplacement(q)
                     ui.waitUntil(5000) {
-                        ui.onAllNodesWithText("2 条记录", substring = true)
+                        ui.onAllNodesWithText("· 2 条 ·", substring = true)
                             .fetchSemanticsNodes()
                             .isNotEmpty()
                     }
-                    ui.onNodeWithText("2 条记录", substring = true).assertIsDisplayed()
+                    ui.onNodeWithText("· 2 条 ·", substring = true).assertIsDisplayed()
                 }
-                ui.onNodeWithContentDescription("搜索应用、域名或会话")
+                ui.onNodeWithContentDescription("搜索会话、主机或备注")
                     .performTextReplacement("no-match-target.invalid")
-                waitText("暂无会话")
+                waitText("没有匹配的会话")
                 ui.onNodeWithContentDescription("清除搜索").performClick()
             }
 
@@ -599,7 +605,7 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.filterSession = ""
                 app.remove(sessionId)
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
             }
             archiveFile.delete()
         }
@@ -744,8 +750,8 @@ class WorkspaceTest {
             waitText("未发送 · 无上游响应")
             ui.onNodeWithText("403 Forbidden · 已阻断").assertIsDisplayed()
             ui.onNodeWithText("响应").performClick()
-            waitText("本地状态码")
-            ui.onNodeWithText("403 Forbidden").assertIsDisplayed()
+            waitText("本地 · Forbidden")
+            ui.onNodeWithText("403").assertIsDisplayed()
             ui.runOnIdle {
                 app.selected = ""
                 app.filter = RecordFilter(content = 6)
@@ -793,12 +799,13 @@ class WorkspaceTest {
                 app.filter = RecordFilter(host = "api.test")
                 app.category = 1
             }
-            waitText("api.test  ·  250 条记录")
+            waitText("250 条")
+            assertEquals("api.test", app.filter.host)
             ui.onNode(hasScrollToIndexAction()).performScrollToIndex(110)
             val row = ui.onNodeWithText("/trace/278")
             val top = row.fetchSemanticsNode().boundsInRoot.top
             row.performClick()
-            waitText("请求预览")
+            waitText("请求详情")
             ui.onNodeWithText("请求").performClick()
             ui.onNodeWithContentDescription("下一条记录").performClick()
             waitText("/trace/276")
@@ -806,18 +813,16 @@ class WorkspaceTest {
             ui.onNodeWithText("请求头").assertExists()
             ui.onNodeWithContentDescription("上一条记录").performClick()
             waitText("/trace/278")
-            ui.onNodeWithContentDescription("返回记录列表").performTouchInput {
-                click(percentOffset(.5f, .08f))
-            }
-            ui.onNodeWithContentDescription("关闭预览").assertDoesNotExist()
+            ui.onNodeWithContentDescription("返回").performTouchInput { click() }
+            ui.onNodeWithText("请求详情").assertDoesNotExist()
             assertEquals(top, row.fetchSemanticsNode().boundsInRoot.top, 1f)
             ui.onNodeWithText("/trace/276").performClick()
-            waitText("请求预览")
-            ui.onNodeWithContentDescription("关闭预览").performClick()
+            waitText("请求详情")
+            ui.onNodeWithContentDescription("返回").performClick()
             row.performClick()
-            waitText("请求预览")
+            waitText("请求详情")
             androidx.test.espresso.Espresso.pressBack()
-            ui.onNodeWithText("会话记录").assertIsDisplayed()
+            ui.onNodeWithText("分析此会话").assertIsDisplayed()
             assertEquals(top, row.fetchSemanticsNode().boundsInRoot.top, 1f)
             assertEquals("api.test", app.filter.host)
             assertEquals(1, app.category)
@@ -825,7 +830,7 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.selected = ""
                 app.filterSession = ""
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
             }
             Bridge.invoke("delete", "Session" to sessionId)
             sync { app.refresh() }
@@ -995,7 +1000,7 @@ class WorkspaceTest {
         val seed = seedSession(sessionId, listOf(row))
         try {
             sync {
-                app.tab = 0
+                app.tab = WorkspaceTab.CAPTURE
                 app.activated("debug", sessionId)
                 app.refresh()
                 app.filter = RecordFilter(host = "api.test")
@@ -1006,19 +1011,20 @@ class WorkspaceTest {
             ui.onNodeWithText("停止").performClick()
             waitText("已停止")
             ui.onNodeWithText("/trace").assertIsDisplayed()
-            ui.onNodeWithText("保存").assertExists()
+            ui.onNodeWithText("保存会话").assertExists()
             ui.onNodeWithText("新抓包").assertExists()
             assertEquals("api.test", app.filter.host)
             assertEquals(1, app.category)
-            ui.onNodeWithContentDescription("更多操作").performClick()
-            ui.onNodeWithText("日常防护").performClick()
+            ui.onNodeWithText("规则").performClick()
+            ui.onNode(hasText("日常防护") and isSelectable()).performClick()
             ui.onNodeWithText("适用应用").assertIsDisplayed()
-            ui.onNodeWithContentDescription("返回").performClick()
+            ui.onNodeWithText("抓包").performClick()
             waitText("/trace")
-            ui.onNodeWithText("保存").performClick()
+            ui.onNodeWithText("保存会话").performClick()
             ui.onNodeWithText("保存到本机").performClick()
             ui.waitUntil(5000) { app.saved.any { it.session == sessionId } }
             ui.onNodeWithText("新抓包").performClick()
+            waitText("开始抓包")
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
             ui.onNodeWithText("抓包期间继续执行防护规则").assertDoesNotExist()
             ui.onNodeWithText("最近会话").assertDoesNotExist()
@@ -1026,7 +1032,7 @@ class WorkspaceTest {
             assertFalse(app.running)
         } finally {
             ui.runOnIdle {
-                app.panel = null
+                app.ruleTab = RuleTab.BREAKPOINTS
                 app.stop()
                 app.filter = RecordFilter()
                 app.category = 0
