@@ -86,9 +86,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class MethodView { PICKER, GUIDE }
+
 @Composable
 fun Workspace(app: CapApp) {
-    var captureMethod by rememberSaveable { mutableStateOf(false) }
+    var captureMethod by rememberSaveable { mutableStateOf<MethodView?>(null) }
     var pickTarget by rememberSaveable { mutableStateOf(false) }
     var certificate by rememberSaveable { mutableStateOf(false) }
     var next by rememberSaveable { mutableStateOf("") }
@@ -105,7 +107,7 @@ fun Workspace(app: CapApp) {
             pickTarget = false
             certificate = false
             filtering = false
-            captureMethod = false
+            captureMethod = null
             ask = ""
             rule = null
             importing = false
@@ -187,13 +189,13 @@ fun Workspace(app: CapApp) {
         when {
             action == "off" && app.debug -> change("off")
             action != "debug" || app.debug -> Unit
-            !app.canStartCapture -> captureMethod = true
+            !app.canStartCapture -> captureMethod = MethodView.PICKER
             app.reviewing -> ask = "restart"
             else -> change("debug")
         }
     }
     fun openMethod() {
-        captureMethod = true
+        captureMethod = MethodView.PICKER
     }
     fun add(draft: Json) {
         rule = draft
@@ -221,7 +223,7 @@ fun Workspace(app: CapApp) {
             else -> {
                 val preview = app.selected.isNotEmpty()
                 // Keep the list and its exact scroll position alive behind the preview.
-                val covered = preview || analysis?.fullPage == true
+                val covered = preview || analysis?.fullPage == true || captureMethod == MethodView.GUIDE
                 Box(if (covered) Modifier.clearAndSetSemantics {} else Modifier) {
                     if (history)
                         pages.SaveableStateProvider("history-" + app.filterSession) {
@@ -277,6 +279,9 @@ fun Workspace(app: CapApp) {
                     Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
                         Detail(app, { certificate = true }, ::add)
                     }
+                if (captureMethod == MethodView.GUIDE) Surface {
+                    CaptureMethodGuide(app.methodSetup.capabilities, app.debug, app.rootCoverage, ::openMethod)
+                }
             }
         }
         SnackbarHost(
@@ -293,7 +298,8 @@ fun Workspace(app: CapApp) {
         }
     }
     if (pickTarget) CaptureTargetPicker(app) { pickTarget = false }
-    if (captureMethod) CaptureMethodSheet(app) { captureMethod = false }
+    if (captureMethod == MethodView.PICKER)
+        CaptureMethodSheet(app, compare = { captureMethod = MethodView.GUIDE }) { captureMethod = null }
     if (certificate) CertificateSheet(app) { certificate = false }
     if (importing) ImportSheet(app) { importing = false }
     if (ask == "restart")

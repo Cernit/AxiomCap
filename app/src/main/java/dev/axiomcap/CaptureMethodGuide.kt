@@ -1,0 +1,164 @@
+package dev.axiomcap
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun CaptureMethodGuide(
+    selected: Backend, live: Boolean, rootCoverage: RootCoverage?, back: () -> Unit,
+) {
+    // Daily protection may be using Root while the picker configures a different session.
+    val coverage = rootCoverage.takeIf { live && selected == Backend.ROOT_PROXY }
+    Page("抓包方式对比", back) {
+        DividerLine(false)
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val width = maxWidth / LocalDensity.current.fontScale
+            val stacked = width < 340.dp
+            LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+                item {
+                    Section("怎么选", (if (live) "抓包中 · " else "已选 · ") + selected.label)
+                    Suggestion(stacked, Backend.VPN, "无需 Root。适合调试 HTTP/3、设置断点和修改请求。")
+                    Suggestion(stacked, Backend.ROOT_PROXY, "需要保留现有 VPN，同时设置断点、改包或拦截流量。")
+                    Suggestion(stacked, Backend.ECAPTURE, "不便安装证书或遇到证书固定时，可尝试只读查看 HTTPS。")
+                    Gap(8)
+                }
+                stickyHeader {
+                    fun title(method: Backend, label: String = method.label) = Cell(
+                        if (width < 240.dp) label.replace(' ', '\n') else label,
+                        if (selected == method) Active else Ink,
+                    )
+                    ComparisonRow(
+                        stacked, "对比项", title(Backend.VPN), title(Backend.ROOT_PROXY, "Root 代理"),
+                        title(Backend.ECAPTURE), header = true,
+                    )
+                }
+                item { NetworkSupport(stacked, coverage) }
+                item { CertificateSupport(stacked) }
+                item { ProtocolSupport(stacked, coverage) }
+                item { DebugSupport(stacked) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Suggestion(stacked: Boolean, method: Backend, advice: String) {
+    val modifier = Modifier.fillMaxWidth().gutter().padding(vertical = 7.dp)
+    if (stacked) Column(modifier) {
+        Label(method.label, bold = true)
+        Label(advice, color = Body)
+    } else HLine(modifier, 12) {
+        Label(method.label, Modifier.weight(1f), 14, bold = true)
+        Label(advice, Modifier.weight(2.2f), 14, Body)
+    }
+}
+
+private data class Cell(val text: String, val color: Color = Body)
+
+private val supported = Cell("支持", Green)
+private val unsupported = Cell("不支持", Muted)
+private val reported = Cell("依赖采集器", Gold)
+private val readOnly = Cell("只读")
+private val needsTrust = Cell("需信任", Gold)
+private val passthrough = Cell("加密透传")
+private val mayFail = Cell("可能失败", Gold)
+
+private fun forwarding(enabled: Boolean?) = when (enabled) {
+    null -> Cell("启动检测", Gold)
+    true -> Cell("已转发", Green)
+    false -> Cell("直连", Muted)
+}
+
+@Composable
+private fun NetworkSupport(stacked: Boolean, coverage: RootCoverage?) {
+    Section("权限与网络", if (coverage == null) "" else "Root 列显示本次转发范围")
+    ComparisonRow(stacked, "Root 权限", Cell("无需"), Cell("需要"), Cell("采集端需要"))
+    ComparisonRow(stacked, "系统 VPN", Cell("占用"), Cell("不占用"), Cell("不占用"))
+    ComparisonRow(stacked, "IPv4 TCP", supported, if (coverage == null) supported else forwarding(true), reported)
+    ComparisonRow(stacked, "IPv6 TCP", supported, forwarding(coverage?.tcp6), reported)
+    ComparisonRow(stacked, "IPv4 UDP", supported, forwarding(coverage?.udp4), unsupported)
+    ComparisonRow(stacked, "IPv6 UDP", supported, forwarding(coverage?.udp6), unsupported)
+    Note("本地 VPN 可能替换现有 VPN。Root 代理启动时逐项检测，未接管的流量保持直连。受 VPN 保护的连接可能抓不到。")
+    Note("旁路不转发流量，只显示 eCapture 上报的 HTTP 消息。自动启停需要 Root 和兼容内核。手动订阅时，AxiomCap 不申请 Root。")
+}
+
+@Composable
+private fun CertificateSupport(stacked: Boolean) {
+    Section("HTTPS 与证书")
+    ComparisonRow(stacked, "抓包 CA", needsTrust, needsTrust, Cell("无需"))
+    ComparisonRow(stacked, "未装 CA", passthrough, passthrough, reported)
+    ComparisonRow(stacked, "证书固定", mayFail, mayFail, reported)
+    Note("本地 VPN 和 Root 代理都需要有效的抓包证书。首页「HTTPS」显示证书就绪后，目标应用还要信任它。解析新连接时还需确认应用归属和范围内的服务器名（SNI）。")
+    Note("证书固定（SSL Pinning）可能导致应用拒绝抓包证书，即使已装为系统 CA。仅凭握手失败无法确认原因。可将域名加入 HTTPS 透传后重连。")
+    Note("旁路不替换证书，也不解除证书固定。只有 eCapture 支持目标应用的 TLS 实现并成功还原消息，才能看到明文。")
+}
+
+@Composable
+private fun ProtocolSupport(stacked: Boolean, coverage: RootCoverage?) {
+    val udp = when {
+        coverage == null -> Cell("需 UDP", Gold)
+        coverage.udp4 && coverage.udp6 -> supported
+        else -> Cell(coverage.udpLabel, if (coverage.udp) Gold else Muted)
+    }
+    Section("协议解析")
+    ComparisonRow(stacked, "HTTP/1.x", supported, supported, readOnly)
+    ComparisonRow(stacked, "HTTP/2", supported, supported, readOnly)
+    ComparisonRow(stacked, "HTTP/3", supported, udp, unsupported)
+    ComparisonRow(stacked, "TLS 握手", supported, supported, unsupported)
+    ComparisonRow(stacked, "QUIC 握手", supported, udp, unsupported)
+    Note("明文 HTTP/1.x 和 h2c 无需证书。HTTP/3（QUIC v1、v2 的 h3）需要解析 HTTPS 并转发对应 IP 版本的 UDP。Root 代理无法转发时可改用本地 VPN。")
+    Note("加密透传时只能看到连接和可识别的握手信息。其他 QUIC 和 DTLS 不解析正文。")
+    ComparisonRow(stacked, "DNS · TCP", supported, supported, unsupported)
+    ComparisonRow(stacked, "DNS · UDP", supported, udp, unsupported)
+    ComparisonRow(stacked, "DoH", supported, supported, reported)
+    ComparisonRow(stacked, "gRPC", supported, supported, reported)
+    ComparisonRow(stacked, "SSE 实时预览", supported, supported, unsupported)
+    ComparisonRow(stacked, "WebSocket", readOnly, readOnly, unsupported)
+    ComparisonRow(stacked, "明文 MQTT", readOnly, readOnly, unsupported)
+    Note("代理可查看 HTTP/1.1 升级后的 WebSocket 和 WSS 消息。旁路只接收已还原的 HTTP/1.x 和 HTTP/2，DoH、gRPC、gRPC-Web 和 Connect 的解析取决于收到的头部和正文。")
+}
+
+@Composable
+private fun DebugSupport(stacked: Boolean) {
+    Section("调试与控制")
+    ComparisonRow(stacked, "按应用抓包", supported, supported, supported)
+    ComparisonRow(stacked, "断点与改包", supported, supported, unsupported)
+    ComparisonRow(stacked, "脚本改写", supported, supported, unsupported)
+    ComparisonRow(stacked, "拦截与防护", supported, supported, unsupported)
+    ComparisonRow(stacked, "独立重放", supported, supported, supported)
+    Note("三种方式都能选单个或全部应用。手动订阅只筛选收到的消息。断点和改写要求可解析的 HTTP 交换，流式或过大的正文可能跳过。")
+    Note("通过完整性校验的请求可以编辑副本并独立重放。重放会另发请求，不会修改原连接。")
+}
+
+@Composable
+private fun ComparisonRow(
+    stacked: Boolean, name: String, vpn: Cell, root: Cell, observer: Cell, header: Boolean = false,
+) {
+    Column(Modifier.fillMaxWidth().background(if (header) Base else White)) {
+        if (stacked && !header) Label(name, Modifier.gutter().padding(top = 10.dp), bold = true)
+        HLine(Modifier.gutter().heightIn(min = 42.dp).padding(vertical = 7.dp), 0) {
+            if (!stacked) Label(name, Modifier.weight(1.4f), 13, if (header) Muted else Ink, bold = header)
+            @Composable
+            fun entry(method: Backend, cell: Cell) {
+                val semantics = Modifier.semantics {
+                    if (header) heading() else contentDescription = "$name，${method.label}，${cell.text}"
+                }
+                Label(cell.text, Modifier.weight(1f).then(semantics), 13, cell.color, header, align = TextAlign.Center)
+            }
+            entry(Backend.VPN, vpn)
+            entry(Backend.ROOT_PROXY, root)
+            entry(Backend.ECAPTURE, observer)
+        }
+        DividerLine(!header)
+    }
+}

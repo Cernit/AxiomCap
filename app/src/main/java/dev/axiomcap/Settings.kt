@@ -26,10 +26,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.*
 
+// After capture stops, the picker and guide both describe the next capture.
+internal val CapApp.methodSetup get() = if (debug) captureSetup else setup
+
 @Composable
-fun CaptureMethodSheet(app: CapApp, close: () -> Unit) {
+fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
     var showInfo by rememberSaveable { mutableStateOf(false) }
-    val selected = if (app.debug) app.captureSetup.backend else app.setup.backend
+    val setup = app.methodSetup
+    val selected = setup.backend
     val editable = !app.debug && !app.busy
     val hasSu = remember { RootProxy.hasSuBinary() }
     fun select(backend: String) {
@@ -39,38 +43,30 @@ fun CaptureMethodSheet(app: CapApp, close: () -> Unit) {
     }
     Sheet("抓包方式", close) {
         if (app.debug) Note("正在抓包。当前会话使用${app.captureSetup.backendLabel}，停止抓包后可切换。")
-        Section(
-            "底层方式",
-            when (Backend.from(selected)) {
-                Backend.ROOT_PROXY -> "需要 Root"
-                Backend.VPN -> "无需 Root"
-                Backend.ECAPTURE -> "只读观察"
-            },
-        )
+        Section("底层方式") { Link("对比与建议", Active, Glyph.Compare, compare) }
         Mode(
-            "本地 VPN",
-            "无需 Root。支持 HTTP/1.x、HTTP/2 和基于 QUIC 的 HTTP/3。",
+            Backend.VPN.label,
+            "无需 Root，占用系统 VPN。支持 HTTP/1.x、HTTP/2 和 HTTP/3。",
             on = selected == "vpn",
             enabled = editable,
         ) {
             select("vpn")
         }
         Mode(
-            "Root 透明代理",
-            "不占用系统 VPN。支持 HTTP/1.x、HTTP/2，设备支持 UDP 转发时也可抓取 HTTP/3 和 DNS。",
+            Backend.ROOT_PROXY.label,
+            "需要 Root，不占用系统 VPN。支持 HTTP/1.x 和 HTTP/2，能转发 UDP 时也可抓取 HTTP/3。",
             on = selected == "tproxy",
             enabled = editable,
         ) {
             select("tproxy")
         }
         Mode(
-            "eBPF 旁路",
-            "需要 Root 和兼容内核。通过 eCapture 免证书抓取受支持的 HTTPS 内容，不占用系统 VPN。只读模式，不支持断点、拦截和修改。",
+            Backend.ECAPTURE.label,
+            "通过 eCapture 免证书查看部分 HTTPS 内容，不占用系统 VPN。自动启停需要 Root 和兼容内核。只读，不支持断点、拦截和修改。",
             on = selected == Backend.ECAPTURE.id,
             enabled = editable,
         ) { select(Backend.ECAPTURE.id) }
         if (selected == Backend.ECAPTURE.id) {
-            val setup = if (app.debug) app.captureSetup else app.setup
             val pkg = app.collector
             Section("采集方式", if (setup.managed) "需要 Root" else "本机 WebSocket")
             if (editable) {
@@ -134,14 +130,7 @@ fun CaptureMethodSheet(app: CapApp, close: () -> Unit) {
             if (remember(app.running) { app.hasVpn })
                 Note("当前有其他 VPN 在运行。Root 透明代理不会要求切换 VPN。")
             Note("通过系统规则转发 TCP，用临时 TUN 网卡接收 UDP。启动时分别检测 IPv4 和 IPv6，不支持的流量保持直连。停止后自动清理。")
-            if (app.debug) app.rootCoverage?.let {
-                InfoRow("本次 UDP 转发", when {
-                    it.udp4 && it.udp6 -> "IPv4 和 IPv6"
-                    it.udp4 -> "仅 IPv4"
-                    it.udp6 -> "仅 IPv6"
-                    else -> "不可用"
-                })
-            }
+            if (app.debug) app.rootCoverage?.let { InfoRow("本次 UDP 转发", it.udpLabel) }
         }
         if (Build.VERSION.SDK_INT >= 37) {
             var allowed by remember {
@@ -172,7 +161,6 @@ fun CaptureMethodSheet(app: CapApp, close: () -> Unit) {
                 "可用抓包方式",
                 "本地 VPN、Root 透明代理${if (hasSu) "" else "（需 Root）"}、eBPF 旁路",
             )
-            Note("本地 VPN 和 Root 透明代理可暂停完整的 HTTP/1.x、HTTP/2 和 HTTP/3 交换。HTTP/3 需要 UDP 转发和 HTTPS 抓包。旁路仅查看 eCapture 还原的 HTTP/1.x 和 HTTP/2。")
             Note("请仅对已获授权的应用抓包。内存保留最近 500 条记录，内容预算 16 MiB，单侧正文预览 64 KiB。")
         }
     }

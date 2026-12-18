@@ -35,6 +35,12 @@ internal data class ProcLookupKeys(
 
 internal data class RootCoverage(val tcp6: Boolean, val udp4: Boolean, val udp6: Boolean) {
     val udp get() = udp4 || udp6
+    val udpLabel get() = when {
+        udp4 && udp6 -> "IPv4 和 IPv6"
+        udp4 -> "仅 IPv4"
+        udp6 -> "仅 IPv6"
+        else -> "不可用"
+    }
     val status get() = listOfNotNull(
         if (tcp6) null else "IPv6 TCP 直连",
         when {
