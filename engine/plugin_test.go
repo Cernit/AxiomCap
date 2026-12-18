@@ -494,3 +494,17 @@ func TestPackageScript(t *testing.T) {
 		t.Fatal("packaged invalid script")
 	}
 }
+
+func TestPluginIntegerFields(t *testing.T) {
+	for _, spec := range []string{
+		`"type":"integer"`, `"type":"integer","max":-1`, `"type":"integer","max":2147483648`,
+		`"type":"integer","max":100,"default":1.5`, `"type":"integer","max":100,"default":101`,
+		`"type":"text","max":5`,
+	} {
+		raw := pluginZip(t, "manifest.json", testManifest, "main.js", testPluginJS,
+			"settings.json", `[{"id":"value","title":"N",`+spec+`}]`)
+		if _, err := parsePlugin(raw); err == nil {
+			t.Error("invalid field", spec)
+		}
+	}
+}

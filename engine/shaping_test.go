@@ -9,39 +9,67 @@ import (
 	"time"
 )
 
+func (h *pluginHost) simulate(f flow, req *http.Request, session string) *simulation {
+	_, _, sim := h.requestHooks(f, req, session)
+	return sim
+}
+
+func prepareNetwork(t *testing.T, e *Engine, c command) command {
+	t.Helper()
+	c.Action = "previewNetwork"
+	if e.cfg.Mode == "debug" {
+		c.Session = e.session
+	}
+	result, err := e.pluginCommand(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Action = "enable"
+	c.Token = result.(map[string]any)["Token"].(string)
+	return c
+}
+
+func setNetwork(t *testing.T, e *Engine, c command, scope pluginScope, values map[string]any) {
+	t.Helper()
+	c.Action = "settings"
+	c.Plugin.Scope, c.Plugin.Values = scope, values
+	pluginCall(t, e, c)
+	pluginCall(t, e, prepareNetwork(t, e, c))
+}
+
 func TestNetworkProfileScope(t *testing.T) {
-	p := networkProfile{Host: "api.test", Method: "GET", Path: "/items", DelayMs: 40, JitterMs: 10, DropPercent: 100, StallMs: 10}
-	base := Config{Mode: "debug", Network: &p}
+	e := newEngine()
+	e.switchMode(Config{Mode: "debug", Backend: "vpn"})
+	c := installTestPlugin(t, e, bundled(t, "weak-network"))
+	setNetwork(t, e, c, pluginScope{Host: "api.test", Method: "GET", Path: "/items"}, map[string]any{
+		"mode": "自定义", "delayMs": 40.0, "jitterMs": 10.0, "dropPercent": 100.0, "stallMs": 10.0,
+	})
 	req, _ := http.NewRequest("GET", "http://api.test/items?x=2", nil)
 	f := flow{Host: "api.test"}
 	for range 100 {
-		s := base.simulate(f, req)
+		s := e.plugins.simulate(f, req, e.session)
 		if s == nil || !s.Disconnect || s.DelayMs < 40 || s.DelayMs > 60 {
 			t.Fatal(s)
 		}
 	}
-	for _, cfg := range []Config{{Mode: "guard", Network: &p}, {Mode: "debug", Backend: "ecapture", Network: &p}, {Mode: "debug"}} {
-		if cfg.simulate(f, req) != nil {
-			t.Fatal("outside debug proxy")
-		}
-	}
-	for _, bad := range []networkProfile{{DelayMs: 1}, {App: "a", UpKiB: -100}, {Host: "api.test", DownKiB: 70000}, {App: "a", DropPercent: 101}, {App: "a", DelayMs: 30001}, {App: "a", JitterMs: -1}, {App: "a"}} {
-		if bad.validate() == nil {
-			t.Fatal("invalid profile", bad)
-		}
-	}
-	if base.simulate(flow{Host: "other.test"}, req) != nil {
-		t.Fatal("wrong host")
+	if e.plugins.simulate(f, req, "stale") != nil || e.plugins.simulate(flow{Host: "other.test"}, req, e.session) != nil {
+		t.Fatal("wrong session or host")
 	}
 	req.Method = "POST"
-	if base.simulate(f, req) != nil {
+	if e.plugins.simulate(f, req, e.session) != nil {
 		t.Fatal("wrong method")
+	}
+	req.Method = "GET"
+	req.Header.Set("Upgrade", "websocket")
+	if e.plugins.simulate(f, req, e.session) != nil {
+		t.Fatal("protocol upgrade")
 	}
 }
 
 func TestNetworkDelayAndDisconnect(t *testing.T) {
 	r := setup(t)
-	r.updateRules(Config{Network: &networkProfile{App: "probe", Path: "/items", DelayMs: 100}})
+	c := installTestPlugin(t, r.Engine, bundled(t, "weak-network"))
+	setNetwork(t, r.Engine, c, pluginScope{App: "probe", Path: "/items"}, map[string]any{"mode": "自定义", "delayMs": 100.0})
 	start := time.Now()
 	pending := r.fetch(t.Context(), "/items")
 	waitFor(t, r.Engine, func(x Exchange) bool { return x.State == "模拟延迟" })
@@ -53,14 +81,41 @@ func TestNetworkDelayAndDisconnect(t *testing.T) {
 		t.Fatal(got)
 	}
 	<-r.origin
-	r.updateRules(Config{Network: &networkProfile{App: "probe", DropPercent: 100}})
+	setNetwork(t, r.Engine, c, pluginScope{App: "probe"}, map[string]any{"mode": "自定义", "dropPercent": 100.0})
 	if got := <-r.fetch(t.Context(), "/fails"); got.code != 0 || r.count.Load() != 2 {
 		t.Fatal("upstream saw simulated interruption", got)
 	}
 	waitFor(t, r.Engine, func(x Exchange) bool { return x.State == "模拟中断" && x.Delivered == nil && x.Code == 0 })
-	r.rules(nil)
+	c.Action = "disable"
+	pluginCall(t, r.Engine, c)
 	if got := <-r.fetch(t.Context(), "/fails"); got.code != 200 {
 		t.Fatal(got)
+	}
+}
+
+func TestNetworkDisableDuringDelay(t *testing.T) {
+	r := setup(t)
+	c := installTestPlugin(t, r.Engine, bundled(t, "weak-network"))
+	setNetwork(t, r.Engine, c, pluginScope{App: "probe"}, map[string]any{"mode": "自定义", "delayMs": 30000.0})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := r.fetch(ctx, "/items")
+	waiting := waitFor(t, r.Engine, func(x Exchange) bool { return x.State == "模拟延迟" })
+	pluginCall(t, r.Engine, command{Action: "clearNetwork"})
+	// The next request bypasses shaping immediately, while the first keeps
+	// its original profile until the client cancels.
+	next, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	if got := <-r.fetch(next, "/items"); got.code != 200 || r.count.Load() != 1 {
+		t.Fatal("unexpected delivery after disabling", got)
+	}
+	cancel()
+	if got := <-first; got.code != 0 {
+		t.Fatal("delayed request reached origin", got)
+	}
+	x := waitFor(t, r.Engine, func(x Exchange) bool { return x.ID == waiting.ID && x.State == "模拟期间取消" })
+	if x.Simulation == nil || x.Simulation.DelayMs != 30000 || r.count.Load() != 1 {
+		t.Fatal("lost original simulation or forwarded cancelled request", x)
 	}
 }
 
@@ -71,7 +126,8 @@ func TestConditionedHTTP2And3(t *testing.T) {
 				b, _ := io.ReadAll(req.Body)
 				w.Write(b)
 			}))
-			r.updateRules(Config{Network: &networkProfile{Host: "api.test", UpKiB: 20, DownKiB: 20}})
+			c := installTestPlugin(t, r.Engine, bundled(t, "weak-network"))
+			setNetwork(t, r.Engine, c, pluginScope{Host: "api.test"}, map[string]any{"mode": "自定义", "upKiB": 20.0, "downKiB": 20.0})
 			payload := strings.Repeat("x", 2048)
 			start := time.Now()
 			res, err := r.client.Post(r.url+"/a", "text/plain", strings.NewReader(payload))

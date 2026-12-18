@@ -289,10 +289,9 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		var provider *pluginBinding
 		var seq uint64
 		if active && c.plugins != nil {
-			provider, seq = c.plugins.responder(meta, in, s)
+			provider, seq, x.Simulation = c.plugins.requestHooks(meta, in, s)
 		}
-		if sim := c.simulate(meta, in); sim != nil {
-			x.Simulation = sim
+		if sim := x.Simulation; sim != nil {
 			if sim.DelayMs > 0 {
 				x.State = "模拟延迟"
 				record()

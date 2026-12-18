@@ -11,6 +11,19 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class CaptureControlsTest {
     @Test
+    fun simulatedExchangesKeepLabelsAndStayOutOfLatencyStatsWithoutThePlugin() {
+        val actual = json("Code" to 200, "State" to "已完成", "Duration" to 20)
+        val simulated = actual.copy().put("Duration", 4000).put("Simulation",
+            json("DelayMs" to 375, "UpKiB" to 32, "DownKiB" to 128))
+        assertEquals("375 ms · ↑ 32 KiB/s · ↓ 128 KiB/s", simulated.simulationLabel())
+        val stats = Latencies(listOf(actual, simulated))
+        assertEquals(1, stats.count)
+        assertEquals(20L, stats.percentile(95))
+        simulated.put("Simulation", json("DelayMs" to 15000, "Disconnect" to true))
+        assertEquals("上游前中断 · 等待 15000 ms", simulated.simulationLabel())
+    }
+
+    @Test
     fun marksUseStartInclusiveEndExclusiveAndNeverLeakByDefault() {
         val marks = listOf(CaptureMoment("a", "start", 20), CaptureMoment("b", "end", 40))
         val rows = listOf(10L, 20L, 30L, 40L).map { json("At" to it) }

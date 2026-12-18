@@ -209,7 +209,7 @@ func TestHTTPSPolicyRejectsInvalidStartBeforeSwitch(t *testing.T) {
 	defer e.switchMode(Config{Mode: "off"})
 	for _, cfg := range []Config{
 		{Backend: "vpn", Mode: "debug", TLS: httpsPolicy{Exclude: []string{"https://example.test"}}},
-		{Backend: "tproxy", Mode: "debug", Network: &networkProfile{DelayMs: 1}},
+		{Backend: "tproxy", Mode: "debug", TLS: httpsPolicy{Exclude: []string{"*"}}},
 		{Backend: "vpn", Mode: "guard", Recording: diskTestOptions(t)},
 		{Backend: "vpn", Mode: "debug", Recording: &recordingOptions{}},
 	} {

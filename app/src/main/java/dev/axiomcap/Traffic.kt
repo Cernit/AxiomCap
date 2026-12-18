@@ -160,7 +160,7 @@ fun Traffic(
                 app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
             } else Stopped(app, current)
             RecordingBanner(app) { analyze(if (app.debug) AnalysisTool.OPTIONS else AnalysisTool.RECORDINGS) }
-            if (app.debug && app.networkProfile != null) NetworkBanner(app) { analyze(AnalysisTool.OPTIONS) }
+            if (app.debug) NetworkBanner(app) { analyze(AnalysisTool.EXTENSIONS) }
             val active = app.sessionRules.count { it.optBoolean("Enabled") }
             if (active > 0)
                 HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
@@ -509,8 +509,9 @@ private fun Idle(
             }
             if (setup.observerPort !in 1..65535) Note("请在抓包方式中填写有效端口。", true)
         }
-        InfoRow("抓包选项", app.optionsLabel, color = if (app.networkProfile != null || app.recordingOptions != null) Gold else Muted,
+        InfoRow("抓包选项", app.optionsLabel, color = if (app.recordingOptions != null) Gold else Muted,
             icon = Glyph.Settings) { analyze(AnalysisTool.OPTIONS) }
+        NetworkBanner(app) { analyze(AnalysisTool.EXTENSIONS) }
         val checks = app.plugins.enabled.count { "passive" in it.pkg.kinds }
         InfoRow("被动检查", if (checks > 0) "已启用 $checks 个插件" else "选择插件",
             color = if (checks > 0) Active else Muted, icon = Glyph.ShieldCheck) { analyze(AnalysisTool.CHECKS) }

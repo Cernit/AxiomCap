@@ -39,7 +39,7 @@
 
 ## 长流程与后台操作
 
-- [抓包选项](../../app/src/main/java/dev/axiomcap/CaptureOptions.kt)集中管理一次性的持续抓包、弱网模拟、悬浮控制。磁贴走现有启动和停止流程，通知与[悬浮控件](../../app/src/main/java/dev/axiomcap/FloatingControls.kt)只提供计数和操作。遇到断点等待时回应用确认。
+- [抓包选项](../../app/src/main/java/dev/axiomcap/CaptureOptions.kt)集中管理一次性的持续抓包和悬浮控制。磁贴走现有启动和停止流程，通知与[悬浮控件](../../app/src/main/java/dev/axiomcap/FloatingControls.kt)只提供计数和操作。遇到断点等待时回应用确认。
 - [时间标记](../../app/src/main/java/dev/axiomcap/CaptureMoments.kt)跟随会话保存。暂停列表和清屏只控制显示，抓包、规则和后台检查继续。请求起点落在标记区间内时才纳入筛选。分享常规 JSON 时默认移除标记和备注。
 - [持续抓包](../../engine/recording.go)使用限量异步写入，密钥由[应用端](../../app/src/main/java/dev/axiomcap/RecordingStore.kt)管理。常规保存只保留内存中的版本。[独立浏览](../../app/src/main/java/dev/axiomcap/Recordings.kt)用索引筛选，单独查看或导出正文，不把长会话装回内存。
 - [抓包诊断](../../app/src/main/java/dev/axiomcap/Diagnosis.kt)从已加载记录解释连接、过滤、截断和跳过原因。新连接使用当前 HTTPS 名单，透传优先。握手失败只作为排查线索。
@@ -65,6 +65,7 @@
 - [工作区扩展](../../app/src/main/java/dev/axiomcap/PluginViews.kt)由 Compose 展示。列表可见项按需异步计算标签，和用户手动标记分开。详情分析仅读原始报文。独立工具、会话分析与文件导出都由用户启动。插件设置表单、输入和结果在宿主中渲染。
 - [插件管理器](../../engine/plugin_host.go)保管包、授权、私有数据与运行记录，按包摘要识别版本。[引擎](../../engine/plugin_runtime.go)先按范围筛选，再按权限构造输入。HTTP 改写与脚本共用断点优先级和改写校验，按请求和响应各自的[改写顺序](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt)执行。首次升级沿用脚本在前、插件在后的顺序。重叠提示区分全部覆盖和部分重叠，可直接跳到对应阶段调整。只读分析有独立并发额度。详见[接口约定](../plugins.md)。
 - [被动检查](../../engine/passive.go)对匹配记录异步分批执行，不依赖可见行。插件返回清单中的规则 ID。[结果页](../../app/src/main/java/dev/axiomcap/Passive.kt)按插件版本、规则与主机聚合，证据跳到原始请求或上游响应。
+- [弱网模拟](../../plugins/weak-network)在插件里定义场景和参数。[宿主](../../engine/network_plugin.go)在启用时生成一次参数预览，核对后仅在内存中授权当前或下一次抓包。[引擎](../../engine/shaping.go)负责按原始请求匹配、等待、逐流限速与发送前中断。抓包页可一键关闭，停止或切换目标后自动停用，旧记录仍保留模拟标记。
 - [本地应答](../../engine/responder.go)优先级在抓包阻断之后、普通断点与改写之前。模板、序列和查询映射保留在[插件](../../plugins/local-mock)内。命中后即使失败也不转发。
 
 ## JavaScript 脚本

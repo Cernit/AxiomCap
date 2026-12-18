@@ -78,9 +78,6 @@ func (c Config) validateCapture() error {
 	if err := c.TLS.validate(); err != nil {
 		return err
 	}
-	if err := c.Network.validate(); err != nil {
-		return err
-	}
 	if c.Recording != nil && (c.Mode != "debug" || !c.Recording.valid()) {
 		return errors.New("持续抓包设置无效")
 	}
@@ -193,8 +190,6 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	case "cert":
 		der, err := e.issueCA(cmd.Data)
 		return map[string][]byte{"DER": der}, err
-	case "validateNetwork":
-		return nil, cmd.Config.Network.validate()
 	case "validateTLS":
 		return nil, cmd.Config.TLS.validate()
 	case "rules":

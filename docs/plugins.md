@@ -1,6 +1,6 @@
 # AxiomCap 插件 API 1
 
-[安装与使用](../README.md#插件) · [随应用提供的七个示例](../plugins) · [验收记录](validation.md#插件)
+[安装与使用](../README.md#插件) · [随应用提供的示例](../plugins) · [验收记录](validation.md#插件)
 
 ## 一个可运行的插件
 
@@ -55,7 +55,7 @@ axiom.registerInspector("info", ctx => ({
 - 每个 AxiomCap 实例最多安装 16 个插件，按 `id` 区分。`id` 使用分点小写标识符，至少两段，每段以字母开头，允许数字、下划线和连字符。版本格式为 `1.0.0` 或 `1.0.0-beta.1`。`entry` 默认为 `main.js`。
 - ZIP 文件和解压后总大小各不超过 256 KiB，最多 32 项，包含目录。只放入 `manifest.json`、`.js`、可选的 `settings.json`、`README.md`、`icon.png`。图标最多 256 × 256 像素和 32 KiB。文件名使用 ASCII 字母、数字、点、下划线和连字符，目录用 `/` 分隔，不含隐藏文件、重复路径、父目录、绝对路径、加密文件或符号链接。
 - 包内模块使用相对**包根目录**的完整路径，例如 `const parse = require("lib/query.js")`，子模块通过 `module.exports` 或 `exports` 导出。模块缓存只在本次调用内有效。参见 [GraphQL 助手](../plugins/graphql)。
-- 导入和安装时只校验文件、清单和语法。确认启用时加载入口，检查每个声明是否恰好注册一次。入口顶层只做注册、读取设置和加载包内模块，报文与存储在回调内访问。每次调用加载全新的 QuickJS 运行时，仅支持同步代码。自动检查的一次调用可以批量处理多条记录。不要把跨请求数据放在全局变量。
+- 导入和安装时只校验文件、清单和语法。启用时加载入口，检查每个声明是否恰好注册一次。网络模拟在用户打开开关时先执行一次，仅生成待确认的参数。入口顶层只做注册、读取设置和加载包内模块，报文与存储在回调内访问。每次调用加载全新的 QuickJS 运行时，仅支持同步代码。自动检查的一次调用可以批量处理多条记录。不要把跨请求数据放在全局变量。
 - 配置或修改范围后自动停用。相同 ID 的新包需要确认替换，上一份包可回退。替换与回退保留用户选择的范围，但不继承设置、私有数据或启用状态。卸载删除包及配置。导出直接复制原始 ZIP 字节，包含源码与包内默认值，请勿将密钥写进包。
 - 在应用进程内执行，JS 堆上限 8 MiB，单次 JS 执行上限 150 ms。没有文件系统、定时器、网络客户端、Android 反射或外部模块加载接口。仅使用可信来源的代码，尤其是可以改写流量或保存数据的插件。
 
@@ -73,13 +73,14 @@ axiom.registerInspector("info", ctx => ({
 | `analyzers` | `registerAnalyzer` | 需 `session.read`，接收含 `rows` 的上下文，返回面板 |
 | `exporters` | `registerExporter` | 需 `session.read`，接收含 `rows` 的上下文，返回 UTF-8 文本。用户预览后选择保存位置。扩展项的 `extension` 可选 `txt`、`json`、`csv`、`md`、`xml` 或 `yaml` |
 | `passive` | `registerPassive` | 需 `passive.run`。收到单条记录的只读视图，返回清单中的风险规则 ID 数组。本组最多一项 |
+| `networkProfiles` | `registerNetworkProfile` | 需 `network.shape`。在启用时返回一组 HTTP 模拟参数，单独成包，最多一项 |
 | `responders` | `registerResponder` | 需 `response.provide`。在请求转发前提供本地响应，本组最多一项 |
 | `request` | `registerRequest` | 需 `request.write`，修改 `ctx.request`。本组最多一项 |
 | `response` | `registerResponse` | 需 `response.write`，修改 `ctx.response`。本组最多一项 |
 
 ### 记录与权限
 
-`scope` 可包含 `app`（包名）、`host`（精确主机或 IP，无端口）、`method`（HTTP 方法）、`path`（以 `/` 开头的编码路径，不含查询串）。按原始请求匹配，留空表示不限，多个条件需同时满足。清单给出初始值，用户可在设置中调整。此范围对详情、标签、会话摘要、自动检查、本地应答和实时改写生效。本地应答在启用时要求非空主机。手动提交的编解码输入、独立工具表单与会话范围无关。
+`scope` 可包含 `app`（包名）、`host`（精确主机或 IP，无端口）、`method`（HTTP 方法）、`path`（以 `/` 开头的编码路径，不含查询串）。按原始请求匹配，多个条件需同时满足。清单给出初始值，用户可在设置中调整。此范围对详情、标签、会话摘要、自动检查、网络模拟、本地应答和实时改写生效。默认留空表示不限。本地应答要求非空主机，[网络模拟](#网络模拟)要求单个应用或精确主机，并会沿用当前单应用抓包目标。手动提交的编解码输入、独立工具表单与会话范围无关。
 
 记录回调的 `ctx` 和会话分析、导出的 `ctx.rows[]` 都有摘要字段 `app`、`host`、`protocol`、`method`、`path`、`status`、`duration`（毫秒）、`size`、`at`（Unix 毫秒）、`partial`。`path` 去掉查询串。`status` 是原始上游状态，未取得响应时为 0。`rows` 取当前会话已加载、符合插件范围的全部记录摘要，包含连接记录，不套用界面筛选，不附加头部或正文。
 
@@ -93,6 +94,7 @@ axiom.registerInspector("info", ctx => ({
 | `request.write`、`response.write` | 在相应回调中改写方法或状态码。完整 URL、头部、文本正文的改写另需对应读取权限 |
 | `passive.run` | 对符合范围的原始 HTTP 交换自动执行只读检查。URL、头部和正文仍由各自的权限控制 |
 | `headers.metadata` | 读取 `message.metadata.present` 中非空敏感头的名称及 `message.metadata.cookies` 的属性布尔值。不会提供 Cookie 的名、值、路径或域 |
+| `network.shape` | 为匹配的 HTTP 交换设置延迟、抖动、逐流限速和发送前中断。插件只读取自身设置 |
 | `response.provide` | 直接生成本地响应，不向上游发送该 HTTP 请求 |
 | `session.read` | 在会话分析和导出时查看匹配范围内的摘要列表 |
 | `storage` | 使用 `axiom.storage`。插件私有数据可跨重启保留，只能在独立工具、会话分析和详情分析中写入 |
@@ -136,6 +138,42 @@ axiom.registerPassive("transport", ctx => ctx.scheme === "http" ? ["plain"] : []
 - `headers.metadata` 独立授权。每侧最多提供 64 组有效 Set-Cookie 属性，字段为 `secure`、`httpOnly`、`sameSite`、`sameSiteNone`。常见敏感头的原值仍由宿主保管。正文与 URL 可能含敏感信息，启用前请核对作用范围。
 - 检查线程与实时修改、手动工具分开。最多排队 512 个任务，按记录 ID 合并阶段更新，合并相同会话和插件集合的一批记录，每批最多 12 条，按约 128 KiB 的记录成本分批，压缩正文在受限解压后按实际大小再分组，大记录单独执行。网络路径无需等待检查完成。载入较多插件、超时或超过队列时，界面会标明未完成。持续抓包最多额外保留 8 MiB 的待检查淘汰记录，完成后只写回该存档。
 - 自动检查仅用于新抓到的 HTTP 交换，包括旁路已还原的明文。日常防护、加载存档、导入和独立重放不会触发。手动重查只处理会话已加载、符合范围的原始记录。停用插件会停止新任务并丢弃未发布的结果，已记录的发现仍可查看。
+
+### 网络模拟
+
+[弱网模拟](../plugins/weak-network)通过插件设置定义五个预设和自定义场景。下面的清单片段和入口代码可为一个测试主机增加请求延迟和下行限速。
+
+```json
+{
+  "scope": {"host":"api.example.test"},
+  "permissions": ["network.shape"],
+  "settings": [{"id":"delay","type":"integer","title":"请求延迟（ms）","max":30000,"default":400}],
+  "contributes": {"networkProfiles":[{"id":"slow","title":"模拟慢网"}]}
+}
+```
+
+```js
+axiom.registerNetworkProfile("slow", () => ({
+    delayMs: axiom.settings.get("delay"),
+    jitterMs: 100,
+    downKiB: 128
+}));
+```
+
+- 每个网络模拟包只声明 `network.shape` 和一个 `networkProfiles` 扩展，一次最多启用一个包。打开开关时，宿主调用一次无参数回调。插件仅读取自身设置，不接收请求、响应、会话或存储。宿主校验并预览实际参数和范围，用户确认后使用同一份结果。请求到达时无需执行 JS。
+- 回调返回一个对象。所有字段可省略，缺省为 0。仅接受下表字段和范围内的整数，至少一项模拟条件非零。抖动按每次请求独立随机计算，等待时长最低为 0。仅在命中中断时追加额外等待。
+
+| 字段 | 范围 | 含义 |
+| --- | --- | --- |
+| `delayMs` | 0–30000 | 请求等待毫秒数 |
+| `jitterMs` | 0–10000 | 等待毫秒数的随机增减上限 |
+| `upKiB`、`downKiB` | 0–65536 | 每条流的上行、下行 KiB/s，0 表示不限 |
+| `dropPercent` | 0–100 | 上游发送前中断的概率百分比 |
+| `stallMs` | 0–60000 | 中断前额外等待毫秒数，仅在 `dropPercent` 大于 0 时可非零 |
+
+- 作用范围由宿主管理。单应用抓包时，插件范围的应用留空会沿用目标应用，填写时必须与目标一致。全部应用抓包时，至少指定一个应用包名或精确主机。支持原始方法及编码路径。仅本地 VPN、Root 透明代理已解析的 HTTP 请求生效，跳过升级连接、透传、旁路、日常防护和独立重放。
+- 阻断优先。延迟和中断在本地应答、断点、改写与上游转发前执行。上行限速作用于发往上游的请求正文，下行限速作用于交付客户端的响应正文，包括本地应答。客户端可能重试。
+- 在抓包期间启用或关闭只影响后续请求。提前启用时授权绑定下一次相同方式和目标的抓包。停止抓包、切换方式或目标、重启应用会解除授权，保留设置与范围。模拟结果随记录保存，卸载插件不影响历史展示。
 
 ### 本地应答
 
@@ -182,6 +220,7 @@ axiom.registerRequest("page", ctx => {
 ```json
 [
   {"id":"visible","title":"显示变量","type":"boolean","default":true},
+  {"id":"count","title":"数量","type":"integer","max":100,"default":10},
   {"id":"field","title":"字段名","type":"text","default":"code"},
   {"id":"content","title":"输入","type":"multiline"},
   {"id":"mode","title":"模式","type":"select","options":["完整","简要"]}
@@ -190,7 +229,7 @@ axiom.registerRequest("page", ctx => {
 
 字段可用 `"visibleWhen":{"field":"mode","values":["完整"]}` 限定显示条件。只能引用表单中前置、无条件的下拉列表和已声明选项。隐藏时保留用户设置，插件应自行按模式读取。
 
-每组最多 16 项。文本每项最多 4 KiB，下拉列表 1 至 16 项。省略 `default` 时采用 `false`、空字符串或首个选项。设置通过 `axiom.settings.get("field")` 获取，本次表单通过 `ctx.params.content` 获取。带输入的工具在用户点「运行」后执行，没有输入的工具在打开时执行。
+每组最多 16 项。文本每项最多 4 KiB，下拉列表 1 至 16 项。`integer` 须声明 1 至 2147483647 的 `max`，值为 0 至 `max` 的整数，回调中为 JS 数字。省略 `default` 时分别采用 `false`、0、空字符串或首个选项。设置通过 `axiom.settings.get("field")` 获取，本次表单通过 `ctx.params.content` 获取。带输入的工具在用户点「运行」后执行，没有输入的工具在打开时执行。
 
 `axiom.storage` 和 `axiom.session` 均提供 `get(key)`、`set(key, value)` 和 `remove(key)`。键为 1 至 64 个 JS 字符，值应能用 JSON 表示。每个存储区上限 128 项、16 KiB。仅在结果校验成功且插件仍有效时提交写入。并发写入冲突时放弃过期的结果。避免保存敏感信息，用户可从插件详情清除私有数据。
 

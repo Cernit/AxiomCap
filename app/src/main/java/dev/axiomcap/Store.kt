@@ -249,15 +249,6 @@ class CapApp : Application() {
     internal val recordings by lazy { RecordingStore(this) }
     internal var recordingOptions by mutableStateOf<RecordingOptions?>(null)
     internal var recordingStatus by mutableStateOf<RecordingStatus?>(null)
-    internal var networkProfile by mutableStateOf<NetworkProfile?>(null)
-        private set
-
-    internal fun updateNetworkProfile(next: NetworkProfile?) {
-        check(!busy) { "正在切换抓包方式" }
-        if (next != null) Bridge.invoke("validateNetwork", "Config" to json("Network" to next.toJson()))
-        networkProfile = next
-        if (debug && captureSetup.capabilities.controlsTraffic) Bridge.invoke("rules", "Config" to config(mode))
-    }
 
     internal var httpsPolicy by mutableStateOf(HttpsPolicy())
         private set
@@ -492,7 +483,7 @@ class CapApp : Application() {
 
     fun configure(next: Setup) {
         if (next.backend != captureBackend || next.target != captureTarget) {
-            networkProfile = null
+            plugins.clearNetwork()
             if (!debug) recordingOptions = null
         }
         val backend = next.capabilities.id
@@ -544,7 +535,6 @@ class CapApp : Application() {
             "AutoObserver" to (next == "debug" && capture.managed),
             "Target" to if (next == "guard") guardTarget else capture.target,
             "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
-            "Network" to if (next == "debug" && backend.controlsTraffic) networkProfile?.toJson() else null,
             "TLS" to if (next == "debug" && backend.controlsTraffic) httpsPolicy.toJson() else null,
             "Rules" to JSONArray(activeRules),
             "RewriteOrder" to if (next == "debug" && backend.controlsTraffic) rewritePlan.order.toJson() else null,
@@ -672,6 +662,7 @@ class CapApp : Application() {
             resumeGuard = false
         }
         mode = next
+        plugins.sessionChanged()
         work { refresh() }
     }
 
@@ -681,7 +672,6 @@ class CapApp : Application() {
         frozenIds = null
         floatingControls = false
         sessionRules = emptyList()
-        networkProfile = null
         val writing = recordingStatus?.id
         if (writing != null) work {
             do {
@@ -743,6 +733,7 @@ class CapApp : Application() {
         if (debug) endSession()
         resumeGuard = false
         mode = "off"
+        plugins.sessionChanged()
         busy = false
         work { refresh() }
     }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -288,6 +289,7 @@ fun Entry(
     mono: Boolean = true,
     description: String = hint,
     minRows: Int = if (multi) 4 else 1,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     set: (String) -> Unit,
 ) {
     var focus by remember { mutableStateOf(false) }
@@ -301,6 +303,7 @@ fun Entry(
             .border(if (focus) 1.35.dp else 1.dp, if (focus) Ink else Line, Soft)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         singleLine = !multi,
+        keyboardOptions = keyboardOptions,
         minLines = minRows,
         maxLines = if (multi) 12 else 1,
         cursorBrush = SolidColor(Accent),

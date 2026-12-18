@@ -35,7 +35,7 @@
         Inspector: "inspectors", Annotation: "annotations",
         Decoder: "decoders", Encoder: "encoders", Tool: "tools",
         Analyzer: "analyzers", Exporter: "exporters", Request: "request", Response: "response",
-        Passive: "passive", Responder: "responders"
+        Passive: "passive", Responder: "responders", NetworkProfile: "networkProfiles"
     };
     for (const [name, kind] of Object.entries(names)) {
         const group = registrations[kind] = Object.create(null);
@@ -90,7 +90,8 @@
     prepare(ctx.request);
     prepare(ctx.response);
     const message = ctx[kind];
-    const value = kind === "decoders" || kind === "encoders" ? callback(ctx.text, ctx) : callback(ctx);
+    const value = kind === "networkProfiles" ? callback() :
+        kind === "decoders" || kind === "encoders" ? callback(ctx.text, ctx) : callback(ctx);
     if (value && typeof value.then === "function") throw new TypeError("仅支持同步插件");
     if (kind === "request" || kind === "response") {
         const patch = Object.create(null);

@@ -1,0 +1,21 @@
+{
+  "id": "dev.axiomcap.weak-network",
+  "name": "弱网模拟",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "AxiomCap",
+  "description": "模拟慢网、高延迟、上传受限或请求中断。可自定义延迟、抖动、上下行速率和中断概率。仅影响一次抓包，客户端可能自动重试。",
+  "permissions": ["network.shape"],
+  "settings": [
+    {"id":"mode","title":"模拟场景","type":"select","options":["弱网","高延迟","上传受限","间歇中断","等待后断开","自定义"]},
+    {"id":"delayMs","title":"请求延迟（ms）","type":"integer","visibleWhen":{"field":"mode","values":["自定义"]},"max":30000},
+    {"id":"jitterMs","title":"随机抖动 ±（ms）","type":"integer","visibleWhen":{"field":"mode","values":["自定义"]},"max":10000},
+    {"id":"upKiB","title":"上传（KiB/s，0 不限）","type":"integer","visibleWhen":{"field":"mode","values":["自定义"]},"max":65536},
+    {"id":"downKiB","title":"下载（KiB/s，0 不限）","type":"integer","visibleWhen":{"field":"mode","values":["自定义"]},"max":65536},
+    {"id":"dropPercent","title":"发送前中断概率（%）","type":"integer","visibleWhen":{"field":"mode","values":["自定义"]},"max":100},
+    {"id":"stallMs","title":"中断前额外等待（ms）","type":"integer","visibleWhen":{"field":"mode","values":["自定义"]},"max":60000}
+  ],
+  "contributes": {
+    "networkProfiles": [{"id":"network","title":"按请求模拟网络条件"}]
+  }
+}

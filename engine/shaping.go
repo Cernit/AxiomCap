@@ -12,30 +12,37 @@ import (
 // HTTP-level conditioning. Limit individual streams instead of sleeping in the
 // shared transport, so unrelated h2/h3 streams and other apps remain usable.
 type networkProfile struct {
-	App, Host, Path, Method string
-	DelayMs, JitterMs       int
-	UpKiB, DownKiB          int
-	DropPercent, StallMs    int
+	DelayMs     int `json:"delayMs"`
+	JitterMs    int `json:"jitterMs"`
+	UpKiB       int `json:"upKiB"`
+	DownKiB     int `json:"downKiB"`
+	DropPercent int `json:"dropPercent"`
+	StallMs     int `json:"stallMs"`
 }
 
-func (p networkProfile) rule() Rule {
-	return Rule{Enabled: true, Action: "request", App: p.App, Host: p.Host, Path: p.Path, Method: p.Method}
-}
-
-func (p *networkProfile) validate() error {
-	if p == nil {
-		return nil
+func (p *networkProfile) decode(out pluginOutput) error {
+	// Only these six integer fields may cross the boundary. In particular,
+	// never let JS provide scope or silently turn null/NaN into zero.
+	fields := map[string]*int{"delayMs": &p.DelayMs, "jitterMs": &p.JitterMs, "upKiB": &p.UpKiB,
+		"downKiB": &p.DownKiB, "dropPercent": &p.DropPercent, "stallMs": &p.StallMs}
+	var values map[string]*int
+	invalid := errors.New("网络模拟只支持延迟、抖动、上下行限速、中断概率和额外等待的整数参数")
+	if len(out.Patch)+len(out.Session)+len(out.Storage) != 0 || strictJSON(out.Value, &values) != nil {
+		return invalid
 	}
-	if p.App == "" && p.Host == "" {
-		return errors.New("请选择单个应用或指定测试主机")
-	}
-	if err := checkScope(p.rule()); err != nil {
-		return err
+	for field, value := range values {
+		if fields[field] == nil || value == nil {
+			return invalid
+		}
+		*fields[field] = *value
 	}
 	if p.DelayMs < 0 || p.DelayMs > 30000 || p.JitterMs < 0 || p.JitterMs > 10000 ||
 		p.UpKiB < 0 || p.UpKiB > 65536 || p.DownKiB < 0 || p.DownKiB > 65536 ||
 		p.DropPercent < 0 || p.DropPercent > 100 || p.StallMs < 0 || p.StallMs > 60000 {
 		return errors.New("请检查延迟、抖动、限速和中断参数")
+	}
+	if p.DropPercent == 0 && p.StallMs > 0 {
+		return errors.New("中断前额外等待需要设置中断概率")
 	}
 	if p.DelayMs+p.JitterMs+p.UpKiB+p.DownKiB+p.DropPercent == 0 {
 		return errors.New("请至少设置一项模拟条件")
@@ -48,12 +55,11 @@ type simulation struct {
 	Disconnect              bool
 }
 
-func (c Config) simulate(f flow, req *http.Request) *simulation {
-	p := c.Network
-	if p == nil || c.Mode != "debug" || c.Backend == "ecapture" || req.Header.Get("Upgrade") != "" ||
-		p.validate() != nil || !p.rule().matches(f, req, 0, true) {
+func (g *networkGrant) simulate(f flow, req *http.Request) *simulation {
+	if req.Header.Get("Upgrade") != "" || !g.scope.rule("request").matches(f, req, 0, true) {
 		return nil
 	}
+	p := g.profile
 	s := &simulation{DelayMs: p.DelayMs, UpKiB: p.UpKiB, DownKiB: p.DownKiB}
 	if p.JitterMs > 0 {
 		s.DelayMs = max(0, s.DelayMs+rand.IntN(2*p.JitterMs+1)-p.JitterMs)

@@ -95,26 +95,31 @@ internal fun InstallPreview(
                 if (added.isNotEmpty()) Note("新增权限 · " + added.joinToString("、") { pluginPermissions[it] ?: it }, true)
             }
             Section("启用后可用的权限")
-            Column(Modifier.gutter()) { PluginGrants(pkg, old?.scope ?: pkg.initialScope) }
+            Column(Modifier.gutter()) { PluginGrants(pkg, manager.scopeLabel(pkg, old?.scope ?: pkg.initialScope)) }
             Note("安装后默认停用。作者和名称由插件声明，请核对来源和 SHA-256。")
         }
     }
 }
 
 @Composable
-internal fun PluginGrants(pkg: PluginPackage, scope: Json) {
-    if (pkg.usesRecords) {
-        Label(scope.scopeTitle(), color = Active)
+internal fun PluginGrants(pkg: PluginPackage, scopeLabel: String) {
+    if (pkg.hasScope) {
+        Label(scopeLabel, color = Active)
         Gap(6)
-        Label("读取匹配记录的应用、主机、路径、方法、状态和耗时等摘要", color = Body)
+        if (pkg.usesRecords) Label("读取匹配记录的应用、主机、路径、方法、状态和耗时等摘要", color = Body)
+        else Label("插件仅接收设置，匹配和传输由引擎处理。", color = Body)
     }
     if ("decoders" in pkg.kinds || "encoders" in pkg.kinds) Label("读取主动交给编解码器的数据", color = Body)
     if ("tools" in pkg.kinds) Label("读取在插件工具中输入的内容", color = Body)
     pkg.permissions.forEach {
         Gap(4)
-        Label("· " + (pluginPermissions[it] ?: it), color = if (it.endsWith(".write") || it == "response.provide") Danger else Body)
+        Label("· " + (pluginPermissions[it] ?: it),
+            color = if (it.endsWith(".write") || it == "response.provide" || it == "network.shape") Danger else Body)
     }
-    if ("responders" in pkg.kinds) {
+    if (pkg.shapesNetwork) {
+        Gap(7)
+        Label("仅影响一次可控抓包。停止抓包、切换目标或抓包方式后自动关闭，保留设置。", color = Gold)
+    } else if ("responders" in pkg.kinds) {
         Gap(7)
         Label("仅处理本地 VPN、Root 代理解析到的 HTTP。拦截优先，其次由首个匹配的本地应答插件处理，跳过断点和改写。应答失败也不会转发。", color = Gold)
     } else if (pkg.rewrites) {
@@ -147,7 +152,7 @@ internal fun PluginIdentity(pkg: PluginPackage, modifier: Modifier, active: Bool
                     "inspectors" -> Glyph.Search
                     "annotations" -> Glyph.Pencil
                     "decoders", "encoders" -> Glyph.Code
-                    "analyzers", "exporters" -> Glyph.Activity
+                    "analyzers", "exporters", "networkProfiles" -> Glyph.Activity
                     "request", "response" -> Glyph.ArrowRight
                     else -> Glyph.Package
                 },
@@ -197,10 +202,17 @@ internal fun PluginDetail(
                     }
                     RewriteWarnings(app.rewritePlan, plugin.extensionKey, order)
                     if (pkg.description.isNotEmpty()) Note(pkg.description)
-                    if (pkg.settings.isNotEmpty() || pkg.usesRecords)
-                        InfoRow("设置与范围", if (pkg.usesRecords) plugin.scope.scopeTitle() else "配置", icon = Glyph.Settings) {
+                    val scopeLabel = manager.scopeLabel(pkg, plugin.effectiveScope)
+                    if (pkg.settings.isNotEmpty() || pkg.hasScope)
+                        InfoRow("设置与范围", if (pkg.hasScope) scopeLabel else "配置", icon = Glyph.Settings) {
                             page = "settings"
                         }
+                    if (pkg.shapesNetwork) {
+                        plugin.network?.let { Note(it.networkSummary(), true) }
+                        if (!app.targetBackend("debug").controlsTraffic)
+                            Note("eBPF 旁路只读。请先选择本地 VPN 或 Root 透明代理。", true)
+                        else if (!plugin.enabled) Note("在「设置与范围」选择场景或自定义参数。打开开关后可预览，确认后生效。")
+                    }
                     Section("扩展功能")
                     plugin.actions.forEach { a ->
                         val canRun = plugin.enabled && (a.kind == "tools" || a.needsSession && app.viewedSession.isNotEmpty())
@@ -219,7 +231,7 @@ internal fun PluginDetail(
                     if ("encoders" in pkg.kinds || "decoders" in pkg.kinds) Note("启用后可在「编解码」选择插件操作。")
                     if (plugin.actions.any { it.needsSession }) Note("打开会话后从「分析 → 插件工具」运行。")
                     Section("权限")
-                    Column(Modifier.gutter()) { PluginGrants(pkg, plugin.scope) }
+                    Column(Modifier.gutter()) { PluginGrants(pkg, scopeLabel) }
                     Gap(12)
                     InfoRow("运行记录", "本次启动", icon = Glyph.History) { page = "events" }
                     InfoRow("查看源码", "只读", icon = Glyph.Code) { page = "source" }
@@ -318,11 +330,16 @@ private fun PluginSettings(app: CapApp, plugin: AppPlugin, close: () -> Unit) {
                 Section("插件设置")
                 PluginFields(plugin.pkg.settings, values) { values = it }
             }
-            if (plugin.pkg.usesRecords) {
+            if (plugin.pkg.hasScope) {
                 Section("作用范围")
+                if (plugin.pkg.shapesNetwork) {
+                    val target = manager.captureSetup.target
+                    Note(if (target.isEmpty()) "请填写应用包名或精确主机。所有条件需同时满足，路径忽略查询参数。"
+                        else "应用包名留空时使用当前目标 $target。路径忽略查询参数。")
+                }
                 listOf("app" to "应用包名", "host" to "精确主机名或 IP", "method" to "HTTP 方法", "path" to "编码路径，如 /items")
                     .forEach { (key, title) ->
-                        if ("responders" in plugin.pkg.kinds)
+                        if ("responders" in plugin.pkg.kinds || plugin.pkg.shapesNetwork)
                             Label(title, Modifier.gutter().padding(bottom = 4.dp), size = 13, color = Muted)
                         Entry(scope.str(key), Modifier.gutter().fillMaxWidth(), title, description = title) {
                             if (it.length <= 2048) scope = scope.copy().put(key, it)
@@ -331,7 +348,8 @@ private fun PluginSettings(app: CapApp, plugin: AppPlugin, close: () -> Unit) {
                     }
                 if ("responders" in plugin.pkg.kinds)
                     Note("本地应答必须指定主机。空路径会覆盖该主机全部接口。路径匹配忽略查询串。", true)
-                else Note("留空表示不限。所有条件需同时满足，路径忽略查询参数。此范围不限制手动输入的工具或编解码数据。")
+                else if (!plugin.pkg.shapesNetwork)
+                    Note("留空表示不限。所有条件需同时满足，路径忽略查询参数。此范围不限制手动输入的工具或编解码数据。")
             }
             if (plugin.enabled) Note("保存后插件会停用，请重新确认权限和范围。", true)
         }

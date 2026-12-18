@@ -9,14 +9,17 @@ import (
 	"time"
 )
 
-// This hook provides a complete HTTP response. The host knows only the
-// transport contract. Templates, matching on parameters and sequencing policy
-// live in packages. A per-session ordinal is allocated before any VM work.
-func (h *pluginHost) responder(f flow, req *http.Request, session string) (*pluginBinding, uint64) {
+// Take one snapshot of both pre-forward hooks. Allocate the responder's
+// ordinal before any simulated wait or interruption, even if it never runs.
+func (h *pluginHost) requestHooks(f flow, req *http.Request, session string) (*pluginBinding, uint64, *simulation) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if session == "" || session != h.session {
-		return nil, 0
+		return nil, 0, nil
+	}
+	var sim *simulation
+	if g := h.network; g != nil && g.session == session {
+		sim = g.simulate(f, req)
 	}
 	for _, p := range h.list {
 		items := p.pkg.Manifest.Contributes["responders"]
@@ -28,9 +31,9 @@ func (h *pluginHost) responder(f flow, req *http.Request, session string) (*plug
 			continue
 		}
 		p.mem.sequence++
-		return &pluginBinding{h, p, "responders", items[0]}, p.mem.sequence
+		return &pluginBinding{h, p, "responders", items[0]}, p.mem.sequence, sim
 	}
-	return nil, 0
+	return nil, 0, sim
 }
 
 var errLocalOutput = errors.New("本地应答格式无效，请检查插件设置")

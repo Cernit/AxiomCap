@@ -22,6 +22,7 @@ internal val pluginKinds = linkedMapOf(
     "response" to "响应改写",
     "passive" to "被动检查",
     "responders" to "本地应答",
+    "networkProfiles" to "网络模拟",
 )
 
 internal val pluginPermissions = mapOf(
@@ -35,6 +36,7 @@ internal val pluginPermissions = mapOf(
     "passive.run" to "抓包时自动检查匹配的 HTTP 记录并报告发现",
     "headers.metadata" to "读取敏感头是否存在和 Cookie 属性，不含原值",
     "response.provide" to "直接返回本地响应，命中后不会发送到上游",
+    "network.shape" to "为匹配的 HTTP 请求增加延迟、限制传输速率或在发送前中断",
     "session.read" to "读取当前会话范围内的记录摘要",
     "storage" to "在本机保存插件私有数据",
     "session.storage" to "在本次抓包中跨请求共享数据",
@@ -57,7 +59,9 @@ internal class PluginPackage(data: Json) {
     val kinds = pluginKinds.keys.filter { (manifest.getJSONObject("contributes").optJSONArray(it)?.length() ?: 0) > 0 }
     val features = kinds.joinToString(" · ") { pluginKinds.getValue(it) }
     val rewrites = "request" in kinds || "response" in kinds || "responders" in kinds
-    val usesRecords = kinds.any { it !in listOf("encoders", "decoders", "tools") }
+    val shapesNetwork = "networkProfiles" in kinds
+    val usesRecords = kinds.any { it !in listOf("encoders", "decoders", "tools", "networkProfiles") }
+    val hasScope = usesRecords || shapesNetwork
     fun entries(kind: String) = manifest.getJSONObject("contributes").optJSONArray(kind)?.objects().orEmpty()
 }
 
@@ -69,6 +73,8 @@ internal class AppPlugin(data: Json) {
     val previous = data.str("Previous")
     val scope = data.getJSONObject("Scope")
     val values = data.getJSONObject("Values")
+    val network = data.optJSONObject("NetworkProfile")
+    val effectiveScope = data.optJSONObject("NetworkScope") ?: scope
     val actions = pkg.kinds.flatMap { k -> pkg.entries(k).map { PluginAction(this, k, it) } }
 
     fun matches(row: Json): Boolean {
@@ -83,8 +89,8 @@ internal class AppPlugin(data: Json) {
     }
 }
 
-internal fun Json.scopeTitle() = listOf(
-    str("app").ifBlank { "全部应用" },
+internal fun Json.scopeTitle(defaultApp: String = "全部应用") = listOf(
+    str("app").ifBlank { defaultApp },
     str("method").ifBlank { "所有方法" },
     str("host").ifBlank { "所有主机" } + str("path"),
 ).joinToString(" · ")
@@ -135,8 +141,18 @@ internal class PluginManager(private val app: CapApp) {
     var loaded = false
         private set
     val enabled get() = items.filter { it.enabled }
+    val network get() = items.firstOrNull { it.network != null }
     val actions get() = enabled.flatMap { it.actions }
     val tools get() = actions.filter { it.kind == "tools" || it.needsSession }
+    val captureSetup get() = if (app.debug) app.captureSetup else app.setup
+
+    fun scopeLabel(pkg: PluginPackage, scope: Json): String {
+        if (!pkg.shapesNetwork) return scope.scopeTitle()
+        val target = captureSetup.target
+        if (target.isEmpty() && scope.str("app").isEmpty() && scope.str("host").isEmpty())
+            return "需指定应用或精确主机"
+        return scope.scopeTitle(target.ifBlank { "全部应用" })
+    }
 
     private fun accept(list: Json) {
         items = list.getJSONArray("Items").objects().map(::AppPlugin)
@@ -165,25 +181,41 @@ internal class PluginManager(private val app: CapApp) {
 
     fun refresh() = accept(Bridge.invoke("plugin", "Action" to "list"))
 
+    // Capture changes can invalidate an in-flight command's snapshot.
+    private var generation = 0
+
+    fun sessionChanged() {
+        generation++
+        if (network != null) refresh()
+    }
+
+    fun clearNetwork() {
+        generation++
+        if (items.any { it.pkg.shapesNetwork })
+            accept(Bridge.invoke("plugin", "Action" to "clearNetwork"))
+    }
+
     fun change(
         pkg: PluginPackage,
         action: String,
         data: ByteArray? = null,
         scope: Json? = null,
         values: Json? = null,
+        token: String? = null,
         done: () -> Unit = {},
     ) {
         if (busy) return
         busy = true
+        val before = generation
         app.work {
             try {
                 val list = withContext(Dispatchers.IO) {
                     Bridge.invoke(
-                        "plugin", "Action" to action, "ID" to pkg.id, "Data" to data?.pluginData(),
+                        "plugin", "Action" to action, "ID" to pkg.id, "Data" to data?.pluginData(), "Token" to token,
                         "Plugin" to json("Digest" to pkg.digest, "Scope" to scope, "Values" to values),
                     )
                 }
-                accept(list)
+                if (generation == before) accept(list) else refresh()
                 done()
             } finally {
                 busy = false

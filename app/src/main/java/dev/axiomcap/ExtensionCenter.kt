@@ -168,13 +168,14 @@ internal fun ExtensionCenter(
         ) { toggle(item, true) }
     }
     manager.items.find { it.extensionKey == enabling }?.let { p ->
-        Confirm(
+        if (p.pkg.shapesNetwork) NetworkConfirmation(app, p) { enabling = "" }
+        else Confirm(
             "启用插件？", "请核对权限和范围。正文和地址可能包含敏感信息，请仅启用你信任的代码。",
             "确认启用", { enabling = "" },
             preview = {
                 PluginIdentity(p.pkg, Modifier.fillMaxWidth())
                 EnableWarnings(plan, p.extensionKey)
-                Column { PluginGrants(p.pkg, p.scope) }
+                Column { PluginGrants(p.pkg, p.scope.scopeTitle()) }
             },
         ) { manager.change(p.pkg, "enable") }
     }

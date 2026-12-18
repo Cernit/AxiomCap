@@ -17,11 +17,12 @@ import (
 // Mutations are serialized separately from snapshot reads. Neither disk I/O
 // nor JS execution runs under the lock used by the proxy to select hooks.
 type pluginHost struct {
-	writer  sync.Mutex
-	mu      sync.RWMutex
-	dir     string
-	list    []*installedPlugin
-	session string
+	writer           sync.Mutex
+	mu               sync.RWMutex
+	dir              string
+	list             []*installedPlugin
+	session          string
+	preview, network *networkGrant
 }
 
 type pluginOptions struct {
@@ -65,10 +66,18 @@ type pluginBinding struct {
 	item contribution
 }
 
-func (h *pluginHost) resetSession(id string) {
+func (h *pluginHost) resetSession(id string, c Config) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.session = id
+	h.preview = nil
+	if g := h.network; g != nil {
+		if g.session == "" && c.plugins == h && g.backend == c.Backend && g.target == c.Target {
+			g.session = id
+		} else {
+			h.network = nil
+		}
+	}
 	for _, p := range h.list {
 		p.mem.session = nil
 		p.mem.sequence = 0
@@ -117,8 +126,12 @@ func (h *pluginHost) snapshot() map[string]any {
 	defer h.mu.RUnlock()
 	items := make([]any, 0, len(h.list))
 	for _, p := range h.list {
-		items = append(items, map[string]any{"Package": p.pkg, "Enabled": p.saved.Enabled, "Values": p.saved.Values,
-			"Scope": p.saved.Scope, "Previous": p.previousVersion, "HasStorage": len(p.saved.Storage) > 0})
+		item := map[string]any{"Package": p.pkg, "Enabled": p.saved.Enabled, "Values": p.saved.Values,
+			"Scope": p.saved.Scope, "Previous": p.previousVersion, "HasStorage": len(p.saved.Storage) > 0}
+		if g := h.network; g != nil && g.plugin == p {
+			item["Enabled"], item["NetworkProfile"], item["NetworkScope"] = true, g.profile, g.scope
+		}
+		items = append(items, item)
 	}
 	return map[string]any{"Items": items}
 }
@@ -180,6 +193,9 @@ func (h *pluginHost) open(dir string) error {
 			continue
 		}
 		r.Values = v
+		if len(p.Manifest.Contributes["networkProfiles"]) != 0 {
+			r.Enabled = false
+		}
 		item := &installedPlugin{pkg: p, saved: r, mem: &pluginMemory{}}
 		if r.Previous != "" {
 			if prev, _, err := h.load(r.Previous); err == nil && prev.Manifest.ID == p.Manifest.ID {
@@ -237,6 +253,13 @@ func (h *pluginHost) publish(next []*installedPlugin) error {
 	h.mu.Lock()
 	old := h.list
 	h.list = next
+	// Settings, replacement, rollback and removal invalidate both grants.
+	if h.network != nil && !slices.Contains(next, h.network.plugin) {
+		h.network = nil
+	}
+	if h.preview != nil && !slices.Contains(next, h.preview.plugin) {
+		h.preview = nil
+	}
 	h.mu.Unlock()
 	for _, p := range old {
 		for _, digest := range []string{p.saved.Digest, p.saved.Previous} {
@@ -300,6 +323,9 @@ func (h *pluginHost) change(cmd command) error {
 			}
 		}
 	case "enable":
+		if len(p.pkg.Manifest.Contributes["networkProfiles"]) != 0 {
+			return h.enableNetwork(old, cmd.Token)
+		}
 		if len(p.pkg.Manifest.Contributes["responders"]) != 0 && p.saved.Scope.Host == "" {
 			return errors.New("本地应答必须指定精确主机名或 IP")
 		}
@@ -308,6 +334,10 @@ func (h *pluginHost) change(cmd command) error {
 		}
 		p.saved.Enabled = true
 	case "disable":
+		if len(p.pkg.Manifest.Contributes["networkProfiles"]) != 0 {
+			h.clearNetwork(old)
+			return nil
+		}
 		p.saved.Enabled = false
 	case "settings":
 		if err := opt.Scope.validate(); err != nil {
@@ -349,6 +379,11 @@ func (h *pluginHost) change(cmd command) error {
 func (e *Engine) pluginCommand(cmd command) (any, error) {
 	h := &e.plugins
 	switch cmd.Action {
+	case "previewNetwork":
+		return e.previewNetwork(cmd)
+	case "clearNetwork":
+		h.clearNetwork(nil)
+		return h.snapshot(), nil
 	case "verifyCatalog":
 		return verifyPluginCatalog(cmd.Data, cmd.Plugin.Key, cmd.Rev, cmd.Plugin.Digest)
 	case "inspect":

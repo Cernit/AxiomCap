@@ -63,6 +63,7 @@ type pluginField struct {
 	Title       string           `json:"title"`
 	Type        string           `json:"type"`
 	Options     []string         `json:"options,omitempty"`
+	Max         int32            `json:"max,omitempty"`
 	Default     any              `json:"default"`
 	Sample      string           `json:"sample,omitempty"`
 }
@@ -110,6 +111,9 @@ func (f pluginField) valid(value any) bool {
 	case "boolean":
 		_, ok := value.(bool)
 		return ok
+	case "integer":
+		n, ok := value.(float64)
+		return ok && n >= 0 && n <= float64(f.Max) && n == float64(int32(n))
 	case "text", "multiline":
 		s, ok := value.(string)
 		return ok && len(s) <= 4096 && !strings.ContainsRune(s, 0)
@@ -131,6 +135,9 @@ func validateFields(fields []pluginField) error {
 			return errors.New("表单字段名称或 ID 无效、重复")
 		}
 		seen[f.ID] = true
+		if f.Type == "integer" && f.Max <= 0 || f.Type != "integer" && f.Max != 0 {
+			return errors.New("仅整数字段可使用 max，且必须填写正整数上限")
+		}
 		if condition := f.VisibleWhen; condition != nil {
 			n := slices.IndexFunc(fields[:i], func(prev pluginField) bool {
 				return prev.ID == condition.Field && prev.Type == "select" && prev.VisibleWhen == nil
@@ -161,9 +168,12 @@ func validateFields(fields []pluginField) error {
 				f.Default = f.Options[0]
 			}
 		} else if f.Default == nil {
-			if f.Type == "boolean" {
+			switch f.Type {
+			case "boolean":
 				f.Default = false
-			} else {
+			case "integer":
+				f.Default = float64(0)
+			default:
 				f.Default = ""
 			}
 		}
@@ -182,6 +192,9 @@ func fieldValues(fields []pluginField, values map[string]any) (map[string]any, e
 			v = f.Default
 		}
 		if !f.valid(v) {
+			if f.Type == "integer" {
+				return nil, fmt.Errorf("%s 须为 0 至 %d 的整数", f.Title, f.Max)
+			}
 			return nil, fmt.Errorf("请检查 %s 的值（文本最多 4 KiB）", f.Title)
 		}
 		result[f.ID] = v
@@ -216,6 +229,10 @@ func (m *pluginManifest) validate(files map[string]string) error {
 	}
 	for i, p := range m.Permissions {
 		switch p {
+		case "network.shape":
+			if len(m.Permissions) != 1 || len(m.Contributes["networkProfiles"]) != 1 {
+				return errors.New("network.shape 仅用于独立的网络模拟插件")
+			}
 		case "request.url.read", "request.headers.read", "response.headers.read", "request.body.read", "response.body.read",
 			"request.write", "response.write", "session.read", "storage", "session.storage",
 			"passive.run", "headers.metadata", "response.provide":
@@ -240,6 +257,11 @@ func (m *pluginManifest) validate(files map[string]string) error {
 		case "responders":
 			if len(items) != 1 || !m.allows("response.provide") {
 				return errors.New("本地应答需声明一个处理器与 response.provide 权限")
+			}
+		case "networkProfiles":
+			// The entire grant lasts one capture. Don't mix it with persistent hooks.
+			if len(items) != 1 || len(m.Contributes) != 1 || !m.allows("network.shape") {
+				return errors.New("网络模拟需独立声明一个处理器与 network.shape 权限")
 			}
 		case "analyzers", "exporters":
 			if !m.allows("session.read") {

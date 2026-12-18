@@ -172,7 +172,7 @@ func TestResponderBusyAndRevokedNeverForward(t *testing.T) {
 	pluginCall(t, r.Engine, c)
 	c.Action = "enable"
 	pluginCall(t, r.Engine, c)
-	p, seq := r.plugins.responder(flow{Host: "api.test"}, requestForProvider(t), r.session)
+	p, seq, _ := r.plugins.requestHooks(flow{Host: "api.test"}, requestForProvider(t), r.session)
 	if p == nil || seq < 1 {
 		t.Fatal("no matching responder")
 	}
@@ -235,10 +235,10 @@ func TestLocalResponderCycleAndReset(t *testing.T) {
 	r.switchMode(cfg)
 	req := requestForProvider(t)
 	f := flow{Host: "api.test"}
-	if p, _ := r.plugins.responder(f, req, old); p != nil {
+	if p, _, _ := r.plugins.requestHooks(f, req, old); p != nil {
 		t.Fatal("accepted a stale session")
 	}
-	p, seq := r.plugins.responder(f, req, r.session)
+	p, seq, _ := r.plugins.requestHooks(f, req, r.session)
 	if p == nil || seq != 1 {
 		t.Fatal("session did not restart at step 1", seq)
 	}

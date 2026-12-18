@@ -3,6 +3,7 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -10,6 +11,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -28,6 +30,20 @@ internal fun PluginFields(fields: List<Json>, values: Json, change: (Json) -> Un
         val value = values.opt(id) ?: field.get("default")
         fun update(v: Any) = change(values.copy().put(id, v))
         when (field.str("type")) {
+            "integer" -> {
+                val max = field.getInt("max")
+                HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 5.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Label(title, size = 15)
+                        Label("0 至 $max", size = 13, color = Muted)
+                    }
+                    Entry(value.toString().takeUnless { it == "0" }.orEmpty(), Modifier.width(115.dp), "0",
+                        description = title, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)) {
+                        if (it.isEmpty()) update(0)
+                        else it.toIntOrNull()?.takeIf { n -> n in 0..max }?.let(::update)
+                    }
+                }
+            }
             "boolean" -> {
                 HLine(Modifier.fillMaxWidth().gutter()) {
                     Label(title, Modifier.weight(1f), size = 15)

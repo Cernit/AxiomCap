@@ -87,7 +87,6 @@ type Rule struct {
 }
 type Config struct {
 	Recording             *recordingOptions
-	Network               *networkProfile
 	TLS                   httpsPolicy
 	plugins               *pluginHost
 	Mode, Backend, Target string
@@ -211,6 +210,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 	e.stopRecordingLocked()
 	e.traffic = &trafficCounters{}
 	e.backendIssue, e.skipped = "", 0
+	c.plugins = nil
 	if c.Mode == "debug" && c.Backend != "ecapture" {
 		c.plugins = &e.plugins
 	}
@@ -229,7 +229,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 		e.lastCapture = e.session
 		e.captureDropped = 0
 	}
-	e.plugins.resetSession(e.session)
+	e.plugins.resetSession(e.session, c)
 	if c.Mode == "off" {
 		e.cancel()
 	}
@@ -244,7 +244,6 @@ func (e *Engine) updateRules(c Config) {
 	e.cfg.Rules = c.Rules
 	if e.cfg.Mode == "debug" {
 		e.cfg.TLS = c.TLS
-		e.cfg.Network = c.Network
 		e.cfg.Scripts = c.Scripts
 		e.cfg.RewriteOrder = c.RewriteOrder
 	}

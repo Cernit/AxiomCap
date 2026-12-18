@@ -364,11 +364,10 @@ class WorkspaceTest {
     }
 
     @Test
-    fun networkAndHttpsOptionsAreScopedToDebugCapture() {
+    fun httpsAndRecordingOptionsAreScopedToDebugCapture() {
         val app = ui.activity.application as CapApp
         val original = app.setup
         val originalPolicy = app.httpsPolicy
-        val originalNetwork = app.networkProfile
         val originalRecording = app.recordingOptions
         fun fill(field: String, value: String) {
             ui.onNodeWithContentDescription(field).performScrollTo().performTextReplacement(value)
@@ -383,7 +382,6 @@ class WorkspaceTest {
                 app.tab = 0
                 app.configure(Setup("vpn"))
                 app.updateHttpsPolicy(HttpsPolicy())
-                app.updateNetworkProfile(null)
             }
             ui.onNodeWithText("HTTPS").performScrollTo().performClick()
             ui.onNodeWithText("HTTPS 解析范围").performScrollTo().performClick()
@@ -393,30 +391,16 @@ class WorkspaceTest {
             assertEquals(HttpsPolicy(false, listOf("*.example.test"), listOf("private.example.test")), app.httpsPolicy)
             ui.onNodeWithContentDescription("关闭").performClick()
             ui.onNodeWithText("抓包选项").performScrollTo().performClick()
-            ui.onNodeWithText("弱网模拟").performClick()
-            ui.onNodeWithText("下次抓包应用").performClick()
-            ui.onNodeWithText("请选择单个应用或指定测试主机").assertIsDisplayed()
-            assertNull(app.networkProfile)
-            fill("精确主机名或 IP", "api.example.test")
-            fill("方法", "get")
-            fill("精确路径，如 /items", "/items")
-            ui.onNodeWithText("高延迟").performClick()
-            ui.onNodeWithText("下次抓包应用").performClick()
-            ui.onNodeWithText("确认启用").performClick()
-            ui.waitUntil(5000) { app.networkProfile != null }
+            ui.onNodeWithText("持续抓包").assertExists()
+            ui.onNodeWithText("弱网模拟").assertDoesNotExist()
             ui.runOnIdle {
                 val capture = app.config("debug")
                 assertEquals("private.example.test", capture.getJSONObject("TLS").getJSONArray("Exclude").getString(0))
-                val network = capture.getJSONObject("Network")
-                assertEquals("api.example.test", network.str("Host"))
-                assertEquals("/items", network.str("Path"))
-                assertEquals("GET", network.str("Method"))
-                assertEquals(1500, network.optInt("DelayMs"))
+                assertFalse(capture.has("Network"))
                 assertFalse(app.config("guard").has("Network"))
                 assertFalse(app.config("guard").has("TLS"))
                 app.recordingOptions = RecordingOptions()
                 app.configure(Setup("vpn", target = "dev.axiomcap.probe"))
-                assertNull(app.networkProfile)
                 assertNull(app.recordingOptions)
                 assertEquals(1, app.httpsPolicy.only.size)
                 app.configure(Setup("ecapture"))
@@ -426,7 +410,6 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.configure(original)
                 app.updateHttpsPolicy(originalPolicy)
-                app.updateNetworkProfile(originalNetwork)
                 app.recordingOptions = originalRecording
             }
         }

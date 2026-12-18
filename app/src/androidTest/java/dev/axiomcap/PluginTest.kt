@@ -132,6 +132,88 @@ class PluginTest {
     }
 
     @Test
+    fun networkProfileRequiresScopeAndApprovalAndExpiresWithCapture() {
+        val original = app.setup
+        val target = "dev.axiomcap.probe"
+        fun toggle() = ui.onNodeWithContentDescription("启用 弱网模拟").performSemanticsAction(SemanticsActions.OnClick)
+        fun back() = ui.onNodeWithContentDescription("返回").performClick()
+        try {
+            ui.runOnIdle { app.configure(Setup("tproxy")) }
+            openPlugins()
+            tap("浏览插件库")
+            tap("弱网模拟")
+            waitFor("限制传输速率", true)
+            tap("确认安装")
+            waitFor("插件详情")
+            toggle()
+            waitFor("请选择单个应用或在设置与范围中指定精确主机")
+            assertNull(app.plugins.network)
+            tap("设置与范围")
+            tap("弱网")
+            tap("自定义")
+            waitFor("请求延迟（ms）")
+            ui.onNodeWithContentDescription("请求延迟（ms）").performTextReplacement("750")
+            tap("自定义")
+            tap("高延迟")
+            ui.onNodeWithText("请求延迟（ms）").assertDoesNotExist()
+            ui.onNodeWithContentDescription("精确主机名或 IP").performTextReplacement("api.example.test")
+            ui.onNodeWithContentDescription("HTTP 方法").performTextReplacement("get")
+            ui.onNodeWithContentDescription("编码路径，如 /items").performTextReplacement("/items")
+            tap("保存设置")
+            waitFor("插件详情")
+            toggle()
+            waitFor("1500 ± 300 ms")
+            tap("取消")
+            assertNull(app.plugins.network)
+            toggle()
+            tap("确认启用")
+            ui.waitUntil(5000) { app.plugins.network != null }
+            ui.runOnIdle {
+                val p = app.plugins.network!!
+                assertTrue(p.enabled)
+                assertEquals(750, p.values.getInt("delayMs"))
+                assertEquals(1500, p.network!!.getInt("delayMs"))
+                assertEquals("GET", p.scope.str("method"))
+                assertEquals("/items", p.scope.str("path"))
+                app.configure(Setup("tproxy", target = target))
+                assertNull(app.plugins.network)
+            }
+            toggle()
+            waitFor("$target · GET · api.example.test/items")
+            tap("确认启用")
+            ui.waitUntil(5000) { app.plugins.network != null }
+            back()
+            back()
+            waitFor("下次抓包模拟 · 1500 ± 300 ms")
+            // Only start the engine's loopback listener. No root or traffic redirection.
+            ui.runOnIdle {
+                val reply = Bridge.invoke("switch", "Config" to app.config("debug").put("HTTPS", false))
+                app.activated("debug", reply.str("Session"))
+            }
+            waitFor("弱网模拟 · 1500 ± 300 ms")
+            tap("关闭模拟")
+            ui.runOnIdle {
+                assertNull(app.plugins.network)
+                assertEquals("高延迟", app.plugins.items.single().values.str("mode"))
+            }
+            openPlugins()
+            toggle()
+            tap("确认启用")
+            ui.waitUntil(5000) { app.plugins.network != null }
+            ui.runOnIdle {
+                app.shutdown()
+                assertFalse(app.plugins.items.single().enabled)
+                assertEquals("api.example.test", app.plugins.items.single().scope.str("host"))
+            }
+        } finally {
+            ui.runOnIdle {
+                if (app.debug) app.shutdown()
+                app.configure(original)
+            }
+        }
+    }
+
+    @Test
     fun localProviderPrefillsOnlyAuthorizedFieldsAndFiltersModes() {
         sample("Set-Cookie: private=ignore-this\r\nX-Debug: do-not-copy\r\n")
         ui.runOnIdle { app.filterSession = "" }

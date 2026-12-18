@@ -52,7 +52,7 @@ func (p *pluginPackage) invoke(ctx context.Context, in pluginInput, offline bool
 	if err != nil {
 		return out, errScriptVM
 	}
-	raw, err := evalJS(ctx, pluginDriver, "", data, in.Kind == "compile" || in.Kind == "register")
+	raw, err := evalJS(ctx, pluginDriver, "", data, in.Kind == "compile" || in.Kind == "register" || in.Kind == "networkProfiles")
 	if err != nil {
 		return out, err
 	}
