@@ -56,7 +56,7 @@ type simulation struct {
 }
 
 func (g *networkGrant) simulate(f flow, req *http.Request) *simulation {
-	if req.Header.Get("Upgrade") != "" || !g.scope.rule("request").matches(f, req, 0, true) {
+	if req.Header.Get("Upgrade") != "" || !g.apps.allows(g.target, f.App) || !g.scope.rule("request").matches(f, req, 0, true) {
 		return nil
 	}
 	p := g.profile

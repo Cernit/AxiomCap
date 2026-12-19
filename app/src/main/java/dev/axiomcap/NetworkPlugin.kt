@@ -41,6 +41,7 @@ internal fun NetworkSettings(app: CapApp, plugin: AppPlugin, details: () -> Unit
     val current = values.str("mode").ifBlank { mode.str("default") }
     val target = plugin.scope.str("app").ifBlank { setup.target }
     val needsTarget = target.isEmpty() && plugin.scope.str("host").isEmpty()
+    val outside = !setup.apps.appliesTo(target)
     val controllable = app.targetBackend("debug").controlsTraffic
     val active = plugin.enabled
     Page("插件设置", close, action = {
@@ -48,7 +49,7 @@ internal fun NetworkSettings(app: CapApp, plugin: AppPlugin, details: () -> Unit
     }, footer = {
         FooterRow {
             Act(if (active) "关闭模拟" else "开启模拟", Modifier.weight(1f),
-                enabled = !manager.busy && !app.busy && (active || controllable && !needsTarget),
+                enabled = !manager.busy && !app.busy && (active || controllable && !needsTarget && !outside),
                 icon = Glyph.Power, height = 52) {
                 when {
                     active -> manager.change(plugin.pkg, "disable")
@@ -88,13 +89,14 @@ internal fun NetworkSettings(app: CapApp, plugin: AppPlugin, details: () -> Unit
             if (current == "自定义" && !active)
                 PluginFields(plugin.pkg.settings.filterNot { it === mode }, values) { values = it }
             Section("生效范围")
-            InfoRow("目标应用", if (target.isEmpty()) "全部应用" else appName(target))
+            InfoRow("目标应用", if (target.isEmpty()) setup.displayName() else appName(target))
             if (listOf("host", "method", "path").any { plugin.scope.str(it).isNotEmpty() })
-                Note(plugin.scope.scopeTitle(target.ifBlank { "全部应用" }))
+                Note(plugin.scope.scopeTitle(setup.apps.summary))
             InfoRow("有效期", if (app.debug) "本次抓包结束前" else "下一次抓包结束前")
             when {
                 !controllable -> Notice("eBPF 旁路只读。请先选择本地 VPN 或 Root 透明代理。", Tone.GOLD)
-                needsTarget -> Notice("请先选择目标应用，或在插件详情的「设置与范围」指定应用或精确主机。", Tone.GOLD, click = details)
+                outside -> Notice("插件范围与目标应用不符，请修改设置与范围。", Tone.GOLD, click = details)
+                needsTarget -> Notice("请先选择单个应用，或在插件详情的「设置与范围」指定应用或精确主机。", Tone.GOLD, click = details)
                 active -> Notice("模拟已生效。要调整场景，请先关闭模拟。")
                 else -> Notice("只模拟可解析的 HTTP 请求。停止抓包或切换目标后自动关闭。")
             }
@@ -113,7 +115,7 @@ internal fun NetworkConfirmation(app: CapApp, plugin: AppPlugin, close: () -> Un
             check(!app.busy) { "正在切换抓包方式" }
             preview = withContext(Dispatchers.IO) {
                 plugin.pkg.call("previewNetwork", "Session" to session,
-                    "Config" to json("Backend" to setup.backend, "Target" to setup.target))
+                    "Config" to setup.apps.config().put("Backend", setup.backend))
             }
         } catch (e: CancellationException) {
             throw e
@@ -128,7 +130,7 @@ internal fun NetworkConfirmation(app: CapApp, plugin: AppPlugin, close: () -> Un
         "确认启用", close, preview = {
             PluginIdentity(plugin.pkg, Modifier.fillMaxWidth())
             Label(grant.getJSONObject("Profile").networkSummary(), bold = true, color = Gold)
-            Column { PluginGrants(plugin.pkg, grant.getJSONObject("Scope").scopeTitle()) }
+            Column { PluginGrants(plugin.pkg, grant.getJSONObject("Scope").scopeTitle(setup.apps.summary)) }
         }) {
         app.plugins.change(plugin.pkg, "enable", token = grant.getString("Token"))
     }

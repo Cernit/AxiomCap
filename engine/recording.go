@@ -53,6 +53,7 @@ type recordingStatus struct {
 	Frames                                        int
 	Moments                                       []moment `json:",omitempty"`
 	ID, Target, Backend, Issue                    string
+	Apps                                          *captureApps `json:",omitempty"`
 	Started, Ended, Bytes, Limit                  int64
 	Count, Missed, BodyMisses, BodyKiB            int
 	Closing, Active                               bool
@@ -132,7 +133,8 @@ func (r *recorder) state() recordingStatus {
 
 func (e *Engine) startRecordingLocked(o recordingOptions, c Config) {
 	r := &recorder{queue: make(chan recordEvent, 2048), done: make(chan struct{})}
-	m := recordingStatus{ID: e.session, Target: c.Target, Backend: c.Backend, Started: time.Now().UnixMilli(), Limit: int64(o.BudgetMiB) << 20, BodyKiB: o.BodyKiB}
+	m := recordingStatus{ID: e.session, Target: c.Target, Apps: c.Apps, Backend: c.Backend,
+		Started: time.Now().UnixMilli(), Limit: int64(o.BudgetMiB) << 20, BodyKiB: o.BodyKiB}
 	r.status.Store(&m)
 	if e.recordings == nil {
 		e.recordings = map[string]*recorder{}

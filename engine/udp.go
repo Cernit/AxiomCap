@@ -16,6 +16,7 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 	var tracker dnsTracker
 	var previousRule *Rule
 	var reportedProtocol string
+	var inScope bool
 	first := true
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
@@ -27,8 +28,12 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 		if ctx != active || ctx.Err() != nil {
 			return
 		}
+		if first {
+			// Owner and application scope stay fixed for the lifetime of the flow.
+			inScope = c.Apps == nil || c.Apps.allows("", f.App)
+		}
 		packets := [][]byte{buf[:n]}
-		if first && c.inspect() {
+		if inScope && first && c.inspect() {
 			if version := initialVersion(buf[:n]); version != 0 {
 				f, packets = e.inspectQUIC(ctx, f, conn, buf[:n], version, ca)
 				if len(packets) == 0 {
@@ -40,13 +45,13 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 				}
 			}
 		}
-		dns := f.Protocol != "QUIC" && (f.Port == 53 || f.Port == 5353 || f.Port == 5355)
+		dns := inScope && f.Protocol != "QUIC" && (f.Port == 53 || f.Port == 5353 || f.Port == 5355)
 		if dns {
 			f.Protocol = map[int]string{53: "DNS", 5353: "mDNS", 5355: "LLMNR"}[f.Port]
 			if tracker.query(e, c, s, f, packets[0]) {
 				continue
 			}
-		} else {
+		} else if inScope {
 			if f.Protocol != "QUIC" && c.Mode == "debug" {
 				if proto := datagramProtocol(packets[0], f.Port); proto != "" {
 					f.Protocol = proto

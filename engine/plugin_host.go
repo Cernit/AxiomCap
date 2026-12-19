@@ -72,7 +72,7 @@ func (h *pluginHost) resetSession(id string, c Config) {
 	h.session = id
 	h.preview = nil
 	if g := h.network; g != nil {
-		if g.session == "" && c.plugins == h && g.backend == c.Backend && g.target == c.Target {
+		if g.session == "" && c.plugins == h && g.backend == c.Backend && g.target == c.Target && g.apps.equal(c.Apps) {
 			g.session = id
 		} else {
 			h.network = nil

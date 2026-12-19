@@ -57,7 +57,7 @@ func (c Config) httpsReason(f flow) string {
 		return "ca"
 	case f.App == "":
 		return "owner"
-	case c.Target != "" && f.App != c.Target:
+	case !c.Apps.allows(c.Target, f.App):
 		return "target"
 	}
 	return ""

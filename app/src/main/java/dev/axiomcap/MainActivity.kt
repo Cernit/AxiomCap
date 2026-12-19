@@ -159,6 +159,10 @@ fun Workspace(app: CapApp) {
             notify.launch(Manifest.permission.POST_NOTIFICATIONS)
         else prepare()
     }
+    fun startAuthorizedMode() {
+        if (next == "debug" && app.setup.managed && app.setup.apps.extended) ask = "observer"
+        else authorize()
+    }
     fun change(mode: String) {
         if (app.busy) return
         next = mode
@@ -170,12 +174,13 @@ fun Workspace(app: CapApp) {
                     app.work { app.refresh() }
                 }
             mode == "off" -> ask = "disable"
+            mode == "debug" && !app.setup.apps.ready -> nav.push(WorkspacePage.TARGET)
             mode == "debug" && app.guarding -> ask = "switch"
             app.running -> return
             mode == "guard" && !app.targetBackend(mode).controlsTraffic ->
                 app.message = "开启防护前，请先选择本地 VPN 或 Root 透明代理"
             app.hasVpn && app.targetBackend(mode).requiresVpn -> ask = "vpn"
-            else -> authorize()
+            else -> startAuthorizedMode()
         }
     }
     LaunchedEffect(app.quickAction) {
@@ -184,6 +189,7 @@ fun Workspace(app: CapApp) {
         when {
             action == "off" && app.debug -> change("off")
             action != "debug" || app.debug -> Unit
+            !app.setup.apps.ready -> nav.push(WorkspacePage.TARGET)
             !app.canStartCapture -> nav.push(WorkspacePage.METHOD)
             app.reviewing -> ask = "restart"
             else -> change("debug")
@@ -231,6 +237,12 @@ fun Workspace(app: CapApp) {
         Confirm("检测到其他 VPN", "继续授权可能替换现有 VPN，改变网络出口。取消可保留原连接。", "继续授权", { ask = "" }) {
             authorize()
         }
+    if (ask == "observer")
+        Confirm(
+            "确认 eCapture 采集范围",
+            "本次${app.setup.scope}。eCapture 探针会采集全局流量，AxiomCap 按进程名筛选后才记录，跳过未知来源。仅在获准全局采集的设备上继续。如需在采集前限定应用，请使用本地 VPN 或 Root 透明代理。",
+            "开始抓包", { ask = "" },
+        ) { authorize() }
     if (ask == "switch")
         Confirm(
             "抓包期间暂停日常防护",
@@ -240,7 +252,7 @@ fun Workspace(app: CapApp) {
         ) {
             if (app.guarding) {
                 next = "debug"
-                authorize()
+                startAuthorizedMode()
             }
         }
     if (ask == "disable")

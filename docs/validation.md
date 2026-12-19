@@ -2,6 +2,16 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## 多应用抓包、排除名单与常用分组
+
+2026-12-19。Android 12（API 31，4 KiB 页）和 Android 17（API 37，16 KiB 页）两台 ARM64 模拟器各通过 114 项常规仪器测试，零跳过。Android 12 另执行了 3 项需要测试 shell Root 的用例。
+
+- [应用选择与分组](../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt)覆盖跨搜索多选、空名单、取消、切换范围、复用分组、更新成员、改名、删除、旧配置和缺失应用。检查了抓包与日常防护的独立性。Android 17 在 320 dp 宽、1.15 倍字体下另通过 6 项相关测试。Android 12 人工核对横屏输入、旋转后保留选择和更新分组。
+- **本地 VPN**。在两台设备上分别安装 3 个不同 UID 的临时测试应用 A、B、C，同时请求宿主机的 HTTP 服务和 UDP 回显服务。指定 A、B 后只看到它们的 2 条 HTTP 和 2 条 UDP 记录。重启应用并改为排除 A、B 后，三个测试应用中只看到 C 的 1 条 HTTP 和 1 条 UDP 记录。两轮所有客户端均收到 204 与原样回显。按端口和包名核对本机存档，另行区分系统后台流量。
+- **Root 透明代理**。Android 12 用上述 3 个应用复测，指定和排除结果与 VPN 相同。[转发规则测试](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)检查 IPv4 TCP、IPv4 和 IPv6 UDP 的多 UID 匹配、放行顺序和停止清理。删除一条选中 UID 的规则后健康检查失败。该内核没有 IPv6 NAT 表，IPv6 TCP 走直连。复验命令见[Root 联调](#root-透明代理的-udp-和-http3)。
+- **eCapture**。在 Android 17 上从手动订阅入口接入本机模拟源，使用 v2.12.0 二进制样本，交错上报 A 的子进程、B、C、AxiomCap、线程名和空进程名共 6 对请求响应。指定 A、B 时保留 2 对，排除 A、B 时保留 C 的 1 对。确认自动模式会在启动全局采集前提示，取消后不启动。未运行真实 eBPF 探针，未在真机上测试。
+- [引擎回归](../engine/capture_apps_test.go)可用 `cd engine && go test -run CaptureApps ./...` 复验。新增 6 项测试在两台模拟器各执行 5 轮。主机通过 `go vet ./...` 与 3 轮随机顺序竞态测试。主应用 Debug、AndroidTest、未签名 Release 构建通过，Debug 与 Release Lint 均无问题。核验了调试签名、APK 的 16 KiB ZIP 对齐及两种 ABI 的引擎库与 TUN 辅助程序的 ELF 对齐。
+
 ## 暂停抓包、插件标签、会话交换与自动保存联合回归
 
 2026-12-19。在两个独立的 ARM64 模拟器上运行主应用仪器测试。Android 12（API 31，4 KiB 页）和 Android 17（API 37，16 KiB 页）各通过 109 项，含单独执行的 `RootProxyTest#coverageAndFallback`。未启用需要 Root 的两项 UDP 联调，也未在真机上测试。
@@ -282,7 +292,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.AnalysisTe
 - **HTTP/3 双向编辑**。在 Root 模式的 QUIC v2 测试中，请求断点把 `page=1` 改为 `page=2`，IPv6 上游确认收到修改后的参数。响应断点把上游的 200 和原文改为 201 和 `edited`。客户端收到修改后的响应，记录保留上游和实际交付的状态码。
 - **应用与构建**。Android 12 上通过 33 项仪器测试。Android 17 上通过 31 项，跳过两项需要 Root 的测试。Debug 与未签名 Release 均构建成功，已核验 Debug 签名、两份 APK 的对齐，以及 arm64-v8a 和 x86_64 引擎库与 TUN 辅助程序的 16 KiB 段对齐。
 
-**复验条件**。使用专用 Android 12 ARM64 userdebug 模拟器，需有 IPv4、IPv6 路由，且测试 shell 可执行 `su 0 sh`。只连接这一台模拟器，或设置 `ANDROID_SERIAL`。测试会临时修改网络规则并生成或复用测试应用的调试 CA。默认仪器测试不执行两项需要 Root 的用例。先在仓库根目录的一个终端启动[回显服务](../tools/root_udp_client.go)，结束后用 Ctrl+C 关闭。
+**复验条件**。使用专用 Android 12 ARM64 userdebug 模拟器，需有 IPv4、IPv6 路由，且测试 shell 可执行 `su 0 sh`。只连接这一台模拟器，或设置 `ANDROID_SERIAL`。测试会临时修改网络规则并生成或复用测试应用的调试 CA。默认仪器测试不运行需要 Root 的用例。下方命令还会测试多应用排除模式，短暂接管除指定 UID 和自身以外的本机流量，请只在专用模拟器上执行。先在仓库根目录的一个终端启动[回显服务](../tools/root_udp_client.go)，结束后用 Ctrl+C 关闭。
 
 ```sh
 (cd engine && go run ../tools/root_udp_client.go serve)

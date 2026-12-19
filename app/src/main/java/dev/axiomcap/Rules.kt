@@ -601,6 +601,7 @@ fun RuleEditor(app: CapApp, initial: Json, copyToGuard: (Json) -> Unit, close: (
             InfoRow(
                 "应用",
                 if (initial.optBoolean("UnknownApp") && target.isBlank()) "请指定应用"
+                else if (temporary && target.isBlank() && app.captureSetup.apps.extended) "本次抓包范围"
                 else appName(target),
             ) {
                 edit("应用包名", target)
@@ -634,8 +635,8 @@ fun RuleEditor(app: CapApp, initial: Json, copyToGuard: (Json) -> Unit, close: (
                     if (!expired)
                         HLine(Modifier.gutter()) {
                             Link("复制到日常防护", icon = Glyph.Copy) {
-                                if (initial.optBoolean("UnknownApp") && target.isBlank())
-                                    error = "请先指定一个应用"
+                                if ((initial.optBoolean("UnknownApp") || app.captureSetup.apps.extended) && target.isBlank())
+                                    error = "复制到日常防护前，请先指定一个应用"
                                 else copyToGuard(rule.guardCopy(app.captureSetup.target))
                             }
                         }
