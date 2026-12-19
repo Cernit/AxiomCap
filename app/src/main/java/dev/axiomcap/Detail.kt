@@ -301,6 +301,7 @@ private fun RecordDetail(
     var breakpoint by remember { mutableStateOf(false) }
     var scripts by rememberSaveable { mutableStateOf<ScriptAction?>(null) }
     var full by remember { mutableIntStateOf(-1) }
+    var savedBody by remember { mutableStateOf<SavedBody?>(null) }
     var connection by remember { mutableStateOf(false) }
     val search = if (app.filterSession.isEmpty() && app.tab == WorkspaceTab.RULES) null
         else app.inlineResults?.takeIf { id in it.ids } ?: app.filter.effective.text
@@ -425,6 +426,10 @@ private fun RecordDetail(
         if (shownResponse === delivered) "Delivered" else "Response"
     } else if (shownRequest === sent) "Sent" else "Request"
     val matching = hit?.takeIf { it.tab == tab && it.version == version }
+    savedBody?.let { body ->
+        RecordingSlices(app, body.session, body.index, body.side, body.size, decode) { savedBody = null }
+        return
+    }
     if (full >= 0 && message != null) {
         val find = when {
             matching?.field != "body" -> ""
@@ -682,6 +687,9 @@ private fun RecordDetail(
                                 )
                             }
                             key(tab, version) {
+                                if (version == "Request" || version == "Response") {
+                                    SavedBodyActions(app, x, message, if (tab == 2) "res" else "req") { savedBody = it }
+                                }
                                 MessageContent(x, message, tab == 2, matching, { inspecting = if (tab == 2) 2 else 0 }, decode,
                                     related = { RelatedRequest(x, related, comparePair) }) { full = it }
                             }

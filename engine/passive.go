@@ -223,7 +223,7 @@ func (e *Engine) recheck(session string) (any, error) {
 		return nil, errors.New("请先停止抓包，再重新检查")
 	}
 	if e.recordings[session] != nil {
-		return nil, errors.New("存档仍在写入，完成后可重新检查")
+		return nil, errors.New("抓包记录仍在写入，完成后可重新检查")
 	}
 	for _, id := range e.order {
 		x := e.rows[id]

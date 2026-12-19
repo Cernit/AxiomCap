@@ -47,7 +47,8 @@ internal fun CapApp.readSessionFile(format: SessionFormat, uri: Uri?, preview: J
         "FD" to file.detachFd()
     }
     val op = if (preview == null) "inspect" else "import"
-    return Bridge.invoke(op + format.name, format.name to options, input)
+    return Bridge.invoke(op + format.name, "Path" to if (preview != null) recordings.root else null,
+        format.name to options, input)
 }
 
 private fun CapApp.documentName(uri: Uri): String = runCatching {
@@ -59,6 +60,11 @@ private fun CapApp.documentName(uri: Uri): String = runCatching {
 @Composable
 internal fun ImportSheet(app: CapApp, close: () -> Unit) {
     var format by rememberSaveable { mutableStateOf(SessionFormat.HAR) }
+    var plain by rememberSaveable { mutableStateOf(false) }
+    if (plain) {
+        PlainHttpImport(app, close) { plain = false }
+        return
+    }
     var file by rememberSaveable(format) { mutableStateOf<Uri?>(null) }
     var name by rememberSaveable(format) { mutableStateOf("") }
     var previewText by rememberSaveable(format) { mutableStateOf<String?>(null) }
@@ -95,7 +101,7 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
     Sheet("导入记录", close, previewHeight = 645.dp, footer = {
         if (issue.isNotEmpty()) Note(issue, true)
         val evictions = report?.optInt("Evictions") ?: 0
-        if (evictions > 0) Note("将移出内存中较早的 $evictions 条记录，未保存的内容会丢失。", true)
+        if (evictions > 0) Note("将从内存移出较早的 $evictions 条记录。已保存的记录仍可从「历史」打开。", true)
         if (report == null) {
             Footer(if (busy) "正在预览…" else "重新预览", "取消", close, !busy) { inspect(file) }
         } else {
@@ -134,6 +140,9 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (report != null) ImportPreview(format, report, file == null)
+        Box(Modifier.gutter()) {
+            Link("导入单条 HTTP 报文", Active) { if (!busy) plain = true }
+        }
     }
 }
 
@@ -174,6 +183,37 @@ private fun ImportPreview(format: SessionFormat, report: Json, sample: Boolean) 
         }
     }
     if (report.optInt("Partial") > 0) Note("有 ${report.optInt("Partial")} 条记录内容不完整。", true)
-    Notice(if (sample) "本次仅导入内置示例。导入的会话为只读，保存后才能长期保留。"
-        else "将创建独立只读会话，不会发送请求或覆盖原会话。请在导入后保存需要长期保留的记录。")
+    Notice(if (sample) "仅导入内置示例。确认后会自动保存为本机只读会话。"
+        else "确认后会自动保存为本机只读会话，不会发送请求或覆盖原会话。文件可能包含敏感信息。")
+}
+
+// Single reconstructed exchanges have no session metadata or file preview.
+// Keep them separate from both session formats and their confirmation flow.
+@Composable
+private fun PlainHttpImport(app: CapApp, close: () -> Unit, back: () -> Unit) {
+    var scheme by rememberSaveable { mutableIntStateOf(0) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) app.work {
+            val out = withContext(Dispatchers.IO) {
+                val data = checkNotNull(app.contentResolver.openInputStream(uri)).use {
+                    it.readBytesLimited(1024 * 1024)
+                }
+                Bridge.invoke("import", "Path" to app.recordings.root,
+                    "Action" to if (scheme == 0) "https" else "http",
+                    "Data" to Base64.encodeToString(data, Base64.NO_WRAP))
+            }
+            app.refresh()
+            app.imported(out.getString("Session"))
+            app.selected = out.getString("ID")
+            close()
+        }
+    }
+    Sheet("导入单条 HTTP 报文", close, footer = {
+        Footer("选择明文文件", "返回", back) { picker.launch(arrayOf("*/*")) }
+    }) {
+        Section("原始协议")
+        Box(Modifier.gutter()) { Segments(listOf("HTTPS", "HTTP"), scheme) { scheme = it } }
+        Note("选择一条已获授权的 HTTP 明文请求，可附上对应响应。HTTP/2、HTTP/3 需使用带 Host 的还原文本，有正文时请写明 Content-Length。文件最多 1 MiB。")
+        Notice("选中文件后自动保存到本机，不发送请求。可在「历史 → 已导入」查看或删除。")
+    }
 }

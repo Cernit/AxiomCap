@@ -1,13 +1,10 @@
 package main
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/hkdf"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,41 +15,47 @@ import (
 	"time"
 )
 
-// Continuous capture is opt-in. The network path only hands immutable snapshots
-// to a bounded queue. Never wait on a slow disk while holding the engine lock.
+// Live traffic hands immutable snapshots to a bounded queue. Disk I/O must
+// never hold the engine lock or delay network forwarding. The app supplies its
+// private, backup-excluded directory for every capture, never for guard mode.
 const (
 	recordQueueBytes = 24 << 20
+	maxStoredBody    = 8 << 20
 	maxFrames        = 150000
 	maxFrame         = 4 << 20
-	frameHeader      = 24 + 4 + 4 // random record id and encrypted index/payload lengths
+	frameHeader      = 24 + 4 + 4 + 4 + 4 // record ID, index/payload lengths and CRCs
+	chunkHeader      = 4 + 4              // size and CRC of an unencoded body chunk
 	tailChunk        = 64 << 10
 )
 
 var (
 	recordID      = regexp.MustCompile("^[0-9a-f]{24}$")
-	errRecording  = errors.New("持续抓包文件损坏，或无法使用本机密钥解密")
-	errRecordFull = errors.New("已达存储上限，后续仅保留内存记录")
+	errRecording  = errors.New("抓包记录不存在或文件损坏")
+	errRecordFull = errors.New("已达单次存储上限，后续记录仅在实时列表中显示")
 )
 
 type recordingOptions struct {
 	Dir       string
-	Key       []byte
 	BudgetMiB int
 	BodyKiB   int
 }
 
 func (o recordingOptions) valid() bool {
-	return filepath.IsAbs(o.Dir) && len(o.Key) == 32 && o.BudgetMiB >= 16 && o.BudgetMiB <= 4096 &&
-		o.BodyKiB >= 64 && o.BodyKiB <= 8192
+	return filepath.IsAbs(o.Dir) && o.BudgetMiB >= 16 && o.BudgetMiB <= 4096 &&
+		o.BodyKiB >= 64 && o.BodyKiB <= maxStoredBody>>10
 }
 
 type recordingStatus struct {
-	Flagged, High, Unchecked           int
-	Moments                            []moment `json:",omitempty"`
-	ID, Target, Backend, Issue         string
-	Started, Ended, Bytes, Limit       int64
-	Count, Missed, BodyMisses, BodyKiB int
-	Closing, Active                    bool
+	Flagged, High, Unchecked                      int
+	Replays, Modified, Blocked, Hits, Annotations int
+	Source, App, OfflineTitle                     string
+	HostCount                                     int `json:",omitempty"`
+	Frames                                        int
+	Moments                                       []moment `json:",omitempty"`
+	ID, Target, Backend, Issue                    string
+	Started, Ended, Bytes, Limit                  int64
+	Count, Missed, BodyMisses, BodyKiB            int
+	Closing, Active                               bool
 }
 
 type recordEvent struct {
@@ -75,28 +78,15 @@ type recorder struct {
 	stopped            atomic.Bool
 }
 
-// Use a per-recording key. GCM generates a new nonce for every frame. The
-// associated data binds ciphertext to its file, offset and record ID.
 type recordStore struct {
-	dir  string
-	aead cipher.AEAD
+	dir string
 }
 
-func openStore(root, id string, key []byte) (recordStore, error) {
-	if !recordID.MatchString(id) || !filepath.IsAbs(root) || len(key) != 32 {
+func openStore(root, id string) (recordStore, error) {
+	if !recordID.MatchString(id) || !filepath.IsAbs(root) {
 		return recordStore{}, errRecording
 	}
-	sub, err := hkdf.Key(sha256.New, key, []byte(id), "dev.axiomcap.recording.1", 32)
-	if err != nil {
-		return recordStore{}, err
-	}
-	defer clear(sub)
-	block, err := aes.NewCipher(sub)
-	if err != nil {
-		return recordStore{}, err
-	}
-	a, err := cipher.NewGCMWithRandomNonce(block)
-	return recordStore{filepath.Join(root, id), a}, err
+	return recordStore{filepath.Join(root, id)}, nil
 }
 
 func (s recordStore) metadata() (recordingStatus, error) {
@@ -105,8 +95,7 @@ func (s recordStore) metadata() (recordingStatus, error) {
 	if err != nil {
 		return m, errRecording
 	}
-	raw, err := s.aead.Open(nil, nil, b, []byte("info"))
-	if err != nil || json.Unmarshal(raw, &m) != nil || m.ID != filepath.Base(s.dir) {
+	if json.Unmarshal(b, &m) != nil || m.ID != filepath.Base(s.dir) {
 		return m, errRecording
 	}
 	return m, nil
@@ -118,7 +107,7 @@ func (s recordStore) writeMeta(m recordingStatus) error {
 		return err
 	}
 	temp := filepath.Join(s.dir, ".info")
-	if err = os.WriteFile(temp, s.aead.Seal(nil, nil, raw, []byte("info")), 0600); err != nil {
+	if err = os.WriteFile(temp, raw, 0600); err != nil {
 		return err
 	}
 	return os.Rename(temp, filepath.Join(s.dir, "info"))
@@ -148,14 +137,30 @@ func (e *Engine) startRecordingLocked(o recordingOptions, c Config) {
 	if e.recordings == nil {
 		e.recordings = map[string]*recorder{}
 	}
+	if s, err := openStore(o.Dir, m.ID); err == nil {
+		e.bindHistoryLocked(s)
+	}
 	e.recordings[m.ID] = r
 	e.lastRecorder = r
 	go func() {
 		r.run(o)
+		last := r.state()
+		empty := last.Count == 0 && last.Bytes == 0 && last.Missed == 0 &&
+			last.BodyMisses == 0 && last.Issue == "" && r.moments.Load() == nil
+		if empty {
+			// No user-visible session would point to this directory.
+			if s, err := openStore(o.Dir, m.ID); err == nil {
+				_ = os.RemoveAll(s.dir)
+			}
+		}
 		e.mu.Lock()
 		delete(e.recordings, m.ID)
-		e.mu.Unlock()
+		if empty {
+			delete(e.history.stores, m.ID)
+		}
+		e.historyChangedLocked()
 		close(r.done)
+		e.mu.Unlock()
 	}()
 }
 
@@ -202,7 +207,11 @@ func (e *Engine) stopRecordingLocked() {
 
 func (e *Engine) writeRecordLocked(x Exchange) {
 	r := e.recordings[x.Session]
-	if r == nil || x.Parent != "" || x.Ticket != "" {
+	if r == nil {
+		e.queueChangeLocked(x)
+		return
+	}
+	if x.Ticket != "" || x.Parent != "" && r.stopped.Load() {
 		return
 	}
 	if x.Scan == "pending" {
@@ -281,11 +290,12 @@ func (t *bodyTail) flush() {
 }
 
 type diskIndex struct {
-	ID, App, Host, Method, Protocol, Path, State string
-	At, Offset, Size                             int64
-	Code, Issues                                 int
-	Severity                                     string
-	Partial, Large, Marked                       bool
+	ID, App, Host, IP, Method, Protocol, Path, State    string
+	At, Offset, Size                                    int64
+	Code, Issues                                        int
+	Severity                                            string
+	Partial, Large, Marked                              bool
+	Replay, Modified, Blocked, Hit, Unchecked, LongPath bool `json:",omitempty"`
 }
 
 func makeDiskIndex(x Exchange, offset int64) diskIndex {
@@ -297,8 +307,10 @@ func makeDiskIndex(x Exchange, offset int64) diskIndex {
 	if len(path) > 1024 {
 		path = path[:1024]
 	}
-	i := diskIndex{ID: x.ID, App: x.App, Host: x.Host, Method: x.Method, Protocol: x.Protocol, Path: path, State: x.State,
-		At: x.At, Offset: offset, Size: x.Size, Code: code, Issues: len(x.Findings), Partial: x.Partial, Marked: x.Highlight != "" || x.Comment != ""}
+	i := diskIndex{ID: x.ID, App: x.App, Host: x.Host, IP: x.IP, Method: x.Method, Protocol: x.Protocol, Path: path, State: x.State,
+		At: x.At, Offset: offset, Size: x.Size, Code: code, Issues: len(x.Findings), Partial: x.Partial, Marked: x.Highlight != "" || x.Comment != "",
+		Replay: x.Parent != "", Modified: x.RequestAction == edit || x.ResponseAction == edit, Blocked: x.State == "已阻断",
+		LongPath: len(path) != len(x.Path), Hit: len(x.Hits) > 0, Unchecked: x.Scan != "" && x.Scan != "done"}
 	if i.Issues > 0 {
 		i.Severity = x.Findings[0].Severity
 	}
@@ -306,7 +318,13 @@ func makeDiskIndex(x Exchange, offset int64) diskIndex {
 	return i
 }
 
-type diskChecks struct{ flagged, high, incomplete bool }
+// Keep only per-ID counters while writing. Progress, annotations and later
+// check results replace an earlier version of the same exchange.
+type diskChecks struct{ flagged, high, incomplete, replay, modified, blocked, hit, marked bool }
+
+func (i diskIndex) checks() diskChecks {
+	return diskChecks{i.Issues > 0, i.Severity == "high", i.Unchecked, i.Replay, i.Modified, i.Blocked, i.Hit, i.Marked}
+}
 
 func (m *recordingStatus) countChecks(c diskChecks, delta int) {
 	if c.flagged {
@@ -318,73 +336,90 @@ func (m *recordingStatus) countChecks(c diskChecks, delta int) {
 	if c.incomplete {
 		m.Unchecked += delta
 	}
+	if c.replay {
+		m.Replays += delta
+	}
+	if c.modified {
+		m.Modified += delta
+	}
+	if c.blocked {
+		m.Blocked += delta
+	}
+	if c.hit {
+		m.Hits += delta
+	}
+	if c.marked {
+		m.Annotations += delta
+	}
 }
 
 type recordWriter struct {
 	recordStore
-	f      *os.File
-	pos    int64
-	seen   map[string]diskChecks
-	frames int
-	meta   recordingStatus
+	f    *os.File
+	pos  int64
+	seen map[string]diskChecks
+	meta recordingStatus
 }
 
 func (w *recordWriter) appendRow(x Exchange) error {
 	if !recordID.MatchString(x.ID) {
 		return errRecording
 	}
-	if w.frames >= maxFrames {
+	if w.meta.Frames >= maxFrames {
 		return errRecordFull
 	}
 	payload, err := json.Marshal(x)
 	if err != nil || len(payload) > maxFrame {
 		return errRecording
 	}
-	summary, err := json.Marshal(makeDiskIndex(x, w.pos))
+	index := makeDiskIndex(x, w.pos)
+	summary, err := json.Marshal(index)
 	if err != nil || len(summary) > 64<<10 {
 		return errRecording
 	}
 	var header [frameHeader]byte
 	copy(header[:], x.ID)
-	overhead := w.aead.Overhead()
-	binary.BigEndian.PutUint32(header[24:], uint32(len(summary)+overhead))
-	binary.BigEndian.PutUint32(header[28:], uint32(len(payload)+overhead))
-	total := frameHeader + len(summary) + len(payload) + 2*overhead
+	binary.BigEndian.PutUint32(header[24:], uint32(len(summary)))
+	binary.BigEndian.PutUint32(header[28:], uint32(len(payload)))
+	binary.BigEndian.PutUint32(header[32:], crc32.ChecksumIEEE(summary))
+	binary.BigEndian.PutUint32(header[36:], crc32.ChecksumIEEE(payload))
+	total := frameHeader + len(summary) + len(payload)
 	if w.meta.Bytes+int64(total) > w.meta.Limit {
 		return errRecordFull
 	}
 	b := make([]byte, 0, total)
 	b = append(b, header[:]...)
-	b = w.aead.Seal(b, nil, summary, frameAAD("index", w.pos, header[:]))
-	b = w.aead.Seal(b, nil, payload, frameAAD("row", w.pos, header[:]))
+	b = append(b, summary...)
+	b = append(b, payload...)
 	if _, err = w.f.Write(b); err != nil {
 		return err
 	}
 	w.pos += int64(total)
 	w.meta.Bytes += int64(total)
-	w.frames++
+	w.meta.Frames++
 	if old, ok := w.seen[x.ID]; ok {
 		w.meta.countChecks(old, -1)
 	} else {
+		if w.meta.Count == 0 {
+			w.meta.Source, w.meta.App = x.Source, x.App
+		} else if x.Parent == "" && x.App != w.meta.App {
+			w.meta.App = ""
+		}
 		w.meta.Count++
 	}
-	next := diskChecks{flagged: len(x.Findings) > 0, high: len(x.Findings) > 0 && x.Findings[0].Severity == "high", incomplete: x.Scan != "" && x.Scan != "done"}
+	next := index.checks()
 	w.seen[x.ID] = next
 	w.meta.countChecks(next, 1)
 	return nil
 }
 
-func frameAAD(name string, pos int64, hdr []byte) []byte {
-	return append(binary.BigEndian.AppendUint64([]byte(name), uint64(pos)), hdr...)
-}
-
 func (w *recordWriter) appendChunk(ev recordEvent) error {
-	if len(ev.chunk) > tailChunk || !validSideName(ev.tail) {
+	if len(ev.chunk) == 0 || len(ev.chunk) > tailChunk || !validSideName(ev.tail) {
 		return errRecording
 	}
-	size := len(ev.chunk) + w.aead.Overhead()
+	size := len(ev.chunk)
 	// Always reserve room for the exchange referencing this suffix.
-	if w.meta.Bytes+int64(size+4)+maxFrame > w.meta.Limit {
+	if w.meta.Bytes+int64(size+chunkHeader)+maxFrame > w.meta.Limit {
 		return errRecordFull
 	}
 	f, err := os.OpenFile(filepath.Join(w.dir, ev.tail), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -392,12 +427,10 @@ func (w *recordWriter) appendChunk(ev recordEvent) error {
 		return err
 	}
 	defer f.Close()
-	offset, err := f.Seek(0, io.SeekEnd)
-	if err != nil {
-		return err
-	}
-	header := binary.BigEndian.AppendUint32(nil, uint32(size))
-	b := w.aead.Seal(header, nil, ev.chunk, frameAAD(ev.tail, offset, header))
+	b := make([]byte, chunkHeader+size)
+	binary.BigEndian.PutUint32(b, uint32(size))
+	binary.BigEndian.PutUint32(b[4:], crc32.ChecksumIEEE(ev.chunk))
+	copy(b[chunkHeader:], ev.chunk)
 	if _, err = f.Write(b); err != nil {
 		return err
 	}
@@ -413,7 +446,7 @@ func validSideName(name string) bool {
 func (r *recorder) run(o recordingOptions) {
 	m := r.state()
 	m.Closing = false // transient state, never store it on disk
-	s, err := openStore(o.Dir, m.ID, o.Key)
+	s, err := openStore(o.Dir, m.ID)
 	if err != nil || !o.valid() || os.MkdirAll(o.Dir, 0700) != nil || os.Mkdir(s.dir, 0700) != nil {
 		r.failed(m)
 		return
@@ -437,7 +470,7 @@ func (r *recorder) run(o recordingOptions) {
 			w.meta.Ended = time.Now().UnixMilli()
 		}
 		if f.Sync() != nil || s.writeMeta(w.meta) != nil {
-			w.meta.Issue = "无法写入持续抓包文件，请检查存储空间"
+			w.meta.Issue = "无法保存抓包记录，请检查存储空间"
 		}
 		status := w.meta
 		status.Moments = nil
@@ -479,7 +512,7 @@ func (r *recorder) run(o recordingOptions) {
 						if errors.Is(err, errRecordFull) {
 							w.meta.Issue = errRecordFull.Error()
 						} else {
-							w.meta.Issue = "持续抓包写入失败，后续仅保留内存记录"
+							w.meta.Issue = "存储写入失败，后续记录仅在实时列表中显示"
 						}
 						r.missed.Add(1)
 						flush(false)
@@ -495,7 +528,7 @@ func (r *recorder) run(o recordingOptions) {
 }
 
 func (r *recorder) failed(m recordingStatus) {
-	m.Issue = "无法创建持续抓包文件，当前仅保留内存记录"
+	m.Issue = "无法创建抓包文件，当前记录仅在实时列表中显示"
 	status := m
 	r.status.Store(&status)
 	for ev := range r.queue {

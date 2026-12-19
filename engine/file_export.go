@@ -17,6 +17,16 @@ type fileOptions struct {
 	OmitMoments                                                    bool // A view with only part of a saved session loaded.
 }
 
+// Path can refer to a legacy single-file archive or to the directory
+// holding the append-only session histories. Empty paths use live rows.
+func (cmd command) isHistory() bool {
+	if cmd.Path == "" {
+		return false
+	}
+	info, err := os.Stat(cmd.Path)
+	return err == nil && info.IsDir()
+}
+
 // Copy exchange values under the same lock as their session markers. Nested
 // messages are immutable and are copied only when a writer changes them.
 func (e *Engine) exportSource(cmd command, options fileOptions) (archiveData, error) {

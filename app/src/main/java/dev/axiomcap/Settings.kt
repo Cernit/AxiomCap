@@ -161,7 +161,7 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
                 "可用抓包方式",
                 "本地 VPN、Root 透明代理${if (hasSu) "" else "（需 Root）"}、eBPF 旁路",
             )
-            Note("请仅对已获授权的应用抓包。内存保留最近 500 条记录，内容预算 16 MiB，单侧正文预览 64 KiB。")
+            Note("请仅对已获授权的应用抓包。记录以明文自动保存到本机。实时列表最多缓存 500 条、16 MiB，单侧正文预览 64 KiB。")
         }
     }
 }

@@ -1,6 +1,7 @@
 package dev.axiomcap
 
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -46,7 +47,7 @@ class SessionFileTest {
     private val sessions = mutableSetOf<String>()
 
     @After fun clean() {
-        sessions.forEach { Bridge.invoke("delete", "Session" to it) }
+        sessions.forEach { Bridge.invoke("recordDelete", "Session" to it, "Path" to app.recordings.root) }
     }
 
     private fun read(data: ByteArray, suffix: String): Json {
@@ -62,6 +63,36 @@ class SessionFileTest {
                 sessions += it.getString("Session")
                 assertEquals(preview.getInt("Count"), it.getInt("Count"))
             }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun savedJsonReopensAndStreamsTheConfirmedSession() {
+        val sample = app.assets.open("samples/netlab.axcap").use { it.readBytes() }
+        val session = read(sample, ".axcap").getString("Session")
+        val root = app.recordings.root
+        Bridge.invoke("delete", "Session" to session)
+        val opened = Bridge.invoke("recordOpen", "Path" to root, "Session" to session)
+        assertEquals(7, opened.getInt("Count"))
+        assertEquals(listOf("查看库存", "订阅库存变化"), opened.moments().map { it.label })
+        val options = json("IncludeComments" to true, "IncludeBodies" to true)
+        val report = Bridge.invoke("previewJSON", "Session" to session, "Path" to root, "JSON" to options)
+        assertEquals(2, report.getInt("Marks"))
+        val file = File.createTempFile("history", ".axcap", app.cacheDir)
+        try {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY).use {
+                Bridge.invoke("exportJSON", "Session" to session, "Path" to root,
+                    "JSON" to options.put("Digest", report.getString("Digest")), "FD" to it.detachFd())
+            }
+            assertEquals(report.getLong("Bytes"), file.length())
+            val restored = read(file.readBytes(), ".axcap")
+            assertNotEquals(session, restored.str("Session"))
+            assertEquals(7, restored.getInt("Count"))
+            assertEquals(2, restored.getInt("Messages"))
+            assertEquals(1, restored.getInt("Modified"))
+            assertEquals(2, restored.getInt("MomentCount"))
+            assertTrue(restored.getJSONObject("Export").getBoolean("MaskedHeaders"))
         } finally {
             file.delete()
         }

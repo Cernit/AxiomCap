@@ -16,35 +16,51 @@ import (
 
 func (e *Engine) exportHAR(cmd command) (any, error) {
 	o := cmd.HAR
-	source, err := e.exportSource(cmd, o)
-	if err != nil {
-		return nil, err
-	}
 	var out bytes.Buffer
 	out.WriteString(`{"log":{"version":"1.2","creator":{"name":"AxiomCap","version":"0.1"},"entries":[`)
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
 	var report harReport
-	for i := range source.Rows {
-		x := &source.Rows[i]
+	visit := func(x *Exchange) error {
 		entry, ok := x.harEntry(o, &report)
 		if !ok {
 			report.Skipped++
-			continue
+			return nil
 		}
 		if report.Count >= rowLimit {
-			return nil, errors.New("超过 500 条 HTTP 记录，请筛选后再导出")
+			return errors.New("超过 500 条 HTTP 记录，请筛选后再导出")
 		}
 		if report.Count > 0 {
 			out.WriteByte(',')
 		}
 		if err := enc.Encode(entry); err != nil {
-			return nil, err
+			return err
 		}
 		if out.Len()+3 > harLimit {
-			return nil, errors.New("HAR 超过 16 MiB，请关闭正文或筛选后再导出")
+			return errors.New("HAR 超过 16 MiB，请关闭正文或筛选后再导出")
 		}
 		report.Count++
+		return nil
+	}
+	if cmd.isHistory() {
+		s, err := e.historyFile(cmd, o)
+		if err != nil {
+			return nil, err
+		}
+		defer s.f.Close()
+		if err := s.walk(o, visit); err != nil {
+			return nil, err
+		}
+	} else {
+		source, err := e.exportSource(cmd, o)
+		if err != nil {
+			return nil, err
+		}
+		for i := range source.Rows {
+			if err := visit(&source.Rows[i]); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if report.Count == 0 {
 		return nil, errors.New("没有可导出的 HTTP 请求")

@@ -79,7 +79,7 @@ func (c Config) validateCapture() error {
 		return err
 	}
 	if c.Recording != nil && (c.Mode != "debug" || !c.Recording.valid()) {
-		return errors.New("持续抓包设置无效")
+		return errors.New("抓包存储设置无效")
 	}
 	return nil
 }
@@ -109,7 +109,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return map[string]any{"IDs": ids}, nil
 	case "markMoment":
 		return e.markMoment(cmd.Session, cmd.Comment)
-	case "recordList", "recordPage", "recordDetail", "recordSlice", "recordExport", "recordDelete", "recordStatus":
+	case "recordList", "recordOpen", "recordMatch", "recordPage", "recordDetail", "recordBodyInfo", "recordSlice", "recordExport", "recordDelete", "recordStatus":
 		return e.recordCommand(cmd)
 	case "switch":
 		lifecycle.Lock()
@@ -257,7 +257,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			"Issue": e.backendIssue, "Skipped": e.skipped, "Flagged": flagged, "High": high,
 		}, nil
 	case "import":
-		return e.importHTTP(cmd.Data, cmd.Action)
+		return e.importHTTP(cmd.Data, cmd.Action, cmd.Path)
 	case "inspectHAR", "importHAR":
 		return e.importHAR(cmd)
 	case "inspectJSON", "importJSON":
@@ -269,9 +269,15 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	case "preview":
 		return bodyPreview(cmd.Edit), nil
 	case "annotate":
-		return nil, e.annotate(cmd.Session, cmd.ID, cmd.Highlight, cmd.Comment)
+		if err := e.annotate(cmd.Session, cmd.ID, cmd.Highlight, cmd.Comment); err != nil {
+			return nil, err
+		}
+		return nil, e.waitChanges(cmd.Session)
 	case "markRecords":
 		changed, err := e.markRecords(cmd.Session, cmd.IDs, cmd.Highlight)
+		if err == nil {
+			err = e.waitChanges(cmd.Session)
+		}
 		return map[string]int{"Changed": changed}, err
 	case "search":
 		return e.search(cmd.Session, cmd.Search)
@@ -292,18 +298,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		if err := json.Unmarshal(data, &saved); err != nil {
 			return nil, err
 		}
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if len(saved.Moments) > 0 && len(saved.Moments) <= maxMoments && len(saved.Rows) > 0 {
-			id := saved.Rows[0].Session
-			if _, exists := e.moments[id]; !exists && id != e.session {
-				e.moments[id] = saved.Moments
-			}
-		}
-		for _, x := range saved.Rows {
-			if _, found := e.rows[x.ID]; !found {
-				e.putLocked(x)
-			}
+		if err := e.importRows(cmd.Out, saved.Rows, saved.Moments, nil); err != nil {
+			return nil, err
 		}
 		return map[string]any{"Moments": saved.Moments}, nil
 	case "snapshot":
@@ -362,7 +358,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			}
 			if x.Scan == "pending" {
 				e.mu.Unlock()
-				return nil, errors.New("插件正在检查，完成后即可保存")
+				return nil, errors.New("插件正在检查，完成后即可导出")
 			}
 			if x.Ticket != "" || x.State == "发送中" || x.State == "等待上游" {
 				e.mu.Unlock()
@@ -376,7 +372,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		}
 		e.mu.Unlock()
 		if len(live) == 0 {
-			return nil, fmt.Errorf("没有可保存的记录")
+			return nil, fmt.Errorf("没有可导出的记录")
 		}
 		rows := mergeExchanges(prev.Rows, live)
 		if cmd.Out != "" {
@@ -393,36 +389,41 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	case "delete":
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		for _, id := range e.order {
-			x := e.rows[id]
-			if x.Session != cmd.Session {
-				continue
-			}
-			if x.Ticket != "" || x.State == "发送中" || x.State == "等待上游" {
-				return nil, fmt.Errorf("请先处理等待中的请求")
-			}
-		}
-		keep := make([]string, 0, len(e.order))
-		for _, id := range e.order {
-			if x := e.rows[id]; x.Session == cmd.Session {
-				// Removing the in-memory session must not discard an in-flight
-				// check that the independent recording is still draining.
-				if x.Scan == "pending" {
-					e.detachLocked(x)
-				}
-				e.used -= x.weight()
-				delete(e.rows, id)
-			} else {
-				keep = append(keep, id)
-			}
-		}
-		e.order = keep
-		e.pruneMomentsLocked(cmd.Session)
-		e.rev++
+		return nil, e.removeRowsLocked(cmd.Session)
 	default:
 		return nil, errors.New("未知操作")
 	}
 	return nil, nil
+}
+
+func (e *Engine) removeRowsLocked(session string) error {
+	for _, id := range e.order {
+		x := e.rows[id]
+		if x.Session != session {
+			continue
+		}
+		if x.Ticket != "" || x.State == "发送中" || x.State == "等待上游" {
+			return errors.New("请先处理等待中的请求")
+		}
+	}
+	keep := make([]string, 0, len(e.order))
+	for _, id := range e.order {
+		if x := e.rows[id]; x.Session == session {
+			// Removing the in-memory session must not discard an in-flight
+			// check that the independent recording is still draining.
+			if x.Scan == "pending" {
+				e.detachLocked(x)
+			}
+			e.used -= x.weight()
+			delete(e.rows, id)
+		} else {
+			keep = append(keep, id)
+		}
+	}
+	e.order = keep
+	e.pruneMomentsLocked(session)
+	e.rev++
+	return nil
 }
 
 func mergeExchanges(prev, live []Exchange) []Exchange {

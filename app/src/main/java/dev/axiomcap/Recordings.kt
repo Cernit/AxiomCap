@@ -31,11 +31,11 @@ private fun RecordingRead(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message?.take(180).orEmpty().ifBlank { "请检查文件和本机密钥" }
+                error = e.message?.take(180).orEmpty().ifBlank { "请检查本机记录文件" }
             }
         }
         when {
-            error.isNotBlank() -> Empty(Glyph.TriangleAlert, "无法读取存档", error) {
+            error.isNotBlank() -> Empty(Glyph.TriangleAlert, "无法读取记录", error) {
                 HLine {
                     if (back != null) Link("返回", click = back)
                     Link("重试", Active) { error = ""; attempt++ }
@@ -43,70 +43,6 @@ private fun RecordingRead(
             }
             value == null -> Note("正在读取…")
             else -> render(value!!)
-        }
-    }
-}
-
-@Composable
-internal fun RecordingsPage(app: CapApp, close: () -> Unit) {
-    var id by rememberSaveable { mutableStateOf("") }
-    var remove by remember { mutableStateOf<Json?>(null) }
-    var revision by remember { mutableIntStateOf(0) }
-    val state = rememberLazyListState()
-    if (id.isNotEmpty()) {
-        RecordingRows(app, id) { id = "" }
-        return
-    }
-    Page("持续抓包", close, action = { Link("刷新", Active) { revision++ } }) {
-        RecordingRead(revision, app.recordingStatus?.closing, app.debug, read = { app.recordings.read("recordList") }) { list ->
-            val items = list.optJSONArray("Items")?.objects().orEmpty()
-            if (items.isEmpty()) {
-                Empty(Glyph.History, "暂无持续抓包记录", "在「抓包选项」中启用持续抓包。停止后即可在这里检索和分段查看正文。")
-            } else LazyColumn(Modifier.fillMaxSize(), state = state) {
-                item { Note("${items.size} 份 · 约 ${bytes(items.sumOf { it.optLong("Bytes") })} · 加密保存在本机") }
-                items(items, key = { it.str("ID") }) { entry ->
-                    val active = entry.optBoolean("Active")
-                    val s = if (active) app.recordingStatus?.takeIf { it.id == entry.str("ID") } ?: entry.asRecordingStatus() else entry.asRecordingStatus()
-                    val since = entry.optLong("Started")
-                    val until = entry.optLong("Ended")
-                    val warning = s?.warning.orEmpty()
-                    val label = when {
-                        active && entry.optBoolean("Closing") -> "正在写入"
-                        active -> app.captureStatus
-                        until == 0L -> "尝试恢复"
-                        else -> "打开"
-                    }
-                    Column(Modifier.fillMaxWidth().clickable(enabled = !active) { id = entry.str("ID") }.gutter().padding(vertical = 12.dp)) {
-                        HLine {
-                            Label(if (since > 0) stamp(since, "yyyy-MM-dd HH:mm:ss") else "存档 #${entry.str("ID").take(6)}",
-                                Modifier.weight(1f), 16, bold = true)
-                            if (!active) Link("删除", Danger) { remove = entry }
-                        }
-                        Label(listOf(Backend.from(entry.str("Backend")).label, entry.str("Target").ifBlank { "全部目标" }).joinToString(" · "),
-                            size = 13, color = Muted, lines = 2)
-                        HLine(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                            Label(s?.label.orEmpty(), Modifier.weight(1f), 14)
-                            Label(label, size = 14, color = Active)
-                            if (!active) IconLine(Glyph.ChevronRight, Active, 15)
-                        }
-                        if (s != null && (s.flagged > 0 || s.unchecked > 0)) {
-                            Label("被动检查 · ${s.flagged} 条有发现 · 含高风险 ${s.high} 条 · 未完成 ${s.unchecked} 条",
-                                size = 13, color = if (s.high > 0) Danger else Gold)
-                        }
-                        if (warning.isNotEmpty()) Label(warning, size = 13, color = Gold)
-                    }
-                    DividerLine()
-                }
-            }
-        }
-    }
-    remove?.let { entry ->
-        Confirm("删除持续抓包存档？", "将删除这份加密存档及其大正文，无法撤销。内存中的记录和单独保存的会话不受影响。", "删除", { remove = null }) {
-            app.work {
-                app.recordings.read("recordDelete", entry.str("ID"))
-                if (app.recordingStatus?.id == entry.str("ID")) app.recordingStatus = null
-                revision++
-            }
         }
     }
 }
@@ -130,7 +66,7 @@ internal fun RecordingRows(app: CapApp, session: String, initialFilter: String =
         RecordingDetail(app, session, index) { id = "" }
         return
     }
-    Page("持续抓包记录", back) {
+    Page("全部记录", back) {
         Box(Modifier.gutter().padding(vertical = 8.dp)) {
             Search(query, "主机、路径、应用、协议或状态码", Modifier.fillMaxWidth()) {
                 if (it.length <= 240) { query = it; start = 0 }
@@ -218,7 +154,7 @@ private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () 
             }
             side.isNotBlank() -> RecordingSlices(app, session, index, side, stored.optInt(side), decode) { side = "" }
             inspect >= 0 && req != null -> InspectorPage(req, res, decode, inspect) { inspect = -1 }
-            else -> Page("存档详情", back) {
+            else -> Page("记录详情", back) {
                 Scroll {
                     RequestTitle(app, x)
                     RecordFindings(x, archived = true) { tab = it; sent = false; delivered = false }
@@ -239,7 +175,7 @@ private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () 
                         if (x.has("Messages")) StreamMessages(x, 0, decode) { i, m ->
                             reader = Triple("消息 #$i", m, if (m.body().text() == null) 2 else 0)
                         }
-                        Note("存档只读。检查结果和标注反映抓包时的状态。")
+                        Note("此处只读，包含已保存的检查结果和标注。")
                     } else if (message == null) {
                         Note("没有捕获到该侧内容。")
                     } else {
@@ -268,6 +204,29 @@ private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () 
     }
 }
 
+internal data class SavedBody(val session: String, val index: Json, val side: String, val size: Int)
+
+@Composable
+internal fun SavedBodyActions(app: CapApp, row: Json, message: Json, side: String, read: (SavedBody) -> Unit) {
+    val session = row.str("Session")
+    val id = row.str("ID")
+    if (message.optLong("Size") <= 0L || app.debug && session == app.session) return
+    val status = app.storedStatus(session) ?: return
+    if (status.closing) return
+    RecordingRead(id, status.bytesWritten, read = {
+        app.recordings.read("recordBodyInfo", session, "ID" to id)
+    }) { result ->
+        val stored = result.getJSONObject("Stored").optInt(side)
+        if (result.optBoolean("Damaged")) Note("部分正文分段损坏，以下仅显示预览。", true)
+        else if (stored > 0) {
+            val index = remember(result) { json("ID" to id, "Offset" to result.getLong("Offset")) }
+            RecordingBodyActions(app, session, index, side, stored, message.optLong("Size")) {
+                read(SavedBody(session, index, side, stored))
+            }
+        }
+    }
+}
+
 private const val chunkSize = 64 * 1024
 
 @Composable
@@ -282,7 +241,7 @@ private fun RecordingBodyActions(
             app.work {
                 try {
                     val n = app.recordings.export(uri, session, index, side)
-                    check(n == stored.toLong()) { "留存大小已变化，请重新打开存档" }
+                    check(n == stored.toLong()) { "留存大小已变化，请重新打开记录" }
                     app.message = "已导出 ${bytes(n)} 原始正文"
                 } finally {
                     writing = false
@@ -297,13 +256,13 @@ private fun RecordingBodyActions(
         if (!writing) Link("导出正文", Active) { confirm = true }
         else Label("写入中", color = Muted)
     }
-    if (confirm) Confirm("导出未脱敏正文？", "$hint。将写出原始字节，可能包含凭据或个人信息。导出文件不再受存档密钥保护。", "选择位置", { confirm = false }) {
+    if (confirm) Confirm("导出未脱敏正文？", "$hint。将写出原始字节，可能包含凭据或个人信息。请妥善保管导出的文件。", "选择位置", { confirm = false }) {
         export.launch("axiom-${index.str("ID").take(8)}-$side.bin")
     }
 }
 
 @Composable
-private fun RecordingSlices(
+internal fun RecordingSlices(
     app: CapApp, session: String, index: Json, side: String, size: Int, decode: (ByteArray) -> Unit, close: () -> Unit,
 ) {
     var page by rememberSaveable { mutableIntStateOf(0) }

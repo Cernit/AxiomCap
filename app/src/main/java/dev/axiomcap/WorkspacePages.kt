@@ -66,7 +66,6 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.SITES -> SiteMapPage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.CHECKS -> PassivePage(app, nav::back, nav.finding)
             WorkspacePage.RECORDING -> RecordingRows(app, nav.recording, back = nav::back)
-            WorkspacePage.RECORDINGS -> RecordingsPage(app, nav::back)
             WorkspacePage.DIAGNOSIS -> DiagnosisPage(app, nav::back)
             WorkspacePage.SCOPE -> TargetScopePage(app, nav::back) {
                 nav.list(app.filter.copy(inScope = true, paused = false), if (app.category == 2) 0 else app.category)
@@ -137,7 +136,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         }
         WorkspacePage.NEW_CAPTURE -> Confirm(
             "结束当前抓包？",
-            "本次记录会留在历史中，未保存的内容可能被移出内存。" +
+            "已写入的记录可从「历史」继续查看。" +
                 if (app.pending.isNotEmpty()) "仍在等待的 ${app.pending.size} 个断点将终止。" else "",
             "停止并新建", close,
         ) {

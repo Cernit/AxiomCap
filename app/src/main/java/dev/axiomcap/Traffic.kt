@@ -111,7 +111,12 @@ internal fun Traffic(nav: WorkspaceNavigator, change: (String) -> Unit) {
             if (app.debug) CaptureActions(app, { nav.push(WorkspacePage.MARKS) }) { change("off") }
             else Dock {
                 DockAction("导出", Glyph.Share, Modifier.weight(.73f)) { nav.push(WorkspacePage.EXPORT) }
-                SaveSessionButton(app, Modifier.weight(1.2f))
+                val status = app.storedStatus(app.session)
+                DockAction("全部记录", Glyph.Database, Modifier.weight(1f),
+                    enabled = status != null && !status.closing && status.count > 0) {
+                    nav.recording = app.session
+                    nav.push(WorkspacePage.RECORDING)
+                }
                 Act("新抓包", Modifier.weight(1.2f), enabled = !app.busy, icon = Glyph.Plus, height = 42,
                     size = 14, click = app::newCapture)
             }
@@ -228,7 +233,7 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
         DividerLine()
         Setting(
             "抓包选项", Glyph.Settings2, app.optionsLabel,
-            hint(if (app.recordingOptions == null) "停止后可保存记录" else "记录加密保存到本机"), tall = !compact,
+            hint("自动保存到本机"), tall = !compact,
         ) { nav.push(WorkspacePage.OPTIONS) }
     }
 }
@@ -341,7 +346,7 @@ private fun CaptureMonitor(nav: WorkspaceNavigator) {
             }
             Gap(if (live) 10 else 14)
             HLine {
-                Label("${setup.backendLabel} · ${app.viewedRows.size} 条记录", Modifier.weight(1f), 13, Muted)
+                Label("${setup.backendLabel} · ${app.captureCount()} 条记录", Modifier.weight(1f), 13, Muted)
                 Label(if (live && !setup.capabilities.controlsTraffic) "只读模式" else app.sessionStatus(app.session),
                     size = 13, weight = FontWeight.Medium)
             }
@@ -349,10 +354,17 @@ private fun CaptureMonitor(nav: WorkspaceNavigator) {
     }
 }
 
-internal fun CapApp.sessionStatus(id: String): String = when {
-    saved.any { it.session == id } -> if (id in dirtySessions) "有更改" else "已保存"
-    recordingStatus?.id == id -> "持续抓包"
-    else -> "仅在内存"
+private fun CapApp.captureCount() = maxOf(viewedRows.size, storedStatus(session)?.count ?: 0)
+
+internal fun CapApp.sessionStatus(id: String): String {
+    val status = storedStatus(id)
+    return when {
+        debug && session == id -> captureStatus
+        status?.closing == true -> "正在写入"
+        status != null && status.warning.isNotBlank() -> "保存不完整"
+        status != null -> "已保存"
+        else -> "未写入"
+    }
 }
 
 @Composable
@@ -375,12 +387,15 @@ internal fun CaptureSessionSheet(nav: WorkspaceNavigator) {
             !setup.https || app.httpsPolicy.bypass -> "加密透传"
             else -> "尝试解析"
         })
-        InfoRow("记录", "${app.viewedRows.size} 条 · " + elapsed(app.started, if (app.debug) rememberNow() else app.stopped))
+        InfoRow("记录", "${app.captureCount()} 条 · " + elapsed(app.started, if (app.debug) rememberNow() else app.stopped))
         if (app.debug && setup.target.isNotBlank()) Setting("打开目标", Glyph.Smartphone, setup.displayName()) {
             nav.back()
             app.launchTarget()
         }
         Setting("抓包选项", Glyph.Settings2) { nav.push(WorkspacePage.OPTIONS) }
+        app.storedStatus(app.session)?.let { status ->
+            InfoRow("本次已写入", status.label)
+        }
         Setting("时间标记", Glyph.Flag, "${app.viewedMoments.size} 个") { nav.push(WorkspacePage.MARKS) }
         Setting("抓包诊断", Glyph.Stethoscope) { nav.push(WorkspacePage.DIAGNOSIS) }
         Setting("导出当前列表", Glyph.Share, "${app.filteredRows.size} 条记录") { nav.push(WorkspacePage.EXPORT) }
@@ -584,16 +599,15 @@ private fun FilterSummary(nav: WorkspaceNavigator, count: Int) {
 @Composable
 private fun ListNotices(nav: WorkspaceNavigator, rows: List<Json>) {
     val app = nav.app
+    RecordingBanner(nav)
     if (!nav.history) {
         if (app.debug) app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
-        RecordingBanner(app) { nav.push(if (app.debug) WorkspacePage.OPTIONS else WorkspacePage.RECORDINGS) }
         val active = app.sessionRules.count { it.optBoolean("Enabled") }
         if (active > 0) HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
             IconLine(Glyph.Ban, Active, 16)
             Label("本次拦截  $active 条", Modifier.weight(1f), color = Active)
             Link("管理", Active) { nav.rules(RuleTab.INTERCEPT) }
         }
-        if (app.dropped > 0) Note("内存容量有限，已移出 ${app.dropped} 条记录", true)
         if (!app.currentSetup.capabilities.controlsTraffic && app.skippedEvents > 0)
             Note("已跳过 ${app.skippedEvents} 个范围外、无法识别或无法配对的事件。")
     }

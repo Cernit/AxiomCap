@@ -14,12 +14,16 @@ type jsonExportReport struct {
 	Digest                                 string
 	Bytes, Count, Partial, Comments, Marks int
 	Preview                                []string
+	ExceedsImportLimits                    bool `json:",omitempty"`
 }
 
 // Build and redact the copy in Go. Only the small preview crosses JNI until
 // the user has selected a destination. Imported data and the local archive
 // keep their original bytes, including binary messages and header values.
 func (e *Engine) exportJSON(cmd command) (any, error) {
+	if cmd.isHistory() || cmd.Op == "exportJSON" && cmd.FD > 0 {
+		return e.exportHistoryJSON(cmd)
+	}
 	o := cmd.JSON
 	source, err := e.exportSource(cmd, o)
 	if err != nil {
@@ -38,29 +42,7 @@ func (e *Engine) exportJSON(cmd command) (any, error) {
 	weight := 0
 	for i := range source.Rows {
 		x := &source.Rows[i]
-		if x.Comment != "" {
-			report.Comments++
-			if !o.IncludeComments {
-				x.Comment = ""
-			}
-		}
-		if !o.IncludeQuery {
-			x.Path, _, _ = strings.Cut(x.Path, "?")
-		}
-		if !o.IncludeBodies {
-			x.Partial = x.Partial || len(x.Messages) > 0 || x.DNS != nil
-			x.DNS, x.Messages = nil, nil
-		}
-		x.Ticket, x.Deadline = "", 0
-		x.Request = o.shareMessage(x.Request, &report)
-		x.Sent = o.shareMessage(x.Sent, &report)
-		x.Response = o.shareMessage(x.Response, &report)
-		x.Delivered = o.shareMessage(x.Delivered, &report)
-		x.describeHistory()
-		x.Partial = x.Partial || x.incomplete()
-		if x.Partial {
-			report.Partial++
-		}
+		o.shareExchange(x, &report)
 		weight += x.weight()
 	}
 	if weight > byteLimit {
@@ -72,12 +54,7 @@ func (e *Engine) exportJSON(cmd command) (any, error) {
 	data, err := json.Marshal(sessionFile{
 		Format:      "AxiomCap",
 		archiveData: source,
-		Export: &jsonSharing{
-			MaskedHeaders:   !o.IncludeSensitive,
-			IncludeQuery:    o.IncludeQuery,
-			IncludeBodies:   o.IncludeBodies,
-			IncludeComments: o.IncludeComments,
-		},
+		Export:      o.sharing(),
 	})
 	if err != nil {
 		return nil, err
@@ -129,4 +106,40 @@ func (o fileOptions) shareMessage(original *Message, r *jsonExportReport) *Messa
 		}
 	}
 	return &m
+}
+
+func (o fileOptions) sharing() *jsonSharing {
+	return &jsonSharing{
+		MaskedHeaders:   !o.IncludeSensitive,
+		IncludeQuery:    o.IncludeQuery,
+		IncludeBodies:   o.IncludeBodies,
+		IncludeComments: o.IncludeComments,
+	}
+}
+
+// Apply identical sharing choices to a memory snapshot and each disk row.
+func (o fileOptions) shareExchange(x *Exchange, report *jsonExportReport) {
+	if x.Comment != "" {
+		report.Comments++
+		if !o.IncludeComments {
+			x.Comment = ""
+		}
+	}
+	if !o.IncludeQuery {
+		x.Path, _, _ = strings.Cut(x.Path, "?")
+	}
+	if !o.IncludeBodies {
+		x.Partial = x.Partial || len(x.Messages) > 0 || x.DNS != nil
+		x.DNS, x.Messages = nil, nil
+	}
+	x.Ticket, x.Deadline = "", 0
+	x.Request = o.shareMessage(x.Request, report)
+	x.Sent = o.shareMessage(x.Sent, report)
+	x.Response = o.shareMessage(x.Response, report)
+	x.Delivered = o.shareMessage(x.Delivered, report)
+	x.describeHistory()
+	x.Partial = x.Partial || x.incomplete()
+	if x.Partial {
+		report.Partial++
+	}
 }

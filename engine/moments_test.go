@@ -43,7 +43,7 @@ func TestCaptureMomentsArchiveAndRange(t *testing.T) {
 	if _, err := e.markMoment(id, ""); err == nil {
 		t.Fatal("idle recorded marker")
 	}
-	page := diskCall(t, e, command{Op: "recordPage", Session: id, Path: o.Dir, Data: o.Key, Since: mark.At, Until: mark.At + 1})
+	page := diskCall(t, e, command{Op: "recordPage", Session: id, Path: o.Dir, Since: mark.At, Until: mark.At + 1})
 	marks := page["Moments"].([]moment)
 	if len(marks) != 2 || marks[0] != mark || page["Matches"] != 1 || page["Rows"].([]diskIndex)[0].At != mark.At {
 		t.Fatal(page)

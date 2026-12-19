@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -116,8 +115,8 @@ func TestHAROfflineImportAndRoundTrip(t *testing.T) {
 	if copyRows[0].Request.Headers.Get("Cookie") != "example=demo-only" {
 		t.Fatal("missing opted-in header")
 	}
-	archive := filepath.Join(t.TempDir(), "saved.json")
-	if err := writeArchiveFile(archive, rows); err != nil {
+	archive := t.TempDir()
+	if err := e.importRows(archive, rows, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.execute(command{Op: "delete", Session: report.Session}, nil); err != nil {

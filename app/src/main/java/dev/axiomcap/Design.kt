@@ -624,5 +624,6 @@ fun bytes(n: Long) =
         n < 0 -> "未知"
         n < 1024 -> "$n B"
         n < 1048576 -> "%.1f KiB".format(n / 1024.0)
-        else -> "%.1f MiB".format(n / 1048576.0)
+        n < 1073741824 -> "%.1f MiB".format(n / 1048576.0)
+        else -> "%.2f GiB".format(n / 1073741824.0)
     }

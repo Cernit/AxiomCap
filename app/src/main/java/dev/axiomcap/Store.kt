@@ -6,7 +6,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.compose.runtime.*
 import androidx.core.content.edit
-import java.io.File
 import java.net.InetSocketAddress
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -137,74 +136,6 @@ data class Setup(
         }
 }
 
-data class SavedMeta(
-    val startAt: Long = 0L,
-    val endAt: Long = 0L,
-    val count: Int = 0,
-    val appId: String = "",
-    val source: String = "",
-    val offlineTitle: String = "",
-    val apps: Set<String> = emptySet(),
-    val primaryApps: Set<String> = emptySet(),
-    val hosts: Set<String> = emptySet(),
-    val ips: Set<String> = emptySet(),
-    val replays: Int = 0,
-    val modified: Int = 0,
-    val blocked: Int = 0,
-    val hits: Int = 0,
-    val annotations: Int = 0,
-) {
-    fun toJson(fileSize: Long, lastModified: Long) =
-        json(
-            "FileSize" to fileSize,
-            "LastModified" to lastModified,
-            "StartAt" to startAt,
-            "EndAt" to endAt,
-            "Count" to count,
-            "App" to appId,
-            "Source" to source,
-            "OfflineTitle" to offlineTitle,
-            "Apps" to JSONArray(apps.toList()),
-            "PrimaryApps" to JSONArray(primaryApps.toList()),
-            "Hosts" to JSONArray(hosts.toList()),
-            "IPs" to JSONArray(ips.toList()),
-            "Replays" to replays,
-            "Modified" to modified,
-            "Blocked" to blocked,
-            "Hits" to hits,
-            "Annotations" to annotations,
-        )
-
-    companion object {
-        fun fromJson(j: Json) =
-            SavedMeta(
-                startAt = j.optLong("StartAt"),
-                endAt = j.optLong("EndAt"),
-                count = j.optInt("Count"),
-                appId = j.str("App"),
-                source = j.str("Source"),
-                offlineTitle = j.str("OfflineTitle"),
-                apps = j.optJSONArray("Apps").strings(),
-                primaryApps = j.optJSONArray("PrimaryApps").strings(),
-                hosts = j.optJSONArray("Hosts").strings(),
-                ips = j.optJSONArray("IPs").strings(),
-                replays = j.optInt("Replays"),
-                modified = j.optInt("Modified"),
-                blocked = j.optInt("Blocked"),
-                hits = j.optInt("Hits"),
-                annotations = j.optInt("Annotations"),
-            )
-    }
-}
-
-data class Saved(
-    val session: String,
-    val time: Long,
-    val count: Int,
-    val file: File,
-    val meta: SavedMeta? = null,
-)
-
 internal data class PreviewRef(val id: String, val messageIndex: Int = 0, val initialTab: Int = -1)
 
 class CapApp : Application() {
@@ -274,7 +205,18 @@ class CapApp : Application() {
             )
 
     internal val recordings by lazy { RecordingStore(this) }
-    internal var recordingOptions by mutableStateOf<RecordingOptions?>(null)
+    internal var recordingOptions by mutableStateOf(RecordingOptions())
+        private set
+
+    internal fun setRecordingLimits(options: RecordingOptions) {
+        require(options.budgetMiB in RecordingOptions.budgets && options.bodyKiB in RecordingOptions.bodies)
+        recordingOptions = options
+        prefs.edit {
+            putInt("captureBudgetMiB", options.budgetMiB)
+            putInt("captureBodyKiB", options.bodyKiB)
+        }
+    }
+
     internal var recordingStatus by mutableStateOf<RecordingStatus?>(null)
 
     internal var httpsPolicy by mutableStateOf(HttpsPolicy())
@@ -359,8 +301,6 @@ class CapApp : Application() {
     val currentSetup
         get() = if (debug || reviewing) captureSetup else setup
 
-    val dirtySessions = mutableStateListOf<String>()
-    private val changes = mutableMapOf<String, Long>()
     var pendingAlerts by mutableStateOf(true)
     internal var ruleTab by mutableStateOf(RuleTab.BREAKPOINTS)
     internal var toolsTab by mutableStateOf(ToolsTab.BOX)
@@ -462,8 +402,12 @@ class CapApp : Application() {
         preview = item
     }
     var filterSession by mutableStateOf("")
-    var saved by mutableStateOf<List<Saved>>(emptyList())
-    private val indexLock = Any()
+    internal var saved by mutableStateOf<List<Saved>>(emptyList())
+        private set
+    private val historyLock = Mutex()
+    private var historyRev = 0L
+    internal var historyError by mutableStateOf("")
+        private set
     private val appLabels = ConcurrentHashMap<String, String>()
     private var rev = 0L
     val running
@@ -491,6 +435,11 @@ class CapApp : Application() {
         compactRows = prefs.getBoolean("compactRows", false)
         showRate = prefs.getBoolean("showRate", true)
         floatingControls = prefs.getBoolean("floatingControls", false)
+        val defaults = RecordingOptions()
+        recordingOptions = RecordingOptions(
+            prefs.getInt("captureBudgetMiB", defaults.budgetMiB).takeIf { it in RecordingOptions.budgets } ?: defaults.budgetMiB,
+            prefs.getInt("captureBodyKiB", defaults.bodyKiB).takeIf { it in RecordingOptions.bodies } ?: defaults.bodyKiB,
+        )
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
         scripts = readScripts()
         savedOrder = readRewriteOrder()
@@ -519,7 +468,7 @@ class CapApp : Application() {
                 putString("guardTarget", guardTarget)
                 remove("protect")
             }
-        reloadFiles()
+        work { reloadFiles() }
     }
 
     fun configureGuard(target: String) {
@@ -547,7 +496,6 @@ class CapApp : Application() {
     fun configure(next: Setup) {
         if (next.backend != captureBackend || next.target != captureTarget) {
             plugins.clearNetwork()
-            if (!debug) recordingOptions = null
         }
         val backend = next.capabilities.id
         captureBackend = backend
@@ -593,6 +541,7 @@ class CapApp : Application() {
             }
         return json(
             "Mode" to next,
+            "Recording" to if (next == "debug") recordings.config(recordingOptions) else null,
             "Backend" to backend.id,
             "ObserverPort" to capture.observerPort,
             "AutoObserver" to (next == "debug" && capture.managed),
@@ -719,8 +668,7 @@ class CapApp : Application() {
             analysisSource = ""
             analysisTab = AnalysisTab.OVERVIEW
             timelineMode = false
-            recordingStatus = if (recordingOptions == null) null else Bridge.invoke("recordStatus").asRecordingStatus()
-            recordingOptions = null
+            recordingStatus = Bridge.invoke("recordStatus").asRecordingStatus()?.takeIf { it.id == id }
             filterSession = ""
             dropped = 0
         } else {
@@ -749,6 +697,7 @@ class CapApp : Application() {
                 if (!s.closing) break
                 delay(250)
             } while (recordingStatus?.id == writing)
+            reloadFiles()
         }
     }
 
@@ -813,7 +762,7 @@ class CapApp : Application() {
         work { refresh() }
     }
 
-    private data class RowSnapshot(val rev: Long, val rows: List<Json>, val dropped: Int)
+    private data class RowSnapshot(val rev: Long, val rows: List<Json>, val dropped: Int, val history: Long)
 
     suspend fun refresh() {
         // Pair the revision with its immutable row references before leaving the main thread.
@@ -827,7 +776,7 @@ class CapApp : Application() {
             val order = snapshot.getJSONArray("Order")
             val sorted = List(order.length()) { byId.getValue(order.getString(it)) }
                 .sortedByDescending { it.optLong("At") }
-            RowSnapshot(snapshot.getLong("Rev"), sorted, snapshot.optInt("CaptureDropped"))
+            RowSnapshot(snapshot.getLong("Rev"), sorted, snapshot.optInt("CaptureDropped"), snapshot.optLong("HistoryRev"))
         }
         if (update != null && update.rev > rev) {
             rev = update.rev
@@ -853,6 +802,10 @@ class CapApp : Application() {
                     if (live !== result) filters[id] = f.copy(text = live)
                 }
             }
+        }
+        if (update != null && update.history > historyRev) {
+            historyRev = update.history
+            reloadFiles()
         }
         if (tab == WorkspaceTab.RULES && ruleTab == RuleTab.GUARD) {
             val log =
@@ -881,21 +834,14 @@ class CapApp : Application() {
             }
         refresh()
         val id = origin.str("Session")
-        markChanged(id)
         if (viewedSession != id) filterSession = id
         selected = reply.str("ID")
-    }
-
-    private fun markChanged(id: String) {
-        changes[id] = (changes[id] ?: 0L) + 1
-        if (id !in dirtySessions) dirtySessions.add(id)
     }
 
     internal suspend fun recheck(id: String) {
         val count = withContext(Dispatchers.Default) {
             Bridge.invoke("recheck", "Session" to id).getInt("Count")
         }
-        markChanged(id)
         refresh()
         message = "已提交 $count 条请求"
     }
@@ -905,23 +851,17 @@ class CapApp : Application() {
             Bridge.invoke("markRecords", "Session" to id, "IDs" to JSONArray(records),
                 "Highlight" to highlight).getInt("Changed")
         }
-        if (changed > 0) {
-            markChanged(id)
-            refresh()
-        }
+        if (changed > 0) refresh()
         return changed
     }
 
     suspend fun annotate(row: Json, highlight: String, comment: String) {
         val id = row.str("Session")
         val record = row.str("ID")
-        Bridge.invoke(
-            "annotate",
-            "Session" to id,
-            "ID" to record,
-            "Highlight" to highlight,
-            "Comment" to comment,
-        )
+        withContext(Dispatchers.IO) {
+            Bridge.invoke("annotate", "Session" to id, "ID" to record,
+                "Highlight" to highlight, "Comment" to comment)
+        }
         if (inlineSearch?.first == id) inlineSearch = null
         val f = filters[id]
         val result = f?.text
@@ -929,128 +869,33 @@ class CapApp : Application() {
             // Don't leave a deleted note visible in a point-in-time search excerpt.
             filters[id] = f.copy(text = result.retained(result.hits.keys - record))
         }
-        markChanged(id)
         refresh()
     }
 
-    private fun readIndex(): Json =
-        runCatching { Json(prefs.getString("saved_index", "{}") ?: "{}") }.getOrElse { Json() }
-
-    private fun writeIndex(index: Json, sync: Boolean = false) {
-        prefs.edit(commit = sync) { putString("saved_index", index.toString()) }
-    }
-
-    fun reloadFiles() {
-        val index = synchronized(indexLock) { readIndex() }
-        val existing = mutableSetOf<String>()
-        val missing = mutableListOf<File>()
-        val list =
-            filesDir
-                .listFiles()
-                .orEmpty()
-                .mapNotNull {
-                    if (it.extension != "json") return@mapNotNull null
-                    val p = it.nameWithoutExtension.split("_")
-                    val time = p.getOrNull(1)?.toLongOrNull()
-                    val count = p.getOrNull(2)?.toIntOrNull()
-                    if (p.size != 3 || time == null || count == null) return@mapNotNull null
-                    existing.add(it.name)
-                    val cached =
-                        index
-                            .optJSONObject(it.name)
-                            ?.takeIf { e ->
-                                e.optLong("FileSize") == it.length() &&
-                                    e.optLong("LastModified") == it.lastModified()
-                            }
-                            ?.let { e -> SavedMeta.fromJson(e) }
-                    if (cached == null) missing.add(it)
-                    Saved(p[0], time, count, it, cached)
-                }
-                .sortedByDescending { it.time }
-        saved = list
-        synchronized(indexLock) {
-            val stale = index.keys().asSequence().filter { it !in existing }.toList()
-            if (stale.isNotEmpty()) {
-                stale.forEach { index.remove(it) }
-                writeIndex(index)
-            }
-        }
-        if (missing.isNotEmpty()) {
-            tasks.launch {
-                val loaded =
-                    withContext(Dispatchers.IO) {
-                        val scanned = mutableMapOf<String, SavedMeta>()
-                        for (file in missing) {
-                            if (!file.exists()) continue
-                            val size = file.length()
-                            val mtime = file.lastModified()
-                            runCatching { Bridge.invoke("meta", "Path" to file.path) }
-                                .onSuccess { reply ->
-                                    val meta = SavedMeta.fromJson(reply)
-                                    scanned[file.name] = meta
-                                    synchronized(indexLock) {
-                                        val next = readIndex()
-                                        next.put(file.name, meta.toJson(size, mtime))
-                                        writeIndex(next, sync = true)
-                                    }
-                                }
-                        }
-                        scanned
-                    }
-                if (loaded.isNotEmpty()) {
-                    saved =
-                        saved.map { item ->
-                            val meta = loaded[item.file.name]
-                            if (meta != null && item.meta == null) item.copy(meta = meta) else item
-                        }
-                }
-            }
+    internal suspend fun reloadFiles() = historyLock.withLock {
+        try {
+            saved = recordings.list()
+            historyError = ""
+            if (!debug) saved.find { it.session == recordingStatus?.id }?.let { recordingStatus = it.status }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            historyError = e.message ?: "无法读取历史记录"
         }
     }
 
-    suspend fun save(id: String) {
-        val group = rows.filter { it.str("Session") == id }
-        check(group.isNotEmpty()) { "没有可保存的记录" }
-        val version = changes[id]
-        val previous = saved.firstOrNull { it.session == id }
-        withContext(Dispatchers.IO) {
-            val tmp = File(filesDir, ".tmp_${id}_${UUID.randomUUID()}")
-            try {
-                val reply =
-                    Bridge.invoke(
-                        "archive",
-                        "Session" to id,
-                        "Path" to (previous?.file?.path ?: ""),
-                        "Out" to tmp.path,
-                    )
-                val meta = SavedMeta.fromJson(reply)
-                val file = File(filesDir, "${id}_${meta.startAt}_${meta.count}.json")
-                check(tmp.renameTo(file)) { "保存存档失败" }
-                if (previous != null && previous.file != file) previous.file.delete()
-                synchronized(indexLock) {
-                    val index = readIndex()
-                    if (previous != null && previous.file != file) index.remove(previous.file.name)
-                    index.put(file.name, meta.toJson(file.length(), file.lastModified()))
-                    writeIndex(index, sync = true)
-                }
-            } catch (e: Exception) {
-                tmp.delete()
-                throw e
-            }
-        }
-        reloadFiles()
-        if (changes[id] == version) dirtySessions.remove(id)
-        message = "已保存到应用私有目录"
-    }
+    internal fun storedStatus(id: String): RecordingStatus? =
+        recordingStatus?.takeIf { it.id == id } ?: saved.find { it.session == id }?.status
 
     internal suspend fun loadSession(id: String) {
-        saved
-            .firstOrNull { it.session == id }
-            ?.let {
-                val stored = withContext(Dispatchers.IO) { Bridge.invoke("open", "Path" to it.file.path).moments() }
-                if (stored.isNotEmpty() && id !in moments) moments[id] = stored
-                refresh()
-            }
+        if (debug && session == id || storedStatus(id)?.closing == true) return
+        val file = saved.firstOrNull { it.session == id } ?: return
+        if (file.count > 0 && rows.count { it.str("Session") == id } >= file.count) return
+        val opened = recordings.read("recordOpen", id)
+        val stored = opened.moments()
+        if (stored.isNotEmpty()) moments[id] = stored
+        if (opened.optBoolean("Partial")) message = "部分记录损坏，已打开可读取的内容"
+        refresh()
     }
 
     fun open(id: String) = work {
@@ -1087,16 +932,15 @@ class CapApp : Application() {
     }
 
     fun remove(id: String) = work {
-        Bridge.invoke("delete", "Session" to id)
+        check(!(debug && session == id) && storedStatus(id)?.closing != true) { "请等待抓包和写入结束" }
+        recordings.read("recordDelete", id)
+        if (recordingStatus?.id == id) recordingStatus = null
         replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.key) }
-        saved.firstOrNull { it.session == id }?.let { check(it.file.delete()) { "文件删除失败" } }
         reloadFiles()
         filters.remove(id)
         if (inlineSearch?.first == id) inlineSearch = null
         moments.remove(id)
         categories.remove(id)
-        changes.remove(id)
-        dirtySessions.remove(id)
         if (session == id) session = ""
         if (analysisSource == id) analysisSource = ""
         if (filterSession == id) filterSession = ""

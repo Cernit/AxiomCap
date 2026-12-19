@@ -224,7 +224,7 @@ fun Workspace(app: CapApp) {
         }
     }
     if (ask == "restart")
-        Confirm("开始新抓包？", "当前记录可从「历史」继续查看。临时记录可能被新流量移出内存。", "开始抓包", { ask = "" }) {
+        Confirm("开始新抓包？", "已写入的记录可从「历史」继续查看。", "开始抓包", { ask = "" }) {
             change("debug")
         }
     if (ask == "vpn")

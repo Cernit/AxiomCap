@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
 class ReviewTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
     private val app get() = ui.activity.application as CapApp
-    private val session = UUID.randomUUID().toString()
+    private val session = UUID.randomUUID().toString().replace("-", "").take(24)
     private val now = System.currentTimeMillis()
     private lateinit var previousScope: TargetScope
     private lateinit var previousPresets: List<FilterPreset>

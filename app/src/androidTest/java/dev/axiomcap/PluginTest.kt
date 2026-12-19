@@ -49,6 +49,9 @@ class PluginTest {
             app.filterSession = ""
             if (session.isNotEmpty()) app.remove(session)
         }
+        if (session.isNotEmpty()) ui.waitUntil(8000) {
+            app.rows.none { it.str("Session") == session } && app.saved.none { it.session == session }
+        }
     }
 
     private fun waitFor(text: String, substring: Boolean = false) {
@@ -313,7 +316,8 @@ class PluginTest {
     }
 
     private fun shop() {
-        session = app.readHar(null, app.readHar(null)).getString("Session")
+        val preview = app.readSessionFile(SessionFormat.HAR, null)
+        session = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
         runBlocking(Dispatchers.Main) {
             app.refresh()
             app.imported(session)
@@ -446,11 +450,11 @@ class PluginTest {
     @Test
     fun tagScanIncludesOffscreenRowsBeyondTheOldCacheSize() {
         val business = install("business")
-        session = java.util.UUID.randomUUID().toString()
+        session = java.util.UUID.randomUUID().toString().replace("-", "").take(24)
         val rows = org.json.JSONArray()
         repeat(270) { i ->
             val body = if (i == 0) """{"code":789}""" else """{"code":0}"""
-            rows.put(json("Session" to session, "ID" to "$session-$i", "At" to 100000L + i,
+            rows.put(json("Session" to session, "ID" to i.toString(16).padStart(6, '0') + session.takeLast(18), "At" to 100000L + i,
                 "Path" to "/item/$i", "Host" to "shop.example.test", "Protocol" to "HTTP/1.1",
                 "Method" to "GET", "Code" to 200, "State" to "已完成",
                 "Request" to json("Method" to "GET", "URL" to "https://shop.example.test/item/$i"),
@@ -459,7 +463,10 @@ class PluginTest {
         val file = java.io.File.createTempFile("tags", ".json", ui.activity.cacheDir)
         try {
             file.writeText(json("Version" to 1, "Rows" to rows).toString())
-            Bridge.invoke("open", "Path" to file.path)
+            Bridge.invoke("open", "Path" to file.path, "Out" to app.recordings.root)
+            // Force tag scanning to use the reloaded history, not the original rows.
+            Bridge.invoke("delete", "Session" to session)
+            Bridge.invoke("recordOpen", "Path" to app.recordings.root, "Session" to session)
         } finally { file.delete() }
         runBlocking(Dispatchers.Main) {
             app.refresh()

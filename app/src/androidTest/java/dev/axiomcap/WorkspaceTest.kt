@@ -31,12 +31,12 @@ class WorkspaceTest {
         withContext(Dispatchers.Main) { block() }
     }
 
-    private fun seedSession(sessionId: String, rows: List<Json>): File {
+    private fun seedSession(sessionId: String, rows: List<Json>, persist: Boolean = false): File {
         val file = File.createTempFile(sessionId, ".json", ui.activity.cacheDir)
         val array = JSONArray()
         rows.forEach { array.put(it) }
         file.writeText(json("Version" to 1, "Rows" to array).toString())
-        Bridge.invoke("open", "Path" to file.path)
+        Bridge.invoke("open", "Path" to file.path, "Out" to if (persist) (ui.activity.application as CapApp).recordings.root else null)
         return file
     }
 
@@ -434,17 +434,28 @@ class WorkspaceTest {
             assertEquals(HttpsPolicy(false, listOf("*.example.test"), listOf("private.example.test")), app.httpsPolicy)
             ui.onNodeWithContentDescription("关闭").performClick()
             ui.onNodeWithText("抓包选项").performScrollTo().performClick()
-            ui.onNodeWithText("持续抓包").assertExists()
             ui.onNodeWithText("弱网模拟").assertDoesNotExist()
+            ui.onNodeWithText("记录存储").performClick()
+            ui.onNodeWithText("恢复默认").performClick()
+            ui.onNode(hasText("1 GiB") and isSelectable()).assertIsSelected()
+            ui.onNode(hasText("8 MiB") and isSelectable()).assertIsSelected()
+            ui.onNode(hasText("512 MiB") and isSelectable()).performClick()
+            ui.onNode(hasText("2 MiB") and isSelectable()).performClick()
+            ui.onNodeWithText("应用").performClick()
             ui.runOnIdle {
                 val capture = app.config("debug")
                 assertEquals("private.example.test", capture.getJSONObject("TLS").getJSONArray("Exclude").getString(0))
                 assertFalse(capture.has("Network"))
                 assertFalse(app.config("guard").has("Network"))
                 assertFalse(app.config("guard").has("TLS"))
-                app.recordingOptions = RecordingOptions()
+                assertEquals(512, capture.getJSONObject("Recording").getInt("BudgetMiB"))
+                assertEquals(2048, capture.getJSONObject("Recording").getInt("BodyKiB"))
+                assertFalse(app.config("guard").has("Recording"))
                 app.configure(Setup("vpn", target = "dev.netlab"))
-                assertNull(app.recordingOptions)
+                assertEquals(RecordingOptions(512, 2048), app.recordingOptions)
+                val prefs = app.getSharedPreferences("workspace", 0)
+                assertEquals(512, prefs.getInt("captureBudgetMiB", 0))
+                assertEquals(2048, prefs.getInt("captureBodyKiB", 0))
                 assertEquals(1, app.httpsPolicy.only.size)
                 app.configure(Setup("ecapture"))
                 assertFalse(app.config("debug").has("TLS"))
@@ -453,7 +464,7 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.configure(original)
                 app.updateHttpsPolicy(originalPolicy)
-                app.recordingOptions = originalRecording
+                app.setRecordingLimits(originalRecording)
             }
         }
     }
@@ -565,9 +576,9 @@ class WorkspaceTest {
     @Test
     fun coldStartSavedSessionSearchMatchesBeforeAndAfterOpen() {
         val app = ui.activity.application as CapApp
-        val sessionId = "coldsearch01"
+        val sessionId = "00000000c01d000000000001"
         val now = System.currentTimeMillis()
-        val archiveFile = File(app.filesDir, "${sessionId}_${now}_2.json")
+        val archiveFile = File.createTempFile("history", ".json", app.cacheDir)
         val payload =
             json(
                 "Version" to 1,
@@ -575,7 +586,7 @@ class WorkspaceTest {
                     JSONArray()
                         .put(
                             json(
-                                "ID" to "r1",
+                                "ID" to "00000000c01d000000000002",
                                 "Session" to sessionId,
                                 "At" to now,
                                 "Duration" to 12,
@@ -594,7 +605,7 @@ class WorkspaceTest {
                         )
                         .put(
                             json(
-                                "ID" to "r2",
+                                "ID" to "00000000c01d000000000003",
                                 "Session" to sessionId,
                                 "At" to now + 50,
                                 "Duration" to 8,
@@ -613,13 +624,14 @@ class WorkspaceTest {
             )
         try {
             archiveFile.writeText(payload.toString())
-            // Simulate cold start with no rows in memory and no pre-populated index.
-            ui.runOnIdle {
+            Bridge.invoke("open", "Path" to archiveFile.path, "Out" to app.recordings.root)
+            // Simulate a cold start with no rows in the working set.
+            sync {
                 Bridge.invoke("delete", "Session" to sessionId)
-                app.reloadFiles()
+                app.refresh()
                 app.tab = WorkspaceTab.HISTORY
             }
-            ui.waitUntil(5000) { app.saved.firstOrNull { it.session == sessionId }?.meta != null }
+            ui.waitUntil(5000) { app.saved.any { it.session == sessionId } }
             assertTrue(app.rows.none { it.str("Session") == sessionId })
 
             fun checkSearches() {
@@ -886,7 +898,7 @@ class WorkspaceTest {
     @Test
     fun archiveUpdatePreservesEvictedRecords() {
         val app = ui.activity.application as CapApp
-        val sessionId = "evictmerge01"
+        val sessionId = "0000000000000000e71c0001"
         val base = System.currentTimeMillis()
         var seedFile: File? = null
         LocalOrigin().use { origin ->
@@ -899,7 +911,7 @@ class WorkspaceTest {
                 val rows =
                     (0 until 500).map { i ->
                         json(
-                            "ID" to "evict_$i",
+                            "ID" to i.toString(16).padStart(24, '0'),
                             "Session" to sessionId,
                             "At" to base + i,
                             "Duration" to 5,
@@ -932,15 +944,18 @@ class WorkspaceTest {
                                 ),
                         )
                     }
-                seedFile = seedSession(sessionId, rows)
-                sync {
-                    app.refresh()
-                    app.save(sessionId)
+                seedFile = seedSession(sessionId, rows, persist = true)
+                sync { app.refresh() }
+                val unchanged = app.rows.first { it.str("ID") == rows.last().str("ID") }
+                fun storedIds() = runBlocking {
+                    buildList {
+                        do {
+                            val page = app.recordings.read("recordPage", sessionId, "Rev" to size)
+                            addAll(page.getJSONArray("Rows").objects().map { it.str("ID") })
+                        } while (size < page.getInt("Count"))
+                    }.asReversed()
                 }
-                val unchanged = app.rows.first { it.str("ID") == "evict_499" }
-                val beforeFile = app.saved.first { it.session == sessionId }.file
-                val beforeIds =
-                    Json(beforeFile.readText()).getJSONArray("Rows").objects().map { it.str("ID") }
+                val beforeIds = storedIds()
                 assertEquals(500, beforeIds.size)
 
                 val originRow = Bridge.invoke("detail", "ID" to beforeIds.last())
@@ -952,14 +967,9 @@ class WorkspaceTest {
                 val child =
                     Bridge.invoke("replay", "Original" to originRow, "Edit" to copy).str("ID")
                 ui.waitUntil(5000) { Bridge.invoke("detail", "ID" to child).str("State") == "已完成" }
-                sync {
-                    app.refresh()
-                    app.save(sessionId)
-                }
-                assertSame(unchanged, app.rows.first { it.str("ID") == "evict_499" })
-                val afterFile = app.saved.first { it.session == sessionId }.file
-                val afterIds =
-                    Json(afterFile.readText()).getJSONArray("Rows").objects().map { it.str("ID") }
+                sync { app.refresh() }
+                assertSame(unchanged, app.rows.first { it.str("ID") == rows.last().str("ID") })
+                val afterIds = storedIds()
                 assertEquals(501, afterIds.size)
                 assertTrue(afterIds.contains(child))
                 assertEquals(emptySet<String>(), beforeIds.toSet() - afterIds.toSet())
@@ -1032,7 +1042,7 @@ class WorkspaceTest {
         val sessionId = "4b60a2fb10d637149ceff000"
         val row =
             json(
-                "ID" to "stopped-row",
+                "ID" to "4b60a2fb10d637149ceff001",
                 "Session" to sessionId,
                 "At" to System.currentTimeMillis(),
                 "Source" to "本地 VPN",
@@ -1042,7 +1052,7 @@ class WorkspaceTest {
                 "State" to "已完成",
                 "Code" to 200,
             )
-        val seed = seedSession(sessionId, listOf(row))
+        val seed = seedSession(sessionId, listOf(row), persist = true)
         try {
             sync {
                 app.tab = WorkspaceTab.CAPTURE
@@ -1056,7 +1066,7 @@ class WorkspaceTest {
             ui.onNodeWithText("停止").performClick()
             waitText("已停止")
             ui.onNodeWithText("/trace").assertIsDisplayed()
-            ui.onNodeWithText("保存会话").assertExists()
+            ui.onNodeWithText("保存会话").assertDoesNotExist()
             ui.onNodeWithText("新抓包").assertExists()
             assertEquals("api.test", app.filter.host)
             assertEquals(1, app.category)
@@ -1065,8 +1075,7 @@ class WorkspaceTest {
             ui.onNodeWithText("适用应用").assertIsDisplayed()
             ui.onNodeWithText("抓包").performClick()
             waitText("/trace")
-            ui.onNodeWithText("保存会话").performClick()
-            ui.onNodeWithText("保存到本机").performClick()
+            ui.onNodeWithText("已保存").assertExists()
             ui.waitUntil(5000) { app.saved.any { it.session == sessionId } }
             ui.onNodeWithText("新抓包").performClick()
             waitText("开始抓包")

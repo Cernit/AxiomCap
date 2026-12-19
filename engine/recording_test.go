@@ -19,10 +19,7 @@ import (
 
 func diskTestOptions(t *testing.T) *recordingOptions {
 	t.Helper()
-	o := &recordingOptions{Dir: t.TempDir(), Key: make([]byte, 32), BudgetMiB: 16, BodyKiB: 1024}
-	if _, err := rand.Read(o.Key); err != nil {
-		t.Fatal(err)
-	}
+	o := &recordingOptions{Dir: t.TempDir(), BudgetMiB: 16, BodyKiB: 1024}
 	return o
 }
 
@@ -55,7 +52,7 @@ func TestRecordingSurvivesEvictionAndRestart(t *testing.T) {
 	e := newEngine()
 	o := diskTestOptions(t)
 	e.switchMode(Config{Mode: "debug", Backend: "vpn", Recording: o})
-	c := command{Op: "recordPage", Path: o.Dir, Data: o.Key, Session: e.session}
+	c := command{Op: "recordPage", Path: o.Dir, Session: e.session}
 	if _, err := e.recordCommand(c); err == nil {
 		t.Fatal("opened live recording")
 	}
@@ -77,16 +74,13 @@ func TestRecordingSurvivesEvictionAndRestart(t *testing.T) {
 		t.Fatal(len(e.rows), e.captureDropped, m)
 	}
 	dir := filepath.Join(o.Dir, m.ID)
-	for _, name := range []string{"traffic", "info"} {
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, s := range []string{"example.application", "private.test", "secret-cookie", "never-in-index", "my private note"} {
-			if bytes.Contains(b, []byte(s)) {
-				t.Fatal("plaintext", name)
-			}
-		}
+	trafficBytes, err := os.ReadFile(filepath.Join(dir, "traffic"))
+	if err != nil || !bytes.Contains(trafficBytes, []byte("secret-cookie")) || !bytes.Contains(trafficBytes, []byte("my private note")) {
+		t.Fatal("expected plaintext records", err)
+	}
+	info, err := os.ReadFile(filepath.Join(dir, "info"))
+	if err != nil || !json.Valid(info) {
+		t.Fatal("expected JSON metadata", err)
 	}
 	fresh := newEngine()
 	p := diskCall(t, fresh, c)
@@ -109,21 +103,12 @@ func TestRecordingSurvivesEvictionAndRestart(t *testing.T) {
 	if next["Matches"] != 1200 || len(next["Rows"].([]diskIndex)) != recordingPageSize {
 		t.Fatal("filtered paging")
 	}
-	c.Data = make([]byte, 32)
-	if _, err := fresh.recordCommand(c); err == nil {
-		t.Fatal("wrong key accepted on cached page")
-	}
-	c.Data, c.Token = o.Key, ""
+	c.Token = ""
 	c.Op, c.Rev, c.ID = "recordDetail", last.Offset, last.ID
 	x := diskCall(t, fresh, c)["Row"].(Exchange)
 	if x.Request.Headers.Get("Cookie") != "secret-cookie" || x.Comment != "my private note" {
 		t.Fatal(x)
 	}
-	c.Data = make([]byte, 32)
-	if _, err := fresh.recordCommand(c); err == nil {
-		t.Fatal("decrypted with wrong key")
-	}
-	c.Data = o.Key
 	c.Op = "recordList"
 	if list := diskCall(t, fresh, c)["Items"].([]recordingStatus); len(list) != 1 || list[0].Count != 1200 {
 		t.Fatal(list)
@@ -152,10 +137,13 @@ func TestRecordingSurvivesEvictionAndRestart(t *testing.T) {
 }
 
 func TestRecordingBigBodiesForwardAndExport(t *testing.T) {
-	for _, size := range []int{bodyLimit + 1, 265123, 1100000} {
+	for _, size := range []int{bodyLimit + 1, 265123, 1100000, 8<<20 + 17} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			e := newEngine()
 			o := diskTestOptions(t)
+			if size > 8<<20 {
+				o.BudgetMiB, o.BodyKiB = 1024, 8192
+			}
 			e.switchMode(Config{Mode: "debug", Backend: "vpn", Recording: o})
 			data := make([]byte, size)
 			rand.Read(data)
@@ -184,7 +172,7 @@ func TestRecordingBigBodiesForwardAndExport(t *testing.T) {
 			}
 			m := stopDisk(t, e)
 			read := newEngine()
-			c := command{Op: "recordPage", Path: o.Dir, Data: o.Key, Session: m.ID}
+			c := command{Op: "recordPage", Path: o.Dir, Session: m.ID}
 			index := diskCall(t, read, c)["Rows"].([]diskIndex)
 			if len(index) != 1 || !index[0].Large {
 				t.Fatal(index)
@@ -223,6 +211,21 @@ func TestRecordingBigBodiesForwardAndExport(t *testing.T) {
 					t.Fatalf("wrong %s export %d/%d", side, len(saved), available)
 				}
 			}
+			selection := command{Op: "previewJSON", Path: o.Dir, Session: m.ID,
+				JSON: fileOptions{IDs: []string{x.ID}, IncludeBodies: true}}
+			p, err := read.execute(selection, nil)
+			if err != nil || (p.(jsonExportReport).Partial == 1) != (available < len(data)) {
+				t.Fatal("wrong preview completeness", err, p)
+			}
+			if size <= 1100000 {
+				selection.JSON.Digest = p.(jsonExportReport).Digest
+				var selected archiveData
+				if json.Unmarshal(readTestJSON(t, read, selection), &selected) != nil || len(selected.Rows) != 1 ||
+					!bytes.Equal(selected.Rows[0].Request.Body, data[:available]) ||
+					!bytes.Equal(selected.Rows[0].Response.Body, data[:available]) {
+					t.Fatal("selected export lost saved body data")
+				}
+			}
 			damaged := filepath.Join(o.Dir, m.ID, x.ID+".res")
 			if err := os.WriteFile(damaged, []byte{0, 0, 0, 9}, 0600); err != nil {
 				t.Fatal(err)
@@ -247,7 +250,7 @@ func TestRecordingFlushesChecksAndPreservesHistory(t *testing.T) {
 		e.put(x)
 	}
 	m := stopDisk(t, e)
-	c := command{Op: "recordPage", Session: m.ID, Path: o.Dir, Data: o.Key, Action: "issues"}
+	c := command{Op: "recordPage", Session: m.ID, Path: o.Dir, Action: "issues"}
 	page := diskCall(t, e, c)
 	if page["Matches"] != 45 {
 		t.Fatal(page["Matches"], m)
@@ -306,7 +309,7 @@ func TestRecordingPassiveBurstSurvivesEviction(t *testing.T) {
 	if m.Unchecked != 40 || m.Flagged != maxScanQueue || m.Count != maxScanQueue+40 || m.Missed != 0 {
 		t.Fatal(m)
 	}
-	c := command{Op: "recordPage", Session: m.ID, Path: o.Dir, Data: o.Key, Action: "issues"}
+	c := command{Op: "recordPage", Session: m.ID, Path: o.Dir, Action: "issues"}
 	if n := diskCall(t, e, c)["Matches"]; n != maxScanQueue {
 		t.Fatal(n)
 	}
@@ -358,23 +361,33 @@ func TestRecordingLostMetadataAndEmptyPage(t *testing.T) {
 			e.put(x)
 		}
 		m := stopDisk(t, e)
-		c := command{Op: "recordPage", Session: m.ID, Path: o.Dir, Data: make([]byte, 32), Token: "no match"}
-		if _, err := e.recordCommand(c); err == nil {
-			t.Fatal("accepted wrong key")
+		c := command{Op: "recordPage", Session: m.ID, Path: o.Dir, Token: "no match"}
+		if !withRow {
+			dir := filepath.Join(o.Dir, m.ID)
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatal("empty session left a hidden directory", err)
+			}
+			// Simulate an interruption between creating the files and
+			// writing the very first metadata checkpoint.
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "traffic"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.recordCommand(c); err == nil {
+				t.Fatal("accepted empty file without metadata")
+			}
+			continue
 		}
-		c.Data = o.Key
 		if page := diskCall(t, e, c); page["Matches"] != 0 || page["Partial"] != false {
 			t.Fatal(page)
 		}
 		if err := os.Remove(filepath.Join(o.Dir, m.ID, "info")); err != nil {
 			t.Fatal(err)
 		}
-		if withRow {
-			if page := diskCall(t, e, c); page["Matches"] != 0 || page["Count"] != 1 || page["Partial"] != true {
-				t.Fatal(page)
-			}
-		} else if _, err := e.recordCommand(c); err == nil {
-			t.Fatal("accepted empty unauthenticated file")
+		if page := diskCall(t, e, c); page["Matches"] != 0 || page["Count"] != 1 || page["Partial"] != true {
+			t.Fatal(page)
 		}
 	}
 }

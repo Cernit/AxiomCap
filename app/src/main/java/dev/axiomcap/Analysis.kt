@@ -60,7 +60,9 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
                 if (!archive) IconLine(Glyph.ChevronDown, Muted, 16)
             }
             val source = if (active) app.captureStatus else stamp(session?.at ?: 0L, "MM-dd HH:mm")
-            Label("$source · ${rows.size} 条记录", size = 13, color = Muted)
+            val total = app.storedStatus(id)?.count ?: 0
+            Label(if (total > rows.size) "$source · 已加载 ${rows.size} / $total 条" else "$source · ${rows.size} 条记录",
+                size = 13, color = Muted)
         }
         Tabs(AnalysisTab.entries.map { it.title }, tab.ordinal) { select(AnalysisTab.entries[it]) }
         key(id) {

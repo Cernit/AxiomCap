@@ -143,8 +143,9 @@ class CaptureService : VpnService() {
                 val high = health.optInt("High")
                 val disk = app.recordingStatus?.takeIf { app.debug && it.id == app.session }
                 val report = when {
+                    disk != null && disk.warning.isNotEmpty() -> "保存不完整 · ${disk.warning}"
                     disk != null && (disk.high > high || disk.flagged > flagged && disk.high >= high) ->
-                        "持续抓包 · ${disk.flagged} 条有发现 · 含高风险 ${disk.high} 条"
+                        "已保存 · ${disk.flagged} 条有发现 · 含高风险 ${disk.high} 条"
                     flagged > 0 -> "被动检查 · $flagged 条有发现" + if (high > 0) " · 含高风险 $high 条" else ""
                     else -> ""
                 }
@@ -199,7 +200,6 @@ class CaptureService : VpnService() {
         val wasGuard = app.guarding
         val restoring = mode == "guard" && app.debug && app.resumeGuard
         val targetConfig = app.config(mode)
-        val recording = if (mode == "debug") app.recordingOptions else null
         val fallbackGuardConfig = if (wasGuard && mode == "debug") app.config("guard") else null
         val ca = if (targetConfig.optBoolean("HTTPS")) app.certificate?.ca?.encoded else null
         notifications.createNotificationChannel(
@@ -218,12 +218,8 @@ class CaptureService : VpnService() {
             try {
                 // Stop collecting before waiting for guard authorization.
                 if (restoring && app.activeBackend == Backend.ECAPTURE.id) app.closeRootSession()
-                val (session, backend) = try {
-                    if (recording != null) targetConfig.put("Recording", app.recordings.config(recording))
-                    activateConfig(targetConfig, ca)
-                } finally {
-                    targetConfig.remove("Recording")
-                }
+                if (mode == "debug") app.recordings.checkSpace()
+                val (session, backend) = activateConfig(targetConfig, ca)
                 handler.post {
                     if (destroyed) return@post
                     if (mode != "debug") floating.hide()

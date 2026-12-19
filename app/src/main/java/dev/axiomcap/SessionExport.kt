@@ -34,7 +34,7 @@ internal fun ExportSheet(
     var format by rememberSaveable(id) { mutableStateOf(if (startHar) SessionFormat.HAR else SessionFormat.JSON) }
     val har = format == SessionFormat.HAR
     val saved = app.saved.find { it.session == id }
-    val path = if (selectedIds == null) saved?.file?.path.orEmpty() else ""
+    val path = app.exportRoot(id, selectedIds != null)
     val partialSession = selectedIds != null && selectedIds.size < (saved?.count ?: 0)
     // Reconfirm sensitive fields when changing formats. The body switch in
     // the native format also exposes DNS, stream messages and other versions.
@@ -66,9 +66,19 @@ internal fun ExportSheet(
         else app.work {
             try {
                 withContext(exportDispatcher) {
-                    val data = sessionBytes(format, Json(snapshot))
-                    checkNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "无法打开保存位置" }.use {
-                        it.write(data)
+                    val args = Json(snapshot)
+                    if (!har && args.str("Path").isNotEmpty()) {
+                        // A stored session can be larger than the Android heap. The engine
+                        // verifies the preview and streams directly to the selected file.
+                        checkNotNull(app.contentResolver.openFileDescriptor(uri, "wt")) { "无法打开保存位置" }.use {
+                            Bridge.invoke("exportJSON", "Session" to args.str("Session"), "Path" to args.str("Path"),
+                                "JSON" to args.getJSONObject("JSON"), "FD" to it.detachFd())
+                        }
+                    } else {
+                        val data = sessionBytes(format, args)
+                        checkNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "无法打开保存位置" }.use {
+                            it.write(data)
+                        }
                     }
                 }
                 app.message = if (har) "已导出 HAR 文件" else "已导出 AxiomCap JSON 会话"
@@ -105,8 +115,8 @@ internal fun ExportSheet(
         val source = when {
             selectedIds != null && har -> "已选记录 · ${selectedIds.size} 条"
             selectedIds != null -> "已选记录"
-            path.isNotEmpty() -> "上次保存的版本"
-            else -> "内存会话"
+            path.isNotEmpty() -> "本机会话"
+            else -> "当前会话"
         }
         Section(source) { Link("重新预览", Active) { if (!busy) retry++ } }
         if (r == null) {
@@ -117,6 +127,8 @@ internal fun ExportSheet(
             Label("${r.optInt("Count")} 条记录", Modifier.weight(1f), 14, Body)
             Label(bytes(r.optLong("Bytes")), size = 14, color = Muted)
         }
+        if (!har && r?.optBoolean("ExceedsImportLimits") == true)
+            Note("可保存完整副本，但已超过应用的导入上限。要重新导入，请分批导出或关闭正文。单次最多 500 条、文件 32 MiB、内容 16 MiB、每侧正文 64 KiB。", true)
         if (har) {
             Gap(6)
             Box(Modifier.gutter()) {

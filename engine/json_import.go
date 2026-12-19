@@ -97,7 +97,7 @@ func (e *Engine) importJSON(cmd command) (jsonReport, error) {
 	}
 	report.Hosts, report.MomentCount, report.Export = len(hosts), len(file.Moments), file.Export
 	slices.SortStableFunc(file.Rows, func(a, b Exchange) int { return cmp.Compare(a.At, b.At) })
-	err = e.applyImport(&report.importReport, file.Rows, file.Moments, cmd.Op == "importJSON", cmd.JSON.importConfirmation)
+	err = e.applyImport(cmd.Path, &report.importReport, file.Rows, file.Moments, cmd.Op == "importJSON", cmd.JSON.importConfirmation)
 	if err == nil && report.Session != "" {
 		report.Moments = file.Moments
 	}

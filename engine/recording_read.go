@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 
 // A page scans only fixed-size headers first. A random ID may have an early
 // streaming snapshot and a final row. Keep the latest complete frame, in first
-// observation order. A torn final write never hides earlier authenticated rows.
+// observation order. A torn final write never hides earlier complete rows.
 type recordFrame struct {
 	header         [frameHeader]byte
 	offset         int64
@@ -34,54 +35,72 @@ func readFrame(f *os.File, off int64) (recordFrame, error) {
 	}
 	h.index = int(binary.BigEndian.Uint32(h.header[24:]))
 	h.payload = int(binary.BigEndian.Uint32(h.header[28:]))
-	if !recordID.Match(h.header[:24]) || h.index <= 28 || h.index > 65536+28 || h.payload <= 28 || h.payload > maxFrame+28 {
+	if !recordID.Match(h.header[:24]) || h.index <= 0 || h.index > 65536 || h.payload <= 0 || h.payload > maxFrame {
 		return h, errRecording
 	}
 	return h, nil
 }
 
 func (s recordStore) readPart(f *os.File, h recordFrame, summary bool, out any) error {
-	name, n, start := "index", h.index, h.offset+frameHeader
+	sum, n, start := binary.BigEndian.Uint32(h.header[32:]), h.index, h.offset+frameHeader
 	if !summary {
-		name, n, start = "row", h.payload, start+int64(h.index)
+		sum, n, start = binary.BigEndian.Uint32(h.header[36:]), h.payload, start+int64(h.index)
 	}
 	b := make([]byte, n)
 	if _, err := f.ReadAt(b, start); err != nil {
 		return errRecording
 	}
-	data, err := s.aead.Open(b[:0], nil, b, frameAAD(name, h.offset, h.header[:]))
-	if err != nil || json.Unmarshal(data, out) != nil {
+	if crc32.ChecksumIEEE(b) != sum || json.Unmarshal(b, out) != nil {
 		return errRecording
 	}
 	return nil
 }
 
-func offsets(f *os.File) ([]int64, bool, error) {
+// Immutable once built. IDs resolve directly to the latest version, while
+// order retains first observation order for paging and whole-session exports.
+type frameIndex struct {
+	order   []int64
+	byID    map[string]int
+	frames  int
+	size    int64
+	partial bool
+}
+
+func offsets(f *os.File) (frameIndex, error) {
 	stat, err := f.Stat()
 	if err != nil {
-		return nil, false, err
+		return frameIndex{}, err
 	}
-	pos := int64(0)
-	index := make(map[string]int)
-	var order []int64
-	for n := 0; pos < stat.Size(); n++ {
-		if n >= maxFrames {
-			return order, true, nil
-		}
+	return scanFrames(f, stat.Size()), nil
+}
+
+func scanFrames(f *os.File, size int64) frameIndex {
+	index := frameIndex{byID: make(map[string]int), size: size}
+	for pos := int64(0); pos < size; {
 		h, err := readFrame(f, pos)
-		if err != nil || pos+int64(frameHeader+h.index+h.payload) > stat.Size() {
-			return order, true, nil
+		if index.frames >= maxFrames || err != nil || pos+int64(frameHeader+h.index+h.payload) > size {
+			index.partial = true
+			break
 		}
 		id := string(h.header[:24])
-		if i, ok := index[id]; ok {
-			order[i] = pos
+		if i, ok := index.byID[id]; ok {
+			index.order[i] = pos
 		} else {
-			index[id] = len(order)
-			order = append(order, pos)
+			index.byID[id] = len(index.order)
+			index.order = append(index.order, pos)
 		}
+		index.frames++
 		pos += int64(frameHeader + h.index + h.payload)
 	}
-	return order, false, nil
+	return index
+}
+
+func (index frameIndex) locate(id string) (int64, error) {
+	i, ok := index.byID[id]
+	if !ok {
+		return 0, errors.New("这条记录未能保存到本机")
+	}
+	return index.order[i], nil
 }
 
 func (i diskIndex) matches(filter, term string) bool {
@@ -110,7 +129,7 @@ func (i diskIndex) matches(filter, term string) bool {
 	if term == "" {
 		return true
 	}
-	for _, s := range []string{i.App, i.Host, i.Method, i.Path, i.Protocol, i.State, strconv.Itoa(i.Code)} {
+	for _, s := range []string{i.App, i.Host, i.IP, i.Method, i.Path, i.Protocol, i.State, strconv.Itoa(i.Code)} {
 		if strings.Contains(strings.ToLower(s), term) {
 			return true
 		}
@@ -118,17 +137,21 @@ func (i diskIndex) matches(filter, term string) bool {
 	return false
 }
 
-const recordingPageSize = 80
+const (
+	recordingPageSize  = 80
+	interruptedCapture = "上次未正常停止，已保留完整写入的记录"
+)
 
-// Retain offsets only, for one closed recording and one query. No decrypted
+// Retain IDs and offsets for one closed recording and one query. No full
 // records or search text are retained. This lock is independent from capture,
-// worker and plugin locks. Each returned row is still authenticated anew.
+// worker and plugin locks. Read and check each returned index again.
 type recordIndexCache struct {
-	mu               sync.Mutex
-	file             os.FileInfo
-	order, matches   []int64
-	filter           [32]byte
-	partial, skipped bool
+	mu   sync.Mutex
+	file os.FileInfo
+	frameIndex
+	matches []int64
+	filter  [32]byte
+	skipped bool
 }
 
 func (s recordStore) readIndex(f *os.File, pos int64) (diskIndex, error) {
@@ -140,30 +163,69 @@ func (s recordStore) readIndex(f *os.File, pos int64) (diskIndex, error) {
 	return i, nil
 }
 
+// Called with cache.mu held. No request content is retained.
+func (cache *recordIndexCache) index(f *os.File) error {
+	stat, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if cache.file == nil || !os.SameFile(stat, cache.file) || stat.Size() != cache.file.Size() || !stat.ModTime().Equal(cache.file.ModTime()) {
+		cache.file = stat
+		cache.frameIndex = scanFrames(f, stat.Size())
+		cache.matches = nil
+	}
+	return nil
+}
+
+func (cache *recordIndexCache) snapshot(f *os.File) (frameIndex, error) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if err := cache.index(f); err != nil {
+		return frameIndex{}, err
+	}
+	return cache.frameIndex, nil
+}
+
+// Search closed sessions without loading them into the working set. The
+// compact index omits comments and query strings, so inspect those on demand.
+func (s recordStore) matches(f *os.File, term string) (bool, error) {
+	term = strings.ToLower(strings.TrimSpace(term))
+	index, err := offsets(f)
+	if err != nil {
+		return false, err
+	}
+	for _, pos := range index.order {
+		i, err := s.readIndex(f, pos)
+		if err != nil {
+			continue
+		}
+		if i.matches("", term) {
+			return true, nil
+		}
+		if i.Marked || i.LongPath {
+			x, err := s.exchange(f, pos)
+			if err == nil && (strings.Contains(strings.ToLower(x.Comment), term) || strings.Contains(strings.ToLower(x.Path), term)) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func (s recordStore) page(f *os.File, cmd command, cache *recordIndexCache) (any, error) {
 	if cmd.Rev < 0 || cmd.Rev > maxFrames || len(cmd.Token) > 1024 || len(cmd.Action) > 16 {
 		return nil, errRecording
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	stat, err := f.Stat()
-	if err != nil {
+	if err := cache.index(f); err != nil {
 		return nil, err
-	}
-	if cache.file == nil || !os.SameFile(stat, cache.file) || stat.Size() != cache.file.Size() || !stat.ModTime().Equal(cache.file.ModTime()) {
-		order, partial, err := offsets(f)
-		if err != nil {
-			return nil, err
-		}
-		slices.Reverse(order)
-		cache.file, cache.order, cache.partial = stat, order, partial
-		cache.matches = nil
 	}
 	order, partial := cache.order, cache.partial
 	term := strings.ToLower(strings.TrimSpace(cmd.Token))
 	if cmd.Action != "" || term != "" || cmd.Since != 0 || cmd.Until != 0 {
 		filter, _ := json.Marshal([]any{cmd.Action, term, cmd.Since, cmd.Until})
-		digest := sha256.Sum256(append(filter, cmd.Data...))
+		digest := sha256.Sum256(filter)
 		if cache.matches == nil || cache.filter != digest {
 			matched := make([]int64, 0, len(order))
 			skipped := false
@@ -185,7 +247,8 @@ func (s recordStore) page(f *os.File, cmd command, cache *recordIndexCache) (any
 	}
 	rows := make([]diskIndex, 0, recordingPageSize)
 	start := min(int(cmd.Rev), len(order))
-	for _, pos := range order[start:min(len(order), start+recordingPageSize)] {
+	for n := start; n < min(len(order), start+recordingPageSize); n++ {
+		pos := order[len(order)-1-n]
 		i, err := s.readIndex(f, pos)
 		if err != nil {
 			partial = true
@@ -195,7 +258,7 @@ func (s recordStore) page(f *os.File, cmd command, cache *recordIndexCache) (any
 	}
 	meta, err := s.metadata()
 	if err != nil && len(rows) == 0 {
-		// Even a page with no matches must authenticate something. Keep a
+		// Require at least one readable row when metadata is absent. Keep a
 		// recovered file searchable when only its metadata was lost.
 		if !slices.ContainsFunc(cache.order, func(pos int64) bool {
 			_, check := s.readIndex(f, pos)
@@ -207,10 +270,10 @@ func (s recordStore) page(f *os.File, cmd command, cache *recordIndexCache) (any
 	return map[string]any{"Rows": rows, "Moments": meta.Moments, "Count": len(cache.order), "Matches": len(order), "Partial": partial || err != nil, "PageSize": recordingPageSize}, nil
 }
 
-// Suffix chunks are separate AEAD frames so reading or saving a large body
+// Suffix chunks are stored separately so reading or saving a large body
 // never allocates the entire transfer on either side of JNI.
 func (s recordStore) readBody(id, side string, m *Message, offset int, limit int, w io.Writer) (int, error) {
-	if m == nil || offset < 0 || offset > 8192<<10 || limit < 0 || limit > 8192<<10 || len(m.Body) > bodyLimit {
+	if m == nil || offset < 0 || offset > maxStoredBody || limit < 0 || limit > maxStoredBody || len(m.Body) > bodyLimit {
 		return 0, errRecording
 	}
 	total := 0
@@ -243,17 +306,17 @@ func (s recordStore) readBody(id, side string, m *Message, offset int, limit int
 	}
 	defer f.Close()
 	// Suffix blocks have a fixed stride except the last. For a page seek
-	// directly to the first overlapping block, decrypting at most two. A
+	// directly to the first overlapping block, reading at most two. A
 	// detail integrity check or export verifies every block from the start.
 	stat, err := f.Stat()
 	if err != nil {
 		return total, err
 	}
-	overhead := int64(4 + s.aead.Overhead())
+	overhead := int64(chunkHeader)
 	stride := int64(tailChunk) + overhead
 	sizeOnDisk := stat.Size()
 	blocks := (sizeOnDisk + stride - 1) / stride
-	if sizeOnDisk <= 0 || sizeOnDisk > stride*((8192<<10-bodyLimit)/tailChunk) || sizeOnDisk-(blocks-1)*stride <= overhead {
+	if sizeOnDisk <= 0 || sizeOnDisk > stride*((maxStoredBody-bodyLimit)/tailChunk) || sizeOnDisk-(blocks-1)*stride <= overhead {
 		return total, errRecording
 	}
 	retained := min(int64(total)+sizeOnDisk-blocks*overhead, m.Size)
@@ -272,28 +335,24 @@ func (s recordStore) readBody(id, side string, m *Message, offset int, limit int
 			}
 		}
 	}
-	buf := make([]byte, tailChunk+s.aead.Overhead())
+	buf := make([]byte, tailChunk)
 	for pos < sizeOnDisk && int64(total) < retained {
-		var header [4]byte
+		var header [chunkHeader]byte
 		if _, err := io.ReadFull(f, header[:]); err != nil {
 			return total, errRecording
 		}
 		size := int(binary.BigEndian.Uint32(header[:]))
-		if size <= s.aead.Overhead() || size > len(buf) || int64(size)+4 != min(stride, sizeOnDisk-pos) {
+		if size <= 0 || size > len(buf) || int64(size)+overhead != min(stride, sizeOnDisk-pos) {
 			return total, errRecording
 		}
-		b := buf[:size]
-		if _, err := io.ReadFull(f, b); err != nil {
-			return total, errRecording
-		}
-		data, err := s.aead.Open(b[:0], nil, b, frameAAD(name, pos, header[:]))
-		if err != nil || total+len(data) > 8192<<10 {
+		data := buf[:size]
+		if _, err := io.ReadFull(f, data); err != nil || crc32.ChecksumIEEE(data) != binary.BigEndian.Uint32(header[4:]) || total+len(data) > maxStoredBody {
 			return total, errRecording
 		}
 		if err = chunk(data[:min(int64(len(data)), m.Size-int64(total))]); err != nil {
 			return total, err
 		}
-		pos += int64(4 + size)
+		pos += int64(chunkHeader + size)
 		if page && total >= offset+limit {
 			return int(retained), nil
 		}
@@ -310,15 +369,25 @@ func (s recordStore) read(cmd command, export io.Writer, cache *recordIndexCache
 	if cmd.Op == "recordPage" {
 		return s.page(f, cmd, cache)
 	}
-	h, err := readFrame(f, cmd.Rev)
-	if err != nil || string(h.header[:24]) != cmd.ID {
+	if cmd.Op == "recordMatch" {
+		match, err := s.matches(f, cmd.Token)
+		return map[string]bool{"Match": match}, err
+	}
+	if cmd.Op == "recordBodyInfo" || cmd.Op == "recordDetail" && cmd.Rev == -1 {
+		index, err := cache.snapshot(f)
+		if err != nil {
+			return nil, err
+		}
+		cmd.Rev, err = index.locate(cmd.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	x, err := s.exchange(f, cmd.Rev)
+	if err != nil || x.ID != cmd.ID {
 		return nil, errRecording
 	}
-	var x Exchange
-	if s.readPart(f, h, false, &x) != nil || x.ID != cmd.ID || x.Session != cmd.Session {
-		return nil, errRecording
-	}
-	if cmd.Op == "recordDetail" {
+	if cmd.Op == "recordDetail" || cmd.Op == "recordBodyInfo" {
 		sizes := make(map[string]int)
 		invalid := false
 		for side, m := range map[string]*Message{"req": x.Request, "res": x.Response} {
@@ -331,7 +400,11 @@ func (s recordStore) read(cmd command, export io.Writer, cache *recordIndexCache
 				sizes[side] = n
 			}
 		}
-		return map[string]any{"Row": x, "Stored": sizes, "Damaged": invalid}, nil
+		result := map[string]any{"Offset": cmd.Rev, "Stored": sizes, "Damaged": invalid}
+		if cmd.Op == "recordDetail" {
+			result["Row"] = x
+		}
+		return result, nil
 	}
 	m := x.Request
 	if cmd.Action == "res" {
@@ -340,7 +413,7 @@ func (s recordStore) read(cmd command, export io.Writer, cache *recordIndexCache
 		return nil, errRecording
 	}
 	if export != nil {
-		n, err := s.readBody(x.ID, cmd.Action, m, 0, 8192<<10, export)
+		n, err := s.readBody(x.ID, cmd.Action, m, 0, maxStoredBody, export)
 		return map[string]int{"Bytes": n}, err
 	}
 	var buf strings.Builder
@@ -377,7 +450,9 @@ func (e *Engine) recordCommand(cmd command) (any, error) {
 	}
 	e.mu.Unlock()
 	if cmd.Op == "recordList" {
+		e.history.publish.Lock()
 		dirs, err := os.ReadDir(cmd.Path)
+		e.history.publish.Unlock()
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
@@ -390,15 +465,28 @@ func (e *Engine) recordCommand(cmd command) (any, error) {
 			m, active := busy[id]
 			m.Active = active
 			if !active {
-				s, err := openStore(cmd.Path, id, cmd.Data)
+				s, err := openStore(cmd.Path, id)
 				if err == nil {
 					m, err = s.metadata()
 				}
 				if err != nil {
 					m = recordingStatus{ID: id, Issue: errRecording.Error()}
 				}
-				if m.Ended == 0 && m.Issue == "" {
-					m.Issue = "上次未正常停止，已保留完整写入的记录"
+				if m.Ended == 0 {
+					if m.Issue == "" {
+						m.Issue = interruptedCapture
+					}
+					if f, err := os.Open(filepath.Join(s.dir, "traffic")); err == nil {
+						index, _ := offsets(f)
+						order := index.order
+						m.Count = len(order)
+						if m.Started == 0 && len(order) > 0 {
+							if i, err := s.readIndex(f, order[0]); err == nil {
+								m.Started, m.App = i.At, i.App
+							}
+						}
+						f.Close()
+					}
 				}
 			}
 			m.Moments = nil
@@ -411,14 +499,19 @@ func (e *Engine) recordCommand(cmd command) (any, error) {
 		return nil, errRecording
 	}
 	if _, active := busy[cmd.Session]; active {
-		return nil, errors.New("录制或写入中，请稍后打开")
+		return nil, errors.New("正在保存抓包记录，请稍后打开")
 	}
 	if cmd.Op == "recordDelete" {
-		return nil, os.RemoveAll(filepath.Join(cmd.Path, cmd.Session))
+		return nil, e.deleteHistory(cmd.Path, cmd.Session)
 	}
-	s, err := openStore(cmd.Path, cmd.Session, cmd.Data)
+	// A failed update must not prevent reading older rows.
+	_ = e.waitChanges(cmd.Session)
+	s, err := openStore(cmd.Path, cmd.Session)
 	if err != nil {
 		return nil, err
+	}
+	if cmd.Op == "recordOpen" {
+		return e.openHistory(s)
 	}
 	return s.read(cmd, out, &e.recordingIndex)
 }

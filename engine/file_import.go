@@ -53,7 +53,7 @@ func (r *importReport) readFile(cmd command, format string, limit int) ([]byte, 
 // Both importers prepare fresh offline rows before entering the lock. Simulate
 // trimLocked in the same order, pinning the confirmation to the exact victims
 // and their revisions. Never publish a partial session or evict a waiting row.
-func (e *Engine) applyImport(r *importReport, rows []Exchange, marks []moment, write bool, expected importConfirmation) error {
+func (e *Engine) applyImport(root string, r *importReport, rows []Exchange, marks []moment, write bool, expected importConfirmation) error {
 	weight := 0
 	for i := range rows {
 		weight += rows[i].weight()
@@ -62,42 +62,42 @@ func (e *Engine) applyImport(r *importReport, rows []Exchange, marks []moment, w
 		return errors.New("记录超过 16 MiB 内存上限，请拆分后导入")
 	}
 	r.Count = len(rows)
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	used, count := e.used+weight, len(e.order)+len(rows)
-	var evicted strings.Builder
-	for _, id := range e.order {
-		if count <= rowLimit && used <= byteLimit {
-			break
+	validate := func() error {
+		used, count := e.used+weight, len(e.order)+len(rows)
+		var evicted strings.Builder
+		for _, id := range e.order {
+			if count <= rowLimit && used <= byteLimit {
+				break
+			}
+			x := e.rows[id]
+			if x.Ticket != "" {
+				continue
+			}
+			used -= x.weight()
+			count--
+			r.Evictions++
+			evicted.WriteString(strconv.Quote(id))
+			evicted.WriteString(strconv.FormatInt(x.changedAt, 10))
 		}
-		x := e.rows[id]
-		if x.Ticket != "" {
-			continue
+		if count > rowLimit || used > byteLimit {
+			return errors.New("等待中的断点占用内存，请先处理后再导入")
 		}
-		used -= x.weight()
-		count--
-		r.Evictions++
-		evicted.WriteString(strconv.Quote(id))
-		evicted.WriteString(strconv.FormatInt(x.changedAt, 10))
-	}
-	if count > rowLimit || used > byteLimit {
-		return errors.New("等待中的断点占用内存，请先处理后再导入")
-	}
-	if r.Evictions > 0 {
-		r.Digest = fileDigest([]byte(r.Digest + evicted.String()))
-	}
-	if !write {
+		if r.Evictions > 0 {
+			r.Digest = fileDigest([]byte(r.Digest + evicted.String()))
+		}
+		if write && expected != r.importConfirmation {
+			return errors.New("文件或将被移出的记录已变化，请重新预览")
+		}
 		return nil
 	}
-	if expected != r.importConfirmation {
-		return errors.New("文件或将被移出的记录已变化，请重新预览")
+	if !write {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return validate()
 	}
-	for _, x := range rows {
-		e.putLocked(x)
+	if err := e.importRows(root, rows, marks, validate); err != nil {
+		return err
 	}
 	r.Session = rows[0].Session
-	if len(marks) > 0 {
-		e.moments[r.Session] = marks
-	}
 	return nil
 }

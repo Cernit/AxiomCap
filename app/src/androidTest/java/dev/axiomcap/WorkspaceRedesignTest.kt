@@ -139,11 +139,25 @@ class WorkspaceRedesignTest {
         ui.runOnIdle {
             assertEquals(6, app.viewedRows.size)
             assertTrue(app.viewedRows.all { it.str("Source") == HAR_SOURCE })
-            assertTrue(app.saved.none { it.session == app.filterSession })
+            assertEquals(1, app.saved.count { it.session == app.filterSession })
         }
         Espresso.pressBack()
         tab("已导入").performClick().assertIsSelected()
         waitFor(hasText("HAR 导入", substring = true))
+    }
+
+    @Test fun singleHttpImportIsSeparateFromSessionPreviews() {
+        tab("历史").performClick()
+        tap("导入")
+        label("导入 6 条记录")
+        label("导入单条 HTTP 报文").performScrollTo().performClick()
+        label("选择明文文件").assertIsEnabled()
+        tab("HTTPS").assertIsSelected()
+        tab("HTTP").performClick().assertIsSelected()
+        tap("返回")
+        label("导入 6 条记录").assertIsEnabled()
+        icon("关闭").performClick()
+        ui.onNodeWithText("导入预览").assertDoesNotExist()
     }
 
     @Test fun nativeImportRestoresMessagesMarkersAndVersionsButNeverLiveActions() {
