@@ -52,7 +52,10 @@ class PluginTest {
     }
 
     private fun waitFor(text: String, substring: Boolean = false) {
-        ui.waitUntil(8000) { ui.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(8000) {
+            ui.onAllNodesWithText(text, substring = substring)
+                .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+        }
     }
 
     private fun tap(text: String) {
@@ -65,8 +68,9 @@ class PluginTest {
         tap("已安装")
     }
 
-    private fun install(asset: String): AppPlugin {
-        val raw = app.assets.open("plugins/$asset.axplugin").use { it.boundedBytes() }
+    private fun install(asset: String) = install(app.assets.open("plugins/$asset.axplugin").use { it.boundedBytes() })
+
+    private fun install(raw: ByteArray): AppPlugin {
         val pkg = inspectPlugin(raw).pkg
         pkg.call("install", "Data" to raw.pluginData())
         pkg.call("enable")
@@ -273,6 +277,206 @@ class PluginTest {
         tap("查询参数含疑似凭据")
         waitFor("POST  /graphql")
         ui.onAllNodesWithText("hidden", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun businessTagsFollowTheSwitchOnExistingShopRecords() {
+        tap("历史")
+        tap("导入")
+        tap("导入 6 条记录")
+        waitFor("分析此会话")
+        session = ui.runOnIdle { app.filterSession }
+        ui.onNodeWithText("业务异常 1001").assertDoesNotExist()
+
+        val business = install("business")
+        waitFor("业务成功")
+        waitFor("业务异常 1001")
+        ui.runOnIdle {
+            assertEquals(200, app.viewedRows.single { it.str("Path") == "/v2/cart/preview" }.clientCode())
+            assertEquals(503, app.viewedRows.single { it.isFailure() }.clientCode())
+        }
+        tap("/v2/cart/preview")
+        tap("插件分析")
+        waitFor("每人限购 1 件")
+        waitFor("1001")
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.onNodeWithContentDescription("返回").performClick()
+        waitFor("业务异常 1001")
+
+        business.pkg.call("disable")
+        ui.runOnIdle { app.plugins.refresh() }
+        ui.onNodeWithText("业务异常 1001").assertDoesNotExist()
+        ui.onNodeWithText("业务成功").assertDoesNotExist()
+        tap("/v2/cart/preview")
+        waitFor("请求详情")
+        ui.onNodeWithText("插件分析").assertDoesNotExist()
+    }
+
+    private fun shop() {
+        session = app.readHar(null, app.readHar(null)).getString("Session")
+        runBlocking(Dispatchers.Main) {
+            app.refresh()
+            app.imported(session)
+        }
+        waitFor("分析此会话")
+    }
+
+    @Test
+    fun tagSearchFiltersAndStatisticsUseTheSameRecords() {
+        val business = install("business")
+        shop()
+        tap("业务异常 1001")
+        waitFor("标签 · 业务异常 1001")
+        assertEquals("/v2/cart/preview", app.filteredRows.single().str("Path"))
+        tap("重置")
+        ui.onNodeWithContentDescription("筛选记录").performClick()
+        tap("插件标签")
+        tap("业务成功")
+        tap("业务异常 1001")
+        tap("应用 2 个标签")
+        tap("查看 4 条匹配记录")
+        assertEquals(4, app.filteredRows.size)
+        val preset = FilterPreset("业务", 0, app.filter)
+        assertEquals(preset, FilterPreset.from(Json(preset.toJson().toString())))
+        tap("重置")
+        val quick = ui.onNodeWithContentDescription("搜索当前会话记录")
+        quick.performTextReplacement("业务异常")
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        ui.waitUntil(8000) { app.filteredRows.size == 1 }
+        assertEquals("/v2/cart/preview", app.filteredRows.single().str("Path"))
+        quick.performTextClearance()
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        tap("分析此会话")
+        waitFor("4 / 6 条")
+        tap("标签统计")
+        waitFor("无插件标签")
+        waitFor("50%")
+        tap("业务成功")
+        waitFor("标签 · 业务成功")
+        assertEquals(3, app.filteredRows.size)
+        tap("重置")
+        ui.onNodeWithContentDescription("全文搜索").performClick()
+        tap("插件标签")
+        ui.onNodeWithContentDescription("输入要查找的内容").performTextReplacement("业务异常 [0-9]+")
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        ui.onNodeWithContentDescription("正则表达式").performClick()
+        tap("搜索并筛选")
+        waitFor("搜索「业务异常 [0-9]+」")
+        assertEquals("tags", app.filter.text!!.hits.values.single().field)
+        assertEquals("/v2/cart/preview", app.filteredRows.single().str("Path"))
+        business.pkg.call("disable")
+        ui.runOnIdle { app.plugins.refresh() }
+        waitFor("插件已变更，请重新搜索")
+        assertTrue(app.filteredRows.isEmpty())
+        assertTrue(app.plugins.tagIndex.results.isEmpty())
+        tap("重置")
+        assertEquals(6, app.filteredRows.size)
+    }
+
+    private fun installPostTags(script: String): AppPlugin {
+        val archive = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(archive).use { zip ->
+            fun entry(path: String, value: String) {
+                zip.putNextEntry(java.util.zip.ZipEntry(path))
+                zip.write(value.toByteArray())
+                zip.closeEntry()
+            }
+            entry("manifest.json", """{"id":"test.extra.tags","name":"自定义标签","version":"1.0.0","apiVersion":1,
+                "scope":{"method":"POST"},"contributes":{"annotations":[{"id":"a"},{"id":"b"}]}}""")
+            entry("main.js", script)
+        }
+        return install(archive.toByteArray())
+    }
+
+    @Test
+    fun failedTagsAreNotCountedAsUntaggedOrNegativeMatches() {
+        installPostTags("""
+            axiom.registerAnnotation("a", () => { throw new Error("bad response") })
+            axiom.registerAnnotation("b", () => null)
+        """)
+        shop()
+        runBlocking(Dispatchers.Main) {
+            val result = TextQuery("业务成功", "tags", negative = true).search(app)
+            val index = app.plugins.tagIndex.results
+            val stats = TagStats(app.viewedRows, index)
+            assertEquals(1, stats.failed)
+            assertEquals(5, stats.untagged)
+            assertEquals(1, result.tagFailures)
+            assertEquals(5, result.ids.size)
+            val cart = app.viewedRows.single { it.str("Method") == "POST" }
+            assertFalse(cart.str("ID") in result.ids)
+            assertFalse(TagFilter(tagged = false).matches(index[cart]))
+        }
+    }
+
+    @Test
+    fun customTagsKeepTheirSourceAndCountEachRecordOnce() {
+        val business = install("business")
+        val custom = installPostTags("""
+            axiom.registerAnnotation("a", () => ({text:"业务成功", color:"blue"}))
+            axiom.registerAnnotation("b", () => ({text:"业务成功", color:"green"}))
+        """)
+        shop()
+        runBlocking(Dispatchers.Main) {
+            val index = app.plugins.tagIndex
+            index.scan(app.viewedRows)
+            val stats = TagStats(app.viewedRows, index.results)
+            assertEquals(4, stats.tagged)
+            assertEquals(2, stats.untagged)
+            assertEquals(listOf(3, 1, 1), stats.counts.map { it.count })
+            fun matches(plugin: AppPlugin): List<Json> {
+                val key = TagKey(plugin.pkg.id, "业务成功")
+                return app.viewedRows.filter { TagFilter(setOf(key)).matches(index.results[it]) }
+            }
+            assertEquals(3, matches(business).size)
+            val cart = matches(custom).single()
+            assertEquals("/v2/cart/preview", cart.str("Path"))
+            assertEquals(2, app.viewedRows.count { TagFilter(tagged = false).matches(index.results[it]) })
+            val query = TextQuery("自定义标签", "tags")
+            val preset = FilterPreset("来源", 0, RecordFilter(), query)
+            assertEquals(setOf(cart.str("ID")), preset.applyTo(app).text!!.ids)
+            assertEquals(5, query.copy(negative = true).search(app).ids.size)
+            app.annotate(cart, "red", "备注")
+            index.scan(app.viewedRows)
+            assertFalse(cart in index.results)
+            assertEquals("备注", matches(custom).single().str("Comment"))
+        }
+    }
+
+    @Test
+    fun tagScanIncludesOffscreenRowsBeyondTheOldCacheSize() {
+        val business = install("business")
+        session = java.util.UUID.randomUUID().toString()
+        val rows = org.json.JSONArray()
+        repeat(270) { i ->
+            val body = if (i == 0) """{"code":789}""" else """{"code":0}"""
+            rows.put(json("Session" to session, "ID" to "$session-$i", "At" to 100000L + i,
+                "Path" to "/item/$i", "Host" to "shop.example.test", "Protocol" to "HTTP/1.1",
+                "Method" to "GET", "Code" to 200, "State" to "已完成",
+                "Request" to json("Method" to "GET", "URL" to "https://shop.example.test/item/$i"),
+                "Response" to json("Body" to body.toByteArray().pluginData(), "Code" to 200)))
+        }
+        val file = java.io.File.createTempFile("tags", ".json", ui.activity.cacheDir)
+        try {
+            file.writeText(json("Version" to 1, "Rows" to rows).toString())
+            Bridge.invoke("open", "Path" to file.path)
+        } finally { file.delete() }
+        runBlocking(Dispatchers.Main) {
+            app.refresh()
+            app.imported(session)
+            app.filter = RecordFilter(query = "业务异常")
+        }
+        waitFor("业务异常 789")
+        ui.runOnIdle {
+            assertEquals("/item/0", app.filteredRows.single().str("Path"))
+            val results = app.plugins.tagIndex.results
+            val stats = TagStats(app.viewedRows, results)
+            assertEquals(270, stats.tagged)
+            assertEquals(listOf(269, 1), stats.counts.map { it.count })
+            val key = TagKey(business.pkg.id, "业务成功")
+            app.filter = RecordFilter(tags = TagFilter(setOf(key)))
+            assertEquals(269, app.filteredRows.size)
+        }
     }
 
     @Test

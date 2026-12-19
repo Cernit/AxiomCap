@@ -16,6 +16,9 @@ import (
 type searchOptions struct {
 	Term, Scope          string
 	Regex, CaseSensitive bool
+	// Supplied only for a tag-aware search. This ephemeral snapshot is never
+	// attached to the exchanges or persisted with an archive.
+	Tags map[string][]string
 }
 
 // Return at most one bounded excerpt per record. The Android list can then
@@ -37,7 +40,7 @@ type searchResult struct {
 
 func (o searchOptions) compile() (*regexp.Regexp, error) {
 	switch o.Scope {
-	case "all", "request", "response", "headers", "requestBody", "responseBody", "messages", "comment":
+	case "all", "request", "response", "headers", "requestBody", "responseBody", "messages", "comment", "tags":
 	default:
 		return nil, errors.New("请选择搜索范围")
 	}
@@ -77,6 +80,10 @@ func (e *Engine) search(session string, o searchOptions) (searchResult, error) {
 	rows := make([]Exchange, 0, len(e.order))
 	for _, id := range e.order {
 		if x := e.rows[id]; x.Session == session {
+			// Do not treat arrivals after the tag scan as untagged in a negative search.
+			if _, ok := o.Tags[id]; o.Tags != nil && !ok && (o.Scope == "tags" || o.Scope == "all") {
+				continue
+			}
 			rows = append(rows, x)
 		}
 	}
@@ -86,7 +93,7 @@ func (e *Engine) search(session string, o searchOptions) (searchResult, error) {
 		if x.Partial {
 			out.Partial++
 		}
-		if hit := findInExchange(x, o.Scope, pattern); hit != nil {
+		if hit := findInExchange(x, o.Scope, pattern, o.Tags[x.ID]); hit != nil {
 			out.Matches = append(out.Matches, *hit)
 		} else {
 			// Negative search must exclude rows that arrived after this snapshot.
@@ -128,7 +135,7 @@ func maskedHeader(name string) bool {
 	return false
 }
 
-func findInExchange(x Exchange, scope string, pattern *regexp.Regexp) *searchHit {
+func findInExchange(x Exchange, scope string, pattern *regexp.Regexp, tags []string) *searchHit {
 	var hit *searchHit
 	find := func(area string, tab int, s string) bool {
 		if s == "" {
@@ -142,6 +149,17 @@ func findInExchange(x Exchange, scope string, pattern *regexp.Regexp) *searchHit
 	}
 	text := func(area string, tab int, b []byte) bool {
 		return len(b) > 0 && !bytes.ContainsRune(b, 0) && utf8.Valid(b) && find(area, tab, string(b))
+	}
+	if scope == "tags" || scope == "all" {
+		for _, tag := range tags {
+			if find("插件标签", 0, tag) {
+				hit.Field = "tags"
+				return hit
+			}
+		}
+		if scope == "tags" {
+			return nil
+		}
 	}
 	if scope == "all" || scope == "comment" {
 		if find("备注", 0, x.Comment) {

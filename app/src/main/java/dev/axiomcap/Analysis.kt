@@ -189,6 +189,7 @@ private fun Overview(nav: WorkspaceNavigator, rows: List<Json>, select: (Analysi
         items(ranked.take(2), key = { it.str("ID") }) { row ->
             LatencyRow(row, ranked.first().optLong("Duration")) { app.openOrdered(row, ranked, 2) }
         }
+        if (app.plugins.tagIndex.enabled) item { TagOverview(nav, rows) }
         item {
             Section("排查问题")
             GroupCard {

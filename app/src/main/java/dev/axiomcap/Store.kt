@@ -410,8 +410,21 @@ class CapApp : Application() {
         if (retained == null) viewedRows else viewedRows.filter { it.str("ID") in retained }
     }
     val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
-        filter.effective.select(visibleSource, category, analysisSettings.scope.matcher(), inlineResults?.ids.orEmpty())
+        val criteria = filter.effective
+        criteria.select(visibleSource, category, analysisSettings.scope.matcher(), inlineResults?.ids.orEmpty(),
+            if (criteria.usesTags) plugins.tagIndex.results else emptyMap())
     }
+    internal fun invalidateTagSearches() {
+        filters.toMap().forEach { (id, filter) ->
+            val text = filter.text ?: return@forEach
+            if (text.query.scope == "tags" || text.hits.values.any { it.field == "tags" } ||
+                text.query.scope == "all" && text.query.negative) {
+                // Keep the criterion without widening a filtered export or retaining revoked text.
+                filters[id] = filter.copy(text = TextResults(text.query, emptyMap(), 0, 0, stale = true))
+            }
+        }
+    }
+
     val breakpointHistory by derivedStateOf(structuralEqualityPolicy()) {
         rows.filter { x -> !x.ticket() && x.hits().any { it.isBreakpoint() } }
     }
@@ -819,7 +832,7 @@ class CapApp : Application() {
         if (update != null && update.rev > rev) {
             rev = update.rev
             rows = update.rows
-            plugins.retainTags(rows)
+            plugins.tagIndex.retain(rows)
             if (moments.isNotEmpty()) {
                 val alive = rows.mapTo(hashSetOf(session)) { it.str("Session") }
                 moments.keys.toList().filterNot { it in alive }.forEach { moments.remove(it) }

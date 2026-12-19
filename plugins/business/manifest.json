@@ -1,10 +1,10 @@
 {
   "id": "dev.axiomcap.business",
   "name": "业务状态码",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "apiVersion": 1,
   "author": "AxiomCap",
-  "description": "识别 HTTP 200 中的业务错误。可自定义状态码字段和成功值，列表显示彩色标签。",
+  "description": "默认读取原始 JSON 响应的顶层 code。0 标为「业务成功」，其他业务码标为「业务异常」，HTTP 状态不变。启用后可从「历史 → 导入」试用商城示例。",
   "settings": [
     {"id":"field","title":"顶层状态码字段","type":"text","default":"code"},
     {"id":"success","title":"成功值","type":"text","default":"0"},

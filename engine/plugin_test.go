@@ -182,6 +182,43 @@ func TestPluginHooksAndLifecycle(t *testing.T) {
 	}
 }
 
+func TestBusinessPluginExplainsMissingTags(t *testing.T) {
+	e := newEngine()
+	c := installTestPlugin(t, e, bundled(t, "business"))
+	c.Action = "settings"
+	c.Plugin.Values = map[string]any{"field": "status", "success": "200", "showOK": false}
+	pluginCall(t, e, c)
+	c.Action, c.Plugin.Values = "enable", nil
+	pluginCall(t, e, c)
+	c.Action, c.Session, c.Token = "run", "session", "id"
+	for _, tc := range []struct {
+		response    *Message
+		tag, detail string
+	}{
+		{nil, "", "没有原始响应"},
+		{&Message{Partial: true}, "", "原始响应不完整"},
+		{&Message{Body: []byte{0xff}}, "", "读取为文本"},
+		{&Message{}, "", "正文为空"},
+		{&Message{Body: []byte("ok")}, "", "不是有效的 JSON"},
+		{&Message{Body: []byte(`[]`)}, "", "JSON 对象"},
+		{&Message{Body: []byte(`{"code":0,"data":{"status":200}}`)}, "", "顶层没有「status」"},
+		{&Message{Body: []byte(`{"status":false}`)}, "", "数字或字符串"},
+		{&Message{Body: []byte(`{"status":200}`)}, "", "已关闭「标记成功响应」"},
+		{&Message{Body: []byte(`{"status":"E1","msg":"sold out"}`)}, "业务异常 E1", "sold out"},
+	} {
+		e.put(Exchange{Summary: Summary{ID: c.Token, Session: c.Session}, Response: tc.response})
+		c.Plugin.Kind, c.Plugin.Key = "annotations", "status"
+		var tag struct{ Text string }
+		if raw := pluginCall(t, e, c); json.Unmarshal([]byte(raw), &tag) != nil || tag.Text != tc.tag {
+			t.Errorf("%s: unexpected tag %s", tc.detail, raw)
+		}
+		c.Plugin.Kind, c.Plugin.Key = "inspectors", "detail"
+		if panel := pluginCall(t, e, c); !strings.Contains(panel, tc.detail) {
+			t.Errorf("expected %s in %s", tc.detail, panel)
+		}
+	}
+}
+
 func TestPluginReadScopesAndPersistence(t *testing.T) {
 	manifest := `{"id":"test.analysis","name":"Analyzer","version":"1.0.0","apiVersion":1,
 	"permissions":["session.read","response.body.read","request.headers.read","storage"],

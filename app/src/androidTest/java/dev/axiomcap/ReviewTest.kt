@@ -214,7 +214,8 @@ class ReviewTest {
         val raw = preset.toJson().toString()
         assertFalse(raw.contains(session))
         assertEquals(preset, FilterPreset.from(Json(raw)))
-        assertEquals(pathB, preset.applyTo(session).select(app.viewedRows, 1).single().str("Path"))
+        val applied = runBlocking(Dispatchers.Main) { preset.applyTo(app) }
+        assertEquals(pathB, applied.select(app.viewedRows, 1).single().str("Path"))
         ui.onNodeWithContentDescription("全文搜索").performClick()
         tap("响应正文")
         ui.onNodeWithContentDescription("输入要查找的内容").performTextReplacement("value\":1")

@@ -13,6 +13,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
+import org.json.JSONArray
 
 private val scopes = linkedMapOf(
     "all" to "全部",
@@ -23,6 +24,7 @@ private val scopes = linkedMapOf(
     "responseBody" to "响应正文",
     "messages" to "消息",
     "comment" to "备注",
+    "tags" to "插件标签",
 )
 
 data class TextHit(
@@ -43,12 +45,48 @@ data class TextQuery(
     val regex: Boolean = false,
     val negative: Boolean = false,
 ) {
-    fun search(session: String): TextResults {
+    suspend fun search(app: CapApp): TextResults {
+        val session = app.viewedSession
+        val index = app.plugins.tagIndex
+        val readTags = scope == "all" || scope == "tags"
+        if (scope == "tags") require(index.enabled) { "请先启用提供标签的插件" }
+        val rows = if (readTags && index.enabled) app.viewedRows else null
+        if (rows != null) index.scan(rows)
+        val indexed = index.results
+        val result = withContext(Dispatchers.Default) {
+            var failures = 0
+            val tags = rows?.let {
+                val snapshot = json()
+                for (row in it) {
+                    val entry = indexed[row] ?: continue
+                    if (entry.failed) {
+                        failures++
+                        // A failed plugin could have matched. Never report a definite non-match.
+                        if (negative) continue
+                    }
+                    val texts = entry.labels.map { tag -> tag.key.text }
+                    val sources = entry.labels.map { tag -> tag.source }
+                    snapshot.put(row.str("ID"), JSONArray((texts + sources).distinct()))
+                }
+                snapshot
+            }
+            search(session, tags, failures)
+        }
+        check(session == app.viewedSession && (!readTags || index === app.plugins.tagIndex)) {
+            "会话或插件已变更，请重新搜索"
+        }
+        return result
+    }
+
+    fun search(session: String) = search(session, null, 0)
+
+    private fun search(session: String, tags: Json?, failures: Int): TextResults {
         val args = json(
             "Term" to term,
             "Scope" to scope,
             "CaseSensitive" to caseSensitive,
             "Regex" to regex,
+            "Tags" to tags,
         )
         val reply = Bridge.invoke("search", "Session" to session, "Search" to args)
         val hits = reply.getJSONArray("Matches").objects().associate {
@@ -58,7 +96,8 @@ data class TextQuery(
             )
         }
         val ids = if (negative) reply.optJSONArray("Unmatched").strings() else hits.keys
-        return TextResults(this, if (negative) emptyMap() else hits, reply.optInt("Count"), reply.optInt("Partial"), ids)
+        return TextResults(this, if (negative) emptyMap() else hits, reply.optInt("Count"), reply.optInt("Partial"),
+            ids, tagFailures = failures)
     }
 }
 
@@ -69,11 +108,13 @@ class TextResults(
     val scanned: Int,
     val partial: Int,
     val ids: Set<String> = hits.keys,
+    val stale: Boolean = false,
+    val tagFailures: Int = 0,
 ) {
     fun retained(ids: Set<String>): TextResults {
         if (this.ids.all { it in ids }) return this
         val remaining = hits.filterKeys { it in ids }
-        return TextResults(query, remaining, scanned, partial, this.ids.intersect(ids))
+        return TextResults(query, remaining, scanned, partial, this.ids.intersect(ids), stale, tagFailures)
     }
 }
 
@@ -102,7 +143,7 @@ fun SearchExcerpt(hit: TextHit) {
 
 @Composable
 fun TextSearchSheet(
-    session: String,
+    app: CapApp,
     current: TextResults?,
     close: () -> Unit,
     apply: (TextResults?) -> Unit,
@@ -126,7 +167,7 @@ fun TextSearchSheet(
                 busy = true
                 scope.launch {
                     try {
-                        val result = withContext(Dispatchers.Default) { query.search(session) }
+                        val result = query.search(app)
                         if (query == q) apply(result)
                     } catch (e: CancellationException) {
                         throw e
@@ -145,7 +186,9 @@ fun TextSearchSheet(
         }
         Section("搜索范围")
         Column(Modifier.gutter(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            scopes.entries.chunked(4).forEach { group ->
+            val showTags = app.plugins.tagIndex.enabled || q.scope == "tags"
+            val choices = scopes.entries.filter { it.key != "tags" || showTags }
+            choices.chunked(if (showTags) 3 else 4).forEach { group ->
                 HLine(space = 7) {
                     group.forEach { (key, label) ->
                         Act(
@@ -164,6 +207,7 @@ fun TextSearchSheet(
             Label("正则表达式", Modifier.weight(1f))
             Toggle(q.regex, "正则表达式") { q = q.copy(regex = it) }
         }
+        if (q.scope == "tags") Note("搜索已启用插件生成的标签文字和来源插件名称。")
         if (q.regex) Note("使用 RE2 语法，不支持环视或反向引用。")
         Section("排除匹配记录") { Toggle(q.negative, "排除匹配记录") { q = q.copy(negative = it) } }
         if (q.negative) Note("只显示本次检索未命中的记录，也包含没有可读内容的记录。")

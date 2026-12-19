@@ -405,6 +405,9 @@ internal fun RecordList(nav: WorkspaceNavigator) {
     }
     val list = key(current) { rememberLazyListState() }
     val query = criteria.query.trim()
+    val indexed = sessionTags(app, source, criteria.usesTags)
+    val tagging = criteria.usesTags && app.plugins.tagIndex.enabled && source.any { it !in indexed }
+    val failedTags = if (indexed.isEmpty()) 0 else source.count { indexed[it]?.failed == true }
     var searching by remember(current, query) { mutableStateOf(query.isNotEmpty()) }
     // Search only the visible session, off the UI thread. Conflate revisions so that a busy
     // capture cannot keep cancelling an expensive scan of the bodies.
@@ -456,7 +459,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
         val search: @Composable () -> Unit = {
             HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp), 5) {
                 Search(
-                    app.filter.query, "搜索域名、路径或正文", Modifier.weight(1f),
+                    app.filter.query, "搜索域名、路径、标签或正文", Modifier.weight(1f),
                     description = "搜索当前会话记录", leadingAction = { nav.push(WorkspacePage.SEARCH) },
                 ) {
                     if (it.codePointCount(0, it.length) <= 256) {
@@ -494,16 +497,25 @@ internal fun RecordList(nav: WorkspaceNavigator) {
             }
         }
         if (app.filter.copy(query = "") != RecordFilter()) FilterSummary(nav, matches.size)
+        if (tagging) LinearProgressIndicator(Modifier.fillMaxWidth())
         val multi = (!history && app.currentSetup.target.isEmpty()) || remember(rows) {
             val first = rows.firstOrNull { it.str("Parent").isEmpty() }?.str("App")
             rows.any { it.str("Parent").isEmpty() && it.str("App") != first }
         }
         val quick = app.inlineResults
         LazyColumn(Modifier.fillMaxSize(), state = list) {
-            item(key = "notices") { ListNotices(nav, rows) }
-            if (matches.isEmpty()) item {
-                if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else NoRecords(nav)
+            item(key = "notices") {
+                ListNotices(nav, rows)
+                val search = criteria.text
+                val errors = maxOf(failedTags, search?.tagFailures ?: 0)
+                if (errors > 0) {
+                    if (search != null && search.query.negative && search.tagFailures > 0)
+                        Note("排除搜索已跳过 ${search.tagFailures} 条标签读取失败的记录。", true)
+                    else Note("$errors 条记录的插件标签读取失败，结果可能不完整。", true)
+                }
+            }
+            if (matches.isEmpty() && !tagging) item {
+                if (searching) LinearProgressIndicator(Modifier.fillMaxWidth()) else NoRecords(nav)
             }
             itemsIndexed(matches, key = { _, row -> row.str("ID") }, contentType = { _, _ -> "traffic" }) { i, row ->
                 marks[i]?.forEach { MomentLine(it) { nav.push(WorkspacePage.MARKS) } }
@@ -604,6 +616,10 @@ private fun NoRecords(nav: WorkspaceNavigator) {
     }
     val setup = app.currentSetup
     val cleared = app.filter.since > 0
+    val tags = app.filter.effective.tags
+    val unavailable = tags != null && app.plugins.tagIndex.actions.none { action ->
+        tags.keys.isEmpty() || tags.keys.any { it.pluginId == action.plugin.pkg.id }
+    }
     Empty(
         if (waiting) Glyph.Activity else Glyph.SearchX,
         when {
@@ -615,6 +631,7 @@ private fun NoRecords(nav: WorkspaceNavigator) {
             waiting && setup.managed -> "已启动 eCapture 旁路抓包。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原的请求，只读模式不触发断点。"
             waiting && !setup.capabilities.controlsTraffic -> "已连接本机 eCapture。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原且符合应用范围的请求。"
             waiting -> "在 ${setup.displayName()} 中发起请求即可。\n切换应用后，抓包会在后台继续。"
+            unavailable -> "请启用提供所选标签的插件，或清除标签筛选。"
             cleared -> "之前的记录仍保留在本次会话中。"
             else -> "试试其他关键词或清除筛选。"
         },

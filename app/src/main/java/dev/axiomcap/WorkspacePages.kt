@@ -59,6 +59,9 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.GUIDE ->
                 CaptureMethodGuide(app.methodSetup.capabilities, app.debug, app.rootCoverage, nav::back)
             WorkspacePage.FILTER -> FilterPage(app, nav::back)
+            WorkspacePage.TAGS -> TagPage(app, app.viewedRows, null, nav::back, statistics = true) {
+                nav.list(RecordFilter(tags = it))
+            }
             WorkspacePage.SELECT -> SelectRecords(app, nav::back)
             WorkspacePage.SITES -> SiteMapPage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.CHECKS -> PassivePage(app, nav::back, nav.finding)
@@ -112,7 +115,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         WorkspacePage.CERTIFICATE -> CertificateSheet(app, close)
         WorkspacePage.OPTIONS -> CaptureOptions(nav, close)
         WorkspacePage.IMPORT -> ImportSheet(app) { nav.reset() }
-        WorkspacePage.SEARCH -> TextSearchSheet(app.viewedSession, app.filter.text, close) {
+        WorkspacePage.SEARCH -> TextSearchSheet(app, app.filter.text, close) {
             app.filter = app.filter.copy(text = it, paused = false)
             close()
         }

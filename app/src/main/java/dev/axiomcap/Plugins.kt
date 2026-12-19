@@ -158,7 +158,11 @@ internal class PluginManager(private val app: CapApp) {
         items = list.getJSONArray("Items").objects().map(::AppPlugin)
         loaded = true
         app.syncPluginOrder()
-        tags.evictAll()
+        val annotations = actions.filter { it.kind == "annotations" }
+        if (annotations.signature() != tagIndex.actions.signature()) {
+            tagIndex = PluginTagIndex(app, annotations, tagQueue)
+            app.invalidateTagSearches()
+        }
     }
 
     private var opening: Job? = null
@@ -223,37 +227,86 @@ internal class PluginManager(private val app: CapApp) {
         }
     }
 
-    // Only visible rows request tags. Limit background work even when a
-    // fling composes many rows. Never save tags into the user's annotations.
-    private val queue = Semaphore(1)
-    private val tags = android.util.LruCache<Json, List<PluginTag>>(256)
-    fun retainTags(rows: List<Json>) {
-        if (tags.size() == 0) return
-        val kept = rows.toHashSet()
-        tags.snapshot().keys.filterNot { it in kept }.forEach { tags.remove(it) }
-    }
+    private val tagQueue = Semaphore(1)
+    var tagIndex by mutableStateOf(PluginTagIndex(app, emptyList(), tagQueue))
+        private set
 
-    suspend fun tags(row: Json, extensions: List<PluginAction>): List<PluginTag> {
-        val generation = items
-        tags.get(row)?.let { return it }
-        val result = queue.withPermit {
-            withContext(Dispatchers.Default) {
-                extensions.mapNotNull { action ->
-                    ensureActive()
-                    try {
-                        val t = action.run(row.str("Session"), row.str("ID"))
-                        if (t.str("Text").isEmpty()) null else PluginTag(t.str("Text"), t.str("Color"), action.plugin.pkg.name)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null // Failures appear in the plugin's own bounded run history.
-                    }
-                }
-            }
-        }
-        if (generation === items && row in app.rows) tags.put(row, result)
-        return result
+    private fun List<PluginAction>.signature() = map {
+        listOf(it.key, it.plugin.pkg.digest, it.plugin.scope.toString(), it.plugin.values.toString())
     }
 }
 
-internal data class PluginTag(val text: String, val color: String, val source: String)
+data class TagKey(val pluginId: String, val text: String)
+data class PluginTag(val key: TagKey, val color: String, val source: String) {
+    fun matches(term: String) = key.text.contains(term, true) || source.contains(term, true)
+}
+data class RowTags(val labels: List<PluginTag>, val failed: Boolean = false)
+
+// Indexed by immutable summary identity, not just ID: a completed response replaces its
+// pending row. The cache is bounded by the engine's retained rows and never serialized.
+internal class PluginTagIndex(
+    private val app: CapApp,
+    val actions: List<PluginAction>,
+    private val queue: Semaphore,
+) {
+    private val cache = mutableStateMapOf<Json, RowTags>()
+    val results get() = cache.toMap()
+    val enabled get() = actions.isNotEmpty()
+
+    fun retain(rows: List<Json>) {
+        if (cache.isNotEmpty()) cache.keys.retainAll(rows.toHashSet())
+    }
+
+    suspend fun get(row: Json): RowTags? {
+        cache[row]?.let { return it }
+        scan(listOf(row))
+        return cache[row]
+    }
+
+    // Share one queue with visible rows. Publish small batches so a full scan doesn't
+    // require a round trip through the Compose dispatcher for every record.
+    suspend fun scan(rows: List<Json>) {
+        if (!enabled) return
+        val pending = rows.filterNot { it in cache }.iterator()
+        while (pending.hasNext()) {
+            queue.withPermit {
+                if (app.plugins.tagIndex !== this) return
+                val indexed = results
+                val retained = app.rows
+                val batch = withContext(Dispatchers.Default) {
+                    val collected = mutableMapOf<Json, RowTags>()
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 32
+                    while (pending.hasNext()) {
+                        val row = pending.next()
+                        if (row in indexed || row !in retained) continue
+                        collected[row] = evaluate(row)
+                        if (collected.size >= 12 || android.os.SystemClock.elapsedRealtime() >= deadline) break
+                    }
+                    collected
+                }
+                if (app.plugins.tagIndex !== this) return
+                cache.putAll(batch.filterKeys { it in app.rows })
+            }
+        }
+    }
+
+    private suspend fun evaluate(row: Json): RowTags {
+        var failed = false
+        val labels = actions.mapNotNull { action ->
+            currentCoroutineContext().ensureActive()
+            if (!action.plugin.matches(row)) return@mapNotNull null
+            try {
+                val t = action.run(row.str("Session"), row.str("ID"))
+                val pkg = action.plugin.pkg
+                val text = t.str("Text")
+                if (text.isEmpty()) null else PluginTag(TagKey(pkg.id, text), t.str("Color"), pkg.name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed = true
+                null
+            }
+        }
+        return RowTags(labels.distinctBy { it.key }, failed)
+    }
+}

@@ -33,6 +33,11 @@ internal data class FilterPreset(
             "Content" to content, "Breakpoint" to breakpoint, "Annotation" to annotation, "Mime" to mime,
             "Order" to order.name, "Scope" to inScope, "Response" to withResponse,
             "Parameters" to withParameters, "Static" to hideStatic, "Millis" to minMillis, "Bytes" to minBytes,
+            "Tags" to tags?.let { filter ->
+                json("Tagged" to filter.tagged, "Keys" to JSONArray(filter.keys.map {
+                    json("Plugin" to it.pluginId, "Text" to it.text)
+                }))
+            },
             "Site" to site?.let { json("Origin" to it.origin, "Method" to it.method, "Path" to it.path) },
             "Text" to search?.let {
                 json("Term" to it.term, "Field" to it.scope, "Case" to it.caseSensitive,
@@ -41,7 +46,7 @@ internal data class FilterPreset(
         )
     }
 
-    fun applyTo(session: String) = criteria.copy(text = search?.search(session))
+    suspend fun applyTo(app: CapApp) = criteria.copy(text = search?.search(app))
 
     companion object {
         fun from(j: Json) = FilterPreset(
@@ -55,6 +60,10 @@ internal data class FilterPreset(
                 order = RowOrder.valueOf(j.str("Order")), inScope = j.optBoolean("Scope"),
                 withResponse = j.optBoolean("Response"), withParameters = j.optBoolean("Parameters"),
                 hideStatic = j.optBoolean("Static"), minMillis = j.optLong("Millis"), minBytes = j.optLong("Bytes"),
+                tags = j.optJSONObject("Tags")?.let { t ->
+                    TagFilter(t.getJSONArray("Keys").objects().map { TagKey(it.getString("Plugin"), it.getString("Text")) }.toSet(),
+                        t.getBoolean("Tagged"))
+                },
                 site = j.optJSONObject("Site")?.let { SiteScope(it.str("Origin"), it.str("Method"), it.str("Path")) },
             ),
             j.optJSONObject("Text")?.let {
@@ -118,6 +127,7 @@ internal fun PresetSheet(
         Entry(name, Modifier.fillMaxWidth().gutter(), "预设名称", mono = false) { if (it.length <= 32) name = it }
         if (duplicate) Note("已有同名预设，请换一个名称。", true)
         Note("分类、条件、排序和搜索词会保存在本机。使用时在当前会话重新检索，目标范围沿用最新规则。")
+        if (criteria.tags?.keys?.isNotEmpty() == true) Note("预设会保存选中的标签文字和来源插件 ID。标签可能包含业务数据。")
         if (criteria.since > 0) Note("当前会话的时间标记范围不保存到预设。")
         if (presets.isNotEmpty()) Section("选择预设", "选择后可继续调整")
         presets.forEach { preset ->
@@ -125,7 +135,8 @@ internal fun PresetSheet(
                 busy = true
                 scope.launch {
                     try {
-                        val filter = withContext(Dispatchers.Default) { preset.applyTo(session) }
+                        val filter = preset.applyTo(app)
+                        if (app.viewedSession != session) return@launch
                         apply(filter, preset.category)
                     } catch (e: CancellationException) {
                         throw e
