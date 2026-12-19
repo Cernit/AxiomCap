@@ -34,6 +34,7 @@ internal data class MessageFilter(
 
 @Composable
 internal fun SessionSubset(app: CapApp, all: Boolean, select: (Boolean) -> Unit) {
+    sessionTags(app, app.visibleSource, !all && app.filter.effective.usesTags)
     if (app.filter.effective != RecordFilter() || app.category != 0) {
         Gap(8)
         Box(Modifier.gutter()) {

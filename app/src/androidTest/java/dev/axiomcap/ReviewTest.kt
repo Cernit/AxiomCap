@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
 class ReviewTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
     private val app get() = ui.activity.application as CapApp
-    private val session = UUID.randomUUID().toString()
+    private val session = UUID.randomUUID().toString().replace("-", "").take(24)
     private val now = System.currentTimeMillis()
     private lateinit var previousScope: TargetScope
     private lateinit var previousPresets: List<FilterPreset>
@@ -214,7 +214,8 @@ class ReviewTest {
         val raw = preset.toJson().toString()
         assertFalse(raw.contains(session))
         assertEquals(preset, FilterPreset.from(Json(raw)))
-        assertEquals(pathB, preset.applyTo(session).select(app.viewedRows, 1).single().str("Path"))
+        val applied = runBlocking(Dispatchers.Main) { preset.applyTo(app) }
+        assertEquals(pathB, applied.select(app.viewedRows, 1).single().str("Path"))
         ui.onNodeWithContentDescription("全文搜索").performClick()
         tap("响应正文")
         ui.onNodeWithContentDescription("输入要查找的内容").performTextReplacement("value\":1")
@@ -642,7 +643,7 @@ class ReviewTest {
         val selection = JSONArray(app.filteredRows.map { it.str("ID") })
         val options = json("IDs" to selection, "IncludeQuery" to true, "IncludeBodies" to true)
         val preview = Bridge.invoke("previewHAR", "Session" to session, "HAR" to options)
-        val bytes = harBytes(json("Session" to session, "HAR" to options.put("Digest", preview.str("Digest"))))
+        val bytes = sessionBytes(SessionFormat.HAR, json("Session" to session, "HAR" to options.put("Digest", preview.str("Digest"))))
         val entry = Json(String(bytes)).getJSONObject("log").getJSONArray("entries").objects().single()
         assertEquals("https://api.example.test$pathB", entry.getJSONObject("request").str("url"))
         assertEquals(503, entry.getJSONObject("response").optInt("status"))
@@ -651,10 +652,10 @@ class ReviewTest {
         try {
             file.writeBytes(bytes)
             val uri = android.net.Uri.fromFile(file)
-            val inspection = app.readHar(uri)
+            val inspection = app.readSessionFile(SessionFormat.HAR, uri)
             assertEquals(1, inspection.optInt("Count"))
             assertTrue(inspection.str("Session").isEmpty())
-            val result = app.readHar(uri, inspection)
+            val result = app.readSessionFile(SessionFormat.HAR, uri, inspection)
             imported = result.getString("Session")
             sync {
                 app.refresh()

@@ -65,6 +65,8 @@ func (e *Engine) annotate(session, id, highlight, comment string) error {
 		e.rows[id] = x
 		if x.Session == e.session && e.cfg.Mode == "debug" {
 			e.writeRecordLocked(x)
+		} else {
+			e.queueChangeLocked(x)
 		}
 	}
 	return nil
@@ -98,6 +100,8 @@ func (e *Engine) markRecords(session string, ids []string, highlight string) (in
 		e.rows[id] = x
 		if x.Session == e.session && e.cfg.Mode == "debug" {
 			e.writeRecordLocked(x)
+		} else {
+			e.queueChangeLocked(x)
 		}
 	}
 	return changed, nil

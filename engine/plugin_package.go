@@ -313,12 +313,29 @@ func (m *pluginManifest) validate(files map[string]string) error {
 // Reject ambiguous, recursive or trailing input before parsing any untrusted
 // JSON that will cross JNI. Android's JSONObject parser is recursive.
 func strictJSON(data []byte, target any) error {
+	if err := checkJSON(data, 0); err != nil {
+		return err
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	return d.Decode(target)
+}
+
+// A byte limit alone does not bound the allocation for a decoded array of
+// large structs filled with empty objects. Larger session files also bound
+// each container and the total number of values before typed decoding.
+func checkJSON(data []byte, maxItems int) error {
 	if !utf8.Valid(data) {
 		return errors.New("请使用 UTF-8 编码")
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
+	values := 0
 	var scan func(int) error
 	scan = func(depth int) error {
+		values++
+		if maxItems > 0 && values > 512<<10 {
+			return errors.New("JSON 字段过多")
+		}
 		if depth > 32 {
 			return errors.New("JSON 层级过深")
 		}
@@ -328,7 +345,10 @@ func strictJSON(data []byte, target any) error {
 		}
 		if token == json.Delim('{') || token == json.Delim('[') {
 			keys := map[string]bool{}
-			for d.More() {
+			for i := 0; d.More(); i++ {
+				if maxItems > 0 && i >= maxItems {
+					return errors.New("JSON 列表或对象过大")
+				}
 				if token == json.Delim('{') {
 					k, err := d.Token()
 					if err != nil {
@@ -354,9 +374,7 @@ func strictJSON(data []byte, target any) error {
 	if _, err := d.Token(); err != io.EOF {
 		return errors.New("多余的 JSON 内容")
 	}
-	d = json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	return d.Decode(target)
+	return nil
 }
 
 // Never extract an archive to disk. Both compressed and actual expanded

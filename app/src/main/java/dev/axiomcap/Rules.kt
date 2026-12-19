@@ -679,7 +679,7 @@ private fun ScopePreview(app: CapApp, rule: Json) {
             .filter {
                 it.str("Session") == app.viewedSession &&
                     it.str("Parent") == "" &&
-                    it.str("Source") != "离线明文" &&
+                    it.str("Source") != "离线明文" && it.str("Source") != JSON_SOURCE &&
                     it.str("Path") != ""
             }
             .distinctBy {

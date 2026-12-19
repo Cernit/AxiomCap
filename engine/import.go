@@ -33,7 +33,7 @@ func decodedVersion(major, minor int, scheme string) bool {
 
 // importHTTP accepts one decoded HTTP exchange, never an active socket.
 // Its timestamp is the import time. No app identity or network endpoint is inferred.
-func (e *Engine) importHTTP(data []byte, scheme string) (any, error) {
+func (e *Engine) importHTTP(data []byte, scheme string, store ...string) (any, error) {
 	if len(data) == 0 || len(data) > 1<<20 {
 		return nil, fmt.Errorf("样本不能为空或超过 1 MiB")
 	}
@@ -91,14 +91,27 @@ func (e *Engine) importHTTP(data []byte, scheme string) (any, error) {
 			x.State = "已还原"
 		}
 	}
-	e.mu.Lock()
-	e.putLocked(x)
-	e.mu.Unlock()
+	var root string
+	if len(store) > 0 {
+		root = store[0]
+	}
+	if err := e.importRows(root, []Exchange{x}, nil, nil); err != nil {
+		return nil, err
+	}
 	return map[string]string{"Session": x.Session, "ID": x.ID}, nil
 }
 func sampleBody(body io.ReadCloser, m *Message) *Message {
+	result, _ := readSample(body, m, nil)
+	return result
+}
+
+// A limited preview is distinct from an incomplete source. An observer
+// may supply a complete body that is larger than the in-memory preview.
+func readSample(body io.ReadCloser, m *Message, tail *bodyTail) (*Message, bool) {
 	defer body.Close()
-	var p preview
+	p := preview{tail: tail}
 	_, err := io.Copy(&p, body)
-	return p.finish(m, err != nil || strings.EqualFold(m.Headers.Get("Connection"), "upgrade"))
+	tail.flush()
+	failed := err != nil || strings.EqualFold(m.Headers.Get("Connection"), "upgrade")
+	return p.finish(m, failed), failed
 }

@@ -56,13 +56,17 @@ data class RecordFilter(
     val paused: Boolean = false,
     val since: Long = 0L,
     val until: Long = 0L,
+    val tags: TagFilter? = null,
 ) {
     private val term = query.trim()
+    val usesTags get() = tags != null || term.isNotEmpty()
     val effective get() = if (paused) RecordFilter() else this
 
     val label: String
         get() = when {
             paused -> "筛选已暂停"
+            text?.stale == true -> "插件已变更，请重新搜索"
+            tags != null -> tags.label
             since > 0 -> stamp(since) + if (until > 0) " – " + stamp(until) else " 之后"
             text != null -> (if (text.query.negative) "排除" else "搜索") + "「${text.query.term}」"
             site != null -> site.label
@@ -75,9 +79,9 @@ data class RecordFilter(
         }
 
     fun select(rows: List<Json>, category: Int, included: (Json) -> Boolean = { false },
-        inlineHits: Set<String> = emptySet()): List<Json> {
+        inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap()): List<Json> {
         if (category == 0 && this == RecordFilter()) return rows
-        val selected = rows.filter { matches(it, category, included, inlineHits) }
+        val selected = rows.filter { matches(it, category, included, inlineHits, indexed) }
         return when (order) {
             RowOrder.NEWEST -> selected
             RowOrder.OLDEST -> selected.asReversed()
@@ -87,7 +91,7 @@ data class RecordFilter(
     }
 
     fun matches(x: Json, category: Int, included: (Json) -> Boolean = { false },
-        inlineHits: Set<String> = emptySet()): Boolean {
+        inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap()): Boolean {
         if (
             category == 1 && !x.http() ||
                 category == 2 && x.http() ||
@@ -95,6 +99,7 @@ data class RecordFilter(
         )
             return false
         if (since > 0 && x.optLong("At") < since || until > 0 && x.optLong("At") >= until) return false
+        if (tags != null && !tags.matches(indexed[x])) return false
         if (site != null && !site.matches(x)) return false
         if (text != null && x.str("ID") !in text.ids) return false
         if (inScope && !included(x) || withResponse && x.clientCode() <= 0 ||
@@ -134,6 +139,7 @@ data class RecordFilter(
             return false
         if (breakpoint && x.hits().none { it.isBreakpoint() }) return false
         return term.isEmpty() || x.str("ID") in inlineHits ||
+            indexed[x]?.labels?.any { it.matches(term) } == true ||
             searchFields.any { x.str(it).contains(term, true) } ||
             x.protocolTags().any { it.contains(term, true) } ||
             x.clientCode().takeIf { it > 0 }?.toString()?.contains(term) == true ||
@@ -152,11 +158,19 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
     val rows = app.visibleSource
     val scope = app.analysisSettings.scope
     val inline = app.inlineResults?.takeIf { it.query.term == f.query.trim() }
-    val count = remember(rows, category, f, scope, inline) {
+    val indexed = sessionTags(app, rows, f.usesTags)
+    val count = remember(rows, category, f, scope, inline, indexed) {
         val matchesScope = scope.matcher()
-        rows.count { f.matches(it, category, matchesScope, inline?.ids.orEmpty()) }
+        rows.count { f.matches(it, category, matchesScope, inline?.ids.orEmpty(), indexed) }
     }
     var open by remember { mutableStateOf("") }
+    if (open == "插件标签") {
+        TagPage(app, rows, f.tags, { open = "" }) {
+            f = f.copy(tags = it)
+            open = ""
+        }
+        return
+    }
     if (open == "目标范围") {
         TargetScopePage(app, { open = "" }) {
             f = f.copy(inScope = true)
@@ -179,6 +193,8 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             }
         },
         footer = {
+            val loading = f.usesTags && app.plugins.tagIndex.enabled && rows.any { it !in indexed }
+            if (loading) Note("正在读取插件标签…")
             Footer("查看 $count 条匹配记录", "取消", close) {
                 app.filter = f
                 app.category = category
@@ -188,7 +204,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
     ) {
         Scroll {
             Gap(10)
-            Search(f.query, "搜索域名、IP、路径、应用或备注", Modifier.fillMaxWidth().gutter()) {
+            Search(f.query, "搜索域名、路径、应用、标签或备注", Modifier.fillMaxWidth().gutter()) {
                 f = f.copy(query = it)
             }
             Gap(14)
@@ -213,6 +229,8 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
                 }
                 DividerLine()
             }
+            if (app.plugins.tagIndex.enabled || f.tags != null)
+                InfoRow("插件标签", f.tags?.label ?: "不限", icon = Glyph.Puzzle) { open = "插件标签" }
             InfoRow("标记与备注", annotationChoices.getValue(f.annotation)) { open = "标记与备注" }
             InfoRow("排序", f.order.label) { open = "排序" }
             InfoRow("目标应用", appName(f.target)) { open = "目标应用" }
@@ -283,7 +301,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
         }
     }
     else if (open == "全文搜索")
-        TextSearchSheet(app.viewedSession, f.text, { open = "" }) {
+        TextSearchSheet(app, f.text, { open = "" }) {
             f = f.copy(text = it)
             open = ""
         }

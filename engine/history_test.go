@@ -159,7 +159,7 @@ func TestSessionTextSearch(t *testing.T) {
 		{"comment", "备注", false, false, "备注"},
 		{"comment", "path", false, false, ""},
 	} {
-		got, err := e.search(s, searchOptions{test.term, test.scope, test.regex, test.sensitive})
+		got, err := e.search(s, searchOptions{Term: test.term, Scope: test.scope, Regex: test.regex, CaseSensitive: test.sensitive})
 		if err != nil || got.Count != 1 || got.Partial != 1 {
 			t.Fatalf("%q: %+v %v", test.term, got, err)
 		}
@@ -270,5 +270,40 @@ func TestHistorySearchConcurrentUpdates(t *testing.T) {
 	wg.Wait()
 	if current, _ := e.lookup(x.ID); current.Comment != "keep" {
 		t.Fatal("stale callback lost annotation")
+	}
+}
+
+func TestPluginTagSearchSnapshot(t *testing.T) {
+	e := newEngine()
+	for _, id := range []string{"a", "b", "late", "other"} {
+		x := e.record(flow{}, "s")
+		x.ID = id
+		if id == "other" {
+			x.Session = "other"
+		}
+		if id == "b" {
+			x.Comment = "Cache HIT"
+		}
+		e.put(x)
+	}
+	o := searchOptions{Scope: "tags", Term: "^cache (hit|miss)$", Regex: true, Tags: map[string][]string{
+		"a": {"延迟", "Cache HIT", "Cache MISS"}, "b": {}, "other": {"Cache HIT"},
+	}}
+	got, err := e.search("s", o)
+	if err != nil || got.Count != 2 || len(got.Matches) != 1 || got.Matches[0].Field != "tags" ||
+		got.Matches[0].Match != "Cache HIT" || got.Matches[0].ID != "a" ||
+		len(got.Unmatched) != 1 || got.Unmatched[0] != "b" {
+		t.Fatalf("tag search: %+v %v", got, err)
+	}
+	o.Scope = "all"
+	if got, err = e.search("s", o); err != nil || len(got.Matches) != 2 {
+		t.Fatalf("combined: %+v %v", got, err)
+	}
+	o.CaseSensitive = true
+	if got, err = e.search("s", o); err != nil || len(got.Matches) != 0 {
+		t.Fatalf("case: %+v %v", got, err)
+	}
+	if got, err = e.search("s", searchOptions{Term: "延迟", Scope: "all"}); err != nil || len(got.Matches) != 0 || got.Count != 3 {
+		t.Fatalf("tags leaked beyond query: %+v %v", got, err)
 	}
 }

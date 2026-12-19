@@ -21,7 +21,8 @@ import org.junit.runner.RunWith
 class AnalysisTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
     private val app get() = ui.activity.application as CapApp
-    private val session = UUID.randomUUID().toString()
+    private val session = UUID.randomUUID().toString().replace("-", "").take(24)
+    private fun rowId(index: Int) = index.toString(16).padStart(6, '0') + session.takeLast(18)
     private val now = System.currentTimeMillis()
 
     private fun sync(job: suspend () -> Unit) = runBlocking {
@@ -53,7 +54,7 @@ class AnalysisTest {
         val response = msg(payload).put("Code", code)
         response.getJSONObject("Headers").put("Set-Cookie", JSONArray().put("foo=cookie-value; Path=/"))
         return json(
-            "ID" to "${index}analysis$session",
+            "ID" to rowId(index),
             "Session" to session, "At" to now + index,
             "Host" to "api.example.test", "Method" to "POST", "Path" to path,
             "Protocol" to "HTTPS/2", "Code" to code, "State" to "已完成",
@@ -66,7 +67,7 @@ class AnalysisTest {
     private val pathA = "/items?page=1"
     private val pathB = "/items?page=2"
     private val pathC = "/other?data=eyJhIjoxfQ%3D%3D"
-    private fun seed(additional: List<Json> = emptyList()) {
+    private fun seed(additional: List<Json> = emptyList(), persist: Boolean = false) {
         val rows = listOf(
             row(1, pathA, """{"items":["oak","lime"]}"""),
             row(2, pathB, """{"items":["oak","pine"]}""", 503),
@@ -75,7 +76,7 @@ class AnalysisTest {
         val file = File.createTempFile("review", ".json", ui.activity.cacheDir)
         try {
             file.writeText(json("Version" to 1, "Rows" to JSONArray(rows)).toString())
-            Bridge.invoke("open", "Path" to file.path)
+            Bridge.invoke("open", "Path" to file.path, "Out" to if (persist) app.recordings.root else null)
         } finally {
             file.delete()
         }
@@ -208,7 +209,7 @@ class AnalysisTest {
 
     @Test
     fun annotationFilterArchiveAndExport() {
-        seed()
+        seed(persist = true)
         ui.onNodeWithText(pathA).performTouchInput { longClick() }
         waitText("标记与备注")
         ui.onNodeWithContentDescription("蓝色").performClick()
@@ -223,14 +224,11 @@ class AnalysisTest {
         waitText("蓝色")
         ui.onNodeWithText("1 条").assertExists()
         ui.onNodeWithText(pathB).assertDoesNotExist()
-        assertTrue(app.dirtySessions.contains(session))
-        tap("保存会话")
-        tap("保存到本机")
-        ui.waitUntil(5000) { session !in app.dirtySessions }
+        ui.onNodeWithText("保存会话").assertDoesNotExist()
+        ui.waitUntil(5000) { app.saved.any { it.session == session && it.annotations == 1 } }
         val saved = app.saved.first { it.session == session }
-        assertEquals(1, saved.meta?.annotations)
         assertTrue(Session(session, emptyList(), saved, false).annotated)
-        val source = saved.file.readBytes()
+        val source = Bridge.bytes("archive", "Session" to session)
         val masked = exportCopy(source, true)
         assertEquals(1, masked.comments)
         assertFalse(String(masked.data).contains("蓝色样本"))
@@ -238,8 +236,7 @@ class AnalysisTest {
         assertTrue(String(exportCopy(source, true, true).data).contains("蓝色样本"))
         assertTrue(String(source).contains("private-cookie"))
         Bridge.invoke("delete", "Session" to session)
-        Bridge.invoke("open", "Path" to saved.file.path)
-        sync { app.refresh() }
+        sync { app.refresh(); app.loadSession(session) }
         assertEquals("蓝色样本", app.filteredRows.single().str("Comment"))
         val byNote = TextQuery("样本", "comment").search(session)
         sync { app.filter = app.filter.copy(text = byNote) }
@@ -248,14 +245,10 @@ class AnalysisTest {
         tap("蓝色样本")
         tap("清空")
         tap("应用标记")
-        ui.waitUntil(5000) { app.filteredRows.isEmpty() && session in app.dirtySessions }
+        ui.waitUntil(5000) { app.filteredRows.isEmpty() && app.saved.any { it.session == session && it.annotations == 0 } }
         assertTrue(app.filter.text!!.hits.isEmpty())
         ui.onNodeWithContentDescription("返回").performClick()
-        tap("更新存档")
-        tap("保存到本机")
-        ui.waitUntil(5000) { session !in app.dirtySessions }
-        assertEquals(0, app.saved.first { it.session == session }.meta?.annotations)
-        assertFalse(saved.file.readText().contains("蓝色样本"))
+        assertFalse(runBlocking { app.recordings.read("recordMatch", session, "Token" to "蓝色样本") }.getBoolean("Match"))
     }
 
     @Test
@@ -546,8 +539,8 @@ class AnalysisTest {
         }
         saveDraft(pathA, "new + first")
         saveDraft(pathB, "second")
-        val first = "1analysis$session"
-        val second = "2analysis$session"
+        val first = rowId(1)
+        val second = rowId(2)
         ui.runOnIdle {
             assertEquals("q=new+%2B+first&q=%2B&flag&empty=", app.replayDrafts.getValue(first).edit.body().text())
             assertEquals("q=second&q=%2B&flag&empty=", app.replayDrafts.getValue(second).edit.body().text())

@@ -4,7 +4,7 @@
 
 ## 一个可运行的插件
 
-在电脑上准备两个 UTF-8 文件。将两个文件直接放进 ZIP 根目录，将后缀改为 `.axplugin`。在手机上点「抓包 → ⋮ → 扩展中心 → 插件库 → 导入」，确认安装，核对权限后启用。打开匹配的 HTTP 记录，列表会显示状态标签，点「插件分析」可以看耗时。
+在电脑上准备两个 UTF-8 文件。将两个文件直接放进 ZIP 根目录，将后缀改为 `.axplugin`。在手机上点「工具 → 插件库」，从右上角「导入插件」打开文件，确认安装，核对权限后启用。列表会在匹配的 HTTP 记录上显示「慢请求」或「正常」。点标签筛选同类记录，点记录里的「插件分析」查看具体耗时。
 
 `manifest.json`
 
@@ -35,7 +35,7 @@
 axiom.registerAnnotation("speed", ctx => {
     if (!ctx.status) return null;
     const slow = ctx.duration >= Number(axiom.settings.get("threshold"));
-    return {text: ctx.duration + " ms", color: slow ? "orange" : "green"};
+    return {text: slow ? "慢请求" : "正常", color: slow ? "orange" : "green"};
 });
 
 axiom.registerInspector("info", ctx => ({
@@ -66,7 +66,7 @@ axiom.registerInspector("info", ctx => ({
 | 分组 | 注册函数 | 调用与返回值 |
 | --- | --- | --- |
 | `inspectors` | `registerInspector` | 用户打开记录的「插件分析」时接收 `ctx`，返回面板或 `null` |
-| `annotations` | `registerAnnotation` | 可见行异步计算。接收 `ctx`，返回 `{text, color}` 或 `null`。文字最多 48 字，颜色可选 `blue`、`green`、`red`、`orange`、`gold`、`gray` |
+| `annotations` | `registerAnnotation` | 按需异步计算[列表标签](#列表标签)。接收 `ctx`，返回 `{text, color}` 或 `null`。文字最多 48 字，颜色可选 `blue`、`green`、`red`、`orange`、`gold`、`gray` |
 | `decoders` | `registerDecoder` | 用户点解码操作后接收 `(text, ctx)`，返回字符串或 `{base64: "..."}` |
 | `encoders` | `registerEncoder` | 同上，出现在编码页。两者可和内置步骤串联及撤销 |
 | `tools` | `registerTool` | 独立工具，接收 `ctx.params` 所在的上下文对象，返回面板 |
@@ -77,6 +77,15 @@ axiom.registerInspector("info", ctx => ({
 | `responders` | `registerResponder` | 需 `response.provide`。在请求转发前提供本地响应，本组最多一项 |
 | `request` | `registerRequest` | 需 `request.write`，修改 `ctx.request`。本组最多一项 |
 | `response` | `registerResponse` | 需 `response.write`，修改 `ctx.response`。本组最多一项 |
+
+### 列表标签
+
+已启用插件返回的标签自动参与筛选、统计和搜索，无需声明其他扩展点或申请会话读取权限。原有的记录范围和字段权限仍然生效。
+
+- 用户可以点标签筛选、在「筛选记录 → 插件标签」多选，或按标签文字和插件名称搜索。「分析 → 概览 → 标签统计」按**插件 ID 和完整标签文字**分组。单条记录中同一插件返回的相同文字只算一次，颜色不影响分组，不同插件的同名标签各自统计。
+- 建议用稳定的文字表示类别，把每次不同的耗时、订单号等细节留在详情面板。标签可能显示在列表、搜索结果和本机保存的筛选预设中，请避免包含敏感信息。
+- 浏览时按可见行计算。筛选、搜索或统计需要时，应用会分批处理当前会话中尚未浏览的已加载记录。结果在内存中复用，记录更新或标签插件变更后重新计算。回调应避免依赖调用次数、执行顺序或写入存储。
+- 返回 `null` 表示没有标签。回调失败时，已成功生成的标签仍可用。失败记录不计入「无插件标签」，按标签排除匹配项时也会跳过。标签不改变 HTTP 状态或用户的标记与备注。
 
 ### 记录与权限
 
@@ -136,7 +145,7 @@ axiom.registerPassive("transport", ctx => ctx.scheme === "http" ? ["plain"] : []
 - `ctx.scheme` 从原始请求的 HTTP 地址提取。发出请求时可能尚无响应，后续到达的响应会触发更新。每次返回这条记录**当前完整的发现列表**。同一规则重复返回会去重。规则条数 1 至 32，标题、静态证据、建议分别不超过 64、200、240 个字符。
 - `severity` 取 `high`、`medium`、`low`、`info`。`confidence` 取 `certain`、`firm`、`tentative`。`location` 取 `request.url`、`request.headers`、`request.body`、`response.headers` 或 `response.body`。引擎仅接受已声明的 ID，不允许把动态字段原值拼进证据、通知或标签。单条记录合并各插件的发现，按级别保留前 24 项。
 - `headers.metadata` 独立授权。每侧最多提供 64 组有效 Set-Cookie 属性，字段为 `secure`、`httpOnly`、`sameSite`、`sameSiteNone`。常见敏感头的原值仍由宿主保管。正文与 URL 可能含敏感信息，启用前请核对作用范围。
-- 检查线程与实时修改、手动工具分开。最多排队 512 个任务，按记录 ID 合并阶段更新，合并相同会话和插件集合的一批记录，每批最多 12 条，按约 128 KiB 的记录成本分批，压缩正文在受限解压后按实际大小再分组，大记录单独执行。网络路径无需等待检查完成。载入较多插件、超时或超过队列时，界面会标明未完成。持续抓包最多额外保留 8 MiB 的待检查淘汰记录，完成后只写回该存档。
+- 检查线程与实时修改、手动工具分开。最多排队 512 个任务，按记录 ID 合并阶段更新，合并相同会话和插件集合的一批记录，每批最多 12 条，按约 128 KiB 的记录成本分批，压缩正文在受限解压后按实际大小再分组，大记录单独执行。网络路径无需等待检查完成。载入较多插件、超时或超过队列时，界面会标明未完成。抓包时最多额外保留 8 MiB 已移出列表的待检查记录，完成后将结果写回对应的本机会话。
 - 自动检查仅用于新抓到的 HTTP 交换，包括旁路已还原的明文。日常防护、加载存档、导入和独立重放不会触发。手动重查只处理会话已加载、符合范围的原始记录。停用插件会停止新任务并丢弃未发布的结果，已记录的发现仍可查看。
 
 ### 网络模拟

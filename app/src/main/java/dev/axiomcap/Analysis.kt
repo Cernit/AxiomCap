@@ -42,7 +42,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
                     }
                 }
                 GroupCard {
-                    Setting("导入 HTTP 或 HAR", Glyph.FileInput, "含内置示例") { nav.launch(Feature.IMPORT) }
+                    Setting("导入 HAR 或 JSON", Glyph.FileInput, "含内置示例") { nav.launch(Feature.IMPORT) }
                     DividerLine()
                     Setting("开始新抓包", Glyph.Activity) { nav.navigate(WorkspaceTab.CAPTURE) }
                 }
@@ -59,8 +59,10 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
                     Modifier.weight(1f, false), 14, bold = true, lines = 1)
                 if (!archive) IconLine(Glyph.ChevronDown, Muted, 16)
             }
-            val source = if (active) "抓包中" else stamp(session?.at ?: 0L, "MM-dd HH:mm")
-            Label("$source · ${rows.size} 条记录", size = 13, color = Muted)
+            val source = if (active) app.captureStatus else stamp(session?.at ?: 0L, "MM-dd HH:mm")
+            val total = app.storedStatus(id)?.count ?: 0
+            Label(if (total > rows.size) "$source · 已加载 ${rows.size} / $total 条" else "$source · ${rows.size} 条记录",
+                size = 13, color = Muted)
         }
         Tabs(AnalysisTab.entries.map { it.title }, tab.ordinal) { select(AnalysisTab.entries[it]) }
         key(id) {
@@ -103,7 +105,7 @@ internal fun AnalysisSources(nav: WorkspaceNavigator) {
         if (issue.isNotEmpty()) Notice(issue, Tone.GOLD)
         LazyColumn(Modifier.weight(1f, fill = false)) {
             if (app.debug && sessions.none { it.active }) item {
-                Setting(appName(app.currentSetup.target), Glyph.Activity, "抓包中 · 0 条") { choose(app.session) }
+                Setting(appName(app.currentSetup.target), Glyph.Activity, "${app.captureStatus} · 0 条") { choose(app.session) }
             }
             if (sessions.isEmpty() && !app.debug) item {
                 Note("暂无会话。可以导入记录，或先开始抓包。")
@@ -115,7 +117,7 @@ internal fun AnalysisSources(nav: WorkspaceNavigator) {
                     Column(Modifier.weight(1f)) {
                         Label(session.displayTitle(app::label), size = 15, bold = true, lines = 1)
                         Gap(3)
-                        val date = if (session.active) "抓包中" else stamp(session.at, "MM-dd HH:mm")
+                        val date = if (session.active) app.captureStatus else stamp(session.at, "MM-dd HH:mm")
                         Label("$date · ${app.sessionStatus(session.id)} · ${session.count} 条", size = 13, color = Muted)
                     }
                     if (app.viewedSession == session.id) IconLine(Glyph.CircleCheck, Active, 19)
@@ -189,6 +191,7 @@ private fun Overview(nav: WorkspaceNavigator, rows: List<Json>, select: (Analysi
         items(ranked.take(2), key = { it.str("ID") }) { row ->
             LatencyRow(row, ranked.first().optLong("Duration")) { app.openOrdered(row, ranked, 2) }
         }
+        if (app.plugins.tagIndex.enabled) item { TagOverview(nav, rows) }
         item {
             Section("排查问题")
             GroupCard {

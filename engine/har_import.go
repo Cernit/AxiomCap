@@ -6,11 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"math"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,29 +20,17 @@ import (
 
 func (e *Engine) importHAR(cmd command) (harReport, error) {
 	var report harReport
-	data := cmd.Data
-	if cmd.FD > 0 {
-		file := os.NewFile(uintptr(cmd.FD), "import.har")
-		defer file.Close()
-		var err error
-		data, err = io.ReadAll(io.LimitReader(file, harLimit+1))
-		if err != nil {
-			return report, errors.New("无法读取 HAR 文件")
-		}
+	data, err := report.readFile(cmd, "HAR", harLimit)
+	if err != nil {
+		return report, err
 	}
-	if len(data) == 0 || len(data) > harLimit {
-		return report, errors.New("HAR 文件不能为空或超过 16 MiB")
-	}
-	report.Digest, report.Bytes = harDigest(data), len(data)
-	write := cmd.Op == "importHAR"
 	var archive struct {
 		Log struct {
 			Version string
 			Entries json.RawMessage
 		}
 	}
-	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
-	if !utf8.Valid(data) || json.Unmarshal(data, &archive) != nil || archive.Log.Version != "1.2" {
+	if json.Unmarshal(data, &archive) != nil || archive.Log.Version != "1.2" {
 		return report, errors.New("请选择 UTF-8 格式的 HAR 1.2 文件")
 	}
 	reader := json.NewDecoder(bytes.NewReader(archive.Log.Entries))
@@ -54,7 +40,6 @@ func (e *Engine) importHAR(cmd command) (harReport, error) {
 	session := uid()
 	rows := []Exchange{}
 	hosts := make(map[string]struct{})
-	weight := 0
 	for reader.More() {
 		if len(rows)+report.Skipped >= rowLimit {
 			return report, errors.New("HAR 文件超过 500 条记录，请拆分后导入")
@@ -73,10 +58,6 @@ func (e *Engine) importHAR(cmd command) (harReport, error) {
 			report.Skipped++
 			continue
 		}
-		weight += x.weight()
-		if weight > byteLimit {
-			return report, errors.New("HAR 记录超过内存上限，请拆分后导入")
-		}
 		if x.Request.Partial || x.Response != nil && x.Response.Partial {
 			report.Partial++
 		}
@@ -92,48 +73,10 @@ func (e *Engine) importHAR(cmd command) (harReport, error) {
 	if len(rows) == 0 {
 		return report, errors.New("没有有效的 HTTP 记录，请检查请求地址、时间和头部格式")
 	}
-	report.Count = len(rows)
 	report.Hosts = len(hosts)
 	slices.SortStableFunc(rows, func(a, b Exchange) int { return cmp.Compare(a.At, b.At) })
-
-	// Simulate the exact eviction order before writing anything. Waiting rows
-	// must survive and a late capture cannot cause more evictions than approved.
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	used, count := e.used+weight, len(e.order)+len(rows)
-	var evicted strings.Builder
-	for _, id := range e.order {
-		if count <= rowLimit && used <= byteLimit {
-			break
-		}
-		x := e.rows[id]
-		if x.Ticket != "" {
-			continue
-		}
-		used -= x.weight()
-		count--
-		report.Evictions++
-		evicted.WriteString(strconv.Quote(id))
-		evicted.WriteString(strconv.FormatInt(x.changedAt, 10))
-	}
-	if count > rowLimit || used > byteLimit {
-		return report, errors.New("等待中的断点占用内存，请先处理后再导入")
-	}
-	if report.Evictions > 0 {
-		// Also bind confirmation to the exact rows about to leave memory.
-		// A new annotation or a changed victim requires another preview.
-		report.Digest = harDigest([]byte(report.Digest + evicted.String()))
-	}
-	if write {
-		if report.Evictions != cmd.HAR.Evictions || cmd.HAR.Digest != report.Digest {
-			return report, errors.New("文件或将被移出的记录已变化，请重新预览")
-		}
-		for _, x := range rows {
-			e.putLocked(x)
-		}
-		report.Session = session
-	}
-	return report, nil
+	err = e.applyImport(cmd.Path, &report.importReport, rows, nil, cmd.Op == "importHAR", cmd.HAR.importConfirmation)
+	return report, err
 }
 
 func harProtocol(raw, scheme string) string {

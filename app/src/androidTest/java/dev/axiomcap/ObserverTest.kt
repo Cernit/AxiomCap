@@ -245,7 +245,7 @@ class ObserverTest {
     }
 
     @Test
-    fun pluginFindingsAreAutomaticAndEncryptedRecordingsSurviveMemoryDeletion() {
+    fun pluginFindingsAndPlaintextHistorySurviveMemoryDeletion() {
         val app = ui.activity.application as CapApp
         val original = app.setup
         ui.waitUntil(8000) { !app.plugins.busy }
@@ -267,26 +267,24 @@ class ObserverTest {
                     app.filterSession = ""
                     app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
                 }
-                ui.onNodeWithText("抓包选项").performScrollTo().performClick()
-                ui.onNodeWithText("持续抓包").performClick()
-                ui.onNodeWithText("下一次抓包启用").performClick()
-                ui.onNodeWithText("完成").performClick()
                 ui.runOnIdle {
-                    assertEquals(RecordingOptions(), app.recordingOptions)
-                    assertFalse(app.config("debug").has("Recording"))
+                    val storage = app.config("debug").getJSONObject("Recording")
+                    assertEquals(1024, storage.getInt("BudgetMiB"))
+                    assertEquals(8192, storage.getInt("BodyKiB"))
+                    assertFalse(storage.has("Key"))
                     assertFalse(app.config("guard").has("Recording"))
                     app.start("debug")
                 }
                 ui.waitUntil(10000) { app.debug && app.viewedRows.any { it.optInt("Code") == 200 && it.str("Scan") == "done" } }
                 session = app.session
-                assertNull(app.recordingOptions)
+                assertEquals(RecordingOptions(), app.recordingOptions)
                 val x = app.viewedRows.single()
                 val issues = x.getJSONArray("Findings")
                 assertEquals("querySecret", issues.getJSONObject(0).str("id"))
                 assertFalse(issues.toString().contains("pwd=xy"))
                 assertEquals(1, Bridge.invoke("health").optInt("Flagged"))
-                ui.onNodeWithText("打点").performClick()
-                ui.onNodeWithText("现在打点").performClick()
+                ui.onNodeWithText("打标记").performClick()
+                ui.onNodeWithText("立即标记").performClick()
                 ui.onNodeWithText("标记 1").assertExists()
                 val marker = app.viewedMoments.single()
                 ui.onNodeWithText("暂停列表").performClick()
@@ -294,6 +292,15 @@ class ObserverTest {
                 ui.onNodeWithText("恢复 +0").assertExists()
                 ui.onNodeWithText("恢复列表").performClick()
                 assertNull(app.frozenIds)
+                ui.runOnIdle {
+                    assertTrue(app.toggleCapturePause())
+                    assertTrue(Bridge.invoke("health").getBoolean("CapturePaused"))
+                    assertNull(app.frozenIds)
+                }
+                ui.onNodeWithText("抓包已暂停").assertExists()
+                ui.onNodeWithText("恢复抓包").performClick()
+                assertFalse(Bridge.invoke("health").getBoolean("CapturePaused"))
+                assertEquals(session, app.session)
                 ui.onNodeWithText("清屏").performClick()
                 ui.runOnIdle {
                     assertTrue(app.filter.since >= marker.at)
@@ -310,13 +317,13 @@ class ObserverTest {
                 ui.onNodeWithContentDescription("返回").performClick()
                 ui.runOnIdle { app.stopCapture() }
                 ui.waitUntil(6000) { !app.running && app.recordingStatus?.count == 1 && !app.recordingStatus!!.closing }
-                ui.onNodeWithText("查看存档发现").performClick()
+                ui.onNodeWithText("查看全部发现").performClick()
                 ui.waitUntil(5000) { ui.onAllNodesWithText("匹配 1 / 1 条").fetchSemanticsNodes().isNotEmpty() }
                 ui.onNodeWithText("时间标记").performClick()
                 ui.onNodeWithText(marker.label).assertExists()
                 ui.onNodeWithText("所有时间").performClick()
                 ui.onNodeWithText("/observed").performClick()
-                ui.waitUntil(5000) { ui.onAllNodesWithText("存档详情").fetchSemanticsNodes().isNotEmpty() }
+                ui.waitUntil(5000) { ui.onAllNodesWithText("记录详情").fetchSemanticsNodes().isNotEmpty() }
                 ui.onNodeWithText("被动检查 · 1 项").performClick()
                 ui.onNodeWithText("查看证据").performScrollTo().performClick()
                 ui.onNodeWithText("查询参数").assertExists()
@@ -324,14 +331,13 @@ class ObserverTest {
                 ui.onNodeWithText("响应").performClick()
                 ui.onNodeWithText("导出正文").assertExists()
                 assertTrue(disconnected.await(3, TimeUnit.SECONDS))
-                val onDisk = File(app.noBackupFilesDir, "recordings/$session")
+                val onDisk = File(app.noBackupFilesDir, "captures/$session")
                 assertTrue(onDisk.isDirectory)
-                for (file in onDisk.listFiles()!!) {
-                    val content = file.readBytes().toString(Charsets.ISO_8859_1)
-                    assertFalse(content.contains("example.test"))
-                    assertFalse(content.contains("pwd=xy"))
-                    assertFalse(content.contains("querySecret"))
-                }
+                val content = File(onDisk, "traffic").readText()
+                assertTrue(content.contains("example.test"))
+                assertTrue(content.contains("pwd=xy"))
+                assertTrue(content.contains("querySecret"))
+                assertEquals(session, Json(File(onDisk, "info").readText()).str("ID"))
                 Bridge.invoke("delete", "Session" to session)
                 val store = RecordingStore(app)
                 runBlocking {
@@ -353,7 +359,6 @@ class ObserverTest {
                     app.filterSession = ""
                     app.session = ""
                     app.openQueue++
-                    app.recordingOptions = null
                     app.recordingStatus = null
                 }
                 if (session.isNotEmpty()) {
@@ -388,7 +393,8 @@ class ObserverTest {
                 ui.onNode(hasText("eBPF 旁路") and isSelectable()).performClick()
                 ui.onNodeWithContentDescription("eCapture 订阅端口").assertTextContains(server.localPort.toString())
                 ui.onNodeWithContentDescription("关闭").performClick()
-                ui.onNodeWithText("手动订阅").assertExists()
+                ui.onNodeWithText("127.0.0.1:${server.localPort}").assertExists()
+                ui.onNodeWithText("手动订阅只读", substring = true).assertExists()
                 ui.onNodeWithText("HTTPS").assertDoesNotExist()
                 ui.runOnIdle {
                     val cfg = app.config("debug")
@@ -416,7 +422,23 @@ class ObserverTest {
                 ui.onNodeWithText("停止").performClick()
                 ui.waitUntil(5000) { !app.running }
                 assertTrue(disconnected.await(3, TimeUnit.SECONDS))
-                ui.onNodeWithText("保存会话").assertExists()
+                ui.onNodeWithText("保存会话").assertDoesNotExist()
+                ui.waitUntil(5000) { app.saved.any { it.session == session && it.count == 1 } }
+                ui.onNodeWithText("全部记录").performClick()
+                ui.waitUntil(5000) { ui.onAllNodesWithText("匹配 1 / 1 条").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithContentDescription("返回").performClick()
+                ui.onNodeWithText("新抓包").performClick()
+                Bridge.invoke("delete", "Session" to session)
+                ui.waitUntil(5000) { app.rows.none { it.str("Session") == session } }
+                ui.onNodeWithText("历史").performClick()
+                ui.onNodeWithText("抓包记录").performClick()
+                ui.onAllNodesWithText("· 1 条 ·", substring = true).onFirst().performClick()
+                ui.waitUntil(5000) { app.filterSession == session && app.viewedRows.size == 1 }
+                ui.onNodeWithText("全部记录").assertIsEnabled()
+                ui.onNodeWithText("/observed?page=1").assertExists()
+                ui.onNodeWithText("分析此会话").assertExists()
+                ui.onNodeWithText("/observed?page=1").performClick()
+                ui.waitUntil(5000) { ui.onAllNodesWithText("导出正文").fetchSemanticsNodes().isNotEmpty() }
             } finally {
                 ui.runOnIdle {
                     app.stop()
@@ -424,7 +446,15 @@ class ObserverTest {
                     app.selected = ""
                     app.session = ""
                 }
-                if (session.isNotEmpty()) Bridge.invoke("delete", "Session" to session)
+                if (session.isNotEmpty()) {
+                    ui.waitUntil(6000) { !Bridge.invoke("recordStatus").optBoolean("Closing") }
+                    ui.runOnIdle {
+                        app.filterSession = ""
+                        app.tab = WorkspaceTab.CAPTURE
+                        app.remove(session)
+                    }
+                    ui.waitUntil(5000) { app.saved.none { it.session == session } }
+                }
             }
         }
     }

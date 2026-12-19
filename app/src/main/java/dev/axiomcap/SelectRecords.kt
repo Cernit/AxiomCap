@@ -32,9 +32,11 @@ private fun RecordSelection(app: CapApp, close: () -> Unit, compare: (String, St
     val current = remember(app.viewedRows) { app.viewedRows.associateBy { it.str("ID") } }
     val members = remember(selected) { selected.toSet() }
     val chosen = remember(current, selected) { selected.mapNotNull { current[it] } }
-    val shown = remember(current, initial, query) {
+    val candidates = remember(current, initial) { initial.mapNotNull { current[it] } }
+    val indexed = sessionTags(app, candidates, query.isNotBlank())
+    val shown = remember(candidates, query, indexed) {
         val filter = RecordFilter(query)
-        initial.mapNotNull { current[it] }.filter { filter.matches(it, 0) }
+        candidates.filter { filter.matches(it, 0, indexed = indexed) }
     }
     val missing = selected.size - chosen.size
     val ready = chosen.isNotEmpty() && missing == 0

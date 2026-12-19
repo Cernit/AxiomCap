@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func (e *Engine) testRows(cmd command) ([]Exchange, error) {
+	source, err := e.exportSource(cmd, fileOptions{})
+	return source.Rows, err
+}
 
 func sampleHAR(t *testing.T) []byte {
 	t.Helper()
@@ -63,7 +67,7 @@ func TestHAROfflineImportAndRoundTrip(t *testing.T) {
 		report.Partial != 0 || report.Skipped != 0 || len(e.guardLog) != 0 {
 		t.Fatalf("report: %+v", report)
 	}
-	rows, _ := e.harRows(command{Session: report.Session})
+	rows, _ := e.testRows(command{Session: report.Session})
 	x := rows[0]
 	if x.Source != harSource || x.CanReplay || !x.ReadOnly || x.Host != "shop.example.test" || x.Port != 443 ||
 		!x.HasParameters || x.Protocol != "HTTPS/2" || x.ResponseType != "application/json" || x.Comment != "第一次库存记录" ||
@@ -92,14 +96,14 @@ func TestHAROfflineImportAndRoundTrip(t *testing.T) {
 	if reduced.Partial != 6 || reduced.Comments != 0 {
 		t.Fatalf("missing content: %+v", reduced)
 	}
-	opts := harOptions{IncludeSensitive: true, IncludeQuery: true, IncludeBodies: true, IncludeComments: true}
+	opts := fileOptions{IncludeSensitive: true, IncludeQuery: true, IncludeBodies: true, IncludeComments: true}
 	raw, _ := makeHAR(t, e, command{Session: report.Session, HAR: opts})
 	again := newEngine()
 	imported := commitHAR(t, again, raw)
 	if imported.Count != 6 || imported.Partial != 0 {
 		t.Fatalf("roundtrip: %+v", imported)
 	}
-	copyRows, _ := again.harRows(command{Session: imported.Session})
+	copyRows, _ := again.testRows(command{Session: imported.Session})
 	for i, a := range rows {
 		b := copyRows[i]
 		if a.ID == b.ID || a.Session == b.Session || b.Code != a.Code || a.Comment != b.Comment ||
@@ -111,8 +115,8 @@ func TestHAROfflineImportAndRoundTrip(t *testing.T) {
 	if copyRows[0].Request.Headers.Get("Cookie") != "example=demo-only" {
 		t.Fatal("missing opted-in header")
 	}
-	archive := filepath.Join(t.TempDir(), "saved.json")
-	if err := writeArchiveFile(archive, rows); err != nil {
+	archive := t.TempDir()
+	if err := e.importRows(archive, rows, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.execute(command{Op: "delete", Session: report.Session}, nil); err != nil {
@@ -142,7 +146,7 @@ func TestHARVersionSelectionPrivacyAndContent(t *testing.T) {
 	if bytes.Contains(private, []byte("secret")) || meta.Skipped != 1 || meta.Count != 1 {
 		t.Fatalf("unsafe copy: %s", private)
 	}
-	raw, _ := makeHAR(t, e, command{Session: "s", HAR: harOptions{IDs: []string{x.ID}, IncludeBodies: true, IncludeQuery: true}})
+	raw, _ := makeHAR(t, e, command{Session: "s", HAR: fileOptions{IDs: []string{x.ID}, IncludeBodies: true, IncludeQuery: true}})
 	if !bytes.Contains(raw, []byte(`"encoding":"base64"`)) || bytes.Contains(raw, []byte("user-secret")) ||
 		bytes.Contains(raw, []byte("trailer-secret")) {
 		t.Fatalf("binary response %s", raw)
@@ -158,16 +162,16 @@ func TestHARVersionSelectionPrivacyAndContent(t *testing.T) {
 	}
 	round := newEngine()
 	report := commitHAR(t, round, raw)
-	rows, _ := round.harRows(command{Session: report.Session})
+	rows, _ := round.testRows(command{Session: report.Session})
 	if !bytes.Equal(rows[0].Response.Body, []byte{0x00, 0xff}) || strings.Join(rows[0].Request.Headers.Values("X-Tag"), ",") != "a,b" {
 		t.Fatal("data lost")
 	}
-	actual, r := makeHAR(t, e, command{Session: "s", HAR: harOptions{IncludeBodies: true, Actual: true}})
+	actual, r := makeHAR(t, e, command{Session: "s", HAR: fileOptions{IncludeBodies: true, Actual: true}})
 	if r.OmittedBodies != 1 || bytes.Contains(actual, []byte("secret")) {
 		t.Fatalf("actual: %s", actual)
 	}
 	report = commitHAR(t, round, actual)
-	rows, _ = round.harRows(command{Session: report.Session})
+	rows, _ = round.testRows(command{Session: report.Session})
 	got := rows[0]
 	if got.Method != "PUT" || !got.Request.Partial || got.Code != 201 || got.Path != "/edited" || got.WaitMs != 1600 ||
 		got.Response.Headers.Get("Content-Encoding") != "gzip" || !got.Response.Decoded ||
@@ -200,11 +204,11 @@ func TestHARWarnsWhenOptedInTextRepeatsMaskedHeaders(t *testing.T) {
 	if r.Echoed != 0 || bytes.Contains(omitted, []byte("local-only")) {
 		t.Fatal("default export contains a header value")
 	}
-	raw, r := makeHAR(t, e, command{Session: "s", HAR: harOptions{IncludeBodies: true}})
+	raw, r := makeHAR(t, e, command{Session: "s", HAR: fileOptions{IncludeBodies: true}})
 	if r.Echoed != 1 || !bytes.Contains(raw, []byte("session=local-only")) || strings.Contains(strings.Join(r.Preview, ""), "local-only") {
 		t.Fatal("expected a single warning without showing the value")
 	}
-	_, r = makeHAR(t, e, command{Session: "s", HAR: harOptions{IncludeBodies: true, IncludeSensitive: true}})
+	_, r = makeHAR(t, e, command{Session: "s", HAR: fileOptions{IncludeBodies: true, IncludeSensitive: true}})
 	if r.Echoed != 0 {
 		t.Fatal("warning for unmasked header")
 	}
@@ -222,7 +226,7 @@ func TestHARQueryOptInDoesNotRevealCredentials(t *testing.T) {
 		"Location": {"https://name:private@shop.example.test/?p=3"}, "X-Api-Token": {"private"},
 	}}
 	e.put(x)
-	data, _ := makeHAR(t, e, command{Session: "s", HAR: harOptions{IncludeQuery: true}})
+	data, _ := makeHAR(t, e, command{Session: "s", HAR: fileOptions{IncludeQuery: true}})
 	if bytes.Contains(data, []byte("private")) || !bytes.Contains(data, []byte("?p=2")) {
 		t.Fatalf("unexpected header masking: %s", data)
 	}
@@ -242,7 +246,7 @@ func TestHARCompressedBodiesKeepWireAndDecodedLengthsSeparate(t *testing.T) {
 		x.Request = &Message{Method: "POST", URL: "http://shop.example.test/orders", Headers: h, Body: compressed, Size: wire}
 		x.Response = &Message{Code: 200, Headers: h, Body: compressed, Size: wire}
 		e.put(x)
-		opts := harOptions{IncludeBodies: true}
+		opts := fileOptions{IncludeBodies: true}
 		raw, _ := makeHAR(t, e, command{Session: "live", HAR: opts})
 		for range 2 {
 			next := newEngine()
@@ -308,12 +312,12 @@ func TestHARPreviewNeverWidensOrMutates(t *testing.T) {
 		t.Fatal("incorrect eviction report")
 	}
 	for _, ids := range [][]string{{}, {"missing"}, {e.order[0]}} {
-		if _, err = e.exportHAR(command{Session: r.Session, Op: "previewHAR", HAR: harOptions{IDs: ids}}); err == nil {
+		if _, err = e.exportHAR(command{Session: r.Session, Op: "previewHAR", HAR: fileOptions{IDs: ids}}); err == nil {
 			t.Fatal("widened empty export")
 		}
 	}
 	id := e.order[len(e.order)-1]
-	export := command{Session: r.Session, Op: "previewHAR", HAR: harOptions{IncludeComments: true, IDs: []string{id}}}
+	export := command{Session: r.Session, Op: "previewHAR", HAR: fileOptions{IncludeComments: true, IDs: []string{id}}}
 	preview, err := e.exportHAR(export)
 	if err != nil {
 		t.Fatal(err)
@@ -427,7 +431,7 @@ func TestHARSamplePassiveReviewRequiresExplicitAction(t *testing.T) {
 	e.switchMode(Config{Mode: "debug"})
 	defer e.switchMode(Config{Mode: "off"})
 	report := commitHAR(t, e, sampleHAR(t))
-	rows, err := e.harRows(command{Session: report.Session})
+	rows, err := e.testRows(command{Session: report.Session})
 	if err != nil || len(rows) != 6 {
 		t.Fatal(err, len(rows))
 	}

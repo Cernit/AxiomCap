@@ -202,7 +202,7 @@ internal fun PassivePage(app: CapApp, close: () -> Unit, initial: String = "") {
     val enabled = plugins.filter { it.enabled }
     val active = app.debug && session == app.session
     val stats = remember(rows) { CheckSummary(rows) }
-    val disk = app.recordingStatus?.takeIf { it.id == session }
+    val disk = app.storedStatus(session)
     var archived by rememberSaveable(session) { mutableStateOf(false) }
     if (archived && disk != null) {
         RecordingRows(app, session, "issues") { archived = false }
@@ -255,10 +255,10 @@ internal fun PassivePage(app: CapApp, close: () -> Unit, initial: String = "") {
                 if (disk != null && (disk.flagged > 0 || disk.unchecked > 0)) {
                     val label = "${disk.flagged} 条有发现 · 高风险 ${disk.high} 条"
                     if (active || disk.closing) {
-                        InfoRow("已写入存档", label, color = if (disk.high > 0) Danger else Body)
-                        Note("存档包含已移出列表的记录，停止写入后可从「历史」查看。")
-                    } else InfoRow("查看存档发现", label, color = Active) { archived = true }
-                    if (disk.unchecked > 0) Note("存档中有 ${disk.unchecked} 条未完成检查。", true)
+                        InfoRow("已保存到本机", label, color = if (disk.high > 0) Danger else Body)
+                        Note("这里包括已移出实时列表的记录。停止后可在「全部记录」查看。")
+                    } else InfoRow("查看全部发现", label, color = Active) { archived = true }
+                    if (disk.unchecked > 0) Note("本机记录中有 ${disk.unchecked} 条未完成检查。", true)
                 }
             }
             if (enabled.isEmpty()) item {

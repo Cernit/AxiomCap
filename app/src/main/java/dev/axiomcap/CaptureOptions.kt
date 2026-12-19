@@ -2,13 +2,16 @@ package dev.axiomcap
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 internal val CapApp.optionsLabel: String get() = buildList {
-    add(if (recordingOptions != null) "持续抓包" else "仅在内存")
+    add(budgetLabel(recordingOptions.budgetMiB))
     if (floatingControls) add("悬浮控制")
 }.joinToString(" · ")
 
@@ -33,7 +36,12 @@ internal fun CaptureOptions(nav: WorkspaceNavigator, close: () -> Unit) {
             }
         }
         DividerLine()
-        RecordingOption(app) { recording = true }
+        Setting("记录存储", Glyph.Database, app.recordingOptions.label,
+            if (app.debug) "调整后从下次抓包生效" else "自动保存到本机") { recording = true }
+        if (app.debug) app.recordingStatus?.let { status ->
+            InfoRow("本次已写入", status.label)
+            if (status.warning.isNotBlank()) Note(status.warning, true)
+        }
         ShortcutOptions(app)
         if (setup.capabilities.supportsRate) {
             Setting("显示速率图", Glyph.Activity, trailing = {
@@ -54,64 +62,71 @@ internal fun CaptureOptions(nav: WorkspaceNavigator, close: () -> Unit) {
 }
 
 @Composable
-private fun RecordingOption(app: CapApp, configure: () -> Unit) {
-    val s = app.recordingStatus
-    if (app.debug) {
-        InfoRow("持续抓包", s?.label ?: "未启用", color = if (s != null) Active else Muted, icon = Glyph.History)
-        if (s != null) {
-            if (s.warning.isNotEmpty()) Note(s.warning, true)
-            Note("已加密写入本机。停止后可从「历史」打开。")
-        } else Note("需要在开始抓包前启用。")
-    } else {
-        InfoRow("持续抓包", app.recordingOptions?.label ?: "仅内存", color = if (app.recordingOptions != null) Active else Muted,
-            icon = Glyph.Database, click = configure)
-        if (app.recordingOptions != null) InfoRow("关闭持续抓包", "恢复仅内存", color = Active) {
-            if (!app.busy) app.recordingOptions = null
+internal fun RecordingBanner(nav: WorkspaceNavigator) {
+    val app = nav.app
+    val id = app.viewedSession
+    val status = app.storedStatus(id) ?: return
+    val live = app.debug && id == app.session
+    val more = status.count > app.viewedRows.size
+    val warning = status.warning.isNotBlank()
+    if (!warning && !status.closing && !more && !(live && app.dropped > 0)) return
+    HLine(Modifier.fillMaxWidth().background(if (warning) Amber else Wash).gutter().heightIn(min = 42.dp)) {
+        val label = when {
+            warning -> status.warning
+            status.closing -> "正在写入 · " + status.label
+            live -> "实时列表显示最近 ${app.viewedRows.size} 条，已保存 ${status.count} 条"
+            else -> "当前加载 ${app.viewedRows.size} 条，共 ${status.count} 条"
         }
+        Label(label, Modifier.weight(1f), color = if (warning) Gold else Body, size = 13)
+        if (live) Link("存储详情", Active) { nav.push(WorkspacePage.OPTIONS) }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun RecordingBanner(app: CapApp, open: () -> Unit) {
-    val s = app.recordingStatus?.takeIf { it.id == app.viewedSession } ?: return
-    val warning = s.warning.isNotEmpty()
-    HLine(Modifier.fillMaxWidth().background(if (warning) Amber else Wash).clickable(onClick = open).gutter()) {
-        val label = when {
-            warning -> s.warning
-            s.closing -> "正在写入 · " + s.label
-            app.debug -> "持续抓包 · " + s.label
-            else -> "已加密保存 · " + s.label
+private fun LimitChoices(options: List<Int>, selected: Int, label: (Int) -> String, select: (Int) -> Unit) {
+    FlowRow(Modifier.fillMaxWidth().gutter(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { value ->
+            val checked = value == selected
+            HLine(Modifier.clip(Soft).background(if (checked) Wash else Base)
+                .border(1.dp, if (checked) Active else Hair, Soft)
+                .selectable(checked, role = Role.RadioButton) { select(value) }
+                .heightIn(min = 42.dp).padding(horizontal = 12.dp), 5) {
+                if (checked) IconLine(Glyph.Check, Active, 15)
+                Label(label(value), size = 14, color = if (checked) Active else Body, bold = checked)
+            }
         }
-        Label(label, Modifier.weight(1f), color = if (warning) Gold else Body, size = 13, lines = 2)
-        Link(if (app.debug) "详情" else "查看存档", Active, click = open)
     }
 }
 
 @Composable
 private fun RecordingSettings(app: CapApp, close: () -> Unit) {
-    val defaults = app.recordingOptions ?: RecordingOptions()
-    var budget by rememberSaveable { mutableIntStateOf(defaults.budgetMiB) }
-    var body by rememberSaveable { mutableIntStateOf(defaults.bodyKiB) }
-    Sheet("持续抓包", close, footer = {
-        Footer("下一次抓包启用", "取消", close, !app.debug && !app.busy) {
-            app.recordingOptions = RecordingOptions(budget, body)
+    val initial = app.recordingOptions
+    var budget by rememberSaveable { mutableIntStateOf(initial.budgetMiB) }
+    var body by rememberSaveable { mutableIntStateOf(initial.bodyKiB) }
+    Sheet("记录存储", close, footer = {
+        Footer("应用", "取消", close, !app.busy) {
+            app.setRecordingLimits(RecordingOptions(budget, body))
             close()
         }
     }) {
-        Section("本次文件上限")
-        HLine(Modifier.horizontalScroll(rememberScrollState()).gutter(), 8) {
-            listOf(32, 128, 256, 512, 1024, 2048, 4096).forEach { n ->
-                Pill(if (n >= 1024) "${n / 1024} GiB" else "$n MiB", color = if (budget == n) Active else Muted) { budget = n }
+        Note("抓包时自动保存到应用私有目录。停止后可在「历史」查看或删除。")
+        Section("单次抓包上限") {
+            Link("恢复默认", Active) {
+                val defaults = RecordingOptions()
+                budget = defaults.budgetMiB
+                body = defaults.bodyKiB
             }
         }
-        Section("单侧正文上限")
-        HLine(Modifier.horizontalScroll(rememberScrollState()).gutter(), 8) {
-            listOf(64, 256, 1024, 2048, 4096, 8192).forEach { n ->
-                Pill(if (n >= 1024) "${n / 1024} MiB" else "$n KiB", color = if (body == n) Active else Muted) { body = n }
-            }
-        }
-        Note("内存列表仍保留最近的记录。可解析的代理 HTTP 请求和上游响应可额外留存大正文。其他协议、旁路和改写版本按原预览上限保存。")
-        Note("原始地址、头部和正文可能包含凭据与个人信息。文件加密保存在本机，不随系统备份。停止后在「历史 → 持续抓包」查看或删除。", true)
-        Note("达到上限后仅保留内存记录。写入跟不上时会提示缺失。仅下一次生效，切换目标会关闭。")
+        LimitChoices(RecordingOptions.budgets, budget, ::budgetLabel) { budget = it }
+        Gap(8)
+        Note("按实际写入量占用空间。达到上限后，抓包继续，后续记录只在实时列表中显示。")
+        Section("单侧 HTTP 正文上限")
+        LimitChoices(RecordingOptions.bodies, body, ::bodyLabel) { body = it }
+        Gap(8)
+        Note("原始请求和上游响应分别计量，停止后可分段查看或导出。旁路以采集器提供的内容为准，改写版本只保留预览。")
+        if (app.debug) Note("当前抓包的上限不变，新设置从下次抓包开始生效。")
+        Note("记录以明文保存在本机，不随系统备份。地址、头部和正文可能含有凭据或个人信息。")
     }
 }

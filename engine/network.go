@@ -199,7 +199,9 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 	r := c.match(f, nil, 0, "block", "allow")
 	x.hit(r)
 	if r != nil && (c.Mode != "debug" || r.Action == "block") {
-		e.put(x)
+		if !c.capturePaused {
+			e.put(x)
+		}
 		if r.Action == "block" {
 			return
 		}
@@ -214,7 +216,9 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 			x.State = "握手失败"
 			x.TLSReason = "handshake"
 			x.Note = "检查测试应用证书信任与 ALPN · " + err.Error()
-			e.put(x)
+			if !c.capturePaused {
+				e.put(x)
+			}
 			return
 		}
 		_ = t.SetDeadline(time.Time{})
@@ -227,7 +231,7 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 		e.serve(ctx, t, client.closed, e.handler(f, f.addr(), true, session))
 		return
 	}
-	e.relayTCP(ctx, conn, data, f.addr(), x, c.Mode == "debug")
+	e.relayTCP(ctx, conn, data, f.addr(), x, c.Mode == "debug" && !c.capturePaused)
 }
 
 func (e *Engine) relayTCP(ctx context.Context, conn net.Conn, data io.Reader, dest string, x Exchange, debug bool) {

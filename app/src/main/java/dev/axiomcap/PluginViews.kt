@@ -303,26 +303,18 @@ private fun JsonBrowser(text: String, close: () -> Unit) {
 
 @Composable
 internal fun PluginTags(app: CapApp, row: Json) {
-    val manager = app.plugins
-    val actions = remember(row, manager.items) {
-        manager.actions.filter { it.kind == "annotations" && it.plugin.matches(row) }
-    }
-    if (actions.isEmpty()) return
-    key(row, actions) {
-        val tags by produceState(emptyList<PluginTag>()) { value = manager.tags(row, actions) }
+    val index = app.plugins.tagIndex
+    if (!index.enabled) return
+    key(row, index) {
+        val tags by produceState(emptyList<PluginTag>()) { value = index.get(row)?.labels.orEmpty() }
         if (tags.isNotEmpty()) {
             HLine(Modifier.horizontalScroll(rememberScrollState()).gutter().padding(bottom = 8.dp)) {
                 tags.forEach { tag ->
-                    val color = when (tag.color) {
-                        "red" -> Danger
-                        "green" -> Green
-                        "blue" -> Blue
-                        "gold" -> Gold
-                        "orange" -> Active
-                        else -> Muted
-                    }
-                    Box(Modifier.semantics { contentDescription = "${tag.source} · ${tag.text}" }) {
-                        Pill(tag.text, color = color)
+                    val filter = TagFilter(setOf(tag.key))
+                    Box(Modifier.semantics { contentDescription = "${tag.source} · ${tag.key.text}" }) {
+                        Pill(tag.key.text, color = tag.tint()) {
+                            app.filter = app.filter.copy(tags = filter.takeUnless { it == app.filter.tags }, paused = false)
+                        }
                     }
                 }
             }

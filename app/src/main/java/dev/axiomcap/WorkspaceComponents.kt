@@ -172,7 +172,7 @@ internal fun Dock(content: @Composable RowScope.() -> Unit) {
 
 @Composable
 internal fun DockAction(
-    title: String, icon: Glyph, modifier: Modifier = Modifier, color: Color = Ink, enabled: Boolean = true,
+    title: String, icon: Glyph?, modifier: Modifier = Modifier, color: Color = Ink, enabled: Boolean = true,
     click: () -> Unit,
 ) {
     Row(
@@ -181,7 +181,7 @@ internal fun DockAction(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
     ) {
-        IconLine(icon, if (enabled) color else Dim, 17)
+        if (icon != null) IconLine(icon, if (enabled) color else Dim, 17)
         Label(title, size = 13, color = if (enabled) color else Dim, weight = FontWeight.Medium, align = TextAlign.Center)
     }
 }

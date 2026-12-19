@@ -52,9 +52,10 @@ type observer struct {
 }
 
 type observedRequest struct {
-	key  streamKey
-	id   string
-	lost int // earlier HTTP/1 requests evicted before their responses arrived
+	key    streamKey
+	id     string
+	paused bool
+	lost   int // earlier HTTP/1 requests evicted before their responses arrived
 }
 
 func (o *observer) first(key streamKey) int {
@@ -201,6 +202,10 @@ func (o *observer) observe(m *observerText) bool {
 		if !inScope {
 			return false
 		}
+		if c, _, _ := e.config(); c.capturePaused {
+			slot.paused = true
+			return true
+		}
 		r := decodedHTTP(bytes.NewReader(data))
 		req, err := http.ReadRequest(r)
 		if err != nil || req.Method == "CONNECT" || (req.ProtoMajor == 2) != h2 ||
@@ -222,11 +227,12 @@ func (o *observer) observe(m *observerText) bool {
 			Connection: key.connection, Transport: "TCP", Application: httpApplication(req.Header), Host: hostname(host), IP: ip, Port: m.port}, o.session)
 		x.At, x.ReadOnly, x.Method, x.Path, x.StreamID = at, true, req.Method, req.RequestURI, key.stream
 		x.State, x.Note = "已观察", "尚未观察到匹配的响应"
-		x.Request = sampleBody(req.Body, &Message{Method: req.Method, URL: "https://" + host + x.Path, Headers: req.Header.Clone()})
+		tail := e.bodyTail(o.session, x.ID, "req")
+		x.Request, _ = readSample(req.Body, &Message{Method: req.Method, URL: "https://" + host + x.Path, Headers: req.Header.Clone()}, tail)
 		if _, err := r.Peek(1); err == nil {
 			// A reconstructed HTTP/2 request need not have Content-Length.
 			if h2 && req.Header.Get("Content-Length") == "" && len(req.TransferEncoding) == 0 {
-				x.Request = sampleBody(io.NopCloser(r), x.Request)
+				x.Request, _ = readSample(io.NopCloser(r), x.Request, tail)
 			} else {
 				x.Request.Partial = true
 			}
@@ -256,7 +262,11 @@ func (o *observer) observe(m *observerText) bool {
 		o.waiting[index].lost--
 		return false
 	}
+	paused := o.waiting[index].paused
 	o.waiting = slices.Delete(o.waiting, index, index+1)
+	if paused {
+		return true
+	}
 	if !inScope || !found || x.Session != o.session || at < x.At || err != nil ||
 		(app != "" && x.App != "" && app != x.App) || (resp.ProtoMajor == 2) != h2 || resp.ProtoMajor < 1 || resp.ProtoMajor > 2 {
 		return false
@@ -265,9 +275,11 @@ func (o *observer) observe(m *observerText) bool {
 		x.App = app
 	}
 	x.Code = resp.StatusCode
-	x.Response = sampleBody(resp.Body, &Message{Code: x.Code, Headers: resp.Header.Clone()})
+	var incomplete bool
+	x.Response, incomplete = readSample(resp.Body, &Message{Code: x.Code, Headers: resp.Header.Clone()}, e.bodyTail(o.session, x.ID, "res"))
 	if _, err := r.Peek(1); err == nil {
 		x.Response.Partial = true
+		incomplete = true
 	}
 	x.Response.Trailers = trailers(resp.Trailer)
 	x.describeResponse()
@@ -275,7 +287,7 @@ func (o *observer) observe(m *observerText) bool {
 	if x.CanReplay {
 		x.Note = ""
 	}
-	if x.Response.Partial {
+	if incomplete {
 		x.State = "响应不完整"
 	}
 	e.updateCapture(x)

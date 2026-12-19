@@ -44,6 +44,7 @@ type guardEvent struct {
 	Hits                                         []Hit
 }
 type Summary struct {
+	OriginalSource                                                       string      `json:",omitempty"`
 	Simulation                                                           *simulation `json:",omitempty"`
 	TLSReason                                                            string      `json:",omitempty"`
 	Scan                                                                 string      `json:",omitempty"`
@@ -89,6 +90,7 @@ type Config struct {
 	Recording             *recordingOptions
 	TLS                   httpsPolicy
 	plugins               *pluginHost
+	capturePaused         bool
 	Mode, Backend, Target string
 	ObserverPort          int
 	ObserverToken         string
@@ -128,6 +130,7 @@ type Engine struct {
 	recordings     map[string]*recorder
 	lastRecorder   *recorder
 	recordingIndex recordIndexCache
+	history        sessionHistory
 	// Nil in production, so every upstream TLS connection uses system trust.
 	originRoots    *x509.CertPool
 	signDigest     func([]byte) ([]byte, error)
@@ -216,6 +219,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 	}
 	recording := c.Recording
 	c.Recording = nil
+	c.capturePaused = false
 	e.cfg = c
 	e.current, e.cancel = context.WithCancel(context.Background())
 	previous := e.session
@@ -399,6 +403,9 @@ func (e *Engine) put(x Exchange) {
 		return
 	}
 	e.putLocked(x)
+	if x.Parent != "" && x.State != "发送中" && (e.recordings[x.Session] == nil || e.recordings[x.Session].stopped.Load()) {
+		e.queueChangeLocked(e.rows[x.ID])
+	}
 }
 
 // Long-running exchanges can outlive their slot in the bounded session.
@@ -410,8 +417,7 @@ func (e *Engine) updateCapture(x Exchange) {
 		if _, found := e.rows[x.ID]; found {
 			e.putLocked(x)
 		} else if e.recordings[x.Session] != nil && x.State != "传输中" {
-			x.describeHistory()
-			x.Partial = x.Request != nil && x.Request.Partial || x.Response != nil && x.Response.Partial || x.MessageCount > len(x.Messages)
+			x.describeRecord()
 			if old, ok := e.passive.detached[x.ID]; ok {
 				x.Scan, x.Findings, x.scanPhase = old.Scan, old.Findings, old.scanPhase
 				x.Comment, x.Highlight = old.Comment, old.Highlight
@@ -439,12 +445,13 @@ func (e *Engine) guardSnapshot(rev int64) any {
 	}
 	return map[string]any{"Rev": e.guardRev, "Hits": hits}
 }
-func (e *Engine) putLocked(x Exchange) {
+func (x *Exchange) describeRecord() {
 	x.describeHistory()
-	x.Partial = x.Request != nil && x.Request.Partial || x.Response != nil && x.Response.Partial || x.MessageCount > len(x.Messages)
-	for _, m := range x.Messages {
-		x.Partial = x.Partial || m.Partial
-	}
+	x.Partial = x.Source == jsonSource && x.Partial || x.incomplete()
+}
+
+func (e *Engine) putLocked(x Exchange) {
+	x.describeRecord()
 	old, existed := e.rows[x.ID]
 	if existed {
 		x.writtenAt = old.writtenAt
@@ -462,6 +469,23 @@ func (e *Engine) putLocked(x Exchange) {
 	e.rows[x.ID] = x
 	e.used += x.weight()
 	e.trimLocked()
+}
+
+func (x *Exchange) incomplete() bool {
+	for _, m := range []*Message{x.Request, x.Response, x.Sent, x.Delivered} {
+		if m != nil && m.Partial {
+			return true
+		}
+	}
+	if x.MessageCount > len(x.Messages) {
+		return true
+	}
+	for _, m := range x.Messages {
+		if m.Partial {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) trimLocked() {
@@ -512,7 +536,7 @@ func (e *Engine) snapshot(rev int64) any {
 			rows = append(rows, x.Summary)
 		}
 	}
-	return map[string]any{"Rev": e.rev, "Session": e.session, "Order": order, "Rows": rows, "Dropped": e.dropped, "CaptureDropped": e.captureDropped, "Pending": len(e.pending)}
+	return map[string]any{"Rev": e.rev, "HistoryRev": e.history.revision, "Session": e.session, "Order": order, "Rows": rows, "Dropped": e.dropped, "CaptureDropped": e.captureDropped, "Pending": len(e.pending)}
 }
 func (e *Engine) pause(ctx context.Context, x *Exchange, stage string, r *Rule) decision {
 	e.mu.Lock()

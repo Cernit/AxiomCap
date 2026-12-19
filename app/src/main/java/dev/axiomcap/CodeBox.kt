@@ -40,7 +40,7 @@ fun Json.headers(mask: Boolean = false): String {
         .asSequence()
         .sorted()
         .flatMap { k ->
-            val values = h.getJSONArray(k)
+            val values = h.optJSONArray(k) ?: return@flatMap emptyList()
             (0 until values.length()).map {
                 k +
                     ": " +

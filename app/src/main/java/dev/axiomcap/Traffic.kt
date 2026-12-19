@@ -111,7 +111,12 @@ internal fun Traffic(nav: WorkspaceNavigator, change: (String) -> Unit) {
             if (app.debug) CaptureActions(app, { nav.push(WorkspacePage.MARKS) }) { change("off") }
             else Dock {
                 DockAction("导出", Glyph.Share, Modifier.weight(.73f)) { nav.push(WorkspacePage.EXPORT) }
-                SaveSessionButton(app, Modifier.weight(1.2f))
+                val status = app.storedStatus(app.session)
+                DockAction("全部记录", Glyph.Database, Modifier.weight(1f),
+                    enabled = status != null && !status.closing && status.count > 0) {
+                    nav.recording = app.session
+                    nav.push(WorkspacePage.RECORDING)
+                }
                 Act("新抓包", Modifier.weight(1.2f), enabled = !app.busy, icon = Glyph.Plus, height = 42,
                     size = 14, click = app::newCapture)
             }
@@ -228,7 +233,7 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
         DividerLine()
         Setting(
             "抓包选项", Glyph.Settings2, app.optionsLabel,
-            hint(if (app.recordingOptions == null) "停止后可保存记录" else "记录加密保存到本机"), tall = !compact,
+            hint("自动保存到本机"), tall = !compact,
         ) { nav.push(WorkspacePage.OPTIONS) }
     }
 }
@@ -311,10 +316,11 @@ private fun MonitorTitle(app: CapApp) {
             Label(setup.displayName(), Modifier.weight(1f, false), 17, bold = true, lines = 1)
             IconLine(Glyph.ChevronDown, Body, 15)
         }
-        if (live) Box(Modifier.size(14.dp).background(Wash, CircleShape), contentAlignment = Alignment.Center) {
+        if (app.capturePaused) IconLine(Glyph.Pause, Active, 14)
+        else if (live) Box(Modifier.size(14.dp).background(Wash, CircleShape), contentAlignment = Alignment.Center) {
             Box(Modifier.size(7.dp).background(Accent, CircleShape))
         }
-        Label(if (live) "抓包中" else "已停止", size = 13, color = Body)
+        Label(if (live) app.captureStatus else "已停止", size = 13, color = Body)
         Label(elapsed(app.started, if (live) rememberNow() else app.stopped), size = 13, mono = true)
     }
 }
@@ -340,7 +346,7 @@ private fun CaptureMonitor(nav: WorkspaceNavigator) {
             }
             Gap(if (live) 10 else 14)
             HLine {
-                Label("${setup.backendLabel} · ${app.viewedRows.size} 条记录", Modifier.weight(1f), 13, Muted)
+                Label("${setup.backendLabel} · ${app.captureCount()} 条记录", Modifier.weight(1f), 13, Muted)
                 Label(if (live && !setup.capabilities.controlsTraffic) "只读模式" else app.sessionStatus(app.session),
                     size = 13, weight = FontWeight.Medium)
             }
@@ -348,10 +354,17 @@ private fun CaptureMonitor(nav: WorkspaceNavigator) {
     }
 }
 
-internal fun CapApp.sessionStatus(id: String): String = when {
-    saved.any { it.session == id } -> if (id in dirtySessions) "有更改" else "已保存"
-    recordingStatus?.id == id -> "持续抓包"
-    else -> "仅在内存"
+private fun CapApp.captureCount() = maxOf(viewedRows.size, storedStatus(session)?.count ?: 0)
+
+internal fun CapApp.sessionStatus(id: String): String {
+    val status = storedStatus(id)
+    return when {
+        debug && session == id -> captureStatus
+        status?.closing == true -> "正在写入"
+        status != null && status.warning.isNotBlank() -> "保存不完整"
+        status != null -> "已保存"
+        else -> "未写入"
+    }
 }
 
 @Composable
@@ -366,7 +379,7 @@ internal fun CaptureSessionSheet(nav: WorkspaceNavigator) {
     }) {
         HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 12.dp), 12) {
             AppIdentity(setup.target, scope = setup.scope)
-            Tag(if (app.debug) "抓包中" else app.sessionStatus(app.session), if (app.debug) Tone.ORANGE else Tone.NEUTRAL)
+            Tag(if (app.debug) app.captureStatus else app.sessionStatus(app.session), if (app.debug) Tone.ORANGE else Tone.NEUTRAL)
         }
         InfoRow("抓包方式", setup.backendLabel)
         InfoRow("HTTPS", when {
@@ -374,16 +387,19 @@ internal fun CaptureSessionSheet(nav: WorkspaceNavigator) {
             !setup.https || app.httpsPolicy.bypass -> "加密透传"
             else -> "尝试解析"
         })
-        InfoRow("记录", "${app.viewedRows.size} 条 · " + elapsed(app.started, if (app.debug) rememberNow() else app.stopped))
+        InfoRow("记录", "${app.captureCount()} 条 · " + elapsed(app.started, if (app.debug) rememberNow() else app.stopped))
         if (app.debug && setup.target.isNotBlank()) Setting("打开目标", Glyph.Smartphone, setup.displayName()) {
             nav.back()
             app.launchTarget()
         }
         Setting("抓包选项", Glyph.Settings2) { nav.push(WorkspacePage.OPTIONS) }
+        app.storedStatus(app.session)?.let { status ->
+            InfoRow("本次已写入", status.label)
+        }
         Setting("时间标记", Glyph.Flag, "${app.viewedMoments.size} 个") { nav.push(WorkspacePage.MARKS) }
         Setting("抓包诊断", Glyph.Stethoscope) { nav.push(WorkspacePage.DIAGNOSIS) }
-        Setting("导出当前列表", Glyph.Share, "${app.filteredRows.count(Json::http)} 条 HTTP") { nav.push(WorkspacePage.EXPORT) }
-        Setting("导入记录", Glyph.FileInput, "HTTP / HAR") { nav.launch(Feature.IMPORT) }
+        Setting("导出当前列表", Glyph.Share, "${app.filteredRows.size} 条记录") { nav.push(WorkspacePage.EXPORT) }
+        Setting("导入记录", Glyph.FileInput, "HAR / JSON") { nav.launch(Feature.IMPORT) }
     }
 }
 
@@ -404,6 +420,9 @@ internal fun RecordList(nav: WorkspaceNavigator) {
     }
     val list = key(current) { rememberLazyListState() }
     val query = criteria.query.trim()
+    val indexed = sessionTags(app, source, criteria.usesTags)
+    val tagging = criteria.usesTags && app.plugins.tagIndex.enabled && source.any { it !in indexed }
+    val failedTags = if (indexed.isEmpty()) 0 else source.count { indexed[it]?.failed == true }
     var searching by remember(current, query) { mutableStateOf(query.isNotEmpty()) }
     // Search only the visible session, off the UI thread. Conflate revisions so that a busy
     // capture cannot keep cancelling an expensive scan of the bodies.
@@ -448,14 +467,14 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                 Modifier.fillMaxWidth().background(Base).clickable { app.freezeList() }.gutter().heightIn(min = 40.dp)
             ) {
                 IconLine(Glyph.Pause, Body, 15)
-                Label("列表已暂停，抓包仍在继续", Modifier.weight(1f), 13, Body)
+                Label(if (app.capturePaused) "列表已暂停" else "列表已暂停，抓包仍在继续", Modifier.weight(1f), 13, Body)
                 Label("恢复 +${rows.size - source.size}", size = 13, color = Active, bold = true)
             }
         }
         val search: @Composable () -> Unit = {
             HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp), 5) {
                 Search(
-                    app.filter.query, "搜索域名、路径或正文", Modifier.weight(1f),
+                    app.filter.query, "搜索域名、路径、标签或正文", Modifier.weight(1f),
                     description = "搜索当前会话记录", leadingAction = { nav.push(WorkspacePage.SEARCH) },
                 ) {
                     if (it.codePointCount(0, it.length) <= 256) {
@@ -493,16 +512,25 @@ internal fun RecordList(nav: WorkspaceNavigator) {
             }
         }
         if (app.filter.copy(query = "") != RecordFilter()) FilterSummary(nav, matches.size)
+        if (tagging) LinearProgressIndicator(Modifier.fillMaxWidth())
         val multi = (!history && app.currentSetup.target.isEmpty()) || remember(rows) {
             val first = rows.firstOrNull { it.str("Parent").isEmpty() }?.str("App")
             rows.any { it.str("Parent").isEmpty() && it.str("App") != first }
         }
         val quick = app.inlineResults
         LazyColumn(Modifier.fillMaxSize(), state = list) {
-            item(key = "notices") { ListNotices(nav, rows) }
-            if (matches.isEmpty()) item {
-                if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else NoRecords(nav)
+            item(key = "notices") {
+                ListNotices(nav, rows)
+                val search = criteria.text
+                val errors = maxOf(failedTags, search?.tagFailures ?: 0)
+                if (errors > 0) {
+                    if (search != null && search.query.negative && search.tagFailures > 0)
+                        Note("排除搜索已跳过 ${search.tagFailures} 条标签读取失败的记录。", true)
+                    else Note("$errors 条记录的插件标签读取失败，结果可能不完整。", true)
+                }
+            }
+            if (matches.isEmpty() && !tagging) item {
+                if (searching) LinearProgressIndicator(Modifier.fillMaxWidth()) else NoRecords(nav)
             }
             itemsIndexed(matches, key = { _, row -> row.str("ID") }, contentType = { _, _ -> "traffic" }) { i, row ->
                 marks[i]?.forEach { MomentLine(it) { nav.push(WorkspacePage.MARKS) } }
@@ -571,16 +599,15 @@ private fun FilterSummary(nav: WorkspaceNavigator, count: Int) {
 @Composable
 private fun ListNotices(nav: WorkspaceNavigator, rows: List<Json>) {
     val app = nav.app
+    RecordingBanner(nav)
     if (!nav.history) {
         if (app.debug) app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
-        RecordingBanner(app) { nav.push(if (app.debug) WorkspacePage.OPTIONS else WorkspacePage.RECORDINGS) }
         val active = app.sessionRules.count { it.optBoolean("Enabled") }
         if (active > 0) HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
             IconLine(Glyph.Ban, Active, 16)
             Label("本次拦截  $active 条", Modifier.weight(1f), color = Active)
             Link("管理", Active) { nav.rules(RuleTab.INTERCEPT) }
         }
-        if (app.dropped > 0) Note("内存容量有限，已移出 ${app.dropped} 条记录", true)
         if (!app.currentSetup.capabilities.controlsTraffic && app.skippedEvents > 0)
             Note("已跳过 ${app.skippedEvents} 个范围外、无法识别或无法配对的事件。")
     }
@@ -597,8 +624,16 @@ private fun ListNotices(nav: WorkspaceNavigator, rows: List<Json>) {
 private fun NoRecords(nav: WorkspaceNavigator) {
     val app = nav.app
     val waiting = app.viewedRows.isEmpty() && !nav.history && app.debug && app.category == 0 && app.filter == RecordFilter()
+    if (waiting && app.capturePaused) {
+        Empty(Glyph.Pause, "暂无记录", "点下方「恢复抓包」后，新的请求才会出现在这里。")
+        return
+    }
     val setup = app.currentSetup
     val cleared = app.filter.since > 0
+    val tags = app.filter.effective.tags
+    val unavailable = tags != null && app.plugins.tagIndex.actions.none { action ->
+        tags.keys.isEmpty() || tags.keys.any { it.pluginId == action.plugin.pkg.id }
+    }
     Empty(
         if (waiting) Glyph.Activity else Glyph.SearchX,
         when {
@@ -610,6 +645,7 @@ private fun NoRecords(nav: WorkspaceNavigator) {
             waiting && setup.managed -> "已启动 eCapture 旁路抓包。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原的请求，只读模式不触发断点。"
             waiting && !setup.capabilities.controlsTraffic -> "已连接本机 eCapture。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原且符合应用范围的请求。"
             waiting -> "在 ${setup.displayName()} 中发起请求即可。\n切换应用后，抓包会在后台继续。"
+            unavailable -> "请启用提供所选标签的插件，或清除标签筛选。"
             cleared -> "之前的记录仍保留在本次会话中。"
             else -> "试试其他关键词或清除筛选。"
         },
@@ -775,7 +811,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
             Label(
                 when {
                     blocked -> (if (deliveredCode > 0) "本地 $deliveredCode · " else "") +
-                        "规则 " + app.ruleNo(x.str("RuleID"))
+                        if (x.str("Source") == JSON_SOURCE) "原会话规则" else "规则 " + app.ruleNo(x.str("RuleID"))
                     x.optInt("MessageCount") > 0 -> "${x.optInt("MessageCount")} 条消息"
                     x.str("GRPCStatus").isNotEmpty() -> "gRPC " + x.str("GRPCStatus")
                     x.optBoolean("Partial") -> "不完整"

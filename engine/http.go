@@ -217,6 +217,9 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 			return
 		}
 		active := c.Mode == "debug"
+		// Decide once per request, including on multiplexed connections. Pausing
+		// must not interrupt in-flight work or bypass blocks, rewrites or mocks.
+		capture := active && !c.capturePaused
 		meta := f
 		meta.Host = hostname(in.Host)
 		scheme := "http"
@@ -237,11 +240,14 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		var waited time.Duration
 		recorded := false
 		record := func() {
+			if !capture {
+				return
+			}
 			x.Duration = (time.Since(start) - waited).Milliseconds()
 			x.WaitMs = waited.Milliseconds()
 			if recorded {
 				e.updateCapture(x)
-			} else if active {
+			} else {
 				e.put(x)
 				recorded = true
 			}
@@ -378,6 +384,9 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		}
 		if active {
 			reqRule := c.match(meta, in, 0, "request")
+			if !capture {
+				reqRule = nil
+			}
 			reqScript := c.matchScript(meta, in, 0, "request")
 			var body io.Reader = in.Body
 			if !upgrade && in.ContentLength < 0 && shouldProbeBody(in.ProtoMajor, reqRule, reqScript) {
@@ -401,7 +410,10 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 				if in.ProtoMajor >= 2 && up.Trailer == nil {
 					up.Trailer = make(http.Header)
 				}
-				requestPreview = &upload{reader: body, in: in, out: up, captured: preview{tail: e.bodyTail(s, x.ID, "req")}}
+				requestPreview = &upload{reader: body, in: in, out: up}
+				if capture {
+					requestPreview.captured.tail = e.bodyTail(s, x.ID, "req")
+				}
 				up.Body = io.NopCloser(requestPreview)
 				if reqRule != nil {
 					x.Note = "流式或超过 64 KiB，跳过请求断点"
@@ -483,7 +495,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 				x.Note = "协议升级后透传"
 			}
 			record()
-			e.tunnelUpgrade(w, resp, x, active)
+			e.tunnelUpgrade(w, resp, x, capture)
 			return
 		}
 		h, code := resp.Header, resp.StatusCode
@@ -496,11 +508,14 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		}
 		announced := resp.Trailer.Clone()
 		respRule, respScript := e.responseHooks(s, meta, in, code)
+		if !capture {
+			respRule = nil
+		}
 		if active && !upgrade && length < 0 && shouldProbeBody(in.ProtoMajor, respRule, respScript) && !isEventStream(h) {
 			src, length = probeBody(src)
 		}
 		stream := length < 0 || (isEventStream(h) && length != 0)
-		if active {
+		if capture || respScript != nil {
 			x.Code = code
 			x.Response = &Message{Code: code, Headers: h.Clone()}
 			var complete bool
@@ -552,7 +567,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 				}
 				h, code, length = out.Headers, out.Code, out.Size
 				src = bytes.NewReader(out.Body)
-			} else {
+			} else if capture {
 				responsePreview = &preview{tail: e.bodyTail(s, x.ID, "res")}
 				src = io.TeeReader(src, responsePreview)
 				if respRule != nil {

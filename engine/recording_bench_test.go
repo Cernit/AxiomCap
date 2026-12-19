@@ -11,8 +11,8 @@ import (
 // Run with go test -bench=BenchmarkRecording -benchmem -run '^$'.
 // The query and offsets are stable to measure paging, not initial indexing.
 func BenchmarkRecording(b *testing.B) {
-	root, id, key := b.TempDir(), uid(), make([]byte, 32)
-	s, err := openStore(root, id, key)
+	root, id := b.TempDir(), uid()
+	s, err := openStore(root, id)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func BenchmarkRecording(b *testing.B) {
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			c := tc.c
-			c.Session, c.Path, c.Data = id, root, key
+			c.Session, c.Path = id, root
 			if _, err := e.recordCommand(c); err != nil {
 				b.Fatal(err)
 			}

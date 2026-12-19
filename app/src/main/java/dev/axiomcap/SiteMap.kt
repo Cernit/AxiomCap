@@ -82,8 +82,9 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
     val source = app.viewedRows
     val inlineHits = app.inlineResults?.ids.orEmpty()
     val category = app.category
-    val sites = remember(source, query, all, base, category, errorsFirst, targets, inlineHits) {
-        val rows = if (all) source else base.select(source, category, targets.matcher(), inlineHits)
+    val indexed = sessionTags(app, source, !all && base.usesTags)
+    val sites = remember(source, query, all, base, category, errorsFirst, targets, inlineHits, indexed) {
+        val rows = if (all) source else base.select(source, category, targets.matcher(), inlineHits, indexed)
         observedSites(rows, query, errorsFirst)
     }
     fun show(scope: SiteScope) {

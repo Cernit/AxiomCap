@@ -160,7 +160,7 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	client, err := ln.Accept(handshake)
 	cancel()
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !c.capturePaused {
 			x := e.record(f, session)
 			x.TLSReason = "handshake"
 			x.State, x.Note = "握手失败", "检查测试应用证书信任与 HTTP/3 协商 · "+err.Error()
