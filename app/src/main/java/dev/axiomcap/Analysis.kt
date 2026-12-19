@@ -42,7 +42,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
                     }
                 }
                 GroupCard {
-                    Setting("导入 HTTP 或 HAR", Glyph.FileInput, "含内置示例") { nav.launch(Feature.IMPORT) }
+                    Setting("导入 HAR 或 JSON", Glyph.FileInput, "含内置示例") { nav.launch(Feature.IMPORT) }
                     DividerLine()
                     Setting("开始新抓包", Glyph.Activity) { nav.navigate(WorkspaceTab.CAPTURE) }
                 }

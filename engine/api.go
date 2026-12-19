@@ -17,7 +17,7 @@ type command struct {
 	Since, Until                                     int64
 	Offset                                           int
 	IDs                                              []string
-	HAR                                              harOptions
+	HAR, JSON                                        fileOptions
 	Messages                                         messageQuery
 	MaxSteps                                         int
 	Plugin                                           pluginOptions
@@ -260,6 +260,10 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.importHTTP(cmd.Data, cmd.Action)
 	case "inspectHAR", "importHAR":
 		return e.importHAR(cmd)
+	case "inspectJSON", "importJSON":
+		return e.importJSON(cmd)
+	case "previewJSON", "exportJSON":
+		return e.exportJSON(cmd)
 	case "previewHAR", "exportHAR":
 		return e.exportHAR(cmd)
 	case "preview":
@@ -540,7 +544,7 @@ func summarizeArchive(rows []Exchange) archiveMeta {
 	} else {
 		meta.Source = "本地存档"
 	}
-	if meta.Source == "离线明文" || meta.Source == harSource {
+	if meta.Source == "离线明文" || meta.Source == harSource || meta.Source == jsonSource {
 		switch {
 		case earliest.Host != "":
 			meta.OfflineTitle = earliest.Host

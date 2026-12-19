@@ -426,7 +426,7 @@ class CapApp : Application() {
     }
 
     val breakpointHistory by derivedStateOf(structuralEqualityPolicy()) {
-        rows.filter { x -> !x.ticket() && x.hits().any { it.isBreakpoint() } }
+        rows.filter { x -> x.str("Source") != JSON_SOURCE && !x.ticket() && x.hits().any { it.isBreakpoint() } }
     }
 
     var openQueue by mutableIntStateOf(0)
@@ -1008,17 +1008,6 @@ class CapApp : Application() {
         }
     }
 
-    suspend fun archive(id: String): ByteArray =
-        withContext(Dispatchers.IO) {
-            val data = Bridge.bytes("archive", "Session" to id)
-            if (data.size < 512) {
-                val obj = Json(String(data))
-                if (obj.has("Error")) error(obj.str("Error"))
-                check(obj.getJSONArray("Rows").length() > 0) { "没有可保存的记录" }
-            }
-            data
-        }
-
     suspend fun save(id: String) {
         val group = rows.filter { it.str("Session") == id }
         check(group.isNotEmpty()) { "没有可保存的记录" }
@@ -1070,13 +1059,14 @@ class CapApp : Application() {
         if (session.isEmpty()) analysisSource = id
     }
 
-    internal fun imported(id: String, record: String = "") {
+    internal fun imported(id: String, marks: List<CaptureMoment> = emptyList()) {
+        if (marks.isNotEmpty()) moments[id] = marks
         tab = WorkspaceTab.HISTORY
         filterSession = id
         if (session.isEmpty()) analysisSource = id
         filter = RecordFilter()
         category = 0
-        selected = record
+        selected = ""
     }
 
     internal fun showRecords(id: String, criteria: RecordFilter, kind: Int = 0) {

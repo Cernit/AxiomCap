@@ -383,8 +383,8 @@ internal fun CaptureSessionSheet(nav: WorkspaceNavigator) {
         Setting("抓包选项", Glyph.Settings2) { nav.push(WorkspacePage.OPTIONS) }
         Setting("时间标记", Glyph.Flag, "${app.viewedMoments.size} 个") { nav.push(WorkspacePage.MARKS) }
         Setting("抓包诊断", Glyph.Stethoscope) { nav.push(WorkspacePage.DIAGNOSIS) }
-        Setting("导出当前列表", Glyph.Share, "${app.filteredRows.count(Json::http)} 条 HTTP") { nav.push(WorkspacePage.EXPORT) }
-        Setting("导入记录", Glyph.FileInput, "HTTP / HAR") { nav.launch(Feature.IMPORT) }
+        Setting("导出当前列表", Glyph.Share, "${app.filteredRows.size} 条记录") { nav.push(WorkspacePage.EXPORT) }
+        Setting("导入记录", Glyph.FileInput, "HAR / JSON") { nav.launch(Feature.IMPORT) }
     }
 }
 
@@ -797,7 +797,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
             Label(
                 when {
                     blocked -> (if (deliveredCode > 0) "本地 $deliveredCode · " else "") +
-                        "规则 " + app.ruleNo(x.str("RuleID"))
+                        if (x.str("Source") == JSON_SOURCE) "原会话规则" else "规则 " + app.ruleNo(x.str("RuleID"))
                     x.optInt("MessageCount") > 0 -> "${x.optInt("MessageCount")} 条消息"
                     x.str("GRPCStatus").isNotEmpty() -> "gRPC " + x.str("GRPCStatus")
                     x.optBoolean("Partial") -> "不完整"

@@ -1,0 +1,348 @@
+{
+  "Format": "AxiomCap",
+  "Version": 1,
+  "Export": {
+    "MaskedHeaders": true,
+    "IncludeQuery": true,
+    "IncludeBodies": true,
+    "IncludeComments": true
+  },
+  "Rows": [
+    {
+      "ID": "example-1",
+      "Session": "netlab-example",
+      "At": 1797584401000,
+      "App": "dev.netlab",
+      "Source": "VPN",
+      "Protocol": "DNS",
+      "Host": "shop.example.test",
+      "Transport": "UDP",
+      "Port": 53,
+      "State": "已完成",
+      "Duration": 6,
+      "Size": 35,
+      "DNS": {
+        "Type": "A",
+        "Name": "shop.example.test",
+        "Code": "NOERROR",
+        "Answers": [
+          "A  192.0.2.42  ·  TTL 60"
+        ]
+      }
+    },
+    {
+      "ID": "example-2",
+      "Session": "netlab-example",
+      "At": 1797584402000,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/1.1",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/items?run=before&state=eyJwYWdlIjoxfQ%3D%3D&tag=tea&tag=ice&flag&empty=",
+      "State": "已修改",
+      "Code": 200,
+      "Duration": 119,
+      "Size": 65,
+      "Request": {
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0,
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/items?run=before&state=eyJwYWdlIjoxfQ%3D%3D&tag=tea&tag=ice&flag&empty="
+      },
+      "Response": {
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ],
+          "Connection": [
+            "close"
+          ]
+        },
+        "Size": 65,
+        "Body": "eyJpdGVtcyI6W3sibmFtZSI6IlBpbmUiLCJzdG9jayI6NH0seyJuYW1lIjoiTGltZSIsInN0b2NrIjoxMn1dfQo=",
+        "Code": 200
+      },
+      "Highlight": "purple",
+      "Comment": "改写前 Lime 库存为 12",
+      "ResponseAction": "修改放行",
+      "Delivered": {
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ],
+          "Connection": [
+            "close"
+          ]
+        },
+        "Size": 64,
+        "Body": "eyJpdGVtcyI6W3sibmFtZSI6IlBpbmUiLCJzdG9jayI6NH0seyJuYW1lIjoiTGltZSIsInN0b2NrIjo5fV19Cg==",
+        "Code": 200
+      },
+      "DeliveredCode": 200,
+      "ScriptRuns": [
+        {
+          "Name": "更新示例库存",
+          "Action": "response",
+          "Result": "修改放行",
+          "Duration": 1
+        }
+      ]
+    },
+    {
+      "ID": "example-3",
+      "Session": "netlab-example",
+      "At": 1797584403000,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/1.1",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/items?run=after&state=eyJwYWdlIjoxfQ%3D%3D&tag=tea&tag=ice&flag&empty=",
+      "State": "已完成",
+      "Code": 200,
+      "Duration": 107,
+      "Size": 64,
+      "Request": {
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0,
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/items?run=after&state=eyJwYWdlIjoxfQ%3D%3D&tag=tea&tag=ice&flag&empty="
+      },
+      "Response": {
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ],
+          "Connection": [
+            "close"
+          ]
+        },
+        "Size": 64,
+        "Body": "eyJpdGVtcyI6W3sibmFtZSI6IlBpbmUiLCJzdG9jayI6NH0seyJuYW1lIjoiTGltZSIsInN0b2NrIjo5fV19Cg==",
+        "Code": 200
+      }
+    },
+    {
+      "ID": "example-4",
+      "Session": "netlab-example",
+      "At": 1797584404000,
+      "App": "dev.netlab",
+      "Source": "VPN",
+      "Protocol": "HTTP/1.1",
+      "Host": "netlab.example.test",
+      "Port": 80,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/proto/item",
+      "State": "已完成",
+      "Code": 200,
+      "Duration": 26,
+      "Size": 67,
+      "Request": {
+        "Headers": {
+          "Content-Type": [
+            "application/protobuf"
+          ],
+          "Content-Length": [
+            "67"
+          ]
+        },
+        "Size": 67,
+        "Body": "CJYBEgbpnZLmn6AdeFY0EiEIBwYFBAMCASoDAP+AMgUBlgGsAjoKCgbmna3lt54QAkAFSgVmcnVpdEoFbG9jYWxQDA==",
+        "Method": "POST",
+        "URL": "http://netlab.example.test/proto/item"
+      },
+      "Response": {
+        "Headers": {
+          "Content-Type": [
+            "application/protobuf"
+          ],
+          "Content-Length": [
+            "67"
+          ],
+          "X-NetLab-Body-SHA256": [
+            "d9631608f743920ae5b56f515a80cf80516536c3ad1580d48b2fb6dad86f080a"
+          ]
+        },
+        "Size": 67,
+        "Body": "CJYBEgbpnZLmn6AdeFY0EiEIBwYFBAMCASoDAP+AMgUBlgGsAjoKCgbmna3lt54QAkAFSgVmcnVpdEoFbG9jYWxQCQ==",
+        "Code": 200
+      },
+      "Application": "Protobuf"
+    },
+    {
+      "ID": "example-5",
+      "Session": "netlab-example",
+      "At": 1797584405000,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "api.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/demo.Inventory/Find",
+      "State": "已完成",
+      "Code": 200,
+      "Duration": 154,
+      "Size": 109,
+      "Request": {
+        "Headers": {
+          "Content-Type": [
+            "application/grpc-web-text+json"
+          ],
+          "Content-Length": [
+            "29"
+          ]
+        },
+        "Size": 29,
+        "Body": "QUFBQUFBOTdJbWwwWlcwaU9pSmtaVzF2SW4wPQo=",
+        "Method": "POST",
+        "URL": "https://api.example.test/demo.Inventory/Find"
+      },
+      "Response": {
+        "Headers": {
+          "Content-Type": [
+            "application/grpc-web-text+json"
+          ],
+          "Content-Length": [
+            "109"
+          ]
+        },
+        "Size": 109,
+        "Body": "QUFBQUFCTjdJbUYyWVdsc1lXSnNaU0k2Wm1Gc2MyVjlnQUFBQURObmNuQmpMWE4wWVhSMWN6b2dOdzBLWjNKd1l5MXRaWE56WVdkbE9pQndaWEp0YVhOemFXOXVKVEl3WkdWdWFXVmtEUW89Cg==",
+        "Code": 200
+      },
+      "Application": "gRPC-Web",
+      "GRPCStatus": "7",
+      "ALPN": "h2"
+    },
+    {
+      "ID": "example-6",
+      "Session": "netlab-example",
+      "At": 1797584406000,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/3",
+      "Host": "api.example.test",
+      "Port": 443,
+      "Transport": "QUIC v1",
+      "Method": "GET",
+      "Path": "/events",
+      "State": "已完成",
+      "Code": 200,
+      "Duration": 268,
+      "Size": 102,
+      "Request": {
+        "Headers": {
+          "Accept": [
+            "text/event-stream"
+          ]
+        },
+        "Size": 0,
+        "Method": "GET",
+        "URL": "https://api.example.test/events"
+      },
+      "Response": {
+        "Headers": {
+          "Content-Type": [
+            "text/event-stream"
+          ],
+          "Cache-Control": [
+            "no-cache"
+          ]
+        },
+        "Size": 102,
+        "Body": "ZXZlbnQ6IGl0ZW0KaWQ6IDEKZGF0YTogeyJuYW1lIjoiZGVtbyIsImNvdW50IjoyfQoKZXZlbnQ6IGl0ZW0KaWQ6IDIKZGF0YTogeyJuYW1lIjoiZGVtbyIsImNvdW50IjozfQoK",
+        "Code": 200
+      },
+      "Application": "SSE",
+      "ALPN": "h3"
+    },
+    {
+      "ID": "example-7",
+      "Session": "netlab-example",
+      "At": 1797584407000,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/1.1",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Application": "WebSocket",
+      "Method": "GET",
+      "Path": "/updates",
+      "State": "连接结束",
+      "Duration": 370,
+      "Code": 101,
+      "Size": 11,
+      "MessageCount": 2,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://shop.example.test/updates",
+        "Headers": {
+          "Upgrade": [
+            "websocket"
+          ],
+          "Connection": [
+            "Upgrade"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 101,
+        "Headers": {
+          "Upgrade": [
+            "websocket"
+          ],
+          "Connection": [
+            "Upgrade"
+          ]
+        },
+        "Size": 0
+      },
+      "Messages": [
+        {
+          "At": 1797584407100,
+          "Outgoing": true,
+          "Kind": "Text",
+          "Size": 16,
+          "Body": "eyJ3YXRjaCI6IkxpbWUifQ=="
+        },
+        {
+          "At": 1797584407200,
+          "Outgoing": false,
+          "Kind": "Text",
+          "Size": 11,
+          "Body": "eyJzdG9jayI6OX0="
+        }
+      ]
+    }
+  ],
+  "Moments": [
+    {
+      "ID": "m1",
+      "Label": "查看库存",
+      "At": 1797584401500
+    },
+    {
+      "ID": "m2",
+      "Label": "订阅库存变化",
+      "At": 1797584406500
+    }
+  ]
+}

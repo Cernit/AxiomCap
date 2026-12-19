@@ -798,6 +798,16 @@ SOFTWARE.
     id,m,path,status,ms,time,body:typeof body==='string'?body:JSON.stringify(body),host:server,proto:m==='WSS'?'WebSocket':m==='TLS'?'TLS 1.3':m==='DNS'?'DNS':'HTTP/2',
     type:id===3?'image/svg+xml':'application/json',data:id===4?'item=Lime&qty=2':'',ip:id===2||id===3?'192.0.2.11':'192.0.2.10',tx:2,rx:6
   }))
+  // Display fields from tools/netlab.axcap. Keep this preview usable offline.
+  const nativeRows=[
+    {"id":7,"m":"WSS","host":"shop.example.test","path":"/updates","status":101,"ms":370,"time":"14:32:07","proto":"WebSocket","ip":"192.0.2.42","type":"application/json","body":"{\"stock\":9}","messages":["{\"watch\":\"Lime\"}","{\"stock\":9}"]},
+    {"id":6,"m":"GET","host":"api.example.test","path":"/events","status":200,"ms":268,"time":"14:32:06","proto":"SSE","ip":"192.0.2.42","type":"text/event-stream","body":"event: item\nid: 1\ndata: {\"name\":\"demo\",\"count\":2}\n\nevent: item\nid: 2\ndata: {\"name\":\"demo\",\"count\":3}"},
+    {"id":5,"m":"POST","host":"api.example.test","path":"/demo.Inventory/Find","status":200,"ms":154,"time":"14:32:05","proto":"gRPC-Web","ip":"192.0.2.42","type":"application/grpc-web-text+json","body":"AAAAABN7ImF2YWlsYWJsZSI6ZmFsc2V9gAAAADNncnBjLXN0YXR1czogNw0KZ3JwYy1tZXNzYWdlOiBwZXJtaXNzaW9uJTIwZGVuaWVkDQo=","rpc":"7"},
+    {"id":4,"m":"POST","host":"netlab.example.test","path":"/proto/item","status":200,"ms":26,"time":"14:32:04","proto":"Protobuf","ip":"192.0.2.42","type":"application/protobuf","body":"Base64 · CJYBEgbpnZLmn6AdeFY0EiEIBwYFBAMCASoDAP+AMgUBlgGsAjoKCgbmna3lt54QAkAFSgVmcnVpdEoFbG9jYWxQCQ==","data":"Base64 · CJYBEgbpnZLmn6AdeFY0EiEIBwYFBAMCASoDAP+AMgUBlgGsAjoKCgbmna3lt54QAkAFSgVmcnVpdEoFbG9jYWxQDA=="},
+    {"id":3,"m":"GET","host":"shop.example.test","path":"/v2/items?run=after&state=eyJwYWdlIjoxfQ%3D%3D&tag=tea&tag=ice&flag&empty=","status":200,"ms":107,"time":"14:32:03","proto":"HTTPS/1.1","ip":"192.0.2.42","type":"application/json","body":"{\"items\":[{\"name\":\"Pine\",\"stock\":4},{\"name\":\"Lime\",\"stock\":9}]}"},
+    {"id":2,"m":"GET","host":"shop.example.test","path":"/v2/items?run=before&state=eyJwYWdlIjoxfQ%3D%3D&tag=tea&tag=ice&flag&empty=","status":200,"ms":119,"time":"14:32:02","proto":"HTTPS/1.1","ip":"192.0.2.42","type":"application/json","body":"{\"items\":[{\"name\":\"Pine\",\"stock\":4},{\"name\":\"Lime\",\"stock\":12}]}","delivered":"{\"items\":[{\"name\":\"Pine\",\"stock\":4},{\"name\":\"Lime\",\"stock\":9}]}","mark":"grape","note":"改写前 Lime 库存为 12"},
+    {"id":1,"m":"DNS","host":"shop.example.test","path":"","status":0,"ms":6,"time":"14:32:01","proto":"DNS","ip":"192.0.2.42","type":"application/json","body":""}
+  ]
   const targets=[
     {name:'NetLab',pkg:'dev.netlab',icon:'ArrowRightLeft'},
     {name:'示例商城',pkg:'com.example.shop',icon:'ShoppingBag'},
@@ -821,7 +831,7 @@ SOFTWARE.
       session(3,'NetLab',rows.slice(0,9),{time:'09:42',duration:234,saved:false}),
       session(4,'商城结算',rows.filter(r=>r.m==='POST'||r.m==='GET'),{date:'昨天',time:'17:28',duration:584,saved:true,target:1,continuous:true}),
       session(5,'NetLab',rows,{date:'昨天',time:'15:06',duration:128,saved:true}),
-      session(6,'库存对比',sampleRows.filter(r=>r.id===12||r.id===7),{date:'12 月 16 日',time:'16:51',duration:0,imported:'HTTP',readonly:true,saved:true})
+      session(6,'库存对比',sampleRows.filter(r=>r.id===12||r.id===7),{date:'12 月 16 日',time:'16:51',duration:0,imported:'JSON',readonly:true,saved:true})
     ]
     return {
       tab:0,stack:[],roots:['capture','analysis','rules','tools','history'].map(kind=>({kind,scroll:0})),
@@ -851,7 +861,7 @@ SOFTWARE.
   const editable=(s,r)=>writable(s)&&http(r)&&r.m!=='WSS'
   const sorted=arr=>arr.slice().sort((a,b)=>b.ms-a.ms)
   const timing=s=>s.rows.filter(r=>http(r)&&r.m!=='WSS')
-  const err=r=>r.status>=400
+  const err=r=>r.status>=400||!!r.rpc&&r.rpc!=='0'
   const qBase=r=>r.path.split('?')[0]
   const pName=r=>r.path||r.host
   const isCurrent=s=>s===S.current
@@ -1578,7 +1588,7 @@ SOFTWARE.
       row('时间标记',()=>show('marks',{s}),'Flag',s.marks.length+' 个')+
       row('抓包诊断',()=>go('diagnosis',{s}),'Stethoscope')+
       row('导出当前列表',()=>exportList(s,matches(s)),'Share',matches(s).filter(http).length+' 条 HTTP')+
-      row('导入记录',()=>importPreview(),'FileInput','HTTP / HAR'),
+      row('导入记录',()=>importPreview(),'FileInput','HAR / JSON'),
       action(s.live?'停止并新建抓包':'新抓包',newCapture,'Plus'))
   }
   function scopePage(){show('scope',{domain:S.scope})}
@@ -1876,7 +1886,7 @@ SOFTWARE.
       panel(row('抓包诊断',()=>go('diagnosis',{s}),'Stethoscope',s.rows.filter(r=>r.m==='TLS').length+' 条透传')+
         row('被动检查',()=>select(3),'ShieldCheck',s.rows.some(r=>r.cookie)&&S.enabled.includes('被动安全检查')&&!s.imported?'2 项提示':'查看')+
         row('记录对比',()=>selectCompare(s),'Columns2','选择两条记录')+
-        row('消息历史',()=>go('messages',{s}),'MessagesSquare',s.rows.filter(r=>r.m==='WSS').length+' 条'))+
+        row('消息历史',()=>go('messages',{s}),'MessagesSquare',messagesOf(s).length+' 条'))+
       '<div class="space"></div>'
   }
   function analyzeTime(s){
@@ -1922,7 +1932,7 @@ SOFTWARE.
     const exportAction=s?tap('Share','导出会话',()=>exportList(s,s.rows)):''
     const top=isArchive?subbar('会话分析',exportAction):appbar('分析',exportAction)
     if(!s)return content(top,empty('ChartNoAxesColumn','选择要分析的会话','抓包中、停止后和导入的记录都可以分析。',primary('选择历史会话',()=>show('sources'),'History','sm'))+
-      panel(row('导入 HTTP 或 HAR',()=>importPreview(),'FileInput')+row('开始新抓包',()=>navigate(0),'Activity')))
+      panel(row('导入 HAR 或 JSON',()=>importPreview(),'FileInput')+row('开始新抓包',()=>navigate(0),'Activity')))
     const info=`<span class="flex grow">${s.imported?optIcon('FileJson','cold'):appIcon(s.target,27)}<b class="cut">${esc(s.title)}</b>${isArchive?'':icon('ChevronDown',15)}</span><span class="sub nw">${s.live?'抓包中':s.date+' '+s.time} · ${s.rows.length} 条记录</span>`
     const source=isArchive?`<div class="bar-info">${info}</div>`:b(info,()=>show('sources'),'bar-info','切换分析会话，'+s.title)
     const body=[()=>overviewAnalysis(s,select),()=>analyzeTime(s),()=>sites(p,s),()=>checks(s)][i]()
@@ -1945,10 +1955,11 @@ SOFTWARE.
   pageMap.evidence=p=>content(subbar('检查结果'),group('响应 Cookie 属性')+note('这个示例响应设置了 Cookie，未声明 Secure 和 HttpOnly 属性。','caution','ShieldAlert')+
     pairs([['主机',p.r.host],['路径',esc(p.r.path)],['Set-Cookie','••••••••; Path=/']])+
     group('原始响应')+recordRow(p.r,()=>openRow(p.s,p.r)),dock(primary('查看原始响应',()=>go('detail',{s:p.s,r:p.r,list:[p.r],part:2,headers:true}),'FileText')))
+  const messagesOf=s=>s.rows.filter(r=>r.m==='WSS').flatMap(r=>(r.messages||[r.body]).map(body=>({r,body})))
   pageMap.messages=p=>{
-    const rows=p.s.rows.filter(r=>r.m==='WSS')
+    const rows=messagesOf(p.s)
     return content(subbar('消息历史'),group('WebSocket / MQTT',tag(rows.length))+
-      (rows.length?rows.map(r=>row('库存变化',()=>openRow(p.s,r,rows),'MessagesSquare',r.time,esc(r.body))).join(''):empty('MessagesSquare','暂无消息','此会话没有已保留的 WebSocket 或 MQTT 消息。')))
+      (rows.length?rows.map(({r,body})=>row('库存变化',()=>openRow(p.s,r),'MessagesSquare',r.time,esc(body))).join(''):empty('MessagesSquare','暂无消息','此会话没有已保留的 WebSocket 或 MQTT 消息。')))
   }
 
   // Rules are grouped by effect and lifetime. The timer belongs to a queued sample only.
@@ -2180,7 +2191,7 @@ SOFTWARE.
     ['cert','HTTPS 解析','LockKeyhole','抓包 · 抓包选项','证书 抓包证书 透传 https ssl ca 证书安装 解密 zhengshu',()=>show('https'),'sea'],
     ['quick','快速改包','SquarePen','规则 · 改写','改请求 修改响应 rewrite gaibao',quickRewrite,'cold'],
     ['decoder','编解码','Binary','工具 · 数据处理','智能解码 base64 url gzip JSON 格式化 转换 编码 decode code bianjiema',()=>decoder(),'cold'],
-    ['import','导入记录','FileInput','历史 · 导入','导入明文记录 离线 har http 示例 商城 导入文件 daoru',()=>importPreview(),'sea'],
+    ['import','导入记录','FileInput','历史 · 导入','离线 har json axcap 会话 示例 商城 NetLab 导入文件 daoru',()=>importPreview(),'sea'],
     ['bp','断点规则','CirclePause','规则 · 断点','等待队列 请求暂停 处理 待处理 放行 breakpoint duandian',()=>navigate(2,{index:0,reset:true}),'warm'],
     ['replay','重放草稿','Repeat2','工具 · 请求调试','独立重放 重发 草稿 副本 发送历史 replay chongfang',()=>go('drafts',{sent:false}),'sea'],
     ['mock','本地 Mock','FlaskConical','工具 · 场景模拟','mock 拦截 返回 本地应答 模拟响应 503',()=>plugin('本地 Mock'),'grape'],
@@ -2203,7 +2214,7 @@ SOFTWARE.
     ['fulltext','全文搜索','Search','抓包 · 搜索记录','快速搜索 查找 正文 域名 路径 状态码 搜记录 搜索请求',()=>{if(!S.current)return needSession();S.roots[0].focus='traffic';navigate(0)}],
     ['select','多选记录','SquareCheckBig','抓包 · 多选','批量 标记 备注',()=>{if(!S.current)return needSession();S.roots[0].multi=[];navigate(0)}],
     ['scope','目标范围','Scan','抓包 · 筛选','范围 主机 路径 域名 过滤 scope',scopePage],
-    ['export','导出 HAR','Share','历史 · 会话导出','脱敏 分享 保存 导出记录 har json daochu',()=>withSource(s=>exportList(s,matches(s))),'sea'],
+    ['export','导出记录','Share','历史 · 会话导出','脱敏 分享 保存 导出har 导出json axcap daochu',()=>withSource(s=>exportList(s,matches(s))),'sea'],
     ['capture','抓包方式','Network','抓包 · 抓包选项','本地 vpn 透明代理 root ebpf 旁路 ecapture 设备信息 采集方式',()=>show('method')],
     ['methodGuide','抓包方式对比','TableProperties','抓包 · 抓包方式','对比与建议 方式对比 怎么选 协议支持 转发范围 证书固定 HTTP/3 QUIC UDP IPv6',openMethodGuide],
     ['options','抓包选项','Settings2','抓包 · 抓包选项','悬浮控制 悬浮窗 磁贴 设置 持续抓包 速率图 紧凑列表',()=>show('options')],
@@ -2327,10 +2338,11 @@ SOFTWARE.
   function importPreview(){show('import',{mode:0})}
   sheetMap.import=p=>{
     const har=p.mode===0
-    const rows=har?sampleRows:sampleRows.filter(r=>r.id===9)
-    const name=har?'shop.har':'items.http'
+    const rows=har?sampleRows:nativeRows
+    const name=har?'shop.har':'netlab.axcap'
+    const marks=har?[]:[{id:7,name:'订阅库存变化',time:'14:32:06'},{id:2,name:'查看库存',time:'14:32:01'}]
     function commit(){
-      const s=session(S.nextSession++,name,rows,{time:'14:32',duration:har?2:1,imported:har?'HAR':'HTTP',readonly:true})
+      const s=session(S.nextSession++,name,rows,{time:'14:32',duration:har?2:7,imported:har?'HAR':'JSON',readonly:true,marks})
       S.saved.unshift(s)
       S.history='全部';S.hq=''
       S.tab=4
@@ -2339,13 +2351,15 @@ SOFTWARE.
       toast('已导入 '+rows.length+' 条示例记录')
     }
     return sheet('导入记录',
-      '<div class="pad">'+segment(['HAR 1.2','HTTP 明文'],p.mode,i=>{p.mode=i;render()})+'</div>'+
-      panel(staticRow(name,tag('内置示例','info'),'FileJson',har?'商城 · 库存与重试':'商城 · 请求失败'))+
-      group('导入预览')+pairs([['HTTP 记录',rows.length+' 条',false],['主机',new Set(rows.map(r=>r.host)).size+' 个',false],['异常记录',tag(rows.filter(err).length,'err'),false]])+
+      '<div class="pad">'+segment(['HAR 1.2','JSON'],p.mode,i=>{p.mode=i;render()})+'</div>'+
+      note(har?'与其他抓包工具交换 HTTP 记录。':'AxiomCap 会话，含连接与改包记录。')+
+      panel(staticRow(name,tag('内置示例','info'),'FileJson',har?'商城 · 库存与重试':'多协议与改包'))+
+      group('导入预览')+pairs(har?[['HTTP 记录',rows.length+' 条',false],['主机',new Set(rows.map(r=>r.host)).size+' 个',false],['异常记录',tag(rows.filter(err).length,'err'),false]]:
+        [['会话记录','HTTP 6 条 · 其他 1 条',false],['长连接消息',messagesOf({rows}).length+' 条',false],['时间标记',marks.length+' 个',false],['改包记录',rows.filter(r=>r.delivered).length+' 条',false]])+
       note('本次仅导入内置示例。导入的会话为只读，保存后才能长期保留。','', 'LockKeyhole'),
       primary('导入 '+rows.length+' 条记录',commit,'FileInput'))
   }
-  const exportList=(s,rows)=>show('export',{s,rows,fmt:0,redact:true,query:false,bodies:false,notes:false})
+  const exportList=(s,rows)=>show('export',{s,rows,fmt:s.imported==='JSON'||!rows.every(http)?1:0,suffix:0,redact:true,query:false,bodies:false,notes:false})
   sheetMap.export=p=>{
     const selected=p.fmt?p.rows:p.rows.filter(http)
     const count=selected.length
@@ -2358,13 +2372,14 @@ SOFTWARE.
       else finish()
     }
     return sheet('导出记录',
-      '<div class="pad">'+segment(['HAR 1.2','JSON'],p.fmt,i=>{p.fmt=i;render()})+'</div>'+
+      '<div class="pad">'+segment(['HAR 1.2','JSON'],p.fmt,i=>{Object.assign(p,{fmt:i,redact:true,query:false,bodies:false,notes:false});render()})+'</div>'+
       `<div class="gutter"><div class="spread"><b>${esc(p.s.title)}</b>${tag(count+' 条'+(p.fmt?'记录':' HTTP'))}</div></div>`+
+      (p.fmt?group('文件后缀')+'<div class="pad">'+segment(['.axcap','.json'],p.suffix,i=>{p.suffix=i;render()})+'</div>':'')+
       group('隐私选项')+
       switchRow('遮盖常见敏感头',p.redact,()=>{p.redact=!p.redact;render()},'ShieldCheck')+
       switchRow('包含查询串',p.query,()=>{p.query=!p.query;render()})+
-      switchRow('包含请求与响应正文',p.bodies,()=>{p.bodies=!p.bodies;render()})+
-      switchRow('包含备注',p.notes,()=>{p.notes=!p.notes;render()})+
+      switchRow(p.fmt?'包含正文、DNS 和长连接消息':'包含请求与响应正文',p.bodies,()=>{p.bodies=!p.bodies;render()})+
+      switchRow(p.fmt&&p.s.marks.length&&count===p.s.rows.length?'包含备注和时间标记':'包含备注',p.notes,()=>{p.notes=!p.notes;render()})+
       (sample?note(`<span class="mono wrap">${esc(preview)}</span><br>${p.redact?'已遮盖常见敏感头，路径仍可能含隐私信息。':'敏感头未遮盖，请核对内容。'}`,p.redact?'':'caution','FileText'):note('当前列表里没有可导出的 HTTP 记录。','caution')),
       primary('模拟导出 '+label,count?confirm:null,'Share'))
   }

@@ -26,14 +26,16 @@ class CaptureControlsTest {
     @Test
     fun marksUseStartInclusiveEndExclusiveAndNeverLeakByDefault() {
         val marks = listOf(CaptureMoment("a", "start", 20), CaptureMoment("b", "end", 40))
-        val rows = listOf(10L, 20L, 30L, 40L).map { json("At" to it) }
+        val rows = listOf(10L, 20L, 30L, 40L).map {
+            json("ID" to "row-$it", "Session" to "markers", "Protocol" to "DNS", "At" to it)
+        }
         val filter = RecordFilter(since = 20, until = 40)
         assertEquals(listOf(20L, 30L), filter.select(rows, 0).map { it.optLong("At") })
         assertEquals(marks[0], momentPositions(rows, marks, true)[1]?.single())
         assertEquals(marks[1], momentPositions(rows, marks, true)[3]?.single())
         assertEquals(marks[0], momentPositions(rows.reversed(), marks, false)[3]?.single())
         assertEquals(marks[1], momentPositions(rows.reversed(), marks, false)[1]?.single())
-        val input = json("Rows" to JSONArray(rows), "Moments" to JSONArray(marks.map {
+        val input = json("Version" to 1, "Rows" to JSONArray(rows), "Moments" to JSONArray(marks.map {
             json("ID" to it.id, "Label" to it.label, "At" to it.at)
         })).toString().toByteArray()
         for (mask in listOf(true, false)) {

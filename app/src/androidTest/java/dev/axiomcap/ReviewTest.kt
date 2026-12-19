@@ -643,7 +643,7 @@ class ReviewTest {
         val selection = JSONArray(app.filteredRows.map { it.str("ID") })
         val options = json("IDs" to selection, "IncludeQuery" to true, "IncludeBodies" to true)
         val preview = Bridge.invoke("previewHAR", "Session" to session, "HAR" to options)
-        val bytes = harBytes(json("Session" to session, "HAR" to options.put("Digest", preview.str("Digest"))))
+        val bytes = sessionBytes(SessionFormat.HAR, json("Session" to session, "HAR" to options.put("Digest", preview.str("Digest"))))
         val entry = Json(String(bytes)).getJSONObject("log").getJSONArray("entries").objects().single()
         assertEquals("https://api.example.test$pathB", entry.getJSONObject("request").str("url"))
         assertEquals(503, entry.getJSONObject("response").optInt("status"))
@@ -652,10 +652,10 @@ class ReviewTest {
         try {
             file.writeBytes(bytes)
             val uri = android.net.Uri.fromFile(file)
-            val inspection = app.readHar(uri)
+            val inspection = app.readSessionFile(SessionFormat.HAR, uri)
             assertEquals(1, inspection.optInt("Count"))
             assertTrue(inspection.str("Session").isEmpty())
-            val result = app.readHar(uri, inspection)
+            val result = app.readSessionFile(SessionFormat.HAR, uri, inspection)
             imported = result.getString("Session")
             sync {
                 app.refresh()

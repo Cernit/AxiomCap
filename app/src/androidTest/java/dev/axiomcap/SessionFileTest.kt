@@ -1,0 +1,145 @@
+package dev.axiomcap
+
+import android.net.Uri
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import org.json.JSONArray
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+internal class ExportedSession(val data: ByteArray, report: Json) {
+    val count = report.getInt("Count")
+    val partial = report.getInt("Partial")
+    val marks = report.getInt("Marks")
+    val comments = report.getInt("Comments") + marks
+    val preview = report.optJSONArray("Preview")?.strings().orEmpty()
+}
+
+// Exercise the same saved-session preview and digest-bound writer as the UI.
+internal fun exportCopy(
+    source: ByteArray, mask: Boolean, includeComments: Boolean = false,
+    selectedIds: List<String>? = null, includeQuery: Boolean = true, includeBodies: Boolean = true,
+): ExportedSession {
+    val session = Json(String(source)).getJSONArray("Rows").getJSONObject(0).getString("Session")
+    val file = File.createTempFile("archive", ".json", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+    try {
+        file.writeBytes(source)
+        val options = json("IDs" to selectedIds?.let { JSONArray(it) }, "IncludeSensitive" to !mask,
+            "IncludeQuery" to includeQuery, "IncludeBodies" to includeBodies, "IncludeComments" to includeComments)
+        val report = Bridge.invoke("previewJSON", "Session" to session, "Path" to file.path, "JSON" to options)
+        val args = json("Session" to session, "Path" to file.path, "JSON" to options.put("Digest", report.getString("Digest")))
+        val data = sessionBytes(SessionFormat.JSON, args)
+        assertEquals(report.getInt("Bytes"), data.size)
+        assertArrayEquals(source, file.readBytes())
+        return ExportedSession(data, report)
+    } finally {
+        file.delete()
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+class SessionFileTest {
+    private val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CapApp
+    private val sessions = mutableSetOf<String>()
+
+    @After fun clean() {
+        sessions.forEach { Bridge.invoke("delete", "Session" to it) }
+    }
+
+    private fun read(data: ByteArray, suffix: String): Json {
+        val file = File.createTempFile("axiom", suffix, app.cacheDir)
+        try {
+            file.writeBytes(data)
+            val uri = Uri.fromFile(file)
+            val preview = app.readSessionFile(SessionFormat.JSON, uri)
+            assertEquals(data.size, preview.getInt("Bytes"))
+            assertTrue(preview.str("Session").isEmpty())
+            assertFalse(preview.has("Moments"))
+            return app.readSessionFile(SessionFormat.JSON, uri, preview).also {
+                sessions += it.getString("Session")
+                assertEquals(preview.getInt("Count"), it.getInt("Count"))
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun oldJsonAndBothNativeExtensionsRoundTripWithoutLosingContent() {
+        val sample = app.assets.open("samples/netlab.axcap").use { it.readBytes() }
+        val first = read(sample, ".axcap")
+        val source = Bridge.bytes("archive", "Session" to first.getString("Session"))
+        val original = Json(String(source))
+        assertFalse(original.has("Format"))
+        val old = read(source, ".json")
+        assertEquals(7, old.getInt("Count"))
+        val ids = original.getJSONArray("Rows").objects().map { it.str("ID") }
+        val copy = exportCopy(source, mask = true, includeComments = true, selectedIds = ids.reversed())
+        assertEquals(2, copy.marks)
+        for (suffix in listOf(".axcap", ".json")) {
+            val result = read(copy.data, suffix)
+            val saved = Bridge.invoke("archive", "Session" to result.getString("Session"))
+            val rows = saved.getJSONArray("Rows").objects()
+            assertEquals(7, rows.size)
+            assertTrue(rows.none { it.str("ID") in ids || it.optBoolean("CanReplay") || it.ticket() })
+            assertEquals(0, result.getInt("Partial"))
+            assertEquals(2, result.getInt("Messages"))
+            assertEquals(first.moments().map { it.label }, saved.moments().map { it.label })
+            assertEquals("A", rows.first().getJSONObject("DNS").str("Type"))
+            assertTrue(rows[1].getJSONObject("Response").body().decodeToString().contains("\"stock\":12"))
+            assertTrue(rows[1].getJSONObject("Delivered").body().decodeToString().contains("\"stock\":9"))
+            assertEquals("purple", rows[1].str("Highlight"))
+            assertTrue(rows[1].str("Comment").isNotEmpty())
+            assertArrayEquals(original.getJSONArray("Rows").getJSONObject(3).getJSONObject("Request").body(),
+                rows[3].getJSONObject("Request").body())
+            assertEquals(2, rows.last().getJSONArray("Messages").length())
+        }
+        assertEquals(4, sessions.size)
+    }
+
+    @Test fun defaultAndScopedCopiesStayRedactedAfterImport() {
+        val sample = app.assets.open("samples/netlab.axcap").use { it.readBytes() }
+        val archive = Json(String(sample))
+        val sourceRows = archive.getJSONArray("Rows").objects()
+        sourceRows[1].getJSONObject("Request").getJSONObject("Headers")
+            .put("Authorization", org.json.JSONArray().put("sample-credential"))
+        val source = archive.toString().toByteArray()
+        val copy = exportCopy(source, mask = true, includeQuery = false, includeBodies = false)
+        val result = read(copy.data, ".axcap")
+        assertTrue(result.optInt("Partial") > 0)
+        assertFalse(result.getJSONObject("Export").optBoolean("IncludeBodies"))
+        val restored = String(Bridge.bytes("archive", "Session" to result.getString("Session")))
+        for (value in listOf("sample-credential", "查看库存", "run=before", "192.0.2.42", "\"Messages\":", "改写前 Lime")) {
+            assertFalse(value, restored.contains(value))
+        }
+        val row = Json(restored).getJSONArray("Rows").getJSONObject(1)
+        assertEquals("••••••", row.getJSONObject("Request").getJSONObject("Headers").getJSONArray("Authorization").getString(0))
+        assertTrue(row.getJSONObject("Delivered").optBoolean("Partial"))
+        assertTrue(row.getJSONObject("Delivered").body().isEmpty())
+        val scoped = exportCopy(source, mask = true, includeComments = true, selectedIds = listOf(sourceRows[1].str("ID")))
+        val one = read(scoped.data, ".json")
+        assertEquals(1, one.getInt("Count"))
+        assertEquals(1, one.getInt("Comments"))
+        assertTrue(one.moments().isEmpty())
+    }
+
+    @Test fun replacingPreviewedFileRequiresNewConfirmation() {
+        val file = File.createTempFile("axiom", ".json", app.cacheDir)
+        try {
+            val uri = Uri.fromFile(file)
+            file.writeBytes(app.assets.open("samples/netlab.axcap").use { it.readBytes() })
+            val preview = app.readSessionFile(SessionFormat.JSON, uri)
+            val rev = Bridge.invoke("snapshot", "Rev" to 0).getLong("Rev")
+            file.appendText(" ")
+            assertThrows(IllegalStateException::class.java) { app.readSessionFile(SessionFormat.JSON, uri, preview) }
+            assertThrows(IllegalStateException::class.java) { app.readSessionFile(SessionFormat.HAR, uri) }
+            file.writeBytes(app.assets.open("samples/shop.har").use { it.readBytes() })
+            assertThrows(IllegalStateException::class.java) { app.readSessionFile(SessionFormat.JSON, uri) }
+            assertEquals(rev, Bridge.invoke("snapshot", "Rev" to 0).getLong("Rev"))
+        } finally {
+            file.delete()
+        }
+    }
+}

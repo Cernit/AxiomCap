@@ -1,8 +1,5 @@
 package dev.axiomcap
 
-import android.util.Base64
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -13,49 +10,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
-
-@Composable
-fun ImportSheet(app: CapApp, close: () -> Unit) {
-    var har by rememberSaveable { mutableStateOf(true) }
-    if (har) {
-        HarImportSheet(app, close) { har = false }
-        return
-    }
-    var scheme by rememberSaveable { mutableIntStateOf(0) }
-    val picker =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null)
-                app.work {
-                    val out =
-                        withContext(Dispatchers.IO) {
-                            val data =
-                                checkNotNull(app.contentResolver.openInputStream(uri)).use {
-                                    it.readBytesLimited(1024 * 1024)
-                                }
-                            Bridge.invoke(
-                                "import",
-                                "Action" to if (scheme == 0) "https" else "http",
-                                "Data" to Base64.encodeToString(data, Base64.NO_WRAP),
-                            )
-                        }
-                    app.refresh()
-                    app.imported(out.str("Session"), out.str("ID"))
-                    close()
-                }
-        }
-    Sheet(
-        "导入记录",
-        close,
-        footer = { Footer("选择明文文件", "取消", close) { picker.launch(arrayOf("*/*")) } },
-    ) {
-        Gap(10)
-        Box(Modifier.gutter()) { Segments(listOf("HAR 1.2", "HTTP 明文"), 1) { har = it == 0 } }
-        Note("选择已获授权的单次 HTTP 明文请求，可紧接对应响应。HTTP/2、HTTP/3 需还原为带 Host 的文本格式，有请求正文时请写明 Content-Length。每份不超过 1 MiB。")
-        Section("原始协议")
-        Box(Modifier.gutter()) { Segments(listOf("HTTPS", "HTTP"), scheme) { scheme = it } }
-        Note("只读导入，不触发断点或发送请求。导入后可在「历史 → 已导入」中回看。")
-    }
-}
 
 data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val active: Boolean) {
     private val meta = saved?.meta
@@ -78,8 +32,8 @@ data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val 
             .singleOrNull()
             .orEmpty()
     val source = first?.str("Source")?.ifEmpty { null } ?: meta?.source?.ifEmpty { null } ?: "本地存档"
-    val offline = source == "离线明文" || source == HAR_SOURCE
-    val offlineTitle = first?.title() ?: meta?.offlineTitle?.ifEmpty { null } ?: "离线明文"
+    val offline = source == "离线明文" || source == HAR_SOURCE || source == JSON_SOURCE
+    val offlineTitle = first?.title() ?: meta?.offlineTitle?.ifEmpty { null } ?: source
     val apps = meta?.apps.orEmpty() + rows.mapNotNull { it.str("App").ifBlank { null } }
     val hosts = meta?.hosts.orEmpty() + rows.mapNotNull { it.str("Host").ifBlank { null } }
     val ips = meta?.ips.orEmpty() + rows.mapNotNull { it.str("IP").ifBlank { null } }
@@ -94,6 +48,8 @@ data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val 
     fun displayTitle(label: (String) -> String) =
         when {
             source == HAR_SOURCE && hosts.size > 1 -> "HAR · ${hosts.size} 个主机"
+            source == JSON_SOURCE && appId.isNotEmpty() -> label(appId)
+            source == JSON_SOURCE && hosts.size > 1 -> "AxiomCap · ${hosts.size} 个主机"
             offline -> offlineTitle
             rows.isEmpty() && meta == null -> "已保存会话 · " + id.take(6)
             else -> label(appId)
@@ -133,6 +89,7 @@ private fun Session.status(app: CapApp) = when {
 
 internal fun Session.summary() = when {
     source == HAR_SOURCE -> "HAR 导入"
+    source == JSON_SOURCE -> "JSON 导入"
     offline -> "HTTP 导入"
     endAt != null && endAt > at -> elapsed(at, endAt)
     else -> source.sourceLabel()
@@ -417,7 +374,11 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             Section("按最早时间排序") { Toggle(sort, "按最早时间排序") { sort = it } }
             Note("持续抓包存档的标记和检查结果可在各存档中检索。")
         }
-        "导出" -> ExportSheet(app, id) { want = "" }
+        "导出" -> {
+            val session = groups.find { it.id == id }
+            ExportSheet(app, id, startHar = session?.source != JSON_SOURCE &&
+                session?.rows?.all(Json::http) != false) { want = "" }
+        }
         "删除持续抓包" -> Confirm("删除持续抓包存档？", "将删除这份加密存档及其大正文，无法撤销。单独保存的会话不受影响。", "删除", { want = "" }) {
             app.work {
                 app.recordings.read("recordDelete", id)
@@ -494,72 +455,6 @@ val sensitiveHeaders =
         "x-auth-token",
     )
 
-data class ExportCopy(
-    val data: ByteArray,
-    val count: Int,
-    val partial: Int,
-    val preview: List<String>,
-    val comments: Int,
-)
-
-fun exportCopy(
-    source: ByteArray, mask: Boolean, includeComments: Boolean = false,
-    selectedIds: List<String>? = null, includeQuery: Boolean = true, includeBodies: Boolean = true,
-): ExportCopy {
-    val archive = Json(String(source))
-    val all = archive.getJSONArray("Rows").objects()
-    val rows = if (selectedIds == null) all else {
-        val index = all.associateBy { it.str("ID") }
-        require(selectedIds.isNotEmpty()) { "没有可导出的记录" }
-        val subset = selectedIds.map { index[it] ?: error("部分记录已移出内存，请重新选择") }
-        archive.put("Rows", org.json.JSONArray(subset))
-        // Session-wide markers can refer to records outside the selection.
-        archive.remove("Moments")
-        subset
-    }
-    for (row in rows) {
-        if (!includeQuery) row.put("Path", row.str("Path").substringBefore('?'))
-        if (!includeBodies) {
-            row.remove("Messages")
-            row.remove("DNS")
-        }
-        for (key in listOf("Request", "Response", "Sent", "Delivered")) {
-            val message = row.optJSONObject(key) ?: continue
-            if (!includeQuery && message.has("URL")) message.put("URL", message.str("URL").substringBefore('?'))
-            if (!includeBodies && !message.isNull("Body")) {
-                if (message.str("Body").isNotEmpty()) message.put("Partial", true)
-                message.remove("Body")
-            }
-        }
-    }
-    val preview = linkedSetOf<String>()
-    val comments = rows.count { it.str("Comment").isNotEmpty() } + (archive.optJSONArray("Moments")?.length() ?: 0)
-    if (!includeComments) archive.remove("Moments")
-    if (!includeComments) rows.forEach { it.remove("Comment") }
-    for (row in rows) for (key in listOf("Request", "Response", "Sent", "Delivered")) {
-        val message = row.optJSONObject(key) ?: continue
-        for (group in listOf("Headers", "Trailers")) {
-            val headers = message.optJSONObject(group) ?: continue
-            for (name in headers.keys().asSequence().toList()) {
-                if (name.lowercase() !in sensitiveHeaders) continue
-                val values = headers.optJSONArray(name) ?: continue
-                for (i in 0 until values.length()) {
-                    if (mask) values.put(i, "••••••")
-                    if (preview.size < 30) preview.add(name + ": " + values.getString(i).take(120))
-                }
-            }
-        }
-    }
-    return ExportCopy(
-        if (mask || !includeComments && comments > 0 || selectedIds != null || !includeQuery || !includeBodies)
-            archive.toString().toByteArray() else source,
-        rows.size,
-        rows.count { it.optBoolean("Partial") },
-        preview.toList(),
-        comments,
-    )
-}
-
 @Composable
 internal fun RecordExportSheet(app: CapApp, id: String, rows: List<Json>, close: () -> Unit) {
     // Both formats operate on the same snapshot even if the capture is still running.
@@ -568,105 +463,5 @@ internal fun RecordExportSheet(app: CapApp, id: String, rows: List<Json>, close:
         Sheet("导出记录", close) { Note("当前没有可导出的记录。请调整筛选条件或选择其他会话。") }
         return
     }
-    ExportSheet(app, id, ids.toList(), rows.any(Json::http), close)
-}
-
-@Composable
-private fun ExportSheet(
-    app: CapApp, id: String, selectedIds: List<String>? = null,
-    startHar: Boolean = true, close: () -> Unit,
-) {
-    var har by rememberSaveable(id) { mutableStateOf(startHar) }
-    if (har) {
-        HarExportSheet(app, id, close, selectedIds, switchToJSON = { har = false })
-        return
-    }
-    var mask by rememberSaveable { mutableStateOf(true) }
-    var query by rememberSaveable { mutableStateOf(false) }
-    var bodies by rememberSaveable { mutableStateOf(false) }
-    var includeComments by rememberSaveable { mutableStateOf(false) }
-    var all by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var copy by remember(id, selectedIds, mask, includeComments, query, bodies) {
-        mutableStateOf<ExportCopy?>(null)
-    }
-    val export =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.CreateDocument("application/json")
-        ) { uri ->
-            busy = false
-            if (uri != null)
-                app.work {
-                    val data = checkNotNull(copy) { "请重新选择保存位置" }.data
-                    withContext(Dispatchers.IO) {
-                        checkNotNull(app.contentResolver.openOutputStream(uri, "wt")).use {
-                            it.write(data)
-                        }
-                    }
-                    app.message = "已导出 JSON 文件"
-                    close()
-                }
-        }
-    Sheet(if (selectedIds != null) "导出记录" else "导出会话", close, previewHeight = 695.dp, footer = {
-        Footer("选择保存位置", "取消", close, copy != null && !busy) {
-            busy = true
-            export.launch("AxiomCap-${id.take(8)}.json")
-        }
-    }) {
-        // Wait until the sheet is observing the preview, including when switching from HAR.
-        LaunchedEffect(id, selectedIds, mask, includeComments, query, bodies) {
-            try {
-                val file = if (selectedIds == null) app.saved.find { it.session == id }?.file else null
-                copy = withContext(Dispatchers.IO) {
-                    exportCopy(file?.readBytes() ?: app.archive(id), mask, includeComments,
-                        selectedIds, query, bodies)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                app.message = e.message ?: "读取失败"
-                close()
-            }
-        }
-        Gap(10)
-        Box(Modifier.gutter()) { Segments(listOf("HAR 1.2", "JSON"), 1) { if (!busy && it == 0) har = true } }
-        Note(
-            if (copy == null) "准备预览…"
-            else
-                "${copy?.count} 条记录" +
-                    if (selectedIds == null && app.saved.any { it.session == id }) "  ·  上次保存的版本" else ""
-        )
-        InfoRow("记录版本", "原始与修改版本")
-        Section("包含查询串") { Toggle(query, "包含查询串", !busy) { query = it } }
-        Section("包含正文、DNS 和长连接消息") { Toggle(bodies, "包含正文", !busy) { bodies = it } }
-        if ((copy?.comments ?: 0) > 0) {
-            Section("包含备注", "${copy?.comments} 条") {
-                Toggle(includeComments, "包含备注", !busy) { includeComments = it }
-            }
-            if (includeComments) Note("备注将按原文导出，请先核对敏感信息。", true)
-            else Note("默认移除备注和时间标记。")
-        }
-        Gap(12)
-        Section("遮盖敏感头部和尾部字段") { Toggle(mask, "遮盖敏感头", !busy) { mask = it } }
-        Note(if (mask) "只遮盖导出副本，本机保留原始记录。" else "导出文件将包含原始认证信息。", !mask)
-        Gap(10)
-        val preview = copy?.preview.orEmpty()
-        Section(if (mask) "脱敏预览" else "原值预览") {
-            if (preview.size > 2) Link(if (all) "收起" else "展开样本") { all = !all }
-        }
-        Label(
-            preview.take(if (all) 30 else 2).joinToString("\n").ifEmpty { "未发现已知敏感头" },
-            Modifier.fillMaxWidth().background(Base).gutter().padding(vertical = 15.dp),
-            14,
-            Body,
-            mono = true,
-        )
-        Gap(16)
-        Note(
-            (if ((copy?.partial ?: 0) > 0) "${copy?.partial} 条内容不完整，只导出已抓取的部分。\n" else "") +
-                "请检查路径、自定义头、插件记录和其他元数据。遮盖只适用于已知敏感头，勾选的正文、消息和查询串将按原文导出。",
-            true,
-        )
-        Gap(14)
-    }
+    ExportSheet(app, id, ids.toList(), rows.all { it.http() && it.str("Source") != JSON_SOURCE }, close)
 }

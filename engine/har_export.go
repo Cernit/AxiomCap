@@ -8,60 +8,25 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-func (e *Engine) harRows(cmd command) ([]Exchange, error) {
-	if cmd.Path != "" {
-		// Export the saved version independently of changes in live memory.
-		f, err := os.Open(cmd.Path)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		var saved struct{ Rows []Exchange }
-		if json.NewDecoder(f).Decode(&saved) != nil {
-			return nil, errors.New("无法读取已有存档")
-		}
-		return saved.Rows, nil
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var rows []Exchange
-	for _, id := range e.order {
-		x := e.rows[id]
-		if x.Session == cmd.Session {
-			rows = append(rows, x)
-		}
-	}
-	return rows, nil
-}
-
 func (e *Engine) exportHAR(cmd command) (any, error) {
-	rows, err := e.harRows(cmd)
+	o := cmd.HAR
+	source, err := e.exportSource(cmd, o)
 	if err != nil {
 		return nil, err
-	}
-	o := cmd.HAR
-	ids := make(map[string]bool, len(o.IDs))
-	for _, id := range o.IDs {
-		ids[id] = true
 	}
 	var out bytes.Buffer
 	out.WriteString(`{"log":{"version":"1.2","creator":{"name":"AxiomCap","version":"0.1"},"entries":[`)
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
 	var report harReport
-	for i := range rows {
-		x := &rows[i]
-		if x.Session != cmd.Session || o.IDs != nil && !ids[x.ID] {
-			continue
-		}
-		delete(ids, x.ID)
+	for i := range source.Rows {
+		x := &source.Rows[i]
 		entry, ok := x.harEntry(o, &report)
 		if !ok {
 			report.Skipped++
@@ -81,14 +46,11 @@ func (e *Engine) exportHAR(cmd command) (any, error) {
 		}
 		report.Count++
 	}
-	if len(ids) != 0 {
-		return nil, errors.New("部分记录已移出内存，请重新选择")
-	}
 	if report.Count == 0 {
 		return nil, errors.New("没有可导出的 HTTP 请求")
 	}
 	out.WriteString("]}}")
-	report.Bytes, report.Digest = out.Len(), harDigest(out.Bytes())
+	report.Bytes, report.Digest = out.Len(), fileDigest(out.Bytes())
 	if cmd.Op == "previewHAR" {
 		return report, nil
 	}
@@ -111,7 +73,7 @@ func (m *Message) harWireSize() int64 {
 	return max(m.Size, int64(len(m.Body)))
 }
 
-func (x *Exchange) harEntry(o harOptions, report *harReport) (harEntry, bool) {
+func (x *Exchange) harEntry(o fileOptions, report *harReport) (harEntry, bool) {
 	req, resp := x.Request, x.Response
 	if o.Actual {
 		if x.Sent != nil {
@@ -236,7 +198,7 @@ func harUnescape(raw string) string {
 	return raw
 }
 
-func (o harOptions) harBody(m *Message) ([]byte, bool) {
+func (o fileOptions) harBody(m *Message) ([]byte, bool) {
 	if !o.IncludeBodies || len(m.Body) == 0 {
 		return nil, false
 	}
@@ -267,7 +229,7 @@ func (e *harEntry) echoesHeader(masked []string) bool {
 	return false
 }
 
-func (o harOptions) headers(h http.Header, report *harReport, masked *[]string) harFields {
+func (o fileOptions) headers(h http.Header, report *harReport, masked *[]string) harFields {
 	keys := make([]string, 0, len(h))
 	for key := range h {
 		keys = append(keys, key)
@@ -275,26 +237,14 @@ func (o harOptions) headers(h http.Header, report *harReport, masked *[]string) 
 	slices.Sort(keys)
 	out := harFields{}
 	for _, key := range keys {
-		name := strings.ToLower(key)
-		for _, v := range h[key] {
-			if maskedHeader(name) || name == "x-csrf-token" || name == "x-xsrf-token" ||
-				name == "x-access-token" || name == "x-api-token" || name == "api-key" {
-				if !o.IncludeSensitive {
-					if o.IncludeBodies && len(*masked) < 16 && len(v) >= 4 && v != "••••••" {
-						*masked = append(*masked, v)
-					}
-					v = "••••••"
+		for _, original := range h[key] {
+			v, sensitive := o.shareHeader(key, original)
+			if sensitive {
+				if !o.IncludeSensitive && o.IncludeBodies && len(*masked) < 16 && len(original) >= 4 && original != "••••••" {
+					*masked = append(*masked, original)
 				}
 				if len(report.Preview) < 8 {
 					report.Preview = append(report.Preview, key+": "+clipMessage(v, 100))
-				}
-			}
-			switch name {
-			case "location", "content-location", "referer", "refresh", "link":
-				// A redirect can repeat the query or embed credentials. Sharing
-				// the query alone must not unmask the latter.
-				if !o.IncludeQuery && strings.ContainsAny(v, "?#") || !o.IncludeSensitive && strings.Contains(v, "@") {
-					v = "••••••"
 				}
 			}
 			out = append(out, harField{key, v})

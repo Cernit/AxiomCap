@@ -74,7 +74,8 @@ class WorkspaceRedesignTest {
     private fun icon(text: String) = waitFor(hasContentDescription(text))
     private fun tab(text: String) = waitFor(hasText(text) and isSelectable())
     private fun sample() {
-        val id = app.readHar(null, app.readHar(null)).getString("Session")
+        val preview = app.readSessionFile(SessionFormat.HAR, null)
+        val id = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
         imported.add(id)
         runBlocking(Dispatchers.Main) {
             app.refresh()
@@ -145,6 +146,61 @@ class WorkspaceRedesignTest {
         waitFor(hasText("HAR 导入", substring = true))
     }
 
+    @Test fun nativeImportRestoresMessagesMarkersAndVersionsButNeverLiveActions() {
+        val before = ui.runOnIdle { app.rows.map { it.str("ID") } }
+        tab("历史").performClick()
+        tap("导入")
+        label("导入 6 条记录")
+        tab("JSON").performClick()
+        label("netlab.axcap")
+        label("导入 7 条记录").assertIsEnabled()
+        ui.activityRule.scenario.recreate()
+        tab("JSON").assertIsSelected()
+        ui.runOnIdle { assertEquals(before, app.rows.map { it.str("ID") }) }
+        tap("导入 7 条记录")
+        ui.waitUntil(8000) { app.filterSession.isNotEmpty() }
+        imported.add(app.filterSession)
+        label("分析此会话")
+        ui.runOnIdle {
+            assertEquals(7, app.viewedRows.size)
+            assertTrue(app.viewedRows.all {
+                it.str("Source") == JSON_SOURCE && it.optBoolean("ReadOnly") && !it.optBoolean("CanReplay") && !it.ticket()
+            })
+            assertEquals(listOf("查看库存", "订阅库存变化"), app.viewedMoments.map { it.label })
+            assertEquals(2, app.viewedRows.sumOf { it.optInt("MessageCount") })
+            app.selected = app.viewedRows.single { it.str("Highlight") == "purple" }.str("ID")
+        }
+        label("修改版已交付")
+        tap("记录详情")
+        label("导入记录只读，不支持重放或断点")
+        tap("上游响应")
+        tab("实际交付").performClick().assertIsSelected()
+        tap("概览")
+        label("原始来源")
+        ui.onNodeWithText("旁路只读", substring = true).assertDoesNotExist()
+        icon("更多操作").performClick()
+        label("导出记录")
+        ui.onNodeWithText("重放完整请求副本").assertDoesNotExist()
+        ui.onNodeWithText("快速改包").assertDoesNotExist()
+        Espresso.pressBack()
+        Espresso.pressBack()
+        icon("导出").performClick()
+        tab("JSON").assertIsSelected()
+        label("7 条记录")
+        tab(".axcap").assertIsSelected()
+        tab(".json").performClick().assertIsSelected()
+        icon("包含正文").assertIsOff()
+        icon("包含备注").assertIsOff()
+        icon("遮盖敏感头").assertIsOn()
+        label("包含备注和时间标记")
+        tab("HAR 1.2").performClick()
+        waitFor(hasText("6 条 HTTP 记录 · 跳过 1 条", substring = true))
+        tap("取消")
+        Espresso.pressBack()
+        tab("已导入").performClick()
+        waitFor(hasText("JSON 导入", substring = true))
+    }
+
     @Test fun retryComparisonCanSwapSidesAndReturnToOnlyTheFailedRequest() {
         sample()
         tab("异常").performClick()
@@ -159,6 +215,30 @@ class WorkspaceRedesignTest {
         Espresso.pressBack()
         tab("异常").assertIsSelected()
         ui.runOnIdle { assertEquals(503, app.filteredRows.single().clientCode()) }
+    }
+
+    @Test fun importedBreakpointIsHistoricalAndCannotActivateALocalRuleOrTicket() {
+        val source = Json(app.assets.open("samples/netlab.axcap").bufferedReader().use { it.readText() })
+        val row = source.getJSONArray("Rows").getJSONObject(1)
+        val hit = json("ID" to "original-rule", "Action" to "response", "Name" to "库存响应")
+        row.put("Ticket", "original-ticket").put("Deadline", 9999999999999L)
+            .put("State", "等待响应").put("Hits", JSONArray().put(hit)).put("CanReplay", true)
+        val data = android.util.Base64.encodeToString(source.toString().toByteArray(), android.util.Base64.NO_WRAP)
+        val preview = Bridge.invoke("inspectJSON", "Data" to data)
+        val result = Bridge.invoke("importJSON", "Data" to data, "JSON" to preview)
+        val id = result.getString("Session")
+        imported.add(id)
+        runBlocking(Dispatchers.Main) { app.refresh() }
+        ui.runOnIdle {
+            val original = app.rows.single { it.str("Session") == id && it.hits().isNotEmpty() }
+            assertEquals("库存响应", original.hits().single().str("Name"))
+            assertEquals("导出时未完成", original.str("State"))
+            assertTrue(original.optBoolean("Partial"))
+            assertFalse(original.ticket())
+            assertEquals(0L, original.optLong("Deadline"))
+            assertFalse(original.optBoolean("CanReplay"))
+            assertTrue(app.breakpointHistory.none { it.str("Session") == id })
+        }
     }
 
     @Test fun inlineBodySearchAndExportShareTheFilteredSelection() {
@@ -249,11 +329,13 @@ class WorkspaceRedesignTest {
         fun payload() = json("URL" to "https://test.invalid/data?token=secret",
             "Headers" to json("Cookie" to JSONArray().put("secret")),
             "Trailers" to json("x-api-key" to JSONArray().put("secret")), "Body" to "c2VjcmV0")
-        val row = json("ID" to "selected", "Path" to "/data?token=secret", "Comment" to "secret",
+        val row = json("ID" to "selected", "Session" to "s", "Protocol" to "HTTPS/2",
+            "Path" to "/data?token=secret", "Comment" to "secret",
             "Request" to payload(), "Sent" to payload(), "Response" to payload(), "Delivered" to payload(),
-            "Messages" to JSONArray().put("secret"), "DNS" to json("Name" to "secret"))
-        val source = json("Rows" to JSONArray().put(row).put(json("ID" to "other", "Host" to "secret")),
-            "Moments" to JSONArray().put(json("Note" to "secret"))).toString().toByteArray()
+            "Messages" to JSONArray().put(json("Topic" to "secret")), "DNS" to json("Name" to "secret"))
+        val other = json("ID" to "other", "Session" to "s", "Protocol" to "DNS", "Host" to "secret")
+        val source = json("Version" to 1, "Rows" to JSONArray().put(row).put(other),
+            "Moments" to JSONArray().put(json("Label" to "secret"))).toString().toByteArray()
         val copy = exportCopy(source, true, selectedIds = listOf("selected"), includeQuery = false, includeBodies = false)
         assertEquals(1, copy.count)
         assertFalse(String(copy.data).contains("secret"))
@@ -264,12 +346,12 @@ class WorkspaceRedesignTest {
             val message = selected.getJSONObject(part)
             assertEquals("https://test.invalid/data", message.str("URL"))
             assertTrue(message.optBoolean("Partial"))
-            assertFalse(message.has("Body"))
+            assertTrue(message.isNull("Body"))
         }
         assertTrue(String(source).contains("secret"))
         assertThrows(IllegalStateException::class.java) {
             exportCopy(source, true, selectedIds = listOf("selected", "evicted"))
         }
-        assertThrows(IllegalArgumentException::class.java) { exportCopy(source, true, selectedIds = emptyList()) }
+        assertThrows(IllegalStateException::class.java) { exportCopy(source, true, selectedIds = emptyList()) }
     }
 }

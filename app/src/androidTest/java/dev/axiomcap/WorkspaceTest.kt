@@ -335,7 +335,7 @@ class WorkspaceTest {
 
     @Test
     fun exportMasksAllVersionsWithoutChangingArchive() {
-        val row = json("Partial" to true)
+        val row = json("ID" to "versions", "Session" to "test", "Protocol" to "HTTPS/2", "Partial" to true)
         listOf("Request", "Response", "Sent", "Delivered").forEach { version ->
             val headers =
                 json(
@@ -352,14 +352,20 @@ class WorkspaceTest {
                 ),
             )
         }
-        val archive = json("Rows" to JSONArray().put(row)).toString().toByteArray()
+        val archive = json("Version" to 1, "Rows" to JSONArray().put(row)).toString().toByteArray()
         val masked = exportCopy(archive, true)
         assertEquals(1, masked.partial)
-        assertTrue(masked.preview.all { it.contains("••••••") })
+        assertTrue(masked.preview.isNotEmpty() && masked.preview.all { it.contains("••••••") })
         assertFalse(String(masked.data).contains("secret"))
         assertTrue(String(masked.data).contains("plain"))
         assertTrue(String(archive).contains("secret"))
-        assertArrayEquals(archive, exportCopy(archive, false).data)
+        val original = Json(String(exportCopy(archive, false).data)).getJSONArray("Rows").getJSONObject(0)
+        for (version in listOf("Request", "Response", "Sent", "Delivered")) {
+            val message = original.getJSONObject(version)
+            assertEquals("secret", message.getJSONObject("Headers").getJSONArray("aUthOrization").getString(0))
+            assertEquals("secret2", message.getJSONObject("Headers").getJSONArray("Set-Cookie").getString(1))
+            assertEquals("secret3", message.getJSONObject("Trailers").getJSONArray("X-Api-Key").getString(0))
+        }
     }
 
     @Test
@@ -494,8 +500,9 @@ class WorkspaceTest {
             ui.onNodeWithText("历史").performClick()
             ui.onNodeWithText("导入").performClick()
             waitText("导入预览")
-            ui.onNodeWithText("HTTP 明文").performClick()
-            ui.onNodeWithText("选择明文文件").assertIsDisplayed()
+            ui.onNodeWithText("HTTP 明文").assertDoesNotExist()
+            ui.onNodeWithText("JSON").performClick()
+            ui.onNodeWithText("选择 JSON 文件").assertIsDisplayed()
             ui.onNodeWithContentDescription("关闭").performClick()
             ui.onNodeWithText("抓包").performClick()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()

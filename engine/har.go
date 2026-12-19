@@ -2,10 +2,8 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -17,27 +15,10 @@ const (
 	harLimit  = 16 << 20
 )
 
-// Sharing is opt-in per field group. An empty selection differs from a missing
-// selection, so clearing a filter result can never export the whole session.
-type harOptions struct {
-	IDs                                                            []string
-	IncludeSensitive, IncludeQuery, IncludeBodies, IncludeComments bool
-	Actual                                                         bool
-	Digest                                                         string
-	Evictions                                                      int
-}
-
 type harReport struct {
-	Session, Digest                                             string
-	Hosts, Failures                                             int
-	Count, Partial, Skipped, Evictions, Comments, OmittedBodies int
-	Echoed                                                      int
-	Bytes                                                       int
-	Preview                                                     []string
-}
-
-func harDigest(data []byte) string {
-	return fmt.Sprintf("%x", sha256.Sum256(data))
+	importReport
+	Skipped, OmittedBodies, Echoed int
+	Preview                        []string
 }
 
 type harField struct {

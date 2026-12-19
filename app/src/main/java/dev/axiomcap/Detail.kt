@@ -404,12 +404,13 @@ private fun RecordDetail(
         return
     }
     val http = request != null && !connection
-    val observed = x.optBoolean("ReadOnly")
     val har = x.str("Source") == HAR_SOURCE
-    val offline = har || x.str("Source") == "离线明文"
+    val imported = har || x.str("Source") == JSON_SOURCE
+    val observed = x.optBoolean("ReadOnly") && !imported
+    val offline = imported || x.str("Source") == "离线明文"
     val readOnly = offline || observed || (app.debug && !app.captureSetup.capabilities.controlsTraffic)
     val socket = !har && x.str("Application") == "WebSocket" && x.optInt("Code") == 101
-    val canReplay = !har && !socket && x.optBoolean("CanReplay")
+    val canReplay = !imported && !socket && x.optBoolean("CanReplay")
     val related = remember(x, app.rows) { if (http && !socket) relatedRecord(x, app.rows) else null }
     val tabs = if (socket) listOf("概览", "请求", "响应", "消息", "耗时") else listOf("概览", "请求", "响应", "耗时")
     val tab = selectedTab.intValue.takeIf { it in tabs.indices } ?: hit?.tab?.takeIf { it in tabs.indices } ?: when {
@@ -488,7 +489,7 @@ private fun RecordDetail(
                             },
                         )
                         if (request.str("URL").isNotBlank() && !socket) {
-                            if (!har && !observed) DropdownMenuItem(
+                            if (!imported && !observed) DropdownMenuItem(
                                 text = { Label("快速改包") },
                                 leadingIcon = { IconLine(Glyph.Pencil) },
                                 onClick = {
@@ -591,7 +592,7 @@ private fun RecordDetail(
                 val editable = !readOnly && !socket
                 if (!editable) Label(
                     when {
-                        har -> "导入记录只读，不支持重放或断点"
+                        imported -> "导入记录只读，不支持重放或断点"
                         offline -> "导入记录只读，仅可处理副本"
                         socket -> "消息连接只读，不支持重放或断点"
                         canReplay -> "原连接只读，可独立重放完整请求副本"
@@ -650,7 +651,7 @@ private fun RecordDetail(
                             else
                                 Segments(listOf("上游响应", "实际交付"), if (showDelivered) 1 else 0, 40) { showDelivered = it == 1 }
                         }
-                        if (tab == 1 && showSent) Note("当前显示发送版本。独立重放从原始请求或已保存的副本开始。")
+                        if (tab == 1 && showSent && !imported) Note("当前显示发送版本。独立重放从原始请求或已保存的副本开始。")
                     }
                     when {
                         tab == 0 -> {
@@ -686,7 +687,7 @@ private fun RecordDetail(
                             }
                         }
                     }
-                    if (!har && !socket && !x.optBoolean("CanReplay")) {
+                    if (!imported && !socket && !x.optBoolean("CanReplay")) {
                         if (x.optJSONArray("ScriptRuns")?.objects()?.any { it.str("Action") == "responders" } == true)
                             Note("本地应答不提供独立重放，以免误发到上游。")
                         else Note("缺少可复用的完整请求，无法重放。", true)
@@ -702,6 +703,11 @@ private fun RecordDetail(
 @Composable
 private fun HitInfo(app: CapApp, x: Json, create: (Json) -> Unit) {
     x.hits().forEach { h ->
+        if (x.str("Source") == JSON_SOURCE) {
+            // The original rule may have the same ID as an unrelated local rule.
+            InfoRow("原会话命中规则", h.str("Name"))
+            return@forEach
+        }
         val rule =
             app.allRules.find {
                 it.str("ID") == h.str("ID") && (it.isBreakpoint() || it.has("CaptureSession"))
@@ -735,6 +741,7 @@ private fun Connection(
     }
     if (encrypted) Note("只能查看连接信息。未取得请求路径、请求头和正文，无法独立重放。")
     if (x.str("Note") != "") Note(x.str("Note"))
+    if (x.has("OriginalSource")) InfoRow("原始来源", x.str("OriginalSource").sourceLabel())
     InfoRow("归属应用", appName(x.str("App").ifBlank { "归属未知" }))
     InfoRow("协议", x.str("Protocol"), true)
     ProtocolInfo(x)
@@ -777,7 +784,8 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
     HLine(Modifier.gutter().heightIn(min = 88.dp), 14) {
         if (id.isNotEmpty() && !id.startsWith("UID ")) {
             AppIdentity(id)
-            if (x.optBoolean("ReadOnly")) Label("旁路只读", size = 13, color = Muted)
+            if (x.str("Source") == JSON_SOURCE) Label("导入记录", size = 13, color = Muted)
+            else if (x.optBoolean("ReadOnly")) Label("旁路只读", size = 13, color = Muted)
             else {
                 IconLine(Glyph.CircleCheck, Green, 16)
                 Label("已确认", size = 13, color = Muted)
@@ -785,6 +793,7 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
         } else Label(id.ifEmpty { "归属未知" }, color = Muted)
     }
     DividerLine()
+    if (x.has("OriginalSource")) InfoRow("原始来源", x.str("OriginalSource").sourceLabel())
     if (x.str("Connection") != "")
         InfoRow(
             "连接",
@@ -832,7 +841,8 @@ private fun RequestTiming(x: Json) {
     val prep = x.optLong("PreparationMs").coerceIn(0, total)
     val upstream = x.optLong("UpstreamMs").coerceIn(0, total - prep)
     val wait = x.optLong("WaitMs").coerceAtLeast(0)
-    val available = x.hasTiming() && !x.ticket() && !(x.optBoolean("ReadOnly") && x.optInt("Code") == 0)
+    val available = x.hasTiming() && !x.ticket() &&
+        !(x.optBoolean("ReadOnly") && x.str("Source") != JSON_SOURCE && x.optInt("Code") == 0)
     Section("总耗时", if (available) "$total ms" else "—")
     if (available && prep + upstream > 0L) {
         val times = listOf(prep, upstream, total - prep - upstream)
@@ -1074,7 +1084,7 @@ private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit)
             ScriptRuns(x)
             val messages = buildList {
                 if (sent != null) {
-                    add("原始请求" to x.getJSONObject("Request"))
+                    x.optJSONObject("Request")?.let { add("原始请求" to it) }
                     add("修改后的请求" to sent)
                 }
                 if (delivered != null) {
@@ -1095,7 +1105,11 @@ private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit)
                 val text by produceState("正在处理…", m) {
                     value = withContext(Dispatchers.Default) {
                         val raw = m.body()
-                        if (raw.isEmpty()) "正文为空  ·  0 B" else m.formattedBody(raw)
+                        when {
+                            raw.isNotEmpty() -> m.formattedBody(raw)
+                            m.optBoolean("Partial") -> "正文已省略或未采集"
+                            else -> "正文为空  ·  0 B"
+                        }
                     }
                 }
                 BodyText(text)

@@ -44,6 +44,7 @@ type guardEvent struct {
 	Hits                                         []Hit
 }
 type Summary struct {
+	OriginalSource                                                       string      `json:",omitempty"`
 	Simulation                                                           *simulation `json:",omitempty"`
 	TLSReason                                                            string      `json:",omitempty"`
 	Scan                                                                 string      `json:",omitempty"`
@@ -443,10 +444,7 @@ func (e *Engine) guardSnapshot(rev int64) any {
 }
 func (e *Engine) putLocked(x Exchange) {
 	x.describeHistory()
-	x.Partial = x.Request != nil && x.Request.Partial || x.Response != nil && x.Response.Partial || x.MessageCount > len(x.Messages)
-	for _, m := range x.Messages {
-		x.Partial = x.Partial || m.Partial
-	}
+	x.Partial = x.Source == jsonSource && x.Partial || x.incomplete()
 	old, existed := e.rows[x.ID]
 	if existed {
 		x.writtenAt = old.writtenAt
@@ -464,6 +462,23 @@ func (e *Engine) putLocked(x Exchange) {
 	e.rows[x.ID] = x
 	e.used += x.weight()
 	e.trimLocked()
+}
+
+func (x *Exchange) incomplete() bool {
+	for _, m := range []*Message{x.Request, x.Response, x.Sent, x.Delivered} {
+		if m != nil && m.Partial {
+			return true
+		}
+	}
+	if x.MessageCount > len(x.Messages) {
+		return true
+	}
+	for _, m := range x.Messages {
+		if m.Partial {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) trimLocked() {

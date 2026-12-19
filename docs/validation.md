@@ -2,6 +2,15 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## AxiomCap JSON 与 HAR 双向交换
+
+2026-12-19。在 Android 12（API 31，4 KiB 内存页）和 Android 17（API 37，16 KiB 内存页）独立 ARM64 模拟器上执行，每台通过 101 项测试，零失败、零跳过。Android 17 在 320 dp 宽、1.15 倍字体下另通过 12 项相关测试。清单排除了需要单独启用的两项 Root UDP 测试。本轮未使用真机。
+
+- **会话还原**　[Android 文件测试](../app/src/androidTest/java/dev/axiomcap/SessionFileTest.kt)覆盖旧版 JSON、两种文件后缀、选中范围、脱敏与预览后更换文件。[NetLab 样本](../tools/netlab.axcap)有 7 条记录、2 条 WebSocket 消息、2 个时间标记和 1 条改包记录。经 Android 系统文件选择器分别保存 `.axcap` 和 `.json`，重新打开，核对内容选项。保存完整会话并冷启动后，原始响应与实际交付版本、长连接消息和时间标记仍可查看。
+- **格式边界**　[引擎测试](../engine/json_export_test.go)检查完整会话、默认脱敏副本、部分导出、只含 MQTT 的会话与保存版本。相同样本导出 HAR 只保留 6 条 HTTP 记录。[导入测试](../engine/json_import_test.go)覆盖重复导入、重放关系、过期预览、标识冲突和异常数据。导入不会恢复断点、触发重放或修改原会话。
+- **大文件**　Android 12 导入 254 条记录，每条包含 64 KiB 响应正文。开启正文后连续切换查询串和敏感头选项 16 次，保存 21.4 MiB 文件并逐条比对正文，全部一致。再次预览时提示将移出 253 条旧记录。
+- **构建**　Debug、AndroidTest、未签名 Release 和应用 Lint 通过。验证了调试签名、两个 APK 的 16 KiB ZIP 对齐和全部原生库的 ELF 加载段对齐。包内两个示例文件与仓库样本逐字节一致。Go 引擎通过常规测试、竞态检测和 `go vet`。
+
 ## Android 五页工作区
 
 2026-12-18。对照[交互稿](design/WORKSPACE-PREVIEW.md)，在独立的 Android 12（API 31，4 KiB 内存页）和 Android 17（API 37，16 KiB 内存页）ARM64 模拟器上验证。未在真机上复测 Root 透明代理与 eBPF 旁路。
