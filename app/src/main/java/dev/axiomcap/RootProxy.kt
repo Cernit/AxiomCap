@@ -115,12 +115,13 @@ internal class RootProxy private constructor(
         }
     }.getOrNull()
 
-    fun setup(myUid: Int, targetUid: Int?, port4: Int, port6: Int, udp: Boolean) {
-        require(myUid > 0 && (targetUid == null || targetUid >= 0 && targetUid != myUid)) { "无效的目标 UID" }
+    fun setup(myUid: Int, mode: AppMode, uids: Set<Int>, port4: Int, port6: Int, udp: Boolean) {
+        require(myUid > 0 && uids.all { it >= 0 && it != myUid }) { "无效的目标 UID" }
+        require((mode == AppMode.ALL) == uids.isEmpty()) { "请重新选择目标应用" }
         require(port4 in 1..65535) { "无效的 IPv4 监听端口" }
         require(port6 in 0..65535) { "无效的 IPv6 监听端口" }
-        val target = targetUid?.toString() ?: "-"
-        coverage = RootCoverage.parse(command("SETUP $myUid $target $port4 $port6 ${if (udp) 1 else 0}", 12_000L))
+        val target = if (uids.isEmpty()) "all" else mode.name.lowercase() + ":" + uids.sorted().joinToString(",")
+        coverage = RootCoverage.parse(command("SETUP $myUid $target $port4 $port6 ${if (udp) 1 else 0}", 12_000L + 150L * uids.size))
     }
 
     fun lookupUid(protocol: Int, localIp: String, localPort: Int, remoteIp: String, remotePort: Int): Int {

@@ -11,7 +11,10 @@ import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
-internal data class Session(val id: String, val rows: List<Json>, val saved: Saved?, val active: Boolean) {
+internal data class Session(
+    val id: String, val rows: List<Json>, val saved: Saved?, val active: Boolean,
+    val captureApps: CaptureApps? = saved?.captureApps,
+) {
     val at = saved?.time ?: rows.last().optLong("At")
     val endAt =
         listOfNotNull(
@@ -23,12 +26,12 @@ internal data class Session(val id: String, val rows: List<Json>, val saved: Sav
             .maxOrNull()
     val count = maxOf(rows.size, saved?.count ?: 0)
     val first = rows.lastOrNull()
-    val appId = saved?.appId ?: rows.asSequence().filter { it.str("Parent").isEmpty() }
+    val appId = captureApps?.single ?: saved?.appId ?: rows.asSequence().filter { it.str("Parent").isEmpty() }
         .map { it.str("App") }.distinct().singleOrNull().orEmpty()
     val source = first?.str("Source")?.ifEmpty { null } ?: saved?.source?.ifEmpty { null } ?: "本机记录"
     val offline = source == "离线明文" || source == HAR_SOURCE || source == JSON_SOURCE
     val offlineTitle = first?.title() ?: saved?.offlineTitle?.ifEmpty { null } ?: source
-    val apps = (rows.mapNotNull { it.str("App").ifBlank { null } } + appId).toSet()
+    val apps = (rows.mapNotNull { it.str("App").ifBlank { null } } + appId + captureApps?.packages.orEmpty()).toSet()
     private val hosts = rows.mapNotNull { it.str("Host").ifBlank { null } }.toSet()
     private val hostCount = maxOf(hosts.size, saved?.hostCount ?: 0)
     val ips = rows.mapNotNull { it.str("IP").ifBlank { null } }
@@ -46,6 +49,7 @@ internal data class Session(val id: String, val rows: List<Json>, val saved: Sav
             source == JSON_SOURCE && appId.isNotEmpty() -> label(appId)
             source == JSON_SOURCE && hostCount > 1 -> "AxiomCap · $hostCount 个主机"
             offline -> offlineTitle
+            captureApps?.extended == true -> captureApps.summary
             rows.isEmpty() && at == 0L -> "本地记录 · " + id.take(6)
             else -> label(appId)
         }
@@ -65,11 +69,14 @@ internal data class Session(val id: String, val rows: List<Json>, val saved: Sav
 
 @Composable
 internal fun CapApp.sessions(): List<Session> =
-    remember(rows, saved, session, debug) {
+    remember(rows, saved, session, debug, captureSetup.apps) {
         val groups = rows.groupBy { it.str("Session") }
         val files = saved.associateBy { it.session }
         (groups.keys + files.keys)
-            .map { Session(it, groups[it].orEmpty(), files[it], debug && it == session) }
+            .map { id ->
+                val targets = files[id]?.captureApps ?: captureSetup.apps.takeIf { id == session && it.extended }
+                Session(id, groups[id].orEmpty(), files[id], debug && id == session, targets)
+            }
             .sortedByDescending { it.at }
     }
 
@@ -98,6 +105,7 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
                 if (s.annotated) IconLine(Glyph.BookmarkCheck, Active, 15)
             }
             Gap(3)
+            if (s.captureApps != null) Label(memberNames(s.captureApps.packages), size = 13, color = Body, lines = 1)
             val disk = app.storedStatus(s.id)
             val size = disk?.bytesWritten?.takeIf { it > 0 }?.let { " · " + bytes(it) }.orEmpty()
             Label("${stamp(s.at, "HH:mm")} · ${maxOf(s.count, disk?.count ?: 0)} 条 · ${s.summary()}$size", size = 13, color = Muted, lines = 2)
@@ -267,7 +275,9 @@ internal fun Sessions(nav: WorkspaceNavigator) {
 internal fun HistoryRecords(nav: WorkspaceNavigator) {
     val app = nav.app
     val s = app.sessions().find { it.id == app.viewedSession }
+    var showApps by remember { mutableStateOf(false) }
     Page(s?.displayTitle(app::label) ?: "会话记录", { app.filterSession = "" }, action = {
+        if (s?.captureApps != null) TinyButton(Glyph.LayoutGrid, "查看应用范围") { showApps = true }
         TinyButton(Glyph.Share, "导出") { nav.push(WorkspacePage.EXPORT) }
     }, footer = {
         Dock {
@@ -289,6 +299,7 @@ internal fun HistoryRecords(nav: WorkspaceNavigator) {
         }
         RecordList(nav)
     }
+    if (showApps && s?.captureApps != null) SessionAppsSheet(app, s.captureApps, s.active) { showApps = false }
 }
 
 val sensitiveHeaders =

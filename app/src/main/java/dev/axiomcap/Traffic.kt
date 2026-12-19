@@ -38,13 +38,25 @@ fun appName(id: String): String {
     }
 }
 
-internal val CapApp.canStartCapture get() = !busy && when {
+internal val CapApp.canStartCapture get() = !busy && setup.apps.ready && when {
     setup.managed -> collector.installed
     setup.capabilities.controlsTraffic -> true
     else -> setup.observerPort in 1..65535
 }
 
-@Composable fun Setup.displayName() = appName(target)
+@Composable fun Setup.displayName() = if (apps.extended) apps.summary else appName(target)
+
+@Composable
+internal fun memberNames(packages: Set<String>): String {
+    val names = packages.take(3).map { appName(it) }.joinToString("、")
+    return names + if (packages.size > 3) " 等" else ""
+}
+
+@Composable
+private fun Setup.targetDetail(): String {
+    if (!apps.ready) return "上次的应用范围无效"
+    return if (apps.extended) memberNames(apps.packages) else scope
+}
 
 fun elapsed(start: Long, now: Long = System.currentTimeMillis()): String {
     val sec = ((now - start) / 1000).coerceAtLeast(0)
@@ -164,7 +176,7 @@ private fun TargetCard(nav: WorkspaceNavigator, compact: Boolean) {
     val app = nav.app
     val setup = app.setup
     val target = setup.displayName()
-    val allApps = setup.target.isEmpty() && (setup.capabilities.controlsTraffic || setup.managed)
+    val allApps = setup.apps.all && (setup.capabilities.controlsTraffic || setup.managed)
     HomeTitle("目标应用", compact)
     GroupCard {
         HLine(
@@ -176,7 +188,7 @@ private fun TargetCard(nav: WorkspaceNavigator, compact: Boolean) {
             Column(Modifier.weight(1f)) {
                 Label(target, size = if (compact) 17 else 19, bold = true, lines = 1)
                 Gap(3)
-                Label(if (compact && allApps) "不含 AxiomCap" else setup.scope,
+                Label(if (compact && allApps) "不含 AxiomCap" else setup.targetDetail(),
                     size = 13, color = Muted, lines = 2)
             }
             HLine(space = 3) {
@@ -192,7 +204,7 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
     val app = nav.app
     val setup = app.setup
     val backend = setup.capabilities
-    val invalid = !app.busy && !app.canStartCapture
+    val invalid = !app.busy && setup.apps.ready && !app.canStartCapture
     val https = setup.https && !app.httpsPolicy.bypass
     fun method() = nav.push(WorkspacePage.METHOD)
     fun hint(text: String) = if (compact) "" else text
@@ -243,10 +255,13 @@ private fun StartNotices(nav: WorkspaceNavigator) {
     val app = nav.app
     val setup = app.setup
     val invalid = !app.busy && !app.canStartCapture
-    if (!setup.capabilities.controlsTraffic) {
+    if (!setup.apps.ready) {
+        Notice("请选择有效的应用范围后再开始抓包。", Tone.GOLD) { nav.push(WorkspacePage.TARGET) }
+    } else if (!setup.capabilities.controlsTraffic) {
         val hint = when {
             invalid && setup.managed -> "自动启停需要 Root 和兼容内核，请先安装 eCapture。"
             invalid -> "请在抓包方式中填写有效的订阅端口。"
+            setup.managed && setup.apps.extended -> "eCapture 会采集全局流量，再按进程名筛选。无法确认来源的消息会跳过。"
             setup.managed -> "旁路抓包只读，断点、拦截和改写不生效。"
             else -> "手动订阅只读，停止抓包仅断开订阅，采集器需单独停止。"
         }
@@ -261,19 +276,26 @@ private fun StartButton(nav: WorkspaceNavigator, compact: Boolean, showHint: Boo
     val setup = app.setup
     val invalid = !app.busy && !app.canStartCapture
     val next = if (setup.target.isBlank()) "切到要测试的应用" else "去「${setup.displayName()}」"
-    if (showHint) Label(
+    if (showHint && setup.apps.ready) Label(
         if (compact) "开始后，切到目标应用发起请求。" else "开始后，${next}操作，再回来查看请求。",
         Modifier.fillMaxWidth().gutter().padding(vertical = 6.dp), 13, Muted, align = TextAlign.Center, lines = 2,
     )
     Act(
         when {
             app.busy -> "正在切换…"
+            !setup.apps.ready -> "选择目标应用"
             invalid -> "检查抓包方式"
             else -> "开始抓包"
         },
         Modifier.fillMaxWidth().gutter().padding(top = 6.dp, bottom = if (compact) 9.dp else 15.dp),
         enabled = !app.busy, icon = if (invalid) Glyph.Settings2 else Glyph.Play, height = 52, size = 16,
-    ) { if (invalid) nav.push(WorkspacePage.METHOD) else start() }
+    ) {
+        when {
+            !setup.apps.ready -> nav.push(WorkspacePage.TARGET)
+            invalid -> nav.push(WorkspacePage.METHOD)
+            else -> start()
+        }
+    }
 }
 
 @Composable
@@ -285,8 +307,8 @@ private fun HomeTitle(title: String, compact: Boolean) {
 @Composable
 private fun CaptureEffects(nav: WorkspaceNavigator) {
     val app = nav.app
-    val target = app.setup.target
-    fun applies(id: String) = target.isEmpty() || id.isEmpty() || target == id
+    val apps = app.setup.apps
+    fun applies(id: String) = apps.appliesTo(id)
     val breaks = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") && applies(it.str("App")) }
     val scripts = app.enabledScripts.count { applies(it.appId) }
     val plugins = app.plugins.enabled.filter { !it.pkg.shapesNetwork && it.pkg.usesRecords && applies(it.scope.str("app")) }
@@ -371,15 +393,18 @@ internal fun CapApp.sessionStatus(id: String): String {
 internal fun CaptureSessionSheet(nav: WorkspaceNavigator) {
     val app = nav.app
     val setup = app.captureSetup
+    var showApps by remember { mutableStateOf(false) }
     Sheet("本次抓包", nav::back, footer = {
         Box(Modifier.gutter().padding(vertical = 12.dp)) {
             Act(if (app.debug) "停止并新建抓包" else "新抓包", Modifier.fillMaxWidth(), Style.Alt,
                 enabled = !app.busy, icon = Glyph.Plus) { nav.launch(Feature.NEW) }
         }
     }) {
-        HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 12.dp), 12) {
-            AppIdentity(setup.target, scope = setup.scope)
+        HLine(Modifier.fillMaxWidth().tap(if (setup.apps.extended) ({ showApps = true }) else null)
+            .gutter().padding(vertical = 12.dp), 12) {
+            AppIdentity(setup.target, setup.displayName(), setup.targetDetail())
             Tag(if (app.debug) app.captureStatus else app.sessionStatus(app.session), if (app.debug) Tone.ORANGE else Tone.NEUTRAL)
+            if (setup.apps.extended) IconLine(Glyph.ChevronRight, Muted, 17)
         }
         InfoRow("抓包方式", setup.backendLabel)
         InfoRow("HTTPS", when {
@@ -390,8 +415,10 @@ internal fun CaptureSessionSheet(nav: WorkspaceNavigator) {
         InfoRow("记录", "${app.captureCount()} 条 · " + elapsed(app.started, if (app.debug) rememberNow() else app.stopped))
         if (app.debug && setup.target.isNotBlank()) Setting("打开目标", Glyph.Smartphone, setup.displayName()) {
             nav.back()
-            app.launchTarget()
+            app.launchTarget(setup.target)
         }
+        if (app.debug && setup.apps.mode == AppMode.INCLUDE && setup.apps.extended)
+            Setting("打开目标", Glyph.Smartphone, "选择应用") { showApps = true }
         Setting("抓包选项", Glyph.Settings2) { nav.push(WorkspacePage.OPTIONS) }
         app.storedStatus(app.session)?.let { status ->
             InfoRow("本次已写入", status.label)
@@ -400,6 +427,27 @@ internal fun CaptureSessionSheet(nav: WorkspaceNavigator) {
         Setting("抓包诊断", Glyph.Stethoscope) { nav.push(WorkspacePage.DIAGNOSIS) }
         Setting("导出当前列表", Glyph.Share, "${app.filteredRows.size} 条记录") { nav.push(WorkspacePage.EXPORT) }
         Setting("导入记录", Glyph.FileInput, "HAR / JSON") { nav.launch(Feature.IMPORT) }
+    }
+    if (showApps) SessionAppsSheet(app, setup.apps, app.debug) { showApps = false }
+}
+
+@Composable
+internal fun SessionAppsSheet(app: CapApp, apps: CaptureApps, live: Boolean, close: () -> Unit) {
+    val launch = live && apps.mode == AppMode.INCLUDE
+    Sheet(if (launch) "打开目标应用" else apps.summary, close, scrollable = false) {
+        if (apps.mode == AppMode.EXCLUDE) Note("以下应用不在本次抓包范围内。")
+        LazyColumn(Modifier.weight(1f, fill = false)) {
+            items(apps.packages.toList(), key = { it }) { id ->
+                HLine(Modifier.fillMaxWidth().then(if (launch) Modifier.clickable {
+                    close()
+                    app.launchTarget(id)
+                } else Modifier).gutter().padding(vertical = 12.dp), 12) {
+                    AppIdentity(id)
+                    if (launch) IconLine(Glyph.ChevronRight, Muted, 18)
+                }
+                DividerLine()
+            }
+        }
     }
 }
 
@@ -629,6 +677,7 @@ private fun NoRecords(nav: WorkspaceNavigator) {
         return
     }
     val setup = app.currentSetup
+    var showApps by remember { mutableStateOf(false) }
     val cleared = app.filter.since > 0
     val tags = app.filter.effective.tags
     val unavailable = tags != null && app.plugins.tagIndex.actions.none { action ->
@@ -644,14 +693,17 @@ private fun NoRecords(nav: WorkspaceNavigator) {
         when {
             waiting && setup.managed -> "已启动 eCapture 旁路抓包。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原的请求，只读模式不触发断点。"
             waiting && !setup.capabilities.controlsTraffic -> "已连接本机 eCapture。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原且符合应用范围的请求。"
+            waiting && setup.apps.extended -> "请在抓包范围内的应用中发起请求。\n切换应用后，抓包会在后台继续。"
             waiting -> "在 ${setup.displayName()} 中发起请求即可。\n切换应用后，抓包会在后台继续。"
             unavailable -> "请启用提供所选标签的插件，或清除标签筛选。"
             cleared -> "之前的记录仍保留在本次会话中。"
             else -> "试试其他关键词或清除筛选。"
         },
     ) {
-        if (waiting && setup.target.isNotEmpty()) {
-            Act("打开 ${setup.displayName()}", Modifier.widthIn(min = 188.dp), Style.Alt, click = app::launchTarget)
+        if (waiting && setup.apps.mode == AppMode.INCLUDE) {
+            Act(if (setup.apps.extended) "打开目标应用" else "打开 ${setup.displayName()}", Modifier.widthIn(min = 188.dp), Style.Alt) {
+                if (setup.apps.extended) showApps = true else app.launchTarget(setup.target)
+            }
         } else if (cleared) Link("恢复之前的记录") {
             app.filter = app.filter.copy(since = 0, until = 0)
         } else if (!waiting) Link("清除筛选") {
@@ -659,6 +711,7 @@ private fun NoRecords(nav: WorkspaceNavigator) {
             app.filter = RecordFilter()
         }
     }
+    if (showApps) SessionAppsSheet(app, setup.apps, app.debug) { showApps = false }
 }
 
 private data class Rate(val up: Float = 0f, val down: Float = 0f)

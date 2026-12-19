@@ -57,6 +57,7 @@ internal data class Saved(
     val blocked: Int,
     val hits: Int,
     val annotations: Int,
+    val captureApps: CaptureApps? = null,
 ) {
     val session get() = status.id
     val count get() = status.count
@@ -86,6 +87,7 @@ internal class RecordingStore(private val context: Context) {
                 row.str("Target").ifBlank { row.str("App") }, row.str("Source"), row.str("OfflineTitle"),
                 row.optInt("HostCount"), row.optInt("Replays"), row.optInt("Modified"),
                 row.optInt("Blocked"), row.optInt("Hits"), row.optInt("Annotations"),
+                if (row.has("Apps")) runCatching { CaptureApps.from(row) }.getOrNull() else null,
             )
         }
     }

@@ -55,7 +55,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
             if (session?.offline == true) Symbol(Glyph.FileJson, Tone.BLUE, 28)
             else AppIcon(session?.appId ?: app.currentSetup.target, 28)
             HLine(Modifier.weight(1f), 4) {
-                Label(session?.displayTitle(app::label) ?: appName(app.currentSetup.target),
+                Label(session?.displayTitle(app::label) ?: app.currentSetup.displayName(),
                     Modifier.weight(1f, false), 14, bold = true, lines = 1)
                 if (!archive) IconLine(Glyph.ChevronDown, Muted, 16)
             }
@@ -105,7 +105,7 @@ internal fun AnalysisSources(nav: WorkspaceNavigator) {
         if (issue.isNotEmpty()) Notice(issue, Tone.GOLD)
         LazyColumn(Modifier.weight(1f, fill = false)) {
             if (app.debug && sessions.none { it.active }) item {
-                Setting(appName(app.currentSetup.target), Glyph.Activity, "${app.captureStatus} · 0 条") { choose(app.session) }
+                Setting(app.currentSetup.displayName(), Glyph.Activity, "${app.captureStatus} · 0 条") { choose(app.session) }
             }
             if (sessions.isEmpty() && !app.debug) item {
                 Note("暂无会话。可以导入记录，或先开始抓包。")

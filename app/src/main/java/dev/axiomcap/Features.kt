@@ -52,7 +52,7 @@ internal enum class Feature(
         "对比与建议 方式对比 怎么选 协议支持 转发范围 证书固定 HTTP/3 QUIC UDP IPv6"),
     OPTIONS("抓包选项", Glyph.Settings2, WorkspaceTab.CAPTURE, "抓包选项",
         "悬浮控制 悬浮窗 磁贴 设置 记录存储 单次上限 大正文 速率图 紧凑列表"),
-    TARGET("目标应用", Glyph.Smartphone, WorkspaceTab.CAPTURE, "开始前", "选择应用 包名 切换 目标 全部应用"),
+    TARGET("目标应用", Glyph.Smartphone, WorkspaceTab.CAPTURE, "开始前", "选择应用 包名 切换 目标 全部应用 指定应用 多选 排除应用 常用分组"),
     FILTER("筛选记录", Glyph.ListFilter, WorkspaceTab.CAPTURE, "筛选", "预设 保存预设 标记 备注 筛选 排序 打点"),
     NEW("新抓包", Glyph.Plus, WorkspaceTab.CAPTURE, "开始前", "开始抓包 停止 选择目标 启动"),
 

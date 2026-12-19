@@ -54,6 +54,50 @@ class RootProxyTest {
         RootProxy.start(process, app.assets.open("root_proxy.sh").bufferedReader().use { it.readText() })
 
     @Test
+    fun emulatorAppScopes() {
+        val uids = setOf(2000, 2001)
+        for (mode in listOf(AppMode.INCLUDE, AppMode.EXCLUDE)) {
+            val proxy = proxy(shell())
+            try {
+                val tun = checkNotNull(proxy.openUdp(app))
+                val cfg = json("Mode" to "debug", "Backend" to "tproxy")
+                val reply = Bridge.invoke("switch", "Config" to cfg, "FD" to tun.detachFd())
+                app.attachBackend(proxy, "tproxy", "")
+                proxy.setup(OsProcess.myUid(), mode, uids, reply.getInt("Port4"), reply.getInt("Port6"), true)
+                val coverage = checkNotNull(proxy.coverage)
+                assertTrue(coverage.udp4 && coverage.udp6)
+                assertTrue(proxy.verifyHealthy())
+                for (cmd in listOf("iptables", "ip6tables")) {
+                    for ((chain, action) in listOf("nat -S AXIOMCAP_OUT" to "REDIRECT", "mangle -S AXIOMCAP_UDP" to "MARK")) {
+                        // Some AOSP kernels support IPv6 mangle but have no IPv6 NAT table.
+                        if (cmd == "ip6tables" && action == "REDIRECT" && !coverage.tcp6) continue
+                        val rules = run("su 0 $cmd -t $chain").lines().filter { it.startsWith("-A ") }
+                        assertTrue(rules.first().contains("--uid-owner ${OsProcess.myUid()} -j RETURN"))
+                        for (uid in uids) {
+                            val owner = rules.single { it.contains("--uid-owner $uid ") }
+                            val jump = if (mode == AppMode.INCLUDE) action else "RETURN"
+                            assertTrue(owner, owner.contains("-j $jump"))
+                        }
+                        val routed = rules.filter { it.contains("-j $action") }
+                        assertEquals(if (mode == AppMode.INCLUDE) uids.size else 1, routed.size)
+                        assertEquals(routed.last(), rules.last())
+                        if (mode == AppMode.EXCLUDE) assertFalse(routed.single().contains("--uid-owner"))
+                    }
+                }
+                // Dropping just one selected UID must invalidate the session.
+                if (mode == AppMode.INCLUDE) {
+                    val count = run("su 0 iptables -t nat -S AXIOMCAP_OUT").lines().count { it.startsWith("-A ") }
+                    run("su 0 iptables -t nat -D AXIOMCAP_OUT $count")
+                    assertFalse(proxy.verifyHealthy())
+                }
+            } finally {
+                proxy.close()
+                app.shutdown()
+            }
+        }
+    }
+
+    @Test
     fun emulatorUdp() {
         val proxy = proxy(shell())
         try {
@@ -66,7 +110,7 @@ class RootProxyTest {
             val reply = Bridge.invoke("switch", "Config" to cfg, "FD" to tun.detachFd(), "Data" to ca)
             assertTrue(reply.optBoolean("UDP"))
             app.attachBackend(proxy, "tproxy", "")
-            proxy.setup(OsProcess.myUid(), 2000, reply.getInt("Port4"), reply.getInt("Port6"), true)
+            proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), reply.getInt("Port4"), reply.getInt("Port6"), true)
             assertTrue("UDP setup failed: ${proxy.coverage}", proxy.coverage?.let { it.udp4 && it.udp6 } == true)
             assertTrue(proxy.verifyHealthy())
             assertTrue(Bridge.invoke("health").optBoolean("Healthy"))
@@ -107,7 +151,7 @@ class RootProxyTest {
             run("su 0 ip -4 rule add $conflict")
             assertTrue(run("su 0 ip -4 rule show").contains("lookup 45943"))
             checkNotNull(proxy.openUdp(app)).use {
-                proxy.setup(OsProcess.myUid(), 2000, 38010, 0, true)
+                proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, true)
                 assertEquals(RootCoverage(false, false, true), proxy.coverage)
                 assertTrue(proxy.verifyHealthy())
                 // Losing an active policy must not be reported as healthy.
@@ -130,7 +174,7 @@ class RootProxyTest {
             run("su 0 ip -4 rule del $conflict")
         }
         proxy(shell()).use { tcp ->
-            tcp.setup(OsProcess.myUid(), 2000, 38010, 0, false)
+            tcp.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, false)
             assertFalse(checkNotNull(tcp.coverage).udp)
             assertTrue(tcp.verifyHealthy())
         }

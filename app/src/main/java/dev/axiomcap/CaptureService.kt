@@ -285,20 +285,35 @@ class CaptureService : VpnService() {
 
     private fun activateConfig(config: Json, ca: String?): Pair<String, String> {
         val backend = Backend.from(config.str("Backend"))
-        val target = config.str("Target")
-        require(target != packageName) { "不能选择 AxiomCap 自身" }
+        val apps = CaptureApps.from(config)
+        require(apps.ready) { "请重新选择目标应用" }
+        val uids = targetUids(apps)
         return when (backend) {
-            Backend.ROOT_PROXY -> activateTProxy(config, ca, target)
-            Backend.VPN -> activateVpn(config, ca, target)
-            Backend.ECAPTURE -> activateObserver(config, target)
+            Backend.ROOT_PROXY -> activateTProxy(config, ca, apps, uids)
+            Backend.VPN -> activateVpn(config, ca, apps)
+            Backend.ECAPTURE -> activateObserver(config, apps, uids)
         }
     }
 
-    private fun activateObserver(config: Json, target: String): Pair<String, String> {
+    private fun targetUids(apps: CaptureApps): Map<String, Int> = apps.packages.associateWith { name ->
+        val uid = try {
+            packageManager.getApplicationInfo(name, 0).uid
+        } catch (_: PackageManager.NameNotFoundException) {
+            error("未找到应用 $name，请重新选择抓包范围")
+        }
+        require(uid >= 0 && uid != Process.myUid()) { "不能选择 AxiomCap 自身或与其共享 UID 的应用" }
+        uid
+    }
+
+    private fun activateObserver(config: Json, apps: CaptureApps, uids: Map<String, Int>): Pair<String, String> {
         val managed = config.optBoolean("AutoObserver")
-        val uid = targetUid(target)
+        // The probe accepts exactly one UID. Multi-app and exclusion scopes
+        // filter events in the observer before any payload is stored.
+        val target = apps.single
+        val uid = uids[target]
+        require(!managed || uid != 0) { "eCapture 无法单独采集 UID 0 的应用" }
         val exclusiveUid =
-            uid != null &&
+            uid != null && uid > 0 &&
                 packageManager.getPackagesForUid(uid)?.singleOrNull() == target
         val collector =
             if (managed) ManagedObserver.start(app, uid ?: 0, exclusiveUid, config)
@@ -306,9 +321,7 @@ class CaptureService : VpnService() {
         try {
             // The installed package may change while waiting for the Root prompt.
             check(!destroyed) { "抓包服务已关闭" }
-            if (managed && target.isNotEmpty()) {
-                check(targetUid(target) == uid) { "目标应用已变更，请重试" }
-            }
+            if (managed) check(targetUids(apps) == uids) { "目标应用已变更，请重试" }
             val result = Bridge.invoke("switch", "Config" to config)
             val id = result.getString("Session")
             app.attachBackend(collector, Backend.ECAPTURE.id, target)
@@ -324,22 +337,14 @@ class CaptureService : VpnService() {
         }
     }
 
-    private fun targetUid(target: String): Int? {
-        if (target.isEmpty()) return null
-        return try {
-            packageManager.getApplicationInfo(target, 0).uid
-        } catch (_: PackageManager.NameNotFoundException) {
-            error("未找到目标应用")
-        }
-    }
-
-    private fun activateTProxy(config: Json, ca: String?, target: String): Pair<String, String> {
-        val uid = targetUid(target)
+    private fun activateTProxy(
+        config: Json, ca: String?, apps: CaptureApps, uids: Map<String, Int>,
+    ): Pair<String, String> {
         // Acquire Root before disrupting any running guard tunnel or engine state.
         val proxy = RootProxy.open(this)
         var switched = false
         try {
-            check(!destroyed && uid == targetUid(target)) { "抓包服务或目标应用已变更，请重试" }
+            check(!destroyed && uids == targetUids(apps)) { "抓包服务或目标应用已变更，请重试" }
             app.closeRootSession()
             val result = proxy.openUdp(this).use { tun ->
                 Bridge.invoke("switch", "Config" to config, "Data" to ca, "FD" to (tun?.detachFd() ?: 0))
@@ -348,8 +353,10 @@ class CaptureService : VpnService() {
             val session = result.getString("Session")
             val port4 = result.optInt("Port4")
             val port6 = result.optInt("Port6")
-            app.attachBackend(proxy, "tproxy", target)
-            proxy.setup(Process.myUid(), uid, port4, port6, result.optBoolean("UDP"))
+            // Only an exclusive single UID can bypass per-socket owner lookups.
+            val exclusive = uids[apps.single]?.let { packageManager.getPackagesForUid(it)?.singleOrNull() }
+            app.attachBackend(proxy, "tproxy", exclusive?.takeIf { it == apps.single }.orEmpty())
+            proxy.setup(Process.myUid(), apps.mode, uids.values.toSet(), port4, port6, result.optBoolean("UDP"))
             check(!destroyed) { "抓包服务已关闭" }
             return session to "tproxy"
         } catch (ex: Exception) {
@@ -362,7 +369,7 @@ class CaptureService : VpnService() {
         }
     }
 
-    private fun activateVpn(config: Json, ca: String?, target: String): Pair<String, String> {
+    private fun activateVpn(config: Json, ca: String?, apps: CaptureApps): Pair<String, String> {
         check(prepare(this) == null) { "缺少 VPN 授权" }
         app.closeRootSession()
         val builder =
@@ -375,10 +382,14 @@ class CaptureService : VpnService() {
                 .addRoute("::", 0)
                 .setBlocking(false)
                 .setMetered(false)
-        if (target.isEmpty()) builder.addDisallowedApplication(packageName)
-        else builder.addAllowedApplication(target)
+        if (apps.mode == AppMode.INCLUDE) {
+            apps.packages.forEach { builder.addAllowedApplication(it) }
+        } else {
+            builder.addDisallowedApplication(packageName)
+            apps.packages.forEach { builder.addDisallowedApplication(it) }
+        }
         val tun = checkNotNull(builder.establish()) { "VPN 建立失败" }
-        app.attachBackend(null, "vpn", target)
+        app.attachBackend(null, "vpn", apps.single)
         val result =
             Bridge.invoke("switch", "Config" to config, "Data" to ca, "FD" to tun.detachFd())
         return result.getString("Session") to "vpn"

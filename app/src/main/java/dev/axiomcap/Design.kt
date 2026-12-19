@@ -19,6 +19,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.*
@@ -504,6 +506,8 @@ fun Sheet(
     modifier: Modifier = Modifier,
     scrollable: Boolean = true,
     previewHeight: Dp = Dp.Unspecified,
+    prioritizeInput: Boolean = false,
+    headerAction: @Composable RowScope.() -> Unit = {},
     footer: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -520,9 +524,15 @@ fun Sheet(
         // Keep both anchors stable while an asynchronous file preview is loading.
         // On short displays the sheet still respects the available height and scrolls.
         val frame = if (previewHeight.isSpecified) modifier.height(previewHeight) else modifier
-        Column(frame.fillMaxWidth()) {
-            HLine(Modifier.padding(start = 18.dp, end = 8.dp)) {
+        // A landscape IME can leave less room than the fixed title and footer.
+        val inputOnly = prioritizeInput && with(LocalDensity.current) {
+            val ime = WindowInsets.ime.getBottom(this)
+            ime > 0 && LocalWindowInfo.current.containerSize.height - ime < 240.dp.roundToPx()
+        }
+        Column(frame.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+            if (!inputOnly) HLine(Modifier.padding(start = 18.dp, end = 8.dp)) {
                 Label(title, Modifier.weight(1f), 18, bold = true, lines = 2)
+                headerAction()
                 TinyButton(Glyph.X, "关闭", Muted, onClick = close)
             }
             if (scrollable) {
@@ -536,7 +546,7 @@ fun Sheet(
             } else {
                 Column(Modifier.fillMaxWidth().weight(1f), content = content)
             }
-            footer()
+            if (!inputOnly) footer()
         }
     }
 }

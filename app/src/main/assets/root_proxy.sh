@@ -92,9 +92,14 @@ trap 'cleanup >/dev/null 2>&1' EXIT
 trap 'exit 1' INT TERM HUP PIPE
 
 # Keep the app's upstream sockets, VPN-protected sockets and non-unicast
-# destinations off the proxy. A single-UID capture is scoped in the kernel.
+# destinations off the proxy. Install all exclusions before linking OUTPUT.
 exclusions() {
     ipt "$1" -t "$2" -A "$3" -m owner --uid-owner "$my_uid" -j RETURN || return 1
+    if [ "$selection" = exclude ]; then
+        for uid in $target_uids; do
+            ipt "$1" -t "$2" -A "$3" -m owner --uid-owner "$uid" -j RETURN || return 1
+        done
+    fi
     ipt "$1" -t "$2" -A "$3" -o lo -j RETURN || return 1
     if [ "$1" = 4 ]; then
         skip="0.0.0.0/8 127.0.0.0/8 224.0.0.0/4 240.0.0.0/4"
@@ -113,16 +118,36 @@ exclusions() {
     fi
 }
 target_rule() {
-    if [ "$target_uid" = - ]; then
-        ipt "$@"
-    else
-        ipt "$@" -m owner --uid-owner "$target_uid"
-    fi
+    case "$selection" in
+        all|exclude) ipt "$@" ;;
+        include)
+            for uid in $target_uids; do
+                ipt "$@" -m owner --uid-owner "$uid" || return 1
+            done
+            ;;
+        *) return 1 ;;
+    esac
+}
+# Compare the whole chain on PING, including every owner match and its order.
+# This costs one invocation per chain even with a long list of UIDs.
+remember_chain() {
+    chain=$(ipt "$1" -t "$2" -S "$3") && [ -n "$chain" ] || return 1
+    case "$1:$2" in
+        4:nat) tcp4_rules=$chain ;;
+        6:nat) tcp6_rules=$chain ;;
+        4:mangle) udp4_rules=$chain ;;
+        6:mangle) udp6_rules=$chain ;;
+    esac
+}
+check_chain() {
+    ipt "$1" -t "$2" -C OUTPUT -p "$3" -j "$4" &&
+        chain=$(ipt "$1" -t "$2" -S "$4") && [ "$chain" = "$5" ]
 }
 install_tcp() {
     ipt "$1" -t nat -N "$CHAIN" &&
         exclusions "$1" nat "$CHAIN" &&
         target_rule "$1" -t nat -A "$CHAIN" -p tcp -j REDIRECT --to-ports "$2" &&
+        remember_chain "$1" nat "$CHAIN" &&
         ipt "$1" -t nat -I OUTPUT 1 -p tcp -j "$CHAIN"
 }
 install_udp() {
@@ -133,13 +158,26 @@ install_udp() {
     ipt "$1" -t mangle -N "$UDP_CHAIN" &&
         exclusions "$1" mangle "$UDP_CHAIN" &&
         target_rule "$1" -t mangle -A "$UDP_CHAIN" -p udp -j MARK --set-xmark "$MARK" &&
+        remember_chain "$1" mangle "$UDP_CHAIN" &&
         ip "-$1" route add default dev "$tun" table "$TABLE" &&
         policy "$1" add &&
         ipt "$1" -t mangle -I OUTPUT 1 -p udp -j "$UDP_CHAIN"
 }
+parse_selection() {
+    case "$1" in
+        all) selection=all; target_uids=; return 0 ;;
+        include:*|exclude:*) selection=${1%%:*}; ids=${1#*:} ;;
+        *) return 1 ;;
+    esac
+    case "$ids" in ''|,*|*,|*,,*|*[!0-9,]*) return 1 ;; esac
+    target_uids=$(echo "$ids" | tr ',' ' ') && [ -n "$target_uids" ] || return 1
+    for uid in $target_uids; do
+        [ "$uid" != "$my_uid" ] || return 1
+    done
+}
 setup_rules() {
     my_uid=$1
-    target_uid=$2
+    if ! parse_selection "$2"; then echo "ERR 无效的应用范围"; return 1; fi
     active=1
     cleanup
     if ! install_tcp 4 "$3"; then
@@ -157,14 +195,14 @@ setup_rules() {
     echo "OK $tcp6 $udp4 $udp6"
 }
 check_udp() {
-    ipt "$1" -t mangle -C OUTPUT -p udp -j "$UDP_CHAIN" &&
-        target_rule "$1" -t mangle -C "$UDP_CHAIN" -p udp -j MARK --set-xmark "$MARK" &&
+    if [ "$1" = 4 ]; then expected=$udp4_rules; else expected=$udp6_rules; fi
+    check_chain "$1" mangle udp "$UDP_CHAIN" "$expected" &&
         ip "-$1" rule show | grep "^$PREF:" | grep -F "fwmark $MARK" | grep -q "lookup $TABLE" &&
         ip "-$1" route show table "$TABLE" | grep -v linkdown | grep -Eq "^default dev $tun( |$)"
 }
 healthy() {
-    ipt 4 -t nat -C OUTPUT -p tcp -j "$CHAIN" || return 1
-    if [ "$tcp6" = 1 ]; then ipt 6 -t nat -C OUTPUT -p tcp -j "$CHAIN" || return 1; fi
+    check_chain 4 nat tcp "$CHAIN" "$tcp4_rules" || return 1
+    if [ "$tcp6" = 1 ]; then check_chain 6 nat tcp "$CHAIN" "$tcp6_rules" || return 1; fi
     if [ "$udp4" = 1 ]; then check_udp 4 || return 1; fi
     if [ "$udp6" = 1 ]; then check_udp 6 || return 1; fi
     return 0

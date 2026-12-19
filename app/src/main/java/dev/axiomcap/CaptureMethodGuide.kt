@@ -141,7 +141,8 @@ private fun DebugSupport(stacked: Boolean) {
     ComparisonRow(stacked, "脚本改写", supported, supported, unsupported)
     ComparisonRow(stacked, "拦截与防护", supported, supported, unsupported)
     ComparisonRow(stacked, "独立重放", supported, supported, supported)
-    Note("三种方式都能选单个或全部应用。手动订阅只筛选收到的消息。断点和改写要求可解析的 HTTP 交换，流式或过大的正文可能跳过。")
+    Note("三种方式都能多选、排除应用或抓取全部应用。eCapture 自动模式多选或排除时从全局事件中筛选，手动订阅只筛选收到的消息。")
+    Note("断点和改写要求可解析的 HTTP 交换，流式或过大的正文可能跳过。")
     Note("通过完整性校验的请求可以编辑副本并独立重放。重放会另发请求，不会修改原连接。")
 }
 

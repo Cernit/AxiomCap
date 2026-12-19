@@ -147,7 +147,7 @@ class ObserverTest {
             ui.onNodeWithText("连接信息").assertDoesNotExist()
             ui.onNodeWithText("确认选择").assertIsDisplayed().performClick()
             ui.runOnIdle {
-                assertEquals(managed.copy(target = ordinary), app.setup)
+                assertEquals(managed.copy(apps = CaptureApps.forTarget(ordinary)), app.setup)
                 assertEquals(ordinary, app.config("debug").str("Target"))
                 assertTrue(app.config("debug").optBoolean("AutoObserver"))
                 assertFalse(app.hasRootSession())

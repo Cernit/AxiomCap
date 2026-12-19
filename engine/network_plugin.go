@@ -13,6 +13,7 @@ type networkGrant struct {
 	plugin                          *installedPlugin
 	scope                           pluginScope
 	profile                         networkProfile
+	apps                            *captureApps
 	target, backend, session, token string
 }
 
@@ -24,18 +25,23 @@ func (e *Engine) previewNetwork(cmd command) (any, error) {
 		return nil, errPluginChanged
 	}
 	c, session, _ := e.config()
-	g := &networkGrant{plugin: p, scope: p.saved.Scope, target: cmd.Config.Target, backend: cmd.Config.Backend}
+	setup := cmd.Config
 	if c.Mode == "debug" {
 		if c.plugins == nil || cmd.Session != session {
 			return nil, errors.New("请在可控的抓包会话中启用网络模拟")
 		}
-		g.target, g.backend, g.session = c.Target, c.Backend, session
-	} else if cmd.Session != "" || (g.backend != "vpn" && g.backend != "tproxy") {
+		setup = c
+	} else if cmd.Session != "" || (setup.Backend != "vpn" && setup.Backend != "tproxy") {
 		return nil, errors.New("请先选择本地 VPN 或 Root 透明代理")
 	}
+	if err := setup.validateApps(); err != nil {
+		return nil, err
+	}
+	g := &networkGrant{plugin: p, scope: p.saved.Scope, target: setup.Target, apps: setup.Apps,
+		backend: setup.Backend, session: cmd.Session}
 	if g.scope.App == "" {
 		g.scope.App = g.target
-	} else if g.target != "" && g.scope.App != g.target {
+	} else if !g.apps.allows(g.target, g.scope.App) {
 		return nil, errors.New("插件范围与目标应用不符，请修改设置与范围")
 	}
 	if g.scope.App == "" && g.scope.Host == "" {

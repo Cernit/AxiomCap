@@ -148,10 +148,11 @@ internal class PluginManager(private val app: CapApp) {
 
     fun scopeLabel(pkg: PluginPackage, scope: Json): String {
         if (!pkg.shapesNetwork) return scope.scopeTitle()
-        val target = captureSetup.target
-        if (target.isEmpty() && scope.str("app").isEmpty() && scope.str("host").isEmpty())
+        val apps = captureSetup.apps
+        if (!apps.appliesTo(scope.str("app"))) return "不在抓包应用范围内"
+        if (apps.single.isEmpty() && scope.str("app").isEmpty() && scope.str("host").isEmpty())
             return "需指定应用或精确主机"
-        return scope.scopeTitle(target.ifBlank { "全部应用" })
+        return scope.scopeTitle(apps.summary)
     }
 
     private fun accept(list: Json) {

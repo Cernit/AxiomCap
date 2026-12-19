@@ -111,11 +111,19 @@ enum class Backend(
 
 data class Setup(
     val backend: String = "vpn",
-    val target: String = "",
+    val apps: CaptureApps = CaptureApps.All,
     val https: Boolean = false,
     val observerPort: Int = 28257,
     val autoObserver: Boolean = true,
 ) {
+    constructor(
+        backend: String = "vpn", target: String, https: Boolean = false,
+        observerPort: Int = 28257, autoObserver: Boolean = true,
+    ) : this(backend, CaptureApps.forTarget(target), https, observerPort, autoObserver)
+
+    // Only use a single package where the operation requires exactly one.
+    val target get() = apps.single
+
     val capabilities get() = Backend.from(backend)
 
     val managed get() = capabilities == Backend.ECAPTURE && autoObserver
@@ -131,8 +139,10 @@ data class Setup(
         }
 
     val scope
-        get() = target.ifBlank {
-            if (capabilities.controlsTraffic || managed) "全部应用（不含自身）" else "采集器上报范围"
+        get() = when {
+            !apps.all -> apps.summary
+            capabilities.controlsTraffic || managed -> "全部应用（不含自身）"
+            else -> "采集器上报范围"
         }
 }
 
@@ -189,7 +199,14 @@ class CapApp : Application() {
     private var autoObserver by mutableStateOf(true)
     private var observerPort by mutableIntStateOf(28257)
     internal var skippedEvents by mutableIntStateOf(0)
-    private var captureTarget by mutableStateOf("")
+    private var captureApps by mutableStateOf(CaptureApps.All)
+    internal var appGroups by mutableStateOf<List<AppGroup>>(emptyList())
+        private set
+
+    internal fun saveAppGroups(groups: List<AppGroup>) {
+        AppGroup.save(prefs, groups)
+        appGroups = groups
+    }
     private val certificateLock = Mutex()
     internal var certificate by mutableStateOf<CertificateStatus?>(null)
         private set
@@ -198,7 +215,7 @@ class CapApp : Application() {
         get() =
             Setup(
                 backend = captureBackend,
-                target = captureTarget,
+                apps = captureApps,
                 https = Backend.from(captureBackend).controlsTraffic && certificate?.usable() == true,
                 observerPort = observerPort,
                 autoObserver = autoObserver,
@@ -445,7 +462,8 @@ class CapApp : Application() {
         savedOrder = readRewriteOrder()
         plugins.initialize()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
-        captureTarget = prefs.getString("target", "")!!
+        captureApps = CaptureApps.read(prefs)
+        appGroups = AppGroup.read(prefs)
         httpsPolicy = HttpsPolicy.read(prefs.getString("httpsPolicy", null))
         val savedBackend = Backend.from(prefs.getString("backend", "vpn")).id
         autoObserver = prefs.getBoolean("autoObserver", !prefs.contains("observerPort"))
@@ -462,7 +480,7 @@ class CapApp : Application() {
                 putString("backend", savedBackend)
             }
         // Freeze the old shared scope once. Changing the capture target must never widen guard.
-        guardTarget = prefs.getString("guardTarget", captureTarget)!!
+        guardTarget = prefs.getString("guardTarget", prefs.getString("target", ""))!!
         if (!prefs.contains("guardTarget"))
             prefs.edit {
                 putString("guardTarget", guardTarget)
@@ -494,17 +512,17 @@ class CapApp : Application() {
         }
 
     fun configure(next: Setup) {
-        if (next.backend != captureBackend || next.target != captureTarget) {
+        if (next.backend != captureBackend || next.apps != captureApps) {
             plugins.clearNetwork()
         }
         val backend = next.capabilities.id
         captureBackend = backend
-        captureTarget = next.target
+        captureApps = next.apps
         observerPort = next.observerPort
         autoObserver = next.autoObserver
         prefs.edit {
             putString("backend", backend)
-            putString("target", next.target)
+            next.apps.save(this)
             putInt("observerPort", observerPort)
             putBoolean("autoObserver", autoObserver)
         }
@@ -546,6 +564,7 @@ class CapApp : Application() {
             "ObserverPort" to capture.observerPort,
             "AutoObserver" to (next == "debug" && capture.managed),
             "Target" to if (next == "guard") guardTarget else capture.target,
+            "Apps" to if (next == "debug") capture.apps.extra() else null,
             "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
             "TLS" to if (next == "debug" && backend.controlsTraffic) httpsPolicy.toJson() else null,
             "Rules" to JSONArray(activeRules),
@@ -623,12 +642,13 @@ class CapApp : Application() {
 
     fun applicability(r: Json): String {
         val forCapture = r.isBreakpoint() || r.has("CaptureSession")
-        val target = if (forCapture) setup.target else guardTarget
+        val id = r.str("App")
         return when {
             !r.optBoolean("Enabled") -> "已停用"
             !forCapture && r.deep() -> "防护不可见 HTTP 字段"
             forCapture && !targetBackend("debug").controlsTraffic -> "旁路只读，断点不生效"
-            target.isNotEmpty() && r.str("App") !in listOf("", target) -> "不在应用范围"
+            forCapture && !methodSetup.apps.appliesTo(id) -> "不在应用范围"
+            !forCapture && guardTarget.isNotEmpty() && id !in listOf("", guardTarget) -> "不在应用范围"
             forCapture && !debug -> "等待抓包"
             !forCapture && !guarding -> if (resumeGuard) "已暂停" else "等待开启防护"
             r.deep() && !captureSetup.https -> "明文 HTTP/1.x 和 h2c"

@@ -76,8 +76,9 @@ internal fun CaptureActions(app: CapApp, open: () -> Unit, stop: () -> Unit) {
     }
 }
 
-internal fun CapApp.launchTarget() {
-    val intent = packageManager.getLaunchIntentForPackage(captureSetup.target)
+internal fun CapApp.launchTarget(id: String) {
+    if (!debug || captureSetup.apps.mode != AppMode.INCLUDE || id !in captureSetup.apps.packages) return
+    val intent = packageManager.getLaunchIntentForPackage(id)
     if (intent != null) runCatching { startActivity(intent) }.onFailure { message = "无法打开目标应用" }
     else message = "无法打开目标应用"
 }

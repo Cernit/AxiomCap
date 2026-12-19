@@ -92,6 +92,7 @@ type Config struct {
 	plugins               *pluginHost
 	capturePaused         bool
 	Mode, Backend, Target string
+	Apps                  *captureApps
 	ObserverPort          int
 	ObserverToken         string
 	AutoObserver          bool

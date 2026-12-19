@@ -25,9 +25,6 @@ func (e *Engine) startObserver(c Config) (any, error) {
 	if c.HTTPS || len(c.Rules) != 0 || len(c.Scripts) != 0 {
 		return nil, errors.New("旁路观察不能使用代理证书、拦截规则或脚本")
 	}
-	if c.Target == "dev.axiomcap" {
-		return nil, errors.New("不能选择 AxiomCap 自身")
-	}
 	if c.AutoObserver != (c.ObserverToken != "") || c.UIDFiltered && (!c.AutoObserver || c.Target == "") {
 		return nil, errors.New("eCapture 自动启停配置无效")
 	}
@@ -37,7 +34,7 @@ func (e *Engine) startObserver(c Config) (any, error) {
 	}
 	ctx := e.switchMode(c)
 	_, session, _ := e.config()
-	o := observer{engine: e, session: session, target: c.Target, uidFiltered: c.UIDFiltered}
+	o := observer{engine: e, session: session, target: c.Target, apps: c.Apps, uidFiltered: c.UIDFiltered}
 	go o.listen(ctx, ws)
 	return map[string]string{"Session": session}, nil
 }
@@ -46,6 +43,7 @@ type streamKey struct{ connection, stream, protocol string }
 type observer struct {
 	engine          *Engine
 	session, target string
+	apps            *captureApps
 	uidFiltered     bool
 	// IDs only. Message bytes stay in the normal bounded exchange store.
 	waiting []observedRequest
@@ -168,6 +166,15 @@ func (m *observerText) message() (key streamKey, at int64, authority string, dat
 
 func (o *observer) resolveApp(m *observerText) string {
 	app := m.app()
+	// A truncated comm (including a :worker suffix) can itself look like
+	// a different package. Skip ambiguous matches for excluded processes.
+	if o.apps != nil && o.apps.Mode == "exclude" && len(m.process) == 15 && app != "" {
+		for _, id := range o.apps.Packages {
+			if strings.HasSuffix(id, app) || strings.HasPrefix(id, app) {
+				return ""
+			}
+		}
+	}
 	if !o.uidFiltered {
 		return app
 	}
@@ -189,7 +196,7 @@ func (o *observer) observe(m *observerText) bool {
 		return false
 	}
 	app := o.resolveApp(m)
-	inScope := app != "dev.axiomcap" && (o.target == "" || app == o.target)
+	inScope := o.apps.allows(o.target, app)
 	// Retain the request slot even if a request is filtered or malformed.
 	// Its response must never move to the next HTTP/1 request in the queue.
 	h2 := key.protocol == "http/2"

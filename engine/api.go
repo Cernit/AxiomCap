@@ -75,6 +75,9 @@ func handle(input []byte, owner ownerLookup) []byte {
 // Check the same conditions when a saved configuration is loaded and when
 // it is edited. A malformed exclusion must not turn into implicit opt-in.
 func (c Config) validateCapture() error {
+	if err := c.validateApps(); err != nil {
+		return err
+	}
 	if err := c.TLS.validate(); err != nil {
 		return err
 	}

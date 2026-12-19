@@ -1,7 +1,6 @@
 package dev.axiomcap
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.InetAddresses
 import android.os.Build
@@ -10,7 +9,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
@@ -20,7 +18,6 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -78,7 +75,7 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
                 Gap(8)
             }
             if (setup.managed) {
-                Note("支持指定应用或全部应用，抓包时自动启停 eCapture。免证书抓取受支持的 HTTPS 内容，不支持断点和修改。")
+                Note("抓包时自动启停 eCapture。指定单个应用时按 UID 采集，多选或排除时从全局事件中筛选应用。")
                 Section("eCapture", "${pkg.version} · ${pkg.arch}")
                 if (pkg.installed) {
                     InfoRow(
@@ -240,154 +237,5 @@ fun RowScope.AppIdentity(id: String, name: String = appName(id), scope: String =
         Label(name, size = 16, bold = true, lines = 1)
         Gap(4)
         Label(id.ifEmpty { scope }, size = 13, color = Muted, lines = 2)
-    }
-}
-
-private data class Choice(val name: String, val id: String, val uid: Int)
-
-@Composable
-fun CaptureTargetPicker(app: CapApp, close: () -> Unit) {
-    AppPicker(
-        app,
-        app.setup.target,
-        close,
-        manualObserver = !app.setup.capabilities.controlsTraffic && !app.setup.managed,
-    ) { target ->
-        if (!app.debug && !app.busy && target != app.setup.target) {
-            app.configure(app.setup.copy(target = target))
-        }
-        close()
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun AppPicker(
-    app: CapApp,
-    initial: String,
-    close: () -> Unit,
-    title: String = "选择目标应用",
-    manualObserver: Boolean = false,
-    pick: (String) -> Unit,
-) {
-    var search by rememberSaveable { mutableStateOf("") }
-    var selected by rememberSaveable { mutableStateOf(initial) }
-    var all by rememberSaveable { mutableStateOf(initial.isEmpty()) }
-    val loaded by
-        produceState<List<Choice>?>(null) {
-            value =
-                withContext(Dispatchers.IO) {
-                    val pm = app.packageManager
-                    pm.queryIntentActivities(
-                            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
-                            0,
-                        )
-                        .filter { it.activityInfo.packageName != app.packageName }
-                        .distinctBy { it.activityInfo.packageName }
-                        .map {
-                            val id = it.activityInfo.packageName
-                            val info = it.activityInfo.applicationInfo
-                            Choice(it.loadLabel(pm).toString(), id, info.uid)
-                        }
-                        .sortedWith(compareBy({ it.id != initial }, { it.name.lowercase() }))
-                }
-        }
-    val choices = loaded.orEmpty()
-    val selection = choices.firstOrNull { it.id == selected }
-    val matches = choices.filter {
-        it.name.contains(search, true) ||
-            it.id.contains(search, true) ||
-            it.uid.toString().contains(search)
-    }
-    Sheet(
-        title,
-        close,
-        scrollable = false,
-        modifier = Modifier.fillMaxHeight(0.86f),
-        footer = {
-            Footer("确认选择", "取消", close, all || selected.isNotBlank()) {
-                pick(if (all) "" else selected)
-            }
-        },
-    ) {
-        // On compact screens the keyboard and the expanded range description
-        // can otherwise leave the results list with zero height.
-        val focus = LocalFocusManager.current
-        val keyboard = WindowInsets.isImeVisible
-        Gap(10)
-        Search(search, "搜索应用名称、包名或 UID", Modifier.fillMaxWidth().gutter()) { search = it }
-        Gap(14)
-        Box(Modifier.gutter()) {
-            Segments(listOf("指定应用", "全部应用"), if (all) 1 else 0) {
-                focus.clearFocus()
-                all = it == 1
-                if (all) search = ""
-            }
-        }
-        Gap(10)
-        if (all && (keyboard || search.isNotEmpty())) {
-            Section("已选全部应用", "点结果改为单选")
-        } else if (all) {
-            Section("已选范围", if (manualObserver) "按采集器上报范围" else "不含 AxiomCap 自身")
-            HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 76.dp), 14) {
-                AppIcon("")
-                Column(Modifier.weight(1f)) {
-                    Label(if (manualObserver) "全部应用" else "全部应用（不含自身）", size = 16, bold = true, lines = 1)
-                    Gap(4)
-                    Label(
-                        if (manualObserver) "显示采集器上报的全部应用，包含来源未知的记录"
-                        else "包含已安装与后台应用，点下方任意应用可改回单选",
-                        size = 13, color = Muted, lines = 2,
-                    )
-                }
-                IconLine(Glyph.CircleCheck, Ink, 20)
-            }
-            DividerLine()
-        } else {
-            Section("选择应用", if (selection == null) "请选择 1 个" else "已选 1 个")
-        }
-        LazyColumn(Modifier.weight(1f)) {
-            if (matches.isEmpty()) item {
-                Note(when {
-                    loaded == null -> "正在读取应用列表…"
-                    choices.isEmpty() -> "系统未返回可选择的应用。"
-                    else -> "没有匹配的应用，请检查名称、包名或 UID。"
-                })
-            }
-            items(matches, key = { it.id }) { item ->
-                val on = all || selected == item.id
-                HLine(
-                    Modifier.fillMaxWidth()
-                        .selectable(on, role = Role.RadioButton) {
-                            all = false
-                            selected = item.id
-                            focus.clearFocus()
-                        }
-                        .gutter()
-                        .heightIn(min = 78.dp),
-                    14,
-                ) {
-                    AppIdentity(item.id, item.name)
-                    val shape = RoundedCornerShape(4.dp)
-                    Box(
-                        Modifier.size(19.dp)
-                            .clip(shape)
-                            .background(if (on) if (all) Dim else Ink else Paper)
-                            .border(1.5.dp, if (on && !all) Ink else Dim, shape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (on) IconLine(Glyph.Check, Paper, 14, 3f)
-                    }
-                }
-                HorizontalDivider(Modifier.padding(start = 75.dp, end = 20.dp), color = Hair)
-            }
-        }
-        if (!keyboard) Note(
-            when {
-                manualObserver -> "手动订阅只筛选收到的消息，不改变采集器范围。指定应用仅保留进程名与包名匹配的消息，来源未知时跳过。"
-                all -> "已选择全部应用，点「确认选择」生效。无法确认来源的流量会标为「未知」。"
-                else -> "当前支持单个指定应用或全部应用。无法确认来源的流量会标为「未知」。"
-            }
-        )
     }
 }

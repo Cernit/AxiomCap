@@ -168,6 +168,12 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 	if ctx != active || ctx.Err() != nil {
 		return
 	}
+	// The OS scopes the tunnel by UID. If a socket has a conflicting owner,
+	// forward it without parsing, applying controls, or storing its contents.
+	if c.Apps != nil && !c.Apps.allows("", f.App) {
+		e.relayTCP(ctx, conn, conn, f.addr(), Exchange{}, false)
+		return
+	}
 	f.Protocol, f.Transport = "TCP", "TCP"
 	reader := bufio.NewReader(conn)
 	if f.Port == 53 && c.inspect() {
