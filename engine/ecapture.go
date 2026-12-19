@@ -52,9 +52,10 @@ type observer struct {
 }
 
 type observedRequest struct {
-	key  streamKey
-	id   string
-	lost int // earlier HTTP/1 requests evicted before their responses arrived
+	key    streamKey
+	id     string
+	paused bool
+	lost   int // earlier HTTP/1 requests evicted before their responses arrived
 }
 
 func (o *observer) first(key streamKey) int {
@@ -201,6 +202,10 @@ func (o *observer) observe(m *observerText) bool {
 		if !inScope {
 			return false
 		}
+		if c, _, _ := e.config(); c.capturePaused {
+			slot.paused = true
+			return true
+		}
 		r := decodedHTTP(bytes.NewReader(data))
 		req, err := http.ReadRequest(r)
 		if err != nil || req.Method == "CONNECT" || (req.ProtoMajor == 2) != h2 ||
@@ -256,7 +261,11 @@ func (o *observer) observe(m *observerText) bool {
 		o.waiting[index].lost--
 		return false
 	}
+	paused := o.waiting[index].paused
 	o.waiting = slices.Delete(o.waiting, index, index+1)
+	if paused {
+		return true
+	}
 	if !inScope || !found || x.Session != o.session || at < x.At || err != nil ||
 		(app != "" && x.App != "" && app != x.App) || (resp.ProtoMajor == 2) != h2 || resp.ProtoMajor < 1 || resp.ProtoMajor > 2 {
 		return false

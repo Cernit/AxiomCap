@@ -15,6 +15,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
@@ -107,16 +109,25 @@ internal fun ShortcutOptions(app: CapApp) {
     val context = LocalContext.current
     var request by remember { mutableStateOf(false) }
     val handoff = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        app.floatingControls = Settings.canDrawOverlays(app)
-        if (!app.floatingControls) app.message = "未授权悬浮窗，仍可用通知栏打点和停止"
+        if (Settings.canDrawOverlays(app)) app.configureFloatingControls(true)
+        else app.message = "未授权悬浮窗，仍可在通知栏打标记或停止抓包"
     }
     fun configure(on: Boolean) {
-        if (on && !Settings.canDrawOverlays(app)) request = true else app.floatingControls = on
+        if (on && !Settings.canDrawOverlays(app)) request = true else app.configureFloatingControls(on)
     }
-    Setting("悬浮控制", Glyph.PanelsTopLeft, subtitle = if (app.debug) "本次抓包" else "下次抓包", trailing = {
+    Setting("悬浮控制", Glyph.PanelsTopLeft, subtitle = "每次抓包自动显示", trailing = {
         Toggle(app.floatingControls, "悬浮控制", !app.busy, ::configure)
     })
-    if (app.floatingControls) Note("拖动计数条可移动，点按展开操作。仅显示数量，不显示请求内容。停止抓包时自动关闭。")
+    if (app.floatingControls) {
+        var authorized by remember { mutableStateOf(Settings.canDrawOverlays(app)) }
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { authorized = Settings.canDrawOverlays(app) }
+        if (!authorized) {
+            InfoRow("缺少悬浮窗权限", "去授权", color = Active) { configure(true) }
+        } else if (app.floatingControlsUnavailable) {
+            InfoRow("悬浮窗未能显示", "重试", color = Active) { configure(true) }
+        }
+        Note("拖动计数条可移动，点按展开操作。收起时也会显示待处理的断点数量，点提醒可前往处理。")
+    }
     if (Build.VERSION.SDK_INT >= 33) {
         InfoRow("快速设置磁贴", "添加到通知栏", color = Active, icon = Glyph.LayoutGrid) {
             runCatching {
@@ -135,7 +146,7 @@ internal fun ShortcutOptions(app: CapApp) {
     } else Note("编辑系统快速设置面板，添加 AxiomCap 磁贴，可按当前配置快速启停抓包。")
     if (request) Confirm(
         "允许悬浮控制？",
-        "开启「显示在其他应用上层」后，可在目标应用中打点、暂停列表、清屏或停止抓包。也可以只使用通知栏操作。",
+        "开启「显示在其他应用上层」后，每次抓包都会显示悬浮窗。可打标记、暂停或恢复抓包、返回应用并查看断点提醒。悬浮窗不显示请求内容。",
         "打开系统设置", { request = false },
     ) {
         val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${app.packageName}".toUri())

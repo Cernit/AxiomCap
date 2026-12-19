@@ -125,7 +125,7 @@ fun CapApp.sessions(): List<Session> =
 private val historyTabs = listOf("全部", "已保存", "未保存", "持续抓包", "已导入")
 
 private fun Session.status(app: CapApp) = when {
-    active -> "抓包中"
+    active -> app.captureStatus
     saved == null -> "仅在内存"
     id in app.dirtySessions -> "有更改"
     else -> "已保存"
@@ -193,7 +193,7 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
         HLine(space = 0) {
             Tag(state, when (state) {
                 "已保存" -> Tone.GREEN
-                "抓包中", "有更改" -> Tone.ORANGE
+                app.captureStatus, "有更改" -> Tone.ORANGE
                 else -> Tone.NEUTRAL
             })
             if (s.active) IconLine(Glyph.ChevronRight, Muted, 18)
@@ -229,7 +229,7 @@ private fun RecordingRow(nav: WorkspaceNavigator, row: Json, remove: () -> Unit)
     val status = nav.app.recordingStatus?.takeIf { active && it.id == id } ?: row.asRecordingStatus()
     val label = when {
         active && row.optBoolean("Closing") -> "正在写入"
-        active -> "抓包中"
+        active -> nav.app.captureStatus
         row.optLong("Ended") == 0L -> "尝试恢复"
         else -> "已保存"
     }

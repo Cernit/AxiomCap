@@ -47,7 +47,7 @@ func (e *Engine) addMessage(id string, m StreamMessage) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	x, ok := e.rows[id]
-	if !ok || x.Session != e.session || e.cfg.Mode != "debug" {
+	if !ok || x.Session != e.session || e.cfg.Mode != "debug" || e.cfg.capturePaused {
 		return
 	}
 	m.At = time.Now().UnixMilli()

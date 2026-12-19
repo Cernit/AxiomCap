@@ -311,10 +311,11 @@ private fun MonitorTitle(app: CapApp) {
             Label(setup.displayName(), Modifier.weight(1f, false), 17, bold = true, lines = 1)
             IconLine(Glyph.ChevronDown, Body, 15)
         }
-        if (live) Box(Modifier.size(14.dp).background(Wash, CircleShape), contentAlignment = Alignment.Center) {
+        if (app.capturePaused) IconLine(Glyph.Pause, Active, 14)
+        else if (live) Box(Modifier.size(14.dp).background(Wash, CircleShape), contentAlignment = Alignment.Center) {
             Box(Modifier.size(7.dp).background(Accent, CircleShape))
         }
-        Label(if (live) "抓包中" else "已停止", size = 13, color = Body)
+        Label(if (live) app.captureStatus else "已停止", size = 13, color = Body)
         Label(elapsed(app.started, if (live) rememberNow() else app.stopped), size = 13, mono = true)
     }
 }
@@ -366,7 +367,7 @@ internal fun CaptureSessionSheet(nav: WorkspaceNavigator) {
     }) {
         HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 12.dp), 12) {
             AppIdentity(setup.target, scope = setup.scope)
-            Tag(if (app.debug) "抓包中" else app.sessionStatus(app.session), if (app.debug) Tone.ORANGE else Tone.NEUTRAL)
+            Tag(if (app.debug) app.captureStatus else app.sessionStatus(app.session), if (app.debug) Tone.ORANGE else Tone.NEUTRAL)
         }
         InfoRow("抓包方式", setup.backendLabel)
         InfoRow("HTTPS", when {
@@ -448,7 +449,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                 Modifier.fillMaxWidth().background(Base).clickable { app.freezeList() }.gutter().heightIn(min = 40.dp)
             ) {
                 IconLine(Glyph.Pause, Body, 15)
-                Label("列表已暂停，抓包仍在继续", Modifier.weight(1f), 13, Body)
+                Label(if (app.capturePaused) "列表已暂停" else "列表已暂停，抓包仍在继续", Modifier.weight(1f), 13, Body)
                 Label("恢复 +${rows.size - source.size}", size = 13, color = Active, bold = true)
             }
         }
@@ -597,6 +598,10 @@ private fun ListNotices(nav: WorkspaceNavigator, rows: List<Json>) {
 private fun NoRecords(nav: WorkspaceNavigator) {
     val app = nav.app
     val waiting = app.viewedRows.isEmpty() && !nav.history && app.debug && app.category == 0 && app.filter == RecordFilter()
+    if (waiting && app.capturePaused) {
+        Empty(Glyph.Pause, "暂无记录", "点下方「恢复抓包」后，新的请求才会出现在这里。")
+        return
+    }
     val setup = app.currentSetup
     val cleared = app.filter.since > 0
     Empty(

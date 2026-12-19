@@ -15,6 +15,7 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 	var upstream net.Conn
 	var tracker dnsTracker
 	var previousRule *Rule
+	var reportedProtocol string
 	first := true
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
@@ -47,13 +48,13 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 			}
 		} else {
 			if f.Protocol != "QUIC" && c.Mode == "debug" {
-				if proto := datagramProtocol(packets[0], f.Port); proto != "" && proto != f.Protocol {
+				if proto := datagramProtocol(packets[0], f.Port); proto != "" {
 					f.Protocol = proto
-					first = true
 				}
 			}
 			r := c.match(f, nil, 0, "block", "allow")
-			if (first || r != previousRule) && (r != nil || c.Mode == "debug") {
+			// A flow opened while paused can still carry new datagrams after resume.
+			if !c.capturePaused && (f.Protocol != reportedProtocol || r != previousRule) && (r != nil || c.Mode == "debug") {
 				x := e.record(f, s)
 				x.State = "数据报"
 				x.Note = f.addr() + " · 未解析正文"
@@ -66,6 +67,7 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 				x.Size = int64(len(packets[0]))
 				x.hit(r)
 				e.put(x)
+				reportedProtocol = f.Protocol
 			}
 			first, previousRule = false, r
 			if r != nil && r.Action == "block" {

@@ -285,8 +285,8 @@ class ObserverTest {
                 assertEquals("querySecret", issues.getJSONObject(0).str("id"))
                 assertFalse(issues.toString().contains("pwd=xy"))
                 assertEquals(1, Bridge.invoke("health").optInt("Flagged"))
-                ui.onNodeWithText("打点").performClick()
-                ui.onNodeWithText("现在打点").performClick()
+                ui.onNodeWithText("打标记").performClick()
+                ui.onNodeWithText("立即标记").performClick()
                 ui.onNodeWithText("标记 1").assertExists()
                 val marker = app.viewedMoments.single()
                 ui.onNodeWithText("暂停列表").performClick()
@@ -294,6 +294,15 @@ class ObserverTest {
                 ui.onNodeWithText("恢复 +0").assertExists()
                 ui.onNodeWithText("恢复列表").performClick()
                 assertNull(app.frozenIds)
+                ui.runOnIdle {
+                    assertTrue(app.toggleCapturePause())
+                    assertTrue(Bridge.invoke("health").getBoolean("CapturePaused"))
+                    assertNull(app.frozenIds)
+                }
+                ui.onNodeWithText("抓包已暂停").assertExists()
+                ui.onNodeWithText("恢复抓包").performClick()
+                assertFalse(Bridge.invoke("health").getBoolean("CapturePaused"))
+                assertEquals(session, app.session)
                 ui.onNodeWithText("清屏").performClick()
                 ui.runOnIdle {
                     assertTrue(app.filter.since >= marker.at)

@@ -23,6 +23,7 @@ class CaptureService : VpnService() {
     private var lastWaiting = false
     private var lastReport = ""
     private var lastMarks = 0
+    private var lastPaused = false
     private val markCount get() = if (app.debug) app.moments[app.session]?.size ?: 0 else 0
     private var active = false
     @Volatile private var destroyed = false
@@ -49,7 +50,7 @@ class CaptureService : VpnService() {
             .setContentTitle(
                 when {
                     n > 0 -> "$n 个断点等待处理"
-                    app.debug -> "AxiomCap · 抓包中" + if (markCount > 0) " · 已打点 $markCount 次" else ""
+                    app.debug -> "AxiomCap · ${app.captureStatus}" + if (markCount > 0) " · $markCount 个标记" else ""
                     else -> "AxiomCap · 日常防护"
                 }
             )
@@ -58,7 +59,7 @@ class CaptureService : VpnService() {
             .setOnlyAlertOnce(true)
             .setContentIntent(PendingIntent.getActivity(this, 1, jump, flags))
             .apply {
-                if (app.debug) addAction(Notification.Action.Builder(null, "打点",
+                if (app.debug) addAction(Notification.Action.Builder(null, "打标记",
                     PendingIntent.getService(this@CaptureService, 5,
                         Intent(this@CaptureService, CaptureService::class.java).setAction("mark")
                             .putExtra("session", app.session), flags)).build())
@@ -147,7 +148,9 @@ class CaptureService : VpnService() {
                     flagged > 0 -> "被动检查 · $flagged 条有发现" + if (high > 0) " · 含高风险 $high 条" else ""
                     else -> ""
                 }
-                if (n != lastPending || lastWaiting != waiting || lastReport != report || lastMarks != markCount) {
+                if (n != lastPending || lastWaiting != waiting || lastReport != report || lastMarks != markCount ||
+                    lastPaused != app.capturePaused) {
+                    lastPaused = app.capturePaused
                     lastMarks = markCount
                     lastWaiting = waiting
                     notifications.notify(41, notice(n, waiting, report))
@@ -162,7 +165,7 @@ class CaptureService : VpnService() {
         val action = intent?.action
         if (action == "mark") {
             if (app.debug && !app.busy && intent.getStringExtra("session") == app.session) {
-                app.markMoment()?.let { floating.feedback("打点成功") }
+                app.markMoment()?.let { floating.feedback("已标记") }
             } else if (!app.running && !app.busy) stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -232,6 +235,7 @@ class CaptureService : VpnService() {
                     lastPending = 0
                     lastReport = ""
                     lastMarks = 0
+                    lastPaused = false
                     lastWaiting = false
                     verifyTicks = 0
                     handler.removeCallbacks(monitor)

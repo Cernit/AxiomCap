@@ -89,6 +89,7 @@ type Config struct {
 	Recording             *recordingOptions
 	TLS                   httpsPolicy
 	plugins               *pluginHost
+	capturePaused         bool
 	Mode, Backend, Target string
 	ObserverPort          int
 	ObserverToken         string
@@ -216,6 +217,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 	}
 	recording := c.Recording
 	c.Recording = nil
+	c.capturePaused = false
 	e.cfg = c
 	e.current, e.cancel = context.WithCancel(context.Background())
 	previous := e.session

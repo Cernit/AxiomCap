@@ -217,10 +217,21 @@ class CapApp : Application() {
         private set
     internal var showRate by mutableStateOf(true)
         private set
+    internal var floatingControls by mutableStateOf(false)
+        private set
+    internal var floatingControlsUnavailable by mutableStateOf(false)
+    internal val shouldShowFloatingControls
+        get() = debug && floatingControls && !floatingControlsUnavailable
 
     internal fun setAppearance(value: Appearance) {
         appearance = value
         prefs.edit { putString("appearance", value.name) }
+    }
+
+    internal fun configureFloatingControls(enabled: Boolean) {
+        floatingControls = enabled
+        floatingControlsUnavailable = false
+        prefs.edit { putBoolean("floatingControls", enabled) }
     }
 
     internal fun setListDisplay(compact: Boolean = compactRows, rate: Boolean = showRate) {
@@ -408,8 +419,10 @@ class CapApp : Application() {
     var openQueue by mutableIntStateOf(0)
     internal val moments = mutableStateMapOf<String, List<CaptureMoment>>()
     internal val viewedMoments get() = moments[viewedSession].orEmpty()
+    internal var capturePaused by mutableStateOf(false)
+        private set
+    internal val captureStatus get() = if (capturePaused) "抓包已暂停" else "抓包中"
     internal var frozenIds by mutableStateOf<Set<String>?>(null)
-    internal var floatingControls by mutableStateOf(false)
     internal var quickAction by mutableStateOf("")
     var confirmStop by mutableStateOf(false)
     var verifying by mutableStateOf<Json?>(null)
@@ -464,6 +477,7 @@ class CapApp : Application() {
         appearance = Appearance.entries.find { it.name == prefs.getString("appearance", null) } ?: Appearance.SYSTEM
         compactRows = prefs.getBoolean("compactRows", false)
         showRate = prefs.getBoolean("showRate", true)
+        floatingControls = prefs.getBoolean("floatingControls", false)
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
         scripts = readScripts()
         savedOrder = readRewriteOrder()
@@ -683,6 +697,7 @@ class CapApp : Application() {
         rootCoverage = (rootSession as? RootProxy)?.coverage
         if (next == "debug") {
             resumeGuard = guarding
+            capturePaused = false
             captureSetup = setup.copy(backend = Backend.from(backend).id)
             skippedEvents = 0
             started = System.currentTimeMillis()
@@ -708,8 +723,9 @@ class CapApp : Application() {
     private fun endSession() {
         confirmStop = false
         stopped = System.currentTimeMillis()
+        capturePaused = false
         frozenIds = null
-        floatingControls = false
+        floatingControlsUnavailable = false
         sessionRules = emptyList()
         val writing = recordingStatus?.id
         if (writing != null) work {
@@ -730,6 +746,14 @@ class CapApp : Application() {
             moments[session] = moments[session].orEmpty() + m
             m
         }.onFailure { message = it.message.orEmpty() }.getOrNull()
+    }
+
+    internal fun toggleCapturePause(): Boolean {
+        if (!debug || busy) return false
+        val op = if (capturePaused) "resumeCapture" else "pauseCapture"
+        return runCatching {
+            capturePaused = Bridge.invoke(op, "Session" to session).getBoolean("CapturePaused")
+        }.onFailure { message = it.message ?: "无法切换抓包状态" }.isSuccess
     }
 
     internal fun freezeList() {

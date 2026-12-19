@@ -86,6 +86,14 @@ func (c Config) validateCapture() error {
 
 func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	switch cmd.Op {
+	case "pauseCapture", "resumeCapture":
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.cfg.Mode != "debug" || e.session != cmd.Session {
+			return nil, errors.New("本次抓包已结束")
+		}
+		e.cfg.capturePaused = cmd.Op == "pauseCapture"
+		return map[string]bool{"CapturePaused": e.cfg.capturePaused}, nil
 	case "captureView":
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -243,7 +251,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			recording = e.lastRecorder.state()
 		}
 		return map[string]any{
-			"Recording": recording, "Count": visible + e.captureDropped,
+			"CapturePaused": e.cfg.capturePaused,
+			"Recording":     recording, "Count": visible + e.captureDropped,
 			"Healthy": e.current != nil && e.current.Err() == nil, "Pending": len(e.pending),
 			"Issue": e.backendIssue, "Skipped": e.skipped, "Flagged": flagged, "High": high,
 		}, nil

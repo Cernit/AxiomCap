@@ -363,6 +363,44 @@ class WorkspaceTest {
     }
 
     @Test
+    fun floatingControlsStayEnabledAcrossCapturesUntilSwitchedOff() {
+        val app = ui.activity.application as CapApp
+        val prefs = app.getSharedPreferences("workspace", 0)
+        val enabled = app.floatingControls
+        val session = app.session
+        val tab = app.tab
+        try {
+            ui.runOnIdle {
+                app.stop()
+                app.tab = WorkspaceTab.CAPTURE
+                app.configureFloatingControls(true)
+                assertFalse(app.shouldShowFloatingControls)
+                app.activated("debug", "floating1")
+                assertTrue(app.shouldShowFloatingControls)
+                app.floatingControlsUnavailable = true
+                assertFalse(app.shouldShowFloatingControls)
+                app.activated("guard", "guard1")
+                assertFalse(app.shouldShowFloatingControls)
+                app.activated("debug", "floating2")
+                assertTrue(app.shouldShowFloatingControls)
+                app.shutdown()
+                assertFalse(app.shouldShowFloatingControls)
+                assertTrue(prefs.getBoolean("floatingControls", false))
+            }
+            ui.onNodeWithText("抓包选项").performScrollTo().performClick()
+            ui.onNodeWithContentDescription("悬浮控制").performScrollTo().assertIsOn().performClick().assertIsOff()
+            assertFalse(prefs.getBoolean("floatingControls", true))
+        } finally {
+            ui.runOnIdle {
+                if (app.running) app.stop()
+                app.session = session
+                app.tab = tab
+                app.configureFloatingControls(enabled)
+            }
+        }
+    }
+
+    @Test
     fun httpsAndRecordingOptionsAreScopedToDebugCapture() {
         val app = ui.activity.application as CapApp
         val original = app.setup

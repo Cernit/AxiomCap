@@ -72,7 +72,7 @@ internal fun RecordingsPage(app: CapApp, close: () -> Unit) {
                     val warning = s?.warning.orEmpty()
                     val label = when {
                         active && entry.optBoolean("Closing") -> "正在写入"
-                        active -> "抓包中"
+                        active -> app.captureStatus
                         until == 0L -> "尝试恢复"
                         else -> "打开"
                     }

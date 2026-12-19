@@ -1,15 +1,18 @@
 package dev.axiomcap
 
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.*
 import android.widget.LinearLayout
+import android.widget.LinearLayout.LayoutParams
 import androidx.core.view.isVisible
 import android.widget.TextView
 import kotlin.math.abs
@@ -42,14 +45,15 @@ internal class FloatingControls(private val app: CapApp) {
 
     private var root: LinearLayout? = null
     private var title: TextView? = null
-    private var freeze: TextView? = null
+    private var pause: TextView? = null
+    private var breakpoint: TextView? = null
     private var feedbackUntil = 0L
     private var count = 0
     private var flagged = 0
     private var pending = 0
 
     fun update(health: Json) {
-        if (!app.debug || !app.floatingControls) {
+        if (!app.shouldShowFloatingControls) {
             hide()
             return
         }
@@ -67,7 +71,7 @@ internal class FloatingControls(private val app: CapApp) {
     }
 
     private fun unavailable() {
-        app.floatingControls = false
+        app.floatingControlsUnavailable = true
         hide()
         app.message = "无法显示悬浮窗，请检查系统权限。可使用抓包通知。"
     }
@@ -76,7 +80,8 @@ internal class FloatingControls(private val app: CapApp) {
         val view = root ?: return
         root = null
         title = null
-        freeze = null
+        pause = null
+        breakpoint = null
         feedbackUntil = 0L
         runCatching { windows.removeViewImmediate(view) }
     }
@@ -87,23 +92,37 @@ internal class FloatingControls(private val app: CapApp) {
     }
 
     private fun refresh() {
-        if (SystemClock.elapsedRealtime() >= feedbackUntil) title?.text = buildString {
-            append("●  $count")
-            if (pending > 0) append("  待 $pending")
-            if (flagged > 0) append("  ! $flagged")
+        val paused = app.capturePaused
+        if (SystemClock.elapsedRealtime() >= feedbackUntil) title?.apply {
+            text = buildString {
+                append(if (paused) "已暂停  " else "●  ")
+                append(count)
+                if (flagged > 0) append("  ! $flagged")
+            }
+            contentDescription = "抓包悬浮控制，${app.captureStatus}，$count 条记录，点按展开或收起，拖动可移动"
         }
-        freeze?.text = if (app.frozenIds == null) "暂停列表" else "恢复列表"
+        pause?.text = if (paused) "恢复抓包" else "暂停抓包"
+        breakpoint?.apply {
+            isVisible = pending > 0
+            if (!isVisible) return@apply
+            val label = context.getString(R.string.floating_breakpoints, pending)
+            if (text == label) return@apply
+            text = label
+            contentDescription = context.getString(R.string.floating_breakpoints_description, pending)
+        }
     }
 
     private fun button(label: String, color: Int = Color.WHITE, view: TextView = TextView(context), action: () -> Unit) =
         view.apply {
             gravity = Gravity.CENTER
             text = label
-            textSize = 13f
-            minHeight = dp(42)
-            minWidth = dp(54)
-            setPadding(dp(10), 0, dp(10), 0)
+            textSize = 14f
+            minHeight = dp(48)
+            minWidth = dp(60)
+            setPadding(dp(12), 0, dp(12), 0)
             setTextColor(color)
+            background = RippleDrawable(ColorStateList.valueOf(0x30ffffff), null,
+                GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.WHITE) })
             setOnClickListener {
                 if (app.debug && !app.busy) runCatching(action).onFailure { feedback("操作失败") }
             }
@@ -118,42 +137,51 @@ internal class FloatingControls(private val app: CapApp) {
                 setColor(0xff191a1c.toInt())
             }
         }
-        val controls = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        val first = LinearLayout(context)
-        val second = LinearLayout(context)
+        val controls = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
+        val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         val accent = 0xffffaa83.toInt()
         val heading = button("●  0", accent, Grip()) {
             controls.isVisible = !controls.isVisible
             box.post { reposition() }
-        }.apply {
-            contentDescription = "抓包悬浮控制，点按展开或收起，拖动可移动"
         }
-        first.addView(button("打点", accent) {
-            if (app.markMoment() != null) feedback("已打点") else feedback("无法打点")
+        val alert = button("", 0xffff958b.toInt()) {
+            controls.isVisible = false
+            openApp(true)
+        }.apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        header.addView(heading, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(alert)
+        val toggle = button("暂停抓包") {
+            if (app.toggleCapturePause()) {
+                feedbackUntil = 0
+                refresh()
+            } else feedback("切换失败")
+        }
+        fun divider() = View(context).apply { setBackgroundColor(0xff414245.toInt()) }
+        controls.addView(button("打标记", accent) {
+            feedback(if (app.markMoment() != null) "已标记" else "标记失败")
         })
-        val pause = button("暂停列表") { app.freezeList(); refresh() }
-        first.addView(pause)
-        first.addView(button("清屏") { app.clearView(); feedback("已隐藏之前的记录"); refresh() })
-        second.addView(button("返回") { openApp(false) })
-        second.addView(button("停止", 0xffff958b.toInt()) {
-            if (Bridge.invoke("health").optInt("Pending") > 0) openApp(true)
-            else { hide(); app.stopCapture() }
+        controls.addView(divider(), dp(1), dp(18))
+        controls.addView(toggle)
+        controls.addView(divider(), dp(1), dp(18))
+        controls.addView(button("返回") {
+            controls.isVisible = false
+            openApp(false)
         })
-        second.addView(button("隐藏") { app.floatingControls = false; hide() })
-        controls.addView(first)
-        controls.addView(second)
-        box.addView(heading, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        box.addView(header, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         box.addView(controls)
         box.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> reposition() }
         windows.addView(box, params)
         root = box
         title = heading
-        freeze = pause
+        pause = toggle
+        breakpoint = alert
     }
 
-    private fun openApp(askStop: Boolean) {
+    private fun openApp(showBreakpoints: Boolean) {
         app.startActivity(Intent(app, MainActivity::class.java)
-            .putExtra("capture", true).putExtra("askStop", askStop)
+            .putExtra("capture", true).putExtra("pending", showBreakpoints)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
     }
 

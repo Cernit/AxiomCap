@@ -8,6 +8,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 
 internal data class CaptureMoment(val id: String, val label: String, val at: Long)
@@ -45,11 +47,21 @@ internal fun MomentLine(m: CaptureMoment, select: () -> Unit) {
 @Composable
 internal fun CaptureActions(app: CapApp, open: () -> Unit, stop: () -> Unit) {
     val frozen = app.frozenIds != null
+    val compact = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() / fontScale < 355.dp }
+    fun icon(glyph: Glyph) = glyph.takeUnless { compact }
+    val pauseAction = when {
+        app.capturePaused -> "恢复抓包"
+        frozen -> "恢复列表"
+        else -> "暂停列表"
+    }
+    val resume = app.capturePaused || frozen
     Dock {
-        DockAction(if (frozen) "恢复列表" else "暂停列表", if (frozen) Glyph.Play else Glyph.Pause,
-            Modifier.weight(1.3f), if (frozen) Active else Ink, enabled = !app.busy, click = app::freezeList)
-        DockAction("打点", Glyph.Flag, Modifier.weight(1f), enabled = !app.busy, click = open)
-        DockAction("清屏", Glyph.Eraser, Modifier.weight(1f), enabled = !app.busy) {
+        DockAction(pauseAction, icon(if (resume) Glyph.Play else Glyph.Pause),
+            Modifier.weight(1.3f), if (resume) Active else Ink, enabled = !app.busy) {
+            if (app.capturePaused) app.toggleCapturePause() else app.freezeList()
+        }
+        DockAction("打标记", icon(Glyph.Flag), Modifier.weight(1f), enabled = !app.busy, click = open)
+        DockAction("清屏", icon(Glyph.Eraser), Modifier.weight(1f), enabled = !app.busy) {
             app.clearView()
             app.message = "仅清空显示，重置筛选可恢复记录"
         }
@@ -84,7 +96,7 @@ internal fun MomentPicker(
                 Entry(name, Modifier.weight(1f), "如「点击登录」", description = "时间标记名称") {
                     if (it.length <= 60) name = it
                 }
-                Link("现在打点", Active) { add(name.trim()); close() }
+                Link("立即标记", Active) { add(name.trim()); close() }
             }
         }
         Note("按请求开始时间筛选，包含所选标记，不含下一标记。清屏只隐藏之前的记录，重置筛选可恢复仍在内存中的内容。")
