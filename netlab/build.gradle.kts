@@ -3,6 +3,21 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val phase2TestJniLibs = layout.buildDirectory.dir("generated/phase2TestJniLibs")
+val sdk = androidComponents.sdkComponents.sdkDirectory
+val buildPhase2TestNative =
+    tasks.register<Exec>("buildPhase2TestNative") {
+        workingDir(rootProject.file("zygisk"))
+        inputs.files(
+            fileTree(workingDir) {
+                include("CMakeLists.txt", "include/**", "src/**", "java-helper/**", "tests/android_java_hooks_jni.cpp", "third_party/**")
+                exclude("build/**")
+            }
+        )
+        outputs.dir(phase2TestJniLibs)
+        commandLine("bash", "tests/build_android_test_lib.sh", sdk.get().asFile, phase2TestJniLibs.get().asFile)
+    }
+
 android {
     namespace = "dev.netlab"
     compileSdk = 37
@@ -20,6 +35,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // Mount Phase 2 ART hook JNI test harness ONLY into androidTest (never production APK).
+    sourceSets["androidTest"].jniLibs.directories.add(phase2TestJniLibs.get().asFile.path)
+}
+
+tasks.matching { it.name == "mergeDebugAndroidTestJniLibFolders" }.configureEach {
+    dependsOn(buildPhase2TestNative)
 }
 
 tasks.withType<Test>().configureEach {

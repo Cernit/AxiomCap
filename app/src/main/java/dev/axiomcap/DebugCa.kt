@@ -76,7 +76,14 @@ internal class BundledZygiskPayloadProvider(private val context: Context) : Zygi
         check(entries.isNotEmpty()) { "缺少 Zygisk 模块组件" }
         return linkedMapOf<String, ByteArray>().apply {
             for (name in entries) {
-                put(name, context.assets.open("zygisk-unpin/$name").use { it.readBytes() })
+                put("zygisk/$name", context.assets.open("zygisk-unpin/$name").use { it.readBytes() })
+                val abi = name.removeSuffix(".so")
+                val lsplantAsset = "zygisk-unpin/lib/$abi/liblsplant.so"
+                runCatching {
+                    context.assets.open(lsplantAsset).use { it.readBytes() }
+                }.onSuccess { bytes ->
+                    put("lib/$abi/liblsplant.so", bytes)
+                }
             }
         }
     }
@@ -184,16 +191,19 @@ internal class DebugCa(val certificate: X509Certificate) {
             add("service.sh", installScript)
             add("uninstall.sh", uninstallScript)
             for ((file, bytes) in zygiskPayloads.toSortedMap()) {
-                require(file.matches(Regex("[a-z0-9_-]+\\.so"))) { "无效的模块组件名：$file" }
-                add("zygisk/$file", bytes)
+                val entryPath = if ('/' in file) file else "zygisk/$file"
+                require(entryPath.matches(ALLOWED_MODULE_BIN_REGEX)) { "无效的模块组件名：$file" }
+                add(entryPath, bytes)
             }
         }
         return output.toByteArray()
     }
 
     companion object {
-        const val AXIOM_MODULE_VERSION = "2.0.0"
-        const val AXIOM_MODULE_VERSION_CODE = 200
+        const val AXIOM_MODULE_VERSION = "2.1.0"
+        const val AXIOM_MODULE_VERSION_CODE = 210
+        private val ALLOWED_MODULE_BIN_REGEX =
+            Regex("^(zygisk/[a-z0-9_-]+\\.so|lib/[a-z0-9_-]+/liblsplant\\.so)$")
         private const val STORE = "AndroidKeyStore"
         private const val ALIAS = "dev.axiomcap.debug.ca"
 

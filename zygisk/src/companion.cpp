@@ -14,6 +14,7 @@
 #include "breaker.h"
 #include "ca_verifier.h"
 #include "config_parser.h"
+#include "dex_scanner.h"
 #include "ipc_io.h"
 #include "protocol.h"
 #include "zygisk.hpp"
@@ -312,7 +313,7 @@ bool handle_query_policy(int client, const std::vector<uint8_t>& payload) {
   uint32_t flags = 0;
   if (effective_permissive) flags |= kFlagPermissive;
   if (cfg.enable_native) flags |= kFlagEnableNative;
-  // Phase 1 keeps enable_java disabled regardless of config.
+  if (cfg.enable_java) flags |= kFlagEnableJava;
   if (cfg.enable_flutter) flags |= kFlagEnableFlutter;
   if (capture_live) flags |= kFlagCaptureActive;
 
@@ -330,7 +331,8 @@ bool handle_query_policy(int client, const std::vector<uint8_t>& payload) {
   rec.generation = cfg.generation;
   rec.native_status = static_cast<uint32_t>(
       cfg.enable_native ? LayerStatus::kPending : LayerStatus::kDisabled);
-  rec.java_status = static_cast<uint32_t>(LayerStatus::kDisabled);
+  rec.java_status = static_cast<uint32_t>(
+      cfg.enable_java ? LayerStatus::kPending : LayerStatus::kDisabled);
   rec.flutter_status = static_cast<uint32_t>(
       cfg.enable_flutter ? LayerStatus::kPending : LayerStatus::kDisabled);
   rec.last_seen = now;
@@ -442,6 +444,136 @@ bool handle_query_live(int client) {
   return send_ipc_frame(client, IpcOp::kQueryLive, &resp, sizeof(resp));
 }
 
+const char* abi_name_from_id(uint32_t abi_id) {
+  switch (abi_id) {
+    case 1: return "arm64-v8a";
+    case 2: return "x86_64";
+    case 3: return "armeabi-v7a";
+    default: return nullptr;
+  }
+}
+
+bool ensure_dex_cache_dir() {
+  if (!ensure_data_dir()) return false;
+  struct stat st{};
+  if (stat(kDexCacheDir, &st) != 0) {
+    if (mkdir(kDexCacheDir, 0700) != 0 && errno != EEXIST) return false;
+  }
+  chown(kDexCacheDir, 0, 0);
+  chmod(kDexCacheDir, 0700);
+  return true;
+}
+
+bool handle_get_lsplant_fd(int client, const std::vector<uint8_t>& payload) {
+  GetLsplantFdResp resp{};
+  if (payload.size() != sizeof(GetLsplantFdReq)) {
+    resp.error_code = 1;
+    return send_ipc_frame(client, IpcOp::kGetLsplantFd, &resp, sizeof(resp));
+  }
+  GetLsplantFdReq req{};
+  std::memcpy(&req, payload.data(), sizeof(req));
+  const char* abi = abi_name_from_id(req.abi_id);
+  if (abi == nullptr) {
+    resp.error_code = 2;
+    return send_ipc_frame(client, IpcOp::kGetLsplantFd, &resp, sizeof(resp));
+  }
+
+  std::string path = std::string(kModuleDir) + "/lib/" + abi + "/liblsplant.so";
+  int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    LOGW("Could not open %s (errno=%d)", path.c_str(), errno);
+    resp.error_code = static_cast<uint32_t>(errno);
+    return send_ipc_frame(client, IpcOp::kGetLsplantFd, &resp, sizeof(resp));
+  }
+
+  resp.has_fd = 1;
+  bool ok = send_ipc_frame(client, IpcOp::kGetLsplantFd, &resp, sizeof(resp)) &&
+            send_fd_msg(client, 1, fd);
+  close(fd);
+  return ok;
+}
+
+bool handle_query_dex_cache(int client, const std::vector<uint8_t>& payload) {
+  QueryDexCacheRespHeader resp{};
+  if (payload.size() != sizeof(QueryDexCacheReq)) {
+    return send_ipc_frame(client, IpcOp::kQueryDexCache, &resp, sizeof(resp));
+  }
+  QueryDexCacheReq req{};
+  std::memcpy(&req, payload.data(), sizeof(req));
+  std::string base_pkg(extract_base_package(
+      safe_fixed_string(req.package_name, sizeof(req.package_name))));
+  if (!is_valid_package_name(base_pkg)) {
+    return send_ipc_frame(client, IpcOp::kQueryDexCache, &resp, sizeof(resp));
+  }
+
+  std::string path = std::string(kDexCacheDir) + "/" + base_pkg + ".cache";
+  std::string raw;
+  std::vector<DexPinCandidate> parsed;
+  if (read_file_bounded(path.c_str(), kMaxDexCacheWireSize, &raw) &&
+      parse_dex_cache_file(raw, base_pkg, req.version_code, req.apk_mtime, &parsed)) {
+    std::string wire = serialize_dex_candidates_wire(parsed);
+    if (wire.size() <= kMaxDexCacheWireSize) {
+      resp.found = 1;
+      resp.wire_len = static_cast<uint32_t>(wire.size());
+      std::vector<uint8_t> out(sizeof(resp) + wire.size());
+      std::memcpy(out.data(), &resp, sizeof(resp));
+      if (!wire.empty()) {
+        std::memcpy(out.data() + sizeof(resp), wire.data(), wire.size());
+      }
+      return send_ipc_frame(client, IpcOp::kQueryDexCache, out.data(),
+                            static_cast<uint32_t>(out.size()));
+    }
+  }
+  return send_ipc_frame(client, IpcOp::kQueryDexCache, &resp, sizeof(resp));
+}
+
+void handle_store_dex_cache(const std::vector<uint8_t>& payload) {
+  if (payload.size() < sizeof(StoreDexCacheReqHeader)) return;
+  StoreDexCacheReqHeader req{};
+  std::memcpy(&req, payload.data(), sizeof(req));
+  if (req.wire_len > kMaxDexCacheWireSize ||
+      payload.size() != sizeof(StoreDexCacheReqHeader) + req.wire_len) {
+    return;
+  }
+  std::string base_pkg(extract_base_package(
+      safe_fixed_string(req.package_name, sizeof(req.package_name))));
+  if (!is_valid_package_name(base_pkg) || is_blocklisted_package(base_pkg)) return;
+
+  std::string_view wire(
+      reinterpret_cast<const char*>(payload.data() + sizeof(StoreDexCacheReqHeader)),
+      req.wire_len);
+  std::vector<DexPinCandidate> validated;
+  if (!parse_dex_candidates_wire(wire, &validated)) return;
+
+  if (!ensure_dex_cache_dir()) return;
+  std::string content =
+      serialize_dex_cache_file(base_pkg, req.version_code, req.apk_mtime, validated);
+  std::string path = std::string(kDexCacheDir) + "/" + base_pkg + ".cache";
+  write_file_atomic(path.c_str(), content);
+}
+
+void handle_update_java_status(const std::vector<uint8_t>& payload) {
+  if (payload.size() != sizeof(UpdateJavaStatusReq)) return;
+  UpdateJavaStatusReq req{};
+  std::memcpy(&req, payload.data(), sizeof(req));
+  std::string base_pkg(extract_base_package(
+      safe_fixed_string(req.package_name, sizeof(req.package_name))));
+  if (!is_valid_package_name(base_pkg)) return;
+
+  int64_t now = now_epoch_sec();
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mu);
+  auto& rec = st.procs[proc_key(base_pkg, req.pid)];
+  if (rec.package_name.empty()) {
+    rec.package_name = base_pkg;
+    rec.pid = req.pid;
+  }
+  rec.java_status = req.java_status;
+  if (req.error_code != 0) rec.error_code = req.error_code;
+  rec.last_seen = now;
+  flush_status_locked(st, true);
+}
+
 void companion_handler(int client) {
   AxiomIpcHeader hdr{};
   std::vector<uint8_t> payload;
@@ -461,8 +593,8 @@ void companion_handler(int client) {
   }
 
   // Keep this connection open for the hooked target process (via Zygisk exemptFd)
-  // so it can report init completion, throttled telemetry events, and live capture queries
-  // without violating SELinux sandbox restrictions after specialization.
+  // so it can receive liblsplant.so FD, report init/events, query live capture state,
+  // and read/write per-package DEX scanner caches without violating SELinux sandboxes.
   while (recv_ipc_frame(client, &hdr, &payload, /*first_byte_timeout_ms=*/-1, kIpcTimeoutMs)) {
     switch (static_cast<IpcOp>(hdr.op)) {
       case IpcOp::kReportInit:
@@ -476,6 +608,24 @@ void companion_handler(int client) {
           close(client);
           return;
         }
+        break;
+      case IpcOp::kGetLsplantFd:
+        if (!handle_get_lsplant_fd(client, payload)) {
+          close(client);
+          return;
+        }
+        break;
+      case IpcOp::kQueryDexCache:
+        if (!handle_query_dex_cache(client, payload)) {
+          close(client);
+          return;
+        }
+        break;
+      case IpcOp::kStoreDexCache:
+        handle_store_dex_cache(payload);
+        break;
+      case IpcOp::kUpdateJavaStatus:
+        handle_update_java_status(payload);
         break;
       default:
         close(client);

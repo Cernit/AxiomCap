@@ -291,7 +291,7 @@ private fun Group.pinning() {
         "OkHttp CertificatePinner · 应用层固定",
         "GET",
         "/get?pin=okhttp",
-        "握手后在应用层校验固定；一期按预期被 OkHttp 拒绝，AxiomCap 诊断页应提示底层已放行、疑似应用层固定。",
+        "握手后在应用层校验固定；开启二期「应用层绕过」后应返回 200；仅开底层或应用层降级时会被拒绝并在诊断页提示。",
         pinning = PinningMode.OKHTTP_PINNER,
     )
 }

@@ -1,0 +1,12 @@
+{
+  global:
+    lsplant_c_abi_version;
+    lsplant_c_init;
+    lsplant_c_hook;
+    lsplant_c_unhook;
+    lsplant_c_is_hooked;
+    lsplant_c_deoptimize;
+    lsplant_c_make_dex_file_trusted;
+  local:
+    *;
+};

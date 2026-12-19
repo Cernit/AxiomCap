@@ -7,18 +7,26 @@ umask 077
 
 MODDIR=${0%/*}
 DATA_DIR=/data/adb/axiomcap
-MODULE_VERSION_CODE=200
+MODULE_VERSION_CODE=210
 
 init_data_dir() {
-    mkdir -p "$DATA_DIR"
-    chown 0:0 "$DATA_DIR"
-    chmod 0700 "$DATA_DIR"
+    mkdir -p "$DATA_DIR" "$DATA_DIR/dexcache"
+    chown 0:0 "$DATA_DIR" "$DATA_DIR/dexcache"
+    chmod 0700 "$DATA_DIR" "$DATA_DIR/dexcache"
     if [ -s "$MODDIR/ca/ca_bundled.der" ]; then
         cp "$MODDIR/ca/ca_bundled.der" "$DATA_DIR/.ca_bundled.der.tmp"
         chown 0:0 "$DATA_DIR/.ca_bundled.der.tmp"
         chmod 0600 "$DATA_DIR/.ca_bundled.der.tmp"
         mv "$DATA_DIR/.ca_bundled.der.tmp" "$DATA_DIR/ca_bundled.der"
     fi
+    # Ensure separate LGPL-3.0 liblsplant.so carries system_file SELinux label so zygote
+    # can mmap(PROT_EXEC) the FD passed by Companion over SCM_RIGHTS.
+    for lib in "$MODDIR"/lib/*/*.so; do
+        [ -f "$lib" ] || continue
+        chown 0:0 "$lib" 2>/dev/null || true
+        chmod 0644 "$lib" 2>/dev/null || true
+        /system/bin/chcon u:object_r:system_file:s0 "$lib" 2>/dev/null || true
+    done
 }
 
 CA_MOUNTED=0

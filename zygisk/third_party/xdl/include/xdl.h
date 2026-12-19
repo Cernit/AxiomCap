@@ -67,6 +67,7 @@ void *xdl_open2(struct dl_phdr_info *info);
 void *xdl_close(void *handle);
 void *xdl_sym(void *handle, const char *symbol, size_t *symbol_size);
 void *xdl_dsym(void *handle, const char *symbol, size_t *symbol_size);
+void *xdl_dsym_prefix(void *handle, const char *symbol_prefix, size_t *symbol_size);
 
 //
 // Enhanced dladdr().

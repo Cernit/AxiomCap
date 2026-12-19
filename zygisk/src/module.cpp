@@ -7,6 +7,7 @@
 
 #include "config_parser.h"
 #include "ipc_io.h"
+#include "java_hooks.h"
 #include "native_hooks.h"
 #include "protocol.h"
 #include "zygisk.hpp"
@@ -65,6 +66,40 @@ std::string read_local_boot_id() {
     out.pop_back();
   }
   return out;
+}
+
+// Requests an open FD for the separate LGPL-3.0 liblsplant.so from Companion during
+// preAppSpecialize and maps it via android_dlopen_ext(ANDROID_DLEXT_USE_LIBRARY_FD).
+void* fetch_and_load_lsplant(int companion_fd) {
+  if (companion_fd < 0) return nullptr;
+  GetLsplantFdReq req{};
+  req.abi_id = current_abi_id();
+
+  AxiomIpcHeader hdr{};
+  std::vector<uint8_t> resp_bytes;
+  bool ok = send_ipc_frame(companion_fd, IpcOp::kGetLsplantFd, &req, sizeof(req)) &&
+            recv_ipc_frame(companion_fd, &hdr, &resp_bytes) &&
+            static_cast<IpcOp>(hdr.op) == IpcOp::kGetLsplantFd &&
+            resp_bytes.size() == sizeof(GetLsplantFdResp);
+  if (!ok) {
+    LOGW("OP_GET_LSPLANT_FD failed");
+    return nullptr;
+  }
+  GetLsplantFdResp resp{};
+  std::memcpy(&resp, resp_bytes.data(), sizeof(resp));
+  if (resp.has_fd == 0) {
+    LOGW("Companion did not supply liblsplant.so FD (err=%u)", resp.error_code);
+    return nullptr;
+  }
+  uint8_t tag = 0;
+  int lsplant_fd = -1;
+  if (!recv_fd_msg(companion_fd, &tag, &lsplant_fd) || lsplant_fd < 0) {
+    LOGW("Failed to receive liblsplant.so FD over SCM_RIGHTS");
+    return nullptr;
+  }
+  void* handle = load_lsplant_from_fd(lsplant_fd);
+  close(lsplant_fd);
+  return handle;
 }
 
 class AxiomUnpinModule : public zygisk::ModuleBase {
@@ -141,8 +176,15 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
       return;
     }
 
+    // Load separate LGPL-3.0 liblsplant.so while still in zygote context if Phase 2 Java hooks
+    // are enabled. Any failure yields nullptr and gracefully degrades to Phase 1 Native Hooks.
+    void* lsplant_handle = nullptr;
+    if ((resp.flags & kFlagEnableJava) != 0) {
+      lsplant_handle = fetch_and_load_lsplant(fd);
+    }
+
     // Exempt the connected companion socket so postAppSpecialize and runtime hooks
-    // can send OP_REPORT_INIT, OP_REPORT_EVENT, and OP_QUERY_LIVE inside the app sandbox.
+    // can send OP_REPORT_INIT, OP_REPORT_EVENT, OP_QUERY_LIVE, and DEX cache RPCs.
     if (!api_->exemptFd(fd)) {
       LOGW("exemptFd failed for %s; closing companion socket", pkg.c_str());
       close(fd);
@@ -156,6 +198,7 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
     policy_.generation = resp.generation;
     policy_.flags = resp.flags;
     policy_.companion_fd = fd;
+    policy_.lsplant_handle = lsplant_handle;
     if (resp.ca_der_len > 0) {
       const uint8_t* ca_ptr = resp_bytes.data() + sizeof(QueryPolicyRespHeader);
       policy_.ca_der.assign(ca_ptr, ca_ptr + resp.ca_der_len);
@@ -165,10 +208,18 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
   void postAppSpecialize(const zygisk::AppSpecializeArgs* /*args*/) override {
     if (!should_hook_) return;
     policy_.pid = getpid();
-    LOGI("Installing Phase 1 native hooks for %s (pid=%d, gen=%llu)",
-         policy_.package_name.c_str(), policy_.pid,
-         static_cast<unsigned long long>(policy_.generation));
+    bool want_java = policy_.enable_java();
+    void* lsplant_handle = policy_.lsplant_handle;
+    std::string pkg = policy_.package_name;
+
+    LOGI("Installing hooks for %s (pid=%d, gen=%llu, native=%d, flutter=%d, java=%d)",
+         pkg.c_str(), policy_.pid, static_cast<unsigned long long>(policy_.generation),
+         policy_.enable_native() ? 1 : 0, policy_.enable_flutter() ? 1 : 0, want_java ? 1 : 0);
+
     InitOutcome outcome = install_native_hooks(std::move(policy_));
+    if (want_java) {
+      install_java_hooks(env_, lsplant_handle, pkg, &outcome);
+    }
     send_init_report(outcome);
   }
 

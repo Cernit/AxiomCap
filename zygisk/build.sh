@@ -67,8 +67,13 @@ fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 build_root="$script_dir/build/android"
+lsplant_build_root="$script_dir/build/lsplant"
+gen_dir="$script_dir/build/generated"
 dest_dir="$out_assets/zygisk-unpin"
-mkdir -p "$dest_dir"
+mkdir -p "$dest_dir" "$gen_dir"
+
+# Step 1: Compile embedded Phase 2 Java helper DEX -> C++ header.
+bash "$script_dir/java-helper/build_dex_header.sh" "$sdk" "$gen_dir/java_hooks_dex.h"
 
 # Clean stale ABIs not in target_abis.
 for existing in arm64-v8a x86_64 armeabi-v7a; do
@@ -78,12 +83,15 @@ for existing in arm64-v8a x86_64 armeabi-v7a; do
   done
   if [[ "$keep" -eq 0 ]]; then
     rm -f "$dest_dir/$existing.so"
+    rm -rf "$dest_dir/lib/$existing"
   fi
 done
 
-verify_elf_16k() {
+verify_elf_16k_and_exports() {
   local so_path="$1"
   local abi="$2"
+  local expected_exports="$3"
+
   # Verify 16 KiB LOAD segment alignment for 64-bit ABIs.
   if [[ "$abi" == "arm64-v8a" || "$abi" == "x86_64" ]]; then
     local aligns
@@ -100,30 +108,35 @@ verify_elf_16k() {
       fi
     done
   fi
-  # Verify only the two required Zygisk entrypoints are exported (GLOBAL/WEAK DEFINED).
+
   local exports
   exports=$("$llvm_readelf" --dyn-syms -W "$so_path" | awk '
     NR > 3 && ($5 == "GLOBAL" || $5 == "WEAK") && $7 != "UND" && $8 != "" { print $8 }
   ' | sort -u)
-  local expected=$'zygisk_companion_entry\nzygisk_module_entry'
-  if [[ "$exports" != "$expected" ]]; then
+  if [[ "$exports" != "$expected_exports" ]]; then
     echo "Unexpected exported symbols in $so_path:" >&2
     echo "$exports" >&2
     exit 1
   fi
 }
 
+expected_zygisk_exports=$'zygisk_companion_entry\nzygisk_module_entry'
+expected_lsplant_exports=$'lsplant_c_abi_version\nlsplant_c_deoptimize\nlsplant_c_hook\nlsplant_c_init\nlsplant_c_is_hooked\nlsplant_c_make_dex_file_trusted\nlsplant_c_unhook'
+
 for abi in "${target_abis[@]}"; do
-  abi_build="$build_root/$abi"
   gen_args=()
   if [[ -n "$ninja_bin" ]]; then
     gen_args=(-G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja_bin")
   fi
+
+  # Step 2a: Build MIT-licensed AxiomCap Zygisk module.
+  abi_build="$build_root/$abi"
   "$cmake_bin" -S "$script_dir" -B "$abi_build" "${gen_args[@]}" \
     "-DCMAKE_TOOLCHAIN_FILE=$toolchain" \
     "-DANDROID_ABI=$abi" \
     "-DANDROID_PLATFORM=android-29" \
     "-DANDROID_STL=c++_static" \
+    "-DAXIOM_GENERATED_DIR=$gen_dir" \
     "-DCMAKE_BUILD_TYPE=Release"
   "$cmake_bin" --build "$abi_build" --target axiom_unpin
 
@@ -132,5 +145,23 @@ for abi in "${target_abis[@]}"; do
   cp "$raw_so" "$out_so"
   "$llvm_strip" --strip-all "$out_so"
   chmod 0644 "$out_so"
-  verify_elf_16k "$out_so" "$abi"
+  verify_elf_16k_and_exports "$out_so" "$abi" "$expected_zygisk_exports"
+
+  # Step 2b: Build separate LGPL-3.0 liblsplant.so shared library (dynamically loaded at runtime).
+  lsp_build="$lsplant_build_root/$abi"
+  "$cmake_bin" -S "$script_dir/third_party/lsplant" -B "$lsp_build" "${gen_args[@]}" \
+    "-DCMAKE_TOOLCHAIN_FILE=$toolchain" \
+    "-DANDROID_ABI=$abi" \
+    "-DANDROID_PLATFORM=android-29" \
+    "-DANDROID_STL=c++_static" \
+    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" \
+    "-DCMAKE_BUILD_TYPE=Release"
+  "$cmake_bin" --build "$lsp_build" --target lsplant
+
+  mkdir -p "$dest_dir/lib/$abi"
+  out_lsp="$dest_dir/lib/$abi/liblsplant.so"
+  cp "$lsp_build/liblsplant.so" "$out_lsp"
+  "$llvm_strip" --strip-all "$out_lsp"
+  chmod 0644 "$out_lsp"
+  verify_elf_16k_and_exports "$out_lsp" "$abi" "$expected_lsplant_exports"
 done

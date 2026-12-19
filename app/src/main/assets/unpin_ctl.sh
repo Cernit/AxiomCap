@@ -76,6 +76,7 @@ case "$cmd" in
                 done < "$MOD_DIR/module.prop"
             fi
             [ -d "$MOD_DIR/zygisk" ] && echo "has_zygisk_dir=1" || echo "has_zygisk_dir=0"
+            [ -d "$MOD_DIR/lib" ] && echo "has_lsplant_dir=1" || echo "has_lsplant_dir=0"
         else
             echo "module_installed=0"
         fi
@@ -114,7 +115,7 @@ case "$cmd" in
         if [ -r "$CONFIG_FILE" ]; then
             while IFS= read -r line || [ -n "$line" ]; do
                 case "$line" in
-                    generation=*|enabled=*|mode=*|capture_active=*|capture_expires_at=*|ca_sha256=*|scope=*)
+                    generation=*|enabled=*|mode=*|enable_java=*|capture_active=*|capture_expires_at=*|ca_sha256=*|scope=*)
                         printf '%s\n' "$line" ;;
                 esac
             done < "$CONFIG_FILE"

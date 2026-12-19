@@ -141,6 +141,7 @@ private fun CertificateSettings(app: CapApp) {
             }
         },
         onToggleNative = { saveUnpin(unpin.config.copy(enableNative = it)) },
+        onToggleJava = { saveUnpin(unpin.config.copy(enableJava = it)) },
         onToggleFlutter = { saveUnpin(unpin.config.copy(enableFlutter = it)) },
         onRestartPackage = { pkg ->
             app.work {
@@ -216,13 +217,14 @@ internal fun UnpinModuleSection(
     onPickCustomScope: () -> Unit,
     onSelectMode: (UnpinPolicyMode) -> Unit,
     onToggleNative: (Boolean) -> Unit,
+    onToggleJava: (Boolean) -> Unit,
     onToggleFlutter: (Boolean) -> Unit,
     onRestartPackage: (String) -> Unit,
     onResetBreaker: (String) -> Unit,
 ) {
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     val state = status?.state ?: UnpinModuleState.NO_ROOT
-    val versionText = status?.installedVersion?.ifBlank { "2.0" } ?: "2.0"
+    val versionText = status?.installedVersion?.ifBlank { DebugCa.AXIOM_MODULE_VERSION } ?: DebugCa.AXIOM_MODULE_VERSION
 
     Section("Root 模块（系统证书 + 证书固定绕过）") {
         if (state != UnpinModuleState.NO_ROOT) Link("重新检测", click = onRecheck)
@@ -321,6 +323,14 @@ internal fun UnpinModuleSection(
                 Gap(6)
             }
 
+            if (status?.javaDegraded == true && config.enableJava) {
+                Notice(
+                    text = "当前系统仅启用底层绕过，应用层暂不可用（${status.degradedJavaPackages.joinToString("、")} 已自动降级，不影响应用启动）。",
+                    tone = Tone.GOLD,
+                    icon = Glyph.ShieldAlert,
+                )
+            }
+
             val tripped = status?.trippedBreakers.orEmpty()
             if (tripped.isNotEmpty()) {
                 for (entry in tripped) {
@@ -374,7 +384,13 @@ internal fun UnpinModuleSection(
                     Toggle(config.enableFlutter, "Flutter 绕过", change = onToggleFlutter)
                 }
                 DividerLine()
-                InfoRow("应用层绕过（OkHttp / TrustManager）", "二期提供", color = Muted)
+                HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Label("应用层绕过（OkHttp / TrustManager / WebView）", size = 14)
+                        Label("基于独立 liblsplant.so 覆盖 OkHttp CertificatePinner、TrustManager 与 WebView，不兼容时自动降级", size = 12, color = Muted)
+                    }
+                    Toggle(config.enableJava, "应用层绕过", change = onToggleJava)
+                }
                 if (tripped.isNotEmpty()) {
                     InfoRow("熔断记录", "重置全部（${tripped.size}）", color = Active) {
                         onResetBreaker("ALL")

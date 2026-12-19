@@ -25,6 +25,7 @@ class UnpinUiTest {
         val configState = mutableStateOf(UnpinConfig(enabled = false))
         var restarted = ""
         var resetTarget = ""
+        var javaToggled: Boolean? = null
 
         ui.runOnUiThread {
             ui.activity.setContent {
@@ -44,6 +45,10 @@ class UnpinUiTest {
                             onPickCustomScope = {},
                             onSelectMode = {},
                             onToggleNative = {},
+                            onToggleJava = {
+                                javaToggled = it
+                                configState.value = configState.value.copy(enableJava = it)
+                            },
                             onToggleFlutter = {},
                             onRestartPackage = { restarted = it },
                             onResetBreaker = { resetTarget = it },
@@ -66,14 +71,14 @@ class UnpinUiTest {
         ui.runOnIdle {
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.CA_ONLY,
-                installedVersion = "2.0.0",
-                installedVersionCode = 200,
+                installedVersion = "2.1.0",
+                installedVersionCode = 210,
                 caMounted = true,
             )
         }
         ui.onNodeWithText("仅系统证书生效（未检测到 Zygisk）", substring = true).assertExists()
 
-        // 4. OUTDATED (v1 -> v2)
+        // 4. OUTDATED (v1 -> v2.1)
         ui.runOnIdle {
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.OUTDATED,
@@ -83,23 +88,27 @@ class UnpinUiTest {
         }
         ui.onNodeWithText("模块版本较旧", substring = true).assertExists()
 
-        // 5. READY + enabled + stale running PID + tripped breaker
+        // 5. READY + enabled + stale running PID + tripped breaker + JAVA_DEGRADED banner
         ui.runOnIdle {
-            configState.value = UnpinConfig(enabled = true, generation = 5)
+            configState.value = UnpinConfig(enabled = true, enableJava = true, generation = 5)
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.READY,
-                installedVersion = "2.0.0",
-                installedVersionCode = 200,
+                installedVersion = "2.1.0",
+                installedVersionCode = 210,
                 zygiskAlive = true,
                 configGeneration = 5,
+                procs = listOf(
+                    ProcUnpinStatus("com.degraded.app", 4567, 5, 1, 3, 0, 2005, 1, 0, 0, 0, 0, 1797676800L)
+                ),
                 runningPids = mapOf("dev.netlab" to listOf(9123)),
                 breakers = listOf(
                     BreakerRecord("com.broken.app", 2, 1797676800L, true, "init_crash")
                 ),
             )
         }
-        ui.onNodeWithText("模块已就绪 · 2.0.0", substring = true).assertExists()
+        ui.onNodeWithText("模块已就绪 · 2.1.0", substring = true).assertExists()
         ui.onNodeWithContentDescription("绕过证书固定").assertExists()
+        ui.onNodeWithText("当前系统仅启用底层绕过，应用层暂不可用", substring = true).assertExists()
         ui.onNodeWithText("目标应用需要重启后生效", substring = true).assertExists()
         ui.onNodeWithText("重启目标应用（dev.netlab）").performScrollTo().performClick()
         assertEquals("dev.netlab", restarted)
@@ -108,17 +117,19 @@ class UnpinUiTest {
         ui.onNodeWithText("重置熔断 · com.broken.app").performScrollTo().performClick()
         assertEquals("com.broken.app", resetTarget)
 
-        // Expand advanced options and check Phase 1 layer toggles + Phase 2 honest label
+        // Expand advanced options and check Phase 1 + Phase 2 layer toggles
         ui.onNodeWithText("高级选项").performScrollTo().performClick()
         ui.onNodeWithText("仅放行本机证书").performScrollTo().assertExists()
         ui.onNodeWithText("宽容模式").performScrollTo().assertExists()
         ui.onNodeWithText("底层绕过（BoringSSL / OpenSSL / Cronet）").performScrollTo().assertExists()
         ui.onNodeWithText("Flutter 绕过（libflutter.so）").performScrollTo().assertExists()
-        ui.onNodeWithText("二期提供").performScrollTo().assertExists()
+        ui.onNodeWithText("应用层绕过（OkHttp / TrustManager / WebView）").performScrollTo().assertExists()
+        ui.onNodeWithContentDescription("应用层绕过").performScrollTo().performClick()
+        assertEquals(false, javaToggled)
     }
 
     @Test
-    fun diagnosisPageAttributesOkHttpLayerPinningAfterNativeBypass() {
+    fun diagnosisPageAttributesJavaDegradedAndOkHttpPinning() {
         val app = ui.activity.application as CapApp
         val prevRows = app.rows
         val prevSession = app.session
@@ -143,22 +154,25 @@ class UnpinUiTest {
                 app.unpin.setPreviewState(
                     previewStatus = UnpinStatus(
                         state = UnpinModuleState.READY,
-                        installedVersion = "2.0.0",
-                        installedVersionCode = 200,
+                        installedVersion = "2.1.0",
+                        installedVersionCode = 210,
                         zygiskAlive = true,
                         configGeneration = 3,
                         totalNativeBypass = 2,
                         totalFlutterBypass = 0,
                         totalJavaBypass = 0,
+                        procs = listOf(
+                            ProcUnpinStatus("dev.netlab", 1234, 3, 1, 3, 0, 2005, 2, 0, 0, 0, 0, 1797676800L)
+                        ),
                     ),
-                    previewConfig = UnpinConfig(enabled = true, generation = 3),
+                    previewConfig = UnpinConfig(enabled = true, enableJava = true, generation = 3),
                 )
                 ui.activity.setContent {
                     MaterialTheme(colorScheme = theme) { DiagnosisPage(app) {} }
                 }
             }
             ui.onNodeWithText("证书固定绕过诊断").assertExists()
-            ui.onNodeWithText("底层校验已通过放行，但握手后仍断连", substring = true).assertExists()
+            ui.onNodeWithText("当前系统仅启用底层绕过，应用层暂不可用", substring = true).assertExists()
         } finally {
             ui.runOnIdle {
                 app.unpin.clearPreviewState()

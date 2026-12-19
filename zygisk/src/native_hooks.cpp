@@ -126,6 +126,11 @@ struct RuntimeState {
   std::atomic<bool> event_flush_scheduled{false};
   int64_t last_event_flush_ms = 0;
 
+  // ShadowHook shared one-time init guard (Flutter + Phase 2 LSPlant on ARM)
+  std::mutex sh_init_mu;
+  bool sh_init_attempted = false;
+  bool sh_init_ok = false;
+
   // Per-library resolved TLS symbols & callback registries
   std::mutex tls_mu;
   std::array<TlsLibSyms, kMaxTlsLibSlots> lib_slots{};
@@ -788,10 +793,7 @@ InitOutcome install_native_hooks(RuntimePolicy policy) {
 
   if (st.policy.enable_flutter()) {
 #if defined(__aarch64__) || defined(__arm__)
-    int sh_rc = shadowhook_init(SHADOWHOOK_MODE_UNIQUE, false);
-    if (sh_rc != SHADOWHOOK_ERRNO_OK) {
-      LOGW("shadowhook_init failed (%d: %s); Flutter hook degraded",
-           sh_rc, shadowhook_to_errmsg(sh_rc));
+    if (!ensure_shadowhook_initialized()) {
       out.flutter_status = LayerStatus::kDegraded;
     } else {
       int fl = try_hook_flutter_if_loaded();
@@ -813,6 +815,121 @@ InitOutcome install_native_hooks(RuntimePolicy policy) {
 
   out.stage = "ok";
   return out;
+}
+
+bool ensure_shadowhook_initialized() {
+#if defined(__aarch64__) || defined(__arm__)
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.sh_init_mu);
+  if (st.sh_init_attempted) return st.sh_init_ok;
+  st.sh_init_attempted = true;
+  int sh_rc = shadowhook_init(SHADOWHOOK_MODE_UNIQUE, false);
+  if (sh_rc != SHADOWHOOK_ERRNO_OK) {
+    LOGW("shadowhook_init failed (%d: %s)", sh_rc, shadowhook_to_errmsg(sh_rc));
+    st.sh_init_ok = false;
+  } else {
+    st.sh_init_ok = true;
+  }
+  return st.sh_init_ok;
+#else
+  return false;
+#endif
+}
+
+int evaluate_leaf_der_for_java(const uint8_t* leaf_der,
+                               size_t leaf_len,
+                               std::string_view expected_sni) {
+  VerifyResult vr = VerifyResult::kInvalidInput;
+  if (evaluate_leaf_policy(leaf_der, leaf_len, expected_sni, &vr)) {
+    return 1;
+  }
+  if (vr == VerifyResult::kBadSignature || vr == VerifyResult::kSanMismatch ||
+      vr == VerifyResult::kExpired || vr == VerifyResult::kIssuerMismatch) {
+    report_runtime_event(EventType::kCaMismatchReject, static_cast<uint32_t>(vr));
+    return -1;
+  }
+  return 0;
+}
+
+bool query_dex_cache_from_companion(const std::string& pkg,
+                                    int64_t version_code,
+                                    int64_t apk_mtime,
+                                    bool* found_out,
+                                    std::string* wire_out) {
+  *found_out = false;
+  wire_out->clear();
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.ipc_mu);
+  if (st.policy.companion_fd < 0) return false;
+
+  QueryDexCacheReq req{};
+  req.version_code = version_code;
+  req.apk_mtime = apk_mtime;
+  copy_cstr(req.package_name, sizeof(req.package_name), pkg.c_str());
+
+  AxiomIpcHeader hdr{};
+  std::vector<uint8_t> resp_bytes;
+  bool ok = send_ipc_frame(st.policy.companion_fd, IpcOp::kQueryDexCache, &req, sizeof(req)) &&
+            recv_ipc_frame(st.policy.companion_fd, &hdr, &resp_bytes) &&
+            static_cast<IpcOp>(hdr.op) == IpcOp::kQueryDexCache &&
+            resp_bytes.size() >= sizeof(QueryDexCacheRespHeader);
+  if (!ok) {
+    close_companion_locked(st);
+    return false;
+  }
+  QueryDexCacheRespHeader resp{};
+  std::memcpy(&resp, resp_bytes.data(), sizeof(resp));
+  if (resp.wire_len > kMaxDexCacheWireSize ||
+      resp_bytes.size() != sizeof(QueryDexCacheRespHeader) + resp.wire_len) {
+    return false;
+  }
+  *found_out = (resp.found != 0);
+  if (resp.wire_len > 0) {
+    const char* p = reinterpret_cast<const char*>(resp_bytes.data() + sizeof(QueryDexCacheRespHeader));
+    wire_out->assign(p, resp.wire_len);
+  }
+  return true;
+}
+
+void store_dex_cache_to_companion(const std::string& pkg,
+                                  int64_t version_code,
+                                  int64_t apk_mtime,
+                                  const std::string& wire) {
+  if (wire.size() > kMaxDexCacheWireSize) return;
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.ipc_mu);
+  if (st.policy.companion_fd < 0) return;
+
+  StoreDexCacheReqHeader hdr{};
+  hdr.version_code = version_code;
+  hdr.apk_mtime = apk_mtime;
+  hdr.wire_len = static_cast<uint32_t>(wire.size());
+  copy_cstr(hdr.package_name, sizeof(hdr.package_name), pkg.c_str());
+
+  std::vector<uint8_t> payload(sizeof(hdr) + wire.size());
+  std::memcpy(payload.data(), &hdr, sizeof(hdr));
+  if (!wire.empty()) {
+    std::memcpy(payload.data() + sizeof(hdr), wire.data(), wire.size());
+  }
+  if (!send_ipc_frame(st.policy.companion_fd, IpcOp::kStoreDexCache,
+                      payload.data(), static_cast<uint32_t>(payload.size()))) {
+    close_companion_locked(st);
+  }
+}
+
+void update_java_status_to_companion(LayerStatus status, uint32_t error_code) {
+  auto& st = rt();
+  UpdateJavaStatusReq req{};
+  req.pid = st.policy.pid;
+  req.java_status = static_cast<uint32_t>(status);
+  req.error_code = error_code;
+  copy_cstr(req.package_name, sizeof(req.package_name), st.policy.package_name.c_str());
+
+  std::lock_guard<std::mutex> lock(st.ipc_mu);
+  if (st.policy.companion_fd < 0) return;
+  if (!send_ipc_frame(st.policy.companion_fd, IpcOp::kUpdateJavaStatus, &req, sizeof(req))) {
+    close_companion_locked(st);
+  }
 }
 
 void send_init_report(const InitOutcome& outcome) {

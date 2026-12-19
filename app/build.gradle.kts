@@ -29,7 +29,7 @@ val buildZygisk =
         workingDir(rootProject.file("zygisk"))
         inputs.files(
             fileTree(workingDir) {
-                include("CMakeLists.txt", "build.sh", "zygisk.map.txt", "include/**", "src/**", "third_party/**")
+                include("CMakeLists.txt", "build.sh", "zygisk.map.txt", "include/**", "src/**", "java-helper/**", "third_party/**")
                 exclude("build/**")
             }
         )

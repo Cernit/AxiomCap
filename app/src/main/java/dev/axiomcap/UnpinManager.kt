@@ -42,6 +42,7 @@ internal data class BreakerRecord(
         get() = when (reason) {
             "init_crash" -> "初始化阶段连续异常退出"
             "flutter_scan" -> "Flutter 扫描阶段异常"
+            "java_init", "art_hook" -> "应用层 Hook 初始化异常"
             "ca_load" -> "证书加载异常"
             else -> reason.ifBlank { "初始化异常" }
         }
@@ -92,6 +93,12 @@ internal data class UnpinStatus(
     val totalBypassHits: Long
         get() = totalNativeBypass + totalFlutterBypass + totalJavaBypass
 
+    val degradedJavaPackages: List<String>
+        get() = procs.filter { it.javaStatus == 3 }.map { it.pkg }.distinct().sorted()
+
+    val javaDegraded: Boolean
+        get() = degradedJavaPackages.isNotEmpty()
+
     fun staleRunningPackages(targetPackages: Set<String>, currentGen: Long, enabled: Boolean): List<String> {
         if (!enabled || currentGen <= 0L) return emptyList()
         val hookedByPkg = procs.groupBy { it.pkg }
@@ -99,7 +106,7 @@ internal data class UnpinStatus(
             val pids = runningPids[pkg].orEmpty()
             if (pids.isEmpty()) return@filter false
             val hookedPids = hookedByPkg[pkg].orEmpty()
-                .filter { it.generation >= currentGen && it.nativeStatus != 2 }
+                .filter { it.generation >= currentGen && it.nativeStatus != 2 && it.javaStatus != 2 }
                 .mapTo(hashSetOf()) { it.pid }
             pids.any { it !in hookedPids }
         }
@@ -239,7 +246,7 @@ internal data class UnpinConfig(
     val customApps: CaptureApps = CaptureApps(AppMode.INCLUDE, emptySet()),
     val mode: UnpinPolicyMode = UnpinPolicyMode.CA_BOUND,
     val enableNative: Boolean = true,
-    val enableJava: Boolean = false,
+    val enableJava: Boolean = true,
     val enableFlutter: Boolean = true,
     val generation: Long = 0L,
 ) {
@@ -293,8 +300,7 @@ internal data class UnpinConfig(
             if (safeSession.isNotEmpty()) appendLine("session_id=$safeSession")
             appendLine("mode=${mode.wire}")
             appendLine("enable_native=${if (enableNative) 1 else 0}")
-            // Phase 1 keeps Java/ART hooks disabled.
-            appendLine("enable_java=0")
+            appendLine("enable_java=${if (enableJava) 1 else 0}")
             appendLine("enable_flutter=${if (enableFlutter) 1 else 0}")
             if (!caSha256.isNullOrEmpty() && !caDerBase64.isNullOrEmpty()) {
                 appendLine("ca_sha256=$caSha256")
@@ -315,6 +321,7 @@ internal data class UnpinConfig(
             putBoolean("unpin_follow", followCaptureApps)
             putString("unpin_mode", mode.wire)
             putBoolean("unpin_native", enableNative)
+            putBoolean("unpin_java", enableJava)
             putBoolean("unpin_flutter", enableFlutter)
             putLong("unpin_generation", generation)
             putString("unpin_custom_mode", customApps.mode.name.lowercase())
@@ -369,7 +376,7 @@ internal data class UnpinConfig(
                 customApps = customApps,
                 mode = UnpinPolicyMode.fromWire(prefs.getString("unpin_mode", UnpinPolicyMode.CA_BOUND.wire)),
                 enableNative = prefs.getBoolean("unpin_native", true),
-                enableJava = false,
+                enableJava = prefs.getBoolean("unpin_java", true),
                 enableFlutter = prefs.getBoolean("unpin_flutter", true),
                 generation = prefs.getLong("unpin_generation", 0L),
             )
@@ -454,7 +461,6 @@ internal class UnpinManager(private val context: Context) {
     ): Result<Unit> = ioMutex.withLock {
         val bumped = next.copy(
             generation = maxOf(config.generation, status?.configGeneration ?: 0L) + 1L,
-            enableJava = false,
         )
         val effective = bumped.effectiveApps(captureApps)
         val payload = runCatching {

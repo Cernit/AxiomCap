@@ -159,7 +159,7 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
                     unpin.config.enabled,
                 ).orEmpty()
                 val hasPinningContext = handshake > 0 || (uStatus != null &&
-                    (uStatus.totalBypassHits > 0 || tripped.isNotEmpty() || uStatus.totalFlutterMiss > 0))
+                    (uStatus.totalBypassHits > 0 || tripped.isNotEmpty() || uStatus.totalFlutterMiss > 0 || uStatus.javaDegraded))
                 if (hasPinningContext) item {
                     Section("证书固定绕过诊断")
                     if (uStatus != null && uStatus.totalBypassHits > 0) {
@@ -207,14 +207,30 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
                                 }
                             }
                         }
-                        handshake > 0 && uStatus != null && (uStatus.totalNativeBypass > 0 || uStatus.totalFlutterBypass > 0) -> {
+                        handshake > 0 && uStatus != null && uStatus.javaDegraded -> {
                             Notice(
-                                text = "底层校验已通过放行，但握手后仍断连。目标应用可能存在应用层（如 OkHttp CertificatePinner）或自研加密库固定。",
+                                text = "当前系统仅启用底层绕过，应用层暂不可用。目标应用若使用 OkHttp CertificatePinner 或自定义 TrustManager，握手后可能被拒绝。",
                                 tone = Tone.GOLD,
                                 icon = Glyph.ShieldAlert,
                                 click = { certificates = true },
                             )
                         }
+                        handshake > 0 && uStatus != null && (uStatus.totalNativeBypass > 0 || uStatus.totalFlutterBypass > 0) -> {
+                            val detail = if (!unpin.config.enableJava) {
+                                "底层校验已通过放行，但握手后仍断连。请在「HTTPS 解析」高级选项中开启「应用层绕过」以覆盖 OkHttp CertificatePinner。"
+                            } else {
+                                "底层校验已通过放行，但握手后仍断连。目标应用可能存在自定义应用层固定、强混淆或自研加密库。"
+                            }
+                            Notice(
+                                text = detail,
+                                tone = Tone.GOLD,
+                                icon = Glyph.ShieldAlert,
+                                click = { certificates = true },
+                            )
+                        }
+                    }
+                    if (uStatus != null && uStatus.javaDegraded && handshake == 0) {
+                        Note("当前系统仅启用底层绕过，应用层暂不可用。", true)
                     }
                     if (uStatus != null && uStatus.totalFlutterMiss > 0) {
                         Note("检测到 libflutter.so 特征未唯一匹配，已自动跳过打补丁以防闪退。可在「HTTPS 解析」查看模块状态。", true)

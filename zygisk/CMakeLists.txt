@@ -9,6 +9,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(AXIOM_BUILD_HOST_TESTS "Build host C++ unit tests" OFF)
 option(AXIOM_ENABLE_ASAN "Enable AddressSanitizer and UBSan for host tests" OFF)
+option(AXIOM_BUILD_ANDROID_TEST_LIB "Build standalone Android JNI harness for Phase 2 ART hook tests" OFF)
+set(AXIOM_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/generated" CACHE PATH "Generated headers directory")
 
 # Self-contained micro-ecc (secp256r1 + SHA-256 only, portable C across host and Android ABIs).
 add_library(axiom_uecc STATIC
@@ -37,9 +39,10 @@ add_library(axiom_core STATIC
     src/breaker.cpp
     src/ca_verifier.cpp
     src/flutter_scanner.cpp
+    src/dex_scanner.cpp
 )
 target_include_directories(axiom_core PUBLIC src)
-target_link_libraries(axiom_core PUBLIC axiom_uecc)
+target_link_libraries(axiom_core PUBLIC axiom_uecc z)
 target_compile_options(axiom_core PRIVATE
     -Wall -Wextra -Werror
     -fvisibility=hidden
@@ -54,7 +57,7 @@ if(AXIOM_BUILD_HOST_TESTS)
         target_compile_options(axiom_core PRIVATE ${SANITIZER_FLAGS})
     endif()
 
-    foreach(test_name ca_verifier_test config_parser_test breaker_test flutter_scanner_test)
+    foreach(test_name ca_verifier_test config_parser_test breaker_test flutter_scanner_test dex_scanner_test)
         add_executable(${test_name} tests/${test_name}.cpp)
         target_include_directories(${test_name} PRIVATE src tests)
         target_link_libraries(${test_name} PRIVATE axiom_core)
@@ -68,7 +71,7 @@ if(AXIOM_BUILD_HOST_TESTS)
 endif()
 
 if(ANDROID)
-    # 1. xDL static library (ELF symbol and section traversal)
+    # 1. xDL static library (ELF symbol and section traversal + prefix lookup)
     file(GLOB XDL_SOURCES third_party/xdl/*.c)
     add_library(axiom_xdl STATIC ${XDL_SOURCES})
     target_include_directories(axiom_xdl PUBLIC third_party/xdl/include third_party/xdl)
@@ -90,14 +93,17 @@ if(ANDROID)
         -Os -fvisibility=hidden -ffunction-sections -fdata-sections
     )
 
-    # 3. ShadowHook static library (ARM64/ARM32 selective inline hooking for stripped libflutter.so)
+    # 3. Inline hooking backend: ShadowHook on ARM64/ARM32 (MIT), LSPosed/Dobby on x86_64 (Apache-2.0)
     set(USE_SHADOWHOOK OFF)
+    set(USE_DOBBY OFF)
     if(ANDROID_ABI STREQUAL "arm64-v8a")
         set(SH_ARCH "arm64")
         set(USE_SHADOWHOOK ON)
     elseif(ANDROID_ABI STREQUAL "armeabi-v7a")
         set(SH_ARCH "arm")
         set(USE_SHADOWHOOK ON)
+    elseif(ANDROID_ABI STREQUAL "x86_64")
+        set(USE_DOBBY ON)
     endif()
 
     if(USE_SHADOWHOOK)
@@ -126,24 +132,45 @@ if(ANDROID)
         target_link_libraries(axiom_core PUBLIC axiom_shadowhook)
     endif()
 
+    if(USE_DOBBY)
+        set(DOBBY_DEBUG OFF CACHE BOOL "" FORCE)
+        set(DOBBY_GENERATE_SHARED OFF CACHE BOOL "" FORCE)
+        set(Plugin.SymbolResolver OFF CACHE BOOL "" FORCE)
+        set(Plugin.Android.BionicLinkerUtil OFF CACHE BOOL "" FORCE)
+        set(Plugin.ImportTableReplace OFF CACHE BOOL "" FORCE)
+        add_subdirectory(third_party/dobby EXCLUDE_FROM_ALL)
+        target_compile_options(dobby PRIVATE -Os -fvisibility=hidden -ffunction-sections -fdata-sections)
+    endif()
+
     target_link_libraries(axiom_core PUBLIC axiom_xdl axiom_bhook)
 
-    # 4. Final Zygisk v4 module shared library
+    # 4. Final Zygisk v4 module shared library (MIT-licensed; loads LGPL-3.0 liblsplant.so dynamically via dlopen)
     add_library(axiom_unpin SHARED
         src/module.cpp
         src/companion.cpp
         src/native_hooks.cpp
+        src/java_hooks.cpp
     )
-    target_include_directories(axiom_unpin PRIVATE include src)
+    target_include_directories(axiom_unpin PRIVATE
+        include
+        src
+        third_party/lsplant/include
+        ${AXIOM_GENERATED_DIR}
+    )
     target_link_libraries(axiom_unpin PRIVATE
         axiom_core
         axiom_bhook
         axiom_xdl
         log
         dl
+        z
     )
     if(USE_SHADOWHOOK)
         target_link_libraries(axiom_unpin PRIVATE axiom_shadowhook)
+    endif()
+    if(USE_DOBBY)
+        target_link_libraries(axiom_unpin PRIVATE dobby)
+        target_include_directories(axiom_unpin PRIVATE third_party/dobby/include)
     endif()
 
     target_compile_options(axiom_unpin PRIVATE
@@ -160,4 +187,48 @@ if(ANDROID)
         -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/zygisk.map.txt
         -static-libstdc++
     )
+
+    if(AXIOM_BUILD_ANDROID_TEST_LIB)
+        # Standalone JNI test harness for verifying Phase 2 LSPlant ART hooks on Android 12 & 17 emulators.
+        # Built only for netlab androidTest, never bundled into the main AxiomCap APK.
+        add_library(axiom_java_test SHARED
+            src/native_hooks.cpp
+            src/java_hooks.cpp
+            tests/android_java_hooks_jni.cpp
+        )
+        target_include_directories(axiom_java_test PRIVATE
+            include
+            src
+            third_party/lsplant/include
+            ${AXIOM_GENERATED_DIR}
+        )
+        target_link_libraries(axiom_java_test PRIVATE
+            axiom_core
+            axiom_bhook
+            axiom_xdl
+            log
+            dl
+            z
+        )
+        if(USE_SHADOWHOOK)
+            target_link_libraries(axiom_java_test PRIVATE axiom_shadowhook)
+        endif()
+        if(USE_DOBBY)
+            target_link_libraries(axiom_java_test PRIVATE dobby)
+            target_include_directories(axiom_java_test PRIVATE third_party/dobby/include)
+        endif()
+        target_compile_options(axiom_java_test PRIVATE
+            -Os
+            -Wall -Wextra -Werror
+            -fvisibility=hidden
+            -ffunction-sections -fdata-sections
+            -fno-exceptions -fno-rtti
+        )
+        target_link_options(axiom_java_test PRIVATE
+            -Wl,-z,max-page-size=16384
+            -Wl,--gc-sections
+            -Wl,--exclude-libs,ALL
+            -static-libstdc++
+        )
+    endif()
 endif()

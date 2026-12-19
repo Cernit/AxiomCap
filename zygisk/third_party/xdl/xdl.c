@@ -850,6 +850,66 @@ void *xdl_dsym(void *handle, const char *symbol, size_t *symbol_size) {
   return NULL;
 }
 
+void *xdl_dsym_prefix(void *handle, const char *symbol_prefix, size_t *symbol_size) {
+  if (NULL == handle || NULL == symbol_prefix) return NULL;
+  if (NULL != symbol_size) *symbol_size = 0;
+
+  xdl_t *self = (xdl_t *)handle;
+  size_t prefix_len = strlen(symbol_prefix);
+  if (0 == prefix_len) return NULL;
+
+  // Check .dynsym first for exported symbols whose name starts with symbol_prefix.
+  xdl_ensure_dynsym_loaded(self);
+  if (NULL != self->dynsym && NULL != self->dynstr) {
+    if (self->gnu_hash.buckets_cnt > 0 && NULL != self->gnu_hash.buckets && NULL != self->gnu_hash.chains) {
+      for (uint32_t b = 0; b < self->gnu_hash.buckets_cnt; b++) {
+        uint32_t idx = self->gnu_hash.buckets[b];
+        if (idx < self->gnu_hash.symoffset) continue;
+        while (true) {
+          ElfW(Sym) *sym = self->dynsym + idx;
+          if (sym->st_name < self->dynstr_sz && XDL_DYNSYM_IS_EXPORT_SYM(sym->st_shndx)) {
+            const char *name = self->dynstr + sym->st_name;
+            if (0 == strncmp(name, symbol_prefix, prefix_len)) {
+              return xdl_resolve_symbol_address(self, sym, symbol_size);
+            }
+          }
+          if (0 != (self->gnu_hash.chains[idx - self->gnu_hash.symoffset] & 1U)) break;
+          idx++;
+        }
+      }
+    } else if (self->sysv_hash.chains_cnt > 0) {
+      for (uint32_t i = 0; i < self->sysv_hash.chains_cnt; i++) {
+        ElfW(Sym) *sym = self->dynsym + i;
+        if (!XDL_DYNSYM_IS_EXPORT_SYM(sym->st_shndx)) continue;
+        if (sym->st_name >= self->dynstr_sz) continue;
+        if (0 == strncmp(self->dynstr + sym->st_name, symbol_prefix, prefix_len)) {
+          return xdl_resolve_symbol_address(self, sym, symbol_size);
+        }
+      }
+    }
+  }
+
+  // Load .symtab (and .gnu_debugdata) only once and search by prefix.
+  xdl_ensure_symtab_loaded(self);
+  if (NULL == self->symtab) return NULL;
+
+  for (size_t i = 0; i < self->symtab_cnt; i++) {
+    ElfW(Sym) *sym = self->symtab + i;
+
+    if (!XDL_SYMTAB_IS_EXPORT_SYM(sym->st_shndx)) continue;
+    if (sym->st_name >= self->strtab_sz) continue;
+    const char *name = self->strtab + sym->st_name;
+    if (!xdl_dsym_is_match(name, symbol_prefix, prefix_len) &&
+        0 != strncmp(name, symbol_prefix, prefix_len)) {
+      continue;
+    }
+
+    return xdl_resolve_symbol_address(self, sym, symbol_size);
+  }
+
+  return NULL;
+}
+
 static bool xdl_elf_is_match(uintptr_t load_bias, const ElfW(Phdr) *dlpi_phdr, ElfW(Half) dlpi_phnum,
                              uintptr_t addr) {
   if (addr < load_bias) return false;
