@@ -5,8 +5,10 @@ plugins {
 
 val nativeDir = layout.buildDirectory.dir("generated/engine")
 val tunAssets = layout.buildDirectory.dir("generated/tunAssets")
+val zygiskAssets = layout.buildDirectory.dir("generated/zygiskAssets")
 val sdk = androidComponents.sdkComponents.sdkDirectory
 val abis = providers.gradleProperty("axiom.abis").orElse("arm64-v8a,x86_64")
+val zygisk32 = providers.gradleProperty("axiom.zygisk32").orElse("true")
 val buildEngine =
     tasks.register<Exec>("buildEngine") {
         workingDir(rootProject.file("engine"))
@@ -20,6 +22,21 @@ val buildEngine =
         outputs.dir(nativeDir)
         outputs.dir(tunAssets)
         commandLine("bash", "build.sh", sdk.get().asFile, nativeDir.get().asFile, abis.get(), tunAssets.get().asFile)
+    }
+
+val buildZygisk =
+    tasks.register<Exec>("buildZygisk") {
+        workingDir(rootProject.file("zygisk"))
+        inputs.files(
+            fileTree(workingDir) {
+                include("CMakeLists.txt", "build.sh", "zygisk.map.txt", "include/**", "src/**", "third_party/**")
+                exclude("build/**")
+            }
+        )
+        inputs.property("abis", abis)
+        inputs.property("zygisk32", zygisk32)
+        outputs.dir(zygiskAssets)
+        commandLine("bash", "build.sh", sdk.get().asFile, zygiskAssets.get().asFile, abis.get(), zygisk32.get())
     }
 
 android {
@@ -42,15 +59,17 @@ android {
     }
     buildFeatures { compose = true }
     sourceSets["main"].assets.directories.add(tunAssets.get().asFile.path)
+    sourceSets["main"].assets.directories.add(zygiskAssets.get().asFile.path)
     sourceSets["main"].jniLibs.directories.add(nativeDir.get().asFile.path)
 }
 
-tasks.named("preBuild") { dependsOn(buildEngine) }
+tasks.named("preBuild") { dependsOn(buildEngine, buildZygisk) }
 
 dependencies {
     implementation("androidx.activity:activity-compose:1.8.2")
     implementation("androidx.compose.material3:material3:1.4.0")
     implementation("androidx.compose.ui:ui:1.10.4")
+    testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")

@@ -64,6 +64,28 @@ internal data class CertificateStatus(val ca: DebugCa?, val location: CaLocation
     }
 }
 
+internal fun interface ZygiskPayloadProvider {
+    fun payloads(): Map<String, ByteArray>
+}
+
+internal class BundledZygiskPayloadProvider(private val context: Context) : ZygiskPayloadProvider {
+    override fun payloads(): Map<String, ByteArray> {
+        val entries = context.assets.list("zygisk-unpin").orEmpty()
+            .filter { it in SUPPORTED_ZYGISK_FILES }
+            .sorted()
+        check(entries.isNotEmpty()) { "缺少 Zygisk 模块组件" }
+        return linkedMapOf<String, ByteArray>().apply {
+            for (name in entries) {
+                put(name, context.assets.open("zygisk-unpin/$name").use { it.readBytes() })
+            }
+        }
+    }
+
+    companion object {
+        private val SUPPORTED_ZYGISK_FILES = setOf("arm64-v8a.so", "x86_64.so", "armeabi-v7a.so")
+    }
+}
+
 internal class DebugCa(val certificate: X509Certificate) {
     val fingerprint = certificate.encoded.sha256()
 
@@ -124,7 +146,10 @@ internal class DebugCa(val certificate: X509Certificate) {
         return "-----BEGIN CERTIFICATE-----\n$body\n-----END CERTIFICATE-----\n".toByteArray()
     }
 
-    fun module(context: Context): ByteArray {
+    fun module(
+        context: Context,
+        provider: ZygiskPayloadProvider = BundledZygiskPayloadProvider(context),
+    ): ByteArray {
         certificate.checkValidity()
         val description =
             context
@@ -134,14 +159,17 @@ internal class DebugCa(val certificate: X509Certificate) {
         val props =
             """
             id=axiomcap_ca
-            name=AxiomCap HTTPS CA
-            version=1.0
-            versionCode=1
+            name=AxiomCap HTTPS & SSL Unpinning
+            version=$AXIOM_MODULE_VERSION
+            versionCode=$AXIOM_MODULE_VERSION_CODE
             author=AxiomCap
             description=$description
         """
                 .trimIndent() + "\n"
-        val script = context.assets.open("ca/install-ca.sh").use { it.readBytes() }
+        val installScript = context.assets.open("ca/install-ca.sh").use { it.readBytes() }
+        val uninstallScript = context.assets.open("ca/uninstall-module.sh").use { it.readBytes() }
+        val zygiskPayloads = provider.payloads()
+        check(zygiskPayloads.isNotEmpty()) { "缺少 Zygisk 模块组件" }
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
             fun add(name: String, bytes: ByteArray) {
@@ -151,13 +179,21 @@ internal class DebugCa(val certificate: X509Certificate) {
             }
             add("module.prop", props.toByteArray(Charsets.UTF_8))
             add("ca/$subjectHash.0", pem())
-            add("post-fs-data.sh", script)
-            add("service.sh", script)
+            add("ca/ca_bundled.der", certificate.encoded)
+            add("post-fs-data.sh", installScript)
+            add("service.sh", installScript)
+            add("uninstall.sh", uninstallScript)
+            for ((file, bytes) in zygiskPayloads.toSortedMap()) {
+                require(file.matches(Regex("[a-z0-9_-]+\\.so"))) { "无效的模块组件名：$file" }
+                add("zygisk/$file", bytes)
+            }
         }
         return output.toByteArray()
     }
 
     companion object {
+        const val AXIOM_MODULE_VERSION = "2.0.0"
+        const val AXIOM_MODULE_VERSION_CODE = 200
         private const val STORE = "AndroidKeyStore"
         private const val ALIAS = "dev.axiomcap.debug.ca"
 

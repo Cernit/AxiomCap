@@ -36,6 +36,7 @@ private class Group(val target: Target, val scene: Scene, val output: MutableLis
     fun http(
         title: String, method: String, path: String, hint: String, body: RequestBody? = null,
         status: Int = 200, type: String? = null, h2c: Boolean = false,
+        pinning: PinningMode = PinningMode.NONE,
         configure: Request.Builder.() -> Unit = {},
     ) {
         val request = Request.Builder().url(target.base.trimEnd('/') + path).method(method, body)
@@ -43,7 +44,7 @@ private class Group(val target: Target, val scene: Scene, val output: MutableLis
         val acceptance = target == Target.Acceptance
         output.add(HttpSample(title, request, waitForBreakpoints = acceptance, scene = scene, hint = hint,
             expectedCode = status.takeIf { target.echo || acceptance },
-            expectedType = type.takeIf { target.echo || acceptance }, h2c = h2c))
+            expectedType = type.takeIf { target.echo || acceptance }, h2c = h2c, pinning = pinning))
     }
 }
 
@@ -105,6 +106,7 @@ fun samples(target: Target): List<Sample> = buildList {
         http("服务错误 · 500", "GET", "/status/500", "在异常筛选中定位服务端错误。", status = 500)
     }
     if (target.echo) group(Scene.DNS) { dns() }
+    if (target.base.startsWith("https://")) group(Scene.Pinning) { pinning() }
 }
 
 private fun Group.basic() {
@@ -263,4 +265,33 @@ private fun Group.dns() {
         "对照 Base64URL 查询参数和二进制应答。服务端不会发起外部解析。", type = media) {
         header("Accept", media)
     }
+}
+
+private fun Group.pinning() {
+    http(
+        "NSC <pin-set> · 系统证书固定",
+        "GET",
+        "/get?pin=nsc",
+        "使用 network_security_config.xml 的 <pin-set>（host: pin-nsc.netlab.test），一期 Native 绕过应返回 200。",
+        pinning = PinningMode.NETWORK_SECURITY_CONFIG,
+    ) {
+        if (target != Target.Public) {
+            url(target.base.toHttpUrl().newBuilder().host("pin-nsc.netlab.test").encodedPath("/get")
+                .addQueryParameter("pin", "nsc").build())
+        }
+    }
+    http(
+        "自定义 X509TrustManager · 错误 Pin",
+        "GET",
+        "/get?pin=trustmanager",
+        "硬编码错误证书固定，一期经 Conscrypt 底层放行后应返回 200。",
+        pinning = PinningMode.CUSTOM_TRUST_MANAGER,
+    )
+    http(
+        "OkHttp CertificatePinner · 应用层固定",
+        "GET",
+        "/get?pin=okhttp",
+        "握手后在应用层校验固定；一期按预期被 OkHttp 拒绝，AxiomCap 诊断页应提示底层已放行、疑似应用层固定。",
+        pinning = PinningMode.OKHTTP_PINNER,
+    )
 }

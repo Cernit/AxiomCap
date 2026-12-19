@@ -2,5 +2,5 @@
 <resources>
     <string name="floating_breakpoints">%1$d 个断点待处理 ›</string>
     <string name="floating_breakpoints_description">%1$d 个断点待处理，点按前往处理</string>
-    <string name="ca_module_description">用于 AxiomCap HTTPS 抓包的系统 CA 证书</string>
+    <string name="ca_module_description">安装 AxiomCap 系统 CA 证书，并为授权调试提供按范围生效的证书固定绕过。</string>
 </resources>

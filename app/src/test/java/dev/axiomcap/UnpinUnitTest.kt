@@ -1,0 +1,181 @@
+package dev.axiomcap
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class UnpinUnitTest {
+    private val sampleSha = "a".repeat(64)
+    private val sampleB64 = "MIIBbzCCARWgAwIBAgICA+kwCgYIKoZIzj0EAwIw"
+
+    @Test
+    fun serializeProducesStrictConfigAndStripsBlocklist() {
+        val cfg = UnpinConfig(
+            enabled = true,
+            followCaptureApps = false,
+            customApps = CaptureApps(AppMode.INCLUDE, setOf("dev.netlab", "com.example.demo")),
+            mode = UnpinPolicyMode.CA_BOUND,
+            enableNative = true,
+            enableJava = true, // Must be forced to 0 in Phase 1
+            enableFlutter = true,
+            generation = 42,
+        )
+        val raw = cfg.serialize(
+            effectiveApps = cfg.customApps,
+            caSha256 = sampleSha,
+            caDerBase64 = sampleB64,
+            captureActive = true,
+            captureExpiresAtSec = 1797676920L,
+            sessionId = "550e8400-e29b-41d4-a716-446655440000",
+        )
+        val lines = raw.lines().filter { it.isNotEmpty() }
+        assertTrue("version=1" in lines)
+        assertTrue("generation=42" in lines)
+        assertTrue("enabled=1" in lines)
+        assertTrue("capture_active=1" in lines)
+        assertTrue("capture_expires_at=1797676920" in lines)
+        assertTrue("mode=ca_bound" in lines)
+        assertTrue("enable_native=1" in lines)
+        assertTrue("enable_java=0" in lines)
+        assertTrue("enable_flutter=1" in lines)
+        assertTrue("ca_sha256=$sampleSha" in lines)
+        assertTrue("ca_der_b64=$sampleB64" in lines)
+        assertTrue("scope=include" in lines)
+        assertTrue("package=com.example.demo" in lines)
+        assertTrue("package=dev.netlab" in lines)
+    }
+
+    @Test
+    fun serializeRejectsMissingCaForCaBoundAndSanitizesSessionId() {
+        val cfg = UnpinConfig(enabled = true, mode = UnpinPolicyMode.CA_BOUND, generation = 1)
+        assertThrows(IllegalArgumentException::class.java) {
+            cfg.serialize(CaptureApps.All, null, null, false, 0, "abc")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            cfg.serialize(CaptureApps.All, "bad-sha", sampleB64, false, 0, "abc")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            cfg.serialize(CaptureApps.All, sampleSha, "not!valid!b64", false, 0, "abc")
+        }
+        // Session ID injection characters must be stripped
+        val out = cfg.serialize(CaptureApps.All, sampleSha, sampleB64, false, 0, "abc;rm -rf /\n")
+        assertTrue(out.contains("session_id=abcrm-rf\n"))
+        assertFalse(out.contains(";"))
+    }
+
+    @Test
+    fun packageAndRestartValidationBlocksInjectionAndProtectedPackages() {
+        assertTrue(UnpinConfig.isValidPackage("dev.netlab"))
+        assertTrue(UnpinConfig.isValidPackage("com.example_1.app_2"))
+        assertFalse(UnpinConfig.isValidPackage("single"))
+        assertFalse(UnpinConfig.isValidPackage("dev.netlab;id"))
+        assertFalse(UnpinConfig.isValidPackage("dev.netlab\npackage=evil.app"))
+        assertFalse(UnpinConfig.isValidPackage("1bad.pkg"))
+        assertFalse(UnpinConfig.isValidPackage("a." + "b".repeat(130)))
+
+        assertTrue(UnpinConfig.isAllowedRestartTarget("dev.netlab"))
+        for (blocked in UnpinConfig.BLOCKLIST) {
+            assertFalse("Blocklisted $blocked must not be restartable", UnpinConfig.isAllowedRestartTarget(blocked))
+        }
+    }
+
+    @Test
+    fun statusParserDetectsAllStatesBreakersAndStalePids() {
+        val notInstalled = UnpinStatus.parse("BEGIN_META\nmodule_installed=0\nEND_META\nOK\n")
+        assertEquals(UnpinModuleState.NOT_INSTALLED, notInstalled.state)
+
+        val outdated = UnpinStatus.parse(
+            """
+            BEGIN_META
+            module_installed=1
+            module_disabled=0
+            prop_version=1.0
+            prop_versionCode=1
+            has_zygisk_dir=0
+            END_META
+            OK
+            """.trimIndent()
+        )
+        assertEquals(UnpinModuleState.OUTDATED, outdated.state)
+
+        val caOnly = UnpinStatus.parse(
+            """
+            BEGIN_META
+            module_installed=1
+            module_disabled=0
+            prop_version=2.0.0
+            prop_versionCode=200
+            has_zygisk_dir=1
+            zygisk_hint=0
+            current_boot_id=boot-1
+            END_META
+            BEGIN_MODULE_STATE
+            module_version_code=200
+            ca_mounted=1
+            ca_store_path=/apex/com.android.conscrypt/cacerts
+            END_MODULE_STATE
+            OK
+            """.trimIndent()
+        )
+        assertEquals(UnpinModuleState.CA_ONLY, caOnly.state)
+        assertTrue(caOnly.caMounted)
+
+        val ready = UnpinStatus.parse(
+            """
+            BEGIN_META
+            module_installed=1
+            module_disabled=0
+            prop_version=2.0.0
+            prop_versionCode=200
+            has_zygisk_dir=1
+            zygisk_hint=1
+            current_boot_id=boot-1
+            END_META
+            BEGIN_STATUS
+            version=1
+            module_version_code=200
+            zygisk_alive=1
+            boot_id=boot-1
+            config_generation=7
+            total_native_bypass=5
+            total_flutter_bypass=2
+            total_java_bypass=0
+            total_ca_mismatch=1
+            total_flutter_miss=0
+            proc=dev.netlab|1234|7|1|0|1|0|5|2|0|1|0|1797676800
+            proc=com.old.app|4321|4|1|0|0|0|0|0|0|0|0|1797676700
+            END_STATUS
+            BEGIN_BREAKER
+            com.crash.app|2|1797676790|1|init_crash
+            END_BREAKER
+            BEGIN_CONFIG_META
+            generation=7
+            ca_sha256=$sampleSha
+            END_CONFIG_META
+            BEGIN_PIDS
+            dev.netlab=1234
+            com.old.app=4321
+            com.fresh.unhooked=9999
+            END_PIDS
+            OK
+            """.trimIndent()
+        )
+        assertEquals(UnpinModuleState.READY, ready.state)
+        assertTrue(ready.zygiskAlive)
+        assertEquals(5L, ready.totalNativeBypass)
+        assertEquals(2L, ready.totalFlutterBypass)
+        assertEquals(7L, ready.totalBypassHits)
+        assertEquals(1, ready.trippedBreakers.size)
+        assertEquals("com.crash.app", ready.trippedBreakers.single().pkg)
+        assertEquals(
+            listOf("com.fresh.unhooked", "com.old.app"),
+            ready.staleRunningPackages(setOf("dev.netlab", "com.old.app", "com.fresh.unhooked"), 7L, true),
+        )
+    }
+
+    @Test
+    fun httpsFeatureMatchesPinningAndZygiskSearchTerms() {
+        for (q in listOf("ssl pinning", "证书固定", "绕过", "unpin", "zygisk", "magisk", "kernelsu")) {
+            assertTrue("Query '$q' should find Feature.HTTPS", Feature.HTTPS in findFeatures(q))
+        }
+    }
+}

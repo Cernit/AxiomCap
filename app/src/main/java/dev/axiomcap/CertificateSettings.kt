@@ -3,9 +3,11 @@ package dev.axiomcap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -31,18 +33,44 @@ private fun CertificateSettings(app: CapApp) {
     var saving by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<Result<String>?>(null) }
+    var confirmEnable by remember { mutableStateOf(false) }
+    var confirmPermissive by remember { mutableStateOf(false) }
+    var pickingScope by remember { mutableStateOf(false) }
+
+    val unpin = app.unpin
+    val captureApps = app.methodSetup.apps
+    val effectiveApps = unpin.config.effectiveApps(captureApps)
+
     fun recheck() {
         if (checking) return
         checking = true
         app.work {
             try {
                 app.refreshCertificate()
+                unpin.probeStatus(effectiveApps.packages)
             } finally {
                 checking = false
             }
         }
     }
     LaunchedEffect(Unit) { recheck() }
+
+    fun saveUnpin(next: UnpinConfig) {
+        app.work {
+            val res = unpin.updateAndSync(
+                next = next,
+                ca = app.certificate?.ca,
+                captureApps = captureApps,
+                captureActive = app.debug && app.captureSetup.capabilities.controlsTraffic,
+                sessionId = app.session,
+            )
+            if (res.isSuccess) {
+                unpin.probeStatus(next.effectiveApps(captureApps).packages)
+            } else {
+                app.message = res.exceptionOrNull()?.message ?: "同步绕过配置失败"
+            }
+        }
+    }
 
     fun export(uri: Uri?, module: Boolean) {
         if (uri == null) return
@@ -56,7 +84,9 @@ private fun CertificateSettings(app: CapApp) {
                             .use { it.write(bytes) }
                     }
                 }
-                result = Result.success(if (module) "已导出模块。" else "已导出公开证书。")
+                result = Result.success(
+                    if (module) "已导出一体化模块（v${DebugCa.AXIOM_MODULE_VERSION}）。" else "已导出公开证书。"
+                )
             } catch (ex: Exception) {
                 result = Result.failure(ex)
             } finally {
@@ -86,11 +116,279 @@ private fun CertificateSettings(app: CapApp) {
         crt.launch("axiomcap-ca.crt")
     }
     Note("在系统设置中将 .crt 安装为 CA 证书。部分应用不信任用户证书，或使用了证书固定，可能无法建立连接。")
-    Act("导出 Magisk / KernelSU 模块", Modifier.gutter().fillMaxWidth(), Style.Alt, !saving) {
-        zip.launch("axiomcap-ca.zip")
-    }
-    Note("安装模块后，重启设备即可。")
+    DividerLine()
+    UnpinModuleSection(
+        status = unpin.status,
+        config = unpin.config,
+        captureApps = captureApps,
+        checking = checking || unpin.checking,
+        saving = saving,
+        syncIssue = unpin.syncIssue,
+        onExportModule = { zip.launch("axiomcap-module.zip") },
+        onRecheck = ::recheck,
+        onToggleEnabled = { enable ->
+            if (enable) confirmEnable = true else saveUnpin(unpin.config.copy(enabled = false))
+        },
+        onToggleFollowCapture = { follow ->
+            saveUnpin(unpin.config.copy(followCaptureApps = follow))
+        },
+        onPickCustomScope = { pickingScope = true },
+        onSelectMode = { mode ->
+            if (mode == UnpinPolicyMode.PERMISSIVE && unpin.config.mode != UnpinPolicyMode.PERMISSIVE) {
+                confirmPermissive = true
+            } else {
+                saveUnpin(unpin.config.copy(mode = mode))
+            }
+        },
+        onToggleNative = { saveUnpin(unpin.config.copy(enableNative = it)) },
+        onToggleFlutter = { saveUnpin(unpin.config.copy(enableFlutter = it)) },
+        onRestartPackage = { pkg ->
+            app.work {
+                val r = unpin.restartApp(pkg)
+                if (r.isSuccess) {
+                    app.message = "已停止 $pkg，重新打开即可加载最新配置"
+                    unpin.probeStatus(effectiveApps.packages)
+                } else {
+                    app.message = r.exceptionOrNull()?.message ?: "重启应用失败"
+                }
+            }
+        },
+        onResetBreaker = { target ->
+            app.work {
+                val r = unpin.resetBreaker(target)
+                if (r.isSuccess) {
+                    app.message = if (target == "ALL") "已重置全部熔断记录" else "已重置 $target 的熔断状态"
+                    unpin.probeStatus(effectiveApps.packages)
+                } else {
+                    app.message = r.exceptionOrNull()?.message ?: "重置熔断失败"
+                }
+            }
+        },
+    )
     Gap(6)
+
+    if (confirmEnable) {
+        val scopeLabel = effectiveApps.summary
+        Confirm(
+            title = "开启证书固定绕过？",
+            detail = "仅对已授权测试的应用（当前范围：$scopeLabel）生效。默认仅在服务端证书由本机 AxiomCap 抓包证书密码学签发时放行，不弱化其他连接校验。目标应用需在开启后重新启动。",
+            yes = "确认开启",
+            close = { confirmEnable = false },
+        ) {
+            saveUnpin(unpin.config.copy(enabled = true))
+        }
+    }
+
+    if (confirmPermissive) {
+        Confirm(
+            title = "启用宽容模式？",
+            detail = "宽容模式仅在 AxiomCap 正在抓包期间临时放宽目标应用的底层证书校验，用于排查特殊证书链问题；停止抓包后自动失效。请仅在可信测试网络和授权应用中使用。",
+            yes = "确认启用",
+            close = { confirmPermissive = false },
+        ) {
+            saveUnpin(unpin.config.copy(mode = UnpinPolicyMode.PERMISSIVE))
+        }
+    }
+
+    if (pickingScope) {
+        UnpinTargetPicker(
+            app = app,
+            initial = unpin.config.customApps,
+            close = { pickingScope = false },
+        ) { picked ->
+            saveUnpin(unpin.config.copy(followCaptureApps = false, customApps = picked))
+        }
+    }
+}
+
+@Composable
+internal fun UnpinModuleSection(
+    status: UnpinStatus?,
+    config: UnpinConfig,
+    captureApps: CaptureApps,
+    checking: Boolean,
+    saving: Boolean,
+    syncIssue: String,
+    onExportModule: () -> Unit,
+    onRecheck: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onToggleFollowCapture: (Boolean) -> Unit,
+    onPickCustomScope: () -> Unit,
+    onSelectMode: (UnpinPolicyMode) -> Unit,
+    onToggleNative: (Boolean) -> Unit,
+    onToggleFlutter: (Boolean) -> Unit,
+    onRestartPackage: (String) -> Unit,
+    onResetBreaker: (String) -> Unit,
+) {
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    val state = status?.state ?: UnpinModuleState.NO_ROOT
+    val versionText = status?.installedVersion?.ifBlank { "2.0" } ?: "2.0"
+
+    Section("Root 模块（系统证书 + 证书固定绕过）") {
+        if (state != UnpinModuleState.NO_ROOT) Link("重新检测", click = onRecheck)
+    }
+
+    when {
+        checking && status == null -> Note("正在检测 Root 与 Zygisk 模块状态…")
+        state == UnpinModuleState.NO_ROOT -> {
+            Note("安装一体化 Magisk / KernelSU / APatch 模块后，重启一次设备即可同时安装系统 CA 并按需启用证书固定绕过。")
+        }
+        state == UnpinModuleState.NOT_INSTALLED -> {
+            Notice(
+                text = "未检测到模块。导出 axiomcap-module.zip 并在 Magisk / KernelSU / APatch 中刷入后重启一次设备。",
+                tone = Tone.NEUTRAL,
+                icon = Glyph.Package,
+            )
+        }
+        state == UnpinModuleState.CA_ONLY -> {
+            Notice(
+                text = "仅系统证书生效（未检测到 Zygisk）。若需绕过证书固定，请在 Root 管理器开启 Zygisk（或安装 ZygiskNext / ReZygisk）后重启设备。",
+                tone = Tone.GOLD,
+                icon = Glyph.ShieldAlert,
+            )
+        }
+        state == UnpinModuleState.OUTDATED -> {
+            val oldVer = status?.installedVersion?.ifBlank { "v1.0" } ?: "v1.0"
+            Notice(
+                text = "模块版本较旧（$oldVer → v${DebugCa.AXIOM_MODULE_VERSION}）。重新导出 axiomcap-module.zip 覆盖刷入并重启即可无缝升级。",
+                tone = Tone.GOLD,
+                icon = Glyph.Upload,
+            )
+        }
+        state == UnpinModuleState.READY -> {
+            Notice(
+                text = "模块已就绪 · $versionText" + if (status?.zygiskAlive == true) "（Zygisk 已连接）" else "（等待目标应用启动）",
+                tone = Tone.GREEN,
+                icon = Glyph.ShieldCheck,
+            )
+        }
+    }
+
+    if (syncIssue.isNotBlank()) Note(syncIssue, true)
+
+    if (state == UnpinModuleState.READY) {
+        val effective = config.effectiveApps(captureApps)
+        val stalePkgs = status?.staleRunningPackages(
+            targetPackages = effective.packages,
+            currentGen = maxOf(config.generation, status.configGeneration),
+            enabled = config.enabled,
+        ).orEmpty()
+
+        HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 56.dp)) {
+            Column(Modifier.weight(1f)) {
+                Label("绕过证书固定", size = 15, bold = true)
+                Gap(2)
+                Label(
+                    if (config.enabled) "已开启 · ${config.mode.label}" else "默认关闭，未选中应用零残留卸载",
+                    size = 13,
+                    color = Muted,
+                )
+            }
+            Toggle(config.enabled, "绕过证书固定", enabled = !saving, change = onToggleEnabled)
+        }
+        DividerLine()
+
+        if (config.enabled) {
+            Section("作用范围", effective.summary)
+            Box(Modifier.gutter()) {
+                Segments(
+                    listOf("跟随当前抓包目标", "自定义应用范围"),
+                    if (config.followCaptureApps) 0 else 1,
+                ) { idx ->
+                    if (idx == 0) onToggleFollowCapture(true) else onPickCustomScope()
+                }
+            }
+            if (!config.followCaptureApps) {
+                InfoRow("自定义范围", config.customApps.summary, color = Active, click = onPickCustomScope)
+            }
+            if (effective.mode == AppMode.INCLUDE && effective.packages.isEmpty()) {
+                Note("当前指定应用为空，不会对任何应用生效。", true)
+            }
+
+            if (stalePkgs.isNotEmpty()) {
+                val firstPkg = stalePkgs.first()
+                Notice(
+                    text = "目标应用需要重启后生效（${stalePkgs.joinToString("、")} 在开启前已启动）。",
+                    tone = Tone.GOLD,
+                    icon = Glyph.ListRestart,
+                )
+                Act(
+                    if (stalePkgs.size == 1) "重启目标应用（$firstPkg）" else "重启目标应用（$firstPkg 等 ${stalePkgs.size} 个）",
+                    Modifier.gutter().fillMaxWidth(),
+                    Style.Alt,
+                    icon = Glyph.RotateCcw,
+                ) { onRestartPackage(firstPkg) }
+                Gap(6)
+            }
+
+            val tripped = status?.trippedBreakers.orEmpty()
+            if (tripped.isNotEmpty()) {
+                for (entry in tripped) {
+                    Notice(
+                        text = "已自动熔断跳过 ${entry.pkg}（${entry.reasonLabel}），以防止应用闪退。",
+                        tone = Tone.RED,
+                        icon = Glyph.ShieldAlert,
+                    )
+                    InfoRow("重置熔断 · ${entry.pkg}", "重置", color = Active) {
+                        onResetBreaker(entry.pkg)
+                    }
+                }
+            }
+
+            HLine(
+                Modifier.fillMaxWidth().clickable { showAdvanced = !showAdvanced }.gutter().heightIn(min = 50.dp)
+            ) {
+                Label("高级选项", Modifier.weight(1f), 14, Body)
+                IconLine(if (showAdvanced) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
+            }
+            if (showAdvanced) {
+                Section("放行策略")
+                Box(Modifier.gutter()) {
+                    Segments(
+                        listOf("仅放行本机证书", "宽容模式"),
+                        if (config.mode == UnpinPolicyMode.CA_BOUND) 0 else 1,
+                    ) { idx ->
+                        onSelectMode(if (idx == 0) UnpinPolicyMode.CA_BOUND else UnpinPolicyMode.PERMISSIVE)
+                    }
+                }
+                Note(
+                    if (config.mode == UnpinPolicyMode.CA_BOUND)
+                        "使用 ECDSA P-256 密码学验签叶子证书确由本机抓包证书签发才放行，停止抓包后公网证书校验完全不受影响。"
+                    else
+                        "宽容模式仅在 AxiomCap 抓包租约有效期间临时生效，用于排查特殊握手问题。",
+                    warning = config.mode == UnpinPolicyMode.PERMISSIVE,
+                )
+                HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Label("底层绕过（BoringSSL / OpenSSL / Cronet）", size = 14)
+                        Label("覆盖系统 Conscrypt、NetworkSecurityConfig 及常见原生 TLS 库", size = 12, color = Muted)
+                    }
+                    Toggle(config.enableNative, "底层绕过", change = onToggleNative)
+                }
+                DividerLine()
+                HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Label("Flutter 绕过（libflutter.so）", size = 14)
+                        Label("仅在唯一匹配特征且抓包进行中时放行，遇兼容问题可单独关闭", size = 12, color = Muted)
+                    }
+                    Toggle(config.enableFlutter, "Flutter 绕过", change = onToggleFlutter)
+                }
+                DividerLine()
+                InfoRow("应用层绕过（OkHttp / TrustManager）", "二期提供", color = Muted)
+                if (tripped.isNotEmpty()) {
+                    InfoRow("熔断记录", "重置全部（${tripped.size}）", color = Active) {
+                        onResetBreaker("ALL")
+                    }
+                }
+            }
+        }
+        Gap(8)
+    }
+
+    Act("导出 Magisk / KernelSU 模块", Modifier.gutter().fillMaxWidth(), Style.Alt, !saving) {
+        onExportModule()
+    }
+    Note("导出 axiomcap-module.zip，在 Magisk / KernelSU / APatch 安装并重启设备即可。后续切换目标应用或更新证书无需重刷模块。")
 }
 
 @Composable

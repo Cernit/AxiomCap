@@ -6,6 +6,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.time.ZoneOffset
@@ -36,19 +38,62 @@ class CertificateTest {
         }
         // Checked independently with openssl x509 -subject_hash_old.
         val name = "ca/2a0e98f0.0"
-        assertEquals(setOf("module.prop", name, "post-fs-data.sh", "service.sh"), files.keys)
+        val expectedBase = setOf(
+            "module.prop",
+            name,
+            "ca/ca_bundled.der",
+            "post-fs-data.sh",
+            "service.sh",
+            "uninstall.sh",
+        )
+        assertTrue(files.keys.containsAll(expectedBase))
+        val zygiskEntries = files.keys.filter { it.startsWith("zygisk/") && it.endsWith(".so") }.toSet()
+        assertTrue(zygiskEntries.contains("zygisk/arm64-v8a.so"))
+        assertTrue(zygiskEntries.contains("zygisk/x86_64.so"))
+        assertEquals(expectedBase + zygiskEntries, files.keys)
         assertArrayEquals(ca.pem(), files.getValue(name))
+        assertArrayEquals(ca.certificate.encoded, files.getValue("ca/ca_bundled.der"))
         assertArrayEquals(DebugCa.export { it.pem() }, files.getValue(name))
         assertFalse(files.values.any { String(it).contains("PRIVATE KEY") })
         val props = String(files.getValue("module.prop"), Charsets.UTF_8)
         val description = ui.activity.getString(R.string.ca_module_description)
         assertTrue(props.startsWith("id=axiomcap_ca\n"))
+        assertTrue(props.contains("\nversion=${DebugCa.AXIOM_MODULE_VERSION}\n"))
+        assertTrue(props.contains("\nversionCode=${DebugCa.AXIOM_MODULE_VERSION_CODE}\n"))
         assertTrue(props.contains("\ndescription=$description\n"))
         assertFalse(props.contains("Remove after testing"))
         assertFalse(props.contains('\r'))
+        // Verify 16 KiB ELF64 PT_LOAD alignment on bundled 64-bit Zygisk .so payloads.
+        for (abiSo in listOf("zygisk/arm64-v8a.so", "zygisk/x86_64.so")) {
+            assertElf64PageAligned16k(files.getValue(abiSo), abiSo)
+        }
         ca.certificate.verify(ca.certificate.publicKey)
         assertEquals(0, ca.certificate.basicConstraints)
         assertNotEquals(CaLocation.UNKNOWN, ca.deviceLocation())
+    }
+
+    private fun assertElf64PageAligned16k(bytes: ByteArray, label: String) {
+        assertTrue("$label too small", bytes.size >= 64)
+        assertEquals(0x7f.toByte(), bytes[0])
+        assertEquals('E'.code.toByte(), bytes[1])
+        assertEquals('L'.code.toByte(), bytes[2])
+        assertEquals('F'.code.toByte(), bytes[3])
+        assertEquals("Expected ELFCLASS64 for $label", 2.toByte(), bytes[4])
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val phoff = buf.getLong(32).toInt()
+        val phentsize = buf.getShort(54).toInt() and 0xFFFF
+        val phnum = buf.getShort(56).toInt() and 0xFFFF
+        var loadCount = 0
+        for (i in 0 until phnum) {
+            val off = phoff + i * phentsize
+            val pType = buf.getInt(off)
+            if (pType == 1) { // PT_LOAD
+                val pAlign = buf.getLong(off + 48)
+                assertTrue("$label PT_LOAD #$i align=$pAlign < 16384", pAlign >= 16384L)
+                loadCount++
+            }
+        }
+        assertTrue("$label had no PT_LOAD segments", loadCount > 0)
     }
 
     @Test
@@ -106,7 +151,6 @@ class CertificateTest {
             }
             ui.onNodeWithContentDescription("测试域名，留空关闭").assertDoesNotExist()
             ui.onNodeWithText("导出 Magisk / KernelSU 模块").assertIsEnabled()
-            ui.onNodeWithText("安装模块后，重启设备即可。").assertExists()
             ui.onNodeWithText("导出抓包证书").assertIsEnabled()
             ui.onNodeWithText("重新检测").performClick()
             val location = ca?.deviceLocation() ?: CaLocation.ABSENT

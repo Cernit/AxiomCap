@@ -196,6 +196,7 @@ class CapApp : Application() {
     var mode by mutableStateOf("off")
     private var captureBackend by mutableStateOf("vpn")
     internal val collector by lazy { CollectorPackage(this) }
+    internal val unpin by lazy { UnpinManager(this) }
     private var autoObserver by mutableStateOf(true)
     private var observerPort by mutableIntStateOf(28257)
     internal var skippedEvents by mutableIntStateOf(0)
@@ -461,6 +462,7 @@ class CapApp : Application() {
         scripts = readScripts()
         savedOrder = readRewriteOrder()
         plugins.initialize()
+        unpin.initialize()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
         captureApps = CaptureApps.read(prefs)
         appGroups = AppGroup.read(prefs)
@@ -526,11 +528,31 @@ class CapApp : Application() {
             putInt("observerPort", observerPort)
             putBoolean("autoObserver", autoObserver)
         }
+        if (unpin.config.enabled && unpin.config.followCaptureApps) {
+            work {
+                unpin.syncCaptureState(
+                    ca = certificate?.ca,
+                    captureApps = captureApps,
+                    captureActive = debug && captureSetup.capabilities.controlsTraffic,
+                    sessionId = session,
+                )
+            }
+        }
     }
 
     suspend fun refreshCertificate() {
-        certificateLock.withLock {
-            certificate = withContext(Dispatchers.IO) { CertificateStatus.read() }
+        val status = certificateLock.withLock {
+            val read = withContext(Dispatchers.IO) { CertificateStatus.read() }
+            certificate = read
+            read
+        }
+        if (unpin.config.enabled && status.ca != null) {
+            unpin.syncRenewedCaIfNeeded(
+                ca = status.ca,
+                captureApps = if (debug) captureSetup.apps else setup.apps,
+                captureActive = debug && captureSetup.capabilities.controlsTraffic,
+                sessionId = session,
+            )
         }
     }
 
@@ -691,6 +713,16 @@ class CapApp : Application() {
             recordingStatus = Bridge.invoke("recordStatus").asRecordingStatus()?.takeIf { it.id == id }
             filterSession = ""
             dropped = 0
+            if (captureSetup.capabilities.controlsTraffic && unpin.config.enabled) {
+                work {
+                    unpin.syncCaptureState(
+                        ca = certificate?.ca,
+                        captureApps = captureSetup.apps,
+                        captureActive = true,
+                        sessionId = id,
+                    )
+                }
+            }
         } else {
             if (debug) endSession()
             guardBackend = Backend.from(backend).id
@@ -708,6 +740,11 @@ class CapApp : Application() {
         frozenIds = null
         floatingControlsUnavailable = false
         sessionRules = emptyList()
+        if (unpin.config.enabled) {
+            work {
+                withContext(Dispatchers.IO) { unpin.sendHeartbeatBlocking(active = false) }
+            }
+        }
         val writing = recordingStatus?.id
         if (writing != null) work {
             do {

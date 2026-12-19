@@ -41,7 +41,7 @@ internal enum class Feature(
     val aliases: String, val tone: Tone = Tone.NEUTRAL,
 ) {
     HTTPS("HTTPS 解析", Glyph.LockKeyhole, WorkspaceTab.CAPTURE, "抓包选项",
-        "证书 抓包证书 透传 ssl ca 证书安装 解密 zhengshu", Tone.GREEN),
+        "证书 抓包证书 透传 ssl ca 证书安装 解密 zhengshu ssl pinning 证书固定 绕过 unpin zygisk magisk kernelsu", Tone.GREEN),
     SEARCH("全文搜索", Glyph.Search, WorkspaceTab.CAPTURE, "搜索记录",
         "快速搜索 查找 正文 域名 路径 状态码 搜记录 搜索请求 正则表达式"),
     SELECT("多选记录", Glyph.SquareCheckBig, WorkspaceTab.CAPTURE, "多选", "批量 标记 备注"),

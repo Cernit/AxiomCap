@@ -10,10 +10,15 @@ import okio.Buffer
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.io.IOException
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -126,6 +131,32 @@ class Transport(private val client: OkHttpClient = OkHttpClient.Builder()
     private val grpcClient = client.grpc()
     private val breakpointGrpcClient = breakpointClient.grpc()
 
+    private fun pinningClient(base: OkHttpClient, mode: PinningMode, host: String): OkHttpClient =
+        when (mode) {
+            PinningMode.NONE, PinningMode.NETWORK_SECURITY_CONFIG -> base
+            PinningMode.CUSTOM_TRUST_MANAGER -> {
+                val rejectingTm = object : X509TrustManager {
+                    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                        throw CertificateException("NetLab custom X509TrustManager pin mismatch")
+                    }
+                    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+                }
+                val ctx = SSLContext.getInstance("TLS").apply {
+                    init(null, arrayOf(rejectingTm), SecureRandom())
+                }
+                base.newBuilder()
+                    .sslSocketFactory(ctx.socketFactory, rejectingTm)
+                    .build()
+            }
+            PinningMode.OKHTTP_PINNER -> {
+                val pinner = CertificatePinner.Builder()
+                    .add(host, "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                    .build()
+                base.newBuilder().certificatePinner(pinner).build()
+            }
+        }
+
     suspend fun send(sample: Sample, batchId: String? = null): Record {
         val id = UUID.randomUUID().toString().take(8)
         val time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
@@ -149,6 +180,10 @@ class Transport(private val client: OkHttpClient = OkHttpClient.Builder()
                     when {
                         sample.socket -> websocket(request)
                         sample.h2c -> http(request, if (sample.waitForBreakpoints) breakpointGrpcClient else grpcClient)
+                        sample.pinning != PinningMode.NONE -> {
+                            val base = if (sample.waitForBreakpoints) breakpointClient else client
+                            http(request, pinningClient(base, sample.pinning, request.url.host))
+                        }
                         sample.waitForBreakpoints -> http(request, breakpointClient)
                         else -> http(request, client)
                     }

@@ -60,7 +60,13 @@ class NetLabTest {
         assertTrue(public.any { it.url.startsWith("wss://") })
 
         val custom = samples(Target("https://example.test:9010/lab/", ""))
-        assertTrue(custom.all { it.url.startsWith("https://example.test:9010/lab/") })
+        val nonNsc = custom.filterNot { it is HttpSample && it.pinning == PinningMode.NETWORK_SECURITY_CONFIG }
+        assertTrue(nonNsc.all { it.url.startsWith("https://example.test:9010/lab/") })
+        assertEquals(3, custom.count { it.scene == Scene.Pinning })
+        assertEquals(
+            setOf(PinningMode.NETWORK_SECURITY_CONFIG, PinningMode.CUSTOM_TRUST_MANAGER, PinningMode.OKHTTP_PINNER),
+            custom.filterIsInstance<HttpSample>().filter { it.scene == Scene.Pinning }.map { it.pinning }.toSet(),
+        )
         assertTrue(samples(Target.Usb).all { java.net.URI(it.url).host == "127.0.0.1" })
         assertThrows(IllegalArgumentException::class.java) { samples(Target("http://test?query=1", "")) }
         assertThrows(IllegalArgumentException::class.java) { samples(Target("https://test", "http://test")) }

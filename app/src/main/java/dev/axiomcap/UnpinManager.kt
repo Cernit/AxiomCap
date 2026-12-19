@@ -1,0 +1,637 @@
+package dev.axiomcap
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+
+internal enum class UnpinPolicyMode(val wire: String, val label: String) {
+    CA_BOUND("ca_bound", "仅放行本机抓包证书（推荐）"),
+    PERMISSIVE("permissive", "宽容模式（仅限本次抓包）");
+
+    companion object {
+        fun fromWire(value: String?) = entries.firstOrNull { it.wire == value } ?: CA_BOUND
+    }
+}
+
+internal enum class UnpinModuleState {
+    NO_ROOT,
+    NOT_INSTALLED,
+    CA_ONLY,
+    OUTDATED,
+    READY,
+}
+
+internal data class BreakerRecord(
+    val pkg: String,
+    val pendingLaunches: Int,
+    val lastAttemptSec: Long,
+    val tripped: Boolean,
+    val reason: String,
+) {
+    val reasonLabel: String
+        get() = when (reason) {
+            "init_crash" -> "初始化阶段连续异常退出"
+            "flutter_scan" -> "Flutter 扫描阶段异常"
+            "ca_load" -> "证书加载异常"
+            else -> reason.ifBlank { "初始化异常" }
+        }
+}
+
+internal data class ProcUnpinStatus(
+    val pkg: String,
+    val pid: Int,
+    val generation: Long,
+    val nativeStatus: Int,
+    val javaStatus: Int,
+    val flutterStatus: Int,
+    val errorCode: Int,
+    val nativeHits: Long,
+    val flutterHits: Long,
+    val javaHits: Long,
+    val caMismatch: Long,
+    val flutterMiss: Long,
+    val lastSeenSec: Long,
+)
+
+internal data class UnpinStatus(
+    val state: UnpinModuleState = UnpinModuleState.NO_ROOT,
+    val installedVersion: String = "",
+    val installedVersionCode: Int = 0,
+    val moduleDisabled: Boolean = false,
+    val caMounted: Boolean = false,
+    val caStorePath: String = "",
+    val zygiskAlive: Boolean = false,
+    val zygiskHint: Boolean = false,
+    val bootId: String = "",
+    val statusBootId: String = "",
+    val configGeneration: Long = 0,
+    val configCaSha256: String = "",
+    val totalNativeBypass: Long = 0,
+    val totalFlutterBypass: Long = 0,
+    val totalJavaBypass: Long = 0,
+    val totalCaMismatch: Long = 0,
+    val totalFlutterMiss: Long = 0,
+    val procs: List<ProcUnpinStatus> = emptyList(),
+    val breakers: List<BreakerRecord> = emptyList(),
+    val runningPids: Map<String, List<Int>> = emptyMap(),
+    val error: String = "",
+) {
+    val trippedBreakers: List<BreakerRecord>
+        get() = breakers.filter { it.tripped }
+
+    val totalBypassHits: Long
+        get() = totalNativeBypass + totalFlutterBypass + totalJavaBypass
+
+    fun staleRunningPackages(targetPackages: Set<String>, currentGen: Long, enabled: Boolean): List<String> {
+        if (!enabled || currentGen <= 0L) return emptyList()
+        val hookedByPkg = procs.groupBy { it.pkg }
+        return targetPackages.sorted().filter { pkg ->
+            val pids = runningPids[pkg].orEmpty()
+            if (pids.isEmpty()) return@filter false
+            val hookedPids = hookedByPkg[pkg].orEmpty()
+                .filter { it.generation >= currentGen && it.nativeStatus != 2 }
+                .mapTo(hashSetOf()) { it.pid }
+            pids.any { it !in hookedPids }
+        }
+    }
+
+    companion object {
+        fun parse(rawOutput: String, expectedVersionCode: Int = DebugCa.AXIOM_MODULE_VERSION_CODE): UnpinStatus {
+            val sections = linkedMapOf<String, MutableList<String>>()
+            var current: MutableList<String>? = null
+            for (line in rawOutput.lineSequence()) {
+                val trimmed = line.trimEnd('\r')
+                if (trimmed.startsWith("BEGIN_")) {
+                    val name = trimmed.removePrefix("BEGIN_")
+                    current = sections.getOrPut(name) { mutableListOf() }
+                    continue
+                }
+                if (trimmed.startsWith("END_")) {
+                    current = null
+                    continue
+                }
+                if (trimmed.isNotBlank()) current?.add(trimmed)
+            }
+
+            fun kv(section: String): Map<String, String> =
+                sections[section].orEmpty()
+                    .mapNotNull { line ->
+                        val idx = line.indexOf('=')
+                        if (idx <= 0) null else line.substring(0, idx) to line.substring(idx + 1)
+                    }
+                    .toMap()
+
+            val meta = kv("META")
+            val modState = kv("MODULE_STATE")
+            val statusKv = kv("STATUS")
+            val configMeta = kv("CONFIG_META")
+
+            val installed = meta["module_installed"] == "1"
+            val disabled = meta["module_disabled"] == "1" || meta["module_removing"] == "1"
+            val propVersion = meta["prop_version"].orEmpty()
+            val propCode = meta["prop_versionCode"]?.toIntOrNull() ?: 0
+            val stateCode = modState["module_version_code"]?.toIntOrNull() ?: 0
+            val versionCode = maxOf(propCode, stateCode)
+            val hasZygiskDir = meta["has_zygisk_dir"] == "1"
+            val currentBootId = meta["current_boot_id"].orEmpty()
+            val statusBootId = statusKv["boot_id"].orEmpty()
+            val zygiskAlive = statusKv["zygisk_alive"] == "1" &&
+                (currentBootId.isEmpty() || statusBootId.isEmpty() || currentBootId == statusBootId)
+            val zygiskHint = meta["zygisk_hint"] == "1"
+            val caMounted = modState["ca_mounted"] == "1"
+
+            val procs = sections["STATUS"].orEmpty()
+                .filter { it.startsWith("proc=") }
+                .mapNotNull { line ->
+                    val parts = line.removePrefix("proc=").split('|')
+                    if (parts.size < 13) return@mapNotNull null
+                    val pkg = parts[0]
+                    if (!UnpinConfig.isValidPackage(pkg)) return@mapNotNull null
+                    ProcUnpinStatus(
+                        pkg = pkg,
+                        pid = parts[1].toIntOrNull() ?: return@mapNotNull null,
+                        generation = parts[2].toLongOrNull() ?: 0L,
+                        nativeStatus = parts[3].toIntOrNull() ?: 0,
+                        javaStatus = parts[4].toIntOrNull() ?: 0,
+                        flutterStatus = parts[5].toIntOrNull() ?: 0,
+                        errorCode = parts[6].toIntOrNull() ?: 0,
+                        nativeHits = parts[7].toLongOrNull() ?: 0L,
+                        flutterHits = parts[8].toLongOrNull() ?: 0L,
+                        javaHits = parts[9].toLongOrNull() ?: 0L,
+                        caMismatch = parts[10].toLongOrNull() ?: 0L,
+                        flutterMiss = parts[11].toLongOrNull() ?: 0L,
+                        lastSeenSec = parts[12].toLongOrNull() ?: 0L,
+                    )
+                }
+
+            val breakers = sections["BREAKER"].orEmpty()
+                .mapNotNull { line ->
+                    val parts = line.split('|')
+                    if (parts.size < 5) return@mapNotNull null
+                    val pkg = parts[0]
+                    if (!UnpinConfig.isValidPackage(pkg)) return@mapNotNull null
+                    BreakerRecord(
+                        pkg = pkg,
+                        pendingLaunches = parts[1].toIntOrNull() ?: 0,
+                        lastAttemptSec = parts[2].toLongOrNull() ?: 0L,
+                        tripped = parts[3] == "1",
+                        reason = parts[4],
+                    )
+                }
+
+            val runningPids = linkedMapOf<String, List<Int>>()
+            for (line in sections["PIDS"].orEmpty()) {
+                val idx = line.indexOf('=')
+                if (idx <= 0) continue
+                val pkg = line.substring(0, idx)
+                if (!UnpinConfig.isValidPackage(pkg)) continue
+                val pids = line.substring(idx + 1).split(',').mapNotNull { it.toIntOrNull() }.filter { it > 0 }
+                if (pids.isNotEmpty()) runningPids[pkg] = pids
+            }
+
+            val state = when {
+                !installed || disabled -> UnpinModuleState.NOT_INSTALLED
+                versionCode < expectedVersionCode || !hasZygiskDir -> UnpinModuleState.OUTDATED
+                zygiskAlive || zygiskHint -> UnpinModuleState.READY
+                else -> UnpinModuleState.CA_ONLY
+            }
+
+            return UnpinStatus(
+                state = state,
+                installedVersion = propVersion.ifBlank { if (versionCode > 0) "v$versionCode" else "" },
+                installedVersionCode = versionCode,
+                moduleDisabled = disabled,
+                caMounted = caMounted,
+                caStorePath = modState["ca_store_path"].orEmpty(),
+                zygiskAlive = zygiskAlive,
+                zygiskHint = zygiskHint,
+                bootId = currentBootId,
+                statusBootId = statusBootId,
+                configGeneration = configMeta["generation"]?.toLongOrNull()
+                    ?: statusKv["config_generation"]?.toLongOrNull() ?: 0L,
+                configCaSha256 = configMeta["ca_sha256"].orEmpty(),
+                totalNativeBypass = statusKv["total_native_bypass"]?.toLongOrNull() ?: 0L,
+                totalFlutterBypass = statusKv["total_flutter_bypass"]?.toLongOrNull() ?: 0L,
+                totalJavaBypass = statusKv["total_java_bypass"]?.toLongOrNull() ?: 0L,
+                totalCaMismatch = statusKv["total_ca_mismatch"]?.toLongOrNull() ?: 0L,
+                totalFlutterMiss = statusKv["total_flutter_miss"]?.toLongOrNull() ?: 0L,
+                procs = procs,
+                breakers = breakers,
+                runningPids = runningPids,
+            )
+        }
+    }
+}
+
+internal data class UnpinConfig(
+    val enabled: Boolean = false,
+    val followCaptureApps: Boolean = true,
+    val customApps: CaptureApps = CaptureApps(AppMode.INCLUDE, emptySet()),
+    val mode: UnpinPolicyMode = UnpinPolicyMode.CA_BOUND,
+    val enableNative: Boolean = true,
+    val enableJava: Boolean = false,
+    val enableFlutter: Boolean = true,
+    val generation: Long = 0L,
+) {
+    fun effectiveApps(captureApps: CaptureApps): CaptureApps =
+        if (followCaptureApps) captureApps else customApps
+
+    fun serialize(
+        effectiveApps: CaptureApps,
+        caSha256: String?,
+        caDerBase64: String?,
+        captureActive: Boolean,
+        captureExpiresAtSec: Long,
+        sessionId: String,
+    ): String {
+        val safeSession = sessionId.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }.take(64)
+        val scopeWire = when (effectiveApps.mode) {
+            AppMode.INCLUDE -> "include"
+            AppMode.EXCLUDE -> "exclude"
+            AppMode.ALL -> "all"
+        }
+        val filteredPackages = if (effectiveApps.mode == AppMode.ALL) {
+            emptyList()
+        } else {
+            effectiveApps.packages
+                .asSequence()
+                .filter { isValidPackage(it) && it !in BLOCKLIST }
+                .distinct()
+                .sorted()
+                .take(MAX_PACKAGES)
+                .toList()
+        }
+
+        if (caSha256 != null) {
+            require(caSha256.matches(SHA256_REGEX)) { "无效的 CA 指纹" }
+        }
+        if (caDerBase64 != null) {
+            require(caDerBase64.matches(B64_REGEX)) { "无效的 CA 证书编码" }
+        }
+        if (enabled && mode == UnpinPolicyMode.CA_BOUND) {
+            require(!caSha256.isNullOrEmpty() && !caDerBase64.isNullOrEmpty()) {
+                "请先导出并生成 AxiomCap 抓包证书"
+            }
+        }
+
+        val text = buildString {
+            appendLine("version=1")
+            appendLine("generation=${generation.coerceAtLeast(1L)}")
+            appendLine("enabled=${if (enabled) 1 else 0}")
+            appendLine("capture_active=${if (captureActive) 1 else 0}")
+            appendLine("capture_expires_at=${if (captureActive) captureExpiresAtSec.coerceAtLeast(0L) else 0L}")
+            if (safeSession.isNotEmpty()) appendLine("session_id=$safeSession")
+            appendLine("mode=${mode.wire}")
+            appendLine("enable_native=${if (enableNative) 1 else 0}")
+            // Phase 1 keeps Java/ART hooks disabled.
+            appendLine("enable_java=0")
+            appendLine("enable_flutter=${if (enableFlutter) 1 else 0}")
+            if (!caSha256.isNullOrEmpty() && !caDerBase64.isNullOrEmpty()) {
+                appendLine("ca_sha256=$caSha256")
+                appendLine("ca_der_b64=$caDerBase64")
+            }
+            appendLine("scope=$scopeWire")
+            for (pkg in filteredPackages) {
+                appendLine("package=$pkg")
+            }
+        }
+        require(text.toByteArray(Charsets.UTF_8).size <= MAX_CONFIG_BYTES) { "绕过配置超出 32 KiB 上限" }
+        return text
+    }
+
+    fun save(prefs: SharedPreferences) {
+        prefs.edit {
+            putBoolean("unpin_enabled", enabled)
+            putBoolean("unpin_follow", followCaptureApps)
+            putString("unpin_mode", mode.wire)
+            putBoolean("unpin_native", enableNative)
+            putBoolean("unpin_flutter", enableFlutter)
+            putLong("unpin_generation", generation)
+            putString("unpin_custom_mode", customApps.mode.name.lowercase())
+            putString("unpin_custom_pkgs", JSONArray(customApps.packages.sorted()).toString())
+        }
+    }
+
+    companion object {
+        const val MAX_CONFIG_BYTES = 32768
+        const val MAX_PACKAGES = 64
+        const val LEASE_SECONDS = 120L
+        private val PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+        private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
+        private val B64_REGEX = Regex("^[A-Za-z0-9+/]+=*$")
+
+        val BLOCKLIST = setOf(
+            "dev.axiomcap",
+            "com.android.systemui",
+            "com.android.keychain",
+            "com.android.settings",
+            "com.topjohnwu.magisk",
+            "me.weishu.kernelsu",
+            "me.bmax.apatch",
+            "org.lsposed.manager",
+        )
+
+        fun isValidPackage(pkg: String): Boolean = pkg.length <= 128 && PACKAGE_REGEX.matches(pkg)
+
+        fun isAllowedRestartTarget(pkg: String): Boolean = isValidPackage(pkg) && pkg !in BLOCKLIST
+
+        fun read(prefs: SharedPreferences): UnpinConfig {
+            val customMode = when (prefs.getString("unpin_custom_mode", "include")) {
+                "exclude" -> AppMode.EXCLUDE
+                "all" -> AppMode.ALL
+                else -> AppMode.INCLUDE
+            }
+            val customPkgs = runCatching {
+                val arr = JSONArray(prefs.getString("unpin_custom_pkgs", "[]"))
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val pkg = arr.optString(i)
+                        if (isValidPackage(pkg) && pkg !in BLOCKLIST) add(pkg)
+                    }
+                }
+            }.getOrDefault(emptySet())
+            val customApps = runCatching {
+                CaptureApps(customMode, if (customMode == AppMode.ALL) emptySet() else customPkgs)
+            }.getOrElse { CaptureApps(AppMode.INCLUDE, emptySet()) }
+            return UnpinConfig(
+                enabled = prefs.getBoolean("unpin_enabled", false),
+                followCaptureApps = prefs.getBoolean("unpin_follow", true),
+                customApps = customApps,
+                mode = UnpinPolicyMode.fromWire(prefs.getString("unpin_mode", UnpinPolicyMode.CA_BOUND.wire)),
+                enableNative = prefs.getBoolean("unpin_native", true),
+                enableJava = false,
+                enableFlutter = prefs.getBoolean("unpin_flutter", true),
+                generation = prefs.getLong("unpin_generation", 0L),
+            )
+        }
+    }
+}
+
+internal class UnpinManager(private val context: Context) {
+    private val prefs by lazy { context.getSharedPreferences("unpin", Context.MODE_PRIVATE) }
+    private val ioMutex = Mutex()
+
+    var config by mutableStateOf(UnpinConfig())
+        private set
+    var status by mutableStateOf<UnpinStatus?>(null)
+        private set
+    var checking by mutableStateOf(false)
+        private set
+    var syncIssue by mutableStateOf("")
+        private set
+
+    @Volatile private var previewLocked = false
+
+    fun initialize() {
+        config = UnpinConfig.read(prefs)
+    }
+
+    // Allows tests to inject synthetic states without touching su.
+    internal fun setPreviewState(previewStatus: UnpinStatus, previewConfig: UnpinConfig = config) {
+        previewLocked = true
+        status = previewStatus
+        config = previewConfig
+    }
+
+    internal fun clearPreviewState() {
+        previewLocked = false
+        status = null
+        config = UnpinConfig.read(prefs)
+    }
+
+    suspend fun probeStatus(targetPackages: Set<String> = emptySet()): UnpinStatus =
+        ioMutex.withLock {
+            if (previewLocked) return status ?: UnpinStatus()
+            checking = true
+            try {
+                if (!RootProxy.hasSuBinary()) {
+                    val noRoot = UnpinStatus(state = UnpinModuleState.NO_ROOT)
+                    status = noRoot
+                    return noRoot
+                }
+                val safePkgs = targetPackages
+                    .filter { UnpinConfig.isValidPackage(it) && it !in UnpinConfig.BLOCKLIST }
+                    .sorted()
+                    .take(UnpinConfig.MAX_PACKAGES)
+                val result = withContext(Dispatchers.IO) {
+                    runCtl(listOf("status") + safePkgs)
+                }
+                val parsed = result.fold(
+                    onSuccess = { out ->
+                        syncIssue = ""
+                        UnpinStatus.parse(out)
+                    },
+                    onFailure = { ex ->
+                        UnpinStatus(
+                            state = UnpinModuleState.NO_ROOT,
+                            error = ex.message.orEmpty(),
+                        )
+                    },
+                )
+                status = parsed
+                parsed
+            } finally {
+                checking = false
+            }
+        }
+
+    suspend fun updateAndSync(
+        next: UnpinConfig,
+        ca: DebugCa?,
+        captureApps: CaptureApps,
+        captureActive: Boolean,
+        sessionId: String,
+    ): Result<Unit> = ioMutex.withLock {
+        val bumped = next.copy(
+            generation = maxOf(config.generation, status?.configGeneration ?: 0L) + 1L,
+            enableJava = false,
+        )
+        val effective = bumped.effectiveApps(captureApps)
+        val payload = runCatching {
+            val expires = if (captureActive) (System.currentTimeMillis() / 1000L) + UnpinConfig.LEASE_SECONDS else 0L
+            bumped.serialize(
+                effectiveApps = effective,
+                caSha256 = ca?.fingerprint,
+                caDerBase64 = ca?.encoded,
+                captureActive = captureActive,
+                captureExpiresAtSec = expires,
+                sessionId = sessionId,
+            )
+        }.getOrElse { ex ->
+            syncIssue = ex.message ?: "绕过配置无效"
+            return Result.failure(ex)
+        }
+
+        if (!RootProxy.hasSuBinary()) {
+            config = bumped
+            bumped.save(prefs)
+            syncIssue = "未检测到 Root 权限，绕过配置未写入模块"
+            return Result.failure(IllegalStateException(syncIssue))
+        }
+
+        val writeResult = withContext(Dispatchers.IO) {
+            runCtl(listOf("write-config"), stdinPayload = payload)
+        }
+        return writeResult.fold(
+            onSuccess = {
+                config = bumped
+                bumped.save(prefs)
+                syncIssue = ""
+                Result.success(Unit)
+            },
+            onFailure = { ex ->
+                syncIssue = ex.message ?: "同步绕过配置失败"
+                Result.failure(ex)
+            },
+        )
+    }
+
+    suspend fun syncCaptureState(
+        ca: DebugCa?,
+        captureApps: CaptureApps,
+        captureActive: Boolean,
+        sessionId: String,
+    ) {
+        if (!config.enabled || !RootProxy.hasSuBinary()) return
+        updateAndSync(config, ca, captureApps, captureActive, sessionId)
+    }
+
+    // Non-blocking heartbeat invoked from CaptureService worker thread (never throws).
+    fun sendHeartbeatBlocking(active: Boolean) {
+        if (!config.enabled || !RootProxy.hasSuBinary()) return
+        val expires = if (active) (System.currentTimeMillis() / 1000L) + UnpinConfig.LEASE_SECONDS else 0L
+        runCatching {
+            runCtl(listOf("heartbeat", if (active) "1" else "0", expires.toString()), timeoutMs = 4_000L)
+        }
+    }
+
+    suspend fun syncRenewedCaIfNeeded(
+        ca: DebugCa?,
+        captureApps: CaptureApps,
+        captureActive: Boolean,
+        sessionId: String,
+    ) {
+        if (!config.enabled || ca == null || !RootProxy.hasSuBinary()) return
+        val currentSha = status?.configCaSha256.orEmpty()
+        if (currentSha.isNotEmpty() && currentSha == ca.fingerprint) return
+        updateAndSync(config, ca, captureApps, captureActive, sessionId)
+    }
+
+    suspend fun resetBreaker(target: String): Result<Unit> = ioMutex.withLock {
+        if (target != "ALL" && !UnpinConfig.isValidPackage(target)) {
+            return Result.failure(IllegalArgumentException("无效包名"))
+        }
+        if (!RootProxy.hasSuBinary()) {
+            return Result.failure(IllegalStateException("未检测到 Root 权限"))
+        }
+        val res = withContext(Dispatchers.IO) { runCtl(listOf("reset-breaker", target)) }
+        res.map { }
+    }
+
+    suspend fun restartApp(pkg: String): Result<Unit> = ioMutex.withLock {
+        if (!UnpinConfig.isAllowedRestartTarget(pkg)) {
+            return Result.failure(IllegalArgumentException("不允许重启该应用"))
+        }
+        if (!RootProxy.hasSuBinary()) {
+            return Result.failure(IllegalStateException("未检测到 Root 权限"))
+        }
+        val res = withContext(Dispatchers.IO) { runCtl(listOf("restart-app", pkg)) }
+        res.map { }
+    }
+
+    private fun materializeScript(): String {
+        val dir = File(context.noBackupFilesDir, "unpin").apply { mkdirs() }
+        val scriptFile = File(dir, "unpin_ctl.sh")
+        val tmp = File(dir, ".unpin_ctl.sh.tmp")
+        val bytes = context.assets.open("unpin_ctl.sh").use { it.readBytes() }
+        tmp.writeBytes(bytes)
+        tmp.setReadable(true, true)
+        tmp.setWritable(true, true)
+        tmp.setExecutable(false, false)
+        check(tmp.renameTo(scriptFile)) { "无法准备控制脚本" }
+        val path = scriptFile.absolutePath
+        require(SAFE_PATH_REGEX.matches(path)) { "控制脚本路径异常" }
+        return path
+    }
+
+    private fun runCtl(
+        args: List<String>,
+        stdinPayload: String? = null,
+        timeoutMs: Long = 6_000L,
+    ): Result<String> = runCatching {
+        require(args.isNotEmpty() && args.first() in ALLOWED_SUBCOMMANDS) { "不允许的控制命令" }
+        for (arg in args) {
+            require(SAFE_ARG_REGEX.matches(arg)) { "包含非法参数字符" }
+        }
+        val scriptPath = materializeScript()
+        val commandLine = (listOf("sh", scriptPath) + args).joinToString(" ")
+        val process = RootProxy.spawnSu("-c", commandLine)
+        try {
+            process.outputStream.use { out ->
+                if (stdinPayload != null) {
+                    out.write(stdinPayload.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+            }
+            val stdoutBuf = StringBuilder()
+            val stderrBuf = StringBuilder()
+            val outThread = Thread({
+                runCatching {
+                    process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                        val buf = CharArray(1024)
+                        while (true) {
+                            val n = reader.read(buf)
+                            if (n < 0) break
+                            if (stdoutBuf.length < 65536) stdoutBuf.append(buf, 0, n)
+                        }
+                    }
+                }
+            }, "axiomcap-unpin-out").apply { isDaemon = true; start() }
+            val errThread = Thread({
+                runCatching {
+                    process.errorStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                        val buf = CharArray(512)
+                        while (true) {
+                            val n = reader.read(buf)
+                            if (n < 0) break
+                            if (stderrBuf.length < 4096) stderrBuf.append(buf, 0, n)
+                        }
+                    }
+                }
+            }, "axiomcap-unpin-err").apply { isDaemon = true; start() }
+
+            val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                error("Root 控制命令超时")
+            }
+            outThread.join(1_000L)
+            errThread.join(1_000L)
+            val output = stdoutBuf.toString()
+            val errLine = output.lineSequence().firstOrNull { it.startsWith("ERR ") }?.removePrefix("ERR ")?.trim()
+                ?: stderrBuf.toString().trim().lineSequence().firstOrNull().orEmpty()
+            check(process.exitValue() == 0 && output.lineSequence().any { it.trim() == "OK" }) {
+                errLine.ifBlank { "未获得 Root 权限或执行失败" }
+            }
+            output
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+        }
+    }
+
+    companion object {
+        private val ALLOWED_SUBCOMMANDS = setOf("status", "write-config", "heartbeat", "reset-breaker", "restart-app")
+        private val SAFE_PATH_REGEX = Regex("^/[a-zA-Z0-9/._+=~-]+$")
+        private val SAFE_ARG_REGEX = Regex("^[a-zA-Z0-9._:-]{1,128}$")
+    }
+}

@@ -72,8 +72,16 @@ enum class Scene(val title: String) {
     Transfer("压缩与弱网"),
     Cache("缓存与异常"),
     DNS("DNS 报文"),
+    Pinning("证书固定"),
     Acceptance("抓包验收"),
     Custom("自定义"),
+}
+
+enum class PinningMode {
+    NONE,
+    NETWORK_SECURITY_CONFIG,
+    CUSTOM_TRUST_MANAGER,
+    OKHTTP_PINNER,
 }
 
 sealed interface Sample {
@@ -110,13 +118,14 @@ data class HttpSample(
     override val expectedCode: Int? = null,
     override val expectedType: String? = null,
     val h2c: Boolean = false,
+    val pinning: PinningMode = PinningMode.NONE,
 ) : Sample {
     override val method get() = if (socket) "WS" else request.method
     override val url get() = request.url.toString().let { if (socket) it.replaceFirst("http", "ws") else it }
     override val path get() = if (socket || url.startsWith("http://httpbin.org/")) url else
         request.url.encodedPath + (request.url.query?.let { "?$it" } ?: "")
     override val editable: Boolean get() {
-        if (socket || h2c || method !in methods) return false
+        if (socket || h2c || pinning != PinningMode.NONE || method !in methods) return false
         val body = request.body ?: return true
         return body.contentType()?.type != "multipart" && body.contentLength() in 0L..16384L
     }

@@ -2,6 +2,16 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## 一体化 Zygisk 模块（系统 CA + 证书固定绕过 · 一期）
+
+2026-12-19。依据[一体化 Zygisk 模块设计方案](design/SSL-PINNING-ZYGISK.md)完成第一期实现，并完成宿主机原生测试、JVM 单元测试、Android 12 模拟器仪器测试、Root 控制脚本实测与构建合规检查。本次未在刷入 Magisk Zygisk 或 KernelSU + ZygiskNext / ReZygisk 的真机或自定义镜像上执行刷入重启后的真实注入联调。
+
+- **原生验签、协议、熔断与 Flutter 扫描**　在 macOS ARM64 宿主机以 `-fsanitize=address,undefined` 编译并运行 [zygisk/tests](../zygisk/tests/) 全部 4 项 CTest 用例（`ca_verifier_test`、`config_parser_test`、`breaker_test`、`flutter_scanner_test`），全部通过。`ca_verifier_test` 使用 Go `crypto/x509` 按 [certificate.go](../engine/certificate.go) 同款参数生成的 ECDSA P-256 夹具，核对合法证书放行、同名伪造 CA 拒签、过期/未生效与时钟容差、SAN 不匹配、全前缀截断与超长/不定长畸形 DER 零崩溃。
+- **三架构原生模块编译与符号收敛**　通过 NDK 28.2.13676358 与 CMake 3.31.6 交叉编译产出 `arm64-v8a.so`（434 KiB）、`x86_64.so`（389 KiB）与 `armeabi-v7a.so`（270 KiB）。经 `llvm-strip` 与版本脚本收敛，三架构仅导出 `zygisk_module_entry` 与 `zygisk_companion_entry` 两个符号；64 位库全部通过 `PT_LOAD >= 16384` 对齐检查。所有 Zygisk 二进制仅打入 `assets/zygisk-unpin/`，主 APK `lib/` 仍仅包含 64 位引擎库。
+- **应用测试与控制脚本**　[UnpinUnitTest](../app/src/test/java/dev/axiomcap/UnpinUnitTest.kt) 覆盖 `config.v1` 序列化、黑名单拦截与注入防护、五态解析、熔断记录、旧 PID 检测与检索词。Android 12（API 31）模拟器通过 [CertificateTest](../app/src/androidTest/java/dev/axiomcap/CertificateTest.kt)（5 项，含 v2 `axiomcap-module.zip` 全部条目、`versionCode=200`、无私钥与 ZIP 内嵌 64 位 `.so` 的 16 KiB ELF 对齐校验）、[UnpinUiTest](../app/src/androidTest/java/dev/axiomcap/UnpinUiTest.kt)（2 项，覆盖未 Root / 未安装 / 仅 CA / 旧版本 / 已就绪、熔断重置、重启目标应用提示及诊断页应用层固定归因）、[CaptureMethodGuideTest](../app/src/androidTest/java/dev/axiomcap/CaptureMethodGuideTest.kt)（2 项）与 [CaptureAppsTest](../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt)（5 项），共 14 项全通过。在模拟器 `su 0` 下实测 [unpin_ctl.sh](../app/src/main/assets/unpin_ctl.sh) 的 `status`、`write-config`、`heartbeat` 与 `reset-breaker`，核对 `/data/adb/axiomcap` 为 `0700 root:root`、`config.v1` 为 `0600 root:root`。
+- **NetLab 证书固定场景**　在 [netlab](../netlab/) 中新增 `Scene.Pinning`（`NSC <pin-set>`、自定义 `X509TrustManager` 与 `OkHttp CertificatePinner`），JVM 单测与 Android 12 模拟器 5 项 [LibraryTest](../netlab/src/androidTest/java/dev/netlab/LibraryTest.kt) 全部通过。
+- **构建与 Lint**　`:app` 与 `:netlab` 的 Debug、AndroidTest、未签名 Release 全部构建通过，`:app:lintDebug` 与 `:app:lintRelease` 零新增告警，两份主 APK 均通过 `zipalign -c -P 16 4` 与调试签名校验，`cd engine && go vet ./...` 通过。已补齐 `bhook`、`shadowhook`、`xDL`、`micro-ecc`、`linux-syscall-support` 与 `zygisk-api` 许可文本至 [notices](../app/src/main/assets/notices/)。
+
 ## 多应用抓包、排除名单与常用分组
 
 2026-12-19。Android 12（API 31，4 KiB 页）和 Android 17（API 37，16 KiB 页）两台 ARM64 模拟器各通过 114 项常规仪器测试，零跳过。Android 12 另执行了 3 项需要测试 shell Root 的用例。

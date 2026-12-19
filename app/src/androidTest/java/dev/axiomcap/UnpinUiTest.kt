@@ -1,0 +1,173 @@
+package dev.axiomcap
+
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class UnpinUiTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun rendersAllFiveModuleStatesAndBreakerAndRestartControls() {
+        val statusState = mutableStateOf(UnpinStatus(state = UnpinModuleState.NO_ROOT))
+        val configState = mutableStateOf(UnpinConfig(enabled = false))
+        var restarted = ""
+        var resetTarget = ""
+
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                MaterialTheme(colorScheme = theme) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        UnpinModuleSection(
+                            status = statusState.value,
+                            config = configState.value,
+                            captureApps = CaptureApps(AppMode.INCLUDE, setOf("dev.netlab")),
+                            checking = false,
+                            saving = false,
+                            syncIssue = "",
+                            onExportModule = {},
+                            onRecheck = {},
+                            onToggleEnabled = { configState.value = configState.value.copy(enabled = it) },
+                            onToggleFollowCapture = {},
+                            onPickCustomScope = {},
+                            onSelectMode = {},
+                            onToggleNative = {},
+                            onToggleFlutter = {},
+                            onRestartPackage = { restarted = it },
+                            onResetBreaker = { resetTarget = it },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1. NO_ROOT: clean, non-intrusive export state
+        ui.onNodeWithText("Root 模块（系统证书 + 证书固定绕过）").assertExists()
+        ui.onNodeWithText("导出 Magisk / KernelSU 模块").assertIsEnabled()
+        ui.onNodeWithContentDescription("绕过证书固定").assertDoesNotExist()
+
+        // 2. NOT_INSTALLED
+        ui.runOnIdle { statusState.value = UnpinStatus(state = UnpinModuleState.NOT_INSTALLED) }
+        ui.onNodeWithText("未检测到模块", substring = true).assertExists()
+
+        // 3. CA_ONLY (Zygisk missing)
+        ui.runOnIdle {
+            statusState.value = UnpinStatus(
+                state = UnpinModuleState.CA_ONLY,
+                installedVersion = "2.0.0",
+                installedVersionCode = 200,
+                caMounted = true,
+            )
+        }
+        ui.onNodeWithText("仅系统证书生效（未检测到 Zygisk）", substring = true).assertExists()
+
+        // 4. OUTDATED (v1 -> v2)
+        ui.runOnIdle {
+            statusState.value = UnpinStatus(
+                state = UnpinModuleState.OUTDATED,
+                installedVersion = "1.0",
+                installedVersionCode = 1,
+            )
+        }
+        ui.onNodeWithText("模块版本较旧", substring = true).assertExists()
+
+        // 5. READY + enabled + stale running PID + tripped breaker
+        ui.runOnIdle {
+            configState.value = UnpinConfig(enabled = true, generation = 5)
+            statusState.value = UnpinStatus(
+                state = UnpinModuleState.READY,
+                installedVersion = "2.0.0",
+                installedVersionCode = 200,
+                zygiskAlive = true,
+                configGeneration = 5,
+                runningPids = mapOf("dev.netlab" to listOf(9123)),
+                breakers = listOf(
+                    BreakerRecord("com.broken.app", 2, 1797676800L, true, "init_crash")
+                ),
+            )
+        }
+        ui.onNodeWithText("模块已就绪 · 2.0.0", substring = true).assertExists()
+        ui.onNodeWithContentDescription("绕过证书固定").assertExists()
+        ui.onNodeWithText("目标应用需要重启后生效", substring = true).assertExists()
+        ui.onNodeWithText("重启目标应用（dev.netlab）").performScrollTo().performClick()
+        assertEquals("dev.netlab", restarted)
+
+        ui.onNodeWithText("已自动熔断跳过 com.broken.app", substring = true).assertExists()
+        ui.onNodeWithText("重置熔断 · com.broken.app").performScrollTo().performClick()
+        assertEquals("com.broken.app", resetTarget)
+
+        // Expand advanced options and check Phase 1 layer toggles + Phase 2 honest label
+        ui.onNodeWithText("高级选项").performScrollTo().performClick()
+        ui.onNodeWithText("仅放行本机证书").performScrollTo().assertExists()
+        ui.onNodeWithText("宽容模式").performScrollTo().assertExists()
+        ui.onNodeWithText("底层绕过（BoringSSL / OpenSSL / Cronet）").performScrollTo().assertExists()
+        ui.onNodeWithText("Flutter 绕过（libflutter.so）").performScrollTo().assertExists()
+        ui.onNodeWithText("二期提供").performScrollTo().assertExists()
+    }
+
+    @Test
+    fun diagnosisPageAttributesOkHttpLayerPinningAfterNativeBypass() {
+        val app = ui.activity.application as CapApp
+        val prevRows = app.rows
+        val prevSession = app.session
+        val prevMode = app.mode
+        val prevSetup = app.captureSetup
+        val prevFilterSession = app.filterSession
+        try {
+            ui.runOnUiThread {
+                app.session = "pin-diag-session"
+                app.filterSession = ""
+                app.mode = "debug"
+                app.captureSetup = Setup(backend = "vpn", target = "dev.netlab", https = true)
+                app.rows = listOf(
+                    json(
+                        "ID" to "r1",
+                        "Session" to "pin-diag-session",
+                        "Host" to "httpbin.org",
+                        "TLSReason" to "handshake",
+                        "App" to "dev.netlab",
+                    )
+                )
+                app.unpin.setPreviewState(
+                    previewStatus = UnpinStatus(
+                        state = UnpinModuleState.READY,
+                        installedVersion = "2.0.0",
+                        installedVersionCode = 200,
+                        zygiskAlive = true,
+                        configGeneration = 3,
+                        totalNativeBypass = 2,
+                        totalFlutterBypass = 0,
+                        totalJavaBypass = 0,
+                    ),
+                    previewConfig = UnpinConfig(enabled = true, generation = 3),
+                )
+                ui.activity.setContent {
+                    MaterialTheme(colorScheme = theme) { DiagnosisPage(app) {} }
+                }
+            }
+            ui.onNodeWithText("证书固定绕过诊断").assertExists()
+            ui.onNodeWithText("底层校验已通过放行，但握手后仍断连", substring = true).assertExists()
+        } finally {
+            ui.runOnIdle {
+                app.unpin.clearPreviewState()
+                app.rows = prevRows
+                app.session = prevSession
+                app.mode = prevMode
+                app.captureSetup = prevSetup
+                app.filterSession = prevFilterSession
+            }
+        }
+    }
+}
