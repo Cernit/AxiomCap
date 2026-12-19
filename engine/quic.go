@@ -119,7 +119,11 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 		},
 	}
 	if ca != nil {
-		tlsCfg.GetCertificate = ca.certificate
+		destAddr := f.addr()
+		tlsCfg.GetCertificate = func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return ca.certificateForFlow(ctx, destAddr, h, true)
+		}
+		tlsCfg.SessionTicketsDisabled = ca.hasShadowMac()
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 	ln, err := tr.Listen(tlsCfg, &quic.Config{

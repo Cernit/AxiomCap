@@ -82,6 +82,8 @@ enum class PinningMode {
     NETWORK_SECURITY_CONFIG,
     CUSTOM_TRUST_MANAGER,
     OKHTTP_PINNER,
+    CUSTOM_HOSTNAME_VERIFIER,
+    OKHTTP_INTERCEPTOR,
 }
 
 sealed interface Sample {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -48,10 +49,17 @@ func (e *Engine) issueCA(public []byte) ([]byte, error) {
 
 // Each capture owns a bounded cache. Leaf keys never outlive the session.
 type debugCA struct {
-	root   *x509.Certificate
-	signer caSigner
-	mu     sync.Mutex
-	leaves map[string]*tls.Certificate
+	root     *x509.Certificate
+	signer   caSigner
+	macKey   []byte
+	macGen   uint64
+	upstream *upstreamCertCache
+	mu       sync.Mutex
+	leaves   map[string]*tls.Certificate
+}
+
+func (ca *debugCA) hasShadowMac() bool {
+	return ca != nil && len(ca.macKey) == 32
 }
 
 func (e *Engine) captureCA(c Config, der []byte) (*debugCA, error) {
@@ -66,7 +74,17 @@ func (e *Engine) captureCA(c Config, der []byte) (*debugCA, error) {
 	if now.Before(root.NotBefore) || !now.Before(root.NotAfter) {
 		return nil, errors.New("HTTPS 抓包证书不在有效期内，请检查时间或重新导出并安装")
 	}
-	return &debugCA{root: root, signer: caSigner{root.PublicKey, e.signDigest}, leaves: make(map[string]*tls.Certificate)}, nil
+	ca := &debugCA{
+		root:   root,
+		signer: caSigner{root.PublicKey, e.signDigest},
+		leaves: make(map[string]*tls.Certificate),
+	}
+	if len(c.UnpinMacKey) == 32 {
+		ca.macKey = append([]byte(nil), c.UnpinMacKey...)
+		ca.macGen = c.UnpinMacGen
+		ca.upstream = newUpstreamCertCache()
+	}
+	return ca, nil
 }
 
 func validServerName(host string) bool {
@@ -87,30 +105,69 @@ func validServerName(host string) bool {
 }
 
 func (ca *debugCA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return ca.certificateForFlow(context.Background(), "", hello, false)
+}
+
+func (ca *debugCA) certificateForFlow(ctx context.Context, destAddr string, hello *tls.ClientHelloInfo, allowQUIC bool) (*tls.Certificate, error) {
 	host := domain(hello.ServerName)
 	if !validServerName(host) {
 		return nil, errors.New("无效的 TLS 服务器名称")
 	}
+	cacheKey := destAddr + "|" + host
+
 	ca.mu.Lock()
-	defer ca.mu.Unlock()
 	now := time.Now()
 	if now.Before(ca.root.NotBefore) || !now.Before(ca.root.NotAfter) {
+		ca.mu.Unlock()
 		return nil, errors.New("HTTPS 抓包证书不在有效期内")
 	}
-	if cached := ca.leaves[host]; cached != nil && !now.Before(cached.Leaf.NotBefore) && now.Before(cached.Leaf.NotAfter) {
+	if cached := ca.leaves[cacheKey]; cached != nil && !now.Before(cached.Leaf.NotBefore) && now.Before(cached.Leaf.NotAfter) {
+		ca.mu.Unlock()
 		return cached, nil
 	}
+	ca.mu.Unlock()
+
+	var bundle upstreamBundle
+	if ca.hasShadowMac() {
+		if destAddr != "" && ca.upstream != nil {
+			bundle = ca.upstream.lookup(ctx, destAddr, host, allowQUIC)
+		} else {
+			bundle = upstreamBundle{failed: true}
+		}
+	}
+
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
+	notBefore := now.Add(-time.Minute).UTC().Truncate(time.Second)
+	notAfter := now.Add(24 * time.Hour).UTC().Truncate(time.Second)
+	if notAfter.After(ca.root.NotAfter) {
+		notAfter = ca.root.NotAfter.UTC().Truncate(time.Second)
+	}
 	leaf := &x509.Certificate{
 		SerialNumber: big.NewInt(now.UnixNano()), DNSNames: []string{host},
-		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(24 * time.Hour),
+		NotBefore: notBefore, NotAfter: notAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	if leaf.NotAfter.After(ca.root.NotAfter) {
-		leaf.NotAfter = ca.root.NotAfter
+	if ca.hasShadowMac() {
+		spkiRaw, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		ext, err := buildAxiomShadowExtension(
+			ca.macKey,
+			ca.macGen,
+			spkiRaw,
+			host,
+			notBefore.Unix(),
+			notAfter.Unix(),
+			bundle,
+		)
+		if err != nil {
+			return nil, err
+		}
+		leaf.ExtraExtensions = append(leaf.ExtraExtensions, ext)
 	}
 	der, err := x509.CreateCertificate(rand.Reader, leaf, ca.root, &key.PublicKey, ca.signer)
 	if err != nil {
@@ -121,12 +178,18 @@ func (ca *debugCA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, er
 		return nil, err
 	}
 	cert := &tls.Certificate{Certificate: [][]byte{der, ca.root.Raw}, PrivateKey: key, Leaf: parsed}
+
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	if existing := ca.leaves[cacheKey]; existing != nil && !now.Before(existing.Leaf.NotBefore) && now.Before(existing.Leaf.NotAfter) {
+		return existing, nil
+	}
 	if len(ca.leaves) >= 128 {
 		for name := range ca.leaves {
 			delete(ca.leaves, name)
 			break
 		}
 	}
-	ca.leaves[host] = cert
+	ca.leaves[cacheKey] = cert
 	return cert, nil
 }

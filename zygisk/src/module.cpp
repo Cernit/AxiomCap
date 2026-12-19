@@ -7,7 +7,8 @@
 
 #include "config_parser.h"
 #include "ipc_io.h"
-#include "java_hooks.h"
+#include "java_provider_init.h"
+#include "jni_conscrypt_hooks.h"
 #include "native_hooks.h"
 #include "protocol.h"
 #include "zygisk.hpp"
@@ -68,40 +69,6 @@ std::string read_local_boot_id() {
   return out;
 }
 
-// Requests an open FD for the separate LGPL-3.0 liblsplant.so from Companion during
-// preAppSpecialize and maps it via android_dlopen_ext(ANDROID_DLEXT_USE_LIBRARY_FD).
-void* fetch_and_load_lsplant(int companion_fd) {
-  if (companion_fd < 0) return nullptr;
-  GetLsplantFdReq req{};
-  req.abi_id = current_abi_id();
-
-  AxiomIpcHeader hdr{};
-  std::vector<uint8_t> resp_bytes;
-  bool ok = send_ipc_frame(companion_fd, IpcOp::kGetLsplantFd, &req, sizeof(req)) &&
-            recv_ipc_frame(companion_fd, &hdr, &resp_bytes) &&
-            static_cast<IpcOp>(hdr.op) == IpcOp::kGetLsplantFd &&
-            resp_bytes.size() == sizeof(GetLsplantFdResp);
-  if (!ok) {
-    LOGW("OP_GET_LSPLANT_FD failed");
-    return nullptr;
-  }
-  GetLsplantFdResp resp{};
-  std::memcpy(&resp, resp_bytes.data(), sizeof(resp));
-  if (resp.has_fd == 0) {
-    LOGW("Companion did not supply liblsplant.so FD (err=%u)", resp.error_code);
-    return nullptr;
-  }
-  uint8_t tag = 0;
-  int lsplant_fd = -1;
-  if (!recv_fd_msg(companion_fd, &tag, &lsplant_fd) || lsplant_fd < 0) {
-    LOGW("Failed to receive liblsplant.so FD over SCM_RIGHTS");
-    return nullptr;
-  }
-  void* handle = load_lsplant_from_fd(lsplant_fd);
-  close(lsplant_fd);
-  return handle;
-}
-
 class AxiomUnpinModule : public zygisk::ModuleBase {
  public:
   void onLoad(zygisk::Api* api, JNIEnv* env) override {
@@ -110,7 +77,6 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
   }
 
   void preServerSpecialize(zygisk::ServerSpecializeArgs* /*args*/) override {
-    // Never stay loaded inside system_server.
     if (api_ != nullptr) {
       api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
     }
@@ -119,7 +85,6 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
   void preAppSpecialize(zygisk::AppSpecializeArgs* args) override {
     if (api_ == nullptr || args == nullptr) return;
 
-    // Never hook child zygote (e.g. WebView zygote / app zygote).
     if (args->is_child_zygote != nullptr && *(args->is_child_zygote)) {
       api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
       return;
@@ -130,7 +95,6 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
     std::string data_dir = read_jstring(env_, args->app_data_dir);
     std::string pkg = derive_package_name(nice_name, data_dir);
 
-    // Fast local blocklist & UID check before touching companion socket.
     if (pkg.empty() || is_blocklisted_process(uid, pkg)) {
       api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
       return;
@@ -158,7 +122,7 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
     bool ok = send_ipc_frame(fd, IpcOp::kQueryPolicy, &req, sizeof(req)) &&
               recv_ipc_frame(fd, &hdr, &resp_bytes) &&
               static_cast<IpcOp>(hdr.op) == IpcOp::kQueryPolicy &&
-              resp_bytes.size() >= sizeof(QueryPolicyRespHeader);
+              resp_bytes.size() == sizeof(QueryPolicyRespHeader);
 
     if (!ok) {
       close(fd);
@@ -168,23 +132,12 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
 
     QueryPolicyRespHeader resp{};
     std::memcpy(&resp, resp_bytes.data(), sizeof(resp));
-    if (resp.should_hook == 0 ||
-        resp.ca_der_len > kMaxCaDerSize ||
-        resp_bytes.size() != sizeof(QueryPolicyRespHeader) + resp.ca_der_len) {
+    if (resp.should_hook == 0) {
       close(fd);
       api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
       return;
     }
 
-    // Load separate LGPL-3.0 liblsplant.so while still in zygote context if Phase 2 Java hooks
-    // are enabled. Any failure yields nullptr and gracefully degrades to Phase 1 Native Hooks.
-    void* lsplant_handle = nullptr;
-    if ((resp.flags & kFlagEnableJava) != 0) {
-      lsplant_handle = fetch_and_load_lsplant(fd);
-    }
-
-    // Exempt the connected companion socket so postAppSpecialize and runtime hooks
-    // can send OP_REPORT_INIT, OP_REPORT_EVENT, OP_QUERY_LIVE, and DEX cache RPCs.
     if (!api_->exemptFd(fd)) {
       LOGW("exemptFd failed for %s; closing companion socket", pkg.c_str());
       close(fd);
@@ -197,28 +150,42 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
     policy_.uid = uid;
     policy_.generation = resp.generation;
     policy_.flags = resp.flags;
-    policy_.companion_fd = fd;
-    policy_.lsplant_handle = lsplant_handle;
-    if (resp.ca_der_len > 0) {
-      const uint8_t* ca_ptr = resp_bytes.data() + sizeof(QueryPolicyRespHeader);
-      policy_.ca_der.assign(ca_ptr, ca_ptr + resp.ca_der_len);
+    policy_.session_mac_gen = resp.session_mac_gen;
+    policy_.has_mac_key = (resp.has_mac_key != 0);
+    if (policy_.has_mac_key) {
+      std::memcpy(policy_.session_mac_key.data(), resp.session_mac_key, 32);
     }
+    policy_.ca_sha256 = safe_fixed_string(resp.ca_sha256, sizeof(resp.ca_sha256));
+    policy_.ca_subject_hash =
+        safe_fixed_string(resp.ca_subject_hash, sizeof(resp.ca_subject_hash));
+    policy_.companion_fd = fd;
   }
 
   void postAppSpecialize(const zygisk::AppSpecializeArgs* /*args*/) override {
     if (!should_hook_) return;
     policy_.pid = getpid();
     bool want_java = policy_.enable_java();
-    void* lsplant_handle = policy_.lsplant_handle;
+    std::string ca_sha256 = policy_.ca_sha256;
+    std::string ca_subject_hash = policy_.ca_subject_hash;
     std::string pkg = policy_.package_name;
 
-    LOGI("Installing hooks for %s (pid=%d, gen=%llu, native=%d, flutter=%d, java=%d)",
+    LOGI("Installing V3 hooks for %s (pid=%d, gen=%llu, native=%d, static_tls=%d, java=%d)",
          pkg.c_str(), policy_.pid, static_cast<unsigned long long>(policy_.generation),
-         policy_.enable_native() ? 1 : 0, policy_.enable_flutter() ? 1 : 0, want_java ? 1 : 0);
+         policy_.enable_native() ? 1 : 0, policy_.enable_static_tls() ? 1 : 0, want_java ? 1 : 0);
 
     InitOutcome outcome = install_native_hooks(std::move(policy_));
     if (want_java) {
-      install_java_hooks(env_, lsplant_handle, pkg, &outcome);
+      bool jni_ok = install_conscrypt_jni_hooks(api_, env_);
+      bool prov_ok = install_java_provider(env_, ca_sha256, ca_subject_hash, &outcome);
+      if (jni_ok && prov_ok) {
+        outcome.java_status = LayerStatus::kOk;
+      } else if (jni_ok || prov_ok) {
+        outcome.java_status = LayerStatus::kDegraded;
+        report_runtime_event(EventType::kJavaDegraded, jni_ok ? 2 : 1);
+      } else {
+        outcome.java_status = LayerStatus::kFailed;
+        report_runtime_event(EventType::kJavaDegraded, 3);
+      }
     }
     send_init_report(outcome);
   }

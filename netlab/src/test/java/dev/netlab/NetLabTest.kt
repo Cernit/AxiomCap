@@ -62,9 +62,15 @@ class NetLabTest {
         val custom = samples(Target("https://example.test:9010/lab/", ""))
         val nonNsc = custom.filterNot { it is HttpSample && it.pinning == PinningMode.NETWORK_SECURITY_CONFIG }
         assertTrue(nonNsc.all { it.url.startsWith("https://example.test:9010/lab/") })
-        assertEquals(3, custom.count { it.scene == Scene.Pinning })
+        assertEquals(5, custom.count { it.scene == Scene.Pinning })
         assertEquals(
-            setOf(PinningMode.NETWORK_SECURITY_CONFIG, PinningMode.CUSTOM_TRUST_MANAGER, PinningMode.OKHTTP_PINNER),
+            setOf(
+                PinningMode.NETWORK_SECURITY_CONFIG,
+                PinningMode.CUSTOM_TRUST_MANAGER,
+                PinningMode.OKHTTP_PINNER,
+                PinningMode.CUSTOM_HOSTNAME_VERIFIER,
+                PinningMode.OKHTTP_INTERCEPTOR,
+            ),
             custom.filterIsInstance<HttpSample>().filter { it.scene == Scene.Pinning }.map { it.pinning }.toSet(),
         )
         assertTrue(samples(Target.Usb).all { java.net.URI(it.url).host == "127.0.0.1" })

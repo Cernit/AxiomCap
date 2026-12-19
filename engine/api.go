@@ -84,6 +84,9 @@ func (c Config) validateCapture() error {
 	if c.Recording != nil && (c.Mode != "debug" || !c.Recording.valid()) {
 		return errors.New("抓包存储设置无效")
 	}
+	if len(c.UnpinMacKey) != 0 && len(c.UnpinMacKey) != 32 {
+		return errors.New("Unpin 会话密钥长度无效")
+	}
 	return nil
 }
 

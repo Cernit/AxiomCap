@@ -5,7 +5,8 @@ import org.junit.Test
 
 class UnpinUnitTest {
     private val sampleSha = "a".repeat(64)
-    private val sampleB64 = "MIIBbzCCARWgAwIBAgICA+kwCgYIKoZIzj0EAwIw"
+    private val sampleSubHash = "2a0e98f0"
+    private val sampleMacKey = "b".repeat(64)
 
     @Test
     fun serializeProducesStrictConfigAndStripsBlocklist() {
@@ -22,10 +23,12 @@ class UnpinUnitTest {
         val raw = cfg.serialize(
             effectiveApps = cfg.customApps,
             caSha256 = sampleSha,
-            caDerBase64 = sampleB64,
+            caSubjectHash = sampleSubHash,
             captureActive = true,
             captureExpiresAtSec = 1797676920L,
             sessionId = "550e8400-e29b-41d4-a716-446655440000",
+            sessionMacGen = 12L,
+            sessionMacKeyHex = sampleMacKey,
         )
         val lines = raw.lines().filter { it.isNotEmpty() }
         assertTrue("version=1" in lines)
@@ -33,12 +36,14 @@ class UnpinUnitTest {
         assertTrue("enabled=1" in lines)
         assertTrue("capture_active=1" in lines)
         assertTrue("capture_expires_at=1797676920" in lines)
+        assertTrue("session_mac_gen=12" in lines)
+        assertTrue("session_mac_key=$sampleMacKey" in lines)
         assertTrue("mode=ca_bound" in lines)
         assertTrue("enable_native=1" in lines)
         assertTrue("enable_java=1" in lines)
-        assertTrue("enable_flutter=1" in lines)
+        assertTrue("enable_static_tls=1" in lines)
         assertTrue("ca_sha256=$sampleSha" in lines)
-        assertTrue("ca_der_b64=$sampleB64" in lines)
+        assertTrue("ca_subject_hash=$sampleSubHash" in lines)
         assertTrue("scope=include" in lines)
         assertTrue("package=com.example.demo" in lines)
         assertTrue("package=dev.netlab" in lines)
@@ -46,12 +51,16 @@ class UnpinUnitTest {
         val javaOff = cfg.copy(enableJava = false).serialize(
             effectiveApps = cfg.customApps,
             caSha256 = sampleSha,
-            caDerBase64 = sampleB64,
+            caSubjectHash = sampleSubHash,
             captureActive = false,
             captureExpiresAtSec = 0L,
             sessionId = "s2",
+            sessionMacGen = 12L,
+            sessionMacKeyHex = sampleMacKey,
         )
         assertTrue("enable_java=0" in javaOff.lines())
+        // Capture inactive must blank out session_mac_key.
+        assertTrue("session_mac_key=" in javaOff.lines())
     }
 
     @Test
@@ -61,13 +70,16 @@ class UnpinUnitTest {
             cfg.serialize(CaptureApps.All, null, null, false, 0, "abc")
         }
         assertThrows(IllegalArgumentException::class.java) {
-            cfg.serialize(CaptureApps.All, "bad-sha", sampleB64, false, 0, "abc")
+            cfg.serialize(CaptureApps.All, "bad-sha", sampleSubHash, false, 0, "abc")
         }
         assertThrows(IllegalArgumentException::class.java) {
-            cfg.serialize(CaptureApps.All, sampleSha, "not!valid!b64", false, 0, "abc")
+            cfg.serialize(CaptureApps.All, sampleSha, "not-hash", false, 0, "abc")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            cfg.serialize(CaptureApps.All, sampleSha, sampleSubHash, true, 100, "abc", 1L, "bad-mac")
         }
         // Session ID injection characters must be stripped
-        val out = cfg.serialize(CaptureApps.All, sampleSha, sampleB64, false, 0, "abc;rm -rf /\n")
+        val out = cfg.serialize(CaptureApps.All, sampleSha, sampleSubHash, false, 0, "abc;rm -rf /\n")
         assertTrue(out.contains("session_id=abcrm-rf\n"))
         assertFalse(out.contains(";"))
     }
@@ -112,14 +124,14 @@ class UnpinUnitTest {
             BEGIN_META
             module_installed=1
             module_disabled=0
-            prop_version=2.1.0
-            prop_versionCode=210
+            prop_version=3.0.0
+            prop_versionCode=300
             has_zygisk_dir=1
             zygisk_hint=0
             current_boot_id=boot-1
             END_META
             BEGIN_MODULE_STATE
-            module_version_code=210
+            module_version_code=300
             ca_mounted=1
             ca_store_path=/apex/com.android.conscrypt/cacerts
             END_MODULE_STATE
@@ -129,23 +141,8 @@ class UnpinUnitTest {
         assertEquals(UnpinModuleState.CA_ONLY, caOnly.state)
         assertTrue(caOnly.caMounted)
 
-        // Phase 1 v2.0.0 (200) must be flagged as OUTDATED when expecting v2.1.0 (210)
-        val v200Outdated = UnpinStatus.parse(
-            """
-            BEGIN_META
-            module_installed=1
-            module_disabled=0
-            prop_version=2.0.0
-            prop_versionCode=200
-            has_zygisk_dir=1
-            zygisk_hint=1
-            END_META
-            OK
-            """.trimIndent()
-        )
-        assertEquals(UnpinModuleState.OUTDATED, v200Outdated.state)
-
-        val ready = UnpinStatus.parse(
+        // V2 v2.1.0 (210) must be flagged as OUTDATED when expecting V3 v3.0.0 (300)
+        val v210Outdated = UnpinStatus.parse(
             """
             BEGIN_META
             module_installed=1
@@ -154,11 +151,26 @@ class UnpinUnitTest {
             prop_versionCode=210
             has_zygisk_dir=1
             zygisk_hint=1
+            END_META
+            OK
+            """.trimIndent()
+        )
+        assertEquals(UnpinModuleState.OUTDATED, v210Outdated.state)
+
+        val ready = UnpinStatus.parse(
+            """
+            BEGIN_META
+            module_installed=1
+            module_disabled=0
+            prop_version=3.0.0
+            prop_versionCode=300
+            has_zygisk_dir=1
+            zygisk_hint=1
             current_boot_id=boot-1
             END_META
             BEGIN_STATUS
             version=1
-            module_version_code=210
+            module_version_code=300
             zygisk_alive=1
             boot_id=boot-1
             config_generation=7

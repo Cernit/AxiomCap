@@ -1,12 +1,17 @@
 <network-security-config>
     <!-- Allow HTTP and WS samples while keeping Android's default TLS trust settings. -->
     <base-config cleartextTrafficPermitted="true" />
-    <!-- Dedicated SSL Pinning acceptance host (Section 9.2 #1): synthetic pin fails unless unpinned. -->
+    <!-- Real SSL Pinning acceptance host (V3 Plan A §7.2): trusts & pins tools/fixtures/netlab_pin. -->
     <domain-config>
-        <domain includeSubdomains="false">pin-nsc.netlab.test</domain>
+        <domain includeSubdomains="false">pin.netlab.test</domain>
+        <trust-anchors>
+            <certificates src="@raw/netlab_pin_root" />
+        </trust-anchors>
         <pin-set expiration="2036-01-01">
-            <pin digest="SHA-256">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pin>
-            <pin digest="SHA-256">BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=</pin>
+            <!-- Real SPKI SHA-256 of tools/fixtures/netlab_pin/pin_server.pem -->
+            <pin digest="SHA-256">RlyxzhkE2utulq8oH22o4drFsK/jI/PUnaCe9wGNHNE=</pin>
+            <!-- Real backup SPKI SHA-256 of tools/fixtures/netlab_pin/pin_root.pem -->
+            <pin digest="SHA-256">iI8Uk8hkfhVX7+8UdgCUkdLMIppiTnO7tyw0O1vUq90=</pin>
         </pin-set>
     </domain-config>
 </network-security-config>

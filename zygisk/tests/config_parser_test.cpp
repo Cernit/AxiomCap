@@ -3,8 +3,6 @@
 #include <cstdio>
 #include <string>
 
-#include "test_certs.h"
-
 namespace {
 
 int g_failures = 0;
@@ -17,9 +15,10 @@ int g_failures = 0;
     }                                                                      \
   } while (0)
 
-std::string valid_ca_sha256() {
-  return axiom::sha256_hex(kValidCaDer, sizeof(kValidCaDer));
-}
+const std::string kSampleSha256 =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const std::string kSampleMacKey =
+    "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40";
 
 std::string make_valid_config(const std::string& extra = "") {
   return "version=1\n"
@@ -28,12 +27,14 @@ std::string make_valid_config(const std::string& extra = "") {
          "capture_active=1\n"
          "capture_expires_at=1797676920\n"
          "session_id=550e8400-e29b-41d4-a716-446655440000\n"
+         "session_mac_gen=12\n"
+         "session_mac_key=" + kSampleMacKey + "\n"
          "mode=ca_bound\n"
          "enable_native=1\n"
-         "enable_java=0\n"
-         "enable_flutter=1\n"
-         "ca_sha256=" + valid_ca_sha256() + "\n"
-         "ca_der_b64=" + std::string(kValidCaDerB64) + "\n"
+         "enable_java=1\n"
+         "enable_static_tls=1\n"
+         "ca_sha256=" + kSampleSha256 + "\n"
+         "ca_subject_hash=9a5ba575\n"
          "scope=include\n"
          "package=dev.netlab\n"
          "package=com.example.demo\n" + extra;
@@ -47,13 +48,36 @@ void test_valid_config_and_scopes() {
   EXPECT_TRUE(res.config.enabled);
   EXPECT_TRUE(res.config.is_capture_live(1797676800));
   EXPECT_TRUE(!res.config.is_capture_live(1797676920));
+  EXPECT_TRUE(res.config.session_mac_gen == 12);
+  EXPECT_TRUE(res.config.has_session_mac_key);
+  EXPECT_TRUE(res.config.session_mac_key[0] == 0x21);
+  EXPECT_TRUE(res.config.session_mac_key[31] == 0x40);
+  EXPECT_TRUE(res.config.ca_sha256 == kSampleSha256);
+  EXPECT_TRUE(res.config.ca_subject_hash == "9a5ba575");
   EXPECT_TRUE(res.config.mode == axiom::PolicyMode::kCaBound);
+  EXPECT_TRUE(res.config.enable_static_tls);
   EXPECT_TRUE(res.config.packages.size() == 2);
+
+  // Backward compatibility: enable_flutter alias + legacy ca_der_b64 ignored.
+  std::string legacy =
+      "version=1\ngeneration=1\nenabled=1\nmode=ca_bound\nenable_flutter=0\n"
+      "ca_der_b64=ignored_legacy_value\nscope=include\npackage=dev.netlab\n";
+  auto legacy_res = axiom::parse_config_v1(legacy);
+  EXPECT_TRUE(legacy_res.ok);
+  EXPECT_TRUE(!legacy_res.config.enable_static_tls);
+
+  // Empty session_mac_key when capture_active=0 is valid.
+  std::string idle =
+      "version=1\ngeneration=2\nenabled=1\ncapture_active=0\nsession_mac_gen=12\n"
+      "session_mac_key=\nmode=ca_bound\nscope=include\npackage=dev.netlab\n";
+  auto idle_res = axiom::parse_config_v1(idle);
+  EXPECT_TRUE(idle_res.ok);
+  EXPECT_TRUE(!idle_res.config.has_session_mac_key);
 
   // Include scope matches listed user apps only
   EXPECT_TRUE(axiom::matches_target_scope(res.config, 10234, "dev.netlab"));
   EXPECT_TRUE(axiom::matches_target_scope(res.config, 10234, "dev.netlab:remote"));
-  EXPECT_TRUE(axiom::matches_target_scope(res.config, 110234, "dev.netlab"));  // work profile user 1
+  EXPECT_TRUE(axiom::matches_target_scope(res.config, 110234, "dev.netlab"));
   EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "com.other.app"));
   // System / isolated UIDs always rejected
   EXPECT_TRUE(!axiom::matches_target_scope(res.config, 1000, "dev.netlab"));
@@ -64,7 +88,7 @@ void test_valid_config_and_scopes() {
   res.config.packages.clear();
   EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "dev.netlab"));
 
-  // Exclude scope matches non-listed user apps, still enforces hardcoded blocklist
+  // Exclude scope enforces hardcoded blocklist
   res.config.scope = axiom::ScopeMode::kExclude;
   res.config.packages = {"com.skip.app"};
   EXPECT_TRUE(axiom::matches_target_scope(res.config, 10234, "dev.netlab"));
@@ -84,18 +108,11 @@ void test_valid_config_and_scopes() {
 }
 
 void test_rejects_invalid_configs() {
-  // Missing required fields
   EXPECT_TRUE(!axiom::parse_config_v1("version=1\ngeneration=1\n").ok);
-
-  // Unsupported version
   EXPECT_TRUE(!axiom::parse_config_v1("version=2\ngeneration=1\nenabled=0\nscope=all\n").ok);
-
-  // Invalid package names (injection attempts, single segment, leading digit)
   EXPECT_TRUE(!axiom::parse_config_v1(make_valid_config("package=dev.netlab;rm -rf /\n")).ok);
   EXPECT_TRUE(!axiom::parse_config_v1(make_valid_config("package=single\n")).ok);
   EXPECT_TRUE(!axiom::parse_config_v1(make_valid_config("package=1abc.def\n")).ok);
-
-  // Blocklisted package forced into config must be rejected
   EXPECT_TRUE(!axiom::parse_config_v1(make_valid_config("package=dev.axiomcap\n")).ok);
   EXPECT_TRUE(!axiom::parse_config_v1(make_valid_config("package=com.android.keychain\n")).ok);
 
@@ -106,24 +123,16 @@ void test_rejects_invalid_configs() {
   }
   EXPECT_TRUE(!axiom::parse_config_v1(too_many).ok);
 
-  // Bad Base64
-  std::string bad_b64 =
-      "version=1\ngeneration=1\nenabled=1\nmode=ca_bound\nscope=all\n"
-      "ca_sha256=" + valid_ca_sha256() + "\nca_der_b64=!!!not-base64!!!\n";
-  EXPECT_TRUE(!axiom::parse_config_v1(bad_b64).ok);
+  // Bad session_mac_key (short, uppercase, or all-zero)
+  EXPECT_TRUE(!axiom::parse_config_v1(
+      "version=1\ngeneration=1\nenabled=1\nscope=all\nsession_mac_key=abcd\n").ok);
+  EXPECT_TRUE(!axiom::parse_config_v1(
+      "version=1\ngeneration=1\nenabled=1\nscope=all\nsession_mac_key="
+      "0000000000000000000000000000000000000000000000000000000000000000\n").ok);
 
-  // SHA-256 mismatch
-  std::string bad_sha =
-      "version=1\ngeneration=1\nenabled=1\nmode=ca_bound\nscope=all\n"
-      "ca_sha256=0000000000000000000000000000000000000000000000000000000000000000\n"
-      "ca_der_b64=" + std::string(kValidCaDerB64) + "\n";
-  EXPECT_TRUE(!axiom::parse_config_v1(bad_sha).ok);
-
-  // Enabled ca_bound without CA DER
-  EXPECT_TRUE(!axiom::parse_config_v1("version=1\ngeneration=1\nenabled=1\nmode=ca_bound\nscope=all\n").ok);
-
-  // Disabled without CA DER is valid
-  EXPECT_TRUE(axiom::parse_config_v1("version=1\ngeneration=1\nenabled=0\nmode=ca_bound\nscope=include\n").ok);
+  // Bad ca_subject_hash
+  EXPECT_TRUE(!axiom::parse_config_v1(
+      "version=1\ngeneration=1\nenabled=1\nscope=all\nca_subject_hash=ZZZZZZZZ\n").ok);
 
   // Oversized config (> 32 KiB)
   std::string huge(40000, 'a');

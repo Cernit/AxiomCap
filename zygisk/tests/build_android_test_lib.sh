@@ -35,19 +35,9 @@ for abi in arm64-v8a x86_64; do
     "-DAXIOM_GENERATED_DIR=$gen_dir" \
     "-DAXIOM_BUILD_ANDROID_TEST_LIB=ON" \
     "-DCMAKE_BUILD_TYPE=Release" >/dev/null
-  "$cmake_bin" --build "$abi_build" --target axiom_java_test
-
-  lsp_build="$script_dir/build/lsplant/$abi"
-  "$cmake_bin" -S "$script_dir/third_party/lsplant" -B "$lsp_build" "${gen_args[@]}" \
-    "-DCMAKE_TOOLCHAIN_FILE=$toolchain" \
-    "-DANDROID_ABI=$abi" \
-    "-DANDROID_PLATFORM=android-29" \
-    "-DANDROID_STL=c++_static" \
-    "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" \
-    "-DCMAKE_BUILD_TYPE=Release" >/dev/null
-  "$cmake_bin" --build "$lsp_build" --target lsplant
+  "$cmake_bin" --build "$abi_build" --target axiom_plan_a_test
 
   mkdir -p "$out_jni/$abi"
-  cp "$abi_build/libaxiom_java_test.so" "$out_jni/$abi/libaxiom_java_test.so"
-  cp "$lsp_build/liblsplant.so" "$out_jni/$abi/liblsplant.so"
+  rm -f "$out_jni/$abi/liblsplant.so" "$out_jni/$abi/libaxiom_java_test.so"
+  cp "$abi_build/libaxiom_plan_a_test.so" "$out_jni/$abi/libaxiom_plan_a_test.so"
 done

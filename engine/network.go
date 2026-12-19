@@ -216,7 +216,15 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
 		x.TLSReason = c.tlsDecision(f, ca, ch.offers("h2") || ch.offers("http/1.1") || len(ch.protos) == 0 && inspectPort(f.Port) && f.Port != 853)
 	}
 	if f.Protocol == "TLS" && x.TLSReason == "" {
-		t := tls.Server(client, &tls.Config{GetCertificate: ca.certificate, NextProtos: []string{"h2", "http/1.1"}, MinVersion: tls.VersionTLS12})
+		destAddr := f.addr()
+		t := tls.Server(client, &tls.Config{
+			GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				return ca.certificateForFlow(ctx, destAddr, h, false)
+			},
+			NextProtos:             []string{"h2", "http/1.1"},
+			MinVersion:             tls.VersionTLS12,
+			SessionTicketsDisabled: ca.hasShadowMac(),
+		})
 		_ = t.SetDeadline(time.Now().Add(12 * time.Second))
 		if err := t.HandshakeContext(ctx); err != nil {
 			x.State = "握手失败"

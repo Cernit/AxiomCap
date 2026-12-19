@@ -1,11 +1,13 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "ca_verifier.h"
 #include "protocol.h"
 
 namespace axiom {
@@ -16,54 +18,62 @@ struct RuntimePolicy {
   uint32_t uid = 0;
   uint64_t generation = 0;
   uint32_t flags = 0;
-  std::vector<uint8_t> ca_der;
+  uint64_t session_mac_gen = 0;
+  bool has_mac_key = false;
+  std::array<uint8_t, 32> session_mac_key{};
+  std::string ca_sha256;
+  std::string ca_subject_hash;
   int companion_fd = -1;
-  void* lsplant_handle = nullptr;
 
   bool is_permissive() const { return (flags & kFlagPermissive) != 0; }
   bool enable_native() const { return (flags & kFlagEnableNative) != 0; }
   bool enable_java() const { return (flags & kFlagEnableJava) != 0; }
-  bool enable_flutter() const { return (flags & kFlagEnableFlutter) != 0; }
+  bool enable_static_tls() const { return (flags & kFlagEnableStaticTls) != 0; }
   bool initial_capture_active() const { return (flags & kFlagCaptureActive) != 0; }
 };
 
 struct InitOutcome {
   LayerStatus native_status = LayerStatus::kDisabled;
   LayerStatus java_status = LayerStatus::kDisabled;
-  LayerStatus flutter_status = LayerStatus::kDisabled;
+  LayerStatus static_tls_status = LayerStatus::kDisabled;
   uint32_t error_code = 0;
   std::string stage;
 };
 
-// Queries companion for live capture state (cached 3s inside process).
+// Queries companion for live capture state and refreshes session_mac_key (cached 3s).
 bool query_live_capture_active();
+
+// Updates the active session MAC key directly (used in instrumentation tests or after OP_QUERY_LIVE).
+void set_runtime_session_key(uint64_t session_mac_gen, const uint8_t key[32]);
+void clear_runtime_session_key();
+void set_runtime_ca_identity(std::string ca_sha256, std::string ca_subject_hash);
+std::string get_runtime_ca_sha256();
+std::string get_runtime_ca_subject_hash();
 
 // Throttled event reporting to companion (batched, at most once every 2s per process).
 void report_runtime_event(EventType type, uint32_t detail_code = 0);
 
-// Evaluates a leaf X.509 DER certificate against the loaded DebugCa and live permissive policy.
-// Returns 1 = allow, 0 = deny, -1 = CA mismatch/expired/SAN mismatch (and records telemetry).
+// Verifies a leaf DER certificate against the active session HMAC-SHA256 key (performing
+// a rate-limited OP_QUERY_LIVE hot-refresh if session_mac_gen changed).
+// Populates `bundle_out` on kVerified.
+bool verify_and_extract_shadow_bundle(const uint8_t* leaf_der,
+                                      size_t leaf_len,
+                                      std::string_view expected_sni,
+                                      ShadowCertBundle* bundle_out,
+                                      VerifyResult* result_out = nullptr);
+
+// Evaluates a leaf X.509 DER certificate for Layer 3 Java TrustManager / HostnameVerifier.
+// Returns 1 = allow, 0 = deny (passthrough), -1 = rejected mismatch/expired/bad MAC.
 int evaluate_leaf_der_for_java(const uint8_t* leaf_der,
                                size_t leaf_len,
                                std::string_view expected_sni);
 
-// Idempotent ShadowHook initialization (shared between Flutter inline hook and LSPlant on ARM).
-bool ensure_shadowhook_initialized();
+// Per-SSL* authenticated ShadowCertBundle cache shared between Layer 1 (PLT) and Layer 2 (Conscrypt JNI).
+void cache_shadow_bundle_for_ssl(const void* ssl, ShadowCertBundle bundle);
+bool lookup_shadow_bundle_for_ssl(const void* ssl, ShadowCertBundle* out);
+void erase_shadow_bundle_for_ssl(const void* ssl);
 
-// Companion DEX cache IPC helpers used by Phase 2 obfuscated OkHttp scanner.
-bool query_dex_cache_from_companion(const std::string& pkg,
-                                    int64_t version_code,
-                                    int64_t apk_mtime,
-                                    bool* found_out,
-                                    std::string* wire_out);
-void store_dex_cache_to_companion(const std::string& pkg,
-                                  int64_t version_code,
-                                  int64_t apk_mtime,
-                                  const std::string& wire);
-void update_java_status_to_companion(LayerStatus status, uint32_t error_code);
-
-// Installs Phase 1 Native Hooks (BoringSSL/Conscrypt, OpenSSL/X509, Cronet, Flutter)
-// and initializes shared CaVerifier + telemetry state on the exempted companion socket.
+// Installs Layer 1 (Native PLT + dlopen monitor) and Layer 4 (64-bit static BoringSSL).
 InitOutcome install_native_hooks(RuntimePolicy policy);
 
 // Sends OP_REPORT_INIT to companion on the exempted socket.

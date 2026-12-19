@@ -71,14 +71,14 @@ class UnpinUiTest {
         ui.runOnIdle {
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.CA_ONLY,
-                installedVersion = "2.1.0",
-                installedVersionCode = 210,
+                installedVersion = "3.0.0",
+                installedVersionCode = 300,
                 caMounted = true,
             )
         }
         ui.onNodeWithText("仅系统证书生效（未检测到 Zygisk）", substring = true).assertExists()
 
-        // 4. OUTDATED (v1 -> v2.1)
+        // 4. OUTDATED (v1 -> v3.0)
         ui.runOnIdle {
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.OUTDATED,
@@ -93,8 +93,8 @@ class UnpinUiTest {
             configState.value = UnpinConfig(enabled = true, enableJava = true, generation = 5)
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.READY,
-                installedVersion = "2.1.0",
-                installedVersionCode = 210,
+                installedVersion = "3.0.0",
+                installedVersionCode = 300,
                 zygiskAlive = true,
                 configGeneration = 5,
                 procs = listOf(
@@ -106,7 +106,7 @@ class UnpinUiTest {
                 ),
             )
         }
-        ui.onNodeWithText("模块已就绪 · 2.1.0", substring = true).assertExists()
+        ui.onNodeWithText("模块已就绪 · 3.0.0", substring = true).assertExists()
         ui.onNodeWithContentDescription("绕过证书固定").assertExists()
         ui.onNodeWithText("当前系统仅启用底层绕过，应用层暂不可用", substring = true).assertExists()
         ui.onNodeWithText("目标应用需要重启后生效", substring = true).assertExists()
@@ -117,13 +117,13 @@ class UnpinUiTest {
         ui.onNodeWithText("重置熔断 · com.broken.app").performScrollTo().performClick()
         assertEquals("com.broken.app", resetTarget)
 
-        // Expand advanced options and check Phase 1 + Phase 2 layer toggles
+        // Expand advanced options and check V3 layer toggles
         ui.onNodeWithText("高级选项").performScrollTo().performClick()
         ui.onNodeWithText("仅放行本机证书").performScrollTo().assertExists()
         ui.onNodeWithText("宽容模式").performScrollTo().assertExists()
-        ui.onNodeWithText("底层绕过（BoringSSL / OpenSSL / Cronet）").performScrollTo().assertExists()
-        ui.onNodeWithText("Flutter 绕过（libflutter.so）").performScrollTo().assertExists()
-        ui.onNodeWithText("应用层绕过（OkHttp / TrustManager / WebView）").performScrollTo().assertExists()
+        ui.onNodeWithText("底层绕过（BoringSSL / OpenSSL / MbedTLS / WolfSSL）").performScrollTo().assertExists()
+        ui.onNodeWithText("Flutter 及静态 TLS 绕过").performScrollTo().assertExists()
+        ui.onNodeWithText("应用层绕过（Conscrypt 回放 / Provider / Cronet / WebView）").performScrollTo().assertExists()
         ui.onNodeWithContentDescription("应用层绕过").performScrollTo().performClick()
         assertEquals(false, javaToggled)
     }
@@ -154,8 +154,8 @@ class UnpinUiTest {
                 app.unpin.setPreviewState(
                     previewStatus = UnpinStatus(
                         state = UnpinModuleState.READY,
-                        installedVersion = "2.1.0",
-                        installedVersionCode = 210,
+                        installedVersion = "3.0.0",
+                        installedVersionCode = 300,
                         zygiskAlive = true,
                         configGeneration = 3,
                         totalNativeBypass = 2,

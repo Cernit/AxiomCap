@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -26,12 +27,15 @@ struct UnpinConfig {
   bool capture_active = false;
   int64_t capture_expires_at = 0;
   std::string session_id;
+  uint64_t session_mac_gen = 0;
+  bool has_session_mac_key = false;
+  std::array<uint8_t, 32> session_mac_key{};
   PolicyMode mode = PolicyMode::kCaBound;
   bool enable_native = true;
-  bool enable_java = false;
-  bool enable_flutter = true;
+  bool enable_java = true;
+  bool enable_static_tls = true;
   std::string ca_sha256;
-  std::vector<uint8_t> ca_der;
+  std::string ca_subject_hash;
   ScopeMode scope = ScopeMode::kInclude;
   std::vector<std::string> packages;
 
@@ -61,8 +65,8 @@ bool is_blocklisted_process(uint32_t uid, std::string_view process_or_pkg);
 // Evaluates scope + hardcoded blocklist.
 bool matches_target_scope(const UnpinConfig& cfg, uint32_t uid, std::string_view package_name);
 
-// Strict Base64 decode (RFC 4648 standard alphabet, no whitespace allowed inside value).
-bool decode_base64(std::string_view input, size_t max_decoded_bytes, std::vector<uint8_t>* out);
+// Strict lowercase hex decode for 32-byte keys.
+bool decode_hex_32(std::string_view hex, std::array<uint8_t, 32>* out);
 
 // Strict config.v1 parser. Rejects malformed/oversized/invalid configs.
 ConfigParseResult parse_config_v1(std::string_view text);

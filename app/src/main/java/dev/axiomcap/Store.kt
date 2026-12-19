@@ -579,6 +579,9 @@ class CapApp : Application() {
                     rules.filter { it.str("Action") in listOf("allow", "block") && !it.deep() }
                 else -> emptyList()
             }
+        val unpinMac = if (next == "debug" && backend.controlsTraffic && capture.https) {
+            unpin.currentEngineMac()
+        } else null
         return json(
             "Mode" to next,
             "Recording" to if (next == "debug") recordings.config(recordingOptions) else null,
@@ -588,6 +591,8 @@ class CapApp : Application() {
             "Target" to if (next == "guard") guardTarget else capture.target,
             "Apps" to if (next == "debug") capture.apps.extra() else null,
             "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
+            "UnpinMacKey" to unpinMac?.second,
+            "UnpinMacGen" to unpinMac?.first,
             "TLS" to if (next == "debug" && backend.controlsTraffic) httpsPolicy.toJson() else null,
             "Rules" to JSONArray(activeRules),
             "RewriteOrder" to if (next == "debug" && backend.controlsTraffic) rewritePlan.order.toJson() else null,
@@ -687,7 +692,10 @@ class CapApp : Application() {
         tasks.launch {
             try {
                 if (next == "debug") plugins.awaitReady()
-                if (next == "debug" && setup.capabilities.controlsTraffic) refreshCertificate()
+                if (next == "debug" && setup.capabilities.controlsTraffic) {
+                    refreshCertificate()
+                    if (unpin.config.enabled) unpin.rotateSessionMacKey()
+                }
                 startForegroundService(Intent(this@CapApp, CaptureService::class.java).setAction(next))
             } catch (ex: Exception) {
                 busy = false
@@ -741,6 +749,7 @@ class CapApp : Application() {
         floatingControlsUnavailable = false
         sessionRules = emptyList()
         if (unpin.config.enabled) {
+            unpin.clearSessionMacKey()
             work {
                 withContext(Dispatchers.IO) { unpin.sendHeartbeatBlocking(active = false) }
             }

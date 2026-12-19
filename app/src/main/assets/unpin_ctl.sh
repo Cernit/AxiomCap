@@ -179,6 +179,13 @@ case "$cmd" in
                     printf 'capture_expires_at=%s\n' "$expires"
                     seen_exp=1
                     ;;
+                session_mac_key=*)
+                    if [ "$active" = "0" ]; then
+                        printf 'session_mac_key=\n'
+                    else
+                        printf '%s\n' "$line"
+                    fi
+                    ;;
                 *)
                     printf '%s\n' "$line"
                     ;;

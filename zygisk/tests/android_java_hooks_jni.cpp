@@ -1,12 +1,14 @@
-// Standalone JNI harness for verifying Phase 2 LSPlant ART hooks on Android 12 & 17 emulators.
+// Standalone JNI harness for verifying V3 Plan A (Layer 1/2/3) on Android 10–17 emulators/devices.
 // Built only when -DAXIOM_BUILD_ANDROID_TEST_LIB=ON (never shipped in the production AxiomCap APK).
 
 #include <jni.h>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
-#include "java_hooks.h"
+#include "java_provider_init.h"
+#include "jni_conscrypt_hooks.h"
 #include "native_hooks.h"
 #include "protocol.h"
 
@@ -35,97 +37,130 @@ std::vector<uint8_t> jbytes_to_vec(JNIEnv* env, jbyteArray arr) {
 extern "C" {
 
 [[gnu::visibility("default")]] JNIEXPORT jint JNICALL
-Java_dev_netlab_Phase2NativeHarness_testDegradedInit(JNIEnv* env,
-                                                     jclass /*cls*/,
-                                                     jbyteArray ca_der) {
-  axiom::RuntimePolicy pol;
-  pol.package_name = "dev.netlab";
-  pol.pid = 1;
-  pol.uid = 10100;
-  pol.generation = 1;
-  pol.flags = axiom::kFlagEnableJava;
-  pol.ca_der = jbytes_to_vec(env, ca_der);
-  pol.companion_fd = -1;
-  pol.lsplant_handle = nullptr;
-
-  axiom::InitOutcome outcome = axiom::install_native_hooks(std::move(pol));
-  axiom::install_java_hooks(env, nullptr, "dev.netlab", &outcome);
-  return static_cast<jint>(outcome.java_status);
-}
-
-[[gnu::visibility("default")]] JNIEXPORT jint JNICALL
-Java_dev_netlab_Phase2NativeHarness_initWithRealLsplant(JNIEnv* env,
-                                                        jclass /*cls*/,
-                                                        jstring lsplant_path,
-                                                        jbyteArray ca_der) {
-  std::string path = jstr_to_std(env, lsplant_path);
-  void* handle = axiom::load_lsplant_from_path(path.c_str());
+Java_dev_netlab_PlanANativeHarness_initPlanA(JNIEnv* env,
+                                             jclass /*cls*/,
+                                             jlong mac_gen,
+                                             jbyteArray mac_key_arr,
+                                             jstring ca_sha256_j,
+                                             jstring ca_subject_hash_j) {
+  std::vector<uint8_t> key = jbytes_to_vec(env, mac_key_arr);
+  std::string ca_sha = jstr_to_std(env, ca_sha256_j);
+  std::string ca_sub = jstr_to_std(env, ca_subject_hash_j);
 
   axiom::RuntimePolicy pol;
   pol.package_name = "dev.netlab";
   pol.pid = 1;
   pol.uid = 10100;
   pol.generation = 1;
-  pol.flags = axiom::kFlagEnableJava;  // Native hooks intentionally off so tests isolate Phase 2 Java layer!
-  pol.ca_der = jbytes_to_vec(env, ca_der);
+  pol.flags = axiom::kFlagEnableJava;  // Isolate Layer 2/3 verification; Layer 1 PLT optional
+  pol.session_mac_gen = static_cast<uint64_t>(mac_gen);
+  if (key.size() == 32) {
+    pol.has_mac_key = true;
+    std::memcpy(pol.session_mac_key.data(), key.data(), 32);
+  }
+  pol.ca_sha256 = ca_sha;
+  pol.ca_subject_hash = ca_sub;
   pol.companion_fd = -1;
-  pol.lsplant_handle = handle;
 
   axiom::InitOutcome outcome = axiom::install_native_hooks(std::move(pol));
-  axiom::install_java_hooks(env, handle, "dev.netlab", &outcome);
-  return static_cast<jint>(outcome.java_status);
+  bool ok = axiom::install_java_provider(env, ca_sha, ca_sub, &outcome);
+  return ok ? static_cast<jint>(axiom::LayerStatus::kOk)
+            : static_cast<jint>(axiom::LayerStatus::kFailed);
 }
 
-[[gnu::visibility("default")]] JNIEXPORT jint JNICALL
-Java_dev_netlab_Phase2NativeHarness_triggerStageB(JNIEnv* env,
-                                                  jclass /*cls*/,
-                                                  jobject app_class_loader,
-                                                  jstring pkg,
-                                                  jlong version_code,
-                                                  jlong apk_mtime,
-                                                  jobjectArray apk_paths) {
-  jclass unpin_cls = axiom::get_java_unpin_class();
-  if (unpin_cls == nullptr) return -1;
-  jmethodID m = env->GetStaticMethodID(
-      unpin_cls, "installStageB",
-      "(Ljava/lang/ClassLoader;Ljava/lang/String;JJ[Ljava/lang/String;)I");
-  if (m == nullptr) {
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    return -2;
+[[gnu::visibility("default")]] JNIEXPORT void JNICALL
+Java_dev_netlab_PlanANativeHarness_setSessionKey(JNIEnv* env,
+                                                 jclass /*cls*/,
+                                                 jlong mac_gen,
+                                                 jbyteArray mac_key_arr) {
+  std::vector<uint8_t> key = jbytes_to_vec(env, mac_key_arr);
+  if (key.size() == 32) {
+    axiom::set_runtime_session_key(static_cast<uint64_t>(mac_gen), key.data());
+  } else {
+    axiom::clear_runtime_session_key();
   }
-  jint rc = env->CallStaticIntMethod(unpin_cls, m, app_class_loader, pkg, version_code, apk_mtime,
-                                     apk_paths);
-  if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-    return -3;
-  }
-  return rc;
 }
 
-[[gnu::visibility("default")]] JNIEXPORT jint JNICALL
-Java_dev_netlab_Phase2NativeHarness_triggerObfuscatedOkHttp(JNIEnv* env,
-                                                            jclass /*cls*/,
-                                                            jobject app_class_loader,
-                                                            jstring pkg,
-                                                            jlong version_code,
-                                                            jlong apk_mtime,
-                                                            jobjectArray apk_paths) {
-  jclass unpin_cls = axiom::get_java_unpin_class();
-  if (unpin_cls == nullptr) return -1;
-  jmethodID m = env->GetStaticMethodID(
-      unpin_cls, "installObfuscatedOkHttp",
-      "(Ljava/lang/ClassLoader;Ljava/lang/String;JJ[Ljava/lang/String;)I");
-  if (m == nullptr) {
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    return -2;
-  }
-  jint rc = env->CallStaticIntMethod(unpin_cls, m, app_class_loader, pkg, version_code, apk_mtime,
-                                     apk_paths);
-  if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-    return -3;
-  }
-  return rc;
+[[gnu::visibility("default")]] JNIEXPORT void JNICALL
+Java_dev_netlab_PlanANativeHarness_clearSessionKey(JNIEnv*, jclass) {
+  axiom::clear_runtime_session_key();
+}
+
+[[gnu::visibility("default")]] JNIEXPORT jobjectArray JNICALL
+Java_dev_netlab_PlanANativeHarness_replayConscryptPeerCertificates(JNIEnv* env,
+                                                                   jclass /*cls*/,
+                                                                   jlong ssl_addr,
+                                                                   jobjectArray orig_chain) {
+  return axiom::conscrypt_replay_peer_certificates(env, ssl_addr, orig_chain);
+}
+
+[[gnu::visibility("default")]] JNIEXPORT jbyteArray JNICALL
+Java_dev_netlab_PlanANativeHarness_replayConscryptSctList(JNIEnv* env,
+                                                          jclass /*cls*/,
+                                                          jlong ssl_addr,
+                                                          jbyteArray orig_scts) {
+  return axiom::conscrypt_replay_sct_list(env, ssl_addr, orig_scts);
+}
+
+[[gnu::visibility("default")]] JNIEXPORT jbyteArray JNICALL
+Java_dev_netlab_PlanANativeHarness_replayConscryptOcspResponse(JNIEnv* env,
+                                                               jclass /*cls*/,
+                                                               jlong ssl_addr,
+                                                               jbyteArray orig_ocsp) {
+  return axiom::conscrypt_replay_ocsp_response(env, ssl_addr, orig_ocsp);
+}
+
+[[gnu::visibility("default")]] JNIEXPORT jboolean JNICALL
+Java_dev_netlab_PlanANativeHarness_ensureAppConfigWrapped(JNIEnv*, jclass) {
+  return axiom::ensure_app_config_trust_manager_wrapped_sync() ? JNI_TRUE : JNI_FALSE;
+}
+
+[[gnu::visibility("default")]] JNIEXPORT jobject JNICALL
+Java_dev_netlab_PlanANativeHarness_getAppConfigTrustManager(JNIEnv* env, jclass) {
+  // Read ApplicationConfig.getDefaultInstance().getTrustManager() on a clean native thread
+  // (zero App Java stack frames, matching java_provider_init.cpp hidden-API exemption).
+  JavaVM* jvm = nullptr;
+  if (env->GetJavaVM(&jvm) != JNI_OK || jvm == nullptr) return nullptr;
+
+  jobject global_tm = nullptr;
+  std::thread worker([jvm, &global_tm]() {
+    JNIEnv* wenv = nullptr;
+    if (jvm->AttachCurrentThread(&wenv, nullptr) != JNI_OK || wenv == nullptr) return;
+    jclass cls = wenv->FindClass("android/security/net/config/ApplicationConfig");
+    if (cls != nullptr) {
+      jmethodID get_def = wenv->GetStaticMethodID(
+          cls, "getDefaultInstance", "()Landroid/security/net/config/ApplicationConfig;");
+      if (wenv->ExceptionCheck()) wenv->ExceptionClear();
+      jmethodID get_tm =
+          wenv->GetMethodID(cls, "getTrustManager", "()Ljavax/net/ssl/X509TrustManager;");
+      if (wenv->ExceptionCheck()) wenv->ExceptionClear();
+      if (get_def != nullptr && get_tm != nullptr) {
+        jobject inst = wenv->CallStaticObjectMethod(cls, get_def);
+        if (!wenv->ExceptionCheck() && inst != nullptr) {
+          jobject tm = wenv->CallObjectMethod(inst, get_tm);
+          if (!wenv->ExceptionCheck() && tm != nullptr) {
+            global_tm = wenv->NewGlobalRef(tm);
+            wenv->DeleteLocalRef(tm);
+          } else {
+            wenv->ExceptionClear();
+          }
+          wenv->DeleteLocalRef(inst);
+        } else {
+          wenv->ExceptionClear();
+        }
+      }
+      wenv->DeleteLocalRef(cls);
+    } else {
+      wenv->ExceptionClear();
+    }
+    jvm->DetachCurrentThread();
+  });
+  worker.join();
+
+  if (global_tm == nullptr) return nullptr;
+  jobject local_tm = env->NewLocalRef(global_tm);
+  env->DeleteGlobalRef(global_tm);
+  return local_tm;
 }
 
 }  // extern "C"

@@ -98,6 +98,8 @@ type Config struct {
 	AutoObserver          bool
 	UIDFiltered           bool
 	HTTPS                 bool
+	UnpinMacKey           []byte `json:",omitempty"`
+	UnpinMacGen           uint64 `json:",omitempty"`
 	Rules                 []Rule
 	Scripts               []Script
 	RewriteOrder          map[string][]string

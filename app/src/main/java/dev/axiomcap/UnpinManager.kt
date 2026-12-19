@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import java.io.File
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -41,8 +43,8 @@ internal data class BreakerRecord(
     val reasonLabel: String
         get() = when (reason) {
             "init_crash" -> "初始化阶段连续异常退出"
-            "flutter_scan" -> "Flutter 扫描阶段异常"
-            "java_init", "art_hook" -> "应用层 Hook 初始化异常"
+            "flutter_scan", "static_tls_scan" -> "静态 TLS 扫描阶段异常"
+            "java_init", "art_hook" -> "应用层初始化异常"
             "ca_load" -> "证书加载异常"
             else -> reason.ifBlank { "初始化异常" }
         }
@@ -256,10 +258,12 @@ internal data class UnpinConfig(
     fun serialize(
         effectiveApps: CaptureApps,
         caSha256: String?,
-        caDerBase64: String?,
+        caSubjectHash: String?,
         captureActive: Boolean,
         captureExpiresAtSec: Long,
         sessionId: String,
+        sessionMacGen: Long = 0L,
+        sessionMacKeyHex: String? = null,
     ): String {
         val safeSession = sessionId.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }.take(64)
         val scopeWire = when (effectiveApps.mode) {
@@ -279,18 +283,22 @@ internal data class UnpinConfig(
                 .toList()
         }
 
-        if (caSha256 != null) {
+        if (!caSha256.isNullOrEmpty()) {
             require(caSha256.matches(SHA256_REGEX)) { "无效的 CA 指纹" }
         }
-        if (caDerBase64 != null) {
-            require(caDerBase64.matches(B64_REGEX)) { "无效的 CA 证书编码" }
+        if (!caSubjectHash.isNullOrEmpty()) {
+            require(caSubjectHash.matches(SUBJECT_HASH_REGEX)) { "无效的 CA Subject Hash" }
+        }
+        if (!sessionMacKeyHex.isNullOrEmpty()) {
+            require(sessionMacKeyHex.matches(SHA256_REGEX)) { "无效的会话 MAC 密钥" }
         }
         if (enabled && mode == UnpinPolicyMode.CA_BOUND) {
-            require(!caSha256.isNullOrEmpty() && !caDerBase64.isNullOrEmpty()) {
+            require(!caSha256.isNullOrEmpty()) {
                 "请先导出并生成 AxiomCap 抓包证书"
             }
         }
 
+        val effectiveMacKey = if (captureActive && !sessionMacKeyHex.isNullOrEmpty()) sessionMacKeyHex else ""
         val text = buildString {
             appendLine("version=1")
             appendLine("generation=${generation.coerceAtLeast(1L)}")
@@ -298,13 +306,17 @@ internal data class UnpinConfig(
             appendLine("capture_active=${if (captureActive) 1 else 0}")
             appendLine("capture_expires_at=${if (captureActive) captureExpiresAtSec.coerceAtLeast(0L) else 0L}")
             if (safeSession.isNotEmpty()) appendLine("session_id=$safeSession")
+            appendLine("session_mac_gen=${sessionMacGen.coerceAtLeast(0L)}")
+            appendLine("session_mac_key=$effectiveMacKey")
             appendLine("mode=${mode.wire}")
             appendLine("enable_native=${if (enableNative) 1 else 0}")
             appendLine("enable_java=${if (enableJava) 1 else 0}")
-            appendLine("enable_flutter=${if (enableFlutter) 1 else 0}")
-            if (!caSha256.isNullOrEmpty() && !caDerBase64.isNullOrEmpty()) {
+            appendLine("enable_static_tls=${if (enableFlutter) 1 else 0}")
+            if (!caSha256.isNullOrEmpty()) {
                 appendLine("ca_sha256=$caSha256")
-                appendLine("ca_der_b64=$caDerBase64")
+            }
+            if (!caSubjectHash.isNullOrEmpty()) {
+                appendLine("ca_subject_hash=$caSubjectHash")
             }
             appendLine("scope=$scopeWire")
             for (pkg in filteredPackages) {
@@ -335,7 +347,7 @@ internal data class UnpinConfig(
         const val LEASE_SECONDS = 120L
         private val PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
-        private val B64_REGEX = Regex("^[A-Za-z0-9+/]+=*$")
+        private val SUBJECT_HASH_REGEX = Regex("^[0-9a-f]{8}$")
 
         val BLOCKLIST = setOf(
             "dev.axiomcap",
@@ -398,9 +410,43 @@ internal class UnpinManager(private val context: Context) {
         private set
 
     @Volatile private var previewLocked = false
+    private val macLock = Any()
+    @Volatile private var activeMacKey: ByteArray? = null
+    @Volatile private var activeMacGen: Long = 0L
 
     fun initialize() {
         config = UnpinConfig.read(prefs)
+        activeMacGen = prefs.getLong("unpin_mac_gen", 0L)
+    }
+
+    // Generates a fresh 256-bit CSPRNG session MAC key and bumps session_mac_gen for a new capture.
+    fun rotateSessionMacKey(): Pair<Long, String> = synchronized(macLock) {
+        val bytes = ByteArray(32)
+        val rng = SecureRandom()
+        do {
+            rng.nextBytes(bytes)
+        } while (bytes.all { it == 0.toByte() })
+        val nextGen = activeMacGen + 1L
+        activeMacGen = nextGen
+        activeMacKey = bytes
+        prefs.edit { putLong("unpin_mac_gen", nextGen) }
+        nextGen to Base64.getEncoder().encodeToString(bytes)
+    }
+
+    fun clearSessionMacKey() = synchronized(macLock) {
+        activeMacKey?.fill(0)
+        activeMacKey = null
+    }
+
+    fun currentEngineMac(): Pair<Long, String>? = synchronized(macLock) {
+        if (!config.enabled) return@synchronized null
+        val key = activeMacKey ?: return@synchronized null
+        activeMacGen to Base64.getEncoder().encodeToString(key)
+    }
+
+    private fun currentMacHex(): Pair<Long, String?> = synchronized(macLock) {
+        val key = activeMacKey
+        activeMacGen to key?.joinToString("") { "%02x".format(it) }
     }
 
     // Allows tests to inject synthetic states without touching su.
@@ -465,13 +511,16 @@ internal class UnpinManager(private val context: Context) {
         val effective = bumped.effectiveApps(captureApps)
         val payload = runCatching {
             val expires = if (captureActive) (System.currentTimeMillis() / 1000L) + UnpinConfig.LEASE_SECONDS else 0L
+            val (macGen, macHex) = currentMacHex()
             bumped.serialize(
                 effectiveApps = effective,
                 caSha256 = ca?.fingerprint,
-                caDerBase64 = ca?.encoded,
+                caSubjectHash = ca?.subjectHash,
                 captureActive = captureActive,
                 captureExpiresAtSec = expires,
                 sessionId = sessionId,
+                sessionMacGen = macGen,
+                sessionMacKeyHex = if (captureActive) macHex else null,
             )
         }.getOrElse { ex ->
             syncIssue = ex.message ?: "绕过配置无效"
@@ -514,6 +563,7 @@ internal class UnpinManager(private val context: Context) {
 
     // Non-blocking heartbeat invoked from CaptureService worker thread (never throws).
     fun sendHeartbeatBlocking(active: Boolean) {
+        if (!active) clearSessionMacKey()
         if (!config.enabled || !RootProxy.hasSuBinary()) return
         val expires = if (active) (System.currentTimeMillis() / 1000L) + UnpinConfig.LEASE_SECONDS else 0L
         runCatching {

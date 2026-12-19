@@ -272,26 +272,40 @@ private fun Group.pinning() {
         "NSC <pin-set> · 系统证书固定",
         "GET",
         "/get?pin=nsc",
-        "使用 network_security_config.xml 的 <pin-set>（host: pin-nsc.netlab.test），一期 Native 绕过应返回 200。",
+        "使用 network_security_config.xml 的真实 <pin-set>（host: pin.netlab.test），直连与开启绕过后均应返回 200。",
         pinning = PinningMode.NETWORK_SECURITY_CONFIG,
     ) {
         if (target != Target.Public) {
-            url(target.base.toHttpUrl().newBuilder().host("pin-nsc.netlab.test").encodedPath("/get")
+            url(target.base.toHttpUrl().newBuilder().host("pin.netlab.test").encodedPath("/get")
                 .addQueryParameter("pin", "nsc").build())
         }
     }
     http(
-        "自定义 X509TrustManager · 错误 Pin",
+        "自定义 X509TrustManager · 真实 SPKI 固定",
         "GET",
         "/get?pin=trustmanager",
-        "硬编码错误证书固定，一期经 Conscrypt 底层放行后应返回 200。",
+        "自定义 X509TrustManager 校验真实目标 SPKI 哈希；仅代理时拒绝，开启绕过后经上游链回放/Provider 返回 200。",
         pinning = PinningMode.CUSTOM_TRUST_MANAGER,
     )
     http(
-        "OkHttp CertificatePinner · 应用层固定",
+        "OkHttp CertificatePinner · 真实 SPKI 固定",
         "GET",
         "/get?pin=okhttp",
-        "握手后在应用层校验固定；开启二期「应用层绕过」后应返回 200；仅开底层或应用层降级时会被拒绝并在诊断页提示。",
+        "OkHttp CertificatePinner 固定真实目标 SPKI；开启绕过后经 Conscrypt 上游证书链回放返回 200。",
         pinning = PinningMode.OKHTTP_PINNER,
+    )
+    http(
+        "自定义 HostnameVerifier · 握手后校验",
+        "GET",
+        "/get?pin=hostname",
+        "自定义 HostnameVerifier 读取 SSLSession.peerCertificates 校验真实 SPKI；经上游链回放返回 200。",
+        pinning = PinningMode.CUSTOM_HOSTNAME_VERIFIER,
+    )
+    http(
+        "OkHttp Interceptor · 响应后 SPKI 校验",
+        "GET",
+        "/get?pin=interceptor",
+        "模拟混淆/自研应用层固定：在 OkHttp Interceptor 中校验 response.handshake.peerCertificates 的真实 SPKI。",
+        pinning = PinningMode.OKHTTP_INTERCEPTOR,
     )
 }

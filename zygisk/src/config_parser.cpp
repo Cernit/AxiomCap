@@ -7,8 +7,8 @@
 #include <cstring>
 #include <unordered_set>
 
+#include "ca_verifier.h"
 #include "protocol.h"
-#include "uECC.h"
 
 namespace axiom {
 
@@ -33,12 +33,18 @@ bool is_ascii_alnum_or_underscore(char c) {
   return is_ascii_alpha(c) || (c >= '0' && c <= '9') || c == '_';
 }
 
-bool is_lower_hex_64(std::string_view s) {
-  if (s.size() != 64) return false;
+bool is_lower_hex_len(std::string_view s, size_t expected_len) {
+  if (s.size() != expected_len) return false;
   for (char c : s) {
     if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
   }
   return true;
+}
+
+int hex_nibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
 }
 
 bool is_valid_session_id(std::string_view s) {
@@ -82,26 +88,11 @@ bool parse_int64_nonneg(std::string_view v, int64_t* out) {
   return true;
 }
 
-int base64_val(unsigned char c) {
-  if (c >= 'A' && c <= 'Z') return c - 'A';
-  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-  if (c >= '0' && c <= '9') return c - '0' + 52;
-  if (c == '+') return 62;
-  if (c == '/') return 63;
-  return -1;
-}
-
 }  // namespace
 
 std::string sha256_hex(const uint8_t* data, size_t len) {
   uint8_t digest[32] = {0};
-  uECC_SHA256_HashContext ctx;
-  uECC_SHA256_HashContext_init(&ctx);
-  ctx.uECC.init_hash(&ctx.uECC);
-  if (len > 0 && data != nullptr) {
-    ctx.uECC.update_hash(&ctx.uECC, data, static_cast<unsigned>(len));
-  }
-  ctx.uECC.finish_hash(&ctx.uECC, digest);
+  sha256(data, len, digest);
   static constexpr char kHex[] = "0123456789abcdef";
   std::string out(64, '0');
   for (size_t i = 0; i < 32; ++i) {
@@ -109,6 +100,20 @@ std::string sha256_hex(const uint8_t* data, size_t len) {
     out[i * 2 + 1] = kHex[digest[i] & 0x0F];
   }
   return out;
+}
+
+bool decode_hex_32(std::string_view hex, std::array<uint8_t, 32>* out) {
+  if (hex.size() != 64 || out == nullptr) return false;
+  bool any_nonzero = false;
+  for (size_t i = 0; i < 32; ++i) {
+    int hi = hex_nibble(hex[i * 2]);
+    int lo = hex_nibble(hex[i * 2 + 1]);
+    if (hi < 0 || lo < 0) return false;
+    uint8_t b = static_cast<uint8_t>((hi << 4) | lo);
+    (*out)[i] = b;
+    if (b != 0) any_nonzero = true;
+  }
+  return any_nonzero;
 }
 
 bool is_valid_package_name(std::string_view pkg) {
@@ -124,7 +129,6 @@ bool is_valid_package_name(std::string_view pkg) {
     }
     ++segments;
     if (i < pkg.size()) {
-      // Must be '.' followed by another segment.
       if (pkg[i] != '.' || i + 1 >= pkg.size()) return false;
       ++i;
     }
@@ -179,50 +183,6 @@ bool matches_target_scope(const UnpinConfig& cfg, uint32_t uid, std::string_view
   return false;
 }
 
-bool decode_base64(std::string_view input, size_t max_decoded_bytes, std::vector<uint8_t>* out) {
-  out->clear();
-  if (input.empty()) return false;
-  if (input.size() % 4 != 0) return false;
-  size_t pad = 0;
-  if (input[input.size() - 1] == '=') ++pad;
-  if (input[input.size() - 2] == '=') ++pad;
-  size_t expected = (input.size() / 4) * 3 - pad;
-  if (expected == 0 || expected > max_decoded_bytes) return false;
-
-  out->reserve(expected);
-  for (size_t i = 0; i < input.size(); i += 4) {
-    bool is_last = (i + 4 == input.size());
-    unsigned char c0 = static_cast<unsigned char>(input[i]);
-    unsigned char c1 = static_cast<unsigned char>(input[i + 1]);
-    unsigned char c2 = static_cast<unsigned char>(input[i + 2]);
-    unsigned char c3 = static_cast<unsigned char>(input[i + 3]);
-
-    int v0 = base64_val(c0);
-    int v1 = base64_val(c1);
-    if (v0 < 0 || v1 < 0) return false;
-
-    if (c2 == '=' && c3 == '=') {
-      if (!is_last) return false;
-      if ((v1 & 0x0F) != 0) return false;  // non-canonical padding bits
-      out->push_back(static_cast<uint8_t>((v0 << 2) | (v1 >> 4)));
-    } else if (c3 == '=') {
-      if (!is_last) return false;
-      int v2 = base64_val(c2);
-      if (v2 < 0 || (v2 & 0x03) != 0) return false;
-      out->push_back(static_cast<uint8_t>((v0 << 2) | (v1 >> 4)));
-      out->push_back(static_cast<uint8_t>(((v1 & 0x0F) << 4) | (v2 >> 2)));
-    } else {
-      int v2 = base64_val(c2);
-      int v3 = base64_val(c3);
-      if (v2 < 0 || v3 < 0) return false;
-      out->push_back(static_cast<uint8_t>((v0 << 2) | (v1 >> 4)));
-      out->push_back(static_cast<uint8_t>(((v1 & 0x0F) << 4) | (v2 >> 2)));
-      out->push_back(static_cast<uint8_t>(((v2 & 0x03) << 6) | v3));
-    }
-  }
-  return out->size() == expected;
-}
-
 ConfigParseResult parse_config_v1(std::string_view text) {
   ConfigParseResult res;
   if (text.size() > kMaxConfigSize) {
@@ -240,14 +200,16 @@ ConfigParseResult parse_config_v1(std::string_view text) {
   bool seen_capture_active = false;
   bool seen_capture_expires_at = false;
   bool seen_session_id = false;
+  bool seen_session_mac_gen = false;
+  bool seen_session_mac_key = false;
   bool seen_mode = false;
   bool seen_enable_native = false;
   bool seen_enable_java = false;
-  bool seen_enable_flutter = false;
+  bool seen_enable_static_tls = false;
   bool seen_ca_sha256 = false;
+  bool seen_ca_subject_hash = false;
   bool seen_ca_der_b64 = false;
   bool seen_scope = false;
-  std::string ca_der_b64_raw;
   std::unordered_set<std::string> seen_pkgs;
 
   size_t pos = 0;
@@ -316,6 +278,21 @@ ConfigParseResult parse_config_v1(std::string_view text) {
         return res;
       }
       res.config.session_id.assign(val.data(), val.size());
+    } else if (key == "session_mac_gen") {
+      if (!mark_once(seen_session_mac_gen)) return res;
+      if (!parse_uint(val, &res.config.session_mac_gen)) {
+        res.error = "invalid session_mac_gen";
+        return res;
+      }
+    } else if (key == "session_mac_key") {
+      if (!mark_once(seen_session_mac_key)) return res;
+      if (!val.empty()) {
+        if (!decode_hex_32(val, &res.config.session_mac_key)) {
+          res.error = "invalid session_mac_key";
+          return res;
+        }
+        res.config.has_session_mac_key = true;
+      }
     } else if (key == "mode") {
       if (!mark_once(seen_mode)) return res;
       if (val == "ca_bound") {
@@ -338,22 +315,29 @@ ConfigParseResult parse_config_v1(std::string_view text) {
         res.error = "invalid enable_java";
         return res;
       }
-    } else if (key == "enable_flutter") {
-      if (!mark_once(seen_enable_flutter)) return res;
-      if (!parse_bool_01(val, &res.config.enable_flutter)) {
-        res.error = "invalid enable_flutter";
+    } else if (key == "enable_static_tls" || key == "enable_flutter") {
+      if (!mark_once(seen_enable_static_tls)) return res;
+      if (!parse_bool_01(val, &res.config.enable_static_tls)) {
+        res.error = "invalid enable_static_tls";
         return res;
       }
     } else if (key == "ca_sha256") {
       if (!mark_once(seen_ca_sha256)) return res;
-      if (!val.empty() && !is_lower_hex_64(val)) {
+      if (!val.empty() && !is_lower_hex_len(val, 64)) {
         res.error = "invalid ca_sha256";
         return res;
       }
       res.config.ca_sha256.assign(val.data(), val.size());
+    } else if (key == "ca_subject_hash") {
+      if (!mark_once(seen_ca_subject_hash)) return res;
+      if (!val.empty() && !is_lower_hex_len(val, 8)) {
+        res.error = "invalid ca_subject_hash";
+        return res;
+      }
+      res.config.ca_subject_hash.assign(val.data(), val.size());
     } else if (key == "ca_der_b64") {
+      // Legacy v1/v2 field tolerated and ignored in v3.
       if (!mark_once(seen_ca_der_b64)) return res;
-      ca_der_b64_raw.assign(val.data(), val.size());
     } else if (key == "scope") {
       if (!mark_once(seen_scope)) return res;
       if (val == "include") {
@@ -375,8 +359,6 @@ ConfigParseResult parse_config_v1(std::string_view text) {
         res.error = "invalid package name";
         return res;
       }
-      // Hardcoded blocklist entries must never be accepted in include lists,
-      // and ignoring/rejecting them prevents misconfiguration.
       if (is_blocklisted_package(val)) {
         res.error = "blocklisted package cannot be configured";
         return res;
@@ -393,28 +375,6 @@ ConfigParseResult parse_config_v1(std::string_view text) {
 
   if (!seen_version || !seen_generation || !seen_enabled || !seen_scope) {
     res.error = "missing required config field";
-    return res;
-  }
-
-  if (!ca_der_b64_raw.empty()) {
-    if (!decode_base64(ca_der_b64_raw, kMaxCaDerSize, &res.config.ca_der)) {
-      res.error = "invalid ca_der_b64";
-      return res;
-    }
-    if (!res.config.ca_sha256.empty()) {
-      std::string actual = sha256_hex(res.config.ca_der.data(), res.config.ca_der.size());
-      if (actual != res.config.ca_sha256) {
-        res.error = "ca_sha256 mismatch";
-        return res;
-      }
-    }
-  } else if (!res.config.ca_sha256.empty()) {
-    res.error = "ca_sha256 set without ca_der_b64";
-    return res;
-  }
-
-  if (res.config.enabled && res.config.mode == PolicyMode::kCaBound && res.config.ca_der.empty()) {
-    res.error = "ca_bound mode requires valid DebugCa DER";
     return res;
   }
 

@@ -165,7 +165,7 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
                     if (uStatus != null && uStatus.totalBypassHits > 0) {
                         Metrics(
                             "底层放行" to uStatus.totalNativeBypass.toString(),
-                            "Flutter 放行" to uStatus.totalFlutterBypass.toString(),
+                            "静态 TLS 放行" to uStatus.totalFlutterBypass.toString(),
                             "应用层放行" to uStatus.totalJavaBypass.toString(),
                         )
                     }
@@ -233,7 +233,7 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
                         Note("当前系统仅启用底层绕过，应用层暂不可用。", true)
                     }
                     if (uStatus != null && uStatus.totalFlutterMiss > 0) {
-                        Note("检测到 libflutter.so 特征未唯一匹配，已自动跳过打补丁以防闪退。可在「HTTPS 解析」查看模块状态。", true)
+                        Note("检测到静态 BoringSSL（如 libflutter.so）特征未唯一匹配，已自动跳过打补丁以防闪退。可在「HTTPS 解析」查看模块状态。", true)
                     }
                     if (uStatus != null && uStatus.totalCaMismatch > 0) {
                         Note("已按本机证书绑定策略拒绝 ${uStatus.totalCaMismatch} 次非 AxiomCap 签发证书的放行请求。")

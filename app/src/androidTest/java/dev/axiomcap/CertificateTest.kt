@@ -48,12 +48,11 @@ class CertificateTest {
         )
         assertTrue(files.keys.containsAll(expectedBase))
         val zygiskEntries = files.keys.filter { it.startsWith("zygisk/") && it.endsWith(".so") }.toSet()
-        val lsplantEntries = files.keys.filter { it.startsWith("lib/") && it.endsWith("/liblsplant.so") }.toSet()
         assertTrue(zygiskEntries.contains("zygisk/arm64-v8a.so"))
         assertTrue(zygiskEntries.contains("zygisk/x86_64.so"))
-        assertTrue(lsplantEntries.contains("lib/arm64-v8a/liblsplant.so"))
-        assertTrue(lsplantEntries.contains("lib/x86_64/liblsplant.so"))
-        assertEquals(expectedBase + zygiskEntries + lsplantEntries, files.keys)
+        // V3 eliminates liblsplant.so and ships only single 64-bit Zygisk payloads.
+        assertFalse(files.keys.any { it.contains("liblsplant") })
+        assertEquals(expectedBase + zygiskEntries, files.keys)
         assertArrayEquals(ca.pem(), files.getValue(name))
         assertArrayEquals(ca.certificate.encoded, files.getValue("ca/ca_bundled.der"))
         assertArrayEquals(DebugCa.export { it.pem() }, files.getValue(name))
@@ -66,13 +65,8 @@ class CertificateTest {
         assertTrue(props.contains("\ndescription=$description\n"))
         assertFalse(props.contains("Remove after testing"))
         assertFalse(props.contains('\r'))
-        // Verify 16 KiB ELF64 PT_LOAD alignment on bundled 64-bit Zygisk and LGPL liblsplant .so payloads.
-        for (abiSo in listOf(
-            "zygisk/arm64-v8a.so",
-            "zygisk/x86_64.so",
-            "lib/arm64-v8a/liblsplant.so",
-            "lib/x86_64/liblsplant.so",
-        )) {
+        // Verify 16 KiB ELF64 PT_LOAD alignment on bundled 64-bit Zygisk .so payloads.
+        for (abiSo in listOf("zygisk/arm64-v8a.so", "zygisk/x86_64.so")) {
             assertElf64PageAligned16k(files.getValue(abiSo), abiSo)
         }
         ca.certificate.verify(ca.certificate.publicKey)

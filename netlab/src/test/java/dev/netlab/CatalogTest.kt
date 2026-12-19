@@ -17,8 +17,8 @@ class CatalogTest {
 
     @Test fun presetsOnlySendToTheirAdvertisedServices() {
         val public = samples(Target.Public)
-        assertEquals(29, public.size)
-        assertEquals(3, public.count { it.scene == Scene.Pinning })
+        assertEquals(31, public.size)
+        assertEquals(5, public.count { it.scene == Scene.Pinning })
         assertEquals(53, local.size)
         assertEquals(10, local.groupBy { it.scene }.size)
         assertEquals(setOf(8765, 8766, 8767), local.map { URI(it.url).port }.toSet())
@@ -30,7 +30,7 @@ class CatalogTest {
         val fixtures = samples(custom.copy(echo = true))
         val nonNsc = fixtures.filterNot { it is HttpSample && it.pinning == PinningMode.NETWORK_SECURITY_CONFIG }
         assertTrue(nonNsc.all { it.url.startsWith(custom.base) })
-        assertTrue(fixtures.any { it is HttpSample && it.pinning == PinningMode.NETWORK_SECURITY_CONFIG && URI(it.url).host == "pin-nsc.netlab.test" })
+        assertTrue(fixtures.any { it is HttpSample && it.pinning == PinningMode.NETWORK_SECURITY_CONFIG && URI(it.url).host == "pin.netlab.test" })
         assertTrue(fixtures.all { it is HttpSample && !it.h2c && !it.socket })
         assertTrue(samples(custom).none { it.url.contains("/checks/") || it.url.contains("/v2/") })
         assertThrows(IllegalArgumentException::class.java) { samples(Target.Public.copy(echo = true)) }

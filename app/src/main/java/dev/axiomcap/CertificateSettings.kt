@@ -363,31 +363,31 @@ internal fun UnpinModuleSection(
                 }
                 Note(
                     if (config.mode == UnpinPolicyMode.CA_BOUND)
-                        "使用 ECDSA P-256 密码学验签叶子证书确由本机抓包证书签发才放行，停止抓包后公网证书校验完全不受影响。"
+                        "使用单会话 256 位随机密钥 HMAC-SHA256 认证与真实上游证书链回放，停止抓包后立即密码学失效，公网连接校验完全不受影响。"
                     else
                         "宽容模式仅在 AxiomCap 抓包租约有效期间临时生效，用于排查特殊握手问题。",
                     warning = config.mode == UnpinPolicyMode.PERMISSIVE,
                 )
                 HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Label("底层绕过（BoringSSL / OpenSSL / Cronet）", size = 14)
-                        Label("覆盖系统 Conscrypt、NetworkSecurityConfig 及常见原生 TLS 库", size = 12, color = Muted)
+                        Label("底层绕过（BoringSSL / OpenSSL / MbedTLS / WolfSSL）", size = 14)
+                        Label("覆盖系统 Conscrypt、libcurl 握手后证书回放及常见原生 TLS 库", size = 12, color = Muted)
                     }
                     Toggle(config.enableNative, "底层绕过", change = onToggleNative)
                 }
                 DividerLine()
                 HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Label("Flutter 绕过（libflutter.so）", size = 14)
-                        Label("仅在唯一匹配特征且抓包进行中时放行，遇兼容问题可单独关闭", size = 12, color = Muted)
+                        Label("Flutter 及静态 TLS 绕过", size = 14)
+                        Label("覆盖 64 位 libflutter.so 及静态链接 BoringSSL，唯一特征匹配且抓包进行中时生效", size = 12, color = Muted)
                     }
-                    Toggle(config.enableFlutter, "Flutter 绕过", change = onToggleFlutter)
+                    Toggle(config.enableFlutter, "Flutter 及静态 TLS 绕过", change = onToggleFlutter)
                 }
                 DividerLine()
                 HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Label("应用层绕过（OkHttp / TrustManager / WebView）", size = 14)
-                        Label("基于独立 liblsplant.so 覆盖 OkHttp CertificatePinner、TrustManager 与 WebView，不兼容时自动降级", size = 12, color = Muted)
+                        Label("应用层绕过（Conscrypt 回放 / Provider / Cronet / WebView）", size = 14)
+                        Label("通过代理协同上游证书回放与标准 java.security.Provider 覆盖 OkHttp、自定义校验、Cronet 与 WebView", size = 12, color = Muted)
                     }
                     Toggle(config.enableJava, "应用层绕过", change = onToggleJava)
                 }

@@ -8,7 +8,7 @@ val tunAssets = layout.buildDirectory.dir("generated/tunAssets")
 val zygiskAssets = layout.buildDirectory.dir("generated/zygiskAssets")
 val sdk = androidComponents.sdkComponents.sdkDirectory
 val abis = providers.gradleProperty("axiom.abis").orElse("arm64-v8a,x86_64")
-val zygisk32 = providers.gradleProperty("axiom.zygisk32").orElse("true")
+val zygisk32 = providers.gradleProperty("axiom.zygisk32").orElse("false")
 val buildEngine =
     tasks.register<Exec>("buildEngine") {
         workingDir(rootProject.file("engine"))
