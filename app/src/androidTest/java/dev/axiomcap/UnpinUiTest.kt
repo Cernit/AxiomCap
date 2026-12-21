@@ -78,16 +78,6 @@ class UnpinUiTest {
         ui.runOnIdle { statusState.value = UnpinStatus(state = UnpinModuleState.NOT_INSTALLED) }
         ui.onNodeWithText("未检测到绕过模块", substring = true).assertExists()
 
-        // 2b. LEGACY_CONFLICT (old unified axiomcap_ca/zygisk coexisting with standalone axiomcap_unpin)
-        ui.runOnIdle {
-            statusState.value = UnpinStatus(
-                state = UnpinModuleState.LEGACY_CONFLICT,
-                unpinInstalled = true,
-                legacyUnifiedPresent = true,
-            )
-        }
-        ui.onNodeWithText("检测到旧版一体化 axiomcap_ca 模块仍含 Zygisk 组件", substring = true).assertExists()
-
         // 3. ZYGISK_MISSING
         ui.runOnIdle {
             statusState.value = UnpinStatus(

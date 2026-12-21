@@ -117,43 +117,9 @@ class UnpinUnitTest {
 
     @Test
     fun statusParserDetectsAllStatesBreakersAndStalePids() {
-        val notInstalled = UnpinStatus.parse("BEGIN_META\nmodule_installed=0\nlegacy_unified_ca=0\nEND_META\nOK\n")
+        val notInstalled = UnpinStatus.parse("BEGIN_META\nmodule_installed=0\nEND_META\nOK\n")
         assertEquals(UnpinModuleState.NOT_INSTALLED, notInstalled.state)
         assertFalse(notInstalled.unpinInstalled)
-        assertFalse(notInstalled.legacyUnifiedPresent)
-
-        // Legacy unified axiomcap_ca module (without standalone axiomcap_unpin)
-        val legacyOnly = UnpinStatus.parse(
-            """
-            BEGIN_META
-            module_installed=0
-            legacy_unified_ca=1
-            END_META
-            OK
-            """.trimIndent()
-        )
-        assertEquals(UnpinModuleState.LEGACY_CONFLICT, legacyOnly.state)
-        assertFalse(legacyOnly.unpinInstalled)
-        assertTrue(legacyOnly.legacyUnifiedPresent)
-
-        // Conflict when both legacy unified axiomcap_ca/zygisk and standalone axiomcap_unpin exist
-        val legacyConflict = UnpinStatus.parse(
-            """
-            BEGIN_META
-            module_installed=1
-            module_disabled=0
-            prop_version=3.0.0
-            prop_versionCode=300
-            has_zygisk_dir=1
-            legacy_unified_ca=1
-            zygisk_hint=1
-            END_META
-            OK
-            """.trimIndent()
-        )
-        assertEquals(UnpinModuleState.LEGACY_CONFLICT, legacyConflict.state)
-        assertTrue(legacyConflict.unpinInstalled)
-        assertTrue(legacyConflict.legacyUnifiedPresent)
 
         val outdated = UnpinStatus.parse(
             """
@@ -163,7 +129,6 @@ class UnpinUnitTest {
             prop_version=1.0
             prop_versionCode=1
             has_zygisk_dir=0
-            legacy_unified_ca=0
             END_META
             OK
             """.trimIndent()
@@ -178,7 +143,6 @@ class UnpinUnitTest {
             prop_version=3.0.0
             prop_versionCode=300
             has_zygisk_dir=1
-            legacy_unified_ca=0
             zygisk_hint=0
             current_boot_id=boot-1
             END_META
@@ -201,7 +165,6 @@ class UnpinUnitTest {
             prop_version=2.1.0
             prop_versionCode=210
             has_zygisk_dir=1
-            legacy_unified_ca=0
             zygisk_hint=1
             END_META
             OK
@@ -217,7 +180,6 @@ class UnpinUnitTest {
             prop_version=3.0.0
             prop_versionCode=300
             has_zygisk_dir=1
-            legacy_unified_ca=0
             zygisk_hint=1
             current_boot_id=boot-1
             END_META

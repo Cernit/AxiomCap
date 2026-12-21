@@ -12,8 +12,6 @@ init_data_dir() {
     mkdir -p "$DATA_DIR"
     chown 0:0 "$DATA_DIR"
     chmod 0700 "$DATA_DIR"
-    # Clean obsolete artifacts left over from earlier unified v1/v2 installs.
-    rm -rf "$DATA_DIR/dexcache" "$DATA_DIR/ca_bundled.der" 2>/dev/null || true
 }
 
 write_module_state() {

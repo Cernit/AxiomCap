@@ -39,7 +39,7 @@
 
 | 决策项 | V3（方案 A）拍板方案 | 理由 |
 |---|---|---|
-| **模块拆分与命名** | 拆分为两个独立模块：① 系统 CA 模块 `id=axiomcap_ca`（`axiomcap-ca.zip`，纯 Shell 挂载 `AxiomCapCa`，不依赖 Zygisk）；② 证书固定绕过模块 `id=axiomcap_unpin`（`axiomcap-unpin.zip`，`version=3.0.0` / `versionCode=300`，不含设备证书，独占 `/data/adb/axiomcap/`） | 不需要 SSL Unpinning 的用户可只装纯 CA 模块，零 Zygisk 依赖和注入暴露面；两者可独立启停、升级、卸载；`unpin_ctl.sh` 自动检测旧版一体化 `axiomcap_ca/zygisk` 残留冲突 |
+| **模块拆分与命名** | 拆分为两个独立模块：① 系统 CA 模块 `id=axiomcap_ca`（`axiomcap-ca.zip`，纯 Shell 挂载 `AxiomCapCa`，不依赖 Zygisk）；② 证书固定绕过模块 `id=axiomcap_unpin`（`axiomcap-unpin.zip`，`version=3.0.0` / `versionCode=300`，不含设备证书，独占 `/data/adb/axiomcap/`） | 不需要 SSL Unpinning 的用户可只装纯 CA 模块，零 Zygisk 依赖和注入暴露面；两者可独立启停、升级、卸载 |
 | **ABI 策略** | **仅构建 64 位（`arm64-v8a`、`x86_64`）**，不再支持 32 位静态 BoringSSL inline hook；默认 `axiom.zygisk32=false`（若未来显式开启也仅提供 PLT Hook，零 ARM32 inline 汇编复杂度） | Google Play 2019 年起强制 64 位，Android 10+ 上 32 位 Flutter/独立进程占比极低，不为 0.001% 场景引入 1.8 万行 Thumb-2 指令重定位复杂度 |
 | **第三方依赖预算** | **仅保留 `lsplt`（~600 行，Apache-2.0）+ `xdl`（~2,302 行，MIT）**，彻底移除 `lsplant`、`dobby`、`shadowhook`、`bhook`、`micro-ecc` | 第三方总行数从 157,738 降至 **<3,000 行（-98.2%）**；100% 消除 LGPL-3.0 隔离复杂度与 C++23 modules 依赖 |
 | **上层 Pinning 机制** | **代理协同「真实上游证书链回放」** + **Zygisk `api->hookJniNativeMethods`** + **公开标准 `java.security.Provider`** | 彻底摆脱 ART 版本脆弱性与 R8 混淆对抗，同时扩大对自定义 Pinning、CT、`libcurl`、Cronet/WebView 的覆盖 |

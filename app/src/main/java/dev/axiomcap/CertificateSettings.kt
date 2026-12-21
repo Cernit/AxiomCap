@@ -273,18 +273,6 @@ internal fun UnpinModuleSection(
                 icon = Glyph.ShieldAlert,
             )
         }
-        state == UnpinModuleState.LEGACY_CONFLICT -> {
-            val detail = if (status?.unpinInstalled == true) {
-                "检测到旧版一体化 axiomcap_ca 模块仍含 Zygisk 组件，与当前独立绕过模块冲突。请导出并覆盖刷入新版系统证书模块（axiomcap-ca.zip）后重启设备。"
-            } else {
-                "检测到旧版一体化 axiomcap_ca 模块。系统证书与绕过功能已拆分为两个独立模块，请分别导出并刷入 axiomcap-ca.zip 与 axiomcap-unpin.zip 后重启设备。"
-            }
-            Notice(
-                text = detail,
-                tone = Tone.RED,
-                icon = Glyph.ShieldAlert,
-            )
-        }
         state == UnpinModuleState.NOT_INSTALLED -> {
             Notice(
                 text = "未检测到绕过模块（仅在遇到证书固定时需要安装）。导出 axiomcap-unpin.zip 并在 Magisk / KernelSU / APatch 中刷入后重启一次设备。",

@@ -55,7 +55,6 @@ internal enum class UnpinModuleState {
     NO_ROOT,
     PROBE_FAILED,
     NOT_INSTALLED,
-    LEGACY_CONFLICT,
     ZYGISK_MISSING,
     OUTDATED,
     READY,
@@ -100,7 +99,6 @@ internal data class UnpinStatus(
     val installedVersionCode: Int = 0,
     val moduleDisabled: Boolean = false,
     val unpinInstalled: Boolean = false,
-    val legacyUnifiedPresent: Boolean = false,
     val zygiskAlive: Boolean = false,
     val zygiskHint: Boolean = false,
     val bootId: String = "",
@@ -176,7 +174,6 @@ internal data class UnpinStatus(
             val installed = meta["module_installed"] == "1"
             val disabled = meta["module_disabled"] == "1" || meta["module_removing"] == "1"
             val unpinInstalled = installed && !disabled
-            val legacyUnifiedPresent = meta["legacy_unified_ca"] == "1"
             val propVersion = meta["prop_version"].orEmpty()
             val propCode = meta["prop_versionCode"]?.toIntOrNull() ?: 0
             val stateCode = if (unpinInstalled) modState["module_version_code"]?.toIntOrNull() ?: 0 else 0
@@ -238,7 +235,6 @@ internal data class UnpinStatus(
             }
 
             val state = when {
-                legacyUnifiedPresent -> UnpinModuleState.LEGACY_CONFLICT
                 !unpinInstalled -> UnpinModuleState.NOT_INSTALLED
                 versionCode < expectedVersionCode || !hasZygiskDir -> UnpinModuleState.OUTDATED
                 zygiskAlive || zygiskHint -> UnpinModuleState.READY
@@ -251,7 +247,6 @@ internal data class UnpinStatus(
                 installedVersionCode = versionCode,
                 moduleDisabled = disabled,
                 unpinInstalled = unpinInstalled,
-                legacyUnifiedPresent = legacyUnifiedPresent,
                 zygiskAlive = zygiskAlive,
                 zygiskHint = zygiskHint,
                 bootId = currentBootId,
