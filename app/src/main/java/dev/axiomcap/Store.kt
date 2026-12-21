@@ -79,7 +79,7 @@ object Bridge {
             .getOrDefault("")
     }
 
-    @JvmStatic private fun signCertificate(digest: ByteArray) = DebugCa.signDigest(digest)
+    @JvmStatic private fun signCertificate(digest: ByteArray) = AxiomCapCa.signDigest(digest)
 
     fun bytes(op: String, vararg args: Pair<String, Any?>) =
         call(json("Op" to op, *args).toString().toByteArray())

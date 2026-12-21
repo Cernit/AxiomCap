@@ -281,7 +281,7 @@ class NetLabTest {
             acceptThread.join(2_000)
         }
 
-        // AxiomCap MITM certificates (by AxiomShadowExt OID or AxiomCap Debug CA CN) must be detected.
+        // AxiomCap MITM certificates (by AxiomShadowExt OID or AxiomCapCa / legacy CN) must be detected.
         assertFalse(defaultTransport.isAxiomMitmCert(serverCert))
         val mitmByOid = object : X509Certificate() {
             override fun getExtensionValue(oid: String?): ByteArray? =
@@ -318,7 +318,7 @@ class NetLabTest {
 
         val mitmByCn = object : X509Certificate() {
             override fun getExtensionValue(oid: String?): ByteArray? = null
-            override fun getIssuerX500Principal() = X500Principal("CN=AxiomCap Debug CA")
+            override fun getIssuerX500Principal() = X500Principal("CN=AxiomCapCa")
             override fun getSubjectX500Principal() = serverCert.subjectX500Principal
             override fun getCriticalExtensionOIDs() = serverCert.criticalExtensionOIDs
             override fun getNonCriticalExtensionOIDs() = serverCert.nonCriticalExtensionOIDs

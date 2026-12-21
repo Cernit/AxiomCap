@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Root control script for AxiomCap integrated Zygisk SSL unpinning module.
+# Root control script for AxiomCap standalone Zygisk SSL unpinning module.
 # Invoked with strict allowlisted subcommands only. Never interpolate untrusted shell strings.
 PATH=/system/bin:/system/xbin:/product/bin:/vendor/bin:/sbin
 export PATH
@@ -11,7 +11,8 @@ if [ "$(id -u 2>/dev/null || echo 1)" != 0 ]; then
     exit 1
 fi
 
-MOD_DIR=/data/adb/modules/axiomcap_ca
+MOD_DIR=/data/adb/modules/axiomcap_unpin
+LEGACY_CA_MOD_DIR=/data/adb/modules/axiomcap_ca
 DATA_DIR=/data/adb/axiomcap
 CONFIG_FILE="$DATA_DIR/config.v1"
 STATUS_FILE="$DATA_DIR/status.v1"
@@ -159,9 +160,13 @@ case "$cmd" in
                 done < "$MOD_DIR/module.prop"
             fi
             [ -d "$MOD_DIR/zygisk" ] && echo "has_zygisk_dir=1" || echo "has_zygisk_dir=0"
-            [ -d "$MOD_DIR/lib" ] && echo "has_lsplant_dir=1" || echo "has_lsplant_dir=0"
         else
             echo "module_installed=0"
+        fi
+        if [ -d "$LEGACY_CA_MOD_DIR/zygisk" ] && [ ! -e "$LEGACY_CA_MOD_DIR/disable" ] && [ ! -e "$LEGACY_CA_MOD_DIR/remove" ]; then
+            echo "legacy_unified_ca=1"
+        else
+            echo "legacy_unified_ca=0"
         fi
         boot_id=""
         if [ -r /proc/sys/kernel/random/boot_id ]; then

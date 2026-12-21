@@ -141,7 +141,7 @@ type Engine struct {
 	traffic        *trafficCounters
 	mu             sync.Mutex
 	cfg            Config
-	ca             *debugCA
+	ca             *axiomCapCA
 	session        string
 	current        context.Context
 	cancel         context.CancelFunc
@@ -258,7 +258,7 @@ func (e *Engine) updateRules(c Config) {
 	}
 	e.rev++
 }
-func (e *Engine) setCA(ctx context.Context, ca *debugCA) {
+func (e *Engine) setCA(ctx context.Context, ca *axiomCapCA) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.current == ctx {

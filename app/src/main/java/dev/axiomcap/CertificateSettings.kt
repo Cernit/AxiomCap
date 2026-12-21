@@ -28,6 +28,8 @@ internal fun CertificateSheet(app: CapApp, close: () -> Unit) {
     Sheet("HTTPS 抓包", close) { CertificateSettings(app) }
 }
 
+private enum class CertificateExportKind { CRT, CA_MODULE, UNPIN_MODULE }
+
 @Composable
 private fun CertificateSettings(app: CapApp) {
     var saving by remember { mutableStateOf(false) }
@@ -66,20 +68,40 @@ private fun CertificateSettings(app: CapApp) {
         }
     }
 
-    fun export(uri: Uri?, module: Boolean) {
+    fun export(uri: Uri?, kind: CertificateExportKind) {
         if (uri == null) return
         saving = true
         app.work {
             try {
                 withContext(Dispatchers.IO) {
-                    DebugCa.export { ca ->
-                        val bytes = if (module) ca.module(app) else ca.pem()
-                        checkNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "无法写入文件" }
-                            .use { it.write(bytes) }
+                    when (kind) {
+                        CertificateExportKind.CRT -> {
+                            AxiomCapCa.export { ca ->
+                                val bytes = ca.pem()
+                                checkNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "无法写入文件" }
+                                    .use { it.write(bytes) }
+                            }
+                        }
+                        CertificateExportKind.CA_MODULE -> {
+                            AxiomCapCa.export { ca ->
+                                val bytes = ca.caModule(app)
+                                checkNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "无法写入文件" }
+                                    .use { it.write(bytes) }
+                            }
+                        }
+                        CertificateExportKind.UNPIN_MODULE -> {
+                            val bytes = UnpinManager.buildModule(app)
+                            checkNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "无法写入文件" }
+                                .use { it.write(bytes) }
+                        }
                     }
                 }
                 result = Result.success(
-                    if (module) "已导出一体化模块（v${DebugCa.AXIOM_MODULE_VERSION}）。" else "已导出公开证书。"
+                    when (kind) {
+                        CertificateExportKind.CRT -> "已导出 AxiomCapCa 公开证书（.crt）。"
+                        CertificateExportKind.CA_MODULE -> "已导出系统证书模块（v${AxiomCapCa.CA_MODULE_VERSION}）。"
+                        CertificateExportKind.UNPIN_MODULE -> "已导出证书固定绕过模块（v${UnpinManager.UNPIN_MODULE_VERSION}）。"
+                    }
                 )
             } catch (ex: Exception) {
                 result = Result.failure(ex)
@@ -91,10 +113,16 @@ private fun CertificateSettings(app: CapApp) {
     }
     val crt =
         rememberLauncherForActivityResult(CreateDocument("application/x-x509-ca-cert")) {
-            export(it, false)
+            export(it, CertificateExportKind.CRT)
         }
-    val zip =
-        rememberLauncherForActivityResult(CreateDocument("application/zip")) { export(it, true) }
+    val caZip =
+        rememberLauncherForActivityResult(CreateDocument("application/zip")) {
+            export(it, CertificateExportKind.CA_MODULE)
+        }
+    val unpinZip =
+        rememberLauncherForActivityResult(CreateDocument("application/zip")) {
+            export(it, CertificateExportKind.UNPIN_MODULE)
+        }
 
     Note(app.httpsHint())
     HttpsScopeEditor(app)
@@ -109,7 +137,11 @@ private fun CertificateSettings(app: CapApp) {
     Act("导出抓包证书", Modifier.gutter().fillMaxWidth(), Style.Alt, !saving) {
         crt.launch("axiomcap-ca.crt")
     }
-    Note("在系统设置中将 .crt 安装为 CA 证书。部分应用不信任用户证书，或使用了证书固定，可能无法建立连接。")
+    Gap(8)
+    Act("导出系统证书模块", Modifier.gutter().fillMaxWidth(), Style.Alt, !saving) {
+        caZip.launch("axiomcap-ca.zip")
+    }
+    Note("无 Root 可在系统设置中将 .crt 安装为 CA 证书；Root 设备可刷入 axiomcap-ca.zip 将 AxiomCapCa 安装到系统证书库（不依赖 Zygisk），重启一次即可生效。")
     DividerLine()
     UnpinModuleSection(
         status = unpin.status,
@@ -119,7 +151,7 @@ private fun CertificateSettings(app: CapApp) {
         saving = saving,
         syncIssue = unpin.syncIssue,
         captureWithoutHttps = app.debug && app.captureSetup.capabilities.controlsTraffic && !app.captureSetup.https,
-        onExportModule = { zip.launch("axiomcap-module.zip") },
+        onExportModule = { unpinZip.launch("axiomcap-unpin.zip") },
         onRecheck = ::recheck,
         onToggleEnabled = { enable ->
             if (enable) confirmEnable = true else saveUnpin(unpin.config.copy(enabled = false))
@@ -167,7 +199,7 @@ private fun CertificateSettings(app: CapApp) {
         val scopeLabel = effectiveApps.summary
         Confirm(
             title = "开启证书固定绕过？",
-            detail = "仅对已授权测试的应用（当前范围：$scopeLabel）生效。默认仅在服务端证书由本机 AxiomCap 抓包证书密码学签发时放行，不弱化其他连接校验。目标应用需在开启后重新启动。",
+            detail = "仅对已授权测试的应用（当前范围：$scopeLabel）生效。默认仅在服务端证书携带本机 AxiomCapCa 会话认证时放行，不弱化其他连接校验。目标应用需在开启后重新启动。",
             yes = "确认开启",
             close = { confirmEnable = false },
         ) {
@@ -220,52 +252,64 @@ internal fun UnpinModuleSection(
 ) {
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     val state = status?.state ?: UnpinModuleState.NO_ROOT
-    val versionText = status?.installedVersion?.ifBlank { DebugCa.AXIOM_MODULE_VERSION } ?: DebugCa.AXIOM_MODULE_VERSION
+    val versionText = status?.installedVersion?.ifBlank { UnpinManager.UNPIN_MODULE_VERSION } ?: UnpinManager.UNPIN_MODULE_VERSION
 
-    Section("Root 模块（系统证书 + 证书固定绕过）") {
+    Section("证书固定绕过（可选 · Zygisk 模块）") {
         Link("重新检测", click = onRecheck)
     }
 
     when {
-        checking && status == null -> Note("正在检测 Root 与 Zygisk 模块状态…")
+        checking && status == null -> Note("正在检测 Root 与 Zygisk 绕过模块状态…")
         state == UnpinModuleState.NO_ROOT -> {
-            Note("安装一体化 Magisk / KernelSU / APatch 模块后，重启一次设备即可同时安装系统 CA 并按需启用证书固定绕过。")
+            Note("仅在目标应用启用 SSL 证书固定时需要。在 Root + Zygisk 设备刷入独立的 axiomcap-unpin.zip 并重启后，可在此按范围动态开关绕过；不需要绕过时无需安装。")
             val err = status?.error.orEmpty()
             if (err.isNotBlank()) Note(err, true)
         }
         state == UnpinModuleState.PROBE_FAILED -> {
             val detail = status?.error?.takeIf { it.isNotBlank() } ?: "未获得 Root 权限或执行失败"
             Notice(
-                text = "Root 模块状态检测失败 · $detail。请在 Magisk / KernelSU / APatch 中确认已授予 AxiomCap Root 权限后点击「重新检测」。",
+                text = "绕过模块状态检测失败 · $detail。请在 Magisk / KernelSU / APatch 中确认已授予 AxiomCap Root 权限后点击「重新检测」。",
                 tone = Tone.GOLD,
+                icon = Glyph.ShieldAlert,
+            )
+        }
+        state == UnpinModuleState.LEGACY_CONFLICT -> {
+            val detail = if (status?.unpinInstalled == true) {
+                "检测到旧版一体化 axiomcap_ca 模块仍含 Zygisk 组件，与当前独立绕过模块冲突。请导出并覆盖刷入新版系统证书模块（axiomcap-ca.zip）后重启设备。"
+            } else {
+                "检测到旧版一体化 axiomcap_ca 模块。系统证书与绕过功能已拆分为两个独立模块，请分别导出并刷入 axiomcap-ca.zip 与 axiomcap-unpin.zip 后重启设备。"
+            }
+            Notice(
+                text = detail,
+                tone = Tone.RED,
                 icon = Glyph.ShieldAlert,
             )
         }
         state == UnpinModuleState.NOT_INSTALLED -> {
             Notice(
-                text = "未检测到模块。导出 axiomcap-module.zip 并在 Magisk / KernelSU / APatch 中刷入后重启一次设备。",
+                text = "未检测到绕过模块（仅在遇到证书固定时需要安装）。导出 axiomcap-unpin.zip 并在 Magisk / KernelSU / APatch 中刷入后重启一次设备。",
                 tone = Tone.NEUTRAL,
                 icon = Glyph.Package,
             )
         }
-        state == UnpinModuleState.CA_ONLY -> {
+        state == UnpinModuleState.ZYGISK_MISSING -> {
             Notice(
-                text = "仅系统证书生效（未检测到 Zygisk）。若需绕过证书固定，请在 Root 管理器开启 Zygisk（或安装 ZygiskNext / ReZygisk）后重启设备。",
+                text = "已安装绕过模块，但未检测到 Zygisk。请在 Root 管理器开启 Zygisk（或安装 ZygiskNext / ReZygisk）后重启设备。",
                 tone = Tone.GOLD,
                 icon = Glyph.ShieldAlert,
             )
         }
         state == UnpinModuleState.OUTDATED -> {
-            val oldVer = status?.installedVersion?.ifBlank { "v1.0" } ?: "v1.0"
+            val oldVer = status?.installedVersion?.ifBlank { "旧版本" } ?: "旧版本"
             Notice(
-                text = "模块版本较旧（$oldVer → v${DebugCa.AXIOM_MODULE_VERSION}）。重新导出 axiomcap-module.zip 覆盖刷入并重启即可无缝升级。",
+                text = "绕过模块版本较旧（$oldVer → v${UnpinManager.UNPIN_MODULE_VERSION}）。重新导出 axiomcap-unpin.zip 覆盖刷入并重启即可无缝升级。",
                 tone = Tone.GOLD,
                 icon = Glyph.Upload,
             )
         }
         state == UnpinModuleState.READY -> {
             Notice(
-                text = "模块已就绪 · $versionText" + if (status?.zygiskAlive == true) "（Zygisk 已连接）" else "（等待目标应用启动）",
+                text = "绕过模块已就绪 · $versionText" + if (status?.zygiskAlive == true) "（Zygisk 已连接）" else "（等待目标应用启动）",
                 tone = Tone.GREEN,
                 icon = Glyph.ShieldCheck,
             )
@@ -410,10 +454,10 @@ internal fun UnpinModuleSection(
         Gap(8)
     }
 
-    Act("导出 Magisk / KernelSU 模块", Modifier.gutter().fillMaxWidth(), Style.Alt, !saving) {
+    Act("导出证书固定绕过模块", Modifier.gutter().fillMaxWidth(), Style.Alt, !saving) {
         onExportModule()
     }
-    Note("导出 axiomcap-module.zip，在 Magisk / KernelSU / APatch 安装并重启设备即可。后续切换目标应用或更新证书无需重刷模块。")
+    Note("导出独立的 axiomcap-unpin.zip（不含证书，仅需刷入一次）。与系统证书模块互不影响，可随时在 Magisk / KernelSU / APatch 中单独停用或卸载。")
 }
 
 @Composable
@@ -448,6 +492,7 @@ private fun CertificateDetails(state: CertificateStatus?, checking: Boolean, rec
             }
         Label(advice, Modifier.gutter(), 13, color = if (expired || future) Danger else Muted)
         if (it.legacyLifetime && !expired && !future) Note("重新导出并安装，即可换用有效期为 99 年的证书。")
+        if (it.legacySubject && !expired && !future) Note("重新导出并安装，即可换用 AxiomCapCa 证书。")
         Gap(5)
         HLine(Modifier.gutter()) {
             Label("SHA-256", size = 12, color = Muted)

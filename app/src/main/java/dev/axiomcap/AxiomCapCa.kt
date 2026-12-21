@@ -31,7 +31,7 @@ internal enum class CaLocation(val title: String) {
     UNKNOWN("无法读取设备证书库"),
 }
 
-internal data class CertificateStatus(val ca: DebugCa?, val location: CaLocation) {
+internal data class CertificateStatus(val ca: AxiomCapCa?, val location: CaLocation) {
     val installed
         get() =
             location == CaLocation.SYSTEM ||
@@ -56,7 +56,7 @@ internal data class CertificateStatus(val ca: DebugCa?, val location: CaLocation
     companion object {
         fun read(): CertificateStatus =
             try {
-                val ca = DebugCa.load()
+                val ca = AxiomCapCa.load()
                 CertificateStatus(ca, ca?.deviceLocation() ?: CaLocation.ABSENT)
             } catch (_: Exception) {
                 CertificateStatus(null, CaLocation.UNKNOWN)
@@ -64,34 +64,15 @@ internal data class CertificateStatus(val ca: DebugCa?, val location: CaLocation
     }
 }
 
-internal fun interface ZygiskPayloadProvider {
-    fun payloads(): Map<String, ByteArray>
-}
-
-internal class BundledZygiskPayloadProvider(private val context: Context) : ZygiskPayloadProvider {
-    override fun payloads(): Map<String, ByteArray> {
-        val entries = context.assets.list("zygisk-unpin").orEmpty()
-            .filter { it in SUPPORTED_ZYGISK_FILES }
-            .sorted()
-        check(entries.isNotEmpty()) { "缺少 Zygisk 模块组件" }
-        return linkedMapOf<String, ByteArray>().apply {
-            for (name in entries) {
-                put("zygisk/$name", context.assets.open("zygisk-unpin/$name").use { it.readBytes() })
-            }
-        }
-    }
-
-    companion object {
-        private val SUPPORTED_ZYGISK_FILES = setOf("arm64-v8a.so", "x86_64.so", "armeabi-v7a.so")
-    }
-}
-
-internal class DebugCa(val certificate: X509Certificate) {
+internal class AxiomCapCa(val certificate: X509Certificate) {
     val fingerprint = certificate.encoded.sha256()
 
     // Older exports covered 30 days plus one hour of clock skew.
     val legacyLifetime =
         certificate.notAfter.time - certificate.notBefore.time <= TimeUnit.DAYS.toMillis(31)
+
+    // Older exports used CN=AxiomCap Debug CA before renaming to AxiomCapCa.
+    val legacySubject = certificate.subjectX500Principal.name != EXPECTED_SUBJECT
 
     // Android's X509_NAME_hash_old is the low 32 bits of MD5 in little-endian
     // order. It is a file index only, never evidence that a CA matches.
@@ -146,10 +127,8 @@ internal class DebugCa(val certificate: X509Certificate) {
         return "-----BEGIN CERTIFICATE-----\n$body\n-----END CERTIFICATE-----\n".toByteArray()
     }
 
-    fun module(
-        context: Context,
-        provider: ZygiskPayloadProvider = BundledZygiskPayloadProvider(context),
-    ): ByteArray {
+    // Builds the standalone system CA Magisk/KernelSU/APatch module (no Zygisk payload).
+    fun caModule(context: Context): ByteArray {
         certificate.checkValidity()
         val description =
             context
@@ -158,18 +137,15 @@ internal class DebugCa(val certificate: X509Certificate) {
                 .trim()
         val props =
             """
-            id=axiomcap_ca
-            name=AxiomCap HTTPS & SSL Unpinning
-            version=$AXIOM_MODULE_VERSION
-            versionCode=$AXIOM_MODULE_VERSION_CODE
+            id=$CA_MODULE_ID
+            name=AxiomCap CA
+            version=$CA_MODULE_VERSION
+            versionCode=$CA_MODULE_VERSION_CODE
             author=AxiomCap
             description=$description
         """
                 .trimIndent() + "\n"
         val installScript = context.assets.open("ca/install-ca.sh").use { it.readBytes() }
-        val uninstallScript = context.assets.open("ca/uninstall-module.sh").use { it.readBytes() }
-        val zygiskPayloads = provider.payloads()
-        check(zygiskPayloads.isNotEmpty()) { "缺少 Zygisk 模块组件" }
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
             fun add(name: String, bytes: ByteArray) {
@@ -179,52 +155,57 @@ internal class DebugCa(val certificate: X509Certificate) {
             }
             add("module.prop", props.toByteArray(Charsets.UTF_8))
             add("ca/$subjectHash.0", pem())
-            add("ca/ca_bundled.der", certificate.encoded)
             add("post-fs-data.sh", installScript)
             add("service.sh", installScript)
-            add("uninstall.sh", uninstallScript)
-            for ((file, bytes) in zygiskPayloads.toSortedMap()) {
-                val entryPath = if ('/' in file) file else "zygisk/$file"
-                require(entryPath.matches(ALLOWED_MODULE_BIN_REGEX)) { "无效的模块组件名：$file" }
-                add(entryPath, bytes)
-            }
         }
         return output.toByteArray()
     }
 
     companion object {
-        const val AXIOM_MODULE_VERSION = "3.0.0"
-        const val AXIOM_MODULE_VERSION_CODE = 300
-        private val ALLOWED_MODULE_BIN_REGEX =
-            Regex("^zygisk/[a-z0-9_-]+\\.so$")
+        const val CA_MODULE_ID = "axiomcap_ca"
+        const val CA_MODULE_VERSION = "1.0.0"
+        const val CA_MODULE_VERSION_CODE = 100
+        const val EXPECTED_SUBJECT = "CN=AxiomCapCa"
         private const val STORE = "AndroidKeyStore"
-        private const val ALIAS = "dev.axiomcap.debug.ca"
+        private const val ALIAS = "dev.axiomcap.ca"
+        private const val LEGACY_ALIAS = "dev.axiomcap.debug.ca"
 
         private fun store() = KeyStore.getInstance(STORE).apply { load(null) }
 
-        private fun KeyStore.currentCa() =
-            (getCertificate(ALIAS) as? X509Certificate)
+        private fun KeyStore.caAt(alias: String) =
+            (getCertificate(alias) as? X509Certificate)
                 ?.takeIf { it.basicConstraints >= 0 }
-                ?.let(::DebugCa)
+                ?.let(::AxiomCapCa)
 
-        @Synchronized fun load(): DebugCa? = store().currentCa()
+        private fun KeyStore.activeAlias(): String? =
+            when {
+                caAt(ALIAS) != null -> ALIAS
+                caAt(LEGACY_ALIAS) != null -> LEGACY_ALIAS
+                else -> null
+            }
 
-        // Only an explicit export may create or renew the device's debug CA.
         @Synchronized
-        fun <T> export(write: (DebugCa) -> T): T {
+        fun load(): AxiomCapCa? {
             val keys = store()
-            val current = keys.currentCa()
+            return keys.caAt(ALIAS) ?: keys.caAt(LEGACY_ALIAS)
+        }
+
+        // Only an explicit export may create or renew the device's AxiomCapCa.
+        @Synchronized
+        fun <T> export(write: (AxiomCapCa) -> T): T {
+            val keys = store()
+            val current = keys.caAt(ALIAS)
             val cert = current?.certificate
             val pair =
                 if (cert != null && cert.notAfter.time > System.currentTimeMillis()) {
                     cert.checkValidity()
-                    if (!current.legacyLifetime) return write(current)
+                    if (!current.legacyLifetime && !current.legacySubject) return write(current)
                     // Keep the signing key so an active session can finish.
                     KeyPair(cert.publicKey, keys.getKey(ALIAS, null) as PrivateKey)
                 } else generateKeyPair()
 
             val ca = issue(pair)
-            // A failed write must leave a working legacy certificate in place.
+            // A failed write must leave any previously working certificate in place.
             val result = write(ca)
             keys.setKeyEntry(ALIAS, pair.private, null, arrayOf(ca.certificate))
             return result
@@ -241,7 +222,7 @@ internal class DebugCa(val certificate: X509Certificate) {
             return generator.generateKeyPair()
         }
 
-        private fun issue(pair: KeyPair): DebugCa {
+        private fun issue(pair: KeyPair): AxiomCapCa {
             val publicKey = Base64.getEncoder().encodeToString(pair.public.encoded)
             val der =
                 Base64.getDecoder()
@@ -251,12 +232,14 @@ internal class DebugCa(val certificate: X509Certificate) {
                     as X509Certificate
             cert.verify(pair.public)
             check(cert.basicConstraints >= 0) { "HTTPS 抓包证书无效" }
-            return DebugCa(cert)
+            return AxiomCapCa(cert)
         }
 
         fun signDigest(digest: ByteArray): ByteArray {
             require(digest.size == 32)
-            val key = store().getKey(ALIAS, null) as PrivateKey
+            val keys = store()
+            val alias = checkNotNull(keys.activeAlias()) { "HTTPS 抓包证书签名不可用" }
+            val key = keys.getKey(alias, null) as PrivateKey
             return Signature.getInstance("NONEwithECDSA").run {
                 initSign(key)
                 update(digest)

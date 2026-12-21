@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
+func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA) {
 	defer conn.Close()
 	cancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer cancel()

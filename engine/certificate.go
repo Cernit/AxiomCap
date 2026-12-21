@@ -40,7 +40,7 @@ func (e *Engine) issueCA(public []byte) ([]byte, error) {
 	}
 	now := time.Now()
 	root := &x509.Certificate{
-		SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: "AxiomCap Debug CA"},
+		SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: "AxiomCapCa"},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(99, 0, 0),
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign,
 	}
@@ -48,7 +48,7 @@ func (e *Engine) issueCA(public []byte) ([]byte, error) {
 }
 
 // Each capture owns a bounded cache. Leaf keys never outlive the session.
-type debugCA struct {
+type axiomCapCA struct {
 	root     *x509.Certificate
 	signer   caSigner
 	macKey   []byte
@@ -59,7 +59,7 @@ type debugCA struct {
 	leaves   map[string]*tls.Certificate
 }
 
-func (ca *debugCA) hasShadowMac() bool {
+func (ca *axiomCapCA) hasShadowMac() bool {
 	if ca == nil {
 		return false
 	}
@@ -71,7 +71,7 @@ func (ca *debugCA) hasShadowMac() bool {
 // setShadowMac updates or clears the active session MAC key for an in-progress
 // capture and invalidates cached MITM leaves so subsequent handshakes immediately
 // pick up the new AxiomShadowExt state.
-func (ca *debugCA) setShadowMac(macKey []byte, macGen uint64) {
+func (ca *axiomCapCA) setShadowMac(macKey []byte, macGen uint64) {
 	if ca == nil {
 		return
 	}
@@ -94,7 +94,7 @@ func (ca *debugCA) setShadowMac(macKey []byte, macGen uint64) {
 	clear(ca.leaves)
 }
 
-func (e *Engine) captureCA(c Config, der []byte) (*debugCA, error) {
+func (e *Engine) captureCA(c Config, der []byte) (*axiomCapCA, error) {
 	if !c.HTTPS || c.Mode != "debug" {
 		return nil, nil
 	}
@@ -106,7 +106,7 @@ func (e *Engine) captureCA(c Config, der []byte) (*debugCA, error) {
 	if now.Before(root.NotBefore) || !now.Before(root.NotAfter) {
 		return nil, errors.New("HTTPS 抓包证书不在有效期内，请检查时间或重新导出并安装")
 	}
-	ca := &debugCA{
+	ca := &axiomCapCA{
 		root:   root,
 		signer: caSigner{root.PublicKey, e.signDigest},
 		leaves: make(map[string]*tls.Certificate),
@@ -136,11 +136,11 @@ func validServerName(host string) bool {
 	return true
 }
 
-func (ca *debugCA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+func (ca *axiomCapCA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return ca.certificateForFlow(context.Background(), "", hello, false)
 }
 
-func (ca *debugCA) certificateForFlow(ctx context.Context, destAddr string, hello *tls.ClientHelloInfo, allowQUIC bool) (*tls.Certificate, error) {
+func (ca *axiomCapCA) certificateForFlow(ctx context.Context, destAddr string, hello *tls.ClientHelloInfo, allowQUIC bool) (*tls.Certificate, error) {
 	host := domain(hello.ServerName)
 	if !validServerName(host) {
 		return nil, errors.New("无效的 TLS 服务器名称")

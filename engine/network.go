@@ -160,7 +160,7 @@ func inspectTCP(conn net.Conn, reader *bufio.Reader, f *flow) (clientHello, io.R
 	return clientHello{}, reader
 }
 
-func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *debugCA) {
+func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()

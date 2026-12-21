@@ -185,10 +185,13 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
                             }
                         }
                         handshake > 0 && (!unpin.config.enabled || uStatus?.state != UnpinModuleState.READY) -> {
-                            val detail = if (uStatus?.state == UnpinModuleState.PROBE_FAILED && uStatus.error.isNotBlank()) {
-                                "检测到 $handshake 次握手失败，且 Root 模块状态检测失败（${uStatus.error}）。请在「HTTPS 解析」检查 Root 授权并重新检测。"
-                            } else {
-                                "检测到 $handshake 次握手失败。若目标应用使用了证书固定，请在「HTTPS 解析」安装一体化 Zygisk 模块并开启绕过。"
+                            val detail = when {
+                                uStatus?.state == UnpinModuleState.LEGACY_CONFLICT ->
+                                    "检测到 $handshake 次握手失败，且旧版一体化 axiomcap_ca 模块存在 Zygisk 组件冲突。请在「HTTPS 解析」更新系统证书模块与独立绕过模块后重启。"
+                                uStatus?.state == UnpinModuleState.PROBE_FAILED && uStatus.error.isNotBlank() ->
+                                    "检测到 $handshake 次握手失败，且绕过模块状态检测失败（${uStatus.error}）。请在「HTTPS 解析」检查 Root 授权并重新检测。"
+                                else ->
+                                    "检测到 $handshake 次握手失败。若目标应用使用了证书固定，请在「HTTPS 解析」安装独立的证书固定绕过 Zygisk 模块并开启绕过。"
                             }
                             Notice(
                                 text = detail,

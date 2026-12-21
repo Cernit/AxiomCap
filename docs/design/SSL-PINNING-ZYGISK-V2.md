@@ -39,7 +39,7 @@
 
 | 决策项 | V3（方案 A）拍板方案 | 理由 |
 |---|---|---|
-| **模块版本与平滑升级** | 复用 `id=axiomcap_ca`，升级 `version=3.0.0`、`versionCode=300` | 原地覆盖刷入即可，无需先卸载 v1/v2；不再打包 `lib/<abi>/liblsplant.so` |
+| **模块拆分与命名** | 拆分为两个独立模块：① 系统 CA 模块 `id=axiomcap_ca`（`axiomcap-ca.zip`，纯 Shell 挂载 `AxiomCapCa`，不依赖 Zygisk）；② 证书固定绕过模块 `id=axiomcap_unpin`（`axiomcap-unpin.zip`，`version=3.0.0` / `versionCode=300`，不含设备证书，独占 `/data/adb/axiomcap/`） | 不需要 SSL Unpinning 的用户可只装纯 CA 模块，零 Zygisk 依赖和注入暴露面；两者可独立启停、升级、卸载；`unpin_ctl.sh` 自动检测旧版一体化 `axiomcap_ca/zygisk` 残留冲突 |
 | **ABI 策略** | **仅构建 64 位（`arm64-v8a`、`x86_64`）**，不再支持 32 位静态 BoringSSL inline hook；默认 `axiom.zygisk32=false`（若未来显式开启也仅提供 PLT Hook，零 ARM32 inline 汇编复杂度） | Google Play 2019 年起强制 64 位，Android 10+ 上 32 位 Flutter/独立进程占比极低，不为 0.001% 场景引入 1.8 万行 Thumb-2 指令重定位复杂度 |
 | **第三方依赖预算** | **仅保留 `lsplt`（~600 行，Apache-2.0）+ `xdl`（~2,302 行，MIT）**，彻底移除 `lsplant`、`dobby`、`shadowhook`、`bhook`、`micro-ecc` | 第三方总行数从 157,738 降至 **<3,000 行（-98.2%）**；100% 消除 LGPL-3.0 隔离复杂度与 C++23 modules 依赖 |
 | **上层 Pinning 机制** | **代理协同「真实上游证书链回放」** + **Zygisk `api->hookJniNativeMethods`** + **公开标准 `java.security.Provider`** | 彻底摆脱 ART 版本脆弱性与 R8 混淆对抗，同时扩大对自定义 Pinning、CT、`libcurl`、Cronet/WebView 的覆盖 |
@@ -408,7 +408,7 @@ package=dev.netlab
 
 ### 6.2 `zygisk/src/protocol.h` 精简清单
 
-- **升级版本号**：`kModuleVersionCode = 300`（与 `DebugCa.AXIOM_MODULE_VERSION = "3.0.0"`、`AXIOM_MODULE_VERSION_CODE = 300` 一致）。
+- **升级版本号**：`kModuleVersionCode = 300`（与 `UnpinManager.UNPIN_MODULE_VERSION = "3.0.0"`、`UNPIN_MODULE_VERSION_CODE = 300` 一致）；模块目录更新为 `/data/adb/modules/axiomcap_unpin`。
 - **删除的 IPC 操作**：`kGetLsplantFd (5)`、`kQueryDexCache (6)`、`kStoreDexCache (7)`、`kUpdateJavaStatus (8)` 全部删除，IPC 回归极简的 **4 个操作**：
   1. `kQueryPolicy (1)`：`QueryPolicyRespHeader` 直接携带定长 `uint64_t session_mac_gen`、`uint8_t session_mac_key[32]`、`char ca_sha256[65]`、`char ca_subject_hash[9]`（不再传输变长 `ca_der`，协议定长、零动态长度解析风险）。
   2. `kReportInit (2)`：保持不变，继续驱动崩溃熔断器（`breaker.cpp` 原样保留）。
@@ -426,9 +426,9 @@ package=dev.netlab
    - 删除 `axiom_uecc`、`axiom_bhook`、`axiom_shadowhook`、`dobby`、`dex_scanner.cpp`；
    - 接入 `third_party/lsplt`（~600 行）与 `third_party/xdl`（~2,302 行）；
    - `axiom_core`（宿主机 CTest 可测）包含：`config_parser.cpp`、`breaker.cpp`、`ca_verifier.cpp`（含自包含 SHA-256/HMAC-SHA256 与 `AxiomShadowExt` 解析）、`static_tls_scanner.cpp`、`inline_hook_64_decoder.cpp`（纯指令解码器，宿主机可单测）。
-4. **[DebugCa.kt](../../app/src/main/java/dev/axiomcap/DebugCa.kt)**：
-   - 升级 `AXIOM_MODULE_VERSION = "3.0.0"`、`AXIOM_MODULE_VERSION_CODE = 300`；
-   - `BundledZygiskPayloadProvider` 移除 `lib/<abi>/liblsplant.so` 逻辑，`ALLOWED_MODULE_BIN_REGEX` 收紧为 `^zygisk/[a-z0-9_-]+\.so$`。
+4. **[AxiomCapCa.kt](../../app/src/main/java/dev/axiomcap/AxiomCapCa.kt) 与 [UnpinManager.kt](../../app/src/main/java/dev/axiomcap/UnpinManager.kt)**：
+   - CA 类与证书 CN 统一命名为 `AxiomCapCa`（兼容读取旧 keystore 别名 `dev.axiomcap.debug.ca`）；`AxiomCapCa.caModule()` 仅打包纯系统 CA 模块 `axiomcap-ca.zip`（`id=axiomcap_ca`，无 `zygisk/`）；
+   - `UnpinManager.buildModule()` 独立打包无设备证书依赖的 `axiomcap-unpin.zip`（`id=axiomcap_unpin`、`version=3.0.0`、`versionCode=300`），`ALLOWED_MODULE_BIN_REGEX` 收紧为 `^zygisk/[a-z0-9_-]+\.so$`。
 5. **[UnpinManager.kt](../../app/src/main/java/dev/axiomcap/UnpinManager.kt) & [Store.kt](../../app/src/main/java/dev/axiomcap/Store.kt)**：
    - 启动可控抓包且 Unpin 开启时，生成 32 字节 `sessionMacKey` + 递增 `sessionMacGen`，同步写入 Go `Engine` 的 `Config` 与 `config.v1`；停止抓包时清空 `sessionMacKey`；
    - 更新 `Diagnosis.kt` / `CertificateSettings.kt` 文案（将“Flutter 绕过”更准确地表述为“Flutter 及静态 TLS 绕过”，移除“应用层 DEX 扫描”相关旧提示）。

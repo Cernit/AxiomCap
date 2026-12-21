@@ -35,7 +35,7 @@ import javax.net.ssl.TrustManagerFactory;
 /**
  * Standard public java.security.Provider registered at priority 1 (zero ART private APIs):
  * 1. SSLContext (TLS/TLSv1.2/TLSv1.3/SSL/Default): wraps custom TrustManagers with AxiomTrustManager.
- * 2. KeyStore.AndroidCAStore: hides AxiomCap DebugCa from Chromium/Cronet/WebView X509Util.isKnownRoot
+ * 2. KeyStore.AndroidCAStore: hides AxiomCapCa from Chromium/Cronet/WebView X509Util.isKnownRoot
  *    direct lookups while keeping it fully visible when TrustManagerFactory enumerates aliases().
  */
 public final class AxiomProvider extends Provider {
@@ -44,8 +44,8 @@ public final class AxiomProvider extends Provider {
   private static final String[] SSL_ALGORITHMS = {"TLS", "TLSv1.2", "TLSv1.3", "SSL", "Default"};
   private static final AtomicBoolean APP_CONFIG_TRIGGERED = new AtomicBoolean(false);
 
-  private static volatile String sDebugCaSha256 = "";
-  private static volatile String sDebugCaSubjectHash = "";
+  private static volatile String sAxiomCapCaSha256 = "";
+  private static volatile String sAxiomCapCaSubjectHash = "";
 
   @SuppressWarnings("deprecation")
   private AxiomProvider() {
@@ -70,8 +70,8 @@ public final class AxiomProvider extends Provider {
   }
 
   public static void install(String caSha256, String caSubjectHash) {
-    sDebugCaSha256 = caSha256 != null ? caSha256.toLowerCase(Locale.US) : "";
-    sDebugCaSubjectHash = caSubjectHash != null ? caSubjectHash.toLowerCase(Locale.US) : "";
+    sAxiomCapCaSha256 = caSha256 != null ? caSha256.toLowerCase(Locale.US) : "";
+    sAxiomCapCaSubjectHash = caSubjectHash != null ? caSubjectHash.toLowerCase(Locale.US) : "";
     Security.removeProvider(PROVIDER_NAME);
     Security.insertProviderAt(new AxiomProvider(), 1);
 
@@ -236,8 +236,8 @@ public final class AxiomProvider extends Provider {
         return null;
       }
       if (cert != null && !aliasesEnumerated && alias != null) {
-        String subHash = sDebugCaSubjectHash;
-        String caSha = sDebugCaSha256;
+        String subHash = sAxiomCapCaSubjectHash;
+        String caSha = sAxiomCapCaSha256;
         if (!subHash.isEmpty()
             && !caSha.isEmpty()
             && alias.startsWith("system:" + subHash + ".")) {

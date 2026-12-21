@@ -109,7 +109,7 @@ func TestAxiomShadowExtOidAndRoundTrip(t *testing.T) {
 		}
 	}()
 
-	// Issue DebugCa with UnpinMacKey enabled.
+	// Issue AxiomCapCa with UnpinMacKey enabled.
 	e := newEngine()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

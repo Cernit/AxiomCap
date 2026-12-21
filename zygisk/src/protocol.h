@@ -16,7 +16,7 @@ inline constexpr size_t kMaxLeafDerSize = 65536;
 inline constexpr size_t kMaxPackages = 64;
 inline constexpr size_t kMaxPackageLen = 128;
 
-inline constexpr const char* kModuleDir = "/data/adb/modules/axiomcap_ca";
+inline constexpr const char* kModuleDir = "/data/adb/modules/axiomcap_unpin";
 inline constexpr const char* kDataDir = "/data/adb/axiomcap";
 inline constexpr const char* kConfigPath = "/data/adb/axiomcap/config.v1";
 inline constexpr const char* kStatusPath = "/data/adb/axiomcap/status.v1";

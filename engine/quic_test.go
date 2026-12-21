@@ -42,7 +42,7 @@ func listenUDP(t *testing.T) *net.UDPConn {
 	return c
 }
 
-func (r *multiplexRig) setupQUIC(t *testing.T, ctx context.Context, origin http.Handler, cert *tls.Certificate, ca *debugCA, version quic.Version, app string) {
+func (r *multiplexRig) setupQUIC(t *testing.T, ctx context.Context, origin http.Handler, cert *tls.Certificate, ca *axiomCapCA, version quic.Version, app string) {
 	t.Helper()
 	server := listenUDP(t)
 	srv := &http3.Server{Handler: origin, TLSConfig: &tls.Config{Certificates: []tls.Certificate{*cert}}, QUICConfig: &quic.Config{Versions: []quic.Version{version}}}

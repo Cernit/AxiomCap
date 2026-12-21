@@ -59,9 +59,9 @@ class UnpinUiTest {
         }
 
         // 1. NO_ROOT: clean, non-intrusive export state (still keeps recheck link)
-        ui.onNodeWithText("Root 模块（系统证书 + 证书固定绕过）").assertExists()
+        ui.onNodeWithText("证书固定绕过（可选 · Zygisk 模块）").assertExists()
         ui.onNodeWithText("重新检测").assertExists()
-        ui.onNodeWithText("导出 Magisk / KernelSU 模块").assertIsEnabled()
+        ui.onNodeWithText("导出证书固定绕过模块").assertIsEnabled()
         ui.onNodeWithContentDescription("绕过证书固定").assertDoesNotExist()
 
         // 1b. PROBE_FAILED: surfaces timeout / root denial error explicitly
@@ -71,33 +71,44 @@ class UnpinUiTest {
                 error = "Root 控制命令超时",
             )
         }
-        ui.onNodeWithText("Root 模块状态检测失败 · Root 控制命令超时", substring = true).assertExists()
+        ui.onNodeWithText("绕过模块状态检测失败 · Root 控制命令超时", substring = true).assertExists()
         ui.onNodeWithText("重新检测").assertExists()
 
         // 2. NOT_INSTALLED
         ui.runOnIdle { statusState.value = UnpinStatus(state = UnpinModuleState.NOT_INSTALLED) }
-        ui.onNodeWithText("未检测到模块", substring = true).assertExists()
+        ui.onNodeWithText("未检测到绕过模块", substring = true).assertExists()
 
-        // 3. CA_ONLY (Zygisk missing)
+        // 2b. LEGACY_CONFLICT (old unified axiomcap_ca/zygisk coexisting with standalone axiomcap_unpin)
         ui.runOnIdle {
             statusState.value = UnpinStatus(
-                state = UnpinModuleState.CA_ONLY,
-                installedVersion = "3.0.0",
-                installedVersionCode = 300,
-                caMounted = true,
+                state = UnpinModuleState.LEGACY_CONFLICT,
+                unpinInstalled = true,
+                legacyUnifiedPresent = true,
             )
         }
-        ui.onNodeWithText("仅系统证书生效（未检测到 Zygisk）", substring = true).assertExists()
+        ui.onNodeWithText("检测到旧版一体化 axiomcap_ca 模块仍含 Zygisk 组件", substring = true).assertExists()
 
-        // 4. OUTDATED (v1 -> v3.0)
+        // 3. ZYGISK_MISSING
+        ui.runOnIdle {
+            statusState.value = UnpinStatus(
+                state = UnpinModuleState.ZYGISK_MISSING,
+                installedVersion = "3.0.0",
+                installedVersionCode = 300,
+                unpinInstalled = true,
+            )
+        }
+        ui.onNodeWithText("已安装绕过模块，但未检测到 Zygisk", substring = true).assertExists()
+
+        // 4. OUTDATED (v2.1 -> v3.0)
         ui.runOnIdle {
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.OUTDATED,
-                installedVersion = "1.0",
-                installedVersionCode = 1,
+                installedVersion = "2.1.0",
+                installedVersionCode = 210,
+                unpinInstalled = true,
             )
         }
-        ui.onNodeWithText("模块版本较旧", substring = true).assertExists()
+        ui.onNodeWithText("绕过模块版本较旧", substring = true).assertExists()
 
         // 5. READY + enabled + stale running PID + tripped breaker + JAVA_DEGRADED banner
         ui.runOnIdle {
@@ -106,6 +117,7 @@ class UnpinUiTest {
                 state = UnpinModuleState.READY,
                 installedVersion = "3.0.0",
                 installedVersionCode = 300,
+                unpinInstalled = true,
                 zygiskAlive = true,
                 configGeneration = 5,
                 procs = listOf(
@@ -117,7 +129,7 @@ class UnpinUiTest {
                 ),
             )
         }
-        ui.onNodeWithText("模块已就绪 · 3.0.0", substring = true).assertExists()
+        ui.onNodeWithText("绕过模块已就绪 · 3.0.0", substring = true).assertExists()
         ui.onNodeWithContentDescription("绕过证书固定").assertExists()
         ui.onNodeWithText("当前系统仅启用底层绕过，应用层暂不可用", substring = true).assertExists()
         ui.onNodeWithText("目标应用需要重启后生效", substring = true).assertExists()

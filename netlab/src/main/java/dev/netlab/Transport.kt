@@ -158,7 +158,10 @@ class Transport(
         if (cert.getExtensionValue(AXIOM_SHADOW_EXT_OID) != null) return true
         val issuer = cert.issuerX500Principal?.name.orEmpty()
         val subject = cert.subjectX500Principal?.name.orEmpty()
-        return AXIOM_CA_CN in issuer || AXIOM_CA_CN in subject
+        return AXIOM_CA_CN in issuer ||
+            AXIOM_CA_CN in subject ||
+            LEGACY_AXIOM_CA_CN in issuer ||
+            LEGACY_AXIOM_CA_CN in subject
     }
 
     internal suspend fun expectedPinsFor(host: String, port: Int): Set<String> {
@@ -275,7 +278,8 @@ class Transport(
         const val ISRG_ROOT_X2_PIN = "diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI="
         const val ISRG_ROOT_X1_PIN = "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M="
         internal const val AXIOM_SHADOW_EXT_OID = "1.3.6.1.3.4158.1"
-        internal const val AXIOM_CA_CN = "CN=AxiomCap Debug CA"
+        internal const val AXIOM_CA_CN = "CN=AxiomCapCa"
+        internal const val LEGACY_AXIOM_CA_CN = "CN=AxiomCap Debug CA"
     }
 
     suspend fun send(sample: Sample, batchId: String? = null): Record {

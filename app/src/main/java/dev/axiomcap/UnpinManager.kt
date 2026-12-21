@@ -6,16 +6,41 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+
+internal fun interface ZygiskPayloadProvider {
+    fun payloads(): Map<String, ByteArray>
+}
+
+internal class BundledZygiskPayloadProvider(private val context: Context) : ZygiskPayloadProvider {
+    override fun payloads(): Map<String, ByteArray> {
+        val entries = context.assets.list("zygisk-unpin").orEmpty()
+            .filter { it in SUPPORTED_ZYGISK_FILES }
+            .sorted()
+        check(entries.isNotEmpty()) { "缺少 Zygisk 模块组件" }
+        return linkedMapOf<String, ByteArray>().apply {
+            for (name in entries) {
+                put("zygisk/$name", context.assets.open("zygisk-unpin/$name").use { it.readBytes() })
+            }
+        }
+    }
+
+    companion object {
+        private val SUPPORTED_ZYGISK_FILES = setOf("arm64-v8a.so", "x86_64.so", "armeabi-v7a.so")
+    }
+}
 
 internal enum class UnpinPolicyMode(val wire: String, val label: String) {
     CA_BOUND("ca_bound", "仅放行本机抓包证书（推荐）"),
@@ -30,7 +55,8 @@ internal enum class UnpinModuleState {
     NO_ROOT,
     PROBE_FAILED,
     NOT_INSTALLED,
-    CA_ONLY,
+    LEGACY_CONFLICT,
+    ZYGISK_MISSING,
     OUTDATED,
     READY,
 }
@@ -73,8 +99,8 @@ internal data class UnpinStatus(
     val installedVersion: String = "",
     val installedVersionCode: Int = 0,
     val moduleDisabled: Boolean = false,
-    val caMounted: Boolean = false,
-    val caStorePath: String = "",
+    val unpinInstalled: Boolean = false,
+    val legacyUnifiedPresent: Boolean = false,
     val zygiskAlive: Boolean = false,
     val zygiskHint: Boolean = false,
     val bootId: String = "",
@@ -117,7 +143,7 @@ internal data class UnpinStatus(
     }
 
     companion object {
-        fun parse(rawOutput: String, expectedVersionCode: Int = DebugCa.AXIOM_MODULE_VERSION_CODE): UnpinStatus {
+        fun parse(rawOutput: String, expectedVersionCode: Int = UnpinManager.UNPIN_MODULE_VERSION_CODE): UnpinStatus {
             val sections = linkedMapOf<String, MutableList<String>>()
             var current: MutableList<String>? = null
             for (line in rawOutput.lineSequence()) {
@@ -149,9 +175,11 @@ internal data class UnpinStatus(
 
             val installed = meta["module_installed"] == "1"
             val disabled = meta["module_disabled"] == "1" || meta["module_removing"] == "1"
+            val unpinInstalled = installed && !disabled
+            val legacyUnifiedPresent = meta["legacy_unified_ca"] == "1"
             val propVersion = meta["prop_version"].orEmpty()
             val propCode = meta["prop_versionCode"]?.toIntOrNull() ?: 0
-            val stateCode = modState["module_version_code"]?.toIntOrNull() ?: 0
+            val stateCode = if (unpinInstalled) modState["module_version_code"]?.toIntOrNull() ?: 0 else 0
             val versionCode = maxOf(propCode, stateCode)
             val hasZygiskDir = meta["has_zygisk_dir"] == "1"
             val currentBootId = meta["current_boot_id"].orEmpty()
@@ -159,7 +187,6 @@ internal data class UnpinStatus(
             val zygiskAlive = statusKv["zygisk_alive"] == "1" &&
                 (currentBootId.isEmpty() || statusBootId.isEmpty() || currentBootId == statusBootId)
             val zygiskHint = meta["zygisk_hint"] == "1"
-            val caMounted = modState["ca_mounted"] == "1"
 
             val procs = sections["STATUS"].orEmpty()
                 .filter { it.startsWith("proc=") }
@@ -211,10 +238,11 @@ internal data class UnpinStatus(
             }
 
             val state = when {
-                !installed || disabled -> UnpinModuleState.NOT_INSTALLED
+                legacyUnifiedPresent -> UnpinModuleState.LEGACY_CONFLICT
+                !unpinInstalled -> UnpinModuleState.NOT_INSTALLED
                 versionCode < expectedVersionCode || !hasZygiskDir -> UnpinModuleState.OUTDATED
                 zygiskAlive || zygiskHint -> UnpinModuleState.READY
-                else -> UnpinModuleState.CA_ONLY
+                else -> UnpinModuleState.ZYGISK_MISSING
             }
 
             return UnpinStatus(
@@ -222,8 +250,8 @@ internal data class UnpinStatus(
                 installedVersion = propVersion.ifBlank { if (versionCode > 0) "v$versionCode" else "" },
                 installedVersionCode = versionCode,
                 moduleDisabled = disabled,
-                caMounted = caMounted,
-                caStorePath = modState["ca_store_path"].orEmpty(),
+                unpinInstalled = unpinInstalled,
+                legacyUnifiedPresent = legacyUnifiedPresent,
                 zygiskAlive = zygiskAlive,
                 zygiskHint = zygiskHint,
                 bootId = currentBootId,
@@ -296,7 +324,7 @@ internal data class UnpinConfig(
         }
         if (enabled && mode == UnpinPolicyMode.CA_BOUND) {
             require(!caSha256.isNullOrEmpty()) {
-                "请先导出并生成 AxiomCap 抓包证书"
+                "请先导出并生成 AxiomCapCa 抓包证书"
             }
         }
 
@@ -514,7 +542,7 @@ internal class UnpinManager(private val context: Context) {
 
     suspend fun updateAndSync(
         next: UnpinConfig,
-        ca: DebugCa?,
+        ca: AxiomCapCa?,
         captureApps: CaptureApps,
         captureActive: Boolean,
         sessionId: String,
@@ -567,7 +595,7 @@ internal class UnpinManager(private val context: Context) {
     }
 
     suspend fun syncCaptureState(
-        ca: DebugCa?,
+        ca: AxiomCapCa?,
         captureApps: CaptureApps,
         captureActive: Boolean,
         sessionId: String,
@@ -604,7 +632,7 @@ internal class UnpinManager(private val context: Context) {
     }
 
     suspend fun syncRenewedCaIfNeeded(
-        ca: DebugCa?,
+        ca: AxiomCapCa?,
         captureApps: CaptureApps,
         captureActive: Boolean,
         sessionId: String,
@@ -729,8 +757,56 @@ internal class UnpinManager(private val context: Context) {
     }
 
     companion object {
+        const val UNPIN_MODULE_ID = "axiomcap_unpin"
+        const val UNPIN_MODULE_VERSION = "3.0.0"
+        const val UNPIN_MODULE_VERSION_CODE = 300
+        private val ALLOWED_MODULE_BIN_REGEX = Regex("^zygisk/[a-z0-9_-]+\\.so$")
         private val ALLOWED_SUBCOMMANDS = setOf("status", "write-config", "heartbeat", "reset-breaker", "restart-app")
         private val SAFE_PATH_REGEX = Regex("^/[a-zA-Z0-9/._+=~-]+$")
         private val SAFE_ARG_REGEX = Regex("^[a-zA-Z0-9._:-]{1,128}$")
+
+        // Builds the standalone, device-agnostic SSL Unpinning Zygisk module ZIP (no CA cert bundled).
+        fun buildModule(
+            context: Context,
+            provider: ZygiskPayloadProvider = BundledZygiskPayloadProvider(context),
+        ): ByteArray {
+            val description =
+                context
+                    .getString(R.string.unpin_module_description)
+                    .replace(Regex("[\\r\\n]+"), " ")
+                    .trim()
+            val props =
+                """
+                id=$UNPIN_MODULE_ID
+                name=AxiomCap SSL Unpinning
+                version=$UNPIN_MODULE_VERSION
+                versionCode=$UNPIN_MODULE_VERSION_CODE
+                author=AxiomCap
+                description=$description
+            """
+                    .trimIndent() + "\n"
+            val initScript = context.assets.open("unpin/init-unpin.sh").use { it.readBytes() }
+            val uninstallScript = context.assets.open("unpin/uninstall-unpin.sh").use { it.readBytes() }
+            val zygiskPayloads = provider.payloads()
+            check(zygiskPayloads.isNotEmpty()) { "缺少 Zygisk 模块组件" }
+            val output = ByteArrayOutputStream()
+            ZipOutputStream(output).use { zip ->
+                fun add(name: String, bytes: ByteArray) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
+                add("module.prop", props.toByteArray(Charsets.UTF_8))
+                add("post-fs-data.sh", initScript)
+                add("service.sh", initScript)
+                add("uninstall.sh", uninstallScript)
+                for ((file, bytes) in zygiskPayloads.toSortedMap()) {
+                    val entryPath = if ('/' in file) file else "zygisk/$file"
+                    require(entryPath.matches(ALLOWED_MODULE_BIN_REGEX)) { "无效的模块组件名：$file" }
+                    add(entryPath, bytes)
+                }
+            }
+            return output.toByteArray()
+        }
     }
 }

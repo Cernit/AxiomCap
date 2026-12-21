@@ -105,7 +105,7 @@ private fun CertificateSupport(stacked: Boolean) {
     ComparisonRow(stacked, "未装 CA", passthrough, passthrough, reported)
     ComparisonRow(stacked, "证书固定", withModule, withModule, reported)
     Note("本地 VPN 和 Root 代理都需要有效的抓包证书。首页「HTTPS 解析」显示证书就绪后，目标应用还要信任它。解析新连接时还需确认应用归属和范围内的服务器名（SNI）。")
-    Note("在 Root + Zygisk 设备上，本地 VPN 和 Root 透明代理配合一体化 Zygisk 模块可绕过常见应用的证书固定，并完整保留改包、断点、脚本和 HTTP/3；未安装模块时也可将域名加入 HTTPS 透传。")
+    Note("在 Root + Zygisk 设备上，本地 VPN 和 Root 透明代理配合独立的 Zygisk 证书固定绕过模块可绕过常见应用的证书固定，并完整保留改包、断点、脚本和 HTTP/3；不需要绕过时仅安装系统证书模块即可，或将域名加入 HTTPS 透传。")
     Note("旁路不替换证书，也不解除证书固定，仍可作为无 Zygisk 或不便装 CA 时的只读备选方案。")
 }
 

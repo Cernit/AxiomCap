@@ -101,7 +101,7 @@ class RootProxyTest {
     fun emulatorUdp() {
         val proxy = proxy(shell())
         try {
-            val ca = DebugCa.export { it.encoded }
+            val ca = AxiomCapCa.export { it.encoded }
             val cfg = json("Backend" to "tproxy", "Mode" to "debug", "HTTPS" to true,
                 "Rules" to JSONArray()
                     .put(json("Enabled" to true, "Action" to "block", "Path" to "/local"))

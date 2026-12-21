@@ -82,7 +82,7 @@ class PlanAUnpinTest {
         val macKey = ByteArray(32) { (0x30 + it).toByte() }
 
         // Pick a real system CA from AndroidCAStore to test AxiomAndroidCaStoreSpi
-        // hiding our designated DebugCa from direct X509Util.isKnownRoot lookups while
+        // hiding our designated AxiomCapCa from direct X509Util.isKnownRoot lookups while
         // preserving full visibility when aliases() is enumerated.
         val rawStore = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
         val systemAliases = rawStore.aliases().toList().filter { it.startsWith("system:") }
@@ -97,7 +97,7 @@ class PlanAUnpinTest {
         assertEquals("Plan A Layer 3 AxiomProvider init must succeed", 1, initRc)
 
         // Generate real upstream server cert + AxiomCap MITM leaf certs with AxiomShadowExt.
-        val debugCa = ShadowCertGen.createCa("AxiomCap Debug CA", nowSec - 3600L, nowSec + 86400L * 365L)
+        val axiomCapCa = ShadowCertGen.createCa("AxiomCapCa", nowSec - 3600L, nowSec + 86400L * 365L)
         val rogueCa = ShadowCertGen.createCa("Rogue MITM CA", nowSec - 3600L, nowSec + 86400L * 365L)
         val upstreamRoot = ShadowCertGen.createCa("Real Upstream Root", nowSec - 3600L, nowSec + 86400L * 365L)
         val upstreamLeaf = ShadowCertGen.createLeaf(
@@ -111,7 +111,7 @@ class PlanAUnpinTest {
         val sampleOcsp = byteArrayOf(0x30, 0x03, 0x0A, 0x01, 0x00)
 
         val validShadowLeaf = ShadowCertGen.createShadowLeaf(
-            issuer = debugCa,
+            issuer = axiomCapCa,
             dnsName = "localhost",
             notBeforeSec = nowSec - 3600L,
             notAfterSec = nowSec + 86400L,
@@ -122,7 +122,7 @@ class PlanAUnpinTest {
             ocspResp = sampleOcsp,
         )
         val tamperedMacLeaf = ShadowCertGen.createShadowLeaf(
-            issuer = debugCa,
+            issuer = axiomCapCa,
             dnsName = "localhost",
             notBeforeSec = nowSec - 3600L,
             notAfterSec = nowSec + 86400L,
@@ -131,7 +131,7 @@ class PlanAUnpinTest {
             upstreamChain = listOf(upstreamLeaf.cert.encoded),
         )
         val wrongSanShadowLeaf = ShadowCertGen.createShadowLeaf(
-            issuer = debugCa,
+            issuer = axiomCapCa,
             dnsName = "other.example.test",
             notBeforeSec = nowSec - 3600L,
             notAfterSec = nowSec + 86400L,
@@ -155,14 +155,14 @@ class PlanAUnpinTest {
             realUpstreamPin = realUpstreamPin,
             sampleScts = sampleScts,
             sampleOcsp = sampleOcsp,
-            debugCa = debugCa.cert,
+            axiomCapCa = axiomCapCa.cert,
             macGen = macGen,
             macKey = macKey,
         )
 
         // 2. Layer 3 AxiomProvider SSLContext wrapping (X509TrustManager + X509ExtendedTrustManager)
         verifyAxiomProviderSslContext(
-            debugCa = debugCa,
+            axiomCapCa = axiomCapCa,
             validShadowLeaf = validShadowLeaf,
             tamperedMacLeaf = tamperedMacLeaf,
             rogueCa = rogueCa,
@@ -191,7 +191,7 @@ class PlanAUnpinTest {
         realUpstreamPin: String,
         sampleScts: ByteArray,
         sampleOcsp: ByteArray,
-        debugCa: X509Certificate,
+        axiomCapCa: X509Certificate,
         macGen: Long,
         macKey: ByteArray,
     ) {
@@ -204,7 +204,7 @@ class PlanAUnpinTest {
         // Valid authenticated AxiomShadowExt -> Conscrypt JNI replays real upstream cert chain + SCT + OCSP.
         val replayed = PlanANativeHarness.replayConscryptPeerCertificates(
             sslHandle,
-            arrayOf(validShadowLeaf.encoded, debugCa.encoded),
+            arrayOf(validShadowLeaf.encoded, axiomCapCa.encoded),
         )
         assertEquals(2, replayed.size)
         assertArrayEquals(upstreamLeaf.encoded, replayed[0])
@@ -223,7 +223,7 @@ class PlanAUnpinTest {
         // Tampered MAC -> NOT replayed; OkHttp CertificatePinner rejects MITM leaf!
         val tamperedOut = PlanANativeHarness.replayConscryptPeerCertificates(
             0x10003000L,
-            arrayOf(tamperedMacLeaf.encoded, debugCa.encoded),
+            arrayOf(tamperedMacLeaf.encoded, axiomCapCa.encoded),
         )
         assertArrayEquals(tamperedMacLeaf.encoded, tamperedOut[0])
         val tamperedCerts = tamperedOut.map { cf.generateCertificate(it.inputStream()) as X509Certificate }
@@ -246,7 +246,7 @@ class PlanAUnpinTest {
         PlanANativeHarness.clearSessionKey()
         val revokedOut = PlanANativeHarness.replayConscryptPeerCertificates(
             0x10005000L,
-            arrayOf(validShadowLeaf.encoded, debugCa.encoded),
+            arrayOf(validShadowLeaf.encoded, axiomCapCa.encoded),
         )
         assertArrayEquals(validShadowLeaf.encoded, revokedOut[0])
 
@@ -255,7 +255,7 @@ class PlanAUnpinTest {
     }
 
     private fun verifyAxiomProviderSslContext(
-        debugCa: ShadowCertGen.CertWithKey,
+        axiomCapCa: ShadowCertGen.CertWithKey,
         validShadowLeaf: ShadowCertGen.CertWithKey,
         tamperedMacLeaf: ShadowCertGen.CertWithKey,
         rogueCa: ShadowCertGen.CertWithKey,
@@ -285,7 +285,7 @@ class PlanAUnpinTest {
         assertEquals("AxiomCapUnpin", ctx.provider.name)
 
         // Valid authenticated AxiomShadowExt -> HTTP 200 succeeds!
-        withTlsMockServer(validShadowLeaf, debugCa) { server ->
+        withTlsMockServer(validShadowLeaf, axiomCapCa) { server ->
             val client = OkHttpClient.Builder()
                 .sslSocketFactory(ctx.socketFactory, pinningTm)
                 .hostnameVerifier(HostnameVerifier { _, _ -> true })
@@ -297,7 +297,7 @@ class PlanAUnpinTest {
         }
 
         // Tampered MAC -> MUST fail handshake!
-        withTlsMockServer(tamperedMacLeaf, debugCa) { server ->
+        withTlsMockServer(tamperedMacLeaf, axiomCapCa) { server ->
             val client = OkHttpClient.Builder()
                 .sslSocketFactory(ctx.socketFactory, pinningTm)
                 .hostnameVerifier(HostnameVerifier { _, _ -> true })
@@ -327,7 +327,7 @@ class PlanAUnpinTest {
         // Revoked key -> even validShadowLeaf MUST fail handshake!
         PlanANativeHarness.clearSessionKey()
         try {
-            withTlsMockServer(validShadowLeaf, debugCa) { server ->
+            withTlsMockServer(validShadowLeaf, axiomCapCa) { server ->
                 val client = OkHttpClient.Builder()
                     .sslSocketFactory(ctx.socketFactory, pinningTm)
                     .hostnameVerifier(HostnameVerifier { _, _ -> true })
@@ -350,7 +350,7 @@ class PlanAUnpinTest {
         expectedTargetCert: X509Certificate,
     ) {
         // 1. Direct lookup WITHOUT aliases() (Chromium/Cronet/WebView X509Util.isKnownRoot pattern):
-        //    designated DebugCa alias MUST return null (isKnownRoot == false), while other CAs remain visible.
+        //    designated AxiomCapCa alias MUST return null (isKnownRoot == false), while other CAs remain visible.
         val directStore = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
         assertEquals("AxiomCapUnpin", directStore.provider.name)
         assertNull(
@@ -363,12 +363,12 @@ class PlanAUnpinTest {
         )
 
         // 2. Enumerated lookup WITH aliases() (TrustManagerFactory.init(androidCaStore) pattern):
-        //    designated DebugCa MUST remain fully visible!
+        //    designated AxiomCapCa MUST remain fully visible!
         val enumStore = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
         val aliases = enumStore.aliases().toList()
         assertTrue(targetAlias in aliases)
         val certAfterEnum = enumStore.getCertificate(targetAlias) as? X509Certificate
-        assertNotNull("After aliases(), DebugCa must remain visible for TrustManagerFactory", certAfterEnum)
+        assertNotNull("After aliases(), AxiomCapCa must remain visible for TrustManagerFactory", certAfterEnum)
         assertArrayEquals(expectedTargetCert.encoded, certAfterEnum!!.encoded)
     }
 

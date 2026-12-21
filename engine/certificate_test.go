@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func testAuthority(t *testing.T, target string) (*Engine, *debugCA) {
+func testAuthority(t *testing.T, target string) (*Engine, *axiomCapCA) {
 	t.Helper()
 	e := newEngine()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -37,6 +37,9 @@ func testAuthority(t *testing.T, target string) (*Engine, *debugCA) {
 	ca, err := e.captureCA(cfg, der)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ca.root.Subject.CommonName != "AxiomCapCa" {
+		t.Fatalf("expected CA CommonName AxiomCapCa, got %q", ca.root.Subject.CommonName)
 	}
 	e.switchMode(cfg)
 	return e, ca

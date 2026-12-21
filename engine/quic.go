@@ -94,7 +94,7 @@ func (p *quicEndpoint) WriteTo(b []byte, _ net.Addr) (int, error) {
 
 // inspectQUIC either serves one authenticated HTTP/3 connection, or returns
 // every original datagram for the existing UDP policy and forwarding path.
-func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first []byte, version quic.Version, ca *debugCA) (flow, [][]byte) {
+func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first []byte, version quic.Version, ca *axiomCapCA) (flow, [][]byte) {
 	peer := conn.RemoteAddr()
 	if peer == nil {
 		return f, [][]byte{first}
