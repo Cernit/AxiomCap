@@ -11,6 +11,7 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -27,6 +28,7 @@ internal enum class UnpinPolicyMode(val wire: String, val label: String) {
 
 internal enum class UnpinModuleState {
     NO_ROOT,
+    PROBE_FAILED,
     NOT_INSTALLED,
     CA_ONLY,
     OUTDATED,
@@ -298,7 +300,7 @@ internal data class UnpinConfig(
             }
         }
 
-        val effectiveMacKey = if (captureActive && !sessionMacKeyHex.isNullOrEmpty()) sessionMacKeyHex else ""
+        val effectiveMacKey = if (enabled && captureActive && !sessionMacKeyHex.isNullOrEmpty()) sessionMacKeyHex else ""
         val text = buildString {
             appendLine("version=1")
             appendLine("generation=${generation.coerceAtLeast(1L)}")
@@ -399,6 +401,7 @@ internal data class UnpinConfig(
 internal class UnpinManager(private val context: Context) {
     private val prefs by lazy { context.getSharedPreferences("unpin", Context.MODE_PRIVATE) }
     private val ioMutex = Mutex()
+    private val scriptLock = Any()
 
     var config by mutableStateOf(UnpinConfig())
         private set
@@ -413,6 +416,16 @@ internal class UnpinManager(private val context: Context) {
     private val macLock = Any()
     @Volatile private var activeMacKey: ByteArray? = null
     @Volatile private var activeMacGen: Long = 0L
+    @Volatile private var lastLeaseElapsedMs: Long = 0L
+
+    private fun nowElapsedMs(): Long =
+        runCatching { android.os.SystemClock.elapsedRealtime() }
+            .getOrElse { System.nanoTime() / 1_000_000L }
+
+    fun needsHeartbeat(intervalMs: Long = 30_000L): Boolean {
+        val last = lastLeaseElapsedMs
+        return last == 0L || nowElapsedMs() - last >= intervalMs
+    }
 
     fun initialize() {
         config = UnpinConfig.read(prefs)
@@ -436,6 +449,7 @@ internal class UnpinManager(private val context: Context) {
     fun clearSessionMacKey() = synchronized(macLock) {
         activeMacKey?.fill(0)
         activeMacKey = null
+        lastLeaseElapsedMs = 0L
     }
 
     fun currentEngineMac(): Pair<Long, String>? = synchronized(macLock) {
@@ -486,8 +500,8 @@ internal class UnpinManager(private val context: Context) {
                     },
                     onFailure = { ex ->
                         UnpinStatus(
-                            state = UnpinModuleState.NO_ROOT,
-                            error = ex.message.orEmpty(),
+                            state = UnpinModuleState.PROBE_FAILED,
+                            error = ex.message.orEmpty().ifBlank { "未获得 Root 权限或执行失败" },
                         )
                     },
                 )
@@ -542,6 +556,7 @@ internal class UnpinManager(private val context: Context) {
                 config = bumped
                 bumped.save(prefs)
                 syncIssue = ""
+                lastLeaseElapsedMs = if (captureActive && bumped.enabled) nowElapsedMs() else 0L
                 Result.success(Unit)
             },
             onFailure = { ex ->
@@ -561,13 +576,30 @@ internal class UnpinManager(private val context: Context) {
         updateAndSync(config, ca, captureApps, captureActive, sessionId)
     }
 
-    // Non-blocking heartbeat invoked from CaptureService worker thread (never throws).
+    suspend fun sendHeartbeat(active: Boolean) {
+        if (!active) clearSessionMacKey()
+        ioMutex.withLock {
+            if (!config.enabled || !RootProxy.hasSuBinary()) return
+            // Avoid renewing an expired/stopped capture after clearSessionMacKey() already ran.
+            if (active && currentMacHex().second == null) return
+            val expires = if (active) (System.currentTimeMillis() / 1000L) + UnpinConfig.LEASE_SECONDS else 0L
+            val res = withContext(Dispatchers.IO) {
+                runCtl(listOf("heartbeat", if (active) "1" else "0", expires.toString()), timeoutMs = 4_000L)
+            }
+            if (res.isSuccess) {
+                lastLeaseElapsedMs = if (active) nowElapsedMs() else 0L
+            }
+        }
+    }
+
+    // Serialized blocking heartbeat invoked from CaptureService worker/teardown threads (never throws).
     fun sendHeartbeatBlocking(active: Boolean) {
         if (!active) clearSessionMacKey()
         if (!config.enabled || !RootProxy.hasSuBinary()) return
-        val expires = if (active) (System.currentTimeMillis() / 1000L) + UnpinConfig.LEASE_SECONDS else 0L
         runCatching {
-            runCtl(listOf("heartbeat", if (active) "1" else "0", expires.toString()), timeoutMs = 4_000L)
+            runBlocking(Dispatchers.IO) {
+                sendHeartbeat(active)
+            }
         }
     }
 
@@ -605,25 +637,36 @@ internal class UnpinManager(private val context: Context) {
         res.map { }
     }
 
-    private fun materializeScript(): String {
+    private fun materializeScript(): String = synchronized(scriptLock) {
         val dir = File(context.noBackupFilesDir, "unpin").apply { mkdirs() }
         val scriptFile = File(dir, "unpin_ctl.sh")
-        val tmp = File(dir, ".unpin_ctl.sh.tmp")
         val bytes = context.assets.open("unpin_ctl.sh").use { it.readBytes() }
-        tmp.writeBytes(bytes)
-        tmp.setReadable(true, true)
-        tmp.setWritable(true, true)
-        tmp.setExecutable(false, false)
-        check(tmp.renameTo(scriptFile)) { "无法准备控制脚本" }
+        val unchanged = scriptFile.isFile && runCatching { scriptFile.readBytes().contentEquals(bytes) }.getOrDefault(false)
+        if (!unchanged) {
+            val tmp = File.createTempFile(".unpin_ctl.", ".tmp", dir)
+            try {
+                tmp.writeBytes(bytes)
+                tmp.setReadable(true, true)
+                tmp.setWritable(true, true)
+                tmp.setExecutable(false, false)
+                check(tmp.renameTo(scriptFile)) { "无法准备控制脚本" }
+            } catch (ex: Throwable) {
+                runCatching { tmp.delete() }
+                throw ex
+            }
+        }
+        scriptFile.setReadable(true, true)
+        scriptFile.setWritable(true, true)
+        scriptFile.setExecutable(false, false)
         val path = scriptFile.absolutePath
         require(SAFE_PATH_REGEX.matches(path)) { "控制脚本路径异常" }
-        return path
+        path
     }
 
     private fun runCtl(
         args: List<String>,
         stdinPayload: String? = null,
-        timeoutMs: Long = 6_000L,
+        timeoutMs: Long = 10_000L,
     ): Result<String> = runCatching {
         require(args.isNotEmpty() && args.first() in ALLOWED_SUBCOMMANDS) { "不允许的控制命令" }
         for (arg in args) {

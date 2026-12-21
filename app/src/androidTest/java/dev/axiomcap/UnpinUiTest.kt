@@ -58,10 +58,21 @@ class UnpinUiTest {
             }
         }
 
-        // 1. NO_ROOT: clean, non-intrusive export state
+        // 1. NO_ROOT: clean, non-intrusive export state (still keeps recheck link)
         ui.onNodeWithText("Root 模块（系统证书 + 证书固定绕过）").assertExists()
+        ui.onNodeWithText("重新检测").assertExists()
         ui.onNodeWithText("导出 Magisk / KernelSU 模块").assertIsEnabled()
         ui.onNodeWithContentDescription("绕过证书固定").assertDoesNotExist()
+
+        // 1b. PROBE_FAILED: surfaces timeout / root denial error explicitly
+        ui.runOnIdle {
+            statusState.value = UnpinStatus(
+                state = UnpinModuleState.PROBE_FAILED,
+                error = "Root 控制命令超时",
+            )
+        }
+        ui.onNodeWithText("Root 模块状态检测失败 · Root 控制命令超时", substring = true).assertExists()
+        ui.onNodeWithText("重新检测").assertExists()
 
         // 2. NOT_INSTALLED
         ui.runOnIdle { statusState.value = UnpinStatus(state = UnpinModuleState.NOT_INSTALLED) }

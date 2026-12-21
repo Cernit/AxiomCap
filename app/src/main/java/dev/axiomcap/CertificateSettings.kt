@@ -57,13 +57,7 @@ private fun CertificateSettings(app: CapApp) {
 
     fun saveUnpin(next: UnpinConfig) {
         app.work {
-            val res = unpin.updateAndSync(
-                next = next,
-                ca = app.certificate?.ca,
-                captureApps = captureApps,
-                captureActive = app.debug && app.captureSetup.capabilities.controlsTraffic,
-                sessionId = app.session,
-            )
+            val res = app.updateUnpinConfig(next, captureApps)
             if (res.isSuccess) {
                 unpin.probeStatus(next.effectiveApps(captureApps).packages)
             } else {
@@ -124,6 +118,7 @@ private fun CertificateSettings(app: CapApp) {
         checking = checking || unpin.checking,
         saving = saving,
         syncIssue = unpin.syncIssue,
+        captureWithoutHttps = app.debug && app.captureSetup.capabilities.controlsTraffic && !app.captureSetup.https,
         onExportModule = { zip.launch("axiomcap-module.zip") },
         onRecheck = ::recheck,
         onToggleEnabled = { enable ->
@@ -210,6 +205,7 @@ internal fun UnpinModuleSection(
     checking: Boolean,
     saving: Boolean,
     syncIssue: String,
+    captureWithoutHttps: Boolean = false,
     onExportModule: () -> Unit,
     onRecheck: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
@@ -227,13 +223,23 @@ internal fun UnpinModuleSection(
     val versionText = status?.installedVersion?.ifBlank { DebugCa.AXIOM_MODULE_VERSION } ?: DebugCa.AXIOM_MODULE_VERSION
 
     Section("Root 模块（系统证书 + 证书固定绕过）") {
-        if (state != UnpinModuleState.NO_ROOT) Link("重新检测", click = onRecheck)
+        Link("重新检测", click = onRecheck)
     }
 
     when {
         checking && status == null -> Note("正在检测 Root 与 Zygisk 模块状态…")
         state == UnpinModuleState.NO_ROOT -> {
             Note("安装一体化 Magisk / KernelSU / APatch 模块后，重启一次设备即可同时安装系统 CA 并按需启用证书固定绕过。")
+            val err = status?.error.orEmpty()
+            if (err.isNotBlank()) Note(err, true)
+        }
+        state == UnpinModuleState.PROBE_FAILED -> {
+            val detail = status?.error?.takeIf { it.isNotBlank() } ?: "未获得 Root 权限或执行失败"
+            Notice(
+                text = "Root 模块状态检测失败 · $detail。请在 Magisk / KernelSU / APatch 中确认已授予 AxiomCap Root 权限后点击「重新检测」。",
+                tone = Tone.GOLD,
+                icon = Glyph.ShieldAlert,
+            )
         }
         state == UnpinModuleState.NOT_INSTALLED -> {
             Notice(
@@ -291,6 +297,9 @@ internal fun UnpinModuleSection(
         DividerLine()
 
         if (config.enabled) {
+            if (captureWithoutHttps) {
+                Note("当前抓包会话未启用 HTTPS 解析，重新开始抓包后绕过生效。", true)
+            }
             Section("作用范围", effective.summary)
             Box(Modifier.gutter()) {
                 Segments(

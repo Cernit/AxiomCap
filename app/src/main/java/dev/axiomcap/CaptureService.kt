@@ -139,7 +139,10 @@ class CaptureService : VpnService() {
                 }
                 if (app.debug && app.captureSetup.capabilities.controlsTraffic && app.unpin.config.enabled) {
                     val nowMs = android.os.SystemClock.elapsedRealtime()
-                    if (!unpinHeartbeatBusy && (unpinHeartbeatAtMs == 0L || nowMs - unpinHeartbeatAtMs >= 30_000L)) {
+                    if (!unpinHeartbeatBusy &&
+                        (unpinHeartbeatAtMs == 0L || nowMs - unpinHeartbeatAtMs >= 30_000L) &&
+                        app.unpin.needsHeartbeat(30_000L)
+                    ) {
                         unpinHeartbeatAtMs = nowMs
                         unpinHeartbeatBusy = true
                         worker.execute {
@@ -250,13 +253,16 @@ class CaptureService : VpnService() {
                     lastPaused = false
                     lastWaiting = false
                     verifyTicks = 0
-                    unpinHeartbeatAtMs = 0L
+                    unpinHeartbeatAtMs = android.os.SystemClock.elapsedRealtime()
                     handler.removeCallbacks(monitor)
                     handler.post(monitor)
                     app.busy = false
                 }
             } catch (ex: Exception) {
                 if (destroyed) return@execute
+                if (mode == "debug" && app.unpin.config.enabled) {
+                    app.unpin.sendHeartbeatBlocking(active = false)
+                }
                 val reason =
                     ex.message
                         ?: "${Backend.from(targetConfig.str("Backend")).label}启动失败"

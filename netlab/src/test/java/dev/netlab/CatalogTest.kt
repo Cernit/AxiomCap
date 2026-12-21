@@ -19,6 +19,9 @@ class CatalogTest {
         val public = samples(Target.Public)
         assertEquals(31, public.size)
         assertEquals(5, public.count { it.scene == Scene.Pinning })
+        val publicNsc = public.filterIsInstance<HttpSample>().single { it.pinning == PinningMode.NETWORK_SECURITY_CONFIG }
+        assertTrue(publicNsc.hint.contains("pin.netlab.test"))
+        assertTrue(publicNsc.hint.contains("tools/pin_origin.py"))
         assertEquals(53, local.size)
         assertEquals(10, local.groupBy { it.scene }.size)
         assertEquals(setOf(8765, 8766, 8767), local.map { URI(it.url).port }.toSet())

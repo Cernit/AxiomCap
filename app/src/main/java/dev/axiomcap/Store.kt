@@ -686,18 +686,78 @@ class CapApp : Application() {
         }
     }
 
+    internal suspend fun updateUnpinConfig(next: UnpinConfig, captureApps: CaptureApps): Result<Unit> {
+        val captureActive = debug && captureSetup.capabilities.controlsTraffic
+        val wasEnabled = unpin.config.enabled
+        val needNewMac = captureActive && next.enabled && (!wasEnabled || unpin.currentEngineMac() == null)
+        val disabling = captureActive && !next.enabled && wasEnabled
+
+        if (needNewMac) {
+            unpin.rotateSessionMacKey()
+        }
+
+        val res = unpin.updateAndSync(
+            next = next,
+            ca = certificate?.ca,
+            captureApps = captureApps,
+            captureActive = captureActive,
+            sessionId = session,
+        )
+        if (res.isFailure) {
+            if (needNewMac) unpin.clearSessionMacKey()
+            return res
+        }
+
+        if (captureActive) {
+            if (needNewMac) {
+                val mac = unpin.currentEngineMac()
+                if (captureSetup.https && mac != null) {
+                    withContext(Dispatchers.Default) {
+                        Bridge.invoke(
+                            "unpinMac",
+                            "Config" to json("UnpinMacKey" to mac.second, "UnpinMacGen" to mac.first),
+                        )
+                    }
+                }
+            } else if (disabling) {
+                unpin.clearSessionMacKey()
+                if (captureSetup.https) {
+                    withContext(Dispatchers.Default) {
+                        Bridge.invoke("unpinMac", "Config" to json())
+                    }
+                }
+            }
+        } else if (!next.enabled) {
+            unpin.clearSessionMacKey()
+        }
+        return res
+    }
+
     fun start(next: String) {
         if (busy || next == mode) return
         busy = true
         tasks.launch {
+            var preSyncedUnpin = false
             try {
                 if (next == "debug") plugins.awaitReady()
                 if (next == "debug" && setup.capabilities.controlsTraffic) {
                     refreshCertificate()
-                    if (unpin.config.enabled) unpin.rotateSessionMacKey()
+                    if (unpin.config.enabled) {
+                        unpin.rotateSessionMacKey()
+                        preSyncedUnpin = true
+                        unpin.syncCaptureState(
+                            ca = certificate?.ca,
+                            captureApps = setup.apps,
+                            captureActive = true,
+                            sessionId = "",
+                        )
+                    }
                 }
                 startForegroundService(Intent(this@CapApp, CaptureService::class.java).setAction(next))
             } catch (ex: Exception) {
+                if (preSyncedUnpin) {
+                    runCatching { unpin.sendHeartbeat(active = false) }
+                }
                 busy = false
                 message = ex.message ?: "启动失败"
             }
@@ -750,9 +810,7 @@ class CapApp : Application() {
         sessionRules = emptyList()
         if (unpin.config.enabled) {
             unpin.clearSessionMacKey()
-            work {
-                withContext(Dispatchers.IO) { unpin.sendHeartbeatBlocking(active = false) }
-            }
+            work { unpin.sendHeartbeat(active = false) }
         }
         val writing = recordingStatus?.id
         if (writing != null) work {

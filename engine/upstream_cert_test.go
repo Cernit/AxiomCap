@@ -340,3 +340,108 @@ func TestNoShadowExtensionWhenMacKeyEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestEngineLiveUnpinMacUpdateAndClear(t *testing.T) {
+	upCerts, serverTLSCert := makeTestUpstreamChain(t, "live.example.test")
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{serverTLSCert},
+		MinVersion:   tls.VersionTLS12,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.(*tls.Conn).Handshake()
+			}(c)
+		}
+	}()
+
+	e, ca := testAuthority(t, "")
+	ctx := e.switchMode(Config{Mode: "debug", Backend: "vpn", HTTPS: true})
+	e.setCA(ctx, ca)
+	defer e.switchMode(Config{Mode: "off"})
+
+	// 1. Capture started without UnpinMacKey: leaf has no AxiomShadowExt and is cached.
+	c1, err := ca.certificateForFlow(context.Background(), ln.Addr().String(), &tls.ClientHelloInfo{ServerName: "live.example.test"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range c1.Leaf.Extensions {
+		if ext.Id.Equal(oidAxiomShadowExt) {
+			t.Fatal("unexpected AxiomShadowExt before unpinMac RPC")
+		}
+	}
+
+	// 2. Reject invalid key lengths.
+	if _, err := e.execute(command{Op: "unpinMac", Config: Config{UnpinMacKey: []byte{1, 2, 3}, UnpinMacGen: 1}}, nil); err == nil {
+		t.Fatal("expected error for invalid UnpinMacKey length")
+	}
+
+	// 3. Enable Unpin mid-capture via unpinMac RPC: flushes leaf cache and activates shadow extension.
+	macKey := bytes.Repeat([]byte{0x42}, 32)
+	if _, err := e.execute(command{Op: "unpinMac", Config: Config{UnpinMacKey: macKey, UnpinMacGen: 9}}, nil); err != nil {
+		t.Fatalf("unpinMac enable failed: %v", err)
+	}
+	if !ca.hasShadowMac() {
+		t.Fatal("expected hasShadowMac() == true after unpinMac enable")
+	}
+	c2, err := ca.certificateForFlow(context.Background(), ln.Addr().String(), &tls.ClientHelloInfo{ServerName: "live.example.test"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *pkix.Extension
+	for i := range c2.Leaf.Extensions {
+		if c2.Leaf.Extensions[i].Id.Equal(oidAxiomShadowExt) {
+			found = &c2.Leaf.Extensions[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("missing AxiomShadowExt after mid-capture unpinMac enable")
+	}
+	if gotGen := binary.LittleEndian.Uint64(found.Value[8:16]); gotGen != 9 {
+		t.Fatalf("macGen = %d, want 9", gotGen)
+	}
+	tail := found.Value[axiomShadowHeaderSize:]
+	if int(tail[0]) != len(upCerts) {
+		t.Fatalf("embedded upstream chain count = %d, want %d", tail[0], len(upCerts))
+	}
+	wantTag := computeAxiomShadowHMAC(
+		macKey,
+		c2.Leaf.RawSubjectPublicKeyInfo,
+		"live.example.test",
+		c2.Leaf.NotBefore.Unix(),
+		c2.Leaf.NotAfter.Unix(),
+		9,
+		found.Value[5],
+		tail,
+	)
+	if !bytes.Equal(found.Value[16:48], wantTag[:]) {
+		t.Fatal("HMAC mismatch after mid-capture unpinMac enable")
+	}
+
+	// 4. Disable Unpin mid-capture via empty unpinMac RPC: clears key & flushes leaf cache.
+	if _, err := e.execute(command{Op: "unpinMac", Config: Config{}}, nil); err != nil {
+		t.Fatalf("unpinMac clear failed: %v", err)
+	}
+	if ca.hasShadowMac() {
+		t.Fatal("expected hasShadowMac() == false after unpinMac clear")
+	}
+	c3, err := ca.certificateForFlow(context.Background(), ln.Addr().String(), &tls.ClientHelloInfo{ServerName: "live.example.test"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range c3.Leaf.Extensions {
+		if ext.Id.Equal(oidAxiomShadowExt) {
+			t.Fatal("unexpected AxiomShadowExt after unpinMac clear")
+		}
+	}
+}

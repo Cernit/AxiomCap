@@ -20,10 +20,26 @@ STATE_FILE="$DATA_DIR/module.state"
 
 valid_pkg() {
     case "$1" in
-        ''|*[!a-zA-Z0-9._]*) return 1 ;;
+        ''|*[!a-zA-Z0-9._]*|*..*|.*|*.) return 1 ;;
+        *.*) ;;
+        *) return 1 ;;
     esac
     [ "${#1}" -le 128 ] || return 1
-    echo "$1" | grep -Eq '^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$'
+    _old_ifs=$IFS
+    IFS='.'
+    set -f
+    # shellcheck disable=SC2086
+    set -- $1
+    set +f
+    IFS=$_old_ifs
+    [ "$#" -ge 2 ] || return 1
+    for _seg in "$@"; do
+        case "$_seg" in
+            [a-zA-Z]*) ;;
+            *) return 1 ;;
+        esac
+    done
+    return 0
 }
 
 is_blocklisted() {
@@ -42,20 +58,87 @@ ensure_data_dir() {
     chmod 0700 "$DATA_DIR"
 }
 
-find_pkg_pids() {
-    pkg="$1"
-    pids=""
-    for p in /proc/[0-9]*; do
-        [ -r "$p/cmdline" ] || continue
-        cmd=$(tr '\0' '\n' < "$p/cmdline" 2>/dev/null | head -n 1 || true)
-        case "$cmd" in
-            "$pkg"|"$pkg":*)
-                pid=${p#/proc/}
-                if [ -z "$pids" ]; then pids="$pid"; else pids="$pids,$pid"; fi
-                ;;
+filter_ps_pids() {
+    _targets="$1"
+    while read -r pid name _rest; do
+        case "$pid" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        base=${name%%:*}
+        case "$base" in
+            ''|*[!a-zA-Z0-9._]*) continue ;;
+            *.*) ;;
+            *) continue ;;
+        esac
+        case "$_targets" in
+            *" $base "*) printf '%s=%s\n' "$base" "$pid" ;;
         esac
     done
-    printf '%s\n' "$pids"
+}
+
+emit_pkg_pids() {
+    targets=" "
+    count=0
+    for pkg in "$@"; do
+        count=$((count + 1))
+        [ "$count" -le 64 ] || break
+        valid_pkg "$pkg" || continue
+        case "$targets" in
+            *" $pkg "*) continue ;;
+        esac
+        targets="${targets}${pkg} "
+    done
+    [ "$targets" != " " ] || return 0
+
+    ps_out=$(ps -A -w -o PID=,NAME= 2>/dev/null || true)
+    if [ -z "$ps_out" ]; then
+        ps_out=$(ps -A -o PID=,NAME= 2>/dev/null || true)
+    fi
+    if [ -z "$ps_out" ]; then
+        ps_out=$(ps -A -w -o pid=,args= 2>/dev/null || true)
+    fi
+
+    matched=""
+    if [ -n "$ps_out" ]; then
+        matched=$(printf '%s\n' "$ps_out" | filter_ps_pids "$targets")
+    else
+        # Fallback when ps is unavailable: single-pass /proc scan with no per-PID forks.
+        for p in /proc/[0-9]*; do
+            [ -r "$p/cmdline" ] || continue
+            cmd=""
+            IFS= read -r cmd < "$p/cmdline" 2>/dev/null || true
+            base=${cmd%%:*}
+            case "$base" in
+                ''|*[!a-zA-Z0-9._]*) continue ;;
+                *.*) ;;
+                *) continue ;;
+            esac
+            case "$targets" in
+                *" $base "*)
+                    pid=${p#/proc/}
+                    matched="${matched}${base}=${pid} "
+                    ;;
+            esac
+        done
+    fi
+
+    [ -n "$matched" ] || return 0
+    set -f
+    for pkg in $targets; do
+        pids=""
+        for entry in $matched; do
+            case "$entry" in
+                "$pkg"=*)
+                    pid=${entry#*=}
+                    if [ -z "$pids" ]; then pids="$pid"; else pids="$pids,$pid"; fi
+                    ;;
+            esac
+        done
+        if [ -n "$pids" ]; then
+            printf '%s=%s\n' "$pkg" "$pids"
+        fi
+    done
+    set +f
 }
 
 cmd="${1:-}"
@@ -123,16 +206,7 @@ case "$cmd" in
         echo "END_CONFIG_META"
 
         echo "BEGIN_PIDS"
-        count=0
-        for pkg in "$@"; do
-            count=$((count + 1))
-            [ "$count" -le 64 ] || break
-            valid_pkg "$pkg" || continue
-            pids=$(find_pkg_pids "$pkg")
-            if [ -n "$pids" ]; then
-                printf '%s=%s\n' "$pkg" "$pids"
-            fi
-        done
+        emit_pkg_pids "$@"
         echo "END_PIDS"
         echo "OK"
         ;;

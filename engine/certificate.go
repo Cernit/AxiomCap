@@ -54,12 +54,44 @@ type debugCA struct {
 	macKey   []byte
 	macGen   uint64
 	upstream *upstreamCertCache
+	epoch    uint64
 	mu       sync.Mutex
 	leaves   map[string]*tls.Certificate
 }
 
 func (ca *debugCA) hasShadowMac() bool {
-	return ca != nil && len(ca.macKey) == 32
+	if ca == nil {
+		return false
+	}
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	return len(ca.macKey) == 32
+}
+
+// setShadowMac updates or clears the active session MAC key for an in-progress
+// capture and invalidates cached MITM leaves so subsequent handshakes immediately
+// pick up the new AxiomShadowExt state.
+func (ca *debugCA) setShadowMac(macKey []byte, macGen uint64) {
+	if ca == nil {
+		return
+	}
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	for i := range ca.macKey {
+		ca.macKey[i] = 0
+	}
+	if len(macKey) == 32 {
+		ca.macKey = append([]byte(nil), macKey...)
+		ca.macGen = macGen
+		if ca.upstream == nil {
+			ca.upstream = newUpstreamCertCache()
+		}
+	} else {
+		ca.macKey = nil
+		ca.macGen = 0
+	}
+	ca.epoch++
+	clear(ca.leaves)
 }
 
 func (e *Engine) captureCA(c Config, der []byte) (*debugCA, error) {
@@ -125,12 +157,19 @@ func (ca *debugCA) certificateForFlow(ctx context.Context, destAddr string, hell
 		ca.mu.Unlock()
 		return cached, nil
 	}
+	epoch := ca.epoch
+	var macKey []byte
+	if len(ca.macKey) == 32 {
+		macKey = append([]byte(nil), ca.macKey...)
+	}
+	macGen := ca.macGen
+	upstream := ca.upstream
 	ca.mu.Unlock()
 
 	var bundle upstreamBundle
-	if ca.hasShadowMac() {
-		if destAddr != "" && ca.upstream != nil {
-			bundle = ca.upstream.lookup(ctx, destAddr, host, allowQUIC)
+	if len(macKey) == 32 {
+		if destAddr != "" && upstream != nil {
+			bundle = upstream.lookup(ctx, destAddr, host, allowQUIC)
 		} else {
 			bundle = upstreamBundle{failed: true}
 		}
@@ -150,14 +189,14 @@ func (ca *debugCA) certificateForFlow(ctx context.Context, destAddr string, hell
 		NotBefore: notBefore, NotAfter: notAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	if ca.hasShadowMac() {
+	if len(macKey) == 32 {
 		spkiRaw, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 		if err != nil {
 			return nil, err
 		}
 		ext, err := buildAxiomShadowExtension(
-			ca.macKey,
-			ca.macGen,
+			macKey,
+			macGen,
 			spkiRaw,
 			host,
 			notBefore.Unix(),
@@ -181,6 +220,9 @@ func (ca *debugCA) certificateForFlow(ctx context.Context, destAddr string, hell
 
 	ca.mu.Lock()
 	defer ca.mu.Unlock()
+	if ca.epoch != epoch {
+		return cert, nil
+	}
 	if existing := ca.leaves[cacheKey]; existing != nil && !now.Before(existing.Leaf.NotBefore) && now.Before(existing.Leaf.NotAfter) {
 		return existing, nil
 	}

@@ -268,11 +268,16 @@ private fun Group.dns() {
 }
 
 private fun Group.pinning() {
+    val nscHint = if (target == Target.Public) {
+        "network_security_config.xml 的 <pin-set> 仅绑定 pin.netlab.test；当前公共目标（httpbin.org）不会触发 NSC 固定，测试 NSC 固定请切至离线夹具 https://pin.netlab.test:<port>（tools/pin_origin.py）。"
+    } else {
+        "使用 network_security_config.xml 的真实 <pin-set>（host: pin.netlab.test），直连与开启绕过后均应返回 200（推荐配合 tools/pin_origin.py 验收）。"
+    }
     http(
         "NSC <pin-set> · 系统证书固定",
         "GET",
         "/get?pin=nsc",
-        "使用 network_security_config.xml 的真实 <pin-set>（host: pin.netlab.test），直连与开启绕过后均应返回 200。",
+        nscHint,
         pinning = PinningMode.NETWORK_SECURITY_CONFIG,
     ) {
         if (target != Target.Public) {
@@ -284,7 +289,7 @@ private fun Group.pinning() {
         "自定义 X509TrustManager · 真实 SPKI 固定",
         "GET",
         "/get?pin=trustmanager",
-        "自定义 X509TrustManager 校验真实目标 SPKI 哈希；仅代理时拒绝，开启绕过后经上游链回放/Provider 返回 200。",
+        "自定义 X509TrustManager 校验真实目标 SPKI 哈希；仅代理时拒绝，开启绕过后经上游链回放/Provider 返回 200（推荐使用 tools/pin_origin.py 离线夹具做四态验收）。",
         pinning = PinningMode.CUSTOM_TRUST_MANAGER,
     )
     http(

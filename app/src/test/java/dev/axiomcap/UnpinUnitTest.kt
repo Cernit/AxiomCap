@@ -61,6 +61,21 @@ class UnpinUnitTest {
         assertTrue("enable_java=0" in javaOff.lines())
         // Capture inactive must blank out session_mac_key.
         assertTrue("session_mac_key=" in javaOff.lines())
+
+        // Disabled config must also blank out session_mac_key even while capture is active.
+        val disabledActive = cfg.copy(enabled = false).serialize(
+            effectiveApps = cfg.customApps,
+            caSha256 = sampleSha,
+            caSubjectHash = sampleSubHash,
+            captureActive = true,
+            captureExpiresAtSec = 1797676920L,
+            sessionId = "s3",
+            sessionMacGen = 12L,
+            sessionMacKeyHex = sampleMacKey,
+        )
+        assertTrue("enabled=0" in disabledActive.lines())
+        assertTrue("session_mac_key=" in disabledActive.lines())
+        assertFalse(disabledActive.contains(sampleMacKey))
     }
 
     @Test

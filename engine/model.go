@@ -141,6 +141,7 @@ type Engine struct {
 	traffic        *trafficCounters
 	mu             sync.Mutex
 	cfg            Config
+	ca             *debugCA
 	session        string
 	current        context.Context
 	cancel         context.CancelFunc
@@ -214,6 +215,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 		}
 	}
 	e.stopRecordingLocked()
+	e.ca = nil
 	e.traffic = &trafficCounters{}
 	e.backendIssue, e.skipped = "", 0
 	c.plugins = nil
@@ -255,6 +257,32 @@ func (e *Engine) updateRules(c Config) {
 		e.cfg.RewriteOrder = c.RewriteOrder
 	}
 	e.rev++
+}
+func (e *Engine) setCA(ctx context.Context, ca *debugCA) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.current == ctx {
+		e.ca = ca
+	}
+}
+func (e *Engine) updateUnpinMac(macKey []byte, macGen uint64) {
+	e.mu.Lock()
+	if e.cfg.Mode != "debug" || e.cfg.Backend == "ecapture" {
+		e.mu.Unlock()
+		return
+	}
+	if len(macKey) == 32 {
+		e.cfg.UnpinMacKey = append([]byte(nil), macKey...)
+		e.cfg.UnpinMacGen = macGen
+	} else {
+		e.cfg.UnpinMacKey = nil
+		e.cfg.UnpinMacGen = 0
+	}
+	ca := e.ca
+	e.mu.Unlock()
+	if ca != nil {
+		ca.setShadowMac(macKey, macGen)
+	}
 }
 func domain(s string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), ".")) }
 func hostname(s string) string {
