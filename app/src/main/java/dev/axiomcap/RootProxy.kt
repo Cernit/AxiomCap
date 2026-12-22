@@ -33,35 +33,6 @@ internal data class ProcLookupKeys(
     val localPortHex: String,
 )
 
-internal data class RootCoverage(val tcp6: Boolean, val udp4: Boolean, val udp6: Boolean) {
-    val udp get() = udp4 || udp6
-    val udpLabel get() = when {
-        udp4 && udp6 -> "IPv4 和 IPv6"
-        udp4 -> "仅 IPv4"
-        udp6 -> "仅 IPv6"
-        else -> "不可用"
-    }
-    val status get() = listOfNotNull(
-        if (tcp6) null else "IPv6 TCP 直连",
-        when {
-            !udp -> "UDP 直连，HTTP/3 不可用"
-            !udp6 -> "IPv6 UDP 直连"
-            !udp4 -> "IPv4 UDP 直连"
-            else -> null
-        },
-    ).joinToString(" · ")
-
-    companion object {
-        fun parse(reply: String): RootCoverage {
-            val parts = reply.split(' ')
-            check(parts.size == 4 && parts[0] == "OK" && parts.drop(1).all { it == "0" || it == "1" }) {
-                reply.removePrefix("ERR").trim().ifEmpty { "配置透明代理规则失败" }
-            }
-            return RootCoverage(parts[1] == "1", parts[2] == "1", parts[3] == "1")
-        }
-    }
-}
-
 internal class RootProxy private constructor(
     private val process: Process,
     private val writer: BufferedWriter,
@@ -80,8 +51,8 @@ internal class RootProxy private constructor(
         get() = !closed && process.isAlive
 
     // The Root shell replies after its one-shot helper has sent the fd and exited.
-    // Unsupported devices continue with the existing TCP proxy.
-    fun openUdp(context: Context): ParcelFileDescriptor? = runCatching {
+    // Without a TUN, each family can still use its own REDIRECT listener.
+    fun openTun(context: Context): ParcelFileDescriptor? = runCatching {
         val apk = context.applicationInfo.sourceDir
         require(apk.matches(Regex("/[a-zA-Z0-9/._+=~-]+")))
         val abi = Build.SUPPORTED_ABIS.first { it == "arm64-v8a" || it == "x86_64" }
@@ -115,13 +86,34 @@ internal class RootProxy private constructor(
         }
     }.getOrNull()
 
-    fun setup(myUid: Int, mode: AppMode, uids: Set<Int>, port4: Int, port6: Int, udp: Boolean) {
+    fun probe(context: Context, apps: CaptureApps): RootCoverage {
+        val uids = context.targetUids(apps).values.toSet()
+        val ports = Bridge.invoke("rootPorts")
+        return openTun(context).use { tun ->
+            prepare("PROBE", OsProcess.myUid(), apps.mode, uids, ports.getInt("Port4"), ports.getInt("Port6"), tun != null)
+        }
+    }
+
+    private fun prepare(
+        commandName: String, myUid: Int, mode: AppMode, uids: Set<Int>, port4: Int, port6: Int, tunReady: Boolean,
+    ): RootCoverage {
         require(myUid > 0 && uids.all { it >= 0 && it != myUid }) { "无效的目标 UID" }
         require((mode == AppMode.ALL) == uids.isEmpty()) { "请重新选择目标应用" }
-        require(port4 in 1..65535) { "无效的 IPv4 监听端口" }
-        require(port6 in 0..65535) { "无效的 IPv6 监听端口" }
+        require(port4 in 0..65535 && port6 in 0..65535) { "无效的监听端口" }
         val target = if (uids.isEmpty()) "all" else mode.name.lowercase() + ":" + uids.sorted().joinToString(",")
-        coverage = RootCoverage.parse(command("SETUP $myUid $target $port4 $port6 ${if (udp) 1 else 0}", 12_000L + 150L * uids.size))
+        val line = "$commandName $myUid $target $port4 $port6 ${if (tunReady) 1 else 0}"
+        return RootCoverage.parse(command(line, 12_000L + 200L * uids.size))
+    }
+
+    fun setup(
+        myUid: Int, mode: AppMode, uids: Set<Int>, port4: Int, port6: Int, tunReady: Boolean,
+        expected: RootCoverage? = null,
+    ) {
+        val actual = prepare("SETUP", myUid, mode, uids, port4, port6, tunReady)
+        check(actual.usable) { "Root 无可用的 TCP 或 UDP 转发路径，请检查系统支持或使用本地 VPN" }
+        check(expected == null || actual.covers(expected)) { "Root 转发范围已变化，请重新检测 · ${actual.status}" }
+        check(command("COMMIT", 8_000L) == "OK") { "Root 转发规则未生效，请重新检测" }
+        coverage = actual
     }
 
     fun lookupUid(protocol: Int, localIp: String, localPort: Int, remoteIp: String, remotePort: Int): Int {

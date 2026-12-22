@@ -16,11 +16,18 @@ import org.junit.runner.RunWith
 class RootProxyTest {
     @Test
     fun coverageAndFallback() {
-        assertEquals("", RootCoverage.parse("OK 1 1 1").status)
-        assertEquals("IPv6 TCP 直连", RootCoverage.parse("OK 0 1 1").status)
-        assertEquals("IPv6 UDP 直连", RootCoverage.parse("OK 1 1 0").status)
-        assertEquals("IPv4 UDP 直连", RootCoverage.parse("OK 1 0 1").status)
-        assertFalse(RootCoverage.parse("OK 0 0 0").udp)
+        val full = RootCoverage.parse("OK redirect tun 1 1")
+        assertEquals("", full.status)
+        assertTrue(full.complete)
+        assertTrue(full.covers(RootCoverage.parse("OK tun redirect 1 1")))
+        assertEquals("IPv6 TCP 直连", RootCoverage.parse("OK redirect direct 1 1").status)
+        assertTrue(RootCoverage.parse("OK direct tun 1 0").status.contains("HTTP/3 仅 IPv4"))
+        assertTrue(RootCoverage.parse("OK tun tun 0 1").status.contains("HTTP/3 仅 IPv6"))
+        assertFalse(RootCoverage.parse("OK redirect direct 0 0").udp)
+        assertFalse(RootCoverage.parse("OK direct direct 0 0").usable)
+        assertFalse(RootCoverage.parse("OK direct tun 1 1").covers(full))
+        assertThrows(IllegalStateException::class.java) { RootCoverage.parse("OK tun unknown 0 1") }
+        assertThrows(IllegalStateException::class.java) { RootCoverage.parse("OK tun tun 0 2") }
         assertThrows(IllegalStateException::class.java) { RootCoverage.parse("OK 1 1") }
         assertThrows(IllegalStateException::class.java) { RootCoverage.parse("ERR failed") }
     }
@@ -53,13 +60,25 @@ class RootProxyTest {
     private fun proxy(process: Process) =
         RootProxy.start(process, app.assets.open("root_proxy.sh").bufferedReader().use { it.readText() })
 
+    // A device's Root manager may authorize the application but not adb shell.
+    // This opt-in probe runs under the app's own UID and never enables OUTPUT.
+    @Test
+    fun devicePreflight() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("rootProbe") == "yes")
+        val preview = RootProxy.open(app).use { root ->
+            root.probe(app, CaptureApps.forTarget("com.android.shell")).also { assertNull(root.coverage) }
+        }
+        android.util.Log.i("AxiomRootTest", "Device preview $preview")
+        assertTrue(preview.toString(), preview.usable)
+    }
+
     @Test
     fun emulatorAppScopes() {
         val uids = setOf(2000, 2001)
         for (mode in listOf(AppMode.INCLUDE, AppMode.EXCLUDE)) {
             val proxy = proxy(shell())
             try {
-                val tun = checkNotNull(proxy.openUdp(app))
+                val tun = checkNotNull(proxy.openTun(app))
                 val cfg = json("Mode" to "debug", "Backend" to "tproxy")
                 val reply = Bridge.invoke("switch", "Config" to cfg, "FD" to tun.detachFd())
                 app.attachBackend(proxy, "tproxy", "")
@@ -68,13 +87,15 @@ class RootProxyTest {
                 assertTrue(coverage.udp4 && coverage.udp6)
                 assertTrue(proxy.verifyHealthy())
                 for (cmd in listOf("iptables", "ip6tables")) {
-                    for ((chain, action) in listOf("nat -S AXIOMCAP_OUT" to "REDIRECT", "mangle -S AXIOMCAP_UDP" to "MARK")) {
-                        // Some AOSP kernels support IPv6 mangle but have no IPv6 NAT table.
-                        if (cmd == "ip6tables" && action == "REDIRECT" && !coverage.tcp6) continue
+                    val tcp = if (cmd == "ip6tables") coverage.tcp6 else coverage.tcp4
+                    assertTrue(tcp.forwarded)
+                    val tcpRule = if (tcp == TcpPath.REDIRECT) "nat -S AXIOMCAP_OUT" to "REDIRECT"
+                        else "mangle -S AXIOMCAP_TCP" to "MARK"
+                    for ((chain, action) in listOf(tcpRule, "mangle -S AXIOMCAP_UDP" to "MARK")) {
                         val rules = run("su 0 $cmd -t $chain").lines().filter { it.startsWith("-A ") }
                         assertTrue(rules.first().contains("--uid-owner ${OsProcess.myUid()} -j RETURN"))
                         for (uid in uids) {
-                            val owner = rules.single { it.contains("--uid-owner $uid ") }
+                            val owner = rules.single { it.contains("--uid-owner $uid ") && !it.contains("-j CONNMARK") }
                             val jump = if (mode == AppMode.INCLUDE) action else "RETURN"
                             assertTrue(owner, owner.contains("-j $jump"))
                         }
@@ -98,30 +119,138 @@ class RootProxyTest {
     }
 
     @Test
-    fun emulatorUdp() {
+    fun emulatorUdp() = checkTraffic(forceTun = false)
+
+    @Test
+    fun emulatorTunOnly() = checkTraffic(forceTun = true)
+
+    @Test
+    fun emulatorTcpContinuity() {
         val proxy = proxy(shell())
+        val client = automation.executeShellCommandRw("nc -w 4 -W 10 10.0.2.2 18881")
+        val reader = ParcelFileDescriptor.AutoCloseInputStream(client[0]).bufferedReader()
+        val writer = ParcelFileDescriptor.AutoCloseOutputStream(client[1]).bufferedWriter()
+        fun exchange(message: String) {
+            writer.write("$message\n")
+            writer.flush()
+            assertEquals(message, reader.readLine())
+        }
+        try {
+            exchange("before")
+            val tun = checkNotNull(proxy.openTun(app))
+            val cfg = json("Mode" to "debug", "Backend" to "tproxy")
+            val reply = Bridge.invoke("switch", "Config" to cfg, "FD" to tun.detachFd())
+            app.attachBackend(proxy, "tproxy", "")
+            proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 0, 0, reply.getBoolean("TUN"))
+            assertTrue(run("su 0 iptables -t mangle -S AXIOMCAP_TCP").contains("-j CONNMARK"))
+            exchange("during")
+            // A fresh connection to the same origin must go through the TUN.
+            val next = automation.executeShellCommandRw("nc -w 4 -W 5 10.0.2.2 18881")
+            ParcelFileDescriptor.AutoCloseInputStream(next[0]).bufferedReader().use { input ->
+                ParcelFileDescriptor.AutoCloseOutputStream(next[1]).use { output ->
+                    output.write("new-stream\n".toByteArray())
+                    assertEquals("new-stream", input.readLine())
+                }
+            }
+            val rows = Bridge.invoke("snapshot", "Rev" to 0).getJSONArray("Rows").objects()
+            val stream = rows.single {
+                it.str("Session") == reply.str("Session") && it.str("IP") == "10.0.2.2" && it.optInt("Port") == 18881
+            }
+            assertEquals("TCP", stream.str("Transport"))
+            assertEquals("Root 透明代理", stream.str("Source"))
+            assertTrue(stream.str("App").isNotBlank())
+            assertTrue(proxy.verifyHealthy())
+            run("su 0 iptables -t mangle -D OUTPUT -p tcp -j AXIOMCAP_TCP")
+            assertFalse(proxy.verifyHealthy())
+            proxy.close()
+            exchange("after")
+        } finally {
+            proxy.close()
+            app.shutdown()
+            writer.close()
+            reader.close()
+        }
+    }
+
+    // On a dedicated phone the app owns the Root grant. The test client
+    // runs as shell and only talks to documentation IPs answered locally.
+    @Test
+    fun deviceTraffic() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("rootTraffic") == "yes")
+        if (args.getString("dummyRoute") != "yes") {
+            checkTraffic(forceTun = false, device = true)
+            return
+        }
+        // An IPv4-only Wi-Fi network cannot originate a TCP SYN for an
+        // IPv6 target. Only give the shell UID a route to the test /128.
+        val script = """
+            set -e
+            ! ip -6 rule show | grep -Eq '^9982:|lookup 45944( |$)' || exit 1
+            [ -z "$(ip -6 route show table 45944)" ] || exit 1
+            ip link add dev actest6 type dummy
+            trap 'ip link del dev actest6' EXIT
+            ip link set dev actest6 up
+            ip -6 addr add 2001:db8::2/128 dev actest6 nodad
+            ip -6 route add 2001:db8::7/128 dev actest6 src 2001:db8::2 table 45944
+            rule="pref 9982 iif lo to 2001:db8::7/128 uidrange 2000-2000 lookup 45944"
+            ip -6 rule add ${'$'}rule
+            trap 'ip -6 rule del ${'$'}rule; ip link del dev actest6' EXIT
+            echo READY
+            read done || true
+        """.trimIndent()
+        val network = RootProxy.spawnSu("-c", script)
+        try {
+            val ready = network.inputStream.bufferedReader().readLine()
+            check(ready == "READY") { network.errorStream.bufferedReader().readText() }
+            assertTrue(run("ip -6 route get 2001:db8::7").contains("dev actest6"))
+            checkTraffic(forceTun = false, device = true)
+        } finally {
+            network.outputStream.close()
+            assertTrue(network.waitFor(5, TimeUnit.SECONDS))
+            assertEquals(0, network.exitValue())
+            assertFalse(run("ip -6 rule show").contains("9982:"))
+            assertFalse(run("ip -6 route show table all").contains("actest6"))
+        }
+    }
+
+    private fun checkTraffic(forceTun: Boolean, device: Boolean = false) {
+        val proxy = if (device) RootProxy.open(app) else proxy(shell())
         try {
             val ca = AxiomCapCa.export { it.encoded }
             val cfg = json("Backend" to "tproxy", "Mode" to "debug", "HTTPS" to true,
                 "Rules" to JSONArray()
                     .put(json("Enabled" to true, "Action" to "block", "Path" to "/local"))
                     .put(json("Enabled" to true, "Action" to "block", "Host" to "blocked.axiom.test")))
-            val tun = checkNotNull(proxy.openUdp(app)) { "TUN handoff failed" }
+            val tun = checkNotNull(proxy.openTun(app)) { "TUN handoff failed" }
             val reply = Bridge.invoke("switch", "Config" to cfg, "FD" to tun.detachFd(), "Data" to ca)
-            assertTrue(reply.optBoolean("UDP"))
+            assertTrue(reply.optBoolean("TUN"))
             app.attachBackend(proxy, "tproxy", "")
-            proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), reply.getInt("Port4"), reply.getInt("Port6"), true)
-            assertTrue("UDP setup failed: ${proxy.coverage}", proxy.coverage?.let { it.udp4 && it.udp6 } == true)
+            proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000),
+                if (forceTun) 0 else reply.getInt("Port4"), if (forceTun) 0 else reply.getInt("Port6"), true)
+            val coverage = checkNotNull(proxy.coverage)
+            assertTrue("incomplete setup: $coverage", coverage.complete)
+            if (forceTun) assertEquals(RootCoverage(TcpPath.TUN, TcpPath.TUN, true, true), coverage)
             assertTrue(proxy.verifyHealthy())
             assertTrue(Bridge.invoke("health").optBoolean("Healthy"))
-            val result = run("su 2000 /data/local/tmp/axiomcap-h3 $ca")
+            val result = if (device) run("/data/local/tmp/axiomcap-root-check-h3 $ca local")
+                else run("su 2000 /data/local/tmp/axiomcap-h3 $ca")
             val rows = Bridge.invoke("snapshot", "Rev" to 0).getJSONArray("Rows").objects()
-            assertEquals("rows=$rows", "OK", result)
+            val summary = rows.joinToString { "${it.str("IP")} ${it.str("Protocol")} ${it.str("State")}" }
+            if (device && result != "OK") {
+                val diag = RootProxy.spawnSu("-c",
+                    "ip6tables -t mangle -nvL AXIOMCAP_UDP; ip6tables -t mangle -nvL AXIOMCAP_TCP; ip -6 rule show | grep ^9971:")
+                android.util.Log.i("AxiomRootTest", diag.inputStream.bufferedReader().readText())
+                diag.waitFor()
+            }
+            assertEquals("rows=$summary", "OK", result)
             val captured = rows.filter { it.str("Session") == reply.str("Session") }
             assertTrue(captured.toString(), captured.all { it.str("App").isNotBlank() })
-            assertTrue(captured.any {
-                it.str("Protocol") == "HTTPS/2" && it.str("ALPN") == "h2" && it.optInt("DeliveredCode") == 403
-            })
+            val h2 = captured.filter {
+                it.str("Protocol") == "HTTPS/2" && it.str("ALPN") == "h2" && it.optInt("DeliveredCode") == 403 &&
+                    it.str("Source") == "Root 透明代理 · HTTPS 抓包"
+            }
+            assertEquals(setOf("192.0.2.7", "2001:db8::7"), h2.map { it.str("IP") }.toSet())
             val https = captured.filter {
                 it.str("Protocol") == "HTTPS/3" && it.str("Source") == "Root 透明代理 · HTTPS 抓包" &&
                     it.optInt("DeliveredCode") == 403 && it.str("ALPN") == "h3"
@@ -129,15 +258,92 @@ class RootProxyTest {
             for (ip in listOf("192.0.2.7", "2001:db8::7")) {
                 assertEquals(setOf("QUIC v1", "QUIC v2"), https.filter { it.str("IP") == ip }.map { it.str("Transport") }.toSet())
             }
-            assertTrue(captured.any { it.str("Protocol") == "DNS" && it.str("Host") == "blocked.axiom.test" && it.str("State") == "已阻断" })
-            val echo = captured.filter { it.str("IP") == "10.0.2.2" && it.str("Source") == "Root 透明代理" }
-            assertEquals(setOf(18881, 18882), echo.map { it.optInt("Port") }.toSet())
+            if (!device) {
+                assertTrue(captured.any { it.str("Protocol") == "DNS" && it.str("Host") == "blocked.axiom.test" && it.str("State") == "已阻断" })
+                val echo = captured.filter { it.str("IP") == "10.0.2.2" && it.str("Source") == "Root 透明代理" }
+                assertEquals(setOf(18881, 18882), echo.map { it.optInt("Port") }.toSet())
+            }
             assertTrue(proxy.verifyHealthy())
             val traffic = Bridge.invoke("traffic")
             assertTrue(traffic.optLong("Up") > 0 && traffic.optLong("Down") > 0)
         } finally {
             proxy.close()
             app.shutdown()
+        }
+    }
+
+    @Test
+    fun emulatorProbeAndRevalidation() {
+        val apps = CaptureApps.forTarget("com.android.shell")
+        val preview = proxy(shell()).use { p ->
+            p.probe(app, apps).also {
+                assertNull(p.coverage)
+                assertFalse(p.verifyHealthy())
+            }
+        }
+        assertTrue(preview.toString(), preview.complete)
+        assertEquals(TcpPath.REDIRECT, preview.tcp4)
+        if (!run("su 0 cat /proc/net/ip6_tables_names").lines().contains("nat"))
+            assertEquals(TcpPath.TUN, preview.tcp6)
+        fun clean() {
+            for (family in listOf(4, 6)) {
+                val cmd = if (family == 4) "iptables" else "ip6tables"
+                for (table in listOf("mangle", "nat"))
+                    assertFalse(run("su 0 $cmd -t $table -S").contains("AXIOMCAP_"))
+                assertFalse(run("su 0 ip -$family rule show").contains("lookup 45942"))
+                assertFalse(run("su 0 ip -$family route show table 45942").contains("acudp"))
+            }
+        }
+        clean()
+        // The TUN was lost after preview. No OUTPUT hook should ever be committed.
+        proxy(shell()).use { p ->
+            assertThrows(IllegalStateException::class.java) {
+                p.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, false, preview)
+            }
+            assertNull(p.coverage)
+            assertFalse(run("su 0 iptables -t nat -S OUTPUT").contains("AXIOMCAP_"))
+        }
+        clean()
+        proxy(shell()).use { p ->
+            assertThrows(IllegalStateException::class.java) {
+                p.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 0, 0, false)
+            }
+            assertNull(p.coverage)
+        }
+        clean()
+    }
+
+    @Test
+    fun emulatorIndependentPathsAndOwnership() {
+        val root = shell()
+        val proxy = proxy(root)
+        val occupied = listOf("iptables" to "AXIOMCAP_UDP", "ip6tables" to "AXIOMCAP_TCP")
+        val installed = mutableListOf<Pair<String, String>>()
+        try {
+            for ((bin, chain) in occupied) {
+                assertFalse(run("su 0 $bin -t mangle -S").contains(chain))
+                run("su 0 $bin -t mangle -N $chain")
+                installed += bin to chain
+                run("su 0 $bin -t mangle -A $chain -j RETURN")
+            }
+            checkNotNull(proxy.openTun(app)).use {
+                proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2001), 0, 0, true)
+                assertEquals(RootCoverage(TcpPath.TUN, TcpPath.DIRECT, false, true), proxy.coverage)
+                assertTrue(proxy.verifyHealthy())
+                // The second shell must not erase the live rules during a probe.
+                proxy(shell()).use { it.probe(app, CaptureApps.forTarget("com.android.shell")) }
+                assertTrue(proxy.verifyHealthy())
+                proxy.close()
+            }
+            for ((bin, chain) in occupied) {
+                assertTrue(run("su 0 $bin -t mangle -S $chain").contains("-A $chain -j RETURN"))
+            }
+        } finally {
+            proxy.close()
+            for ((bin, chain) in installed) {
+                run("su 0 $bin -t mangle -D $chain -j RETURN")
+                run("su 0 $bin -t mangle -X $chain")
+            }
         }
     }
 
@@ -150,9 +356,9 @@ class RootProxyTest {
             // No matching source on this emulator. Only the priority collides.
             run("su 0 ip -4 rule add $conflict")
             assertTrue(run("su 0 ip -4 rule show").contains("lookup 45943"))
-            checkNotNull(proxy.openUdp(app)).use {
+            checkNotNull(proxy.openTun(app)).use {
                 proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, true)
-                assertEquals(RootCoverage(false, false, true), proxy.coverage)
+                assertEquals(RootCoverage(TcpPath.REDIRECT, TcpPath.TUN, false, true), proxy.coverage)
                 assertTrue(proxy.verifyHealthy())
                 // Losing an active policy must not be reported as healthy.
                 run("su 0 ip -6 rule del pref 9971 iif lo fwmark 0xaca00000/0xffe00000 lookup 45942")

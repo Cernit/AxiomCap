@@ -59,7 +59,10 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
         when (overlay) {
             WorkspacePage.FIND -> FindFeature(app.recentFeatures, nav::back, nav::launch)
             WorkspacePage.GUIDE ->
-                CaptureMethodGuide(app.methodSetup.capabilities, app.debug, app.rootCoverage, nav::back)
+                CaptureMethodGuide(
+                    app.methodSetup.capabilities, app.debug, app.rootCoverage,
+                    app.rootCheckFor("debug")?.coverage, nav::back,
+                )
             WorkspacePage.FILTER -> FilterPage(app, nav::back)
             WorkspacePage.TAGS -> TagPage(app, app.viewedRows, null, nav::back, statistics = true) {
                 nav.list(RecordFilter(tags = it))

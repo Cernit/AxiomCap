@@ -119,6 +119,16 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.markMoment(cmd.Session, cmd.Comment)
 	case "recordList", "recordOpen", "recordMatch", "recordPage", "recordDetail", "recordBodyInfo", "recordSlice", "recordExport", "recordDelete", "recordStatus":
 		return e.recordCommand(cmd)
+	case "rootPorts":
+		// Exercise the same binds as a real start without switching sessions.
+		v4, v6 := listenTProxy()
+		if v4 != nil {
+			defer v4.Close()
+		}
+		if v6 != nil {
+			defer v6.Close()
+		}
+		return map[string]int{"Port4": listenerPort(v4), "Port6": listenerPort(v6)}, nil
 	case "switch":
 		lifecycle.Lock()
 		defer lifecycle.Unlock()
@@ -157,10 +167,10 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			return map[string]string{"Session": session}, nil
 		case "tproxy":
 			// The optional descriptor belongs to the engine even if the CA
-			// or TCP setup fails. Never route UDP until its reader is ready.
+			// or TCP setup fails. Never route packets until its reader is ready.
 			var tun *os.File
 			if cmd.FD > 0 {
-				tun = os.NewFile(uintptr(cmd.FD), "root-udp")
+				tun = os.NewFile(uintptr(cmd.FD), "root-tun")
 				defer func() {
 					if tun != nil {
 						tun.Close()
@@ -171,20 +181,25 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			ln4, ln6, err := e.listenTProxy()
-			if err != nil {
-				return nil, err
+			ln4, ln6 := listenTProxy()
+			if ln4 == nil && ln6 == nil && tun == nil {
+				return nil, errors.New("Root 透明代理的 TCP 监听和 TUN 均不可用")
 			}
 			ctx := e.switchMode(c)
 			e.setCA(ctx, ca)
 			port4, port6 := e.connectTProxy(ctx, ln4, ln6, owner, ca)
-			udp := false
+			tunReady := false
 			if tun != nil {
-				udp = e.connectTun(ctx, tun, owner, ca) == nil
+				err = e.connectTun(ctx, tun, owner, ca)
 				tun = nil // connectTun owns it, including on error
+				if err != nil && ln4 == nil && ln6 == nil {
+					e.switchMode(Config{Mode: "off"})
+					return nil, err
+				}
+				tunReady = err == nil
 			}
 			_, session, _ := e.config()
-			return map[string]any{"Session": session, "Port4": port4, "Port6": port6, "UDP": udp}, nil
+			return map[string]any{"Session": session, "Port4": port4, "Port6": port6, "TUN": tunReady, "UDP": tunReady}, nil
 		default:
 			return nil, fmt.Errorf("不支持的抓包方式")
 		}

@@ -74,13 +74,11 @@ func TestTUNProtocols(t *testing.T) {
 				}
 				_, _, ctx := e.config()
 				wantSource := "VPN · HTTPS 抓包"
-				wantTCP := int32(1)
 				if backend == "tproxy" {
-					if reply := out.(map[string]any); reply["UDP"] != true || reply["Port4"].(int) <= 0 {
+					if reply := out.(map[string]any); reply["TUN"] != true || reply["Port4"].(int) <= 0 {
 						t.Fatalf("incomplete Root switch: %v", reply)
 					}
 					wantSource = "Root 透明代理 · HTTPS 抓包"
-					wantTCP = 0 // Root TCP uses separate loopback listeners.
 				}
 				s := stack.New(stack.Options{
 					NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
@@ -151,9 +149,6 @@ func TestTUNProtocols(t *testing.T) {
 				}
 				defer h3.Close()
 				for i, tr := range []http.RoundTripper{h2, h3} {
-					if i == 0 && wantTCP == 0 {
-						continue
-					}
 					client := http.Client{Transport: tr, Timeout: 5 * time.Second}
 					resp, err := client.Get("https://api.test/local")
 					if err != nil {
@@ -168,7 +163,7 @@ func TestTUNProtocols(t *testing.T) {
 						return x.Protocol == httpVersion(true, i+2, 0) && x.DeliveredCode == 403 && x.App == "probe" && x.IP == addr.dst && x.Source == wantSource
 					})
 				}
-				if tcpFlows.Load() != wantTCP || udpFlows.Load() != 1 || e.traffic.up.Load() == 0 || e.traffic.down.Load() == 0 {
+				if tcpFlows.Load() != 1 || udpFlows.Load() != 1 || e.traffic.up.Load() == 0 || e.traffic.down.Load() == 0 {
 					t.Fatal(tcpFlows.Load(), udpFlows.Load())
 				}
 			})

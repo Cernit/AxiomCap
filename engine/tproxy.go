@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"time"
 )
@@ -29,25 +28,24 @@ func (c *countingConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func (e *Engine) listenTProxy() (net.Listener, net.Listener, error) {
-	ln4, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return nil, nil, fmt.Errorf("启动 IPv4 透明代理监听失败 · %w", err)
+// Neither loopback listener is mandatory. A zero port tells the Root shell
+// to try the TUN path for that family even if REDIRECT is available.
+func listenTProxy() (net.Listener, net.Listener) {
+	ln4, _ := net.Listen("tcp4", "127.0.0.1:0")
+	ln6, _ := net.Listen("tcp6", "[::1]:0")
+	return ln4, ln6
+}
+
+func listenerPort(ln net.Listener) int {
+	if ln == nil {
+		return 0
 	}
-	ln6, err := net.Listen("tcp6", "[::1]:0")
-	if err != nil {
-		ln6 = nil
-	}
-	return ln4, ln6, nil
+	return ln.Addr().(*net.TCPAddr).Port
 }
 
 func (e *Engine) connectTProxy(ctx context.Context, ln4, ln6 net.Listener, owner ownerLookup, ca *axiomCapCA) (int, int) {
 	traffic := e.counters()
-	port4 := ln4.Addr().(*net.TCPAddr).Port
-	port6 := 0
-	if ln6 != nil {
-		port6 = ln6.Addr().(*net.TCPAddr).Port
-	}
+	port4, port6 := listenerPort(ln4), listenerPort(ln6)
 	stop := func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -55,10 +53,8 @@ func (e *Engine) connectTProxy(ctx context.Context, ln4, ln6 net.Listener, owner
 			e.cancel()
 		}
 	}
-	acceptLoop := func(ln net.Listener, listenPort int, critical bool) {
-		if critical {
-			defer stop()
-		}
+	acceptLoop := func(ln net.Listener, listenPort int) {
+		defer stop()
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
@@ -75,11 +71,13 @@ func (e *Engine) connectTProxy(ctx context.Context, ln4, ln6 net.Listener, owner
 			go e.handleTProxyConn(ctx, conn, listenPort, traffic, owner, ca)
 		}
 	}
-	e.ownIngress(ctx, ln4)
-	go acceptLoop(ln4, port4, true)
+	if ln4 != nil {
+		e.ownIngress(ctx, ln4)
+		go acceptLoop(ln4, port4)
+	}
 	if ln6 != nil {
 		e.ownIngress(ctx, ln6)
-		go acceptLoop(ln6, port6, false)
+		go acceptLoop(ln6, port6)
 	}
 	return port4, port6
 }

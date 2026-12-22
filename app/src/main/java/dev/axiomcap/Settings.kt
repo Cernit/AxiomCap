@@ -32,7 +32,6 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
     val setup = app.methodSetup
     val selected = setup.backend
     val editable = !app.debug && !app.busy
-    val hasSu = remember { RootProxy.hasSuBinary() }
     fun select(backend: String) {
         if (editable && backend != app.setup.backend) {
             app.configure(app.setup.copy(backend = backend))
@@ -51,7 +50,7 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
         }
         Mode(
             Backend.ROOT_PROXY.label,
-            "需要 Root，不占用系统 VPN。支持 HTTP/1.x 和 HTTP/2，能转发 UDP 时也可抓取 HTTP/3。",
+            "不占用系统 VPN。TCP 优先用系统重定向，不可用时尝试 TUN。HTTP/3 需要对应 IP 版本的 UDP 转发。",
             on = selected == "tproxy",
             enabled = editable,
         ) {
@@ -126,8 +125,18 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
         if (selected == "tproxy") {
             if (remember(app.running) { app.hasVpn })
                 Note("当前有其他 VPN 在运行。Root 透明代理不会要求切换 VPN。")
-            Note("通过系统规则转发 TCP，用临时 TUN 网卡接收 UDP。启动时分别检测 IPv4 和 IPv6，不支持的流量保持直连。停止后自动清理。")
-            if (app.debug) app.rootCoverage?.let { InfoRow("本次 UDP 转发", it.udpLabel) }
+            if (app.debug) {
+                Section("本次转发范围")
+                app.rootCoverage?.let { RootPaths(app, it) }
+            } else {
+                val check = app.rootCheckFor("debug")
+                Section("Root 转发检测") {
+                    if (editable && setup.apps.ready && check?.checking != true && check?.fromGuard != true)
+                        Link(if (check == null) "立即检测" else "重新检测", Active) { app.checkRoot("debug") }
+                }
+                if (setup.apps.ready) RootCheckDetails(app, check)
+                else Note("选择有效的应用范围后即可检测。")
+            }
         }
         if (Build.VERSION.SDK_INT >= 37) {
             var allowed by remember {
@@ -156,7 +165,7 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
             InfoRow("系统", "Android " + Build.VERSION.RELEASE)
             InfoRow(
                 "可用抓包方式",
-                "本地 VPN、Root 透明代理${if (hasSu) "" else "（需 Root）"}、eBPF 旁路",
+                "本地 VPN、Root 透明代理（需授权）、eBPF 旁路",
             )
             Note("请仅对已获授权的应用抓包。记录以明文自动保存到本机。实时列表最多缓存 500 条、16 MiB，单侧正文预览 64 KiB。")
         }

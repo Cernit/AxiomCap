@@ -7,19 +7,21 @@ if [ "$(id -u 2>/dev/null)" != 0 ]; then
     echo "ERR 需要 Root 权限"
     exit 1
 fi
-if ! command -v iptables >/dev/null 2>&1; then
-    echo "ERR 系统缺少 iptables"
-    exit 1
-fi
 CHAIN=AXIOMCAP_OUT
+TCP_CHAIN=AXIOMCAP_TCP
 UDP_CHAIN=AXIOMCAP_UDP
 MARK=0xaca00000/0xffe00000
 PREF=9971
 TABLE=45942
 tun=
 stage=
-active=0
-tcp6=0
+phase=idle
+chains=
+hooks=
+routes=
+policies=
+tcp4=direct
+tcp6=direct
 udp4=0
 udp6=0
 
@@ -60,32 +62,39 @@ ipt() {
         *) "$bin" "$@" ;;
     esac
 }
-# Never flush a system chain or a routing table. Remove only our exact hooks.
-remove_chain() {
-    while ipt "$1" -t "$2" -D OUTPUT -p "$3" -j "$4"; do :; done
-    ipt "$1" -t "$2" -F "$4"
-    ipt "$1" -t "$2" -X "$4"
+# Keep an ownership list. In particular a failed probe must never detach a
+# running session or remove a rule belonging to another routing program.
+new_chain() {
+    ipt "$1" -t "$2" -N "$3" || return 1
+    chains="$1:$2:$3 $chains"
+}
+hook() {
+    ipt "$1" -t "$2" -I OUTPUT 1 -p "$3" -j "$4" || return 1
+    hooks="$1:$2:$3:$4 $hooks"
 }
 policy() {
-    ip "-$1" rule "$2" pref "$PREF" iif lo fwmark "$MARK" lookup "$TABLE"
-}
-remove_udp() {
-    # An identical policy without our chain can belong to another program.
-    # Remember successful installs even if the chain is later removed.
-    if [ "$1" = 4 ]; then installed=$udp4; else installed=$udp6; fi
-    if [ "$installed" = 1 ] || ipt "$1" -t mangle -S "$UDP_CHAIN" >/dev/null; then
-        remove_chain "$1" mangle udp "$UDP_CHAIN"
-        policy "$1" del
-        if [ -n "$tun" ]; then ip "-$1" route del default dev "$tun" table "$TABLE"; fi
-    fi
+    ip "-$1" rule "$2" pref "$PREF" iif "$ingress" fwmark "$MARK" lookup "$TABLE"
 }
 cleanup() {
-    if [ "$active" = 1 ]; then
-        for family in 4 6; do
-            remove_udp "$family"
-            remove_chain "$family" nat tcp "$CHAIN"
-        done
-    fi
+    for entry in $hooks; do
+        family=${entry%%:*}
+        rest=${entry#*:}
+        table=${rest%%:*}
+        rest=${rest#*:}
+        ipt "$family" -t "$table" -D OUTPUT -p "${rest%%:*}" -j "${rest#*:}"
+    done
+    for family in $policies; do policy "$family" del; done
+    for family in $routes; do ip "-$family" route del default dev "$tun" table "$TABLE"; done
+    for entry in $chains; do
+        family=${entry%%:*}
+        rest=${entry#*:}
+        ipt "$family" -t "${rest%%:*}" -F "${rest#*:}"
+        ipt "$family" -t "${rest%%:*}" -X "${rest#*:}"
+    done
+    hooks=
+    policies=
+    routes=
+    chains=
     remove_helper
 }
 trap 'cleanup >/dev/null 2>&1' EXIT
@@ -132,36 +141,64 @@ target_rule() {
 # This costs one invocation per chain even with a long list of UIDs.
 remember_chain() {
     chain=$(ipt "$1" -t "$2" -S "$3") && [ -n "$chain" ] || return 1
-    case "$1:$2" in
-        4:nat) tcp4_rules=$chain ;;
-        6:nat) tcp6_rules=$chain ;;
-        4:mangle) udp4_rules=$chain ;;
-        6:mangle) udp6_rules=$chain ;;
+    case "$1:$3" in
+        4:$CHAIN|4:$TCP_CHAIN) tcp4_rules=$chain ;;
+        6:$CHAIN|6:$TCP_CHAIN) tcp6_rules=$chain ;;
+        4:$UDP_CHAIN) udp4_rules=$chain ;;
+        6:$UDP_CHAIN) udp6_rules=$chain ;;
     esac
 }
 check_chain() {
     ipt "$1" -t "$2" -C OUTPUT -p "$3" -j "$4" &&
         chain=$(ipt "$1" -t "$2" -S "$4") && [ "$chain" = "$5" ]
 }
-install_tcp() {
-    ipt "$1" -t nat -N "$CHAIN" &&
+prepare_redirect() {
+    [ "$2" -gt 0 ] &&
+        new_chain "$1" nat "$CHAIN" &&
         exclusions "$1" nat "$CHAIN" &&
         target_rule "$1" -t nat -A "$CHAIN" -p tcp -j REDIRECT --to-ports "$2" &&
-        remember_chain "$1" nat "$CHAIN" &&
-        ipt "$1" -t nat -I OUTPUT 1 -p tcp -j "$CHAIN"
+        remember_chain "$1" nat "$CHAIN"
 }
-install_udp() {
-    # A pre-existing table or priority belongs to someone else.
+prepare_route() {
+    # Each family has one policy shared by TCP and UDP. Refuse collisions.
     rules=$(ip "-$1" rule show) || return 1
     if echo "$rules" | grep -Eq "^$PREF:|lookup $TABLE( |$)|fwmark $MARK"; then return 1; fi
     [ -z "$(ip "-$1" route show table "$TABLE")" ] || return 1
-    ipt "$1" -t mangle -N "$UDP_CHAIN" &&
+    ip "-$1" route add default dev "$tun" table "$TABLE" || return 1
+    routes="$1 $routes"
+    if policy "$1" add; then
+        policies="$1 $policies"
+        if check_route "$1"; then return 0; fi
+        policy "$1" del
+        policies=${policies#* }
+    fi
+    ip "-$1" route del default dev "$tun" table "$TABLE"
+    routes=${routes#* }
+    return 1
+}
+check_route() {
+    ip "-$1" rule show | grep "^$PREF:" | grep -F "iif $ingress " | grep -F "fwmark $MARK" | grep -Eq "lookup $TABLE( |$)" &&
+        ip "-$1" route show table "$TABLE" | grep -v linkdown | grep -Eq "^default dev $tun( |$)"
+}
+prepare_tcp_tun() {
+    new_chain "$1" mangle "$TCP_CHAIN" && exclusions "$1" mangle "$TCP_CHAIN" || return 1
+    # When connection marks are available, leave already-established TCP
+    # connections on their old path. Recheck UID scope on every packet.
+    if ! { target_rule "$1" -t mangle -A "$TCP_CHAIN" -p tcp --syn -m connmark --mark 0/0xffe00000 -j CONNMARK --set-xmark "$MARK" &&
+           target_rule "$1" -t mangle -A "$TCP_CHAIN" -p tcp -m connmark --mark "$MARK" -j MARK --set-xmark "$MARK"; }; then
+        # Some kernels support only packet marks. Rebuild the detached chain
+        # from scratch, including every exclusion, before using that path.
+        ipt "$1" -t mangle -F "$TCP_CHAIN" &&
+            exclusions "$1" mangle "$TCP_CHAIN" &&
+            target_rule "$1" -t mangle -A "$TCP_CHAIN" -p tcp -j MARK --set-xmark "$MARK" || return 1
+    fi
+    remember_chain "$1" mangle "$TCP_CHAIN"
+}
+prepare_udp() {
+    new_chain "$1" mangle "$UDP_CHAIN" &&
         exclusions "$1" mangle "$UDP_CHAIN" &&
         target_rule "$1" -t mangle -A "$UDP_CHAIN" -p udp -j MARK --set-xmark "$MARK" &&
-        remember_chain "$1" mangle "$UDP_CHAIN" &&
-        ip "-$1" route add default dev "$tun" table "$TABLE" &&
-        policy "$1" add &&
-        ipt "$1" -t mangle -I OUTPUT 1 -p udp -j "$UDP_CHAIN"
+        remember_chain "$1" mangle "$UDP_CHAIN"
 }
 parse_selection() {
     case "$1" in
@@ -175,37 +212,77 @@ parse_selection() {
         [ "$uid" != "$my_uid" ] || return 1
     done
 }
-setup_rules() {
+prepare_family() {
+    tcp=direct
+    udp=0
+    if prepare_redirect "$1" "$2"; then tcp=redirect; fi
+    if [ "$tun_ready" = 1 ]; then
+        if [ "$tcp" = direct ] && prepare_tcp_tun "$1"; then tcp=tun; fi
+        if prepare_udp "$1"; then udp=1; fi
+        if [ "$tcp" = tun ] || [ "$udp" = 1 ]; then
+            if ! prepare_route "$1"; then
+                if [ "$tcp" = tun ]; then tcp=direct; fi
+                udp=0
+            fi
+        fi
+    fi
+    if [ "$1" = 4 ]; then tcp4=$tcp; udp4=$udp; else tcp6=$tcp; udp6=$udp; fi
+}
+prepare_rules() {
+    if [ "$phase" != idle ]; then echo "ERR 重复配置转发规则"; return 1; fi
     my_uid=$1
     if ! parse_selection "$2"; then echo "ERR 无效的应用范围"; return 1; fi
-    active=1
-    cleanup
-    if ! install_tcp 4 "$3"; then
-        echo "ERR 无法配置 IPv4 透明代理，请检查 iptables、owner 匹配和 REDIRECT 支持"
-        return 1
+    tun_ready=0
+    if [ "$5" = 1 ] && [ -n "$tun" ] && ip link set dev "$tun" mtu 1500 up; then tun_ready=1; fi
+    # PROBE never links OUTPUT. Its policy can match only packets written
+    # into this private, unused TUN, not traffic from local applications.
+    ingress=lo
+    if [ "$cmd" = PROBE ]; then ingress=$tun; fi
+    prepare_family 4 "$3"
+    prepare_family 6 "$4"
+    if [ "$cmd" = PROBE ]; then
+        cleanup
+        phase=done
+    else
+        phase=prepared
     fi
-    if [ "$4" -gt 0 ] && command -v ip6tables >/dev/null; then
-        if install_tcp 6 "$4"; then tcp6=1; else remove_chain 6 nat tcp "$CHAIN"; fi
-    fi
-    if [ "$5" = 1 ] && [ -n "$tun" ] && ip link set dev "$tun" mtu 1500 up; then
-        if install_udp 4 && check_udp 4; then udp4=1; else remove_udp 4; fi
-        if install_udp 6 && check_udp 6; then udp6=1; else remove_udp 6; fi
-        if [ "$udp4$udp6" = 00 ]; then ip link set dev "$tun" down; fi
-    fi
-    echo "OK $tcp6 $udp4 $udp6"
+    echo "OK $tcp4 $tcp6 $udp4 $udp6"
 }
-check_udp() {
-    if [ "$1" = 4 ]; then expected=$udp4_rules; else expected=$udp6_rules; fi
-    check_chain "$1" mangle udp "$UDP_CHAIN" "$expected" &&
-        ip "-$1" rule show | grep "^$PREF:" | grep -F "fwmark $MARK" | grep -q "lookup $TABLE" &&
-        ip "-$1" route show table "$TABLE" | grep -v linkdown | grep -Eq "^default dev $tun( |$)"
+enable_family() {
+    case "$2" in
+        redirect) hook "$1" nat tcp "$CHAIN" || return 1 ;;
+        tun) hook "$1" mangle tcp "$TCP_CHAIN" || return 1 ;;
+    esac
+    if [ "$3" = 1 ]; then hook "$1" mangle udp "$UDP_CHAIN" || return 1; fi
+    return 0
+}
+check_family() {
+    case "$2" in
+        redirect) check_chain "$1" nat tcp "$CHAIN" "$4" || return 1 ;;
+        tun) check_chain "$1" mangle tcp "$TCP_CHAIN" "$4" || return 1 ;;
+    esac
+    if [ "$3" = 1 ]; then check_chain "$1" mangle udp "$UDP_CHAIN" "$5" || return 1; fi
+    if [ "$2" = tun ] || [ "$3" = 1 ]; then check_route "$1" || return 1; fi
+    return 0
 }
 healthy() {
-    check_chain 4 nat tcp "$CHAIN" "$tcp4_rules" || return 1
-    if [ "$tcp6" = 1 ]; then check_chain 6 nat tcp "$CHAIN" "$tcp6_rules" || return 1; fi
-    if [ "$udp4" = 1 ]; then check_udp 4 || return 1; fi
-    if [ "$udp6" = 1 ]; then check_udp 6 || return 1; fi
-    return 0
+    [ "$phase" = active ] &&
+        check_family 4 "$tcp4" "$udp4" "$tcp4_rules" "$udp4_rules" &&
+        check_family 6 "$tcp6" "$udp6" "$tcp6_rules" "$udp6_rules"
+}
+commit_rules() {
+    if [ "$phase" != prepared ] || [ "$tcp4:$tcp6:$udp4:$udp6" = direct:direct:0:0 ]; then
+        echo "ERR 无可用的 Root 转发路径"
+        return 1
+    fi
+    phase=active
+    if enable_family 4 "$tcp4" "$udp4" && enable_family 6 "$tcp6" "$udp6" && healthy; then
+        echo OK
+    else
+        cleanup
+        phase=done
+        echo "ERR 转发规则未生效，请重新检测"
+    fi
 }
 # Connected sockets have a matching peer. Unconnected UDP sockets can send
 # to several peers and may be bound to a wildcard address. Never guess a UID
@@ -237,8 +314,11 @@ while read -r cmd a1 a2 a3 a4 a5 a6; do
             fi
             remove_helper
             ;;
-        SETUP)
-            setup_rules "$a1" "$a2" "$a3" "$a4" "$a5" 2>/dev/null
+        PROBE|SETUP)
+            prepare_rules "$a1" "$a2" "$a3" "$a4" "$a5" 2>/dev/null
+            ;;
+        COMMIT)
+            commit_rules 2>/dev/null
             ;;
         UID)
             found=

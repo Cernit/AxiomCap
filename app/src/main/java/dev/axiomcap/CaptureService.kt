@@ -1,6 +1,7 @@
 package dev.axiomcap
 
 import android.app.*
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
@@ -8,6 +9,16 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import java.util.concurrent.Executors
+
+internal fun Context.targetUids(apps: CaptureApps): Map<String, Int> = apps.packages.associateWith { name ->
+    val uid = try {
+        packageManager.getApplicationInfo(name, 0).uid
+    } catch (_: PackageManager.NameNotFoundException) {
+        error("未找到应用 $name，请重新选择抓包范围")
+    }
+    require(uid >= 0 && uid != Process.myUid()) { "不能选择 AxiomCap 自身或与其共享 UID 的应用" }
+    uid
+}
 
 class CaptureService : VpnService() {
     private val app
@@ -219,6 +230,8 @@ class CaptureService : VpnService() {
         val wasGuard = app.guarding
         val restoring = mode == "guard" && app.debug && app.resumeGuard
         val targetConfig = app.config(mode)
+        val expected = if (!restoring && targetConfig.str("Backend") == "tproxy")
+            app.rootCheckFor(mode)?.coverage else null
         val fallbackGuardConfig = if (wasGuard && mode == "debug") app.config("guard") else null
         val ca = if (targetConfig.optBoolean("HTTPS")) app.certificate?.ca?.encoded else null
         notifications.createNotificationChannel(
@@ -238,7 +251,7 @@ class CaptureService : VpnService() {
                 // Stop collecting before waiting for guard authorization.
                 if (restoring && app.activeBackend == Backend.ECAPTURE.id) app.closeRootSession()
                 if (mode == "debug") app.recordings.checkSpace()
-                val (session, backend) = activateConfig(targetConfig, ca)
+                val (session, backend) = activateConfig(targetConfig, ca, expected)
                 handler.post {
                     if (destroyed) return@post
                     if (mode != "debug") floating.hide()
@@ -306,26 +319,16 @@ class CaptureService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun activateConfig(config: Json, ca: String?): Pair<String, String> {
+    private fun activateConfig(config: Json, ca: String?, expected: RootCoverage? = null): Pair<String, String> {
         val backend = Backend.from(config.str("Backend"))
         val apps = CaptureApps.from(config)
         require(apps.ready) { "请重新选择目标应用" }
         val uids = targetUids(apps)
         return when (backend) {
-            Backend.ROOT_PROXY -> activateTProxy(config, ca, apps, uids)
+            Backend.ROOT_PROXY -> activateTProxy(config, ca, apps, uids, expected)
             Backend.VPN -> activateVpn(config, ca, apps)
             Backend.ECAPTURE -> activateObserver(config, apps, uids)
         }
-    }
-
-    private fun targetUids(apps: CaptureApps): Map<String, Int> = apps.packages.associateWith { name ->
-        val uid = try {
-            packageManager.getApplicationInfo(name, 0).uid
-        } catch (_: PackageManager.NameNotFoundException) {
-            error("未找到应用 $name，请重新选择抓包范围")
-        }
-        require(uid >= 0 && uid != Process.myUid()) { "不能选择 AxiomCap 自身或与其共享 UID 的应用" }
-        uid
     }
 
     private fun activateObserver(config: Json, apps: CaptureApps, uids: Map<String, Int>): Pair<String, String> {
@@ -361,7 +364,7 @@ class CaptureService : VpnService() {
     }
 
     private fun activateTProxy(
-        config: Json, ca: String?, apps: CaptureApps, uids: Map<String, Int>,
+        config: Json, ca: String?, apps: CaptureApps, uids: Map<String, Int>, expected: RootCoverage?,
     ): Pair<String, String> {
         // Acquire Root before disrupting any running guard tunnel or engine state.
         val proxy = RootProxy.open(this)
@@ -369,7 +372,7 @@ class CaptureService : VpnService() {
         try {
             check(!destroyed && uids == targetUids(apps)) { "抓包服务或目标应用已变更，请重试" }
             app.closeRootSession()
-            val result = proxy.openUdp(this).use { tun ->
+            val result = proxy.openTun(this).use { tun ->
                 Bridge.invoke("switch", "Config" to config, "Data" to ca, "FD" to (tun?.detachFd() ?: 0))
             }
             switched = true
@@ -379,7 +382,7 @@ class CaptureService : VpnService() {
             // Only an exclusive single UID can bypass per-socket owner lookups.
             val exclusive = uids[apps.single]?.let { packageManager.getPackagesForUid(it)?.singleOrNull() }
             app.attachBackend(proxy, "tproxy", exclusive?.takeIf { it == apps.single }.orEmpty())
-            proxy.setup(Process.myUid(), apps.mode, uids.values.toSet(), port4, port6, result.optBoolean("UDP"))
+            proxy.setup(Process.myUid(), apps.mode, uids.values.toSet(), port4, port6, result.optBoolean("TUN"), expected)
             check(!destroyed) { "抓包服务已关闭" }
             return session to "tproxy"
         } catch (ex: Exception) {

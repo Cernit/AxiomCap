@@ -166,8 +166,25 @@ fun Workspace(app: CapApp) {
         else prepare()
     }
     fun startAuthorizedMode() {
-        if (next == "debug" && app.setup.managed && app.setup.apps.extended) ask = "observer"
-        else authorize()
+        when {
+            app.targetBackend(next) == Backend.ROOT_PROXY -> {
+                val check = app.rootCheckFor(next)
+                // A manual check is already visible on the idle screen. Show
+                // gaps explicitly on every start, including the quick tile.
+                val fresh = check?.fresh(app) == true
+                val inspectHttps = app.setup.https && !app.httpsPolicy.bypass
+                if (fresh && check?.coverage?.complete == true && check.network?.note.isNullOrEmpty() &&
+                    (next == "guard" || inspectHttps)
+                ) {
+                    authorize()
+                } else {
+                    ask = "root"
+                    if (!fresh) app.checkRoot(next)
+                }
+            }
+            next == "debug" && app.setup.managed && app.setup.apps.extended -> ask = "observer"
+            else -> authorize()
+        }
     }
     fun change(mode: String) {
         if (app.busy) return
@@ -243,6 +260,8 @@ fun Workspace(app: CapApp) {
         Confirm("检测到其他 VPN", "继续授权可能替换现有 VPN，改变网络出口。取消可保留原连接。", "继续授权", { ask = "" }) {
             authorize()
         }
+    if (ask == "root")
+        RootStartSheet(app, next, { ask = "" }, ::authorize)
     if (ask == "observer")
         Confirm(
             "确认 eCapture 采集范围",

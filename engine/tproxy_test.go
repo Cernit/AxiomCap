@@ -16,6 +16,51 @@ import (
 	"time"
 )
 
+func TestRootPortCheckLeavesGuardRunning(t *testing.T) {
+	e := newEngine()
+	guard := e.switchMode(Config{Mode: "guard"})
+	defer e.switchMode(Config{Mode: "off"})
+	_, session, _ := e.config()
+	result, err := e.execute(command{Op: "rootPorts"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, id, active := e.config(); active != guard || guard.Err() != nil || id != session {
+		t.Fatal("port probe replaced the active session")
+	}
+	ports := result.(map[string]int)
+	for family, host := range map[string]string{"4": "127.0.0.1", "6": "::1"} {
+		port := ports["Port"+family]
+		if port == 0 {
+			continue
+		}
+		addr := net.JoinHostPort(host, fmt.Sprint(port))
+		ln, err := net.Listen("tcp"+family, addr)
+		if err != nil {
+			t.Fatalf("port probe retained %s: %v", addr, err)
+		}
+		ln.Close()
+	}
+}
+
+func TestRootOptionalListeners(t *testing.T) {
+	e := newEngine()
+	ctx := e.switchMode(Config{Mode: "debug", Backend: "tproxy"})
+	defer e.switchMode(Config{Mode: "off"})
+	v4, v6 := e.connectTProxy(ctx, nil, nil, nil, nil)
+	if v4 != 0 || v6 != 0 || ctx.Err() != nil {
+		t.Fatal("TUN-only setup must not require a loopback listener")
+	}
+	ln6, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	v4, v6 = e.connectTProxy(ctx, nil, ln6, nil, nil)
+	if v4 != 0 || v6 != listenerPort(ln6) || ctx.Err() != nil {
+		t.Fatal("IPv6-only listener must not require IPv4")
+	}
+}
+
 func TestTProxyHTTPSAndOwnerAndTraffic(t *testing.T) {
 	e := newEngine()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

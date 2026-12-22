@@ -216,6 +216,30 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
             Backend.ECAPTURE -> "只读抓包"
         }), tall = !compact, onClick = ::method)
         DividerLine()
+        if (backend == Backend.ROOT_PROXY && setup.apps.ready) {
+            val check = app.rootCheckFor("debug")
+            Setting(
+                "Root 转发检测", Glyph.MonitorCheck, check?.summary ?: "立即检测",
+                when {
+                    check == null -> "需 Root 授权，不接管流量"
+                    check.checking -> "正在检查 TCP 和 UDP"
+                    check.coverage == null -> check.issue
+                    !check.coverage.complete -> check.coverage.status
+                    !check.network?.note.isNullOrEmpty() -> check.network.note
+                    else -> "IPv4、IPv6 均可转发 TCP 和 UDP"
+                },
+                valueColor = when {
+                    check == null -> Active
+                    check.checking -> Muted
+                    check.coverage?.complete == true -> Green
+                    else -> Gold
+                },
+                onClick = if (app.busy || check?.checking == true) null else ({
+                    if (check == null) app.checkRoot("debug") else method()
+                }),
+            )
+            DividerLine()
+        }
         if (backend.controlsTraffic) {
             Setting(
                 "HTTPS 解析", Glyph.LockKeyhole,

@@ -32,12 +32,12 @@ func request(roots *x509.CertPool, addr string, version quic.Version) error {
 	return expectBlocked(tr, 3)
 }
 
-func tcpRequest(roots *x509.CertPool) error {
+func tcpRequest(roots *x509.CertPool, addr string) error {
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: roots},
 		Protocols:       new(http.Protocols),
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return new(net.Dialer).DialContext(ctx, "tcp4", "192.0.2.7:443")
+			return new(net.Dialer).DialContext(ctx, "tcp", addr)
 		},
 	}
 	tr.Protocols.SetHTTP2(true)
@@ -66,6 +66,11 @@ var echoPorts = []int{18881, 18882}
 // Run on the host. Only the emulator loopback alias can reach these
 // local origins from the guest.
 func serve() {
+	listener, err := net.Listen("tcp4", "127.0.0.1:18881")
+	if err != nil {
+		panic(err)
+	}
+	defer listener.Close()
 	for _, port := range echoPorts {
 		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
 		if err != nil {
@@ -82,8 +87,18 @@ func serve() {
 			}
 		}()
 	}
-	fmt.Println("UDP echo ready")
-	select {}
+	fmt.Println("TCP and UDP echo ready")
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(30 * time.Second))
+			io.Copy(conn, conn)
+		}()
+	}
 }
 
 func datagrams() error {
@@ -139,7 +154,8 @@ func main() {
 		serve()
 		return
 	}
-	if len(os.Args) != 2 {
+	localOnly := len(os.Args) == 3 && os.Args[2] == "local"
+	if len(os.Args) != 2 && !localOnly {
 		fmt.Println("expected the public debug CA")
 		return
 	}
@@ -162,14 +178,16 @@ func main() {
 				return
 			}
 		}
+		if err := tcpRequest(roots, addr); err != nil {
+			fmt.Println("HTTP/2", addr, err)
+			return
+		}
 	}
-	if err := tcpRequest(roots); err != nil {
-		fmt.Println("HTTP/2", err)
-		return
-	}
-	if err := datagrams(); err != nil {
-		fmt.Println(err)
-		return
+	if !localOnly {
+		if err := datagrams(); err != nil {
+			fmt.Println(err)
+			return
+		}
 	}
 	fmt.Println("OK")
 }

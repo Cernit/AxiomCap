@@ -23,16 +23,14 @@ type ownerLookup func(int, string, int, string, int) string
 func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLookup, ca *axiomCapCA) error {
 	c, _, _ := e.config()
 	source := "本地 VPN"
-	transports := []stack.TransportProtocolFactory{udp.NewProtocol}
 	if c.Backend == "tproxy" {
-		// Only UDP enters this device. Root TCP stays on the REDIRECT listeners.
+		// Root decides per address family which TCP packets to route here.
+		// Install both forwarders before the shell can enable any routes.
 		source = "Root 透明代理"
-	} else {
-		transports = append(transports, tcp.NewProtocol)
 	}
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
-		TransportProtocols: transports,
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
 	device := channel.New(1024, 1500, "")
 	traffic := e.counters()
@@ -53,19 +51,17 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 		}
 		return flow{Connection: uid(), IP: ip, Port: port, App: app, Source: source}
 	}
-	if c.Backend != "tproxy" {
-		th := tcp.NewForwarder(s, 0, 512, func(r *tcp.ForwarderRequest) {
-			var w waiter.Queue
-			id := r.ID()
-			ep, err := r.CreateEndpoint(&w)
-			r.Complete(err != nil)
-			if err != nil {
-				return
-			}
-			go e.tcp(ctx, meta(6, id), gonet.NewTCPConn(&w, ep), ca)
-		})
-		s.SetTransportProtocolHandler(tcp.ProtocolNumber, th.HandlePacket)
-	}
+	th := tcp.NewForwarder(s, 0, 512, func(r *tcp.ForwarderRequest) {
+		var w waiter.Queue
+		id := r.ID()
+		ep, err := r.CreateEndpoint(&w)
+		r.Complete(err != nil)
+		if err != nil {
+			return
+		}
+		go e.tcp(ctx, meta(6, id), gonet.NewTCPConn(&w, ep), ca)
+	})
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, th.HandlePacket)
 	uh := udp.NewForwarder(s, func(r *udp.ForwarderRequest) bool {
 		var w waiter.Queue
 		id := r.ID()

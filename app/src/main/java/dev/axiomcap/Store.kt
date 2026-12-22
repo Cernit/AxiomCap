@@ -262,6 +262,48 @@ class CapApp : Application() {
 
     internal var rootCoverage by mutableStateOf<RootCoverage?>(null)
         private set
+    private var rootPreview by mutableStateOf<RootCheck?>(null)
+    private val previewLock = Mutex()
+
+    private fun rootApps(next: String) =
+        if (next == "guard") CaptureApps.forTarget(guardTarget) else setup.apps
+
+    internal fun rootCheckFor(next: String): RootCheck? {
+        if (targetBackend(next) != Backend.ROOT_PROXY || debug) return null
+        val apps = rootApps(next)
+        // A running guard owns the policy and chains. Do not probe against
+        // them or tear them down until the user commits to switching.
+        if (guarding && activeBackend == "tproxy") {
+            return rootCoverage?.let { RootCheck(apps, coverage = it, fromGuard = true) }
+        }
+        return rootPreview?.takeIf { it.apps == apps }
+    }
+
+    internal fun checkRoot(next: String) {
+        if (busy || debug || targetBackend(next) != Backend.ROOT_PROXY) return
+        val current = rootCheckFor(next)
+        if (current?.checking == true || current?.fromGuard == true) return
+        val pending = RootCheck(rootApps(next))
+        if (!pending.apps.ready) return
+        rootPreview = pending
+        tasks.launch {
+            val result = try {
+                val coverage = previewLock.withLock {
+                    if (rootPreview !== pending) return@launch
+                    withContext(Dispatchers.IO) {
+                        RootProxy.open(this@CapApp).use { it.probe(this@CapApp, pending.apps) }
+                    }
+                }
+                pending.copy(coverage = coverage, network = rootNetwork(), checkedAt = android.os.SystemClock.elapsedRealtime())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                pending.copy(issue = e.message?.takeIf { it.isNotBlank() } ?: "未能确认 Root 转发能力")
+            }
+            if (rootPreview === pending) rootPreview = result
+        }
+    }
+
     private val rootLock = Any()
     @Volatile internal var activeBackend: String = "vpn"
         private set
@@ -500,6 +542,7 @@ class CapApp : Application() {
 
     fun configureGuard(target: String) {
         check(!guarding && !resumeGuard && !busy)
+        if (target != guardTarget) rootPreview = null
         guardTarget = target
         prefs.edit { putString("guardTarget", target) }
     }
@@ -522,6 +565,7 @@ class CapApp : Application() {
 
     fun configure(next: Setup) {
         if (next.backend != captureBackend || next.apps != captureApps) {
+            rootPreview = null
             plugins.clearNetwork()
         }
         val backend = next.capabilities.id
@@ -685,7 +729,9 @@ class CapApp : Application() {
             !forCapture && guardTarget.isNotEmpty() && id !in listOf("", guardTarget) -> "不在应用范围"
             forCapture && !debug -> "等待抓包"
             !forCapture && !guarding -> if (resumeGuard) "已暂停" else "等待开启防护"
-            r.deep() && !captureSetup.https -> "明文 HTTP/1.x 和 h2c"
+            r.deep() && rootCoverage?.tcp == false ->
+                if (captureSetup.https && !httpsPolicy.bypass) "仅可解析的 HTTP/3" else "TCP 直连，HTTPS 加密透传"
+            r.deep() && (!captureSetup.https || httpsPolicy.bypass) -> "明文 HTTP/1.x 和 h2c"
             r.deep() && (captureSetup.capabilities == Backend.VPN || rootCoverage?.udp == true) -> "可解析的 HTTP/1.x、2、3"
             r.deep() -> "可解析的 HTTP/1.x 和 HTTP/2"
             r.str("Host").isNotEmpty() -> "仅已知域名"
@@ -773,6 +819,7 @@ class CapApp : Application() {
 
     // Only a successfully established capture replaces the session under inspection.
     fun activated(next: String, id: String, backend: String = setup.backend) {
+        rootPreview = null
         rootCoverage = (rootSession as? RootProxy)?.coverage
         if (next == "debug") {
             resumeGuard = guarding
@@ -882,6 +929,7 @@ class CapApp : Application() {
 
     fun shutdown() {
         if (hasRootSession()) closeRootSession()
+        rootPreview = null
         rootCoverage = null
         activeBackend = "vpn"
         activeTarget = ""

@@ -18,10 +18,10 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun CaptureMethodGuide(
-    selected: Backend, live: Boolean, rootCoverage: RootCoverage?, back: () -> Unit,
+    selected: Backend, live: Boolean, rootCoverage: RootCoverage?, preview: RootCoverage? = null, back: () -> Unit,
 ) {
     // Daily protection may be using Root while the picker configures a different session.
-    val coverage = rootCoverage.takeIf { live && selected == Backend.ROOT_PROXY }
+    val coverage = if (selected == Backend.ROOT_PROXY) (if (live) rootCoverage else preview) else null
     Page("抓包方式对比", back) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val width = maxWidth / LocalDensity.current.fontScale
@@ -46,7 +46,7 @@ internal fun CaptureMethodGuide(
                         title(Backend.ECAPTURE), header = true,
                     )
                 }
-                item { NetworkSupport(stacked, coverage) }
+                item { NetworkSupport(stacked, coverage, live) }
                 item { CertificateSupport(stacked) }
                 item { ProtocolSupport(stacked, coverage) }
                 item { DebugSupport(stacked) }
@@ -79,22 +79,26 @@ private val mayFail @Composable get() = Cell("可能失败", Gold)
 private val withModule @Composable get() = Cell("配模块支持", Green)
 
 @Composable
-private fun forwarding(enabled: Boolean?) = when (enabled) {
-    null -> Cell("启动检测", Gold)
-    true -> Cell("已转发", Green)
+private fun forwarding(enabled: Boolean?, live: Boolean) = when (enabled) {
+    null -> Cell("开始前检测", Gold)
+    true -> Cell(if (live) "已转发" else "可转发", Green)
     false -> Cell("直连", Muted)
 }
 
 @Composable
-private fun NetworkSupport(stacked: Boolean, coverage: RootCoverage?) {
-    Section("权限与网络", if (coverage == null) "" else "Root 列显示本次转发范围")
+private fun NetworkSupport(stacked: Boolean, coverage: RootCoverage?, live: Boolean) {
+    Section("权限与网络", when {
+        coverage == null -> ""
+        live -> "Root 列显示本次转发范围"
+        else -> "Root 列显示预检结果"
+    })
     ComparisonRow(stacked, "Root 权限", Cell("无需"), Cell("需要"), Cell("采集端需要"))
     ComparisonRow(stacked, "系统 VPN", Cell("占用"), Cell("不占用"), Cell("不占用"))
-    ComparisonRow(stacked, "IPv4 TCP", supported, if (coverage == null) supported else forwarding(true), reported)
-    ComparisonRow(stacked, "IPv6 TCP", supported, forwarding(coverage?.tcp6), reported)
-    ComparisonRow(stacked, "IPv4 UDP", supported, forwarding(coverage?.udp4), unsupported)
-    ComparisonRow(stacked, "IPv6 UDP", supported, forwarding(coverage?.udp6), unsupported)
-    Note("本地 VPN 可能替换现有 VPN。Root 代理启动时逐项检测，未接管的流量保持直连。受 VPN 保护的连接可能抓不到。")
+    ComparisonRow(stacked, "IPv4 TCP", supported, forwarding(coverage?.tcp4?.forwarded, live), reported)
+    ComparisonRow(stacked, "IPv6 TCP", supported, forwarding(coverage?.tcp6?.forwarded, live), reported)
+    ComparisonRow(stacked, "IPv4 UDP", supported, forwarding(coverage?.udp4, live), unsupported)
+    ComparisonRow(stacked, "IPv6 UDP", supported, forwarding(coverage?.udp6, live), unsupported)
+    Note("本地 VPN 可能替换现有 VPN。选择 Root 代理后可提前检测，TCP 在系统重定向不可用时尝试 TUN。未接管的流量保持直连。受 VPN 保护的连接可能抓不到。")
     Note("旁路不转发流量，只显示 eCapture 上报的 HTTP 消息。自动启停需要 Root 和兼容内核。手动订阅时，AxiomCap 不申请 Root。")
 }
 
@@ -111,26 +115,38 @@ private fun CertificateSupport(stacked: Boolean) {
 
 @Composable
 private fun ProtocolSupport(stacked: Boolean, coverage: RootCoverage?) {
+    val tcp = when {
+        coverage == null -> Cell("需 TCP", Gold)
+        coverage.tcp4.forwarded && coverage.tcp6.forwarded -> supported
+        else -> Cell(coverage.tcpLabel, if (coverage.tcp) Gold else Muted)
+    }
     val udp = when {
         coverage == null -> Cell("需 UDP", Gold)
         coverage.udp4 && coverage.udp6 -> supported
         else -> Cell(coverage.udpLabel, if (coverage.udp) Gold else Muted)
     }
     Section("协议解析")
-    ComparisonRow(stacked, "HTTP/1.x", supported, supported, readOnly)
-    ComparisonRow(stacked, "HTTP/2", supported, supported, readOnly)
+    ComparisonRow(stacked, "HTTP/1.x", supported, tcp, readOnly)
+    ComparisonRow(stacked, "HTTP/2", supported, tcp, readOnly)
     ComparisonRow(stacked, "HTTP/3", supported, udp, unsupported)
-    ComparisonRow(stacked, "TLS 握手", supported, supported, unsupported)
+    ComparisonRow(stacked, "TLS 握手", supported, tcp, unsupported)
     ComparisonRow(stacked, "QUIC 握手", supported, udp, unsupported)
     Note("明文 HTTP/1.x 和 h2c 无需证书。HTTP/3（QUIC v1、v2 的 h3）需要解析 HTTPS 并转发对应 IP 版本的 UDP。Root 代理无法转发时可改用本地 VPN。")
     Note("加密透传时只能看到连接和可识别的握手信息。其他 QUIC 和 DTLS 不解析正文。")
-    ComparisonRow(stacked, "DNS · TCP", supported, supported, unsupported)
+    ComparisonRow(stacked, "DNS · TCP", supported, tcp, unsupported)
     ComparisonRow(stacked, "DNS · UDP", supported, udp, unsupported)
-    ComparisonRow(stacked, "DoH", supported, supported, reported)
-    ComparisonRow(stacked, "gRPC", supported, supported, reported)
-    ComparisonRow(stacked, "SSE 实时预览", supported, supported, unsupported)
-    ComparisonRow(stacked, "WebSocket", readOnly, readOnly, unsupported)
-    ComparisonRow(stacked, "明文 MQTT", readOnly, readOnly, unsupported)
+    val http = when {
+        coverage == null -> Cell("需转发", Gold)
+        coverage.complete -> supported
+        coverage.usable -> Cell("部分可用", Gold)
+        else -> Cell("不可用", Muted)
+    }
+    ComparisonRow(stacked, "DoH", supported, http, reported)
+    ComparisonRow(stacked, "gRPC", supported, http, reported)
+    ComparisonRow(stacked, "SSE 实时预览", supported, tcp, unsupported)
+    val readTCP = if (coverage != null && !(coverage.tcp4.forwarded && coverage.tcp6.forwarded)) tcp else readOnly
+    ComparisonRow(stacked, "WebSocket", readOnly, readTCP, unsupported)
+    ComparisonRow(stacked, "明文 MQTT", readOnly, readTCP, unsupported)
     Note("代理可查看 HTTP/1.1 升级后的 WebSocket 和 WSS 消息。旁路只接收已还原的 HTTP/1.x 和 HTTP/2，DoH、gRPC、gRPC-Web 和 Connect 的解析取决于收到的头部和正文。")
 }
 
