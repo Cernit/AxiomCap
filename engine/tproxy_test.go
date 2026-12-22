@@ -22,7 +22,7 @@ func TestTProxyHTTPSAndOwnerAndTraffic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.signDigest = func(digest []byte) ([]byte, error) {
+	e.signDigest = func(_, digest []byte) ([]byte, error) {
 		return ecdsa.SignASN1(rand.Reader, key, digest)
 	}
 	pub, err := x509.MarshalPKIXPublicKey(key.Public())

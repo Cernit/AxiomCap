@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -18,11 +19,12 @@ import (
 	"time"
 )
 
-// The signing key stays in Android Keystore. Only the public key and
-// SHA-256 digests of certificates cross the bridge.
+// The signing key stays in Android Keystore. Only the public key (and its
+// SHA-256 SPKI hash) and SHA-256 digests of certificates cross the bridge.
 type caSigner struct {
-	key  crypto.PublicKey
-	sign func([]byte) ([]byte, error)
+	key     crypto.PublicKey
+	keyHash [sha256.Size]byte
+	sign    func(keyHash, digest []byte) ([]byte, error)
 }
 
 func (s caSigner) Public() crypto.PublicKey { return s.key }
@@ -30,7 +32,7 @@ func (s caSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]by
 	if opts.HashFunc() != crypto.SHA256 || len(digest) != crypto.SHA256.Size() || s.sign == nil {
 		return nil, errors.New("HTTPS 抓包证书签名不可用")
 	}
-	return s.sign(digest)
+	return s.sign(s.keyHash[:], digest)
 }
 
 func (e *Engine) issueCA(public []byte) ([]byte, error) {
@@ -44,7 +46,7 @@ func (e *Engine) issueCA(public []byte) ([]byte, error) {
 		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(99, 0, 0),
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign,
 	}
-	return x509.CreateCertificate(rand.Reader, root, root, key, caSigner{key, e.signDigest})
+	return x509.CreateCertificate(rand.Reader, root, root, key, caSigner{key, sha256.Sum256(public), e.signDigest})
 }
 
 // Each capture owns a bounded cache. Leaf keys never outlive the session.
@@ -108,7 +110,7 @@ func (e *Engine) captureCA(c Config, der []byte) (*axiomCapCA, error) {
 	}
 	ca := &axiomCapCA{
 		root:   root,
-		signer: caSigner{root.PublicKey, e.signDigest},
+		signer: caSigner{root.PublicKey, sha256.Sum256(root.RawSubjectPublicKeyInfo), e.signDigest},
 		leaves: make(map[string]*tls.Certificate),
 	}
 	if len(c.UnpinMacKey) == 32 {

@@ -136,7 +136,7 @@ type Engine struct {
 	history        sessionHistory
 	// Nil in production, so every upstream TLS connection uses system trust.
 	originRoots    *x509.CertPool
-	signDigest     func([]byte) ([]byte, error)
+	signDigest     func(keyHash, digest []byte) ([]byte, error)
 	originalDst    func(*net.TCPConn) (net.IP, int, error)
 	traffic        *trafficCounters
 	mu             sync.Mutex

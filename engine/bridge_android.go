@@ -3,7 +3,7 @@ package main
 /*
 #include <stdlib.h>
 char *lookup(int, char *, int, char *, int);
-int signDigest(const void *, void *, int);
+int signDigest(const void *, const void *, void *, int);
 */
 import "C"
 import (
@@ -12,9 +12,17 @@ import (
 )
 
 func init() {
-	runtimeEngine.signDigest = func(digest []byte) ([]byte, error) {
+	runtimeEngine.signDigest = func(keyHash, digest []byte) ([]byte, error) {
+		if len(keyHash) != 32 || len(digest) != 32 {
+			return nil, errors.New("HTTPS 抓包证书签名不可用")
+		}
 		var signature [72]byte // DER-encoded P-256 ECDSA signature
-		n := C.signDigest(unsafe.Pointer(&digest[0]), unsafe.Pointer(&signature[0]), C.int(len(signature)))
+		n := C.signDigest(
+			unsafe.Pointer(&keyHash[0]),
+			unsafe.Pointer(&digest[0]),
+			unsafe.Pointer(&signature[0]),
+			C.int(len(signature)),
+		)
 		if n == 0 {
 			return nil, errors.New("无法使用 Android Keystore 签发HTTPS 抓包证书")
 		}

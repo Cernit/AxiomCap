@@ -2,11 +2,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -22,12 +25,16 @@ func testAuthority(t *testing.T, target string) (*Engine, *axiomCapCA) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.signDigest = func(digest []byte) ([]byte, error) {
-		return ecdsa.SignASN1(rand.Reader, key, digest)
-	}
 	pub, err := x509.MarshalPKIXPublicKey(key.Public())
 	if err != nil {
 		t.Fatal(err)
+	}
+	wantKeyHash := sha256.Sum256(pub)
+	e.signDigest = func(keyHash, digest []byte) ([]byte, error) {
+		if !bytes.Equal(keyHash, wantKeyHash[:]) {
+			return nil, fmt.Errorf("unexpected key hash %x", keyHash)
+		}
+		return ecdsa.SignASN1(rand.Reader, key, digest)
 	}
 	der, err := e.issueCA(pub)
 	if err != nil {
@@ -177,5 +184,89 @@ func TestTLSHelloPreservesOtherProtocols(t *testing.T) {
 		if ch.offers("h2") != (len(test.protos) > 0 && test.protos[0] == "h2") || name != "api.service.test" || http1 != test.wantHTTP1 || n != 1 || err != nil || header[0] != 22 {
 			t.Fatalf("ALPN=%v name=%s http1=%t, header=%v err=%v", test.protos, name, http1, header, err)
 		}
+	}
+}
+
+func TestSignDigestSelectsMatchingKeyAcrossCARotation(t *testing.T) {
+	e := newEngine()
+	legacyKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknownKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyPub, err := x509.MarshalPKIXPublicKey(legacyKey.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPub, err := x509.MarshalPKIXPublicKey(newKey.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknownPub, err := x509.MarshalPKIXPublicKey(unknownKey.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keysByHash := map[[sha256.Size]byte]*ecdsa.PrivateKey{
+		sha256.Sum256(legacyPub): legacyKey,
+		sha256.Sum256(newPub):    newKey,
+	}
+	e.signDigest = func(keyHash, digest []byte) ([]byte, error) {
+		if len(keyHash) != sha256.Size {
+			return nil, errors.New("bad key hash length")
+		}
+		var h [sha256.Size]byte
+		copy(h[:], keyHash)
+		k := keysByHash[h]
+		if k == nil {
+			return nil, errors.New("unknown signing key")
+		}
+		return ecdsa.SignASN1(rand.Reader, k, digest)
+	}
+
+	legacyDER, err := e.issueCA(legacyPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Mode: "debug", HTTPS: true}
+	legacyCA, err := e.captureCA(cfg, legacyDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Rotating to a new CA while legacyCA is active must sign the new CA with newKey
+	// and keep signing leaves for legacyCA with legacyKey.
+	newDER, err := e.issueCA(newPub)
+	if err != nil {
+		t.Fatalf("issue new CA during active legacy session: %v", err)
+	}
+	legacyLeaf, err := legacyCA.certificate(&tls.ClientHelloInfo{ServerName: "legacy.service.test"})
+	if err != nil {
+		t.Fatalf("legacy leaf signing after rotation: %v", err)
+	}
+	if err := legacyLeaf.Leaf.CheckSignatureFrom(legacyCA.root); err != nil {
+		t.Fatalf("legacy leaf verify failed: %v", err)
+	}
+
+	newCA, err := e.captureCA(cfg, newDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newLeaf, err := newCA.certificate(&tls.ClientHelloInfo{ServerName: "new.service.test"})
+	if err != nil {
+		t.Fatalf("new leaf signing failed: %v", err)
+	}
+	if err := newLeaf.Leaf.CheckSignatureFrom(newCA.root); err != nil {
+		t.Fatalf("new leaf verify failed: %v", err)
+	}
+
+	if _, err := e.issueCA(unknownPub); err == nil {
+		t.Fatal("expected unknown public key issuance to fail")
 	}
 }
