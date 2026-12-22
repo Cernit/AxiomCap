@@ -65,7 +65,7 @@ func (c Config) httpsReason(f flow) string {
 
 func (c Config) debugHTTPS(f flow) bool { return c.httpsReason(f) == "" }
 
-func (c Config) tlsDecision(f flow, ca *debugCA, supported bool) string {
+func (c Config) tlsDecision(f flow, ca *axiomCapCA, supported bool) string {
 	if reason := c.httpsReason(f); reason != "" {
 		return reason
 	}

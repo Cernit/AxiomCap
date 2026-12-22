@@ -1,0 +1,2230 @@
+#include "native_hooks.h"
+
+#include <android/log.h>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unistd.h>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "dl_monitor.h"
+#include "ipc_io.h"
+#include "jni_conscrypt_hooks.h"
+#include "plt_hook.h"
+#include "protocol.h"
+#include "static_tls_scanner.h"
+#include "xdl.h"
+
+#define LOG_TAG "AxiomNativeHooks"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+
+namespace axiom {
+
+namespace {
+
+constexpr int kSslVerifyOk = 0;
+constexpr long kX509VOk = 0;
+constexpr int kTlsExtHostName = 0;
+constexpr size_t kMaxTlsLibSlots = 16;
+constexpr size_t kMaxTrackedPointers = 2048;
+constexpr size_t kMbedtlsCrtAllocSize = 4096;
+
+using BoringCustomVerifyCb = int (*)(void* ssl, uint8_t* out_alert);
+using OpenSslVerifyCb = int (*)(int preverify_ok, void* x509_store_ctx);
+using OpenSslCertVerifyCb = int (*)(void* x509_store_ctx, void* arg);
+
+using FnSslCtxSetCustomVerify = void (*)(void* ctx, int mode, BoringCustomVerifyCb cb);
+using FnSslSetCustomVerify = void (*)(void* ssl, int mode, BoringCustomVerifyCb cb);
+using FnSslCtxSetVerify = void (*)(void* ctx, int mode, OpenSslVerifyCb cb);
+using FnSslSetVerify = void (*)(void* ssl, int mode, OpenSslVerifyCb cb);
+using FnSslCtxSetCertVerifyCb = void (*)(void* ctx, OpenSslCertVerifyCb cb, void* arg);
+using FnX509VerifyCert = int (*)(void* store_ctx);
+using FnSslGetVerifyResult = long (*)(const void* ssl);
+using FnSslFree = void (*)(void* ssl);
+using FnSslCtxFree = void (*)(void* ctx);
+
+using FnSslGetSslCtx = void* (*)(const void* ssl);
+using FnSslGet0PeerCerts = const void* (*)(const void* ssl);
+using FnSkNum = size_t (*)(const void* sk);
+using FnSkValue = void* (*)(const void* sk, size_t idx);
+using FnSkNewNull = void* (*)();
+using FnSkPush = size_t (*)(void* sk, void* elem);
+using FnSkPopFree = void (*)(void* sk, void (*free_fn)(void*));
+using FnCryptoBufferNew = void* (*)(const uint8_t* data, size_t len, void* pool);
+using FnCryptoBufferFree = void (*)(void* buf);
+using FnCryptoBufferData = const uint8_t* (*)(const void* buf);
+using FnCryptoBufferLen = size_t (*)(const void* buf);
+using FnSslGetPeerCertChain = void* (*)(const void* ssl);
+using FnSslGetPeerCert = void* (*)(const void* ssl);
+using FnD2iX509 = void* (*)(void** px, const uint8_t** in, long len);
+using FnI2dX509 = int (*)(void* x509, uint8_t** out);
+using FnX509Free = void (*)(void* x509);
+using FnSslGetServerName = const char* (*)(const void* ssl, int type);
+using FnX509StoreCtxGet0Cert = void* (*)(void* ctx);
+using FnX509StoreCtxGet0Chain = void* (*)(const void* ctx);
+using FnX509StoreCtxSetError = void (*)(void* ctx, int err);
+using FnX509StoreCtxGetExData = void* (*)(void* ctx, int idx);
+using FnSslGetExDataIdx = int (*)(void);
+
+using FnWolfSslX509GetDer = const uint8_t* (*)(const void* x509, int* out_sz);
+using FnWolfSslD2iX509 = void* (*)(void** px, const uint8_t** in, int len);
+
+using FnMbedtlsVerify = int (*)(void* crt,
+                                void* trust_ca,
+                                void* ca_crl,
+                                const char* cn,
+                                uint32_t* flags,
+                                int (*f_vrfy)(void*, void*, int, uint32_t*),
+                                void* p_vrfy);
+using FnMbedtlsVerifyWithProfile = int (*)(void* crt,
+                                           void* trust_ca,
+                                           void* ca_crl,
+                                           const void* profile,
+                                           const char* cn,
+                                           uint32_t* flags,
+                                           int (*f_vrfy)(void*, void*, int, uint32_t*),
+                                           void* p_vrfy);
+using FnMbedtlsVerifyRestartable = int (*)(void* crt,
+                                           void* trust_ca,
+                                           void* ca_crl,
+                                           const void* profile,
+                                           const char* cn,
+                                           uint32_t* flags,
+                                           int (*f_vrfy)(void*, void*, int, uint32_t*),
+                                           void* p_vrfy,
+                                           void* rs_ctx);
+using FnMbedtlsSslGetPeerCert = const void* (*)(const void* ssl);
+using FnMbedtlsSslFree = void (*)(void* ssl);
+using FnMbedtlsCrtInit = void (*)(void* crt);
+using FnMbedtlsCrtParseDer = int (*)(void* crt, const uint8_t* buf, size_t buflen);
+using FnMbedtlsCrtFree = void (*)(void* crt);
+
+struct CertVerifyCbEntry {
+  OpenSslCertVerifyCb cb = nullptr;
+  void* arg = nullptr;
+};
+
+template <typename Key, typename Val>
+struct TrackedMap {
+  std::unordered_map<Key, Val> map;
+  std::deque<Key> order;
+
+  void put(const Key& k, Val v) {
+    auto it = map.find(k);
+    if (it != map.end()) {
+      it->second = std::move(v);
+      return;
+    }
+    while (map.size() >= kMaxTrackedPointers && !order.empty()) {
+      Key victim = order.front();
+      order.pop_front();
+      map.erase(victim);
+    }
+    map.emplace(k, std::move(v));
+    order.push_back(k);
+  }
+
+  bool get(const Key& k, Val* out) const {
+    auto it = map.find(k);
+    if (it == map.end()) return false;
+    if (out != nullptr) *out = it->second;
+    return true;
+  }
+
+  void erase(const Key& k) {
+    map.erase(k);
+    if (order.size() > kMaxTrackedPointers * 2) {
+      std::deque<Key> compacted;
+      for (const Key& item : order) {
+        if (map.find(item) != map.end()) compacted.push_back(item);
+      }
+      order = std::move(compacted);
+    }
+  }
+};
+
+struct TlsLibSyms {
+  uintptr_t fbase = 0;
+
+  // Original hooked functions (per library slot)
+  FnSslCtxSetCustomVerify orig_ssl_ctx_set_custom_verify = nullptr;
+  FnSslSetCustomVerify orig_ssl_set_custom_verify = nullptr;
+  FnSslCtxSetVerify orig_ssl_ctx_set_verify = nullptr;
+  FnSslSetVerify orig_ssl_set_verify = nullptr;
+  FnSslCtxSetCertVerifyCb orig_ssl_ctx_set_cert_verify_cb = nullptr;
+  FnX509VerifyCert orig_x509_verify_cert = nullptr;
+  FnSslGetVerifyResult orig_ssl_get_verify_result = nullptr;
+  FnSslFree orig_ssl_free = nullptr;
+  FnSslCtxFree orig_ssl_ctx_free = nullptr;
+  FnSslGet0PeerCerts orig_ssl_get0_peer_certs = nullptr;
+  FnSslGetPeerCert orig_ssl_get_peer_cert = nullptr;
+  FnSslGetPeerCert orig_ssl_get1_peer_cert = nullptr;
+  FnSslGetPeerCert orig_ssl_get0_peer_cert = nullptr;
+  FnSslGetPeerCertChain orig_ssl_get_peer_cert_chain = nullptr;
+  FnSslGetPeerCertChain orig_ssl_get0_verified_chain = nullptr;
+  FnX509StoreCtxGet0Chain orig_x509_store_ctx_get0_chain = nullptr;
+  FnMbedtlsVerify orig_mbedtls_verify = nullptr;
+  FnMbedtlsVerifyWithProfile orig_mbedtls_verify_with_profile = nullptr;
+  FnMbedtlsVerifyRestartable orig_mbedtls_verify_restartable = nullptr;
+  FnMbedtlsSslGetPeerCert orig_mbedtls_ssl_get_peer_cert = nullptr;
+  FnMbedtlsSslFree orig_mbedtls_ssl_free = nullptr;
+  FnSslCtxSetVerify orig_wolfssl_ctx_set_verify = nullptr;
+  FnSslSetVerify orig_wolfssl_set_verify = nullptr;
+  FnSslGetVerifyResult orig_wolfssl_get_verify_result = nullptr;
+  FnSslGetPeerCert orig_wolfssl_get_peer_cert = nullptr;
+  FnSslFree orig_wolfssl_free = nullptr;
+  FnSslCtxFree orig_wolfssl_ctx_free = nullptr;
+
+  // Helper symbols resolved from same TLS/crypto library
+  FnSslGetSslCtx ssl_get_ssl_ctx = nullptr;
+  FnSslGet0PeerCerts ssl_get0_peer_certs = nullptr;
+  FnSkNum sk_num = nullptr;
+  FnSkValue sk_value = nullptr;
+  FnSkNewNull sk_new_null = nullptr;
+  FnSkPush sk_push = nullptr;
+  FnSkPopFree sk_pop_free = nullptr;
+  FnCryptoBufferNew crypto_buffer_new = nullptr;
+  FnCryptoBufferFree crypto_buffer_free = nullptr;
+  FnCryptoBufferData crypto_buffer_data = nullptr;
+  FnCryptoBufferLen crypto_buffer_len = nullptr;
+  FnSslGetPeerCertChain ssl_get_peer_cert_chain = nullptr;
+  FnSslGetPeerCert ssl_get_peer_cert = nullptr;
+  FnD2iX509 d2i_x509 = nullptr;
+  FnI2dX509 i2d_x509 = nullptr;
+  FnX509Free x509_free = nullptr;
+  FnSslGetServerName ssl_get_servername = nullptr;
+  FnX509VerifyCert x509_verify_cert = nullptr;
+  FnX509StoreCtxGet0Cert x509_store_ctx_get0_cert = nullptr;
+  FnX509StoreCtxSetError x509_store_ctx_set_error = nullptr;
+  FnX509StoreCtxGetExData x509_store_ctx_get_ex_data = nullptr;
+  FnSslGetExDataIdx ssl_get_ex_data_idx = nullptr;
+
+  // Native WolfSSL helpers (work even without --enable-opensslextra)
+  FnSslGetSslCtx wolfssl_get_ssl_ctx = nullptr;
+  FnSslGetServerName wolfssl_get_servername = nullptr;
+  FnX509StoreCtxGet0Cert wolfssl_store_ctx_get0_cert = nullptr;
+  FnX509StoreCtxSetError wolfssl_store_ctx_set_error = nullptr;
+  FnX509StoreCtxGetExData wolfssl_store_ctx_get_ex_data = nullptr;
+  FnSslGetExDataIdx wolfssl_get_ex_data_idx = nullptr;
+  FnWolfSslX509GetDer wolfssl_x509_get_der = nullptr;
+  FnI2dX509 wolfssl_i2d_x509 = nullptr;
+  FnWolfSslD2iX509 wolfssl_d2i_x509 = nullptr;
+  FnX509Free wolfssl_x509_free = nullptr;
+  FnSslGetPeerCert wolfssl_get_peer_cert = nullptr;
+
+  // Native MbedTLS helpers for peer certificate chain replay
+  FnMbedtlsCrtInit mbedtls_crt_init = nullptr;
+  FnMbedtlsCrtParseDer mbedtls_crt_parse_der = nullptr;
+  FnMbedtlsCrtFree mbedtls_crt_free = nullptr;
+};
+
+struct CachedSslShadow {
+  ShadowCertBundle bundle;
+  void* boring_chain_stack = nullptr;   // STACK_OF(CRYPTO_BUFFER)* owned until SSL_free
+  size_t boring_slot = kMaxTlsLibSlots;
+  void* openssl_chain_stack = nullptr;  // STACK_OF(X509)* owned until SSL_free
+  size_t openssl_slot = kMaxTlsLibSlots;
+  void* openssl_leaf_x509 = nullptr;    // X509* owned until SSL_free (SSL_get0_peer_certificate)
+  size_t openssl_leaf_slot = kMaxTlsLibSlots;
+  void* mbedtls_peer_crt = nullptr;     // mbedtls_x509_crt* owned until mbedtls_ssl_free
+  size_t mbedtls_slot = kMaxTlsLibSlots;
+};
+
+struct VerifiedSslRing {
+  std::mutex mu;
+  std::array<const void*, kMaxTrackedPointers> slots{};
+  size_t cursor = 0;
+
+  void mark(const void* ssl) {
+    if (ssl == nullptr) return;
+    std::lock_guard<std::mutex> lock(mu);
+    for (const void* p : slots) {
+      if (p == ssl) return;
+    }
+    slots[cursor] = ssl;
+    cursor = (cursor + 1) % slots.size();
+  }
+
+  bool contains(const void* ssl) {
+    if (ssl == nullptr) return false;
+    std::lock_guard<std::mutex> lock(mu);
+    for (const void* p : slots) {
+      if (p == ssl) return true;
+    }
+    return false;
+  }
+
+  void erase(const void* ssl) {
+    if (ssl == nullptr) return;
+    std::lock_guard<std::mutex> lock(mu);
+    for (const void*& p : slots) {
+      if (p == ssl) p = nullptr;
+    }
+  }
+};
+
+struct RuntimeState {
+  RuntimePolicy policy;
+
+  std::mutex verifier_mu;
+  ShadowVerifier verifier;
+  std::string ca_sha256;
+  std::string ca_subject_hash;
+
+  // Companion IPC mutex & live query / key hot-refresh cache
+  std::mutex ipc_mu;
+  std::atomic<bool> live_cached_value{false};
+  std::atomic<int64_t> live_cached_at_ms{0};
+  std::atomic<int64_t> last_key_refresh_ms{0};
+  std::atomic<bool> companion_disconnected{false};
+
+  // Throttled event batching (flushed at most every 2s per process)
+  std::mutex event_mu;
+  std::array<uint32_t, 7> pending_events{};
+  uint32_t last_detail_code = 0;
+  std::atomic<bool> event_flush_scheduled{false};
+  int64_t last_event_flush_ms = 0;
+
+  // PLT hook tracking
+  std::mutex plt_mu;
+  std::unordered_set<uintptr_t> plt_patched_bases;
+
+  // Per-library resolved TLS symbols & callback registries (FIFO-bounded)
+  std::mutex tls_mu;
+  std::array<TlsLibSyms, kMaxTlsLibSlots> lib_slots{};
+  size_t lib_slot_count = 0;
+  TrackedMap<const void*, BoringCustomVerifyCb> ctx_custom_cbs;
+  TrackedMap<const void*, BoringCustomVerifyCb> ssl_custom_cbs;
+  TrackedMap<const void*, OpenSslVerifyCb> ctx_verify_cbs;
+  TrackedMap<const void*, OpenSslVerifyCb> ssl_verify_cbs;
+  TrackedMap<const void*, CertVerifyCbEntry> ctx_cert_verify_cbs;
+  TrackedMap<const void*, OpenSslVerifyCb> wolf_ctx_verify_cbs;
+  TrackedMap<const void*, OpenSslVerifyCb> wolf_ssl_verify_cbs;
+  VerifiedSslRing verified_ssls;
+
+  // Per-SSL* ShadowCertBundle + native chain cache (FIFO-bounded at kMaxTrackedPointers)
+  std::mutex bundle_mu;
+  std::unordered_map<const void*, CachedSslShadow> ssl_bundles;
+  std::deque<const void*> ssl_bundle_lru;
+};
+
+RuntimeState& rt() {
+  static RuntimeState* instance = new RuntimeState();
+  return *instance;
+}
+
+int64_t steady_now_ms() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+int64_t wall_now_sec() {
+  return static_cast<int64_t>(std::time(nullptr));
+}
+
+void close_companion_locked(RuntimeState& st) {
+  if (st.policy.companion_fd >= 0) {
+    close(st.policy.companion_fd);
+    st.policy.companion_fd = -1;
+    if (!st.companion_disconnected.exchange(true, std::memory_order_acq_rel)) {
+      LOGW("Companion IPC disconnected for %s (pid=%d); static TLS, permissive mode, and key hot-refresh degraded until app restart",
+           st.policy.package_name.c_str(), st.policy.pid);
+    }
+  }
+}
+
+void free_cached_native_stacks(CachedSslShadow& entry) {
+  auto& st = rt();
+  if (entry.boring_chain_stack != nullptr && entry.boring_slot < kMaxTlsLibSlots) {
+    TlsLibSyms syms{};
+    {
+      std::lock_guard<std::mutex> lock(st.tls_mu);
+      syms = st.lib_slots[entry.boring_slot];
+    }
+    if (syms.sk_pop_free != nullptr && syms.crypto_buffer_free != nullptr) {
+      syms.sk_pop_free(entry.boring_chain_stack, syms.crypto_buffer_free);
+    }
+    entry.boring_chain_stack = nullptr;
+  }
+  if (entry.openssl_chain_stack != nullptr && entry.openssl_slot < kMaxTlsLibSlots) {
+    TlsLibSyms syms{};
+    {
+      std::lock_guard<std::mutex> lock(st.tls_mu);
+      syms = st.lib_slots[entry.openssl_slot];
+    }
+    if (syms.sk_pop_free != nullptr && syms.x509_free != nullptr) {
+      syms.sk_pop_free(entry.openssl_chain_stack, syms.x509_free);
+    }
+    entry.openssl_chain_stack = nullptr;
+  }
+  if (entry.openssl_leaf_x509 != nullptr && entry.openssl_leaf_slot < kMaxTlsLibSlots) {
+    TlsLibSyms syms{};
+    {
+      std::lock_guard<std::mutex> lock(st.tls_mu);
+      syms = st.lib_slots[entry.openssl_leaf_slot];
+    }
+    if (syms.x509_free != nullptr) {
+      syms.x509_free(entry.openssl_leaf_x509);
+    }
+    entry.openssl_leaf_x509 = nullptr;
+  }
+  if (entry.mbedtls_peer_crt != nullptr && entry.mbedtls_slot < kMaxTlsLibSlots) {
+    TlsLibSyms syms{};
+    {
+      std::lock_guard<std::mutex> lock(st.tls_mu);
+      syms = st.lib_slots[entry.mbedtls_slot];
+    }
+    if (syms.mbedtls_crt_free != nullptr) {
+      syms.mbedtls_crt_free(entry.mbedtls_peer_crt);
+    }
+    std::free(entry.mbedtls_peer_crt);
+    entry.mbedtls_peer_crt = nullptr;
+  }
+}
+
+void flush_events_now() {
+  auto& st = rt();
+  std::array<uint32_t, 7> batch{};
+  uint32_t detail = 0;
+  {
+    std::lock_guard<std::mutex> lock(st.event_mu);
+    batch = st.pending_events;
+    st.pending_events.fill(0);
+    detail = st.last_detail_code;
+    st.last_event_flush_ms = steady_now_ms();
+    st.event_flush_scheduled.store(false, std::memory_order_release);
+  }
+
+  std::lock_guard<std::mutex> ipc_lock(st.ipc_mu);
+  if (st.policy.companion_fd < 0) return;
+
+  for (size_t i = 1; i < batch.size(); ++i) {
+    if (batch[i] == 0) continue;
+    ReportEventReq req{};
+    req.pid = st.policy.pid;
+    req.event_type = static_cast<uint32_t>(i);
+    req.delta_count = batch[i];
+    req.detail_code = detail;
+    copy_cstr(req.package_name, sizeof(req.package_name), st.policy.package_name.c_str());
+    if (!send_ipc_frame(st.policy.companion_fd, IpcOp::kReportEvent, &req, sizeof(req))) {
+      close_companion_locked(st);
+      return;
+    }
+  }
+}
+
+// Performs OP_QUERY_LIVE over companion socket and updates both live_cached_value and session_mac_key.
+bool query_companion_live_locked(RuntimeState& st, int64_t now_ms) {
+  if (st.policy.companion_fd < 0) {
+    st.live_cached_value.store(false, std::memory_order_relaxed);
+    st.live_cached_at_ms.store(now_ms, std::memory_order_release);
+    return false;
+  }
+
+  AxiomIpcHeader hdr{};
+  std::vector<uint8_t> resp_bytes;
+  bool ok = send_ipc_frame(st.policy.companion_fd, IpcOp::kQueryLive, nullptr, 0) &&
+            recv_ipc_frame(st.policy.companion_fd, &hdr, &resp_bytes) &&
+            static_cast<IpcOp>(hdr.op) == IpcOp::kQueryLive &&
+            resp_bytes.size() == sizeof(QueryLiveResp);
+  if (!ok) {
+    close_companion_locked(st);
+    st.live_cached_value.store(false, std::memory_order_relaxed);
+    st.live_cached_at_ms.store(now_ms, std::memory_order_release);
+    return false;
+  }
+
+  QueryLiveResp resp{};
+  std::memcpy(&resp, resp_bytes.data(), sizeof(resp));
+  bool active = (resp.enabled != 0 && resp.capture_active != 0);
+  st.live_cached_value.store(active, std::memory_order_relaxed);
+  st.live_cached_at_ms.store(now_ms, std::memory_order_release);
+  st.last_key_refresh_ms.store(now_ms, std::memory_order_release);
+
+  {
+    std::lock_guard<std::mutex> vlock(st.verifier_mu);
+    if (active && resp.has_mac_key != 0) {
+      st.verifier.set_session_key(resp.session_mac_gen, resp.session_mac_key);
+    } else {
+      st.verifier.clear_session_key();
+    }
+    std::string live_sha = safe_fixed_string(resp.ca_sha256, sizeof(resp.ca_sha256));
+    std::string live_sub = safe_fixed_string(resp.ca_subject_hash, sizeof(resp.ca_subject_hash));
+    if (!live_sha.empty()) st.ca_sha256 = std::move(live_sha);
+    if (!live_sub.empty()) st.ca_subject_hash = std::move(live_sub);
+  }
+  return active;
+}
+
+void maybe_hot_refresh_session_key() {
+  auto& st = rt();
+  int64_t now = steady_now_ms();
+  int64_t last = st.last_key_refresh_ms.load(std::memory_order_acquire);
+  if (last != 0 && (now - last) < 2000) return;  // Rate-limited to at most once every 2s.
+
+  std::lock_guard<std::mutex> lock(st.ipc_mu);
+  now = steady_now_ms();
+  last = st.last_key_refresh_ms.load(std::memory_order_acquire);
+  if (last != 0 && (now - last) < 2000) return;
+  if (st.policy.companion_fd < 0) return;
+  (void)query_companion_live_locked(st, now);
+}
+
+void* resolve_sym(void* handle, const char* name) {
+  if (handle == nullptr) return nullptr;
+  void* sym = xdl_sym(handle, name, nullptr);
+  if (sym == nullptr) sym = xdl_dsym(handle, name, nullptr);
+  return sym;
+}
+
+void* resolve_sym_with_fallback(void* primary, void* crypto_fallback, const char* name) {
+  void* p = resolve_sym(primary, name);
+  if (p == nullptr && crypto_fallback != nullptr) p = resolve_sym(crypto_fallback, name);
+  return p;
+}
+
+size_t get_or_register_tls_slot(void* callee_addr) {
+  if (callee_addr == nullptr) return kMaxTlsLibSlots;
+  xdl_info_t info{};
+  void* cache = nullptr;
+  if (xdl_addr(callee_addr, &info, &cache) == 0 || info.dli_fbase == nullptr) {
+    xdl_addr_clean(&cache);
+    return kMaxTlsLibSlots;
+  }
+  uintptr_t fbase = reinterpret_cast<uintptr_t>(info.dli_fbase);
+  std::string fname = info.dli_fname ? info.dli_fname : "";
+  xdl_addr_clean(&cache);
+
+  auto& st = rt();
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    for (size_t i = 0; i < st.lib_slot_count; ++i) {
+      if (st.lib_slots[i].fbase == fbase) return i;
+    }
+  }
+
+  void* h_primary = fname.empty() ? nullptr : xdl_open(fname.c_str(), XDL_DEFAULT);
+  void* h_crypto = nullptr;
+  if (!fname.empty()) {
+    size_t pos = fname.rfind("libssl");
+    if (pos != std::string::npos) {
+      std::string crypto_path = fname.substr(0, pos) + "libcrypto" + fname.substr(pos + 6);
+      h_crypto = xdl_open(crypto_path.c_str(), XDL_DEFAULT);
+    }
+  }
+  if (h_crypto == nullptr) {
+    h_crypto = xdl_open("libcrypto.so", XDL_DEFAULT);
+  }
+
+  TlsLibSyms syms{};
+  syms.fbase = fbase;
+  syms.ssl_get_ssl_ctx = reinterpret_cast<FnSslGetSslCtx>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "SSL_get_SSL_CTX"));
+  syms.ssl_get0_peer_certs = reinterpret_cast<FnSslGet0PeerCerts>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "SSL_get0_peer_certificates"));
+  syms.sk_num = reinterpret_cast<FnSkNum>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "sk_num"));
+  if (syms.sk_num == nullptr) {
+    syms.sk_num = reinterpret_cast<FnSkNum>(
+        resolve_sym_with_fallback(h_primary, h_crypto, "OPENSSL_sk_num"));
+  }
+  syms.sk_value = reinterpret_cast<FnSkValue>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "sk_value"));
+  if (syms.sk_value == nullptr) {
+    syms.sk_value = reinterpret_cast<FnSkValue>(
+        resolve_sym_with_fallback(h_primary, h_crypto, "OPENSSL_sk_value"));
+  }
+  syms.sk_new_null = reinterpret_cast<FnSkNewNull>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "sk_new_null"));
+  if (syms.sk_new_null == nullptr) {
+    syms.sk_new_null = reinterpret_cast<FnSkNewNull>(
+        resolve_sym_with_fallback(h_primary, h_crypto, "OPENSSL_sk_new_null"));
+  }
+  syms.sk_push = reinterpret_cast<FnSkPush>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "sk_push"));
+  if (syms.sk_push == nullptr) {
+    syms.sk_push = reinterpret_cast<FnSkPush>(
+        resolve_sym_with_fallback(h_primary, h_crypto, "OPENSSL_sk_push"));
+  }
+  syms.sk_pop_free = reinterpret_cast<FnSkPopFree>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "sk_pop_free"));
+  if (syms.sk_pop_free == nullptr) {
+    syms.sk_pop_free = reinterpret_cast<FnSkPopFree>(
+        resolve_sym_with_fallback(h_primary, h_crypto, "OPENSSL_sk_pop_free"));
+  }
+  syms.crypto_buffer_new = reinterpret_cast<FnCryptoBufferNew>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "CRYPTO_BUFFER_new"));
+  syms.crypto_buffer_free = reinterpret_cast<FnCryptoBufferFree>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "CRYPTO_BUFFER_free"));
+  syms.crypto_buffer_data = reinterpret_cast<FnCryptoBufferData>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "CRYPTO_BUFFER_data"));
+  syms.crypto_buffer_len = reinterpret_cast<FnCryptoBufferLen>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "CRYPTO_BUFFER_len"));
+  syms.ssl_get_peer_cert_chain = reinterpret_cast<FnSslGetPeerCertChain>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "SSL_get_peer_cert_chain"));
+  syms.ssl_get_peer_cert = reinterpret_cast<FnSslGetPeerCert>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "SSL_get_peer_certificate"));
+  if (syms.ssl_get_peer_cert == nullptr) {
+    syms.ssl_get_peer_cert = reinterpret_cast<FnSslGetPeerCert>(
+        resolve_sym_with_fallback(h_primary, h_crypto, "SSL_get1_peer_certificate"));
+  }
+  syms.d2i_x509 = reinterpret_cast<FnD2iX509>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "d2i_X509"));
+  syms.i2d_x509 = reinterpret_cast<FnI2dX509>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "i2d_X509"));
+  syms.x509_free = reinterpret_cast<FnX509Free>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "X509_free"));
+  syms.ssl_get_servername = reinterpret_cast<FnSslGetServerName>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "SSL_get_servername"));
+  syms.x509_verify_cert = reinterpret_cast<FnX509VerifyCert>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "X509_verify_cert"));
+  syms.x509_store_ctx_get0_cert = reinterpret_cast<FnX509StoreCtxGet0Cert>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "X509_STORE_CTX_get0_cert"));
+  if (syms.x509_store_ctx_get0_cert == nullptr) {
+    syms.x509_store_ctx_get0_cert = reinterpret_cast<FnX509StoreCtxGet0Cert>(
+        resolve_sym_with_fallback(h_primary, h_crypto, "X509_STORE_CTX_get_current_cert"));
+  }
+  syms.x509_store_ctx_set_error = reinterpret_cast<FnX509StoreCtxSetError>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "X509_STORE_CTX_set_error"));
+  syms.x509_store_ctx_get_ex_data = reinterpret_cast<FnX509StoreCtxGetExData>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "X509_STORE_CTX_get_ex_data"));
+  syms.ssl_get_ex_data_idx = reinterpret_cast<FnSslGetExDataIdx>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "SSL_get_ex_data_X509_STORE_CTX_idx"));
+
+  // Native WolfSSL helpers (work without --enable-opensslextra)
+  syms.wolfssl_get_ssl_ctx = reinterpret_cast<FnSslGetSslCtx>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_get_SSL_CTX"));
+  if (syms.wolfssl_get_ssl_ctx == nullptr) syms.wolfssl_get_ssl_ctx = syms.ssl_get_ssl_ctx;
+  syms.wolfssl_get_servername = reinterpret_cast<FnSslGetServerName>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_get_servername"));
+  if (syms.wolfssl_get_servername == nullptr) syms.wolfssl_get_servername = syms.ssl_get_servername;
+  syms.wolfssl_store_ctx_get0_cert = reinterpret_cast<FnX509StoreCtxGet0Cert>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_X509_STORE_CTX_get0_cert"));
+  if (syms.wolfssl_store_ctx_get0_cert == nullptr) {
+    syms.wolfssl_store_ctx_get0_cert = reinterpret_cast<FnX509StoreCtxGet0Cert>(
+        resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_X509_STORE_CTX_get_current_cert"));
+  }
+  if (syms.wolfssl_store_ctx_get0_cert == nullptr) {
+    syms.wolfssl_store_ctx_get0_cert = syms.x509_store_ctx_get0_cert;
+  }
+  syms.wolfssl_store_ctx_set_error = reinterpret_cast<FnX509StoreCtxSetError>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_X509_STORE_CTX_set_error"));
+  if (syms.wolfssl_store_ctx_set_error == nullptr) {
+    syms.wolfssl_store_ctx_set_error = syms.x509_store_ctx_set_error;
+  }
+  syms.wolfssl_store_ctx_get_ex_data = reinterpret_cast<FnX509StoreCtxGetExData>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_X509_STORE_CTX_get_ex_data"));
+  if (syms.wolfssl_store_ctx_get_ex_data == nullptr) {
+    syms.wolfssl_store_ctx_get_ex_data = syms.x509_store_ctx_get_ex_data;
+  }
+  syms.wolfssl_get_ex_data_idx = reinterpret_cast<FnSslGetExDataIdx>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_get_ex_data_X509_STORE_CTX_idx"));
+  if (syms.wolfssl_get_ex_data_idx == nullptr) {
+    syms.wolfssl_get_ex_data_idx = syms.ssl_get_ex_data_idx;
+  }
+  syms.wolfssl_x509_get_der = reinterpret_cast<FnWolfSslX509GetDer>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_X509_get_der"));
+  syms.wolfssl_i2d_x509 = reinterpret_cast<FnI2dX509>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_i2d_X509"));
+  if (syms.wolfssl_i2d_x509 == nullptr) syms.wolfssl_i2d_x509 = syms.i2d_x509;
+  syms.wolfssl_d2i_x509 = reinterpret_cast<FnWolfSslD2iX509>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_d2i_X509"));
+  syms.wolfssl_x509_free = reinterpret_cast<FnX509Free>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_X509_free"));
+  if (syms.wolfssl_x509_free == nullptr) syms.wolfssl_x509_free = syms.x509_free;
+  syms.wolfssl_get_peer_cert = reinterpret_cast<FnSslGetPeerCert>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_get_peer_certificate"));
+
+  // Native MbedTLS helpers
+  syms.mbedtls_crt_init = reinterpret_cast<FnMbedtlsCrtInit>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "mbedtls_x509_crt_init"));
+  syms.mbedtls_crt_parse_der = reinterpret_cast<FnMbedtlsCrtParseDer>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "mbedtls_x509_crt_parse_der"));
+  syms.mbedtls_crt_free = reinterpret_cast<FnMbedtlsCrtFree>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "mbedtls_x509_crt_free"));
+
+  if (h_primary != nullptr) xdl_close(h_primary);
+  if (h_crypto != nullptr) xdl_close(h_crypto);
+
+  std::lock_guard<std::mutex> lock(st.tls_mu);
+  for (size_t i = 0; i < st.lib_slot_count; ++i) {
+    if (st.lib_slots[i].fbase == fbase) return i;
+  }
+  if (st.lib_slot_count >= kMaxTlsLibSlots) return kMaxTlsLibSlots;
+  size_t idx = st.lib_slot_count++;
+  st.lib_slots[idx] = syms;
+  LOGI("Registered TLS lib slot %zu for %s", idx, fname.c_str());
+  return idx;
+}
+
+bool extract_leaf_der_from_x509(const TlsLibSyms& syms, void* x509, std::vector<uint8_t>* out) {
+  if (x509 == nullptr || syms.i2d_x509 == nullptr) return false;
+  int len = syms.i2d_x509(x509, nullptr);
+  if (len <= 0 || static_cast<size_t>(len) > kMaxLeafDerSize) return false;
+  out->resize(static_cast<size_t>(len));
+  uint8_t* ptr = out->data();
+  return syms.i2d_x509(x509, &ptr) == len;
+}
+
+bool extract_leaf_der_from_ssl(const TlsLibSyms& syms, const void* ssl, std::vector<uint8_t>* out) {
+  out->clear();
+  if (ssl == nullptr) return false;
+
+  FnSslGet0PeerCerts get0 = syms.orig_ssl_get0_peer_certs ? syms.orig_ssl_get0_peer_certs
+                                                          : syms.ssl_get0_peer_certs;
+  if (get0 != nullptr && syms.sk_num != nullptr && syms.sk_value != nullptr &&
+      syms.crypto_buffer_data != nullptr && syms.crypto_buffer_len != nullptr) {
+    const void* stack = get0(ssl);
+    if (stack != nullptr && syms.sk_num(stack) > 0) {
+      void* leaf_buf = syms.sk_value(stack, 0);
+      if (leaf_buf != nullptr) {
+        const uint8_t* data = syms.crypto_buffer_data(leaf_buf);
+        size_t len = syms.crypto_buffer_len(leaf_buf);
+        if (data != nullptr && len > 0 && len <= kMaxLeafDerSize) {
+          out->assign(data, data + len);
+          return true;
+        }
+      }
+    }
+  }
+
+  FnSslGetPeerCertChain get_chain = syms.orig_ssl_get_peer_cert_chain
+                                        ? syms.orig_ssl_get_peer_cert_chain
+                                        : syms.ssl_get_peer_cert_chain;
+  if (get_chain != nullptr && syms.sk_num != nullptr && syms.sk_value != nullptr &&
+      syms.i2d_x509 != nullptr) {
+    void* chain = get_chain(ssl);
+    if (chain != nullptr && syms.sk_num(chain) > 0) {
+      if (extract_leaf_der_from_x509(syms, syms.sk_value(chain, 0), out)) return true;
+    }
+  }
+
+  FnSslGetPeerCert get_peer = syms.orig_ssl_get_peer_cert
+                                  ? syms.orig_ssl_get_peer_cert
+                                  : (syms.orig_ssl_get1_peer_cert ? syms.orig_ssl_get1_peer_cert
+                                                                  : syms.ssl_get_peer_cert);
+  if (get_peer != nullptr && syms.x509_free != nullptr) {
+    void* leaf_x509 = get_peer(ssl);
+    if (leaf_x509 != nullptr) {
+      bool ok = extract_leaf_der_from_x509(syms, leaf_x509, out);
+      syms.x509_free(leaf_x509);
+      if (ok) return true;
+    }
+  }
+  return false;
+}
+
+bool evaluate_leaf_policy(const uint8_t* leaf_der,
+                          size_t leaf_len,
+                          std::string_view expected_sni,
+                          ShadowCertBundle* bundle_out,
+                          VerifyResult* result_out) {
+  auto& st = rt();
+  VerifyResult vr = VerifyResult::kInvalidInput;
+  if (leaf_der != nullptr && leaf_len > 0) {
+    if (verify_and_extract_shadow_bundle(leaf_der, leaf_len, expected_sni, bundle_out, &vr)) {
+      if (result_out != nullptr) *result_out = vr;
+      return true;
+    }
+  }
+  if (result_out != nullptr) *result_out = vr;
+  if (st.policy.is_permissive() && query_live_capture_active()) {
+    return true;
+  }
+  return false;
+}
+
+bool is_reject_telemetry_reason(VerifyResult vr) {
+  return vr == VerifyResult::kBadMac || vr == VerifyResult::kSanMismatch ||
+         vr == VerifyResult::kExpired || vr == VerifyResult::kCriticalShadowExt ||
+         vr == VerifyResult::kMissingShadowExt;
+}
+
+bool extract_leaf_der_from_wolfssl_x509(const TlsLibSyms& syms,
+                                        void* x509,
+                                        std::vector<uint8_t>* out) {
+  if (x509 == nullptr) return false;
+  if (syms.wolfssl_x509_get_der != nullptr) {
+    int der_sz = 0;
+    const uint8_t* der = syms.wolfssl_x509_get_der(x509, &der_sz);
+    if (der != nullptr && der_sz > 0 && static_cast<size_t>(der_sz) <= kMaxLeafDerSize) {
+      out->assign(der, der + der_sz);
+      return true;
+    }
+  }
+  if (syms.wolfssl_i2d_x509 != nullptr) {
+    int len = syms.wolfssl_i2d_x509(x509, nullptr);
+    if (len > 0 && static_cast<size_t>(len) <= kMaxLeafDerSize) {
+      out->resize(static_cast<size_t>(len));
+      uint8_t* ptr = out->data();
+      return syms.wolfssl_i2d_x509(x509, &ptr) == len;
+    }
+  }
+  return false;
+}
+
+// --- Verify callback trampolines ---
+
+template <size_t Slot>
+int custom_verify_trampoline(void* ssl, uint8_t* out_alert) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  BoringCustomVerifyCb orig_cb = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+    st.ssl_custom_cbs.get(ssl, &orig_cb);
+  }
+  if (orig_cb == nullptr && syms.ssl_get_ssl_ctx != nullptr) {
+    void* ctx = syms.ssl_get_ssl_ctx(ssl);
+    if (ctx != nullptr) {
+      std::lock_guard<std::mutex> lock(st.tls_mu);
+      st.ctx_custom_cbs.get(ctx, &orig_cb);
+    }
+  }
+
+  std::vector<uint8_t> leaf_der;
+  bool has_leaf = extract_leaf_der_from_ssl(syms, ssl, &leaf_der);
+  const char* sni_cstr =
+      (syms.ssl_get_servername != nullptr) ? syms.ssl_get_servername(ssl, kTlsExtHostName) : nullptr;
+  std::string_view expected_sni = sni_cstr ? std::string_view(sni_cstr) : std::string_view{};
+
+  ShadowCertBundle bundle;
+  VerifyResult vr = VerifyResult::kInvalidInput;
+  if (evaluate_leaf_policy(has_leaf ? leaf_der.data() : nullptr, leaf_der.size(), expected_sni,
+                           &bundle, &vr)) {
+    st.verified_ssls.mark(ssl);
+    if (vr == VerifyResult::kVerified && !bundle.upstream_certs.empty()) {
+      cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
+    }
+    report_runtime_event(EventType::kNativeBypass);
+    return kSslVerifyOk;
+  }
+
+  int orig_ret = (orig_cb != nullptr) ? orig_cb(ssl, out_alert) : 1;
+  if (orig_ret != kSslVerifyOk && is_reject_telemetry_reason(vr)) {
+    report_runtime_event(EventType::kCaMismatchReject, static_cast<uint32_t>(vr));
+  }
+  return orig_ret;
+}
+
+template <size_t Slot>
+int openssl_verify_cb_trampoline(int preverify_ok, void* store_ctx) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  OpenSslVerifyCb orig_cb = nullptr;
+  void* ssl = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+  }
+  if (store_ctx != nullptr && syms.x509_store_ctx_get_ex_data != nullptr &&
+      syms.ssl_get_ex_data_idx != nullptr) {
+    int idx = syms.ssl_get_ex_data_idx();
+    if (idx >= 0) ssl = syms.x509_store_ctx_get_ex_data(store_ctx, idx);
+  }
+  if (ssl != nullptr) {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    st.ssl_verify_cbs.get(ssl, &orig_cb);
+    if (orig_cb == nullptr && syms.ssl_get_ssl_ctx != nullptr) {
+      void* ctx = syms.ssl_get_ssl_ctx(ssl);
+      if (ctx != nullptr) st.ctx_verify_cbs.get(ctx, &orig_cb);
+    }
+  }
+
+  if (store_ctx != nullptr && syms.x509_store_ctx_get0_cert != nullptr) {
+    void* leaf_x509 = syms.x509_store_ctx_get0_cert(store_ctx);
+    std::vector<uint8_t> leaf_der;
+    bool has_leaf = extract_leaf_der_from_x509(syms, leaf_x509, &leaf_der);
+    if (!has_leaf && ssl != nullptr) {
+      has_leaf = extract_leaf_der_from_ssl(syms, ssl, &leaf_der);
+    }
+    const char* sni_cstr = (ssl != nullptr && syms.ssl_get_servername != nullptr)
+                               ? syms.ssl_get_servername(ssl, kTlsExtHostName)
+                               : nullptr;
+    std::string_view expected_sni = sni_cstr ? std::string_view(sni_cstr) : std::string_view{};
+    ShadowCertBundle bundle;
+    VerifyResult vr = VerifyResult::kInvalidInput;
+    if (evaluate_leaf_policy(has_leaf ? leaf_der.data() : nullptr, leaf_der.size(), expected_sni,
+                             &bundle, &vr)) {
+      if (syms.x509_store_ctx_set_error != nullptr) {
+        syms.x509_store_ctx_set_error(store_ctx, static_cast<int>(kX509VOk));
+      }
+      if (ssl != nullptr) {
+        st.verified_ssls.mark(ssl);
+        if (vr == VerifyResult::kVerified && !bundle.upstream_certs.empty()) {
+          cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
+        }
+      }
+      report_runtime_event(EventType::kNativeBypass);
+      return 1;
+    }
+  }
+  return (orig_cb != nullptr) ? orig_cb(preverify_ok, store_ctx) : preverify_ok;
+}
+
+template <size_t Slot>
+int cert_verify_cb_trampoline(void* store_ctx, void* trampoline_arg) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  CertVerifyCbEntry orig_entry{};
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+    if (trampoline_arg != nullptr) {
+      st.ctx_cert_verify_cbs.get(trampoline_arg, &orig_entry);
+    }
+  }
+
+  if (store_ctx != nullptr && syms.x509_store_ctx_get0_cert != nullptr) {
+    void* leaf_x509 = syms.x509_store_ctx_get0_cert(store_ctx);
+    std::vector<uint8_t> leaf_der;
+    bool has_leaf = extract_leaf_der_from_x509(syms, leaf_x509, &leaf_der);
+    void* ssl = nullptr;
+    if (syms.x509_store_ctx_get_ex_data != nullptr && syms.ssl_get_ex_data_idx != nullptr) {
+      int idx = syms.ssl_get_ex_data_idx();
+      if (idx >= 0) ssl = syms.x509_store_ctx_get_ex_data(store_ctx, idx);
+    }
+    if (!has_leaf && ssl != nullptr) {
+      has_leaf = extract_leaf_der_from_ssl(syms, ssl, &leaf_der);
+    }
+    const char* sni_cstr = (ssl != nullptr && syms.ssl_get_servername != nullptr)
+                               ? syms.ssl_get_servername(ssl, kTlsExtHostName)
+                               : nullptr;
+    std::string_view expected_sni = sni_cstr ? std::string_view(sni_cstr) : std::string_view{};
+    ShadowCertBundle bundle;
+    VerifyResult vr = VerifyResult::kInvalidInput;
+    if (evaluate_leaf_policy(has_leaf ? leaf_der.data() : nullptr, leaf_der.size(), expected_sni,
+                             &bundle, &vr)) {
+      if (syms.x509_store_ctx_set_error != nullptr) {
+        syms.x509_store_ctx_set_error(store_ctx, static_cast<int>(kX509VOk));
+      }
+      if (ssl != nullptr) {
+        st.verified_ssls.mark(ssl);
+        if (vr == VerifyResult::kVerified && !bundle.upstream_certs.empty()) {
+          cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
+        }
+      }
+      report_runtime_event(EventType::kNativeBypass);
+      return 1;
+    }
+  }
+
+  if (orig_entry.cb != nullptr) {
+    return orig_entry.cb(store_ctx, orig_entry.arg);
+  }
+  FnX509VerifyCert fallback =
+      syms.orig_x509_verify_cert ? syms.orig_x509_verify_cert : syms.x509_verify_cert;
+  return (fallback != nullptr) ? fallback(store_ctx) : 0;
+}
+
+template <size_t Slot>
+int wolfssl_verify_cb_trampoline(int preverify_ok, void* store_ctx) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  OpenSslVerifyCb orig_cb = nullptr;
+  void* ssl = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+  }
+  if (store_ctx != nullptr && syms.wolfssl_store_ctx_get_ex_data != nullptr &&
+      syms.wolfssl_get_ex_data_idx != nullptr) {
+    int idx = syms.wolfssl_get_ex_data_idx();
+    if (idx >= 0) ssl = syms.wolfssl_store_ctx_get_ex_data(store_ctx, idx);
+  }
+  if (ssl != nullptr) {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    st.wolf_ssl_verify_cbs.get(ssl, &orig_cb);
+    if (orig_cb == nullptr && syms.wolfssl_get_ssl_ctx != nullptr) {
+      void* ctx = syms.wolfssl_get_ssl_ctx(ssl);
+      if (ctx != nullptr) st.wolf_ctx_verify_cbs.get(ctx, &orig_cb);
+    }
+  }
+
+  const char* sni_cstr = (ssl != nullptr && syms.wolfssl_get_servername != nullptr)
+                             ? syms.wolfssl_get_servername(ssl, kTlsExtHostName)
+                             : nullptr;
+  std::string_view expected_sni = sni_cstr ? std::string_view(sni_cstr) : std::string_view{};
+
+  auto try_allow_der = [&](const std::vector<uint8_t>& leaf_der) -> bool {
+    if (leaf_der.empty()) return false;
+    ShadowCertBundle bundle;
+    VerifyResult vr = VerifyResult::kInvalidInput;
+    if (evaluate_leaf_policy(leaf_der.data(), leaf_der.size(), expected_sni, &bundle, &vr)) {
+      if (store_ctx != nullptr && syms.wolfssl_store_ctx_set_error != nullptr) {
+        syms.wolfssl_store_ctx_set_error(store_ctx, static_cast<int>(kX509VOk));
+      }
+      if (ssl != nullptr) {
+        st.verified_ssls.mark(ssl);
+        if (vr == VerifyResult::kVerified && !bundle.upstream_certs.empty()) {
+          cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
+        }
+      }
+      report_runtime_event(EventType::kNativeBypass, kDetailWolfSslBypass);
+      return true;
+    }
+    return false;
+  };
+
+  if (store_ctx != nullptr && syms.wolfssl_store_ctx_get0_cert != nullptr) {
+    void* cur_x509 = syms.wolfssl_store_ctx_get0_cert(store_ctx);
+    std::vector<uint8_t> cur_der;
+    if (extract_leaf_der_from_wolfssl_x509(syms, cur_x509, &cur_der) && try_allow_der(cur_der)) {
+      return 1;
+    }
+  }
+
+  // Fallback for depth > 0 (CA cert in current_cert): inspect the peer leaf certificate directly.
+  if (ssl != nullptr) {
+    FnSslGetPeerCert get_peer =
+        syms.orig_wolfssl_get_peer_cert ? syms.orig_wolfssl_get_peer_cert : syms.wolfssl_get_peer_cert;
+    if (get_peer != nullptr && syms.wolfssl_x509_free != nullptr) {
+      void* peer_x509 = get_peer(ssl);
+      if (peer_x509 != nullptr) {
+        std::vector<uint8_t> peer_der;
+        bool extracted = extract_leaf_der_from_wolfssl_x509(syms, peer_x509, &peer_der);
+        syms.wolfssl_x509_free(peer_x509);
+        if (extracted && try_allow_der(peer_der)) {
+          return 1;
+        }
+      }
+    }
+  }
+
+  // Live permissive fallback when WolfSSL symbols are stripped/unavailable.
+  if (st.policy.is_permissive() && query_live_capture_active()) {
+    if (store_ctx != nullptr && syms.wolfssl_store_ctx_set_error != nullptr) {
+      syms.wolfssl_store_ctx_set_error(store_ctx, static_cast<int>(kX509VOk));
+    }
+    if (ssl != nullptr) st.verified_ssls.mark(ssl);
+    report_runtime_event(EventType::kNativeBypass, kDetailWolfSslBypass);
+    return 1;
+  }
+
+  return (orig_cb != nullptr) ? orig_cb(preverify_ok, store_ctx) : preverify_ok;
+}
+
+// --- Group A: Handshake verification PLT proxies (templated per TLS lib slot) ---
+
+template <size_t Slot>
+void proxy_SSL_CTX_set_custom_verify(void* ctx, int mode, BoringCustomVerifyCb cb) {
+  auto& st = rt();
+  FnSslCtxSetCustomVerify orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_ssl_ctx_set_custom_verify;
+    if (ctx != nullptr) {
+      if (cb != nullptr) {
+        st.ctx_custom_cbs.put(ctx, cb);
+        cb = &custom_verify_trampoline<Slot>;
+      } else {
+        st.ctx_custom_cbs.erase(ctx);
+      }
+    }
+  }
+  if (orig != nullptr) orig(ctx, mode, cb);
+}
+
+template <size_t Slot>
+void proxy_SSL_set_custom_verify(void* ssl, int mode, BoringCustomVerifyCb cb) {
+  auto& st = rt();
+  FnSslSetCustomVerify orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_ssl_set_custom_verify;
+    if (ssl != nullptr) {
+      if (cb != nullptr) {
+        st.ssl_custom_cbs.put(ssl, cb);
+        cb = &custom_verify_trampoline<Slot>;
+      } else {
+        st.ssl_custom_cbs.erase(ssl);
+      }
+    }
+  }
+  if (orig != nullptr) orig(ssl, mode, cb);
+}
+
+template <size_t Slot>
+void proxy_SSL_CTX_set_verify(void* ctx, int mode, OpenSslVerifyCb cb) {
+  auto& st = rt();
+  FnSslCtxSetVerify orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_ssl_ctx_set_verify;
+    if (ctx != nullptr) {
+      if (cb != nullptr) {
+        st.ctx_verify_cbs.put(ctx, cb);
+        cb = &openssl_verify_cb_trampoline<Slot>;
+      } else if (mode != 0) {
+        // Wrap default peer verification (cb == NULL) so single-SO OpenSSL builds are covered.
+        st.ctx_verify_cbs.erase(ctx);
+        cb = &openssl_verify_cb_trampoline<Slot>;
+      } else {
+        st.ctx_verify_cbs.erase(ctx);
+      }
+    }
+  }
+  if (orig != nullptr) orig(ctx, mode, cb);
+}
+
+template <size_t Slot>
+void proxy_SSL_set_verify(void* ssl, int mode, OpenSslVerifyCb cb) {
+  auto& st = rt();
+  FnSslSetVerify orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_ssl_set_verify;
+    if (ssl != nullptr) {
+      if (cb != nullptr) {
+        st.ssl_verify_cbs.put(ssl, cb);
+        cb = &openssl_verify_cb_trampoline<Slot>;
+      } else if (mode != 0) {
+        // OpenSSL SSL_set_verify(..., NULL) preserves any existing callback; install trampoline
+        // without erasing previously stored per-SSL callback.
+        cb = &openssl_verify_cb_trampoline<Slot>;
+      }
+    }
+  }
+  if (orig != nullptr) orig(ssl, mode, cb);
+}
+
+template <size_t Slot>
+void proxy_SSL_CTX_set_cert_verify_callback(void* ctx, OpenSslCertVerifyCb cb, void* arg) {
+  auto& st = rt();
+  FnSslCtxSetCertVerifyCb orig = nullptr;
+  void* pass_arg = arg;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_ssl_ctx_set_cert_verify_cb;
+    if (ctx != nullptr) {
+      if (cb != nullptr) {
+        st.ctx_cert_verify_cbs.put(ctx, CertVerifyCbEntry{cb, arg});
+        cb = &cert_verify_cb_trampoline<Slot>;
+        pass_arg = ctx;
+      } else {
+        st.ctx_cert_verify_cbs.erase(ctx);
+      }
+    }
+  }
+  if (orig != nullptr) orig(ctx, cb, pass_arg);
+}
+
+template <size_t Slot>
+int proxy_X509_verify_cert(void* store_ctx) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+  }
+  if (store_ctx != nullptr && syms.x509_store_ctx_get0_cert != nullptr) {
+    void* leaf_x509 = syms.x509_store_ctx_get0_cert(store_ctx);
+    std::vector<uint8_t> leaf_der;
+    bool has_leaf = extract_leaf_der_from_x509(syms, leaf_x509, &leaf_der);
+    void* ssl = nullptr;
+    if (syms.x509_store_ctx_get_ex_data != nullptr && syms.ssl_get_ex_data_idx != nullptr) {
+      int idx = syms.ssl_get_ex_data_idx();
+      if (idx >= 0) ssl = syms.x509_store_ctx_get_ex_data(store_ctx, idx);
+    }
+    const char* sni_cstr = (ssl != nullptr && syms.ssl_get_servername != nullptr)
+                               ? syms.ssl_get_servername(ssl, kTlsExtHostName)
+                               : nullptr;
+    std::string_view expected_sni = sni_cstr ? std::string_view(sni_cstr) : std::string_view{};
+    ShadowCertBundle bundle;
+    VerifyResult vr = VerifyResult::kInvalidInput;
+    if (evaluate_leaf_policy(has_leaf ? leaf_der.data() : nullptr, leaf_der.size(), expected_sni,
+                             &bundle, &vr)) {
+      if (syms.x509_store_ctx_set_error != nullptr) {
+        syms.x509_store_ctx_set_error(store_ctx, static_cast<int>(kX509VOk));
+      }
+      if (ssl != nullptr) {
+        st.verified_ssls.mark(ssl);
+        if (vr == VerifyResult::kVerified && !bundle.upstream_certs.empty()) {
+          cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
+        }
+      }
+      report_runtime_event(EventType::kNativeBypass);
+      return 1;
+    }
+  }
+  return syms.orig_x509_verify_cert ? syms.orig_x509_verify_cert(store_ctx) : 0;
+}
+
+template <size_t Slot>
+long proxy_SSL_get_verify_result(const void* ssl) {
+  auto& st = rt();
+  if (ssl != nullptr && st.verified_ssls.contains(ssl)) {
+    return kX509VOk;
+  }
+  FnSslGetVerifyResult orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_ssl_get_verify_result;
+  }
+  return orig ? orig(ssl) : kX509VOk;
+}
+
+template <size_t Slot>
+void proxy_SSL_free(void* ssl) {
+  auto& st = rt();
+  FnSslFree orig = nullptr;
+  if (ssl != nullptr) {
+    st.verified_ssls.erase(ssl);
+    erase_shadow_bundle_for_ssl(ssl);
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    st.ssl_custom_cbs.erase(ssl);
+    st.ssl_verify_cbs.erase(ssl);
+    orig = st.lib_slots[Slot].orig_ssl_free;
+  } else {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_ssl_free;
+  }
+  if (orig != nullptr) orig(ssl);
+}
+
+template <size_t Slot>
+void proxy_SSL_CTX_free(void* ctx) {
+  auto& st = rt();
+  FnSslCtxFree orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    if (ctx != nullptr) {
+      st.ctx_custom_cbs.erase(ctx);
+      st.ctx_verify_cbs.erase(ctx);
+      st.ctx_cert_verify_cbs.erase(ctx);
+    }
+    orig = st.lib_slots[Slot].orig_ssl_ctx_free;
+  }
+  if (orig != nullptr) orig(ctx);
+}
+
+// --- Group B: Post-handshake native certificate replay ---
+
+template <size_t Slot>
+const void* build_or_get_boring_chain_stack(const TlsLibSyms& syms,
+                                            const void* ssl,
+                                            const void* orig_stack) {
+  auto& st = rt();
+  auto try_from_cache = [&]() -> const void* {
+    std::lock_guard<std::mutex> lock(st.bundle_mu);
+    auto it = st.ssl_bundles.find(ssl);
+    if (it == st.ssl_bundles.end()) return nullptr;
+    if (it->second.boring_chain_stack != nullptr && it->second.boring_slot == Slot) {
+      return it->second.boring_chain_stack;
+    }
+    if (!it->second.bundle.upstream_certs.empty()) {
+      void* sk = syms.sk_new_null();
+      if (sk != nullptr) {
+        size_t pushed = 0;
+        for (const auto& der : it->second.bundle.upstream_certs) {
+          void* cb = syms.crypto_buffer_new(der.data(), der.size(), nullptr);
+          if (cb != nullptr) {
+            syms.sk_push(sk, cb);
+            ++pushed;
+          }
+        }
+        if (pushed > 0) {
+          if (it->second.boring_chain_stack != nullptr && it->second.boring_slot < kMaxTlsLibSlots) {
+            TlsLibSyms old_syms{};
+            {
+              std::lock_guard<std::mutex> tlock(st.tls_mu);
+              old_syms = st.lib_slots[it->second.boring_slot];
+            }
+            if (old_syms.sk_pop_free != nullptr && old_syms.crypto_buffer_free != nullptr) {
+              old_syms.sk_pop_free(it->second.boring_chain_stack, old_syms.crypto_buffer_free);
+            }
+          }
+          it->second.boring_chain_stack = sk;
+          it->second.boring_slot = Slot;
+          report_runtime_event(EventType::kNativeBypass, kDetailNativeShadowReplay);
+          return sk;
+        }
+        if (syms.sk_pop_free != nullptr && syms.crypto_buffer_free != nullptr) {
+          syms.sk_pop_free(sk, syms.crypto_buffer_free);
+        }
+      }
+    }
+    return nullptr;
+  };
+
+  if (const void* cached = try_from_cache(); cached != nullptr) {
+    return cached;
+  }
+
+  // Fallback: inspect orig_stack[0] directly (e.g., TLS session resumption or bypassed verify hook).
+  if (orig_stack != nullptr && syms.sk_num != nullptr && syms.sk_value != nullptr &&
+      syms.crypto_buffer_data != nullptr && syms.crypto_buffer_len != nullptr &&
+      syms.sk_num(orig_stack) > 0) {
+    void* leaf_buf = syms.sk_value(orig_stack, 0);
+    if (leaf_buf != nullptr) {
+      const uint8_t* data = syms.crypto_buffer_data(leaf_buf);
+      size_t len = syms.crypto_buffer_len(leaf_buf);
+      ShadowCertBundle bundle;
+      if (data != nullptr && len > 0 &&
+          verify_and_extract_shadow_bundle(data, len, "", &bundle) &&
+          !bundle.upstream_certs.empty()) {
+        cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
+        if (const void* built = try_from_cache(); built != nullptr) {
+          return built;
+        }
+      }
+    }
+  }
+  return orig_stack;
+}
+
+template <size_t Slot>
+void* build_or_get_openssl_chain_stack(const TlsLibSyms& syms,
+                                       const void* ssl,
+                                       void* orig_chain) {
+  auto& st = rt();
+  auto try_from_cache = [&]() -> void* {
+    std::lock_guard<std::mutex> lock(st.bundle_mu);
+    auto it = st.ssl_bundles.find(ssl);
+    if (it == st.ssl_bundles.end()) return nullptr;
+    if (it->second.openssl_chain_stack != nullptr && it->second.openssl_slot == Slot) {
+      return it->second.openssl_chain_stack;
+    }
+    if (!it->second.bundle.upstream_certs.empty()) {
+      void* sk = syms.sk_new_null();
+      if (sk != nullptr) {
+        size_t pushed = 0;
+        for (const auto& der : it->second.bundle.upstream_certs) {
+          const uint8_t* p = der.data();
+          void* x = syms.d2i_x509(nullptr, &p, static_cast<long>(der.size()));
+          if (x != nullptr) {
+            syms.sk_push(sk, x);
+            ++pushed;
+          }
+        }
+        if (pushed > 0) {
+          if (it->second.openssl_chain_stack != nullptr &&
+              it->second.openssl_slot < kMaxTlsLibSlots) {
+            TlsLibSyms old_syms{};
+            {
+              std::lock_guard<std::mutex> tlock(st.tls_mu);
+              old_syms = st.lib_slots[it->second.openssl_slot];
+            }
+            if (old_syms.sk_pop_free != nullptr && old_syms.x509_free != nullptr) {
+              old_syms.sk_pop_free(it->second.openssl_chain_stack, old_syms.x509_free);
+            }
+          }
+          it->second.openssl_chain_stack = sk;
+          it->second.openssl_slot = Slot;
+          report_runtime_event(EventType::kNativeBypass, kDetailNativeShadowReplay);
+          return sk;
+        }
+        if (syms.sk_pop_free != nullptr && syms.x509_free != nullptr) {
+          syms.sk_pop_free(sk, syms.x509_free);
+        }
+      }
+    }
+    return nullptr;
+  };
+
+  if (void* cached = try_from_cache(); cached != nullptr) {
+    return cached;
+  }
+
+  // Fallback: inspect orig_chain[0] on cache miss (e.g., session resumption or verify bypass).
+  if (orig_chain != nullptr && syms.sk_num != nullptr && syms.sk_value != nullptr &&
+      syms.sk_num(orig_chain) > 0) {
+    std::vector<uint8_t> leaf_der;
+    ShadowCertBundle bundle;
+    if (extract_leaf_der_from_x509(syms, syms.sk_value(orig_chain, 0), &leaf_der) &&
+        verify_and_extract_shadow_bundle(leaf_der.data(), leaf_der.size(), "", &bundle) &&
+        !bundle.upstream_certs.empty()) {
+      cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
+      if (void* built = try_from_cache(); built != nullptr) {
+        return built;
+      }
+    }
+  }
+  return orig_chain;
+}
+
+template <size_t Slot>
+const void* proxy_SSL_get0_peer_certificates(const void* ssl) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+  }
+  const void* orig_stack = syms.orig_ssl_get0_peer_certs ? syms.orig_ssl_get0_peer_certs(ssl) : nullptr;
+  if (ssl == nullptr || orig_stack == nullptr) return orig_stack;
+  if (syms.sk_new_null == nullptr || syms.sk_push == nullptr || syms.crypto_buffer_new == nullptr) {
+    return orig_stack;
+  }
+  return build_or_get_boring_chain_stack<Slot>(syms, ssl, orig_stack);
+}
+
+template <size_t Slot, bool IsGet1>
+void* proxy_SSL_get_peer_certificate_impl(const void* ssl) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+  }
+  FnSslGetPeerCert orig = IsGet1 ? syms.orig_ssl_get1_peer_cert : syms.orig_ssl_get_peer_cert;
+  void* orig_x509 = orig ? orig(ssl) : nullptr;
+  if (ssl == nullptr || orig_x509 == nullptr || syms.d2i_x509 == nullptr) return orig_x509;
+
+  ShadowCertBundle bundle;
+  bool have_bundle = lookup_shadow_bundle_for_ssl(ssl, &bundle);
+  if (!have_bundle) {
+    std::vector<uint8_t> leaf_der;
+    if (extract_leaf_der_from_x509(syms, orig_x509, &leaf_der) &&
+        verify_and_extract_shadow_bundle(leaf_der.data(), leaf_der.size(), "", &bundle) &&
+        !bundle.upstream_certs.empty()) {
+      cache_shadow_bundle_for_ssl(ssl, bundle);
+      have_bundle = true;
+    }
+  }
+  if (have_bundle && !bundle.upstream_certs.empty()) {
+    const uint8_t* p = bundle.upstream_certs[0].data();
+    void* up_x509 = syms.d2i_x509(nullptr, &p, static_cast<long>(bundle.upstream_certs[0].size()));
+    if (up_x509 != nullptr) {
+      if (syms.x509_free != nullptr) syms.x509_free(orig_x509);
+      report_runtime_event(EventType::kNativeBypass, kDetailNativeShadowReplay);
+      return up_x509;
+    }
+  }
+  return orig_x509;
+}
+
+template <size_t Slot>
+void* proxy_SSL_get_peer_certificate(const void* ssl) {
+  return proxy_SSL_get_peer_certificate_impl<Slot, false>(ssl);
+}
+
+template <size_t Slot>
+void* proxy_SSL_get1_peer_certificate(const void* ssl) {
+  return proxy_SSL_get_peer_certificate_impl<Slot, true>(ssl);
+}
+
+template <size_t Slot>
+void* proxy_SSL_get0_peer_certificate(const void* ssl) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+  }
+  void* orig_x509 = syms.orig_ssl_get0_peer_cert ? syms.orig_ssl_get0_peer_cert(ssl) : nullptr;
+  if (ssl == nullptr || orig_x509 == nullptr || syms.d2i_x509 == nullptr) return orig_x509;
+
+  auto try_from_cache = [&]() -> void* {
+    std::lock_guard<std::mutex> lock(st.bundle_mu);
+    auto it = st.ssl_bundles.find(ssl);
+    if (it == st.ssl_bundles.end()) return nullptr;
+    if (it->second.openssl_leaf_x509 != nullptr && it->second.openssl_leaf_slot == Slot) {
+      return it->second.openssl_leaf_x509;
+    }
+    if (!it->second.bundle.upstream_certs.empty()) {
+      const uint8_t* p = it->second.bundle.upstream_certs[0].data();
+      void* up_x509 = syms.d2i_x509(
+          nullptr, &p, static_cast<long>(it->second.bundle.upstream_certs[0].size()));
+      if (up_x509 != nullptr) {
+        if (it->second.openssl_leaf_x509 != nullptr &&
+            it->second.openssl_leaf_slot < kMaxTlsLibSlots) {
+          TlsLibSyms old_syms{};
+          {
+            std::lock_guard<std::mutex> tlock(st.tls_mu);
+            old_syms = st.lib_slots[it->second.openssl_leaf_slot];
+          }
+          if (old_syms.x509_free != nullptr) {
+            old_syms.x509_free(it->second.openssl_leaf_x509);
+          }
+        }
+        it->second.openssl_leaf_x509 = up_x509;
+        it->second.openssl_leaf_slot = Slot;
+        report_runtime_event(EventType::kNativeBypass, kDetailNativeShadowReplay);
+        return up_x509;
+      }
+    }
+    return nullptr;
+  };
+
+  if (void* cached = try_from_cache(); cached != nullptr) {
+    return cached;
+  }
+
+  std::vector<uint8_t> leaf_der;
+  ShadowCertBundle bundle;
+  if (extract_leaf_der_from_x509(syms, orig_x509, &leaf_der) &&
+      verify_and_extract_shadow_bundle(leaf_der.data(), leaf_der.size(), "", &bundle) &&
+      !bundle.upstream_certs.empty()) {
+    cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
+    if (void* built = try_from_cache(); built != nullptr) {
+      return built;
+    }
+  }
+  return orig_x509;
+}
+
+template <size_t Slot>
+void* proxy_SSL_get_peer_cert_chain(const void* ssl) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+  }
+  void* orig_chain = syms.orig_ssl_get_peer_cert_chain ? syms.orig_ssl_get_peer_cert_chain(ssl) : nullptr;
+  if (ssl == nullptr || orig_chain == nullptr) return orig_chain;
+  if (syms.sk_new_null == nullptr || syms.sk_push == nullptr || syms.d2i_x509 == nullptr) {
+    return orig_chain;
+  }
+  return build_or_get_openssl_chain_stack<Slot>(syms, ssl, orig_chain);
+}
+
+template <size_t Slot>
+void* proxy_SSL_get0_verified_chain(const void* ssl) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+  }
+  void* orig_chain = syms.orig_ssl_get0_verified_chain ? syms.orig_ssl_get0_verified_chain(ssl) : nullptr;
+  if (ssl == nullptr) return orig_chain;
+  if (orig_chain == nullptr && !st.verified_ssls.contains(ssl)) return nullptr;
+  if (syms.sk_new_null == nullptr || syms.sk_push == nullptr || syms.d2i_x509 == nullptr) {
+    return orig_chain;
+  }
+  return build_or_get_openssl_chain_stack<Slot>(syms, ssl, orig_chain);
+}
+
+template <size_t Slot>
+void* proxy_X509_STORE_CTX_get0_chain(const void* store_ctx) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+  }
+  void* orig_chain =
+      syms.orig_x509_store_ctx_get0_chain ? syms.orig_x509_store_ctx_get0_chain(store_ctx) : nullptr;
+  if (store_ctx == nullptr || orig_chain == nullptr) return orig_chain;
+  if (syms.sk_new_null == nullptr || syms.sk_push == nullptr || syms.d2i_x509 == nullptr) {
+    return orig_chain;
+  }
+  void* ssl = nullptr;
+  if (syms.x509_store_ctx_get_ex_data != nullptr && syms.ssl_get_ex_data_idx != nullptr) {
+    int idx = syms.ssl_get_ex_data_idx();
+    if (idx >= 0) ssl = syms.x509_store_ctx_get_ex_data(const_cast<void*>(store_ctx), idx);
+  }
+  if (ssl == nullptr) return orig_chain;
+  return build_or_get_openssl_chain_stack<Slot>(syms, ssl, orig_chain);
+}
+
+// --- Group C: MbedTLS & WolfSSL PLT proxies ---
+
+struct MbedTlsAsn1Buf {
+  int tag;
+  size_t len;
+  unsigned char* p;
+};
+
+struct MbedTlsCrtV3Prefix {
+  int own_buffer;
+  MbedTlsAsn1Buf raw;
+};
+
+bool try_extract_mbedtls_raw(const void* crt, const uint8_t** data_out, size_t* len_out) {
+  if (crt == nullptr) return false;
+  // MbedTLS 2.x layout: raw is at offset 0.
+  const auto* v2 = reinterpret_cast<const MbedTlsAsn1Buf*>(crt);
+  if (v2->tag == 0x30 && v2->len >= 64 && v2->len <= kMaxLeafDerSize &&
+      v2->p != nullptr && v2->p[0] == 0x30) {
+    *data_out = v2->p;
+    *len_out = v2->len;
+    return true;
+  }
+  // MbedTLS 3.x layout: int own_buffer (0 or 1) precedes raw.
+  const auto* v3 = reinterpret_cast<const MbedTlsCrtV3Prefix*>(crt);
+  if ((v3->own_buffer == 0 || v3->own_buffer == 1) &&
+      v3->raw.tag == 0x30 && v3->raw.len >= 64 && v3->raw.len <= kMaxLeafDerSize &&
+      v3->raw.p != nullptr && v3->raw.p[0] == 0x30) {
+    *data_out = v3->raw.p;
+    *len_out = v3->raw.len;
+    return true;
+  }
+  return false;
+}
+
+template <size_t Slot>
+int proxy_mbedtls_x509_crt_verify(void* crt,
+                                  void* trust_ca,
+                                  void* ca_crl,
+                                  const char* cn,
+                                  uint32_t* flags,
+                                  int (*f_vrfy)(void*, void*, int, uint32_t*),
+                                  void* p_vrfy) {
+  const uint8_t* raw_der = nullptr;
+  size_t raw_len = 0;
+  if (try_extract_mbedtls_raw(crt, &raw_der, &raw_len)) {
+    std::string_view sni = cn ? std::string_view(cn) : std::string_view{};
+    if (evaluate_leaf_policy(raw_der, raw_len, sni, nullptr, nullptr)) {
+      if (flags != nullptr) *flags = 0;
+      report_runtime_event(EventType::kNativeBypass, kDetailMbedTlsBypass);
+      return 0;
+    }
+  }
+  FnMbedtlsVerify orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(rt().tls_mu);
+    orig = rt().lib_slots[Slot].orig_mbedtls_verify;
+  }
+  return orig ? orig(crt, trust_ca, ca_crl, cn, flags, f_vrfy, p_vrfy) : -1;
+}
+
+template <size_t Slot>
+int proxy_mbedtls_x509_crt_verify_with_profile(void* crt,
+                                               void* trust_ca,
+                                               void* ca_crl,
+                                               const void* profile,
+                                               const char* cn,
+                                               uint32_t* flags,
+                                               int (*f_vrfy)(void*, void*, int, uint32_t*),
+                                               void* p_vrfy) {
+  const uint8_t* raw_der = nullptr;
+  size_t raw_len = 0;
+  if (try_extract_mbedtls_raw(crt, &raw_der, &raw_len)) {
+    std::string_view sni = cn ? std::string_view(cn) : std::string_view{};
+    if (evaluate_leaf_policy(raw_der, raw_len, sni, nullptr, nullptr)) {
+      if (flags != nullptr) *flags = 0;
+      report_runtime_event(EventType::kNativeBypass, kDetailMbedTlsBypass);
+      return 0;
+    }
+  }
+  FnMbedtlsVerifyWithProfile orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(rt().tls_mu);
+    orig = rt().lib_slots[Slot].orig_mbedtls_verify_with_profile;
+  }
+  return orig ? orig(crt, trust_ca, ca_crl, profile, cn, flags, f_vrfy, p_vrfy) : -1;
+}
+
+template <size_t Slot>
+int proxy_mbedtls_x509_crt_verify_restartable(void* crt,
+                                              void* trust_ca,
+                                              void* ca_crl,
+                                              const void* profile,
+                                              const char* cn,
+                                              uint32_t* flags,
+                                              int (*f_vrfy)(void*, void*, int, uint32_t*),
+                                              void* p_vrfy,
+                                              void* rs_ctx) {
+  const uint8_t* raw_der = nullptr;
+  size_t raw_len = 0;
+  if (try_extract_mbedtls_raw(crt, &raw_der, &raw_len)) {
+    std::string_view sni = cn ? std::string_view(cn) : std::string_view{};
+    if (evaluate_leaf_policy(raw_der, raw_len, sni, nullptr, nullptr)) {
+      if (flags != nullptr) *flags = 0;
+      report_runtime_event(EventType::kNativeBypass, kDetailMbedTlsBypass);
+      return 0;
+    }
+  }
+  FnMbedtlsVerifyRestartable orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(rt().tls_mu);
+    orig = rt().lib_slots[Slot].orig_mbedtls_verify_restartable;
+  }
+  return orig ? orig(crt, trust_ca, ca_crl, profile, cn, flags, f_vrfy, p_vrfy, rs_ctx) : -1;
+}
+
+template <size_t Slot>
+const void* proxy_mbedtls_ssl_get_peer_cert(const void* ssl) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+  }
+  const void* orig_crt =
+      syms.orig_mbedtls_ssl_get_peer_cert ? syms.orig_mbedtls_ssl_get_peer_cert(ssl) : nullptr;
+  if (ssl == nullptr || orig_crt == nullptr || syms.mbedtls_crt_init == nullptr ||
+      syms.mbedtls_crt_parse_der == nullptr || syms.mbedtls_crt_free == nullptr) {
+    return orig_crt;
+  }
+
+  auto try_from_cache = [&]() -> const void* {
+    std::lock_guard<std::mutex> lock(st.bundle_mu);
+    auto it = st.ssl_bundles.find(ssl);
+    if (it == st.ssl_bundles.end()) return nullptr;
+    if (it->second.mbedtls_peer_crt != nullptr && it->second.mbedtls_slot == Slot) {
+      return it->second.mbedtls_peer_crt;
+    }
+    if (!it->second.bundle.upstream_certs.empty()) {
+      void* buf = std::calloc(1, kMbedtlsCrtAllocSize);
+      if (buf != nullptr) {
+        syms.mbedtls_crt_init(buf);
+        bool any_ok = false;
+        for (const auto& der : it->second.bundle.upstream_certs) {
+          if (syms.mbedtls_crt_parse_der(buf, der.data(), der.size()) == 0) {
+            any_ok = true;
+          }
+        }
+        if (any_ok) {
+          it->second.mbedtls_peer_crt = buf;
+          it->second.mbedtls_slot = Slot;
+          report_runtime_event(EventType::kNativeBypass, kDetailMbedTlsBypass);
+          return buf;
+        }
+        syms.mbedtls_crt_free(buf);
+        std::free(buf);
+      }
+    }
+    return nullptr;
+  };
+
+  if (const void* cached = try_from_cache(); cached != nullptr) {
+    return cached;
+  }
+
+  const uint8_t* raw_der = nullptr;
+  size_t raw_len = 0;
+  ShadowCertBundle bundle;
+  if (try_extract_mbedtls_raw(orig_crt, &raw_der, &raw_len) &&
+      verify_and_extract_shadow_bundle(raw_der, raw_len, "", &bundle) &&
+      !bundle.upstream_certs.empty()) {
+    cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
+    if (const void* built = try_from_cache(); built != nullptr) {
+      return built;
+    }
+  }
+  return orig_crt;
+}
+
+template <size_t Slot>
+void proxy_mbedtls_ssl_free(void* ssl) {
+  auto& st = rt();
+  FnMbedtlsSslFree orig = nullptr;
+  if (ssl != nullptr) {
+    erase_shadow_bundle_for_ssl(ssl);
+  }
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_mbedtls_ssl_free;
+  }
+  if (orig != nullptr) orig(ssl);
+}
+
+template <size_t Slot>
+void proxy_wolfSSL_CTX_set_verify(void* ctx, int mode, OpenSslVerifyCb cb) {
+  auto& st = rt();
+  FnSslCtxSetVerify orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_wolfssl_ctx_set_verify;
+    if (ctx != nullptr) {
+      if (cb != nullptr) {
+        st.wolf_ctx_verify_cbs.put(ctx, cb);
+        cb = &wolfssl_verify_cb_trampoline<Slot>;
+      } else if (mode != 0) {
+        st.wolf_ctx_verify_cbs.erase(ctx);
+        cb = &wolfssl_verify_cb_trampoline<Slot>;
+      } else {
+        st.wolf_ctx_verify_cbs.erase(ctx);
+      }
+    }
+  }
+  if (orig != nullptr) orig(ctx, mode, cb);
+}
+
+template <size_t Slot>
+void proxy_wolfSSL_set_verify(void* ssl, int mode, OpenSslVerifyCb cb) {
+  auto& st = rt();
+  FnSslSetVerify orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_wolfssl_set_verify;
+    if (ssl != nullptr) {
+      if (cb != nullptr) {
+        st.wolf_ssl_verify_cbs.put(ssl, cb);
+        cb = &wolfssl_verify_cb_trampoline<Slot>;
+      } else if (mode != 0) {
+        cb = &wolfssl_verify_cb_trampoline<Slot>;
+      }
+    }
+  }
+  if (orig != nullptr) orig(ssl, mode, cb);
+}
+
+template <size_t Slot>
+long proxy_wolfSSL_get_verify_result(const void* ssl) {
+  auto& st = rt();
+  if (ssl != nullptr && st.verified_ssls.contains(ssl)) {
+    return kX509VOk;
+  }
+  FnSslGetVerifyResult orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_wolfssl_get_verify_result;
+  }
+  return orig ? orig(ssl) : kX509VOk;
+}
+
+template <size_t Slot>
+void* proxy_wolfSSL_get_peer_certificate(const void* ssl) {
+  auto& st = rt();
+  TlsLibSyms syms{};
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[Slot];
+  }
+  void* orig_x509 = syms.orig_wolfssl_get_peer_cert ? syms.orig_wolfssl_get_peer_cert(ssl) : nullptr;
+  if (ssl == nullptr || orig_x509 == nullptr ||
+      (syms.wolfssl_d2i_x509 == nullptr && syms.d2i_x509 == nullptr)) {
+    return orig_x509;
+  }
+
+  ShadowCertBundle bundle;
+  bool have_bundle = lookup_shadow_bundle_for_ssl(ssl, &bundle);
+  if (!have_bundle) {
+    std::vector<uint8_t> leaf_der;
+    if (extract_leaf_der_from_wolfssl_x509(syms, orig_x509, &leaf_der) &&
+        verify_and_extract_shadow_bundle(leaf_der.data(), leaf_der.size(), "", &bundle) &&
+        !bundle.upstream_certs.empty()) {
+      cache_shadow_bundle_for_ssl(ssl, bundle);
+      have_bundle = true;
+    }
+  }
+  if (have_bundle && !bundle.upstream_certs.empty()) {
+    const uint8_t* p = bundle.upstream_certs[0].data();
+    void* up_x509 = syms.wolfssl_d2i_x509
+                        ? syms.wolfssl_d2i_x509(
+                              nullptr, &p, static_cast<int>(bundle.upstream_certs[0].size()))
+                        : syms.d2i_x509(
+                              nullptr, &p, static_cast<long>(bundle.upstream_certs[0].size()));
+    if (up_x509 != nullptr) {
+      if (syms.wolfssl_x509_free != nullptr) syms.wolfssl_x509_free(orig_x509);
+      report_runtime_event(EventType::kNativeBypass, kDetailWolfSslBypass);
+      return up_x509;
+    }
+  }
+  return orig_x509;
+}
+
+template <size_t Slot>
+void proxy_wolfSSL_free(void* ssl) {
+  auto& st = rt();
+  FnSslFree orig = nullptr;
+  if (ssl != nullptr) {
+    st.verified_ssls.erase(ssl);
+    erase_shadow_bundle_for_ssl(ssl);
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    st.wolf_ssl_verify_cbs.erase(ssl);
+    orig = st.lib_slots[Slot].orig_wolfssl_free;
+  } else {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_wolfssl_free;
+  }
+  if (orig != nullptr) orig(ssl);
+}
+
+template <size_t Slot>
+void proxy_wolfSSL_CTX_free(void* ctx) {
+  auto& st = rt();
+  FnSslCtxFree orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    if (ctx != nullptr) {
+      st.wolf_ctx_verify_cbs.erase(ctx);
+    }
+    orig = st.lib_slots[Slot].orig_wolfssl_ctx_free;
+  }
+  if (orig != nullptr) orig(ctx);
+}
+
+// --- Slot dispatch helper for PLT registration ---
+
+template <typename Fn, Fn... Proxies, typename MemberPtr>
+void* resolve_slotted_proxy(void* orig_fn, MemberPtr member) {
+  static constexpr std::array<Fn, kMaxTlsLibSlots> kProxies = {Proxies...};
+  for (Fn p : kProxies) {
+    if (orig_fn == reinterpret_cast<void*>(p)) return nullptr;  // Already hooked
+  }
+  size_t slot = get_or_register_tls_slot(orig_fn);
+  if (slot >= kMaxTlsLibSlots) return nullptr;
+  {
+    std::lock_guard<std::mutex> lock(rt().tls_mu);
+    auto& field = rt().lib_slots[slot].*member;
+    if (field == nullptr) {
+      field = reinterpret_cast<Fn>(orig_fn);
+    }
+  }
+  return reinterpret_cast<void*>(kProxies[slot]);
+}
+
+#define MAKE_RESOLVER(Name, FnType, ProxyTpl, Field)                                               \
+  void* resolve_##Name(void* orig_fn, void*) {                                                     \
+    return resolve_slotted_proxy<FnType,                                                           \
+        &ProxyTpl<0>, &ProxyTpl<1>, &ProxyTpl<2>, &ProxyTpl<3>,                                    \
+        &ProxyTpl<4>, &ProxyTpl<5>, &ProxyTpl<6>, &ProxyTpl<7>,                                    \
+        &ProxyTpl<8>, &ProxyTpl<9>, &ProxyTpl<10>, &ProxyTpl<11>,                                  \
+        &ProxyTpl<12>, &ProxyTpl<13>, &ProxyTpl<14>, &ProxyTpl<15>>(orig_fn, &TlsLibSyms::Field);  \
+  }
+
+MAKE_RESOLVER(SSL_CTX_set_custom_verify, FnSslCtxSetCustomVerify, proxy_SSL_CTX_set_custom_verify, orig_ssl_ctx_set_custom_verify)
+MAKE_RESOLVER(SSL_set_custom_verify, FnSslSetCustomVerify, proxy_SSL_set_custom_verify, orig_ssl_set_custom_verify)
+MAKE_RESOLVER(SSL_CTX_set_verify, FnSslCtxSetVerify, proxy_SSL_CTX_set_verify, orig_ssl_ctx_set_verify)
+MAKE_RESOLVER(SSL_set_verify, FnSslSetVerify, proxy_SSL_set_verify, orig_ssl_set_verify)
+MAKE_RESOLVER(SSL_CTX_set_cert_verify_callback, FnSslCtxSetCertVerifyCb, proxy_SSL_CTX_set_cert_verify_callback, orig_ssl_ctx_set_cert_verify_cb)
+MAKE_RESOLVER(X509_verify_cert, FnX509VerifyCert, proxy_X509_verify_cert, orig_x509_verify_cert)
+MAKE_RESOLVER(SSL_get_verify_result, FnSslGetVerifyResult, proxy_SSL_get_verify_result, orig_ssl_get_verify_result)
+MAKE_RESOLVER(SSL_free, FnSslFree, proxy_SSL_free, orig_ssl_free)
+MAKE_RESOLVER(SSL_CTX_free, FnSslCtxFree, proxy_SSL_CTX_free, orig_ssl_ctx_free)
+MAKE_RESOLVER(SSL_get0_peer_certificates, FnSslGet0PeerCerts, proxy_SSL_get0_peer_certificates, orig_ssl_get0_peer_certs)
+MAKE_RESOLVER(SSL_get_peer_certificate, FnSslGetPeerCert, proxy_SSL_get_peer_certificate, orig_ssl_get_peer_cert)
+MAKE_RESOLVER(SSL_get1_peer_certificate, FnSslGetPeerCert, proxy_SSL_get1_peer_certificate, orig_ssl_get1_peer_cert)
+MAKE_RESOLVER(SSL_get0_peer_certificate, FnSslGetPeerCert, proxy_SSL_get0_peer_certificate, orig_ssl_get0_peer_cert)
+MAKE_RESOLVER(SSL_get_peer_cert_chain, FnSslGetPeerCertChain, proxy_SSL_get_peer_cert_chain, orig_ssl_get_peer_cert_chain)
+MAKE_RESOLVER(SSL_get0_verified_chain, FnSslGetPeerCertChain, proxy_SSL_get0_verified_chain, orig_ssl_get0_verified_chain)
+MAKE_RESOLVER(X509_STORE_CTX_get0_chain, FnX509StoreCtxGet0Chain, proxy_X509_STORE_CTX_get0_chain, orig_x509_store_ctx_get0_chain)
+MAKE_RESOLVER(mbedtls_x509_crt_verify, FnMbedtlsVerify, proxy_mbedtls_x509_crt_verify, orig_mbedtls_verify)
+MAKE_RESOLVER(mbedtls_x509_crt_verify_with_profile, FnMbedtlsVerifyWithProfile, proxy_mbedtls_x509_crt_verify_with_profile, orig_mbedtls_verify_with_profile)
+MAKE_RESOLVER(mbedtls_x509_crt_verify_restartable, FnMbedtlsVerifyRestartable, proxy_mbedtls_x509_crt_verify_restartable, orig_mbedtls_verify_restartable)
+MAKE_RESOLVER(mbedtls_ssl_get_peer_cert, FnMbedtlsSslGetPeerCert, proxy_mbedtls_ssl_get_peer_cert, orig_mbedtls_ssl_get_peer_cert)
+MAKE_RESOLVER(mbedtls_ssl_free, FnMbedtlsSslFree, proxy_mbedtls_ssl_free, orig_mbedtls_ssl_free)
+MAKE_RESOLVER(wolfSSL_CTX_set_verify, FnSslCtxSetVerify, proxy_wolfSSL_CTX_set_verify, orig_wolfssl_ctx_set_verify)
+MAKE_RESOLVER(wolfSSL_set_verify, FnSslSetVerify, proxy_wolfSSL_set_verify, orig_wolfssl_set_verify)
+MAKE_RESOLVER(wolfSSL_get_verify_result, FnSslGetVerifyResult, proxy_wolfSSL_get_verify_result, orig_wolfssl_get_verify_result)
+MAKE_RESOLVER(wolfSSL_get_peer_certificate, FnSslGetPeerCert, proxy_wolfSSL_get_peer_certificate, orig_wolfssl_get_peer_cert)
+MAKE_RESOLVER(wolfSSL_free, FnSslFree, proxy_wolfSSL_free, orig_wolfssl_free)
+MAKE_RESOLVER(wolfSSL_CTX_free, FnSslCtxFree, proxy_wolfSSL_CTX_free, orig_wolfssl_ctx_free)
+
+#undef MAKE_RESOLVER
+
+void apply_native_tls_plt_hooks() {
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.plt_mu);
+  static const std::vector<PltHookTarget> kTargets = {
+      // Group A: Handshake verification
+      {"SSL_CTX_set_custom_verify", &resolve_SSL_CTX_set_custom_verify, nullptr},
+      {"SSL_set_custom_verify", &resolve_SSL_set_custom_verify, nullptr},
+      {"SSL_CTX_set_verify", &resolve_SSL_CTX_set_verify, nullptr},
+      {"SSL_set_verify", &resolve_SSL_set_verify, nullptr},
+      {"SSL_CTX_set_cert_verify_callback", &resolve_SSL_CTX_set_cert_verify_callback, nullptr},
+      {"X509_verify_cert", &resolve_X509_verify_cert, nullptr},
+      {"SSL_get_verify_result", &resolve_SSL_get_verify_result, nullptr},
+      {"SSL_free", &resolve_SSL_free, nullptr},
+      {"SSL_CTX_free", &resolve_SSL_CTX_free, nullptr},
+      // Group B: Native post-handshake certificate replay
+      {"SSL_get0_peer_certificates", &resolve_SSL_get0_peer_certificates, nullptr},
+      {"SSL_get_peer_certificate", &resolve_SSL_get_peer_certificate, nullptr},
+      {"SSL_get1_peer_certificate", &resolve_SSL_get1_peer_certificate, nullptr},
+      {"SSL_get0_peer_certificate", &resolve_SSL_get0_peer_certificate, nullptr},
+      {"SSL_get_peer_cert_chain", &resolve_SSL_get_peer_cert_chain, nullptr},
+      {"SSL_get0_verified_chain", &resolve_SSL_get0_verified_chain, nullptr},
+      {"X509_STORE_CTX_get0_chain", &resolve_X509_STORE_CTX_get0_chain, nullptr},
+      // Group C: MbedTLS / WolfSSL
+      {"mbedtls_x509_crt_verify", &resolve_mbedtls_x509_crt_verify, nullptr},
+      {"mbedtls_x509_crt_verify_with_profile", &resolve_mbedtls_x509_crt_verify_with_profile, nullptr},
+      {"mbedtls_x509_crt_verify_restartable", &resolve_mbedtls_x509_crt_verify_restartable, nullptr},
+      {"mbedtls_ssl_get_peer_cert", &resolve_mbedtls_ssl_get_peer_cert, nullptr},
+      {"mbedtls_ssl_free", &resolve_mbedtls_ssl_free, nullptr},
+      {"wolfSSL_CTX_set_verify", &resolve_wolfSSL_CTX_set_verify, nullptr},
+      {"wolfSSL_set_verify", &resolve_wolfSSL_set_verify, nullptr},
+      {"wolfSSL_get_verify_result", &resolve_wolfSSL_get_verify_result, nullptr},
+      {"wolfSSL_get_peer_certificate", &resolve_wolfSSL_get_peer_certificate, nullptr},
+      {"wolfSSL_free", &resolve_wolfSSL_free, nullptr},
+      {"wolfSSL_CTX_free", &resolve_wolfSSL_CTX_free, nullptr},
+  };
+  apply_plt_hooks_incremental(kTargets, &st.plt_patched_bases, false);
+}
+
+void on_dlopen_new_library() {
+  auto& st = rt();
+  if (st.policy.enable_native()) {
+    apply_native_tls_plt_hooks();
+  }
+  if (st.policy.enable_java()) {
+    scan_and_hook_dynamic_conscrypt_jni();
+  }
+  if (st.policy.enable_static_tls()) {
+    scan_and_hook_static_boringssl();
+  }
+}
+
+void on_dlclose_library() {
+  auto& st = rt();
+  std::unordered_set<uintptr_t> live = collect_loaded_elf_bases();
+  {
+    std::lock_guard<std::mutex> lock(st.plt_mu);
+    for (auto it = st.plt_patched_bases.begin(); it != st.plt_patched_bases.end();) {
+      if (live.find(*it) == live.end()) {
+        it = st.plt_patched_bases.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  prune_unloaded_conscrypt_fbases(live);
+  prune_unloaded_static_tls_fbases(live);
+}
+
+}  // namespace
+
+void set_runtime_session_key(uint64_t session_mac_gen, const uint8_t key[32]) {
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.verifier_mu);
+  st.verifier.set_session_key(session_mac_gen, key);
+}
+
+void clear_runtime_session_key() {
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.verifier_mu);
+  st.verifier.clear_session_key();
+}
+
+void set_runtime_ca_identity(std::string ca_sha256, std::string ca_subject_hash) {
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.verifier_mu);
+  st.ca_sha256 = std::move(ca_sha256);
+  st.ca_subject_hash = std::move(ca_subject_hash);
+}
+
+std::string get_runtime_ca_sha256() {
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.verifier_mu);
+  return st.ca_sha256;
+}
+
+std::string get_runtime_ca_subject_hash() {
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.verifier_mu);
+  return st.ca_subject_hash;
+}
+
+bool query_live_capture_active() {
+  auto& st = rt();
+  int64_t now = steady_now_ms();
+  int64_t last = st.live_cached_at_ms.load(std::memory_order_acquire);
+  if (last != 0 && (now - last) < 3000) {
+    return st.live_cached_value.load(std::memory_order_relaxed);
+  }
+  std::lock_guard<std::mutex> lock(st.ipc_mu);
+  now = steady_now_ms();
+  last = st.live_cached_at_ms.load(std::memory_order_acquire);
+  if (last != 0 && (now - last) < 3000) {
+    return st.live_cached_value.load(std::memory_order_relaxed);
+  }
+  return query_companion_live_locked(st, now);
+}
+
+bool verify_and_extract_shadow_bundle(const uint8_t* leaf_der,
+                                      size_t leaf_len,
+                                      std::string_view expected_sni,
+                                      ShadowCertBundle* bundle_out,
+                                      VerifyResult* result_out) {
+  auto& st = rt();
+  int64_t now = wall_now_sec();
+  uint64_t ext_gen = 0;
+  VerifyResult vr = VerifyResult::kInvalidInput;
+  {
+    std::lock_guard<std::mutex> lock(st.verifier_mu);
+    vr = st.verifier.verify_leaf(leaf_der, leaf_len, expected_sni, now, bundle_out, &ext_gen);
+  }
+
+  // Hot-refresh session key on generation change or initial cold key without app restart.
+  if (vr == VerifyResult::kGenMismatch || (vr == VerifyResult::kKeyNotLoaded && ext_gen != 0)) {
+    maybe_hot_refresh_session_key();
+    std::lock_guard<std::mutex> lock(st.verifier_mu);
+    vr = st.verifier.verify_leaf(leaf_der, leaf_len, expected_sni, now, bundle_out, &ext_gen);
+  }
+
+  if (result_out != nullptr) *result_out = vr;
+  return vr == VerifyResult::kVerified;
+}
+
+void cache_shadow_bundle_for_ssl(const void* ssl, ShadowCertBundle bundle) {
+  if (ssl == nullptr) return;
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.bundle_mu);
+  auto it = st.ssl_bundles.find(ssl);
+  if (it != st.ssl_bundles.end()) {
+    free_cached_native_stacks(it->second);
+    it->second.bundle = std::move(bundle);
+    return;
+  }
+  while (st.ssl_bundles.size() >= kMaxTrackedPointers && !st.ssl_bundle_lru.empty()) {
+    const void* victim = st.ssl_bundle_lru.front();
+    st.ssl_bundle_lru.pop_front();
+    auto vit = st.ssl_bundles.find(victim);
+    if (vit != st.ssl_bundles.end()) {
+      free_cached_native_stacks(vit->second);
+      st.ssl_bundles.erase(vit);
+    }
+  }
+  CachedSslShadow entry;
+  entry.bundle = std::move(bundle);
+  st.ssl_bundles.emplace(ssl, std::move(entry));
+  st.ssl_bundle_lru.push_back(ssl);
+}
+
+bool lookup_shadow_bundle_for_ssl(const void* ssl, ShadowCertBundle* out) {
+  if (ssl == nullptr || out == nullptr) return false;
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.bundle_mu);
+  auto it = st.ssl_bundles.find(ssl);
+  if (it == st.ssl_bundles.end()) return false;
+  *out = it->second.bundle;
+  return true;
+}
+
+void erase_shadow_bundle_for_ssl(const void* ssl) {
+  if (ssl == nullptr) return;
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.bundle_mu);
+  auto it = st.ssl_bundles.find(ssl);
+  if (it != st.ssl_bundles.end()) {
+    free_cached_native_stacks(it->second);
+    st.ssl_bundles.erase(it);
+    if (st.ssl_bundle_lru.size() > kMaxTrackedPointers * 2) {
+      std::deque<const void*> compacted;
+      for (const void* p : st.ssl_bundle_lru) {
+        if (st.ssl_bundles.find(p) != st.ssl_bundles.end()) compacted.push_back(p);
+      }
+      st.ssl_bundle_lru = std::move(compacted);
+    }
+  }
+}
+
+void report_runtime_event(EventType type, uint32_t detail_code) {
+  auto& st = rt();
+  size_t idx = static_cast<size_t>(type);
+  if (idx == 0 || idx >= st.pending_events.size()) return;
+
+  bool need_spawn = false;
+  {
+    std::lock_guard<std::mutex> lock(st.event_mu);
+    st.pending_events[idx] += 1;
+    st.last_detail_code = detail_code;
+    if (!st.event_flush_scheduled.exchange(true, std::memory_order_acq_rel)) {
+      need_spawn = true;
+    }
+  }
+
+  if (need_spawn) {
+    std::thread([]() {
+      int64_t now = steady_now_ms();
+      int64_t last = 0;
+      {
+        std::lock_guard<std::mutex> lock(rt().event_mu);
+        last = rt().last_event_flush_ms;
+      }
+      int64_t wait_ms = (last == 0) ? 150 : std::max<int64_t>(0, 2000 - (now - last));
+      if (wait_ms > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+      }
+      flush_events_now();
+    }).detach();
+  }
+}
+
+int evaluate_leaf_der_for_java(const uint8_t* leaf_der,
+                               size_t leaf_len,
+                               std::string_view expected_sni) {
+  VerifyResult vr = VerifyResult::kInvalidInput;
+  if (evaluate_leaf_policy(leaf_der, leaf_len, expected_sni, nullptr, &vr)) {
+    return 1;
+  }
+  if (is_reject_telemetry_reason(vr)) {
+    report_runtime_event(EventType::kCaMismatchReject, static_cast<uint32_t>(vr));
+    return -1;
+  }
+  return 0;
+}
+
+InitOutcome install_native_hooks(RuntimePolicy policy) {
+  InitOutcome out;
+  out.java_status = LayerStatus::kDisabled;
+  auto& st = rt();
+  st.policy = std::move(policy);
+  st.live_cached_value.store(st.policy.initial_capture_active(), std::memory_order_relaxed);
+  st.live_cached_at_ms.store(steady_now_ms(), std::memory_order_release);
+
+  {
+    std::lock_guard<std::mutex> vlock(st.verifier_mu);
+    if (st.policy.has_mac_key) {
+      st.verifier.set_session_key(st.policy.session_mac_gen, st.policy.session_mac_key.data());
+    } else {
+      st.verifier.clear_session_key();
+    }
+    st.ca_sha256 = st.policy.ca_sha256;
+    st.ca_subject_hash = st.policy.ca_subject_hash;
+  }
+
+  if (st.policy.companion_fd < 0) {
+    st.companion_disconnected.store(true, std::memory_order_release);
+    LOGW("Started %s (pid=%d) without companion IPC socket; live sync and static TLS degraded",
+         st.policy.package_name.c_str(), st.policy.pid);
+  }
+
+  if (st.policy.enable_native()) {
+    apply_native_tls_plt_hooks();
+    out.native_status = LayerStatus::kOk;
+    LOGI("Installed Layer 1 Native PLT hooks (Groups A/B/C)");
+  } else {
+    out.native_status = LayerStatus::kDisabled;
+  }
+
+  if (st.policy.enable_java()) {
+    scan_and_hook_dynamic_conscrypt_jni();
+  }
+
+  if (st.policy.enable_static_tls()) {
+#if defined(__aarch64__) || defined(__x86_64__)
+    int hooked = scan_and_hook_static_boringssl();
+    out.static_tls_status = (hooked > 0) ? LayerStatus::kOk : LayerStatus::kPending;
+#else
+    out.static_tls_status = LayerStatus::kDegraded;
+#endif
+  } else {
+    out.static_tls_status = LayerStatus::kDisabled;
+  }
+
+  if (st.policy.enable_native() || st.policy.enable_static_tls() || st.policy.enable_java()) {
+    install_dl_monitor(&on_dlopen_new_library, &on_dlclose_library);
+  }
+
+  out.stage = "ok";
+  return out;
+}
+
+void send_init_report(const InitOutcome& outcome) {
+  auto& st = rt();
+  ReportInitReq req{};
+  req.pid = st.policy.pid;
+  req.generation = st.policy.generation;
+  req.native_status = static_cast<uint32_t>(outcome.native_status);
+  req.java_status = static_cast<uint32_t>(outcome.java_status);
+  req.static_tls_status = static_cast<uint32_t>(outcome.static_tls_status);
+  req.error_code = outcome.error_code;
+  copy_cstr(req.package_name, sizeof(req.package_name), st.policy.package_name.c_str());
+  copy_cstr(req.stage, sizeof(req.stage), outcome.stage.c_str());
+
+  std::lock_guard<std::mutex> lock(st.ipc_mu);
+  if (st.policy.companion_fd < 0) return;
+  if (!send_ipc_frame(st.policy.companion_fd, IpcOp::kReportInit, &req, sizeof(req))) {
+    close_companion_locked(st);
+  }
+}
+
+}  // namespace axiom

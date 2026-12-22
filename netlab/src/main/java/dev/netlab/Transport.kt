@@ -1,7 +1,9 @@
 package dev.netlab
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -10,10 +12,27 @@ import okio.Buffer
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -108,10 +127,12 @@ private fun Response.exchange(): Exchange {
         size > MAX_READ, type?.let { "${it.type}/${it.subtype}" }, changed)
 }
 
-class Transport(private val client: OkHttpClient = OkHttpClient.Builder()
-    .callTimeout(12, TimeUnit.SECONDS)
-    .connectTimeout(6, TimeUnit.SECONDS)
-    .build()
+class Transport(
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .callTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .build(),
+    private val probeSocketFactory: SSLSocketFactory? = null,
 ) {
     // Request and response breakpoints can each wait for 60 seconds.
     private val breakpointClient = client.newBuilder()
@@ -125,6 +146,141 @@ class Transport(private val client: OkHttpClient = OkHttpClient.Builder()
         .followRedirects(false).build()
     private val grpcClient = client.grpc()
     private val breakpointGrpcClient = breakpointClient.grpc()
+
+    private val observedSpkiPins = ConcurrentHashMap<String, Set<String>>()
+
+    private fun spkiPinBase64(cert: X509Certificate): String =
+        Base64.getEncoder().encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(cert.publicKey.encoded)
+        )
+
+    internal fun isAxiomMitmCert(cert: X509Certificate): Boolean {
+        if (cert.getExtensionValue(AXIOM_SHADOW_EXT_OID) != null) return true
+        val issuer = cert.issuerX500Principal?.name.orEmpty()
+        val subject = cert.subjectX500Principal?.name.orEmpty()
+        return AXIOM_CA_CN in issuer ||
+            AXIOM_CA_CN in subject ||
+            LEGACY_AXIOM_CA_CN in issuer ||
+            LEGACY_AXIOM_CA_CN in subject
+    }
+
+    internal suspend fun expectedPinsFor(host: String, port: Int): Set<String> {
+        val lower = host.lowercase()
+        if (lower == "pin.netlab.test") {
+            return setOf(REAL_TEST_SERVER_PIN, REAL_TEST_ROOT_PIN)
+        }
+        if (lower == "httpbin.org") {
+            // Stable Let's Encrypt roots: ISRG Root X2 (sent on wire by httpbin.org, valid until 2040)
+            // and ISRG Root X1 (trust anchor, valid until 2035). For deterministic 4-state acceptance,
+            // prefer the offline fixture tools/pin_origin.py (pin.netlab.test).
+            return setOf(ISRG_ROOT_X2_PIN, ISRG_ROOT_X1_PIN)
+        }
+        val key = "$lower:$port"
+        observedSpkiPins[key]?.let { return it }
+        val probed = withContext(Dispatchers.IO) { probeLivePins(host, port) }
+        if (probed.isNotEmpty()) {
+            observedSpkiPins[key] = probed
+            return probed
+        }
+        return setOf(REAL_TEST_SERVER_PIN)
+    }
+
+    private fun probeLivePins(host: String, port: Int): Set<String> = runCatching {
+        val factory = probeSocketFactory ?: (SSLSocketFactory.getDefault() as SSLSocketFactory)
+        Socket().use { raw ->
+            raw.connect(InetSocketAddress(host, port), 4_000)
+            (factory.createSocket(raw, host, port, true) as SSLSocket).use { sock ->
+                sock.soTimeout = 4_000
+                sock.startHandshake()
+                val certs = sock.session.peerCertificates.filterIsInstance<X509Certificate>()
+                // Never cache AxiomCap MITM certificates (with or without AxiomShadowExt).
+                if (certs.isEmpty() || certs.any(::isAxiomMitmCert)) {
+                    emptySet()
+                } else {
+                    certs.map(::spkiPinBase64).toSet()
+                }
+            }
+        }
+    }.getOrDefault(emptySet())
+
+    private fun defaultSystemTrustManager(): X509TrustManager {
+        val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        tmf.init(null as KeyStore?)
+        return tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+    }
+
+    private suspend fun pinningClient(base: OkHttpClient, mode: PinningMode, host: String, port: Int): OkHttpClient {
+        if (mode == PinningMode.NONE || mode == PinningMode.NETWORK_SECURITY_CONFIG) return base
+        val pins = expectedPinsFor(host, port)
+        return when (mode) {
+            PinningMode.NONE, PinningMode.NETWORK_SECURITY_CONFIG -> base
+            PinningMode.CUSTOM_TRUST_MANAGER -> {
+                val systemTm = defaultSystemTrustManager()
+                val pinningTm = object : X509TrustManager {
+                    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) =
+                        systemTm.checkClientTrusted(chain, authType)
+
+                    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                        systemTm.checkServerTrusted(chain, authType)
+                        val matched = chain.orEmpty().any { spkiPinBase64(it) in pins }
+                        if (!matched) {
+                            throw CertificateException("NetLab custom X509TrustManager SPKI pin mismatch for $host")
+                        }
+                    }
+
+                    override fun getAcceptedIssuers(): Array<X509Certificate> = systemTm.acceptedIssuers
+                }
+                val ctx = SSLContext.getInstance("TLS").apply {
+                    init(null, arrayOf(pinningTm), SecureRandom())
+                }
+                base.newBuilder()
+                    .sslSocketFactory(ctx.socketFactory, pinningTm)
+                    .build()
+            }
+            PinningMode.OKHTTP_PINNER -> {
+                val pinner = CertificatePinner.Builder().apply {
+                    for (pin in pins) add(host, "sha256/$pin")
+                }.build()
+                base.newBuilder().certificatePinner(pinner).build()
+            }
+            PinningMode.CUSTOM_HOSTNAME_VERIFIER -> {
+                val defaultHv = HttpsURLConnection.getDefaultHostnameVerifier()
+                val hv = HostnameVerifier { hostname, session ->
+                    if (!defaultHv.verify(hostname, session)) return@HostnameVerifier false
+                    val peerCerts = runCatching { session.peerCertificates }.getOrNull().orEmpty()
+                    peerCerts.filterIsInstance<X509Certificate>().any { spkiPinBase64(it) in pins }
+                }
+                base.newBuilder().hostnameVerifier(hv).build()
+            }
+            PinningMode.OKHTTP_INTERCEPTOR -> {
+                base.newBuilder()
+                    .addNetworkInterceptor { chain ->
+                        val response = chain.proceed(chain.request())
+                        val peerCerts = response.handshake?.peerCertificates.orEmpty()
+                            .filterIsInstance<X509Certificate>()
+                        val matched = peerCerts.any { spkiPinBase64(it) in pins }
+                        if (!matched) {
+                            response.close()
+                            throw SSLPeerUnverifiedException(
+                                "NetLab OkHttp Interceptor SPKI pin mismatch for $host"
+                            )
+                        }
+                        response
+                    }
+                    .build()
+            }
+        }
+    }
+
+    companion object {
+        const val REAL_TEST_SERVER_PIN = "RlyxzhkE2utulq8oH22o4drFsK/jI/PUnaCe9wGNHNE="
+        const val REAL_TEST_ROOT_PIN = "iI8Uk8hkfhVX7+8UdgCUkdLMIppiTnO7tyw0O1vUq90="
+        const val ISRG_ROOT_X2_PIN = "diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI="
+        const val ISRG_ROOT_X1_PIN = "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M="
+        internal const val AXIOM_SHADOW_EXT_OID = "1.3.6.1.3.4158.1"
+        internal const val AXIOM_CA_CN = "CN=AxiomCapCa"
+        internal const val LEGACY_AXIOM_CA_CN = "CN=AxiomCap Debug CA"
+    }
 
     suspend fun send(sample: Sample, batchId: String? = null): Record {
         val id = UUID.randomUUID().toString().take(8)
@@ -149,6 +305,10 @@ class Transport(private val client: OkHttpClient = OkHttpClient.Builder()
                     when {
                         sample.socket -> websocket(request)
                         sample.h2c -> http(request, if (sample.waitForBreakpoints) breakpointGrpcClient else grpcClient)
+                        sample.pinning != PinningMode.NONE -> {
+                            val base = if (sample.waitForBreakpoints) breakpointClient else client
+                            http(request, pinningClient(base, sample.pinning, request.url.host, request.url.port))
+                        }
                         sample.waitForBreakpoints -> http(request, breakpointClient)
                         else -> http(request, client)
                     }

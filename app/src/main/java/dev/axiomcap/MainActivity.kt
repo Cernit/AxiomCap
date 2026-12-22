@@ -53,7 +53,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        lifecycleScope.launch { app.refreshCertificate() }
+        lifecycleScope.launch {
+            app.refreshCertificate()
+            if (app.unpin.config.enabled) {
+                val targetPkgs = app.unpin.config.effectiveApps(app.methodSetup.apps).packages
+                app.unpin.probeStatus(targetPkgs)
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

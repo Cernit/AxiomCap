@@ -20,7 +20,9 @@ import java.util.zip.ZipOutputStream
 
 private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
-private fun ByteArray.sha256() = MessageDigest.getInstance("SHA-256").digest(this).hex()
+private fun ByteArray.sha256Bytes() = MessageDigest.getInstance("SHA-256").digest(this)
+
+private fun ByteArray.sha256() = sha256Bytes().hex()
 
 internal enum class CaLocation(val title: String) {
     SYSTEM("已安装到系统证书库"),
@@ -31,7 +33,7 @@ internal enum class CaLocation(val title: String) {
     UNKNOWN("无法读取设备证书库"),
 }
 
-internal data class CertificateStatus(val ca: DebugCa?, val location: CaLocation) {
+internal data class CertificateStatus(val ca: AxiomCapCa?, val location: CaLocation) {
     val installed
         get() =
             location == CaLocation.SYSTEM ||
@@ -56,7 +58,7 @@ internal data class CertificateStatus(val ca: DebugCa?, val location: CaLocation
     companion object {
         fun read(): CertificateStatus =
             try {
-                val ca = DebugCa.load()
+                val ca = AxiomCapCa.load()
                 CertificateStatus(ca, ca?.deviceLocation() ?: CaLocation.ABSENT)
             } catch (_: Exception) {
                 CertificateStatus(null, CaLocation.UNKNOWN)
@@ -64,12 +66,15 @@ internal data class CertificateStatus(val ca: DebugCa?, val location: CaLocation
     }
 }
 
-internal class DebugCa(val certificate: X509Certificate) {
+internal class AxiomCapCa(val certificate: X509Certificate) {
     val fingerprint = certificate.encoded.sha256()
 
     // Older exports covered 30 days plus one hour of clock skew.
     val legacyLifetime =
         certificate.notAfter.time - certificate.notBefore.time <= TimeUnit.DAYS.toMillis(31)
+
+    // Older exports used CN=AxiomCap Debug CA before renaming to AxiomCapCa.
+    val legacySubject = certificate.subjectX500Principal.name != EXPECTED_SUBJECT
 
     // Android's X509_NAME_hash_old is the low 32 bits of MD5 in little-endian
     // order. It is a file index only, never evidence that a CA matches.
@@ -124,7 +129,8 @@ internal class DebugCa(val certificate: X509Certificate) {
         return "-----BEGIN CERTIFICATE-----\n$body\n-----END CERTIFICATE-----\n".toByteArray()
     }
 
-    fun module(context: Context): ByteArray {
+    // Builds the standalone system CA Magisk/KernelSU/APatch module (no Zygisk payload).
+    fun caModule(context: Context): ByteArray {
         certificate.checkValidity()
         val description =
             context
@@ -133,15 +139,15 @@ internal class DebugCa(val certificate: X509Certificate) {
                 .trim()
         val props =
             """
-            id=axiomcap_ca
-            name=AxiomCap HTTPS CA
-            version=1.0
-            versionCode=1
+            id=$CA_MODULE_ID
+            name=AxiomCap CA
+            version=$CA_MODULE_VERSION
+            versionCode=$CA_MODULE_VERSION_CODE
             author=AxiomCap
             description=$description
         """
                 .trimIndent() + "\n"
-        val script = context.assets.open("ca/install-ca.sh").use { it.readBytes() }
+        val installScript = context.assets.open("ca/install-ca.sh").use { it.readBytes() }
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
             fun add(name: String, bytes: ByteArray) {
@@ -151,50 +157,78 @@ internal class DebugCa(val certificate: X509Certificate) {
             }
             add("module.prop", props.toByteArray(Charsets.UTF_8))
             add("ca/$subjectHash.0", pem())
-            add("post-fs-data.sh", script)
-            add("service.sh", script)
+            add("post-fs-data.sh", installScript)
+            add("service.sh", installScript)
         }
         return output.toByteArray()
     }
 
     companion object {
+        const val CA_MODULE_ID = "axiomcap_ca"
+        const val CA_MODULE_VERSION = "1.0.0"
+        const val CA_MODULE_VERSION_CODE = 100
+        const val EXPECTED_SUBJECT = "CN=AxiomCapCa"
         private const val STORE = "AndroidKeyStore"
-        private const val ALIAS = "dev.axiomcap.debug.ca"
+        private const val DEFAULT_ALIAS = "dev.axiomcap.ca"
+        private const val DEFAULT_LEGACY_ALIAS = "dev.axiomcap.debug.ca"
+
+        @Volatile private var alias = DEFAULT_ALIAS
+        @Volatile private var legacyAlias = DEFAULT_LEGACY_ALIAS
+        @Volatile private var issuingPair: KeyPair? = null
 
         private fun store() = KeyStore.getInstance(STORE).apply { load(null) }
 
-        private fun KeyStore.currentCa() =
-            (getCertificate(ALIAS) as? X509Certificate)
-                ?.takeIf { it.basicConstraints >= 0 }
-                ?.let(::DebugCa)
-
-        @Synchronized fun load(): DebugCa? = store().currentCa()
-
-        // Only an explicit export may create or renew the device's debug CA.
         @Synchronized
-        fun <T> export(write: (DebugCa) -> T): T {
+        internal fun <T> withAliasesForTest(alias: String, legacyAlias: String, block: () -> T): T {
+            val prevAlias = this.alias
+            val prevLegacyAlias = this.legacyAlias
+            this.alias = alias
+            this.legacyAlias = legacyAlias
+            return try {
+                block()
+            } finally {
+                this.alias = prevAlias
+                this.legacyAlias = prevLegacyAlias
+            }
+        }
+
+        private fun KeyStore.caAt(alias: String) =
+            (getCertificate(alias) as? X509Certificate)
+                ?.takeIf { it.basicConstraints >= 0 }
+                ?.let(::AxiomCapCa)
+
+        @Synchronized
+        fun load(): AxiomCapCa? {
             val keys = store()
-            val current = keys.currentCa()
+            return keys.caAt(alias) ?: keys.caAt(legacyAlias)
+        }
+
+        // Only an explicit export may create or renew the device's AxiomCapCa.
+        @Synchronized
+        fun <T> export(write: (AxiomCapCa) -> T): T {
+            val keys = store()
+            val targetAlias = alias
+            val current = keys.caAt(targetAlias)
             val cert = current?.certificate
             val pair =
                 if (cert != null && cert.notAfter.time > System.currentTimeMillis()) {
                     cert.checkValidity()
-                    if (!current.legacyLifetime) return write(current)
+                    if (!current.legacyLifetime && !current.legacySubject) return write(current)
                     // Keep the signing key so an active session can finish.
-                    KeyPair(cert.publicKey, keys.getKey(ALIAS, null) as PrivateKey)
-                } else generateKeyPair()
+                    KeyPair(cert.publicKey, keys.getKey(targetAlias, null) as PrivateKey)
+                } else generateKeyPair(targetAlias)
 
             val ca = issue(pair)
-            // A failed write must leave a working legacy certificate in place.
+            // A failed write must leave any previously working certificate in place.
             val result = write(ca)
-            keys.setKeyEntry(ALIAS, pair.private, null, arrayOf(ca.certificate))
+            keys.setKeyEntry(targetAlias, pair.private, null, arrayOf(ca.certificate))
             return result
         }
 
-        private fun generateKeyPair(): KeyPair {
+        private fun generateKeyPair(targetAlias: String): KeyPair {
             val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, STORE)
             generator.initialize(
-                KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
+                KeyGenParameterSpec.Builder(targetAlias, KeyProperties.PURPOSE_SIGN)
                     .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                     .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
                     .build()
@@ -202,22 +236,44 @@ internal class DebugCa(val certificate: X509Certificate) {
             return generator.generateKeyPair()
         }
 
-        private fun issue(pair: KeyPair): DebugCa {
-            val publicKey = Base64.getEncoder().encodeToString(pair.public.encoded)
-            val der =
-                Base64.getDecoder()
-                    .decode(Bridge.invoke("cert", "Data" to publicKey).getString("DER"))
-            val cert =
-                CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream())
-                    as X509Certificate
-            cert.verify(pair.public)
-            check(cert.basicConstraints >= 0) { "HTTPS 抓包证书无效" }
-            return DebugCa(cert)
+        private fun issue(pair: KeyPair): AxiomCapCa {
+            issuingPair = pair
+            return try {
+                val publicKey = Base64.getEncoder().encodeToString(pair.public.encoded)
+                val der =
+                    Base64.getDecoder()
+                        .decode(Bridge.invoke("cert", "Data" to publicKey).getString("DER"))
+                val cert =
+                    CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream())
+                        as X509Certificate
+                cert.verify(pair.public)
+                check(cert.basicConstraints >= 0) { "HTTPS 抓包证书无效" }
+                AxiomCapCa(cert)
+            } finally {
+                issuingPair = null
+            }
         }
 
-        fun signDigest(digest: ByteArray): ByteArray {
-            require(digest.size == 32)
-            val key = store().getKey(ALIAS, null) as PrivateKey
+        private fun signingKey(publicKeyHash: ByteArray): PrivateKey {
+            issuingPair?.let { pair ->
+                if (pair.public.encoded.sha256Bytes().contentEquals(publicKeyHash)) {
+                    return pair.private
+                }
+            }
+            val keys = store()
+            for (candidate in listOf(alias, legacyAlias)) {
+                val ca = keys.caAt(candidate) ?: continue
+                if (ca.certificate.publicKey.encoded.sha256Bytes().contentEquals(publicKeyHash)) {
+                    val key = keys.getKey(candidate, null) as? PrivateKey
+                    if (key != null) return key
+                }
+            }
+            error("HTTPS 抓包证书签名不可用")
+        }
+
+        fun signDigest(publicKeyHash: ByteArray, digest: ByteArray): ByteArray {
+            require(publicKeyHash.size == 32 && digest.size == 32)
+            val key = signingKey(publicKeyHash)
             return Signature.getInstance("NONEwithECDSA").run {
                 initSign(key)
                 update(digest)

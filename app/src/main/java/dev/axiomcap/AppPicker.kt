@@ -27,9 +27,22 @@ private data class Choice(val name: String, val id: String, val uid: Int) {
 @Composable
 fun CaptureTargetPicker(app: CapApp, close: () -> Unit) {
     val initial = app.setup.apps
-    AppPickerSheet(app, initial.mode, initial.packages, "选择目标应用", true, close) { mode, ids ->
+    AppPickerSheet(app, initial.mode, initial.packages, "选择目标应用", true, false, close) { mode, ids ->
         val apps = CaptureApps(mode, ids)
         if (!app.debug && !app.busy && apps != app.setup.apps) app.configure(app.setup.copy(apps = apps))
+        close()
+    }
+}
+
+@Composable
+internal fun UnpinTargetPicker(
+    app: CapApp,
+    initial: CaptureApps,
+    close: () -> Unit,
+    pick: (CaptureApps) -> Unit,
+) {
+    AppPickerSheet(app, initial.mode, initial.packages, "自定义绕过范围", true, true, close) { mode, ids ->
+        pick(CaptureApps(mode, ids))
         close()
     }
 }
@@ -41,7 +54,7 @@ fun AppPicker(
 ) {
     val mode = if (initial.isEmpty()) AppMode.ALL else AppMode.INCLUDE
     val initialIds = if (initial.isEmpty()) emptySet() else setOf(initial)
-    AppPickerSheet(app, mode, initialIds, title, false, close) { _, ids ->
+    AppPickerSheet(app, mode, initialIds, title, false, true, close) { _, ids ->
         pick(ids.singleOrNull().orEmpty())
     }
 }
@@ -50,7 +63,7 @@ fun AppPicker(
 @Composable
 private fun AppPickerSheet(
     app: CapApp, initialMode: AppMode, initial: Set<String>, title: String, multiple: Boolean,
-    close: () -> Unit, pick: (AppMode, Set<String>) -> Unit,
+    allowDuringCapture: Boolean, close: () -> Unit, pick: (AppMode, Set<String>) -> Unit,
 ) {
     var mode by rememberSaveable { mutableStateOf(initialMode) }
     var selected by rememberSaveable { mutableStateOf(initial.toList()) }
@@ -109,7 +122,7 @@ private fun AppPickerSheet(
         modifier = Modifier.fillMaxHeight(if (window.width > window.height) 1f else 0.9f),
         headerAction = { if (inlineActions) Box(Modifier.weight(1.7f)) { actions() } },
         footer = {
-            Footer("确认选择", "取消", close, ready && (!multiple || !app.busy && !app.debug)) {
+            Footer("确认选择", "取消", close, ready && (allowDuringCapture || !multiple || !app.busy && !app.debug)) {
                 pick(mode, if (all) emptySet() else members)
             }
         },

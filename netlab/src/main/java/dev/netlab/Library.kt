@@ -194,6 +194,7 @@ private fun Scene.description(target: Target) = when (this) {
     Scene.Transfer -> if (target.echo) "4 种压缩、大文件上传与限速" else "Gzip、二进制下载与 2 秒延迟"
     Scene.Cache -> if (target.echo) "304 缓存命中、206 分段和重定向" else "302 重定向、204、404 和 500"
     Scene.DNS -> "DoH 的 GET 和 POST 编码对照"
+    Scene.Pinning -> "NSC <pin-set>、自定义 TrustManager 与 OkHttp 固定"
     Scene.Acceptance, Scene.Custom -> ""
 }
 

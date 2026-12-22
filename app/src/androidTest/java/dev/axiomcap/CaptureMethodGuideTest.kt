@@ -45,7 +45,7 @@ class CaptureMethodGuideTest {
             ui.onNodeWithText("开始抓包").assertDoesNotExist()
             checkCell("IPv6 TCP，Root 透明代理，启动检测")
             checkCell("抓包 CA，eBPF 旁路，无需")
-            checkCell("证书固定，本地 VPN，可能失败")
+            checkCell("证书固定，本地 VPN，配模块支持")
             checkCell("HTTP/3，eBPF 旁路，不支持")
             checkCell("断点与改包，eBPF 旁路，不支持")
             checkCell("独立重放，eBPF 旁路，支持")

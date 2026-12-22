@@ -117,6 +117,13 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
     val tls = rows.filter { it.has("TLSReason") }
     val handshake = tls.count { it.str("TLSReason") == "handshake" }
     val incomplete = rows.filter { it.optBoolean("Partial") }
+    val unpin = app.unpin
+    val effectiveUnpinApps = unpin.config.effectiveApps(setup.apps)
+    LaunchedEffect(session, handshake) {
+        if (current && setup.capabilities.controlsTraffic && (unpin.config.enabled || handshake > 0)) {
+            unpin.probeStatus(effectiveUnpinApps.packages)
+        }
+    }
     fun preview(group: List<Json>) {
         val refs = group.map { PreviewRef(it.str("ID"), initialTab = 0) }
         if (refs.isNotEmpty()) app.previewInOrder(refs.first(), refs)
@@ -142,6 +149,101 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
                     Note("请在目标应用新建连接，检查抓包目标和网络状态。缓存命中、已有长连接或未覆盖的协议可能不会产生新记录。", true)
                 if (current && app.dropped > 0) Note("内存已移出本会话 ${app.dropped} 条记录。", true)
                 if (app.filteredRows.size < loaded.size) Note("当前列表条件隐藏了 ${loaded.size - app.filteredRows.size} 条记录。")
+            }
+            if (current && setup.capabilities.controlsTraffic) {
+                val uStatus = unpin.status
+                val tripped = uStatus?.trippedBreakers.orEmpty()
+                val stalePkgs = uStatus?.staleRunningPackages(
+                    effectiveUnpinApps.packages,
+                    maxOf(unpin.config.generation, uStatus.configGeneration),
+                    unpin.config.enabled,
+                ).orEmpty()
+                val hasPinningContext = handshake > 0 || (uStatus != null &&
+                    (uStatus.totalBypassHits > 0 || tripped.isNotEmpty() || uStatus.totalFlutterMiss > 0 || uStatus.javaDegraded))
+                if (hasPinningContext) item {
+                    Section("证书固定绕过诊断")
+                    if (uStatus != null && uStatus.totalBypassHits > 0) {
+                        Metrics(
+                            "底层放行" to uStatus.totalNativeBypass.toString(),
+                            "静态 TLS 放行" to uStatus.totalFlutterBypass.toString(),
+                            "应用层放行" to uStatus.totalJavaBypass.toString(),
+                        )
+                    }
+                    when {
+                        tripped.isNotEmpty() -> {
+                            val first = tripped.first()
+                            Notice(
+                                text = "目标应用 ${first.pkg} 已自动熔断（${first.reasonLabel}），本次未注入绕过。",
+                                tone = Tone.RED,
+                                icon = Glyph.ShieldAlert,
+                            )
+                            InfoRow("重置熔断并重试", first.pkg, color = Active) {
+                                app.work {
+                                    unpin.resetBreaker(first.pkg)
+                                    unpin.probeStatus(effectiveUnpinApps.packages)
+                                }
+                            }
+                        }
+                        handshake > 0 && (!unpin.config.enabled || uStatus?.state != UnpinModuleState.READY) -> {
+                            val detail = if (uStatus?.state == UnpinModuleState.PROBE_FAILED && uStatus.error.isNotBlank()) {
+                                "检测到 $handshake 次握手失败，且绕过模块状态检测失败（${uStatus.error}）。请在「HTTPS 解析」检查 Root 授权并重新检测。"
+                            } else {
+                                "检测到 $handshake 次握手失败。若目标应用使用了证书固定，请在「HTTPS 解析」安装独立的证书固定绕过 Zygisk 模块并开启绕过。"
+                            }
+                            Notice(
+                                text = detail,
+                                tone = Tone.GOLD,
+                                icon = Glyph.ShieldAlert,
+                                click = { certificates = true },
+                            )
+                        }
+                        handshake > 0 && stalePkgs.isNotEmpty() -> {
+                            val pkg = stalePkgs.first()
+                            Notice(
+                                text = "目标应用 $pkg 在开启绕过前已启动，尚未加载最新配置。请重启目标应用后重连。",
+                                tone = Tone.GOLD,
+                                icon = Glyph.ListRestart,
+                            )
+                            InfoRow("重启目标应用", pkg, color = Active) {
+                                app.work {
+                                    val r = unpin.restartApp(pkg)
+                                    if (r.isSuccess) app.message = "已停止 $pkg，请重新打开测试"
+                                    unpin.probeStatus(effectiveUnpinApps.packages)
+                                }
+                            }
+                        }
+                        handshake > 0 && uStatus != null && uStatus.javaDegraded -> {
+                            Notice(
+                                text = "当前系统仅启用底层绕过，应用层暂不可用。目标应用若使用 OkHttp CertificatePinner 或自定义 TrustManager，握手后可能被拒绝。",
+                                tone = Tone.GOLD,
+                                icon = Glyph.ShieldAlert,
+                                click = { certificates = true },
+                            )
+                        }
+                        handshake > 0 && uStatus != null && (uStatus.totalNativeBypass > 0 || uStatus.totalFlutterBypass > 0) -> {
+                            val detail = if (!unpin.config.enableJava) {
+                                "底层校验已通过放行，但握手后仍断连。请在「HTTPS 解析」高级选项中开启「应用层绕过」以覆盖 OkHttp CertificatePinner。"
+                            } else {
+                                "底层校验已通过放行，但握手后仍断连。目标应用可能存在自定义应用层固定、强混淆或自研加密库。"
+                            }
+                            Notice(
+                                text = detail,
+                                tone = Tone.GOLD,
+                                icon = Glyph.ShieldAlert,
+                                click = { certificates = true },
+                            )
+                        }
+                    }
+                    if (uStatus != null && uStatus.javaDegraded && handshake == 0) {
+                        Note("当前系统仅启用底层绕过，应用层暂不可用。", true)
+                    }
+                    if (uStatus != null && uStatus.totalFlutterMiss > 0) {
+                        Note("检测到静态 BoringSSL（如 libflutter.so）特征未唯一匹配，已自动跳过打补丁以防闪退。可在「HTTPS 解析」查看模块状态。", true)
+                    }
+                    if (uStatus != null && uStatus.totalCaMismatch > 0) {
+                        Note("已按本机证书绑定策略拒绝 ${uStatus.totalCaMismatch} 次非 AxiomCap 签发证书的放行请求。")
+                    }
+                }
             }
             items(reasons.keys.toList()) { key ->
                 val group = tls.filter { it.str("TLSReason") == key }

@@ -17,7 +17,11 @@ class CatalogTest {
 
     @Test fun presetsOnlySendToTheirAdvertisedServices() {
         val public = samples(Target.Public)
-        assertEquals(26, public.size)
+        assertEquals(31, public.size)
+        assertEquals(5, public.count { it.scene == Scene.Pinning })
+        val publicNsc = public.filterIsInstance<HttpSample>().single { it.pinning == PinningMode.NETWORK_SECURITY_CONFIG }
+        assertTrue(publicNsc.hint.contains("pin.netlab.test"))
+        assertTrue(publicNsc.hint.contains("tools/pin_origin.py"))
         assertEquals(53, local.size)
         assertEquals(10, local.groupBy { it.scene }.size)
         assertEquals(setOf(8765, 8766, 8767), local.map { URI(it.url).port }.toSet())
@@ -27,7 +31,9 @@ class CatalogTest {
 
         val custom = Target("https://example.test:9010/lab/", "")
         val fixtures = samples(custom.copy(echo = true))
-        assertTrue(fixtures.all { it.url.startsWith(custom.base) })
+        val nonNsc = fixtures.filterNot { it is HttpSample && it.pinning == PinningMode.NETWORK_SECURITY_CONFIG }
+        assertTrue(nonNsc.all { it.url.startsWith(custom.base) })
+        assertTrue(fixtures.any { it is HttpSample && it.pinning == PinningMode.NETWORK_SECURITY_CONFIG && URI(it.url).host == "pin.netlab.test" })
         assertTrue(fixtures.all { it is HttpSample && !it.h2c && !it.socket })
         assertTrue(samples(custom).none { it.url.contains("/checks/") || it.url.contains("/v2/") })
         assertThrows(IllegalArgumentException::class.java) { samples(Target.Public.copy(echo = true)) }

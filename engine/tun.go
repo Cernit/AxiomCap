@@ -20,7 +20,7 @@ import (
 
 type ownerLookup func(int, string, int, string, int) string
 
-func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLookup, ca *debugCA) error {
+func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLookup, ca *axiomCapCA) error {
 	c, _, _ := e.config()
 	source := "本地 VPN"
 	transports := []stack.TransportProtocolFactory{udp.NewProtocol}

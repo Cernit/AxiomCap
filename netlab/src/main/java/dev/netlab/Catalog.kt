@@ -36,6 +36,7 @@ private class Group(val target: Target, val scene: Scene, val output: MutableLis
     fun http(
         title: String, method: String, path: String, hint: String, body: RequestBody? = null,
         status: Int = 200, type: String? = null, h2c: Boolean = false,
+        pinning: PinningMode = PinningMode.NONE,
         configure: Request.Builder.() -> Unit = {},
     ) {
         val request = Request.Builder().url(target.base.trimEnd('/') + path).method(method, body)
@@ -43,7 +44,7 @@ private class Group(val target: Target, val scene: Scene, val output: MutableLis
         val acceptance = target == Target.Acceptance
         output.add(HttpSample(title, request, waitForBreakpoints = acceptance, scene = scene, hint = hint,
             expectedCode = status.takeIf { target.echo || acceptance },
-            expectedType = type.takeIf { target.echo || acceptance }, h2c = h2c))
+            expectedType = type.takeIf { target.echo || acceptance }, h2c = h2c, pinning = pinning))
     }
 }
 
@@ -105,6 +106,7 @@ fun samples(target: Target): List<Sample> = buildList {
         http("服务错误 · 500", "GET", "/status/500", "在异常筛选中定位服务端错误。", status = 500)
     }
     if (target.echo) group(Scene.DNS) { dns() }
+    if (target.base.startsWith("https://")) group(Scene.Pinning) { pinning() }
 }
 
 private fun Group.basic() {
@@ -263,4 +265,52 @@ private fun Group.dns() {
         "对照 Base64URL 查询参数和二进制应答。服务端不会发起外部解析。", type = media) {
         header("Accept", media)
     }
+}
+
+private fun Group.pinning() {
+    val nscHint = if (target == Target.Public) {
+        "network_security_config.xml 的 <pin-set> 仅绑定 pin.netlab.test；当前公共目标（httpbin.org）不会触发 NSC 固定，测试 NSC 固定请切至离线夹具 https://pin.netlab.test:<port>（tools/pin_origin.py）。"
+    } else {
+        "使用 network_security_config.xml 的真实 <pin-set>（host: pin.netlab.test），直连与开启绕过后均应返回 200（推荐配合 tools/pin_origin.py 验收）。"
+    }
+    http(
+        "NSC <pin-set> · 系统证书固定",
+        "GET",
+        "/get?pin=nsc",
+        nscHint,
+        pinning = PinningMode.NETWORK_SECURITY_CONFIG,
+    ) {
+        if (target != Target.Public) {
+            url(target.base.toHttpUrl().newBuilder().host("pin.netlab.test").encodedPath("/get")
+                .addQueryParameter("pin", "nsc").build())
+        }
+    }
+    http(
+        "自定义 X509TrustManager · 真实 SPKI 固定",
+        "GET",
+        "/get?pin=trustmanager",
+        "自定义 X509TrustManager 校验真实目标 SPKI 哈希；仅代理时拒绝，开启绕过后经上游链回放/Provider 返回 200（推荐使用 tools/pin_origin.py 离线夹具做四态验收）。",
+        pinning = PinningMode.CUSTOM_TRUST_MANAGER,
+    )
+    http(
+        "OkHttp CertificatePinner · 真实 SPKI 固定",
+        "GET",
+        "/get?pin=okhttp",
+        "OkHttp CertificatePinner 固定真实目标 SPKI；开启绕过后经 Conscrypt 上游证书链回放返回 200。",
+        pinning = PinningMode.OKHTTP_PINNER,
+    )
+    http(
+        "自定义 HostnameVerifier · 握手后校验",
+        "GET",
+        "/get?pin=hostname",
+        "自定义 HostnameVerifier 读取 SSLSession.peerCertificates 校验真实 SPKI；经上游链回放返回 200。",
+        pinning = PinningMode.CUSTOM_HOSTNAME_VERIFIER,
+    )
+    http(
+        "OkHttp Interceptor · 响应后 SPKI 校验",
+        "GET",
+        "/get?pin=interceptor",
+        "模拟混淆/自研应用层固定：在 OkHttp Interceptor 中校验 response.handshake.peerCertificates 的真实 SPKI。",
+        pinning = PinningMode.OKHTTP_INTERCEPTOR,
+    )
 }

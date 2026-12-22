@@ -41,7 +41,7 @@ func (e *Engine) listenTProxy() (net.Listener, net.Listener, error) {
 	return ln4, ln6, nil
 }
 
-func (e *Engine) connectTProxy(ctx context.Context, ln4, ln6 net.Listener, owner ownerLookup, ca *debugCA) (int, int) {
+func (e *Engine) connectTProxy(ctx context.Context, ln4, ln6 net.Listener, owner ownerLookup, ca *axiomCapCA) (int, int) {
 	traffic := e.counters()
 	port4 := ln4.Addr().(*net.TCPAddr).Port
 	port6 := 0
@@ -84,7 +84,7 @@ func (e *Engine) connectTProxy(ctx context.Context, ln4, ln6 net.Listener, owner
 	return port4, port6
 }
 
-func (e *Engine) handleTProxyConn(ctx context.Context, conn net.Conn, listenPort int, traffic *trafficCounters, owner ownerLookup, ca *debugCA) {
+func (e *Engine) handleTProxyConn(ctx context.Context, conn net.Conn, listenPort int, traffic *trafficCounters, owner ownerLookup, ca *axiomCapCA) {
 	tc, ok := conn.(*net.TCPConn)
 	if !ok {
 		_ = conn.Close()

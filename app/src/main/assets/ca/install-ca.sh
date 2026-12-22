@@ -1,7 +1,10 @@
 #!/system/bin/sh
-# Magisk / KernelSU boot script. Use the active store on each boot so that
-# Conscrypt updates and other roots are retained. Never write to the store.
+# Magisk / KernelSU / APatch boot script (used as post-fs-data.sh and service.sh).
+# Installs AxiomCapCa into the active system/APEX CA store so Conscrypt updates
+# and other roots are retained. Never writes to the underlying store.
 set -eu
+umask 077
+
 MODDIR=${0%/*}
 set -- "$MODDIR"/ca/*.0
 [ "$#" -eq 1 ] && [ -s "$1" ] || exit 1
@@ -29,7 +32,7 @@ done
 dir_label=$(/system/bin/ls -Zd "$store")
 file_label=$(/system/bin/ls -Z "$1")
 stage=$(mktemp -d "$MODDIR/.cacerts.XXXXXX")
-trap '/system/bin/umount "$stage" 2>/dev/null || true; rmdir "$stage"' EXIT
+trap '/system/bin/umount "$stage" 2>/dev/null || true; rmdir "$stage" 2>/dev/null || true' EXIT
 /system/bin/mount -t tmpfs -o mode=0755,nosuid,nodev,noexec tmpfs "$stage"
 cp "$store"/* "$stage/"
 cp "$cert" "$stage/$hash.$index"
@@ -40,3 +43,7 @@ chmod 0644 "$stage"/*
 /system/bin/chcon "${file_label%% *}" "$stage"/*
 /system/bin/mount -o remount,ro,nosuid,nodev,noexec "$stage"
 /system/bin/mount --bind "$stage" "$store"
+/system/bin/umount "$stage" 2>/dev/null || true
+rmdir "$stage" 2>/dev/null || true
+trap - EXIT
+exit 0

@@ -1,0 +1,82 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "ca_verifier.h"
+#include "protocol.h"
+
+namespace axiom {
+
+struct RuntimePolicy {
+  std::string package_name;
+  int32_t pid = 0;
+  uint32_t uid = 0;
+  uint64_t generation = 0;
+  uint32_t flags = 0;
+  uint64_t session_mac_gen = 0;
+  bool has_mac_key = false;
+  std::array<uint8_t, 32> session_mac_key{};
+  std::string ca_sha256;
+  std::string ca_subject_hash;
+  int companion_fd = -1;
+
+  bool is_permissive() const { return (flags & kFlagPermissive) != 0; }
+  bool enable_native() const { return (flags & kFlagEnableNative) != 0; }
+  bool enable_java() const { return (flags & kFlagEnableJava) != 0; }
+  bool enable_static_tls() const { return (flags & kFlagEnableStaticTls) != 0; }
+  bool initial_capture_active() const { return (flags & kFlagCaptureActive) != 0; }
+};
+
+struct InitOutcome {
+  LayerStatus native_status = LayerStatus::kDisabled;
+  LayerStatus java_status = LayerStatus::kDisabled;
+  LayerStatus static_tls_status = LayerStatus::kDisabled;
+  uint32_t error_code = 0;
+  std::string stage;
+};
+
+// Queries companion for live capture state and refreshes session_mac_key (cached 3s).
+bool query_live_capture_active();
+
+// Updates the active session MAC key directly (used in instrumentation tests or after OP_QUERY_LIVE).
+void set_runtime_session_key(uint64_t session_mac_gen, const uint8_t key[32]);
+void clear_runtime_session_key();
+void set_runtime_ca_identity(std::string ca_sha256, std::string ca_subject_hash);
+std::string get_runtime_ca_sha256();
+std::string get_runtime_ca_subject_hash();
+
+// Throttled event reporting to companion (batched, at most once every 2s per process).
+void report_runtime_event(EventType type, uint32_t detail_code = 0);
+
+// Verifies a leaf DER certificate against the active session HMAC-SHA256 key (performing
+// a rate-limited OP_QUERY_LIVE hot-refresh if session_mac_gen changed).
+// Populates `bundle_out` on kVerified.
+bool verify_and_extract_shadow_bundle(const uint8_t* leaf_der,
+                                      size_t leaf_len,
+                                      std::string_view expected_sni,
+                                      ShadowCertBundle* bundle_out,
+                                      VerifyResult* result_out = nullptr);
+
+// Evaluates a leaf X.509 DER certificate for Layer 3 Java TrustManager / HostnameVerifier.
+// Returns 1 = allow, 0 = deny (passthrough), -1 = rejected mismatch/expired/bad MAC.
+int evaluate_leaf_der_for_java(const uint8_t* leaf_der,
+                               size_t leaf_len,
+                               std::string_view expected_sni);
+
+// Per-SSL* authenticated ShadowCertBundle cache shared between Layer 1 (PLT) and Layer 2 (Conscrypt JNI).
+void cache_shadow_bundle_for_ssl(const void* ssl, ShadowCertBundle bundle);
+bool lookup_shadow_bundle_for_ssl(const void* ssl, ShadowCertBundle* out);
+void erase_shadow_bundle_for_ssl(const void* ssl);
+
+// Installs Layer 1 (Native PLT + dlopen monitor) and Layer 4 (64-bit static BoringSSL).
+InitOutcome install_native_hooks(RuntimePolicy policy);
+
+// Sends OP_REPORT_INIT to companion on the exempted socket.
+void send_init_report(const InitOutcome& outcome);
+
+}  // namespace axiom

@@ -29,6 +29,8 @@ class CaptureService : VpnService() {
     @Volatile private var destroyed = false
     private var verifyTicks = 0
     @Volatile private var verifyingRoot = false
+    private var unpinHeartbeatAtMs = 0L
+    @Volatile private var unpinHeartbeatBusy = false
 
     private fun notice(n: Int, waiting: Boolean = false, report: String = ""): Notification {
         val jump =
@@ -135,6 +137,23 @@ class CaptureService : VpnService() {
                         }
                     }
                 }
+                if (app.debug && app.captureSetup.capabilities.controlsTraffic && app.unpin.config.enabled) {
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (!unpinHeartbeatBusy &&
+                        (unpinHeartbeatAtMs == 0L || nowMs - unpinHeartbeatAtMs >= 30_000L) &&
+                        app.unpin.needsHeartbeat(30_000L)
+                    ) {
+                        unpinHeartbeatAtMs = nowMs
+                        unpinHeartbeatBusy = true
+                        worker.execute {
+                            try {
+                                app.unpin.sendHeartbeatBlocking(active = true)
+                            } finally {
+                                unpinHeartbeatBusy = false
+                            }
+                        }
+                    }
+                }
                 floating.update(health)
                 val count = health.optInt("Pending")
                 val waiting = count > 0
@@ -234,12 +253,16 @@ class CaptureService : VpnService() {
                     lastPaused = false
                     lastWaiting = false
                     verifyTicks = 0
+                    unpinHeartbeatAtMs = android.os.SystemClock.elapsedRealtime()
                     handler.removeCallbacks(monitor)
                     handler.post(monitor)
                     app.busy = false
                 }
             } catch (ex: Exception) {
                 if (destroyed) return@execute
+                if (mode == "debug" && app.unpin.config.enabled) {
+                    app.unpin.sendHeartbeatBlocking(active = false)
+                }
                 val reason =
                     ex.message
                         ?: "${Backend.from(targetConfig.str("Backend")).label}启动失败"
@@ -436,6 +459,11 @@ class CaptureService : VpnService() {
             val cleanup = Thread({ app.closeRootSession() }, "axiomcap-root-stop")
             cleanup.start()
             runCatching { cleanup.join(2_000L) }
+        }
+        if (app.unpin.config.enabled) {
+            val stopHb = Thread({ app.unpin.sendHeartbeatBlocking(active = false) }, "axiomcap-unpin-stop")
+            stopHb.start()
+            runCatching { stopHb.join(1_500L) }
         }
         if (app.running || app.busy) app.shutdown()
         super.onDestroy()
