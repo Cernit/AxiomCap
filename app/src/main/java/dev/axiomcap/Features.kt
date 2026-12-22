@@ -81,6 +81,8 @@ internal enum class Feature(
     DECODER("编解码", Glyph.Binary, WorkspaceTab.TOOLS, "数据处理",
         "智能解码 base64 url gzip json 格式化 转换 编码 decode code bianjiema", Tone.BLUE),
     JSON("JSON 工具箱", Glyph.Braces, WorkspaceTab.TOOLS, "数据处理", "json 数据 提取字段 格式化", Tone.VIOLET),
+    PROTOBUF("Protobuf 类型库", Glyph.Database, WorkspaceTab.TOOLS, "数据处理",
+        "grpc grpc-web protobuf proto protoset schema 描述符 导入类型 服务 方法 消息 字段", Tone.BLUE),
     LIBRARY("插件库", Glyph.PackagePlus, WorkspaceTab.TOOLS, "插件库", "扩展中心 安装插件 订阅源 chajian plugin", Tone.VIOLET),
     INSTALLED("我的插件", Glyph.Puzzle, WorkspaceTab.TOOLS, "已安装", "扩展中心 管理插件 设置与范围 我的扩展", Tone.BLUE),
     IMPORT_PLUGIN("导入插件", Glyph.Package, WorkspaceTab.TOOLS, "导入插件", "axplugin 本地插件 安装包"),
@@ -127,6 +129,11 @@ internal fun Toolbox(app: CapApp, open: (Feature) -> Unit) {
         toolboxGroups.forEach { (title, items) ->
             Section(title)
             FeatureGrid(items, open)
+            if (Feature.DECODER in items) {
+                InfoRow(Feature.PROTOBUF.title, app.protoLibrary.activeName.ifEmpty { "导入类型" }, icon = Glyph.Database) {
+                    open(Feature.PROTOBUF)
+                }
+            }
             DividerLine(false)
         }
         if (app.plugins.tools.isNotEmpty()) {

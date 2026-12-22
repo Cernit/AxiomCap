@@ -51,9 +51,9 @@ internal fun CapApp.readSessionFile(format: SessionFormat, uri: Uri?, preview: J
         format.name to options, input)
 }
 
-private fun CapApp.documentName(uri: Uri): String = runCatching {
+internal fun CapApp.documentName(uri: Uri, limit: Int = 96): String = runCatching {
     contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-        if (it.moveToFirst()) it.getString(0)?.take(96) else null
+        if (it.moveToFirst()) it.getString(0)?.take(limit) else null
     }
 }.getOrNull() ?: "本地文件"
 

@@ -7,7 +7,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 internal enum class WorkspacePage(val modal: Boolean = false) {
     MORE(true), METHOD(true), TARGET(true), CERTIFICATE(true), OPTIONS(true), IMPORT(true),
     SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), NO_SESSION(true),
-    NOTIFICATIONS(true), NEW_CAPTURE(true),
+    NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
     FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, RECORDING, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
     COMPARE, DRAFTS, DECODER, ARCHIVE_ANALYSIS,
 }
@@ -132,6 +132,7 @@ internal class WorkspaceNavigator(
             Feature.MOCK -> extensions.bundled("local-mock")
             Feature.JSON -> extensions.bundled("json-tools")
             Feature.DECODER -> push(WorkspacePage.DECODER)
+            Feature.PROTOBUF -> push(WorkspacePage.PROTOBUF)
             Feature.LIBRARY -> tools(ToolsTab.CATALOG)
             Feature.INSTALLED -> tools(ToolsTab.INSTALLED)
             Feature.IMPORT_PLUGIN -> extensions.importPlugin()

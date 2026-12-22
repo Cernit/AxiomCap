@@ -5,8 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 type rpcFrame struct {
@@ -14,6 +17,8 @@ type rpcFrame struct {
 	Size                   uint32
 	Body                   []byte
 	Partial                bool
+	Protobuf               bool        `json:",omitempty"`
+	Trailers               http.Header `json:",omitempty"`
 }
 
 func grpcStatus(value string) string {
@@ -47,37 +52,98 @@ func webBinary(data []byte) ([]byte, bool) {
 }
 
 func webStatus(m *Message) string {
-	if m.Partial || len(m.Body) > bodyLimit || m.Headers.Get("Content-Encoding") != "" {
+	if m.Partial || len(m.Body) > bodyLimit || !m.Decoded && m.Headers.Get("Content-Encoding") != "" {
 		return ""
 	}
-	data := m.Body
-	if strings.HasPrefix(strings.ToLower(m.Headers.Get("Content-Type")), "application/grpc-web-text") {
+	raw := webTrailer(m.Headers, m.Body)
+	return grpcStatus(trailerValue(raw, "grpc-status"))
+}
+
+// The terminal frame may come after the 32 messages retained for display.
+func webTrailer(h http.Header, data []byte) []byte {
+	if strings.HasPrefix(mediaTypeOf(h), "application/grpc-web-text") {
 		var ok bool
 		data, ok = webBinary(data)
 		if !ok {
-			return ""
+			return nil
 		}
 	}
 	for len(data) >= 5 {
 		flags, size := data[0], binary.BigEndian.Uint32(data[1:])
 		data = data[5:]
 		if uint64(size) > uint64(len(data)) {
-			return ""
+			return nil
 		}
 		if flags == 0x80 && int(size) == len(data) {
-			for line := range bytes.SplitSeq(data, []byte("\r\n")) {
-				name, value, found := bytes.Cut(line, []byte(":"))
-				if found && strings.EqualFold(string(name), "grpc-status") {
-					return grpcStatus(string(value))
-				}
-			}
+			return data
 		}
 		if flags > 1 {
-			return ""
+			return nil
 		}
 		data = data[size:]
 	}
+	return nil
+}
+
+func trailerValue(raw []byte, key string) string {
+	for line := range bytes.SplitSeq(raw, []byte("\r\n")) {
+		name, value, found := bytes.Cut(line, []byte(":"))
+		if found && strings.EqualFold(string(name), key) {
+			return strings.TrimSpace(string(value))
+		}
+	}
 	return ""
+}
+
+func webTrailerFields(raw []byte) (http.Header, bool) {
+	fields := make(http.Header)
+	count := 0
+	for line := range bytes.SplitSeq(raw, []byte("\r\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		name, value, found := bytes.Cut(line, []byte(":"))
+		if !found || count == 64 || !httpguts.ValidHeaderFieldName(string(name)) ||
+			!httpguts.ValidHeaderFieldValue(string(value)) {
+			return fields, false
+		}
+		fields.Add(string(name), strings.TrimSpace(string(value)))
+		count++
+	}
+	return fields, true
+}
+
+// Keep server-supplied text in the detail preview only. Unlike form data,
+// grpc-message percent-encodes bytes and uses a literal plus sign.
+func (v *bodyView) describeGRPC(h http.Header, m *Message, data []byte) {
+	t := canonicalHeaders(m.Trailers)
+	status, message := grpcStatus(t.Get("Grpc-Status")), t.Get("Grpc-Message")
+	if status == "" {
+		status = grpcStatus(h.Get("Grpc-Status"))
+	}
+	if message == "" {
+		message = h.Get("Grpc-Message")
+	}
+	if !m.Partial && httpApplication(h) == "gRPC-Web" && len(v.Frames) > 0 {
+		last := v.Frames[len(v.Frames)-1]
+		var webCode, webMessage string
+		if v.Notice == "" && last.Trailers != nil && !last.Partial {
+			webCode, webMessage = last.Trailers.Get("Grpc-Status"), last.Trailers.Get("Grpc-Message")
+		} else if len(v.Frames) == 32 || last.Partial {
+			raw := webTrailer(h, data)
+			webCode, webMessage = trailerValue(raw, "grpc-status"), trailerValue(raw, "grpc-message")
+		}
+		if status == "" {
+			status = grpcStatus(webCode)
+		}
+		if message == "" {
+			message = webMessage
+		}
+	}
+	if decoded, err := url.PathUnescape(message); err == nil {
+		message = decoded
+	}
+	v.GRPCStatus, v.GRPCMessage = status, clipMessage(strings.ToValidUTF8(message, "�"), 2048)
 }
 
 // Parse only the defined envelope. A schema is required to assign field
@@ -87,6 +153,7 @@ func framePreview(h http.Header, data []byte) ([]rpcFrame, string) {
 	protobuf := !strings.Contains(media, "+") || strings.HasSuffix(media, "+proto")
 	encoding := h.Get("Grpc-Encoding")
 	var end byte
+	var notice string
 	switch httpApplication(h) {
 	case "gRPC":
 	case "gRPC-Web":
@@ -95,7 +162,8 @@ func framePreview(h http.Header, data []byte) ([]rpcFrame, string) {
 			var ok bool
 			data, ok = webBinary(data)
 			if !ok {
-				return nil, "gRPC-Web 文本编码不完整"
+				// A truncated Base64 suffix need not hide earlier whole frames.
+				notice = "gRPC-Web 文本编码不完整"
 			}
 		}
 	case "Connect":
@@ -138,7 +206,7 @@ func framePreview(h http.Header, data []byte) ([]rpcFrame, string) {
 			// Bound work and avoid multi-megabyte windows per frame.
 			switch f.Encoding {
 			case "gzip", "deflate":
-				if decoded, err := decompress(payload, f.Encoding, int64(budget)); err == nil {
+				if decoded, err := decompress(payload, f.Encoding, int64(budget)); err == nil && len(decoded) <= budget {
 					payload = decoded
 				} else {
 					f.Partial = true
@@ -147,10 +215,15 @@ func framePreview(h http.Header, data []byte) ([]rpcFrame, string) {
 				f.Partial = true
 			}
 		}
-		if !f.Partial && flags&0x80 == 0 {
+		if !f.Partial && flags&0x80 != 0 {
+			var ok bool
+			f.Trailers, ok = webTrailerFields(payload)
+			f.Partial = !ok
+		} else if !f.Partial {
 			f.Body = payload[:min(len(payload), budget)]
 			f.Partial = len(f.Body) != len(payload)
 			if protobuf && !f.Partial && flags&end == 0 {
+				f.Protobuf = true
 				f.Fields = protobufFields(f.Body)
 			}
 			budget -= len(f.Body)
@@ -160,5 +233,5 @@ func framePreview(h http.Header, data []byte) ([]rpcFrame, string) {
 			return frames, "流结束后仍有数据"
 		}
 	}
-	return frames, ""
+	return frames, notice
 }

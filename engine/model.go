@@ -127,6 +127,7 @@ type trafficCounters struct {
 	up, down atomic.Int64
 }
 type Engine struct {
+	schemas        protoLibrary
 	plugins        pluginHost
 	passive        passiveQueue
 	moments        map[string][]moment

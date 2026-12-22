@@ -191,6 +191,7 @@ class CapApp : Application() {
         private set
 
     internal val plugins = PluginManager(this)
+    internal val protoLibrary = ProtoLibrary(this)
     internal val enabledScripts get() = scripts.filter { it.enabled }
     private var savedOrder by mutableStateOf<RewriteOrder>(emptyMap())
     internal val rewritePlan by derivedStateOf { RewritePlan(scripts, plugins.items, savedOrder) }
@@ -467,6 +468,7 @@ class CapApp : Application() {
         scripts = readScripts()
         savedOrder = readRewriteOrder()
         plugins.initialize()
+        protoLibrary.update("list")
         unpin.initialize()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
         captureApps = CaptureApps.read(prefs)

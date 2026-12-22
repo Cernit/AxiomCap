@@ -116,6 +116,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         WorkspacePage.CERTIFICATE -> CertificateSheet(app, close)
         WorkspacePage.OPTIONS -> CaptureOptions(nav, close)
         WorkspacePage.IMPORT -> ImportSheet(app) { nav.reset() }
+        WorkspacePage.PROTOBUF -> ProtoLibrarySheet(app.protoLibrary, close)
         WorkspacePage.SEARCH -> TextSearchSheet(app, app.filter.text, close) {
             app.filter = app.filter.copy(text = it, paused = false)
             close()

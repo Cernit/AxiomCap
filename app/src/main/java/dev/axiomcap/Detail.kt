@@ -820,6 +820,8 @@ internal fun MessageContent(
     bodyActions: @Composable () -> Unit = {},
     full: (Int) -> Unit,
 ) {
+    val target = (if (response) x.optJSONObject("Sent") else m)?.str("URL").orEmpty()
+        .ifEmpty { x.str("Path") }.ifEmpty { x.optJSONObject("Request")?.str("URL").orEmpty() }
     if (response) {
         val status = m.optInt("Code")
         val color = if (status >= 400) Danger else Body
@@ -830,9 +832,12 @@ internal fun MessageContent(
             if (x.hasTiming()) Label(x.optLong("Duration").durationLabel(), size = 13,
                 color = if (x.optLong("Duration") >= 500) Active else Muted, mono = true)
         }
-        if (x.str("GRPCStatus").isNotEmpty())
-            InfoRow("gRPC 状态", x.str("GRPCStatus"), true, if (x.isFailure()) Danger else Green)
-        Payload(m, true, full, decode, display, bodyActions)
+        val view = display.preview?.view
+        val grpcStatus = view?.str("GRPCStatus").orEmpty().ifEmpty {
+            if (m === x.optJSONObject("Response")) x.str("GRPCStatus") else ""
+        }
+        GrpcStatus(grpcStatus, view?.str("GRPCMessage").orEmpty())
+        Payload(m, true, target, full, decode, display, bodyActions)
         related()
     } else {
         val query = remember(m) { m.str("URL").encodedQuery() }
@@ -856,8 +861,9 @@ internal fun MessageContent(
         x.optJSONArray("Findings")?.objects()?.any { it.str("location") == "response.headers" } == true
     MessageFields(if (response) "响应头" else "请求头", m.optJSONObject("Headers"), !response || hitHeader)
     m.optJSONObject("Trailers")?.let { MessageFields("尾部字段", it, true) }
-    if (!response) Payload(m, false, full, decode, display, bodyActions)
-    if (m.type().contains("json", true) && !m.lineJson() && m.str("Body").isNotEmpty())
+    if (!response) Payload(m, false, target, full, decode, display, bodyActions)
+    if (m.type().contains("json", true) && !m.lineJson() && m.str("Body").isNotEmpty() &&
+        !m.type().startsWith("application/grpc", true) && !m.type().startsWith("application/connect+", true))
         Setting("检查 JSON 字段", Glyph.Braces, onClick = inspect)
     if (m.str("Body").isNotEmpty() || !response) {
         DividerLine()
@@ -870,7 +876,7 @@ internal fun MessageContent(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Payload(
-    m: Json, response: Boolean, full: (Int) -> Unit, decode: (ByteArray) -> Unit,
+    m: Json, response: Boolean, target: String, full: (Int) -> Unit, decode: (ByteArray) -> Unit,
     display: BodyDisplay, actions: @Composable () -> Unit,
 ) {
     val data = display.raw
@@ -879,10 +885,13 @@ private fun Payload(
     val preview = display.preview
     val view = preview?.view
     val image = preview?.image
+    val frames = view?.optJSONArray("Frames")
+    val protobuf = m.protobuf() && !partial && view != null && view.str("Notice").isEmpty()
+    val structured = frames != null || protobuf
     var selected by remember(m) { mutableIntStateOf(-1) }
     val tab = when {
         selected >= 0 -> selected
-        preview != null && image == null && preview.formatted == null && !m.encoded() && !m.protobuf() -> 2
+        !structured && preview != null && image == null && preview.formatted == null && !m.encoded() && !m.protobuf() -> 2
         else -> 0
     }
     val showingArchive = tab == 0 && image?.archived == true
@@ -891,7 +900,9 @@ private fun Payload(
         itemVerticalAlignment = Alignment.CenterVertically) {
         Label(title, Modifier.padding(vertical = 14.dp), size = 16, bold = true)
         Spacer(Modifier.weight(1f))
-        if (data.isNotEmpty() && image == null) {
+        if (data.isNotEmpty() && structured) {
+            Link(if (tab == 0) "查看字节" else "查看消息", Muted, Glyph.Binary) { selected = if (tab == 0) 2 else 0 }
+        } else if (data.isNotEmpty() && image == null) {
             Link(if (tab == 0) "查看原始" else "格式化", Muted, Glyph.Code) { selected = if (tab == 0) 1 else 0 }
         }
         actions()
@@ -910,11 +921,18 @@ private fun Payload(
     if (showingArchive) Note(archiveImageNotice)
     if (view != null) {
         if (view.str("Notice").isNotEmpty()) Note(view.str("Notice"), true)
-        view.optJSONArray("Frames")?.let { RpcMessages(it.objects()) }
-        if (view.str("Fields").isNotEmpty() && tab == 0)
-            Note("Protobuf 按字段号显示编码值。原始类型和字段名需对照 .proto 文件。")
         if (!view.isNull("Body") && tab == 0)
             Note("已解压 " + view.str("Encoding") + " · 原始和十六进制保留传输内容")
+        if (structured) {
+            val selection = remember(target, response) { ProtoSelection() }
+            if (tab == 0) {
+                if (frames != null) {
+                    if (partial) Note("正文不完整，仅显示已采集的 RPC 消息。", true)
+                    RpcMessages(frames.objects(), target, response, selection, decode)
+                } else ProtoMessage(preview.decoded ?: data, target, response, selection)
+                return
+            }
+        }
     }
     Column(Modifier.fillMaxWidth().gutter().clip(Soft).background(Base)) {
         HLine(Modifier.fillMaxWidth().padding(start = 14.dp, end = 3.dp).heightIn(min = 42.dp), 1) {
@@ -950,7 +968,7 @@ private fun Payload(
     }
     if (tab != 0 && image == null) {
         Gap(10)
-        Box(Modifier.gutter()) { Segments(listOf("格式化", "原始", "十六进制"), tab, 40) { selected = it } }
+        Box(Modifier.gutter()) { Segments(listOf(if (structured) "消息" else "格式化", "原始", "十六进制"), tab, 40) { selected = it } }
     }
     if (tab == 2 && data.size > 4096) Note("预览和复制限前 4096 字节，全屏可查看和复制全部已采集字节。")
 }

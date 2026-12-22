@@ -19,6 +19,8 @@ type command struct {
 	IDs                                              []string
 	HAR, JSON                                        fileOptions
 	Messages                                         messageQuery
+	Files                                            []schemaFile
+	ProtoType                                        string
 	MaxSteps                                         int
 	Plugin                                           pluginOptions
 	Script                                           Script
@@ -281,6 +283,12 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.exportHAR(cmd)
 	case "preview":
 		return bodyPreview(cmd.Edit), nil
+	case "protoSchema":
+		return e.schemas.command(cmd)
+	case "protoDecode":
+		decodeMu.Lock()
+		defer decodeMu.Unlock()
+		return e.schemas.active.Load().decode(cmd.Data, cmd.Path, cmd.Action == "response", cmd.ProtoType), nil
 	case "annotate":
 		if err := e.annotate(cmd.Session, cmd.ID, cmd.Highlight, cmd.Comment); err != nil {
 			return nil, err

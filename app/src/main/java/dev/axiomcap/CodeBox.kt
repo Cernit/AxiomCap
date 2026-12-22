@@ -251,7 +251,8 @@ fun Json.protobuf() = when (type().trim().lowercase()) {
 // leaving the bytes used by the editor, archive and replay unchanged.
 fun Json.bodyPreview(): Json {
     val media = type().lowercase()
-    if (!encoded() && !protobuf() && !media.startsWith("application/grpc") && !media.startsWith("application/connect+"))
+    if (!encoded() && !protobuf() && !media.startsWith("application/grpc") && !media.startsWith("application/connect+") &&
+        isNull("Trailers") && firstHeader("Grpc-Status").isEmpty() && firstHeader("Grpc-Message").isEmpty())
         return Json()
     return runCatching { Bridge.invoke("preview", "Edit" to this) }
         .getOrElse { json("Notice" to "正文预览失败，可查看原始字节") }

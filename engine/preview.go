@@ -18,11 +18,13 @@ import (
 // Decoding is an explicit, local UI operation. No uncompressed copy is
 // attached to a capture or used by the proxy, archive, editor or replay.
 type bodyView struct {
-	Body     []byte
-	Encoding string
-	Fields   string
-	Frames   []rpcFrame
-	Notice   string
+	Body        []byte
+	Encoding    string
+	Fields      string
+	Frames      []rpcFrame
+	Notice      string
+	GRPCStatus  string `json:",omitempty"`
+	GRPCMessage string `json:",omitempty"`
 }
 
 const decodedLimit = 256 << 10
@@ -45,6 +47,12 @@ func bodyPreview(m *Message) (view bodyView) {
 		}
 	}
 	data := m.Body
+	// A trailers-only error need not have a body to decode. Show transport
+	// metadata even if an independent Content-Encoding is malformed.
+	if len(m.Trailers) != 0 || headers.Get("Grpc-Status") != "" ||
+		headers.Get("Grpc-Message") != "" || httpApplication(headers) == "gRPC-Web" {
+		defer func() { view.describeGRPC(headers, m, data) }()
+	}
 	if !m.Decoded {
 		view.Encoding = strings.ToLower(strings.Join(headers.Values("Content-Encoding"), ","))
 	}

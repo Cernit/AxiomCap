@@ -1,0 +1,12 @@
+POST /netlab.v1.Inventory/Watch HTTP/2
+Host: netlab.example.test
+Content-Type: application/grpc-web-text+proto
+Content-Length: 97
+
+AAAAAEMIlgESBumdkuafoB14VjQSIQgHBgUEAwIBKgMA/4AyBQGWAawCOgoKBuadreW3nhACQAVKBWZydWl0SgVsb2NhbFAM
+HTTP/2 200 OK
+Content-Type: application/grpc-web-text+proto
+Grpc-Encoding: gzip
+Content-Length: 301
+
+AAAAAEMIlgESBumdkuafoB14VjQSIQgHBgUEAwIBKgMA/4AyBQGWAawCOgoKBuadreW3nhACQAVKBWZydWl0SgVsb2NhbFAMAQAAAFofiwgAAAAAAAL/AUMAvP8IlgESBumdkuafoB14VjQSIQgHBgUEAwIBKgMA/4AyBQGWAawCOgoKBuadreW3nhACQAVKBWZydWl0SgVsb2NhbFAJjadIFUMAAACAAAAAM2dycGMtc3RhdHVzOiA3DQpncnBjLW1lc3NhZ2U6IHBlcm1pc3Npb24lMjBkZW5pZWQNCg==

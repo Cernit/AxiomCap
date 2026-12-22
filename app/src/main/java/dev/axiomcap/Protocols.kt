@@ -63,7 +63,7 @@ fun ProtocolInfo(x: Json) {
     if (x.str("UpstreamProtocol").isNotEmpty()) InfoRow("上游协议", x.str("UpstreamProtocol"), true)
     if (x.str("StreamID").isNotEmpty()) InfoRow("流 ID", x.str("StreamID"), true)
     if (x.str("GRPCStatus").isNotEmpty())
-        InfoRow("gRPC 状态", x.str("GRPCStatus"), true, if (x.str("GRPCStatus") == "0") Green else Danger)
+        GrpcStatus(x.str("GRPCStatus"))
     val dns = x.optJSONObject("DNS") ?: return
     InfoRow("DNS 查询", dns.str("Type") + "  " + dns.str("Name"), true)
     if (dns.str("Code").isNotEmpty()) InfoRow("DNS 结果", dns.str("Code"), true)
@@ -146,15 +146,33 @@ fun StreamMessages(
     }
 }
 
+private val grpcCodes = listOf(
+    "OK · 成功", "CANCELLED · 已取消", "UNKNOWN · 未知错误",
+    "INVALID_ARGUMENT · 参数无效", "DEADLINE_EXCEEDED · 超时", "NOT_FOUND · 未找到",
+    "ALREADY_EXISTS · 已存在", "PERMISSION_DENIED · 权限不足", "RESOURCE_EXHAUSTED · 资源耗尽",
+    "FAILED_PRECONDITION · 前提条件不满足", "ABORTED · 已中止", "OUT_OF_RANGE · 超出范围",
+    "UNIMPLEMENTED · 未实现", "INTERNAL · 内部错误", "UNAVAILABLE · 服务不可用",
+    "DATA_LOSS · 数据丢失", "UNAUTHENTICATED · 未通过身份验证",
+)
+
 @Composable
-fun RpcMessages(frames: List<Json>) {
-    var selected by remember { mutableIntStateOf(-1) }
+internal fun GrpcStatus(code: String, message: String = "") {
+    val description = code.toIntOrNull()?.let(grpcCodes::getOrNull)
+    if (code.isNotEmpty()) InfoRow("gRPC 状态", listOfNotNull(code, description).joinToString(" "),
+        mono = true, color = if (code == "0") Green else Danger)
+    if (message.isNotEmpty()) InfoRow("gRPC 消息", message, true)
+}
+
+@Composable
+internal fun RpcMessages(
+    frames: List<Json>, target: String, response: Boolean, selection: ProtoSelection, decode: (ByteArray) -> Unit,
+) {
     Section("RPC 消息", "已解析 ${frames.size} 条")
     frames.forEachIndexed { index, frame ->
-        val open = selected == index
+        val open = selection.frame == index
         val encoding = frame.str("Encoding")
         HLine(
-            Modifier.fillMaxWidth().clickable { selected = if (open) -1 else index }
+            Modifier.fillMaxWidth().clickable { selection.frame = if (open) -1 else index }
                 .gutter().heightIn(min = 44.dp).padding(vertical = 6.dp)
         ) {
             Label("${index + 1} · " + frame.str("Kind"), Modifier.weight(1f))
@@ -162,23 +180,19 @@ fun RpcMessages(frames: List<Json>) {
             Label(bytes(frame.optLong("Size")), size = 13, color = Muted, mono = true)
             IconLine(if (open) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
         }
-        if (open) {
+        if (open) key(frame) {
             if (frame.optBoolean("Partial")) Note("消息预览不完整或暂不支持该压缩编码。", true)
             if (frame.str("Kind") == "尾部字段") {
-                Note("gRPC-Web 尾部字段随正文传输，可在原始字节中查看。")
+                val headers = frame.optJSONObject("Trailers")
+                if (headers == null) Note("可在原始字节中查看尾部字段。")
+                else MessageFields("gRPC-Web 尾部字段", headers, true)
             } else if (!frame.isNull("Body")) {
                 val data = remember(frame) { frame.body() }
-                val fields = frame.str("Fields")
-                if (fields.isNotEmpty()) Note("Protobuf 按字段号显示编码值。")
-                val hex = remember(data) { fields.isEmpty() && data.text() == null }
-                val text by produceState("正在处理…", data, fields) {
-                    value = withContext(Dispatchers.Default) {
-                        fields.ifEmpty {
-                            if (data.isEmpty()) "空消息" else renderBody(data, if (hex) 2 else 1)
-                        }
-                    }
+                if (frame.optBoolean("Protobuf")) ProtoMessage(data, target, response, selection, frame = true)
+                else ProtoRaw(data)
+                if (data.isNotEmpty()) Box(Modifier.gutter()) {
+                    Link("发送消息到编解码", Active, Glyph.Code) { decode(data) }
                 }
-                BodyText(text, hex = hex)
             }
         }
         DividerLine()
