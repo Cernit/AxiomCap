@@ -1,7 +1,10 @@
 package dev.axiomcap
 
 import android.content.Context
+import android.content.res.AssetFileDescriptor
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -99,10 +102,25 @@ internal class RecordingStore(private val context: Context) {
 
     suspend fun export(uri: Uri, session: String, index: Json, side: String): Long = withContext(Dispatchers.IO) {
         val dest = context.contentResolver.openFileDescriptor(uri, "wt") ?: error("无法创建文件")
-        dest.use {
-            // The native writer owns and closes the detached descriptor, including on failure.
-            Bridge.invoke("recordExport", "Path" to root, "Session" to session,
-                "ID" to index.str("ID"), "Rev" to index.getLong("Offset"), "Action" to side, "FD" to it.detachFd()).getLong("Bytes")
+        dest.use { writeBody(it, session, index, side) }
+    }
+
+    private fun writeBody(dest: ParcelFileDescriptor, session: String, index: Json, side: String): Long {
+        // The native writer owns and closes the detached descriptor, including on failure.
+        return Bridge.invoke("recordExport", "Path" to root, "Session" to session,
+            "ID" to index.str("ID"), "Rev" to index.getLong("Offset"), "Action" to side, "FD" to dest.detachFd()).getLong("Bytes")
+    }
+
+    // Stream the verified archive chunks through a seekable descriptor. Unlink
+    // before writing any bytes so even interrupted previews leave no copy.
+    fun previewImage(saved: SavedBody): BodyImage {
+        val file = File.createTempFile("image", null, context.cacheDir)
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE).use { fd ->
+            check(file.delete())
+            val written = writeBody(fd.dup(), saved.session, saved.index, saved.side)
+            check(written == saved.size.toLong())
+            val source = ImageDecoder.createSource { AssetFileDescriptor(fd.dup(), 0, written) }
+            return decodeImage(source, archived = true)
         }
     }
 }

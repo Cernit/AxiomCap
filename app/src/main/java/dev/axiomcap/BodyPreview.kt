@@ -1,0 +1,178 @@
+package dev.axiomcap
+
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
+import java.nio.ByteBuffer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal const val archiveImageNotice = "图片来自完整存档。原始、十六进制和编解码只使用前 64 KiB。"
+
+internal class BodyImage(
+    val bitmap: Bitmap,
+    val description: String,
+    val archived: Boolean,
+)
+
+internal class BodyPreview(
+    val view: Json,
+    val decoded: ByteArray?,
+    val formatted: String?,
+    val image: BodyImage?,
+    val imageIssue: String,
+) {
+    val firstTab get() = if (image == null) "格式化" else "图片"
+}
+
+// Some CDNs and imported exchanges have no usable Content-Type. Only route
+// familiar signatures to the native decoder. SVG stays in the XML viewer.
+private fun ByteArray.imageSignature(): Boolean {
+    if (size < 12) return false
+    val header = String(this, 0, 12, Charsets.ISO_8859_1)
+    return header.startsWith("\u0089PNG\r\n\u001a\n") || header.startsWith("\u00ff\u00d8\u00ff") ||
+        header.startsWith("GIF87a") || header.startsWith("GIF89a") ||
+        header.startsWith("RIFF") && header.endsWith("WEBP") ||
+        header.startsWith("BM") && header[6] == '\u0000' && header[7] == '\u0000' ||
+        header.startsWith("\u0000\u0000\u0001\u0000") ||
+        header.substring(4, 8) == "ftyp" && header.substring(8) in listOf("avif", "avis", "heic", "heix", "mif1")
+}
+
+internal fun decodeImage(source: ImageDecoder.Source, archived: Boolean = false): BodyImage {
+    var label = ""
+    val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        val w = info.size.width
+        val h = info.size.height
+        require(w > 0 && h > 0 && maxOf(w, h) <= 32768 && w.toLong() * h <= 64_000_000)
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val longest = maxOf(w, h)
+        if (longest > 1600) {
+            decoder.setTargetSize(maxOf(1, w * 1600 / longest), maxOf(1, h * 1600 / longest))
+        }
+        val format = info.mimeType.substringAfter('/').uppercase()
+        label = "$format · $w × $h" + if (info.isAnimated) " · 首帧" else ""
+    }
+    return BodyImage(bitmap, label, archived)
+}
+
+internal fun Json.buildPreview(raw: ByteArray, saved: SavedBody? = null): BodyPreview {
+    val view = bodyPreview()
+    val decoded = if (view.isNull("Body")) null else view.body()
+    val data = decoded ?: raw
+    val media = type().lowercase()
+    val fields = view.str("Fields")
+    val partial = optBoolean("Partial")
+    val archive = saved?.takeIf { partial && it.size.toLong() == optLong("Size") && it.size > raw.size && !encoded() }
+    var issue = ""
+    if (data.isNotEmpty() && fields.isEmpty() && view.str("Notice").isEmpty() &&
+        (media.startsWith("image/") && !media.endsWith("+xml") || data.imageSignature())) {
+        val image = try {
+            when {
+                !partial -> decodeImage(ImageDecoder.createSource(ByteBuffer.wrap(data)))
+                archive != null -> Bridge.app.recordings.previewImage(archive)
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+        if (image != null) return BodyPreview(view, decoded, null, image, "")
+        issue = if (partial && archive == null) "图片数据不完整，无法预览。"
+            else "图片损坏、尺寸过大或此设备不支持该格式。"
+    }
+    val text = fields.takeIf { it.isNotEmpty() } ?: formattedText(data)
+    return BodyPreview(view, decoded, text, null, issue)
+}
+
+// The detail and reader share the same decode, scoped to this message only.
+internal class BodyDisplay(val raw: ByteArray, preview: State<BodyPreview?>) {
+    val preview by preview
+}
+
+private val previewDispatcher = Dispatchers.IO.limitedParallelism(2)
+
+@Composable
+internal fun rememberBodyDisplay(m: Json, saved: SavedBody? = null): BodyDisplay =
+    key(m, saved?.takeIf { m.optBoolean("Partial") }) {
+        val raw = remember { m.body() }
+        val preview = produceState<BodyPreview?>(null) {
+            value = withContext(previewDispatcher) { m.buildPreview(raw, saved) }
+        }
+        remember { BodyDisplay(raw, preview) }
+    }
+
+@Composable
+internal fun BodyPreview?.displayText(raw: ByteArray, tab: Int, hexLimit: Int = 4096): String? {
+    val preview = this ?: return null
+    if (tab == 0) return if (image == null) formatted ?: binaryHint else null
+    return key(preview, tab, raw, hexLimit) {
+        produceState<String?>(null) {
+            value = withContext(Dispatchers.Default) {
+                when (tab) {
+                    1 -> renderBody(raw, 0)
+                    3 -> {
+                        val data = preview.decoded ?: raw
+                        renderBody(data, if (preview.image == null) 0 else 2, data.size)
+                    }
+                    else -> renderBody(raw, 2, hexLimit)
+                }
+            }
+        }.value
+    }
+}
+
+@Composable
+internal fun ImagePreview(image: BodyImage, modifier: Modifier = Modifier, zoomable: Boolean = false, open: (() -> Unit)? = null) {
+    val bitmap = remember(image) { image.bitmap.asImageBitmap() }
+    var scale by remember(image) { mutableFloatStateOf(1f) }
+    var offset by remember(image) { mutableStateOf(Offset.Zero) }
+    val controls = if (open != null) Modifier.clickable(onClickLabel = "全屏查看图片", onClick = open)
+    else if (!zoomable) Modifier
+    else Modifier.pointerInput(image) {
+        detectTapGestures(onDoubleTap = {
+            scale = if (scale > 1f) 1f else 2f
+            offset = Offset.Zero
+        })
+    }.pointerInput(image) {
+        detectTransformGestures { center, pan, zoom, _ ->
+            val next = (scale * zoom).coerceIn(1f, 8f)
+            val focus = center - Offset(size.width / 2f, size.height / 2f)
+            val moved = focus + (offset - focus) * (next / scale) + pan
+            val fit = minOf(size.width.toFloat() / bitmap.width, size.height.toFloat() / bitmap.height)
+            val dx = ((bitmap.width * fit * next - size.width) / 2).coerceAtLeast(0f)
+            val dy = ((bitmap.height * fit * next - size.height) / 2).coerceAtLeast(0f)
+            offset = Offset(moved.x.coerceIn(-dx, dx), moved.y.coerceIn(-dy, dy))
+            scale = next
+        }
+    }
+    val tile = Hair
+    Box(modifier.fillMaxWidth().clipToBounds().background(Base).drawBehind {
+        val step = 12.dp.toPx()
+        for (y in 0..(size.height / step).toInt()) {
+            for (x in y % 2..(size.width / step).toInt() step 2) {
+                drawRect(tile, Offset(x * step, y * step), Size(step, step))
+            }
+        }
+    }.then(controls)) {
+        Image(bitmap, "图片预览 · ${image.description}", Modifier.fillMaxSize().graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            translationX = offset.x
+            translationY = offset.y
+        })
+    }
+}

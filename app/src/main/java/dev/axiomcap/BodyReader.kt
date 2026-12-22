@@ -53,46 +53,33 @@ internal fun textMatches(text: String, term: String, caseSensitive: Boolean = fa
 }
 
 @Composable
-fun BodyReader(
+internal fun BodyReader(
     title: String,
     m: Json,
     initialTab: Int,
     initialFind: String,
     caseSensitive: Boolean,
     decode: (ByteArray) -> Unit,
+    display: BodyDisplay = rememberBodyDisplay(m),
     close: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(initialTab) }
     var term by remember { mutableStateOf(initialFind) }
     var sensitive by remember { mutableStateOf(caseSensitive) }
     var locate by remember { mutableStateOf(initialTab == 0 && initialFind.isNotEmpty()) }
-    val bytes = remember(m) { m.body() }
-    val preview by key(m) {
-        produceState<Json?>(null) { value = withContext(Dispatchers.Default) { m.bodyPreview() } }
-    }
-    val decoded = remember(preview) { preview?.takeUnless { it.isNull("Body") }?.body() }
-    val text by key(preview, tab) {
-        produceState<String?>(null) {
-            val view = preview ?: return@produceState
-            value = withContext(Dispatchers.Default) {
-                when (tab) {
-                    0 -> m.formattedBody(bytes, view)
-                    1 -> renderBody(bytes, 0)
-                    3 -> renderBody(decoded ?: bytes, 0)
-                    else -> renderBody(bytes, 2, bytes.size)
-                }
-            }
-        }
-    }
-    // Formatting JSON can introduce whitespace inside the literal that
-    // matched in the history. Only choose a different view on first open.
+    val bytes = display.raw
+    val preview = display.preview
+    val decoded = preview?.decoded
+    val image = preview?.image
+    val text = preview.displayText(bytes, tab, bytes.size)
+    // Formatting can change a literal or hide markup matched in history.
+    // Only choose a different view on first open.
     LaunchedEffect(text, tab, term, sensitive) {
-        val display = text ?: return@LaunchedEffect
-        if (!locate) return@LaunchedEffect
+        if (text == null || !locate) return@LaunchedEffect
         locate = false
         if (tab != 0 || term != initialFind) return@LaunchedEffect
         val useRaw = withContext(Dispatchers.Default) {
-            !display.contains(term, ignoreCase = !sensitive) &&
+            !text.contains(term, ignoreCase = !sensitive) &&
                 (decoded ?: bytes).text()?.contains(term, ignoreCase = !sensitive) == true
         }
         if (useRaw) tab = if (decoded == null) 1 else 3
@@ -108,15 +95,32 @@ fun BodyReader(
         },
     ) {
         Gap(8)
-        val modes = listOf("格式化", "原始", "十六进制") + if (decoded != null) listOf("解压原文") else emptyList()
+        val modes = buildList {
+            add(preview?.firstTab ?: "格式化")
+            add("原始")
+            add("十六进制")
+            if (decoded != null) add(if (image == null) "解压原文" else "解压字节")
+        }
         Box(Modifier.gutter()) { Segments(modes, tab, 40) { tab = it } }
         Gap(10)
-        if (m.optBoolean("Partial")) Note("正文不完整，仅查找已采集部分。", true)
-        if (tab == 0) preview?.str("Notice")?.takeIf { it.isNotEmpty() }?.let { Note(it, true) }
-        val body = text
-        if (body == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-        else key(body, tab) {
-            SearchableText(body, tab == 2, term, sensitive, { sensitive = it }) { term = it }
+        if (tab == 0 && image?.archived == true) Note(archiveImageNotice)
+        else if (m.optBoolean("Partial")) Note("正文不完整，仅查找已采集部分。", true)
+        if (tab == 0 && preview != null) {
+            preview.view.str("Notice").takeIf { it.isNotEmpty() }?.let { Note(it, true) }
+            if (preview.imageIssue.isNotEmpty()) Note(preview.imageIssue, true)
+        }
+        when {
+            tab == 0 && image != null -> {
+                ImagePreview(image, Modifier.weight(1f), zoomable = true)
+                HLine(Modifier.gutter().padding(vertical = 12.dp)) {
+                    Label(image.description, Modifier.weight(1f), size = 13, color = Muted, mono = true)
+                    Label("双击或双指缩放", size = 13, color = Muted)
+                }
+            }
+            text == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            else -> key(text, tab) {
+                SearchableText(text, tab == 2 || tab == 3 && image != null, term, sensitive, { sensitive = it }) { term = it }
+            }
         }
     }
 }

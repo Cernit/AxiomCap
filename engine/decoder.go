@@ -110,6 +110,11 @@ func transform(action string, input []byte) ([]byte, error) {
 		if err != nil {
 			return nil, errors.New("Gzip 数据不完整或格式无效")
 		}
+	case "html.text", "xml.pretty", "ndjson.pretty", "form.pretty", "zip.list":
+		out = previewText(action, input)
+		if len(out) == 0 {
+			return nil, errors.New("无法生成可读预览")
+		}
 	case "json.encode", "json.decode", "json.pretty", "json.compact":
 		if !utf8.Valid(input) {
 			return nil, errors.New("JSON 转换需要 UTF-8 文本")

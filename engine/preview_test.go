@@ -79,6 +79,18 @@ func TestCompressedPreview(t *testing.T) {
 	}
 }
 
+func TestPreviewKeepsImportedHeaderNames(t *testing.T) {
+	data := []byte{8, 42}
+	m := &Message{
+		Headers: http.Header{"content-encoding": {"gzip"}, "content-type": {"application/protobuf"}},
+		Body:    compressed(t, "gzip", data),
+	}
+	view := bodyPreview(m)
+	if !bytes.Equal(view.Body, data) || view.Fields != "#1  varint  42" || m.Headers["content-encoding"] == nil || m.Headers["Content-Encoding"] != nil {
+		t.Fatal(view, m.Headers)
+	}
+}
+
 func rpcPacket(flags byte, body []byte) []byte {
 	return append(binary.BigEndian.AppendUint32([]byte{flags}, uint32(len(body))), body...)
 }

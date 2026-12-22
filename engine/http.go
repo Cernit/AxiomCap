@@ -58,12 +58,17 @@ func validate(m *Message, request bool) error {
 	m.Size = int64(len(m.Body))
 	return nil
 }
-func cleanHeaders(h http.Header) http.Header {
+func canonicalHeaders(h http.Header) http.Header {
 	out := make(http.Header, len(h))
 	for k, vs := range h {
 		key := http.CanonicalHeaderKey(k)
 		out[key] = append(out[key], vs...)
 	}
+	return out
+}
+
+func cleanHeaders(h http.Header) http.Header {
+	out := canonicalHeaders(h)
 	for _, line := range out.Values("Connection") {
 		for _, name := range strings.Split(line, ",") {
 			out.Del(strings.TrimSpace(name))

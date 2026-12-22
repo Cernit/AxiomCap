@@ -7,6 +7,7 @@ import (
 	"compress/zlib"
 	"errors"
 	"io"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -35,9 +36,17 @@ func bodyPreview(m *Message) (view bodyView) {
 	}
 	decodeMu.Lock()
 	defer decodeMu.Unlock()
+	// Imported messages may retain non-canonical HTTP field names.
+	headers := m.Headers
+	for k := range headers {
+		if http.CanonicalHeaderKey(k) != k {
+			headers = canonicalHeaders(headers)
+			break
+		}
+	}
 	data := m.Body
 	if !m.Decoded {
-		view.Encoding = strings.ToLower(strings.Join(m.Headers.Values("Content-Encoding"), ","))
+		view.Encoding = strings.ToLower(strings.Join(headers.Values("Content-Encoding"), ","))
 	}
 	if view.Encoding != "" && view.Encoding != "identity" {
 		chain := strings.Split(view.Encoding, ",")
@@ -59,11 +68,11 @@ func bodyPreview(m *Message) (view bodyView) {
 		}
 		view.Body = data
 	}
-	switch mediaTypeOf(m.Headers) {
+	switch mediaTypeOf(headers) {
 	case "application/protobuf", "application/x-protobuf", "application/proto":
 		view.Fields = protobufFields(data)
 	default:
-		view.Frames, view.Notice = framePreview(m.Headers, data)
+		view.Frames, view.Notice = framePreview(headers, data)
 	}
 	return
 }

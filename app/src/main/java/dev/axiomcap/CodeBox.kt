@@ -23,16 +23,18 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.nio.ByteBuffer
 import kotlinx.coroutines.*
 
 fun Json.body() = Base64.decode(str("Body"), Base64.DEFAULT)
 
-fun Json.type() =
-    optJSONObject("Headers")
-        ?.optJSONArray("Content-Type")
-        ?.optString(0)
-        ?.substringBefore(";")
-        .orEmpty()
+private fun Json.firstHeader(name: String): String {
+    val headers = optJSONObject("Headers") ?: return ""
+    val key = if (headers.has(name)) name else headers.keys().asSequence().firstOrNull { it.equals(name, true) } ?: return ""
+    return headers.optJSONArray(key)?.optString(0).orEmpty()
+}
+
+fun Json.type() = firstHeader("Content-Type").substringBefore(';').trim()
 
 fun Json.headers(): String {
     val h = optJSONObject("Headers") ?: return ""
@@ -238,7 +240,7 @@ fun BodyText(text: String, hex: Boolean = false, dim: Boolean = false) {
 }
 
 fun Json.encoded() =
-    !optBoolean("Decoded") && !optJSONObject("Headers")?.optJSONArray("Content-Encoding")?.optString(0).isNullOrBlank()
+    !optBoolean("Decoded") && firstHeader("Content-Encoding").isNotBlank()
 
 fun Json.protobuf() = when (type().trim().lowercase()) {
     "application/protobuf", "application/x-protobuf", "application/proto" -> true
@@ -255,8 +257,44 @@ fun Json.bodyPreview(): Json {
         .getOrElse { json("Notice" to "正文预览失败，可查看原始字节") }
 }
 
+internal const val binaryHint = "二进制或压缩内容，可切换十六进制"
+
+private val lineJsonTypes = setOf("application/x-ndjson", "application/ndjson", "application/jsonl", "application/jsonlines")
+internal fun Json.lineJson() = type().lowercase() in lineJsonTypes
+
+// Only use a declared legacy charset for display. Raw and hex modes always
+// read from the captured bytes, as do comparison, replay and export.
+private fun Json.declaredText(data: ByteArray): String? {
+    val name = firstHeader("Content-Type").splitToSequence(';').drop(1)
+        .firstOrNull { it.substringBefore('=').trim().equals("charset", true) }
+        ?.substringAfter('=')?.trim()?.trim('"') ?: return null
+    return runCatching { charset(name).newDecoder().decode(ByteBuffer.wrap(data)).toString() }
+        .getOrNull()?.takeUnless { '\u0000' in it }
+}
+
 fun Json.formattedBody(raw: ByteArray, view: Json = bodyPreview()) =
-    view.str("Fields").ifEmpty { renderBody(if (view.isNull("Body")) raw else view.body(), 1) }
+    view.str("Fields").ifEmpty { formattedText(if (view.isNull("Body")) raw else view.body()) ?: binaryHint }
+
+internal fun Json.formattedText(data: ByteArray): String? {
+    val media = type().lowercase()
+    if (data.size >= 4 && data[0] == 0x50.toByte() && data[1] == 0x4b.toByte() &&
+        (data[2] == 3.toByte() && data[3] == 4.toByte() || data[2] == 5.toByte() && data[3] == 6.toByte())) {
+        return runCatching { transformBytes("zip.list", data).decodeToString() }.getOrNull()
+    }
+    val raw = (data.text() ?: declaredText(data))?.removePrefix("\uFEFF") ?: return null
+    val start = raw.trimStart()
+    val action = when {
+        media == FORM_TYPE -> "form.pretty"
+        media in lineJsonTypes -> "ndjson.pretty"
+        media == "text/html" || media == "application/xhtml+xml" ||
+            start.startsWith("<!doctype html", true) || start.startsWith("<html", true) -> "html.text"
+        media.endsWith("+xml") || media == "text/xml" || media == "application/xml" ||
+            start.startsWith("<?xml") || start.startsWith("<svg") -> "xml.pretty"
+        start.startsWith('{') || start.startsWith('[') -> "json.pretty"
+        else -> return raw
+    }
+    return runCatching { transformBytes(action, raw.toByteArray()).decodeToString() }.getOrDefault(raw)
+}
 
 fun ByteArray.text(): String? =
     runCatching { decodeToString(throwOnInvalidSequence = true) }
@@ -280,7 +318,7 @@ fun renderBody(data: ByteArray, tab: Int, hexLimit: Int = 4096): String {
         }
         if (data.size > limit) append("\n仅预览前 $limit 字节")
     }
-    val raw = data.text() ?: return "二进制或压缩内容，可切换十六进制"
+    val raw = data.text() ?: return binaryHint
     if (tab == 0 || raw.firstOrNull { !it.isWhitespace() } !in listOf('{', '[')) return raw
     return runCatching { transformBytes("json.pretty", data).decodeToString() }.getOrDefault(raw)
 }

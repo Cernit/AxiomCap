@@ -14,14 +14,10 @@ import kotlinx.coroutines.delay
 
 // JNI reads happen off the UI thread. Key changes discard obsolete search
 // results without ever loading the whole capture into Compose or the engine.
+internal class RecordingResult(val value: Json?, val error: String, val retry: () -> Unit)
+
 @Composable
-private fun RecordingRead(
-    vararg keys: Any?,
-    back: (() -> Unit)? = null,
-    showLoading: Boolean = true,
-    read: suspend () -> Json,
-    render: @Composable (Json) -> Unit,
-) {
+private fun rememberRecording(vararg keys: Any?, read: suspend () -> Json): RecordingResult =
     key(keys.toList()) {
         var value by remember { mutableStateOf<Json?>(null) }
         var error by remember { mutableStateOf("") }
@@ -35,15 +31,30 @@ private fun RecordingRead(
                 error = e.message?.take(180).orEmpty().ifBlank { "请检查本机记录文件" }
             }
         }
-        when {
-            error.isNotBlank() -> Empty(Glyph.TriangleAlert, "无法读取记录", error) {
-                HLine {
-                    if (back != null) Link("返回", click = back)
-                    Link("重试", Active) { error = ""; attempt++ }
-                }
-            }
-            value == null -> if (showLoading) Note("正在读取…")
-            else -> render(value!!)
+        RecordingResult(value, error) { error = ""; attempt++ }
+    }
+
+@Composable
+private fun RecordingRead(
+    vararg keys: Any?,
+    back: (() -> Unit)? = null,
+    read: suspend () -> Json,
+    render: @Composable (Json) -> Unit,
+) {
+    val result = rememberRecording(*keys, read = read)
+    when {
+        result.error.isNotBlank() -> RecordingError(result, back)
+        result.value == null -> Note("正在读取…")
+        else -> key(keys.toList()) { render(result.value) }
+    }
+}
+
+@Composable
+private fun RecordingError(result: RecordingResult, back: (() -> Unit)? = null) {
+    Empty(Glyph.TriangleAlert, "无法读取记录", result.error) {
+        HLine {
+            if (back != null) Link("返回", click = back)
+            Link("重试", Active, click = result.retry)
         }
     }
 }
@@ -147,11 +158,17 @@ private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () 
         val stored = result.getJSONObject("Stored")
         val message = if (tab == 1) req else res
         val response = tab == 2
+        val name = if (response) "res" else "req"
+        val original = message != null && message === x.optJSONObject(if (response) "Response" else "Request")
+        val saved = if (original && stored.optInt(name) > 0 && !result.optBoolean("Damaged"))
+            SavedBody(session, index, name, stored.getInt(name)) else null
+        val display = if (message != null && tab in 1..2) rememberBodyDisplay(message, saved) else null
         when {
             input != null -> DecoderPage(input!!) { input = null }
             reader != null -> {
                 val (title, m, mode) = reader!!
-                BodyReader(title, m, mode, "", false, decode) { reader = null }
+                val body = if (m === message && display != null) display else rememberBodyDisplay(m)
+                BodyReader(title, m, mode, "", false, decode, body) { reader = null }
             }
             side.isNotBlank() -> RecordingSlices(app, session, index, side, stored.optInt(side), decode) { side = "" }
             inspect >= 0 && req != null -> InspectorPage(req, res, decode, inspect) { inspect = -1 }
@@ -177,7 +194,7 @@ private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () 
                             reader = Triple("消息 #$i", m, if (m.body().text() == null) 2 else 0)
                         }
                         Note("此处只读，包含已保存的检查结果和标注。")
-                    } else if (message == null) {
+                    } else if (message == null || display == null) {
                         Note("没有捕获到该侧内容。")
                     } else {
                         val local = response && x.isNull("Response")
@@ -188,14 +205,10 @@ private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () 
                             }
                         }
                         if (local) Note("本地交付，无上游响应。")
-                        val original = message === x.optJSONObject(if (response) "Response" else "Request")
-                        val name = if (response) "res" else "req"
                         key(tab, message) {
                             MessageContent(x, message, response, null, { inspect = if (response) 2 else 0 }, decode, local,
-                                bodyActions = {
-                                    if (original && stored.optInt(name) > 0 && !result.optBoolean("Damaged")) {
-                                        RecordingBodyActions(app, session, index, name, stored.getInt(name), message.optLong("Size")) { side = name }
-                                    }
+                                display = display, bodyActions = {
+                                    if (saved != null) RecordingBodyActions(app, saved, message.optLong("Size")) { side = name }
                                 }) {
                                 reader = Triple(if (response) "响应预览" else "请求预览", message, it)
                             }
@@ -210,23 +223,31 @@ private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () 
 internal data class SavedBody(val session: String, val index: Json, val side: String, val size: Int)
 
 @Composable
-internal fun SavedBodyActions(app: CapApp, row: Json, message: Json, side: String, read: (SavedBody) -> Unit) {
+internal fun rememberBodyInfo(app: CapApp, row: Json, message: Json): RecordingResult? {
     val session = row.str("Session")
     val id = row.str("ID")
-    if (message.optLong("Size") <= 0L || app.debug && session == app.session) return
-    val status = app.storedStatus(session) ?: return
-    if (status.closing) return
-    RecordingRead(id, status.bytesWritten, showLoading = false, read = {
+    if (message.optLong("Size") <= 0L || app.debug && session == app.session) return null
+    val status = app.storedStatus(session) ?: return null
+    if (status.closing) return null
+    return rememberRecording(id, status.bytesWritten) {
         app.recordings.read("recordBodyInfo", session, "ID" to id)
-    }) { result ->
-        val stored = result.getJSONObject("Stored").optInt(side)
-        if (result.optBoolean("Damaged")) Note("部分正文分段损坏，以下仅显示预览。", true)
-        else if (stored > 0) {
-            val index = remember(result) { json("ID" to id, "Offset" to result.getLong("Offset")) }
-            RecordingBodyActions(app, session, index, side, stored, message.optLong("Size")) {
-                read(SavedBody(session, index, side, stored))
-            }
-        }
+    }
+}
+
+internal fun Json.savedBody(row: Json, side: String): SavedBody? {
+    val size = getJSONObject("Stored").optInt(side)
+    if (optBoolean("Damaged") || size <= 0) return null
+    val index = json("ID" to row.str("ID"), "Offset" to getLong("Offset"))
+    return SavedBody(row.str("Session"), index, side, size)
+}
+
+@Composable
+internal fun SavedBodyActions(app: CapApp, info: RecordingResult?, saved: SavedBody?, size: Long, read: (SavedBody) -> Unit) {
+    when {
+        info == null -> return
+        info.error.isNotBlank() -> RecordingError(info)
+        info.value?.optBoolean("Damaged") == true -> Note("部分正文分段损坏，以下仅显示预览。", true)
+        saved != null -> RecordingBodyActions(app, saved, size) { read(saved) }
     }
 }
 
@@ -234,8 +255,9 @@ private const val chunkSize = 64 * 1024
 
 @Composable
 private fun RecordingBodyActions(
-    app: CapApp, session: String, index: Json, side: String, stored: Int, size: Long, read: () -> Unit,
+    app: CapApp, saved: SavedBody, size: Long, read: () -> Unit,
 ) {
+    val (session, index, side, stored) = saved
     var confirm by remember { mutableStateOf(false) }
     var writing by remember { mutableStateOf(false) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -291,7 +313,7 @@ internal fun RecordingSlices(
                 "Action" to side, "Offset" to offset)
         }) { result ->
             val m = remember(result) { json("Body" to result.str("Data"), "Size" to minOf(size - offset, chunkSize)) }
-            BodyReader("字节 $offset–${minOf(size, offset + chunkSize) - 1}", m, if (m.body().text() == null) 2 else 1, "", false, decode, close)
+            BodyReader("字节 $offset–${minOf(size, offset + chunkSize) - 1}", m, if (m.body().text() == null) 2 else 1, "", false, decode, close = close)
         }
     }
 }

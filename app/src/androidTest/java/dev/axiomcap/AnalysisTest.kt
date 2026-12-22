@@ -1,13 +1,19 @@
 package dev.axiomcap
 
 import android.content.ClipboardManager
+import android.graphics.Bitmap
 import android.util.Base64
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -258,6 +264,135 @@ class AnalysisTest {
         } finally {
             ui.runOnIdle { app.updateHttpsPolicy(policy) }
         }
+    }
+
+    private fun png(size: Int): ByteArray {
+        val image = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val random = java.util.Random(1)
+        val pixels = IntArray(size * size) { random.nextInt() or 0xff000000.toInt() }
+        image.setPixels(pixels, 0, size, 0, 0, size, size)
+        return ByteArrayOutputStream().also { image.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
+
+    @Test
+    fun imageResponseOpensInlineAndFullScreenAndKeepsWireBytes() {
+        val record = row(4, "/icon", "")
+        val png = png(24)
+        val wire = transformBytes("gzip.encode", png)
+        val m = record.getJSONObject("Response")
+        m.put("Body", Base64.encodeToString(wire, Base64.NO_WRAP)).put("Size", wire.size)
+        m.put("Headers", json("Content-Type" to JSONArray().put("application/octet-stream"),
+            "Content-Encoding" to JSONArray().put("gzip")))
+        seed(listOf(record))
+        tap("/icon")
+        waitText("PNG · 24 × 24", true)
+        ui.onNodeWithText("图片").assertIsSelected()
+        ui.onNodeWithContentDescription("图片预览 · PNG · 24 × 24").performScrollTo().performClick()
+        waitText("双击或双指缩放")
+        ui.onNodeWithText("图片").assertIsSelected()
+        ui.onNodeWithContentDescription("在正文中查找").assertDoesNotExist()
+        ui.onNodeWithContentDescription("复制正文").assertDoesNotExist()
+        tap("十六进制")
+        waitText("0000  1f 8b", true)
+        tap("解压字节")
+        waitText("0000  89 50 4e 47", true)
+        tap("图片")
+        waitText("双击或双指缩放")
+        ui.onNodeWithContentDescription("发送正文到编解码").performClick()
+        waitText("89 50 4e 47", true)
+        Espresso.pressBack()
+        Espresso.pressBack()
+        waitText("请求详情")
+        val original = Bridge.invoke("detail", "ID" to record.str("ID")).getJSONObject("Response")
+        assertArrayEquals(wire, original.body())
+    }
+
+    @Test
+    fun archivedImageUsesVerifiedTailWithoutExtendingTheRawPreview() {
+        val data = png(160)
+        val prefix = 64 * 1024
+        assertTrue(data.size in (prefix + 1)..(2 * prefix))
+        val record = row(4, "/photo", "").put("Size", data.size).put("Partial", true)
+        val m = record.getJSONObject("Response")
+        m.put("Body", Base64.encodeToString(data.copyOf(prefix), Base64.NO_WRAP))
+            .put("Headers", json("Content-Type" to JSONArray().put("image/png")))
+            .put("Partial", true).put("Size", data.size)
+        seed(listOf(record), persist = true)
+        // A single suffix block in the recording format, after the in-memory prefix.
+        val tail = File(app.recordings.root, "$session/${record.str("ID")}.res")
+        val bytes = data.copyOfRange(prefix, data.size)
+        DataOutputStream(tail.outputStream()).use {
+            it.writeInt(bytes.size)
+            it.writeInt(CRC32().apply { update(bytes) }.value.toInt())
+            it.write(bytes)
+        }
+        tap("/photo")
+        waitText(archiveImageNotice)
+        ui.onNodeWithContentDescription("图片预览 · PNG · 160 × 160").performScrollTo().performClick()
+        waitText("双击或双指缩放")
+        ui.onNodeWithText(archiveImageNotice).assertExists()
+        tap("十六进制")
+        waitText("0000  89 50 4e 47", true)
+        ui.onNodeWithText("正文不完整", substring = true).assertExists()
+        assertEquals(prefix, Bridge.invoke("detail", "ID" to record.str("ID")).getJSONObject("Response").body().size)
+    }
+
+    @Test
+    @Suppress("DEPRECATION") // Exercise the WebP encoder available on API 29.
+    fun imageTypesAreDetectedWithoutHeadersAndLargeImagesAreSampled() {
+        val m = Json()
+        val bitmap = Bitmap.createBitmap(3200, 32, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(0xff55aa66.toInt())
+        for (format in listOf(Bitmap.CompressFormat.JPEG, Bitmap.CompressFormat.WEBP)) {
+            val output = ByteArrayOutputStream()
+            assertTrue(bitmap.compress(format, 95, output))
+            val image = requireNotNull(m.buildPreview(output.toByteArray()).image)
+            assertTrue(image.description.contains("3200 × 32"))
+            assertEquals(1600, image.bitmap.width)
+            assertEquals(16, image.bitmap.height)
+        }
+        val gif = Base64.decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", Base64.DEFAULT)
+        assertEquals("GIF · 1 × 1", m.buildPreview(gif).image?.description)
+    }
+
+    @Test
+    fun zipPreviewListsNamesWithoutExpandingFiles() {
+        val buffer = ByteArrayOutputStream()
+        ZipOutputStream(buffer).use {
+            it.putNextEntry(ZipEntry("文档/数据.txt"))
+            it.write(ByteArray(1024 * 1024))
+        }
+        val m = msg("", "application/octet-stream")
+        val bytes = buffer.toByteArray()
+        assertEquals("ZIP · 1 项\n\"文档/数据.txt\"  1048576 B", m.buildPreview(bytes).formatted)
+        assertNull(m.buildPreview(bytes.copyOf(32)).formatted)
+    }
+
+    @Test
+    fun bodyPreviewHandlesTextTypesAndBrokenImages() {
+        fun formatted(body: String, type: String): String? {
+            val m = msg(body, type)
+            return m.buildPreview(m.body()).formatted
+        }
+        assertEquals("正文 & 说明", formatted("<p>正文 &amp; 说明</p><script>test()</script>", "TEXT/HTML; charset=UTF-8"))
+        val legacy = msg("", "text/html; charset=\"GBK\"")
+        assertEquals("中文", legacy.buildPreview("<p>中文</p>".toByteArray(charset("GBK"))).formatted)
+        assertEquals("<svg>\n  <path/>\n</svg>", formatted("<svg><path/></svg>", "image/svg+xml"))
+        assertEquals("<bad>", formatted("<bad>", "text/xml"))
+        assertEquals("\"a\" = \"1\"\n\"a\" = \"x y\"", formatted("a=1&a=x+y", FORM_TYPE))
+        assertEquals("[\n  1\n]\n{}", formatted("[1]\n{}", "application/x-ndjson"))
+        val bad = msg("", "image/png")
+        val raw = png(16).copyOf(24)
+        val broken = bad.buildPreview(raw)
+        assertNull(broken.image)
+        assertTrue(broken.imageIssue.isNotEmpty())
+        val partial = bad.put("Partial", true).buildPreview(png(16))
+        assertNull(partial.image)
+        assertTrue(partial.imageIssue.contains("不完整"))
+        val unknown = msg("", "application/octet-stream").buildPreview(byteArrayOf(0, -1, 1))
+        assertNull(unknown.formatted)
+        assertNull(unknown.image)
+        assertTrue(unknown.imageIssue.isEmpty())
     }
 
     @Test

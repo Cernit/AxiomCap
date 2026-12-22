@@ -68,3 +68,30 @@ func TestDecoderLimits(t *testing.T) {
 		t.Fatal("accepted invalid zlib checksum")
 	}
 }
+
+func TestReadableBodyTransforms(t *testing.T) {
+	for _, test := range [][3]string{
+		{"html.text", `<title>ignored</title><style>p{}</style><p>Hello <b>松</b>&amp;林</p><script src="a">hidden()</script><div>two<br>three<img src="/a"></div>`, "Hello 松&林\ntwo\nthree"},
+		{"xml.pretty", `<a xmlns:p="urn:t"><p:b x="&quot;"/><c>one <b/> two</c><d><![CDATA[<hi/>]]></d></a>`,
+			"<a xmlns:p=\"urn:t\">\n  <p:b x=\"&quot;\"/>\n  <c>one <b/> two</c>\n  <d><![CDATA[<hi/>]]></d>\n</a>"},
+		{"xml.pretty", `<a xml:space="preserve"> <b/>  <c/> </a>`, `<a xml:space="preserve"> <b/>  <c/> </a>`},
+		{"ndjson.pretty", "{\"a\":1}\r\n\n[2,3]\n", "{\n  \"a\": 1\n}\n[\n  2,\n  3\n]"},
+		{"form.pretty", "q=a+b&q=%2B&flag&empty=&a=%0A", "\"q\" = \"a b\"\n\"q\" = \"+\"\n\"flag\"\n\"empty\" = \"\"\n\"a\" = \"\\n\""},
+	} {
+		input := []byte(test[1])
+		out, err := transform(test[0], input)
+		if err != nil || string(out) != test[2] || string(input) != test[1] {
+			t.Errorf("%s = %q, %v", test[0], out, err)
+		}
+	}
+	for _, test := range [][2]string{
+		{"xml.pretty", "<x><y></x>"}, {"xml.pretty", "<x/><y/>"}, {"xml.pretty", strings.Repeat("<x>", 70)},
+		{"xml.pretty", `<!DOCTYPE doc [<!ENTITY x SYSTEM "file:///ignored">]><doc>&x;</doc>`},
+		{"ndjson.pretty", "{}\n["}, {"html.text", "<script>x()</script>"}, {"form.pretty", "test=%ff"},
+		{"form.pretty", strings.Repeat("&", decodedLimit/2)},
+	} {
+		if _, err := transform(test[0], []byte(test[1])); err == nil {
+			t.Errorf("expected fallback for %s", test[0])
+		}
+	}
+}
