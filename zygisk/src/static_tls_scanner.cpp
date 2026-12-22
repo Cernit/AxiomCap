@@ -151,7 +151,7 @@ std::vector<XrefHit> find_arm64_adrp_add_xrefs(const std::vector<ScanRegion>& ex
       if (!decode_arm64_adrp(insn, reg.vaddr + off, &adrp_rd, &page)) continue;
       if (target_pages.find(page) == target_pages.end()) continue;
 
-      for (size_t step = 4; step <= 24 && off + step + 4 <= reg.size; step += 4) {
+      for (size_t step = 4; step <= 48 && off + step + 4 <= reg.size; step += 4) {
         uint32_t next = read_le32(reg.data + off + step);
         uint32_t add_rd = 0, add_rn = 0, imm12 = 0;
         if (decode_arm64_add_imm12(next, &add_rd, &add_rn, &imm12) && add_rn == adrp_rd) {
@@ -174,7 +174,7 @@ std::vector<XrefHit> find_arm64_adrp_add_xrefs(const std::vector<ScanRegion>& ex
 }
 
 bool find_enclosing_arm64_prologue(const ScanRegion& reg, size_t hit_offset, uint64_t* func_vaddr_out) {
-  size_t min_off = (hit_offset > 1024) ? (hit_offset - 1024) : 0;
+  size_t min_off = (hit_offset > 2048) ? (hit_offset - 2048) : 0;
   for (size_t off = hit_offset; off > min_off; off -= 4) {
     uint32_t prev = read_le32(reg.data + off - 4);
     if (is_arm64_func_terminator(prev)) {
@@ -252,7 +252,7 @@ std::vector<XrefHit> find_x86_64_rip_lea_xrefs(const std::vector<ScanRegion>& ex
 bool find_enclosing_x86_64_prologue(const ScanRegion& reg,
                                     size_t hit_offset,
                                     uint64_t* func_vaddr_out) {
-  size_t min_off = (hit_offset > 1024) ? (hit_offset - 1024) : 0;
+  size_t min_off = (hit_offset > 2048) ? (hit_offset - 2048) : 0;
   // Walk backward from hit_offset looking for boundary padding (INT3 / RET / NOP run)
   // immediately preceding a standard x86_64 function prologue.
   for (size_t off = hit_offset; off > min_off; --off) {
@@ -310,7 +310,7 @@ StaticTlsScanResult scan_arm64_static_boringssl(const std::vector<ScanRegion>& e
     for (const auto& s : server_xrefs) {
       if (c.region_idx != s.region_idx) continue;
       size_t diff = (c.offset > s.offset) ? (c.offset - s.offset) : (s.offset - c.offset);
-      if (diff > 128) continue;
+      if (diff > 256) continue;
 
       size_t anchor = std::min(c.offset, s.offset);
       uint64_t fn_addr = 0;
@@ -360,7 +360,7 @@ StaticTlsScanResult scan_x86_64_static_boringssl(const std::vector<ScanRegion>& 
     for (const auto& s : server_xrefs) {
       if (c.region_idx != s.region_idx) continue;
       size_t diff = (c.offset > s.offset) ? (c.offset - s.offset) : (s.offset - c.offset);
-      if (diff > 128) continue;
+      if (diff > 256) continue;
 
       size_t anchor = std::min(c.offset, s.offset);
       uint64_t fn_addr = 0;
@@ -383,18 +383,156 @@ StaticTlsScanResult scan_x86_64_static_boringssl(const std::vector<ScanRegion>& 
   return result;
 }
 
+namespace {
+
+uint64_t read_le_ptr(const uint8_t* p, size_t ptr_size) {
+  uint64_t v = 0;
+  for (size_t i = 0; i < ptr_size; ++i) {
+    v |= static_cast<uint64_t>(p[i]) << (i * 8);
+  }
+  return v;
+}
+
+bool addr_in_regions(const std::vector<ScanRegion>& regions, uint64_t addr) {
+  for (const auto& reg : regions) {
+    if (reg.data != nullptr && addr >= reg.vaddr && (addr - reg.vaddr) < reg.size) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string_view resolve_cstring_in_regions(const std::vector<ScanRegion>& regions,
+                                            uint64_t addr,
+                                            size_t max_len) {
+  for (const auto& reg : regions) {
+    if (reg.data == nullptr || addr < reg.vaddr) continue;
+    uint64_t off = addr - reg.vaddr;
+    if (off >= reg.size) continue;
+    const uint8_t* start = reg.data + off;
+    size_t avail = static_cast<size_t>(reg.size - off);
+    size_t limit = std::min(avail, max_len);
+    for (size_t i = 0; i < limit; ++i) {
+      if (start[i] == 0) {
+        return std::string_view(reinterpret_cast<const char*>(start), i);
+      }
+      if (start[i] < 0x20 || start[i] > 0x7E) {
+        return {};
+      }
+    }
+    return {};
+  }
+  return {};
+}
+
+bool is_conscrypt_native_ssl_sig(std::string_view sig, std::string_view ret_suffix) {
+  if (sig.size() <= 3 + ret_suffix.size()) return false;
+  if (sig.rfind("(JL", 0) != 0) return false;
+  if (sig.substr(sig.size() - ret_suffix.size()) != ret_suffix) return false;
+  std::string_view cls = sig.substr(3, sig.size() - 3 - ret_suffix.size());
+  if (cls.empty()) return false;
+  for (char c : cls) {
+    if (c == '(' || c == ')' || c == ';' || c == ' ') return false;
+  }
+  constexpr std::string_view kNativeSslSuffix = "/NativeSsl";
+  return cls.size() > kNativeSslSuffix.size() &&
+         cls.substr(cls.size() - kNativeSslSuffix.size()) == kNativeSslSuffix;
+}
+
+}  // namespace
+
+std::vector<ConscryptJniMethodHit> scan_conscrypt_jni_method_table(
+    const std::vector<ScanRegion>& data_regions,
+    const std::vector<ScanRegion>& ro_regions,
+    const std::vector<ScanRegion>& exec_regions,
+    size_t ptr_size) {
+  std::vector<ConscryptJniMethodHit> hits;
+  if ((ptr_size != 4 && ptr_size != 8) || data_regions.empty() || ro_regions.empty() ||
+      exec_regions.empty()) {
+    return hits;
+  }
+
+  // Sub-millisecond pre-filter: skip libraries without Conscrypt NativeCrypto marker string.
+  if (find_exact_cstrings(ro_regions, "SSL_get0_peer_certificates").empty()) {
+    return hits;
+  }
+
+  const size_t entry_size = ptr_size * 3;
+  bool found_peer_certs = false;
+  for (const auto& reg : data_regions) {
+    if (reg.data == nullptr || reg.size < entry_size) continue;
+    for (size_t off = 0; off + entry_size <= reg.size; off += ptr_size) {
+      uint64_t name_ptr = read_le_ptr(reg.data + off, ptr_size);
+      if (!addr_in_regions(ro_regions, name_ptr)) continue;
+      std::string_view name = resolve_cstring_in_regions(ro_regions, name_ptr, 64);
+      if (name.empty()) continue;
+
+      ConscryptJniMethodKind kind = ConscryptJniMethodKind::kGet0PeerCertificates;
+      bool matched_name = false;
+      if (name == "SSL_get0_peer_certificates") {
+        kind = ConscryptJniMethodKind::kGet0PeerCertificates;
+        matched_name = true;
+      } else if (name == "SSL_get_signed_cert_timestamp_list") {
+        kind = ConscryptJniMethodKind::kGetSignedCertTimestampList;
+        matched_name = true;
+      } else if (name == "SSL_get_ocsp_response") {
+        kind = ConscryptJniMethodKind::kGetOcspResponse;
+        matched_name = true;
+      } else if (name == "SSL_CTX_new") {
+        kind = ConscryptJniMethodKind::kSslCtxNew;
+        matched_name = true;
+      }
+      if (!matched_name) continue;
+
+      uint64_t sig_ptr = read_le_ptr(reg.data + off + ptr_size, ptr_size);
+      std::string_view sig = resolve_cstring_in_regions(ro_regions, sig_ptr, 192);
+      bool sig_ok = false;
+      switch (kind) {
+        case ConscryptJniMethodKind::kGet0PeerCertificates:
+          sig_ok = is_conscrypt_native_ssl_sig(sig, ";)[[B");
+          break;
+        case ConscryptJniMethodKind::kGetSignedCertTimestampList:
+        case ConscryptJniMethodKind::kGetOcspResponse:
+          sig_ok = is_conscrypt_native_ssl_sig(sig, ";)[B");
+          break;
+        case ConscryptJniMethodKind::kSslCtxNew:
+          sig_ok = (sig == "()J");
+          break;
+      }
+      if (!sig_ok) continue;
+
+      uint64_t fn_ptr = read_le_ptr(reg.data + off + 2 * ptr_size, ptr_size);
+      if (!addr_in_regions(exec_regions, fn_ptr)) continue;
+
+      if (kind == ConscryptJniMethodKind::kGet0PeerCertificates) {
+        found_peer_certs = true;
+      }
+      hits.push_back(ConscryptJniMethodHit{
+          kind,
+          reg.vaddr + off + 2 * ptr_size,
+          fn_ptr,
+      });
+    }
+  }
+
+  if (!found_peer_certs) {
+    hits.clear();
+  }
+  return hits;
+}
+
 #if defined(__ANDROID__)
 
 namespace {
 
-constexpr size_t kMaxStaticTlsSlots = 16;
-constexpr size_t kMaxScanLibSize = 128u * 1024u * 1024u;  // 128 MiB
-
 std::mutex g_static_tls_mu;
 std::unordered_set<uintptr_t> g_scanned_fbases;
-size_t g_hooked_slot_count = 0;
 
 #if defined(__aarch64__) || defined(__x86_64__)
+constexpr size_t kMaxStaticTlsSlots = 16;
+constexpr size_t kMaxScanLibSize = 128u * 1024u * 1024u;  // 128 MiB
+size_t g_hooked_slot_count = 0;
+
 using FnStaticBoringSslVerify = bool (*)(void* session, void* hs, uint8_t* out_alert);
 std::array<FnStaticBoringSslVerify, kMaxStaticTlsSlots> g_orig_static_verify{};
 
@@ -422,20 +560,44 @@ FnStaticBoringSslVerify get_static_proxy(size_t slot) {
   return (slot < kMaxStaticTlsSlots) ? kTable[slot] : nullptr;
 }
 
+bool path_has_conscrypt_marker(std::string_view path) {
+  auto contains_ci = [&](std::string_view needle) {
+    if (needle.size() > path.size()) return false;
+    for (size_t i = 0; i + needle.size() <= path.size(); ++i) {
+      bool match = true;
+      for (size_t j = 0; j < needle.size(); ++j) {
+        char a = path[i + j];
+        char b = needle[j];
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+        if (a != b) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return true;
+    }
+    return false;
+  };
+  return contains_ci("conscrypt") || contains_ci("gmscore");
+}
+
 bool should_scan_library_path(std::string_view path) {
   if (path.empty()) return false;
-  // Never scan system/apex/vendor libraries or our own module.
-  if (path.rfind("/system/", 0) == 0 || path.rfind("/apex/", 0) == 0 ||
-      path.rfind("/vendor/", 0) == 0 || path.rfind("/product/", 0) == 0 ||
-      path.rfind("/system_ext/", 0) == 0) {
-    return false;
-  }
   if (path.find("axiom_unpin") != std::string_view::npos ||
       path.find("axiomcap") != std::string_view::npos) {
     return false;
   }
+  // Never scan core OS / apex / vendor libraries.
+  if (path.rfind("/system/", 0) == 0 || path.rfind("/apex/", 0) == 0 ||
+      path.rfind("/vendor/", 0) == 0) {
+    return false;
+  }
+  // Allow preinstalled GMS Conscrypt under /product/ or /system_ext/, skip other system libs.
+  if (path.rfind("/product/", 0) == 0 || path.rfind("/system_ext/", 0) == 0) {
+    return path_has_conscrypt_marker(path);
+  }
   if (path.rfind("/data/app/", 0) == 0 || path.rfind("/data/user/", 0) == 0 ||
-      path.rfind("/data/user_de/", 0) == 0) {
+      path.rfind("/data/user_de/", 0) == 0 || path.rfind("/mnt/expand/", 0) == 0) {
     return true;
   }
   size_t slash = path.find_last_of('/');
@@ -558,6 +720,17 @@ int scan_and_hook_static_boringssl() {
   }
   return newly_hooked;
 #endif
+}
+
+void prune_unloaded_static_tls_fbases(const std::unordered_set<uintptr_t>& live_bases) {
+  std::lock_guard<std::mutex> lock(g_static_tls_mu);
+  for (auto it = g_scanned_fbases.begin(); it != g_scanned_fbases.end();) {
+    if (live_bases.find(*it) == live_bases.end()) {
+      it = g_scanned_fbases.erase(it);
+    } else {
+      ++it;
+    }
+  }
 }
 
 #endif  // __ANDROID__

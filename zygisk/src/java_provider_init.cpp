@@ -2,6 +2,7 @@
 
 #include <android/log.h>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -21,10 +22,14 @@ namespace {
 
 JavaVM* g_jvm = nullptr;
 jobject g_helper_loader = nullptr;
+jclass g_provider_cls = nullptr;
+jmethodID g_ensure_top_mid = nullptr;
 jclass g_trust_manager_cls = nullptr;
 jmethodID g_tm_wrap_mid = nullptr;
 std::mutex g_wrap_mu;
 std::atomic<bool> g_app_config_wrapped{false};
+std::atomic<bool> g_repromote_scheduled{false};
+thread_local bool g_in_app_config_wrap_worker = false;
 
 bool clear_exc(JNIEnv* env) {
   if (env->ExceptionCheck()) {
@@ -65,9 +70,21 @@ void JNICALL jni_report_event(JNIEnv*, jclass, jint event_type, jint detail_code
   }
 }
 
-void JNICALL jni_ensure_app_config_wrapped(JNIEnv*, jclass) {
-  if (g_app_config_wrapped.load(std::memory_order_acquire)) return;
-  std::thread([]() { (void)ensure_app_config_trust_manager_wrapped_sync(); }).detach();
+jboolean JNICALL jni_ensure_app_config_wrapped(JNIEnv*, jclass) {
+  if (g_app_config_wrapped.load(std::memory_order_acquire)) return JNI_TRUE;
+  return ensure_app_config_trust_manager_wrapped_sync() ? JNI_TRUE : JNI_FALSE;
+}
+
+jstring JNICALL jni_get_ca_sha256(JNIEnv* env, jclass) {
+  if (env == nullptr) return nullptr;
+  std::string sha = get_runtime_ca_sha256();
+  return env->NewStringUTF(sha.c_str());
+}
+
+jstring JNICALL jni_get_ca_subject_hash(JNIEnv* env, jclass) {
+  if (env == nullptr) return nullptr;
+  std::string sub = get_runtime_ca_subject_hash();
+  return env->NewStringUTF(sub.c_str());
 }
 
 jclass load_class_from_loader(JNIEnv* env, jobject loader, const char* dot_name) {
@@ -94,6 +111,77 @@ jclass load_class_from_loader(JNIEnv* env, jobject loader, const char* dot_name)
     return nullptr;
   }
   return cls;
+}
+
+bool set_trust_manager_field_via_reflection(JNIEnv* env,
+                                            jclass app_cfg_cls,
+                                            jobject app_cfg,
+                                            jobject current_tm,
+                                            jobject wrapped) {
+  jclass cls_cls = env->FindClass("java/lang/Class");
+  jclass field_cls = env->FindClass("java/lang/reflect/Field");
+  if (cls_cls == nullptr || field_cls == nullptr) {
+    clear_exc(env);
+    if (cls_cls) env->DeleteLocalRef(cls_cls);
+    if (field_cls) env->DeleteLocalRef(field_cls);
+    return false;
+  }
+  jmethodID get_fields_mid =
+      env->GetMethodID(cls_cls, "getDeclaredFields", "()[Ljava/lang/reflect/Field;");
+  jmethodID is_instance_mid = env->GetMethodID(cls_cls, "isInstance", "(Ljava/lang/Object;)Z");
+  jmethodID set_acc_mid = env->GetMethodID(field_cls, "setAccessible", "(Z)V");
+  jmethodID get_val_mid = env->GetMethodID(field_cls, "get", "(Ljava/lang/Object;)Ljava/lang/Object;");
+  jmethodID set_val_mid =
+      env->GetMethodID(field_cls, "set", "(Ljava/lang/Object;Ljava/lang/Object;)V");
+  jmethodID get_type_mid = env->GetMethodID(field_cls, "getType", "()Ljava/lang/Class;");
+  jmethodID get_mods_mid = env->GetMethodID(field_cls, "getModifiers", "()I");
+
+  bool ok = false;
+  if (get_fields_mid && is_instance_mid && set_acc_mid && get_val_mid && set_val_mid &&
+      get_type_mid && get_mods_mid && !clear_exc(env)) {
+    auto fields = static_cast<jobjectArray>(env->CallObjectMethod(app_cfg_cls, get_fields_mid));
+    if (!clear_exc(env) && fields != nullptr) {
+      jsize len = env->GetArrayLength(fields);
+      constexpr jint kModifierStatic = 0x0008;
+      for (jsize i = 0; i < len && !ok; ++i) {
+        jobject field = env->GetObjectArrayElement(fields, i);
+        if (clear_exc(env) || field == nullptr) continue;
+        jint mods = env->CallIntMethod(field, get_mods_mid);
+        if (clear_exc(env) || (mods & kModifierStatic) != 0) {
+          env->DeleteLocalRef(field);
+          continue;
+        }
+        jobject ftype = env->CallObjectMethod(field, get_type_mid);
+        bool assignable = !clear_exc(env) && ftype != nullptr &&
+                          env->CallBooleanMethod(ftype, is_instance_mid, wrapped) == JNI_TRUE &&
+                          !clear_exc(env);
+        if (ftype != nullptr) env->DeleteLocalRef(ftype);
+        if (!assignable) {
+          env->DeleteLocalRef(field);
+          continue;
+        }
+        env->CallVoidMethod(field, set_acc_mid, JNI_TRUE);
+        if (clear_exc(env)) {
+          env->DeleteLocalRef(field);
+          continue;
+        }
+        jobject cur_val = env->CallObjectMethod(field, get_val_mid, app_cfg);
+        if (!clear_exc(env) && cur_val != nullptr && env->IsSameObject(cur_val, current_tm)) {
+          env->CallVoidMethod(field, set_val_mid, app_cfg, wrapped);
+          if (!clear_exc(env)) {
+            ok = true;
+          }
+        }
+        if (cur_val != nullptr) env->DeleteLocalRef(cur_val);
+        env->DeleteLocalRef(field);
+      }
+      env->DeleteLocalRef(fields);
+    }
+  }
+  clear_exc(env);
+  env->DeleteLocalRef(cls_cls);
+  env->DeleteLocalRef(field_cls);
+  return ok;
 }
 
 bool wrap_app_config_impl(JNIEnv* env) {
@@ -129,13 +217,14 @@ bool wrap_app_config_impl(JNIEnv* env) {
   jfieldID tm_fid = env->GetFieldID(app_cfg_cls, "mTrustManager", "Ljavax/net/ssl/X509TrustManager;");
   if (tm_fid == nullptr) {
     clear_exc(env);
-    if (current_tm != nullptr) env->DeleteLocalRef(current_tm);
-    env->DeleteLocalRef(app_cfg);
-    env->DeleteLocalRef(app_cfg_cls);
-    return false;
+    tm_fid = env->GetFieldID(app_cfg_cls, "mTrustManager",
+                             "Landroid/security/net/config/RootTrustManager;");
+    if (tm_fid == nullptr) {
+      clear_exc(env);
+    }
   }
 
-  if (current_tm == nullptr) {
+  if (current_tm == nullptr && tm_fid != nullptr) {
     current_tm = env->GetObjectField(app_cfg, tm_fid);
     clear_exc(env);
   }
@@ -148,14 +237,21 @@ bool wrap_app_config_impl(JNIEnv* env) {
   jobject wrapped = env->CallStaticObjectMethod(g_trust_manager_cls, g_tm_wrap_mid, current_tm);
   bool ok = false;
   if (!clear_exc(env) && wrapped != nullptr) {
-    if (!env->IsSameObject(wrapped, current_tm)) {
+    if (env->IsSameObject(wrapped, current_tm)) {
+      ok = true;
+    } else if (tm_fid != nullptr) {
       env->SetObjectField(app_cfg, tm_fid, wrapped);
       if (!clear_exc(env)) {
         JP_LOGI("Wrapped ApplicationConfig.mTrustManager with AxiomTrustManager");
         report_runtime_event(EventType::kJavaBypass, kDetailAppConfigWrap);
+        ok = true;
       }
     }
-    ok = true;
+    if (!ok && set_trust_manager_field_via_reflection(env, app_cfg_cls, app_cfg, current_tm, wrapped)) {
+      JP_LOGI("Wrapped ApplicationConfig trust manager field via reflection fallback");
+      report_runtime_event(EventType::kJavaBypass, kDetailAppConfigWrap);
+      ok = true;
+    }
   }
   if (wrapped != nullptr) env->DeleteLocalRef(wrapped);
   env->DeleteLocalRef(current_tm);
@@ -167,24 +263,51 @@ bool wrap_app_config_impl(JNIEnv* env) {
 }  // namespace
 
 bool ensure_app_config_trust_manager_wrapped_sync() {
-  if (g_jvm == nullptr) return false;
+  if (g_jvm == nullptr || g_in_app_config_wrap_worker) return false;
+  if (g_app_config_wrapped.load(std::memory_order_acquire)) return true;
   std::lock_guard<std::mutex> lock(g_wrap_mu);
   if (g_app_config_wrapped.load(std::memory_order_acquire)) return true;
 
   bool wrapped = false;
   std::thread worker([&wrapped]() {
+    g_in_app_config_wrap_worker = true;
     JNIEnv* env = nullptr;
     if (g_jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || env == nullptr) {
+      g_in_app_config_wrap_worker = false;
       return;
     }
     wrapped = wrap_app_config_impl(env);
     g_jvm->DetachCurrentThread();
+    g_in_app_config_wrap_worker = false;
   });
   worker.join();
   if (wrapped) {
     g_app_config_wrapped.store(true, std::memory_order_release);
   }
   return wrapped;
+}
+
+void ensure_axiom_provider_top_priority(JNIEnv* env) {
+  if (env == nullptr || g_provider_cls == nullptr || g_ensure_top_mid == nullptr) return;
+  env->CallStaticVoidMethod(g_provider_cls, g_ensure_top_mid);
+  clear_exc(env);
+}
+
+void schedule_axiom_provider_repromote() {
+  if (g_jvm == nullptr || g_provider_cls == nullptr || g_ensure_top_mid == nullptr) return;
+  if (g_repromote_scheduled.exchange(true, std::memory_order_acq_rel)) return;
+  std::thread([]() {
+    for (int delay_ms : {50, 250}) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+      if (g_jvm == nullptr) break;
+      JNIEnv* env = nullptr;
+      if (g_jvm->AttachCurrentThread(&env, nullptr) == JNI_OK && env != nullptr) {
+        ensure_axiom_provider_top_priority(env);
+        g_jvm->DetachCurrentThread();
+      }
+    }
+    g_repromote_scheduled.store(false, std::memory_order_release);
+  }).detach();
 }
 
 bool install_java_provider(JNIEnv* env,
@@ -253,10 +376,13 @@ bool install_java_provider(JNIEnv* env,
   JNINativeMethod bridge_methods[] = {
       {"nativeEvaluateLeaf", "([BLjava/lang/String;)I", reinterpret_cast<void*>(&jni_evaluate_leaf)},
       {"nativeReportEvent", "(II)V", reinterpret_cast<void*>(&jni_report_event)},
-      {"nativeEnsureAppConfigWrapped", "()V",
+      {"nativeEnsureAppConfigWrapped", "()Z",
        reinterpret_cast<void*>(&jni_ensure_app_config_wrapped)},
+      {"nativeGetCaSha256", "()Ljava/lang/String;", reinterpret_cast<void*>(&jni_get_ca_sha256)},
+      {"nativeGetCaSubjectHash", "()Ljava/lang/String;",
+       reinterpret_cast<void*>(&jni_get_ca_subject_hash)},
   };
-  if (env->RegisterNatives(bridge_cls, bridge_methods, 3) != JNI_OK || clear_exc(env)) {
+  if (env->RegisterNatives(bridge_cls, bridge_methods, 5) != JNI_OK || clear_exc(env)) {
     JP_LOGW("RegisterNatives on NativeBridge failed");
     env->DeleteLocalRef(bridge_cls);
     env->DeleteLocalRef(provider_cls);
@@ -264,6 +390,12 @@ bool install_java_provider(JNIEnv* env,
     return false;
   }
   env->DeleteLocalRef(bridge_cls);
+
+  if (g_provider_cls == nullptr) {
+    g_provider_cls = static_cast<jclass>(env->NewGlobalRef(provider_cls));
+    g_ensure_top_mid = env->GetStaticMethodID(g_provider_cls, "ensureTopPriority", "()V");
+    clear_exc(env);
+  }
 
   if (g_trust_manager_cls == nullptr) {
     g_trust_manager_cls = static_cast<jclass>(env->NewGlobalRef(tm_cls));

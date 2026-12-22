@@ -49,6 +49,12 @@ func (e *Engine) issueCA(public []byte) ([]byte, error) {
 	return x509.CreateCertificate(rand.Reader, root, root, key, caSigner{key, sha256.Sum256(public), e.signDigest})
 }
 
+type cachedLeaf struct {
+	cert      *tls.Certificate
+	expiresAt time.Time
+	degraded  bool
+}
+
 // Each capture owns a bounded cache. Leaf keys never outlive the session.
 type axiomCapCA struct {
 	root     *x509.Certificate
@@ -58,7 +64,14 @@ type axiomCapCA struct {
 	upstream *upstreamCertCache
 	epoch    uint64
 	mu       sync.Mutex
-	leaves   map[string]*tls.Certificate
+	leaves   map[string]cachedLeaf
+}
+
+func (ca *axiomCapCA) now() time.Time {
+	if ca != nil && ca.upstream != nil && ca.upstream.nowFn != nil {
+		return ca.upstream.nowFn()
+	}
+	return time.Now()
 }
 
 func (ca *axiomCapCA) hasShadowMac() bool {
@@ -111,7 +124,7 @@ func (e *Engine) captureCA(c Config, der []byte) (*axiomCapCA, error) {
 	ca := &axiomCapCA{
 		root:   root,
 		signer: caSigner{root.PublicKey, sha256.Sum256(root.RawSubjectPublicKeyInfo), e.signDigest},
-		leaves: make(map[string]*tls.Certificate),
+		leaves: make(map[string]cachedLeaf),
 	}
 	if len(c.UnpinMacKey) == 32 {
 		ca.macKey = append([]byte(nil), c.UnpinMacKey...)
@@ -150,14 +163,16 @@ func (ca *axiomCapCA) certificateForFlow(ctx context.Context, destAddr string, h
 	cacheKey := destAddr + "|" + host
 
 	ca.mu.Lock()
-	now := time.Now()
+	now := ca.now()
 	if now.Before(ca.root.NotBefore) || !now.Before(ca.root.NotAfter) {
 		ca.mu.Unlock()
 		return nil, errors.New("HTTPS 抓包证书不在有效期内")
 	}
-	if cached := ca.leaves[cacheKey]; cached != nil && !now.Before(cached.Leaf.NotBefore) && now.Before(cached.Leaf.NotAfter) {
+	if cached, ok := ca.leaves[cacheKey]; ok && cached.cert != nil &&
+		!now.Before(cached.cert.Leaf.NotBefore) && now.Before(cached.cert.Leaf.NotAfter) &&
+		now.Before(cached.expiresAt) {
 		ca.mu.Unlock()
-		return cached, nil
+		return cached.cert, nil
 	}
 	epoch := ca.epoch
 	var macKey []byte
@@ -169,12 +184,14 @@ func (ca *axiomCapCA) certificateForFlow(ctx context.Context, destAddr string, h
 	ca.mu.Unlock()
 
 	var bundle upstreamBundle
+	degraded := false
 	if len(macKey) == 32 {
 		if destAddr != "" && upstream != nil {
 			bundle = upstream.lookup(ctx, destAddr, host, allowQUIC)
 		} else {
 			bundle = upstreamBundle{failed: true}
 		}
+		degraded = bundle.failed
 	}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -220,20 +237,43 @@ func (ca *axiomCapCA) certificateForFlow(ctx context.Context, destAddr string, h
 	}
 	cert := &tls.Certificate{Certificate: [][]byte{der, ca.root.Raw}, PrivateKey: key, Leaf: parsed}
 
+	expiresAt := parsed.NotAfter
+	if degraded {
+		baseTime := bundle.fetchedAt
+		if baseTime.IsZero() {
+			baseTime = ca.now()
+		}
+		shortExpiry := baseTime.Add(upstreamNegativeTTL)
+		if shortExpiry.Before(expiresAt) {
+			expiresAt = shortExpiry
+		}
+	}
+
 	ca.mu.Lock()
 	defer ca.mu.Unlock()
 	if ca.epoch != epoch {
 		return cert, nil
 	}
-	if existing := ca.leaves[cacheKey]; existing != nil && !now.Before(existing.Leaf.NotBefore) && now.Before(existing.Leaf.NotAfter) {
-		return existing, nil
-	}
-	if len(ca.leaves) >= 128 {
-		for name := range ca.leaves {
-			delete(ca.leaves, name)
-			break
+	now = ca.now()
+	if existing, ok := ca.leaves[cacheKey]; ok && existing.cert != nil &&
+		!now.Before(existing.cert.Leaf.NotBefore) && now.Before(existing.cert.Leaf.NotAfter) &&
+		now.Before(existing.expiresAt) {
+		if !existing.degraded || degraded {
+			return existing.cert, nil
 		}
 	}
-	ca.leaves[cacheKey] = cert
+	if now.Before(expiresAt) {
+		if len(ca.leaves) >= 128 {
+			for name := range ca.leaves {
+				delete(ca.leaves, name)
+				break
+			}
+		}
+		ca.leaves[cacheKey] = cachedLeaf{
+			cert:      cert,
+			expiresAt: expiresAt,
+			degraded:  degraded,
+		}
+	}
 	return cert, nil
 }

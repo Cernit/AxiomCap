@@ -15,8 +15,15 @@ bool install_java_provider(JNIEnv* env,
                            const std::string& ca_subject_hash,
                            InitOutcome* outcome);
 
-// Triggers one-shot wrapping of ApplicationConfig.mTrustManager on a clean native thread.
-// Exposed so instrumentation tests can invoke and verify it synchronously.
+// Triggers synchronous wrapping of ApplicationConfig.mTrustManager on a clean native thread.
+// Exposed so instrumentation tests and AxiomProvider can invoke and verify it synchronously.
 bool ensure_app_config_trust_manager_wrapped_sync();
+
+// Re-promotes AxiomProvider back to Security priority 1 if displaced by GMS ProviderInstaller
+// or embedded org.conscrypt.
+void ensure_axiom_provider_top_priority(JNIEnv* env);
+
+// Schedules delayed background re-promotion checks after dynamic Conscrypt dlopen.
+void schedule_axiom_provider_repromote();
 
 }  // namespace axiom

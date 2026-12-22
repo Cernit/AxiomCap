@@ -445,3 +445,114 @@ func TestEngineLiveUnpinMacUpdateAndClear(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedUpstreamLeafNotPinnedFor24Hours(t *testing.T) {
+	upCerts, _ := makeTestUpstreamChain(t, "flaky.example.test")
+
+	e := newEngine()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.signDigest = func(_, digest []byte) ([]byte, error) {
+		return ecdsa.SignASN1(rand.Reader, caKey, digest)
+	}
+	pub, err := x509.MarshalPKIXPublicKey(caKey.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	caDER, err := e.issueCA(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	macKey := bytes.Repeat([]byte{0x5A}, 32)
+	ca, err := e.captureCA(Config{
+		Mode:        "debug",
+		HTTPS:       true,
+		UnpinMacKey: macKey,
+		UnpinMacGen: 3,
+	}, caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	ca.upstream.nowFn = func() time.Time { return now }
+
+	var probeCalls atomic.Int32
+	var shouldFail atomic.Bool
+	shouldFail.Store(true)
+	ca.upstream.tcpFn = func(ctx context.Context, destAddr, sni string) (upstreamBundle, bool) {
+		probeCalls.Add(1)
+		if shouldFail.Load() {
+			return upstreamBundle{failed: true}, false
+		}
+		return upstreamBundle{certs: [][]byte{upCerts[0].Raw, upCerts[1].Raw}}, true
+	}
+
+	findShadowExt := func(c *tls.Certificate) *pkix.Extension {
+		for i := range c.Leaf.Extensions {
+			if c.Leaf.Extensions[i].Id.Equal(oidAxiomShadowExt) {
+				return &c.Leaf.Extensions[i]
+			}
+		}
+		return nil
+	}
+
+	hello := &tls.ClientHelloInfo{ServerName: "flaky.example.test"}
+
+	// 1. First handshake fails upstream probe -> issues chainless shadow leaf with short TTL (30s).
+	c1, err := ca.certificateForFlow(context.Background(), "1.2.3.4:443", hello, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext1 := findShadowExt(c1)
+	if ext1 == nil {
+		t.Fatal("missing AxiomShadowExt on failed-probe leaf")
+	}
+	if ext1.Value[5]&axiomShadowFlagHasChain != 0 || ext1.Value[axiomShadowHeaderSize] != 0 {
+		t.Fatalf("expected chainless leaf on failed probe, flags=0x%x count=%d", ext1.Value[5], ext1.Value[axiomShadowHeaderSize])
+	}
+	if probeCalls.Load() != 1 {
+		t.Fatalf("probeCalls = %d, want 1", probeCalls.Load())
+	}
+
+	// 2. Within 30s negative cache window -> reuses cached degraded leaf without extra probe.
+	now = now.Add(10 * time.Second)
+	c2, err := ca.certificateForFlow(context.Background(), "1.2.3.4:443", hello, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2 != c1 || probeCalls.Load() != 1 {
+		t.Fatalf("expected short-TTL cache hit within 30s, same=%t probes=%d", c2 == c1, probeCalls.Load())
+	}
+
+	// 3. After 30s negative TTL expires and upstream recovers -> re-probes and embeds real chain!
+	shouldFail.Store(false)
+	now = now.Add(25 * time.Second)
+	c3, err := ca.certificateForFlow(context.Background(), "1.2.3.4:443", hello, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c3 == c1 {
+		t.Fatal("degraded chainless leaf remained pinned after negative TTL expiry")
+	}
+	if probeCalls.Load() != 2 {
+		t.Fatalf("probeCalls = %d, want 2", probeCalls.Load())
+	}
+	ext3 := findShadowExt(c3)
+	if ext3 == nil || ext3.Value[5]&axiomShadowFlagHasChain == 0 || int(ext3.Value[axiomShadowHeaderSize]) != 2 {
+		t.Fatalf("expected full upstream chain after recovery, ext=%v", ext3)
+	}
+
+	// 4. Recovered full-chain leaf stays cached past 30s (standard 24h leaf TTL).
+	now = now.Add(5 * time.Minute)
+	c4, err := ca.certificateForFlow(context.Background(), "1.2.3.4:443", hello, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c4 != c3 || probeCalls.Load() != 2 {
+		t.Fatalf("expected recovered leaf to stay cached, same=%t probes=%d", c4 == c3, probeCalls.Load())
+	}
+}

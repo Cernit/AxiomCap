@@ -372,6 +372,23 @@ internal fun UnpinModuleSection(
                 )
             }
 
+            val ipcDegradedPkgs = status?.ipcDegradedPackages.orEmpty()
+            if (ipcDegradedPkgs.isNotEmpty()) {
+                val firstIpcPkg = ipcDegradedPkgs.first()
+                Notice(
+                    text = "后台通信连接已断开（${ipcDegradedPkgs.joinToString("、")}），静态 TLS、宽容模式与密钥热刷新已降级，重启目标应用即可恢复。",
+                    tone = Tone.GOLD,
+                    icon = Glyph.ShieldAlert,
+                )
+                Act(
+                    if (ipcDegradedPkgs.size == 1) "重启以恢复连接（$firstIpcPkg）" else "重启以恢复连接（$firstIpcPkg 等 ${ipcDegradedPkgs.size} 个）",
+                    Modifier.gutter().fillMaxWidth(),
+                    Style.Alt,
+                    icon = Glyph.RotateCcw,
+                ) { onRestartPackage(firstIpcPkg) }
+                Gap(6)
+            }
+
             val tripped = status?.trippedBreakers.orEmpty()
             if (tripped.isNotEmpty()) {
                 for (entry in tripped) {

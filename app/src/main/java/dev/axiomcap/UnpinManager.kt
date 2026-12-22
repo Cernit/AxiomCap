@@ -127,6 +127,19 @@ internal data class UnpinStatus(
     val javaDegraded: Boolean
         get() = degradedJavaPackages.isNotEmpty()
 
+    val ipcDegradedPackages: List<String>
+        get() = procs
+            .filter {
+                it.errorCode == ERROR_IPC_DISCONNECTED &&
+                    (runningPids.isEmpty() || it.pid in runningPids[it.pkg].orEmpty())
+            }
+            .map { it.pkg }
+            .distinct()
+            .sorted()
+
+    val ipcDegraded: Boolean
+        get() = ipcDegradedPackages.isNotEmpty()
+
     fun staleRunningPackages(targetPackages: Set<String>, currentGen: Long, enabled: Boolean): List<String> {
         if (!enabled || currentGen <= 0L) return emptyList()
         val hookedByPkg = procs.groupBy { it.pkg }
@@ -141,6 +154,7 @@ internal data class UnpinStatus(
     }
 
     companion object {
+        const val ERROR_IPC_DISCONNECTED = 1001
         fun parse(rawOutput: String, expectedVersionCode: Int = UnpinManager.UNPIN_MODULE_VERSION_CODE): UnpinStatus {
             val sections = linkedMapOf<String, MutableList<String>>()
             var current: MutableList<String>? = null

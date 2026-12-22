@@ -23,9 +23,16 @@ public final class NativeBridge {
   public static native void nativeReportEvent(int eventType, int detailCode);
 
   /**
-   * Ensures android.security.net.config.ApplicationConfig's default mTrustManager
+   * Synchronously ensures android.security.net.config.ApplicationConfig's default mTrustManager
    * is wrapped with AxiomTrustManager (executed on a clean native thread without
    * App Java frames to avoid hidden-API restrictions).
+   * Returns true once wrapped; callers may retry when false (e.g. before ApplicationConfig init).
    */
-  public static native void nativeEnsureAppConfigWrapped();
+  public static native boolean nativeEnsureAppConfigWrapped();
+
+  /** Returns the latest active AxiomCapCa SHA-256 hex digest (hot-refreshed via companion). */
+  public static native String nativeGetCaSha256();
+
+  /** Returns the latest active AxiomCapCa 8-hex subject hash (hot-refreshed via companion). */
+  public static native String nativeGetCaSubjectHash();
 }

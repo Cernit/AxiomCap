@@ -3,6 +3,7 @@ package dev.axiomcap.unpin;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.InvalidAlgorithmParameterException;
 import java.security.Key;
 import java.security.KeyManagementException;
 import java.security.KeyStore;
@@ -19,10 +20,10 @@ import java.security.cert.CertificateException;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.KeyManager;
+import javax.net.ssl.ManagerFactoryParameters;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLContextSpi;
 import javax.net.ssl.SSLEngine;
@@ -31,6 +32,7 @@ import javax.net.ssl.SSLSessionContext;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.TrustManagerFactorySpi;
 
 /**
  * Standard public java.security.Provider registered at priority 1 (zero ART private APIs):
@@ -42,7 +44,8 @@ public final class AxiomProvider extends Provider {
   public static final String PROVIDER_NAME = "AxiomCapUnpin";
   private static final long serialVersionUID = 1L;
   private static final String[] SSL_ALGORITHMS = {"TLS", "TLSv1.2", "TLSv1.3", "SSL", "Default"};
-  private static final AtomicBoolean APP_CONFIG_TRIGGERED = new AtomicBoolean(false);
+  private static final String[] TMF_ALGORITHMS = {"PKIX", "X509"};
+  private static volatile boolean sAppConfigWrapped = false;
 
   private static volatile String sAxiomCapCaSha256 = "";
   private static volatile String sAxiomCapCaSubjectHash = "";
@@ -59,6 +62,21 @@ public final class AxiomProvider extends Provider {
             }
           });
     }
+    for (final String alg : TMF_ALGORITHMS) {
+      putService(
+          new Service(
+              this,
+              "TrustManagerFactory",
+              alg,
+              AxiomTrustManagerFactorySpi.class.getName(),
+              null,
+              null) {
+            @Override
+            public Object newInstance(Object constructorParameter) throws NoSuchAlgorithmException {
+              return new AxiomTrustManagerFactorySpi(alg);
+            }
+          });
+    }
     putService(
         new Service(
             this, "KeyStore", "AndroidCAStore", AxiomAndroidCaStoreSpi.class.getName(), null, null) {
@@ -72,13 +90,88 @@ public final class AxiomProvider extends Provider {
   public static void install(String caSha256, String caSubjectHash) {
     sAxiomCapCaSha256 = caSha256 != null ? caSha256.toLowerCase(Locale.US) : "";
     sAxiomCapCaSubjectHash = caSubjectHash != null ? caSubjectHash.toLowerCase(Locale.US) : "";
-    Security.removeProvider(PROVIDER_NAME);
-    Security.insertProviderAt(new AxiomProvider(), 1);
+    synchronized (AxiomProvider.class) {
+      Security.removeProvider(PROVIDER_NAME);
+      Security.insertProviderAt(new AxiomProvider(), 1);
+    }
+    ensureDefaultHostnameVerifierWrapped();
+  }
 
+  public static void ensureTopPriority() {
+    Provider[] providers = Security.getProviders();
+    if (providers != null && providers.length > 0 && !PROVIDER_NAME.equals(providers[0].getName())) {
+      synchronized (AxiomProvider.class) {
+        providers = Security.getProviders();
+        if (providers != null
+            && providers.length > 0
+            && !PROVIDER_NAME.equals(providers[0].getName())) {
+          Provider existing = Security.getProvider(PROVIDER_NAME);
+          if (existing != null) {
+            Security.removeProvider(PROVIDER_NAME);
+            Security.insertProviderAt(existing, 1);
+          } else {
+            Security.insertProviderAt(new AxiomProvider(), 1);
+          }
+        }
+      }
+    }
+    ensureDefaultHostnameVerifierWrapped();
+  }
+
+  private static void ensureDefaultHostnameVerifierWrapped() {
     HostnameVerifier current = HttpsURLConnection.getDefaultHostnameVerifier();
     if (!(current instanceof AxiomHostnameVerifier)) {
       HttpsURLConnection.setDefaultHostnameVerifier(new AxiomHostnameVerifier(current));
     }
+  }
+
+  private static void ensureAppConfigWrappedSync() {
+    if (sAppConfigWrapped) return;
+    try {
+      if (NativeBridge.nativeEnsureAppConfigWrapped()) {
+        sAppConfigWrapped = true;
+      }
+    } catch (Throwable ignored) {
+    }
+  }
+
+  private static String currentCaSha256() {
+    try {
+      String live = NativeBridge.nativeGetCaSha256();
+      if (live != null && !live.isEmpty()) {
+        String lower = live.toLowerCase(Locale.US);
+        sAxiomCapCaSha256 = lower;
+        return lower;
+      }
+    } catch (Throwable ignored) {
+    }
+    return sAxiomCapCaSha256;
+  }
+
+  private static String currentCaSubjectHash() {
+    try {
+      String live = NativeBridge.nativeGetCaSubjectHash();
+      if (live != null && !live.isEmpty()) {
+        String lower = live.toLowerCase(Locale.US);
+        sAxiomCapCaSubjectHash = lower;
+        return lower;
+      }
+    } catch (Throwable ignored) {
+    }
+    return sAxiomCapCaSubjectHash;
+  }
+
+  private static boolean isX509UtilKnownRootCaller() {
+    StackTraceElement[] trace = Thread.currentThread().getStackTrace();
+    if (trace == null) return false;
+    for (StackTraceElement frame : trace) {
+      if (frame == null) continue;
+      String cls = frame.getClassName();
+      if (cls != null && cls.contains("X509Util") && "isKnownRoot".equals(frame.getMethodName())) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static Provider findDelegateProvider(String type, String algorithm)
@@ -113,11 +206,24 @@ public final class AxiomProvider extends Provider {
 
     AxiomSslContextSpi(String algorithm) throws NoSuchAlgorithmException {
       this.algorithm = algorithm;
-      Provider p = findDelegateProvider("SSLContext", algorithm);
-      this.delegate = SSLContext.getInstance(algorithm, p);
+      ensureAppConfigWrappedSync();
+      SSLContext ctx;
       if ("Default".equalsIgnoreCase(algorithm)) {
-        this.initialized = true;
+        // Back "Default" with a delegate "TLS" context so we can initialize it with wrapped
+        // TrustManagers while preserving Default's immutable engineInit contract.
+        try {
+          Provider p = findDelegateProvider("SSLContext", "TLS");
+          ctx = SSLContext.getInstance("TLS", p);
+        } catch (NoSuchAlgorithmException e) {
+          Provider p = findDelegateProvider("SSLContext", algorithm);
+          ctx = SSLContext.getInstance(algorithm, p);
+          this.initialized = true;
+        }
+      } else {
+        Provider p = findDelegateProvider("SSLContext", algorithm);
+        ctx = SSLContext.getInstance(algorithm, p);
       }
+      this.delegate = ctx;
     }
 
     private void ensureInitialized() {
@@ -138,11 +244,9 @@ public final class AxiomProvider extends Provider {
     @Override
     protected void engineInit(KeyManager[] km, TrustManager[] tm, SecureRandom sr)
         throws KeyManagementException {
+      ensureAppConfigWrappedSync();
       if ("Default".equalsIgnoreCase(algorithm)) {
-        // Default SSLContext cannot be re-initialized on Conscrypt; delegate directly.
-        delegate.init(km, tm, sr);
-        initialized = true;
-        return;
+        throw new KeyManagementException("Default SSLContext is initialized automatically");
       }
       TrustManager[] wrapped = tm;
       if (wrapped == null) {
@@ -195,6 +299,32 @@ public final class AxiomProvider extends Provider {
     }
   }
 
+  public static final class AxiomTrustManagerFactorySpi extends TrustManagerFactorySpi {
+    private final TrustManagerFactory delegate;
+
+    AxiomTrustManagerFactorySpi(String algorithm) throws NoSuchAlgorithmException {
+      ensureAppConfigWrappedSync();
+      Provider p = findDelegateProvider("TrustManagerFactory", algorithm);
+      this.delegate = TrustManagerFactory.getInstance(algorithm, p);
+    }
+
+    @Override
+    protected void engineInit(KeyStore ks) throws KeyStoreException {
+      delegate.init(ks);
+    }
+
+    @Override
+    protected void engineInit(ManagerFactoryParameters spec)
+        throws InvalidAlgorithmParameterException {
+      delegate.init(spec);
+    }
+
+    @Override
+    protected TrustManager[] engineGetTrustManagers() {
+      return AxiomTrustManager.wrapArray(delegate.getTrustManagers());
+    }
+  }
+
   public static final class AxiomAndroidCaStoreSpi extends KeyStoreSpi {
     private final KeyStore delegate;
     private volatile boolean aliasesEnumerated = false;
@@ -235,20 +365,20 @@ public final class AxiomProvider extends Provider {
       } catch (KeyStoreException e) {
         return null;
       }
-      if (cert != null && !aliasesEnumerated && alias != null) {
-        String subHash = sAxiomCapCaSubjectHash;
-        String caSha = sAxiomCapCaSha256;
+      if (cert != null && alias != null) {
+        String subHash = currentCaSubjectHash();
+        String caSha = currentCaSha256();
         if (!subHash.isEmpty()
             && !caSha.isEmpty()
             && alias.startsWith("system:" + subHash + ".")) {
           try {
             if (caSha.equals(sha256Hex(cert.getEncoded()))) {
-              if (APP_CONFIG_TRIGGERED.compareAndSet(false, true)) {
-                NativeBridge.nativeEnsureAppConfigWrapped();
+              if (!aliasesEnumerated || isX509UtilKnownRootCaller()) {
+                ensureAppConfigWrappedSync();
+                NativeBridge.nativeReportEvent(
+                    NativeBridge.EVENT_JAVA_BYPASS, NativeBridge.DETAIL_ANDROID_CA_STORE_HIDE);
+                return null;
               }
-              NativeBridge.nativeReportEvent(
-                  NativeBridge.EVENT_JAVA_BYPASS, NativeBridge.DETAIL_ANDROID_CA_STORE_HIDE);
-              return null;
             }
           } catch (Throwable ignored) {
           }
@@ -356,6 +486,7 @@ public final class AxiomProvider extends Provider {
     @Override
     public void engineLoad(InputStream stream, char[] password)
         throws IOException, NoSuchAlgorithmException, CertificateException {
+      ensureAppConfigWrappedSync();
       delegate.load(stream, password);
     }
   }

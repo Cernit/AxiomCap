@@ -14,10 +14,14 @@ struct InlinePatchPlan {
 };
 
 // Pure C++ instruction decoders & trampoline builders (host unit-testable on any architecture).
+// When `preserve_bti_landing_pad` is true on ARM64, emits a 20-byte BTI-safe patch starting with
+// `BTI c` (for PROT_BTI code pages invoked via indirect BLR); otherwise emits a 16-byte patch.
+// Trampoline return jumps always use `RET X16` (BTYPE=00) so landing at target+patch_len is BTI-safe.
 InlinePatchPlan build_arm64_inline_plan(uint64_t target_addr,
                                         const uint8_t* target_code,
                                         size_t code_len,
-                                        uint64_t proxy_addr);
+                                        uint64_t proxy_addr,
+                                        bool preserve_bti_landing_pad = false);
 
 InlinePatchPlan build_x86_64_inline_plan(uint64_t target_addr,
                                          const uint8_t* target_code,

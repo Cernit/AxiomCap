@@ -56,8 +56,34 @@ struct CompanionState {
   std::map<std::string, ProcRecord> procs;
 };
 
+bool is_pid_alive_linux(int32_t pid) {
+  if (pid <= 0) return false;
+  char path[64];
+  std::snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  char buf[512];
+  ssize_t n = 0;
+  do {
+    n = read(fd, buf, sizeof(buf) - 1);
+  } while (n < 0 && errno == EINTR);
+  close(fd);
+  if (n <= 0) return false;
+  buf[n] = '\0';
+  const char* rparen = std::strrchr(buf, ')');
+  if (rparen == nullptr || rparen[1] != ' ' || rparen[2] == '\0') {
+    return false;
+  }
+  char proc_state = rparen[2];
+  return proc_state != 'Z' && proc_state != 'X' && proc_state != 'x';
+}
+
 CompanionState& state() {
-  static CompanionState* instance = new CompanionState();
+  static CompanionState* instance = []() {
+    auto* st = new CompanionState();
+    st->breaker.set_pid_alive_checker(&is_pid_alive_linux);
+    return st;
+  }();
   return *instance;
 }
 
@@ -102,7 +128,7 @@ bool ensure_data_dir() {
   return true;
 }
 
-bool write_file_atomic(const char* path, std::string_view content) {
+bool write_file_atomic(const char* path, std::string_view content, bool do_fsync = true) {
   if (!ensure_data_dir()) return false;
   static uint64_t seq = 0;
   std::string tmp = std::string(path) + ".tmp." + std::to_string(getpid()) + "." +
@@ -128,7 +154,9 @@ bool write_file_atomic(const char* path, std::string_view content) {
   if (ok) {
     fchmod(fd, 0600);
     fchown(fd, 0, 0);
-    fsync(fd);
+    if (do_fsync) {
+      fsync(fd);
+    }
   }
   close(fd);
   if (!ok) {
@@ -203,7 +231,7 @@ void flush_status_locked(CompanionState& st, bool force) {
            std::to_string(rec.ca_mismatch) + "|" + std::to_string(rec.static_tls_miss) + "|" +
            std::to_string(rec.last_seen) + "\n";
   }
-  write_file_atomic(kStatusPath, out);
+  write_file_atomic(kStatusPath, out, /*do_fsync=*/false);
 }
 
 std::string proc_key(const std::string& pkg, int32_t pid) {
@@ -220,7 +248,10 @@ ConfigParseResult load_live_config() {
   return parse_config_v1(raw);
 }
 
-bool handle_query_policy(int client, const std::vector<uint8_t>& payload) {
+bool handle_query_policy(int client,
+                         const std::vector<uint8_t>& payload,
+                         std::string* out_pkg,
+                         int32_t* out_pid) {
   QueryPolicyRespHeader resp{};
 
   if (payload.size() != sizeof(QueryPolicyReq)) {
@@ -277,12 +308,12 @@ bool handle_query_policy(int client, const std::vector<uint8_t>& payload) {
     return false;
   }
 
-  // Crash circuit breaker check & registration
+  // Crash circuit breaker check & registration (PID-aware for multi-process cold starts)
   reload_breaker_locked(st);
-  bool allowed = st.breaker.on_launch_attempt(base_pkg, now, "init_crash");
+  bool allowed = st.breaker.on_launch_attempt(base_pkg, now, "init_crash", req.pid);
   persist_breaker_locked(st);
   if (!allowed) {
-    LOGW("Circuit breaker tripped for %s; skipping hook", base_pkg.c_str());
+    LOGW("Circuit breaker tripped for %s (pid=%d); skipping hook", base_pkg.c_str(), req.pid);
     resp.skip_reason = static_cast<uint32_t>(SkipReason::kTripped);
     flush_status_locked(st, true);
     send_ipc_frame(client, IpcOp::kQueryPolicy, &resp, sizeof(resp));
@@ -325,6 +356,9 @@ bool handle_query_policy(int client, const std::vector<uint8_t>& payload) {
   prune_procs_locked(st);
   flush_status_locked(st, true);
 
+  if (out_pkg != nullptr) *out_pkg = base_pkg;
+  if (out_pid != nullptr) *out_pid = req.pid;
+
   LOGI("Granted V3 hook for %s (pid=%d, gen=%llu, flags=0x%x, mac_gen=%llu, has_key=%u)",
        base_pkg.c_str(), req.pid, static_cast<unsigned long long>(cfg.generation), flags,
        static_cast<unsigned long long>(resp.session_mac_gen), resp.has_mac_key);
@@ -345,7 +379,7 @@ void handle_report_init(const std::vector<uint8_t>& payload) {
   st.last_heartbeat_ts = now;
 
   reload_breaker_locked(st);
-  st.breaker.on_init_complete(base_pkg, now);
+  st.breaker.on_init_complete(base_pkg, now, req.pid);
   persist_breaker_locked(st);
 
   auto& rec = st.procs[proc_key(base_pkg, req.pid)];
@@ -428,8 +462,32 @@ bool handle_query_live(int client) {
       resp.has_mac_key = 1;
       std::memcpy(resp.session_mac_key, cfg.session_mac_key.data(), 32);
     }
+    copy_cstr(resp.ca_sha256, sizeof(resp.ca_sha256), cfg.ca_sha256.c_str());
+    copy_cstr(resp.ca_subject_hash, sizeof(resp.ca_subject_hash), cfg.ca_subject_hash.c_str());
   }
   return send_ipc_frame(client, IpcOp::kQueryLive, &resp, sizeof(resp));
+}
+
+void mark_ipc_disconnected_if_alive(const std::string& pkg, int32_t pid) {
+  if (pkg.empty() || pid <= 0) return;
+  // Brief grace period so a normal process exit finishes transitioning /proc/<pid>/stat.
+  usleep(50000);
+  if (!is_pid_alive_linux(pid)) return;
+
+  int64_t now = now_epoch_sec();
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mu);
+  auto it = st.procs.find(proc_key(pkg, pid));
+  if (it == st.procs.end()) return;
+  it->second.error_code = kErrorIpcDisconnected;
+  if (it->second.static_tls_status == static_cast<uint32_t>(LayerStatus::kOk) ||
+      it->second.static_tls_status == static_cast<uint32_t>(LayerStatus::kPending)) {
+    it->second.static_tls_status = static_cast<uint32_t>(LayerStatus::kDegraded);
+  }
+  it->second.last_seen = now;
+  LOGW("Companion IPC disconnected for live process %s (pid=%d); static TLS/permissive/key-refresh degraded",
+       pkg.c_str(), pid);
+  flush_status_locked(st, true);
 }
 
 void companion_handler(int client) {
@@ -444,7 +502,9 @@ void companion_handler(int client) {
     return;
   }
 
-  bool keep_open = handle_query_policy(client, payload);
+  std::string connected_pkg;
+  int32_t connected_pid = 0;
+  bool keep_open = handle_query_policy(client, payload, &connected_pkg, &connected_pid);
   if (!keep_open) {
     close(client);
     return;
@@ -461,15 +521,18 @@ void companion_handler(int client) {
       case IpcOp::kQueryLive:
         if (!handle_query_live(client)) {
           close(client);
+          mark_ipc_disconnected_if_alive(connected_pkg, connected_pid);
           return;
         }
         break;
       default:
         close(client);
+        mark_ipc_disconnected_if_alive(connected_pkg, connected_pid);
         return;
     }
   }
   close(client);
+  mark_ipc_disconnected_if_alive(connected_pkg, connected_pid);
 }
 
 }  // namespace

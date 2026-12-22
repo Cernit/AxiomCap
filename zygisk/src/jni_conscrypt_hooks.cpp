@@ -1,13 +1,24 @@
 #include "jni_conscrypt_hooks.h"
 
 #include <android/log.h>
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <elf.h>
+#include <link.h>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "ca_verifier.h"
+#include "java_provider_init.h"
 #include "native_hooks.h"
+#include "plt_hook.h"
 #include "protocol.h"
+#include "static_tls_scanner.h"
+#include "xdl.h"
 
 #define JC_TAG "AxiomConscryptJni"
 #define JC_LOGI(...) __android_log_print(ANDROID_LOG_INFO, JC_TAG, __VA_ARGS__)
@@ -20,10 +31,196 @@ namespace {
 using FnGet0PeerCerts = jobjectArray (*)(JNIEnv*, jclass, jlong, jobject);
 using FnGetSctList = jbyteArray (*)(JNIEnv*, jclass, jlong, jobject);
 using FnGetOcspResp = jbyteArray (*)(JNIEnv*, jclass, jlong, jobject);
+using FnSslCtxNew = jlong (*)(JNIEnv*, jclass);
 
 std::atomic<FnGet0PeerCerts> g_orig_get0_peer_certs{nullptr};
 std::atomic<FnGetSctList> g_orig_get_sct_list{nullptr};
 std::atomic<FnGetOcspResp> g_orig_get_ocsp_resp{nullptr};
+
+constexpr size_t kMaxDynConscryptSlots = 8;
+constexpr size_t kMaxConscryptLibSize = 64u * 1024u * 1024u;
+
+struct DynConscryptSlot {
+  std::atomic<FnGet0PeerCerts> orig_get0_peer_certs{nullptr};
+  std::atomic<FnGetSctList> orig_get_sct_list{nullptr};
+  std::atomic<FnGetOcspResp> orig_get_ocsp_resp{nullptr};
+  std::atomic<FnSslCtxNew> orig_ssl_ctx_new{nullptr};
+};
+
+std::array<DynConscryptSlot, kMaxDynConscryptSlots> g_dyn_slots{};
+std::mutex g_dyn_conscrypt_mu;
+std::unordered_set<uintptr_t> g_scanned_conscrypt_fbases;
+size_t g_dyn_slot_count = 0;
+
+template <size_t Slot>
+jobjectArray JNICALL dyn_hook_SSL_get0_peer_certificates(JNIEnv* env,
+                                                         jclass clazz,
+                                                         jlong ssl_addr,
+                                                         jobject native_ssl) {
+  FnGet0PeerCerts orig = g_dyn_slots[Slot].orig_get0_peer_certs.load(std::memory_order_acquire);
+  if (orig == nullptr) return nullptr;
+  jobjectArray orig_chain = orig(env, clazz, ssl_addr, native_ssl);
+  if (orig_chain == nullptr || env->ExceptionCheck()) return orig_chain;
+  return conscrypt_replay_peer_certificates(env, ssl_addr, orig_chain);
+}
+
+template <size_t Slot>
+jbyteArray JNICALL dyn_hook_SSL_get_signed_cert_timestamp_list(JNIEnv* env,
+                                                               jclass clazz,
+                                                               jlong ssl_addr,
+                                                               jobject native_ssl) {
+  FnGetSctList orig = g_dyn_slots[Slot].orig_get_sct_list.load(std::memory_order_acquire);
+  jbyteArray orig_scts = (orig != nullptr) ? orig(env, clazz, ssl_addr, native_ssl) : nullptr;
+  if (env->ExceptionCheck()) return orig_scts;
+  return conscrypt_replay_sct_list(env, ssl_addr, orig_scts);
+}
+
+template <size_t Slot>
+jbyteArray JNICALL dyn_hook_SSL_get_ocsp_response(JNIEnv* env,
+                                                  jclass clazz,
+                                                  jlong ssl_addr,
+                                                  jobject native_ssl) {
+  FnGetOcspResp orig = g_dyn_slots[Slot].orig_get_ocsp_resp.load(std::memory_order_acquire);
+  jbyteArray orig_ocsp = (orig != nullptr) ? orig(env, clazz, ssl_addr, native_ssl) : nullptr;
+  if (env->ExceptionCheck()) return orig_ocsp;
+  return conscrypt_replay_ocsp_response(env, ssl_addr, orig_ocsp);
+}
+
+template <size_t Slot>
+jlong JNICALL dyn_hook_SSL_CTX_new(JNIEnv* env, jclass clazz) {
+  // ProviderInstaller / Conscrypt.newProvider() inserts its provider at priority 1 right before
+  // creating its first SSL_CTX. Re-promoting AxiomProvider here restores priority 1 synchronously.
+  ensure_axiom_provider_top_priority(env);
+  FnSslCtxNew orig = g_dyn_slots[Slot].orig_ssl_ctx_new.load(std::memory_order_acquire);
+  return (orig != nullptr) ? orig(env, clazz) : 0;
+}
+
+void* get_dyn_hook_for(size_t slot, ConscryptJniMethodKind kind) {
+  static constexpr std::array<FnGet0PeerCerts, kMaxDynConscryptSlots> kPeerCerts = {
+      &dyn_hook_SSL_get0_peer_certificates<0>, &dyn_hook_SSL_get0_peer_certificates<1>,
+      &dyn_hook_SSL_get0_peer_certificates<2>, &dyn_hook_SSL_get0_peer_certificates<3>,
+      &dyn_hook_SSL_get0_peer_certificates<4>, &dyn_hook_SSL_get0_peer_certificates<5>,
+      &dyn_hook_SSL_get0_peer_certificates<6>, &dyn_hook_SSL_get0_peer_certificates<7>,
+  };
+  static constexpr std::array<FnGetSctList, kMaxDynConscryptSlots> kSctList = {
+      &dyn_hook_SSL_get_signed_cert_timestamp_list<0>,
+      &dyn_hook_SSL_get_signed_cert_timestamp_list<1>,
+      &dyn_hook_SSL_get_signed_cert_timestamp_list<2>,
+      &dyn_hook_SSL_get_signed_cert_timestamp_list<3>,
+      &dyn_hook_SSL_get_signed_cert_timestamp_list<4>,
+      &dyn_hook_SSL_get_signed_cert_timestamp_list<5>,
+      &dyn_hook_SSL_get_signed_cert_timestamp_list<6>,
+      &dyn_hook_SSL_get_signed_cert_timestamp_list<7>,
+  };
+  static constexpr std::array<FnGetOcspResp, kMaxDynConscryptSlots> kOcspResp = {
+      &dyn_hook_SSL_get_ocsp_response<0>, &dyn_hook_SSL_get_ocsp_response<1>,
+      &dyn_hook_SSL_get_ocsp_response<2>, &dyn_hook_SSL_get_ocsp_response<3>,
+      &dyn_hook_SSL_get_ocsp_response<4>, &dyn_hook_SSL_get_ocsp_response<5>,
+      &dyn_hook_SSL_get_ocsp_response<6>, &dyn_hook_SSL_get_ocsp_response<7>,
+  };
+  static constexpr std::array<FnSslCtxNew, kMaxDynConscryptSlots> kSslCtxNew = {
+      &dyn_hook_SSL_CTX_new<0>, &dyn_hook_SSL_CTX_new<1>,
+      &dyn_hook_SSL_CTX_new<2>, &dyn_hook_SSL_CTX_new<3>,
+      &dyn_hook_SSL_CTX_new<4>, &dyn_hook_SSL_CTX_new<5>,
+      &dyn_hook_SSL_CTX_new<6>, &dyn_hook_SSL_CTX_new<7>,
+  };
+  if (slot >= kMaxDynConscryptSlots) return nullptr;
+  switch (kind) {
+    case ConscryptJniMethodKind::kGet0PeerCertificates:
+      return reinterpret_cast<void*>(kPeerCerts[slot]);
+    case ConscryptJniMethodKind::kGetSignedCertTimestampList:
+      return reinterpret_cast<void*>(kSctList[slot]);
+    case ConscryptJniMethodKind::kGetOcspResponse:
+      return reinterpret_cast<void*>(kOcspResp[slot]);
+    case ConscryptJniMethodKind::kSslCtxNew:
+      return reinterpret_cast<void*>(kSslCtxNew[slot]);
+  }
+  return nullptr;
+}
+
+bool contains_ascii_ci(std::string_view haystack, std::string_view needle) {
+  if (needle.size() > haystack.size()) return false;
+  for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+    bool ok = true;
+    for (size_t j = 0; j < needle.size(); ++j) {
+      char a = haystack[i + j];
+      if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+      if (a != needle[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+bool should_scan_conscrypt_jni_path(std::string_view path) {
+  if (path.empty()) return false;
+  if (path.find("axiom_unpin") != std::string_view::npos ||
+      path.find("axiomcap") != std::string_view::npos ||
+      path.find("libjavacrypto.so") != std::string_view::npos) {
+    return false;
+  }
+  if (path.rfind("/system/", 0) == 0 || path.rfind("/apex/", 0) == 0 ||
+      path.rfind("/vendor/", 0) == 0) {
+    return false;
+  }
+  if (path.rfind("/product/", 0) == 0 || path.rfind("/system_ext/", 0) == 0) {
+    return contains_ascii_ci(path, "conscrypt") || contains_ascii_ci(path, "gmscore");
+  }
+  if (path.rfind("/data/app/", 0) == 0 || path.rfind("/data/user/", 0) == 0 ||
+      path.rfind("/data/user_de/", 0) == 0 || path.rfind("/mnt/expand/", 0) == 0) {
+    return true;
+  }
+  return contains_ascii_ci(path, "conscrypt");
+}
+
+struct ConscryptPhdrCandidate {
+  uintptr_t fbase = 0;
+  std::string path;
+  std::vector<ScanRegion> data_regions;
+  std::vector<ScanRegion> ro_regions;
+  std::vector<ScanRegion> exec_regions;
+};
+
+int collect_conscrypt_candidates_cb(struct dl_phdr_info* info, size_t /*size*/, void* data) {
+  if (info == nullptr || info->dlpi_name == nullptr || info->dlpi_phdr == nullptr) return 0;
+  std::string_view path(info->dlpi_name);
+  if (!should_scan_conscrypt_jni_path(path)) return 0;
+
+  uintptr_t fbase = static_cast<uintptr_t>(info->dlpi_addr);
+  if (fbase == 0) return 0;
+
+  auto* out = static_cast<std::vector<ConscryptPhdrCandidate>*>(data);
+  ConscryptPhdrCandidate cand;
+  cand.fbase = fbase;
+  cand.path.assign(path.data(), path.size());
+
+  size_t total_mapped = 0;
+  for (size_t i = 0; i < info->dlpi_phnum; ++i) {
+    const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+    if (ph.p_type != PT_LOAD || ph.p_filesz == 0) continue;
+    size_t sz = static_cast<size_t>(ph.p_filesz);
+    total_mapped += sz;
+    if (total_mapped > kMaxConscryptLibSize) return 0;
+    uintptr_t start = fbase + static_cast<uintptr_t>(ph.p_vaddr);
+    ScanRegion reg{reinterpret_cast<const uint8_t*>(start), sz, static_cast<uint64_t>(start)};
+    if ((ph.p_flags & PF_X) != 0) {
+      cand.exec_regions.push_back(reg);
+    }
+    if ((ph.p_flags & PF_R) != 0) {
+      cand.ro_regions.push_back(reg);
+      if ((ph.p_flags & PF_X) == 0) {
+        cand.data_regions.push_back(reg);
+      }
+    }
+  }
+  if (!cand.exec_regions.empty() && !cand.data_regions.empty()) {
+    out->push_back(std::move(cand));
+  }
+  return 0;
+}
 
 jobjectArray JNICALL hook_SSL_get0_peer_certificates(JNIEnv* env,
                                                      jclass clazz,
@@ -249,6 +446,85 @@ bool install_conscrypt_jni_hooks(zygisk::Api* api, JNIEnv* env) {
 
   JC_LOGI("Installed %d/3 Conscrypt NativeCrypto JNI replay hooks", hooked);
   return g_orig_get0_peer_certs.load(std::memory_order_acquire) != nullptr;
+}
+
+int scan_and_hook_dynamic_conscrypt_jni() {
+  std::vector<ConscryptPhdrCandidate> candidates;
+  xdl_iterate_phdr(&collect_conscrypt_candidates_cb, &candidates, XDL_DEFAULT);
+
+  int newly_hooked = 0;
+  for (const auto& cand : candidates) {
+    {
+      std::lock_guard<std::mutex> lock(g_dyn_conscrypt_mu);
+      if (g_scanned_conscrypt_fbases.find(cand.fbase) != g_scanned_conscrypt_fbases.end()) {
+        continue;
+      }
+      g_scanned_conscrypt_fbases.insert(cand.fbase);
+    }
+
+    auto hits = scan_conscrypt_jni_method_table(
+        cand.data_regions, cand.ro_regions, cand.exec_regions, sizeof(void*));
+    if (hits.empty()) continue;
+
+    size_t slot = kMaxDynConscryptSlots;
+    {
+      std::lock_guard<std::mutex> lock(g_dyn_conscrypt_mu);
+      if (g_dyn_slot_count >= kMaxDynConscryptSlots) {
+        JC_LOGW("Dynamic Conscrypt JNI slot table full; skipping %s", cand.path.c_str());
+        continue;
+      }
+      slot = g_dyn_slot_count++;
+    }
+
+    int patched_methods = 0;
+    for (const auto& hit : hits) {
+      void* hook_fn = get_dyn_hook_for(slot, hit.kind);
+      void* orig_fn = reinterpret_cast<void*>(static_cast<uintptr_t>(hit.orig_fn_vaddr));
+      if (hook_fn == nullptr || orig_fn == nullptr || hook_fn == orig_fn) continue;
+
+      switch (hit.kind) {
+        case ConscryptJniMethodKind::kGet0PeerCertificates:
+          g_dyn_slots[slot].orig_get0_peer_certs.store(
+              reinterpret_cast<FnGet0PeerCerts>(orig_fn), std::memory_order_release);
+          break;
+        case ConscryptJniMethodKind::kGetSignedCertTimestampList:
+          g_dyn_slots[slot].orig_get_sct_list.store(
+              reinterpret_cast<FnGetSctList>(orig_fn), std::memory_order_release);
+          break;
+        case ConscryptJniMethodKind::kGetOcspResponse:
+          g_dyn_slots[slot].orig_get_ocsp_resp.store(
+              reinterpret_cast<FnGetOcspResp>(orig_fn), std::memory_order_release);
+          break;
+        case ConscryptJniMethodKind::kSslCtxNew:
+          g_dyn_slots[slot].orig_ssl_ctx_new.store(
+              reinterpret_cast<FnSslCtxNew>(orig_fn), std::memory_order_release);
+          break;
+      }
+
+      if (patch_pointer_slot(static_cast<uintptr_t>(hit.fn_ptr_slot_vaddr), hook_fn)) {
+        ++patched_methods;
+      }
+    }
+
+    if (patched_methods > 0) {
+      ++newly_hooked;
+      JC_LOGI("Patched %d dynamic Conscrypt JNI entries in %s (slot=%zu)",
+              patched_methods, cand.path.c_str(), slot);
+      schedule_axiom_provider_repromote();
+    }
+  }
+  return newly_hooked;
+}
+
+void prune_unloaded_conscrypt_fbases(const std::unordered_set<uintptr_t>& live_bases) {
+  std::lock_guard<std::mutex> lock(g_dyn_conscrypt_mu);
+  for (auto it = g_scanned_conscrypt_fbases.begin(); it != g_scanned_conscrypt_fbases.end();) {
+    if (live_bases.find(*it) == live_bases.end()) {
+      it = g_scanned_conscrypt_fbases.erase(it);
+    } else {
+      ++it;
+    }
+  }
 }
 
 }  // namespace axiom

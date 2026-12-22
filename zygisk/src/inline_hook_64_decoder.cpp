@@ -41,9 +41,19 @@ void emit_arm64_load_imm64(std::vector<uint8_t>* out, uint32_t rd, uint64_t imm)
 }
 
 // Emits: LDR X16, #8; BR X16; uint64_t addr (16 bytes).
+// Sets PSTATE.BTYPE = 0b01 (valid for entering a function prologue with BTI c / PACIASP).
 void emit_arm64_abs_jump(std::vector<uint8_t>* out, uint64_t addr) {
   push_u32_le(out, 0x58000050u);  // LDR X16, #8
   push_u32_le(out, 0xD61F0200u);  // BR X16
+  push_u64_le(out, addr);
+}
+
+// Emits: LDR X16, #8; RET X16; uint64_t addr (16 bytes).
+// Per ARMv8.5-A BTI rules, RET Xn sets PSTATE.BTYPE = 0b00 and never triggers a BTI fault
+// when jumping back into the middle of a PROT_BTI function at target_addr + patch_len.
+void emit_arm64_abs_ret_jump(std::vector<uint8_t>* out, uint64_t addr) {
+  push_u32_le(out, 0x58000050u);  // LDR X16, #8
+  push_u32_le(out, 0xD65F0200u);  // RET X16
   push_u64_le(out, addr);
 }
 
@@ -94,11 +104,25 @@ size_t decode_x86_64_safe_prologue_insn(const uint8_t* p, size_t avail) {
 
   size_t off = 0;
   bool has_66 = false;
-  if (p[off] == 0x66) {
-    has_66 = true;
-    ++off;
-    if (off >= avail) return 0;
+  bool has_seg = false;
+  // Parse safe legacy prefixes: operand-size (0x66) and FS:/GS: segment overrides (0x64/0x65),
+  // commonly emitted in Android x86_64 -fstack-protector-strong prologues (mov reg, fs:[0x28]).
+  while (off < avail && off < 4) {
+    uint8_t b = p[off];
+    if (b == 0x66) {
+      if (has_66) return 0;
+      has_66 = true;
+      ++off;
+    } else if (b == 0x64 || b == 0x65) {
+      if (has_seg) return 0;
+      has_seg = true;
+      ++off;
+    } else {
+      break;
+    }
   }
+  if (off >= avail) return 0;
+
   bool has_rex = false;
   bool rex_w = false;
   if ((p[off] & 0xF0u) == 0x40u) {
@@ -110,12 +134,12 @@ size_t decode_x86_64_safe_prologue_insn(const uint8_t* p, size_t avail) {
 
   uint8_t op = p[off++];
   // REX + PUSH/POP r8..r15
-  if (has_rex && !has_66 && op >= 0x50 && op <= 0x5F) {
+  if (has_rex && !has_66 && !has_seg && op >= 0x50 && op <= 0x5F) {
     return off;
   }
 
   // MOV r, imm (B8..BF)
-  if (op >= 0xB8 && op <= 0xBF) {
+  if (!has_seg && op >= 0xB8 && op <= 0xBF) {
     size_t imm_sz = rex_w ? 8 : (has_66 ? 2 : 4);
     return (off + imm_sz <= avail) ? (off + imm_sz) : 0;
   }
@@ -226,16 +250,19 @@ size_t decode_x86_64_safe_prologue_insn(const uint8_t* p, size_t avail) {
 InlinePatchPlan build_arm64_inline_plan(uint64_t target_addr,
                                         const uint8_t* target_code,
                                         size_t code_len,
-                                        uint64_t proxy_addr) {
+                                        uint64_t proxy_addr,
+                                        bool preserve_bti_landing_pad) {
   InlinePatchPlan plan;
-  if (target_code == nullptr || code_len < 16 || (target_addr & 3u) != 0) {
+  const size_t insn_count = preserve_bti_landing_pad ? 5 : 4;
+  const size_t required_bytes = insn_count * 4;
+  if (target_code == nullptr || code_len < required_bytes || (target_addr & 3u) != 0) {
     return plan;
   }
 
   std::vector<uint8_t> tramp;
-  tramp.reserve(96);
+  tramp.reserve(112);
 
-  for (size_t i = 0; i < 4; ++i) {
+  for (size_t i = 0; i < insn_count; ++i) {
     uint64_t pc = target_addr + i * 4;
     uint32_t insn = read_u32_le(target_code + i * 4);
 
@@ -270,12 +297,12 @@ InlinePatchPlan build_arm64_inline_plan(uint64_t target_addr,
       continue;
     }
 
-    // Relocate unconditional B #imm26
+    // Relocate unconditional B #imm26 (BTI-safe RET X16 jump)
     if ((insn & 0xFC000000u) == 0x14000000u) {
       int64_t imm26 = static_cast<int64_t>(insn & 0x03FFFFFFu);
       if (imm26 & (1LL << 25)) imm26 |= (~0ULL << 26);
       uint64_t dest = pc + static_cast<uint64_t>(imm26 << 2);
-      emit_arm64_abs_jump(&tramp, dest);
+      emit_arm64_abs_ret_jump(&tramp, dest);
       continue;
     }
 
@@ -296,9 +323,12 @@ InlinePatchPlan build_arm64_inline_plan(uint64_t target_addr,
     return plan;
   }
 
-  emit_arm64_abs_jump(&tramp, target_addr + 16);
+  emit_arm64_abs_ret_jump(&tramp, target_addr + required_bytes);
 
-  plan.patch_len = 16;
+  plan.patch_len = required_bytes;
+  if (preserve_bti_landing_pad) {
+    push_u32_le(&plan.patch, 0xD503245Fu);  // BTI c (accepts BL, BLR, BR X16/X17; NOP pre-v8.5)
+  }
   emit_arm64_abs_jump(&plan.patch, proxy_addr);
   plan.trampoline = std::move(tramp);
   plan.ok = true;

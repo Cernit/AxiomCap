@@ -433,6 +433,34 @@ size_t apply_plt_hooks_incremental(const std::vector<PltHookTarget>& targets,
   return arg.total_patched;
 }
 
+bool patch_pointer_slot(uintptr_t slot_addr, void* new_value) {
+  std::vector<MapEntry> maps = scan_proc_maps();
+  if (maps.empty()) return false;
+  return patch_got_slot(slot_addr, new_value, maps);
+}
+
+std::unordered_set<uintptr_t> collect_loaded_elf_bases() {
+  std::unordered_set<uintptr_t> bases;
+  auto cb = [](struct dl_phdr_info* info, size_t /*size*/, void* data) -> int {
+    if (info == nullptr || info->dlpi_phdr == nullptr || info->dlpi_phnum == 0) return 0;
+    auto* out = static_cast<std::unordered_set<uintptr_t>*>(data);
+    uintptr_t load_bias = static_cast<uintptr_t>(info->dlpi_addr);
+    if (load_bias != 0) {
+      out->insert(load_bias);
+    }
+    for (size_t i = 0; i < info->dlpi_phnum; ++i) {
+      const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+      if (ph.p_type == PT_LOAD) {
+        out->insert(load_bias + static_cast<uintptr_t>(ph.p_vaddr));
+        break;
+      }
+    }
+    return 0;
+  };
+  xdl_iterate_phdr(cb, &bases, XDL_DEFAULT);
+  return bases;
+}
+
 }  // namespace axiom
 
 #endif  // __ANDROID__

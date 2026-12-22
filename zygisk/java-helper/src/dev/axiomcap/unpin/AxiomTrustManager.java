@@ -106,10 +106,12 @@ public class AxiomTrustManager implements X509TrustManager {
   public static final class Extended extends X509ExtendedTrustManager {
     private final X509ExtendedTrustManager delegate;
     private final Method hostCheckMethod;
+    private final Method sameTrustConfigMethod;
 
     public Extended(X509ExtendedTrustManager delegate) {
       this.delegate = delegate;
       Method m = null;
+      Method same = null;
       if (delegate != null) {
         try {
           m = delegate
@@ -118,8 +120,15 @@ public class AxiomTrustManager implements X509TrustManager {
                   "checkServerTrusted", X509Certificate[].class, String.class, String.class);
         } catch (NoSuchMethodException ignored) {
         }
+        try {
+          same = delegate
+              .getClass()
+              .getMethod("isSameTrustConfiguration", String.class, String.class);
+        } catch (NoSuchMethodException ignored) {
+        }
       }
       this.hostCheckMethod = m;
+      this.sameTrustConfigMethod = same;
     }
 
     @Override
@@ -188,6 +197,20 @@ public class AxiomTrustManager implements X509TrustManager {
         delegate.checkServerTrusted(chain, authType);
       }
       return Arrays.asList(chain);
+    }
+
+    /** Optional method queried by android.net.http.X509TrustManagerExtensions. */
+    public boolean isSameTrustConfiguration(String hostname1, String hostname2) {
+      if (delegate != null && sameTrustConfigMethod != null) {
+        try {
+          Object res = sameTrustConfigMethod.invoke(delegate, hostname1, hostname2);
+          if (res instanceof Boolean) {
+            return (Boolean) res;
+          }
+        } catch (Throwable ignored) {
+        }
+      }
+      return true;
     }
 
     @Override

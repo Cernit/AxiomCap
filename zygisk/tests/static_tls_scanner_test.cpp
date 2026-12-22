@@ -152,11 +152,89 @@ void test_x86_64_unique_and_disambiguation() {
   EXPECT_EQ(disambig.func_vaddr, fn_addr);
 }
 
+void push_u64(std::vector<uint8_t>* buf, uint64_t v) {
+  for (int i = 0; i < 8; ++i) {
+    buf->push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFFu));
+  }
+}
+
+void test_conscrypt_jni_table_scanner() {
+  const uint64_t exec_base = 0x100000;
+  std::vector<uint8_t> exec(0x2000, 0x90);
+
+  const uint64_t ro_base = 0x200000;
+  std::vector<uint8_t> ro;
+  auto add_str = [&](const char* s) -> uint64_t {
+    uint64_t addr = ro_base + ro.size();
+    ro.insert(ro.end(), s, s + std::strlen(s) + 1);
+    return addr;
+  };
+
+  uint64_t s_peer = add_str("SSL_get0_peer_certificates");
+  uint64_t s_sct = add_str("SSL_get_signed_cert_timestamp_list");
+  uint64_t s_ocsp = add_str("SSL_get_ocsp_response");
+  uint64_t s_ctx_new = add_str("SSL_CTX_new");
+  uint64_t s_other = add_str("SSL_do_handshake");
+
+  uint64_t sig_org_peer = add_str("(JLorg/conscrypt/NativeSsl;)[[B");
+  uint64_t sig_org_bytes = add_str("(JLorg/conscrypt/NativeSsl;)[B");
+  uint64_t sig_gms_peer = add_str("(JLcom/google/android/gms/org/conscrypt/NativeSsl;)[[B");
+  uint64_t sig_gms_bytes = add_str("(JLcom/google/android/gms/org/conscrypt/NativeSsl;)[B");
+  uint64_t sig_ctx_new = add_str("()J");
+  uint64_t sig_bad = add_str("(J)[[B");  // Legacy 3-arg signature must NOT match
+
+  const uint64_t data_base = 0x300000;
+  std::vector<uint8_t> data;
+  auto add_entry = [&](uint64_t name, uint64_t sig, uint64_t fn) -> uint64_t {
+    uint64_t fn_slot = data_base + data.size() + 16;
+    push_u64(&data, name);
+    push_u64(&data, sig);
+    push_u64(&data, fn);
+    return fn_slot;
+  };
+
+  // Embedded org.conscrypt entries + decoy + bad sig + out-of-range fnPtr
+  uint64_t slot_peer = add_entry(s_peer, sig_org_peer, exec_base + 0x100);
+  uint64_t slot_sct = add_entry(s_sct, sig_org_bytes, exec_base + 0x200);
+  uint64_t slot_ocsp = add_entry(s_ocsp, sig_org_bytes, exec_base + 0x300);
+  uint64_t slot_ctx = add_entry(s_ctx_new, sig_ctx_new, exec_base + 0x400);
+  add_entry(s_other, sig_org_bytes, exec_base + 0x500);
+  add_entry(s_peer, sig_bad, exec_base + 0x600);
+  add_entry(s_peer, sig_org_peer, 0x99999999ULL);  // outside exec_regions
+
+  std::vector<axiom::ScanRegion> data_regs = {{data.data(), data.size(), data_base}};
+  std::vector<axiom::ScanRegion> ro_regs = {{ro.data(), ro.size(), ro_base}};
+  std::vector<axiom::ScanRegion> exec_regs = {{exec.data(), exec.size(), exec_base}};
+
+  auto hits = axiom::scan_conscrypt_jni_method_table(data_regs, ro_regs, exec_regs, 8);
+  EXPECT_EQ(hits.size(), 4U);
+  EXPECT_EQ(hits[0].kind, axiom::ConscryptJniMethodKind::kGet0PeerCertificates);
+  EXPECT_EQ(hits[0].fn_ptr_slot_vaddr, slot_peer);
+  EXPECT_EQ(hits[0].orig_fn_vaddr, exec_base + 0x100);
+  EXPECT_EQ(hits[1].kind, axiom::ConscryptJniMethodKind::kGetSignedCertTimestampList);
+  EXPECT_EQ(hits[1].fn_ptr_slot_vaddr, slot_sct);
+  EXPECT_EQ(hits[2].kind, axiom::ConscryptJniMethodKind::kGetOcspResponse);
+  EXPECT_EQ(hits[2].fn_ptr_slot_vaddr, slot_ocsp);
+  EXPECT_EQ(hits[3].kind, axiom::ConscryptJniMethodKind::kSslCtxNew);
+  EXPECT_EQ(hits[3].fn_ptr_slot_vaddr, slot_ctx);
+
+  // GMS ProviderInstaller Conscrypt package prefix must also match cleanly.
+  data.clear();
+  uint64_t gms_peer_slot = add_entry(s_peer, sig_gms_peer, exec_base + 0x700);
+  uint64_t gms_ocsp_slot = add_entry(s_ocsp, sig_gms_bytes, exec_base + 0x800);
+  data_regs[0] = {data.data(), data.size(), data_base};
+  auto gms_hits = axiom::scan_conscrypt_jni_method_table(data_regs, ro_regs, exec_regs, 8);
+  EXPECT_EQ(gms_hits.size(), 2U);
+  EXPECT_EQ(gms_hits[0].fn_ptr_slot_vaddr, gms_peer_slot);
+  EXPECT_EQ(gms_hits[1].fn_ptr_slot_vaddr, gms_ocsp_slot);
+}
+
 }  // namespace
 
 int main() {
   test_arm64_unique_and_disambiguation();
   test_x86_64_unique_and_disambiguation();
+  test_conscrypt_jni_table_scanner();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "static_tls_scanner_test FAILED (%d failures)\n", g_failures);

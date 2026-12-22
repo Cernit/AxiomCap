@@ -31,6 +31,11 @@ void push_u32(std::vector<uint8_t>* buf, uint32_t v) {
   buf->push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
 }
 
+uint32_t read_u32(const uint8_t* p) {
+  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+         (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
 void test_arm64_safe_and_fail_closed() {
   // Standard BoringSSL ARM64 prologue: PACIASP; SUB SP, SP, #0x40; STP X29, X30, [SP, #0x30]; MOV X19, X0
   std::vector<uint8_t> code;
@@ -43,7 +48,24 @@ void test_arm64_safe_and_fail_closed() {
   EXPECT_TRUE(plan.ok);
   EXPECT_EQ(plan.patch_len, 16U);
   EXPECT_EQ(plan.patch.size(), 16U);
-  EXPECT_EQ(plan.trampoline.size(), 32U);  // 4 copied insns (16B) + abs jump back (16B)
+  EXPECT_EQ(plan.trampoline.size(), 32U);  // 4 copied insns (16B) + abs RET X16 jump back (16B)
+  // Trampoline tail jump MUST use RET X16 (0xD65F0200) for ARMv8.5 hardware BTI safety.
+  EXPECT_EQ(read_u32(plan.trampoline.data() + 16), 0x58000050u);  // LDR X16, #8
+  EXPECT_EQ(read_u32(plan.trampoline.data() + 20), 0xD65F0200u);  // RET X16
+
+  // PROT_BTI landing-pad mode: steals 5 insns (20B) and keeps BTI c (0xD503245F) at entry.
+  std::vector<uint8_t> bti_code = code;
+  push_u32(&bti_code, 0xAA0103F4u);  // MOV X20, X1
+  auto bti_plan =
+      axiom::build_arm64_inline_plan(0x70001000ULL, bti_code.data(), bti_code.size(), 0x71002000ULL, true);
+  EXPECT_TRUE(bti_plan.ok);
+  EXPECT_EQ(bti_plan.patch_len, 20U);
+  EXPECT_EQ(bti_plan.patch.size(), 20U);
+  EXPECT_EQ(read_u32(bti_plan.patch.data()), 0xD503245Fu);      // BTI c
+  EXPECT_EQ(read_u32(bti_plan.patch.data() + 4), 0x58000050u);  // LDR X16, #8
+  EXPECT_EQ(read_u32(bti_plan.patch.data() + 8), 0xD61F0200u);  // BR X16
+  EXPECT_EQ(bti_plan.trampoline.size(), 36U);  // 5 copied insns (20B) + abs RET X16 jump back (16B)
+  EXPECT_EQ(read_u32(bti_plan.trampoline.data() + 24), 0xD65F0200u);  // RET X16
 
   // ADRP relocation should succeed and expand to 4 insns (MOVZ + 3*MOVK).
   std::vector<uint8_t> adrp_code;
@@ -112,6 +134,28 @@ void test_x86_64_safe_and_fail_closed() {
   };
   auto call_plan = axiom::build_x86_64_inline_plan(0x70001000ULL, call_code, sizeof(call_code), 0x71002000ULL);
   EXPECT_TRUE(!call_plan.ok);
+
+  // Android NDK -fstack-protector-strong prologue reading stack canary via FS:[0x28] MUST succeed!
+  // push rbp (1B); mov rbp, rsp (3B); sub rsp, 0x30 (4B); mov rax, qword ptr fs:[0x28] (9B) => 17B >= 14B
+  const uint8_t canary_code[] = {
+      0x55,                                            // push rbp
+      0x48, 0x89, 0xE5,                                // mov rbp, rsp
+      0x48, 0x83, 0xEC, 0x30,                          // sub rsp, 0x30
+      0x64, 0x48, 0x8B, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00,  // mov rax, fs:[0x28]
+      0x48, 0x89, 0x45, 0xF8,                          // mov [rbp-8], rax
+  };
+  auto canary_plan =
+      axiom::build_x86_64_inline_plan(0x70001000ULL, canary_code, sizeof(canary_code), 0x71002000ULL);
+  EXPECT_TRUE(canary_plan.ok);
+  EXPECT_EQ(canary_plan.patch_len, 17U);
+  EXPECT_EQ(canary_plan.trampoline.size(), 31U);  // 17B stolen + 14B jump back
+
+  // Duplicate FS: prefix or FS: + RIP-relative must still fail-closed.
+  const uint8_t bad_fs_code[] = {
+      0x55, 0x48, 0x89, 0xE5,
+      0x64, 0x64, 0x48, 0x8B, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00, 0x90,
+  };
+  EXPECT_TRUE(!axiom::build_x86_64_inline_plan(0x70001000ULL, bad_fs_code, sizeof(bad_fs_code), 0x71002000ULL).ok);
 }
 
 }  // namespace

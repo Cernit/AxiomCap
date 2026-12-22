@@ -9,7 +9,8 @@ inline constexpr uint32_t kModuleVersionCode = 300;
 inline constexpr uint32_t kIpcMagic = 0x41585550U;  // 'AXUP'
 inline constexpr uint16_t kIpcVersion = 2;
 inline constexpr uint32_t kIpcMaxPayload = 16384;
-inline constexpr int kIpcTimeoutMs = 1000;
+inline constexpr int kIpcTimeoutMs = 3000;
+inline constexpr uint32_t kErrorIpcDisconnected = 1001;
 
 inline constexpr size_t kMaxConfigSize = 32768;
 inline constexpr size_t kMaxLeafDerSize = 65536;
@@ -140,12 +141,15 @@ struct QueryLiveResp {
   uint64_t generation;
   uint64_t session_mac_gen;
   uint8_t session_mac_key[32];
+  char ca_sha256[65];       // NUL-terminated 64 lower hex or empty
+  char ca_subject_hash[9];  // NUL-terminated 8 lower hex or empty
+  uint8_t pad[2];
 };
 
 #pragma pack(pop)
 
 static_assert(sizeof(AxiomIpcHeader) == 12, "AxiomIpcHeader must be 12 bytes");
 static_assert(sizeof(QueryPolicyRespHeader) == 140, "QueryPolicyRespHeader must be 140 bytes");
-static_assert(sizeof(QueryLiveResp) == 52, "QueryLiveResp must be 52 bytes");
+static_assert(sizeof(QueryLiveResp) == 128, "QueryLiveResp must be 128 bytes");
 
 }  // namespace axiom

@@ -196,9 +196,12 @@ class UnpinUnitTest {
             total_flutter_miss=0
             proc=dev.netlab|1234|7|1|1|1|0|5|2|3|1|0|1797676800
             proc=com.old.app|4321|4|1|3|0|2005|0|0|0|0|0|1797676700
+            proc=com.ipc.lost|5555|7|1|1|3|1001|0|0|0|0|0|1797676810
+            proc=com.ipc.dead|6666|7|1|1|3|1001|0|0|0|0|0|1797676700
             END_STATUS
             BEGIN_BREAKER
             com.crash.app|2|1797676790|1|init_crash
+            com.multi.app|0|1797676800|0|init_crash|7001:1797676800:init_crash,7002:1797676800:init_crash
             END_BREAKER
             BEGIN_CONFIG_META
             generation=7
@@ -207,6 +210,7 @@ class UnpinUnitTest {
             BEGIN_PIDS
             dev.netlab=1234
             com.old.app=4321
+            com.ipc.lost=5555
             com.fresh.unhooked=9999
             END_PIDS
             OK
@@ -220,6 +224,8 @@ class UnpinUnitTest {
         assertEquals(10L, ready.totalBypassHits)
         assertTrue(ready.javaDegraded)
         assertEquals(listOf("com.old.app"), ready.degradedJavaPackages)
+        assertTrue(ready.ipcDegraded)
+        assertEquals(listOf("com.ipc.lost"), ready.ipcDegradedPackages)
         assertEquals(1, ready.trippedBreakers.size)
         assertEquals("com.crash.app", ready.trippedBreakers.single().pkg)
         assertEquals(

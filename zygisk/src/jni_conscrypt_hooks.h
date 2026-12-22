@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include <jni.h>
 #include <sys/types.h>
+#include <unordered_set>
 
 #include "zygisk.hpp"
 
@@ -11,6 +13,14 @@ namespace axiom {
 // `api->hookJniNativeMethods` inside `postAppSpecialize`.
 // Returns true if at least SSL_get0_peer_certificates was hooked.
 bool install_conscrypt_jni_hooks(zygisk::Api* api, JNIEnv* env);
+
+// Scans newly dlopen'd shared libraries (e.g. bundled org.conscrypt or GMS ProviderInstaller)
+// for static Conscrypt JNINativeMethod tables and patches fnPtr before JNI_OnLoad runs.
+// Returns the number of newly hooked Conscrypt libraries.
+int scan_and_hook_dynamic_conscrypt_jni();
+
+// Removes unloaded base addresses from the dynamic Conscrypt scan cache on dlclose.
+void prune_unloaded_conscrypt_fbases(const std::unordered_set<uintptr_t>& live_bases);
 
 // Shared JNI replay helpers (also usable directly by instrumentation tests).
 jobjectArray conscrypt_replay_peer_certificates(JNIEnv* env, jlong ssl_addr, jobjectArray orig_chain);

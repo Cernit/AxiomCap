@@ -28,6 +28,13 @@ struct PltHookTarget {
 size_t apply_plt_hooks_incremental(const std::vector<PltHookTarget>& targets,
                                    std::unordered_set<uintptr_t>* already_patched,
                                    bool include_system_linker_callers);
+
+// Atomically patches a single pointer-sized slot (e.g., GOT or RELRO JNINativeMethod.fnPtr),
+// temporarily adding PROT_WRITE if needed and restoring original page protections.
+bool patch_pointer_slot(uintptr_t slot_addr, void* new_value);
+
+// Collects the ELF base addresses (first PT_LOAD vaddr + load_bias) of all currently mapped DSOs.
+std::unordered_set<uintptr_t> collect_loaded_elf_bases();
 #endif
 
 }  // namespace axiom
