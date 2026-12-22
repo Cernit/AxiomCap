@@ -767,8 +767,8 @@ internal class UnpinManager(private val context: Context) {
 
     companion object {
         const val UNPIN_MODULE_ID = "axiomcap_unpin"
-        const val UNPIN_MODULE_VERSION = "3.0.0"
-        const val UNPIN_MODULE_VERSION_CODE = 300
+        const val UNPIN_MODULE_VERSION = "3.0.1"
+        const val UNPIN_MODULE_VERSION_CODE = 301
         private val ALLOWED_MODULE_BIN_REGEX = Regex("^zygisk/[a-z0-9_-]+\\.so$")
         private val ALLOWED_SUBCOMMANDS = setOf("status", "write-config", "heartbeat", "reset-breaker", "restart-app")
         private val SAFE_PATH_REGEX = Regex("^/[a-zA-Z0-9/._+=~-]+$")

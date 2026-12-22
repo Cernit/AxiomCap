@@ -140,14 +140,14 @@ class UnpinUnitTest {
             BEGIN_META
             module_installed=1
             module_disabled=0
-            prop_version=3.0.0
-            prop_versionCode=300
+            prop_version=3.0.1
+            prop_versionCode=301
             has_zygisk_dir=1
             zygisk_hint=0
             current_boot_id=boot-1
             END_META
             BEGIN_MODULE_STATE
-            module_version_code=300
+            module_version_code=301
             boot_id=boot-1
             END_MODULE_STATE
             OK
@@ -156,7 +156,7 @@ class UnpinUnitTest {
         assertEquals(UnpinModuleState.ZYGISK_MISSING, zygiskMissing.state)
         assertTrue(zygiskMissing.unpinInstalled)
 
-        // V2 v2.1.0 (210) must be flagged as OUTDATED when expecting V3 v3.0.0 (300)
+        // V2 v2.1.0 (210) must be flagged as OUTDATED when expecting V3 v3.0.1 (301)
         val v210Outdated = UnpinStatus.parse(
             """
             BEGIN_META
@@ -177,15 +177,15 @@ class UnpinUnitTest {
             BEGIN_META
             module_installed=1
             module_disabled=0
-            prop_version=3.0.0
-            prop_versionCode=300
+            prop_version=3.0.1
+            prop_versionCode=301
             has_zygisk_dir=1
             zygisk_hint=1
             current_boot_id=boot-1
             END_META
             BEGIN_STATUS
             version=1
-            module_version_code=300
+            module_version_code=301
             zygisk_alive=1
             boot_id=boot-1
             config_generation=7

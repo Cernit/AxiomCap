@@ -637,9 +637,9 @@ int collect_candidates_cb(struct dl_phdr_info* info, size_t /*size*/, void* data
     if (total_mapped > kMaxScanLibSize) return 0;
     uintptr_t start = fbase + static_cast<uintptr_t>(ph.p_vaddr);
     ScanRegion reg{reinterpret_cast<const uint8_t*>(start), sz, static_cast<uint64_t>(start)};
-    if ((ph.p_flags & PF_X) != 0) {
+    if ((ph.p_flags & (PF_R | PF_X)) == (PF_R | PF_X)) {
       cand.exec_regions.push_back(reg);
-    } else if ((ph.p_flags & PF_R) != 0 && (ph.p_flags & PF_W) == 0) {
+    } else if ((ph.p_flags & PF_R) != 0 && (ph.p_flags & PF_W) == 0 && (ph.p_flags & PF_X) == 0) {
       cand.ro_regions.push_back(reg);
     }
   }

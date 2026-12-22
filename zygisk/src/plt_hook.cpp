@@ -9,6 +9,7 @@
 #include <dlfcn.h>
 #include <elf.h>
 #include <link.h>
+#include <mutex>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -48,7 +49,12 @@ struct MapEntry {
   int prot = 0;
 };
 
-std::vector<MapEntry> scan_proc_maps() {
+// Strict leaf mutex serializing /proc/self/maps snapshots with temporary RELRO
+// mprotect(RW)->store->mprotect(orig) transitions across apply_plt_hooks_incremental
+// and patch_pointer_slot so concurrent threads never race on page protections.
+std::mutex g_patch_slot_mu;
+
+std::vector<MapEntry> scan_proc_maps_locked() {
   std::vector<MapEntry> entries;
   FILE* fp = std::fopen("/proc/self/maps", "r");
   if (fp == nullptr) return entries;
@@ -71,6 +77,11 @@ std::vector<MapEntry> scan_proc_maps() {
   return entries;
 }
 
+std::vector<MapEntry> scan_proc_maps() {
+  std::lock_guard<std::mutex> lock(g_patch_slot_mu);
+  return scan_proc_maps_locked();
+}
+
 const MapEntry* find_map(const std::vector<MapEntry>& maps, uintptr_t addr) {
   auto it = std::upper_bound(
       maps.begin(), maps.end(), addr,
@@ -79,6 +90,20 @@ const MapEntry* find_map(const std::vector<MapEntry>& maps, uintptr_t addr) {
     return &(*it);
   }
   return nullptr;
+}
+
+bool is_readable_range(const std::vector<MapEntry>& maps, uintptr_t addr, size_t len) {
+  if (addr == 0 || len == 0) return false;
+  if (addr + len < addr) return false;
+  const uintptr_t end = addr + len;
+  uintptr_t cur = addr;
+  while (cur < end) {
+    const MapEntry* m = find_map(maps, cur);
+    if (m == nullptr || (m->prot & PROT_READ) == 0) return false;
+    if (m->end >= end) return true;
+    cur = m->end;
+  }
+  return true;
 }
 
 uintptr_t self_module_base() {
@@ -113,27 +138,36 @@ size_t get_page_size() {
   return ps;
 }
 
-bool patch_got_slot(uintptr_t slot_addr,
-                    void* proxy,
-                    const std::vector<MapEntry>& maps) {
+bool patch_got_slot_locked(uintptr_t slot_addr,
+                           void* proxy,
+                           const std::vector<MapEntry>& maps) {
   const MapEntry* m = find_map(maps, slot_addr);
   if (m == nullptr || (m->prot & PROT_READ) == 0) return false;
-  if (slot_addr + sizeof(void*) > m->end) return false;
+  if (slot_addr + sizeof(void*) < slot_addr || slot_addr + sizeof(void*) > m->end) return false;
 
   const size_t ps = get_page_size();
-  uintptr_t page = slot_addr & ~(ps - 1);
-  bool need_mprotect = (m->prot & PROT_WRITE) == 0;
+  const uintptr_t page_start = slot_addr & ~(ps - 1);
+  const uintptr_t page_end = (slot_addr + sizeof(void*) - 1) & ~(ps - 1);
+  const size_t prot_len = (page_end - page_start) + ps;
+  const bool need_mprotect = (m->prot & PROT_WRITE) == 0;
   if (need_mprotect) {
-    if (mprotect(reinterpret_cast<void*>(page), ps, m->prot | PROT_WRITE) != 0) {
+    if (mprotect(reinterpret_cast<void*>(page_start), prot_len, m->prot | PROT_WRITE) != 0) {
       return false;
     }
   }
   void** slot = reinterpret_cast<void**>(slot_addr);
   __atomic_store_n(slot, proxy, __ATOMIC_RELEASE);
   if (need_mprotect) {
-    (void)mprotect(reinterpret_cast<void*>(page), ps, m->prot);
+    (void)mprotect(reinterpret_cast<void*>(page_start), prot_len, m->prot);
   }
   return true;
+}
+
+bool patch_got_slot(uintptr_t slot_addr,
+                    void* proxy,
+                    const std::vector<MapEntry>& maps) {
+  std::lock_guard<std::mutex> lock(g_patch_slot_mu);
+  return patch_got_slot_locked(slot_addr, proxy, maps);
 }
 
 struct SlebReader {
@@ -169,9 +203,22 @@ struct ElfContext {
 
   void handle_reloc(uintptr_t r_offset, uint32_t r_type, uint32_t sym_idx) {
     if (sym_idx == 0 || !is_got_reloc_type(r_type)) return;
+    const uintptr_t sym_offset = static_cast<uintptr_t>(sym_idx) * sizeof(ElfW(Sym));
+    const uintptr_t sym_base = reinterpret_cast<uintptr_t>(symtab);
+    if (sym_offset / sizeof(ElfW(Sym)) != sym_idx || sym_base + sym_offset < sym_base) return;
+    if (!is_readable_range(*maps, sym_base + sym_offset, sizeof(ElfW(Sym)))) return;
     uint32_t st_name = symtab[sym_idx].st_name;
     if (strsz > 0 && st_name >= strsz) return;
+    const uintptr_t str_base = reinterpret_cast<uintptr_t>(strtab);
+    const uintptr_t name_addr = str_base + st_name;
+    if (name_addr < str_base) return;
+    const MapEntry* name_map = find_map(*maps, name_addr);
+    if (name_map == nullptr || (name_map->prot & PROT_READ) == 0) return;
+    const size_t max_name_len =
+        (strsz > 0) ? std::min<size_t>(strsz - st_name, name_map->end - name_addr)
+                    : (name_map->end - name_addr);
     const char* name = strtab + st_name;
+    if (std::memchr(name, '\0', max_name_len) == nullptr) return;
 
     for (const auto& t : *targets) {
       if (t.symbol_name == nullptr || t.resolve_proxy == nullptr) continue;
@@ -267,21 +314,30 @@ int iterate_elf_cb(struct dl_phdr_info* info, size_t /*size*/, void* data) {
   if (info == nullptr || info->dlpi_phdr == nullptr || info->dlpi_phnum == 0) return 0;
 
   uintptr_t load_bias = static_cast<uintptr_t>(info->dlpi_addr);
-  // Find PT_DYNAMIC and actual ELF header base (smallest PT_LOAD vaddr + load_bias).
+  const uintptr_t self_addr = reinterpret_cast<uintptr_t>(&self_module_base);
+  // Find PT_DYNAMIC and actual ELF header base (smallest PT_LOAD vaddr + load_bias),
+  // and skip our own module even if dladdr() is unavailable (e.g. unlinked by Zygisk).
   const ElfW(Dyn)* dynamic = nullptr;
   uintptr_t elf_base = 0;
   bool has_load = false;
   for (size_t i = 0; i < info->dlpi_phnum; ++i) {
     const ElfW(Phdr)& ph = info->dlpi_phdr[i];
-    if (ph.p_type == PT_LOAD && !has_load) {
-      elf_base = load_bias + static_cast<uintptr_t>(ph.p_vaddr);
-      has_load = true;
+    if (ph.p_type == PT_LOAD) {
+      uintptr_t seg_start = load_bias + static_cast<uintptr_t>(ph.p_vaddr);
+      uintptr_t seg_end = seg_start + static_cast<uintptr_t>(ph.p_memsz);
+      if (seg_end > seg_start && self_addr >= seg_start && self_addr < seg_end) {
+        return 0;
+      }
+      if (!has_load) {
+        elf_base = seg_start;
+        has_load = true;
+      }
     } else if (ph.p_type == PT_DYNAMIC) {
       dynamic = reinterpret_cast<const ElfW(Dyn)*>(load_bias + static_cast<uintptr_t>(ph.p_vaddr));
     }
   }
   if (dynamic == nullptr || !has_load) return 0;
-  if (elf_base == arg->self_base) return 0;
+  if (arg->self_base != 0 && elf_base == arg->self_base) return 0;
   if (arg->already_patched != nullptr) {
     if (arg->already_patched->find(elf_base) != arg->already_patched->end()) return 0;
   }
@@ -298,7 +354,8 @@ int iterate_elf_cb(struct dl_phdr_info* info, size_t /*size*/, void* data) {
   }
 
   // Ensure PT_DYNAMIC is inside a mapped readable range.
-  if (find_map(*arg->maps, reinterpret_cast<uintptr_t>(dynamic)) == nullptr) return 0;
+  const MapEntry* dyn_map = find_map(*arg->maps, reinterpret_cast<uintptr_t>(dynamic));
+  if (dyn_map == nullptr || (dyn_map->prot & PROT_READ) == 0) return 0;
 
   ElfContext ctx{};
   ctx.load_bias = load_bias;
@@ -317,7 +374,9 @@ int iterate_elf_cb(struct dl_phdr_info* info, size_t /*size*/, void* data) {
   uintptr_t android_rel = 0;
   size_t android_relsz = 0;
 
-  for (const ElfW(Dyn)* d = dynamic; d->d_tag != DT_NULL; ++d) {
+  for (const ElfW(Dyn)* d = dynamic;
+       reinterpret_cast<uintptr_t>(d) + sizeof(ElfW(Dyn)) <= dyn_map->end && d->d_tag != DT_NULL;
+       ++d) {
     switch (d->d_tag) {
       case DT_SYMTAB:
         ctx.symtab = reinterpret_cast<const ElfW(Sym)*>(load_bias + d->d_un.d_ptr);
@@ -367,9 +426,13 @@ int iterate_elf_cb(struct dl_phdr_info* info, size_t /*size*/, void* data) {
   }
 
   if (ctx.symtab == nullptr || ctx.strtab == nullptr) return 0;
+  if (!is_readable_range(*arg->maps, reinterpret_cast<uintptr_t>(ctx.symtab), sizeof(ElfW(Sym))) ||
+      !is_readable_range(*arg->maps, reinterpret_cast<uintptr_t>(ctx.strtab), 1)) {
+    return 0;
+  }
 
   auto walk_rela = [&](uintptr_t addr, size_t sz) {
-    if (addr == 0 || sz < sizeof(ElfW(Rela))) return;
+    if (addr == 0 || sz < sizeof(ElfW(Rela)) || !is_readable_range(*arg->maps, addr, sz)) return;
     const auto* entries = reinterpret_cast<const ElfW(Rela)*>(addr);
     size_t count = sz / sizeof(ElfW(Rela));
     for (size_t i = 0; i < count; ++i) {
@@ -379,7 +442,7 @@ int iterate_elf_cb(struct dl_phdr_info* info, size_t /*size*/, void* data) {
     }
   };
   auto walk_rel = [&](uintptr_t addr, size_t sz) {
-    if (addr == 0 || sz < sizeof(ElfW(Rel))) return;
+    if (addr == 0 || sz < sizeof(ElfW(Rel)) || !is_readable_range(*arg->maps, addr, sz)) return;
     const auto* entries = reinterpret_cast<const ElfW(Rel)*>(addr);
     size_t count = sz / sizeof(ElfW(Rel));
     for (size_t i = 0; i < count; ++i) {
@@ -398,10 +461,12 @@ int iterate_elf_cb(struct dl_phdr_info* info, size_t /*size*/, void* data) {
   }
   walk_rela(rela, relasz);
   walk_rel(rel, relsz);
-  if (android_rela != 0 && android_relasz > 0) {
+  if (android_rela != 0 && android_relasz > 0 &&
+      is_readable_range(*arg->maps, android_rela, android_relasz)) {
     ctx.process_android_packed(reinterpret_cast<const uint8_t*>(android_rela), android_relasz, true);
   }
-  if (android_rel != 0 && android_relsz > 0) {
+  if (android_rel != 0 && android_relsz > 0 &&
+      is_readable_range(*arg->maps, android_rel, android_relsz)) {
     ctx.process_android_packed(reinterpret_cast<const uint8_t*>(android_rel), android_relsz, false);
   }
 
@@ -434,9 +499,10 @@ size_t apply_plt_hooks_incremental(const std::vector<PltHookTarget>& targets,
 }
 
 bool patch_pointer_slot(uintptr_t slot_addr, void* new_value) {
-  std::vector<MapEntry> maps = scan_proc_maps();
+  std::lock_guard<std::mutex> lock(g_patch_slot_mu);
+  std::vector<MapEntry> maps = scan_proc_maps_locked();
   if (maps.empty()) return false;
-  return patch_got_slot(slot_addr, new_value, maps);
+  return patch_got_slot_locked(slot_addr, new_value, maps);
 }
 
 std::unordered_set<uintptr_t> collect_loaded_elf_bases() {
