@@ -57,7 +57,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
     }
     if (overlay != null) Surface(Modifier.fillMaxSize().covered(covered)) {
         when (overlay) {
-            WorkspacePage.FIND -> FindFeature(app.recentFeatures, nav::back, nav::launch)
+            WorkspacePage.FIND -> FindFeature(app, nav::back, nav::launch)
             WorkspacePage.GUIDE ->
                 CaptureMethodGuide(
                     app.methodSetup.capabilities, app.debug, app.rootCoverage,
@@ -71,7 +71,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.SITES -> SiteMapPage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.CHECKS -> PassivePage(app, nav::back, nav.finding)
             WorkspacePage.RECORDING -> RecordingRows(app, nav.recording, back = nav::back)
-            WorkspacePage.DIAGNOSIS -> DiagnosisPage(app, nav::back)
+            WorkspacePage.DIAGNOSIS -> DiagnosisPage(nav)
             WorkspacePage.SCOPE -> TargetScopePage(app, nav::back) {
                 nav.list(app.filter.copy(inScope = true, paused = false), if (app.category == 2) 0 else app.category)
             }
@@ -117,6 +117,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         }
         WorkspacePage.TARGET -> CaptureTargetPicker(app, close)
         WorkspacePage.CERTIFICATE -> CertificateSheet(app, close)
+        WorkspacePage.UNPIN -> UnpinSheet(app, close)
         WorkspacePage.OPTIONS -> CaptureOptions(nav, close)
         WorkspacePage.IMPORT -> ImportSheet(app) { nav.reset() }
         WorkspacePage.PROTOBUF -> ProtoLibrarySheet(app.protoLibrary, close)
@@ -129,7 +130,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
             val all = nav.archive || !nav.history && app.tab == WorkspaceTab.ANALYSIS
             RecordExportSheet(app, session, if (all) app.viewedRows else app.filteredRows, close)
         }
-        WorkspacePage.SESSION -> CaptureSessionSheet(nav)
+        WorkspacePage.SESSION -> CaptureSessionSheet(app, close)
         WorkspacePage.MARKS -> TimePicker(app, close)
         WorkspacePage.SOURCES -> AnalysisSources(nav)
         WorkspacePage.NOTIFICATIONS -> NotificationSheet(app, close)

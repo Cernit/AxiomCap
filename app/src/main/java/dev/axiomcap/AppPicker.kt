@@ -95,7 +95,9 @@ private fun AppPickerSheet(
     val excluding = mode == AppMode.EXCLUDE
     val ready = all || members.isNotEmpty() && (!multiple || loaded != null && missing.isEmpty())
     val modes = if (multiple) AppMode.entries else listOf(AppMode.INCLUDE, AppMode.ALL)
-    val list = rememberLazyListState()
+    // Switching to All inserts a scope summary above the first keyed app.
+    // Start at the summary instead of anchoring the previous mode's first app.
+    val list = key(mode) { rememberLazyListState() }
     fun resetFilter() {
         search = ""
         selectedOnly = false

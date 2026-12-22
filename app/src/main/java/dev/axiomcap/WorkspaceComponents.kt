@@ -207,7 +207,7 @@ internal fun BrandBar(
             letterSpacing = (-0.7).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         status()
-        if (active) TinyButton(Glyph.Settings2, "抓包选项", onClick = options)
+        if (active) TinyButton(Glyph.Settings2, Feature.OPTIONS.title, onClick = options)
         MoreButton(more)
     }
 }
@@ -228,9 +228,25 @@ internal fun OverflowItem(title: String, icon: Glyph, destructive: Boolean = fal
 internal fun MoreSheet(
     app: CapApp, close: () -> Unit, openMethod: () -> Unit, find: () -> Unit,
 ) {
+    val setup = app.captureSetup
+    var showApps by remember { mutableStateOf(false) }
+    if (showApps && app.debug) {
+        SessionAppsSheet(app, setup.apps, live = true, close = close)
+        return
+    }
     Sheet("更多", close) {
         Column(Modifier.padding(horizontal = 4.dp)) {
             if (app.tab == WorkspaceTab.CAPTURE && (app.debug || app.reviewing)) {
+                if (app.debug && setup.apps.mode == AppMode.INCLUDE) {
+                    Setting("打开目标应用", Glyph.Smartphone, setup.displayName()) {
+                        if (setup.apps.extended) showApps = true
+                        else {
+                            close()
+                            app.launchTarget(setup.target)
+                        }
+                    }
+                    DividerLine()
+                }
                 Setting("抓包方式", Glyph.Network, app.methodSetup.backendLabel, onClick = openMethod)
                 DividerLine()
             }

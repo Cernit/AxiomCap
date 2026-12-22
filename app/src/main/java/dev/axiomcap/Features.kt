@@ -40,18 +40,20 @@ internal enum class Feature(
     val title: String, val icon: Glyph, val section: WorkspaceTab, private val group: String,
     val aliases: String, val tone: Tone = Tone.NEUTRAL,
 ) {
-    HTTPS("HTTPS 解析", Glyph.LockKeyhole, WorkspaceTab.CAPTURE, "抓包选项",
-        "证书 抓包证书 透传 ssl ca 证书安装 解密 zhengshu ssl pinning 证书固定 绕过 unpin zygisk magisk kernelsu", Tone.GREEN),
+    HTTPS("HTTPS 解析", Glyph.LockKeyhole, WorkspaceTab.CAPTURE, "抓包设置",
+        "证书 抓包证书 透传 ssl ca 证书安装 解密 zhengshu", Tone.GREEN),
+    UNPIN("证书固定绕过", Glyph.ShieldCheck, WorkspaceTab.CAPTURE, "抓包设置",
+        "ssl pinning 绕过证书固定 unpin zygisk magisk kernelsu", Tone.GREEN),
     SEARCH("全文搜索", Glyph.Search, WorkspaceTab.CAPTURE, "搜索记录",
         "快速搜索 查找 正文 域名 路径 状态码 搜记录 搜索请求 正则表达式"),
     SELECT("多选记录", Glyph.SquareCheckBig, WorkspaceTab.CAPTURE, "多选", "批量 标记 备注"),
     SCOPE("目标范围", Glyph.Scan, WorkspaceTab.CAPTURE, "筛选", "范围 主机 路径 域名 过滤 scope"),
-    METHOD("抓包方式", Glyph.Network, WorkspaceTab.CAPTURE, "抓包选项",
+    METHOD("抓包方式", Glyph.Network, WorkspaceTab.CAPTURE, "抓包设置",
         "本地 vpn 透明代理 root ebpf 旁路 ecapture 设备信息 采集方式"),
     GUIDE("抓包方式对比", Glyph.TableProperties, WorkspaceTab.CAPTURE, "抓包方式",
         "对比与建议 方式对比 怎么选 协议支持 转发范围 证书固定 HTTP/3 QUIC UDP IPv6"),
-    OPTIONS("抓包选项", Glyph.Settings2, WorkspaceTab.CAPTURE, "抓包选项",
-        "悬浮控制 悬浮窗 磁贴 设置 记录存储 单次上限 大正文 速率图 紧凑列表"),
+    OPTIONS("其他设置", Glyph.Settings2, WorkspaceTab.CAPTURE, "抓包设置",
+        "抓包选项 悬浮控制 悬浮窗 磁贴 设置 记录存储 单次上限 大正文 速率图 紧凑列表"),
     TARGET("目标应用", Glyph.Smartphone, WorkspaceTab.CAPTURE, "开始前", "选择应用 包名 切换 目标 全部应用 指定应用 多选 排除应用 常用分组"),
     FILTER("筛选记录", Glyph.ListFilter, WorkspaceTab.CAPTURE, "筛选", "预设 保存预设 标记 备注 筛选 排序 打点"),
     NEW("新抓包", Glyph.Plus, WorkspaceTab.CAPTURE, "开始前", "开始抓包 停止 选择目标 启动"),
@@ -60,7 +62,6 @@ internal enum class Feature(
         "慢请求 p50 p95 耗时分析 延迟 接口慢 耗时排名 慢接口 超时 slow manqingqiu", Tone.ORANGE),
     TIMELINE("请求时间线", Glyph.ChartGantt, WorkspaceTab.ANALYSIS, "耗时", "时间轴 瀑布图 时间线", Tone.ORANGE),
     SITES("站点地图", Glyph.Network, WorkspaceTab.ANALYSIS, "站点", "域名 网址 接口 路径 目录 site map", Tone.BLUE),
-    CHECKS("被动检查", Glyph.ShieldCheck, WorkspaceTab.ANALYSIS, "检查", "安全 cookie 被动安全检查 漏报 风险 安全检查", Tone.GREEN),
     DIAGNOSIS("抓包诊断", Glyph.Stethoscope, WorkspaceTab.ANALYSIS, "概览", "没流量 抓不到 透传 失败 排查 证书 诊断", Tone.GREEN),
     MESSAGES("消息历史", Glyph.MessagesSquare, WorkspaceTab.ANALYSIS, "概览", "ws wss websocket mqtt", Tone.VIOLET),
     COMPARE("记录对比", Glyph.Columns2, WorkspaceTab.ANALYSIS, "概览", "对照 比较 比对 请求差异 diff compare duibi", Tone.BLUE),
@@ -75,13 +76,14 @@ internal enum class Feature(
     GUARD("日常防护", Glyph.ShieldCheck, WorkspaceTab.RULES, "日常防护", "长期 常驻 防火墙 拦截 黑名单 保护 guard fanghu", Tone.GREEN),
 
     DRAFTS("重放草稿", Glyph.Repeat2, WorkspaceTab.TOOLS, "请求调试", "独立重放 重发 草稿 副本 发送历史 replay chongfang", Tone.GREEN),
-    WEAK("弱网模拟", Glyph.Gauge, WorkspaceTab.TOOLS, "模拟与检查",
+    WEAK("弱网模拟", Glyph.Gauge, WorkspaceTab.TOOLS, "插件快捷方式",
         "模拟弱网 慢网络 限速 抖动 丢包 延迟 ruowang slow network", Tone.ORANGE),
-    MOCK("本地 Mock", Glyph.FlaskConical, WorkspaceTab.TOOLS, "模拟与检查", "拦截 返回 本地应答 模拟响应 503", Tone.VIOLET),
-    DECODER("编解码", Glyph.Binary, WorkspaceTab.TOOLS, "数据处理",
+    MOCK("本地 Mock", Glyph.FlaskConical, WorkspaceTab.TOOLS, "插件快捷方式", "拦截 返回 本地应答 模拟响应 503", Tone.VIOLET),
+    CHECKS("被动检查", Glyph.ShieldCheck, WorkspaceTab.TOOLS, "插件快捷方式", "安全 cookie 被动安全检查 漏报 风险 安全检查", Tone.GREEN),
+    JSON("JSON 工具箱", Glyph.Braces, WorkspaceTab.TOOLS, "插件快捷方式", "json 数据 提取字段 格式化", Tone.VIOLET),
+    DECODER("编解码", Glyph.Binary, WorkspaceTab.TOOLS, "记录与数据",
         "智能解码 base64 url gzip json 格式化 转换 编码 decode code bianjiema", Tone.BLUE),
-    JSON("JSON 工具箱", Glyph.Braces, WorkspaceTab.TOOLS, "数据处理", "json 数据 提取字段 格式化", Tone.VIOLET),
-    PROTOBUF("Protobuf 类型库", Glyph.Database, WorkspaceTab.TOOLS, "数据处理",
+    PROTOBUF("Protobuf 类型库", Glyph.Database, WorkspaceTab.TOOLS, "记录与数据",
         "grpc grpc-web protobuf proto protoset schema 描述符 导入类型 服务 方法 消息 字段", Tone.BLUE),
     LIBRARY("插件库", Glyph.PackagePlus, WorkspaceTab.TOOLS, "插件库", "扩展中心 安装插件 订阅源 chajian plugin", Tone.VIOLET),
     INSTALLED("我的插件", Glyph.Puzzle, WorkspaceTab.TOOLS, "已安装", "扩展中心 管理插件 设置与范围 我的扩展", Tone.BLUE),
@@ -117,27 +119,36 @@ internal fun findFeatures(query: String): List<Feature> {
         .sortedByDescending { it.second }.map { it.first }
 }
 
-private val toolboxGroups = listOf(
-    "请求调试" to listOf(Feature.DRAFTS, Feature.QUICK, Feature.SCRIPT, Feature.COMPARE),
-    "模拟与检查" to listOf(Feature.WEAK, Feature.MOCK, Feature.CHECKS, Feature.DIAGNOSIS),
-    "数据处理" to listOf(Feature.DECODER, Feature.JSON, Feature.IMPORT, Feature.EXPORT),
-)
+private val pluginShortcuts = listOf(Feature.WEAK, Feature.MOCK, Feature.CHECKS, Feature.JSON)
+
+private fun PluginManager.available(feature: Feature) = when (feature) {
+    Feature.WEAK -> items.any { it.pkg.id == "dev.axiomcap.weak-network" }
+    Feature.MOCK -> items.any { it.pkg.id == "dev.axiomcap.local-mock" }
+    Feature.JSON -> items.any { it.pkg.id == "dev.axiomcap.json" }
+    Feature.CHECKS -> items.any { "passive" in it.pkg.kinds }
+    Feature.PLUGIN_TOOLS -> tools.isNotEmpty()
+    else -> true
+}
 
 @Composable
 internal fun Toolbox(app: CapApp, open: (Feature) -> Unit) {
+    val shortcuts = pluginShortcuts.filter(app.plugins::available)
+    val tools = app.plugins.tools
     Scroll {
-        toolboxGroups.forEach { (title, items) ->
-            Section(title)
-            FeatureGrid(items, open)
-            if (Feature.DECODER in items) {
-                InfoRow(Feature.PROTOBUF.title, app.protoLibrary.activeName.ifEmpty { "导入类型" }, icon = Glyph.Database) {
-                    open(Feature.PROTOBUF)
-                }
-            }
-            DividerLine(false)
+        Section("请求调试")
+        FeatureGrid(listOf(Feature.DRAFTS, Feature.QUICK, Feature.SCRIPT, Feature.COMPARE), open)
+        DividerLine(false)
+        Section("记录与数据")
+        FeatureGrid(listOf(Feature.DECODER, Feature.DIAGNOSIS, Feature.IMPORT, Feature.EXPORT), open)
+        InfoRow(Feature.PROTOBUF.title, app.protoLibrary.activeName.ifEmpty { "导入类型" }, icon = Glyph.Database) {
+            open(Feature.PROTOBUF)
         }
-        if (app.plugins.tools.isNotEmpty()) {
-            InfoRow("插件工具", "${app.plugins.tools.size} 项", icon = Glyph.Puzzle) { open(Feature.PLUGIN_TOOLS) }
+        if (shortcuts.isNotEmpty()) {
+            Section("插件快捷方式")
+            FeatureGrid(shortcuts, open)
+        }
+        if (tools.isNotEmpty()) {
+            InfoRow("插件工具", "${tools.size} 项", icon = Glyph.Puzzle) { open(Feature.PLUGIN_TOOLS) }
         }
     }
 }
@@ -171,14 +182,15 @@ private fun FeatureGrid(items: List<Feature>, open: (Feature) -> Unit) {
 }
 
 @Composable
-internal fun FindFeature(recent: List<Feature>, close: () -> Unit, open: (Feature) -> Unit) {
+internal fun FindFeature(app: CapApp, close: () -> Unit, open: (Feature) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    val results = remember(query) { findFeatures(query) }
+    val recent = app.recentFeatures.filter(app.plugins::available)
+    val results = remember(query, app.plugins.items) { findFeatures(query).filter(app.plugins::available) }
     Page("找功能", close) {
         Gap(12)
         Search(
-            query, "搜索弱网、证书、改包等功能", Modifier.fillMaxWidth().gutter().focusRequester(focus),
+            query, "搜索证书、改包、重放等功能", Modifier.fillMaxWidth().gutter().focusRequester(focus),
             description = "搜索功能", submit = { if (query.isNotBlank()) results.firstOrNull()?.let(open) },
         ) { query = it }
         Gap(8)
@@ -203,7 +215,7 @@ internal fun FindFeature(recent: List<Feature>, close: () -> Unit, open: (Featur
                         item {
                             Section("常用搜索")
                             HLine(Modifier.horizontalScroll(rememberScrollState()).gutter(), 8) {
-                                listOf("弱网", "证书", "导入", "慢请求", "脚本").forEach { term ->
+                                listOf("重放", "证书", "导入", "慢请求", "脚本").forEach { term ->
                                     Act(term, Modifier.widthIn(min = if (term.length == 2) 54.dp else 67.dp),
                                         Style.Alt, height = 40, size = 13) { query = term }
                                 }

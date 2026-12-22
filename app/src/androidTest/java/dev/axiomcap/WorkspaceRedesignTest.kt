@@ -84,6 +84,88 @@ class WorkspaceRedesignTest {
         label("分析此会话")
     }
 
+    @Test fun homeSeparatesHttpsAndPinningFromOtherSettings() {
+        val setup = app.setup
+        try {
+            ui.runOnIdle {
+                app.configure(Setup("vpn"))
+                app.unpin.setPreviewState(UnpinStatus(state = UnpinModuleState.NOT_INSTALLED))
+            }
+            label("HTTPS 解析").performScrollTo().performClick()
+            label("HTTPS 解析范围").assertIsDisplayed()
+            label("导出抓包证书")
+            ui.onNodeWithText("导出证书固定绕过模块").assertDoesNotExist()
+            icon("关闭").performClick()
+
+            label("证书固定绕过").performScrollTo().performClick()
+            label("Zygisk 模块").assertIsDisplayed()
+            label("导出证书固定绕过模块").assertIsEnabled()
+            ui.onNodeWithText("HTTPS 解析范围").assertDoesNotExist()
+            ui.onNodeWithText("导出抓包证书").assertDoesNotExist()
+            icon("关闭").performClick()
+
+            label("其他设置").performScrollTo().performClick()
+            label("记录存储").assertIsDisplayed()
+            icon("关闭").performClick()
+            ui.runOnIdle { app.configure(Setup("ecapture")) }
+            label("eCapture")
+            ui.onNodeWithText("HTTPS 解析").assertDoesNotExist()
+            ui.onNodeWithText("证书固定绕过").assertDoesNotExist()
+        } finally {
+            ui.runOnIdle {
+                app.unpin.clearPreviewState()
+                app.configure(setup)
+            }
+        }
+    }
+
+    @Test fun captureHeaderShowsReadOnlySessionAndTargetDetails() {
+        val previous = app.session
+        val mode = app.mode
+        val setup = app.captureSetup
+        val started = app.started
+        val dropped = app.dropped
+        val targets = CaptureApps(AppMode.INCLUDE, setOf("dev.netlab", "dev.example"))
+        try {
+            ui.runOnIdle {
+                app.session = "preview-session"
+                app.captureSetup = Setup(apps = targets)
+                app.started = System.currentTimeMillis()
+                app.dropped = 17
+                app.mode = "debug"
+            }
+            tap(targets.summary)
+            label("本次抓包")
+            listOf("抓包方式", "HTTPS", "抓包时长", "记录总数").forEach { label(it).assertHasNoClickAction() }
+            label("17 条").assertIsDisplayed()
+            for (action in listOf("导入记录", "导出当前列表", "时间标记", "抓包诊断", "打开目标", "其他设置", "停止并新建抓包")) {
+                ui.onNodeWithText(action).assertDoesNotExist()
+            }
+            ui.onAllNodesWithText(targets.summary).onLast().performClick()
+            targets.packages.forEach { ui.onAllNodesWithText(it).onFirst().assertHasNoClickAction() }
+            ui.onNode(hasText("打开目标应用") and hasAnyAncestor(isDialog())).assertDoesNotExist()
+            Espresso.pressBack()
+            label("本次抓包")
+            icon("关闭").performClick()
+            label("打标记").assertHasClickAction()
+            icon("更多操作").performClick()
+            ui.onNode(hasText("打开目标应用") and hasAnyAncestor(isDialog())).performClick()
+            targets.packages.forEach { ui.onAllNodesWithText(it).onFirst().assertHasClickAction() }
+            icon("关闭").performClick()
+            icon("其他设置").performClick()
+            label("HTTPS 解析").assertHasClickAction()
+            label("证书固定绕过").assertHasClickAction()
+        } finally {
+            ui.runOnIdle {
+                app.mode = mode
+                app.session = previous
+                app.captureSetup = setup
+                app.started = started
+                app.dropped = dropped
+            }
+        }
+    }
+
     @Test fun everyWorkspaceHasThemeAndKeepsSelectedTabAcrossRecreation() {
         for (name in listOf("抓包", "分析", "规则", "历史", "工具")) {
             tab(name).performClick().assertIsSelected()

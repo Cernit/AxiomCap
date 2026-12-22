@@ -100,6 +100,40 @@ class PluginTest {
     }
 
     @Test
+    fun toolboxFollowsInstalledPluginsAndChecksReturnToTools() {
+        val shortcuts = listOf("弱网模拟", "本地 Mock", "JSON 工具", "被动检查")
+        tap("工具")
+        tap("工具箱")
+        waitFor("编解码")
+        shortcuts.forEach { ui.onNodeWithText(it).assertDoesNotExist() }
+        ui.onNodeWithText("插件快捷方式").assertDoesNotExist()
+        ui.onNodeWithText("插件工具").assertDoesNotExist()
+
+        // Configuration shortcuts are useful as soon as the plugin is installed, even before enabling.
+        val installed = listOf("weak-network", "local-mock", "json-tools", "passive").map { name ->
+            val raw = app.assets.open("plugins/$name.axplugin").use { it.boundedBytes() }
+            inspectPlugin(raw).pkg.also { it.call("install", "Data" to raw.pluginData()) }
+        }
+        ui.runOnIdle { app.plugins.refresh() }
+        shortcuts.forEach { waitFor(it) }
+        ui.onNodeWithText("插件工具").assertDoesNotExist()
+        tap("被动检查")
+        waitFor("管理插件")
+        ui.runOnIdle { assertEquals(WorkspaceTab.TOOLS, app.tab) }
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.onNodeWithText("工具箱").assertIsSelected()
+
+        installed.forEach { it.call("remove") }
+        ui.runOnIdle { app.plugins.refresh() }
+        shortcuts.forEach { ui.onNodeWithText(it).assertDoesNotExist() }
+        ui.onNodeWithContentDescription("更多操作").performClick()
+        tap("找功能")
+        ui.onNodeWithText("被动检查").assertDoesNotExist()
+        ui.onNodeWithContentDescription("搜索功能").performTextReplacement("弱网")
+        waitFor("未找到相关功能")
+    }
+
+    @Test
     fun libraryApprovalsScopeAndUninstall() {
         openPlugins()
         tap("浏览插件库")

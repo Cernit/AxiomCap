@@ -180,7 +180,7 @@ class CertificateTest {
             ui.onNodeWithContentDescription("测试域名，留空关闭").assertDoesNotExist()
             ui.onNodeWithText("导出抓包证书").assertIsEnabled()
             ui.onNodeWithText("导出系统证书模块").assertIsEnabled()
-            ui.onNodeWithText("导出证书固定绕过模块").assertIsEnabled()
+            ui.onNodeWithText("导出证书固定绕过模块").assertDoesNotExist()
             ui.onAllNodesWithText("重新检测").onFirst().performClick()
             val location = ca?.deviceLocation() ?: CaLocation.ABSENT
             val status = if (location == CaLocation.ABSENT) "未安装抓包证书" else location.title

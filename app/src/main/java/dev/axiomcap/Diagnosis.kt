@@ -125,14 +125,14 @@ internal fun ConfirmPassthrough(app: CapApp, host: String, close: () -> Unit) {
 }
 
 @Composable
-internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
+internal fun DiagnosisPage(nav: WorkspaceNavigator) {
+    val app = nav.app
     val session = app.viewedSession
     val loaded = app.viewedRows
     val rows = remember(loaded) { loaded.filter { it.str("Parent").isEmpty() } }
     val current = session.isNotEmpty() && app.session == session && app.filterSession.isEmpty()
     val live = current && app.debug
     val setup = if (current) app.captureSetup else app.setup
-    var certificates by remember { mutableStateOf(false) }
     val parsed = rows.filter { it.http() }
     val tls = rows.filter { it.has("TLSReason") }
     val handshake = tls.count { it.str("TLSReason") == "handshake" }
@@ -148,14 +148,14 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
         val refs = group.map { PreviewRef(it.str("ID"), initialTab = 0) }
         if (refs.isNotEmpty()) app.previewInOrder(refs.first(), refs)
     }
-    Page("抓包诊断", close) {
+    Page("抓包诊断", nav::back) {
         LazyColumn {
             if (current) item {
                 Section(setup.backendLabel, if (live) "正在抓包" else "已停止")
                 InfoRow("抓包目标", setup.scope)
                 if (setup.capabilities.controlsTraffic) {
-                    InfoRow("开始时的证书", if (setup.https) "就绪，按范围尝试解析" else "未就绪", icon = Glyph.LockKeyhole) { certificates = true }
-                    InfoRow("当前 HTTPS 范围", app.httpsPolicy.summary, color = Active) { certificates = true }
+                    InfoRow("开始时的证书", if (setup.https) "就绪，按范围尝试解析" else "未就绪", icon = Glyph.LockKeyhole) { nav.push(WorkspacePage.CERTIFICATE) }
+                    InfoRow("当前 HTTPS 范围", app.httpsPolicy.summary, color = Active) { nav.push(WorkspacePage.CERTIFICATE) }
                     if (live) app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
                 } else {
                     Note("旁路仅能显示成功还原的 HTTP。跳过 ${app.skippedEvents} 个范围外、无法识别或未配对的事件。")
@@ -206,15 +206,15 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
                         }
                         handshake > 0 && (!unpin.config.enabled || uStatus?.state != UnpinModuleState.READY) -> {
                             val detail = if (uStatus?.state == UnpinModuleState.PROBE_FAILED && uStatus.error.isNotBlank()) {
-                                "检测到 $handshake 次握手失败，且绕过模块状态检测失败（${uStatus.error}）。请在「HTTPS 解析」检查 Root 授权并重新检测。"
+                                "检测到 $handshake 次握手失败，且绕过模块状态检测失败（${uStatus.error}）。请在「证书固定绕过」检查 Root 授权并重新检测。"
                             } else {
-                                "检测到 $handshake 次握手失败。若目标应用使用了证书固定，请在「HTTPS 解析」安装独立的证书固定绕过 Zygisk 模块并开启绕过。"
+                                "检测到 $handshake 次握手失败。若目标应用使用了证书固定，可在「证书固定绕过」查看模块状态。"
                             }
                             Notice(
                                 text = detail,
                                 tone = Tone.GOLD,
                                 icon = Glyph.ShieldAlert,
-                                click = { certificates = true },
+                                click = { nav.push(WorkspacePage.UNPIN) },
                             )
                         }
                         handshake > 0 && stalePkgs.isNotEmpty() -> {
@@ -237,12 +237,12 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
                                 text = "当前系统仅启用底层绕过，应用层暂不可用。目标应用若使用 OkHttp CertificatePinner 或自定义 TrustManager，握手后可能被拒绝。",
                                 tone = Tone.GOLD,
                                 icon = Glyph.ShieldAlert,
-                                click = { certificates = true },
+                                click = { nav.push(WorkspacePage.UNPIN) },
                             )
                         }
                         handshake > 0 && uStatus != null && (uStatus.totalNativeBypass > 0 || uStatus.totalFlutterBypass > 0) -> {
                             val detail = if (!unpin.config.enableJava) {
-                                "底层校验已通过放行，但握手后仍断连。请在「HTTPS 解析」高级选项中开启「应用层绕过」以覆盖 OkHttp CertificatePinner。"
+                                "底层校验已通过放行，但握手后仍断连。请在「证书固定绕过」高级选项中开启「应用层绕过」以覆盖 OkHttp CertificatePinner。"
                             } else {
                                 "底层校验已通过放行，但握手后仍断连。目标应用可能存在自定义应用层固定、强混淆或自研加密库。"
                             }
@@ -250,7 +250,7 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
                                 text = detail,
                                 tone = Tone.GOLD,
                                 icon = Glyph.ShieldAlert,
-                                click = { certificates = true },
+                                click = { nav.push(WorkspacePage.UNPIN) },
                             )
                         }
                     }
@@ -258,7 +258,7 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
                         Note("当前系统仅启用底层绕过，应用层暂不可用。", true)
                     }
                     if (uStatus != null && uStatus.totalFlutterMiss > 0) {
-                        Note("检测到静态 BoringSSL（如 libflutter.so）特征未唯一匹配，已自动跳过打补丁以防闪退。可在「HTTPS 解析」查看模块状态。", true)
+                        Note("检测到静态 BoringSSL（如 libflutter.so）特征未唯一匹配，已自动跳过打补丁以防闪退。可在「证书固定绕过」查看模块状态。", true)
                     }
                     if (uStatus != null && uStatus.totalCaMismatch > 0) {
                         Note("已按本机证书绑定策略拒绝 ${uStatus.totalCaMismatch} 次非 AxiomCap 签发证书的放行请求。")
@@ -290,5 +290,4 @@ internal fun DiagnosisPage(app: CapApp, close: () -> Unit) {
             }
         }
     }
-    if (certificates) CertificateSheet(app) { certificates = false }
 }

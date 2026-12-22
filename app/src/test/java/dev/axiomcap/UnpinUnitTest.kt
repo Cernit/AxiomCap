@@ -235,9 +235,10 @@ class UnpinUnitTest {
     }
 
     @Test
-    fun httpsFeatureMatchesPinningAndZygiskSearchTerms() {
+    fun pinningSearchTermsOpenTheDedicatedSettings() {
         for (q in listOf("ssl pinning", "证书固定", "绕过", "unpin", "zygisk", "magisk", "kernelsu")) {
-            assertTrue("Query '$q' should find Feature.HTTPS", Feature.HTTPS in findFeatures(q))
+            assertEquals(q, Feature.UNPIN, findFeatures(q).first())
+            assertFalse(q, Feature.HTTPS in findFeatures(q))
         }
     }
 }

@@ -16,26 +16,50 @@ internal val CapApp.optionsLabel: String get() = buildList {
 }.joinToString(" · ")
 
 @Composable
+internal fun UnpinSetting(nav: WorkspaceNavigator, tall: Boolean = false) {
+    val unpin = nav.app.unpin
+    val (status, color) = when {
+        unpin.checking -> "检测中…" to Muted
+        unpin.syncIssue.isNotBlank() -> "同步失败" to Gold
+        else -> when (unpin.status?.state) {
+            UnpinModuleState.PROBE_FAILED -> "检测失败" to Gold
+            UnpinModuleState.NOT_INSTALLED -> "未安装" to Muted
+            UnpinModuleState.OUTDATED -> "需更新" to Gold
+            UnpinModuleState.ZYGISK_MISSING -> "未就绪" to Muted
+            UnpinModuleState.NO_ROOT -> "无 Root" to Muted
+            UnpinModuleState.READY, null -> if (unpin.config.enabled) "已开启" to Green else "未开启" to Muted
+        }
+    }
+    Setting(
+        Feature.UNPIN.title, Feature.UNPIN.icon, status,
+        if (tall) "需要 Root 和 Zygisk" else "", tall = tall, valueColor = color,
+    ) { nav.push(WorkspacePage.UNPIN) }
+}
+
+@Composable
 internal fun CaptureOptions(nav: WorkspaceNavigator, close: () -> Unit) {
     val app = nav.app
     var recording by rememberSaveable { mutableStateOf(false) }
     if (recording) RecordingSettings(app) { recording = false }
-    else Sheet("抓包选项", close, footer = {
+    else Sheet(Feature.OPTIONS.title, close, footer = {
         Box(Modifier.gutter().padding(vertical = 10.dp)) {
             Act("完成", Modifier.fillMaxWidth(), click = close)
         }
     }) {
         val setup = app.methodSetup
-        Setting("抓包方式", Glyph.Network, setup.backendLabel, if (app.reviewing) "下次抓包生效" else "") {
-            nav.push(WorkspacePage.METHOD)
-        }
-        if (setup.capabilities.controlsTraffic) {
+        if (nav.hasCapture) {
+            Setting("抓包方式", Glyph.Network, setup.backendLabel, if (app.reviewing) "下次抓包生效" else "") {
+                nav.push(WorkspacePage.METHOD)
+            }
             DividerLine()
-            Setting("HTTPS 解析", Glyph.LockKeyhole, if (setup.https && !app.httpsPolicy.bypass) "尝试解析" else "加密透传") {
-                nav.push(WorkspacePage.CERTIFICATE)
+            if (setup.capabilities.controlsTraffic) {
+                val https = if (setup.https && !app.httpsPolicy.bypass) "尝试解析" else "加密透传"
+                Setting(Feature.HTTPS.title, Feature.HTTPS.icon, https) { nav.push(WorkspacePage.CERTIFICATE) }
+                DividerLine()
+                UnpinSetting(nav)
+                DividerLine()
             }
         }
-        DividerLine()
         Setting("记录存储", Glyph.Database, app.recordingOptions.label,
             if (app.debug) "调整后从下次抓包生效" else "自动保存到本机") { recording = true }
         if (app.debug) app.recordingStatus?.let { status ->

@@ -59,7 +59,7 @@ class UnpinUiTest {
         }
 
         // 1. NO_ROOT: clean, non-intrusive export state (still keeps recheck link)
-        ui.onNodeWithText("证书固定绕过（可选 · Zygisk 模块）").assertExists()
+        ui.onNodeWithText("Zygisk 模块").assertExists()
         ui.onNodeWithText("重新检测").assertExists()
         ui.onNodeWithText("导出证书固定绕过模块").assertIsEnabled()
         ui.onNodeWithContentDescription("绕过证书固定").assertDoesNotExist()
@@ -181,11 +181,21 @@ class UnpinUiTest {
                     previewConfig = UnpinConfig(enabled = true, enableJava = true, generation = 3),
                 )
                 ui.activity.setContent {
-                    MaterialTheme(colorScheme = theme) { DiagnosisPage(app) {} }
+                    MaterialTheme(colorScheme = theme) {
+                        val nav = rememberWorkspaceNavigator(app)
+                        DiagnosisPage(nav)
+                        WorkspaceSheets(nav)
+                    }
                 }
             }
             ui.onNodeWithText("证书固定绕过诊断").assertExists()
-            ui.onNodeWithText("当前系统仅启用底层绕过，应用层暂不可用", substring = true).assertExists()
+            ui.onNodeWithText("当前系统仅启用底层绕过，应用层暂不可用", substring = true).performClick()
+            ui.onNodeWithText("Zygisk 模块").assertIsDisplayed()
+            ui.onNodeWithText("HTTPS 解析范围").assertDoesNotExist()
+            ui.onNodeWithContentDescription("关闭").performClick()
+            ui.onNodeWithText("当前 HTTPS 范围").performClick()
+            ui.onNodeWithText("HTTPS 解析范围").assertIsDisplayed()
+            ui.onNodeWithText("Zygisk 模块").assertDoesNotExist()
         } finally {
             ui.runOnIdle {
                 app.unpin.clearPreviewState()

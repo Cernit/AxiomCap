@@ -23,52 +23,14 @@ internal fun CapApp.httpsHint(): String {
     }
 }
 
-@Composable
-internal fun CertificateSheet(app: CapApp, close: () -> Unit) {
-    Sheet("HTTPS 抓包", close) { CertificateSettings(app) }
-}
-
 private enum class CertificateExportKind { CRT, CA_MODULE, UNPIN_MODULE }
 
-@Composable
-private fun CertificateSettings(app: CapApp) {
-    var saving by remember { mutableStateOf(false) }
-    var checking by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<Result<String>?>(null) }
-    var confirmEnable by remember { mutableStateOf(false) }
-    var confirmPermissive by remember { mutableStateOf(false) }
-    var pickingScope by remember { mutableStateOf(false) }
+private class CertificateExporter(private val app: CapApp) {
+    var saving by mutableStateOf(false)
+        private set
+    private var result by mutableStateOf<Result<String>?>(null)
 
-    val unpin = app.unpin
-    val captureApps = app.methodSetup.apps
-    val effectiveApps = unpin.config.effectiveApps(captureApps)
-
-    fun recheck() {
-        if (checking) return
-        checking = true
-        app.work {
-            try {
-                app.refreshCertificate()
-                unpin.probeStatus(effectiveApps.packages)
-            } finally {
-                checking = false
-            }
-        }
-    }
-    LaunchedEffect(Unit) { recheck() }
-
-    fun saveUnpin(next: UnpinConfig) {
-        app.work {
-            val res = app.updateUnpinConfig(next, captureApps)
-            if (res.isSuccess) {
-                unpin.probeStatus(next.effectiveApps(captureApps).packages)
-            } else {
-                app.message = res.exceptionOrNull()?.message ?: "同步绕过配置失败"
-            }
-        }
-    }
-
-    fun export(uri: Uri?, kind: CertificateExportKind) {
+    fun export(uri: Uri?, kind: CertificateExportKind, recheck: () -> Unit) {
         if (uri == null) return
         saving = true
         app.work {
@@ -111,17 +73,45 @@ private fun CertificateSettings(app: CapApp) {
             }
         }
     }
+
+    @Composable
+    fun Feedback() {
+        result?.let {
+            if (it.isFailure) Note("导出失败 · ${it.exceptionOrNull()?.message.orEmpty()}", true)
+            else Note(it.getOrThrow())
+        }
+    }
+}
+
+@Composable
+internal fun CertificateSheet(app: CapApp, close: () -> Unit) {
+    Sheet(Feature.HTTPS.title, close) { CertificateSettings(app) }
+}
+
+@Composable
+private fun CertificateSettings(app: CapApp) {
+    val exporter = remember(app) { CertificateExporter(app) }
+    var checking by remember { mutableStateOf(false) }
+    fun recheck() {
+        if (checking) return
+        checking = true
+        app.work {
+            try {
+                app.refreshCertificate()
+            } finally {
+                checking = false
+            }
+        }
+    }
+    LaunchedEffect(Unit) { recheck() }
+
     val crt =
         rememberLauncherForActivityResult(CreateDocument("application/x-x509-ca-cert")) {
-            export(it, CertificateExportKind.CRT)
+            exporter.export(it, CertificateExportKind.CRT, ::recheck)
         }
     val caZip =
         rememberLauncherForActivityResult(CreateDocument("application/zip")) {
-            export(it, CertificateExportKind.CA_MODULE)
-        }
-    val unpinZip =
-        rememberLauncherForActivityResult(CreateDocument("application/zip")) {
-            export(it, CertificateExportKind.UNPIN_MODULE)
+            exporter.export(it, CertificateExportKind.CA_MODULE, ::recheck)
         }
 
     Note(app.httpsHint())
@@ -130,25 +120,61 @@ private fun CertificateSettings(app: CapApp) {
     Column(Modifier.heightIn(min = 124.dp)) {
         CertificateDetails(app.certificate, checking, ::recheck)
     }
-    result?.let {
-        if (it.isFailure) Note("导出失败 · ${it.exceptionOrNull()?.message.orEmpty()}", true)
-        else Note(it.getOrThrow())
-    }
-    Act("导出抓包证书", Modifier.gutter().fillMaxWidth(), Style.Alt, !saving) {
+    exporter.Feedback()
+    Act("导出抓包证书", Modifier.gutter().fillMaxWidth(), Style.Alt, !exporter.saving) {
         crt.launch("axiomcap-ca.crt")
     }
     Gap(8)
-    Act("导出系统证书模块", Modifier.gutter().fillMaxWidth(), Style.Alt, !saving) {
+    Act("导出系统证书模块", Modifier.gutter().fillMaxWidth(), Style.Alt, !exporter.saving) {
         caZip.launch("axiomcap-ca.zip")
     }
     Note("无 Root 可在系统设置中将 .crt 安装为 CA 证书；Root 设备可刷入 axiomcap-ca.zip 将 AxiomCapCa 安装到系统证书库（不依赖 Zygisk），重启一次即可生效。")
-    DividerLine()
+}
+
+@Composable
+internal fun UnpinSheet(app: CapApp, close: () -> Unit) {
+    Sheet(Feature.UNPIN.title, close) { UnpinSettings(app) }
+}
+
+@Composable
+private fun UnpinSettings(app: CapApp) {
+    var confirmEnable by remember { mutableStateOf(false) }
+    var confirmPermissive by remember { mutableStateOf(false) }
+    var pickingScope by remember { mutableStateOf(false) }
+
+    val unpin = app.unpin
+    val captureApps = app.methodSetup.apps
+    val effectiveApps = unpin.config.effectiveApps(captureApps)
+
+    fun recheck() {
+        if (!unpin.checking) app.work { unpin.probeStatus(effectiveApps.packages) }
+    }
+    LaunchedEffect(Unit) { recheck() }
+
+    fun saveUnpin(next: UnpinConfig) {
+        app.work {
+            val res = app.updateUnpinConfig(next, captureApps)
+            if (res.isSuccess) {
+                unpin.probeStatus(next.effectiveApps(captureApps).packages)
+            } else {
+                app.message = res.exceptionOrNull()?.message ?: "同步绕过配置失败"
+            }
+        }
+    }
+
+    val exporter = remember(app) { CertificateExporter(app) }
+    val unpinZip =
+        rememberLauncherForActivityResult(CreateDocument("application/zip")) {
+            exporter.export(it, CertificateExportKind.UNPIN_MODULE, ::recheck)
+        }
+
+    exporter.Feedback()
     UnpinModuleSection(
         status = unpin.status,
         config = unpin.config,
         captureApps = captureApps,
-        checking = checking || unpin.checking,
-        saving = saving,
+        checking = unpin.checking,
+        saving = exporter.saving,
         syncIssue = unpin.syncIssue,
         captureWithoutHttps = app.debug && app.captureSetup.capabilities.controlsTraffic && !app.captureSetup.https,
         onExportModule = { unpinZip.launch("axiomcap-unpin.zip") },
@@ -254,7 +280,7 @@ internal fun UnpinModuleSection(
     val state = status?.state ?: UnpinModuleState.NO_ROOT
     val versionText = status?.installedVersion?.ifBlank { UnpinManager.UNPIN_MODULE_VERSION } ?: UnpinManager.UNPIN_MODULE_VERSION
 
-    Section("证书固定绕过（可选 · Zygisk 模块）") {
+    Section("Zygisk 模块") {
         Link("重新检测", click = onRecheck)
     }
 

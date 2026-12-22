@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
@@ -242,7 +243,7 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
         }
         if (backend.controlsTraffic) {
             Setting(
-                "HTTPS 解析", Glyph.LockKeyhole,
+                Feature.HTTPS.title, Feature.HTTPS.icon,
                 when {
                     app.httpsPolicy.bypass -> "全部透传"
                     https -> "证书就绪"
@@ -252,6 +253,8 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
                 hint(if (https) "仅适用于信任证书的应用" else "仅记录加密连接信息"),
                 valueColor = if (https) Green else Muted, tall = !compact,
             ) { nav.push(WorkspacePage.CERTIFICATE) }
+            DividerLine()
+            UnpinSetting(nav, tall = !compact)
         } else {
             val collector = app.collector
             Setting(
@@ -268,8 +271,8 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
         }
         DividerLine()
         Setting(
-            "抓包选项", Glyph.Settings2, app.optionsLabel,
-            hint("自动保存到本机"), tall = !compact,
+            Feature.OPTIONS.title, Feature.OPTIONS.icon, app.optionsLabel,
+            hint("存储、悬浮控制与显示"), tall = !compact,
         ) { nav.push(WorkspacePage.OPTIONS) }
     }
 }
@@ -360,7 +363,7 @@ private fun MonitorTitle(app: CapApp) {
         AppIcon(setup.target, 30)
         HLine(Modifier.weight(1f), 6) {
             Label(setup.displayName(), Modifier.weight(1f, false), 17, bold = true, lines = 1)
-            IconLine(Glyph.ChevronDown, Body, 15)
+            IconLine(Glyph.Info, Muted, 16)
         }
         if (app.capturePaused) IconLine(Glyph.Pause, Active, 14)
         else if (live) Box(Modifier.size(14.dp).background(Wash, CircleShape), contentAlignment = Alignment.Center) {
@@ -400,7 +403,10 @@ private fun CaptureMonitor(nav: WorkspaceNavigator) {
     }
 }
 
-private fun CapApp.captureCount() = maxOf(viewedRows.size, storedStatus(session)?.count ?: 0)
+private fun CapApp.captureCount(): Int {
+    val loaded = if (viewedSession == session) viewedRows.size else rows.count { it.str("Session") == session }
+    return maxOf(loaded + dropped, storedStatus(session)?.count ?: 0)
+}
 
 internal fun CapApp.sessionStatus(id: String): String {
     val status = storedStatus(id)
@@ -414,45 +420,31 @@ internal fun CapApp.sessionStatus(id: String): String {
 }
 
 @Composable
-internal fun CaptureSessionSheet(nav: WorkspaceNavigator) {
-    val app = nav.app
+internal fun CaptureSessionSheet(app: CapApp, close: () -> Unit) {
     val setup = app.captureSetup
-    var showApps by remember { mutableStateOf(false) }
-    Sheet("本次抓包", nav::back, footer = {
-        Box(Modifier.gutter().padding(vertical = 12.dp)) {
-            Act(if (app.debug) "停止并新建抓包" else "新抓包", Modifier.fillMaxWidth(), Style.Alt,
-                enabled = !app.busy, icon = Glyph.Plus) { nav.launch(Feature.NEW) }
-        }
-    }) {
+    var showApps by rememberSaveable { mutableStateOf(false) }
+    Sheet("本次抓包", close) {
         HLine(Modifier.fillMaxWidth().tap(if (setup.apps.extended) ({ showApps = true }) else null)
             .gutter().padding(vertical = 12.dp), 12) {
             AppIdentity(setup.target, setup.displayName(), setup.targetDetail())
             Tag(if (app.debug) app.captureStatus else app.sessionStatus(app.session), if (app.debug) Tone.ORANGE else Tone.NEUTRAL)
             if (setup.apps.extended) IconLine(Glyph.ChevronRight, Muted, 17)
         }
+        DividerLine()
         InfoRow("抓包方式", setup.backendLabel)
         InfoRow("HTTPS", when {
             !setup.capabilities.controlsTraffic -> "eBPF 旁路"
             !setup.https || app.httpsPolicy.bypass -> "加密透传"
             else -> "尝试解析"
         })
-        InfoRow("记录", "${app.captureCount()} 条 · " + elapsed(app.started, if (app.debug) rememberNow() else app.stopped))
-        if (app.debug && setup.target.isNotBlank()) Setting("打开目标", Glyph.Smartphone, setup.displayName()) {
-            nav.back()
-            app.launchTarget(setup.target)
-        }
-        if (app.debug && setup.apps.mode == AppMode.INCLUDE && setup.apps.extended)
-            Setting("打开目标", Glyph.Smartphone, "选择应用") { showApps = true }
-        Setting("抓包选项", Glyph.Settings2) { nav.push(WorkspacePage.OPTIONS) }
+        InfoRow("抓包时长", elapsed(app.started, if (app.debug) rememberNow() else app.stopped), mono = true)
+        InfoRow("记录总数", "${app.captureCount()} 条")
         app.storedStatus(app.session)?.let { status ->
             InfoRow("本次已写入", status.label)
+            if (status.warning.isNotBlank()) Note(status.warning, true)
         }
-        Setting("时间标记", Glyph.Flag, "${app.viewedMoments.size} 个") { nav.push(WorkspacePage.MARKS) }
-        Setting("抓包诊断", Glyph.Stethoscope) { nav.push(WorkspacePage.DIAGNOSIS) }
-        Setting("导出当前列表", Glyph.Share, "${app.filteredRows.size} 条记录") { nav.push(WorkspacePage.EXPORT) }
-        Setting("导入记录", Glyph.FileInput, "HAR / JSON") { nav.launch(Feature.IMPORT) }
     }
-    if (showApps) SessionAppsSheet(app, setup.apps, app.debug) { showApps = false }
+    if (showApps) SessionAppsSheet(app, setup.apps, live = false) { showApps = false }
 }
 
 @Composable

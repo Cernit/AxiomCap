@@ -5,7 +5,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 
 internal enum class WorkspacePage(val modal: Boolean = false) {
-    MORE(true), METHOD(true), TARGET(true), CERTIFICATE(true), OPTIONS(true), IMPORT(true),
+    MORE(true), METHOD(true), TARGET(true), CERTIFICATE(true), UNPIN(true), OPTIONS(true), IMPORT(true),
     SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), NO_SESSION(true),
     NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
     FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, RECORDING, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
@@ -90,6 +90,7 @@ internal class WorkspaceNavigator(
         app.recentFeatures = (listOf(feature) + (app.recentFeatures - feature)).take(4)
         when (feature) {
             Feature.HTTPS -> push(WorkspacePage.CERTIFICATE)
+            Feature.UNPIN -> push(WorkspacePage.UNPIN)
             Feature.METHOD -> push(WorkspacePage.METHOD)
             Feature.GUIDE -> {
                 push(WorkspacePage.METHOD)
@@ -116,7 +117,7 @@ internal class WorkspaceNavigator(
                 analysis(AnalysisTab.TIMING)
             }
             Feature.SITES -> analysis(AnalysisTab.SITES)
-            Feature.CHECKS -> analysis(AnalysisTab.CHECKS)
+            Feature.CHECKS -> push(WorkspacePage.CHECKS)
             Feature.DIAGNOSIS -> sessionPage(WorkspacePage.DIAGNOSIS)
             Feature.MESSAGES -> sessionPage(WorkspacePage.MESSAGES)
             Feature.COMPARE -> sessionPage(WorkspacePage.COMPARE)

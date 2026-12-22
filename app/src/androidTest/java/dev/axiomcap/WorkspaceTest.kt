@@ -426,7 +426,7 @@ class WorkspaceTest {
                 assertFalse(app.shouldShowFloatingControls)
                 assertTrue(prefs.getBoolean("floatingControls", false))
             }
-            ui.onNodeWithText("抓包选项").performScrollTo().performClick()
+            ui.onNodeWithText("其他设置").performScrollTo().performClick()
             ui.onNodeWithContentDescription("悬浮控制").performScrollTo().assertIsOn().performClick().assertIsOff()
             assertFalse(prefs.getBoolean("floatingControls", true))
         } finally {
@@ -466,7 +466,7 @@ class WorkspaceTest {
             ui.onNodeWithText("保存范围").performScrollTo().performClick()
             assertEquals(HttpsPolicy(false, listOf("*.example.test"), listOf("private.example.test")), app.httpsPolicy)
             ui.onNodeWithContentDescription("关闭").performClick()
-            ui.onNodeWithText("抓包选项").performScrollTo().performClick()
+            ui.onNodeWithText("其他设置").performScrollTo().performClick()
             ui.onNodeWithText("弱网模拟").assertDoesNotExist()
             ui.onNodeWithText("记录存储").performClick()
             ui.onNodeWithText("恢复默认").performClick()
@@ -537,7 +537,7 @@ class WorkspaceTest {
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
             ui.onNodeWithText("HTTPS 解析").performClick()
-            ui.onNodeWithText("HTTPS 抓包").assertIsDisplayed()
+            ui.onNodeWithText("HTTPS 解析范围").assertIsDisplayed()
             ui.onNodeWithContentDescription("关闭").performClick()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
@@ -572,7 +572,7 @@ class WorkspaceTest {
             ui.onNodeWithText("更换").performClick()
             ui.onNodeWithText("选择目标应用").assertIsDisplayed()
             ui.onNodeWithText("确认选择").assertIsDisplayed()
-            ui.onNode(hasText("全部应用") and hasClickAction()).performClick()
+            ui.onNode(hasText("全部应用") and isSelectable()).performClick().assertIsSelected()
             ui.onNodeWithText("选择目标应用").assertIsDisplayed()
             ui.onNodeWithText("全部应用（不含自身）").assertIsDisplayed()
             assertEquals(vpn.target, app.setup.target)
@@ -581,7 +581,7 @@ class WorkspaceTest {
             assertEquals(vpn.target, app.setup.target)
 
             ui.onNodeWithText("更换").performClick()
-            ui.onNode(hasText("全部应用") and hasClickAction()).performClick()
+            ui.onNode(hasText("全部应用") and isSelectable()).performClick().assertIsSelected()
             ui.onNodeWithText("确认选择").performClick()
             ui.onNodeWithText("选择目标应用").assertDoesNotExist()
             assertEquals("", app.setup.target)
