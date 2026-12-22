@@ -36,8 +36,7 @@ private fun Json?.headerFields(): Map<String, String> = buildMap {
         h.keys().asSequence().sorted().forEach { k ->
             val name = k.lowercase()
             val values = h.optJSONArray(k) ?: return@forEach
-            val value = if (name in sensitiveHeaders) "••••••"
-                else (0 until values.length()).joinToString("\n") { values.getString(it) }
+            val value = values.headerValue()
             val key = prefix + name
             put(key, get(key)?.let { "$it\n$value" } ?: value)
         }
@@ -143,10 +142,7 @@ internal fun compareMessages(a: Json?, b: Json?, part: ComparePart): Differences
         notes.add("内容不完整，仅比较已采集部分。")
     val fields = when (part) {
         ComparePart.PARAMETERS -> diffFields(a.parameterFields(notes), b.parameterFields(notes))
-        ComparePart.HEADERS -> {
-            notes.add("敏感头与尾部字段已遮盖，不对比其原值。")
-            diffFields(a.headerFields(), b.headerFields())
-        }
+        ComparePart.HEADERS -> diffFields(a.headerFields(), b.headerFields())
         ComparePart.BYTES -> return byteDiff(a, b, notes)
         ComparePart.BODY -> {
             val left = a?.comparisonText(notes)

@@ -126,12 +126,9 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
             else Box {
                 TinyButton(Glyph.EllipsisVertical, "会话操作", Muted, 40, 18) { menu = true }
                 DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(
-                        text = { Label("会话分析") },
-                        onClick = { menu = false; action("分析") },
-                    )
-                    DropdownMenuItem(text = { Label("导出") }, onClick = { menu = false; action("导出") })
-                    DropdownMenuItem(text = { Label("删除", color = Danger) }, onClick = { menu = false; action("删除") })
+                    OverflowItem("会话分析", Glyph.ChartNoAxesColumn) { menu = false; action("分析") }
+                    OverflowItem("导出", Glyph.Share) { menu = false; action("导出") }
+                    OverflowItem("删除", Glyph.CircleMinus, destructive = true) { menu = false; action("删除") }
                 }
             }
         }
@@ -301,16 +298,6 @@ internal fun HistoryRecords(nav: WorkspaceNavigator) {
     }
     if (showApps && s?.captureApps != null) SessionAppsSheet(app, s.captureApps, s.active) { showApps = false }
 }
-
-val sensitiveHeaders =
-    setOf(
-        "authorization",
-        "proxy-authorization",
-        "cookie",
-        "set-cookie",
-        "x-api-key",
-        "x-auth-token",
-    )
 
 // Live selections and rows beyond the disk quota still come from the current
 // list. Closed sessions use stored bodies even for a single selected request.

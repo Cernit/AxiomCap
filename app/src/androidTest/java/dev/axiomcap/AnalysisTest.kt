@@ -1,5 +1,6 @@
 package dev.axiomcap
 
+import android.content.ClipboardManager
 import android.util.Base64
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -156,8 +157,126 @@ class AnalysisTest {
         tap(pathB)
         waitText("Set-Cookie")
         ui.onNodeWithText("响应").assertIsSelected()
-        ui.onNodeWithText("••••••").assertIsDisplayed()
-        ui.onNodeWithText("cookie-value", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("••••••").assertDoesNotExist()
+        ui.onNodeWithText("cookie-value", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun longHeadersExpandIndependentlyAndCopyCompleteValues() {
+        val path = "/long-headers"
+        val record = row(4, path, "{}")
+        val cookie = "session=" + "abc123".repeat(100) + "; end=request"
+        val token = "Bearer " + "abc123".repeat(90)
+        val setCookie = "a=" + "x".repeat(300) + "; Path=/"
+        record.getJSONObject("Request").getJSONObject("Headers")
+            .put("Cookie", JSONArray().put(cookie)).put("Authorization", JSONArray().put(token))
+        record.getJSONObject("Response").getJSONObject("Headers")
+            .put("Set-Cookie", JSONArray().put(setCookie).put("b=second; HttpOnly"))
+        seed(listOf(record))
+        tap(path)
+        tap("请求")
+        ui.onNodeWithText("已遮盖").assertDoesNotExist()
+        ui.onNodeWithText("显示原值").assertDoesNotExist()
+        ui.onNodeWithText(cookie).assertDoesNotExist()
+        ui.onNodeWithContentDescription("展开 Content-Type").assertDoesNotExist()
+        ui.onNodeWithContentDescription("复制 Cookie").performScrollTo().performClick()
+        val clipboard = ui.activity.getSystemService(ClipboardManager::class.java)
+        ui.waitUntil(3000) { clipboard.primaryClip?.getItemAt(0)?.text?.toString() == cookie }
+        ui.onNodeWithContentDescription("展开 Cookie").performScrollTo().performClick()
+        ui.onNodeWithText(cookie).assertExists()
+        ui.onNodeWithContentDescription("展开 Authorization").assertExists()
+        ui.onNodeWithContentDescription("收起 Cookie").performClick()
+        ui.onNodeWithText(cookie).assertDoesNotExist()
+        ui.onNodeWithContentDescription("展开 Authorization").performScrollTo().performClick()
+        ui.onNodeWithText(token).assertExists()
+        tap("对比")
+        waitText("选择记录 B")
+        ui.onNodeWithText("同类请求").assertDoesNotExist()
+        ui.onNodeWithText("当前会话").assertIsSelected()
+        Espresso.pressBack()
+        ui.onNodeWithContentDescription("收起 Authorization").assertIsDisplayed()
+        ui.onNodeWithText("响应").performScrollTo().performClick()
+        ui.onNodeWithText("响应头").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("展开 Set-Cookie").performScrollTo().performClick()
+        ui.onNodeWithText("$setCookie\nb=second; HttpOnly").assertExists()
+        ui.onNodeWithText("请求").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("展开 Authorization").assertExists()
+    }
+
+    @Test
+    fun veryLongResponseHeaderCanPageToTheEndAndCollapseAgain() {
+        val path = "/large-response-header"
+        val record = row(4, path, "{}")
+        val value = "a".repeat(8192) + "last-value"
+        record.getJSONObject("Response").getJSONObject("Headers")
+            .put("X-Trace", JSONArray().put(value))
+        seed(listOf(record))
+        tap(path)
+        waitText("响应头")
+        ui.onNodeWithText("响应头").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("展开 X-Trace").performScrollTo().performClick()
+        waitText("1 / 3")
+        repeat(2) {
+            ui.onNodeWithText("下一页").performScrollTo().assertIsDisplayed().performTouchInput { click() }
+        }
+        ui.onNodeWithText("3 / 3").assertExists()
+        ui.onNodeWithText("last-value").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithContentDescription("收起 X-Trace").performScrollTo().performClick()
+        ui.onNodeWithText("last-value").assertDoesNotExist()
+        ui.onNodeWithText("下一页").assertDoesNotExist()
+    }
+
+    @Test
+    fun overviewShowsRecordedHttpsResultAndOnlyTheMenuChangesFutureConnections() {
+        val policy = app.httpsPolicy
+        try {
+            ui.runOnIdle { app.updateHttpsPolicy(HttpsPolicy()) }
+            seed(persist = true)
+            tap(pathB)
+            waitText("导出正文")
+            ui.onNodeWithText("已留存", substring = true).assertDoesNotExist()
+            tap("导出正文")
+            waitText("响应正文共", true)
+            tap("取消")
+            tap("概览")
+            ui.onNodeWithText("解析成功").performScrollTo().assertHasNoClickAction()
+            ui.onNodeWithText("HTTPS 解析范围").assertDoesNotExist()
+            ui.onNodeWithText("透传此域名").assertDoesNotExist()
+            ui.onNodeWithContentDescription("更多操作").performClick()
+            ui.onNodeWithText("透传此域名").performScrollTo().performClick()
+            waitText("透传此域名？")
+            tap("取消")
+            ui.runOnIdle { assertTrue(app.httpsPolicy.exclude.isEmpty()) }
+            ui.onNodeWithContentDescription("更多操作").performClick()
+            ui.onNodeWithText("透传此域名").performScrollTo().performClick()
+            tap("加入透传")
+            ui.waitUntil(3000) { app.httpsPolicy.exclude == listOf("api.example.test") }
+            ui.onNodeWithText("解析成功").assertExists()
+            ui.onNodeWithContentDescription("更多操作").performClick()
+            ui.onNodeWithText("透传此域名").assertDoesNotExist()
+            Espresso.pressBack()
+        } finally {
+            ui.runOnIdle { app.updateHttpsPolicy(policy) }
+        }
+    }
+
+    @Test
+    fun partialResponseExplainsTheSavedLengthBeforeExport() {
+        val path = "/partial-response"
+        val record = row(4, path, "{}").put("Partial", true).put("Size", 128)
+        record.getJSONObject("Response").put("Size", 128).put("Partial", true)
+        seed(listOf(record), persist = true)
+        tap(path)
+        val length = "响应正文共 128 B，仅保存前 2 B"
+        waitText(length)
+        ui.onNodeWithText(length).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("预览 2 / 128 B", substring = true).assertExists()
+        ui.onNodeWithText("正文不完整，已取得", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("已留存", substring = true).assertDoesNotExist()
+        tap("导出正文")
+        waitText("导出未脱敏正文？")
+        ui.onNodeWithText("$length。", substring = true).assertExists()
+        tap("取消")
     }
 
     @Test
@@ -279,7 +398,7 @@ class AnalysisTest {
     }
 
     @Test
-    fun inspectAndDecodeKeepsCookiesMaskedAndReturnsToSource() {
+    fun inspectAndDecodeShowsCapturedCookiesAndReturnsToSource() {
         seed()
         tap(pathC)
         waitText("请求详情")
@@ -288,7 +407,7 @@ class AnalysisTest {
         waitText("参数检查器")
         waitText("old value")
         ui.onNodeWithText("+").assertExists()
-        ui.onNodeWithText("private-cookie", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("显示 Cookie").assertDoesNotExist()
         tap("原始值")
         ui.onNodeWithText("old+value").assertExists()
         ui.onNodeWithText("eyJhIjoxfQ%3D%3D").assertExists()
@@ -305,11 +424,9 @@ class AnalysisTest {
         waitText("""{"a":1}""")
         Espresso.pressBack()
         waitText("参数检查器")
-        tap("显示 Cookie")
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("private-cookie"))
         ui.onNodeWithText("private-cookie").assertIsDisplayed()
-        tap("遮盖 Cookie")
-        ui.onNodeWithText("private-cookie").assertDoesNotExist()
+        ui.onNodeWithText("遮盖 Cookie").assertDoesNotExist()
         Espresso.pressBack()
         waitText("请求详情")
         ui.onNodeWithText("请求").assertIsSelected()
@@ -356,8 +473,8 @@ class AnalysisTest {
         tap("请求头")
         waitText("0 个字段")
         ui.onNodeWithContentDescription("仅看差异").performClick()
-        waitText("••••••")
-        ui.onNodeWithText("private-cookie", substring = true).assertDoesNotExist()
+        waitText("private-cookie", true)
+        ui.onNodeWithText("••••••").assertDoesNotExist()
         ui.onNodeWithContentDescription("交换").performClick()
         ui.runOnIdle { assertEquals(3, app.viewedRows.size) }
         Espresso.pressBack()
@@ -383,6 +500,14 @@ class AnalysisTest {
             msg("q=a&q=x", FORM_TYPE), msg("q=a&q=y", FORM_TYPE), ComparePart.PARAMETERS
         )
         assertEquals("表单 · q #2", repeated.fields.single { it.changed }.name)
+        fun withHeaders(value: String) = json(
+            "Headers" to json("Cookie" to JSONArray().put("v=$value")),
+            "Trailers" to json("Authorization" to JSONArray().put("Bearer $value")),
+        )
+        val fields = compareMessages(withHeaders("one"), withHeaders("two"), ComparePart.HEADERS)
+        assertEquals(listOf("cookie", "尾部 · authorization"), fields.fields.filter { it.changed }.map { it.name })
+        assertEquals("v=one", fields.fields.first().a)
+        assertEquals("Bearer two", fields.fields.last().b)
         assertEquals("a+b", Parameter("a+b", false).decode("a+b"))
         assertEquals("a b", Parameter("a+b", true).decode("a+b"))
         assertEquals("city=a+b%2Bc", Parameter("city", true).replaceValue("a b+c"))
@@ -467,9 +592,12 @@ class AnalysisTest {
         val search = TextQuery("\"N\":2", "responseBody", caseSensitive = true).search(session)
         sync { app.filter = RecordFilter(text = search) }
         tap("/compressed")
-        waitText("响应正文")
-        ui.onNodeWithContentDescription("全屏").performScrollTo().performClick()
+        // The asynchronous decompression notice moves the full-screen control.
+        waitText("已解压 gzip", substring = true)
+        ui.onNodeWithContentDescription("全屏").performScrollTo().assertIsDisplayed().performClick()
+        waitText("解压原文")
         waitText("1 / 1")
+        ui.onNodeWithContentDescription("在正文中查找").assertTextContains("\"N\":2")
         ui.onNodeWithText("解压原文").assertIsSelected()
         ui.onNodeWithContentDescription("区分大小写").assertIsOn().performClick()
         waitText("1 / 2")

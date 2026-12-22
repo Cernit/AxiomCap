@@ -9,11 +9,11 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -121,9 +121,10 @@ internal fun PreviewPage(
     action: @Composable RowScope.() -> Unit = {},
     bookmark: (@Composable () -> Unit)? = null,
     footer: @Composable () -> Unit = {},
+    backEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    BackHandler(onBack = back)
+    BackHandler(enabled = backEnabled, onBack = back)
     val explicit = app.previewOrder
     val rows = if (app.filterSession.isEmpty() && app.tab == WorkspaceTab.RULES) app.breakpointHistory else app.filteredRows
     val order = remember(rows, explicit) { explicit.ifEmpty { rows.map { PreviewRef(it.str("ID")) } } }
@@ -178,60 +179,17 @@ private fun RecordHeader(x: Json) {
     }
 }
 
-internal data class RelatedRecord(val other: Json, val previous: Boolean, val original: Boolean)
-
-// The list is newest first. Use the entire session, including retries that
-// a status filter hides. A replay is paired with its own parent if available.
-internal fun relatedRecord(current: Json, rows: List<Json>): RelatedRecord? {
-    val id = current.str("ID")
-    val index = rows.indexOfFirst { it.str("ID") == id }
-    if (index < 0 || current.str("Method").isBlank()) return null
-    val session = current.str("Session")
-    val parent = current.str("Parent")
-    if (parent.isNotEmpty()) rows.find { it.str("ID") == parent && it.str("Session") == session }?.let {
-        return RelatedRecord(it, previous = true, original = true)
-    }
-    fun matches(x: Json): Boolean =
-        !x.ticket() && x.str("Session") == session && x.str("Parent").isEmpty() &&
-            x.str("Method") == current.str("Method") && x.str("Path") == current.str("Path") &&
-            x.str("Origin") == current.str("Origin") && x.str("Host").equals(current.str("Host"), true) &&
-            x.optInt("Port") == current.optInt("Port")
-    for (i in index - 1 downTo 0) if (matches(rows[i])) return RelatedRecord(rows[i], false, false)
-    for (i in index + 1 until rows.size) if (matches(rows[i])) return RelatedRecord(rows[i], true, false)
-    return null
-}
-
 @Composable
-private fun RelatedRequest(x: Json, link: RelatedRecord?, compare: (String, String) -> Unit) {
-    if (link == null) return
-    val other = link.other
-    val title = when {
-        link.original -> "与原记录对比"
-        link.previous -> "对比上一次请求"
-        else -> "对比下一次请求"
-    }
+private fun RelatedRequest(count: Int, original: Json?, onClick: () -> Unit) {
+    if (original == null && count == 0) return
     Gap(12)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compact = maxWidth / LocalDensity.current.fontScale < 352.dp
-        GroupCard {
-            val time = stamp(other.optLong("At"))
-            Setting(title, if (compact) null else Glyph.Columns2,
-                subtitle = when {
-                    link.original -> "重放结果与原始响应"
-                    compact -> time
-                    else -> "相同方法和地址 · $time"
-                },
-                tone = Tone.ORANGE, trailing = {
-                    HLine(space = 6) {
-                        if (other.clientCode() > 0) StatusCode(other.clientCode())
-                        if (other.hasTiming()) Label(other.optLong("Duration").durationLabel(), size = 12, color = Muted, mono = true)
-                        IconLine(Glyph.ChevronRight, Muted, 16)
-                    }
-                }) {
-                val a = x.str("ID")
-                val b = other.str("ID")
-                if (link.previous) compare(b, a) else compare(a, b)
-            }
+    GroupCard {
+        if (original != null) {
+            Setting("与原记录对比", Glyph.Columns2, subtitle = "原请求 · " + stamp(original.optLong("At"), "HH:mm:ss.SSS"),
+                tone = Tone.ORANGE, onClick = onClick)
+        } else {
+            Setting("对比同类请求", Glyph.Columns2, value = "$count 条", subtitle = "同一站点、方法和路径",
+                tone = Tone.ORANGE, onClick = onClick)
         }
     }
 }
@@ -245,7 +203,7 @@ internal fun Detail(
 ) {
     val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.clearFocus() }
-    // Carry only the chosen tab between records. Scroll, masking and edits are per record.
+    // Carry only the chosen tab between records. Scroll, expanded fields and edits are per record.
     val selectedTab = rememberSaveable { mutableIntStateOf(-1) }
     key(app.preview) {
         var input by remember { mutableStateOf<ByteArray?>(null) }
@@ -253,11 +211,17 @@ internal fun Detail(
         val tab = if (app.preview.messageIndex == 0 && app.preview.initialTab < 0) selectedTab
             else remember { mutableIntStateOf(app.preview.initialTab) }
         val decode: (ByteArray) -> Unit = { input = it }
-        // Keep the inspector/reader and its current match and scroll position alive.
-        WithRecordComparison(app) { compare ->
-            Box(if (input == null && frame == null) Modifier else Modifier.clearAndSetSemantics {}) {
-                RecordDetail(app, tab, openCertificate, create, decode, showRecords, compare) { index, m -> frame = index to m }
+        // Keep the detail, including its expanded fields and scroll position, under the picker.
+        var comparing by retain { mutableStateOf<Pair<Json, Json?>?>(null) }
+        Box(Modifier.fillMaxSize()) {
+            val covered = input != null || frame != null || comparing != null
+            Box(if (covered) Modifier.clearAndSetSemantics {} else Modifier) {
+                RecordDetail(
+                    app, tab, openCertificate, create, decode, showRecords,
+                    covered = covered, openComparison = { a, b -> comparing = a to b },
+                ) { index, m -> frame = index to m }
             }
+            comparing?.let { (a, b) -> RecordComparer(app, a, b) { comparing = null } }
             frame?.let { (index, message) ->
                 Surface(Modifier.fillMaxSize().then(if (input == null) Modifier else Modifier.clearAndSetSemantics {})) {
                     val binary = remember(message) { message.str("Encoding").isNotEmpty() || message.body().text() == null }
@@ -279,7 +243,8 @@ private fun RecordDetail(
     create: (Json) -> Unit,
     decode: (ByteArray) -> Unit,
     showRecords: (String, RecordFilter) -> Unit,
-    comparePair: (String, String) -> Unit,
+    covered: Boolean,
+    openComparison: (Json, Json?) -> Unit,
     openMessage: (Int, Json) -> Unit,
 ) {
     val id = app.selected
@@ -294,9 +259,9 @@ private fun RecordDetail(
     var menu by remember { mutableStateOf(false) }
     var annotating by remember { mutableStateOf(false) }
     var scopeEditor by remember { mutableStateOf(false) }
+    var passthrough by remember { mutableStateOf<String?>(null) }
     var pluginView by rememberSaveable { mutableStateOf(false) }
     var inspecting by remember { mutableIntStateOf(-1) }
-    var comparing by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var breakpoint by remember { mutableStateOf(false) }
     var scripts by rememberSaveable { mutableStateOf<ScriptAction?>(null) }
@@ -310,10 +275,10 @@ private fun RecordDetail(
     // message, even if a search happened to match a rewritten copy.
     val explicitTab = app.preview.initialTab >= 0
     val hit = search?.hits?.get(id)?.takeIf { messageIndex == 0 && !explicitTab }
-    var compare by remember { mutableStateOf(hit == null && !explicitTab) }
-    var result by remember { mutableStateOf(hit == null && !explicitTab) }
-    var showSent by remember { mutableStateOf(hit?.version == "Sent") }
-    var showDelivered by remember { mutableStateOf(hit?.version == "Delivered") }
+    var compare by rememberSaveable { mutableStateOf(hit == null && !explicitTab) }
+    var result by rememberSaveable { mutableStateOf(hit == null && !explicitTab) }
+    var showSent by rememberSaveable { mutableStateOf(hit?.version == "Sent") }
+    var showDelivered by rememberSaveable { mutableStateOf(hit?.version == "Delivered") }
     fun back() {
         app.selected = ""
     }
@@ -349,7 +314,7 @@ private fun RecordDetail(
     }
     val x = record
     if (x == null) {
-        PreviewPage(app, "记录预览", ::back) {
+        PreviewPage(app, "记录预览", ::back, backEnabled = !covered) {
             if (issue.isNotEmpty()) Empty(Glyph.Info, issue, "")
             else LinearProgressIndicator(Modifier.fillMaxWidth())
         }
@@ -368,6 +333,7 @@ private fun RecordDetail(
     val delivered = x.optJSONObject("Delivered")
     val shownRequest = if (showSent && sent != null) sent else request
     val shownResponse = if (showDelivered && delivered != null) delivered else response ?: delivered
+    passthrough?.let { host -> ConfirmPassthrough(app, host) { passthrough = null } }
     if (annotating) AnnotationSheet(app, x) { annotating = false }
     if (exporting) RecordExportSheet(app, x.str("Session"), listOf(x)) { exporting = false }
     if (breakpoint) Sheet("设置断点", { breakpoint = false }) {
@@ -383,10 +349,6 @@ private fun RecordDetail(
     }
     if (scopeEditor) ScopeEditor(app, { scopeEditor = false }, initial = x.str("Origin"),
         path = x.str("Path").substringBefore('?'))
-    if (comparing) {
-        RecordComparer(app, x) { comparing = false }
-        return
-    }
     if (inspecting >= 0 && shownRequest != null) {
         InspectorPage(shownRequest, shownResponse, decode, inspecting) { inspecting = -1 }
         return
@@ -412,7 +374,14 @@ private fun RecordDetail(
     val readOnly = offline || observed || (app.debug && !app.captureSetup.capabilities.controlsTraffic)
     val socket = !har && x.str("Application") == "WebSocket" && x.optInt("Code") == 101
     val canReplay = !imported && !socket && x.optBoolean("CanReplay")
-    val related = remember(x, app.rows) { if (http && !socket) relatedRecord(x, app.rows) else null }
+    val relatedCount = remember(x, app.rows, http, parent) {
+        if (http && !socket && parent == null) relatedRequests(x, app.rows).size else 0
+    }
+    val related: @Composable () -> Unit = {
+        RelatedRequest(relatedCount, parent) {
+            if (parent != null) openComparison(parent, x) else openComparison(x, null)
+        }
+    }
     val tabs = if (socket) listOf("概览", "请求", "响应", "消息", "耗时") else listOf("概览", "请求", "响应", "耗时")
     val tab = selectedTab.intValue.takeIf { it in tabs.indices } ?: hit?.tab?.takeIf { it in tabs.indices } ?: when {
         socket -> 3
@@ -459,6 +428,8 @@ private fun RecordDetail(
         if (connection) {
             { connection = false }
         } else ::back,
+        // A detail reloaded after rotation must not intercept Back from the picker above it.
+        backEnabled = !covered,
         bookmark = {
             TinyButton(if (x.annotated()) Glyph.BookmarkCheck else Glyph.Bookmark, "标记与备注",
                 if (x.annotated()) Active else Ink, box = 40, size = 20) { annotating = true }
@@ -468,120 +439,60 @@ private fun RecordDetail(
                 TinyButton(Glyph.EllipsisVertical, "更多操作", box = 40) { menu = true }
                 DropdownMenu(menu, { menu = false }) {
                     val live = !readOnly && app.debug && x.str("Session") == app.session
-                    DropdownMenuItem(
-                        text = { Label("标记与备注") },
-                        leadingIcon = { IconLine(Glyph.Pencil) },
-                        onClick = {
-                            menu = false
-                            annotating = true
-                        },
-                    )
+                    OverflowItem("标记与备注", Glyph.Bookmark) { menu = false; annotating = true }
                     if (http) {
-                        DropdownMenuItem(
-                            text = { Label("参数检查器") },
-                            leadingIcon = { IconLine(Glyph.Code) },
-                            onClick = {
-                                menu = false
-                                inspecting = 0
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Label("与其他记录对比") },
-                            leadingIcon = { IconLine(Glyph.Compare) },
-                            onClick = {
-                                menu = false
-                                comparing = true
-                            },
-                        )
+                        OverflowItem("参数检查器", Glyph.Braces) { menu = false; inspecting = 0 }
+                        OverflowItem("与其他记录对比", Glyph.Columns2) { menu = false; openComparison(x, null) }
                         if (request.str("URL").isNotBlank() && !socket) {
-                            if (!imported && !observed) DropdownMenuItem(
-                                text = { Label("快速改包") },
-                                leadingIcon = { IconLine(Glyph.Pencil) },
-                                onClick = {
-                                    menu = false
-                                    selectedTab.intValue = tab
-                                    scripts = ScriptAction.QUICK
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Label("用脚本试跑") },
-                                leadingIcon = { IconLine(Glyph.Code) },
-                                onClick = {
-                                    menu = false
-                                    selectedTab.intValue = tab
-                                    scripts = ScriptAction.TRY
-                                },
-                            )
+                            if (!imported && !observed) OverflowItem("快速改包", Glyph.SquarePen) {
+                                menu = false
+                                selectedTab.intValue = tab
+                                scripts = ScriptAction.QUICK
+                            }
+                            OverflowItem("用脚本试跑", Glyph.Code) {
+                                menu = false
+                                selectedTab.intValue = tab
+                                scripts = ScriptAction.TRY
+                            }
                         }
                     }
                     if (http && x.str("Origin").isNotEmpty())
-                        DropdownMenuItem(
-                            text = { Label("添加到目标范围") },
-                            leadingIcon = { IconLine(Glyph.ListFilter) },
-                            onClick = { menu = false; scopeEditor = true },
-                        )
+                        OverflowItem("添加到目标范围", Glyph.Scan) { menu = false; scopeEditor = true }
                     if (x.str("Host").isNotEmpty())
-                        DropdownMenuItem(
-                            text = { Label("筛选同域名记录") },
-                            onClick = {
-                                menu = false
-                                showRecords(x.str("Session"), RecordFilter(host = x.str("Host"), exactHost = true))
-                                back()
-                            },
-                        )
-                    DropdownMenuItem(
-                        text = { Label("导出记录") }, leadingIcon = { IconLine(Glyph.Share) },
-                        onClick = { menu = false; exporting = true },
-                    )
-                    if (http && offline && canReplay) DropdownMenuItem(
-                        text = { Label("重放完整请求副本") },
-                        leadingIcon = { IconLine(Glyph.Repeat2) },
-                        onClick = { menu = false; replay = true },
-                    )
-                    if (!readOnly && !socket) DropdownMenuItem(
-                        text = { Label(if (live) "创建拦截规则" else "复制规则到日常防护") },
-                        onClick = {
+                        OverflowItem("筛选同域名记录", Glyph.ListFilter) {
                             menu = false
-                            val draft = x.draft("block", app.number(x))
-                            if (draft.str("App").isBlank()) draft.put("UnknownApp", true)
-                            create(
-                                if (live) draft.put("CaptureSession", app.session)
-                                else draft.guardCopy("")
-                            )
-                        },
-                    )
+                            showRecords(x.str("Session"), RecordFilter(host = x.str("Host"), exactHost = true))
+                            back()
+                        }
+                    x.passthroughHost(app.httpsPolicy)?.let { host ->
+                        OverflowItem("透传此域名", Glyph.LockKeyhole) { menu = false; passthrough = host }
+                    }
+                    OverflowItem("导出记录", Glyph.Share) { menu = false; exporting = true }
+                    if (http && offline && canReplay)
+                        OverflowItem("重放完整请求副本", Glyph.Repeat2) { menu = false; replay = true }
+                    if (!readOnly && !socket) OverflowItem(
+                        if (live) "创建拦截规则" else "复制规则到日常防护",
+                        if (live) Glyph.ShieldBan else Glyph.ShieldPlus,
+                    ) {
+                        menu = false
+                        val draft = x.draft("block", app.number(x))
+                        if (draft.str("App").isBlank()) draft.put("UnknownApp", true)
+                        create(if (live) draft.put("CaptureSession", app.session) else draft.guardCopy(""))
+                    }
                     if (http && !readOnly && !socket) {
-                        DropdownMenuItem(
-                            text = { Label("请求断点") },
-                            onClick = {
-                                menu = false
-                                create(x.draft("request", app.number(x)))
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Label("响应断点") },
-                            onClick = {
-                                menu = false
-                                create(x.draft("response", app.number(x)))
-                            },
-                        )
+                        OverflowItem("请求断点", Glyph.ArrowUp) {
+                            menu = false
+                            create(x.draft("request", app.number(x)))
+                        }
+                        OverflowItem("响应断点", Glyph.ArrowDown) {
+                            menu = false
+                            create(x.draft("response", app.number(x)))
+                        }
                     }
                     if (x.str("Parent") != "")
-                        DropdownMenuItem(
-                            text = { Label("重放对比") },
-                            onClick = {
-                                menu = false
-                                compare = true
-                            },
-                        )
+                        OverflowItem("重放对比", Glyph.Compare) { menu = false; compare = true }
                     if (x.modified())
-                        DropdownMenuItem(
-                            text = { Label("处理结果") },
-                            onClick = {
-                                menu = false
-                                result = true
-                            },
-                        )
+                        OverflowItem("处理结果", Glyph.CheckCheck) { menu = false; result = true }
                 }
             }
         },
@@ -606,7 +517,7 @@ private fun RecordDetail(
                     Modifier.fillMaxWidth().gutter().padding(vertical = 5.dp), 12, Muted, align = TextAlign.Center,
                 )
                 Dock {
-                    DockAction("对比", Glyph.Columns2, Modifier.weight(1f)) { comparing = true }
+                    DockAction("对比", Glyph.Columns2, Modifier.weight(1f)) { openComparison(x, null) }
                     if (editable) {
                         DockAction("断点", Glyph.CirclePause, Modifier.weight(1f)) { breakpoint = true }
                         DockAction("改包", Glyph.SquarePen, Modifier.weight(1f), enabled = request.str("URL").isNotBlank()) {
@@ -630,7 +541,6 @@ private fun RecordDetail(
                     RecordHeader(x)
                     Tabs(tabs, tab) { selectedTab.intValue = it }
                 } else RequestTitle(app, x)
-                if (x.has("TLSReason")) HttpsDecision(app, x)
                 if (x.has("Simulation")) Note("弱网模拟 · " + x.simulationLabel(), true)
                 RecordFindings(x) { evidenceTab ->
                     selectedTab.intValue = evidenceTab
@@ -661,7 +571,7 @@ private fun RecordDetail(
                     when {
                         tab == 0 -> {
                             Overview(app, x, create) { connection = true }
-                            RelatedRequest(x, related, comparePair)
+                            related()
                             InfoRow("标记与备注", if (x.annotated()) "已标记" else "", icon = Glyph.Bookmark) { annotating = true }
                         }
                         tab == tabs.lastIndex -> RequestTiming(x)
@@ -676,7 +586,7 @@ private fun RecordDetail(
                             )
                             key(tab) {
                                 MessageContent(x, delivered, true, matching, { inspecting = 2 }, decode, local = true,
-                                    related = { RelatedRequest(x, related, comparePair) }) { full = it }
+                                    related = related) { full = it }
                             }
                         }
                         else -> {
@@ -687,11 +597,12 @@ private fun RecordDetail(
                                 )
                             }
                             key(tab, version) {
-                                if (version == "Request" || version == "Response") {
-                                    SavedBodyActions(app, x, message, if (tab == 2) "res" else "req") { savedBody = it }
-                                }
                                 MessageContent(x, message, tab == 2, matching, { inspecting = if (tab == 2) 2 else 0 }, decode,
-                                    related = { RelatedRequest(x, related, comparePair) }) { full = it }
+                                    related = related, bodyActions = {
+                                        if (version == "Request" || version == "Response") {
+                                            SavedBodyActions(app, x, message, if (tab == 2) "res" else "req") { savedBody = it }
+                                        }
+                                    }) { full = it }
                             }
                         }
                     }
@@ -753,6 +664,7 @@ private fun Connection(
     InfoRow("归属应用", appName(x.str("App").ifBlank { "归属未知" }))
     InfoRow("协议", x.str("Protocol"), true)
     ProtocolInfo(x)
+    HttpsResult(x)
     if (x.str("Host") != "")
         InfoRow(
             "域名依据",
@@ -811,7 +723,7 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
         )
     InfoRow("协议", x.str("Protocol"), true)
     ProtocolInfo(x)
-    if (x.str("Protocol").startsWith("HTTPS/") && !x.has("TLSReason")) HttpsDecision(app, x)
+    HttpsResult(x)
     InfoRow(
         if (x.str("Source") == "离线明文") "导入时间" else "开始时间",
         stamp(x.optLong("At"), "HH:mm:ss.SSS"),
@@ -901,6 +813,7 @@ internal fun MessageContent(
     decode: (ByteArray) -> Unit,
     local: Boolean = false,
     related: @Composable () -> Unit = {},
+    bodyActions: @Composable () -> Unit = {},
     full: (Int) -> Unit,
 ) {
     if (response) {
@@ -915,7 +828,7 @@ internal fun MessageContent(
         }
         if (x.str("GRPCStatus").isNotEmpty())
             InfoRow("gRPC 状态", x.str("GRPCStatus"), true, if (x.isFailure()) Danger else Green)
-        Payload(m, true, full, decode)
+        Payload(m, true, full, decode, bodyActions)
         related()
     } else {
         val query = remember(m) { m.str("URL").encodedQuery() }
@@ -939,7 +852,7 @@ internal fun MessageContent(
         x.optJSONArray("Findings")?.objects()?.any { it.str("location") == "response.headers" } == true
     MessageFields(if (response) "响应头" else "请求头", m.optJSONObject("Headers"), !response || hitHeader)
     m.optJSONObject("Trailers")?.let { MessageFields("尾部字段", it, true) }
-    if (!response) Payload(m, false, full, decode)
+    if (!response) Payload(m, false, full, decode, bodyActions)
     if (m.type().contains("json", true) && m.str("Body").isNotEmpty())
         Setting("检查 JSON 字段", Glyph.Braces, onClick = inspect)
     if (m.str("Body").isNotEmpty() || !response) {
@@ -950,50 +863,12 @@ internal fun MessageContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MessageFields(title: String, h: Json?, initiallyOpen: Boolean) {
-    var expanded by remember { mutableStateOf(initiallyOpen) }
-    var masked by remember { mutableStateOf(true) }
-    val count = h?.length() ?: 0
-    HLine(
-        Modifier.fillMaxWidth().clickable { expanded = !expanded }.gutter().heightIn(min = 56.dp)
-    ) {
-        Label(title, Modifier.weight(1f), 15, Body, initiallyOpen)
-        if (expanded && count > 0)
-            Pill(if (masked) "已遮盖" else "显示原值", if (masked) Glyph.EyeOff else Glyph.Eye) {
-                masked = !masked
-            }
-        Label("$count 项", color = Muted)
-        IconLine(if (expanded) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
-    }
-    if (expanded && h != null)
-        SelectionContainer {
-            Column {
-                h.keys().asSequence().sorted().forEach { k ->
-                    val values = h.optJSONArray(k) ?: return@forEach
-                    HLine(Modifier.gutter().heightIn(min = 46.dp).padding(vertical = 8.dp)) {
-                        Label(k, Modifier.weight(1f), 13, Body, mono = true)
-                        Label(
-                            if (masked && k.lowercase() in sensitiveHeaders) "••••••"
-                            else
-                                (0 until values.length()).joinToString("\n") {
-                                    values.getString(it)
-                                },
-                            Modifier.weight(1.15f),
-                            13,
-                            mono = true,
-                            align = TextAlign.End,
-                        )
-                    }
-                    DividerLine()
-                }
-            }
-        }
-    else DividerLine()
-}
-
-@Composable
-private fun Payload(m: Json, response: Boolean, full: (Int) -> Unit, decode: (ByteArray) -> Unit) {
+private fun Payload(
+    m: Json, response: Boolean, full: (Int) -> Unit, decode: (ByteArray) -> Unit,
+    actions: @Composable () -> Unit,
+) {
     val data = remember(m) { m.body() }
     val partial = m.optBoolean("Partial")
     val title = if (response) "响应正文" else "请求正文"
@@ -1015,20 +890,19 @@ private fun Payload(m: Json, response: Boolean, full: (Int) -> Unit, decode: (By
             }
         }
     }
-    HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 53.dp), 4) {
-        Label(title, Modifier.weight(1f), 16, bold = true)
+    FlowRow(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp), horizontalArrangement = Arrangement.End,
+        itemVerticalAlignment = Alignment.CenterVertically) {
+        Label(title, Modifier.padding(vertical = 14.dp), size = 16, bold = true)
+        Spacer(Modifier.weight(1f))
         if (data.isNotEmpty()) {
             Link(if (tab == 0) "查看原始" else "格式化", Muted, Glyph.Code) { tab = if (tab == 0) 1 else 0 }
         }
+        actions()
     }
-    if (partial)
-        Note(
-            if (data.size >= 65536) "${title}预览仅显示前 64 KiB。预览上限不影响正文转发。"
-            else "正文不完整，已取得 ${bytes(data.size.toLong())}。",
-            true,
-        )
+    val total = m.optLong("Size")
     if (data.isEmpty()) {
         if (!partial) Note("正文为空  ·  0 B")
+        else Note(if (total > 0) "${title}共 ${bytes(total)}，没有可预览的内容。" else "未取得完整的$title。", true)
         return
     }
     view?.let { preview ->
@@ -1046,8 +920,14 @@ private fun Payload(m: Json, response: Boolean, full: (Int) -> Unit, decode: (By
                 m.type().contains("json", true) -> "JSON"
                 else -> m.type().ifBlank { "文本" }
             }
-            val size = if (partial) "${data.size} / ${m.optLong("Size")} B" else bytes(data.size.toLong())
-            Label("$kind · $size", Modifier.weight(1f), 12, Muted, mono = true, lines = 2)
+            // The preview can be shorter than the body available for export.
+            val size = when {
+                !partial -> bytes(data.size.toLong())
+                total > data.size -> "预览 ${data.size} / $total B"
+                else -> "不完整 · ${bytes(data.size.toLong())}"
+            }
+            Label("$kind · $size", Modifier.weight(1f), 12, if (partial) Gold else Muted,
+                mono = true, lines = if (partial) 3 else 2)
             TinyButton(Glyph.Binary, "发送正文到编解码", Muted, 40, 17, enabled = view != null) {
                 val preview = view
                 decode(if (tab == 0 && preview != null && !preview.isNull("Body")) preview.body() else data)
@@ -1105,10 +985,7 @@ private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit)
                 Section(title, bytes(m.optLong("Size")))
                 if (m.str("URL") != "")
                     Label(m.str("Method") + " " + m.str("URL"), Modifier.gutter(), mono = true)
-                var expanded by remember { mutableStateOf(false) }
-                if (m.headers().isNotEmpty())
-                    Link(if (expanded) "收起头部" else "查看头部") { expanded = !expanded }
-                if (expanded) Label(m.headers(true), Modifier.gutter(), 13, mono = true)
+                m.optJSONObject("Headers")?.let { MessageFields("头部字段", it, false) }
                 m.optJSONObject("Trailers")?.let { MessageFields("尾部字段", it, false) }
                 val text by produceState("正在处理…", m) {
                     value = withContext(Dispatchers.Default) {

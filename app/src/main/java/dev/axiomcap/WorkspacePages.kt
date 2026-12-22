@@ -25,7 +25,9 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
     // A notification can change the workspace without dismissing a system permission request.
     Box(Modifier.fillMaxSize().covered(covered || overlay != null || nav.archive)) {
         if (nav.history) {
-            pages.SaveableStateProvider("history-" + app.filterSession) {
+            // Keep the scroll position for this visit only. Returning from a
+            // detail leaves this list composed, reopening from History does not.
+            key(app.filterSession) {
                 HistoryRecords(nav)
             }
         } else {

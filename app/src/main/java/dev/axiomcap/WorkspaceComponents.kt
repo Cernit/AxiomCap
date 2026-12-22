@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -213,6 +214,15 @@ internal fun BrandBar(
 
 @Composable
 internal fun MoreButton(open: () -> Unit) = TinyButton(Glyph.EllipsisVertical, "更多操作", onClick = open)
+
+@Composable
+internal fun OverflowItem(title: String, icon: Glyph, destructive: Boolean = false, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Label(title, color = if (destructive) Danger else Ink) },
+        leadingIcon = { IconLine(icon, if (destructive) Danger else Body, 20) },
+        onClick = onClick,
+    )
+}
 
 @Composable
 internal fun MoreSheet(

@@ -332,8 +332,11 @@ class CapApp : Application() {
     var messageRule by mutableStateOf<String?>(null)
     val replayDrafts = mutableStateMapOf<String, ReplayDraft>()
     internal val analysisSettings by lazy { AnalysisSettings(getSharedPreferences("analysis", MODE_PRIVATE)) }
-    private val filters = mutableStateMapOf<String, RecordFilter>()
-    private val categories = mutableStateMapOf<String, Int>()
+    // The same session can be open in Capture and History at the same time.
+    private data class ListKey(val session: String, val history: Boolean = false)
+    private val listKey get() = ListKey(viewedSession, filterSession.isNotEmpty())
+    private val filters = mutableStateMapOf<ListKey, RecordFilter>()
+    private val categories = mutableStateMapOf<ListKey, Int>()
     val viewedSession
         get() = filterSession.ifBlank {
             when (tab) {
@@ -344,15 +347,15 @@ class CapApp : Application() {
         }
 
     var filter: RecordFilter
-        get() = filters[viewedSession] ?: RecordFilter()
+        get() = filters[listKey] ?: RecordFilter()
         set(value) {
-            filters[viewedSession] = value
+            filters[listKey] = value
         }
 
     var category: Int
-        get() = categories[viewedSession] ?: 0
+        get() = categories[listKey] ?: 0
         set(value) {
-            categories[viewedSession] = value
+            categories[listKey] = value
         }
 
     val viewedRows by derivedStateOf(structuralEqualityPolicy()) {
@@ -366,7 +369,7 @@ class CapApp : Application() {
     }?.second
 
     internal val visibleSource by derivedStateOf(structuralEqualityPolicy()) {
-        val retained = frozenIds?.takeIf { debug && viewedSession == session }
+        val retained = frozenIds?.takeIf { debug && filterSession.isEmpty() && viewedSession == session }
         if (retained == null) viewedRows else viewedRows.filter { it.str("ID") in retained }
     }
     val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
@@ -375,12 +378,12 @@ class CapApp : Application() {
             if (criteria.usesTags) plugins.tagIndex.results else emptyMap())
     }
     internal fun invalidateTagSearches() {
-        filters.toMap().forEach { (id, filter) ->
+        filters.toMap().forEach { (key, filter) ->
             val text = filter.text ?: return@forEach
             if (text.query.scope == "tags" || text.hits.values.any { it.field == "tags" } ||
                 text.query.scope == "all" && text.query.negative) {
                 // Keep the criterion without widening a filtered export or retaining revoked text.
-                filters[id] = filter.copy(text = TextResults(text.query, emptyMap(), 0, 0, stale = true))
+                filters[key] = filter.copy(text = TextResults(text.query, emptyMap(), 0, 0, stale = true))
             }
         }
     }
@@ -852,7 +855,8 @@ class CapApp : Application() {
     internal fun clearView() {
         if (!debug || busy) return
         frozenIds = null
-        filters[session] = (filters[session] ?: RecordFilter()).copy(since = System.currentTimeMillis(), until = 0, paused = false)
+        val key = ListKey(session)
+        filters[key] = (filters[key] ?: RecordFilter()).copy(since = System.currentTimeMillis(), until = 0, paused = false)
     }
 
     fun stopCapture() {
@@ -922,10 +926,10 @@ class CapApp : Application() {
                     if (id !in sessions) inlineSearch = null
                     else if (result.ids.any { it !in retained }) inlineSearch = id to result.retained(retained)
                 }
-                filters.toMap().forEach { (id, f) ->
+                filters.toMap().forEach { (key, f) ->
                     val result = f.text ?: return@forEach
-                    val live = if (id in sessions) result.retained(retained) else null
-                    if (live !== result) filters[id] = f.copy(text = live)
+                    val live = if (key.session in sessions) result.retained(retained) else null
+                    if (live !== result) filters[key] = f.copy(text = live)
                 }
             }
         }
@@ -989,11 +993,14 @@ class CapApp : Application() {
                 "Highlight" to highlight, "Comment" to comment)
         }
         if (inlineSearch?.first == id) inlineSearch = null
-        val f = filters[id]
-        val result = f?.text
-        if (result?.hits?.get(record)?.field == "comment" && row.str("Comment") != comment.trim()) {
-            // Don't leave a deleted note visible in a point-in-time search excerpt.
-            filters[id] = f.copy(text = result.retained(result.hits.keys - record))
+        if (row.str("Comment") != comment.trim()) {
+            // Don't leave a deleted note visible in either list's search excerpts.
+            for (key in listOf(ListKey(id), ListKey(id, history = true))) {
+                val f = filters[key] ?: continue
+                val result = f.text ?: continue
+                if (result.hits[record]?.field == "comment")
+                    filters[key] = f.copy(text = result.retained(result.hits.keys - record))
+            }
         }
         refresh()
     }
@@ -1026,22 +1033,26 @@ class CapApp : Application() {
 
     fun open(id: String) = work {
         loadSession(id)
+        openHistory(id)
+    }
+
+    private fun openHistory(id: String) {
         filterSession = id
+        filters.remove(listKey)
+        categories.remove(listKey)
+        if (inlineSearch?.first == id) inlineSearch = null
         if (session.isEmpty()) analysisSource = id
     }
 
     internal fun imported(id: String, marks: List<CaptureMoment> = emptyList()) {
         if (marks.isNotEmpty()) moments[id] = marks
         tab = WorkspaceTab.HISTORY
-        filterSession = id
-        if (session.isEmpty()) analysisSource = id
-        filter = RecordFilter()
-        category = 0
+        openHistory(id)
         selected = ""
     }
 
     internal fun showRecords(id: String, criteria: RecordFilter, kind: Int = 0) {
-        if (id == session) {
+        if (id == session && filterSession != id) {
             filterSession = ""
             tab = WorkspaceTab.CAPTURE
         } else filterSession = id
@@ -1063,10 +1074,12 @@ class CapApp : Application() {
         if (recordingStatus?.id == id) recordingStatus = null
         replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.key) }
         reloadFiles()
-        filters.remove(id)
+        for (key in listOf(ListKey(id), ListKey(id, history = true))) {
+            filters.remove(key)
+            categories.remove(key)
+        }
         if (inlineSearch?.first == id) inlineSearch = null
         moments.remove(id)
-        categories.remove(id)
         if (session == id) session = ""
         if (analysisSource == id) analysisSource = ""
         if (filterSession == id) filterSession = ""

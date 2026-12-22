@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 private fun RecordingRead(
     vararg keys: Any?,
     back: (() -> Unit)? = null,
+    showLoading: Boolean = true,
     read: suspend () -> Json,
     render: @Composable (Json) -> Unit,
 ) {
@@ -41,7 +42,7 @@ private fun RecordingRead(
                     Link("重试", Active) { error = ""; attempt++ }
                 }
             }
-            value == null -> Note("正在读取…")
+            value == null -> if (showLoading) Note("正在读取…")
             else -> render(value!!)
         }
     }
@@ -169,7 +170,7 @@ private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () 
                         InfoRow("协议", x.str("Protocol"), true)
                         if (x.str("IP").isNotBlank()) InfoRow("远端地址", x.str("IP"), true)
                         if (x.has("Simulation")) InfoRow("弱网模拟", x.simulationLabel())
-                        if (x.str("TLSReason").isNotBlank()) HttpsDecision(app, x)
+                        HttpsResult(x)
                         ProtocolInfo(x)
                         x.hits().forEach { InfoRow("命中规则", it.str("Name")) }
                         if (x.has("Messages")) StreamMessages(x, 0, decode) { i, m ->
@@ -189,11 +190,13 @@ private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () 
                         if (local) Note("本地交付，无上游响应。")
                         val original = message === x.optJSONObject(if (response) "Response" else "Request")
                         val name = if (response) "res" else "req"
-                        if (original && stored.optInt(name) > 0 && !result.optBoolean("Damaged")) {
-                            RecordingBodyActions(app, session, index, name, stored.getInt(name), message.optLong("Size")) { side = name }
-                        }
                         key(tab, message) {
-                            MessageContent(x, message, response, null, { inspect = if (response) 2 else 0 }, decode, local) {
+                            MessageContent(x, message, response, null, { inspect = if (response) 2 else 0 }, decode, local,
+                                bodyActions = {
+                                    if (original && stored.optInt(name) > 0 && !result.optBoolean("Damaged")) {
+                                        RecordingBodyActions(app, session, index, name, stored.getInt(name), message.optLong("Size")) { side = name }
+                                    }
+                                }) {
                                 reader = Triple(if (response) "响应预览" else "请求预览", message, it)
                             }
                         }
@@ -213,7 +216,7 @@ internal fun SavedBodyActions(app: CapApp, row: Json, message: Json, side: Strin
     if (message.optLong("Size") <= 0L || app.debug && session == app.session) return
     val status = app.storedStatus(session) ?: return
     if (status.closing) return
-    RecordingRead(id, status.bytesWritten, read = {
+    RecordingRead(id, status.bytesWritten, showLoading = false, read = {
         app.recordings.read("recordBodyInfo", session, "ID" to id)
     }) { result ->
         val stored = result.getJSONObject("Stored").optInt(side)
@@ -241,7 +244,7 @@ private fun RecordingBodyActions(
             app.work {
                 try {
                     val n = app.recordings.export(uri, session, index, side)
-                    check(n == stored.toLong()) { "留存大小已变化，请重新打开记录" }
+                    check(n == stored.toLong()) { "已保存的正文大小发生变化，请重新打开记录" }
                     app.message = "已导出 ${bytes(n)} 原始正文"
                 } finally {
                     writing = false
@@ -249,12 +252,20 @@ private fun RecordingBodyActions(
             }
         }
     }
-    val hint = if (stored.toLong() < size) "仅留存前 ${bytes(stored.toLong())} / ${bytes(size)}" else "已留存 ${bytes(stored.toLong())}"
-    HLine(Modifier.fillMaxWidth().background(Wash).gutter(), 2) {
-        Label(hint, Modifier.weight(1f), size = 13, color = if (stored < size) Gold else Body)
-        if (stored > chunkSize) Link("分段查看", Active, click = read)
-        if (!writing) Link("导出正文", Active) { confirm = true }
-        else Label("写入中", color = Muted)
+    val title = if (side == "req") "请求正文" else "响应正文"
+    val hint = if (stored < size) {
+        // Rounding to KiB must not make a truncated body look complete.
+        val exact = bytes(size) == bytes(stored.toLong())
+        fun length(n: Long) = if (exact) "$n B" else bytes(n)
+        "${title}共 ${length(size)}，仅保存前 ${length(stored.toLong())}"
+    } else "${title}共 ${bytes(stored.toLong())}"
+    if (!writing) Link("导出正文", Active, Glyph.Share) { confirm = true }
+    else Label("写入中", color = Muted)
+    if (stored < size || stored > chunkSize) {
+        HLine(Modifier.fillMaxWidth(), 4) {
+            Label(hint, Modifier.weight(1f), size = 13, color = if (stored < size) Gold else Muted)
+            if (stored > chunkSize) Link("分段查看", Active, click = read)
+        }
     }
     if (confirm) Confirm("导出未脱敏正文？", "$hint。将写出原始字节，可能包含凭据或个人信息。请妥善保管导出的文件。", "选择位置", { confirm = false }) {
         export.launch("axiom-${index.str("ID").take(8)}-$side.bin")

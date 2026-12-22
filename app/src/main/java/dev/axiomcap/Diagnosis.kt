@@ -1,5 +1,6 @@
 package dev.axiomcap
 
+import android.net.InetAddresses
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -85,18 +86,37 @@ private val reasons = linkedMapOf(
     "target" to ("不属于所选应用" to "套接字的可见归属和目标不匹配。"),
 )
 
+// A historical result describes this exchange, independently of today's policy.
 @Composable
-internal fun HttpsDecision(app: CapApp, x: Json) {
-    val reason = reasons[x.str("TLSReason")]
-    if (reason != null) Note(reason.first + " · " + reason.second, x.str("TLSReason") == "handshake")
-    val host = x.str("Host").lowercase().removeSuffix(".")
-    if (host.isBlank() || x.optBoolean("ReadOnly") || x.str("Parent").isNotEmpty() || x.str("Source") == HAR_SOURCE ||
-        x.str("Source") == "离线明文" || app.httpsPolicy.bypass || host in app.httpsPolicy.exclude) return
-    var confirm by remember { mutableStateOf(false) }
-    if (reason != null) InfoRow("加入 HTTPS 透传", host, true, Active) { confirm = true }
-    else if (x.str("Protocol").startsWith("HTTPS/"))
-        InfoRow("HTTPS 解析范围", "透传此域名", color = Muted) { confirm = true }
-    if (confirm) Confirm("透传此域名？", "所有应用到 $host 的新连接将保持加密，不再处理其中的 HTTP 断点、改写和本地应答。可以在 HTTPS 解析范围中移除。", "加入透传", { confirm = false }) {
+internal fun HttpsResult(x: Json) {
+    val reason = x.str("TLSReason")
+    val (label, color) = when {
+        reason == "handshake" -> "握手失败" to Danger
+        reason in reasons || reason == "readonly" -> "加密透传" to Muted
+        reason.isNotBlank() -> "未解析" to Muted
+        !x.str("Protocol").startsWith("HTTPS/") || x.isNull("Request") -> return
+        x.str("Source") in listOf(HAR_SOURCE, JSON_SOURCE, "离线明文") -> "已导入明文" to Body
+        x.str("Parent").isNotEmpty() -> return
+        x.optBoolean("ReadOnly") -> "旁路已还原" to Green
+        else -> "解析成功" to Green
+    }
+    InfoRow("HTTPS 解析", label, color = color)
+    reasons[reason]?.let { Note(it.first + " · " + it.second, reason == "handshake") }
+}
+
+internal fun Json.passthroughHost(policy: HttpsPolicy): String? {
+    if (policy.bypass || optBoolean("ReadOnly") || str("Parent").isNotEmpty() ||
+        str("Source") in listOf(HAR_SOURCE, JSON_SOURCE, "离线明文") ||
+        !str("Protocol").startsWith("HTTPS/") && str("TLSReason") !in reasons) return null
+    val host = str("Host").lowercase().removeSuffix(".")
+    if (host.isBlank() || InetAddresses.isNumericAddress(host) ||
+        policy.exclude.any { it == host || it.startsWith("*.") && host.endsWith(it.drop(1)) }) return null
+    return host
+}
+
+@Composable
+internal fun ConfirmPassthrough(app: CapApp, host: String, close: () -> Unit) {
+    Confirm("透传此域名？", "所有应用到 $host 的新连接将保持加密，不再处理其中的 HTTP 断点、改写和本地应答。可在「HTTPS 解析范围」中移除。", "加入透传", close) {
         app.work {
             app.updateHttpsPolicy(app.httpsPolicy.copy(exclude = app.httpsPolicy.exclude + host))
             app.message = "已加入透传，重新连接后生效"

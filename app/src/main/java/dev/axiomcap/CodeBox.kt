@@ -34,19 +34,14 @@ fun Json.type() =
         ?.substringBefore(";")
         .orEmpty()
 
-fun Json.headers(mask: Boolean = false): String {
+fun Json.headers(): String {
     val h = optJSONObject("Headers") ?: return ""
     return h.keys()
         .asSequence()
         .sorted()
         .flatMap { k ->
             val values = h.optJSONArray(k) ?: return@flatMap emptyList()
-            (0 until values.length()).map {
-                k +
-                    ": " +
-                    if (mask && k.lowercase() in sensitiveHeaders) "••••••"
-                    else values.getString(it)
-            }
+            (0 until values.length()).map { k + ": " + values.getString(it) }
         }
         .joinToString("\n")
 }

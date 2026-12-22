@@ -64,15 +64,13 @@ private fun Sequence<Parameter>.group(title: String, notice: String = "", cookie
     return ParameterGroup(title, list.take(PARAMETER_LIMIT), cookie, notice + limited)
 }
 
-private fun Json.cookieGroup(response: Boolean, masked: Boolean): ParameterGroup? {
+private fun Json.cookieGroup(response: Boolean): ParameterGroup? {
     val key = if (response) "Set-Cookie" else "Cookie"
     val headers = optJSONObject("Headers") ?: return null
     val lines = headers.keys().asSequence().filter { it.equals(key, true) }.flatMap { name ->
         val values = headers.getJSONArray(name)
         (0 until values.length()).asSequence().map { values.getString(it) }
     }
-    if (masked) return if (lines.none()) null
-        else ParameterGroup(key, emptyList(), cookie = true, notice = "已遮盖 $key 的名称和值。")
     val values = lines.flatMap { line ->
         if (response) sequenceOf(line) else line.splitToSequence(';')
     }.map { Parameter(it.trim(), false) }
@@ -83,7 +81,7 @@ private fun Json.cookieGroup(response: Boolean, masked: Boolean): ParameterGroup
     ).takeIf { it.values.isNotEmpty() }
 }
 
-private fun inspectParameters(request: Json, response: Json?, masked: Boolean): List<ParameterGroup> = buildList {
+private fun inspectParameters(request: Json, response: Json?): List<ParameterGroup> = buildList {
     val query = request.str("URL").encodedQuery()
     if (query.isNotEmpty()) add(parameters(query).group("查询参数"))
     if (request.type().trim().equals(FORM_TYPE, true)) {
@@ -99,8 +97,8 @@ private fun inspectParameters(request: Json, response: Json?, masked: Boolean): 
         val values = if (view.str("Notice").isEmpty()) parameters(text.orEmpty(), true) else emptySequence()
         add(values.group("表单参数", issue))
     }
-    request.cookieGroup(false, masked)?.let { add(it) }
-    response?.cookieGroup(true, masked)?.let { add(it) }
+    request.cookieGroup(false)?.let { add(it) }
+    response?.cookieGroup(true)?.let { add(it) }
 }
 
 @Composable
@@ -109,8 +107,7 @@ fun InspectorPage(
 ) {
     var part by remember { mutableIntStateOf(initialPart) }
     var raw by remember { mutableStateOf(false) }
-    var masked by remember { mutableStateOf(true) }
-    var expanded by remember(masked, raw) { mutableStateOf<Pair<String, String>?>(null) }
+    var expanded by remember(raw) { mutableStateOf<Pair<String, String>?>(null) }
     val query = remember(request) { request.str("URL").encodedQuery() }
     val state = rememberLazyListState()
     val documents by key(request, response) {
@@ -125,21 +122,12 @@ fun InspectorPage(
     }
     val parts = listOf(0) + documents.orEmpty().keys
     val active = part.takeIf { it in parts } ?: 0
-    val groups by key(request, response, masked) {
+    val groups by key(request, response) {
         produceState<List<ParameterGroup>?>(null) {
-            value = withContext(Dispatchers.Default) { inspectParameters(request, response, masked) }
+            value = withContext(Dispatchers.Default) { inspectParameters(request, response) }
         }
     }
-    Page(
-        "参数检查器",
-        close,
-        action = {
-            if (active == 0 && groups?.any { it.cookie } == true)
-                Link(if (masked) "显示 Cookie" else "遮盖 Cookie", icon = if (masked) Glyph.EyeOff else Glyph.Eye) {
-                    masked = !masked
-                }
-        },
-    ) {
+    Page("参数检查器", close) {
         if (documents == null && part != 0) {
             Note("正在读取 JSON 字段…")
             return@Page
@@ -167,7 +155,7 @@ fun InspectorPage(
                 }
                 groups.orEmpty().forEach { group ->
                     item {
-                        Section(group.title, if (group.cookie && masked) "" else "${group.values.size} 项") {
+                        Section(group.title, "${group.values.size} 项") {
                             if (group.title == "查询参数")
                                 Link("查看原文") { expanded = "原始查询" to query }
                         }

@@ -215,20 +215,140 @@ class WorkspaceRedesignTest {
         waitFor(hasText("JSON 导入", substring = true))
     }
 
-    @Test fun retryComparisonCanSwapSidesAndReturnToOnlyTheFailedRequest() {
+    @Test fun reopeningHistoryResetsTheListButReturningFromDetailKeepsItsFilters() {
+        sample()
+        val id = app.filterSession
+        tab("异常").performClick()
+        icon("搜索当前会话记录").performTextReplacement("try again")
+        Espresso.closeSoftKeyboard()
+        ui.waitUntil(5000) { app.inlineResults != null && app.filteredRows.size == 1 }
+        ui.runOnIdle { app.filter = app.filter.copy(methods = setOf("GET"), order = RowOrder.DURATION) }
+        tap("503")
+        label("请求详情")
+        Espresso.pressBack()
+        tab("异常").assertIsSelected()
+        ui.runOnIdle {
+            assertEquals("try again", app.filter.query)
+            assertEquals(RowOrder.DURATION, app.filter.order)
+            assertEquals(503, app.filteredRows.single().clientCode())
+        }
+        Espresso.pressBack()
+        tab("已导入").performClick()
+        waitFor(hasText("HAR · 2 个主机") and hasClickAction()).performClick()
+        label("分析此会话")
+        tab("全部").assertIsSelected()
+        ui.runOnIdle {
+            assertEquals(id, app.filterSession)
+            assertEquals(RecordFilter(), app.filter)
+            assertNull(app.inlineResults)
+            assertEquals(6, app.filteredRows.size)
+        }
+    }
+
+    @Test fun historyOfTheCurrentCaptureHasItsOwnFilterAndCategory() {
+        sample()
+        val id = app.filterSession
+        val previous = app.session
+        val mode = app.mode
+        val frozen = app.frozenIds
+        val pausedRows = setOf(app.viewedRows.single { it.clientCode() == 503 }.str("ID"))
+        val start = app.viewedRows.minOf { it.optLong("At") }
+        val captureFilter = RecordFilter(query = "items", status = 5)
+        try {
+            ui.runOnIdle {
+                app.filterSession = ""
+                app.session = id
+                app.mode = "debug"
+                app.frozenIds = pausedRows
+                app.moments[id] = listOf(CaptureMoment("first", "开始", start))
+                app.tab = WorkspaceTab.CAPTURE
+                app.filter = captureFilter
+                app.category = 3
+            }
+            tab("历史").performClick()
+            waitFor(hasText("HAR · 2 个主机") and hasClickAction()).performClick()
+            label("分析此会话")
+            ui.runOnIdle { assertEquals(6, app.filteredRows.size) }
+            tap("按标记筛选")
+            tap("从此处开始")
+            ui.runOnIdle {
+                assertEquals(start, app.filter.since)
+                assertEquals(pausedRows, app.frozenIds)
+            }
+            tab("HTTP").performClick()
+            tap("503")
+            icon("更多操作").performClick()
+            label("筛选同域名记录").performScrollTo().performClick()
+            label("分析此会话")
+            ui.runOnIdle {
+                assertEquals(id, app.filterSession)
+                assertEquals("shop.example.test", app.filter.host)
+            }
+            Espresso.pressBack()
+            tab("抓包").performClick()
+            tab("异常").assertIsSelected()
+            ui.runOnIdle {
+                assertEquals(captureFilter, app.filter)
+                assertEquals(pausedRows, app.visibleSource.map { it.str("ID") }.toSet())
+            }
+        } finally {
+            ui.runOnIdle {
+                app.frozenIds = frozen
+                app.mode = mode
+                app.session = previous
+            }
+        }
+    }
+
+    @Test fun retryComparisonLetsMeChooseQueryVariantsAndReturnToOnlyTheFailedRequest() {
         sample()
         tab("异常").performClick()
         tap("503")
         label("导入记录只读，不支持重放或断点")
-        tap("对比下一次请求")
+        tap("对比同类请求")
+        label("选择记录 B")
+        tab("同类请求").assertIsSelected()
+        label("910 ms")
+        label("164 ms")
+        ui.onNodeWithText("/v2/cart/preview").assertDoesNotExist()
+        tab("当前会话").performClick()
+        label("/v2/cart/preview")
+        ui.activityRule.scenario.recreate()
+        tab("当前会话").assertIsSelected()
+        Espresso.pressBack()
+        label("对比同类请求")
+        tap("对比同类请求")
+        tab("同类请求").assertIsSelected()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("254 ms"))
+        tap("254 ms")
         label("减少 656 ms")
         icon("交换").performClick()
         label("增加 656 ms")
+        ui.activityRule.scenario.recreate()
+        label("增加 656 ms")
         tap("完成")
-        label("对比下一次请求")
+        label("对比同类请求")
         Espresso.pressBack()
         tab("异常").assertIsSelected()
         ui.runOnIdle { assertEquals(503, app.filteredRows.single().clientCode()) }
+    }
+
+    @Test fun comparisonMatchesAnExactRouteAndExcludesPendingOrUnrelatedRecords() {
+        fun request(id: String, path: String = "/items?tag=one") = json(
+            "ID" to id, "Session" to "shop", "Method" to "GET", "Path" to path,
+            "Origin" to "https://shop.example.test", "Host" to "shop.example.test", "Port" to 443,
+        )
+        val current = request("current")
+        val rows = listOf(
+            current, request("retry"), request("query", "/items?page=2"), request("plain", "/items"),
+            request("other", "/items/"), request("escaped", "/%69tems"), request("prefix", "/items/1"),
+            request("domain").put("Origin", "https://other.example.test"),
+            request("port").put("Origin", "https://shop.example.test:8443"),
+            request("method").put("Method", "POST"), request("session").put("Session", "old"),
+            request("pending").put("Ticket", "waiting"), request("replay").put("Parent", "retry"),
+        )
+        assertEquals(listOf("retry", "query", "plain"), relatedRequests(current, rows).map { it.str("ID") })
+        assertTrue(relatedRequests(current, listOf(current)).isEmpty())
     }
 
     @Test fun importedBreakpointIsHistoricalAndCannotActivateALocalRuleOrTicket() {

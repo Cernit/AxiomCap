@@ -5,8 +5,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -14,6 +16,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
+
+// Use the session's loaded rows, even when the list is showing only failures.
+// SiteScope keeps escaped paths intact and ignores just the query string.
+internal fun relatedRequests(current: Json, rows: List<Json>): List<Json> {
+    val session = current.str("Session")
+    val id = current.str("ID")
+    val route = SiteScope(current.str("Origin"), current.str("Method"), current.str("Path").substringBefore('?'))
+    if (current.ticket() || session.isEmpty() || route.method.isBlank() || route.path.isBlank()) return emptyList()
+    val host = current.str("Host")
+    if (route.origin.isEmpty() && host.isEmpty()) return emptyList()
+    return rows.filter { row ->
+        row.str("ID") != id && row.str("Session") == session && !row.ticket() &&
+            row.str("Parent").isEmpty() && route.matches(row) &&
+            (route.origin.isNotEmpty() || host.equals(row.str("Host"), true) &&
+                current.optInt("Port") == row.optInt("Port") &&
+                current.str("Protocol").substringBefore('/') == row.str("Protocol").substringBefore('/'))
+    }
+}
 
 @Composable
 internal fun WithRecordComparison(
@@ -50,17 +70,19 @@ internal fun WithRecordComparison(
 
 @Composable
 fun RecordComparer(app: CapApp, first: Json?, second: Json? = null, close: () -> Unit) {
-    var a by remember { mutableStateOf(first) }
-    var b by remember { mutableStateOf(second) }
-    var restart by remember { mutableStateOf(false) }
-    var candidate by remember { mutableStateOf<Json?>(null) }
-    var choosing by remember { mutableIntStateOf(if (first == null) 0 else if (second == null) 1 else -1) }
+    // Keep the selected messages across rotation, without serializing their bodies into a Bundle.
+    var a by retain { mutableStateOf(first) }
+    var b by retain { mutableStateOf(second) }
+    var restart by retain { mutableStateOf(false) }
+    var candidate by retain { mutableStateOf<Json?>(null) }
+    var choosing by retain { mutableIntStateOf(if (first == null) 0 else if (second == null) 1 else -1) }
     if (choosing >= 0) {
         val left = choosing == 0
         val other = if (restart) candidate else if (left) b else a
         key(choosing) {
             ComparePicker(
                 app, if (left) "A" else "B", other,
+                fromDetail = first != null && second == null && !restart && other != null,
                 back = {
                     when {
                         restart -> {
@@ -107,7 +129,7 @@ fun RecordComparer(app: CapApp, first: Json?, second: Json? = null, close: () ->
         }
     }) {
         ComparisonTable(before, after, replay = false) {
-            CompareHeader(before, after, { choosing = 0 }, { choosing = 1 }) {
+            CompareHeader(app, before, after, { choosing = 0 }, { choosing = 1 }) {
                 a = after
                 b = before
             }
@@ -115,16 +137,18 @@ fun RecordComparer(app: CapApp, first: Json?, second: Json? = null, close: () ->
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompareHeader(
-    a: Json, b: Json, left: (() -> Unit)? = null, right: (() -> Unit)? = null, swap: () -> Unit,
+    app: CapApp, a: Json, b: Json, left: (() -> Unit)? = null, right: (() -> Unit)? = null, swap: () -> Unit,
 ) {
     @Composable
     fun RowScope.Side(row: Json, slot: String, open: (() -> Unit)?) {
         Column(Modifier.weight(1f).tap(open).padding(vertical = 10.dp)) {
-            HLine(space = 6) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 Tag(slot, if (slot == "A") Tone.NEUTRAL else Tone.BLUE, code = true)
-                Label(stamp(row.optLong("At")), size = 12, mono = true, color = Muted)
+                Label(app.number(row), size = 12, mono = true, color = Body)
+                Label(stamp(row.optLong("At"), "HH:mm:ss.SSS"), size = 12, mono = true, color = Muted)
             }
             Gap(4)
             Endpoint(row.str("Path").ifEmpty { row.title() }, size = 13, lines = 2)
@@ -150,36 +174,65 @@ private fun ComparePicker(
     app: CapApp,
     slot: String,
     other: Json?,
+    fromDetail: Boolean,
     back: () -> Unit,
     choose: (Json) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    val current = app.viewedSession
+    var query by retain { mutableStateOf("") }
+    val current = if (fromDetail && other != null) other.str("Session") else app.viewedSession
     val candidates = remember(app.rows, other) {
         app.rows.filter { it.http() && !it.ticket() && it.str("ID") != other?.str("ID") }
     }
-    var all by remember { mutableStateOf(candidates.none { it.str("Session") == current }) }
-    val choices = remember(query, candidates, all, current) {
+    val session = remember(candidates, current) { candidates.filter { it.str("Session") == current } }
+    val related = remember(session, other, fromDetail) {
+        if (fromDetail && other != null) relatedRequests(other, session) else emptyList()
+    }
+    // Keep the selected scope stable if a live capture adds or evicts matches.
+    val showRelated = retain { related.isNotEmpty() }
+    val labels = if (showRelated) listOf("同类请求", "当前会话", "已加载记录") else listOf("当前会话", "所有内存记录")
+    var selected by retain { mutableIntStateOf(if (session.isEmpty()) labels.lastIndex else 0) }
+    val pool = when {
+        showRelated && selected == 0 -> related
+        selected == labels.lastIndex -> candidates
+        else -> session
+    }
+    val choices = remember(query, pool) {
         val filter = RecordFilter(query = query)
-        candidates.filter { (all || it.str("Session") == current) && filter.matches(it, 0) }
+        if (query.isBlank()) pool else pool.filter { filter.matches(it, 0) }
     }
     var loading by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     Page("选择记录 $slot", back) {
-        if (other != null) CompareSource(app, other, if (slot == "A") "B" else "A")
-        Gap(12)
-        Search(query, "搜索路径、域名或备注", Modifier.gutter().fillMaxWidth()) { query = it }
-        Gap(12)
-        Box(Modifier.gutter()) {
-            Segments(listOf("当前会话", "所有内存记录"), if (all) 1 else 0, 40) { all = it == 1 }
-        }
-        Note("选择一条 HTTP 记录进行本地对比。可先在历史中打开其他会话。")
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (issue.isNotEmpty()) Note(issue, true)
-        LazyColumn(Modifier.fillMaxSize()) {
+        val list = rememberLazyListState()
+        // Keep the candidates reachable in landscape and with the keyboard open.
+        LazyColumn(Modifier.fillMaxSize(), state = list) {
+            if (other != null) item { CompareSource(app, other, if (slot == "A") "B" else "A") }
+            item {
+                BoxWithConstraints(Modifier.gutter().padding(top = 12.dp)) {
+                    val search: @Composable () -> Unit = {
+                        Search(query, "搜索路径、域名或备注", Modifier.fillMaxWidth()) { query = it }
+                    }
+                    val tabs: @Composable () -> Unit = { Segments(labels, selected, 40) { selected = it } }
+                    if (maxWidth / LocalDensity.current.fontScale >= 520.dp) {
+                        HLine {
+                            Box(Modifier.weight(1f)) { search() }
+                            Box(Modifier.weight(1.2f)) { tabs() }
+                        }
+                    } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        search()
+                        tabs()
+                    }
+                }
+                if (showRelated && selected == 0)
+                    Note("同一会话、站点、方法和路径，忽略查询参数。")
+                else Note("选择一条 HTTP 记录进行本地对比。可先在历史中打开其他会话。")
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (issue.isNotEmpty()) Note(issue, true)
+            }
             if (choices.isEmpty()) item {
-                Empty(Glyph.Compare, "没有可选的记录", "需要两条不同的 HTTP 记录，等待处理的断点不参与对比。")
+                Empty(Glyph.Compare, "没有可选的记录", if (query.isNotBlank()) "请尝试其他关键词或切换范围。"
+                    else "需要两条不同的 HTTP 记录，等待处理的断点不参与对比。")
             }
             items(choices, key = { it.str("ID") }) { row ->
                 CompareSource(app, row, "") {
@@ -214,14 +267,15 @@ private fun CompareSource(app: CapApp, x: Json, slot: String, click: (() -> Unit
             HLine(space = 7) {
                 Label(x.str("Method").ifBlank { "HTTP" }, color = x.methodColor(), mono = true)
                 Label(x.str("Path").ifEmpty { x.title() }, Modifier.weight(1f), mono = true, lines = 2)
-                Label(x.clientCode().takeIf { it > 0 }?.toString() ?: "—", mono = true)
+                if (x.clientCode() > 0) StatusCode(x.clientCode()) else Label(x.str("State"), size = 12, color = Body)
             }
             Gap(3)
-            Label(
-                x.str("Origin").ifEmpty { x.title() } + "  ·  " + app.number(x) + "  ·  " +
-                    stamp(x.optLong("At"), "MM-dd HH:mm:ss"),
-                size = 12, color = Muted, lines = 2,
-            )
+            Label(x.str("Origin").ifEmpty { x.title() }, size = 12, color = Muted, lines = 1)
+            HLine(space = 6) {
+                Label(app.number(x), size = 12, color = Muted, mono = true)
+                Label(stamp(x.optLong("At"), "MM-dd HH:mm:ss.SSS"), Modifier.weight(1f), size = 12, color = Body)
+                if (x.hasTiming()) Label(x.optLong("Duration").durationLabel(), size = 12, color = Muted, mono = true)
+            }
             if (slot.isEmpty() && x.str("Comment").isNotEmpty())
                 Label(x.str("Comment"), size = 13, color = Body, lines = 1)
         }
@@ -259,7 +313,7 @@ fun Comparison(
         val after = if (reversed && parent != null) parent else x
         ComparisonTable(before, after, replay = true, reversed = reversed, detail = detail) {
             if (before != null) {
-                CompareHeader(before, after) { reversed = !reversed }
+                CompareHeader(app, before, after) { reversed = !reversed }
                 Label(if (reversed) "A 重放 · B 原记录" else "A 原记录 · B 重放", Modifier.gutter(), 12, Muted)
             } else {
                 RequestTitle(app, x)
@@ -279,12 +333,12 @@ private fun ComparisonTable(
     detail: (() -> Unit)? = null,
     heading: @Composable () -> Unit,
 ) {
-    var response by remember {
+    var response by retain {
         mutableStateOf(replay || a?.comparisonMessage(true, false) != null || b.comparisonMessage(true, false) != null)
     }
-    var part by remember { mutableStateOf(if (response) ComparePart.BODY else ComparePart.PARAMETERS) }
-    var only by remember { mutableStateOf(true) }
-    var edited by remember { mutableStateOf(false) }
+    var part by retain { mutableStateOf(if (response) ComparePart.BODY else ComparePart.PARAMETERS) }
+    var only by retain { mutableStateOf(true) }
+    var edited by retain { mutableStateOf(false) }
     val before = a?.comparisonMessage(response, edited)
     val after = b.comparisonMessage(response, edited)
     val data by key(before, after, part) {

@@ -41,6 +41,31 @@ class WorkspaceTest {
     }
 
     @Test
+    fun httpsStatusDescribesTheRecordedOutcomeAndSkipsPlainHttp() {
+        val tls = json("Protocol" to "TLS", "Host" to "api.example.test")
+        val request = json("Protocol" to "HTTPS/2", "Request" to json(), "Host" to "api.example.test")
+        var record by mutableStateOf(tls.copy().put("TLSReason", "handshake"))
+        ui.runOnUiThread {
+            ui.activity.setContent { MaterialTheme(colorScheme = theme) { HttpsResult(record) } }
+        }
+        ui.onNodeWithText("握手失败").assertHasNoClickAction()
+        ui.runOnIdle { record = tls.copy().put("TLSReason", "excluded") }
+        ui.onNodeWithText("加密透传").assertHasNoClickAction()
+        ui.runOnIdle { record = request.copy().put("ReadOnly", true) }
+        ui.onNodeWithText("旁路已还原").assertHasNoClickAction()
+        assertNull(record.passthroughHost(HttpsPolicy()))
+        ui.runOnIdle { record = request.copy().put("Source", HAR_SOURCE) }
+        ui.onNodeWithText("已导入明文").assertHasNoClickAction()
+        assertNull(record.passthroughHost(HttpsPolicy()))
+        ui.runOnIdle { record = request.copy().put("Protocol", "HTTP/1.1") }
+        ui.onNodeWithText("HTTPS 解析").assertDoesNotExist()
+        assertNull(record.passthroughHost(HttpsPolicy()))
+        assertNull(request.passthroughHost(HttpsPolicy(exclude = listOf("*.example.test"))))
+        assertNull(request.copy().put("Host", "127.0.0.1").passthroughHost(HttpsPolicy()))
+        assertNull(request.copy().put("Parent", "original").passthroughHost(HttpsPolicy()))
+    }
+
+    @Test
     fun replayCopyAndCompare() {
         val app = ui.activity.application as CapApp
         val sessionId = "replayui01"
@@ -107,6 +132,17 @@ class WorkspaceTest {
                 ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("items[1]"))
                 ui.onNodeWithText("items[1]").assertIsDisplayed()
                 assertTrue(origin.requests.contains("/items?page=2"))
+                ui.onNodeWithContentDescription("重放记录详情").performClick()
+                waitText("请求详情")
+                ui.onNodeWithText("响应").performClick()
+                waitText("与原记录对比")
+                ui.onNodeWithText("与原记录对比").performScrollTo().performClick()
+                waitText("记录对比")
+                ui.onNodeWithText("完成").performClick()
+                waitText("与原记录对比")
+                ui.onNodeWithContentDescription("更多操作").performClick()
+                ui.onNodeWithText("重放对比").performScrollTo().performClick()
+                waitText("查看原记录")
                 ui.onNodeWithText("查看原记录").performClick()
                 waitText("/items?page=1")
             } finally {
@@ -270,7 +306,7 @@ class WorkspaceTest {
     }
 
     @Test
-    fun archiveDisplaysMessagesAndMasksTrailers() {
+    fun archiveDisplaysMessagesAndOriginalTrailers() {
         val app = ui.activity.application as CapApp
         val session = "archiveprotocol01"
         val ws = json(
@@ -320,8 +356,8 @@ class WorkspaceTest {
             ui.onNodeWithContentDescription("上一条记录").performClick()
             waitText("尾部字段")
             ui.onNodeWithText("Grpc-Status").assertExists()
-            ui.onNodeWithText("never-show").assertDoesNotExist()
-            ui.onNodeWithText("••••••").assertExists()
+            ui.onNodeWithText("never-show").assertExists()
+            ui.onNodeWithText("••••••").assertDoesNotExist()
             waitText("1 · 消息")
             ui.onNodeWithText("1 · 消息").performScrollTo().assertIsDisplayed().performClick()
             waitText("pong")
