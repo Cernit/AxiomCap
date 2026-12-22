@@ -63,7 +63,7 @@ func headerMetadata(m *Message, at int64) map[string]any {
 	}
 	names := make([]string, 0, 6)
 	for k, vs := range m.Headers {
-		if maskedHeader(k) && slices.ContainsFunc(vs, func(v string) bool { return strings.TrimSpace(v) != "" }) {
+		if sensitiveHeader(k) && slices.ContainsFunc(vs, func(v string) bool { return strings.TrimSpace(v) != "" }) {
 			names = append(names, strings.ToLower(k))
 		}
 	}

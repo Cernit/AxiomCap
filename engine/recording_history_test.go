@@ -85,7 +85,7 @@ func TestHistoryReopenAnnotateAndExportBeyondMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := preview.(jsonExportReport)
-	if !p.ExceedsImportLimits || p.Count != 525 || p.Comments != 2 || p.Marks != 1 || p.Digest == "" || len(p.Preview) != 2 {
+	if !p.ExceedsImportLimits || p.Count != 525 || p.Comments != 2 || p.Marks != 1 || p.Digest == "" {
 		t.Fatal(p)
 	}
 	c.JSON.Digest = p.Digest
@@ -93,16 +93,19 @@ func TestHistoryReopenAnnotateAndExportBeyondMemory(t *testing.T) {
 	if len(got) != p.Bytes {
 		t.Fatal("preview size differs from disk export", len(got), p.Bytes)
 	}
-	for _, s := range []string{"secret-cookie", "secret-trailer", "token=private", "first step", "first comment", "last note", "aGVsbG8="} {
+	for _, s := range []string{"token=private", "first step", "first comment", "last note", "aGVsbG8="} {
 		if bytes.Contains(got, []byte(s)) {
-			t.Fatalf("masked export contains %q", s)
+			t.Fatalf("export includes unchecked field %q", s)
 		}
 	}
 	var a archiveData
 	if json.Unmarshal(got, &a) != nil || len(a.Rows) != 525 || a.Rows[0].ID != first || a.Rows[524].ID != last {
 		t.Fatal("incomplete full session export")
 	}
-	c.JSON = fileOptions{IncludeComments: true, IncludeSensitive: true, IncludeBodies: true, IncludeQuery: true}
+	if a.Rows[0].Request.Headers.Get("Cookie") != "secret-cookie" || a.Rows[524].Request.Trailers.Get("Authorization") != "secret-trailer" {
+		t.Fatal("lost headers or trailers in disk export")
+	}
+	c.JSON = fileOptions{IncludeComments: true, IncludeBodies: true, IncludeQuery: true}
 	report, err := restarted.execute(c, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -432,12 +435,12 @@ func TestPausedCaptureHistoryJSONRoundTrip(t *testing.T) {
 	}
 	c.JSON.Digest = preview.Digest
 	data := readTestJSON(t, cold, c)
-	if len(data) != preview.Bytes || bytes.Contains(data, []byte("/paused")) || bytes.Contains(data, []byte("secret-")) {
-		t.Fatal("disk export exposed a paused request or masked data")
+	if len(data) != preview.Bytes || bytes.Contains(data, []byte("/paused")) || bytes.Contains(data, []byte("secret-query")) || !bytes.Contains(data, []byte("secret-header")) {
+		t.Fatal("disk export changed headers or included paused / unchecked data")
 	}
 	imp := command{Op: "inspectJSON", Path: opt.Dir, Data: data}
 	r, err := cold.importJSON(imp)
-	if err != nil || r.Count != 2 || r.MomentCount != 1 || r.Export == nil || !r.Export.MaskedHeaders {
+	if err != nil || r.Count != 2 || r.MomentCount != 1 || r.Export == nil || r.Export.MaskedHeaders {
 		t.Fatal(r, err)
 	}
 	imp.Op, imp.JSON.importConfirmation = "importJSON", r.importConfirmation

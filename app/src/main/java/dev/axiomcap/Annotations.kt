@@ -112,7 +112,7 @@ fun AnnotationSheet(app: CapApp, x: Json, close: () -> Unit) {
             comment = it
         }
         if (count > 500) Note("备注超过 500 个字符，请精简后再保存。", true)
-        Note("标记和备注随会话保存。返回列表后可按颜色或备注筛选，导出默认不含备注。")
+        Note("标记和备注随会话保存，导出时默认包含备注。返回列表后可按颜色或备注筛选。")
     }
 }
 

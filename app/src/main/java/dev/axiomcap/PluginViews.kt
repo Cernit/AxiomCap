@@ -187,7 +187,6 @@ internal fun PluginActionPage(app: CapApp, action: PluginAction, row: Json? = nu
             if (issue.isNotEmpty()) Note(issue, true)
             output?.let { result ->
                 if (exporting) {
-                    Note("报告可能包含敏感信息，请检查后再保存。", true)
                     BodyText(result.str("Text"))
                 } else {
                     val sections = result.optJSONArray("Sections")?.objects().orEmpty()

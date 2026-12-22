@@ -84,7 +84,7 @@ internal fun InstallPreview(
             }
             if (candidate.verifiedHost.isNotEmpty()) Note("已验证订阅目录签名和安装包摘要 · " + candidate.verifiedHost)
             if (export != null) {
-                Note("原脚本会保留。插件包含脚本源码和匹配范围，请在分享前检查敏感信息。")
+                Note("原脚本会保留。插件包含脚本源码和匹配范围。")
                 InfoRow("导出插件", ".axplugin", icon = Glyph.Upload) { export("${pkg.id}-${pkg.version}.axplugin") }
             }
             PluginMetadata(pkg)
@@ -309,7 +309,7 @@ internal fun PluginSettings(app: CapApp, plugin: AppPlugin, close: () -> Unit) {
         }
     }
     sample?.let { (target, filled) ->
-        Confirm("从响应填入设置？", "将更新匹配范围和以下字段。正文可能含敏感数据，保存前请检查。其他设置保持不变。", "填入", { sample = null }, preview = {
+        Confirm("从响应填入设置？", "将更新匹配范围和以下字段，其他设置保持不变。", "填入", { sample = null }, preview = {
             Label(target.scopeTitle(), bold = true)
             Label(sampleFields.joinToString("、") { it.str("title") }, color = Body)
         }) { scope = target; values = filled }

@@ -30,7 +30,7 @@ func makeSessionFile(t *testing.T, e *Engine, c command) ([]byte, jsonExportRepo
 	return raw, preview
 }
 
-func TestJSONExportCompleteAndRedactedCopies(t *testing.T) {
+func TestJSONExportPreservesHeadersWithOrWithoutOptionalContent(t *testing.T) {
 	e := newEngine()
 	s := importSession(t, e, jsonExample(t)).Session
 	x := e.rows[e.order[1]]
@@ -45,31 +45,28 @@ func TestJSONExportCompleteAndRedactedCopies(t *testing.T) {
 	before, _ := e.exportSource(command{Session: s}, fileOptions{})
 	original := encodeSession(t, before)
 	raw, report := makeSessionFile(t, e, command{Session: s})
-	if report.Count != 7 || report.Marks != 2 || report.Comments != 1 || report.Partial != 7 || len(report.Preview) != 3 {
-		t.Fatal("wrong redaction preview", report)
+	if report.Count != 7 || report.Marks != 2 || report.Comments != 1 || report.Partial != 7 {
+		t.Fatal("wrong export summary", report)
 	}
-	for _, line := range report.Preview {
-		if !strings.Contains(line, "••••••") || strings.Contains(line, "secret") {
-			t.Fatal("credential leaked in preview")
-		}
-	}
-	for _, omitted := range []string{"secret", "c2VjcmV0Nw==", "run=before", "查看库存", "改写前 Lime", "192.0.2.42", `"Messages":`} {
+	for _, omitted := range []string{"MaskedHeaders", "secret6", "c2VjcmV0Nw==", "run=before", "查看库存", "改写前 Lime", "192.0.2.42", `"Messages":`} {
 		if bytes.Contains(raw, []byte(omitted)) {
-			t.Errorf("redacted copy contains %q", omitted)
+			t.Errorf("copy contains unchecked field %q", omitted)
 		}
 	}
 	if !bytes.Contains(raw, []byte("https://shop.example.test/items")) {
-		t.Fatal("redacted unrelated redirect")
+		t.Fatal("lost unrelated redirect")
 	}
 	cold := newEngine()
 	replay := importSession(t, cold, raw)
 	restored := cold.rows[cold.order[1]]
-	if replay.Export == nil || !replay.Export.MaskedHeaders || replay.Export.IncludeBodies || replay.Partial != 7 ||
-		len(restored.Request.Headers["Cookie"]) != 2 || restored.Sent.Body != nil || !restored.Sent.Partial ||
-		restored.Delivered.Trailers.Get("X-Api-Key") != "••••••" || !restored.ReadOnly || len(replay.Moments) != 0 {
-		t.Fatal("redacted content came back on import")
+	if replay.Export == nil || replay.Export.MaskedHeaders || replay.Export.IncludeBodies || replay.Partial != 7 ||
+		!slices.Equal(restored.Request.Headers["Cookie"], []string{"secret1", "secret2"}) ||
+		restored.Request.Headers.Get("Referer") != "https://shop.example.test/?secret3" || !strings.Contains(restored.Request.URL, "secret4@") ||
+		restored.Sent.Headers.Get("X-Csrf-Token") != "secret8" || restored.Sent.Body != nil || !restored.Sent.Partial ||
+		restored.Delivered.Trailers.Get("X-Api-Key") != "secret5" || !restored.ReadOnly || len(replay.Moments) != 0 {
+		t.Fatal("unexpected content after import")
 	}
-	full := fileOptions{IncludeQuery: true, IncludeComments: true, IncludeSensitive: true, IncludeBodies: true}
+	full := fileOptions{IncludeQuery: true, IncludeComments: true, IncludeBodies: true}
 	for _, row := range before.Rows {
 		full.IDs = append(full.IDs, row.ID)
 	}
@@ -161,5 +158,19 @@ func TestJSONConnectionOnlySessionPreservesMQTT(t *testing.T) {
 		} else if report.Messages != 0 || len(row.Messages) != 0 {
 			t.Fatal("unchecked messages exported")
 		}
+	}
+}
+
+func TestLegacyJSONReportsMissingHeaderValues(t *testing.T) {
+	var file sessionFile
+	if err := json.Unmarshal(jsonExample(t), &file); err != nil {
+		t.Fatal(err)
+	}
+	file.Export.MaskedHeaders = true
+	file.Rows[1].Request.Headers.Set("Cookie", "••••••")
+	engine := newEngine()
+	report := importSession(t, engine, encodeSession(t, file))
+	if !report.Export.MaskedHeaders || engine.rows[engine.order[1]].Request.Headers.Get("Cookie") != "••••••" {
+		t.Fatal("legacy metadata or stored value lost")
 	}
 }

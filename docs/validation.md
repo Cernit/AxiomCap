@@ -2,6 +2,15 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## 正文导出与字段原值
+
+2026-12-22。Android 12 和 Android 17 ARM64 模拟器各通过 25 项专项测试。以下结果取代早期版本中关于导出遮盖和搜索跳过头部值的描述。
+
+- [正文导出与搜索](../app/src/androidTest/java/dev/axiomcap/AnalysisTest.kt)用临时文件模拟系统选择器返回的保存位置。分别点一次「导出正文」，逐字节核对请求、响应和仅保存前 2 B 的响应。另测 Cookie 原值搜索、定位到响应头和完整复制。
+- [HAR](../engine/har_test.go) 和 [JSON](../engine/json_export_test.go) 验证头部原值、重定向地址、正文选项和重新导入。JSON 还验证尾部字段、多个报文版本和旧文件标记。[磁盘导出](../engine/recording_history_test.go)覆盖超出内存上限的会话。
+- 脚本和插件仍按原权限处理头部。引擎通过 `go vet` 和全量竞态测试。主应用通过 5 项 JVM 单测、Debug 和 AndroidTest 构建。Debug Lint 仅提示 Gradle 有新版。
+- 调整默认勾选项后，在 Android 12 模拟器上通过 15 项导出相关测试。[导出面板测试](../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt)直接以默认选项保存商城 HAR 和 JSON 文件，核对请求 URL 查询串、请求和响应正文及备注。
+
 ## 历史与包详情交互
 
 2026-12-22。按[历史与包详情交互改进](design/HISTORY-DETAIL.md)验证。样例来自内置商城 HAR、本地测试服务和构造的头部字段。保留分析页现有布局和入口。

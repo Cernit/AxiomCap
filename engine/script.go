@@ -100,13 +100,21 @@ type scriptMessage struct {
 	Body    *string     `json:"body"`
 }
 
+func sensitiveHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "x-auth-token":
+		return true
+	}
+	return false
+}
+
 func privateScriptHeader(key string) bool {
 	switch strings.ToLower(key) {
 	case "host", "connection", "proxy-connection", "transfer-encoding", "content-length",
 		"content-encoding", "keep-alive", "proxy-authenticate", "te", "trailer", "upgrade", "expect":
 		return true
 	}
-	return maskedHeader(key)
+	return sensitiveHeader(key)
 }
 
 func exposeMessage(m *Message) scriptMessage {

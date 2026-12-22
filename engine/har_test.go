@@ -84,19 +84,22 @@ func TestHAROfflineImportAndRoundTrip(t *testing.T) {
 		t.Fatalf("search: %v %v", r, err)
 	}
 	b, r := makeHAR(t, e, command{Session: report.Session})
-	if r.Count != 6 || r.OmittedBodies != 7 || len(r.Preview) != 2 {
+	if r.Count != 6 || r.OmittedBodies != 7 {
 		t.Fatalf("preview: %+v", r)
 	}
-	for _, secret := range []string{"page=1", "demo-only", "sample-only", "Lime", "第一次库存记录", "qty="} {
-		if bytes.Contains(b, []byte(secret)) {
-			t.Errorf("default HAR exposed %q", secret)
+	for _, omitted := range []string{"page=1", "Lime", "第一次库存记录", "qty="} {
+		if bytes.Contains(b, []byte(omitted)) {
+			t.Errorf("HAR contains unchecked field %q", omitted)
 		}
+	}
+	if !bytes.Contains(b, []byte("demo-only")) || !bytes.Contains(b, []byte("sample-only")) {
+		t.Fatal("missing cookie headers")
 	}
 	reduced := commitHAR(t, newEngine(), b)
 	if reduced.Partial != 6 || reduced.Comments != 0 {
 		t.Fatalf("missing content: %+v", reduced)
 	}
-	opts := fileOptions{IncludeSensitive: true, IncludeQuery: true, IncludeBodies: true, IncludeComments: true}
+	opts := fileOptions{IncludeQuery: true, IncludeBodies: true, IncludeComments: true}
 	raw, _ := makeHAR(t, e, command{Session: report.Session, HAR: opts})
 	again := newEngine()
 	imported := commitHAR(t, again, raw)
@@ -113,7 +116,7 @@ func TestHAROfflineImportAndRoundTrip(t *testing.T) {
 		}
 	}
 	if copyRows[0].Request.Headers.Get("Cookie") != "example=demo-only" {
-		t.Fatal("missing opted-in header")
+		t.Fatal("missing cookie header")
 	}
 	archive := t.TempDir()
 	if err := e.importRows(archive, rows, nil, nil); err != nil {
@@ -128,7 +131,7 @@ func TestHAROfflineImportAndRoundTrip(t *testing.T) {
 	}
 }
 
-func TestHARVersionSelectionPrivacyAndContent(t *testing.T) {
+func TestHARVersionSelectionHeadersAndContent(t *testing.T) {
 	e := newEngine()
 	x := e.record(flow{Protocol: "HTTPS/2"}, "s")
 	x.Method = "POST"
@@ -142,12 +145,13 @@ func TestHARVersionSelectionPrivacyAndContent(t *testing.T) {
 	x.Duration, x.WaitMs, x.PreparationMs, x.UpstreamMs = 200, 1600, 10, 125
 	e.put(x)
 	e.put(e.record(flow{Protocol: "DNS"}, "s"))
-	private, meta := makeHAR(t, e, command{Session: "s"})
-	if bytes.Contains(private, []byte("secret")) || meta.Skipped != 1 || meta.Count != 1 {
-		t.Fatalf("unsafe copy: %s", private)
+	summary, meta := makeHAR(t, e, command{Session: "s"})
+	if bytes.Contains(summary, []byte("x=secret")) || !bytes.Contains(summary, []byte("/path?token=secret")) ||
+		!bytes.Contains(summary, []byte("?ref=secret")) || meta.Skipped != 1 || meta.Count != 1 {
+		t.Fatalf("wrong export scope: %s", summary)
 	}
 	raw, _ := makeHAR(t, e, command{Session: "s", HAR: fileOptions{IDs: []string{x.ID}, IncludeBodies: true, IncludeQuery: true}})
-	if !bytes.Contains(raw, []byte(`"encoding":"base64"`)) || bytes.Contains(raw, []byte("user-secret")) ||
+	if !bytes.Contains(raw, []byte(`"encoding":"base64"`)) || !bytes.Contains(raw, []byte("user-secret")) ||
 		bytes.Contains(raw, []byte("trailer-secret")) {
 		t.Fatalf("binary response %s", raw)
 	}
@@ -163,18 +167,20 @@ func TestHARVersionSelectionPrivacyAndContent(t *testing.T) {
 	round := newEngine()
 	report := commitHAR(t, round, raw)
 	rows, _ := round.testRows(command{Session: report.Session})
-	if !bytes.Equal(rows[0].Response.Body, []byte{0x00, 0xff}) || strings.Join(rows[0].Request.Headers.Values("X-Tag"), ",") != "a,b" {
+	if rows[0].Request.URL != "https://u:user-secret@api.example.test/a?x=secret&x=%2B&flag" || !rows[0].ReadOnly || rows[0].CanReplay ||
+		rows[0].Request.Headers.Get("Authorization") != "secret" || rows[0].Response.Headers.Get("Set-Cookie") != "secret=v" ||
+		!bytes.Equal(rows[0].Response.Body, []byte{0x00, 0xff}) || strings.Join(rows[0].Request.Headers.Values("X-Tag"), ",") != "a,b" {
 		t.Fatal("data lost")
 	}
 	actual, r := makeHAR(t, e, command{Session: "s", HAR: fileOptions{IncludeBodies: true, Actual: true}})
-	if r.OmittedBodies != 1 || bytes.Contains(actual, []byte("secret")) {
+	if r.OmittedBodies != 1 || bytes.Contains(actual, []byte("user-secret")) {
 		t.Fatalf("actual: %s", actual)
 	}
 	report = commitHAR(t, round, actual)
 	rows, _ = round.testRows(command{Session: report.Session})
 	got := rows[0]
 	if got.Method != "PUT" || !got.Request.Partial || got.Code != 201 || got.Path != "/edited" || got.WaitMs != 1600 ||
-		got.Response.Headers.Get("Content-Encoding") != "gzip" || !got.Response.Decoded ||
+		got.Response.Headers.Get("X-Api-Key") != "secret" || got.Response.Headers.Get("Content-Encoding") != "gzip" || !got.Response.Decoded ||
 		string(got.Response.Body) != `{"value":"decoded"}` || bodyPreview(got.Response).Notice != "" {
 		t.Fatalf("invalid decoded exchange: %+v", got)
 	}
@@ -187,7 +193,7 @@ func TestHARVersionSelectionPrivacyAndContent(t *testing.T) {
 	}
 }
 
-func TestHARWarnsWhenOptedInTextRepeatsMaskedHeaders(t *testing.T) {
+func TestHARPreservesHeadersAndRepeatedText(t *testing.T) {
 	e := newEngine()
 	x := e.record(flow{Protocol: "HTTP/1.1"}, "s")
 	x.Method = "GET"
@@ -200,21 +206,26 @@ func TestHARWarnsWhenOptedInTextRepeatsMaskedHeaders(t *testing.T) {
 	}
 	x.Response = &Message{Code: 200, Headers: http.Header{"Content-Encoding": {"gzip"}}, Body: compressed}
 	e.put(x)
-	omitted, r := makeHAR(t, e, command{Session: "s"})
-	if r.Echoed != 0 || bytes.Contains(omitted, []byte("local-only")) {
-		t.Fatal("default export contains a header value")
-	}
-	raw, r := makeHAR(t, e, command{Session: "s", HAR: fileOptions{IncludeBodies: true}})
-	if r.Echoed != 1 || !bytes.Contains(raw, []byte("session=local-only")) || strings.Contains(strings.Join(r.Preview, ""), "local-only") {
-		t.Fatal("expected a single warning without showing the value")
-	}
-	_, r = makeHAR(t, e, command{Session: "s", HAR: fileOptions{IncludeBodies: true, IncludeSensitive: true}})
-	if r.Echoed != 0 {
-		t.Fatal("warning for unmasked header")
+	for _, include := range []bool{false, true} {
+		data, report := makeHAR(t, e, command{Session: "s", HAR: fileOptions{IncludeBodies: include}})
+		if bytes.Contains(encodeSession(t, report), []byte("local-only")) {
+			t.Fatal("unexpected header sample in export summary")
+		}
+		round := newEngine()
+		imported := commitHAR(t, round, data)
+		rows, _ := round.testRows(command{Session: imported.Session})
+		var wantBody []byte
+		if include {
+			wantBody = body
+		}
+		if rows[0].Request.Headers.Get("Cookie") != "session=local-only" || rows[0].Request.Headers.Get("Authorization") != "Bearer local-only" ||
+			!bytes.Equal(rows[0].Response.Body, wantBody) {
+			t.Fatal("unexpected header or body after import")
+		}
 	}
 }
 
-func TestHARQueryOptInDoesNotRevealCredentials(t *testing.T) {
+func TestHARPreservesTokenAndRedirectHeaders(t *testing.T) {
 	e := newEngine()
 	x := e.record(flow{Protocol: "HTTPS/2"}, "s")
 	x.Method = "GET"
@@ -227,8 +238,17 @@ func TestHARQueryOptInDoesNotRevealCredentials(t *testing.T) {
 	}}
 	e.put(x)
 	data, _ := makeHAR(t, e, command{Session: "s", HAR: fileOptions{IncludeQuery: true}})
-	if bytes.Contains(data, []byte("private")) || !bytes.Contains(data, []byte("?p=2")) {
-		t.Fatalf("unexpected header masking: %s", data)
+	round := newEngine()
+	imported := commitHAR(t, round, data)
+	rows, _ := round.testRows(command{Session: imported.Session})
+	if rows[0].Request.URL != x.Request.URL || rows[0].Request.Headers.Get("Referer") != x.Request.Headers.Get("Referer") ||
+		rows[0].Response.Headers.Get("Location") != x.Response.Headers.Get("Location") || rows[0].Response.Headers.Get("X-Api-Token") != "private" {
+		t.Fatalf("changed request or redirect: %s", data)
+	}
+	for _, name := range []string{"X-Csrf-Token", "X-Access-Token", "Api-Key"} {
+		if rows[0].Request.Headers.Get(name) != "private" {
+			t.Fatalf("changed %s header", name)
+		}
 	}
 }
 
@@ -386,7 +406,7 @@ func TestHARStructuredFormAndInvalidResponseRemainDistinct(t *testing.T) {
 		t.Fatal("accepted embedded line break")
 	}
 	entry.Response.Headers = nil
-	for _, url := range []string{"http://host:0/", "https://host:99999/", "http://user:pass@example.test/", "http://host:/"} {
+	for _, url := range []string{"http://host:0/", "https://host:99999/", "http://host:/"} {
 		entry.Request.URL = url
 		if _, ok := entry.asExchange("s"); ok {
 			t.Fatalf("accepted invalid authority in %q", url)

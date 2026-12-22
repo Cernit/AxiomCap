@@ -258,7 +258,6 @@ private fun RecordingBodyActions(
     app: CapApp, saved: SavedBody, size: Long, read: () -> Unit,
 ) {
     val (session, index, side, stored) = saved
-    var confirm by remember { mutableStateOf(false) }
     var writing by remember { mutableStateOf(false) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
@@ -274,23 +273,22 @@ private fun RecordingBodyActions(
             }
         }
     }
-    val title = if (side == "req") "请求正文" else "响应正文"
-    val hint = if (stored < size) {
-        // Rounding to KiB must not make a truncated body look complete.
-        val exact = bytes(size) == bytes(stored.toLong())
-        fun length(n: Long) = if (exact) "$n B" else bytes(n)
-        "${title}共 ${length(size)}，仅保存前 ${length(stored.toLong())}"
-    } else "${title}共 ${bytes(stored.toLong())}"
-    if (!writing) Link("导出正文", Active, Glyph.Share) { confirm = true }
-    else Label("写入中", color = Muted)
+    if (writing) Label("写入中", color = Muted)
+    else Link("导出正文", Active, Glyph.Share) {
+        export.launch("axiom-${index.str("ID").take(8)}-$side.bin")
+    }
     if (stored < size || stored > chunkSize) {
+        val title = if (side == "req") "请求正文" else "响应正文"
+        val hint = if (stored < size) {
+            // Rounding to KiB must not make a truncated body look complete.
+            val exact = bytes(size) == bytes(stored.toLong())
+            fun length(n: Long) = if (exact) "$n B" else bytes(n)
+            "${title}共 ${length(size)}，仅保存前 ${length(stored.toLong())}"
+        } else "${title}共 ${bytes(stored.toLong())}"
         HLine(Modifier.fillMaxWidth(), 4) {
             Label(hint, Modifier.weight(1f), size = 13, color = if (stored < size) Gold else Muted)
             if (stored > chunkSize) Link("分段查看", Active, click = read)
         }
-    }
-    if (confirm) Confirm("导出未脱敏正文？", "$hint。将写出原始字节，可能包含凭据或个人信息。请妥善保管导出的文件。", "选择位置", { confirm = false }) {
-        export.launch("axiom-${index.str("ID").take(8)}-$side.bin")
     }
 }
 

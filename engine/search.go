@@ -127,14 +127,6 @@ func excerpt(id, area string, tab int, text string, loc []int) *searchHit {
 	return &searchHit{ID: id, Area: area, Before: before, Match: take(match, 64), After: take(after, 48), Tab: tab}
 }
 
-func maskedHeader(name string) bool {
-	switch strings.ToLower(name) {
-	case "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "x-auth-token":
-		return true
-	}
-	return false
-}
-
 func findInExchange(x Exchange, scope string, pattern *regexp.Regexp, tags []string) *searchHit {
 	var hit *searchHit
 	find := func(area string, tab int, s string) bool {
@@ -195,10 +187,6 @@ func findInExchange(x Exchange, scope string, pattern *regexp.Regexp, tags []str
 		if m == nil || scope != "all" && scope != part.side && scope != "headers" && scope != part.side+"Body" {
 			continue
 		}
-		// An unparsed offline fragment could itself contain raw credential headers.
-		if x.Source == "离线明文" && x.Method == "" {
-			continue
-		}
 		if scope == "all" || scope == part.side {
 			if find(part.label+"地址", part.tab, m.URL) || find(part.label+"方法", part.tab, m.Method) ||
 				m.Code != 0 && find(part.label+"状态", part.tab, strconv.Itoa(m.Code)) {
@@ -215,13 +203,6 @@ func findInExchange(x Exchange, scope string, pattern *regexp.Regexp, tags []str
 				slices.Sort(keys)
 				for _, k := range keys {
 					area := part.label + []string{"头", "尾部字段"}[i]
-					if maskedHeader(k) {
-						if find(area, part.tab, k+": ••••••") {
-							hit.Version, hit.Field = part.version, "headers"
-							return hit
-						}
-						continue
-					}
 					for _, value := range fields[k] {
 						if find(area, part.tab, k+": "+value) {
 							hit.Version, hit.Field = part.version, "headers"

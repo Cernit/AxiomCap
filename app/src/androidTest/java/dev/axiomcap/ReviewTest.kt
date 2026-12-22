@@ -610,21 +610,20 @@ class ReviewTest {
         }
     }
 
-    @Test fun harExportWarnsAboutEchoesWithoutShowingSecretInPreview() {
+    @Test fun harExportSummaryOmitsHeaderSamplesAndEchoWarnings() {
         val secret = "sample=only-for-this-test"
         val echo = record(4, "/cookies").put("Response", message("""{"cookie":"$secret"}""").put("Code", 200))
         echo.getJSONObject("Request").getJSONObject("Headers").put("Cookie", JSONArray().put(secret))
         seed(echo)
         ui.onNodeWithContentDescription("导出").performClick()
         waitText("4 条 HTTP 记录", true)
-        val warning = "有 1 条记录的正文包含已遮盖的头部原值"
-        ui.onNodeWithText(warning, substring = true).assertDoesNotExist()
-        ui.onNodeWithContentDescription("包含正文").assertIsOff().performClick()
-        waitText(warning, true)
+        ui.onNodeWithContentDescription("包含正文").assertIsOn()
+        ui.onNodeWithText("选择保存位置").assertIsEnabled()
         ui.onNodeWithText(secret, substring = true).assertDoesNotExist()
-        ui.onNodeWithContentDescription("包含正文").assertIsOn().performClick()
-        waitText("4 条 HTTP 记录", true)
-        ui.onNodeWithText(warning, substring = true).assertDoesNotExist()
+        ui.onNodeWithText("已遮盖", substring = true).assertDoesNotExist()
+        val report = Bridge.invoke("previewHAR", "Session" to session, "HAR" to json("IncludeBodies" to true))
+        assertFalse(report.has("Preview"))
+        assertFalse(report.has("Echoed"))
     }
 
     @Test fun harPreviewAndExportStayBoundToSelectionAndSettings() {
@@ -634,10 +633,10 @@ class ReviewTest {
         ui.onNodeWithContentDescription("导出").performClick()
         waitText("已选记录 · 1 条")
         waitText("1 条 HTTP 记录", true)
-        ui.onNodeWithContentDescription("遮盖 HAR 敏感头").assertIsOn()
-        ui.onNodeWithContentDescription("包含查询串").assertIsOff().performClick()
-        ui.onNodeWithContentDescription("包含正文").assertIsOff().performClick()
-        ui.onNodeWithContentDescription("包含备注").assertIsOff()
+        ui.onNodeWithContentDescription("遮盖 HAR 敏感头").assertDoesNotExist()
+        ui.onNodeWithContentDescription("包含请求 URL 查询串").assertIsOn()
+        ui.onNodeWithContentDescription("包含正文").assertIsOn()
+        ui.onNodeWithContentDescription("包含备注").assertIsOn().performClick().assertIsOff()
         waitText("1 条 HTTP 记录", true)
         tap("取消")
         val selection = JSONArray(app.filteredRows.map { it.str("ID") })

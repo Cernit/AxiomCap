@@ -168,23 +168,17 @@ private fun ImportPreview(format: SessionFormat, report: Json, sample: Boolean) 
         val sharing = report.optJSONObject("Export")
         if (sharing != null) {
             val missing = buildList {
-                if (!sharing.optBoolean("IncludeQuery")) add("查询串")
+                if (sharing.optBoolean("MaskedHeaders")) add("部分头部原值")
+                if (!sharing.optBoolean("IncludeQuery")) add("请求 URL 查询串")
                 if (!sharing.optBoolean("IncludeBodies")) add("正文、DNS 和长连接消息")
                 if (!sharing.optBoolean("IncludeComments")) add("备注和时间标记")
             }
-            val masked = sharing.optBoolean("MaskedHeaders")
-            if (missing.isNotEmpty() || masked) {
-                val changes = buildList {
-                    if (masked) add("遮盖常见敏感头")
-                    if (missing.isNotEmpty()) add("省略${missing.joinToString("、")}")
-                }
-                Note("导出时已${changes.joinToString("，")}，导入后无法恢复原值。")
-            }
+            if (missing.isNotEmpty()) Note("文件未包含${missing.joinToString("、")}。")
         }
     }
     if (report.optInt("Partial") > 0) Note("有 ${report.optInt("Partial")} 条记录内容不完整。", true)
     Notice(if (sample) "仅导入内置示例。确认后会自动保存为本机只读会话。"
-        else "确认后会自动保存为本机只读会话，不会发送请求或覆盖原会话。文件可能包含敏感信息。")
+        else "确认后会自动保存为本机只读会话，不会发送请求或覆盖原会话。")
 }
 
 // Single reconstructed exchanges have no session metadata or file preview.

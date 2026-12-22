@@ -203,9 +203,10 @@ class WorkspaceRedesignTest {
         label("7 条记录")
         tab(".axcap").assertIsSelected()
         tab(".json").performClick().assertIsSelected()
-        icon("包含正文").assertIsOff()
-        icon("包含备注").assertIsOff()
-        icon("遮盖敏感头").assertIsOn()
+        icon("包含正文").assertIsOn()
+        icon("包含备注").assertIsOn()
+        icon("包含请求 URL 查询串").assertIsOn()
+        ui.onNodeWithContentDescription("遮盖敏感头").assertDoesNotExist()
         label("包含备注和时间标记")
         tab("HAR 1.2").performClick()
         waitFor(hasText("6 条 HTTP 记录 · 跳过 1 条", substring = true))
@@ -375,6 +376,37 @@ class WorkspaceRedesignTest {
         }
     }
 
+    @Test fun exportIncludesBodiesAndCommentsByDefaultInBothFormats() {
+        sample()
+        fun save(mime: String): Json {
+            val data = captureDocument(mime) { target ->
+                waitFor(hasText("选择保存位置") and isEnabled()).performClick()
+                ui.waitUntil(8000) {
+                    target.length() > 0 && ui.onAllNodesWithText("重新预览").fetchSemanticsNodes().isEmpty()
+                }
+            }
+            return Json(String(data))
+        }
+
+        icon("导出").performClick()
+        tab("HAR 1.2").assertIsSelected()
+        val entries = save("application/har+json").getJSONObject("log").getJSONArray("entries").objects()
+        val first = entries.single { it.str("comment") == "第一次库存记录" }
+        assertTrue(first.getJSONObject("request").str("url").contains("?page=1"))
+        assertTrue(first.getJSONObject("response").getJSONObject("content").str("text").contains("Lime"))
+        val post = entries.single { it.getJSONObject("request").str("method") == "POST" }
+        assertEquals("item=Lime&qty=2", post.getJSONObject("request").getJSONObject("postData").str("text"))
+
+        icon("导出").performClick()
+        tab("JSON").performClick()
+        label("6 条记录")
+        val rows = save("application/vnd.axiomcap.session+json").getJSONArray("Rows").objects()
+        val original = rows.single { it.str("Comment") == "第一次库存记录" }
+        assertTrue(original.getJSONObject("Request").str("URL").contains("?page=1"))
+        assertTrue(original.getJSONObject("Response").body().decodeToString().contains("Lime"))
+        assertEquals("item=Lime&qty=2", rows.single { it.str("Method") == "POST" }.getJSONObject("Request").body().decodeToString())
+    }
+
     @Test fun inlineBodySearchAndExportShareTheFilteredSelection() {
         sample()
         icon("搜索当前会话记录").performTextReplacement("try again")
@@ -461,8 +493,8 @@ class WorkspaceRedesignTest {
 
     @Test fun jsonCopyCannotExposeOtherRowsOrUncheckedFields() {
         fun payload() = json("URL" to "https://test.invalid/data?token=secret",
-            "Headers" to json("Cookie" to JSONArray().put("secret")),
-            "Trailers" to json("x-api-key" to JSONArray().put("secret")), "Body" to "c2VjcmV0")
+            "Headers" to json("Cookie" to JSONArray().put("cookie-value")),
+            "Trailers" to json("x-api-key" to JSONArray().put("key-value")), "Body" to "c2VjcmV0")
         val row = json("ID" to "selected", "Session" to "s", "Protocol" to "HTTPS/2",
             "Path" to "/data?token=secret", "Comment" to "secret",
             "Request" to payload(), "Sent" to payload(), "Response" to payload(), "Delivered" to payload(),
@@ -470,7 +502,8 @@ class WorkspaceRedesignTest {
         val other = json("ID" to "other", "Session" to "s", "Protocol" to "DNS", "Host" to "secret")
         val source = json("Version" to 1, "Rows" to JSONArray().put(row).put(other),
             "Moments" to JSONArray().put(json("Label" to "secret"))).toString().toByteArray()
-        val copy = exportCopy(source, true, selectedIds = listOf("selected"), includeQuery = false, includeBodies = false)
+        val copy = exportCopy(source, selectedIds = listOf("selected"),
+            includeQuery = false, includeBodies = false, includeComments = false)
         assertEquals(1, copy.count)
         assertFalse(String(copy.data).contains("secret"))
         assertFalse(String(copy.data).contains("c2VjcmV0"))
@@ -479,13 +512,15 @@ class WorkspaceRedesignTest {
         for (part in listOf("Request", "Sent", "Response", "Delivered")) {
             val message = selected.getJSONObject(part)
             assertEquals("https://test.invalid/data", message.str("URL"))
+            assertEquals("cookie-value", message.getJSONObject("Headers").getJSONArray("Cookie").getString(0))
+            assertEquals("key-value", message.getJSONObject("Trailers").getJSONArray("x-api-key").getString(0))
             assertTrue(message.optBoolean("Partial"))
             assertTrue(message.isNull("Body"))
         }
         assertTrue(String(source).contains("secret"))
         assertThrows(IllegalStateException::class.java) {
-            exportCopy(source, true, selectedIds = listOf("selected", "evicted"))
+            exportCopy(source, selectedIds = listOf("selected", "evicted"))
         }
-        assertThrows(IllegalStateException::class.java) { exportCopy(source, true, selectedIds = emptyList()) }
+        assertThrows(IllegalStateException::class.java) { exportCopy(source, selectedIds = emptyList()) }
     }
 }

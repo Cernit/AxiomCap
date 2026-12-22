@@ -110,10 +110,12 @@ class AnalysisTest {
     }
 
     @Test
-    fun searchFiltersMaskedHeadersAndNavigatesInDisplayOrder() {
+    fun searchIncludesHeaderValuesAndNavigatesInDisplayOrder() {
         seed()
-        assertTrue(TextQuery("private-cookie", "headers").search(session).hits.isEmpty())
-        assertTrue(TextQuery("cookie-value").search(session).hits.isEmpty())
+        val cookieHits = TextQuery("private-cookie", "headers").search(session).hits
+        assertEquals(3, cookieHits.size)
+        assertTrue(cookieHits.values.all { it.version == "Request" && it.match == "private-cookie" })
+        assertEquals(3, TextQuery("cookie-value").search(session).hits.size)
         assertEquals(3, TextQuery("q=old+value", "requestBody").search(session).hits.size)
         assertEquals(0, TextQuery("OAK", "responseBody", caseSensitive = true).search(session).hits.size)
         ui.onNodeWithContentDescription("全文搜索").performClick()
@@ -159,7 +161,7 @@ class AnalysisTest {
         waitText("needle frame")
         ui.onNodeWithText("needle frame").assertIsDisplayed()
         ui.onNodeWithContentDescription("返回").performClick()
-        sync { app.filter = RecordFilter(text = TextQuery("Set-Cookie", "headers").search(session)) }
+        sync { app.filter = RecordFilter(text = TextQuery("cookie-value", "headers").search(session)) }
         tap(pathB)
         waitText("Set-Cookie")
         ui.onNodeWithText("响应").assertIsSelected()
@@ -188,6 +190,7 @@ class AnalysisTest {
         ui.onNodeWithContentDescription("复制 Cookie").performScrollTo().performClick()
         val clipboard = ui.activity.getSystemService(ClipboardManager::class.java)
         ui.waitUntil(3000) { clipboard.primaryClip?.getItemAt(0)?.text?.toString() == cookie }
+        assertFalse(clipboard.primaryClipDescription?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
         ui.onNodeWithContentDescription("展开 Cookie").performScrollTo().performClick()
         ui.onNodeWithText(cookie).assertExists()
         ui.onNodeWithContentDescription("展开 Authorization").assertExists()
@@ -241,9 +244,6 @@ class AnalysisTest {
             tap(pathB)
             waitText("导出正文")
             ui.onNodeWithText("已留存", substring = true).assertDoesNotExist()
-            tap("导出正文")
-            waitText("响应正文共", true)
-            tap("取消")
             tap("概览")
             ui.onNodeWithText("解析成功").performScrollTo().assertHasNoClickAction()
             ui.onNodeWithText("HTTPS 解析范围").assertDoesNotExist()
@@ -396,6 +396,15 @@ class AnalysisTest {
     }
 
     @Test
+    fun singleTapExportsOriginalResponseAndRequestBytes() {
+        seed(persist = true)
+        tap(pathB)
+        exportBodyAndCheck("""{"items":["oak","pine"]}""")
+        tap("请求")
+        exportBodyAndCheck("q=old+value&q=%2B&flag&empty=")
+    }
+
+    @Test
     fun partialResponseExplainsTheSavedLengthBeforeExport() {
         val path = "/partial-response"
         val record = row(4, path, "{}").put("Partial", true).put("Size", 128)
@@ -408,10 +417,16 @@ class AnalysisTest {
         ui.onNodeWithText("预览 2 / 128 B", substring = true).assertExists()
         ui.onNodeWithText("正文不完整，已取得", substring = true).assertDoesNotExist()
         ui.onNodeWithText("已留存", substring = true).assertDoesNotExist()
-        tap("导出正文")
-        waitText("导出未脱敏正文？")
-        ui.onNodeWithText("$length。", substring = true).assertExists()
-        tap("取消")
+        exportBodyAndCheck("{}")
+    }
+
+    private fun exportBodyAndCheck(expected: String) {
+        val bytes = expected.toByteArray()
+        val actual = captureDocument("application/octet-stream") { target ->
+            tap("导出正文")
+            ui.waitUntil(5000) { target.length() == bytes.size.toLong() }
+        }
+        assertArrayEquals(bytes, actual)
     }
 
     @Test
@@ -483,11 +498,11 @@ class AnalysisTest {
         val saved = app.saved.first { it.session == session }
         assertTrue(Session(session, emptyList(), saved, false).annotated)
         val source = Bridge.bytes("archive", "Session" to session)
-        val masked = exportCopy(source, true)
-        assertEquals(1, masked.comments)
-        assertFalse(String(masked.data).contains("蓝色样本"))
-        assertFalse(String(masked.data).contains("private-cookie"))
-        assertTrue(String(exportCopy(source, true, true).data).contains("蓝色样本"))
+        val copy = exportCopy(source)
+        assertEquals(1, copy.comments)
+        assertTrue(String(copy.data).contains("蓝色样本"))
+        assertTrue(String(copy.data).contains("private-cookie"))
+        assertFalse(String(exportCopy(source, includeComments = false).data).contains("蓝色样本"))
         assertTrue(String(source).contains("private-cookie"))
         Bridge.invoke("delete", "Session" to session)
         sync { app.refresh(); app.loadSession(session) }

@@ -4,17 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"strings"
 )
 
 // Both formats take an explicit selection or a complete session. A missing
 // selection is distinct from an empty list. Never widen a stale selection.
 type fileOptions struct {
 	importConfirmation
-	IDs                                                            []string
-	IncludeSensitive, IncludeQuery, IncludeBodies, IncludeComments bool
-	Actual                                                         bool // HAR can carry only one version of an exchange.
-	OmitMoments                                                    bool // A view with only part of a saved session loaded.
+	IDs                            []string
+	IncludeQuery                   bool // Request URL and path only. Headers are always preserved.
+	IncludeBodies, IncludeComments bool
+	Actual                         bool // HAR can carry only one version of an exchange.
+	OmitMoments                    bool // A view with only part of a saved session loaded.
 }
 
 // Path can refer to a legacy single-file archive or to the directory
@@ -80,26 +80,4 @@ func (e *Engine) exportSource(cmd command, options fileOptions) (archiveData, er
 		a.Moments = nil
 	}
 	return a, nil
-}
-
-// Redirects and referrers can repeat a query or credentials. Opting in to
-// query strings alone must not expose authentication data.
-func (o fileOptions) shareHeader(key, value string) (string, bool) {
-	name := strings.ToLower(key)
-	switch name {
-	case "location", "content-location", "referer", "refresh", "link":
-		if !o.IncludeQuery && strings.ContainsAny(value, "?#") || !o.IncludeSensitive && strings.Contains(value, "@") {
-			return "••••••", false
-		}
-		return value, false
-	case "x-csrf-token", "x-xsrf-token", "x-access-token", "x-api-token", "api-key":
-	default:
-		if !maskedHeader(name) {
-			return value, false
-		}
-	}
-	if !o.IncludeSensitive {
-		return "••••••", true
-	}
-	return value, true
 }

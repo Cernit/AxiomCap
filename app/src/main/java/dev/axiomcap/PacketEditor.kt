@@ -181,7 +181,7 @@ internal fun PacketEditor(
             edit(script.copy(name = it))
         }
         ScriptScope(script, ::edit)
-        Note("修改的整段正文和头部值会保存在本机，并用于后续匹配的报文。请检查是否含有个人信息。")
+        Note("修改的整段正文和头部值会保存在本机，并用于后续匹配的报文。")
         if (initial.enabled) Note("修改后保存会停用改包，需重新启用。", true)
     }
     source?.let { code ->

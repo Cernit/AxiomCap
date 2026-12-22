@@ -2,7 +2,6 @@ package dev.axiomcap
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
@@ -36,19 +35,16 @@ internal fun ExportSheet(
     val saved = app.saved.find { it.session == id }
     val path = app.exportRoot(id, selectedIds != null)
     val partialSession = selectedIds != null && selectedIds.size < (saved?.count ?: 0)
-    // Reconfirm sensitive fields when changing formats. The body switch in
-    // the native format also exposes DNS, stream messages and other versions.
-    var mask by rememberSaveable(format) { mutableStateOf(true) }
-    var query by rememberSaveable(format) { mutableStateOf(false) }
-    var bodies by rememberSaveable(format) { mutableStateOf(false) }
-    var comments by rememberSaveable(format) { mutableStateOf(false) }
+    var query by rememberSaveable(format) { mutableStateOf(true) }
+    var bodies by rememberSaveable(format) { mutableStateOf(true) }
+    var comments by rememberSaveable(format) { mutableStateOf(true) }
     var actual by rememberSaveable { mutableStateOf(false) }
     var jsonSuffix by rememberSaveable(id) { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     var pending by rememberSaveable(id) { mutableStateOf<String?>(null) }
     val busy = pending != null
-    val options = remember(format, selectedIds, partialSession, mask, query, bodies, comments, actual) {
-        json("IDs" to selectedIds?.let { JSONArray(it) }, "IncludeSensitive" to !mask, "IncludeQuery" to query,
+    val options = remember(format, selectedIds, partialSession, query, bodies, comments, actual) {
+        json("IDs" to selectedIds?.let { JSONArray(it) }, "IncludeQuery" to query,
             "IncludeBodies" to bodies, "IncludeComments" to comments, "Actual" to (har && actual),
             "OmitMoments" to partialSession)
     }
@@ -92,7 +88,7 @@ internal fun ExportSheet(
         }
     }
     val r = report
-    Sheet(if (selectedIds != null) "导出记录" else "导出会话", close, previewHeight = 695.dp, footer = {
+    Sheet(if (selectedIds != null) "导出记录" else "导出会话", close, previewHeight = 565.dp, footer = {
         if (issue.isNotEmpty()) Note(issue, true)
         Footer(if (busy) "正在导出…" else "选择保存位置", "取消", close, r != null && !busy) {
             val snapshot = options.copy().put("Digest", r?.str("Digest") ?: return@Footer)
@@ -143,41 +139,21 @@ internal fun ExportSheet(
                 }
             }
         }
-        Section(if (har) "遮盖敏感头部" else "遮盖敏感头部和尾部字段") {
-            Toggle(mask, if (har) "遮盖 HAR 敏感头" else "遮盖敏感头", !busy) { mask = it }
-        }
-        if (!mask) Note("文件将包含原始认证信息和 Cookie。", true)
-        Section("包含查询串") { Toggle(query, "包含查询串", !busy) { query = it } }
+        Section("包含请求 URL 查询串") { Toggle(query, "包含请求 URL 查询串", !busy) { query = it } }
         Section(if (har) "包含正文" else "包含正文、DNS 和长连接消息") {
             Toggle(bodies, "包含正文", !busy) { bodies = it }
         }
-        val echoed = r?.optInt("Echoed") ?: 0
-        if (echoed > 0)
-            Note("有 $echoed 条记录的正文包含已遮盖的头部原值。分享前可关闭「包含正文」。", true)
         val marks = r?.optInt("Marks") ?: 0
         val annotations = (r?.optInt("Comments") ?: 0) + marks
-        if (har || annotations > 0 || comments) {
-            Section(if (marks > 0) "包含备注和时间标记" else "包含备注",
-                if (!har && annotations > 0) "$annotations 条" else "") {
-                Toggle(comments, "包含备注", !busy) { comments = it }
-            }
+        Section(if (marks > 0) "包含备注和时间标记" else "包含备注",
+            if (!har && annotations > 0) "$annotations 条" else "") {
+            Toggle(comments, "包含备注", !busy) { comments = it }
         }
         if (r != null && r.optInt("Partial") > 0)
             Note(if (har) "原记录中有 ${r.optInt("Partial")} 条内容不完整。"
                 else "${r.optInt("Partial")} 条记录存在省略或未抓取的内容。", true)
         if (bodies && r != null && r.optInt("OmittedBodies") > 0)
             Note("有 ${r.optInt("OmittedBodies")} 份正文无法导出，可能是二进制请求、缺少数据或无法解压。", true)
-        val preview = r?.optJSONArray("Preview")?.strings().orEmpty()
-        if (preview.isNotEmpty()) {
-            var all by remember(format, mask) { mutableStateOf(false) }
-            Section(if (mask) "脱敏预览" else "原值预览") {
-                if (preview.size > 2) Link(if (all) "收起" else "展开样本") { all = !all }
-            }
-            Label(preview.take(if (all) 30 else 2).joinToString("\n"),
-                Modifier.fillMaxWidth().background(Base).gutter().padding(vertical = 10.dp), color = Body, mono = true)
-        }
         if (har) Note("HAR 1.2 仅导出 HTTP 交换，不含尾部字段、长连接消息或二进制请求正文。每份最多 16 MiB。")
-        Note(if (har) "请检查路径和自定义头。启用的查询串、正文和备注按原文写入，头部遮盖不适用于这些内容。"
-            else "请检查路径、自定义头和插件记录。启用的查询串、正文、消息和备注按原文导出。", true)
     }
 }

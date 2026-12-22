@@ -3,23 +3,15 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"maps"
-	"net/http"
-	"net/url"
-	"slices"
 	"strings"
 )
 
 type jsonExportReport struct {
 	Digest                                 string
 	Bytes, Count, Partial, Comments, Marks int
-	Preview                                []string
 	ExceedsImportLimits                    bool `json:",omitempty"`
 }
 
-// Build and redact the copy in Go. Only the small preview crosses JNI until
-// the user has selected a destination. Imported data and the local archive
-// keep their original bytes, including binary messages and header values.
 func (e *Engine) exportJSON(cmd command) (any, error) {
 	if cmd.isHistory() || cmd.Op == "exportJSON" && cmd.FD > 0 {
 		return e.exportHistoryJSON(cmd)
@@ -72,7 +64,7 @@ func (e *Engine) exportJSON(cmd command) (any, error) {
 	return json.RawMessage(data), nil
 }
 
-func (o fileOptions) shareMessage(original *Message, r *jsonExportReport) *Message {
+func (o fileOptions) shareMessage(original *Message) *Message {
 	if original == nil {
 		return nil
 	}
@@ -80,37 +72,14 @@ func (o fileOptions) shareMessage(original *Message, r *jsonExportReport) *Messa
 	if !o.IncludeQuery {
 		m.URL, _, _ = strings.Cut(m.URL, "?")
 	}
-	if !o.IncludeSensitive && strings.Contains(m.URL, "@") {
-		if u, err := url.Parse(m.URL); err == nil && u.User != nil {
-			u.User = nil
-			m.URL = u.String()
-		}
-	}
 	if !o.IncludeBodies && len(m.Body) > 0 {
 		m.Body, m.Partial = nil, true
-	}
-	for _, fields := range []*http.Header{&m.Headers, &m.Trailers} {
-		h := (*fields).Clone()
-		*fields = h
-		for _, key := range slices.Sorted(maps.Keys(h)) {
-			for i, original := range h[key] {
-				v, sensitive := o.shareHeader(key, original)
-				h[key][i] = v
-				if sensitive && len(r.Preview) < 30 {
-					line := key + ": " + clipMessage(v, 120)
-					if !slices.Contains(r.Preview, line) {
-						r.Preview = append(r.Preview, line)
-					}
-				}
-			}
-		}
 	}
 	return &m
 }
 
 func (o fileOptions) sharing() *jsonSharing {
 	return &jsonSharing{
-		MaskedHeaders:   !o.IncludeSensitive,
 		IncludeQuery:    o.IncludeQuery,
 		IncludeBodies:   o.IncludeBodies,
 		IncludeComments: o.IncludeComments,
@@ -133,10 +102,10 @@ func (o fileOptions) shareExchange(x *Exchange, report *jsonExportReport) {
 		x.DNS, x.Messages = nil, nil
 	}
 	x.Ticket, x.Deadline = "", 0
-	x.Request = o.shareMessage(x.Request, report)
-	x.Sent = o.shareMessage(x.Sent, report)
-	x.Response = o.shareMessage(x.Response, report)
-	x.Delivered = o.shareMessage(x.Delivered, report)
+	x.Request = o.shareMessage(x.Request)
+	x.Sent = o.shareMessage(x.Sent)
+	x.Response = o.shareMessage(x.Response)
+	x.Delivered = o.shareMessage(x.Delivered)
 	x.describeHistory()
 	x.Partial = x.Partial || x.incomplete()
 	if x.Partial {

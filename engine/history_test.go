@@ -142,8 +142,13 @@ func TestSessionTextSearch(t *testing.T) {
 		regex, sensitive bool
 		area             string
 	}{
-		{"headers", "secret", false, false, ""},
-		{"all", "secret", false, false, ""},
+		{"headers", "secret-token", false, false, "请求头"},
+		{"all", "secret-auth", false, false, "请求头"},
+		{"request", "secret-api", false, false, "请求尾部字段"},
+		{"headers", "secret-cookie", false, false, "响应头"},
+		{"headers", "secret-original", false, false, "修改后请求头"},
+		{"response", "secret-proxy", false, false, "交付响应尾部字段"},
+		{"headers", "••••••", false, false, ""},
 		{"headers", "x-count: 72", false, false, "请求尾部字段"},
 		{"request", "Accept: text/html", false, false, "请求头"},
 		{"request", "path?v=1", false, false, "请求地址"},
@@ -223,22 +228,22 @@ func TestHistorySearchAtCapacity(t *testing.T) {
 	}
 }
 
-func TestHistorySearchIgnoresUnreadableAndUnparsedContent(t *testing.T) {
+func TestHistorySearchIncludesReadableOfflineFragmentsOnly(t *testing.T) {
 	e := newEngine()
-	for _, body := range []string{"\x00not-visible", "not-visible\xff", "Cookie: not-visible"} {
-		x := e.record(flow{}, "skipped")
+	for _, body := range []string{"\x00needle", "needle\xff", "Cookie: needle"} {
+		x := e.record(flow{}, "mixed")
 		x.Request = &Message{Body: []byte(body)}
 		if strings.HasPrefix(body, "Cookie") {
 			x.Source = "离线明文"
 		}
 		e.put(x)
 	}
-	x := e.record(flow{}, "skipped")
-	x.Response = &Message{Body: []byte("not-visible"), Headers: http.Header{"Content-Encoding": {"gzip"}}}
-	x.Messages = []StreamMessage{{Body: []byte("not-visible"), Encoding: "compressed"}}
+	x := e.record(flow{}, "mixed")
+	x.Response = &Message{Body: []byte("needle"), Headers: http.Header{"Content-Encoding": {"gzip"}}}
+	x.Messages = []StreamMessage{{Body: []byte("needle"), Encoding: "compressed"}}
 	e.put(x)
-	result, err := e.search("skipped", searchOptions{Scope: "all", Term: "not-visible"})
-	if err != nil || result.Count != 4 || len(result.Matches) != 0 {
+	result, err := e.search("mixed", searchOptions{Scope: "all", Term: "needle"})
+	if err != nil || result.Count != 4 || len(result.Matches) != 1 || result.Matches[0].Before != "Cookie: " || result.Matches[0].Field != "body" {
 		t.Fatal(result, err)
 	}
 }

@@ -370,7 +370,7 @@ class WorkspaceTest {
     }
 
     @Test
-    fun exportMasksAllVersionsWithoutChangingArchive() {
+    fun exportPreservesHeadersInAllVersionsWithoutChangingArchive() {
         val row = json("ID" to "versions", "Session" to "test", "Protocol" to "HTTPS/2", "Partial" to true)
         listOf("Request", "Response", "Sent", "Delivered").forEach { version ->
             val headers =
@@ -389,15 +389,12 @@ class WorkspaceTest {
             )
         }
         val archive = json("Version" to 1, "Rows" to JSONArray().put(row)).toString().toByteArray()
-        val masked = exportCopy(archive, true)
-        assertEquals(1, masked.partial)
-        assertTrue(masked.preview.isNotEmpty() && masked.preview.all { it.contains("••••••") })
-        assertFalse(String(masked.data).contains("secret"))
-        assertTrue(String(masked.data).contains("plain"))
-        assertTrue(String(archive).contains("secret"))
-        val original = Json(String(exportCopy(archive, false).data)).getJSONArray("Rows").getJSONObject(0)
+        val copy = exportCopy(archive)
+        assertEquals(1, copy.partial)
+        val original = Json(String(copy.data)).getJSONArray("Rows").getJSONObject(0)
         for (version in listOf("Request", "Response", "Sent", "Delivered")) {
             val message = original.getJSONObject(version)
+            assertEquals("text/plain", message.getJSONObject("Headers").getJSONArray("Accept").getString(0))
             assertEquals("secret", message.getJSONObject("Headers").getJSONArray("aUthOrization").getString(0))
             assertEquals("secret2", message.getJSONObject("Headers").getJSONArray("Set-Cookie").getString(1))
             assertEquals("secret3", message.getJSONObject("Trailers").getJSONArray("X-Api-Key").getString(0))

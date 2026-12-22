@@ -2,7 +2,6 @@
   "Format": "AxiomCap",
   "Version": 1,
   "Export": {
-    "MaskedHeaders": true,
     "IncludeQuery": true,
     "IncludeBodies": true,
     "IncludeComments": true

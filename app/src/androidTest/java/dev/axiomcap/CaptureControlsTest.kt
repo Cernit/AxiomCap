@@ -24,7 +24,7 @@ class CaptureControlsTest {
     }
 
     @Test
-    fun marksUseStartInclusiveEndExclusiveAndNeverLeakByDefault() {
+    fun marksUseStartInclusiveEndExclusiveAndExportWithComments() {
         val marks = listOf(CaptureMoment("a", "start", 20), CaptureMoment("b", "end", 40))
         val rows = listOf(10L, 20L, 30L, 40L).map {
             json("ID" to "row-$it", "Session" to "markers", "Protocol" to "DNS", "At" to it)
@@ -38,12 +38,10 @@ class CaptureControlsTest {
         val input = json("Version" to 1, "Rows" to JSONArray(rows), "Moments" to JSONArray(marks.map {
             json("ID" to it.id, "Label" to it.label, "At" to it.at)
         })).toString().toByteArray()
-        for (mask in listOf(true, false)) {
-            val copy = exportCopy(input, mask)
-            assertEquals(2, copy.comments)
-            assertFalse(Json(String(copy.data)).has("Moments"))
-            assertEquals(marks, Json(String(exportCopy(input, mask, true).data)).moments())
-        }
+        val copy = exportCopy(input)
+        assertEquals(2, copy.comments)
+        assertEquals(marks, Json(String(copy.data)).moments())
+        assertFalse(Json(String(exportCopy(input, includeComments = false).data)).has("Moments"))
     }
 
     @Test

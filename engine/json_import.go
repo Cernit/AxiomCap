@@ -30,7 +30,8 @@ type sessionFile struct {
 }
 
 type jsonSharing struct {
-	MaskedHeaders, IncludeQuery, IncludeBodies, IncludeComments bool
+	MaskedHeaders                                bool `json:",omitempty"` // Legacy files only.
+	IncludeQuery, IncludeBodies, IncludeComments bool
 }
 
 type jsonReport struct {

@@ -2215,7 +2215,7 @@ SOFTWARE.
     ['fulltext','全文搜索','Search','抓包 · 搜索记录','快速搜索 查找 正文 域名 路径 状态码 搜记录 搜索请求',()=>{if(!S.current)return needSession();S.roots[0].focus='traffic';navigate(0)}],
     ['select','多选记录','SquareCheckBig','抓包 · 多选','批量 标记 备注',()=>{if(!S.current)return needSession();S.roots[0].multi=[];navigate(0)}],
     ['scope','目标范围','Scan','抓包 · 筛选','范围 主机 路径 域名 过滤 scope',scopePage],
-    ['export','导出记录','Share','历史 · 会话导出','脱敏 分享 保存 导出har 导出json axcap daochu',()=>withSource(s=>exportList(s,matches(s))),'sea'],
+    ['export','导出记录','Share','历史 · 会话导出','分享 保存 导出har 导出json axcap daochu',()=>withSource(s=>exportList(s,matches(s))),'sea'],
     ['capture','抓包方式','Network','抓包 · 抓包选项','本地 vpn 透明代理 root ebpf 旁路 ecapture 设备信息 采集方式',()=>show('method')],
     ['methodGuide','抓包方式对比','TableProperties','抓包 · 抓包方式','对比与建议 方式对比 怎么选 协议支持 转发范围 证书固定 HTTP/3 QUIC UDP IPv6',openMethodGuide],
     ['options','抓包选项','Settings2','抓包 · 抓包选项','悬浮控制 悬浮窗 磁贴 设置 记录存储 上限 正文 速率图 紧凑列表',()=>show('options')],
@@ -2360,29 +2360,24 @@ SOFTWARE.
       note('本次仅导入内置示例。确认后会自动保存为本机只读会话。','', 'LockKeyhole'),
       primary('导入 '+rows.length+' 条记录',commit,'FileInput'))
   }
-  const exportList=(s,rows)=>show('export',{s,rows,fmt:s.imported==='JSON'||!rows.every(http)?1:0,suffix:0,redact:true,query:false,bodies:false,notes:false})
+  const exportList=(s,rows)=>show('export',{s,rows,fmt:s.imported==='JSON'||!rows.every(http)?1:0,suffix:0,query:true,bodies:true,notes:true})
   sheetMap.export=p=>{
     const selected=p.fmt?p.rows:p.rows.filter(http)
     const count=selected.length
     const label=p.fmt?'JSON':'HAR'
     const sample=selected[0]
     const preview=sample?sample.m+' '+sample.host+(p.query?sample.path:qBase(sample)):''
-    function confirm(){
-      const finish=()=>{pop();toast('导出预览已完成，未写入文件')}
-      if(p.bodies||p.notes||p.query||!p.redact)confirmAction('检查敏感信息','已选择可能包含私密内容的字段。此预览仅演示流程，不会输出真实文件。','完成预览',finish)
-      else finish()
-    }
+    const finish=()=>{pop();toast('导出预览已完成，未写入文件')}
     return sheet('导出记录',
-      '<div class="pad">'+segment(['HAR 1.2','JSON'],p.fmt,i=>{Object.assign(p,{fmt:i,redact:true,query:false,bodies:false,notes:false});render()})+'</div>'+
+      '<div class="pad">'+segment(['HAR 1.2','JSON'],p.fmt,i=>{Object.assign(p,{fmt:i,query:true,bodies:true,notes:true});render()})+'</div>'+
       `<div class="gutter"><div class="spread"><b>${esc(p.s.title)}</b>${tag(count+' 条'+(p.fmt?'记录':' HTTP'))}</div></div>`+
       (p.fmt?group('文件后缀')+'<div class="pad">'+segment(['.axcap','.json'],p.suffix,i=>{p.suffix=i;render()})+'</div>':'')+
-      group('隐私选项')+
-      switchRow('遮盖常见敏感头',p.redact,()=>{p.redact=!p.redact;render()},'ShieldCheck')+
-      switchRow('包含查询串',p.query,()=>{p.query=!p.query;render()})+
+      group('导出内容')+
+      switchRow('包含请求 URL 查询串',p.query,()=>{p.query=!p.query;render()})+
       switchRow(p.fmt?'包含正文、DNS 和长连接消息':'包含请求与响应正文',p.bodies,()=>{p.bodies=!p.bodies;render()})+
       switchRow(p.fmt&&p.s.marks.length&&count===p.s.rows.length?'包含备注和时间标记':'包含备注',p.notes,()=>{p.notes=!p.notes;render()})+
-      (sample?note(`<span class="mono wrap">${esc(preview)}</span><br>${p.redact?'已遮盖常见敏感头，路径仍可能含隐私信息。':'敏感头未遮盖，请核对内容。'}`,p.redact?'':'caution','FileText'):note('当前列表里没有可导出的 HTTP 记录。','caution')),
-      primary('模拟导出 '+label,count?confirm:null,'Share'))
+      (sample?note(`<span class="mono wrap">${esc(preview)}</span>`,'','FileText'):note('当前列表里没有可导出的 HTTP 记录。','caution')),
+      primary('模拟导出 '+label,count?finish:null,'Share'))
   }
   function historyRow(s){
     const meta=s.time+' · '+s.rows.length+' 条 · '+(s.imported?s.imported+' 导入':elapsed(s.duration))

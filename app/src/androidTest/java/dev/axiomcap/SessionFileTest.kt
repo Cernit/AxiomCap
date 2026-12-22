@@ -1,5 +1,9 @@
 package dev.axiomcap
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -11,24 +15,43 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
+// Supply a local destination for the system picker and read what the app actually wrote.
+internal fun captureDocument(mime: String, save: (File) -> Unit): ByteArray {
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    val target = File.createTempFile("export", null, instrumentation.targetContext.cacheDir)
+    val filter = IntentFilter(Intent.ACTION_CREATE_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        addDataType(mime)
+    }
+    val result = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(Uri.fromFile(target)))
+    val picker = instrumentation.addMonitor(filter, result, true)
+    try {
+        save(target)
+        assertEquals(1, picker.hits)
+        return target.readBytes()
+    } finally {
+        instrumentation.removeMonitor(picker)
+        target.delete()
+    }
+}
+
 internal class ExportedSession(val data: ByteArray, report: Json) {
     val count = report.getInt("Count")
     val partial = report.getInt("Partial")
     val marks = report.getInt("Marks")
     val comments = report.getInt("Comments") + marks
-    val preview = report.optJSONArray("Preview")?.strings().orEmpty()
 }
 
 // Exercise the same saved-session preview and digest-bound writer as the UI.
 internal fun exportCopy(
-    source: ByteArray, mask: Boolean, includeComments: Boolean = false,
+    source: ByteArray, includeComments: Boolean = true,
     selectedIds: List<String>? = null, includeQuery: Boolean = true, includeBodies: Boolean = true,
 ): ExportedSession {
     val session = Json(String(source)).getJSONArray("Rows").getJSONObject(0).getString("Session")
     val file = File.createTempFile("archive", ".json", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
     try {
         file.writeBytes(source)
-        val options = json("IDs" to selectedIds?.let { JSONArray(it) }, "IncludeSensitive" to !mask,
+        val options = json("IDs" to selectedIds?.let { JSONArray(it) },
             "IncludeQuery" to includeQuery, "IncludeBodies" to includeBodies, "IncludeComments" to includeComments)
         val report = Bridge.invoke("previewJSON", "Session" to session, "Path" to file.path, "JSON" to options)
         val args = json("Session" to session, "Path" to file.path, "JSON" to options.put("Digest", report.getString("Digest")))
@@ -92,7 +115,7 @@ class SessionFileTest {
             assertEquals(2, restored.getInt("Messages"))
             assertEquals(1, restored.getInt("Modified"))
             assertEquals(2, restored.getInt("MomentCount"))
-            assertTrue(restored.getJSONObject("Export").getBoolean("MaskedHeaders"))
+            assertFalse(restored.getJSONObject("Export").has("MaskedHeaders"))
         } finally {
             file.delete()
         }
@@ -107,7 +130,7 @@ class SessionFileTest {
         val old = read(source, ".json")
         assertEquals(7, old.getInt("Count"))
         val ids = original.getJSONArray("Rows").objects().map { it.str("ID") }
-        val copy = exportCopy(source, mask = true, includeComments = true, selectedIds = ids.reversed())
+        val copy = exportCopy(source, selectedIds = ids.reversed())
         assertEquals(2, copy.marks)
         for (suffix in listOf(".axcap", ".json")) {
             val result = read(copy.data, suffix)
@@ -130,26 +153,26 @@ class SessionFileTest {
         assertEquals(4, sessions.size)
     }
 
-    @Test fun defaultAndScopedCopiesStayRedactedAfterImport() {
+    @Test fun scopedCopiesPreserveHeadersAndOmitUncheckedContent() {
         val sample = app.assets.open("samples/netlab.axcap").use { it.readBytes() }
         val archive = Json(String(sample))
         val sourceRows = archive.getJSONArray("Rows").objects()
         sourceRows[1].getJSONObject("Request").getJSONObject("Headers")
             .put("Authorization", org.json.JSONArray().put("sample-credential"))
         val source = archive.toString().toByteArray()
-        val copy = exportCopy(source, mask = true, includeQuery = false, includeBodies = false)
+        val copy = exportCopy(source, includeQuery = false, includeBodies = false, includeComments = false)
         val result = read(copy.data, ".axcap")
         assertTrue(result.optInt("Partial") > 0)
         assertFalse(result.getJSONObject("Export").optBoolean("IncludeBodies"))
         val restored = String(Bridge.bytes("archive", "Session" to result.getString("Session")))
-        for (value in listOf("sample-credential", "查看库存", "run=before", "192.0.2.42", "\"Messages\":", "改写前 Lime")) {
+        for (value in listOf("查看库存", "run=before", "192.0.2.42", "\"Messages\":", "改写前 Lime")) {
             assertFalse(value, restored.contains(value))
         }
         val row = Json(restored).getJSONArray("Rows").getJSONObject(1)
-        assertEquals("••••••", row.getJSONObject("Request").getJSONObject("Headers").getJSONArray("Authorization").getString(0))
+        assertEquals("sample-credential", row.getJSONObject("Request").getJSONObject("Headers").getJSONArray("Authorization").getString(0))
         assertTrue(row.getJSONObject("Delivered").optBoolean("Partial"))
         assertTrue(row.getJSONObject("Delivered").body().isEmpty())
-        val scoped = exportCopy(source, mask = true, includeComments = true, selectedIds = listOf(sourceRows[1].str("ID")))
+        val scoped = exportCopy(source, selectedIds = listOf(sourceRows[1].str("ID")))
         val one = read(scoped.data, ".json")
         assertEquals(1, one.getInt("Count"))
         assertEquals(1, one.getInt("Comments"))

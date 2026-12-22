@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -106,19 +107,18 @@ func (x *Exchange) harEntry(o fileOptions, report *harReport) (harEntry, bool) {
 	if err != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https" {
 		return harEntry{}, false
 	}
-	u.User, u.Fragment, u.RawFragment = nil, "", ""
+	u.Fragment, u.RawFragment = "", ""
 	if !o.IncludeQuery {
 		u.RawQuery, u.ForceQuery = "", false
 	}
 	duration := float64(max(x.Duration, 0))
 	version := harVersion(x.Protocol)
-	var masked []string
 	entry := harEntry{
 		StartedDateTime: time.UnixMilli(x.At).UTC().Format(time.RFC3339Nano),
 		Time:            &duration, WaitMs: x.WaitMs, NoTiming: x.TimingMissing || x.Source == "离线明文",
 		Request: harRequest{
 			Method: req.Method, URL: u.String(), HTTPVersion: version, HeadersSize: -1,
-			Headers: o.headers(req.Headers, report, &masked), Cookies: []struct{}{}, QueryString: harFields{},
+			Headers: harHeaders(req.Headers), Cookies: []struct{}{}, QueryString: harFields{},
 			BodySize: req.harWireSize(), Partial: req.Partial,
 		},
 		Response: harResponse{HTTPVersion: version, HeadersSize: -1, BodySize: -1,
@@ -155,7 +155,7 @@ func (x *Exchange) harEntry(o fileOptions, report *harReport) (harEntry, bool) {
 	if resp != nil {
 		r := &entry.Response
 		r.Status, r.StatusText = resp.Code, http.StatusText(resp.Code)
-		r.Headers = o.headers(resp.Headers, report, &masked)
+		r.Headers = harHeaders(resp.Headers)
 		for _, field := range r.Headers {
 			if strings.EqualFold(field.Name, "Location") {
 				r.RedirectURL = field.Value
@@ -181,9 +181,6 @@ func (x *Exchange) harEntry(o fileOptions, report *harReport) (harEntry, bool) {
 				r.Partial = true
 			}
 		}
-	}
-	if entry.echoesHeader(masked) {
-		report.Echoed++
 	}
 	if req.Partial || resp != nil && resp.Partial {
 		report.Partial++
@@ -230,40 +227,11 @@ func (o fileOptions) harBody(m *Message) ([]byte, bool) {
 	return m.Body, true
 }
 
-// A JSON echo endpoint may repeat a Cookie verbatim in its response. Flag
-// exact copies in included text, without changing payloads or returning any
-// secret to the preview. This is a bounded warning, not a content sanitizer.
-func (e *harEntry) echoesHeader(masked []string) bool {
-	for _, v := range masked {
-		if p := e.Request.PostData; p != nil && p.Text != nil && strings.Contains(*p.Text, v) {
-			return true
-		}
-		if c := e.Response.Content; c.Encoding == "" && c.Text != nil && strings.Contains(*c.Text, v) {
-			return true
-		}
-	}
-	return false
-}
-
-func (o fileOptions) headers(h http.Header, report *harReport, masked *[]string) harFields {
-	keys := make([]string, 0, len(h))
-	for key := range h {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
+func harHeaders(h http.Header) harFields {
 	out := harFields{}
-	for _, key := range keys {
-		for _, original := range h[key] {
-			v, sensitive := o.shareHeader(key, original)
-			if sensitive {
-				if !o.IncludeSensitive && o.IncludeBodies && len(*masked) < 16 && len(original) >= 4 && original != "••••••" {
-					*masked = append(*masked, original)
-				}
-				if len(report.Preview) < 8 {
-					report.Preview = append(report.Preview, key+": "+clipMessage(v, 100))
-				}
-			}
-			out = append(out, harField{key, v})
+	for _, key := range slices.Sorted(maps.Keys(h)) {
+		for _, value := range h[key] {
+			out = append(out, harField{key, value})
 		}
 	}
 	return out

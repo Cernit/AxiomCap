@@ -214,6 +214,6 @@ fun TextSearchSheet(
         if (current != null)
             Note("上次搜索了 ${current.scanned} 条记录（${current.partial} 条不完整），保留 ${current.ids.size} 条。")
         Note("搜索本会话在内存中的记录，与列表筛选叠加。每条显示第一处匹配，新增或变更后可重新搜索。")
-        Note("只查找可读文本，支持解压预览。敏感头的值、二进制和未解析的 HTTP 片段会跳过。")
+        Note("查找头部、尾部字段和正文中的可读文本，支持解压预览，跳过二进制内容。")
     }
 }

@@ -308,7 +308,7 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
     manager.items.find { it.extensionKey == enabling }?.let { p ->
         if (p.pkg.shapesNetwork) NetworkConfirmation(app, p) { enabling = "" }
         else Confirm(
-            "启用插件？", "请核对权限和范围。正文和地址可能包含敏感信息，请仅启用你信任的代码。",
+            "启用插件？", "请核对权限和范围，仅启用你信任的代码。",
             "确认启用", { enabling = "" },
             preview = {
                 PluginIdentity(p.pkg, Modifier.fillMaxWidth())

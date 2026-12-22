@@ -1,7 +1,6 @@
 package dev.axiomcap
 
 import android.content.ClipData
-import android.os.PersistableBundle
 import android.util.Base64
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -66,9 +65,6 @@ fun CopyTextButton(label: String, value: String?) {
         }
         scope.launch {
             val clip = ClipData.newPlainText(label, value)
-            clip.description.extras = PersistableBundle().apply {
-                putBoolean("android.content.extra.IS_SENSITIVE", true)
-            }
             try {
                 clipboard.setClipEntry(ClipEntry(clip))
             } catch (e: CancellationException) {

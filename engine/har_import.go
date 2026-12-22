@@ -102,7 +102,7 @@ func (entry harEntry) asExchange(session string) (Exchange, bool) {
 	}
 	u, err := url.Parse(req.URL)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
-		u.User != nil || len(u.Host) > 1024 || strings.HasSuffix(u.Host, ":") {
+		len(u.Host) > 1024 || strings.HasSuffix(u.Host, ":") {
 		return Exchange{}, false
 	}
 	u.Fragment, u.RawFragment = "", ""

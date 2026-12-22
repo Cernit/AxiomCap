@@ -17,8 +17,7 @@ const (
 
 type harReport struct {
 	importReport
-	Skipped, OmittedBodies, Echoed int
-	Preview                        []string
+	Skipped, OmittedBodies int
 }
 
 type harField struct {

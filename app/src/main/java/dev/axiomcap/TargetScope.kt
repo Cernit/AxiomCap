@@ -185,7 +185,7 @@ internal fun ScopeEditor(
         Section("包含子域名") { Toggle(children, "包含子域名") { children = it } }
         Section("精确路径") { Toggle(exact, "精确路径") { exact = it } }
         Note(if (exact) "只匹配完全相同的路径，忽略查询串。" else "匹配该路径及下级目录，/v2 不会匹配 /v20。忽略查询串。")
-        Note("规则保存在本机，仅用于显示筛选。请检查路径是否含有敏感内容。")
+        Note("规则保存在本机，仅用于显示筛选。")
         if (current != null) Box(Modifier.gutter()) { Link("删除规则", Danger) { remove = true } }
     }
     if (remove) Confirm("删除范围规则", "其他会话中的范围筛选也会随之变化。", "删除", { remove = false }) {
