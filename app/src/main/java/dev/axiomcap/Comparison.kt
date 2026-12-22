@@ -350,7 +350,7 @@ private fun ComparisonTable(
             items(visible) { field ->
                 val delta = if (summary.getOrNull(1) === field && a?.hasTiming() == true && b.hasTiming())
                     b.optLong("Duration") - a.optLong("Duration") else 0L
-                DifferenceRow(field, byteMode, delta) { expanded = field }
+                DifferenceRow(field, delta) { expanded = field }
             }
         }
         item {
@@ -371,7 +371,8 @@ private fun ComparisonTable(
 }
 
 @Composable
-private fun DifferenceRow(field: FieldDiff, bytes: Boolean, delta: Long, expand: () -> Unit) {
+private fun DifferenceRow(field: FieldDiff, delta: Long, expand: () -> Unit) {
+    val bytes = field.isByteBlock
     val a = field.a
     val b = field.b
     val long = maxOf(a?.length ?: 0, b?.length ?: 0) > 96 || a?.contains('\n') == true || b?.contains('\n') == true
@@ -411,7 +412,7 @@ private fun DiffValue(
             else if (value.isEmpty()) append("（空）")
             else if (bytes) {
                 append(value)
-                for (i in value.indices step 3) {
+                for (i in 0 until value.lastIndex step 3) {
                     if (other == null || !other.regionMatches(i, value, i, 2))
                         addStyle(style, i, i + 2)
                 }

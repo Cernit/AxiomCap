@@ -2,7 +2,12 @@ package dev.axiomcap
 
 internal enum class ComparePart { PARAMETERS, HEADERS, BODY, BYTES }
 
-internal data class FieldDiff(val name: String, val a: String?, val b: String?) {
+internal data class FieldDiff(
+    val name: String,
+    val a: String?,
+    val b: String?,
+    val isByteBlock: Boolean = false,
+) {
     val changed get() = a != b
 }
 
@@ -87,7 +92,7 @@ private fun byteDiff(a: Json?, b: Json?, notices: Set<String>): Differences {
     val changed = (0 until limit).count { i -> i >= left.size || i >= right.size || left[i] != right[i] }
     fun ByteArray.block(i: Int) = if (i >= size) null else toHexString(i, minOf(size, i + 8), byteFormat)
     val rows = (0 until limit step 8).map { offset ->
-        FieldDiff("0x" + offset.toString(16).padStart(4, '0'), left.block(offset), right.block(offset))
+        FieldDiff("0x" + offset.toString(16).padStart(4, '0'), left.block(offset), right.block(offset), isByteBlock = true)
     }
     return Differences(rows, notices.toList(), changed)
 }

@@ -317,6 +317,27 @@ class AnalysisTest {
     }
 
     @Test
+    fun binaryResponseDiffKeepsSummaryAsText() {
+        val a = row(4, "/small", "\u0000".repeat(219)).put("Duration", 26250)
+        val b = row(5, "/large", "\u0001".repeat(2560)).put("Duration", 28870)
+        seed(listOf(a, b))
+        tap("分析此会话")
+        tap("记录对比")
+        waitText("选择记录 A")
+        tap("/small")
+        waitText("选择记录 B")
+        tap("/large")
+        waitText("响应大小")
+        ui.onNodeWithText("219 B").assertExists()
+        ui.onNodeWithText(bytes(2560)).assertExists()
+        ui.onNodeWithContentDescription("交换").performClick()
+        waitText("响应大小")
+        tap("原始字节")
+        waitText("0x0000")
+        ui.onNodeWithText("响应大小").assertDoesNotExist()
+    }
+
+    @Test
     fun compareIndependentRecordsAndSwitchBetweenRepresentations() {
         seed()
         tap("分析此会话")
