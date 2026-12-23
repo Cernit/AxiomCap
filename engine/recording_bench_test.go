@@ -9,7 +9,7 @@ import (
 )
 
 // Run with go test -bench=BenchmarkRecording -benchmem -run '^$'.
-// The query and offsets are stable to measure paging, not initial indexing.
+// Warm each query before measuring paging, including alternating filters.
 func BenchmarkRecording(b *testing.B) {
 	root, id := b.TempDir(), uid()
 	s, err := openStore(root, id)
@@ -49,6 +49,28 @@ func BenchmarkRecording(b *testing.B) {
 		b.Fatal(err)
 	}
 	e := newEngine()
+	for _, conditions := range []int{2, 3} {
+		b.Run("Alternate"+strconv.Itoa(conditions), func(b *testing.B) {
+			terms := []string{"items", "items/", "/items"}[:conditions]
+			c := command{Op: "recordPage", Session: id, Path: root}
+			for _, term := range terms {
+				c.Token = term
+				if _, err := e.recordCommand(c); err != nil {
+					b.Fatal(err)
+				}
+			}
+			n := 0
+			for b.Loop() {
+				c.Token = terms[n%conditions]
+				c.Rev = int64(n / conditions * recordingPageSize % count)
+				v, err := e.recordCommand(c)
+				if err != nil || v.(map[string]any)["Matches"] != count {
+					b.Fatal("wrong filtered page", err)
+				}
+				n++
+			}
+		})
+	}
 	for _, tc := range []struct {
 		name string
 		c    command

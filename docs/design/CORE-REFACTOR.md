@@ -2,6 +2,8 @@
 
 **状态**　2026-12-23，代码基线 `b5b8bbe`。本组文档用于技术选型与重构规划。当前 APK 已有 Kotlin 工作区和 Go 采集引擎。远程待命服务、PC 网页、正式对外 API 和 AI 工具仍待实现。
 
+**首批实现**　[只读查询与复验方法](CORE-READ.md)记录了阶段 0 的共享行为样例和阶段 1 的五个 Go 进程内操作。Android 已可通过 JNI 进行对照，现有工作区继续使用增量刷新。尚未开启网络监听，真机待命实验仍待进行。
+
 | 想了解什么 | 阅读入口 |
 | --- | --- |
 | 先做什么、为什么、怎样回退 | 本文的业务边界、行为基线和阶段 0–5 |
@@ -30,7 +32,7 @@
 | 变更与文件 | [Editor](../../app/src/main/java/dev/axiomcap/Editor.kt#L21)、[SessionImport](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38)、[SessionExport](../../app/src/main/java/dev/axiomcap/SessionExport.kt) 决定目标、选择范围、确认时机和操作资格 | **分批开放写入**。Go 复核来源、版本、影响范围及确认。系统文件选择器和实际句柄由宿主管理 |
 | 设备与展示 | VPN、系统网络、包名与 UID、Android Keystore、通知、悬浮窗、磁贴、导航、图标、滚动与高亮 | **长期留在 Android 或各客户端**。向核心提供必要的设备事实与可执行动作，授权对话框由用户在手机完成 |
 
-[Go 引擎入口](../../engine/api.go#L95) 已有 59 个顶层操作名，采集、协议、持久化记录、全文检索、标注、规则执行、插件运行、解码和导入导出均有实现。Kotlin 中仍有 31 个文件直接调用 `Bridge.invoke` 或 `Bridge.bytes`，共 78 处。其中 Store 有 18 处，CaptureService 有 8 处，Plugins 有 7 处。两组数字分别统计命令名和调用位置，不能用来推算已完成的功能比例。
+选型时的 [Go 引擎入口](../../engine/api.go#L120) 已有 59 个顶层操作名，采集、协议、持久化记录、全文检索、标注、规则执行、插件运行、解码和导入导出均有实现。当时 Kotlin 中有 31 个文件直接调用 `Bridge.invoke` 或 `Bridge.bytes`，共 78 处。其中 Store 有 18 处，CaptureService 有 8 处，Plugins 有 7 处。两组数字分别统计命令名和调用位置，不能用来推算已完成的功能比例。
 
 ### 建议的调用关系
 
@@ -54,7 +56,7 @@ flowchart LR
 
 ### 1. 异常、交付状态和历史快速筛选含义不同
 
-[isFailure](../../app/src/main/java/dev/axiomcap/Filter.kt#L13) 看上游 400–599、非零 gRPC 状态及指定失败状态。[clientCode](../../app/src/main/java/dev/axiomcap/Store.kt#L41) 优先看交付码。[磁盘索引](../../engine/recording.go#L303)保存单个优先交付的状态码，[errors](../../engine/recording_read.go#L106) 另有自己的判定。三个最小样例的现有结果如下。
+[isFailure](../../app/src/main/java/dev/axiomcap/Filter.kt#L13) 看上游 400–599、非零 gRPC 状态及指定失败状态。[clientCode](../../app/src/main/java/dev/axiomcap/Store.kt#L41) 优先看交付码。[磁盘索引](../../engine/recording.go#L303)保存单个优先交付的状态码，[errors](../../engine/recording_read.go#L116) 另有自己的判定。三个最小样例的现有结果如下。
 
 | 样例 | 手机「异常」 | 手机状态码筛选 | 存档索引 errors |
 | --- | --- | --- | --- |
@@ -66,13 +68,13 @@ flowchart LR
 
 ### 2. 查历史可能改变正在看的实时数据
 
-[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L1108) 可调用 [recordOpen](../../engine/recording_history.go#L215)，将历史记录写入共享工作集并触发[全局裁剪](../../engine/model.go#L523)。在 500 条实时记录、另一份 6 条已落盘记录的临时测试里，`recordOpen` 后实时记录剩 494 条，采集淘汰计数增加 6，版本增加 6。这是内存淘汰，磁盘文件仍在。改用 [recordPage](../../engine/recording_read.go#L215) 返回 6 条，500 条实时记录、淘汰计数和版本都不变。
+[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L1108) 可调用 [recordOpen](../../engine/recording_history.go#L215)，将历史记录写入共享工作集并触发[全局裁剪](../../engine/model.go#L528)。在 500 条实时记录、另一份 6 条已落盘记录的临时测试里，`recordOpen` 后实时记录剩 494 条，采集淘汰计数增加 6，版本增加 6。这是内存淘汰，磁盘文件仍在。改用 [recordPage](../../engine/recording_read.go#L190) 返回 6 条，500 条实时记录、淘汰计数和版本都不变。
 
 远程只读路径使用 `recordList / recordPage / recordDetail / recordSlice`，不能借用手机「打开会话」动作。实时窗口与已关闭存档分开查询，正在写入或收尾的会话明确提示暂不可翻存档。
 
 ### 3. 预览、保存和执行有三种状态
 
-[规则预览](../../app/src/main/java/dev/axiomcap/Rules.kt#L677)在临时拦截、复制到防护时用简化字段比较，[Go 执行匹配](../../engine/model.go#L297)还会规范化域名等字段。[脚本保存](../../app/src/main/java/dev/axiomcap/Scripts.kt#L69)保留表单，而[运行配置](../../app/src/main/java/dev/axiomcap/Store.kt#L650)只投影生效阶段。远程直接发 `rules` 还会绕开 Kotlin 持久化，后续可能被手机旧配置覆盖。
+[规则预览](../../app/src/main/java/dev/axiomcap/Rules.kt#L677)在临时拦截、复制到防护时用简化字段比较，[Go 执行匹配](../../engine/model.go#L302)还会规范化域名等字段。[脚本保存](../../app/src/main/java/dev/axiomcap/Scripts.kt#L69)保留表单，而[运行配置](../../app/src/main/java/dev/axiomcap/Store.kt#L650)只投影生效阶段。远程直接发 `rules` 还会绕开 Kotlin 持久化，后续可能被手机旧配置覆盖。
 
 应区分未提交草稿、已保存配置和本次生效快照。预览与提交复用 Go 的计划和匹配器，缺少必要样本字段时返回无法判定。修改「下次抓包」的应用组不能改变进行中会话或日常防护的目标。
 
@@ -99,7 +101,7 @@ flowchart LR
 ### 阶段 1　首个可用版本，手机采集，PC 和 AI 只读
 
 1. 在 Go 内加入 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。仅开放授权摘要、有限详情和状态筛选。Kotlin 暂留 [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L982) 供旧列表使用，远程数据源与 [Activity 的刷新周期](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L35)解耦。
-2. 记录引用至少包含实例、会话、记录 ID。查询显式选择 `workingSet` 或 `closedHistory`，返回版本、游标、覆盖范围、淘汰和截断信息。区分实时窗口上限 500 条或 16 MiB 权重与落盘配额。[snapshot](../../engine/model.go#L554) 随变更返回当前完整顺序，仅凭版本号无法推导已删除 ID。
+2. 记录引用至少包含实例、会话、记录 ID。查询显式选择 `workingSet` 或 `closedHistory`，返回版本、游标、覆盖范围、淘汰和截断信息。区分实时窗口上限 500 条或 16 MiB 权重与落盘配额。[snapshot](../../engine/model.go#L559) 随变更返回当前完整顺序，仅凭版本号无法推导已删除 ID。
 3. 手机明确开启、配对只读、独立授权网页和 AI。先跑受限测试连接，再开放局域网。默认不返回敏感头、完整 URL、备注或正文。慢客户端使用有界队列，断线后重新取页，过期游标不能拼接成同一快照。
 4. 交替使用两个和三个不同条件翻看同一份大存档。按授权范围、存档版本和查询条件复用有限的命中偏移，限制缓存总字节、任务并发及存活时间。查询取消时释放引用。
 

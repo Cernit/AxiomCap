@@ -60,6 +60,8 @@ android {
     buildFeatures { compose = true }
     sourceSets["main"].assets.directories.add(tunAssets.get().asFile.path)
     sourceSets["main"].assets.directories.add(zygiskAssets.get().asFile.path)
+    // The Go and instrumented Android tests share expectations, never ship them in the app.
+    sourceSets["androidTest"].assets.directories.add(rootProject.file("tools/fixtures/core").path)
     sourceSets["main"].jniLibs.directories.add(nativeDir.get().asFile.path)
 }
 

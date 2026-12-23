@@ -135,6 +135,7 @@ type Engine struct {
 	lastRecorder   *recorder
 	recordingIndex recordIndexCache
 	history        sessionHistory
+	reads          readState
 	// Nil in production, so every upstream TLS connection uses system trust.
 	originRoots    *x509.CertPool
 	signDigest     func(keyHash, digest []byte) ([]byte, error)
@@ -161,7 +162,11 @@ type Engine struct {
 }
 
 func newEngine() *Engine {
-	return &Engine{moments: make(map[string][]moment), cfg: Config{Mode: "off"}, rows: map[string]Exchange{}, pending: map[string]waiting{}, timeout: 60 * time.Second, rev: 1}
+	return &Engine{
+		moments: make(map[string][]moment), cfg: Config{Mode: "off"}, rows: map[string]Exchange{},
+		pending: map[string]waiting{}, timeout: 60 * time.Second, rev: 1,
+		reads: readState{instance: uid(), slots: make(chan struct{}, 2)},
+	}
 }
 func uid() string {
 	var b [12]byte

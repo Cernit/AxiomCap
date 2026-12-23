@@ -1,0 +1,236 @@
+package dev.axiomcap
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class CoreReadTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val app = instrumentation.targetContext.applicationContext as CapApp
+    private val reader = app.recordings.core
+    private val baseline = instrumentation.context.assets.open("read-baseline.json").bufferedReader().use { Json(it.readText()) }
+    private val sessions = mutableSetOf<String>()
+
+    @After fun clean() {
+        sessions.forEach { Bridge.invoke("recordDelete", "Path" to app.recordings.root, "Session" to it) }
+        runBlocking(Dispatchers.Main) { app.refresh() }
+    }
+
+    private fun shop(): String {
+        val preview = app.readSessionFile(SessionFormat.HAR, null)
+        return app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session").also { sessions += it }
+    }
+
+    private fun id() = UUID.randomUUID().toString().replace("-", "").take(24)
+
+    private fun load(rows: List<Json>, persist: Boolean = true): String {
+        val session = id()
+        sessions += session
+        val file = File.createTempFile("baseline", ".json", app.cacheDir)
+        try {
+            rows.forEachIndexed { i, row -> row.put("ID", id()).put("Session", session).put("At", i + 1) }
+            file.writeText(json("Version" to 1, "Rows" to JSONArray(rows)).toString())
+            Bridge.invoke("open", "Path" to file.path, "Out" to if (persist) app.recordings.root else null)
+        } finally {
+            file.delete()
+        }
+        return session
+    }
+
+    private fun refresh(session: String) = runBlocking(Dispatchers.Main) {
+        app.refresh()
+        app.rows.filter { it.str("Session") == session }
+    }
+
+    private fun Json.ordinals(key: String) = getJSONArray(key).let { a -> List(a.length()) { a.getInt(it) } }
+
+    @Test fun shopOrderAndRequestRelationships() {
+        val want = baseline.getJSONObject("shop")
+        val samples = want.getJSONArray("rows").objects()
+        val rows = refresh(shop())
+        val start = want.getLong("startMs")
+        val byTime = samples.mapIndexed { i, row -> start + row.getLong("offsetMs") to i + 1 }.toMap()
+        val ids = rows.associate { it.getString("ID") to byTime.getValue(it.getLong("At")) }
+        assertEquals(samples.size, ids.size)
+        fun ordinals(items: List<Json>) = items.map { ids.getValue(it.getString("ID")) }
+        assertEquals(want.ordinals("newestFirst"), ordinals(rows))
+        rows.forEach { row ->
+            val sample = samples[ids.getValue(row.getString("ID")) - 1]
+            assertEquals(sample.getString("method"), row.str("Method"))
+            assertEquals(sample.getInt("code"), row.getInt("Code"))
+            assertEquals(sample.getLong("durationMs"), row.getLong("Duration"))
+        }
+        val failures = RecordFilter().select(rows, 3)
+        assertEquals(want.ordinals("failures"), ordinals(failures))
+        val timeline = RequestTimeline(rows)
+        assertEquals(failures.size, timeline.failures)
+        assertEquals(want.getLong("p50Ms"), timeline.latency.percentile(50))
+        assertEquals(want.getLong("p95Ms"), timeline.latency.percentile(95))
+        val sites = observedSites(rows, "", false)
+        assertEquals(want.getInt("origins"), sites.size)
+        assertEquals(want.getInt("routes"), sites.sumOf { it.routes.size })
+        val failed = failures.single()
+        val related = relatedRequests(failed, rows)
+        assertEquals(want.ordinals("sameRoute"), ordinals(related))
+        val later = related.filter { it.str("Path") == failed.str("Path") && it.getLong("At") > failed.getLong("At") }
+        assertEquals(want.ordinals("laterSameTarget"), ordinals(later))
+    }
+
+    @Test fun upstreamFailureDeliveryAndFastHistoryFilterDiffer() {
+        val cases = baseline.getJSONArray("statuses").objects()
+        val session = load(cases.map { it.getJSONObject("row") })
+        val rows = refresh(session).asReversed()
+        val errors = runBlocking { app.recordings.read("recordPage", session, "Action" to "errors") }
+            .getJSONArray("Rows").objects().map { it.getString("ID") }
+        assertEquals(cases.size, rows.size)
+        rows.zip(cases).forEach { (row, case) ->
+            assertEquals(case.getBoolean("isFailure"), row.isFailure())
+            val clientCode = case.getInt("clientCode")
+            assertEquals(clientCode, row.clientCode())
+            assertTrue(RecordFilter(status = clientCode / 100).matches(row, 0))
+            assertEquals(case.getBoolean("indexErrors"), row.getString("ID") in errors)
+        }
+        runBlocking {
+            for (source in CoreReader.Source.entries) {
+                val page = reader.records(session, source)
+                assertEquals(rows.map { it.getString("ID") }, page.items.map { it.ref.recordId }.reversed())
+                page.items.asReversed().zip(rows).forEach { (item, row) ->
+                    assertEquals(row.optInt("Code").takeIf { it > 0 }, item.upstreamCode)
+                    assertEquals(row.clientCode(), item.clientCode)
+                    assertEquals(row.isFailure(), item.isFailure)
+                    assertEquals(row.str("GRPCStatus").toIntOrNull(), item.grpcStatus)
+                }
+                val failures = reader.records(session, source, CoreReader.Filter(isFailure = true))
+                assertEquals(RecordFilter().select(rows.asReversed(), 3).map { it.str("ID") },
+                    failures.items.map { it.ref.recordId })
+                val normal = reader.records(session, source, CoreReader.Filter(isFailure = false))
+                assertEquals(rows[0].str("ID"), normal.items.single().ref.recordId)
+                val rpc = reader.records(session, source, CoreReader.Filter(grpcStatus = 7))
+                assertEquals(rows[2].str("ID"), rpc.items.single().ref.recordId)
+                assertTrue(reader.records(session, source, CoreReader.Filter(grpcStatus = 0)).items.isEmpty())
+                val changed = reader.records(session, source, CoreReader.Filter(upstreamCode = 503, clientCode = 200))
+                assertEquals(rows[1].str("ID"), changed.items.single().ref.recordId)
+            }
+        }
+    }
+
+    @Test fun readSameShopRecordByReferenceInBothSources() = runBlocking {
+        val session = shop()
+        val rows = refresh(session)
+        val caps = reader.capabilities()
+        assertEquals(setOf("capabilities", "capture_status", "sessions_list", "records_list", "records_get"), caps.operations)
+        assertEquals(CoreReader.Source.entries.map { it.wire }.toSet(), caps.sources)
+        assertEquals(baseline.getInt("workingSetLimit"), caps.workingSetRowLimit)
+        assertEquals(16 * 1024 * 1024, caps.workingSetWeightBytes)
+        val before = reader.captureStatus()
+        val descriptor = reader.sessions().items.single { it.sessionId == session }
+        assertEquals(rows.size, descriptor.workingSetCount)
+        assertEquals(rows.size, descriptor.historyCount)
+        assertEquals("closed", descriptor.historyStatus)
+        val expected = RecordFilter().select(rows, 3).single()
+        val ref = CoreReader.Ref(caps.instanceId, session, expected.getString("ID"))
+        for (source in CoreReader.Source.entries) {
+            val page = reader.records(session, source, CoreReader.Filter(upstreamCode = 503))
+            assertEquals(rows.size, page.total)
+            assertTrue(page.scanComplete)
+            assertFalse(page.incomplete)
+            assertNull(page.nextCursor)
+            val item = page.items.single()
+            assertEquals(ref, item.ref)
+            assertEquals(expected.getString("Method"), item.method)
+            assertEquals(expected.getLong("Duration"), item.durationMs)
+            val detail = reader.record(ref, page.source, page.version)
+            assertEquals(source, detail.source)
+            assertEquals(item, detail.summary)
+            assertTrue(detail.hasRequest && detail.hasResponse)
+            assertFalse(detail.hasSent || detail.hasDelivered || detail.simulated)
+            assertEquals("not_found", runCatching {
+                reader.record(ref.copy(instanceId = id()), source)
+            }.exceptionOrNull()?.message)
+        }
+        assertEquals(before, reader.captureStatus())
+    }
+
+    @Test fun cursorCannotMixFiltersOrRevisions() = runBlocking {
+        val session = shop()
+        for (source in CoreReader.Source.entries) {
+            assertEquals("invalid_argument", runCatching {
+                reader.records(session, source, CoreReader.Filter(upstreamCode = 0))
+            }.exceptionOrNull()?.message)
+            val first = reader.records(session, source, limit = 2)
+            val next = checkNotNull(first.nextCursor)
+            val second = reader.records(session, source, limit = 2, cursor = next)
+            assertEquals(first.version, second.version)
+            assertEquals(4, (first.items + second.items).map { it.ref }.distinct().size)
+            assertEquals("cursor_expired", runCatching {
+                reader.records(session, source, CoreReader.Filter(clientCode = 200), limit = 2, cursor = next)
+            }.exceptionOrNull()?.message)
+            val ref = first.items.first().ref
+            Bridge.invoke("annotate", "Session" to session, "ID" to ref.recordId, "Comment" to source.wire)
+            assertEquals("cursor_expired", runCatching {
+                reader.records(session, source, limit = 2, cursor = next)
+            }.exceptionOrNull()?.message)
+            assertEquals("revision_conflict", runCatching {
+                reader.record(ref, source, first.version)
+            }.exceptionOrNull()?.message)
+        }
+    }
+
+    @Test fun historyPagingLeavesTheFullWorkingSetAndSelectionAlone() {
+        val history = shop()
+        val size = baseline.getInt("workingSetLimit")
+        val samples = baseline.getJSONObject("shop").getJSONArray("rows").objects()
+        val live = load(List(size) { i ->
+            val sample = samples[i % samples.size]
+            json("State" to "已完成", "Code" to sample.getInt("code"), "Duration" to sample.getLong("durationMs"))
+        }, persist = false)
+        val rows = refresh(live)
+        assertEquals(size, rows.size)
+        val before = Bridge.invoke("snapshot")
+        val previous = app.filterSession to app.selected
+        try {
+            instrumentation.runOnMainSync {
+                app.filterSession = live
+                app.selected = rows.first().getString("ID")
+            }
+            val page = runBlocking { app.recordings.read("recordPage", history) }
+            assertEquals(baseline.getJSONObject("shop").getJSONArray("rows").length(), page.getInt("Count"))
+            runBlocking {
+                val expected = RecordFilter().select(rows, 3).map { it.getString("ID") }
+                val criteria = CoreReader.Filter(isFailure = true)
+                val first = reader.records(live, CoreReader.Source.WORKING_SET, criteria)
+                assertEquals(expected.size, first.matched)
+                val second = reader.records(live, CoreReader.Source.WORKING_SET, criteria, cursor = checkNotNull(first.nextCursor))
+                assertNull(second.nextCursor)
+                assertEquals(expected, (first.items + second.items).map { it.ref.recordId })
+                val source = CoreReader.Source.CLOSED_HISTORY
+                val failures = reader.records(history, source, CoreReader.Filter(upstreamCode = 503))
+                val ref = failures.items.single().ref
+                assertEquals(503, reader.record(ref, source, failures.version).summary.upstreamCode)
+                assertEquals("not_found", runCatching {
+                    reader.record(ref, CoreReader.Source.WORKING_SET)
+                }.exceptionOrNull()?.message)
+            }
+            val after = Bridge.invoke("snapshot")
+            assertEquals(before.getLong("Rev"), after.getLong("Rev"))
+            assertEquals(before.getInt("Dropped"), after.getInt("Dropped"))
+            assertEquals(before.getJSONArray("Order").toString(), after.getJSONArray("Order").toString())
+            assertEquals(live, app.viewedSession)
+            assertEquals(rows.first().getString("ID"), app.selected)
+        } finally {
+            instrumentation.runOnMainSync {
+                app.filterSession = previous.first
+                app.selected = previous.second
+            }
+        }
+    }
+}

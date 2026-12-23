@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -13,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 // A page scans only fixed-size headers first. A random ID may have an early
@@ -64,6 +64,7 @@ type frameIndex struct {
 	frames  int
 	size    int64
 	partial bool
+	version string
 }
 
 func offsets(f *os.File) (frameIndex, error) {
@@ -71,17 +72,25 @@ func offsets(f *os.File) (frameIndex, error) {
 	if err != nil {
 		return frameIndex{}, err
 	}
-	return scanFrames(f, stat.Size()), nil
+	return scanFrames(context.Background(), f, stat)
 }
 
-func scanFrames(f *os.File, size int64) frameIndex {
+func scanFrames(ctx context.Context, f *os.File, stat os.FileInfo) (frameIndex, error) {
+	size := stat.Size()
 	index := frameIndex{byID: make(map[string]int), size: size}
+	// The header also covers both payload CRCs. Rebuilding this index after
+	// visiting another file must yield the same version for unchanged data.
+	headers := sha256.New()
 	for pos := int64(0); pos < size; {
+		if err := ctx.Err(); err != nil {
+			return frameIndex{}, err
+		}
 		h, err := readFrame(f, pos)
 		if index.frames >= maxFrames || err != nil || pos+int64(frameHeader+h.index+h.payload) > size {
 			index.partial = true
 			break
 		}
+		headers.Write(h.header[:])
 		id := string(h.header[:24])
 		if i, ok := index.byID[id]; ok {
 			index.order[i] = pos
@@ -92,7 +101,8 @@ func scanFrames(f *os.File, size int64) frameIndex {
 		index.frames++
 		pos += int64(frameHeader + h.index + h.payload)
 	}
-	return index
+	index.version = readDigest(size, stat.ModTime().UnixNano(), headers.Sum(nil))
+	return index, nil
 }
 
 func (index frameIndex) locate(id string) (int64, error) {
@@ -142,18 +152,6 @@ const (
 	interruptedCapture = "上次未正常停止，已保留完整写入的记录"
 )
 
-// Retain IDs and offsets for one closed recording and one query. No full
-// records or search text are retained. This lock is independent from capture,
-// worker and plugin locks. Read and check each returned index again.
-type recordIndexCache struct {
-	mu   sync.Mutex
-	file os.FileInfo
-	frameIndex
-	matches []int64
-	filter  [32]byte
-	skipped bool
-}
-
 func (s recordStore) readIndex(f *os.File, pos int64) (diskIndex, error) {
 	h, err := readFrame(f, pos)
 	var i diskIndex
@@ -161,29 +159,6 @@ func (s recordStore) readIndex(f *os.File, pos int64) (diskIndex, error) {
 		return diskIndex{}, errRecording
 	}
 	return i, nil
-}
-
-// Called with cache.mu held. No request content is retained.
-func (cache *recordIndexCache) index(f *os.File) error {
-	stat, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if cache.file == nil || !os.SameFile(stat, cache.file) || stat.Size() != cache.file.Size() || !stat.ModTime().Equal(cache.file.ModTime()) {
-		cache.file = stat
-		cache.frameIndex = scanFrames(f, stat.Size())
-		cache.matches = nil
-	}
-	return nil
-}
-
-func (cache *recordIndexCache) snapshot(f *os.File) (frameIndex, error) {
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if err := cache.index(f); err != nil {
-		return frameIndex{}, err
-	}
-	return cache.frameIndex, nil
 }
 
 // Search closed sessions without loading them into the working set. The
@@ -216,39 +191,49 @@ func (s recordStore) page(f *os.File, cmd command, cache *recordIndexCache) (any
 	if cmd.Rev < 0 || cmd.Rev > maxFrames || len(cmd.Token) > 1024 || len(cmd.Action) > 16 {
 		return nil, errRecording
 	}
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if err := cache.index(f); err != nil {
+	// Preserve the single legacy page worker without serializing the new
+	// bounded reads, detail lookups or archive writes behind its full scan.
+	cache.legacyPages.Lock()
+	defer cache.legacyPages.Unlock()
+	index, err := cache.snapshot(f)
+	if err != nil {
 		return nil, err
 	}
-	order, partial := cache.order, cache.partial
+	count, partial := len(index.order), index.partial
+	var matches []uint32
 	term := strings.ToLower(strings.TrimSpace(cmd.Token))
 	if cmd.Action != "" || term != "" || cmd.Since != 0 || cmd.Until != 0 {
-		filter, _ := json.Marshal([]any{cmd.Action, term, cmd.Since, cmd.Until})
-		digest := sha256.Sum256(filter)
-		if cache.matches == nil || cache.filter != digest {
-			matched := make([]int64, 0, len(order))
-			skipped := false
-			for _, pos := range order {
+		// The legacy Android index filter remains independent of exact
+		// status queries, but shares the same bounded position cache.
+		key := readDigest("recordPage", s.dir, index.version, cmd.Action, term, cmd.Since, cmd.Until)
+		scan := cache.historyScan(key, count, false)
+		scan.mu.Lock()
+		if scan.scanned == 0 {
+			for n, pos := range index.order {
 				i, err := s.readIndex(f, pos)
 				if err != nil {
-					skipped = true
+					scan.unreadable++
 					continue
 				}
 				if !i.matches(cmd.Action, term) || cmd.Since > 0 && i.At < cmd.Since || cmd.Until > 0 && i.At >= cmd.Until {
 					continue
 				}
-				matched = append(matched, pos)
+				scan.hits = append(scan.hits, uint32(n))
 			}
-			cache.matches, cache.filter, cache.skipped = matched, digest, skipped
+			scan.scanned = count
 		}
-		order = cache.matches
-		partial = partial || cache.skipped
+		matches, count = scan.hits, len(scan.hits)
+		partial = partial || scan.unreadable != 0
+		scan.mu.Unlock()
 	}
 	rows := make([]diskIndex, 0, recordingPageSize)
-	start := min(int(cmd.Rev), len(order))
-	for n := start; n < min(len(order), start+recordingPageSize); n++ {
-		pos := order[len(order)-1-n]
+	start := min(int(cmd.Rev), count)
+	for n := start; n < min(count, start+recordingPageSize); n++ {
+		slot := count - 1 - n
+		if matches != nil {
+			slot = int(matches[slot])
+		}
+		pos := index.order[slot]
 		i, err := s.readIndex(f, pos)
 		if err != nil {
 			partial = true
@@ -260,14 +245,14 @@ func (s recordStore) page(f *os.File, cmd command, cache *recordIndexCache) (any
 	if err != nil && len(rows) == 0 {
 		// Require at least one readable row when metadata is absent. Keep a
 		// recovered file searchable when only its metadata was lost.
-		if !slices.ContainsFunc(cache.order, func(pos int64) bool {
+		if !slices.ContainsFunc(index.order, func(pos int64) bool {
 			_, check := s.readIndex(f, pos)
 			return check == nil
 		}) {
 			return nil, errRecording
 		}
 	}
-	return map[string]any{"Rows": rows, "Moments": meta.Moments, "Count": len(cache.order), "Matches": len(order), "Partial": partial || err != nil, "PageSize": recordingPageSize}, nil
+	return map[string]any{"Rows": rows, "Moments": meta.Moments, "Count": len(index.order), "Matches": count, "Partial": partial || err != nil, "PageSize": recordingPageSize}, nil
 }
 
 // Suffix chunks are stored separately so reading or saving a large body

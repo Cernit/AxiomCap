@@ -4,6 +4,8 @@
 
 **清点基线**　2026-12-23，`b5b8bbe`。范围是 [app 主程序](../../app/src/main/java/dev/axiomcap/) 的全部 75 个 Kotlin 文件，共 21,151 行，含界面、注释和空行。未计入测试、NetLab 和第三方模块。第 1–7 节按文件给出迁移建议，第 8–9 节从 UI 入口和引擎命令复核覆盖，第 10 节列出已有测试。
 
+**基线之后**　新增 [CoreReader.kt](../../app/src/main/java/dev/axiomcap/CoreReader.kt)，通过 JNI 调用 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。这五项[只读操作](CORE-READ.md)单独验收，未计入下表的 59 个基线命令。
+
 表中每行给出一个定位入口。阶段数字对应主方案，出现多个数字表示按职责分次迁移。「宿主」表示设备能力长期由 Android 实现，「界面」表示按客户端独立维护。已在 Go 完成的工作只需复用。文件大小不代表迁移工作量。
 
 ## 1. 应用、导航与运行状态
@@ -83,7 +85,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 4. 会话、存档与文件
 
-[recordOpen](../../engine/recording_history.go#L215) 会填充共享工作集。[recordPage、recordDetail 与 recordSlice](../../engine/recording_read.go#L363) 能单独读取存档。远程读操作应走后者，明确返回实际覆盖的数据。
+[recordOpen](../../engine/recording_history.go#L215) 会填充共享工作集。[recordPage、recordDetail 与 recordSlice](../../engine/recording_read.go#L348) 能单独读取存档。远程读操作应走后者，明确返回实际覆盖的数据。
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
@@ -115,7 +117,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 6. 规则、改写与重放
 
-[Rule.matches](../../engine/model.go#L297)、[脚本匹配](../../engine/script.go)、[改写执行](../../engine/rewrite.go)和[重放](../../engine/http.go#L714)已有 Go 实现。配置预览与实际执行应共享同一套规范化和匹配逻辑。保存配置与处理一条正在等待的记录需要分开授权。
+[Rule.matches](../../engine/model.go#L302)、[脚本匹配](../../engine/script.go)、[改写执行](../../engine/rewrite.go)和[重放](../../engine/http.go#L714)已有 Go 实现。配置预览与实际执行应共享同一套规范化和匹配逻辑。保存配置与处理一条正在等待的记录需要分开授权。
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
@@ -162,11 +164,19 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `DRAFTS`、`PROTOBUF` | 查询重放关系与解码结果，提交指定草稿或变更类型库 | 2、5 |
 | `IMPORT`、`EXPORT` | 文件与选区预览、变更确认、生成结果与授权下载 | 5 |
 
-还要登记未单独列入 Feature 的操作。详情页有多版本报文、标注、引用、生成草稿和重放。通知、磁贴与悬浮窗有暂停、继续、停止和打点。列表暂停、折叠树形、复制文本和页面跳转属于本地界面行为。动态插件动作要在安装、授权、启停与卸载后更新可用性。
+以下入口不单独增加 Feature 数量。列表暂停、折叠树形、复制文本和页面跳转仍由各端本地处理。
+
+| 入口 | 操作与现状 | 阶段 |
+| --- | --- | --- |
+| [详情与菜单](../../app/src/main/java/dev/axiomcap/Detail.kt#L442) | 按引用核对有限详情已有进程内读操作。报文版本、参数、对比、同域名筛选、标注、范围、规则草稿、脚本试跑、导出和重放仍走手机原路径 | 1、2、4、5 |
+| [批量选择](../../app/src/main/java/dev/axiomcap/SelectRecords.kt#L48) | 全选结果、移除失效项、按顺序对比、批量标色、导出。提交时复核选区，不能因隐藏项或新记录改变范围 | 2、5 |
+| [服务通知](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L75) | 打点、停止抓包、关闭防护。有等待项时回到手机确认 | 3 |
+| [磁贴](../../app/src/main/java/dev/axiomcap/CaptureShortcuts.kt#L49)和[悬浮窗](../../app/src/main/java/dev/axiomcap/FloatingControls.kt#L155) | 磁贴发起启停。悬浮窗暂停、继续、打点和返回工作区。解锁与跳转保留在 Android | 3 |
+| [插件贡献](../../app/src/main/java/dev/axiomcap/Plugins.kt#L145) | 由启用的插件枚举工具、会话动作、检查器和标注等。安装、授权、启停与卸载后更新可用性。首批只读查询不运行插件 | 2、4、5 |
 
 ## 9. 从 Go 内部命令反查职责
 
-下表覆盖 [Engine.execute](../../engine/api.go#L95) 的 59 个顶层命令名。这里记录的是已有引擎能力和复用边界。客户端使用[面向任务的操作](AI-REMOTE.md)，不直接接收内部命令或完整返回值。一个内部命令可以承载多个子动作，同一业务任务也可能需要多个内部调用。
+下表覆盖基线 [Engine.execute](../../engine/api.go#L120) 的 59 个顶层命令名。这里记录的是已有引擎能力和复用边界。客户端使用[面向任务的操作](AI-REMOTE.md)，不直接接收内部命令或完整返回值。一个内部命令可以承载多个子动作，同一业务任务也可能需要多个内部调用。
 
 | 领域 | 基线中的命令名 | 迁移时需要做的判断 |
 | --- | --- | --- |

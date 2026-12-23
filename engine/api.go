@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,12 +10,14 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"time"
 )
 
 var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	Read                                             json.RawMessage
 	Since, Until                                     int64
 	Offset                                           int
 	IDs                                              []string
@@ -92,8 +96,39 @@ func (c Config) validateCapture() error {
 	return nil
 }
 
+// Only the Android bridge gets a local reader. Keep command (including
+// Path and FD) out of the read operations and reject unknown selectors.
+func localRead[Q, R any](raw json.RawMessage, call func(context.Context, Q) (R, error)) (any, error) {
+	var q Q
+	if len(raw) > 4096 || len(raw) == 0 || raw[0] != '{' {
+		return nil, errReadInvalid
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&q) != nil {
+		return nil, errReadInvalid
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, err := call(ctx, q)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, errors.New("timeout")
+	}
+	return result, err
+}
+
 func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	switch cmd.Op {
+	case "capabilities":
+		return e.localReader(cmd.Path).capabilities(), nil
+	case "capture_status":
+		return e.localReader(cmd.Path).captureStatus()
+	case "sessions_list":
+		return localRead(cmd.Read, e.localReader(cmd.Path).listSessions)
+	case "records_list":
+		return localRead(cmd.Read, e.localReader(cmd.Path).listRecords)
+	case "records_get":
+		return localRead(cmd.Read, e.localReader(cmd.Path).getRecord)
 	case "pauseCapture", "resumeCapture":
 		e.mu.Lock()
 		defer e.mu.Unlock()
