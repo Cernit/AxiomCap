@@ -59,43 +59,44 @@ internal data class RootCheck(
 }
 
 @Composable
-internal fun RootStartSheet(app: CapApp, mode: String, close: () -> Unit, start: () -> Unit) {
-    val check = app.rootCheckFor(mode)
+internal fun RootGuardSheet(app: CapApp, close: () -> Unit, start: () -> Unit) {
+    val check = app.rootCheckFor("guard")
     val ready = check?.coverage?.usable == true
-    val guard = mode == "guard"
-    Sheet(if (guard) "防护前检测" else "抓包前检测", close, footer = {
+    Sheet("防护前检测", close, footer = {
         Footer(
             when {
                 check?.checking == true -> "正在检测…"
                 !ready -> "重新检测"
-                guard -> "开启防护"
-                else -> "开始抓包"
+                else -> "开启防护"
             },
             "取消", close, enabled = !app.busy && check?.checking != true,
         ) {
             if (ready) {
                 close()
                 start()
-            } else app.checkRoot(mode)
+            } else app.checkRoot("guard")
         }
     }) {
         Section("Root 透明代理", check?.apps?.summary.orEmpty())
-        RootCheckDetails(app, check, guard)
+        RootCheckDetails(app, check, guard = true)
     }
 }
 
 @Composable
 internal fun RootCheckDetails(app: CapApp, check: RootCheck?, guard: Boolean = false) {
     when {
-        check == null -> Note("检测需要 Root 授权。只验证临时规则和网卡，不接管应用流量。开始前也会检查。")
-        check.checking -> {
+        check == null || check.checking -> {
             LinearProgressIndicator(Modifier.gutter().fillMaxWidth())
-            Note("正在检查 Root 授权和 IPv4、IPv6 转发能力，尚未接管应用流量。")
+            Note(
+                if (guard) "正在检查 Root 授权和 IPv4、IPv6 转发能力，尚未接管应用流量。"
+                else "正在后台检测 IPv4、IPv6 转发能力，可直接开始抓包。"
+            )
         }
         check.coverage == null -> Note("检测未完成 · ${check.issue}", true)
         else -> {
-            if (check.fromGuard) Note("根据当前防护的转发范围预估。开始抓包时会按所选应用重新验证。")
-            else Note("预检仅验证转发路径，实际联网还取决于设备和当前网络。")
+            if (guard) Note("预检仅验证转发路径，实际联网还取决于设备和当前网络。")
+            else if (check.fromGuard) Note("根据当前防护的转发范围预估。开始抓包时会按所选应用重新验证。")
+            else Note("检测结果仅供参考，实际转发范围以启动时为准。")
             val network = check.network ?: remember { app.rootNetwork() }
             if (network.note.isNotEmpty()) Note(network.note)
             RootPaths(app, check.coverage, guard)

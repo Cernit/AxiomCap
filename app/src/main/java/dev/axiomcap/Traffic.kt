@@ -220,24 +220,20 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
         if (backend == Backend.ROOT_PROXY && setup.apps.ready) {
             val check = app.rootCheckFor("debug")
             Setting(
-                "Root 转发检测", Glyph.MonitorCheck, check?.summary ?: "立即检测",
+                "Root 转发检测", Glyph.MonitorCheck, check?.summary ?: "检测中…",
                 when {
-                    check == null -> "需 Root 授权，不接管流量"
-                    check.checking -> "正在检查 TCP 和 UDP"
+                    check == null || check.checking -> "后台检测中，可直接抓包"
                     check.coverage == null -> check.issue
                     !check.coverage.complete -> check.coverage.status
                     !check.network?.note.isNullOrEmpty() -> check.network.note
                     else -> "IPv4、IPv6 均可转发 TCP 和 UDP"
                 },
                 valueColor = when {
-                    check == null -> Active
-                    check.checking -> Muted
+                    check == null || check.checking -> Muted
                     check.coverage?.complete == true -> Green
                     else -> Gold
                 },
-                onClick = if (app.busy || check?.checking == true) null else ({
-                    if (check == null) app.checkRoot("debug") else method()
-                }),
+                onClick = if (app.busy) null else ::method,
             )
             DividerLine()
         }

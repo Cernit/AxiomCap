@@ -262,7 +262,8 @@ class CapApp : Application() {
 
     internal var rootCoverage by mutableStateOf<RootCoverage?>(null)
         private set
-    private var rootPreview by mutableStateOf<RootCheck?>(null)
+    // Capture and protection have independent target selections and lifetimes.
+    private val rootPreviews = mutableStateMapOf<String, RootCheck>()
     private val previewLock = Mutex()
 
     private fun rootApps(next: String) =
@@ -276,33 +277,36 @@ class CapApp : Application() {
         if (guarding && activeBackend == "tproxy") {
             return rootCoverage?.let { RootCheck(apps, coverage = it, fromGuard = true) }
         }
-        return rootPreview?.takeIf { it.apps == apps }
+        return rootPreviews[next]?.takeIf { it.apps == apps }
     }
 
     internal fun checkRoot(next: String) {
         if (busy || debug || targetBackend(next) != Backend.ROOT_PROXY) return
-        val current = rootCheckFor(next)
-        if (current?.checking == true || current?.fromGuard == true) return
+        if (guarding && activeBackend == "tproxy") return
+        if (rootCheckFor(next)?.checking == true) return
         val pending = RootCheck(rootApps(next))
         if (!pending.apps.ready) return
-        rootPreview = pending
+        rootPreviews[next] = pending
         tasks.launch {
             val result = try {
                 val coverage = previewLock.withLock {
-                    if (rootPreview !== pending) return@launch
+                    if (rootPreviews[next] !== pending) return@launch
                     withContext(Dispatchers.IO) {
                         RootProxy.open(this@CapApp).use { it.probe(this@CapApp, pending.apps) }
                     }
                 }
-                pending.copy(coverage = coverage, network = rootNetwork(), checkedAt = android.os.SystemClock.elapsedRealtime())
+                rootResult(pending.apps, coverage)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 pending.copy(issue = e.message?.takeIf { it.isNotBlank() } ?: "未能确认 Root 转发能力")
             }
-            if (rootPreview === pending) rootPreview = result
+            if (rootPreviews[next] === pending) rootPreviews[next] = result
         }
     }
+
+    private fun rootResult(apps: CaptureApps, coverage: RootCoverage) =
+        RootCheck(apps, coverage, network = rootNetwork(), checkedAt = android.os.SystemClock.elapsedRealtime())
 
     private val rootLock = Any()
     @Volatile internal var activeBackend: String = "vpn"
@@ -542,7 +546,7 @@ class CapApp : Application() {
 
     fun configureGuard(target: String) {
         check(!guarding && !resumeGuard && !busy)
-        if (target != guardTarget) rootPreview = null
+        if (target != guardTarget) rootPreviews.remove("guard")
         guardTarget = target
         prefs.edit { putString("guardTarget", target) }
     }
@@ -566,7 +570,7 @@ class CapApp : Application() {
     fun configure(next: Setup) {
         val appsChanged = next.apps != captureApps
         if (next.backend != captureBackend || appsChanged) {
-            rootPreview = null
+            if (next.backend != captureBackend) rootPreviews.clear() else rootPreviews.remove("debug")
             plugins.clearNetwork()
         }
         val backend = next.capabilities.id
@@ -848,12 +852,14 @@ class CapApp : Application() {
 
     // Only a successfully established capture replaces the session under inspection.
     fun activated(next: String, id: String, backend: String = setup.backend) {
-        rootPreview = null
+        rootPreviews.remove("guard")
         rootCoverage = (rootSession as? RootProxy)?.coverage
         if (next == "debug") {
             resumeGuard = guarding
             capturePaused = false
             captureSetup = setup.copy(backend = Backend.from(backend).id)
+            // The committed paths supersede any in-flight probe and remain useful after stop.
+            rootCoverage?.let { rootPreviews["debug"] = rootResult(captureSetup.apps, it) }
             skippedEvents = 0
             started = System.currentTimeMillis()
             stopped = 0L
@@ -958,7 +964,7 @@ class CapApp : Application() {
 
     fun shutdown() {
         if (hasRootSession()) closeRootSession()
-        rootPreview = null
+        rootPreviews.remove("guard")
         rootCoverage = null
         activeBackend = "vpn"
         activeTarget = ""

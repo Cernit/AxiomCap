@@ -80,7 +80,7 @@ private val withModule @Composable get() = Cell("配模块支持", Green)
 
 @Composable
 private fun forwarding(enabled: Boolean?, live: Boolean) = when (enabled) {
-    null -> Cell("开始前检测", Gold)
+    null -> Cell("视设备而定", Gold)
     true -> Cell(if (live) "已转发" else "可转发", Green)
     false -> Cell("直连", Muted)
 }
@@ -90,7 +90,7 @@ private fun NetworkSupport(stacked: Boolean, coverage: RootCoverage?, live: Bool
     Section("权限与网络", when {
         coverage == null -> ""
         live -> "Root 列显示本次转发范围"
-        else -> "Root 列显示预检结果"
+        else -> "Root 列显示转发能力检测结果"
     })
     ComparisonRow(stacked, "Root 权限", Cell("无需"), Cell("需要"), Cell("采集端需要"))
     ComparisonRow(stacked, "系统 VPN", Cell("占用"), Cell("不占用"), Cell("不占用"))
@@ -98,7 +98,7 @@ private fun NetworkSupport(stacked: Boolean, coverage: RootCoverage?, live: Bool
     ComparisonRow(stacked, "IPv6 TCP", supported, forwarding(coverage?.tcp6?.forwarded, live), reported)
     ComparisonRow(stacked, "IPv4 UDP", supported, forwarding(coverage?.udp4, live), unsupported)
     ComparisonRow(stacked, "IPv6 UDP", supported, forwarding(coverage?.udp6, live), unsupported)
-    Note("本地 VPN 可能替换现有 VPN。选择 Root 代理后可提前检测，TCP 在系统重定向不可用时尝试 TUN。未接管的流量保持直连。受 VPN 保护的连接可能抓不到。")
+    Note("本地 VPN 可能替换现有 VPN。选择 Root 代理后会自动检测转发能力，无需等待即可抓包。TCP 在系统重定向不可用时尝试 TUN。未接管的流量保持直连。受 VPN 保护的连接可能抓不到。")
     Note("旁路不转发流量，只显示 eCapture 上报的 HTTP 消息。自动启停需要 Root 和兼容内核。手动订阅时，AxiomCap 不申请 Root。")
 }
 

@@ -230,7 +230,8 @@ class CaptureService : VpnService() {
         val wasGuard = app.guarding
         val restoring = mode == "guard" && app.debug && app.resumeGuard
         val targetConfig = app.config(mode)
-        val expected = if (!restoring && targetConfig.str("Backend") == "tproxy")
+        // Only protection requires the confirmed scope. Capture uses the paths available at setup.
+        val expected = if (mode == "guard" && !restoring && targetConfig.str("Backend") == "tproxy")
             app.rootCheckFor(mode)?.coverage else null
         val fallbackGuardConfig = if (wasGuard && mode == "debug") app.config("guard") else null
         val ca = if (targetConfig.optBoolean("HTTPS")) app.certificate?.ca?.encoded else null
