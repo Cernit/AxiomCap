@@ -68,7 +68,7 @@ type readCapabilities struct {
 }
 
 func (c readClient) capabilities() readCapabilities {
-	ops := []string{"capabilities", "sessions_list", "records_list", "records_get"}
+	ops := []string{"capabilities", "sessions_list", "records_list", "records_get", "records_analyze"}
 	if c.local || c.allowStatus {
 		ops = append(ops, "capture_status")
 	}
@@ -127,6 +127,7 @@ type readState struct {
 	buffers  chan []query.Row
 	mu       sync.Mutex
 	cursors  []readCursor
+	analyses []*analysisScan
 }
 
 type readCursor struct {

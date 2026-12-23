@@ -185,7 +185,7 @@ private fun ComparePicker(
     }
     val session = remember(candidates, current) { candidates.filter { it.str("Session") == current } }
     val related = remember(session, other, fromDetail) {
-        if (fromDetail && other != null) relatedRequests(other, session) else emptyList()
+        if (fromDetail && other != null) app.relations(other).sameRoute else emptyList()
     }
     // Keep the selected scope stable if a live capture adds or evicts matches.
     val showRelated = retain { related.isNotEmpty() }

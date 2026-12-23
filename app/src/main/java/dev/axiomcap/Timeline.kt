@@ -51,7 +51,7 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
     var tab by remember { mutableIntStateOf(0) }
     var help by remember { mutableStateOf(false) }
     val rows = if (all) app.viewedRows else app.filteredRows
-    val timeline = remember(rows) { RequestTimeline(rows) }
+    val timeline = remember(rows) { app.analysis(rows).summary(waterfall = true) }
     val stats = timeline.latency
     var marking by remember { mutableStateOf(false) }
     if (marking) TimePicker(app) { marking = false; all = false }
@@ -61,8 +61,8 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
         SessionSubset(app, all) { all = it }
         Metrics(
             "HTTP / 异常" to "${timeline.rows.size} / ${timeline.failures}",
-            "P50" to (stats.percentile(50)?.durationLabel() ?: "—"),
-            "P95" to (stats.percentile(95)?.durationLabel() ?: "—"),
+            "P50" to (stats.p50?.durationLabel() ?: "—"),
+            "P95" to (stats.p95?.durationLabel() ?: "—"),
         )
         Tabs(listOf("时间瀑布", "耗时排行", "按接口"), tab) { tab = it }
         if (timeline.rows.isEmpty()) {
@@ -85,8 +85,8 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
                         Label(route.scope.origin, color = Muted, size = 13, mono = true, lines = 1)
                         Gap(8)
                         HLine {
-                            val p50 = latency.percentile(50)?.durationLabel() ?: "—"
-                            val p95 = latency.percentile(95)?.durationLabel() ?: "—"
+                            val p50 = latency.p50?.durationLabel() ?: "—"
+                            val p95 = latency.p95?.durationLabel() ?: "—"
                             Label("P50  $p50", Modifier.weight(1f), size = 13)
                             Label("P95  $p95", Modifier.weight(1f), size = 13, color = Active)
                             Label("异常 ${route.failures}", size = 13, color = if (route.failures > 0) Danger else Muted)
@@ -97,12 +97,9 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
             }
         } else key(tab, all) {
             val ranked = tab == 1
-            val order = remember(timeline, ranked) {
-                if (ranked) timeline.rows.filter { it.measuredResponse() }.sortedByDescending { it.optLong("Duration") }
-                else timeline.rows
-            }
+            val order = if (ranked) timeline.ranked else timeline.rows
             val refs = remember(order) { order.map { PreviewRef(it.str("ID")) } }
-            val span = if (ranked) timeline.longest else timeline.span
+            val span = if (ranked) timeline.latency.longest ?: 0L else timeline.span
             val criteria = if (all) RecordFilter() else app.filter.effective
             val markers = app.viewedMoments
             val marks = remember(order, markers, criteria) {

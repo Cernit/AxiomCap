@@ -88,7 +88,9 @@ func (r *closedRecording) check(ctx context.Context) error {
 type storedRecordFacts struct {
 	recordFacts
 	Hits                                []Hit
-	WaitMs                              int64
+	Ticket, Note                        string
+	ScriptRuns                          []scriptRun
+	Findings                            []struct{}
 	Request, Response, Sent, Simulation *struct{}
 	Delivered                           *struct{ Code int }
 }
@@ -112,6 +114,8 @@ func (r *closedRecording) facts(h recordFrame, session string, plan recordPlan) 
 		x.Origin, x.HasParameters, x.ResponseType = old.Origin, old.HasParameters, old.ResponseType
 	}
 	x.Breakpoint = hasBreakpoint(x.Hits)
+	x.Pending, x.Simulated = x.Ticket != "", x.Simulation != nil
+	x.FindingCount, x.Skipped = len(x.Findings), skippedAction(x.Note, x.ScriptRuns)
 	if x.DeliveredCode <= 0 && x.Delivered != nil {
 		x.DeliveredCode = x.Delivered.Code
 	}
@@ -204,15 +208,7 @@ func (c readClient) historyPage(ctx context.Context, q recordsQuery, plan record
 	if start > len(scan.hits) {
 		return recordsPage{}, errReadCursor
 	}
-	page := recordsPage{pageInfo: pageInfo{Version: r.version, Total: total}, Source: closedHistory,
-		Items: make([]recordSummary, 0, q.size())}
-	m := r.meta
-	if m.Ended != 0 {
-		page.Missed, page.BodyMisses = new(m.Missed), new(m.BodyMisses)
-	}
-	page.Incomplete = r.index.partial || m.Ended == 0 || m.Frames != r.index.frames || m.Count != total ||
-		m.Issue != "" || m.Missed != 0 || m.BodyMisses != 0
-
+	page := recordsPage{recordCoverage: r.coverage(), Items: make([]recordSummary, 0, q.size())}
 	// Preserve the streaming traversal for legacy v1 requests.
 	// Global ordering must finish the bounded scan before emitting any
 	// item. A later frame may precede every hit seen so far.
@@ -292,4 +288,17 @@ func (c readClient) historyPage(ctx context.Context, q recordsQuery, plan record
 		page.Next = state.next(entry.id, next)
 	}
 	return page, nil
+}
+
+func (r *closedRecording) coverage() recordCoverage {
+	total := len(r.index.order)
+	page := recordCoverage{pageInfo: pageInfo{Version: r.version, Total: total}, Source: closedHistory}
+	m := r.meta
+	if m.Ended != 0 {
+		page.Missed, page.BodyMisses = new(m.Missed), new(m.BodyMisses)
+	}
+	page.Incomplete = r.index.partial || m.Ended == 0 || m.Frames != r.index.frames || m.Count != total ||
+		m.Issue != "" || m.Missed != 0 || m.BodyMisses != 0
+
+	return page
 }

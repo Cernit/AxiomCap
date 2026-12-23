@@ -17,16 +17,18 @@ data class SiteScope(val origin: String, val method: String = "", val path: Stri
         else row.str("Method") == method && row.str("Path").substringBefore('?') == path
 }
 
-internal data class Route(val scope: SiteScope, val records: List<Json>) {
-    val failures = records.count { it.isFailure() }
-    val slowest = records.maxOf { it.optLong("Duration") }
-    val codes = records.map { it.clientCode() }.filter { it > 0 }.distinct().sorted()
-}
+internal data class Route(
+    val scope: SiteScope, val records: List<Json>,
+    val failures: Int = records.count { it.isFailure() },
+    val slowest: Long = records.maxOf { it.optLong("Duration") },
+    val codes: List<Int> = records.map { it.clientCode() }.filter { it > 0 }.distinct().sorted(),
+)
 
-internal data class Site(val origin: String, val routes: List<Route>) {
-    val count = routes.sumOf { it.records.size }
-    val failures = routes.sumOf { it.failures }
-}
+internal data class Site(
+    val origin: String, val routes: List<Route>,
+    val count: Int = routes.sumOf { it.records.size },
+    val failures: Int = routes.sumOf { it.failures },
+)
 
 // Build one visible level at a time. Even a deeply nested path costs only
 // one string scan and cannot overflow the stack or allocate a node per slash.
@@ -85,7 +87,7 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
     val indexed = sessionTags(app, source, !all && base.usesTags)
     val sites = remember(source, query, all, base, category, errorsFirst, targets, inlineHits, indexed) {
         val rows = if (all) source else app.selectRows(source, base, category, targets, inlineHits, indexed)
-        observedSites(rows, query, errorsFirst)
+        app.analysis(rows).sites(query, errorsFirst)
     }
     fun show(scope: SiteScope) {
         app.filter = (if (all) RecordFilter() else base).copy(site = scope)

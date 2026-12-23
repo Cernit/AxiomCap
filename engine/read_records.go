@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 
 	"dev.axiomcap/engine/internal/query"
 	"golang.org/x/net/http/httpguts"
@@ -39,19 +40,23 @@ type recordSummary struct {
 }
 
 type recordsPage struct {
+	recordCoverage
+	Items []recordSummary `json:"items"`
+}
+
+type recordCoverage struct {
 	pageInfo
-	Source          string          `json:"source"`
-	Items           []recordSummary `json:"items"`
-	Matched         int             `json:"matched"`
-	Scanned         int             `json:"scanned"`
-	ScanComplete    bool            `json:"scanComplete"`
-	Evicted         *int            `json:"evicted,omitempty"`
-	Missed          *int            `json:"recordingMissed,omitempty"`
-	BodyMisses      *int            `json:"bodyMisses,omitempty"`
-	Incomplete      bool            `json:"incomplete"`
-	Unreadable      int             `json:"unreadable"`
-	UnknownFailures int             `json:"unknownFailures"`
-	PartialRecords  int             `json:"partialRecords"`
+	Source          string `json:"source"`
+	Matched         int    `json:"matched"`
+	Scanned         int    `json:"scanned"`
+	ScanComplete    bool   `json:"scanComplete"`
+	Evicted         *int   `json:"evicted,omitempty"`
+	Missed          *int   `json:"recordingMissed,omitempty"`
+	BodyMisses      *int   `json:"bodyMisses,omitempty"`
+	Incomplete      bool   `json:"incomplete"`
+	Unreadable      int    `json:"unreadable"`
+	UnknownFailures int    `json:"unknownFailures"`
+	PartialRecords  int    `json:"partialRecords"`
 }
 
 type recordLookup struct {
@@ -97,8 +102,22 @@ func (x *Exchange) fillQueryRow(row *query.Row) {
 		Connection: x.Connection, Transport: x.Transport, ALPN: x.ALPN, UpstreamProtocol: x.UpstreamProtocol,
 		StreamID: x.StreamID, Comment: x.Comment, Highlight: x.Highlight, ResponseType: x.ResponseType,
 		Origin: x.Origin, Size: x.Size, CanReplay: x.CanReplay, HasParameters: x.HasParameters,
-		Breakpoint: hasBreakpoint(x.Hits),
+		Breakpoint: hasBreakpoint(x.Hits), Port: x.Port, TLSReason: x.TLSReason, WaitMs: x.WaitMs,
+		Pending: x.Ticket != "", Simulated: x.Simulation != nil, MessageCount: x.MessageCount,
+		FindingCount: len(x.Findings), Skipped: skippedAction(x.Note, x.ScriptRuns),
 	}
+}
+
+func skippedAction(note string, runs []scriptRun) bool {
+	if strings.Contains(note, "跳过") {
+		return true
+	}
+	for _, run := range runs {
+		if strings.Contains(run.Result, "跳过") {
+			return true
+		}
+	}
+	return false
 }
 
 func hasBreakpoint(hits []Hit) bool {
@@ -249,11 +268,11 @@ func (c readClient) workingPage(ctx context.Context, q recordsQuery, plan record
 	if err != nil {
 		return recordsPage{}, err
 	}
-	page := recordsPage{
+	page := recordsPage{Items: make([]recordSummary, 0, q.size()), recordCoverage: recordCoverage{
 		pageInfo: pageInfo{Version: view.version, Total: len(view.rows)}, Source: workingSet, Evicted: view.evicted,
-		Scanned: len(view.rows), ScanComplete: true, Items: make([]recordSummary, 0, q.size()),
+		Scanned: len(view.rows), ScanComplete: true,
 		Matched: len(selection.Positions), UnknownFailures: selection.UnknownFailures, PartialRecords: selection.Partial,
-	}
+	}}
 	if start > page.Matched {
 		return recordsPage{}, errReadCursor
 	}

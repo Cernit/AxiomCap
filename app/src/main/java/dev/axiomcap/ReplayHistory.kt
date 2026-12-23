@@ -156,7 +156,7 @@ internal fun ReplayHistory(app: CapApp, history: List<Json>, compare: (String, S
 internal fun ReplayVersionSheet(
     app: CapApp, source: Json, close: () -> Unit, load: (Json) -> Unit,
 ) {
-    val history = remember(app.rows, source.str("ID")) { replayFamily(app.rows, source) }
+    val history = remember(app.rows, source.str("ID")) { app.relations(source).replays }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf("") }

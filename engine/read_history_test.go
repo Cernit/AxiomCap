@@ -223,6 +223,11 @@ func TestReadHistoryCoverageAndCorruption(t *testing.T) {
 		page.Missed != nil || page.BodyMisses != nil || len(page.Items) != 2 || page.Matched != 2 {
 		t.Fatal(page)
 	}
+	report := mustAnalyze(t, c, analysisQuery{recordsQuery: q})
+	if report.Report == nil || report.Next != "" || report.ScanComplete || !report.Incomplete || report.Matched != 2 ||
+		report.Unreadable != 1 || report.Report.Latency.Count != 2 {
+		t.Fatal("corrupt archive coverage", report)
+	}
 	ref := recordRef{c.e.reads.instance, id, rows[1].ID}
 	if _, err := c.getRecord(t.Context(), recordLookup{Ref: ref, Source: closedHistory}); !errors.Is(err, errReadDamaged) {
 		t.Fatal("bad CRC returned a record", err)

@@ -163,6 +163,8 @@ func (p *remotePeer) remoteRead(ctx context.Context, path string, raw []byte) (a
 		return callRead(ctx, raw, c.listSessions)
 	case "/v1/records_list":
 		return callRead(ctx, raw, c.listRecords)
+	case "/v1/records_analyze":
+		return callRead(ctx, raw, c.analyzeRecords)
 	case "/v1/records_get":
 		return callRead(ctx, raw, c.getRecord)
 	default:

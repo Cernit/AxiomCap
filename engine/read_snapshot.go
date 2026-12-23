@@ -125,3 +125,101 @@ func validateQueryScope(raw []byte) (any, error) {
 	_, err := query.Compile(query.Filter{Scope: &q.Rules}, query.Results{})
 	return nil, err
 }
+
+// The Android list already holds the ordered result of snapshot_select,
+// including frozen IDs, text hits and plugin tags. Analyze exactly that set.
+type snapshotAnalysis struct {
+	Revision    int64    `json:"revision"`
+	SessionID   string   `json:"sessionId"`
+	IDs         []string `json:"ids"`
+	Kind        string   `json:"kind"`
+	Term        string   `json:"term"`
+	ErrorsFirst bool     `json:"errorsFirst"`
+	RecordID    string   `json:"recordId"`
+}
+
+type snapshotReport struct {
+	Revision  int64            `json:"revision"`
+	Overview  *query.Overview  `json:"overview,omitempty"`
+	Sites     []query.Origin   `json:"sites,omitempty"`
+	Routes    []query.Route    `json:"routes,omitempty"`
+	Diagnosis query.Diagnosis  `json:"diagnosis,omitempty"`
+	Relations *query.Relations `json:"relations,omitempty"`
+}
+
+func (e *Engine) analyzeSnapshot(ctx context.Context, q snapshotAnalysis) (snapshotReport, error) {
+	if q.Revision <= 0 || q.SessionID == "" || q.IDs == nil || len(q.IDs) > rowLimit {
+		return snapshotReport{}, errReadInvalid
+	}
+	e.mu.Lock()
+	view := e.androidView
+	e.mu.Unlock()
+	if view.revision != q.Revision {
+		return snapshotReport{}, errReadRevision
+	}
+	index := make(map[string]*query.Row, len(view.rows))
+	for i := range view.rows {
+		row := &view.rows[i]
+		if row.Session == q.SessionID {
+			index[row.ID] = row
+		}
+	}
+	var samples []*query.Sample
+	var links []*query.Link
+	if q.Kind == "relations" {
+		links = make([]*query.Link, 0, len(q.IDs))
+	} else {
+		samples = make([]*query.Sample, 0, len(q.IDs))
+	}
+	for _, id := range q.IDs {
+		row := index[id]
+		if row == nil {
+			return snapshotReport{}, errReadRevision
+		}
+		delete(index, id)
+		if q.Kind == "relations" {
+			links = append(links, row.Link())
+		} else {
+			samples = append(samples, row.Sample())
+		}
+	}
+	out := snapshotReport{Revision: q.Revision}
+	switch q.Kind {
+	case "overview", "timeline":
+		waterfall := q.Kind == "timeline"
+		summary := query.Summarize(samples, waterfall, true, rowLimit)
+		out.Overview = &summary
+		if waterfall {
+			byID := make(map[string]*query.Sample, len(samples))
+			for _, s := range samples {
+				byID[s.ID] = s
+			}
+			ordered := make([]*query.Sample, len(summary.Timeline))
+			for i, id := range summary.Timeline {
+				ordered[i] = byID[id]
+			}
+			sites, err := query.Sites(ctx, ordered, "", false, rowLimit)
+			if err != nil {
+				return snapshotReport{}, err
+			}
+			out.Routes = query.ByLatency(sites)
+		}
+	case "sites":
+		sites, err := query.Sites(ctx, samples, q.Term, q.ErrorsFirst, rowLimit)
+		if err != nil {
+			return snapshotReport{}, err
+		}
+		out.Sites = sites
+	case "diagnosis":
+		out.Diagnosis = query.Diagnose(samples, rowLimit)
+	case "relations":
+		relations, ok := query.Related(links, q.RecordID, rowLimit, false)
+		if !ok {
+			return snapshotReport{}, errReadMissing
+		}
+		out.Relations = &relations
+	default:
+		return snapshotReport{}, errReadInvalid
+	}
+	return out, ctx.Err()
+}

@@ -375,7 +375,7 @@ private fun RecordDetail(
     val socket = !har && x.str("Application") == "WebSocket" && x.optInt("Code") == 101
     val canReplay = !imported && !socket && x.optBoolean("CanReplay")
     val relatedCount = remember(x, app.rows, http, parent) {
-        if (http && !socket && parent == null) relatedRequests(x, app.rows).size else 0
+        if (http && !socket && parent == null) app.relations(x).sameRoute.size else 0
     }
     val related: @Composable () -> Unit = {
         RelatedRequest(relatedCount, parent) {

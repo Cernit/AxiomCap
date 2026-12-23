@@ -189,7 +189,7 @@ private fun ApproveRemote(remote: RemoteAccess, peer: RemotePeer, options: Map<S
         LazyColumn {
             item {
                 InfoRow("核对码", peer.code, mono = true, color = Active)
-                Note("请确认电脑显示相同的核对码。共享所选会话已有和后续的记录 ID、时间、方法、状态及耗时。可按协议、大小和内容状态等筛选。")
+                Note("请确认电脑显示相同的核对码。共享所选会话已有和后续的记录 ID、时间、方法、状态及耗时。可按协议、大小和内容状态等筛选，查看耗时、异常和诊断统计。")
                 if (peer.client == "mcp") Note("使用云端模型时，读取结果可能发给模型提供方。", true)
                 Setting("允许读取采集状态", subtitle = "包括模式、是否运行和暂停", trailing = {
                     Toggle(status, "允许读取采集状态") { status = it }
@@ -198,6 +198,7 @@ private fun ApproveRemote(remote: RemoteAccess, peer: RemotePeer, options: Map<S
                     subtitle = "允许用敏感字段筛选，不返回原文") { expanded = !expanded }
                 if (expanded) {
                     Note("即使不返回原文，客户端也可能通过匹配结果和数量推断内容。只勾选本次需要的字段。", true)
+                    Note("允许地址后可按站点和接口分组、查找同目标请求和重放关系。允许消息后可统计消息数量。")
                     Note("同时允许地址和备注后，摘要关键词还能匹配规则名和连接信息。全部允许后，全文搜索也会检查 DNS 信息。")
                     queryPermissions.forEach { (field, label) ->
                         Setting(label, trailing = {

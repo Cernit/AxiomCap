@@ -159,8 +159,6 @@ private fun RowScope.DurationMetric(name: String, value: Long?, last: Boolean = 
         if (last && name == "最长" && (value ?: 0) >= 500) Active else Ink, last, click)
 }
 
-private fun List<Json>.ranked() = filter { it.http() && it.measuredResponse() }.sortedByDescending { it.optLong("Duration") }
-
 internal fun CapApp.openOrdered(row: Json, rows: List<Json>, tab: Int = -1) {
     val refs = rows.map { PreviewRef(it.str("ID"), initialTab = tab) }
     previewInOrder(PreviewRef(row.str("ID"), initialTab = tab), refs)
@@ -169,11 +167,12 @@ internal fun CapApp.openOrdered(row: Json, rows: List<Json>, tab: Int = -1) {
 @Composable
 private fun Overview(nav: WorkspaceNavigator, rows: List<Json>, select: (AnalysisTab) -> Unit) {
     val app = nav.app
-    val ranked = remember(rows) { rows.ranked() }
-    val checks = remember(rows) { rows.sumOf { it.optJSONArray("Findings")?.length() ?: 0 } }
-    val messages = remember(rows) { rows.sumOf { it.optInt("MessageCount") } }
-    val errors = remember(rows) { rows.count(Json::isFailure) }
-    val p95 = remember(ranked) { Latencies(ranked).percentile(95) }
+    val overview = remember(rows) { app.analysis(rows).summary() }
+    val ranked = overview.ranked
+    val checks = overview.findings
+    val messages = overview.messages
+    val errors = overview.failures
+    val p95 = overview.latency.p95
     fun timing() {
         app.timelineMode = false
         select(AnalysisTab.TIMING)
@@ -181,7 +180,7 @@ private fun Overview(nav: WorkspaceNavigator, rows: List<Json>, select: (Analysi
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
         item {
             AnalysisMetrics {
-                Metric("HTTP", rows.count(Json::http).toString()) { nav.list(RecordFilter(), 1) }
+                Metric("HTTP", overview.rows.size.toString()) { nav.list(RecordFilter(), 1) }
                 Metric("异常", errors.toString(), color = if (errors > 0) Danger else Ink) { nav.list(RecordFilter(), 3) }
                 DurationMetric("P95", p95, last = true, click = ::timing)
             }
@@ -195,7 +194,7 @@ private fun Overview(nav: WorkspaceNavigator, rows: List<Json>, select: (Analysi
         item {
             Section("排查问题")
             GroupCard {
-                Setting("抓包诊断", Glyph.Stethoscope, "${rows.count { !it.http() }} 条连接") { nav.push(WorkspacePage.DIAGNOSIS) }
+                Setting("抓包诊断", Glyph.Stethoscope, "${rows.size - overview.rows.size} 条连接") { nav.push(WorkspacePage.DIAGNOSIS) }
                 DividerLine()
                 Setting("被动检查", Glyph.ShieldCheck, "$checks 项提示") { select(AnalysisTab.CHECKS) }
                 DividerLine()
@@ -214,24 +213,20 @@ private fun Overview(nav: WorkspaceNavigator, rows: List<Json>, select: (Analysi
 @Composable
 private fun Timing(nav: WorkspaceNavigator, rows: List<Json>) {
     val app = nav.app
-    val ranked = remember(rows) { rows.ranked() }
-    val latency = remember(ranked) { Latencies(ranked) }
+    val overview = remember(rows) { app.analysis(rows).summary() }
+    val ranked = overview.ranked
+    val latency = overview.latency
     val timeline = app.timelineMode
-    val shown = remember(rows, timeline) {
-        if (timeline) rows.filter { it.http() }.sortedBy { it.optLong("At") } else ranked
-    }
-    val start = if (timeline) shown.firstOrNull()?.optLong("At") else null
-    val span = remember(shown, timeline) {
-        if (start != null) shown.maxOf { it.optLong("At") - start + it.elapsedMillis() }
-        else latency.percentile(100) ?: 0L
-    }
+    val shown = if (timeline) overview.rows else ranked
+    val start = if (timeline) overview.start else null
+    val span = if (timeline) overview.span else latency.longest ?: 0L
     val list = rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
             AnalysisMetrics {
-                DurationMetric("P50", latency.percentile(50))
-                DurationMetric("P95", latency.percentile(95))
-                DurationMetric("最长", latency.percentile(100), last = true)
+                DurationMetric("P50", latency.p50)
+                DurationMetric("P95", latency.p95)
+                DurationMetric("最长", latency.longest, last = true)
             }
             Gap(12)
             Box(Modifier.gutter()) {
@@ -251,7 +246,7 @@ private fun Timing(nav: WorkspaceNavigator, rows: List<Json>) {
             LatencyRow(row, span, start) { app.openOrdered(row, shown, if (timeline) 3 else 2) }
         }
         item {
-            if (rows.any { it.http() && !it.measuredResponse() }) Notice(
+            if (overview.rows.size > latency.count) Notice(
                 "排行和分位数只统计有计时的完整上游响应，不计入断点等待、弱网模拟、未完成或缺失计时的请求。"
             )
             InfoRow("按接口分析", "筛选、时间标记与明细", icon = Glyph.ChartGantt) { nav.push(WorkspacePage.TIMELINE) }
@@ -289,7 +284,7 @@ private fun LatencyRow(row: Json, span: Long, start: Long? = null, open: () -> U
 @Composable
 private fun Sites(nav: WorkspaceNavigator, rows: List<Json>) {
     val app = nav.app
-    val sites = remember(rows) { observedSites(rows, "", false) }
+    val sites = remember(rows) { app.analysis(rows).sites() }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     val open = expanded ?: sites.firstOrNull()?.origin
     var picked by remember { mutableStateOf<Route?>(null) }
@@ -346,7 +341,8 @@ private fun Sites(nav: WorkspaceNavigator, rows: List<Json>) {
         item { InfoRow("详细站点地图", "查找、按目录或异常排序", icon = Glyph.Network) { nav.push(WorkspacePage.SITES) } }
     }
     picked?.let { route ->
-        val matches = remember(rows, route) { rows.filter(route.scope::matches) }
+        val matches = sites.firstOrNull { it.origin == route.scope.origin }?.routes
+            ?.firstOrNull { it.scope == route.scope }?.records.orEmpty()
         Sheet(route.scope.label, { picked = null }, scrollable = false, footer = {
             Footer("在列表中查看", enabled = matches.isNotEmpty()) { nav.list(RecordFilter(site = route.scope)) }
         }) {

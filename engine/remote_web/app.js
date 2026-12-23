@@ -19,7 +19,7 @@ const messages = {
   internal_error: "手机读取失败，请稍后重试。",
   timeout: "读取超时，请稍后重试。"
 };
-let token = "", heartbeat, page, reference, generation = 0, request;
+let token = "", heartbeat, page, reference, generation = 0, request, targetsAllowed = false;
 const clock = ms => new Date(ms).toLocaleTimeString("zh-CN", {hour12: false});
 const duration = ms => ms == null ? "未知" : ms + " ms";
 const outcome = row => row.isFailure == null ? "未知" : row.isFailure ? "异常" : "正常";
@@ -48,7 +48,7 @@ async function api(operation, body = {}, signal) {
 
 function clearDetail() {
   reference = null;
-  $("copy").hidden = true;
+  $("copy").hidden = $("related").hidden = true;
   $("fields").replaceChildren();
   $("pick").hidden = false;
   text("pick", "选择一条记录，按列表版本核对详情。");
@@ -58,6 +58,9 @@ function clearDetail() {
 function clearPage() {
   clearDetail();
   page = null;
+  $("analysis").hidden = $("analyze").disabled = true;
+  $("report").replaceChildren();
+  text("progress", "");
   $("rows").replaceChildren();
   $("next").disabled = $("first").disabled = true;
   $("empty").hidden = false;
@@ -183,6 +186,7 @@ const scopes = [
 ];
 
 function showPermissions(fields) {
+  targetsAllowed = fields.includes("targets");
   const allowed = names => names.every(name => fields.includes(name));
   for (const el of document.querySelectorAll("[data-fields]")) {
     el.hidden = !allowed(el.dataset.fields.split(" "));
@@ -291,7 +295,8 @@ async function query(signal, cursor) {
     const result = await api("records_list", {sessionId, source, filter, cursor, limit: 40}, signal);
     if (cursor && result.version !== page?.version) throw new Error("cursor_expired");
     clearPage();
-    page = {...result, filter};
+    page = {...result, filter, sessionId};
+    $("analyze").disabled = false;
     const scanning = !page.items.length && page.nextCursor;
     text("next", scanning ? "继续扫描" : "下一页");
     const info = ["已匹配 " + page.matched, "扫描 " + page.scanned + " / " + page.total];
@@ -328,7 +333,7 @@ async function query(signal, cursor) {
 
 async function detail(signal, ref, tr) {
   clearDetail();
-  tr.classList.add("selected");
+  tr?.classList.add("selected");
   const d = await api("records_get", {ref, source: page.source, version: page.version}, signal);
   const parts = ["Request", "Sent", "Response", "Delivered"].flatMap((key, i) =>
     d["has" + key] ? [["请求", "发出", "响应", "交付"][i]] : []);
@@ -347,6 +352,8 @@ async function detail(signal, ref, tr) {
   reference = ref;
   $("pick").hidden = true;
   $("copy").hidden = false;
+  $("related").hidden = !targetsAllowed;
+  if (!tr) $("fields").scrollIntoView({block: "nearest"});
   text("copy", "复制完整引用");
 }
 
@@ -384,4 +391,135 @@ $("addScope").onclick = () => {
   rule.querySelector("button").onclick = () => { rule.remove(); changed(); };
   $("scopeRules").append(rule);
   rule.querySelector("input").focus();
+};
+
+const diagnoses = {
+  captured: "采集记录", parsed: "HTTP 请求", https: "已解析 HTTPS", http: "已解析明文 HTTP",
+  failure: "连接或上游异常", unknownApp: "未确认应用归属", partial: "截断或不完整", skipped: "断点或扩展跳过",
+  tls: "握手与透传", handshake: "调试握手失败", ca: "证书未就绪", owner: "归属未知", sni: "缺少服务器名",
+  alpn: "未匹配协议", scope: "范围外", excluded: "已排除", bypass: "全部透传", target: "目标不符",
+  readonly: "只读", otherTLS: "其他 TLS 原因"
+};
+
+function element(tag, value) {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  return node;
+}
+
+function showReport(result, anchor) {
+  const report = $("report");
+  const {http, failures, latency, ranked, sites, relations, diagnosis, messages, findings, spanMs} = result.report;
+  const metrics = element("div");
+  metrics.className = "metrics";
+  const values = [
+    ["HTTP 请求", http], ["异常", failures], ["P50", duration(latency.p50Ms)], ["P95", duration(latency.p95Ms)],
+    ["最长耗时", duration(latency.longestMs)], ["时间跨度", duration(spanMs)]
+  ];
+  if (sites) values.push(["站点", sites.origins], ["路由", sites.routes]);
+  for (const [name, value] of values) {
+    const metric = element("div");
+    metric.append(element("span", name), element("strong", value));
+    metrics.append(metric);
+  }
+  report.append(metrics);
+  const note = element("p", latency.count + " 条计入分位数和排行，排除断点等待、模拟和缺失计时。时间跨度包含等待。");
+  note.className = "note";
+  report.append(note);
+
+  function link(id, label = "") {
+    const button = element("button", label + id.slice(0, 10));
+    button.title = id;
+    const ref = {instanceId: result.instanceId, sessionId: result.sessionId, recordId: id};
+    button.onclick = () => run(signal => detail(signal, ref));
+    return button;
+  }
+  function section(title, open = false) {
+    const part = element("details");
+    part.open = open;
+    part.append(element("summary", title));
+    report.append(part);
+    return part;
+  }
+  function line(part, label, ...links) {
+    const row = element("div");
+    row.className = "examples";
+    row.append(element("span", label), ...links);
+    part.append(row);
+  }
+  if (relations) {
+    const part = section("会话内关联 · " + anchor.recordId.slice(0, 10), true);
+    for (const [key, label] of [["sameRoute", "同路由候选"], ["laterSameTarget", "后续同目标请求"], ["replays", "同源重放"]]) {
+      const group = relations[key];
+      line(part, label + " · " + group.count, ...group.ids.map(id => link(id)));
+    }
+    part.append(element("p", "关联查找覆盖所选来源的整个会话。相同目标和时间顺序不足以确认业务重试。"));
+  }
+  if (ranked.length) {
+    const part = section("耗时排行 · 前 " + ranked.length + " 条", !relations);
+    line(part, "核对详情", ...ranked.map(item => link(item.id, duration(item.durationMs) + " · ")));
+  }
+  if (sites?.origins) {
+    const part = section("站点和路由 · 按请求数排序");
+    part.append(element("p", "分组用代表记录标识。手机仅允许匹配地址，原始地址不会显示。"));
+    for (const site of sites.topSites) {
+      line(part, "站点 · " + site.routes + " 条路由 · " + site.count + " 次 · 异常 " + site.failures, link(site.id));
+    }
+    for (const route of sites.topRoutes) {
+      line(part, "路由 · " + route.count + " 次 · 异常 " + route.failures + " · P95 " + duration(route.latency.p95Ms),
+        link(route.id), link(route.originId, "所属站点 "));
+    }
+  }
+  const part = section("抓包诊断 · 不含独立重放");
+  for (const [key, label] of Object.entries(diagnoses)) {
+    const group = diagnosis[key];
+    if (group) line(part, label + " · " + group.count, ...group.ids.map(id => link(id)));
+  }
+  part.append(element("p", "全部命中共 " + findings + " 项检查提示" + (messages == null ? "" : "、" + messages + " 条消息") +
+    "。各组最多展示 10 条示例，点击记录 ID 核对详情。"));
+}
+
+// Follow the phone's bounded scan, without folding page statistics or
+// reading a new clock. A superseded request cannot repopulate the panel.
+async function analyze(signal, ref) {
+  const {sessionId, source, filter, version} = page;
+  $("analysis").hidden = false;
+  $("report").replaceChildren();
+  text("closeAnalysis", "取消");
+  text("progress", "正在分析全部命中…");
+  const cancel = () => { $("analysis").hidden = true; };
+  signal.addEventListener("abort", cancel, {once: true});
+  try {
+    let cursor;
+    do {
+      const result = await api("records_analyze", {sessionId, source, filter, version, ref, cursor}, signal);
+      if (result.version !== version || result.sessionId !== sessionId || result.source !== source)
+        throw new Error("revision_conflict");
+      cursor = result.nextCursor;
+      const info = ["命中 " + result.matched, "已扫描 " + result.scanned + " / " + result.total];
+      if (result.incomplete) info.push("覆盖不完整");
+      if (result.unknownFailures) info.push("异常未知 " + result.unknownFailures);
+      if (result.unreadable) info.push("不可读 " + result.unreadable);
+      if (cursor) info.push("继续扫描中…");
+      else if (!result.scanComplete) info.push("仅统计可读记录");
+      text("progress", info.join(" · "));
+      if (!cursor) showReport(result, ref);
+    } while (cursor);
+    text("closeAnalysis", "收起");
+  } catch (e) {
+    cancel();
+    throw e;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+$("analyze").onclick = () => run(signal => analyze(signal));
+$("related").onclick = () => {
+  run(signal => analyze(signal, reference));
+  $("analysis").scrollIntoView({block: "start"});
+};
+$("closeAnalysis").onclick = () => {
+  if ($("closeAnalysis").textContent === "取消") request?.abort();
+  $("analysis").hidden = true;
 };

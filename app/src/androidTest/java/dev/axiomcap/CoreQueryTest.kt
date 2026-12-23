@@ -241,6 +241,7 @@ class CoreQueryTest {
         val criteria = RecordFilter(query = "page=2")
         val expected = criteria.select(frozen.reference(), 0).ids()
         assertEquals(2, expected.size)
+        val original = app.analysis(frozen)
         // Publish a newer native view while the main thread is still
         // displaying the prior revision. Both sessions have the same URLs.
         val next = shop()
@@ -248,6 +249,7 @@ class CoreQueryTest {
         assertEquals("revision_conflict", runCatching {
             selector.select(previous, first, rows, criteria, 0, TargetScope(), now)
         }.exceptionOrNull()?.message)
+        assertEquals(legacyAnalysis(frozen, true), original.summary(waterfall = true))
         runBlocking(Dispatchers.Main) {
             assertEquals(expected, app.selectRows(frozen, criteria, preserveOrder = true).ids())
             app.refresh()
@@ -260,7 +262,11 @@ class CoreQueryTest {
 
     @Test fun oneBatchAtOneEightyAndFiveHundredRows() {
         for (count in listOf(1, 80, 500)) {
-            val session = load(List(count) { i -> json("At" to i + 1, "Code" to if (i % 3 == 0) 503 else 200) })
+            val session = load(List(count) { i ->
+                json("At" to i + 1, "Code" to if (i % 3 == 0) 503 else 200, "Method" to "GET",
+                    "Duration" to i % 7, "State" to "已完成", "Path" to "/records?i=$i",
+                    "Request" to json("Method" to "GET", "URL" to "https://example.test/records?i=$i"))
+            })
             val rows = refresh(session)
             val rev = revision()
             val before = calls
@@ -268,6 +274,15 @@ class CoreQueryTest {
             assertEquals(count, rows.size)
             assertEquals(1, calls - before)
             assertEquals(RecordFilter().select(rows.reference(), 3).ids(), result.ids())
+            var batches = 0
+            val summary = SnapshotAnalysis(rev, rows) {
+                batches++
+                Bridge.invoke("snapshot_analyze", "Read" to it)
+            }.summary()
+            assertEquals(1, batches)
+            assertEquals(count, summary.latency.count)
+            assertEquals(result.size, summary.failures)
+            assertEquals(legacyAnalysis(rows, false), summary)
         }
     }
 }

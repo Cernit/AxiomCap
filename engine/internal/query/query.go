@@ -23,6 +23,10 @@ type Row struct {
 	Code, DeliveredCode                                                int
 	At, Duration, Size                                                 int64
 	TimingMissing, Partial, CanReplay, HasParameters, Breakpoint       bool
+	Port, MessageCount, FindingCount                                   int
+	TLSReason                                                          string
+	WaitMs                                                             int64
+	Pending, Simulated, Skipped                                        bool
 }
 
 func (r *Row) HTTP() bool {

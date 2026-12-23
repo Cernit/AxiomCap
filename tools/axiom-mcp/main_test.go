@@ -48,6 +48,13 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 				}
 			}
 			io.WriteString(w, `{"version":"v","items":[{"ref":{"instanceId":"i","sessionId":"s","recordId":"r"},"upstreamCode":503}]}`)
+		case "/v1/records_analyze":
+			for _, want := range []string{`"ref":{"instanceId":"i","sessionId":"s","recordId":"r"}`, `"sessionId":"s"`, `"version":"v"`, `"isFailure":false`, `"scope":[]`, `"limit":2`, `"cursor":"scan"`} {
+				if !strings.Contains(string(body), want) {
+					t.Errorf("analysis dropped %s: %s", want, body)
+				}
+			}
+			io.WriteString(w, `{"report":{"latency":{"p95Ms":910}}}`)
 		case "/v1/records_get":
 			w.WriteHeader(401)
 			io.WriteString(w, `{"error":"unauthorized","debug":"private-credential"}`)
@@ -72,7 +79,7 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	}
 	defer c.Close()
 	list, err := c.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 6 {
+	if err != nil || len(list.Tools) != 7 {
 		t.Fatal(err)
 	}
 	call := func(name, args, want string, failed bool) {
@@ -95,7 +102,10 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	} {
 		call("records_list", `{"sessionId":"s","source":"workingSet","filter":`+filter+`}`, "validating", true)
 	}
+	call("records_analyze", `{"sessionId":"s","source":"closedHistory","ref":null}`, "validating", true)
+	call("records_analyze", `{"sessionId":"s","source":"closedHistory","filter":{"scope":null}}`, "validating", true)
 	call("pair", "{}", "012345", false)
+	call("records_analyze", `{"sessionId":"s","source":"closedHistory","version":"v","filter":{"scope":[],"isFailure":false},"ref":{"instanceId":"i","sessionId":"s","recordId":"r"},"limit":2,"cursor":"scan"}`, "p95Ms", false)
 	call("records_list", `{"sessionId":"s","source":"workingSet","filter":{"scope":[]}}`, `"matched":0`, false)
 	call("records_list", `{"sessionId":"s","source":"closedHistory","limit":1,"cursor":"page2","filter":{"upstreamCode":503,"isFailure":false,"order":"duration","minutes":5,"nowMs":123456,"protocols":["HTTP/2"],"scope":[{"address":"example.test","enabled":false}],"text":{"term":"t","scope":"responseBody","negative":true}}}`, "recordId", false)
 	call("records_get", `{"ref":{"instanceId":"i","sessionId":"s","recordId":"r"},"source":"closedHistory","version":"v"}`, "unauthorized", true)

@@ -115,7 +115,15 @@
         </div>
       </details>
     </section>
-    <div id="coverage" role="status"></div>
+    <div class="results">
+      <div id="coverage" role="status"></div>
+      <button id="analyze" disabled>分析全部命中</button>
+    </div>
+    <section id="analysis" hidden>
+      <div class="heading"><h2>筛选统计</h2><button id="closeAnalysis">收起</button></div>
+      <p id="progress" role="status"></p>
+      <div id="report"></div>
+    </section>
     <div class="grid">
       <section class="list">
         <div class="scroll">
@@ -132,6 +140,7 @@
         <p id="pick">选择一条记录，按列表版本核对详情。</p>
         <dl id="fields"></dl>
         <button id="copy" hidden>复制完整引用</button>
+        <button id="related" hidden>查看会话内关联</button>
       </section>
     </div>
   </div>

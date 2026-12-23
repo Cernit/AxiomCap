@@ -100,3 +100,17 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--blue); m
   .checks { gap: 5px 12px }
   .actions button { flex: 1 }
 }
+
+.results, .examples { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.results { margin: 12px 0 }
+.results #coverage { margin: 0 auto 0 2px }
+#analysis { padding: 16px 18px; margin-bottom: 18px }
+#analysis .heading { margin: 0; justify-content: space-between }
+#analysis p { font-size: 13px; margin: 8px 0 }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)); gap: 12px; padding: 10px 0 }
+.metrics span { display: block; font-size: 13px; color: var(--muted) }
+.metrics strong { font-size: 18px; overflow-wrap: anywhere }
+#analysis details { margin-top: 10px; border-top: 1px solid var(--line) }
+.examples { margin-top: 10px; font-size: 13px }
+.examples button { height: auto; padding: 4px 7px; color: var(--blue); font: 12px/1.45 ui-monospace, monospace; white-space: normal; overflow-wrap: anywhere }
+#related { width: 100%; margin-top: 10px }

@@ -192,6 +192,7 @@ func (s *remoteServer) stopLocked() {
 	s.timer.Stop()
 	for _, p := range s.peers {
 		p.cancel()
+		s.e.reads.dropAnalyses(p.reader.grant)
 	}
 	_ = s.http.Close()
 }
@@ -199,6 +200,7 @@ func (s *remoteServer) stopLocked() {
 func (s *remoteServer) revokeLocked(p *remotePeer) {
 	delete(s.peers, p.info.Client)
 	p.cancel()
+	s.e.reads.dropAnalyses(p.reader.grant)
 	for conn, owner := range s.active {
 		if owner == p {
 			_ = conn.Close()

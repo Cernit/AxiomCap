@@ -422,6 +422,11 @@ class CapApp : Application() {
     }
     private val selector = SnapshotSelector()
 
+    internal fun analysis(source: List<Json>) = SnapshotAnalysis(rev, source)
+
+    internal fun relations(source: Json) =
+        analysis(rows.filter { it.str("Session") == source.str("Session") }).relations(source)
+
     // Use the exact summary revision the user can see, including a frozen
     // subset. A concurrent refresh may replace the native view before this
     // composition ends. Use the same rows for a stale revision or a legacy

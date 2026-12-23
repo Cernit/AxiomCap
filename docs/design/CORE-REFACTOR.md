@@ -6,7 +6,9 @@
 
 **阶段 1 进度**　[PR 3 远程只读与复验方法](CORE-REMOTE.md)接通了手机授权、ADB 回环转发、同源网页和 MCP stdio。模拟器可核对商城样例的同一条 503。真机待命、负载与功耗仍待验证。
 
-**阶段 2A 进度**　[统一查询与复验方法](CORE-QUERY.md)涵盖 Android 增量快照、分页读取、Web 和 MCP。Go 负责筛选、协议分类、目标范围、全局排序、预设条件与全文命中组合。Kotlin 保留同快照对照和本机兼容路径。下一项为 2B 统计和关联。
+**阶段 2A 进度**　[统一查询与复验方法](CORE-QUERY.md)涵盖 Android 增量快照、分页读取、Web 和 MCP。Go 负责筛选、协议分类、目标范围、全局排序、预设条件与全文命中组合。Kotlin 保留同快照对照和本机兼容路径。
+
+**阶段 2B 进度**　[统计和关联复验方法](CORE-ANALYSIS.md)涵盖站点与路由、异常、分位数、排行、诊断、同目标请求与重放关系。Android 按快照批量分析，Web 与 MCP 可对完整筛选集合执行 `records_analyze`。下一项为 2C 详情与对比。
 
 | 想了解什么 | 阅读入口 |
 | --- | --- |
@@ -113,7 +115,7 @@ flowchart LR
 
 ### 阶段 2　统一查询、分析和对比
 
-2A 已落地到 [Go 查询包](../../engine/internal/query/)和[工作区适配层](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)。[共享期望](../../tools/fixtures/core/query-baseline.json)用样例序号和固定参考时刻对照匹配 ID、顺序与数量。权限和分页边界见[查询契约](CORE-QUERY.md)。
+2A 已落地到 [Go 查询包](../../engine/internal/query/)和[工作区适配层](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)。[共享期望](../../tools/fixtures/core/query-baseline.json)用样例序号和固定参考时刻对照匹配 ID、顺序与数量。权限和分页边界见[查询契约](CORE-QUERY.md)。2B 复用该查询定义，分别说明[统计样本与关联范围](CORE-ANALYSIS.md)。
 
 | 拆分顺序 | Go 新增的业务逻辑 | 可验证结果 |
 | --- | --- | --- |

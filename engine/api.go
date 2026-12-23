@@ -174,6 +174,10 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).listSessions)
 	case "records_list":
 		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).listRecords)
+	case "records_analyze":
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).analyzeRecords)
+	case "snapshot_analyze":
+		return localRead(cmd.Read, maxLocalQuery, e.analyzeSnapshot)
 	case "query_presets":
 		return queryPresets(cmd.Read)
 	case "query_scope":
