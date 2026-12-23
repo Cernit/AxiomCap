@@ -131,11 +131,11 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
             } else {
                 val check = app.rootCheckFor("debug")
                 Section("Root 转发检测") {
-                    if (editable && setup.apps.ready && check?.checking != true && check?.fromGuard != true)
-                        Link(if (check == null) "立即检测" else "重新检测", Active) { app.checkRoot("debug") }
+                    if (editable && setup.apps.ready && check != null && !check.checking && !check.fromGuard)
+                        Link("重新检测", Active) { app.checkRoot("debug") }
                 }
                 if (setup.apps.ready) RootCheckDetails(app, check)
-                else Note("选择有效的应用范围后即可检测。")
+                else Note("选择有效的应用范围后会自动检测。")
             }
         }
         if (Build.VERSION.SDK_INT >= 37) {

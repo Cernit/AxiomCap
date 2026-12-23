@@ -1,5 +1,8 @@
 package dev.axiomcap
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +48,7 @@ class CaptureMethodGuideTest {
             ui.onNodeWithText("已选 · eBPF 旁路").assertIsDisplayed()
             ui.onNodeWithText("底层方式").assertDoesNotExist()
             ui.onNodeWithText("开始抓包").assertDoesNotExist()
-            checkCell("IPv6 TCP，Root 透明代理，开始前检测")
+            checkCell("IPv6 TCP，Root 透明代理，视设备而定")
             checkCell("抓包 CA，eBPF 旁路，无需")
             checkCell("证书固定，本地 VPN，配模块支持")
             checkCell("HTTP/3，eBPF 旁路，不支持")
@@ -120,7 +123,7 @@ class CaptureMethodGuideTest {
         ui.runOnUiThread {
             ui.activity.setContent {
                 MaterialTheme(colorScheme = theme) {
-                    Sheet("抓包前检测", {}) { RootCheckDetails(app, check.value) }
+                    Sheet("Root 转发检测", {}) { RootCheckDetails(app, check.value) }
                 }
             }
         }
@@ -139,7 +142,7 @@ class CaptureMethodGuideTest {
     }
 
     @Test
-    fun devicePreflightCanBeCancelledBeforeCapture() {
+    fun deviceProbeRunsAutomaticallyAndSurvivesNavigation() {
         val rootProbe = InstrumentationRegistry.getArguments().getString("rootProbe")
         assumeTrue(rootProbe == "yes" || rootProbe == "unavailable")
         val app = ui.activity.application as CapApp
@@ -151,11 +154,11 @@ class CaptureMethodGuideTest {
                 check(!app.running)
                 app.session = ""
                 app.tab = WorkspaceTab.CAPTURE
-                app.configure(Setup("tproxy", target = "com.android.shell"))
+                app.configure(Setup("vpn", target = "com.android.shell"))
             }
-            ui.onNodeWithText("立即检测").assertExists()
-            ui.onNodeWithText("开始抓包").performClick()
-            ui.onNodeWithText("抓包前检测").assertIsDisplayed()
+            ui.onNodeWithText("抓包方式").performClick()
+            ui.onNode(hasText("Root 透明代理") and isSelectable()).performClick()
+            ui.onNodeWithText("立即检测").assertDoesNotExist()
             ui.waitUntil(30_000) { app.rootCheckFor("debug")?.checking == false }
             val result = checkNotNull(app.rootCheckFor("debug"))
             if (rootProbe == "yes") {
@@ -168,12 +171,17 @@ class CaptureMethodGuideTest {
             } else {
                 assertNull(result.coverage)
                 assertTrue(result.issue.isNotBlank())
-                ui.onNodeWithText("检测未完成", substring = true).assertIsDisplayed()
+                ui.onNodeWithText("检测未完成", substring = true).performScrollTo().assertIsDisplayed()
                 ui.onNodeWithText("重新检测").assertIsEnabled()
             }
-            ui.onNodeWithText("取消").performClick()
-            ui.onNodeWithText("抓包前检测").assertDoesNotExist()
+            ui.onNodeWithContentDescription("关闭").performClick()
+            ui.onNodeWithText("历史").performClick()
+            ui.onNodeWithText("抓包").performClick()
+            ui.activityRule.scenario.recreate()
+            ui.onNodeWithText(result.summary).assertExists()
+            ui.onNodeWithText("开始抓包").assertIsEnabled()
             ui.runOnIdle {
+                assertSame(result, app.rootCheckFor("debug"))
                 assertFalse(app.running)
                 assertFalse(app.hasRootSession())
                 assertNull(app.rootCoverage)
@@ -181,8 +189,52 @@ class CaptureMethodGuideTest {
                 app.configure(Setup("tproxy", target = "dev.netlab"))
                 assertNull(app.rootCheckFor("debug"))
             }
+            ui.waitUntil(5_000) { app.rootCheckFor("debug")?.apps?.single == "dev.netlab" }
         } finally {
             ui.runOnIdle {
+                app.session = session
+                app.tab = tab
+                app.configure(original)
+            }
+        }
+    }
+
+    @Test
+    fun failedOrPendingProbeDoesNotInterceptCaptureStart() {
+        val app = ui.activity.application as CapApp
+        // The system notification dialog is outside the Compose test surface.
+        assumeTrue(Build.VERSION.SDK_INT < 33 ||
+            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        val original = app.setup
+        val session = app.session
+        val tab = app.tab
+        // A missing target produces a service error before any traffic can be intercepted.
+        val missing = "dev.axiomcap.missing"
+        try {
+            ui.runOnIdle {
+                check(!app.running)
+                app.session = ""
+                app.tab = WorkspaceTab.CAPTURE
+                app.message = ""
+                app.configure(Setup("tproxy", target = missing))
+            }
+            ui.waitUntil(30_000) { app.rootCheckFor("debug")?.issue?.isNotBlank() == true }
+            val failed = app.rootCheckFor("debug")
+            ui.onNodeWithText("开始抓包").assertIsEnabled().performClick()
+            ui.onNodeWithText("抓包前检测").assertDoesNotExist()
+            ui.waitUntil(8_000) { !app.busy && app.message.contains(missing) }
+            ui.runOnIdle {
+                assertSame(failed, app.rootCheckFor("debug"))
+                app.message = ""
+                app.configure(Setup("tproxy", target = "$missing.tile"))
+                app.quickAction = "debug"
+            }
+            ui.waitUntil(8_000) { !app.busy && app.message.contains("$missing.tile") }
+            ui.onNodeWithText("抓包前检测").assertDoesNotExist()
+            assertFalse(app.running)
+        } finally {
+            ui.runOnIdle {
+                app.message = ""
                 app.session = session
                 app.tab = tab
                 app.configure(original)

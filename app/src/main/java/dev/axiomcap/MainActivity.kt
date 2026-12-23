@@ -105,6 +105,12 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun Workspace(app: CapApp) {
     val nav = rememberWorkspaceNavigator(app)
+    // Keep the check independent of the current tab, sheet and start action.
+    if (!app.debug && !app.busy && app.setup.capabilities == Backend.ROOT_PROXY &&
+        app.setup.apps.ready && app.rootCheckFor("debug") == null
+    ) {
+        LaunchedEffect(app.setup.apps) { app.checkRoot("debug") }
+    }
     var next by rememberSaveable { mutableStateOf("") }
     var ask by remember { mutableStateOf("") }
     var rule by remember { mutableStateOf<Json?>(null) }
@@ -166,18 +172,13 @@ fun Workspace(app: CapApp) {
     }
     fun startAuthorizedMode() {
         when {
-            app.targetBackend(next) == Backend.ROOT_PROXY -> {
+            next == "guard" && app.targetBackend(next) == Backend.ROOT_PROXY -> {
                 val check = app.rootCheckFor(next)
-                // A manual check is already visible on the idle screen. Show
-                // gaps explicitly on every start, including the quick tile.
                 val fresh = check?.fresh(app) == true
-                val inspectHttps = app.setup.https && !app.httpsPolicy.bypass
-                if (fresh && check?.coverage?.complete == true && check.network?.note.isNullOrEmpty() &&
-                    (next == "guard" || inspectHttps)
-                ) {
+                if (fresh && check?.coverage?.complete == true && check.network?.note.isNullOrEmpty()) {
                     authorize()
                 } else {
-                    ask = "root"
+                    ask = "rootGuard"
                     if (!fresh) app.checkRoot(next)
                 }
             }
@@ -259,8 +260,8 @@ fun Workspace(app: CapApp) {
         Confirm("检测到其他 VPN", "继续授权可能替换现有 VPN，改变网络出口。取消可保留原连接。", "继续授权", { ask = "" }) {
             authorize()
         }
-    if (ask == "root")
-        RootStartSheet(app, next, { ask = "" }, ::authorize)
+    if (ask == "rootGuard")
+        RootGuardSheet(app, { ask = "" }, ::authorize)
     if (ask == "observer")
         Confirm(
             "确认 eCapture 采集范围",

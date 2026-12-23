@@ -290,18 +290,41 @@ class RootProxyTest {
                 val cmd = if (family == 4) "iptables" else "ip6tables"
                 for (table in listOf("mangle", "nat"))
                     assertFalse(run("su 0 $cmd -t $table -S").contains("AXIOMCAP_"))
-                assertFalse(run("su 0 ip -$family rule show").contains("lookup 45942"))
-                assertFalse(run("su 0 ip -$family route show table 45942").contains("acudp"))
+                for (table in listOf(45941, 45942)) {
+                    assertFalse(run("su 0 ip -$family rule show").contains("lookup $table"))
+                    assertFalse(run("su 0 ip -$family route show table $table").contains("acudp"))
+                }
             }
         }
         clean()
-        // The TUN was lost after preview. No OUTPUT hook should ever be committed.
+        // Only a guard with a confirmed scope rejects a loss of coverage.
         proxy(shell()).use { p ->
             assertThrows(IllegalStateException::class.java) {
                 p.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, false, preview)
             }
             assertNull(p.coverage)
             assertFalse(run("su 0 iptables -t nat -S OUTPUT").contains("AXIOMCAP_"))
+        }
+        clean()
+        // Capture may proceed with the remaining path. Keep that result after stop.
+        val original = app.setup
+        val session = app.session
+        try {
+            app.configure(Setup("tproxy", apps))
+            proxy(shell()).use { p ->
+                p.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, false)
+                app.attachBackend(p, "tproxy", apps.single)
+                app.activated("debug", "root_fixture")
+                val actual = RootCoverage(TcpPath.REDIRECT, TcpPath.DIRECT, false, false)
+                assertEquals(actual, app.rootCoverage)
+                app.shutdown()
+                assertNull(app.rootCoverage)
+                assertEquals(actual, app.rootCheckFor("debug")?.coverage)
+            }
+        } finally {
+            if (app.running) app.shutdown()
+            app.session = session
+            app.configure(original)
         }
         clean()
         proxy(shell()).use { p ->
@@ -311,6 +334,27 @@ class RootProxyTest {
             assertNull(p.coverage)
         }
         clean()
+    }
+
+    @Test
+    fun emulatorCaptureCanStartBeforeProbeCleanup() {
+        // Defer the probe's cleanup until STOP so the two sets of rules overlap deterministically.
+        val script = app.assets.open("root_proxy.sh").bufferedReader().use { it.readText() }
+            .replace("cleanup() {", "cleanup() {\n    if [ \"\$cmd\" = PROBE ]; then return; fi")
+        proxy(shell()).use { live ->
+            RootProxy.start(shell(), script).use { probe ->
+                assertTrue(probe.probe(app, CaptureApps.forTarget("com.android.shell")).complete)
+                assertTrue(run("su 0 iptables -t nat -S").contains("AXIOMCAP_OUT_PROBE"))
+                assertFalse(run("su 0 iptables -t nat -S OUTPUT").contains("AXIOMCAP_"))
+                checkNotNull(live.openTun(app)).use {
+                    live.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, true)
+                    assertTrue(checkNotNull(live.coverage).complete)
+                    probe.close()
+                    assertFalse(run("su 0 iptables -t nat -S").contains("AXIOMCAP_OUT_PROBE"))
+                    assertTrue(live.verifyHealthy())
+                }
+            }
+        }
     }
 
     @Test

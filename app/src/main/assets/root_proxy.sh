@@ -10,9 +10,9 @@ fi
 CHAIN=AXIOMCAP_OUT
 TCP_CHAIN=AXIOMCAP_TCP
 UDP_CHAIN=AXIOMCAP_UDP
-MARK=0xaca00000/0xffe00000
-PREF=9971
-TABLE=45942
+LIVE_MARK=0xaca00000/0xffe00000
+LIVE_PREF=9971
+LIVE_TABLE=45942
 tun=
 stage=
 phase=idle
@@ -65,6 +65,8 @@ ipt() {
 # Keep an ownership list. In particular a failed probe must never detach a
 # running session or remove a rule belonging to another routing program.
 new_chain() {
+    # Check for a conflicting live name without reserving it during a probe.
+    if [ "$cmd" = PROBE ] && ipt "$1" -t "$2" -S "${3%_PROBE}" >/dev/null 2>&1; then return 1; fi
     ipt "$1" -t "$2" -N "$3" || return 1
     chains="$1:$2:$3 $chains"
 }
@@ -159,11 +161,17 @@ prepare_redirect() {
         target_rule "$1" -t nat -A "$CHAIN" -p tcp -j REDIRECT --to-ports "$2" &&
         remember_chain "$1" nat "$CHAIN"
 }
+route_available() {
+    if echo "$rules" | grep -Eq "^$2:|lookup $3( |$)|fwmark $4"; then return 1; fi
+    [ -z "$(ip "-$1" route show table "$3")" ]
+}
 prepare_route() {
     # Each family has one policy shared by TCP and UDP. Refuse collisions.
     rules=$(ip "-$1" rule show) || return 1
-    if echo "$rules" | grep -Eq "^$PREF:|lookup $TABLE( |$)|fwmark $MARK"; then return 1; fi
-    [ -z "$(ip "-$1" route show table "$TABLE")" ] || return 1
+    route_available "$1" "$LIVE_PREF" "$LIVE_TABLE" "$LIVE_MARK" || return 1
+    if [ "$cmd" = PROBE ]; then
+        route_available "$1" "$PREF" "$TABLE" "$MARK" || return 1
+    fi
     ip "-$1" route add default dev "$tun" table "$TABLE" || return 1
     routes="$1 $routes"
     if policy "$1" add; then
@@ -234,10 +242,22 @@ prepare_rules() {
     if ! parse_selection "$2"; then echo "ERR 无效的应用范围"; return 1; fi
     tun_ready=0
     if [ "$5" = 1 ] && [ -n "$tun" ] && ip link set dev "$tun" mtu 1500 up; then tun_ready=1; fi
-    # PROBE never links OUTPUT. Its policy can match only packets written
-    # into this private, unused TUN, not traffic from local applications.
-    ingress=lo
-    if [ "$cmd" = PROBE ]; then ingress=$tun; fi
+    # SETUP may start before PROBE finishes. Keep every temporary resource
+    # separate, never link OUTPUT and match only the private, unused TUN.
+    if [ "$cmd" = PROBE ]; then
+        ingress=$tun
+        CHAIN=${CHAIN}_PROBE
+        TCP_CHAIN=${TCP_CHAIN}_PROBE
+        UDP_CHAIN=${UDP_CHAIN}_PROBE
+        MARK=0xac800000/0xffe00000
+        PREF=9970
+        TABLE=45941
+    else
+        ingress=lo
+        MARK=$LIVE_MARK
+        PREF=$LIVE_PREF
+        TABLE=$LIVE_TABLE
+    fi
     prepare_family 4 "$3"
     prepare_family 6 "$4"
     if [ "$cmd" = PROBE ]; then
