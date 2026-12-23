@@ -100,21 +100,28 @@ func (c readClient) capabilities() readCapabilities {
 }
 
 type captureStatus struct {
-	Mode      string `json:"mode"`
-	SessionID string `json:"sessionId,omitempty"`
-	Paused    bool   `json:"capturePaused"`
-	Running   bool   `json:"running"`
+	Switching        bool   `json:"switching"`
+	ResumeGuard      bool   `json:"resumeGuard"`
+	RestoreFailed    bool   `json:"restoreFailed"`
+	ControlsTraffic  bool   `json:"controlsTraffic"`
+	WorkspaceVisible bool   `json:"workspaceVisible"`
+	Mode             string `json:"mode"`
+	SessionID        string `json:"sessionId,omitempty"`
+	Paused           bool   `json:"capturePaused"`
+	Running          bool   `json:"running"`
 }
 
 func (c readClient) captureStatus() (captureStatus, error) {
 	if !c.local && !c.allowStatus {
 		return captureStatus{}, errReadForbidden
 	}
-	cfg, id, ctx := c.e.config()
-	if cfg.Mode != "debug" || !c.visible(id) {
-		id = ""
+	c.e.mu.Lock()
+	defer c.e.mu.Unlock()
+	s := c.e.publishedLocked()
+	if !c.visible(s.SessionID) {
+		s.SessionID = ""
 	}
-	return captureStatus{cfg.Mode, id, cfg.capturePaused, ctx != nil && ctx.Err() == nil}, nil
+	return s, nil
 }
 
 type pageRequest struct {

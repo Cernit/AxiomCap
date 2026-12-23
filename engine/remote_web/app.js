@@ -7,6 +7,11 @@ const text = (id, value) => { $(id).textContent = value; };
 const messages = {
   unauthorized: "授权已失效或请求被拒绝，请重新配对。",
   forbidden: "未获得此操作的授权。",
+  needs_device_action: "请在手机上核对权限、配置和等待中的断点。开始抓包需打开工作区。",
+  stale_session: "该次抓包已结束，请刷新状态。",
+  switch_failed: "手机切换失败，请检查实际采集与防护状态。",
+  service_stopped: "手机采集服务已结束。",
+  mark_limit: "本次抓包已达 128 个时间标记上限。",
   busy: "手机正在处理其他请求，请稍后重试。",
   not_found: "会话或记录不可用，请刷新会话。",
   history_active: "存档仍在写入，请切换到实时工作集。",
@@ -84,6 +89,7 @@ function disconnect(message, retry = false) {
   text("connection", retry ? "已断开" : "未配对");
   if (!retry) text("code", "");
   text("capture", "");
+  captureControls.reset(retry);
   $("welcome").hidden = $("pair").disabled = false;
   $("workspace").hidden = true;
   $("code").hidden = !$("code").textContent;
@@ -130,10 +136,7 @@ async function checkConnection(id) {
     text("connection", "已授权 · " + clock(caps.expiresMs) + " 结束");
     $("connection").className = "online";
     if (caps.operations.includes("capture_status")) {
-      const status = await api("capture_status");
-      if (id !== generation) return;
-      text("capture", !status.running ? "未运行" : status.mode === "guard" ? "日常防护" :
-        status.capturePaused ? "已暂停采集" : "采集中");
+      await captureControls.refresh(caps.operations);
     }
   } catch (e) {
     if (id !== generation) return;
@@ -171,7 +174,8 @@ function loadSessions() {
       const date = s.startedMs ? new Date(s.startedMs).toLocaleString("zh-CN", {month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hour12:false}) : "当前";
       $("session").add(new Option(date + " · " + s.sessionId.slice(0, 8) + " · 工作集 " + s.workingSetCount, s.sessionId));
     }
-    if (!sessions.length) return text("empty", "暂无可用会话");
+    $("query").disabled = !sessions.length;
+    if (!sessions.length) return text("empty", "暂无可读会话。读取新会话需在手机另行授权。");
     if (sessions.some(s => s.sessionId === previous)) $("session").value = previous;
     else $("source").value = sessions[0].workingSetCount || sessions[0].historyStatus === "active" ? "workingSet" : "closedHistory";
     await query(signal);

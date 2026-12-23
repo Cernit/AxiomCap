@@ -18,6 +18,10 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	Device                                           captureDevice
+	Controls                                         []string
+	Profile                                          string
+	Confirmed                                        bool
 	QueryFields, DetailFields                        []string
 	Read                                             json.RawMessage
 	Since, Until                                     int64
@@ -164,6 +168,8 @@ func localRead[Q, R any](raw json.RawMessage, limit int, call func(context.Conte
 
 func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	switch cmd.Op {
+	case "controlHost", "controlPreview", "controlSubmit", "controlTake", "controlBegin", "controlFinish", "controlReset":
+		return e.controlCommand(cmd)
 	case "remoteStart", "remoteStop", "remoteStatus", "remoteApprove", "remoteRevoke":
 		return e.remoteCommand(cmd)
 	case "capabilities":
@@ -217,14 +223,23 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.selectSnapshot(cmd.Read)
 	case "records_get":
 		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).getRecord)
-	case "pauseCapture", "resumeCapture":
+	case "pauseCapture", "resumeCapture", "markMoment":
+		// Keep the old private JNI result shapes without a second write path.
+		action := map[string]string{"pauseCapture": "capture_pause", "resumeCapture": "capture_resume", "markMoment": "capture_mark"}[cmd.Op]
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if e.cfg.Mode != "debug" || e.session != cmd.Session {
-			return nil, errors.New("本次抓包已结束")
+		job, err := e.reserveLocked(nil, action, controlRequest{Session: cmd.Session, Label: cmd.Comment}, false)
+		if err != nil {
+			return nil, err
 		}
-		e.cfg.capturePaused = cmd.Op == "pauseCapture"
-		return map[string]bool{"CapturePaused": e.cfg.capturePaused}, nil
+		result := e.beginControlLocked(job, captureDevice{})
+		if result.Error != "" {
+			return nil, errors.New(result.Error)
+		}
+		if result.Moment != nil {
+			return *result.Moment, nil
+		}
+		return map[string]bool{"CapturePaused": result.Status.Paused}, nil
 	case "captureView":
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -238,8 +253,6 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			}
 		}
 		return map[string]any{"IDs": ids}, nil
-	case "markMoment":
-		return e.markMoment(cmd.Session, cmd.Comment)
 	case "recordList", "recordOpen", "recordMatch", "recordPage", "recordDetail", "recordBodyInfo", "recordSlice", "recordExport", "recordDelete", "recordStatus":
 		return e.recordCommand(cmd)
 	case "rootPorts":

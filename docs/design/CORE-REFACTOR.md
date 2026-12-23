@@ -1,6 +1,6 @@
 # AxiomCap 手机 Go 核心与多端重构方案
 
-**状态**　2026-12-23，代码基线 `b5b8bbe`。本组文档用于技术选型与重构规划。当前 APK 已有 Kotlin 工作区、Go 采集引擎和可选的回环只读测试入口。独立待命、局域网和远程控制仍待实现。
+**状态**　2026-12-23，代码基线 `b5b8bbe`。本组文档用于技术选型与重构规划。当前 APK 已有 Kotlin 工作区、Go 采集引擎和可选的回环测试入口。阶段 3 已接入单独授权的采集控制，独立待命和局域网仍待实现。
 
 **首批实现**　[只读查询与复验方法](CORE-READ.md)记录了阶段 0 的共享行为样例和阶段 1 的五个 Go 进程内操作。Android 已可通过 JNI 进行对照，现有工作区继续使用增量刷新。
 
@@ -12,7 +12,9 @@
 
 **阶段 2C 进度**　[详情与对比复验方法](CORE-COMPARE.md)涵盖报文版本、查询参数与表单、头与 Cookie、JSON 路径、文本和字节差异。Android 使用冻结报文，Web 和 MCP 按引用、来源和版本调用 `records_inspect`、`records_compare`。读取原文的三项权限默认关闭。
 
-**阶段 2D 进度**　[扩展分析与复验方法](CORE-EXTENSIONS.md)覆盖消息分页、已有被动检查和插件标签。Android 批量提交记录版本，Go 负责可取消的标签扫描与失效处理。网页与 MCP 按独立授权分析工作集和已关闭存档。下一阶段为统一采集控制。
+**阶段 2D 进度**　[扩展分析与复验方法](CORE-EXTENSIONS.md)覆盖消息分页、已有被动检查和插件标签。Android 批量提交记录版本，Go 负责可取消的标签扫描与失效处理。网页与 MCP 按独立授权分析工作集和已关闭存档。
+
+**阶段 3 进度**　[统一采集控制与复验](CORE-CONTROL.md)接通了手机、磁贴、通知、悬浮窗、网页和 MCP。Go 检查权限、会话和等待项并生成切换计划，Android 串行执行。远程开始只使用手机已批准的配置，工作区须位于前台。真机已验证退出工作区后的现有采集控制，独立待命未通过验收。
 
 | 想了解什么 | 阅读入口 |
 | --- | --- |
@@ -132,7 +134,7 @@ Android 旧算法与 Go 暂时读取同一快照对照，逐项切换。聚合�
 
 ### 阶段 3　让所有入口走同一套采集控制
 
-- 从 [Workspace 内的 change](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L189)、`CapApp.start/shutdown` 和 `CaptureService` 提取 Kotlin 协调器。手机、磁贴、通知、Web 和 AI 都提交同一种操作。首版只允许启动手机已保存且明确授权的配置，暂不开放远程修改目标或规则。
+- [手机交互](../../app/src/main/java/dev/axiomcap/CaptureActions.kt)、`CapApp.start/shutdown` 和 `CaptureService` 通过 [Kotlin 协调器](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt)调用 [Go 控制操作](../../engine/capture_control.go)。手机、磁贴、通知、Web 和 AI 都提交同一种操作。首版只允许启动手机已保存且明确授权的配置，暂不开放远程修改目标或规则。
 - 分开描述远程开关、采集模式（关闭、防护、调试）、暂停采集、切换进度与本机权限。暂停列表只冻结客户端视图。Go 根据已授权配置、有效会话和设备事实生成计划，Android 复核现场、申请资源、执行切换，成功后再发布生效状态。
 - 使用异步操作 ID。需用户交互时返回 `needs_device_action`，并发切换返回 `busy`，旧会话请求返回 `stale_session`。禁止持有引擎锁等待 JNI 回调、系统弹窗或网络。失败时清理已申请的资源，按原意图恢复防护并报告实际结果。
 

@@ -1,7 +1,6 @@
 package dev.axiomcap
 
 import android.app.Application
-import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.compose.runtime.*
@@ -77,6 +76,11 @@ object Bridge {
                 else app.packageManager.getPackagesForUid(uid)?.singleOrNull() ?: "UID $uid"
             }
             .getOrDefault("")
+    }
+
+    @JvmStatic
+    private fun controlReady() {
+        app.mainExecutor.execute { app.capture.takeRemote() }
     }
 
     @JvmStatic
@@ -225,6 +229,7 @@ class CapApp : Application() {
                 autoObserver = autoObserver,
             )
 
+    internal val capture = CaptureCoordinator(this)
     internal val remote = RemoteAccess(this)
     internal val recordings by lazy { RecordingStore(this) }
     internal var recordingOptions by mutableStateOf(RecordingOptions())
@@ -472,7 +477,6 @@ class CapApp : Application() {
     internal val moments = mutableStateMapOf<String, List<CaptureMoment>>()
     internal val viewedMoments get() = moments[viewedSession].orEmpty()
     internal var capturePaused by mutableStateOf(false)
-        private set
     internal val captureStatus get() = if (capturePaused) "抓包已暂停" else "抓包中"
     internal var frozenIds by mutableStateOf<Set<String>?>(null)
     internal var quickAction by mutableStateOf("")
@@ -848,45 +852,16 @@ class CapApp : Application() {
         return res
     }
 
-    fun start(next: String) {
-        if (busy || next == mode) return
-        busy = true
-        tasks.launch {
-            var preSyncedUnpin = false
-            try {
-                if (next == "debug") plugins.awaitReady()
-                if (next == "debug" && setup.capabilities.controlsTraffic) {
-                    refreshCertificate()
-                    if (unpin.config.enabled) {
-                        unpin.rotateSessionMacKey()
-                        preSyncedUnpin = true
-                        unpin.syncCaptureState(
-                            ca = certificate?.ca,
-                            captureApps = setup.apps,
-                            captureActive = true,
-                            sessionId = "",
-                        )
-                    }
-                }
-                startForegroundService(Intent(this@CapApp, CaptureService::class.java).setAction(next))
-            } catch (ex: Exception) {
-                if (preSyncedUnpin) {
-                    runCatching { unpin.sendHeartbeat(active = false) }
-                }
-                busy = false
-                message = ex.message ?: "启动失败"
-            }
-        }
-    }
+    fun start(next: String) = capture.start(next)
 
     // Only a successfully established capture replaces the session under inspection.
-    fun activated(next: String, id: String, backend: String = setup.backend) {
+    fun activated(next: String, id: String, backend: String = setup.backend, applied: Setup = setup) {
         rootPreviews.remove("guard")
         rootCoverage = (rootSession as? RootProxy)?.coverage
         if (next == "debug") {
             resumeGuard = guarding
             capturePaused = false
-            captureSetup = setup.copy(backend = Backend.from(backend).id)
+            captureSetup = applied.copy(backend = Backend.from(backend).id)
             // The committed paths supersede any in-flight probe and remain useful after stop.
             rootCoverage?.let { rootPreviews["debug"] = rootResult(captureSetup.apps, it) }
             skippedEvents = 0
@@ -943,22 +918,9 @@ class CapApp : Application() {
         }
     }
 
-    internal fun markMoment(label: String = ""): CaptureMoment? {
-        if (!debug || busy) return null
-        return runCatching {
-            val m = Bridge.invoke("markMoment", "Session" to session, "Comment" to label).asMoment()
-            moments[session] = moments[session].orEmpty() + m
-            m
-        }.onFailure { message = it.message.orEmpty() }.getOrNull()
-    }
+    internal fun markMoment(label: String = "") = capture.mark(label)
 
-    internal fun toggleCapturePause(): Boolean {
-        if (!debug || busy) return false
-        val op = if (capturePaused) "resumeCapture" else "pauseCapture"
-        return runCatching {
-            capturePaused = Bridge.invoke(op, "Session" to session).getBoolean("CapturePaused")
-        }.onFailure { message = it.message ?: "无法切换抓包状态" }.isSuccess
-    }
+    internal fun toggleCapturePause() = capture.togglePause()
 
     internal fun freezeList() {
         if (!debug || busy) return
@@ -972,37 +934,25 @@ class CapApp : Application() {
         filters[key] = (filters[key] ?: RecordFilter()).copy(since = System.currentTimeMillis(), until = 0, paused = false)
     }
 
-    fun stopCapture() {
-        if (!debug || busy) return
-        if (resumeGuard) start("guard") else stop()
+    fun stopCapture(confirmed: Boolean = false) {
+        if (debug) capture.stop(confirmed)
     }
 
     fun stop() {
-        if (hasRootSession()) {
-            busy = true
-            tasks.launch {
-                withContext(Dispatchers.IO) { closeRootSession() }
-                if (running) stopService(Intent(this@CapApp, CaptureService::class.java))
-                shutdown()
-            }
-            return
-        }
-        if (running) stopService(Intent(this, CaptureService::class.java))
-        shutdown()
+        if (running) capture.stop(confirmed = true)
     }
 
-    fun shutdown() {
-        if (hasRootSession()) closeRootSession()
+    fun shutdown() = capture.shutdown()
+
+    internal fun deactivated() {
         rootPreviews.remove("guard")
         rootCoverage = null
         activeBackend = "vpn"
         activeTarget = ""
-        Bridge.invoke("switch", "Config" to config("off"))
         if (debug) endSession()
         resumeGuard = false
         mode = "off"
         plugins.sessionChanged()
-        busy = false
         work { refresh() }
     }
 

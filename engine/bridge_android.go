@@ -2,6 +2,7 @@ package main
 
 /*
 #include <stdlib.h>
+void controlReady(void);
 char *lookup(int, char *, int, char *, int);
 int signDigest(const void *, const void *, void *, int);
 */
@@ -12,6 +13,7 @@ import (
 )
 
 func init() {
+	runtimeEngine.control.wake = func() { C.controlReady() }
 	runtimeEngine.signDigest = func(keyHash, digest []byte) ([]byte, error) {
 		if len(keyHash) != 32 || len(digest) != 32 {
 			return nil, errors.New("HTTPS 抓包证书签名不可用")

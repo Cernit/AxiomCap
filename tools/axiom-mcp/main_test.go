@@ -80,6 +80,16 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 				}
 			}
 			io.WriteString(w, `{"durationDeltaMs":-656,"fields":[{"name":"id#2","a":null,"b":"99999999999999999999"}]}`)
+		case "/v1/capture_mark", "/v1/capture_pause", "/v1/capture_resume", "/v1/capture_start", "/v1/capture_stop", "/v1/operations_get":
+			if !strings.Contains(string(body), `"operationId":"0123456789abcdef"`) {
+				t.Error("missing operation ID")
+			}
+			if r.URL.Path == "/v1/capture_stop" {
+				w.WriteHeader(409)
+				io.WriteString(w, `{"error":"stale_session"}`)
+				return
+			}
+			io.WriteString(w, `{"operationId":"0123456789abcdef","state":"pending"}`)
 		case "/v1/capabilities":
 			http.Redirect(w, r, "/other", 307)
 		default:
@@ -101,7 +111,7 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	}
 	defer c.Close()
 	list, err := c.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 12 {
+	if err != nil || len(list.Tools) != 18 {
 		t.Fatal(err)
 	}
 	call := func(name, args, want string, failed bool) {
@@ -127,6 +137,20 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","ref":null}`, "validating", true)
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","filter":{"scope":null}}`, "validating", true)
 	call("pair", "{}", "012345", false)
+	for _, tool := range list.Tools {
+		if strings.HasPrefix(tool.Name, "capture_") && tool.Name != "capture_status" && tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
+			t.Fatal("write marked as read", tool.Name)
+		}
+	}
+	const op = `"operationId":"0123456789abcdef"`
+	const target = op + `,"sessionId":"123456789012345678901234"`
+	call("capture_start", "{"+op+"}", "pending", false)
+	call("capture_start", "{"+op+`,"config":{}}`, "validating", true)
+	call("capture_mark", "{"+target+`,"label":"step"}`, "pending", false)
+	call("capture_pause", "{"+target+"}", "pending", false)
+	call("capture_resume", "{"+target+"}", "pending", false)
+	call("capture_stop", "{"+target+"}", "stale_session", true)
+	call("operations_get", "{"+op+"}", "pending", false)
 	const ext = `"sessionId":"s","source":"closedHistory","version":"v","filter":{"scope":[]}`
 	call("records_messages", `{`+ext+`,"direction":"in","protocol":"MQTT","term":"x"}`, "scanComplete", false)
 	call("records_checks", `{`+ext+`}`, "scanComplete", false)

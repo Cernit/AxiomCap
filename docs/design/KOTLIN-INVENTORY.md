@@ -8,7 +8,9 @@
 
 **阶段 2D**　[CoreTags.kt](../../app/src/main/java/dev/axiomcap/CoreTags.kt)合并标签请求，通过本机 `snapshot_tags` 和 `cancel_tags` 调度扫描。Go 按记录与插件版本缓存结果，`snapshot_analyze` 汇总被动检查和标签。CoreReader 增加 `records_messages`、`records_checks`、`records_tags`，详见[扩展分析](CORE-EXTENSIONS.md)。
 
-**远程只读**　新增 [RemoteAccess.kt](../../app/src/main/java/dev/axiomcap/RemoteAccess.kt) 和第 39 个功能入口 `REMOTE`。Android 在本机显示配对码并选择会话，经 JNI 调用 `remoteStart`、`remoteStatus`、`remoteApprove`、`remoteRevoke`、`remoteStop`。端口、授权和撤销由 [Go 管理](../../engine/remote.go)。这五个宿主命令不对外开放。
+**阶段 3**　[CaptureActions.kt](../../app/src/main/java/dev/axiomcap/CaptureActions.kt)负责手机确认和权限交互，[CaptureCoordinator.kt](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt)处理共享计划、生命周期和结果。[Go 核心](../../engine/capture_control.go)负责权限、会话、等待项、串行预约与去重。见[控制契约](CORE-CONTROL.md)。
+
+**远程连接**　新增 [RemoteAccess.kt](../../app/src/main/java/dev/axiomcap/RemoteAccess.kt) 和第 39 个功能入口 `REMOTE`。Android 在本机显示配对码并选择会话，经 JNI 调用 `remoteStart`、`remoteStatus`、`remoteApprove`、`remoteRevoke`、`remoteStop`。端口、授权和撤销由 [Go 管理](../../engine/remote.go)。这五个宿主命令不对外开放。
 
 表中每行给出一个定位入口。阶段数字对应主方案，出现多个数字表示按职责分次迁移。「宿主」表示设备能力长期由 Android 实现，「界面」表示按客户端独立维护。已在 Go 完成的工作只需复用。文件大小不代表迁移工作量。
 

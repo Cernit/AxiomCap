@@ -3,29 +3,43 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AxiomCap · 远程只读</title>
+  <title>AxiomCap · 远程连接</title>
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
+  <script src="/capture.js" defer></script>
   <script src="/messages.js" defer></script>
   <script src="/extensions.js" defer></script>
 </head>
 <body>
 <header><div class="bar">
   <b class="brand"><span class="mark" aria-hidden="true"></span>AxiomCap</b>
-  <span class="mode">远程只读</span>
+  <span class="mode">远程连接</span>
   <span id="connection" role="status">未配对</span>
 </div></header>
 <main>
   <section id="welcome">
     <small>ADB · 本机连接</small>
     <h1>连接手机工作区</h1>
-    <p>在手机的「工具 → 远程只读」核对配对码，选择允许这台电脑查看的会话。</p>
+    <p>在手机的「工具 → 远程连接」核对配对码，选择要共享的会话。远程控制采集需单独授权。</p>
     <p id="code" aria-live="polite" hidden></p>
     <button id="pair" class="primary">申请配对</button>
     <p id="hint">授权仅在当前标签页有效。刷新后，请在手机撤销原授权再配对。</p>
   </section>
   <div id="workspace" hidden>
     <div class="heading"><h1>会话记录</h1><span id="capture"></span><button id="refresh">刷新会话</button></div>
+    <section id="capturePanel" hidden aria-label="采集控制">
+      <div class="controls">
+        <div class="captureScope"><h2>采集控制</h2><span id="captureTarget"></span></div>
+        <button id="capture_start" class="primary">开始抓包</button>
+        <button id="capture_pause">暂停采集</button>
+        <button id="capture_resume">继续采集</button>
+        <label id="markLabel">标记名称（可留空）<input id="markText" maxlength="60"></label>
+        <button id="capture_mark">打标记</button>
+        <button id="capture_stop" class="bad">停止抓包</button>
+        <button id="captureRefresh">刷新状态</button>
+      </div>
+      <p id="operation" role="status" hidden></p>
+    </section>
     <section id="filters">
       <div class="controls">
         <label class="session">授权会话<select id="session"></select></label>

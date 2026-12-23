@@ -44,15 +44,20 @@ type remoteServer struct {
 }
 
 type remotePeer struct {
-	info   peerInfo
-	token  string
-	reader readClient
-	ctx    context.Context
-	cancel context.CancelFunc
+	profile string
+	// Protected by Engine.mu. Starting a new session grants control, never record access.
+	started map[string]bool
+	jobs    map[string]*captureJob
+	info    peerInfo
+	token   string
+	reader  readClient
+	ctx     context.Context
+	cancel  context.CancelFunc
 }
 
 // JNI receives a request id and a visual check code, never the bearer token.
 type peerInfo struct {
+	Controls     []string `json:"controls,omitempty"`
 	ID           string   `json:"id"`
 	Client       string   `json:"client"`
 	Code         string   `json:"code"`
@@ -100,7 +105,10 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 		if cmd.Op == "remoteRevoke" {
 			s.revokeLocked(p)
 		} else {
-			if p.reader.grant != "" || len(cmd.IDs) == 0 || len(cmd.IDs) > remoteSessions ||
+			start := slices.Contains(cmd.Controls, "capture_start")
+			if p.reader.grant != "" || len(cmd.IDs) == 0 && !start || len(cmd.IDs) > remoteSessions ||
+				!validGrant(cmd.Controls, captureActions) || len(cmd.Controls) > 0 && cmd.Action != "capture_status" ||
+				start != (cmd.Profile != "") || len(cmd.Profile) > 64 ||
 				cmd.Action != "" && cmd.Action != "capture_status" {
 				return remoteStatus{}, errReadInvalid
 			}
@@ -114,6 +122,10 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 			if !validGrant(cmd.QueryFields, queryFields) || !validGrant(cmd.DetailFields, detailFields) {
 				return remoteStatus{}, errReadInvalid
 			}
+			p.info.Controls = slices.Clone(cmd.Controls)
+			p.profile = cmd.Profile
+			p.jobs = make(map[string]*captureJob)
+			p.started = make(map[string]bool)
 			p.info.QueryFields = slices.Clone(cmd.QueryFields)
 			p.info.DetailFields = slices.Clone(cmd.DetailFields)
 			p.info.Sessions = slices.Clone(cmd.IDs)
@@ -150,7 +162,7 @@ func (e *Engine) startRemoteLocked(root string) (*remoteServer, error) {
 	}
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return nil, errors.New("无法开启本机只读端口")
+		return nil, errors.New("无法开启本机远程端口")
 	}
 	s := &remoteServer{
 		e: e, root: root, host: ln.Addr().String(), port: ln.Addr().(*net.TCPAddr).Port,
@@ -200,7 +212,7 @@ func (s *remoteServer) stopLocked() {
 	s.e.remote.current = nil
 	s.timer.Stop()
 	for _, p := range s.peers {
-		p.cancel()
+		p.revokeControl()
 		s.e.reads.dropAnalyses(p.reader.grant)
 	}
 	_ = s.http.Close()
@@ -208,7 +220,7 @@ func (s *remoteServer) stopLocked() {
 
 func (s *remoteServer) revokeLocked(p *remotePeer) {
 	delete(s.peers, p.info.Client)
-	p.cancel()
+	p.revokeControl()
 	s.e.reads.dropAnalyses(p.reader.grant)
 	for conn, owner := range s.active {
 		if owner == p {

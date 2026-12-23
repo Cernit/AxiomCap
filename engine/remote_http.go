@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -32,7 +33,7 @@ func remoteError(w http.ResponseWriter, err error) {
 		status = http.StatusForbidden
 	case errReadMissing:
 		status = http.StatusNotFound
-	case errReadRevision, errReadCursor, errReadActive, errReadClosing:
+	case errStaleSession, errReadRevision, errReadCursor, errReadActive, errReadClosing:
 		status = http.StatusConflict
 	case errReadBusy:
 		status = http.StatusTooManyRequests
@@ -128,7 +129,7 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := context.AfterFunc(peer.ctx, cancel)
 	defer stop()
-	result, err := peer.remoteRead(ctx, r.URL.Path, raw)
+	result, err := peer.remoteOperation(ctx, r.URL.Path, raw)
 	if peer.ctx.Err() != nil || s.expired() {
 		remoteError(w, errUnauthorized)
 	} else if ctx.Err() != nil {
@@ -141,6 +142,8 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type remoteCapabilities struct {
+	Standby                bool `json:"standby"`
+	StartRequiresWorkspace bool `json:"startRequiresWorkspace"`
 	readCapabilities
 	APIVersion string `json:"apiVersion"`
 	ExpiresMs  int64  `json:"expiresMs"`
@@ -148,7 +151,7 @@ type remoteCapabilities struct {
 
 // This is the complete network allowlist. Neither the JNI command type nor
 // any caller-selected path, backend or identity is accepted here.
-func (p *remotePeer) remoteRead(ctx context.Context, path string, raw []byte) (any, error) {
+func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byte) (any, error) {
 	c := p.reader
 	switch path {
 	case "/v1/capabilities", "/v1/capture_status":
@@ -156,9 +159,45 @@ func (p *remotePeer) remoteRead(ctx context.Context, path string, raw []byte) (a
 			return nil, errReadInvalid
 		}
 		if path == "/v1/capture_status" {
-			return c.captureStatus()
+			if !c.allowStatus {
+				return nil, errReadForbidden
+			}
+			c.e.mu.Lock()
+			defer c.e.mu.Unlock()
+			return p.projectLocked(c.e.publishedLocked()), nil
 		}
-		return remoteCapabilities{c.capabilities(), "v1", p.info.ExpiresMs}, nil
+		caps := c.capabilities()
+		if len(p.info.Controls) > 0 {
+			caps.Operations = append(caps.Operations, p.info.Controls...)
+			caps.Operations = append(caps.Operations, "operations_get")
+		}
+		return remoteCapabilities{readCapabilities: caps, APIVersion: "v1", ExpiresMs: p.info.ExpiresMs, StartRequiresWorkspace: true}, nil
+	case "/v1/capture_start", "/v1/operations_get":
+		var key struct {
+			ID string `json:"operationId"`
+		}
+		if !decodeRead(raw, &key) {
+			return nil, errReadInvalid
+		}
+		if path == "/v1/operations_get" {
+			return p.operation(key.ID)
+		}
+		return p.submitControl("capture_start", controlRequest{ID: key.ID})
+	case "/v1/capture_pause", "/v1/capture_resume", "/v1/capture_stop":
+		var target struct {
+			ID      string `json:"operationId"`
+			Session string `json:"sessionId"`
+		}
+		if !decodeRead(raw, &target) {
+			return nil, errReadInvalid
+		}
+		return p.submitControl(strings.TrimPrefix(path, "/v1/"), controlRequest{ID: target.ID, Session: target.Session})
+	case "/v1/capture_mark":
+		var q controlRequest
+		if !decodeRead(raw, &q) {
+			return nil, errReadInvalid
+		}
+		return p.submitControl("capture_mark", q)
 	case "/v1/sessions_list":
 		return callRead(ctx, raw, c.listSessions)
 	case "/v1/records_list":
@@ -189,7 +228,7 @@ func serveRemoteWeb(w http.ResponseWriter, path string) {
 		path, mimeType = "/index.html", "text/html"
 	case "/app.css":
 		mimeType = "text/css"
-	case "/app.js", "/messages.js", "/extensions.js":
+	case "/app.js", "/capture.js", "/messages.js", "/extensions.js":
 		mimeType = "text/javascript"
 	default:
 		remoteError(w, errReadMissing)

@@ -1,5 +1,6 @@
 package dev.axiomcap
 
+import android.content.Intent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
@@ -62,7 +63,7 @@ class RemoteReadTest {
             }
             val selection = app.viewedSession
             val expected = app.rows.single { it.str("Session") == id && it.optInt("Code") == 503 }.str("ID")
-            tap(hasText("远程只读"))
+            tap(hasText("远程连接"))
             tap(hasText("开启 30 分钟"))
             ui.waitUntil(5000) { app.remote.state.port != 0 }
             val port = app.remote.state.port
@@ -70,7 +71,11 @@ class RemoteReadTest {
             val token = pair.getString("token")
             assertEquals("needs_device_action", post(port, "sessions_list", json(), token, 403).str("error"))
             tap(hasText("核对 " + pair.getString("code")))
-            tap(hasContentDescription(id.take(8), substring = true))
+            val chosen = hasContentDescription(id.take(8), substring = true)
+            val list = ui.onNode(hasScrollToIndexAction())
+            list.performScrollToNode(chosen)
+            tap(chosen)
+            list.performScrollToIndex(0)
             tap(hasText("额外查询权限"))
             tap(hasContentDescription("允许匹配请求和响应正文预览"))
             tap(hasText("额外查询权限"))
@@ -194,6 +199,145 @@ class RemoteReadTest {
                 }
                 if (id.isNotEmpty()) Bridge.invoke("recordDelete", "Path" to root, "Session" to id)
                 runBlocking(Dispatchers.Main) { app.refresh() }
+            }
+        }
+    }
+
+    @Test fun serviceLossReleasesCaptureWithoutRevokingTheReader() {
+        val app = ui.activity.application as CapApp
+        val original = app.setup
+        val previous = app.session
+        val disconnected = CountDownLatch(1)
+        var session = ""
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            try {
+                ObserverFixture.publish(server, disconnected)
+                ui.runOnIdle {
+                    app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
+                    app.start("debug")
+                }
+                ui.waitUntil(8000) { app.debug && !app.busy }
+                session = app.session
+                val port = Bridge.invoke("remoteStart", "Path" to app.recordings.root).getInt("port")
+                val token = post(port, "pair", json("client" to "web")).getString("token")
+                val id = Bridge.invoke("remoteStatus").getJSONArray("peers").getJSONObject(0).str("id")
+                Bridge.invoke("remoteApprove", "ID" to id, "Action" to "capture_status",
+                    "IDs" to JSONArray(listOf(session)), "Controls" to JSONArray(listOf("capture_pause")))
+                val stale = ui.runOnIdle { TileLaunch.create(app) }
+                assertTrue(app.stopService(Intent(app, CaptureService::class.java)))
+                ui.waitUntil(8000) { !app.running && !app.busy }
+                assertTrue(disconnected.await(3, TimeUnit.SECONDS))
+                assertFalse(app.hasRootSession())
+                assertFalse(post(port, "capture_status", json(), token).getBoolean("running"))
+                val pause = json("operationId" to java.util.UUID.randomUUID().toString(), "sessionId" to session)
+                assertEquals("stale_session", post(port, "capture_pause", pause, token, 409).str("error"))
+                ui.runOnIdle {
+                    app.newCapture()
+                    assertNull(TileLaunch.consume(stale))
+                }
+            } finally {
+                Bridge.invoke("remoteStop")
+                ui.runOnIdle { if (app.running) app.stop() }
+                ui.waitUntil(8000) { !app.busy && !Bridge.invoke("recordStatus").optBoolean("Closing") }
+                ui.runOnIdle {
+                    app.configure(original)
+                    app.session = previous
+                    if (session.isNotEmpty()) app.remove(session)
+                }
+                ui.waitUntil(5000) { app.saved.none { it.session == session } }
+            }
+        }
+    }
+
+    @Test fun approvedCaptureControlsKeepTheirScopeWithoutTheWorkspace() {
+        val app = ui.activity.application as CapApp
+        val original = app.setup
+        val previous = app.session
+        val sessions = mutableListOf<String>()
+        val actions = listOf("capture_start", "capture_pause", "capture_resume", "capture_mark", "capture_stop")
+        ui.waitUntil(8000) { !app.plugins.busy }
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val setup = Setup("ecapture", observerPort = server.localPort, autoObserver = false)
+            try {
+                val port = Bridge.invoke("remoteStart", "Path" to app.recordings.root).getInt("port")
+                val token = post(port, "pair", json("client" to "web")).getString("token")
+                val peer = Bridge.invoke("remoteStatus").getJSONArray("peers").getJSONObject(0)
+                ui.runOnIdle {
+                    app.configure(setup)
+                    Bridge.invoke("remoteApprove", "ID" to peer.str("id"), "Action" to "capture_status",
+                        "Controls" to JSONArray(actions), "Profile" to app.capture.savedProfile())
+                }
+                fun call(name: String, body: Json = json(), code: Int = 200) = post(port, name, body, token, code)
+                fun request() = json("operationId" to java.util.UUID.randomUUID().toString())
+                fun run(name: String, body: Json, expected: String = ""): Json {
+                    val key = json("operationId" to body.getString("operationId"))
+                    var result = call(name, body)
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 8000
+                    while (result.str("state") == "pending" && android.os.SystemClock.elapsedRealtime() < deadline) {
+                        Thread.sleep(40)
+                        result = call("operations_get", key)
+                    }
+                    assertEquals(result.toString(), if (expected.isEmpty()) "succeeded" else "failed", result.str("state"))
+                    assertEquals(expected, result.str("error"))
+                    return result
+                }
+                val caps = call("capabilities")
+                assertTrue(caps.getJSONArray("operations").strings().containsAll(actions))
+                assertFalse(caps.getBoolean("standby"))
+                assertTrue(caps.getBoolean("startRequiresWorkspace"))
+                ui.runOnIdle { app.configure(setup.copy(observerPort = 12345)) }
+                run("capture_start", request(), "needs_device_action")
+                assertFalse(app.running)
+                ui.runOnIdle { app.configure(setup) }
+                repeat(2) { round ->
+                    val disconnected = CountDownLatch(1)
+                    ObserverFixture.publish(server, disconnected)
+                    val status = run("capture_start", request()).getJSONObject("status")
+                    assertFalse(status.getBoolean("controlsTraffic"))
+                    val session = status.getString("sessionId")
+                    assertFalse(session in sessions)
+                    sessions += session
+                    assertEquals(session, app.session)
+                    assertEquals(0, call("sessions_list").getInt("total"))
+                    fun target() = request().put("sessionId", session)
+                    if (round == 0) {
+                        ui.runOnIdle { app.freezeList() }
+                        val frozen = app.frozenIds
+                        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+                        run("capture_pause", target())
+                        assertTrue(app.capturePaused)
+                        val mark = target().put("label", "打开商品")
+                        val moment = run("capture_mark", mark).getJSONObject("moment")
+                        assertEquals(moment.str("ID"), run("capture_mark", mark).getJSONObject("moment").str("ID"))
+                        assertEquals("打开商品", app.moments[session]!!.single().label)
+                        run("capture_resume", target())
+                        assertFalse(app.capturePaused)
+                        assertEquals(frozen, app.frozenIds)
+                    }
+                    val stopped = run("capture_stop", target())
+                    assertEquals("off", stopped.getJSONObject("status").getString("mode"))
+                    assertTrue(disconnected.await(3, TimeUnit.SECONDS))
+                    assertEquals("stale_session", call("capture_pause", target(), 409).str("error"))
+                    if (round == 0) {
+                        assertEquals("needs_device_action", call("capture_start", request(), 403).str("error"))
+                        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+                    }
+                }
+                server.close()
+                run("capture_start", request(), "switch_failed")
+                assertFalse(app.running || app.busy || app.hasRootSession())
+                assertEquals(sessions.last(), app.session)
+            } finally {
+                Bridge.invoke("remoteStop")
+                runBlocking(Dispatchers.Main) { if (app.running) app.stop() }
+                ui.waitUntil(8000) { !app.busy && !Bridge.invoke("recordStatus").optBoolean("Closing") }
+                runBlocking(Dispatchers.Main) {
+                    app.configure(original)
+                    app.session = previous
+                    app.refresh()
+                    for (id in sessions) app.remove(id)
+                }
+                ui.waitUntil(5000) { app.saved.none { it.session in sessions } }
             }
         }
     }

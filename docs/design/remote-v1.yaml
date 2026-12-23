@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
-  title: AxiomCap 回环只读接口
-  version: 1.4.0
+  title: AxiomCap 回环测试接口
+  version: 1.5.0
   description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 JSON 对象，请求体最多 4096 字节。
 security:
   - grant: []
@@ -47,9 +47,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [apiVersion, expiresMs, instanceId, operations, sources, maxPageSize, workingSetRowLimit, workingSetWeightBytes, queryFields, detailFields]
+                required: [apiVersion, expiresMs, instanceId, operations, standby, startRequiresWorkspace, sources, maxPageSize, workingSetRowLimit, workingSetWeightBytes, queryFields, detailFields]
                 properties:
                   apiVersion: {const: v1}
+                  standby: {const: false, description: 当前没有独立待命服务，进程退出即断开}
+                  startRequiresWorkspace: {const: true, description: 远程开始需手机工作区位于前台}
                   expiresMs: {type: integer, format: int64}
                   instanceId: {$ref: '#/components/schemas/ID'}
                   operations: {type: array, items: {type: string}}
@@ -78,14 +80,79 @@ paths:
           description: 仅在当前调试会话获授权时包含 sessionId
           content:
             application/json:
-              schema:
-                type: object
-                required: [mode, capturePaused, running]
-                properties:
-                  mode: {enum: ['off', guard, debug]}
-                  sessionId: {$ref: '#/components/schemas/ID'}
-                  capturePaused: {type: boolean}
-                  running: {type: boolean}
+              schema: {$ref: '#/components/schemas/CaptureStatus'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/capture_start:
+    post:
+      operationId: capture_start
+      summary: 按手机批准的已保存配置开始调试采集。仅限空闲且工作区位于前台。新会话记录需另行授权
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OperationKey'}
+      responses:
+        '200': {$ref: '#/components/responses/Control'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/capture_pause:
+    post:
+      operationId: capture_pause
+      summary: 暂停采集新记录，保留等待中的断点
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CaptureTarget'}
+      responses:
+        '200': {$ref: '#/components/responses/Control'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/capture_resume:
+    post:
+      operationId: capture_resume
+      summary: 继续同一会话的采集
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CaptureTarget'}
+      responses:
+        '200': {$ref: '#/components/responses/Control'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/capture_mark:
+    post:
+      operationId: capture_mark
+      summary: 添加当前时间标记，暂停期间仍可打点，每次抓包最多 128 个
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CaptureMark'}
+      responses:
+        '200': {$ref: '#/components/responses/Control'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/capture_stop:
+    post:
+      operationId: capture_stop
+      summary: 停止调试采集，按原意图恢复防护。有等待中的断点时需要手机操作
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CaptureTarget'}
+      responses:
+        '200': {$ref: '#/components/responses/Control'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/operations_get:
+    post:
+      operationId: operations_get
+      summary: 查询本次授权提交的操作。断线后先查结果，找不到时不得自动重发
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OperationKey'}
+      responses:
+        '200': {$ref: '#/components/responses/Control'}
         default: {$ref: '#/components/responses/Failure'}
   /v1/sessions_list:
     post:
@@ -449,6 +516,11 @@ components:
         application/json:
           schema: {type: object, additionalProperties: false}
   responses:
+    Control:
+      description: 已受理或已有同一操作。pending 时用原 operationId 查询，成功与失败均返回完成时状态
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ControlResult'}
     Failure:
       description: 401 需重新配对，403 需手机处理或另行授权，404 资源不可见，409 需重新查询或等待，429 请退避
       content:
@@ -458,8 +530,62 @@ components:
             required: [error]
             properties:
               error:
-                enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, cursor_expired, revision_conflict, history_active, history_closing, history_damaged, busy, timeout, internal_error]
+                enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, cursor_expired, revision_conflict, history_active, history_closing, history_damaged, busy, timeout, internal_error]
   schemas:
+    OperationID:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{16,64}$'
+      description: 客户端提交前生成的随机 ID。授权内按 ID 去重，复用时动作和参数必须完全相同
+    OperationKey:
+      type: object
+      additionalProperties: false
+      required: [operationId]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+    CaptureTarget:
+      type: object
+      additionalProperties: false
+      required: [operationId, sessionId]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        sessionId: {$ref: '#/components/schemas/ID'}
+    CaptureMark:
+      type: object
+      additionalProperties: false
+      required: [operationId, sessionId]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        sessionId: {$ref: '#/components/schemas/ID'}
+        label: {type: string, maxLength: 60, description: 单行标记名，省略或留空则自动编号}
+    CaptureStatus:
+      type: object
+      required: [mode, capturePaused, running, switching, resumeGuard, restoreFailed, controlsTraffic, workspaceVisible]
+      properties:
+        mode: {enum: ['off', guard, debug]}
+        sessionId: {$ref: '#/components/schemas/ID'}
+        capturePaused: {type: boolean}
+        running: {type: boolean}
+        switching: {type: boolean, description: 有在途操作，展示上次生效状态}
+        resumeGuard: {type: boolean, description: 调试结束时应恢复防护}
+        restoreFailed: {type: boolean, description: 日常防护未恢复}
+        controlsTraffic: {type: boolean, description: 当前后端能否控制流量，不授予改写权限}
+        workspaceVisible: {type: boolean, description: 手机工作区处于前台}
+    ControlResult:
+      type: object
+      required: [operationId, action, state, status]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        action: {enum: [capture_start, capture_pause, capture_resume, capture_mark, capture_stop]}
+        state: {enum: [pending, succeeded, failed]}
+        error: {enum: [needs_device_action, stale_session, switch_failed, service_stopped, mark_limit, unauthorized]}
+        status: {$ref: '#/components/schemas/CaptureStatus'}
+        moment:
+          type: object
+          required: [ID, Label, At]
+          properties:
+            ID: {$ref: '#/components/schemas/ID'}
+            Label: {type: string}
+            At: {type: integer, format: int64, description: 手机打点时的 Unix 毫秒}
     ID: {type: string, pattern: '^[0-9a-f]{24}$'}
     Source: {type: string, enum: [workingSet, closedHistory]}
     RecordFilter:

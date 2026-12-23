@@ -186,3 +186,9 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--blue); m
   #extForm { gap: 10px }
   #extForm .session, #extRun { flex: 1 1 100% }
 }
+
+#capturePanel { margin-bottom: 16px }
+.captureScope { flex: 2 1 240px }
+#captureTarget { color: var(--muted); font-size: 13px }
+#markLabel { flex: 1 1 150px; max-width: 250px }
+#operation { margin: 0; border-top: 1px solid var(--line); padding: 10px 18px; font-size: 14px; overflow-wrap: anywhere }

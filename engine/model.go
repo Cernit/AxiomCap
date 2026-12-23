@@ -141,6 +141,7 @@ type Engine struct {
 	reads          readState
 	androidView    querySnapshot
 	remote         remoteControl
+	control        captureControl
 	// Nil in production, so every upstream TLS connection uses system trust.
 	originRoots    *x509.CertPool
 	signDigest     func(keyHash, digest []byte) ([]byte, error)
@@ -604,6 +605,10 @@ func (e *Engine) snapshotFor(rev int64, android bool) any {
 }
 func (e *Engine) pause(ctx context.Context, x *Exchange, stage string, r *Rule) decision {
 	e.mu.Lock()
+	if job := e.control.active; job != nil && job.executing && job.plan.Action == "capture_stop" {
+		e.mu.Unlock()
+		return decision{Action: "切换模式，已终止"}
+	}
 	if ctx.Err() != nil || e.session != x.Session || len(e.pending) >= 32 || x.weight() > byteLimit/32 {
 		e.mu.Unlock()
 		return decision{Action: "已失效或超出等待上限"}

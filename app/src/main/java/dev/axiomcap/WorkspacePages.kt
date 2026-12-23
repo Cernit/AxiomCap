@@ -152,7 +152,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
             if (!app.busy && app.debug) {
                 nav.navigate(WorkspaceTab.CAPTURE)
                 leaving = true
-                app.stopCapture()
+                app.stopCapture(confirmed = true)
             }
         }
         else -> Unit

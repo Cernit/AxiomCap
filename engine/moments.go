@@ -18,13 +18,25 @@ type moment struct {
 	At        int64
 }
 
-func (e *Engine) markMoment(session, label string) (moment, error) {
+func validMomentLabel(label string) bool {
 	label = strings.TrimSpace(label)
-	if !utf8.ValidString(label) || utf8.RuneCountInString(label) > 60 || strings.ContainsAny(label, "\r\n\x00") {
-		return moment{}, errors.New("标记名称限一行、60 个字符")
-	}
+	return utf8.ValidString(label) && utf8.RuneCountInString(label) <= 60 && !strings.ContainsAny(label, "\r\n\x00")
+}
+
+func (e *Engine) markMoment(session, label string) (moment, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.control.active != nil {
+		return moment{}, errReadBusy
+	}
+	return e.markMomentLocked(session, label)
+}
+
+func (e *Engine) markMomentLocked(session, label string) (moment, error) {
+	label = strings.TrimSpace(label)
+	if !validMomentLabel(label) {
+		return moment{}, errors.New("标记名称限一行、60 个字符")
+	}
 	if e.cfg.Mode != "debug" || session == "" || session != e.session {
 		return moment{}, errors.New("本次抓包已结束")
 	}

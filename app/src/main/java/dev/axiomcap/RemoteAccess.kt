@@ -12,6 +12,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 
+private val controlPermissions = linkedMapOf(
+    "capture_start" to "按已保存配置开始抓包",
+    "capture_pause" to "暂停采集",
+    "capture_resume" to "继续采集",
+    "capture_mark" to "添加时间标记",
+    "capture_stop" to "停止抓包并按需恢复防护",
+)
+
 private val queryPermissions = linkedMapOf(
     "targets" to "应用、地址、参数与响应类型",
     "annotations" to "标色与备注",
@@ -32,9 +40,10 @@ private val detailPermissions = linkedMapOf(
 internal data class RemotePeer(
     val id: String, val client: String, val code: String, val expiresMs: Long,
     val sessions: Set<String>, val allowStatus: Boolean, val queryFields: Set<String>, val detailFields: Set<String>,
+    val controls: Set<String>,
 ) {
     val title get() = if (client == "web") "电脑网页" else "AI · MCP"
-    val pending get() = sessions.isEmpty()
+    val pending get() = sessions.isEmpty() && controls.isEmpty()
 }
 
 internal data class RemoteState(val port: Int = 0, val expiresMs: Long = 0, val peers: List<RemotePeer> = emptyList())
@@ -56,17 +65,19 @@ internal class RemoteAccess(private val app: CapApp) {
     fun start() = change("remoteStart")
     fun stop() = change("remoteStop")
     fun revoke(peer: RemotePeer) = change("remoteRevoke", peer.id)
-    fun approve(peer: RemotePeer, ids: Set<String>, status: Boolean, fields: Set<String>, details: Set<String>) =
-        change("remoteApprove", peer.id, ids, status, fields, details)
+    fun approve(peer: RemotePeer, ids: Set<String>, status: Boolean, fields: Set<String>, details: Set<String>,
+        controls: Set<String>, profile: String) =
+        change("remoteApprove", peer.id, ids, status, fields, details, controls, profile)
 
     private fun change(op: String, id: String = "", ids: Set<String> = emptySet(),
-        status: Boolean = false, fields: Set<String> = emptySet(), details: Set<String> = emptySet()) {
+        status: Boolean = false, fields: Set<String> = emptySet(), details: Set<String> = emptySet(),
+        controls: Set<String> = emptySet(), profile: String = "") {
         if (busy) return
         busy = true
         issue = ""
         app.tasks.launch {
             try {
-                update(op, id, ids, status, fields, details)
+                update(op, id, ids, status, fields, details, controls, profile)
             } finally {
                 busy = false
             }
@@ -74,17 +85,19 @@ internal class RemoteAccess(private val app: CapApp) {
     }
 
     private suspend fun update(op: String, id: String = "", ids: Set<String> = emptySet(),
-        status: Boolean = false, fields: Set<String> = emptySet(), details: Set<String> = emptySet()) =
+        status: Boolean = false, fields: Set<String> = emptySet(), details: Set<String> = emptySet(),
+        controls: Set<String> = emptySet(), profile: String = "") =
         lock.withLock {
             try {
                 state = withContext(Dispatchers.IO) {
                     val result = Bridge.invoke(op, "Path" to app.recordings.root, "ID" to id, "IDs" to JSONArray(ids),
                         "Action" to if (status) "capture_status" else "", "QueryFields" to JSONArray(fields),
-                        "DetailFields" to JSONArray(details))
+                        "DetailFields" to JSONArray(details), "Controls" to JSONArray(controls), "Profile" to profile)
                     val peers = result.optJSONArray("peers")?.objects().orEmpty().map {
                         RemotePeer(it.getString("id"), it.getString("client"), it.getString("code"),
                             it.getLong("expiresMs"), it.optJSONArray("sessions").strings(), it.getBoolean("allowStatus"),
-                            it.optJSONArray("queryFields").strings(), it.optJSONArray("detailFields").strings())
+                            it.optJSONArray("queryFields").strings(), it.optJSONArray("detailFields").strings(),
+                            it.optJSONArray("controls").strings())
                     }
                     RemoteState(result.getInt("port"), result.getLong("expiresMs"), peers)
                 }
@@ -109,7 +122,7 @@ internal fun RemoteIndicator(nav: WorkspaceNavigator) {
             remote.refresh()
         }
     }
-    Notice("远程只读已开启 · ${stamp(end)} 自动关闭", Tone.BLUE, Glyph.Network) { nav.launch(Feature.REMOTE) }
+    Notice("远程连接已开启 · ${stamp(end)} 自动关闭", Tone.BLUE, Glyph.Network) { nav.launch(Feature.REMOTE) }
 }
 
 @Composable
@@ -135,7 +148,7 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
     var choosing by remember { mutableStateOf("") }
     val request = state.peers.find { it.id == choosing && it.pending }
     if (request != null) {
-        key(request.id) { ApproveRemote(remote, request, options) { choosing = "" } }
+        key(request.id) { ApproveRemote(app, request, options) { choosing = "" } }
         return
     }
     val port = state.port
@@ -149,7 +162,7 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
             if (remote.issue.isNotBlank()) Note(remote.issue, true)
             if (port == 0) {
                 Section("ADB 测试连接", "已关闭")
-                Note("仅在可信电脑上使用。开启后，电脑网页和 AI 可分别申请读取指定会话的摘要和有限详情。每次申请都需要在手机核对。")
+                Note("仅在可信电脑上使用。开启后，电脑网页和 AI 可分别申请读取指定会话。采集控制需额外授权，默认关闭。每次申请都需要在手机核对。")
                 Note("仅监听本机回环地址。退出工作区后，应用进程存活时可连接。停止抓包不会撤销授权，关闭远程也不会停止抓包。")
             } else {
                 Section("连接电脑", "${stamp(state.expiresMs)} 自动关闭")
@@ -166,9 +179,11 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
                         }
                         Act("拒绝${p.title}请求", Modifier.gutter(), Style.Text, !remote.busy) { remote.revoke(p) }
                     } else {
-                        Section(p.title, if (p.allowStatus) "含采集状态" else "只读记录") {
+                        Section(p.title, if (p.controls.isNotEmpty()) "可控制采集" else if (p.allowStatus) "含采集状态" else "只读记录") {
                             Link("撤销", Danger) { remote.revoke(p) }
                         }
+                        if (p.controls.isNotEmpty())
+                            Note("允许" + p.controls.mapNotNull { controlPermissions[it] }.joinToString("、"), true)
                         if (p.queryFields.isNotEmpty())
                             Note("允许匹配" + p.queryFields.mapNotNull { queryPermissions[it] }.joinToString("、"))
                         if (p.detailFields.isNotEmpty())
@@ -184,19 +199,28 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
 }
 
 @Composable
-private fun ApproveRemote(remote: RemoteAccess, peer: RemotePeer, options: Map<String, String>, back: () -> Unit) {
+private fun ApproveRemote(app: CapApp, peer: RemotePeer, options: Map<String, String>, back: () -> Unit) {
+    val remote = app.remote
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var status by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     var fields by remember { mutableStateOf(emptySet<String>()) }
     var content by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(emptySet<String>()) }
+    var controlOpen by remember { mutableStateOf(false) }
+    var controls by remember { mutableStateOf(emptySet<String>()) }
+    val profile = if (status && controlOpen || "capture_start" in controls) app.capture.savedProfile() else ""
+    var approvedProfile by remember { mutableStateOf("") }
     val ids = selected.intersect(options.keys)
+    val starting = "capture_start" in controls
+    val valid = if (starting) profile.isNotBlank() && profile == approvedProfile
+        else ids.isNotEmpty() && (controls.isEmpty() || app.debug && app.session in ids)
     Page(peer.title, back, footer = {
         FooterRow {
             Act("拒绝", Modifier.weight(1f), Style.Alt, !remote.busy) { remote.revoke(peer) }
-            Act("授权 ${ids.size} 个会话", Modifier.weight(2f), enabled = !remote.busy && ids.isNotEmpty()) {
-                remote.approve(peer, ids, status, fields, details)
+            Act(if (controls.isEmpty()) "授权 ${ids.size} 个会话" else "授权 ${controls.size} 项控制",
+                Modifier.weight(2f), enabled = !remote.busy && valid) {
+                remote.approve(peer, ids, status, fields, details, controls, if (starting) approvedProfile else "")
             }
         }
     }) {
@@ -206,8 +230,33 @@ private fun ApproveRemote(remote: RemoteAccess, peer: RemotePeer, options: Map<S
                 Note("请确认电脑显示相同的核对码。共享所选会话已有和后续的记录 ID、时间、方法、状态、耗时及报文大小。允许对比摘要、筛选和查看统计。")
                 if (peer.client == "mcp") Note("使用云端模型时，读取结果可能发给模型提供方。", true)
                 Setting("允许读取采集状态", subtitle = "包括模式、是否运行和暂停", trailing = {
-                    Toggle(status, "允许读取采集状态") { status = it }
+                    Toggle(status, "允许读取采集状态") {
+                        status = it
+                        if (!it) {
+                            controls = emptySet()
+                            controlOpen = false
+                        }
+                    }
                 })
+                if (status) {
+                    Setting("采集控制", value = if (controls.isEmpty()) "默认关闭" else "已选 ${controls.size} 项",
+                        subtitle = "单独授权启停、暂停、继续和打点") { controlOpen = !controlOpen }
+                    if (controlOpen) {
+                        Note("控制仅适用于下方选中的当前抓包，或本客户端启动的抓包。停止会断开连接，有等待断点时须在手机处理。", true)
+                        if (profile.isEmpty()) Note("开始抓包须在空闲时授权。仅支持已授权的本地 VPN 或手动旁路订阅。")
+                        else Note("允许启动后，客户端可在工作区位于前台时重复使用此配置。配置变更须重新授权。新会话的记录需另行授权。\n${app.setup.title} · ${app.setup.scope}")
+                        for ((op, label) in controlPermissions) {
+                            Setting(label, trailing = {
+                                Toggle(op in controls, label, op != "capture_start" || profile.isNotEmpty() || starting) { on ->
+                                    if (op == "capture_start") approvedProfile = if (on) profile else ""
+                                    controls = if (on) controls + op else controls - op
+                                }
+                            })
+                        }
+                    }
+                    if (controls.isNotEmpty() && !valid)
+                        Note(if (starting) "配置已变化，请重新勾选开始抓包。" else "请在下方选中本次抓包。", true)
+                }
                 Setting("额外查询权限", value = if (fields.isEmpty()) "默认关闭" else "已选 ${fields.size} 项",
                     subtitle = "只用于筛选和关联") { expanded = !expanded }
                 if (expanded) {
@@ -236,7 +285,7 @@ private fun ApproveRemote(remote: RemoteAccess, peer: RemotePeer, options: Map<S
                     }
                 }
                 Section("选择会话", "最多 16 个")
-                if (options.isEmpty()) Note("暂无可选会话，请先抓包或导入记录。")
+                if (options.isEmpty()) Note("暂无可读会话。单独授权开始抓包时无需选择会话。")
                 if (remote.issue.isNotEmpty()) Note(remote.issue, true)
             }
             items(options.keys.toList(), key = { it }) { id ->

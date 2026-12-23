@@ -28,7 +28,7 @@ Android 将状态码、记录耗时和响应大小与正文合计，显示 8 个
 
 ## 字段授权
 
-在手机「工具 → 远程只读」分别核对网页和 MCP 的请求。按需在「报文读取与对比」中勾选，三项均默认关闭。仅授权会话也能使用 `records_compare` 的 `summary`。有任何原文权限时，`capabilities.operations` 才列出 `records_inspect`。
+在手机「工具 → 远程连接」分别核对网页和 MCP 的请求。按需在「报文读取与对比」中勾选，三项均默认关闭。仅授权会话也能使用 `records_compare` 的 `summary`。有任何原文权限时，`capabilities.operations` 才列出 `records_inspect`。
 
 | `part` | 方向 `direction` | `capabilities.detailFields` 要求 | 可见内容 |
 | --- | --- | --- | --- |
