@@ -229,7 +229,10 @@ class CaptureService : VpnService() {
                 app.capture.service = null
                 stopSelf()
             }
-            app.capture.finish(plan, "switch_failed")
+            if (plan.remote && plan.action == "capture_start" && !active) {
+                app.capture.launchDenied(plan)
+                app.capture.finish(plan, "needs_device_action")
+            } else app.capture.finish(plan, "switch_failed")
         }
     }
 

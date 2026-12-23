@@ -10,7 +10,7 @@
 
 **阶段 3**　[CaptureActions.kt](../../app/src/main/java/dev/axiomcap/CaptureActions.kt)负责手机确认和权限交互，[CaptureCoordinator.kt](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt)处理共享计划、生命周期和结果。[Go 核心](../../engine/capture_control.go)负责权限、会话、等待项、串行预约与去重。见[控制契约](CORE-CONTROL.md)。
 
-**远程连接**　新增 [RemoteAccess.kt](../../app/src/main/java/dev/axiomcap/RemoteAccess.kt) 和第 39 个功能入口 `REMOTE`。Android 在本机显示配对码并选择会话，经 JNI 调用 `remoteStart`、`remoteStatus`、`remoteApprove`、`remoteRevoke`、`remoteStop`。端口、授权和撤销由 [Go 管理](../../engine/remote.go)。这五个宿主命令不对外开放。
+**远程连接**　新增 [RemoteAccess.kt](../../app/src/main/java/dev/axiomcap/RemoteAccess.kt) 和第 39 个功能入口 `REMOTE`。Android 在本机显示配对码并选择会话，经 JNI 调用 `remoteStart`、`remoteStatus`、`remoteApprove`、`remoteRevoke`、`remoteStop`。端口、授权和撤销由 [Go 管理](../../engine/remote.go)。阶段 3.1 由 [RemoteStandbyService](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) 通过 `remoteStandby` 上报本次待命和后台启动条件。以上宿主命令不对外开放。[Root 电池设置](../../app/src/main/java/dev/axiomcap/StandbyPowerManager.kt)只由手机手动管理。
 
 表中每行给出一个定位入口。阶段数字对应主方案，出现多个数字表示按职责分次迁移。「宿主」表示设备能力长期由 Android 实现，「界面」表示按客户端独立维护。已在 Go 完成的工作只需复用。文件大小不代表迁移工作量。
 

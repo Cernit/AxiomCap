@@ -18,6 +18,7 @@ var (
 type captureDevice struct {
 	Backend, Profile                                                     string
 	Visible, VPNReady, OtherVPN, Managed, Extended, RootReady, AppsReady bool
+	Standby, BackgroundStart                                             bool
 }
 
 type controlRequest struct {
@@ -58,6 +59,11 @@ type captureControl struct {
 	active                              *captureJob
 	wake                                func()
 	visible, resumeGuard, restoreFailed bool
+	standby, backgroundStart            bool
+}
+
+func (c *captureControl) requiresWorkspace() bool {
+	return !c.standby || !c.backgroundStart
 }
 
 func (e *Engine) captureLocked() captureStatus {
@@ -78,6 +84,8 @@ func (e *Engine) publishedLocked() captureStatus {
 		s.Switching = true
 	}
 	s.WorkspaceVisible = e.control.visible
+	s.Standby = e.control.standby
+	s.StartRequiresWorkspace = e.control.requiresWorkspace()
 	return s
 }
 
@@ -103,7 +111,7 @@ func (e *Engine) planLocked(action string, session string, confirmed, remote boo
 		if e.cfg.Mode == "guard" && (remote || !confirmed) {
 			return plan, errNeedsDevice
 		}
-		if remote && !e.control.visible {
+		if remote && !e.control.visible && e.control.requiresWorkspace() {
 			return plan, errNeedsDevice
 		}
 		plan.Mode, plan.Fallback = "debug", e.cfg.Mode == "guard"
@@ -329,7 +337,7 @@ func (e *Engine) beginControlLocked(job *captureJob, d captureDevice) controlRes
 			d.Backend == "vpn" && !d.VPNReady || !slices.Contains([]string{"vpn", "tproxy", "ecapture"}, d.Backend) {
 			return e.finishControlLocked(job, "needs_device_action")
 		}
-		if p != nil && plan.Mode == "debug" && (!e.control.visible || d.Profile != p.profile ||
+		if p != nil && plan.Mode == "debug" && (!e.control.visible && e.control.requiresWorkspace() || d.Profile != p.profile ||
 			d.Managed || d.Backend == "tproxy" || d.Backend == "vpn" && d.OtherVPN) {
 			return e.finishControlLocked(job, "needs_device_action")
 		}

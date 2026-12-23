@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AxiomCap 回环测试接口
-  version: 1.5.0
+  version: 1.6.0
   description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 JSON 对象，请求体最多 4096 字节。
 security:
   - grant: []
@@ -50,8 +50,8 @@ paths:
                 required: [apiVersion, expiresMs, instanceId, operations, standby, startRequiresWorkspace, sources, maxPageSize, workingSetRowLimit, workingSetWeightBytes, queryFields, detailFields]
                 properties:
                   apiVersion: {const: v1}
-                  standby: {const: false, description: 当前没有独立待命服务，进程退出即断开}
-                  startRequiresWorkspace: {const: true, description: 远程开始需手机工作区位于前台}
+                  standby: {type: boolean, description: 本次远程连接的独立待命服务已生效}
+                  startRequiresWorkspace: {type: boolean, description: 为真时远程开始需工作区可见。为假仍须通过授权、配置及系统检查}
                   expiresMs: {type: integer, format: int64}
                   instanceId: {$ref: '#/components/schemas/ID'}
                   operations: {type: array, items: {type: string}}
@@ -85,7 +85,7 @@ paths:
   /v1/capture_start:
     post:
       operationId: capture_start
-      summary: 按手机批准的已保存配置开始调试采集。仅限空闲且工作区位于前台。新会话记录需另行授权
+      summary: 按手机批准的已保存配置开始调试采集。仅限空闲时，须满足最新 capture_status 的工作区要求。新会话记录需另行授权
       requestBody:
         required: true
         content:
@@ -559,7 +559,7 @@ components:
         label: {type: string, maxLength: 60, description: 单行标记名，省略或留空则自动编号}
     CaptureStatus:
       type: object
-      required: [mode, capturePaused, running, switching, resumeGuard, restoreFailed, controlsTraffic, workspaceVisible]
+      required: [mode, capturePaused, running, switching, resumeGuard, restoreFailed, controlsTraffic, workspaceVisible, standby, startRequiresWorkspace]
       properties:
         mode: {enum: ['off', guard, debug]}
         sessionId: {$ref: '#/components/schemas/ID'}
@@ -570,6 +570,8 @@ components:
         restoreFailed: {type: boolean, description: 日常防护未恢复}
         controlsTraffic: {type: boolean, description: 当前后端能否控制流量，不授予改写权限}
         workspaceVisible: {type: boolean, description: 手机工作区处于前台}
+        standby: {type: boolean, description: 独立待命服务当前生效}
+        startRequiresWorkspace: {type: boolean, description: 远程开始需要工作区可见。旧服务缺少此字段时按真处理}
     ControlResult:
       type: object
       required: [operationId, action, state, status]

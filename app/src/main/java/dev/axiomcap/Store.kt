@@ -84,6 +84,11 @@ object Bridge {
     }
 
     @JvmStatic
+    private fun remoteClosed() {
+        app.mainExecutor.execute { app.tasks.launch { app.remote.refresh() } }
+    }
+
+    @JvmStatic
     private fun signCertificate(keyHash: ByteArray, digest: ByteArray) =
         AxiomCapCa.signDigest(keyHash, digest)
 
@@ -474,6 +479,7 @@ class CapApp : Application() {
     }
 
     var openQueue by mutableIntStateOf(0)
+    internal var openRemote = false
     internal val moments = mutableStateMapOf<String, List<CaptureMoment>>()
     internal val viewedMoments get() = moments[viewedSession].orEmpty()
     internal var capturePaused by mutableStateOf(false)

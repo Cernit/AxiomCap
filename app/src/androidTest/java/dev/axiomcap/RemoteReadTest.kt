@@ -1,8 +1,11 @@
 package dev.axiomcap
 
+import android.app.NotificationManager
 import android.content.Intent
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.InetAddress
@@ -47,6 +50,13 @@ class RemoteReadTest {
         ui.onNode(matcher).performClick()
     }
 
+    private fun grant(matcher: SemanticsMatcher) {
+        // A toggle near the bottom of a lazy item can be behind a snackbar
+        // from a preceding test. Check its state before leaving the section.
+        ui.onNode(matcher).performScrollTo()
+            .assertIsOff().performSemanticsAction(SemanticsActions.OnClick).assertIsOn()
+    }
+
     @Test fun approveOnPhoneThenReadAfterClosingWorkspace() {
         val app = ui.activity.application as CapApp
         val root = app.recordings.root
@@ -74,13 +84,13 @@ class RemoteReadTest {
             val chosen = hasContentDescription(id.take(8), substring = true)
             val list = ui.onNode(hasScrollToIndexAction())
             list.performScrollToNode(chosen)
-            tap(chosen)
+            grant(chosen)
             list.performScrollToIndex(0)
             tap(hasText("额外查询权限"))
-            tap(hasContentDescription("允许匹配请求和响应正文预览"))
+            grant(hasContentDescription("允许匹配请求和响应正文预览"))
             tap(hasText("额外查询权限"))
             tap(hasText("报文读取与对比"))
-            tap(hasContentDescription("允许读取正文预览、表单和原始字节"))
+            grant(hasContentDescription("允许读取正文预览、表单和原始字节"))
             tap(hasText("授权 1 个会话"))
             ui.waitUntil(5000) { app.remote.state.peers.singleOrNull()?.sessions == setOf(id) }
             val peer = app.remote.state.peers.single()
@@ -140,6 +150,8 @@ class RemoteReadTest {
 
     @Test fun remoteAndCaptureHaveIndependentLifetimes() {
         val app = ui.activity.application as CapApp
+        val host = app.remote.standby
+        val enabled = host.enabled
         val original = app.setup
         val previous = app.session
         val root = app.recordings.root
@@ -148,7 +160,13 @@ class RemoteReadTest {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             try {
                 ObserverFixture.publish(server, disconnected)
-                val initial = Bridge.invoke("remoteStart", "Path" to root).getInt("port")
+                val standby = host.notificationsAllowed()
+                ui.runOnIdle {
+                    host.configure(standby)
+                    app.remote.start()
+                }
+                ui.waitUntil(8000) { !app.remote.busy && host.active == standby && app.remote.state.port != 0 }
+                val initial = app.remote.state.port
                 ui.runOnIdle {
                     app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
                     app.start("debug")
@@ -176,8 +194,12 @@ class RemoteReadTest {
                 query.put("source", "closedHistory")
                 assertEquals("history_active", post(initial, "records_list", query, token, 409).str("error"))
 
-                Bridge.invoke("remoteStop")
-                assertTrue(runBlocking { app.recordings.core.captureStatus().running })
+                runBlocking(Dispatchers.Main) { app.remote.stop() }
+                ui.waitUntil(5000) { !host.active && app.remote.state.port == 0 }
+                val local = runBlocking { app.recordings.core.captureStatus() }
+                assertTrue(local.running)
+                assertFalse(local.standby)
+                assertTrue(local.startRequiresWorkspace)
                 assertEquals(1L, disconnected.count)
                 ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
                 val port = Bridge.invoke("remoteStart", "Path" to root).getInt("port")
@@ -193,6 +215,8 @@ class RemoteReadTest {
             } finally {
                 Bridge.invoke("remoteStop")
                 runBlocking(Dispatchers.Main) {
+                    app.remote.refresh()
+                    host.configure(enabled)
                     if (app.running) app.stop()
                     app.configure(original)
                     app.session = previous
@@ -249,8 +273,15 @@ class RemoteReadTest {
         }
     }
 
-    @Test fun approvedCaptureControlsKeepTheirScopeWithoutTheWorkspace() {
+    @Test fun approvedCaptureControlsKeepTheirScopeWithoutTheWorkspace() = controls(false)
+
+    @Test fun standbyStartsTwiceWithoutReturningToWorkspace() = controls(true)
+
+    private fun controls(standby: Boolean) {
         val app = ui.activity.application as CapApp
+        val host = app.remote.standby
+        val enabled = host.enabled
+        if (standby) org.junit.Assume.assumeTrue(host.notificationsAllowed())
         val original = app.setup
         val previous = app.session
         val sessions = mutableListOf<String>()
@@ -259,7 +290,12 @@ class RemoteReadTest {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             val setup = Setup("ecapture", observerPort = server.localPort, autoObserver = false)
             try {
-                val port = Bridge.invoke("remoteStart", "Path" to app.recordings.root).getInt("port")
+                ui.runOnIdle {
+                    host.configure(standby)
+                    app.remote.start()
+                }
+                ui.waitUntil(8000) { !app.remote.busy && host.active == standby && app.remote.state.port != 0 }
+                val port = app.remote.state.port
                 val token = post(port, "pair", json("client" to "web")).getString("token")
                 val peer = Bridge.invoke("remoteStatus").getJSONArray("peers").getJSONObject(0)
                 ui.runOnIdle {
@@ -283,16 +319,18 @@ class RemoteReadTest {
                 }
                 val caps = call("capabilities")
                 assertTrue(caps.getJSONArray("operations").strings().containsAll(actions))
-                assertFalse(caps.getBoolean("standby"))
-                assertTrue(caps.getBoolean("startRequiresWorkspace"))
-                ui.runOnIdle { app.configure(setup.copy(observerPort = 12345)) }
+                assertEquals(standby, caps.getBoolean("standby"))
+                assertEquals(!standby, caps.getBoolean("startRequiresWorkspace"))
+                if (standby) ui.activityRule.scenario.close()
+                runBlocking(Dispatchers.Main) { app.configure(setup.copy(observerPort = 12345)) }
                 run("capture_start", request(), "needs_device_action")
                 assertFalse(app.running)
-                ui.runOnIdle { app.configure(setup) }
+                runBlocking(Dispatchers.Main) { app.configure(setup) }
                 repeat(2) { round ->
                     val disconnected = CountDownLatch(1)
                     ObserverFixture.publish(server, disconnected)
                     val status = run("capture_start", request()).getJSONObject("status")
+                    assertEquals(!standby, status.getBoolean("workspaceVisible"))
                     assertFalse(status.getBoolean("controlsTraffic"))
                     val session = status.getString("sessionId")
                     assertFalse(session in sessions)
@@ -301,9 +339,9 @@ class RemoteReadTest {
                     assertEquals(0, call("sessions_list").getInt("total"))
                     fun target() = request().put("sessionId", session)
                     if (round == 0) {
-                        ui.runOnIdle { app.freezeList() }
+                        runBlocking(Dispatchers.Main) { app.freezeList() }
                         val frozen = app.frozenIds
-                        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+                        if (!standby) ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
                         run("capture_pause", target())
                         assertTrue(app.capturePaused)
                         val mark = target().put("label", "打开商品")
@@ -318,7 +356,12 @@ class RemoteReadTest {
                     assertEquals("off", stopped.getJSONObject("status").getString("mode"))
                     assertTrue(disconnected.await(3, TimeUnit.SECONDS))
                     assertEquals("stale_session", call("capture_pause", target(), 409).str("error"))
-                    if (round == 0) {
+                    if (standby) {
+                        val off = call("capture_status")
+                        assertTrue(off.getBoolean("standby"))
+                        assertFalse(off.getBoolean("workspaceVisible"))
+                        assertNull(app.capture.service)
+                    } else if (round == 0) {
                         assertEquals("needs_device_action", call("capture_start", request(), 403).str("error"))
                         ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
                     }
@@ -327,9 +370,22 @@ class RemoteReadTest {
                 run("capture_start", request(), "switch_failed")
                 assertFalse(app.running || app.busy || app.hasRootSession())
                 assertEquals(sessions.last(), app.session)
+                if (standby) {
+                    runBlocking(Dispatchers.Main) { host.restrictStart() }
+                    assertTrue(call("capabilities").getBoolean("startRequiresWorkspace"))
+                    assertTrue(call("capture_status").getBoolean("standby"))
+                    assertEquals("needs_device_action", call("capture_start", request(), 403).str("error"))
+                    runBlocking(Dispatchers.Main) { host.configure(false) }
+                    assertFalse(call("capabilities").getBoolean("standby"))
+                    assertEquals(port, app.remote.state.port)
+                }
             } finally {
                 Bridge.invoke("remoteStop")
-                runBlocking(Dispatchers.Main) { if (app.running) app.stop() }
+                runBlocking(Dispatchers.Main) {
+                    app.remote.refresh()
+                    host.configure(enabled)
+                    if (app.running) app.stop()
+                }
                 ui.waitUntil(8000) { !app.busy && !Bridge.invoke("recordStatus").optBoolean("Closing") }
                 runBlocking(Dispatchers.Main) {
                     app.configure(original)
@@ -338,6 +394,47 @@ class RemoteReadTest {
                     for (id in sessions) app.remove(id)
                 }
                 ui.waitUntil(5000) { app.saved.none { it.session in sessions } }
+                // No Activity remains to flush apply() when instrumentation
+                // tears down this process immediately after the last test.
+                app.getSharedPreferences("workspace", 0).edit(commit = true) {}
+                app.getSharedPreferences("remote", 0).edit(commit = true) {}
+            }
+        }
+    }
+
+    @Test fun standbyNotificationBelongsToOneWindow() {
+        val app = ui.activity.application as CapApp
+        val remote = app.remote
+        val host = remote.standby
+        org.junit.Assume.assumeTrue(host.notificationsAllowed())
+        val previous = host.enabled
+        val manager = app.getSystemService(NotificationManager::class.java)
+        fun action() = manager.activeNotifications.firstOrNull { it.id == 42 }?.notification?.actions?.single()?.actionIntent
+        fun open() {
+            ui.runOnIdle { remote.start() }
+            ui.waitUntil(8000) { host.active && action() != null && !remote.busy }
+        }
+        try {
+            ui.runOnIdle { host.configure(true) }
+            open()
+            val old = action()!!
+            // Simulate an independent engine stop. No remote screen is open.
+            Bridge.invoke("remoteStop")
+            ui.waitUntil(8000) { !host.active && remote.state.port == 0 && action() == null }
+            open()
+            val current = action()!!
+            assertNotEquals(old, current)
+            old.send()
+            ui.waitForIdle()
+            assertTrue(host.active)
+            assertTrue(Bridge.invoke("remoteStatus").getInt("port") > 0)
+            current.send()
+            ui.waitUntil(8000) { !host.active && remote.state.port == 0 && action() == null }
+        } finally {
+            Bridge.invoke("remoteStop")
+            runBlocking(Dispatchers.Main) {
+                remote.refresh()
+                host.configure(previous)
             }
         }
     }

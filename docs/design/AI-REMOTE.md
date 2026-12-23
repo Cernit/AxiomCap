@@ -2,7 +2,7 @@
 
 [重构总方案](CORE-REFACTOR.md) · [Kotlin 职责清单](KOTLIN-INVENTORY.md) · [性能与模块边界](CORE-PERFORMANCE.md) · [验证记录与验收矩阵](CORE-VALIDATION.md)
 
-**状态**　2026-12-23，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对、受限读取和单独授权的采集控制。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。阶段 3 已接入[采集控制与操作查询](CORE-CONTROL.md)。局域网与独立待命暂未开放。
+**状态**　2026-12-23，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对、受限读取和单独授权的采集控制。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。阶段 3 已接入[采集控制与操作查询](CORE-CONTROL.md)。阶段 3.1 已接入[可选独立待命](CORE-STANDBY.md)。局域网暂未开放。
 
 ## 1. 产品边界
 
@@ -41,12 +41,12 @@
 | 采集进度 | 采集中、暂停采集、收尾中、已结束 | 按会话报告。收尾中的旧会话可以与新活动会话并存 |
 | 浏览状态 | 当前会话、筛选、暂停列表、选中项、草稿 | 每个客户端独立维护，暂停列表不影响采集 |
 
-现有 [Activity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L35)在可见时刷新工作区。[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L195)管理抓包服务，返回 `START_NOT_STICKY`，部分[结束路径](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L425)会移除通知并停止服务。远程监听若只依附抓包服务，可能随停采消失。以下均为目标行为，需按[验收矩阵](CORE-VALIDATION.md)验证。
+现有 [Activity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L35)在可见时刷新工作区。[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L195)管理抓包服务，返回 `START_NOT_STICKY`，部分[结束路径](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L425)会移除通知并停止服务。阶段 3.1 的待命服务独立运行，关闭待命保活后恢复原有的前台启动要求。以下行为按[验收矩阵](CORE-VALIDATION.md)验证。
 
 | 用户动作或事件 | 期望结果 |
 | --- | --- |
 | 手机未开启远程 | 不接受远程连接。开关与开始抓包分开 |
-| 开启远程但尚未抓包 | 验证用户发起、通知可见、有时限的待命服务。条件不满足时要求本机先开始采集 |
+| 开启远程但尚未抓包 | 可选有通知的限时待命。设备限制后台启动时，需在手机打开工作区 |
 | 退出工作区或熄屏 | 由服务提供数据，关闭 Activity 的界面轮询。系统权限仍需手机交互 |
 | PC 断开或 AI 超时 | 保留本机采集，取消无人使用的只读任务，已提交的写操作按操作 ID 查询。断点原期限不变 |
 | 停止抓包 | 按原意图恢复防护，报告存档收尾状态。支持待命时继续服务，否则明确要求手机再次开启 |
@@ -56,7 +56,7 @@
 ### Android 的平台约束
 
 1. 项目[面向 API 37](../../app/build.gradle.kts#L49)。Android 17 对目标 SDK 37 及以上应用执行[局域网访问限制](https://developer.android.com/privacy-and-security/local-network-permission)，包括接受局域网 TCP 连接。项目已有[权限声明](../../app/src/main/AndroidManifest.xml#L3)和[申请入口](../../app/src/main/java/dev/axiomcap/Settings.kt#L144)。远程模式仍需处理拒绝、撤销、地址变化和连接自采集问题。
-2. 当前 [Manifest](../../app/src/main/AndroidManifest.xml#L32) 中的 `specialUse` 用途是用户发起的网络检查。不能据此推定空闲监听可以长期运行。需对照[前台服务类型及前置条件](https://developer.android.com/develop/background-work/services/fgs/service-types)和[后台启动限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)验证。可评估与外部设备交互的 `connectedDevice`，仅待命是否适用仍待确认。
+2. 当前 [Manifest](../../app/src/main/AndroidManifest.xml#L32) 为用户开启的网络检查与限时远程诊断分别声明了 `specialUse` 用途。不能据此推定空闲监听可以长期运行。需对照[前台服务类型及前置条件](https://developer.android.com/develop/background-work/services/fgs/service-types)和[后台启动限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)验证。可评估与外部设备交互的 `connectedDevice`，仅待命是否适用仍待确认。
 3. 启动 VPN 前由宿主重新检查 [VpnService.prepare](https://developer.android.com/develop/connectivity/vpn)。同一用户或工作资料同时只能有一个活动 VPN 服务。不得依赖另一款 VPN 同时提供组网。需要用户操作时报告 `needs_device_action`，远程请求不能代替系统授权。
 
 ## 3. 面向网页和 AI 的业务操作

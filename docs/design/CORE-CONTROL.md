@@ -2,7 +2,7 @@
 
 [重构方案](CORE-REFACTOR.md) · [配对与端口转发](CORE-REMOTE.md) · [OpenAPI 3.1](remote-v1.yaml) · [验收矩阵](CORE-VALIDATION.md)
 
-2026-12-23，基于 `d339609`。在「工具 → 远程连接」中分别授权网页和 MCP。只读授权继续有效，五项采集控制默认全关。远程连接仍限可信电脑通过 ADB 转发手机回环端口。**没有独立待命服务**，能力发现返回 `standby: false`、`startRequiresWorkspace: true`。启动前须在手机打开工作区，退出工作区后，在应用进程和采集服务存活期间可继续控制本次抓包。
+2026-12-23，基于 `d339609`。在「工具 → 远程连接」中分别授权网页和 MCP。只读授权继续有效，五项采集控制默认全关。远程连接仍限可信电脑通过 ADB 转发手机回环端口。阶段 3.1 新增[独立待命](CORE-STANDBY.md)。默认保活关闭，开始前需要打开工作区。保活生效且系统允许时，可以在工作区关闭后按原授权开始。
 
 ## 从手机授权到停止抓包
 
@@ -14,7 +14,7 @@
 
 ## 接口和断线处理
 
-`capabilities.operations` 列出本客户端获准操作。`capture_status` 返回已生效的 `mode`、`running` 和 `capturePaused`，另列 `switching`、`resumeGuard`、`restoreFailed`、`controlsTraffic` 及 `workspaceVisible`。只有获准会话才有 `sessionId`。`controlsTraffic` 表示后端能力，不能据此提交规则。Android 在执行前另行检查 VPN 授权、应用 UID 和设备条件。
+`capabilities.operations` 列出本客户端获准操作。`capture_status` 返回已生效的 `mode`、`running` 和 `capturePaused`，另列 `switching`、`resumeGuard`、`restoreFailed`、`controlsTraffic` 及 `workspaceVisible`。阶段 3.1 新增 `standby` 和 `startRequiresWorkspace`，与 `capabilities` 同义。启动前请重读状态，兼容旧端时缺失值依次按假、真处理。只有获准会话才有 `sessionId`。`controlsTraffic` 表示后端能力，不能据此提交规则。Android 在执行前另行检查 VPN 授权、应用 UID 和设备条件。
 
 每个操作对应一个 `POST /v1/<操作名>` 和同名 MCP 工具。客户端先生成 16–64 位随机 `operationId`，仅使用英文字母、数字、下划线和短横线。下面的会话 ID 为示意值，请使用本次 `capture_status` 返回的完整 ID。
 
@@ -67,7 +67,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e controlVpn denied -e class 'd
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e controlVpn allowed -e class 'dev.axiomcap.CaptureVpnTest#guardSurvivesFailureAndReturnsAfterNotificationStop' dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-## 本次结果与边界
+## 阶段 3 当时的结果与边界
 
 | 环境 | 实测结果 |
 | --- | --- |

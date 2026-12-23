@@ -100,15 +100,17 @@ func (c readClient) capabilities() readCapabilities {
 }
 
 type captureStatus struct {
-	Switching        bool   `json:"switching"`
-	ResumeGuard      bool   `json:"resumeGuard"`
-	RestoreFailed    bool   `json:"restoreFailed"`
-	ControlsTraffic  bool   `json:"controlsTraffic"`
-	WorkspaceVisible bool   `json:"workspaceVisible"`
-	Mode             string `json:"mode"`
-	SessionID        string `json:"sessionId,omitempty"`
-	Paused           bool   `json:"capturePaused"`
-	Running          bool   `json:"running"`
+	Switching              bool   `json:"switching"`
+	ResumeGuard            bool   `json:"resumeGuard"`
+	RestoreFailed          bool   `json:"restoreFailed"`
+	ControlsTraffic        bool   `json:"controlsTraffic"`
+	WorkspaceVisible       bool   `json:"workspaceVisible"`
+	Standby                bool   `json:"standby"`
+	StartRequiresWorkspace bool   `json:"startRequiresWorkspace"`
+	Mode                   string `json:"mode"`
+	SessionID              string `json:"sessionId,omitempty"`
+	Paused                 bool   `json:"capturePaused"`
+	Running                bool   `json:"running"`
 }
 
 func (c readClient) captureStatus() (captureStatus, error) {

@@ -7,7 +7,7 @@ const text = (id, value) => { $(id).textContent = value; };
 const messages = {
   unauthorized: "授权已失效或请求被拒绝，请重新配对。",
   forbidden: "未获得此操作的授权。",
-  needs_device_action: "请在手机上核对权限、配置和等待中的断点。开始抓包需打开工作区。",
+  needs_device_action: "请打开手机工作区，核对待命状态、权限、配置和等待中的断点。",
   stale_session: "该次抓包已结束，请刷新状态。",
   switch_failed: "手机切换失败，请检查实际采集与防护状态。",
   service_stopped: "手机采集服务已结束。",

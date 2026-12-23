@@ -29,11 +29,13 @@ const (
 type remoteControl struct {
 	mu      sync.Mutex
 	current *remoteServer
+	closed  func()
 }
 
 type remoteServer struct {
 	e          *Engine
 	root, host string
+	window     string
 	port       int
 	expires    time.Time
 	http       *http.Server
@@ -69,6 +71,7 @@ type peerInfo struct {
 }
 
 type remoteStatus struct {
+	Window    string     `json:"window"`
 	Port      int        `json:"port"`
 	ExpiresMs int64      `json:"expiresMs"`
 	Peers     []peerInfo `json:"peers"`
@@ -81,7 +84,7 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 	control.mu.Lock()
 	defer control.mu.Unlock()
 	s := control.current
-	if s != nil && (cmd.Op == "remoteStop" || s.expired()) {
+	if s != nil && (cmd.Op == "remoteStop" && (cmd.ID == "" || cmd.ID == s.window) || s.expired()) {
 		s.stopLocked()
 		s = nil
 	}
@@ -94,6 +97,13 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 				return remoteStatus{}, err
 			}
 		}
+	case "remoteStandby":
+		// Only a live local service for this exact listener may enable
+		// background starts. Late intents cannot affect its successor.
+		if s == nil || cmd.ID != s.window {
+			return remoteStatus{}, errReadMissing
+		}
+		s.standbyLocked(cmd.Device)
 	case "remoteApprove", "remoteRevoke":
 		if s == nil {
 			return remoteStatus{}, errReadMissing
@@ -138,7 +148,7 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 	if s == nil {
 		return remoteStatus{}, nil
 	}
-	status := remoteStatus{Port: s.port, ExpiresMs: s.expires.UnixMilli()}
+	status := remoteStatus{Window: s.window, Port: s.port, ExpiresMs: s.expires.UnixMilli()}
 	for _, role := range []string{"web", "mcp"} {
 		if p := s.peerLocked(role); p != nil {
 			status.Peers = append(status.Peers, p.info)
@@ -166,8 +176,8 @@ func (e *Engine) startRemoteLocked(root string) (*remoteServer, error) {
 	}
 	s := &remoteServer{
 		e: e, root: root, host: ln.Addr().String(), port: ln.Addr().(*net.TCPAddr).Port,
-		expires: time.Now().Add(remoteLifetime),
-		peers:   make(map[string]*remotePeer), active: make(map[net.Conn]*remotePeer),
+		window: uid(), expires: time.Now().Add(remoteLifetime),
+		peers: make(map[string]*remotePeer), active: make(map[net.Conn]*remotePeer),
 	}
 	s.http = &http.Server{
 		Handler: s, MaxHeaderBytes: 8192, ReadHeaderTimeout: 3 * time.Second,
@@ -199,6 +209,11 @@ func (e *Engine) startRemoteLocked(root string) (*remoteServer, error) {
 	go func() {
 		_ = s.http.Serve(netutil.LimitListener(ln, 12))
 		stop()
+		// Re-read the current listener on Android, never tear down a
+		// successor in response to a delayed close. No locks across JNI.
+		if e.remote.closed != nil {
+			e.remote.closed()
+		}
 	}()
 	return s, nil
 }
@@ -208,8 +223,17 @@ func (s *remoteServer) expired() bool {
 	return !now.Before(s.expires) || now.UnixMilli() >= s.expires.UnixMilli()
 }
 
+// Lock order is remote.mu then Engine.mu, as for revocation.
+func (s *remoteServer) standbyLocked(d captureDevice) {
+	s.e.mu.Lock()
+	defer s.e.mu.Unlock()
+	s.e.control.standby = d.Standby
+	s.e.control.backgroundStart = d.Standby && d.BackgroundStart
+}
+
 func (s *remoteServer) stopLocked() {
 	s.e.remote.current = nil
+	s.standbyLocked(captureDevice{})
 	s.timer.Stop()
 	for _, p := range s.peers {
 		p.revokeControl()

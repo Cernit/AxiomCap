@@ -46,11 +46,14 @@ internal data class RemotePeer(
     val pending get() = sessions.isEmpty() && controls.isEmpty()
 }
 
-internal data class RemoteState(val port: Int = 0, val expiresMs: Long = 0, val peers: List<RemotePeer> = emptyList())
+internal data class RemoteState(val port: Int = 0, val expiresMs: Long = 0, val peers: List<RemotePeer> = emptyList(),
+    val window: String = "")
 
 // This state only drives the local controls. Neither pairing nor reading
 // depends on the lifetime or refresh interval of the Activity.
 internal class RemoteAccess(private val app: CapApp) {
+    val standby by lazy { RemoteStandby(app) }
+    val power by lazy { StandbyPowerManager(app) }
     var state by mutableStateOf(RemoteState())
         private set
     var issue by mutableStateOf("")
@@ -63,7 +66,13 @@ internal class RemoteAccess(private val app: CapApp) {
     suspend fun refresh() = update("remoteStatus")
 
     fun start() = change("remoteStart")
-    fun stop() = change("remoteStop")
+    // A notification can arrive during approval. Never drop a stop request or
+    // let it revoke a newer window after waiting for the mutex.
+    fun stop(window: String = state.window) {
+        if (window.isEmpty()) return
+        standby.end(window)
+        app.tasks.launch { update("remoteStop", window) }
+    }
     fun revoke(peer: RemotePeer) = change("remoteRevoke", peer.id)
     fun approve(peer: RemotePeer, ids: Set<String>, status: Boolean, fields: Set<String>, details: Set<String>,
         controls: Set<String>, profile: String) =
@@ -99,8 +108,9 @@ internal class RemoteAccess(private val app: CapApp) {
                             it.optJSONArray("queryFields").strings(), it.optJSONArray("detailFields").strings(),
                             it.optJSONArray("controls").strings())
                     }
-                    RemoteState(result.getInt("port"), result.getLong("expiresMs"), peers)
+                    RemoteState(result.getInt("port"), result.getLong("expiresMs"), peers, result.str("window"))
                 }
+                standby.update(state, opening = op == "remoteStart")
             } catch (e: IllegalStateException) {
                 issue = when (e.message) {
                     "not_found" -> "配对请求已失效，请在电脑上重新发起。"
@@ -161,9 +171,10 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
         Scroll {
             if (remote.issue.isNotBlank()) Note(remote.issue, true)
             if (port == 0) {
+                StandbySettings(app)
                 Section("ADB 测试连接", "已关闭")
                 Note("仅在可信电脑上使用。开启后，电脑网页和 AI 可分别申请读取指定会话。采集控制需额外授权，默认关闭。每次申请都需要在手机核对。")
-                Note("仅监听本机回环地址。退出工作区后，应用进程存活时可连接。停止抓包不会撤销授权，关闭远程也不会停止抓包。")
+                Note("仅监听本机回环地址。保活关闭时，退出工作区后仅在进程存活期间可连接，开始抓包需回到工作区。停止抓包不会撤销授权，关闭远程也不会停止抓包。")
             } else {
                 Section("连接电脑", "${stamp(state.expiresMs)} 自动关闭")
                 Note("在可信电脑上通过 ADB 转发同一端口，再打开网页或启动 MCP。")
@@ -193,6 +204,7 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
                     DividerLine()
                 }
                 Note("若网页刷新或 MCP 重启，请先撤销原授权再配对。退出本页不会关闭远程。")
+                StandbySettings(app)
             }
         }
     }
@@ -242,9 +254,9 @@ private fun ApproveRemote(app: CapApp, peer: RemotePeer, options: Map<String, St
                     Setting("采集控制", value = if (controls.isEmpty()) "默认关闭" else "已选 ${controls.size} 项",
                         subtitle = "单独授权启停、暂停、继续和打点") { controlOpen = !controlOpen }
                     if (controlOpen) {
-                        Note("控制仅适用于下方选中的当前抓包，或本客户端启动的抓包。停止会断开连接，有等待断点时须在手机处理。", true)
+                        Note("控制仅适用于下方选中的当前抓包，或本客户端启动的抓包。停采会断开采集中的连接，保留远程授权。有等待断点时须在手机处理。", true)
                         if (profile.isEmpty()) Note("开始抓包须在空闲时授权。仅支持已授权的本地 VPN 或手动旁路订阅。")
-                        else Note("允许启动后，客户端可在工作区位于前台时重复使用此配置。配置变更须重新授权。新会话的记录需另行授权。\n${app.setup.title} · ${app.setup.scope}")
+                        else Note("允许启动后，客户端可重复使用此配置。开启待命保活后也可在工作区关闭时启动。配置变更须重新授权。新会话的记录需另行授权。\n${app.setup.title} · ${app.setup.scope}")
                         for ((op, label) in controlPermissions) {
                             Setting(label, trailing = {
                                 Toggle(op in controls, label, op != "capture_start" || profile.isNotEmpty() || starting) { on ->

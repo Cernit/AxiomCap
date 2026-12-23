@@ -29,23 +29,26 @@ const captureControls = (() => {
     target = s;
     const state = !s.running ? "未运行" : s.mode === "guard" ? "日常防护" :
       s.capturePaused ? "采集已暂停" : "采集中";
-    text("capture", state + (s.switching ? " · 正在切换" : "") + (s.restoreFailed ? " · 防护未恢复" : ""));
+    text("capture", state + (s.switching ? " · 正在切换" : "") + (s.restoreFailed ? " · 防护未恢复" : "") +
+      (s.standby ? " · 远程待命中" : ""));
     $("capturePanel").hidden = !allowed.includes("operations_get");
     const live = s.mode === "debug" && s.running && !!s.sessionId;
     const canStart = allowed.includes("capture_start") && s.mode === "off";
+    const background = s.standby && s.startRequiresWorkspace === false;
     const blocked = !!pending || s.switching;
     for (const name of actions) {
       const start = name === "capture_start";
       $(name).hidden = !allowed.includes(name) || (start ? !canStart : !live) ||
         (name === "capture_pause" && s.capturePaused) || (name === "capture_resume" && !s.capturePaused);
-      $(name).disabled = blocked || (start && !s.workspaceVisible);
+      $(name).disabled = blocked || (start && !s.workspaceVisible && !background);
     }
     $("markLabel").hidden = $("capture_mark").hidden;
     $("markText").disabled = blocked;
     $("captureRefresh").disabled = submitting;
     text("captureTarget", live ? "当前抓包 " + s.sessionId.slice(0, 8) +
       (s.controlsTraffic ? "" : " · 旁路只读") + (s.resumeGuard ? " · 停止后恢复防护" : "") :
-      canStart ? "仅使用手机批准的配置，须保持工作区在前台。新会话记录需另行授权。" :
+      canStart ? (background ? "手机待命中，可在后台尝试启动。" : "开始前请打开手机工作区。") +
+        "仅使用手机批准的配置，新会话记录需另行授权。" :
       "没有可控制的抓包。请在手机启动并授权当前会话。");
   }
 
@@ -95,7 +98,7 @@ const captureControls = (() => {
 
   async function submit(name) {
     if (pending || !target || $(name).hidden || $(name).disabled) return;
-    if (name === "capture_stop" && !confirm("停止当前抓包会断开连接，是否继续？")) return;
+    if (name === "capture_stop" && !confirm("停采会断开采集中的连接，保留远程授权。是否继续？")) return;
     if (name === "capture_start" && !confirm("使用手机已批准的配置开始抓包？")) return;
     const turn = ++epoch;
     const body = {operationId: crypto.randomUUID()};

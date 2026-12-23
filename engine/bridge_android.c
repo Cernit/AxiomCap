@@ -5,7 +5,7 @@
 static JavaVM *vm;
 static jclass bridge;
 static jmethodID owner;
-static jmethodID ready;
+static jmethodID ready, closed;
 static jmethodID signCertificate;
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved) {
     JNIEnv *env;
@@ -17,18 +17,21 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved) {
     owner = (*env)->GetStaticMethodID(env, cls, "owner", "(ILjava/lang/String;ILjava/lang/String;I)Ljava/lang/String;");
     signCertificate = (*env)->GetStaticMethodID(env, cls, "signCertificate", "([B[B)[B");
     ready = (*env)->GetStaticMethodID(env, cls, "controlReady", "()V");
-    return owner && signCertificate && ready ? JNI_VERSION_1_6 : JNI_ERR;
+    closed = (*env)->GetStaticMethodID(env, cls, "remoteClosed", "()V");
+    return owner && signCertificate && ready && closed ? JNI_VERSION_1_6 : JNI_ERR;
 }
 
 // No request data crosses this callback. Android dequeues through JNI.
-void controlReady(void) {
+static void signalHost(jmethodID method) {
     JNIEnv *env;
     int attach = (*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6) != JNI_OK;
     if (attach && (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return;
-    (*env)->CallStaticVoidMethod(env, bridge, ready);
+    (*env)->CallStaticVoidMethod(env, bridge, method);
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (attach) (*vm)->DetachCurrentThread(vm);
 }
+void controlReady(void) { signalHost(ready); }
+void remoteClosed(void) { signalHost(closed); }
 
 // Called on both the exporting Java thread and Go's TLS handshake threads.
 int signDigest(const void *keyHash, const void *digest, void *out, int capacity) {

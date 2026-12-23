@@ -68,6 +68,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun jump(intent: Intent) {
+        if (intent.action == RemoteStandbyService.MANAGE) {
+            app.openRemote = true
+            app.openQueue++
+            return
+        }
         TileLaunch.consume(intent)?.let { requested ->
             if (app.busy || app.debug != (requested == "off")) return
             app.selected = ""
@@ -118,6 +123,10 @@ fun Workspace(app: CapApp) {
         if (app.openQueue > 0 && handledQueue != app.openQueue) {
             handledQueue = app.openQueue
             nav.reset()
+            if (app.openRemote) {
+                app.openRemote = false
+                nav.push(WorkspacePage.REMOTE)
+            }
             rule = null
             app.verifying = null
         }

@@ -303,3 +303,74 @@ func TestControlConcurrentSubmissionsHaveOneOwner(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestStandbyBoundToListenerAndRecheckedAtCommit(t *testing.T) {
+	d := startRemoteTest(t)
+	e := d.e
+	p := d.pair("web")
+	d.host(command{Op: "remoteApprove", ID: p.id, Action: "capture_status", Controls: captureActions, Profile: "saved"})
+	window := d.host(command{Op: "remoteStatus"}).Window
+	if window == "" {
+		t.Fatal("missing local window")
+	}
+	set := func(standby, background bool) {
+		d.host(command{Op: "remoteStandby", ID: window, Device: captureDevice{Standby: standby, BackgroundStart: background}})
+		var caps remoteCapabilities
+		var s captureStatus
+		d.post(p, "capabilities", "{}", 200, &caps)
+		d.post(p, "capture_status", "{}", 200, &s)
+		if caps.Standby != standby || caps.StartRequiresWorkspace != !(standby && background) ||
+			s.Standby != caps.Standby || s.StartRequiresWorkspace != caps.StartRequiresWorkspace || s.WorkspaceVisible {
+			t.Fatal(caps, s)
+		}
+	}
+	start := func(code int) { d.post(p, "capture_start", controlRequest{ID: uid()}, code, nil) }
+	set(false, true)
+	start(403)
+	set(true, false)
+	start(403)
+	set(true, true)
+	d.post(p, "capture_start", map[string]string{"operationId": uid(), "Standby": "true"}, 400, nil)
+	start(200)
+	plan := takeControl(t, e)
+	set(false, false)
+	device := captureDevice{AppsReady: true, Backend: "ecapture", Profile: "saved"}
+	if r := beginControl(t, e, plan, device); r.Error != "needs_device_action" {
+		t.Fatal("standby lost before commit", r)
+	}
+	set(true, true)
+	start(200)
+	if r := beginControl(t, e, takeControl(t, e), captureDevice{AppsReady: true, Backend: "vpn", Profile: "saved"}); r.Error != "needs_device_action" {
+		t.Fatal("missing VPN grant", r)
+	}
+	for range 2 {
+		start(200)
+		plan = takeControl(t, e)
+		if r := beginControl(t, e, plan, device); r.State != "pending" {
+			t.Fatal(r)
+		}
+		e.switchMode(Config{Mode: "debug", Backend: "ecapture"})
+		r := finishControl(t, e, plan, "")
+		if r.State != "succeeded" || r.Status.WorkspaceVisible || !r.Status.Standby {
+			t.Fatal(r)
+		}
+		d.post(p, "capture_stop", controlRequest{ID: uid(), Session: r.Status.SessionID}, 200, nil)
+		plan = takeControl(t, e)
+		beginControl(t, e, plan, captureDevice{})
+		e.switchMode(Config{Mode: "off"})
+		if r := finishControl(t, e, plan, ""); r.Status.Running || !r.Status.Standby {
+			t.Fatal(r)
+		}
+	}
+	d.host(command{Op: "remoteStop", ID: window})
+	next := d.host(command{Op: "remoteStart", Path: d.root})
+	if next.Window == window || e.control.standby || !e.control.requiresWorkspace() {
+		t.Fatal("standby leaked")
+	}
+	if _, err := e.remoteCommand(command{Op: "remoteStandby", ID: window, Device: captureDevice{Standby: true, BackgroundStart: true}}); err != errReadMissing {
+		t.Fatal(err)
+	}
+	if got := d.host(command{Op: "remoteStop", ID: window}); got.Window != next.Window {
+		t.Fatal("stale notification closed new window")
+	}
+}

@@ -26,10 +26,18 @@ internal class CaptureCoordinator(private val app: CapApp) {
     private var launching: CapturePlan? = null
     private var preSynced = false
     private var closing = false
+    private var workspaceVisible = false
     var service: CaptureService? = null
 
     fun visible(value: Boolean) {
+        workspaceVisible = value
         Bridge.invoke("controlHost", "Device" to json("Visible" to value))
+    }
+
+    fun launchDenied(plan: CapturePlan) {
+        if (plan.remote && plan.action == "capture_start" && !workspaceVisible) {
+            app.remote.standby.restrictStart()
+        }
     }
 
     // The only remotely selectable profile is the already saved next capture.
@@ -109,6 +117,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
     }
 
     fun takeRemote() {
+        app.remote.standby.checkHost()
         val data = Bridge.invoke("controlTake")
         if (data.has("ID")) accept(CapturePlan(data))
     }
@@ -161,10 +170,14 @@ internal class CaptureCoordinator(private val app: CapApp) {
                     checkNotNull(app.startForegroundService(Intent(app, CaptureService::class.java)
                         .setAction("apply").putExtra("operation", plan.id)))
                     delay(10_000)
-                    if (launching === plan) finish(plan, "needs_device_action")
+                    if (launching === plan) {
+                        launchDenied(plan)
+                        finish(plan, "needs_device_action")
+                    }
                 }
             } catch (ex: Exception) {
                 if (current === plan) {
+                    if (launching === plan) launchDenied(plan)
                     app.message = ex.message ?: "启动失败"
                     finish(plan, if (plan.remote) "needs_device_action" else "switch_failed")
                 }
@@ -180,6 +193,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
     // takes ownership only after this point. Fast operations finish in Go.
     fun begin(plan: CapturePlan): Json? {
         if (current !== plan) return null
+        if (plan.remote && plan.action == "capture_start") app.remote.standby.checkHost()
         val result = runCatching {
             Bridge.invoke("controlBegin", "ID" to plan.id, "Device" to device(plan.mode, plan.remote))
         }.getOrElse {

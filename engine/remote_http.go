@@ -171,7 +171,10 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 			caps.Operations = append(caps.Operations, p.info.Controls...)
 			caps.Operations = append(caps.Operations, "operations_get")
 		}
-		return remoteCapabilities{readCapabilities: caps, APIVersion: "v1", ExpiresMs: p.info.ExpiresMs, StartRequiresWorkspace: true}, nil
+		c.e.mu.Lock()
+		defer c.e.mu.Unlock()
+		return remoteCapabilities{readCapabilities: caps, APIVersion: "v1", ExpiresMs: p.info.ExpiresMs,
+			Standby: c.e.control.standby, StartRequiresWorkspace: c.e.control.requiresWorkspace()}, nil
 	case "/v1/capture_start", "/v1/operations_get":
 		var key struct {
 			ID string `json:"operationId"`

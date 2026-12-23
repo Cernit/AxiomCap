@@ -250,7 +250,7 @@ func TestRemoteHTTPBoundary(t *testing.T) {
 		}
 	}
 	d.host(command{Op: "remoteApprove", ID: p.id, IDs: []string{uid()}})
-	for _, op := range []string{"remoteApprove", "remoteStart", "remoteStop", "switch", "command", "recordOpen", "recordDelete", "rules", "replay"} {
+	for _, op := range []string{"remoteApprove", "remoteStart", "remoteStop", "remoteStandby", "switch", "command", "recordOpen", "recordDelete", "rules", "replay"} {
 		d.post(p, op, "{}", 404, nil)
 	}
 	for _, body := range []string{`{"Path":"/"}`, `{"Op":"switch"}`, `{"FD":0}`, `{"limit":81}`, "{}{}", "null", "[]", strings.Repeat(" ", 4096) + "{}"} {
@@ -370,7 +370,8 @@ func TestRemoteCancelsArchiveRead(t *testing.T) {
 func TestRemoteListenerExpires(t *testing.T) {
 	d := startRemoteTest(t)
 	p := d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: p.id, IDs: []string{uid()}})
+	status := d.host(command{Op: "remoteApprove", ID: p.id, IDs: []string{uid()}})
+	d.host(command{Op: "remoteStandby", ID: status.Window, Device: captureDevice{Standby: true, BackgroundStart: true}})
 	d.e.remote.mu.Lock()
 	s := d.e.remote.current
 	peer := s.peers["mcp"]
@@ -383,5 +384,8 @@ func TestRemoteListenerExpires(t *testing.T) {
 	}
 	if state := d.host(command{Op: "remoteStatus"}); state.Port != 0 || len(state.Peers) > 0 {
 		t.Fatal("remote still active after timer")
+	}
+	if d.e.control.standby || !d.e.control.requiresWorkspace() {
+		t.Fatal("standby survived expiration")
 	}
 }

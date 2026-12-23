@@ -170,7 +170,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	switch cmd.Op {
 	case "controlHost", "controlPreview", "controlSubmit", "controlTake", "controlBegin", "controlFinish", "controlReset":
 		return e.controlCommand(cmd)
-	case "remoteStart", "remoteStop", "remoteStatus", "remoteApprove", "remoteRevoke":
+	case "remoteStart", "remoteStop", "remoteStatus", "remoteApprove", "remoteRevoke", "remoteStandby":
 		return e.remoteCommand(cmd)
 	case "capabilities":
 		return e.localReader(cmd.Path).capabilities(), nil
