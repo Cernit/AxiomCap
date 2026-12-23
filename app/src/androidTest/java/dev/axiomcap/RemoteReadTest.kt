@@ -73,11 +73,15 @@ class RemoteReadTest {
             tap(hasContentDescription(id.take(8), substring = true))
             tap(hasText("额外查询权限"))
             tap(hasContentDescription("允许匹配请求和响应正文预览"))
+            tap(hasText("额外查询权限"))
+            tap(hasText("报文读取与对比"))
+            tap(hasContentDescription("允许读取正文预览、表单和原始字节"))
             tap(hasText("授权 1 个会话"))
             ui.waitUntil(5000) { app.remote.state.peers.singleOrNull()?.sessions == setOf(id) }
             val peer = app.remote.state.peers.single()
             assertFalse(peer.allowStatus)
             assertEquals(setOf("bodies"), peer.queryFields)
+            assertEquals(setOf("bodies"), peer.detailFields)
             ui.activityRule.scenario.close()
             assertEquals(setOf("bodies"), post(port, "capabilities", json(), token).getJSONArray("queryFields").strings())
 
@@ -89,6 +93,16 @@ class RemoteReadTest {
             assertEquals(expected, ref.str("recordId"))
             val lookup = json("ref" to ref, "source" to "closedHistory", "version" to page.str("version"))
             assertEquals(910, post(port, "records_get", lookup, token).getInt("durationMs"))
+            val inspect = lookup.copy().put("direction", "response").put("part", "body")
+            assertEquals("try again", post(port, "records_inspect", inspect, token).messageFields().single().value)
+            assertEquals("forbidden", post(port, "records_inspect", inspect.copy().put("part", "headers"), token, 403).str("error"))
+            val other = post(port, "records_list", json("sessionId" to id, "source" to "closedHistory"), token)
+                .getJSONArray("items").objects().single { it.optLong("durationMs") == 254L }.getJSONObject("ref")
+            val compare = json("left" to ref, "right" to other, "source" to "closedHistory", "version" to page.str("version"),
+                "direction" to "response", "part" to "body")
+            val diff = post(port, "records_compare", compare, token)
+            assertEquals(-656L, diff.getLong("durationDeltaMs"))
+            assertEquals(5, diff.getInt("changed"))
             val text = json("term" to "try again", "scope" to "responseBody")
             val filters = json("category" to "http", "order" to "duration", "status" to 5, "text" to text)
             query.put("filter", filters)
@@ -105,6 +119,7 @@ class RemoteReadTest {
             assertEquals(selection, app.viewedSession)
             Bridge.invoke("remoteRevoke", "ID" to peer.id)
             assertEquals("unauthorized", post(port, "records_get", lookup, token, 401).str("error"))
+            assertEquals("unauthorized", post(port, "records_compare", compare, token, 401).str("error"))
         } finally {
             Bridge.invoke("remoteStop")
             Bridge.invoke("recordDelete", "Path" to root, "Session" to id)
@@ -145,6 +160,7 @@ class RemoteReadTest {
                 }
                 val token = approve(initial)
                 assertTrue(post(initial, "capabilities", json(), token).getJSONArray("queryFields").strings().isEmpty())
+                assertTrue(post(initial, "capabilities", json(), token).getJSONArray("detailFields").strings().isEmpty())
                 ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
                 val capture = post(initial, "capture_status", json(), token)
                 assertTrue(capture.getBoolean("running"))

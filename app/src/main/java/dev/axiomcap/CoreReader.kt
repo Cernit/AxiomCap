@@ -11,6 +11,7 @@ internal class CoreReader(private val store: RecordingStore) {
     data class Capabilities(
         val instanceId: String, val operations: Set<String>, val sources: Set<String>,
         val maxPageSize: Int, val workingSetRowLimit: Int, val workingSetWeightBytes: Int, val queryFields: Set<String>,
+        val detailFields: Set<String>,
     )
 
     data class Capture(val mode: String, val sessionId: String?, val capturePaused: Boolean, val running: Boolean)
@@ -37,6 +38,24 @@ internal class CoreReader(private val store: RecordingStore) {
     data class Detail(
         val summary: Summary, val source: Source, val version: String, val waitMs: Long, val simulated: Boolean,
         val hasRequest: Boolean, val hasResponse: Boolean, val hasSent: Boolean, val hasDelivered: Boolean,
+    )
+
+    enum class Direction { REQUEST, RESPONSE }
+    enum class Part { SUMMARY, QUERY, FORM, HEADERS, BODY, BYTES }
+    data class SelectedMessage(
+        val summary: Summary, val message: String, val code: Int?, val size: Long?, val retainedBytes: Int,
+        val messagePartial: Boolean, val decoded: Boolean, val decompressed: Boolean, val waitMs: Long, val simulated: Boolean,
+    )
+    data class MessagePage(
+        val source: Source, val version: String, val direction: Direction, val part: Part, val kind: String,
+        val total: Int, val nextCursor: String?, val incomplete: Boolean, val truncated: Boolean,
+    )
+    data class Inspection(
+        val page: MessagePage, val record: SelectedMessage, val fields: List<MessageField>, val notice: String,
+    )
+    data class Comparison(
+        val page: MessagePage, val left: SelectedMessage, val right: SelectedMessage,
+        val durationDeltaMs: Long?, val changed: Int, val differences: Differences,
     )
 
     data class Sessions(val items: List<Session>, val version: String, val nextCursor: String?, val total: Int)
@@ -68,7 +87,7 @@ internal class CoreReader(private val store: RecordingStore) {
     suspend fun capabilities() = read("capabilities") {
         Capabilities(it.getString("instanceId"), it.getJSONArray("operations").strings(), it.getJSONArray("sources").strings(),
             it.getInt("maxPageSize"), it.getInt("workingSetRowLimit"), it.getInt("workingSetWeightBytes"),
-            it.getJSONArray("queryFields").strings())
+            it.getJSONArray("queryFields").strings(), it.getJSONArray("detailFields").strings())
     }
 
     suspend fun captureStatus() = read("capture_status") {
@@ -176,6 +195,47 @@ internal class CoreReader(private val store: RecordingStore) {
                 it.getBoolean("hasRequest"), it.getBoolean("hasResponse"), it.getBoolean("hasSent"), it.getBoolean("hasDelivered"))
         }
     }
+
+    suspend fun inspect(
+        ref: Ref, source: Source, version: String, direction: Direction, part: Part,
+        actual: Boolean = false, limit: Int = 0, cursor: String? = null,
+    ): Inspection {
+        val query = json("ref" to ref.wire(), "source" to source.wire, "version" to version,
+            "direction" to direction.name.lowercase(), "part" to part.name.lowercase(), "actual" to actual,
+            "limit" to limit, "cursor" to cursor)
+        return read("records_inspect", query) {
+            Inspection(it.messagePage(source, version, direction, part), it.getJSONObject("record").selectedMessage(ref),
+                it.messageFields(), it.str("notice"))
+        }
+    }
+
+    suspend fun compare(
+        left: Ref, right: Ref, source: Source, version: String, direction: Direction, part: Part,
+        leftActual: Boolean = false, rightActual: Boolean = false, onlyChanged: Boolean = false,
+        limit: Int = 0, cursor: String? = null,
+    ): Comparison {
+        val query = json("left" to left.wire(), "right" to right.wire(), "source" to source.wire, "version" to version,
+            "direction" to direction.name.lowercase(), "part" to part.name.lowercase(), "leftActual" to leftActual,
+            "rightActual" to rightActual, "onlyChanged" to onlyChanged, "limit" to limit, "cursor" to cursor)
+        return read("records_compare", query) {
+            Comparison(it.messagePage(source, version, direction, part), it.getJSONObject("left").selectedMessage(left),
+                it.getJSONObject("right").selectedMessage(right), if (it.isNull("durationDeltaMs")) null else it.getLong("durationDeltaMs"),
+                it.getInt("changed"), it.differences())
+        }
+    }
+
+    private fun Json.messagePage(source: Source, version: String, direction: Direction, part: Part): MessagePage {
+        check(getString("source") == source.wire && getString("version") == version &&
+            getString("direction") == direction.name.lowercase() && getString("part") == part.name.lowercase())
+        return MessagePage(source, version, direction, part, getString("kind"), getInt("total"),
+            str("nextCursor").ifEmpty { null }, getBoolean("incomplete"), getBoolean("truncated"))
+    }
+
+    private fun Json.selectedMessage(ref: Ref) = SelectedMessage(
+        summary().also { check(it.ref == ref) }, getString("message"), intOrNull("code"),
+        if (isNull("size")) null else getLong("size"), getInt("retainedBytes"), getBoolean("messagePartial"),
+        getBoolean("decoded"), getBoolean("decompressed"), getLong("waitMs"), getBoolean("simulated"),
+    )
 
     private fun Json.intOrNull(key: String) = if (isNull(key)) null else getInt(key)
 

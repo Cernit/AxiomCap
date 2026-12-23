@@ -232,6 +232,13 @@ func TestReadHistoryCoverageAndCorruption(t *testing.T) {
 	if _, err := c.getRecord(t.Context(), recordLookup{Ref: ref, Source: closedHistory}); !errors.Is(err, errReadDamaged) {
 		t.Fatal("bad CRC returned a record", err)
 	}
+	options := messageQueryOptions{Source: closedHistory, Version: page.Version, Direction: "response", Part: "body"}
+	if _, err := c.compareRecords(t.Context(), compareQuery{messageQueryOptions: options, Left: page.Items[0].Ref, Right: ref}); err != errReadDamaged {
+		t.Fatal("bad CRC returned a comparison", err)
+	}
+	if good, err := c.inspectRecord(t.Context(), inspectQuery{messageQueryOptions: options, Ref: page.Items[0].Ref}); err != nil || !good.Incomplete {
+		t.Fatal("missing archive coverage", err)
+	}
 }
 
 func TestReadActiveClosingAndStopped(t *testing.T) {
@@ -267,6 +274,10 @@ func TestReadActiveClosingAndStopped(t *testing.T) {
 		}
 		if _, err := c.getRecord(t.Context(), recordLookup{Ref: p.Items[0].Ref, Source: closedHistory}); err == nil || err.Error() != wantError {
 			t.Fatalf("%s detail: %v", wantState, err)
+		}
+		options := messageQueryOptions{Source: closedHistory, Version: p.Version, Direction: "response", Part: "body"}
+		if _, err := c.inspectRecord(t.Context(), inspectQuery{messageQueryOptions: options, Ref: p.Items[0].Ref}); err == nil || err.Error() != wantError {
+			t.Fatalf("%s inspection: %v", wantState, err)
 		}
 	}
 	check("active", "history_active")

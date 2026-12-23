@@ -7,14 +7,16 @@ internal data class FieldDiff(
     val a: String?,
     val b: String?,
     val isByteBlock: Boolean = false,
-) {
-    val changed get() = a != b
-}
+    val changed: Boolean = a != b,
+    val truncated: Boolean = false,
+)
 
 internal data class Differences(
     val fields: List<FieldDiff>,
     val notices: List<String> = emptyList(),
     val byteChanges: Int? = null,
+    val summary: List<FieldDiff> = emptyList(),
+    val durationDeltaMs: Long? = null,
 )
 
 internal fun Json.comparisonMessage(response: Boolean, edited: Boolean): Json? =
@@ -46,7 +48,7 @@ private fun Json?.headerFields(): Map<String, String> = buildMap {
 private fun Json?.parameterFields(notices: MutableSet<String>): Map<String, String> {
     if (this == null) return emptyMap()
     val url = str("URL")
-    val fields = linkedMapOf("方法" to str("Method"), "地址" to url.substringBefore('?'))
+    val fields = linkedMapOf("方法" to str("Method"), "地址" to url.substringBefore('#').substringBefore('?'))
     fun addParameters(label: String, raw: String, form: Boolean) {
         val occurrences = mutableMapOf<String, Int>()
         var offset = 0
@@ -138,21 +140,27 @@ private fun textDiff(a: String?, b: String?): List<FieldDiff> {
 internal fun compareMessages(a: Json?, b: Json?, part: ComparePart): Differences {
     val notes = linkedSetOf<String>()
     if (a == null || b == null) notes.add("部分记录缺少此消息，缺失的值以 — 显示。")
-    if (part != ComparePart.HEADERS && (a?.optBoolean("Partial") == true || b?.optBoolean("Partial") == true))
+    fun Json.unavailable() = str("Body").isEmpty() && (optBoolean("Partial") || optLong("Size") > 0)
+    fun Json.partial() = optBoolean("Partial") || unavailable()
+    if (part != ComparePart.HEADERS && (a?.partial() == true || b?.partial() == true))
         notes.add("内容不完整，仅比较已采集部分。")
+    val first = a?.takeUnless { it.unavailable() }
+    val second = b?.takeUnless { it.unavailable() }
+    if ((part == ComparePart.BYTES || part == ComparePart.BODY) && first == null && second == null)
+        return Differences(emptyList(), notes.toList())
     val fields = when (part) {
         ComparePart.PARAMETERS -> diffFields(a.parameterFields(notes), b.parameterFields(notes))
         ComparePart.HEADERS -> diffFields(a.headerFields(), b.headerFields())
         ComparePart.BYTES -> return byteDiff(a, b, notes)
         ComparePart.BODY -> {
-            val left = a?.comparisonText(notes)
-            val right = b?.comparisonText(notes)
-            if (a != null && left == null || b != null && right == null) {
+            val left = first?.comparisonText(notes)
+            val right = second?.comparisonText(notes)
+            if (first != null && left == null || second != null && right == null) {
                 notes.add("正文无法按文本比较，已切换到原始字节。")
                 return byteDiff(a, b, notes)
             }
-            val before = left?.let(::jsonFields)
-            val after = right?.let(::jsonFields)
+            val before = left?.takeUnless { a?.optBoolean("Partial") == true }?.removePrefix("\uFEFF")?.let(::jsonFields)
+            val after = right?.takeUnless { b?.optBoolean("Partial") == true }?.removePrefix("\uFEFF")?.let(::jsonFields)
             if (before != null && after != null) diffFields(before, after)
             else {
                 if (left?.trimStart()?.firstOrNull() in listOf('{', '[') ||

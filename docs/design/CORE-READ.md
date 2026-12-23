@@ -6,6 +6,8 @@
 
 **阶段 2A 更新**　[统一查询](CORE-QUERY.md)扩展了 `records_list.filter`、`capabilities.queryFields` 和覆盖信息。原有调用方式继续有效。
 
+**关联与报文**　[阶段 2B](CORE-ANALYSIS.md)用同一会话和来源做统计与关联。[阶段 2C](CORE-COMPARE.md)用相同引用和列表版本读取报文、对比差异。`records_get` 继续只报告摘要和版本可用性。
+
 ## 从商城找一条 503
 
 以下代码运行在 Android 应用的协程中。`sessionId` 取自已导入的商城会话。示例适用于 6 条记录全部留在工作集的情况。

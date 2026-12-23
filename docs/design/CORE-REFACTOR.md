@@ -8,7 +8,9 @@
 
 **阶段 2A 进度**　[统一查询与复验方法](CORE-QUERY.md)涵盖 Android 增量快照、分页读取、Web 和 MCP。Go 负责筛选、协议分类、目标范围、全局排序、预设条件与全文命中组合。Kotlin 保留同快照对照和本机兼容路径。
 
-**阶段 2B 进度**　[统计和关联复验方法](CORE-ANALYSIS.md)涵盖站点与路由、异常、分位数、排行、诊断、同目标请求与重放关系。Android 按快照批量分析，Web 与 MCP 可对完整筛选集合执行 `records_analyze`。下一项为 2C 详情与对比。
+**阶段 2B 进度**　[统计和关联复验方法](CORE-ANALYSIS.md)涵盖站点与路由、异常、分位数、排行、诊断、同目标请求与重放关系。Android 按快照批量分析，Web 与 MCP 可对完整筛选集合执行 `records_analyze`。
+
+**阶段 2C 进度**　[详情与对比复验方法](CORE-COMPARE.md)涵盖报文版本、查询参数与表单、头与 Cookie、JSON 路径、文本和字节差异。Android 使用冻结报文，Web 和 MCP 按引用、来源和版本调用 `records_inspect`、`records_compare`。读取原文的三项权限默认关闭。下一项为 2D 扩展分析。
 
 | 想了解什么 | 阅读入口 |
 | --- | --- |
@@ -32,7 +34,7 @@
 | --- | --- | --- |
 | 运行状态与记录 | [CapApp](../../app/src/main/java/dev/axiomcap/Store.kt#L153) 合并快照，维护浏览会话、过滤集合、临时规则及配置信息。[Sessions](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) 合并内存和存档 | **先迁查询**。Go 统一数据范围、引用、版本、记录能力和完整性。每个客户端自己选会话、暂停列表、缓存页 |
 | 筛选与分析 | [Filter](../../app/src/main/java/dev/axiomcap/Filter.kt#L13)、[TargetScope](../../app/src/main/java/dev/axiomcap/TargetScope.kt)、[Timeline](../../app/src/main/java/dev/axiomcap/Timeline.kt#L20)、[SiteMap](../../app/src/main/java/dev/axiomcap/SiteMap.kt) 决定哪些记录算命中、失败、同一路由和有效耗时 | **优先下沉**到同一 Go 查询与聚合层，供表格、图、AI 结论和导出共用 |
-| 详情与对比 | [Detail](../../app/src/main/java/dev/axiomcap/Detail.kt#L330) 选报文版本，[Comparison](../../app/src/main/java/dev/axiomcap/Comparison.kt#L22) 找候选，[ComparisonData](../../app/src/main/java/dev/axiomcap/ComparisonData.kt#L138) 对比参数、头、JSON、正文和字节 | **下沉可复核的结果**。客户端负责选左右两条、选版本、着色和折叠 |
+| 详情与对比 | [Detail](../../app/src/main/java/dev/axiomcap/Detail.kt) 和 [Comparison](../../app/src/main/java/dev/axiomcap/Comparison.kt) 保留版本偏好、左右选择、着色和折叠。[ComparisonData](../../app/src/main/java/dev/axiomcap/ComparisonData.kt) 暂留对照和兼容算法 | [Go](../../engine/internal/inspect/) 负责版本回退、参数解析、JSON 路径和差异。客户端通过[快照或记录引用](CORE-COMPARE.md)取得结果 |
 | 采集生命周期 | [MainActivity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L173)、[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L195)、[Store](../../app/src/main/java/dev/axiomcap/Store.kt#L822) 分担切换、授权、恢复防护及错误清理 | **拆开**。Go 判断业务前置条件，制定切换计划，管理会话。Android 串行调度，负责系统授权、前台服务及资源生命周期 |
 | 设置、规则、改写、插件 | [config](../../app/src/main/java/dev/axiomcap/Store.kt#L650) 拼装实际生效配置，[RewritePlan](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt#L46) 合并阶段与顺序，[Plugins](../../app/src/main/java/dev/axiomcap/Plugins.kt#L248) 缓存并调度标签 | **下沉校验、计划、保存语义和失效规则**。Android 初期适配旧存储，保留系统交互及未提交表单 |
 | 变更与文件 | [Editor](../../app/src/main/java/dev/axiomcap/Editor.kt#L21)、[SessionImport](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38)、[SessionExport](../../app/src/main/java/dev/axiomcap/SessionExport.kt) 决定目标、选择范围、确认时机和操作资格 | **分批开放写入**。Go 复核来源、版本、影响范围及确认。系统文件选择器和实际句柄由宿主管理 |
@@ -115,7 +117,7 @@ flowchart LR
 
 ### 阶段 2　统一查询、分析和对比
 
-2A 已落地到 [Go 查询包](../../engine/internal/query/)和[工作区适配层](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)。[共享期望](../../tools/fixtures/core/query-baseline.json)用样例序号和固定参考时刻对照匹配 ID、顺序与数量。权限和分页边界见[查询契约](CORE-QUERY.md)。2B 复用该查询定义，分别说明[统计样本与关联范围](CORE-ANALYSIS.md)。
+2A 已落地到 [Go 查询包](../../engine/internal/query/)和[工作区适配层](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)。[共享期望](../../tools/fixtures/core/query-baseline.json)用样例序号和固定参考时刻对照匹配 ID、顺序与数量。权限和分页边界见[查询契约](CORE-QUERY.md)。2B 复用该查询定义，分别说明[统计样本与关联范围](CORE-ANALYSIS.md)。2C 将这些关联引用交给[详情和对比操作](../../engine/read_compare.go)，与 Android 在同一个 [Go 包](../../engine/internal/inspect/)计算差异。
 
 | 拆分顺序 | Go 新增的业务逻辑 | 可验证结果 |
 | --- | --- | --- |

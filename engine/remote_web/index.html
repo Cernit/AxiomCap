@@ -6,6 +6,7 @@
   <title>AxiomCap · 远程只读</title>
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
+  <script src="/messages.js" defer></script>
 </head>
 <body>
 <header><div class="bar">
@@ -117,6 +118,7 @@
     </section>
     <div class="results">
       <div id="coverage" role="status"></div>
+      <button id="unpin" hidden></button>
       <button id="analyze" disabled>分析全部命中</button>
     </div>
     <section id="analysis" hidden>
@@ -139,10 +141,47 @@
         <h2>记录详情</h2>
         <p id="pick">选择一条记录，按列表版本核对详情。</p>
         <dl id="fields"></dl>
-        <button id="copy" hidden>复制完整引用</button>
-        <button id="related" hidden>查看会话内关联</button>
+        <div class="detail-actions">
+          <button id="inspect" hidden>查看报文</button>
+          <button id="pin" hidden>选为 A</button>
+          <button id="compare" class="primary" hidden>与 A 对比</button>
+          <button id="related" hidden>查看会话内关联</button>
+          <button id="copy" hidden>复制完整引用</button>
+        </div>
+        <p id="messageGrants" class="note" hidden></p>
       </section>
     </div>
+    <section id="messageView" hidden aria-labelledby="messageTitle">
+      <div class="heading">
+        <h2 id="messageTitle">报文详情</h2>
+        <span id="messageSource"></span>
+        <button id="swap">交换 A / B</button>
+        <button id="closeMessage">关闭</button>
+      </div>
+      <div id="messageSettings">
+        <label>方向<select id="direction">
+          <option value="request">请求</option><option value="response">响应</option>
+        </select></label>
+        <label>内容<select id="part"></select></label>
+        <label><span id="versionLabel">报文版本</span><select id="leftActual">
+          <option value="original">原始版本</option><option value="actual">实际版本</option>
+        </select></label>
+        <label id="rightVersion">B 版本<select id="rightActual">
+          <option value="original">原始版本</option><option value="actual">实际版本</option>
+        </select></label>
+        <label id="onlyLabel" class="check"><input type="checkbox" id="onlyChanged" checked>只看差异</label>
+        <label id="rawLabel" class="check"><input type="checkbox" id="showRaw">原始值</label>
+      </div>
+      <div id="messageSides"></div>
+      <div id="messageStatus" role="status"></div>
+      <div id="messageNotes"></div>
+      <div id="messageRows" role="table" aria-labelledby="messageTitle"></div>
+      <footer>
+        <span id="messageCount"></span>
+        <button id="messageFirst">回到首页</button>
+        <button id="messageNext">下一页</button>
+      </footer>
+    </section>
   </div>
   <p id="error" role="alert" hidden></p>
 </main>

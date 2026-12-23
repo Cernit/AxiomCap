@@ -99,6 +99,8 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 5. 详情、解析与对比
 
+**阶段 2C**　[CoreMessages.kt](../../app/src/main/java/dev/axiomcap/CoreMessages.kt)从本机详情取得 Go 计算的版本和查询预览。`snapshot_inspect`、`snapshot_compare` 只处理 Android 当前冻结报文，旧 Kotlin 算法用于同输入对照和本机兼容。按引用读取的 `records_inspect`、`records_compare` 由 [CoreReader.kt](../../app/src/main/java/dev/axiomcap/CoreReader.kt)、网页和 MCP 共用。具体边界见[详情与对比](CORE-COMPARE.md)。
+
 已有 [Go 正文预览](../../engine/preview.go)、[转换](../../engine/decoder.go)、[智能解码](../../engine/smart_decode.go)、[类型库](../../engine/proto_library.go)和[消息解码](../../engine/proto_decode.go)。先统一对比所用的原始数据、解析结果、截断和错误。可见区域内的排版、折叠和高亮由客户端决定。
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |

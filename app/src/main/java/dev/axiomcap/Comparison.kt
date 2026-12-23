@@ -45,7 +45,7 @@ internal fun WithRecordComparison(
         val ids = requested ?: return@LaunchedEffect
         try {
             records = withContext(Dispatchers.Default) {
-                Bridge.invoke("detail", "ID" to ids.first) to Bridge.invoke("detail", "ID" to ids.second)
+                localDetail(ids.first) to localDetail(ids.second)
             }
         } catch (e: CancellationException) {
             throw e
@@ -185,14 +185,15 @@ private fun ComparePicker(
     }
     val session = remember(candidates, current) { candidates.filter { it.str("Session") == current } }
     val related = remember(session, other, fromDetail) {
-        if (fromDetail && other != null) app.relations(other).sameRoute else emptyList()
+        if (fromDetail && other != null) app.relations(other) else null
     }
     // Keep the selected scope stable if a live capture adds or evicts matches.
-    val showRelated = retain { related.isNotEmpty() }
+    val showRelated = retain { !related?.sameRoute.isNullOrEmpty() }
+    var laterOnly by retain { mutableStateOf(false) }
     val labels = if (showRelated) listOf("同类请求", "当前会话", "已加载记录") else listOf("当前会话", "所有内存记录")
     var selected by retain { mutableIntStateOf(if (session.isEmpty()) labels.lastIndex else 0) }
     val pool = when {
-        showRelated && selected == 0 -> related
+        showRelated && selected == 0 -> if (laterOnly) related?.laterSameTarget.orEmpty() else related?.sameRoute.orEmpty()
         selected == labels.lastIndex -> candidates
         else -> session
     }
@@ -223,9 +224,14 @@ private fun ComparePicker(
                         tabs()
                     }
                 }
-                if (showRelated && selected == 0)
-                    Note("同一会话、站点、方法和路径，忽略查询参数。")
-                else Note("选择一条 HTTP 记录进行本地对比。可先在历史中打开其他会话。")
+                if (showRelated && selected == 0) {
+                    HLine(Modifier.gutter()) {
+                        Label("仅看后续同目标请求 · ${related?.laterSameTarget.orEmpty().size} 条", Modifier.weight(1f), color = Body)
+                        Toggle(laterOnly, "仅看后续同目标请求") { laterOnly = it }
+                    }
+                    Note(if (laterOnly) "含查询串的目标相同且开始时间更晚，不能据此认定为业务重试。"
+                        else "同一会话、站点、方法和路径，忽略查询参数。")
+                } else Note("选择一条 HTTP 记录进行本地对比。可先在历史中打开其他会话。")
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (issue.isNotEmpty()) Note(issue, true)
             }
@@ -240,7 +246,7 @@ private fun ComparePicker(
                         scope.launch {
                             try {
                                 val record = withContext(Dispatchers.Default) {
-                                    Bridge.invoke("detail", "ID" to row.str("ID"))
+                                    localDetail(row.str("ID"))
                                 }
                                 choose(record)
                             } catch (e: CancellationException) {
@@ -333,16 +339,17 @@ private fun ComparisonTable(
     heading: @Composable () -> Unit,
 ) {
     var response by retain {
-        mutableStateOf(replay || a?.comparisonMessage(true, false) != null || b.comparisonMessage(true, false) != null)
+        mutableStateOf(replay || a?.viewedMessage(true, false) != null || b.viewedMessage(true, false) != null)
     }
     var part by retain { mutableStateOf(if (response) ComparePart.BODY else ComparePart.PARAMETERS) }
     var only by retain { mutableStateOf(true) }
     var edited by retain { mutableStateOf(false) }
-    val before = a?.comparisonMessage(response, edited)
-    val after = b.comparisonMessage(response, edited)
-    val data by key(before, after, part) {
+    val before = a?.viewedMessage(response, edited)
+    val after = b.viewedMessage(response, edited)
+    val responseRows = if (response && part == ComparePart.BODY) a to b else null
+    val data by key(before, after, part, responseRows) {
         produceState<Differences?>(null) {
-            value = withContext(Dispatchers.Default) { compareMessages(before, after, part) }
+            value = withContext(Dispatchers.Default) { SnapshotMessages().compare(before, after, part, responseRows) }
         }
     }
     val labels = if (!replay) "A" to "B" else if (reversed) "重放" to "原记录" else "原记录" to "重放"
@@ -354,6 +361,7 @@ private fun ComparisonTable(
         !it.isNull(versionKey) && (!response || !it.isNull("Response"))
     }
     var expanded by remember(before, after, part) { mutableStateOf<FieldDiff?>(null) }
+    val summary = remember(data) { data?.formattedSummary().orEmpty() }
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             heading()
@@ -379,14 +387,6 @@ private fun ComparisonTable(
         if (result == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         else {
             val byteMode = result.byteChanges != null
-            val summary = if (response && part == ComparePart.BODY) {
-                fun timing(x: Json?) = if (x == null || !x.hasTiming()) null else "${x.optLong("Duration")} ms"
-                listOf(
-                    FieldDiff("状态码", before?.str("Code"), after?.str("Code")),
-                    FieldDiff("耗时", timing(a), timing(b)),
-                    FieldDiff("响应大小", before?.let { bytes(it.optLong("Size")) }, after?.let { bytes(it.optLong("Size")) }),
-                )
-            } else emptyList()
             val fields = summary + result.fields
             val changed = fields.filter { it.changed }
             val visible = if (only) changed else fields
@@ -401,8 +401,7 @@ private fun ComparisonTable(
                 if (visible.isEmpty()) Note(if (fields.isEmpty()) "没有可比较的内容。" else "已比较的内容没有差异。")
             }
             items(visible) { field ->
-                val delta = if (summary.getOrNull(1) === field && a?.hasTiming() == true && b.hasTiming())
-                    b.optLong("Duration") - a.optLong("Duration") else 0L
+                val delta = if (summary.getOrNull(1) === field) result.durationDeltaMs ?: 0L else 0L
                 DifferenceRow(field, delta) { expanded = field }
             }
         }
@@ -420,6 +419,19 @@ private fun ComparisonTable(
                 BodyText(value ?: "—")
             }
         }
+    }
+}
+
+internal fun Differences.formattedSummary(): List<FieldDiff> = summary.mapIndexed { index, f ->
+    when (index) {
+        1 -> f.copy(name = "耗时", a = f.a?.let { "$it ms" }, b = f.b?.let { "$it ms" })
+        2 -> {
+            val left = f.a?.let { bytes(it.toLong()) }
+            val right = f.b?.let { bytes(it.toLong()) }
+            if (f.changed && left == right) f.copy(name = "响应大小", a = "${f.a} B", b = "${f.b} B")
+            else f.copy(name = "响应大小", a = left, b = right)
+        }
+        else -> f
     }
 }
 

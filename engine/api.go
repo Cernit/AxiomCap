@@ -18,7 +18,7 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
-	QueryFields                                      []string
+	QueryFields, DetailFields                        []string
 	Read                                             json.RawMessage
 	Since, Until                                     int64
 	Offset                                           int
@@ -176,6 +176,14 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).listRecords)
 	case "records_analyze":
 		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).analyzeRecords)
+	case "records_inspect":
+		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).inspectRecord)
+	case "records_compare":
+		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).compareRecords)
+	case "snapshot_inspect":
+		return localRead(cmd.Read, maxLocalQuery, inspectSnapshot)
+	case "snapshot_compare":
+		return localRead(cmd.Read, maxLocalQuery, compareSnapshot)
 	case "snapshot_analyze":
 		return localRead(cmd.Read, maxLocalQuery, e.analyzeSnapshot)
 	case "query_presets":
@@ -442,7 +450,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 					x.Messages[i].CloseInfo = x.Messages[i].closeInfo()
 				}
 			}
-			return x, nil
+			return x.localDetail(cmd.Action), nil
 		}
 		return nil, errors.New("记录已移出内存")
 	case "resolve":

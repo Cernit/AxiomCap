@@ -48,6 +48,7 @@ async function api(operation, body = {}, signal) {
 
 function clearDetail() {
   reference = null;
+  messageViews.clearDetail();
   $("copy").hidden = $("related").hidden = true;
   $("fields").replaceChildren();
   $("pick").hidden = false;
@@ -55,8 +56,9 @@ function clearDetail() {
   document.querySelector(".selected")?.classList.remove("selected");
 }
 
-function clearPage() {
+function clearPage(keepPin = false) {
   clearDetail();
+  if (!keepPin) messageViews.unpin();
   page = null;
   $("analysis").hidden = $("analyze").disabled = true;
   $("report").replaceChildren();
@@ -120,6 +122,7 @@ async function checkConnection(id) {
       $("workspace").hidden = false;
       text("code", "");
       showPermissions(caps.queryFields ?? []);
+      messageViews.configure(caps);
       loadSessions();
     }
     text("connection", "已授权 · " + clock(caps.expiresMs) + " 结束");
@@ -294,7 +297,7 @@ async function query(signal, cursor) {
   try {
     const result = await api("records_list", {sessionId, source, filter, cursor, limit: 40}, signal);
     if (cursor && result.version !== page?.version) throw new Error("cursor_expired");
-    clearPage();
+    clearPage(!!cursor);
     page = {...result, filter, sessionId};
     $("analyze").disabled = false;
     const scanning = !page.items.length && page.nextCursor;
@@ -350,6 +353,7 @@ async function detail(signal, ref, tr) {
     $("fields").append(dt, dd);
   }
   reference = ref;
+  messageViews.select(d);
   $("pick").hidden = true;
   $("copy").hidden = false;
   $("related").hidden = !targetsAllowed;
@@ -451,7 +455,11 @@ function showReport(result, anchor) {
     const part = section("会话内关联 · " + anchor.recordId.slice(0, 10), true);
     for (const [key, label] of [["sameRoute", "同路由候选"], ["laterSameTarget", "后续同目标请求"], ["replays", "同源重放"]]) {
       const group = relations[key];
-      line(part, label + " · " + group.count, ...group.ids.map(id => link(id)));
+      const links = group.ids.map(id => {
+        const ref = {...anchor, recordId: id};
+        return messageViews.relation(link(id), anchor, ref, label);
+      });
+      line(part, label + " · " + group.count, ...links);
     }
     part.append(element("p", "关联查找覆盖所选来源的整个会话。相同目标和时间顺序不足以确认业务重试。"));
   }
@@ -461,7 +469,7 @@ function showReport(result, anchor) {
   }
   if (sites?.origins) {
     const part = section("站点和路由 · 按请求数排序");
-    part.append(element("p", "分组用代表记录标识。手机仅允许匹配地址，原始地址不会显示。"));
+    part.append(element("p", "分组用代表记录标识。统计中不显示原始地址。"));
     for (const site of sites.topSites) {
       line(part, "站点 · " + site.routes + " 条路由 · " + site.count + " 次 · 异常 " + site.failures, link(site.id));
     }

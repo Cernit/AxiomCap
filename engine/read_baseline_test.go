@@ -23,6 +23,14 @@ type readBaseline struct {
 		NewestFirst, Failures, SameRoute, LaterSameTarget []int
 		Origins, Routes                                   int
 		P50Ms, P95Ms                                      int64
+		Comparison                                        struct {
+			DurationDeltaMs int64
+			ByteChanges     int
+			ResponseFields  []struct {
+				Name string
+				A, B *string
+			}
+		}
 	}
 	Statuses []struct {
 		Row                    Summary
@@ -147,6 +155,16 @@ func TestReadBaselineHistoryIsolation(t *testing.T) {
 		t.Fatal(p)
 	}
 	if _, err := reader.getRecord(t.Context(), recordLookup{p.Items[0].Ref, closedHistory, p.Version}); err != nil {
+		t.Fatal(err)
+	}
+	options := messageQueryOptions{Source: closedHistory, Version: p.Version, Direction: "response", Part: "body"}
+	ref := p.Items[0].Ref
+	if _, err := reader.inspectRecord(t.Context(), inspectQuery{messageQueryOptions: options, Ref: ref}); err != nil {
+		t.Fatal(err)
+	}
+	links := mustAnalyze(t, reader, analysisQuery{recordsQuery: recordsQuery{SessionID: id, Source: closedHistory}, Version: p.Version, Ref: &ref}).Report.Relations
+	later := recordRef{ref.InstanceID, id, links.LaterSameTarget.IDs[0]}
+	if _, err := reader.compareRecords(t.Context(), compareQuery{messageQueryOptions: options, Left: ref, Right: later}); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.rows) != b.WorkingSetLimit || e.rev != before["Rev"] || e.captureDropped != 0 ||

@@ -151,10 +151,10 @@ private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () 
     var input by remember { mutableStateOf<ByteArray?>(null) }
     val decode: (ByteArray) -> Unit = { input = it }
     androidx.activity.compose.BackHandler(onBack = back)
-    RecordingRead(session, index, back = back, read = { app.recordings.read("recordDetail", session, *args) }) { result ->
+    RecordingRead(session, index, back = back, read = { app.recordings.read("recordDetail", session, *args, "Action" to "view") }) { result ->
         val x = result.getJSONObject("Row")
-        val req = (if (sent) x.optJSONObject("Sent") else null) ?: x.optJSONObject("Request")
-        val res = (if (delivered) x.optJSONObject("Delivered") else null) ?: x.optJSONObject("Response") ?: x.optJSONObject("Delivered")
+        val req = x.viewedMessage(response = false, actual = sent)
+        val res = x.viewedMessage(response = true, actual = delivered)
         val stored = result.getJSONObject("Stored")
         val message = if (tab == 1) req else res
         val response = tab == 2

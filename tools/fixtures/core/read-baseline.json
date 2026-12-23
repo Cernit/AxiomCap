@@ -13,6 +13,17 @@
     "failures": [3],
     "sameRoute": [6, 4, 1],
     "laterSameTarget": [4],
+    "comparison": {
+      "durationDeltaMs": -656,
+      "byteChanges": 55,
+      "responseFields": [
+        { "name": "message", "a": "\"try again\"", "b": null },
+        { "name": "code", "a": null, "b": "0" },
+        { "name": "page", "a": null, "b": "2" },
+        { "name": "items[0].name", "a": null, "b": "\"Orange\"" },
+        { "name": "items[0].stock", "a": null, "b": "5" }
+      ]
+    },
     "origins": 2,
     "routes": 3,
     "p50Ms": 164,

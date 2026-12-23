@@ -53,13 +53,14 @@ type remotePeer struct {
 
 // JNI receives a request id and a visual check code, never the bearer token.
 type peerInfo struct {
-	ID          string   `json:"id"`
-	Client      string   `json:"client"`
-	Code        string   `json:"code"`
-	ExpiresMs   int64    `json:"expiresMs"`
-	Sessions    []string `json:"sessions,omitempty"`
-	AllowStatus bool     `json:"allowStatus"`
-	QueryFields []string `json:"queryFields,omitempty"`
+	ID           string   `json:"id"`
+	Client       string   `json:"client"`
+	Code         string   `json:"code"`
+	ExpiresMs    int64    `json:"expiresMs"`
+	Sessions     []string `json:"sessions,omitempty"`
+	AllowStatus  bool     `json:"allowStatus"`
+	QueryFields  []string `json:"queryFields,omitempty"`
+	DetailFields []string `json:"detailFields,omitempty"`
 }
 
 type remoteStatus struct {
@@ -110,17 +111,16 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 				}
 				allowed[id] = true
 			}
-			for i, field := range cmd.QueryFields {
-				if !slices.Contains(queryFields, field) || slices.Contains(cmd.QueryFields[:i], field) {
-					return remoteStatus{}, errReadInvalid
-				}
+			if !validGrant(cmd.QueryFields, queryFields) || !validGrant(cmd.DetailFields, detailFields) {
+				return remoteStatus{}, errReadInvalid
 			}
 			p.info.QueryFields = slices.Clone(cmd.QueryFields)
+			p.info.DetailFields = slices.Clone(cmd.DetailFields)
 			p.info.Sessions = slices.Clone(cmd.IDs)
 			p.info.AllowStatus = cmd.Action == "capture_status"
 			p.info.ExpiresMs = s.expires.UnixMilli()
 			p.reader = readClient{e: e, root: s.root, grant: uid(), sessions: allowed, allowStatus: p.info.AllowStatus,
-				queryFields: slices.Clone(p.info.QueryFields)}
+				queryFields: slices.Clone(p.info.QueryFields), detailFields: slices.Clone(p.info.DetailFields)}
 		}
 	}
 	if s == nil {
@@ -133,6 +133,15 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 		}
 	}
 	return status, nil
+}
+
+func validGrant(fields, allowed []string) bool {
+	for i, field := range fields {
+		if !slices.Contains(allowed, field) || slices.Contains(fields[:i], field) {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *Engine) startRemoteLocked(root string) (*remoteServer, error) {

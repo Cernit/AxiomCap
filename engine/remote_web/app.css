@@ -55,7 +55,7 @@ footer { padding: 12px 16px; border-top: 1px solid var(--line); font-size: 13px 
 dt { color: var(--muted); font-size: 13px }
 dd { text-align: right; margin: 0; overflow-wrap: anywhere; user-select: all }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: baseline; margin: 16px 0 }
-#copy { width: 100% }
+
 #error { color: #913619; text-align: center; padding: 14px; background: #fff2e6; border-radius: 8px }
 @media (max-width: 940px) {
   .grid { grid-template-columns: 100% }
@@ -113,4 +113,58 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--blue); m
 #analysis details { margin-top: 10px; border-top: 1px solid var(--line) }
 .examples { margin-top: 10px; font-size: 13px }
 .examples button { height: auto; padding: 4px 7px; color: var(--blue); font: 12px/1.45 ui-monospace, monospace; white-space: normal; overflow-wrap: anywhere }
-#related { width: 100%; margin-top: 10px }
+
+.detail-actions { display: flex; flex-wrap: wrap; gap: 8px }
+.detail-actions button { flex: 1 1 auto; padding-inline: 10px }
+#inspect, #unpin { color: var(--blue); background: #f0f5ff; border-color: #cadaf7 }
+#messageGrants { margin: 12px 0 0 }
+.relation { display: inline-flex; align-items: stretch }
+.relation button:first-child { border-radius: 6px 0 0 6px }
+.relation button:last-child { border-radius: 0 6px 6px 0; border-left: 0; font-family: inherit; background: #f4f8ff }
+#messageView { margin-top: 18px; scroll-margin-top: 14px; overflow: hidden }
+#messageView .heading { margin: 0; padding: 16px 20px; gap: 10px }
+#messageSource { margin-right: auto; font-size: 13px; color: var(--muted); overflow-wrap: anywhere }
+#messageSettings { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; padding: 0 20px 18px }
+#messageSettings label:not(.check) { flex: 1 1 124px }
+#messageSettings label:has(#part) { flex: 1.5 1 170px }
+#messageSides { display: flex; gap: 12px; margin: 0 20px }
+#messageSides > div { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; padding: 14px; background: #f4f7fb; border-radius: 8px }
+#messageSides > div:has(+ div) { background: #fff3f1; color: #8d2b27 }
+#messageSides > div + div { background: #ebf8f2; color: #116344 }
+#messageSides code, #messageRows code { font: 13px/1.55 ui-monospace, monospace; overflow-wrap: anywhere; white-space: pre-wrap; unicode-bidi: plaintext }
+#messageSides code { user-select: all }
+#messageSides span { font-size: 13px; overflow-wrap: anywhere }
+#messageStatus { margin: 14px 20px; font-size: 14px; font-weight: 550 }
+#messageNotes p { margin: 6px 20px 12px; font-size: 13px; color: #795119 }
+#messageRows { max-height: 62vh; overflow: auto; overscroll-behavior: contain }
+#messageRows > div { display: grid; grid-template-columns: minmax(0, 28%) minmax(0, 1fr); border-top: 1px solid #edf0f5 }
+#messageRows.comparison > div { grid-template-columns: minmax(0, 24%) repeat(2, minmax(0, 1fr)) }
+#messageRows > div > * { padding: 10px 20px; min-width: 0 }
+#messageRows .columns { position: sticky; top: 0; background: #f9fafc; color: var(--muted); font-size: 13px; font-weight: 550 }
+#messageRows .columns > span { padding-block: 6px }
+#messageRows > div > code { border-left: 1px solid #edf0f5 }
+#messageRows small { display: inline-block; margin: 0 8px 0 0; font-size: 12px; font-weight: 500; color: var(--muted) }
+#messageRows .field-name { color: #244c82 }
+#messageRows .changed > code:first-of-type { background: #fff7f6; color: #91291d }
+#messageRows .changed > code:last-of-type { background: #f0faf5; color: #115d46 }
+#messageRows mark { background: #fcd9d6; color: inherit; font-weight: 650 }
+#messageRows code:last-child mark { background: #bbead3 }
+#messageRows code.absent { color: #758499; font-style: italic }
+#messageCount { margin-right: auto }
+@media (max-width: 660px) {
+  #messageView .heading { padding: 14px }
+  #messageSource { flex-basis: 100%; order: 1 }
+  #messageTitle { margin-right: auto }
+  #messageSettings { padding: 0 14px 14px; gap: 8px }
+  #messageSettings label:not(.check), #messageSettings label:has(#part) { flex: 1 1 42% }
+  #messageSettings select { padding-inline: 6px; font-size: 13px }
+  #messageSides { gap: 6px; margin-inline: 12px }
+  #messageSides > div { padding: 10px; font-size: 14px }
+  #messageStatus { margin-inline: 14px }
+  #messageRows > div { grid-template-columns: minmax(0, 1fr) }
+  #messageRows.comparison > div { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  #messageRows .columns > span:first-child { display: none }
+  #messageRows > div > * { padding: 8px 12px }
+  #messageRows .field-name { grid-column: 1 / -1; padding-bottom: 4px }
+  #messageRows code { font-size: 12px }
+}

@@ -20,9 +20,15 @@ private val queryPermissions = linkedMapOf(
     "messages" to "消息和主题",
 )
 
+private val detailPermissions = linkedMapOf(
+    "url" to "完整网址和查询参数",
+    "headers" to "头、尾部字段和 Cookie",
+    "bodies" to "正文预览、表单和原始字节",
+)
+
 internal data class RemotePeer(
     val id: String, val client: String, val code: String, val expiresMs: Long,
-    val sessions: Set<String>, val allowStatus: Boolean, val queryFields: Set<String>,
+    val sessions: Set<String>, val allowStatus: Boolean, val queryFields: Set<String>, val detailFields: Set<String>,
 ) {
     val title get() = if (client == "web") "电脑网页" else "AI · MCP"
     val pending get() = sessions.isEmpty()
@@ -47,17 +53,17 @@ internal class RemoteAccess(private val app: CapApp) {
     fun start() = change("remoteStart")
     fun stop() = change("remoteStop")
     fun revoke(peer: RemotePeer) = change("remoteRevoke", peer.id)
-    fun approve(peer: RemotePeer, ids: Set<String>, status: Boolean, fields: Set<String>) =
-        change("remoteApprove", peer.id, ids, status, fields)
+    fun approve(peer: RemotePeer, ids: Set<String>, status: Boolean, fields: Set<String>, details: Set<String>) =
+        change("remoteApprove", peer.id, ids, status, fields, details)
 
     private fun change(op: String, id: String = "", ids: Set<String> = emptySet(),
-        status: Boolean = false, fields: Set<String> = emptySet()) {
+        status: Boolean = false, fields: Set<String> = emptySet(), details: Set<String> = emptySet()) {
         if (busy) return
         busy = true
         issue = ""
         app.tasks.launch {
             try {
-                update(op, id, ids, status, fields)
+                update(op, id, ids, status, fields, details)
             } finally {
                 busy = false
             }
@@ -65,16 +71,17 @@ internal class RemoteAccess(private val app: CapApp) {
     }
 
     private suspend fun update(op: String, id: String = "", ids: Set<String> = emptySet(),
-        status: Boolean = false, fields: Set<String> = emptySet()) =
+        status: Boolean = false, fields: Set<String> = emptySet(), details: Set<String> = emptySet()) =
         lock.withLock {
             try {
                 state = withContext(Dispatchers.IO) {
                     val result = Bridge.invoke(op, "Path" to app.recordings.root, "ID" to id, "IDs" to JSONArray(ids),
-                        "Action" to if (status) "capture_status" else "", "QueryFields" to JSONArray(fields))
+                        "Action" to if (status) "capture_status" else "", "QueryFields" to JSONArray(fields),
+                        "DetailFields" to JSONArray(details))
                     val peers = result.optJSONArray("peers")?.objects().orEmpty().map {
                         RemotePeer(it.getString("id"), it.getString("client"), it.getString("code"),
                             it.getLong("expiresMs"), it.optJSONArray("sessions").strings(), it.getBoolean("allowStatus"),
-                            it.optJSONArray("queryFields").strings())
+                            it.optJSONArray("queryFields").strings(), it.optJSONArray("detailFields").strings())
                     }
                     RemoteState(result.getInt("port"), result.getLong("expiresMs"), peers)
                 }
@@ -161,6 +168,8 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
                         }
                         if (p.queryFields.isNotEmpty())
                             Note("允许匹配" + p.queryFields.mapNotNull { queryPermissions[it] }.joinToString("、"))
+                        if (p.detailFields.isNotEmpty())
+                            Note("允许读取" + p.detailFields.mapNotNull { detailPermissions[it] }.joinToString("、"), true)
                         for (id in p.sessions) Note(options[id] ?: id)
                     }
                     DividerLine()
@@ -177,25 +186,27 @@ private fun ApproveRemote(remote: RemoteAccess, peer: RemotePeer, options: Map<S
     var status by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     var fields by remember { mutableStateOf(emptySet<String>()) }
+    var content by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(emptySet<String>()) }
     val ids = selected.intersect(options.keys)
     Page(peer.title, back, footer = {
         FooterRow {
             Act("拒绝", Modifier.weight(1f), Style.Alt, !remote.busy) { remote.revoke(peer) }
             Act("授权 ${ids.size} 个会话", Modifier.weight(2f), enabled = !remote.busy && ids.isNotEmpty()) {
-                remote.approve(peer, ids, status, fields)
+                remote.approve(peer, ids, status, fields, details)
             }
         }
     }) {
         LazyColumn {
             item {
                 InfoRow("核对码", peer.code, mono = true, color = Active)
-                Note("请确认电脑显示相同的核对码。共享所选会话已有和后续的记录 ID、时间、方法、状态及耗时。可按协议、大小和内容状态等筛选，查看耗时、异常和诊断统计。")
+                Note("请确认电脑显示相同的核对码。共享所选会话已有和后续的记录 ID、时间、方法、状态、耗时及报文大小。允许对比摘要、筛选和查看统计。")
                 if (peer.client == "mcp") Note("使用云端模型时，读取结果可能发给模型提供方。", true)
                 Setting("允许读取采集状态", subtitle = "包括模式、是否运行和暂停", trailing = {
                     Toggle(status, "允许读取采集状态") { status = it }
                 })
                 Setting("额外查询权限", value = if (fields.isEmpty()) "默认关闭" else "已选 ${fields.size} 项",
-                    subtitle = "允许用敏感字段筛选，不返回原文") { expanded = !expanded }
+                    subtitle = "只用于筛选和关联") { expanded = !expanded }
                 if (expanded) {
                     Note("即使不返回原文，客户端也可能通过匹配结果和数量推断内容。只勾选本次需要的字段。", true)
                     Note("允许地址后可按站点和接口分组、查找同目标请求和重放关系。允许消息后可统计消息数量。")
@@ -204,6 +215,18 @@ private fun ApproveRemote(remote: RemoteAccess, peer: RemotePeer, options: Map<S
                         Setting(label, trailing = {
                             Toggle(field in fields, "允许匹配$label") {
                                 fields = if (it) fields + field else fields - field
+                            }
+                        })
+                    }
+                }
+                Setting("报文读取与对比", value = if (details.isEmpty()) "默认关闭" else "已选 ${details.size} 项",
+                    subtitle = "客户端可读取所选内容的原文") { content = !content }
+                if (content) {
+                    Note("网址、Cookie、身份凭据和正文中可能含有敏感信息。勾选的内容及差异将发往客户端，撤销后无法收回。", true)
+                    detailPermissions.forEach { (field, label) ->
+                        Setting(label, trailing = {
+                            Toggle(field in details, "允许读取$label") {
+                                details = if (it) details + field else details - field
                             }
                         })
                     }

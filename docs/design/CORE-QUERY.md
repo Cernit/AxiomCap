@@ -68,6 +68,8 @@ val detail = reader.record(item.ref, source, page.version)
 
 网页和 MCP 分别由手机授权。默认 `capabilities.queryFields` 为空。基本状态、分类、协议、方法、时间、耗时、大小、断点和内容状态可直接筛选。额外授权只允许在手机上判定是否匹配。即使不返回原文，也可能由多次查询和计数推断内容。
 
+查看具体字段和报文差异需要独立的 [`detailFields` 授权](CORE-COMPARE.md#字段授权)。两组权限中的 `headers` 和 `bodies` 互不替代。
+
 | 需要的额外字段 | 可以使用的条件 |
 | --- | --- |
 | `targets` | 应用、主机、响应类型、参数、静态后缀、站点和目标范围 |

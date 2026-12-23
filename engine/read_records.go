@@ -182,7 +182,6 @@ type workingView struct {
 	exchanges []Exchange
 	version   string
 	evicted   *int
-	detail    Exchange
 }
 
 // Keep at most two empty scratch arrays, never exchanges, rows or grants.
@@ -201,11 +200,15 @@ func (s *readState) releaseRows(rows []query.Row) {
 
 // changedAt increases on inserts and updates. Include the full sequence
 // for this session so that removing an older row also invalidates a page.
-// A detail lookup needs the version, but not the other records' fields.
-func (c readClient) workingRows(session, detailID string, search bool) workingView {
+// Detail lookups put just the requested records into exchanges, in argument
+// order. List and analysis readers don't reserve space for full exchanges
+// unless they search content.
+func (c readClient) workingRows(session string, search bool, ids ...string) workingView {
 	e := c.e
 	var view workingView
-	if detailID == "" {
+	if len(ids) > 0 {
+		view.exchanges = make([]Exchange, len(ids))
+	} else {
 		select {
 		case view.rows = <-e.reads.buffers:
 		default:
@@ -215,7 +218,7 @@ func (c readClient) workingRows(session, detailID string, search bool) workingVi
 	if session == e.lastCapture {
 		view.evicted = new(e.captureDropped)
 	}
-	if detailID == "" {
+	if len(ids) == 0 {
 		if cap(view.rows) < len(e.order) {
 			view.rows = make([]query.Row, 0, len(e.order))
 		}
@@ -228,7 +231,7 @@ func (c readClient) workingRows(session, detailID string, search bool) workingVi
 		x := e.rows[id]
 		if x.Session == session {
 			revisions = append(revisions, x.changedAt)
-			if detailID == "" {
+			if len(ids) == 0 {
 				// Capacity was reserved for all IDs in e.order above.
 				i := len(view.rows)
 				view.rows = view.rows[:i+1]
@@ -236,8 +239,12 @@ func (c readClient) workingRows(session, detailID string, search bool) workingVi
 				if search {
 					view.exchanges = append(view.exchanges, x)
 				}
-			} else if x.ID == detailID {
-				view.detail = x
+			} else {
+				for i, key := range ids {
+					if x.ID == key {
+						view.exchanges[i] = x
+					}
+				}
 			}
 		}
 	}
@@ -254,7 +261,7 @@ func (c readClient) workingPage(ctx context.Context, q recordsQuery, plan record
 		}
 		defer c.e.reads.release()
 	}
-	view := c.workingRows(q.SessionID, "", plan.searches())
+	view := c.workingRows(q.SessionID, plan.searches())
 	defer c.e.reads.releaseRows(view.rows)
 	key := c.pageKey(q, view.version)
 	start, err := c.e.reads.resume(q.Cursor, key)
@@ -300,8 +307,8 @@ func (c readClient) getRecord(ctx context.Context, q recordLookup) (recordDetail
 	case closedHistory:
 		return c.historyDetail(ctx, q)
 	case workingSet:
-		view := c.workingRows(ref.SessionID, ref.RecordID, false)
-		x := view.detail
+		view := c.workingRows(ref.SessionID, false, ref.RecordID)
+		x := view.exchanges[0]
 		if x.ID == "" {
 			return recordDetail{}, errReadMissing
 		}

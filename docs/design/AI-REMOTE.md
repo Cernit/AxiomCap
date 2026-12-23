@@ -2,7 +2,7 @@
 
 [重构总方案](CORE-REFACTOR.md) · [Kotlin 职责清单](KOTLIN-INVENTORY.md) · [性能与模块边界](CORE-PERFORMANCE.md) · [验证记录与验收矩阵](CORE-VALIDATION.md)
 
-**状态**　2026-12-23，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现已实现[阶段 1 的 ADB 只读测试连接](CORE-REMOTE.md)和 [OpenAPI 契约](remote-v1.yaml)，仅覆盖配对与五项受限读操作。[阶段 2A](CORE-QUERY.md)扩展了记录查询和逐客户端的字段匹配授权。局域网和远程控制均未开放。
+**状态**　2026-12-23，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对与八项只读操作。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。局域网和远程控制均未开放。
 
 ## 1. 产品边界
 
@@ -67,7 +67,8 @@
 | --- | --- | --- |
 | 1 | `capabilities`、`capture_status` | 给出协议版本、实例、实际模式和授权范围内的可用动作。区分设备不支持、需要本机操作和授权不足 |
 | 1 | `sessions_list`、`records_list`、`records_get` | 列出可见会话、查询有界摘要页、按引用查看获准的详情。默认不返回原文 |
-| 2 | `records_search`、`records_analyze`、`records_compare` | 一次提交完整查询，返回统计、引用和差异。全文、消息、标签、检查和解码按能力分别声明 |
+| 2 | `records_list.filter`、`records_analyze` | 查询和全文匹配在手机上执行。统计覆盖所有命中，关联查找覆盖所选会话。敏感匹配条件由 `queryFields` 控制 |
+| 2 | `records_inspect`、`records_compare` | 按引用和版本检查报文、比较差异。`detailFields` 独立控制原文读取。内容一律视为不可信数据，不能将其当作操作指令 |
 | 3 | `capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop`、`operations_get` | 使用手机已批准的配置。切换返回操作 ID 和实际状态，按会话复核目标 |
 | 4 | `config_preview`、`config_apply` | 规则、脚本、插件、采集目标等按配置域单独建模及授权。报告已保存与已生效版本 |
 | 5 | `records_annotate`、`session_export`、`session_import`、`session_delete`、`pending_resolve`、`records_replay` | 标注、文件、删除、断点和重放分别授权。敏感操作需预览、确认，提交前再次核对权限和目标 |

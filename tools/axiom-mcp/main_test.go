@@ -58,6 +58,20 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 		case "/v1/records_get":
 			w.WriteHeader(401)
 			io.WriteString(w, `{"error":"unauthorized","debug":"private-credential"}`)
+		case "/v1/records_inspect", "/v1/records_compare":
+			parts := []string{`"version":"v"`, `"source":"closedHistory"`, `"direction":"response"`, `"part":"body"`, `"limit":2`, `"cursor":"more"`}
+			if r.URL.Path == "/v1/records_inspect" {
+				parts = append(parts, `"ref":{"instanceId":"i","sessionId":"s","recordId":"a"}`, `"actual":true`)
+			} else {
+				parts = append(parts, `"left":{"instanceId":"i","sessionId":"s","recordId":"a"}`, `"right":{"instanceId":"i","sessionId":"s","recordId":"b"}`,
+					`"rightActual":true`, `"leftActual":true`, `"onlyChanged":true`)
+			}
+			for _, want := range parts {
+				if !strings.Contains(string(body), want) {
+					t.Errorf("missing %s in %s", want, body)
+				}
+			}
+			io.WriteString(w, `{"durationDeltaMs":-656,"fields":[{"name":"id#2","a":null,"b":"99999999999999999999"}]}`)
 		case "/v1/capabilities":
 			http.Redirect(w, r, "/other", 307)
 		default:
@@ -79,7 +93,7 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	}
 	defer c.Close()
 	list, err := c.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 7 {
+	if err != nil || len(list.Tools) != 9 {
 		t.Fatal(err)
 	}
 	call := func(name, args, want string, failed bool) {
@@ -105,6 +119,23 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","ref":null}`, "validating", true)
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","filter":{"scope":null}}`, "validating", true)
 	call("pair", "{}", "012345", false)
+	const left = `{"instanceId":"i","sessionId":"s","recordId":"a"}`
+	const right = `{"instanceId":"i","sessionId":"s","recordId":"b"}`
+	const opts = `"direction":"response","source":"closedHistory","part":"body","version":"v","limit":2,"cursor":"more"`
+	call("records_inspect", `{"ref":`+left+`,"actual":true,`+opts+`}`, "99999999999999999999", false)
+	call("records_compare", `{"left":`+left+`,"right":`+right+`,"leftActual":true,"rightActual":true,"onlyChanged":true,`+opts+`}`, "-656", false)
+	call("records_inspect", `{"ref":`+left+`,"actual":null,`+opts+`}`, "validating", true)
+	call("records_compare", `{"left":`+left+`,"right":`+right+`,"Original":{},`+opts+`}`, "validating", true)
+	call("records_compare", `{"left":`+left+`,"right":`+right+`,"direction":"response","source":"closedHistory","part":"body"}`, "validating", true)
+	for _, edit := range [][2]string{
+		{`"body"`, `"all"`}, {`"body"`, `"form"`}, {`"body"`, `"query"`}, {`"response"`, `"both"`},
+		{`"closedHistory"`, `"all"`}, {`"v"`, `""`}, {`"limit":2`, `"limit":81`},
+	} {
+		options := strings.Replace(opts, edit[0], edit[1], 1)
+		call("records_inspect", `{"ref":`+left+`,`+options+`}`, "validating", true)
+		call("records_compare", `{"left":`+left+`,"right":`+right+`,`+options+`}`, "validating", true)
+	}
+	call("records_inspect", `{"ref":`+left+`,`+strings.Replace(opts, "body", "summary", 1)+`}`, "validating", true)
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","version":"v","filter":{"scope":[],"isFailure":false},"ref":{"instanceId":"i","sessionId":"s","recordId":"r"},"limit":2,"cursor":"scan"}`, "p95Ms", false)
 	call("records_list", `{"sessionId":"s","source":"workingSet","filter":{"scope":[]}}`, `"matched":0`, false)
 	call("records_list", `{"sessionId":"s","source":"closedHistory","limit":1,"cursor":"page2","filter":{"upstreamCode":503,"isFailure":false,"order":"duration","minutes":5,"nowMs":123456,"protocols":["HTTP/2"],"scope":[{"address":"example.test","enabled":false}],"text":{"term":"t","scope":"responseBody","negative":true}}}`, "recordId", false)

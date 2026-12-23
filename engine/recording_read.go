@@ -392,7 +392,7 @@ func (s recordStore) read(cmd command, export io.Writer, cache *recordIndexCache
 		}
 		result := map[string]any{"Offset": cmd.Rev, "Stored": sizes, "Damaged": invalid}
 		if cmd.Op == "recordDetail" {
-			result["Row"] = x
+			result["Row"] = x.localDetail(cmd.Action)
 		}
 		return result, nil
 	}

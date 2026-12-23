@@ -79,7 +79,7 @@ func (c readClient) analyzeRecords(ctx context.Context, q analysisQuery) (analys
 		if q.Cursor != "" {
 			return analysisPage{}, errReadCursor
 		}
-		view := c.workingRows(q.SessionID, "", plan.searches())
+		view := c.workingRows(q.SessionID, plan.searches())
 		defer c.e.reads.releaseRows(view.rows)
 		if q.Version != "" && q.Version != view.version {
 			return analysisPage{}, errReadRevision

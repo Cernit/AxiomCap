@@ -40,13 +40,14 @@ var (
 // A restricted reader gets a fresh grant ID for each authorization and a
 // fixed set of sessions. Only the in-process Android host is a local reader.
 type readClient struct {
-	e           *Engine
-	root        string
-	grant       string
-	local       bool
-	allowStatus bool
-	queryFields []string
-	sessions    map[string]bool
+	e            *Engine
+	root         string
+	grant        string
+	local        bool
+	allowStatus  bool
+	queryFields  []string
+	detailFields []string
+	sessions     map[string]bool
 }
 
 func (e *Engine) localReader(root string) readClient {
@@ -58,25 +59,33 @@ func (c readClient) visible(id string) bool {
 }
 
 type readCapabilities struct {
-	InstanceID  string   `json:"instanceId"`
-	Operations  []string `json:"operations"`
-	Sources     []string `json:"sources"`
-	MaxPageSize int      `json:"maxPageSize"`
-	RowLimit    int      `json:"workingSetRowLimit"`
-	WeightLimit int      `json:"workingSetWeightBytes"`
-	QueryFields []string `json:"queryFields"`
+	InstanceID   string   `json:"instanceId"`
+	Operations   []string `json:"operations"`
+	Sources      []string `json:"sources"`
+	MaxPageSize  int      `json:"maxPageSize"`
+	RowLimit     int      `json:"workingSetRowLimit"`
+	WeightLimit  int      `json:"workingSetWeightBytes"`
+	QueryFields  []string `json:"queryFields"`
+	DetailFields []string `json:"detailFields"`
 }
 
 func (c readClient) capabilities() readCapabilities {
-	ops := []string{"capabilities", "sessions_list", "records_list", "records_get", "records_analyze"}
+	ops := []string{"capabilities", "sessions_list", "records_list", "records_get", "records_analyze", "records_compare"}
 	if c.local || c.allowStatus {
 		ops = append(ops, "capture_status")
 	}
-	fields := c.queryFields
+	fields, details := c.queryFields, c.detailFields
 	if c.local {
-		fields = queryFields
+		fields, details = queryFields, detailFields
 	}
-	return readCapabilities{c.e.reads.instance, ops, []string{workingSet, closedHistory}, readPageLimit, rowLimit, byteLimit, append([]string{}, fields...)}
+	if len(details) != 0 {
+		ops = append(ops, "records_inspect")
+	}
+	return readCapabilities{
+		InstanceID: c.e.reads.instance, Operations: ops, Sources: []string{workingSet, closedHistory},
+		MaxPageSize: readPageLimit, RowLimit: rowLimit, WeightLimit: byteLimit,
+		QueryFields: append([]string{}, fields...), DetailFields: append([]string{}, details...),
+	}
 }
 
 type captureStatus struct {

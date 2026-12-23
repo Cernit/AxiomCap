@@ -283,14 +283,14 @@ private fun RecordDetail(
         app.selected = ""
     }
     LaunchedEffect(summary) {
-        runCatching { withContext(Dispatchers.Default) { Bridge.invoke("detail", "ID" to id) } }
+        runCatching { withContext(Dispatchers.Default) { localDetail(id) } }
             .onSuccess { x ->
                 record = x
                 if (x.ticket() && pending == null) pending = x
                 if (x.str("Parent") != "")
                     original =
                         withContext(Dispatchers.Default) {
-                            runCatching { Bridge.invoke("detail", "ID" to x.str("Parent")) }
+                            runCatching { localDetail(x.str("Parent")) }
                                 .getOrNull()
                         }
             }
@@ -331,8 +331,8 @@ private fun RecordDetail(
     val response = x.optJSONObject("Response")
     val sent = x.optJSONObject("Sent")
     val delivered = x.optJSONObject("Delivered")
-    val shownRequest = if (showSent && sent != null) sent else request
-    val shownResponse = if (showDelivered && delivered != null) delivered else response ?: delivered
+    val shownRequest = x.viewedMessage(response = false, actual = showSent)
+    val shownResponse = x.viewedMessage(response = true, actual = showDelivered)
     passthrough?.let { host -> ConfirmPassthrough(app, host) { passthrough = null } }
     if (annotating) AnnotationSheet(app, x) { annotating = false }
     if (exporting) RecordExportSheet(app, x.str("Session"), listOf(x)) { exporting = false }
@@ -840,8 +840,8 @@ internal fun MessageContent(
         Payload(m, true, target, full, decode, display, bodyActions)
         related()
     } else {
-        val query = remember(m) { m.str("URL").encodedQuery() }
-        val count = remember(query) { query.parameterCount() }
+        val query = remember(x, m) { x.queryPreview(m) }
+        val count = query.count
         Gap(10)
         if (m.str("URL").isNotEmpty()) {
             Section(if (m === x.optJSONObject("Sent")) "发送地址" else "请求地址")
@@ -849,10 +849,11 @@ internal fun MessageContent(
         }
         if (count > 0) {
             Section("查询参数", "$count 项") { Pill("检查参数", Glyph.Code, click = inspect) }
-            remember(query) { parameters(query).take(6).toList() }.forEach { p ->
-                InfoRow(p.decode(p.name).preview(64).ifEmpty { "（空名称）" }, p.decode(p.value).preview(160), true)
+            query.fields.forEach { p ->
+                val value = if (p.flag) "（无等号）" else p.value.preview(160).ifEmpty { "（空值）" }
+                InfoRow(p.name.preview(64).ifEmpty { "（空名称）" }, value, true)
             }
-            if (count > 6) InfoRow("查看更多参数", "$count 项", click = inspect)
+            if (count > query.fields.size) InfoRow("查看更多参数", "$count 项", click = inspect)
         } else if (m.str("URL") != "") {
             InfoRow("参数检查器", "表单、Cookie 与 JSON", click = inspect)
         }

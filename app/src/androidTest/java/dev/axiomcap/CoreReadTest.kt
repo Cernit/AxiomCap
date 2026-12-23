@@ -168,7 +168,9 @@ class CoreReadTest {
         val session = shop()
         val rows = refresh(session)
         val caps = reader.capabilities()
-        assertEquals(setOf("capabilities", "capture_status", "sessions_list", "records_list", "records_get", "records_analyze"), caps.operations)
+        assertEquals(setOf("capabilities", "capture_status", "sessions_list", "records_list", "records_get",
+            "records_analyze", "records_inspect", "records_compare"), caps.operations)
+        assertEquals(setOf("url", "headers", "bodies"), caps.detailFields)
         assertEquals(CoreReader.Source.entries.map { it.wire }.toSet(), caps.sources)
         assertEquals(baseline.getInt("workingSetLimit"), caps.workingSetRowLimit)
         assertEquals(16 * 1024 * 1024, caps.workingSetWeightBytes)
@@ -199,6 +201,93 @@ class CoreReadTest {
             }.exceptionOrNull()?.message)
         }
         assertEquals(before, reader.captureStatus())
+    }
+
+    @Test fun compareLaterShopTargetAcrossBothSources() = runBlocking {
+        val session = shop()
+        val want = baseline.getJSONObject("shop").getJSONObject("comparison")
+        val expected = want.getJSONArray("responseFields").objects().map {
+            FieldDiff(it.getString("name"), if (it.isNull("a")) null else it.getString("a"),
+                if (it.isNull("b")) null else it.getString("b"))
+        }
+        val response = CoreReader.Direction.RESPONSE
+        for (source in CoreReader.Source.entries) {
+            val list = reader.records(session, source, CoreReader.Filter(upstreamCode = 503))
+            val left = list.items.single().ref
+            val links = checkNotNull(reader.analyze(session, source, ref = left, version = list.version).report?.relations)
+            assertEquals(3, links.sameRoute.count)
+            val right = links.laterSameTarget.refs.single()
+            val detail = reader.inspect(left, source, list.version, response, CoreReader.Part.BODY)
+            assertEquals("Response", detail.record.message)
+            assertEquals("try again", detail.fields.single().value)
+            val request = reader.inspect(right, source, list.version, CoreReader.Direction.REQUEST, CoreReader.Part.QUERY)
+            assertEquals("page=2", request.fields.last().raw)
+            var cursor: String? = null
+            val fields = mutableListOf<FieldDiff>()
+            do {
+                val diff = reader.compare(left, right, source, list.version, response, CoreReader.Part.BODY,
+                    onlyChanged = true, limit = 2, cursor = cursor)
+                assertEquals(503, diff.left.code)
+                assertEquals(200, diff.right.code)
+                assertEquals(910L, diff.left.summary.durationMs)
+                assertEquals(254L, diff.right.summary.durationMs)
+                assertEquals(want.getLong("durationDeltaMs"), diff.durationDeltaMs)
+                assertEquals("json", diff.page.kind)
+                assertEquals(expected.size, diff.changed)
+                assertFalse(diff.page.incomplete || diff.page.truncated)
+                fields += diff.differences.fields
+                cursor = diff.page.nextCursor
+            } while (cursor != null)
+            assertEquals(expected, fields)
+            val bytes = reader.compare(left, right, source, list.version, response, CoreReader.Part.BYTES)
+            assertEquals(want.getInt("byteChanges"), bytes.differences.byteChanges)
+            val a = localDetail(left.recordId)
+            val b = localDetail(right.recordId)
+            assertEquals(expected, SnapshotMessages().compare(a.viewedMessage(true, false), b.viewedMessage(true, false),
+                ComparePart.BODY).fields)
+            assertEquals("not_found", runCatching {
+                reader.compare(left, right.copy(sessionId = id()), source, list.version, response, CoreReader.Part.BODY)
+            }.exceptionOrNull()?.message)
+            assertEquals("revision_conflict", runCatching {
+                reader.inspect(left, source, "stale", response, CoreReader.Part.HEADERS)
+            }.exceptionOrNull()?.message)
+        }
+    }
+
+    @Test fun detailVersionsAndInlineQuerySurviveEviction() = runBlocking {
+        fun request(query: String) = json("Method" to "GET", "URL" to "https://example.test/items?$query")
+        val original = request("q=a+b&q=%2B&flag&flag=&=0&x=中&" + "p=1&".repeat(600))
+        val row = json("Method" to "GET", "Request" to original, "Sent" to request("q=new"),
+            "State" to "已修改", "Code" to 503, "DeliveredCode" to 200,
+            "Response" to json("Code" to 503), "Delivered" to json("Code" to 200))
+        val blocked = json("Method" to "GET", "Request" to original, "State" to "已阻断",
+            "DeliveredCode" to 403, "Delivered" to json("Code" to 403))
+        val session = load(listOf(row, blocked))
+        val id = row.getString("ID")
+        val detail = localDetail(id)
+        val local = localDetail(blocked.getString("ID"))
+        assertSame(local.getJSONObject("Delivered"), local.viewedMessage(true, false))
+        assertSame(local.getJSONObject("Request"), local.viewedMessage(false, true))
+        val history = app.recordings.read("recordDetail", session, "ID" to id, "Rev" to -1, "Action" to "view")
+            .getJSONObject("Row")
+        for (x in listOf(detail, history)) {
+            assertTrue(x.has("Versions") && x.has("RequestQuery") && x.has("SentQuery"))
+            for (response in listOf(false, true)) for (edited in listOf(false, true)) {
+                assertSame(x.comparisonMessage(response, edited), x.viewedMessage(response, edited))
+            }
+            val preview = x.queryPreview(x.getJSONObject("Request"))
+            assertEquals(607, preview.count)
+            assertEquals(listOf("a+b", "+", "", "", "0", "中"), preview.fields.map { it.value })
+            assertTrue(preview.fields[2].flag)
+            assertFalse(preview.fields[3].flag)
+            assertEquals("new", x.queryPreview(x.getJSONObject("Sent")).fields.single().value)
+        }
+        load(List(baseline.getInt("workingSetLimit")) { json("Method" to "GET", "Code" to 200) }, persist = false)
+        assertTrue(runCatching { localDetail(id) }.isFailure)
+        val diff = SnapshotMessages().compare(detail.viewedMessage(false, false), detail.viewedMessage(false, true),
+            ComparePart.PARAMETERS)
+        assertEquals("\"new\"", diff.fields.single { it.name == "查询 · q" }.b)
+        assertTrue(diff.notices.any { "512" in it })
     }
 
     @Test fun cursorCannotMixFiltersOrRevisions() = runBlocking {
@@ -257,6 +346,10 @@ class CoreReadTest {
                 val failures = reader.records(history, source, CoreReader.Filter(upstreamCode = 503))
                 val ref = failures.items.single().ref
                 assertEquals(503, reader.record(ref, source, failures.version).summary.upstreamCode)
+                val links = checkNotNull(reader.analyze(history, source, ref = ref).report?.relations)
+                val later = links.laterSameTarget.refs.single()
+                assertEquals(-656L, reader.compare(ref, later, source, failures.version,
+                    CoreReader.Direction.RESPONSE, CoreReader.Part.BODY).durationDeltaMs)
                 assertEquals("not_found", runCatching {
                     reader.record(ref, CoreReader.Source.WORKING_SET)
                 }.exceptionOrNull()?.message)
