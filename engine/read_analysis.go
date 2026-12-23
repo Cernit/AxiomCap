@@ -196,6 +196,13 @@ func (s *readState) dropAnalysisToken(token string) {
 func (s *readState) dropAnalyses(grant string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.extensions = slices.DeleteFunc(s.extensions, func(scan *extensionScan) bool {
+		if scan.grant != grant {
+			return false
+		}
+		scan.timer.Stop()
+		return true
+	})
 	s.analyses = slices.DeleteFunc(s.analyses, func(scan *analysisScan) bool {
 		if scan.grant != grant {
 			return false

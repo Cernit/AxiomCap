@@ -163,6 +163,12 @@ func (p *remotePeer) remoteRead(ctx context.Context, path string, raw []byte) (a
 		return callRead(ctx, raw, c.listSessions)
 	case "/v1/records_list":
 		return callRead(ctx, raw, c.listRecords)
+	case "/v1/records_messages":
+		return callRead(ctx, raw, c.readMessages)
+	case "/v1/records_tags":
+		return callRead(ctx, raw, c.readTags)
+	case "/v1/records_checks":
+		return callRead(ctx, raw, c.readChecks)
 	case "/v1/records_analyze":
 		return callRead(ctx, raw, c.analyzeRecords)
 	case "/v1/records_get":
@@ -183,7 +189,7 @@ func serveRemoteWeb(w http.ResponseWriter, path string) {
 		path, mimeType = "/index.html", "text/html"
 	case "/app.css":
 		mimeType = "text/css"
-	case "/app.js", "/messages.js":
+	case "/app.js", "/messages.js", "/extensions.js":
 		mimeType = "text/javascript"
 	default:
 		remoteError(w, errReadMissing)

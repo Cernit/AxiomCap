@@ -90,7 +90,7 @@
 ## 改写与插件
 
 - [规则与工具](../../app/src/main/java/dev/axiomcap/ExtensionCenter.kt)共用编辑、安装和授权流程。「规则 → 改写」管理快速改包、规则改写与脚本，可调整它们和改写插件的执行顺序。「工具 → 插件库 / 已安装」管理插件。工具箱和「找功能」只显示已安装插件的快捷方式。工具箱的「被动检查」直接打开检查详情，返回时仍停留在工具箱。安装只检查包内容与语法，启用时才加载并核对扩展注册。
-- [工作区扩展](../../app/src/main/java/dev/axiomcap/PluginViews.kt)由 Compose 展示。列表按可见项异步计算标签，[筛选、搜索与统计](../../app/src/main/java/dev/axiomcap/TagAnalysis.kt)按需补齐当前会话的标签，共用内存索引，和用户手动标记分开。详情分析仅读原始报文。独立工具、会话分析与文件导出都由用户启动。插件设置表单、输入和结果在宿主中渲染。
+- [工作区扩展](../../app/src/main/java/dev/axiomcap/PluginViews.kt)由 Compose 展示。[标签索引](../../app/src/main/java/dev/axiomcap/CoreTags.kt)合并可见项请求，[筛选、搜索与统计](../../app/src/main/java/dev/axiomcap/TagAnalysis.kt)按需补齐当前会话的标签。扫描和缓存失效由 [Go 核心](../../engine/tags.go)负责，和用户手动标记分开。详情分析仅读原始报文。独立工具、会话分析与文件导出都由用户启动。插件设置表单、输入和结果在宿主中渲染。
 - [插件管理器](../../engine/plugin_host.go)保管包、授权、私有数据与运行记录，按包摘要识别版本。[引擎](../../engine/plugin_runtime.go)先按范围筛选，再按权限构造输入。HTTP 改写与脚本共用断点优先级和改写校验，按请求和响应各自的[改写顺序](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt)执行。首次升级沿用脚本在前、插件在后的顺序。重叠提示区分全部覆盖和部分重叠，可直接跳到对应阶段调整。只读分析有独立并发额度。详见[接口约定](../plugins.md)。
 - [被动检查](../../engine/passive.go)对匹配记录异步分批执行，不依赖可见行。插件返回清单中的规则 ID。[结果页](../../app/src/main/java/dev/axiomcap/Passive.kt)按插件版本、规则与主机聚合，证据跳到原始请求或上游响应。
 - [弱网模拟](../../plugins/weak-network)在插件里定义场景和参数。[宿主](../../engine/network_plugin.go)在启用时生成一次参数预览，核对后仅在内存中授权当前或下一次抓包。[引擎](../../engine/shaping.go)负责按原始请求匹配、等待、逐流限速与发送前中断。抓包页可一键关闭，停止或切换目标后自动停用，旧记录仍保留模拟标记。

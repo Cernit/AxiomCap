@@ -573,7 +573,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
             }
         }
         if (app.filter.copy(query = "") != RecordFilter()) FilterSummary(nav, matches.size)
-        if (tagging) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (tagging) TagLoading(app, source) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         val multi = (!history && app.currentSetup.target.isEmpty()) || remember(rows) {
             val first = rows.firstOrNull { it.str("Parent").isEmpty() }?.str("App")
             rows.any { it.str("Parent").isEmpty() && it.str("App") != first }

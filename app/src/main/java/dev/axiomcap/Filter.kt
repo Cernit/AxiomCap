@@ -197,7 +197,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
         },
         footer = {
             val loading = f.usesTags && app.plugins.tagIndex.enabled && rows.any { it !in indexed }
-            if (loading) Note("正在读取插件标签…")
+            if (loading) TagLoading(app, rows) { Note("正在读取插件标签…") }
             Footer("查看 $count 条匹配记录", "取消", close) {
                 app.filter = f
                 app.category = category

@@ -11,7 +11,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.conflate
 import kotlin.math.roundToInt
 
 // An empty selection means any tag (or no tags when tagged is false).
@@ -48,31 +47,38 @@ internal fun PluginTag.tint() = when (color) {
 internal fun sessionTags(app: CapApp, rows: List<Json>, needed: Boolean = true): Map<Json, RowTags> {
     val index = app.plugins.tagIndex
     if (!needed || !index.enabled) return emptyMap()
-    val source by rememberUpdatedState(rows)
-    LaunchedEffect(app.viewedSession, index) {
-        snapshotFlow { source }.conflate().collect { index.scan(it) }
-    }
+    LaunchedEffect(rows, index) { index.request(rows) }
     return index.results
 }
 
 internal data class TagCount(val tag: PluginTag, val count: Int)
 
-internal class TagStats(rows: List<Json>, indexed: Map<Json, RowTags>) {
-    val total = rows.size
+internal data class TagStats(
+    val total: Int, val processed: Int, val tagged: Int, val failed: Int, val untagged: Int, val counts: List<TagCount>,
+)
+
+// Retain the old aggregation for frozen views and parity tests.
+internal fun TagStats(rows: List<Json>, indexed: Map<Json, RowTags>): TagStats {
     val processed = rows.mapNotNull { indexed[it] }
-    val tagged = processed.count { it.labels.isNotEmpty() }
-    val failed = processed.count { it.failed }
-    val untagged = processed.count { it.labels.isEmpty() && !it.failed }
-    val counts: List<TagCount>
-    init {
-        val groups = mutableMapOf<TagKey, TagCount>()
-        for (row in processed) for (tag in row.labels) {
-            val old = groups[tag.key]
-            groups[tag.key] = if (old == null) TagCount(tag, 1) else old.copy(count = old.count + 1)
-        }
-        counts = groups.values.sortedWith(compareByDescending<TagCount> { it.count }
-            .thenBy { it.tag.source }.thenBy { it.tag.key.text }.thenBy { it.tag.key.pluginId })
+    val groups = mutableMapOf<TagKey, TagCount>()
+    for (row in processed) for (tag in row.labels) {
+        val old = groups[tag.key]
+        groups[tag.key] = if (old == null) TagCount(tag, 1) else old.copy(count = old.count + 1)
     }
+    return TagStats(rows.size, processed.size, processed.count { it.labels.isNotEmpty() },
+        processed.count { it.failed }, processed.count { it.labels.isEmpty() && !it.failed },
+        groups.values.sortedWith(compareByDescending<TagCount> { it.count }
+            .thenBy { it.tag.source }.thenBy { it.tag.key.text }.thenBy { it.tag.key.pluginId }))
+}
+
+internal fun CapApp.tagStats(rows: List<Json>, indexed: Map<Json, RowTags>): TagStats {
+    if (rows.any { it !in indexed }) return TagStats(rows, indexed)
+    val result = analysis(rows).tags(plugins.tagIndex.version) ?: return TagStats(rows, indexed)
+    fun count(key: String) = result.getJSONObject(key).getInt("count")
+    val processed = rows.size - count("unscanned")
+    if (processed != rows.size) return TagStats(rows, indexed)
+    return TagStats(rows.size, processed, count("tagged"), count("failed"), count("untagged"),
+        result.optJSONArray("counts")?.objects().orEmpty().map { TagCount(it.pluginTag(), it.getInt("count")) })
 }
 
 @Composable
@@ -99,9 +105,18 @@ private fun TagCountRow(item: TagCount, total: Int, checked: Boolean? = null, cl
 }
 
 @Composable
-private fun TagProgress(stats: TagStats) {
-    if (stats.processed.size < stats.total) {
-        Note("正在读取插件标签 · ${stats.processed.size} / ${stats.total}")
+internal fun TagLoading(app: CapApp, rows: List<Json>, progress: @Composable () -> Unit) {
+    val index = app.plugins.tagIndex
+    if (index.issue.isEmpty()) progress() else {
+        Note(index.issue, true)
+        Link("重试") { index.request(rows) }
+    }
+}
+
+@Composable
+private fun TagProgress(app: CapApp, rows: List<Json>, stats: TagStats) {
+    if (stats.processed < stats.total) TagLoading(app, rows) {
+        Note("正在读取插件标签 · ${stats.processed} / ${stats.total}")
         LinearProgressIndicator(Modifier.fillMaxWidth())
     }
     if (stats.failed > 0) Note("${stats.failed} 条记录的标签计算未全部成功，统计可能不完整。可在插件运行记录中检查。", true)
@@ -110,12 +125,12 @@ private fun TagProgress(stats: TagStats) {
 @Composable
 internal fun TagOverview(nav: WorkspaceNavigator, rows: List<Json>) {
     val indexed = sessionTags(nav.app, rows)
-    val stats = remember(rows, indexed) { TagStats(rows, indexed) }
+    val stats = remember(rows, indexed) { nav.app.tagStats(rows, indexed) }
     Section("插件标签", "${stats.tagged} / ${stats.total} 条") {
         Link("标签统计", icon = Glyph.ChevronRight) { nav.push(WorkspacePage.TAGS) }
     }
-    TagProgress(stats)
-    if (stats.counts.isEmpty() && stats.processed.size == stats.total) Note("当前会话还没有插件标签。")
+    TagProgress(nav.app, rows, stats)
+    if (stats.counts.isEmpty() && stats.failed == 0 && stats.processed == stats.total) Note("当前会话还没有插件标签。")
     stats.counts.take(3).forEach { item ->
         TagCountRow(item, stats.total) { nav.list(RecordFilter(tags = TagFilter(setOf(item.tag.key)))) }
     }
@@ -127,7 +142,7 @@ internal fun TagPage(
     statistics: Boolean = false, apply: (TagFilter?) -> Unit,
 ) {
     val indexed = sessionTags(app, rows)
-    val stats = remember(rows, indexed) { TagStats(rows, indexed) }
+    val stats = remember(rows, indexed) { app.tagStats(rows, indexed) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(initial) }
     val keys = selected?.keys.orEmpty()
@@ -152,7 +167,7 @@ internal fun TagPage(
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 if (!app.plugins.tagIndex.enabled) Note("没有已启用的标签插件。", true)
-                else TagProgress(stats)
+                else TagProgress(app, rows, stats)
                 if (query.isBlank() && app.plugins.tagIndex.enabled) {
                     listOf(true, false).forEach { tagged ->
                         val filter = TagFilter(tagged = tagged)
@@ -177,7 +192,7 @@ internal fun TagPage(
                     }
                 }
             }
-            if (options.isEmpty() && stats.processed.size == stats.total) item {
+            if (options.isEmpty() && stats.failed == 0 && stats.processed == stats.total) item {
                 Note(if (query.isBlank()) "当前会话还没有插件标签。" else "没有匹配的标签。")
             }
         }

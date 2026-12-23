@@ -58,6 +58,12 @@ func (c readClient) visible(id string) bool {
 	return id != "" && c.grant != "" && (c.local || c.sessions[id])
 }
 
+var detailFields = []string{"url", "headers", "bodies", "messages", "checks", "tags"}
+
+func (c readClient) canRead(field string) bool {
+	return c.local || slices.Contains(c.detailFields, field)
+}
+
 type readCapabilities struct {
 	InstanceID   string   `json:"instanceId"`
 	Operations   []string `json:"operations"`
@@ -78,7 +84,12 @@ func (c readClient) capabilities() readCapabilities {
 	if c.local {
 		fields, details = queryFields, detailFields
 	}
-	if len(details) != 0 {
+	for _, field := range []string{"messages", "checks", "tags"} {
+		if c.canRead(field) {
+			ops = append(ops, "records_"+field)
+		}
+	}
+	if c.canRead("url") || c.canRead("headers") || c.canRead("bodies") {
 		ops = append(ops, "records_inspect")
 	}
 	return readCapabilities{
@@ -131,12 +142,13 @@ func (p pageRequest) size() int {
 // Cursors are short-lived handles, not user-supplied offsets. No messages,
 // paths or selectors are retained here. Capture never takes this mutex.
 type readState struct {
-	instance string
-	slots    chan struct{}
-	buffers  chan []query.Row
-	mu       sync.Mutex
-	cursors  []readCursor
-	analyses []*analysisScan
+	instance   string
+	slots      chan struct{}
+	buffers    chan []query.Row
+	mu         sync.Mutex
+	cursors    []readCursor
+	analyses   []*analysisScan
+	extensions []*extensionScan
 }
 
 type readCursor struct {

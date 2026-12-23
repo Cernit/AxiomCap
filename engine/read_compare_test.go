@@ -253,7 +253,7 @@ func TestCompareGrantsAndRevocation(t *testing.T) {
 	id := importShop(t, d.e, d.root)
 	other := importShop(t, d.e, d.root)
 	web, ai := d.pair("web"), d.pair("mcp")
-	for _, bad := range [][]string{{"targets"}, {"headers", "headers"}, {"messages"}} {
+	for _, bad := range [][]string{{"targets"}, {"headers", "headers"}, {"annotations"}} {
 		if _, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: web.id, IDs: []string{id}, DetailFields: bad}); err != errReadInvalid {
 			t.Fatal(err)
 		}

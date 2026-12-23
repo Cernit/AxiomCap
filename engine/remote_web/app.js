@@ -59,6 +59,7 @@ function clearDetail() {
 function clearPage(keepPin = false) {
   clearDetail();
   if (!keepPin) messageViews.unpin();
+  extensions.close();
   page = null;
   $("analysis").hidden = $("analyze").disabled = true;
   $("report").replaceChildren();
@@ -123,6 +124,7 @@ async function checkConnection(id) {
       text("code", "");
       showPermissions(caps.queryFields ?? []);
       messageViews.configure(caps);
+      extensions.configure(caps);
       loadSessions();
     }
     text("connection", "已授权 · " + clock(caps.expiresMs) + " 结束");
@@ -299,7 +301,7 @@ async function query(signal, cursor) {
     if (cursor && result.version !== page?.version) throw new Error("cursor_expired");
     clearPage(!!cursor);
     page = {...result, filter, sessionId};
-    $("analyze").disabled = false;
+    $("openExtensions").disabled = $("analyze").disabled = false;
     const scanning = !page.items.length && page.nextCursor;
     text("next", scanning ? "继续扫描" : "下一页");
     const info = ["已匹配 " + page.matched, "扫描 " + page.scanned + " / " + page.total];

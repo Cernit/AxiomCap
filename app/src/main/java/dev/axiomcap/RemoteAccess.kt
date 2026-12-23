@@ -24,6 +24,9 @@ private val detailPermissions = linkedMapOf(
     "url" to "完整网址和查询参数",
     "headers" to "头、尾部字段和 Cookie",
     "bodies" to "正文预览、表单和原始字节",
+    "messages" to "长连接消息主题和预览",
+    "checks" to "已有被动检查结果与分组",
+    "tags" to "标签插件结果（运行已启用的插件）",
 )
 
 internal data class RemotePeer(
@@ -223,6 +226,7 @@ private fun ApproveRemote(remote: RemoteAccess, peer: RemotePeer, options: Map<S
                     subtitle = "客户端可读取所选内容的原文") { content = !content }
                 if (content) {
                     Note("网址、Cookie、身份凭据和正文中可能含有敏感信息。勾选的内容及差异将发往客户端，撤销后无法收回。", true)
+                    Note("消息可能包含业务数据。检查结果按主机分组，不会触发重新检查。授权读取标签会运行已启用的标签插件，结果可能包含插件可读取的网址、头字段或正文片段。")
                     detailPermissions.forEach { (field, label) ->
                         Setting(label, trailing = {
                             Toggle(field in details, "允许读取$label") {

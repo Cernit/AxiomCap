@@ -440,7 +440,8 @@ class CapApp : Application() {
         val session = if (preserveOrder) "" else viewedSession
         return try {
             selector.select(rev, session, source, criteria, kind, scope, nowMs, inlineHits, indexed,
-                subset = preserveOrder || source !== viewedRows, preserveOrder = preserveOrder)
+                subset = preserveOrder || source !== viewedRows, preserveOrder = preserveOrder,
+                tagVersion = plugins.tagIndex.version.takeIf { criteria.usesTags && indexed.isNotEmpty() })
         } catch (e: IllegalStateException) {
             if (e.message != "revision_conflict" && e.message != "invalid_argument") throw e
             criteria.select(source, kind, scope.matcher(), inlineHits, indexed, nowMs)
@@ -1011,8 +1012,11 @@ class CapApp : Application() {
         // Pair the revision with its immutable row references before leaving the main thread.
         val since = rev
         val previous = rows
+        val tags = plugins.tagIndex
+        var tagVersion = tags.version
         val update = withContext(Dispatchers.Default) {
-            val snapshot = Bridge.invoke("snapshot", "Rev" to since, "Action" to "query")
+            val snapshot = Bridge.invoke("snapshot", "Rev" to since, "Action" to "query", "Since" to tags.version)
+            tagVersion = snapshot.optLong("TagVersion", tags.version)
             if (!snapshot.has("Rev")) return@withContext null
             val byId = previous.associateByTo(HashMap()) { it.str("ID") }
             snapshot.getJSONArray("Rows").objects().forEach { byId[it.str("ID")] = it }
@@ -1020,6 +1024,8 @@ class CapApp : Application() {
             val sorted = List(order.length()) { byId.getValue(order.getString(it)) }
             RowSnapshot(snapshot.getLong("Rev"), sorted, snapshot.optInt("CaptureDropped"), snapshot.optLong("HistoryRev"))
         }
+        // Plugin storage may change without any traffic delta.
+        if (tags === plugins.tagIndex && tags.version != tagVersion && plugins.loaded) plugins.refresh()
         if (update != null && update.rev > rev) {
             rev = update.rev
             rows = update.rows
@@ -1038,9 +1044,18 @@ class CapApp : Application() {
                     if (id !in sessions) inlineSearch = null
                     else if (result.ids.any { it !in retained }) inlineSearch = id to result.retained(retained)
                 }
+                val unchanged by lazy {
+                    val original = previous.toHashSet()
+                    rows.asSequence().filter { it in original }.mapTo(hashSetOf()) { it.str("ID") }
+                }
                 filters.toMap().forEach { (key, f) ->
                     val result = f.text ?: return@forEach
-                    val live = if (key.session in sessions) result.retained(retained) else null
+                    val current = if (result.query.scope == "tags" || result.query.scope == "all" &&
+                        (result.query.negative || result.hits.values.any { it.field == "tags" })) {
+                        // A result is evidence about this version of the row only.
+                        unchanged
+                    } else retained
+                    val live = if (key.session in sessions) result.retained(current) else null
                     if (live !== result) filters[key] = f.copy(text = live)
                 }
             }

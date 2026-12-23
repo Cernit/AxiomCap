@@ -60,7 +60,7 @@ val detail = reader.record(item.ref, source, page.version)
 
 - [增量刷新](../../app/src/main/java/dev/axiomcap/Store.kt)通过 `snapshot` 的 `Action=query` 取得完整顺序和变动摘要。Go 在采集锁内复制必要字段，仅保留最近一份不可变查询视图，在锁外排序和分类，不保留正文。其他快照调用不切换该视图。
 - [SnapshotSelector](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)一次传入版本、会话、筛选条件和必要的结果集合。`snapshot_select` 一次返回同版本的有序 ID 和 `matched`。默认列表直接用刷新顺序。冻结列表、多选和比较候选可限制 ID 集合，候选选择器保留原有次序。应用内统计和导出继续使用完整筛选集合。
-- `withinIds` 和高级全文结果 `textIds` 取交集，缺省与空集不同。`inlineIds` 只能补充关键词命中。标签来自与当前摘要对象对应的本机插件索引。未扫描和失败均不计为无标签。分页接口不接收本机结果 ID 或插件标签，插件扫描迁移留在 2D。
+- `withinIds` 和高级全文结果 `textIds` 取交集，缺省与空集不同。`inlineIds` 只能补充关键词命中。标签来自与当前摘要对象对应的本机插件索引。未扫描和失败均不计为无标签。分页接口不接收本机结果 ID 或插件标签。远程标签筛选使用[扩展分析](CORE-EXTENSIONS.md)的 `records_tags`，由核心按授权扫描。
 - 已替换的本机视图返回 `revision_conflict`。工作区在合并下一批变更前可用当前显示的同一组行执行旧版 Kotlin 判定。旧版条件未通过新校验时也保留本机兼容路径。HTTP 和分页 JNI 直接返回错误，禁止跨版本拼接。
 - `query_scope` 校验规则。`query_presets` 批量投影[本机预设](../../app/src/main/java/dev/axiomcap/FilterPresets.kt)，兼容原有 `analysis` 偏好格式。保留相对时长、是否使用当前目标范围和搜索条件。固定打点区间、基准时钟、实际规则、记录 ID、命中结果及摘录不保存。应用预设时在当前会话重新检索。三项新增命令均限本机 JNI。
 

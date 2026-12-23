@@ -53,6 +53,51 @@ class CoreReadTest {
 
     private fun Json.ordinals(key: String) = getJSONArray(key).let { a -> List(a.length()) { a.getInt(it) } }
 
+    @Test fun extensionPagesWithoutAnActivity() = runBlocking {
+        val issue = json("plugin" to "test.checks", "version" to "1", "name" to "样例", "id" to "rule",
+            "severity" to "high", "title" to "静态提示", "location" to "request.url")
+        val rows = listOf("done", "failed", "", "done").mapIndexed { i, state ->
+            json("Protocol" to "MQTT/5", "Host" to "sample.example", "Scan" to state,
+                "Findings" to if (i == 0) JSONArray().put(issue) else null,
+                "MessageCount" to 7, "Messages" to JSONArray().put(json(
+                    "At" to 100 + i, "Kind" to "PUBLISH", "Topic" to "events/$i", "Size" to 4,
+                    "Body" to "ping".toByteArray().pluginData())))
+        }
+        val session = load(rows)
+        val loaded = refresh(session)
+        val local = MessageFilter(term = "PING", protocol = 2)
+        val originals = local.query(session, loaded.map { it.str("ID") }, 0).getJSONArray("Items").objects()
+        assertEquals(4, originals.size)
+        val android = CheckSummary(loaded, app.analysis(loaded).checks())
+        assertEquals(1, android.unscanned)
+        assertEquals(1, android.failed)
+        assertEquals(1, android.groups.single().records.size)
+        val before = Bridge.invoke("snapshot").getLong("Rev")
+        for (source in CoreReader.Source.entries) {
+            val version = reader.records(session, source).version
+            val q = CoreReader.ExtensionRequest(session, source, version, limit = 2)
+            val checks = reader.checks(q).report!!
+            assertEquals(1, checks.clean)
+            assertEquals(1, checks.failed)
+            assertEquals(1, checks.unscanned)
+            assertEquals(1, checks.findings)
+            assertEquals(android.groups.single().records.single().str("ID"), checks.groups.single().examples.refs.single().recordId)
+            val page = reader.messages(q, local)
+            assertTrue(page.incomplete)
+            assertEquals(28, page.report!!.total)
+            assertEquals(4, page.report!!.retained)
+            val tail = reader.messages(q.copy(cursor = page.nextCursor!!), local)
+            assertNull(tail.nextCursor)
+            val items = page.report!!.items + tail.report!!.items
+            assertEquals(originals.map { it.str("ID") }, items.map { it.ref.recordId })
+            assertTrue(items.all { it.index == 7 && it.preview == "ping" })
+            val tags = reader.tags(q).report!!
+            assertEquals(4, tags.untagged.count + tags.tagged.count + tags.unscanned.count +
+                tags.failed.refs.count { it !in tags.tagged.refs })
+        }
+        assertEquals(before, Bridge.invoke("snapshot").getLong("Rev"))
+    }
+
     @Test fun shopOrderAndRequestRelationships() {
         val want = baseline.getJSONObject("shop")
         val samples = want.getJSONArray("rows").objects()
@@ -169,8 +214,8 @@ class CoreReadTest {
         val rows = refresh(session)
         val caps = reader.capabilities()
         assertEquals(setOf("capabilities", "capture_status", "sessions_list", "records_list", "records_get",
-            "records_analyze", "records_inspect", "records_compare"), caps.operations)
-        assertEquals(setOf("url", "headers", "bodies"), caps.detailFields)
+            "records_analyze", "records_inspect", "records_compare", "records_messages", "records_checks", "records_tags"), caps.operations)
+        assertEquals(setOf("url", "headers", "bodies", "messages", "checks", "tags"), caps.detailFields)
         assertEquals(CoreReader.Source.entries.map { it.wire }.toSet(), caps.sources)
         assertEquals(baseline.getInt("workingSetLimit"), caps.workingSetRowLimit)
         assertEquals(16 * 1024 * 1024, caps.workingSetWeightBytes)

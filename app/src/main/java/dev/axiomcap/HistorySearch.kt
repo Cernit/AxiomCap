@@ -13,7 +13,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
-import org.json.JSONArray
 
 private val scopes = linkedMapOf(
     "all" to "全部",
@@ -51,44 +50,21 @@ data class TextQuery(
         val readTags = scope == "all" || scope == "tags"
         if (scope == "tags") require(index.enabled) { "请先启用提供标签的插件" }
         val rows = if (readTags && index.enabled) app.viewedRows else null
-        if (rows != null) index.scan(rows)
-        val indexed = index.results
-        val result = withContext(Dispatchers.Default) {
-            var failures = 0
-            val tags = rows?.let {
-                val snapshot = json()
-                for (row in it) {
-                    val entry = indexed[row] ?: continue
-                    if (entry.failed) {
-                        failures++
-                        // A failed plugin could have matched. Never report a definite non-match.
-                        if (negative) continue
-                    }
-                    val texts = entry.labels.map { tag -> tag.key.text }
-                    val sources = entry.labels.map { tag -> tag.source }
-                    snapshot.put(row.str("ID"), JSONArray((texts + sources).distinct()))
-                }
-                snapshot
-            }
-            search(session, tags, failures)
-        }
+        val result = if (rows != null) {
+            decode(index.search(session, rows, this))
+        } else withContext(Dispatchers.Default) { search(session) }
         check(session == app.viewedSession && (!readTags || index === app.plugins.tagIndex)) {
             "会话或插件已变更，请重新搜索"
         }
         return result
     }
 
-    fun search(session: String) = search(session, null, 0)
+    fun search(session: String): TextResults {
+        val args = json("Term" to term, "Scope" to scope, "CaseSensitive" to caseSensitive, "Regex" to regex)
+        return decode(Bridge.invoke("search", "Session" to session, "Search" to args))
+    }
 
-    private fun search(session: String, tags: Json?, failures: Int): TextResults {
-        val args = json(
-            "Term" to term,
-            "Scope" to scope,
-            "CaseSensitive" to caseSensitive,
-            "Regex" to regex,
-            "Tags" to tags,
-        )
-        val reply = Bridge.invoke("search", "Session" to session, "Search" to args)
+    private fun decode(reply: Json): TextResults {
         val hits = reply.getJSONArray("Matches").objects().associate {
             it.str("ID") to TextHit(
                 it.str("Area"), it.str("Before"), it.str("Match"), it.str("After"), it.optInt("Tab"),
@@ -97,7 +73,7 @@ data class TextQuery(
         }
         val ids = if (negative) reply.optJSONArray("Unmatched").strings() else hits.keys
         return TextResults(this, if (negative) emptyMap() else hits, reply.optInt("Count"), reply.optInt("Partial"),
-            ids, tagFailures = failures)
+            ids, tagFailures = reply.optInt("TagFailures"))
     }
 }
 

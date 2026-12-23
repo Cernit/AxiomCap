@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
   <script src="/messages.js" defer></script>
+  <script src="/extensions.js" defer></script>
 </head>
 <body>
 <header><div class="bar">
@@ -119,8 +120,38 @@
     <div class="results">
       <div id="coverage" role="status"></div>
       <button id="unpin" hidden></button>
+      <button id="openExtensions" hidden disabled>扩展分析</button>
       <button id="analyze" disabled>分析全部命中</button>
     </div>
+    <section id="extensions" hidden aria-labelledby="extTitle">
+      <div class="heading">
+        <h2 id="extTitle">扩展分析</h2>
+        <select id="extKind" aria-label="分析类型"></select>
+        <button id="extClose">收起</button>
+      </div>
+      <form id="extForm" class="controls">
+        <label data-ext="messages">协议<select id="extProtocol">
+          <option value="">全部</option><option>WebSocket</option><option>MQTT</option>
+        </select></label>
+        <label data-ext="messages">方向<select id="extDirection">
+          <option value="">双向</option><option value="out">发送</option><option value="in">接收</option>
+        </select></label>
+        <label data-ext="messages">消息类型<input id="extType" placeholder="如 PUBLISH"></label>
+        <label data-ext="messages" class="check"><input type="checkbox" id="extOldest">最早在前</label>
+        <label data-ext="tags">标签状态<select id="extTagged">
+          <option value="">全部</option><option value="true">有标签</option><option value="false">无标签</option>
+        </select></label>
+        <label data-ext="tags messages" class="session"><span id="extScope"></span><input id="extTerm" maxlength="256"></label>
+        <label data-ext="tags messages" class="check"><input type="checkbox" id="extCase">区分大小写</label>
+        <label data-ext="tags messages" class="check"><input type="checkbox" id="extRegex">正则</label>
+        <label data-ext="tags" class="check"><input type="checkbox" id="extNegative">排除命中</label>
+        <button id="extRun" class="primary">分析全部命中</button>
+      </form>
+      <p class="note" id="extHint"></p>
+      <div id="extStatus" role="status"></div>
+      <div id="extOutput"></div>
+      <footer><span id="extCount"></span><button id="extFirst">回到首页</button><button id="extNext">下一页</button></footer>
+    </section>
     <section id="analysis" hidden>
       <div class="heading"><h2>筛选统计</h2><button id="closeAnalysis">收起</button></div>
       <p id="progress" role="status"></p>

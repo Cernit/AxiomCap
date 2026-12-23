@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AxiomCap 回环只读接口
-  version: 1.3.0
+  version: 1.4.0
   description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 JSON 对象，请求体最多 4096 字节。
 security:
   - grant: []
@@ -65,8 +65,8 @@ paths:
                   detailFields:
                     type: array
                     uniqueItems: true
-                    description: 单独授权原文与差异。url 对应完整网址与查询，headers 包括 Cookie 和尾部字段，bodies 包括表单和原始字节。默认空数组。
-                    items: {type: string, enum: [url, headers, bodies]}
+                    description: 单独授权原文与差异。url 对应完整网址与查询，headers 包括 Cookie 和尾部字段，bodies 包括表单和原始字节。messages、checks、tags 分别允许读取消息预览、已有检查与运行标签插件读取结果。默认空数组。
+                    items: {type: string, enum: [url, headers, bodies, messages, checks, tags]}
         default: {$ref: '#/components/responses/Failure'}
   /v1/capture_status:
     post:
@@ -308,6 +308,137 @@ paths:
                       notices: {type: array, items: {type: string}}
                       fields: {type: array, maxItems: 80, items: {$ref: '#/components/schemas/Difference'}}
         default: {$ref: '#/components/responses/Failure'}
+  /v1/records_messages:
+    post:
+      operationId: records_messages
+      summary: 按时间分页读取 WebSocket 和 MQTT 主题及消息预览
+      description: 需要 detailFields 中的 messages。filter 另外遵守 records_list 的查询授权。游标只能使用一次，除 cursor 外保持其他参数不变。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              allOf:
+                - {$ref: '#/components/schemas/PageRequest'}
+              required: [sessionId, source, version]
+              unevaluatedProperties: false
+              properties:
+                sessionId: {$ref: '#/components/schemas/ID'}
+                source: {$ref: '#/components/schemas/Source'}
+                version: {type: string, minLength: 1}
+                filter: {$ref: '#/components/schemas/RecordFilter'}
+                term: {type: string, maxLength: 256}
+                regex: {type: boolean}
+                caseSensitive: {type: boolean}
+                direction: {enum: [in, out]}
+                protocol: {enum: [WebSocket, MQTT]}
+                kind: {type: string}
+                oldest: {type: boolean}
+      responses:
+        '200':
+          description: 扫描中只返回进度和 nextCursor。最终统计随各页重复，不能累加。只要有 nextCursor 即可继续。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ScanCoverage'}
+                type: object
+                anyOf:
+                  - required: [nextCursor]
+                  - required: [messages]
+                properties:
+                  messages: {$ref: '#/components/schemas/StreamReport'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/records_checks:
+    post:
+      operationId: records_checks
+      summary: 按插件、版本、规则和目标汇总已有检查，不触发重新检查
+      description: 需要 detailFields 中的 checks。filter 另外遵守 records_list 的查询授权。游标只能使用一次，除 cursor 外保持其他参数不变。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              allOf:
+                - {$ref: '#/components/schemas/PageRequest'}
+              required: [sessionId, source, version]
+              unevaluatedProperties: false
+              properties:
+                sessionId: {$ref: '#/components/schemas/ID'}
+                source: {$ref: '#/components/schemas/Source'}
+                version: {type: string, minLength: 1}
+                filter: {$ref: '#/components/schemas/RecordFilter'}
+      responses:
+        '200':
+          description: 扫描中只返回进度和 nextCursor。最终统计随各页重复，不能累加。只要有 nextCursor 即可继续。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ScanCoverage'}
+                type: object
+                anyOf:
+                  - required: [nextCursor]
+                  - required: [checks]
+                properties:
+                  checks: {$ref: '#/components/schemas/CheckReport'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/records_tags:
+    post:
+      operationId: records_tags
+      summary: 对列表全部命中运行已启用的标签插件，按标签筛选并统计
+      description: 需要 detailFields 中的 tags。filter 另外遵守 records_list 的查询授权。游标只能使用一次，除 cursor 外保持其他参数不变。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              allOf:
+                - {$ref: '#/components/schemas/PageRequest'}
+              required: [sessionId, source, version]
+              unevaluatedProperties: false
+              properties:
+                sessionId: {$ref: '#/components/schemas/ID'}
+                source: {$ref: '#/components/schemas/Source'}
+                version: {type: string, minLength: 1}
+                filter: {$ref: '#/components/schemas/RecordFilter'}
+                term: {type: string, maxLength: 256}
+                regex: {type: boolean}
+                caseSensitive: {type: boolean}
+                negative: {type: boolean, description: 只保留已完成且未命中 term 的记录}
+                tags:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    tagged: {type: boolean, default: false}
+                    keys:
+                      type: array
+                      description: 非空时匹配任意一对并忽略 tagged
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: [pluginId, text]
+                        properties:
+                          pluginId: {type: string, minLength: 1}
+                          text: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: 扫描中只返回进度和 nextCursor。最终统计随各页重复，不能累加。只要有 nextCursor 即可继续。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ScanCoverage'}
+                type: object
+                anyOf:
+                  - required: [nextCursor]
+                  - required: [tags]
+                properties:
+                  tags: {$ref: '#/components/schemas/TagReport'}
+        default: {$ref: '#/components/responses/Failure'}
 components:
   securitySchemes:
     grant: {type: http, scheme: bearer}
@@ -525,12 +656,9 @@ components:
         changed: {type: boolean, description: 按完整的已保留字段比较，不能从截短值重新推断}
         truncated: {type: boolean, default: false}
 
-    AnalysisPage:
+    ScanCoverage:
       type: object
       required: [instanceId, sessionId, source, version, total, scanned, matched, scanComplete, incomplete, unreadable, unknownFailures, partialRecords]
-      oneOf:
-        - required: [nextCursor]
-        - required: [report]
       properties:
         instanceId: {$ref: '#/components/schemas/ID'}
         sessionId: {$ref: '#/components/schemas/ID'}
@@ -548,7 +676,119 @@ components:
         recordingMissed: {type: integer}
         bodyMisses: {type: integer}
         nextCursor: {type: string}
+    AnalysisPage:
+      type: object
+      allOf:
+        - {$ref: '#/components/schemas/ScanCoverage'}
+      oneOf:
+        - required: [nextCursor]
+        - required: [report]
+      properties:
         report: {$ref: '#/components/schemas/AnalysisReport'}
+    ExtensionExamples:
+      type: object
+      required: [count]
+      properties:
+        count: {type: integer, minimum: 0}
+        ids: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/ID'}}
+    StreamReport:
+      type: object
+      additionalProperties: false
+      required: [connections, total, retained, count, truncated, items]
+      properties:
+        connections: {type: integer}
+        total: {type: integer, description: 对应协议的消息累计数，含已淘汰}
+        retained: {type: integer}
+        count: {type: integer, description: 保留消息中符合方向、类型和搜索条件的数量}
+        truncated: {type: boolean}
+        items:
+          type: array
+          maxItems: 80
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, index, atMs, size, protocol, kind, outgoing, partial, preview]
+            properties:
+              id: {$ref: '#/components/schemas/ID'}
+              index: {type: integer, minimum: 1, description: 原始连接内序号}
+              atMs: {type: integer, format: int64}
+              size: {type: integer, format: int64}
+              protocol: {type: string}
+              kind: {type: string}
+              outgoing: {type: boolean}
+              partial: {type: boolean}
+              topic: {type: string}
+              preview: {type: string}
+    TagReport:
+      type: object
+      additionalProperties: false
+      required: [tagged, untagged, failed, unscanned, selected, groups, truncated, counts]
+      description: 前四项基于全部列表命中。failed 和 tagged 可重叠。selected 与 counts 还应用标签条件。
+      properties:
+        tagged: {$ref: '#/components/schemas/ExtensionExamples'}
+        untagged: {$ref: '#/components/schemas/ExtensionExamples'}
+        failed: {$ref: '#/components/schemas/ExtensionExamples'}
+        unscanned: {$ref: '#/components/schemas/ExtensionExamples'}
+        selected: {$ref: '#/components/schemas/ExtensionExamples'}
+        groups: {type: integer}
+        truncated: {type: boolean}
+        counts:
+          type: array
+          maxItems: 80
+          items:
+            type: object
+            allOf:
+              - {$ref: '#/components/schemas/ExtensionExamples'}
+            required: [pluginId, text, source]
+            unevaluatedProperties: false
+            properties:
+              pluginId: {type: string}
+              text: {type: string}
+              source: {type: string}
+              color: {type: string}
+    CheckReport:
+      type: object
+      additionalProperties: false
+      required: [checked, clean, pending, unscanned, failed, incomplete, limited, skipped, flagged, high, findings, groups, truncated, items]
+      properties:
+        checked: {type: integer}
+        clean: {type: integer, description: 已完成且无发现}
+        pending: {type: integer}
+        unscanned: {type: integer}
+        failed: {type: integer}
+        incomplete: {type: integer, description: 失败、跳过、取消或部分完成的记录数}
+        limited: {type: integer}
+        skipped: {type: integer}
+        flagged: {type: integer}
+        high: {type: integer}
+        findings: {type: integer}
+        groups: {type: integer}
+        truncated: {type: boolean}
+        items:
+          type: array
+          maxItems: 80
+          items:
+            type: object
+            allOf:
+              - {$ref: '#/components/schemas/ExtensionExamples'}
+            required: [issue]
+            unevaluatedProperties: false
+            properties:
+              issue:
+                type: object
+                additionalProperties: false
+                required: [id, title, severity, confidence, location, evidence, advice, plugin, name, version]
+                properties:
+                  id: {type: string}
+                  title: {type: string}
+                  severity: {type: string}
+                  confidence: {type: string}
+                  location: {type: string}
+                  evidence: {type: string}
+                  advice: {type: string}
+                  plugin: {type: string}
+                  name: {type: string}
+                  version: {type: string}
     AnalysisReport:
       type: object
       additionalProperties: false

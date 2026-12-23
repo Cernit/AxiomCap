@@ -131,6 +131,7 @@ type trafficCounters struct {
 type Engine struct {
 	schemas        protoLibrary
 	plugins        pluginHost
+	tagJobs        tagJobs
 	passive        passiveQueue
 	moments        map[string][]moment
 	recordings     map[string]*recorder
@@ -167,7 +168,7 @@ type Engine struct {
 
 func newEngine() *Engine {
 	return &Engine{
-		moments: make(map[string][]moment), cfg: Config{Mode: "off"}, rows: map[string]Exchange{},
+		tagJobs: tagJobs{gate: make(chan struct{}, 1)}, moments: make(map[string][]moment), cfg: Config{Mode: "off"}, rows: map[string]Exchange{},
 		pending: map[string]waiting{}, timeout: 60 * time.Second, rev: 1,
 		reads: readState{instance: uid(), slots: make(chan struct{}, 2), buffers: make(chan []query.Row, 2)},
 	}
@@ -550,6 +551,7 @@ func (e *Engine) trimLocked() {
 		x := e.rows[id]
 		e.used -= x.weight()
 		delete(e.rows, id)
+		e.plugins.dropTags(id)
 		e.pruneMomentsLocked(x.Session)
 		e.dropped++
 	}
@@ -572,7 +574,7 @@ func (e *Engine) snapshotFor(rev int64, android bool) any {
 	}
 	var view querySnapshot
 	if android {
-		view = querySnapshot{e.rev, make([]query.Row, len(e.order))}
+		view = querySnapshot{revision: e.rev, rows: make([]query.Row, len(e.order)), extensions: make(map[string]extensionRow, len(e.order))}
 	}
 	// Every revision carries current IDs in display order, so clients can drop
 	// evictions/deletions without retaining a change log or re-parsing all rows.
@@ -583,6 +585,7 @@ func (e *Engine) snapshotFor(rev int64, android bool) any {
 		order = append(order, x.ID)
 		if android {
 			x.fillQueryRow(&view.rows[i])
+			view.extensions[x.ID] = extensionRow{x.changedAt, x.Scan, x.Findings}
 			x.DeliveredCode = view.rows[i].DeliveredCode
 		}
 		if rev == 0 || x.changedAt > rev {

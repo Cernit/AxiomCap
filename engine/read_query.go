@@ -32,7 +32,7 @@ func (c readClient) authorizeFilter(f recordFilter) error {
 		}
 	}
 	if f.Tags != nil || f.Text != nil && f.Text.Scope == "tags" {
-		// Plugin results are only available on a local, versioned snapshot.
+		// Remote tags require a separate grant and the records_tags operation.
 		return errReadScope
 	}
 	if (f.Target != "" || f.Host != "" || f.Mime != "" || f.Site != nil || f.Scope != nil || f.HideStatic ||

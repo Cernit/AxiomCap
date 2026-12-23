@@ -174,6 +174,12 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).listSessions)
 	case "records_list":
 		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).listRecords)
+	case "records_messages":
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).readMessages)
+	case "records_tags":
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).readTags)
+	case "records_checks":
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).readChecks)
 	case "records_analyze":
 		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).analyzeRecords)
 	case "records_inspect":
@@ -184,6 +190,23 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return localRead(cmd.Read, maxLocalQuery, inspectSnapshot)
 	case "snapshot_compare":
 		return localRead(cmd.Read, maxLocalQuery, compareSnapshot)
+	case "cancel_tags":
+		e.tagJobs.cancel(cmd.Token)
+		return nil, nil
+	case "snapshot_tags":
+		var q snapshotTagQuery
+		if cmd.Token == "" || !decodeBounded(cmd.Read, &q, maxLocalQuery) {
+			return nil, errReadInvalid
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		var result snapshotTagResult
+		err := e.tagJobs.run(ctx, cmd.Token, func(ctx context.Context) error {
+			var err error
+			result, err = e.snapshotTags(ctx, q)
+			return err
+		})
+		return result, err
 	case "snapshot_analyze":
 		return localRead(cmd.Read, maxLocalQuery, e.analyzeSnapshot)
 	case "query_presets":
@@ -439,7 +462,16 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		}
 		return map[string]any{"Moments": saved.Moments}, nil
 	case "snapshot":
-		return e.snapshotFor(cmd.Rev, cmd.Action == "query"), nil
+		result := e.snapshotFor(cmd.Rev, cmd.Action == "query")
+		if cmd.Action == "query" {
+			if v := e.plugins.currentTags(); int64(v) != cmd.Since {
+				if result == nil {
+					result = map[string]any{}
+				}
+				result.(map[string]any)["TagVersion"] = v
+			}
+		}
+		return result, nil
 	case "guardHits":
 		return e.guardSnapshot(cmd.Rev), nil
 	case "detail":
@@ -552,6 +584,7 @@ func (e *Engine) removeRowsLocked(session string) error {
 			}
 			e.used -= x.weight()
 			delete(e.rows, id)
+			e.plugins.dropTags(id)
 		} else {
 			keep = append(keep, id)
 		}

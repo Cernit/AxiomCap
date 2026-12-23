@@ -55,6 +55,14 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 				}
 			}
 			io.WriteString(w, `{"report":{"latency":{"p95Ms":910}}}`)
+		case "/v1/records_messages", "/v1/records_checks", "/v1/records_tags":
+			if !strings.Contains(string(body), `"version":"v"`) || !strings.Contains(string(body), `"scope":[]`) {
+				t.Errorf("lost scope: %s", body)
+			}
+			if r.URL.Path == "/v1/records_tags" && (!strings.Contains(string(body), `"tagged":false`) || !strings.Contains(string(body), `"negative":true`)) {
+				t.Errorf("lost exclusion: %s", body)
+			}
+			io.WriteString(w, `{"scanComplete":true}`)
 		case "/v1/records_get":
 			w.WriteHeader(401)
 			io.WriteString(w, `{"error":"unauthorized","debug":"private-credential"}`)
@@ -93,7 +101,7 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	}
 	defer c.Close()
 	list, err := c.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 9 {
+	if err != nil || len(list.Tools) != 12 {
 		t.Fatal(err)
 	}
 	call := func(name, args, want string, failed bool) {
@@ -119,6 +127,13 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","ref":null}`, "validating", true)
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","filter":{"scope":null}}`, "validating", true)
 	call("pair", "{}", "012345", false)
+	const ext = `"sessionId":"s","source":"closedHistory","version":"v","filter":{"scope":[]}`
+	call("records_messages", `{`+ext+`,"direction":"in","protocol":"MQTT","term":"x"}`, "scanComplete", false)
+	call("records_checks", `{`+ext+`}`, "scanComplete", false)
+	call("records_tags", `{`+ext+`,"tags":{"tagged":false},"term":"x","negative":true}`, "scanComplete", false)
+	call("records_tags", `{`+ext+`,"tags":null}`, "validating", true)
+	call("records_messages", `{`+ext+`,"direction":"send"}`, "validating", true)
+	call("records_checks", `{`+ext+`,"recheck":true}`, "validating", true)
 	const left = `{"instanceId":"i","sessionId":"s","recordId":"a"}`
 	const right = `{"instanceId":"i","sessionId":"s","recordId":"b"}`
 	const opts = `"direction":"response","source":"closedHistory","part":"body","version":"v","limit":2,"cursor":"more"`

@@ -40,6 +40,10 @@ internal class SnapshotAnalysis(
         }
     }
 
+    fun checks(summaryOnly: Boolean = false) = read(if (summaryOnly) "checkCounts" else "checks")?.getJSONObject("checks")
+
+    fun tags(version: Long) = read("tags", "tagVersion" to version)?.getJSONObject("tags")
+
     private fun JSONArray?.records() = if (this == null) emptyList() else List(length()) { byId.getValue(getString(it)) }
 
     private fun Json.route(): Route {

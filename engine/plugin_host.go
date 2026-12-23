@@ -18,6 +18,8 @@ import (
 // nor JS execution runs under the lock used by the proxy to select hooks.
 type pluginHost struct {
 	writer           sync.Mutex
+	tagVersion       uint64
+	tags             map[string]cachedTags
 	mu               sync.RWMutex
 	dir              string
 	list             []*installedPlugin
@@ -79,6 +81,9 @@ func (h *pluginHost) resetSession(id string, c Config) {
 		}
 	}
 	for _, p := range h.list {
+		if p.saved.Enabled && p.pkg.Manifest.allows("session.storage") && len(p.pkg.Manifest.Contributes["annotations"]) > 0 {
+			h.invalidateTagsLocked()
+		}
 		p.mem.session = nil
 		p.mem.sequence = 0
 		p.mem.revision++
@@ -133,7 +138,7 @@ func (h *pluginHost) snapshot() map[string]any {
 		}
 		items = append(items, item)
 	}
-	return map[string]any{"Items": items}
+	return map[string]any{"Items": items, "TagVersion": h.tagVersion}
 }
 
 func (h *pluginHost) find(id string) (*installedPlugin, int) {
@@ -207,6 +212,9 @@ func (h *pluginHost) open(dir string) error {
 		list = append(list, item)
 	}
 	h.mu.Lock()
+	if !slices.Equal(tagPlugins(h.list), tagPlugins(list)) {
+		h.invalidateTagsLocked()
+	}
 	h.list = list
 	h.mu.Unlock()
 	return nil
@@ -253,6 +261,9 @@ func (h *pluginHost) publish(next []*installedPlugin) error {
 	h.mu.Lock()
 	old := h.list
 	h.list = next
+	if !slices.Equal(tagPlugins(old), tagPlugins(next)) {
+		h.invalidateTagsLocked()
+	}
 	// Settings, replacement, rollback and removal invalidate both grants.
 	if h.network != nil && !slices.Contains(next, h.network.plugin) {
 		h.network = nil

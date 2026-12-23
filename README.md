@@ -23,3 +23,5 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 [统计和关联](docs/design/CORE-ANALYSIS.md)说明如何核对商城样例的 P50、P95、站点与路由统计，以及从 503 找到后续同目标请求。
 
 [详情与对比](docs/design/CORE-COMPARE.md)演示如何核对两个报文版本、JSON 字段和字节差异。网页与 MCP 读取网址、头字段或正文前，各自需要在手机上获得相应授权。
+
+[扩展分析](docs/design/CORE-EXTENSIONS.md)说明如何分页查看长连接消息、汇总被动检查结果，并用商城样例核对插件标签、无标签和扫描失败的区别。

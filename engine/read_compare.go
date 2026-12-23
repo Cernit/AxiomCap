@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"slices"
 	"strconv"
 
 	"dev.axiomcap/engine/internal/inspect"
@@ -10,8 +9,6 @@ import (
 
 // Search grants are intentionally insufficient to return any captured
 // content, including names, byte offsets, snippets and difference counts.
-var detailFields = []string{"url", "headers", "bodies"}
-
 type messageQueryOptions struct {
 	pageRequest
 	Source    string `json:"source"`
@@ -92,7 +89,7 @@ func (c readClient) authorizeMessage(q messageQueryOptions, comparison bool) err
 	default:
 		return errReadInvalid
 	}
-	if !c.local && !slices.Contains(c.detailFields, field) {
+	if !c.canRead(field) {
 		return errReadForbidden
 	}
 	return nil

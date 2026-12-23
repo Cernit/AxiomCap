@@ -185,6 +185,84 @@ internal class CoreReader(private val store: RecordingStore) {
                 examples(it.getJSONObject("laterSameTarget")), examples(it.getJSONObject("replays"))) })
     }
 
+    data class ExtensionPage<T>(
+        val total: Int, val scanned: Int, val matched: Int, val scanComplete: Boolean, val incomplete: Boolean,
+        val nextCursor: String?, val report: T?, val unreadable: Int, val partialRecords: Int, val truncated: Boolean,
+    )
+    data class StreamItem(
+        val ref: Ref, val index: Int, val atMs: Long, val size: Long, val kind: String, val protocol: String,
+        val topic: String, val preview: String, val outgoing: Boolean, val partial: Boolean,
+    )
+    data class Streams(val connections: Int, val total: Int, val retained: Int, val count: Int, val items: List<StreamItem>)
+    data class CheckGroup(val issue: Json, val examples: Examples)
+    data class Checks(
+        val checked: Int, val clean: Int, val failed: Int, val pending: Int, val unscanned: Int, val incomplete: Int,
+        val flagged: Int, val high: Int, val findings: Int, val limited: Int, val skipped: Int, val groups: List<CheckGroup>,
+    )
+    data class Tags(
+        val tagged: Examples, val untagged: Examples, val failed: Examples, val unscanned: Examples,
+        val selected: Examples, val counts: List<Pair<PluginTag, Examples>>,
+    )
+
+    // Caller supplies the exact list query and source version. Keep a missing
+    // report distinct from an empty final page during a multi-step scan.
+    data class ExtensionRequest(
+        val sessionId: String, val source: Source, val version: String, val criteria: RecordFilter = RecordFilter(),
+        val category: Int = 0, val scope: TargetScope = TargetScope(), val nowMs: Long = 0L,
+        val text: TextQuery? = null, val inline: Boolean = false, val limit: Int = 0, val cursor: String? = null,
+    )
+
+    private suspend fun <T> extension(
+        q: ExtensionRequest, kind: String, args: Json, decode: (Json, (String) -> Ref) -> T,
+    ): ExtensionPage<T> {
+        args.put("sessionId", q.sessionId).put("source", q.source.wire).put("version", q.version)
+            .put("limit", q.limit).put("cursor", q.cursor)
+            .put("filter", conditions(q.criteria, q.category, q.scope, q.nowMs, q.text, q.inline))
+        return read("records_$kind", args) { page ->
+            check(page.getString("sessionId") == q.sessionId && page.getString("version") == q.version &&
+                page.getString("source") == q.source.wire)
+            val instance = page.getString("instanceId")
+            ExtensionPage(page.getInt("total"), page.getInt("scanned"), page.getInt("matched"),
+                page.getBoolean("scanComplete"), page.getBoolean("incomplete"), page.str("nextCursor").ifEmpty { null },
+                page.optJSONObject(kind)?.let { result -> decode(result) { Ref(instance, q.sessionId, it) } },
+                page.getInt("unreadable"), page.getInt("partialRecords"), page.optJSONObject(kind)?.optBoolean("truncated") == true)
+        }
+    }
+
+    suspend fun messages(q: ExtensionRequest, filter: MessageFilter = MessageFilter()) =
+        extension(q, "messages", json("term" to filter.term, "protocol" to filter.protocolName, "kind" to filter.kind,
+            "direction" to filter.direction, "regex" to filter.regex, "caseSensitive" to filter.sensitive,
+            "oldest" to filter.oldest)) { r, ref ->
+            Streams(r.getInt("connections"), r.getInt("total"), r.getInt("retained"), r.getInt("count"),
+                r.getJSONArray("items").objects().map {
+                    StreamItem(ref(it.getString("id")), it.getInt("index"), it.getLong("atMs"), it.getLong("size"),
+                        it.getString("kind"), it.getString("protocol"), it.str("topic"), it.getString("preview"),
+                        it.getBoolean("outgoing"), it.getBoolean("partial"))
+                })
+        }
+
+    private fun Json.examples(ref: (String) -> Ref) = Examples(getInt("count"), optJSONArray("ids").pluginStrings().map(ref))
+
+    suspend fun checks(q: ExtensionRequest) = extension(q, "checks", json()) { r, ref ->
+        Checks(r.getInt("checked"), r.getInt("clean"), r.getInt("failed"), r.getInt("pending"),
+            r.getInt("unscanned"), r.getInt("incomplete"), r.getInt("flagged"), r.getInt("high"), r.getInt("findings"),
+            r.getInt("limited"), r.getInt("skipped"),
+            r.getJSONArray("items").objects().map { CheckGroup(it.getJSONObject("issue"), it.examples(ref)) })
+    }
+
+    suspend fun tags(q: ExtensionRequest, filter: TagFilter? = null, search: TextQuery? = null): ExtensionPage<Tags> {
+        require(search == null || search.scope == "tags")
+        val args = json("term" to search?.term, "regex" to search?.regex, "caseSensitive" to search?.caseSensitive,
+            "negative" to search?.negative, "tags" to filter?.let {
+                json("tagged" to it.tagged, "keys" to org.json.JSONArray(it.keys.map { key -> key.condition() }))
+            })
+        return extension(q, "tags", args) { r, ref ->
+            fun group(key: String) = r.getJSONObject(key).examples(ref)
+            Tags(group("tagged"), group("untagged"), group("failed"), group("unscanned"), group("selected"),
+                r.getJSONArray("counts").objects().map { it.pluginTag() to it.examples(ref) })
+        }
+    }
+
     private fun Ref.wire() = json("instanceId" to instanceId, "sessionId" to sessionId, "recordId" to recordId)
 
     suspend fun record(ref: Ref, source: Source, version: String? = null): Detail {

@@ -111,7 +111,7 @@ func TestPointInTimeSearchAndTags(t *testing.T) {
 		{Session: "demo", ID: "c", Method: "POST"}, {Session: "demo", ID: "d", Method: "POST"}}
 	key := TagKey{"catalog", "标签"}
 	input := Results{Tags: map[string]RowTags{
-		"a": {Labels: []Tag{{key, "供应商"}}}, "b": {}, "c": {Failed: true},
+		"a": {Labels: []Tag{{TagKey: key, Source: "供应商"}}}, "b": {}, "c": {Failed: true},
 	}}
 	selected(t, rows, Filter{Tags: &TagFilter{Tagged: false}}, input, 1)
 	selected(t, rows, Filter{Tags: &TagFilter{Tagged: true}}, input, 0)

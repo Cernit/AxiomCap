@@ -138,6 +138,7 @@ type TagKey struct {
 type Tag struct {
 	TagKey
 	Source string `json:"source"`
+	Color  string `json:"color,omitempty"`
 }
 
 type RowTags struct {
@@ -290,7 +291,7 @@ func Compile(f Filter, results Results) (*Plan, error) {
 
 func (f Filter) NeedsOutcome() bool { return f.IsFailure != nil || f.Category == "failures" }
 
-func (p *Plan) matchesTags(tags RowTags, scanned bool) bool {
+func (p *Plan) MatchesTags(tags RowTags, scanned bool) bool {
 	if !scanned {
 		return false
 	}
@@ -372,7 +373,7 @@ func (p *Plan) Match(r *Row, outcome Outcome, search func(*TextQuery) bool) bool
 	}
 	if f.Tags != nil {
 		tags, ok := p.tags[r.ID]
-		if !p.matchesTags(tags, ok) {
+		if !p.MatchesTags(tags, ok) {
 			return false
 		}
 	}
@@ -442,16 +443,20 @@ func (f Filter) Key(r *Row) Key {
 // order. Equal durations or sizes preserve newest-first order.
 func (f Filter) Sort(hits []uint32, keys []Key) {
 	slices.SortFunc(hits, func(a, b uint32) int {
-		x, y := keys[a], keys[b]
-		if n := cmp.Compare(y.Value, x.Value); n != 0 {
-			return n
-		}
-		n := cmp.Or(cmp.Compare(y.At, x.At), cmp.Compare(b, a))
-		if f.Order == "oldest" {
-			return -n
-		}
-		return n
+		return keys[a].Compare(keys[b], a, b, f.Order == "oldest")
 	})
+}
+
+// Compare also ranks bounded samples while their source is still streaming.
+func (x Key) Compare(y Key, a, b uint32, oldest bool) int {
+	if n := cmp.Compare(y.Value, x.Value); n != 0 {
+		return n
+	}
+	n := cmp.Or(cmp.Compare(y.At, x.At), cmp.Compare(b, a))
+	if oldest {
+		return -n
+	}
+	return n
 }
 
 // Selection refers to positions in one immutable, first-observation-ordered

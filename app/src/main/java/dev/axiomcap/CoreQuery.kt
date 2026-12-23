@@ -10,7 +10,7 @@ private val contents = listOf("", "replayable", "partial", "encrypted", "modifie
 internal fun ScopeRule.condition() = json("address" to address, "excluded" to excluded,
     "subdomains" to subdomains, "exact" to exact, "enabled" to enabled)
 
-private fun TagKey.condition() = json("pluginId" to pluginId, "text" to text)
+internal fun TagKey.condition() = json("pluginId" to pluginId, "text" to text)
 
 internal fun TextQuery.condition() = json("term" to term, "scope" to scope, "caseSensitive" to caseSensitive,
     "regex" to regex, "negative" to negative)
@@ -39,9 +39,10 @@ internal class SnapshotSelector(
         revision: Long, session: String, rows: List<Json>, criteria: RecordFilter, category: Int,
         scope: TargetScope, nowMs: Long, inlineHits: Set<String> = emptySet(),
         indexed: Map<Json, RowTags> = emptyMap(), subset: Boolean = false, preserveOrder: Boolean = false,
+        tagVersion: Long? = null,
     ): List<Json> {
         val byId = rows.associateBy { it.getString("ID") }
-        val labels = if (criteria.usesTags && indexed.isNotEmpty()) json().also { tags ->
+        val labels = if (tagVersion == null && criteria.usesTags && indexed.isNotEmpty()) json().also { tags ->
             for ((id, row) in byId) {
                 val entry = indexed[row] ?: continue
                 tags.put(id, json("failed" to entry.failed, "labels" to JSONArray(entry.labels.map {
@@ -56,7 +57,10 @@ internal class SnapshotSelector(
             "tags" to labels,
         )
         val reply = invoke(json("revision" to revision, "sessionId" to session,
-            "filter" to criteria.conditions(category, scope, nowMs), "results" to results))
+            "filter" to criteria.conditions(category, scope, nowMs), "results" to results,
+            "tagVersion" to tagVersion, "tagIds" to tagVersion?.let {
+                JSONArray(rows.filter { it in indexed }.map { it.str("ID") })
+            }))
         val ids = reply.getJSONArray("ids")
         check(reply.getLong("revision") == revision && ids.length() == reply.getInt("matched"))
         if (preserveOrder) {

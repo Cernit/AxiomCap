@@ -41,6 +41,8 @@ func (p *pluginPackage) invoke(ctx context.Context, in pluginInput, offline bool
 	var out pluginOutput
 	if offline {
 		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
 		case pluginSlots <- struct{}{}:
 			defer func() { <-pluginSlots }()
 		case <-time.After(time.Second):
@@ -196,6 +198,9 @@ func (b pluginBinding) commit(out pluginOutput, session string, revision uint64)
 			return errPluginChanged
 		}
 		p.mem.revision++
+		if len(p.pkg.Manifest.Contributes["annotations"]) > 0 {
+			h.invalidateTagsLocked()
+		}
 		p.mem.session = out.Session
 	}
 	return nil
@@ -402,7 +407,7 @@ func pluginResult(kind string, raw json.RawMessage) (any, error) {
 		if empty {
 			return struct{}{}, nil
 		}
-		var tag struct{ Text, Color string }
+		var tag annotationLabel
 		if json.Unmarshal(raw, &tag) != nil || tag.Text == "" || !safeLabel(tag.Text, 48) ||
 			!slices.Contains([]string{"", "green", "blue", "red", "orange", "gold", "gray"}, tag.Color) {
 			return nil, invalid

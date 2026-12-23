@@ -168,3 +168,21 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--blue); m
   #messageRows .field-name { grid-column: 1 / -1; padding-bottom: 4px }
   #messageRows code { font-size: 12px }
 }
+
+#extensions { padding: 16px 18px 0; margin-bottom: 18px; overflow-wrap: anywhere }
+#extensions .heading { margin-bottom: 12px }
+#extKind { width: auto; flex: 0 1 170px }
+#extClose { margin-left: auto }
+#extForm { padding: 0 0 12px }
+#extStatus { font-size: 14px; color: var(--muted); margin-bottom: 8px }
+#extOutput { max-height: 56vh; overflow: auto }
+.extRow { border-top: 1px solid var(--line); padding: 12px 0; font-size: 14px }
+.extRow > div:first-of-type { white-space: pre-wrap; color: var(--muted) }
+#extCount { margin-right: auto }
+#extensions footer { padding-inline: 0 }
+@media (max-width: 540px) {
+  #extensions { padding-inline: 12px }
+  #extKind { flex: 1 1 110px }
+  #extForm { gap: 10px }
+  #extForm .session, #extRun { flex: 1 1 100% }
+}

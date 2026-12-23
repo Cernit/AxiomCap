@@ -11,11 +11,18 @@ import (
 // A capture may move on while Kotlin merges a delta. Never apply the query
 // to newer data, re-fetch full rows, or retain a second set of bodies.
 type querySnapshot struct {
-	revision int64
-	rows     []query.Row // first insertion order, across the bounded working set
+	revision   int64
+	extensions map[string]extensionRow
+	rows       []query.Row // first insertion order, across the bounded working set
 }
 
+type extensionRow struct {
+	revision int64
+	scan     string
+	findings []finding
+}
 type androidSummary struct {
+	RowVersion int64
 	Summary
 	ProtocolTags                           []string
 	IsHTTP, IsFailure, EncryptedConnection bool
@@ -35,16 +42,37 @@ func (s querySnapshot) project(changes []Summary, order []string) []androidSumma
 	for i, x := range changes {
 		row := query.Row{Source: x.Source, Method: x.Method, Code: x.Code, DeliveredCode: x.DeliveredCode,
 			GRPCStatus: x.GRPCStatus, Application: x.Application, Protocol: x.Protocol, State: x.State}
-		out[i] = androidSummary{x, row.Protocols(), row.HTTP(), row.Outcome().IsFailure, row.Encrypted()}
+		out[i] = androidSummary{s.extensions[x.ID].revision, x, row.Protocols(), row.HTTP(), row.Outcome().IsFailure, row.Encrypted()}
 	}
 	return out
 }
 
 type snapshotQuery struct {
-	Revision  int64         `json:"revision"`
-	SessionID string        `json:"sessionId"`
-	Filter    query.Filter  `json:"filter"`
-	Results   query.Results `json:"results"`
+	TagVersion *uint64       `json:"tagVersion,omitempty"`
+	TagIDs     []string      `json:"tagIds,omitempty"`
+	Revision   int64         `json:"revision"`
+	SessionID  string        `json:"sessionId"`
+	Filter     query.Filter  `json:"filter"`
+	Results    query.Results `json:"results"`
+}
+
+// Only consult entries that Android has already received. A background
+// scan must not change a frozen selection before its labels are published.
+func (e *Engine) snapshotLabels(view querySnapshot, ids []string, version uint64) (map[string]query.RowTags, error) {
+	tags := make(map[string]query.RowTags, len(ids))
+	e.plugins.mu.RLock()
+	defer e.plugins.mu.RUnlock()
+	if version != e.plugins.tagVersion {
+		return nil, errReadRevision
+	}
+	for _, id := range ids {
+		t, ok := e.plugins.tags[id]
+		if !ok || t.revision != view.extensions[id].revision {
+			return nil, errReadRevision
+		}
+		tags[id] = t.row
+	}
+	return tags, nil
 }
 
 type snapshotSelection struct {
@@ -69,6 +97,16 @@ func (e *Engine) selectSnapshot(raw []byte) (snapshotSelection, error) {
 	e.mu.Unlock()
 	if q.Revision != view.revision {
 		return snapshotSelection{}, errReadRevision
+	}
+	if q.TagVersion != nil {
+		if q.Results.Tags != nil || len(q.TagIDs) > rowLimit {
+			return snapshotSelection{}, errReadInvalid
+		}
+		tags, err := e.snapshotLabels(view, q.TagIDs, *q.TagVersion)
+		if err != nil {
+			return snapshotSelection{}, err
+		}
+		q.Results.Tags = tags
 	}
 	plan, err := query.Compile(q.Filter, q.Results)
 	if err != nil {
@@ -129,6 +167,7 @@ func validateQueryScope(raw []byte) (any, error) {
 // The Android list already holds the ordered result of snapshot_select,
 // including frozen IDs, text hits and plugin tags. Analyze exactly that set.
 type snapshotAnalysis struct {
+	TagVersion  uint64   `json:"tagVersion,omitempty"`
 	Revision    int64    `json:"revision"`
 	SessionID   string   `json:"sessionId"`
 	IDs         []string `json:"ids"`
@@ -139,6 +178,8 @@ type snapshotAnalysis struct {
 }
 
 type snapshotReport struct {
+	Checks    *checkReport     `json:"checks,omitempty"`
+	Tags      *tagReport       `json:"tags,omitempty"`
 	Revision  int64            `json:"revision"`
 	Overview  *query.Overview  `json:"overview,omitempty"`
 	Sites     []query.Origin   `json:"sites,omitempty"`
@@ -163,6 +204,41 @@ func (e *Engine) analyzeSnapshot(ctx context.Context, q snapshotAnalysis) (snaps
 		if row.Session == q.SessionID {
 			index[row.ID] = row
 		}
+	}
+	if q.Kind == "checks" || q.Kind == "checkCounts" || q.Kind == "tags" {
+		out := snapshotReport{Revision: q.Revision}
+		if q.Kind != "tags" {
+			out.Checks = &checkReport{}
+		} else {
+			out.Tags = &tagReport{}
+		}
+		var tags map[string]query.RowTags
+		if out.Tags != nil {
+			var err error
+			tags, err = e.snapshotLabels(view, q.IDs, q.TagVersion)
+			if err != nil {
+				return snapshotReport{}, err
+			}
+		}
+		for _, id := range q.IDs {
+			row := index[id]
+			if row == nil {
+				return snapshotReport{}, errReadRevision
+			}
+			delete(index, id)
+			info := view.extensions[id]
+			if out.Checks != nil {
+				out.Checks.add(example{id: id, local: true}, row.Host, row.IP, info.scan, row.Partial, info.findings, q.Kind == "checks")
+			} else {
+				out.Tags.add(example{id: id, local: true}, tags[id], true, true)
+			}
+		}
+		if out.Checks != nil {
+			out.Checks.finish()
+		} else {
+			out.Tags.finish()
+		}
+		return out, ctx.Err()
 	}
 	var samples []*query.Sample
 	var links []*query.Link
