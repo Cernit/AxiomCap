@@ -18,6 +18,7 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	ConfigDomains                                    []string
 	ConfigAccess                                     string
 	Device                                           captureDevice
 	Controls                                         []string
@@ -110,7 +111,11 @@ const maxReadInput = 4096
 const maxLocalQuery = 8 << 20
 
 func decodeRead(raw []byte, q any) bool {
-	if !decodeBounded(raw, q, maxReadInput) {
+	return decodeRequest(raw, q, maxReadInput)
+}
+
+func decodeRequest(raw []byte, q any, limit int) bool {
+	if !decodeBounded(raw, q, limit) {
 		return false
 	}
 	// No remote input is nullable. encoding/json would otherwise silently
@@ -169,7 +174,7 @@ func localRead[Q, R any](raw json.RawMessage, limit int, call func(context.Conte
 
 func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	switch cmd.Op {
-	case "workspaceLoad", "workspaceDecode", "workspacePrepare", "workspaceDecide", "workspaceFinish":
+	case "workspaceLoad", "workspaceDecode", "workspacePrepare", "workspaceDecide", "workspaceFinish", "workspaceRuntime", "workspaceRulePreview":
 		return e.workspaceCommand(cmd)
 	case "controlHost", "controlPreview", "controlSubmit", "controlTake", "controlBegin", "controlFinish", "controlReset":
 		return e.controlCommand(cmd)

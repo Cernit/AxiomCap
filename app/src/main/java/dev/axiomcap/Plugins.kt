@@ -208,7 +208,7 @@ internal class PluginManager(private val app: CapApp) {
         token: String? = null,
         done: () -> Unit = {},
     ) {
-        if (busy) return
+        if (busy || app.workspace.saving) return
         busy = true
         val before = generation
         app.work {

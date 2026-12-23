@@ -129,7 +129,7 @@ async function checkConnection(id) {
       $("welcome").hidden = true;
       $("workspace").hidden = false;
       text("code", "");
-      workspaceConfig.configure(caps.operations);
+      workspaceConfig.configure(caps.operations, caps.configDomains);
       showPermissions(caps.queryFields ?? []);
       messageViews.configure(caps);
       extensions.configure(caps);

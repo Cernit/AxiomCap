@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.core.content.edit
 import java.net.URI
 import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.*
@@ -53,6 +52,16 @@ internal fun signedCatalog(source: Json, fetch: (URI, Int) -> ByteArray = ::fetc
     return source.copy().put("catalog", reply.getJSONObject("Catalog")).put("digest", reply.str("Digest"))
 }
 
+// Only the already confirmed plan can request a fetch. Keep the verified
+// digest and previous revision for the same address and signing key.
+internal fun verifiedCatalogs(
+    requests: JSONArray, existing: List<Json>, fetch: (URI, Int) -> ByteArray = ::fetchPluginFile,
+): List<Json> = requests.objects().map { item ->
+    val old = existing.find { it.str("url") == item.str("url") && it.str("key") == item.str("key") }
+    if (item.optBoolean("refresh")) signedCatalog(old ?: json("url" to item.str("url"), "key" to item.str("key")), fetch)
+    else checkNotNull(old) { "订阅源已变化，请重新读取。" }
+}
+
 internal fun downloadPlugin(source: Json, entry: Json, fetch: (URI, Int) -> ByteArray = ::fetchPluginFile): PluginCandidate {
     val root = sourceUri(source.str("url"))
     val target = root.resolve(entry.str("file"))
@@ -72,8 +81,8 @@ internal fun downloadPlugin(source: Json, entry: Json, fetch: (URI, Int) -> Byte
 
 @Composable
 internal fun PluginSources(app: CapApp, close: () -> Unit, choose: (PluginCandidate) -> Unit) {
-    val prefs = remember { app.getSharedPreferences("pluginCatalogs", android.content.Context.MODE_PRIVATE) }
-    var sources by remember { mutableStateOf(JSONArray(prefs.getString("sources", "[]")).objects()) }
+    val sources = app.workspace.catalogs
+    val revision = app.workspace.revision("sources")
     var selected by rememberSaveable { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var publicKey by remember { mutableStateOf("") }
@@ -82,9 +91,12 @@ internal fun PluginSources(app: CapApp, close: () -> Unit, choose: (PluginCandid
     var remove by remember { mutableStateOf(false) }
     val source = sources.find { it.str("url") == selected }
     val scope = rememberCoroutineScope()
-    fun save(list: List<Json>) {
-        prefs.edit { putString("sources", JSONArray(list).toString()) }
-        sources = list
+    fun save(list: List<Json>, refresh: String = "", done: () -> Unit) {
+        if (busy || app.workspace.saving) return
+        val patch = JSONArray(list.map {
+            json("url" to it.str("url"), "key" to it.str("key"), "refresh" to (it.str("url") == refresh))
+        })
+        app.workspace.saveDomain("sources", json("sources" to patch), revision, done)
     }
     fun load(job: suspend () -> Unit) {
         if (busy) return
@@ -109,15 +121,13 @@ internal fun PluginSources(app: CapApp, close: () -> Unit, choose: (PluginCandid
         ::back,
         action = {
             if (source != null) Link("刷新", icon = Glyph.RotateCcw) {
-                load {
-                    val updated = withContext(Dispatchers.IO) { signedCatalog(source) }
-                    save(sources.map { if (it === source) updated else it })
+                save(sources, source.str("url")) {
                     app.message = "目录已校验"
                 }
             }
         },
     ) {
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (busy || app.workspace.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (issue.isNotEmpty()) Note(issue, true)
         Scroll {
             if (source == null) {
@@ -142,11 +152,10 @@ internal fun PluginSources(app: CapApp, close: () -> Unit, choose: (PluginCandid
                 Act("校验并添加", Modifier.fillMaxWidth().gutter(),
                     enabled = !busy && sources.size < 8 && address.isNotBlank() && publicKey.isNotBlank()) {
                     val entry = json("url" to address.trim(), "key" to publicKey.trim())
-                    load {
-                        require(sources.none { it.str("url") == entry.str("url") }) { "已添加此地址" }
-                        val verified = withContext(Dispatchers.IO) { signedCatalog(entry) }
-                        save(sources + verified)
-                        selected = verified.str("url")
+                    if (sources.any { it.str("url") == entry.str("url") }) issue = "已添加此地址"
+                    else save(sources + entry) {
+                        issue = ""
+                        selected = entry.str("url")
                         address = ""
                         publicKey = ""
                     }
@@ -157,13 +166,16 @@ internal fun PluginSources(app: CapApp, close: () -> Unit, choose: (PluginCandid
                 Note(source.str("url"))
                 val packages = catalog.getJSONArray("packages").objects()
                 if (packages.isEmpty()) Note("此订阅源暂无插件。")
+                val updates = remember(source, app.plugins.items) {
+                    Bridge.invoke("plugin", "Action" to "catalogUpdates", "Read" to catalog).getJSONObject("Updates")
+                }
                 packages.forEach { pkg ->
-                    val old = app.plugins.items.find { it.pkg.id == pkg.str("id") }
-                    val same = old?.pkg?.digest == pkg.str("sha256")
+                    val decision = updates.getJSONObject(pkg.str("id"))
+                    val same = decision.str("action") == "installed"
                     val title = when {
                         same -> "已安装"
-                        old == null -> "下载"
-                        else -> "替换 v${old.pkg.version}"
+                        decision.str("action") == "download" -> "下载"
+                        else -> "替换 v" + decision.str("version")
                     }
                     Column(Modifier.fillMaxWidth().clickable(!same && !busy) {
                         load { choose(withContext(Dispatchers.IO) { downloadPlugin(source, pkg) }) }
@@ -182,8 +194,7 @@ internal fun PluginSources(app: CapApp, close: () -> Unit, choose: (PluginCandid
                 Gap(24)
                 Act("移除订阅源", Modifier.fillMaxWidth().gutter(), Style.DangerAlt, !busy) { remove = true }
                 if (remove) Confirm("移除订阅源？", "已安装的插件将保留。", "移除", { remove = false }) {
-                    save(sources - source)
-                    back()
+                    save(sources - source) { back() }
                 }
             }
         }

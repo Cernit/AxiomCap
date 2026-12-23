@@ -12,6 +12,10 @@ import (
 	"dev.axiomcap/engine/internal/workspace"
 )
 
+func capturePreview(expected string, p workspace.Patch) configPreview {
+	return configPreview{Expected: expected, Patch: configFields{Patch: p}}
+}
+
 func setupWorkspace(t *testing.T) *remoteTest {
 	t.Helper()
 	d := startRemoteTest(t)
@@ -74,9 +78,9 @@ func TestConfigApprovalAndEffectiveVersion(t *testing.T) {
 		`{"target":{"mode":"include","packages":["dev.axiomcap"]}}`} {
 		d.post(web, "config_preview", `{"expectedRevision":"`+base+`","patch":`+patch+`}`, 400, nil)
 	}
-	q := configPreview{base, workspace.Patch{Target: &workspace.Selection{Mode: "exclude", Packages: []string{"dev.z", "dev.a"}},
+	q := capturePreview(base, workspace.Patch{Target: &workspace.Selection{Mode: "exclude", Packages: []string{"dev.z", "dev.a"}},
 		Groups:    &[]workspace.Group{{Name: "先", Packages: []string{"dev.z"}}, {Name: "后", Packages: []string{"dev.a"}}},
-		Recording: &workspace.Limits{BudgetMiB: 256, BodyKiB: 1024}}}
+		Recording: &workspace.Limits{BudgetMiB: 256, BodyKiB: 1024}})
 	d.post(web, "config_preview", q, 200, &got)
 	first := got.Change.configApply
 	d.post(web, "config_preview", q, 200, &got)
@@ -119,7 +123,7 @@ func TestConfigApprovalAndEffectiveVersion(t *testing.T) {
 	}
 	d.post(web, "config_apply", key, 200, &got)
 	if got.Change.State != "saved" || got.Change.Saved != got.Saved || got.Saved == base || got.Effective != base ||
-		!reflect.DeepEqual(got.Config.Groups, *q.Patch.Groups) || e.cfg.Target != "dev.original" {
+		!reflect.DeepEqual(*got.Config.Groups, *q.Patch.Groups) || e.cfg.Target != "dev.original" {
 		t.Fatal(got)
 	}
 	d.post(ai, "config_apply", other, 409, nil)
@@ -135,7 +139,7 @@ func TestConfigRejectionFailureConflictAndRevocation(t *testing.T) {
 	d.host(command{Op: "remoteApprove", ID: p.id, ConfigAccess: "edit"})
 	e := d.e
 	base := e.workspace.revision
-	q := configPreview{base, workspace.Patch{Recording: &workspace.Limits{BudgetMiB: 32, BodyKiB: 256}}}
+	q := capturePreview(base, workspace.Patch{Recording: &workspace.Limits{BudgetMiB: 32, BodyKiB: 256}})
 	var got configView
 	request := func() command {
 		d.post(p, "config_preview", q, 200, &got)
@@ -197,7 +201,7 @@ func TestConfigRejectionFailureConflictAndRevocation(t *testing.T) {
 func TestConfigStartAndSaveCannotOverlap(t *testing.T) {
 	e := setupWorkspace(t).e
 	start := command{Op: "controlSubmit", Action: "capture_start"}
-	q := configPreview{e.workspace.revision, workspace.Patch{Recording: &workspace.Limits{BudgetMiB: 32, BodyKiB: 64}}}
+	q := capturePreview(e.workspace.revision, workspace.Patch{Recording: &workspace.Limits{BudgetMiB: 32, BodyKiB: 64}})
 	raw, _ := json.Marshal(q)
 	save := command{Op: "workspacePrepare", Read: raw}
 	job, err := e.controlCommand(start)
@@ -228,7 +232,7 @@ func TestConfigLargeStoreStaysEditableLocally(t *testing.T) {
 	d.host(command{Op: "remoteApprove", ID: p.id, ConfigAccess: "edit"})
 	save := func(groups []workspace.Group) {
 		t.Helper()
-		raw, _ := json.Marshal(configPreview{d.e.workspace.revision, workspace.Patch{Groups: &groups}})
+		raw, _ := json.Marshal(capturePreview(d.e.workspace.revision, workspace.Patch{Groups: &groups}))
 		plan, err := d.e.workspaceCommand(command{Op: "workspacePrepare", Read: raw})
 		if err != nil {
 			t.Fatal(err)
@@ -248,7 +252,7 @@ func TestConfigLargeStoreStaysEditableLocally(t *testing.T) {
 	save(groups[:1])
 	var got configView
 	d.post(p, "config_get", "{}", 200, &got)
-	if !reflect.DeepEqual(got.Config.Groups, groups[:1]) {
+	if !reflect.DeepEqual(*got.Config.Groups, groups[:1]) {
 		t.Fatal(got)
 	}
 }

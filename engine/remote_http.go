@@ -100,7 +100,11 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/v1/pair" {
 		peer, authErr = s.authorize(r, role)
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxReadInput))
+	limit := int64(maxReadInput)
+	if authErr == nil && peer != nil && peer.info.ConfigAccess == "edit" && len(peer.info.ConfigDomains) > 0 && r.URL.Path == "/v1/config_preview" {
+		limit = maxConfigInput
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		remoteError(w, errReadInvalid)
 		return
@@ -142,15 +146,16 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type remoteCapabilities struct {
-	Standby                bool `json:"standby"`
-	StartRequiresWorkspace bool `json:"startRequiresWorkspace"`
+	ConfigDomains          []string `json:"configDomains,omitempty"`
+	Standby                bool     `json:"standby"`
+	StartRequiresWorkspace bool     `json:"startRequiresWorkspace"`
 	readCapabilities
 	APIVersion string `json:"apiVersion"`
 	ExpiresMs  int64  `json:"expiresMs"`
 }
 
 // This is the complete network allowlist. Neither the JNI command type nor
-// any caller-selected path, backend or identity is accepted here.
+// any caller-selected path or identity is accepted here.
 func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byte) (any, error) {
 	c := p.reader
 	switch path {
@@ -179,7 +184,7 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 		}
 		c.e.mu.Lock()
 		defer c.e.mu.Unlock()
-		return remoteCapabilities{readCapabilities: caps, APIVersion: "v1", ExpiresMs: p.info.ExpiresMs,
+		return remoteCapabilities{ConfigDomains: p.info.ConfigDomains, readCapabilities: caps, APIVersion: "v1", ExpiresMs: p.info.ExpiresMs,
 			Standby: c.e.control.standby, StartRequiresWorkspace: c.e.control.requiresWorkspace()}, nil
 	case "/v1/config_get", "/v1/config_preview", "/v1/config_apply":
 		return p.configOperation(path, raw)

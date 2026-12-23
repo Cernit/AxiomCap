@@ -42,6 +42,7 @@ internal fun HttpsScopeEditor(app: CapApp) {
     var editing by rememberSaveable { mutableStateOf(false) }
     InfoRow("HTTPS 解析范围", policy.summary, color = Active, icon = Glyph.ListFilter) { editing = !editing }
     if (!editing) return
+    val revision = remember { app.workspace.revision("https") }
     var only by remember(policy) { mutableStateOf(policy.only.joinToString("\n")) }
     var exclude by remember(policy) { mutableStateOf(policy.exclude.joinToString("\n")) }
     var bypass by remember(policy) { mutableStateOf(policy.bypass) }
@@ -68,7 +69,7 @@ internal fun HttpsScopeEditor(app: CapApp) {
             runCatching {
                 val next = if (bypass) policy.copy(bypass = true)
                     else HttpsPolicy(false, HttpsPolicy.parseLines(only), HttpsPolicy.parseLines(exclude))
-                app.updateHttpsPolicy(next)
+                app.updateHttpsPolicy(next, revision)
             }.onSuccess { editing = false }.onFailure { error = it.message ?: "请检查域名" }
         }
     }

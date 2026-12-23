@@ -1,6 +1,5 @@
 package dev.axiomcap
 
-import android.content.Context
 import android.util.Base64
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -198,9 +197,9 @@ class ReviewTest {
         tap("查看 2 条匹配记录")
         waitText("目标范围内")
         ui.onNodeWithText("2 条").assertExists()
-        val restored = AnalysisSettings(app.getSharedPreferences("analysis", Context.MODE_PRIVATE))
-        assertTrue(restored.presets.single().criteria.inScope)
-        assertEquals("https://api.example.test/v1", restored.scope.rules.single().address)
+        val restored = app.workspace.readStored().getJSONObject("Domains").getJSONObject("analysis").getJSONObject("config")
+        assertTrue(FilterPreset.from(restored.getJSONArray("presets").objects().single()).criteria.inScope)
+        assertEquals("https://api.example.test/v1", ScopeRule.from(restored.getJSONArray("scope").objects().single()).address)
         assertEquals(3, app.viewedRows.size)
         assertFalse(app.config("debug").toString().contains("/v1/orders/1"))
     }

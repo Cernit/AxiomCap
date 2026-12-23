@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: AxiomCap 回环测试接口
-  version: 1.7.0
-  description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 JSON 对象，请求体最多 4096 字节。
+  version: 1.8.0
+  description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 JSON 对象，请求体最多 4096 字节。指定已授权新增配置域的 config_preview 最多 256 KiB。
 security:
   - grant: []
 paths:
@@ -50,6 +50,7 @@ paths:
                 required: [apiVersion, expiresMs, instanceId, operations, standby, startRequiresWorkspace, sources, maxPageSize, workingSetRowLimit, workingSetWeightBytes, queryFields, detailFields]
                 properties:
                   apiVersion: {const: v1}
+                  configDomains: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/ConfigDomain'}}
                   standby: {type: boolean, description: 本次远程连接的独立待命服务已生效}
                   startRequiresWorkspace: {type: boolean, description: 为真时远程开始需工作区可见。为假仍须通过授权、配置及系统检查}
                   expiresMs: {type: integer, format: int64}
@@ -85,8 +86,16 @@ paths:
   /v1/config_get:
     post:
       operationId: config_get
-      summary: 读取下次抓包设置和当前客户端最近一次变更，需要独立的配置授权
-      requestBody: {$ref: '#/components/requestBodies/Empty'}
+      summary: 读取单个已授权配置域及本端在该域的最近变更
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                domain: {$ref: '#/components/schemas/ConfigDomain'}
       responses:
         '200': {$ref: '#/components/responses/Workspace'}
         default: {$ref: '#/components/responses/Failure'}
@@ -94,7 +103,7 @@ paths:
     post:
       operationId: config_preview
       summary: 校验变更并替换本端预览，须有申请修改权限
-      description: 不写盘。两分钟内须提交并在手机确认。待确认或写入时不能替换。分组按给定顺序整体替换，未提交的字段保持原样。
+      description: 不写盘。两分钟内须提交并在手机确认。待确认或写入时不能替换。一次提交一个域，数组整体替换，未提交的字段保持原样。
       requestBody:
         required: true
         content:
@@ -105,7 +114,36 @@ paths:
               required: [expectedRevision, patch]
               properties:
                 expectedRevision: {$ref: '#/components/schemas/ID'}
-                patch: {$ref: '#/components/schemas/WorkspacePatch'}
+                domain: {$ref: '#/components/schemas/ConfigDomain'}
+                patch: {type: object}
+              oneOf:
+                - not: {required: [domain]}
+                  properties:
+                    patch: {$ref: '#/components/schemas/WorkspacePatch'}
+                - required: [domain]
+                  properties:
+                    domain: {const: backend}
+                    patch: {$ref: '#/components/schemas/BackendPatch'}
+                - required: [domain]
+                  properties:
+                    domain: {const: https}
+                    patch: {$ref: '#/components/schemas/HttpsPatch'}
+                - required: [domain]
+                  properties:
+                    domain: {const: rules}
+                    patch: {$ref: '#/components/schemas/RulesPatch'}
+                - required: [domain]
+                  properties:
+                    domain: {const: analysis}
+                    patch: {$ref: '#/components/schemas/AnalysisPatch'}
+                - required: [domain]
+                  properties:
+                    domain: {const: extensions}
+                    patch: {$ref: '#/components/schemas/ExtensionsPatch'}
+                - required: [domain]
+                  properties:
+                    domain: {const: sources}
+                    patch: {$ref: '#/components/schemas/SourcesPatch'}
       responses:
         '200': {$ref: '#/components/responses/Workspace'}
         default: {$ref: '#/components/responses/Failure'}
@@ -563,7 +601,7 @@ components:
           schema: {type: object, additionalProperties: false}
   responses:
     Workspace:
-      description: config 始终是已保存值。仅 change.state 为 saved 时该变更已持久化，当次抓包及防护不受影响。
+      description: config 始终是已保存值。仅 change.state 为 saved 时该变更已持久化，生效时机由配置域决定。
       content:
         application/json:
           schema:
@@ -573,16 +611,20 @@ components:
               savedRevision: {$ref: '#/components/schemas/ID'}
               effectiveRevision:
                 $ref: '#/components/schemas/ID'
-                description: 仅获准查看采集状态且有可核对的运行中抓包时返回启动版本
+                description: 分析和订阅返回当前版本。其他域需获准查看状态，返回该域实际生效的版本。
+              domain: {$ref: '#/components/schemas/ConfigDomain'}
               config:
-                type: object
-                required: [target, groups, recording]
-                properties:
-                  target:
-                    $ref: '#/components/schemas/AppSelection'
-                    description: 旧数据损坏时返回 include 和空名单，须修复后才能启动
-                  groups: {$ref: '#/components/schemas/AppGroups'}
-                  recording: {$ref: '#/components/schemas/RecordingLimits'}
+                oneOf:
+                  - type: object
+                    required: [target, groups, recording]
+                    additionalProperties: false
+                    properties:
+                      target:
+                        $ref: '#/components/schemas/AppSelection'
+                        description: 旧数据损坏时返回 include 和空名单，须修复后才能启动
+                      groups: {$ref: '#/components/schemas/AppGroups'}
+                      recording: {$ref: '#/components/schemas/RecordingLimits'}
+                  - {$ref: '#/components/schemas/DomainPatch'}
               change:
                 type: object
                 required: [expectedRevision, confirmationId, expiresMs, state, patch]
@@ -591,7 +633,11 @@ components:
                   confirmationId: {$ref: '#/components/schemas/ID'}
                   expiresMs: {type: integer, format: int64}
                   state: {enum: [preview, pending, saving, saved, rejected, expired, conflict, failed]}
-                  patch: {$ref: '#/components/schemas/WorkspacePatch'}
+                  domain: {$ref: '#/components/schemas/ConfigDomain'}
+                  patch:
+                    oneOf:
+                      - {$ref: '#/components/schemas/WorkspacePatch'}
+                      - {$ref: '#/components/schemas/DomainPatch'}
                   savedRevision: {$ref: '#/components/schemas/ID', description: 此变更保存成功时的版本}
     Control:
       description: 已受理或已有同一操作。pending 时用原 operationId 查询，成功与失败均返回完成时状态
@@ -633,6 +679,212 @@ components:
       properties:
         budgetMiB: {type: integer, enum: [32, 128, 256, 512, 1024, 2048, 4096]}
         bodyKiB: {type: integer, enum: [64, 256, 1024, 2048, 4096, 8192]}
+    ConfigDomain:
+      type: string
+      enum: [backend, https, rules, analysis, extensions, sources]
+      description: 需在 configDomains 中。省略时访问原下次抓包目标、分组及配额。
+    Strings:
+      type: array
+      items: {type: string}
+    ConfigRule:
+      type: object
+      additionalProperties: false
+      required: [ID, Action]
+      properties:
+        ID: {type: string, minLength: 1, maxLength: 128}
+        Name: {type: string}
+        Action: {enum: [request, response, allow, block]}
+        Enabled: {type: boolean, default: false}
+        App: {type: string}
+        Host: {type: string}
+        IP: {type: string}
+        Method: {type: string}
+        Path: {type: string}
+        Header: {type: string}
+        Code: {type: integer, description: 0 表示不限。仅响应断点可指定 100–599}
+        ChangedAt: {type: integer, minimum: 0, description: 由核心在启停时更新}
+    ConfigPreset:
+      type: object
+      additionalProperties: false
+      required: [Name]
+      properties:
+        Name: {type: string, minLength: 1, maxLength: 32}
+        Category: {type: integer, minimum: 0, maximum: 3}
+        Query: {type: string}
+        Target: {type: string}
+        Host: {type: string}
+        Exact: {type: boolean}
+        Minutes: {enum: [0, 5, 15, 60]}
+        Status: {type: integer, minimum: 0, maximum: 5}
+        Protocols: {$ref: '#/components/schemas/Strings'}
+        Methods: {$ref: '#/components/schemas/Strings'}
+        Content: {type: integer, minimum: 0, maximum: 6}
+        Breakpoint: {type: boolean}
+        Annotation: {type: string}
+        Mime: {type: string}
+        Order: {enum: [NEWEST, OLDEST, DURATION, SIZE]}
+        Scope: {type: boolean}
+        Response: {type: boolean}
+        Parameters: {type: boolean}
+        Static: {type: boolean}
+        Millis: {type: integer, minimum: 0}
+        Bytes: {type: integer, minimum: 0}
+        Tags:
+          type: object
+          additionalProperties: false
+          properties:
+            Tagged: {type: boolean}
+            Keys:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [Plugin, Text]
+                properties:
+                  Plugin: {type: string}
+                  Text: {type: string}
+        Site:
+          type: object
+          additionalProperties: false
+          required: [Origin]
+          properties:
+            Origin: {type: string}
+            Method: {type: string}
+            Path: {type: string}
+        Text:
+          type: object
+          additionalProperties: false
+          required: [Term, Field]
+          properties:
+            Term: {type: string, minLength: 1, maxLength: 256}
+            Field: {enum: [all, request, response, headers, requestBody, responseBody, messages, comment, tags]}
+            Case: {type: boolean}
+            Regex: {type: boolean}
+            Negative: {type: boolean}
+    ConfigRewrite:
+      type: object
+      required: [Kind]
+      additionalProperties: false
+      properties:
+        Kind: {enum: [replace, json, body, header, removeHeader, query, path, method, status, headerLine]}
+        Key: {type: string}
+        Value: {type: string}
+        Index: {type: integer, minimum: 0}
+    PacketEdits:
+      type: object
+      additionalProperties: false
+      required: [Headers]
+      properties:
+        Body: {type: string, description: 省略保留原文，空串清空正文}
+        Headers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigRewrite'
+            properties: {Kind: {const: headerLine}}
+        Source: {type: string, description: 核心根据表单重新生成}
+    ConfigScript:
+      type: object
+      additionalProperties: false
+      required: [ID, Name, Action]
+      properties:
+        ID: {type: string, minLength: 1, maxLength: 128}
+        Name: {type: string, minLength: 1}
+        Action: {enum: [request, response]}
+        Source: {type: string, description: 每阶段最多 32 KiB。有表单时由核心重新生成}
+        Enabled: {type: boolean, default: false}
+        App: {type: string}
+        Host: {type: string}
+        Method: {type: string}
+        Path: {type: string}
+        Changes: {type: array, items: {$ref: '#/components/schemas/ConfigRewrite'}}
+        PacketPlugin:
+          type: object
+          required: [Request, Response]
+          additionalProperties: false
+          properties:
+            Request: {$ref: '#/components/schemas/PacketEdits'}
+            Response: {$ref: '#/components/schemas/PacketEdits'}
+    BackendPatch:
+      type: object
+      additionalProperties: false
+      required: [backend]
+      properties:
+        backend: {enum: [vpn, tproxy, ecapture]}
+    HttpsPatch:
+      type: object
+      additionalProperties: false
+      required: [httpsPolicy]
+      properties:
+        httpsPolicy:
+          type: object
+          additionalProperties: false
+          required: [Bypass, Only, Exclude]
+          properties:
+            Bypass: {type: boolean}
+            Only: {$ref: '#/components/schemas/Strings'}
+            Exclude: {$ref: '#/components/schemas/Strings'}
+    RulesPatch:
+      type: object
+      additionalProperties: false
+      required: [rules]
+      properties:
+        rules: {type: array, items: {$ref: '#/components/schemas/ConfigRule'}}
+    AnalysisPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        scope:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            additionalProperties: false
+            required: [Address]
+            properties:
+              Address: {type: string, minLength: 1, maxLength: 2048}
+              Exclude: {type: boolean}
+              Children: {type: boolean}
+              Exact: {type: boolean}
+              Enabled: {type: boolean, default: true}
+        presets: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/ConfigPreset'}}
+    ExtensionsPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        scripts: {type: array, maxItems: 16, items: {$ref: '#/components/schemas/ConfigScript'}}
+        rewriteOrder:
+          type: object
+          additionalProperties: false
+          required: [request, response]
+          properties:
+            request: {$ref: '#/components/schemas/Strings', uniqueItems: true}
+            response: {$ref: '#/components/schemas/Strings', uniqueItems: true}
+    SourcesPatch:
+      type: object
+      additionalProperties: false
+      required: [sources]
+      properties:
+        sources:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [url, key]
+            properties:
+              url: {type: string, pattern: '^https://', maxLength: 1024}
+              key: {type: string, description: Base64 编码的 Ed25519 公钥}
+              refresh: {type: boolean, description: 仅本次确认后刷新。新增或更换公钥时自动开启。}
+    DomainPatch:
+      oneOf:
+        - {$ref: '#/components/schemas/BackendPatch'}
+        - {$ref: '#/components/schemas/HttpsPatch'}
+        - {$ref: '#/components/schemas/RulesPatch'}
+        - {$ref: '#/components/schemas/AnalysisPatch'}
+        - {$ref: '#/components/schemas/ExtensionsPatch'}
+        - {$ref: '#/components/schemas/SourcesPatch'}
     WorkspacePatch:
       type: object
       additionalProperties: false

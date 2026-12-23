@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -631,6 +632,28 @@ class PluginTest {
         val verified = signedCatalog(source) { uri, _ ->
             assertEquals(source.str("url"), uri.toString())
             envelope
+        }
+        val sourcePlan = JSONArray().put(source.copy().put("refresh", true))
+        val cached = verifiedCatalogs(sourcePlan, emptyList()) { _, _ -> envelope }
+        assertEquals(verified.toString(), cached.single().toString())
+        val storage = app.getSharedPreferences("catalogFixture", 0)
+        try {
+            val values = mapOf("sources" to JSONArray(cached).toString(), "sourcesRevision" to "ab".repeat(12))
+            assertTrue(writeDocument(storage, values))
+            val decoded = storage.readWorkspace(extra = json("sources" to storage.getString("sources", null)))
+            val saved = decoded.getJSONObject("Domains").getJSONObject("sources").getJSONObject("config")
+            assertFalse(saved.has("catalog"))
+            assertFalse(saved.toString().contains("sha256"))
+            val restored = verifiedCatalogs(saved.getJSONArray("sources"), decoded.getJSONArray("Catalogs").objects()) { _, _ ->
+                error("读取缓存不应联网")
+            }.single()
+            assertEquals(verified.str("digest"), restored.str("digest"))
+            val future = restored.copy().apply { getJSONObject("catalog").put("revision", 2) }
+            assertTrue(runCatching { verifiedCatalogs(sourcePlan, listOf(future)) { _, _ -> envelope } }.isFailure)
+            val decisions = Bridge.invoke("plugin", "Action" to "catalogUpdates", "Read" to restored.getJSONObject("catalog"))
+            assertEquals("download", decisions.getJSONObject("Updates").getJSONObject("test.signed").str("action"))
+        } finally {
+            storage.edit().clear().commit()
         }
         val item = verified.getJSONObject("catalog").getJSONArray("packages").getJSONObject(0)
         val pkg = downloadPlugin(verified, item) { uri, _ ->

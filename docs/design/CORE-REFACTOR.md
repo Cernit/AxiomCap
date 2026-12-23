@@ -1,6 +1,6 @@
 # AxiomCap 手机 Go 核心与多端重构方案
 
-**状态**　2026-12-24，代码基线 `b5b8bbe`。本组文档用于技术选型与重构规划。当前 APK 已有 Kotlin 工作区、Go 采集引擎和可选的回环测试入口。阶段 4A 已接入下次抓包设置，连接仍限 ADB 回环。局域网待实现。
+**状态**　2026-12-24，代码基线 `b5b8bbe`。本组文档用于技术选型与重构规划。当前 APK 已有 Kotlin 工作区、Go 采集引擎和可选的回环测试入口。阶段 4 已接通跨端配置与持久化，连接仍限 ADB 回环。局域网待实现。
 
 **首批实现**　[只读查询与复验方法](CORE-READ.md)记录了阶段 0 的共享行为样例和阶段 1 的五个 Go 进程内操作。Android 已可通过 JNI 进行对照，现有工作区继续使用增量刷新。
 
@@ -19,6 +19,8 @@
 **阶段 3.1 进度**　[独立待命与复验](CORE-STANDBY.md)提供待命保活和 Root 增强保活两个本机开关，默认均关闭。待命服务和采集服务可以单独停止。后台启动须结合实时能力及操作结果判断，真机长期可靠性和功耗待验。
 
 **阶段 4A 进度**　[下次抓包设置与复验](CORE-CONFIG.md)覆盖目标应用、常用分组顺序和记录配额。手机、网页与 MCP 共用 Go 校验和版本检查。远程变更须逐次在手机确认，保留原偏好格式，进行中的会话和日常防护不变。
+
+**阶段 4B 进度**　[跨端配置与复验](CORE-CONFIG.md)补齐后端、HTTPS、持久规则、分析条件、脚本及两阶段改写顺序、插件订阅源。新增类别按域授权和检查版本。日常防护目标、系统资源、插件安装和权限仍由手机管理。
 
 | 想了解什么 | 阅读入口 |
 | --- | --- |
@@ -44,7 +46,7 @@
 | 筛选与分析 | [Filter](../../app/src/main/java/dev/axiomcap/Filter.kt#L13)、[TargetScope](../../app/src/main/java/dev/axiomcap/TargetScope.kt)、[Timeline](../../app/src/main/java/dev/axiomcap/Timeline.kt#L20)、[SiteMap](../../app/src/main/java/dev/axiomcap/SiteMap.kt) 决定哪些记录算命中、失败、同一路由和有效耗时 | **优先下沉**到同一 Go 查询与聚合层，供表格、图、AI 结论和导出共用 |
 | 详情与对比 | [Detail](../../app/src/main/java/dev/axiomcap/Detail.kt) 和 [Comparison](../../app/src/main/java/dev/axiomcap/Comparison.kt) 保留版本偏好、左右选择、着色和折叠。[ComparisonData](../../app/src/main/java/dev/axiomcap/ComparisonData.kt) 暂留对照和兼容算法 | [Go](../../engine/internal/inspect/) 负责版本回退、参数解析、JSON 路径和差异。客户端通过[快照或记录引用](CORE-COMPARE.md)取得结果 |
 | 采集生命周期 | [MainActivity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L173)、[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L195)、[Store](../../app/src/main/java/dev/axiomcap/Store.kt#L822) 分担切换、授权、恢复防护及错误清理 | **拆开**。Go 判断业务前置条件，制定切换计划，管理会话。Android 串行调度，负责系统授权、前台服务及资源生命周期 |
-| 设置、规则、改写、插件 | [config](../../app/src/main/java/dev/axiomcap/Store.kt#L650) 拼装实际生效配置，[RewritePlan](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt#L46) 合并阶段与顺序，[CoreTags](../../app/src/main/java/dev/axiomcap/CoreTags.kt) 合并标签需求并接收核心结果 | **下沉校验、计划、保存语义和失效规则**。Android 初期适配旧存储，保留系统交互及未提交表单 |
+| 设置、规则、改写、插件 | [config](../../app/src/main/java/dev/axiomcap/Store.kt#L650) 拼装实际生效配置，[RewritePlan](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt#L46) 合并阶段与顺序，[CoreTags](../../app/src/main/java/dev/axiomcap/CoreTags.kt) 合并标签需求并接收核心结果 | [Go](../../engine/workspace.go) 负责校验、保存计划和生效版本。Android 适配旧存储，保留系统交互、未提交表单及顺序展示 |
 | 变更与文件 | [Editor](../../app/src/main/java/dev/axiomcap/Editor.kt#L21)、[SessionImport](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38)、[SessionExport](../../app/src/main/java/dev/axiomcap/SessionExport.kt) 决定目标、选择范围、确认时机和操作资格 | **分批开放写入**。Go 复核来源、版本、影响范围及确认。系统文件选择器和实际句柄由宿主管理 |
 | 设备与展示 | VPN、系统网络、包名与 UID、Android Keystore、通知、悬浮窗、磁贴、导航、图标、滚动与高亮 | **长期留在 Android 或各客户端**。向核心提供必要的设备事实与可执行动作，授权对话框由用户在手机完成 |
 
@@ -90,9 +92,9 @@ flowchart LR
 
 ### 3. 预览、保存和执行有三种状态
 
-[规则预览](../../app/src/main/java/dev/axiomcap/Rules.kt#L677)在临时拦截、复制到防护时用简化字段比较，[Go 执行匹配](../../engine/model.go#L302)还会规范化域名等字段。[脚本保存](../../app/src/main/java/dev/axiomcap/Scripts.kt#L69)保留表单，而[运行配置](../../app/src/main/java/dev/axiomcap/Store.kt#L650)只投影生效阶段。远程直接发 `rules` 还会绕开 Kotlin 持久化，后续可能被手机旧配置覆盖。
+[规则样本预览](../../app/src/main/java/dev/axiomcap/Rules.kt)和执行共用 [Go 匹配器](../../engine/model.go)。没有请求头等必要信息时显示无法判定。[脚本与改写](../../engine/workspace_extensions.go)保存表单、代码、启用状态和优先级，[运行配置](../../engine/workspace_runtime.go)仅投影对应模式的规则、实际生效的脚本阶段和顺序。
 
-应区分未提交草稿、已保存配置和本次生效快照。预览与提交复用 Go 的计划和匹配器，缺少必要样本字段时返回无法判定。修改「下次抓包」的应用组不能改变进行中会话或日常防护的目标。
+各端自行保留未提交草稿。预览生成本端独有的确认单，手机确认绑定相同计划和基础版本。宿主提交成功后，Go 才发布已保存版本并更新生效部分。目标、分组、配额及后端的变化不切换当前会话。
 
 ## 三、分阶段交付
 
@@ -155,7 +157,7 @@ Android 旧算法与 Go 暂时读取同一快照对照，逐项切换。聚合�
 
 **4A 已接通**　先做 `workspace` 中彼此关联的目标、常用分组和记录配额。[Go 配置包](../../engine/internal/workspace/)导入旧偏好，[配置操作](../../engine/workspace.go)校验版本与确认，[Android 适配器](../../app/src/main/java/dev/axiomcap/WorkspaceSettings.kt)负责检查设备和写盘。Web 和 MCP 分别获得查看或申请修改的权限。按[阶段 4A 复验方法](CORE-CONFIG.md)核对启动快照、重启恢复、冲突与写失败。
 
-**后续范围**　后端与 HTTPS 策略、规则、分析条件、脚本与改写顺序、插件来源仍按各自生效时机迁移。4A 不对外开放这些配置，独立的日常防护目标仍只在手机管理。
+**4B 已接通**　[配置域](../../engine/workspace_domains.go)分别导入和校验旧数据，沿用同一套预览、手机确认、提交和回退流程。一次只写一个域及其版本，避免跨偏好文件的半次提交。后端在下次启动生效，HTTPS 影响后续连接，持久规则和脚本按当前模式更新。日常防护目标只在手机管理。参见[分域权限、复验步骤和验证边界](CORE-CONFIG.md)。
 
 | 现有存储或范围 | 迁移顺序与约束 |
 | --- | --- |

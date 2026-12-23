@@ -99,7 +99,7 @@ func (p *remotePeer) projectLocked(s captureStatus) captureStatus {
 // Only a debug session may be stopped remotely. A suspended guard is
 // restored by the same stop plan, never by a second client request.
 func (e *Engine) planLocked(action string, session string, confirmed, remote bool) (controlPlan, error) {
-	if e.control.active != nil || action == "capture_start" && e.workspace.writing != nil {
+	if e.control.active != nil || (action == "capture_start" || action == "guard_start") && e.workspace.writing != nil {
 		return controlPlan{}, errReadBusy
 	}
 	plan := controlPlan{Action: action, Session: session, Remote: remote}

@@ -40,7 +40,7 @@ private val detailPermissions = linkedMapOf(
 internal data class RemotePeer(
     val id: String, val client: String, val code: String, val expiresMs: Long,
     val sessions: Set<String>, val allowStatus: Boolean, val queryFields: Set<String>, val detailFields: Set<String>,
-    val controls: Set<String>, val configAccess: String = "", val change: Json? = null,
+    val controls: Set<String>, val configAccess: String = "", val change: Json? = null, val configDomains: Set<String> = emptySet(),
 ) {
     val title get() = if (client == "web") "电脑网页" else "AI · MCP"
     val pending get() = sessions.isEmpty() && controls.isEmpty() && configAccess.isEmpty()
@@ -75,18 +75,18 @@ internal class RemoteAccess(private val app: CapApp) {
     }
     fun revoke(peer: RemotePeer) = change("remoteRevoke", peer.id)
     fun approve(peer: RemotePeer, ids: Set<String>, status: Boolean, fields: Set<String>, details: Set<String>,
-        controls: Set<String>, profile: String, configAccess: String = "") =
-        change("remoteApprove", peer.id, ids, status, fields, details, controls, profile, configAccess)
+        controls: Set<String>, profile: String, configAccess: String = "", configDomains: Set<String> = emptySet()) =
+        change("remoteApprove", peer.id, ids, status, fields, details, controls, profile, configAccess, configDomains)
 
     private fun change(op: String, id: String = "", ids: Set<String> = emptySet(),
         status: Boolean = false, fields: Set<String> = emptySet(), details: Set<String> = emptySet(),
-        controls: Set<String> = emptySet(), profile: String = "", configAccess: String = "") {
+        controls: Set<String> = emptySet(), profile: String = "", configAccess: String = "", configDomains: Set<String> = emptySet()) {
         if (busy) return
         busy = true
         issue = ""
         app.tasks.launch {
             try {
-                update(op, id, ids, status, fields, details, controls, profile, configAccess)
+                update(op, id, ids, status, fields, details, controls, profile, configAccess, configDomains)
             } finally {
                 busy = false
             }
@@ -95,19 +95,20 @@ internal class RemoteAccess(private val app: CapApp) {
 
     private suspend fun update(op: String, id: String = "", ids: Set<String> = emptySet(),
         status: Boolean = false, fields: Set<String> = emptySet(), details: Set<String> = emptySet(),
-        controls: Set<String> = emptySet(), profile: String = "", configAccess: String = "") =
+        controls: Set<String> = emptySet(), profile: String = "", configAccess: String = "", configDomains: Set<String> = emptySet()) =
         lock.withLock {
             try {
                 state = withContext(Dispatchers.IO) {
                     val result = Bridge.invoke(op, "Path" to app.recordings.root, "ID" to id, "IDs" to JSONArray(ids),
                         "Action" to if (status) "capture_status" else "", "QueryFields" to JSONArray(fields),
                         "DetailFields" to JSONArray(details), "Controls" to JSONArray(controls), "Profile" to profile,
-                        "ConfigAccess" to configAccess)
+                        "ConfigAccess" to configAccess, "ConfigDomains" to JSONArray(configDomains))
                     val peers = result.optJSONArray("peers")?.objects().orEmpty().map {
                         RemotePeer(it.getString("id"), it.getString("client"), it.getString("code"),
                             it.getLong("expiresMs"), it.optJSONArray("sessions").strings(), it.getBoolean("allowStatus"),
                             it.optJSONArray("queryFields").strings(), it.optJSONArray("detailFields").strings(),
-                            it.optJSONArray("controls").strings(), it.str("configAccess"), it.optJSONObject("change"))
+                            it.optJSONArray("controls").strings(), it.str("configAccess"), it.optJSONObject("change"),
+                            it.optJSONArray("configDomains").strings())
                     }
                     RemoteState(result.getInt("port"), result.getLong("expiresMs"), peers, result.str("window"))
                 }
@@ -180,7 +181,7 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
             if (port == 0) {
                 StandbySettings(app)
                 Section("ADB 测试连接", "已关闭")
-                Note("仅在可信电脑上使用。开启后，电脑网页和 AI 可分别申请读取指定会话。采集控制和下次抓包设置需额外授权，默认关闭。每次申请都需要在手机核对。")
+                Note("仅在可信电脑上使用。开启后，电脑网页和 AI 可分别申请读取指定会话。采集控制和配置需额外授权，默认关闭。每次申请都需要在手机核对。")
                 Note("仅监听本机回环地址。保活关闭时，退出工作区后仅在进程存活期间可连接，开始抓包需回到工作区。停止抓包不会撤销授权，关闭远程也不会停止抓包。")
             } else {
                 Section("连接电脑", "${stamp(state.expiresMs)} 自动关闭")
@@ -202,6 +203,7 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
                         }
                         if (p.configAccess.isNotEmpty()) {
                             Note(if (p.configAccess == "edit") "可查看下次抓包设置并申请修改，每次保存须在手机确认。" else "可查看下次抓包设置。")
+                            if (p.configDomains.isNotEmpty()) Note(p.configDomains.mapNotNull { configLabels[it] }.joinToString("、"))
                             val change = p.change
                             if (change?.str("state") == "pending") {
                                 Setting("核对设置变更", value = "${stamp(change.getLong("expiresMs"))} 前确认", valueColor = Active) {
@@ -236,6 +238,7 @@ private fun ApproveRemote(app: CapApp, peer: RemotePeer, options: Map<String, St
     var content by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(emptySet<String>()) }
     var configAccess by remember { mutableStateOf("") }
+    var configDomains by remember { mutableStateOf(emptySet<String>()) }
     var controlOpen by remember { mutableStateOf(false) }
     var controls by remember { mutableStateOf(emptySet<String>()) }
     val profile = if (status && controlOpen || "capture_start" in controls) app.capture.savedProfile() else ""
@@ -249,7 +252,7 @@ private fun ApproveRemote(app: CapApp, peer: RemotePeer, options: Map<String, St
             Act("拒绝", Modifier.weight(1f), Style.Alt, !remote.busy) { remote.revoke(peer) }
             Act(if (configAccess.isNotEmpty()) "确认所选授权" else if (controls.isEmpty()) "授权 ${ids.size} 个会话" else "授权 ${controls.size} 项控制",
                 Modifier.weight(2f), enabled = !remote.busy && valid) {
-                remote.approve(peer, ids, status, fields, details, controls, if (starting) approvedProfile else "", configAccess)
+                remote.approve(peer, ids, status, fields, details, controls, if (starting) approvedProfile else "", configAccess, configDomains)
             }
         }
     }) {
@@ -287,10 +290,21 @@ private fun ApproveRemote(app: CapApp, peer: RemotePeer, options: Map<String, St
                         Note(if (starting) "配置已变化，请重新勾选开始抓包。" else "请在下方选中本次抓包。", true)
                 }
                 Setting("查看下次抓包设置", subtitle = "包括目标包名、常用分组和记录配额，可单独授权", trailing = {
-                    Toggle(configAccess.isNotEmpty(), "查看下次抓包设置") { configAccess = if (it) "read" else "" }
+                    Toggle(configAccess.isNotEmpty(), "查看下次抓包设置") {
+                        configAccess = if (it) "read" else ""
+                        if (!it) configDomains = emptySet()
+                    }
                 })
                 if (configAccess.isNotEmpty()) {
-                    Setting("申请修改抓包设置", subtitle = "每次保存都需要在手机核对。不更改当前采集或日常防护。", trailing = {
+                    Note("以下配置分别授权，可能包含请求头、搜索词、脚本和正文。只勾选允许对方读取的内容。", true)
+                    configLabels.forEach { (domain, label) ->
+                        Setting(label, trailing = {
+                            Toggle(domain in configDomains, label) { on ->
+                                configDomains = if (on) configDomains + domain else configDomains - domain
+                            }
+                        })
+                    }
+                    Setting("申请修改抓包设置", subtitle = "可申请修改上面已授权的配置。每次保存都要在手机核对。", trailing = {
                         Toggle(configAccess == "edit", "申请修改抓包设置") { configAccess = if (it) "edit" else "read" }
                     })
                 }

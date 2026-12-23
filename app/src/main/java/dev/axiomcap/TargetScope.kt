@@ -144,6 +144,7 @@ internal fun ScopeEditor(
     path: String = "",
 ) {
     val settings = app.analysisSettings
+    val revision = remember { settings.revision }
     val current = settings.scope.rules.getOrNull(index)
     var address by remember { mutableStateOf(current?.address ?: initial) }
     var excluded by remember { mutableStateOf(current?.excluded == true) }
@@ -164,8 +165,7 @@ internal fun ScopeEditor(
         if (current == null) "添加范围规则" else "编辑范围规则", close,
         footer = {
             Footer("保存规则", "取消", close, next.isSuccess) {
-                settings.setTarget(next.getOrThrow())
-                close()
+                if (settings.setTarget(next.getOrThrow(), revision)) close()
             }
         },
     ) {
@@ -190,8 +190,7 @@ internal fun ScopeEditor(
         if (current != null) Box(Modifier.gutter()) { Link("删除规则", Danger) { remove = true } }
     }
     if (remove) Confirm("删除范围规则", "其他会话中的范围筛选也会随之变化。", "删除", { remove = false }) {
-        settings.setTarget(TargetScope(settings.scope.rules.filterIndexed { i, _ -> i != index }))
-        close()
+        if (settings.setTarget(TargetScope(settings.scope.rules.filterIndexed { i, _ -> i != index }), revision)) close()
     }
 }
 

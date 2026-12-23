@@ -17,6 +17,7 @@ import (
 // Mutations are serialized separately from snapshot reads. Neither disk I/O
 // nor JS execution runs under the lock used by the proxy to select hooks.
 type pluginHost struct {
+	loaded           bool // guarded by mu, published with list
 	writer           sync.Mutex
 	tagVersion       uint64
 	tags             map[string]cachedTags
@@ -216,6 +217,7 @@ func (h *pluginHost) open(dir string) error {
 		h.invalidateTagsLocked()
 	}
 	h.list = list
+	h.loaded = true
 	h.mu.Unlock()
 	return nil
 }
@@ -395,6 +397,12 @@ func (e *Engine) pluginCommand(cmd command) (any, error) {
 	case "clearNetwork":
 		h.clearNetwork(nil)
 		return h.snapshot(), nil
+	case "catalogUpdates":
+		var c pluginCatalog
+		if !decodeRequest(cmd.Read, &c, maxLocalQuery) || !c.valid() {
+			return nil, errReadInvalid
+		}
+		return h.catalogUpdates(c), nil
 	case "verifyCatalog":
 		return verifyPluginCatalog(cmd.Data, cmd.Plugin.Key, cmd.Rev, cmd.Plugin.Digest)
 	case "inspect":

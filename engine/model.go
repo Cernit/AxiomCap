@@ -307,14 +307,17 @@ func hostname(s string) string {
 }
 
 // Rules have conjunctive conditions. Missing evidence never matches a condition.
+func (r Rule) deep() bool {
+	return r.Method != "" || r.Path != "" || r.Header != "" || r.Code != 0 || r.Action == "request" || r.Action == "response"
+}
+
 func (r Rule) matches(f flow, req *http.Request, code int, debug bool) bool {
 	if !r.Enabled || r.App != "" && r.App != f.App ||
 		r.Host != "" && domain(r.Host) != domain(f.Host) ||
 		r.IP != "" && !net.ParseIP(r.IP).Equal(net.ParseIP(f.IP)) {
 		return false
 	}
-	deep := r.Method != "" || r.Path != "" || r.Header != "" || r.Code != 0 || r.Action == "request" || r.Action == "response"
-	if deep && (!debug || req == nil) {
+	if r.deep() && (!debug || req == nil) {
 		return false
 	}
 	if r.Code != 0 && r.Code != code || r.Method != "" && !strings.EqualFold(req.Method, r.Method) ||

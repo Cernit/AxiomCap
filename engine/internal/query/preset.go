@@ -91,3 +91,33 @@ func (f Filter) Preset(name string) (Preset, error) {
 	}
 	return p, nil
 }
+
+// Normalize applies the same validation to imported and remotely edited
+// conditions as to a preset created from a live Android filter.
+func (p Preset) Normalize() (Preset, error) {
+	if p.Category < 0 || p.Category >= len(categories) || p.Content < 0 || p.Content >= len(contents) {
+		return Preset{}, errFilter
+	}
+	f := Filter{Category: categories[p.Category], Query: p.Query, Target: p.Target, Host: p.Host, ExactHost: p.Exact, Minutes: p.Minutes, Status: p.Status,
+		Protocols: p.Protocols, Methods: p.Methods, Content: contents[p.Content], Breakpoint: p.Breakpoint, Annotation: p.Annotation, Mime: p.Mime,
+		Order: strings.ToLower(p.Order), WithResponse: p.Response, WithParameters: p.Parameters, HideStatic: p.Static, MinMillis: p.Millis, MinBytes: p.Bytes}
+	if p.Scope {
+		f.Scope = &[]Rule{}
+	}
+	if s := p.Site; s != nil {
+		f.Site = &Site{Origin: s.Origin, Method: s.Method, Path: s.Path}
+	}
+	if t := p.Text; t != nil {
+		f.Text = &TextQuery{Term: t.Term, Scope: t.Field, CaseSensitive: t.Case, Regex: t.Regex, Negative: t.Negative}
+	}
+	if t := p.Tags; t != nil {
+		f.Tags = &TagFilter{Tagged: t.Tagged}
+		for _, k := range t.Keys {
+			if k.Plugin == "" || k.Text == "" {
+				return Preset{}, errFilter
+			}
+			f.Tags.Keys = append(f.Tags.Keys, TagKey{PluginID: k.Plugin, Text: k.Text})
+		}
+	}
+	return f.Preset(p.Name)
+}

@@ -1,12 +1,10 @@
 package dev.axiomcap
 
-import android.content.SharedPreferences
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
-import androidx.core.content.edit
 import kotlinx.coroutines.*
 import org.json.JSONArray
 
@@ -69,29 +67,20 @@ private fun presetData(presets: List<FilterPreset>): JSONArray {
     }
 }
 
-internal class AnalysisSettings(private val prefs: SharedPreferences) {
-    private fun <T> read(key: String, parse: (Json) -> T) = runCatching {
-        JSONArray(prefs.getString(key, "[]")).objects().map(parse)
-    }.getOrDefault(emptyList())
+internal class AnalysisSettings(private val app: CapApp) {
+    private val workspace get() = app.workspace
+    val revision get() = workspace.revision("analysis")
+    private val config get() = workspace.config("analysis")
+    val scope by derivedStateOf { TargetScope(config.getJSONArray("scope").objects().map(ScopeRule::from)) }
+    val presets by derivedStateOf { config.getJSONArray("presets").objects().map(FilterPreset::from) }
 
-    var scope by mutableStateOf(TargetScope(read("scope", ScopeRule::from)))
-        private set
-    var presets by mutableStateOf(read("presets", FilterPreset::from))
-        private set
+    fun setTarget(next: TargetScope, expected: String = revision) =
+        workspace.saveDomain("analysis", json("scope" to JSONArray(next.rules.map { it.toJson() })), expected)
 
-    fun setTarget(next: TargetScope) {
-        prefs.edit { putString("scope", JSONArray(next.rules.map { it.toJson() }).toString()) }
-        scope = next
-    }
-
-    fun savePresets(next: List<FilterPreset>) {
+    fun savePresets(next: List<FilterPreset>, expected: String = revision) {
         require(next.size <= 20) { "最多保存 20 份预设" }
-        val saved = presetData(next)
-        val data = saved.toString()
-        require(data.toByteArray().size <= 128 * 1024) { "预设总量超过 128 KiB，请缩短条件或清理预设" }
-        val restored = saved.objects().map(FilterPreset::from)
-        prefs.edit { putString("presets", data) }
-        presets = restored
+        val items = presetData(next)
+        require(workspace.saveDomain("analysis", json("presets" to items), expected)) { app.message }
     }
 }
 
@@ -101,6 +90,7 @@ internal fun PresetSheet(
 ) {
     val settings = app.analysisSettings
     val presets = settings.presets
+    var revision by remember { mutableStateOf(settings.revision) }
     var name by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf<FilterPreset?>(null) }
@@ -113,7 +103,8 @@ internal fun PresetSheet(
         Footer(if (busy) "正在读取…" else "保存为预设", "取消", close, !busy && !duplicate && name.isNotBlank()) {
             try {
                 val preset = FilterPreset(name.trim(), category, criteria.copy(text = null), criteria.text?.query)
-                settings.savePresets(listOf(preset) + presets)
+                settings.savePresets(listOf(preset) + presets, revision)
+                revision = settings.revision
                 name = ""
                 problem = ""
             } catch (e: IllegalArgumentException) {
@@ -160,7 +151,8 @@ internal fun PresetSheet(
     removing?.let { preset ->
         Confirm("删除预设", "将从本机移除「${preset.name}」，当前筛选不变。", "删除", { removing = null }) {
             try {
-                settings.savePresets(presets - preset)
+                settings.savePresets(presets - preset, revision)
+                revision = settings.revision
                 problem = ""
             } catch (e: IllegalArgumentException) {
                 // A different, older preset may fail the current validation.

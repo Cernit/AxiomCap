@@ -41,6 +41,10 @@ class WorkspaceSettingsTest {
                 "recording" to proposed.limits.limits())
             assertFalse(writeWorkspace(failing, proposed, patch))
             assertEquals(before, prefs.all)
+            failures = 1
+            assertFalse(writeDocument(failing, mapOf("extensionsRevision" to "cd".repeat(12),
+                "scripts" to "[]", "rewriteOrder" to "{}")))
+            assertEquals(before, prefs.all)
             failures = 2
             val error = runCatching { writeWorkspace(failing, proposed, patch) }.exceptionOrNull()
             assertTrue(error is IllegalStateException && error.message.orEmpty().contains("无法确认"))

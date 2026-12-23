@@ -91,7 +91,7 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 			}
 			io.WriteString(w, `{"operationId":"0123456789abcdef","state":"pending"}`)
 		case "/v1/config_get", "/v1/config_preview", "/v1/config_apply":
-			if r.URL.Path == "/v1/config_preview" && (!strings.Contains(string(body), `"groups":[]`) || !strings.Contains(string(body), `"packages":[]`)) {
+			if r.URL.Path == "/v1/config_preview" && !strings.Contains(string(body), `"domain"`) && (!strings.Contains(string(body), `"groups":[]`) || !strings.Contains(string(body), `"packages":[]`)) {
 				t.Error("empty collection dropped")
 			}
 			io.WriteString(w, `{"savedRevision":"123456789012345678901234","change":{"state":"pending"}}`)
@@ -149,6 +149,26 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	}
 	const rev = `"expectedRevision":"123456789012345678901234"`
 	call("config_get", "{}", "savedRevision", false)
+	call("config_get", `{"domain":"extensions"}`, "savedRevision", false)
+	call("config_get", `{"domain":"guard"}`, "validating", true)
+	for _, change := range []string{
+		`"domain":"backend","patch":{"backend":"ecapture"}`,
+		`"domain":"https","patch":{"httpsPolicy":{"Bypass":true,"Only":[],"Exclude":[]}}`,
+		`"domain":"rules","patch":{"rules":[{"ID":"r","Action":"request","Enabled":true}]}`,
+		`"domain":"analysis","patch":{"scope":[],"presets":[{"Name":"A","Text":{"Term":"error","Field":"all"}}]}`,
+		`"domain":"extensions","patch":{"scripts":[{"ID":"s","Name":"x","Action":"request","Enabled":false,"Source":"` + strings.Repeat(" ", 5000) + `return"}]}`,
+		`"domain":"sources","patch":{"sources":[]}`,
+	} {
+		call("config_preview", "{"+rev+","+change+"}", "pending", false)
+	}
+	for _, change := range []string{
+		`"domain":"backend","patch":{"backend":"other"}`,
+		`"domain":"rules","patch":{"rules":null}`,
+		`"domain":"analysis","patch":{"presets":[{"Name":"A","IDs":["x"]}]}`,
+		`"domain":"sources","patch":{"sources":[{"url":"test","key":"key","digest":"a"}]}`,
+	} {
+		call("config_preview", "{"+rev+","+change+"}", "validating", true)
+	}
 	call("config_preview", "{"+rev+`,"patch":{"target":{"mode":"all","packages":[]},"groups":[],"recording":{"budgetMiB":512,"bodyKiB":64}}}`, "pending", false)
 	for _, patch := range []string{`{}`, `{"target":null}`, `{"groups":null}`, `{"guardTarget":"dev.app"}`, `{"recording":{"budgetMiB":7,"bodyKiB":64}}`} {
 		call("config_preview", "{"+rev+`,"patch":`+patch+"}", "validating", true)

@@ -60,17 +60,18 @@ type remotePeer struct {
 
 // JNI receives a request id and a visual check code, never the bearer token.
 type peerInfo struct {
-	ConfigAccess string        `json:"configAccess,omitempty"`
-	Change       *configChange `json:"change,omitempty"`
-	Controls     []string      `json:"controls,omitempty"`
-	ID           string        `json:"id"`
-	Client       string        `json:"client"`
-	Code         string        `json:"code"`
-	ExpiresMs    int64         `json:"expiresMs"`
-	Sessions     []string      `json:"sessions,omitempty"`
-	AllowStatus  bool          `json:"allowStatus"`
-	QueryFields  []string      `json:"queryFields,omitempty"`
-	DetailFields []string      `json:"detailFields,omitempty"`
+	ConfigDomains []string      `json:"configDomains,omitempty"`
+	ConfigAccess  string        `json:"configAccess,omitempty"`
+	Change        *configChange `json:"change,omitempty"`
+	Controls      []string      `json:"controls,omitempty"`
+	ID            string        `json:"id"`
+	Client        string        `json:"client"`
+	Code          string        `json:"code"`
+	ExpiresMs     int64         `json:"expiresMs"`
+	Sessions      []string      `json:"sessions,omitempty"`
+	AllowStatus   bool          `json:"allowStatus"`
+	QueryFields   []string      `json:"queryFields,omitempty"`
+	DetailFields  []string      `json:"detailFields,omitempty"`
 }
 
 type remoteStatus struct {
@@ -120,6 +121,7 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 		} else {
 			start := slices.Contains(cmd.Controls, "capture_start")
 			if p.reader.grant != "" || len(cmd.IDs) == 0 && !start && cmd.ConfigAccess == "" || len(cmd.IDs) > remoteSessions ||
+				len(cmd.ConfigDomains) > 0 && cmd.ConfigAccess == "" || !validGrant(cmd.ConfigDomains, configDomains) ||
 				cmd.ConfigAccess != "" && cmd.ConfigAccess != "read" && cmd.ConfigAccess != "edit" ||
 				len(cmd.IDs) == 0 && !start && len(cmd.Controls) > 0 ||
 				!validGrant(cmd.Controls, captureActions) || len(cmd.Controls) > 0 && cmd.Action != "capture_status" ||
@@ -137,6 +139,7 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 			if !validGrant(cmd.QueryFields, queryFields) || !validGrant(cmd.DetailFields, detailFields) {
 				return remoteStatus{}, errReadInvalid
 			}
+			p.info.ConfigDomains = slices.Clone(cmd.ConfigDomains)
 			p.info.ConfigAccess = cmd.ConfigAccess
 			p.info.Controls = slices.Clone(cmd.Controls)
 			p.profile = cmd.Profile

@@ -73,6 +73,7 @@ internal fun ScriptEditor(
         sample == null -> "记录已移出内存"
         else -> app.number(sample) + "  " + sample.title()
     }
+    val revision = rememberSaveable { app.workspace.revision("extensions") }
     val creating = initial.id.isEmpty()
 
     fun edit(next: UserScript) {
@@ -133,7 +134,7 @@ internal fun ScriptEditor(
             next
         }
         val entries = app.scripts
-        app.updateScripts(if (creating) entries + next else entries.map { if (it.id == next.id) next else it })
+        check(app.updateScripts(if (creating) entries + next else entries.map { if (it.id == next.id) next else it }, revision)) { app.message }
         close()
         app.message = if (next.enabled) "已保存" else "已保存到「规则 → 改写」，启用后生效"
     }
@@ -172,7 +173,7 @@ internal fun ScriptEditor(
     when (confirm) {
         "delete" -> Confirm(if (script.quick) "删除改包？" else "删除脚本？", "将停用并删除「${initial.name}」，已保存的抓包记录保持不变。", "删除", { confirm = "" }) {
             operate {
-                app.updateScripts(app.scripts.filterNot { it.id == initial.id })
+                check(app.updateScripts(app.scripts.filterNot { it.id == initial.id }, revision)) { app.message }
                 close()
             }
         }

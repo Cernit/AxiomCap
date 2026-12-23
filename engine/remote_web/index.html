@@ -43,9 +43,12 @@
     </section>
     <section id="settingsPanel" hidden>
       <details id="settings">
-        <summary>下次抓包设置 <span id="settingsMode"></span></summary>
+        <summary>手机设置 <span id="settingsMode"></span></summary>
+        <label id="domainLabel">配置类别<select id="configDomain"></select></label>
         <p class="note" id="settingsVersion"></p>
         <fieldset id="settingsFields" disabled>
+          <div id="domainFields"></div>
+          <div id="captureFields">
           <div class="conditions">
             <label>应用范围<select id="appMode">
               <option value="include">指定应用</option><option value="exclude">排除应用</option>
@@ -58,8 +61,9 @@
           <div class="heading"><h2>常用分组</h2><button id="addGroup">添加分组</button></div>
           <div id="appGroups"></div>
           <p class="note">分组独立保存。选用分组会把成员复制到上方名单，保存前仍可调整。</p>
+          </div>
         </fieldset>
-        <p class="note">设置保存在手机上。当前抓包和日常防护不变，远程启动可能需要重新授权。</p>
+        <p class="note" id="configHint"></p>
         <pre id="settingsPreview" hidden></pre>
         <div class="actions">
           <p role="status" class="note" id="settingsStatus"></p>

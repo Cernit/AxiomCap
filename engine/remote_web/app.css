@@ -203,3 +203,14 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--blue); m
 #appGroups label { display: grid; flex: 1 1 150px }
 #appGroups label:nth-child(2) { flex-grow: 2 }
 #settingsPreview { white-space: pre-wrap; overflow-wrap: anywhere; background: #edf4ff; padding: 12px; border-radius: 8px }
+#domainLabel { margin: 12px 0; max-width: 360px }
+#domainFields details { border-top: 1px solid var(--line); padding: 10px 0 }
+#domainFields details summary { overflow-wrap: anywhere; font-size: 14px; font-weight: 550 }
+#domainFields .conditions { padding: 12px 0; flex-wrap: wrap }
+#domainFields .conditions label { flex: 1 1 150px }
+#domainFields label { margin-top: 8px }
+#domainFields .check { display: flex; align-items: center; gap: 8px }
+#domainFields input[type=checkbox] { width: 18px; height: 18px }
+#domainFields button { margin-right: 8px }
+#domainFields .order { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 8px 0; overflow-wrap: anywhere }
+#settingsPreview { max-height: 48vh; overflow: auto }

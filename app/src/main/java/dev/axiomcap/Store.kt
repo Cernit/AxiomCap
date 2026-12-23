@@ -195,18 +195,18 @@ class CapApp : Application() {
         }
     }
 
-    private val scriptPrefs by lazy { getSharedPreferences("javascript", MODE_PRIVATE) }
-    internal var scripts by mutableStateOf<List<UserScript>>(emptyList())
-        private set
+    internal val scripts by derivedStateOf {
+        workspace.config("extensions").getJSONArray("scripts").objects().map(UserScript::from)
+    }
 
     internal val plugins = PluginManager(this)
     internal val protoLibrary = ProtoLibrary(this)
     internal val enabledScripts get() = scripts.filter { it.enabled }
-    private var savedOrder by mutableStateOf<RewriteOrder>(emptyMap())
+    private val savedOrder by derivedStateOf { workspace.config("extensions").getJSONObject("rewriteOrder").rewriteOrder() }
     internal val rewritePlan by derivedStateOf { RewritePlan(scripts, plugins.items, savedOrder) }
     internal val enabledExtensionCount get() = enabledScripts.size + plugins.enabled.size
     var mode by mutableStateOf("off")
-    private var captureBackend by mutableStateOf("vpn")
+    private val captureBackend get() = workspace.config("backend").getString("backend")
     internal val collector by lazy { CollectorPackage(this) }
     internal val unpin by lazy { UnpinManager(this) }
     private var autoObserver by mutableStateOf(true)
@@ -244,16 +244,14 @@ class CapApp : Application() {
 
     internal var recordingStatus by mutableStateOf<RecordingStatus?>(null)
 
-    internal var httpsPolicy by mutableStateOf(HttpsPolicy())
-        private set
+    internal val httpsPolicy by derivedStateOf {
+        val policy = workspace.config("https").getJSONObject("httpsPolicy")
+        HttpsPolicy(policy.getBoolean("Bypass"), policy.getJSONArray("Only").pluginStrings(), policy.getJSONArray("Exclude").pluginStrings())
+    }
 
-    internal fun updateHttpsPolicy(next: HttpsPolicy) {
+    internal fun updateHttpsPolicy(next: HttpsPolicy, expected: String = workspace.revision("https")) {
         check(!busy) { "正在切换抓包方式" }
-        val value = next.toJson()
-        Bridge.invoke("validateTLS", "Config" to json("TLS" to value))
-        httpsPolicy = next
-        prefs.edit { putString("httpsPolicy", value.toString()) }
-        if (debug && captureSetup.capabilities.controlsTraffic) Bridge.invoke("rules", "Config" to config(mode))
+        check(workspace.saveDomain("https", json("httpsPolicy" to next.toJson()), expected)) { message }
     }
 
     var started by mutableLongStateOf(0L)
@@ -385,7 +383,7 @@ class CapApp : Application() {
     var guardTab by mutableIntStateOf(0)
     var messageRule by mutableStateOf<String?>(null)
     val replayDrafts = mutableStateMapOf<String, ReplayDraft>()
-    internal val analysisSettings by lazy { AnalysisSettings(getSharedPreferences("analysis", MODE_PRIVATE)) }
+    internal val analysisSettings by lazy { AnalysisSettings(this) }
     // The same session can be open in Capture and History at the same time.
     private data class ListKey(val session: String, val history: Boolean = false)
     private val listKey get() = ListKey(viewedSession, filterSession.isNotEmpty())
@@ -485,7 +483,7 @@ class CapApp : Application() {
     var confirmStop by mutableStateOf(false)
     var verifying by mutableStateOf<Json?>(null)
     var busy by mutableStateOf(false)
-    var rules by mutableStateOf<List<Json>>(emptyList())
+    val rules by derivedStateOf { workspace.config("rules").getJSONArray("rules").objects() }
     var rows by mutableStateOf<List<Json>>(emptyList())
     var session by mutableStateOf("")
     var dropped by mutableIntStateOf(0)
@@ -541,28 +539,16 @@ class CapApp : Application() {
         showRate = prefs.getBoolean("showRate", true)
         floatingControls = prefs.getBoolean("floatingControls", false)
         guardTarget = workspace.load()
-        rules = JSONArray(prefs.getString("rules", "[]")).objects()
-        scripts = readScripts()
-        savedOrder = readRewriteOrder()
         plugins.initialize()
         protoLibrary.update("list")
         unpin.initialize()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
-        httpsPolicy = HttpsPolicy.read(prefs.getString("httpsPolicy", null))
-        val savedBackend = Backend.from(prefs.getString("backend", "vpn")).id
         autoObserver = prefs.getBoolean("autoObserver", !prefs.contains("observerPort"))
         observerPort = prefs.getInt("observerPort", 28257)
-        captureBackend = savedBackend
-        if (
-            prefs.contains("host") ||
-                prefs.contains("https") ||
-                prefs.getString("backend", "vpn") != savedBackend
-        )
-            prefs.edit {
-                remove("host")
-                remove("https")
-                putString("backend", savedBackend)
-            }
+        if (prefs.contains("host") || prefs.contains("https")) prefs.edit {
+            remove("host")
+            remove("https")
+        }
         work { reloadFiles() }
     }
 
@@ -596,20 +582,19 @@ class CapApp : Application() {
             workspace.save(json("target" to next.apps.selection()))
             if (captureApps != next.apps) return
         }
-        if (next.backend != captureBackend) {
-            rootPreviews.clear()
-            plugins.clearNetwork()
-        }
-        val backend = next.capabilities.id
-        captureBackend = backend
+        if (next.backend != captureBackend && !workspace.saveDomain("backend", json("backend" to next.capabilities.id))) return
         observerPort = next.observerPort
         autoObserver = next.autoObserver
         prefs.edit {
-            putString("backend", backend)
             putInt("observerPort", observerPort)
             putBoolean("autoObserver", autoObserver)
         }
         if (!appsChanged && unpin.syncIssue.isNotBlank()) syncTarget()
+    }
+
+    internal fun backendChanged() {
+        rootPreviews.clear()
+        if (!debug) plugins.clearNetwork()
     }
 
     internal fun captureTargetChanged(remote: Boolean) {
@@ -685,14 +670,10 @@ class CapApp : Application() {
     fun config(next: String): Json {
         val capture = if (debug) captureSetup else setup
         val backend = targetBackend(next)
-        val activeRules =
-            when {
-                !backend.controlsTraffic -> emptyList()
-                next == "debug" -> rules.filter { it.isBreakpoint() } + sessionRules
-                next == "guard" ->
-                    rules.filter { it.str("Action") in listOf("allow", "block") && !it.deep() }
-                else -> emptyList()
-            }
+        val runtime = if (backend.controlsTraffic && next in listOf("guard", "debug")) {
+            Bridge.invoke("workspaceRuntime", "Action" to next, "Read" to json(
+                "Temporary" to JSONArray(if (next == "debug") sessionRules else emptyList())))
+        } else json()
         val unpinMac = if (next == "debug" && backend.controlsTraffic && capture.https) {
             unpin.currentEngineMac()
         } else null
@@ -707,20 +688,18 @@ class CapApp : Application() {
             "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
             "UnpinMacKey" to unpinMac?.second,
             "UnpinMacGen" to unpinMac?.first,
-            "TLS" to if (next == "debug" && backend.controlsTraffic) httpsPolicy.toJson() else null,
-            "Rules" to JSONArray(activeRules),
-            "RewriteOrder" to if (next == "debug" && backend.controlsTraffic) rewritePlan.order.toJson() else null,
-            "Scripts" to JSONArray(
-                if (next == "debug" && backend.controlsTraffic) enabledScripts.flatMap { it.stages() }.map { it.toJson() }
-                else emptyList<Json>()
-            ),
+            "TLS" to runtime.optJSONObject("TLS"),
+            "Rules" to (runtime.optJSONArray("Rules") ?: JSONArray()),
+            "RewriteOrder" to runtime.optJSONObject("RewriteOrder"),
+            "Scripts" to (runtime.optJSONArray("Scripts") ?: JSONArray()),
         )
     }
 
-    internal fun readScripts(): List<UserScript> =
-        JSONArray(scriptPrefs.getString("scripts", "[]")).objects().map { UserScript.from(it) }
+    internal fun readScripts(): List<UserScript> = workspace.readStored().getJSONObject("Domains")
+        .getJSONObject("extensions").getJSONObject("config").getJSONArray("scripts").objects().map(UserScript::from)
 
-    internal fun readRewriteOrder() = Json(scriptPrefs.getString("rewriteOrder", "{}")!!).rewriteOrder()
+    internal fun readRewriteOrder() = workspace.readStored().getJSONObject("Domains")
+        .getJSONObject("extensions").getJSONObject("config").getJSONObject("rewriteOrder").rewriteOrder()
 
     internal fun moveRewrite(stage: RewriteStage, key: String, offset: Int) {
         if (busy || plugins.busy) return
@@ -728,57 +707,47 @@ class CapApp : Application() {
         val from = keys.indexOf(key)
         if (from < 0 || from + offset !in keys.indices) return
         keys.add(from + offset, keys.removeAt(from))
-        saveExtensions(rewritePlan.order + (stage to keys))
+        workspace.saveDomain("extensions", json("rewriteOrder" to (rewritePlan.order + (stage to keys)).toJson()))
     }
 
     internal fun syncPluginOrder() {
-        if (savedOrder != rewritePlan.order) saveExtensions(rewritePlan.order)
+        if (plugins.loaded && savedOrder != rewritePlan.order)
+            workspace.saveDomain("extensions", json("rewriteOrder" to rewritePlan.order.toJson()))
     }
 
-    private fun saveExtensions(order: RewriteOrder, saveScripts: Boolean = false) {
-        savedOrder = order
-        scriptPrefs.edit {
-            putString("rewriteOrder", order.toJson().toString())
-            if (saveScripts) putString("scripts", JSONArray(scripts.map { it.toLocalJson() }).toString())
+    internal fun updateScripts(next: List<UserScript>, expected: String = workspace.revision("extensions")): Boolean {
+        if (busy) {
+            message = "抓包方式正在切换，请稍后再试"
+            return false
         }
-        if (debug && captureSetup.capabilities.controlsTraffic)
-            Bridge.invoke("rules", "Config" to config(mode))
+        return workspace.saveDomain("extensions", json("scripts" to JSONArray(next.map { it.toLocalJson() })), expected)
     }
 
-    internal fun updateScripts(next: List<UserScript>) {
-        check(!busy) { "抓包方式正在切换，请稍后再试" }
-        require(next.size <= MAX_SCRIPTS) { "改包和脚本合计最多保存 $MAX_SCRIPTS 项" }
-        scripts = next
-        // Never prune plugin positions while the on-disk catalog is still loading.
-        saveExtensions(if (plugins.loaded) rewritePlan.order else savedOrder, saveScripts = true)
-    }
+    internal fun saveRules(next: List<Json>, expected: String = workspace.revision("rules")) =
+        workspace.saveDomain("rules", json("rules" to JSONArray(next)), expected)
 
-    fun update(rule: Json, delete: Boolean = false) {
+    fun update(rule: Json, delete: Boolean = false, expected: String = workspace.revision("rules")): Boolean {
         val temporary = rule.has("CaptureSession")
         if (temporary && (!debug || !captureSetup.capabilities.controlsTraffic || rule.str("CaptureSession") != session)) {
             message = "抓包已结束，临时规则未保存"
-            return
+            return false
         }
         val list = (if (temporary) sessionRules else rules).toMutableList()
         val index = list.indexOfFirst { it.str("ID") == rule.str("ID") }
         when {
-            index < 0 && (delete || rule.has("ID")) -> return
+            index < 0 && (delete || rule.has("ID")) -> return false
             index < 0 -> list.add(rule.put("ID", UUID.randomUUID().toString()))
             delete -> list.removeAt(index)
             else -> {
-                if (rule.optBoolean("Enabled") != list[index].optBoolean("Enabled"))
+                if (temporary && rule.optBoolean("Enabled") != list[index].optBoolean("Enabled"))
                     rule.put("ChangedAt", System.currentTimeMillis())
                 list[index] = rule
             }
         }
-        if (temporary) sessionRules = list
-        else {
-            rules = list
-            prefs.edit { putString("rules", JSONArray(rules).toString()) }
-        }
-        // Editing an unrelated collection must not reconfigure the running tunnel.
-        if (running && debug == (temporary || rule.isBreakpoint()))
-            Bridge.invoke("rules", "Config" to config(mode))
+        if (!temporary) return saveRules(list, expected)
+        sessionRules = list
+        Bridge.invoke("rules", "Config" to config(mode))
+        return true
     }
 
     fun applicability(r: Json): String {

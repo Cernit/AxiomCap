@@ -219,16 +219,8 @@ class WorkspaceTest {
         val oldRules = app.rules
         try {
             ui.runOnIdle {
-                app.rules =
-                    listOf(
-                        json(
-                            "Enabled" to true,
-                            "Action" to "block",
-                            "Path" to "/ads",
-                            "Name" to "path",
-                            "ID" to "r1",
-                        )
-                    )
+                val rule = json("Enabled" to true, "Action" to "block", "Path" to "/ads", "Name" to "path", "ID" to "r1")
+                assertTrue(app.saveRules(listOf(rule)))
                 app.mode = "guard"
                 app.tab = WorkspaceTab.RULES
                 app.ruleTab = RuleTab.GUARD
@@ -245,7 +237,7 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.mode = "off"
                 app.ruleTab = RuleTab.BREAKPOINTS
-                app.rules = oldRules
+                assertTrue(app.saveRules(oldRules))
                 app.tab = WorkspaceTab.CAPTURE
                 app.guardTab = 0
             }
@@ -1034,8 +1026,7 @@ class WorkspaceTest {
                 app.stop()
                 app.configureGuard("test.guard")
                 app.configure(Setup(target = "test.capture", https = true))
-                app.rules =
-                    listOf(guard, breakpoint, guard.copy().put("ID", "deep").put("Path", "/ads"))
+                assertTrue(app.saveRules(listOf(guard, breakpoint, guard.copy().put("ID", "deep").put("Path", "/ads"))))
                 assertEquals(listOf("g"), ids("guard"))
                 assertEquals(listOf("b"), ids("debug"))
                 assertEquals("test.guard", app.config("guard").str("Target"))
@@ -1063,7 +1054,7 @@ class WorkspaceTest {
         } finally {
             ui.runOnIdle {
                 app.stop()
-                app.rules = oldRules
+                assertTrue(app.saveRules(oldRules))
                 app.session = ""
                 app.configure(original)
                 app.configureGuard(guardTarget)
