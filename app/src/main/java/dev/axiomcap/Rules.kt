@@ -227,7 +227,7 @@ private fun Protection(app: CapApp, change: (String) -> Unit, edit: (Json) -> Un
         return
     }
     var targetPicker by rememberSaveable { mutableStateOf(false) }
-    if (targetPicker) AppPicker(app, app.guardTarget, { targetPicker = false }, "防护范围") {
+    if (targetPicker) AppPicker(app, if (app.guardTargetValid) app.guardTarget else "", { targetPicker = false }, "防护范围") {
         if (!app.guarding && !app.resumeGuard && !app.busy) app.configureGuard(it)
         targetPicker = false
     }
@@ -243,12 +243,12 @@ private fun Protection(app: CapApp, change: (String) -> Unit, edit: (Json) -> Un
                     else -> "未开启"
                 }, trailing = {
                     if (app.resumeGuard) Link("取消自动恢复") { app.resumeGuard = false }
-                    else Toggle(guard, "日常防护", !app.busy && !app.debug && app.targetBackend("guard").controlsTraffic) {
+                    else Toggle(guard, "日常防护", app.guardTargetValid && !app.busy && !app.debug && app.targetBackend("guard").controlsTraffic) {
                         change(if (it) "guard" else "off")
                     }
                 })
                 DividerLine()
-                Setting("适用应用", Glyph.Smartphone, appName(app.guardTarget),
+                Setting("适用应用", Glyph.Smartphone, if (app.guardTargetValid) appName(app.guardTarget) else "请重新选择应用",
                     onClick = if (guard || app.resumeGuard || app.busy) null else ({ targetPicker = true }))
             }
             when {

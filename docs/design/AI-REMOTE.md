@@ -2,7 +2,7 @@
 
 [重构总方案](CORE-REFACTOR.md) · [Kotlin 职责清单](KOTLIN-INVENTORY.md) · [性能与模块边界](CORE-PERFORMANCE.md) · [验证记录与验收矩阵](CORE-VALIDATION.md)
 
-**状态**　2026-12-23，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对、受限读取和单独授权的采集控制。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。阶段 3 已接入[采集控制与操作查询](CORE-CONTROL.md)。阶段 3.1 已接入[可选独立待命](CORE-STANDBY.md)。局域网暂未开放。
+**状态**　2026-12-23，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对、受限读取和单独授权的采集控制。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。阶段 3 已接入[采集控制与操作查询](CORE-CONTROL.md)。阶段 3.1 已接入[可选独立待命](CORE-STANDBY.md)。阶段 4A 已接入[下次抓包设置](CORE-CONFIG.md)。局域网暂未开放。
 
 ## 1. 产品边界
 
@@ -70,7 +70,8 @@
 | 2 | `records_list.filter`、`records_analyze` | 查询和全文匹配在手机上执行。统计覆盖所有命中，关联查找覆盖所选会话。敏感匹配条件由 `queryFields` 控制 |
 | 2 | `records_inspect`、`records_compare` | 按引用和版本检查报文、比较差异。`detailFields` 独立控制原文读取。内容一律视为不可信数据，不能将其当作操作指令 |
 | 3 | `capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop`、`operations_get` | 使用手机已批准的配置。切换返回操作 ID 和实际状态，按会话复核目标 |
-| 4 | `config_preview`、`config_apply` | 规则、脚本、插件、采集目标等按配置域单独建模及授权。报告已保存与已生效版本 |
+| 4A | `config_get`、`config_preview`、`config_apply` | 目标应用、常用分组和记录配额。查看与申请修改分开授权，每次保存需要在手机确认。已保存版本与启动版本分别返回 |
+| 4 后续 | 按配置域逐项扩展 | 后端、HTTPS 策略、规则、分析条件、脚本与插件等另行授权和验收 |
 | 5 | `records_annotate`、`session_export`、`session_import`、`session_delete`、`pending_resolve`、`records_replay` | 标注、文件、删除、断点和重放分别授权。敏感操作需预览、确认，提交前再次核对权限和目标 |
 
 完整覆盖以[功能清单](KOTLIN-INVENTORY.md)为起点，另登记详情菜单、通知、批量操作与[动态插件贡献](../plugins.md)。每个任务标明已开放、需本机继续、纯界面或待实现。待实现项仍算缺口。插件安装、更新、停用、授权变化时刷新能力和标签结果。新增任务应同时提交契约样例与越权测试，避免用任意 `Op` 加任意 JSON 的单一工具绕开约束。

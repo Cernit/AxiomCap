@@ -148,6 +148,7 @@ class ObserverTest {
             ui.onNodeWithText("改用手动订阅").assertDoesNotExist()
             ui.onNodeWithText("连接信息").assertDoesNotExist()
             ui.onNodeWithText("确认选择").assertIsDisplayed().performClick()
+            ui.waitUntil(5000) { !app.workspace.saving }
             ui.runOnIdle {
                 assertEquals(managed.copy(apps = CaptureApps.forTarget(ordinary)), app.setup)
                 assertEquals(ordinary, app.config("debug").str("Target"))
@@ -161,6 +162,7 @@ class ObserverTest {
             ui.onNode(hasText("全部应用") and isSelectable()).performClick()
             ui.onNodeWithText("改用手动订阅").assertDoesNotExist()
             ui.onNodeWithText("确认选择").performClick()
+            ui.waitUntil(5000) { !app.workspace.saving }
             ui.runOnIdle {
                 assertEquals(managed, app.setup)
                 assertTrue(app.config("debug").optBoolean("AutoObserver"))

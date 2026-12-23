@@ -44,7 +44,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
     // Do not start a root prompt, replace a VPN or enable device hooks remotely.
     fun savedProfile(): String {
         val setup = app.setup
-        if (app.running || !setup.apps.ready || setup.managed || setup.capabilities == Backend.ROOT_PROXY ||
+        if (app.running || app.workspace.saving || !setup.apps.ready || setup.managed || setup.capabilities == Backend.ROOT_PROXY ||
             !app.plugins.loaded || app.plugins.busy || app.unpin.config.enabled && setup.capabilities.controlsTraffic
         ) return ""
         val plugins = app.plugins.enabled.map {
@@ -83,6 +83,10 @@ internal class CaptureCoordinator(private val app: CapApp) {
             "Session" to if (app.debug) app.session else "", "Device" to device(next, preview = true)).str("Prompt")
 
     fun start(next: String, confirmed: Boolean = false) {
+        if (next == "guard" && !app.guardTargetValid) {
+            app.message = "防护范围无效，请重新选择应用。"
+            return
+        }
         if (next == "debug" || next == "guard") submit(action(next), confirmed = confirmed)
     }
 

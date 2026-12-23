@@ -475,6 +475,7 @@ class WorkspaceTest {
             ui.onNode(hasText("512 MiB") and isSelectable()).performClick()
             ui.onNode(hasText("2 MiB") and isSelectable()).performClick()
             ui.onNodeWithText("应用").performClick()
+            ui.waitUntil(5000) { !app.workspace.saving }
             ui.runOnIdle {
                 val capture = app.config("debug")
                 assertEquals("private.example.test", capture.getJSONObject("TLS").getJSONArray("Exclude").getString(0))
@@ -583,6 +584,7 @@ class WorkspaceTest {
             ui.onNodeWithText("更换").performClick()
             ui.onNode(hasText("全部应用") and isSelectable()).performClick().assertIsSelected()
             ui.onNodeWithText("确认选择").performClick()
+            ui.waitUntil(5000) { !app.workspace.saving }
             ui.onNodeWithText("选择目标应用").assertDoesNotExist()
             assertEquals("", app.setup.target)
             assertEquals("tproxy", app.setup.backend)

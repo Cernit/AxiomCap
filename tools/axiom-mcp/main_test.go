@@ -90,6 +90,11 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 				return
 			}
 			io.WriteString(w, `{"operationId":"0123456789abcdef","state":"pending"}`)
+		case "/v1/config_get", "/v1/config_preview", "/v1/config_apply":
+			if r.URL.Path == "/v1/config_preview" && (!strings.Contains(string(body), `"groups":[]`) || !strings.Contains(string(body), `"packages":[]`)) {
+				t.Error("empty collection dropped")
+			}
+			io.WriteString(w, `{"savedRevision":"123456789012345678901234","change":{"state":"pending"}}`)
 		case "/v1/capabilities":
 			http.Redirect(w, r, "/other", 307)
 		default:
@@ -111,7 +116,7 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	}
 	defer c.Close()
 	list, err := c.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 18 {
+	if err != nil || len(list.Tools) != 21 {
 		t.Fatal(err)
 	}
 	call := func(name, args, want string, failed bool) {
@@ -138,10 +143,18 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","filter":{"scope":null}}`, "validating", true)
 	call("pair", "{}", "012345", false)
 	for _, tool := range list.Tools {
-		if strings.HasPrefix(tool.Name, "capture_") && tool.Name != "capture_status" && tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
+		if (strings.HasPrefix(tool.Name, "capture_") && tool.Name != "capture_status" || tool.Name == "config_apply" || tool.Name == "config_preview") && tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
 			t.Fatal("write marked as read", tool.Name)
 		}
 	}
+	const rev = `"expectedRevision":"123456789012345678901234"`
+	call("config_get", "{}", "savedRevision", false)
+	call("config_preview", "{"+rev+`,"patch":{"target":{"mode":"all","packages":[]},"groups":[],"recording":{"budgetMiB":512,"bodyKiB":64}}}`, "pending", false)
+	for _, patch := range []string{`{}`, `{"target":null}`, `{"groups":null}`, `{"guardTarget":"dev.app"}`, `{"recording":{"budgetMiB":7,"bodyKiB":64}}`} {
+		call("config_preview", "{"+rev+`,"patch":`+patch+"}", "validating", true)
+	}
+	call("config_apply", "{"+rev+`,"confirmationId":"123456789012345678901234"}`, "pending", false)
+	call("config_apply", "{"+rev+`,"confirmationId":"123456789012345678901234","confirmed":true}`, "validating", true)
 	const op = `"operationId":"0123456789abcdef"`
 	const target = op + `,"sessionId":"123456789012345678901234"`
 	call("capture_start", "{"+op+"}", "pending", false)

@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"slices"
+
+	"dev.axiomcap/engine/internal/workspace"
 )
 
 // Single-app and all-app configurations retain the original Target field.
@@ -23,12 +25,9 @@ func (c Config) validateApps() error {
 	if c.Target != "" || c.Mode == "guard" || len(a.Packages) == 0 || (a.Mode != "include" && a.Mode != "exclude") {
 		return errors.New("请重新选择抓包应用")
 	}
-	seen := make(map[string]bool, len(a.Packages))
-	for _, id := range a.Packages {
-		if id == "dev.axiomcap" || (id != "android" && !androidProcess.MatchString(id)) || seen[id] {
-			return errors.New("抓包应用名单无效")
-		}
-		seen[id] = true
+	selection := workspace.Selection{Mode: a.Mode, Packages: a.Packages}
+	if !selection.Valid() {
+		return errors.New("抓包应用名单无效")
 	}
 	return nil
 }

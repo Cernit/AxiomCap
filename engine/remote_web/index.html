@@ -6,6 +6,7 @@
   <title>AxiomCap · 远程连接</title>
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
+  <script src="/config.js" defer></script>
   <script src="/capture.js" defer></script>
   <script src="/messages.js" defer></script>
   <script src="/extensions.js" defer></script>
@@ -20,7 +21,7 @@
   <section id="welcome">
     <small>ADB · 本机连接</small>
     <h1>连接手机工作区</h1>
-    <p>在手机的「工具 → 远程连接」核对配对码，选择要共享的会话。远程控制采集需单独授权。</p>
+    <p>在手机的「工具 → 远程连接」核对配对码，选择要共享的会话。采集控制和下次抓包设置需单独授权。</p>
     <p id="code" aria-live="polite" hidden></p>
     <button id="pair" class="primary">申请配对</button>
     <p id="hint">授权仅在当前标签页有效。刷新后，请在手机撤销原授权再配对。</p>
@@ -39,6 +40,34 @@
         <button id="captureRefresh">刷新状态</button>
       </div>
       <p id="operation" role="status" hidden></p>
+    </section>
+    <section id="settingsPanel" hidden>
+      <details id="settings">
+        <summary>下次抓包设置 <span id="settingsMode"></span></summary>
+        <p class="note" id="settingsVersion"></p>
+        <fieldset id="settingsFields" disabled>
+          <div class="conditions">
+            <label>应用范围<select id="appMode">
+              <option value="include">指定应用</option><option value="exclude">排除应用</option>
+              <option value="all">全部应用（不含 AxiomCap）</option>
+            </select></label>
+            <label>单次存储上限<select id="appBudget"></select></label>
+            <label>单侧正文上限<select id="appBody"></select></label>
+          </div>
+          <label id="packageLabel">包名，每行一个<textarea id="appPackages" rows="3" spellcheck="false" autocomplete="off"></textarea></label>
+          <div class="heading"><h2>常用分组</h2><button id="addGroup">添加分组</button></div>
+          <div id="appGroups"></div>
+          <p class="note">分组独立保存。选用分组会把成员复制到上方名单，保存前仍可调整。</p>
+        </fieldset>
+        <p class="note">设置保存在手机上。当前抓包和日常防护不变，远程启动可能需要重新授权。</p>
+        <pre id="settingsPreview" hidden></pre>
+        <div class="actions">
+          <p role="status" class="note" id="settingsStatus"></p>
+          <button id="reloadConfig">重新读取</button>
+          <button id="previewConfig">预览变更</button>
+          <button id="applyConfig" class="primary" hidden>提交手机确认</button>
+        </div>
+      </details>
     </section>
     <section id="filters">
       <div class="controls">
@@ -230,6 +259,13 @@
   </div>
   <p id="error" role="alert" hidden></p>
 </main>
+<template id="appGroupTemplate">
+  <div class="checks rule">
+    <label>分组名称<input maxlength="32" autocomplete="off"></label>
+    <label>包名，每行一个<textarea rows="2" spellcheck="false" autocomplete="off"></textarea></label>
+    <button>选用</button><button>上移</button><button>移除</button>
+  </div>
+</template>
 <template id="scopeTemplate">
   <div class="checks rule">
     <input aria-label="范围地址" placeholder="主机或网址，可带端口和路径" maxlength="2048" required>

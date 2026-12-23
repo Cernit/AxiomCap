@@ -50,6 +50,7 @@ type remotePeer struct {
 	// Protected by Engine.mu. Starting a new session grants control, never record access.
 	started map[string]bool
 	jobs    map[string]*captureJob
+	change  *configChange
 	info    peerInfo
 	token   string
 	reader  readClient
@@ -59,15 +60,17 @@ type remotePeer struct {
 
 // JNI receives a request id and a visual check code, never the bearer token.
 type peerInfo struct {
-	Controls     []string `json:"controls,omitempty"`
-	ID           string   `json:"id"`
-	Client       string   `json:"client"`
-	Code         string   `json:"code"`
-	ExpiresMs    int64    `json:"expiresMs"`
-	Sessions     []string `json:"sessions,omitempty"`
-	AllowStatus  bool     `json:"allowStatus"`
-	QueryFields  []string `json:"queryFields,omitempty"`
-	DetailFields []string `json:"detailFields,omitempty"`
+	ConfigAccess string        `json:"configAccess,omitempty"`
+	Change       *configChange `json:"change,omitempty"`
+	Controls     []string      `json:"controls,omitempty"`
+	ID           string        `json:"id"`
+	Client       string        `json:"client"`
+	Code         string        `json:"code"`
+	ExpiresMs    int64         `json:"expiresMs"`
+	Sessions     []string      `json:"sessions,omitempty"`
+	AllowStatus  bool          `json:"allowStatus"`
+	QueryFields  []string      `json:"queryFields,omitempty"`
+	DetailFields []string      `json:"detailFields,omitempty"`
 }
 
 type remoteStatus struct {
@@ -116,7 +119,9 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 			s.revokeLocked(p)
 		} else {
 			start := slices.Contains(cmd.Controls, "capture_start")
-			if p.reader.grant != "" || len(cmd.IDs) == 0 && !start || len(cmd.IDs) > remoteSessions ||
+			if p.reader.grant != "" || len(cmd.IDs) == 0 && !start && cmd.ConfigAccess == "" || len(cmd.IDs) > remoteSessions ||
+				cmd.ConfigAccess != "" && cmd.ConfigAccess != "read" && cmd.ConfigAccess != "edit" ||
+				len(cmd.IDs) == 0 && !start && len(cmd.Controls) > 0 ||
 				!validGrant(cmd.Controls, captureActions) || len(cmd.Controls) > 0 && cmd.Action != "capture_status" ||
 				start != (cmd.Profile != "") || len(cmd.Profile) > 64 ||
 				cmd.Action != "" && cmd.Action != "capture_status" {
@@ -132,6 +137,7 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 			if !validGrant(cmd.QueryFields, queryFields) || !validGrant(cmd.DetailFields, detailFields) {
 				return remoteStatus{}, errReadInvalid
 			}
+			p.info.ConfigAccess = cmd.ConfigAccess
 			p.info.Controls = slices.Clone(cmd.Controls)
 			p.profile = cmd.Profile
 			p.jobs = make(map[string]*captureJob)
@@ -151,7 +157,13 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 	status := remoteStatus{Window: s.window, Port: s.port, ExpiresMs: s.expires.UnixMilli()}
 	for _, role := range []string{"web", "mcp"} {
 		if p := s.peerLocked(role); p != nil {
-			status.Peers = append(status.Peers, p.info)
+			info := p.info
+			if info.ConfigAccess == "edit" {
+				e.mu.Lock()
+				info.Change = p.changeLocked()
+				e.mu.Unlock()
+			}
+			status.Peers = append(status.Peers, info)
 		}
 	}
 	return status, nil

@@ -141,6 +141,7 @@ type Engine struct {
 	reads          readState
 	androidView    querySnapshot
 	remote         remoteControl
+	workspace      workspaceStore
 	control        captureControl
 	// Nil in production, so every upstream TLS connection uses system trust.
 	originRoots    *x509.CertPool
@@ -235,6 +236,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 		c.plugins = &e.plugins
 	}
 	recording := c.Recording
+	e.workspace.switched(c)
 	c.Recording = nil
 	c.capturePaused = false
 	e.cfg = c

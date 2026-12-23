@@ -192,3 +192,14 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--blue); m
 #captureTarget { color: var(--muted); font-size: 13px }
 #markLabel { flex: 1 1 150px; max-width: 250px }
 #operation { margin: 0; border-top: 1px solid var(--line); padding: 10px 18px; font-size: 14px; overflow-wrap: anywhere }
+
+#settingsPanel { margin-bottom: 18px; padding: 0 18px 14px }
+#settings summary { font-size: 16px }
+#settingsMode { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 8px }
+#settingsVersion { margin-top: 12px; overflow-wrap: anywhere }
+#settingsFields { min-width: 0; padding: 0; border: none; margin: 0 }
+#settings textarea { resize: vertical; width: 100%; min-width: 0; border: 1px solid #cdd5df; border-radius: 7px; padding: 8px 12px; font: 14px/1.5 ui-monospace, monospace; color: var(--ink, #192537) }
+#settings .heading { margin: 16px 0 0; justify-content: space-between }
+#appGroups label { display: grid; flex: 1 1 150px }
+#appGroups label:nth-child(2) { flex-grow: 2 }
+#settingsPreview { white-space: pre-wrap; overflow-wrap: anywhere; background: #edf4ff; padding: 12px; border-radius: 8px }

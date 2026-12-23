@@ -212,14 +212,13 @@ class CapApp : Application() {
     private var autoObserver by mutableStateOf(true)
     private var observerPort by mutableIntStateOf(28257)
     internal var skippedEvents by mutableIntStateOf(0)
-    private var captureApps by mutableStateOf(CaptureApps.All)
-    internal var appGroups by mutableStateOf<List<AppGroup>>(emptyList())
-        private set
+    internal val workspace = WorkspaceSettings(this)
+    private val captureApps get() = workspace.saved.apps
+    internal val appGroups get() = workspace.saved.groups
 
-    internal fun saveAppGroups(groups: List<AppGroup>) {
-        AppGroup.save(prefs, groups)
-        appGroups = groups
-    }
+    internal fun saveAppGroups(groups: List<AppGroup>, expected: String = workspace.saved.revision, done: (() -> Unit)? = null) =
+        workspace.save(json("groups" to groups.groupsJson()), expected, done)
+
     private val certificateLock = Mutex()
     internal var certificate by mutableStateOf<CertificateStatus?>(null)
         private set
@@ -237,17 +236,11 @@ class CapApp : Application() {
     internal val capture = CaptureCoordinator(this)
     internal val remote = RemoteAccess(this)
     internal val recordings by lazy { RecordingStore(this) }
-    internal var recordingOptions by mutableStateOf(RecordingOptions())
-        private set
+    internal val recordingOptions get() = workspace.saved.limits
+    private var activeLimits = RecordingOptions()
 
-    internal fun setRecordingLimits(options: RecordingOptions) {
-        require(options.budgetMiB in RecordingOptions.budgets && options.bodyKiB in RecordingOptions.bodies)
-        recordingOptions = options
-        prefs.edit {
-            putInt("captureBudgetMiB", options.budgetMiB)
-            putInt("captureBodyKiB", options.bodyKiB)
-        }
-    }
+    internal fun setRecordingLimits(options: RecordingOptions, expected: String = workspace.saved.revision, done: (() -> Unit)? = null) =
+        workspace.save(json("recording" to options.limits()), expected, done)
 
     internal var recordingStatus by mutableStateOf<RecordingStatus?>(null)
 
@@ -268,6 +261,7 @@ class CapApp : Application() {
     var captureSetup by mutableStateOf(Setup())
     var guardTarget by mutableStateOf("")
         private set
+    internal val guardTargetValid get() = guardTarget != "!"
     var guardBackend by mutableStateOf("vpn")
         private set
 
@@ -278,7 +272,9 @@ class CapApp : Application() {
     private val previewLock = Mutex()
 
     private fun rootApps(next: String) =
-        if (next == "guard") CaptureApps.forTarget(guardTarget) else setup.apps
+        if (next != "guard") setup.apps
+        else if (!guardTargetValid) CaptureApps(AppMode.INCLUDE, emptySet())
+        else CaptureApps.forTarget(guardTarget)
 
     internal fun rootCheckFor(next: String): RootCheck? {
         if (targetBackend(next) != Backend.ROOT_PROXY || debug) return null
@@ -544,11 +540,7 @@ class CapApp : Application() {
         compactRows = prefs.getBoolean("compactRows", false)
         showRate = prefs.getBoolean("showRate", true)
         floatingControls = prefs.getBoolean("floatingControls", false)
-        val defaults = RecordingOptions()
-        recordingOptions = RecordingOptions(
-            prefs.getInt("captureBudgetMiB", defaults.budgetMiB).takeIf { it in RecordingOptions.budgets } ?: defaults.budgetMiB,
-            prefs.getInt("captureBodyKiB", defaults.bodyKiB).takeIf { it in RecordingOptions.bodies } ?: defaults.bodyKiB,
-        )
+        guardTarget = workspace.load()
         rules = JSONArray(prefs.getString("rules", "[]")).objects()
         scripts = readScripts()
         savedOrder = readRewriteOrder()
@@ -556,8 +548,6 @@ class CapApp : Application() {
         protoLibrary.update("list")
         unpin.initialize()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
-        captureApps = CaptureApps.read(prefs)
-        appGroups = AppGroup.read(prefs)
         httpsPolicy = HttpsPolicy.read(prefs.getString("httpsPolicy", null))
         val savedBackend = Backend.from(prefs.getString("backend", "vpn")).id
         autoObserver = prefs.getBoolean("autoObserver", !prefs.contains("observerPort"))
@@ -573,18 +563,12 @@ class CapApp : Application() {
                 remove("https")
                 putString("backend", savedBackend)
             }
-        // Freeze the old shared scope once. Changing the capture target must never widen guard.
-        guardTarget = prefs.getString("guardTarget", prefs.getString("target", ""))!!
-        if (!prefs.contains("guardTarget"))
-            prefs.edit {
-                putString("guardTarget", guardTarget)
-                remove("protect")
-            }
         work { reloadFiles() }
     }
 
     fun configureGuard(target: String) {
         check(!guarding && !resumeGuard && !busy)
+        CaptureApps.forTarget(target) // Never persist a malformed or self-referential guard.
         if (target != guardTarget) rootPreviews.remove("guard")
         guardTarget = target
         prefs.edit { putString("guardTarget", target) }
@@ -608,22 +592,34 @@ class CapApp : Application() {
 
     fun configure(next: Setup) {
         val appsChanged = next.apps != captureApps
-        if (next.backend != captureBackend || appsChanged) {
-            if (next.backend != captureBackend) rootPreviews.clear() else rootPreviews.remove("debug")
+        if (appsChanged) {
+            workspace.save(json("target" to next.apps.selection()))
+            if (captureApps != next.apps) return
+        }
+        if (next.backend != captureBackend) {
+            rootPreviews.clear()
             plugins.clearNetwork()
         }
         val backend = next.capabilities.id
         captureBackend = backend
-        captureApps = next.apps
         observerPort = next.observerPort
         autoObserver = next.autoObserver
         prefs.edit {
             putString("backend", backend)
-            next.apps.save(this)
             putInt("observerPort", observerPort)
             putBoolean("autoObserver", autoObserver)
         }
-        if (unpin.config.enabled && unpin.config.followCaptureApps && (appsChanged || unpin.syncIssue.isNotBlank())) {
+        if (!appsChanged && unpin.syncIssue.isNotBlank()) syncTarget()
+    }
+
+    internal fun captureTargetChanged(remote: Boolean) {
+        rootPreviews.remove("debug")
+        if (!debug) plugins.clearNetwork()
+        if (!remote && !debug) syncTarget()
+    }
+
+    private fun syncTarget() {
+        if (unpin.config.enabled && unpin.config.followCaptureApps) {
             work {
                 if (certificate?.ca == null) refreshCertificate()
                 val res = unpin.syncCaptureState(
@@ -702,7 +698,7 @@ class CapApp : Application() {
         } else null
         return json(
             "Mode" to next,
-            "Recording" to if (next == "debug") recordings.config(recordingOptions) else null,
+            "Recording" to if (next == "debug") recordings.config(if (debug) activeLimits else recordingOptions) else null,
             "Backend" to backend.id,
             "ObserverPort" to capture.observerPort,
             "AutoObserver" to (next == "debug" && capture.managed),
@@ -867,6 +863,7 @@ class CapApp : Application() {
         if (next == "debug") {
             resumeGuard = guarding
             capturePaused = false
+            activeLimits = recordingOptions
             captureSetup = applied.copy(backend = Backend.from(backend).id)
             // The committed paths supersede any in-flight probe and remain useful after stop.
             rootCoverage?.let { rootPreviews["debug"] = rootResult(captureSetup.apps, it) }

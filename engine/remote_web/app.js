@@ -90,6 +90,7 @@ function disconnect(message, retry = false) {
   if (!retry) text("code", "");
   text("capture", "");
   captureControls.reset(retry);
+  workspaceConfig.reset();
   $("welcome").hidden = $("pair").disabled = false;
   $("workspace").hidden = true;
   $("code").hidden = !$("code").textContent;
@@ -128,6 +129,7 @@ async function checkConnection(id) {
       $("welcome").hidden = true;
       $("workspace").hidden = false;
       text("code", "");
+      workspaceConfig.configure(caps.operations);
       showPermissions(caps.queryFields ?? []);
       messageViews.configure(caps);
       extensions.configure(caps);

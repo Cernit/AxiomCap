@@ -18,6 +18,7 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	ConfigAccess                                     string
 	Device                                           captureDevice
 	Controls                                         []string
 	Profile                                          string
@@ -168,6 +169,8 @@ func localRead[Q, R any](raw json.RawMessage, limit int, call func(context.Conte
 
 func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	switch cmd.Op {
+	case "workspaceLoad", "workspaceDecode", "workspacePrepare", "workspaceDecide", "workspaceFinish":
+		return e.workspaceCommand(cmd)
 	case "controlHost", "controlPreview", "controlSubmit", "controlTake", "controlBegin", "controlFinish", "controlReset":
 		return e.controlCommand(cmd)
 	case "remoteStart", "remoteStop", "remoteStatus", "remoteApprove", "remoteRevoke", "remoteStandby":

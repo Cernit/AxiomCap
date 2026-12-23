@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AxiomCap 回环测试接口
-  version: 1.6.0
+  version: 1.7.0
   description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 JSON 对象，请求体最多 4096 字节。
 security:
   - grant: []
@@ -81,6 +81,52 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/CaptureStatus'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/config_get:
+    post:
+      operationId: config_get
+      summary: 读取下次抓包设置和当前客户端最近一次变更，需要独立的配置授权
+      requestBody: {$ref: '#/components/requestBodies/Empty'}
+      responses:
+        '200': {$ref: '#/components/responses/Workspace'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/config_preview:
+    post:
+      operationId: config_preview
+      summary: 校验变更并替换本端预览，须有申请修改权限
+      description: 不写盘。两分钟内须提交并在手机确认。待确认或写入时不能替换。分组按给定顺序整体替换，未提交的字段保持原样。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision, patch]
+              properties:
+                expectedRevision: {$ref: '#/components/schemas/ID'}
+                patch: {$ref: '#/components/schemas/WorkspacePatch'}
+      responses:
+        '200': {$ref: '#/components/responses/Workspace'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/config_apply:
+    post:
+      operationId: config_apply
+      summary: 将本端预览送至手机确认，须有申请修改权限
+      description: 重复提交同一预览只返回现有状态。换端、换授权或换预览后失效。断线先用 config_get 核对 confirmationId 和 change.state。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision, confirmationId]
+              properties:
+                expectedRevision: {$ref: '#/components/schemas/ID'}
+                confirmationId: {$ref: '#/components/schemas/ID'}
+      responses:
+        '200': {$ref: '#/components/responses/Workspace'}
         default: {$ref: '#/components/responses/Failure'}
   /v1/capture_start:
     post:
@@ -516,6 +562,37 @@ components:
         application/json:
           schema: {type: object, additionalProperties: false}
   responses:
+    Workspace:
+      description: config 始终是已保存值。仅 change.state 为 saved 时该变更已持久化，当次抓包及防护不受影响。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [savedRevision, config]
+            properties:
+              savedRevision: {$ref: '#/components/schemas/ID'}
+              effectiveRevision:
+                $ref: '#/components/schemas/ID'
+                description: 仅获准查看采集状态且有可核对的运行中抓包时返回启动版本
+              config:
+                type: object
+                required: [target, groups, recording]
+                properties:
+                  target:
+                    $ref: '#/components/schemas/AppSelection'
+                    description: 旧数据损坏时返回 include 和空名单，须修复后才能启动
+                  groups: {$ref: '#/components/schemas/AppGroups'}
+                  recording: {$ref: '#/components/schemas/RecordingLimits'}
+              change:
+                type: object
+                required: [expectedRevision, confirmationId, expiresMs, state, patch]
+                properties:
+                  expectedRevision: {$ref: '#/components/schemas/ID'}
+                  confirmationId: {$ref: '#/components/schemas/ID'}
+                  expiresMs: {type: integer, format: int64}
+                  state: {enum: [preview, pending, saving, saved, rejected, expired, conflict, failed]}
+                  patch: {$ref: '#/components/schemas/WorkspacePatch'}
+                  savedRevision: {$ref: '#/components/schemas/ID', description: 此变更保存成功时的版本}
     Control:
       description: 已受理或已有同一操作。pending 时用原 operationId 查询，成功与失败均返回完成时状态
       content:
@@ -530,8 +607,44 @@ components:
             required: [error]
             properties:
               error:
-                enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, cursor_expired, revision_conflict, history_active, history_closing, history_damaged, busy, timeout, internal_error]
+                enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, cursor_expired, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, busy, timeout, internal_error]
   schemas:
+    AppSelection:
+      type: object
+      additionalProperties: false
+      required: [mode, packages]
+      properties:
+        mode: {enum: [include, exclude, all]}
+        packages: {type: array, uniqueItems: true, items: {type: string, minLength: 1}}
+    AppGroups:
+      type: array
+      description: 组名不重复，首尾无空白，不含控制字符，最多 32 个 UTF-16 代码单元。空数组表示清空。
+      items:
+        type: object
+        additionalProperties: false
+        required: [name, packages]
+        properties:
+          name: {type: string, minLength: 1, maxLength: 32}
+          packages: {type: array, uniqueItems: true, minItems: 1, items: {type: string, minLength: 1}}
+    RecordingLimits:
+      type: object
+      additionalProperties: false
+      required: [budgetMiB, bodyKiB]
+      properties:
+        budgetMiB: {type: integer, enum: [32, 128, 256, 512, 1024, 2048, 4096]}
+        bodyKiB: {type: integer, enum: [64, 256, 1024, 2048, 4096, 8192]}
+    WorkspacePatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        target:
+          $ref: '#/components/schemas/AppSelection'
+          if: {properties: {mode: {const: all}}}
+          then: {properties: {packages: {maxItems: 0}}}
+          else: {properties: {packages: {minItems: 1}}}
+        groups: {$ref: '#/components/schemas/AppGroups'}
+        recording: {$ref: '#/components/schemas/RecordingLimits'}
     OperationID:
       type: string
       pattern: '^[A-Za-z0-9_-]{16,64}$'

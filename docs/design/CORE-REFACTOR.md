@@ -1,6 +1,6 @@
 # AxiomCap 手机 Go 核心与多端重构方案
 
-**状态**　2026-12-23，代码基线 `b5b8bbe`。本组文档用于技术选型与重构规划。当前 APK 已有 Kotlin 工作区、Go 采集引擎和可选的回环测试入口。阶段 3.1 已接入可选的独立待命，连接仍限 ADB 回环。局域网待实现。
+**状态**　2026-12-24，代码基线 `b5b8bbe`。本组文档用于技术选型与重构规划。当前 APK 已有 Kotlin 工作区、Go 采集引擎和可选的回环测试入口。阶段 4A 已接入下次抓包设置，连接仍限 ADB 回环。局域网待实现。
 
 **首批实现**　[只读查询与复验方法](CORE-READ.md)记录了阶段 0 的共享行为样例和阶段 1 的五个 Go 进程内操作。Android 已可通过 JNI 进行对照，现有工作区继续使用增量刷新。
 
@@ -17,6 +17,8 @@
 **阶段 3 进度**　[统一采集控制与复验](CORE-CONTROL.md)接通了手机、磁贴、通知、悬浮窗、网页和 MCP。Go 检查权限、会话和等待项并生成切换计划，Android 串行执行。远程开始只使用手机已批准的配置。阶段 3 验证了在真机上退出工作区后控制已有采集。
 
 **阶段 3.1 进度**　[独立待命与复验](CORE-STANDBY.md)提供待命保活和 Root 增强保活两个本机开关，默认均关闭。待命服务和采集服务可以单独停止。后台启动须结合实时能力及操作结果判断，真机长期可靠性和功耗待验。
+
+**阶段 4A 进度**　[下次抓包设置与复验](CORE-CONFIG.md)覆盖目标应用、常用分组顺序和记录配额。手机、网页与 MCP 共用 Go 校验和版本检查。远程变更须逐次在手机确认，保留原偏好格式，进行中的会话和日常防护不变。
 
 | 想了解什么 | 阅读入口 |
 | --- | --- |
@@ -137,7 +139,7 @@ Android 旧算法与 Go 暂时读取同一快照对照，逐项切换。聚合�
 
 ### 阶段 3　让所有入口走同一套采集控制
 
-- [手机交互](../../app/src/main/java/dev/axiomcap/CaptureActions.kt)、`CapApp.start/shutdown` 和 `CaptureService` 通过 [Kotlin 协调器](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt)调用 [Go 控制操作](../../engine/capture_control.go)。手机、磁贴、通知、Web 和 AI 都提交同一种操作。首版只允许启动手机已保存且明确授权的配置，暂不开放远程修改目标或规则。
+- [手机交互](../../app/src/main/java/dev/axiomcap/CaptureActions.kt)、`CapApp.start/shutdown` 和 `CaptureService` 通过 [Kotlin 协调器](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt)调用 [Go 控制操作](../../engine/capture_control.go)。手机、磁贴、通知、Web 和 AI 都提交同一种操作。首版只允许启动手机已保存且明确授权的配置，开始请求不能携带目标或规则。下次目标的编辑见阶段 4A。
 - 分开描述远程开关、采集模式（关闭、防护、调试）、暂停采集、切换进度与本机权限。暂停列表只冻结客户端视图。Go 根据已授权配置、有效会话和设备事实生成计划，Android 复核现场、申请资源、执行切换，成功后再发布生效状态。
 - 使用异步操作 ID。需用户交互时返回 `needs_device_action`，并发切换返回 `busy`，旧会话请求返回 `stale_session`。禁止持有引擎锁等待 JNI 回调、系统弹窗或网络。失败时清理已申请的资源，按原意图恢复防护并报告实际结果。
 
@@ -150,6 +152,10 @@ Android 旧算法与 Go 暂时读取同一快照对照，逐项切换。聚合�
 - 工作区可见性、实际待命、后台启动限制和操作授权分别判断。提交与执行前均复核。系统限制后台启动时仍允许授权查询，客户端按 `startRequiresWorkspace` 提示回到手机。参见[复验步骤及验证边界](CORE-STANDBY.md)。
 
 ### 阶段 4　让配置可跨端编辑和持久化
+
+**4A 已接通**　先做 `workspace` 中彼此关联的目标、常用分组和记录配额。[Go 配置包](../../engine/internal/workspace/)导入旧偏好，[配置操作](../../engine/workspace.go)校验版本与确认，[Android 适配器](../../app/src/main/java/dev/axiomcap/WorkspaceSettings.kt)负责检查设备和写盘。Web 和 MCP 分别获得查看或申请修改的权限。按[阶段 4A 复验方法](CORE-CONFIG.md)核对启动快照、重启恢复、冲突与写失败。
+
+**后续范围**　后端与 HTTPS 策略、规则、分析条件、脚本与改写顺序、插件来源仍按各自生效时机迁移。4A 不对外开放这些配置，独立的日常防护目标仍只在手机管理。
 
 | 现有存储或范围 | 迁移顺序与约束 |
 | --- | --- |

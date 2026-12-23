@@ -21,29 +21,29 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+// Exercise the real loopback listener without changing the app's network
+// security configuration or exposing a test-only approval HTTP endpoint.
+internal fun post(port: Int, operation: String, body: Json, token: String = "", status: Int = 200): Json {
+    val data = body.toString().toByteArray()
+    val host = "127.0.0.1:$port"
+    return Socket("127.0.0.1", port).use { socket ->
+        socket.soTimeout = 5000
+        val headers = buildString {
+            append("POST /v1/$operation HTTP/1.1\r\nHost: $host\r\nOrigin: http://$host\r\n")
+            if (token.isNotEmpty()) append("Authorization: Bearer $token\r\n")
+            append("Content-Type: application/json\r\nContent-Length: ${data.size}\r\nConnection: close\r\n\r\n")
+        }
+        socket.getOutputStream().apply { write(headers.toByteArray()); write(data); flush() }
+        val reply = socket.getInputStream().bufferedReader()
+        assertEquals(status.toString(), reply.readLine().split(' ')[1])
+        while (!reply.readLine().isNullOrEmpty()) Unit
+        Json(reply.readText())
+    }
+}
+
 @RunWith(AndroidJUnit4::class)
 class RemoteReadTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
-
-    // Exercise the real loopback listener without changing the app's network
-    // security configuration or exposing a test-only approval HTTP endpoint.
-    private fun post(port: Int, operation: String, body: Json, token: String = "", status: Int = 200): Json {
-        val data = body.toString().toByteArray()
-        val host = "127.0.0.1:$port"
-        return Socket("127.0.0.1", port).use { socket ->
-            socket.soTimeout = 5000
-            val headers = buildString {
-                append("POST /v1/$operation HTTP/1.1\r\nHost: $host\r\nOrigin: http://$host\r\n")
-                if (token.isNotEmpty()) append("Authorization: Bearer $token\r\n")
-                append("Content-Type: application/json\r\nContent-Length: ${data.size}\r\nConnection: close\r\n\r\n")
-            }
-            socket.getOutputStream().apply { write(headers.toByteArray()); write(data); flush() }
-            val reply = socket.getInputStream().bufferedReader()
-            assertEquals(status.toString(), reply.readLine().split(' ')[1])
-            while (!reply.readLine().isNullOrEmpty()) Unit
-            Json(reply.readText())
-        }
-    }
 
     private fun tap(matcher: SemanticsMatcher) {
         ui.waitUntil(8000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }

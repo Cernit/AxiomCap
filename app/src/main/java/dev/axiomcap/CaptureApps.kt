@@ -1,7 +1,6 @@
 package dev.axiomcap
 
 import android.content.SharedPreferences
-import androidx.core.content.edit
 import org.json.JSONArray
 
 enum class AppMode(val label: String) {
@@ -72,10 +71,8 @@ data class CaptureApps(val mode: AppMode, val packages: Set<String>) {
             return CaptureApps(mode, apps.packageSet())
         }
 
-        internal fun read(prefs: SharedPreferences) = runCatching {
-            val extra = prefs.getString("captureApps", null)
-            from(json("Target" to prefs.getString("target", ""), "Apps" to extra?.let(::Json)))
-        }.getOrElse { CaptureApps(AppMode.INCLUDE, emptySet()) }
+        internal fun read(prefs: SharedPreferences) =
+            prefs.readWorkspace().getJSONObject("Config").getJSONObject("target").selection()
     }
 }
 
@@ -88,19 +85,7 @@ internal data class AppGroup(val name: String, val packages: Set<String>) {
     }
 
     companion object {
-        fun read(prefs: SharedPreferences): List<AppGroup> = runCatching {
-            val items = JSONArray(prefs.getString("appGroups", "[]"))
-            List(items.length()) { i ->
-                runCatching {
-                    val item = items.getJSONObject(i)
-                    AppGroup(item.get("Name") as String, item.packageSet())
-                }.getOrNull()
-            }.filterNotNull().distinctBy { it.name }
-        }.getOrDefault(emptyList())
-
-        fun save(prefs: SharedPreferences, groups: List<AppGroup>) {
-            val items = JSONArray(groups.map { json("Name" to it.name, "Packages" to JSONArray(it.packages)) })
-            prefs.edit { putString("appGroups", items.toString()) }
-        }
+        fun read(prefs: SharedPreferences) =
+            prefs.readWorkspace().getJSONObject("Config").getJSONArray("groups").groups()
     }
 }

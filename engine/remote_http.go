@@ -33,7 +33,7 @@ func remoteError(w http.ResponseWriter, err error) {
 		status = http.StatusForbidden
 	case errReadMissing:
 		status = http.StatusNotFound
-	case errStaleSession, errReadRevision, errReadCursor, errReadActive, errReadClosing:
+	case errStaleSession, errReadRevision, errReadCursor, errReadActive, errReadClosing, errConfirmation:
 		status = http.StatusConflict
 	case errReadBusy:
 		status = http.StatusTooManyRequests
@@ -167,6 +167,12 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 			return p.projectLocked(c.e.publishedLocked()), nil
 		}
 		caps := c.capabilities()
+		if p.info.ConfigAccess != "" {
+			caps.Operations = append(caps.Operations, "config_get")
+			if p.info.ConfigAccess == "edit" {
+				caps.Operations = append(caps.Operations, "config_preview", "config_apply")
+			}
+		}
 		if len(p.info.Controls) > 0 {
 			caps.Operations = append(caps.Operations, p.info.Controls...)
 			caps.Operations = append(caps.Operations, "operations_get")
@@ -175,6 +181,8 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 		defer c.e.mu.Unlock()
 		return remoteCapabilities{readCapabilities: caps, APIVersion: "v1", ExpiresMs: p.info.ExpiresMs,
 			Standby: c.e.control.standby, StartRequiresWorkspace: c.e.control.requiresWorkspace()}, nil
+	case "/v1/config_get", "/v1/config_preview", "/v1/config_apply":
+		return p.configOperation(path, raw)
 	case "/v1/capture_start", "/v1/operations_get":
 		var key struct {
 			ID string `json:"operationId"`
@@ -231,7 +239,7 @@ func serveRemoteWeb(w http.ResponseWriter, path string) {
 		path, mimeType = "/index.html", "text/html"
 	case "/app.css":
 		mimeType = "text/css"
-	case "/app.js", "/capture.js", "/messages.js", "/extensions.js":
+	case "/app.js", "/capture.js", "/config.js", "/messages.js", "/extensions.js":
 		mimeType = "text/javascript"
 	default:
 		remoteError(w, errReadMissing)
