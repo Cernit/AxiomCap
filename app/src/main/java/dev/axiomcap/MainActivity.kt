@@ -56,8 +56,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             app.refreshCertificate()
             if (app.unpin.config.enabled) {
-                val targetPkgs = app.unpin.config.effectiveApps(app.methodSetup.apps).packages
-                app.unpin.probeStatus(targetPkgs)
+                app.refreshUnpinStatus()
             }
         }
     }

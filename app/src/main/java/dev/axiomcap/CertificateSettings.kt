@@ -147,7 +147,7 @@ private fun UnpinSettings(app: CapApp) {
     val effectiveApps = unpin.config.effectiveApps(captureApps)
 
     fun recheck() {
-        if (!unpin.checking) app.work { unpin.probeStatus(effectiveApps.packages) }
+        if (!unpin.checking) app.work { app.refreshUnpinStatus(captureApps) }
     }
     LaunchedEffect(Unit) { recheck() }
 
@@ -334,11 +334,15 @@ internal fun UnpinModuleSection(
 
     if (state == UnpinModuleState.READY) {
         val effective = config.effectiveApps(captureApps)
-        val stalePkgs = status?.staleRunningPackages(
+        val currentGen = maxOf(config.generation, status?.configGeneration ?: 0L)
+        val staleByReason = status?.classifyStalePackages(
             targetPackages = effective.packages,
-            currentGen = maxOf(config.generation, status.configGeneration),
+            currentGen = currentGen,
             enabled = config.enabled,
         ).orEmpty()
+        val unhookedPkgs = staleByReason[StaleReason.UNHOOKED].orEmpty()
+        val configChangedPkgs = staleByReason[StaleReason.CONFIG_CHANGED].orEmpty()
+        val stalePkgs = (unhookedPkgs + configChangedPkgs).distinct().sorted()
 
         HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 56.dp)) {
             Column(Modifier.weight(1f)) {
@@ -376,8 +380,16 @@ internal fun UnpinModuleSection(
 
             if (stalePkgs.isNotEmpty()) {
                 val firstPkg = stalePkgs.first()
+                val staleText = when {
+                    unhookedPkgs.isNotEmpty() && configChangedPkgs.isNotEmpty() ->
+                        "目标应用需要重启后生效（${unhookedPkgs.joinToString("、")} 在开启或选中前已启动；${configChangedPkgs.joinToString("、")} 绕过层配置已变更）。"
+                    unhookedPkgs.isNotEmpty() ->
+                        "目标应用需要重启后生效（${unhookedPkgs.joinToString("、")} 在开启或选中前已启动）。"
+                    else ->
+                        "绕过层配置已变更，需重启目标应用后生效（${configChangedPkgs.joinToString("、")}）。"
+                }
                 Notice(
-                    text = "目标应用需要重启后生效（${stalePkgs.joinToString("、")} 在开启前已启动）。",
+                    text = staleText,
                     tone = Tone.GOLD,
                     icon = Glyph.ListRestart,
                 )
@@ -398,7 +410,10 @@ internal fun UnpinModuleSection(
                 )
             }
 
-            val ipcDegradedPkgs = status?.ipcDegradedPackages.orEmpty()
+            val ipcDegradedPkgs = status
+                ?.ipcDegradedPackages(effective, config.enabled)
+                .orEmpty()
+                .filterNot { it in stalePkgs }
             if (ipcDegradedPkgs.isNotEmpty()) {
                 val firstIpcPkg = ipcDegradedPkgs.first()
                 Notice(

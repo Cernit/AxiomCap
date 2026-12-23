@@ -564,7 +564,8 @@ class CapApp : Application() {
         }
 
     fun configure(next: Setup) {
-        if (next.backend != captureBackend || next.apps != captureApps) {
+        val appsChanged = next.apps != captureApps
+        if (next.backend != captureBackend || appsChanged) {
             rootPreview = null
             plugins.clearNetwork()
         }
@@ -579,14 +580,37 @@ class CapApp : Application() {
             putInt("observerPort", observerPort)
             putBoolean("autoObserver", autoObserver)
         }
-        if (unpin.config.enabled && unpin.config.followCaptureApps) {
+        if (unpin.config.enabled && unpin.config.followCaptureApps && (appsChanged || unpin.syncIssue.isNotBlank())) {
             work {
-                unpin.syncCaptureState(
+                if (certificate?.ca == null) refreshCertificate()
+                val res = unpin.syncCaptureState(
                     ca = certificate?.ca,
                     captureApps = captureApps,
                     captureActive = debug && captureSetup.capabilities.controlsTraffic,
                     sessionId = session,
                 )
+                if (res.isSuccess) {
+                    unpin.probeStatus(unpin.config.effectiveApps(captureApps).packages)
+                }
+            }
+        }
+    }
+
+    internal suspend fun refreshUnpinStatus(captureAppsOverride: CaptureApps? = null) {
+        val targetApps = captureAppsOverride ?: if (debug) captureSetup.apps else methodSetup.apps
+        val effective = unpin.config.effectiveApps(targetApps)
+        val probed = unpin.probeStatus(effective.packages)
+        if (!unpin.config.enabled || probed.state != UnpinModuleState.READY) return
+        if (!probed.configMatchesDesired(unpin.config, effective) || unpin.syncIssue.isNotBlank()) {
+            if (certificate?.ca == null) refreshCertificate()
+            val res = unpin.syncCaptureState(
+                ca = certificate?.ca,
+                captureApps = targetApps,
+                captureActive = debug && captureSetup.capabilities.controlsTraffic,
+                sessionId = session,
+            )
+            if (res.isSuccess) {
+                unpin.probeStatus(effective.packages)
             }
         }
     }
@@ -740,10 +764,14 @@ class CapApp : Application() {
     }
 
     internal suspend fun updateUnpinConfig(next: UnpinConfig, captureApps: CaptureApps): Result<Unit> {
+        if (next.enabled && certificate?.ca == null) refreshCertificate()
         val captureActive = debug && captureSetup.capabilities.controlsTraffic
         val wasEnabled = unpin.config.enabled
         val needNewMac = captureActive && next.enabled && (!wasEnabled || unpin.currentEngineMac() == null)
         val disabling = captureActive && !next.enabled && wasEnabled
+        val layersChanged = next.enableNative != unpin.config.enableNative ||
+            next.enableJava != unpin.config.enableJava ||
+            next.enableFlutter != unpin.config.enableFlutter
 
         if (needNewMac) {
             unpin.rotateSessionMacKey()
@@ -755,6 +783,7 @@ class CapApp : Application() {
             captureApps = captureApps,
             captureActive = captureActive,
             sessionId = session,
+            bumpGeneration = layersChanged,
         )
         if (res.isFailure) {
             if (needNewMac) unpin.clearSessionMacKey()

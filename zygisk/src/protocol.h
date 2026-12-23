@@ -5,7 +5,7 @@
 
 namespace axiom {
 
-inline constexpr uint32_t kModuleVersionCode = 301;
+inline constexpr uint32_t kModuleVersionCode = 302;
 inline constexpr uint32_t kIpcMagic = 0x41585550U;  // 'AXUP'
 inline constexpr uint16_t kIpcVersion = 2;
 inline constexpr uint32_t kIpcMaxPayload = 16384;
@@ -29,6 +29,7 @@ enum class IpcOp : uint16_t {
   kReportInit = 2,
   kReportEvent = 3,
   kQueryLive = 4,
+  kAttachShm = 5,
 };
 
 enum class SkipReason : uint32_t {
@@ -146,10 +147,23 @@ struct QueryLiveResp {
   uint8_t pad[2];
 };
 
+struct AttachShmReq {
+  int32_t pid;
+  uint32_t reserved;
+};
+
+struct AttachShmResp {
+  uint8_t ok;
+  uint8_t reserved[3];
+  uint32_t error_code;
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(AxiomIpcHeader) == 12, "AxiomIpcHeader must be 12 bytes");
 static_assert(sizeof(QueryPolicyRespHeader) == 140, "QueryPolicyRespHeader must be 140 bytes");
 static_assert(sizeof(QueryLiveResp) == 128, "QueryLiveResp must be 128 bytes");
+static_assert(sizeof(AttachShmReq) == 8, "AttachShmReq must be 8 bytes");
+static_assert(sizeof(AttachShmResp) == 8, "AttachShmResp must be 8 bytes");
 
 }  // namespace axiom

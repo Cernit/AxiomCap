@@ -93,6 +93,11 @@ internal data class ProcUnpinStatus(
     val lastSeenSec: Long,
 )
 
+internal enum class StaleReason {
+    UNHOOKED,
+    CONFIG_CHANGED,
+}
+
 internal data class UnpinStatus(
     val state: UnpinModuleState = UnpinModuleState.NO_ROOT,
     val installedVersion: String = "",
@@ -104,6 +109,9 @@ internal data class UnpinStatus(
     val bootId: String = "",
     val statusBootId: String = "",
     val configGeneration: Long = 0,
+    val configEnabled: Boolean? = null,
+    val configScope: AppMode? = null,
+    val configPackages: Set<String> = emptySet(),
     val configCaSha256: String = "",
     val totalNativeBypass: Long = 0,
     val totalFlutterBypass: Long = 0,
@@ -131,7 +139,7 @@ internal data class UnpinStatus(
         get() = procs
             .filter {
                 it.errorCode == ERROR_IPC_DISCONNECTED &&
-                    (runningPids.isEmpty() || it.pid in runningPids[it.pkg].orEmpty())
+                    it.pid in runningPids[it.pkg].orEmpty()
             }
             .map { it.pkg }
             .distinct()
@@ -140,17 +148,64 @@ internal data class UnpinStatus(
     val ipcDegraded: Boolean
         get() = ipcDegradedPackages.isNotEmpty()
 
-    fun staleRunningPackages(targetPackages: Set<String>, currentGen: Long, enabled: Boolean): List<String> {
-        if (!enabled || currentGen <= 0L) return emptyList()
+    fun ipcDegradedPackages(effectiveApps: CaptureApps, enabled: Boolean): List<String> {
+        if (!enabled) return emptyList()
+        return ipcDegradedPackages.filter { effectiveApps.appliesTo(it) }
+    }
+
+    fun configMatchesDesired(config: UnpinConfig, effectiveApps: CaptureApps): Boolean {
+        if (configGeneration <= 0L) return false
+        if (configEnabled != null && configEnabled != config.enabled) return false
+        if (configScope == null || configScope != effectiveApps.mode) return false
+        if (effectiveApps.mode == AppMode.ALL) return true
+        val expectedPkgs = effectiveApps.packages
+            .asSequence()
+            .filter { UnpinConfig.isValidPackage(it) && it !in UnpinConfig.BLOCKLIST }
+            .distinct()
+            .sorted()
+            .take(UnpinConfig.MAX_PACKAGES)
+            .toSet()
+        return configPackages == expectedPkgs
+    }
+
+    fun classifyStalePackages(
+        targetPackages: Set<String>,
+        currentGen: Long,
+        enabled: Boolean,
+    ): Map<StaleReason, List<String>> {
+        if (!enabled || currentGen <= 0L) return emptyMap()
         val hookedByPkg = procs.groupBy { it.pkg }
-        return targetPackages.sorted().filter { pkg ->
+        val unhooked = mutableListOf<String>()
+        val configChanged = mutableListOf<String>()
+        for (pkg in targetPackages.sorted()) {
             val pids = runningPids[pkg].orEmpty()
-            if (pids.isEmpty()) return@filter false
-            val hookedPids = hookedByPkg[pkg].orEmpty()
+            if (pids.isEmpty()) continue
+            val pkgProcs = hookedByPkg[pkg].orEmpty()
+            val freshPids = pkgProcs
                 .filter { it.generation >= currentGen && it.nativeStatus != 2 && it.javaStatus != 2 }
                 .mapTo(hashSetOf()) { it.pid }
-            pids.any { it !in hookedPids }
+            val stalePids = pids.filter { it !in freshPids }
+            if (stalePids.isEmpty()) continue
+            val liveHookedOldGenPids = pkgProcs
+                .filter { it.nativeStatus != 2 && it.javaStatus != 2 }
+                .mapTo(hashSetOf()) { it.pid }
+            if (stalePids.any { it !in liveHookedOldGenPids }) {
+                unhooked.add(pkg)
+            } else {
+                configChanged.add(pkg)
+            }
         }
+        return buildMap {
+            if (unhooked.isNotEmpty()) put(StaleReason.UNHOOKED, unhooked)
+            if (configChanged.isNotEmpty()) put(StaleReason.CONFIG_CHANGED, configChanged)
+        }
+    }
+
+    fun staleRunningPackages(targetPackages: Set<String>, currentGen: Long, enabled: Boolean): List<String> {
+        val grouped = classifyStalePackages(targetPackages, currentGen, enabled)
+        return (grouped[StaleReason.UNHOOKED].orEmpty() + grouped[StaleReason.CONFIG_CHANGED].orEmpty())
+            .distinct()
+            .sorted()
     }
 
     companion object {
@@ -255,6 +310,23 @@ internal data class UnpinStatus(
                 else -> UnpinModuleState.ZYGISK_MISSING
             }
 
+            val configEnabled = when (configMeta["enabled"]) {
+                "1" -> true
+                "0" -> false
+                else -> null
+            }
+            val configScope = when (configMeta["scope"]) {
+                "include" -> AppMode.INCLUDE
+                "exclude" -> AppMode.EXCLUDE
+                "all" -> AppMode.ALL
+                else -> null
+            }
+            val configPackages = sections["CONFIG_META"].orEmpty()
+                .filter { it.startsWith("package=") }
+                .map { it.removePrefix("package=") }
+                .filter { UnpinConfig.isValidPackage(it) }
+                .toSet()
+
             return UnpinStatus(
                 state = state,
                 installedVersion = propVersion.ifBlank { if (versionCode > 0) "v$versionCode" else "" },
@@ -267,6 +339,9 @@ internal data class UnpinStatus(
                 statusBootId = statusBootId,
                 configGeneration = configMeta["generation"]?.toLongOrNull()
                     ?: statusKv["config_generation"]?.toLongOrNull() ?: 0L,
+                configEnabled = configEnabled,
+                configScope = configScope,
+                configPackages = configPackages,
                 configCaSha256 = configMeta["ca_sha256"].orEmpty(),
                 totalNativeBypass = statusKv["total_native_bypass"]?.toLongOrNull() ?: 0L,
                 totalFlutterBypass = statusKv["total_flutter_bypass"]?.toLongOrNull() ?: 0L,
@@ -555,15 +630,16 @@ internal class UnpinManager(private val context: Context) {
         captureApps: CaptureApps,
         captureActive: Boolean,
         sessionId: String,
+        bumpGeneration: Boolean = false,
     ): Result<Unit> = ioMutex.withLock {
-        val bumped = next.copy(
-            generation = maxOf(config.generation, status?.configGeneration ?: 0L) + 1L,
-        )
-        val effective = bumped.effectiveApps(captureApps)
+        val baseGen = maxOf(config.generation, status?.configGeneration ?: 0L)
+        val nextGen = if (bumpGeneration || baseGen <= 0L) baseGen + 1L else baseGen
+        val updated = next.copy(generation = nextGen)
+        val effective = updated.effectiveApps(captureApps)
         val payload = runCatching {
             val expires = if (captureActive) (System.currentTimeMillis() / 1000L) + UnpinConfig.LEASE_SECONDS else 0L
             val (macGen, macHex) = currentMacHex()
-            bumped.serialize(
+            updated.serialize(
                 effectiveApps = effective,
                 caSha256 = ca?.fingerprint,
                 caSubjectHash = ca?.subjectHash,
@@ -579,8 +655,8 @@ internal class UnpinManager(private val context: Context) {
         }
 
         if (!RootProxy.hasSuBinary()) {
-            config = bumped
-            bumped.save(prefs)
+            config = updated
+            updated.save(prefs)
             syncIssue = "未检测到 Root 权限，绕过配置未写入模块"
             return Result.failure(IllegalStateException(syncIssue))
         }
@@ -590,10 +666,10 @@ internal class UnpinManager(private val context: Context) {
         }
         return writeResult.fold(
             onSuccess = {
-                config = bumped
-                bumped.save(prefs)
+                config = updated
+                updated.save(prefs)
                 syncIssue = ""
-                lastLeaseElapsedMs = if (captureActive && bumped.enabled) nowElapsedMs() else 0L
+                lastLeaseElapsedMs = if (captureActive && updated.enabled) nowElapsedMs() else 0L
                 Result.success(Unit)
             },
             onFailure = { ex ->
@@ -608,9 +684,9 @@ internal class UnpinManager(private val context: Context) {
         captureApps: CaptureApps,
         captureActive: Boolean,
         sessionId: String,
-    ) {
-        if (!config.enabled || !RootProxy.hasSuBinary()) return
-        updateAndSync(config, ca, captureApps, captureActive, sessionId)
+    ): Result<Unit> {
+        if (!config.enabled || !RootProxy.hasSuBinary()) return Result.success(Unit)
+        return updateAndSync(config, ca, captureApps, captureActive, sessionId, bumpGeneration = false)
     }
 
     suspend fun sendHeartbeat(active: Boolean) {
@@ -649,7 +725,7 @@ internal class UnpinManager(private val context: Context) {
         if (!config.enabled || ca == null || !RootProxy.hasSuBinary()) return
         val currentSha = status?.configCaSha256.orEmpty()
         if (currentSha.isNotEmpty() && currentSha == ca.fingerprint) return
-        updateAndSync(config, ca, captureApps, captureActive, sessionId)
+        updateAndSync(config, ca, captureApps, captureActive, sessionId, bumpGeneration = false)
     }
 
     suspend fun resetBreaker(target: String): Result<Unit> = ioMutex.withLock {
@@ -767,8 +843,8 @@ internal class UnpinManager(private val context: Context) {
 
     companion object {
         const val UNPIN_MODULE_ID = "axiomcap_unpin"
-        const val UNPIN_MODULE_VERSION = "3.0.1"
-        const val UNPIN_MODULE_VERSION_CODE = 301
+        const val UNPIN_MODULE_VERSION = "3.0.2"
+        const val UNPIN_MODULE_VERSION_CODE = 302
         private val ALLOWED_MODULE_BIN_REGEX = Regex("^zygisk/[a-z0-9_-]+\\.so$")
         private val ALLOWED_SUBCOMMANDS = setOf("status", "write-config", "heartbeat", "reset-breaker", "restart-app")
         private val SAFE_PATH_REGEX = Regex("^/[a-zA-Z0-9/._+=~-]+$")

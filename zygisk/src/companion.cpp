@@ -6,8 +6,13 @@
 #include <fcntl.h>
 #include <map>
 #include <mutex>
+#include <poll.h>
 #include <string>
+#include <sys/eventfd.h>
+#include <sys/inotify.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -15,6 +20,7 @@
 #include "config_parser.h"
 #include "ipc_io.h"
 #include "protocol.h"
+#include "shm_ipc.h"
 #include "zygisk.hpp"
 
 #define LOG_TAG "AxiomUnpinCompanion"
@@ -41,6 +47,30 @@ struct ProcRecord {
   int64_t last_seen = 0;
 };
 
+struct ShmSlot {
+  std::string package_name;
+  uint32_t uid = 0;
+  int32_t pid = 0;
+  LivePolicyShm* live_ptr = nullptr;
+  const TelemetryShm* telem_ptr = nullptr;
+  TelemetryCursor cursor;
+};
+
+struct ConfigStatStamp {
+  bool exists = false;
+  dev_t dev = 0;
+  ino_t ino = 0;
+  off_t size = 0;
+  time_t mtime_sec = 0;
+  long mtime_nsec = 0;
+
+  bool operator==(const ConfigStatStamp& o) const {
+    return exists == o.exists && dev == o.dev && ino == o.ino && size == o.size &&
+           mtime_sec == o.mtime_sec && mtime_nsec == o.mtime_nsec;
+  }
+  bool operator!=(const ConfigStatStamp& o) const { return !(*this == o); }
+};
+
 struct CompanionState {
   std::mutex mu;
   CrashBreaker breaker;
@@ -54,6 +84,9 @@ struct CompanionState {
   uint64_t total_ca_mismatch = 0;
   uint64_t total_static_tls_miss = 0;
   std::map<std::string, ProcRecord> procs;
+  std::map<std::string, ShmSlot> shm_slots;
+  int wake_efd = -1;
+  std::once_flag watcher_once;
 };
 
 bool is_pid_alive_linux(int32_t pid) {
@@ -251,6 +284,7 @@ ConfigParseResult load_live_config() {
 bool handle_query_policy(int client,
                          const std::vector<uint8_t>& payload,
                          std::string* out_pkg,
+                         uint32_t* out_uid,
                          int32_t* out_pid) {
   QueryPolicyRespHeader resp{};
 
@@ -357,6 +391,7 @@ bool handle_query_policy(int client,
   flush_status_locked(st, true);
 
   if (out_pkg != nullptr) *out_pkg = base_pkg;
+  if (out_uid != nullptr) *out_uid = req.uid;
   if (out_pid != nullptr) *out_pid = req.pid;
 
   LOGI("Granted V3 hook for %s (pid=%d, gen=%llu, flags=0x%x, mac_gen=%llu, has_key=%u)",
@@ -468,6 +503,348 @@ bool handle_query_live(int client) {
   return send_ipc_frame(client, IpcOp::kQueryLive, &resp, sizeof(resp));
 }
 
+ConfigStatStamp stat_config_file() {
+  ConfigStatStamp stamp{};
+  struct stat st{};
+  if (stat(kConfigPath, &st) == 0 && S_ISREG(st.st_mode)) {
+    stamp.exists = true;
+    stamp.dev = st.st_dev;
+    stamp.ino = st.st_ino;
+    stamp.size = st.st_size;
+    stamp.mtime_sec = st.st_mtim.tv_sec;
+    stamp.mtime_nsec = st.st_mtim.tv_nsec;
+  }
+  return stamp;
+}
+
+LivePolicySnapshot build_live_policy_snapshot(const ConfigParseResult& parsed,
+                                              uint32_t uid,
+                                              const std::string& pkg,
+                                              int64_t now) {
+  LivePolicySnapshot snap{};
+  if (!parsed.ok) return snap;
+  const UnpinConfig& cfg = parsed.config;
+  snap.generation = cfg.generation;
+  if (!cfg.enabled || !matches_target_scope(cfg, uid, pkg)) {
+    return snap;
+  }
+  bool live = cfg.is_capture_live(now);
+  snap.enabled = 1;
+  snap.capture_active = live ? 1 : 0;
+  snap.permissive = (live && cfg.mode == PolicyMode::kPermissive) ? 1 : 0;
+  snap.capture_expires_at = live ? cfg.capture_expires_at : 0;
+  snap.session_mac_gen = cfg.session_mac_gen;
+  if (live && cfg.has_session_mac_key) {
+    snap.has_mac_key = 1;
+    std::memcpy(snap.session_mac_key, cfg.session_mac_key.data(), sizeof(snap.session_mac_key));
+  }
+  copy_cstr(snap.ca_sha256, sizeof(snap.ca_sha256), cfg.ca_sha256.c_str());
+  copy_cstr(snap.ca_subject_hash, sizeof(snap.ca_subject_hash), cfg.ca_subject_hash.c_str());
+  return snap;
+}
+
+void unmap_shm_slot(ShmSlot& slot) {
+  if (slot.live_ptr != nullptr) {
+    munmap(slot.live_ptr, kShmPageSize);
+    slot.live_ptr = nullptr;
+  }
+  if (slot.telem_ptr != nullptr) {
+    munmap(const_cast<TelemetryShm*>(slot.telem_ptr), kShmPageSize);
+    slot.telem_ptr = nullptr;
+  }
+}
+
+void apply_telemetry_delta_locked(CompanionState& st,
+                                  const ShmSlot& slot,
+                                  const TelemetryDelta& delta,
+                                  int64_t now) {
+  if (delta.init_just_completed) {
+    reload_breaker_locked(st);
+    st.breaker.on_init_complete(slot.package_name, now, slot.pid);
+    persist_breaker_locked(st);
+  }
+
+  auto& rec = st.procs[proc_key(slot.package_name, slot.pid)];
+  if (rec.package_name.empty()) {
+    rec.package_name = slot.package_name;
+    rec.pid = slot.pid;
+  }
+  if (delta.init_just_completed) {
+    rec.native_status = delta.native_status;
+    rec.java_status = delta.java_status;
+    rec.static_tls_status = delta.static_tls_status;
+    rec.error_code = delta.error_code;
+  }
+  rec.native_hits += delta.native_hits;
+  rec.java_hits += delta.java_hits;
+  rec.static_tls_hits += delta.static_tls_hits;
+  rec.ca_mismatch += delta.ca_mismatch;
+  rec.static_tls_miss += delta.static_tls_miss;
+  st.total_native_bypass += delta.native_hits;
+  st.total_java_bypass += delta.java_hits;
+  st.total_static_tls_bypass += delta.static_tls_hits;
+  st.total_ca_mismatch += delta.ca_mismatch;
+  st.total_static_tls_miss += delta.static_tls_miss;
+  if (delta.java_degraded_newly_set) {
+    rec.java_status = static_cast<uint32_t>(LayerStatus::kDegraded);
+  }
+  if (delta.static_tls_degraded_newly_set) {
+    rec.static_tls_status = static_cast<uint32_t>(LayerStatus::kDegraded);
+  }
+  rec.last_seen = now;
+  st.last_heartbeat_ts = now;
+}
+
+bool harvest_all_shm_telemetry_locked(CompanionState& st, int64_t now) {
+  bool changed = false;
+  for (auto it = st.shm_slots.begin(); it != st.shm_slots.end();) {
+    ShmSlot& slot = it->second;
+    TelemetryDelta delta{};
+    if (harvest_telemetry_shm(slot.telem_ptr, &slot.cursor, &delta)) {
+      apply_telemetry_delta_locked(st, slot, delta, now);
+      changed = true;
+    }
+    if (!is_pid_alive_linux(slot.pid)) {
+      TelemetryDelta final_delta{};
+      if (harvest_telemetry_shm(slot.telem_ptr, &slot.cursor, &final_delta)) {
+        apply_telemetry_delta_locked(st, slot, final_delta, now);
+        changed = true;
+      }
+      unmap_shm_slot(slot);
+      it = st.shm_slots.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (changed) {
+    prune_procs_locked(st);
+  }
+  return changed;
+}
+
+void wake_shm_watcher(CompanionState& st) {
+  if (st.wake_efd >= 0) {
+    uint64_t one = 1;
+    ssize_t ignored = write(st.wake_efd, &one, sizeof(one));
+    (void)ignored;
+  }
+}
+
+void shm_watcher_loop() {
+  ensure_data_dir();
+  int inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+  int watch_fd = -1;
+  if (inotify_fd >= 0) {
+    watch_fd = inotify_add_watch(
+        inotify_fd, kDataDir,
+        IN_MOVED_TO | IN_CLOSE_WRITE | IN_CREATE | IN_DELETE | IN_MOVED_FROM);
+    if (watch_fd < 0) {
+      close(inotify_fd);
+      inotify_fd = -1;
+    }
+  }
+
+  auto& st = state();
+  ConfigStatStamp last_stamp{};
+  bool have_stamp = false;
+
+  while (true) {
+    int timeout_ms = 1000;
+    {
+      std::lock_guard<std::mutex> lock(st.mu);
+      if (st.shm_slots.empty()) {
+        timeout_ms = -1;
+      } else {
+        bool any_pending_init = false;
+        for (const auto& [k, slot] : st.shm_slots) {
+          if (!slot.cursor.init_reported) {
+            any_pending_init = true;
+            break;
+          }
+        }
+        timeout_ms = any_pending_init ? 150 : 1000;
+      }
+    }
+
+    struct pollfd pfds[2]{};
+    nfds_t nfds = 0;
+    int wake_idx = -1;
+    int inotify_idx = -1;
+    if (st.wake_efd >= 0) {
+      wake_idx = static_cast<int>(nfds);
+      pfds[nfds].fd = st.wake_efd;
+      pfds[nfds].events = POLLIN;
+      ++nfds;
+    }
+    if (inotify_fd >= 0) {
+      inotify_idx = static_cast<int>(nfds);
+      pfds[nfds].fd = inotify_fd;
+      pfds[nfds].events = POLLIN;
+      ++nfds;
+    }
+
+    if (nfds > 0) {
+      int pr = poll(pfds, nfds, timeout_ms);
+      if (pr < 0 && errno == EINTR) continue;
+    } else {
+      usleep(static_cast<useconds_t>((timeout_ms > 0 ? timeout_ms : 1000) * 1000));
+    }
+
+    bool woke_by_config_event = false;
+    if (wake_idx >= 0 && (pfds[wake_idx].revents & POLLIN)) {
+      uint64_t val = 0;
+      while (read(st.wake_efd, &val, sizeof(val)) > 0) {
+      }
+    }
+    if (inotify_idx >= 0 && (pfds[inotify_idx].revents & POLLIN)) {
+      alignas(struct inotify_event) char buf[2048];
+      while (true) {
+        ssize_t n = read(inotify_fd, buf, sizeof(buf));
+        if (n <= 0) break;
+        ssize_t off = 0;
+        while (off + static_cast<ssize_t>(sizeof(struct inotify_event)) <= n) {
+          const auto* ev = reinterpret_cast<const struct inotify_event*>(buf + off);
+          if ((ev->mask & IN_Q_OVERFLOW) != 0) {
+            woke_by_config_event = true;
+          } else if (ev->len > 0) {
+            size_t max_name = static_cast<size_t>(
+                std::min<ssize_t>(static_cast<ssize_t>(ev->len),
+                                  n - off - static_cast<ssize_t>(sizeof(struct inotify_event))));
+            std::string name = safe_fixed_string(ev->name, max_name);
+            if (name == "config.v1") {
+              woke_by_config_event = true;
+            }
+          }
+          ssize_t step = static_cast<ssize_t>(sizeof(struct inotify_event) + ev->len);
+          if (step <= 0) break;
+          off += step;
+        }
+      }
+    }
+
+    ConfigStatStamp cur_stamp = stat_config_file();
+    bool cfg_changed = !have_stamp || (cur_stamp != last_stamp) || woke_by_config_event;
+    ConfigParseResult parsed{};
+    if (cfg_changed) {
+      parsed = load_live_config();
+      last_stamp = cur_stamp;
+      have_stamp = true;
+    }
+
+    int64_t now = now_epoch_sec();
+    std::lock_guard<std::mutex> lock(st.mu);
+    if (cfg_changed) {
+      if (parsed.ok) {
+        st.last_config_gen = parsed.config.generation;
+      }
+      for (auto& [k, slot] : st.shm_slots) {
+        write_live_policy_shm(
+            slot.live_ptr,
+            build_live_policy_snapshot(parsed, slot.uid, slot.package_name, now));
+      }
+    }
+    bool telem_changed = harvest_all_shm_telemetry_locked(st, now);
+    if (cfg_changed || telem_changed) {
+      flush_status_locked(st, true);
+    }
+  }
+}
+
+void ensure_shm_watcher_started(CompanionState& st) {
+  std::call_once(st.watcher_once, [&st]() {
+    st.wake_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    std::thread(shm_watcher_loop).detach();
+  });
+}
+
+bool handle_attach_shm(int client,
+                       const std::string& pkg,
+                       uint32_t uid,
+                       int32_t pid,
+                       const std::vector<uint8_t>& payload) {
+  AttachShmResp resp{};
+  if (payload.size() != sizeof(AttachShmReq) || pkg.empty() || pid <= 0) {
+    resp.error_code = 1;
+    send_ipc_frame(client, IpcOp::kAttachShm, &resp, sizeof(resp));
+    return false;
+  }
+
+  AttachShmReq req{};
+  std::memcpy(&req, payload.data(), sizeof(req));
+  if (req.pid != pid) {
+    resp.error_code = 2;
+    send_ipc_frame(client, IpcOp::kAttachShm, &resp, sizeof(resp));
+    return false;
+  }
+
+  uint8_t tag1 = 0;
+  uint8_t tag2 = 0;
+  int live_fd = -1;
+  int telem_fd = -1;
+  bool got_fds = recv_fd_msg(client, &tag1, &live_fd) &&
+                 recv_fd_msg(client, &tag2, &telem_fd) &&
+                 tag1 == 1 && tag2 == 2 && live_fd >= 0 && telem_fd >= 0;
+  if (!got_fds) {
+    if (live_fd >= 0) close(live_fd);
+    if (telem_fd >= 0) close(telem_fd);
+    resp.error_code = 3;
+    send_ipc_frame(client, IpcOp::kAttachShm, &resp, sizeof(resp));
+    return false;
+  }
+
+  struct stat st_live{};
+  struct stat st_telem{};
+  bool valid_stats = fstat(live_fd, &st_live) == 0 && fstat(telem_fd, &st_telem) == 0 &&
+                     st_live.st_size >= static_cast<off_t>(kShmPageSize) &&
+                     st_telem.st_size >= static_cast<off_t>(kShmPageSize);
+  void* live_map = MAP_FAILED;
+  void* telem_map = MAP_FAILED;
+  if (valid_stats) {
+    live_map = mmap(nullptr, kShmPageSize, PROT_READ | PROT_WRITE, MAP_SHARED, live_fd, 0);
+    telem_map = mmap(nullptr, kShmPageSize, PROT_READ, MAP_SHARED, telem_fd, 0);
+  }
+  close(live_fd);
+  close(telem_fd);
+
+  if (live_map == MAP_FAILED || telem_map == MAP_FAILED) {
+    if (live_map != MAP_FAILED) munmap(live_map, kShmPageSize);
+    if (telem_map != MAP_FAILED) munmap(telem_map, kShmPageSize);
+    resp.error_code = 4;
+    send_ipc_frame(client, IpcOp::kAttachShm, &resp, sizeof(resp));
+    return false;
+  }
+
+  int64_t now = now_epoch_sec();
+  ConfigParseResult parsed = load_live_config();
+  auto* live_ptr = static_cast<LivePolicyShm*>(live_map);
+  auto* telem_ptr = static_cast<const TelemetryShm*>(telem_map);
+  write_live_policy_shm(live_ptr, build_live_policy_snapshot(parsed, uid, pkg, now));
+
+  auto& st = state();
+  {
+    std::lock_guard<std::mutex> lock(st.mu);
+    std::string key = proc_key(pkg, pid);
+    auto old = st.shm_slots.find(key);
+    if (old != st.shm_slots.end()) {
+      unmap_shm_slot(old->second);
+      st.shm_slots.erase(old);
+    }
+    ShmSlot slot;
+    slot.package_name = pkg;
+    slot.uid = uid;
+    slot.pid = pid;
+    slot.live_ptr = live_ptr;
+    slot.telem_ptr = telem_ptr;
+    st.shm_slots.emplace(std::move(key), std::move(slot));
+  }
+  ensure_shm_watcher_started(st);
+  wake_shm_watcher(st);
+
+  resp.ok = 1;
+  LOGI("Attached shared-memory live sync for %s (pid=%d)", pkg.c_str(), pid);
+  return send_ipc_frame(client, IpcOp::kAttachShm, &resp, sizeof(resp));
+}
+
 void mark_ipc_disconnected_if_alive(const std::string& pkg, int32_t pid) {
   if (pkg.empty() || pid <= 0) return;
   // Brief grace period so a normal process exit finishes transitioning /proc/<pid>/stat.
@@ -503,8 +880,10 @@ void companion_handler(int client) {
   }
 
   std::string connected_pkg;
+  uint32_t connected_uid = 0;
   int32_t connected_pid = 0;
-  bool keep_open = handle_query_policy(client, payload, &connected_pkg, &connected_pid);
+  bool keep_open =
+      handle_query_policy(client, payload, &connected_pkg, &connected_uid, &connected_pid);
   if (!keep_open) {
     close(client);
     return;
@@ -512,6 +891,13 @@ void companion_handler(int client) {
 
   while (recv_ipc_frame(client, &hdr, &payload, /*first_byte_timeout_ms=*/-1, kIpcTimeoutMs)) {
     switch (static_cast<IpcOp>(hdr.op)) {
+      case IpcOp::kAttachShm:
+        if (handle_attach_shm(client, connected_pkg, connected_uid, connected_pid, payload)) {
+          // Shared memory owns live sync and telemetry; close the handshake socket cleanly.
+          close(client);
+          return;
+        }
+        break;
       case IpcOp::kReportInit:
         handle_report_init(payload);
         break;

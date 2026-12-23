@@ -1,7 +1,11 @@
 #include <android/log.h>
+#include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <string>
+#include <sys/mman.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include <vector>
 
@@ -11,7 +15,12 @@
 #include "jni_conscrypt_hooks.h"
 #include "native_hooks.h"
 #include "protocol.h"
+#include "shm_ipc.h"
 #include "zygisk.hpp"
+
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
 
 #define LOG_TAG "AxiomUnpinModule"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -67,6 +76,94 @@ std::string read_local_boot_id() {
     out.pop_back();
   }
   return out;
+}
+
+int create_memfd_page(const char* name) {
+#ifdef __NR_memfd_create
+  int fd = static_cast<int>(syscall(__NR_memfd_create, name, static_cast<unsigned int>(MFD_CLOEXEC)));
+  if (fd < 0) return -1;
+  if (ftruncate(fd, static_cast<off_t>(kShmPageSize)) != 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+#else
+  (void)name;
+  return -1;
+#endif
+}
+
+// Establishes zero-FD shared-memory channels (live policy RO + telemetry RW) during
+// preAppSpecialize so no file descriptors need exemptFd() across Zygote specialization.
+bool try_attach_shm(int comp_fd,
+                    int32_t pid,
+                    uint64_t generation,
+                    const LivePolicyShm** live_out,
+                    TelemetryShm** telem_out) {
+  *live_out = nullptr;
+  *telem_out = nullptr;
+
+  int live_fd = create_memfd_page("axiom_live");
+  int telem_fd = create_memfd_page("axiom_telem");
+  if (live_fd < 0 || telem_fd < 0) {
+    if (live_fd >= 0) close(live_fd);
+    if (telem_fd >= 0) close(telem_fd);
+    return false;
+  }
+
+  void* live_map = MAP_FAILED;
+  char proc_fd_path[64];
+  std::snprintf(proc_fd_path, sizeof(proc_fd_path), "/proc/self/fd/%d", live_fd);
+  int live_ro_fd = open(proc_fd_path, O_RDONLY | O_CLOEXEC);
+  if (live_ro_fd >= 0) {
+    live_map = mmap(nullptr, kShmPageSize, PROT_READ, MAP_SHARED, live_ro_fd, 0);
+    close(live_ro_fd);
+  }
+  if (live_map == MAP_FAILED) {
+    live_map = mmap(nullptr, kShmPageSize, PROT_READ, MAP_SHARED, live_fd, 0);
+  }
+
+  void* telem_map = mmap(nullptr, kShmPageSize, PROT_READ | PROT_WRITE, MAP_SHARED, telem_fd, 0);
+  if (live_map == MAP_FAILED || telem_map == MAP_FAILED) {
+    if (live_map != MAP_FAILED) munmap(live_map, kShmPageSize);
+    if (telem_map != MAP_FAILED) munmap(telem_map, kShmPageSize);
+    close(live_fd);
+    close(telem_fd);
+    return false;
+  }
+
+  auto* telem_shm = static_cast<TelemetryShm*>(telem_map);
+  init_telemetry_shm(telem_shm, generation);
+
+  AttachShmReq req{};
+  req.pid = pid;
+  bool sent = send_ipc_frame(comp_fd, IpcOp::kAttachShm, &req, sizeof(req)) &&
+              send_fd_msg(comp_fd, 1, live_fd) &&
+              send_fd_msg(comp_fd, 2, telem_fd);
+  close(live_fd);
+  close(telem_fd);
+
+  AxiomIpcHeader hdr{};
+  std::vector<uint8_t> resp_bytes;
+  bool ok = sent &&
+            recv_ipc_frame(comp_fd, &hdr, &resp_bytes) &&
+            static_cast<IpcOp>(hdr.op) == IpcOp::kAttachShm &&
+            resp_bytes.size() == sizeof(AttachShmResp);
+  if (ok) {
+    AttachShmResp resp{};
+    std::memcpy(&resp, resp_bytes.data(), sizeof(resp));
+    ok = (resp.ok != 0);
+  }
+
+  if (!ok) {
+    munmap(live_map, kShmPageSize);
+    munmap(telem_map, kShmPageSize);
+    return false;
+  }
+
+  *live_out = static_cast<const LivePolicyShm*>(live_map);
+  *telem_out = telem_shm;
+  return true;
 }
 
 class AxiomUnpinModule : public zygisk::ModuleBase {
@@ -138,8 +235,14 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
       return;
     }
 
-    if (!api_->exemptFd(fd)) {
-      LOGW("exemptFd failed for %s; closing companion socket", pkg.c_str());
+    const LivePolicyShm* live_shm = nullptr;
+    TelemetryShm* telem_shm = nullptr;
+    if (try_attach_shm(fd, req.pid, resp.generation, &live_shm, &telem_shm)) {
+      close(fd);
+      fd = -1;
+    } else if (!api_->exemptFd(fd)) {
+      LOGW("exemptFd failed for %s (and shm attach unavailable); closing companion socket",
+           pkg.c_str());
       close(fd);
       fd = -1;
     }
@@ -159,6 +262,8 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
     policy_.ca_subject_hash =
         safe_fixed_string(resp.ca_subject_hash, sizeof(resp.ca_subject_hash));
     policy_.companion_fd = fd;
+    policy_.live_shm = live_shm;
+    policy_.telem_shm = telem_shm;
   }
 
   void postAppSpecialize(const zygisk::AppSpecializeArgs* /*args*/) override {

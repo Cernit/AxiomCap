@@ -82,19 +82,19 @@ class UnpinUiTest {
         ui.runOnIdle {
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.ZYGISK_MISSING,
-                installedVersion = "3.0.1",
-                installedVersionCode = 301,
+                installedVersion = "3.0.2",
+                installedVersionCode = 302,
                 unpinInstalled = true,
             )
         }
         ui.onNodeWithText("已安装绕过模块，但未检测到 Zygisk", substring = true).assertExists()
 
-        // 4. OUTDATED (v2.1 -> v3.0)
+        // 4. OUTDATED (v3.0.1 -> v3.0.2)
         ui.runOnIdle {
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.OUTDATED,
-                installedVersion = "2.1.0",
-                installedVersionCode = 210,
+                installedVersion = "3.0.1",
+                installedVersionCode = 301,
                 unpinInstalled = true,
             )
         }
@@ -105,8 +105,8 @@ class UnpinUiTest {
             configState.value = UnpinConfig(enabled = true, enableJava = true, generation = 5)
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.READY,
-                installedVersion = "3.0.1",
-                installedVersionCode = 301,
+                installedVersion = "3.0.2",
+                installedVersionCode = 302,
                 unpinInstalled = true,
                 zygiskAlive = true,
                 configGeneration = 5,
@@ -119,12 +119,53 @@ class UnpinUiTest {
                 ),
             )
         }
-        ui.onNodeWithText("绕过模块已就绪 · 3.0.1", substring = true).assertExists()
+        ui.onNodeWithText("绕过模块已就绪 · 3.0.2", substring = true).assertExists()
         ui.onNodeWithContentDescription("绕过证书固定").assertExists()
         ui.onNodeWithText("当前系统仅启用底层绕过，应用层暂不可用", substring = true).assertExists()
         ui.onNodeWithText("目标应用需要重启后生效", substring = true).assertExists()
         ui.onNodeWithText("重启目标应用（dev.netlab）").performScrollTo().performClick()
         assertEquals("dev.netlab", restarted)
+
+        // 5b. Deduplicate when the same package is BOTH outdated-gen stale AND IPC-disconnected
+        ui.runOnIdle {
+            statusState.value = statusState.value.copy(
+                procs = listOf(
+                    ProcUnpinStatus("dev.netlab", 9123, 3, 1, 1, 3, UnpinStatus.ERROR_IPC_DISCONNECTED, 0, 0, 0, 0, 0, 1797676800L)
+                ),
+                runningPids = mapOf("dev.netlab" to listOf(9123)),
+            )
+        }
+        ui.onNodeWithText("绕过层配置已变更，需重启目标应用后生效（dev.netlab）。").assertExists()
+        ui.onNodeWithText("重启目标应用（dev.netlab）").assertExists()
+        ui.onNodeWithText("后台通信连接已断开", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("重启以恢复连接", substring = true).assertDoesNotExist()
+
+        // 5c. Show IPC-degraded banner alone when hooked at current generation, then clear on force-stop
+        ui.runOnIdle {
+            statusState.value = statusState.value.copy(
+                procs = listOf(
+                    ProcUnpinStatus("dev.netlab", 9123, 5, 1, 1, 3, UnpinStatus.ERROR_IPC_DISCONNECTED, 0, 0, 0, 0, 0, 1797676800L)
+                ),
+                runningPids = mapOf("dev.netlab" to listOf(9123)),
+            )
+        }
+        ui.onNodeWithText("后台通信连接已断开（dev.netlab）", substring = true).assertExists()
+        ui.onNodeWithText("重启以恢复连接（dev.netlab）").assertExists()
+        ui.onNodeWithText("重启目标应用（dev.netlab）").assertDoesNotExist()
+        ui.runOnIdle {
+            statusState.value = statusState.value.copy(runningPids = emptyMap())
+        }
+        ui.onNodeWithText("后台通信连接已断开", substring = true).assertDoesNotExist()
+
+        // Restore breaker check context
+        ui.runOnIdle {
+            statusState.value = statusState.value.copy(
+                procs = listOf(
+                    ProcUnpinStatus("com.degraded.app", 4567, 5, 1, 3, 0, 2005, 1, 0, 0, 0, 0, 1797676800L)
+                ),
+                runningPids = mapOf("dev.netlab" to listOf(9123)),
+            )
+        }
 
         ui.onNodeWithText("已自动熔断跳过 com.broken.app", substring = true).assertExists()
         ui.onNodeWithText("重置熔断 · com.broken.app").performScrollTo().performClick()
@@ -167,8 +208,8 @@ class UnpinUiTest {
                 app.unpin.setPreviewState(
                     previewStatus = UnpinStatus(
                         state = UnpinModuleState.READY,
-                        installedVersion = "3.0.1",
-                        installedVersionCode = 301,
+                        installedVersion = "3.0.2",
+                        installedVersionCode = 302,
                         zygiskAlive = true,
                         configGeneration = 3,
                         totalNativeBypass = 2,

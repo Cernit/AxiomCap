@@ -9,6 +9,7 @@
 
 #include "ca_verifier.h"
 #include "protocol.h"
+#include "shm_ipc.h"
 
 namespace axiom {
 
@@ -24,6 +25,8 @@ struct RuntimePolicy {
   std::string ca_sha256;
   std::string ca_subject_hash;
   int companion_fd = -1;
+  const LivePolicyShm* live_shm = nullptr;
+  TelemetryShm* telem_shm = nullptr;
 
   bool is_permissive() const { return (flags & kFlagPermissive) != 0; }
   bool enable_native() const { return (flags & kFlagEnableNative) != 0; }
@@ -40,8 +43,10 @@ struct InitOutcome {
   std::string stage;
 };
 
-// Queries companion for live capture state and refreshes session_mac_key (cached 3s).
+// Queries companion / shared memory for live capture state and refreshes session_mac_key.
 bool query_live_capture_active();
+// Queries companion / shared memory for live permissive mode state.
+bool query_live_permissive_active();
 
 // Updates the active session MAC key directly (used in instrumentation tests or after OP_QUERY_LIVE).
 void set_runtime_session_key(uint64_t session_mac_gen, const uint8_t key[32]);

@@ -197,7 +197,7 @@ case "$cmd" in
         if [ -r "$CONFIG_FILE" ]; then
             while IFS= read -r line || [ -n "$line" ]; do
                 case "$line" in
-                    generation=*|enabled=*|mode=*|enable_java=*|capture_active=*|capture_expires_at=*|ca_sha256=*|scope=*)
+                    generation=*|enabled=*|mode=*|enable_native=*|enable_java=*|enable_static_tls=*|capture_active=*|capture_expires_at=*|ca_sha256=*|scope=*|package=*)
                         printf '%s\n' "$line" ;;
                 esac
             done < "$CONFIG_FILE"
@@ -205,7 +205,26 @@ case "$cmd" in
         echo "END_CONFIG_META"
 
         echo "BEGIN_PIDS"
-        emit_pkg_pids "$@"
+        if [ -r "$STATUS_FILE" ]; then
+            status_pkgs=""
+            while IFS= read -r line || [ -n "$line" ]; do
+                case "$line" in
+                    proc=*)
+                        rest=${line#proc=}
+                        pkg=${rest%%|*}
+                        if valid_pkg "$pkg"; then
+                            status_pkgs="$status_pkgs $pkg"
+                        fi
+                        ;;
+                esac
+            done < "$STATUS_FILE"
+            set -f
+            # shellcheck disable=SC2086
+            emit_pkg_pids "$@" $status_pkgs
+            set +f
+        else
+            emit_pkg_pids "$@"
+        fi
         echo "END_PIDS"
         echo "OK"
         ;;
