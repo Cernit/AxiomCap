@@ -6,7 +6,7 @@ set -eu
 umask 077
 
 DATA_DIR=/data/adb/axiomcap
-MODULE_VERSION_CODE=301
+MODULE_VERSION_CODE=302
 
 init_data_dir() {
     mkdir -p "$DATA_DIR"

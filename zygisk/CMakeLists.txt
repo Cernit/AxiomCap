@@ -39,6 +39,7 @@ if(AXIOM_BUILD_HOST_TESTS)
             ca_verifier_test
             config_parser_test
             breaker_test
+            shm_ipc_test
             static_tls_scanner_test
             inline_hook_64_test)
         add_executable(${test_name} tests/${test_name}.cpp)

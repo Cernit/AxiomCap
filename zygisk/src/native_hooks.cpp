@@ -285,8 +285,11 @@ struct RuntimeState {
   // Companion IPC mutex & live query / key hot-refresh cache
   std::mutex ipc_mu;
   std::atomic<bool> live_cached_value{false};
+  std::atomic<bool> live_permissive_value{false};
   std::atomic<int64_t> live_cached_at_ms{0};
   std::atomic<int64_t> last_key_refresh_ms{0};
+  std::atomic<uint64_t> last_shm_seq{0};
+  std::atomic<bool> verifier_has_key{false};
   std::atomic<bool> companion_disconnected{false};
 
   // Throttled event batching (flushed at most every 2s per process)
@@ -424,10 +427,50 @@ void flush_events_now() {
   }
 }
 
+// Reads LivePolicyShm lock-free and syncs verifier key + CA identity when seq changes or lease expires.
+bool sync_from_live_shm(RuntimeState& st) {
+  if (st.policy.live_shm == nullptr) return false;
+  LivePolicySnapshot snap{};
+  if (!read_live_policy_shm(st.policy.live_shm, &snap)) {
+    st.live_cached_value.store(false, std::memory_order_relaxed);
+    st.live_permissive_value.store(false, std::memory_order_relaxed);
+    return false;
+  }
+
+  int64_t now_sec = wall_now_sec();
+  bool live = snap.is_capture_live(now_sec);
+  bool live_perm = snap.is_permissive_live(now_sec);
+  st.live_cached_value.store(live, std::memory_order_relaxed);
+  st.live_permissive_value.store(live_perm, std::memory_order_relaxed);
+
+  bool seq_changed = (snap.seq != st.last_shm_seq.load(std::memory_order_acquire));
+  bool need_clear_key =
+      (!live || snap.has_mac_key == 0) && st.verifier_has_key.load(std::memory_order_acquire);
+  if (seq_changed || need_clear_key) {
+    std::lock_guard<std::mutex> vlock(st.verifier_mu);
+    if (live && snap.has_mac_key != 0) {
+      st.verifier.set_session_key(snap.session_mac_gen, snap.session_mac_key);
+      st.verifier_has_key.store(true, std::memory_order_release);
+    } else {
+      st.verifier.clear_session_key();
+      st.verifier_has_key.store(false, std::memory_order_release);
+    }
+    if (snap.ca_sha256[0] != '\0') {
+      st.ca_sha256 = safe_fixed_string(snap.ca_sha256, sizeof(snap.ca_sha256));
+    }
+    if (snap.ca_subject_hash[0] != '\0') {
+      st.ca_subject_hash = safe_fixed_string(snap.ca_subject_hash, sizeof(snap.ca_subject_hash));
+    }
+    st.last_shm_seq.store(snap.seq, std::memory_order_release);
+  }
+  return live;
+}
+
 // Performs OP_QUERY_LIVE over companion socket and updates both live_cached_value and session_mac_key.
 bool query_companion_live_locked(RuntimeState& st, int64_t now_ms) {
   if (st.policy.companion_fd < 0) {
     st.live_cached_value.store(false, std::memory_order_relaxed);
+    st.live_permissive_value.store(false, std::memory_order_relaxed);
     st.live_cached_at_ms.store(now_ms, std::memory_order_release);
     return false;
   }
@@ -441,6 +484,7 @@ bool query_companion_live_locked(RuntimeState& st, int64_t now_ms) {
   if (!ok) {
     close_companion_locked(st);
     st.live_cached_value.store(false, std::memory_order_relaxed);
+    st.live_permissive_value.store(false, std::memory_order_relaxed);
     st.live_cached_at_ms.store(now_ms, std::memory_order_release);
     return false;
   }
@@ -449,6 +493,7 @@ bool query_companion_live_locked(RuntimeState& st, int64_t now_ms) {
   std::memcpy(&resp, resp_bytes.data(), sizeof(resp));
   bool active = (resp.enabled != 0 && resp.capture_active != 0);
   st.live_cached_value.store(active, std::memory_order_relaxed);
+  st.live_permissive_value.store(active && resp.permissive != 0, std::memory_order_relaxed);
   st.live_cached_at_ms.store(now_ms, std::memory_order_release);
   st.last_key_refresh_ms.store(now_ms, std::memory_order_release);
 
@@ -456,8 +501,10 @@ bool query_companion_live_locked(RuntimeState& st, int64_t now_ms) {
     std::lock_guard<std::mutex> vlock(st.verifier_mu);
     if (active && resp.has_mac_key != 0) {
       st.verifier.set_session_key(resp.session_mac_gen, resp.session_mac_key);
+      st.verifier_has_key.store(true, std::memory_order_release);
     } else {
       st.verifier.clear_session_key();
+      st.verifier_has_key.store(false, std::memory_order_release);
     }
     std::string live_sha = safe_fixed_string(resp.ca_sha256, sizeof(resp.ca_sha256));
     std::string live_sub = safe_fixed_string(resp.ca_subject_hash, sizeof(resp.ca_subject_hash));
@@ -730,7 +777,6 @@ bool evaluate_leaf_policy(const uint8_t* leaf_der,
                           std::string_view expected_sni,
                           ShadowCertBundle* bundle_out,
                           VerifyResult* result_out) {
-  auto& st = rt();
   VerifyResult vr = VerifyResult::kInvalidInput;
   if (leaf_der != nullptr && leaf_len > 0) {
     if (verify_and_extract_shadow_bundle(leaf_der, leaf_len, expected_sni, bundle_out, &vr)) {
@@ -739,7 +785,7 @@ bool evaluate_leaf_policy(const uint8_t* leaf_der,
     }
   }
   if (result_out != nullptr) *result_out = vr;
-  if (st.policy.is_permissive() && query_live_capture_active()) {
+  if (query_live_permissive_active()) {
     return true;
   }
   return false;
@@ -1004,7 +1050,7 @@ int wolfssl_verify_cb_trampoline(int preverify_ok, void* store_ctx) {
   }
 
   // Live permissive fallback when WolfSSL symbols are stripped/unavailable.
-  if (st.policy.is_permissive() && query_live_capture_active()) {
+  if (query_live_permissive_active()) {
     if (store_ctx != nullptr && syms.wolfssl_store_ctx_set_error != nullptr) {
       syms.wolfssl_store_ctx_set_error(store_ctx, static_cast<int>(kX509VOk));
     }
@@ -1985,12 +2031,14 @@ void set_runtime_session_key(uint64_t session_mac_gen, const uint8_t key[32]) {
   auto& st = rt();
   std::lock_guard<std::mutex> lock(st.verifier_mu);
   st.verifier.set_session_key(session_mac_gen, key);
+  st.verifier_has_key.store(true, std::memory_order_release);
 }
 
 void clear_runtime_session_key() {
   auto& st = rt();
   std::lock_guard<std::mutex> lock(st.verifier_mu);
   st.verifier.clear_session_key();
+  st.verifier_has_key.store(false, std::memory_order_release);
 }
 
 void set_runtime_ca_identity(std::string ca_sha256, std::string ca_subject_hash) {
@@ -2002,18 +2050,23 @@ void set_runtime_ca_identity(std::string ca_sha256, std::string ca_subject_hash)
 
 std::string get_runtime_ca_sha256() {
   auto& st = rt();
+  if (st.policy.live_shm != nullptr) (void)sync_from_live_shm(st);
   std::lock_guard<std::mutex> lock(st.verifier_mu);
   return st.ca_sha256;
 }
 
 std::string get_runtime_ca_subject_hash() {
   auto& st = rt();
+  if (st.policy.live_shm != nullptr) (void)sync_from_live_shm(st);
   std::lock_guard<std::mutex> lock(st.verifier_mu);
   return st.ca_subject_hash;
 }
 
 bool query_live_capture_active() {
   auto& st = rt();
+  if (st.policy.live_shm != nullptr) {
+    return sync_from_live_shm(st);
+  }
   int64_t now = steady_now_ms();
   int64_t last = st.live_cached_at_ms.load(std::memory_order_acquire);
   if (last != 0 && (now - last) < 3000) {
@@ -2028,12 +2081,28 @@ bool query_live_capture_active() {
   return query_companion_live_locked(st, now);
 }
 
+bool query_live_permissive_active() {
+  auto& st = rt();
+  if (st.policy.live_shm != nullptr) {
+    (void)sync_from_live_shm(st);
+    return st.live_permissive_value.load(std::memory_order_relaxed);
+  }
+  if (st.policy.companion_fd >= 0) {
+    (void)query_live_capture_active();
+    return st.live_permissive_value.load(std::memory_order_relaxed);
+  }
+  return st.policy.is_permissive() && query_live_capture_active();
+}
+
 bool verify_and_extract_shadow_bundle(const uint8_t* leaf_der,
                                       size_t leaf_len,
                                       std::string_view expected_sni,
                                       ShadowCertBundle* bundle_out,
                                       VerifyResult* result_out) {
   auto& st = rt();
+  if (st.policy.live_shm != nullptr) {
+    (void)sync_from_live_shm(st);
+  }
   int64_t now = wall_now_sec();
   uint64_t ext_gen = 0;
   VerifyResult vr = VerifyResult::kInvalidInput;
@@ -2042,8 +2111,9 @@ bool verify_and_extract_shadow_bundle(const uint8_t* leaf_der,
     vr = st.verifier.verify_leaf(leaf_der, leaf_len, expected_sni, now, bundle_out, &ext_gen);
   }
 
-  // Hot-refresh session key on generation change or initial cold key without app restart.
-  if (vr == VerifyResult::kGenMismatch || (vr == VerifyResult::kKeyNotLoaded && ext_gen != 0)) {
+  // Hot-refresh session key over legacy socket when shared memory is unavailable.
+  if (st.policy.live_shm == nullptr &&
+      (vr == VerifyResult::kGenMismatch || (vr == VerifyResult::kKeyNotLoaded && ext_gen != 0))) {
     maybe_hot_refresh_session_key();
     std::lock_guard<std::mutex> lock(st.verifier_mu);
     vr = st.verifier.verify_leaf(leaf_der, leaf_len, expected_sni, now, bundle_out, &ext_gen);
@@ -2108,6 +2178,10 @@ void erase_shadow_bundle_for_ssl(const void* ssl) {
 
 void report_runtime_event(EventType type, uint32_t detail_code) {
   auto& st = rt();
+  if (st.policy.telem_shm != nullptr) {
+    record_telemetry_event(st.policy.telem_shm, type);
+    return;
+  }
   size_t idx = static_cast<size_t>(type);
   if (idx == 0 || idx >= st.pending_events.size()) return;
 
@@ -2158,20 +2232,29 @@ InitOutcome install_native_hooks(RuntimePolicy policy) {
   auto& st = rt();
   st.policy = std::move(policy);
   st.live_cached_value.store(st.policy.initial_capture_active(), std::memory_order_relaxed);
+  st.live_permissive_value.store(
+      st.policy.is_permissive() && st.policy.initial_capture_active(), std::memory_order_relaxed);
   st.live_cached_at_ms.store(steady_now_ms(), std::memory_order_release);
+  st.last_shm_seq.store(0, std::memory_order_release);
 
   {
     std::lock_guard<std::mutex> vlock(st.verifier_mu);
     if (st.policy.has_mac_key) {
       st.verifier.set_session_key(st.policy.session_mac_gen, st.policy.session_mac_key.data());
+      st.verifier_has_key.store(true, std::memory_order_release);
     } else {
       st.verifier.clear_session_key();
+      st.verifier_has_key.store(false, std::memory_order_release);
     }
     st.ca_sha256 = st.policy.ca_sha256;
     st.ca_subject_hash = st.policy.ca_subject_hash;
   }
 
-  if (st.policy.companion_fd < 0) {
+  if (st.policy.live_shm != nullptr) {
+    (void)sync_from_live_shm(st);
+    LOGI("Started %s (pid=%d) with shared-memory live sync",
+         st.policy.package_name.c_str(), st.policy.pid);
+  } else if (st.policy.companion_fd < 0) {
     st.companion_disconnected.store(true, std::memory_order_release);
     LOGW("Started %s (pid=%d) without companion IPC socket; live sync and static TLS degraded",
          st.policy.package_name.c_str(), st.policy.pid);
@@ -2210,6 +2293,11 @@ InitOutcome install_native_hooks(RuntimePolicy policy) {
 
 void send_init_report(const InitOutcome& outcome) {
   auto& st = rt();
+  if (st.policy.telem_shm != nullptr) {
+    record_telemetry_init(st.policy.telem_shm, st.policy.generation, outcome.native_status,
+                          outcome.java_status, outcome.static_tls_status, outcome.error_code);
+    return;
+  }
   ReportInitReq req{};
   req.pid = st.policy.pid;
   req.generation = st.policy.generation;

@@ -140,14 +140,14 @@ class UnpinUnitTest {
             BEGIN_META
             module_installed=1
             module_disabled=0
-            prop_version=3.0.1
-            prop_versionCode=301
+            prop_version=3.0.2
+            prop_versionCode=302
             has_zygisk_dir=1
             zygisk_hint=0
             current_boot_id=boot-1
             END_META
             BEGIN_MODULE_STATE
-            module_version_code=301
+            module_version_code=302
             boot_id=boot-1
             END_MODULE_STATE
             OK
@@ -156,23 +156,8 @@ class UnpinUnitTest {
         assertEquals(UnpinModuleState.ZYGISK_MISSING, zygiskMissing.state)
         assertTrue(zygiskMissing.unpinInstalled)
 
-        // V2 v2.1.0 (210) must be flagged as OUTDATED when expecting V3 v3.0.1 (301)
-        val v210Outdated = UnpinStatus.parse(
-            """
-            BEGIN_META
-            module_installed=1
-            module_disabled=0
-            prop_version=2.1.0
-            prop_versionCode=210
-            has_zygisk_dir=1
-            zygisk_hint=1
-            END_META
-            OK
-            """.trimIndent()
-        )
-        assertEquals(UnpinModuleState.OUTDATED, v210Outdated.state)
-
-        val ready = UnpinStatus.parse(
+        // V3 v3.0.1 (301) must be flagged as OUTDATED when expecting V3 v3.0.2 (302)
+        val v301Outdated = UnpinStatus.parse(
             """
             BEGIN_META
             module_installed=1
@@ -181,11 +166,26 @@ class UnpinUnitTest {
             prop_versionCode=301
             has_zygisk_dir=1
             zygisk_hint=1
+            END_META
+            OK
+            """.trimIndent()
+        )
+        assertEquals(UnpinModuleState.OUTDATED, v301Outdated.state)
+
+        val ready = UnpinStatus.parse(
+            """
+            BEGIN_META
+            module_installed=1
+            module_disabled=0
+            prop_version=3.0.2
+            prop_versionCode=302
+            has_zygisk_dir=1
+            zygisk_hint=1
             current_boot_id=boot-1
             END_META
             BEGIN_STATUS
             version=1
-            module_version_code=301
+            module_version_code=302
             zygisk_alive=1
             boot_id=boot-1
             config_generation=7
@@ -205,6 +205,10 @@ class UnpinUnitTest {
             END_BREAKER
             BEGIN_CONFIG_META
             generation=7
+            enabled=1
+            scope=include
+            package=dev.netlab
+            package=com.old.app
             ca_sha256=$sampleSha
             END_CONFIG_META
             BEGIN_PIDS
@@ -226,12 +230,38 @@ class UnpinUnitTest {
         assertEquals(listOf("com.old.app"), ready.degradedJavaPackages)
         assertTrue(ready.ipcDegraded)
         assertEquals(listOf("com.ipc.lost"), ready.ipcDegradedPackages)
+        assertEquals(
+            emptyList<String>(),
+            ready.ipcDegradedPackages(CaptureApps(AppMode.INCLUDE, setOf("dev.netlab")), enabled = true),
+        )
+        assertEquals(
+            listOf("com.ipc.lost"),
+            ready.ipcDegradedPackages(CaptureApps(AppMode.INCLUDE, setOf("com.ipc.lost")), enabled = true),
+        )
+        assertEquals(
+            listOf("com.ipc.lost"),
+            ready.ipcDegradedPackages(CaptureApps.All, enabled = true),
+        )
         assertEquals(1, ready.trippedBreakers.size)
         assertEquals("com.crash.app", ready.trippedBreakers.single().pkg)
         assertEquals(
             listOf("com.fresh.unhooked", "com.old.app"),
             ready.staleRunningPackages(setOf("dev.netlab", "com.old.app", "com.fresh.unhooked"), 7L, true),
         )
+        val classified = ready.classifyStalePackages(setOf("dev.netlab", "com.old.app", "com.fresh.unhooked"), 7L, true)
+        assertEquals(listOf("com.fresh.unhooked"), classified[StaleReason.UNHOOKED])
+        assertEquals(listOf("com.old.app"), classified[StaleReason.CONFIG_CHANGED])
+
+        // On-disk config scope/package matching
+        val matchingCfg = UnpinConfig(enabled = true, generation = 7)
+        assertTrue(ready.configMatchesDesired(matchingCfg, CaptureApps(AppMode.INCLUDE, setOf("dev.netlab", "com.old.app"))))
+        assertFalse(ready.configMatchesDesired(matchingCfg, CaptureApps(AppMode.INCLUDE, setOf("dev.netlab"))))
+        assertFalse(ready.configMatchesDesired(matchingCfg.copy(enabled = false), CaptureApps(AppMode.INCLUDE, setOf("dev.netlab", "com.old.app"))))
+
+        // Once all target apps are stopped (empty runningPids), dead IPC-disconnected procs must NOT linger.
+        val afterForceStop = ready.copy(runningPids = emptyMap())
+        assertEquals(emptyList<String>(), afterForceStop.ipcDegradedPackages)
+        assertFalse(afterForceStop.ipcDegraded)
     }
 
     @Test
