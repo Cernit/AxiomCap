@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"dev.axiomcap/engine/internal/query"
 )
 
 func mustRecords(t *testing.T, c readClient, q recordsQuery) recordsPage {
@@ -87,7 +89,7 @@ func TestReadStatusSemantics(t *testing.T) {
 		x := Exchange{Summary: tc.Row}
 		x.ID, x.Session, x.At = uid(), id, int64(i+1)
 		rows = append(rows, x)
-		r := factsFor(x).summary("test")
+		r := x.queryFacts().summary("test")
 		if r.UpstreamCode != x.Code || r.ClientCode != tc.ClientCode || r.IsFailure == nil || *r.IsFailure != tc.IsFailure {
 			t.Fatal(tc, r)
 		}
@@ -127,7 +129,9 @@ func TestReadStatusSemantics(t *testing.T) {
 	}
 	for _, x := range []recordFacts{{State: "等待上游"}, {Code: 200, Application: "gRPC"}, {Code: 200, GRPCStatus: "corrupt"}} {
 		r := x.summary("test")
-		if r.IsFailure != nil || r.GRPCStatus != nil || (recordFilter{IsFailure: new(false)}).matches(r) {
+		plan, err := e.localReader(root).compileFilter(recordFilter{IsFailure: new(false)})
+		row := (*query.Row)(&x)
+		if err != nil || r.IsFailure != nil || r.GRPCStatus != nil || plan.Match(row, row.Outcome(), nil) {
 			t.Fatalf("unknown marked successful: %+v", r)
 		}
 	}

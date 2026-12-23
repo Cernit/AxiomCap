@@ -24,15 +24,96 @@
   </section>
   <div id="workspace" hidden>
     <div class="heading"><h1>会话记录</h1><span id="capture"></span><button id="refresh">刷新会话</button></div>
-    <section class="controls">
-      <label class="session">授权会话<select id="session"></select></label>
-      <label>数据来源<select id="source">
-        <option value="workingSet">实时工作集</option><option value="closedHistory">已关闭存档</option>
-      </select></label>
-      <label>上游状态码<input id="upstream" type="number" min="100" max="599" placeholder="全部"></label>
-      <label>交付状态码<input id="client" type="number" min="100" max="599" placeholder="全部"></label>
-      <label>异常判定<select id="failure"><option value="">全部</option><option value="true">异常</option><option value="false">正常</option></select></label>
-      <button class="primary" id="query">查询</button>
+    <section id="filters">
+      <div class="controls">
+        <label class="session">授权会话<select id="session"></select></label>
+        <label>数据来源<select id="source">
+          <option value="workingSet">实时工作集</option><option value="closedHistory">已关闭存档</option>
+        </select></label>
+        <label>上游状态码<input id="upstream" type="number" min="100" max="599" placeholder="全部"></label>
+        <label>交付状态码<input id="client" type="number" min="100" max="599" placeholder="全部"></label>
+        <label>异常判定<select id="failure"><option value="">全部</option><option value="true">异常</option><option value="false">正常</option></select></label>
+        <label>排序<select id="order">
+          <option value="newest">最新在前</option><option value="oldest">最早在前</option>
+          <option value="duration">耗时最长</option><option value="size">内容最大</option>
+        </select></label>
+        <button class="primary" id="query">查询</button>
+      </div>
+      <details id="advanced">
+        <summary>更多筛选 <span id="applied"></span></summary>
+        <div class="conditions basic">
+          <label>分类<select id="category">
+            <option value="">全部</option><option value="http">HTTP</option><option value="connections">连接</option><option value="failures">异常</option>
+          </select></label>
+          <label>协议<input id="protocols" placeholder="如 HTTP/2, QUIC"></label>
+          <label>请求方法<input id="methods" placeholder="如 GET, POST"></label>
+          <label>交付状态段<select id="status"><option value="">全部</option><option value="1">1xx</option><option value="2">2xx</option>
+            <option value="3">3xx</option><option value="4">4xx</option><option value="5">5xx</option>
+          </select></label>
+          <label>gRPC 状态<input id="grpcStatus" type="number" min="0" max="16" placeholder="0 – 16"></label>
+          <label>内容状态<select id="content">
+            <option value="">全部</option><option value="replayable">可重放</option><option value="partial">内容不完整</option>
+            <option value="encrypted">加密连接</option><option value="modified">已修改</option><option value="replay">独立重放</option><option value="blocked">已阻断</option>
+          </select></label>
+          <label>最短耗时（ms）<input id="minMillis" type="number" min="0" placeholder="不限"></label>
+          <label>最小内容（B）<input id="minBytes" type="number" min="0" placeholder="不限"></label>
+        </div>
+        <div class="conditions times">
+          <label>相对时间<select id="minutes"><option value="">不限</option><option value="5">最近 5 分钟</option>
+            <option value="15">最近 15 分钟</option><option value="60">最近 1 小时</option>
+          </select></label>
+          <label>开始时间（含）<input id="sinceMs" type="datetime-local" step="0.001"></label>
+          <label>结束时间（不含）<input id="untilMs" type="datetime-local" step="0.001"></label>
+        </div>
+        <div class="checks">
+          <label><input type="checkbox" id="withResponse">有响应</label>
+          <label><input type="checkbox" id="breakpoint">断点命中</label>
+          <label data-fields="targets"><input type="checkbox" id="withParameters">带参数</label>
+          <label data-fields="targets"><input type="checkbox" id="hideStatic">隐藏静态资源</label>
+        </div>
+        <p class="note">协议和方法可用逗号分隔。时间按本机时区填写，相对时间与固定区间取交集。</p>
+        <div class="conditions" data-fields="targets">
+          <label>目标应用<input id="target" placeholder="应用包名"></label>
+          <label>域名或 IP<input id="host" placeholder="包含片段"></label>
+          <label>响应类型<input id="mime" placeholder="如 application/json"></label>
+          <label class="check"><input type="checkbox" id="exactHost">精确域名</label>
+        </div>
+        <div class="conditions" data-fields="targets">
+          <label>站点 Origin<input id="origin" placeholder="https://example.test"></label>
+          <label>路由方法<input id="siteMethod" placeholder="留空按路径前缀"></label>
+          <label>编码路径（不含查询串）<input id="sitePath" placeholder="/v2/items"></label>
+        </div>
+        <div data-fields="targets">
+          <div id="scopeRules"></div>
+          <button id="addScope">＋ 添加范围规则</button>
+          <span class="note">排除优先，只设排除时匹配其他 HTTP 地址。</span>
+        </div>
+        <div class="conditions">
+          <label data-fields="annotations">标记与备注<select id="annotation">
+            <option value="">全部</option><option value="any">有标记或备注</option><option value="note">有备注</option><option value="color">有色标</option>
+            <option value="orange">橙色</option><option value="red">红色</option><option value="green">绿色</option>
+            <option value="blue">蓝色</option><option value="purple">紫色</option>
+          </select></label>
+          <label data-fields="targets annotations">摘要关键词<input id="keyword" maxlength="256" placeholder="应用、网址、备注等"></label>
+          <label class="check" data-fields="targets annotations headers bodies messages"><input type="checkbox" id="inline">关键词同时查全文</label>
+        </div>
+        <div id="textSearch">
+          <div class="conditions">
+            <label>全文搜索<input id="term" maxlength="256" placeholder="与其他条件叠加"></label>
+            <label>搜索范围<select id="textScope"></select></label>
+            <div class="checks">
+              <label><input type="checkbox" id="caseSensitive">区分大小写</label>
+              <label><input type="checkbox" id="regex">正则</label>
+              <label><input type="checkbox" id="negative">排除命中</label>
+            </div>
+          </div>
+          <p class="note">搜索已保留的可读预览。正则使用 RE2 语法，排除命中也会保留没有可读内容的记录。</p>
+        </div>
+        <div class="actions">
+          <span class="note" id="grants"></span>
+          <button id="reset">重置条件</button><button class="primary" id="apply">应用筛选</button>
+        </div>
+      </details>
     </section>
     <div id="coverage" role="status"></div>
     <div class="grid">
@@ -56,5 +137,14 @@
   </div>
   <p id="error" role="alert" hidden></p>
 </main>
+<template id="scopeTemplate">
+  <div class="checks rule">
+    <input aria-label="范围地址" placeholder="主机或网址，可带端口和路径" maxlength="2048" required>
+    <label><input type="checkbox" name="excluded">排除</label>
+    <label><input type="checkbox" name="subdomains">含子域名</label>
+    <label><input type="checkbox" name="exact">精确路径</label>
+    <button>移除</button>
+  </div>
+</template>
 </body>
 </html>

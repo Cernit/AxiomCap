@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"dev.axiomcap/engine/internal/query"
 )
 
 const (
@@ -136,6 +138,7 @@ type Engine struct {
 	recordingIndex recordIndexCache
 	history        sessionHistory
 	reads          readState
+	androidView    querySnapshot
 	remote         remoteControl
 	// Nil in production, so every upstream TLS connection uses system trust.
 	originRoots    *x509.CertPool
@@ -166,7 +169,7 @@ func newEngine() *Engine {
 	return &Engine{
 		moments: make(map[string][]moment), cfg: Config{Mode: "off"}, rows: map[string]Exchange{},
 		pending: map[string]waiting{}, timeout: 60 * time.Second, rev: 1,
-		reads: readState{instance: uid(), slots: make(chan struct{}, 2)},
+		reads: readState{instance: uid(), slots: make(chan struct{}, 2), buffers: make(chan []query.Row, 2)},
 	}
 }
 func uid() string {
@@ -558,10 +561,18 @@ func (e *Engine) lookup(id string) (Exchange, bool) {
 	return x, ok
 }
 func (e *Engine) snapshot(rev int64) any {
+	return e.snapshotFor(rev, false)
+}
+
+func (e *Engine) snapshotFor(rev int64, android bool) any {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if rev == e.rev {
+		e.mu.Unlock()
 		return nil
+	}
+	var view querySnapshot
+	if android {
+		view = querySnapshot{e.rev, make([]query.Row, len(e.order))}
 	}
 	// Every revision carries current IDs in display order, so clients can drop
 	// evictions/deletions without retaining a change log or re-parsing all rows.
@@ -570,11 +581,23 @@ func (e *Engine) snapshot(rev int64) any {
 	for i := len(e.order) - 1; i >= 0; i-- {
 		x := e.rows[e.order[i]]
 		order = append(order, x.ID)
+		if android {
+			x.fillQueryRow(&view.rows[i])
+			x.DeliveredCode = view.rows[i].DeliveredCode
+		}
 		if rev == 0 || x.changedAt > rev {
 			rows = append(rows, x.Summary)
 		}
 	}
-	return map[string]any{"Rev": e.rev, "HistoryRev": e.history.revision, "Session": e.session, "Order": order, "Rows": rows, "Dropped": e.dropped, "CaptureDropped": e.captureDropped, "Pending": len(e.pending)}
+	result := map[string]any{"Rev": e.rev, "HistoryRev": e.history.revision, "Session": e.session, "Order": order, "Rows": rows, "Dropped": e.dropped, "CaptureDropped": e.captureDropped, "Pending": len(e.pending)}
+	if android {
+		e.androidView = view
+	}
+	e.mu.Unlock()
+	if android {
+		result["Rows"] = view.project(rows, order)
+	}
+	return result
 }
 func (e *Engine) pause(ctx context.Context, x *Exchange, stage string, r *Rule) decision {
 	e.mu.Lock()

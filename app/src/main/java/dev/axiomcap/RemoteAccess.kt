@@ -12,9 +12,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 
+private val queryPermissions = linkedMapOf(
+    "targets" to "应用、地址、参数与响应类型",
+    "annotations" to "标色与备注",
+    "headers" to "请求和响应头、尾部字段",
+    "bodies" to "请求和响应正文预览",
+    "messages" to "消息和主题",
+)
+
 internal data class RemotePeer(
     val id: String, val client: String, val code: String, val expiresMs: Long,
-    val sessions: Set<String>, val allowStatus: Boolean,
+    val sessions: Set<String>, val allowStatus: Boolean, val queryFields: Set<String>,
 ) {
     val title get() = if (client == "web") "电脑网页" else "AI · MCP"
     val pending get() = sessions.isEmpty()
@@ -39,30 +47,34 @@ internal class RemoteAccess(private val app: CapApp) {
     fun start() = change("remoteStart")
     fun stop() = change("remoteStop")
     fun revoke(peer: RemotePeer) = change("remoteRevoke", peer.id)
-    fun approve(peer: RemotePeer, ids: Set<String>, status: Boolean) = change("remoteApprove", peer.id, ids, status)
+    fun approve(peer: RemotePeer, ids: Set<String>, status: Boolean, fields: Set<String>) =
+        change("remoteApprove", peer.id, ids, status, fields)
 
-    private fun change(op: String, id: String = "", ids: Set<String> = emptySet(), status: Boolean = false) {
+    private fun change(op: String, id: String = "", ids: Set<String> = emptySet(),
+        status: Boolean = false, fields: Set<String> = emptySet()) {
         if (busy) return
         busy = true
         issue = ""
         app.tasks.launch {
             try {
-                update(op, id, ids, status)
+                update(op, id, ids, status, fields)
             } finally {
                 busy = false
             }
         }
     }
 
-    private suspend fun update(op: String, id: String = "", ids: Set<String> = emptySet(), status: Boolean = false) =
+    private suspend fun update(op: String, id: String = "", ids: Set<String> = emptySet(),
+        status: Boolean = false, fields: Set<String> = emptySet()) =
         lock.withLock {
             try {
                 state = withContext(Dispatchers.IO) {
                     val result = Bridge.invoke(op, "Path" to app.recordings.root, "ID" to id, "IDs" to JSONArray(ids),
-                        "Action" to if (status) "capture_status" else "")
+                        "Action" to if (status) "capture_status" else "", "QueryFields" to JSONArray(fields))
                     val peers = result.optJSONArray("peers")?.objects().orEmpty().map {
                         RemotePeer(it.getString("id"), it.getString("client"), it.getString("code"),
-                            it.getLong("expiresMs"), it.optJSONArray("sessions").strings(), it.getBoolean("allowStatus"))
+                            it.getLong("expiresMs"), it.optJSONArray("sessions").strings(), it.getBoolean("allowStatus"),
+                            it.optJSONArray("queryFields").strings())
                     }
                     RemoteState(result.getInt("port"), result.getLong("expiresMs"), peers)
                 }
@@ -147,6 +159,8 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
                         Section(p.title, if (p.allowStatus) "含采集状态" else "只读记录") {
                             Link("撤销", Danger) { remote.revoke(p) }
                         }
+                        if (p.queryFields.isNotEmpty())
+                            Note("允许匹配" + p.queryFields.mapNotNull { queryPermissions[it] }.joinToString("、"))
                         for (id in p.sessions) Note(options[id] ?: id)
                     }
                     DividerLine()
@@ -161,23 +175,38 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
 private fun ApproveRemote(remote: RemoteAccess, peer: RemotePeer, options: Map<String, String>, back: () -> Unit) {
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var status by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
+    var fields by remember { mutableStateOf(emptySet<String>()) }
     val ids = selected.intersect(options.keys)
     Page(peer.title, back, footer = {
         FooterRow {
             Act("拒绝", Modifier.weight(1f), Style.Alt, !remote.busy) { remote.revoke(peer) }
             Act("授权 ${ids.size} 个会话", Modifier.weight(2f), enabled = !remote.busy && ids.isNotEmpty()) {
-                remote.approve(peer, ids, status)
+                remote.approve(peer, ids, status, fields)
             }
         }
     }) {
         LazyColumn {
             item {
                 InfoRow("核对码", peer.code, mono = true, color = Active)
-                Note("请确认电脑显示相同的核对码。共享所选会话现有和后续的记录 ID、时间、方法、状态及耗时，不含网址、请求头或正文。")
+                Note("请确认电脑显示相同的核对码。共享所选会话已有和后续的记录 ID、时间、方法、状态及耗时。可按协议、大小和内容状态等筛选。")
                 if (peer.client == "mcp") Note("使用云端模型时，读取结果可能发给模型提供方。", true)
                 Setting("允许读取采集状态", subtitle = "包括模式、是否运行和暂停", trailing = {
                     Toggle(status, "允许读取采集状态") { status = it }
                 })
+                Setting("额外查询权限", value = if (fields.isEmpty()) "默认关闭" else "已选 ${fields.size} 项",
+                    subtitle = "允许用敏感字段筛选，不返回原文") { expanded = !expanded }
+                if (expanded) {
+                    Note("即使不返回原文，客户端也可能通过匹配结果和数量推断内容。只勾选本次需要的字段。", true)
+                    Note("同时允许地址和备注后，摘要关键词还能匹配规则名和连接信息。全部允许后，全文搜索也会检查 DNS 信息。")
+                    queryPermissions.forEach { (field, label) ->
+                        Setting(label, trailing = {
+                            Toggle(field in fields, "允许匹配$label") {
+                                fields = if (it) fields + field else fields - field
+                            }
+                        })
+                    }
+                }
                 Section("选择会话", "最多 16 个")
                 if (options.isEmpty()) Note("暂无可选会话，请先抓包或导入记录。")
                 if (remote.issue.isNotEmpty()) Note(remote.issue, true)

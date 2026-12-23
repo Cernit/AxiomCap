@@ -83,7 +83,8 @@ fun Json.endpoint(): String {
 
 fun Json.modified() = str("RequestAction") == "修改放行" || str("ResponseAction") == "修改放行"
 
-fun Json.http() = str("Method").isNotBlank() || str("Source") == "离线明文"
+fun Json.http() = if (has("IsHTTP")) getBoolean("IsHTTP")
+    else str("Method").isNotBlank() || str("Source") == "离线明文"
 
 internal fun Json.hasTiming() = str("Source") != "离线明文" && !optBoolean("TimingMissing")
 

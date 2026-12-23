@@ -1,12 +1,9 @@
 package main
 
 import (
-	"cmp"
 	"context"
-	"slices"
-	"strconv"
-	"strings"
 
+	"dev.axiomcap/engine/internal/query"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -16,30 +13,7 @@ type recordRef struct {
 	RecordID   string `json:"recordId"`
 }
 
-// Nil is distinct from an explicit zero gRPC status or a non-failure filter.
-type recordFilter struct {
-	UpstreamCode *int  `json:"upstreamCode,omitempty"`
-	ClientCode   *int  `json:"clientCode,omitempty"`
-	GRPCStatus   *int  `json:"grpcStatus,omitempty"`
-	IsFailure    *bool `json:"isFailure,omitempty"`
-	SinceMs      int64 `json:"sinceMs,omitempty"`
-	UntilMs      int64 `json:"untilMs,omitempty"`
-}
-
-func (f recordFilter) valid() bool {
-	code := func(n *int) bool { return n == nil || *n >= 100 && *n <= 599 }
-	return code(f.UpstreamCode) && code(f.ClientCode) &&
-		(f.GRPCStatus == nil || *f.GRPCStatus >= 0 && *f.GRPCStatus <= 16) &&
-		f.SinceMs >= 0 && (f.UntilMs == 0 || f.UntilMs > f.SinceMs)
-}
-
-func (f recordFilter) matches(x recordSummary) bool {
-	return (f.UpstreamCode == nil || *f.UpstreamCode == x.UpstreamCode) &&
-		(f.ClientCode == nil || *f.ClientCode == x.ClientCode) &&
-		(f.GRPCStatus == nil || x.GRPCStatus != nil && *f.GRPCStatus == *x.GRPCStatus) &&
-		(f.IsFailure == nil || x.IsFailure != nil && *f.IsFailure == *x.IsFailure) &&
-		x.AtMs >= f.SinceMs && (f.UntilMs == 0 || x.AtMs < f.UntilMs)
-}
+type recordFilter = query.Filter
 
 type recordsQuery struct {
 	pageRequest
@@ -77,6 +51,7 @@ type recordsPage struct {
 	Incomplete      bool            `json:"incomplete"`
 	Unreadable      int             `json:"unreadable"`
 	UnknownFailures int             `json:"unknownFailures"`
+	PartialRecords  int             `json:"partialRecords"`
 }
 
 type recordLookup struct {
@@ -97,55 +72,64 @@ type recordDetail struct {
 	HasDelivered bool   `json:"hasDelivered"`
 }
 
-// Both sources project just these scalar fields. On disk, decoding into
-// this shape skips the messages (including all base64 bodies) and headers.
-type recordFacts struct {
-	ID, Session, Method, State, Application, GRPCStatus, Source string
-	Code, DeliveredCode                                         int
-	At, Duration                                                int64
-	TimingMissing, Partial                                      bool
+// History decodes the same projection without materializing message bodies.
+type recordFacts query.Row
+
+func (x *Exchange) queryFacts() recordFacts {
+	var row query.Row
+	x.fillQueryRow(&row)
+	return recordFacts(row)
 }
 
-func factsFor(x Exchange) recordFacts {
+// Fill the reader's own slot directly. This keeps the capture lock from
+// covering another copy of the exchange and the full projected row.
+func (x *Exchange) fillQueryRow(row *query.Row) {
 	delivered := x.DeliveredCode
 	if delivered <= 0 && x.Delivered != nil {
 		delivered = x.Delivered.Code
 	}
-	return recordFacts{
+	*row = query.Row{
 		ID: x.ID, Session: x.Session, Method: x.Method, State: x.State, Application: x.Application,
 		GRPCStatus: x.GRPCStatus, Source: x.Source, Code: x.Code, DeliveredCode: delivered,
 		At: x.At, Duration: x.Duration, TimingMissing: x.TimingMissing, Partial: x.Partial,
+		Parent: x.Parent, App: x.App, IP: x.IP, Host: x.Host, Protocol: x.Protocol, Path: x.Path,
+		RuleName: x.RuleName, RequestAction: x.RequestAction, ResponseAction: x.ResponseAction,
+		Connection: x.Connection, Transport: x.Transport, ALPN: x.ALPN, UpstreamProtocol: x.UpstreamProtocol,
+		StreamID: x.StreamID, Comment: x.Comment, Highlight: x.Highlight, ResponseType: x.ResponseType,
+		Origin: x.Origin, Size: x.Size, CanReplay: x.CanReplay, HasParameters: x.HasParameters,
+		Breakpoint: hasBreakpoint(x.Hits),
 	}
 }
 
+func hasBreakpoint(hits []Hit) bool {
+	for _, hit := range hits {
+		if hit.Action == "request" || hit.Action == "response" {
+			return true
+		}
+	}
+	return false
+}
+
+func publicMethod(method string) bool {
+	return len(method) <= 64 && httpguts.ValidHeaderFieldName(method)
+}
+
 func (x recordFacts) summary(instance string) recordSummary {
-	r := recordSummary{Ref: recordRef{instance, x.Session, x.ID}, AtMs: x.At, Partial: x.Partial}
-	if len(x.Method) <= 64 && httpguts.ValidHeaderFieldName(x.Method) {
+	row := (*query.Row)(&x)
+	outcome := row.Outcome()
+	r := recordSummary{Ref: recordRef{instance, x.Session, x.ID}, AtMs: x.At, Partial: x.Partial,
+		UpstreamCode: max(0, x.Code), ClientCode: max(0, row.ClientCode())}
+	if outcome.HasGRPCStatus {
+		r.GRPCStatus = new(outcome.GRPCStatus)
+	}
+	if outcome.Known {
+		r.IsFailure = new(outcome.IsFailure)
+	}
+	if publicMethod(x.Method) {
 		r.Method = x.Method
 	}
 	if !x.TimingMissing && x.Source != "离线明文" && x.Duration >= 0 {
 		r.DurationMs = new(x.Duration)
-	}
-	if x.Code > 0 {
-		r.UpstreamCode = x.Code
-	}
-	r.ClientCode = r.UpstreamCode
-	if x.DeliveredCode > 0 {
-		r.ClientCode = x.DeliveredCode
-	}
-	if x.GRPCStatus != "" {
-		if n, err := strconv.ParseInt(x.GRPCStatus, 10, 32); err == nil {
-			r.GRPCStatus = new(int(n))
-		}
-	}
-	// Match Filter.kt, not diskIndex.matches("errors"). Absence of an
-	// outcome (or an undecodable RPC status) is not evidence of success.
-	failed := x.Code >= 400 && x.Code <= 599 || r.GRPCStatus != nil && *r.GRPCStatus != 0 ||
-		strings.HasSuffix(x.State, "失败") || x.State == "请求不完整" || x.State == "响应不完整" ||
-		x.State == "交付中断" || x.State == "请求无效"
-	rpc := x.Application == "gRPC" || x.Application == "gRPC-Web" || x.GRPCStatus != ""
-	if failed || r.GRPCStatus != nil || !rpc && r.ClientCode >= 100 && r.ClientCode <= 599 {
-		r.IsFailure = &failed
 	}
 	return r
 }
@@ -157,46 +141,82 @@ func (c readClient) listRecords(ctx context.Context, q recordsQuery) (recordsPag
 	if !c.visible(q.SessionID) {
 		return recordsPage{}, errReadMissing
 	}
-	if !q.valid() || !q.Filter.valid() {
+	if !q.valid() {
 		return recordsPage{}, errReadInvalid
+	}
+	plan, err := c.compileFilter(q.Filter)
+	if err != nil {
+		return recordsPage{}, err
 	}
 	switch q.Source {
 	case workingSet:
-		return c.workingPage(q)
+		return c.workingPage(ctx, q, plan)
 	case closedHistory:
-		return c.historyPage(ctx, q)
+		return c.historyPage(ctx, q, plan)
 	default:
 		return recordsPage{}, errReadScope
 	}
 }
 
 type workingView struct {
-	rows    []recordFacts
-	version string
-	evicted *int
-	detail  Exchange
+	rows      []query.Row
+	exchanges []Exchange
+	version   string
+	evicted   *int
+	detail    Exchange
+}
+
+// Keep at most two empty scratch arrays, never exchanges, rows or grants.
+// A reader owns its array until it has materialized its independent page.
+// Never wait for a buffer or clear its references under the capture lock.
+func (s *readState) releaseRows(rows []query.Row) {
+	if cap(rows) == 0 || cap(rows) > rowLimit {
+		return
+	}
+	clear(rows)
+	select {
+	case s.buffers <- rows[:0]:
+	default:
+	}
 }
 
 // changedAt increases on inserts and updates. Include the full sequence
 // for this session so that removing an older row also invalidates a page.
 // A detail lookup needs the version, but not the other records' fields.
-func (c readClient) workingRows(session, detailID string) workingView {
+func (c readClient) workingRows(session, detailID string, search bool) workingView {
 	e := c.e
 	var view workingView
+	if detailID == "" {
+		select {
+		case view.rows = <-e.reads.buffers:
+		default:
+		}
+	}
 	e.mu.Lock()
 	if session == e.lastCapture {
 		view.evicted = new(e.captureDropped)
 	}
 	if detailID == "" {
-		view.rows = make([]recordFacts, 0, len(e.order))
+		if cap(view.rows) < len(e.order) {
+			view.rows = make([]query.Row, 0, len(e.order))
+		}
+		if search {
+			view.exchanges = make([]Exchange, 0, len(e.order))
+		}
 	}
 	revisions := make([]int64, 0, len(e.order))
-	for i := len(e.order) - 1; i >= 0; i-- {
-		x := e.rows[e.order[i]]
+	for _, id := range e.order {
+		x := e.rows[id]
 		if x.Session == session {
 			revisions = append(revisions, x.changedAt)
 			if detailID == "" {
-				view.rows = append(view.rows, factsFor(x))
+				// Capacity was reserved for all IDs in e.order above.
+				i := len(view.rows)
+				view.rows = view.rows[:i+1]
+				x.fillQueryRow(&view.rows[i])
+				if search {
+					view.exchanges = append(view.exchanges, x)
+				}
 			} else if x.ID == detailID {
 				view.detail = x
 			}
@@ -207,34 +227,43 @@ func (c readClient) workingRows(session, detailID string) workingView {
 	return view
 }
 
-func (c readClient) workingPage(q recordsQuery) (recordsPage, error) {
-	view := c.workingRows(q.SessionID, "")
+func (c readClient) workingPage(ctx context.Context, q recordsQuery, plan recordPlan) (recordsPage, error) {
+	var search func(int, *query.TextQuery) bool
+	if plan.searches() {
+		if err := c.e.reads.acquire(ctx); err != nil {
+			return recordsPage{}, err
+		}
+		defer c.e.reads.release()
+	}
+	view := c.workingRows(q.SessionID, "", plan.searches())
+	defer c.e.reads.releaseRows(view.rows)
 	key := c.pageKey(q, view.version)
 	start, err := c.e.reads.resume(q.Cursor, key)
 	if err != nil {
 		return recordsPage{}, err
 	}
-	// CapApp.refresh starts with reverse insertion order, then sorts stably.
-	rows := view.rows
-	slices.SortStableFunc(rows, func(a, b recordFacts) int { return cmp.Compare(b.At, a.At) })
+	if plan.searches() {
+		search = func(i int, text *query.TextQuery) bool { return plan.find(view.exchanges[i], text) }
+	}
+	selection, err := plan.Select(ctx, view.rows, q.SessionID, search)
+	if err != nil {
+		return recordsPage{}, err
+	}
 	page := recordsPage{
-		pageInfo: pageInfo{Version: view.version, Total: len(rows)}, Source: workingSet, Evicted: view.evicted,
-		Scanned: len(rows), ScanComplete: true, Items: make([]recordSummary, 0, q.size()),
+		pageInfo: pageInfo{Version: view.version, Total: len(view.rows)}, Source: workingSet, Evicted: view.evicted,
+		Scanned: len(view.rows), ScanComplete: true, Items: make([]recordSummary, 0, q.size()),
+		Matched: len(selection.Positions), UnknownFailures: selection.UnknownFailures, PartialRecords: selection.Partial,
 	}
-	for _, x := range rows {
-		r := x.summary(c.e.reads.instance)
-		if r.IsFailure == nil {
-			page.UnknownFailures++
-		}
-		if q.Filter.matches(r) {
-			if page.Matched >= start && len(page.Items) < q.size() {
-				page.Items = append(page.Items, r)
-			}
-			page.Matched++
-		}
+	if start > page.Matched {
+		return recordsPage{}, errReadCursor
 	}
-	page.Incomplete = view.evicted != nil && *view.evicted > 0 || q.Filter.IsFailure != nil && page.UnknownFailures > 0
-	if end := start + len(page.Items); end < page.Matched {
+	end := min(start+q.size(), page.Matched)
+	for _, pos := range selection.Positions[start:end] {
+		page.Items = append(page.Items, recordFacts(view.rows[pos]).summary(c.e.reads.instance))
+	}
+	page.Incomplete = view.evicted != nil && *view.evicted > 0 || q.Filter.NeedsOutcome() && page.UnknownFailures > 0 ||
+		plan.searches() && page.PartialRecords > 0
+	if end < page.Matched {
 		page.Next = c.e.reads.next(key, end)
 	}
 	return page, nil
@@ -252,7 +281,7 @@ func (c readClient) getRecord(ctx context.Context, q recordLookup) (recordDetail
 	case closedHistory:
 		return c.historyDetail(ctx, q)
 	case workingSet:
-		view := c.workingRows(ref.SessionID, ref.RecordID)
+		view := c.workingRows(ref.SessionID, ref.RecordID, false)
 		x := view.detail
 		if x.ID == "" {
 			return recordDetail{}, errReadMissing
@@ -261,7 +290,7 @@ func (c readClient) getRecord(ctx context.Context, q recordLookup) (recordDetail
 			return recordDetail{}, errReadRevision
 		}
 		return recordDetail{
-			recordSummary: factsFor(x).summary(c.e.reads.instance), Source: workingSet, Version: view.version,
+			recordSummary: x.queryFacts().summary(c.e.reads.instance), Source: workingSet, Version: view.version,
 			WaitMs: x.WaitMs, Simulated: x.Simulation != nil,
 			HasRequest: x.Request != nil, HasResponse: x.Response != nil, HasSent: x.Sent != nil, HasDelivered: x.Delivered != nil,
 		}, nil

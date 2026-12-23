@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -31,9 +34,18 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/v1/records_list":
+			if strings.Contains(string(body), `"scope":[]`) {
+				io.WriteString(w, `{"version":"v","items":[],"matched":0}`)
+				return
+			}
 			if !strings.Contains(string(body), `"limit":1`) || !strings.Contains(string(body), `"cursor":"page2"`) ||
 				!strings.Contains(string(body), `"upstreamCode":503`) || !strings.Contains(string(body), `"isFailure":false`) {
 				t.Errorf("dropped selector: %s", body)
+			}
+			for _, part := range []string{`"order":"duration"`, `"nowMs":123456`, `"enabled":false`, `"protocols":["HTTP/2"]`, `"negative":true`, `"scope":"responseBody"`} {
+				if !strings.Contains(string(body), part) {
+					t.Errorf("dropped %s in %s", part, body)
+				}
 			}
 			io.WriteString(w, `{"version":"v","items":[{"ref":{"instanceId":"i","sessionId":"s","recordId":"r"},"upstreamCode":503}]}`)
 		case "/v1/records_get":
@@ -75,8 +87,53 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 		}
 	}
 	call("sessions_list", "{}", "pair_required", true)
+	// Optional fields must be omitted. The SDK must reject explicit nulls
+	// before binding turns them into a missing filter or an enabled rule.
+	for _, filter := range []string{
+		`null`, `{"scope":null}`, `{"scope":[{"address":"example.test","enabled":null}]}`,
+		`{"methods":null}`, `{"isFailure":null}`, `{"text":null}`, `{"site":null}`,
+	} {
+		call("records_list", `{"sessionId":"s","source":"workingSet","filter":`+filter+`}`, "validating", true)
+	}
 	call("pair", "{}", "012345", false)
-	call("records_list", `{"sessionId":"s","source":"closedHistory","limit":1,"cursor":"page2","filter":{"upstreamCode":503,"isFailure":false}}`, "recordId", false)
+	call("records_list", `{"sessionId":"s","source":"workingSet","filter":{"scope":[]}}`, `"matched":0`, false)
+	call("records_list", `{"sessionId":"s","source":"closedHistory","limit":1,"cursor":"page2","filter":{"upstreamCode":503,"isFailure":false,"order":"duration","minutes":5,"nowMs":123456,"protocols":["HTTP/2"],"scope":[{"address":"example.test","enabled":false}],"text":{"term":"t","scope":"responseBody","negative":true}}}`, "recordId", false)
 	call("records_get", `{"ref":{"instanceId":"i","sessionId":"s","recordId":"r"},"source":"closedHistory","version":"v"}`, "unauthorized", true)
 	call("capabilities", "{}", "device_unavailable", true)
+}
+
+// Every shared example must survive the MCP input binding. In particular,
+// dropping an empty scope or an explicit false can broaden the result.
+func TestQueryFixturesRoundTrip(t *testing.T) {
+	raw, err := os.ReadFile("../fixtures/core/query-baseline.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures struct {
+		Shop []struct {
+			Name   string
+			Filter json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(raw, &fixtures); err != nil || len(fixtures.Shop) == 0 {
+		t.Fatal("shop fixtures", err)
+	}
+	for _, tc := range fixtures.Shop {
+		t.Run(tc.Name, func(t *testing.T) {
+			var f recordFilter
+			decoder := json.NewDecoder(bytes.NewReader(tc.Filter))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&f); err != nil {
+				t.Fatal(err)
+			}
+			out, err := json.Marshal(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var expected, got any
+			if json.Unmarshal(tc.Filter, &expected) != nil || json.Unmarshal(out, &got) != nil || !reflect.DeepEqual(expected, got) {
+				t.Fatalf("%s became %s", tc.Filter, out)
+			}
+		})
+	}
 }

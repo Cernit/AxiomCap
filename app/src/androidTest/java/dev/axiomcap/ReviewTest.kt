@@ -37,10 +37,14 @@ class ReviewTest {
     private fun waitText(value: String, substring: Boolean = false) {
         try {
             ui.waitUntil(8000) {
-                ui.onAllNodesWithText(value, substring = substring).fetchSemanticsNodes().isNotEmpty()
+                // A sheet can detach before the destination has a Compose root.
+                // Keep waiting for the requested node within the same deadline.
+                ui.onAllNodesWithText(value, substring = substring)
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
             }
         } catch (timeout: ComposeTimeoutException) {
-            val labels = ui.onAllNodes(hasText("", substring = true)).fetchSemanticsNodes()
+            val labels = ui.onAllNodes(hasText("", substring = true))
+                .fetchSemanticsNodes(atLeastOneRootRequired = false)
                 .flatMap { it.config.getOrElse(SemanticsProperties.Text) { emptyList() } }
                 .joinToString(" | ") { it.text.take(70) }
             throw AssertionError("Missing '$value'. Visible labels were $labels", timeout)
@@ -236,6 +240,10 @@ class ReviewTest {
         tap("分析此会话")
         tap("消息历史")
         waitText("1 条消息")
+        ui.waitUntil(8000) {
+            ui.onAllNodesWithContentDescription("搜索消息正文或主题")
+                .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+        }
         ui.onNodeWithContentDescription("搜索消息正文或主题").performTextReplacement("1000")
         Espresso.closeSoftKeyboard()
         tap("1000 · \"done\"")

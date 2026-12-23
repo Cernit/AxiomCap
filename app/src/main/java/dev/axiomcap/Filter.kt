@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 fun Json.isFailure(): Boolean {
+    if (has("IsFailure")) return getBoolean("IsFailure")
     val state = str("State")
     return optInt("Code") in 400..599 ||
         (str("GRPCStatus").toIntOrNull() ?: 0) != 0 ||
@@ -78,10 +79,12 @@ data class RecordFilter(
             else -> "已筛选"
         }
 
+    // Reference implementation for differential tests and an expired JNI snapshot.
     fun select(rows: List<Json>, category: Int, included: (Json) -> Boolean = { false },
-        inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap()): List<Json> {
+        inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap(),
+        nowMs: Long = System.currentTimeMillis()): List<Json> {
         if (category == 0 && this == RecordFilter()) return rows
-        val selected = rows.filter { matches(it, category, included, inlineHits, indexed) }
+        val selected = rows.filter { matches(it, category, included, inlineHits, indexed, nowMs) }
         return when (order) {
             RowOrder.NEWEST -> selected
             RowOrder.OLDEST -> selected.asReversed()
@@ -91,7 +94,8 @@ data class RecordFilter(
     }
 
     fun matches(x: Json, category: Int, included: (Json) -> Boolean = { false },
-        inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap()): Boolean {
+        inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap(),
+        nowMs: Long = System.currentTimeMillis()): Boolean {
         if (
             category == 1 && !x.http() ||
                 category == 2 && x.http() ||
@@ -123,7 +127,7 @@ data class RecordFilter(
                 !x.str("IP").contains(host, true) && !x.str("Host").contains(host, true)
         )
             return false
-        if (minutes > 0 && x.optLong("At") < System.currentTimeMillis() - minutes * 60000L)
+        if (minutes > 0 && x.optLong("At") < nowMs - minutes * 60000L)
             return false
         if (protocols.isNotEmpty() && x.protocolTags().none { it in protocols }) return false
         if (content == 3 && !x.encryptedConnection()) return false
@@ -160,8 +164,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
     val inline = app.inlineResults?.takeIf { it.query.term == f.query.trim() }
     val indexed = sessionTags(app, rows, f.usesTags)
     val count = remember(rows, category, f, scope, inline, indexed) {
-        val matchesScope = scope.matcher()
-        rows.count { f.matches(it, category, matchesScope, inline?.ids.orEmpty(), indexed) }
+        app.selectRows(rows, f, category, scope, inline?.ids.orEmpty(), indexed).size
     }
     var open by remember { mutableStateOf("") }
     if (open == "插件标签") {

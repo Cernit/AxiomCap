@@ -4,7 +4,7 @@
 
 **清点基线**　2026-12-23，`b5b8bbe`。范围是 [app 主程序](../../app/src/main/java/dev/axiomcap/) 的全部 75 个 Kotlin 文件，共 21,151 行，含界面、注释和空行。未计入测试、NetLab 和第三方模块。第 1–7 节按文件给出迁移建议，第 8–9 节从 UI 入口和引擎命令复核覆盖，第 10 节列出已有测试。
 
-**基线之后**　新增 [CoreReader.kt](../../app/src/main/java/dev/axiomcap/CoreReader.kt)，通过 JNI 调用 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。这五项[只读操作](CORE-READ.md)单独验收，未计入下表的 59 个基线命令。
+**基线之后**　新增 [CoreReader.kt](../../app/src/main/java/dev/axiomcap/CoreReader.kt)，通过 JNI 调用 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。这五项[只读操作](CORE-READ.md)单独验收，未计入下表的 59 个基线命令。阶段 2A 增加 [CoreQuery.kt](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)，将列表和预览切到 Go，`snapshot_select`、`query_scope`、`query_presets` 仅供本机使用。[迁移范围与兼容路径](CORE-QUERY.md)单独记录。
 
 **远程只读**　新增 [RemoteAccess.kt](../../app/src/main/java/dev/axiomcap/RemoteAccess.kt) 和第 39 个功能入口 `REMOTE`。Android 在本机显示配对码并选择会话，经 JNI 调用 `remoteStart`、`remoteStatus`、`remoteApprove`、`remoteRevoke`、`remoteStop`。端口、授权和撤销由 [Go 管理](../../engine/remote.go)。这五个宿主命令不对外开放。
 

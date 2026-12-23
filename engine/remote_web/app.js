@@ -14,7 +14,9 @@ const messages = {
   history_damaged: "存档无法读取。",
   cursor_expired: "分页已失效，请重新查询首页。",
   revision_conflict: "列表版本已变更，请重新查询后核对详情。",
-  invalid_argument: "请检查查询条件。",
+  invalid_argument: "请检查查询条件、时间区间与规则，整个请求最多 4096 字节。",
+  unsupported_scope: "此数据源不支持该查询。",
+  internal_error: "手机读取失败，请稍后重试。",
   timeout: "读取超时，请稍后重试。"
 };
 let token = "", heartbeat, page, reference, generation = 0, request;
@@ -25,6 +27,10 @@ const outcome = row => row.isFailure == null ? "未知" : row.isFailure ? "异�
 function error(message = "") {
   $("error").hidden = !message;
   text("error", message);
+  if (message) {
+    ($("workspace").hidden ? $("welcome") : $("filters")).after($("error"));
+    $("error").scrollIntoView({block: "nearest"});
+  }
 }
 
 async function api(operation, body = {}, signal) {
@@ -66,6 +72,7 @@ function disconnect(message, retry = false) {
   generation++;
   if (!retry) token = "";
   clearPage();
+  if (!retry) resetFilters();
   $("session").replaceChildren();
   $("connection").className = "";
   text("connection", retry ? "已断开" : "未配对");
@@ -109,6 +116,7 @@ async function checkConnection(id) {
       $("welcome").hidden = true;
       $("workspace").hidden = false;
       text("code", "");
+      showPermissions(caps.queryFields ?? []);
       loadSessions();
     }
     text("connection", "已授权 · " + clock(caps.expiresMs) + " 结束");
@@ -162,15 +170,120 @@ function loadSessions() {
   });
 }
 
+const fieldLabels = {targets: "应用、地址和响应类型", annotations: "标记和备注", headers: "头和尾部字段", bodies: "正文预览", messages: "消息"};
+const scopes = [
+  ["all", "全部预览", Object.keys(fieldLabels)],
+  ["request", "请求", ["targets", "headers", "bodies"]],
+  ["response", "响应", ["targets", "headers", "bodies"]],
+  ["headers", "头与尾部", ["headers"]],
+  ["requestBody", "请求正文", ["bodies"]],
+  ["responseBody", "响应正文", ["bodies"]],
+  ["messages", "消息", ["messages"]],
+  ["comment", "备注", ["annotations"]]
+];
+
+function showPermissions(fields) {
+  const allowed = names => names.every(name => fields.includes(name));
+  for (const el of document.querySelectorAll("[data-fields]")) {
+    el.hidden = !allowed(el.dataset.fields.split(" "));
+  }
+  $("textScope").replaceChildren();
+  for (const [value, label, required] of scopes) {
+    if (allowed(required)) $("textScope").add(new Option(label, value));
+  }
+  $("textSearch").hidden = !$("textScope").options.length;
+  text("grants", fields.length ? "额外允许匹配 " + fields.map(key => fieldLabels[key]).filter(Boolean).join("、") :
+    "仅可筛选基础摘要。如需匹配敏感字段，请重新配对并在手机选择额外查询权限。");
+}
+
+function resetFilters() {
+  for (const el of $("filters").querySelectorAll("input, select")) {
+    if (el.id === "session" || el.id === "source") continue;
+    if (el.type === "checkbox") el.checked = false;
+    else if (el.tagName === "SELECT") el.selectedIndex = 0;
+    else el.value = "";
+  }
+  $("scopeRules").replaceChildren();
+  text("applied", "");
+}
+
+function readFilter() {
+  for (const el of $("filters").querySelectorAll("input")) {
+    if (!el.checkValidity()) {
+      if (el.closest("details")) $("advanced").open = true;
+      el.reportValidity();
+      return;
+    }
+  }
+  const value = id => $(id).value.trim();
+  const filter = {order: value("order")};
+  for (const key of ["upstream", "client"]) {
+    if (value(key)) filter[key + "Code"] = Number(value(key));
+  }
+  if (value("failure")) filter.isFailure = value("failure") === "true";
+  const top = Object.keys(filter).length;
+  for (const key of ["category", "content", "annotation", "host", "target", "mime"]) {
+    if (value(key)) filter[key] = value(key);
+  }
+  for (const key of ["grpcStatus", "status", "minMillis", "minBytes", "minutes"]) {
+    if (value(key)) filter[key] = Number(value(key));
+  }
+  for (const key of ["methods", "protocols"]) {
+    const choices = value(key).split(/[,，]/).map(s => s.trim()).filter(Boolean);
+    if (choices.length) filter[key] = [...new Set(choices)];
+  }
+  for (const key of ["withResponse", "breakpoint", "exactHost", "hideStatic", "withParameters", "inline"]) {
+    if ($(key).checked) filter[key] = true;
+  }
+  for (const key of ["sinceMs", "untilMs"]) {
+    if (!value(key)) continue;
+    const ms = new Date(value(key)).getTime();
+    if (!Number.isSafeInteger(ms) || ms <= 0) return error("请输入 1970 年 1 月 1 日之后的有效时间。");
+    filter[key] = ms;
+  }
+  if (filter.untilMs <= filter.sinceMs) return error("结束时间须晚于开始时间。");
+  if (filter.minBytes > Number.MAX_SAFE_INTEGER || filter.minMillis > Number.MAX_SAFE_INTEGER)
+    return error("耗时或内容大小超出了浏览器支持的整数范围。");
+  if (filter.minutes) filter.nowMs = Date.now();
+  if (value("origin") || value("siteMethod") || value("sitePath")) {
+    filter.site = {origin: value("origin"), method: value("siteMethod"), path: value("sitePath")};
+  }
+  const rules = [...$("scopeRules").children].map(row => {
+    const rule = {address: row.querySelector("input").value.trim()};
+    for (const el of row.querySelectorAll(":checked")) rule[el.name] = true;
+    return rule;
+  });
+  if (rules.length) filter.scope = rules;
+  if (value("keyword")) {
+    filter.query = value("keyword");
+    filter.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  }
+  if ($("term").value) {
+    filter.text = {term: $("term").value, scope: value("textScope")};
+    for (const key of ["caseSensitive", "regex", "negative"]) {
+      if ($(key).checked) filter.text[key] = true;
+    }
+  }
+  if (filter.inline && !filter.query || filter.exactHost && !filter.host ||
+      !filter.text && ["regex", "caseSensitive", "negative"].some(key => $(key).checked)) {
+    error("请填写所选条件对应的关键词、全文搜索词或域名。");
+    return;
+  }
+  if (filter.site && !filter.site.origin || filter.site?.method && !filter.site.path) {
+    error("请填写站点 Origin。指定路由方法时还需填写完整的编码路径。");
+    return;
+  }
+  text("applied", Object.keys(filter).length > top ? "已启用" : "");
+  return filter;
+}
+
 async function query(signal, cursor) {
   const sessionId = $("session").value;
   if (!sessionId) return;
-  const filter = {};
-  for (const key of ["upstream", "client"]) {
-    if (!$(key).reportValidity()) return;
-    if ($(key).value) filter[key + "Code"] = Number($(key).value);
-  }
-  if ($("failure").value) filter.isFailure = $("failure").value === "true";
+  // Reuse the exact conditions, especially the relative clock, until a
+  // new first page is requested. Never read a moving clock mid-scan.
+  const filter = cursor ? page.filter : readFilter();
+  if (!filter) return;
   const source = $("source").value;
   if (!cursor) clearPage();
   $("next").disabled = true;
@@ -178,18 +291,20 @@ async function query(signal, cursor) {
     const result = await api("records_list", {sessionId, source, filter, cursor, limit: 40}, signal);
     if (cursor && result.version !== page?.version) throw new Error("cursor_expired");
     clearPage();
-    page = result;
+    page = {...result, filter};
+    const scanning = !page.items.length && page.nextCursor;
+    text("next", scanning ? "继续扫描" : "下一页");
     const info = ["已匹配 " + page.matched, "扫描 " + page.scanned + " / " + page.total];
     if (!page.scanComplete) info.push("扫描未完成");
     if (page.incomplete) info.push("覆盖不完整");
-    for (const [key, label] of Object.entries({evicted:"淘汰", recordingMissed:"漏记更新", bodyMisses:"正文缺失", unreadable:"不可读", unknownFailures:"异常未知"})) {
+    for (const [key, label] of Object.entries({evicted:"淘汰", recordingMissed:"漏记更新", bodyMisses:"正文缺失", unreadable:"不可读", unknownFailures:"异常未知", partialRecords:"记录不完整"})) {
       if (page[key]) info.push(label + " " + page[key]);
     }
     text("coverage", info.join("  ·  "));
     text("count", "本页 " + page.items.length + " 条");
     $("first").disabled = !cursor;
     $("empty").hidden = !!page.items.length;
-    text("empty", page.nextCursor ? "本页没有匹配，请继续翻页。" : "当前范围没有匹配记录。");
+    text("empty", scanning ? "正在分批检查存档。继续扫描后，按全局顺序显示记录。" : "当前可读范围没有匹配记录。");
     for (const row of page.items) {
       const tr = $("rows").insertRow();
       for (const value of [clock(row.atMs), row.method, row.upstreamCode, row.clientCode, outcome(row), duration(row.durationMs)]) {
@@ -204,6 +319,8 @@ async function query(signal, cursor) {
       tr.onclick = () => run(sig => detail(sig, row.ref, tr));
     }
     document.querySelector(".scroll").scrollTop = 0;
+    if ($("advanced").open && $("coverage").getBoundingClientRect().top > window.innerHeight - 160)
+      $("coverage").scrollIntoView({block: "start"});
   } finally {
     if (!signal.aborted) $("next").disabled = !page?.nextCursor;
   }
@@ -240,13 +357,31 @@ $("copy").onclick = async () => {
   } catch { error("无法访问剪贴板，请手动复制引用。"); }
 };
 $("refresh").onclick = loadSessions;
-$("first").onclick = $("query").onclick = () => run(signal => query(signal));
+$("first").onclick = $("apply").onclick = $("query").onclick = () => run(signal => query(signal));
 $("next").onclick = () => run(signal => query(signal, page.nextCursor));
-for (const key of ["session", "source", "failure", "upstream", "client"]) {
-  $(key).oninput = () => {
-    request?.abort();
-    clearPage();
-    if ($(key).tagName === "SELECT") $("query").click();
-  };
-  $(key).onkeydown = event => { if (event.key === "Enter") $("query").click(); };
+function changed() {
+  request?.abort();
+  clearPage();
+  error();
+  text("applied", "");
 }
+
+$("filters").oninput = event => {
+  changed();
+  if (event.target.matches(".controls select")) $("query").click();
+};
+$("filters").onkeydown = event => {
+  if (event.key === "Enter" && !event.isComposing && event.target.matches("input")) $("query").click();
+};
+$("reset").onclick = () => {
+  resetFilters();
+  $("query").click();
+};
+$("addScope").onclick = () => {
+  if ($("scopeRules").children.length >= 64) return error("最多可添加 64 条范围规则。");
+  changed();
+  const rule = $("scopeTemplate").content.firstElementChild.cloneNode(true);
+  rule.querySelector("button").onclick = () => { rule.remove(); changed(); };
+  $("scopeRules").append(rule);
+  rule.querySelector("input").focus();
+};

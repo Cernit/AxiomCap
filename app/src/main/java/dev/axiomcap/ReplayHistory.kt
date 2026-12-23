@@ -119,8 +119,8 @@ internal fun ReplayHistory(app: CapApp, history: List<Json>, compare: (String, S
     var first by remember { mutableStateOf("") }
     val session = app.viewedSession
     val rows = remember(history, query, session, all) {
-        val filter = RecordFilter(query = query)
-        history.filter { (all || it.str("Session") == session) && filter.matches(it, 0) }
+        val source = if (all) history else history.filter { it.str("Session") == session }
+        app.selectRows(source, RecordFilter(query), preserveOrder = true)
     }
     val a = history.find { it.str("ID") == first }
     val refs = remember(rows) { rows.map { PreviewRef(it.str("ID")) } }

@@ -2,7 +2,7 @@
 
 [重构总方案](CORE-REFACTOR.md) · [Kotlin 职责清单](KOTLIN-INVENTORY.md) · [性能与模块边界](CORE-PERFORMANCE.md) · [验证记录与验收矩阵](CORE-VALIDATION.md)
 
-**状态**　2026-12-23，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现已实现[阶段 1 的 ADB 只读测试连接](CORE-REMOTE.md)和 [OpenAPI 契约](remote-v1.yaml)，仅覆盖配对与五项受限读操作。局域网和远程控制均未开放。
+**状态**　2026-12-23，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现已实现[阶段 1 的 ADB 只读测试连接](CORE-REMOTE.md)和 [OpenAPI 契约](remote-v1.yaml)，仅覆盖配对与五项受限读操作。[阶段 2A](CORE-QUERY.md)扩展了记录查询和逐客户端的字段匹配授权。局域网和远程控制均未开放。
 
 ## 1. 产品边界
 

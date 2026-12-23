@@ -59,6 +59,7 @@ type peerInfo struct {
 	ExpiresMs   int64    `json:"expiresMs"`
 	Sessions    []string `json:"sessions,omitempty"`
 	AllowStatus bool     `json:"allowStatus"`
+	QueryFields []string `json:"queryFields,omitempty"`
 }
 
 type remoteStatus struct {
@@ -109,10 +110,17 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 				}
 				allowed[id] = true
 			}
+			for i, field := range cmd.QueryFields {
+				if !slices.Contains(queryFields, field) || slices.Contains(cmd.QueryFields[:i], field) {
+					return remoteStatus{}, errReadInvalid
+				}
+			}
+			p.info.QueryFields = slices.Clone(cmd.QueryFields)
 			p.info.Sessions = slices.Clone(cmd.IDs)
 			p.info.AllowStatus = cmd.Action == "capture_status"
 			p.info.ExpiresMs = s.expires.UnixMilli()
-			p.reader = readClient{e: e, root: s.root, grant: uid(), sessions: allowed, allowStatus: p.info.AllowStatus}
+			p.reader = readClient{e: e, root: s.root, grant: uid(), sessions: allowed, allowStatus: p.info.AllowStatus,
+				queryFields: slices.Clone(p.info.QueryFields)}
 		}
 	}
 	if s == nil {

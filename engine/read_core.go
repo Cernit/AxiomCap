@@ -12,6 +12,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"dev.axiomcap/engine/internal/query"
 )
 
 const (
@@ -43,6 +45,7 @@ type readClient struct {
 	grant       string
 	local       bool
 	allowStatus bool
+	queryFields []string
 	sessions    map[string]bool
 }
 
@@ -61,6 +64,7 @@ type readCapabilities struct {
 	MaxPageSize int      `json:"maxPageSize"`
 	RowLimit    int      `json:"workingSetRowLimit"`
 	WeightLimit int      `json:"workingSetWeightBytes"`
+	QueryFields []string `json:"queryFields"`
 }
 
 func (c readClient) capabilities() readCapabilities {
@@ -68,7 +72,11 @@ func (c readClient) capabilities() readCapabilities {
 	if c.local || c.allowStatus {
 		ops = append(ops, "capture_status")
 	}
-	return readCapabilities{c.e.reads.instance, ops, []string{workingSet, closedHistory}, readPageLimit, rowLimit, byteLimit}
+	fields := c.queryFields
+	if c.local {
+		fields = queryFields
+	}
+	return readCapabilities{c.e.reads.instance, ops, []string{workingSet, closedHistory}, readPageLimit, rowLimit, byteLimit, append([]string{}, fields...)}
 }
 
 type captureStatus struct {
@@ -116,6 +124,7 @@ func (p pageRequest) size() int {
 type readState struct {
 	instance string
 	slots    chan struct{}
+	buffers  chan []query.Row
 	mu       sync.Mutex
 	cursors  []readCursor
 }

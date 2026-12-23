@@ -1,0 +1,22 @@
+{
+  "nowMs": 1797466626235,
+  "shop": [
+    { "name": "newest", "filter": { "order": "newest" }, "ids": [6, 5, 4, 3, 2, 1] },
+    { "name": "oldest", "filter": { "order": "oldest" }, "ids": [1, 2, 3, 4, 5, 6] },
+    { "name": "duration", "filter": { "order": "duration" }, "ids": [3, 4, 5, 6, 1, 2] },
+    { "name": "size", "filter": { "order": "size" }, "ids": [5, 4, 1, 6, 3, 2] },
+    { "name": "failures", "filter": { "category": "failures" }, "ids": [3] },
+    { "name": "combined", "filter": { "category": "http", "methods": ["GET"], "protocols": ["HTTP/2", "TLS"], "status": 2, "withResponse": true, "withParameters": true, "hideStatic": true, "minMillis": 164, "minBytes": 55, "mime": "application/json", "order": "duration" }, "ids": [4, 6] },
+    { "name": "markers", "filter": { "sinceMs": 1797466326235, "untilMs": 1797466327530 }, "ids": [4, 3] },
+    { "name": "relative", "filter": { "minutes": 5, "nowMs": 1797466626235, "untilMs": 1797466327530 }, "ids": [4, 3] },
+    { "name": "annotation", "filter": { "annotation": "note", "query": "库存" }, "ids": [1] },
+    { "name": "scope", "filter": { "scope": [{"address":"shop.example.test/v2/cart","excluded":true},{"address":"https://example.test/v2","subdomains":true}] }, "ids": [6, 4, 3, 1] },
+    { "name": "emptyScope", "filter": { "scope": [] }, "ids": [] },
+    { "name": "site", "filter": { "site": {"origin":"https://shop.example.test","method":"GET","path":"/v2/items"}, "query":"page=2" }, "ids": [4, 3] },
+    { "name": "exactHost", "filter": { "host": "SHOP.EXAMPLE.TEST", "exactHost": true, "methods": ["POST"] }, "ids": [5] },
+    { "name": "ip", "filter": { "host": "2.11" }, "ids": [2] },
+    { "name": "inline", "filter": { "query": "try again", "inline": true, "status": 5 }, "ids": [3] },
+    { "name": "text", "filter": { "text": {"term":"Lime","scope":"responseBody","caseSensitive":true}, "methods":["GET"] }, "ids": [6, 1] },
+    { "name": "negative", "filter": { "text": {"term":"lime|orange","scope":"responseBody","regex":true,"negative":true}, "hideStatic":true }, "ids": [3] }
+  ]
+}

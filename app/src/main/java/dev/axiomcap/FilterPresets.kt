@@ -25,28 +25,9 @@ internal data class FilterPreset(
         require(criteria.annotation in annotationChoices && criteria.minBytes >= 0 && criteria.minMillis >= 0)
     }
 
-    fun toJson() = with(criteria) {
-        json(
-            "Name" to name, "Category" to category, "Query" to query, "Target" to target,
-            "Host" to host, "Exact" to exactHost, "Minutes" to minutes, "Status" to status,
-            "Protocols" to JSONArray(protocols.toList()), "Methods" to JSONArray(methods.toList()),
-            "Content" to content, "Breakpoint" to breakpoint, "Annotation" to annotation, "Mime" to mime,
-            "Order" to order.name, "Scope" to inScope, "Response" to withResponse,
-            "Parameters" to withParameters, "Static" to hideStatic, "Millis" to minMillis, "Bytes" to minBytes,
-            "Tags" to tags?.let { filter ->
-                json("Tagged" to filter.tagged, "Keys" to JSONArray(filter.keys.map {
-                    json("Plugin" to it.pluginId, "Text" to it.text)
-                }))
-            },
-            "Site" to site?.let { json("Origin" to it.origin, "Method" to it.method, "Path" to it.path) },
-            "Text" to search?.let {
-                json("Term" to it.term, "Field" to it.scope, "Case" to it.caseSensitive,
-                    "Regex" to it.regex, "Negative" to it.negative)
-            },
-        )
-    }
+    fun toJson() = presetData(listOf(this)).getJSONObject(0)
 
-    suspend fun applyTo(app: CapApp) = criteria.copy(text = search?.search(app))
+    suspend fun applyTo(app: CapApp) = criteria.copy(since = 0, until = 0, text = search?.search(app))
 
     companion object {
         fun from(j: Json) = FilterPreset(
@@ -73,6 +54,21 @@ internal data class FilterPreset(
     }
 }
 
+private fun presetData(presets: List<FilterPreset>): JSONArray {
+    val items = JSONArray(presets.map { preset ->
+        // Store only the fact that scope filtering was selected. Actual
+        // rules and the reference clock come from the next query.
+        val conditions = preset.criteria.conditions(preset.category, TargetScope(), 0)
+            .put("text", preset.search?.condition())
+        json("name" to preset.name, "filter" to conditions)
+    })
+    return try {
+        Bridge.invoke("query_presets", "Read" to json("items" to items)).getJSONArray("items")
+    } catch (e: IllegalStateException) {
+        throw IllegalArgumentException(e.message, e)
+    }
+}
+
 internal class AnalysisSettings(private val prefs: SharedPreferences) {
     private fun <T> read(key: String, parse: (Json) -> T) = runCatching {
         JSONArray(prefs.getString(key, "[]")).objects().map(parse)
@@ -90,10 +86,12 @@ internal class AnalysisSettings(private val prefs: SharedPreferences) {
 
     fun savePresets(next: List<FilterPreset>) {
         require(next.size <= 20) { "最多保存 20 份预设" }
-        val data = JSONArray(next.map { it.toJson() }).toString()
+        val saved = presetData(next)
+        val data = saved.toString()
         require(data.toByteArray().size <= 128 * 1024) { "预设总量超过 128 KiB，请缩短条件或清理预设" }
+        val restored = saved.objects().map(FilterPreset::from)
         prefs.edit { putString("presets", data) }
-        presets = next
+        presets = restored
     }
 }
 
@@ -114,7 +112,7 @@ internal fun PresetSheet(
         if (problem.isNotBlank()) Note(problem, true)
         Footer(if (busy) "正在读取…" else "保存为预设", "取消", close, !busy && !duplicate && name.isNotBlank()) {
             try {
-                val preset = FilterPreset(name.trim(), category, criteria.copy(text = null, since = 0L, until = 0L), criteria.text?.query)
+                val preset = FilterPreset(name.trim(), category, criteria.copy(text = null), criteria.text?.query)
                 settings.savePresets(listOf(preset) + presets)
                 name = ""
                 problem = ""
@@ -161,7 +159,13 @@ internal fun PresetSheet(
     }
     removing?.let { preset ->
         Confirm("删除预设", "将从本机移除「${preset.name}」，当前筛选不变。", "删除", { removing = null }) {
-            settings.savePresets(presets - preset)
+            try {
+                settings.savePresets(presets - preset)
+                problem = ""
+            } catch (e: IllegalArgumentException) {
+                // A different, older preset may fail the current validation.
+                problem = e.message.orEmpty()
+            }
         }
     }
 }

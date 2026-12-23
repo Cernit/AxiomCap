@@ -420,9 +420,31 @@ class CapApp : Application() {
         val retained = frozenIds?.takeIf { debug && filterSession.isEmpty() && viewedSession == session }
         if (retained == null) viewedRows else viewedRows.filter { it.str("ID") in retained }
     }
+    private val selector = SnapshotSelector()
+
+    // Use the exact summary revision the user can see, including a frozen
+    // subset. A concurrent refresh may replace the native view before this
+    // composition ends. Use the same rows for a stale revision or a legacy
+    // local condition the native validator cannot represent.
+    internal fun selectRows(
+        source: List<Json>, criteria: RecordFilter, kind: Int = 0, scope: TargetScope = analysisSettings.scope,
+        inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap(),
+        nowMs: Long = System.currentTimeMillis(), preserveOrder: Boolean = false,
+    ): List<Json> {
+        if (source.isEmpty() || criteria == RecordFilter() && kind == 0) return source
+        val session = if (preserveOrder) "" else viewedSession
+        return try {
+            selector.select(rev, session, source, criteria, kind, scope, nowMs, inlineHits, indexed,
+                subset = preserveOrder || source !== viewedRows, preserveOrder = preserveOrder)
+        } catch (e: IllegalStateException) {
+            if (e.message != "revision_conflict" && e.message != "invalid_argument") throw e
+            criteria.select(source, kind, scope.matcher(), inlineHits, indexed, nowMs)
+        }
+    }
+
     val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
         val criteria = filter.effective
-        criteria.select(visibleSource, category, analysisSettings.scope.matcher(), inlineResults?.ids.orEmpty(),
+        selectRows(visibleSource, criteria, category, analysisSettings.scope, inlineResults?.ids.orEmpty(),
             if (criteria.usesTags) plugins.tagIndex.results else emptyMap())
     }
     internal fun invalidateTagSearches() {
@@ -985,13 +1007,12 @@ class CapApp : Application() {
         val since = rev
         val previous = rows
         val update = withContext(Dispatchers.Default) {
-            val snapshot = Bridge.invoke("snapshot", "Rev" to since)
+            val snapshot = Bridge.invoke("snapshot", "Rev" to since, "Action" to "query")
             if (!snapshot.has("Rev")) return@withContext null
             val byId = previous.associateByTo(HashMap()) { it.str("ID") }
             snapshot.getJSONArray("Rows").objects().forEach { byId[it.str("ID")] = it }
             val order = snapshot.getJSONArray("Order")
             val sorted = List(order.length()) { byId.getValue(order.getString(it)) }
-                .sortedByDescending { it.optLong("At") }
             RowSnapshot(snapshot.getLong("Rev"), sorted, snapshot.optInt("CaptureDropped"), snapshot.optLong("HistoryRev"))
         }
         if (update != null && update.rev > rev) {

@@ -41,16 +41,21 @@ func readFrame(f *os.File, off int64) (recordFrame, error) {
 	return h, nil
 }
 
-func (s recordStore) readPart(f *os.File, h recordFrame, summary bool, out any) error {
+func readFramePart(f *os.File, h recordFrame, summary bool) ([]byte, error) {
 	sum, n, start := binary.BigEndian.Uint32(h.header[32:]), h.index, h.offset+frameHeader
 	if !summary {
 		sum, n, start = binary.BigEndian.Uint32(h.header[36:]), h.payload, start+int64(h.index)
 	}
 	b := make([]byte, n)
-	if _, err := f.ReadAt(b, start); err != nil {
-		return errRecording
+	if _, err := f.ReadAt(b, start); err != nil || crc32.ChecksumIEEE(b) != sum {
+		return nil, errRecording
 	}
-	if crc32.ChecksumIEEE(b) != sum || json.Unmarshal(b, out) != nil {
+	return b, nil
+}
+
+func (s recordStore) readPart(f *os.File, h recordFrame, summary bool, out any) error {
+	b, err := readFramePart(f, h, summary)
+	if err != nil || json.Unmarshal(b, out) != nil {
 		return errRecording
 	}
 	return nil
@@ -206,7 +211,7 @@ func (s recordStore) page(f *os.File, cmd command, cache *recordIndexCache) (any
 		// The legacy Android index filter remains independent of exact
 		// status queries, but shares the same bounded position cache.
 		key := readDigest("recordPage", s.dir, index.version, cmd.Action, term, cmd.Since, cmd.Until)
-		scan := cache.historyScan(key, count, false)
+		scan := cache.historyScan(key, count, false, false)
 		scan.mu.Lock()
 		if scan.scanned == 0 {
 			for n, pos := range index.order {

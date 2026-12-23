@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AxiomCap 回环只读接口
-  version: 1.0.0
+  version: 1.1.0
   description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 JSON 对象，请求体最多 4096 字节。
 security:
   - grant: []
@@ -47,7 +47,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [apiVersion, expiresMs, instanceId, operations, sources, maxPageSize, workingSetRowLimit, workingSetWeightBytes]
+                required: [apiVersion, expiresMs, instanceId, operations, sources, maxPageSize, workingSetRowLimit, workingSetWeightBytes, queryFields]
                 properties:
                   apiVersion: {const: v1}
                   expiresMs: {type: integer, format: int64}
@@ -57,6 +57,11 @@ paths:
                   maxPageSize: {type: integer}
                   workingSetRowLimit: {type: integer}
                   workingSetWeightBytes: {type: integer}
+                  queryFields:
+                    type: array
+                    uniqueItems: true
+                    description: 手机为当前客户端额外授权的匹配字段。默认空数组。不会返回这些字段的内容。
+                    items: {type: string, enum: [targets, annotations, headers, bodies, messages]}
         default: {$ref: '#/components/responses/Failure'}
   /v1/capture_status:
     post:
@@ -127,35 +132,27 @@ paths:
               properties:
                 sessionId: {$ref: '#/components/schemas/ID'}
                 source: {$ref: '#/components/schemas/Source'}
-                filter:
-                  type: object
-                  additionalProperties: false
-                  properties:
-                    upstreamCode: {type: integer, minimum: 100, maximum: 599}
-                    clientCode: {type: integer, minimum: 100, maximum: 599}
-                    grpcStatus: {type: integer, minimum: 0, maximum: 16}
-                    isFailure: {type: boolean}
-                    sinceMs: {type: integer, minimum: 0, description: 含开始时刻}
-                    untilMs: {type: integer, minimum: 0, description: 不含结束时刻，0 表示不限}
+                filter: {$ref: '#/components/schemas/RecordFilter'}
       responses:
         '200':
-          description: 空页仍可有 nextCursor。翻页时保持其余参数不变。
+          description: 存档全局排序可能先返回若干空页。只要存在 nextCursor 就继续，保持其他参数和 nowMs 不变。
           content:
             application/json:
               schema:
                 allOf:
                   - {$ref: '#/components/schemas/Page'}
                   - type: object
-                    required: [source, matched, scanned, scanComplete, incomplete, unreadable, unknownFailures]
+                    required: [source, matched, scanned, scanComplete, incomplete, unreadable, unknownFailures, partialRecords]
                     properties:
                       source: {$ref: '#/components/schemas/Source'}
                       items: {type: array, items: {$ref: '#/components/schemas/Summary'}}
-                      matched: {type: integer}
+                      matched: {type: integer, description: 已扫描部分的累计命中数}
                       scanned: {type: integer}
                       scanComplete: {type: boolean}
                       incomplete: {type: boolean}
                       unreadable: {type: integer}
                       unknownFailures: {type: integer}
+                      partialRecords: {type: integer, description: 已扫描的不完整记录数。全文匹配遇到这类记录时 incomplete 为 true}
                       evicted: {type: integer}
                       recordingMissed: {type: integer}
                       bodyMisses: {type: integer}
@@ -219,6 +216,100 @@ components:
   schemas:
     ID: {type: string, pattern: '^[0-9a-f]{24}$'}
     Source: {type: string, enum: [workingSet, closedHistory]}
+    RecordFilter:
+      type: object
+      additionalProperties: false
+      description: |
+        各条件取交集。methods、protocols 分别允许多个选项。敏感字段需要 capabilities.queryFields 中相应权限，
+        缺少授权返回 forbidden。当前分页接口不提供插件标签或搜索片段。
+      properties:
+        upstreamCode: {type: integer, minimum: 100, maximum: 599}
+        clientCode: {type: integer, minimum: 100, maximum: 599}
+        grpcStatus: {type: integer, minimum: 0, maximum: 16}
+        isFailure: {type: boolean, description: 未知判定不匹配任一布尔值}
+        sinceMs: {type: integer, format: int64, minimum: 0, description: 开始时刻，含该毫秒，0 表示不限}
+        untilMs: {type: integer, format: int64, minimum: 0, description: 结束时刻，不含该毫秒，0 表示不限}
+        minutes: {type: integer, minimum: 0, maximum: 525600, description: 从 nowMs 往前的分钟数，和固定区间取交集}
+        nowMs: {type: integer, format: int64, minimum: 0, description: 本次相对时间基准，分页保持不变}
+        timeZone: {type: string, maxLength: 128, description: 仅供摘要中时间文本匹配使用的 IANA 时区，默认 UTC}
+        category: {type: string, enum: [all, http, connections, failures]}
+        order:
+          type: string
+          enum: [newest, oldest, duration, size]
+          description: |
+            新条件默认 newest。耗时与大小降序，同值按时间倒序、首次插入倒序。
+            仅使用 v1.0 的状态和固定时间字段且未指定 order 时，存档仍按首次写入逆序流式分页。
+        methods: {type: array, items: {type: string, minLength: 1, maxLength: 64}, description: 大小写敏感的 HTTP 方法}
+        protocols: {type: array, items: {type: string, minLength: 1}, description: 匹配任一协议层，如 HTTP/3、QUIC 或 DNS}
+        status: {type: integer, minimum: 0, maximum: 5, description: 客户端实际响应的百位数，0 表示不限}
+        content: {type: string, enum: [replayable, partial, encrypted, modified, replay, blocked]}
+        breakpoint: {type: boolean}
+        withResponse: {type: boolean}
+        minMillis: {type: integer, format: int64, minimum: 0}
+        minBytes: {type: integer, format: int64, minimum: 0}
+        target: {type: string, description: 精确应用标识，需 targets}
+        host: {type: string, description: 域名或 IP 片段，需 targets}
+        exactHost: {type: boolean, description: 仅精确比较域名，忽略大小写}
+        mime: {type: string, description: 交付响应优先的媒体类型，需 targets}
+        withParameters: {type: boolean, description: 查询或表单参数，需 targets}
+        hideStatic: {type: boolean, description: 按路径后缀隐藏静态资源，需 targets}
+        annotation:
+          type: string
+          enum: [any, note, color, orange, red, green, blue, purple]
+          description: 标色和备注，需 annotations
+        site:
+          type: object
+          required: [origin]
+          additionalProperties: false
+          description: 需 targets。有方法时精确匹配方法与路径，省略方法时按路径前缀匹配。
+          properties:
+            origin: {type: string, minLength: 1}
+            method: {type: string}
+            path: {type: string, pattern: '^[^?]*$', description: 保留编码的路径，不含查询串}
+        scope:
+          type: array
+          maxItems: 64
+          description: 需 targets。排除优先。省略表示不限制，空数组或全部停用表示无命中。
+          items: {$ref: '#/components/schemas/ScopeRule'}
+        query: {type: string, description: 摘要关键词，同时需要 targets 和 annotations}
+        inline: {type: boolean, description: 将预览全文命中并入摘要关键词结果，需全部五项权限}
+        text: {$ref: '#/components/schemas/TextQuery'}
+      allOf:
+        - if:
+            required: [minutes]
+            properties: {minutes: {minimum: 1}}
+          then:
+            required: [nowMs]
+            properties: {nowMs: {minimum: 1}}
+        - if:
+            required: [inline]
+            properties: {inline: {const: true}}
+          then:
+            required: [query]
+            properties: {query: {pattern: '\S'}}
+    ScopeRule:
+      type: object
+      additionalProperties: false
+      required: [address]
+      properties:
+        address: {type: string, minLength: 1, maxLength: 2048, description: 主机或 HTTP(S) 地址，可带端口和路径，不含用户信息、查询串和片段}
+        excluded: {type: boolean}
+        subdomains: {type: boolean, description: 同时包含子域名，IP 地址不支持}
+        exact: {type: boolean, description: 精确匹配路径，默认也匹配下级目录}
+        enabled: {type: boolean, default: true}
+    TextQuery:
+      type: object
+      additionalProperties: false
+      required: [term, scope]
+      description: |
+        对保留的预览搜索。结果与其他条件取交集。all 需全部权限，request 和 response 需 targets、headers、bodies。
+        headers 需 headers，两侧正文需 bodies，messages 需 messages，comment 需 annotations。
+      properties:
+        term: {type: string, minLength: 1, maxLength: 256}
+        scope: {type: string, enum: [all, request, response, headers, requestBody, responseBody, messages, comment]}
+        caseSensitive: {type: boolean}
+        regex: {type: boolean, description: Go RE2 正则，编译后最多 512 条指令}
+        negative: {type: boolean, description: 选择预览未命中的记录，不能据此排除未保存内容}
     PageRequest:
       type: object
       properties:

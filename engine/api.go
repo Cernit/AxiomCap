@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"slices"
@@ -17,6 +18,7 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	QueryFields                                      []string
 	Read                                             json.RawMessage
 	Since, Until                                     int64
 	Offset                                           int
@@ -98,8 +100,34 @@ func (c Config) validateCapture() error {
 
 const maxReadInput = 4096
 
+// A local query can also contain the 500-row tag snapshot and up to 64
+// target rules. This limit never applies to network requests.
+const maxLocalQuery = 8 << 20
+
 func decodeRead(raw []byte, q any) bool {
-	if len(raw) > maxReadInput {
+	if !decodeBounded(raw, q, maxReadInput) {
+		return false
+	}
+	// No remote input is nullable. encoding/json would otherwise silently
+	// turn e.g. scope:null into an unrestricted query. A literal search for
+	// the word "null" is valid, so check tokens only when needed.
+	if bytes.Contains(raw, []byte("null")) {
+		d := json.NewDecoder(bytes.NewReader(raw))
+		for {
+			token, err := d.Token()
+			if err == io.EOF {
+				break
+			}
+			if err != nil || token == nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func decodeBounded(raw []byte, q any, limit int) bool {
+	if len(raw) > limit {
 		return false
 	}
 	raw = bytes.TrimSpace(raw)
@@ -120,10 +148,14 @@ func callRead[Q, R any](ctx context.Context, raw []byte, call func(context.Conte
 }
 
 // Only the Android bridge gets a local reader.
-func localRead[Q, R any](raw json.RawMessage, call func(context.Context, Q) (R, error)) (any, error) {
+func localRead[Q, R any](raw json.RawMessage, limit int, call func(context.Context, Q) (R, error)) (any, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result, err := callRead(ctx, raw, call)
+	var q Q
+	if !decodeBounded(raw, &q, limit) {
+		return nil, errReadInvalid
+	}
+	result, err := call(ctx, q)
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, errors.New("timeout")
 	}
@@ -139,11 +171,17 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	case "capture_status":
 		return e.localReader(cmd.Path).captureStatus()
 	case "sessions_list":
-		return localRead(cmd.Read, e.localReader(cmd.Path).listSessions)
+		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).listSessions)
 	case "records_list":
-		return localRead(cmd.Read, e.localReader(cmd.Path).listRecords)
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).listRecords)
+	case "query_presets":
+		return queryPresets(cmd.Read)
+	case "query_scope":
+		return validateQueryScope(cmd.Read)
+	case "snapshot_select":
+		return e.selectSnapshot(cmd.Read)
 	case "records_get":
-		return localRead(cmd.Read, e.localReader(cmd.Path).getRecord)
+		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).getRecord)
 	case "pauseCapture", "resumeCapture":
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -389,7 +427,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		}
 		return map[string]any{"Moments": saved.Moments}, nil
 	case "snapshot":
-		return e.snapshot(cmd.Rev), nil
+		return e.snapshotFor(cmd.Rev, cmd.Action == "query"), nil
 	case "guardHits":
 		return e.guardSnapshot(cmd.Rev), nil
 	case "detail":

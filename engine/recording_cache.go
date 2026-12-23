@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"dev.axiomcap/engine/internal/query"
 )
 
 // Retain the frame index for one recording. Independent query results can
@@ -69,12 +71,18 @@ func (cache *recordIndexCache) snapshotAt(ctx context.Context, f *os.File, stat 
 	return index, err
 }
 
-// At most 6 * 150,000 * 4 bytes of retained match positions per engine.
-const historyScanLimit = 6
+// Reserve four bytes per position and, for global sorts, two int64 keys
+// per candidate. Three maximum-sized ordered scans can coexist. Completion
+// drops the keys immediately, without needing another cache lock.
+const (
+	historyScanLimit  = 6
+	historyCacheBytes = 3 * maxFrames * (4 + 16)
+)
 
 type historyScan struct {
-	key, id string
-	expires time.Time
+	key, id  string
+	reserved int
+	expires  time.Time
 
 	mu sync.Mutex
 	scanProgress
@@ -82,13 +90,14 @@ type historyScan struct {
 
 // Positions in the immutable frame index, without payloads or query text.
 type scanProgress struct {
-	hits                                 []uint32
-	scanned, unreadable, unknownFailures int
+	hits                                          []uint32
+	scanned, unreadable, unknownFailures, partial int
+	keys                                          []query.Key
 }
 
 // A new scan of the same query gets a different id. A cursor referring
 // to an evicted scan cannot silently start over, even at offset zero.
-func (s *recordIndexCache) historyScan(key string, count int, resume bool) *historyScan {
+func (s *recordIndexCache) historyScan(key string, count int, resume, ordered bool) *historyScan {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
@@ -105,10 +114,19 @@ func (s *recordIndexCache) historyScan(key string, count int, resume bool) *hist
 		if resume {
 			return nil
 		}
-		if len(s.scans) == historyScanLimit {
+		reserved := count * 4
+		if ordered {
+			reserved += count * 16
+		}
+		total := reserved
+		for _, p := range s.scans {
+			total += p.reserved
+		}
+		for len(s.scans) >= historyScanLimit || total > historyCacheBytes {
+			total -= s.scans[0].reserved
 			s.scans = slices.Delete(s.scans, 0, 1)
 		}
-		scan = &historyScan{key: key, id: uid()}
+		scan = &historyScan{key: key, id: uid(), reserved: reserved}
 		scan.hits = make([]uint32, 0, count)
 	}
 	scan.expires = now.Add(cursorTTL)

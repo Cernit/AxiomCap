@@ -10,7 +10,7 @@ internal class CoreReader(private val store: RecordingStore) {
 
     data class Capabilities(
         val instanceId: String, val operations: Set<String>, val sources: Set<String>,
-        val maxPageSize: Int, val workingSetRowLimit: Int, val workingSetWeightBytes: Int,
+        val maxPageSize: Int, val workingSetRowLimit: Int, val workingSetWeightBytes: Int, val queryFields: Set<String>,
     )
 
     data class Capture(val mode: String, val sessionId: String?, val capturePaused: Boolean, val running: Boolean)
@@ -45,12 +45,13 @@ internal class CoreReader(private val store: RecordingStore) {
         val items: List<Summary>, val source: Source, val version: String, val nextCursor: String?, val total: Int,
         val matched: Int, val scanned: Int, val scanComplete: Boolean,
         val evicted: Int?, val recordingMissed: Int?, val bodyMisses: Int?,
-        val incomplete: Boolean, val unreadable: Int, val unknownFailures: Int,
+        val incomplete: Boolean, val unreadable: Int, val unknownFailures: Int, val partialRecords: Int,
     )
 
     suspend fun capabilities() = read("capabilities") {
         Capabilities(it.getString("instanceId"), it.getJSONArray("operations").strings(), it.getJSONArray("sources").strings(),
-            it.getInt("maxPageSize"), it.getInt("workingSetRowLimit"), it.getInt("workingSetWeightBytes"))
+            it.getInt("maxPageSize"), it.getInt("workingSetRowLimit"), it.getInt("workingSetWeightBytes"),
+            it.getJSONArray("queryFields").strings())
     }
 
     suspend fun captureStatus() = read("capture_status") {
@@ -72,6 +73,24 @@ internal class CoreReader(private val store: RecordingStore) {
         val conditions = json("upstreamCode" to filter.upstreamCode, "clientCode" to filter.clientCode,
             "grpcStatus" to filter.grpcStatus, "isFailure" to filter.isFailure,
             "sinceMs" to filter.sinceMs, "untilMs" to filter.untilMs)
+        return page(sessionId, source, conditions, limit, cursor)
+    }
+
+    // Explicit live query for either source. Fixed text IDs and pending plugin
+    // results are meaningful only to the local snapshot which produced them.
+    suspend fun records(
+        sessionId: String, source: Source, criteria: RecordFilter, category: Int = 0,
+        scope: TargetScope = TargetScope(), nowMs: Long = 0L, text: TextQuery? = null,
+        inline: Boolean = false, limit: Int = 0, cursor: String? = null,
+    ): Records {
+        require(criteria.text == null && criteria.tags == null && !criteria.paused)
+        require(criteria.minutes == 0 || nowMs > 0)
+        val conditions = criteria.conditions(category, scope, nowMs)
+            .put("text", text?.condition()).put("inline", inline)
+        return page(sessionId, source, conditions, limit, cursor)
+    }
+
+    private suspend fun page(sessionId: String, source: Source, conditions: Json, limit: Int, cursor: String?): Records {
         val query = json("sessionId" to sessionId, "source" to source.wire, "filter" to conditions,
             "limit" to limit, "cursor" to cursor)
         return read("records_list", query) { page ->
@@ -80,7 +99,7 @@ internal class CoreReader(private val store: RecordingStore) {
                 page.str("nextCursor").ifEmpty { null }, page.getInt("total"), page.getInt("matched"),
                 page.getInt("scanned"), page.getBoolean("scanComplete"), page.intOrNull("evicted"),
                 page.intOrNull("recordingMissed"), page.intOrNull("bodyMisses"),
-                page.getBoolean("incomplete"), page.getInt("unreadable"), page.getInt("unknownFailures"))
+                page.getBoolean("incomplete"), page.getInt("unreadable"), page.getInt("unknownFailures"), page.getInt("partialRecords"))
         }
     }
 

@@ -197,8 +197,7 @@ private fun ComparePicker(
         else -> session
     }
     val choices = remember(query, pool) {
-        val filter = RecordFilter(query = query)
-        if (query.isBlank()) pool else pool.filter { filter.matches(it, 0) }
+        app.selectRows(pool, RecordFilter(query), preserveOrder = true)
     }
     var loading by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf("") }
