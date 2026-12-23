@@ -43,6 +43,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
                         }
                     }
                 }
+                if (app.remote.state.port != 0) RemoteIndicator(nav)
                 if (app.pending.isNotEmpty() &&
                     (app.tab != WorkspaceTab.RULES || app.ruleTab != RuleTab.BREAKPOINTS)
                 ) PendingLink(app)
@@ -79,6 +80,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.TIMELINE -> TimelinePage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.COMPARE -> RecordComparer(app, null, close = nav::back)
             WorkspacePage.DRAFTS -> ReplayDraftPage(app, nav::back)
+            WorkspacePage.REMOTE -> RemotePage(app, nav::back)
             WorkspacePage.DECODER -> DecoderPage(null, nav::back)
             else -> Unit
         }

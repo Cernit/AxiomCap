@@ -83,6 +83,8 @@ internal enum class Feature(
     JSON("JSON 工具箱", Glyph.Braces, WorkspaceTab.TOOLS, "插件快捷方式", "json 数据 提取字段 格式化", Tone.VIOLET),
     DECODER("编解码", Glyph.Binary, WorkspaceTab.TOOLS, "记录与数据",
         "智能解码 base64 url gzip json 格式化 转换 编码 decode code bianjiema", Tone.BLUE),
+    REMOTE("远程只读", Glyph.Network, WorkspaceTab.TOOLS, "记录与数据",
+        "电脑 网页 配对 授权 远程 USB ADB Web AI MCP", Tone.BLUE),
     PROTOBUF("Protobuf 类型库", Glyph.Database, WorkspaceTab.TOOLS, "记录与数据",
         "grpc grpc-web protobuf proto protoset schema 描述符 导入类型 服务 方法 消息 字段", Tone.BLUE),
     LIBRARY("插件库", Glyph.PackagePlus, WorkspaceTab.TOOLS, "插件库", "扩展中心 安装插件 订阅源 chajian plugin", Tone.VIOLET),
@@ -143,6 +145,7 @@ internal fun Toolbox(app: CapApp, open: (Feature) -> Unit) {
         InfoRow(Feature.PROTOBUF.title, app.protoLibrary.activeName.ifEmpty { "导入类型" }, icon = Glyph.Database) {
             open(Feature.PROTOBUF)
         }
+        InfoRow(Feature.REMOTE.title, app.remote.label, icon = Feature.REMOTE.icon) { open(Feature.REMOTE) }
         if (shortcuts.isNotEmpty()) {
             Section("插件快捷方式")
             FeatureGrid(shortcuts, open)

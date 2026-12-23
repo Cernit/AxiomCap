@@ -16,4 +16,4 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 
 ## 设计文档
 
-[手机 Go 核心、Android、Web 与 AI 的重构方案](docs/design/CORE-REFACTOR.md)汇总了当前业务分布、目标架构、性能实测和分阶段验收。远程连接与 AI 接口仍在设计中。
+[手机 Go 核心、Android、Web 与 AI 的重构方案](docs/design/CORE-REFACTOR.md)汇总了当前业务分布、目标架构、性能实测和分阶段验收。[远程只读测试](docs/design/CORE-REMOTE.md)可通过 ADB 分别授权电脑网页和 MCP，核对同一条记录。

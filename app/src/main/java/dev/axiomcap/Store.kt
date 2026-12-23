@@ -225,6 +225,7 @@ class CapApp : Application() {
                 autoObserver = autoObserver,
             )
 
+    internal val remote = RemoteAccess(this)
     internal val recordings by lazy { RecordingStore(this) }
     internal var recordingOptions by mutableStateOf(RecordingOptions())
         private set

@@ -6,6 +6,8 @@
 
 **基线之后**　新增 [CoreReader.kt](../../app/src/main/java/dev/axiomcap/CoreReader.kt)，通过 JNI 调用 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。这五项[只读操作](CORE-READ.md)单独验收，未计入下表的 59 个基线命令。
 
+**远程只读**　新增 [RemoteAccess.kt](../../app/src/main/java/dev/axiomcap/RemoteAccess.kt) 和第 39 个功能入口 `REMOTE`。Android 在本机显示配对码并选择会话，经 JNI 调用 `remoteStart`、`remoteStatus`、`remoteApprove`、`remoteRevoke`、`remoteStop`。端口、授权和撤销由 [Go 管理](../../engine/remote.go)。这五个宿主命令不对外开放。
+
 表中每行给出一个定位入口。阶段数字对应主方案，出现多个数字表示按职责分次迁移。「宿主」表示设备能力长期由 Android 实现，「界面」表示按客户端独立维护。已在 Go 完成的工作只需复用。文件大小不代表迁移工作量。
 
 ## 1. 应用、导航与运行状态
@@ -147,7 +149,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 8. 从功能入口反查遗漏
 
-下表逐项对应 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt#L39) 的 38 个入口。阶段代表建议交付顺序。一个入口可以对应多个业务操作，AI 只需发现有明确语义的操作。系统能力由宿主返回当前是否可用、缺少的条件和下一步。
+下表逐项对应基线 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt#L39) 的 38 个入口。阶段代表建议交付顺序。一个入口可以对应多个业务操作，AI 只需发现有明确语义的操作。系统能力由宿主返回当前是否可用、缺少的条件和下一步。
 
 | 现有入口 | 建议向 Web 与 AI 提供的业务能力 | 阶段 |
 | --- | --- | --- |

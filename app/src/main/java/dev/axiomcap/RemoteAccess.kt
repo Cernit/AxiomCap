@@ -1,0 +1,195 @@
+package dev.axiomcap
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+
+internal data class RemotePeer(
+    val id: String, val client: String, val code: String, val expiresMs: Long,
+    val sessions: Set<String>, val allowStatus: Boolean,
+) {
+    val title get() = if (client == "web") "电脑网页" else "AI · MCP"
+    val pending get() = sessions.isEmpty()
+}
+
+internal data class RemoteState(val port: Int = 0, val expiresMs: Long = 0, val peers: List<RemotePeer> = emptyList())
+
+// This state only drives the local controls. Neither pairing nor reading
+// depends on the lifetime or refresh interval of the Activity.
+internal class RemoteAccess(private val app: CapApp) {
+    var state by mutableStateOf(RemoteState())
+        private set
+    var issue by mutableStateOf("")
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    val label get() = if (state.expiresMs > System.currentTimeMillis()) "已开启 · ${stamp(state.expiresMs)} 结束" else "ADB 测试"
+    private val lock = Mutex()
+
+    suspend fun refresh() = update("remoteStatus")
+
+    fun start() = change("remoteStart")
+    fun stop() = change("remoteStop")
+    fun revoke(peer: RemotePeer) = change("remoteRevoke", peer.id)
+    fun approve(peer: RemotePeer, ids: Set<String>, status: Boolean) = change("remoteApprove", peer.id, ids, status)
+
+    private fun change(op: String, id: String = "", ids: Set<String> = emptySet(), status: Boolean = false) {
+        if (busy) return
+        busy = true
+        issue = ""
+        app.tasks.launch {
+            try {
+                update(op, id, ids, status)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    private suspend fun update(op: String, id: String = "", ids: Set<String> = emptySet(), status: Boolean = false) =
+        lock.withLock {
+            try {
+                state = withContext(Dispatchers.IO) {
+                    val result = Bridge.invoke(op, "Path" to app.recordings.root, "ID" to id, "IDs" to JSONArray(ids),
+                        "Action" to if (status) "capture_status" else "")
+                    val peers = result.optJSONArray("peers")?.objects().orEmpty().map {
+                        RemotePeer(it.getString("id"), it.getString("client"), it.getString("code"),
+                            it.getLong("expiresMs"), it.optJSONArray("sessions").strings(), it.getBoolean("allowStatus"))
+                    }
+                    RemoteState(result.getInt("port"), result.getLong("expiresMs"), peers)
+                }
+            } catch (e: IllegalStateException) {
+                issue = when (e.message) {
+                    "not_found" -> "配对请求已失效，请在电脑上重新发起。"
+                    "invalid_argument" -> "请重新选择要共享的会话。"
+                    else -> e.message ?: "无法更新远程状态"
+                }
+            }
+        }
+}
+
+@Composable
+internal fun RemoteIndicator(nav: WorkspaceNavigator) {
+    val remote = nav.app.remote
+    val end = remote.state.expiresMs
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner, end) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            delay((end - System.currentTimeMillis()).coerceAtLeast(0))
+            remote.refresh()
+        }
+    }
+    Notice("远程只读已开启 · ${stamp(end)} 自动关闭", Tone.BLUE, Glyph.Network) { nav.launch(Feature.REMOTE) }
+}
+
+@Composable
+internal fun RemotePage(app: CapApp, close: () -> Unit) {
+    val remote = app.remote
+    val state = remote.state
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner, remote) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                remote.refresh()
+                delay(1000)
+            }
+        }
+    }
+    val sessions = if (state.peers.isEmpty()) emptyList() else app.sessions()
+    val options = buildMap<String, String> {
+        if (app.debug && app.session.isNotBlank()) put(app.session, "本次抓包 · ${app.session.take(8)}")
+        for (s in sessions) if (s.id !in this) {
+            put(s.id, "${s.displayTitle(app::label)} · ${stamp(s.at, "MM-dd HH:mm")} · ${s.id.take(8)}")
+        }
+    }
+    var choosing by remember { mutableStateOf("") }
+    val request = state.peers.find { it.id == choosing && it.pending }
+    if (request != null) {
+        key(request.id) { ApproveRemote(remote, request, options) { choosing = "" } }
+        return
+    }
+    val port = state.port
+    Page(Feature.REMOTE.title, close, footer = {
+        FooterRow {
+            if (port == 0) Act("开启 30 分钟", Modifier.weight(1f), enabled = !remote.busy) { remote.start() }
+            else Act("关闭远程并撤销全部授权", Modifier.weight(1f), Style.DangerAlt, enabled = !remote.busy) { remote.stop() }
+        }
+    }) {
+        Scroll {
+            if (remote.issue.isNotBlank()) Note(remote.issue, true)
+            if (port == 0) {
+                Section("ADB 测试连接", "已关闭")
+                Note("仅在可信电脑上使用。开启后，电脑网页和 AI 可分别申请读取指定会话的摘要和有限详情。每次申请都需要在手机核对。")
+                Note("仅监听本机回环地址。退出工作区后，应用进程存活时可连接。停止抓包不会撤销授权，关闭远程也不会停止抓包。")
+            } else {
+                Section("连接电脑", "${stamp(state.expiresMs)} 自动关闭")
+                Note("在可信电脑上通过 ADB 转发同一端口，再打开网页或启动 MCP。")
+                Label("adb forward --no-rebind tcp:$port tcp:$port", Modifier.gutter(), mono = true)
+                InfoRow("电脑网页", "http://127.0.0.1:$port", true)
+                InfoRow("MCP 参数", "-port $port", true)
+                Section("客户端", "${state.peers.count { !it.pending }} 个已授权")
+                if (state.peers.isEmpty()) Note("等待电脑申请配对。只批准你主动发起且核对码一致的请求。")
+                for (p in state.peers) {
+                    if (p.pending) {
+                        Setting(p.title, value = "核对 ${p.code}", subtitle = "${stamp(p.expiresMs)} 前确认", valueColor = Active) {
+                            choosing = p.id
+                        }
+                        Act("拒绝${p.title}请求", Modifier.gutter(), Style.Text, !remote.busy) { remote.revoke(p) }
+                    } else {
+                        Section(p.title, if (p.allowStatus) "含采集状态" else "只读记录") {
+                            Link("撤销", Danger) { remote.revoke(p) }
+                        }
+                        for (id in p.sessions) Note(options[id] ?: id)
+                    }
+                    DividerLine()
+                }
+                Note("若网页刷新或 MCP 重启，请先撤销原授权再配对。退出本页不会关闭远程。")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApproveRemote(remote: RemoteAccess, peer: RemotePeer, options: Map<String, String>, back: () -> Unit) {
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var status by remember { mutableStateOf(false) }
+    val ids = selected.intersect(options.keys)
+    Page(peer.title, back, footer = {
+        FooterRow {
+            Act("拒绝", Modifier.weight(1f), Style.Alt, !remote.busy) { remote.revoke(peer) }
+            Act("授权 ${ids.size} 个会话", Modifier.weight(2f), enabled = !remote.busy && ids.isNotEmpty()) {
+                remote.approve(peer, ids, status)
+            }
+        }
+    }) {
+        LazyColumn {
+            item {
+                InfoRow("核对码", peer.code, mono = true, color = Active)
+                Note("请确认电脑显示相同的核对码。共享所选会话现有和后续的记录 ID、时间、方法、状态及耗时，不含网址、请求头或正文。")
+                if (peer.client == "mcp") Note("使用云端模型时，读取结果可能发给模型提供方。", true)
+                Setting("允许读取采集状态", subtitle = "包括模式、是否运行和暂停", trailing = {
+                    Toggle(status, "允许读取采集状态") { status = it }
+                })
+                Section("选择会话", "最多 16 个")
+                if (options.isEmpty()) Note("暂无可选会话，请先抓包或导入记录。")
+                if (remote.issue.isNotEmpty()) Note(remote.issue, true)
+            }
+            items(options.keys.toList(), key = { it }) { id ->
+                val label = options.getValue(id)
+                Setting(label, trailing = {
+                    Toggle(id in ids, label, id in ids || ids.size < 16) {
+                        selected = if (it) ids + id else ids - id
+                    }
+                })
+            }
+        }
+    }
+}

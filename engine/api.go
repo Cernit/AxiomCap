@@ -96,21 +96,34 @@ func (c Config) validateCapture() error {
 	return nil
 }
 
-// Only the Android bridge gets a local reader. Keep command (including
-// Path and FD) out of the read operations and reject unknown selectors.
-func localRead[Q, R any](raw json.RawMessage, call func(context.Context, Q) (R, error)) (any, error) {
-	var q Q
-	if len(raw) > 4096 || len(raw) == 0 || raw[0] != '{' {
-		return nil, errReadInvalid
+const maxReadInput = 4096
+
+func decodeRead(raw []byte, q any) bool {
+	if len(raw) > maxReadInput {
+		return false
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
+		return false
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&q) != nil {
+	return d.Decode(q) == nil
+}
+
+func callRead[Q, R any](ctx context.Context, raw []byte, call func(context.Context, Q) (R, error)) (any, error) {
+	var q Q
+	if !decodeRead(raw, &q) {
 		return nil, errReadInvalid
 	}
+	return call(ctx, q)
+}
+
+// Only the Android bridge gets a local reader.
+func localRead[Q, R any](raw json.RawMessage, call func(context.Context, Q) (R, error)) (any, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result, err := call(ctx, q)
+	result, err := callRead(ctx, raw, call)
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, errors.New("timeout")
 	}
@@ -119,6 +132,8 @@ func localRead[Q, R any](raw json.RawMessage, call func(context.Context, Q) (R, 
 
 func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	switch cmd.Op {
+	case "remoteStart", "remoteStop", "remoteStatus", "remoteApprove", "remoteRevoke":
+		return e.remoteCommand(cmd)
 	case "capabilities":
 		return e.localReader(cmd.Path).capabilities(), nil
 	case "capture_status":

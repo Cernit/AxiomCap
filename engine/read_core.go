@@ -22,26 +22,28 @@ const (
 )
 
 var (
-	errReadInvalid  = errors.New("invalid_argument")
-	errReadMissing  = errors.New("not_found")
-	errReadScope    = errors.New("unsupported_scope")
-	errReadCursor   = errors.New("cursor_expired")
-	errReadRevision = errors.New("revision_conflict")
-	errReadBusy     = errors.New("busy")
-	errReadDamaged  = errors.New("history_damaged")
-	errReadActive   = errors.New("history_active")
-	errReadClosing  = errors.New("history_closing")
+	errReadForbidden = errors.New("forbidden")
+	errReadInvalid   = errors.New("invalid_argument")
+	errReadMissing   = errors.New("not_found")
+	errReadScope     = errors.New("unsupported_scope")
+	errReadCursor    = errors.New("cursor_expired")
+	errReadRevision  = errors.New("revision_conflict")
+	errReadBusy      = errors.New("busy")
+	errReadDamaged   = errors.New("history_damaged")
+	errReadActive    = errors.New("history_active")
+	errReadClosing   = errors.New("history_closing")
 )
 
 // The host, never a query, supplies the private store and the caller's grant.
 // A restricted reader gets a fresh grant ID for each authorization and a
 // fixed set of sessions. Only the in-process Android host is a local reader.
 type readClient struct {
-	e        *Engine
-	root     string
-	grant    string
-	local    bool
-	sessions map[string]bool
+	e           *Engine
+	root        string
+	grant       string
+	local       bool
+	allowStatus bool
+	sessions    map[string]bool
 }
 
 func (e *Engine) localReader(root string) readClient {
@@ -63,7 +65,7 @@ type readCapabilities struct {
 
 func (c readClient) capabilities() readCapabilities {
 	ops := []string{"capabilities", "sessions_list", "records_list", "records_get"}
-	if c.local {
+	if c.local || c.allowStatus {
 		ops = append(ops, "capture_status")
 	}
 	return readCapabilities{c.e.reads.instance, ops, []string{workingSet, closedHistory}, readPageLimit, rowLimit, byteLimit}
@@ -77,11 +79,11 @@ type captureStatus struct {
 }
 
 func (c readClient) captureStatus() (captureStatus, error) {
-	if !c.local {
-		return captureStatus{}, errors.New("forbidden")
+	if !c.local && !c.allowStatus {
+		return captureStatus{}, errReadForbidden
 	}
 	cfg, id, ctx := c.e.config()
-	if cfg.Mode != "debug" {
+	if cfg.Mode != "debug" || !c.visible(id) {
 		id = ""
 	}
 	return captureStatus{cfg.Mode, id, cfg.capturePaused, ctx != nil && ctx.Err() == nil}, nil

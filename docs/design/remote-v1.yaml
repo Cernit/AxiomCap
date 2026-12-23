@@ -1,0 +1,255 @@
+openapi: 3.1.0
+info:
+  title: AxiomCap 回环只读接口
+  version: 1.0.0
+  description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 JSON 对象，请求体最多 4096 字节。
+security:
+  - grant: []
+paths:
+  /v1/pair:
+    post:
+      operationId: pair
+      summary: 申请配对，必须在手机核对并批准
+      description: 网页发送匹配的 Origin，MCP 不发送 Origin。每种客户端只有一个名额。核对码没有读取权限，token 仅供本次客户端进程保管。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [client]
+              properties:
+                client: {type: string, enum: [web, mcp]}
+      responses:
+        '200':
+          description: 等待手机授权，expiresMs 是申请截止时间
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, expiresMs, token]
+                properties:
+                  code: {type: string, pattern: '^[0-9]{6}$'}
+                  expiresMs: {type: integer, format: int64}
+                  token: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/capabilities:
+    post:
+      operationId: capabilities
+      summary: 查看实例、本次授权有效期和可用操作
+      requestBody: {$ref: '#/components/requestBodies/Empty'}
+      responses:
+        '200':
+          description: 只列出获准操作
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [apiVersion, expiresMs, instanceId, operations, sources, maxPageSize, workingSetRowLimit, workingSetWeightBytes]
+                properties:
+                  apiVersion: {const: v1}
+                  expiresMs: {type: integer, format: int64}
+                  instanceId: {$ref: '#/components/schemas/ID'}
+                  operations: {type: array, items: {type: string}}
+                  sources: {type: array, items: {$ref: '#/components/schemas/Source'}}
+                  maxPageSize: {type: integer}
+                  workingSetRowLimit: {type: integer}
+                  workingSetWeightBytes: {type: integer}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/capture_status:
+    post:
+      operationId: capture_status
+      summary: 读取单独授权的采集状态
+      requestBody: {$ref: '#/components/requestBodies/Empty'}
+      responses:
+        '200':
+          description: 仅在当前调试会话获授权时包含 sessionId
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, capturePaused, running]
+                properties:
+                  mode: {enum: ['off', guard, debug]}
+                  sessionId: {$ref: '#/components/schemas/ID'}
+                  capturePaused: {type: boolean}
+                  running: {type: boolean}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/sessions_list:
+    post:
+      operationId: sessions_list
+      summary: 列出本端可见的会话
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PageRequest'
+              unevaluatedProperties: false
+      responses:
+        '200':
+          description: 按会话开始时间倒序
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [sessionId, startedMs, workingSetCount, historyStatus]
+                          properties:
+                            sessionId: {$ref: '#/components/schemas/ID'}
+                            startedMs: {type: integer, format: int64}
+                            workingSetCount: {type: integer}
+                            historyCount: {type: integer}
+                            historyStatus: {enum: [none, active, closing, closed, partial]}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/records_list:
+    post:
+      operationId: records_list
+      summary: 按会话、数据源与条件分页读取摘要
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              allOf:
+                - {$ref: '#/components/schemas/PageRequest'}
+              required: [sessionId, source]
+              unevaluatedProperties: false
+              properties:
+                sessionId: {$ref: '#/components/schemas/ID'}
+                source: {$ref: '#/components/schemas/Source'}
+                filter:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    upstreamCode: {type: integer, minimum: 100, maximum: 599}
+                    clientCode: {type: integer, minimum: 100, maximum: 599}
+                    grpcStatus: {type: integer, minimum: 0, maximum: 16}
+                    isFailure: {type: boolean}
+                    sinceMs: {type: integer, minimum: 0, description: 含开始时刻}
+                    untilMs: {type: integer, minimum: 0, description: 不含结束时刻，0 表示不限}
+      responses:
+        '200':
+          description: 空页仍可有 nextCursor。翻页时保持其余参数不变。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - type: object
+                    required: [source, matched, scanned, scanComplete, incomplete, unreadable, unknownFailures]
+                    properties:
+                      source: {$ref: '#/components/schemas/Source'}
+                      items: {type: array, items: {$ref: '#/components/schemas/Summary'}}
+                      matched: {type: integer}
+                      scanned: {type: integer}
+                      scanComplete: {type: boolean}
+                      incomplete: {type: boolean}
+                      unreadable: {type: integer}
+                      unknownFailures: {type: integer}
+                      evicted: {type: integer}
+                      recordingMissed: {type: integer}
+                      bodyMisses: {type: integer}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/records_get:
+    post:
+      operationId: records_get
+      summary: 按引用核对获准的有限详情
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref, source]
+              additionalProperties: false
+              properties:
+                ref: {$ref: '#/components/schemas/Ref'}
+                source: {$ref: '#/components/schemas/Source'}
+                version: {type: string}
+      responses:
+        '200':
+          description: 只标明报文是否存在
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Summary'}
+                  - type: object
+                    required: [source, version, waitMs, simulated, hasRequest, hasResponse, hasSent, hasDelivered]
+                    properties:
+                      source: {$ref: '#/components/schemas/Source'}
+                      version: {type: string}
+                      waitMs: {type: integer, format: int64}
+                      simulated: {type: boolean}
+                      hasRequest: {type: boolean}
+                      hasResponse: {type: boolean}
+                      hasSent: {type: boolean}
+                      hasDelivered: {type: boolean}
+        default: {$ref: '#/components/responses/Failure'}
+components:
+  securitySchemes:
+    grant: {type: http, scheme: bearer}
+  requestBodies:
+    Empty:
+      required: true
+      content:
+        application/json:
+          schema: {type: object, additionalProperties: false}
+  responses:
+    Failure:
+      description: 401 需重新配对，403 需手机处理或另行授权，404 资源不可见，409 需重新查询或等待，429 请退避
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, cursor_expired, revision_conflict, history_active, history_closing, history_damaged, busy, timeout, internal_error]
+  schemas:
+    ID: {type: string, pattern: '^[0-9a-f]{24}$'}
+    Source: {type: string, enum: [workingSet, closedHistory]}
+    PageRequest:
+      type: object
+      properties:
+        limit: {type: integer, minimum: 0, maximum: 80, description: 0 或省略时取 80}
+        cursor: {type: string}
+    Page:
+      type: object
+      required: [version, total, items]
+      properties:
+        version: {type: string}
+        total: {type: integer}
+        items: {type: array}
+        nextCursor: {type: string}
+    Ref:
+      type: object
+      required: [instanceId, sessionId, recordId]
+      additionalProperties: false
+      properties:
+        instanceId: {$ref: '#/components/schemas/ID'}
+        sessionId: {$ref: '#/components/schemas/ID'}
+        recordId: {$ref: '#/components/schemas/ID'}
+    Summary:
+      type: object
+      required: [ref, atMs, grpcStatus, isFailure, durationMs, partial]
+      properties:
+        ref: {$ref: '#/components/schemas/Ref'}
+        atMs: {type: integer, format: int64}
+        method: {type: string, maxLength: 64}
+        upstreamCode: {type: integer}
+        clientCode: {type: integer}
+        grpcStatus: {type: [integer, 'null']}
+        isFailure: {type: [boolean, 'null']}
+        durationMs: {type: [integer, 'null'], format: int64}
+        partial: {type: boolean}

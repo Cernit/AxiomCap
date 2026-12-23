@@ -1,0 +1,77 @@
+# 阶段 1 · 远程只读测试连接
+
+[重构方案](CORE-REFACTOR.md) · [查询口径](CORE-READ.md) · [OpenAPI 3.1](remote-v1.yaml) · [验收矩阵](CORE-VALIDATION.md)
+
+2026-12-23，基于 `1728f2d`。这次交付 PR 3 的受限测试路径。手机在用户主动开启后提供同源网页和五项只读操作，电脑上的 MCP 适配器通过同一接口查询。数据只来自手机上的 Go 引擎。关闭工作区后无需界面轮询，应用进程仍须存活。
+
+## 用商城样例核对网页和 MCP
+
+1. 在独立测试设备上打开 AxiomCap，从「工具 → 导入记录」导入内置 `shop.har`。返回「工具 → 远程只读」，点「开启 30 分钟」。开始抓包和开启远程互相独立。
+2. 在可信电脑上将 `ANDROID_SERIAL` 设为测试设备序列号，`PORT` 设为手机显示的随机端口。在项目根目录执行下面的命令。两端端口必须相同，已有转发占用时请先检查归属。
+
+   ```sh
+   adb -s "$ANDROID_SERIAL" forward --no-rebind "tcp:$PORT" "tcp:$PORT"
+   mkdir -p build
+   (cd tools/axiom-mcp && go build -o ../../build/axiom-mcp .)
+   ```
+
+3. 在电脑浏览器打开手机显示的 `http://127.0.0.1:端口/`，点「申请配对」。对照两端显示的六位核对码，手机点「核对」，只选这次商城会话并授权。核对码只用于人工比对。看到自己没有发起的申请时请拒绝。
+4. 为 MCP 客户端添加一个 stdio 服务，命令为上一步生成的 `build/axiom-mcp` 的绝对路径，参数为 `["-port", "手机显示的端口数字"]`。先调用无参数 `pair`，在手机对照 **AI · MCP** 请求的核对码并独立授权同一会话。云端模型可能接收查询结果，请先确认允许披露这些摘要。
+5. 退出工作区，在网页选「已关闭存档」，上游状态码填 `503`，点「查询」并打开唯一一行。让 MCP 客户端依次调用 `capabilities` 和 `sessions_list`，取授权会话的 `sessionId`，再调用 `records_list` 和 `records_get`。下例中的引用和版本从本次结果复制。
+
+   ```json
+   {
+     "sessionId": "<sessions_list 返回的 sessionId>",
+     "source": "closedHistory",
+     "filter": {"upstreamCode": 503}
+   }
+   ```
+
+   ```json
+   {
+     "ref": {
+       "instanceId": "<items[0].ref.instanceId>",
+       "sessionId": "<items[0].ref.sessionId>",
+       "recordId": "<items[0].ref.recordId>"
+     },
+     "source": "closedHistory",
+     "version": "<records_list 返回的 version>"
+   }
+   ```
+
+6. 两端都应得到 GET、上游 503、耗时 910 ms。用网页的「复制完整引用」逐项核对三个 ID。核对工作集时明确改用 `workingSet` 并重取列表版本。只凭状态码或耗时无法确认是同一条记录。
+7. 在手机撤销 AI 后，用原引用再次请求应得到 `unauthorized`，网页仍可刷新。测试结束后点「关闭远程并撤销全部授权」，再在电脑执行 `adb -s "$ANDROID_SERIAL" forward --remove "tcp:$PORT"`。
+
+## 授权、断连和限制
+
+- **只供受控测试**。监听地址固定为手机 `127.0.0.1`。HTTP 使用明文，只在可信设备与受控转发环境测试。不能将端口转发给其他机器。未建立局域网 TLS 身份，也没有添加待命前台服务、开机恢复或远程写操作。
+- **两端单独确认**。每个角色只能有一个待确认或已授权的客户端。申请最多保留 2 分钟，授权随本次 30 分钟窗口结束。每端选择 1–16 个会话，允许读取已有和后续记录摘要及有限详情。设备采集状态默认关闭，单独勾选后可以查看运行模式和暂停状态，未授权会话的 ID 会隐藏。授权范围固定，修改范围需先撤销。
+- **凭据仅存内存**。`POST /v1/pair` 只接收 `client`。网页由同源 `Origin` 标识，MCP 请求不带 `Origin`。角色声明不证明身份。客户端保留随机令牌，以 `Authorization: Bearer` 发送，手机批准前读请求返回 `needs_device_action`。MCP 的 `pair` 工具只返回核对码和申请期限。网页刷新或 MCP 进程重启后需在手机撤销旧授权再申请。已交付的数据无法收回。
+- **只读边界**。HTTP 只接收 [OpenAPI 中列出的 POST 操作](remote-v1.yaml)，请求体上限 4096 字节。会话、计数、游标和详情均受同一授权约束。引用本身不授予权限。返回结果不含主机、完整 URL、头、正文、备注、内部票据、文件路径或偏移。正文是否存在与当前能否读取正文是两件事。
+- **覆盖和一致性**。每页最多 80 条，网页每页取 40 条记录。区分 `upstreamCode`、`clientCode`、`grpcStatus` 和 `isFailure`。有 `nextCursor` 就能继续取页，包括空页。遇到 `cursor_expired` 或 `revision_conflict` 重查首页。扫描进度、淘汰、漏记和不完整记录见[只读查询口径](CORE-READ.md)。
+- **断线和撤销**。连接上限为 12，每条连接只处理一个请求。读取请求头、请求体、执行业务和写响应分别设有超时。单次读操作限时 5 秒，沿用两个存档操作名额。断连取消当前读取。网页检测到断线后清空页面，恢复原转发后点「重新连接」重取首页。手机撤销会取消该客户端的任务并关闭对应连接，重授权不会复用旧游标。进程退出后所有令牌失效。
+- **实现位置**。[Android 授权页](../../app/src/main/java/dev/axiomcap/RemoteAccess.kt)只通过 JNI 管理[监听与授权](../../engine/remote.go)。[HTTP 适配器](../../engine/remote_http.go)调用受限读者，未接入内部命令分发。[网页](../../engine/remote_web/)随 Go 库打包。[MCP stdio](../../tools/axiom-mcp/)使用独立 Go 模块，固定连接电脑回环地址，禁用代理和重定向，不把 SDK 引入 APK。
+
+## 复验命令
+
+```sh
+(cd engine && go vet ./... && go test -race -count=1 ./...)
+(cd tools/axiom-mcp && go vet ./... && go test -race -count=1 ./...)
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:testDebugUnitTest :app:lintDebug -x :app:buildZygisk
+adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/debug/app-debug.apk
+adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e class 'dev.axiomcap.RemoteReadTest,dev.axiomcap.CoreReadTest,dev.axiomcap.WorkspaceRedesignTest#finderResolvesAliasesAndOpensTheCorrectRuleTab,dev.axiomcap.ObserverTest#readOnlySubscriptionAndStop' dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+## 本次验证
+
+| 环境 | 结果 |
+| --- | --- |
+| Go 1.26.5，macOS arm64 | 两个模块均通过 vet 和竞态检测。引擎 224 个顶层测试，含 5 个[远程测试](../../engine/remote_test.go)。另有 1 个 [MCP SDK 客户端测试](../../tools/axiom-mcp/main_test.go)。覆盖跨会话、错误来源、拒绝和撤销、过期、慢连接及扫描中断。 |
+| Android 构建 | Debug、Release、测试 APK 及 5 个本地单元测试通过。Debug Lint 无错误，5 条依赖版本提示。两个 ABI 的 Go 库均含网页资源。只改 HTML 即可触发 buildEngine 重建。跳过独立的 buildZygisk 任务。 |
+| Android 12 API 31 / Android 17 API 37，arm64 模拟器 | 两台各通过上面相同的 9 项插桩测试。[远程测试](../../app/src/androidTest/java/dev/axiomcap/RemoteReadTest.kt)在关闭 Activity 后读取导入存档，另用本地观察样例驱动 CaptureService，在工作区不可见时读取活动会话，验证关闭远程不停止采集、停采后仍可读取存档。 |
+| macOS Edge 与 MCP stdio 经 ADB 连接 Android 17 模拟器 | 各自配对，退出工作区后查询内置商城存档，三个引用字段、503 和 910 ms 一致。中断并恢复 ADB 转发后，网页清空旧数据并重取首页，MCP 也能重连。单独撤销 MCP 后，网页仍能读取。撤销网页后，网页清空结果。使用本地协议客户端，未把样例交给云端模型。 |
+
+两台模拟器各额外连续复跑 3 轮远程测试，均通过。MCP 适配器已在 macOS arm64 运行，并交叉编译通过 Windows 与 Linux amd64，后两者未运行。
+
+仍待按[验收矩阵](CORE-VALIDATION.md)验证真机熄屏与锁屏、切网、进程回收、长时运行和功耗，以及局域网配对、不同桌面系统和实际 AI 客户端。模拟器短时结果不能证明手机可全天候待命。

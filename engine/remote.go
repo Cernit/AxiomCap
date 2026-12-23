@@ -1,0 +1,244 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"golang.org/x/net/netutil"
+)
+
+const (
+	remoteLifetime = 30 * time.Minute
+	pairLifetime   = 2 * time.Minute
+	remoteSessions = 16
+)
+
+// Only the Android host can open the listener, select sessions or approve
+// a request. A stopped server never resolves credentials against a new one.
+type remoteControl struct {
+	mu      sync.Mutex
+	current *remoteServer
+}
+
+type remoteServer struct {
+	e          *Engine
+	root, host string
+	port       int
+	expires    time.Time
+	http       *http.Server
+	timer      *time.Timer
+	// Protected by e.remote.mu. At most one pending or approved peer per role.
+	peers  map[string]*remotePeer
+	active map[net.Conn]*remotePeer
+}
+
+type remotePeer struct {
+	info   peerInfo
+	token  string
+	reader readClient
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// JNI receives a request id and a visual check code, never the bearer token.
+type peerInfo struct {
+	ID          string   `json:"id"`
+	Client      string   `json:"client"`
+	Code        string   `json:"code"`
+	ExpiresMs   int64    `json:"expiresMs"`
+	Sessions    []string `json:"sessions,omitempty"`
+	AllowStatus bool     `json:"allowStatus"`
+}
+
+type remoteStatus struct {
+	Port      int        `json:"port"`
+	ExpiresMs int64      `json:"expiresMs"`
+	Peers     []peerInfo `json:"peers"`
+}
+
+type remoteConnKey struct{}
+
+func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
+	control := &e.remote
+	control.mu.Lock()
+	defer control.mu.Unlock()
+	s := control.current
+	if s != nil && (cmd.Op == "remoteStop" || s.expired()) {
+		s.stopLocked()
+		s = nil
+	}
+	switch cmd.Op {
+	case "remoteStart":
+		if s == nil {
+			var err error
+			s, err = e.startRemoteLocked(cmd.Path)
+			if err != nil {
+				return remoteStatus{}, err
+			}
+		}
+	case "remoteApprove", "remoteRevoke":
+		if s == nil {
+			return remoteStatus{}, errReadMissing
+		}
+		p := s.findLocked(cmd.ID)
+		if p == nil {
+			return remoteStatus{}, errReadMissing
+		}
+		if cmd.Op == "remoteRevoke" {
+			s.revokeLocked(p)
+		} else {
+			if p.reader.grant != "" || len(cmd.IDs) == 0 || len(cmd.IDs) > remoteSessions ||
+				cmd.Action != "" && cmd.Action != "capture_status" {
+				return remoteStatus{}, errReadInvalid
+			}
+			allowed := make(map[string]bool, len(cmd.IDs))
+			for _, id := range cmd.IDs {
+				if !recordID.MatchString(id) || allowed[id] {
+					return remoteStatus{}, errReadInvalid
+				}
+				allowed[id] = true
+			}
+			p.info.Sessions = slices.Clone(cmd.IDs)
+			p.info.AllowStatus = cmd.Action == "capture_status"
+			p.info.ExpiresMs = s.expires.UnixMilli()
+			p.reader = readClient{e: e, root: s.root, grant: uid(), sessions: allowed, allowStatus: p.info.AllowStatus}
+		}
+	}
+	if s == nil {
+		return remoteStatus{}, nil
+	}
+	status := remoteStatus{Port: s.port, ExpiresMs: s.expires.UnixMilli()}
+	for _, role := range []string{"web", "mcp"} {
+		if p := s.peerLocked(role); p != nil {
+			status.Peers = append(status.Peers, p.info)
+		}
+	}
+	return status, nil
+}
+
+func (e *Engine) startRemoteLocked(root string) (*remoteServer, error) {
+	if !filepath.IsAbs(root) {
+		return nil, errReadInvalid
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, errors.New("无法开启本机只读端口")
+	}
+	s := &remoteServer{
+		e: e, root: root, host: ln.Addr().String(), port: ln.Addr().(*net.TCPAddr).Port,
+		expires: time.Now().Add(remoteLifetime),
+		peers:   make(map[string]*remotePeer), active: make(map[net.Conn]*remotePeer),
+	}
+	s.http = &http.Server{
+		Handler: s, MaxHeaderBytes: 8192, ReadHeaderTimeout: 3 * time.Second,
+		ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second,
+		ErrorLog: log.New(io.Discard, "", 0),
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return context.WithValue(ctx, remoteConnKey{}, conn)
+		},
+		ConnState: func(conn net.Conn, state http.ConnState) {
+			if state == http.StateClosed {
+				e.remote.mu.Lock()
+				delete(s.active, conn)
+				e.remote.mu.Unlock()
+			}
+		},
+	}
+	// One request per socket. A revoke can cut off even a partially written
+	// response without ever closing the other client's next request.
+	s.http.SetKeepAlivesEnabled(false)
+	e.remote.current = s
+	stop := func() {
+		e.remote.mu.Lock()
+		defer e.remote.mu.Unlock()
+		if e.remote.current == s {
+			s.stopLocked()
+		}
+	}
+	s.timer = time.AfterFunc(remoteLifetime, stop)
+	go func() {
+		_ = s.http.Serve(netutil.LimitListener(ln, 12))
+		stop()
+	}()
+	return s, nil
+}
+
+func (s *remoteServer) expired() bool {
+	now := time.Now()
+	return !now.Before(s.expires) || now.UnixMilli() >= s.expires.UnixMilli()
+}
+
+func (s *remoteServer) stopLocked() {
+	s.e.remote.current = nil
+	s.timer.Stop()
+	for _, p := range s.peers {
+		p.cancel()
+	}
+	_ = s.http.Close()
+}
+
+func (s *remoteServer) revokeLocked(p *remotePeer) {
+	delete(s.peers, p.info.Client)
+	p.cancel()
+	for conn, owner := range s.active {
+		if owner == p {
+			_ = conn.Close()
+		}
+	}
+}
+
+func (s *remoteServer) peerLocked(role string) *remotePeer {
+	p := s.peers[role]
+	if p != nil && time.Now().UnixMilli() >= p.info.ExpiresMs {
+		s.revokeLocked(p)
+		return nil
+	}
+	return p
+}
+
+func (s *remoteServer) findLocked(id string) *remotePeer {
+	for role := range s.peers {
+		if p := s.peerLocked(role); p != nil && p.info.ID == id {
+			return p
+		}
+	}
+	return nil
+}
+
+type pairResponse struct {
+	Token     string `json:"token"`
+	Code      string `json:"code"`
+	ExpiresMs int64  `json:"expiresMs"`
+}
+
+func (s *remoteServer) pair(role string) (pairResponse, error) {
+	s.e.remote.mu.Lock()
+	defer s.e.remote.mu.Unlock()
+	if s.e.remote.current != s || s.expired() {
+		return pairResponse{}, errUnauthorized
+	}
+	if s.peerLocked(role) != nil {
+		return pairResponse{}, errReadBusy
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		return pairResponse{}, errReadBusy
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	info := peerInfo{ID: uid(), Client: role, Code: fmt.Sprintf("%06d", n.Int64()),
+		ExpiresMs: min(time.Now().Add(pairLifetime).UnixMilli(), s.expires.UnixMilli())}
+	p := &remotePeer{info: info, token: rand.Text(), ctx: ctx, cancel: cancel}
+	s.peers[role] = p
+	return pairResponse{p.token, info.Code, info.ExpiresMs}, nil
+}

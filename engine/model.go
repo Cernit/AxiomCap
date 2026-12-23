@@ -136,6 +136,7 @@ type Engine struct {
 	recordingIndex recordIndexCache
 	history        sessionHistory
 	reads          readState
+	remote         remoteControl
 	// Nil in production, so every upstream TLS connection uses system trust.
 	originRoots    *x509.CertPool
 	signDigest     func(keyHash, digest []byte) ([]byte, error)

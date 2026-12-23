@@ -1,0 +1,193 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"time"
+)
+
+//go:embed remote_web/*
+var remoteWeb embed.FS
+
+var (
+	errUnauthorized = errors.New("unauthorized")
+	errNeedsDevice  = errors.New("needs_device_action")
+)
+
+func remoteError(w http.ResponseWriter, err error) {
+	var status int
+	switch err {
+	case errReadInvalid, errReadScope:
+		status = http.StatusBadRequest
+	case errUnauthorized:
+		status = http.StatusUnauthorized
+	case errReadForbidden, errNeedsDevice:
+		status = http.StatusForbidden
+	case errReadMissing:
+		status = http.StatusNotFound
+	case errReadRevision, errReadCursor, errReadActive, errReadClosing:
+		status = http.StatusConflict
+	case errReadBusy:
+		status = http.StatusTooManyRequests
+	case errReadDamaged:
+		status = http.StatusUnprocessableEntity
+	case context.Canceled, context.DeadlineExceeded:
+		status, err = http.StatusRequestTimeout, errors.New("timeout")
+	default:
+		// Never return a file, socket or decoder error to a remote caller.
+		status, err = http.StatusInternalServerError, errors.New("internal_error")
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+func (s *remoteServer) authorize(r *http.Request, role string) (*remotePeer, error) {
+	s.e.remote.mu.Lock()
+	defer s.e.remote.mu.Unlock()
+	p := s.peerLocked(role)
+	if s.e.remote.current != s || s.expired() || p == nil || len(r.Header.Values("Authorization")) != 1 ||
+		subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+p.token)) != 1 {
+		return nil, errUnauthorized
+	}
+	if p.reader.grant == "" {
+		return nil, errNeedsDevice
+	}
+	s.active[r.Context().Value(remoteConnKey{}).(net.Conn)] = p
+	return p, nil
+}
+
+func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "same-origin")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	h.Set("Content-Type", "application/json")
+	if r.Host != s.host || r.RequestURI != r.URL.Path {
+		remoteError(w, errReadForbidden)
+		return
+	}
+	role := "mcp"
+	if origins := r.Header.Values("Origin"); len(origins) != 0 {
+		if len(origins) != 1 || origins[0] != "http://"+s.host {
+			remoteError(w, errReadForbidden)
+			return
+		}
+		role = "web"
+	}
+	if r.Method == http.MethodGet {
+		serveRemoteWeb(w, r.URL.Path)
+		return
+	}
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if r.Method != http.MethodPost || media != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
+		remoteError(w, errReadInvalid)
+		return
+	}
+	// Register the socket before the body arrives so revocation interrupts
+	// slow uploads. Even on a denied read, consume the bounded request before
+	// replying: closing with unread TCP data can reset a valid 401/403 reply.
+	var peer *remotePeer
+	var authErr error
+	if r.URL.Path != "/v1/pair" {
+		peer, authErr = s.authorize(r, role)
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxReadInput))
+	if err != nil {
+		remoteError(w, errReadInvalid)
+		return
+	}
+	if authErr != nil {
+		remoteError(w, authErr)
+		return
+	}
+	if peer == nil {
+		var q struct {
+			Client string `json:"client"`
+		}
+		if !decodeRead(raw, &q) || q.Client != role {
+			remoteError(w, errReadInvalid)
+			return
+		}
+		pair, err := s.pair(role)
+		if err != nil {
+			remoteError(w, err)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(pair)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(peer.ctx, cancel)
+	defer stop()
+	result, err := peer.remoteRead(ctx, r.URL.Path, raw)
+	if peer.ctx.Err() != nil || s.expired() {
+		remoteError(w, errUnauthorized)
+	} else if ctx.Err() != nil {
+		remoteError(w, ctx.Err())
+	} else if err != nil {
+		remoteError(w, err)
+	} else {
+		_ = json.NewEncoder(w).Encode(result)
+	}
+}
+
+type remoteCapabilities struct {
+	readCapabilities
+	APIVersion string `json:"apiVersion"`
+	ExpiresMs  int64  `json:"expiresMs"`
+}
+
+// This is the complete network allowlist. Neither the JNI command type nor
+// any caller-selected path, backend or identity is accepted here.
+func (p *remotePeer) remoteRead(ctx context.Context, path string, raw []byte) (any, error) {
+	c := p.reader
+	switch path {
+	case "/v1/capabilities", "/v1/capture_status":
+		if !decodeRead(raw, &struct{}{}) {
+			return nil, errReadInvalid
+		}
+		if path == "/v1/capture_status" {
+			return c.captureStatus()
+		}
+		return remoteCapabilities{c.capabilities(), "v1", p.info.ExpiresMs}, nil
+	case "/v1/sessions_list":
+		return callRead(ctx, raw, c.listSessions)
+	case "/v1/records_list":
+		return callRead(ctx, raw, c.listRecords)
+	case "/v1/records_get":
+		return callRead(ctx, raw, c.getRecord)
+	default:
+		return nil, errReadMissing
+	}
+}
+
+func serveRemoteWeb(w http.ResponseWriter, path string) {
+	var mimeType string
+	switch path {
+	case "/":
+		path, mimeType = "/index.html", "text/html"
+	case "/app.css":
+		mimeType = "text/css"
+	case "/app.js":
+		mimeType = "text/javascript"
+	default:
+		remoteError(w, errReadMissing)
+		return
+	}
+	data, err := remoteWeb.ReadFile("remote_web" + path)
+	if err != nil {
+		remoteError(w, errReadMissing)
+		return
+	}
+	w.Header().Set("Content-Type", mimeType+"; charset=utf-8")
+	_, _ = w.Write(data)
+}
