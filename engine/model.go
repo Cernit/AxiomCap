@@ -129,6 +129,8 @@ type trafficCounters struct {
 	up, down atomic.Int64
 }
 type Engine struct {
+	localWrites    map[string]*localReceipt
+	replays        map[string]int // also counts in-flight children evicted from the working set
 	schemas        protoLibrary
 	plugins        pluginHost
 	tagJobs        tagJobs
@@ -141,6 +143,7 @@ type Engine struct {
 	reads          readState
 	androidView    querySnapshot
 	remote         remoteControl
+	mutationLog    []mutationAudit
 	workspace      workspaceStore
 	control        captureControl
 	// Nil in production, so every upstream TLS connection uses system trust.
@@ -450,9 +453,16 @@ func (e *Engine) put(x Exchange) {
 		e.guardRev++
 		return
 	}
+	e.publishLocked(x)
+}
+
+func (e *Engine) publishLocked(x Exchange) {
 	e.putLocked(x)
 	if x.Parent != "" && x.State != "发送中" && (e.recordings[x.Session] == nil || e.recordings[x.Session].stopped.Load()) {
-		e.queueChangeLocked(e.rows[x.ID])
+		if saved, ok := e.rows[x.ID]; ok {
+			x = saved
+		}
+		e.queueChangeLocked(x)
 	}
 }
 
@@ -548,19 +558,23 @@ func (e *Engine) trimLocked() {
 		if idx < 0 {
 			break
 		}
-		id := e.order[idx]
-		e.detachLocked(e.rows[id])
-		e.order = append(e.order[:idx], e.order[idx+1:]...)
-		if e.rows[id].Session == e.lastCapture && e.lastCapture != "" {
-			e.captureDropped++
-		}
-		x := e.rows[id]
-		e.used -= x.weight()
-		delete(e.rows, id)
-		e.plugins.dropTags(id)
-		e.pruneMomentsLocked(x.Session)
-		e.dropped++
+		e.evictLocked(idx)
 	}
+}
+
+func (e *Engine) evictLocked(idx int) {
+	id := e.order[idx]
+	e.detachLocked(e.rows[id])
+	e.order = append(e.order[:idx], e.order[idx+1:]...)
+	if e.rows[id].Session == e.lastCapture && e.lastCapture != "" {
+		e.captureDropped++
+	}
+	x := e.rows[id]
+	e.used -= x.weight()
+	delete(e.rows, id)
+	e.plugins.dropTags(id)
+	e.pruneMomentsLocked(x.Session)
+	e.dropped++
 }
 func (e *Engine) lookup(id string) (Exchange, bool) {
 	e.mu.Lock()
@@ -665,6 +679,10 @@ func (e *Engine) finishLocked(token string, p waiting, d decision) {
 func (e *Engine) resolve(token string, d decision) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.resolveLocked(token, d)
+}
+
+func (e *Engine) resolveLocked(token string, d decision) error {
 	p, ok := e.pending[token]
 	if !ok {
 		return fmt.Errorf("断点已失效")

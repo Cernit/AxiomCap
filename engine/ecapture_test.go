@@ -113,7 +113,7 @@ func TestObserverSubscription(t *testing.T) {
 		w.WriteHeader(204)
 	}))
 	defer server.Close()
-	reply := call(command{Op: "replay", Original: &parent, Edit: &Message{URL: server.URL + "/copy", Method: "GET"}})
+	reply := call(command{Op: "replay", Session: parent.Session, ID: parent.ID, Rev: parent.changedAt, Token: uid(), Edit: &Message{URL: server.URL + "/copy", Method: "GET"}})
 	copy := waitFor(t, e, func(y Exchange) bool { return y.Code == 204 })
 	if copy.Parent != parent.ID || copy.ID != reply.(map[string]string)["ID"] || copy.Session != session {
 		t.Fatal(copy)

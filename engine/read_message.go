@@ -29,9 +29,10 @@ func (x Exchange) localDetail(action string) any {
 	}
 	return struct {
 		Exchange
+		RowVersion              int64
 		Versions                inspect.Versions
 		RequestQuery, SentQuery *inspect.QueryPreview `json:",omitempty"`
-	}{x, x.versions(), query(x.Request), query(x.Sent)}
+	}{x, x.changedAt, x.versions(), query(x.Request), query(x.Sent)}
 }
 
 func (x *Exchange) message(response, actual bool) (string, *Message) {

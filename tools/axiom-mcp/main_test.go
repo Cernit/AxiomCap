@@ -32,6 +32,9 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer "+credential {
 			t.Error("missing credential")
 		}
+		if mutationStub(t, r.URL.Path, body, w) {
+			return
+		}
 		switch r.URL.Path {
 		case "/v1/records_list":
 			if strings.Contains(string(body), `"scope":[]`) {
@@ -116,7 +119,7 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	}
 	defer c.Close()
 	list, err := c.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 21 {
+	if err != nil || len(list.Tools) != 33 {
 		t.Fatal(err)
 	}
 	call := func(name, args, want string, failed bool) {
@@ -142,6 +145,7 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","ref":null}`, "validating", true)
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","filter":{"scope":null}}`, "validating", true)
 	call("pair", "{}", "012345", false)
+	checkMutationTools(t, list.Tools, call)
 	for _, tool := range list.Tools {
 		if (strings.HasPrefix(tool.Name, "capture_") && tool.Name != "capture_status" || tool.Name == "config_apply" || tool.Name == "config_preview") && tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
 			t.Fatal("write marked as read", tool.Name)

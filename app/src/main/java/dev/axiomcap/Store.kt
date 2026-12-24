@@ -962,8 +962,16 @@ class CapApp : Application() {
                 val retained = rows.mapTo(hashSetOf()) { it.str("ID") }
                 replayDrafts.values.filterNot { it.id in retained }.forEach { replayDrafts.remove(it.key) }
                 val sessions = rows.mapTo(hashSetOf()) { it.str("Session") }
+                // A remote note change must not leave an old search excerpt visible.
+                val editedNotes by lazy {
+                    val old = previous.associateBy { it.str("ID") }
+                    rows.mapNotNullTo(hashSetOf()) { row ->
+                        val id = row.str("ID")
+                        id.takeIf { old[id]?.str("Comment").orEmpty() != row.str("Comment") }
+                    }
+                }
                 inlineSearch?.let { (id, result) ->
-                    if (id !in sessions) inlineSearch = null
+                    if (id !in sessions || result.ids.any { it in editedNotes }) inlineSearch = null
                     else if (result.ids.any { it !in retained }) inlineSearch = id to result.retained(retained)
                 }
                 val unchanged by lazy {
@@ -976,6 +984,8 @@ class CapApp : Application() {
                         (result.query.negative || result.hits.values.any { it.field == "tags" })) {
                         // A result is evidence about this version of the row only.
                         unchanged
+                    } else if (result.query.scope in listOf("comment", "all") && editedNotes.isNotEmpty()) {
+                        retained - editedNotes
                     } else retained
                     val live = if (key.session in sessions) result.retained(current) else null
                     if (live !== result) filters[key] = f.copy(text = live)
@@ -1009,7 +1019,7 @@ class CapApp : Application() {
     suspend fun replay(origin: Json, edit: Json) {
         val reply =
             withContext(Dispatchers.Default) {
-                Bridge.invoke("replay", "Original" to origin, "Edit" to edit)
+                replayReference(origin, edit)
             }
         refresh()
         val id = origin.str("Session")
@@ -1025,11 +1035,8 @@ class CapApp : Application() {
         message = "已提交 $count 条请求"
     }
 
-    suspend fun markRecords(id: String, records: List<String>, highlight: String): Int {
-        val changed = withContext(Dispatchers.Default) {
-            Bridge.invoke("markRecords", "Session" to id, "IDs" to JSONArray(records),
-                "Highlight" to highlight).getInt("Changed")
-        }
+    suspend fun markRecords(id: String, records: List<Json>, highlight: String): Int {
+        val changed = annotateSelection(id, records, highlight)
         if (changed > 0) refresh()
         return changed
     }
@@ -1037,10 +1044,7 @@ class CapApp : Application() {
     suspend fun annotate(row: Json, highlight: String, comment: String) {
         val id = row.str("Session")
         val record = row.str("ID")
-        withContext(Dispatchers.IO) {
-            Bridge.invoke("annotate", "Session" to id, "ID" to record,
-                "Highlight" to highlight, "Comment" to comment)
-        }
+        annotateSelection(id, listOf(row), highlight, comment)
         if (inlineSearch?.first == id) inlineSearch = null
         if (row.str("Comment") != comment.trim()) {
             // Don't leave a deleted note visible in either list's search excerpts.
@@ -1117,9 +1121,17 @@ class CapApp : Application() {
         tab = WorkspaceTab.CAPTURE
     }
 
-    fun remove(id: String) = work {
+    fun remove(id: String, expectedRevision: String = "") = work {
         check(!(debug && session == id) && storedStatus(id)?.closing != true) { "请等待抓包和写入结束" }
-        recordings.read("recordDelete", id)
+        try {
+            recordings.read("recordDelete", id, "ExpectedRevision" to expectedRevision)
+        } catch (e: IllegalStateException) {
+            error(mutationMessage(e.message.orEmpty()))
+        }
+        forgetSession(id)
+    }
+
+    internal suspend fun forgetSession(id: String) {
         if (recordingStatus?.id == id) recordingStatus = null
         replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.key) }
         reloadFiles()
@@ -1133,5 +1145,6 @@ class CapApp : Application() {
         if (analysisSource == id) analysisSource = ""
         if (filterSession == id) filterSession = ""
         refresh()
+        if (selected.isNotEmpty() && rows.none { it.str("ID") == selected }) selected = ""
     }
 }

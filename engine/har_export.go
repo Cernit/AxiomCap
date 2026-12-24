@@ -69,6 +69,10 @@ func (e *Engine) exportHAR(cmd command) (any, error) {
 	out.WriteString("]}}")
 	report.Bytes, report.Digest = out.Len(), fileDigest(out.Bytes())
 	if cmd.Op == "previewHAR" {
+		if cmd.exportSink != nil {
+			_, err := cmd.exportSink.Write(out.Bytes())
+			return report, err
+		}
 		return report, nil
 	}
 	// Rebuild deterministically after the system picker. If even one byte

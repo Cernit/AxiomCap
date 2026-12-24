@@ -985,14 +985,14 @@ class WorkspaceTest {
                 val beforeIds = storedIds()
                 assertEquals(500, beforeIds.size)
 
-                val originRow = Bridge.invoke("detail", "ID" to beforeIds.last())
+                val originRow = localDetail(beforeIds.last())
                 val copy =
                     originRow
                         .getJSONObject("Request")
                         .copy()
                         .put("URL", "http://127.0.0.1:${origin.port}/items?page=501")
                 val child =
-                    Bridge.invoke("replay", "Original" to originRow, "Edit" to copy).str("ID")
+                    replayReference(originRow, copy).str("ID")
                 ui.waitUntil(5000) { Bridge.invoke("detail", "ID" to child).str("State") == "已完成" }
                 sync { app.refresh() }
                 assertSame(unchanged, app.rows.first { it.str("ID") == rows.last().str("ID") })

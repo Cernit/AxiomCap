@@ -181,7 +181,7 @@ func (p *remotePeer) configOperation(path string, raw []byte) (configView, error
 			return configView{}, errReadInvalid
 		}
 	case "/v1/config_preview":
-		if checkJSON(raw, 4096) != nil || !decodeRequest(raw, &preview, maxConfigInput) || !recordID.MatchString(preview.Expected) || preview.Domain == "" && len(raw) > maxReadInput {
+		if !decodeRequest(raw, &preview, maxConfigInput) || !recordID.MatchString(preview.Expected) || preview.Domain == "" && len(raw) > maxReadInput {
 			return configView{}, errReadInvalid
 		}
 		get.Domain = preview.Domain

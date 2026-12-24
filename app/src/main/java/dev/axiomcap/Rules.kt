@@ -98,7 +98,7 @@ internal fun NotificationSheet(app: CapApp, close: () -> Unit) {
 private fun CapApp.passUnmodified(entries: List<Json>) = work {
     val n = withContext(Dispatchers.Default) {
         entries.count { x ->
-            runCatching { Bridge.invoke("resolve", "Token" to x.str("Ticket"), "Action" to "原样放行") }.isSuccess
+            runCatching { resolveReference(x, "原样放行") }.isSuccess
         }
     }
     refresh()

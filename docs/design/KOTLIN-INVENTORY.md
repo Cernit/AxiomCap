@@ -14,6 +14,8 @@
 
 **阶段 4**　[WorkspaceSettings.kt](../../app/src/main/java/dev/axiomcap/WorkspaceSettings.kt)适配旧偏好和实际提交结果，[RemoteSettings.kt](../../app/src/main/java/dev/axiomcap/RemoteSettings.kt)显示待确认变更。目标、分组、配额和[其他六类配置](../../engine/workspace_domains.go)的校验与版本由 [Go](../../engine/workspace.go)管理。`workspaceRuntime` 生成当前模式的规则和改写，`workspaceRulePreview` 按样本判断单条规则，`plugin.catalogUpdates` 按已安装摘要判断更新。`workspaceLoad`、`workspaceDecode`、`workspacePrepare`、`workspaceDecide`、`workspaceFinish` 仅供本机调用，外部仅提供[已授权的配置操作](CORE-CONFIG.md)。
 
+**阶段 5**　[CoreMutations.kt](../../app/src/main/java/dev/axiomcap/CoreMutations.kt)从冻结记录提交目标和版本。[RemoteMutations.kt](../../app/src/main/java/dev/axiomcap/RemoteMutations.kt)展示权限、核对和审计。[Go 变更计划](../../engine/mutation_plan.go)绑定授权、参数、目标和期限。`mutationDecide`、`schemaPreview`、`sessionDeletePreview` 仅供本机使用，`replay` 已去掉外部 `Original`。手机保留系统文件选择、编辑和草稿，远端使用[短期引用与业务操作](CORE-MUTATIONS.md)。
+
 表中每行给出一个定位入口。阶段数字对应主方案，出现多个数字表示按职责分次迁移。「宿主」表示设备能力长期由 Android 实现，「界面」表示按客户端独立维护。已在 Go 完成的工作只需复用。文件大小不代表迁移工作量。
 
 ## 1. 应用、导航与运行状态
@@ -178,7 +180,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 | 入口 | 操作与现状 | 阶段 |
 | --- | --- | --- |
-| [详情与菜单](../../app/src/main/java/dev/axiomcap/Detail.kt#L442) | 按引用核对有限详情已有进程内读操作。报文版本、参数、对比、同域名筛选、标注、范围、规则草稿、脚本试跑、导出和重放仍走手机原路径 | 1、2、4、5 |
+| [详情与菜单](../../app/src/main/java/dev/axiomcap/Detail.kt#L442) | 按引用核对有限详情已有进程内读操作。报文对比、标注、导出和重放已接入 Go 校验。详情菜单、规则草稿与脚本试跑界面由手机负责 | 1、2、4、5 |
 | [批量选择](../../app/src/main/java/dev/axiomcap/SelectRecords.kt#L48) | 全选结果、移除失效项、按顺序对比、批量标色、导出。提交时复核选区，不能因隐藏项或新记录改变范围 | 2、5 |
 | [服务通知](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L75) | 打点、停止抓包、关闭防护。有等待项时回到手机确认 | 3 |
 | [磁贴](../../app/src/main/java/dev/axiomcap/CaptureShortcuts.kt#L49)和[悬浮窗](../../app/src/main/java/dev/axiomcap/FloatingControls.kt#L155) | 磁贴发起启停。悬浮窗暂停、继续、打点和返回工作区。解锁与跳转保留在 Android | 3 |

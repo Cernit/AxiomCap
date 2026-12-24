@@ -46,6 +46,7 @@ type readClient struct {
 	local        bool
 	allowStatus  bool
 	queryFields  []string
+	mutations    []string
 	detailFields []string
 	sessions     map[string]bool
 }
@@ -58,7 +59,7 @@ func (c readClient) visible(id string) bool {
 	return id != "" && c.grant != "" && (c.local || c.sessions[id])
 }
 
-var detailFields = []string{"url", "headers", "bodies", "messages", "checks", "tags"}
+var detailFields = []string{"notes", "url", "headers", "bodies", "messages", "checks", "tags"}
 
 func (c readClient) canRead(field string) bool {
 	return c.local || slices.Contains(c.detailFields, field)
@@ -83,6 +84,7 @@ func (c readClient) capabilities() readCapabilities {
 	fields, details := c.queryFields, c.detailFields
 	if c.local {
 		fields, details = queryFields, detailFields
+		ops = append(ops, "records_annotate")
 	}
 	for _, field := range []string{"messages", "checks", "tags"} {
 		if c.canRead(field) {

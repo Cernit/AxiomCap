@@ -70,11 +70,12 @@ fun AnnotationSummary(x: Json, click: () -> Unit) {
 
 @Composable
 fun AnnotationSheet(app: CapApp, x: Json, close: () -> Unit) {
-    var highlight by remember { mutableStateOf(x.str("Highlight")) }
+    val original = remember(x.str("ID")) { x }
+    var highlight by remember { mutableStateOf(original.str("Highlight")) }
     var comment by remember { mutableStateOf(x.str("Comment")) }
     var busy by remember { mutableStateOf(false) }
     val count = comment.codePointCount(0, comment.length)
-    val changed = highlight != x.str("Highlight") || comment.trim() != x.str("Comment")
+    val changed = highlight != original.str("Highlight") || comment.trim() != original.str("Comment")
     Sheet(
         "标记与备注",
         close,
@@ -83,7 +84,7 @@ fun AnnotationSheet(app: CapApp, x: Json, close: () -> Unit) {
                 busy = true
                 app.work {
                     try {
-                        app.annotate(x, highlight, comment)
+                        app.annotate(original, highlight, comment)
                         close()
                     } finally {
                         busy = false

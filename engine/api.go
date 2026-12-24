@@ -18,6 +18,10 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	ExpectedRevision                                 string
+	importPeer                                       *remotePeer
+	exportSink                                       io.Writer
+	Mutations                                        []string
 	ConfigDomains                                    []string
 	ConfigAccess                                     string
 	Device                                           captureDevice
@@ -45,7 +49,6 @@ type command struct {
 	Rev                                              int64
 	Config                                           Config
 	Edit                                             *Message
-	Original                                         *Exchange
 }
 
 type archiveMeta struct {
@@ -115,25 +118,7 @@ func decodeRead(raw []byte, q any) bool {
 }
 
 func decodeRequest(raw []byte, q any, limit int) bool {
-	if !decodeBounded(raw, q, limit) {
-		return false
-	}
-	// No remote input is nullable. encoding/json would otherwise silently
-	// turn e.g. scope:null into an unrestricted query. A literal search for
-	// the word "null" is valid, so check tokens only when needed.
-	if bytes.Contains(raw, []byte("null")) {
-		d := json.NewDecoder(bytes.NewReader(raw))
-		for {
-			token, err := d.Token()
-			if err == io.EOF {
-				break
-			}
-			if err != nil || token == nil {
-				return false
-			}
-		}
-	}
-	return true
+	return len(raw) <= limit && scanJSON(raw, 4096, true) == nil && decodeBounded(raw, q, limit)
 }
 
 func decodeBounded(raw []byte, q any, limit int) bool {
@@ -174,6 +159,16 @@ func localRead[Q, R any](raw json.RawMessage, limit int, call func(context.Conte
 
 func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	switch cmd.Op {
+	case "sessionDeletePreview":
+		return e.deleteSession(cmd.Path, cmd.Session, "", false, nil)
+	case "mutationDecide":
+		return e.decideMutation(cmd)
+	case "records_annotate":
+		var q annotationRequest
+		if !decodeRequest(cmd.Read, &q, maxMutationInput) {
+			return nil, errReadInvalid
+		}
+		return e.localReader(cmd.Path).annotateRecords(nil, q)
 	case "workspaceLoad", "workspaceDecode", "workspacePrepare", "workspaceDecide", "workspaceFinish", "workspaceRuntime", "workspaceRulePreview":
 		return e.workspaceCommand(cmd)
 	case "controlHost", "controlPreview", "controlSubmit", "controlTake", "controlBegin", "controlFinish", "controlReset":
@@ -442,7 +437,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.exportHAR(cmd)
 	case "preview":
 		return bodyPreview(cmd.Edit), nil
-	case "protoSchema":
+	case "protoSchema", "schemaPreview":
 		return e.schemas.command(cmd)
 	case "protoDecode":
 		decodeMu.Lock()
@@ -507,15 +502,9 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		}
 		return nil, errors.New("记录已移出内存")
 	case "resolve":
-		if cmd.Action != pass && cmd.Action != edit && cmd.Action != abort || (cmd.Action == edit) != (cmd.Edit != nil) {
-			return nil, errors.New("无效处置")
-		}
-		return nil, e.resolve(cmd.Token, decision{cmd.Action, cmd.Edit})
+		return nil, e.resolveLocal(cmd)
 	case "replay":
-		if cmd.Original == nil {
-			return nil, errors.New("缺少原始记录")
-		}
-		id, err := e.replay(*cmd.Original, cmd.Edit)
+		id, err := e.replayLocal(cmd)
 		return map[string]string{"ID": id}, err
 	case "meta":
 		data, err := os.ReadFile(cmd.Path)

@@ -46,30 +46,52 @@ internal class ProtoLibrary(private val app: CapApp) {
         return files
     }
 
-    fun update(action: String, id: String = "", uris: List<Uri> = emptyList()) {
+    fun update(
+        action: String,
+        id: String = "",
+        uris: List<Uri> = emptyList(),
+        expected: String = catalog.str("Revision"),
+        confirmation: Json? = null,
+        preview: ((Json) -> Unit)? = null,
+    ) {
         if (busy) return
         issue = ""
         busy = true
         app.tasks.launch {
             try {
-                catalog = withContext(Dispatchers.IO) {
-                    Bridge.invoke("protoSchema", "Path" to app.noBackupFilesDir.absolutePath, "Action" to action,
-                        "ID" to id, "Files" to if (action == "import") sources(uris) else null)
+                val result = withContext(Dispatchers.IO) {
+                    val importing = action == "import"
+                    if (importing && preview == null) checkNotNull(confirmation) { "请先预览将要导入的类型。" }
+                    Bridge.invoke(if (preview != null) "schemaPreview" else "protoSchema",
+                        "Path" to app.noBackupFilesDir.absolutePath, "Action" to action, "ID" to id,
+                        "ExpectedRevision" to if (action == "list") null else confirmation?.getString("BaseRevision") ?: expected,
+                        "Token" to confirmation?.getString("FileDigest"),
+                        "Files" to if (importing) sources(uris) else null)
                 }
+                if (preview != null) preview(result) else catalog = result
             } catch (e: Exception) {
-                issue = e.message ?: "无法更新类型库"
+                if (e.message == "revision_conflict") {
+                    issue = "文件或类型库已变化，请重新核对。"
+                    runCatching {
+                        catalog = withContext(Dispatchers.IO) {
+                            Bridge.invoke("protoSchema", "Path" to app.noBackupFilesDir.absolutePath, "Action" to "list")
+                        }
+                    }
+                } else issue = e.message ?: "无法更新类型库"
             } finally {
                 busy = false
             }
         }
     }
+
 }
 
 @Composable
 internal fun ProtoLibrarySheet(library: ProtoLibrary, close: () -> Unit) {
-    var removing by remember { mutableStateOf<Json?>(null) }
+    var removing by remember { mutableStateOf<Pair<Json, String>?>(null) }
+    var importing by remember { mutableStateOf<Pair<List<Uri>, Json>?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) library.update("import", uris = uris)
+        if (uris.isNotEmpty()) library.update("import", uris = uris) { importing = uris to it }
     }
     Sheet("Protobuf 类型库", close) {
         Note("导入后自动启用这一组类型。查看记录时，按 RPC 路径分别匹配请求和响应。类型只保存在本机。")
@@ -94,7 +116,7 @@ internal fun ProtoLibrarySheet(library: ProtoLibrary, close: () -> Unit) {
                     Link(if (active) "停用" else "启用", if (library.busy) Muted else Active) {
                         library.update("select", if (active) "" else group.str("ID"))
                     }
-                    TinyButton(Glyph.X, "移除 " + group.str("Name"), Muted, enabled = !library.busy) { removing = group }
+                    TinyButton(Glyph.X, "移除 " + group.str("Name"), Muted, enabled = !library.busy) { removing = group to library.catalog.str("Revision") }
                 }
                 DividerLine()
             }
@@ -103,9 +125,16 @@ internal fun ProtoLibrarySheet(library: ProtoLibrary, close: () -> Unit) {
         Note("同时选择主文件和它导入的 .proto 文件，合计最多 512 KiB。内置 Google 标准类型。")
         Note("也可选择一个包含依赖的 .protoset，最多 2 MiB。可用 protoc 加上 --include_imports 和 --descriptor_set_out 生成。")
     }
-    removing?.let { group ->
+    importing?.let { (uris, review) ->
+        val group = review.getJSONArray("Groups").objects().single { it.str("ID") == review.str("Active") }
+        Confirm("导入并启用类型？", "将启用「${group.str("Name")}」，包含 ${group.optInt("Messages")} 个类型、${group.optInt("Methods")} 个方法。确认时会重新读取并核对文件。",
+            "确认导入", { importing = null }) {
+            library.update("import", uris = uris, confirmation = review)
+        }
+    }
+    removing?.let { (group, version) ->
         Confirm("移除这组类型？", "将移除「${group.str("Name")}」。已采集的记录保持不变。", "移除", { removing = null }) {
-            library.update("remove", group.str("ID"))
+            library.update("remove", group.str("ID"), expected = version)
         }
     }
 }

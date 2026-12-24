@@ -54,50 +54,55 @@ func (e *Engine) annotate(session, id, highlight, comment string) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	x, ok := e.rows[id]
-	if !ok || session == "" || session != x.Session {
-		return errors.New("记录已移出内存")
-	}
-	if x.Highlight != highlight || x.Comment != comment {
-		x.Highlight, x.Comment = highlight, comment
-		e.rev++
-		x.changedAt = e.rev
-		e.rows[id] = x
-		if x.Session == e.session && e.cfg.Mode == "debug" {
-			e.writeRecordLocked(x)
-		} else {
-			e.queueChangeLocked(x)
-		}
-	}
-	return nil
+	_, err := e.annotateLocked(readClient{}, session, []recordTarget{{ID: id}}, &highlight, &comment)
+	return err
 }
 
-// Validate the entire selection while holding the same lock as eviction.
-// Never read-modify-write stale comments from a UI snapshot.
+// Legacy in-process callers preserve their old result shape. There is only
+// one writer for all annotation changes.
 func (e *Engine) markRecords(session string, ids []string, highlight string) (int, error) {
 	if session == "" || len(ids) == 0 || len(ids) > rowLimit || !validHighlight(highlight) {
 		return 0, errors.New("请检查会话、已选记录和颜色")
 	}
+	targets := make([]recordTarget, len(ids))
+	for i, id := range ids {
+		targets[i].ID = id
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, id := range ids {
-		if x, ok := e.rows[id]; !ok || x.Session != session {
-			return 0, errors.New("部分记录已移出内存，未更改任何标记")
+	return e.annotateLocked(readClient{}, session, targets, &highlight, nil)
+}
+
+// Check the entire selection under the same lock as eviction. A missing
+// field means preserve, an explicit empty string means clear.
+func (e *Engine) annotateLocked(c readClient, session string, targets []recordTarget, highlight, comment *string) (int, error) {
+	for _, target := range targets {
+		x, ok := e.rows[target.ID]
+		if !ok || session == "" || x.Session != session {
+			return 0, errReadMissing
+		}
+		if c.e != nil && target.Revision != c.rowRevision(session, x.ID, x.changedAt) {
+			return 0, errReadRevision
 		}
 	}
 	changed := 0
-	for _, id := range ids {
-		x := e.rows[id]
-		if x.Highlight == highlight {
+	for _, target := range targets {
+		x := e.rows[target.ID]
+		if (highlight == nil || x.Highlight == *highlight) && (comment == nil || x.Comment == *comment) {
 			continue
 		}
 		if changed == 0 {
 			e.rev++
 		}
 		changed++
-		x.Highlight = highlight
+		if highlight != nil {
+			x.Highlight = *highlight
+		}
+		if comment != nil {
+			x.Comment = *comment
+		}
 		x.changedAt = e.rev
-		e.rows[id] = x
+		e.rows[x.ID] = x
 		if x.Session == e.session && e.cfg.Mode == "debug" {
 			e.writeRecordLocked(x)
 		} else {

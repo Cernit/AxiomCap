@@ -222,6 +222,9 @@ func (p *remotePeer) submitControl(action string, q controlRequest) (controlResu
 	if p.revoked() {
 		return controlResult{}, errUnauthorized
 	}
+	if p.mutations[q.ID] != nil {
+		return controlResult{}, errReadRevision
+	}
 	if prev := p.jobs[q.ID]; prev != nil {
 		if prev.request != q || prev.plan.Action != action {
 			return controlResult{}, errReadRevision
@@ -251,8 +254,8 @@ func (p *remotePeer) submitControl(action string, q controlRequest) (controlResu
 	return job.result, nil
 }
 
-func (p *remotePeer) operation(id string) (controlResult, error) {
-	if len(p.info.Controls) == 0 {
+func (p *remotePeer) operation(id string) (any, error) {
+	if len(p.info.Controls) == 0 && len(p.info.Mutations) == 0 {
 		return controlResult{}, errReadForbidden
 	}
 	if !operationID.MatchString(id) {
@@ -261,6 +264,13 @@ func (p *remotePeer) operation(id string) (controlResult, error) {
 	e := p.reader.e
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if p.revoked() {
+		return nil, errUnauthorized
+	}
+	p.expireMutationLocked()
+	if job := p.mutations[id]; job != nil {
+		return job.result, nil
+	}
 	if job := p.jobs[id]; job != nil {
 		return job.result, nil
 	}
@@ -279,6 +289,10 @@ func (p *remotePeer) revokeControl() {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	p.expireMutationLocked()
+	if job := p.proposal; job != nil && job.result.State != "executing" {
+		p.finishMutationLocked(job, "failed", errUnauthorized)
+	}
 	if job := e.control.active; job != nil && job.peer == p && !job.executing {
 		e.finishControlLocked(job, "unauthorized")
 	}

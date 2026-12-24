@@ -91,3 +91,15 @@ func TestIndependentProtocolReplay(t *testing.T) {
 		})
 	}
 }
+
+// Protocol fixtures can construct a parent without going through a socket.
+// Install it in the test engine; exercise the same reference-only entry as JNI.
+func (e *Engine) replay(parent Exchange, m *Message) (string, error) {
+	e.mu.Lock()
+	if _, ok := e.rows[parent.ID]; !ok {
+		e.putLocked(parent)
+	}
+	row := e.rows[parent.ID]
+	e.mu.Unlock()
+	return e.replayLocal(command{Session: parent.Session, ID: parent.ID, Rev: row.changedAt, Token: uid(), Edit: m})
+}

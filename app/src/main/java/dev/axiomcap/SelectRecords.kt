@@ -90,6 +90,7 @@ private fun RecordSelection(app: CapApp, close: () -> Unit, compare: (String, St
         }
     }
     if (marking) {
+        val targets = remember { chosen }
         var color by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
@@ -97,11 +98,10 @@ private fun RecordSelection(app: CapApp, close: () -> Unit, compare: (String, St
             if (error.isNotEmpty()) Note(error, true)
             Footer("应用标记", "取消", { marking = false }, !busy && ready && color != null) {
                 val highlight = color ?: return@Footer
-                val ids = selected
                 busy = true
                 app.work {
                     try {
-                        val count = app.markRecords(session, ids, highlight)
+                        val count = app.markRecords(session, targets, highlight)
                         app.message = if (count > 0) "已更新 $count 条记录的颜色" else "颜色没有变化"
                         marking = false
                     } catch (e: CancellationException) {

@@ -51,9 +51,10 @@ private fun buildEdit(
 fun ExchangeEditor(
     app: CapApp, x: Json, replay: Boolean, live: Boolean, initialKey: String = x.str("ID"), close: () -> Unit,
 ) {
-    val request = replay || x.str("State") == "等待请求"
+    val source = remember(x.str("ID")) { x }
+    val request = replay || source.str("State") == "等待请求"
     val focus = LocalFocusManager.current
-    val m = x.getJSONObject(if (request) "Request" else "Response")
+    val m = source.getJSONObject(if (request) "Request" else "Response")
     val id = x.str("ID")
     var draftKey by remember { mutableStateOf(initialKey) }
     val initial = remember { if (replay) app.replayDrafts[initialKey]?.edit ?: m else m }
@@ -145,19 +146,16 @@ fun ExchangeEditor(
         app.work {
             try {
                 if (replay) {
-                    app.replay(x, checkNotNull(edit))
+                    app.replay(source, checkNotNull(edit))
                     if (draftKey == id) app.replayDrafts.remove(id)
                 } else {
-                    Bridge.invoke(
-                        "resolve",
-                        "Token" to x.str("Ticket"),
-                        "Action" to action,
-                        "Edit" to edit,
-                    )
+                    withContext(Dispatchers.Default) { resolveReference(source, action, edit) }
                     close()
                     app.refresh()
                     app.message = action
                 }
+            } catch (e: IllegalStateException) {
+                error = mutationMessage(e.message.orEmpty())
             } finally {
                 submitting = false
             }

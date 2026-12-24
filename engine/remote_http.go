@@ -37,10 +37,10 @@ func remoteError(w http.ResponseWriter, err error) {
 		status = http.StatusConflict
 	case errReadBusy:
 		status = http.StatusTooManyRequests
-	case errReadDamaged:
+	case errReadDamaged, errStorage:
 		status = http.StatusUnprocessableEntity
-	case context.Canceled, context.DeadlineExceeded:
-		status, err = http.StatusRequestTimeout, errors.New("timeout")
+	case context.Canceled, context.DeadlineExceeded, errMutationTimeout:
+		status, err = http.StatusRequestTimeout, errMutationTimeout
 	default:
 		// Never return a file, socket or decoder error to a remote caller.
 		status, err = http.StatusInternalServerError, errors.New("internal_error")
@@ -103,6 +103,18 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	limit := int64(maxReadInput)
 	if authErr == nil && peer != nil && peer.info.ConfigAccess == "edit" && len(peer.info.ConfigDomains) > 0 && r.URL.Path == "/v1/config_preview" {
 		limit = maxConfigInput
+	}
+	if authErr == nil && peer != nil {
+		switch r.URL.Path {
+		case "/v1/records_annotate", "/v1/session_export":
+			if peer.permits(strings.TrimPrefix(r.URL.Path, "/v1/")) {
+				limit = maxMutationInput
+			}
+		case "/v1/files_stage":
+			if peer.canUpload() {
+				limit = maxChunkInput
+			}
+		}
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
@@ -180,6 +192,15 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 		}
 		if len(p.info.Controls) > 0 {
 			caps.Operations = append(caps.Operations, p.info.Controls...)
+		}
+		caps.Operations = append(caps.Operations, p.info.Mutations...)
+		if p.canUpload() {
+			caps.Operations = append(caps.Operations, "files_stage")
+		}
+		if p.permits("session_export") {
+			caps.Operations = append(caps.Operations, "files_read")
+		}
+		if len(p.info.Controls) > 0 || len(p.info.Mutations) > 0 {
 			caps.Operations = append(caps.Operations, "operations_get")
 		}
 		c.e.mu.Lock()
@@ -216,6 +237,54 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 		return p.submitControl("capture_mark", q)
 	case "/v1/sessions_list":
 		return callRead(ctx, raw, c.listSessions)
+	case "/v1/files_stage":
+		if !p.canUpload() {
+			return nil, errReadForbidden
+		}
+		q := stageChunk{Offset: -1} // offset is required even for the first chunk
+		if !decodeRequest(raw, &q, maxChunkInput) || q.Offset < 0 {
+			return nil, errReadInvalid
+		}
+		return p.stage(q)
+	case "/v1/files_read":
+		q := readChunk{Offset: -1}
+		if !decodeRead(raw, &q) || q.Offset < 0 {
+			return nil, errReadInvalid
+		}
+		return p.download(q)
+	case "/v1/schema_list":
+		if !decodeRead(raw, &struct{}{}) {
+			return nil, errReadInvalid
+		}
+		return p.listSchemas()
+	case "/v1/schema_import":
+		return callRead(ctx, raw, p.requestSchemaImport)
+	case "/v1/schema_select", "/v1/schema_remove":
+		var q schemaTarget
+		if !decodeRead(raw, &q) || q.Group == nil {
+			return nil, errReadInvalid
+		}
+		return p.requestSchema(ctx, strings.TrimPrefix(path, "/v1/"), q.schemaRequest, *q.Group, nil)
+	case "/v1/pending_resolve":
+		return callRead(ctx, raw, p.requestResolve)
+	case "/v1/records_replay":
+		return callRead(ctx, raw, p.requestReplay)
+	case "/v1/session_delete":
+		return callRead(ctx, raw, p.requestDelete)
+	case "/v1/session_import":
+		return callRead(ctx, raw, p.requestImport)
+	case "/v1/session_export":
+		var q exportRequest
+		if !decodeRequest(raw, &q, maxMutationInput) {
+			return nil, errReadInvalid
+		}
+		return p.requestExport(ctx, q)
+	case "/v1/records_annotate":
+		var q annotationRequest
+		if !decodeRequest(raw, &q, maxMutationInput) {
+			return nil, errReadInvalid
+		}
+		return c.annotateRecords(p, q)
 	case "/v1/records_list":
 		return callRead(ctx, raw, c.listRecords)
 	case "/v1/records_messages":
@@ -244,7 +313,7 @@ func serveRemoteWeb(w http.ResponseWriter, path string) {
 		path, mimeType = "/index.html", "text/html"
 	case "/app.css":
 		mimeType = "text/css"
-	case "/app.js", "/capture.js", "/config.js", "/messages.js", "/extensions.js":
+	case "/app.js", "/capture.js", "/config.js", "/messages.js", "/extensions.js", "/mutations.js":
 		mimeType = "text/javascript"
 	default:
 		remoteError(w, errReadMissing)

@@ -33,6 +33,7 @@ type remoteControl struct {
 }
 
 type remoteServer struct {
+	schemaRoot string
 	e          *Engine
 	root, host string
 	window     string
@@ -46,39 +47,46 @@ type remoteServer struct {
 }
 
 type remotePeer struct {
-	profile string
+	schemaRoot string
+	files      transferPool
+	profile    string
 	// Protected by Engine.mu. Starting a new session grants control, never record access.
-	started map[string]bool
-	jobs    map[string]*captureJob
-	change  *configChange
-	info    peerInfo
-	token   string
-	reader  readClient
-	ctx     context.Context
-	cancel  context.CancelFunc
+	started   map[string]bool
+	jobs      map[string]*captureJob
+	mutations map[string]*mutationJob
+	proposal  *mutationJob
+	change    *configChange
+	info      peerInfo
+	token     string
+	reader    readClient
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
 // JNI receives a request id and a visual check code, never the bearer token.
 type peerInfo struct {
-	ConfigDomains []string      `json:"configDomains,omitempty"`
-	ConfigAccess  string        `json:"configAccess,omitempty"`
-	Change        *configChange `json:"change,omitempty"`
-	Controls      []string      `json:"controls,omitempty"`
-	ID            string        `json:"id"`
-	Client        string        `json:"client"`
-	Code          string        `json:"code"`
-	ExpiresMs     int64         `json:"expiresMs"`
-	Sessions      []string      `json:"sessions,omitempty"`
-	AllowStatus   bool          `json:"allowStatus"`
-	QueryFields   []string      `json:"queryFields,omitempty"`
-	DetailFields  []string      `json:"detailFields,omitempty"`
+	Review        *mutationReview `json:"review,omitempty"`
+	Mutations     []string        `json:"mutations,omitempty"`
+	ConfigDomains []string        `json:"configDomains,omitempty"`
+	ConfigAccess  string          `json:"configAccess,omitempty"`
+	Change        *configChange   `json:"change,omitempty"`
+	Controls      []string        `json:"controls,omitempty"`
+	ID            string          `json:"id"`
+	Client        string          `json:"client"`
+	Code          string          `json:"code"`
+	ExpiresMs     int64           `json:"expiresMs"`
+	Sessions      []string        `json:"sessions,omitempty"`
+	AllowStatus   bool            `json:"allowStatus"`
+	QueryFields   []string        `json:"queryFields,omitempty"`
+	DetailFields  []string        `json:"detailFields,omitempty"`
 }
 
 type remoteStatus struct {
-	Window    string     `json:"window"`
-	Port      int        `json:"port"`
-	ExpiresMs int64      `json:"expiresMs"`
-	Peers     []peerInfo `json:"peers"`
+	Audit     []mutationAudit `json:"audit,omitempty"`
+	Window    string          `json:"window"`
+	Port      int             `json:"port"`
+	ExpiresMs int64           `json:"expiresMs"`
+	Peers     []peerInfo      `json:"peers"`
 }
 
 type remoteConnKey struct{}
@@ -97,6 +105,9 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 		if s == nil {
 			var err error
 			s, err = e.startRemoteLocked(cmd.Path)
+			if s != nil {
+				s.schemaRoot = cmd.Out
+			}
 			if err != nil {
 				return remoteStatus{}, err
 			}
@@ -120,7 +131,7 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 			s.revokeLocked(p)
 		} else {
 			start := slices.Contains(cmd.Controls, "capture_start")
-			if p.reader.grant != "" || len(cmd.IDs) == 0 && !start && cmd.ConfigAccess == "" || len(cmd.IDs) > remoteSessions ||
+			if p.reader.grant != "" || len(cmd.IDs) == 0 && !start && cmd.ConfigAccess == "" && len(cmd.Mutations) == 0 || len(cmd.IDs) > remoteSessions ||
 				len(cmd.ConfigDomains) > 0 && cmd.ConfigAccess == "" || !validGrant(cmd.ConfigDomains, configDomains) ||
 				cmd.ConfigAccess != "" && cmd.ConfigAccess != "read" && cmd.ConfigAccess != "edit" ||
 				len(cmd.IDs) == 0 && !start && len(cmd.Controls) > 0 ||
@@ -136,9 +147,15 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 				}
 				allowed[id] = true
 			}
+			if !validMutationGrant(cmd) {
+				return remoteStatus{}, errReadInvalid
+			}
 			if !validGrant(cmd.QueryFields, queryFields) || !validGrant(cmd.DetailFields, detailFields) {
 				return remoteStatus{}, errReadInvalid
 			}
+			p.schemaRoot = s.schemaRoot
+			p.info.Mutations = slices.Clone(cmd.Mutations)
+			p.mutations = make(map[string]*mutationJob)
 			p.info.ConfigDomains = slices.Clone(cmd.ConfigDomains)
 			p.info.ConfigAccess = cmd.ConfigAccess
 			p.info.Controls = slices.Clone(cmd.Controls)
@@ -151,24 +168,34 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 			p.info.AllowStatus = cmd.Action == "capture_status"
 			p.info.ExpiresMs = s.expires.UnixMilli()
 			p.reader = readClient{e: e, root: s.root, grant: uid(), sessions: allowed, allowStatus: p.info.AllowStatus,
-				queryFields: slices.Clone(p.info.QueryFields), detailFields: slices.Clone(p.info.DetailFields)}
+				mutations: p.info.Mutations, queryFields: slices.Clone(p.info.QueryFields), detailFields: slices.Clone(p.info.DetailFields)}
 		}
 	}
-	if s == nil {
-		return remoteStatus{}, nil
-	}
-	status := remoteStatus{Window: s.window, Port: s.port, ExpiresMs: s.expires.UnixMilli()}
-	for _, role := range []string{"web", "mcp"} {
-		if p := s.peerLocked(role); p != nil {
-			info := p.info
-			if info.ConfigAccess == "edit" {
-				e.mu.Lock()
-				info.Change = p.changeLocked()
-				e.mu.Unlock()
+	var status remoteStatus
+	if s != nil {
+		status.Window, status.Port, status.ExpiresMs = s.window, s.port, s.expires.UnixMilli()
+		for _, role := range []string{"web", "mcp"} {
+			if p := s.peerLocked(role); p != nil {
+				info := p.info
+				if len(info.Mutations) > 0 {
+					e.mu.Lock()
+					info.Review = p.reviewLocked()
+					e.mu.Unlock()
+				}
+				if info.ConfigAccess == "edit" {
+					e.mu.Lock()
+					info.Change = p.changeLocked()
+					e.mu.Unlock()
+				}
+				status.Peers = append(status.Peers, info)
 			}
-			status.Peers = append(status.Peers, info)
 		}
 	}
+	// A phone user can inspect recent outcomes without reopening a listener.
+	// Include expirations discovered while refreshing the peer list above.
+	e.mu.Lock()
+	status.Audit = slices.Clone(e.mutationLog)
+	e.mu.Unlock()
 	return status, nil
 }
 

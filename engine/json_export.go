@@ -56,6 +56,10 @@ func (e *Engine) exportJSON(cmd command) (any, error) {
 	}
 	report.Bytes, report.Digest = len(data), fileDigest(data)
 	if cmd.Op == "previewJSON" {
+		if cmd.exportSink != nil {
+			_, err := cmd.exportSink.Write(data)
+			return report, err
+		}
 		return report, nil
 	}
 	if o.Digest != report.Digest {

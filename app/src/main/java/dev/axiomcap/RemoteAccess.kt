@@ -29,6 +29,7 @@ private val queryPermissions = linkedMapOf(
 )
 
 private val detailPermissions = linkedMapOf(
+    "notes" to "标记颜色和备注原文",
     "url" to "完整网址和查询参数",
     "headers" to "头、尾部字段和 Cookie",
     "bodies" to "正文预览、表单和原始字节",
@@ -41,13 +42,14 @@ internal data class RemotePeer(
     val id: String, val client: String, val code: String, val expiresMs: Long,
     val sessions: Set<String>, val allowStatus: Boolean, val queryFields: Set<String>, val detailFields: Set<String>,
     val controls: Set<String>, val configAccess: String = "", val change: Json? = null, val configDomains: Set<String> = emptySet(),
+    val mutations: Set<String> = emptySet(), val review: Json? = null,
 ) {
     val title get() = if (client == "web") "电脑网页" else "AI · MCP"
-    val pending get() = sessions.isEmpty() && controls.isEmpty() && configAccess.isEmpty()
+    val pending get() = sessions.isEmpty() && controls.isEmpty() && configAccess.isEmpty() && mutations.isEmpty()
 }
 
 internal data class RemoteState(val port: Int = 0, val expiresMs: Long = 0, val peers: List<RemotePeer> = emptyList(),
-    val window: String = "")
+    val window: String = "", val audit: List<Json> = emptyList())
 
 // This state only drives the local controls. Neither pairing nor reading
 // depends on the lifetime or refresh interval of the Activity.
@@ -75,18 +77,20 @@ internal class RemoteAccess(private val app: CapApp) {
     }
     fun revoke(peer: RemotePeer) = change("remoteRevoke", peer.id)
     fun approve(peer: RemotePeer, ids: Set<String>, status: Boolean, fields: Set<String>, details: Set<String>,
-        controls: Set<String>, profile: String, configAccess: String = "", configDomains: Set<String> = emptySet()) =
-        change("remoteApprove", peer.id, ids, status, fields, details, controls, profile, configAccess, configDomains)
+        controls: Set<String>, profile: String, configAccess: String = "", configDomains: Set<String> = emptySet(),
+        mutations: Set<String> = emptySet()) =
+        change("remoteApprove", peer.id, ids, status, fields, details, controls, profile, configAccess, configDomains, mutations)
 
     private fun change(op: String, id: String = "", ids: Set<String> = emptySet(),
         status: Boolean = false, fields: Set<String> = emptySet(), details: Set<String> = emptySet(),
-        controls: Set<String> = emptySet(), profile: String = "", configAccess: String = "", configDomains: Set<String> = emptySet()) {
+        controls: Set<String> = emptySet(), profile: String = "", configAccess: String = "", configDomains: Set<String> = emptySet(),
+        mutations: Set<String> = emptySet()) {
         if (busy) return
         busy = true
         issue = ""
         app.tasks.launch {
             try {
-                update(op, id, ids, status, fields, details, controls, profile, configAccess, configDomains)
+                update(op, id, ids, status, fields, details, controls, profile, configAccess, configDomains, mutations)
             } finally {
                 busy = false
             }
@@ -95,22 +99,25 @@ internal class RemoteAccess(private val app: CapApp) {
 
     private suspend fun update(op: String, id: String = "", ids: Set<String> = emptySet(),
         status: Boolean = false, fields: Set<String> = emptySet(), details: Set<String> = emptySet(),
-        controls: Set<String> = emptySet(), profile: String = "", configAccess: String = "", configDomains: Set<String> = emptySet()) =
+        controls: Set<String> = emptySet(), profile: String = "", configAccess: String = "", configDomains: Set<String> = emptySet(),
+        mutations: Set<String> = emptySet()) =
         lock.withLock {
             try {
                 state = withContext(Dispatchers.IO) {
                     val result = Bridge.invoke(op, "Path" to app.recordings.root, "ID" to id, "IDs" to JSONArray(ids),
                         "Action" to if (status) "capture_status" else "", "QueryFields" to JSONArray(fields),
                         "DetailFields" to JSONArray(details), "Controls" to JSONArray(controls), "Profile" to profile,
-                        "ConfigAccess" to configAccess, "ConfigDomains" to JSONArray(configDomains))
+                        "ConfigAccess" to configAccess, "ConfigDomains" to JSONArray(configDomains),
+                        "Out" to app.noBackupFilesDir.absolutePath, "Mutations" to JSONArray(mutations))
                     val peers = result.optJSONArray("peers")?.objects().orEmpty().map {
                         RemotePeer(it.getString("id"), it.getString("client"), it.getString("code"),
                             it.getLong("expiresMs"), it.optJSONArray("sessions").strings(), it.getBoolean("allowStatus"),
                             it.optJSONArray("queryFields").strings(), it.optJSONArray("detailFields").strings(),
                             it.optJSONArray("controls").strings(), it.str("configAccess"), it.optJSONObject("change"),
-                            it.optJSONArray("configDomains").strings())
+                            it.optJSONArray("configDomains").strings(), it.optJSONArray("mutations").strings(), it.optJSONObject("review"))
                     }
-                    RemoteState(result.getInt("port"), result.getLong("expiresMs"), peers, result.str("window"))
+                    RemoteState(result.getInt("port"), result.getLong("expiresMs"), peers, result.str("window"),
+                        result.optJSONArray("audit")?.objects().orEmpty())
                 }
                 standby.update(state, opening = op == "remoteStart")
             } catch (e: IllegalStateException) {
@@ -163,6 +170,12 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
         key(request.id) { ApproveRemote(app, request, options) { choosing = "" } }
         return
     }
+    var confirming by remember { mutableStateOf("") }
+    val applicant = state.peers.find { it.review?.str("confirmationId") == confirming }
+    if (applicant != null) {
+        key(confirming) { ReviewMutation(app, applicant, requireNotNull(applicant.review)) { confirming = "" } }
+        return
+    }
     var reviewing by remember { mutableStateOf("") }
     val editor = state.peers.find { it.change?.str("confirmationId") == reviewing && it.change.str("state") == "pending" }
     if (editor != null) {
@@ -181,7 +194,7 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
             if (port == 0) {
                 StandbySettings(app)
                 Section("ADB 测试连接", "已关闭")
-                Note("仅在可信电脑上使用。开启后，电脑网页和 AI 可分别申请读取指定会话。采集控制和配置需额外授权，默认关闭。每次申请都需要在手机核对。")
+                Note("仅在可信电脑上使用。开启后，电脑网页和 AI 可分别申请读取指定会话。采集控制、配置和变更需额外授权，默认关闭。每次申请都需要在手机核对。")
                 Note("仅监听本机回环地址。保活关闭时，退出工作区后仅在进程存活期间可连接，开始抓包需回到工作区。停止抓包不会撤销授权，关闭远程也不会停止抓包。")
             } else {
                 Section("连接电脑", "${stamp(state.expiresMs)} 自动关闭")
@@ -198,8 +211,17 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
                         }
                         Act("拒绝${p.title}请求", Modifier.gutter(), Style.Text, !remote.busy) { remote.revoke(p) }
                     } else {
-                        Section(p.title, if (p.controls.isNotEmpty()) "可控制采集" else if (p.allowStatus) "含采集状态" else if (p.configAccess.isNotEmpty()) "含抓包设置" else "只读记录") {
+                        Section(p.title, if (p.mutations.isNotEmpty()) "含变更权限" else if (p.controls.isNotEmpty()) "可控制采集" else if (p.allowStatus) "含采集状态" else if (p.configAccess.isNotEmpty()) "含抓包设置" else "只读记录") {
                             Link("撤销", Danger) { remote.revoke(p) }
+                        }
+                        if (p.mutations.isNotEmpty()) {
+                            Note(p.mutations.mapNotNull { mutationLabels[it] }.joinToString("、"), true)
+                            p.review?.let { review ->
+                                Setting("核对变更申请", value = stamp(review.getLong("expiresMs")) + " 前确认",
+                                    subtitle = mutationLabels[review.str("action")].orEmpty(), valueColor = Active) {
+                                    confirming = review.getString("confirmationId")
+                                }
+                            }
                         }
                         if (p.configAccess.isNotEmpty()) {
                             Note(if (p.configAccess == "edit") "可查看下次抓包设置并申请修改，每次保存须在手机确认。" else "可查看下次抓包设置。")
@@ -224,6 +246,7 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
                 Note("若网页刷新或 MCP 重启，请先撤销原授权再配对。退出本页不会关闭远程。")
                 StandbySettings(app)
             }
+            MutationHistory(state.audit)
         }
     }
 }
@@ -239,20 +262,25 @@ private fun ApproveRemote(app: CapApp, peer: RemotePeer, options: Map<String, St
     var details by remember { mutableStateOf(emptySet<String>()) }
     var configAccess by remember { mutableStateOf("") }
     var configDomains by remember { mutableStateOf(emptySet<String>()) }
+    var mutations by remember { mutableStateOf(emptySet<String>()) }
     var controlOpen by remember { mutableStateOf(false) }
     var controls by remember { mutableStateOf(emptySet<String>()) }
     val profile = if (status && controlOpen || "capture_start" in controls) app.capture.savedProfile() else ""
     var approvedProfile by remember { mutableStateOf("") }
     val ids = selected.intersect(options.keys)
     val starting = "capture_start" in controls
-    val valid = if (starting) profile.isNotBlank() && profile == approvedProfile
-        else if (controls.isEmpty()) ids.isNotEmpty() || configAccess.isNotEmpty() else app.debug && app.session in ids
+    val mutationIssue = mutationGrantIssue(mutations, details, ids, app)
+    val valid = mutationIssue == null && when {
+        starting -> profile.isNotBlank() && profile == approvedProfile
+        controls.isEmpty() -> ids.isNotEmpty() || configAccess.isNotEmpty() || mutations.isNotEmpty()
+        else -> app.debug && app.session in ids
+    }
     Page(peer.title, back, footer = {
         FooterRow {
             Act("拒绝", Modifier.weight(1f), Style.Alt, !remote.busy) { remote.revoke(peer) }
-            Act(if (configAccess.isNotEmpty()) "确认所选授权" else if (controls.isEmpty()) "授权 ${ids.size} 个会话" else "授权 ${controls.size} 项控制",
+            Act(if (configAccess.isNotEmpty() || mutations.isNotEmpty()) "确认所选授权" else if (controls.isEmpty()) "授权 ${ids.size} 个会话" else "授权 ${controls.size} 项控制",
                 Modifier.weight(2f), enabled = !remote.busy && valid) {
-                remote.approve(peer, ids, status, fields, details, controls, if (starting) approvedProfile else "", configAccess, configDomains)
+                remote.approve(peer, ids, status, fields, details, controls, if (starting) approvedProfile else "", configAccess, configDomains, mutations)
             }
         }
     }) {
@@ -335,8 +363,9 @@ private fun ApproveRemote(app: CapApp, peer: RemotePeer, options: Map<String, St
                         })
                     }
                 }
+                MutationPermissions(mutations, mutationIssue) { mutations = it }
                 Section("选择会话", "最多 16 个")
-                if (options.isEmpty()) Note("暂无可读会话。单独授权抓包设置或开始抓包时无需选择会话。")
+                if (options.isEmpty()) Note("暂无可读会话。单独授权设置、开始抓包、导入或类型库时无需选择会话。")
                 if (remote.issue.isNotEmpty()) Note(remote.issue, true)
             }
             items(options.keys.toList(), key = { it }) { id ->

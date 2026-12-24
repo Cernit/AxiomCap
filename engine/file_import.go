@@ -20,6 +20,7 @@ type importConfirmation struct {
 }
 
 type importReport struct {
+	EvictedSessions []string `json:",omitempty"`
 	importConfirmation
 	Session                                          string
 	Bytes, Count, Partial, Hosts, Failures, Comments int
@@ -50,10 +51,50 @@ func (r *importReport) readFile(cmd command, format string, limit int) ([]byte, 
 	return bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), nil
 }
 
-// Both importers prepare fresh offline rows before entering the lock. Simulate
-// trimLocked in the same order, pinning the confirmation to the exact victims
-// and their revisions. Never publish a partial session or evict a waiting row.
-func (e *Engine) applyImport(root string, r *importReport, rows []Exchange, marks []moment, write bool, expected importConfirmation) error {
+type evictionPlan struct {
+	count    int
+	sessions []string
+	digest   string
+}
+
+// Simulate trimLocked in order, skipping waiting requests. Both imports
+// and new replay children must account for every affected session and row.
+func (e *Engine) evictionsLocked(extraRows, extraBytes int, peer *remotePeer) (evictionPlan, error) {
+	var plan evictionPlan
+	used, count := e.used+extraBytes, len(e.order)+extraRows
+	if used <= byteLimit && count <= rowLimit {
+		return plan, nil
+	}
+	seen := make(map[string]bool)
+	var rows strings.Builder
+	for _, id := range e.order {
+		x := e.rows[id]
+		if x.Ticket != "" {
+			continue
+		}
+		if peer != nil && !peer.reader.visible(x.Session) {
+			return evictionPlan{}, errReadForbidden
+		}
+		if !seen[x.Session] {
+			plan.sessions = append(plan.sessions, x.Session)
+			seen[x.Session] = true
+		}
+		count--
+		used -= x.weight()
+		plan.count++
+		rows.WriteString(strconv.Quote(x.Session))
+		rows.WriteString(strconv.Quote(id))
+		rows.WriteString(strconv.FormatInt(x.changedAt, 10))
+		if count <= rowLimit && used <= byteLimit {
+			plan.digest = fileDigest([]byte(rows.String()))
+			return plan, nil
+		}
+	}
+	return evictionPlan{}, errReadBusy
+}
+
+// Both importers prepare fresh offline rows before entering the lock.
+func (e *Engine) applyImport(root string, r *importReport, rows []Exchange, marks []moment, write bool, expected importConfirmation, peer *remotePeer) error {
 	weight := 0
 	for i := range rows {
 		weight += rows[i].weight()
@@ -63,29 +104,24 @@ func (e *Engine) applyImport(root string, r *importReport, rows []Exchange, mark
 	}
 	r.Count = len(rows)
 	validate := func() error {
-		used, count := e.used+weight, len(e.order)+len(rows)
-		var evicted strings.Builder
-		for _, id := range e.order {
-			if count <= rowLimit && used <= byteLimit {
-				break
-			}
-			x := e.rows[id]
-			if x.Ticket != "" {
-				continue
-			}
-			used -= x.weight()
-			count--
-			r.Evictions++
-			evicted.WriteString(strconv.Quote(id))
-			evicted.WriteString(strconv.FormatInt(x.changedAt, 10))
+		if peer != nil && peer.revoked() {
+			return errUnauthorized
 		}
-		if count > rowLimit || used > byteLimit {
-			return errors.New("等待中的断点占用内存，请先处理后再导入")
+		impact, err := e.evictionsLocked(len(rows), weight, peer)
+		if err != nil {
+			if peer == nil && err == errReadBusy {
+				return errors.New("等待中的断点占用内存，请先处理后再导入")
+			}
+			return err
 		}
-		if r.Evictions > 0 {
-			r.Digest = fileDigest([]byte(r.Digest + evicted.String()))
+		r.Evictions, r.EvictedSessions = impact.count, impact.sessions
+		if impact.count != 0 {
+			r.Digest = fileDigest([]byte(r.Digest + impact.digest))
 		}
 		if write && expected != r.importConfirmation {
+			if peer != nil {
+				return errReadRevision
+			}
 			return errors.New("文件或将被移出的记录已变化，请重新预览")
 		}
 		return nil

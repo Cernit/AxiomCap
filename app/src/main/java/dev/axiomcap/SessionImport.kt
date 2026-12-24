@@ -101,7 +101,10 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
     Sheet("导入记录", close, previewHeight = 645.dp, footer = {
         if (issue.isNotEmpty()) Note(issue, true)
         val evictions = report?.optInt("Evictions") ?: 0
-        if (evictions > 0) Note("将从内存移出较早的 $evictions 条记录。已保存的记录仍可从「历史」打开。", true)
+        if (evictions > 0) {
+            val affected = report?.optJSONArray("EvictedSessions").strings().joinToString("、") { it.take(8) }
+            Note("将从内存移出较早的 $evictions 条记录。涉及会话 $affected。已保存的记录仍可从「历史」打开。", true)
+        }
         if (report == null) {
             Footer(if (busy) "正在预览…" else "重新预览", "取消", close, !busy) { inspect(file) }
         } else {

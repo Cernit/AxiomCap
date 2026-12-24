@@ -31,7 +31,7 @@ const captureControls = (() => {
       s.capturePaused ? "采集已暂停" : "采集中";
     text("capture", state + (s.switching ? " · 正在切换" : "") + (s.restoreFailed ? " · 防护未恢复" : "") +
       (s.standby ? " · 远程待命中" : ""));
-    $("capturePanel").hidden = !allowed.includes("operations_get");
+    $("capturePanel").hidden = !actions.some(action => allowed.includes(action));
     const live = s.mode === "debug" && s.running && !!s.sessionId;
     const canStart = allowed.includes("capture_start") && s.mode === "off";
     const background = s.standby && s.startRequiresWorkspace === false;

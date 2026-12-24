@@ -2,7 +2,7 @@
 
 [重构总方案](CORE-REFACTOR.md) · [Kotlin 职责清单](KOTLIN-INVENTORY.md) · [性能与模块边界](CORE-PERFORMANCE.md) · [验证记录与验收矩阵](CORE-VALIDATION.md)
 
-**状态**　2026-12-23，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对、受限读取和单独授权的采集控制。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。阶段 3 已接入[采集控制与操作查询](CORE-CONTROL.md)。阶段 3.1 已接入[可选独立待命](CORE-STANDBY.md)。阶段 4 已接入[跨端配置](CORE-CONFIG.md)。局域网暂未开放。
+**状态**　2026-12-24，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对、受限读取和单独授权的采集控制。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。阶段 3 已接入[采集控制与操作查询](CORE-CONTROL.md)。阶段 3.1 已接入[可选独立待命](CORE-STANDBY.md)。阶段 4 已接入[跨端配置](CORE-CONFIG.md)。阶段 5 已接入[记录与文件操作](CORE-MUTATIONS.md)。局域网暂未开放。
 
 ## 1. 产品边界
 
@@ -61,7 +61,7 @@
 
 ## 3. 面向网页和 AI 的业务操作
 
-**当前回环接口以[测试契约](remote-v1.yaml)为准，后续阶段仍为提案。** 用 [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.1.html) 描述稳定的 `operationId`、输入、输出和错误，并为每一项记录副作用、授权、设备条件和重试语义。JNI、HTTP 和 MCP 复用 Go 业务判断，允许各自传输格式不同。协议版本建议从 `/v1` 开始，不兼容变更需要新版本。客户端先查询能力，忽略可选的新字段，遇到未知动作或权限默认停用。
+**当前回环接口以[测试契约](remote-v1.yaml)为准，局域网与事件推送仍为提案。** 用 [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.1.html) 描述稳定的 `operationId`、输入、输出和错误，并为每一项记录副作用、授权、设备条件和重试语义。JNI、HTTP 和 MCP 复用 Go 业务判断，允许各自传输格式不同。协议版本建议从 `/v1` 开始，不兼容变更需要新版本。客户端先查询能力，忽略可选的新字段，遇到未知动作或权限默认停用。
 
 | 阶段 | 代表操作 | 语义及限制 |
 | --- | --- | --- |
@@ -72,7 +72,9 @@
 | 3 | `capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop`、`operations_get` | 使用手机已批准的配置。切换返回操作 ID 和实际状态，按会话复核目标 |
 | 4A | `config_get`、`config_preview`、`config_apply` | 目标应用、常用分组和记录配额。查看与申请修改分开授权，每次保存需要在手机确认。已保存版本与启动版本分别返回 |
 | 4B | 同一组操作，通过 `configDomains` 发现额外授权 | 后端、HTTPS、持久规则、分析条件、脚本与改写顺序、订阅源按域提交。脚本新增或修改后须另行启用，插件安装和授权须在手机独立确认 |
-| 5 | `records_annotate`、`session_export`、`session_import`、`session_delete`、`pending_resolve`、`records_replay` | 标注、文件、删除、断点和重放分别授权。敏感操作需预览、确认，提交前再次核对权限和目标 |
+| 5 | `records_annotate`、`files_stage`、`files_read`、`session_export`、`session_import`、`session_delete` | 工作集标注按行校验并原子更新。文件引用按授权隔离，导入、导出、删除逐次由手机确认 |
+| 5 | `schema_list`、`schema_import`、`schema_select`、`schema_remove` | Protobuf 目录读取与变更分开授权，按版本申请导入、启停或移除 |
+| 5 | `pending_resolve`、`records_replay` | 只接受可核对的当前来源，复核原期限和请求版本。断线后只查 `operations_get`，见[输入输出样例](remote-v1-mutations.json) |
 
 完整覆盖以[功能清单](KOTLIN-INVENTORY.md)为起点，另登记详情菜单、通知、批量操作与[动态插件贡献](../plugins.md)。每个任务标明已开放、需本机继续、纯界面或待实现。待实现项仍算缺口。插件安装、更新、停用、授权变化时刷新能力和标签结果。新增任务应同时提交契约样例与越权测试，避免用任意 `Op` 加任意 JSON 的单一工具绕开约束。
 

@@ -261,8 +261,22 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             ExportSheet(app, id, startHar = session?.source != JSON_SOURCE &&
                 session?.rows?.all(Json::http) != false) { want = "" }
         }
-        "删除" -> Confirm("删除会话？", "将删除本次会话的全部记录、正文和标记，无法撤销。", "删除", { want = "" }) {
-            app.remove(id)
+        "删除" -> {
+            var preview by remember(id) { mutableStateOf<Json?>(null) }
+            LaunchedEffect(id) {
+                try {
+                    preview = app.recordings.read("sessionDeletePreview", id)
+                } catch (e: IllegalStateException) {
+                    app.message = mutationMessage(e.message.orEmpty())
+                    want = ""
+                }
+            }
+            preview?.let { target ->
+                val counts = "工作集 ${target.optInt("workingSetCount")} 条，存档 ${target.optInt("historyCount")} 条。"
+                Confirm("删除会话？", counts + "将删除本次会话的全部记录、正文和标记，无法撤销。", "删除", { want = "" }) {
+                    app.remove(id, target.getString("revision"))
+                }
+            }
         }
     }
 }

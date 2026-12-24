@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: AxiomCap 回环测试接口
-  version: 1.8.0
-  description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 JSON 对象，请求体最多 4096 字节。指定已授权新增配置域的 config_preview 最多 256 KiB。
+  version: 1.9.0
+  description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 UTF-8 JSON 对象，拒绝重复键、未知参数和 null。默认请求体最多 4096 字节。授权后的 records_annotate 和 session_export 最多 64 KiB，files_stage 最多 257 KiB，指定已授权新增配置域的 config_preview 最多 256 KiB。
 security:
   - grant: []
 paths:
@@ -68,8 +68,8 @@ paths:
                   detailFields:
                     type: array
                     uniqueItems: true
-                    description: 单独授权原文与差异。url 对应完整网址与查询，headers 包括 Cookie 和尾部字段，bodies 包括表单和原始字节。messages、checks、tags 分别允许读取消息预览、已有检查与运行标签插件读取结果。默认空数组。
-                    items: {type: string, enum: [url, headers, bodies, messages, checks, tags]}
+                    description: 单独授权原文与差异。notes 允许读取色标和备注，url 对应完整网址与查询，headers 包括 Cookie 和尾部字段，bodies 包括表单和原始字节。messages、checks、tags 分别允许读取消息预览、已有检查与运行标签插件读取结果。默认空数组。
+                    items: {type: string, enum: [url, headers, bodies, messages, checks, tags, notes]}
         default: {$ref: '#/components/responses/Failure'}
   /v1/capture_status:
     post:
@@ -236,7 +236,178 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/OperationKey'}
       responses:
-        '200': {$ref: '#/components/responses/Control'}
+        '200':
+          description: 只查询本次授权的操作。结果未知或找不到操作时禁止自动重试。
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/ControlResult'}
+                  - {$ref: '#/components/schemas/MutationResult'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/records_annotate:
+    post:
+      operationId: records_annotate
+      summary: 原子更新工作集色标或单条备注
+      description: 单独授权后立即执行。所有目标都必须匹配同一会话的记录和各自的 revision。整批成功或整批拒绝。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AnnotationPatch'}
+      responses:
+        '200': {$ref: '#/components/responses/Mutation'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/files_stage:
+    post:
+      operationId: files_stage
+      summary: 分块暂存待导入文件
+      description: 需 session_import 或 schema_import，按后缀检查。名称只作显示，禁止路径。按 next 续传，next 等于 size 才可用于对应导入。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StageFile'}
+      responses:
+        '200':
+          description: 暂存引用、进度和截止时间
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileChunk'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/files_read:
+    post:
+      operationId: files_read
+      summary: 下载本次授权确认过的导出文件
+      description: 需 session_export。只接受本次授权生成的导出引用，按 next 分块读取，next 等于 size 时停止。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReadFile'}
+      responses:
+        '200':
+          description: 当前分块和下一偏移量
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DownloadChunk'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/session_import:
+    post:
+      operationId: session_import
+      summary: 申请导入已暂存的 HAR 或 AxiomCap JSON
+      description: 手机确认前只做预览。提交时复核文件内容及将被淘汰的记录和版本，新会话不自动共享。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ImportSession'}
+      responses:
+        '200': {$ref: '#/components/responses/Mutation'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/session_export:
+    post:
+      operationId: session_export
+      summary: 申请按选区或整个数据源导出
+      description: 另需 url 和 headers。备注需 notes，正文需 bodies。JSON 还需 notes 和 checks，JSON 含正文时另需 messages。手机确认并重验后用 files_read 下载。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExportSession'}
+      responses:
+        '200': {$ref: '#/components/responses/Mutation'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/session_delete:
+    post:
+      operationId: session_delete
+      summary: 申请删除整个会话
+      description: 复核内存和存档版本。活动抓包、写入收尾、等待和重放中的会话均不可删除。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DeleteSession'}
+      responses:
+        '200': {$ref: '#/components/responses/Mutation'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/schema_list:
+    post:
+      operationId: schema_list
+      summary: 读取用户 Protobuf 类型库目录和版本
+      description: 单独授权。只返回分组摘要，无描述文件和类型定义。
+      requestBody: {$ref: '#/components/requestBodies/Empty'}
+      responses:
+        '200':
+          description: 类型库摘要与当前版本
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SchemaCatalog'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/schema_import:
+    post:
+      operationId: schema_import
+      summary: 申请导入并启用一个类型分组
+      description: 另需 schema_list。核对暂存文件摘要与类型库基础版本，确认后持久化。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SchemaImport'}
+      responses:
+        '200': {$ref: '#/components/responses/Mutation'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/schema_select:
+    post:
+      operationId: schema_select
+      summary: 申请启用或停用用户类型
+      description: 另需 schema_list。必须显式提交 groupId，空串停用。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SchemaSelection'}
+      responses:
+        '200': {$ref: '#/components/responses/Mutation'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/schema_remove:
+    post:
+      operationId: schema_remove
+      summary: 申请移除一个类型分组
+      description: 另需 schema_list。移除启用中的分组也会停用它。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SchemaRemoval'}
+      responses:
+        '200': {$ref: '#/components/responses/Mutation'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/pending_resolve:
+    post:
+      operationId: pending_resolve
+      summary: 申请原样放行或终止等待中的断点
+      description: 仅限当前可控制的调试会话。只能引用已有等待项和原阶段，不延长等待时限，不接受票据或编辑。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResolvePending'}
+      responses:
+        '200': {$ref: '#/components/responses/Mutation'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/records_replay:
+    post:
+      operationId: records_replay
+      summary: 申请独立重放一份已有请求
+      description: 另需 url、headers、bodies。只能使用原工作集记录允许的版本。手机逐次批准，不接收客户端构造的报文和目标。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReplayRecord'}
+      responses:
+        '200': {$ref: '#/components/responses/Mutation'}
         default: {$ref: '#/components/responses/Failure'}
   /v1/sessions_list:
     post:
@@ -362,7 +533,7 @@ paths:
                 version: {type: string}
       responses:
         '200':
-          description: 只标明报文是否存在
+          description: 不返回报文原文。按授权附带标注、等待状态与可以独立重放的请求版本。
           content:
             application/json:
               schema:
@@ -379,6 +550,24 @@ paths:
                       hasResponse: {type: boolean}
                       hasSent: {type: boolean}
                       hasDelivered: {type: boolean}
+                      annotation:
+                        type: object
+                        description: 需 notes，或针对工作集的 records_annotate 授权
+                        required: [highlight, comment]
+                        properties:
+                          highlight: {$ref: '#/components/schemas/Highlight'}
+                          comment: {type: string}
+                      pending:
+                        type: object
+                        description: 只向允许处置的客户端显示。沿用原始截止时间。
+                        required: [stage, deadlineMs]
+                        properties:
+                          stage: {enum: [request, response]}
+                          deadlineMs: {type: integer, format: int64}
+                      replayVariants:
+                        type: array
+                        description: 需 records_replay 及完整网址、头、正文授权。缺失时不得发起重放。
+                        items: {enum: [request, sent]}
         default: {$ref: '#/components/responses/Failure'}
   /v1/records_inspect:
     post:
@@ -644,8 +833,13 @@ components:
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ControlResult'}
+    Mutation:
+      description: pending 表示等待手机确认。只用原 operationId 查询结果，不能将已受理视为成功。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/MutationResult'}
     Failure:
-      description: 401 需重新配对，403 需手机处理或另行授权，404 资源不可见，409 需重新查询或等待，429 请退避
+      description: 401 需重新配对，403 需手机处理或另行授权，404 资源不可见，409 需重新查询或等待，422 检查存储，429 请退避
       content:
         application/json:
           schema:
@@ -653,7 +847,7 @@ components:
             required: [error]
             properties:
               error:
-                enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, cursor_expired, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, busy, timeout, internal_error]
+                enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, cursor_expired, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_failed, busy, timeout, internal_error]
   schemas:
     AppSelection:
       type: object
@@ -907,6 +1101,215 @@ components:
       required: [operationId]
       properties:
         operationId: {$ref: '#/components/schemas/OperationID'}
+    Revision:
+      type: string
+      pattern: '^[0-9a-f]{32}$'
+      description: 不透明版本，使用相应操作原样返回的值
+    Highlight:
+      type: string
+      enum: ['', orange, red, green, blue, purple]
+    AnnotationPatch:
+      type: object
+      additionalProperties: false
+      required: [operationId, instanceId, sessionId, source, targets]
+      anyOf:
+        - required: [highlight]
+        - required: [comment]
+      if: {required: [comment]}
+      then: {properties: {targets: {maxItems: 1}}}
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        instanceId: {$ref: '#/components/schemas/ID'}
+        sessionId: {$ref: '#/components/schemas/ID'}
+        source: {const: workingSet}
+        highlight: {$ref: '#/components/schemas/Highlight', description: 省略保留，空串清除}
+        comment: {type: string, maxLength: 500, description: 单条记录可写。省略保留，空串清除。}
+        targets:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          maxItems: 500
+          description: 每个 recordId 只能出现一次，使用本次授权返回的记录版本
+          items:
+            type: object
+            additionalProperties: false
+            required: [recordId, revision]
+            properties:
+              recordId: {$ref: '#/components/schemas/ID'}
+              revision: {$ref: '#/components/schemas/Revision'}
+    StageFile:
+      type: object
+      additionalProperties: false
+      required: [uploadId, name, size, offset, data]
+      properties:
+        uploadId: {$ref: '#/components/schemas/OperationID', description: 每个文件一个随机 ID，续传时保持不变}
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^[^/\\:\x00-\x1f]+$'
+          description: 文件名最多 256 个 UTF-8 字节。仅限 .har、.axcap、.json、.proto 和 .protoset。
+        size: {type: integer, minimum: 1, maximum: 33554432, description: 整份文件的原始字节数。HAR 最多 16 MiB，Protobuf 另有限制。}
+        offset: {type: integer, minimum: 0}
+        data: {$ref: '#/components/schemas/ChunkData'}
+    ReadFile:
+      type: object
+      additionalProperties: false
+      required: [fileId, offset]
+      properties:
+        fileId: {$ref: '#/components/schemas/ID'}
+        offset: {type: integer, minimum: 0}
+    ChunkData:
+      type: string
+      contentEncoding: base64
+      minLength: 4
+      maxLength: 262144
+      description: 标准 Base64，每块至多 192 KiB 原始数据
+    FileChunk:
+      type: object
+      required: [fileId, size, next, expiresMs]
+      properties:
+        fileId: {$ref: '#/components/schemas/ID'}
+        size: {type: integer, minimum: 1}
+        next: {type: integer, minimum: 1, description: 下一块的原始字节偏移}
+        expiresMs: {type: integer, format: int64}
+    DownloadChunk:
+      allOf:
+        - {$ref: '#/components/schemas/FileChunk'}
+        - type: object
+          required: [data]
+          properties:
+            data: {$ref: '#/components/schemas/ChunkData'}
+    ImportSession:
+      type: object
+      additionalProperties: false
+      required: [operationId, fileId]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        fileId: {$ref: '#/components/schemas/ID'}
+    ExportSession:
+      type: object
+      additionalProperties: false
+      required: [operationId, instanceId, sessionId, source, version, format]
+      oneOf:
+        - required: [recordIds]
+        - required: [wholeSource]
+          properties: {wholeSource: {const: true}}
+      if: {properties: {format: {const: json}}}
+      then: {properties: {actual: {const: false}}}
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        instanceId: {$ref: '#/components/schemas/ID'}
+        sessionId: {$ref: '#/components/schemas/ID'}
+        source: {$ref: '#/components/schemas/Source'}
+        version: {$ref: '#/components/schemas/Revision', description: 本来源 records_list 返回的版本}
+        format: {enum: [har, json]}
+        recordIds: {type: array, minItems: 1, maxItems: 500, uniqueItems: true, items: {$ref: '#/components/schemas/ID'}}
+        wholeSource: {type: boolean, description: true 明确选择整个来源，忽略筛选。不可与 recordIds 同时启用。}
+        includeQuery: {type: boolean, default: false, description: 保留请求网址查询串。文件始终保留原始头字段。}
+        includeBodies: {type: boolean, default: false}
+        includeComments: {type: boolean, default: false}
+        actual: {type: boolean, default: false, description: HAR 优先实际发出和交付的版本。JSON 始终保存所有版本。}
+    DeleteSession:
+      type: object
+      additionalProperties: false
+      required: [operationId, instanceId, sessionId]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        instanceId: {$ref: '#/components/schemas/ID'}
+        sessionId: {$ref: '#/components/schemas/ID'}
+    GroupID: {type: string, pattern: '^[0-9a-f]{64}$'}
+    OptionalGroupID: {type: string, pattern: '^([0-9a-f]{64})?$'}
+    SchemaCatalog:
+      type: object
+      required: [revision, active, groups]
+      properties:
+        revision: {$ref: '#/components/schemas/Revision'}
+        active: {$ref: '#/components/schemas/OptionalGroupID'}
+        groups:
+          type: array
+          maxItems: 16
+          items:
+            type: object
+            required: [groupId, name, messages, methods]
+            properties:
+              groupId: {$ref: '#/components/schemas/GroupID'}
+              name: {type: string}
+              messages: {type: integer}
+              methods: {type: integer}
+    SchemaImport:
+      type: object
+      additionalProperties: false
+      required: [operationId, expectedRevision, fileIds]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        expectedRevision: {$ref: '#/components/schemas/Revision'}
+        fileIds: {type: array, minItems: 1, maxItems: 32, uniqueItems: true, items: {$ref: '#/components/schemas/ID'}}
+    SchemaSelection:
+      type: object
+      additionalProperties: false
+      required: [operationId, expectedRevision, groupId]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        expectedRevision: {$ref: '#/components/schemas/Revision'}
+        groupId: {$ref: '#/components/schemas/OptionalGroupID'}
+    SchemaRemoval:
+      allOf:
+        - {$ref: '#/components/schemas/SchemaSelection'}
+        - type: object
+          properties:
+            groupId: {$ref: '#/components/schemas/GroupID'}
+    ResolvePending:
+      type: object
+      additionalProperties: false
+      required: [operationId, ref, source, revision, stage, decision]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        ref: {$ref: '#/components/schemas/Ref'}
+        source: {const: workingSet}
+        revision: {$ref: '#/components/schemas/Revision'}
+        stage: {enum: [request, response]}
+        decision: {enum: [pass, abort]}
+    ReplayRecord:
+      type: object
+      additionalProperties: false
+      required: [operationId, ref, source, revision, variant]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        ref: {$ref: '#/components/schemas/Ref'}
+        source: {const: workingSet}
+        revision: {$ref: '#/components/schemas/Revision'}
+        variant: {enum: [request, sent]}
+    MutationResult:
+      type: object
+      required: [operationId, action, state]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        action: {enum: [records_annotate, session_import, session_export, session_delete, schema_import, schema_select, schema_remove, pending_resolve, records_replay]}
+        state: {enum: [preparing, pending, executing, succeeded, failed, rejected, expired, outcome_unknown]}
+        error: {enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_failed, busy, timeout, rejected, outcome_unknown]}
+        expiresMs: {type: integer, format: int64, description: 原手机确认截止时间}
+        sessionId: {$ref: '#/components/schemas/ID', description: 目标会话，或导入生成的新会话。新会话需另行授权。}
+        recordId: {$ref: '#/components/schemas/ID', description: 单条目标 ID。重放启动后为生成的子记录 ID。}
+        sourceRecordId: {$ref: '#/components/schemas/ID', description: 重放生成子记录后保留的源记录 ID}
+        count: {type: integer, description: 记录数或变更后的类型分组数，零值可省略}
+        changed: {type: integer, description: 实际更改标注的记录数}
+        fileId: {$ref: '#/components/schemas/ID', description: 仅确认并生成导出文件后返回}
+        fileExpiresMs: {type: integer, format: int64, description: 导出引用截止时间}
+        revision: {$ref: '#/components/schemas/Revision', description: 类型库成功保存的版本}
+        preview:
+          type: object
+          properties:
+            format: {enum: [har, json]}
+            source: {$ref: '#/components/schemas/Source'}
+            bytes: {type: integer}
+            partial: {type: integer}
+            skipped: {type: integer}
+            evictions: {type: integer}
+            workingSetCount: {type: integer}
+            historyCount: {type: integer}
+            decision: {enum: [pass, abort]}
+            variant: {enum: [original, actual, all, request, sent]}
     CaptureTarget:
       type: object
       additionalProperties: false
@@ -1075,6 +1478,7 @@ components:
       required: [ref, atMs, grpcStatus, isFailure, durationMs, partial]
       properties:
         ref: {$ref: '#/components/schemas/Ref'}
+        revision: {$ref: '#/components/schemas/Revision', description: 仅提供给允许标注、处置或重放的工作集客户端。与列表 version 分开使用。}
         atMs: {type: integer, format: int64}
         method: {type: string, maxLength: 64}
         upstreamCode: {type: integer}

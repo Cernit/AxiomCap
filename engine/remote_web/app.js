@@ -19,8 +19,12 @@ const messages = {
   history_damaged: "存档无法读取。",
   cursor_expired: "分页已失效，请重新查询首页。",
   revision_conflict: "列表版本已变更，请重新查询后核对详情。",
-  invalid_argument: "请检查查询条件、时间区间与规则，整个请求最多 4096 字节。",
+  invalid_argument: "请检查参数或文件格式。查询请求最多 4096 字节。",
   unsupported_scope: "此数据源不支持该查询。",
+  confirmation_expired: "确认已过期，或该等待项已结束。请重新核对。",
+  storage_failed: "手机存储操作失败，请在手机检查文件与可用空间。",
+  outcome_unknown: "结果未知，请先在手机核实，切勿重复提交。",
+  rejected: "手机已拒绝本次操作。",
   internal_error: "手机读取失败，请稍后重试。",
   timeout: "读取超时，请稍后重试。"
 };
@@ -54,6 +58,7 @@ async function api(operation, body = {}, signal) {
 function clearDetail() {
   reference = null;
   messageViews.clearDetail();
+  recordMutations.clearDetail();
   $("copy").hidden = $("related").hidden = true;
   $("fields").replaceChildren();
   $("pick").hidden = false;
@@ -63,6 +68,7 @@ function clearDetail() {
 
 function clearPage(keepPin = false) {
   clearDetail();
+  recordMutations.clearPage(keepPin);
   if (!keepPin) messageViews.unpin();
   extensions.close();
   page = null;
@@ -90,6 +96,7 @@ function disconnect(message, retry = false) {
   if (!retry) text("code", "");
   text("capture", "");
   captureControls.reset(retry);
+  recordMutations.reset(retry);
   workspaceConfig.reset();
   $("welcome").hidden = $("pair").disabled = false;
   $("workspace").hidden = true;
@@ -133,6 +140,7 @@ async function checkConnection(id) {
       showPermissions(caps.queryFields ?? []);
       messageViews.configure(caps);
       extensions.configure(caps);
+      recordMutations.configure(caps);
       loadSessions();
     }
     text("connection", "已授权 · " + clock(caps.expiresMs) + " 结束");
@@ -307,6 +315,7 @@ async function query(signal, cursor) {
     if (cursor && result.version !== page?.version) throw new Error("cursor_expired");
     clearPage(!!cursor);
     page = {...result, filter, sessionId};
+    recordMutations.pageReady();
     $("openExtensions").disabled = $("analyze").disabled = false;
     const scanning = !page.items.length && page.nextCursor;
     text("next", scanning ? "继续扫描" : "下一页");
@@ -331,7 +340,9 @@ async function query(signal, cursor) {
       const button = document.createElement("button");
       button.textContent = row.ref.recordId.slice(0, 10);
       button.title = row.ref.recordId;
-      tr.insertCell().append(button);
+      const cell = tr.insertCell();
+      recordMutations.addSelector(row, cell);
+      cell.append(button);
       tr.onclick = () => run(sig => detail(sig, row.ref, tr));
     }
     document.querySelector(".scroll").scrollTop = 0;
@@ -362,6 +373,7 @@ async function detail(signal, ref, tr) {
   }
   reference = ref;
   messageViews.select(d);
+  recordMutations.select(d);
   $("pick").hidden = true;
   $("copy").hidden = false;
   $("related").hidden = !targetsAllowed;

@@ -99,7 +99,7 @@ private fun ReplayWorkspace(app: CapApp, close: () -> Unit, compare: (String, St
                                     scope.launch {
                                         try {
                                             val record = withContext(Dispatchers.Default) {
-                                                Bridge.invoke("detail", "ID" to draft.id)
+                                                localDetail(draft.id)
                                             }
                                             if (draft.key in app.replayDrafts) editing = record to draft.key
                                         } catch (e: CancellationException) {

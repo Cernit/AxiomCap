@@ -214,8 +214,9 @@ class CoreReadTest {
         val rows = refresh(session)
         val caps = reader.capabilities()
         assertEquals(setOf("capabilities", "capture_status", "sessions_list", "records_list", "records_get",
-            "records_analyze", "records_inspect", "records_compare", "records_messages", "records_checks", "records_tags"), caps.operations)
-        assertEquals(setOf("url", "headers", "bodies", "messages", "checks", "tags"), caps.detailFields)
+            "records_analyze", "records_inspect", "records_compare", "records_messages", "records_checks", "records_tags",
+            "records_annotate"), caps.operations)
+        assertEquals(setOf("url", "headers", "bodies", "messages", "checks", "tags", "notes"), caps.detailFields)
         assertEquals(CoreReader.Source.entries.map { it.wire }.toSet(), caps.sources)
         assertEquals(baseline.getInt("workingSetLimit"), caps.workingSetRowLimit)
         assertEquals(16 * 1024 * 1024, caps.workingSetWeightBytes)

@@ -214,3 +214,24 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--blue); m
 #domainFields button { margin-right: 8px }
 #domainFields .order { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 8px 0; overflow-wrap: anywhere }
 #settingsPreview { max-height: 48vh; overflow: auto }
+
+#recordTools { margin-top: 12px; padding: 5px 18px; font-size: 14px; overflow-wrap: anywhere }
+#recordTools:not(:has(> :not([hidden]))) { display: none }
+#recordTools > details { padding: 0 0 11px }
+#recordTools > details + details { border-top: 1px solid var(--line) }
+#recordTools .checks { padding: 9px 0; gap: 8px 12px }
+#recordTools .checks > label:has(input[type=file]) { flex: 1 1 220px; display: grid }
+#recordTools input[type=file] { padding: 6px; height: auto }
+#batchBar { font-size: 13px }
+#colorLabel { white-space: nowrap }
+#batchColor { width: auto }
+#recordActions textarea { border: 1px solid #cdd5df; border-radius: 7px; padding: 8px; font: inherit }
+#batchBar button, #schemaPanel button, #recordActions button { height: 34px; padding: 5px 10px }
+#deletePanel summary { color: #a62636 }
+#deleteHint, #schemaStatus { margin-top: 10px }
+#mutationStatus { margin: 8px 0; padding: 10px; background: #f3f7fd; border-radius: 6px; overflow-wrap: anywhere }
+#downloadFile { margin-bottom: 10px }
+#rows input { vertical-align: middle; margin-right: 8px }
+#recordActions { display: flex; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px }
+#recordActions p { width: 100%; font-size: 13px; margin: 5px 0; overflow-wrap: anywhere; white-space: pre-wrap }
+#recordActions textarea { width: 100%; min-width: 0; resize: vertical }

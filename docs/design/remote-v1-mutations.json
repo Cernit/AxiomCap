@@ -1,0 +1,82 @@
+[
+  {
+    "operation": "records_annotate",
+    "request": {"operationId": "sample-operation-01", "instanceId": "111111111111111111111111", "sessionId": "222222222222222222222222", "source": "workingSet", "targets": [{"recordId": "333333333333333333333333", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}], "comment": "商城样例"},
+    "response": {"operationId": "sample-operation-01", "action": "records_annotate", "state": "succeeded", "sessionId": "222222222222222222222222", "recordId": "333333333333333333333333", "count": 1, "changed": 1}
+  },
+  {
+    "operation": "records_annotate",
+    "request": {"operationId": "sample-operation-02", "instanceId": "111111111111111111111111", "sessionId": "222222222222222222222222", "source": "workingSet", "targets": [{"recordId": "333333333333333333333333", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, {"recordId": "444444444444444444444444", "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}], "highlight": "green"},
+    "response": {"operationId": "sample-operation-02", "action": "records_annotate", "state": "succeeded", "sessionId": "222222222222222222222222", "count": 2, "changed": 2}
+  },
+  {
+    "operation": "files_stage",
+    "request": {"uploadId": "sample-file-shop-har", "name": "shop.har", "size": 8682, "offset": 0, "data": "ewogICJsb2ciOiB7"},
+    "response": {"fileId": "555555555555555555555555", "size": 8682, "next": 12, "expiresMs": 1798081565000}
+  },
+  {
+    "operation": "session_import",
+    "request": {"operationId": "sample-operation-04", "fileId": "555555555555555555555555"},
+    "response": {"operationId": "sample-operation-04", "action": "session_import", "state": "pending", "expiresMs": 1798081385000, "preview": {"format": "har", "bytes": 8682}, "count": 6}
+  },
+  {
+    "operation": "operations_get",
+    "request": {"operationId": "sample-operation-04"},
+    "response": {"operationId": "sample-operation-04", "action": "session_import", "state": "succeeded", "expiresMs": 1798081385000, "preview": {"format": "har", "bytes": 8682}, "count": 6, "sessionId": "777777777777777777777777"}
+  },
+  {
+    "operation": "session_export",
+    "request": {"operationId": "sample-operation-06", "instanceId": "111111111111111111111111", "sessionId": "222222222222222222222222", "source": "workingSet", "version": "cccccccccccccccccccccccccccccccc", "format": "har", "recordIds": ["333333333333333333333333"], "includeBodies": true},
+    "response": {"operationId": "sample-operation-06", "action": "session_export", "state": "pending", "expiresMs": 1798081385000, "preview": {"format": "har", "source": "workingSet", "bytes": 758, "variant": "original"}, "sessionId": "222222222222222222222222", "count": 1}
+  },
+  {
+    "operation": "operations_get",
+    "request": {"operationId": "sample-operation-06"},
+    "response": {"operationId": "sample-operation-06", "action": "session_export", "state": "succeeded", "expiresMs": 1798081385000, "preview": {"format": "har", "source": "workingSet", "bytes": 758, "variant": "original"}, "sessionId": "222222222222222222222222", "count": 1, "fileId": "666666666666666666666666", "fileExpiresMs": 1798081565000}
+  },
+  {
+    "operation": "files_read",
+    "request": {"fileId": "666666666666666666666666", "offset": 755},
+    "response": {"fileId": "666666666666666666666666", "size": 758, "next": 758, "expiresMs": 1798081565000, "data": "XX19"}
+  },
+  {
+    "operation": "schema_list",
+    "request": {},
+    "response": {"revision": "dddddddddddddddddddddddddddddddd", "active": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "groups": [{"groupId": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "name": "order.proto", "messages": 1, "methods": 0}]}
+  },
+  {
+    "operation": "schema_import",
+    "request": {"operationId": "sample-operation-10", "expectedRevision": "dddddddddddddddddddddddddddddddd", "fileIds": ["888888888888888888888888"]},
+    "response": {"operationId": "sample-operation-10", "action": "schema_import", "state": "pending", "expiresMs": 1798081385000, "preview": {}, "count": 2}
+  },
+  {
+    "operation": "schema_select",
+    "request": {"operationId": "sample-operation-11", "expectedRevision": "dddddddddddddddddddddddddddddddd", "groupId": ""},
+    "response": {"operationId": "sample-operation-11", "action": "schema_select", "state": "pending", "expiresMs": 1798081385000, "preview": {}, "count": 1}
+  },
+  {
+    "operation": "schema_remove",
+    "request": {"operationId": "sample-operation-12", "expectedRevision": "dddddddddddddddddddddddddddddddd", "groupId": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"},
+    "response": {"operationId": "sample-operation-12", "action": "schema_remove", "state": "pending", "expiresMs": 1798081385000, "preview": {}}
+  },
+  {
+    "operation": "session_delete",
+    "request": {"operationId": "sample-operation-13", "instanceId": "111111111111111111111111", "sessionId": "222222222222222222222222"},
+    "response": {"operationId": "sample-operation-13", "action": "session_delete", "state": "pending", "expiresMs": 1798081385000, "preview": {"workingSetCount": 6, "historyCount": 6}, "sessionId": "222222222222222222222222"}
+  },
+  {
+    "operation": "pending_resolve",
+    "request": {"operationId": "sample-operation-14", "ref": {"instanceId": "111111111111111111111111", "sessionId": "222222222222222222222222", "recordId": "333333333333333333333333"}, "source": "workingSet", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "stage": "request", "decision": "pass"},
+    "response": {"operationId": "sample-operation-14", "action": "pending_resolve", "state": "pending", "expiresMs": 1798081385000, "preview": {"source": "workingSet", "decision": "pass"}, "sessionId": "222222222222222222222222", "recordId": "333333333333333333333333", "count": 1}
+  },
+  {
+    "operation": "records_replay",
+    "request": {"operationId": "sample-operation-15", "ref": {"instanceId": "111111111111111111111111", "sessionId": "222222222222222222222222", "recordId": "333333333333333333333333"}, "source": "workingSet", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "variant": "request"},
+    "response": {"operationId": "sample-operation-15", "action": "records_replay", "state": "pending", "expiresMs": 1798081385000, "preview": {"source": "workingSet", "variant": "request"}, "sessionId": "222222222222222222222222", "recordId": "333333333333333333333333", "count": 1}
+  },
+  {
+    "operation": "operations_get",
+    "request": {"operationId": "sample-operation-15"},
+    "response": {"operationId": "sample-operation-15", "action": "records_replay", "state": "outcome_unknown", "expiresMs": 1798081385000, "preview": {"source": "workingSet", "variant": "request"}, "sessionId": "222222222222222222222222", "recordId": "999999999999999999999999", "count": 1, "sourceRecordId": "333333333333333333333333", "error": "outcome_unknown"}
+  }
+]

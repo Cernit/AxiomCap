@@ -150,11 +150,15 @@ func (c readClient) historyDetail(ctx context.Context, q recordLookup) (recordDe
 	if err := r.check(ctx); err != nil {
 		return recordDetail{}, err
 	}
-	return recordDetail{
+	detail := recordDetail{
 		recordSummary: x.summary(c.e.reads.instance), Source: closedHistory, Version: r.version,
 		WaitMs: x.WaitMs, Simulated: x.Simulation != nil,
 		HasRequest: x.Request != nil, HasResponse: x.Response != nil, HasSent: x.Sent != nil, HasDelivered: x.Delivered != nil,
-	}, nil
+	}
+	if c.canRead("notes") {
+		detail.Annotation = &annotationView{x.Highlight, x.Comment}
+	}
+	return detail, nil
 }
 
 // Full-text evaluation reads the stored preview only, never the separately

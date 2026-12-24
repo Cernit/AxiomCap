@@ -148,6 +148,74 @@ class RemoteReadTest {
         }
     }
 
+    @Test fun grantAnnotationsAndReviewOneDeletionAtATime() {
+        val app = ui.activity.application as CapApp
+        val root = app.recordings.root
+        val previous = app.tab
+        val tools = app.toolsTab
+        val recent = app.recentFeatures
+        val preview = app.readSessionFile(SessionFormat.HAR, null)
+        val id = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
+        try {
+            runBlocking(Dispatchers.Main) {
+                app.refresh()
+                app.tab = WorkspaceTab.TOOLS
+                app.toolsTab = ToolsTab.BOX
+            }
+            tap(hasText("远程连接"))
+            tap(hasText("开启 30 分钟"))
+            ui.waitUntil(5000) { app.remote.state.port != 0 }
+            val port = app.remote.state.port
+            val pair = post(port, "pair", json("client" to "web"))
+            val token = pair.getString("token")
+            tap(hasText("核对 " + pair.str("code")))
+            val list = ui.onNode(hasScrollToIndexAction())
+            val chosen = hasContentDescription(id.take(8), substring = true)
+            list.performScrollToNode(chosen)
+            grant(chosen)
+            ui.onNodeWithText("标注、文件与处置").performScrollTo().performClick()
+            grant(hasContentDescription("读写工作集标记与备注"))
+            grant(hasContentDescription("删除整个会话"))
+            tap(hasText("确认所选授权"))
+            ui.waitUntil(5000) { app.remote.state.peers.singleOrNull()?.sessions == setOf(id) }
+            val caps = post(port, "capabilities", json(), token)
+            val operations = caps.getJSONArray("operations").strings()
+            assertTrue("records_annotate" in operations && "session_delete" in operations)
+            assertFalse("files_stage" in operations || "records_replay" in operations)
+            val session = json("instanceId" to caps.str("instanceId"), "sessionId" to id)
+            val query = json("sessionId" to id, "source" to "workingSet", "limit" to 1)
+            val row = post(port, "records_list", query, token).getJSONArray("items").getJSONObject(0)
+            val record = row.getJSONObject("ref").str("recordId")
+            val target = json("recordId" to record, "revision" to row.str("revision"))
+            val edit = session.copy().put("operationId", java.util.UUID.randomUUID().toString())
+                .put("source", "workingSet").put("targets", JSONArray().put(target)).put("comment", "客户核对")
+            assertEquals(1, post(port, "records_annotate", edit, token).getInt("changed"))
+            ui.waitUntil(8000) { app.rows.any { it.str("ID") == record && it.str("Comment") == "客户核对" } }
+            for ((button, expected) in listOf("拒绝" to "rejected", "确认删除" to "succeeded")) {
+                val op = java.util.UUID.randomUUID().toString()
+                val request = session.copy().put("operationId", op)
+                assertEquals("pending", post(port, "session_delete", request, token).str("state"))
+                ui.waitUntil(8000) { app.remote.state.peers.singleOrNull()?.review?.str("operationId") == op }
+                ui.onNodeWithText("核对变更申请").performScrollTo().performClick()
+                tap(hasText(button))
+                ui.waitUntil(8000) { app.remote.state.audit.any { it.str("operationId") == op && it.str("state") == expected } }
+                assertEquals(expected, post(port, "operations_get", json("operationId" to op), token).str("state"))
+                assertEquals(expected, post(port, "session_delete", request, token).str("state"))
+                assertEquals(expected == "rejected", app.rows.any { it.str("ID") == record })
+            }
+        } finally {
+            Bridge.invoke("remoteStop")
+            Bridge.invoke("recordDelete", "Path" to root, "Session" to id)
+            runBlocking(Dispatchers.Main) {
+                app.remote.refresh()
+                app.refresh()
+                app.tab = previous
+                app.toolsTab = tools
+                app.recentFeatures = recent
+            }
+        }
+    }
+
     @Test fun remoteAndCaptureHaveIndependentLifetimes() {
         val app = ui.activity.application as CapApp
         val host = app.remote.standby

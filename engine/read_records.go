@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"dev.axiomcap/engine/internal/query"
@@ -28,6 +29,7 @@ func (c readClient) pageKey(q recordsQuery, version string) string {
 }
 
 type recordSummary struct {
+	Revision     string    `json:"revision,omitempty"`
 	Ref          recordRef `json:"ref"`
 	AtMs         int64     `json:"atMs"`
 	Method       string    `json:"method,omitempty"`
@@ -66,6 +68,9 @@ type recordLookup struct {
 }
 
 type recordDetail struct {
+	Pending        *pendingView    `json:"pending,omitempty"`
+	ReplayVariants []string        `json:"replayVariants,omitempty"`
+	Annotation     *annotationView `json:"annotation,omitempty"`
 	recordSummary
 	Source       string `json:"source"`
 	Version      string `json:"version"`
@@ -178,6 +183,7 @@ func (c readClient) listRecords(ctx context.Context, q recordsQuery) (recordsPag
 }
 
 type workingView struct {
+	revisions []int64
 	rows      []query.Row
 	exchanges []Exchange
 	version   string
@@ -249,8 +255,13 @@ func (c readClient) workingRows(session string, search bool, ids ...string) work
 		}
 	}
 	e.mu.Unlock()
+	view.revisions = revisions
 	view.version = readDigest(e.reads.instance, session, revisions, view.evicted)
 	return view
+}
+
+func (c readClient) needsRowRevision() bool {
+	return c.local || slices.Contains(c.mutations, "records_annotate") || slices.Contains(c.mutations, "pending_resolve") || c.canReplay()
 }
 
 func (c readClient) workingPage(ctx context.Context, q recordsQuery, plan recordPlan) (recordsPage, error) {
@@ -284,8 +295,13 @@ func (c readClient) workingPage(ctx context.Context, q recordsQuery, plan record
 		return recordsPage{}, errReadCursor
 	}
 	end := min(start+q.size(), page.Matched)
+	editable := c.needsRowRevision()
 	for _, pos := range selection.Positions[start:end] {
-		page.Items = append(page.Items, recordFacts(view.rows[pos]).summary(c.e.reads.instance))
+		summary := recordFacts(view.rows[pos]).summary(c.e.reads.instance)
+		if editable {
+			summary.Revision = c.rowRevision(q.SessionID, summary.Ref.RecordID, view.revisions[pos])
+		}
+		page.Items = append(page.Items, summary)
 	}
 	page.Incomplete = view.evicted != nil && *view.evicted > 0 || q.Filter.NeedsOutcome() && page.UnknownFailures > 0 ||
 		plan.searches() && page.PartialRecords > 0
@@ -315,11 +331,28 @@ func (c readClient) getRecord(ctx context.Context, q recordLookup) (recordDetail
 		if q.Version != "" && q.Version != view.version {
 			return recordDetail{}, errReadRevision
 		}
-		return recordDetail{
+		detail := recordDetail{
 			recordSummary: x.queryFacts().summary(c.e.reads.instance), Source: workingSet, Version: view.version,
 			WaitMs: x.WaitMs, Simulated: x.Simulation != nil,
 			HasRequest: x.Request != nil, HasResponse: x.Response != nil, HasSent: x.Sent != nil, HasDelivered: x.Delivered != nil,
-		}, nil
+		}
+		if c.needsRowRevision() {
+			detail.Revision = c.rowRevision(x.Session, x.ID, x.changedAt)
+		}
+		if c.canRead("notes") || slices.Contains(c.mutations, "records_annotate") {
+			detail.Annotation = &annotationView{x.Highlight, x.Comment}
+		}
+		if slices.Contains(c.mutations, "pending_resolve") {
+			detail.Pending = x.pendingView()
+		}
+		if c.canReplay() {
+			for _, variant := range []string{"request", "sent"} {
+				if _, err := x.replayVariant(variant); err == nil {
+					detail.ReplayVariants = append(detail.ReplayVariants, variant)
+				}
+			}
+		}
+		return detail, nil
 	default:
 		return recordDetail{}, errReadScope
 	}
