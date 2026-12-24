@@ -18,6 +18,7 @@ var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	LAN                                              string
 	ExpectedRevision                                 string
 	importPeer                                       *remotePeer
 	exportSink                                       io.Writer
@@ -187,7 +188,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.workspaceCommand(cmd)
 	case "controlHost", "controlPreview", "controlSubmit", "controlTake", "controlBegin", "controlFinish", "controlReset":
 		return e.controlCommand(cmd)
-	case "remoteStart", "remoteStop", "remoteStatus", "remoteApprove", "remoteRevoke", "remoteStandby":
+	case "remoteStart", "remoteStartLAN", "remotePairing", "remoteStop", "remoteStatus", "remoteApprove", "remoteRevoke", "remoteStandby":
 		return e.remoteCommand(cmd)
 	case "capabilities":
 		return e.localReader(cmd.Path).capabilities(), nil

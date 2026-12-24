@@ -18,8 +18,9 @@ import (
 var remoteWeb embed.FS
 
 var (
-	errUnauthorized = errors.New("unauthorized")
-	errNeedsDevice  = errors.New("needs_device_action")
+	errUnauthorized  = errors.New("unauthorized")
+	errPairingClosed = errors.New("pairing_closed")
+	errNeedsDevice   = errors.New("needs_device_action")
 )
 
 func remoteError(w http.ResponseWriter, err error) {
@@ -29,7 +30,7 @@ func remoteError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errUnauthorized:
 		status = http.StatusUnauthorized
-	case errReadForbidden, errNeedsDevice:
+	case errReadForbidden, errNeedsDevice, errPairingClosed:
 		status = http.StatusForbidden
 	case errReadMissing:
 		status = http.StatusNotFound
@@ -53,7 +54,8 @@ func (s *remoteServer) authorize(r *http.Request, role string) (*remotePeer, err
 	s.e.remote.mu.Lock()
 	defer s.e.remote.mu.Unlock()
 	p := s.peerLocked(role)
-	if s.e.remote.current != s || s.expired() || p == nil || len(r.Header.Values("Authorization")) != 1 ||
+	addr, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if s.e.remote.current != s || s.expired() || p == nil || s.link != "" && addr != p.info.Address || len(r.Header.Values("Authorization")) != 1 ||
 		subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+p.token)) != 1 {
 		return nil, errUnauthorized
 	}
@@ -71,13 +73,17 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	h.Set("Content-Type", "application/json")
-	if r.Host != s.host || r.RequestURI != r.URL.Path {
+	scheme := "http://"
+	if s.link != "" {
+		scheme = "https://"
+	}
+	if (s.link != "") != (r.TLS != nil) || r.Host != s.host || r.RequestURI != r.URL.Path {
 		remoteError(w, errReadForbidden)
 		return
 	}
 	role := "mcp"
 	if origins := r.Header.Values("Origin"); len(origins) != 0 {
-		if len(origins) != 1 || origins[0] != "http://"+s.host {
+		if len(origins) != 1 || origins[0] != scheme+s.host {
 			remoteError(w, errReadForbidden)
 			return
 		}
@@ -133,7 +139,8 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			remoteError(w, errReadInvalid)
 			return
 		}
-		pair, err := s.pair(role)
+		addr, _, _ := net.SplitHostPort(r.RemoteAddr)
+		pair, err := s.pair(role, addr)
 		if err != nil {
 			remoteError(w, err)
 			return

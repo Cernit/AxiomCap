@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
-  title: AxiomCap 回环测试接口
-  version: 1.10.0
-  description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 UTF-8 JSON 对象，拒绝重复键、未知参数和 null。默认请求体最多 4096 字节。授权后的 records_annotate 和 session_export 最多 64 KiB，files_stage 最多 257 KiB，指定已授权新增配置域的 config_preview 最多 256 KiB。
+  title: AxiomCap 手机远程接口
+  version: 1.11.0
+  description: 手机在手动开启时随机分配端口。ADB 模式使用回环 HTTP 和同端口转发。局域网模式使用 TLS 1.3，电脑按手机显示的 SHA-256 指纹校验证书和地址，限同一私有 IPv4 子网。只接受 UTF-8 JSON 对象，拒绝重复键、未知参数和 null。默认请求体最多 4096 字节。授权后的 records_annotate 和 session_export 最多 64 KiB，files_stage 最多 257 KiB，指定已授权新增配置域的 config_preview 最多 256 KiB。
 security:
   - grant: []
 paths:
@@ -10,7 +10,7 @@ paths:
     post:
       operationId: pair
       summary: 申请配对，必须在手机核对并批准
-      description: 网页发送匹配的 Origin，MCP 不发送 Origin。每种客户端只有一个名额。核对码没有读取权限，token 仅供本次客户端进程保管。
+      description: 网页发送匹配的 Origin，MCP 不发送 Origin。每种客户端只有一个名额。局域网仅在手机开放配对的 2 分钟内接受申请，关闭时返回 403 pairing_closed。授权绑定申请时的来源 IP。核对码没有读取权限，token 仅供本次客户端进程保管。
       security: []
       requestBody:
         required: true
@@ -855,7 +855,7 @@ components:
             required: [error]
             properties:
               error:
-                enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, cursor_expired, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_failed, busy, timeout, internal_error]
+                enum: [invalid_argument, unsupported_scope, unauthorized, pairing_closed, needs_device_action, forbidden, not_found, stale_session, cursor_expired, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_failed, busy, timeout, internal_error]
   schemas:
     AppSelection:
       type: object

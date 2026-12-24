@@ -2,7 +2,7 @@
 
 [重构总方案](CORE-REFACTOR.md) · [Kotlin 职责清单](KOTLIN-INVENTORY.md) · [性能与模块边界](CORE-PERFORMANCE.md) · [验证记录与验收矩阵](CORE-VALIDATION.md)
 
-**状态**　2026-12-24，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对、受限读取和单独授权的采集控制。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。阶段 3 已接入[采集控制与操作查询](CORE-CONTROL.md)。阶段 3.1 已接入[可选独立待命](CORE-STANDBY.md)。阶段 4 已接入[跨端配置](CORE-CONFIG.md)。阶段 5 已接入[记录与文件操作](CORE-MUTATIONS.md)。局域网暂未开放。
+**状态**　2026-12-24，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对、受限读取和单独授权的采集控制。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。阶段 3 已接入[采集控制与操作查询](CORE-CONTROL.md)。阶段 3.1 已接入[可选独立待命](CORE-STANDBY.md)。阶段 4 已接入[跨端配置](CORE-CONFIG.md)。阶段 5 已接入[记录与文件操作](CORE-MUTATIONS.md)。阶段 6 已接入[局域网 HTTPS](CORE-LAN.md)，保留 ADB 回环。
 
 ## 1. 产品边界
 
@@ -11,7 +11,7 @@
 | 项目 | 已确定方向 | 尚需选择或验证 |
 | --- | --- | --- |
 | 手机 | 保留 Android、Kotlin / Compose 和现有 Go 引擎，允许关闭工作区 | 未采集和停采后能否可靠待命，哪些场景仍需本机继续 |
-| PC | macOS、Windows、Linux 共用一个 Web 前端，本轮只连接手机 | 纯浏览器直连或配合本地连接程序，分别验证首次配对、更新和撤销 |
+| PC | macOS、Windows、Linux 共用一个 Web 前端，本轮只连接手机 | 局域网使用本地连接程序，仍需在多种桌面系统验证兼容性 |
 | AI | 直接使用与其他客户端相同的 Go 业务能力，操作可发现、结果可核对 | MCP 客户端兼容、敏感字段授权、云端模型的数据披露 |
 | 范围外 | 本轮不做 iOS、桌面独立采集或桌面离线引擎 | 公网中继、桌面壳、CLI 可按后续需求评估 |
 
@@ -27,10 +27,10 @@
 | 路径 | 建议用途 | 交付前必须解决 |
 | --- | --- | --- |
 | USB 测试连接 | 开发阶段可用 [ADB 端口转发](https://developer.android.com/tools/adb#forwardports)验证关闭工作区、断连及恢复 | 只绑定手机回环端口，仍校验调用者。普通用户不应被要求启用调试 |
-| 局域网，PC 本地连接程序 | 可优先验证。程序维护到手机的可信连接，给浏览器提供同源页面及接口，也可承载 MCP | 需要下载程序。验证设备身份、客户端凭据保存、回环接口保护、换网及访客网络隔离 |
+| 局域网，PC 本地连接程序 | 已接通。程序校验手机身份，给浏览器提供同源页面及接口，另一个进程承载 MCP | 需要下载程序。验证设备身份、客户端凭据保存、回环接口保护、换网及访客网络隔离 |
 | 局域网，浏览器直连 | 当 PC 免安装是优先需求时，手机提供网页和同源 API | 验证浏览器信任的证书、可达地址和更新流程，不能依赖忽略证书警告。若由公网网页访问内网，还要验证[浏览器本地网络权限](https://developer.chrome.com/blog/local-network-access) |
 
-首个用户版本应在受控测试连接验证完成后再开放局域网。建议使用短时配对窗口，PC 验证手机的独立 TLS 身份，用户在手机核对并批准客户端与权限。远程通信身份和抓包 CA 分开。PC 本地服务仅绑定回环地址，校验 Host、Origin 和会话，保护有副作用的请求。网页地址、日志、前端包和工具参数中均不携带长期凭据。设计审查可参照 [OWASP REST 安全建议](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html)。
+[阶段 6](CORE-LAN.md)使用短时配对窗口，PC 验证手机的独立 TLS 身份，用户在手机核对并批准客户端与权限。远程通信身份和抓包 CA 分开。PC 本地服务仅绑定回环地址，校验 Host、Origin 和会话，保护有副作用的请求。网页地址、日志、前端包和工具参数中均不携带长期凭据。设计审查可参照 [OWASP REST 安全建议](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html)。
 
 ### 四项状态分别维护
 
@@ -55,13 +55,13 @@
 
 ### Android 的平台约束
 
-1. 项目[面向 API 37](../../app/build.gradle.kts#L49)。Android 17 对目标 SDK 37 及以上应用执行[局域网访问限制](https://developer.android.com/privacy-and-security/local-network-permission)，包括接受局域网 TCP 连接。项目已有[权限声明](../../app/src/main/AndroidManifest.xml#L3)和[申请入口](../../app/src/main/java/dev/axiomcap/Settings.kt#L144)。远程模式仍需处理拒绝、撤销、地址变化和连接自采集问题。
+1. 项目[面向 API 37](../../app/build.gradle.kts#L49)。Android 17 对目标 SDK 37 及以上应用执行[局域网访问限制](https://developer.android.com/privacy-and-security/local-network-permission)，包括接受局域网 TCP 连接。项目已有[权限声明](../../app/src/main/AndroidManifest.xml#L3)和[申请入口](../../app/src/main/java/dev/axiomcap/Settings.kt#L144)。[局域网宿主](../../app/src/main/java/dev/axiomcap/RemoteLan.kt)检查权限并跟踪网络变化。不同采集后端的流量隔离需分别验证。
 2. 当前 [Manifest](../../app/src/main/AndroidManifest.xml#L32) 为用户开启的网络检查与限时远程诊断分别声明了 `specialUse` 用途。不能据此推定空闲监听可以长期运行。需对照[前台服务类型及前置条件](https://developer.android.com/develop/background-work/services/fgs/service-types)和[后台启动限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)验证。可评估与外部设备交互的 `connectedDevice`，仅待命是否适用仍待确认。
 3. 启动 VPN 前由宿主重新检查 [VpnService.prepare](https://developer.android.com/develop/connectivity/vpn)。同一用户或工作资料同时只能有一个活动 VPN 服务。不得依赖另一款 VPN 同时提供组网。需要用户操作时报告 `needs_device_action`，远程请求不能代替系统授权。
 
 ## 3. 面向网页和 AI 的业务操作
 
-**当前回环接口以[测试契约](remote-v1.yaml)为准，局域网与事件推送仍为提案。** 用 [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.1.html) 描述稳定的 `operationId`、输入、输出和错误，并为每一项记录副作用、授权、设备条件和重试语义。JNI、HTTP 和 MCP 复用 Go 业务判断，允许各自传输格式不同。协议版本建议从 `/v1` 开始，不兼容变更需要新版本。客户端先查询能力，忽略可选的新字段，遇到未知动作或权限默认停用。
+**ADB 回环和局域网 HTTPS 共用[接口契约](remote-v1.yaml)，事件推送仍为提案。** 用 [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.1.html) 描述稳定的 `operationId`、输入、输出和错误，并为每一项记录副作用、授权、设备条件和重试语义。JNI、HTTP 和 MCP 复用 Go 业务判断，允许各自传输格式不同。协议版本建议从 `/v1` 开始，不兼容变更需要新版本。客户端先查询能力，忽略可选的新字段，遇到未知动作或权限默认停用。
 
 | 阶段 | 代表操作 | 语义及限制 |
 | --- | --- | --- |
@@ -110,6 +110,7 @@
 
 | 对外状态或错误示例 | 客户端应如何处理 |
 | --- | --- |
+| `pairing_closed` | 在手机重新开放 2 分钟配对窗口，已有授权保持原到期时间 |
 | `needs_device_action` | 展示需在手机完成的动作，并通过操作 ID 跟踪结果 |
 | `busy`、`rate_limited` | 合并重复读取并退避，保留停止采集的控制通道 |
 | `stale_session`、`cursor_expired` | 重新选择已授权会话或取第一页，旧选区不自动继承 |

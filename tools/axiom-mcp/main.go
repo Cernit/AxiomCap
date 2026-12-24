@@ -1,5 +1,5 @@
-// AxiomCap's stdio adapter has no engine, file access tools or HTTP listener.
-// The only destination is the local port forwarded to the Android process.
+// Run either MCP stdio or the LAN browser connector. Neither mode has an
+// engine or device file access. The destination is fixed at launch.
 package main
 
 import (
@@ -14,14 +14,13 @@ import (
 	"os"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type phone struct {
-	base   string
+	origin string
 	client http.Client
 	mu     sync.Mutex
 	token  string
@@ -29,19 +28,14 @@ type phone struct {
 
 func newPhone(port int) *phone {
 	return &phone{
-		base: fmt.Sprintf("http://127.0.0.1:%d/v1/", port),
-		client: http.Client{
-			Timeout:       10 * time.Second,
-			Transport:     &http.Transport{DisableCompression: true},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		origin: fmt.Sprintf("http://127.0.0.1:%d", port),
+		client: phoneClient(nil),
 	}
 }
 
 var unavailable = errors.New("device_unavailable")
 
-func (p *phone) post(ctx context.Context, name, token string, args any, output any) error {
-	data, err := json.Marshal(args)
+func inputLimit(name string) int {
 	limit := 4096
 	switch name {
 	case "config_preview":
@@ -51,10 +45,16 @@ func (p *phone) post(ctx context.Context, name, token string, args any, output a
 	case "records_annotate", "session_export":
 		limit = 64 << 10
 	}
+	return limit
+}
+
+func (p *phone) post(ctx context.Context, name, token string, args any, output any) error {
+	data, err := json.Marshal(args)
+	limit := inputLimit(name)
 	if err != nil || len(data) > limit {
 		return errors.New("invalid_argument")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.base+name, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.origin+"/v1/"+name, bytes.NewReader(data))
 	if err != nil {
 		return unavailable
 	}
@@ -63,6 +63,9 @@ func (p *phone) post(ctx context.Context, name, token string, args any, output a
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := p.client.Do(req)
+	if errors.Is(err, errIdentity) {
+		return errIdentity
+	}
 	if err != nil {
 		return unavailable
 	}
@@ -84,7 +87,7 @@ func (p *phone) post(ctx context.Context, name, token string, args any, output a
 		}
 		_ = json.Unmarshal(body, &failure)
 		switch failure.Error {
-		case "unauthorized", "forbidden", "needs_device_action", "not_found", "invalid_argument",
+		case "unauthorized", "forbidden", "needs_device_action", "pairing_closed", "not_found", "invalid_argument",
 			"busy", "cursor_expired", "history_active", "history_closing", "history_damaged",
 			"revision_conflict", "confirmation_expired", "storage_failed", "outcome_unknown", "stale_session", "unsupported_scope", "timeout":
 			return errors.New(failure.Error)
@@ -409,7 +412,7 @@ func addOperation[Args any](s *mcp.Server, p *phone, name, description string, r
 }
 
 func server(p *phone) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "axiomcap", Version: "1.10.0"}, nil)
+	s := mcp.NewServer(&mcp.Implementation{Name: "axiomcap", Version: "1.11.0"}, nil)
 	mcp.AddTool(s, &mcp.Tool{Name: "pair", Description: "Request pairing. Capture controls require separate phone approval. Show the six-digit code to the user. Wait for approval on the phone before calling capabilities. Never approve on the user's behalf."}, p.pair)
 	addRead[struct{}](s, p, "capabilities", "Discover the instance, authorized operations, queryFields for matching, detailFields for reading and page limits.")
 	addRead[struct{}](s, p, "capture_status", "Read capture state only if capabilities includes capture_status.")
@@ -440,12 +443,35 @@ func server(p *phone) *mcp.Server {
 
 func main() {
 	port := flag.Int("port", 0, "loopback port shown by AxiomCap")
+	lan := flag.String("lan", "", "phone's private IPv4:port (requires -pin)")
+	pin := flag.String("pin", "", "SHA-256 certificate fingerprint shown on phone")
+	web := flag.Bool("web", false, "serve LAN browser on loopback instead of MCP stdio")
 	flag.Parse()
-	if *port < 1 || *port > 65535 || flag.NArg() != 0 {
+	var p *phone
+	if flag.NArg() == 0 {
+		switch {
+		case *port > 0 && *port <= 65535 && *lan == "" && *pin == "" && !*web:
+			p = newPhone(*port)
+		case *port == 0 && *lan != "" && *pin != "":
+			var err error
+			p, err = lanPhone(*lan, *pin)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}
+	}
+	if p == nil {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := server(newPhone(*port)).Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+	if *web {
+		if err := serveBrowser(p); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if err := server(p).Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		fmt.Fprintln(os.Stderr, "MCP transport closed")
 		os.Exit(1)
 	}

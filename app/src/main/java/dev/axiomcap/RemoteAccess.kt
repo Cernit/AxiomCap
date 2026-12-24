@@ -42,14 +42,15 @@ internal data class RemotePeer(
     val id: String, val client: String, val code: String, val expiresMs: Long,
     val sessions: Set<String>, val allowStatus: Boolean, val queryFields: Set<String>, val detailFields: Set<String>,
     val controls: Set<String>, val configAccess: String = "", val change: Json? = null, val configDomains: Set<String> = emptySet(),
-    val mutations: Set<String> = emptySet(), val review: Json? = null,
+    val mutations: Set<String> = emptySet(), val review: Json? = null, val address: String = "",
 ) {
     val title get() = if (client == "web") "电脑网页" else "AI · MCP"
     val pending get() = sessions.isEmpty() && controls.isEmpty() && configAccess.isEmpty() && mutations.isEmpty()
 }
 
 internal data class RemoteState(val port: Int = 0, val expiresMs: Long = 0, val peers: List<RemotePeer> = emptyList(),
-    val window: String = "", val audit: List<Json> = emptyList())
+    val window: String = "", val audit: List<Json> = emptyList(),
+    val lan: String = "", val pin: String = "", val pairUntilMs: Long = 0)
 
 // This state only drives the local controls. Neither pairing nor reading
 // depends on the lifetime or refresh interval of the Activity.
@@ -62,12 +63,26 @@ internal class RemoteAccess(private val app: CapApp) {
         private set
     var busy by mutableStateOf(false)
         private set
-    val label get() = if (state.expiresMs > System.currentTimeMillis()) "已开启 · ${stamp(state.expiresMs)} 结束" else "ADB 测试"
+    val label get() = if (state.expiresMs > System.currentTimeMillis()) "已开启 · ${stamp(state.expiresMs)} 结束" else "ADB · 局域网"
     private val lock = Mutex()
+    private var watch: LanWatch? = null
 
     suspend fun refresh() = update("remoteStatus")
 
     fun start() = change("remoteStart")
+    fun startLan() = change("remoteStartLAN")
+    fun openPairing() = change("remotePairing", state.window)
+
+    fun permissionDenied() {
+        issue = "未获得局域网访问权限，请在系统设置中允许后重试。"
+    }
+
+    private fun networkLost(window: String) {
+        if (state.window != window || state.lan.isEmpty()) return
+        issue = "网络、地址或局域网权限已变化，远程连接已关闭。请重新开启并配对。"
+        stop(window)
+    }
+
     // A notification can arrive during approval. Never drop a stop request or
     // let it revoke a newer window after waiting for the mutex.
     fun stop(window: String = state.window) {
@@ -103,8 +118,14 @@ internal class RemoteAccess(private val app: CapApp) {
         mutations: Set<String> = emptySet()) =
         lock.withLock {
             try {
+                val link = if (op == "remoteStartLAN") {
+                    check(app.lanAllowed()) { "请先允许局域网访问。" }
+                    checkNotNull(withContext(Dispatchers.IO) { app.lanLink() }) {
+                        "请连接有私有 IPv4 地址的 Wi-Fi 或有线网络，并检查默认网络。"
+                    }
+                } else null
                 state = withContext(Dispatchers.IO) {
-                    val result = Bridge.invoke(op, "Path" to app.recordings.root, "ID" to id, "IDs" to JSONArray(ids),
+                    val result = Bridge.invoke(op, "LAN" to link?.cidr.orEmpty(), "Path" to app.recordings.root, "ID" to id, "IDs" to JSONArray(ids),
                         "Action" to if (status) "capture_status" else "", "QueryFields" to JSONArray(fields),
                         "DetailFields" to JSONArray(details), "Controls" to JSONArray(controls), "Profile" to profile,
                         "ConfigAccess" to configAccess, "ConfigDomains" to JSONArray(configDomains),
@@ -114,12 +135,30 @@ internal class RemoteAccess(private val app: CapApp) {
                             it.getLong("expiresMs"), it.optJSONArray("sessions").strings(), it.getBoolean("allowStatus"),
                             it.optJSONArray("queryFields").strings(), it.optJSONArray("detailFields").strings(),
                             it.optJSONArray("controls").strings(), it.str("configAccess"), it.optJSONObject("change"),
-                            it.optJSONArray("configDomains").strings(), it.optJSONArray("mutations").strings(), it.optJSONObject("review"))
+                            it.optJSONArray("configDomains").strings(), it.optJSONArray("mutations").strings(), it.optJSONObject("review"), it.str("address"))
                     }
                     RemoteState(result.getInt("port"), result.getLong("expiresMs"), peers, result.str("window"),
-                        result.optJSONArray("audit")?.objects().orEmpty())
+                        result.optJSONArray("audit")?.objects().orEmpty(), result.str("lan"), result.str("pin"),
+                        result.optLong("pairUntilMs"))
                 }
-                standby.update(state, opening = op == "remoteStart")
+                if (watch?.window != state.window) {
+                    watch?.close()
+                    watch = null
+                    if (state.lan.isNotEmpty()) {
+                        if (link == null || link.cidr != state.lan) {
+                            networkLost(state.window)
+                            return@withLock
+                        }
+                        val monitor = LanWatch(app, link, state.window, ::networkLost)
+                        if (!monitor.start()) {
+                            issue = "无法跟踪当前网络，已关闭局域网连接。"
+                            stop(state.window)
+                            return@withLock
+                        }
+                        watch = monitor
+                    }
+                }
+                standby.update(state, opening = op == "remoteStart" || op == "remoteStartLAN")
             } catch (e: IllegalStateException) {
                 issue = when (e.message) {
                     "not_found" -> "配对请求已失效，请在电脑上重新发起。"
@@ -183,30 +222,39 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
         return
     }
     val port = state.port
+    var lan by remember { mutableStateOf(false) }
     Page(Feature.REMOTE.title, close, footer = {
         FooterRow {
-            if (port == 0) Act("开启 30 分钟", Modifier.weight(1f), enabled = !remote.busy) { remote.start() }
+            if (port == 0) StartRemoteButton(app, lan, Modifier.weight(1f))
             else Act("关闭远程并撤销全部授权", Modifier.weight(1f), Style.DangerAlt, enabled = !remote.busy) { remote.stop() }
         }
     }) {
         Scroll {
             if (remote.issue.isNotBlank()) Note(remote.issue, true)
             if (port == 0) {
+                Section("连接方式", "已关闭")
+                Box(Modifier.gutter()) {
+                    Segments(listOf("ADB 测试", "局域网 HTTPS"), if (lan) 1 else 0) { lan = it == 1 }
+                }
+                if (lan) Note("仅在可信 Wi-Fi 或有线网络上开启。电脑需使用 axiom-mcp 核对手机证书。仅同一 IPv4 子网可申请配对，申请窗口 2 分钟。")
+                else Note("仅监听本机回环地址。请在可信电脑上使用 ADB 转发。")
+                Note("电脑网页和 AI 分别在手机核对授权。采集控制、配置和变更默认关闭。停止抓包不会撤销授权，关闭远程也不会停止抓包。")
                 StandbySettings(app)
-                Section("ADB 测试连接", "已关闭")
-                Note("仅在可信电脑上使用。开启后，电脑网页和 AI 可分别申请读取指定会话。采集控制、配置和变更需额外授权，默认关闭。每次申请都需要在手机核对。")
-                Note("仅监听本机回环地址。保活关闭时，退出工作区后仅在进程存活期间可连接，开始抓包需回到工作区。停止抓包不会撤销授权，关闭远程也不会停止抓包。")
+                Note("保活关闭时，退出工作区后仅在进程存活期间可连接，开始抓包需回到工作区。")
             } else {
                 Section("连接电脑", "${stamp(state.expiresMs)} 自动关闭")
-                Note("在可信电脑上通过 ADB 转发同一端口，再打开网页或启动 MCP。")
-                Label("adb forward --no-rebind tcp:$port tcp:$port", Modifier.gutter(), mono = true)
-                InfoRow("电脑网页", "http://127.0.0.1:$port", true)
-                InfoRow("MCP 参数", "-port $port", true)
+                if (state.lan.isNotEmpty()) LanInstructions(remote)
+                else {
+                    Note("在可信电脑上通过 ADB 转发同一端口，再打开网页或启动 MCP。")
+                    Label("adb forward --no-rebind tcp:$port tcp:$port", Modifier.gutter(), mono = true)
+                    InfoRow("电脑网页", "http://127.0.0.1:$port", true)
+                    InfoRow("MCP 参数", "-port $port", true)
+                }
                 Section("客户端", "${state.peers.count { !it.pending }} 个已授权")
                 if (state.peers.isEmpty()) Note("等待电脑申请配对。只批准你主动发起且核对码一致的请求。")
                 for (p in state.peers) {
                     if (p.pending) {
-                        Setting(p.title, value = "核对 ${p.code}", subtitle = "${stamp(p.expiresMs)} 前确认", valueColor = Active) {
+                        Setting(p.title, value = "核对 ${p.code}", subtitle = (if (p.address.isBlank()) "" else "${p.address} · ") + "${stamp(p.expiresMs)} 前确认", valueColor = Active) {
                             choosing = p.id
                         }
                         Act("拒绝${p.title}请求", Modifier.gutter(), Style.Text, !remote.busy) { remote.revoke(p) }
@@ -214,6 +262,7 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
                         Section(p.title, if (p.mutations.isNotEmpty()) "含变更权限" else if (p.controls.isNotEmpty()) "可控制采集" else if (p.allowStatus) "含采集状态" else if (p.configAccess.isNotEmpty()) "含抓包设置" else "只读记录") {
                             Link("撤销", Danger) { remote.revoke(p) }
                         }
+                        if (p.address.isNotEmpty()) InfoRow("电脑地址", p.address, mono = true)
                         if (p.mutations.isNotEmpty()) {
                             Note(p.mutations.mapNotNull { mutationLabels[it] }.joinToString("、"), true)
                             p.review?.let { review ->
@@ -287,6 +336,7 @@ private fun ApproveRemote(app: CapApp, peer: RemotePeer, options: Map<String, St
         LazyColumn {
             item {
                 InfoRow("核对码", peer.code, mono = true, color = Active)
+                if (peer.address.isNotEmpty()) InfoRow("电脑地址", peer.address, mono = true)
                 Note("请确认电脑显示相同的核对码。共享所选会话已有和后续的记录 ID、时间、方法、状态、耗时及报文大小。允许对比摘要、筛选和查看统计。")
                 if (peer.client == "mcp") Note("使用云端模型时，读取结果可能发给模型提供方。", true)
                 Setting("允许读取采集状态", subtitle = "包括模式、是否运行和暂停", trailing = {

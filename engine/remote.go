@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -36,6 +38,8 @@ type remoteServer struct {
 	schemaRoot string
 	e          *Engine
 	root, host string
+	link, pin  string
+	pairUntil  time.Time
 	window     string
 	port       int
 	expires    time.Time
@@ -65,6 +69,7 @@ type remotePeer struct {
 
 // JNI receives a request id and a visual check code, never the bearer token.
 type peerInfo struct {
+	Address       string          `json:"address,omitempty"`
 	Review        *mutationReview `json:"review,omitempty"`
 	Mutations     []string        `json:"mutations,omitempty"`
 	ConfigDomains []string        `json:"configDomains,omitempty"`
@@ -82,11 +87,14 @@ type peerInfo struct {
 }
 
 type remoteStatus struct {
-	Audit     []mutationAudit `json:"audit,omitempty"`
-	Window    string          `json:"window"`
-	Port      int             `json:"port"`
-	ExpiresMs int64           `json:"expiresMs"`
-	Peers     []peerInfo      `json:"peers"`
+	LAN         string          `json:"lan,omitempty"`
+	Pin         string          `json:"pin,omitempty"`
+	PairUntilMs int64           `json:"pairUntilMs,omitempty"`
+	Audit       []mutationAudit `json:"audit,omitempty"`
+	Window      string          `json:"window"`
+	Port        int             `json:"port"`
+	ExpiresMs   int64           `json:"expiresMs"`
+	Peers       []peerInfo      `json:"peers"`
 }
 
 type remoteConnKey struct{}
@@ -101,10 +109,16 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 		s = nil
 	}
 	switch cmd.Op {
-	case "remoteStart":
+	case "remoteStart", "remoteStartLAN":
+		if (cmd.Op == "remoteStartLAN") != (cmd.LAN != "") {
+			return remoteStatus{}, errReadInvalid
+		}
+		if s != nil && s.link != cmd.LAN {
+			return remoteStatus{}, errReadBusy
+		}
 		if s == nil {
 			var err error
-			s, err = e.startRemoteLocked(cmd.Path)
+			s, err = e.startRemoteLocked(cmd.Path, cmd.LAN)
 			if s != nil {
 				s.schemaRoot = cmd.Out
 			}
@@ -112,6 +126,11 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 				return remoteStatus{}, err
 			}
 		}
+	case "remotePairing":
+		if s == nil || s.link == "" || cmd.ID != s.window {
+			return remoteStatus{}, errReadMissing
+		}
+		s.openPairingLocked()
 	case "remoteStandby":
 		// Only a live local service for this exact listener may enable
 		// background starts. Late intents cannot affect its successor.
@@ -174,6 +193,9 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 	var status remoteStatus
 	if s != nil {
 		status.Window, status.Port, status.ExpiresMs = s.window, s.port, s.expires.UnixMilli()
+		if s.link != "" {
+			status.LAN, status.Pin, status.PairUntilMs = s.link, s.pin, s.pairUntil.UnixMilli()
+		}
 		for _, role := range []string{"web", "mcp"} {
 			if p := s.peerLocked(role); p != nil {
 				info := p.info
@@ -208,18 +230,41 @@ func validGrant(fields, allowed []string) bool {
 	return true
 }
 
-func (e *Engine) startRemoteLocked(root string) (*remoteServer, error) {
+func (e *Engine) startRemoteLocked(root, link string) (*remoteServer, error) {
 	if !filepath.IsAbs(root) {
 		return nil, errReadInvalid
 	}
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return nil, errors.New("无法开启本机远程端口")
+	prefix := netip.MustParsePrefix("127.0.0.1/32")
+	if link != "" {
+		var err error
+		prefix, err = remoteLANPrefix(link)
+		if err != nil {
+			return nil, err
+		}
 	}
+	ln, err := net.Listen("tcp4", netip.AddrPortFrom(prefix.Addr(), 0).String())
+	if err != nil {
+		return nil, errors.New("无法监听指定地址，请检查网络和权限")
+	}
+	return e.serveRemoteLocked(root, ln, prefix, link != "")
+}
+
+func (e *Engine) serveRemoteLocked(root string, ln net.Listener, prefix netip.Prefix, lan bool) (*remoteServer, error) {
 	s := &remoteServer{
 		e: e, root: root, host: ln.Addr().String(), port: ln.Addr().(*net.TCPAddr).Port,
 		window: uid(), expires: time.Now().Add(remoteLifetime),
 		peers: make(map[string]*remotePeer), active: make(map[net.Conn]*remotePeer),
+	}
+	ln = netutil.LimitListener(ln, 12)
+	if lan {
+		config, pin, err := remoteIdentity(prefix.Addr(), s.expires)
+		if err != nil {
+			_ = ln.Close()
+			return nil, errors.New("无法创建本次局域网身份")
+		}
+		s.link, s.pin = prefix.String(), pin
+		s.openPairingLocked()
+		ln = tls.NewListener(subnetListener{ln, prefix}, config)
 	}
 	s.http = &http.Server{
 		Handler: s, MaxHeaderBytes: 8192, ReadHeaderTimeout: 3 * time.Second,
@@ -249,7 +294,7 @@ func (e *Engine) startRemoteLocked(root string) (*remoteServer, error) {
 	}
 	s.timer = time.AfterFunc(remoteLifetime, stop)
 	go func() {
-		_ = s.http.Serve(netutil.LimitListener(ln, 12))
+		_ = s.http.Serve(ln)
 		stop()
 		// Re-read the current listener on Android, never tear down a
 		// successor in response to a delayed close. No locks across JNI.
@@ -260,10 +305,12 @@ func (e *Engine) startRemoteLocked(root string) (*remoteServer, error) {
 	return s, nil
 }
 
-func (s *remoteServer) expired() bool {
+func remoteExpired(deadline time.Time) bool {
 	now := time.Now()
-	return !now.Before(s.expires) || now.UnixMilli() >= s.expires.UnixMilli()
+	return !now.Before(deadline) || now.UnixMilli() >= deadline.UnixMilli()
 }
+
+func (s *remoteServer) expired() bool { return remoteExpired(s.expires) }
 
 // Lock order is remote.mu then Engine.mu, as for revocation.
 func (s *remoteServer) standbyLocked(d captureDevice) {
@@ -319,11 +366,24 @@ type pairResponse struct {
 	ExpiresMs int64  `json:"expiresMs"`
 }
 
-func (s *remoteServer) pair(role string) (pairResponse, error) {
+func (s *remoteServer) openPairingLocked() {
+	s.pairUntil = time.Now().Add(pairLifetime)
+	if s.pairUntil.After(s.expires) {
+		s.pairUntil = s.expires
+	}
+}
+
+func (s *remoteServer) pair(role, address string) (pairResponse, error) {
 	s.e.remote.mu.Lock()
 	defer s.e.remote.mu.Unlock()
 	if s.e.remote.current != s || s.expired() {
 		return pairResponse{}, errUnauthorized
+	}
+	if s.link != "" && address == "" {
+		return pairResponse{}, errReadForbidden
+	}
+	if s.link != "" && remoteExpired(s.pairUntil) {
+		return pairResponse{}, errPairingClosed
 	}
 	if s.peerLocked(role) != nil {
 		return pairResponse{}, errReadBusy
@@ -335,6 +395,9 @@ func (s *remoteServer) pair(role string) (pairResponse, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	info := peerInfo{ID: uid(), Client: role, Code: fmt.Sprintf("%06d", n.Int64()),
 		ExpiresMs: min(time.Now().Add(pairLifetime).UnixMilli(), s.expires.UnixMilli())}
+	if s.link != "" {
+		info.Address = address
+	}
 	p := &remotePeer{info: info, token: rand.Text(), ctx: ctx, cancel: cancel}
 	s.peers[role] = p
 	return pairResponse{p.token, info.Code, info.ExpiresMs}, nil

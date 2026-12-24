@@ -5,6 +5,8 @@
 const $ = id => document.getElementById(id);
 const text = (id, value) => { $(id).textContent = value; };
 const messages = {
+  pairing_closed: "新配对已关闭，请在手机上点「再次允许配对 2 分钟」。",
+  device_identity_mismatch: "手机身份校验失败，请在手机核对本次地址、完整指纹和两端时间。",
   unauthorized: "授权已失效或请求被拒绝，请重新配对。",
   forbidden: "未获得此操作的授权。",
   needs_device_action: "请打开手机工作区，核对待命状态、权限、配置和等待中的断点。",
@@ -106,7 +108,7 @@ function disconnect(message, retry = false) {
 }
 
 function offline() {
-  disconnect("连接中断，已清除当前页。请确认原手机和端口转发后再连接。", true);
+  disconnect("连接中断，已清除当前页。请检查手机、局域网连接程序或 ADB 转发。", true);
 }
 
 // Cancel superseded reads. A late detail or cursor must never be attached
@@ -120,7 +122,7 @@ async function run(action) {
     await action(current.signal);
   } catch (e) {
     if (current.signal.aborted) return;
-    if (e.message === "unauthorized") return disconnect(messages.unauthorized);
+    if (["unauthorized", "device_identity_mismatch"].includes(e.message)) return disconnect(messages[e.message]);
     if (["cursor_expired", "revision_conflict"].includes(e.message)) clearPage();
     if (!messages[e.message]) return offline();
     error(messages[e.message]);
@@ -150,7 +152,7 @@ async function checkConnection(id) {
     }
   } catch (e) {
     if (id !== generation) return;
-    if (e.message === "unauthorized") return disconnect(messages.unauthorized);
+    if (["unauthorized", "device_identity_mismatch"].includes(e.message)) return disconnect(messages[e.message]);
     if (e.message !== "needs_device_action") return offline();
     text("connection", "等待手机确认");
     if ($("pair").textContent === "重新连接") text("pair", "等待手机确认");
@@ -170,7 +172,7 @@ $("pair").onclick = async () => {
     text("pair", clock(result.expiresMs) + " 前在手机确认");
     checkConnection(++generation);
   } catch (e) {
-    disconnect(e.message === "busy" ? "已有网页申请或授权，请先在手机拒绝或撤销。" : "连接失败，请检查手机端口和 ADB 转发。");
+    disconnect(e.message === "busy" ? "已有网页申请或授权，请先在手机拒绝或撤销。" : messages[e.message] || "连接失败，请检查手机、局域网连接程序或 ADB 转发。");
   }
 };
 
