@@ -159,22 +159,29 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 8. 从功能入口反查遗漏
 
-下表逐项对应基线 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt#L39) 的 38 个入口。阶段代表建议交付顺序。一个入口可以对应多个业务操作，AI 只需发现有明确语义的操作。系统能力由宿主返回当前是否可用、缺少的条件和下一步。
+### 跨端任务清单
 
-| 现有入口 | 建议向 Web 与 AI 提供的业务能力 | 阶段 |
+截至 `29d1718`，[Feature](../../app/src/main/java/dev/axiomcap/Features.kt#L39) 含基线 38 个入口和新增的 `REMOTE`。一个入口可对应多个任务，同一任务也可从多个入口发起。「已开放」按 Web 与 MCP 共用的 [v1 契约](remote-v1.yaml)登记，实际可用性还取决于设备、授权和数据范围。阶段 8 逐项补各端入口与实测记录，见[剩余验收事项](CORE-VALIDATION.md#剩余验收事项)。
+
+| 手机入口 | 已开放的远程任务 | 需本机继续、纯界面或待实现 |
 | --- | --- | --- |
-| `HISTORY` | 列出可见会话、区分内存与存档、分页、详情、完整性、历史搜索和删除确认 | 1、2、5 |
-| `FILTER`、`SEARCH`、`SCOPE`、`SELECT` | 组合查询、全文匹配、目标分析范围、冻结选区、保存预设、批量操作 | 1、2、4、5 |
-| `RANK`、`TIMELINE`、`SITES`、`DIAGNOSIS` | 耗时排名、时间线、路由分组、诊断和下钻引用 | 2 |
-| `MESSAGES`、`COMPARE`、`DECODER` | 消息检索、指定记录和版本对比、受限字节转换 | 2 |
-| `HTTPS`、`UNPIN`、`METHOD`、`GUIDE` | 查看设备准备情况及后端能力，配置支持的业务策略。设备专属授权、系统设置与说明页保留在手机 | 1、3、4 |
-| `OPTIONS`、`TARGET`、`NEW` | 按批准配置启停、查询生效目标、维护应用组及存储额度。界面偏好各端独立 | 3、4 |
-| `BREAKPOINTS`、`INTERCEPT`、`GUARD` | 运行模式、规则预览和持久化、临时规则、命中与等待项处置 | 3、4、5 |
-| `QUICK`、`SCRIPT`、`REWRITES`、`ORDER` | 生成草稿、检查、试跑、保存、启停和阶段顺序 | 4 |
-| `CHECKS`、`WEAK`、`MOCK`、`JSON`、`PLUGIN_TOOLS` | 查看检查结果，按已安装插件、贡献点和授权发现可用动作。读分析与改变运行状态分别授权 | 2、4、5 |
-| `LIBRARY`、`INSTALLED`、`IMPORT_PLUGIN` | 来源、清单、安装预检、变更授权、更新与卸载 | 4 |
-| `DRAFTS`、`PROTOBUF` | 查询重放关系与解码结果，提交指定草稿或变更类型库 | 2、5 |
-| `IMPORT`、`EXPORT` | 文件与选区预览、变更确认、生成结果与授权下载 | 5 |
+| `REMOTE` | [配对与能力查询](CORE-LAN.md)，Web 与 MCP 分开申请 | 需本机继续　开启监听、批准或撤销、待命开关、Root 电池设置 |
+| `HISTORY` | 查询可见会话、区分工作集与存档、分页、详情、完整性、历史搜索和申请删除 | 需本机继续　确认删除 |
+| `FILTER`、`SEARCH`、`SCOPE`、`SELECT` | [组合查询和全文匹配](CORE-QUERY.md)、保存范围与预设、按选区批量标注和导出 | 纯界面　各端独立维护选中状态和列表位置 |
+| `RANK`、`TIMELINE`、`SITES`、`DIAGNOSIS` | [耗时、路由分组、诊断及关联记录](CORE-ANALYSIS.md) | 纯界面　图表布局、展开和跳转 |
+| `MESSAGES`、`COMPARE` | [消息检索](CORE-EXTENSIONS.md)、[按记录及报文版本对比](CORE-COMPARE.md) | 纯界面　左右选择、着色、折叠 |
+| `DECODER` | 按授权查看报文内容和字节预览 | **待实现**　独立的受限字节转换和智能解码 |
+| `PROTOBUF` | 查看类型库，申请导入、选择和移除分组 | **待实现**　按方向、帧和类型解码指定报文 |
+| `HTTPS`、`UNPIN`、`METHOD`、`GUIDE` | 查看采集状态，配置支持的后端和 HTTPS 策略 | 需本机继续　设备增强、证书和系统权限。说明页属纯界面 |
+| `OPTIONS`、`TARGET`、`NEW` | [按批准配置启停](CORE-CONTROL.md)、维护目标应用、分组和存储配额 | 需本机继续　Root 代理启动、替换已有 VPN。外观偏好各端独立 |
+| `BREAKPOINTS`、`INTERCEPT`、`GUARD` | 保存持久规则，申请原样放行或终止等待项 | **待实现**　指定样本的规则匹配预览。临时拦截、防护目标和编辑报文目前在手机操作 |
+| `QUICK`、`SCRIPT`、`REWRITES`、`ORDER` | [预览配置变更、保存、启停及调序](CORE-CONFIG.md) | **待实现**　单独检查脚本、用指定样本试跑。保存仍需手机确认 |
+| `CHECKS`、`WEAK`、`MOCK`、`JSON`、`PLUGIN_TOOLS` | 查看已有被动检查结果和插件标签 | **待实现**　按插件贡献和授权发现工具及会话动作，区分只读与改变状态的操作 |
+| `LIBRARY`、`INSTALLED`、`IMPORT_PLUGIN` | 管理插件订阅源并申请刷新 | 需本机继续　安装、更新、卸载和变更插件授权 |
+| `DRAFTS` | 查询重放关系，按工作集引用申请重放已保留版本 | 需本机继续　编辑、管理和发送手机草稿 |
+| `IMPORT`、`EXPORT` | [分块文件交换、预览、提交与授权下载](CORE-MUTATIONS.md) | 需本机继续　审批远端请求，选择手机上的系统文件 |
+
+阶段 8 验收时分别对照 [Android 编解码](../../app/src/main/java/dev/axiomcap/Decoder.kt)、[Protobuf 消息](../../app/src/main/java/dev/axiomcap/ProtoMessage.kt)、[规则匹配](../../app/src/main/java/dev/axiomcap/Rules.kt)、[脚本试跑](../../app/src/main/java/dev/axiomcap/ScriptEditor.kt)和[插件贡献](../plugins.md)。用同一份授权样本核对 Web 与 MCP 的结果、版本和限制。内部命令名只供实现定位，新增任务须单独定义权限和契约。
 
 以下入口不单独增加 Feature 数量。列表暂停、折叠树形、复制文本和页面跳转仍由各端本地处理。
 

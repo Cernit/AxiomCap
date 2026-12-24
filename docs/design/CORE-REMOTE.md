@@ -94,4 +94,4 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class 'dev.axiomcap.RemoteRea
 
 两台模拟器各额外连续复跑 3 轮远程测试，均通过。MCP 适配器已在 macOS arm64 运行，并交叉编译通过 Windows 与 Linux amd64，后两者未运行。
 
-仍待按[验收矩阵](CORE-VALIDATION.md)验证真机熄屏与锁屏、切网、进程回收、长时运行和功耗，以及局域网配对、不同桌面系统和实际 AI 客户端。模拟器短时结果不能证明手机可全天候待命。
+后续已验证[短时待命](CORE-STANDBY.md)及[真机局域网配对](CORE-LAN.md#本次验证记录)。真机长时锁屏、切网、进程回收、功耗、不同桌面系统和实际 MCP 客户端的复验见[剩余验收事项](CORE-VALIDATION.md#剩余验收事项)。
