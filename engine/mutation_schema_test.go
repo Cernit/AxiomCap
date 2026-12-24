@@ -217,3 +217,129 @@ func TestTransferRejectsInvalidScopeAndForeignEvictions(t *testing.T) {
 		t.Fatal("stale commit evicted rows")
 	}
 }
+
+func TestPhoneSchemaAndDeleteRecheckTargetsAndReplayOnlyReceipts(t *testing.T) {
+	e := newEngine()
+	root := t.TempDir()
+	list := func() schemaList {
+		t.Helper()
+		catalog, err := e.schemas.command(command{Op: "schemaPreview", Path: root, Action: "list"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return catalog
+	}
+	review := func(action, id string, files ...schemaFile) command {
+		t.Helper()
+		cmd := command{Op: "schemaChangePreview", Path: root, Action: action, ID: id,
+			Files: files, ExpectedRevision: list().Revision}
+		r, err := e.execute(cmd, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Op, cmd.Token = "schemaChange", r.(localSchemaReview).Operation
+		return cmd
+	}
+	commit := func(cmd command) mutationResult {
+		t.Helper()
+		result, err := e.execute(cmd, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := result.(mutationResult)
+		if r.State != "succeeded" || r.ID != cmd.Token {
+			t.Fatal(r)
+		}
+		return r
+	}
+	add := review("import", "", netlabSchema(t))
+	swap := add
+	swap.Files = []schemaFile{{"other.proto", []byte(`syntax="proto3";message Other{}`)}}
+	if _, err := e.execute(swap, nil); err != errReadRevision || list().Active != "" {
+		t.Fatal("replaced document", err)
+	}
+	imported := commit(add)
+	id := list().Active
+	if id == "" || imported.Revision != list().Revision {
+		t.Fatal("wrong revision")
+	}
+	remove := review("remove", id)
+	off := review("select", "")
+	commit(off)
+	if _, err := e.execute(remove, nil); err != errReadRevision || list().Active != "" {
+		t.Fatal("removed changed catalog", err)
+	}
+	if commit(add).Revision != imported.Revision || list().Active != "" {
+		t.Fatal("duplicate import reactivated a group")
+	}
+	commit(review("remove", id))
+	if len(list().Groups) != 0 || len(e.mutationLog) != 4 {
+		t.Fatal(e.mutationLog)
+	}
+
+	session := importShop(t, e, root)
+	preview := func() command {
+		t.Helper()
+		cmd := command{Op: "sessionDeletePreview", Path: root, Session: session}
+		value, err := e.execute(cmd, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Op, cmd.Token = "sessionDelete", value.(deleteReview).Operation
+		return cmd
+	}
+	del := preview()
+	other := del
+	other.Session = uid()
+	if _, err := e.execute(other, nil); err != errReadRevision {
+		t.Fatal("swapped target", err)
+	}
+	if err := e.annotate(session, e.order[0], "red", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.waitChanges(session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.execute(del, nil); err != errReadRevision {
+		t.Fatal("stale target", err)
+	}
+	del = preview()
+	commit(del)
+	// A target reappearing under the same name must never be removed
+	// by a delayed second callback from the previous confirmation.
+	dir := filepath.Join(root, session)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	commit(del)
+	if _, err := os.Stat(dir); err != nil || len(e.mutationLog) != 6 {
+		t.Fatal(err, e.mutationLog)
+	}
+}
+
+func TestDeleteReviewDetectsInPlaceBodyReplacement(t *testing.T) {
+	e := newEngine()
+	root := t.TempDir()
+	session := importShop(t, e, root)
+	body := filepath.Join(root, session, e.order[0]+".res")
+	if err := os.WriteFile(body, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := e.deleteSession(root, session, "", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(body, []byte("edited"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(body, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.deleteSession(root, session, first.Revision, true, nil); err != errReadRevision {
+		t.Fatal("deleted a changed body", err)
+	}
+}

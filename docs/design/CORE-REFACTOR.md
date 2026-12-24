@@ -1,6 +1,6 @@
 # AxiomCap 手机 Go 核心与多端重构方案
 
-**状态**　2026-12-24，代码基线 `b5b8bbe`。本组文档用于技术选型与重构规划。当前 APK 已有 Kotlin 工作区、Go 采集引擎和可选的回环测试入口。阶段 5 已接通标注、文件和流量处置，连接仍限 ADB 回环。局域网待实现。
+**状态**　2026-12-24，代码基线 `b5b8bbe`。本组文档用于技术选型与重构规划。当前 APK 已有 Kotlin 工作区、Go 采集引擎和可选的回环测试入口。阶段 5 已完成。手机与远端的变更都由 Go 复核，连接仍限 ADB 回环。局域网待实现。
 
 **首批实现**　[只读查询与复验方法](CORE-READ.md)记录了阶段 0 的共享行为样例和阶段 1 的五个 Go 进程内操作。Android 已可通过 JNI 进行对照，现有工作区继续使用增量刷新。
 
@@ -22,7 +22,7 @@
 
 **阶段 4B 进度**　[跨端配置与复验](CORE-CONFIG.md)补齐后端、HTTPS、持久规则、分析条件、脚本及两阶段改写顺序、插件订阅源。新增类别按域授权和检查版本。日常防护目标、系统资源、插件安装和权限仍由手机管理。
 
-**阶段 5 进度**　[记录变更与复验](CORE-MUTATIONS.md)接通单条和批量标注、受限文件传输、会话导入导出、Protobuf 类型库、删除、断点处置和独立重放。Go 固定目标、版本和可能淘汰的记录，手机逐次审核高影响操作。网页与 MCP 可以用原操作 ID 查询结果。
+**阶段 5 完成**　[记录变更与复验](CORE-MUTATIONS.md)覆盖手机、网页和 MCP 的标注、文件、Protobuf 类型库、删除、断点和重放。Go 绑定来源、版本、选区顺序及可能移出的记录，执行前再次校验。手机保留系统文件选择、编辑草稿和远端申请审批。三端可在各自的调用范围内按操作 ID 查结果。
 
 | 想了解什么 | 阅读入口 |
 | --- | --- |
@@ -49,7 +49,7 @@
 | 详情与对比 | [Detail](../../app/src/main/java/dev/axiomcap/Detail.kt) 和 [Comparison](../../app/src/main/java/dev/axiomcap/Comparison.kt) 保留版本偏好、左右选择、着色和折叠。[ComparisonData](../../app/src/main/java/dev/axiomcap/ComparisonData.kt) 暂留对照和兼容算法 | [Go](../../engine/internal/inspect/) 负责版本回退、参数解析、JSON 路径和差异。客户端通过[快照或记录引用](CORE-COMPARE.md)取得结果 |
 | 采集生命周期 | [MainActivity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L173)、[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L195)、[Store](../../app/src/main/java/dev/axiomcap/Store.kt#L822) 分担切换、授权、恢复防护及错误清理 | **拆开**。Go 判断业务前置条件，制定切换计划，管理会话。Android 串行调度，负责系统授权、前台服务及资源生命周期 |
 | 设置、规则、改写、插件 | [config](../../app/src/main/java/dev/axiomcap/Store.kt#L650) 拼装实际生效配置，[RewritePlan](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt#L46) 合并阶段与顺序，[CoreTags](../../app/src/main/java/dev/axiomcap/CoreTags.kt) 合并标签需求并接收核心结果 | [Go](../../engine/workspace.go) 负责校验、保存计划和生效版本。Android 适配旧存储，保留系统交互、未提交表单及顺序展示 |
-| 变更与文件 | [Editor](../../app/src/main/java/dev/axiomcap/Editor.kt#L21)、[SessionImport](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38)、[SessionExport](../../app/src/main/java/dev/axiomcap/SessionExport.kt) 决定目标、选择范围、确认时机和操作资格 | **分批开放写入**。Go 复核来源、版本、影响范围及确认。系统文件选择器和实际句柄由宿主管理 |
+| 变更与文件 | [Editor](../../app/src/main/java/dev/axiomcap/Editor.kt#L21)、[SessionImport](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38)、[SessionExport](../../app/src/main/java/dev/axiomcap/SessionExport.kt) 采集用户选择、编辑内容和确认 | **已接入 Go**。核心复核来源、版本、影响范围及确认。系统文件选择器和实际句柄由宿主管理 |
 | 设备与展示 | VPN、系统网络、包名与 UID、Android Keystore、通知、悬浮窗、磁贴、导航、图标、滚动与高亮 | **长期留在 Android 或各客户端**。向核心提供必要的设备事实与可执行动作，授权对话框由用户在手机完成 |
 
 选型时的 [Go 引擎入口](../../engine/api.go#L120) 已有 59 个顶层操作名，采集、协议、持久化记录、全文检索、标注、规则执行、插件运行、解码和导入导出均有实现。当时 Kotlin 中有 31 个文件直接调用 `Bridge.invoke` 或 `Bridge.bytes`，共 78 处。其中 Store 有 18 处，CaptureService 有 8 处，Plugins 有 7 处。两组数字分别统计命令名和调用位置，不能用来推算已完成的功能比例。
@@ -177,13 +177,15 @@ Android 旧算法与 Go 暂时读取同一快照对照，逐项切换。聚合�
 
 ### 阶段 5　补齐有副作用的操作
 
-**已接通**　[授权、输入输出样例与复验方法](CORE-MUTATIONS.md)说明了 12 个新增操作和 `operations_get` 扩展。远端按工作集引用原样处置或重放已保留的请求版本，编辑与草稿留在手机。远程文件只通过本次授权中的短期引用交换。
+**已完成**　[授权、输入输出样例与复验方法](CORE-MUTATIONS.md)说明了 12 个新增操作、`operations_get` 扩展及本机的预览与提交。远端按工作集引用原样处置或重放已保留的请求版本，编辑与草稿留在手机。远程文件只通过本次授权中的短期引用交换。
 
 1. 先接单条及批量标注，复用 Go 原子校验。再接导入、导出、类型库、删除。以已授权的文件引用代替外部路径，预览和提交绑定输入摘要、目标集合、报文版本及可能淘汰的会话。
 2. 最后接断点处置与重放。根据会话和记录引用在核心重新取源记录并检查资格，禁止外部传入任意 `Original`。复查等待期限、目标、动作权限和编辑限制。未提交草稿默认逐客户端隔离。
 3. 变更按调用者与操作去重。处理过期、已执行、目标已移除、权限被撤销和执行结果未知。断线后可查询已有操作结果，不能自动重复发送。导出和重放的外部影响无法靠回滚撤销。
 
 **通过条件**为两端同时处置同一等待项只成功一次，文件被替换或目标变化需要重新确认，重试不会重复执行。每项业务操作有输入输出样例、权限、不可用原因和审计结果。本机交互通过状态和后续动作接续，纯展示留在各端。
+
+[收尾验证](CORE-MUTATIONS.md#阶段-5-收尾复验)包含并发处置、撤权、过期、文件原地替换、重复回调、断线查询与回环请求计数。
 
 ## 四、落地顺序和退路
 

@@ -1,10 +1,17 @@
 package dev.axiomcap
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.junit.*
@@ -62,7 +69,7 @@ class WorkspaceRedesignTest {
 
     private fun waitFor(matcher: SemanticsMatcher): SemanticsNodeInteraction {
         try {
-            ui.waitUntil(8000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(8000) { ui.onAllNodes(matcher).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
         } catch (timeout: ComposeTimeoutException) {
             throw AssertionError("Missing ${matcher.description}", timeout)
         }
@@ -228,6 +235,48 @@ class WorkspaceRedesignTest {
         waitFor(hasText("HAR 导入", substring = true))
     }
 
+    @Test fun deleteRechecksTheReviewedSessionAndOnlyForgetsItOnSuccess() {
+        sample()
+        val session = imported.single()
+        val record = app.viewedRows.first().str("ID")
+        val root = app.recordings.root
+        val directory = File(root, session)
+        Espresso.pressBack()
+        icon("搜索会话、主机或备注").performTextReplacement(session)
+        fun review() {
+            icon("会话操作").performClick()
+            tap("删除")
+            label("删除会话？")
+            waitFor(hasText("工作集 6 条，存档 6 条。", substring = true))
+        }
+        fun receipts() = Bridge.invoke("remoteStatus").getJSONArray("audit").objects().filter {
+            it.str("sessionId") == session && it.str("client") == "android" && it.str("action") == "session_delete"
+        }
+        review()
+        tap("取消")
+        assertTrue(receipts().isEmpty())
+        review()
+        runBlocking { annotateSelection(session, listOf(localDetail(record)), "red", "require a new review") }
+        tap("删除")
+        ui.waitUntil(5000) { receipts().size == 1 }
+        assertEquals("revision_conflict", receipts().single().str("error"))
+        assertTrue(directory.exists())
+        assertEquals("require a new review", localDetail(record).str("Comment"))
+        review()
+        tap("删除")
+        label("没有匹配的会话")
+        assertFalse(directory.exists())
+        ui.runOnIdle {
+            assertTrue(app.rows.none { it.str("Session") == session })
+            assertTrue(app.saved.none { it.session == session })
+        }
+        val id = receipts().single { it.str("state") == "succeeded" }.getString("operationId")
+        assertEquals("succeeded", localOperation(id).str("state"))
+        assertEquals("succeeded", Bridge.invoke("sessionDelete", "Path" to root, "Session" to session, "Token" to id).str("state"))
+        assertEquals(2, receipts().size)
+        imported.remove(session)
+    }
+
     @Test fun singleHttpImportIsSeparateFromSessionPreviews() {
         tab("历史").performClick()
         tap("导入")
@@ -240,6 +289,53 @@ class WorkspaceRedesignTest {
         label("导入 6 条记录").assertIsEnabled()
         icon("关闭").performClick()
         ui.onNodeWithText("导入预览").assertDoesNotExist()
+    }
+
+    @Test fun plainHttpPickerRechecksFileAndSchemeBeforePublishing() {
+        val before = ui.runOnIdle { app.rows.map { it.str("ID") } }
+        val source = File.createTempFile("single", ".http", app.cacheDir)
+        fun write(path: String) = source.writeBytes(
+            "POST /$path HTTP/1.1\r\nHost: preview.test\r\nContent-Length: 2\r\n\r\n".toByteArray() +
+                byteArrayOf(0, -1))
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val filter = IntentFilter(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addDataType("*/*")
+        }
+        val choice = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(Uri.fromFile(source)))
+        val picker = instrumentation.addMonitor(filter, choice, true)
+        try {
+            write("first")
+            tab("历史").performClick()
+            tap("导入")
+            label("导入 6 条记录")
+            label("导入单条 HTTP 报文").performScrollTo().performClick()
+            tap("选择明文文件")
+            label("POST · preview.test")
+            label("确认导入这条报文").assertIsEnabled()
+            tab("HTTP").performClick().assertIsSelected()
+            label("确认导入这条报文").assertIsEnabled()
+            ui.runOnIdle { assertEquals(before, app.rows.map { it.str("ID") }) }
+            write("other")
+            tap("确认导入这条报文")
+            label(mutationMessage("revision_conflict"))
+            ui.runOnIdle { assertEquals(before, app.rows.map { it.str("ID") }) }
+            label("重新预览").performScrollTo().performClick()
+            tap("确认导入这条报文")
+            ui.waitUntil(8000) { app.selected.isNotEmpty() && app.filterSession.isNotEmpty() }
+            val session = app.filterSession
+            imported += session
+            val row = localDetail(app.selected)
+            assertEquals(session, row.str("Session"))
+            assertEquals("离线明文", row.str("Source"))
+            assertEquals("http://preview.test/other", row.getJSONObject("Request").str("URL"))
+            assertArrayEquals(byteArrayOf(0, -1), row.getJSONObject("Request").body())
+            assertEquals(1, picker.hits)
+            ui.runOnIdle { assertEquals(1, app.rows.count { it.str("Session") == session }) }
+        } finally {
+            instrumentation.removeMonitor(picker)
+            source.delete()
+        }
     }
 
     @Test fun nativeImportRestoresMessagesMarkersAndVersionsButNeverLiveActions() {

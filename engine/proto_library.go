@@ -65,7 +65,7 @@ func readSchemas(name string) (schemaIndex, error) {
 
 // Commit the complete catalog before publishing a new active schema. A
 // failed import or storage error leaves both the old file and preview intact.
-func saveSchemas(name string, index schemaIndex) error {
+func saveSchemas(name string, index schemaIndex, peer *remotePeer) error {
 	f, err := os.CreateTemp(filepath.Dir(name), ".schemas-")
 	if err != nil {
 		return err
@@ -79,6 +79,11 @@ func saveSchemas(name string, index schemaIndex) error {
 	}
 	if err != nil {
 		return err
+	}
+	// A grant may be revoked while a large catalog is being written or
+	// synced. The rename is the publication point, not the temporary write.
+	if peer != nil && peer.revoked() {
+		return errUnauthorized
 	}
 	return os.Rename(f.Name(), name)
 }
@@ -187,11 +192,11 @@ func (l *protoLibrary) change(cmd command, peer *remotePeer) (schemaList, error)
 		if peer != nil && peer.revoked() {
 			return out, errUnauthorized
 		}
-		if err := saveSchemas(name, index); err != nil {
-			if peer != nil {
-				return out, errStorage
+		if err := saveSchemas(name, index, peer); err != nil {
+			if err == errUnauthorized {
+				return out, err
 			}
-			return out, err
+			return out, errStorage
 		}
 	}
 	l.active.Store(active)

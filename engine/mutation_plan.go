@@ -181,13 +181,7 @@ func (e *Engine) decideMutation(cmd command) (mutationResult, error) {
 		}
 		return p.finishMutationLocked(job, state, err), nil
 	}
-	if out.Session != "" {
-		job.result.Session = out.Session
-	}
-	if out.Record != "" {
-		job.result.SourceRecord = job.result.Record
-		job.result.Record = out.Record
-	}
+	job.result.apply(out)
 	if out.replay != nil {
 		// A transport error may occur after the recipient processed the
 		// request. Preserve the child ID and never issue a second request.
@@ -203,7 +197,17 @@ func (e *Engine) decideMutation(cmd command) (mutationResult, error) {
 		}()
 		return job.result, nil
 	}
-	job.result.File, job.result.FileExpires = out.File, out.fileExpires
-	job.result.Revision = out.Revision
 	return p.finishMutationLocked(job, "succeeded", nil), nil
+}
+
+func (r *mutationResult) apply(out mutationOutcome) {
+	if out.Session != "" {
+		r.Session = out.Session
+	}
+	if out.Record != "" {
+		r.SourceRecord = r.Record
+		r.Record = out.Record
+	}
+	r.File, r.FileExpires = out.File, out.fileExpires
+	r.Revision = out.Revision
 }

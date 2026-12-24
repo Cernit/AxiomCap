@@ -72,14 +72,18 @@ internal fun MutationHistory(audit: List<Json>) {
     Setting("变更记录", value = "最近 ${audit.size} 项") { expanded = !expanded }
     if (!expanded) return
     for (item in audit.asReversed()) {
-        val client = if (item.str("client") == "web") "网页" else "MCP"
+        val client = when (item.str("client")) {
+            "android" -> "本机"
+            "web" -> "网页"
+            else -> "MCP"
+        }
         val ref = listOf(item.str("sessionId"), item.str("sourceRecordId"), item.str("recordId")).filter { it.isNotBlank() }.joinToString(" / ") { it.take(8) }
         val action = item.str("action")
         val label = mutationLabels[action].orEmpty()
-        val peer = item.str("peerId").take(8)
+        val peer = item.str("peerId").take(8).let { if (it.isEmpty()) "" else " $it" }
         val count = item.optInt("count")
         val suffix = if (count > 0 && action in listOf("records_annotate", "session_export", "session_import")) " · $count 条" else ""
-        Section("$client $peer · $label$suffix", mutationState(item.str("state")))
+        Section("$client$peer · $label$suffix", mutationState(item.str("state")))
         Note(listOf(stamp(item.getLong("atMs")), ref, item.str("operationId")).filter { it.isNotEmpty() }.joinToString(" · "))
         if (item.str("state") in setOf("failed", "outcome_unknown")) Note(mutationMessage(item.str("error")), true)
     }

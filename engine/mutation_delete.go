@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"os"
 	"path/filepath"
 
@@ -45,6 +47,35 @@ func (p *remotePeer) requestDelete(ctx context.Context, q deleteRequest) (mutati
 	})
 }
 
+// Body suffixes are separate files. An in-place edit need not change the
+// traffic index or the parent directory. Bind their inode and change time
+// without reading gigabytes or including atime (a reader is harmless).
+func (s recordStore) deletionFiles() ([]byte, bool, error) {
+	entries, err := os.ReadDir(s.dir) // sorted by name
+	if err != nil {
+		return nil, false, errStorage
+	}
+	hash := sha256.New()
+	enc := json.NewEncoder(hash)
+	var traffic bool
+	for _, entry := range entries {
+		var stat unix.Stat_t
+		if err := unix.Lstat(filepath.Join(s.dir, entry.Name()), &stat); err != nil {
+			if os.IsNotExist(err) {
+				return nil, false, errReadRevision
+			}
+			return nil, false, errStorage
+		}
+		if entry.Name() == "traffic" {
+			traffic = stat.Mode&unix.S_IFMT == unix.S_IFREG
+		}
+		if err := enc.Encode([]any{entry.Name(), stat.Dev, stat.Ino, stat.Size, stat.Mtim, stat.Ctim}); err != nil {
+			return nil, false, errStorage
+		}
+	}
+	return hash.Sum(nil), traffic, nil
+}
+
 // Serialize with publishing imports and reopening an archive. Compare both
 // the append-only disk generation and the exact set of in-memory revisions.
 // A blind legacy JNI cleanup still drains previous writes. A reviewed operation
@@ -61,27 +92,25 @@ func (e *Engine) deleteSession(root, id, expected string, commit bool, p *remote
 	e.history.publish.Lock()
 	defer e.history.publish.Unlock()
 
-	// Include inode and status-change time. Replacing a file while preserving
-	// its size and mtime must invalidate a review. Do not hash multi-GiB body
-	// files here or include atime (a concurrent reader is harmless).
-	var dir, traffic unix.Stat_t
-	var meta recordingStatus
+	var dir unix.Stat_t
+	var disk string
 	err = unix.Lstat(s.dir, &dir)
 	exists := err == nil
 	if exists {
 		if dir.Mode&unix.S_IFMT != unix.S_IFDIR {
 			return d, errReadDamaged
 		}
-		meta, err = s.metadata()
-		d.Damaged = err != nil || meta.Ended == 0
-		d.History = meta.Count
-		if unix.Lstat(filepath.Join(s.dir, "traffic"), &traffic) != nil || traffic.Mode&unix.S_IFMT != unix.S_IFREG {
-			d.Damaged = true
+		files, traffic, err := s.deletionFiles()
+		if err != nil {
+			return d, err
 		}
+		meta, err := s.metadata()
+		d.Damaged = err != nil || meta.Ended == 0 || !traffic
+		d.History = meta.Count
+		disk = readDigest(dir.Dev, dir.Ino, dir.Ctim, meta, files)
 	} else if !os.IsNotExist(err) {
 		return d, errStorage
 	}
-	disk := readDigest(dir.Dev, dir.Ino, dir.Ctim, meta, traffic.Dev, traffic.Ino, traffic.Size, traffic.Mtim, traffic.Ctim)
 	e.mu.Lock()
 	if p != nil && p.revoked() {
 		e.mu.Unlock()
@@ -147,4 +176,27 @@ func (e *Engine) deleteSession(root, id, expected string, commit bool, p *remote
 		return d, errUnknown
 	}
 	return d, nil
+}
+
+type deleteReview struct {
+	localConfirmation
+	deletion
+}
+
+func (e *Engine) localDelete(cmd command) (any, error) {
+	args := readDigest(cmd.Path, cmd.Session)
+	if cmd.Op == "sessionDeletePreview" {
+		d, err := e.deleteSession(cmd.Path, cmd.Session, "", false, nil)
+		if err != nil {
+			return nil, err
+		}
+		r := mutationResult{Action: "session_delete", Session: cmd.Session,
+			Preview: &mutationPreview{Working: d.Working, History: d.History}}
+		review, err := e.reviewLocal(r, args, d.Revision)
+		return deleteReview{review, d}, err
+	}
+	return e.commitLocal(cmd.Token, "session_delete", args, func(expected string, _ mutationResult) (mutationOutcome, error) {
+		_, err := e.deleteSession(cmd.Path, cmd.Session, expected, true, nil)
+		return mutationOutcome{}, err
+	})
 }

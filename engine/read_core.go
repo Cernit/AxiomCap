@@ -84,7 +84,7 @@ func (c readClient) capabilities() readCapabilities {
 	fields, details := c.queryFields, c.detailFields
 	if c.local {
 		fields, details = queryFields, detailFields
-		ops = append(ops, "records_annotate")
+		ops = append(ops, "records_annotate", "operations_get")
 	}
 	for _, field := range []string{"messages", "checks", "tags"} {
 		if c.canRead(field) {

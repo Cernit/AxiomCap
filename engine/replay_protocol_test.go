@@ -101,5 +101,11 @@ func (e *Engine) replay(parent Exchange, m *Message) (string, error) {
 	}
 	row := e.rows[parent.ID]
 	e.mu.Unlock()
-	return e.replayLocal(command{Session: parent.Session, ID: parent.ID, Rev: row.changedAt, Token: uid(), Edit: m})
+	cmd := command{Session: parent.Session, ID: parent.ID, Rev: row.changedAt, Edit: m}
+	preview, err := e.previewReplay(cmd)
+	if err != nil {
+		return "", err
+	}
+	cmd.Token = preview.Operation
+	return e.replayLocal(cmd)
 }

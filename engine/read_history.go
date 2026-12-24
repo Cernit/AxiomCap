@@ -155,6 +155,12 @@ func (c readClient) historyDetail(ctx context.Context, q recordLookup) (recordDe
 		WaitMs: x.WaitMs, Simulated: x.Simulation != nil,
 		HasRequest: x.Request != nil, HasResponse: x.Response != nil, HasSent: x.Sent != nil, HasDelivered: x.Delivered != nil,
 	}
+	if slices.Contains(c.mutations, "pending_resolve") {
+		detail.PendingUnavailable = "closed_history"
+	}
+	if c.canReplay() {
+		detail.ReplayUnavailable = "closed_history"
+	}
 	if c.canRead("notes") {
 		detail.Annotation = &annotationView{x.Highlight, x.Comment}
 	}

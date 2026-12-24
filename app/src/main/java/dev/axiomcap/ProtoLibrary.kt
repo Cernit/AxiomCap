@@ -60,13 +60,23 @@ internal class ProtoLibrary(private val app: CapApp) {
         app.tasks.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val importing = action == "import"
-                    if (importing && preview == null) checkNotNull(confirmation) { "请先预览将要导入的类型。" }
-                    Bridge.invoke(if (preview != null) "schemaPreview" else "protoSchema",
-                        "Path" to app.noBackupFilesDir.absolutePath, "Action" to action, "ID" to id,
-                        "ExpectedRevision" to if (action == "list") null else confirmation?.getString("BaseRevision") ?: expected,
-                        "Token" to confirmation?.getString("FileDigest"),
-                        "Files" to if (importing) sources(uris) else null)
+                    val root = app.noBackupFilesDir.absolutePath
+                    fun list() = Bridge.invoke("protoSchema", "Path" to root, "Action" to "list")
+                    if (action == "list") return@withContext list()
+                    val files = if (action == "import") {
+                        check(preview != null || confirmation != null) { "请先预览将要导入的类型。" }
+                        sources(uris)
+                    } else null
+                    val version = confirmation?.getString("BaseRevision") ?: expected
+                    fun change(op: String, operation: String? = null) =
+                        Bridge.invoke(op, "Path" to root, "Action" to action, "ID" to id, "Files" to files,
+                            "ExpectedRevision" to version, "Token" to operation)
+                    val review = confirmation ?: change("schemaChangePreview")
+                    if (preview != null) return@withContext review
+                    change("schemaChange", review.getString("operationId"))
+                    // A delayed callback must reflect the current catalog, including
+                    // any newer changes made after this operation finished.
+                    list()
                 }
                 if (preview != null) preview(result) else catalog = result
             } catch (e: Exception) {
@@ -77,7 +87,7 @@ internal class ProtoLibrary(private val app: CapApp) {
                             Bridge.invoke("protoSchema", "Path" to app.noBackupFilesDir.absolutePath, "Action" to "list")
                         }
                     }
-                } else issue = e.message ?: "无法更新类型库"
+                } else issue = mutationMessage(e.message ?: "无法更新类型库")
             } finally {
                 busy = false
             }
@@ -88,7 +98,7 @@ internal class ProtoLibrary(private val app: CapApp) {
 
 @Composable
 internal fun ProtoLibrarySheet(library: ProtoLibrary, close: () -> Unit) {
-    var removing by remember { mutableStateOf<Pair<Json, String>?>(null) }
+    var removing by remember { mutableStateOf<Pair<Json, Json>?>(null) }
     var importing by remember { mutableStateOf<Pair<List<Uri>, Json>?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) library.update("import", uris = uris) { importing = uris to it }
@@ -116,7 +126,9 @@ internal fun ProtoLibrarySheet(library: ProtoLibrary, close: () -> Unit) {
                     Link(if (active) "停用" else "启用", if (library.busy) Muted else Active) {
                         library.update("select", if (active) "" else group.str("ID"))
                     }
-                    TinyButton(Glyph.X, "移除 " + group.str("Name"), Muted, enabled = !library.busy) { removing = group to library.catalog.str("Revision") }
+                    TinyButton(Glyph.X, "移除 " + group.str("Name"), Muted, enabled = !library.busy) {
+                        library.update("remove", group.str("ID")) { removing = group to it }
+                    }
                 }
                 DividerLine()
             }
@@ -132,9 +144,9 @@ internal fun ProtoLibrarySheet(library: ProtoLibrary, close: () -> Unit) {
             library.update("import", uris = uris, confirmation = review)
         }
     }
-    removing?.let { (group, version) ->
+    removing?.let { (group, review) ->
         Confirm("移除这组类型？", "将移除「${group.str("Name")}」。已采集的记录保持不变。", "移除", { removing = null }) {
-            library.update("remove", group.str("ID"), expected = version)
+            library.update("remove", group.str("ID"), confirmation = review)
         }
     }
 }

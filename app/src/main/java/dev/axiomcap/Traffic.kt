@@ -831,7 +831,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
         else -> x.endpoint()
     }
     val annotations = buildList {
-        if (app.replayDrafts.values.any { it.id == x.str("ID") }) add("草稿")
+        if (app.replayDrafts.values.any { it.matches(x) }) add("草稿")
         if (x.has("ScriptRuns")) add(if (state.startsWith("本地应答")) "本地" else "扩展")
         if (x.modified()) add("已修改")
         if (x.str("Parent").isNotEmpty()) add("重放")

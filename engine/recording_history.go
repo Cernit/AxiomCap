@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -297,7 +296,9 @@ func (e *Engine) importRows(root string, rows []Exchange, marks []moment, valida
 			e.mu.Unlock()
 			if root != "" {
 				if cleanup := os.RemoveAll(s.dir); cleanup != nil {
-					return errors.Join(err, cleanup)
+					// The session directory may now be visible even though no
+					// rows were published. Preserve the uncertainty on retries.
+					return errUnknown
 				}
 			}
 			return err

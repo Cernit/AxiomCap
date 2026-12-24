@@ -14,7 +14,7 @@
 
 **阶段 4**　[WorkspaceSettings.kt](../../app/src/main/java/dev/axiomcap/WorkspaceSettings.kt)适配旧偏好和实际提交结果，[RemoteSettings.kt](../../app/src/main/java/dev/axiomcap/RemoteSettings.kt)显示待确认变更。目标、分组、配额和[其他六类配置](../../engine/workspace_domains.go)的校验与版本由 [Go](../../engine/workspace.go)管理。`workspaceRuntime` 生成当前模式的规则和改写，`workspaceRulePreview` 按样本判断单条规则，`plugin.catalogUpdates` 按已安装摘要判断更新。`workspaceLoad`、`workspaceDecode`、`workspacePrepare`、`workspaceDecide`、`workspaceFinish` 仅供本机调用，外部仅提供[已授权的配置操作](CORE-CONFIG.md)。
 
-**阶段 5**　[CoreMutations.kt](../../app/src/main/java/dev/axiomcap/CoreMutations.kt)从冻结记录提交目标和版本。[RemoteMutations.kt](../../app/src/main/java/dev/axiomcap/RemoteMutations.kt)展示权限、核对和审计。[Go 变更计划](../../engine/mutation_plan.go)绑定授权、参数、目标和期限。`mutationDecide`、`schemaPreview`、`sessionDeletePreview` 仅供本机使用，`replay` 已去掉外部 `Original`。手机保留系统文件选择、编辑和草稿，远端使用[短期引用与业务操作](CORE-MUTATIONS.md)。
+**阶段 5**　[CoreMutations.kt](../../app/src/main/java/dev/axiomcap/CoreMutations.kt)传递冻结的引用、版本和编辑表单。[本机操作回执](../../engine/mutation_local.go)与[远端变更计划](../../engine/mutation_plan.go)各自去重，共用来源、影响范围及提交校验。[RemoteMutations.kt](../../app/src/main/java/dev/axiomcap/RemoteMutations.kt)展示授权、审批及本机和远端的审计结果。文件选择器、编辑器和未提交草稿保留在 Android。[变更接口](CORE-MUTATIONS.md)说明了 JNI 与远端之间的边界。
 
 表中每行给出一个定位入口。阶段数字对应主方案，出现多个数字表示按职责分次迁移。「宿主」表示设备能力长期由 Android 实现，「界面」表示按客户端独立维护。已在 Go 完成的工作只需复用。文件大小不代表迁移工作量。
 
@@ -99,11 +99,11 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
-| [Sessions.kt](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) | 1、2、5 | Session、sessions 合并内存和落盘摘要，冷历史搜索用 recordMatch。exportRoot 的数据源判定和导出集合冻结移交核心 | 应用显示名、历史页的筛选输入、当前选中的会话和弹窗 |
+| [Sessions.kt](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) | 1、2、5 | Session、sessions 合并内存和落盘摘要，冷历史搜索用 recordMatch。Go 根据存档索引和冻结选区选择完整来源，删除前复核工作集和存档文件 | 应用显示名、历史页的筛选输入、当前选中的会话和弹窗 |
 | [RecordingStore.kt](../../app/src/main/java/dev/axiomcap/RecordingStore.kt#L71) | 1、3、5 | 将活动、收尾、未完整写入、保存量和配额映射为统一状态。选项档位与引擎可接受范围分开 | 提供私有目录、剩余空间事实、ContentResolver、FD 所有权交接和临时图片 |
 | [Recordings.kt](../../app/src/main/java/dev/axiomcap/Recordings.kt#L65) | 1、2 | 封装磁盘页、单条记录、各侧可读长度与损坏状态。对外使用记录引用和游标，内部解析 Offset | 分页控件、重试、原生文件保存 |
-| [SessionImport.kt](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38) | 5 | 区分离线 HTTP 与 HAR/JSON 流程，复用 inspect、import、摘要和淘汰确认，将授权绑定到输入 | 系统选取文件、样例资源、显示名称和读取句柄 |
-| [SessionExport.kt](../../app/src/main/java/dev/axiomcap/SessionExport.kt#L28) | 5 | 冻结会话、选区、格式及实际发送版本，统一 OmitMoments 和预览确认。复用 Go 的流式历史 JSON 导出 | 文件选择器、MIME、扩展名和结果提示 |
+| [SessionImport.kt](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38) | 5 | Go 复用离线 HTTP、HAR 和 JSON 解析器。预览与提交绑定文件、原始协议及被移出记录的版本 | 系统选取文件、样例资源、显示名称和读取句柄 |
+| [SessionExport.kt](../../app/src/main/java/dev/axiomcap/SessionExport.kt#L28) | 5 | Go 绑定选区顺序、来源、报文版本及时间标记范围，流式校验输出后再申请写入句柄 | 文件选择器、MIME、扩展名和结果提示 |
 
 ## 5. 详情、解析与对比
 
@@ -125,7 +125,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | [CodeBox.kt](../../app/src/main/java/dev/axiomcap/CodeBox.kt#L252) | 2 | 统一压缩、媒体类型、字符集和格式化选择。格式化只影响派生视图，原始字节保留 | 语法着色、十六进制布局与复制 |
 | [Decoder.kt](../../app/src/main/java/dev/axiomcap/Decoder.kt#L17) | 2 | 复用 transform、smartDecode 和输入限制，提供一致的转换结果与失败原因 | 交互历史、撤销和剪贴板 |
 | [ProtoMessage.kt](../../app/src/main/java/dev/axiomcap/ProtoMessage.kt#L18) | 2 | 按方向、帧和生效 schema 选择消息，复用 Go 解码。允许调用方明确指定本次解释类型 | 树展开及本次手选类型 |
-| [ProtoLibrary.kt](../../app/src/main/java/dev/axiomcap/ProtoLibrary.kt#L33) | 5 | 复用 Go 类型库的校验、分组、启用与删除，统一导入预检 | 系统文档选择、受限读取和确认 |
+| [ProtoLibrary.kt](../../app/src/main/java/dev/axiomcap/ProtoLibrary.kt#L33) | 5 | Go 预览和提交共用类型库校验，绑定文件摘要、分组和目录版本 | 系统文档选择、受限读取和确认 |
 
 ## 6. 规则、改写与重放
 
@@ -134,9 +134,9 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
 | [Rules.kt](../../app/src/main/java/dev/axiomcap/Rules.kt#L479) | 4、5 | 规则校验与规范化、样本预览、命中汇总、复制到防护时默认禁用。临时拦截和复制预览的简化比较改用执行匹配器。处理等待项时复核期限与可执行状态 | 表单、倒计时、确认和命中跳转 |
-| [Editor.kt](../../app/src/main/java/dev/axiomcap/Editor.kt#L21) | 5 | buildEdit 的编辑限制、头字段、原始/修改内容选择、文本大小和二进制处理，复用 Go resolve 与 replay 校验 | 未提交内容、光标和变更预览界面 |
-| [ReplayDrafts.kt](../../app/src/main/java/dev/axiomcap/ReplayDrafts.kt#L26) | 5 | 统一可提交结构与来源引用，每端沿用 12 份、合计 2 MiB 的草稿限制。保持快速草稿与命名副本的区别 | 默认每端独立的内存草稿，命名、切换和删除。不能自动把草稿共享给其他调用方 |
-| [ReplayHistory.kt](../../app/src/main/java/dev/axiomcap/ReplayHistory.kt#L15) | 2、5 | replayFamily 按同会话的父子 ID 找重放历史，处理缺失祖先和环，不能按 URL 合并 | 版本选择和原记录跳转 |
+| [Editor.kt](../../app/src/main/java/dev/axiomcap/Editor.kt#L21) | 5 | [Go 编辑校验](../../engine/mutation_local_traffic.go)按引用取源，处理重复头、正文和尾部字段。提交时复核断点阶段、期限或重放影响 | 未提交内容、光标和变更预览界面 |
+| [ReplayDrafts.kt](../../app/src/main/java/dev/axiomcap/ReplayDrafts.kt#L26) | 5 | 提交引用包含会话、记录及当前行版本。手机在内存中按会话和记录隔离快速草稿与命名副本，最多 12 份、合计 2 MiB | 默认每端独立的内存草稿，命名、切换和删除。不能自动把草稿共享给其他调用方 |
+| [ReplayHistory.kt](../../app/src/main/java/dev/axiomcap/ReplayHistory.kt#L15) | 2、5 | Go relations 按同会话的父子 ID 查重放历史，处理缺失祖先和环。replayFamily 只在快照已替换时兼容旧视图 | 版本选择和原记录跳转 |
 | [PacketEditor.kt](../../app/src/main/java/dev/axiomcap/PacketEditor.kt#L99) | 4 | 把改动、样本和预览结果绑定，保存前复查。样本失效时让调用方重选 | 表单、预览选择、未提交的编辑 |
 | [PacketPlugin.kt](../../app/src/main/java/dev/axiomcap/PacketPlugin.kt#L70) | 4 | 只展开有修改的阶段，区分未改与清空，保留重复头的索引。复用现有生成器 | 编辑控件与选区 |
 | [Rewrite.kt](../../app/src/main/java/dev/axiomcap/Rewrite.kt#L143) | 4 | 改写步骤的阶段限制和候选字段提取。保存选择的字段名，避免把样本原值自动带入配置 | 选择器和草稿输入 |
@@ -195,9 +195,10 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | 实时状态与记录 | `health`、`traffic`、`captureView`、`snapshot`、`detail`、`guardHits` | 先限定调用者可见范围，区分采集、防护和会话状态。快照含全局顺序，详情按会话和记录共同校验 |
 | 采集控制 | `switch`、`pauseCapture`、`resumeCapture`、`markMoment` | 宿主执行系统操作，控制绑定会话。暂停列表仍由客户端管理 |
 | 存档查询 | `recordList`、`recordStatus`、`recordMatch`、`recordPage`、`recordDetail`、`recordBodyInfo`、`recordSlice` | 允许只读分页和按需切片，分别处理活动、收尾、损坏和已关闭状态 |
+| 变更回执 | `operations_get`、`sessionImportPreview` / `sessionImport`、`sessionExportPreview` / `sessionExport`、`sessionDeletePreview` / `sessionDelete`、`schemaChangePreview` / `schemaChange` | 仅同一手机进程可消费本机预览。选择器 URI 留在 Android，已提交的操作只查状态 |
 | 存档变更与输出 | `recordOpen`、`recordExport`、`recordDelete` | 打开会话会影响内存工作集，正文导出与删除需独立授权 |
 | 检索、检查与标注 | `search`、`messages`、`recheck`、`annotate`、`markRecords` | 区分按快照查询、重新执行检查及变更记录。检查失败与无命中分开 |
-| 规则与处置 | `validateTLS`、`rules`、`resolve`、`replay` | 配置校验、生效、持久化和单次处置分开。重放由核心重新取源 |
+| 规则与处置 | `validateTLS`、`rules`、`editorBuild`、`resolve`、`replayPreview`、`replay` | 配置校验、生效、持久化和单次处置分开。重放由核心重新取源 |
 | 脚本与插件 | `checkScript`、`testScript`、`scriptSample`、`generateScript`、`packageScript`、`plugin` | 按贡献类型、授权、配置和副作用判断。插件管理与运行分开授权 |
 | 内容与类型 | `preview`、`transform`、`smartDecode`、`protoSchema`、`protoDecode` | 限制输入输出，区分临时解码和类型库变更 |
 | 会话交换 | `import`、`inspectHAR`、`importHAR`、`inspectJSON`、`importJSON`、`previewHAR`、`exportHAR`、`previewJSON`、`exportJSON` | 离线 HTTP、HAR、JSON 的输入和确认流程不同，分别绑定目标和影响范围 |

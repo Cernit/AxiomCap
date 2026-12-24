@@ -6,7 +6,7 @@ static JavaVM *vm;
 static jclass bridge;
 static jmethodID owner;
 static jmethodID ready, closed;
-static jmethodID signCertificate;
+static jmethodID signCertificate, exportFile;
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved) {
     JNIEnv *env;
     if ((*jvm)->GetEnv(jvm, (void **) &env, JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
@@ -18,7 +18,8 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved) {
     signCertificate = (*env)->GetStaticMethodID(env, cls, "signCertificate", "([B[B)[B");
     ready = (*env)->GetStaticMethodID(env, cls, "controlReady", "()V");
     closed = (*env)->GetStaticMethodID(env, cls, "remoteClosed", "()V");
-    return owner && signCertificate && ready && closed ? JNI_VERSION_1_6 : JNI_ERR;
+    exportFile = (*env)->GetStaticMethodID(env, cls, "openExport", "(Ljava/lang/String;)I");
+    return owner && signCertificate && ready && closed && exportFile ? JNI_VERSION_1_6 : JNI_ERR;
 }
 
 // No request data crosses this callback. Android dequeues through JNI.
@@ -32,6 +33,26 @@ static void signalHost(jmethodID method) {
 }
 void controlReady(void) { signalHost(ready); }
 void remoteClosed(void) { signalHost(closed); }
+
+// Only the operation ID crosses the bridge. Android owns the picker URI
+// and transfers one descriptor to Go after the source has been verified.
+int openExport(const char *operation) {
+    JNIEnv *env;
+    int attach = (*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6) != JNI_OK;
+    if (attach && (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return -1;
+    int fd = -1;
+    jstring id = (*env)->NewStringUTF(env, operation);
+    if (id) {
+        fd = (*env)->CallStaticIntMethod(env, bridge, exportFile, id);
+        (*env)->DeleteLocalRef(env, id);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        fd = -1;
+    }
+    if (attach) (*vm)->DetachCurrentThread(vm);
+    return fd;
+}
 
 // Called on both the exporting Java thread and Go's TLS handshake threads.
 int signDigest(const void *keyHash, const void *digest, void *out, int capacity) {

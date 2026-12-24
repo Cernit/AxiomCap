@@ -145,3 +145,44 @@ func (p *remotePeer) requestSchema(ctx context.Context, action string, q schemaR
 		}, nil
 	})
 }
+
+type localSchemaReview struct {
+	localConfirmation
+	schemaList
+}
+
+// Android reads a fresh file selection on each pass. Do not keep sources
+// or a compiled schema attached to an abandoned confirmation.
+func (e *Engine) localSchema(cmd command) (any, error) {
+	if !filepath.IsAbs(cmd.Path) || cmd.ExpectedRevision == "" {
+		return nil, errReadInvalid
+	}
+	switch cmd.Action {
+	case "import":
+		if cmd.ID != "" || len(cmd.Files) == 0 || len(cmd.Files) > 32 {
+			return nil, errReadInvalid
+		}
+	case "select", "remove":
+		if len(cmd.Files) > 0 || cmd.Action == "remove" && cmd.ID == "" {
+			return nil, errReadInvalid
+		}
+	default:
+		return nil, errReadInvalid
+	}
+	action := "schema_" + cmd.Action
+	digest := readDigest(cmd.Path, cmd.ID, cmd.ExpectedRevision, cmd.Files)
+	if cmd.Op == "schemaChangePreview" {
+		cmd.Op, cmd.Token = "schemaPreview", ""
+		list, err := e.schemas.command(cmd)
+		if err != nil {
+			return nil, err
+		}
+		review, err := e.reviewLocal(mutationResult{Action: action, Count: len(list.Groups)}, digest, list.FileDigest)
+		return localSchemaReview{review, list}, err
+	}
+	return e.commitLocal(cmd.Token, action, digest, func(check string, _ mutationResult) (mutationOutcome, error) {
+		cmd.Op, cmd.Token = "protoSchema", check
+		list, err := e.schemas.command(cmd)
+		return mutationOutcome{Revision: list.Revision}, err
+	})
+}

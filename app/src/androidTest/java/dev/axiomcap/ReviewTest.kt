@@ -434,6 +434,8 @@ class ReviewTest {
             assertNotNull(app.storeDraft(first, edit, "a", "  "))
             assertNull(app.storeDraft(first, edit, "a", " 首页 ", " 订单 ", " 保留 "))
             val saved = app.replayDrafts.getValue("a")
+            assertTrue(saved.matches(first))
+            assertFalse(saved.matches(first.copy().put("Session", "restored-session")))
             assertEquals("订单", saved.group)
             assertEquals("保留", saved.note)
             assertNotNull(app.storeDraft(first, edit, "b", "首页", "订单"))

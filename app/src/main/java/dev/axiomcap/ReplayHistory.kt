@@ -62,9 +62,10 @@ internal fun DraftNameSheet(
 
 @Composable
 internal fun DraftTabs(
-    app: CapApp, id: String, selected: String, choose: (String) -> Unit,
+    app: CapApp, source: Json, selected: String, choose: (String) -> Unit,
 ) {
-    val drafts = app.replayDrafts.values.filter { it.id == id && it.key != id }.sortedBy { it.createdAt }
+    val id = source.str("ID")
+    val drafts = app.replayDrafts.values.filter { it.matches(source) && it.key != id }.sortedBy { it.createdAt }
     if (drafts.isEmpty()) return
     val keys = listOf(id) + drafts.map { it.key }
     val scroll = rememberLazyListState()

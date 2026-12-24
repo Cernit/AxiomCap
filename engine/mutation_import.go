@@ -35,7 +35,7 @@ func (p *remotePeer) requestImport(ctx context.Context, q importRequest) (mutati
 		}
 		report, skipped, err := p.importSession(file.Data, format, nil)
 		if err != nil {
-			if err == errReadForbidden || err == errUnauthorized {
+			if err == errReadForbidden || err == errUnauthorized || err == errReadBusy {
 				return mutationPlan{}, err
 			}
 			return mutationPlan{}, errReadInvalid
@@ -58,7 +58,7 @@ func (p *remotePeer) requestImport(ctx context.Context, q importRequest) (mutati
 				imported, _, err := p.importSession(f.Data, format, &expected)
 				if err != nil {
 					switch err {
-					case errReadRevision, errReadForbidden, errUnauthorized:
+					case errReadRevision, errReadForbidden, errUnauthorized, errReadBusy, errUnknown:
 						return mutationOutcome{}, err
 					}
 					return mutationOutcome{}, errStorage

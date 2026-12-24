@@ -172,6 +172,43 @@ class CoreMutationsTest {
         assertEquals(0, call("schema_list").getJSONArray("groups").length())
     }
 
+    @Test fun phonePreviewBindsTheEditAndSeparatesReceiptsFromTheWeb() {
+        LocalOrigin().use { origin ->
+            val raw = "GET /items?page=1 HTTP/1.1\r\nHost: 127.0.0.1:${origin.port}\r\n\r\n".toByteArray().pluginData()
+            val preview = Bridge.invoke("sessionImportPreview", "Path" to root.path, "Action" to "http", "Data" to raw)
+            val result = Bridge.invoke("sessionImport", "Path" to root.path, "Action" to "http", "Data" to raw,
+                "Token" to preview.str("operationId"))
+            sessions += result.getString("sessionId")
+            val row = localDetail(result.getString("recordId"))
+            grant("records_replay")
+            val url = "http://127.0.0.1:${origin.port}/items?page=2"
+            val draft = buildEdit(row, true, json("Method" to "GET", "URL" to url,
+                "Headers" to "Host: ignored.test\nx-note: first\nX-Note: second\nContent-Length: 99", "Body" to ""))
+            assertEquals(1, draft.getJSONObject("Headers").length())
+            assertEquals(2, draft.getJSONObject("Headers").getJSONArray("X-Note").length())
+            val review = previewReplay(row, draft)
+            val id = review.report.getString("operationId")
+            assertEquals(url, review.report.getString("URL"))
+            assertEquals("pending", localOperation(id).str("state"))
+            assertEquals("not_found", call("operations_get", json("operationId" to id), 404).str("error"))
+            val changed = review.copy(edit = draft.copy().put("URL", "$url&changed=1"))
+            assertEquals("revision_conflict", runCatching { replayReference(row, changed) }.exceptionOrNull()?.message)
+            assertTrue(origin.requests.isEmpty())
+            val child = replayReference(row, review).getString("ID")
+            runBlocking { withTimeout(5000) { while (localOperation(id).str("state") == "executing") delay(25) } }
+            val receipt = localOperation(id)
+            assertEquals("succeeded", receipt.str("state"))
+            assertEquals(row.str("ID"), receipt.str("sourceRecordId"))
+            assertEquals(child, receipt.str("recordId"))
+            assertEquals(child, replayReference(row, review).getString("ID"))
+            assertEquals(listOf("/items?page=2"), origin.requests.toList())
+            val audit = Bridge.invoke("remoteStatus").getJSONArray("audit").objects().single { it.str("operationId") == id }
+            assertEquals("android", audit.str("client"))
+            assertFalse(audit.toString().contains("items"))
+            assertFalse(receipt.toString().contains("X-Note"))
+        }
+    }
+
     @Test fun replayUsesOnlyTheRetainedLoopbackSource() {
         LocalOrigin().use { origin ->
             val raw = "GET /items?page=2 HTTP/1.1\r\nHost: 127.0.0.1:${origin.port}\r\n\r\n"

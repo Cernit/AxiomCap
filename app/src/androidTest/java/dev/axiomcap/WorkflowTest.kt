@@ -289,7 +289,7 @@ class WorkflowTest {
                         .getJSONObject("Request")
                         .copy()
                         .put("URL", "http://127.0.0.1:${origin.port}/items?page=2")
-                val child = replayReference(stored, copy)
+                val child = replayReference(stored, previewReplay(stored, copy))
                 val result = waitFor {
                     it.str("ID") == child.str("ID") && it.str("State") == "已完成"
                 }

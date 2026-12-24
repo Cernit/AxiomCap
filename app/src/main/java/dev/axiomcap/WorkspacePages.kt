@@ -130,7 +130,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         WorkspacePage.EXPORT -> {
             val session = app.viewedSession
             val all = nav.archive || !nav.history && app.tab == WorkspaceTab.ANALYSIS
-            RecordExportSheet(app, session, if (all) app.viewedRows else app.filteredRows, close)
+            RecordExportSheet(app, session, if (all) app.viewedRows else app.filteredRows, currentList = true, close = close)
         }
         WorkspacePage.SESSION -> CaptureSessionSheet(app, close)
         WorkspacePage.MARKS -> TimePicker(app, close)

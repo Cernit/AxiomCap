@@ -1,14 +1,71 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// Exercise the documented wire examples through the real MCP bindings. The
+// loopback fixture answers in sequence, including a disconnected replay's
+// unknown outcome. A second HTTP call for one tool invocation is a failure.
+func TestMutationExamplesRoundTrip(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/design/remote-v1-mutations.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var examples []struct {
+		Operation         string
+		Request, Response map[string]any
+	}
+	if err := json.Unmarshal(raw, &examples); err != nil || len(examples) == 0 {
+		t.Fatal("invalid mutation examples", err)
+	}
+	var calls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := int(calls.Add(1)) - 1
+		var got map[string]any
+		if i >= len(examples) || r.URL.Path != "/v1/"+examples[i].Operation ||
+			json.NewDecoder(r.Body).Decode(&got) != nil || !reflect.DeepEqual(got, examples[i].Request) {
+			t.Errorf("unexpected request for example %d: %s %v", i+1, r.URL.Path, got)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		json.NewEncoder(w).Encode(examples[i].Response)
+	}))
+	defer api.Close()
+	p := newPhone(api.Listener.Addr().(*net.TCPAddr).Port)
+	p.token = "example"
+	c := connectTestClient(t, p)
+	for i, example := range examples {
+		t.Run(example.Operation, func(t *testing.T) {
+			got, err := c.CallTool(t.Context(), &mcp.CallToolParams{Name: example.Operation, Arguments: example.Request})
+			if err != nil || got.IsError {
+				t.Fatalf("example %d failed: %v (%v)", i+1, got, err)
+			}
+			// The SDK and encoding/json can use different Go number types.
+			// Compare the JSON delivered to the client, including nulls.
+			want, _ := json.Marshal(example.Response)
+			actual, err := json.Marshal(got.StructuredContent)
+			if err != nil || !bytes.Equal(actual, want) {
+				t.Fatalf("example %d: expected %s, got %s (%v)", i+1, want, actual, err)
+			}
+			if int(calls.Load()) != i+1 {
+				t.Fatalf("expected exactly one HTTP call per example, got %d after %d", calls.Load(), i+1)
+			}
+		})
+	}
+}
 
 func mutationStub(t *testing.T, path string, data []byte, w http.ResponseWriter) bool {
 	t.Helper()

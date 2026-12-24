@@ -27,12 +27,18 @@ func (x Exchange) localDetail(action string) any {
 		}
 		return new(inspect.PreviewQuery(m.URL))
 	}
+	reason := x.replayUnavailable()
+	if x.changedAt == 0 {
+		reason = "closed_history"
+	}
+	x.CanReplay = reason == ""
 	return struct {
 		Exchange
+		ReplayUnavailable       string `json:",omitempty"`
 		RowVersion              int64
 		Versions                inspect.Versions
 		RequestQuery, SentQuery *inspect.QueryPreview `json:",omitempty"`
-	}{x, x.changedAt, x.versions(), query(x.Request), query(x.Sent)}
+	}{x, reason, x.changedAt, x.versions(), query(x.Request), query(x.Sent)}
 }
 
 func (x *Exchange) message(response, actual bool) (string, *Message) {

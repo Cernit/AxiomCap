@@ -724,23 +724,21 @@ func (e *Engine) replayChild(parent Exchange, m *Message) Exchange {
 // A response size is unknown when the user approves a replay. Never use
 // that response to evict additional rows or resurrect an evicted child.
 // Keep the normal history write even when the child no longer fits in RAM.
-func (e *Engine) completeReplayLocked(x Exchange, remote bool) {
-	if remote {
-		old, exists := e.rows[x.ID]
-		if !exists || e.used-old.weight()+x.weight() > byteLimit {
-			if exists {
-				x.Highlight, x.Comment = old.Highlight, old.Comment
-				e.evictLocked(slices.Index(e.order, x.ID))
-				e.rev++
-			}
-			x.describeRecord()
-			if recorder := e.recordings[x.Session]; recorder != nil && recorder.stopped.Load() {
-				e.queueChangeLocked(x)
-			} else {
-				e.writeRecordLocked(x)
-			}
-			return
+func (e *Engine) completeReplayLocked(x Exchange) {
+	old, exists := e.rows[x.ID]
+	if !exists || e.used-old.weight()+x.weight() > byteLimit {
+		if exists {
+			x.Highlight, x.Comment = old.Highlight, old.Comment
+			e.evictLocked(slices.Index(e.order, x.ID))
+			e.rev++
 		}
+		x.describeRecord()
+		if recorder := e.recordings[x.Session]; recorder != nil && recorder.stopped.Load() {
+			e.queueChangeLocked(x)
+		} else {
+			e.writeRecordLocked(x)
+		}
+		return
 	}
 	e.publishLocked(x)
 }
@@ -748,7 +746,7 @@ func (e *Engine) completeReplayLocked(x Exchange, remote bool) {
 // The caller has re-read and validated the exact source under Engine.mu.
 // Reserve the child before returning. Its completion can outlive the HTTP
 // request, the UI, the working-set row and even the requesting grant.
-func (e *Engine) startReplayLocked(parent, x Exchange, remote bool) (string, <-chan error) {
+func (e *Engine) startReplayLocked(parent, x Exchange) (string, <-chan error) {
 	if e.replays == nil {
 		e.replays = make(map[string]int)
 	}
@@ -803,7 +801,7 @@ func (e *Engine) startReplayLocked(parent, x Exchange, remote bool) (string, <-c
 		}
 		x.Duration = time.Since(start).Milliseconds()
 		e.mu.Lock()
-		e.completeReplayLocked(x, remote)
+		e.completeReplayLocked(x)
 		e.replays[x.Session]--
 		if e.replays[x.Session] == 0 {
 			delete(e.replays, x.Session)

@@ -21,8 +21,10 @@ data class ReplayDraft(
     val note: String = "",
 )
 
+// A restored session may reuse a record ID. Never open another session's draft.
+internal fun ReplayDraft.matches(row: Json) = id == row.str("ID") && session == row.str("Session")
+
 // Keep one quick slot keyed by the source, plus any explicitly named copies.
-// Only the source ID links these copies to traffic. Never persist raw edits.
 internal fun CapApp.storeDraft(
     x: Json, edit: Json, key: String = x.str("ID"),
     name: String = replayDrafts[key]?.name.orEmpty(),
@@ -31,11 +33,11 @@ internal fun CapApp.storeDraft(
 ): String? {
     val id = x.str("ID")
     if (rows.none { it.str("ID") == id && it.str("Session") == x.str("Session") }) return "原记录已移出内存"
-    if (replayDrafts[key]?.id?.let { it != id } == true) return "无法覆盖其他记录的副本"
+    if (replayDrafts[key]?.matches(x) == false) return "无法覆盖其他记录的副本"
     if (key != id && name.isBlank()) return "请填写副本名称"
     if (name.length > 32 || group.length > 24 || note.length > 240) return "名称、分组或备注过长"
     val other = replayDrafts.values.filter { it.key != key }
-    if (name.isNotBlank() && other.any { it.id == id && it.name == name.trim() && it.group == group.trim() })
+    if (name.isNotBlank() && other.any { it.matches(x) && it.name == name.trim() && it.group == group.trim() })
         return "同一原记录在该组内已有同名副本"
     if (other.size >= 12) return "最多保留 12 份草稿，请先移除不需要的副本"
     val size = edit.toString().toByteArray().size + (name + group + note).toByteArray().size
@@ -101,7 +103,9 @@ private fun ReplayWorkspace(app: CapApp, close: () -> Unit, compare: (String, St
                                             val record = withContext(Dispatchers.Default) {
                                                 localDetail(draft.id)
                                             }
-                                            if (draft.key in app.replayDrafts) editing = record to draft.key
+                                            if (app.replayDrafts[draft.key] == draft && draft.matches(record))
+                                                editing = record to draft.key
+                                            else app.message = "原记录或草稿已变化，请重新选择。"
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (e: Exception) {
@@ -144,7 +148,7 @@ private fun ReplayWorkspace(app: CapApp, close: () -> Unit, compare: (String, St
     }
     renaming?.let { draft ->
         DraftNameSheet(draft, { renaming = null }) { name, group, note ->
-            if (draft.key !in app.replayDrafts) "原记录已移出内存"
+            if (app.replayDrafts[draft.key] != draft) "原记录或草稿已变化"
             else app.storeDraft(json("ID" to draft.id, "Session" to draft.session), draft.edit, draft.key, name, group, note)
         }
     }

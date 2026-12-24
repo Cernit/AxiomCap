@@ -74,7 +74,7 @@
 | 4B | 同一组操作，通过 `configDomains` 发现额外授权 | 后端、HTTPS、持久规则、分析条件、脚本与改写顺序、订阅源按域提交。脚本新增或修改后须另行启用，插件安装和授权须在手机独立确认 |
 | 5 | `records_annotate`、`files_stage`、`files_read`、`session_export`、`session_import`、`session_delete` | 工作集标注按行校验并原子更新。文件引用按授权隔离，导入、导出、删除逐次由手机确认 |
 | 5 | `schema_list`、`schema_import`、`schema_select`、`schema_remove` | Protobuf 目录读取与变更分开授权，按版本申请导入、启停或移除 |
-| 5 | `pending_resolve`、`records_replay` | 只接受可核对的当前来源，复核原期限和请求版本。断线后只查 `operations_get`，见[输入输出样例](remote-v1-mutations.json) |
+| 5 | `pending_resolve`、`records_replay` | 按 `records_get` 返回的等待阶段或可用版本申请，缺失时查看 `pendingUnavailable` 或 `replayUnavailable`。断线后只查 `operations_get`，见[输入输出样例](remote-v1-mutations.json) |
 
 完整覆盖以[功能清单](KOTLIN-INVENTORY.md)为起点，另登记详情菜单、通知、批量操作与[动态插件贡献](../plugins.md)。每个任务标明已开放、需本机继续、纯界面或待实现。待实现项仍算缺口。插件安装、更新、停用、授权变化时刷新能力和标签结果。新增任务应同时提交契约样例与越权测试，避免用任意 `Op` 加任意 JSON 的单一工具绕开约束。
 

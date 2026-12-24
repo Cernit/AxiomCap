@@ -127,12 +127,10 @@ func (c readClient) annotateRecords(p *remotePeer, q annotationRequest) (mutatio
 	if p == nil {
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		receipt.result.State = "succeeded"
 		if err != nil {
-			receipt.result.State = "outcome_unknown"
-			receipt.err = errUnknown
+			err = errUnknown
 		}
-		close(receipt.done)
+		e.finishLocalLocked(receipt, err)
 		return receipt.result, receipt.err
 	}
 	e.mu.Lock()

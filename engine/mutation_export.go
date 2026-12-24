@@ -6,21 +6,38 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 )
 
 type exportRequest struct {
-	ID       string   `json:"operationId"`
-	Instance string   `json:"instanceId"`
-	Session  string   `json:"sessionId"`
-	Source   string   `json:"source"`
-	Version  string   `json:"version"`
-	Format   string   `json:"format"`
-	All      bool     `json:"wholeSource"`
-	IDs      []string `json:"recordIds,omitempty"`
-	Query    bool     `json:"includeQuery"`
-	Bodies   bool     `json:"includeBodies"`
-	Comments bool     `json:"includeComments"`
-	Actual   bool     `json:"actual"`
+	currentList bool     // JNI only. The history index still has to prove completeness.
+	ID          string   `json:"operationId"`
+	Instance    string   `json:"instanceId"`
+	Session     string   `json:"sessionId"`
+	Source      string   `json:"source"`
+	Version     string   `json:"version"`
+	Format      string   `json:"format"`
+	All         bool     `json:"wholeSource"`
+	IDs         []string `json:"recordIds,omitempty"`
+	Query       bool     `json:"includeQuery"`
+	Bodies      bool     `json:"includeBodies"`
+	Comments    bool     `json:"includeComments"`
+	Actual      bool     `json:"actual"`
+}
+
+func (c readClient) validateExport(q exportRequest) error {
+	if q.Format != "json" && q.Format != "har" || q.Format == "json" && q.Actual ||
+		q.All && q.IDs != nil || !q.All && len(q.IDs) == 0 || len(q.IDs) > rowLimit {
+		return errReadInvalid
+	}
+	seen := make(map[string]bool, len(q.IDs))
+	for _, id := range q.IDs {
+		if id == "" || !c.local && !recordID.MatchString(id) || seen[id] {
+			return errReadInvalid
+		}
+		seen[id] = true
+	}
+	return nil
 }
 
 func (p *remotePeer) requestExport(ctx context.Context, q exportRequest) (mutationResult, error) {
@@ -32,16 +49,11 @@ func (p *remotePeer) requestExport(ctx context.Context, q exportRequest) (mutati
 	if !c.visible(q.Session) || q.Instance != c.e.reads.instance {
 		return mutationResult{}, errReadMissing
 	}
-	if q.Format != "json" && q.Format != "har" || q.Format == "json" && q.Actual ||
-		q.Version == "" || q.All && q.IDs != nil || !q.All && len(q.IDs) == 0 || len(q.IDs) > rowLimit {
+	if q.Version == "" {
 		return mutationResult{}, errReadInvalid
 	}
-	seen := make(map[string]bool, len(q.IDs))
-	for _, id := range q.IDs {
-		if !recordID.MatchString(id) || seen[id] {
-			return mutationResult{}, errReadInvalid
-		}
-		seen[id] = true
+	if err := c.validateExport(q); err != nil {
+		return mutationResult{}, err
 	}
 	// Both portable formats preserve original header values. JSON can also
 	// include highlights, passive findings and long-connection messages.
@@ -51,11 +63,11 @@ func (p *remotePeer) requestExport(ctx context.Context, q exportRequest) (mutati
 		return mutationResult{}, errReadForbidden
 	}
 	return p.propose(ctx, r, q, func() (mutationPlan, error) {
-		preview, n, digest, err := c.renderExport(ctx, q, io.Discard)
+		report, digest, err := c.renderExport(ctx, q, io.Discard)
 		if err != nil {
 			return mutationPlan{}, err
 		}
-		plan := mutationPlan{preview: preview, count: n, detail: q}
+		plan := mutationPlan{preview: report.mutationPreview, count: report.Count, detail: q}
 		plan.commit = func() (mutationOutcome, error) {
 			f, err := temporaryFile(c.root)
 			if err != nil {
@@ -66,7 +78,7 @@ func (p *remotePeer) requestExport(ctx context.Context, q exportRequest) (mutati
 					f.Close()
 				}
 			}()
-			_, _, actual, err := c.renderExport(p.ctx, q, f)
+			_, actual, err := c.renderExport(p.ctx, q, f)
 			if err != nil {
 				return mutationOutcome{}, err
 			}
@@ -80,10 +92,10 @@ func (p *remotePeer) requestExport(ctx context.Context, q exportRequest) (mutati
 				return mutationOutcome{}, errUnauthorized
 			}
 			total, count := b.usageLocked(false)
-			if count >= maxTransfers || total+preview.Bytes > sessionFileLimit {
+			if count >= maxTransfers || total+report.Bytes > sessionFileLimit {
 				return mutationOutcome{}, errReadBusy
 			}
-			t := &transfer{file: f, kind: q.Format, size: preview.Bytes}
+			t := &transfer{file: f, kind: q.Format, size: report.Bytes}
 			p.keepFileLocked(t)
 			f = nil
 			return mutationOutcome{File: t.id, fileExpires: t.expires}, nil
@@ -113,31 +125,64 @@ func (w *limitedExport) Write(b []byte) (int, error) {
 	return n, nil
 }
 
+// Counts of comments and markers are for the local picker only. Paired
+// clients receive the embedded, permission-safe preview.
+type exportReport struct {
+	mutationPreview
+	Count, Comments, Marks, OmittedBodies int
+	ExceedsImportLimits                   bool
+}
+
+func (c readClient) exportVersion(q exportRequest) (string, error) {
+	if !c.local || q.All {
+		return c.workingRows(q.Session, false, "").version, nil
+	}
+	// A local selection can stay open during a capture. Only the chosen
+	// rows should invalidate the picker, never an unrelated arrival.
+	revisions := make([]int64, len(q.IDs))
+	c.e.mu.Lock()
+	for i, id := range q.IDs {
+		x, ok := c.e.rows[id]
+		if !ok || x.Session != q.Session {
+			c.e.mu.Unlock()
+			return "", errReadMissing
+		}
+		revisions[i] = x.changedAt
+	}
+	c.e.mu.Unlock()
+	return readDigest(c.e.reads.instance, q.Session, q.IDs, revisions), nil
+}
+
 // The existing encoders produce both passes. Hash the actual bytes including
 // archive body suffixes, and recheck the source version on both sides of
 // rendering. Never expose a partial or unconfirmed file to the downloader.
-func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.Writer) (mutationPreview, int, string, error) {
-	var empty mutationPreview
+func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.Writer) (exportReport, string, error) {
+	var empty exportReport
 	e := c.e
 	if err := e.reads.acquire(ctx); err != nil {
-		return empty, 0, "", err
+		return empty, "", err
 	}
 	defer e.reads.release()
 	h := sha256.New()
-	w := &limitedExport{ctx, sessionFileLimit, io.MultiWriter(h, dest)}
-	o := fileOptions{IDs: q.IDs, IncludeQuery: q.Query, IncludeBodies: q.Bodies, IncludeComments: q.Comments, Actual: q.Actual, OmitMoments: !q.All}
+	limit := sessionFileLimit
+	if c.local && q.Source == closedHistory && q.Format == "json" {
+		// Local streamed backups can exceed the portable import limit.
+		limit = math.MaxInt
+	}
+	w := &limitedExport{ctx, limit, io.MultiWriter(h, dest)}
+	o := fileOptions{IDs: q.IDs, IncludeQuery: q.Query, IncludeBodies: q.Bodies, IncludeComments: q.Comments, Actual: q.Actual, OmitMoments: !q.All && !(c.local && q.currentList)}
 	cmd := command{Session: q.Session, exportSink: w}
 	var check func() error
 	switch q.Source {
 	case workingSet:
 		check = func() error {
-			if c.workingRows(q.Session, false, "").version != q.Version {
+			if version, err := c.exportVersion(q); err != nil || version != q.Version {
 				return errReadRevision
 			}
 			return ctx.Err()
 		}
 		if err := check(); err != nil {
-			return empty, 0, "", err
+			return empty, "", err
 		}
 		// An in-memory window need not contain a whole archived session.
 		o.OmitMoments = true
@@ -145,11 +190,11 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 		cmd.Path = c.root
 		recording, err := c.openRecording(ctx, q.Session)
 		if err != nil {
-			return empty, 0, "", err
+			return empty, "", err
 		}
 		defer recording.f.Close()
 		if recording.version != q.Version {
-			return empty, 0, "", errReadRevision
+			return empty, "", errReadRevision
 		}
 		check = func() error {
 			if err := c.checkClosed(q.Session); err != nil {
@@ -158,10 +203,9 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 			return recording.check(ctx)
 		}
 	default:
-		return empty, 0, "", errReadScope
+		return empty, "", errReadScope
 	}
-	preview := mutationPreview{Format: q.Format, Source: q.Source}
-	var count int
+	preview := exportReport{mutationPreview: mutationPreview{Format: q.Format, Source: q.Source}}
 	var report any
 	var err error
 	if q.Format == "har" {
@@ -169,7 +213,8 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 		report, err = e.exportHAR(cmd)
 		if err == nil {
 			r := report.(harReport)
-			count, preview.Partial, preview.Skipped = r.Count, r.Partial, r.Skipped
+			preview.Count, preview.Partial, preview.Skipped = r.Count, r.Partial, r.Skipped
+			preview.Comments, preview.OmittedBodies = r.Comments, r.OmittedBodies
 		}
 		if q.Actual {
 			preview.Variant = "actual"
@@ -181,19 +226,23 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 		report, err = e.exportJSON(cmd)
 		if err == nil {
 			r := report.(jsonExportReport)
-			count, preview.Partial = r.Count, r.Partial
+			preview.Count, preview.Partial = r.Count, r.Partial
+			preview.Comments, preview.Marks, preview.ExceedsImportLimits = r.Comments, r.Marks, r.ExceedsImportLimits
 		}
 		preview.Variant = "all"
 	}
 	if changed := check(); changed != nil {
-		return empty, 0, "", changed
+		return empty, "", changed
 	}
 	if err != nil {
-		if errors.Is(err, errStorage) {
-			return empty, 0, "", errStorage
+		if c.local {
+			return empty, "", err
 		}
-		return empty, 0, "", errReadScope
+		if errors.Is(err, errStorage) {
+			return empty, "", errStorage
+		}
+		return empty, "", errReadScope
 	}
-	preview.Bytes = sessionFileLimit - w.remaining
-	return preview, count, hex.EncodeToString(h.Sum(nil)), nil
+	preview.Bytes = limit - w.remaining
+	return preview, hex.EncodeToString(h.Sum(nil)), nil
 }

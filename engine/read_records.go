@@ -68,9 +68,11 @@ type recordLookup struct {
 }
 
 type recordDetail struct {
-	Pending        *pendingView    `json:"pending,omitempty"`
-	ReplayVariants []string        `json:"replayVariants,omitempty"`
-	Annotation     *annotationView `json:"annotation,omitempty"`
+	PendingUnavailable string          `json:"pendingUnavailable,omitempty"`
+	ReplayUnavailable  string          `json:"replayUnavailable,omitempty"`
+	Pending            *pendingView    `json:"pending,omitempty"`
+	ReplayVariants     []string        `json:"replayVariants,omitempty"`
+	Annotation         *annotationView `json:"annotation,omitempty"`
 	recordSummary
 	Source       string `json:"source"`
 	Version      string `json:"version"`
@@ -343,12 +345,18 @@ func (c readClient) getRecord(ctx context.Context, q recordLookup) (recordDetail
 			detail.Annotation = &annotationView{x.Highlight, x.Comment}
 		}
 		if slices.Contains(c.mutations, "pending_resolve") {
-			detail.Pending = x.pendingView()
+			detail.Pending, detail.PendingUnavailable = c.e.waitingOffer(x)
 		}
 		if c.canReplay() {
 			for _, variant := range []string{"request", "sent"} {
 				if _, err := x.replayVariant(variant); err == nil {
 					detail.ReplayVariants = append(detail.ReplayVariants, variant)
+				}
+			}
+			if len(detail.ReplayVariants) == 0 {
+				detail.ReplayUnavailable = x.replayUnavailable()
+				if detail.ReplayUnavailable == "" {
+					detail.ReplayUnavailable = "unsupported_scope"
 				}
 			}
 		}

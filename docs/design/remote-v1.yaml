@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AxiomCap 回环测试接口
-  version: 1.9.0
+  version: 1.10.0
   description: 仅用于可信 ADB 测试连接。手机随机分配端口，两端使用相同端口。只接受 UTF-8 JSON 对象，拒绝重复键、未知参数和 null。默认请求体最多 4096 字节。授权后的 records_annotate 和 session_export 最多 64 KiB，files_stage 最多 257 KiB，指定已授权新增配置域的 config_preview 最多 256 KiB。
 security:
   - grant: []
@@ -564,6 +564,14 @@ paths:
                         properties:
                           stage: {enum: [request, response]}
                           deadlineMs: {type: integer, format: int64}
+                      pendingUnavailable:
+                        description: 仅在已授予 pending_resolve 且没有可用断点时提供。不得凭旧 ticket 或旧版本提交。
+                        type: string
+                        enum: [closed_history, not_waiting, revision_conflict, confirmation_expired, stale_session, busy, unsupported_scope]
+                      replayUnavailable:
+                        description: 仅在已授予 records_replay 及相应详情权限且没有可用版本时提供。
+                        type: string
+                        enum: [closed_history, imported_session, in_progress, no_request, incomplete_request, protocol_upgrade, unsupported_scope]
                       replayVariants:
                         type: array
                         description: 需 records_replay 及完整网址、头、正文授权。缺失时不得发起重放。

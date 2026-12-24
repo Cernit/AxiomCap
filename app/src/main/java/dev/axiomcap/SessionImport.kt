@@ -35,10 +35,13 @@ internal fun FormatPicker(format: SessionFormat, busy: Boolean, select: (Session
     })
 }
 
-internal fun CapApp.readSessionFile(format: SessionFormat, uri: Uri?, preview: Json? = null): Json {
-    val options = preview?.let { json("Digest" to it.str("Digest"), "Evictions" to it.optInt("Evictions")) }
+internal fun CapApp.readSessionFile(format: SessionFormat, uri: Uri?, preview: Json? = null) =
+    readImport(format.name.lowercase(), uri, preview, format.sample)
+
+internal fun CapApp.readImport(format: String, uri: Uri?, preview: Json? = null, sampleName: String? = null): Json {
+    val operation = preview?.getString("operationId")
     val input = if (uri == null) {
-        val sample = assets.open("samples/${format.sample}").use { it.readBytes() }
+        val sample = assets.open("samples/${checkNotNull(sampleName)}").use { it.readBytes() }
         "Data" to Base64.encodeToString(sample, Base64.NO_WRAP)
     } else {
         // A content provider can supply a pipe. The engine owns and closes the
@@ -46,9 +49,11 @@ internal fun CapApp.readSessionFile(format: SessionFormat, uri: Uri?, preview: J
         val file = checkNotNull(contentResolver.openFileDescriptor(uri, "r")) { "无法打开会话文件" }
         "FD" to file.detachFd()
     }
-    val op = if (preview == null) "inspect" else "import"
-    return Bridge.invoke(op + format.name, "Path" to if (preview != null) recordings.root else null,
-        format.name to options, input)
+    val op = if (preview == null) "sessionImportPreview" else "sessionImport"
+    val reply = Bridge.invoke(op, "Path" to recordings.root, "Action" to format, "Token" to operation, input)
+    if (preview == null) return reply
+    return preview.copy().put("Session", reply.getString("sessionId")).put("ID", reply.str("recordId"))
+        .put("Moments", reply.optJSONArray("Moments"))
 }
 
 internal fun CapApp.documentName(uri: Uri, limit: Int = 96): String = runCatching {
@@ -100,15 +105,12 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
     LaunchedEffect(format) { if (report == null) inspect(file) }
     Sheet("导入记录", close, previewHeight = 645.dp, footer = {
         if (issue.isNotEmpty()) Note(issue, true)
-        val evictions = report?.optInt("Evictions") ?: 0
-        if (evictions > 0) {
-            val affected = report?.optJSONArray("EvictedSessions").strings().joinToString("、") { it.take(8) }
-            Note("将从内存移出较早的 $evictions 条记录。涉及会话 $affected。已保存的记录仍可从「历史」打开。", true)
-        }
+        EvictionWarning(report)
         if (report == null) {
             Footer(if (busy) "正在预览…" else "重新预览", "取消", close, !busy) { inspect(file) }
         } else {
             Footer(if (busy) "正在导入…" else "导入 ${report.optInt("Count")} 条记录", enabled = !busy) {
+                if (busy) return@Footer
                 val uri = file
                 busy = true
                 issue = ""
@@ -120,7 +122,7 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
                         close()
                     } catch (e: Exception) {
                         previewText = null
-                        issue = e.message ?: "导入失败，请重新预览"
+                        issue = mutationMessage(e.message ?: "导入失败，请重新预览")
                     } finally {
                         busy = false
                     }
@@ -184,33 +186,83 @@ private fun ImportPreview(format: SessionFormat, report: Json, sample: Boolean) 
         else "确认后会自动保存为本机只读会话，不会发送请求或覆盖原会话。")
 }
 
-// Single reconstructed exchanges have no session metadata or file preview.
-// Keep them separate from both session formats and their confirmation flow.
+@Composable
+internal fun EvictionWarning(report: Json?) {
+    val count = report?.optInt("Evictions") ?: 0
+    if (count == 0) return
+    val affected = report?.optJSONArray("EvictedSessions").strings().joinToString("、") { it.take(8) }
+    Note("将从内存移出较早的 $count 条记录。涉及会话 $affected。已保存的记录仍可从「历史」打开。", true)
+}
+
+// An offline HTTP exchange has a transport choice of its own. Changing it
+// invalidates the preview just like selecting a different document.
 @Composable
 private fun PlainHttpImport(app: CapApp, close: () -> Unit, back: () -> Unit) {
     var scheme by rememberSaveable { mutableIntStateOf(0) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) app.work {
-            val out = withContext(Dispatchers.IO) {
-                val data = checkNotNull(app.contentResolver.openInputStream(uri)).use {
-                    it.readBytesLimited(1024 * 1024)
-                }
-                Bridge.invoke("import", "Path" to app.recordings.root,
-                    "Action" to if (scheme == 0) "https" else "http",
-                    "Data" to Base64.encodeToString(data, Base64.NO_WRAP))
-            }
-            app.refresh()
-            app.imported(out.getString("Session"))
-            app.selected = out.getString("ID")
-            close()
+    val format = if (scheme == 0) "https" else "http"
+    var file by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    var name by remember { mutableStateOf("") }
+    var report by remember(file, scheme, retry) { mutableStateOf<Json?>(null) }
+    var issue by remember(file, scheme, retry) { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+    val uri = file
+    val preview = report
+    val busy = submitting || uri != null && preview == null && issue.isBlank()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked ->
+        if (picked != null) {
+            file = picked
+            retry++
+        }
+    }
+    LaunchedEffect(uri, scheme, retry) {
+        if (uri == null) return@LaunchedEffect
+        try {
+            name = withContext(Dispatchers.IO) { app.documentName(uri) }
+            report = withContext(Dispatchers.IO) { app.readImport(format, uri) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            issue = mutationMessage(e.message ?: "无法读取文件")
         }
     }
     Sheet("导入单条 HTTP 报文", close, footer = {
-        Footer("选择明文文件", "返回", back) { picker.launch(arrayOf("*/*")) }
+        if (issue.isNotEmpty()) Note(issue, true)
+        EvictionWarning(preview)
+        if (uri == null || preview == null) {
+            Footer(if (busy) "正在预览…" else "选择明文文件", "返回", back, !busy) { picker.launch(arrayOf("*/*")) }
+        } else Footer(if (submitting) "正在导入…" else "确认导入这条报文", "返回", back, !busy) {
+            if (submitting) return@Footer
+            submitting = true
+            app.work {
+                try {
+                    val result = withContext(Dispatchers.IO) { app.readImport(format, uri, preview) }
+                    app.refresh()
+                    app.imported(result.getString("Session"))
+                    app.selected = result.getString("ID")
+                    close()
+                } catch (e: Exception) {
+                    report = null
+                    issue = mutationMessage(e.message ?: "导入失败，请重新预览")
+                } finally {
+                    submitting = false
+                }
+            }
+        }
     }) {
         Section("原始协议")
-        Box(Modifier.gutter()) { Segments(listOf("HTTPS", "HTTP"), scheme) { scheme = it } }
+        Box(Modifier.gutter()) { Segments(listOf("HTTPS", "HTTP"), scheme) { if (!busy) scheme = it } }
         Note("选择一条已获授权的 HTTP 明文请求，可附上对应响应。HTTP/2、HTTP/3 需使用带 Host 的还原文本，有正文时请写明 Content-Length。文件最多 1 MiB。")
-        Notice("选中文件后自动保存到本机，不发送请求。可在「历史 → 已导入」查看或删除。")
+        if (uri != null) {
+            Setting("重新选择文件", Glyph.FileInput, name) { if (!busy) picker.launch(arrayOf("*/*")) }
+            Section("导入预览") { Link("重新预览", Active) { if (!busy) retry++ } }
+        }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (preview != null) {
+            InfoRow("文件大小", bytes(preview.optLong("Bytes")))
+            if (preview.str("Method").isNotEmpty()) InfoRow("请求", preview.str("Method") + " · " + preview.str("Host"))
+            Note(preview.str("Note"))
+        }
+        Notice("确认后保存到本机，不发送请求。可在「历史 → 已导入」查看或删除。")
     }
 }

@@ -159,8 +159,22 @@ func localRead[Q, R any](raw json.RawMessage, limit int, call func(context.Conte
 
 func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	switch cmd.Op {
-	case "sessionDeletePreview":
-		return e.deleteSession(cmd.Path, cmd.Session, "", false, nil)
+	case "operations_get":
+		var q struct {
+			ID string `json:"operationId"`
+		}
+		if !decodeRead(cmd.Read, &q) {
+			return nil, errReadInvalid
+		}
+		return e.localOperation(q.ID)
+	case "sessionImportPreview", "sessionImport":
+		return e.localImport(cmd)
+	case "sessionExportPreview", "sessionExport":
+		return e.localExport(cmd)
+	case "sessionDeletePreview", "sessionDelete":
+		return e.localDelete(cmd)
+	case "schemaChangePreview", "schemaChange":
+		return e.localSchema(cmd)
 	case "mutationDecide":
 		return e.decideMutation(cmd)
 	case "records_annotate":
@@ -501,8 +515,12 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			return x.localDetail(cmd.Action), nil
 		}
 		return nil, errors.New("记录已移出内存")
+	case "editorBuild":
+		return e.buildEdit(cmd)
 	case "resolve":
 		return nil, e.resolveLocal(cmd)
+	case "replayPreview":
+		return e.previewReplay(cmd)
 	case "replay":
 		id, err := e.replayLocal(cmd)
 		return map[string]string{"ID": id}, err

@@ -3,6 +3,7 @@ package dev.axiomcap
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import androidx.compose.runtime.*
 import androidx.core.content.edit
 import java.net.InetSocketAddress
@@ -48,6 +49,25 @@ fun Json.deep() =
         str("Action") in listOf("request", "response")
 
 object Bridge {
+    // Keep picker results in Android for the duration of one call only.
+    // The engine requests the descriptor after it verifies the entire file.
+    private val exports = ConcurrentHashMap<String, Uri>()
+
+    internal fun exportDocument(operation: String, uri: Uri, root: String, scope: String, request: Json): Json {
+        check(exports.putIfAbsent(operation, uri) == null) { "busy" }
+        return try {
+            invoke("sessionExport", "Path" to root, "Token" to operation, "Action" to scope, "Read" to request)
+        } finally {
+            exports.remove(operation)
+        }
+    }
+
+    @JvmStatic
+    private fun openExport(operation: String): Int {
+        val uri = exports[operation] ?: return -1
+        return app.contentResolver.openFileDescriptor(uri, "wt")?.detachFd() ?: -1
+    }
+
     lateinit var app: CapApp
 
     init {
@@ -960,7 +980,7 @@ class CapApp : Application() {
             // Don't retain drafts or search excerpts beyond their source records.
             if (replayDrafts.isNotEmpty() || filters.values.any { it.text != null } || inlineSearch != null) {
                 val retained = rows.mapTo(hashSetOf()) { it.str("ID") }
-                replayDrafts.values.filterNot { it.id in retained }.forEach { replayDrafts.remove(it.key) }
+                replayDrafts.values.filterNot { draft -> rows.any(draft::matches) }.forEach { replayDrafts.remove(it.key) }
                 val sessions = rows.mapTo(hashSetOf()) { it.str("Session") }
                 // A remote note change must not leave an old search excerpt visible.
                 val editedNotes by lazy {
@@ -1016,10 +1036,10 @@ class CapApp : Application() {
         }
     }
 
-    suspend fun replay(origin: Json, edit: Json) {
+    internal suspend fun replay(origin: Json, review: ReviewedReplay) {
         val reply =
             withContext(Dispatchers.Default) {
-                replayReference(origin, edit)
+                replayReference(origin, review)
             }
         refresh()
         val id = origin.str("Session")
@@ -1121,10 +1141,9 @@ class CapApp : Application() {
         tab = WorkspaceTab.CAPTURE
     }
 
-    fun remove(id: String, expectedRevision: String = "") = work {
-        check(!(debug && session == id) && storedStatus(id)?.closing != true) { "请等待抓包和写入结束" }
+    fun remove(id: String, operation: String) = work {
         try {
-            recordings.read("recordDelete", id, "ExpectedRevision" to expectedRevision)
+            recordings.read("sessionDelete", id, "Token" to operation)
         } catch (e: IllegalStateException) {
             error(mutationMessage(e.message.orEmpty()))
         }

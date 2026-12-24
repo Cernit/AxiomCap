@@ -992,7 +992,7 @@ class WorkspaceTest {
                         .copy()
                         .put("URL", "http://127.0.0.1:${origin.port}/items?page=501")
                 val child =
-                    replayReference(originRow, copy).str("ID")
+                    replayReference(originRow, previewReplay(originRow, copy)).str("ID")
                 ui.waitUntil(5000) { Bridge.invoke("detail", "ID" to child).str("State") == "已完成" }
                 sync { app.refresh() }
                 assertSame(unchanged, app.rows.first { it.str("ID") == rows.last().str("ID") })

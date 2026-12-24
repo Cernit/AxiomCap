@@ -30,7 +30,7 @@ func fileDigest(data []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func (r *importReport) readFile(cmd command, format string, limit int) ([]byte, error) {
+func readImportBytes(cmd command, format string, limit int) ([]byte, error) {
 	data := cmd.Data
 	if cmd.FD > 0 {
 		file := os.NewFile(uintptr(cmd.FD), format)
@@ -43,6 +43,14 @@ func (r *importReport) readFile(cmd command, format string, limit int) ([]byte, 
 	}
 	if len(data) == 0 || len(data) > limit {
 		return nil, fmt.Errorf("%s 文件不能为空或超过 %d MiB", format, limit>>20)
+	}
+	return data, nil
+}
+
+func (r *importReport) readFile(cmd command, format string, limit int) ([]byte, error) {
+	data, err := readImportBytes(cmd, format, limit)
+	if err != nil {
+		return nil, err
 	}
 	if !utf8.Valid(data) {
 		return nil, fmt.Errorf("请选择 UTF-8 编码的 %s 文件", format)
@@ -119,10 +127,7 @@ func (e *Engine) applyImport(root string, r *importReport, rows []Exchange, mark
 			r.Digest = fileDigest([]byte(r.Digest + impact.digest))
 		}
 		if write && expected != r.importConfirmation {
-			if peer != nil {
-				return errReadRevision
-			}
-			return errors.New("文件或将被移出的记录已变化，请重新预览")
+			return errReadRevision
 		}
 		return nil
 	}

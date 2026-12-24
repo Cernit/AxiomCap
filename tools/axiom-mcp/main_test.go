@@ -15,6 +15,24 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func connectTestClient(t *testing.T, p *phone) *mcp.ClientSession {
+	t.Helper()
+	ctx := t.Context()
+	a, b := mcp.NewInMemoryTransports()
+	s, err := server(p).Connect(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	c, err := client.Connect(ctx, b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
 func TestPairAndReadThroughMCP(t *testing.T) {
 	const credential = "private-credential"
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,18 +124,7 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	}))
 	defer api.Close()
 	ctx := t.Context()
-	a, b := mcp.NewInMemoryTransports()
-	s, err := server(newPhone(api.Listener.Addr().(*net.TCPAddr).Port)).Connect(ctx, a, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	c, err := client.Connect(ctx, b, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	c := connectTestClient(t, newPhone(api.Listener.Addr().(*net.TCPAddr).Port))
 	list, err := c.ListTools(ctx, nil)
 	if err != nil || len(list.Tools) != 33 {
 		t.Fatal(err)

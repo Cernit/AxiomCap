@@ -373,7 +373,7 @@ private fun RecordDetail(
     val offline = imported || x.str("Source") == "离线明文"
     val readOnly = offline || observed || (app.debug && !app.captureSetup.capabilities.controlsTraffic)
     val socket = !har && x.str("Application") == "WebSocket" && x.optInt("Code") == 101
-    val canReplay = !imported && !socket && x.optBoolean("CanReplay")
+    val canReplay = x.optBoolean("CanReplay")
     val relatedCount = remember(x, app.rows, http, parent) {
         if (http && !socket && parent == null) app.relations(x).sameRoute.size else 0
     }
@@ -612,7 +612,13 @@ private fun RecordDetail(
                     if (!imported && !socket && !x.optBoolean("CanReplay")) {
                         if (x.optJSONArray("ScriptRuns")?.objects()?.any { it.str("Action") == "responders" } == true)
                             Note("本地应答不提供独立重放，以免误发到上游。")
-                        else Note("缺少可复用的完整请求，无法重放。", true)
+                        else Note(when (x.str("ReplayUnavailable")) {
+                            "closed_history" -> "请先将记录载入工作区，再检查能否重放。"
+                            "in_progress" -> "交换仍在进行，结束后可重新核对重放条件。"
+                            "protocol_upgrade" -> "升级协议的请求无法重放。"
+                            "incomplete_request" -> "请求正文不完整或超过 64 KiB，无法重放。"
+                            else -> "缺少可复用的完整请求，无法重放。"
+                        }, true)
                     }
                     if (x.str("Source") == "离线明文") Note(x.str("Note"))
                     if (x.str("Parent") != "" && parent == null) Note("原记录不在当前内存中。", true)

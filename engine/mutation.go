@@ -116,58 +116,19 @@ func (p *remotePeer) finishMutationLocked(job *mutationJob, state string, err er
 	if err != nil {
 		r.Error = err.Error()
 	}
-	e := p.reader.e
+	p.reader.e.auditLocked(p.info.Client, p.info.ID, *r)
+	return *r
+}
+
+func (e *Engine) auditLocked(client, peer string, r mutationResult) {
 	if len(e.mutationLog) == 64 {
 		e.mutationLog = slices.Delete(e.mutationLog, 0, 1)
 	}
 	e.mutationLog = append(e.mutationLog, mutationAudit{
-		Time: time.Now().UnixMilli(), Client: p.info.Client, Peer: p.info.ID,
+		Time: time.Now().UnixMilli(), Client: client, Peer: peer,
 		ID: r.ID, Action: r.Action, Session: r.Session, Record: r.Record, SourceRecord: r.SourceRecord,
-		Count: r.Count, State: state, Error: r.Error,
+		Count: r.Count, State: r.State, Error: r.Error,
 	})
-	return *r
 }
 
 var errUnknown = errors.New("outcome_unknown")
-
-// A local JNI retry has no pairing. Keep a bounded window of receipts for
-// the two commands that can be submitted from the Android editor. Never
-// retain the edits themselves. All map access is serialized by Engine.mu.
-type localReceipt struct {
-	digest  string
-	result  mutationResult
-	expires time.Time
-	done    chan struct{} // annotations may still be flushing a closed recording
-	err     error
-}
-
-func (e *Engine) previousLocalLocked(id, action, digest string) (*localReceipt, error) {
-	if !operationID.MatchString(id) {
-		return nil, errReadInvalid
-	}
-	now := time.Now()
-	for token, receipt := range e.localWrites {
-		if receipt.result.State != "executing" && now.After(receipt.expires) {
-			delete(e.localWrites, token)
-		}
-	}
-	if receipt := e.localWrites[id]; receipt != nil {
-		if receipt.result.Action != action || receipt.digest != digest {
-			return nil, errReadRevision
-		}
-		return receipt, nil
-	}
-	if len(e.localWrites) >= 512 {
-		return nil, errReadBusy
-	}
-	return nil, nil
-}
-
-func (e *Engine) rememberLocalLocked(digest string, r mutationResult) *localReceipt {
-	if e.localWrites == nil {
-		e.localWrites = make(map[string]*localReceipt)
-	}
-	receipt := &localReceipt{digest: digest, result: r, expires: time.Now().Add(remoteLifetime)}
-	e.localWrites[r.ID] = receipt
-	return receipt
-}

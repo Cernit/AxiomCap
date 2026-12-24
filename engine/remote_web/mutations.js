@@ -7,6 +7,12 @@ const recordMutations = (() => {
   const names = {records_annotate: "更新标注", session_export: "导出会话", session_import: "导入会话",
     session_delete: "删除会话", schema_import: "导入类型库", schema_select: "切换类型库", schema_remove: "移除类型库",
     pending_resolve: "处置断点", records_replay: "独立重放"};
+  const unavailable = {
+    closed_history: "请在工作集中选择记录。", not_waiting: "当前记录没有等待中的断点。",
+    imported_session: "导入的 HAR 和 JSON 会话仅供查看。", in_progress: "请等待当前交换结束。",
+    no_request: "没有可用的请求。", incomplete_request: "请求正文不完整或超过 64 KiB。",
+    protocol_upgrade: "不支持协议升级请求。"
+  };
   const selected = new Map();
   let caps, timer, pending = "", busy = false, loadingSchemas = false, epoch = 0, file;
   const allowed = name => !!caps?.operations.includes(name);
@@ -163,6 +169,11 @@ const recordMutations = (() => {
           () => submit("records_replay", {...target, variant})));
       }
     }
+    for (const [action, reason] of [["pending_resolve", d.pendingUnavailable], ["records_replay", d.replayUnavailable]]) {
+      if (reason && allowed(action)) {
+        box.append(element("p", names[action] + "不可用 · " + (unavailable[reason] || messages[reason] || "请重新核对记录。")));
+      }
+    }
     box.hidden = !box.childElementCount;
     update();
   }
@@ -177,6 +188,7 @@ const recordMutations = (() => {
         if (r.preview[key]) parts.push(label + " " + r.preview[key]);
       }
     }
+    if (r.action === "records_replay" && r.sourceRecordId && r.recordId) parts.push("新记录 " + r.recordId);
     if (["preparing", "pending", "executing"].includes(r.state)) {
       parts.push(r.state === "pending" ? "请在手机确认，截止 " + clock(r.expiresMs) : "正在处理");
       const id = epoch;
@@ -187,7 +199,6 @@ const recordMutations = (() => {
         parts.push("已完成");
         if (r.fileId) file = r;
         if (r.action === "session_import") parts.push("新会话需另行授权");
-        if (r.action === "records_replay") parts.push("新记录 " + r.recordId);
         if (r.action.startsWith("schema_")) loadSchemas();
         if (r.action === "session_delete" || r.action === "session_import") loadSessions();
         else if (r.sessionId === page?.sessionId && r.action !== "session_export" && page) {

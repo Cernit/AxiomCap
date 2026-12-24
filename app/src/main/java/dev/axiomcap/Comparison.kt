@@ -325,6 +325,7 @@ fun Comparison(
                 Note("原记录不在当前内存中。", true)
             }
             if (x.str("State") != "已完成") Note(x.str("State") + "  " + x.str("Note"), true)
+            if (x.str("State") == "重放失败") Note("请求可能已到达服务端，请先核对处理结果，避免重复提交。", true)
         }
     }
 }

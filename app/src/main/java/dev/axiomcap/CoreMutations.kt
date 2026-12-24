@@ -30,6 +30,9 @@ internal suspend fun localMutation(op: String, request: Json, vararg args: Pair<
         }
     }
 
+internal fun localOperation(id: String) =
+    Bridge.invoke("operations_get", "Read" to json("operationId" to id))
+
 internal fun Json.mutationTarget() = json("recordId" to getString("ID"), "revision" to getLong("RowVersion").toString())
 
 internal suspend fun annotateSelection(session: String, rows: List<Json>, highlight: String, comment: String? = null): Int {
@@ -44,10 +47,32 @@ internal suspend fun annotateSelection(session: String, rows: List<Json>, highli
     )).getInt("changed")
 }
 
-internal fun replayReference(row: Json, edit: Json, operation: String = UUID.randomUUID().toString()) =
-    Bridge.invoke("replay", "Session" to row.getString("Session"), "ID" to row.getString("ID"),
-        "Rev" to row.getLong("RowVersion"), "Token" to operation, "Edit" to edit)
+private fun Json.trafficArgs() = arrayOf(
+    "Session" to getString("Session"), "ID" to getString("ID"), "Rev" to getLong("RowVersion"),
+)
 
-internal fun resolveReference(row: Json, action: String, edit: Json? = null) =
-    Bridge.invoke("resolve", "Session" to row.getString("Session"), "ID" to row.getString("ID"),
-        "Token" to row.getString("Ticket"), "Action" to action, "Edit" to edit)
+private fun Json.waitingStage() = when (str("State")) {
+    "等待请求" -> "request"
+    "等待响应" -> "response"
+    else -> error("断点已失效")
+}
+
+internal fun buildEdit(row: Json, replay: Boolean, fields: Json): Json =
+    Bridge.invoke("editorBuild", *row.trafficArgs(), "Read" to fields,
+        "Action" to if (replay) "replay" else row.waitingStage(),
+        "Token" to if (replay) "" else row.getString("Ticket"))
+
+internal data class ReviewedReplay(val edit: Json, val report: Json)
+
+internal fun previewReplay(row: Json, edit: Json) =
+    ReviewedReplay(edit, Bridge.invoke("replayPreview", *row.trafficArgs(), "Edit" to edit))
+
+internal fun replayReference(row: Json, review: ReviewedReplay) =
+    Bridge.invoke("replay", *row.trafficArgs(), "Token" to review.report.getString("operationId"),
+        "Edit" to review.edit)
+
+internal fun resolveReference(row: Json, action: String, edit: Json? = null,
+    operation: String = UUID.randomUUID().toString()) =
+    Bridge.invoke("resolve", *row.trafficArgs(), "Token" to row.getString("Ticket"),
+        "Read" to json("operationId" to operation, "stage" to row.waitingStage()),
+        "Action" to action, "Edit" to edit)

@@ -15,6 +15,17 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
+// Legacy codec fixtures use the in-memory encoder directly.
+internal fun sessionBytes(format: SessionFormat, args: Json): ByteArray {
+    val bytes = Bridge.bytes("export" + format.name, "Session" to args.str("Session"),
+        "Path" to args.str("Path"), format.name to args.getJSONObject(format.name))
+    // Only errors are parsed on the Android heap. A successful response is
+    // the exact byte sequence confirmed by the preview digest.
+    if (String(bytes, 0, minOf(9, bytes.size)) == "{\"Error\":") error(Json(String(bytes)).str("Error"))
+    check(bytes.isNotEmpty()) { "无法生成 ${format.name} 文件" }
+    return bytes
+}
+
 // Supply a local destination for the system picker and read what the app actually wrote.
 internal fun captureDocument(mime: String, save: (File) -> Unit): ByteArray {
     val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -33,6 +44,12 @@ internal fun captureDocument(mime: String, save: (File) -> Unit): ByteArray {
         instrumentation.removeMonitor(picker)
         target.delete()
     }
+}
+
+// Tests own their fixtures. The production UI always supplies a reviewed operation.
+internal fun CapApp.remove(id: String) = work {
+    recordings.read("recordDelete", id)
+    forgetSession(id)
 }
 
 internal class ExportedSession(val data: ByteArray, report: Json) {
@@ -86,6 +103,40 @@ class SessionFileTest {
                 sessions += it.getString("Session")
                 assertEquals(preview.getInt("Count"), it.getInt("Count"))
             }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun exportRechecksBeforeOpeningTheDestinationAndNeverRewritesOnRetry() {
+        val session = read(app.assets.open("samples/netlab.axcap").use { it.readBytes() }, ".axcap").str("Session")
+        val root = app.recordings.root
+        val rows = Bridge.invoke("archive", "Session" to session).getJSONArray("Rows").objects()
+        val ids = listOf(rows[2].str("ID"), rows[1].str("ID"))
+        val request = json("sessionId" to session, "format" to "json", "recordIds" to JSONArray(ids),
+            "includeBodies" to true, "includeComments" to true)
+        fun preview() = Bridge.invoke("sessionExportPreview", "Path" to root, "Action" to "selection", "Read" to request)
+        val file = File.createTempFile("target", ".axcap", app.cacheDir)
+        fun save(operation: String) = Bridge.exportDocument(operation, Uri.fromFile(file), root, "selection", request)
+        try {
+            file.writeText("preserve existing content")
+            val stale = preview().getString("operationId")
+            kotlinx.coroutines.runBlocking { annotateSelection(session, listOf(localDetail(ids[0])), "red", "updated") }
+            assertEquals("revision_conflict", runCatching { save(stale) }.exceptionOrNull()?.message)
+            assertEquals("preserve existing content", file.readText())
+            assertEquals("failed", localOperation(stale).str("state"))
+            val approval = preview()
+            val operation = approval.getString("operationId")
+            assertEquals(0, approval.optInt("Marks"))
+            assertEquals("pending", localOperation(operation).str("state"))
+            assertEquals("succeeded", save(operation).str("state"))
+            val exported = Json(file.readText()).getJSONArray("Rows").objects()
+            assertEquals(ids, exported.map { it.str("ID") })
+            assertEquals("updated", exported.first().str("Comment"))
+            file.writeText("written after export")
+            assertEquals("succeeded", save(operation).str("state"))
+            assertEquals("written after export", file.readText())
+            assertEquals("succeeded", localOperation(operation).str("state"))
         } finally {
             file.delete()
         }
