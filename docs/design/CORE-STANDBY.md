@@ -55,6 +55,8 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class 'dev.axiomcap.RemoteRea
 
 ## 本次结果与边界
 
+阶段 3.1 的结果如下。后续的 [VPN 后台启停、长时到期和失效清理](CORE-DEVICE.md#后台与到期)单独列出，包含待命在服务启动前被取消的回归测试。
+
 | 环境 | 实测结果 |
 | --- | --- |
 | macOS arm64，Go 1.26.5 | 引擎和 MCP 通过 vet、竞态测试。[控制测试](../../engine/capture_control_test.go)覆盖待命开关、两轮启停、执行前失去待命、VPN 未授权、旧窗口和错误输入。[监听测试](../../engine/remote_test.go)将计时器提前触发，核对到期撤销和待命状态清除。 |

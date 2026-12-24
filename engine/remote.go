@@ -35,16 +35,17 @@ type remoteControl struct {
 }
 
 type remoteServer struct {
-	schemaRoot string
-	e          *Engine
-	root, host string
-	link, pin  string
-	pairUntil  time.Time
-	window     string
-	port       int
-	expires    time.Time
-	http       *http.Server
-	timer      *time.Timer
+	schemaRoot    string
+	e             *Engine
+	root, host    string
+	link, pin     string
+	pairUntil     time.Time
+	window        string
+	port          int
+	expires       time.Time
+	http          *http.Server
+	timer         *time.Timer
+	cancelElapsed func()
 	// Protected by e.remote.mu. At most one pending or approved peer per role.
 	peers  map[string]*remotePeer
 	active map[net.Conn]*remotePeer
@@ -255,7 +256,7 @@ func (e *Engine) serveRemoteLocked(root string, ln net.Listener, prefix netip.Pr
 		window: uid(), expires: time.Now().Add(remoteLifetime),
 		peers: make(map[string]*remotePeer), active: make(map[net.Conn]*remotePeer),
 	}
-	ln = netutil.LimitListener(ln, 12)
+	ln = remoteListener{netutil.LimitListener(ln, 12), s.expires}
 	if lan {
 		config, pin, err := remoteIdentity(prefix.Addr(), s.expires)
 		if err != nil {
@@ -293,6 +294,7 @@ func (e *Engine) serveRemoteLocked(root string, ln net.Listener, prefix netip.Pr
 		}
 	}
 	s.timer = time.AfterFunc(remoteLifetime, stop)
+	s.cancelElapsed = watchElapsed(time.Until(s.expires), stop)
 	go func() {
 		_ = s.http.Serve(ln)
 		stop()
@@ -303,6 +305,23 @@ func (e *Engine) serveRemoteLocked(root string, ln net.Listener, prefix netip.Pr
 		}
 	}()
 	return s, nil
+}
+
+// After suspend, Accept can run before any timer callback. End Serve before
+// starting TLS: a client that rejects an expired certificate never sends an
+// HTTP request, so the normal request-time checks would not run.
+type remoteListener struct {
+	net.Listener
+	deadline time.Time
+}
+
+func (l remoteListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil && remoteExpired(l.deadline) {
+		_ = c.Close()
+		return nil, net.ErrClosed
+	}
+	return c, err
 }
 
 func remoteExpired(deadline time.Time) bool {
@@ -324,6 +343,9 @@ func (s *remoteServer) stopLocked() {
 	s.e.remote.current = nil
 	s.standbyLocked(captureDevice{})
 	s.timer.Stop()
+	if s.cancelElapsed != nil {
+		s.cancelElapsed()
+	}
 	for _, p := range s.peers {
 		p.revokeControl()
 		s.e.reads.dropAnalyses(p.reader.grant)
@@ -368,7 +390,9 @@ type pairResponse struct {
 
 func (s *remoteServer) openPairingLocked() {
 	s.pairUntil = time.Now().Add(pairLifetime)
-	if s.pairUntil.After(s.expires) {
+	// Android suspend can advance the displayed wall deadline without
+	// advancing Go's monotonic clock. Bound pairing by both, as in remoteExpired.
+	if s.pairUntil.After(s.expires) || s.pairUntil.UnixMilli() > s.expires.UnixMilli() {
 		s.pairUntil = s.expires
 	}
 }

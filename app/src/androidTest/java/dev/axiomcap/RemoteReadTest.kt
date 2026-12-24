@@ -173,6 +173,7 @@ class RemoteReadTest {
             val chosen = hasContentDescription(id.take(8), substring = true)
             list.performScrollToNode(chosen)
             grant(chosen)
+            list.performScrollToIndex(0)
             ui.onNodeWithText("标注、文件与处置").performScrollTo().performClick()
             grant(hasContentDescription("读写工作集标记与备注"))
             grant(hasContentDescription("删除整个会话"))
@@ -466,6 +467,38 @@ class RemoteReadTest {
                 // tears down this process immediately after the last test.
                 app.getSharedPreferences("workspace", 0).edit(commit = true) {}
                 app.getSharedPreferences("remote", 0).edit(commit = true) {}
+            }
+        }
+    }
+
+    @Test fun cancelledStandbyStartDoesNotKillTheNextWindow() {
+        val app = ui.activity.application as CapApp
+        val remote = app.remote
+        val host = remote.standby
+        org.junit.Assume.assumeTrue(host.notificationsAllowed())
+        val previous = host.enabled
+        try {
+            ui.runOnIdle {
+                host.configure(false)
+                remote.start()
+            }
+            ui.waitUntil(8000) { !remote.busy && remote.state.port != 0 }
+            val first = remote.state.window
+            ui.runOnIdle {
+                // Cancel before the main thread can deliver onStartCommand.
+                host.configure(true)
+                remote.stop(first)
+            }
+            ui.waitUntil(8000) { !host.active && remote.state.port == 0 }
+            ui.runOnIdle { remote.start() }
+            ui.waitUntil(8000) { host.active && !remote.busy }
+            assertNotEquals(first, remote.state.window)
+            assertTrue(post(remote.state.port, "pair", json("client" to "web")).has("code"))
+        } finally {
+            Bridge.invoke("remoteStop")
+            runBlocking(Dispatchers.Main) {
+                remote.refresh()
+                host.configure(previous)
             }
         }
     }

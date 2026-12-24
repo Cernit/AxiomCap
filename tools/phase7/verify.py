@@ -1,0 +1,169 @@
+"""Recheck saved local experiment results without touching a device."""
+
+import json
+import math
+import pathlib
+import sys
+from collections import Counter
+
+LAB = "dev.netlab.phase7"
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def percentiles(values):
+    values = sorted(values)
+    return [values[math.ceil(p * len(values)) - 1] for p in (0.95, 0.99)]
+
+
+def port_reuses(sent):
+    """Count successful connections from the same port less than 60 s apart."""
+    seen = {}
+    count = 0
+    for request in sent:
+        port = request.get("port")
+        if not port:
+            return None  # older results did not retain source ports
+        at = request["offset"]
+        if port in seen and at - seen[port] < 60000:
+            count += 1
+        seen[port] = at
+    return count
+
+
+def verify(data):
+    require(not data.get("clientFailure"), "incomplete client reads")
+    run, mode = data["run"], data["mode"]
+    result, sent = data["capture"], data["sent"]
+    disk, live, status = result["rows"], result["live"], result["status"]
+    copies = 2 if mode == "mutate" else 1
+    require(
+        len(sent) == data["count"] and all(s.get("code") == 200 and "error" not in s for s in sent),
+        "sender failures",
+    )
+    require(
+        all(s.get("id") for s in sent) and len({s["id"] for s in sent}) == len(sent),
+        "invalid sender ids",
+    )
+    expected = Counter((s["id"], s["path"]) for s in sent * copies)
+    require(
+        [s["path"] for s in sent] == [f"/phase7/{run}/{i}" for i in range(data["count"])],
+        "unexpected schedule",
+    )
+    require(expected == Counter(map(tuple, data["received"])), "echo receipt mismatch")
+    require(
+        expected == Counter((s.get("id"), s["path"]) for s in disk), "extra, missing or duplicate records"
+    )
+    require(
+        not status["Active"]
+        and len(disk) == status["Count"] == len({s["record"] for s in disk})
+        and all(s["code"] == 200 and s["record"] for s in disk),
+        "incomplete archive",
+    )
+    require(
+        status["Replays"] == sum(bool(row["parent"]) for row in disk) == copies - 1,
+        "unexpected replay count",
+    )
+    require(
+        status["Target"] == LAB and status["Backend"] == "vpn" and not status["Issue"], "unexpected capture"
+    )
+    require(
+        not any(status[k] for k in ("Missed", "BodyMisses", "QueueRefused", "PendingBytes", "Closing")),
+        "recording losses",
+    )
+    require(result["dropped"] == len(disk) - len(live) == max(0, len(disk) - 500), "unexpected eviction")
+    require(
+        Counter((r["record"], r["path"]) for r in live)
+        == Counter((r["record"], r["path"]) for r in disk[:500]),
+        "working set mismatch",
+    )
+    require(
+        all(r["ip"] == data["host"] and r["app"] == LAB for r in disk if not r["parent"]), "unexpected origin"
+    )
+    require(result["guard"] == (mode == "guard"), "wrong protection state")
+    if mode in ("live", "history", "slow", "guard"):
+        readers = data["clients"][:2]
+        require(len(readers) == 2 and all(r["queries"] > 0 for r in readers), "missing concurrent queries")
+        require(not any(r.get("interruptions") for r in readers), "interrupted client reads")
+        if mode == "history":
+            require(all(r["continued"] >= 3 for r in readers), "missing history continuations")
+        if mode == "slow":
+            require(
+                len(data["clients"]) == 3 and data["clients"][2]["disconnected"] > 0, "missing slow reader"
+            )
+    if mode not in ("off", "standby"):
+        require(
+            len(data["refs"]) == 2
+            and data["refs"][0] == data["refs"][1]
+            and all(row["sessionId"] == status["ID"] for row in data["refs"][0])
+            and all(
+                [ref["recordId"] for ref in page] == [r["record"] for r in live[:80]] for page in data["refs"]
+            ),
+            "clients disagree with the phone",
+        )
+    if mode == "mutate":
+        audit = {item["operationId"]: item for item in result["audit"]}
+        decisions = {item["op"]: item["decision"] for item in result["decisions"]}
+        outcomes = data["outcomes"]
+        require(
+            len(result["decisions"]) == 3
+            and len(result["audit"]) == len(audit) == 3
+            and decisions.keys() == audit.keys()
+            and len(outcomes) == 3
+            and {op["operationId"] for op in outcomes} == set(audit)
+            and [op["action"] for op in outcomes] == ["pending_resolve", "pending_resolve", "records_replay"]
+            and sorted(op["state"] for op in outcomes[:2]) == ["failed", "succeeded"]
+            and all(op.get("error") == "revision_conflict" for op in outcomes[:2] if op["state"] == "failed")
+            and all(decisions[op["operationId"]] == op["state"] for op in outcomes[:2])
+            and decisions[outcomes[-1]["operationId"]] in ("executing", "succeeded")
+            and outcomes[-1]["state"] == "succeeded"
+            and all(
+                audit[op["operationId"]]["client"] == role
+                and all(audit[op["operationId"]].get(k) == op.get(k) for k in ("action", "state", "error"))
+                for op, role in zip(outcomes, ("web", "mcp", "web"))
+            ),
+            "phone/client disagreement",
+        )
+        replay = outcomes[-1]
+        require(
+            outcomes[0]["recordId"] == outcomes[1]["recordId"] == replay["sourceRecordId"]
+            and [r["record"] for r in disk if not r["parent"]] == [replay["sourceRecordId"]]
+            and [(r["record"], r["parent"]) for r in disk if r["parent"]]
+            == [(replay["recordId"], replay["sourceRecordId"])],
+            "wrong replay child",
+        )
+    samples = result["samples"]
+    first, last = samples[0], samples[-1]
+    ms = last["at"] - first["at"]
+    require(ms > 0, "invalid sampling window")
+    return {
+        "run": run,
+        "session": status["ID"],
+        "mode": mode,
+        "count": len(disk),
+        "elapsed": ms,
+        "e2e": percentiles(s["ms"] for s in sent),
+        "forward": percentiles(s["ms"] for s in disk),
+        "dropped": result["dropped"],
+        "peakBytes": status["PeakPendingBytes"],
+        "cpu": round(100 * (last["cpu"] - first["cpu"]) / ms, 2),
+        "pssKiB": max(s["pss"] for s in samples),
+        "gc": [last[k] - first[k] for k in ("artGc", "goGc")],
+        "screenOff": all(not s["interactive"] for s in samples),
+        "charging": any(s["charging"] for s in samples),
+        "percent": [first["percent"], last["percent"]],
+        "charge": [first["charge"], last["charge"]],
+        "stop": result["stop"],
+        "seal": result["seal"],
+        "clients": data["clients"],
+        "reusedPorts": port_reuses(sent),
+        "maxLag": max(s["offset"] - i * data["interval"] for i, s in enumerate(sent)),
+    }
+
+
+if __name__ == "__main__":
+    for name in sys.argv[1:]:
+        print(json.dumps(verify(json.loads(pathlib.Path(name).read_text()))))

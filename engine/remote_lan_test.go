@@ -17,6 +17,55 @@ import (
 	"time"
 )
 
+func TestRemoteLANPairingNearExpiry(t *testing.T) {
+	// A wall deadline reconstructed without a monotonic reading must
+	// remain the upper bound across repeated pairing attempts.
+	expires := time.Now().Add(30 * time.Second).Round(0)
+	s := remoteServer{expires: expires}
+	for range 2 {
+		s.openPairingLocked()
+		if !s.pairUntil.Equal(expires) || !s.expires.Equal(expires) {
+			t.Fatal(s.pairUntil, s.expires)
+		}
+	}
+}
+
+func TestRemoteLANExpiredBeforeTLS(t *testing.T) {
+	// Simulate a late timer after sleep. Even without an HTTP request,
+	// the first new connection must retire the window and tell the host.
+	e := newEngine()
+	closed := make(chan struct{})
+	e.remote.closed = func() { close(closed) }
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	expired := remoteListener{ln, time.Now().Add(-time.Second)}
+	e.remote.mu.Lock()
+	s, err := e.serveRemoteLocked(t.TempDir(), expired, netip.MustParsePrefix("127.0.0.1/32"), true)
+	if err == nil {
+		s.standbyLocked(captureDevice{Standby: true, BackgroundStart: true})
+	}
+	e.remote.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.DialTimeout("tcp4", s.host, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("listener left open waiting for TLS")
+	}
+	if e.remote.current != nil || e.control.standby || !e.control.requiresWorkspace() {
+		t.Fatal("expired window kept standby privileges")
+	}
+}
+
 func TestRemoteLANRequiresExplicitPrivateInterface(t *testing.T) {
 	e := newEngine()
 	root := t.TempDir()

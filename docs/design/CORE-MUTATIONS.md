@@ -6,6 +6,8 @@
 
 **授权标注后可以立即读写工作集的色标与备注。** 其余影响会话、类型库或流量的变更，需要在手机的「核对变更申请」中逐次确认。临时上传、读取类型库、下载已批准的导出文件无需再次确认。只想查备注时，可单独授权「报文读取与对比 → 标记颜色和备注原文」即 `detailFields.notes`。`queryFields.annotations` 仍然只允许匹配。
 
+[阶段 7 受控断点与重放](CORE-DEVICE.md#受控断点与重放)补充 NetLab 的真实 GET、双端竞争、手机审核和断线后按操作 ID 取回子记录的结果。
+
 ## 一次申请怎样完成
 
 1. 先读 `capabilities.operations`，只使用已列出的动作。用 `sessions_list` 和 `records_list` 获取授权会话和选区。`version` 固定数据源及其当前内容，`revision` 固定工作集的一行，`schema_list.revision` 固定类型库。三者用途不同。不要在客户端计算版本或跨授权复用行版本。

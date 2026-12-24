@@ -57,7 +57,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     sourceSets["main"].assets.directories.add(tunAssets.get().asFile.path)
     sourceSets["main"].assets.directories.add(zygiskAssets.get().asFile.path)
     // The Go and instrumented Android tests share expectations, never ship them in the app.

@@ -36,7 +36,7 @@
 
 | 位置 | 行为 |
 | --- | --- |
-| [Android 宿主](../../app/src/main/java/dev/axiomcap/RemoteLan.kt) | 只选当前默认的非 VPN Wi-Fi 或以太网链路及私有 IPv4 地址。注册系统网络回调，在应用进程内每 5 秒补查一次权限和链路。默认网络、地址或前缀改变时按窗口 ID 关闭，退出工作区后仍检查。进程退出不恢复授权。 |
+| [Android 宿主](../../app/src/main/java/dev/axiomcap/RemoteLan.kt) | 只选当前默认的非 VPN Wi-Fi 或以太网链路及私有 IPv4 地址。分别观察物理链路与默认网络，每 5 秒补查权限和链路。本应用 VPN 触发默认网络回调时，须[确认隧道归属并复核原链路](CORE-DEVICE.md#后台与到期)。默认网络、地址或前缀改变时按窗口 ID 关闭，退出工作区后仍检查。进程退出不恢复授权。 |
 | [手机监听](../../engine/remote_lan.go) | 只绑定选定地址的随机 TCP 端口，握手前拒绝其他子网。每次开启生成独立的内存密钥与自签名服务器证书，含本次 IP，要求 TLS 1.3。私钥和抓包 CA 分离。最多 12 条连接。 |
 | [手机授权](../../engine/remote.go) | 一个窗口只使用一种传输方式。局域网额外绑定申请时的来源 IP，IP 和核对码本身均不能授权。沿用角色、令牌、会话、字段和操作检查。只有宿主能调用 `remoteStartLAN`、`remotePairing`、批准和撤销。 |
 | [电脑校验](../../tools/axiom-mcp/lan.go) | 目标固定为启动参数中的私有 IPv4 和端口。每次握手用 [VerifyConnection](https://pkg.go.dev/crypto/tls#Config) 检查完整证书指纹，再以该证书作为唯一信任锚验证 IP、有效期及用途。禁用系统代理和重定向。没有明文重试。 |
@@ -69,6 +69,8 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.RemoteRead
 ```
 
 ## 本次验证记录
+
+本节保留阶段 6 的实测范围。[阶段 7 的链路与权限复验](CORE-DEVICE.md#进程权限和链路)补充了真机界面拒绝后用同一令牌查询得到 401、模拟器断网与重新授权的结果。
 
 - Go 1.26.5，macOS arm64。引擎与电脑模块通过 vet 和全量竞态测试。[监听测试](../../engine/remote_lan_test.go)在回环上运行 TLS，覆盖错误地址、子网过滤、明文、旧版 TLS、错误 Origin、配对到期与重新开放、身份轮换、跨角色、来源 IP 变更和撤销。[电脑测试](../../tools/axiom-mcp/lan_test.go)核对指纹与 IP 失败时没有发出 HTTP 请求，并检查 Host、Origin、转发头、令牌隔离、重定向及旧标签页。
 - Android 调试、发布、测试 APK 构建和 5 项本地测试通过，Debug lint 0 错误、6 项已有提示。跳过独立的 `buildZygisk`。Android 17 arm64 隔离模拟器通过拒绝权限、开启和轮换测试，以及原有 7 项回环插桩用例。实际拒绝权限后页面提示未获授权，蜂窝网络下未开启。Wi-Fi 开启后退出工作区，禁用 Wi-Fi 使窗口关闭。另一次运行中撤销权限，系统记录退出原因 `PERMISSION CHANGE`。

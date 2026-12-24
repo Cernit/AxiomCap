@@ -10,11 +10,11 @@ import androidx.core.content.edit
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 
-// Only these two fixed, local operations may use su. No credentials, package
-// names, user input or remote requests are passed to the privileged process.
+// Bind both local operations to the installed variant at build time.
+// No caller-supplied package name, user input or remote request reaches su.
 internal fun batteryCommand(enable: Boolean) =
-    if (enable) "/system/bin/cmd deviceidle whitelist +dev.axiomcap"
-    else "/system/bin/cmd deviceidle whitelist -dev.axiomcap"
+    if (enable) "/system/bin/cmd deviceidle whitelist +${BuildConfig.APPLICATION_ID}"
+    else "/system/bin/cmd deviceidle whitelist -${BuildConfig.APPLICATION_ID}"
 
 private fun changeBatterySetting(enable: Boolean) {
     val child = RootProxy.spawnSu("-c", batteryCommand(enable))

@@ -42,7 +42,9 @@ class StandbyPowerTest {
         assumeTrue(!system.isIgnoringBatteryOptimizations(name))
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         fun shell(on: Boolean) {
-            val fd = automation.executeShellCommand(batteryCommand(on))
+            val command = batteryCommand(on)
+            assertEquals("/system/bin/cmd deviceidle whitelist ${if (on) "+" else "-"}$name", command)
+            val fd = automation.executeShellCommand(command)
             ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes() }
         }
         val manager = StandbyPowerManager(app, ::shell)

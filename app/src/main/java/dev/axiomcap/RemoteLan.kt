@@ -6,7 +6,9 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
+import android.os.Process
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
@@ -46,11 +48,21 @@ internal fun CapApp.lanLink(): LanLink? {
 internal class LanWatch(private val app: CapApp, private val link: LanLink, val window: String,
     private val lost: (String) -> Unit) : ConnectivityManager.NetworkCallback() {
     private var monitor: Job? = null
+    // A default callback can follow our own tunnel even when this UID
+    // is excluded from it. Keep observing the original physical link too.
+    private val physical = object : ConnectivityManager.NetworkCallback() {
+        override fun onLost(network: Network) = this@LanWatch.onLost(network)
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) =
+            this@LanWatch.onLinkPropertiesChanged(network, properties)
+    }
 
     fun start(): Boolean {
         try {
+            app.connectivity.registerNetworkCallback(NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), physical)
             app.connectivity.registerDefaultNetworkCallback(this)
         } catch (_: RuntimeException) {
+            close()
             return false
         }
         monitor = app.tasks.launch {
@@ -68,6 +80,7 @@ internal class LanWatch(private val app: CapApp, private val link: LanLink, val 
 
     fun close() {
         monitor?.cancel()
+        runCatching { app.connectivity.unregisterNetworkCallback(physical) }
         runCatching { app.connectivity.unregisterNetworkCallback(this) }
     }
 
@@ -77,8 +90,16 @@ internal class LanWatch(private val app: CapApp, private val link: LanLink, val 
         if (network == link.network) invalidate()
     }
 
-    override fun onAvailable(network: Network) {
-        if (network != link.network) invalidate()
+    // Wait for the capabilities delivered immediately after onAvailable.
+    // A WIFI transport alone is insufficient: a VPN can also advertise it.
+    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+        if (network == link.network) return
+        if (Build.VERSION.SDK_INT >= 30 && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            caps.ownerUid == Process.myUid()) {
+            app.tasks.launch {
+                if (withContext(Dispatchers.IO) { app.lanLink() } != link) lost(window)
+            }
+        } else invalidate()
     }
 
     override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {

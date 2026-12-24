@@ -391,3 +391,34 @@ func TestRecordingLostMetadataAndEmptyPage(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordingQueueDiagnostics(t *testing.T) {
+	// No writer: make channel saturation and byte exhaustion deterministic.
+	r := &recorder{queue: make(chan recordEvent, 1)}
+	r.status.Store(&recordingStatus{ID: "session"})
+	if !r.send(recordEvent{cost: 8}) || r.send(recordEvent{cost: 16}) {
+		t.Fatal("expected one accepted event and a full channel")
+	}
+	if d := r.diagnostics(); d.PeakPendingBytes != 8 || d.PendingBytes != 8 || d.QueueRefused != 1 {
+		t.Fatal(d)
+	}
+	r.pending.Add(-(<-r.queue).cost)
+	if r.send(recordEvent{cost: recordQueueBytes + 1}) || !r.send(recordEvent{cost: recordQueueBytes}) {
+		t.Fatal("unexpected byte limit")
+	}
+	r.pending.Add(-(<-r.queue).cost)
+	r.close()
+	if r.send(recordEvent{cost: 1}) {
+		t.Fatal("accepted after close")
+	}
+	e := newEngine()
+	e.lastRecorder = r
+	v, err := e.recordCommand(command{Op: "recordStatus"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := v.(recorderDiagnostics)
+	if d.ID != "session" || d.PendingBytes != 0 || d.PeakPendingBytes != recordQueueBytes || d.QueueRefused != 2 || d.Missed != 0 {
+		t.Fatal(d)
+	}
+}

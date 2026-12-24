@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
@@ -411,6 +412,23 @@ func (s recordStore) read(cmd command, export io.Writer, cache *recordIndexCache
 	return map[string]any{"Bytes": n, "Data": []byte(buf.String())}, err
 }
 
+// Local diagnostics only. Peak includes work in the writer, even if a
+// sampling interval misses the burst. Count only channel/budget refusals,
+// not disk failures or working-set evictions.
+type recorderDiagnostics struct {
+	recordingStatus
+	PendingBytes, PeakPendingBytes, QueueRefused int64
+	GoGCCycles                                   uint64
+}
+
+func (r *recorder) diagnostics() recorderDiagnostics {
+	gc := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	metrics.Read(gc)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return recorderDiagnostics{r.state(), r.pending.Load(), r.peakBytes, r.refused, gc[0].Value.Uint64()}
+}
+
 func (e *Engine) recordCommand(cmd command) (any, error) {
 	if cmd.Op == "recordStatus" {
 		e.mu.Lock()
@@ -419,7 +437,7 @@ func (e *Engine) recordCommand(cmd command) (any, error) {
 		if r == nil {
 			return nil, nil
 		}
-		return r.state(), nil
+		return r.diagnostics(), nil
 	}
 	var out io.Writer
 	if cmd.Op == "recordExport" {

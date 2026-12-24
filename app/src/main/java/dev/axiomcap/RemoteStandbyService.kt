@@ -153,7 +153,23 @@ class RemoteStandbyService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         standby.receive(this, intent)
-        if (!standby.owns(this)) stopSelfResult(startId)
+        if (!standby.owns(this)) {
+            // A network loss can cancel the window between startForegroundService
+            // and delivery. Even an immediate stop must fulfil Android's foreground
+            // start contract. Never attach a stale request to a new window.
+            if (intent?.action == START) {
+                try {
+                    startForeground(NOTICE, Notification.Builder(this, CHANNEL)
+                        .setSmallIcon(R.drawable.notify)
+                        .setContentTitle("AxiomCap · 正在结束待命")
+                        .build())
+                } catch (_: RuntimeException) {
+                    // Android may have withdrawn foreground eligibility too.
+                    // The cancelled start must still stop itself below.
+                }
+            }
+            stopSelfResult(startId)
+        }
         return START_NOT_STICKY
     }
 
