@@ -1,5 +1,6 @@
 package dev.axiomcap
 
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.net.VpnService
 import android.os.Build
@@ -18,6 +19,7 @@ class LifetimeTest {
     private val app = instrumentation.targetContext.applicationContext as CapApp
     private val remote = app.remote
     private val power = app.getSystemService(PowerManager::class.java)
+    private val keyguard = app.getSystemService(KeyguardManager::class.java)
     private val notifications = app.getSystemService(NotificationManager::class.java)
     private val log = File(app.cacheDir, "lifetime")
     private val started = SystemClock.elapsedRealtime()
@@ -25,7 +27,7 @@ class LifetimeTest {
 
     private fun mark(event: String) {
         val notices = notifications.activeNotifications.map { it.id }.sorted()
-        log.appendText("$elapsed $event notices=$notices interactive=${power.isInteractive} idle=${power.isDeviceIdleMode} " +
+        log.appendText("$elapsed $event notices=$notices interactive=${power.isInteractive} locked=${keyguard.isKeyguardLocked} idle=${power.isDeviceIdleMode} " +
             "exempt=${power.isIgnoringBatteryOptimizations(app.packageName)} vpn=${VpnService.prepare(app) == null}\n")
     }
 
@@ -83,9 +85,13 @@ class LifetimeTest {
     // invocation checks a fresh process against the same closed HAR session.
     @Test fun processRestart() = runBlocking {
         check(app.packageName == "dev.axiomcap.phase7" && !app.running && !app.hasVpn)
-        check(Build.HARDWARE in setOf("ranchu", "goldfish"))
-        val step = InstrumentationRegistry.getArguments().getString("restart")
+        val args = InstrumentationRegistry.getArguments()
+        val step = args.getString("restart")
         check(step in setOf("kill", "revoke", "verify"))
+        // A physical test device can opt in to losing this isolated process.
+        // Permission changes remain confined to disposable emulators.
+        check(Build.HARDWARE in setOf("ranchu", "goldfish") ||
+            (step != "revoke" && args.getString("isolatedDevice") == "true"))
         val file = File(app.cacheDir, "restart")
         val activity = workspace(app)
         try {
@@ -175,6 +181,7 @@ class LifetimeTest {
             checkState("first", true)
             control("capture_stop")
             until { !app.busy && !app.hasVpn }
+            checkState("stopped", false)
             waitForTime(elapsed + interval)
             checkState("stopped10", false)
             control("capture_start")
@@ -195,8 +202,10 @@ class LifetimeTest {
             waitForTime(deadline + 1000)
             mark("deadline standby=${remote.standby.active} port=${remote.state.port}")
             until { !remote.standby.active && remote.state.port == 0 }
+            check(Bridge.invoke("remoteStatus").getInt("port") == 0)
             waitForTime(activeAt + interval)
             check(app.debug && app.session == second && Bridge.invoke("health").getBoolean("Healthy"))
+            check(notifications.activeNotifications.any { it.id == 41 })
             check(notifications.activeNotifications.none { it.id == 42 })
             mark("active10")
             checkNewWindow(previous)

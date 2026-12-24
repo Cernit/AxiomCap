@@ -278,7 +278,7 @@ const workspaceConfig = (() => {
       if (current === request) render(view, action);
     } catch (e) {
       if (current !== request) return;
-      if (e.message === "unauthorized") return disconnect(messages.unauthorized);
+      if (authorizationLost(e)) return disconnect(messages[e.message]);
       if (!messages[e.message] && e.message !== "confirmation_expired") return offline();
       domain.disabled = false;
       invalidate();

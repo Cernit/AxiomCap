@@ -211,7 +211,7 @@ const recordMutations = (() => {
   }
 
   function failed(e, querying = false) {
-    if (e.message === "unauthorized") return disconnect(messages.unauthorized);
+    if (authorizationLost(e)) return disconnect(messages[e.message]);
     if (!messages[e.message] || ["timeout", "internal_error"].includes(e.message)) return offline();
     if (querying && e.message === "busy") {
       const id = epoch;
@@ -352,7 +352,7 @@ const recordMutations = (() => {
       $("schemaImport").onclick = () => submit("schema_import", {expectedRevision: revision}, [...$("schemaFiles").files]);
     } catch (e) {
       if (id !== epoch) return;
-      if (e.message === "unauthorized") return disconnect(messages.unauthorized);
+      if (authorizationLost(e)) return disconnect(messages[e.message]);
       text("schemaStatus", messages[e.message] ?? "读取失败，请检查连接。");
     } finally {
       if (id === epoch) {

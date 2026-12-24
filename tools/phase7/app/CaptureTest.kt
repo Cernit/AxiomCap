@@ -1,11 +1,15 @@
 package dev.axiomcap
 
+import android.app.KeyguardManager
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.VpnService
 import android.os.BatteryManager
 import android.os.Debug
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock.elapsedRealtime
+import android.os.SystemClock.uptimeMillis
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlinx.coroutines.*
@@ -23,20 +27,19 @@ class CaptureTest {
     private val remote = app.remote
     private val battery = app.getSystemService(BatteryManager::class.java)
     private val power = app.getSystemService(PowerManager::class.java)
+    private val keyguard = app.getSystemService(KeyguardManager::class.java)
     private val directory = File(app.cacheDir, run)
     private val events = JSONArray()
 
-    private fun publish(name: String, data: Json) {
-        val tmp = File(directory, "tmp")
-        tmp.writeText(data.toString())
-        check(tmp.renameTo(File(directory, name)))
-    }
-
     private fun sample(): Json {
         val status = Bridge.invoke("recordStatus")
-        return json("at" to elapsedRealtime(), "cpu" to Process.getElapsedCpuTime(), "pss" to Debug.getPss(),
+        val supply = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        return json("at" to elapsedRealtime(), "uptime" to uptimeMillis(),
+            "cpu" to Process.getElapsedCpuTime(), "pss" to Debug.getPss(),
             "artGc" to Debug.getRuntimeStat("art.gc.gc-count")?.toLong(), "goGc" to status.getLong("GoGCCycles"),
             "pending" to status.getLong("PendingBytes"), "interactive" to power.isInteractive,
+            "locked" to keyguard.isKeyguardLocked, "idle" to power.isDeviceIdleMode,
+            "plugged" to supply?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1),
             "charging" to battery.isCharging, "percent" to battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
             "charge" to battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER))
     }
@@ -82,7 +85,7 @@ class CaptureTest {
         withContext(Dispatchers.Main) { activity.finish() }
         until { activity.isDestroyed }
         val s = remote.state
-        publish("ready", json("port" to s.port, "lan" to s.lan, "pin" to s.pin, "session" to app.session))
+        directory.publish("ready", json("port" to s.port, "lan" to s.lan, "pin" to s.pin, "session" to app.session))
     }
 
     // The PC writes only the codes it obtained from its own two clients,
@@ -135,7 +138,7 @@ class CaptureTest {
                     "stop" -> break
                     else -> error("invalid test command")
                 }
-                publish("ack", json("command" to cmd.joinToString(" ")))
+                directory.publish("ack", json("command" to cmd.joinToString(" ")))
             }
             if (measuring && elapsedRealtime() >= next) {
                 samples.put(sample())
@@ -182,7 +185,7 @@ class CaptureTest {
             "guard" to app.guarding, "dropped" to snapshot.getInt("CaptureDropped"), "rows" to rows,
             "live" to JSONArray(live.map { json("record" to it.str("ID"), "path" to it.str("Path")) }),
             "decisions" to events, "audit" to Bridge.invoke("remoteStatus").optJSONArray("audit"))
-        publish("result", result)
+        directory.publish("result", result)
     }
 
     @Test fun capture() = runBlocking {

@@ -90,6 +90,16 @@ def verify(data):
         require(not any(r.get("interruptions") for r in readers), "interrupted client reads")
         if mode == "history":
             require(all(r["continued"] >= 3 for r in readers), "missing history continuations")
+            if data.get("historyRows") is not None:
+                require(
+                    all(
+                        r.get("historyRows") == data["historyRows"]
+                        and len(r.get("scans", [])) == 3
+                        and min(r["scans"]) > 0
+                        for r in readers
+                    ),
+                    "both readers must complete all three history scans",
+                )
         if mode == "slow":
             require(
                 len(data["clients"]) == 3 and data["clients"][2]["disconnected"] > 0, "missing slow reader"
@@ -136,9 +146,19 @@ def verify(data):
             "wrong replay child",
         )
     samples = result["samples"]
+    require(len(samples) >= 2, "missing samples")
     first, last = samples[0], samples[-1]
+    gaps = [samples[i]["at"] - samples[i - 1]["at"] for i in range(1, len(samples))]
     ms = last["at"] - first["at"]
-    require(ms > 0, "invalid sampling window")
+    require(ms > 0 and min(gaps) >= 0, "invalid sampling window")
+    screen_off = all(not s["interactive"] for s in samples)
+    if data.get("sleep"):
+        require(screen_off, "screen on during screen-off measurement")
+    supplies = sorted({s.get("plugged", -1) for s in samples})
+    if data.get("power"):
+        require(supplies == [{"usb": 2, "unplugged": 0}[data["power"]]], "unexpected power source")
+        if data["power"] == "unplugged":
+            require(not any(s["charging"] for s in samples), "charging during discharge measurement")
     return {
         "run": run,
         "session": status["ID"],
@@ -152,7 +172,13 @@ def verify(data):
         "cpu": round(100 * (last["cpu"] - first["cpu"]) / ms, 2),
         "pssKiB": max(s["pss"] for s in samples),
         "gc": [last[k] - first[k] for k in ("artGc", "goGc")],
-        "screenOff": all(not s["interactive"] for s in samples),
+        "screenOff": screen_off,
+        "samples": len(samples),
+        "maxSampleGap": max(gaps),
+        "uptime": last["uptime"] - first["uptime"] if "uptime" in first else None,
+        "lockedSamples": sum(bool(s.get("locked")) for s in samples),
+        "idleSamples": sum(bool(s.get("idle")) for s in samples),
+        "plugged": supplies,
         "charging": any(s["charging"] for s in samples),
         "percent": [first["percent"], last["percent"]],
         "charge": [first["charge"], last["charge"]],

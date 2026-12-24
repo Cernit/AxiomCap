@@ -58,8 +58,12 @@ class Device:
         ]
         for key, value in params.items():
             command.extend(["-e", key, str(value)])
+        prepare_sender = sleep and params.get("foreground") == "true"
+        if prepare_sender:
+            require(package == LAB, "only the sender can wait for sleep")
+            command.extend(["-e", "waitForSleep", "true"])
         command.append(f"{package}.test/{RUNNER}")
-        if sleep:
+        if sleep and not prepare_sender:
             # A second wireless ADB request may never arrive after screen-off.
             # Deliver the sleep, sampling and sender start together.
             require(package == LAB, "only the sender starts screen-off measurements")
@@ -74,6 +78,18 @@ class Device:
         def check():
             require(proc.wait(timeout=50) == 0 and "OK (1 test)" in log.read_text(), log)
 
+        if prepare_sender:
+            def ready():
+                if proc.poll() is not None:
+                    check()
+                return self.adb("shell", f"run-as {LAB} sh -c 'if test -f {self.folder}-ready; then echo ok; fi'")
+
+            wait_until(ready, timeout=15)
+            self.adb(
+                "shell",
+                f"input keyevent KEYCODE_SLEEP && sleep 1 && {self.request('begin')} "
+                f"&& run-as {LAB} touch {self.folder}-start",
+            )
         return proc, check
 
     def read(self, name):
@@ -104,7 +120,7 @@ class Web:
         self.port = port
         self.token = ""
 
-    def call(self, op, data=None, disconnect=False):
+    def call(self, op, data=None, disconnect=False, expected=200):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
         headers = {"Origin": f"http://127.0.0.1:{self.port}", "Content-Type": "application/json"}
         if self.token:
@@ -123,7 +139,7 @@ class Web:
             body = json.load(response)
             if response.status == 502 and body.get("error") == "device_unavailable":
                 raise DeviceUnavailable(op)
-            require(response.status == 200, (op, response.status, body.get("error")))
+            require(response.status == expected, (op, response.status, body.get("error")))
             if op == "pair":
                 self.token = body.pop("token")
             return body
@@ -170,7 +186,7 @@ class MCP:
         return result["structuredContent"]
 
 
-def clients(device, stack, ready):
+def web_connection(device, stack, ready):
     binary = str(BUILD / "axiom-mcp")
     port = ready["port"]
     if ready["lan"]:
@@ -199,6 +215,11 @@ def clients(device, stack, ready):
         stack.callback(device.adb, "forward", "--remove", f"tcp:{port}")
         web = Web(port)
         cmd = [binary, "-port", str(port)]
+    return web, cmd
+
+
+def clients(device, stack, ready):
+    web, cmd = web_connection(device, stack, ready)
     mcp = MCP(stack, cmd)
     device.command("approve", "web", web.call("pair", {"client": "web"})["code"])
     device.command("approve", "mcp", mcp.call("pair")["code"])
@@ -211,12 +232,15 @@ def clients(device, stack, ready):
     return web, mcp
 
 
-def query(client, session, history, stop):
+def query(client, session, history, stop, expected=None):
     cursors = {}
     count = 0
     interruptions = 0
     resumed = Counter()
     filters = [{"upstreamCode": 200}, {"clientCode": 200}, {"isFailure": False}]
+    offsets = [0] * len(filters)
+    scans = [0] * len(filters)
+    version = None
     while not stop.is_set():
         index = count % len(filters)
         req = {
@@ -240,10 +264,30 @@ def query(client, session, history, stop):
             resumed[index] += 1
         require(all(row["ref"]["sessionId"] == req["sessionId"] for row in result["items"]), "wrong session")
         cursors[index] = result.get("nextCursor")
+        if expected is not None:
+            # All three selectors match every row of a verified NetLab run.
+            # Compare even the last partial traversal to the phone's archive.
+            version = version or result["version"]
+            require(
+                version and version == result["version"] and result["total"] == len(expected)
+                and not result.get("incomplete"),
+                "history version or coverage changed",
+            )
+            ids = [row["ref"]["recordId"] for row in result["items"]]
+            start = offsets[index]
+            require(ids == expected[start : start + len(ids)], "history page mismatch")
+            offsets[index] += len(ids)
+            if not cursors[index]:
+                require(result["scanComplete"] and offsets[index] == len(expected), "short history scan")
+                scans[index] += 1
+                offsets[index] = 0
         count += 1
         stop.wait(0.5)
     require(count > 0 and (not history or len(resumed) == 3), "not enough pages for the test")
-    return {"queries": count, "continued": sum(resumed.values()), "interruptions": interruptions}
+    stats = {"queries": count, "continued": sum(resumed.values()), "interruptions": interruptions}
+    if expected is not None:
+        stats.update(scans=scans, historyRows=len(expected))
+    return stats
 
 
 def slow(ready, web, stop):
@@ -268,6 +312,15 @@ def slow(ready, web, stop):
     return {"disconnected": count}
 
 
+def outcome(client, op):
+    result = client.call("operations_get", {"operationId": op})
+    require(result["operationId"] == op, "operation id changed")
+    if result["state"] in ("preparing", "pending", "executing"):
+        return None
+    require(result["state"] in ("succeeded", "failed"), "unknown operation state")
+    return result
+
+
 def mutate(device, web, mcp, session, pool):
     source = "workingSet"
     listing = {"source": source, "sessionId": session}
@@ -284,11 +337,6 @@ def mutate(device, web, mcp, session, pool):
         )
         require(result["state"] == "pending", "unexpected preapproval")
         return op
-
-    def outcome(client, op):
-        result = client.call("operations_get", {"operationId": op})
-        require(result["operationId"] == op, "operation id changed")
-        return result if result["state"] != "pending" else None
 
     jobs = [pool.submit(resolve, c) for c in (web, mcp)]
     a, b = [job.result() for job in jobs]
@@ -320,6 +368,12 @@ def mutate(device, web, mcp, session, pool):
 
 
 def execute(args):
+    expected = None
+    if args.history_file:
+        previous = json.loads(args.history_file.read_text())
+        args.history = verify(previous)["session"]
+        expected = [row["record"] for row in previous["capture"]["rows"]]
+        require(len(expected) > 80, "use a verified archive with multiple pages")
     run = secrets.token_hex(6)
     device = Device(args, run)
     print("Running", run, args.mode, flush=True)
@@ -354,7 +408,7 @@ def execute(args):
             if not args.sleep:
                 device.command("begin")
             if args.mode in ("live", "history", "slow", "guard"):
-                tasks = [pool.submit(query, c, ready["session"], args.history, stop) for c in (web, mcp)]
+                tasks = [pool.submit(query, c, ready["session"], args.history, stop, expected) for c in (web, mcp)]
                 if args.mode == "slow":
                     tasks.append(pool.submit(slow, ready, web, disconnect))
             lab, check_lab = device.test(
@@ -365,6 +419,7 @@ def execute(args):
                 host=args.host,
                 count=args.count,
                 interval=args.interval,
+                foreground=str(args.foreground_sender).lower(),
             )
             if args.mode == "mutate":
                 outcomes = mutate(device, web, mcp, ready["session"], pool)
@@ -407,12 +462,16 @@ def execute(args):
             "mode": args.mode,
             "count": args.count,
             "interval": args.interval,
+            "sleep": args.sleep,
+            "foregroundSender": args.foreground_sender,
+            "power": args.power,
             "clients": results,
             "outcomes": outcomes,
             "host": args.host,
             "lan": args.lan,
             "refs": refs,
             "history": args.history,
+            "historyRows": len(expected) if expected is not None else None,
             "sent": [json.loads(row) for row in sent.splitlines()],
             "received": receipts,
             "capture": device.read("result"),
@@ -433,10 +492,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mode", choices=["off", "standby", "live", "history", "slow", "guard", "mutate"], required=True
     )
-    parser.add_argument("--history")
+    history = parser.add_mutually_exclusive_group()
+    history.add_argument("--history")
+    history.add_argument("--history-file", type=pathlib.Path, help="check each page against a prior verified run")
     parser.add_argument("--lan", action="store_true")
     parser.add_argument("--emulator-peer", help="run both LAN clients on a second emulator")
     parser.add_argument("--sleep", action="store_true")
+    parser.add_argument("--foreground-sender", action="store_true", help="foreground isolated NetLab only")
+    parser.add_argument("--power", choices=["usb", "unplugged"], help="require the same supply at every sample")
     parser.add_argument("--count", type=int, default=600)
     parser.add_argument("--interval", type=int, default=1000)
     args = parser.parse_args()
@@ -449,7 +512,7 @@ if __name__ == "__main__":
             "use two emulators with --lan and live, history or guard",
         )
     require(
-        (args.mode == "history") == bool(args.history)
+        (args.mode == "history") == bool(args.history or args.history_file)
         and (not args.history or re.fullmatch("[0-9a-f]{24}", args.history)),
         "supply a closed session for history only",
     )

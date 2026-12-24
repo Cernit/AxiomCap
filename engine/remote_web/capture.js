@@ -66,7 +66,7 @@ const captureControls = (() => {
   }
 
   function failed(e) {
-    if (e.message === "unauthorized") return disconnect(messages.unauthorized);
+    if (authorizationLost(e)) return disconnect(messages[e.message]);
     if (!messages[e.message] || ["timeout", "internal_error"].includes(e.message)) return offline();
     show(e.message === "not_found" ? "无法确认操作结果，请在手机核对。未自动重试。" : messages[e.message], true);
     pending = "";

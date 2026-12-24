@@ -52,9 +52,12 @@ type remoteServer struct {
 }
 
 type remotePeer struct {
-	schemaRoot string
-	files      transferPool
-	profile    string
+	// Keep the monotonic deadline too. ExpiresMs alone can move a pending
+	// approval back into the future when the phone's wall clock is corrected.
+	confirmUntil time.Time
+	schemaRoot   string
+	files        transferPool
+	profile      string
 	// Protected by Engine.mu. Starting a new session grants control, never record access.
 	started   map[string]bool
 	jobs      map[string]*captureJob
@@ -366,7 +369,11 @@ func (s *remoteServer) revokeLocked(p *remotePeer) {
 
 func (s *remoteServer) peerLocked(role string) *remotePeer {
 	p := s.peers[role]
-	if p != nil && time.Now().UnixMilli() >= p.info.ExpiresMs {
+	if p == nil {
+		return nil
+	}
+	now := time.Now()
+	if now.UnixMilli() >= p.info.ExpiresMs || p.reader.grant == "" && !now.Before(p.confirmUntil) {
 		s.revokeLocked(p)
 		return nil
 	}
@@ -417,12 +424,13 @@ func (s *remoteServer) pair(role, address string) (pairResponse, error) {
 		return pairResponse{}, errReadBusy
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	confirmUntil := time.Now().Add(pairLifetime)
 	info := peerInfo{ID: uid(), Client: role, Code: fmt.Sprintf("%06d", n.Int64()),
-		ExpiresMs: min(time.Now().Add(pairLifetime).UnixMilli(), s.expires.UnixMilli())}
+		ExpiresMs: min(confirmUntil.UnixMilli(), s.expires.UnixMilli())}
 	if s.link != "" {
 		info.Address = address
 	}
-	p := &remotePeer{info: info, token: rand.Text(), ctx: ctx, cancel: cancel}
+	p := &remotePeer{info: info, confirmUntil: confirmUntil, token: rand.Text(), ctx: ctx, cancel: cancel}
 	s.peers[role] = p
 	return pairResponse{p.token, info.Code, info.ExpiresMs}, nil
 }

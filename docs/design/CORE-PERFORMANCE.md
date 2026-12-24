@@ -2,7 +2,7 @@
 
 [重构总方案](CORE-REFACTOR.md) · [远程与 AI 提案](AI-REMOTE.md) · [Kotlin 职责清单](KOTLIN-INVENTORY.md) · [验证记录与验收矩阵](CORE-VALIDATION.md)
 
-**设备测量**　[阶段 7 复验](CORE-DEVICE.md)使用 NetLab 受控流量和本地 VPN。记录工作集淘汰、存档漏记、队列拒收和实际停采时长。[复验命令](../../tools/phase7/README.md)使用独立应用 ID。
+**设备测量**　[阶段 7 真机熄屏复验](CORE-DEVICE.md#真机熄屏同负载复验)使用 USB 供电、NetLab 前台发送和本地 VPN。记录工作集淘汰、存档漏记、队列拒收和实际停采时长。[复验命令](../../tools/phase7/README.md)使用独立应用 ID。
 
 **历史测量**　2026-12-23，代码基线 `b5b8bbe`。下列数据来自离线样例及临时副本，实验实现已移除，正式 APK 没有新增接口或缓存。数字用于比较访问方式，不代表跨设备的性能保证。
 

@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import java.io.File
 import kotlinx.coroutines.*
 
 internal fun shell(command: String) {
@@ -26,4 +27,10 @@ internal suspend fun workspace(app: CapApp): MainActivity {
         }
         activity
     }
+}
+
+internal fun File.publish(name: String, data: Json) {
+    val tmp = File(this, "tmp")
+    tmp.writeText(data.toString())
+    check(tmp.renameTo(File(this, name)))
 }

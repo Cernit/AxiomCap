@@ -260,6 +260,26 @@ func TestRemoteHTTPBoundary(t *testing.T) {
 	d.post(p, "records_list", `{"filter":{"url":"secret"}}`, 400, nil)
 }
 
+func TestRemoteConfirmationDeadline(t *testing.T) {
+	d := startRemoteTest(t)
+	web, ai := d.pair("web"), d.pair("mcp")
+	d.host(command{Op: "remoteApprove", ID: ai.id, IDs: []string{uid()}})
+	// Both displayed deadlines are still in the future, but two minutes
+	// have elapsed. Only the already approved grant can outlive confirmation.
+	control := &d.e.remote
+	control.mu.Lock()
+	for _, p := range control.current.peers {
+		p.confirmUntil = time.Now().Add(-time.Second)
+	}
+	control.mu.Unlock()
+	if _, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: web.id, IDs: []string{uid()}}); err != errReadMissing {
+		t.Fatal("accepted a late confirmation", err)
+	}
+	d.post(web, "capabilities", "{}", 401, nil)
+	d.post(ai, "capabilities", "{}", 200, nil)
+	d.pair("web")
+}
+
 func TestRemoteExpirationSlowClientAndRestart(t *testing.T) {
 	d := startRemoteTest(t)
 	old := d.pair("web")

@@ -107,8 +107,14 @@ function disconnect(message, retry = false) {
   error(message);
 }
 
+// Check only after the caller has discarded stale responses. An old
+// request must not clear a newer pairing or keep polling a changed phone.
+function authorizationLost(e) {
+  return e.message === "unauthorized" || e.message === "device_identity_mismatch";
+}
+
 function offline() {
-  disconnect("连接中断，已清除当前页。请检查手机、局域网连接程序或 ADB 转发。", true);
+  disconnect("连接中断，已清除当前页。请在手机检查远程窗口、待命通知和网络。窗口仍有效时可重新连接核对结果，请勿重复提交变更。", true);
 }
 
 // Cancel superseded reads. A late detail or cursor must never be attached
@@ -122,7 +128,7 @@ async function run(action) {
     await action(current.signal);
   } catch (e) {
     if (current.signal.aborted) return;
-    if (["unauthorized", "device_identity_mismatch"].includes(e.message)) return disconnect(messages[e.message]);
+    if (authorizationLost(e)) return disconnect(messages[e.message]);
     if (["cursor_expired", "revision_conflict"].includes(e.message)) clearPage();
     if (!messages[e.message]) return offline();
     error(messages[e.message]);
@@ -152,12 +158,12 @@ async function checkConnection(id) {
     }
   } catch (e) {
     if (id !== generation) return;
-    if (["unauthorized", "device_identity_mismatch"].includes(e.message)) return disconnect(messages[e.message]);
+    if (authorizationLost(e)) return disconnect(messages[e.message]);
     if (e.message !== "needs_device_action") return offline();
     text("connection", "等待手机确认");
     if ($("pair").textContent === "重新连接") text("pair", "等待手机确认");
   }
-  heartbeat = setTimeout(() => checkConnection(id), $("workspace").hidden ? 1500 : 10000);
+  if (id === generation) heartbeat = setTimeout(() => checkConnection(id), $("workspace").hidden ? 1500 : 10000);
 }
 
 $("pair").onclick = async () => {

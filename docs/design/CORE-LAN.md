@@ -70,7 +70,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.RemoteRead
 
 ## 本次验证记录
 
-本节保留阶段 6 的实测范围。[阶段 7 的链路与权限复验](CORE-DEVICE.md#进程权限和链路)补充了真机界面拒绝后用同一令牌查询得到 401、模拟器断网与重新授权的结果。
+本节保留阶段 6 的实测范围。后续[真机断线与恢复](CORE-DEVICE.md#真机断线与恢复)中，手机界面拒绝后连续三轮首次查询即返回 401。真机断开并接回同一个 Wi-Fi 后不自动恢复授权。实际切换接入点和 DHCP 换址仍待验证。另见[模拟器断网与权限撤回](CORE-DEVICE.md#进程权限和链路)。
 
 - Go 1.26.5，macOS arm64。引擎与电脑模块通过 vet 和全量竞态测试。[监听测试](../../engine/remote_lan_test.go)在回环上运行 TLS，覆盖错误地址、子网过滤、明文、旧版 TLS、错误 Origin、配对到期与重新开放、身份轮换、跨角色、来源 IP 变更和撤销。[电脑测试](../../tools/axiom-mcp/lan_test.go)核对指纹与 IP 失败时没有发出 HTTP 请求，并检查 Host、Origin、转发头、令牌隔离、重定向及旧标签页。
 - Android 调试、发布、测试 APK 构建和 5 项本地测试通过，Debug lint 0 错误、6 项已有提示。跳过独立的 `buildZygisk`。Android 17 arm64 隔离模拟器通过拒绝权限、开启和轮换测试，以及原有 7 项回环插桩用例。实际拒绝权限后页面提示未获授权，蜂窝网络下未开启。Wi-Fi 开启后退出工作区，禁用 Wi-Fi 使窗口关闭。另一次运行中撤销权限，系统记录退出原因 `PERMISSION CHANGE`。

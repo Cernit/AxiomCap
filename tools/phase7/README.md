@@ -2,11 +2,11 @@
 
 [验收记录](../../docs/design/CORE-DEVICE.md) · [NetLab](../../netlab/README.md) · [远程连接](../../docs/design/CORE-LAN.md)
 
-使用专用测试设备和可信 Wi-Fi。电脑准备 JDK 21、Android SDK、Go、uv 和 Python 3.9 以上版本。在仓库根目录执行。只对测试设备操作，先确认没有活动 VPN、防护或其他测试任务。推荐用 USB 做 ADB 控制，业务请求始终走 Wi-Fi。测放电时需另记供电和无线调试状态。
+使用专用测试设备和可信 Wi-Fi。电脑准备 JDK 21、Android SDK、Go、uv 和 Python 3.9 以上版本。网页回归测试另用 Node.js 22 以上版本。在仓库根目录执行。只对测试设备操作，先确认没有活动 VPN、防护或其他测试任务。推荐用 USB 做 ADB 控制，业务请求始终走 Wi-Fi。测放电时需另记供电和无线调试状态。
 
 ## 隔离构建
 
-仅以下 Gradle 命令加载 [isolated.gradle](isolated.gradle)。它将两个应用的包名改为 `dev.axiomcap.phase7` 和 `dev.netlab.phase7`，把本目录的 Kotlin 用例加入测试 APK。常规构建不加载这些用例。不要覆盖同名的既有安装。检查输出，若已有 `.phase7` 包，先确认它们属于自己的本轮实验。下面的示例适用于 arm64。
+仅以下 Gradle 命令加载 [isolated.gradle](isolated.gradle)。它将两个应用的包名改为 `dev.axiomcap.phase7` 和 `dev.netlab.phase7`，把本目录的 Kotlin 用例加入测试 APK，并为隔离 NetLab 的 Debug 包加入[发送服务](sender/TrafficService.kt)。常规构建不加载这些用例或服务。不要覆盖同名的既有安装。检查输出，若已有 `.phase7` 包，先确认它们属于自己的本轮实验。下面的示例适用于 arm64。
 
 ```sh
 export ANDROID_SERIAL='测试设备序列号'
@@ -29,6 +29,7 @@ done
 adb shell cmd appops set dev.axiomcap.phase7 ACTIVATE_VPN allow
 if [ "$(adb shell getprop ro.build.version.sdk)" -ge 33 ]; then
   adb shell pm grant dev.axiomcap.phase7 android.permission.POST_NOTIFICATIONS
+  adb shell pm grant dev.netlab.phase7 android.permission.POST_NOTIFICATIONS
 fi
 if [ "$(adb shell getprop ro.build.version.sdk)" -ge 37 ]; then
   adb shell pm grant dev.axiomcap.phase7 android.permission.ACCESS_LOCAL_NETWORK
@@ -62,6 +63,26 @@ phase7_run --mode off --sleep --count 1200
 phase7_run --mode live --sleep --count 1200
 ```
 
+PME110 会冻结后台发送进程。使用 `--foreground-sender` 时，隔离 NetLab 在亮屏时启动前台传输，系统确认服务已在前台后才熄屏、开始采样和发请求，结束时停止服务。仅对本轮新装的隔离 NetLab 检查 `adb shell cmd appops get dev.netlab.phase7 RUN_ANY_IN_BACKGROUND`。若为 `ignore`，记录原值，用 `adb shell cmd appops set dev.netlab.phase7 RUN_ANY_IN_BACKGROUND allow` 允许测试发送，结束时恢复 `ignore`。不改采集端设置。常规后台发送仍可用来复现冻结。
+
+真机长测每轮开始前重新唤醒并解锁。下面的历史组使用同一台手机上前一轮已通过核验的存档，替换为对应的结果文件。两端分别用三组筛选逐页比对原存档的记录 ID 和顺序，每组至少完整翻到末尾一次。后续新一轮翻页也从头核对。计时不足、版本变化、缺页或顺序不同均不能通过。
+
+```sh
+phase7_usb() {
+  phase7_run --sleep --power usb --foreground-sender --lan "$@"
+}
+phase7_usb --mode off
+phase7_usb --mode live
+phase7_usb --mode standby
+phase7_usb --mode off --count 5000 --interval 100
+phase7_usb --mode history --history-file build/phase7/替换为批次号.json
+phase7_usb --mode slow
+phase7_usb --mode off --count 1200
+phase7_usb --mode live --count 1200
+```
+
+`--sleep` 要求每个采样点都熄屏。通过 `lockedSamples`、`idleSamples`、`uptime`、`maxSampleGap` 及系统最后一次唤醒和熄屏时间复核实际环境。锁屏、深度 Doze 和 CPU 暂停调度分开判断。供电类型按电池广播的 `EXTRA_PLUGGED` 核对，USB 为 2，断电为 0。`--power unplugged` 同时要求没有充电样本。仅在实际拔线且未使用无线供电时测放电，不能用 `dumpsys battery unplug` 或 USB 充电时的读数推算耗电。
+
 - 默认 600 次，每秒一条。用 `--count` 和 `--interval`（毫秒）固定流量，单轮最多 25 分钟，给配对和收尾留时间。每轮按序号发起，若前一条延迟，后续按原定时刻追赶。`maxLag` 显示最迟偏离计划的毫秒数。每轮开始前重新唤醒手机。省略 `--sleep` 就不主动熄屏。
 - `off` 关闭远程，`standby` 仅开待命。`live` 用 Web 同源 HTTP 请求和实际 MCP stdio 同时查工作集。默认由 ADB 把同号端口转发到电脑，`--lan` 使用真实 HTTPS 和固定指纹的电脑连接程序。不会将记录发给模型。
 - `history` 交替查询已关闭的同一份存档，每端独立轮换上游 200、交付 200 和无异常，分别续页。使用较大的完整成功样本。至少要运行到三组都翻过页。`slow` 额外每两秒断开一次未传完的连接，直到停采。回环模式挂起已授权的请求体，局域网模式在 TLS 握手前等待。
@@ -70,6 +91,15 @@ phase7_run --mode live --sleep --count 1200
 
 ## 待命与链路失效
 
+先检查电脑与真机的 HTTPS 通路。手机亮屏解锁时执行下列命令。用例在手机界面开启局域网，使用电脑网页连接程序配对，核对私有缓存中的验证码，点击「拒绝电脑网页请求」。同一连接程序和同一本地令牌在拒绝前须返回 403 和 `needs_device_action`，拒绝后的第一次请求须返回 401 和 `unauthorized`。不重试，不批准任何客户端。离线网页测试另检查身份变化清理、过时响应和断线后只查原操作 ID。
+
+```sh
+python3 tools/phase7/reject.py --serial "$ANDROID_SERIAL"
+node --test tools/phase7/remote_web.test.mjs
+```
+
+单独执行完整待命测试。
+
 ```sh
 RUNNER=dev.axiomcap.phase7.test/androidx.test.runner.AndroidJUnitRunner
 adb shell am instrument -w -e lifetime true -e class dev.axiomcap.LifetimeTest#realDeadline "$RUNNER"
@@ -77,6 +107,12 @@ adb shell run-as dev.axiomcap.phase7 cat cache/lifetime
 ```
 
 连接 Wi-Fi 后运行。实际等待约 30 分钟，不缩短生产期限。手机在自己的局域网地址上用本次指纹校验 TLS。用例退出工作区并熄屏，依次验证待命、第一次启停、停采后再启动、重开配对、到期前后的授权与采集。若无线 ADB 中断，重连后检查手机日志和通知。结合系统休眠记录判断是否连续熄屏。插桩可能影响进程优先级，不能外推厂商的后台回收行为。
+
+强制 Doze 会影响整台设备。只在专用测试机上、确定没有其他测试占用且 `adb shell cmd deviceidle get force` 原值为 `false` 时，等日志出现 `closed running=off` 后在另一终端执行 `adb shell cmd deviceidle force-idle deep`。不论成败，结束后都要执行 `adb shell cmd deviceidle unforce` 并确认 `get force` 回到 `false`。在重新亮屏前检查 `adb shell dumpsys power` 的最近唤醒和熄屏时间。强制进入系统空闲状态与真实断电休眠分开记录。
+
+电池豁免归属单独使用 `adb shell am instrument -w -e isolatedDevice true -e standbyPower isolated -e class dev.axiomcap.StandbyPowerTest "$RUNNER"`。先确认 `adb shell cmd deviceidle whitelist` 没有本轮隔离包的豁免，结束后再次核对。用例通过测试 shell 执行与 Root 开关相同的系统命令，验证新增和撤销、已有豁免不被接管。它不调用 `su`，不能验证真实 Root 授权或保活效果。
+
+复验已有豁免的完整期限时，先确认隔离包原本没有豁免。在第二轮开始前执行 `adb shell cmd deviceidle whitelist +dev.axiomcap.phase7`，重复相同的 30 分钟用例，核对各检查点的 `exempt=true`。结束或中断后执行 `adb shell cmd deviceidle whitelist -dev.axiomcap.phase7`，只清理本轮添加的豁免。
 
 仅有无线 ADB 时，可以改用下列方式在手机本地运行一次，避免熄屏时电脑侧的连接中断影响结果。先确认没有另一轮插桩。重连后读取同一份日志。系统休眠可能推迟插桩的执行，启动第二次采集后还需等满 10 分钟。看到 `cleaned` 表示用例已结束清理，还要核对插桩结果和每个检查点。
 
@@ -95,16 +131,24 @@ adb shell rm -f /data/local/tmp/axiom7-life.log
 adb shell am instrument -w -e isolatedWifi true -e class dev.axiomcap.NetworkLossTest "$RUNNER"
 ```
 
-进程重启和权限撤回也只在可丢弃的模拟器上运行。先授权局域网、连接虚拟 Wi-Fi，确认没有活动 VPN。第一步故意终止隔离进程，预期插桩中断。须核对已写好测试凭据、旧进程及待命服务已退出。第二步在新进程中验证无监听和待命，打开新窗口拒绝旧令牌、待确认申请和游标。用例在隔离包私有缓存短暂保存测试身份，读取即删除。若中途失败，先清理本轮隔离包再重试。
+专用真机通过 USB 控制时可以观察真实网络变化。第二条命令等候外部操作，用例本身不改网络。用另一终端查看 `cache/link-loss`，本轮出现 `ready observe` 后在两分钟内切换到另一个可信 Wi-Fi，或断开后等 `closed` 再接回。用例要求新网络句柄、旧窗口及通知消失、无自动监听，以及新窗口拒绝旧令牌。相同 Wi-Fi 重连也会换句柄，要另记是否真的切了接入点。可控 DHCP 环境中把 `reconnect` 换为 `dhcp`，在原网络更新租约，要求网络句柄不变、IPv4 改变且系统报告 DHCP 服务器。第一条命令只注入地址变化回调，不算实际换址。
+
+```sh
+adb shell am instrument -w -e isolatedDevice true -e class dev.axiomcap.NetworkLossTest#addressCallback "$RUNNER"
+adb shell am instrument -w -e isolatedDevice true -e linkChange reconnect -e class dev.axiomcap.NetworkLossTest#observeLinkChange "$RUNNER"
+adb shell run-as dev.axiomcap.phase7 cat cache/link-loss
+```
+
+进程重启测试可在一次性模拟器或专用真机的隔离包上运行。先授权局域网、连接可信 Wi-Fi，确认没有活动 VPN。第一步故意终止隔离进程，预期插桩中断。须核对已写好测试凭据、旧进程及待命服务已退出。第二步在新进程中验证无监听和待命，打开新窗口拒绝旧令牌、待确认申请和游标。用例在隔离包私有缓存短暂保存测试身份，读取即删除。若中途失败，先清理本轮隔离包再重试。主动结束进程不能模拟低内存回收。
 
 ```sh
 restart_case=dev.axiomcap.LifetimeTest#processRestart
-adb shell am instrument -w -e restart kill -e class "$restart_case" "$RUNNER"
+adb shell am instrument -w -e isolatedDevice true -e restart kill -e class "$restart_case" "$RUNNER"
 adb shell run-as dev.axiomcap.phase7 test -f cache/restart
 adb shell dumpsys activity services dev.axiomcap.phase7
-adb shell am instrument -w -e restart verify -e class "$restart_case" "$RUNNER"
+adb shell am instrument -w -e isolatedDevice true -e restart verify -e class "$restart_case" "$RUNNER"
 
-# Android 17 有效授权期间撤回局域网权限
+# 仅限一次性 Android 17 模拟器，在有效授权期间撤回局域网权限
 adb shell am instrument -w -e restart revoke -e class "$restart_case" "$RUNNER"
 adb shell dumpsys activity exit-info dev.axiomcap.phase7
 adb shell am instrument -w -e class dev.axiomcap.RemoteLanTest#deniedPermissionKeepsBothListenersClosed "$RUNNER"
@@ -125,7 +169,7 @@ adb shell am instrument -w -e restart verify -e class "$restart_case" "$RUNNER"
   go test -c -o ../build/phase7/check-clock .
 )
 adb push build/phase7/check-clock /data/local/tmp/phase7-clock
-adb shell 'cd /data/local/tmp && chmod 700 phase7-clock && TMPDIR=/data/local/tmp ./phase7-clock -test.run "^(TestElapsedTimer|TestRemoteLANExpiredBeforeTLS|TestRemoteLANPairingNearExpiry|TestRemoteListenerExpires)$" -test.v -test.count=3 -test.timeout=25s'
+adb shell 'cd /data/local/tmp && chmod 700 phase7-clock && TMPDIR=/data/local/tmp ./phase7-clock -test.run "^(TestRemoteConfirmationDeadline|TestElapsedTimer|TestRemoteLANExpiredBeforeTLS|TestRemoteLANPairingNearExpiry|TestRemoteListenerExpires)$" -test.v -test.count=3 -test.timeout=25s'
 adb shell rm -f /data/local/tmp/phase7-clock
 ```
 

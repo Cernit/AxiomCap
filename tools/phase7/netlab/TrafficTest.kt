@@ -1,10 +1,13 @@
 package dev.netlab
 
+import android.app.ActivityManager
+import android.content.Intent
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.Call
 import okhttp3.Connection
 import okhttp3.EventListener
@@ -26,6 +29,34 @@ class TrafficTest {
         val count = args.getString("count")!!.toInt()
         val interval = args.getString("interval")!!.toLong()
         require(count in 1..10000 && interval in 10..10000)
+        val service = Intent(app, TrafficService::class.java)
+        val foreground = args.getString("foreground") == "true"
+        try {
+            if (foreground) {
+                checkNotNull(app.startForegroundService(service))
+                val manager = app.getSystemService(ActivityManager::class.java)
+                // A vendor can silently decline startForeground. Verify our
+                // own service with the system before the PC turns off the screen.
+                @Suppress("DEPRECATION")
+                fun active() = manager.getRunningServices(16).any { it.service == service.component && it.foreground }
+                withTimeout(5000) { while (!active()) delay(50) }
+                if (args.getString("waitForSleep") == "true") {
+                    val ready = File(app.cacheDir, "$run-ready")
+                    val start = File(app.cacheDir, "$run-start")
+                    check(!start.exists() && ready.createNewFile())
+                    withTimeout(20_000) { while (!start.exists()) delay(25) }
+                    check(ready.delete() && start.delete() && active())
+                }
+            }
+            transfer(File(app.cacheDir, run), run, base, count, interval)
+            check(!foreground || TrafficService.active)
+        } finally {
+            if (foreground) app.stopService(service)
+        }
+        Unit
+    }
+
+    private suspend fun transfer(output: File, run: String, base: String, count: Int, interval: Long) {
         // Each request closes its connection. Retain the local TCP port so
         // a later connect timeout can be checked for source port reuse.
         val ports = object : EventListener() {
@@ -36,7 +67,6 @@ class TrafficTest {
         }
         val transport = Transport(OkHttpClient.Builder().retryOnConnectionFailure(false).followRedirects(false)
             .eventListener(ports).build())
-        val output = File(app.cacheDir, run)
         val start = SystemClock.elapsedRealtime()
         output.bufferedWriter().use { out ->
             repeat(count) { i ->

@@ -1,24 +1,24 @@
 package dev.axiomcap
 
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class StandbyPowerTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
-    private val app get() = ui.activity.application as CapApp
+    private val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CapApp
 
-    private fun set(manager: StandbyPowerManager, on: Boolean) {
-        ui.runOnIdle { manager.configure(on) }
-        ui.waitUntil(5000) { !manager.busy }
+    // This is a host setting. Do not require a background Activity launch.
+    private fun set(manager: StandbyPowerManager, on: Boolean?) = runBlocking(Dispatchers.Main) {
+        if (on == null) manager.refresh() else manager.configure(on)
+        withTimeout(5000) { while (manager.busy) delay(25) }
     }
 
     @Test fun failedRootNeverClaimsAnExemption() {
@@ -33,12 +33,15 @@ class StandbyPowerTest {
         assertFalse(ignored.state!!.exempt)
     }
 
-    // Explicit opt-in on a disposable emulator. Exercise the exact deviceidle
-    // operations via the test shell, without requesting root on a user's phone.
+    // Use the test shell, never su. Only a disposable emulator or a
+    // separately opted-in, isolated test APK may change its exemption.
     @Test fun isolatedBatteryExemptionRoundTrip() {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("standbyPower") == "isolated")
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("standbyPower") == "isolated")
         val system = app.getSystemService(PowerManager::class.java)
         val name = app.packageName
+        assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish") ||
+            (name == "dev.axiomcap.phase7" && args.getString("isolatedDevice") == "true"))
         assumeTrue(!system.isIgnoringBatteryOptimizations(name))
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         fun shell(on: Boolean) {
@@ -65,8 +68,7 @@ class StandbyPowerTest {
             assertTrue(system.isIgnoringBatteryOptimizations(name))
         } finally {
             shell(false)
-            ui.runOnIdle { manager.refresh() }
-            ui.waitUntil(5000) { !manager.busy }
+            set(manager, null)
             assertFalse(system.isIgnoringBatteryOptimizations(name))
         }
     }

@@ -4,22 +4,37 @@ import android.app.NotificationManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import kotlinx.coroutines.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class NetworkLossTest {
     private val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CapApp
 
-    // Destructive network changes are confined to a disposable emulator.
-    @Test fun disconnectWifi() = checkLoss(disconnect = true)
+    // Only the disposable emulator case changes network settings itself.
+    @Test fun disconnectWifi() = checkLoss("disconnect")
 
-    @Test fun addressCallback() = checkLoss(disconnect = false)
+    @Test fun addressCallback() = checkLoss("callback")
 
-    private fun checkLoss(disconnect: Boolean) = runBlocking {
-        check(app.packageName == "dev.axiomcap.phase7" && Build.HARDWARE in setOf("ranchu", "goldfish"))
-        check(InstrumentationRegistry.getArguments().getString("isolatedWifi") == "true")
+    // Wait for the test operator to reconnect, switch Wi-Fi or renew DHCP.
+    // Require evidence from the actual link before counting a transition.
+    @Test fun observeLinkChange() = checkLoss("observe")
+
+    private fun checkLoss(mode: String) = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        val emulator = Build.HARDWARE in setOf("ranchu", "goldfish")
+        check(app.packageName == "dev.axiomcap.phase7" && !app.running && !app.hasVpn)
+        check(if (emulator) args.getString("isolatedWifi") == "true"
+            else mode != "disconnect" && args.getString("isolatedDevice") == "true")
+        val change = args.getString("linkChange")
+        if (mode == "observe") assumeTrue(change in setOf("reconnect", "dhcp"))
+        val log = File(app.cacheDir, "link-loss")
+        log.writeText("")
         val link = checkNotNull(app.lanLink())
-        check(app.connectivity.getNetworkCapabilities(link.network)!!.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+        fun wifi(l: LanLink) = app.connectivity.getNetworkCapabilities(l.network)
+            ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        check(wifi(link))
         val remote = app.remote
         val activity = workspace(app)
         val manager = app.getSystemService(NotificationManager::class.java)
@@ -31,20 +46,22 @@ class NetworkLossTest {
         try {
             withContext(Dispatchers.Main) { remote.standby.configure(true) }
             val first = open()
+            check(first.lan == link.cidr && app.lanLink() == link)
             val pending = postLan(first)
             withContext(Dispatchers.Main) {
                 remote.refresh()
-                val peer = remote.state.peers.single { it.code == pending.getString("code") }
+                val peer = remote.state.peers.single { it.client == "web" && it.code == pending.getString("code") }
                 remote.approve(peer, emptySet(), true, emptySet(), emptySet(), emptySet(), "", configAccess = "read")
                 activity.finish()
             }
             withTimeout(8000) { while (remote.busy || !activity.isDestroyed) delay(50) }
             val token = pending.getString("token")
             check(postLan(first, token, "capture_status").getBoolean("standby"))
+            log.appendText("ready $mode\n")
             try {
-                if (disconnect) {
+                if (mode == "disconnect") {
                     shell("svc wifi disable")
-                } else {
+                } else if (mode == "callback") {
                     // Inject only the framework event. Keep the original address
                     // reachable, so transport loss cannot mask a stale listener.
                     val watch = LanWatch(app, link, first.window, remote::stop)
@@ -55,21 +72,39 @@ class NetworkLossTest {
                     val changed = LanWatch(app, link.copy(cidr = old), first.window, remote::stop)
                     changed.onLinkPropertiesChanged(link.network, same)
                 }
-                withTimeout(30_000) {
+                withTimeout(if (mode == "observe") 120_000L else 30_000L) {
                     while (remote.state.port != 0 || remote.standby.active || manager.activeNotifications.any { it.id == 42 }) delay(100)
                 }
                 check(Bridge.invoke("remoteStatus").getInt("port") == 0)
+                log.appendText("closed port=0 standby=false notice=false\n")
             } finally {
-                if (disconnect) shell("svc wifi enable")
+                if (mode == "disconnect") shell("svc wifi enable")
             }
-            withTimeout(60_000) { while (app.lanLink() == null) delay(250) }
-            check(Bridge.invoke("remoteStatus").getInt("port") == 0)
+            val restored = withTimeout(60_000) {
+                var current: LanLink?
+                do {
+                    delay(250)
+                    current = app.lanLink()
+                } while (current == null || !wifi(current) || mode == "observe" && current == link)
+                current
+            }
+            val networkChanged = restored.network != link.network
+            val ipChanged = restored.cidr.substringBefore('/') != link.cidr.substringBefore('/')
+            val dhcp = Build.VERSION.SDK_INT >= 30 &&
+                app.connectivity.getLinkProperties(restored.network)?.dhcpServerAddress != null
+            log.appendText("restored networkChanged=$networkChanged ipChanged=$ipChanged dhcp=$dhcp\n")
+            check(Bridge.invoke("remoteStatus").getInt("port") == 0 && !remote.standby.active)
             val next = open()
-            check(next.pin != first.pin && next.peers.isEmpty())
+            check(next.lan == restored.cidr && next.pin != first.pin && next.peers.isEmpty())
             check(postLan(next, token).str("error") == "unauthorized")
+            log.appendText("new identity, old token rejected\n")
+            if (mode == "observe") {
+                if (change == "dhcp") check(!networkChanged && ipChanged && dhcp)
+                else check(networkChanged)
+            }
         } finally {
-            withContext(Dispatchers.Main) { remote.stop() }
-            withTimeout(8000) { while (remote.state.port != 0) delay(50) }
+            withContext(Dispatchers.Main) { remote.stop(); activity.finish() }
+            withTimeout(8000) { while (remote.state.port != 0 || remote.standby.active) delay(50) }
         }
         Unit
     }

@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from run import DeviceUnavailable, query
+from run import DeviceUnavailable, outcome, query
 from verify import LAB, percentiles, port_reuses, verify
 
 
@@ -59,6 +59,57 @@ def fixture(count):
 
 
 class VerificationTest(unittest.TestCase):
+    def test_replay_waits_for_terminal_state_without_resubmission(self):
+        client = Mock()
+        for state in ("preparing", "pending", "executing", "succeeded", "failed"):
+            result = {"state": state, "operationId": "original"}
+            client.call.return_value = result
+            self.assertEqual(outcome(client, "original"), result if state in ("succeeded", "failed") else None)
+            client.call.assert_called_once_with("operations_get", {"operationId": "original"})
+            client.reset_mock()
+        with self.assertRaisesRegex(RuntimeError, "operation id changed"):
+            outcome(client, "different")
+
+    def test_screen_and_supply_checked_throughout_measurement(self):
+        data = dict(fixture(5), sleep=True, power="usb")
+        samples = data["capture"]["samples"]
+        samples.insert(1, dict(samples[0], at=20))
+        for sample in samples:
+            sample.update(plugged=2, locked=True, uptime=sample["at"])
+        self.assertEqual(verify(data)["maxSampleGap"], 30)
+        samples[1]["interactive"] = True
+        with self.assertRaisesRegex(RuntimeError, "screen on"):
+            verify(data)
+        samples[1].update(interactive=False, plugged=0)
+        with self.assertRaisesRegex(RuntimeError, "power source"):
+            verify(data)
+        for sample in samples:
+            sample["plugged"] = 0
+        samples[1]["charging"] = True
+        with self.assertRaisesRegex(RuntimeError, "charging"):
+            verify(dict(data, power="unplugged"))
+
+    def test_history_compares_each_filter_and_wraps_independently(self):
+        def page(row, **kwargs):
+            return dict(items=[{"ref": {"sessionId": "old", "recordId": row}}], total=2, version="v", **kwargs)
+
+        def read(pages):
+            stop = Mock()
+            stop.is_set.side_effect = [False] * len(pages) + [True]
+            client = Mock()
+            client.call.side_effect = pages
+            return query(client, "current", "old", stop, ["x", "y"])
+
+        first, last = page("x", nextCursor="c"), page("y", scanComplete=True)
+        pages = [first] * 3 + [last] * 3
+        self.assertEqual(read([*pages, first])["scans"], [1, 1, 1])
+        with self.assertRaisesRegex(RuntimeError, "history page"):
+            read([*pages, last])
+        with self.assertRaisesRegex(RuntimeError, "version or coverage"):
+            read([first, dict(first, version="changed")])
+        with self.assertRaisesRegex(RuntimeError, "short history scan"):
+            read([page("x", scanComplete=True)])
+
     def test_port_reuse_compares_consecutive_connections_from_each_port(self):
         self.assertIsNone(port_reuses([{"offset": 0}]))
         sent = [
@@ -120,6 +171,12 @@ class VerificationTest(unittest.TestCase):
             verify(run)
         run["clients"][1]["continued"] = 3
         verify(run)
+        for reader in run["clients"]:
+            reader.update(scans=[2, 2, 1], historyRows=5000)
+        verify(dict(run, historyRows=5000))
+        run["clients"][1]["scans"][2] = 0
+        with self.assertRaisesRegex(RuntimeError, "both readers"):
+            verify(dict(run, historyRows=5000))
         with self.assertRaisesRegex(RuntimeError, "incomplete client reads"):
             verify(dict(run, clientFailure="TimeoutError"))
         with self.assertRaisesRegex(RuntimeError, "interrupted client reads"):
