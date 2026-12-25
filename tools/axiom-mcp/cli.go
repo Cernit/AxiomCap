@@ -15,7 +15,7 @@ import (
 const usage = `axiom-mcp · AxiomCap 电脑连接程序
 
   connect [IP[:端口] | 设备 ID]   首次配对、更新地址或重连
-  devices                         检测已保存地址的连接状态，* 表示当前选择
+  devices                         检查已保存手机的连接和授权状态，* 表示当前选择
   disconnect                      断开当前选择，保留配对
   forget [设备 ID]                通知手机解除配对并删除本机记录
   forget --local 设备ID           只清理已无法联系的手机在本机的记录

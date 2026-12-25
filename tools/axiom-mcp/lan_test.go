@@ -73,6 +73,19 @@ func TestWrongIdentityReceivesNoRequests(t *testing.T) {
 	}
 }
 
+func TestDevicesRequiresProofOfPhoneIdentity(t *testing.T) {
+	// A matching public certificate alone must not be enough to report
+	// the phone online. The server also has to sign the TLS handshake.
+	cert := testCert(t, x509.ExtKeyUsageServerAuth)
+	cert.PrivateKey = testCert(t, x509.ExtKeyUsageServerAuth).PrivateKey
+	s := testServer(t, cert, func(http.ResponseWriter, *http.Request) { t.Error("unexpected request") })
+	dev := device{ID: remote.ID(cert.Leaf), Address: s.Listener.Addr().String()}
+	d := &desktop{dir: t.TempDir()}
+	if got := d.deviceStatuses(t.Context(), []device{dev}); got[0] != "无法连接此地址" {
+		t.Fatal("reported a phone online before verifying the handshake", got)
+	}
+}
+
 func TestWriteNotRetriedAfterConnect(t *testing.T) {
 	var received atomic.Int32
 	cert := testCert(t, x509.ExtKeyUsageServerAuth)

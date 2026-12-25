@@ -23,11 +23,14 @@ import (
 
 func TestCLIConnectShareRediscoverAndForget(t *testing.T) {
 	ctx := t.Context()
-	client := testCert(t, x509.ExtKeyUsageClientAuth)
+	d := &desktop{dir: t.TempDir()}
+	client, err := (&desktop{dir: d.dir}).identity(true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cert := testCert(t, x509.ExtKeyUsageServerAuth)
 	id := remote.ID(cert.Leaf)
 	pc := remote.ID(client.Leaf)
-	d := &desktop{dir: t.TempDir(), cert: client}
 	var mu sync.Mutex
 	var paired bool
 	var commitment, binding, nonce []byte
@@ -246,7 +249,7 @@ func TestDevicesMissingIdentityKeepsLocalRecordsVisible(t *testing.T) {
 	if err := d.run(t.Context(), []string{"devices"}, nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), dev.ID[:12]+"  "+dev.Address+"  未检测（本机密钥不可用）") {
+	if !strings.Contains(out.String(), dev.ID[:12]+"  "+dev.Address+"  在线（请运行 axiom-mcp connect 手机IP 重新配对）") {
 		t.Fatal(out.String())
 	}
 	server.Close()

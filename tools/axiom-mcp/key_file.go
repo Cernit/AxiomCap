@@ -1,9 +1,6 @@
-//go:build !windows && !darwin
-
 package main
 
 import (
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -11,15 +8,21 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"dev.axiomcap/remote"
 )
 
-// On Unix without a platform key provider, keep the signing key separate
-// from the public device list and reject symlinks or overly broad modes.
-func platformSigner(dir, label string, create bool) (crypto.Signer, error) {
+// Keep the original Linux file format on every desktop. Older macOS and
+// Windows profiles have a label but no file. Only an explicit pairing may
+// create a new key, under the same profile lock as the label.
+func fileKey(dir, label string, allowCreate bool) (*ecdsa.PrivateKey, error) {
 	path := filepath.Join(dir, label+".key")
-	if create {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if !allowCreate {
+			return nil, errPair
+		}
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			return nil, err
@@ -33,13 +36,21 @@ func platformSigner(dir, label string, create bool) (crypto.Signer, error) {
 		}
 		return key, nil
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("电脑密钥不存在或权限过宽，需要仅当前用户可读")
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("无法打开电脑私钥文件，需要普通文件")
+	}
+	// Windows uses inherited ACLs. Its synthetic mode bits do not describe
+	// which accounts can read the file.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("电脑私钥文件权限过宽，需要仅当前用户可读写")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("无法读取电脑私钥文件")
 	}
-	return x509.ParseECPrivateKey(raw)
+	key, err := x509.ParseECPrivateKey(raw)
+	if err != nil || key.Curve != elliptic.P256() {
+		return nil, errors.New("电脑私钥文件无效，请恢复原文件")
+	}
+	return key, nil
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -57,8 +56,7 @@ func (s *devices) find(id string) (device, error) {
 	return selected, nil
 }
 
-// Config holds public identities and routing hints only. A random key label
-// identifies this installation in the system keystore.
+// The desktop profile keeps the signing key separate from devices.json.
 type desktop struct {
 	dir      string
 	mu       sync.Mutex
@@ -69,8 +67,7 @@ type desktop struct {
 }
 
 func openDesktop() (*desktop, error) {
-	// An isolated integration run can use its own profile without changing
-	// HOME (which would also hide the macOS login keychain).
+	// An isolated integration run can use its own profile without changing HOME.
 	dir := os.Getenv("AXIOM_MCP_HOME")
 	if dir == "" {
 		config, err := os.UserConfigDir()
@@ -154,21 +151,24 @@ func (d *desktop) identity(allowCreate bool) (tls.Certificate, error) {
 	err := d.locked(func() error {
 		path := filepath.Join(d.dir, "identity")
 		label, err := os.ReadFile(path)
-		create := allowCreate && errors.Is(err, os.ErrNotExist)
-		if create {
+		newLabel := errors.Is(err, os.ErrNotExist)
+		if newLabel {
+			if !allowCreate {
+				return errPair
+			}
 			label = []byte(rand.Text())
 		} else if err != nil || len(label) < 26 || len(label) > 64 || strings.Trim(string(label), "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" {
 			return errors.New("电脑密钥标识无效")
 		}
-		key, err := platformSigner(d.dir, string(label), create)
+		key, err := fileKey(d.dir, string(label), allowCreate)
 		if err != nil {
 			return err
 		}
-		cert, err := clientCertificate(key)
+		cert, err := remote.Certificate(key, x509.ExtKeyUsageClientAuth)
 		if err != nil {
 			return err
 		}
-		if create {
+		if newLabel {
 			if err = remote.Save(path, label); err != nil {
 				return err
 			}
@@ -183,12 +183,8 @@ func (d *desktop) identity(allowCreate bool) (tls.Certificate, error) {
 	return d.cert, err
 }
 
-func clientCertificate(key crypto.Signer) (tls.Certificate, error) {
-	return remote.Certificate(key, x509.ExtKeyUsageClientAuth)
-}
-
 func (d *desktop) endpoint(dev device) (*endpoint, error) {
-	cert, err := d.identity(true)
+	cert, err := d.identity(false)
 	if err != nil {
 		return nil, err
 	}
@@ -262,9 +258,13 @@ func checkPhone(ctx context.Context, e *endpoint) error {
 
 // Probe only the displayed addresses. Discovery can update the device store.
 func (d *desktop) deviceStatuses(ctx context.Context, phones []device) []string {
-	// Defer keychain access until a phone has responded and passed its pin check.
+	// Load the shared file key only after a phone passes its pin check.
+	// Missing keys must never trigger key creation or a pairing request here.
 	identity := sync.OnceValues(func() (*tls.Certificate, error) {
 		cert, err := d.identity(false)
+		if err == errPair {
+			return nil, errPair
+		}
 		if err != nil {
 			return nil, errLocalKey
 		}
@@ -300,6 +300,8 @@ func deviceStatus(ctx context.Context, e *endpoint) string {
 		return "等待手机确认配对"
 	case errIdentity:
 		return "手机身份不匹配"
+	case errPair:
+		return "在线（请运行 axiom-mcp connect 手机IP 重新配对）"
 	case errLocalKey:
 		return "未检测（本机密钥不可用）"
 	case unavailable:
