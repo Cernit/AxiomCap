@@ -2,8 +2,6 @@ package dev.axiomcap
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -28,7 +26,7 @@ class CoreQueryTest {
     }
 
     @After fun clean() {
-        sessions.forEach { Bridge.invoke("recordDelete", "Path" to root, "Session" to it) }
+        sessions.forEach { deleteFixture(root, it) }
         runBlocking(Dispatchers.Main) { app.refresh() }
     }
 
@@ -37,19 +35,11 @@ class CoreQueryTest {
         return app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session").also { sessions += it }
     }
 
-    private fun id() = UUID.randomUUID().toString().replace("-", "").take(24)
-
     private fun load(rows: List<Json>): String {
-        val session = id()
+        val session = fixtureId()
         sessions += session
-        val file = File.createTempFile("query", ".json", app.cacheDir)
-        try {
-            rows.forEach { it.put("ID", id()).put("Session", session) }
-            file.writeText(json("Version" to 1, "Rows" to JSONArray(rows)).toString())
-            Bridge.invoke("open", "Path" to file.path, "Out" to root)
-        } finally {
-            file.delete()
-        }
+        rows.forEach { it.put("ID", fixtureId()).put("Session", session) }
+        app.openFixture(json("Version" to 1, "Rows" to JSONArray(rows)), persist = true)
         return session
     }
 
@@ -212,7 +202,7 @@ class CoreQueryTest {
         assertEquals(rows, selected(fixed.copy(paused = true).effective))
         val preset = FilterPreset("标签", 1, RecordFilter(inScope = true, minutes = 5, since = 20, until = 40,
             tags = TagFilter(setOf(label))), search.query)
-        val saved = preset.toJson()
+        val saved = presetData(listOf(preset)).getJSONObject(0)
         assertFalse(saved.has("Since") || saved.has("Until") || saved.toString().contains(session))
         val restored = FilterPreset.from(saved)
         assertEquals(preset.criteria.copy(since = 0, until = 0), restored.criteria)

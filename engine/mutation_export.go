@@ -109,7 +109,7 @@ func (w *limitedExport) Write(b []byte) (int, error) {
 	}
 	w.remaining -= len(b)
 	n, err := w.out.Write(b)
-	if err != nil {
+	if err != nil || n != len(b) {
 		return n, errStorage
 	}
 	return n, nil
@@ -153,76 +153,50 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 		return empty, "", err
 	}
 	defer e.reads.release()
-	h := sha256.New()
+	source, err := c.openExport(ctx, &q)
+	if err != nil {
+		return empty, "", err
+	}
+	if source.history != nil {
+		defer source.history.f.Close()
+	}
 	limit := sessionFileLimit
-	if c.local && q.Source == closedHistory && q.Format == "json" {
+	if q.Format == "har" {
+		limit = harLimit
+	} else if c.local && source.history != nil {
 		// Local streamed backups can exceed the portable import limit.
 		limit = math.MaxInt
 	}
+	h := sha256.New()
 	w := &limitedExport{ctx, limit, io.MultiWriter(h, dest)}
-	o := fileOptions{IDs: q.IDs, IncludeQuery: q.Query, IncludeBodies: q.Bodies, IncludeComments: q.Comments, Actual: q.Actual, OmitMoments: !q.All && !(c.local && q.currentList)}
-	cmd := command{Session: q.Session, exportSink: w}
-	var check func() error
-	switch q.Source {
-	case workingSet:
-		check = func() error {
-			if version, err := c.exportVersion(q); err != nil || version != q.Version {
-				return errReadRevision
-			}
-			return ctx.Err()
-		}
-		if err := check(); err != nil {
-			return empty, "", err
-		}
-		// An in-memory window need not contain a whole archived session.
-		o.OmitMoments = true
-	case closedHistory:
-		cmd.Path = c.root
-		recording, err := c.openRecording(ctx, q.Session)
-		if err != nil {
-			return empty, "", err
-		}
-		defer recording.f.Close()
-		if recording.version != q.Version {
-			return empty, "", errReadRevision
-		}
-		check = func() error {
-			if err := c.checkClosed(q.Session); err != nil {
-				return err
-			}
-			return recording.check(ctx)
-		}
-	default:
-		return empty, "", errReadScope
-	}
-	preview := exportReport{mutationPreview: mutationPreview{Format: q.Format, Source: q.Source}}
-	var report any
-	var err error
+	preview := exportReport{mutationPreview: mutationPreview{Format: q.Format, Source: q.Source, Variant: "all"}}
 	if q.Format == "har" {
-		cmd.Op, cmd.HAR = "previewHAR", o
-		report, err = e.exportHAR(cmd)
-		if err == nil {
-			r := report.(harReport)
-			preview.Count, preview.Partial, preview.Skipped = r.Count, r.Partial, r.Skipped
-			preview.Comments, preview.OmittedBodies = r.Comments, r.OmittedBodies
-		}
+		preview.Variant = "original"
 		if q.Actual {
 			preview.Variant = "actual"
-		} else {
-			preview.Variant = "original"
+		}
+		err = q.writeHAR(w, source, &preview)
+		if err == errReadScope && c.local {
+			err = errors.New("HAR 超过 16 MiB，请关闭正文或筛选后再导出")
 		}
 	} else {
-		cmd.Op, cmd.JSON = "previewJSON", o
-		report, err = e.exportJSON(cmd)
-		if err == nil {
-			r := report.(jsonExportReport)
-			preview.Count, preview.Partial = r.Count, r.Partial
-			preview.Comments, preview.Marks, preview.ExceedsImportLimits = r.Comments, r.Marks, r.ExceedsImportLimits
+		err = q.writeJSON(w, source, &preview)
+		if err == errReadScope && c.local {
+			err = errors.New("JSON 超过 32 MiB，请关闭正文或分批导出")
 		}
-		preview.Variant = "all"
 	}
-	if changed := check(); changed != nil {
-		return empty, "", changed
+	if source.history != nil {
+		if changed := c.checkClosed(q.Session); changed != nil {
+			return empty, "", changed
+		}
+		if changed := source.history.check(ctx); changed != nil {
+			return empty, "", changed
+		}
+	} else if version, changed := c.exportVersion(q); changed != nil || version != q.Version {
+		return empty, "", errReadRevision
+	}
+	if ctx.Err() != nil {
+		return empty, "", ctx.Err()
 	}
 	if err != nil {
 		if c.local {
@@ -234,5 +208,10 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 		return empty, "", errReadScope
 	}
 	preview.Bytes = limit - w.remaining
-	return preview, hex.EncodeToString(h.Sum(nil)), nil
+	preview.ExceedsImportLimits = preview.ExceedsImportLimits || preview.Bytes > sessionFileLimit
+	digest := hex.EncodeToString(h.Sum(nil))
+	if c.local {
+		digest = readDigest(q.Source, q.Version, digest)
+	}
+	return preview, digest, nil
 }

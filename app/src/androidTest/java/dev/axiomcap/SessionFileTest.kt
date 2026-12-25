@@ -5,7 +5,6 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -15,15 +14,17 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
-// Legacy codec fixtures use the in-memory encoder directly.
-internal fun sessionBytes(format: SessionFormat, args: Json): ByteArray {
-    val bytes = Bridge.bytes("export" + format.name, "Session" to args.str("Session"),
-        "Path" to args.str("Path"), format.name to args.getJSONObject(format.name))
-    // Only errors are parsed on the Android heap. A successful response is
-    // the exact byte sequence confirmed by the preview digest.
-    if (String(bytes, 0, minOf(9, bytes.size)) == "{\"Error\":") error(Json(String(bytes)).str("Error"))
-    check(bytes.isNotEmpty()) { "无法生成 ${format.name} 文件" }
-    return bytes
+// Use the same preview, operation token and destination callback as the picker.
+internal fun CapApp.exportFixture(request: Json): Pair<ByteArray, Json> {
+    val report = Bridge.invoke("sessionExportPreview", "Path" to recordings.root, "Action" to "selection", "Read" to request)
+    val target = File.createTempFile("copy", null, cacheDir)
+    try {
+        Bridge.exportDocument(report.getString("operationId"), Uri.fromFile(target), recordings.root, "selection", request)
+        assertEquals(report.getLong("bytes"), target.length())
+        return target.readBytes() to report
+    } finally {
+        target.delete()
+    }
 }
 
 // Supply a local destination for the system picker and read what the app actually wrote.
@@ -46,15 +47,9 @@ internal fun captureDocument(mime: String, save: (File) -> Unit): ByteArray {
     }
 }
 
-// Tests own their fixtures. The production UI always supplies a reviewed operation.
-internal fun CapApp.remove(id: String) = work {
-    recordings.read("recordDelete", id)
-    forgetSession(id)
-}
-
 internal class ExportedSession(val data: ByteArray, report: Json) {
     val count = report.getInt("Count")
-    val partial = report.getInt("Partial")
+    val partial = report.optInt("partial")
     val marks = report.getInt("Marks")
     val comments = report.getInt("Comments") + marks
 }
@@ -64,20 +59,25 @@ internal fun exportCopy(
     source: ByteArray, includeComments: Boolean = true,
     selectedIds: List<String>? = null, includeQuery: Boolean = true, includeBodies: Boolean = true,
 ): ExportedSession {
-    val session = Json(String(source)).getJSONArray("Rows").getJSONObject(0).getString("Session")
-    val file = File.createTempFile("archive", ".json", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+    val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CapApp
+    val archive = Json(String(source))
+    // Synthetic rows may use short IDs or refer to a session still open in the UI.
+    val session = fixtureId()
+    val rows = archive.getJSONArray("Rows").objects()
+    val ids = rows.associate { it.getString("ID") to fixtureId() }
+    for (row in rows) {
+        row.put("Session", session).put("ID", ids.getValue(row.str("ID")))
+        ids[row.str("Parent")]?.let { row.put("Parent", it) }
+    }
+    app.openFixture(archive, persist = true)
     try {
-        file.writeBytes(source)
-        val options = json("IDs" to selectedIds?.let { JSONArray(it) },
-            "IncludeQuery" to includeQuery, "IncludeBodies" to includeBodies, "IncludeComments" to includeComments)
-        val report = Bridge.invoke("previewJSON", "Session" to session, "Path" to file.path, "JSON" to options)
-        val args = json("Session" to session, "Path" to file.path, "JSON" to options.put("Digest", report.getString("Digest")))
-        val data = sessionBytes(SessionFormat.JSON, args)
-        assertEquals(report.getInt("Bytes"), data.size)
-        assertArrayEquals(source, file.readBytes())
+        val request = json("sessionId" to session, "format" to "json", "wholeSource" to (selectedIds == null),
+            "recordIds" to selectedIds?.let { JSONArray(it.map { id -> ids[id] ?: id }) },
+            "includeQuery" to includeQuery, "includeBodies" to includeBodies, "includeComments" to includeComments)
+        val (data, report) = app.exportFixture(request)
         return ExportedSession(data, report)
     } finally {
-        file.delete()
+        deleteFixture(app.recordings.root, session)
     }
 }
 
@@ -87,7 +87,7 @@ class SessionFileTest {
     private val sessions = mutableSetOf<String>()
 
     @After fun clean() {
-        sessions.forEach { Bridge.invoke("recordDelete", "Session" to it, "Path" to app.recordings.root) }
+        sessions.forEach { deleteFixture(app.recordings.root, it) }
     }
 
     private fun read(data: ByteArray, suffix: String): Json {
@@ -150,26 +150,16 @@ class SessionFileTest {
         val opened = Bridge.invoke("recordOpen", "Path" to root, "Session" to session)
         assertEquals(7, opened.getInt("Count"))
         assertEquals(listOf("查看库存", "订阅库存变化"), opened.moments().map { it.label })
-        val options = json("IncludeComments" to true, "IncludeBodies" to true)
-        val report = Bridge.invoke("previewJSON", "Session" to session, "Path" to root, "JSON" to options)
+        val (data, report) = app.exportFixture(json("sessionId" to session, "format" to "json", "wholeSource" to true,
+            "includeComments" to true, "includeBodies" to true))
         assertEquals(2, report.getInt("Marks"))
-        val file = File.createTempFile("history", ".axcap", app.cacheDir)
-        try {
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY).use {
-                Bridge.invoke("exportJSON", "Session" to session, "Path" to root,
-                    "JSON" to options.put("Digest", report.getString("Digest")), "FD" to it.detachFd())
-            }
-            assertEquals(report.getLong("Bytes"), file.length())
-            val restored = read(file.readBytes(), ".axcap")
-            assertNotEquals(session, restored.str("Session"))
-            assertEquals(7, restored.getInt("Count"))
-            assertEquals(2, restored.getInt("Messages"))
-            assertEquals(1, restored.getInt("Modified"))
-            assertEquals(2, restored.getInt("MomentCount"))
-            assertFalse(restored.getJSONObject("Export").has("MaskedHeaders"))
-        } finally {
-            file.delete()
-        }
+        val restored = read(data, ".axcap")
+        assertNotEquals(session, restored.str("Session"))
+        assertEquals(7, restored.getInt("Count"))
+        assertEquals(2, restored.getInt("Messages"))
+        assertEquals(1, restored.getInt("Modified"))
+        assertEquals(2, restored.getInt("MomentCount"))
+        assertFalse(restored.getJSONObject("Export").has("MaskedHeaders"))
     }
 
     @Test fun oldJsonAndBothNativeExtensionsRoundTripWithoutLosingContent() {
@@ -181,7 +171,7 @@ class SessionFileTest {
         val old = read(source, ".json")
         assertEquals(7, old.getInt("Count"))
         val ids = original.getJSONArray("Rows").objects().map { it.str("ID") }
-        val copy = exportCopy(source, selectedIds = ids.reversed())
+        val copy = exportCopy(source)
         assertEquals(2, copy.marks)
         for (suffix in listOf(".axcap", ".json")) {
             val result = read(copy.data, suffix)

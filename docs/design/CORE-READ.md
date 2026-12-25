@@ -2,7 +2,7 @@
 
 [重构总方案](CORE-REFACTOR.md) · [验收矩阵](CORE-VALIDATION.md) · [性能基线](CORE-PERFORMANCE.md)
 
-2026-12-23，基于 `f971719`。本次覆盖阶段 0 的离线行为基线和阶段 1 的进程内读路径。Android 可通过 [CoreReader](../../app/src/main/java/dev/axiomcap/CoreReader.kt) 调用 Go。现有工作区仍由 `CapApp.refresh` 增量更新，继续保留本机打开会话、查看完整报文和编辑的入口。
+2026-12-23，基于 `f971719`。本次覆盖阶段 0 的离线行为基线和阶段 1 的进程内读路径。Android 插桩测试通过 [CoreReader](../../app/src/androidTest/java/dev/axiomcap/CoreReader.kt) 调用 Go。现有工作区仍由 `CapApp.refresh` 增量更新，继续保留本机打开会话、查看完整报文和编辑的入口。
 
 **阶段 2A 更新**　[统一查询](CORE-QUERY.md)扩展了 `records_list.filter`、`capabilities.queryFields` 和覆盖信息。原有调用方式继续有效。
 
@@ -10,7 +10,7 @@
 
 ## 从商城找一条 503
 
-以下代码运行在 Android 应用的协程中。`sessionId` 取自已导入的商城会话。示例适用于 6 条记录全部留在工作集的情况。
+以下代码运行在 Android 插桩测试的协程中。`sessionId` 取自已导入的商城会话。示例适用于 6 条记录全部留在工作集的情况。
 
 ```kotlin
 val reader = app.recordings.core

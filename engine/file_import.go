@@ -12,51 +12,101 @@ import (
 	"unicode/utf8"
 )
 
-// The picker may return a pipe or a document whose contents change between
-// preview and confirmation. Read the selected document afresh on each call.
 type importConfirmation struct {
 	Digest    string
 	Evictions int
 }
 
 type importReport struct {
-	EvictedSessions []string `json:",omitempty"`
 	importConfirmation
-	Session                                          string
-	Bytes, Count, Partial, Hosts, Failures, Comments int
+	EvictedSessions                                           []string `json:",omitempty"`
+	Session                                                   string
+	Bytes, Count, Partial, Hosts, Failures, Comments, Skipped int
+	HTTP, Messages, Modified, MomentCount                     int
+	Export                                                    *jsonSharing `json:",omitempty"`
+	Method, Host, Note                                        string       `json:",omitempty"`
+	record                                                    string       // A plain HTTP sample has exactly one record.
+}
+
+func (r importReport) preview(format string) mutationPreview {
+	return mutationPreview{Format: format, Bytes: r.Bytes, Partial: r.Partial, Skipped: r.Skipped, Evictions: r.Evictions}
 }
 
 func fileDigest(data []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func readImportBytes(cmd command, format string, limit int) ([]byte, error) {
-	data := cmd.Data
-	if cmd.FD > 0 {
-		file := os.NewFile(uintptr(cmd.FD), format)
-		defer file.Close()
+type importFile struct {
+	format, digest string
+	data           []byte
+}
+
+// Read the document afresh for each preview or confirmation. A picker may
+// return a pipe. Always close the detached descriptor, even on a retry.
+func readImportFile(format string, data []byte, fd int) (importFile, error) {
+	var f *os.File
+	if fd > 0 {
+		f = os.NewFile(uintptr(fd), "input")
+		defer f.Close()
+	}
+	var limit int
+	switch format {
+	case "http", "https":
+		limit = 1 << 20
+	case "har":
+		limit = harLimit
+	case "json":
+		limit = sessionFileLimit
+	default:
+		return importFile{}, errReadInvalid
+	}
+	if f != nil {
 		var err error
-		data, err = io.ReadAll(io.LimitReader(file, int64(limit)+1))
+		data, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
 		if err != nil {
-			return nil, fmt.Errorf("无法读取 %s 文件", format)
+			return importFile{}, errors.New("无法读取导入文件")
 		}
 	}
 	if len(data) == 0 || len(data) > limit {
-		return nil, fmt.Errorf("%s 文件不能为空或超过 %d MiB", format, limit>>20)
+		return importFile{}, fmt.Errorf("导入文件不能为空或超过 %d MiB", limit>>20)
 	}
-	return data, nil
+	return importFile{format, fileDigest(data), data}, nil
 }
 
-func (r *importReport) readFile(cmd command, format string, limit int) ([]byte, error) {
-	data, err := readImportBytes(cmd, format, limit)
-	if err != nil {
-		return nil, err
+// A nil confirmation only computes the impact. Local and remote commits
+// reparse the input and verify the exact set of evictions before publishing.
+func (e *Engine) importSession(root string, file importFile, expected *importConfirmation, peer *remotePeer) (importReport, error) {
+	r := importReport{Bytes: len(file.data), importConfirmation: importConfirmation{Digest: file.digest}}
+	var a archiveData
+	var err error
+	switch file.format {
+	case "har", "json":
+		if !utf8.Valid(file.data) {
+			return r, errors.New("请选择 UTF-8 编码的文件")
+		}
+		data := bytes.TrimPrefix(file.data, []byte{0xef, 0xbb, 0xbf})
+		if file.format == "har" {
+			a, err = r.parseHAR(data)
+		} else {
+			a, err = r.parseJSON(data)
+		}
+	case "http", "https":
+		x, parseErr := e.parseHTTP(file.data, file.format)
+		if parseErr != nil {
+			return r, parseErr
+		}
+		r.Method, r.Host, r.Note, r.record = x.Method, x.Host, x.Note, x.ID
+		if x.incomplete() {
+			r.Partial = 1
+		}
+		a.Rows = []Exchange{x}
+	default:
+		return r, errReadInvalid
 	}
-	if !utf8.Valid(data) {
-		return nil, fmt.Errorf("请选择 UTF-8 编码的 %s 文件", format)
+	if err == nil {
+		err = e.applyImport(root, &r, a.Rows, a.Moments, expected, peer)
 	}
-	r.Digest, r.Bytes = fileDigest(data), len(data)
-	return bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), nil
+	return r, err
 }
 
 type evictionPlan struct {
@@ -101,8 +151,7 @@ func (e *Engine) evictionsLocked(extraRows, extraBytes int, peer *remotePeer) (e
 	return evictionPlan{}, errReadBusy
 }
 
-// Both importers prepare fresh offline rows before entering the lock.
-func (e *Engine) applyImport(root string, r *importReport, rows []Exchange, marks []moment, write bool, expected importConfirmation, peer *remotePeer) error {
+func (e *Engine) applyImport(root string, r *importReport, rows []Exchange, marks []moment, expected *importConfirmation, peer *remotePeer) error {
 	weight := 0
 	for i := range rows {
 		weight += rows[i].weight()
@@ -126,12 +175,12 @@ func (e *Engine) applyImport(root string, r *importReport, rows []Exchange, mark
 		if impact.count != 0 {
 			r.Digest = fileDigest([]byte(r.Digest + impact.digest))
 		}
-		if write && expected != r.importConfirmation {
+		if expected != nil && *expected != r.importConfirmation {
 			return errReadRevision
 		}
 		return nil
 	}
-	if !write {
+	if expected == nil {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		return validate()

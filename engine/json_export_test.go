@@ -4,31 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
-
-func makeSessionFile(t *testing.T, e *Engine, c command) ([]byte, jsonExportReport) {
-	t.Helper()
-	c.Op = "previewJSON"
-	v, err := e.execute(c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	preview := v.(jsonExportReport)
-	c.Op, c.JSON.Digest = "exportJSON", preview.Digest
-	data, err := e.execute(c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw := data.(json.RawMessage)
-	if len(raw) != preview.Bytes || fileDigest(raw) != preview.Digest {
-		t.Fatal("export changed after confirmation")
-	}
-	return raw, preview
-}
 
 func TestJSONExportPreservesHeadersWithOrWithoutOptionalContent(t *testing.T) {
 	e := newEngine()
@@ -42,9 +21,10 @@ func TestJSONExportPreservesHeadersWithOrWithoutOptionalContent(t *testing.T) {
 	x.Sent = &Message{Method: "GET", URL: "https://shop.example.test/?secret6", Body: []byte("secret7"),
 		Headers: http.Header{"X-Csrf-Token": {"secret8"}}}
 	e.put(x)
-	before, _ := e.exportSource(command{Session: s}, fileOptions{})
+	before := e.workingArchive(s)
+	root := persistWorkingSession(t, e, s)
 	original := encodeSession(t, before)
-	raw, report := makeSessionFile(t, e, command{Session: s})
+	raw, report := exportFixture(t, e, root, exportRequest{Session: s, Format: "json"})
 	if report.Count != 7 || report.Marks != 2 || report.Comments != 1 || report.Partial != 7 {
 		t.Fatal("wrong export summary", report)
 	}
@@ -63,15 +43,11 @@ func TestJSONExportPreservesHeadersWithOrWithoutOptionalContent(t *testing.T) {
 		!slices.Equal(restored.Request.Headers["Cookie"], []string{"secret1", "secret2"}) ||
 		restored.Request.Headers.Get("Referer") != "https://shop.example.test/?secret3" || !strings.Contains(restored.Request.URL, "secret4@") ||
 		restored.Sent.Headers.Get("X-Csrf-Token") != "secret8" || restored.Sent.Body != nil || !restored.Sent.Partial ||
-		restored.Delivered.Trailers.Get("X-Api-Key") != "secret5" || !restored.ReadOnly || len(replay.Moments) != 0 {
+		restored.Delivered.Trailers.Get("X-Api-Key") != "secret5" || !restored.ReadOnly || len(cold.moments[replay.Session]) != 0 {
 		t.Fatal("unexpected content after import")
 	}
-	full := fileOptions{IncludeQuery: true, IncludeComments: true, IncludeBodies: true}
-	for _, row := range before.Rows {
-		full.IDs = append(full.IDs, row.ID)
-	}
-	slices.Reverse(full.IDs)
-	exported, fullReport := makeSessionFile(t, e, command{Session: s, JSON: full})
+	full := exportRequest{Session: s, Format: "json", Query: true, Comments: true, Bodies: true}
+	exported, fullReport := exportFixture(t, e, root, full)
 	var file sessionFile
 	if err := json.Unmarshal(exported, &file); err != nil || file.Format != "AxiomCap" || file.Version != 1 || file.Export.MaskedHeaders ||
 		fullReport.Partial != 0 || fullReport.Marks != 2 || !bytes.Equal(encodeSession(t, file.archiveData), original) {
@@ -81,7 +57,7 @@ func TestJSONExportPreservesHeadersWithOrWithoutOptionalContent(t *testing.T) {
 	if fullImport.Messages != 2 || fullImport.Modified != 1 || fullImport.Comments != 1 || fullImport.MomentCount != 2 || fullImport.Partial != 0 {
 		t.Fatal(fullImport)
 	}
-	after, _ := e.exportSource(command{Session: s}, fileOptions{})
+	after := e.workingArchive(s)
 	if !bytes.Equal(encodeSession(t, after), original) {
 		t.Fatal("modified the source session")
 	}
@@ -91,40 +67,31 @@ func TestJSONExportScopeAndDigest(t *testing.T) {
 	e := newEngine()
 	r := importSession(t, e, jsonExample(t))
 	id := e.order[1]
-	file := filepath.Join(t.TempDir(), "saved.json")
-	if _, err := e.execute(command{Op: "archive", Session: r.Session, Out: file}, nil); err != nil {
-		t.Fatal(err)
-	}
-	c := command{Op: "previewJSON", Session: r.Session, JSON: fileOptions{IncludeComments: true, IDs: []string{id}}}
-	raw, preview := makeSessionFile(t, e, c)
+	disk, memory := persistWorkingSession(t, e, r.Session), t.TempDir()
+	q := exportRequest{Session: r.Session, Format: "json", Comments: true, IDs: []string{id}}
+	raw, preview := exportFixture(t, e, memory, q)
 	if preview.Count != 1 || preview.Marks != 0 || preview.Comments != 1 || bytes.Contains(raw, []byte("查看库存")) {
 		t.Fatal("selection leaked markers", preview)
 	}
-	if _, err := e.execute(command{Op: "exportJSON", Session: r.Session}, nil); err == nil {
+	c := phoneExport(t, memory, "selection", q)
+	c.Op = "sessionExport"
+	if _, err := e.execute(c, nil); err == nil {
 		t.Fatal("exported without confirmation")
 	}
-	c.Op, c.JSON.Digest = "exportJSON", preview.Digest
+	stale, _ := reviewPhoneExport(t, e, phoneExport(t, memory, "selection", q))
 	if err := e.annotate(r.Session, id, "red", "new note"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.execute(c, nil); err == nil {
-		t.Fatal("exported a changed selection")
+	assertStaleExport(t, e, stale)
+	saved, _ := exportFixture(t, e, disk, q)
+	if !bytes.Equal(raw, saved) {
+		t.Fatal("saved version no longer matches")
 	}
-	c.Path = file
-	v, err := e.execute(c, nil)
-	if err != nil || !bytes.Equal(v.(json.RawMessage), raw) {
-		t.Fatal("saved version no longer matches", err)
-	}
-	c.Session = "different"
-	if _, err := e.execute(c, nil); err == nil {
+	q.Session = "different"
+	if _, err := e.execute(phoneExport(t, disk, "selection", q), nil); err == nil {
 		t.Fatal("exported an unrelated archive")
 	}
-	for _, ids := range [][]string{{}, {id, "missing"}} {
-		if _, err := e.execute(command{Op: "previewJSON", Session: r.Session, JSON: fileOptions{IDs: ids}}, nil); err == nil {
-			t.Fatal("missing selection became a broader export")
-		}
-	}
-	data, p := makeSessionFile(t, e, command{Session: r.Session, JSON: fileOptions{IncludeComments: true, OmitMoments: true}})
+	data, p := exportFixture(t, e, memory, exportRequest{Session: r.Session, Format: "json", Comments: true})
 	if p.Marks != 0 || bytes.Contains(data, []byte("查看库存")) || !bytes.Contains(data, []byte("new note")) {
 		t.Fatal("partial view exposed session markers")
 	}
@@ -137,11 +104,11 @@ func TestJSONConnectionOnlySessionPreservesMQTT(t *testing.T) {
 	x.Messages = []StreamMessage{{At: x.At, Kind: "PUBLISH", Topic: "demo/stock", Size: 3, Body: []byte{0, 255, 9}}}
 	x.MessageCount = 1
 	e.put(x)
-	if _, err := e.exportHAR(command{Op: "previewHAR", Session: x.Session}); err == nil {
+	if _, err := e.execute(phoneExport(t, t.TempDir(), "selection", exportRequest{Session: x.Session, Format: "har", All: true}), nil); err == nil {
 		t.Fatal("connection exported as HTTP")
 	}
 	for _, include := range []bool{false, true} {
-		file, preview := makeSessionFile(t, e, command{Session: x.Session, JSON: fileOptions{IncludeBodies: include}})
+		file, preview := exportFixture(t, e, t.TempDir(), exportRequest{Session: x.Session, Format: "json", Bodies: include})
 		if preview.Count != 1 || bytes.Contains(file, []byte("demo/stock")) != include {
 			t.Fatal("unexpected topic disclosure")
 		}

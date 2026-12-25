@@ -58,11 +58,14 @@ class AnalysisDeviceTest {
         }
         val examples = analysisExamples()
         val schema = json("Name" to "inventory.proto", "Data" to asset("inventory.proto"))
-        Bridge.invoke("protoSchema", "Action" to "import", "Path" to directory.path, "Files" to JSONArray().put(schema))
-        val rpc = Bridge.invoke("import", "Action" to "https", "Path" to app.recordings.root,
-            "Data" to asset("netlab-grpc-web.http"))
-        sessions += rpc.getString("Session")
-        val row = Bridge.invoke("detail", "ID" to rpc.getString("ID"))
+        val catalog = Bridge.invoke("protoSchema", "Path" to directory.path, "Action" to "list")
+        val args = arrayOf("Action" to "import", "Path" to directory.path,
+            "Files" to JSONArray().put(schema), "ExpectedRevision" to catalog.getString("Revision"))
+        val review = Bridge.invoke("schemaChangePreview", *args)
+        Bridge.invoke("schemaChange", *args, "Token" to review.getString("operationId"))
+        val rpc = importFixture(app.recordings.root, "https", asset("netlab-grpc-web.http"))
+        sessions += rpc.getString("sessionId")
+        val row = Bridge.invoke("detail", "ID" to rpc.getString("recordId"))
         val expected = examples.getJSONObject("proto")
         // Android's original detail -> frame picker -> explicit type path.
         val frames = Bridge.invoke("preview", "Edit" to row.getJSONObject("Response")).getJSONArray("Frames")
@@ -75,7 +78,7 @@ class AnalysisDeviceTest {
             check(view.getJSONArray("Fields").getJSONObject(9).str("Value") == expected.getJSONArray("response").getString(i))
         }
         val port = startTestRemote(app, out = directory.path)
-        return json("shop" to shop, "rpc" to rpc.getString("Session"), "port" to port)
+        return json("shop" to shop, "rpc" to rpc.getString("sessionId"), "port" to port)
     }
 
     private fun approve(code: String) {
@@ -205,7 +208,7 @@ class AnalysisDeviceTest {
             if (desktop != null) withContext(Dispatchers.Main) { app.remote.stop() }
             Bridge.invoke("remoteStop")
             installed.forEach { it.call("remove") }
-            sessions.forEach { Bridge.invoke("recordDelete", "Path" to app.recordings.root, "Session" to it) }
+            sessions.forEach { deleteFixture(app.recordings.root, it) }
             Bridge.invoke("protoSchema", "Path" to app.noBackupFilesDir.absolutePath, "Action" to "list")
             directory.deleteRecursively()
         }

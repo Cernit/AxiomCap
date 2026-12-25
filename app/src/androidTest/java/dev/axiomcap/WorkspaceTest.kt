@@ -363,7 +363,9 @@ class WorkspaceTest {
 
     @Test
     fun exportPreservesHeadersInAllVersionsWithoutChangingArchive() {
-        val row = json("ID" to "versions", "Session" to "test", "Protocol" to "HTTPS/2", "Partial" to true)
+        // Imported archives preserve a partial flag even when no individual body is truncated.
+        val row = json("ID" to "versions", "Session" to "test", "Protocol" to "HTTPS/2",
+            "Source" to JSON_SOURCE, "Partial" to true)
         listOf("Request", "Response", "Sent", "Delivered").forEach { version ->
             val headers =
                 json(
@@ -414,7 +416,7 @@ class WorkspaceTest {
                 assertFalse(app.shouldShowFloatingControls)
                 app.activated("debug", "floating2")
                 assertTrue(app.shouldShowFloatingControls)
-                app.shutdown()
+                app.capture.shutdown()
                 assertFalse(app.shouldShowFloatingControls)
                 assertTrue(prefs.getBoolean("floatingControls", false))
             }

@@ -584,10 +584,6 @@ func (e *Engine) lookup(id string) (Exchange, bool) {
 	x, ok := e.rows[id]
 	return x, ok
 }
-func (e *Engine) snapshot(rev int64) any {
-	return e.snapshotFor(rev, false)
-}
-
 func (e *Engine) snapshotFor(rev int64, android bool) any {
 	e.mu.Lock()
 	if android {

@@ -153,14 +153,14 @@ internal class FloatingControls(private val app: CapApp) {
         header.addView(heading, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 1f))
         header.addView(alert)
         val toggle = button("暂停抓包") {
-            if (app.toggleCapturePause()) {
+            if (app.capture.togglePause()) {
                 feedbackUntil = 0
                 refresh()
             } else feedback("切换失败")
         }
         fun divider() = View(context).apply { setBackgroundColor(0xff414245.toInt()) }
         controls.addView(button("打标记", accent) {
-            feedback(if (app.markMoment() != null) "已标记" else "标记失败")
+            feedback(if (app.capture.mark() != null) "已标记" else "标记失败")
         })
         controls.addView(divider(), dp(1), dp(18))
         controls.addView(toggle)

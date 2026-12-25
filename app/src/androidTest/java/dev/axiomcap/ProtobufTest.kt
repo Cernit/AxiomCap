@@ -5,7 +5,6 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
-import android.util.Base64
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -61,7 +60,7 @@ class ProtobufTest {
             "Content-Type: application/grpc-web+proto\r\nContent-Length: ${request.size}\r\n\r\n").toByteArray() +
             request + ("HTTP/2 200 OK\r\nContent-Type: application/grpc-web+proto\r\n" +
                 "Content-Length: ${response.size}\r\n\r\n").toByteArray() + response
-        val result = Bridge.invoke("import", "Action" to "https", "Data" to Base64.encodeToString(exchange, Base64.NO_WRAP))
+        val result = importFixture(app.recordings.root, "https", exchange.pluginData())
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val filter = IntentFilter(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -72,8 +71,8 @@ class ProtobufTest {
         try {
             runBlocking(Dispatchers.Main) {
                 app.refresh()
-                app.filterSession = result.str("Session")
-                app.selected = result.str("ID")
+                app.filterSession = result.str("sessionId")
+                app.selected = result.str("recordId")
             }
             label("7 PERMISSION_DENIED · 权限不足")
             label("permission denied")
@@ -114,7 +113,7 @@ class ProtobufTest {
             tap("选类型")
             label("自动匹配").performClick()
             label("demo.Query")
-            val row = Bridge.invoke("detail", "ID" to result.str("ID"))
+            val row = Bridge.invoke("detail", "ID" to result.str("recordId"))
             assertArrayEquals(request, row.getJSONObject("Request").body())
             assertArrayEquals(response, row.getJSONObject("Response").body())
         } finally {
@@ -130,7 +129,7 @@ class ProtobufTest {
                 ui.runOnIdle { library.update("select", original) }
                 ui.waitUntil(8000) { !library.busy }
             }
-            Bridge.invoke("delete", "Session" to result.str("Session"))
+            deleteFixture(app.recordings.root, result.str("sessionId"))
             runBlocking(Dispatchers.Main) { app.refresh() }
             proto.delete()
         }

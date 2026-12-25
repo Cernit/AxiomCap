@@ -113,7 +113,7 @@ class RootProxyTest {
                 }
             } finally {
                 proxy.close()
-                app.shutdown()
+                app.capture.shutdown()
             }
         }
     }
@@ -166,7 +166,7 @@ class RootProxyTest {
             exchange("after")
         } finally {
             proxy.close()
-            app.shutdown()
+            app.capture.shutdown()
             writer.close()
             reader.close()
         }
@@ -268,7 +268,7 @@ class RootProxyTest {
             assertTrue(traffic.optLong("Up") > 0 && traffic.optLong("Down") > 0)
         } finally {
             proxy.close()
-            app.shutdown()
+            app.capture.shutdown()
         }
     }
 
@@ -317,12 +317,12 @@ class RootProxyTest {
                 app.activated("debug", "root_fixture")
                 val actual = RootCoverage(TcpPath.REDIRECT, TcpPath.DIRECT, false, false)
                 assertEquals(actual, app.rootCoverage)
-                app.shutdown()
+                app.capture.shutdown()
                 assertNull(app.rootCoverage)
                 assertEquals(actual, app.rootCheckFor("debug")?.coverage)
             }
         } finally {
-            if (app.running) app.shutdown()
+            if (app.running) app.capture.shutdown()
             app.session = session
             app.configure(original)
         }

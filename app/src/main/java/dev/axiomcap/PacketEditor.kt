@@ -9,7 +9,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
-import java.util.UUID
 import kotlinx.coroutines.*
 
 private fun Json.headerLines(): Map<HeaderLine, String> = buildMap {
@@ -29,7 +28,6 @@ internal fun PacketEditor(
     cancel: () -> Unit,
     close: () -> Unit,
 ) {
-    val revision = rememberSaveable { app.workspace.revision("extensions") }
     val creating = initial.id.isEmpty()
     // Save explicit edits only. Never retain the sample or a preview in saved state.
     var script by rememberSaveable(stateSaver = scriptSaver) { mutableStateOf(initial) }
@@ -64,62 +62,28 @@ internal fun PacketEditor(
     var choosing by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf("") }
     var saving by rememberSaveable { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
     var output by remember { mutableStateOf<Json?>(null) }
     var source by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
+    val editor = rememberScriptEditor(app, initial, focus)
 
     fun edit(next: UserScript) {
-        if (busy) return
-        error = script.scopeError(next)
-        if (error.isEmpty()) script = next
+        if (editor.busy) return
+        editor.error = script.scopeError(next)
+        if (editor.error.isEmpty()) script = next
     }
     fun update(next: PacketEdits) {
         val updated = if (response) plugin.copy(response = next) else plugin.copy(request = next)
         edit(script.copy(plugin = updated))
     }
-    fun operate(job: suspend () -> Unit) {
-        if (busy) return
-        focus.clearFocus()
-        busy = true
-        error = ""
-        scope.launch {
-            try {
-                job()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = e.message ?: "未能处理改包"
-            } finally {
-                busy = false
-            }
-        }
-    }
-    fun preview() = operate {
+    fun preview() = editor.operate {
         val draft = script.normalized()
         output = withContext(Dispatchers.Default) {
             val part = draft.copy(response = response, source = edits.compile(stage).source, plugin = null)
             Bridge.invoke("testScript", "ID" to id, "Script" to part.toJson())
         }
     }
-    fun save() = operate {
-        val draft = script.normalized()
-        val next = withContext(Dispatchers.Default) {
-            val compiled = draft.copy(
-                id = initial.id.ifEmpty { UUID.randomUUID().toString() },
-                plugin = plugin.compile(),
-                response = plugin.response.changed,
-            )
-            compiled.stages().forEach { Bridge.invoke("checkScript", "Script" to it.toJson()) }
-            compiled.copy(enabled = initial.enabled && compiled == initial)
-        }
-        val entries = app.scripts
-        check(app.updateScripts(if (creating) entries + next else entries.map { if (it.id == next.id) next else it }, revision)) { app.message }
-        close()
-        app.message = if (next.enabled) "已保存改包" else "已保存到「规则 → 改写」，启用后生效"
-    }
+    fun save() = editor.save(script, close)
     fun back() {
         if (script == initial) cancel() else confirm = "discard"
     }
@@ -127,7 +91,7 @@ internal fun PacketEditor(
     fun bodyEditor(modifier: Modifier) {
         CodeBox(body.orEmpty(), modifier, original = original, scrollEditor = true, acceptEdit = {
             if (it.toByteArray().size <= 64 * 1024) true else {
-                error = "正文超过 64 KiB，保留上一次输入"
+                editor.error = "正文超过 64 KiB，保留上一次输入"
                 false
             }
         }) { update(edits.copy(body = it.takeUnless { text -> text == original })) }
@@ -139,7 +103,7 @@ internal fun PacketEditor(
         }
         Page("编辑正文", ::finish, action = { Link("完成", click = ::finish) }) {
             bodyEditor(Modifier.weight(1f).padding(vertical = 8.dp))
-            if (error.isNotEmpty()) Note(error, true)
+            if (editor.error.isNotEmpty()) Note(editor.error, true)
         }
         return
     }
@@ -157,7 +121,7 @@ internal fun PacketEditor(
                 script = draft.copy(name = script.name)
             }
             sampleId = selected
-            error = ""
+            editor.error = ""
         }
     }
     when (confirm) {
@@ -166,15 +130,12 @@ internal fun PacketEditor(
             choosing = true
         }
         "delete" -> Confirm("删除改包？", "将停用并删除「${initial.name}」，已保存的抓包记录保持不变。", "删除", { confirm = "" }) {
-            operate {
-                check(app.updateScripts(app.scripts.filterNot { it.id == initial.id }, revision)) { app.message }
-                close()
-            }
+            editor.delete(close)
         }
     }
-    if (saving) Sheet("保存快速改包", { if (!busy) saving = false }, footer = {
-        if (error.isNotEmpty()) Note(error, true)
-        Footer("确认保存", enabled = !busy && !app.busy, click = ::save)
+    if (saving) Sheet("保存快速改包", { if (!editor.busy) saving = false }, footer = {
+        if (editor.error.isNotEmpty()) Note(editor.error, true)
+        Footer("确认保存", enabled = !editor.busy && !app.busy, click = ::save)
     }) {
         Label(plugin.summary, Modifier.gutter(), color = Active, bold = true)
         Gap(12)
@@ -193,35 +154,35 @@ internal fun PacketEditor(
     }
     val keyboard = WindowInsets.isImeVisible
     Page("快速改包", ::back, action = {
-        if (edits.changed) Link("查看脚本") { operate {
+        if (edits.changed) Link("查看脚本") { editor.operate {
             source = withContext(Dispatchers.Default) { edits.compile(stage).source }
         } }
         if (!creating) Link("删除", Danger) { confirm = "delete" }
     }, footer = {
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (error.isNotEmpty() && !saving) Note(error, true)
+        if (editor.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (editor.error.isNotEmpty() && !saving) Note(editor.error, true)
         if (plugin.changed && !keyboard) Label(plugin.summary, Modifier.gutter().padding(vertical = 6.dp), 13, Active)
         FooterRow {
-            Act("离线试跑", Modifier.weight(1f), Style.Alt, !busy && edits.changed && message != null,
+            Act("离线试跑", Modifier.weight(1f), Style.Alt, !editor.busy && edits.changed && message != null,
                 size = 15, click = ::preview)
-            Act("保存改包", Modifier.weight(1f), enabled = !busy && plugin.changed, size = 15) {
+            Act("保存改包", Modifier.weight(1f), enabled = !editor.busy && plugin.changed, size = 15) {
                 focus.clearFocus()
-                error = ""
+                editor.error = ""
                 saving = true
             }
         }
     }) {
         if (!keyboard) InfoRow("原始报文", sampleName, mono = true) {
-            if (!busy) {
+            if (!editor.busy) {
                 focus.clearFocus()
                 if (creating && plugin.changed) confirm = "sample" else choosing = true
             }
         }
         Tabs(listOf("请求", "响应"), if (response) 1 else 0) {
-            if (!busy) {
+            if (!editor.busy) {
                 focus.clearFocus()
                 response = it == 1
-                error = ""
+                editor.error = ""
             }
         }
         when {
@@ -234,7 +195,7 @@ internal fun PacketEditor(
         if (message != null || edits.changed) key(id, stage) {
             PacketFields(
                 message, edits, if (response) responseScroll else requestScroll,
-                { error = it }, ::update,
+                { editor.error = it }, ::update,
             ) {
                 if (body != null || message != null) {
                     Section("正文", if (edits.body != null) "已修改" else "") {

@@ -4,7 +4,6 @@ import android.net.InetAddresses
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -20,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 private enum class ScriptAction { QUICK, TRY }
+private enum class DetailSheet { ANNOTATION, SCOPE, EXPORT, BREAKPOINT }
 
 fun statusText(code: Int): String {
     val reason =
@@ -256,14 +256,11 @@ private fun RecordDetail(
     var pending by remember { mutableStateOf<Json?>(null) }
     var issue by remember { mutableStateOf("") }
     var replay by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
-    var annotating by remember { mutableStateOf(false) }
-    var scopeEditor by remember { mutableStateOf(false) }
+    val menu = remember { OverflowMenu() }
+    var sheet by remember { mutableStateOf<DetailSheet?>(null) }
     var passthrough by remember { mutableStateOf<String?>(null) }
     var pluginView by rememberSaveable { mutableStateOf(false) }
     var inspecting by remember { mutableIntStateOf(-1) }
-    var exporting by remember { mutableStateOf(false) }
-    var breakpoint by remember { mutableStateOf(false) }
     var scripts by rememberSaveable { mutableStateOf<ScriptAction?>(null) }
     var full by remember { mutableIntStateOf(-1) }
     var savedBody by remember { mutableStateOf<SavedBody?>(null) }
@@ -334,21 +331,22 @@ private fun RecordDetail(
     val shownRequest = x.viewedMessage(response = false, actual = showSent)
     val shownResponse = x.viewedMessage(response = true, actual = showDelivered)
     passthrough?.let { host -> ConfirmPassthrough(app, host) { passthrough = null } }
-    if (annotating) AnnotationSheet(app, x) { annotating = false }
-    if (exporting) RecordExportSheet(app, x.str("Session"), listOf(x)) { exporting = false }
-    if (breakpoint) Sheet("设置断点", { breakpoint = false }) {
-        Note("只暂停后续匹配的请求或响应。保存前可以修改匹配范围。")
-        Setting("请求断点", Glyph.CirclePause, "发送前暂停", tone = Tone.ORANGE) {
-            breakpoint = false
-            create(x.draft("request", app.number(x)))
-        }
-        Setting("响应断点", Glyph.CirclePause, "交付前暂停", tone = Tone.ORANGE) {
-            breakpoint = false
-            create(x.draft("response", app.number(x)))
-        }
+    fun dismiss() { sheet = null }
+    fun addBreakpoint(action: String) {
+        dismiss()
+        create(x.draft(action, app.number(x)))
     }
-    if (scopeEditor) ScopeEditor(app, { scopeEditor = false }, initial = x.str("Origin"),
-        path = x.str("Path").substringBefore('?'))
+    when (sheet) {
+        DetailSheet.ANNOTATION -> AnnotationSheet(app, x, ::dismiss)
+        DetailSheet.EXPORT -> RecordExportSheet(app, x.str("Session"), listOf(x), close = ::dismiss)
+        DetailSheet.SCOPE -> ScopeEditor(app, ::dismiss, initial = x.str("Origin"), path = x.str("Path").substringBefore('?'))
+        DetailSheet.BREAKPOINT -> Sheet("设置断点", ::dismiss) {
+            Note("只暂停后续匹配的请求或响应。保存前可以修改匹配范围。")
+            Setting("请求断点", Glyph.CirclePause, "发送前暂停", tone = Tone.ORANGE) { addBreakpoint("request") }
+            Setting("响应断点", Glyph.CirclePause, "交付前暂停", tone = Tone.ORANGE) { addBreakpoint("response") }
+        }
+        null -> Unit
+    }
     if (inspecting >= 0 && shownRequest != null) {
         InspectorPage(shownRequest, shownResponse, decode, inspecting) { inspecting = -1 }
         return
@@ -427,90 +425,73 @@ private fun RecordDetail(
         )
         return
     }
+    val editable = !readOnly && !socket
+    fun editScript(action: ScriptAction) {
+        selectedTab.intValue = tab
+        scripts = action
+    }
+    fun leave() {
+        if (connection) connection = false else back()
+    }
     PreviewPage(
         app,
         if (http) "请求详情" else "连接详情",
-        if (connection) {
-            { connection = false }
-        } else ::back,
+        ::leave,
         // A detail reloaded after rotation must not intercept Back from the picker above it.
         backEnabled = !covered,
         bookmark = {
             TinyButton(if (x.annotated()) Glyph.BookmarkCheck else Glyph.Bookmark, "标记与备注",
-                if (x.annotated()) Active else Ink, box = 40, size = 20) { annotating = true }
+                if (x.annotated()) Active else Ink, box = 40, size = 20) { sheet = DetailSheet.ANNOTATION }
         },
         action = {
-            Box {
-                TinyButton(Glyph.EllipsisVertical, "更多操作", box = 40) { menu = true }
-                DropdownMenu(menu, { menu = false }) {
-                    val live = !readOnly && app.debug && x.str("Session") == app.session
-                    OverflowItem("标记与备注", Glyph.Bookmark) { menu = false; annotating = true }
-                    if (http) {
-                        OverflowItem("参数检查器", Glyph.Braces) { menu = false; inspecting = 0 }
-                        OverflowItem("与其他记录对比", Glyph.Columns2) { menu = false; openComparison(x, null) }
-                        if (request.str("URL").isNotBlank() && !socket) {
-                            if (!imported && !observed) OverflowItem("快速改包", Glyph.SquarePen) {
-                                menu = false
-                                selectedTab.intValue = tab
-                                scripts = ScriptAction.QUICK
-                            }
-                            OverflowItem("用脚本试跑", Glyph.Code) {
-                                menu = false
-                                selectedTab.intValue = tab
-                                scripts = ScriptAction.TRY
-                            }
-                        }
+            menu.Button {
+                val live = !readOnly && app.debug && x.str("Session") == app.session
+                Item("标记与备注", Glyph.Bookmark) { sheet = DetailSheet.ANNOTATION }
+                if (http) {
+                    Item("参数检查器", Glyph.Braces) { inspecting = 0 }
+                    Item("与其他记录对比", Glyph.Columns2) { openComparison(x, null) }
+                    if (request.str("URL").isNotBlank() && !socket) {
+                        if (!imported && !observed) Item("快速改包", Glyph.SquarePen) { editScript(ScriptAction.QUICK) }
+                        Item("用脚本试跑", Glyph.Code) { editScript(ScriptAction.TRY) }
                     }
-                    if (http && x.str("Origin").isNotEmpty())
-                        OverflowItem("添加到目标范围", Glyph.Scan) { menu = false; scopeEditor = true }
-                    if (x.str("Host").isNotEmpty())
-                        OverflowItem("筛选同域名记录", Glyph.ListFilter) {
-                            menu = false
-                            showRecords(x.str("Session"), RecordFilter(host = x.str("Host"), exactHost = true))
-                            back()
-                        }
-                    x.passthroughHost(app.httpsPolicy)?.let { host ->
-                        OverflowItem("透传此域名", Glyph.LockKeyhole) { menu = false; passthrough = host }
-                    }
-                    OverflowItem("导出记录", Glyph.Share) { menu = false; exporting = true }
-                    if (http && offline && canReplay)
-                        OverflowItem("重放完整请求副本", Glyph.Repeat2) { menu = false; replay = true }
-                    if (!readOnly && !socket) OverflowItem(
-                        if (live) "创建拦截规则" else "复制规则到日常防护",
-                        if (live) Glyph.ShieldBan else Glyph.ShieldPlus,
-                    ) {
-                        menu = false
-                        val draft = x.draft("block", app.number(x))
-                        if (draft.str("App").isBlank()) draft.put("UnknownApp", true)
-                        create(if (live) draft.put("CaptureSession", app.session) else draft.guardCopy(""))
-                    }
-                    if (http && !readOnly && !socket) {
-                        OverflowItem("请求断点", Glyph.ArrowUp) {
-                            menu = false
-                            create(x.draft("request", app.number(x)))
-                        }
-                        OverflowItem("响应断点", Glyph.ArrowDown) {
-                            menu = false
-                            create(x.draft("response", app.number(x)))
-                        }
-                    }
-                    if (x.str("Parent") != "")
-                        OverflowItem("重放对比", Glyph.Compare) { menu = false; compare = true }
-                    if (x.modified())
-                        OverflowItem("处理结果", Glyph.CheckCheck) { menu = false; result = true }
                 }
+                if (http && x.str("Origin").isNotEmpty())
+                    Item("添加到目标范围", Glyph.Scan) { sheet = DetailSheet.SCOPE }
+                if (x.str("Host").isNotEmpty())
+                    Item("筛选同域名记录", Glyph.ListFilter) {
+                        showRecords(x.str("Session"), RecordFilter(host = x.str("Host"), exactHost = true))
+                        back()
+                    }
+                x.passthroughHost(app.httpsPolicy)?.let { host ->
+                    Item("透传此域名", Glyph.LockKeyhole) { passthrough = host }
+                }
+                Item("导出记录", Glyph.Share) { sheet = DetailSheet.EXPORT }
+                if (http && offline && canReplay)
+                    Item("重放完整请求副本", Glyph.Repeat2) { replay = true }
+                if (editable) Item(
+                    if (live) "创建拦截规则" else "复制规则到日常防护",
+                    if (live) Glyph.ShieldBan else Glyph.ShieldPlus,
+                ) {
+                    val draft = x.draft("block", app.number(x))
+                    if (draft.str("App").isBlank()) draft.put("UnknownApp", true)
+                    create(if (live) draft.put("CaptureSession", app.session) else draft.guardCopy(""))
+                }
+                if (http && editable) {
+                    Item("请求断点", Glyph.ArrowUp) { addBreakpoint("request") }
+                    Item("响应断点", Glyph.ArrowDown) { addBreakpoint("response") }
+                }
+                if (x.str("Parent") != "")
+                    Item("重放对比", Glyph.Compare) { compare = true }
+                if (x.modified())
+                    Item("处理结果", Glyph.CheckCheck) { result = true }
             }
         },
         footer = {
             if (!http) {
-                if (x.canSuggestCertificate()) Footer("HTTPS 解析",
-                    if (connection) "返回详情" else "返回列表",
-                    { if (connection) connection = false else back() }, click = openCertificate)
-                else Footer(if (connection) "返回详情" else "返回列表") {
-                    if (connection) connection = false else back()
-                }
+                val label = if (connection) "返回详情" else "返回列表"
+                if (x.canSuggestCertificate()) Footer("HTTPS 解析", label, ::leave, click = openCertificate)
+                else Footer(label, click = ::leave)
             } else {
-                val editable = !readOnly && !socket
                 if (!editable) Label(
                     when {
                         imported -> "导入记录只读，不支持重放或断点"
@@ -524,10 +505,9 @@ private fun RecordDetail(
                 Dock {
                     DockAction("对比", Glyph.Columns2, Modifier.weight(1f)) { openComparison(x, null) }
                     if (editable) {
-                        DockAction("断点", Glyph.CirclePause, Modifier.weight(1f)) { breakpoint = true }
+                        DockAction("断点", Glyph.CirclePause, Modifier.weight(1f)) { sheet = DetailSheet.BREAKPOINT }
                         DockAction("改包", Glyph.SquarePen, Modifier.weight(1f), enabled = request.str("URL").isNotBlank()) {
-                            selectedTab.intValue = tab
-                            scripts = ScriptAction.QUICK
+                            editScript(ScriptAction.QUICK)
                         }
                     } else DockAction("编解码", Glyph.Binary, Modifier.weight(1f)) {
                         val source = if (tab == 1) shownRequest else shownResponse ?: shownRequest
@@ -535,7 +515,7 @@ private fun RecordDetail(
                     }
                     if (canReplay && !offline)
                         Act("独立重放", Modifier.weight(1.55f), icon = Glyph.Repeat2, height = 42, size = 14) { replay = true }
-                    else Act("导出", Modifier.weight(1.15f), icon = Glyph.Share, height = 42, size = 14) { exporting = true }
+                    else Act("导出", Modifier.weight(1.15f), icon = Glyph.Share, height = 42, size = 14) { sheet = DetailSheet.EXPORT }
                 }
             }
         },
@@ -556,7 +536,7 @@ private fun RecordDetail(
                     InfoRow("插件分析", inspectors.singleOrNull()?.title ?: "${inspectors.size} 项", icon = Glyph.Package) {
                         pluginView = true
                     }
-                if (x.annotated()) AnnotationSummary(x) { annotating = true }
+                if (x.annotated()) AnnotationSummary(x) { sheet = DetailSheet.ANNOTATION }
                 if (!http) {
                     DividerLine(false)
                     Connection(app, x, create, hit?.messageIndex ?: messageIndex, decode, openMessage)
@@ -577,7 +557,7 @@ private fun RecordDetail(
                         tab == 0 -> {
                             Overview(app, x, create) { connection = true }
                             related()
-                            InfoRow("标记与备注", if (x.annotated()) "已标记" else "", icon = Glyph.Bookmark) { annotating = true }
+                            InfoRow("标记与备注", if (x.annotated()) "已标记" else "", icon = Glyph.Bookmark) { sheet = DetailSheet.ANNOTATION }
                         }
                         tab == tabs.lastIndex -> RequestTiming(x)
                         socket && tab == 3 -> StreamMessages(x, hit?.messageIndex ?: messageIndex, decode, openMessage)
@@ -609,7 +589,7 @@ private fun RecordDetail(
                             }
                         }
                     }
-                    if (!imported && !socket && !x.optBoolean("CanReplay")) {
+                    if (!imported && !socket && !canReplay) {
                         if (x.optJSONArray("ScriptRuns")?.objects()?.any { it.str("Action") == "responders" } == true)
                             Note("本地应答不提供独立重放，以免误发到上游。")
                         else Note(when (x.str("ReplayUnavailable")) {
@@ -810,174 +790,6 @@ fun Metrics(vararg items: Pair<String, String>) {
             }
         }
     }
-}
-
-@Composable
-internal fun MessageContent(
-    x: Json,
-    m: Json,
-    response: Boolean,
-    hit: TextHit?,
-    inspect: () -> Unit,
-    decode: (ByteArray) -> Unit,
-    local: Boolean = false,
-    display: BodyDisplay,
-    related: @Composable () -> Unit = {},
-    bodyActions: @Composable () -> Unit = {},
-    full: (Int) -> Unit,
-) {
-    val target = (if (response) x.optJSONObject("Sent") else m)?.str("URL").orEmpty()
-        .ifEmpty { x.str("Path") }.ifEmpty { x.optJSONObject("Request")?.str("URL").orEmpty() }
-    if (response) {
-        val status = m.optInt("Code")
-        val color = if (status >= 400) Danger else Body
-        HLine(Modifier.fillMaxWidth().gutter().padding(top = 15.dp, bottom = 4.dp), 7) {
-            if (status > 0) StatusCode(status)
-            Label((if (local) "本地 · " else "") + statusText(status).substringAfter(' ', ""),
-                Modifier.weight(1f), 13, color, mono = true, lines = 2)
-            if (x.hasTiming()) Label(x.optLong("Duration").durationLabel(), size = 13,
-                color = if (x.optLong("Duration") >= 500) Active else Muted, mono = true)
-        }
-        val view = display.preview?.view
-        val grpcStatus = view?.str("GRPCStatus").orEmpty().ifEmpty {
-            if (m === x.optJSONObject("Response")) x.str("GRPCStatus") else ""
-        }
-        GrpcStatus(grpcStatus, view?.str("GRPCMessage").orEmpty())
-        Payload(m, true, target, full, decode, display, bodyActions)
-        related()
-    } else {
-        val query = remember(x, m) { x.queryPreview(m) }
-        val count = query.count
-        Gap(10)
-        if (m.str("URL").isNotEmpty()) {
-            Section(if (m === x.optJSONObject("Sent")) "发送地址" else "请求地址")
-            SelectionContainer { Label(m.str("URL"), Modifier.gutter(), size = 14, mono = true) }
-        }
-        if (count > 0) {
-            Section("查询参数", "$count 项") { Pill("检查参数", Glyph.Code, click = inspect) }
-            query.fields.forEach { p ->
-                val value = if (p.flag) "（无等号）" else p.value.preview(160).ifEmpty { "（空值）" }
-                InfoRow(p.name.preview(64).ifEmpty { "（空名称）" }, value, true)
-            }
-            if (count > query.fields.size) InfoRow("查看更多参数", "$count 项", click = inspect)
-        } else if (m.str("URL") != "") {
-            InfoRow("参数检查器", "表单、Cookie 与 JSON", click = inspect)
-        }
-    }
-    val hitHeader = hit?.field == "headers" ||
-        x.optJSONArray("Findings")?.objects()?.any { it.str("location") == "response.headers" } == true
-    MessageFields(if (response) "响应头" else "请求头", m.optJSONObject("Headers"), !response || hitHeader)
-    m.optJSONObject("Trailers")?.let { MessageFields("尾部字段", it, true) }
-    if (!response) Payload(m, false, target, full, decode, display, bodyActions)
-    if (m.type().contains("json", true) && !m.lineJson() && m.str("Body").isNotEmpty() &&
-        !m.type().startsWith("application/grpc", true) && !m.type().startsWith("application/connect+", true))
-        Setting("检查 JSON 字段", Glyph.Braces, onClick = inspect)
-    if (m.str("Body").isNotEmpty() || !response) {
-        DividerLine()
-        Setting("发送到编解码", Glyph.Binary) {
-            decode(m.body().takeIf { it.isNotEmpty() } ?: x.str("Path").toByteArray())
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun Payload(
-    m: Json, response: Boolean, target: String, full: (Int) -> Unit, decode: (ByteArray) -> Unit,
-    display: BodyDisplay, actions: @Composable () -> Unit,
-) {
-    val data = display.raw
-    val partial = m.optBoolean("Partial")
-    val title = if (response) "响应正文" else "请求正文"
-    val preview = display.preview
-    val view = preview?.view
-    val image = preview?.image
-    val frames = view?.optJSONArray("Frames")
-    val protobuf = m.protobuf() && !partial && view != null && view.str("Notice").isEmpty()
-    val structured = frames != null || protobuf
-    var selected by remember(m) { mutableIntStateOf(-1) }
-    val tab = when {
-        selected >= 0 -> selected
-        !structured && preview != null && image == null && preview.formatted == null && !m.encoded() && !m.protobuf() -> 2
-        else -> 0
-    }
-    val showingArchive = tab == 0 && image?.archived == true
-    val text = preview.displayText(data, tab)
-    FlowRow(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp), horizontalArrangement = Arrangement.End,
-        itemVerticalAlignment = Alignment.CenterVertically) {
-        Label(title, Modifier.padding(vertical = 14.dp), size = 16, bold = true)
-        Spacer(Modifier.weight(1f))
-        if (data.isNotEmpty() && structured) {
-            Link(if (tab == 0) "查看字节" else "查看消息", Muted, Glyph.Binary) { selected = if (tab == 0) 2 else 0 }
-        } else if (data.isNotEmpty() && image == null) {
-            Link(if (tab == 0) "查看原始" else "格式化", Muted, Glyph.Code) { selected = if (tab == 0) 1 else 0 }
-        }
-        actions()
-    }
-    val total = m.optLong("Size")
-    if (data.isEmpty()) {
-        if (!partial) Note("正文为空  ·  0 B")
-        else Note(if (total > 0) "${title}共 ${bytes(total)}，没有可预览的内容。" else "未取得完整的$title。", true)
-        return
-    }
-    if (image != null) {
-        Box(Modifier.gutter()) { Segments(listOf("图片", "原始", "十六进制"), tab, 40) { selected = it } }
-        Gap(10)
-    }
-    preview?.imageIssue?.takeIf { it.isNotEmpty() }?.let { Note(it, true) }
-    if (showingArchive) Note(archiveImageNotice)
-    if (view != null) {
-        if (view.str("Notice").isNotEmpty()) Note(view.str("Notice"), true)
-        if (!view.isNull("Body") && tab == 0)
-            Note("已解压 " + view.str("Encoding") + " · 原始和十六进制保留传输内容")
-        if (structured) {
-            val selection = remember(target, response) { ProtoSelection() }
-            if (tab == 0) {
-                if (frames != null) {
-                    if (partial) Note("正文不完整，仅显示已采集的 RPC 消息。", true)
-                    RpcMessages(frames.objects(), target, response, selection, decode)
-                } else ProtoMessage(preview.decoded ?: data, target, response, selection)
-                return
-            }
-        }
-    }
-    Column(Modifier.fillMaxWidth().gutter().clip(Soft).background(Base)) {
-        HLine(Modifier.fillMaxWidth().padding(start = 14.dp, end = 3.dp).heightIn(min = 42.dp), 1) {
-            val kind = when {
-                tab == 2 -> "HEX"
-                tab == 0 && image != null -> image.description
-                m.lineJson() -> "NDJSON"
-                m.type().contains("json", true) -> "JSON"
-                else -> m.type().ifBlank { "文本" }
-            }
-            // The preview can be shorter than the body available for export.
-            val size = when {
-                showingArchive -> bytes(total)
-                !partial -> bytes(data.size.toLong())
-                total > data.size -> "预览 ${data.size} / $total B"
-                else -> "不完整 · ${bytes(data.size.toLong())}"
-            }
-            Label("$kind · $size", Modifier.weight(1f), 12, if (partial && !showingArchive) Gold else Muted,
-                mono = true, lines = if (partial) 3 else 2)
-            TinyButton(Glyph.Binary, "发送正文到编解码", Muted, 40, 17, enabled = view != null) {
-                decode(if (tab == 0) preview?.decoded ?: data else data)
-            }
-            if (tab != 0 || image == null)
-                CopyTextButton(if (tab == 2 && data.size > 4096) "复制十六进制预览" else "复制正文", text)
-            TinyButton(Glyph.Maximize2, "全屏", Muted, 40, 17) { full(tab) }
-        }
-        DividerLine(false)
-        when {
-            tab == 0 && image != null -> ImagePreview(image, Modifier.height(260.dp)) { full(0) }
-            text != null -> BodyText(text, hex = tab == 2)
-            else -> LinearProgressIndicator(Modifier.fillMaxWidth())
-        }
-    }
-    if (tab != 0 && image == null) {
-        Gap(10)
-        Box(Modifier.gutter()) { Segments(listOf(if (structured) "消息" else "格式化", "原始", "十六进制"), tab, 40) { selected = it } }
-    }
-    if (tab == 2 && data.size > 4096) Note("预览和复制限前 4096 字节，全屏可查看和复制全部已采集字节。")
 }
 
 @Composable

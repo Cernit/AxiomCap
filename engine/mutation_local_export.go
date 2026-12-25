@@ -12,37 +12,6 @@ type exportReview struct {
 	exportReport
 }
 
-// The choice between retained memory and saved bodies belongs to the engine.
-// A quota-limited archive may contain fewer rows than the working set. Never
-// drop an unsaved row from a selection or combine two different sources.
-func (c readClient) localExportSource(ctx context.Context, q *exportRequest) error {
-	if recordID.MatchString(q.Session) {
-		r, err := c.openRecording(ctx, q.Session)
-		switch err {
-		case nil:
-			defer r.f.Close()
-			available := len(r.index.order) > 0
-			for _, id := range q.IDs {
-				if _, ok := r.index.byID[id]; !ok {
-					available = false
-					break
-				}
-			}
-			if available {
-				q.Source, q.Version = closedHistory, r.version
-				return nil
-			}
-		case errReadActive, errReadClosing, errReadMissing:
-		default:
-			return err
-		}
-	}
-	q.Source = workingSet
-	version, err := c.exportVersion(*q)
-	q.Version = version
-	return err
-}
-
 func (e *Engine) localExport(cmd command) (any, error) {
 	preview := cmd.Op == "sessionExportPreview"
 	var q exportRequest
@@ -58,12 +27,7 @@ func (e *Engine) localExport(cmd command) (any, error) {
 	q.currentList = cmd.Action == "list"
 	digest := readDigest(cmd.Path, q.currentList, q)
 	render := func(w io.Writer) (exportReport, string, error) {
-		ctx := context.Background()
-		if err := c.localExportSource(ctx, &q); err != nil {
-			return exportReport{}, "", err
-		}
-		report, bytesHash, err := c.renderExport(ctx, q, w)
-		return report, readDigest(q.Source, q.Version, bytesHash), err
+		return c.renderExport(context.Background(), q, w)
 	}
 	if preview {
 		report, check, err := render(io.Discard)

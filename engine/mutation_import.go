@@ -27,7 +27,11 @@ func (p *remotePeer) requestImport(ctx context.Context, q importRequest) (mutati
 		if strings.EqualFold(filepath.Ext(file.Name), ".har") {
 			format = "har"
 		}
-		report, skipped, err := p.importSession(file.Data, format, nil)
+		input, err := readImportFile(format, file.Data, 0)
+		if err != nil {
+			return mutationPlan{}, errReadInvalid
+		}
+		report, err := e.importSession(p.reader.root, input, nil, p)
 		if err != nil {
 			if err == errReadForbidden || err == errUnauthorized || err == errReadBusy {
 				return mutationPlan{}, err
@@ -35,21 +39,22 @@ func (p *remotePeer) requestImport(ctx context.Context, q importRequest) (mutati
 			return mutationPlan{}, errReadInvalid
 		}
 		expected := report.importConfirmation
-		digest := fileDigest(file.Data)
+		digest := input.digest
 		return mutationPlan{
 			deadline: expires,
 			count:    report.Count,
-			preview:  mutationPreview{Format: format, Bytes: report.Bytes, Partial: report.Partial, Evictions: report.Evictions, Skipped: skipped},
+			preview:  report.preview(format),
 
 			commit: func() (mutationOutcome, error) {
 				f, _, err := p.uploaded(q.File, false)
 				if err != nil {
 					return mutationOutcome{}, err
 				}
-				if fileDigest(f.Data) != digest {
+				current, err := readImportFile(format, f.Data, 0)
+				if err != nil || current.digest != digest {
 					return mutationOutcome{}, errReadRevision
 				}
-				imported, _, err := p.importSession(f.Data, format, &expected)
+				imported, err := e.importSession(p.reader.root, current, &expected, p)
 				if err != nil {
 					switch err {
 					case errReadRevision, errReadForbidden, errUnauthorized, errReadBusy, errUnknown:
@@ -63,22 +68,4 @@ func (p *remotePeer) requestImport(ctx context.Context, q importRequest) (mutati
 			},
 		}, nil
 	})
-}
-
-// Reuse the phone's bounded parser and publication path. The private import
-// directory is renamed only if the planned eviction set still matches.
-func (p *remotePeer) importSession(data []byte, format string, expected *importConfirmation) (importReport, int, error) {
-	cmd := command{Op: "inspect", Data: data, importPeer: p}
-	if expected != nil {
-		cmd.Op, cmd.Path = "import", p.reader.root
-		cmd.HAR.importConfirmation, cmd.JSON.importConfirmation = *expected, *expected
-	}
-	if format == "har" {
-		cmd.Op += "HAR"
-		report, err := p.reader.e.importHAR(cmd)
-		return report.importReport, report.Skipped, err
-	}
-	cmd.Op += "JSON"
-	report, err := p.reader.e.importJSON(cmd)
-	return report.importReport, 0, err
 }

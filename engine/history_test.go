@@ -3,12 +3,51 @@ package main
 import (
 	"bytes"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"unicode/utf8"
 )
+
+// Use the same revision, validation and receipt handling as the Android caller.
+func (c readClient) testLabels(session string, ids []string, highlight string, comment *string) annotationRequest {
+	q := annotationRequest{ID: uid(), Source: workingSet, Session: session, Highlight: &highlight, Comment: comment}
+	for _, id := range ids {
+		q.Targets = append(q.Targets, recordTarget{id, c.rowRevision(session, id, c.e.rows[id].changedAt)})
+	}
+	return q
+}
+
+func (e *Engine) changeLabels(session string, ids []string, highlight string, comment *string) (int, error) {
+	c := e.localReader("")
+	e.mu.Lock()
+	q := c.testLabels(session, ids, highlight, comment)
+	e.mu.Unlock()
+	r, err := c.annotateRecords(nil, q)
+	if err != nil {
+		return 0, err
+	}
+	return *r.Changed, nil
+}
+
+func (e *Engine) annotate(session, id, highlight, comment string) error {
+	_, err := e.changeLabels(session, []string{id}, highlight, &comment)
+	return err
+}
+
+// Some tests deliberately pause the disk worker or race incoming updates.
+// Apply just the locked portion so the test controls when to drain the writes.
+func (e *Engine) annotateInFlight(session, id, highlight, comment string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.localReader("")
+	q := c.testLabels(session, []string{id}, highlight, &comment)
+	if err := c.validateAnnotation(&q); err != nil {
+		return err
+	}
+	_, err := c.annotateLocked(q)
+	return err
+}
 
 func TestMarkSelectionIsAtomicAndKeepsNotes(t *testing.T) {
 	e := newEngine()
@@ -21,15 +60,15 @@ func TestMarkSelectionIsAtomicAndKeepsNotes(t *testing.T) {
 	other.ID = "d"
 	e.put(other)
 	before := e.rev
-	for _, ids := range [][]string{nil, {"a", "d"}, {"b", "missing"}, make([]string, rowLimit+1)} {
-		if n, err := e.markRecords("s", ids, "orange"); n != 0 || err == nil || e.rev != before {
+	for _, ids := range [][]string{nil, {"a", "a"}, {"a", "d"}, {"b", "missing"}, make([]string, rowLimit+1)} {
+		if n, err := e.changeLabels("s", ids, "orange", nil); n != 0 || err == nil || e.rev != before {
 			t.Fatal("unexpected partial mark")
 		}
 	}
-	if n, err := e.markRecords("s", []string{"a"}, "gray"); n != 0 || err == nil || e.rev != before {
+	if n, err := e.changeLabels("s", []string{"a"}, "gray", nil); n != 0 || err == nil || e.rev != before {
 		t.Fatal("invalid color accepted")
 	}
-	if n, err := e.markRecords("s", []string{"a", "b", "a"}, "green"); n != 2 || err != nil {
+	if n, err := e.changeLabels("s", []string{"a", "b"}, "green", nil); n != 2 || err != nil {
 		t.Fatal(n, err)
 	}
 	for _, id := range []string{"a", "b"} {
@@ -38,10 +77,10 @@ func TestMarkSelectionIsAtomicAndKeepsNotes(t *testing.T) {
 			t.Fatalf("bad metadata for %s", id)
 		}
 	}
-	if n, err := e.markRecords("s", []string{"a"}, "green"); n != 0 || err != nil || e.rev != before+1 {
+	if n, err := e.changeLabels("s", []string{"a"}, "green", nil); n != 0 || err != nil || e.rev != before+1 {
 		t.Fatal("mark should be idempotent")
 	}
-	if n, err := e.markRecords("s", []string{"b"}, ""); n != 1 || err != nil {
+	if n, err := e.changeLabels("s", []string{"b"}, "", nil); n != 1 || err != nil {
 		t.Fatal(n, err)
 	}
 	if e.rows["c"].Highlight != "blue" || e.rows["b"].Comment != "note b" || e.rows["b"].Highlight != "" {
@@ -51,14 +90,14 @@ func TestMarkSelectionIsAtomicAndKeepsNotes(t *testing.T) {
 
 func TestHistoryAnnotations(t *testing.T) {
 	e := newEngine()
-	x := e.record(flow{}, "review")
+	x := e.record(flow{}, uid())
 	x.Ticket, x.Note = "pending", "来自引擎"
 	x.Method = "GET"
 	x.Request = &Message{URL: "https://Example.test:443/items?a=1"}
 	x.Response = &Message{Headers: http.Header{"Content-Type": {"text/html; charset=utf-8"}}}
 	e.put(x)
 	rev := e.rev
-	if _, err := e.execute(command{Op: "annotate", Session: x.Session, ID: x.ID, Highlight: "blue", Comment: "  复测 🧪  "}, nil); err != nil {
+	if err := e.annotate(x.Session, x.ID, "blue", "  复测 🧪  "); err != nil {
 		t.Fatal(err)
 	}
 	delta := e.snapshot(rev).(map[string]any)["Rows"].([]Summary)
@@ -71,14 +110,9 @@ func TestHistoryAnnotations(t *testing.T) {
 	x.Ticket = ""
 	x.Delivered = &Message{Headers: http.Header{"Content-Type": {"Application/JSON"}}}
 	e.put(x)
-	file := filepath.Join(t.TempDir(), "archive.json")
-	if _, err := e.execute(command{Op: "archive", Session: x.Session, Out: file}, nil); err != nil {
-		t.Fatal(err)
-	}
+	root := persistWorkingSession(t, e, x.Session)
 	reopened := newEngine()
-	if _, err := reopened.execute(command{Op: "open", Path: file}, nil); err != nil {
-		t.Fatal(err)
-	}
+	diskCall(t, reopened, command{Op: "recordOpen", Session: x.Session, Path: root})
 	y, ok := reopened.lookup(x.ID)
 	if !ok || y.Highlight != "blue" || y.Comment != "复测 🧪" || y.Note != x.Note || y.ResponseType != "application/json" {
 		t.Fatalf("archive: %+v", y)
@@ -256,7 +290,7 @@ func TestHistorySearchConcurrentUpdates(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for range 100 {
-			if err := e.annotate("live", x.ID, "orange", "keep"); err != nil {
+			if err := e.annotateInFlight("live", x.ID, "orange", "keep"); err != nil {
 				t.Error(err)
 			}
 		}

@@ -40,16 +40,6 @@ func toolInputLimit(op string) int {
 
 var errOutputLimit = errors.New("output_limit")
 
-// Validate v1 inputs identically at JNI and HTTP. Neither path can pass an
-// exchange, a plugin program, a path, or an unrestricted JNI command.
-func callTool[Q, R any](ctx context.Context, raw []byte, limit int, call func(context.Context, Q) (R, error)) (any, error) {
-	var q Q
-	if !decodeRequest(raw, &q, limit) {
-		return nil, errReadInvalid
-	}
-	return call(ctx, q)
-}
-
 func (c readClient) analysisTool(ctx context.Context, op string, raw []byte) (any, error) {
 	// Share the two bounded read slots with archive lookups, never a live
 	// capture/forwarding slot. No per-client cache of samples or results.
@@ -62,29 +52,29 @@ func (c readClient) analysisTool(ctx context.Context, op string, raw []byte) (an
 	var err error
 	switch op {
 	case "bytes_transform":
-		return callTool(ctx, raw, limit, transformBytes)
+		return callRequest(ctx, raw, limit, transformBytes)
 	case "bytes_smart_decode":
-		return callTool(ctx, raw, limit, smartBytes)
+		return callRequest(ctx, raw, limit, smartBytes)
 	case "protobuf_types":
-		return callTool(ctx, raw, limit, c.protoTypes)
+		return callRequest(ctx, raw, limit, c.protoTypes)
 	case "records_protobuf":
-		result, err = callTool(ctx, raw, limit, c.recordProtobuf)
+		result, err = callRequest(ctx, raw, limit, c.recordProtobuf)
 	case "rules_preview":
-		return callTool(ctx, raw, limit, c.previewRule)
+		return callRequest(ctx, raw, limit, c.previewRule)
 	case "scripts_check":
-		return callTool(ctx, raw, limit, checkDraft)
+		return callRequest(ctx, raw, limit, checkDraft)
 	case "scripts_test":
-		result, err = callTool(ctx, raw, limit, c.testDraft)
+		result, err = callRequest(ctx, raw, limit, c.testDraft)
 	case "plugin_actions":
-		return callTool(ctx, raw, limit, c.pluginActions)
+		return callRequest(ctx, raw, limit, c.pluginActions)
 	case "plugin_tool":
-		result, err = callTool(ctx, raw, limit, c.pluginTool)
+		result, err = callRequest(ctx, raw, limit, c.pluginTool)
 	case "plugin_transform":
-		result, err = callTool(ctx, raw, limit, c.pluginTransform)
+		result, err = callRequest(ctx, raw, limit, c.pluginTransform)
 	case "plugin_inspect":
-		result, err = callTool(ctx, raw, limit, c.pluginInspect)
+		result, err = callRequest(ctx, raw, limit, c.pluginInspect)
 	case "plugin_session":
-		result, err = callTool(ctx, raw, limit, c.pluginSession)
+		result, err = callRequest(ctx, raw, limit, c.pluginSession)
 	default:
 		return nil, errReadMissing
 	}

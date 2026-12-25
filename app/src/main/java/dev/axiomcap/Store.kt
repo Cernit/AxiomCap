@@ -3,182 +3,14 @@ package dev.axiomcap
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.Uri
 import androidx.compose.runtime.*
 import androidx.core.content.edit
-import java.net.InetSocketAddress
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
-import org.json.JSONObject
-
-typealias Json = JSONObject
-
-fun json(vararg fields: Pair<String, Any?>) =
-    Json().apply { fields.forEach { put(it.first, it.second) } }
-
-fun JSONArray.objects() = List(length()) { getJSONObject(it) }
-
-fun Json.str(key: String) = if (isNull(key)) "" else optString(key)
-
-fun Json.copy() = Json(toString())
-
-// Present old archives with the current label without changing their stored content.
-fun String.sourceLabel() = if (this == "VPN · 调试证书") "VPN · HTTPS 抓包" else this
-
-fun Json.title() = str("Host").ifBlank { str("IP").ifBlank { "未知目标" } }
-
-fun Json.hits() = optJSONArray("Hits")?.objects().orEmpty()
-
-fun Json.ticket() = str("Ticket").isNotEmpty()
-
-fun Json.deliveredCode() =
-    optInt("DeliveredCode").takeIf { it > 0 } ?: optJSONObject("Delivered")?.optInt("Code") ?: 0
-
-fun Json.clientCode() = deliveredCode().takeIf { it > 0 } ?: optInt("Code")
-
-internal fun JSONArray?.strings(): Set<String> =
-    if (this == null) emptySet() else buildSet { for (i in 0 until length()) add(optString(i)) }
-
-fun Json.deep() =
-    listOf("Method", "Path", "Header").any { str(it).isNotBlank() } ||
-        optInt("Code") != 0 ||
-        str("Action") in listOf("request", "response")
-
-object Bridge {
-    // Keep picker results in Android for the duration of one call only.
-    // The engine requests the descriptor after it verifies the entire file.
-    private val exports = ConcurrentHashMap<String, Uri>()
-
-    internal fun exportDocument(operation: String, uri: Uri, root: String, scope: String, request: Json): Json {
-        check(exports.putIfAbsent(operation, uri) == null) { "busy" }
-        return try {
-            invoke("sessionExport", "Path" to root, "Token" to operation, "Action" to scope, "Read" to request)
-        } finally {
-            exports.remove(operation)
-        }
-    }
-
-    @JvmStatic
-    private fun openExport(operation: String): Int {
-        val uri = exports[operation] ?: return -1
-        return app.contentResolver.openFileDescriptor(uri, "wt")?.detachFd() ?: -1
-    }
-
-    lateinit var app: CapApp
-
-    init {
-        System.loadLibrary("axiom")
-    }
-
-    private external fun call(data: ByteArray): ByteArray
-
-    @JvmStatic
-    fun owner(protocol: Int, local: String, lp: Int, remote: String, rp: Int): String {
-        return runCatching {
-                if (app.activeBackend == "tproxy") {
-                    val target = app.activeTarget
-                    if (target.isNotEmpty()) return@runCatching target
-                    val uid = app.lookupRootUid(protocol, local, lp, remote, rp)
-                    return@runCatching if (uid < 0) ""
-                    else app.packageManager.getPackagesForUid(uid)?.singleOrNull() ?: "UID $uid"
-                }
-                val uid =
-                    app.connectivity.getConnectionOwnerUid(
-                        protocol,
-                        InetSocketAddress(local, lp),
-                        InetSocketAddress(remote, rp),
-                    )
-                if (uid < 0) ""
-                else app.packageManager.getPackagesForUid(uid)?.singleOrNull() ?: "UID $uid"
-            }
-            .getOrDefault("")
-    }
-
-    @JvmStatic
-    private fun controlReady() {
-        app.mainExecutor.execute { app.capture.takeRemote() }
-    }
-
-    @JvmStatic
-    private fun remoteChanged() {
-        app.mainExecutor.execute { app.tasks.launch { app.remote.refresh() } }
-    }
-
-    @JvmStatic
-    private fun signRemote(keyHash: ByteArray, digest: ByteArray) = RemoteIdentity.sign(keyHash, digest)
-
-    @JvmStatic
-    private fun signCertificate(keyHash: ByteArray, digest: ByteArray) =
-        AxiomCapCa.signDigest(keyHash, digest)
-
-    fun bytes(op: String, vararg args: Pair<String, Any?>) =
-        call(json("Op" to op, *args).toString().toByteArray())
-
-    fun invoke(op: String, vararg args: Pair<String, Any?>): Json {
-        val data = bytes(op, *args)
-        if (data.isEmpty()) return Json()
-        val reply = Json(String(data))
-        if (reply.has("Error")) error(reply.str("Error"))
-        return reply
-    }
-}
-
-enum class Backend(
-    val id: String,
-    val label: String,
-    val requiresVpn: Boolean = false,
-    val controlsTraffic: Boolean = true,
-    val supportsRate: Boolean = true,
-) {
-    VPN("vpn", "本地 VPN", requiresVpn = true),
-    ROOT_PROXY("tproxy", "Root 透明代理"),
-    ECAPTURE("ecapture", "eBPF 旁路", controlsTraffic = false, supportsRate = false);
-
-    companion object {
-        fun from(id: String?) = entries.firstOrNull { it.id == id } ?: VPN
-    }
-}
-
-data class Setup(
-    val backend: String = "vpn",
-    val apps: CaptureApps = CaptureApps.All,
-    val https: Boolean = false,
-    val observerPort: Int = 28257,
-    val autoObserver: Boolean = true,
-) {
-    constructor(
-        backend: String = "vpn", target: String, https: Boolean = false,
-        observerPort: Int = 28257, autoObserver: Boolean = true,
-    ) : this(backend, CaptureApps.forTarget(target), https, observerPort, autoObserver)
-
-    // Only use a single package where the operation requires exactly one.
-    val target get() = apps.single
-
-    val capabilities get() = Backend.from(backend)
-
-    val managed get() = capabilities == Backend.ECAPTURE && autoObserver
-
-    val backendLabel get() = capabilities.label
-
-    val title
-        get() = "$backendLabel  ·  " + when {
-            managed -> "eCapture 只读"
-            !capabilities.controlsTraffic -> "手动订阅"
-            https -> "HTTPS 抓包"
-            else -> "HTTPS 加密透传"
-        }
-
-    val scope
-        get() = when {
-            !apps.all -> apps.summary
-            capabilities.controlsTraffic || managed -> "全部应用（不含自身）"
-            else -> "采集器上报范围"
-        }
-}
 
 internal data class PreviewRef(val id: String, val messageIndex: Int = 0, val initialTab: Int = -1)
 
@@ -227,7 +59,6 @@ class CapApp : Application() {
     internal val enabledScripts get() = scripts.filter { it.enabled }
     private val savedOrder by derivedStateOf { workspace.config("extensions").getJSONObject("rewriteOrder").rewriteOrder() }
     internal val rewritePlan by derivedStateOf { RewritePlan(scripts, plugins.items, savedOrder) }
-    internal val enabledExtensionCount get() = enabledScripts.size + plugins.enabled.size
     var mode by mutableStateOf("off")
     private val captureBackend get() = workspace.config("backend").getString("backend")
     internal val collector by lazy { CollectorPackage(this) }
@@ -407,11 +238,10 @@ class CapApp : Application() {
     var messageRule by mutableStateOf<String?>(null)
     val replayDrafts = mutableStateMapOf<String, ReplayDraft>()
     internal val analysisSettings by lazy { AnalysisSettings(this) }
-    // The same session can be open in Capture and History at the same time.
-    private data class ListKey(val session: String, val history: Boolean = false)
-    private val listKey get() = ListKey(viewedSession, filterSession.isNotEmpty())
-    private val filters = mutableStateMapOf<ListKey, RecordFilter>()
-    private val categories = mutableStateMapOf<ListKey, Int>()
+    internal val recordLists = RecordListState(this)
+    var filter by recordLists::filter
+    var category by recordLists::category
+
     val viewedSession
         get() = filterSession.ifBlank {
             when (tab) {
@@ -421,80 +251,25 @@ class CapApp : Application() {
             }
         }
 
-    var filter: RecordFilter
-        get() = filters[listKey] ?: RecordFilter()
-        set(value) {
-            filters[listKey] = value
-        }
-
-    var category: Int
-        get() = categories[listKey] ?: 0
-        set(value) {
-            categories[listKey] = value
-        }
-
     val viewedRows by derivedStateOf(structuralEqualityPolicy()) {
         val id = viewedSession
         rows.filter { it.str("Session") == id }
     }
-    // Inline search augments summary matches. The advanced search remains an independent snapshot filter.
-    internal var inlineSearch by mutableStateOf<Pair<String, TextResults>?>(null)
-    internal val inlineResults get() = inlineSearch?.takeIf { (id, results) ->
-        id == viewedSession && results.query.term == filter.effective.query.trim()
-    }?.second
+    internal val inlineResults by recordLists::inlineResults
 
     internal val visibleSource by derivedStateOf(structuralEqualityPolicy()) {
         val retained = frozenIds?.takeIf { debug && filterSession.isEmpty() && viewedSession == session }
         if (retained == null) viewedRows else viewedRows.filter { it.str("ID") in retained }
     }
-    private val selector = SnapshotSelector(displayed = true)
-
-    internal fun analysis(source: List<Json>) = SnapshotAnalysis(rev, source)
+    internal fun analysis(source: List<Json>) = SnapshotAnalysis(snapshotRevision, source)
 
     internal fun relations(source: Json) =
         analysis(rows.filter { it.str("Session") == source.str("Session") }).relations(source)
-
-    // Keep frozen subsets and the published revision together during a refresh.
-    internal fun selectRows(
-        source: List<Json>, criteria: RecordFilter, kind: Int = 0, scope: TargetScope = analysisSettings.scope,
-        inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap(),
-        nowMs: Long = System.currentTimeMillis(), preserveOrder: Boolean = false,
-    ): List<Json> {
-        if (source.isEmpty() || criteria == RecordFilter() && kind == 0) return source
-        val session = if (preserveOrder) "" else viewedSession
-        val version = plugins.tagIndex.version.takeIf { criteria.usesTags && indexed.isNotEmpty() }
-        fun select(rows: List<Json>, filter: RecordFilter, tagVersion: Long?) =
-            selector.select(rev, session, rows, filter, kind, scope, nowMs, inlineHits, indexed,
-                subset = preserveOrder || rows !== viewedRows, preserveOrder = preserveOrder, tagVersion = tagVersion)
-        return try {
-            select(source, criteria, version)
-        } catch (e: IllegalStateException) {
-            when {
-                // Older scopes may contain duplicate or no-longer-valid addresses.
-                // Narrow the input locally, leaving all other predicates and ordering in Go.
-                e.message == "invalid_argument" && criteria.inScope ->
-                    select(source.filter(scope.matcher()), criteria.copy(inScope = false), null)
-                // The plugin cache can advance before the displayed labels do.
-                e.message == "revision_conflict" && version != null -> select(source, criteria, null)
-                else -> throw e
-            }
-        }
-    }
 
     val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
         val criteria = filter.effective
         selectRows(visibleSource, criteria, category, analysisSettings.scope, inlineResults?.ids.orEmpty(),
             if (criteria.usesTags) plugins.tagIndex.results else emptyMap())
-    }
-    internal fun invalidateTagSearches() {
-        filters.toMap().forEach { (key, filter) ->
-            val text = filter.text ?: return@forEach
-            if (text.query.scope == "tags" || text.hits.values.any { it.field == "tags" } ||
-                text.query.scope == "all" && text.query.negative) {
-                // Keep the criterion without widening a filtered export or retaining revoked text.
-                filters[key] = filter.copy(text = TextResults(text.query, emptyMap(), 0, 0, stale = true))
-            }
-        }
     }
 
     val breakpointHistory by derivedStateOf(structuralEqualityPolicy()) {
@@ -541,7 +316,8 @@ class CapApp : Application() {
     internal var historyError by mutableStateOf("")
         private set
     private val appLabels = ConcurrentHashMap<String, String>()
-    private var rev = 0L
+    internal var snapshotRevision = 0L
+        private set
     val running
         get() = mode != "off"
 
@@ -724,12 +500,6 @@ class CapApp : Application() {
         )
     }
 
-    internal fun readScripts(): List<UserScript> = workspace.readStored().getJSONObject("Domains")
-        .getJSONObject("extensions").getJSONObject("config").getJSONArray("scripts").objects().map(UserScript::from)
-
-    internal fun readRewriteOrder() = workspace.readStored().getJSONObject("Domains")
-        .getJSONObject("extensions").getJSONObject("config").getJSONObject("rewriteOrder").rewriteOrder()
-
     internal fun moveRewrite(stage: RewriteStage, key: String, offset: Int) {
         if (busy || plugins.busy) return
         val keys = rewritePlan.order.getValue(stage).toMutableList()
@@ -852,8 +622,6 @@ class CapApp : Application() {
         return res
     }
 
-    fun start(next: String) = capture.start(next)
-
     // Only a successfully established capture replaces the session under inspection.
     fun activated(next: String, id: String, backend: String = setup.backend, applied: Setup = setup) {
         rootPreviews.remove("guard")
@@ -919,10 +687,6 @@ class CapApp : Application() {
         }
     }
 
-    internal fun markMoment(label: String = "") = capture.mark(label)
-
-    internal fun toggleCapturePause() = capture.togglePause()
-
     internal fun freezeList() {
         if (!debug || busy) return
         frozenIds = if (frozenIds != null) null else Bridge.invoke("captureView", "Session" to session).optJSONArray("IDs").strings()
@@ -931,8 +695,7 @@ class CapApp : Application() {
     internal fun clearView() {
         if (!debug || busy) return
         frozenIds = null
-        val key = ListKey(session)
-        filters[key] = (filters[key] ?: RecordFilter()).copy(since = System.currentTimeMillis(), until = 0, paused = false)
+        recordLists.clearCapture(session)
     }
 
     fun stopCapture(confirmed: Boolean = false) {
@@ -942,8 +705,6 @@ class CapApp : Application() {
     fun stop() {
         if (running) capture.stop(confirmed = true)
     }
-
-    fun shutdown() = capture.shutdown()
 
     internal fun deactivated() {
         rootPreviews.remove("guard")
@@ -980,7 +741,7 @@ class CapApp : Application() {
 
     private suspend fun mergeRows(): Long {
         // Pair the revision with its immutable row references before leaving the main thread.
-        val since = rev
+        val since = snapshotRevision
         val previous = rows
         val tags = plugins.tagIndex
         var tagVersion = tags.version
@@ -996,49 +757,12 @@ class CapApp : Application() {
         }
         // Plugin storage may change without any traffic delta.
         if (tags === plugins.tagIndex && tags.version != tagVersion && plugins.loaded) plugins.refresh()
-        if (update != null && update.rev > rev) {
-            rev = update.rev
+        if (update != null && update.rev > snapshotRevision) {
+            snapshotRevision = update.rev
             rows = update.rows
             plugins.tagIndex.retain(rows)
-            if (moments.isNotEmpty()) {
-                val alive = rows.mapTo(hashSetOf(session)) { it.str("Session") }
-                moments.keys.toList().filterNot { it in alive }.forEach { moments.remove(it) }
-            }
             dropped = update.dropped
-            // Don't retain drafts or search excerpts beyond their source records.
-            if (replayDrafts.isNotEmpty() || filters.values.any { it.text != null } || inlineSearch != null) {
-                val retained = rows.mapTo(hashSetOf()) { it.str("ID") }
-                replayDrafts.values.filterNot { draft -> rows.any(draft::matches) }.forEach { replayDrafts.remove(it.key) }
-                val sessions = rows.mapTo(hashSetOf()) { it.str("Session") }
-                // A remote note change must not leave an old search excerpt visible.
-                val editedNotes by lazy {
-                    val old = previous.associateBy { it.str("ID") }
-                    rows.mapNotNullTo(hashSetOf()) { row ->
-                        val id = row.str("ID")
-                        id.takeIf { old[id]?.str("Comment").orEmpty() != row.str("Comment") }
-                    }
-                }
-                inlineSearch?.let { (id, result) ->
-                    if (id !in sessions || result.ids.any { it in editedNotes }) inlineSearch = null
-                    else if (result.ids.any { it !in retained }) inlineSearch = id to result.retained(retained)
-                }
-                val unchanged by lazy {
-                    val original = previous.toHashSet()
-                    rows.asSequence().filter { it in original }.mapTo(hashSetOf()) { it.str("ID") }
-                }
-                filters.toMap().forEach { (key, f) ->
-                    val result = f.text ?: return@forEach
-                    val current = if (result.query.scope == "tags" || result.query.scope == "all" &&
-                        (result.query.negative || result.hits.values.any { it.field == "tags" })) {
-                        // A result is evidence about this version of the row only.
-                        unchanged
-                    } else if (result.query.scope in listOf("comment", "all") && editedNotes.isNotEmpty()) {
-                        retained - editedNotes
-                    } else retained
-                    val live = if (key.session in sessions) result.retained(current) else null
-                    if (live !== result) filters[key] = f.copy(text = live)
-                }
-            }
+            recordLists.retain(previous, rows)
         }
         return update?.history ?: 0L
     }
@@ -1080,18 +804,9 @@ class CapApp : Application() {
 
     suspend fun annotate(row: Json, highlight: String, comment: String) {
         val id = row.str("Session")
-        val record = row.str("ID")
         annotateSelection(id, listOf(row), highlight, comment)
-        if (inlineSearch?.first == id) inlineSearch = null
-        if (row.str("Comment") != comment.trim()) {
-            // Don't leave a deleted note visible in either list's search excerpts.
-            for (key in listOf(ListKey(id), ListKey(id, history = true))) {
-                val f = filters[key] ?: continue
-                val result = f.text ?: continue
-                if (result.hits[record]?.field == "comment")
-                    filters[key] = f.copy(text = result.retained(result.hits.keys - record))
-            }
-        }
+        recordLists.clearInlineSearch(id)
+        // Local and remote note edits share the same snapshot invalidation.
         refresh()
     }
 
@@ -1128,9 +843,7 @@ class CapApp : Application() {
 
     private fun openHistory(id: String) {
         filterSession = id
-        filters.remove(listKey)
-        categories.remove(listKey)
-        if (inlineSearch?.first == id) inlineSearch = null
+        recordLists.reset(id, historyOnly = true)
         if (session.isEmpty()) analysisSource = id
     }
 
@@ -1171,11 +884,7 @@ class CapApp : Application() {
         if (recordingStatus?.id == id) recordingStatus = null
         replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.key) }
         reloadFiles()
-        for (key in listOf(ListKey(id), ListKey(id, history = true))) {
-            filters.remove(key)
-            categories.remove(key)
-        }
-        if (inlineSearch?.first == id) inlineSearch = null
+        recordLists.reset(id)
         moments.remove(id)
         if (session == id) session = ""
         if (analysisSource == id) analysisSource = ""

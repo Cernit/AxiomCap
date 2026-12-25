@@ -75,7 +75,7 @@ class AnalysisToolsTest {
                 assertEquals(503, read("records_get", lookup).getInt("upstreamCode"))
             }
         } finally {
-            Bridge.invoke("recordDelete", "Path" to app.recordings.root, "Session" to session)
+            deleteFixture(app.recordings.root, session)
             runBlocking(Dispatchers.Main) { app.refresh() }
         }
     }

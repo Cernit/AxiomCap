@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -98,10 +97,9 @@ func TestObserverSubscription(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("leaked subscription")
 	}
-	path := filepath.Join(t.TempDir(), "observer.json")
-	call(command{Op: "archive", Session: session, Out: path})
+	root := persistWorkingSession(t, e, session)
 	call(command{Op: "delete", Session: session})
-	call(command{Op: "open", Path: path})
+	call(command{Op: "recordOpen", Path: root, Session: session})
 	parent := call(command{Op: "detail", ID: x.ID}).(Exchange)
 	if !parent.ReadOnly || parent.Source != x.Source || !parent.CanReplay {
 		t.Fatal(parent)
@@ -118,6 +116,9 @@ func TestObserverSubscription(t *testing.T) {
 	send.Op = "replay"
 	reply := call(send)
 	copy := waitFor(t, e, func(y Exchange) bool { return y.Code == 204 })
+	if err := e.waitChanges(session); err != nil {
+		t.Fatal(err)
+	}
 	if copy.Parent != parent.ID || copy.ID != reply.(map[string]string)["ID"] || copy.Session != session {
 		t.Fatal(copy)
 	}

@@ -102,3 +102,38 @@ func BenchmarkRecording(b *testing.B) {
 		})
 	}
 }
+
+// Preview a 12.5 MiB selection using the same command as the Android picker.
+// Exercise both encoders with all bodies enabled and no backing recording.
+func BenchmarkPreviewWorkingSet(b *testing.B) {
+	for _, format := range []string{"json", "har"} {
+		b.Run(format, func(b *testing.B) {
+			e, session := newEngine(), uid()
+			const n = 200
+			ids := make([]string, 0, n)
+			for i := range n {
+				x := e.record(flow{Protocol: "HTTP/1.1", Host: "example.test"}, session)
+				x.Method, x.Code, x.State = "GET", 200, "已完成"
+				x.Request = &Message{URL: "https://example.test/fixture", Method: "GET"}
+				x.Response = &Message{Code: 200, Body: bytes.Repeat([]byte{byte('a' + i%26)}, bodyLimit), Size: bodyLimit}
+				e.put(x)
+				ids = append(ids, x.ID)
+			}
+			q := exportRequest{Session: session, IDs: ids, Format: format, Bodies: true}
+			cmd := phoneExport(b, b.TempDir(), "selection", q)
+			b.SetBytes(int64(n * bodyLimit))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				value, err := e.execute(cmd, nil)
+				if err != nil {
+					b.Fatal(err)
+				}
+				report := value.(exportReview)
+				if report.Count != n || report.Source != workingSet || report.Bytes < n*bodyLimit {
+					b.Fatal(report)
+				}
+			}
+		})
+	}
+}

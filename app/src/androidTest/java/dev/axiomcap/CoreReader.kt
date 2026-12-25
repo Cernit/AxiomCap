@@ -3,6 +3,8 @@ package dev.axiomcap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal val RecordingStore.core get() = CoreReader(this)
+
 // The caller supplies a session and a source on every read. Nothing here
 // consults the workspace selection, frozen list or incremental snapshot.
 internal class CoreReader(private val store: RecordingStore) {

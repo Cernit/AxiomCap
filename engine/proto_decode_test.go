@@ -28,11 +28,10 @@ func TestProtoInventoryPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := newEngine()
-	out, err := e.importHTTP(sample, "https")
+	row, err := e.parseHTTP(sample, "https")
 	if err != nil {
 		t.Fatal(err)
 	}
-	row, _ := e.lookup(out.(map[string]string)["ID"])
 	data := row.Request.Body
 	original := bytes.Clone(data)
 	raw := e.schemas.active.Load().decode(data, "", false, "")
@@ -115,19 +114,32 @@ func TestProtoTypesAndImports(t *testing.T) {
 	}
 }
 
+func (l *protoLibrary) applyFixture(cmd command) (schemaList, error) {
+	if cmd.Action != "list" {
+		review, err := l.change(cmd, true, nil)
+		if err != nil {
+			return schemaList{}, err
+		}
+		cmd.ExpectedRevision, cmd.Token = review.BaseRevision, review.FileDigest
+	}
+	return l.change(cmd, false, nil)
+}
+
 func TestProtoSchemaLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	e := newEngine()
 	cmd := command{Op: "protoSchema", Action: "import", Path: dir, Files: []schemaFile{netlabSchema(t)}}
-	result, err := e.execute(cmd, nil)
+	if _, err := e.execute(cmd, nil); err != errReadInvalid || e.schemas.active.Load() != nil {
+		t.Fatal("catalog listing accepted a direct write", err)
+	}
+	info, err := e.schemas.applyFixture(cmd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	info := result.(schemaList)
 	if len(info.Groups) != 1 || info.Groups[0].ID != info.Active || !slices.Contains(info.Types, "netlab.v1.Item.Store") {
 		t.Fatal(info)
 	}
-	if again, err := e.schemas.command(cmd); err != nil || len(again.Groups) != 1 || info.Active != again.Active {
+	if again, err := e.schemas.applyFixture(cmd); err != nil || len(again.Groups) != 1 || info.Active != again.Active {
 		t.Fatal(again, err)
 	}
 	for _, invalid := range [][]schemaFile{
@@ -142,7 +154,7 @@ func TestProtoSchemaLifecycle(t *testing.T) {
 		{netlabSchema(t), netlabSchema(t)},
 	} {
 		cmd.Files = invalid
-		if _, err := e.schemas.command(cmd); err == nil {
+		if _, err := e.schemas.applyFixture(cmd); err == nil {
 			t.Fatal("accepted invalid schema", invalid[0].Name)
 		}
 	}
@@ -151,7 +163,7 @@ func TestProtoSchemaLifecycle(t *testing.T) {
 	}
 	other := newEngine()
 	cmd.Action, cmd.Files = "list", nil
-	if loaded, err := other.schemas.command(cmd); err != nil || loaded.Active != info.Active {
+	if loaded, err := other.schemas.applyFixture(cmd); err != nil || loaded.Active != info.Active {
 		t.Fatal(loaded, err)
 	}
 	decoded, err := other.execute(command{Op: "protoDecode", Path: "/netlab.v1.Inventory/Watch", Action: "response", Data: []byte{8, 42}}, nil)
@@ -159,16 +171,16 @@ func TestProtoSchemaLifecycle(t *testing.T) {
 		t.Fatal(decoded, err)
 	}
 	cmd.Action, cmd.Files = "import", []schemaFile{{"v2.proto", []byte(`syntax="proto3"; message V2 { int64 number=1; }`)}}
-	second, err := other.schemas.command(cmd)
+	second, err := other.schemas.applyFixture(cmd)
 	if err != nil || len(second.Groups) != 2 || second.Active == info.Active {
 		t.Fatal(second, err)
 	}
 	cmd.Action, cmd.ID = "select", info.Active
-	if selection, err := other.schemas.command(cmd); err != nil || selection.Active != info.Active {
+	if selection, err := other.schemas.applyFixture(cmd); err != nil || selection.Active != info.Active {
 		t.Fatal(selection, err)
 	}
 	cmd.Action = "remove"
-	if removed, err := other.schemas.command(cmd); err != nil || len(removed.Groups) != 1 || removed.Active != "" || other.schemas.active.Load() != nil {
+	if removed, err := other.schemas.applyFixture(cmd); err != nil || len(removed.Groups) != 1 || removed.Active != "" || other.schemas.active.Load() != nil {
 		t.Fatal(removed, err)
 	}
 }
@@ -270,11 +282,10 @@ func TestNetLabGRPCWebSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := newEngine()
-	out, err := e.importHTTP(sample, "https")
+	x, err := e.parseHTTP(sample, "https")
 	if err != nil {
 		t.Fatal(err)
 	}
-	x, _ := e.lookup(out.(map[string]string)["ID"])
 	request, response := bodyPreview(x.Request), bodyPreview(x.Response)
 	if len(request.Frames) != 1 || len(response.Frames) != 3 || x.GRPCStatus != "7" ||
 		response.GRPCMessage != "permission denied" || response.Frames[1].Encoding != "gzip" ||

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +31,31 @@ func beginControl(t *testing.T, e *Engine, plan controlPlan, d captureDevice) co
 func finishControl(t *testing.T, e *Engine, plan controlPlan, failure string) controlResult {
 	t.Helper()
 	return controlCall[controlResult](t, e, command{Op: "controlFinish", ID: plan.ID, Action: failure})
+}
+
+// Pause, resume and marks complete in controlBegin, without a service handoff.
+func (e *Engine) localControl(action, session, label string) (controlResult, error) {
+	v, err := e.execute(command{Op: "controlSubmit", Action: action, Session: session, Comment: label}, nil)
+	if err != nil {
+		return controlResult{}, err
+	}
+	v, err = e.execute(command{Op: "controlBegin", ID: v.(controlPlan).ID}, nil)
+	if err != nil {
+		return controlResult{}, err
+	}
+	r := v.(controlResult)
+	if r.Error != "" {
+		return r, errors.New(r.Error)
+	}
+	return r, nil
+}
+
+func (e *Engine) markMoment(session, label string) (moment, error) {
+	r, err := e.localControl("capture_mark", session, label)
+	if err != nil {
+		return moment{}, err
+	}
+	return *r.Moment, nil
 }
 
 func TestControlScopeIdempotencyAndRevocation(t *testing.T) {

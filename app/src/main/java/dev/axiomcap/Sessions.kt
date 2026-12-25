@@ -92,11 +92,11 @@ internal fun Session.summary() = when {
 
 @Composable
 private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
-    var menu by remember { mutableStateOf(false) }
+    val menu = remember { OverflowMenu() }
     val state = app.sessionStatus(s.id)
     val writing = s.active || state == "正在写入"
     HLine(Modifier.fillMaxWidth().combinedClickable(
-        onClick = { app.open(s.id) }, onLongClick = if (writing) null else ({ menu = true }),
+        onClick = { app.open(s.id) }, onLongClick = if (writing) null else menu::open,
     ).padding(start = 18.dp, end = 6.dp, top = 13.dp, bottom = 13.dp), 10) {
         if (s.offline) Symbol(Glyph.FileJson, Tone.BLUE, 37) else AppIcon(s.appId, 37)
         Column(Modifier.weight(1f)) {
@@ -123,13 +123,10 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
                 else -> Tone.NEUTRAL
             })
             if (writing) IconLine(Glyph.ChevronRight, Muted, 18)
-            else Box {
-                TinyButton(Glyph.EllipsisVertical, "会话操作", Muted, 40, 18) { menu = true }
-                DropdownMenu(menu, { menu = false }) {
-                    OverflowItem("会话分析", Glyph.ChartNoAxesColumn) { menu = false; action("分析") }
-                    OverflowItem("导出", Glyph.Share) { menu = false; action("导出") }
-                    OverflowItem("删除", Glyph.CircleMinus, destructive = true) { menu = false; action("删除") }
-                }
+            else menu.Button("会话操作", Muted, 18) {
+                Item("会话分析", Glyph.ChartNoAxesColumn) { action("分析") }
+                Item("导出", Glyph.Share) { action("导出") }
+                Item("删除", Glyph.CircleMinus, destructive = true) { action("删除") }
             }
         }
     }

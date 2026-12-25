@@ -23,15 +23,6 @@ func validMomentLabel(label string) bool {
 	return utf8.ValidString(label) && utf8.RuneCountInString(label) <= 60 && !strings.ContainsAny(label, "\r\n\x00")
 }
 
-func (e *Engine) markMoment(session, label string) (moment, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.control.active != nil {
-		return moment{}, errReadBusy
-	}
-	return e.markMomentLocked(session, label)
-}
-
 func (e *Engine) markMomentLocked(session, label string) (moment, error) {
 	label = strings.TrimSpace(label)
 	if !validMomentLabel(label) {

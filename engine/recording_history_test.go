@@ -9,10 +9,110 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
+
+func persistWorkingSession(t *testing.T, e *Engine, session string) string {
+	t.Helper()
+	root := t.TempDir()
+	a := e.workingArchive(session)
+	if err := newEngine().importRows(root, a.Rows, a.Moments, nil); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestHistoryRetainsEvictedRowsAndReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		count, size int
+	}{
+		{"rows", rowLimit, 0},
+		{"bytes", byteLimit / (2 * bodyLimit), bodyLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEngine()
+			root, session := t.TempDir(), uid()
+			body := bytes.Repeat([]byte("x"), tc.size)
+			row := func(i int) Exchange {
+				x := e.record(flow{App: "dev.netlab", Host: "api.example.test", IP: "10.0.2.2", Source: "本地 VPN"}, session)
+				x.At, x.State, x.Code = int64(i+1), "已完成", 200
+				x.Request = &Message{Body: body, Size: int64(len(body))}
+				x.Response = &Message{Body: body, Size: int64(len(body))}
+				return x
+			}
+			rows := make([]Exchange, tc.count)
+			for i := range rows {
+				rows[i] = row(i)
+			}
+			if err := e.importRows(root, rows, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(e.rows) != tc.count {
+				t.Fatal("unexpected initial working set size", len(e.rows))
+			}
+			replay := row(tc.count)
+			replay.App, replay.Parent = "AxiomCap", rows[tc.count-1].ID
+			e.put(replay)
+			if _, ok := e.lookup(rows[0].ID); ok {
+				t.Fatal("oldest record was not evicted")
+			}
+			if err := e.waitChanges(session); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := newEngine().localReader(root).openRecording(t.Context(), session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer saved.f.Close()
+			m := saved.meta
+			if m.Count != tc.count+1 || m.Replays != 1 || m.App != "dev.netlab" || m.HostCount != 1 || m.Started != 1 {
+				t.Fatal(m)
+			}
+			if len(saved.index.order) != m.Count {
+				t.Fatal("incorrect frame count")
+			}
+			for i, want := range append(rows, replay) {
+				got, err := saved.exchange(saved.f, saved.index.order[i])
+				if err != nil || got.ID != want.ID || got.IP != want.IP || got.Host != want.Host || !bytes.Equal(got.Response.Body, body) {
+					t.Fatalf("lost record %d after %s eviction: %v", i, tc.name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestHistoryRefusesToAppendToTornFrame(t *testing.T) {
+	c, rows := readArchive(t, 2, nil)
+	s, err := openStore(c.root, rows[0].Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.dir, "traffic")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truncated := data[:len(data)-1]
+	if err := os.Truncate(path, int64(len(truncated))); err != nil {
+		t.Fatal(err)
+	}
+	q := exportRequest{Session: rows[0].Session, Format: "json", All: true}
+	if _, err := c.e.execute(phoneExport(t, c.root, "", q), nil); err == nil {
+		t.Fatal("offered a whole-session export from an incomplete recording")
+	}
+	q.All, q.IDs = false, []string{rows[0].ID}
+	if _, report := exportFixture(t, c.e, c.root, q); report.Count != 1 || report.Source != closedHistory {
+		t.Fatal("intact row was not independently exportable", report)
+	}
+	if err := s.update(rows[:1], &c.e.recordingIndex); err != errRecording {
+		t.Fatal("accepted a torn frame", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, truncated) {
+		t.Fatal("changed damaged archive", err)
+	}
+}
 
 func TestHistoryReopenAnnotateAndExportBeyondMemory(t *testing.T) {
 	opt := &recordingOptions{Dir: t.TempDir(), BudgetMiB: 1024, BodyKiB: 8192}
@@ -48,10 +148,10 @@ func TestHistoryReopenAnnotateAndExportBeyondMemory(t *testing.T) {
 	if len(fresh.rows) != rowLimit || fresh.rows[last].ID != last || fresh.rows[first].ID != "" {
 		t.Fatal("wrong working set")
 	}
-	if _, err := fresh.execute(command{Op: "annotate", Session: id, ID: last, Highlight: "red", Comment: "last note"}, nil); err != nil {
+	if err := fresh.annotate(id, last, "red", "last note"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fresh.execute(command{Op: "markRecords", Session: id, IDs: []string{last}, Highlight: "blue"}, nil); err != nil {
+	if _, err := fresh.changeLabels(id, []string{last}, "blue", nil); err != nil {
 		t.Fatal(err)
 	}
 	restarted := newEngine()
@@ -75,23 +175,13 @@ func TestHistoryReopenAnnotateAndExportBeyondMemory(t *testing.T) {
 	if item.Highlight != "blue" || item.Comment != "last note" {
 		t.Fatal(item)
 	}
-	c.Op = "previewHAR"
-	if _, err := restarted.execute(c, nil); err == nil || !strings.Contains(err.Error(), "500") {
+	har := phoneExport(t, opt.Dir, "selection", exportRequest{Session: id, Format: "har", All: true})
+	if _, err := restarted.execute(har, nil); err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatal("HAR must report oversized session, not silently export RAM", err)
 	}
-	c.Op = "previewJSON"
-	preview, err := restarted.execute(c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := preview.(jsonExportReport)
-	if !p.ExceedsImportLimits || p.Count != 525 || p.Comments != 2 || p.Marks != 1 || p.Digest == "" {
+	got, p := exportFixture(t, restarted, opt.Dir, exportRequest{Session: id, Format: "json"})
+	if !p.ExceedsImportLimits || p.Count != 525 || p.Comments != 2 || p.Marks != 1 {
 		t.Fatal(p)
-	}
-	c.JSON.Digest = p.Digest
-	got := readTestJSON(t, restarted, c)
-	if len(got) != p.Bytes {
-		t.Fatal("preview size differs from disk export", len(got), p.Bytes)
 	}
 	for _, s := range []string{"token=private", "first step", "first comment", "last note", "aGVsbG8="} {
 		if bytes.Contains(got, []byte(s)) {
@@ -105,51 +195,29 @@ func TestHistoryReopenAnnotateAndExportBeyondMemory(t *testing.T) {
 	if a.Rows[0].Request.Headers.Get("Cookie") != "secret-cookie" || a.Rows[524].Request.Trailers.Get("Authorization") != "secret-trailer" {
 		t.Fatal("lost headers or trailers in disk export")
 	}
-	c.JSON = fileOptions{IncludeComments: true, IncludeBodies: true, IncludeQuery: true}
-	report, err := restarted.execute(c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.JSON.Digest = report.(jsonExportReport).Digest
-	data := readTestJSON(t, restarted, c)
+	q := exportRequest{Session: id, Format: "json", Comments: true, Bodies: true, Query: true}
+	data, _ := exportFixture(t, restarted, opt.Dir, q)
 	if json.Unmarshal(data, &a) != nil || len(a.Moments) != 1 || a.Rows[0].Comment != "first comment" ||
 		a.Rows[524].Request.Headers.Get("Cookie") != "secret-cookie" || string(a.Rows[524].Response.Body) != "hello" {
 		t.Fatal("raw export missing data")
 	}
-	c.JSON.IDs = []string{last, first}
-	report, err = restarted.execute(c, nil)
-	if err != nil || report.(jsonExportReport).ExceedsImportLimits || report.(jsonExportReport).Comments != 2 {
-		t.Fatal(report, err)
+	q.IDs = []string{last, first}
+	selected, report := exportFixture(t, restarted, opt.Dir, q)
+	if report.ExceedsImportLimits || report.Comments != 2 {
+		t.Fatal(report)
 	}
-	c.JSON.Digest = report.(jsonExportReport).Digest
 	var subset archiveData
-	if json.Unmarshal(readTestJSON(t, restarted, c), &subset) != nil || len(subset.Moments) != 0 ||
+	if json.Unmarshal(selected, &subset) != nil || len(subset.Moments) != 0 ||
 		len(subset.Rows) != 2 || subset.Rows[0].ID != last || subset.Rows[1].ID != first {
 		t.Fatal("selection or order changed, or included unrelated session markers")
 	}
-	if _, err := fresh.execute(command{Op: "annotate", Session: id, ID: last, Comment: "after preview"}, nil); err != nil {
+	stale, _ := reviewPhoneExport(t, restarted, phoneExport(t, opt.Dir, "selection", q))
+	if err := fresh.annotate(id, last, "", "after preview"); err != nil {
 		t.Fatal(err)
 	}
-	dest, err := os.CreateTemp(t.TempDir(), "changed*.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dest.Close()
-	c.Op = "exportJSON"
-	c.FD, err = syscall.Dup(int(dest.Fd()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := restarted.execute(c, nil); err == nil || !strings.Contains(err.Error(), "重新预览") {
-		t.Fatal("accepted stale confirmation", err)
-	}
-	if fi, err := dest.Stat(); err != nil || fi.Size() != 0 {
-		t.Fatal("wrote bytes after a stale preview")
-	}
+	assertStaleExport(t, restarted, stale)
 	diskCall(t, restarted, command{Op: "recordOpen", Path: opt.Dir, Session: id})
-	if _, err := restarted.execute(command{Op: "recordDelete", Path: opt.Dir, Session: id}, nil); err != nil {
-		t.Fatal(err)
-	}
+	deleteRecording(t, restarted, opt.Dir, id)
 	if len(restarted.rows) > 0 || len(restarted.moments) > 0 || len(restarted.history.stores) > 0 {
 		t.Fatal("deleted history survived in memory")
 	}
@@ -170,12 +238,8 @@ func TestArchiveExportRejectsReplacementOfEqualLength(t *testing.T) {
 	if err := (recordStore{dir}).writeImport([]Exchange{x}, nil); err != nil {
 		t.Fatal(err)
 	}
-	cmd := command{Op: "previewJSON", Session: session, Path: root, JSON: fileOptions{IncludeComments: true}}
-	report, err := e.exportJSON(cmd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.JSON.Digest = report.(jsonExportReport).Digest
+	q := exportRequest{Session: session, Format: "json", All: true, Comments: true}
+	cmd, _ := reviewPhoneExport(t, e, phoneExport(t, root, "selection", q))
 	file := filepath.Join(dir, "traffic")
 	original, err := os.Stat(file)
 	if err != nil {
@@ -195,48 +259,7 @@ func TestArchiveExportRejectsReplacementOfEqualLength(t *testing.T) {
 	if stat, err := os.Stat(file); err != nil || stat.Size() != original.Size() {
 		t.Fatal("test must preserve file size", err)
 	}
-	next, err := e.exportJSON(cmd)
-	if err != nil || next.(jsonExportReport).Digest == cmd.JSON.Digest {
-		t.Fatal("different contents reused a reviewed version", err)
-	}
-	dest, err := os.CreateTemp(t.TempDir(), "copy*.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dest.Close()
-	cmd.Op = "exportJSON"
-	cmd.FD, err = syscall.Dup(int(dest.Fd()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.exportJSON(cmd); err == nil || !strings.Contains(err.Error(), "重新预览") {
-		t.Fatal("exported the wrong archive", err)
-	}
-	if stat, err := dest.Stat(); err != nil || stat.Size() != 0 {
-		t.Fatal("wrote before checking the archive", err)
-	}
-}
-
-func readTestJSON(t *testing.T, e *Engine, c command) []byte {
-	t.Helper()
-	f, err := os.CreateTemp(t.TempDir(), "result*.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	c.Op = "exportJSON"
-	c.FD, err = syscall.Dup(int(f.Fd()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.execute(c, nil); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(f.Name())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
+	assertStaleExport(t, e, cmd)
 }
 
 func TestHistoryDrainsChangesDuringStop(t *testing.T) {
@@ -249,7 +272,7 @@ func TestHistoryDrainsChangesDuringStop(t *testing.T) {
 	r := e.lastRecorder
 	e.passive.running = true
 	e.switchMode(Config{Mode: "off"})
-	if err := e.annotate(x.Session, x.ID, "blue", "changed while closing"); err != nil {
+	if err := e.annotateInFlight(x.Session, x.ID, "blue", "changed while closing"); err != nil {
 		t.Fatal(err)
 	}
 	e.runChecks()
@@ -270,21 +293,16 @@ func TestHistoryDrainsChangesDuringStop(t *testing.T) {
 func TestHistoryHTTPAndHARImports(t *testing.T) {
 	root := t.TempDir()
 	e := newEngine()
-	out, err := e.execute(command{Op: "import", Path: root, Action: "http", Data: []byte("GET /test HTTP/1.1\r\nHost: api.test\r\n\r\n")}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := out.(map[string]string)["Session"]
-	c := command{Op: "inspectHAR", Path: root, Data: sampleHAR(t)}
-	r, err := e.importHAR(c)
+	id := commitImport(t, e, root, "http", []byte("GET /test HTTP/1.1\r\nHost: api.test\r\n\r\n")).Session
+	data := sampleHAR(t)
+	r, err := e.testImport(root, "har", data, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if items := diskCall(t, e, command{Op: "recordList", Path: root})["Items"].([]recordingStatus); len(items) != 1 || items[0].ID != id {
 		t.Fatal(items)
 	}
-	c.Op, c.HAR.Digest = "importHAR", r.Digest
-	r, err = e.importHAR(c)
+	r, err = e.testImport(root, "har", data, &r.importConfirmation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,9 +314,9 @@ func TestHistoryHTTPAndHARImports(t *testing.T) {
 	if len(fresh.rows) != r.Count || fresh.rows[fresh.order[0]].Source != harSource {
 		t.Fatal("HAR did not survive restart")
 	}
-	preview, err := fresh.execute(command{Op: "previewHAR", Session: r.Session, Path: root}, nil)
-	if err != nil || preview.(harReport).Count != r.Count {
-		t.Fatal(preview, err)
+	_, preview := exportFixture(t, fresh, root, exportRequest{Session: r.Session, Format: "har"})
+	if preview.Count != r.Count {
+		t.Fatal(preview)
 	}
 }
 
@@ -308,25 +326,23 @@ func TestHistoryImportFailureDoesNotEvictOrPublish(t *testing.T) {
 		e.put(e.record(flow{Host: "example.test"}, "previous"))
 	}
 	root := t.TempDir()
-	c := command{Op: "inspectHAR", Data: sampleHAR(t), Path: root}
-	r, err := e.importHAR(c)
+	data := sampleHAR(t)
+	r, err := e.testImport(root, "har", data, nil)
 	if err != nil || r.Evictions == 0 {
 		t.Fatal(r, err)
 	}
-	c.Op, c.HAR.Digest, c.HAR.Evictions = "importHAR", r.Digest, r.Evictions
 	oldest := e.order[0]
-	c.Path = filepath.Join(root, "bad-path")
-	if err := os.WriteFile(c.Path, nil, 0600); err != nil {
+	badPath := filepath.Join(root, "bad-path")
+	if err := os.WriteFile(badPath, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.importHAR(c); err == nil || e.order[0] != oldest {
+	if _, err := e.testImport(badPath, "har", data, &r.importConfirmation); err == nil || e.order[0] != oldest {
 		t.Fatal("failed write changed the working set", err)
 	}
-	c.Path = root
 	if err := e.annotate("previous", oldest, "green", "new comment"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.importHAR(c); err == nil || e.order[0] != oldest {
+	if _, err := e.testImport(root, "har", data, &r.importConfirmation); err == nil || e.order[0] != oldest {
 		t.Fatal("stale preview changed the working set", err)
 	}
 	if items, err := os.ReadDir(root); err != nil || len(items) != 1 || items[0].Name() != "bad-path" {
@@ -368,7 +384,7 @@ func TestHistoryRecoveryAndReplay(t *testing.T) {
 	}
 	c.Op = "recordOpen"
 	diskCall(t, e, c)
-	if _, err := e.execute(command{Op: "annotate", Session: x.Session, ID: x.ID, Comment: "after restart"}, nil); err != nil {
+	if err := e.annotate(x.Session, x.ID, "", "after restart"); err != nil {
 		t.Fatal(err)
 	}
 	id, err := e.replay(e.rows[x.ID], x.Request)
@@ -404,7 +420,7 @@ func TestHistoryAnnotationWhileChecksDrain(t *testing.T) {
 	x.Request = &Message{Method: x.Method, URL: "https://test.example" + x.Path}
 	e.put(x)
 	e.switchMode(Config{Mode: "off"})
-	if err := e.annotate(x.Session, x.ID, "red", "late note"); err != nil {
+	if err := e.annotateInFlight(x.Session, x.ID, "red", "late note"); err != nil {
 		t.Fatal(err)
 	}
 	e.runChecks()
@@ -442,17 +458,12 @@ func TestHistoryObserverPersistsReportedBodies(t *testing.T) {
 		}
 		stopDisk(t, e)
 		fresh := newEngine()
-		c := command{Op: "previewJSON", Path: options.Dir, Session: x.Session, JSON: fileOptions{IncludeBodies: true}}
-		reply, err := fresh.execute(c, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !reply.(jsonExportReport).ExceedsImportLimits {
+		data, reply := exportFixture(t, fresh, options.Dir, exportRequest{Session: x.Session, Format: "json", Bodies: true})
+		if !reply.ExceedsImportLimits {
 			t.Fatal("missing warning about large bodies")
 		}
-		c.JSON.Digest = reply.(jsonExportReport).Digest
 		var got archiveData
-		if err := json.Unmarshal(readTestJSON(t, fresh, c), &got); err != nil || len(got.Rows) != 1 {
+		if err := json.Unmarshal(data, &got); err != nil || len(got.Rows) != 1 {
 			t.Fatal(err)
 		}
 		row := got.Rows[0]
@@ -483,35 +494,25 @@ func TestPausedCaptureHistoryJSONRoundTrip(t *testing.T) {
 		t.Fatal(status)
 	}
 	cold := newEngine()
-	c := command{Op: "previewJSON", Path: opt.Dir, Session: status.ID, JSON: fileOptions{IncludeBodies: true, IncludeComments: true}}
-	v, err := cold.execute(c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	preview := v.(jsonExportReport)
+	data, preview := exportFixture(t, cold, opt.Dir, exportRequest{Session: status.ID, Format: "json", Bodies: true, Comments: true})
 	if preview.Count != 2 || preview.Marks != 1 || preview.ExceedsImportLimits {
 		t.Fatal(preview)
 	}
-	c.JSON.Digest = preview.Digest
-	data := readTestJSON(t, cold, c)
 	if len(data) != preview.Bytes || bytes.Contains(data, []byte("/paused")) || bytes.Contains(data, []byte("secret-query")) || !bytes.Contains(data, []byte("secret-header")) {
 		t.Fatal("disk export changed headers or included paused / unchecked data")
 	}
-	imp := command{Op: "inspectJSON", Path: opt.Dir, Data: data}
-	r, err := cold.importJSON(imp)
+	r, err := cold.testImport(opt.Dir, "json", data, nil)
 	if err != nil || r.Count != 2 || r.MomentCount != 1 || r.Export == nil || r.Export.MaskedHeaders {
 		t.Fatal(r, err)
 	}
-	imp.Op, imp.JSON.importConfirmation = "importJSON", r.importConfirmation
-	imp.Data = append(bytes.Clone(data), ' ')
-	if _, err := cold.importJSON(imp); err == nil {
+	changed := append(bytes.Clone(data), ' ')
+	if _, err := cold.testImport(opt.Dir, "json", changed, &r.importConfirmation); err == nil {
 		t.Fatal("accepted changed file")
 	}
 	if dirs, err := os.ReadDir(opt.Dir); err != nil || len(dirs) != 1 || len(cold.rows) != 0 {
 		t.Fatal("unconfirmed import modified history", err)
 	}
-	imp.Data = data
-	saved, err := cold.importJSON(imp)
+	saved, err := cold.testImport(opt.Dir, "json", data, &r.importConfirmation)
 	if err != nil || saved.Session == status.ID {
 		t.Fatal(saved, err)
 	}

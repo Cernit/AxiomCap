@@ -86,6 +86,7 @@ func TestPhoneResolveRechecksTicketAndDeduplicatesAgainstPeer(t *testing.T) {
 	if err := e.annotate(row.Session, row.ID, "red", "new note"); err != nil {
 		t.Fatal(err)
 	}
+	before := len(e.mutationLog)
 	if err := e.resolveLocal(cmd); err != errReadRevision {
 		t.Fatal("accepted stale revision", err)
 	}
@@ -134,7 +135,7 @@ func TestPhoneResolveRechecksTicketAndDeduplicatesAgainstPeer(t *testing.T) {
 	if err := e.resolveLocal(cmd); err != errReadRevision {
 		t.Fatal(err)
 	}
-	if len(e.mutationLog) != 2 {
+	if len(e.mutationLog) != before+2 {
 		t.Fatal("duplicate approval was audited twice", e.mutationLog)
 	}
 }

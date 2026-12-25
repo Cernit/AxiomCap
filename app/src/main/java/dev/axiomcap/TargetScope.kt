@@ -69,7 +69,7 @@ internal data class ScopeRule(
     val exact: Boolean = false,
     val enabled: Boolean = true,
 ) {
-    val target = TargetAddress.parse(address)
+    private val target = TargetAddress.parse(address)
 
     init {
         require(!subdomains || !target.numeric) { "IP 地址没有子域名" }
@@ -101,26 +101,23 @@ internal data class TargetScope(val rules: List<ScopeRule> = emptyList()) {
     val active = rules.filter { it.enabled }
     val excludeOnly = active.isNotEmpty() && active.all { it.excluded }
 
-    fun contains(row: Json): Boolean = matches(row, TargetAddress::parse)
-
-    // One pass often contains hundreds of requests for a handful of origins.
-    // Share the expensive URI/IDN work for that pass only.
+    // Legacy scopes can contain duplicates or names rejected by the current
+    // query engine. Cache parsed origins only for this fallback pass.
     fun matcher(): (Json) -> Boolean {
         val origins = mutableMapOf<String, TargetAddress>()
-        return { row -> matches(row) { origin -> origins.getOrPut(origin) { TargetAddress.parse(origin) } } }
-    }
-
-    private inline fun matches(row: Json, parse: (String) -> TargetAddress): Boolean {
-        val origin = row.str("Origin")
-        if (origin.isEmpty() || active.isEmpty()) return false
-        val target = runCatching { parse(origin) }.getOrNull() ?: return false
-        val path = row.str("Path").substringBefore('?').ifEmpty { "/" }
-        var included = excludeOnly
-        for (rule in active) if (rule.matches(target, path)) {
-            if (rule.excluded) return false
-            included = true
+        return fun(row: Json): Boolean {
+            val origin = row.str("Origin")
+            if (origin.isEmpty() || active.isEmpty()) return false
+            val target = runCatching { origins.getOrPut(origin) { TargetAddress.parse(origin) } }
+                .getOrNull() ?: return false
+            val path = row.str("Path").substringBefore('?').ifEmpty { "/" }
+            var included = excludeOnly
+            for (rule in active) if (rule.matches(target, path)) {
+                if (rule.excluded) return false
+                included = true
+            }
+            return included
         }
-        return included
     }
 
     fun updated(index: Int, rule: ScopeRule): TargetScope {

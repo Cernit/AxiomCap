@@ -67,6 +67,8 @@
 
 ### 导出与文件约束
 
+手机和配对客户端共用[导入校验](../../engine/file_import.go)和[导出数据源选择](../../engine/file_export.go)。手机选区只要有一条记录尚未保存，就从工作集按原顺序重新取整组选区。配对客户端指定存档和版本后，缺少记录或版本变化都会返回错误。预览和提交使用同一个[导出实现](../../engine/mutation_export.go)，[手机端](../../engine/mutation_local_export.go)核对暂存内容后才打开目标文档。
+
 - **网址和头字段**。两种格式都包含网址和头字段。原始头字段可能含 Cookie 和凭据。关闭 `includeQuery` 仅移除请求地址的查询串，无法清除头字段、正文和其他业务数据中的敏感内容。
 - **可选内容**。默认不附查询串、正文或备注。用 `includeBodies` 和 `includeComments` 选择是否附加正文与备注。HAR 默认使用原始请求与上游响应，`actual: true` 优先实际发出与交付。HAR 只保留可表示的 HTTP 交换，最多 500 条、16 MiB。
 - **AxiomCap JSON**。保存所有已保留的报文版本、色标与检查结果。时间标记要求包含备注，且导出覆盖完整的已关闭存档。手机「导出当前列表」由 Go 核对是否覆盖完整存档。手工选区即使恰好选中全部记录也不附时间标记。存档可能包含大于正文预览的内容，导出文件也可能超过手机重新导入的记录或正文上限。
@@ -96,6 +98,8 @@
 
 ```sh
 (cd engine && go vet ./... && go test -race -count=1 -shuffle=on ./...)
+# 分别测量 JSON 和 HAR 预览的每次分配量。样本含 200 条记录，正文共 12.5 MiB。
+(cd engine && GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkPreviewWorkingSet$' -benchmem -benchtime=8x -count=5 .)
 (cd tools/axiom-mcp && go vet ./... && go test -race -count=1 -shuffle=on ./...)
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:testDebugUnitTest :app:lintDebug -x :app:buildZygisk
 ```

@@ -13,12 +13,12 @@ import (
 
 func setPause(t *testing.T, e *Engine, paused bool) {
 	t.Helper()
-	op := "resumeCapture"
+	op := "capture_resume"
 	if paused {
-		op = "pauseCapture"
+		op = "capture_pause"
 	}
 	_, session, _ := e.config()
-	if _, err := e.execute(command{Op: op, Session: session}, nil); err != nil {
+	if _, err := e.localControl(op, session, ""); err != nil {
 		t.Fatal(err)
 	}
 	health, err := e.execute(command{Op: "health"}, nil)
@@ -76,7 +76,7 @@ func TestCapturePauseDoesNotBackfillLargeBodies(t *testing.T) {
 			t.Error("upload changed", err)
 		}
 		// Resume while the original request is still in flight.
-		if _, err := e.execute(command{Op: "resumeCapture", Session: e.session}, nil); err != nil {
+		if _, err := e.localControl("capture_resume", e.session, ""); err != nil {
 			t.Error(err)
 		}
 		w.Write(body)
@@ -122,11 +122,11 @@ func TestCapturePauseObserverKeepsFIFOAndIsSessionScoped(t *testing.T) {
 	}
 	setPause(t, e, true)
 	e.switchMode(Config{Mode: "debug"})
-	if _, err := e.execute(command{Op: "pauseCapture", Session: o.session}, nil); err == nil || e.cfg.capturePaused {
+	if _, err := e.localControl("capture_pause", o.session, ""); err == nil || e.cfg.capturePaused {
 		t.Fatal("pause leaked into next session")
 	}
 	e.switchMode(Config{Mode: "guard"})
-	if _, err := e.execute(command{Op: "pauseCapture", Session: e.session}, nil); err == nil {
+	if _, err := e.localControl("capture_pause", e.session, ""); err == nil {
 		t.Fatal("paused guard")
 	}
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -215,13 +216,35 @@ internal fun BrandBar(
 @Composable
 internal fun MoreButton(open: () -> Unit) = TinyButton(Glyph.EllipsisVertical, "更多操作", onClick = open)
 
-@Composable
-internal fun OverflowItem(title: String, icon: Glyph, destructive: Boolean = false, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = { Label(title, color = if (destructive) Danger else Ink) },
-        leadingIcon = { IconLine(icon, if (destructive) Danger else Body, 20) },
-        onClick = onClick,
-    )
+// Long presses and the icon open the same menu. Dismiss it before any
+// action navigates away or presents another sheet.
+internal class OverflowMenu {
+    private var expanded by mutableStateOf(false)
+
+    fun open() { expanded = true }
+
+    @Composable
+    fun Button(
+        title: String = "更多操作", color: Color = Ink, size: Int = 20,
+        items: @Composable OverflowMenu.() -> Unit,
+    ) {
+        Box {
+            TinyButton(Glyph.EllipsisVertical, title, color, 40, size, onClick = ::open)
+            DropdownMenu(expanded, { expanded = false }) { this@OverflowMenu.items() }
+        }
+    }
+
+    @Composable
+    fun Item(title: String, icon: Glyph, destructive: Boolean = false, onClick: () -> Unit) {
+        DropdownMenuItem(
+            text = { Label(title, color = if (destructive) Danger else Ink) },
+            leadingIcon = { IconLine(icon, if (destructive) Danger else Body, 20) },
+            onClick = {
+                expanded = false
+                onClick()
+            },
+        )
+    }
 }
 
 @Composable

@@ -243,8 +243,6 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 			return nil, errReadInvalid
 		}
 		return p.submitControl("capture_mark", q)
-	case "/v1/sessions_list":
-		return callRead(ctx, raw, c.listSessions)
 	case "/v1/files_stage":
 		q := stageChunk{Offset: -1} // offset is required even for the first chunk
 		if !decodeRequest(raw, &q, maxChunkInput) || q.Offset < 0 {
@@ -290,27 +288,10 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 			return nil, errReadInvalid
 		}
 		return c.annotateRecords(p, q)
-	case "/v1/records_list":
-		return callRead(ctx, raw, c.listRecords)
-	case "/v1/records_messages":
-		return callRead(ctx, raw, c.readMessages)
-	case "/v1/records_tags":
-		return callRead(ctx, raw, c.readTags)
-	case "/v1/records_checks":
-		return callRead(ctx, raw, c.readChecks)
-	case "/v1/records_analyze":
-		return callRead(ctx, raw, c.analyzeRecords)
-	case "/v1/records_get":
-		return callRead(ctx, raw, c.getRecord)
-	case "/v1/records_inspect":
-		return callRead(ctx, raw, c.inspectRecord)
-	case "/v1/records_compare":
-		return callRead(ctx, raw, c.compareRecords)
-	case "/v1/bytes_transform", "/v1/bytes_smart_decode", "/v1/protobuf_types", "/v1/records_protobuf",
-		"/v1/rules_preview", "/v1/scripts_check", "/v1/scripts_test", "/v1/plugin_actions",
-		"/v1/plugin_tool", "/v1/plugin_transform", "/v1/plugin_inspect", "/v1/plugin_session":
-		return c.analysisTool(ctx, strings.TrimPrefix(path, "/v1/"), raw)
 	default:
+		if op, ok := strings.CutPrefix(path, "/v1/"); ok {
+			return c.readOperation(ctx, op, raw)
+		}
 		return nil, errReadMissing
 	}
 }

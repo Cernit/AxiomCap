@@ -509,9 +509,6 @@ func (e *Engine) recordCommand(cmd command) (any, error) {
 	if _, active := busy[cmd.Session]; active {
 		return nil, errors.New("正在保存抓包记录，请稍后打开")
 	}
-	if cmd.Op == "recordDelete" {
-		return e.deleteSession(cmd.Path, cmd.Session, cmd.ExpectedRevision, true, nil)
-	}
 	// A failed update must not prevent reading older rows.
 	_ = e.waitChanges(cmd.Session)
 	s, err := openStore(cmd.Path, cmd.Session)

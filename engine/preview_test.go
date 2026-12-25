@@ -168,12 +168,11 @@ func TestDecodedHTTPImport(t *testing.T) {
 	} {
 		data := "POST /chat HTTP/" + tc.version + "\r\nHost: api.test\r\nContent-Length: 8\r\nContent-Type: application/grpc\r\n\r\n" +
 			"\x00\x00\x00\x00\x03\x0a\x01xHTTP/" + tc.reply + " 200 OK\r\nGrpc-Status: 0\r\nContent-Length: 0\r\n\r\n"
-		out, err := e.importHTTP([]byte(data), tc.scheme)
+		x, err := e.parseHTTP([]byte(data), tc.scheme)
 		if err != nil {
 			t.Fatal(err)
 		}
-		x, ok := e.lookup(out.(map[string]string)["ID"])
-		if !ok || x.Protocol != tc.want || x.CanReplay != tc.replay {
+		if x.Protocol != tc.want || x.CanReplay != tc.replay {
 			t.Fatal(tc, x)
 		}
 		if tc.replay && (x.Code != 200 || x.Application != "gRPC" || x.GRPCStatus != "0" || len(x.Request.Body) != 8 || x.Request.Body[5] != '\n') {
@@ -196,11 +195,10 @@ func TestProtocolSamples(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := e.importHTTP(data, "https")
+		x, err := e.parseHTTP(data, "https")
 		if err != nil {
 			t.Fatal(err)
 		}
-		x, _ := e.lookup(out.(map[string]string)["ID"])
 		if !x.CanReplay || x.Protocol != sample.protocol || x.Application != sample.app ||
 			x.Code != 200 || x.GRPCStatus != sample.grpc || x.Partial {
 			t.Fatal(sample.name, x)

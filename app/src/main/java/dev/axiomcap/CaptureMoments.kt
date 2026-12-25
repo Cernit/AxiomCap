@@ -58,7 +58,7 @@ internal fun CaptureActions(app: CapApp, open: () -> Unit, stop: () -> Unit) {
     Dock {
         DockAction(pauseAction, icon(if (resume) Glyph.Play else Glyph.Pause),
             Modifier.weight(1.3f), if (resume) Active else Ink, enabled = !app.busy) {
-            if (app.capturePaused) app.toggleCapturePause() else app.freezeList()
+            if (app.capturePaused) app.capture.togglePause() else app.freezeList()
         }
         DockAction("打标记", icon(Glyph.Flag), Modifier.weight(1f), enabled = !app.busy, click = open)
         DockAction("清屏", icon(Glyph.Eraser), Modifier.weight(1f), enabled = !app.busy) {
@@ -123,7 +123,7 @@ internal fun MomentPicker(
 @Composable
 internal fun TimePicker(app: CapApp, close: () -> Unit) {
     val live = app.debug && app.viewedSession == app.session
-    MomentPicker(app.viewedMoments, close, if (live) { label -> app.markMoment(label) } else null) { start, end ->
+    MomentPicker(app.viewedMoments, close, if (live) { label -> app.capture.mark(label) } else null) { start, end ->
         app.filter = app.filter.copy(since = start, until = end, paused = false)
         if (live && app.filterSession.isEmpty()) app.frozenIds = null
     }

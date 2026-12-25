@@ -228,7 +228,7 @@ class ObserverTest {
                 app.configure(Setup("ecapture", observerPort = port, autoObserver = false))
                 assertFalse(app.targetBackend("guard").controlsTraffic)
                 assertEquals("ecapture", app.config("guard").str("Backend"))
-                app.start("debug")
+                app.capture.start("debug")
             }
             ui.waitUntil(8000) { !app.busy }
             ui.runOnIdle {
@@ -277,7 +277,7 @@ class ObserverTest {
                     assertEquals(8192, storage.getInt("BodyKiB"))
                     assertFalse(storage.has("Key"))
                     assertFalse(app.config("guard").has("Recording"))
-                    app.start("debug")
+                    app.capture.start("debug")
                 }
                 ui.waitUntil(10000) { app.debug && app.viewedRows.any { it.optInt("Code") == 200 && it.str("Scan") == "done" } }
                 session = app.session
@@ -297,7 +297,7 @@ class ObserverTest {
                 ui.onNodeWithText("恢复列表").performClick()
                 assertNull(app.frozenIds)
                 ui.runOnIdle {
-                    assertTrue(app.toggleCapturePause())
+                    assertTrue(app.capture.togglePause())
                     assertTrue(Bridge.invoke("health").getBoolean("CapturePaused"))
                     assertNull(app.frozenIds)
                 }
@@ -368,7 +368,7 @@ class ObserverTest {
                 if (session.isNotEmpty()) {
                     Bridge.invoke("delete", "Session" to session)
                     ui.waitUntil(6000) { !Bridge.invoke("recordStatus").optBoolean("Closing") }
-                    runBlocking { app.recordings.read("recordDelete", session) }
+                    deleteFixture(app.recordings.root, session)
                 }
                 pkg.call("remove")
                 ui.runOnIdle { app.plugins.refresh() }
@@ -407,7 +407,7 @@ class ObserverTest {
                     assertEquals(0, cfg.getJSONArray("Rules").length())
                     assertFalse(app.targetBackend("debug").requiresVpn)
                     // Do not require a system notification prompt on newer emulators.
-                    if (Build.VERSION.SDK_INT >= 33) app.start("debug")
+                    if (Build.VERSION.SDK_INT >= 33) app.capture.start("debug")
                 }
                 if (Build.VERSION.SDK_INT < 33) ui.onNodeWithText("开始抓包").performClick()
                 ui.waitUntil(10000) { app.debug && app.viewedRows.any { it.optInt("Code") == 200 } }

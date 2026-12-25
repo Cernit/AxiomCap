@@ -1,107 +1,109 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 )
 
-type jsonExportReport struct {
-	Digest                                 string
-	Bytes, Count, Partial, Comments, Marks int
-	ExceedsImportLimits                    bool `json:",omitempty"`
-}
-
-func (e *Engine) exportJSON(cmd command) (any, error) {
-	if cmd.isHistory() || cmd.Op == "exportJSON" && cmd.FD > 0 {
-		return e.exportHistoryJSON(cmd)
-	}
-	o := cmd.JSON
-	source, err := e.exportSource(cmd, o)
-	if err != nil {
-		return nil, err
-	}
-	if len(source.Rows) == 0 {
-		return nil, errors.New("没有可导出的记录")
-	}
-	if len(source.Rows) > rowLimit {
-		return nil, errors.New("会话超过 500 条记录，请在列表中分批导出")
-	}
-	report := jsonExportReport{Count: len(source.Rows), Marks: len(source.Moments)}
-	if !o.IncludeComments {
-		source.Moments = nil
-	}
-	weight := 0
-	for i := range source.Rows {
-		x := &source.Rows[i]
-		o.shareExchange(x, &report)
-		weight += x.weight()
-	}
-	if weight > byteLimit {
-		return nil, errors.New("记录内容超过 16 MiB，请关闭正文或分批导出")
-	}
-	if err := source.validateSession(); err != nil {
-		return nil, err
-	}
-	data, err := json.Marshal(sessionFile{
-		Format:      "AxiomCap",
-		archiveData: source,
-		Export:      o.sharing(),
+func (o exportRequest) writeJSON(out io.Writer, s exportSource, report *exportReport) error {
+	report.Marks = len(s.marks)
+	w := bufio.NewWriterSize(out, 64<<10)
+	sharing, err := json.Marshal(jsonSharing{
+		IncludeQuery: o.Query, IncludeBodies: o.Bodies, IncludeComments: o.Comments,
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if len(data) > sessionFileLimit {
-		return nil, errors.New("JSON 超过 32 MiB，请关闭正文或分批导出")
+	if _, err := fmt.Fprintf(w, `{"Format":"AxiomCap","Export":%s,"Version":1,"Rows":[`, sharing); err != nil {
+		return err
 	}
-	report.Bytes, report.Digest = len(data), fileDigest(data)
-	if cmd.Op == "previewJSON" {
-		if cmd.exportSink != nil {
-			_, err := cmd.exportSink.Write(data)
-			return report, err
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	weight := 0
+	err = s.walk(o.Bodies, func(x *Exchange) error {
+		report.Count++
+		o.shareExchange(x, report)
+		// Full disk archives may be bigger than a portable import. Warn in
+		// the preview instead of silently clipping bodies or dropping rows.
+		weight += x.weight()
+		if weight > byteLimit || report.Count > rowLimit ||
+			x.Request != nil && len(x.Request.Body) > bodyLimit ||
+			x.Response != nil && len(x.Response.Body) > bodyLimit {
+			report.ExceedsImportLimits = true
 		}
-		return report, nil
+		if report.Count > 1 {
+			if err := w.WriteByte(','); err != nil {
+				return err
+			}
+		}
+		return enc.Encode(x)
+	})
+	if err != nil {
+		return err
 	}
-	if o.Digest != report.Digest {
-		return nil, errors.New("记录已变化，请重新预览后再导出")
+	if report.Count == 0 {
+		return errors.New("没有可导出的记录")
 	}
-	return json.RawMessage(data), nil
+	// Working sets must round-trip through the portable importer. Validate
+	// the shared rows while the output is still private to the preview or
+	// staged commit. Saved recordings may legitimately exceed these limits.
+	if s.history == nil {
+		if weight > byteLimit {
+			return errors.New("记录内容超过 16 MiB，请关闭正文或分批导出")
+		}
+		file := archiveData{Version: 1, Rows: s.rows}
+		if err := file.validateSession(); err != nil {
+			return err
+		}
+	}
+	if err := w.WriteByte(']'); err != nil {
+		return err
+	}
+	if o.Comments && len(s.marks) > 0 {
+		raw, err := json.Marshal(s.marks)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, `,"Moments":%s`, raw); err != nil {
+			return err
+		}
+	}
+	if err := w.WriteByte('}'); err != nil {
+		return err
+	}
+	return w.Flush()
 }
 
-func (o fileOptions) shareMessage(original *Message) *Message {
+func (o exportRequest) shareMessage(original *Message) *Message {
 	if original == nil {
 		return nil
 	}
 	m := *original
-	if !o.IncludeQuery {
+	if !o.Query {
 		m.URL, _, _ = strings.Cut(m.URL, "?")
 	}
-	if !o.IncludeBodies && len(m.Body) > 0 {
+	if !o.Bodies && len(m.Body) > 0 {
 		m.Body, m.Partial = nil, true
 	}
 	return &m
 }
 
-func (o fileOptions) sharing() *jsonSharing {
-	return &jsonSharing{
-		IncludeQuery:    o.IncludeQuery,
-		IncludeBodies:   o.IncludeBodies,
-		IncludeComments: o.IncludeComments,
-	}
-}
-
 // Apply identical sharing choices to a memory snapshot and each disk row.
-func (o fileOptions) shareExchange(x *Exchange, report *jsonExportReport) {
+func (o exportRequest) shareExchange(x *Exchange, report *exportReport) {
 	if x.Comment != "" {
 		report.Comments++
-		if !o.IncludeComments {
+		if !o.Comments {
 			x.Comment = ""
 		}
 	}
-	if !o.IncludeQuery {
+	if !o.Query {
 		x.Path, _, _ = strings.Cut(x.Path, "?")
 	}
-	if !o.IncludeBodies {
+	if !o.Bodies {
 		x.Partial = x.Partial || len(x.Messages) > 0 || x.DNS != nil
 		x.DNS, x.Messages = nil, nil
 	}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -29,26 +28,9 @@ func encodeSession(t *testing.T, v any) []byte {
 	return raw
 }
 
-func importSession(t *testing.T, e *Engine, raw []byte) jsonReport {
+func importSession(t *testing.T, e *Engine, raw []byte) importReport {
 	t.Helper()
-	rev := e.rev
-	p, err := e.execute(command{Op: "inspectJSON", Data: raw}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	preview := p.(jsonReport)
-	if preview.Session != "" || preview.Digest == "" || preview.Bytes != len(raw) || len(preview.Moments) != 0 || e.rev != rev {
-		t.Fatalf("preview mutated state or returned content: %+v", preview)
-	}
-	v, err := e.execute(command{Op: "importJSON", Data: raw, JSON: fileOptions{importConfirmation: preview.importConfirmation}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := v.(jsonReport)
-	if r.Session == "" || r.Count != preview.Count || r.Digest != preview.Digest || len(r.Moments) != preview.MomentCount {
-		t.Fatalf("commit differs from preview: %+v", r)
-	}
-	return r
+	return commitImport(t, e, "", "json", raw)
 }
 
 func TestJSONSampleRoundTripAndLocalArchive(t *testing.T) {
@@ -58,12 +40,12 @@ func TestJSONSampleRoundTripAndLocalArchive(t *testing.T) {
 		r.Modified != 1 || r.Comments != 1 || r.MomentCount != 2 || r.Export == nil || !r.Export.IncludeBodies {
 		t.Fatalf("wrong preview: %+v", r)
 	}
-	if !slices.Equal(r.Moments, e.moments[r.Session]) || r.Moments[0].ID == "m1" || r.Moments[0].Label != "查看库存" {
+	if marks := e.moments[r.Session]; len(marks) != 2 || marks[0].ID == "m1" || marks[0].Label != "查看库存" {
 		t.Fatal("missing or reused markers")
 	}
-	rows, err := e.testRows(command{Session: r.Session})
-	if err != nil || len(rows) != r.Count {
-		t.Fatal(err, len(rows))
+	rows := e.workingArchive(r.Session).Rows
+	if len(rows) != r.Count {
+		t.Fatal(len(rows))
 	}
 	for _, x := range rows {
 		if x.Source != jsonSource || !x.ReadOnly || x.OriginalSource == "" || x.CanReplay || x.Ticket != "" || x.Partial {
@@ -84,31 +66,32 @@ func TestJSONSampleRoundTripAndLocalArchive(t *testing.T) {
 	if _, err := e.replay(rows[1], rows[1].Request); err == nil {
 		t.Fatal("imported exchange was replayable")
 	}
-	path := filepath.Join(t.TempDir(), "archive.json")
-	value, err := e.execute(command{Op: "archive", Session: r.Session, Out: path}, nil)
-	if err != nil || value.(archiveMeta).Source != jsonSource || value.(archiveMeta).OfflineTitle != "shop.example.test" {
-		t.Fatal(value, err)
-	}
+	root := persistWorkingSession(t, e, r.Session)
 	cold := newEngine()
-	if _, err := cold.execute(command{Op: "open", Path: path}, nil); err != nil || !slices.Equal(cold.moments[r.Session], r.Moments) {
-		t.Fatal("failed to reopen archive", err)
+	list := diskCall(t, cold, command{Op: "recordList", Path: root})["Items"].([]recordingStatus)
+	if len(list) != 1 || list[0].Source != jsonSource || list[0].OfflineTitle != "shop.example.test" || list[0].HostCount != r.Hosts {
+		t.Fatal(list)
+	}
+	diskCall(t, cold, command{Op: "recordOpen", Path: root, Session: r.Session})
+	if !slices.Equal(cold.moments[r.Session], e.moments[r.Session]) {
+		t.Fatal("failed to reopen archive")
 	}
 	copy, err := cold.execute(command{Op: "archive", Session: r.Session}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	second := importSession(t, cold, encodeSession(t, copy))
-	if second.Session == r.Session || second.Export != nil || len(cold.order) != 14 || second.Moments[0].ID == r.Moments[0].ID {
+	if second.Session == r.Session || second.Export != nil || len(cold.order) != 14 || cold.moments[second.Session][0].ID == e.moments[r.Session][0].ID {
 		t.Fatal("legacy import clobbered a session", second)
 	}
-	again, _ := cold.testRows(command{Session: second.Session})
+	again := cold.workingArchive(second.Session).Rows
 	for i, a := range rows {
 		b := again[i]
 		if b.ID == a.ID || b.OriginalSource != a.OriginalSource || b.At != a.At || b.Source != jsonSource || b.ReadOnly != a.ReadOnly {
 			t.Fatalf("re-import lost identity or original source at %d", i)
 		}
 	}
-	_, h := makeHAR(t, cold, command{Session: second.Session, HAR: fileOptions{IncludeBodies: true}})
+	_, h := exportFixture(t, cold, t.TempDir(), exportRequest{Session: second.Session, Format: "har", Bodies: true})
 	if h.Count != 6 || h.Skipped != 1 || h.OmittedBodies != 1 {
 		t.Fatal("unexpected HAR projection", h)
 	}
@@ -146,8 +129,8 @@ func TestJSONUntrustedIDsTicketsAndReplays(t *testing.T) {
 	raw := encodeSession(t, archiveData{Version: 1, Rows: []Exchange{orphan, child, parent}})
 	a := importSession(t, e, raw)
 	b := importSession(t, e, raw)
-	for _, r := range []jsonReport{a, b} {
-		rows, _ := e.testRows(command{Session: r.Session})
+	for _, r := range []importReport{a, b} {
+		rows := e.workingArchive(r.Session).Rows
 		x := rows[0]
 		if x.ID == live.ID || r.Session == e.session || x.CanReplay || x.Ticket != "" || x.Deadline != 0 || x.Scan == "pending" ||
 			x.State == "等待响应" || !x.Partial || !x.ReadOnly || x.OriginalSource != "VPN" || !rows[1].Partial {
@@ -174,25 +157,22 @@ func TestJSONConfirmationBindsFileAndEvictions(t *testing.T) {
 		e.put(x)
 	}
 	raw := jsonExample(t)
-	r, err := e.importJSON(command{Op: "inspectJSON", Data: raw})
+	r, err := e.testImport("", "json", raw, nil)
 	if err != nil || r.Evictions != 1 {
 		t.Fatal(err, r)
 	}
-	c := command{Op: "importJSON", Data: raw}
-	if _, err := e.importJSON(c); err == nil {
+	if _, err := e.testImport("", "json", raw, &importConfirmation{}); err == nil {
 		t.Fatal("unconfirmed import")
 	}
-	c.JSON.importConfirmation = r.importConfirmation
-	c.Data = append(bytes.Clone(raw), ' ')
-	if _, err := e.importJSON(c); err == nil {
+	changed := append(bytes.Clone(raw), ' ')
+	if _, err := e.testImport("", "json", changed, &r.importConfirmation); err == nil {
 		t.Fatal("changed file accepted")
 	}
-	c.Data = raw
 	victim := e.order[1]
 	if err = e.annotate("old", victim, "red", "don't evict"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.importJSON(c); err == nil || e.dropped != 0 || len(e.moments) != 0 {
+	if _, err := e.testImport("", "json", raw, &r.importConfirmation); err == nil || e.dropped != 0 || len(e.moments) != 0 {
 		t.Fatal("stale eviction plan")
 	}
 	a := importSession(t, e, raw)
@@ -246,7 +226,7 @@ func TestJSONRejectsInvalidSessionsAtomically(t *testing.T) {
 		invalid = append(invalid, encodeSession(t, archiveData{Version: 1, Rows: []Exchange{row, last}}))
 	}
 	for i, raw := range invalid {
-		if _, err := e.importJSON(command{Op: "inspectJSON", Data: raw}); err == nil {
+		if _, err := e.testImport("", "json", raw, nil); err == nil {
 			t.Errorf("accepted invalid file %d", i)
 		}
 	}

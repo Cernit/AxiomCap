@@ -99,7 +99,7 @@ func (c readClient) annotateRecords(p *remotePeer, q annotationRequest) (mutatio
 			return mutationResult{}, err
 		}
 	}
-	changed, err := e.annotateLocked(c, q.Session, q.Targets, q.Highlight, q.Comment)
+	changed, err := c.annotateLocked(q)
 	if err != nil {
 		e.mu.Unlock()
 		return mutationResult{}, err
@@ -136,4 +136,54 @@ func (c readClient) annotateRecords(p *remotePeer, q annotationRequest) (mutatio
 		return p.finishMutationLocked(job, "outcome_unknown", errUnknown), nil
 	}
 	return p.finishMutationLocked(job, "succeeded", nil), nil
+}
+
+func validHighlight(highlight string) bool {
+	switch highlight {
+	case "", "orange", "red", "green", "blue", "purple":
+		return true
+	default:
+		return false
+	}
+}
+
+// Check the entire selection under the same lock as eviction. A missing
+// field means preserve, an explicit empty string means clear.
+func (c readClient) annotateLocked(q annotationRequest) (int, error) {
+	e := c.e
+	session, targets, highlight, comment := q.Session, q.Targets, q.Highlight, q.Comment
+	for _, target := range targets {
+		x, ok := e.rows[target.ID]
+		if !ok || session == "" || x.Session != session {
+			return 0, errReadMissing
+		}
+		if target.Revision != c.rowRevision(session, x.ID, x.changedAt) {
+			return 0, errReadRevision
+		}
+	}
+	changed := 0
+	for _, target := range targets {
+		x := e.rows[target.ID]
+		if (highlight == nil || x.Highlight == *highlight) && (comment == nil || x.Comment == *comment) {
+			continue
+		}
+		if changed == 0 {
+			e.rev++
+		}
+		changed++
+		if highlight != nil {
+			x.Highlight = *highlight
+		}
+		if comment != nil {
+			x.Comment = *comment
+		}
+		x.changedAt = e.rev
+		e.rows[x.ID] = x
+		if x.Session == e.session && e.cfg.Mode == "debug" {
+			e.writeRecordLocked(x)
+		} else {
+			e.queueChangeLocked(x)
+		}
+	}
+	return changed, nil
 }

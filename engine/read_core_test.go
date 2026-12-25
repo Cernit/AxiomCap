@@ -228,7 +228,7 @@ func TestReadCursorsAndRevisions(t *testing.T) {
 		}
 		// An unrelated edit and an intervening archive lookup must not
 		// invalidate the original view.
-		if _, err := e.execute(command{Op: "annotate", Session: other, ID: e.order[6], Comment: source}, nil); err != nil {
+		if err := e.annotate(other, e.order[6], "", source); err != nil {
 			t.Fatal(err)
 		}
 		mustRecords(t, c, recordsQuery{Source: closedHistory, SessionID: other})
@@ -236,7 +236,7 @@ func TestReadCursorsAndRevisions(t *testing.T) {
 		if len(second.Items) != 2 || second.Items[0].Ref.RecordID != e.order[3] || second.Version != first.Version {
 			t.Fatal(second)
 		}
-		if _, err := e.execute(command{Op: "annotate", Session: id, ID: e.order[0], Comment: source}, nil); err != nil {
+		if err := e.annotate(id, e.order[0], "", source); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.listRecords(t.Context(), q); !errors.Is(err, errReadCursor) {

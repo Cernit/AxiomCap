@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -15,15 +16,14 @@ import (
 	"unicode/utf8"
 )
 
-func (e *Engine) exportHAR(cmd command) (any, error) {
-	o := cmd.HAR
-	var out bytes.Buffer
-	out.WriteString(`{"log":{"version":"1.2","creator":{"name":"AxiomCap","version":"0.1"},"entries":[`)
-	enc := json.NewEncoder(&out)
+func (o exportRequest) writeHAR(out io.Writer, s exportSource, report *exportReport) error {
+	if _, err := io.WriteString(out, `{"log":{"version":"1.2","creator":{"name":"AxiomCap","version":"0.1"},"entries":[`); err != nil {
+		return err
+	}
+	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
-	var report harReport
-	visit := func(x *Exchange) error {
-		entry, ok := x.harEntry(o, &report)
+	err := s.walk(o.Bodies, func(x *Exchange) error {
+		entry, ok := x.harEntry(o, report)
 		if !ok {
 			report.Skipped++
 			return nil
@@ -32,55 +32,21 @@ func (e *Engine) exportHAR(cmd command) (any, error) {
 			return errors.New("超过 500 条 HTTP 记录，请筛选后再导出")
 		}
 		if report.Count > 0 {
-			out.WriteByte(',')
-		}
-		if err := enc.Encode(entry); err != nil {
-			return err
-		}
-		if out.Len()+3 > harLimit {
-			return errors.New("HAR 超过 16 MiB，请关闭正文或筛选后再导出")
-		}
-		report.Count++
-		return nil
-	}
-	if cmd.isHistory() {
-		s, err := e.historyFile(cmd, o)
-		if err != nil {
-			return nil, err
-		}
-		defer s.f.Close()
-		if err := s.walk(o, visit); err != nil {
-			return nil, err
-		}
-	} else {
-		source, err := e.exportSource(cmd, o)
-		if err != nil {
-			return nil, err
-		}
-		for i := range source.Rows {
-			if err := visit(&source.Rows[i]); err != nil {
-				return nil, err
+			if _, err := io.WriteString(out, ","); err != nil {
+				return err
 			}
 		}
+		report.Count++
+		return enc.Encode(entry)
+	})
+	if err != nil {
+		return err
 	}
 	if report.Count == 0 {
-		return nil, errors.New("没有可导出的 HTTP 请求")
+		return errors.New("没有可导出的 HTTP 请求")
 	}
-	out.WriteString("]}}")
-	report.Bytes, report.Digest = out.Len(), fileDigest(out.Bytes())
-	if cmd.Op == "previewHAR" {
-		if cmd.exportSink != nil {
-			_, err := cmd.exportSink.Write(out.Bytes())
-			return report, err
-		}
-		return report, nil
-	}
-	// Rebuild deterministically after the system picker. If even one byte
-	// changed, never write a different copy under the previous confirmation.
-	if report.Digest != o.Digest {
-		return nil, errors.New("记录已变化，请重新预览后再导出")
-	}
-	return json.RawMessage(out.Bytes()), nil
+	_, err = io.WriteString(out, "]}}")
+	return err
 }
 
 func harVersion(protocol string) string {
@@ -94,7 +60,7 @@ func (m *Message) harWireSize() int64 {
 	return max(m.Size, int64(len(m.Body)))
 }
 
-func (x *Exchange) harEntry(o fileOptions, report *harReport) (harEntry, bool) {
+func (x *Exchange) harEntry(o exportRequest, report *exportReport) (harEntry, bool) {
 	req, resp := x.Request, x.Response
 	if o.Actual {
 		if x.Sent != nil {
@@ -112,7 +78,7 @@ func (x *Exchange) harEntry(o fileOptions, report *harReport) (harEntry, bool) {
 		return harEntry{}, false
 	}
 	u.Fragment, u.RawFragment = "", ""
-	if !o.IncludeQuery {
+	if !o.Query {
 		u.RawQuery, u.ForceQuery = "", false
 	}
 	duration := float64(max(x.Duration, 0))
@@ -133,7 +99,7 @@ func (x *Exchange) harEntry(o fileOptions, report *harReport) (harEntry, bool) {
 	}
 	if x.Comment != "" {
 		report.Comments++
-		if o.IncludeComments {
+		if o.Comments {
 			entry.Comment = x.Comment
 		}
 	}
@@ -215,8 +181,8 @@ func harUnescape(raw string) string {
 	return raw
 }
 
-func (o fileOptions) harBody(m *Message) ([]byte, bool) {
-	if !o.IncludeBodies || len(m.Body) == 0 {
+func (o exportRequest) harBody(m *Message) ([]byte, bool) {
+	if !o.Bodies || len(m.Body) == 0 {
 		return nil, false
 	}
 	if !m.Decoded && m.Headers.Get("Content-Encoding") != "" {

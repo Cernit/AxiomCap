@@ -94,22 +94,6 @@ func (e *Engine) parseHTTP(data []byte, scheme string) (Exchange, error) {
 	return x, nil
 }
 
-// Legacy in-process fixtures. The Android picker uses localImport so it
-// can bind the file, original scheme and eviction plan before publication.
-func (e *Engine) importHTTP(data []byte, scheme string, store ...string) (any, error) {
-	x, err := e.parseHTTP(data, scheme)
-	if err != nil {
-		return nil, err
-	}
-	var root string
-	if len(store) > 0 {
-		root = store[0]
-	}
-	if err := e.importRows(root, []Exchange{x}, nil, nil); err != nil {
-		return nil, err
-	}
-	return map[string]string{"Session": x.Session, "ID": x.ID}, nil
-}
 func sampleBody(body io.ReadCloser, m *Message) *Message {
 	result, _ := readSample(body, m, nil)
 	return result

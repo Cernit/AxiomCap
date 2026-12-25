@@ -2,8 +2,6 @@ package dev.axiomcap
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -21,7 +19,7 @@ class CoreReadTest {
     private val sessions = mutableSetOf<String>()
 
     @After fun clean() {
-        sessions.forEach { Bridge.invoke("recordDelete", "Path" to app.recordings.root, "Session" to it) }
+        sessions.forEach { deleteFixture(app.recordings.root, it) }
         runBlocking(Dispatchers.Main) { app.refresh() }
     }
 
@@ -30,19 +28,11 @@ class CoreReadTest {
         return app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session").also { sessions += it }
     }
 
-    private fun id() = UUID.randomUUID().toString().replace("-", "").take(24)
-
     private fun load(rows: List<Json>, persist: Boolean = true): String {
-        val session = id()
+        val session = fixtureId()
         sessions += session
-        val file = File.createTempFile("baseline", ".json", app.cacheDir)
-        try {
-            rows.forEachIndexed { i, row -> row.put("ID", id()).put("Session", session).put("At", i + 1) }
-            file.writeText(json("Version" to 1, "Rows" to JSONArray(rows)).toString())
-            Bridge.invoke("open", "Path" to file.path, "Out" to if (persist) app.recordings.root else null)
-        } finally {
-            file.delete()
-        }
+        rows.forEachIndexed { i, row -> row.put("ID", fixtureId()).put("Session", session).put("At", i + 1) }
+        app.openFixture(json("Version" to 1, "Rows" to JSONArray(rows)), persist)
         return session
     }
 
@@ -245,7 +235,7 @@ class CoreReadTest {
             assertTrue(detail.hasRequest && detail.hasResponse)
             assertFalse(detail.hasSent || detail.hasDelivered || detail.simulated)
             assertEquals("not_found", runCatching {
-                reader.record(ref.copy(instanceId = id()), source)
+                reader.record(ref.copy(instanceId = fixtureId()), source)
             }.exceptionOrNull()?.message)
         }
         assertEquals(before, reader.captureStatus())
@@ -294,7 +284,7 @@ class CoreReadTest {
             assertEquals(expected, SnapshotMessages().compare(a.viewedMessage(true, false), b.viewedMessage(true, false),
                 ComparePart.BODY).fields)
             assertEquals("not_found", runCatching {
-                reader.compare(left, right.copy(sessionId = id()), source, list.version, response, CoreReader.Part.BODY)
+                reader.compare(left, right.copy(sessionId = fixtureId()), source, list.version, response, CoreReader.Part.BODY)
             }.exceptionOrNull()?.message)
             assertEquals("revision_conflict", runCatching {
                 reader.inspect(left, source, "stale", response, CoreReader.Part.HEADERS)
@@ -353,7 +343,7 @@ class CoreReadTest {
                 reader.records(session, source, CoreReader.Filter(clientCode = 200), limit = 2, cursor = next)
             }.exceptionOrNull()?.message)
             val ref = first.items.first().ref
-            Bridge.invoke("annotate", "Session" to session, "ID" to ref.recordId, "Comment" to source.wire)
+            annotateSelection(session, listOf(localDetail(ref.recordId)), "", source.wire)
             assertEquals("cursor_expired", runCatching {
                 reader.records(session, source, limit = 2, cursor = next)
             }.exceptionOrNull()?.message)

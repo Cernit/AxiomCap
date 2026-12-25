@@ -142,17 +142,16 @@ class WorkflowTest {
     fun observationCannotPauseOrRewrite() {
         val data =
             "GET /items?page=1 HTTP/1.1\r\nHost: api.test\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]"
-        val observed =
-            Bridge.invoke(
-                "import",
-                "Action" to "https",
-                "Data" to Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP),
-            )
-        val row = Bridge.invoke("detail", "ID" to observed.str("ID"))
-        assertFalse(row.ticket())
-        assertTrue(row.optBoolean("CanReplay"))
-        assertEquals("https://api.test/items?page=1", row.getJSONObject("Request").str("URL"))
-        Bridge.invoke("delete", "Session" to observed.str("Session"))
+        val root = (ui.activity.application as CapApp).recordings.root
+        val observed = importFixture(root, "https", data.toByteArray().pluginData())
+        try {
+            val row = Bridge.invoke("detail", "ID" to observed.str("recordId"))
+            assertFalse(row.ticket())
+            assertTrue(row.optBoolean("CanReplay"))
+            assertEquals("https://api.test/items?page=1", row.getJSONObject("Request").str("URL"))
+        } finally {
+            deleteFixture(root, observed.str("sessionId"))
+        }
     }
 
     @Test
@@ -162,7 +161,7 @@ class WorkflowTest {
             "Headers" to json("Content-Type" to JSONArray().put("application/protobuf")),
             "Body" to Base64.encodeToString(wire, Base64.NO_WRAP),
         )
-        assertEquals("#1  varint  42", message.formattedBody(message.body()))
+        assertEquals("#1  varint  42", message.buildPreview(message.body()).formatted)
         assertArrayEquals(wire, message.body())
     }
 
@@ -176,22 +175,20 @@ class WorkflowTest {
             "Body" to Base64.encodeToString(wire, Base64.NO_WRAP),
             "Size" to wire.size,
         )
-        assertEquals("测试正文", message.formattedBody(message.body()))
+        assertEquals("测试正文", message.buildPreview(message.body()).formatted)
         assertArrayEquals(wire, message.body())
     }
 
     @Test
     fun importDecodedMultiplexedExchanges() {
+        val root = (ui.activity.application as CapApp).recordings.root
         for (version in listOf("2", "3")) {
             val data =
                 "GET /events HTTP/$version\r\nHost: api.test\r\n\r\n" +
                     "HTTP/$version 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: ok\n\n"
-            val imported = Bridge.invoke(
-                "import", "Action" to "https",
-                "Data" to Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP),
-            )
+            val imported = importFixture(root, "https", data.toByteArray().pluginData())
             try {
-                val row = Bridge.invoke("detail", "ID" to imported.str("ID"))
+                val row = Bridge.invoke("detail", "ID" to imported.str("recordId"))
                 assertFalse(row.ticket())
                 assertTrue(row.optBoolean("CanReplay"))
                 assertEquals("HTTPS/$version", row.str("Protocol"))
@@ -199,7 +196,7 @@ class WorkflowTest {
                 assertTrue("HTTP/$version" in row.protocolTags())
                 assertEquals("data: ok\n\n", row.getJSONObject("Response").body().decodeToString())
             } finally {
-                Bridge.invoke("delete", "Session" to imported.str("Session"))
+                deleteFixture(root, imported.str("sessionId"))
             }
         }
     }
