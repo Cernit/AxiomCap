@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -124,13 +125,16 @@ func TestCLIConnectShareRediscoverAndForget(t *testing.T) {
 			t.Fatal("pair material stored")
 		}
 	}
-	if !strings.Contains(run("devices"), "* "+id[:12]) {
-		t.Fatal("missing active device")
+	if got := run("devices"); got != "* "+id[:12]+"  "+first.Listener.Addr().String()+"  可连接  [已选中]\n" {
+		t.Fatal(got)
 	}
 	if !strings.Contains(run("call", "sessions_list", "-"), "items") {
 		t.Fatal("missing CLI result")
 	}
 	run("disconnect")
+	if got := run("devices"); got != "  "+id[:12]+"  "+first.Listener.Addr().String()+"  可连接\n" {
+		t.Fatal(got)
+	}
 	mcpRead(true)
 	if s := run("connect", id[:12]); strings.Contains(s, "配对码") {
 		t.Fatal("unnecessary pairing")
@@ -177,6 +181,9 @@ func TestCLIConnectShareRediscoverAndForget(t *testing.T) {
 		t.Fatal("sent unpair to the wrong device")
 	}
 	mcpRead(true)
+	if got := run("devices"); !strings.Contains(got, "尚未配对") {
+		t.Fatal(got)
+	}
 	if s, err := d.load(); err != nil || len(s.Phones) != 0 || s.Active != "" {
 		t.Fatal(s, err)
 	}
@@ -184,6 +191,93 @@ func TestCLIConnectShareRediscoverAndForget(t *testing.T) {
 	defer mu.Unlock()
 	if paired {
 		t.Fatal("phone still trusts connector")
+	}
+}
+
+func TestDevicesChecksSavedAddressesWithoutChangingSelection(t *testing.T) {
+	d := &desktop{dir: t.TempDir(), cert: testCert(t, x509.ExtKeyUsageClientAuth)}
+	offlineCert := testCert(t, x509.ExtKeyUsageServerAuth)
+	offline := testServer(t, offlineCert, nil)
+	selected := device{ID: remote.ID(offlineCert.Leaf), Address: offline.Listener.Addr().String()}
+
+	cert := testCert(t, x509.ExtKeyUsageServerAuth)
+	var requests atomic.Int32
+	server := testServer(t, cert, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/capabilities" {
+			t.Error("unexpected request", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, `{"error":"unauthorized"}`)
+	})
+	revoked := device{ID: remote.ID(cert.Leaf), Address: server.Listener.Addr().String()}
+	wrong := device{ID: remote.ID(testCert(t, x509.ExtKeyUsageServerAuth).Leaf), Address: revoked.Address}
+	if err := d.update(func(s *devices) error {
+		s.Active, s.Phones = selected.ID, []device{selected, revoked, wrong}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	offline.Close() // Turning off remote access keeps the pairing on disk.
+	var out bytes.Buffer
+	if err := d.run(t.Context(), []string{"devices"}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := "* " + selected.ID[:12] + "  " + selected.Address + "  无法连接此地址  [已选中]\n" +
+		"  " + revoked.ID[:12] + "  " + revoked.Address + "  未授权，请重新配对\n" +
+		"  " + wrong.ID[:12] + "  " + wrong.Address + "  手机身份不匹配\n"
+	if out.String() != want || requests.Load() != 1 {
+		t.Fatal(out.String(), requests.Load())
+	}
+	if got, err := d.selected(""); err != nil || got != selected {
+		t.Fatal(got, err)
+	}
+}
+
+func TestDevicesMissingIdentityKeepsLocalRecordsVisible(t *testing.T) {
+	d := &desktop{dir: t.TempDir()}
+	cert := testCert(t, x509.ExtKeyUsageServerAuth)
+	server := testServer(t, cert, func(http.ResponseWriter, *http.Request) { t.Error("unexpected request") })
+	dev := device{ID: remote.ID(cert.Leaf), Address: server.Listener.Addr().String()}
+	if err := d.update(func(s *devices) error { s.Phones = []device{dev}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := d.run(t.Context(), []string{"devices"}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), dev.ID[:12]+"  "+dev.Address+"  未检测（本机密钥不可用）") {
+		t.Fatal(out.String())
+	}
+	server.Close()
+	out.Reset()
+	if err := d.run(t.Context(), []string{"devices"}, nil, &out); err != nil || !strings.Contains(out.String(), "无法连接此地址") {
+		t.Fatal(out.String(), err)
+	}
+	if _, err := os.Stat(filepath.Join(d.dir, "identity")); !os.IsNotExist(err) {
+		t.Fatal("listing devices must not create a replacement identity")
+	}
+}
+
+func TestDevicesSlowAddressDoesNotBlockOtherPhones(t *testing.T) {
+	t.Parallel()
+	// Leave the first connection waiting for a TLS handshake.
+	slow, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slow.Close()
+	cert := testCert(t, x509.ExtKeyUsageServerAuth)
+	online := testServer(t, cert, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"apiVersion":"v1"}`)
+	})
+	d := &desktop{dir: t.TempDir(), cert: testCert(t, x509.ExtKeyUsageClientAuth)}
+	got := d.deviceStatuses(t.Context(), []device{
+		{ID: strings.Repeat("a", 64), Address: slow.Addr().String()},
+		{ID: remote.ID(cert.Leaf), Address: online.Listener.Addr().String()},
+	})
+	if got[0] != "检测超时" || got[1] != "可连接" {
+		t.Fatal(got)
 	}
 }
 

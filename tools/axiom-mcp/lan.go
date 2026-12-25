@@ -22,6 +22,7 @@ import (
 
 var (
 	errIdentity     = remote.ErrIdentity
+	errLocalKey     = errors.New("本机密钥不可用")
 	errUnauthorized = errors.New("unauthorized")
 	errNeedsDevice  = errors.New("needs_device_action")
 	errPair         = errors.New("pair_required")
@@ -51,13 +52,15 @@ type endpoint struct {
 }
 
 func target(address, pin string, cert tls.Certificate) *endpoint {
-	config := &tls.Config{
-		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert},
-		// The remote identity is the paired public key and can move IP.
-		InsecureSkipVerify: true,
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			return remote.Verify(cs, x509.ExtKeyUsageServerAuth, pin)
-		},
+	return newEndpoint(address, pin, &tls.Config{Certificates: []tls.Certificate{cert}})
+}
+
+func newEndpoint(address, pin string, config *tls.Config) *endpoint {
+	config.MinVersion = tls.VersionTLS13
+	// The remote identity is the paired public key and can move IP.
+	config.InsecureSkipVerify = true
+	config.VerifyConnection = func(cs tls.ConnectionState) error {
+		return remote.Verify(cs, x509.ExtKeyUsageServerAuth, pin)
 	}
 	return &endpoint{
 		origin: "https://" + address,
@@ -84,6 +87,9 @@ func (e *endpoint) request(ctx context.Context, method, path string, data []byte
 	resp, err := e.client.Do(req)
 	if errors.Is(err, errIdentity) {
 		return nil, errIdentity
+	}
+	if errors.Is(err, errLocalKey) {
+		return nil, errLocalKey
 	}
 	if err != nil {
 		return nil, unavailable
