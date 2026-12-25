@@ -8,7 +8,6 @@ require (
 	github.com/google/jsonschema-go v0.4.3
 	github.com/libp2p/zeroconf/v2 v2.2.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -19,6 +18,7 @@ require (
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.35.0 // indirect
 	golang.org/x/sync v0.23.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 )
 

@@ -22,6 +22,8 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 
 **只配对自己信任的电脑。** 远程开启期间，已配对电脑上的网页、CLI 和 MCP 都能直接读取全部会话、控制采集、修改配置、删除记录及重放请求。手机可以随时关闭远程，或单独解除某台电脑的配对。
 
+电脑配对私钥保存在本地文件中，请勿分享。使用旧版 macOS 或 Windows 系统密钥的电脑需[重新配对一次](docs/design/CORE-REMOTE.md#从系统密钥存储升级)。
+
 AI 客户端使用固定的 stdio 命令 `axiom-mcp serve`。换 IP 后程序会在局域网查找原手机。如果网络禁止组播，运行 `axiom-mcp connect 新IP` 即可更新地址，原配对继续有效。
 
 [构建、ADB 和 MCP 配置](docs/design/CORE-REMOTE.md) · [设备身份和换网重连](docs/design/CORE-LAN.md) · [接口契约](docs/design/remote-v1.yaml)

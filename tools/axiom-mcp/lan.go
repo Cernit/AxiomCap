@@ -88,6 +88,9 @@ func (e *endpoint) request(ctx context.Context, method, path string, data []byte
 	if errors.Is(err, errIdentity) {
 		return nil, errIdentity
 	}
+	if errors.Is(err, errPair) {
+		return nil, errPair
+	}
 	if errors.Is(err, errLocalKey) {
 		return nil, errLocalKey
 	}
