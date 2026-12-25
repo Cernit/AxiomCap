@@ -145,7 +145,7 @@ func (d *desktop) selected(bound string) (device, error) {
 	return state.find(state.Active)
 }
 
-func (d *desktop) identity() (tls.Certificate, error) {
+func (d *desktop) identity(allowCreate bool) (tls.Certificate, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.cert.Leaf != nil && time.Until(d.cert.Leaf.NotAfter) > time.Hour {
@@ -154,7 +154,7 @@ func (d *desktop) identity() (tls.Certificate, error) {
 	err := d.locked(func() error {
 		path := filepath.Join(d.dir, "identity")
 		label, err := os.ReadFile(path)
-		create := errors.Is(err, os.ErrNotExist)
+		create := allowCreate && errors.Is(err, os.ErrNotExist)
 		if create {
 			label = []byte(rand.Text())
 		} else if err != nil || len(label) < 26 || len(label) > 64 || strings.Trim(string(label), "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" {
@@ -188,7 +188,7 @@ func clientCertificate(key crypto.Signer) (tls.Certificate, error) {
 }
 
 func (d *desktop) endpoint(dev device) (*endpoint, error) {
-	cert, err := d.identity()
+	cert, err := d.identity(true)
 	if err != nil {
 		return nil, err
 	}
@@ -260,6 +260,58 @@ func checkPhone(ctx context.Context, e *endpoint) error {
 	return nil
 }
 
+// Probe only the displayed addresses. Discovery can update the device store.
+func (d *desktop) deviceStatuses(ctx context.Context, phones []device) []string {
+	// Defer keychain access until a phone has responded and passed its pin check.
+	identity := sync.OnceValues(func() (*tls.Certificate, error) {
+		cert, err := d.identity(false)
+		if err != nil {
+			return nil, errLocalKey
+		}
+		return &cert, nil
+	})
+
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	status := make([]string, len(phones))
+	var wg sync.WaitGroup
+	for i, dev := range phones {
+		wg.Go(func() {
+			e := newEndpoint(dev.Address, dev.ID, &tls.Config{
+				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					return identity()
+				},
+			})
+			defer e.client.CloseIdleConnections()
+			status[i] = deviceStatus(ctx, e)
+		})
+	}
+	wg.Wait()
+	return status
+}
+
+func deviceStatus(ctx context.Context, e *endpoint) string {
+	switch checkPhone(ctx, e) {
+	case nil:
+		return "可连接"
+	case errUnauthorized:
+		return "未授权，请重新配对"
+	case errNeedsDevice:
+		return "等待手机确认配对"
+	case errIdentity:
+		return "手机身份不匹配"
+	case errLocalKey:
+		return "未检测（本机密钥不可用）"
+	case unavailable:
+		if ctx.Err() == context.DeadlineExceeded {
+			return "检测超时"
+		}
+		return "无法连接此地址"
+	default:
+		return "检测失败"
+	}
+}
+
 // Resolve a known phone before an explicit connect or forget. Never switch
 // the active device, start a new pairing or retry an unpair in discovery.
 func (d *desktop) resolve(ctx context.Context, dev device) (device, error) {
@@ -318,7 +370,7 @@ func (d *desktop) connect(ctx context.Context, address string, progress io.Write
 }
 
 func (d *desktop) pair(ctx context.Context, addr string, known devices, progress io.Writer) (device, error) {
-	cert, err := d.identity()
+	cert, err := d.identity(true)
 	if err != nil {
 		return device{}, err
 	}

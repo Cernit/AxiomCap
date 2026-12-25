@@ -15,7 +15,7 @@ import (
 const usage = `axiom-mcp · AxiomCap 电脑连接程序
 
   connect [IP[:端口] | 设备 ID]   首次配对、更新地址或重连
-  devices                         查看已配对手机，* 表示当前选择
+  devices                         检测已保存地址的连接状态，* 表示当前选择
   disconnect                      断开当前选择，保留配对
   forget [设备 ID]                通知手机解除配对并删除本机记录
   forget --local 设备ID           只清理已无法联系的手机在本机的记录
@@ -71,13 +71,18 @@ func (d *desktop) run(ctx context.Context, args []string, in io.Reader, out io.W
 		}
 		if len(state.Phones) == 0 {
 			fmt.Fprintln(out, "尚未配对，请运行 axiom-mcp connect 手机IP")
+			return nil
 		}
-		for _, dev := range state.Phones {
-			active := " "
+		status := d.deviceStatuses(ctx, state.Phones)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for i, dev := range state.Phones {
+			mark, selection := " ", ""
 			if dev.ID == state.Active {
-				active = "*"
+				mark, selection = "*", "  [已选中]"
 			}
-			fmt.Fprintf(out, "%s %s  %s\n", active, dev.ID[:12], dev.Address)
+			fmt.Fprintf(out, "%s %s  %s  %s%s\n", mark, dev.ID[:12], dev.Address, status[i], selection)
 		}
 		return nil
 	case args[0] == "connect" && len(args) <= 2:
