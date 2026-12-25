@@ -148,6 +148,56 @@ class RemoteReadTest {
         }
     }
 
+    @Test fun analysisOnlyGrantHasNoSessionAndNoImplicitPermissions() {
+        val app = ui.activity.application as CapApp
+        val previous = app.tab
+        val tools = app.toolsTab
+        val recent = app.recentFeatures
+        val sample = analysisExamples()
+        try {
+            runBlocking(Dispatchers.Main) {
+                app.tab = WorkspaceTab.TOOLS
+                app.toolsTab = ToolsTab.BOX
+            }
+            tap(hasText("远程连接"))
+            tap(hasText("开启 30 分钟"))
+            ui.waitUntil(5000) { app.remote.state.port != 0 }
+            val port = app.remote.state.port
+            val pair = post(port, "pair", json("client" to "web"))
+            val token = pair.getString("token")
+            tap(hasText("核对 " + pair.str("code")))
+            ui.onNodeWithText("解码、预览与插件工具").performScrollTo().performClick()
+            val grantProto = hasContentDescription(analysisToolLabels.getValue("records_protobuf"))
+            grant(grantProto)
+            ui.onNodeWithText("确认所选授权").assertIsNotEnabled()
+            ui.onNode(grantProto).performSemanticsAction(SemanticsActions.OnClick).assertIsOff()
+            grant(hasContentDescription(analysisToolLabels.getValue("bytes_transform")))
+            grant(hasContentDescription(analysisToolLabels.getValue("scripts_check")))
+            tap(hasText("确认所选授权"))
+            ui.waitUntil(5000) { app.remote.state.peers.singleOrNull()?.pending == false }
+            val peer = app.remote.state.peers.single()
+            assertEquals(setOf("bytes_transform", "scripts_check"), peer.analysisTools)
+            assertTrue(peer.sessions.isEmpty() && peer.queryFields.isEmpty() && peer.detailFields.isEmpty())
+            assertEquals(0, post(port, "sessions_list", json(), token).getJSONArray("items").length())
+            val input = sample.getJSONObject("transform")
+            assertEquals(sample.getJSONObject("transformed").toString(), post(port, "bytes_transform", input, token).toString())
+            val draft = json("script" to sample.getJSONObject("script"))
+            assertTrue(post(port, "scripts_check", draft, token).getBoolean("valid"))
+            assertEquals("forbidden", post(port, "scripts_test", draft, token, 403).str("error"))
+            assertEquals("forbidden", post(port, "bytes_smart_decode", sample.getJSONObject("smart"), token, 403).str("error"))
+            Bridge.invoke("remoteRevoke", "ID" to peer.id)
+            assertEquals("unauthorized", post(port, "bytes_transform", input, token, 401).str("error"))
+        } finally {
+            Bridge.invoke("remoteStop")
+            runBlocking(Dispatchers.Main) {
+                app.remote.refresh()
+                app.tab = previous
+                app.toolsTab = tools
+                app.recentFeatures = recent
+            }
+        }
+    }
+
     @Test fun grantAnnotationsAndReviewOneDeletionAtATime() {
         val app = ui.activity.application as CapApp
         val root = app.recordings.root

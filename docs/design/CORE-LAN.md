@@ -2,7 +2,7 @@
 
 [重构方案](CORE-REFACTOR.md) · [ADB 回环](CORE-REMOTE.md) · [远程待命](CORE-STANDBY.md) · [OpenAPI](remote-v1.yaml) · [验收矩阵](CORE-VALIDATION.md)
 
-2026-12-24，基于 `1d41f33`。手机和电脑在同一可信 IPv4 子网时，可以用局域网 HTTPS 访问手机核心。电脑上的 [axiom-mcp](../../tools/axiom-mcp/) 有网页连接和 MCP stdio 两种运行方式。两端分别申请授权，使用同一组 [33 个操作](remote-v1.yaml)。手机仍负责采集、查询、授权、执行和审计。
+2026-12-24，基于 `1d41f33`。手机和电脑在同一可信 IPv4 子网时，可以用局域网 HTTPS 访问手机核心。电脑上的 [axiom-mcp](../../tools/axiom-mcp/) 有网页连接和 MCP stdio 两种运行方式。两端分别申请授权，使用同一份[接口契约](remote-v1.yaml)。手机仍负责采集、查询、授权、执行和审计。阶段 6 验证时有 33 个操作，阶段 8 新增 [12 个分析操作](CORE-TOOLS.md)。
 
 ## 首次连接
 

@@ -79,14 +79,18 @@ func checkScope(s Rule) error {
 }
 
 func checkScript(s Script) error {
+	return checkScriptContext(context.Background(), s)
+}
+
+func checkScriptContext(ctx context.Context, s Script) error {
 	if err := checkScope(s.Rule); err != nil {
 		return err
 	}
-	if err := reserveScript(context.Background()); err != nil {
+	if err := reserveOffline(ctx); err != nil {
 		return err
 	}
-	defer func() { <-scriptSlots }()
-	_, err := evalScript(context.Background(), s.Source, nil)
+	defer func() { <-pluginSlots }()
+	_, err := evalScript(ctx, s.Source, nil)
 	return err
 }
 
@@ -256,10 +260,14 @@ func (x Exchange) runScript(ctx context.Context, s Script, preview bool) (*Messa
 	if m == nil || m.Partial || len(m.Body) > bodyLimit {
 		return nil, result, errors.New("当前阶段没有完整报文，或正文超过 64 KiB")
 	}
-	if err := reserveScript(ctx); err != nil {
+	reserve, slots := reserveScript, scriptSlots
+	if preview {
+		reserve, slots = reserveOffline, pluginSlots
+	}
+	if err := reserve(ctx); err != nil {
 		return nil, result, err
 	}
-	defer func() { <-scriptSlots }()
+	defer func() { <-slots }()
 	if s.plugin != nil {
 		edit, err := s.plugin.rewrite(ctx, x, m)
 		return edit, result, err
@@ -367,7 +375,11 @@ func (e *Engine) testScript(s Script, id string) (scriptPreview, error) {
 	if err != nil {
 		return scriptPreview{}, err
 	}
-	_, result, err := x.runScript(context.Background(), s, true)
+	return x.retainedOriginals().previewScript(context.Background(), s)
+}
+
+func (x Exchange) previewScript(ctx context.Context, s Script) (scriptPreview, error) {
+	_, result, err := x.runScript(ctx, s, true)
 	if err == nil {
 		// Explicit tests ignore the enable switch and matching conditions.
 		s.Enabled = true

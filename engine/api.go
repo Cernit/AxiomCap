@@ -23,6 +23,7 @@ type command struct {
 	importPeer                                       *remotePeer
 	exportSink                                       io.Writer
 	Mutations                                        []string
+	AnalysisTools                                    []string
 	ConfigDomains                                    []string
 	ConfigAccess                                     string
 	Device                                           captureDevice
@@ -210,6 +211,12 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).inspectRecord)
 	case "records_compare":
 		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).compareRecords)
+	case "bytes_transform", "bytes_smart_decode", "protobuf_types", "records_protobuf",
+		"rules_preview", "scripts_check", "scripts_test", "plugin_actions", "plugin_tool",
+		"plugin_transform", "plugin_inspect", "plugin_session":
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return e.localReader(cmd.Path).analysisTool(ctx, cmd.Op, cmd.Read)
 	case "snapshot_inspect":
 		return localRead(cmd.Read, maxLocalQuery, inspectSnapshot)
 	case "snapshot_compare":

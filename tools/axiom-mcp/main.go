@@ -44,8 +44,29 @@ func inputLimit(name string) int {
 		limit = 257 << 10
 	case "records_annotate", "session_export":
 		limit = 64 << 10
+	case "bytes_transform", "bytes_smart_decode", "plugin_transform":
+		limit = 344 << 10
+	case "scripts_check", "scripts_test", "plugin_tool", "plugin_session":
+		limit = 128 << 10
+	case "rules_preview":
+		limit = 16 << 10
 	}
 	return limit
+}
+
+func outputLimit(name string) int {
+	switch name {
+	case "files_read":
+		return 257 << 10
+	case "config_get", "config_preview", "config_apply":
+		return 520 << 10
+	case "bytes_smart_decode":
+		return 2052 << 10 // up to six 256 KiB steps in padded Base64
+	case "bytes_transform", "protobuf_types", "records_protobuf", "scripts_test", "plugin_actions",
+		"plugin_tool", "plugin_transform", "plugin_inspect", "plugin_session":
+		return 1 << 20
+	}
+	return 128 << 10
 }
 
 func (p *phone) post(ctx context.Context, name, token string, args any, output any) error {
@@ -70,13 +91,7 @@ func (p *phone) post(ctx context.Context, name, token string, args any, output a
 		return unavailable
 	}
 	defer resp.Body.Close()
-	limit = 128 << 10
-	if name == "files_read" {
-		limit = 257 << 10
-	}
-	if name == "config_get" || name == "config_preview" || name == "config_apply" {
-		limit = 520 << 10
-	}
+	limit = outputLimit(name)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit+1)))
 	if err != nil || len(body) > limit {
 		return unavailable
@@ -89,7 +104,7 @@ func (p *phone) post(ctx context.Context, name, token string, args any, output a
 		switch failure.Error {
 		case "unauthorized", "forbidden", "needs_device_action", "pairing_closed", "not_found", "invalid_argument",
 			"busy", "cursor_expired", "history_active", "history_closing", "history_damaged",
-			"revision_conflict", "confirmation_expired", "storage_failed", "outcome_unknown", "stale_session", "unsupported_scope", "timeout":
+			"revision_conflict", "confirmation_expired", "storage_failed", "outcome_unknown", "stale_session", "unsupported_scope", "output_limit", "timeout":
 			return errors.New(failure.Error)
 		}
 		return unavailable
@@ -353,6 +368,7 @@ func addOperation[Args any](s *mcp.Server, p *phone, name, description string, r
 	}
 	rejectNulls(in)
 	mutationSchema(name, in)
+	analysisSchema(name, in)
 	if field := in.Properties["operationId"]; field != nil {
 		field.Pattern = "^[A-Za-z0-9_-]{16,64}$"
 		if session := in.Properties["sessionId"]; session != nil {
@@ -412,7 +428,7 @@ func addOperation[Args any](s *mcp.Server, p *phone, name, description string, r
 }
 
 func server(p *phone) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "axiomcap", Version: "1.11.0"}, nil)
+	s := mcp.NewServer(&mcp.Implementation{Name: "axiomcap", Version: "1.12.0"}, nil)
 	mcp.AddTool(s, &mcp.Tool{Name: "pair", Description: "Request pairing. Capture controls require separate phone approval. Show the six-digit code to the user. Wait for approval on the phone before calling capabilities. Never approve on the user's behalf."}, p.pair)
 	addRead[struct{}](s, p, "capabilities", "Discover the instance, authorized operations, queryFields for matching, detailFields for reading and page limits.")
 	addRead[struct{}](s, p, "capture_status", "Read capture state only if capabilities includes capture_status.")
@@ -438,6 +454,7 @@ func server(p *phone) *mcp.Server {
 	addRead[inspection](s, p, "records_inspect", "Inspect a retained message preview by exact reference and version. Cite the reference and selected message."+content)
 	addRead[comparison](s, p, "records_compare", "Compare two records from one session and version. Use summary for status, duration and size without content access. Cite both references and selected messages. Duration delta is right minus left. A later same-target request does not prove a retry."+content)
 	addMutations(s, p)
+	addAnalysisTools(s, p)
 	return s
 }
 

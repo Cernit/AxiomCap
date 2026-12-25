@@ -9,7 +9,7 @@ const extensions = (() => {
     checks: "只汇总已有结果，按插件版本、规则和目标分组。每组最多列出 10 条记录，未命中也不能排除风险。",
     tags: "在手机上运行已启用的标签插件。状态统计覆盖列表全部命中，标签明细按所选条件统计，每组最多列出 10 条记录。"
   };
-  let next, queryArgs, active;
+  let next, queryArgs, active, tagRevision;
 
   function reset() {
     active?.abort();
@@ -29,12 +29,21 @@ const extensions = (() => {
   }
 
   function configure(caps) {
+    tagRevision = caps.tagRevision;
     const kind = $("extKind");
     kind.replaceChildren();
     for (const [key, name] of Object.entries(labels)) {
       if (caps.operations.includes("records_" + key)) kind.add(new Option(name, key));
     }
     $("openExtensions").hidden = !kind.options.length;
+  }
+
+  function checkTags(revision) {
+    if (revision === tagRevision) return;
+    tagRevision = revision;
+    if ($("extensions").hidden || $("extKind").value !== "tags") return;
+    reset();
+    text("extStatus", "标签插件已变更，请重新扫描。");
   }
 
   function select() {
@@ -189,5 +198,5 @@ const extensions = (() => {
     if (active) active.abort();
     else { close(); $("openExtensions").disabled = !page; }
   };
-  return {configure, close};
+  return {configure, close, checkTags};
 })();

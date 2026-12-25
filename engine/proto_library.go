@@ -199,9 +199,11 @@ func (l *protoLibrary) change(cmd command, peer *remotePeer) (schemaList, error)
 			return out, errStorage
 		}
 	}
-	l.active.Store(active)
 	if active != nil {
-		out.Types = slices.Sorted(maps.Keys(active.messages))
+		active.version = readDigest(index.Active)
+		active.names = slices.Sorted(maps.Keys(active.messages))
+		out.Types = slices.Clone(active.names)
 	}
+	l.active.Store(active)
 	return out, nil
 }

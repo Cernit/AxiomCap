@@ -15,8 +15,23 @@ import (
 //go:embed plugin.js
 var pluginDriver string
 
-// Keep UI analysis and package checks off the live script concurrency budget.
+// Share the offline VM budget between analysis, dry runs and package
+// checks. None of these should crowd live rewrite scripts out of their slots.
 var pluginSlots = make(chan struct{}, 2)
+
+func reserveOffline(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case pluginSlots <- struct{}{}:
+		return nil
+	case <-time.After(time.Second):
+		return errScriptBusy
+	}
+}
 
 type pluginInput struct {
 	Files       map[string]string         `json:"files"`
@@ -40,14 +55,10 @@ type pluginOutput struct {
 func (p *pluginPackage) invoke(ctx context.Context, in pluginInput, offline bool) (pluginOutput, error) {
 	var out pluginOutput
 	if offline {
-		select {
-		case <-ctx.Done():
-			return out, ctx.Err()
-		case pluginSlots <- struct{}{}:
-			defer func() { <-pluginSlots }()
-		case <-time.After(time.Second):
-			return out, errScriptBusy
+		if err := reserveOffline(ctx); err != nil {
+			return out, err
 		}
+		defer func() { <-pluginSlots }()
 	}
 	in.Files, in.Entry, in.Contributes = p.sources(), p.Manifest.Entry, p.Manifest.Contributes
 	data, err := json.Marshal(in)
@@ -282,7 +293,7 @@ func (e *Engine) pluginRows(scope pluginScope, session string) ([]map[string]any
 func (e *Engine) runPlugin(cmd command) (result any, err error) {
 	o := cmd.Plugin
 	p, _ := e.plugins.find(cmd.ID)
-	if p == nil || !p.saved.Enabled || p.saved.Digest != o.Digest {
+	if p == nil || !p.saved.Enabled || p.saved.Digest != o.Digest || o.Activation == "" || p.activation != o.Activation {
 		return nil, errPluginChanged
 	}
 	m := p.pkg.Manifest
@@ -314,7 +325,7 @@ func (e *Engine) runPlugin(cmd command) (result any, err error) {
 		if !p.saved.Scope.matches(x) {
 			return nil, errors.New("记录不在授权范围内")
 		}
-		data, _, _ = m.context(x, o.Kind == "inspectors")
+		data, _, _ = m.context(x.retainedOriginals(), o.Kind == "inspectors")
 		session = x.Session
 	case "analyzers", "exporters":
 		if !m.allows("session.read") {
@@ -373,6 +384,10 @@ type pluginSection struct {
 	Collapsed bool            `json:"collapsed,omitempty"`
 }
 
+type pluginBytes struct{ Data []byte }
+type pluginText struct{ Text string }
+type pluginPanel struct{ Sections []pluginSection }
+
 // Only bounded, declarative results can reach Compose or the system picker.
 func pluginResult(kind string, raw json.RawMessage) (any, error) {
 	invalid := errors.New("插件返回了不支持的格式或超过大小限制")
@@ -396,13 +411,13 @@ func pluginResult(kind string, raw json.RawMessage) (any, error) {
 		if len(data) > decodedLimit {
 			return nil, invalid
 		}
-		return map[string]any{"Data": data}, nil
+		return pluginBytes{data}, nil
 	case "exporters":
 		var text string
 		if empty || json.Unmarshal(raw, &text) != nil || len(text) > decodedLimit {
 			return nil, invalid
 		}
-		return map[string]any{"Text": text}, nil
+		return pluginText{text}, nil
 	case "annotations":
 		if empty {
 			return struct{}{}, nil
@@ -455,5 +470,5 @@ func pluginResult(kind string, raw json.RawMessage) (any, error) {
 			s.JSON, _ = json.Marshal(buf.String())
 		}
 	}
-	return map[string]any{"Sections": panel.Sections}, nil
+	return pluginPanel{panel.Sections}, nil
 }

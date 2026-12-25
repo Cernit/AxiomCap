@@ -137,8 +137,8 @@ func (b *browser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	const maxBody = 1 << 20
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	maxBody := max(1<<20, outputLimit(strings.TrimPrefix(r.URL.Path, "/v1/")))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBody+1)))
 	if err != nil || len(body) > maxBody || resp.StatusCode/100 == 3 {
 		fail(502, unavailable.Error())
 		return

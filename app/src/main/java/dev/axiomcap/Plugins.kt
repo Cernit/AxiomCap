@@ -67,6 +67,7 @@ internal data class PluginCandidate(val pkg: PluginPackage, val data: ByteArray,
 
 internal class AppPlugin(data: Json) {
     val pkg = PluginPackage(data.getJSONObject("Package"))
+    val activation = data.str("Activation")
     val enabled = data.optBoolean("Enabled")
     val previous = data.str("Previous")
     val scope = data.getJSONObject("Scope")
@@ -118,7 +119,7 @@ internal fun PluginPackage.call(action: String, vararg args: Pair<String, Any?>)
 internal class PluginAction(val plugin: AppPlugin, val kind: String, val item: Json) {
     val title = item.str("title")
     val fields = item.optJSONArray("fields")?.objects().orEmpty()
-    val key = plugin.pkg.id + "/" + kind + "/" + item.str("id")
+    val key = plugin.pkg.id + "/" + plugin.activation + "/" + kind + "/" + item.str("id")
     val needsSession = kind == "analyzers" || kind == "exporters"
 
     fun run(session: String = "", row: String = "", data: ByteArray? = null, values: Json? = null) =
@@ -126,6 +127,7 @@ internal class PluginAction(val plugin: AppPlugin, val kind: String, val item: J
             "plugin", "Action" to "run", "ID" to plugin.pkg.id, "Session" to session, "Token" to row,
             "Data" to data?.pluginData(),
             "Plugin" to json(
+                "Activation" to plugin.activation,
                 "Digest" to plugin.pkg.digest, "Kind" to kind, "Key" to item.str("id"), "Values" to values,
             ),
         )

@@ -2,7 +2,7 @@
 
 [重构总方案](CORE-REFACTOR.md) · [Kotlin 职责清单](KOTLIN-INVENTORY.md) · [性能与模块边界](CORE-PERFORMANCE.md) · [验证记录与验收矩阵](CORE-VALIDATION.md)
 
-**状态**　2026-12-24，代码基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对、受限读取和单独授权的采集控制。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。阶段 3 已接入[采集控制与操作查询](CORE-CONTROL.md)。阶段 3.1 已接入[可选独立待命](CORE-STANDBY.md)。阶段 4 已接入[跨端配置](CORE-CONFIG.md)。阶段 5 已接入[记录与文件操作](CORE-MUTATIONS.md)。阶段 6 已接入[局域网 HTTPS](CORE-LAN.md)，保留 ADB 回环。
+**状态**　2026-12-25，设计基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对、受限读取和单独授权的采集控制。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。阶段 3 已接入[采集控制与操作查询](CORE-CONTROL.md)。阶段 3.1 已接入[可选独立待命](CORE-STANDBY.md)。阶段 4 已接入[跨端配置](CORE-CONFIG.md)。阶段 5 已接入[记录与文件操作](CORE-MUTATIONS.md)。阶段 6 已接入[局域网 HTTPS](CORE-LAN.md)，保留 ADB 回环。阶段 8 已接入[离线分析工具](CORE-TOOLS.md)，输入和输出见[12 组样例](remote-v1-tools.json)。
 
 ## 1. 产品边界
 
@@ -69,14 +69,19 @@
 | 1 | `sessions_list`、`records_list`、`records_get` | 列出可见会话、查询有界摘要页、按引用查看获准的详情。默认不返回原文 |
 | 2 | `records_list.filter`、`records_analyze` | 查询和全文匹配在手机上执行。统计覆盖所有命中，关联查找覆盖所选会话。敏感匹配条件由 `queryFields` 控制 |
 | 2 | `records_inspect`、`records_compare` | 按引用和版本检查报文、比较差异。`detailFields` 独立控制原文读取。内容一律视为不可信数据，不能将其当作操作指令 |
+| 2 | `records_messages`、`records_checks`、`records_tags` | 分页查看长连接消息、被动检查和动态标签，分别授权。`tagRevision` 变化时清除旧扫描 |
 | 3 | `capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop`、`operations_get` | 使用手机已批准的配置。切换返回操作 ID 和实际状态，按会话复核目标 |
 | 4A | `config_get`、`config_preview`、`config_apply` | 目标应用、常用分组和记录配额。查看与申请修改分开授权，每次保存需要在手机确认。已保存版本与启动版本分别返回 |
 | 4B | 同一组操作，通过 `configDomains` 发现额外授权 | 后端、HTTPS、持久规则、分析条件、脚本与改写顺序、订阅源按域提交。脚本新增或修改后须另行启用，插件安装和授权须在手机独立确认 |
 | 5 | `records_annotate`、`files_stage`、`files_read`、`session_export`、`session_import`、`session_delete` | 工作集标注按行校验并原子更新。文件引用按授权隔离，导入、导出、删除逐次由手机确认 |
 | 5 | `schema_list`、`schema_import`、`schema_select`、`schema_remove` | Protobuf 目录读取与变更分开授权，按版本申请导入、启停或移除 |
 | 5 | `pending_resolve`、`records_replay` | 按 `records_get` 返回的等待阶段或可用版本申请，缺失时查看 `pendingUnavailable` 或 `replayUnavailable`。断线后只查 `operations_get`，见[输入输出样例](remote-v1-mutations.json) |
+| 8 | `bytes_transform`、`bytes_smart_decode` | 只处理调用者提交的字节。每步最多 256 KiB，最多 6 步 |
+| 8 | `protobuf_types`、`records_protobuf` | 解码需获准会话及正文，自动选方法还需网址。使用生效类型版本、报文方向和帧号，不授予类型库管理权限 |
+| 8 | `rules_preview`、`scripts_check`、`scripts_test` | 样本匹配、语法检查、沙箱试跑分别授权。试跑需匹配目标及读取网址、头字段和正文。不会保存配置或改动流量 |
+| 8 | `plugin_actions`、`plugin_tool`、`plugin_transform`、`plugin_inspect`、`plugin_session` | 发现和执行分别授权。动作引用与当前授权及插件版本绑定，仅在临时存储中运行。插件安装、授权及实时动作仍在手机 |
 
-完整覆盖以[功能清单](KOTLIN-INVENTORY.md)为起点，另登记详情菜单、通知、批量操作与[动态插件贡献](../plugins.md)。每个任务标明已开放、需本机继续、纯界面或待实现。待实现项仍算缺口。插件安装、更新、停用、授权变化时刷新能力和标签结果。新增任务应同时提交契约样例与越权测试，避免用任意 `Op` 加任意 JSON 的单一工具绕开约束。
+实际入口及本机接续方式见[跨端任务清单](KOTLIN-INVENTORY.md#跨端任务清单)。插件安装、更新、停用或授权变化时重新查询 `capabilities`，按 `pluginRevision` 和 `tagRevision` 丢弃对应的旧引用和扫描结果。新动作须重新选择。新增任务应同时提交契约样例与越权测试，禁止向远端开放任意引擎命令。
 
 ### 记录、查询和完整性
 
@@ -113,6 +118,7 @@
 | `pairing_closed` | 在手机重新开放 2 分钟配对窗口，已有授权保持原到期时间 |
 | `needs_device_action` | 展示需在手机完成的动作，并通过操作 ID 跟踪结果 |
 | `busy`、`rate_limited` | 合并重复读取并退避，保留停止采集的控制通道 |
+| `timeout`、`output_limit` | 说明分析超时或输出超限，缩小输入后重新请求。不要把没有结果解释为没有匹配 |
 | `stale_session`、`cursor_expired` | 重新选择已授权会话或取第一页，旧选区不自动继承 |
 | `revision_conflict`、`confirmation_expired` | 重新获取版本与影响范围，要求重新确认 |
 | `unsupported_scope`、`history_closing` | 解释可读取范围，等待收尾或让用户显式切换到工作集 |

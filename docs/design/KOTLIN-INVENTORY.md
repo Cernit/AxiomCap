@@ -16,6 +16,8 @@
 
 **阶段 5**　[CoreMutations.kt](../../app/src/main/java/dev/axiomcap/CoreMutations.kt)传递冻结的引用、版本和编辑表单。[本机操作回执](../../engine/mutation_local.go)与[远端变更计划](../../engine/mutation_plan.go)各自去重，共用来源、影响范围及提交校验。[RemoteMutations.kt](../../app/src/main/java/dev/axiomcap/RemoteMutations.kt)展示授权、审批及本机和远端的审计结果。文件选择器、编辑器和未提交草稿保留在 Android。[变更接口](CORE-MUTATIONS.md)说明了 JNI 与远端之间的边界。
 
+**阶段 8**　[RemoteAnalysis.kt](../../app/src/main/java/dev/axiomcap/RemoteAnalysis.kt)展示分析权限及缺少的配套授权。[Go 工具入口](../../engine/analysis_tools.go)复核每个请求的权限、字段和预算。[插件动作](../../app/src/main/java/dev/axiomcap/Plugins.kt)绑定本次启用标识。网页与 MCP 另用按客户端隔离的动作引用。三端实际入口见[跨端任务清单](#跨端任务清单)。
+
 表中每行给出一个定位入口。阶段数字对应主方案，出现多个数字表示按职责分次迁移。「宿主」表示设备能力长期由 Android 实现，「界面」表示按客户端独立维护。已在 Go 完成的工作只需复用。文件大小不代表迁移工作量。
 
 ## 1. 应用、导航与运行状态
@@ -161,37 +163,82 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ### 跨端任务清单
 
-截至 `29d1718`，[Feature](../../app/src/main/java/dev/axiomcap/Features.kt#L39) 含基线 38 个入口和新增的 `REMOTE`。一个入口可对应多个任务，同一任务也可从多个入口发起。「已开放」按 Web 与 MCP 共用的 [v1 契约](remote-v1.yaml)登记，实际可用性还取决于设备、授权和数据范围。阶段 8 逐项补各端入口与实测记录，见[剩余验收事项](CORE-VALIDATION.md#剩余验收事项)。
+2026-12-25，按 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt) 的 39 个入口、详情与批量操作、系统入口和插件贡献核对。表内 Web 名称取自[手机提供的页面](../../engine/remote_web/index.html)，MCP 名称对应 [v1 操作](remote-v1.yaml)。同一能力可从多个入口到达。分析工具的输入、上限和复验结果见[阶段 8](CORE-TOOLS.md)。
 
-| 手机入口 | 已开放的远程任务 | 需本机继续、纯界面或待实现 |
-| --- | --- | --- |
-| `REMOTE` | [配对与能力查询](CORE-LAN.md)，Web 与 MCP 分开申请 | 需本机继续　开启监听、批准或撤销、待命开关、Root 电池设置 |
-| `HISTORY` | 查询可见会话、区分工作集与存档、分页、详情、完整性、历史搜索和申请删除 | 需本机继续　确认删除 |
-| `FILTER`、`SEARCH`、`SCOPE`、`SELECT` | [组合查询和全文匹配](CORE-QUERY.md)、保存范围与预设、按选区批量标注和导出 | 纯界面　各端独立维护选中状态和列表位置 |
-| `RANK`、`TIMELINE`、`SITES`、`DIAGNOSIS` | [耗时、路由分组、诊断及关联记录](CORE-ANALYSIS.md) | 纯界面　图表布局、展开和跳转 |
-| `MESSAGES`、`COMPARE` | [消息检索](CORE-EXTENSIONS.md)、[按记录及报文版本对比](CORE-COMPARE.md) | 纯界面　左右选择、着色、折叠 |
-| `DECODER` | 按授权查看报文内容和字节预览 | **待实现**　独立的受限字节转换和智能解码 |
-| `PROTOBUF` | 查看类型库，申请导入、选择和移除分组 | **待实现**　按方向、帧和类型解码指定报文 |
-| `HTTPS`、`UNPIN`、`METHOD`、`GUIDE` | 查看采集状态，配置支持的后端和 HTTPS 策略 | 需本机继续　设备增强、证书和系统权限。说明页属纯界面 |
-| `OPTIONS`、`TARGET`、`NEW` | [按批准配置启停](CORE-CONTROL.md)、维护目标应用、分组和存储配额 | 需本机继续　Root 代理启动、替换已有 VPN。外观偏好各端独立 |
-| `BREAKPOINTS`、`INTERCEPT`、`GUARD` | 保存持久规则，申请原样放行或终止等待项 | **待实现**　指定样本的规则匹配预览。临时拦截、防护目标和编辑报文目前在手机操作 |
-| `QUICK`、`SCRIPT`、`REWRITES`、`ORDER` | [预览配置变更、保存、启停及调序](CORE-CONFIG.md) | **待实现**　单独检查脚本、用指定样本试跑。保存仍需手机确认 |
-| `CHECKS`、`WEAK`、`MOCK`、`JSON`、`PLUGIN_TOOLS` | 查看已有被动检查结果和插件标签 | **待实现**　按插件贡献和授权发现工具及会话动作，区分只读与改变状态的操作 |
-| `LIBRARY`、`INSTALLED`、`IMPORT_PLUGIN` | 管理插件订阅源并申请刷新 | 需本机继续　安装、更新、卸载和变更插件授权 |
-| `DRAFTS` | 查询重放关系，按工作集引用申请重放已保留版本 | 需本机继续　编辑、管理和发送手机草稿 |
-| `IMPORT`、`EXPORT` | [分块文件交换、预览、提交与授权下载](CORE-MUTATIONS.md) | 需本机继续　审批远端请求，选择手机上的系统文件 |
+网页和 MCP 分开配对，以下权限均由手机逐个客户端授予。先查 `capabilities.operations`。表中的「会话」仅指获准的会话，默认提供摘要。「匹配」指 `queryFields`，「读取」指 `detailFields`。匹配权限仅允许筛选或核对条件，读取原文还要对应的读取权限。配置均从 `config_get` 读取，编辑经 `config_preview`、`config_apply` 申请并在手机确认，域名见 `configDomains`。采集控制与记录变更均可按操作 ID 查 `operations_get`。
 
-阶段 8 验收时分别对照 [Android 编解码](../../app/src/main/java/dev/axiomcap/Decoder.kt)、[Protobuf 消息](../../app/src/main/java/dev/axiomcap/ProtoMessage.kt)、[规则匹配](../../app/src/main/java/dev/axiomcap/Rules.kt)、[脚本试跑](../../app/src/main/java/dev/axiomcap/ScriptEditor.kt)和[插件贡献](../plugins.md)。用同一份授权样本核对 Web 与 MCP 的结果、版本和限制。内部命令名只供实现定位，新增任务须单独定义权限和契约。
+#### 从手机功能入口查找
 
-以下入口不单独增加 Feature 数量。列表暂停、折叠树形、复制文本和页面跳转仍由各端本地处理。
+| Android 入口与任务 | Web 入口 | MCP 工具 | 所需授权及手机接续 |
+| --- | --- | --- | --- |
+| `REMOTE` 工具 → 远程连接 | 申请配对、顶部连接状态 | `pair`、`capabilities` | 手机手动开启，核对码后批准。撤权、待命、系统保活留在手机 |
+| `HISTORY` 会话历史 | 授权会话 → 实时工作集或已关闭存档，删除会话 | `sessions_list`、`records_list`、`records_get`、`session_delete` | 会话。删除另授权并逐次确认，存档仍在写入时选工作集 |
+| `FILTER` 筛选记录 | 查询、更多筛选、手机设置 → 分析范围与预设 | `records_list`、`config_get` | 会话。按条件需匹配 `targets`、`annotations` 等，保存另需编辑 `analysis` |
+| `SEARCH` 全文搜索 | 更多筛选 → 全文搜索 | `records_list` 的 `filter.text` | 会话。按搜索域匹配 `targets`、`headers`、`bodies`、`messages` 或 `annotations` |
+| `SCOPE` 目标范围 | 更多筛选 → 添加范围规则，手机设置 → 分析范围与预设 | `records_list` 的 `filter.scope`、`config_get` | 会话与匹配 `targets`，持久化另需编辑 `analysis` |
+| `SELECT` 多选记录 | 勾选记录、选择本页、批量色标、导出记录 | `records_annotate`、`session_export` | 会话和相应操作。勾选状态由各端保管，见下表 |
+| `NEW` 新抓包 | 采集控制 → 开始、暂停、继续、打标记、停止 | `capture_status`、`capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop` | 采集状态及逐项控制。启动须批准配置，其他控制绑定本次抓包。系统授权和更换 VPN 回手机 |
+| `TARGET` 目标应用 | 手机设置 → 下次抓包设置 | `config_get`、`config_preview`、`config_apply` | 查看或编辑下次配置。按包名维护目标和分组，设备应用选择器在手机 |
+| `OPTIONS` 其他设置 | 手机设置 → 下次抓包设置 → 记录配额 | `config_get`、`config_preview`、`config_apply` | 查看或编辑下次配置。悬浮窗授权、磁贴、速率图和列表偏好由手机管理 |
+| `METHOD` 抓包方式 | 采集控制、手机设置 → 采集后端 | `capture_status`、`config_get` | 状态或 `backend` 域。Root 操作、系统检查和授权在手机 |
+| `GUIDE` 抓包方式对比 | 手机设置只显示可选后端 | `config_get` | 查看 `backend` 域。完整说明和设备适用性在手机「抓包方式对比」 |
+| `HTTPS` HTTPS 解析 | 手机设置 → HTTPS 解析范围 | `config_get`、`config_preview`、`config_apply` | `https` 域。证书安装和信任设置回手机 |
+| `UNPIN` 设备增强 | 回手机的 HTTPS 解析页 | 无远程操作 | 仅手机。系统资源、Root 和相关授权不对远端开放 |
+| `RANK` 耗时排行 | 分析全部命中 → 耗时、排行 | `records_analyze` | 会话。统计覆盖全部命中，示例条数另有限制 |
+| `TIMELINE` 请求时间线 | 记录列表按时间排序、记录详情 | `records_list`、`records_get` | 会话。瀑布图、缩放与定位在手机，客户端也可按时间和耗时展示 |
+| `SITES` 站点地图 | 分析全部命中 → 站点和路由 | `records_analyze`、`records_list` | 会话及匹配 `targets`，按站点或路由条件下钻 |
+| `DIAGNOSIS` 抓包诊断 | 分析全部命中 → 诊断、采集控制 | `records_analyze`、`capture_status` | 会话或状态授权。系统证书、网络和应用归属问题在手机排查 |
+| `MESSAGES` 消息历史 | 扩展分析 → 消息历史 | `records_messages` | 会话及读取 `messages`，按方向、协议、类型和消息预览查询 |
+| `COMPARE` 记录对比 | 记录详情 → 选为 A → 与 A 对比 | `records_compare` | 同一会话、来源与版本。摘要可直接比较，内容按需读取 `url`、`headers`、`bodies` |
+| `DECODER` 编解码 | 分析工具 → 字节转换、智能解码 | `bytes_transform`、`bytes_smart_decode` | 两项分别授权，只处理客户端输入，无需会话。插件编码和解码见下表 |
+| `PROTOBUF` 类型库及报文选类型 | Protobuf 类型库，记录详情 → 用此记录分析 → Protobuf 报文 | `schema_list`、`files_stage`、`schema_import`、`schema_select`、`schema_remove`、`protobuf_types`、`records_protobuf` | 库管理需目录和相应变更授权。按报文解码只需会话、读取 `bodies` 及解码授权，自动匹配方法还需 `url` |
+| `BREAKPOINTS` 断点规则 | 手机设置 → 断点与日常防护规则，分析工具 → 规则预览，记录详情 → 等待项 | `config_get`、`rules_preview`、`pending_resolve` | 保存需编辑 `rules`。样本预览另授权。原样放行或终止需本次会话、处置授权和确认，编辑放行回手机 |
+| `INTERCEPT` 本次拦截 | 分析工具 → 规则预览 | `rules_preview` | 会话及规则预览，目标条件需匹配 `targets`。建立、开关和移除临时拦截回手机 |
+| `GUARD` 日常防护 | 手机设置 → 断点与日常防护规则，分析工具 → 规则预览 | `config_get`、`rules_preview` | 持久规则需 `rules` 域，样本预览另授权。防护目标、启停和通知操作在手机 |
+| `QUICK` 快速改包 | 分析工具 → 脚本试跑，手机设置 → 脚本与改写顺序 | `scripts_test`、`config_get` | 按脚本试跑权限核对文本草稿。手机表单生成、手工编辑和发送副本在手机，保存需编辑 `extensions` |
+| `SCRIPT` 新建脚本 | 分析工具 → 检查语法、试跑脚本 | `scripts_check`、`scripts_test` | 独立授权。检查无需会话，试跑需会话、匹配 `targets`，读取 `url`、`headers`、`bodies` |
+| `REWRITES` 改写规则 | 手机设置 → 脚本与改写顺序 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。新增或修改后先保存停用版本，再申请启用 |
+| `ORDER` 改写顺序 | 手机设置 → 脚本与改写顺序 → 请求或响应阶段 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。各阶段分别排序，插件本身的授权回手机 |
+| `DRAFTS` 重放草稿 | 记录详情 → 独立重放、查看会话内关联 | `records_replay`、`records_analyze` | 重放需工作集、读取 `url`、`headers`、`bodies` 及逐次批准。只可重放已列出的版本。编辑、管理和发送草稿回手机 |
+| `CHECKS` 被动检查 | 扩展分析 → 被动检查 | `records_checks` | 会话及读取 `checks`。只汇总已有结果，重新检查和插件管理回手机 |
+| `JSON` JSON 工具箱 | 分析工具 → 插件动作 | `plugin_actions`、`plugin_tool`、`plugin_transform` | 手机须先启用插件，另授权发现和所用动作。远端每次都从空白临时存储开始 |
+| `WEAK` 弱网模拟 | 插件动作 → 网络配置 → 手机接续 | `plugin_actions` | 发现权限仅列出已启用贡献。效果预览、确认及启停在手机 |
+| `MOCK` 本地 Mock | 插件动作 → 模拟响应 → 手机接续 | `plugin_actions` | 仅发现，指定范围、配置与授权在手机。无远程应答或流量钩子 |
+| `PLUGIN_TOOLS` 插件工具 | 分析工具 → 插件动作 | `plugin_actions`、`plugin_tool`、`plugin_session` | 发现与调用分别授权。会话动作另需会话、匹配 `targets` 和插件 `session.read` |
+| `LIBRARY` 插件库 | 手机设置 → 插件订阅源 | `config_get`、`config_preview`、`config_apply` | `sources` 域。刷新、修改源须手机确认。浏览包、安装与更新在手机 |
+| `INSTALLED` 我的插件 | 分析工具 → 插件动作 | `plugin_actions` | 仅看已启用贡献。启停、授权、设置、更新、回滚和移除均在手机 |
+| `IMPORT_PLUGIN` 导入插件 | 回手机「工具 → 导入插件」 | 无远程操作 | 仅手机选择安装包并核对权限。文件暂存不能安装插件 |
+| `IMPORT` 导入记录 | 导入会话 → 上传并申请导入 | `files_stage`、`session_import` | 导入授权和逐次批准。新会话另行授权。单条 HTTP、手机文件选择和内置样例在手机 |
+| `EXPORT` 导出记录 | 导出记录 → 申请导出 → 下载已批准的文件 | `session_export`、`files_read` | 会话、读取 `url`、`headers` 和导出授权，手机逐次确认。JSON、正文等附加条件见[文件契约](CORE-MUTATIONS.md) |
 
-| 入口 | 操作与现状 | 阶段 |
-| --- | --- | --- |
-| [详情与菜单](../../app/src/main/java/dev/axiomcap/Detail.kt#L442) | 按引用核对有限详情已有进程内读操作。报文对比、标注、导出和重放已接入 Go 校验。详情菜单、规则草稿与脚本试跑界面由手机负责 | 1、2、4、5 |
-| [批量选择](../../app/src/main/java/dev/axiomcap/SelectRecords.kt#L48) | 全选结果、移除失效项、按顺序对比、批量标色、导出。提交时复核选区，不能因隐藏项或新记录改变范围 | 2、5 |
-| [服务通知](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L75) | 打点、停止抓包、关闭防护。有等待项时回到手机确认 | 3 |
-| [磁贴](../../app/src/main/java/dev/axiomcap/CaptureShortcuts.kt#L49)和[悬浮窗](../../app/src/main/java/dev/axiomcap/FloatingControls.kt#L155) | 磁贴发起启停。悬浮窗暂停、继续、打点和返回工作区。解锁与跳转保留在 Android | 3 |
-| [插件贡献](../../app/src/main/java/dev/axiomcap/Plugins.kt#L145) | 由启用的插件枚举工具、会话动作、检查器和标注等。安装、授权、启停与卸载后更新可用性。首批只读查询不运行插件 | 2、4、5 |
+#### 详情、批量与系统入口
+
+| Android 操作 | Web 入口 | MCP 工具 | 范围和接续 |
+| --- | --- | --- | --- |
+| [详情](../../app/src/main/java/dev/axiomcap/Detail.kt) → 参数检查器、查看不同报文、复制、编解码 | 记录详情 → 查看报文、复制完整引用、用此记录分析 | `records_get`、`records_inspect`、`records_protobuf` | 会话。网址、头、正文分别授权。字节工具须自行提供输入，手机剪贴板及另存的正文留在本机 |
+| 更多操作 → 添加到目标范围、筛选同域名、透传此域名 | 更多筛选 → 主机或添加范围规则，手机设置 → 分析范围与预设或 HTTPS 解析范围 | `records_list`、`config_get`、`config_preview`、`config_apply` | 匹配 `targets`，保存需 `analysis` 或 `https` 域。按记录创建的未提交草稿仍在手机 |
+| 创建拦截、复制到日常防护、请求和响应断点、快速改包、用脚本试跑 | 用此记录分析 → 规则预览或脚本试跑，手机设置 → 对应域 | `rules_preview`、`scripts_check`、`scripts_test`、`config_preview`、`config_apply` | 读取限制同上。临时规则和修改放行在手机，持久规则与脚本另行申请保存 |
+| 重放完整请求副本、与其他记录对比、重放对比、处理结果 | 记录详情 → 查看会话内关联、与 A 对比、重放或处置 | `records_analyze`、`records_compare`、`records_replay`、`pending_resolve`、`operations_get` | 关联需匹配 `targets`。处理日志、编辑与发送新副本在手机。远端只查本授权的操作结果 |
+| 标记与备注、导出记录 | 记录详情、导出记录 | `records_annotate`、`session_export` | 只读备注需 `notes`。工作集标注需独立读写授权并复核行版本。导出另需批准 |
+| [批量选择](../../app/src/main/java/dev/axiomcap/SelectRecords.kt) → 全选、剔除失效项、按顺序对比、标色、导出 | 选择本页、清空选择、选为 A、更新所选色标、仅勾选的记录 | `records_list`、`records_compare`、`records_annotate`、`session_export` | 选区由客户端维护，需相应单项权限。按顺序提交确定的 ID，旧版本须重选。整个来源忽略筛选 |
+| [通知](../../app/src/main/java/dev/axiomcap/CaptureService.kt) → 打点、停止、关闭防护，[待命通知](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) → 关闭远程 | 采集控制 → 打标记、停止抓包 | `capture_mark`、`capture_stop` | 当前抓包及对应控制。处理等待项、关闭防护或远程窗口回手机 |
+| [磁贴](../../app/src/main/java/dev/axiomcap/CaptureShortcuts.kt)和[悬浮窗](../../app/src/main/java/dev/axiomcap/FloatingControls.kt) → 启停、暂停、继续、打点、返回 | 采集控制 → 对应按钮 | `capture_start`、`capture_stop`、`capture_pause`、`capture_resume`、`capture_mark` | 与新抓包相同。系统解锁、跳转、显示权限及快捷方式在手机 |
+
+#### 按动态插件贡献查找
+
+[Android 插件管理器](../../app/src/main/java/dev/axiomcap/Plugins.kt)按启用状态和贡献类型生成入口。Web 的「分析工具 → 插件动作」和 MCP 的 `plugin_actions` 需单独授权。查看标签与已有检查结果也可直接走「扩展分析」，无需发现授权。
+
+| 贡献类型及 Android 入口 | Web 入口 | MCP 工具 | 授权与影响 |
+| --- | --- | --- | --- |
+| `tools` 工具箱 | 插件动作 → 工具 | `plugin_tool` | 工具授权，按声明的表单输入 |
+| `encoders`、`decoders` 编解码 | 插件动作 → 编码或解码 | `plugin_transform` | 插件编解码授权，输入和输出都限 256 KiB |
+| `inspectors` 报文详情 | 用此记录分析 → 插件动作 → 详情 | `plugin_inspect` | 会话、详情动作授权、匹配 `targets` 及动作列出的 `requiredFields`，样本须在插件范围内 |
+| `analyzers`、`exporters` 会话分析和导出 | 插件动作 → 会话分析或导出 | `plugin_session` | 会话动作授权、会话、匹配 `targets`。只给插件范围内的摘要，返回面板或报告文本，保存文件由各端决定 |
+| `annotations` 流量标签 | 扩展分析 → 插件标签 | `records_tags` | 会话和读取 `tags`。运行标签插件。版本变化后废弃旧结果及游标 |
+| `passive` 被动检查 | 扩展分析 → 被动检查 | `records_checks` | 会话和读取 `checks`。保留检查时的插件版本 |
+| `request`、`response` 请求和响应改写，`responders` 本地应答，`networkProfiles` 网络模拟 | 插件动作显示手机接续提示 | `plugin_actions` 返回 `needs_device_action` | 无可调用引用。运行中的流量动作、启停和权限在手机管理 |
+
+权限、作用范围或版本不满足时，客户端按[不可用原因](CORE-TOOLS.md#错误与失效)处理。安装包、设置、私有存储、内部 JNI 命令和任意脚本入口均不作为远程插件动作。
 
 ## 9. 从 Go 内部命令反查职责
 

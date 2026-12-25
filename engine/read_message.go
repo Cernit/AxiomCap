@@ -56,16 +56,35 @@ func (x *Exchange) message(response, actual bool) (string, *Message) {
 	return "", nil
 }
 
+// A declared length can be the only indication of truncation in an older
+// recording. Never change the published message, even its Partial flag.
+func (m *Message) retainedPreview() *Message {
+	if m == nil || len(m.Body) <= bodyLimit && (m.Partial || m.Size <= int64(len(m.Body))) {
+		return m
+	}
+	view := *m
+	view.Partial = true
+	view.Body = view.Body[:min(len(view.Body), bodyLimit)]
+	return &view
+}
+
+func (x Exchange) retainedOriginals() Exchange {
+	x.Request = x.Request.retainedPreview()
+	x.Response = x.Response.retainedPreview()
+	x.Partial = x.Partial || x.Request != nil && x.Request.Partial || x.Response != nil && x.Response.Partial
+	return x
+}
+
 // Restrict decoding to the retained preview. In particular a body grant
 // does not authorize RPC trailers, header values or archive suffixes.
 func inspectionMessage(m *Message, part string) *inspect.Message {
 	if m == nil {
 		return nil
 	}
+	m = m.retainedPreview()
 	view := &inspect.Message{
 		Method: m.Method, URL: m.URL, Headers: m.Headers, Trailers: m.Trailers,
-		Raw:     m.Body[:min(len(m.Body), bodyLimit)],
-		Partial: m.Partial || len(m.Body) > bodyLimit || m.Size > int64(len(m.Body)),
+		Raw: m.Body, Partial: m.Partial,
 	}
 	if part != "body" && part != "form" && part != "parameters" && part != "inspector" {
 		return view

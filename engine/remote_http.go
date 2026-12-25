@@ -38,7 +38,7 @@ func remoteError(w http.ResponseWriter, err error) {
 		status = http.StatusConflict
 	case errReadBusy:
 		status = http.StatusTooManyRequests
-	case errReadDamaged, errStorage:
+	case errReadDamaged, errStorage, errOutputLimit:
 		status = http.StatusUnprocessableEntity
 	case context.Canceled, context.DeadlineExceeded, errMutationTimeout:
 		status, err = http.StatusRequestTimeout, errMutationTimeout
@@ -111,6 +111,9 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		limit = maxConfigInput
 	}
 	if authErr == nil && peer != nil {
+		if op, ok := strings.CutPrefix(r.URL.Path, "/v1/"); ok && peer.reader.canUseTool(op) {
+			limit = int64(toolInputLimit(op))
+		}
 		switch r.URL.Path {
 		case "/v1/records_annotate", "/v1/session_export":
 			if peer.permits(strings.TrimPrefix(r.URL.Path, "/v1/")) {
@@ -308,6 +311,10 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 		return callRead(ctx, raw, c.inspectRecord)
 	case "/v1/records_compare":
 		return callRead(ctx, raw, c.compareRecords)
+	case "/v1/bytes_transform", "/v1/bytes_smart_decode", "/v1/protobuf_types", "/v1/records_protobuf",
+		"/v1/rules_preview", "/v1/scripts_check", "/v1/scripts_test", "/v1/plugin_actions",
+		"/v1/plugin_tool", "/v1/plugin_transform", "/v1/plugin_inspect", "/v1/plugin_session":
+		return c.analysisTool(ctx, strings.TrimPrefix(path, "/v1/"), raw)
 	default:
 		return nil, errReadMissing
 	}
@@ -320,7 +327,7 @@ func serveRemoteWeb(w http.ResponseWriter, path string) {
 		path, mimeType = "/index.html", "text/html"
 	case "/app.css":
 		mimeType = "text/css"
-	case "/app.js", "/capture.js", "/config.js", "/messages.js", "/extensions.js", "/mutations.js":
+	case "/app.js", "/capture.js", "/config.js", "/messages.js", "/extensions.js", "/mutations.js", "/tools.js":
 		mimeType = "text/javascript"
 	default:
 		remoteError(w, errReadMissing)

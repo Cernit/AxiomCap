@@ -76,6 +76,7 @@ type peerInfo struct {
 	Address       string          `json:"address,omitempty"`
 	Review        *mutationReview `json:"review,omitempty"`
 	Mutations     []string        `json:"mutations,omitempty"`
+	AnalysisTools []string        `json:"analysisTools,omitempty"`
 	ConfigDomains []string        `json:"configDomains,omitempty"`
 	ConfigAccess  string          `json:"configAccess,omitempty"`
 	Change        *configChange   `json:"change,omitempty"`
@@ -154,7 +155,7 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 			s.revokeLocked(p)
 		} else {
 			start := slices.Contains(cmd.Controls, "capture_start")
-			if p.reader.grant != "" || len(cmd.IDs) == 0 && !start && cmd.ConfigAccess == "" && len(cmd.Mutations) == 0 || len(cmd.IDs) > remoteSessions ||
+			if p.reader.grant != "" || len(cmd.IDs) == 0 && !start && cmd.ConfigAccess == "" && len(cmd.Mutations) == 0 && len(cmd.AnalysisTools) == 0 || len(cmd.IDs) > remoteSessions ||
 				len(cmd.ConfigDomains) > 0 && cmd.ConfigAccess == "" || !validGrant(cmd.ConfigDomains, configDomains) ||
 				cmd.ConfigAccess != "" && cmd.ConfigAccess != "read" && cmd.ConfigAccess != "edit" ||
 				len(cmd.IDs) == 0 && !start && len(cmd.Controls) > 0 ||
@@ -170,7 +171,7 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 				}
 				allowed[id] = true
 			}
-			if !validMutationGrant(cmd) {
+			if !validMutationGrant(cmd) || !validAnalysisGrant(cmd) {
 				return remoteStatus{}, errReadInvalid
 			}
 			if !validGrant(cmd.QueryFields, queryFields) || !validGrant(cmd.DetailFields, detailFields) {
@@ -178,6 +179,7 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 			}
 			p.schemaRoot = s.schemaRoot
 			p.info.Mutations = slices.Clone(cmd.Mutations)
+			p.info.AnalysisTools = slices.Clone(cmd.AnalysisTools)
 			p.mutations = make(map[string]*mutationJob)
 			p.info.ConfigDomains = slices.Clone(cmd.ConfigDomains)
 			p.info.ConfigAccess = cmd.ConfigAccess
@@ -191,7 +193,7 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 			p.info.AllowStatus = cmd.Action == "capture_status"
 			p.info.ExpiresMs = s.expires.UnixMilli()
 			p.reader = readClient{e: e, root: s.root, grant: uid(), sessions: allowed, allowStatus: p.info.AllowStatus,
-				mutations: p.info.Mutations, queryFields: slices.Clone(p.info.QueryFields), detailFields: slices.Clone(p.info.DetailFields)}
+				mutations: p.info.Mutations, tools: p.info.AnalysisTools, queryFields: slices.Clone(p.info.QueryFields), detailFields: slices.Clone(p.info.DetailFields)}
 		}
 	}
 	var status remoteStatus

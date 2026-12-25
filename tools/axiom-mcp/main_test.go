@@ -126,7 +126,7 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	ctx := t.Context()
 	c := connectTestClient(t, newPhone(api.Listener.Addr().(*net.TCPAddr).Port))
 	list, err := c.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 33 {
+	if err != nil || len(list.Tools) != 45 {
 		t.Fatal(err)
 	}
 	call := func(name, args, want string, failed bool) {
@@ -141,6 +141,7 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 		}
 	}
 	call("sessions_list", "{}", "pair_required", true)
+	checkAnalysisInputs(t, call)
 	// Optional fields must be omitted. The SDK must reject explicit nulls
 	// before binding turns them into a missing filter or an enabled rule.
 	for _, filter := range []string{

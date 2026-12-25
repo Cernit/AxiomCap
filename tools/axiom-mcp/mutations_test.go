@@ -20,7 +20,16 @@ import (
 // loopback fixture answers in sequence, including a disconnected replay's
 // unknown outcome. A second HTTP call for one tool invocation is a failure.
 func TestMutationExamplesRoundTrip(t *testing.T) {
-	raw, err := os.ReadFile("../../docs/design/remote-v1-mutations.json")
+	testExampleRoundTrip(t, "remote-v1-mutations.json")
+}
+
+func TestAnalysisExamplesRoundTrip(t *testing.T) {
+	testExampleRoundTrip(t, "remote-v1-tools.json")
+}
+
+func testExampleRoundTrip(t *testing.T, name string) {
+	t.Helper()
+	raw, err := os.ReadFile("../../docs/design/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +38,7 @@ func TestMutationExamplesRoundTrip(t *testing.T) {
 		Request, Response map[string]any
 	}
 	if err := json.Unmarshal(raw, &examples); err != nil || len(examples) == 0 {
-		t.Fatal("invalid mutation examples", err)
+		t.Fatal("invalid remote examples", err)
 	}
 	var calls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

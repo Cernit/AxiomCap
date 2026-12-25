@@ -97,14 +97,16 @@ func (h *pluginHost) enableNetwork(p *installedPlugin, token string) error {
 		return errors.New("模拟设置或抓包会话已变化，请重新确认")
 	}
 	h.network, h.preview = g, nil
+	h.actionVersion++
 	return nil
 }
 
 func (h *pluginHost) clearNetwork(p *installedPlugin) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if p == nil || h.network != nil && h.network.plugin == p {
+	if h.network != nil && (p == nil || h.network.plugin == p) {
 		h.network = nil
+		h.actionVersion++
 	}
 	if p == nil || h.preview != nil && h.preview.plugin == p {
 		h.preview = nil

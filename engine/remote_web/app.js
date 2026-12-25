@@ -23,6 +23,7 @@ const messages = {
   revision_conflict: "列表版本已变更，请重新查询后核对详情。",
   invalid_argument: "请检查参数或文件格式。查询请求最多 4096 字节。",
   unsupported_scope: "此数据源不支持该查询。",
+  output_limit: "输出超过上限，请缩小输入后再试。",
   confirmation_expired: "确认已过期，或该等待项已结束。请重新核对。",
   storage_failed: "手机存储操作失败，请在手机检查文件与可用空间。",
   outcome_unknown: "结果未知，请先在手机核实，切勿重复提交。",
@@ -59,6 +60,7 @@ async function api(operation, body = {}, signal) {
 
 function clearDetail() {
   reference = null;
+  analysisTools.selection();
   messageViews.clearDetail();
   recordMutations.clearDetail();
   $("copy").hidden = $("related").hidden = true;
@@ -74,6 +76,7 @@ function clearPage(keepPin = false) {
   if (!keepPin) messageViews.unpin();
   extensions.close();
   page = null;
+  analysisTools.selection();
   $("analysis").hidden = $("analyze").disabled = true;
   $("report").replaceChildren();
   text("progress", "");
@@ -99,6 +102,7 @@ function disconnect(message, retry = false) {
   text("capture", "");
   captureControls.reset(retry);
   recordMutations.reset(retry);
+  analysisTools.reset();
   workspaceConfig.reset();
   $("welcome").hidden = $("pair").disabled = false;
   $("workspace").hidden = true;
@@ -151,6 +155,8 @@ async function checkConnection(id) {
       recordMutations.configure(caps);
       loadSessions();
     }
+    analysisTools.configure(caps);
+    extensions.checkTags(caps.tagRevision);
     text("connection", "已授权 · " + clock(caps.expiresMs) + " 结束");
     $("connection").className = "online";
     if (caps.operations.includes("capture_status")) {
@@ -324,6 +330,7 @@ async function query(signal, cursor) {
     clearPage(!!cursor);
     page = {...result, filter, sessionId};
     recordMutations.pageReady();
+    analysisTools.selection();
     $("openExtensions").disabled = $("analyze").disabled = false;
     const scanning = !page.items.length && page.nextCursor;
     text("next", scanning ? "继续扫描" : "下一页");
@@ -380,6 +387,7 @@ async function detail(signal, ref, tr) {
     $("fields").append(dt, dd);
   }
   reference = ref;
+  analysisTools.selection();
   messageViews.select(d);
   recordMutations.select(d);
   $("pick").hidden = true;

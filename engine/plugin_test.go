@@ -191,6 +191,7 @@ func TestBusinessPluginExplainsMissingTags(t *testing.T) {
 	c.Action, c.Plugin.Values = "enable", nil
 	pluginCall(t, e, c)
 	c.Action, c.Session, c.Token = "run", "session", "id"
+	c.Plugin.Activation = e.plugins.list[0].activation
 	for _, tc := range []struct {
 		response    *Message
 		tag, detail string
@@ -256,6 +257,7 @@ func TestPluginReadScopesAndPersistence(t *testing.T) {
 	run := func(kind, key string) string {
 		t.Helper()
 		c.Action = "run"
+		c.Plugin.Activation = e.plugins.list[0].activation
 		c.Plugin.Kind, c.Plugin.Key = kind, key
 		return pluginCall(t, e, c)
 	}
@@ -419,6 +421,8 @@ func TestPluginPrivateStateIsolationAndStaleWrites(t *testing.T) {
 		pluginCall(t, e, c)
 		c.Action = "run"
 		c.Plugin.Kind, c.Plugin.Key = "tools", "count"
+		current, _ := e.plugins.find(c.ID)
+		c.Plugin.Activation = current.activation
 		for _, want := range []string{"1", "2"} {
 			old, _ = e.plugins.find(c.ID)
 			if got := pluginCall(t, e, c); !strings.Contains(got, "\"text\":\""+want+"\"") {

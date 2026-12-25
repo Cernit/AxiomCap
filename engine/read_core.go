@@ -47,6 +47,7 @@ type readClient struct {
 	allowStatus  bool
 	queryFields  []string
 	mutations    []string
+	tools        []string
 	detailFields []string
 	sessions     map[string]bool
 }
@@ -66,14 +67,16 @@ func (c readClient) canRead(field string) bool {
 }
 
 type readCapabilities struct {
-	InstanceID   string   `json:"instanceId"`
-	Operations   []string `json:"operations"`
-	Sources      []string `json:"sources"`
-	MaxPageSize  int      `json:"maxPageSize"`
-	RowLimit     int      `json:"workingSetRowLimit"`
-	WeightLimit  int      `json:"workingSetWeightBytes"`
-	QueryFields  []string `json:"queryFields"`
-	DetailFields []string `json:"detailFields"`
+	PluginRevision string   `json:"pluginRevision,omitempty"`
+	TagRevision    string   `json:"tagRevision,omitempty"`
+	InstanceID     string   `json:"instanceId"`
+	Operations     []string `json:"operations"`
+	Sources        []string `json:"sources"`
+	MaxPageSize    int      `json:"maxPageSize"`
+	RowLimit       int      `json:"workingSetRowLimit"`
+	WeightLimit    int      `json:"workingSetWeightBytes"`
+	QueryFields    []string `json:"queryFields"`
+	DetailFields   []string `json:"detailFields"`
 }
 
 func (c readClient) capabilities() readCapabilities {
@@ -94,11 +97,13 @@ func (c readClient) capabilities() readCapabilities {
 	if c.canRead("url") || c.canRead("headers") || c.canRead("bodies") {
 		ops = append(ops, "records_inspect")
 	}
-	return readCapabilities{
+	caps := readCapabilities{
 		InstanceID: c.e.reads.instance, Operations: ops, Sources: []string{workingSet, closedHistory},
 		MaxPageSize: readPageLimit, RowLimit: rowLimit, WeightLimit: byteLimit,
 		QueryFields: append([]string{}, fields...), DetailFields: append([]string{}, details...),
 	}
+	c.addAnalysisTools(&caps)
+	return caps
 }
 
 type captureStatus struct {

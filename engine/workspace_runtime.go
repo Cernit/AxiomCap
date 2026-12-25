@@ -114,37 +114,49 @@ func (e *Engine) activateLocked(domain string, s *configSlot) {
 	e.rev++
 }
 
-// Android summary rows have no request headers. Missing evidence is
-// indeterminate, never a positive or negative match inferred from a blank.
+type ruleSample struct {
+	App, Host, IP, Method, Path string
+	Code                        int
+}
+
+// Android's batch of summaries lacks request headers. An explicitly chosen
+// record can provide them. A missing field is not evidence of a mismatch.
+func (x ruleSample) preview(r Rule, request *Message) string {
+	if r.Header != "" && (request == nil || request.Headers == nil) || r.App != "" && x.App == "" ||
+		r.Host != "" && x.Host == "" || r.IP != "" && x.IP == "" || r.Method != "" && x.Method == "" ||
+		r.Code != 0 && x.Code == 0 || r.Path != "" && x.Path == "" {
+		return "unknown"
+	}
+	path, _, _ := strings.Cut(x.Path, "?")
+	u, err := url.ParseRequestURI(path)
+	if err != nil {
+		return "unknown"
+	}
+	req := &http.Request{Method: x.Method, URL: u}
+	if r.Header != "" {
+		req.Header = canonicalHeaders(request.Headers)
+		if target, err := url.Parse(request.URL); err == nil {
+			req.Host = target.Host
+		}
+	}
+	r.Enabled = true
+	if r.matches(flow{App: x.App, Host: x.Host, IP: x.IP}, req, x.Code, true) {
+		return "match"
+	}
+	return "miss"
+}
+
 func previewRules(raw []byte) (any, error) {
 	var q struct {
 		Rule    Rule
-		Samples []struct {
-			App, Host, IP, Method, Path string
-			Code                        int
-		}
+		Samples []ruleSample
 	}
 	if !decodeBounded(raw, &q, maxLocalQuery) || len(q.Samples) > 500 {
 		return nil, errReadInvalid
 	}
-	r := q.Rule
-	r.Enabled = true
 	results := make([]string, len(q.Samples))
 	for i, x := range q.Samples {
-		results[i] = "unknown"
-		if r.Header != "" || r.App != "" && x.App == "" || r.Host != "" && x.Host == "" || r.IP != "" && x.IP == "" ||
-			r.Method != "" && x.Method == "" || r.Code != 0 && x.Code == 0 || r.Path != "" && x.Path == "" {
-			continue
-		}
-		path, _, _ := strings.Cut(x.Path, "?")
-		u, err := url.ParseRequestURI(path)
-		if err != nil {
-			continue
-		}
-		results[i] = "miss"
-		if r.matches(flow{App: x.App, Host: x.Host, IP: x.IP}, &http.Request{Method: x.Method, URL: u}, x.Code, true) {
-			results[i] = "match"
-		}
+		results[i] = x.preview(q.Rule, nil)
 	}
 	return map[string]any{"results": results}, nil
 }

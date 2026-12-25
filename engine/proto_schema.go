@@ -37,6 +37,8 @@ type schemaFile struct {
 // Immutable after publication. Do not register user types globally, where
 // they could affect other decoders or collide with another API version.
 type protoSchema struct {
+	version  string
+	names    []string
 	types    *dynamicpb.Types
 	messages map[string]protoreflect.MessageDescriptor
 	methods  map[string]protoreflect.MethodDescriptor

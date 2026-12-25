@@ -12,6 +12,8 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
+const rpcFrameLimit = 32
+
 type rpcFrame struct {
 	Kind, Encoding, Fields string
 	Size                   uint32
@@ -129,7 +131,7 @@ func (v *bodyView) describeGRPC(h http.Header, m *Message, data []byte) {
 		var webCode, webMessage string
 		if v.Notice == "" && last.Trailers != nil && !last.Partial {
 			webCode, webMessage = last.Trailers.Get("Grpc-Status"), last.Trailers.Get("Grpc-Message")
-		} else if len(v.Frames) == 32 || last.Partial {
+		} else if len(v.Frames) == rpcFrameLimit || last.Partial {
 			raw := webTrailer(h, data)
 			webCode, webMessage = trailerValue(raw, "grpc-status"), trailerValue(raw, "grpc-message")
 		}
@@ -177,7 +179,7 @@ func framePreview(h http.Header, data []byte) ([]rpcFrame, string) {
 	var frames []rpcFrame
 	budget := bodyLimit
 	for len(data) > 0 {
-		if len(frames) == 32 {
+		if len(frames) == rpcFrameLimit {
 			return frames, "仅展示前 32 条 RPC 消息"
 		}
 		if len(data) < 5 || data[0] & ^(end|1) != 0 {
