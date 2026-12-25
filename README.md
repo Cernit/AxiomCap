@@ -16,4 +16,20 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 
 ## 设计文档
 
-[手机 Go 核心、Android、Web 与 AI 的重构方案](docs/design/CORE-REFACTOR.md)汇总了当前业务分布、目标架构、性能实测和分阶段验收。远程连接与 AI 接口仍在设计中。
+[手机 Go 核心、Android、Web 与 AI 的重构方案](docs/design/CORE-REFACTOR.md)汇总了当前业务分布、目标架构和性能实测。[验收结果与回退方法](docs/design/CORE-REFACTOR.md#阶段-9-旧实现清理与发布验收)列出真机和桌面联测范围。电脑网页与 MCP 可经[局域网 HTTPS](docs/design/CORE-LAN.md)或 [ADB 回环](docs/design/CORE-REMOTE.md)连接。两端分别在手机配对并选择权限。
+
+[统一查询](docs/design/CORE-QUERY.md)说明手机、网页和 MCP 如何使用相同的筛选条件和排序，并用内置商城样例复验匹配记录、数量与权限。
+
+[统计和关联](docs/design/CORE-ANALYSIS.md)说明如何核对商城样例的 P50、P95、站点与路由统计，以及从 503 找到后续同目标请求。
+
+[详情与对比](docs/design/CORE-COMPARE.md)演示如何核对两个报文版本、JSON 字段和字节差异。网页与 MCP 读取网址、头字段或正文前，各自需要在手机上获得相应授权。
+
+[扩展分析](docs/design/CORE-EXTENSIONS.md)说明如何分页查看长连接消息、汇总被动检查结果，并用商城样例核对插件标签、无标签和扫描失败的区别。
+
+[统一采集控制](docs/design/CORE-CONTROL.md)说明如何在手机上分别授权网页和 MCP 启停、暂停、继续和打点，以及如何在断线后查询操作结果。「工具 → 远程连接」可选[独立待命](docs/design/CORE-STANDBY.md)，允许在工作区关闭后按授权尝试启动。待命保活和 Root 增强保活默认关闭，Root 只用于手动管理本应用的系统电池优化豁免。
+
+[跨端配置](docs/design/CORE-CONFIG.md)支持应用范围、分组、配额、后端、HTTPS、规则、分析条件、脚本与改写顺序、插件订阅源。远程查看和申请修改默认关闭，新增类别逐项授权，每次保存须在手机核对。后端下次启动生效，规则和已启用改写可影响后续流量。
+
+[记录与文件操作](docs/design/CORE-MUTATIONS.md)支持单条和批量标注、会话导入导出、Protobuf 类型库、删除、断点处置和独立重放。远端获准标注后即可改动工作集，其他变更申请需逐次在手机核对。手机编辑和草稿留在本机。导出、删除和重放会复核预览内容，断线后凭原操作 ID 查结果。
+
+[跨端分析工具](docs/design/CORE-TOOLS.md)支持字节转换、智能解码、逐帧查看 Protobuf、预览规则、检查与试跑脚本，以及调用已获授权的插件工具和会话分析。网页与 MCP 各自在手机申请，默认关闭。离线试跑不会保存配置或发送请求。

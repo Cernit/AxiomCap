@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import org.json.JSONArray
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -97,7 +98,7 @@ internal fun NotificationSheet(app: CapApp, close: () -> Unit) {
 private fun CapApp.passUnmodified(entries: List<Json>) = work {
     val n = withContext(Dispatchers.Default) {
         entries.count { x ->
-            runCatching { Bridge.invoke("resolve", "Token" to x.str("Ticket"), "Action" to "原样放行") }.isSuccess
+            runCatching { resolveReference(x, "原样放行") }.isSuccess
         }
     }
     refresh()
@@ -227,7 +228,7 @@ private fun Protection(app: CapApp, change: (String) -> Unit, edit: (Json) -> Un
         return
     }
     var targetPicker by rememberSaveable { mutableStateOf(false) }
-    if (targetPicker) AppPicker(app, app.guardTarget, { targetPicker = false }, "防护范围") {
+    if (targetPicker) AppPicker(app, if (app.guardTargetValid) app.guardTarget else "", { targetPicker = false }, "防护范围") {
         if (!app.guarding && !app.resumeGuard && !app.busy) app.configureGuard(it)
         targetPicker = false
     }
@@ -243,12 +244,12 @@ private fun Protection(app: CapApp, change: (String) -> Unit, edit: (Json) -> Un
                     else -> "未开启"
                 }, trailing = {
                     if (app.resumeGuard) Link("取消自动恢复") { app.resumeGuard = false }
-                    else Toggle(guard, "日常防护", !app.busy && !app.debug && app.targetBackend("guard").controlsTraffic) {
+                    else Toggle(guard, "日常防护", app.guardTargetValid && !app.busy && !app.debug && app.targetBackend("guard").controlsTraffic) {
                         change(if (it) "guard" else "off")
                     }
                 })
                 DividerLine()
-                Setting("适用应用", Glyph.Smartphone, appName(app.guardTarget),
+                Setting("适用应用", Glyph.Smartphone, if (app.guardTargetValid) appName(app.guardTarget) else "请重新选择应用",
                     onClick = if (guard || app.resumeGuard || app.busy) null else ({ targetPicker = true }))
             }
             when {
@@ -433,6 +434,7 @@ fun Json.conditions() =
 
 @Composable
 fun RuleEditor(app: CapApp, initial: Json, copyToGuard: (Json) -> Unit, close: () -> Unit) {
+    val revision = remember { app.workspace.revision("rules") }
     val temporary = initial.has("CaptureSession")
     val copying = initial.optBoolean("GuardCopy")
     val expired = temporary && (!app.debug || app.session != initial.str("CaptureSession"))
@@ -459,8 +461,7 @@ fun RuleEditor(app: CapApp, initial: Json, copyToGuard: (Json) -> Unit, close: (
         }
     if (delete)
         Confirm("删除这条规则", "历史记录仍保留当时的命中原因。", "删除", { delete = false }) {
-            app.update(initial, true)
-            close()
+            if (app.update(initial, true, revision)) close()
         }
     val code = if (action == "response") status.toIntOrNull() ?: 0 else 0
     val rule =
@@ -500,7 +501,10 @@ fun RuleEditor(app: CapApp, initial: Json, copyToGuard: (Json) -> Unit, close: (
                             .take(60)
                 },
             )
-            app.update(rule)
+            if (!app.update(rule, expected = revision)) {
+                error = app.message
+                return
+            }
             app.messageRule = rule.str("ID")
             app.message =
                 when {
@@ -691,20 +695,25 @@ private fun ScopePreview(app: CapApp, rule: Json) {
                     it.str("Method"),
                 )
             }
-    val matched =
-        candidates.groupBy { x ->
-            listOf("App", "Host", "Method", "IP", "Path").all { k ->
-                rule.str(k).isBlank() || rule.str(k) == x.str(k).substringBefore('?')
-            }
-        }
-    if (candidates.isEmpty() || rule.str("Header").isNotEmpty() || rule.conditions() == "全部可解析请求") {
+    if (candidates.isEmpty() || rule.conditions() == "全部可解析请求") {
         Label(rule.conditions(), Modifier.gutter(), 14, mono = true)
         return
     }
+    val matched = remember(candidates, rule.toString()) {
+        val samples = JSONArray(candidates.take(500).map { x ->
+            json("App" to x.str("App"), "Host" to x.str("Host"), "IP" to x.str("IP"),
+                "Path" to x.str("Path"), "Method" to x.str("Method"), "Code" to x.optInt("Code"))
+        })
+        val draft = rule.copy().apply { remove("CaptureSession") }
+        val results = Bridge.invoke("workspaceRulePreview", "Read" to json("Rule" to draft, "Samples" to samples))
+            .getJSONArray("results")
+        candidates.take(results.length()).withIndex().groupBy({ results.getString(it.index) }, { it.value })
+    }
     val block = rule.str("Action") == "block"
-    val samples = matched[true].orEmpty().take(2) + matched[false].orEmpty().take(1)
+    val samples = matched["match"].orEmpty().take(2) + matched["miss"].orEmpty().take(1)
+    if (!matched["unknown"].isNullOrEmpty()) Note("部分样本缺少匹配字段，无法判定。")
     samples.forEach { x ->
-        val applies = matched[true]?.contains(x) == true
+        val applies = matched["match"]?.contains(x) == true
         val color = if (!applies) Muted else if (block) Danger else Green
         HLine(Modifier.gutter().heightIn(min = 42.dp)) {
             if (applies) IconLine(if (block) Glyph.Ban else Glyph.CircleCheck, color, 16)

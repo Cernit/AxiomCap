@@ -1,0 +1,553 @@
+[
+  {
+    "operation": "bytes_transform",
+    "request": {
+      "action": "url.decode",
+      "data": "YStiJTIwYw=="
+    },
+    "response": {
+      "steps": [
+        {
+          "action": "url.decode",
+          "bytes": 5,
+          "data": "YStiIGM="
+        }
+      ]
+    }
+  },
+  {
+    "operation": "bytes_smart_decode",
+    "request": {
+      "data": "JTM0JTM4JTM2JTM5JTMyJTMx",
+      "maxSteps": 6
+    },
+    "response": {
+      "steps": [
+        {
+          "action": "url.decode",
+          "bytes": 6,
+          "data": "NDg2OTIx"
+        },
+        {
+          "action": "hex.decode",
+          "bytes": 3,
+          "data": "SGkh"
+        }
+      ]
+    }
+  },
+  {
+    "operation": "protobuf_types",
+    "request": {},
+    "response": {
+      "items": [
+        "netlab.v1.Item",
+        "netlab.v1.Item.Store"
+      ],
+      "total": 2,
+      "version": "01010101010101010101010101010101"
+    }
+  },
+  {
+    "operation": "records_protobuf",
+    "request": {
+      "ref": {
+        "instanceId": "010101010101010101010101",
+        "recordId": "020202020202020202020202",
+        "sessionId": "030303030303030303030303"
+      },
+      "version": "02020202020202020202020202020202",
+      "source": "closedHistory",
+      "schemaVersion": "01010101010101010101010101010101",
+      "direction": "response",
+      "type": "netlab.v1.Item",
+      "frame": 0
+    },
+    "response": {
+      "direction": "response",
+      "frame": 0,
+      "frames": [
+        {
+          "index": 0,
+          "kind": "消息",
+          "partial": false,
+          "protobuf": true
+        },
+        {
+          "index": 1,
+          "kind": "消息",
+          "partial": false,
+          "protobuf": true
+        },
+        {
+          "index": 2,
+          "kind": "尾部字段",
+          "partial": false,
+          "protobuf": false
+        }
+      ],
+      "incomplete": false,
+      "message": "Response",
+      "ref": {
+        "instanceId": "010101010101010101010101",
+        "recordId": "020202020202020202020202",
+        "sessionId": "030303030303030303030303"
+      },
+      "schemaVersion": "01010101010101010101010101010101",
+      "source": "closedHistory",
+      "type": "netlab.v1.Item",
+      "version": "02020202020202020202020202020202",
+      "view": {
+        "Fields": [
+          {
+            "Name": "id",
+            "Number": 1,
+            "Type": "uint32",
+            "Value": "150"
+          },
+          {
+            "Name": "name",
+            "Number": 2,
+            "Type": "string",
+            "Value": "\"青柠\""
+          },
+          {
+            "Name": "color",
+            "Number": 3,
+            "Type": "fixed32",
+            "Value": "305419896"
+          },
+          {
+            "Name": "serial",
+            "Number": 4,
+            "Type": "fixed64",
+            "Value": "72623859790382856"
+          },
+          {
+            "Name": "icon",
+            "Number": 5,
+            "Type": "bytes[3]",
+            "Value": "0x00ff80"
+          },
+          {
+            "Children": [
+              {
+                "Name": "[0]",
+                "Type": "uint32",
+                "Value": "1"
+              },
+              {
+                "Name": "[1]",
+                "Type": "uint32",
+                "Value": "150"
+              },
+              {
+                "Name": "[2]",
+                "Type": "uint32",
+                "Value": "300"
+              }
+            ],
+            "Name": "bins",
+            "Number": 6,
+            "Type": "repeated uint32",
+            "Value": "3 项"
+          },
+          {
+            "Children": [
+              {
+                "Name": "city",
+                "Number": 1,
+                "Type": "string",
+                "Value": "\"杭州\""
+              },
+              {
+                "Name": "level",
+                "Number": 2,
+                "Type": "uint32",
+                "Value": "2"
+              }
+            ],
+            "Name": "store",
+            "Number": 7,
+            "Type": "netlab.v1.Item.Store"
+          },
+          {
+            "Name": "adjustment",
+            "Number": 8,
+            "Type": "sint32",
+            "Value": "-3"
+          },
+          {
+            "Children": [
+              {
+                "Name": "[0]",
+                "Type": "string",
+                "Value": "\"fruit\""
+              },
+              {
+                "Name": "[1]",
+                "Type": "string",
+                "Value": "\"local\""
+              }
+            ],
+            "Name": "tags",
+            "Number": 9,
+            "Type": "repeated string",
+            "Value": "2 项"
+          },
+          {
+            "Name": "stock",
+            "Number": 10,
+            "Type": "uint32",
+            "Value": "12"
+          }
+        ],
+        "JSON": "{\n  \"id\": 150,\n  \"name\": \"青柠\",\n  \"color\": 305419896,\n  \"serial\": \"72623859790382856\",\n  \"icon\": \"AP+A\",\n  \"bins\": [\n    1,\n    150,\n    300\n  ],\n  \"store\": {\n    \"city\": \"杭州\",\n    \"level\": 2\n  },\n  \"adjustment\": -3,\n  \"tags\": [\n    \"fruit\",\n    \"local\"\n  ],\n  \"stock\": 12\n}",
+        "Method": "",
+        "Notice": "",
+        "Stream": "",
+        "Truncated": false,
+        "Type": "netlab.v1.Item",
+        "Unknown": false
+      }
+    }
+  },
+  {
+    "operation": "rules_preview",
+    "request": {
+      "ref": {
+        "instanceId": "010101010101010101010101",
+        "recordId": "040404040404040404040404",
+        "sessionId": "050505050505050505050505"
+      },
+      "version": "03030303030303030303030303030303",
+      "source": "workingSet",
+      "rule": {
+        "action": "response",
+        "host": "shop.example.test",
+        "method": "GET",
+        "path": "/v2/items",
+        "code": 503
+      }
+    },
+    "response": {
+      "incomplete": false,
+      "ref": {
+        "instanceId": "010101010101010101010101",
+        "recordId": "040404040404040404040404",
+        "sessionId": "050505050505050505050505"
+      },
+      "result": "match",
+      "source": "workingSet",
+      "version": "03030303030303030303030303030303"
+    }
+  },
+  {
+    "operation": "scripts_check",
+    "request": {
+      "script": {
+        "stage": "response",
+        "host": "shop.example.test",
+        "path": "/v2/items",
+        "source": "console.log(request.method, response.status); response.status = 202; response.body = 'preview';"
+      }
+    },
+    "response": {
+      "valid": true
+    }
+  },
+  {
+    "operation": "scripts_test",
+    "request": {
+      "ref": {
+        "instanceId": "010101010101010101010101",
+        "recordId": "040404040404040404040404",
+        "sessionId": "050505050505050505050505"
+      },
+      "version": "03030303030303030303030303030303",
+      "source": "workingSet",
+      "script": {
+        "stage": "response",
+        "host": "shop.example.test",
+        "path": "/v2/items",
+        "source": "console.log(request.method, response.status); response.status = 202; response.body = 'preview';"
+      }
+    },
+    "response": {
+      "incomplete": false,
+      "preview": {
+        "after": {
+          "body": "preview",
+          "headers": {
+            "content-type": [
+              "application/json"
+            ]
+          },
+          "status": 202
+        },
+        "before": {
+          "body": "{\"message\":\"try again\"}",
+          "headers": {
+            "content-type": [
+              "application/json"
+            ]
+          },
+          "status": 503
+        },
+        "changed": true,
+        "durationMs": 18,
+        "log": "GET 503",
+        "matches": true
+      },
+      "ref": {
+        "instanceId": "010101010101010101010101",
+        "recordId": "040404040404040404040404",
+        "sessionId": "050505050505050505050505"
+      },
+      "source": "workingSet",
+      "stage": "response",
+      "version": "03030303030303030303030303030303"
+    }
+  },
+  {
+    "operation": "plugin_actions",
+    "request": {},
+    "response": {
+      "items": [
+        {
+          "actionRef": "04040404040404040404040404040404",
+          "effect": "isolated",
+          "fields": [
+            {
+              "default": "{\"items\":[{\"name\":\"Lime\"}]}",
+              "id": "data",
+              "title": "JSON 文本",
+              "type": "multiline"
+            },
+            {
+              "default": "",
+              "id": "path",
+              "title": "字段路径（留空沿用上次）",
+              "type": "text"
+            }
+          ],
+          "id": "extract",
+          "kind": "tools",
+          "name": "JSON 工具箱",
+          "operation": "plugin_tool",
+          "pluginId": "dev.axiomcap.json",
+          "title": "提取 JSON 字段",
+          "version": "1.0.0"
+        },
+        {
+          "actionRef": "05050505050505050505050505050505",
+          "effect": "isolated",
+          "id": "unwrap",
+          "kind": "decoders",
+          "name": "JSON 工具箱",
+          "operation": "plugin_transform",
+          "pluginId": "dev.axiomcap.json",
+          "title": "多层 JSON",
+          "version": "1.0.0"
+        },
+        {
+          "actionRef": "06060606060606060606060606060606",
+          "effect": "isolated",
+          "id": "sort",
+          "kind": "encoders",
+          "name": "JSON 工具箱",
+          "operation": "plugin_transform",
+          "pluginId": "dev.axiomcap.json",
+          "title": "按键排序",
+          "version": "1.0.0"
+        },
+        {
+          "actionRef": "07070707070707070707070707070707",
+          "effect": "readOnly",
+          "id": "detail",
+          "kind": "inspectors",
+          "name": "业务状态码",
+          "operation": "plugin_inspect",
+          "pluginId": "dev.axiomcap.business",
+          "requiredFields": [
+            "bodies"
+          ],
+          "title": "业务响应详情",
+          "version": "1.1.0"
+        },
+        {
+          "effect": "readOnly",
+          "id": "status",
+          "kind": "annotations",
+          "name": "业务状态码",
+          "operation": "records_tags",
+          "pluginId": "dev.axiomcap.business",
+          "requiredFields": [
+            "tags"
+          ],
+          "title": "业务状态",
+          "version": "1.1.0"
+        },
+        {
+          "actionRef": "08080808080808080808080808080808",
+          "effect": "readOnly",
+          "id": "hosts",
+          "kind": "analyzers",
+          "name": "会话报告",
+          "operation": "plugin_session",
+          "pluginId": "dev.axiomcap.report",
+          "title": "域名耗时统计",
+          "version": "1.0.0"
+        },
+        {
+          "actionRef": "09090909090909090909090909090909",
+          "effect": "readOnly",
+          "extension": "md",
+          "id": "markdown",
+          "kind": "exporters",
+          "name": "会话报告",
+          "operation": "plugin_session",
+          "pluginId": "dev.axiomcap.report",
+          "title": "导出会话报告",
+          "version": "1.0.0"
+        }
+      ],
+      "total": 7,
+      "version": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+    }
+  },
+  {
+    "operation": "plugin_tool",
+    "request": {
+      "actionRef": "04040404040404040404040404040404",
+      "params": {
+        "data": "{\"items\":[{\"name\":\"Lime\"}]}",
+        "path": "items.0.name"
+      }
+    },
+    "response": {
+      "actionRef": "04040404040404040404040404040404",
+      "incomplete": false,
+      "kind": "tools",
+      "sections": [
+        {
+          "json": "\"Lime\"",
+          "title": "items.0.name"
+        }
+      ]
+    }
+  },
+  {
+    "operation": "plugin_transform",
+    "request": {
+      "actionRef": "06060606060606060606060606060606",
+      "data": "eyJiIjoxLCJhIjoyfQ=="
+    },
+    "response": {
+      "actionRef": "06060606060606060606060606060606",
+      "data": "ewogICJhIjogMiwKICAiYiI6IDEKfQ==",
+      "incomplete": false,
+      "kind": "encoders"
+    }
+  },
+  {
+    "operation": "plugin_inspect",
+    "request": {
+      "actionRef": "07070707070707070707070707070707",
+      "ref": {
+        "instanceId": "010101010101010101010101",
+        "recordId": "060606060606060606060606",
+        "sessionId": "050505050505050505050505"
+      },
+      "version": "03030303030303030303030303030303",
+      "source": "workingSet"
+    },
+    "response": {
+      "actionRef": "07070707070707070707070707070707",
+      "incomplete": false,
+      "kind": "inspectors",
+      "sample": {
+        "ref": {
+          "instanceId": "010101010101010101010101",
+          "recordId": "060606060606060606060606",
+          "sessionId": "050505050505050505050505"
+        },
+        "source": "workingSet",
+        "version": "03030303030303030303030303030303"
+      },
+      "sections": [
+        {
+          "rows": [
+            [
+              "HTTP",
+              "200"
+            ],
+            [
+              "顶层状态码字段",
+              "code"
+            ],
+            [
+              "业务状态码",
+              "1001"
+            ],
+            [
+              "成功值",
+              "0"
+            ]
+          ],
+          "text": "每人限购 1 件",
+          "title": "业务异常"
+        }
+      ]
+    }
+  },
+  {
+    "operation": "plugin_session",
+    "request": {
+      "actionRef": "08080808080808080808080808080808",
+      "instanceId": "010101010101010101010101",
+      "sessionId": "050505050505050505050505",
+      "source": "workingSet",
+      "version": "03030303030303030303030303030303"
+    },
+    "response": {
+      "actionRef": "08080808080808080808080808080808",
+      "incomplete": false,
+      "kind": "analyzers",
+      "sections": [
+        {
+          "rows": [
+            [
+              "主机",
+              "请求",
+              "错误",
+              "平均耗时"
+            ],
+            [
+              "shop.example.test",
+              "5",
+              "1",
+              "331 ms"
+            ],
+            [
+              "static.example.test",
+              "1",
+              "0",
+              "42 ms"
+            ]
+          ],
+          "text": "错误统计 HTTP 400 及以上的响应。",
+          "title": "HTTP · 2 个主机"
+        }
+      ],
+      "session": {
+        "count": 6,
+        "instanceId": "010101010101010101010101",
+        "sessionId": "050505050505050505050505",
+        "source": "workingSet",
+        "total": 6,
+        "version": "03030303030303030303030303030303"
+      }
+    }
+  }
+]

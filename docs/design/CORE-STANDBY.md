@@ -1,0 +1,68 @@
+# 阶段 3.1 · Android 独立远程待命
+
+[重构总方案](CORE-REFACTOR.md) · [配对与端口转发](CORE-REMOTE.md) · [采集控制](CORE-CONTROL.md) · [OpenAPI](remote-v1.yaml) · [验收矩阵](CORE-VALIDATION.md)
+
+基于 `e3fb4f7`。在「工具 → 远程连接」开启待命后，未采集和停采期间都可以保留远程服务。以下步骤使用可信 ADB 回环转发。阶段 6 新增的[局域网 HTTPS](CORE-LAN.md)沿用同一待命机制，手机分别批准网页和 MCP。
+
+## 手机上的两个开关
+
+两个开关初始都关闭，可单独调整。需要在手机选择连接方式并手动开启监听。切换保活不会重置端口、配对或到期时间。
+
+| 选项 | 开启 | 关闭 |
+| --- | --- | --- |
+| 待命保活 | 保存偏好。远程已开启时立即请求前台服务，否则在下次手动开启远程时请求。要求允许待命通知 | 结束待命服务。保留现有远程授权和本机采集，应用进程存活期间仍可查询。远程开始须打开工作区 |
+| Root 增强保活 | 在手机确认后为 AxiomCap 添加系统电池优化豁免。可能增加耗电，关闭远程或设备重启后仍可生效 | 仅移除由本开关添加的豁免。普通待命、采集和授权保持原状 |
+
+「待命环境」显示电池优化、后台限制、低功耗待机及可用的上次进程退出记录。上次退出可能发生在其他使用场景。已由用户或系统豁免时，Root 开关不接管该设置，可点「电池优化」前往系统管理。未获得 Root、执行超时或验证失败时，按页面提示核对实际状态。关闭失败时仍可能保留豁免。
+
+待命通知点按后打开管理页，通知中的「关闭远程」撤销本次全部授权并结束待命。采集通知控制当前采集。停止抓包按原规则恢复防护，不会撤销远程。若从 Android 系统任务管理器停止整个应用，两个服务都可能结束。进程死亡后没有自动重连、开机恢复或令牌恢复。
+
+## 实现和协议
+
+1. [RemoteAccess](../../app/src/main/java/dev/axiomcap/RemoteAccess.kt) 管理本机操作。[Go 监听器](../../engine/remote.go)为每次开启分配只在宿主内部使用的窗口 ID。Android 用新的请求 ID 校验服务启动和关闭通知，延迟到达的旧操作不能关闭或授权新窗口。
+2. [RemoteStandbyService](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) 是主进程内的非导出前台服务，返回 `START_NOT_STICKY`，与 [CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt) 共用一份 Go 引擎。待命本身不建立 VPN，不启动采集、不持有常驻 Root 进程或唤醒锁。Go 到期或监听中断时撤销授权、清空待命状态，锁外经 JNI 通知 Android 重读当前窗口。意外销毁待命服务时关闭对应远程连接。
+3. [StandbyPowerManager](../../app/src/main/java/dev/axiomcap/StandbyPowerManager.kt) 仅允许对本应用执行固定的添加或移除电池豁免操作，用系统 API 复核结果。Root 不参与网页与 MCP 请求，也不改变采集授权。禁止远程选择 Root 透明代理、托管探针或设备增强。VPN 仍需已有授权且没有其他 VPN。
+4. [Go 控制器](../../engine/capture_control.go)在提交和执行前分别检查宿主条件，保留会话、配置摘要、权限、等待项和操作 ID 约束。启动后不自动赋予新记录的读取权。已执行的操作即使断连也必须收尾，按原 ID 查询结果。
+
+`capabilities` 与获准的 `capture_status` 返回以下动态字段。是否允许提交开始操作还取决于 `operations`、实际空闲状态、系统授权和已批准配置。`workspaceVisible` 始终表示手机工作区实际可见性。
+
+| standby | startRequiresWorkspace | 客户端行为 |
+| --- | --- | --- |
+| false | true | 无独立待命，要求工作区可见。缺字段的旧服务也按此处理 |
+| true | true | 待命中，系统限制后台启动或本次后台启动已遭拒。仍可执行获准的查询与已有采集控制 |
+| true | false | 可尝试后台启动。系统仍可能拒绝，须核对操作终态 |
+
+如返回 `needs_device_action`，打开工作区核对系统权限、待命和配置。解除后台限制后可在手机关闭再开启待命保活以重新检查。网络中断时先查询原操作结果，避免自动重复启动。
+
+[前台服务类型](https://developer.android.com/develop/background-work/services/fgs/service-types)使用单独声明用途的 `specialUse`。发布前需按分发渠道核对用途要求。[后台启动限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)、[Doze](https://developer.android.com/training/monitoring-device-state/doze-standby) 和 [Low Power Standby](https://developer.android.com/reference/android/os/PowerManager#isLowPowerStandbyEnabled()) 需分别检查。电池豁免无法保证设备始终可达。
+
+## 复验方法
+
+在没有采集、防护和其他远程连接的隔离设备执行。启用待命测试前先允许通知。关闭通知时正向待命测试会跳过。环境没有 Root 时仍可测试普通待命。
+
+```sh
+(cd engine && go vet ./... && go test -race -count=1 -shuffle=on ./...)
+(cd tools/axiom-mcp && go vet ./... && go test -race -count=1 ./...)
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:testDebugUnitTest :app:lintDebug -x :app:buildZygisk
+adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/debug/app-debug.apk
+adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e class 'dev.axiomcap.RemoteReadTest,dev.axiomcap.StandbyPowerTest,dev.axiomcap.CaptureControlsTest' dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+仅在无既有豁免的可丢弃模拟器上，额外传入 `-e standbyPower isolated` 运行 [电池豁免往返测试](../../app/src/androidTest/java/dev/axiomcap/StandbyPowerTest.kt)。该测试用插桩 shell 临时改变本应用的系统设置，结束后移除测试豁免，不验证真实 Root 管理器授权。
+
+外部复验时先在手机准备允许远程启动的配置，按[采集控制](CORE-CONTROL.md)只授予需要的权限。未采集时关闭工作区，熄屏等待两分钟，读状态并启动、停止，再等两分钟重复一次。核对两轮会话 ID 不同、工作区始终不可见、停采后仅剩待命通知。另测关闭远程保留采集、关闭保活保留连接、旧通知、服务中断及到期撤销。记录充电状态，单独测试深度休眠、长时间锁屏和功耗。
+
+## 本次结果与边界
+
+阶段 3.1 的结果如下。后续的 [VPN 后台启停、长时到期和失效清理](CORE-DEVICE.md#后台与到期)单独列出，包含待命在服务启动前被取消的回归测试。
+
+| 环境 | 实测结果 |
+| --- | --- |
+| macOS arm64，Go 1.26.5 | 引擎和 MCP 通过 vet、竞态测试。[控制测试](../../engine/capture_control_test.go)覆盖待命开关、两轮启停、执行前失去待命、VPN 未授权、旧窗口和错误输入。[监听测试](../../engine/remote_test.go)将计时器提前触发，核对到期撤销和待命状态清除。 |
+| Android 构建 | Debug、Release、测试 APK、5 个单元测试通过。Debug Lint 无错误，5 条依赖更新提示。跳过独立的 `buildZygisk`。 |
+| Android 12 API 31 与 Android 17 API 37 模拟器 | 两台各通过 28 项插桩测试，含[阶段 3 回归用例](CORE-CONTROL.md)。[远程测试](../../app/src/androidTest/java/dev/axiomcap/RemoteReadTest.kt)涵盖关闭 Activity 后两轮启动、停采后继续待命、关闭远程保留采集、旧通知和启动降级。使用插桩 shell 验证电池豁免添加、移除和保护已有设置。API 37 另测通知权限缺失，普通连接可用，未启动待命服务，手机显示原因。 |
+| Android 17 模拟器，外部 ADB 客户端 | 未开 Root 增强。通过手机界面批准后回到桌面，模拟断电、熄屏。等待两分钟启动并停止手动旁路样例，再等待两分钟执行第二轮。两轮均成功，会话 ID 不同，全程 `workspaceVisible=false`，停采后 `standby=true`。使用回环 HTTP 和 MCP 角色，没有运行模型。 |
+| Android 15 API 35 Root 测试机 | 在手机界面实际开关 Root 增强，系统豁免从无到有再恢复。开关开启和关闭时分别通过两项插桩用例，覆盖通知所属窗口及退出工作区后两轮旁路样例启停。系统限制测试入口时，通过 ADB 显式启动对应的主界面，启停过程中没有重新打开。最终复查后端、目标、端口、两个开关和系统豁免均已恢复，无运行中的待命或采集服务。 |
+
+后续[阶段 7 完整期限复验](CORE-DEVICE.md#完整期限复验)在 USB 供电的 PME110 上通过锁屏、强制 Doze、VPN 后台二次建立和完整 30 分钟到期。另检查了[进程重启及电池豁免归属](CORE-DEVICE.md#真机断线与恢复)。这些结果仅适用于所测设备和条件，实际放电、厂商低内存回收、真实 Root 增强效果及其他系统版本的真机仍待验证。

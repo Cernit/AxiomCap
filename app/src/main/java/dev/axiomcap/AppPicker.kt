@@ -26,11 +26,14 @@ private data class Choice(val name: String, val id: String, val uid: Int) {
 
 @Composable
 fun CaptureTargetPicker(app: CapApp, close: () -> Unit) {
-    val initial = app.setup.apps
+    val initial = remember { app.setup.apps }
     AppPickerSheet(app, initial.mode, initial.packages, "选择目标应用", true, false, close) { mode, ids ->
         val apps = CaptureApps(mode, ids)
-        if (!app.debug && !app.busy && apps != app.setup.apps) app.configure(app.setup.copy(apps = apps))
-        close()
+        when {
+            app.debug || app.busy || apps == app.setup.apps -> close()
+            initial != app.setup.apps -> app.message = "目标已变更，请重新打开后选择。"
+            else -> app.workspace.save(json("target" to apps.selection()), done = close)
+        }
     }
 }
 
@@ -124,7 +127,7 @@ private fun AppPickerSheet(
         modifier = Modifier.fillMaxHeight(if (window.width > window.height) 1f else 0.9f),
         headerAction = { if (inlineActions) Box(Modifier.weight(1.7f)) { actions() } },
         footer = {
-            Footer("确认选择", "取消", close, ready && (allowDuringCapture || !multiple || !app.busy && !app.debug)) {
+            Footer("确认选择", "取消", close, ready && (allowDuringCapture || !multiple || !app.busy && !app.debug && !app.workspace.saving)) {
                 pick(mode, if (all) emptySet() else members)
             }
         },

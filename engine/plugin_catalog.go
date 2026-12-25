@@ -40,12 +40,19 @@ func verifyPluginCatalog(data []byte, key string, previous int64, digest string)
 		return nil, errors.New("订阅源签名校验失败，请核对地址和公钥")
 	}
 	var c pluginCatalog
-	if strictJSON(envelope.Index, &c) != nil || c.Name == "" || !safeLabel(c.Name, 48) || c.Revision < 1 || c.Packages == nil || len(c.Packages) > 64 {
+	if strictJSON(envelope.Index, &c) != nil || !c.valid() {
 		return nil, errors.New("订阅目录无效或超过 64 个插件")
 	}
 	hash := fmt.Sprintf("%x", sha256.Sum256(envelope.Index))
 	if c.Revision < previous || c.Revision == previous && hash != digest {
 		return nil, errors.New("订阅目录版本回退或同版本内容发生变化")
+	}
+	return map[string]any{"Catalog": c, "Digest": hash}, nil
+}
+
+func (c pluginCatalog) valid() bool {
+	if c.Name == "" || !safeLabel(c.Name, 48) || c.Revision < 1 || c.Packages == nil || len(c.Packages) > 64 {
+		return false
 	}
 	seen := map[string]bool{}
 	for _, p := range c.Packages {
@@ -53,9 +60,33 @@ func verifyPluginCatalog(data []byte, key string, previous int64, digest string)
 			len(p.Version) > 40 || !pluginVersion.MatchString(p.Version) || p.Name == "" || !safeLabel(p.Name, 48) || !safeLabel(p.Description, 256) ||
 			!pluginPath.MatchString(p.File) || !strings.HasSuffix(p.File, ".axplugin") ||
 			strings.HasPrefix(p.File, "/") || strings.HasPrefix(p.File, ".") || path.Clean(p.File) != p.File {
-			return nil, errors.New("订阅目录含无效插件、地址或重复 ID")
+			return false
 		}
 		seen[p.ID] = true
 	}
-	return map[string]any{"Catalog": c, "Digest": hash}, nil
+	return true
+}
+
+// A changed digest requires a new package review, even for an unchanged
+// version label. This decision never installs or grants permissions.
+func (h *pluginHost) catalogUpdates(c pluginCatalog) any {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	updates := map[string]map[string]string{}
+	for _, pkg := range c.Packages {
+		decision := map[string]string{"action": "download"}
+		for _, item := range h.list {
+			if item.pkg.Manifest.ID != pkg.ID {
+				continue
+			}
+			decision["version"] = item.pkg.Manifest.Version
+			decision["action"] = "replace"
+			if pkg.Digest == item.pkg.Digest {
+				decision["action"] = "installed"
+			}
+			break
+		}
+		updates[pkg.ID] = decision
+	}
+	return map[string]any{"Updates": updates}
 }

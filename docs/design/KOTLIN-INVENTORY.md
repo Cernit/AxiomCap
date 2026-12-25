@@ -4,6 +4,22 @@
 
 **清点基线**　2026-12-23，`b5b8bbe`。范围是 [app 主程序](../../app/src/main/java/dev/axiomcap/) 的全部 75 个 Kotlin 文件，共 21,151 行，含界面、注释和空行。未计入测试、NetLab 和第三方模块。第 1–7 节按文件给出迁移建议，第 8–9 节从 UI 入口和引擎命令复核覆盖，第 10 节列出已有测试。
 
+**基线之后**　新增 [CoreReader.kt](../../app/src/main/java/dev/axiomcap/CoreReader.kt)，通过 JNI 调用 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。这五项[只读操作](CORE-READ.md)单独验收，未计入下表的 59 个基线命令。阶段 2A 增加 [CoreQuery.kt](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)，将列表和预览切到 Go，`snapshot_select`、`query_scope`、`query_presets` 仅供本机使用。[迁移范围与兼容路径](CORE-QUERY.md)单独记录。
+
+**阶段 2D**　[CoreTags.kt](../../app/src/main/java/dev/axiomcap/CoreTags.kt)合并标签请求，通过本机 `snapshot_tags` 和 `cancel_tags` 调度扫描。Go 按记录与插件版本缓存结果，`snapshot_analyze` 汇总被动检查和标签。CoreReader 增加 `records_messages`、`records_checks`、`records_tags`，详见[扩展分析](CORE-EXTENSIONS.md)。
+
+**阶段 3**　[CaptureActions.kt](../../app/src/main/java/dev/axiomcap/CaptureActions.kt)负责手机确认和权限交互，[CaptureCoordinator.kt](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt)处理共享计划、生命周期和结果。[Go 核心](../../engine/capture_control.go)负责权限、会话、等待项、串行预约与去重。见[控制契约](CORE-CONTROL.md)。
+
+**远程连接**　新增 [RemoteAccess.kt](../../app/src/main/java/dev/axiomcap/RemoteAccess.kt) 和第 39 个功能入口 `REMOTE`。Android 在本机显示配对码并选择会话，经 JNI 调用 `remoteStart`、`remoteStatus`、`remoteApprove`、`remoteRevoke`、`remoteStop`。端口、授权和撤销由 [Go 管理](../../engine/remote.go)。阶段 3.1 由 [RemoteStandbyService](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) 通过 `remoteStandby` 上报本次待命和后台启动条件。阶段 6 由 [RemoteLan.kt](../../app/src/main/java/dev/axiomcap/RemoteLan.kt)检查权限、识别并跟踪局域网，宿主通过 `remoteStartLAN` 和 `remotePairing` 开启加密监听或重新接受配对。以上宿主命令不对外开放。[Root 电池设置](../../app/src/main/java/dev/axiomcap/StandbyPowerManager.kt)只由手机手动管理。
+
+**阶段 4**　[WorkspaceSettings.kt](../../app/src/main/java/dev/axiomcap/WorkspaceSettings.kt)适配旧偏好和实际提交结果，[RemoteSettings.kt](../../app/src/main/java/dev/axiomcap/RemoteSettings.kt)显示待确认变更。目标、分组、配额和[其他六类配置](../../engine/workspace_domains.go)的校验与版本由 [Go](../../engine/workspace.go)管理。`workspaceRuntime` 生成当前模式的规则和改写，`workspaceRulePreview` 按样本判断单条规则，`plugin.catalogUpdates` 按已安装摘要判断更新。`workspaceLoad`、`workspaceDecode`、`workspacePrepare`、`workspaceDecide`、`workspaceFinish` 仅供本机调用，外部仅提供[已授权的配置操作](CORE-CONFIG.md)。
+
+**阶段 5**　[CoreMutations.kt](../../app/src/main/java/dev/axiomcap/CoreMutations.kt)传递冻结的引用、版本和编辑表单。[本机操作回执](../../engine/mutation_local.go)与[远端变更计划](../../engine/mutation_plan.go)各自去重，共用来源、影响范围及提交校验。[RemoteMutations.kt](../../app/src/main/java/dev/axiomcap/RemoteMutations.kt)展示授权、审批及本机和远端的审计结果。文件选择器、编辑器和未提交草稿保留在 Android。[变更接口](CORE-MUTATIONS.md)说明了 JNI 与远端之间的边界。
+
+**阶段 8**　[RemoteAnalysis.kt](../../app/src/main/java/dev/axiomcap/RemoteAnalysis.kt)展示分析权限及缺少的配套授权。[Go 工具入口](../../engine/analysis_tools.go)复核每个请求的权限、字段和预算。[插件动作](../../app/src/main/java/dev/axiomcap/Plugins.kt)绑定本次启用标识。网页与 MCP 另用按客户端隔离的动作引用。三端实际入口见[跨端任务清单](#跨端任务清单)。
+
+**阶段 9**　[阶段 9 验收](CORE-REFACTOR.md#阶段-9-旧实现清理与发布验收)将旧筛选、统计、诊断、报文检查和对比算法移至 `androidTest`。下表的基线文件分工结合本节迁移结果阅读。
+
 表中每行给出一个定位入口。阶段数字对应主方案，出现多个数字表示按职责分次迁移。「宿主」表示设备能力长期由 Android 实现，「界面」表示按客户端独立维护。已在 Go 完成的工作只需复用。文件大小不代表迁移工作量。
 
 ## 1. 应用、导航与运行状态
@@ -35,7 +51,7 @@
 | [viewedSession 到 filteredRows](../../app/src/main/java/dev/axiomcap/Store.kt#L387) | 客户端选会话和条件，Go 计算匹配集合与排序 | 当前页、筛选草稿和冻结视图按客户端隔离 |
 | [config](../../app/src/main/java/dev/axiomcap/Store.kt#L650)、[update](../../app/src/main/java/dev/axiomcap/Store.kt#L721)、[applicability](../../app/src/main/java/dev/axiomcap/Store.kt#L749) | Go 生成生效计划、校验作用范围、应用版本化变更 | 永久配置、当前会话临时规则、日常防护三者分开 |
 | [start 到 shutdown](../../app/src/main/java/dev/axiomcap/Store.kt#L822) | 宿主串行调度，Go 验证业务前置条件、提交引擎状态 | Android 拥有系统资源，核心拥有已生效的会话和采集状态 |
-| [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L982)、[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L1108) | 核心管理数据版本、淘汰和存档读策略 | Kotlin 暂留旧快照合并和页面缓存，远程读取不触发本机打开历史 |
+| [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L982)、[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L1108) | 核心管理数据版本、淘汰和存档读策略 | Kotlin 串行合并增量快照并保留页面缓存，远程读取不触发本机打开历史 |
 | [replay、标注](../../app/src/main/java/dev/axiomcap/Store.kt#L1045)、[remove](../../app/src/main/java/dev/axiomcap/Store.kt#L1156) | 核心返回变更及失效范围 | 客户端自行清理选中项、搜索摘录及对应草稿，决定是否跳转 |
 
 ## 2. 采集配置与 Android 系统能力
@@ -65,15 +81,15 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
-| [Filter.kt](../../app/src/main/java/dev/axiomcap/Filter.kt#L13) | 1、2 | 先统一 isFailure 和状态筛选，再迁 RecordFilter.select/matches 的分类、组合条件与排序。区分实时关键词和固定搜索结果 | 输入草稿、筛选摘要、是否暂时停用条件 |
+| [Filter.kt](../../app/src/main/java/dev/axiomcap/Filter.kt#L13) | 1、2 | Go 已统一异常、状态筛选、分类、组合条件与排序。区分实时关键词和固定搜索结果 | 输入草稿、筛选摘要、是否暂时停用条件 |
 | [FilterPresets.kt](../../app/src/main/java/dev/axiomcap/FilterPresets.kt#L15) | 2、4 | 保存条件的白名单、校验、序列化和重新查询。预设不保留行 ID、命中片段和本次固定时间区间 | 命名与替换确认，过渡期读取 analysis 偏好 |
 | [TargetScope.kt](../../app/src/main/java/dev/axiomcap/TargetScope.kt#L15) | 2、4 | TargetAddress、ScopeRule 和 TargetScope 的解析、去重、排除优先、子域、端口、精确与分段路径匹配 | 输入和预览。它只描述分析范围，与抓包应用名单、接口权限分别处理 |
 | [HistorySearch.kt](../../app/src/main/java/dev/axiomcap/HistorySearch.kt#L48) | 2 | 把标签收集、负向搜索、结果快照、失效与缩窄逻辑放到现有 search 前后。保留命中版本和消息序号 | 高亮、跳转、取消输入，按失效通知清旧摘录 |
 | [TagAnalysis.kt](../../app/src/main/java/dev/axiomcap/TagAnalysis.kt#L19) | 2 | TagFilter、TagStats、批量扫描时机和每条标签去重。未完成或失败不能记作无标签 | 进度、百分比展示、颜色与选项 |
 | [Protocols.kt](../../app/src/main/java/dev/axiomcap/Protocols.kt#L18) | 1、2 | protocolTags、多层协议关系、加密连接和证书建议的判定 | 协议简写、标识与提示文案 |
 | [Analysis.kt](../../app/src/main/java/dev/axiomcap/Analysis.kt#L162) | 2 | 提取排名、HTTP 数、异常数、消息数、检查项数、分位数及可下钻的记录引用 | 分析来源选择、页签、图形和跳转顺序 |
-| [Timeline.kt](../../app/src/main/java/dev/axiomcap/Timeline.kt#L20) | 2 | measuredResponse、Latencies、RequestTimeline、含等待的时间跨度、路由统计 | 瀑布条和坐标绘制、单位 |
-| [SiteMap.kt](../../app/src/main/java/dev/axiomcap/SiteMap.kt#L12) | 2 | SiteScope、observedSites 的分组和排序。按 Origin、方法、去查询串的编码路径分组，保留端口与编码斜杠 | 目录展开层、返回上级、滚动 |
+| [Timeline.kt](../../app/src/main/java/dev/axiomcap/Timeline.kt#L20) | 2 | Go 汇总有效耗时、分位数、含等待的时间跨度与路由统计 | 瀑布条和坐标绘制、单位 |
+| [SiteMap.kt](../../app/src/main/java/dev/axiomcap/SiteMap.kt#L12) | 2 | Go 负责分组和排序。按 Origin、方法、去查询串的编码路径分组，保留端口与编码斜杠 | 目录展开层、返回上级、滚动 |
 | [Diagnosis.kt](../../app/src/main/java/dev/axiomcap/Diagnosis.kt#L13) | 2、4 | 从记录聚合解析状态、失败原因和不完整计数。收口透传候选判断与策略保存，复用 Go TLS 校验 | 采集当前设备状态、确认及本地化说明。历史结论与当前设备能力分栏 |
 | [Passive.kt](../../app/src/main/java/dev/axiomcap/Passive.kt#L29) | 2 | CheckSummary 和 groupedFindings，区分检查项数、命中记录数、未完成数。按插件、版本、规则与目标分组 | 严重度样式、详情展开和证据导航 |
 | [MessageHistory.kt](../../app/src/main/java/dev/axiomcap/MessageHistory.kt#L15) | 2 | 由 Go 根据明确的查询范围得到候选连接，再使用现有 messages，保持原始序号 | 翻页、方向选择、点击定位 |
@@ -83,17 +99,19 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 4. 会话、存档与文件
 
-[recordOpen](../../engine/recording_history.go#L215) 会填充共享工作集。[recordPage、recordDetail 与 recordSlice](../../engine/recording_read.go#L363) 能单独读取存档。远程读操作应走后者，明确返回实际覆盖的数据。
+[recordOpen](../../engine/recording_history.go#L215) 会填充共享工作集。[recordPage、recordDetail 与 recordSlice](../../engine/recording_read.go#L348) 能单独读取存档。远程读操作应走后者，明确返回实际覆盖的数据。
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
-| [Sessions.kt](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) | 1、2、5 | Session、sessions 合并内存和落盘摘要，冷历史搜索用 recordMatch。exportRoot 的数据源判定和导出集合冻结移交核心 | 应用显示名、历史页的筛选输入、当前选中的会话和弹窗 |
+| [Sessions.kt](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) | 1、2、5 | Session、sessions 合并内存和落盘摘要，冷历史搜索用 recordMatch。Go 根据存档索引和冻结选区选择完整来源，删除前复核工作集和存档文件 | 应用显示名、历史页的筛选输入、当前选中的会话和弹窗 |
 | [RecordingStore.kt](../../app/src/main/java/dev/axiomcap/RecordingStore.kt#L71) | 1、3、5 | 将活动、收尾、未完整写入、保存量和配额映射为统一状态。选项档位与引擎可接受范围分开 | 提供私有目录、剩余空间事实、ContentResolver、FD 所有权交接和临时图片 |
 | [Recordings.kt](../../app/src/main/java/dev/axiomcap/Recordings.kt#L65) | 1、2 | 封装磁盘页、单条记录、各侧可读长度与损坏状态。对外使用记录引用和游标，内部解析 Offset | 分页控件、重试、原生文件保存 |
-| [SessionImport.kt](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38) | 5 | 区分离线 HTTP 与 HAR/JSON 流程，复用 inspect、import、摘要和淘汰确认，将授权绑定到输入 | 系统选取文件、样例资源、显示名称和读取句柄 |
-| [SessionExport.kt](../../app/src/main/java/dev/axiomcap/SessionExport.kt#L28) | 5 | 冻结会话、选区、格式及实际发送版本，统一 OmitMoments 和预览确认。复用 Go 的流式历史 JSON 导出 | 文件选择器、MIME、扩展名和结果提示 |
+| [SessionImport.kt](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38) | 5 | Go 复用离线 HTTP、HAR 和 JSON 解析器。预览与提交绑定文件、原始协议及被移出记录的版本 | 系统选取文件、样例资源、显示名称和读取句柄 |
+| [SessionExport.kt](../../app/src/main/java/dev/axiomcap/SessionExport.kt#L28) | 5 | Go 绑定选区顺序、来源、报文版本及时间标记范围，流式校验输出后再申请写入句柄 | 文件选择器、MIME、扩展名和结果提示 |
 
 ## 5. 详情、解析与对比
+
+**阶段 2C**　[CoreMessages.kt](../../app/src/main/java/dev/axiomcap/CoreMessages.kt)从本机详情取得 Go 计算的版本和查询预览。`snapshot_inspect`、`snapshot_compare` 只处理 Android 当前冻结报文，旧 Kotlin 算法仅在测试包内用于同输入对照。按引用读取的 `records_inspect`、`records_compare` 由 [CoreReader.kt](../../app/src/main/java/dev/axiomcap/CoreReader.kt)、网页和 MCP 共用。具体边界见[详情与对比](CORE-COMPARE.md)。
 
 已有 [Go 正文预览](../../engine/preview.go)、[转换](../../engine/decoder.go)、[智能解码](../../engine/smart_decode.go)、[类型库](../../engine/proto_library.go)和[消息解码](../../engine/proto_decode.go)。先统一对比所用的原始数据、解析结果、截断和错误。可见区域内的排版、折叠和高亮由客户端决定。
 
@@ -101,7 +119,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | --- | --- | --- | --- |
 | [Detail.kt](../../app/src/main/java/dev/axiomcap/Detail.kt#L330) | 1、2、4、5 | 规范 Request、Sent、Response、Delivered 的选择与回退，给出可用动作和原因。按来源、CanReplay、握手状态等判断，支持从记录生成规则草稿 | 选中的页签和版本、弹窗、导航、展示文案 |
 | [Comparison.kt](../../app/src/main/java/dev/axiomcap/Comparison.kt#L22) | 2 | relatedRequests 在同会话查同 Origin、方法和去查询串的编码路径，缺 Origin 时核对主机、端口和协议。排除自己、等待中和重放子项。结果是候选，不能据此断言发生了重试 | 左右选中项、前后顺序与跳转 |
-| [ComparisonData.kt](../../app/src/main/java/dev/axiomcap/ComparisonData.kt#L138) | 2 | comparisonMessage 与 compareMessages 决定原始或修改版本，对比重复参数、头与尾部字段、结构化 JSON、限长文本和字节偏移。保留退化提示 | 差异行样式、折叠与滚动 |
+| [ComparisonData.kt](../../app/src/main/java/dev/axiomcap/ComparisonData.kt) | 2 | Go 选择报文版本并对比重复参数、头与尾部字段、结构化 JSON、限长文本和字节偏移 | 旧详情版本兼容、差异行样式、折叠与滚动 |
 | [Inspector.kt](../../app/src/main/java/dev/axiomcap/Inspector.kt#L25) | 2 | Query 中加号按字面保留，表单中解作空格。保留重复项、顺序、原始编码、flag 与 flag=、Cookie 与 Set-Cookie 语义。沿用 512 项预览上限 | 分组展示、选择和复制 |
 | [MessageFields.kt](../../app/src/main/java/dev/axiomcap/MessageFields.kt#L16) | 界面 | 接口保留多值字段的顺序，避免合并成单个字符串 | 按名称排序、折叠、换行和复制 |
 | [JsonFields.kt](../../app/src/main/java/dev/axiomcap/JsonFields.kt#L21) | 2 | 按 token 读取，保留重名键序号、特殊路径和大整数原文。对齐 500 个叶子、深度 64 及路径累计 256 × 1024 个 UTF-16 代码单元的限制 | 结构化字段的呈现和选择 |
@@ -111,18 +129,18 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | [CodeBox.kt](../../app/src/main/java/dev/axiomcap/CodeBox.kt#L252) | 2 | 统一压缩、媒体类型、字符集和格式化选择。格式化只影响派生视图，原始字节保留 | 语法着色、十六进制布局与复制 |
 | [Decoder.kt](../../app/src/main/java/dev/axiomcap/Decoder.kt#L17) | 2 | 复用 transform、smartDecode 和输入限制，提供一致的转换结果与失败原因 | 交互历史、撤销和剪贴板 |
 | [ProtoMessage.kt](../../app/src/main/java/dev/axiomcap/ProtoMessage.kt#L18) | 2 | 按方向、帧和生效 schema 选择消息，复用 Go 解码。允许调用方明确指定本次解释类型 | 树展开及本次手选类型 |
-| [ProtoLibrary.kt](../../app/src/main/java/dev/axiomcap/ProtoLibrary.kt#L33) | 5 | 复用 Go 类型库的校验、分组、启用与删除，统一导入预检 | 系统文档选择、受限读取和确认 |
+| [ProtoLibrary.kt](../../app/src/main/java/dev/axiomcap/ProtoLibrary.kt#L33) | 5 | Go 预览和提交共用类型库校验，绑定文件摘要、分组和目录版本 | 系统文档选择、受限读取和确认 |
 
 ## 6. 规则、改写与重放
 
-[Rule.matches](../../engine/model.go#L297)、[脚本匹配](../../engine/script.go)、[改写执行](../../engine/rewrite.go)和[重放](../../engine/http.go#L714)已有 Go 实现。配置预览与实际执行应共享同一套规范化和匹配逻辑。保存配置与处理一条正在等待的记录需要分开授权。
+[Rule.matches](../../engine/model.go#L302)、[脚本匹配](../../engine/script.go)、[改写执行](../../engine/rewrite.go)和[重放](../../engine/http.go#L714)已有 Go 实现。配置预览与实际执行应共享同一套规范化和匹配逻辑。保存配置与处理一条正在等待的记录需要分开授权。
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
 | [Rules.kt](../../app/src/main/java/dev/axiomcap/Rules.kt#L479) | 4、5 | 规则校验与规范化、样本预览、命中汇总、复制到防护时默认禁用。临时拦截和复制预览的简化比较改用执行匹配器。处理等待项时复核期限与可执行状态 | 表单、倒计时、确认和命中跳转 |
-| [Editor.kt](../../app/src/main/java/dev/axiomcap/Editor.kt#L21) | 5 | buildEdit 的编辑限制、头字段、原始/修改内容选择、文本大小和二进制处理，复用 Go resolve 与 replay 校验 | 未提交内容、光标和变更预览界面 |
-| [ReplayDrafts.kt](../../app/src/main/java/dev/axiomcap/ReplayDrafts.kt#L26) | 5 | 统一可提交结构与来源引用，每端沿用 12 份、合计 2 MiB 的草稿限制。保持快速草稿与命名副本的区别 | 默认每端独立的内存草稿，命名、切换和删除。不能自动把草稿共享给其他调用方 |
-| [ReplayHistory.kt](../../app/src/main/java/dev/axiomcap/ReplayHistory.kt#L15) | 2、5 | replayFamily 按同会话的父子 ID 找重放历史，处理缺失祖先和环，不能按 URL 合并 | 版本选择和原记录跳转 |
+| [Editor.kt](../../app/src/main/java/dev/axiomcap/Editor.kt#L21) | 5 | [Go 编辑校验](../../engine/mutation_local_traffic.go)按引用取源，处理重复头、正文和尾部字段。提交时复核断点阶段、期限或重放影响 | 未提交内容、光标和变更预览界面 |
+| [ReplayDrafts.kt](../../app/src/main/java/dev/axiomcap/ReplayDrafts.kt#L26) | 5 | 提交引用包含会话、记录及当前行版本。手机在内存中按会话和记录隔离快速草稿与命名副本，最多 12 份、合计 2 MiB | 默认每端独立的内存草稿，命名、切换和删除。不能自动把草稿共享给其他调用方 |
+| [ReplayHistory.kt](../../app/src/main/java/dev/axiomcap/ReplayHistory.kt#L15) | 2、5 | Go relations 按同会话的父子 ID 查重放历史，处理缺失祖先和环。replayFamily 兼容来源已淘汰或快照失效的详情 | 版本选择和原记录跳转 |
 | [PacketEditor.kt](../../app/src/main/java/dev/axiomcap/PacketEditor.kt#L99) | 4 | 把改动、样本和预览结果绑定，保存前复查。样本失效时让调用方重选 | 表单、预览选择、未提交的编辑 |
 | [PacketPlugin.kt](../../app/src/main/java/dev/axiomcap/PacketPlugin.kt#L70) | 4 | 只展开有修改的阶段，区分未改与清空，保留重复头的索引。复用现有生成器 | 编辑控件与选区 |
 | [Rewrite.kt](../../app/src/main/java/dev/axiomcap/Rewrite.kt#L143) | 4 | 改写步骤的阶段限制和候选字段提取。保存选择的字段名，避免把样本原值自动带入配置 | 选择器和草稿输入 |
@@ -145,37 +163,98 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 8. 从功能入口反查遗漏
 
-下表逐项对应 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt#L39) 的 38 个入口。阶段代表建议交付顺序。一个入口可以对应多个业务操作，AI 只需发现有明确语义的操作。系统能力由宿主返回当前是否可用、缺少的条件和下一步。
+### 跨端任务清单
 
-| 现有入口 | 建议向 Web 与 AI 提供的业务能力 | 阶段 |
-| --- | --- | --- |
-| `HISTORY` | 列出可见会话、区分内存与存档、分页、详情、完整性、历史搜索和删除确认 | 1、2、5 |
-| `FILTER`、`SEARCH`、`SCOPE`、`SELECT` | 组合查询、全文匹配、目标分析范围、冻结选区、保存预设、批量操作 | 1、2、4、5 |
-| `RANK`、`TIMELINE`、`SITES`、`DIAGNOSIS` | 耗时排名、时间线、路由分组、诊断和下钻引用 | 2 |
-| `MESSAGES`、`COMPARE`、`DECODER` | 消息检索、指定记录和版本对比、受限字节转换 | 2 |
-| `HTTPS`、`UNPIN`、`METHOD`、`GUIDE` | 查看设备准备情况及后端能力，配置支持的业务策略。设备专属授权、系统设置与说明页保留在手机 | 1、3、4 |
-| `OPTIONS`、`TARGET`、`NEW` | 按批准配置启停、查询生效目标、维护应用组及存储额度。界面偏好各端独立 | 3、4 |
-| `BREAKPOINTS`、`INTERCEPT`、`GUARD` | 运行模式、规则预览和持久化、临时规则、命中与等待项处置 | 3、4、5 |
-| `QUICK`、`SCRIPT`、`REWRITES`、`ORDER` | 生成草稿、检查、试跑、保存、启停和阶段顺序 | 4 |
-| `CHECKS`、`WEAK`、`MOCK`、`JSON`、`PLUGIN_TOOLS` | 查看检查结果，按已安装插件、贡献点和授权发现可用动作。读分析与改变运行状态分别授权 | 2、4、5 |
-| `LIBRARY`、`INSTALLED`、`IMPORT_PLUGIN` | 来源、清单、安装预检、变更授权、更新与卸载 | 4 |
-| `DRAFTS`、`PROTOBUF` | 查询重放关系与解码结果，提交指定草稿或变更类型库 | 2、5 |
-| `IMPORT`、`EXPORT` | 文件与选区预览、变更确认、生成结果与授权下载 | 5 |
+2026-12-25，按 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt) 的 39 个入口、详情与批量操作、系统入口和插件贡献核对。表内 Web 名称取自[手机提供的页面](../../engine/remote_web/index.html)，MCP 名称对应 [v1 操作](remote-v1.yaml)。同一能力可从多个入口到达。分析工具的输入、上限和复验结果见[阶段 8](CORE-TOOLS.md)。
 
-还要登记未单独列入 Feature 的操作。详情页有多版本报文、标注、引用、生成草稿和重放。通知、磁贴与悬浮窗有暂停、继续、停止和打点。列表暂停、折叠树形、复制文本和页面跳转属于本地界面行为。动态插件动作要在安装、授权、启停与卸载后更新可用性。
+网页和 MCP 分开配对，以下权限均由手机逐个客户端授予。先查 `capabilities.operations`。表中的「会话」仅指获准的会话，默认提供摘要。「匹配」指 `queryFields`，「读取」指 `detailFields`。匹配权限仅允许筛选或核对条件，读取原文还要对应的读取权限。配置均从 `config_get` 读取，编辑经 `config_preview`、`config_apply` 申请并在手机确认，域名见 `configDomains`。采集控制与记录变更均可按操作 ID 查 `operations_get`。
+
+#### 从手机功能入口查找
+
+| Android 入口与任务 | Web 入口 | MCP 工具 | 所需授权及手机接续 |
+| --- | --- | --- | --- |
+| `REMOTE` 工具 → 远程连接 | 申请配对、顶部连接状态 | `pair`、`capabilities` | 手机手动开启，核对码后批准。撤权、待命、系统保活留在手机 |
+| `HISTORY` 会话历史 | 授权会话 → 实时工作集或已关闭存档，删除会话 | `sessions_list`、`records_list`、`records_get`、`session_delete` | 会话。删除另授权并逐次确认，存档仍在写入时选工作集 |
+| `FILTER` 筛选记录 | 查询、更多筛选、手机设置 → 分析范围与预设 | `records_list`、`config_get` | 会话。按条件需匹配 `targets`、`annotations` 等，保存另需编辑 `analysis` |
+| `SEARCH` 全文搜索 | 更多筛选 → 全文搜索 | `records_list` 的 `filter.text` | 会话。按搜索域匹配 `targets`、`headers`、`bodies`、`messages` 或 `annotations` |
+| `SCOPE` 目标范围 | 更多筛选 → 添加范围规则，手机设置 → 分析范围与预设 | `records_list` 的 `filter.scope`、`config_get` | 会话与匹配 `targets`，持久化另需编辑 `analysis` |
+| `SELECT` 多选记录 | 勾选记录、选择本页、批量色标、导出记录 | `records_annotate`、`session_export` | 会话和相应操作。勾选状态由各端保管，见下表 |
+| `NEW` 新抓包 | 采集控制 → 开始、暂停、继续、打标记、停止 | `capture_status`、`capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop` | 采集状态及逐项控制。启动须批准配置，其他控制绑定本次抓包。系统授权和更换 VPN 回手机 |
+| `TARGET` 目标应用 | 手机设置 → 下次抓包设置 | `config_get`、`config_preview`、`config_apply` | 查看或编辑下次配置。按包名维护目标和分组，设备应用选择器在手机 |
+| `OPTIONS` 其他设置 | 手机设置 → 下次抓包设置 → 记录配额 | `config_get`、`config_preview`、`config_apply` | 查看或编辑下次配置。悬浮窗授权、磁贴、速率图和列表偏好由手机管理 |
+| `METHOD` 抓包方式 | 采集控制、手机设置 → 采集后端 | `capture_status`、`config_get` | 状态或 `backend` 域。Root 操作、系统检查和授权在手机 |
+| `GUIDE` 抓包方式对比 | 手机设置只显示可选后端 | `config_get` | 查看 `backend` 域。完整说明和设备适用性在手机「抓包方式对比」 |
+| `HTTPS` HTTPS 解析 | 手机设置 → HTTPS 解析范围 | `config_get`、`config_preview`、`config_apply` | `https` 域。证书安装和信任设置回手机 |
+| `UNPIN` 设备增强 | 回手机的 HTTPS 解析页 | 无远程操作 | 仅手机。系统资源、Root 和相关授权不对远端开放 |
+| `RANK` 耗时排行 | 分析全部命中 → 耗时、排行 | `records_analyze` | 会话。统计覆盖全部命中，示例条数另有限制 |
+| `TIMELINE` 请求时间线 | 记录列表按时间排序、记录详情 | `records_list`、`records_get` | 会话。瀑布图、缩放与定位在手机，客户端也可按时间和耗时展示 |
+| `SITES` 站点地图 | 分析全部命中 → 站点和路由 | `records_analyze`、`records_list` | 会话及匹配 `targets`，按站点或路由条件下钻 |
+| `DIAGNOSIS` 抓包诊断 | 分析全部命中 → 诊断、采集控制 | `records_analyze`、`capture_status` | 会话或状态授权。系统证书、网络和应用归属问题在手机排查 |
+| `MESSAGES` 消息历史 | 扩展分析 → 消息历史 | `records_messages` | 会话及读取 `messages`，按方向、协议、类型和消息预览查询 |
+| `COMPARE` 记录对比 | 记录详情 → 选为 A → 与 A 对比 | `records_compare` | 同一会话、来源与版本。摘要可直接比较，内容按需读取 `url`、`headers`、`bodies` |
+| `DECODER` 编解码 | 分析工具 → 字节转换、智能解码 | `bytes_transform`、`bytes_smart_decode` | 两项分别授权，只处理客户端输入，无需会话。插件编码和解码见下表 |
+| `PROTOBUF` 类型库及报文选类型 | Protobuf 类型库，记录详情 → 用此记录分析 → Protobuf 报文 | `schema_list`、`files_stage`、`schema_import`、`schema_select`、`schema_remove`、`protobuf_types`、`records_protobuf` | 库管理需目录和相应变更授权。按报文解码只需会话、读取 `bodies` 及解码授权，自动匹配方法还需 `url` |
+| `BREAKPOINTS` 断点规则 | 手机设置 → 断点与日常防护规则，分析工具 → 规则预览，记录详情 → 等待项 | `config_get`、`rules_preview`、`pending_resolve` | 保存需编辑 `rules`。样本预览另授权。原样放行或终止需本次会话、处置授权和确认，编辑放行回手机 |
+| `INTERCEPT` 本次拦截 | 分析工具 → 规则预览 | `rules_preview` | 会话及规则预览，目标条件需匹配 `targets`。建立、开关和移除临时拦截回手机 |
+| `GUARD` 日常防护 | 手机设置 → 断点与日常防护规则，分析工具 → 规则预览 | `config_get`、`rules_preview` | 持久规则需 `rules` 域，样本预览另授权。防护目标、启停和通知操作在手机 |
+| `QUICK` 快速改包 | 分析工具 → 脚本试跑，手机设置 → 脚本与改写顺序 | `scripts_test`、`config_get` | 按脚本试跑权限核对文本草稿。手机表单生成、手工编辑和发送副本在手机，保存需编辑 `extensions` |
+| `SCRIPT` 新建脚本 | 分析工具 → 检查语法、试跑脚本 | `scripts_check`、`scripts_test` | 独立授权。检查无需会话，试跑需会话、匹配 `targets`，读取 `url`、`headers`、`bodies` |
+| `REWRITES` 改写规则 | 手机设置 → 脚本与改写顺序 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。新增或修改后先保存停用版本，再申请启用 |
+| `ORDER` 改写顺序 | 手机设置 → 脚本与改写顺序 → 请求或响应阶段 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。各阶段分别排序，插件本身的授权回手机 |
+| `DRAFTS` 重放草稿 | 记录详情 → 独立重放、查看会话内关联 | `records_replay`、`records_analyze` | 重放需工作集、读取 `url`、`headers`、`bodies` 及逐次批准。只可重放已列出的版本。编辑、管理和发送草稿回手机 |
+| `CHECKS` 被动检查 | 扩展分析 → 被动检查 | `records_checks` | 会话及读取 `checks`。只汇总已有结果，重新检查和插件管理回手机 |
+| `JSON` JSON 工具箱 | 分析工具 → 插件动作 | `plugin_actions`、`plugin_tool`、`plugin_transform` | 手机须先启用插件，另授权发现和所用动作。远端每次都从空白临时存储开始 |
+| `WEAK` 弱网模拟 | 插件动作 → 网络配置 → 手机接续 | `plugin_actions` | 发现权限仅列出已启用贡献。效果预览、确认及启停在手机 |
+| `MOCK` 本地 Mock | 插件动作 → 模拟响应 → 手机接续 | `plugin_actions` | 仅发现，指定范围、配置与授权在手机。无远程应答或流量钩子 |
+| `PLUGIN_TOOLS` 插件工具 | 分析工具 → 插件动作 | `plugin_actions`、`plugin_tool`、`plugin_session` | 发现与调用分别授权。会话动作另需会话、匹配 `targets` 和插件 `session.read` |
+| `LIBRARY` 插件库 | 手机设置 → 插件订阅源 | `config_get`、`config_preview`、`config_apply` | `sources` 域。刷新、修改源须手机确认。浏览包、安装与更新在手机 |
+| `INSTALLED` 我的插件 | 分析工具 → 插件动作 | `plugin_actions` | 仅看已启用贡献。启停、授权、设置、更新、回滚和移除均在手机 |
+| `IMPORT_PLUGIN` 导入插件 | 回手机「工具 → 导入插件」 | 无远程操作 | 仅手机选择安装包并核对权限。文件暂存不能安装插件 |
+| `IMPORT` 导入记录 | 导入会话 → 上传并申请导入 | `files_stage`、`session_import` | 导入授权和逐次批准。新会话另行授权。单条 HTTP、手机文件选择和内置样例在手机 |
+| `EXPORT` 导出记录 | 导出记录 → 申请导出 → 下载已批准的文件 | `session_export`、`files_read` | 会话、读取 `url`、`headers` 和导出授权，手机逐次确认。JSON、正文等附加条件见[文件契约](CORE-MUTATIONS.md) |
+
+#### 详情、批量与系统入口
+
+| Android 操作 | Web 入口 | MCP 工具 | 范围和接续 |
+| --- | --- | --- | --- |
+| [详情](../../app/src/main/java/dev/axiomcap/Detail.kt) → 参数检查器、查看不同报文、复制、编解码 | 记录详情 → 查看报文、复制完整引用、用此记录分析 | `records_get`、`records_inspect`、`records_protobuf` | 会话。网址、头、正文分别授权。字节工具须自行提供输入，手机剪贴板及另存的正文留在本机 |
+| 更多操作 → 添加到目标范围、筛选同域名、透传此域名 | 更多筛选 → 主机或添加范围规则，手机设置 → 分析范围与预设或 HTTPS 解析范围 | `records_list`、`config_get`、`config_preview`、`config_apply` | 匹配 `targets`，保存需 `analysis` 或 `https` 域。按记录创建的未提交草稿仍在手机 |
+| 创建拦截、复制到日常防护、请求和响应断点、快速改包、用脚本试跑 | 用此记录分析 → 规则预览或脚本试跑，手机设置 → 对应域 | `rules_preview`、`scripts_check`、`scripts_test`、`config_preview`、`config_apply` | 读取限制同上。临时规则和修改放行在手机，持久规则与脚本另行申请保存 |
+| 重放完整请求副本、与其他记录对比、重放对比、处理结果 | 记录详情 → 查看会话内关联、与 A 对比、重放或处置 | `records_analyze`、`records_compare`、`records_replay`、`pending_resolve`、`operations_get` | 关联需匹配 `targets`。处理日志、编辑与发送新副本在手机。远端只查本授权的操作结果 |
+| 标记与备注、导出记录 | 记录详情、导出记录 | `records_annotate`、`session_export` | 只读备注需 `notes`。工作集标注需独立读写授权并复核行版本。导出另需批准 |
+| [批量选择](../../app/src/main/java/dev/axiomcap/SelectRecords.kt) → 全选、剔除失效项、按顺序对比、标色、导出 | 选择本页、清空选择、选为 A、更新所选色标、仅勾选的记录 | `records_list`、`records_compare`、`records_annotate`、`session_export` | 选区由客户端维护，需相应单项权限。按顺序提交确定的 ID，旧版本须重选。整个来源忽略筛选 |
+| [通知](../../app/src/main/java/dev/axiomcap/CaptureService.kt) → 打点、停止、关闭防护，[待命通知](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) → 关闭远程 | 采集控制 → 打标记、停止抓包 | `capture_mark`、`capture_stop` | 当前抓包及对应控制。处理等待项、关闭防护或远程窗口回手机 |
+| [磁贴](../../app/src/main/java/dev/axiomcap/CaptureShortcuts.kt)和[悬浮窗](../../app/src/main/java/dev/axiomcap/FloatingControls.kt) → 启停、暂停、继续、打点、返回 | 采集控制 → 对应按钮 | `capture_start`、`capture_stop`、`capture_pause`、`capture_resume`、`capture_mark` | 与新抓包相同。系统解锁、跳转、显示权限及快捷方式在手机 |
+
+#### 按动态插件贡献查找
+
+[Android 插件管理器](../../app/src/main/java/dev/axiomcap/Plugins.kt)按启用状态和贡献类型生成入口。Web 的「分析工具 → 插件动作」和 MCP 的 `plugin_actions` 需单独授权。查看标签与已有检查结果也可直接走「扩展分析」，无需发现授权。
+
+| 贡献类型及 Android 入口 | Web 入口 | MCP 工具 | 授权与影响 |
+| --- | --- | --- | --- |
+| `tools` 工具箱 | 插件动作 → 工具 | `plugin_tool` | 工具授权，按声明的表单输入 |
+| `encoders`、`decoders` 编解码 | 插件动作 → 编码或解码 | `plugin_transform` | 插件编解码授权，输入和输出都限 256 KiB |
+| `inspectors` 报文详情 | 用此记录分析 → 插件动作 → 详情 | `plugin_inspect` | 会话、详情动作授权、匹配 `targets` 及动作列出的 `requiredFields`，样本须在插件范围内 |
+| `analyzers`、`exporters` 会话分析和导出 | 插件动作 → 会话分析或导出 | `plugin_session` | 会话动作授权、会话、匹配 `targets`。只给插件范围内的摘要，返回面板或报告文本，保存文件由各端决定 |
+| `annotations` 流量标签 | 扩展分析 → 插件标签 | `records_tags` | 会话和读取 `tags`。运行标签插件。版本变化后废弃旧结果及游标 |
+| `passive` 被动检查 | 扩展分析 → 被动检查 | `records_checks` | 会话和读取 `checks`。保留检查时的插件版本 |
+| `request`、`response` 请求和响应改写，`responders` 本地应答，`networkProfiles` 网络模拟 | 插件动作显示手机接续提示 | `plugin_actions` 返回 `needs_device_action` | 无可调用引用。运行中的流量动作、启停和权限在手机管理 |
+
+权限、作用范围或版本不满足时，客户端按[不可用原因](CORE-TOOLS.md#错误与失效)处理。安装包、设置、私有存储、内部 JNI 命令和任意脚本入口均不作为远程插件动作。
 
 ## 9. 从 Go 内部命令反查职责
 
-下表覆盖 [Engine.execute](../../engine/api.go#L95) 的 59 个顶层命令名。这里记录的是已有引擎能力和复用边界。客户端使用[面向任务的操作](AI-REMOTE.md)，不直接接收内部命令或完整返回值。一个内部命令可以承载多个子动作，同一业务任务也可能需要多个内部调用。
+下表覆盖基线 [Engine.execute](../../engine/api.go#L120) 的 59 个顶层命令名。这里记录的是已有引擎能力和复用边界。客户端使用[面向任务的操作](AI-REMOTE.md)，不直接接收内部命令或完整返回值。一个内部命令可以承载多个子动作，同一业务任务也可能需要多个内部调用。
 
 | 领域 | 基线中的命令名 | 迁移时需要做的判断 |
 | --- | --- | --- |
 | 实时状态与记录 | `health`、`traffic`、`captureView`、`snapshot`、`detail`、`guardHits` | 先限定调用者可见范围，区分采集、防护和会话状态。快照含全局顺序，详情按会话和记录共同校验 |
 | 采集控制 | `switch`、`pauseCapture`、`resumeCapture`、`markMoment` | 宿主执行系统操作，控制绑定会话。暂停列表仍由客户端管理 |
 | 存档查询 | `recordList`、`recordStatus`、`recordMatch`、`recordPage`、`recordDetail`、`recordBodyInfo`、`recordSlice` | 允许只读分页和按需切片，分别处理活动、收尾、损坏和已关闭状态 |
+| 变更回执 | `operations_get`、`sessionImportPreview` / `sessionImport`、`sessionExportPreview` / `sessionExport`、`sessionDeletePreview` / `sessionDelete`、`schemaChangePreview` / `schemaChange` | 仅同一手机进程可消费本机预览。选择器 URI 留在 Android，已提交的操作只查状态 |
 | 存档变更与输出 | `recordOpen`、`recordExport`、`recordDelete` | 打开会话会影响内存工作集，正文导出与删除需独立授权 |
 | 检索、检查与标注 | `search`、`messages`、`recheck`、`annotate`、`markRecords` | 区分按快照查询、重新执行检查及变更记录。检查失败与无命中分开 |
-| 规则与处置 | `validateTLS`、`rules`、`resolve`、`replay` | 配置校验、生效、持久化和单次处置分开。重放由核心重新取源 |
+| 规则与处置 | `validateTLS`、`rules`、`editorBuild`、`resolve`、`replayPreview`、`replay` | 配置校验、生效、持久化和单次处置分开。重放由核心重新取源 |
 | 脚本与插件 | `checkScript`、`testScript`、`scriptSample`、`generateScript`、`packageScript`、`plugin` | 按贡献类型、授权、配置和副作用判断。插件管理与运行分开授权 |
 | 内容与类型 | `preview`、`transform`、`smartDecode`、`protoSchema`、`protoDecode` | 限制输入输出，区分临时解码和类型库变更 |
 | 会话交换 | `import`、`inspectHAR`、`importHAR`、`inspectJSON`、`importJSON`、`previewHAR`、`exportHAR`、`previewJSON`、`exportJSON` | 离线 HTTP、HAR、JSON 的输入和确认流程不同，分别绑定目标和影响范围 |

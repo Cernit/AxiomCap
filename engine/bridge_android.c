@@ -5,7 +5,8 @@
 static JavaVM *vm;
 static jclass bridge;
 static jmethodID owner;
-static jmethodID signCertificate;
+static jmethodID ready, closed;
+static jmethodID signCertificate, exportFile;
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved) {
     JNIEnv *env;
     if ((*jvm)->GetEnv(jvm, (void **) &env, JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
@@ -15,7 +16,42 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved) {
     bridge = (*env)->NewGlobalRef(env, cls);
     owner = (*env)->GetStaticMethodID(env, cls, "owner", "(ILjava/lang/String;ILjava/lang/String;I)Ljava/lang/String;");
     signCertificate = (*env)->GetStaticMethodID(env, cls, "signCertificate", "([B[B)[B");
-    return owner && signCertificate ? JNI_VERSION_1_6 : JNI_ERR;
+    ready = (*env)->GetStaticMethodID(env, cls, "controlReady", "()V");
+    closed = (*env)->GetStaticMethodID(env, cls, "remoteClosed", "()V");
+    exportFile = (*env)->GetStaticMethodID(env, cls, "openExport", "(Ljava/lang/String;)I");
+    return owner && signCertificate && ready && closed && exportFile ? JNI_VERSION_1_6 : JNI_ERR;
+}
+
+// No request data crosses this callback. Android dequeues through JNI.
+static void signalHost(jmethodID method) {
+    JNIEnv *env;
+    int attach = (*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6) != JNI_OK;
+    if (attach && (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return;
+    (*env)->CallStaticVoidMethod(env, bridge, method);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (attach) (*vm)->DetachCurrentThread(vm);
+}
+void controlReady(void) { signalHost(ready); }
+void remoteClosed(void) { signalHost(closed); }
+
+// Only the operation ID crosses the bridge. Android owns the picker URI
+// and transfers one descriptor to Go after the source has been verified.
+int openExport(const char *operation) {
+    JNIEnv *env;
+    int attach = (*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6) != JNI_OK;
+    if (attach && (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return -1;
+    int fd = -1;
+    jstring id = (*env)->NewStringUTF(env, operation);
+    if (id) {
+        fd = (*env)->CallStaticIntMethod(env, bridge, exportFile, id);
+        (*env)->DeleteLocalRef(env, id);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        fd = -1;
+    }
+    if (attach) (*vm)->DetachCurrentThread(vm);
+    return fd;
 }
 
 // Called on both the exporting Java thread and Go's TLS handshake threads.

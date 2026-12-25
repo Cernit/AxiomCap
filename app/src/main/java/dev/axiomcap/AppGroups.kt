@@ -18,6 +18,7 @@ internal fun AppGroupSheet(
     var removing by remember { mutableStateOf<AppGroup?>(null) }
     var replacing by remember { mutableStateOf<AppGroup?>(null) }
     val groups = app.appGroups
+    var revision by rememberSaveable { mutableStateOf(app.workspace.saved.revision) }
     val current = groups.find { it.name == renaming }
     val duplicate = groups.find { it.name == name.trim() }
     fun reset() {
@@ -25,8 +26,10 @@ internal fun AppGroupSheet(
         renaming = ""
     }
     fun save(next: AppGroup) {
-        app.saveAppGroups(listOf(next) + groups.filterNot { it.name == next.name || it == current })
-        reset()
+        app.saveAppGroups(listOf(next) + groups.filterNot { it.name == next.name || it == current }, revision) {
+            revision = app.workspace.saved.revision
+            reset()
+        }
     }
     Sheet("常用分组", close, prioritizeInput = true, footer = {
         if (selected.isNotEmpty() || current != null) {
@@ -38,7 +41,7 @@ internal fun AppGroupSheet(
                     else -> "保存为分组"
                 },
                 "取消", { if (current != null) reset() else close() },
-                enabled = name.isNotBlank() && (duplicate == null || current == null && selected != duplicate.packages),
+                enabled = !app.workspace.saving && name.isNotBlank() && (duplicate == null || current == null && selected != duplicate.packages),
             ) {
                 focus.clearFocus()
                 if (duplicate == null) save(AppGroup(name.trim(), current?.packages ?: selected))
@@ -85,7 +88,7 @@ internal fun AppGroupSheet(
     }
     removing?.let { group ->
         Confirm("删除分组", "移除「${group.name}」，当前选择和已保存的抓包记录不受影响。", "删除", { removing = null }) {
-            app.saveAppGroups(groups - group)
+            app.saveAppGroups(groups - group, revision) { revision = app.workspace.saved.revision }
         }
     }
     replacing?.let { group ->

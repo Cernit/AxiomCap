@@ -1,0 +1,47 @@
+{
+  "shop": {
+    "startMs": 1797466326000,
+    "rows": [
+      { "offsetMs": 0,    "method": "GET",  "code": 200, "durationMs": 135 },
+      { "offsetMs": 10,   "method": "GET",  "code": 200, "durationMs": 42 },
+      { "offsetMs": 235,  "method": "GET",  "code": 503, "durationMs": 910 },
+      { "offsetMs": 1250, "method": "GET",  "code": 200, "durationMs": 254 },
+      { "offsetMs": 1530, "method": "POST", "code": 200, "durationMs": 190 },
+      { "offsetMs": 1840, "method": "GET",  "code": 200, "durationMs": 164 }
+    ],
+    "newestFirst": [6, 5, 4, 3, 2, 1],
+    "failures": [3],
+    "sameRoute": [6, 4, 1],
+    "laterSameTarget": [4],
+    "comparison": {
+      "durationDeltaMs": -656,
+      "byteChanges": 55,
+      "responseFields": [
+        { "name": "message", "a": "\"try again\"", "b": null },
+        { "name": "code", "a": null, "b": "0" },
+        { "name": "page", "a": null, "b": "2" },
+        { "name": "items[0].name", "a": null, "b": "\"Orange\"" },
+        { "name": "items[0].stock", "a": null, "b": "5" }
+      ]
+    },
+    "origins": 2,
+    "routes": 3,
+    "p50Ms": 164,
+    "p95Ms": 910
+  },
+  "statuses": [
+    {
+      "row": { "State": "已阻断", "DeliveredCode": 403 },
+      "clientCode": 403, "isFailure": false, "indexErrors": true
+    },
+    {
+      "row": { "State": "已修改", "Code": 503, "DeliveredCode": 200 },
+      "clientCode": 200, "isFailure": true, "indexErrors": false
+    },
+    {
+      "row": { "State": "已完成", "Code": 200, "Application": "gRPC", "GRPCStatus": "7" },
+      "clientCode": 200, "isFailure": true, "indexErrors": false
+    }
+  ],
+  "workingSetLimit": 500
+}

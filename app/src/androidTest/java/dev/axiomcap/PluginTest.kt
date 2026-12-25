@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -395,6 +396,9 @@ class PluginTest {
         tap("重置")
         ui.onNodeWithContentDescription("全文搜索").performClick()
         tap("插件标签")
+        ui.waitUntil(8000) {
+            ui.onAllNodesWithContentDescription("输入要查找的内容").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+        }
         ui.onNodeWithContentDescription("输入要查找的内容").performTextReplacement("业务异常 [0-9]+")
         androidx.test.espresso.Espresso.closeSoftKeyboard()
         ui.onNodeWithContentDescription("正则表达式").performClick()
@@ -437,6 +441,15 @@ class PluginTest {
             val result = TextQuery("业务成功", "tags", negative = true).search(app)
             val index = app.plugins.tagIndex.results
             val stats = TagStats(app.viewedRows, index)
+            assertEquals(stats, app.tagStats(app.viewedRows, index))
+            for (source in CoreReader.Source.entries) {
+                val reader = app.recordings.core
+                val version = reader.records(session, source).version
+                val q = CoreReader.ExtensionRequest(session, source, version)
+                val report = reader.tags(q, TagFilter(tagged = false), result.query).report!!
+                assertEquals(1, report.failed.count)
+                assertEquals(result.ids, report.selected.refs.map { it.recordId }.toSet())
+            }
             assertEquals(1, stats.failed)
             assertEquals(5, stats.untagged)
             assertEquals(1, result.tagFailures)
@@ -462,6 +475,7 @@ class PluginTest {
             assertEquals(4, stats.tagged)
             assertEquals(2, stats.untagged)
             assertEquals(listOf(3, 1, 1), stats.counts.map { it.count })
+            assertEquals(stats, app.tagStats(app.viewedRows, index.results))
             fun matches(plugin: AppPlugin): List<Json> {
                 val key = TagKey(plugin.pkg.id, "业务成功")
                 return app.viewedRows.filter { TagFilter(setOf(key)).matches(index.results[it]) }
@@ -486,7 +500,7 @@ class PluginTest {
         val business = install("business")
         session = java.util.UUID.randomUUID().toString().replace("-", "").take(24)
         val rows = org.json.JSONArray()
-        repeat(270) { i ->
+        repeat(500) { i ->
             val body = if (i == 0) """{"code":789}""" else """{"code":0}"""
             rows.put(json("Session" to session, "ID" to i.toString(16).padStart(6, '0') + session.takeLast(18), "At" to 100000L + i,
                 "Path" to "/item/$i", "Host" to "shop.example.test", "Protocol" to "HTTP/1.1",
@@ -512,11 +526,26 @@ class PluginTest {
             assertEquals("/item/0", app.filteredRows.single().str("Path"))
             val results = app.plugins.tagIndex.results
             val stats = TagStats(app.viewedRows, results)
-            assertEquals(270, stats.tagged)
-            assertEquals(listOf(269, 1), stats.counts.map { it.count })
+            assertEquals(500, stats.tagged)
+            assertEquals(listOf(499, 1), stats.counts.map { it.count })
             val key = TagKey(business.pkg.id, "业务成功")
             app.filter = RecordFilter(tags = TagFilter(setOf(key)))
-            assertEquals(269, app.filteredRows.size)
+            assertEquals(499, app.filteredRows.size)
+        }
+        runBlocking(Dispatchers.Main) {
+            val original = app.plugins.tagIndex
+            for (n in listOf(1, 80, 500)) {
+                var calls = 0
+                val index = PluginTagIndex(app, original.actions, original.version) { token, args ->
+                    calls++
+                    Bridge.invoke("snapshot_tags", "Token" to token, "Read" to args)
+                }
+                val subset = app.viewedRows.take(n)
+                index.scan(subset)
+                index.scan(subset)
+                assertEquals(n, index.results.size)
+                assertEquals(1, calls)
+            }
         }
     }
 
@@ -603,6 +632,28 @@ class PluginTest {
         val verified = signedCatalog(source) { uri, _ ->
             assertEquals(source.str("url"), uri.toString())
             envelope
+        }
+        val sourcePlan = JSONArray().put(source.copy().put("refresh", true))
+        val cached = verifiedCatalogs(sourcePlan, emptyList()) { _, _ -> envelope }
+        assertEquals(verified.toString(), cached.single().toString())
+        val storage = app.getSharedPreferences("catalogFixture", 0)
+        try {
+            val values = mapOf("sources" to JSONArray(cached).toString(), "sourcesRevision" to "ab".repeat(12))
+            assertTrue(writeDocument(storage, values))
+            val decoded = storage.readWorkspace(extra = json("sources" to storage.getString("sources", null)))
+            val saved = decoded.getJSONObject("Domains").getJSONObject("sources").getJSONObject("config")
+            assertFalse(saved.has("catalog"))
+            assertFalse(saved.toString().contains("sha256"))
+            val restored = verifiedCatalogs(saved.getJSONArray("sources"), decoded.getJSONArray("Catalogs").objects()) { _, _ ->
+                error("读取缓存不应联网")
+            }.single()
+            assertEquals(verified.str("digest"), restored.str("digest"))
+            val future = restored.copy().apply { getJSONObject("catalog").put("revision", 2) }
+            assertTrue(runCatching { verifiedCatalogs(sourcePlan, listOf(future)) { _, _ -> envelope } }.isFailure)
+            val decisions = Bridge.invoke("plugin", "Action" to "catalogUpdates", "Read" to restored.getJSONObject("catalog"))
+            assertEquals("download", decisions.getJSONObject("Updates").getJSONObject("test.signed").str("action"))
+        } finally {
+            storage.edit().clear().commit()
         }
         val item = verified.getJSONObject("catalog").getJSONArray("packages").getJSONObject(0)
         val pkg = downloadPlugin(verified, item) { uri, _ ->

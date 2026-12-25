@@ -1,6 +1,5 @@
 package dev.axiomcap
 
-import android.util.Base64
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -16,47 +15,19 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import java.util.UUID
 import kotlinx.coroutines.*
-import org.json.JSONArray
-
-private fun buildEdit(
-    m: Json,
-    method: String,
-    url: String,
-    code: String,
-    headers: String,
-    body: String,
-): Json {
-    val h = Json()
-    for (line in headers.lines().filter { it.isNotBlank() }) {
-        val name = line.substringBefore(':').trim()
-        require(name.isNotEmpty() && ':' in line) { "请按每行一个名称与值填写头部" }
-        val key =
-            name.lowercase().split("-").joinToString("-") { it.replaceFirstChar(Char::uppercase) }
-        if (key in listOf("Content-Length", "Host", "Transfer-Encoding", "Connection")) continue
-        val list = h.optJSONArray(key) ?: JSONArray()
-        h.put(key, list.put(line.substringAfter(':').trim()))
-    }
-    val data = if (m.body().text() != null) body.toByteArray() else m.body()
-    require(data.size <= 65536) { "正文超过 64 KiB" }
-    return json(
-        "Method" to method,
-        "URL" to url,
-        "Code" to (code.toIntOrNull() ?: 0),
-        "Headers" to h,
-        "Body" to Base64.encodeToString(data, Base64.NO_WRAP),
-    )
-}
 
 @Composable
 fun ExchangeEditor(
     app: CapApp, x: Json, replay: Boolean, live: Boolean, initialKey: String = x.str("ID"), close: () -> Unit,
 ) {
-    val request = replay || x.str("State") == "等待请求"
+    val source = remember(x.str("Session"), x.str("ID"), x.str("Ticket")) { x }
+    val request = replay || source.str("State") == "等待请求"
     val focus = LocalFocusManager.current
-    val m = x.getJSONObject(if (request) "Request" else "Response")
+    val m = source.getJSONObject(if (request) "Request" else "Response")
     val id = x.str("ID")
     var draftKey by remember { mutableStateOf(initialKey) }
-    val initial = remember { if (replay) app.replayDrafts[initialKey]?.edit ?: m else m }
+    fun draft(key: String) = app.replayDrafts[key]?.takeIf { it.matches(source) }
+    val initial = remember { if (replay) draft(initialKey)?.edit ?: m else m }
     var saveAs by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     var unsaved by remember { mutableStateOf(false) }
@@ -67,7 +38,7 @@ fun ExchangeEditor(
     var headers by remember { mutableStateOf(initial.headers()) }
     var body by remember { mutableStateOf(initial.body().text().orEmpty()) }
     var error by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<ReviewedReplay?>(null) }
     var submitting by remember { mutableStateOf(false) }
     var full by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(true) }
@@ -106,35 +77,37 @@ fun ExchangeEditor(
         error = ""
     }
     fun reset() {
-        if (draftKey == id) app.replayDrafts.remove(id)
-        load(app.replayDrafts[draftKey]?.edit ?: m)
+        if (draftKey == id && draft(id) != null) app.replayDrafts.remove(id)
+        load(draft(draftKey)?.edit ?: m)
     }
-    fun copyEdit() = buildEdit(m, method, url, code, headers, body)
+    fun copyEdit() = buildEdit(source, replay, json(
+        "Method" to method, "URL" to url, "Code" to code, "Headers" to headers, "Body" to body,
+    ))
     fun changeDraft(next: String) {
         if (submitting || next == draftKey) return
         if (unsaved) {
             val copy = runCatching { copyEdit() }.getOrElse {
-                error = it.message.orEmpty()
+                error = mutationMessage(it.message.orEmpty())
                 return
             }
-            error = app.storeDraft(x, copy, draftKey).orEmpty()
+            error = app.storeDraft(source, copy, draftKey).orEmpty()
             if (error.isNotEmpty()) return
         }
         draftKey = next
-        load(app.replayDrafts[next]?.edit ?: m)
+        load(draft(next)?.edit ?: m)
     }
-    fun commit(action: String) {
+    fun commit(action: String, reviewed: ReviewedReplay? = null) {
         if (submitting || expired) return
         val edit =
-            if (action == "修改放行" || replay)
+            reviewed?.edit ?: if (action == "修改放行" || replay)
                 runCatching { copyEdit() }
                     .getOrElse {
-                        error = it.message.orEmpty()
+                        error = mutationMessage(it.message.orEmpty())
                         return
                     }
             else null
         if (action == "保存副本") {
-            error = app.storeDraft(x, checkNotNull(edit), draftKey).orEmpty()
+            error = app.storeDraft(source, checkNotNull(edit), draftKey).orEmpty()
             if (error.isEmpty()) {
                 unsaved = false
                 app.message = "副本已暂存，可从「工具 → 重放草稿」继续编辑"
@@ -144,20 +117,19 @@ fun ExchangeEditor(
         submitting = true
         app.work {
             try {
-                if (replay) {
-                    app.replay(x, checkNotNull(edit))
-                    if (draftKey == id) app.replayDrafts.remove(id)
+                if (replay && reviewed == null) {
+                    confirm = withContext(Dispatchers.Default) { previewReplay(source, checkNotNull(edit)) }
+                } else if (reviewed != null) {
+                    app.replay(source, reviewed)
+                    if (draftKey == id && draft(id) != null) app.replayDrafts.remove(id)
                 } else {
-                    Bridge.invoke(
-                        "resolve",
-                        "Token" to x.str("Ticket"),
-                        "Action" to action,
-                        "Edit" to edit,
-                    )
+                    withContext(Dispatchers.Default) { resolveReference(source, action, edit) }
                     close()
                     app.refresh()
                     app.message = action
                 }
+            } catch (e: IllegalStateException) {
+                error = mutationMessage(e.message.orEmpty())
             } finally {
                 submitting = false
             }
@@ -166,7 +138,7 @@ fun ExchangeEditor(
     if (saveAs) DraftNameSheet(null, { saveAs = false }) { name, group, note ->
         val next = UUID.randomUUID().toString()
         runCatching {
-            app.storeDraft(x, copyEdit(), next, name, group, note).also { issue ->
+            app.storeDraft(source, copyEdit(), next, name, group, note).also { issue ->
                 if (issue == null) {
                     focus.clearFocus()
                     draftKey = next
@@ -174,7 +146,7 @@ fun ExchangeEditor(
                     error = ""
                 }
             }
-        }.getOrElse { it.message ?: "无法创建副本" }
+        }.getOrElse { mutationMessage(it.message ?: "无法创建副本") }
     }
     if (history) ReplayVersionSheet(app, x, { history = false }) { previous ->
         val data = previous.body()
@@ -184,14 +156,16 @@ fun ExchangeEditor(
         load(previous)
         unsaved = true
     }
-    if (confirm && replay)
+    confirm?.let { review ->
         Confirm(
             "确认独立重放？",
             "服务端将再次收到请求，可能重复提交数据。新响应只在这里显示，原应用不会收到。" +
                 if (draftKey != id && unsaved) "本次编辑尚未保存，命名副本会保留上次保存的版本。" else "",
             "发送新请求",
-            { confirm = false },
+            { confirm = null },
             preview = {
+                val url = review.report.getString("URL")
+                val method = review.report.getString("Method")
                 val target = url.toUri()
                 val path =
                     target.encodedPath.orEmpty().ifEmpty { "/" } +
@@ -202,10 +176,13 @@ fun ExchangeEditor(
                     else "${target.scheme}://${target.encodedAuthority}",
                     color = Muted,
                 )
+                Label("正文 ${review.report.getInt("Bytes")} B", size = 13, color = Muted)
+                EvictionWarning(review.report)
             },
         ) {
-            commit("重放")
+            commit("重放", review)
         }
+    }
     if (full && !expired) {
         Page("编辑正文", { full = false }, action = { Link("完成") { full = false } }) {
             Scroll {
@@ -237,7 +214,7 @@ fun ExchangeEditor(
                 replay -> Dock {
                     Act(if (draftKey == id) "重置" else "还原", Modifier.weight(1f), Style.Alt, enabled = !submitting,
                         height = 46) { reset() }
-                    Act("确认发送", Modifier.weight(1.4f), enabled = !submitting, icon = Glyph.Send, height = 46) { confirm = true }
+                    Act("确认发送", Modifier.weight(1.4f), enabled = !submitting, icon = Glyph.Send, height = 46) { commit("预览重放") }
                 }
                 else ->
                     FooterRow {
@@ -265,12 +242,12 @@ fun ExchangeEditor(
             }
         },
     ) {
-        if (replay) DraftTabs(app, id, draftKey, ::changeDraft)
+        if (replay) DraftTabs(app, source, draftKey, ::changeDraft)
         Scroll {
             if (replay) {
                 Notice("正在编辑独立副本，保留原始请求。")
                 InfoRow("查看原记录", app.number(x) + " · " + x.str("Source").sourceLabel(), icon = Glyph.FileCode2, click = close)
-                app.replayDrafts[draftKey]?.note?.takeIf { it.isNotBlank() }?.let { Note(it) }
+                draft(draftKey)?.note?.takeIf { it.isNotBlank() }?.let { Note(it) }
                 Gap(12)
                 Section("请求地址")
                 HLine(Modifier.gutter()) {

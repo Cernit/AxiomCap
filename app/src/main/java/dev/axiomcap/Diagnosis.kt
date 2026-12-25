@@ -42,6 +42,7 @@ internal fun HttpsScopeEditor(app: CapApp) {
     var editing by rememberSaveable { mutableStateOf(false) }
     InfoRow("HTTPS 解析范围", policy.summary, color = Active, icon = Glyph.ListFilter) { editing = !editing }
     if (!editing) return
+    val revision = remember { app.workspace.revision("https") }
     var only by remember(policy) { mutableStateOf(policy.only.joinToString("\n")) }
     var exclude by remember(policy) { mutableStateOf(policy.exclude.joinToString("\n")) }
     var bypass by remember(policy) { mutableStateOf(policy.bypass) }
@@ -68,7 +69,7 @@ internal fun HttpsScopeEditor(app: CapApp) {
             runCatching {
                 val next = if (bypass) policy.copy(bypass = true)
                     else HttpsPolicy(false, HttpsPolicy.parseLines(only), HttpsPolicy.parseLines(exclude))
-                app.updateHttpsPolicy(next)
+                app.updateHttpsPolicy(next, revision)
             }.onSuccess { editing = false }.onFailure { error = it.message ?: "请检查域名" }
         }
     }
@@ -129,14 +130,16 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
     val app = nav.app
     val session = app.viewedSession
     val loaded = app.viewedRows
-    val rows = remember(loaded) { loaded.filter { it.str("Parent").isEmpty() } }
+    val groups = remember(loaded) { app.analysis(loaded).diagnosis() }
+        ?: return Page("抓包诊断", nav::back) { Note(ANALYSIS_EXPIRED, true) }
+    val rows = groups["captured"].orEmpty()
     val current = session.isNotEmpty() && app.session == session && app.filterSession.isEmpty()
     val live = current && app.debug
     val setup = if (current) app.captureSetup else app.setup
-    val parsed = rows.filter { it.http() }
-    val tls = rows.filter { it.has("TLSReason") }
-    val handshake = tls.count { it.str("TLSReason") == "handshake" }
-    val incomplete = rows.filter { it.optBoolean("Partial") }
+    val parsed = groups["parsed"].orEmpty()
+    val tls = groups["tls"].orEmpty()
+    val handshake = groups["handshake"].orEmpty().size
+    val incomplete = groups["partial"].orEmpty()
     val unpin = app.unpin
     val effectiveUnpinApps = unpin.config.effectiveApps(setup.apps)
     LaunchedEffect(session, handshake) {
@@ -266,7 +269,7 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                 }
             }
             items(reasons.keys.toList()) { key ->
-                val group = tls.filter { it.str("TLSReason") == key }
+                val group = groups[key].orEmpty()
                 if (group.isNotEmpty()) {
                     val reason = reasons.getValue(key)
                     InfoRow(reason.first, "${group.size} 条", color = if (key == "handshake") Gold else Active) { preview(group) }
@@ -276,13 +279,12 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
             item {
                 Section("记录明细", "点击逐条浏览")
                 for ((title, group) in listOf(
-                    "已解析 HTTPS" to parsed.filter { it.str("Protocol").startsWith("HTTPS/") },
-                    "已解析明文 HTTP" to parsed.filter { it.str("Protocol").startsWith("HTTP/") },
-                    "连接或上游异常" to rows.filter { it.isFailure() && it.str("TLSReason") != "handshake" },
-                    "未确认应用归属" to rows.filter { it.str("App").isEmpty() },
+                    "已解析 HTTPS" to groups["https"].orEmpty(),
+                    "已解析明文 HTTP" to groups["http"].orEmpty(),
+                    "连接或上游异常" to groups["failure"].orEmpty(),
+                    "未确认应用归属" to groups["unknownApp"].orEmpty(),
                     "截断或不完整" to incomplete,
-                    "断点或扩展跳过" to rows.filter { r -> r.str("Note").contains("跳过") ||
-                        r.optJSONArray("ScriptRuns")?.objects()?.any { it.str("Result").contains("跳过") } == true },
+                    "断点或扩展跳过" to groups["skipped"].orEmpty(),
                 )) {
                     if (group.isNotEmpty()) InfoRow(title, "${group.size} 条", color = Active) { preview(group) }
                 }

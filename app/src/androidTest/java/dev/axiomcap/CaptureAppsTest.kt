@@ -47,7 +47,12 @@ class CaptureAppsTest {
         }
     }
 
-    private fun tap(text: String) = ui.onNode(hasText(text) and hasClickAction()).performClick()
+    private fun tap(text: String) {
+        ui.onNode(hasText(text) and hasClickAction()).performClick()
+        // Explicit saves now wait for the preference commit on the IO dispatcher.
+        val workspace = app.workspace
+        ui.waitUntil(5000) { !workspace.saving }
+    }
     private fun search(id: String) {
         ui.onNodeWithContentDescription("搜索应用名称、包名或 UID").performTextReplacement(id)
         ui.waitUntil(5000) { ui.onAllNodes(hasText(id) and isToggleable()).fetchSemanticsNodes().isNotEmpty() }
@@ -62,6 +67,8 @@ class CaptureAppsTest {
             search(id)
             ui.onNode(hasText(id) and isToggleable()).assertIsOff().performClick().assertIsOn()
         }
+        // The action bar returns after the search keyboard finishes hiding.
+        ui.waitUntil(5000) { ui.onNodeWithText("已选 2 个").isDisplayed() }
         ui.onNodeWithText("已选 2 个").assertIsDisplayed()
         ui.onNodeWithContentDescription("只看已选应用").performClick()
         for (id in installed) ui.onNode(hasText(id) and isToggleable()).assertIsOn()
@@ -136,7 +143,8 @@ class CaptureAppsTest {
         ui.waitUntil(5000) { ui.onAllNodesWithText("移除").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("确认选择").assertIsNotEnabled()
         tap("移除")
-        ui.onNodeWithText("确认选择").assertIsEnabled().performClick()
+        ui.onNodeWithText("确认选择").assertIsEnabled()
+        tap("确认选择")
         assertEquals(CaptureApps(AppMode.EXCLUDE, setOf(installed.first())), app.setup.apps)
         val previous = app.session
         ui.runOnIdle {
@@ -189,6 +197,18 @@ class CaptureAppsTest {
             assertEquals("等待抓包", app.applicability(breakpoint.put("App", "")))
             app.activated("debug", "scope_fixture")
             app.saveAppGroups(listOf(AppGroup("改动", setOf("dev.c"))))
+            val limits = app.recordingOptions
+            val next = if (limits == RecordingOptions()) RecordingOptions(32, 64) else RecordingOptions()
+            try {
+                app.workspace.save(json("target" to apps.selection(), "recording" to next.limits()))
+                assertEquals(apps, app.setup.apps)
+                assertEquals(next, app.recordingOptions)
+                val active = app.config("debug").getJSONObject("Recording")
+                assertEquals(limits.budgetMiB, active.getInt("BudgetMiB"))
+                assertEquals(limits.bodyKiB, active.getInt("BodyKiB"))
+            } finally {
+                app.setRecordingLimits(limits)
+            }
             assertEquals(exclude, app.captureSetup.apps)
             assertEquals(exclude, CaptureApps.from(app.config("debug")))
             val guard = app.config("guard")

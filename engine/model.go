@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"dev.axiomcap/engine/internal/query"
 )
 
 const (
@@ -127,17 +129,28 @@ type trafficCounters struct {
 	up, down atomic.Int64
 }
 type Engine struct {
+	localWrites    map[string]*localReceipt
+	replays        map[string]int // also counts in-flight children evicted from the working set
 	schemas        protoLibrary
 	plugins        pluginHost
+	tagJobs        tagJobs
 	passive        passiveQueue
 	moments        map[string][]moment
 	recordings     map[string]*recorder
 	lastRecorder   *recorder
 	recordingIndex recordIndexCache
 	history        sessionHistory
+	reads          readState
+	androidView    querySnapshot
+	androidBase    querySnapshot
+	remote         remoteControl
+	mutationLog    []mutationAudit
+	workspace      workspaceStore
+	control        captureControl
 	// Nil in production, so every upstream TLS connection uses system trust.
 	originRoots    *x509.CertPool
 	signDigest     func(keyHash, digest []byte) ([]byte, error)
+	openExport     func(operation string) int
 	originalDst    func(*net.TCPConn) (net.IP, int, error)
 	traffic        *trafficCounters
 	mu             sync.Mutex
@@ -161,7 +174,11 @@ type Engine struct {
 }
 
 func newEngine() *Engine {
-	return &Engine{moments: make(map[string][]moment), cfg: Config{Mode: "off"}, rows: map[string]Exchange{}, pending: map[string]waiting{}, timeout: 60 * time.Second, rev: 1}
+	return &Engine{
+		tagJobs: tagJobs{gate: make(chan struct{}, 1)}, moments: make(map[string][]moment), cfg: Config{Mode: "off"}, rows: map[string]Exchange{},
+		pending: map[string]waiting{}, timeout: 60 * time.Second, rev: 1,
+		reads: readState{instance: uid(), slots: make(chan struct{}, 2), buffers: make(chan []query.Row, 2)},
+	}
 }
 func uid() string {
 	var b [12]byte
@@ -224,6 +241,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 		c.plugins = &e.plugins
 	}
 	recording := c.Recording
+	e.workspace.switched(c)
 	c.Recording = nil
 	c.capturePaused = false
 	e.cfg = c
@@ -294,14 +312,17 @@ func hostname(s string) string {
 }
 
 // Rules have conjunctive conditions. Missing evidence never matches a condition.
+func (r Rule) deep() bool {
+	return r.Method != "" || r.Path != "" || r.Header != "" || r.Code != 0 || r.Action == "request" || r.Action == "response"
+}
+
 func (r Rule) matches(f flow, req *http.Request, code int, debug bool) bool {
 	if !r.Enabled || r.App != "" && r.App != f.App ||
 		r.Host != "" && domain(r.Host) != domain(f.Host) ||
 		r.IP != "" && !net.ParseIP(r.IP).Equal(net.ParseIP(f.IP)) {
 		return false
 	}
-	deep := r.Method != "" || r.Path != "" || r.Header != "" || r.Code != 0 || r.Action == "request" || r.Action == "response"
-	if deep && (!debug || req == nil) {
+	if r.deep() && (!debug || req == nil) {
 		return false
 	}
 	if r.Code != 0 && r.Code != code || r.Method != "" && !strings.EqualFold(req.Method, r.Method) ||
@@ -434,9 +455,16 @@ func (e *Engine) put(x Exchange) {
 		e.guardRev++
 		return
 	}
+	e.publishLocked(x)
+}
+
+func (e *Engine) publishLocked(x Exchange) {
 	e.putLocked(x)
 	if x.Parent != "" && x.State != "发送中" && (e.recordings[x.Session] == nil || e.recordings[x.Session].stopped.Load()) {
-		e.queueChangeLocked(e.rows[x.ID])
+		if saved, ok := e.rows[x.ID]; ok {
+			x = saved
+		}
+		e.queueChangeLocked(x)
 	}
 }
 
@@ -532,18 +560,23 @@ func (e *Engine) trimLocked() {
 		if idx < 0 {
 			break
 		}
-		id := e.order[idx]
-		e.detachLocked(e.rows[id])
-		e.order = append(e.order[:idx], e.order[idx+1:]...)
-		if e.rows[id].Session == e.lastCapture && e.lastCapture != "" {
-			e.captureDropped++
-		}
-		x := e.rows[id]
-		e.used -= x.weight()
-		delete(e.rows, id)
-		e.pruneMomentsLocked(x.Session)
-		e.dropped++
+		e.evictLocked(idx)
 	}
+}
+
+func (e *Engine) evictLocked(idx int) {
+	id := e.order[idx]
+	e.detachLocked(e.rows[id])
+	e.order = append(e.order[:idx], e.order[idx+1:]...)
+	if e.rows[id].Session == e.lastCapture && e.lastCapture != "" {
+		e.captureDropped++
+	}
+	x := e.rows[id]
+	e.used -= x.weight()
+	delete(e.rows, id)
+	e.plugins.dropTags(id)
+	e.pruneMomentsLocked(x.Session)
+	e.dropped++
 }
 func (e *Engine) lookup(id string) (Exchange, bool) {
 	e.mu.Lock()
@@ -552,10 +585,30 @@ func (e *Engine) lookup(id string) (Exchange, bool) {
 	return x, ok
 }
 func (e *Engine) snapshot(rev int64) any {
+	return e.snapshotFor(rev, false)
+}
+
+func (e *Engine) snapshotFor(rev int64, android bool) any {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	if android {
+		// The caller's revision is the delta it has actually published.
+		// Keep only that base while its replacement is in flight, including
+		// when a cancelled refresh asks for the same delta again.
+		if rev == e.rev || rev == 0 {
+			e.androidBase = querySnapshot{}
+		} else if rev == e.androidView.revision {
+			e.androidBase = e.androidView
+		} else if rev != e.androidBase.revision {
+			e.androidBase = querySnapshot{}
+		}
+	}
 	if rev == e.rev {
+		e.mu.Unlock()
 		return nil
+	}
+	var view querySnapshot
+	if android {
+		view = querySnapshot{revision: e.rev, rows: make([]query.Row, len(e.order)), extensions: make(map[string]extensionRow, len(e.order))}
 	}
 	// Every revision carries current IDs in display order, so clients can drop
 	// evictions/deletions without retaining a change log or re-parsing all rows.
@@ -564,14 +617,31 @@ func (e *Engine) snapshot(rev int64) any {
 	for i := len(e.order) - 1; i >= 0; i-- {
 		x := e.rows[e.order[i]]
 		order = append(order, x.ID)
+		if android {
+			x.fillQueryRow(&view.rows[i])
+			view.extensions[x.ID] = extensionRow{x.changedAt, x.Scan, x.Findings}
+			x.DeliveredCode = view.rows[i].DeliveredCode
+		}
 		if rev == 0 || x.changedAt > rev {
 			rows = append(rows, x.Summary)
 		}
 	}
-	return map[string]any{"Rev": e.rev, "HistoryRev": e.history.revision, "Session": e.session, "Order": order, "Rows": rows, "Dropped": e.dropped, "CaptureDropped": e.captureDropped, "Pending": len(e.pending)}
+	result := map[string]any{"Rev": e.rev, "HistoryRev": e.history.revision, "Session": e.session, "Order": order, "Rows": rows, "Dropped": e.dropped, "CaptureDropped": e.captureDropped, "Pending": len(e.pending)}
+	if android {
+		e.androidView = view
+	}
+	e.mu.Unlock()
+	if android {
+		result["Rows"] = view.project(rows, order)
+	}
+	return result
 }
 func (e *Engine) pause(ctx context.Context, x *Exchange, stage string, r *Rule) decision {
 	e.mu.Lock()
+	if job := e.control.active; job != nil && job.executing && job.plan.Action == "capture_stop" {
+		e.mu.Unlock()
+		return decision{Action: "切换模式，已终止"}
+	}
 	if ctx.Err() != nil || e.session != x.Session || len(e.pending) >= 32 || x.weight() > byteLimit/32 {
 		e.mu.Unlock()
 		return decision{Action: "已失效或超出等待上限"}
@@ -623,6 +693,10 @@ func (e *Engine) finishLocked(token string, p waiting, d decision) {
 func (e *Engine) resolve(token string, d decision) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.resolveLocked(token, d)
+}
+
+func (e *Engine) resolveLocked(token string, d decision) error {
 	p, ok := e.pending[token]
 	if !ok {
 		return fmt.Errorf("断点已失效")

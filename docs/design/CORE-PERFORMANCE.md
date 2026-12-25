@@ -2,7 +2,11 @@
 
 [重构总方案](CORE-REFACTOR.md) · [远程与 AI 提案](AI-REMOTE.md) · [Kotlin 职责清单](KOTLIN-INVENTORY.md) · [验证记录与验收矩阵](CORE-VALIDATION.md)
 
+**设备测量**　[阶段 7 真机熄屏复验](CORE-DEVICE.md#真机熄屏同负载复验)使用 USB 供电、NetLab 前台发送和本地 VPN。记录工作集淘汰、存档漏记、队列拒收和实际停采时长。[复验命令](../../tools/phase7/README.md)使用独立应用 ID。
+
 **历史测量**　2026-12-23，代码基线 `b5b8bbe`。下列数据来自离线样例及临时副本，实验实现已移除，正式 APK 没有新增接口或缓存。数字用于比较访问方式，不代表跨设备的性能保证。
+
+**后续进度**　首批只读改动已加入[有界的存档查询缓存](../../engine/recording_cache.go)和[两种、三种条件轮换的基准](../../engine/recording_bench_test.go)。[新旧结果与复验方法](CORE-READ.md)单独记录，[阶段 2A](CORE-QUERY.md)另列全局排序预算、快照选择基准和子包重建验证。以下仍为选型时的数据。
 
 **建议在 Android 主进程内保留一份采集状态，按完整业务操作迁移。** 先限制请求次数、返回字段、同时运行的重任务和缓存占用。优先处理历史筛选在多客户端之间互相挤掉缓存的问题。当前结果不足以支持拆进程、重写协议或更换语言。
 
@@ -14,7 +18,7 @@
 
 | 实现 | 每次筛选的 JNI 次数 | P50 | P95 |
 | --- | ---: | ---: | ---: |
-| 现有 [RecordFilter.select](../../app/src/main/java/dev/axiomcap/Filter.kt#L81) 筛选后取 ID | 0 | 0.389 ms | 0.521 ms |
+| 基线 [RecordFilter.select](../../app/src/androidTest/java/dev/axiomcap/FilterBaseline.kt) 筛选后取 ID | 0 | 0.389 ms | 0.521 ms |
 | 临时 Go 实现，每次带会话和一条记录 ID 查询是否异常 | 500 | 2.487 ms | 3.091 ms |
 | 临时 Go 实现，一次提交会话，返回全部异常 ID | 1 | 0.070 ms | 0.102 ms |
 
@@ -24,7 +28,7 @@
 
 ### 保留现有增量刷新，首屏控制字段
 
-[快照](../../engine/model.go#L554)只返回改变的摘要和当前完整顺序，版本未变时返回空结果。[JNI 入口](../../engine/bridge_android.go#L46)和[原生桥接](../../engine/bridge_android.c#L73)传递字节，[Bridge.invoke](../../app/src/main/java/dev/axiomcap/Store.kt#L89)还要创建字符串和 JSON 对象。
+[快照](../../engine/model.go#L559)只返回改变的摘要和当前完整顺序，版本未变时返回空结果。[JNI 入口](../../engine/bridge_android.go#L46)和[原生桥接](../../engine/bridge_android.c#L73)传递字节，[Bridge.invoke](../../app/src/main/java/dev/axiomcap/Store.kt#L89)还要创建字符串和 JSON 对象。
 
 | 同一个工作集 | 返回字节 | Bridge.bytes P50 | Bridge.invoke P50 |
 | --- | ---: | ---: | ---: |
@@ -40,7 +44,7 @@
 
 ### 两个筛选条件足以让历史分页反复扫描
 
-现有[存档基准](../../engine/recording_bench_test.go#L13)使用固定条件。[recordIndexCache](../../engine/recording_read.go#L148)缓存一个已关闭文件和一组查询结果。[page](../../engine/recording_read.go#L215)在筛选变化后持有该缓存的锁逐条检查索引。这里使用独立的缓存锁，直接影响主要是其他历史请求等待、CPU 和内存分配。
+选型时的[存档基准](../../engine/recording_bench_test.go#L13)使用固定条件。[recordIndexCache](../../engine/recording_cache.go#L14)当时缓存一个已关闭文件和一组查询结果。[page](../../engine/recording_read.go#L190)在筛选变化后持有该缓存的锁逐条检查索引。这里使用独立的缓存锁，直接影响主要是其他历史请求等待、CPU 和内存分配。
 
 沿用基准的 20,000 条普通记录与一条大正文记录，每页 80 条。顺次轮换 `items`、`items/`、`/items`，每个条件均命中相同的 20,000 条。预热后测量，排除首次建立文件索引。这个实验模拟客户端交替发出请求，无需并发就能复现。
 
@@ -56,7 +60,7 @@
 
 ### 在写入期间并发读取
 
-使用真实 [Engine.put](../../engine/model.go#L413) 和 [snapshot](../../engine/model.go#L554)，准备 500 条各含 8 KiB 文本响应的记录，每毫秒更新一个已有 ID，共 2,000 次。用两个独立调用者在进程内读取快照并序列化成 JSON，无网络、磁盘录制、插件或真实流量。只计进入 `put` 到返回的耗时。
+使用真实 [Engine.put](../../engine/model.go#L418) 和 [snapshot](../../engine/model.go#L559)，准备 500 条各含 8 KiB 文本响应的记录，每毫秒更新一个已有 ID，共 2,000 次。用两个独立调用者在进程内读取快照并序列化成 JSON，无网络、磁盘录制、插件或真实流量。只计进入 `put` 到返回的耗时。
 
 | 负载 | 写入 P95 | 写入 P99 |
 | --- | ---: | ---: |
@@ -78,7 +82,7 @@
 | 查询与分析 | 限定版本的只读记录和显式查询参数 | 先在锁内取得最小的稳定数据，再在锁外筛选、排序、聚合。禁止在客户端间共享当前页、已选会话和查询草稿 |
 | 存档与后台任务 | 存档索引、有限结果缓存、搜索与导出任务 | 受全局和调用者预算约束。请求失效时取消工作并释放引用，防止旧快照一直持有正文 |
 | 配置与采集控制 | 配置版本、期望模式、宿主事实、变更结果 | 单一写入入口，按版本提交，Android 异步执行系统操作。不要让慢查询或导出阻塞停止采集 |
-| JNI、HTTP 与 MCP | 已授权的操作和字段 | 仅适配输入输出，隔离外部契约与 [command](../../engine/api.go#L16)。AI 和 Web 共用业务实现，授权分别检查 |
+| JNI、HTTP 与 MCP | 已授权的操作和字段 | 仅适配输入输出，隔离外部契约与 [command](../../engine/api.go#L19)。AI 和 Web 共用业务实现，授权分别检查 |
 
 按两个具体改动检验边界。
 
@@ -89,7 +93,7 @@
 
 ### 增加首个子包时同步修正构建输入
 
-[Gradle 的 buildEngine 任务](../../app/build.gradle.kts#L17)目前只匹配顶层 `*.go`。在临时副本中新增一个被顶层代码引用的 Go 子包，让它返回不同版本标记。连续构建 arm64 库并检查 `libaxiom.so` 内实际包含的标记。
+[Gradle 的 buildEngine 任务](../../app/build.gradle.kts#L17)在选型时只匹配顶层 `*.go`。在临时副本中新增一个被顶层代码引用的 Go 子包，让它返回不同版本标记。连续构建 arm64 库并检查 `libaxiom.so` 内实际包含的标记。
 
 | 操作 | Gradle 结果 | 库中标记 |
 | --- | --- | --- |
@@ -98,7 +102,7 @@
 | 改用递归输入匹配 | 执行构建 | 2 |
 | 再次仅修改子包为标记 3 | 执行构建 | 3 |
 
-建议和首个子包一起把 Go 文件和嵌入脚本的输入改为 `**/*.go`、`**/*.js`，测试排除改为 `**/*_test.go`，保留当前原生源码和构建脚本输入。这样可以直接通过增量构建复验，避免依赖每次清理项目。
+[远程只读实现](CORE-REMOTE.md)已将输入改为 `**/*.go`、`**/*.js` 和 `remote_web/**`，排除 `**/*_test.go`，保留原生源码和构建脚本输入。单独修改嵌入网页已触发重建。引入首个正式 Go 子包时再复验子包变更。
 
 ## 3. 哪些保护应保留，哪些要补
 

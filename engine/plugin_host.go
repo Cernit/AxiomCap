@@ -17,7 +17,11 @@ import (
 // Mutations are serialized separately from snapshot reads. Neither disk I/O
 // nor JS execution runs under the lock used by the proxy to select hooks.
 type pluginHost struct {
+	loaded           bool // guarded by mu, published with list
 	writer           sync.Mutex
+	actionVersion    uint64 // changes even when the same package is re-enabled
+	tagVersion       uint64
+	tags             map[string]cachedTags
 	mu               sync.RWMutex
 	dir              string
 	list             []*installedPlugin
@@ -26,6 +30,7 @@ type pluginHost struct {
 }
 
 type pluginOptions struct {
+	Activation        string
 	Digest, Kind, Key string
 	Scope             pluginScope
 	Values            map[string]any
@@ -53,6 +58,7 @@ type pluginMemory struct {
 }
 
 type installedPlugin struct {
+	activation      string // private to this enable cycle, never persisted
 	pkg             *pluginPackage
 	saved           pluginSaved
 	previousVersion string
@@ -76,9 +82,13 @@ func (h *pluginHost) resetSession(id string, c Config) {
 			g.session = id
 		} else {
 			h.network = nil
+			h.actionVersion++
 		}
 	}
 	for _, p := range h.list {
+		if p.saved.Enabled && p.pkg.Manifest.allows("session.storage") && len(p.pkg.Manifest.Contributes["annotations"]) > 0 {
+			h.invalidateTagsLocked()
+		}
 		p.mem.session = nil
 		p.mem.sequence = 0
 		p.mem.revision++
@@ -126,14 +136,14 @@ func (h *pluginHost) snapshot() map[string]any {
 	defer h.mu.RUnlock()
 	items := make([]any, 0, len(h.list))
 	for _, p := range h.list {
-		item := map[string]any{"Package": p.pkg, "Enabled": p.saved.Enabled, "Values": p.saved.Values,
+		item := map[string]any{"Package": p.pkg, "Enabled": p.saved.Enabled, "Activation": p.activation, "Values": p.saved.Values,
 			"Scope": p.saved.Scope, "Previous": p.previousVersion, "HasStorage": len(p.saved.Storage) > 0}
 		if g := h.network; g != nil && g.plugin == p {
 			item["Enabled"], item["NetworkProfile"], item["NetworkScope"] = true, g.profile, g.scope
 		}
 		items = append(items, item)
 	}
-	return map[string]any{"Items": items}
+	return map[string]any{"Items": items, "TagVersion": h.tagVersion}
 }
 
 func (h *pluginHost) find(id string) (*installedPlugin, int) {
@@ -197,6 +207,9 @@ func (h *pluginHost) open(dir string) error {
 			r.Enabled = false
 		}
 		item := &installedPlugin{pkg: p, saved: r, mem: &pluginMemory{}}
+		if r.Enabled {
+			item.activation = uid()
+		}
 		if r.Previous != "" {
 			if prev, _, err := h.load(r.Previous); err == nil && prev.Manifest.ID == p.Manifest.ID {
 				item.previousVersion = prev.Manifest.Version
@@ -207,7 +220,12 @@ func (h *pluginHost) open(dir string) error {
 		list = append(list, item)
 	}
 	h.mu.Lock()
+	if !slices.Equal(tagPlugins(h.list), tagPlugins(list)) {
+		h.invalidateTagsLocked()
+	}
 	h.list = list
+	h.actionVersion++
+	h.loaded = true
 	h.mu.Unlock()
 	return nil
 }
@@ -253,6 +271,10 @@ func (h *pluginHost) publish(next []*installedPlugin) error {
 	h.mu.Lock()
 	old := h.list
 	h.list = next
+	h.actionVersion++
+	if !slices.Equal(tagPlugins(old), tagPlugins(next)) {
+		h.invalidateTagsLocked()
+	}
 	// Settings, replacement, rollback and removal invalidate both grants.
 	if h.network != nil && !slices.Contains(next, h.network.plugin) {
 		h.network = nil
@@ -333,6 +355,7 @@ func (h *pluginHost) change(cmd command) error {
 			return err
 		}
 		p.saved.Enabled = true
+		p.activation = uid()
 	case "disable":
 		if len(p.pkg.Manifest.Contributes["networkProfiles"]) != 0 {
 			h.clearNetwork(old)
@@ -363,6 +386,9 @@ func (h *pluginHost) change(cmd command) error {
 	default:
 		return errors.New("未知插件操作")
 	}
+	if !p.saved.Enabled {
+		p.activation = ""
+	}
 	if old != nil {
 		if p.mem == old.mem {
 			h.mu.RLock()
@@ -384,6 +410,12 @@ func (e *Engine) pluginCommand(cmd command) (any, error) {
 	case "clearNetwork":
 		h.clearNetwork(nil)
 		return h.snapshot(), nil
+	case "catalogUpdates":
+		var c pluginCatalog
+		if !decodeRequest(cmd.Read, &c, maxLocalQuery) || !c.valid() {
+			return nil, errReadInvalid
+		}
+		return h.catalogUpdates(c), nil
 	case "verifyCatalog":
 		return verifyPluginCatalog(cmd.Data, cmd.Plugin.Key, cmd.Rev, cmd.Plugin.Digest)
 	case "inspect":

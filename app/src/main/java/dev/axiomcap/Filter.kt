@@ -11,18 +11,13 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 fun Json.isFailure(): Boolean {
+    if (has("IsFailure")) return getBoolean("IsFailure")
     val state = str("State")
     return optInt("Code") in 400..599 ||
         (str("GRPCStatus").toIntOrNull() ?: 0) != 0 ||
         state.endsWith("失败") ||
         state in listOf("请求不完整", "响应不完整", "交付中断", "请求无效")
 }
-
-private val searchFields = listOf(
-    "App", "Host", "IP", "Path", "Method", "Protocol", "Source", "Connection", "RuleName", "State", "Code",
-    "Transport", "Application", "ALPN", "UpstreamProtocol", "StreamID", "GRPCStatus",
-    "Comment", "ResponseType", "Origin",
-)
 
 enum class RowOrder(val label: String) {
     NEWEST("最新在前"),
@@ -58,8 +53,7 @@ data class RecordFilter(
     val until: Long = 0L,
     val tags: TagFilter? = null,
 ) {
-    private val term = query.trim()
-    val usesTags get() = tags != null || term.isNotEmpty()
+    val usesTags get() = tags != null || query.isNotBlank()
     val effective get() = if (paused) RecordFilter() else this
 
     val label: String
@@ -77,79 +71,7 @@ data class RecordFilter(
             order != RowOrder.NEWEST -> order.label
             else -> "已筛选"
         }
-
-    fun select(rows: List<Json>, category: Int, included: (Json) -> Boolean = { false },
-        inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap()): List<Json> {
-        if (category == 0 && this == RecordFilter()) return rows
-        val selected = rows.filter { matches(it, category, included, inlineHits, indexed) }
-        return when (order) {
-            RowOrder.NEWEST -> selected
-            RowOrder.OLDEST -> selected.asReversed()
-            RowOrder.DURATION -> selected.sortedByDescending { it.optLong("Duration") }
-            RowOrder.SIZE -> selected.sortedByDescending { it.optLong("Size") }
-        }
-    }
-
-    fun matches(x: Json, category: Int, included: (Json) -> Boolean = { false },
-        inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap()): Boolean {
-        if (
-            category == 1 && !x.http() ||
-                category == 2 && x.http() ||
-                category == 3 && !x.isFailure()
-        )
-            return false
-        if (since > 0 && x.optLong("At") < since || until > 0 && x.optLong("At") >= until) return false
-        if (tags != null && !tags.matches(indexed[x])) return false
-        if (site != null && !site.matches(x)) return false
-        if (text != null && x.str("ID") !in text.ids) return false
-        if (inScope && !included(x) || withResponse && x.clientCode() <= 0 ||
-            withParameters && !x.optBoolean("HasParameters")) return false
-        if (minMillis > 0 && x.optLong("Duration") < minMillis ||
-            minBytes > 0 && x.optLong("Size") < minBytes) return false
-        if (hideStatic && x.str("Path").substringBefore('?').substringAfterLast('.', "").lowercase() in staticTypes)
-            return false
-        if (mime.isNotEmpty() && mime != x.str("ResponseType")) return false
-        when (annotation) {
-            "" -> Unit
-            "any" -> if (!x.annotated()) return false
-            "note" -> if (x.str("Comment").isEmpty()) return false
-            "color" -> if (x.str("Highlight").isEmpty()) return false
-            else -> if (annotation != x.str("Highlight")) return false
-        }
-        if (target != "" && target != x.str("App")) return false
-        if (exactHost && host.isNotEmpty() && !host.equals(x.str("Host"), true)) return false
-        if (
-            !exactHost && host.isNotEmpty() &&
-                !x.str("IP").contains(host, true) && !x.str("Host").contains(host, true)
-        )
-            return false
-        if (minutes > 0 && x.optLong("At") < System.currentTimeMillis() - minutes * 60000L)
-            return false
-        if (protocols.isNotEmpty() && x.protocolTags().none { it in protocols }) return false
-        if (content == 3 && !x.encryptedConnection()) return false
-        if (methods.isNotEmpty() && x.str("Method") !in methods) return false
-        if (status > 0 && x.clientCode() / 100 != status) return false
-        if (
-            content == 1 && !x.optBoolean("CanReplay") ||
-                content == 2 && !x.optBoolean("Partial") ||
-                content == 4 && !x.modified() ||
-                content == 5 && x.str("Parent") == "" ||
-                content == 6 && x.str("State") != "已阻断"
-        )
-            return false
-        if (breakpoint && x.hits().none { it.isBreakpoint() }) return false
-        return term.isEmpty() || x.str("ID") in inlineHits ||
-            indexed[x]?.labels?.any { it.matches(term) } == true ||
-            searchFields.any { x.str(it).contains(term, true) } ||
-            x.protocolTags().any { it.contains(term, true) } ||
-            x.clientCode().takeIf { it > 0 }?.toString()?.contains(term) == true ||
-            (term.all { it.isDigit() || it in "- :" } &&
-                stamp(x.optLong("At"), "MM-dd HH:mm:ss").contains(term))
-    }
 }
-
-private val staticTypes = setOf("css", "js", "mjs", "map", "jpg", "jpeg", "png", "webp", "svg", "avif",
-    "gif", "ico", "woff", "woff2", "ttf", "eot", "otf")
 
 @Composable
 fun FilterPage(app: CapApp, close: () -> Unit) {
@@ -160,8 +82,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
     val inline = app.inlineResults?.takeIf { it.query.term == f.query.trim() }
     val indexed = sessionTags(app, rows, f.usesTags)
     val count = remember(rows, category, f, scope, inline, indexed) {
-        val matchesScope = scope.matcher()
-        rows.count { f.matches(it, category, matchesScope, inline?.ids.orEmpty(), indexed) }
+        app.selectRows(rows, f, category, scope, inline?.ids.orEmpty(), indexed).size
     }
     var open by remember { mutableStateOf("") }
     if (open == "插件标签") {
@@ -194,7 +115,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
         },
         footer = {
             val loading = f.usesTags && app.plugins.tagIndex.enabled && rows.any { it !in indexed }
-            if (loading) Note("正在读取插件标签…")
+            if (loading) TagLoading(app, rows) { Note("正在读取插件标签…") }
             Footer("查看 $count 条匹配记录", "取消", close) {
                 app.filter = f
                 app.category = category

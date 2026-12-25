@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -711,21 +712,48 @@ func copyResponse(w http.ResponseWriter, src io.Reader, flush bool, progress fun
 		}
 	}
 }
-func (e *Engine) replay(parent Exchange, m *Message) (string, error) {
-	if !parent.CanReplay || parent.Request == nil || parent.Request.Partial {
-		return "", fmt.Errorf("原始请求不完整")
-	}
-	if m != nil {
-		m = withTrailers(m, parent.Request)
-	}
-	if err := validate(m, true); err != nil {
-		return "", err
-	}
+
+func (e *Engine) replayChild(parent Exchange, m *Message) Exchange {
 	u, _ := url.Parse(m.URL)
 	x := e.record(flow{App: "AxiomCap", Source: "独立重放", Host: u.Hostname(), Protocol: strings.ToUpper(u.Scheme), Application: httpApplication(m.Headers)}, parent.Session)
 	x.Parent, x.Request, x.Path, x.Method, x.CanReplay = parent.ID, m, u.RequestURI(), m.Method, true
 	x.State = "发送中"
-	e.put(x)
+	return x
+}
+
+// A response size is unknown when the user approves a replay. Never use
+// that response to evict additional rows or resurrect an evicted child.
+// Keep the normal history write even when the child no longer fits in RAM.
+func (e *Engine) completeReplayLocked(x Exchange) {
+	old, exists := e.rows[x.ID]
+	if !exists || e.used-old.weight()+x.weight() > byteLimit {
+		if exists {
+			x.Highlight, x.Comment = old.Highlight, old.Comment
+			e.evictLocked(slices.Index(e.order, x.ID))
+			e.rev++
+		}
+		x.describeRecord()
+		if recorder := e.recordings[x.Session]; recorder != nil && recorder.stopped.Load() {
+			e.queueChangeLocked(x)
+		} else {
+			e.writeRecordLocked(x)
+		}
+		return
+	}
+	e.publishLocked(x)
+}
+
+// The caller has re-read and validated the exact source under Engine.mu.
+// Reserve the child before returning. Its completion can outlive the HTTP
+// request, the UI, the working-set row and even the requesting grant.
+func (e *Engine) startReplayLocked(parent, x Exchange) (string, <-chan error) {
+	if e.replays == nil {
+		e.replays = make(map[string]int)
+	}
+	e.replays[parent.Session]++
+	done := make(chan error, 1)
+	m := x.Request
+	e.putLocked(x)
 	id := x.ID
 	go func() {
 		start := time.Now()
@@ -754,7 +782,7 @@ func (e *Engine) replay(parent Exchange, m *Message) (string, error) {
 		}
 		if err == nil {
 			defer resp.Body.Close()
-			x.Protocol = httpVersion(u.Scheme == "https", resp.ProtoMajor, resp.ProtoMinor)
+			x.Protocol = httpVersion(req.URL.Scheme == "https", resp.ProtoMajor, resp.ProtoMinor)
 			if resp.TLS != nil {
 				x.ALPN = resp.TLS.NegotiatedProtocol
 			}
@@ -772,7 +800,14 @@ func (e *Engine) replay(parent Exchange, m *Message) (string, error) {
 			x.Note = err.Error()
 		}
 		x.Duration = time.Since(start).Milliseconds()
-		e.put(x)
+		e.mu.Lock()
+		e.completeReplayLocked(x)
+		e.replays[x.Session]--
+		if e.replays[x.Session] == 0 {
+			delete(e.replays, x.Session)
+		}
+		e.mu.Unlock()
+		done <- err
 	}()
-	return id, nil
+	return id, done
 }

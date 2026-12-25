@@ -261,8 +261,23 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             ExportSheet(app, id, startHar = session?.source != JSON_SOURCE &&
                 session?.rows?.all(Json::http) != false) { want = "" }
         }
-        "删除" -> Confirm("删除会话？", "将删除本次会话的全部记录、正文和标记，无法撤销。", "删除", { want = "" }) {
-            app.remove(id)
+        "删除" -> {
+            var preview by remember(id) { mutableStateOf<Json?>(null) }
+            LaunchedEffect(id) {
+                try {
+                    preview = app.recordings.read("sessionDeletePreview", id)
+                } catch (e: IllegalStateException) {
+                    app.message = mutationMessage(e.message.orEmpty())
+                    want = ""
+                }
+            }
+            preview?.let { target ->
+                val counts = "工作集 ${target.optInt("workingSetCount")} 条，存档 ${target.optInt("historyCount")} 条。"
+                val warning = if (target.optBoolean("damaged")) "存档可能损坏或未完成，数量可能不准确。" else ""
+                Confirm("删除会话？", counts + warning + "将删除本次会话的全部记录、正文、标记和草稿，无法撤销。", "删除", { want = "" }) {
+                    app.remove(id, target.getString("operationId"))
+                }
+            }
         }
     }
 }
@@ -299,22 +314,13 @@ internal fun HistoryRecords(nav: WorkspaceNavigator) {
     if (showApps && s?.captureApps != null) SessionAppsSheet(app, s.captureApps, s.active) { showApps = false }
 }
 
-// Live selections and rows beyond the disk quota still come from the current
-// list. Closed sessions use stored bodies even for a single selected request.
-internal fun CapApp.exportRoot(id: String, filtered: Boolean): String {
-    val status = storedStatus(id) ?: return ""
-    if (debug && session == id || status.closing || status.count == 0) return ""
-    if (filtered && status.warning.isNotEmpty() && rows.count { it.str("Session") == id } > status.count) return ""
-    return recordings.root
-}
-
 @Composable
-internal fun RecordExportSheet(app: CapApp, id: String, rows: List<Json>, close: () -> Unit) {
+internal fun RecordExportSheet(app: CapApp, id: String, rows: List<Json>, currentList: Boolean = false, close: () -> Unit) {
     // Both formats operate on the same snapshot even if the capture is still running.
     val ids = rememberSaveable(id) { rows.map { it.str("ID") }.toTypedArray() }
     if (ids.isEmpty()) {
         Sheet("导出记录", close) { Note("当前没有可导出的记录。请调整筛选条件或选择其他会话。") }
         return
     }
-    ExportSheet(app, id, ids.toList(), rows.all { it.http() && it.str("Source") != JSON_SOURCE }, close)
+    ExportSheet(app, id, ids.toList(), rows.all { it.http() && it.str("Source") != JSON_SOURCE }, currentList, close)
 }

@@ -80,8 +80,10 @@ class ScriptTest {
 
     @Test
     fun packetPluginKeepsBothTabsAndReopensOnlyEdits() {
-        tap("工具")
+        tap("规则")
+        tap("改写")
         tap("快速改包")
+        if (ui.onAllNodesWithText("手动填写").fetchSemanticsNodes().isNotEmpty()) tap("手动填写")
         waitFor("Pine")
         assertHeaderAboveBody("content-type")
         ui.onNodeWithText("替换正文文本").assertDoesNotExist()
@@ -97,8 +99,13 @@ class ScriptTest {
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("头部 accept"))
         assertHeaderAboveBody("accept")
         accept.assertTextEquals("application/json").performTextReplacement("text/plain")
+        accept.assertTextEquals("text/plain")
         ui.activityRule.scenario.recreate()
-        waitFor("text/plain")
+        // The restored scroll position can put the edited header outside
+        // the lazy viewport while the sample is loading again.
+        waitFor("快速改包")
+        ui.waitUntil(8000) { ui.onAllNodes(hasScrollToIndexAction()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("头部 accept"))
         accept.assertTextEquals("text/plain")
         tap("离线试跑")
         waitFor("试跑结果")

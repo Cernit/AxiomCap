@@ -21,13 +21,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-@RunWith(AndroidJUnit4::class)
-class ObserverTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
-
+internal object ObserverFixture {
     // Golden binary messages serialized with upstream v2.12.0 LogEntry.
     // Heartbeat, GET /observed?page=1, then 200 "pong" 54 ms later.
-    private fun publish(server: ServerSocket, disconnected: CountDownLatch, sensitiveSample: Boolean = false) {
+    fun publish(server: ServerSocket, disconnected: CountDownLatch, sensitiveSample: Boolean = false) {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
         val frames = assets.open("ecapture-v2.frames").bufferedReader().use { it.readLines() }
         thread(isDaemon = true) {
@@ -63,6 +60,11 @@ class ObserverTest {
             }
         }
     }
+}
+
+@RunWith(AndroidJUnit4::class)
+class ObserverTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
     @Test
     fun managedModeSupportsAllAppsAndKeepsManualPort() {
@@ -146,6 +148,7 @@ class ObserverTest {
             ui.onNodeWithText("改用手动订阅").assertDoesNotExist()
             ui.onNodeWithText("连接信息").assertDoesNotExist()
             ui.onNodeWithText("确认选择").assertIsDisplayed().performClick()
+            ui.waitUntil(5000) { !app.workspace.saving }
             ui.runOnIdle {
                 assertEquals(managed.copy(apps = CaptureApps.forTarget(ordinary)), app.setup)
                 assertEquals(ordinary, app.config("debug").str("Target"))
@@ -159,6 +162,7 @@ class ObserverTest {
             ui.onNode(hasText("全部应用") and isSelectable()).performClick()
             ui.onNodeWithText("改用手动订阅").assertDoesNotExist()
             ui.onNodeWithText("确认选择").performClick()
+            ui.waitUntil(5000) { !app.workspace.saving }
             ui.runOnIdle {
                 assertEquals(managed, app.setup)
                 assertTrue(app.config("debug").optBoolean("AutoObserver"))
@@ -256,7 +260,7 @@ class ObserverTest {
         var session = ""
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             try {
-                publish(server, disconnected, sensitiveSample = true)
+                ObserverFixture.publish(server, disconnected, sensitiveSample = true)
                 pkg.call("install", "Data" to raw.pluginData())
                 pkg.call("enable")
                 ui.runOnIdle {
@@ -380,7 +384,7 @@ class ObserverTest {
         var session = ""
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             try {
-                publish(server, disconnected)
+                ObserverFixture.publish(server, disconnected)
                 ui.runOnIdle {
                     app.stop()
                     app.session = ""

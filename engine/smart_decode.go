@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -14,14 +15,23 @@ type decodingStep struct {
 	Data  []byte
 }
 
-// Detection is only used when explicitly requested in the local decoder.
+const smartStepLimit = 6
+
+// Detection is only used when explicitly requested in the decoder.
 // Never run a plugin, touch a record or change the input in place.
 func smartDecode(input []byte, maxSteps int) ([]decodingStep, error) {
+	return smartDecodeContext(context.Background(), input, maxSteps)
+}
+
+func smartDecodeContext(ctx context.Context, input []byte, maxSteps int) ([]decodingStep, error) {
 	if len(input) > decodedLimit {
 		return nil, errors.New("输入超过 256 KiB")
 	}
 	var steps []decodingStep
-	for len(steps) < min(maxSteps, 6) && len(input) > 0 {
+	for len(steps) < min(maxSteps, smartStepLimit) && len(input) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		codec, next := guessDecode(input)
 		if codec == "" || bytes.Equal(input, next) {
 			break

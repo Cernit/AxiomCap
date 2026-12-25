@@ -1,0 +1,310 @@
+package main
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"time"
+
+	"dev.axiomcap/engine/internal/query"
+)
+
+// Limit bounds each list of examples. It never bounds the population.
+// References in the result share the instanceId and sessionId envelope.
+type analysisQuery struct {
+	recordsQuery
+	Version string     `json:"version,omitempty"`
+	Ref     *recordRef `json:"ref,omitempty"`
+}
+
+type analysisPage struct {
+	recordCoverage
+	InstanceID string          `json:"instanceId"`
+	SessionID  string          `json:"sessionId"`
+	Report     *analysisReport `json:"report,omitempty"`
+}
+
+type analysisReport struct {
+	HTTP      int                `json:"http"`
+	Failures  int                `json:"failures"`
+	Messages  *int               `json:"messages,omitempty"`
+	Findings  int                `json:"findings"`
+	Start     int64              `json:"startMs"`
+	Span      int64              `json:"spanMs"`
+	Latency   query.Latency      `json:"latency"`
+	Ranked    []query.Ranked     `json:"ranked"`
+	Diagnosis query.Diagnosis    `json:"diagnosis"`
+	Sites     *query.SiteSummary `json:"sites,omitempty"`
+	Relations *query.Relations   `json:"relations,omitempty"`
+}
+
+type analysisProgress struct {
+	recordCoverage
+	samples []*query.Sample
+	links   []*query.Link
+}
+
+func (c readClient) analyzeRecords(ctx context.Context, q analysisQuery) (analysisPage, error) {
+	if err := ctx.Err(); err != nil {
+		return analysisPage{}, err
+	}
+	if !c.visible(q.SessionID) {
+		return analysisPage{}, errReadMissing
+	}
+	if !q.valid() || q.Limit > 20 {
+		return analysisPage{}, errReadInvalid
+	}
+	if q.Limit == 0 {
+		q.Limit = 10
+	}
+	if q.Ref != nil {
+		if q.Ref.InstanceID != c.e.reads.instance || q.Ref.SessionID != q.SessionID || q.Ref.RecordID == "" {
+			return analysisPage{}, errReadMissing
+		}
+		if !c.permits("targets") {
+			return analysisPage{}, errReadForbidden
+		}
+	}
+	plan, err := c.compileFilter(q.Filter)
+	if err != nil {
+		return analysisPage{}, err
+	}
+	plan.needsOrigin = plan.needsOrigin || c.permits("targets")
+	if err := c.e.reads.acquire(ctx); err != nil {
+		return analysisPage{}, err
+	}
+	defer c.e.reads.release()
+	switch q.Source {
+	case workingSet:
+		if q.Cursor != "" {
+			return analysisPage{}, errReadCursor
+		}
+		view := c.workingRows(q.SessionID, plan.searches())
+		defer c.e.reads.releaseRows(view.rows)
+		if q.Version != "" && q.Version != view.version {
+			return analysisPage{}, errReadRevision
+		}
+		p := analysisProgress{recordCoverage: recordCoverage{
+			pageInfo: pageInfo{Version: view.version, Total: len(view.rows)}, Source: workingSet, Evicted: view.evicted,
+			Incomplete: view.evicted != nil && *view.evicted > 0, ScanComplete: true,
+		}}
+		for i := range view.rows {
+			if err := ctx.Err(); err != nil {
+				return analysisPage{}, err
+			}
+			var search func(*query.TextQuery) bool
+			if plan.searches() {
+				search = func(t *query.TextQuery) bool { return plan.find(view.exchanges[i], t) }
+			}
+			p.add(&view.rows[i], plan, search, c.permits("targets"), q.Ref != nil)
+		}
+		return c.report(ctx, q, p, plan.searches())
+	case closedHistory:
+		return c.historyAnalysis(ctx, q, plan)
+	default:
+		return analysisPage{}, errReadScope
+	}
+}
+
+func (p *analysisProgress) add(row *query.Row, plan recordPlan, search func(*query.TextQuery) bool, targets, links bool) {
+	p.Scanned++
+	outcome := row.Outcome()
+	if !outcome.Known {
+		p.UnknownFailures++
+	}
+	if row.Partial {
+		p.PartialRecords++
+	}
+	// Relationships span this session, even when the list selected only failures.
+	if links {
+		p.links = append(p.links, row.Link())
+	}
+	if plan.Match(row, outcome, search) {
+		p.samples = append(p.samples, row.AnonymousSample(targets))
+		p.Matched++
+	}
+}
+
+func (c readClient) report(ctx context.Context, q analysisQuery, p analysisProgress, search bool) (analysisPage, error) {
+	p.Incomplete = p.Incomplete || p.Unreadable > 0 || p.UnknownFailures > 0 || search && p.PartialRecords > 0
+	page := analysisPage{p.recordCoverage, c.e.reads.instance, q.SessionID, nil}
+	if p.Scanned < p.Total {
+		return page, nil
+	}
+	rows := query.OrderSamples(p.samples, q.Filter)
+	if err := ctx.Err(); err != nil {
+		return analysisPage{}, err
+	}
+	overview := query.Summarize(rows, false, false, q.Limit)
+	out := &analysisReport{HTTP: overview.HTTP, Failures: overview.Failures, Findings: overview.Findings,
+		Start: overview.Start, Span: overview.Span, Latency: overview.Latency, Ranked: overview.Ranked, Diagnosis: query.Diagnose(rows, q.Limit)}
+	if c.permits("messages") {
+		out.Messages = &overview.Messages
+	}
+	if c.permits("targets") {
+		sites, err := query.GroupSites(ctx, rows, q.Limit)
+		if err != nil {
+			return analysisPage{}, err
+		}
+		out.Sites = &sites
+	} else {
+		delete(out.Diagnosis, "unknownApp")
+	}
+	if q.Ref != nil {
+		links, ok := query.Related(p.links, q.Ref.RecordID, q.Limit, true)
+		if !ok {
+			return analysisPage{}, errReadMissing
+		}
+		out.Relations = &links
+	}
+	page.Report = out
+	return page, ctx.Err()
+}
+
+// Only unfinished archive scans survive a request. Keep at most three,
+// jointly capped at maxFrames source positions, with no open files, raw
+// targets, query text, bodies or references back into an Exchange.
+type analysisScan struct {
+	mu                sync.Mutex
+	key, token, grant string
+	total             int
+	expires           time.Time
+	timer             *time.Timer
+	analysisProgress
+}
+
+func (s *readState) resumeAnalysis(key, token, grant string) (*analysisScan, error) {
+	if token == "" {
+		return &analysisScan{key: key, grant: grant}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, scan := range s.analyses {
+		if scan.key == key && scan.token == token && time.Now().Before(scan.expires) {
+			return scan, nil
+		}
+	}
+	return nil, errReadCursor
+}
+
+func (s *readState) dropAnalysisToken(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.analyses = slices.DeleteFunc(s.analyses, func(scan *analysisScan) bool { return scan.token == token })
+}
+
+func (s *readState) dropAnalyses(grant string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.extensions = slices.DeleteFunc(s.extensions, func(scan *extensionScan) bool {
+		if scan.grant != grant {
+			return false
+		}
+		scan.timer.Stop()
+		return true
+	})
+	s.analyses = slices.DeleteFunc(s.analyses, func(scan *analysisScan) bool {
+		if scan.grant != grant {
+			return false
+		}
+		scan.timer.Stop()
+		return true
+	})
+}
+
+func (s *readState) saveAnalysis(scan *analysisScan, progress analysisProgress) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.analyses = slices.DeleteFunc(s.analyses, func(other *analysisScan) bool { return scan == other })
+	if scan.timer != nil {
+		scan.timer.Stop()
+	}
+	scan.token = ""
+	if progress.Scanned == progress.Total {
+		return ""
+	}
+	scan.analysisProgress = progress
+	scan.total = progress.Total
+	scan.token = uid()
+	scan.expires = time.Now().Add(cursorTTL)
+	token := scan.token
+	scan.timer = time.AfterFunc(cursorTTL, func() { s.dropAnalysisToken(token) })
+	total := scan.total
+	for _, entry := range s.analyses {
+		total += entry.total
+	}
+	for len(s.analyses) >= 3 || total > maxFrames {
+		oldest := s.analyses[0]
+		oldest.timer.Stop()
+		total -= oldest.total
+		s.analyses = slices.Delete(s.analyses, 0, 1)
+	}
+	s.analyses = append(s.analyses, scan)
+	return token
+}
+
+func (c readClient) historyAnalysis(ctx context.Context, q analysisQuery, plan recordPlan) (analysisPage, error) {
+	r, err := c.openRecording(ctx, q.SessionID)
+	if err != nil {
+		return analysisPage{}, err
+	}
+	defer r.f.Close()
+	if q.Version != "" && q.Version != r.version {
+		return analysisPage{}, errReadRevision
+	}
+	key := readDigest("analysis", c.pageKey(q.recordsQuery, r.version), c.queryFields, q.Version, q.Ref)
+	state := &c.e.reads
+	scan, err := state.resumeAnalysis(key, q.Cursor, c.grant)
+	if err != nil {
+		return analysisPage{}, err
+	}
+	if !scan.mu.TryLock() {
+		return analysisPage{}, errReadBusy
+	}
+	defer scan.mu.Unlock()
+	if scan.token != q.Cursor {
+		return analysisPage{}, errReadCursor
+	}
+	p := scan.analysisProgress
+	if q.Cursor == "" {
+		p.recordCoverage = r.coverage()
+	}
+	left := historyReadBytes
+	for n := 0; n < historyReadRows && p.Scanned < p.Total; n++ {
+		if err := ctx.Err(); err != nil {
+			return analysisPage{}, err
+		}
+		h, err := readFrame(r.f, r.index.order[p.Scanned])
+		if err == nil && h.payload > left {
+			break
+		}
+		var row recordFacts
+		var search func(*query.TextQuery) bool
+		if err == nil {
+			left -= h.payload
+			row, search, err = r.candidate(h, q.SessionID, plan, false)
+		}
+		if err != nil {
+			p.Scanned++
+			p.Unreadable++
+			continue
+		}
+		p.add((*query.Row)(&row), plan, search, c.permits("targets"), q.Ref != nil)
+	}
+	p.ScanComplete = p.Scanned == p.Total && !r.index.partial && p.Unreadable == 0
+	page, err := c.report(ctx, q, p, plan.searches())
+	if err != nil {
+		return analysisPage{}, err
+	}
+	if err := r.check(ctx); err != nil {
+		return analysisPage{}, err
+	}
+	page.Next = state.saveAnalysis(scan, p)
+	if err := ctx.Err(); err != nil {
+		if page.Next != "" {
+			state.dropAnalysisToken(page.Next)
+		}
+		return analysisPage{}, err
+	}
+	return page, nil
+}

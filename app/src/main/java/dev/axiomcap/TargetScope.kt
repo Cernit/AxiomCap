@@ -124,13 +124,13 @@ internal data class TargetScope(val rules: List<ScopeRule> = emptyList()) {
     }
 
     fun updated(index: Int, rule: ScopeRule): TargetScope {
-        require(index >= 0 || rules.size < 64) { "最多保存 64 条范围规则" }
-        require(rules.withIndex().none { (i, other) ->
-            i != index && other.target == rule.target && other.subdomains == rule.subdomains &&
-                other.exact == rule.exact && other.excluded == rule.excluded
-        }) { "已有相同规则，请在目标范围中编辑" }
         val next = rules.toMutableList()
         if (index < 0) next.add(rule) else next[index] = rule
+        // Switching an existing rule on or off cannot change its identity.
+        // Keep legacy rules editable even if the new parser rejects a name.
+        if (index < 0 || rule.copy(enabled = rules[index].enabled) != rules[index]) {
+            Bridge.invoke("query_scope", "Read" to json("rules" to org.json.JSONArray(next.map { it.condition() })))
+        }
         return TargetScope(next)
     }
 }
@@ -144,6 +144,7 @@ internal fun ScopeEditor(
     path: String = "",
 ) {
     val settings = app.analysisSettings
+    val revision = remember { settings.revision }
     val current = settings.scope.rules.getOrNull(index)
     var address by remember { mutableStateOf(current?.address ?: initial) }
     var excluded by remember { mutableStateOf(current?.excluded == true) }
@@ -154,17 +155,17 @@ internal fun ScopeEditor(
         runCatching { ScopeRule(address.trim(), excluded, children, exact, current?.enabled ?: true) }
     }
     val next = remember(rule, settings.scope) { rule.mapCatching { settings.scope.updated(index, it) } }
-    val count = remember(rule, app.viewedRows) {
-        rule.getOrNull()?.let { r ->
-            app.viewedRows.count(TargetScope(listOf(r.copy(excluded = false, enabled = true))).matcher())
+    val count = remember(next, app.viewedRows) {
+        rule.getOrNull()?.takeIf { next.isSuccess }?.let { r ->
+            val preview = TargetScope(listOf(r.copy(excluded = false, enabled = true)))
+            app.selectRows(app.viewedRows, RecordFilter(inScope = true), scope = preview).size
         }
     }
     Sheet(
         if (current == null) "添加范围规则" else "编辑范围规则", close,
         footer = {
             Footer("保存规则", "取消", close, next.isSuccess) {
-                settings.setTarget(next.getOrThrow())
-                close()
+                if (settings.setTarget(next.getOrThrow(), revision)) close()
             }
         },
     ) {
@@ -189,8 +190,7 @@ internal fun ScopeEditor(
         if (current != null) Box(Modifier.gutter()) { Link("删除规则", Danger) { remove = true } }
     }
     if (remove) Confirm("删除范围规则", "其他会话中的范围筛选也会随之变化。", "删除", { remove = false }) {
-        settings.setTarget(TargetScope(settings.scope.rules.filterIndexed { i, _ -> i != index }))
-        close()
+        if (settings.setTarget(TargetScope(settings.scope.rules.filterIndexed { i, _ -> i != index }), revision)) close()
     }
 }
 
@@ -200,7 +200,7 @@ internal fun TargetScopePage(app: CapApp, close: () -> Unit, use: () -> Unit) {
     val scope = settings.scope
     var edit by remember { mutableStateOf<Int?>(null) }
     val rows = app.viewedRows
-    val count = remember(rows, scope) { rows.count(scope.matcher()) }
+    val count = remember(rows, scope) { app.selectRows(rows, RecordFilter(inScope = true), scope = scope).size }
     Page(
         "目标范围", close,
         action = { Link("添加", Active, Glyph.Plus) { edit = -1 } },

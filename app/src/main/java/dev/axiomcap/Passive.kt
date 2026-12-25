@@ -26,14 +26,26 @@ private fun Json.tint() = when (str("severity")) {
     else -> Muted
 }
 
-private class CheckSummary(rows: List<Json>) {
-    val checked = rows.count { it.str("Scan") == "done" }
-    val pending = rows.count { it.str("Scan") == "pending" }
-    val incomplete = rows.count { it.str("Scan") in incompleteStates }
-    val flagged = rows.filter { it.has("Findings") }
-    val high = flagged.count { it.optJSONArray("Findings")?.optJSONObject(0)?.str("severity") == "high" }
-    val limited = rows.count { it.has("Scan") && it.optBoolean("Partial") }
-    val skipped = rows.count { it.str("Scan") == "skipped" }
+internal class CheckSummary(rows: List<Json>, report: Json? = null) {
+    val checked = report?.getInt("checked") ?: rows.count { it.str("Scan") == "done" }
+    val pending = report?.getInt("pending") ?: rows.count { it.str("Scan") == "pending" }
+    val incomplete = report?.getInt("incomplete") ?: rows.count { it.str("Scan") in incompleteStates }
+    val unscanned = report?.getInt("unscanned") ?: rows.count { it.str("Scan").isEmpty() }
+    val failed = report?.getInt("failed") ?: rows.count { it.str("Scan") == "failed" }
+    val flagged = report?.getInt("flagged") ?: rows.count { it.findings().isNotEmpty() }
+    val high = report?.getInt("high") ?: rows.count { row -> row.findings().any { it.str("severity") == "high" } }
+    val limited = report?.getInt("limited") ?: rows.count { it.has("Scan") && it.optBoolean("Partial") }
+    val skipped = report?.getInt("skipped") ?: rows.count { it.str("Scan") == "skipped" }
+    val groups by lazy {
+        if (report == null) groupedFindings(rows) else {
+            val byId = rows.associateBy { it.str("ID") }
+            report.optJSONArray("items")?.objects().orEmpty().map { entry ->
+                FindingGroup(entry.getJSONObject("issue"), entry.str("host")).also { group ->
+                    entry.getJSONArray("ids").pluginStrings().mapTo(group.records) { byId.getValue(it) }
+                }
+            }
+        }
+    }
     companion object {
         val incompleteStates = setOf("failed", "skipped", "cancelled", "partial")
     }
@@ -41,19 +53,19 @@ private class CheckSummary(rows: List<Json>) {
 
 @Composable
 internal fun PassiveStatus(app: CapApp, rows: List<Json>, open: () -> Unit) {
-    val stats = remember(rows) { CheckSummary(rows) }
+    val stats = remember(rows) { CheckSummary(rows, app.analysis(rows).checks(summaryOnly = true)) }
     if (stats.checked + stats.incomplete + stats.pending == 0 &&
         !(app.debug && app.viewedSession == app.session && app.plugins.enabled.any { "passive" in it.pkg.kinds })) return
     val color = when {
         stats.high > 0 -> Danger
-        stats.incomplete > 0 || stats.flagged.isNotEmpty() -> Gold
+        stats.incomplete > 0 || stats.flagged > 0 -> Gold
         else -> Muted
     }
     HLine(Modifier.fillMaxWidth().background(Base).clickable(onClick = open).gutter().heightIn(min = 40.dp), 8) {
         IconLine(Glyph.ShieldCheck, color, 16)
         Label("被动检查", size = 13, color = Body, bold = true)
         Label(buildList {
-            if (stats.flagged.isNotEmpty()) add("${stats.flagged.size} 条有发现")
+            if (stats.flagged > 0) add("${stats.flagged} 条有发现")
             else add("已检查 ${stats.checked} 条")
             if (stats.high > 0) add("高 ${stats.high}")
             if (stats.pending > 0) add("待查 ${stats.pending}")
@@ -122,7 +134,7 @@ internal fun RecordFindings(x: Json, archived: Boolean = false, inspect: (Int) -
     }
 }
 
-private class FindingGroup(val issue: Json, val host: String) {
+internal class FindingGroup(val issue: Json, val host: String) {
     val records = mutableListOf<Json>()
     fun key() = listOf(issue.str("plugin"), issue.str("version"), issue.str("id"), host).joinToString("/")
 }
@@ -142,8 +154,8 @@ internal fun ChecksOverview(nav: WorkspaceNavigator, rows: List<Json>) {
     val app = nav.app
     val plugins = app.plugins.items.filter { "passive" in it.pkg.kinds }
     val enabled = plugins.filter { it.enabled }
-    val stats = remember(rows) { CheckSummary(rows) }
-    val groups = remember(stats) { groupedFindings(stats.flagged) }
+    val stats = remember(rows) { CheckSummary(rows, app.analysis(rows).checks()) }
+    val groups = stats.groups
     val session = app.viewedSession
     val live = app.debug && app.session == session
     var confirm by remember { mutableStateOf(false) }
@@ -173,8 +185,8 @@ internal fun ChecksOverview(nav: WorkspaceNavigator, rows: List<Json>) {
                 enabled.isEmpty() && groups.isEmpty() -> Empty(Glyph.ShieldCheck, "检查插件未开启", "启用后可在这里查看发现和对应的原始记录。") {
                     Act(if (plugins.isEmpty()) "选择检查插件" else "前往启用插件", icon = Glyph.Puzzle, click = ::configure)
                 }
-                stats.checked > 0 && groups.isEmpty() -> Notice("已检查 ${stats.checked} 条，目前未发现提示项。", Tone.GREEN, Glyph.ShieldCheck)
-                stats.checked == 0 && stats.pending == 0 && groups.isEmpty() -> Note(
+                stats.checked > 0 && groups.isEmpty() && stats.incomplete == 0 && stats.pending == 0 -> Notice("已检查 ${stats.checked} 条，目前未发现提示项。", Tone.GREEN, Glyph.ShieldCheck)
+                stats.checked == 0 && stats.pending == 0 && stats.incomplete == 0 && groups.isEmpty() -> Note(
                     if (live) "等待可检查的 HTTP 请求。" else "这份会话尚未检查。原始内容只在本机用于检查。"
                 )
             }
@@ -182,7 +194,7 @@ internal fun ChecksOverview(nav: WorkspaceNavigator, rows: List<Json>) {
                 Gap(10)
                 Act("检查已加载的记录", Modifier.fillMaxWidth().gutter(), Style.Alt, icon = Glyph.Scan) { confirm = true }
             }
-            InfoRow("检查详情", "已检查 ${stats.checked} 条 · ${stats.flagged.size} 条有发现", icon = Glyph.ShieldCheck) { nav.push(WorkspacePage.CHECKS) }
+            InfoRow("检查详情", "已检查 ${stats.checked} 条 · ${stats.flagged} 条有发现", icon = Glyph.ShieldCheck) { nav.push(WorkspacePage.CHECKS) }
             Section("抓包状态")
             GroupCard {
                 Setting("抓包诊断", Glyph.Stethoscope, "握手、透传与截断") { nav.push(WorkspacePage.DIAGNOSIS) }
@@ -201,14 +213,14 @@ internal fun PassivePage(app: CapApp, close: () -> Unit, initial: String = "") {
     val plugins = app.plugins.items.filter { "passive" in it.pkg.kinds }
     val enabled = plugins.filter { it.enabled }
     val active = app.debug && session == app.session
-    val stats = remember(rows) { CheckSummary(rows) }
+    val stats = remember(rows) { CheckSummary(rows, app.analysis(rows).checks()) }
     val disk = app.storedStatus(session)
     var archived by rememberSaveable(session) { mutableStateOf(false) }
     if (archived && disk != null) {
         RecordingRows(app, session, "issues") { archived = false }
         return
     }
-    val groups = remember(stats) { groupedFindings(stats.flagged) }
+    val groups = stats.groups
     var configure by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(initial) }
@@ -248,7 +260,9 @@ internal fun PassivePage(app: CapApp, close: () -> Unit, initial: String = "") {
         val shown = groups.filter { severity.isEmpty() || it.issue.str("severity") == severity }
         LazyColumn {
             if (session.isNotEmpty()) item {
-                Metrics("已检查" to stats.checked.toString(), "有发现的请求" to stats.flagged.size.toString(), "含高风险" to stats.high.toString())
+                Metrics("已检查" to stats.checked.toString(), "有发现的请求" to stats.flagged.toString(), "含高风险" to stats.high.toString())
+                if (stats.unscanned > 0) Note("${stats.unscanned} 条未检查。")
+                if (stats.failed > 0) Note("${stats.failed} 条检查失败。", true)
                 if (stats.incomplete > 0) Note("${stats.incomplete} 条未完整检查，其中队列满跳过 ${stats.skipped} 条。请核对插件运行记录。", true)
                 if (stats.limited > 0) Note("${stats.limited} 条内容不完整，插件只能检查可读部分。")
                 if (stats.pending > 0) Note("还有 ${stats.pending} 条正在检查…")

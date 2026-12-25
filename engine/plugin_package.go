@@ -324,59 +324,6 @@ func strictJSON(data []byte, target any) error {
 // A byte limit alone does not bound the allocation for a decoded array of
 // large structs filled with empty objects. Larger session files also bound
 // each container and the total number of values before typed decoding.
-func checkJSON(data []byte, maxItems int) error {
-	if !utf8.Valid(data) {
-		return errors.New("请使用 UTF-8 编码")
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	values := 0
-	var scan func(int) error
-	scan = func(depth int) error {
-		values++
-		if maxItems > 0 && values > 512<<10 {
-			return errors.New("JSON 字段过多")
-		}
-		if depth > 32 {
-			return errors.New("JSON 层级过深")
-		}
-		token, err := d.Token()
-		if err != nil {
-			return err
-		}
-		if token == json.Delim('{') || token == json.Delim('[') {
-			keys := map[string]bool{}
-			for i := 0; d.More(); i++ {
-				if maxItems > 0 && i >= maxItems {
-					return errors.New("JSON 列表或对象过大")
-				}
-				if token == json.Delim('{') {
-					k, err := d.Token()
-					if err != nil {
-						return err
-					}
-					key, ok := k.(string)
-					if !ok || keys[key] {
-						return errors.New("JSON 键无效或重复")
-					}
-					keys[key] = true
-				}
-				if err := scan(depth + 1); err != nil {
-					return err
-				}
-			}
-			_, err = d.Token()
-		}
-		return err
-	}
-	if err := scan(0); err != nil {
-		return err
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return errors.New("多余的 JSON 内容")
-	}
-	return nil
-}
-
 // Never extract an archive to disk. Both compressed and actual expanded
 // bytes are bounded, including entries with false sizes or duplicate names.
 func parsePlugin(data []byte) (*pluginPackage, error) {

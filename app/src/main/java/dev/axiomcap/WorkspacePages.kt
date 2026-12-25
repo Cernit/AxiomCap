@@ -43,6 +43,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
                         }
                     }
                 }
+                if (app.remote.state.port != 0) RemoteIndicator(nav)
                 if (app.pending.isNotEmpty() &&
                     (app.tab != WorkspaceTab.RULES || app.ruleTab != RuleTab.BREAKPOINTS)
                 ) PendingLink(app)
@@ -79,6 +80,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.TIMELINE -> TimelinePage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.COMPARE -> RecordComparer(app, null, close = nav::back)
             WorkspacePage.DRAFTS -> ReplayDraftPage(app, nav::back)
+            WorkspacePage.REMOTE -> RemotePage(app, nav::back)
             WorkspacePage.DECODER -> DecoderPage(null, nav::back)
             else -> Unit
         }
@@ -128,7 +130,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         WorkspacePage.EXPORT -> {
             val session = app.viewedSession
             val all = nav.archive || !nav.history && app.tab == WorkspaceTab.ANALYSIS
-            RecordExportSheet(app, session, if (all) app.viewedRows else app.filteredRows, close)
+            RecordExportSheet(app, session, if (all) app.viewedRows else app.filteredRows, currentList = true, close = close)
         }
         WorkspacePage.SESSION -> CaptureSessionSheet(app, close)
         WorkspacePage.MARKS -> TimePicker(app, close)
@@ -150,7 +152,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
             if (!app.busy && app.debug) {
                 nav.navigate(WorkspaceTab.CAPTURE)
                 leaving = true
-                app.stopCapture()
+                app.stopCapture(confirmed = true)
             }
         }
         else -> Unit

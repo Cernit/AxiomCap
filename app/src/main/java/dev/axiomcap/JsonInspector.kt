@@ -10,26 +10,6 @@ import androidx.compose.ui.unit.dp
 
 internal data class InspectedJson(val fields: List<JsonLeaf> = emptyList(), val notice: String = "")
 
-// Only claim a structured view for a complete document. Some applications
-// serve JSON as text/plain or without a Content-Type, so inspect the prefix too.
-internal fun Json.inspectJson(): InspectedJson? {
-    val declared = type().contains("json", ignoreCase = true)
-    if (!declared && (str("Body").isEmpty() || type().trim().equals(FORM_TYPE, true))) return null
-    val view = if (encoded()) bodyPreview() else null
-    val issue = view?.str("Notice").orEmpty()
-    if (issue.isNotEmpty()) return if (declared) InspectedJson(notice = issue) else null
-    val data = if (view != null && !view.isNull("Body")) view.body() else body()
-    val text = data.text()?.removePrefix("\uFEFF")
-    if (!declared && text?.firstOrNull { !it.isWhitespace() } !in listOf('{', '[')) return null
-    if (optBoolean("Partial")) return InspectedJson(notice = "正文不完整，请查看已采集的原文。")
-    if (data.isEmpty()) return if (optLong("Size") > 0) InspectedJson(notice = "没有保留 JSON 正文。") else null
-    if (text == null) return InspectedJson(notice = "无法按 UTF-8 读取 JSON，请查看原始字节。")
-    val fields = jsonLeaves(text) ?: return InspectedJson(
-        notice = "无法展开为完整的 JSON 对象或数组。最多支持 $JSON_FIELD_LIMIT 个字段、64 层嵌套，路径总长也有限制。",
-    )
-    return InspectedJson(fields)
-}
-
 private val JsonLeaf.kind: String get() = when (type) {
     JsonToken.STRING -> "字符串"
     JsonToken.NUMBER -> "数字"

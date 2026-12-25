@@ -32,10 +32,11 @@ type searchHit struct {
 }
 
 type searchResult struct {
-	Matches   []searchHit
-	Unmatched []string
-	Count     int
-	Partial   int
+	TagFailures int `json:",omitempty"`
+	Matches     []searchHit
+	Unmatched   []string
+	Count       int
+	Partial     int
 }
 
 func (o searchOptions) compile() (*regexp.Regexp, error) {
@@ -88,19 +89,23 @@ func (e *Engine) search(session string, o searchOptions) (searchResult, error) {
 		}
 	}
 	e.mu.Unlock()
-	out := searchResult{Matches: []searchHit{}, Count: len(rows)}
+	out := searchResult{Matches: []searchHit{}}
 	for _, x := range rows {
-		if x.Partial {
-			out.Partial++
-		}
-		if hit := findInExchange(x, o.Scope, pattern, o.Tags[x.ID]); hit != nil {
-			out.Matches = append(out.Matches, *hit)
-		} else {
-			// Negative search must exclude rows that arrived after this snapshot.
-			out.Unmatched = append(out.Unmatched, x.ID)
-		}
+		out.add(x, o.Scope, pattern, o.Tags[x.ID], true)
 	}
 	return out, nil
+}
+
+func (out *searchResult) add(x Exchange, scope string, pattern *regexp.Regexp, tags []string, definite bool) {
+	out.Count++
+	if x.Partial {
+		out.Partial++
+	}
+	if hit := findInExchange(x, scope, pattern, tags); hit != nil {
+		out.Matches = append(out.Matches, *hit)
+	} else if definite {
+		out.Unmatched = append(out.Unmatched, x.ID)
+	}
 }
 
 func excerpt(id, area string, tab int, text string, loc []int) *searchHit {

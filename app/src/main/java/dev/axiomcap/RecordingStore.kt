@@ -70,6 +70,7 @@ internal data class Saved(
 // storage permissions are needed. Explicit exports use the system picker.
 internal class RecordingStore(private val context: Context) {
     val root = File(context.noBackupFilesDir, "captures").path
+    val core = CoreReader(this)
 
     fun config(options: RecordingOptions): Json =
         json("Dir" to root, "BudgetMiB" to options.budgetMiB, "BodyKiB" to options.bodyKiB)

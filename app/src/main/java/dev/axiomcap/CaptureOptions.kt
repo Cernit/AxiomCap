@@ -127,12 +127,12 @@ private fun LimitChoices(options: List<Int>, selected: Int, label: (Int) -> Stri
 @Composable
 private fun RecordingSettings(app: CapApp, close: () -> Unit) {
     val initial = app.recordingOptions
+    val revision = rememberSaveable { app.workspace.saved.revision }
     var budget by rememberSaveable { mutableIntStateOf(initial.budgetMiB) }
     var body by rememberSaveable { mutableIntStateOf(initial.bodyKiB) }
     Sheet("记录存储", close, footer = {
-        Footer("应用", "取消", close, !app.busy) {
-            app.setRecordingLimits(RecordingOptions(budget, body))
-            close()
+        Footer("应用", "取消", close, !app.busy && !app.workspace.saving) {
+            app.setRecordingLimits(RecordingOptions(budget, body), revision, close)
         }
     }) {
         Note("抓包时自动保存到应用私有目录。停止后可在「历史」查看或删除。")

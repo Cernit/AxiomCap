@@ -14,8 +14,8 @@ val buildEngine =
         workingDir(rootProject.file("engine"))
         inputs.files(
             fileTree(workingDir) {
-                include("*.go", "*.js", "*.c", "root/tun.c", "*.h", "go.*", "build.sh")
-                exclude("*_test.go")
+                include("**/*.go", "remote_web/**", "**/*.js", "*.c", "root/tun.c", "*.h", "go.*", "build.sh")
+                exclude("**/*_test.go")
             }
         )
         inputs.property("abis", abis)
@@ -57,9 +57,14 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     sourceSets["main"].assets.directories.add(tunAssets.get().asFile.path)
     sourceSets["main"].assets.directories.add(zygiskAssets.get().asFile.path)
+    // The Go and instrumented Android tests share expectations, never ship them in the app.
+    sourceSets["androidTest"].assets.directories.add(rootProject.file("tools/fixtures/core").path)
     sourceSets["main"].jniLibs.directories.add(nativeDir.get().asFile.path)
 }
 

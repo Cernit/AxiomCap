@@ -31,14 +31,14 @@ func decodedVersion(major, minor int, scheme string) bool {
 		major == 2 && minor == 0 || major == 3 && minor == 0 && scheme == "https"
 }
 
-// importHTTP accepts one decoded HTTP exchange, never an active socket.
+// parseHTTP accepts one decoded HTTP exchange, never an active socket.
 // Its timestamp is the import time. No app identity or network endpoint is inferred.
-func (e *Engine) importHTTP(data []byte, scheme string, store ...string) (any, error) {
+func (e *Engine) parseHTTP(data []byte, scheme string) (Exchange, error) {
 	if len(data) == 0 || len(data) > 1<<20 {
-		return nil, fmt.Errorf("样本不能为空或超过 1 MiB")
+		return Exchange{}, fmt.Errorf("样本不能为空或超过 1 MiB")
 	}
 	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("请选择原始传输方式")
+		return Exchange{}, fmt.Errorf("请选择原始传输方式")
 	}
 	x := e.record(flow{Source: "离线明文", Protocol: "HTTP 片段"}, uid())
 	x.State = "仅供查看"
@@ -90,6 +90,16 @@ func (e *Engine) importHTTP(data []byte, scheme string, store ...string) (any, e
 		if x.CanReplay {
 			x.State = "已还原"
 		}
+	}
+	return x, nil
+}
+
+// Legacy in-process fixtures. The Android picker uses localImport so it
+// can bind the file, original scheme and eviction plan before publication.
+func (e *Engine) importHTTP(data []byte, scheme string, store ...string) (any, error) {
+	x, err := e.parseHTTP(data, scheme)
+	if err != nil {
+		return nil, err
 	}
 	var root string
 	if len(store) > 0 {

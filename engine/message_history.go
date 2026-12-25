@@ -47,20 +47,9 @@ func clipMessage(s string, limit int) string {
 }
 
 func (e *Engine) messageHistory(session string, q messageQuery) (messageResults, error) {
-	out := messageResults{Items: []messageSummary{}, Kinds: make(map[string][]string)}
-	if q.Protocol != "" && q.Protocol != "WebSocket" && q.Protocol != "MQTT" {
-		return out, errors.New("请选择消息协议")
-	}
-	if q.Direction != "" && q.Direction != "out" && q.Direction != "in" {
-		return out, errors.New("请选择消息方向")
-	}
-	var pattern *regexp.Regexp
-	if q.Search.Term != "" {
-		q.Search.Scope = "messages"
-		var err error
-		if pattern, err = q.Search.compile(); err != nil {
-			return out, err
-		}
+	feed, err := newMessageFeed(q)
+	if err != nil {
+		return messageResults{}, err
 	}
 	ids := make(map[string]bool, len(q.IDs))
 	for _, id := range q.IDs {
@@ -78,93 +67,154 @@ func (e *Engine) messageHistory(session string, q messageQuery) (messageResults,
 	}
 	e.mu.Unlock()
 
-	type location struct{ row, offset int }
-	var matches []location
-	kinds := map[[2]string]bool{}
-	addKind := func(protocol, kind string) {
-		key := [2]string{protocol, kind}
-		if !kinds[key] {
-			kinds[key] = true
-			out.Kinds[protocol] = append(out.Kinds[protocol], kind)
-		}
-	}
 	for i := range rows {
-		x := &rows[i]
-		protocol := ""
-		if x.Application == "WebSocket" {
-			protocol = "WebSocket"
-		} else if strings.HasPrefix(x.Protocol, "MQTT") {
-			protocol = "MQTT"
-		}
-		include := q.Protocol == "" || protocol == q.Protocol
-		if include {
-			out.Connections++
-			out.Total += x.MessageCount
-			out.Retained += len(x.Messages)
-		}
-		for j, m := range x.Messages {
-			addKind("", m.Kind)
-			addKind(protocol, m.Kind)
-			if !include || q.Kind != "" && m.Kind != q.Kind || q.Direction == "out" && !m.Outgoing || q.Direction == "in" && m.Outgoing {
-				continue
-			}
-			if pattern != nil && !(m.Topic != "" && pattern.MatchString(m.Topic)) {
-				if body := m.searchableBody(); len(body) == 0 || !pattern.Match(body) {
-					continue
-				}
-			}
-			matches = append(matches, location{i, j})
-		}
+		feed.add(i, &rows[i], true)
 	}
-	for _, list := range out.Kinds {
-		slices.Sort(list)
-	}
-	slices.SortStableFunc(matches, func(a, b location) int {
-		return cmp.Compare(rows[a.row].Messages[a.offset].At, rows[b.row].Messages[b.offset].At)
-	})
-	if !q.Oldest {
-		slices.Reverse(matches)
-	}
-	out.Count = len(matches)
+	feed.finish(q.Oldest)
+	out := feed.messageResults
 	out.Pages = (out.Count + messagePageSize - 1) / messagePageSize
 	out.Page = max(0, min(q.Page, out.Pages-1))
 	start := out.Page * messagePageSize
-	for _, pos := range matches[start:min(start+messagePageSize, out.Count)] {
-		x := &rows[pos.row]
-		m := x.Messages[pos.offset]
-		summary := messageSummary{
-			ID: x.ID, Index: x.MessageCount - len(x.Messages) + pos.offset + 1,
-			At: m.At, Size: m.Size, Kind: m.Kind, Outgoing: m.Outgoing,
-			Partial: m.Partial,
-		}
-		preview := func(s string, maxRunes int) string {
-			if pattern != nil {
-				if loc := pattern.FindStringIndex(s); loc != nil {
-					hit := excerpt("", "", 0, s, loc)
-					return hit.Before + hit.Match + hit.After
-				}
-			}
-			return clipMessage(s, maxRunes)
-		}
-		if m.Topic != "" {
-			summary.Topic = preview(m.Topic, 80)
-		}
-		body := m.searchableBody()
-		switch {
-		case len(body) > 0:
-			summary.Preview = preview(strings.TrimSpace(string(body)), 120)
-		case m.Encoding != "":
-			summary.Preview = "压缩数据 · " + m.Encoding
-		case len(m.Body) > 0:
-			summary.Preview = "二进制消息"
-		case m.Size > 0:
-			summary.Preview = "仅记录类型与长度"
-		default:
-			summary.Preview = "空消息"
-		}
-		out.Items = append(out.Items, summary)
+	for _, pos := range feed.matches[start:min(start+messagePageSize, out.Count)] {
+		out.Items = append(out.Items, summarizeMessage(&rows[pos.row], int(pos.offset), feed.pattern))
 	}
 	return out, nil
+}
+
+// Retain sortable positions only. Even an archive scan never pins a body
+// or a connection for the lifetime of a cursor.
+type messagePosition struct {
+	at          int64
+	row, offset int32
+}
+
+type messageFeed struct {
+	messageResults
+	pattern                   *regexp.Regexp
+	protocol, direction, kind string
+	kinds                     map[[2]string]bool
+	matches                   []messagePosition
+	partial, truncated        bool
+}
+
+func newMessageFeed(q messageQuery) (*messageFeed, error) {
+	if q.Protocol != "" && q.Protocol != "WebSocket" && q.Protocol != "MQTT" {
+		return nil, errors.New("请选择消息协议")
+	}
+	if q.Direction != "" && q.Direction != "out" && q.Direction != "in" {
+		return nil, errors.New("请选择消息方向")
+	}
+	f := &messageFeed{protocol: q.Protocol, direction: q.Direction, kind: q.Kind}
+	if q.Search.Term != "" {
+		q.Search.Scope = "messages"
+		pattern, err := q.Search.compile()
+		if err != nil {
+			return nil, err
+		}
+		f.pattern = pattern
+	}
+	f.Items = []messageSummary{}
+	f.Kinds = make(map[string][]string)
+	f.kinds = make(map[[2]string]bool)
+	return f, nil
+}
+
+func (f *messageFeed) addKind(protocol, kind string) {
+	key := [2]string{protocol, kind}
+	if !f.kinds[key] {
+		f.kinds[key] = true
+		f.Kinds[protocol] = append(f.Kinds[protocol], kind)
+	}
+}
+
+func streamProtocol(x *Exchange) string {
+	if x.Application == "WebSocket" {
+		return "WebSocket"
+	}
+	if strings.HasPrefix(x.Protocol, "MQTT") {
+		return "MQTT"
+	}
+	return ""
+}
+
+func (f *messageFeed) add(pos int, x *Exchange, choices bool) {
+	if x.MessageCount <= 0 {
+		return
+	}
+	protocol := streamProtocol(x)
+	include := f.protocol == "" || protocol == f.protocol
+	if include {
+		f.Connections++
+		f.Total += x.MessageCount
+		f.Retained += len(x.Messages)
+		f.partial = f.partial || x.MessageCount != len(x.Messages)
+	}
+	for j, m := range x.Messages {
+		if choices {
+			f.addKind("", m.Kind)
+			f.addKind(protocol, m.Kind)
+		}
+		if !include || f.kind != "" && m.Kind != f.kind || f.direction == "out" && !m.Outgoing || f.direction == "in" && m.Outgoing {
+			continue
+		}
+		f.partial = f.partial || m.Partial
+		if f.pattern != nil && !(m.Topic != "" && f.pattern.MatchString(m.Topic)) {
+			if body := m.searchableBody(); len(body) == 0 || !f.pattern.Match(body) {
+				continue
+			}
+		}
+		f.Count++
+		if len(f.matches) >= maxFrames {
+			f.truncated = true
+			continue
+		}
+		f.matches = append(f.matches, messagePosition{m.At, int32(pos), int32(j)})
+	}
+}
+
+func (f *messageFeed) finish(oldest bool) {
+	for _, list := range f.Kinds {
+		slices.Sort(list)
+	}
+	slices.SortStableFunc(f.matches, func(a, b messagePosition) int { return cmp.Compare(a.at, b.at) })
+	if !oldest {
+		slices.Reverse(f.matches)
+	}
+}
+
+func summarizeMessage(x *Exchange, offset int, pattern *regexp.Regexp) messageSummary {
+	m := x.Messages[offset]
+	summary := messageSummary{
+		ID: x.ID, Index: x.MessageCount - len(x.Messages) + offset + 1,
+		At: m.At, Size: m.Size, Kind: m.Kind, Outgoing: m.Outgoing,
+		Partial: m.Partial,
+	}
+	preview := func(s string, maxRunes int) string {
+		if pattern != nil {
+			if loc := pattern.FindStringIndex(s); loc != nil {
+				hit := excerpt("", "", 0, s, loc)
+				return hit.Before + hit.Match + hit.After
+			}
+		}
+		return clipMessage(s, maxRunes)
+	}
+	if m.Topic != "" {
+		summary.Topic = preview(m.Topic, 80)
+	}
+	body := m.searchableBody()
+	switch {
+	case len(body) > 0:
+		summary.Preview = preview(strings.TrimSpace(string(body)), 120)
+	case m.Encoding != "":
+		summary.Preview = "压缩数据 · " + m.Encoding
+	case len(m.Body) > 0:
+		summary.Preview = "二进制消息"
+	case m.Size > 0:
+		summary.Preview = "仅记录类型与长度"
+	default:
+		summary.Preview = "空消息"
+	}
+	return summary
 }
 
 func (m StreamMessage) searchableBody() []byte {

@@ -1,9 +1,9 @@
 package dev.axiomcap
 
 import android.app.Application
-import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import androidx.compose.runtime.*
 import androidx.core.content.edit
 import java.net.InetSocketAddress
@@ -49,6 +49,25 @@ fun Json.deep() =
         str("Action") in listOf("request", "response")
 
 object Bridge {
+    // Keep picker results in Android for the duration of one call only.
+    // The engine requests the descriptor after it verifies the entire file.
+    private val exports = ConcurrentHashMap<String, Uri>()
+
+    internal fun exportDocument(operation: String, uri: Uri, root: String, scope: String, request: Json): Json {
+        check(exports.putIfAbsent(operation, uri) == null) { "busy" }
+        return try {
+            invoke("sessionExport", "Path" to root, "Token" to operation, "Action" to scope, "Read" to request)
+        } finally {
+            exports.remove(operation)
+        }
+    }
+
+    @JvmStatic
+    private fun openExport(operation: String): Int {
+        val uri = exports[operation] ?: return -1
+        return app.contentResolver.openFileDescriptor(uri, "wt")?.detachFd() ?: -1
+    }
+
     lateinit var app: CapApp
 
     init {
@@ -77,6 +96,16 @@ object Bridge {
                 else app.packageManager.getPackagesForUid(uid)?.singleOrNull() ?: "UID $uid"
             }
             .getOrDefault("")
+    }
+
+    @JvmStatic
+    private fun controlReady() {
+        app.mainExecutor.execute { app.capture.takeRemote() }
+    }
+
+    @JvmStatic
+    private fun remoteClosed() {
+        app.mainExecutor.execute { app.tasks.launch { app.remote.refresh() } }
     }
 
     @JvmStatic
@@ -186,31 +215,30 @@ class CapApp : Application() {
         }
     }
 
-    private val scriptPrefs by lazy { getSharedPreferences("javascript", MODE_PRIVATE) }
-    internal var scripts by mutableStateOf<List<UserScript>>(emptyList())
-        private set
+    internal val scripts by derivedStateOf {
+        workspace.config("extensions").getJSONArray("scripts").objects().map(UserScript::from)
+    }
 
     internal val plugins = PluginManager(this)
     internal val protoLibrary = ProtoLibrary(this)
     internal val enabledScripts get() = scripts.filter { it.enabled }
-    private var savedOrder by mutableStateOf<RewriteOrder>(emptyMap())
+    private val savedOrder by derivedStateOf { workspace.config("extensions").getJSONObject("rewriteOrder").rewriteOrder() }
     internal val rewritePlan by derivedStateOf { RewritePlan(scripts, plugins.items, savedOrder) }
     internal val enabledExtensionCount get() = enabledScripts.size + plugins.enabled.size
     var mode by mutableStateOf("off")
-    private var captureBackend by mutableStateOf("vpn")
+    private val captureBackend get() = workspace.config("backend").getString("backend")
     internal val collector by lazy { CollectorPackage(this) }
     internal val unpin by lazy { UnpinManager(this) }
     private var autoObserver by mutableStateOf(true)
     private var observerPort by mutableIntStateOf(28257)
     internal var skippedEvents by mutableIntStateOf(0)
-    private var captureApps by mutableStateOf(CaptureApps.All)
-    internal var appGroups by mutableStateOf<List<AppGroup>>(emptyList())
-        private set
+    internal val workspace = WorkspaceSettings(this)
+    private val captureApps get() = workspace.saved.apps
+    internal val appGroups get() = workspace.saved.groups
 
-    internal fun saveAppGroups(groups: List<AppGroup>) {
-        AppGroup.save(prefs, groups)
-        appGroups = groups
-    }
+    internal fun saveAppGroups(groups: List<AppGroup>, expected: String = workspace.saved.revision, done: (() -> Unit)? = null) =
+        workspace.save(json("groups" to groups.groupsJson()), expected, done)
+
     private val certificateLock = Mutex()
     internal var certificate by mutableStateOf<CertificateStatus?>(null)
         private set
@@ -225,31 +253,25 @@ class CapApp : Application() {
                 autoObserver = autoObserver,
             )
 
+    internal val capture = CaptureCoordinator(this)
+    internal val remote = RemoteAccess(this)
     internal val recordings by lazy { RecordingStore(this) }
-    internal var recordingOptions by mutableStateOf(RecordingOptions())
-        private set
+    internal val recordingOptions get() = workspace.saved.limits
+    private var activeLimits = RecordingOptions()
 
-    internal fun setRecordingLimits(options: RecordingOptions) {
-        require(options.budgetMiB in RecordingOptions.budgets && options.bodyKiB in RecordingOptions.bodies)
-        recordingOptions = options
-        prefs.edit {
-            putInt("captureBudgetMiB", options.budgetMiB)
-            putInt("captureBodyKiB", options.bodyKiB)
-        }
-    }
+    internal fun setRecordingLimits(options: RecordingOptions, expected: String = workspace.saved.revision, done: (() -> Unit)? = null) =
+        workspace.save(json("recording" to options.limits()), expected, done)
 
     internal var recordingStatus by mutableStateOf<RecordingStatus?>(null)
 
-    internal var httpsPolicy by mutableStateOf(HttpsPolicy())
-        private set
+    internal val httpsPolicy by derivedStateOf {
+        val policy = workspace.config("https").getJSONObject("httpsPolicy")
+        HttpsPolicy(policy.getBoolean("Bypass"), policy.getJSONArray("Only").pluginStrings(), policy.getJSONArray("Exclude").pluginStrings())
+    }
 
-    internal fun updateHttpsPolicy(next: HttpsPolicy) {
+    internal fun updateHttpsPolicy(next: HttpsPolicy, expected: String = workspace.revision("https")) {
         check(!busy) { "正在切换抓包方式" }
-        val value = next.toJson()
-        Bridge.invoke("validateTLS", "Config" to json("TLS" to value))
-        httpsPolicy = next
-        prefs.edit { putString("httpsPolicy", value.toString()) }
-        if (debug && captureSetup.capabilities.controlsTraffic) Bridge.invoke("rules", "Config" to config(mode))
+        check(workspace.saveDomain("https", json("httpsPolicy" to next.toJson()), expected)) { message }
     }
 
     var started by mutableLongStateOf(0L)
@@ -257,6 +279,7 @@ class CapApp : Application() {
     var captureSetup by mutableStateOf(Setup())
     var guardTarget by mutableStateOf("")
         private set
+    internal val guardTargetValid get() = guardTarget != "!"
     var guardBackend by mutableStateOf("vpn")
         private set
 
@@ -267,7 +290,9 @@ class CapApp : Application() {
     private val previewLock = Mutex()
 
     private fun rootApps(next: String) =
-        if (next == "guard") CaptureApps.forTarget(guardTarget) else setup.apps
+        if (next != "guard") setup.apps
+        else if (!guardTargetValid) CaptureApps(AppMode.INCLUDE, emptySet())
+        else CaptureApps.forTarget(guardTarget)
 
     internal fun rootCheckFor(next: String): RootCheck? {
         if (targetBackend(next) != Backend.ROOT_PROXY || debug) return null
@@ -378,7 +403,7 @@ class CapApp : Application() {
     var guardTab by mutableIntStateOf(0)
     var messageRule by mutableStateOf<String?>(null)
     val replayDrafts = mutableStateMapOf<String, ReplayDraft>()
-    internal val analysisSettings by lazy { AnalysisSettings(getSharedPreferences("analysis", MODE_PRIVATE)) }
+    internal val analysisSettings by lazy { AnalysisSettings(this) }
     // The same session can be open in Capture and History at the same time.
     private data class ListKey(val session: String, val history: Boolean = false)
     private val listKey get() = ListKey(viewedSession, filterSession.isNotEmpty())
@@ -419,9 +444,43 @@ class CapApp : Application() {
         val retained = frozenIds?.takeIf { debug && filterSession.isEmpty() && viewedSession == session }
         if (retained == null) viewedRows else viewedRows.filter { it.str("ID") in retained }
     }
+    private val selector = SnapshotSelector(displayed = true)
+
+    internal fun analysis(source: List<Json>) = SnapshotAnalysis(rev, source)
+
+    internal fun relations(source: Json) =
+        analysis(rows.filter { it.str("Session") == source.str("Session") }).relations(source)
+
+    // Keep frozen subsets and the published revision together during a refresh.
+    internal fun selectRows(
+        source: List<Json>, criteria: RecordFilter, kind: Int = 0, scope: TargetScope = analysisSettings.scope,
+        inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap(),
+        nowMs: Long = System.currentTimeMillis(), preserveOrder: Boolean = false,
+    ): List<Json> {
+        if (source.isEmpty() || criteria == RecordFilter() && kind == 0) return source
+        val session = if (preserveOrder) "" else viewedSession
+        val version = plugins.tagIndex.version.takeIf { criteria.usesTags && indexed.isNotEmpty() }
+        fun select(rows: List<Json>, filter: RecordFilter, tagVersion: Long?) =
+            selector.select(rev, session, rows, filter, kind, scope, nowMs, inlineHits, indexed,
+                subset = preserveOrder || rows !== viewedRows, preserveOrder = preserveOrder, tagVersion = tagVersion)
+        return try {
+            select(source, criteria, version)
+        } catch (e: IllegalStateException) {
+            when {
+                // Older scopes may contain duplicate or no-longer-valid addresses.
+                // Narrow the input locally, leaving all other predicates and ordering in Go.
+                e.message == "invalid_argument" && criteria.inScope ->
+                    select(source.filter(scope.matcher()), criteria.copy(inScope = false), null)
+                // The plugin cache can advance before the displayed labels do.
+                e.message == "revision_conflict" && version != null -> select(source, criteria, null)
+                else -> throw e
+            }
+        }
+    }
+
     val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
         val criteria = filter.effective
-        criteria.select(visibleSource, category, analysisSettings.scope.matcher(), inlineResults?.ids.orEmpty(),
+        selectRows(visibleSource, criteria, category, analysisSettings.scope, inlineResults?.ids.orEmpty(),
             if (criteria.usesTags) plugins.tagIndex.results else emptyMap())
     }
     internal fun invalidateTagSearches() {
@@ -440,17 +499,17 @@ class CapApp : Application() {
     }
 
     var openQueue by mutableIntStateOf(0)
+    internal var openRemote = false
     internal val moments = mutableStateMapOf<String, List<CaptureMoment>>()
     internal val viewedMoments get() = moments[viewedSession].orEmpty()
     internal var capturePaused by mutableStateOf(false)
-        private set
     internal val captureStatus get() = if (capturePaused) "抓包已暂停" else "抓包中"
     internal var frozenIds by mutableStateOf<Set<String>?>(null)
     internal var quickAction by mutableStateOf("")
     var confirmStop by mutableStateOf(false)
     var verifying by mutableStateOf<Json?>(null)
     var busy by mutableStateOf(false)
-    var rules by mutableStateOf<List<Json>>(emptyList())
+    val rules by derivedStateOf { workspace.config("rules").getJSONArray("rules").objects() }
     var rows by mutableStateOf<List<Json>>(emptyList())
     var session by mutableStateOf("")
     var dropped by mutableIntStateOf(0)
@@ -505,47 +564,23 @@ class CapApp : Application() {
         compactRows = prefs.getBoolean("compactRows", false)
         showRate = prefs.getBoolean("showRate", true)
         floatingControls = prefs.getBoolean("floatingControls", false)
-        val defaults = RecordingOptions()
-        recordingOptions = RecordingOptions(
-            prefs.getInt("captureBudgetMiB", defaults.budgetMiB).takeIf { it in RecordingOptions.budgets } ?: defaults.budgetMiB,
-            prefs.getInt("captureBodyKiB", defaults.bodyKiB).takeIf { it in RecordingOptions.bodies } ?: defaults.bodyKiB,
-        )
-        rules = JSONArray(prefs.getString("rules", "[]")).objects()
-        scripts = readScripts()
-        savedOrder = readRewriteOrder()
+        guardTarget = workspace.load()
         plugins.initialize()
         protoLibrary.update("list")
         unpin.initialize()
         pendingAlerts = prefs.getBoolean("pendingAlerts", true)
-        captureApps = CaptureApps.read(prefs)
-        appGroups = AppGroup.read(prefs)
-        httpsPolicy = HttpsPolicy.read(prefs.getString("httpsPolicy", null))
-        val savedBackend = Backend.from(prefs.getString("backend", "vpn")).id
         autoObserver = prefs.getBoolean("autoObserver", !prefs.contains("observerPort"))
         observerPort = prefs.getInt("observerPort", 28257)
-        captureBackend = savedBackend
-        if (
-            prefs.contains("host") ||
-                prefs.contains("https") ||
-                prefs.getString("backend", "vpn") != savedBackend
-        )
-            prefs.edit {
-                remove("host")
-                remove("https")
-                putString("backend", savedBackend)
-            }
-        // Freeze the old shared scope once. Changing the capture target must never widen guard.
-        guardTarget = prefs.getString("guardTarget", prefs.getString("target", ""))!!
-        if (!prefs.contains("guardTarget"))
-            prefs.edit {
-                putString("guardTarget", guardTarget)
-                remove("protect")
-            }
+        if (prefs.contains("host") || prefs.contains("https")) prefs.edit {
+            remove("host")
+            remove("https")
+        }
         work { reloadFiles() }
     }
 
     fun configureGuard(target: String) {
         check(!guarding && !resumeGuard && !busy)
+        CaptureApps.forTarget(target) // Never persist a malformed or self-referential guard.
         if (target != guardTarget) rootPreviews.remove("guard")
         guardTarget = target
         prefs.edit { putString("guardTarget", target) }
@@ -569,22 +604,33 @@ class CapApp : Application() {
 
     fun configure(next: Setup) {
         val appsChanged = next.apps != captureApps
-        if (next.backend != captureBackend || appsChanged) {
-            if (next.backend != captureBackend) rootPreviews.clear() else rootPreviews.remove("debug")
-            plugins.clearNetwork()
+        if (appsChanged) {
+            workspace.save(json("target" to next.apps.selection()))
+            if (captureApps != next.apps) return
         }
-        val backend = next.capabilities.id
-        captureBackend = backend
-        captureApps = next.apps
+        if (next.backend != captureBackend && !workspace.saveDomain("backend", json("backend" to next.capabilities.id))) return
         observerPort = next.observerPort
         autoObserver = next.autoObserver
         prefs.edit {
-            putString("backend", backend)
-            next.apps.save(this)
             putInt("observerPort", observerPort)
             putBoolean("autoObserver", autoObserver)
         }
-        if (unpin.config.enabled && unpin.config.followCaptureApps && (appsChanged || unpin.syncIssue.isNotBlank())) {
+        if (!appsChanged && unpin.syncIssue.isNotBlank()) syncTarget()
+    }
+
+    internal fun backendChanged() {
+        rootPreviews.clear()
+        if (!debug) plugins.clearNetwork()
+    }
+
+    internal fun captureTargetChanged(remote: Boolean) {
+        rootPreviews.remove("debug")
+        if (!debug) plugins.clearNetwork()
+        if (!remote && !debug) syncTarget()
+    }
+
+    private fun syncTarget() {
+        if (unpin.config.enabled && unpin.config.followCaptureApps) {
             work {
                 if (certificate?.ca == null) refreshCertificate()
                 val res = unpin.syncCaptureState(
@@ -650,20 +696,16 @@ class CapApp : Application() {
     fun config(next: String): Json {
         val capture = if (debug) captureSetup else setup
         val backend = targetBackend(next)
-        val activeRules =
-            when {
-                !backend.controlsTraffic -> emptyList()
-                next == "debug" -> rules.filter { it.isBreakpoint() } + sessionRules
-                next == "guard" ->
-                    rules.filter { it.str("Action") in listOf("allow", "block") && !it.deep() }
-                else -> emptyList()
-            }
+        val runtime = if (backend.controlsTraffic && next in listOf("guard", "debug")) {
+            Bridge.invoke("workspaceRuntime", "Action" to next, "Read" to json(
+                "Temporary" to JSONArray(if (next == "debug") sessionRules else emptyList())))
+        } else json()
         val unpinMac = if (next == "debug" && backend.controlsTraffic && capture.https) {
             unpin.currentEngineMac()
         } else null
         return json(
             "Mode" to next,
-            "Recording" to if (next == "debug") recordings.config(recordingOptions) else null,
+            "Recording" to if (next == "debug") recordings.config(if (debug) activeLimits else recordingOptions) else null,
             "Backend" to backend.id,
             "ObserverPort" to capture.observerPort,
             "AutoObserver" to (next == "debug" && capture.managed),
@@ -672,20 +714,18 @@ class CapApp : Application() {
             "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
             "UnpinMacKey" to unpinMac?.second,
             "UnpinMacGen" to unpinMac?.first,
-            "TLS" to if (next == "debug" && backend.controlsTraffic) httpsPolicy.toJson() else null,
-            "Rules" to JSONArray(activeRules),
-            "RewriteOrder" to if (next == "debug" && backend.controlsTraffic) rewritePlan.order.toJson() else null,
-            "Scripts" to JSONArray(
-                if (next == "debug" && backend.controlsTraffic) enabledScripts.flatMap { it.stages() }.map { it.toJson() }
-                else emptyList<Json>()
-            ),
+            "TLS" to runtime.optJSONObject("TLS"),
+            "Rules" to (runtime.optJSONArray("Rules") ?: JSONArray()),
+            "RewriteOrder" to runtime.optJSONObject("RewriteOrder"),
+            "Scripts" to (runtime.optJSONArray("Scripts") ?: JSONArray()),
         )
     }
 
-    internal fun readScripts(): List<UserScript> =
-        JSONArray(scriptPrefs.getString("scripts", "[]")).objects().map { UserScript.from(it) }
+    internal fun readScripts(): List<UserScript> = workspace.readStored().getJSONObject("Domains")
+        .getJSONObject("extensions").getJSONObject("config").getJSONArray("scripts").objects().map(UserScript::from)
 
-    internal fun readRewriteOrder() = Json(scriptPrefs.getString("rewriteOrder", "{}")!!).rewriteOrder()
+    internal fun readRewriteOrder() = workspace.readStored().getJSONObject("Domains")
+        .getJSONObject("extensions").getJSONObject("config").getJSONObject("rewriteOrder").rewriteOrder()
 
     internal fun moveRewrite(stage: RewriteStage, key: String, offset: Int) {
         if (busy || plugins.busy) return
@@ -693,57 +733,47 @@ class CapApp : Application() {
         val from = keys.indexOf(key)
         if (from < 0 || from + offset !in keys.indices) return
         keys.add(from + offset, keys.removeAt(from))
-        saveExtensions(rewritePlan.order + (stage to keys))
+        workspace.saveDomain("extensions", json("rewriteOrder" to (rewritePlan.order + (stage to keys)).toJson()))
     }
 
     internal fun syncPluginOrder() {
-        if (savedOrder != rewritePlan.order) saveExtensions(rewritePlan.order)
+        if (plugins.loaded && savedOrder != rewritePlan.order)
+            workspace.saveDomain("extensions", json("rewriteOrder" to rewritePlan.order.toJson()))
     }
 
-    private fun saveExtensions(order: RewriteOrder, saveScripts: Boolean = false) {
-        savedOrder = order
-        scriptPrefs.edit {
-            putString("rewriteOrder", order.toJson().toString())
-            if (saveScripts) putString("scripts", JSONArray(scripts.map { it.toLocalJson() }).toString())
+    internal fun updateScripts(next: List<UserScript>, expected: String = workspace.revision("extensions")): Boolean {
+        if (busy) {
+            message = "抓包方式正在切换，请稍后再试"
+            return false
         }
-        if (debug && captureSetup.capabilities.controlsTraffic)
-            Bridge.invoke("rules", "Config" to config(mode))
+        return workspace.saveDomain("extensions", json("scripts" to JSONArray(next.map { it.toLocalJson() })), expected)
     }
 
-    internal fun updateScripts(next: List<UserScript>) {
-        check(!busy) { "抓包方式正在切换，请稍后再试" }
-        require(next.size <= MAX_SCRIPTS) { "改包和脚本合计最多保存 $MAX_SCRIPTS 项" }
-        scripts = next
-        // Never prune plugin positions while the on-disk catalog is still loading.
-        saveExtensions(if (plugins.loaded) rewritePlan.order else savedOrder, saveScripts = true)
-    }
+    internal fun saveRules(next: List<Json>, expected: String = workspace.revision("rules")) =
+        workspace.saveDomain("rules", json("rules" to JSONArray(next)), expected)
 
-    fun update(rule: Json, delete: Boolean = false) {
+    fun update(rule: Json, delete: Boolean = false, expected: String = workspace.revision("rules")): Boolean {
         val temporary = rule.has("CaptureSession")
         if (temporary && (!debug || !captureSetup.capabilities.controlsTraffic || rule.str("CaptureSession") != session)) {
             message = "抓包已结束，临时规则未保存"
-            return
+            return false
         }
         val list = (if (temporary) sessionRules else rules).toMutableList()
         val index = list.indexOfFirst { it.str("ID") == rule.str("ID") }
         when {
-            index < 0 && (delete || rule.has("ID")) -> return
+            index < 0 && (delete || rule.has("ID")) -> return false
             index < 0 -> list.add(rule.put("ID", UUID.randomUUID().toString()))
             delete -> list.removeAt(index)
             else -> {
-                if (rule.optBoolean("Enabled") != list[index].optBoolean("Enabled"))
+                if (temporary && rule.optBoolean("Enabled") != list[index].optBoolean("Enabled"))
                     rule.put("ChangedAt", System.currentTimeMillis())
                 list[index] = rule
             }
         }
-        if (temporary) sessionRules = list
-        else {
-            rules = list
-            prefs.edit { putString("rules", JSONArray(rules).toString()) }
-        }
-        // Editing an unrelated collection must not reconfigure the running tunnel.
-        if (running && debug == (temporary || rule.isBreakpoint()))
-            Bridge.invoke("rules", "Config" to config(mode))
+        if (!temporary) return saveRules(list, expected)
+        sessionRules = list
+        Bridge.invoke("rules", "Config" to config(mode))
+        return true
     }
 
     fun applicability(r: Json): String {
@@ -819,45 +849,17 @@ class CapApp : Application() {
         return res
     }
 
-    fun start(next: String) {
-        if (busy || next == mode) return
-        busy = true
-        tasks.launch {
-            var preSyncedUnpin = false
-            try {
-                if (next == "debug") plugins.awaitReady()
-                if (next == "debug" && setup.capabilities.controlsTraffic) {
-                    refreshCertificate()
-                    if (unpin.config.enabled) {
-                        unpin.rotateSessionMacKey()
-                        preSyncedUnpin = true
-                        unpin.syncCaptureState(
-                            ca = certificate?.ca,
-                            captureApps = setup.apps,
-                            captureActive = true,
-                            sessionId = "",
-                        )
-                    }
-                }
-                startForegroundService(Intent(this@CapApp, CaptureService::class.java).setAction(next))
-            } catch (ex: Exception) {
-                if (preSyncedUnpin) {
-                    runCatching { unpin.sendHeartbeat(active = false) }
-                }
-                busy = false
-                message = ex.message ?: "启动失败"
-            }
-        }
-    }
+    fun start(next: String) = capture.start(next)
 
     // Only a successfully established capture replaces the session under inspection.
-    fun activated(next: String, id: String, backend: String = setup.backend) {
+    fun activated(next: String, id: String, backend: String = setup.backend, applied: Setup = setup) {
         rootPreviews.remove("guard")
         rootCoverage = (rootSession as? RootProxy)?.coverage
         if (next == "debug") {
             resumeGuard = guarding
             capturePaused = false
-            captureSetup = setup.copy(backend = Backend.from(backend).id)
+            activeLimits = recordingOptions
+            captureSetup = applied.copy(backend = Backend.from(backend).id)
             // The committed paths supersede any in-flight probe and remain useful after stop.
             rootCoverage?.let { rootPreviews["debug"] = rootResult(captureSetup.apps, it) }
             skippedEvents = 0
@@ -914,22 +916,9 @@ class CapApp : Application() {
         }
     }
 
-    internal fun markMoment(label: String = ""): CaptureMoment? {
-        if (!debug || busy) return null
-        return runCatching {
-            val m = Bridge.invoke("markMoment", "Session" to session, "Comment" to label).asMoment()
-            moments[session] = moments[session].orEmpty() + m
-            m
-        }.onFailure { message = it.message.orEmpty() }.getOrNull()
-    }
+    internal fun markMoment(label: String = "") = capture.mark(label)
 
-    internal fun toggleCapturePause(): Boolean {
-        if (!debug || busy) return false
-        val op = if (capturePaused) "resumeCapture" else "pauseCapture"
-        return runCatching {
-            capturePaused = Bridge.invoke(op, "Session" to session).getBoolean("CapturePaused")
-        }.onFailure { message = it.message ?: "无法切换抓包状态" }.isSuccess
-    }
+    internal fun toggleCapturePause() = capture.togglePause()
 
     internal fun freezeList() {
         if (!debug || busy) return
@@ -943,83 +932,37 @@ class CapApp : Application() {
         filters[key] = (filters[key] ?: RecordFilter()).copy(since = System.currentTimeMillis(), until = 0, paused = false)
     }
 
-    fun stopCapture() {
-        if (!debug || busy) return
-        if (resumeGuard) start("guard") else stop()
+    fun stopCapture(confirmed: Boolean = false) {
+        if (debug) capture.stop(confirmed)
     }
 
     fun stop() {
-        if (hasRootSession()) {
-            busy = true
-            tasks.launch {
-                withContext(Dispatchers.IO) { closeRootSession() }
-                if (running) stopService(Intent(this@CapApp, CaptureService::class.java))
-                shutdown()
-            }
-            return
-        }
-        if (running) stopService(Intent(this, CaptureService::class.java))
-        shutdown()
+        if (running) capture.stop(confirmed = true)
     }
 
-    fun shutdown() {
-        if (hasRootSession()) closeRootSession()
+    fun shutdown() = capture.shutdown()
+
+    internal fun deactivated() {
         rootPreviews.remove("guard")
         rootCoverage = null
         activeBackend = "vpn"
         activeTarget = ""
-        Bridge.invoke("switch", "Config" to config("off"))
         if (debug) endSession()
         resumeGuard = false
         mode = "off"
         plugins.sessionChanged()
-        busy = false
         work { refresh() }
     }
 
     private data class RowSnapshot(val rev: Long, val rows: List<Json>, val dropped: Int, val history: Long)
 
+    // Only one native delta may be awaiting publication on the main thread.
+    private val refreshLock = Mutex()
+
     suspend fun refresh() {
-        // Pair the revision with its immutable row references before leaving the main thread.
-        val since = rev
-        val previous = rows
-        val update = withContext(Dispatchers.Default) {
-            val snapshot = Bridge.invoke("snapshot", "Rev" to since)
-            if (!snapshot.has("Rev")) return@withContext null
-            val byId = previous.associateByTo(HashMap()) { it.str("ID") }
-            snapshot.getJSONArray("Rows").objects().forEach { byId[it.str("ID")] = it }
-            val order = snapshot.getJSONArray("Order")
-            val sorted = List(order.length()) { byId.getValue(order.getString(it)) }
-                .sortedByDescending { it.optLong("At") }
-            RowSnapshot(snapshot.getLong("Rev"), sorted, snapshot.optInt("CaptureDropped"), snapshot.optLong("HistoryRev"))
-        }
-        if (update != null && update.rev > rev) {
-            rev = update.rev
-            rows = update.rows
-            plugins.tagIndex.retain(rows)
-            if (moments.isNotEmpty()) {
-                val alive = rows.mapTo(hashSetOf(session)) { it.str("Session") }
-                moments.keys.toList().filterNot { it in alive }.forEach { moments.remove(it) }
-            }
-            dropped = update.dropped
-            // Don't retain drafts or search excerpts beyond their source records.
-            if (replayDrafts.isNotEmpty() || filters.values.any { it.text != null } || inlineSearch != null) {
-                val retained = rows.mapTo(hashSetOf()) { it.str("ID") }
-                replayDrafts.values.filterNot { it.id in retained }.forEach { replayDrafts.remove(it.key) }
-                val sessions = rows.mapTo(hashSetOf()) { it.str("Session") }
-                inlineSearch?.let { (id, result) ->
-                    if (id !in sessions) inlineSearch = null
-                    else if (result.ids.any { it !in retained }) inlineSearch = id to result.retained(retained)
-                }
-                filters.toMap().forEach { (key, f) ->
-                    val result = f.text ?: return@forEach
-                    val live = if (key.session in sessions) result.retained(retained) else null
-                    if (live !== result) filters[key] = f.copy(text = live)
-                }
-            }
-        }
-        if (update != null && update.history > historyRev) {
-            historyRev = update.history
+        val history = refreshLock.withLock { mergeRows() }
+        if (history > historyRev) {
+            historyRev = history
             reloadFiles()
         }
         if (tab == WorkspaceTab.RULES && ruleTab == RuleTab.GUARD) {
@@ -1032,6 +975,71 @@ class CapApp : Application() {
         }
     }
 
+    private suspend fun mergeRows(): Long {
+        // Pair the revision with its immutable row references before leaving the main thread.
+        val since = rev
+        val previous = rows
+        val tags = plugins.tagIndex
+        var tagVersion = tags.version
+        val update = withContext(Dispatchers.Default) {
+            val snapshot = Bridge.invoke("snapshot", "Rev" to since, "Action" to "query", "Since" to tags.version)
+            tagVersion = snapshot.optLong("TagVersion", tags.version)
+            if (!snapshot.has("Rev")) return@withContext null
+            val byId = previous.associateByTo(HashMap()) { it.str("ID") }
+            snapshot.getJSONArray("Rows").objects().forEach { byId[it.str("ID")] = it }
+            val order = snapshot.getJSONArray("Order")
+            val sorted = List(order.length()) { byId.getValue(order.getString(it)) }
+            RowSnapshot(snapshot.getLong("Rev"), sorted, snapshot.optInt("CaptureDropped"), snapshot.optLong("HistoryRev"))
+        }
+        // Plugin storage may change without any traffic delta.
+        if (tags === plugins.tagIndex && tags.version != tagVersion && plugins.loaded) plugins.refresh()
+        if (update != null && update.rev > rev) {
+            rev = update.rev
+            rows = update.rows
+            plugins.tagIndex.retain(rows)
+            if (moments.isNotEmpty()) {
+                val alive = rows.mapTo(hashSetOf(session)) { it.str("Session") }
+                moments.keys.toList().filterNot { it in alive }.forEach { moments.remove(it) }
+            }
+            dropped = update.dropped
+            // Don't retain drafts or search excerpts beyond their source records.
+            if (replayDrafts.isNotEmpty() || filters.values.any { it.text != null } || inlineSearch != null) {
+                val retained = rows.mapTo(hashSetOf()) { it.str("ID") }
+                replayDrafts.values.filterNot { draft -> rows.any(draft::matches) }.forEach { replayDrafts.remove(it.key) }
+                val sessions = rows.mapTo(hashSetOf()) { it.str("Session") }
+                // A remote note change must not leave an old search excerpt visible.
+                val editedNotes by lazy {
+                    val old = previous.associateBy { it.str("ID") }
+                    rows.mapNotNullTo(hashSetOf()) { row ->
+                        val id = row.str("ID")
+                        id.takeIf { old[id]?.str("Comment").orEmpty() != row.str("Comment") }
+                    }
+                }
+                inlineSearch?.let { (id, result) ->
+                    if (id !in sessions || result.ids.any { it in editedNotes }) inlineSearch = null
+                    else if (result.ids.any { it !in retained }) inlineSearch = id to result.retained(retained)
+                }
+                val unchanged by lazy {
+                    val original = previous.toHashSet()
+                    rows.asSequence().filter { it in original }.mapTo(hashSetOf()) { it.str("ID") }
+                }
+                filters.toMap().forEach { (key, f) ->
+                    val result = f.text ?: return@forEach
+                    val current = if (result.query.scope == "tags" || result.query.scope == "all" &&
+                        (result.query.negative || result.hits.values.any { it.field == "tags" })) {
+                        // A result is evidence about this version of the row only.
+                        unchanged
+                    } else if (result.query.scope in listOf("comment", "all") && editedNotes.isNotEmpty()) {
+                        retained - editedNotes
+                    } else retained
+                    val live = if (key.session in sessions) result.retained(current) else null
+                    if (live !== result) filters[key] = f.copy(text = live)
+                }
+            }
+        }
+        return update?.history ?: 0L
+    }
+
     fun work(job: suspend () -> Unit) {
         tasks.launch {
             try {
@@ -1042,10 +1050,10 @@ class CapApp : Application() {
         }
     }
 
-    suspend fun replay(origin: Json, edit: Json) {
+    internal suspend fun replay(origin: Json, review: ReviewedReplay) {
         val reply =
             withContext(Dispatchers.Default) {
-                Bridge.invoke("replay", "Original" to origin, "Edit" to edit)
+                replayReference(origin, review)
             }
         refresh()
         val id = origin.str("Session")
@@ -1061,11 +1069,8 @@ class CapApp : Application() {
         message = "已提交 $count 条请求"
     }
 
-    suspend fun markRecords(id: String, records: List<String>, highlight: String): Int {
-        val changed = withContext(Dispatchers.Default) {
-            Bridge.invoke("markRecords", "Session" to id, "IDs" to JSONArray(records),
-                "Highlight" to highlight).getInt("Changed")
-        }
+    suspend fun markRecords(id: String, records: List<Json>, highlight: String): Int {
+        val changed = annotateSelection(id, records, highlight)
         if (changed > 0) refresh()
         return changed
     }
@@ -1073,10 +1078,7 @@ class CapApp : Application() {
     suspend fun annotate(row: Json, highlight: String, comment: String) {
         val id = row.str("Session")
         val record = row.str("ID")
-        withContext(Dispatchers.IO) {
-            Bridge.invoke("annotate", "Session" to id, "ID" to record,
-                "Highlight" to highlight, "Comment" to comment)
-        }
+        annotateSelection(id, listOf(row), highlight, comment)
         if (inlineSearch?.first == id) inlineSearch = null
         if (row.str("Comment") != comment.trim()) {
             // Don't leave a deleted note visible in either list's search excerpts.
@@ -1153,9 +1155,16 @@ class CapApp : Application() {
         tab = WorkspaceTab.CAPTURE
     }
 
-    fun remove(id: String) = work {
-        check(!(debug && session == id) && storedStatus(id)?.closing != true) { "请等待抓包和写入结束" }
-        recordings.read("recordDelete", id)
+    fun remove(id: String, operation: String) = work {
+        try {
+            recordings.read("sessionDelete", id, "Token" to operation)
+        } catch (e: IllegalStateException) {
+            error(mutationMessage(e.message.orEmpty()))
+        }
+        forgetSession(id)
+    }
+
+    internal suspend fun forgetSession(id: String) {
         if (recordingStatus?.id == id) recordingStatus = null
         replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.key) }
         reloadFiles()
@@ -1169,5 +1178,6 @@ class CapApp : Application() {
         if (analysisSource == id) analysisSource = ""
         if (filterSession == id) filterSession = ""
         refresh()
+        if (selected.isNotEmpty() && rows.none { it.str("ID") == selected }) selected = ""
     }
 }

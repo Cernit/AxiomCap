@@ -1,0 +1,256 @@
+:root { font: 15px/1.55 system-ui, sans-serif; color: #192537; background: #f4f6fa; --line: #dde3ec; --muted: #5a687b; --blue: #175edb }
+* { box-sizing: border-box }
+body, h1, h2, dl { margin: 0 }
+header { background: #122033; color: white }
+.bar, main { width: min(1400px, 94%); margin: auto }
+.bar, .heading, footer, .brand, #connection { display: flex; align-items: center; gap: 12px }
+.bar { height: 64px }
+.brand { font-size: 20px; letter-spacing: -.6px }
+.mark { width: 23px; height: 22px; background: #74dbd0; clip-path: polygon(0 100%, 43% 0, 59% 0, 100% 100%, 76% 100%, 50% 36%, 24% 100%) }
+.mode { border-left: 1px solid #495465; margin-left: 4px; padding-left: 16px; color: #c2cfdf }
+#connection { margin-left: auto; gap: 8px; font-size: 14px }
+#connection::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #9daec1 }
+#connection.online::before { background: #57dbac }
+main { padding: 28px 0 }
+h1 { font-size: 25px; letter-spacing: -.6px }
+h2 { font-size: 17px }
+p, #capture, #coverage, footer { color: var(--muted) }
+section { background: white; border: 1px solid var(--line); border-radius: 12px }
+#welcome { max-width: 450px; margin: 10vh auto 0; padding: clamp(22px, 5vw, 42px); box-shadow: 0 12px 40px #16294309 }
+small { display: block; color: var(--blue); font-weight: 650; margin-bottom: 12px }
+#hint { margin: 16px 0 0; font-size: 13px }
+#code { text-align: center; font: bold 36px ui-monospace, monospace; letter-spacing: 8px; color: #174ca9; background: #edf4ff; padding: 14px 0; margin: 22px 0; border-radius: 8px }
+#pair { width: 100%; margin-top: 12px; height: 44px }
+button, input, select { font: inherit; font-size: 14px; color: inherit; background: white; border: 1px solid #cdd5df; border-radius: 7px; padding: 8px 12px; height: 39px }
+button { cursor: pointer; font-weight: 550; white-space: nowrap }
+button:hover:not(:disabled) { background: #f0f5fc; border-color: #91b0e0 }
+.primary { background: var(--blue); color: white; border-color: transparent; padding: 0 22px }
+.primary:hover:not(:disabled) { background: #164db0 }
+button:disabled { opacity: .5; cursor: default }
+:focus-visible { outline: 3px solid #83aaff; outline-offset: 1px }
+.heading { flex-wrap: wrap; margin-bottom: 18px }
+#refresh { margin-left: auto }
+.controls { display: flex; gap: 14px; align-items: end; flex-wrap: wrap; padding: 18px }
+label { font-size: 13px; color: var(--muted); display: grid; gap: 6px; min-width: 0; flex: 1 1 90px }
+.session { flex: 4 1 290px }
+label:nth-child(2) { flex-basis: 138px }
+input, select { min-width: 0; width: 100%; color: #162235 }
+#coverage { font-size: 14px; margin: 16px 2px }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 27%); gap: 18px; align-items: start }
+.list { overflow: hidden }
+.scroll { overflow: auto; max-height: 62vh; min-height: 220px }
+table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap }
+th, td { padding: 12px 16px; border-bottom: 1px solid #edf0f5 }
+th { position: sticky; top: 0; background: #f9fafc; color: var(--muted); font-size: 13px; font-weight: 550 }
+td, dd { font: 14px/1.5 ui-monospace, monospace }
+tbody tr { cursor: pointer }
+tbody tr:hover { background: #f7faff }
+tbody tr.selected { background: #eaf2ff; box-shadow: inset 3px 0 var(--blue) }
+.bad { color: #b42332; font-weight: bold }
+td button { color: var(--blue); height: auto; border: 0; background: transparent; padding: 0 }
+#empty { text-align: center; margin: 60px auto }
+footer { padding: 12px 16px; border-top: 1px solid var(--line); font-size: 13px }
+#count { margin-right: auto }
+.detail { padding: 18px 22px }
+dt { color: var(--muted); font-size: 13px }
+dd { text-align: right; margin: 0; overflow-wrap: anywhere; user-select: all }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: baseline; margin: 16px 0 }
+
+#error { color: #913619; text-align: center; padding: 14px; background: #fff2e6; border-radius: 8px }
+@media (max-width: 940px) {
+  .grid { grid-template-columns: 100% }
+  .controls { gap: 10px }
+  .session { flex-basis: 100% }
+  .bar { gap: 7px }
+  .mode { padding-left: 8px }
+  td, th { padding: 10px 8px }
+}
+@media (max-width: 540px) {
+  #connection { font-size: 12px; margin-left: auto; text-align: right }
+  td, th { font-size: 12px; padding: 9px 5px }
+  td button { font-size: 12px; max-width: 7ch; overflow: hidden; text-overflow: ellipsis; vertical-align: middle }
+  .scroll { min-height: 136px }
+  footer { padding: 9px }
+}
+
+[hidden] { display: none !important }
+#advanced { border-top: 1px solid var(--line); padding: 0 18px 12px }
+#advanced[open] { padding-bottom: 18px }
+summary { cursor: pointer; padding: 12px 0 0; color: var(--blue); font-size: 14px; font-weight: 550 }
+#applied { color: var(--muted); font-size: 13px; font-weight: 400; margin-left: 8px }
+.conditions { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr)); align-items: end; margin: 14px 0 }
+.checks, .actions { display: flex; gap: 10px 18px; align-items: center; flex-wrap: wrap; min-height: 39px }
+.checks label, .check { display: flex; align-items: center; flex: none; min-height: 39px; color: #263d5a }
+input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--blue); margin: 0 }
+.rule { margin: 12px 0; padding: 10px; background: #f4f7fc; border-radius: 8px }
+.rule > input { flex: 1 1 270px }
+.note { font-size: 13px; color: var(--muted); margin: 4px 0 14px }
+.actions { border-top: 1px solid var(--line); padding-top: 14px; gap: 10px }
+.actions .note { margin: 0 auto 0 0; flex: 1 1 260px }
+#addScope { color: var(--blue); margin: 0 8px 6px 0 }
+.controls label:has(#order) { flex-basis: 118px }
+@media (min-width: 1150px) {
+  .conditions.basic { grid-template-columns: repeat(4, minmax(0, 1fr)) }
+}
+@media (max-width: 540px) {
+  #query { width: 100% }
+  #advanced { padding-inline: 14px }
+  .conditions { gap: 10px; margin: 12px 0 }
+  .conditions.basic { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .checks { gap: 5px 12px }
+  .actions button { flex: 1 }
+}
+
+.results, .examples { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.results { margin: 12px 0 }
+.results #coverage { margin: 0 auto 0 2px }
+#analysis { padding: 16px 18px; margin-bottom: 18px }
+#analysis .heading { margin: 0; justify-content: space-between }
+#analysis p { font-size: 13px; margin: 8px 0 }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)); gap: 12px; padding: 10px 0 }
+.metrics span { display: block; font-size: 13px; color: var(--muted) }
+.metrics strong { font-size: 18px; overflow-wrap: anywhere }
+#analysis details { margin-top: 10px; border-top: 1px solid var(--line) }
+.examples { margin-top: 10px; font-size: 13px }
+.examples button { height: auto; padding: 4px 7px; color: var(--blue); font: 12px/1.45 ui-monospace, monospace; white-space: normal; overflow-wrap: anywhere }
+
+.detail-actions { display: flex; flex-wrap: wrap; gap: 8px }
+.detail-actions button { flex: 1 1 auto; padding-inline: 10px }
+#inspect, #unpin { color: var(--blue); background: #f0f5ff; border-color: #cadaf7 }
+#messageGrants { margin: 12px 0 0 }
+.relation { display: inline-flex; align-items: stretch }
+.relation button:first-child { border-radius: 6px 0 0 6px }
+.relation button:last-child { border-radius: 0 6px 6px 0; border-left: 0; font-family: inherit; background: #f4f8ff }
+#messageView { margin-top: 18px; scroll-margin-top: 14px; overflow: hidden }
+#messageView .heading { margin: 0; padding: 16px 20px; gap: 10px }
+#messageSource { margin-right: auto; font-size: 13px; color: var(--muted); overflow-wrap: anywhere }
+#messageSettings { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; padding: 0 20px 18px }
+#messageSettings label:not(.check) { flex: 1 1 124px }
+#messageSettings label:has(#part) { flex: 1.5 1 170px }
+#messageSides { display: flex; gap: 12px; margin: 0 20px }
+#messageSides > div { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; padding: 14px; background: #f4f7fb; border-radius: 8px }
+#messageSides > div:has(+ div) { background: #fff3f1; color: #8d2b27 }
+#messageSides > div + div { background: #ebf8f2; color: #116344 }
+#messageSides code, #messageRows code { font: 13px/1.55 ui-monospace, monospace; overflow-wrap: anywhere; white-space: pre-wrap; unicode-bidi: plaintext }
+#messageSides code { user-select: all }
+#messageSides span { font-size: 13px; overflow-wrap: anywhere }
+#messageStatus { margin: 14px 20px; font-size: 14px; font-weight: 550 }
+#messageNotes p { margin: 6px 20px 12px; font-size: 13px; color: #795119 }
+#messageRows { max-height: 62vh; overflow: auto; overscroll-behavior: contain }
+#messageRows > div { display: grid; grid-template-columns: minmax(0, 28%) minmax(0, 1fr); border-top: 1px solid #edf0f5 }
+#messageRows.comparison > div { grid-template-columns: minmax(0, 24%) repeat(2, minmax(0, 1fr)) }
+#messageRows > div > * { padding: 10px 20px; min-width: 0 }
+#messageRows .columns { position: sticky; top: 0; background: #f9fafc; color: var(--muted); font-size: 13px; font-weight: 550 }
+#messageRows .columns > span { padding-block: 6px }
+#messageRows > div > code { border-left: 1px solid #edf0f5 }
+#messageRows small { display: inline-block; margin: 0 8px 0 0; font-size: 12px; font-weight: 500; color: var(--muted) }
+#messageRows .field-name { color: #244c82 }
+#messageRows .changed > code:first-of-type { background: #fff7f6; color: #91291d }
+#messageRows .changed > code:last-of-type { background: #f0faf5; color: #115d46 }
+#messageRows mark { background: #fcd9d6; color: inherit; font-weight: 650 }
+#messageRows code:last-child mark { background: #bbead3 }
+#messageRows code.absent { color: #758499; font-style: italic }
+#messageCount { margin-right: auto }
+@media (max-width: 660px) {
+  #messageView .heading { padding: 14px }
+  #messageSource { flex-basis: 100%; order: 1 }
+  #messageTitle { margin-right: auto }
+  #messageSettings { padding: 0 14px 14px; gap: 8px }
+  #messageSettings label:not(.check), #messageSettings label:has(#part) { flex: 1 1 42% }
+  #messageSettings select { padding-inline: 6px; font-size: 13px }
+  #messageSides { gap: 6px; margin-inline: 12px }
+  #messageSides > div { padding: 10px; font-size: 14px }
+  #messageStatus { margin-inline: 14px }
+  #messageRows > div { grid-template-columns: minmax(0, 1fr) }
+  #messageRows.comparison > div { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  #messageRows .columns > span:first-child { display: none }
+  #messageRows > div > * { padding: 8px 12px }
+  #messageRows .field-name { grid-column: 1 / -1; padding-bottom: 4px }
+  #messageRows code { font-size: 12px }
+}
+
+#extensions { padding: 16px 18px 0; margin-bottom: 18px; overflow-wrap: anywhere }
+#extensions .heading { margin-bottom: 12px }
+#extKind { width: auto; flex: 0 1 170px }
+#extClose { margin-left: auto }
+#extForm { padding: 0 0 12px }
+#extStatus { font-size: 14px; color: var(--muted); margin-bottom: 8px }
+#extOutput { max-height: 56vh; overflow: auto }
+.extRow { border-top: 1px solid var(--line); padding: 12px 0; font-size: 14px }
+.extRow > div:first-of-type { white-space: pre-wrap; color: var(--muted) }
+#extCount { margin-right: auto }
+#extensions footer { padding-inline: 0 }
+@media (max-width: 540px) {
+  #extensions { padding-inline: 12px }
+  #extKind { flex: 1 1 110px }
+  #extForm { gap: 10px }
+  #extForm .session, #extRun { flex: 1 1 100% }
+}
+
+#capturePanel { margin-bottom: 16px }
+.captureScope { flex: 2 1 240px }
+#captureTarget { color: var(--muted); font-size: 13px }
+#markLabel { flex: 1 1 150px; max-width: 250px }
+#operation { margin: 0; border-top: 1px solid var(--line); padding: 10px 18px; font-size: 14px; overflow-wrap: anywhere }
+
+#settingsPanel { margin-bottom: 18px; padding: 0 18px 14px }
+#settings summary { font-size: 16px }
+#settingsMode { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 8px }
+#settingsVersion { margin-top: 12px; overflow-wrap: anywhere }
+#settingsFields { min-width: 0; padding: 0; border: none; margin: 0 }
+#settings textarea { resize: vertical; width: 100%; min-width: 0; border: 1px solid #cdd5df; border-radius: 7px; padding: 8px 12px; font: 14px/1.5 ui-monospace, monospace; color: var(--ink, #192537) }
+#settings .heading { margin: 16px 0 0; justify-content: space-between }
+#appGroups label { display: grid; flex: 1 1 150px }
+#appGroups label:nth-child(2) { flex-grow: 2 }
+#settingsPreview { white-space: pre-wrap; overflow-wrap: anywhere; background: #edf4ff; padding: 12px; border-radius: 8px }
+#domainLabel { margin: 12px 0; max-width: 360px }
+#domainFields details { border-top: 1px solid var(--line); padding: 10px 0 }
+#domainFields details summary { overflow-wrap: anywhere; font-size: 14px; font-weight: 550 }
+#domainFields .conditions { padding: 12px 0; flex-wrap: wrap }
+#domainFields .conditions label { flex: 1 1 150px }
+#domainFields label { margin-top: 8px }
+#domainFields .check { display: flex; align-items: center; gap: 8px }
+#domainFields input[type=checkbox] { width: 18px; height: 18px }
+#domainFields button { margin-right: 8px }
+#domainFields .order { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 8px 0; overflow-wrap: anywhere }
+#settingsPreview { max-height: 48vh; overflow: auto }
+
+#recordTools { margin-top: 12px; padding: 5px 18px; font-size: 14px; overflow-wrap: anywhere }
+#recordTools:not(:has(> :not([hidden]))) { display: none }
+#recordTools > details { padding: 0 0 11px }
+#recordTools > details + details { border-top: 1px solid var(--line) }
+#recordTools .checks { padding: 9px 0; gap: 8px 12px }
+#recordTools .checks > label:has(input[type=file]) { flex: 1 1 220px; display: grid }
+#recordTools input[type=file] { padding: 6px; height: auto }
+#batchBar { font-size: 13px }
+#colorLabel { white-space: nowrap }
+#batchColor { width: auto }
+#recordActions textarea { border: 1px solid #cdd5df; border-radius: 7px; padding: 8px; font: inherit }
+#batchBar button, #schemaPanel button, #recordActions button { height: 34px; padding: 5px 10px }
+#deletePanel summary { color: #a62636 }
+#deleteHint, #schemaStatus { margin-top: 10px }
+#mutationStatus { margin: 8px 0; padding: 10px; background: #f3f7fd; border-radius: 6px; overflow-wrap: anywhere }
+#downloadFile { margin-bottom: 10px }
+#rows input { vertical-align: middle; margin-right: 8px }
+#recordActions { display: flex; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px }
+#recordActions p { width: 100%; font-size: 13px; margin: 5px 0; overflow-wrap: anywhere; white-space: pre-wrap }
+#recordActions textarea { width: 100%; min-width: 0; resize: vertical }
+
+#toolPanel { margin-bottom: 14px; padding: 0 18px 12px }
+#toolSummary { margin-left: 8px; font-size: 13px; font-weight: 400; color: var(--muted) }
+.toolGrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; padding: 14px 0 6px; overflow-wrap: anywhere }
+.toolRow { display: flex; gap: 12px; align-items: end; flex-wrap: wrap }
+#toolPanel .toolRow label:not(.check) { flex: 1 1 150px }
+#toolPanel .conditions { grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)) }
+#toolPanel .note, #toolBytes > label, #toolProto .toolRow, #toolParams > label { margin: 10px 0 }
+#toolPanel textarea { width: 100%; min-width: 0; resize: vertical; font: 14px/1.55 ui-monospace, monospace; padding: 10px; border: 1px solid #cdd5df; border-radius: 7px; color: #162235 }
+#toolScope { color: #294974 }
+.toolResult { padding: 16px; background: #f5f8fc; border-radius: 9px; min-height: 180px; font-size: 14px }
+#toolStatus { margin: 8px 0 0; white-space: pre-wrap }
+#toolOutput { max-height: 66vh; overflow: auto }
+#toolOutput pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; border: 1px solid var(--line); background: white; border-radius: 6px; margin: 8px 0; user-select: text }
+#toolOutput h3 { margin: 14px 0 5px; font-size: 14px }
+#toolOutput button { height: auto; padding: 4px 9px; font-size: 13px; margin: 6px 6px 0 0 }
+#toolOutput details { margin-bottom: 6px }
+#toolOutput summary { padding: 5px 0 }
+@media (max-width: 850px) { .toolGrid { grid-template-columns: minmax(0, 1fr) } }

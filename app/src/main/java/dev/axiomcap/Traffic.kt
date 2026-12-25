@@ -83,7 +83,8 @@ fun Json.endpoint(): String {
 
 fun Json.modified() = str("RequestAction") == "修改放行" || str("ResponseAction") == "修改放行"
 
-fun Json.http() = str("Method").isNotBlank() || str("Source") == "离线明文"
+fun Json.http() = if (has("IsHTTP")) getBoolean("IsHTTP")
+    else str("Method").isNotBlank() || str("Source") == "离线明文"
 
 internal fun Json.hasTiming() = str("Source") != "离线明文" && !optBoolean("TimingMissing")
 
@@ -572,7 +573,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
             }
         }
         if (app.filter.copy(query = "") != RecordFilter()) FilterSummary(nav, matches.size)
-        if (tagging) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (tagging) TagLoading(app, source) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         val multi = (!history && app.currentSetup.target.isEmpty()) || remember(rows) {
             val first = rows.firstOrNull { it.str("Parent").isEmpty() }?.str("App")
             rows.any { it.str("Parent").isEmpty() && it.str("App") != first }
@@ -830,7 +831,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
         else -> x.endpoint()
     }
     val annotations = buildList {
-        if (app.replayDrafts.values.any { it.id == x.str("ID") }) add("草稿")
+        if (app.replayDrafts.values.any { it.matches(x) }) add("草稿")
         if (x.has("ScriptRuns")) add(if (state.startsWith("本地应答")) "本地" else "扩展")
         if (x.modified()) add("已修改")
         if (x.str("Parent").isNotEmpty()) add("重放")

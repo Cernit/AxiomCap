@@ -35,9 +35,12 @@ type schemaIndex struct {
 }
 
 type schemaList struct {
-	Active string
-	Groups []schemaInfo
-	Types  []string
+	Revision     string
+	BaseRevision string `json:",omitempty"`
+	FileDigest   string `json:",omitempty"`
+	Active       string
+	Groups       []schemaInfo
+	Types        []string
 }
 
 const schemaStorageLimit = 8 << 20
@@ -62,7 +65,7 @@ func readSchemas(name string) (schemaIndex, error) {
 
 // Commit the complete catalog before publishing a new active schema. A
 // failed import or storage error leaves both the old file and preview intact.
-func saveSchemas(name string, index schemaIndex) error {
+func saveSchemas(name string, index schemaIndex, peer *remotePeer) error {
 	f, err := os.CreateTemp(filepath.Dir(name), ".schemas-")
 	if err != nil {
 		return err
@@ -77,10 +80,29 @@ func saveSchemas(name string, index schemaIndex) error {
 	if err != nil {
 		return err
 	}
+	// A grant may be revoked while a large catalog is being written or
+	// synced. The rename is the publication point, not the temporary write.
+	if peer != nil && peer.revoked() {
+		return errUnauthorized
+	}
 	return os.Rename(f.Name(), name)
 }
 
 func (l *protoLibrary) command(cmd command) (schemaList, error) {
+	return l.change(cmd, nil)
+}
+
+func (index schemaIndex) revision() string {
+	groups := make([]string, 0, len(index.Groups))
+	for _, g := range index.Groups {
+		groups = append(groups, readDigest(g.schemaInfo, fileDigest(g.Data)))
+	}
+	return readDigest(index.Active, groups)
+}
+
+// Validate previews with the same compiler and budget as a real change.
+// Never publish or persist the tentative active types.
+func (l *protoLibrary) change(cmd command, peer *remotePeer) (schemaList, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out schemaList
@@ -89,10 +111,28 @@ func (l *protoLibrary) command(cmd command) (schemaList, error) {
 	if err != nil {
 		return out, err
 	}
+	base := index.revision()
+	if cmd.ExpectedRevision != "" && cmd.ExpectedRevision != base {
+		return out, errReadRevision
+	}
+	preview := cmd.Op == "schemaPreview"
 	var active *protoSchema
 	switch cmd.Action {
 	case "list":
+		// A remote catalog read needs only metadata. Do not rebuild the
+		// active decoder or publish any state on this path.
+		if preview {
+			out.Active, out.Revision, out.BaseRevision = index.Active, base, base
+			for _, g := range index.Groups {
+				out.Groups = append(out.Groups, g.schemaInfo)
+			}
+			return out, nil
+		}
 	case "import":
+		out.FileDigest = readDigest(cmd.Files)
+		if cmd.Token != "" && cmd.Token != out.FileDigest {
+			return out, errReadRevision
+		}
 		data, s, err := importSchema(cmd.Files)
 		if err != nil {
 			return out, err
@@ -142,15 +182,28 @@ func (l *protoLibrary) command(cmd command) (schemaList, error) {
 	if index.Active != "" && active == nil {
 		return out, errors.New("找不到所选的类型")
 	}
+	out.Active = index.Active
+	out.Revision = index.revision()
+	if preview {
+		out.BaseRevision = base
+		return out, nil
+	}
 	if cmd.Action != "list" {
-		if err := saveSchemas(name, index); err != nil {
-			return out, err
+		if peer != nil && peer.revoked() {
+			return out, errUnauthorized
+		}
+		if err := saveSchemas(name, index, peer); err != nil {
+			if err == errUnauthorized {
+				return out, err
+			}
+			return out, errStorage
 		}
 	}
-	l.active.Store(active)
-	out.Active = index.Active
 	if active != nil {
-		out.Types = slices.Sorted(maps.Keys(active.messages))
+		active.version = readDigest(index.Active)
+		active.names = slices.Sorted(maps.Keys(active.messages))
+		out.Types = slices.Clone(active.names)
 	}
+	l.active.Store(active)
 	return out, nil
 }

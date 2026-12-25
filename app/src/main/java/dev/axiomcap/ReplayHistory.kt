@@ -62,9 +62,10 @@ internal fun DraftNameSheet(
 
 @Composable
 internal fun DraftTabs(
-    app: CapApp, id: String, selected: String, choose: (String) -> Unit,
+    app: CapApp, source: Json, selected: String, choose: (String) -> Unit,
 ) {
-    val drafts = app.replayDrafts.values.filter { it.id == id && it.key != id }.sortedBy { it.createdAt }
+    val id = source.str("ID")
+    val drafts = app.replayDrafts.values.filter { it.matches(source) && it.key != id }.sortedBy { it.createdAt }
     if (drafts.isEmpty()) return
     val keys = listOf(id) + drafts.map { it.key }
     val scroll = rememberLazyListState()
@@ -119,8 +120,8 @@ internal fun ReplayHistory(app: CapApp, history: List<Json>, compare: (String, S
     var first by remember { mutableStateOf("") }
     val session = app.viewedSession
     val rows = remember(history, query, session, all) {
-        val filter = RecordFilter(query = query)
-        history.filter { (all || it.str("Session") == session) && filter.matches(it, 0) }
+        val source = if (all) history else history.filter { it.str("Session") == session }
+        app.selectRows(source, RecordFilter(query), preserveOrder = true)
     }
     val a = history.find { it.str("ID") == first }
     val refs = remember(rows) { rows.map { PreviewRef(it.str("ID")) } }
@@ -156,7 +157,7 @@ internal fun ReplayHistory(app: CapApp, history: List<Json>, compare: (String, S
 internal fun ReplayVersionSheet(
     app: CapApp, source: Json, close: () -> Unit, load: (Json) -> Unit,
 ) {
-    val history = remember(app.rows, source.str("ID")) { replayFamily(app.rows, source) }
+    val history = remember(app.rows, source.str("ID")) { app.relations(source).replays }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf("") }

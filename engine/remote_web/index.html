@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AxiomCap · 远程连接</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+  <script src="/config.js" defer></script>
+  <script src="/capture.js" defer></script>
+  <script src="/messages.js" defer></script>
+  <script src="/extensions.js" defer></script>
+  <script src="/mutations.js" defer></script>
+  <script src="/tools.js" defer></script>
+</head>
+<body>
+<header><div class="bar">
+  <b class="brand"><span class="mark" aria-hidden="true"></span>AxiomCap</b>
+  <span class="mode">远程连接</span>
+  <span id="connection" role="status">未配对</span>
+</div></header>
+<main>
+  <section id="welcome">
+    <small>电脑本机 · 手机授权</small>
+    <h1>连接手机工作区</h1>
+    <p>在手机的「工具 → 远程连接」核对配对码，选择要共享的会话和操作。仅使用字节工具或检查脚本时，可以不选会话。</p>
+    <p id="code" aria-live="polite" hidden></p>
+    <button id="pair" class="primary">申请配对</button>
+    <p id="hint">授权仅在当前标签页有效。刷新后，请在手机撤销原授权再配对。</p>
+  </section>
+  <div id="workspace" hidden>
+    <div class="heading"><h1>会话记录</h1><span id="capture"></span><button id="refresh">刷新会话</button></div>
+    <section id="capturePanel" hidden aria-label="采集控制">
+      <div class="controls">
+        <div class="captureScope"><h2>采集控制</h2><span id="captureTarget"></span></div>
+        <button id="capture_start" class="primary">开始抓包</button>
+        <button id="capture_pause">暂停采集</button>
+        <button id="capture_resume">继续采集</button>
+        <label id="markLabel">标记名称（可留空）<input id="markText" maxlength="60"></label>
+        <button id="capture_mark">打标记</button>
+        <button id="capture_stop" class="bad">停止抓包</button>
+        <button id="captureRefresh">刷新状态</button>
+      </div>
+      <p id="operation" role="status" hidden></p>
+    </section>
+    <section id="settingsPanel" hidden>
+      <details id="settings">
+        <summary>手机设置 <span id="settingsMode"></span></summary>
+        <label id="domainLabel">配置类别<select id="configDomain"></select></label>
+        <p class="note" id="settingsVersion"></p>
+        <fieldset id="settingsFields" disabled>
+          <div id="domainFields"></div>
+          <div id="captureFields">
+          <div class="conditions">
+            <label>应用范围<select id="appMode">
+              <option value="include">指定应用</option><option value="exclude">排除应用</option>
+              <option value="all">全部应用（不含 AxiomCap）</option>
+            </select></label>
+            <label>单次存储上限<select id="appBudget"></select></label>
+            <label>单侧正文上限<select id="appBody"></select></label>
+          </div>
+          <label id="packageLabel">包名，每行一个<textarea id="appPackages" rows="3" spellcheck="false" autocomplete="off"></textarea></label>
+          <div class="heading"><h2>常用分组</h2><button id="addGroup">添加分组</button></div>
+          <div id="appGroups"></div>
+          <p class="note">分组独立保存。选用分组会把成员复制到上方名单，保存前仍可调整。</p>
+          </div>
+        </fieldset>
+        <p class="note" id="configHint"></p>
+        <pre id="settingsPreview" hidden></pre>
+        <div class="actions">
+          <p role="status" class="note" id="settingsStatus"></p>
+          <button id="reloadConfig">重新读取</button>
+          <button id="previewConfig">预览变更</button>
+          <button id="applyConfig" class="primary" hidden>提交手机确认</button>
+        </div>
+      </details>
+    </section>
+    <section id="toolPanel" hidden>
+      <details id="tools">
+        <summary>分析工具 <span id="toolSummary"></span></summary>
+        <div class="toolGrid">
+          <div>
+            <div class="toolRow">
+              <label>工具<select id="toolKind"></select></label>
+              <button id="toolReload" hidden>刷新列表</button>
+              <button id="toolMore" hidden>加载更多</button>
+            </div>
+            <p id="toolHint" class="note"></p>
+            <form id="toolForm" autocomplete="off" novalidate>
+              <div id="toolPlugins" hidden>
+                <label>已启用的插件动作<select id="toolAction"></select></label>
+                <p id="toolPermission" class="note"></p>
+                <div id="toolParams"></div>
+              </div>
+              <div id="toolBytes" hidden>
+                <div class="toolRow">
+                  <label>输入格式<select id="byteFormat"><option value="text">UTF-8 文本</option><option value="base64">标准 Base64</option></select></label>
+                  <label id="transformField">操作<select id="byteAction"></select></label>
+                  <label id="stepsField">最多解码步数<input id="byteSteps" type="number" required min="1" max="6" value="6"></label>
+                </div>
+                <label>待处理的内容<textarea id="byteData" rows="5" spellcheck="false"></textarea></label>
+              </div>
+              <div id="toolProto" hidden>
+                <label>消息类型<select id="protoType"></select></label>
+                <div class="toolRow">
+                  <label>方向<select id="protoDirection"><option value="request">请求</option><option value="response">响应</option></select></label>
+                  <label>帧号（从 0 开始）<input id="protoFrame" type="number" min="0" max="31" placeholder="默认首个数据帧"></label>
+                  <label class="check"><input type="checkbox" id="protoActual">优先发出或交付</label>
+                </div>
+              </div>
+              <div id="toolDraft" hidden>
+                <div class="conditions">
+                  <label>阶段<select id="draftStage">
+                    <option value="request">请求</option><option value="response">响应</option>
+                    <option value="allow" id="draftAllow">放行</option><option value="block" id="draftBlock">阻断</option>
+                  </select></label>
+                  <label>请求方法<input id="draftMethod" placeholder="不限"></label>
+                  <label>应用包名<input id="draftApp" placeholder="不限"></label>
+                  <label>主机<input id="draftHost" placeholder="精确主机名或 IP"></label>
+                  <label>路径<input id="draftPath" placeholder="以 / 开头，不含查询串"></label>
+                  <label id="draftIPField">目标 IP<input id="draftIP" placeholder="不限"></label>
+                  <label id="draftCodeField">上游状态码<input type="number" min="100" max="599" id="draftCode" placeholder="不限"></label>
+                  <label id="draftHeaderField">请求头<input id="draftHeader" placeholder="名称或名称和值"></label>
+                </div>
+                <label id="draftScriptField">JavaScript 草稿<textarea id="draftScript" rows="6" spellcheck="false" placeholder="console.log(request.method)"></textarea></label>
+              </div>
+              <p id="toolScope" class="note"></p>
+              <div class="actions">
+                <button id="toolCheck" type="button" hidden>检查语法</button>
+                <button id="toolRun" class="primary">运行</button>
+                <button id="toolCancel" type="button" hidden>取消</button>
+              </div>
+            </form>
+          </div>
+          <div class="toolResult">
+            <h2>结果</h2>
+            <p id="toolStatus" role="status"></p>
+            <div id="toolOutput"></div>
+          </div>
+        </div>
+      </details>
+    </section>
+    <section id="filters">
+      <div class="controls">
+        <label class="session">授权会话<select id="session"></select></label>
+        <label>数据来源<select id="source">
+          <option value="workingSet">实时工作集</option><option value="closedHistory">已关闭存档</option>
+        </select></label>
+        <label>上游状态码<input id="upstream" type="number" min="100" max="599" placeholder="全部"></label>
+        <label>交付状态码<input id="client" type="number" min="100" max="599" placeholder="全部"></label>
+        <label>异常判定<select id="failure"><option value="">全部</option><option value="true">异常</option><option value="false">正常</option></select></label>
+        <label>排序<select id="order">
+          <option value="newest">最新在前</option><option value="oldest">最早在前</option>
+          <option value="duration">耗时最长</option><option value="size">内容最大</option>
+        </select></label>
+        <button class="primary" id="query">查询</button>
+      </div>
+      <details id="advanced">
+        <summary>更多筛选 <span id="applied"></span></summary>
+        <div class="conditions basic">
+          <label>分类<select id="category">
+            <option value="">全部</option><option value="http">HTTP</option><option value="connections">连接</option><option value="failures">异常</option>
+          </select></label>
+          <label>协议<input id="protocols" placeholder="如 HTTP/2, QUIC"></label>
+          <label>请求方法<input id="methods" placeholder="如 GET, POST"></label>
+          <label>交付状态段<select id="status"><option value="">全部</option><option value="1">1xx</option><option value="2">2xx</option>
+            <option value="3">3xx</option><option value="4">4xx</option><option value="5">5xx</option>
+          </select></label>
+          <label>gRPC 状态<input id="grpcStatus" type="number" min="0" max="16" placeholder="0 – 16"></label>
+          <label>内容状态<select id="content">
+            <option value="">全部</option><option value="replayable">可重放</option><option value="partial">内容不完整</option>
+            <option value="encrypted">加密连接</option><option value="modified">已修改</option><option value="replay">独立重放</option><option value="blocked">已阻断</option>
+          </select></label>
+          <label>最短耗时（ms）<input id="minMillis" type="number" min="0" placeholder="不限"></label>
+          <label>最小内容（B）<input id="minBytes" type="number" min="0" placeholder="不限"></label>
+        </div>
+        <div class="conditions times">
+          <label>相对时间<select id="minutes"><option value="">不限</option><option value="5">最近 5 分钟</option>
+            <option value="15">最近 15 分钟</option><option value="60">最近 1 小时</option>
+          </select></label>
+          <label>开始时间（含）<input id="sinceMs" type="datetime-local" step="0.001"></label>
+          <label>结束时间（不含）<input id="untilMs" type="datetime-local" step="0.001"></label>
+        </div>
+        <div class="checks">
+          <label><input type="checkbox" id="withResponse">有响应</label>
+          <label><input type="checkbox" id="breakpoint">断点命中</label>
+          <label data-fields="targets"><input type="checkbox" id="withParameters">带参数</label>
+          <label data-fields="targets"><input type="checkbox" id="hideStatic">隐藏静态资源</label>
+        </div>
+        <p class="note">协议和方法可用逗号分隔。时间按本机时区填写，相对时间与固定区间取交集。</p>
+        <div class="conditions" data-fields="targets">
+          <label>目标应用<input id="target" placeholder="应用包名"></label>
+          <label>域名或 IP<input id="host" placeholder="包含片段"></label>
+          <label>响应类型<input id="mime" placeholder="如 application/json"></label>
+          <label class="check"><input type="checkbox" id="exactHost">精确域名</label>
+        </div>
+        <div class="conditions" data-fields="targets">
+          <label>站点 Origin<input id="origin" placeholder="https://example.test"></label>
+          <label>路由方法<input id="siteMethod" placeholder="留空按路径前缀"></label>
+          <label>编码路径（不含查询串）<input id="sitePath" placeholder="/v2/items"></label>
+        </div>
+        <div data-fields="targets">
+          <div id="scopeRules"></div>
+          <button id="addScope">＋ 添加范围规则</button>
+          <span class="note">排除优先，只设排除时匹配其他 HTTP 地址。</span>
+        </div>
+        <div class="conditions">
+          <label data-fields="annotations">标记与备注<select id="annotation">
+            <option value="">全部</option><option value="any">有标记或备注</option><option value="note">有备注</option><option value="color">有色标</option>
+            <option value="orange">橙色</option><option value="red">红色</option><option value="green">绿色</option>
+            <option value="blue">蓝色</option><option value="purple">紫色</option>
+          </select></label>
+          <label data-fields="targets annotations">摘要关键词<input id="keyword" maxlength="256" placeholder="应用、网址、备注等"></label>
+          <label class="check" data-fields="targets annotations headers bodies messages"><input type="checkbox" id="inline">关键词同时查全文</label>
+        </div>
+        <div id="textSearch">
+          <div class="conditions">
+            <label>全文搜索<input id="term" maxlength="256" placeholder="与其他条件叠加"></label>
+            <label>搜索范围<select id="textScope"></select></label>
+            <div class="checks">
+              <label><input type="checkbox" id="caseSensitive">区分大小写</label>
+              <label><input type="checkbox" id="regex">正则</label>
+              <label><input type="checkbox" id="negative">排除命中</label>
+            </div>
+          </div>
+          <p class="note">搜索已保留的可读预览。正则使用 RE2 语法，排除命中也会保留没有可读内容的记录。</p>
+        </div>
+        <div class="actions">
+          <span class="note" id="grants"></span>
+          <button id="reset">重置条件</button><button class="primary" id="apply">应用筛选</button>
+        </div>
+      </details>
+    </section>
+    <section id="recordTools" hidden aria-label="记录操作">
+      <div id="batchBar" class="checks" hidden>
+        <span id="selectionCount"></span>
+        <button id="selectPage">选择本页</button><button id="unselect">清空选择</button>
+        <label id="colorLabel">批量色标<select id="batchColor"></select></label>
+        <button id="batchSave" data-write>更新所选色标</button>
+      </div>
+      <details id="exportPanel" hidden>
+        <summary>导出记录</summary>
+        <div class="conditions">
+          <label>范围<select id="exportScope">
+            <option value="selected">仅勾选的记录</option>
+            <option value="whole">整个数据源（忽略筛选）</option>
+          </select></label>
+          <label>格式<select id="exportFormat"><option value="har">HAR</option><option value="json">AxiomCap JSON</option></select></label>
+          <label id="exportVersionLabel">报文版本<select id="exportVersion"><option value="original">原始版本</option><option value="actual">实际版本优先</option></select></label>
+        </div>
+        <div class="checks">
+          <label><input type="checkbox" id="exportQuery">保留地址查询串</label>
+          <label><input type="checkbox" id="exportBodies">包含正文</label>
+          <label><input type="checkbox" id="exportComments">包含备注</label>
+          <button id="requestExport" data-write>申请导出</button>
+        </div>
+        <p class="note">导出保留原始请求头、响应头和应用信息，可能含凭据。JSON 还会保留各报文版本、色标和检查结果。请在手机核对范围。</p>
+      </details>
+      <details id="importPanel" hidden>
+        <summary>导入会话</summary>
+        <div class="checks">
+          <label>HAR 或 AxiomCap JSON<input id="sessionFile" type="file" accept=".har,.json,.axcap"></label>
+          <button id="requestImport" data-write>上传并申请导入</button>
+        </div>
+        <p class="note">确认前只临时存放文件。请在手机核对将被淘汰的会话。导入后需另行授权新会话。</p>
+      </details>
+      <details id="schemaPanel" hidden>
+        <summary>Protobuf 类型库</summary>
+        <div class="checks"><button id="schemaLoad">读取类型库</button><span id="schemaStatus"></span></div>
+        <div id="schemaGroups"></div>
+        <div id="schemaUpload" class="checks" hidden>
+          <label>一组 .proto 或一个 .protoset<input id="schemaFiles" type="file" accept=".proto,.protoset" multiple></label>
+          <button id="schemaImport" data-write>申请导入并启用</button>
+        </div>
+      </details>
+      <details id="deletePanel" hidden>
+        <summary>删除会话</summary>
+        <p class="note" id="deleteHint"></p>
+        <button id="requestDelete" class="bad" data-write>申请删除整个会话</button>
+      </details>
+      <p role="status" id="mutationStatus" hidden></p>
+      <button id="downloadFile" hidden>下载已批准的文件</button>
+    </section>
+    <div class="results">
+      <div id="coverage" role="status"></div>
+      <button id="unpin" hidden></button>
+      <button id="openExtensions" hidden disabled>扩展分析</button>
+      <button id="analyze" disabled>分析全部命中</button>
+    </div>
+    <section id="extensions" hidden aria-labelledby="extTitle">
+      <div class="heading">
+        <h2 id="extTitle">扩展分析</h2>
+        <select id="extKind" aria-label="分析类型"></select>
+        <button id="extClose">收起</button>
+      </div>
+      <form id="extForm" class="controls">
+        <label data-ext="messages">协议<select id="extProtocol">
+          <option value="">全部</option><option>WebSocket</option><option>MQTT</option>
+        </select></label>
+        <label data-ext="messages">方向<select id="extDirection">
+          <option value="">双向</option><option value="out">发送</option><option value="in">接收</option>
+        </select></label>
+        <label data-ext="messages">消息类型<input id="extType" placeholder="如 PUBLISH"></label>
+        <label data-ext="messages" class="check"><input type="checkbox" id="extOldest">最早在前</label>
+        <label data-ext="tags">标签状态<select id="extTagged">
+          <option value="">全部</option><option value="true">有标签</option><option value="false">无标签</option>
+        </select></label>
+        <label data-ext="tags messages" class="session"><span id="extScope"></span><input id="extTerm" maxlength="256"></label>
+        <label data-ext="tags messages" class="check"><input type="checkbox" id="extCase">区分大小写</label>
+        <label data-ext="tags messages" class="check"><input type="checkbox" id="extRegex">正则</label>
+        <label data-ext="tags" class="check"><input type="checkbox" id="extNegative">排除命中</label>
+        <button id="extRun" class="primary">分析全部命中</button>
+      </form>
+      <p class="note" id="extHint"></p>
+      <div id="extStatus" role="status"></div>
+      <div id="extOutput"></div>
+      <footer><span id="extCount"></span><button id="extFirst">回到首页</button><button id="extNext">下一页</button></footer>
+    </section>
+    <section id="analysis" hidden>
+      <div class="heading"><h2>筛选统计</h2><button id="closeAnalysis">收起</button></div>
+      <p id="progress" role="status"></p>
+      <div id="report"></div>
+    </section>
+    <div class="grid">
+      <section class="list">
+        <div class="scroll">
+          <table>
+            <thead><tr><th>开始时间</th><th>方法</th><th>上游</th><th>交付</th><th>判定</th><th>耗时</th><th>记录 ID</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p id="empty">暂无记录</p>
+        </div>
+        <footer><span id="count"></span><button id="first">回到首页</button><button id="next">下一页</button></footer>
+      </section>
+      <section class="detail">
+        <h2>记录详情</h2>
+        <p id="pick">选择一条记录，按列表版本核对详情。</p>
+        <dl id="fields"></dl>
+        <div class="detail-actions">
+          <button id="inspect" hidden>查看报文</button>
+          <button id="pin" hidden>选为 A</button>
+          <button id="compare" class="primary" hidden>与 A 对比</button>
+          <button id="related" hidden>查看会话内关联</button>
+          <button id="toolSample" hidden>用此记录分析</button>
+          <button id="copy" hidden>复制完整引用</button>
+        </div>
+        <div id="recordActions" hidden></div>
+        <p id="messageGrants" class="note" hidden></p>
+      </section>
+    </div>
+    <section id="messageView" hidden aria-labelledby="messageTitle">
+      <div class="heading">
+        <h2 id="messageTitle">报文详情</h2>
+        <span id="messageSource"></span>
+        <button id="swap">交换 A / B</button>
+        <button id="closeMessage">关闭</button>
+      </div>
+      <div id="messageSettings">
+        <label>方向<select id="direction">
+          <option value="request">请求</option><option value="response">响应</option>
+        </select></label>
+        <label>内容<select id="part"></select></label>
+        <label><span id="versionLabel">报文版本</span><select id="leftActual">
+          <option value="original">原始版本</option><option value="actual">实际版本</option>
+        </select></label>
+        <label id="rightVersion">B 版本<select id="rightActual">
+          <option value="original">原始版本</option><option value="actual">实际版本</option>
+        </select></label>
+        <label id="onlyLabel" class="check"><input type="checkbox" id="onlyChanged" checked>只看差异</label>
+        <label id="rawLabel" class="check"><input type="checkbox" id="showRaw">原始值</label>
+      </div>
+      <div id="messageSides"></div>
+      <div id="messageStatus" role="status"></div>
+      <div id="messageNotes"></div>
+      <div id="messageRows" role="table" aria-labelledby="messageTitle"></div>
+      <footer>
+        <span id="messageCount"></span>
+        <button id="messageFirst">回到首页</button>
+        <button id="messageNext">下一页</button>
+      </footer>
+    </section>
+  </div>
+  <p id="error" role="alert" hidden></p>
+</main>
+<template id="appGroupTemplate">
+  <div class="checks rule">
+    <label>分组名称<input maxlength="32" autocomplete="off"></label>
+    <label>包名，每行一个<textarea rows="2" spellcheck="false" autocomplete="off"></textarea></label>
+    <button>选用</button><button>上移</button><button>移除</button>
+  </div>
+</template>
+<template id="scopeTemplate">
+  <div class="checks rule">
+    <input aria-label="范围地址" placeholder="主机或网址，可带端口和路径" maxlength="2048" required>
+    <label><input type="checkbox" name="excluded">排除</label>
+    <label><input type="checkbox" name="subdomains">含子域名</label>
+    <label><input type="checkbox" name="exact">精确路径</label>
+    <button>移除</button>
+  </div>
+</template>
+</body>
+</html>

@@ -73,6 +73,7 @@ type recorder struct {
 	queue              chan recordEvent
 	done               chan struct{}
 	pending            atomic.Int64
+	peakBytes, refused int64 // protected by mu, per recording, never written to disk
 	missed, bodyMisses atomic.Int64
 	status             atomic.Pointer[recordingStatus]
 	moments            atomic.Pointer[[]moment]
@@ -172,14 +173,16 @@ func (r *recorder) send(ev recordEvent) bool {
 	if r.closed || r.status.Load().Issue != "" {
 		return false
 	}
-	if r.pending.Add(ev.cost) <= recordQueueBytes {
+	if pending := r.pending.Add(ev.cost); pending <= recordQueueBytes {
 		select {
 		case r.queue <- ev:
+			r.peakBytes = max(r.peakBytes, pending)
 			return true
 		default:
 		}
 	}
 	r.pending.Add(-ev.cost)
+	r.refused++
 	return false
 }
 

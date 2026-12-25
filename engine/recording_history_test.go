@@ -158,6 +158,65 @@ func TestHistoryReopenAnnotateAndExportBeyondMemory(t *testing.T) {
 	}
 }
 
+func TestArchiveExportRejectsReplacementOfEqualLength(t *testing.T) {
+	e := newEngine()
+	root, session := t.TempDir(), uid()
+	dir := filepath.Join(root, session)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	x := e.record(flow{Host: "fixture.test"}, session)
+	x.Comment = "before"
+	if err := (recordStore{dir}).writeImport([]Exchange{x}, nil); err != nil {
+		t.Fatal(err)
+	}
+	cmd := command{Op: "previewJSON", Session: session, Path: root, JSON: fileOptions{IncludeComments: true}}
+	report, err := e.exportJSON(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.JSON.Digest = report.(jsonExportReport).Digest
+	file := filepath.Join(dir, "traffic")
+	original, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	x.Comment = "change"
+	if err := (recordStore{other}).writeImport([]Exchange{x}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(other, "traffic"), file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(file, original.ModTime(), original.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if stat, err := os.Stat(file); err != nil || stat.Size() != original.Size() {
+		t.Fatal("test must preserve file size", err)
+	}
+	next, err := e.exportJSON(cmd)
+	if err != nil || next.(jsonExportReport).Digest == cmd.JSON.Digest {
+		t.Fatal("different contents reused a reviewed version", err)
+	}
+	dest, err := os.CreateTemp(t.TempDir(), "copy*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dest.Close()
+	cmd.Op = "exportJSON"
+	cmd.FD, err = syscall.Dup(int(dest.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.exportJSON(cmd); err == nil || !strings.Contains(err.Error(), "重新预览") {
+		t.Fatal("exported the wrong archive", err)
+	}
+	if stat, err := dest.Stat(); err != nil || stat.Size() != 0 {
+		t.Fatal("wrote before checking the archive", err)
+	}
+}
+
 func readTestJSON(t *testing.T, e *Engine, c command) []byte {
 	t.Helper()
 	f, err := os.CreateTemp(t.TempDir(), "result*.json")

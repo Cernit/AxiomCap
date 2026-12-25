@@ -17,7 +17,7 @@ type historyFile struct {
 	recordStore
 	f        *os.File
 	order    []int64
-	size     int64
+	version  string
 	complete bool
 }
 
@@ -43,8 +43,11 @@ func (e *Engine) historyFile(cmd command, o fileOptions) (*historyFile, error) {
 		return nil, err
 	}
 	order := index.order
-	complete := !index.partial
 	if o.IDs != nil {
+		if len(o.IDs) == 0 || len(o.IDs) > rowLimit {
+			f.Close()
+			return nil, errReadInvalid
+		}
 		order = make([]int64, 0, len(o.IDs))
 		seen := make(map[string]bool, len(o.IDs))
 		for _, id := range o.IDs {
@@ -64,7 +67,7 @@ func (e *Engine) historyFile(cmd command, o fileOptions) (*historyFile, error) {
 		f.Close()
 		return nil, errors.New("记录文件不完整，请从列表选择可读取的记录导出")
 	}
-	return &historyFile{s, f, order, index.size, complete && len(order) == len(index.order)}, nil
+	return &historyFile{s, f, order, index.version, !index.partial && len(order) == len(index.order)}, nil
 }
 
 // One exchange at a time, including its optional saved body suffixes. Even
@@ -126,12 +129,15 @@ func (e *Engine) exportHistoryJSON(cmd command) (any, error) {
 		}
 		marks = meta.Moments
 	}
-	// The traffic file is append-only. Bind the picker result to the
-	// confirmed version of the session and the exact sharing choices.
+	// Bind the picker result to the frame headers (including payload
+	// checksums), not just the byte count, and the exact sharing choices.
 	o.Digest = ""
-	revision, _ := json.Marshal([]any{cmd.Session, s.size, marks, o})
+	revision, _ := json.Marshal([]any{cmd.Session, s.version, marks, o})
 	report := jsonExportReport{Digest: fileDigest(revision), Marks: len(marks)}
 	var output io.Writer = io.Discard
+	if cmd.exportSink != nil {
+		output = cmd.exportSink
+	}
 	if dest != nil {
 		if cmd.JSON.Digest != report.Digest {
 			return nil, errors.New("记录已变化，请重新预览后再导出")

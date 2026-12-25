@@ -75,7 +75,7 @@ func (e *Engine) importHAR(cmd command) (harReport, error) {
 	}
 	report.Hosts = len(hosts)
 	slices.SortStableFunc(rows, func(a, b Exchange) int { return cmp.Compare(a.At, b.At) })
-	err = e.applyImport(cmd.Path, &report.importReport, rows, nil, cmd.Op == "importHAR", cmd.HAR.importConfirmation)
+	err = e.applyImport(cmd.Path, &report.importReport, rows, nil, cmd.Op == "importHAR", cmd.HAR.importConfirmation, cmd.importPeer)
 	return report, err
 }
 

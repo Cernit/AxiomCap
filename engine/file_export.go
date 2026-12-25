@@ -57,24 +57,30 @@ func (e *Engine) exportSource(cmd command, options fileOptions) (archiveData, er
 		}
 	}
 	if options.IDs != nil {
-		ids := make(map[string]bool, len(options.IDs))
-		for _, id := range options.IDs {
-			ids[id] = true
+		if len(options.IDs) == 0 || len(options.IDs) > rowLimit {
+			return archiveData{}, errReadInvalid
 		}
-		selected := a.Rows[:0]
-		for _, x := range a.Rows {
-			if ids[x.ID] {
-				selected = append(selected, x)
-				delete(ids, x.ID)
+		// Use the same order as a disk selection. Removing each consumed
+		// key also rejects duplicate IDs instead of silently shrinking it.
+		positions := make(map[string]int, len(a.Rows))
+		for i := range a.Rows {
+			positions[a.Rows[i].ID] = i
+		}
+		selected := make([]Exchange, len(options.IDs))
+		for i, id := range options.IDs {
+			pos, found := positions[id]
+			if !found {
+				return archiveData{}, errors.New("部分记录已移出内存或重复，请重新选择")
 			}
+			selected[i] = a.Rows[pos]
+			delete(positions, id)
 		}
-		if len(ids) != 0 {
-			return archiveData{}, errors.New("部分记录已移出内存，请重新选择")
+		// Legacy complete-session copies can pass every ID and still
+		// expect archive order and marks. Explicit selection plans always
+		// set OmitMoments, even when all visible IDs happen to be selected.
+		if options.OmitMoments || len(selected) < len(a.Rows) {
+			a.Rows, a.Moments = selected, nil
 		}
-		if len(selected) < len(a.Rows) {
-			a.Moments = nil
-		}
-		a.Rows = selected
 	}
 	if options.OmitMoments {
 		a.Moments = nil

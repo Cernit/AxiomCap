@@ -15,7 +15,8 @@ import kotlinx.coroutines.withContext
 private val opaqueProtocols = setOf("QUIC", "TLS", "DTLS")
 private val dnsProtocols = setOf("DoH", "DoT", "DoQ", "mDNS", "LLMNR")
 
-fun Json.encryptedConnection() = !http() && str("Protocol") in opaqueProtocols
+fun Json.encryptedConnection() = if (has("EncryptedConnection")) getBoolean("EncryptedConnection")
+    else !http() && str("Protocol") in opaqueProtocols
 
 fun Json.canSuggestCertificate() =
     encryptedConnection() && str("Application").isBlank() && when (str("Protocol")) {
@@ -26,7 +27,7 @@ fun Json.canSuggestCertificate() =
 
 // A request can match several layers, for example HTTP, HTTP/3, QUIC and DoH.
 // Keep the broad HTTP filter compatible with sessions saved by older builds.
-fun Json.protocolTags(): Set<String> = buildSet {
+fun Json.protocolTags(): Set<String> = optJSONArray("ProtocolTags")?.strings() ?: buildSet {
     val proto = str("Protocol")
     if (http()) {
         add("HTTP")

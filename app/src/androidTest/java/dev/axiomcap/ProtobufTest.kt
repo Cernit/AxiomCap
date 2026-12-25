@@ -81,6 +81,7 @@ class ProtobufTest {
             label("推测")
             tap("类型库")
             tap("导入 .proto 或 .protoset")
+            label("确认导入").performClick()
             label(proto.name)
             assertEquals(1, picker.hits)
             ui.onNodeWithContentDescription("关闭").performClick()

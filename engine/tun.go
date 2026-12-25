@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -35,7 +36,18 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 	device := channel.New(1024, 1500, "")
 	traffic := e.counters()
 	const nic = 1
-	for _, err := range []tcpip.Error{s.CreateNIC(nic, device), s.SetPromiscuousMode(nic, true), s.SetSpoofing(nic, true)} {
+	var options tcpip.Error
+	if c.Backend == "vpn" {
+		// This half of a VPN flow is entirely local, over the kernel's TUN
+		// queue. Android can reuse a client port after the forwarder closed
+		// first. A gVisor TIME_WAIT socket shadows the forwarder (there is
+		// no listening endpoint to receive a new SYN) for 60s by default.
+		// Keep a short drain interval here only. Upstream sockets and
+		// transparent proxy traffic retain their normal TCP lifetimes.
+		tw := tcpip.TCPTimeWaitTimeoutOption(time.Second)
+		options = s.SetTransportProtocolOption(tcp.ProtocolNumber, &tw)
+	}
+	for _, err := range []tcpip.Error{options, s.CreateNIC(nic, device), s.SetPromiscuousMode(nic, true), s.SetSpoofing(nic, true)} {
 		if err != nil {
 			s.Destroy()
 			file.Close()

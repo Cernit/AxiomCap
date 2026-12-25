@@ -1,12 +1,10 @@
 package dev.axiomcap
 
-import android.content.SharedPreferences
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
-import androidx.core.content.edit
 import kotlinx.coroutines.*
 import org.json.JSONArray
 
@@ -25,28 +23,9 @@ internal data class FilterPreset(
         require(criteria.annotation in annotationChoices && criteria.minBytes >= 0 && criteria.minMillis >= 0)
     }
 
-    fun toJson() = with(criteria) {
-        json(
-            "Name" to name, "Category" to category, "Query" to query, "Target" to target,
-            "Host" to host, "Exact" to exactHost, "Minutes" to minutes, "Status" to status,
-            "Protocols" to JSONArray(protocols.toList()), "Methods" to JSONArray(methods.toList()),
-            "Content" to content, "Breakpoint" to breakpoint, "Annotation" to annotation, "Mime" to mime,
-            "Order" to order.name, "Scope" to inScope, "Response" to withResponse,
-            "Parameters" to withParameters, "Static" to hideStatic, "Millis" to minMillis, "Bytes" to minBytes,
-            "Tags" to tags?.let { filter ->
-                json("Tagged" to filter.tagged, "Keys" to JSONArray(filter.keys.map {
-                    json("Plugin" to it.pluginId, "Text" to it.text)
-                }))
-            },
-            "Site" to site?.let { json("Origin" to it.origin, "Method" to it.method, "Path" to it.path) },
-            "Text" to search?.let {
-                json("Term" to it.term, "Field" to it.scope, "Case" to it.caseSensitive,
-                    "Regex" to it.regex, "Negative" to it.negative)
-            },
-        )
-    }
+    fun toJson() = presetData(listOf(this)).getJSONObject(0)
 
-    suspend fun applyTo(app: CapApp) = criteria.copy(text = search?.search(app))
+    suspend fun applyTo(app: CapApp) = criteria.copy(since = 0, until = 0, text = search?.search(app))
 
     companion object {
         fun from(j: Json) = FilterPreset(
@@ -73,27 +52,35 @@ internal data class FilterPreset(
     }
 }
 
-internal class AnalysisSettings(private val prefs: SharedPreferences) {
-    private fun <T> read(key: String, parse: (Json) -> T) = runCatching {
-        JSONArray(prefs.getString(key, "[]")).objects().map(parse)
-    }.getOrDefault(emptyList())
-
-    var scope by mutableStateOf(TargetScope(read("scope", ScopeRule::from)))
-        private set
-    var presets by mutableStateOf(read("presets", FilterPreset::from))
-        private set
-
-    fun setTarget(next: TargetScope) {
-        prefs.edit { putString("scope", JSONArray(next.rules.map { it.toJson() }).toString()) }
-        scope = next
+private fun presetData(presets: List<FilterPreset>): JSONArray {
+    val items = JSONArray(presets.map { preset ->
+        // Store only the fact that scope filtering was selected. Actual
+        // rules and the reference clock come from the next query.
+        val conditions = preset.criteria.conditions(preset.category, TargetScope(), 0)
+            .put("text", preset.search?.condition())
+        json("name" to preset.name, "filter" to conditions)
+    })
+    return try {
+        Bridge.invoke("query_presets", "Read" to json("items" to items)).getJSONArray("items")
+    } catch (e: IllegalStateException) {
+        throw IllegalArgumentException(e.message, e)
     }
+}
 
-    fun savePresets(next: List<FilterPreset>) {
+internal class AnalysisSettings(private val app: CapApp) {
+    private val workspace get() = app.workspace
+    val revision get() = workspace.revision("analysis")
+    private val config get() = workspace.config("analysis")
+    val scope by derivedStateOf { TargetScope(config.getJSONArray("scope").objects().map(ScopeRule::from)) }
+    val presets by derivedStateOf { config.getJSONArray("presets").objects().map(FilterPreset::from) }
+
+    fun setTarget(next: TargetScope, expected: String = revision) =
+        workspace.saveDomain("analysis", json("scope" to JSONArray(next.rules.map { it.toJson() })), expected)
+
+    fun savePresets(next: List<FilterPreset>, expected: String = revision) {
         require(next.size <= 20) { "最多保存 20 份预设" }
-        val data = JSONArray(next.map { it.toJson() }).toString()
-        require(data.toByteArray().size <= 128 * 1024) { "预设总量超过 128 KiB，请缩短条件或清理预设" }
-        prefs.edit { putString("presets", data) }
-        presets = next
+        val items = presetData(next)
+        require(workspace.saveDomain("analysis", json("presets" to items), expected)) { app.message }
     }
 }
 
@@ -103,6 +90,7 @@ internal fun PresetSheet(
 ) {
     val settings = app.analysisSettings
     val presets = settings.presets
+    var revision by remember { mutableStateOf(settings.revision) }
     var name by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf<FilterPreset?>(null) }
@@ -114,8 +102,9 @@ internal fun PresetSheet(
         if (problem.isNotBlank()) Note(problem, true)
         Footer(if (busy) "正在读取…" else "保存为预设", "取消", close, !busy && !duplicate && name.isNotBlank()) {
             try {
-                val preset = FilterPreset(name.trim(), category, criteria.copy(text = null, since = 0L, until = 0L), criteria.text?.query)
-                settings.savePresets(listOf(preset) + presets)
+                val preset = FilterPreset(name.trim(), category, criteria.copy(text = null), criteria.text?.query)
+                settings.savePresets(listOf(preset) + presets, revision)
+                revision = settings.revision
                 name = ""
                 problem = ""
             } catch (e: IllegalArgumentException) {
@@ -161,7 +150,14 @@ internal fun PresetSheet(
     }
     removing?.let { preset ->
         Confirm("删除预设", "将从本机移除「${preset.name}」，当前筛选不变。", "删除", { removing = null }) {
-            settings.savePresets(presets - preset)
+            try {
+                settings.savePresets(presets - preset, revision)
+                revision = settings.revision
+                problem = ""
+            } catch (e: IllegalArgumentException) {
+                // A different, older preset may fail the current validation.
+                problem = e.message.orEmpty()
+            }
         }
     }
 }

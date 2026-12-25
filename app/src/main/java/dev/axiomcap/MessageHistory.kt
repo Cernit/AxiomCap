@@ -21,11 +21,13 @@ internal data class MessageFilter(
     val oldest: Boolean = false,
     val protocol: Int = 0,
 ) {
+    val protocolName get() = messageProtocols[protocol]
+
     fun query(session: String, ids: Collection<String>, page: Int): Json = Bridge.invoke(
         "messages", "Session" to session,
         "Messages" to json(
             "IDs" to JSONArray(ids.toList()), "Direction" to direction, "Kind" to kind,
-            "Protocol" to messageProtocols[protocol],
+            "Protocol" to protocolName,
             "Search" to json("Term" to term, "Regex" to regex, "CaseSensitive" to sensitive),
             "Page" to page, "Oldest" to oldest,
         ),

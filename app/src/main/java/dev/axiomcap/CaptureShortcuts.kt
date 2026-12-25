@@ -28,10 +28,12 @@ internal object TileLaunch {
     private var ticket: String? = null
     private var deadline = 0L
     private var action = ""
+    private var session = ""
 
     fun create(app: CapApp): Intent {
         ticket = UUID.randomUUID().toString()
         deadline = SystemClock.elapsedRealtime() + 15_000
+        session = app.session
         action = if (app.debug) "off" else "debug"
         return Intent(app, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -42,7 +44,7 @@ internal object TileLaunch {
         val expected = ticket ?: return null
         if (intent.getStringExtra("captureTicket") != expected) return null
         ticket = null
-        return action.takeIf { SystemClock.elapsedRealtime() <= deadline }
+        return action.takeIf { SystemClock.elapsedRealtime() <= deadline && session == Bridge.app.session }
     }
 }
 

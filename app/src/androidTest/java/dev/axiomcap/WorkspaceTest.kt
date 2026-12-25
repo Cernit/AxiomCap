@@ -219,16 +219,8 @@ class WorkspaceTest {
         val oldRules = app.rules
         try {
             ui.runOnIdle {
-                app.rules =
-                    listOf(
-                        json(
-                            "Enabled" to true,
-                            "Action" to "block",
-                            "Path" to "/ads",
-                            "Name" to "path",
-                            "ID" to "r1",
-                        )
-                    )
+                val rule = json("Enabled" to true, "Action" to "block", "Path" to "/ads", "Name" to "path", "ID" to "r1")
+                assertTrue(app.saveRules(listOf(rule)))
                 app.mode = "guard"
                 app.tab = WorkspaceTab.RULES
                 app.ruleTab = RuleTab.GUARD
@@ -245,7 +237,7 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.mode = "off"
                 app.ruleTab = RuleTab.BREAKPOINTS
-                app.rules = oldRules
+                assertTrue(app.saveRules(oldRules))
                 app.tab = WorkspaceTab.CAPTURE
                 app.guardTab = 0
             }
@@ -475,6 +467,7 @@ class WorkspaceTest {
             ui.onNode(hasText("512 MiB") and isSelectable()).performClick()
             ui.onNode(hasText("2 MiB") and isSelectable()).performClick()
             ui.onNodeWithText("应用").performClick()
+            ui.waitUntil(5000) { !app.workspace.saving }
             ui.runOnIdle {
                 val capture = app.config("debug")
                 assertEquals("private.example.test", capture.getJSONObject("TLS").getJSONArray("Exclude").getString(0))
@@ -583,6 +576,7 @@ class WorkspaceTest {
             ui.onNodeWithText("更换").performClick()
             ui.onNode(hasText("全部应用") and isSelectable()).performClick().assertIsSelected()
             ui.onNodeWithText("确认选择").performClick()
+            ui.waitUntil(5000) { !app.workspace.saving }
             ui.onNodeWithText("选择目标应用").assertDoesNotExist()
             assertEquals("", app.setup.target)
             assertEquals("tproxy", app.setup.backend)
@@ -991,14 +985,14 @@ class WorkspaceTest {
                 val beforeIds = storedIds()
                 assertEquals(500, beforeIds.size)
 
-                val originRow = Bridge.invoke("detail", "ID" to beforeIds.last())
+                val originRow = localDetail(beforeIds.last())
                 val copy =
                     originRow
                         .getJSONObject("Request")
                         .copy()
                         .put("URL", "http://127.0.0.1:${origin.port}/items?page=501")
                 val child =
-                    Bridge.invoke("replay", "Original" to originRow, "Edit" to copy).str("ID")
+                    replayReference(originRow, previewReplay(originRow, copy)).str("ID")
                 ui.waitUntil(5000) { Bridge.invoke("detail", "ID" to child).str("State") == "已完成" }
                 sync { app.refresh() }
                 assertSame(unchanged, app.rows.first { it.str("ID") == rows.last().str("ID") })
@@ -1032,8 +1026,7 @@ class WorkspaceTest {
                 app.stop()
                 app.configureGuard("test.guard")
                 app.configure(Setup(target = "test.capture", https = true))
-                app.rules =
-                    listOf(guard, breakpoint, guard.copy().put("ID", "deep").put("Path", "/ads"))
+                assertTrue(app.saveRules(listOf(guard, breakpoint, guard.copy().put("ID", "deep").put("Path", "/ads"))))
                 assertEquals(listOf("g"), ids("guard"))
                 assertEquals(listOf("b"), ids("debug"))
                 assertEquals("test.guard", app.config("guard").str("Target"))
@@ -1061,7 +1054,7 @@ class WorkspaceTest {
         } finally {
             ui.runOnIdle {
                 app.stop()
-                app.rules = oldRules
+                assertTrue(app.saveRules(oldRules))
                 app.session = ""
                 app.configure(original)
                 app.configureGuard(guardTarget)

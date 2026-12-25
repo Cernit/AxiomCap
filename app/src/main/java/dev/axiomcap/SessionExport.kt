@@ -15,26 +15,14 @@ import org.json.JSONArray
 // Serialize the work so successive previews cannot pile up large copies.
 private val exportDispatcher = Dispatchers.IO.limitedParallelism(1)
 
-internal fun sessionBytes(format: SessionFormat, args: Json): ByteArray {
-    val bytes = Bridge.bytes("export" + format.name, "Session" to args.str("Session"),
-        "Path" to args.str("Path"), format.name to args.getJSONObject(format.name))
-    // Only errors are parsed on the Android heap. A successful response is
-    // the exact byte sequence confirmed by the preview digest.
-    if (String(bytes, 0, minOf(9, bytes.size)) == "{\"Error\":") error(Json(String(bytes)).str("Error"))
-    check(bytes.isNotEmpty()) { "无法生成 ${format.name} 文件" }
-    return bytes
-}
-
 @Composable
 internal fun ExportSheet(
     app: CapApp, id: String, selectedIds: List<String>? = null,
-    startHar: Boolean = true, close: () -> Unit,
+    startHar: Boolean = true, currentList: Boolean = false, close: () -> Unit,
 ) {
     var format by rememberSaveable(id) { mutableStateOf(if (startHar) SessionFormat.HAR else SessionFormat.JSON) }
     val har = format == SessionFormat.HAR
-    val saved = app.saved.find { it.session == id }
-    val path = app.exportRoot(id, selectedIds != null)
-    val partialSession = selectedIds != null && selectedIds.size < (saved?.count ?: 0)
+    val scope = if (currentList) "list" else "selection"
     var query by rememberSaveable(format) { mutableStateOf(true) }
     var bodies by rememberSaveable(format) { mutableStateOf(true) }
     var comments by rememberSaveable(format) { mutableStateOf(true) }
@@ -43,13 +31,13 @@ internal fun ExportSheet(
     var retry by remember { mutableIntStateOf(0) }
     var pending by rememberSaveable(id) { mutableStateOf<String?>(null) }
     val busy = pending != null
-    val options = remember(format, selectedIds, partialSession, query, bodies, comments, actual) {
-        json("IDs" to selectedIds?.let { JSONArray(it) }, "IncludeQuery" to query,
-            "IncludeBodies" to bodies, "IncludeComments" to comments, "Actual" to (har && actual),
-            "OmitMoments" to partialSession)
+    val options = remember(id, format, selectedIds, query, bodies, comments, actual) {
+        json("sessionId" to id, "format" to format.name.lowercase(),
+            "recordIds" to selectedIds?.let { JSONArray(it) }, "wholeSource" to (selectedIds == null),
+            "includeQuery" to query, "includeBodies" to bodies, "includeComments" to comments, "actual" to (har && actual))
     }
-    var issue by remember(id, path, options, retry) { mutableStateOf("") }
-    var report by remember(id, path, options, retry) { mutableStateOf<Json?>(null) }
+    var issue by remember(options, retry) { mutableStateOf("") }
+    var report by remember(options, retry) { mutableStateOf<Json?>(null) }
     // DocumentsUI would append .json to .har and .axcap with application/json.
     val (mime, suffix) = when {
         har -> "application/har+json" to "har"
@@ -63,24 +51,14 @@ internal fun ExportSheet(
             try {
                 withContext(exportDispatcher) {
                     val args = Json(snapshot)
-                    if (!har && args.str("Path").isNotEmpty()) {
-                        // A stored session can be larger than the Android heap. The engine
-                        // verifies the preview and streams directly to the selected file.
-                        checkNotNull(app.contentResolver.openFileDescriptor(uri, "wt")) { "无法打开保存位置" }.use {
-                            Bridge.invoke("exportJSON", "Session" to args.str("Session"), "Path" to args.str("Path"),
-                                "JSON" to args.getJSONObject("JSON"), "FD" to it.detachFd())
-                        }
-                    } else {
-                        val data = sessionBytes(format, args)
-                        checkNotNull(app.contentResolver.openOutputStream(uri, "wt")) { "无法打开保存位置" }.use {
-                            it.write(data)
-                        }
-                    }
+                    val operation = args.getString("operationId")
+                    val request = args.getJSONObject("request")
+                    Bridge.exportDocument(operation, uri, app.recordings.root, args.str("scope"), request)
                 }
                 app.message = if (har) "已导出 HAR 文件" else "已导出 AxiomCap JSON 会话"
                 close()
             } catch (e: Exception) {
-                issue = e.message ?: "导出失败，请重新预览"
+                issue = mutationMessage(e.message ?: "导出失败，请重新预览")
                 report = null
             } finally {
                 pending = null
@@ -91,38 +69,40 @@ internal fun ExportSheet(
     Sheet(if (selectedIds != null) "导出记录" else "导出会话", close, previewHeight = 565.dp, footer = {
         if (issue.isNotEmpty()) Note(issue, true)
         Footer(if (busy) "正在导出…" else "选择保存位置", "取消", close, r != null && !busy) {
-            val snapshot = options.copy().put("Digest", r?.str("Digest") ?: return@Footer)
-            pending = json("Session" to id, "Path" to path, format.name to snapshot).toString()
+            if (busy || r == null) return@Footer
+            pending = json("operationId" to r.getString("operationId"), "request" to options, "scope" to scope).toString()
             export.launch("AxiomCap-${id.take(8)}.$suffix")
         }
     }) {
-        LaunchedEffect(id, path, options, retry) {
+        LaunchedEffect(options, retry) {
             try {
                 report = withContext(exportDispatcher) {
-                    Bridge.invoke("preview" + format.name, "Session" to id, "Path" to path, format.name to options)
+                    Bridge.invoke("sessionExportPreview", "Path" to app.recordings.root, "Action" to scope, "Read" to options)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                issue = e.message ?: "无法预览 ${format.name}"
+                issue = mutationMessage(e.message ?: "无法预览 ${format.name}")
             }
         }
         FormatPicker(format, busy) { format = it }
         val source = when {
             selectedIds != null && har -> "已选记录 · ${selectedIds.size} 条"
             selectedIds != null -> "已选记录"
-            path.isNotEmpty() -> "本机会话"
-            else -> "当前会话"
+            r?.str("source") == "closedHistory" -> "已关闭存档"
+            else -> "当前工作集"
         }
         Section(source) { Link("重新预览", Active) { if (!busy) retry++ } }
         if (r == null) {
             if (issue.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         } else if (har) {
-            Note("${r.optInt("Count")} 条 HTTP 记录 · 跳过 ${r.optInt("Skipped")} 条 · ${bytes(r.optLong("Bytes"))}")
+            Note("${r.optInt("Count")} 条 HTTP 记录 · 跳过 ${r.optInt("skipped")} 条 · ${bytes(r.optLong("bytes"))}")
         } else HLine(Modifier.gutter().fillMaxWidth()) {
             Label("${r.optInt("Count")} 条记录", Modifier.weight(1f), 14, Body)
-            Label(bytes(r.optLong("Bytes")), size = 14, color = Muted)
+            Label(bytes(r.optLong("bytes")), size = 14, color = Muted)
         }
+        if (r != null && selectedIds != null)
+            Note(if (r.str("source") == "closedHistory") "从已关闭存档读取所选记录。" else "从工作集读取所选记录，仅含内存中保留的内容。")
         if (!har && r?.optBoolean("ExceedsImportLimits") == true)
             Note("可保存完整副本，但已超过应用的导入上限。要重新导入，请分批导出或关闭正文。单次最多 500 条、文件 32 MiB、内容 16 MiB、每侧正文 64 KiB。", true)
         if (har) {
@@ -149,9 +129,9 @@ internal fun ExportSheet(
             if (!har && annotations > 0) "$annotations 条" else "") {
             Toggle(comments, "包含备注", !busy) { comments = it }
         }
-        if (r != null && r.optInt("Partial") > 0)
-            Note(if (har) "原记录中有 ${r.optInt("Partial")} 条内容不完整。"
-                else "${r.optInt("Partial")} 条记录存在省略或未抓取的内容。", true)
+        if (r != null && r.optInt("partial") > 0)
+            Note(if (har) "原记录中有 ${r.optInt("partial")} 条内容不完整。"
+                else "${r.optInt("partial")} 条记录存在省略或未抓取的内容。", true)
         if (bodies && r != null && r.optInt("OmittedBodies") > 0)
             Note("有 ${r.optInt("OmittedBodies")} 份正文无法导出，可能是二进制请求、缺少数据或无法解压。", true)
         if (har) Note("HAR 1.2 仅导出 HTTP 交换，不含尾部字段、长连接消息或二进制请求正文。每份最多 16 MiB。")

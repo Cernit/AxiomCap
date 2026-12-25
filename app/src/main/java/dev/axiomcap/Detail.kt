@@ -283,14 +283,14 @@ private fun RecordDetail(
         app.selected = ""
     }
     LaunchedEffect(summary) {
-        runCatching { withContext(Dispatchers.Default) { Bridge.invoke("detail", "ID" to id) } }
+        runCatching { withContext(Dispatchers.Default) { localDetail(id) } }
             .onSuccess { x ->
                 record = x
                 if (x.ticket() && pending == null) pending = x
                 if (x.str("Parent") != "")
                     original =
                         withContext(Dispatchers.Default) {
-                            runCatching { Bridge.invoke("detail", "ID" to x.str("Parent")) }
+                            runCatching { localDetail(x.str("Parent")) }
                                 .getOrNull()
                         }
             }
@@ -331,8 +331,8 @@ private fun RecordDetail(
     val response = x.optJSONObject("Response")
     val sent = x.optJSONObject("Sent")
     val delivered = x.optJSONObject("Delivered")
-    val shownRequest = if (showSent && sent != null) sent else request
-    val shownResponse = if (showDelivered && delivered != null) delivered else response ?: delivered
+    val shownRequest = x.viewedMessage(response = false, actual = showSent)
+    val shownResponse = x.viewedMessage(response = true, actual = showDelivered)
     passthrough?.let { host -> ConfirmPassthrough(app, host) { passthrough = null } }
     if (annotating) AnnotationSheet(app, x) { annotating = false }
     if (exporting) RecordExportSheet(app, x.str("Session"), listOf(x)) { exporting = false }
@@ -373,9 +373,9 @@ private fun RecordDetail(
     val offline = imported || x.str("Source") == "离线明文"
     val readOnly = offline || observed || (app.debug && !app.captureSetup.capabilities.controlsTraffic)
     val socket = !har && x.str("Application") == "WebSocket" && x.optInt("Code") == 101
-    val canReplay = !imported && !socket && x.optBoolean("CanReplay")
+    val canReplay = x.optBoolean("CanReplay")
     val relatedCount = remember(x, app.rows, http, parent) {
-        if (http && !socket && parent == null) relatedRequests(x, app.rows).size else 0
+        if (http && !socket && parent == null) app.relations(x).sameRoute.size else 0
     }
     val related: @Composable () -> Unit = {
         RelatedRequest(relatedCount, parent) {
@@ -612,7 +612,13 @@ private fun RecordDetail(
                     if (!imported && !socket && !x.optBoolean("CanReplay")) {
                         if (x.optJSONArray("ScriptRuns")?.objects()?.any { it.str("Action") == "responders" } == true)
                             Note("本地应答不提供独立重放，以免误发到上游。")
-                        else Note("缺少可复用的完整请求，无法重放。", true)
+                        else Note(when (x.str("ReplayUnavailable")) {
+                            "closed_history" -> "请先将记录载入工作区，再检查能否重放。"
+                            "in_progress" -> "交换仍在进行，结束后可重新核对重放条件。"
+                            "protocol_upgrade" -> "升级协议的请求无法重放。"
+                            "incomplete_request" -> "请求正文不完整或超过 64 KiB，无法重放。"
+                            else -> "缺少可复用的完整请求，无法重放。"
+                        }, true)
                     }
                     if (x.str("Source") == "离线明文") Note(x.str("Note"))
                     if (x.str("Parent") != "" && parent == null) Note("原记录不在当前内存中。", true)
@@ -840,8 +846,8 @@ internal fun MessageContent(
         Payload(m, true, target, full, decode, display, bodyActions)
         related()
     } else {
-        val query = remember(m) { m.str("URL").encodedQuery() }
-        val count = remember(query) { query.parameterCount() }
+        val query = remember(x, m) { x.queryPreview(m) }
+        val count = query.count
         Gap(10)
         if (m.str("URL").isNotEmpty()) {
             Section(if (m === x.optJSONObject("Sent")) "发送地址" else "请求地址")
@@ -849,10 +855,11 @@ internal fun MessageContent(
         }
         if (count > 0) {
             Section("查询参数", "$count 项") { Pill("检查参数", Glyph.Code, click = inspect) }
-            remember(query) { parameters(query).take(6).toList() }.forEach { p ->
-                InfoRow(p.decode(p.name).preview(64).ifEmpty { "（空名称）" }, p.decode(p.value).preview(160), true)
+            query.fields.forEach { p ->
+                val value = if (p.flag) "（无等号）" else p.value.preview(160).ifEmpty { "（空值）" }
+                InfoRow(p.name.preview(64).ifEmpty { "（空名称）" }, value, true)
             }
-            if (count > 6) InfoRow("查看更多参数", "$count 项", click = inspect)
+            if (count > query.fields.size) InfoRow("查看更多参数", "$count 项", click = inspect)
         } else if (m.str("URL") != "") {
             InfoRow("参数检查器", "表单、Cookie 与 JSON", click = inspect)
         }

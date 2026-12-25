@@ -1,19 +1,37 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"slices"
 	"sync"
+	"time"
 )
 
 var runtimeEngine = newEngine()
 var lifecycle sync.Mutex
 
 type command struct {
+	LAN                                              string
+	ExpectedRevision                                 string
+	importPeer                                       *remotePeer
+	exportSink                                       io.Writer
+	Mutations                                        []string
+	AnalysisTools                                    []string
+	ConfigDomains                                    []string
+	ConfigAccess                                     string
+	Device                                           captureDevice
+	Controls                                         []string
+	Profile                                          string
+	Confirmed                                        bool
+	QueryFields, DetailFields                        []string
+	Read                                             json.RawMessage
 	Since, Until                                     int64
 	Offset                                           int
 	IDs                                              []string
@@ -33,7 +51,6 @@ type command struct {
 	Rev                                              int64
 	Config                                           Config
 	Edit                                             *Message
-	Original                                         *Exchange
 }
 
 type archiveMeta struct {
@@ -92,16 +109,162 @@ func (c Config) validateCapture() error {
 	return nil
 }
 
+const maxReadInput = 4096
+
+// A local query can also contain the 500-row tag snapshot and up to 64
+// target rules. This limit never applies to network requests.
+const maxLocalQuery = 8 << 20
+
+func decodeRead(raw []byte, q any) bool {
+	return decodeRequest(raw, q, maxReadInput)
+}
+
+func decodeRequest(raw []byte, q any, limit int) bool {
+	return len(raw) <= limit && scanJSON(raw, 4096, true) == nil && decodeBounded(raw, q, limit)
+}
+
+func decodeBounded(raw []byte, q any, limit int) bool {
+	if len(raw) > limit {
+		return false
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	return d.Decode(q) == nil
+}
+
+func callRead[Q, R any](ctx context.Context, raw []byte, call func(context.Context, Q) (R, error)) (any, error) {
+	var q Q
+	if !decodeRead(raw, &q) {
+		return nil, errReadInvalid
+	}
+	return call(ctx, q)
+}
+
+// Only the Android bridge gets a local reader.
+func localRead[Q, R any](raw json.RawMessage, limit int, call func(context.Context, Q) (R, error)) (any, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var q Q
+	if !decodeBounded(raw, &q, limit) {
+		return nil, errReadInvalid
+	}
+	result, err := call(ctx, q)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, errors.New("timeout")
+	}
+	return result, err
+}
+
 func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	switch cmd.Op {
-	case "pauseCapture", "resumeCapture":
+	case "operations_get":
+		var q struct {
+			ID string `json:"operationId"`
+		}
+		if !decodeRead(cmd.Read, &q) {
+			return nil, errReadInvalid
+		}
+		return e.localOperation(q.ID)
+	case "sessionImportPreview", "sessionImport":
+		return e.localImport(cmd)
+	case "sessionExportPreview", "sessionExport":
+		return e.localExport(cmd)
+	case "sessionDeletePreview", "sessionDelete":
+		return e.localDelete(cmd)
+	case "schemaChangePreview", "schemaChange":
+		return e.localSchema(cmd)
+	case "mutationDecide":
+		return e.decideMutation(cmd)
+	case "records_annotate":
+		var q annotationRequest
+		if !decodeRequest(cmd.Read, &q, maxMutationInput) {
+			return nil, errReadInvalid
+		}
+		return e.localReader(cmd.Path).annotateRecords(nil, q)
+	case "workspaceLoad", "workspaceDecode", "workspacePrepare", "workspaceDecide", "workspaceFinish", "workspaceRuntime", "workspaceRulePreview":
+		return e.workspaceCommand(cmd)
+	case "controlHost", "controlPreview", "controlSubmit", "controlTake", "controlBegin", "controlFinish", "controlReset":
+		return e.controlCommand(cmd)
+	case "remoteStart", "remoteStartLAN", "remotePairing", "remoteStop", "remoteStatus", "remoteApprove", "remoteRevoke", "remoteStandby":
+		return e.remoteCommand(cmd)
+	case "capabilities":
+		return e.localReader(cmd.Path).capabilities(), nil
+	case "capture_status":
+		return e.localReader(cmd.Path).captureStatus()
+	case "sessions_list":
+		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).listSessions)
+	case "records_list":
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).listRecords)
+	case "records_messages":
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).readMessages)
+	case "records_tags":
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).readTags)
+	case "records_checks":
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).readChecks)
+	case "records_analyze":
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).analyzeRecords)
+	case "records_inspect":
+		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).inspectRecord)
+	case "records_compare":
+		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).compareRecords)
+	case "bytes_transform", "bytes_smart_decode", "protobuf_types", "records_protobuf",
+		"rules_preview", "scripts_check", "scripts_test", "plugin_actions", "plugin_tool",
+		"plugin_transform", "plugin_inspect", "plugin_session":
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return e.localReader(cmd.Path).analysisTool(ctx, cmd.Op, cmd.Read)
+	case "snapshot_inspect":
+		return localRead(cmd.Read, maxLocalQuery, inspectSnapshot)
+	case "snapshot_compare":
+		return localRead(cmd.Read, maxLocalQuery, compareSnapshot)
+	case "cancel_tags":
+		e.tagJobs.cancel(cmd.Token)
+		return nil, nil
+	case "snapshot_tags":
+		var q snapshotTagQuery
+		if cmd.Token == "" || !decodeBounded(cmd.Read, &q, maxLocalQuery) {
+			return nil, errReadInvalid
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		var result snapshotTagResult
+		err := e.tagJobs.run(ctx, cmd.Token, func(ctx context.Context) error {
+			var err error
+			result, err = e.snapshotTags(ctx, q)
+			return err
+		})
+		return result, err
+	case "snapshot_analyze":
+		return localRead(cmd.Read, maxLocalQuery, e.analyzeSnapshot)
+	case "query_presets":
+		return queryPresets(cmd.Read)
+	case "query_scope":
+		return validateQueryScope(cmd.Read)
+	case "snapshot_select":
+		return e.selectSnapshot(cmd.Read)
+	case "records_get":
+		return localRead(cmd.Read, maxReadInput, e.localReader(cmd.Path).getRecord)
+	case "pauseCapture", "resumeCapture", "markMoment":
+		// Keep the old private JNI result shapes without a second write path.
+		action := map[string]string{"pauseCapture": "capture_pause", "resumeCapture": "capture_resume", "markMoment": "capture_mark"}[cmd.Op]
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if e.cfg.Mode != "debug" || e.session != cmd.Session {
-			return nil, errors.New("本次抓包已结束")
+		job, err := e.reserveLocked(nil, action, controlRequest{Session: cmd.Session, Label: cmd.Comment}, false)
+		if err != nil {
+			return nil, err
 		}
-		e.cfg.capturePaused = cmd.Op == "pauseCapture"
-		return map[string]bool{"CapturePaused": e.cfg.capturePaused}, nil
+		result := e.beginControlLocked(job, captureDevice{})
+		if result.Error != "" {
+			return nil, errors.New(result.Error)
+		}
+		if result.Moment != nil {
+			return *result.Moment, nil
+		}
+		return map[string]bool{"CapturePaused": result.Status.Paused}, nil
 	case "captureView":
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -115,8 +278,6 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			}
 		}
 		return map[string]any{"IDs": ids}, nil
-	case "markMoment":
-		return e.markMoment(cmd.Session, cmd.Comment)
 	case "recordList", "recordOpen", "recordMatch", "recordPage", "recordDetail", "recordBodyInfo", "recordSlice", "recordExport", "recordDelete", "recordStatus":
 		return e.recordCommand(cmd)
 	case "rootPorts":
@@ -298,7 +459,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.exportHAR(cmd)
 	case "preview":
 		return bodyPreview(cmd.Edit), nil
-	case "protoSchema":
+	case "protoSchema", "schemaPreview":
 		return e.schemas.command(cmd)
 	case "protoDecode":
 		decodeMu.Lock()
@@ -339,7 +500,16 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		}
 		return map[string]any{"Moments": saved.Moments}, nil
 	case "snapshot":
-		return e.snapshot(cmd.Rev), nil
+		result := e.snapshotFor(cmd.Rev, cmd.Action == "query")
+		if cmd.Action == "query" {
+			if v := e.plugins.currentTags(); int64(v) != cmd.Since {
+				if result == nil {
+					result = map[string]any{}
+				}
+				result.(map[string]any)["TagVersion"] = v
+			}
+		}
+		return result, nil
 	case "guardHits":
 		return e.guardSnapshot(cmd.Rev), nil
 	case "detail":
@@ -350,19 +520,17 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 					x.Messages[i].CloseInfo = x.Messages[i].closeInfo()
 				}
 			}
-			return x, nil
+			return x.localDetail(cmd.Action), nil
 		}
 		return nil, errors.New("记录已移出内存")
+	case "editorBuild":
+		return e.buildEdit(cmd)
 	case "resolve":
-		if cmd.Action != pass && cmd.Action != edit && cmd.Action != abort || (cmd.Action == edit) != (cmd.Edit != nil) {
-			return nil, errors.New("无效处置")
-		}
-		return nil, e.resolve(cmd.Token, decision{cmd.Action, cmd.Edit})
+		return nil, e.resolveLocal(cmd)
+	case "replayPreview":
+		return e.previewReplay(cmd)
 	case "replay":
-		if cmd.Original == nil {
-			return nil, errors.New("缺少原始记录")
-		}
-		id, err := e.replay(*cmd.Original, cmd.Edit)
+		id, err := e.replayLocal(cmd)
 		return map[string]string{"ID": id}, err
 	case "meta":
 		data, err := os.ReadFile(cmd.Path)
@@ -452,6 +620,7 @@ func (e *Engine) removeRowsLocked(session string) error {
 			}
 			e.used -= x.weight()
 			delete(e.rows, id)
+			e.plugins.dropTags(id)
 		} else {
 			keep = append(keep, id)
 		}

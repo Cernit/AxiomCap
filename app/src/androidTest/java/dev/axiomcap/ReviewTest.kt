@@ -1,6 +1,5 @@
 package dev.axiomcap
 
-import android.content.Context
 import android.util.Base64
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -37,10 +36,14 @@ class ReviewTest {
     private fun waitText(value: String, substring: Boolean = false) {
         try {
             ui.waitUntil(8000) {
-                ui.onAllNodesWithText(value, substring = substring).fetchSemanticsNodes().isNotEmpty()
+                // A sheet can detach before the destination has a Compose root.
+                // Keep waiting for the requested node within the same deadline.
+                ui.onAllNodesWithText(value, substring = substring)
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
             }
         } catch (timeout: ComposeTimeoutException) {
-            val labels = ui.onAllNodes(hasText("", substring = true)).fetchSemanticsNodes()
+            val labels = ui.onAllNodes(hasText("", substring = true))
+                .fetchSemanticsNodes(atLeastOneRootRequired = false)
                 .flatMap { it.config.getOrElse(SemanticsProperties.Text) { emptyList() } }
                 .joinToString(" | ") { it.text.take(70) }
             throw AssertionError("Missing '$value'. Visible labels were $labels", timeout)
@@ -194,9 +197,9 @@ class ReviewTest {
         tap("查看 2 条匹配记录")
         waitText("目标范围内")
         ui.onNodeWithText("2 条").assertExists()
-        val restored = AnalysisSettings(app.getSharedPreferences("analysis", Context.MODE_PRIVATE))
-        assertTrue(restored.presets.single().criteria.inScope)
-        assertEquals("https://api.example.test/v1", restored.scope.rules.single().address)
+        val restored = app.workspace.readStored().getJSONObject("Domains").getJSONObject("analysis").getJSONObject("config")
+        assertTrue(FilterPreset.from(restored.getJSONArray("presets").objects().single()).criteria.inScope)
+        assertEquals("https://api.example.test/v1", ScopeRule.from(restored.getJSONArray("scope").objects().single()).address)
         assertEquals(3, app.viewedRows.size)
         assertFalse(app.config("debug").toString().contains("/v1/orders/1"))
     }
@@ -236,6 +239,10 @@ class ReviewTest {
         tap("分析此会话")
         tap("消息历史")
         waitText("1 条消息")
+        ui.waitUntil(8000) {
+            ui.onAllNodesWithContentDescription("搜索消息正文或主题")
+                .fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+        }
         ui.onNodeWithContentDescription("搜索消息正文或主题").performTextReplacement("1000")
         Espresso.closeSoftKeyboard()
         tap("1000 · \"done\"")
@@ -325,6 +332,10 @@ class ReviewTest {
         assertEquals(80L, timeline.latency.percentile(50))
         assertEquals(240L, timeline.latency.percentile(95))
         assertEquals(2440L, timeline.span)
+        val analysis = app.analysis(app.viewedRows)
+        assertEquals(legacyAnalysis(app.viewedRows, true), analysis.summary(waterfall = true))
+        assertEquals(legacyAnalysis(app.viewedRows, false), analysis.summary())
+        assertEquals(legacyDiagnosis(app.viewedRows), analysis.diagnosis())
         assertEquals(1, timeline.failures)
         tap("分析此会话")
         tap("耗时")
@@ -423,6 +434,8 @@ class ReviewTest {
             assertNotNull(app.storeDraft(first, edit, "a", "  "))
             assertNull(app.storeDraft(first, edit, "a", " 首页 ", " 订单 ", " 保留 "))
             val saved = app.replayDrafts.getValue("a")
+            assertTrue(saved.matches(first))
+            assertFalse(saved.matches(first.copy().put("Session", "restored-session")))
             assertEquals("订单", saved.group)
             assertEquals("保留", saved.note)
             assertNotNull(app.storeDraft(first, edit, "b", "首页", "订单"))

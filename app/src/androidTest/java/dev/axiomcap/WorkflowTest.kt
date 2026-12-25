@@ -279,7 +279,7 @@ class WorkflowTest {
                 Bridge.invoke("delete", "Session" to sessionId)
                 Bridge.invoke("open", "Path" to archiveFile.path)
 
-                val stored = Bridge.invoke("detail", "ID" to rowId)
+                val stored = localDetail(rowId)
                 assertNotEquals(
                     stored.getJSONObject("Delivered").str("Body"),
                     stored.getJSONObject("Response").str("Body"),
@@ -289,7 +289,7 @@ class WorkflowTest {
                         .getJSONObject("Request")
                         .copy()
                         .put("URL", "http://127.0.0.1:${origin.port}/items?page=2")
-                val child = Bridge.invoke("replay", "Original" to stored, "Edit" to copy)
+                val child = replayReference(stored, previewReplay(stored, copy))
                 val result = waitFor {
                     it.str("ID") == child.str("ID") && it.str("State") == "已完成"
                 }

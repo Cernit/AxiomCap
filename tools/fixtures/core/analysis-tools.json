@@ -1,0 +1,18 @@
+{
+  "transform": {"action": "url.decode", "data": "YStiJTIwYw=="},
+  "transformed": {"steps": [{"action": "url.decode", "bytes": 5, "data": "YStiIGM="}]},
+  "smart": {"data": "JTM0JTM4JTM2JTM5JTMyJTMx", "maxSteps": 6},
+  "decoded": {"steps": [
+    {"action": "url.decode", "bytes": 6, "data": "NDg2OTIx"},
+    {"action": "hex.decode", "bytes": 3, "data": "SGkh"}
+  ]},
+  "rule": {"action": "response", "host": "shop.example.test", "method": "GET", "path": "/v2/items", "code": 503},
+  "script": {
+    "stage": "response", "host": "shop.example.test", "path": "/v2/items",
+    "source": "console.log(request.method, response.status); response.status = 202; response.body = 'preview';"
+  },
+  "log": "GET 503",
+  "proto": {"type": "netlab.v1.Item", "method": "netlab.v1.Inventory.Watch", "request": "12", "response": ["12", "9"]},
+  "params": {"data": "{\"items\":[{\"name\":\"Lime\"}]}", "path": "items.0.name"},
+  "pluginText": "\"Lime\""
+}
