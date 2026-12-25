@@ -24,7 +24,7 @@ class AnalysisDeviceTest {
     private val app = instrument.targetContext.applicationContext as CapApp
     private val directory = File(app.cacheDir, "phase8")
     private val sessions = mutableListOf<String>()
-    private val peers = mutableMapOf<String, String>()
+    private var computer: String? = null
     private val desktop = InstrumentationRegistry.getArguments().getString("desktop")
     private val installed = mutableListOf<PluginPackage>()
     private lateinit var inspector: PluginAction
@@ -54,7 +54,7 @@ class AnalysisDeviceTest {
             val state = remote.state
             check(state.port > 0 && (desktop == "lan") == state.lan.isNotEmpty()) { remote.issue }
             return json("shop" to shop, "record" to failed.str("ID"), "port" to state.port,
-                "lan" to state.lan, "pin" to state.pin)
+                "lan" to state.lan)
         }
         val examples = analysisExamples()
         val schema = json("Name" to "inventory.proto", "Data" to asset("inventory.proto"))
@@ -74,27 +74,21 @@ class AnalysisDeviceTest {
             check(view.str("Type") == expected.getString("type"))
             check(view.getJSONArray("Fields").getJSONObject(9).str("Value") == expected.getJSONArray("response").getString(i))
         }
-        val remote = Bridge.invoke("remoteStart", "Path" to app.recordings.root, "Out" to directory.path)
-        return json("shop" to shop, "rpc" to rpc.getString("Session"), "port" to remote.getInt("port"))
+        val port = startTestRemote(app, out = directory.path)
+        return json("shop" to shop, "rpc" to rpc.getString("Session"), "port" to port)
     }
 
-    private fun approve(role: String, code: String, limited: Boolean) {
-        check(role in setOf("web", "mcp") && code.matches(Regex("[0-9]{6}")) && role !in peers)
-        val request = Bridge.invoke("remoteStatus").getJSONArray("peers").objects().single {
-            it.getString("client") == role && it.str("code") == code && !it.has("analysisTools")
-        }
-        val tools = if (limited) listOf("bytes_transform", "scripts_check", "plugin_actions") else analysisToolLabels.keys
-        val grants = if (limited) emptyList() else sessions
-        val query = if (limited) emptyList() else listOf("targets", "headers")
-        val fields = if (limited) emptyList() else listOf("url", "bodies", "headers", "tags", "checks")
+    private fun approve(code: String) {
+        check(computer == null && code.matches(Regex("[0-9]{6}")))
+        val request = Bridge.invoke("remoteStatus").getJSONArray("peers").objects().single { it.str("code") == code }
         val id = request.getString("id")
-        if (desktop != null) {
-            Bridge.invoke("remoteApprove", "ID" to id, "IDs" to JSONArray(listOf(sessions.single())))
-        } else {
-            Bridge.invoke("remoteApprove", "ID" to id, "IDs" to JSONArray(grants), "QueryFields" to JSONArray(query),
-                "DetailFields" to JSONArray(fields), "AnalysisTools" to JSONArray(tools))
-        }
-        peers[role] = id
+        Bridge.invoke("remoteApprove", "ID" to id)
+        computer = id
+    }
+
+    private fun revoke() {
+        Bridge.invoke("remoteRevoke", "ID" to checkNotNull(computer))
+        computer = null
     }
 
     private suspend fun install(): Json {
@@ -193,14 +187,13 @@ class AnalysisDeviceTest {
                     val args = Json(command.readText())
                     check(command.delete())
                     check(args.getString("run") == run && args.getInt("seq") == seq)
-                    val role = args.str("role")
                     if (desktop != null) check(args.str("op") in setOf("approve", "revoke", "stop"))
                     var result = json()
                     when (args.getString("op")) {
-                        "approve" -> approve(role, args.getString("code"), args.optBoolean("limited"))
+                        "approve" -> approve(args.getString("code"))
                         "install" -> result = install()
                         "disable", "enable", "update", "rollback" -> changeBusiness(args.getString("op"))
-                        "revoke" -> Bridge.invoke("remoteRevoke", "ID" to checkNotNull(peers.remove(role)))
+                        "revoke" -> revoke()
                         "stop" -> break
                         else -> error("Invalid test operation")
                     }
@@ -208,7 +201,8 @@ class AnalysisDeviceTest {
                 }
             }
         } finally {
-            if (desktop != null) app.remote.stop()
+            if (computer != null) revoke()
+            if (desktop != null) withContext(Dispatchers.Main) { app.remote.stop() }
             Bridge.invoke("remoteStop")
             installed.forEach { it.call("remove") }
             sessions.forEach { Bridge.invoke("recordDelete", "Path" to app.recordings.root, "Session" to it) }

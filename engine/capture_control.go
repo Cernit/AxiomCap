@@ -16,7 +16,8 @@ var (
 // Only Android supplies these facts. No platform permissions, configuration,
 // paths or confirmation flags are accepted from HTTP.
 type captureDevice struct {
-	Backend, Profile                                                     string
+	Backend                                                              string
+	RemoteReady                                                          bool
 	Visible, VPNReady, OtherVPN, Managed, Extended, RootReady, AppsReady bool
 	Standby, BackgroundStart                                             bool
 }
@@ -44,6 +45,7 @@ type controlPlan struct {
 }
 
 type captureJob struct {
+	finished                    time.Time
 	plan                        controlPlan
 	request                     controlRequest
 	peer                        *remotePeer
@@ -86,13 +88,6 @@ func (e *Engine) publishedLocked() captureStatus {
 	s.WorkspaceVisible = e.control.visible
 	s.Standby = e.control.standby
 	s.StartRequiresWorkspace = e.control.requiresWorkspace()
-	return s
-}
-
-func (p *remotePeer) projectLocked(s captureStatus) captureStatus {
-	if p != nil && !p.reader.visible(s.SessionID) && !p.started[s.SessionID] {
-		s.SessionID = ""
-	}
 	return s
 }
 
@@ -197,12 +192,12 @@ func (e *Engine) reserveLocked(p *remotePeer, action string, q controlRequest, c
 	}
 	job := &captureJob{plan: plan, request: q, peer: p, before: e.captureLocked(), confirmed: confirmed, taken: p == nil}
 	e.control.active = job
-	job.result = controlResult{ID: q.ID, Action: action, State: "pending", Status: p.projectLocked(e.publishedLocked())}
+	job.result = controlResult{ID: q.ID, Action: action, State: "pending", Status: e.publishedLocked()}
 	return job, nil
 }
 
 func (p *remotePeer) submitControl(action string, q controlRequest) (controlResult, error) {
-	if !slices.Contains(p.info.Controls, action) {
+	if !slices.Contains(captureActions, action) {
 		return controlResult{}, errReadForbidden
 	}
 	if !operationID.MatchString(q.ID) || (action == "capture_start" && q.Session != "") ||
@@ -222,6 +217,7 @@ func (p *remotePeer) submitControl(action string, q controlRequest) (controlResu
 	if p.revoked() {
 		return controlResult{}, errUnauthorized
 	}
+	p.pruneLocked()
 	if p.mutations[q.ID] != nil {
 		return controlResult{}, errReadRevision
 	}
@@ -231,10 +227,7 @@ func (p *remotePeer) submitControl(action string, q controlRequest) (controlResu
 		}
 		return prev.result, nil
 	}
-	if q.Session != "" && !p.reader.visible(q.Session) && !p.started[q.Session] {
-		return controlResult{}, errReadMissing
-	}
-	// Never evict a deduplication key during a grant. Reserve a final stop.
+	// Reserve a final stop even under heavy use.
 	if len(p.jobs) >= 256 || len(p.jobs) >= 255 && action != "capture_stop" {
 		return controlResult{}, errReadBusy
 	}
@@ -255,9 +248,6 @@ func (p *remotePeer) submitControl(action string, q controlRequest) (controlResu
 }
 
 func (p *remotePeer) operation(id string) (any, error) {
-	if len(p.info.Controls) == 0 && len(p.info.Mutations) == 0 {
-		return controlResult{}, errReadForbidden
-	}
 	if !operationID.MatchString(id) {
 		return controlResult{}, errReadInvalid
 	}
@@ -278,7 +268,7 @@ func (p *remotePeer) operation(id string) (any, error) {
 }
 
 func (p *remotePeer) revoked() bool {
-	return p.ctx.Err() != nil || time.Now().UnixMilli() >= p.info.ExpiresMs
+	return p.ctx.Err() != nil
 }
 
 func (p *remotePeer) revokeControl() {
@@ -310,9 +300,6 @@ func (e *Engine) finishControlLocked(job *captureJob, failure string) controlRes
 		}
 		if e.cfg.Mode == "debug" && plan.Mode == "debug" && failure == "" {
 			e.control.resumeGuard = plan.Fallback
-			if job.peer != nil {
-				job.peer.started[e.session] = true
-			}
 		}
 		if e.cfg.Mode != "debug" {
 			e.control.resumeGuard = false
@@ -328,7 +315,8 @@ func (e *Engine) finishControlLocked(job *captureJob, failure string) controlRes
 	if failure != "" {
 		job.result.State, job.result.Error = "failed", failure
 	}
-	job.result.Status = job.peer.projectLocked(e.publishedLocked())
+	job.finished = time.Now()
+	job.result.Status = e.publishedLocked()
 	return job.result
 }
 
@@ -351,7 +339,7 @@ func (e *Engine) beginControlLocked(job *captureJob, d captureDevice) controlRes
 			d.Backend == "vpn" && !d.VPNReady || !slices.Contains([]string{"vpn", "tproxy", "ecapture"}, d.Backend) {
 			return e.finishControlLocked(job, "needs_device_action")
 		}
-		if p != nil && plan.Mode == "debug" && (!e.control.visible && e.control.requiresWorkspace() || d.Profile != p.profile ||
+		if p != nil && plan.Mode == "debug" && (!e.control.visible && e.control.requiresWorkspace() || !d.RemoteReady ||
 			d.Managed || d.Backend == "tproxy" || d.Backend == "vpn" && d.OtherVPN) {
 			return e.finishControlLocked(job, "needs_device_action")
 		}

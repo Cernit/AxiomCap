@@ -104,9 +104,12 @@ object Bridge {
     }
 
     @JvmStatic
-    private fun remoteClosed() {
+    private fun remoteChanged() {
         app.mainExecutor.execute { app.tasks.launch { app.remote.refresh() } }
     }
+
+    @JvmStatic
+    private fun signRemote(keyHash: ByteArray, digest: ByteArray) = RemoteIdentity.sign(keyHash, digest)
 
     @JvmStatic
     private fun signCertificate(keyHash: ByteArray, digest: ByteArray) =

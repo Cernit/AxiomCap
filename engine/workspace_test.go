@@ -28,27 +28,17 @@ func setupWorkspace(t *testing.T) *remoteTest {
 func TestConfigBoundaries(t *testing.T) {
 	d := setupWorkspace(t)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{uid()}, Action: "capture_status", QueryFields: queryFields, DetailFields: detailFields})
-	if _, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: ai.id, ConfigAccess: "admin"}); err != errReadInvalid {
-		t.Fatal(err)
+	for _, peer := range []testPeer{web, ai} {
+		var caps remoteCapabilities
+		d.post(peer, "capabilities", "{}", 200, &caps)
+		for _, op := range []string{"config_get", "config_preview", "config_apply", "capture_status"} {
+			if !slices.Contains(caps.Operations, op) {
+				t.Fatal(caps)
+			}
+		}
+		d.post(peer, "capture_status", "{}", 200, nil)
 	}
-	d.host(command{Op: "remoteApprove", ID: ai.id, ConfigAccess: "read"})
-	var caps remoteCapabilities
-	d.post(web, "capabilities", "{}", 200, &caps)
-	if slices.Contains(caps.Operations, "config_get") {
-		t.Fatal(caps)
-	}
-	for _, op := range []string{"config_get", "config_preview", "config_apply"} {
-		d.post(web, op, "{}", 403, nil)
-	}
-	d.post(ai, "capabilities", "{}", 200, &caps)
-	if !slices.Contains(caps.Operations, "config_get") || slices.Contains(caps.Operations, "config_preview") {
-		t.Fatal(caps)
-	}
-	d.post(ai, "config_apply", "{}", 403, nil)
-	d.post(ai, "config_preview", "{}", 403, nil)
-	d.post(ai, "capture_status", "{}", 403, nil)
-	for _, op := range []string{"workspacePrepare", "workspaceLoad", "workspaceFinish", "workspaceDecide"} {
+	for _, op := range []string{"workspacePrepare", "workspaceLoad", "workspaceFinish", "workspaceTake"} {
 		d.post(ai, op, "{}", 404, nil)
 	}
 	raw := d.post(ai, "config_get", "{}", 200, nil)
@@ -61,9 +51,6 @@ func TestConfigBoundaries(t *testing.T) {
 func TestConfigApprovalAndEffectiveVersion(t *testing.T) {
 	d := setupWorkspace(t)
 	web, ai := d.pair("web"), d.pair("mcp")
-	for _, p := range []testPeer{web, ai} {
-		d.host(command{Op: "remoteApprove", ID: p.id, ConfigAccess: "edit", Action: "capture_status"})
-	}
 	e := d.e
 	e.switchMode(Config{Mode: "debug", Backend: "vpn", Target: "dev.original", Recording: &recordingOptions{Dir: d.root, BudgetMiB: 128, BodyKiB: 64}})
 	defer stopDisk(t, e)
@@ -99,16 +86,16 @@ func TestConfigApprovalAndEffectiveVersion(t *testing.T) {
 	if got.Change.State != "pending" || got.Config.Target.Mode != "include" {
 		t.Fatal(got)
 	}
-	if _, err := e.workspaceCommand(command{Op: "workspaceDecide", ID: web.id, Token: first.ID, Confirmed: true}); err != errConfirmation {
+	if _, err := e.workspaceCommand(command{Op: "workspaceTake", ID: web.id, Token: first.ID}); err != errConfirmation {
 		t.Fatal(err)
 	}
-	decide := command{Op: "workspaceDecide", ID: web.id, Token: key.ID, Confirmed: true}
+	decide := command{Op: "workspaceTake", ID: web.id, Token: key.ID}
 	raw, err := e.workspaceCommand(decide)
 	if err != nil {
 		t.Fatal(err)
 	}
 	plan := raw.(*workspaceWrite)
-	if _, err = e.workspaceCommand(command{Op: "workspaceDecide", ID: ai.id, Token: other.ID, Confirmed: true}); err != errReadBusy {
+	if _, err = e.workspaceCommand(command{Op: "workspaceTake", ID: ai.id, Token: other.ID}); err != errReadBusy {
 		t.Fatal(err)
 	}
 	if _, err = e.workspaceCommand(command{Op: "workspaceFinish", ID: uid(), Confirmed: true}); err != errReadMissing {
@@ -128,15 +115,14 @@ func TestConfigApprovalAndEffectiveVersion(t *testing.T) {
 	}
 	d.post(ai, "config_apply", other, 409, nil)
 	d.post(ai, "config_preview", q, 409, nil)
-	if _, err = e.workspaceCommand(command{Op: "workspaceDecide", ID: ai.id, Token: other.ID, Confirmed: true}); err != errReadRevision {
+	if _, err = e.workspaceCommand(command{Op: "workspaceTake", ID: ai.id, Token: other.ID}); err != errReadRevision {
 		t.Fatal(err)
 	}
 }
 
-func TestConfigRejectionFailureConflictAndRevocation(t *testing.T) {
+func TestConfigFailureConflictAndRevocation(t *testing.T) {
 	d := setupWorkspace(t)
 	p := d.pair("web")
-	d.host(command{Op: "remoteApprove", ID: p.id, ConfigAccess: "edit"})
 	e := d.e
 	base := e.workspace.revision
 	q := capturePreview(base, workspace.Patch{Recording: &workspace.Limits{BudgetMiB: 32, BodyKiB: 256}})
@@ -144,16 +130,7 @@ func TestConfigRejectionFailureConflictAndRevocation(t *testing.T) {
 	request := func() command {
 		d.post(p, "config_preview", q, 200, &got)
 		d.post(p, "config_apply", got.Change.configApply, 200, &got)
-		return command{Op: "workspaceDecide", ID: p.id, Token: got.Change.ID, Confirmed: true}
-	}
-	reject := request()
-	reject.Confirmed = false
-	if _, err := e.workspaceCommand(reject); err != nil {
-		t.Fatal(err)
-	}
-	d.post(p, "config_get", "{}", 200, &got)
-	if got.Change.State != "rejected" {
-		t.Fatal(got)
+		return command{Op: "workspaceTake", ID: p.id, Token: got.Change.ID}
 	}
 	save := request()
 	plan, err := e.workspaceCommand(save)
@@ -170,7 +147,7 @@ func TestConfigRejectionFailureConflictAndRevocation(t *testing.T) {
 	expired := request()
 	e.remote.mu.Lock()
 	e.mu.Lock()
-	e.remote.current.peers["web"].change.Expires = time.Now().Add(-time.Minute).UnixMilli()
+	e.remote.current.peers[p.key].change.Expires = time.Now().Add(-time.Minute).UnixMilli()
 	e.mu.Unlock()
 	e.remote.mu.Unlock()
 	if _, err = e.workspaceCommand(expired); err != errConfirmation {
@@ -229,7 +206,6 @@ func TestConfigStartAndSaveCannotOverlap(t *testing.T) {
 func TestConfigLargeStoreStaysEditableLocally(t *testing.T) {
 	d := setupWorkspace(t)
 	p := d.pair("web")
-	d.host(command{Op: "remoteApprove", ID: p.id, ConfigAccess: "edit"})
 	save := func(groups []workspace.Group) {
 		t.Helper()
 		raw, _ := json.Marshal(capturePreview(d.e.workspace.revision, workspace.Patch{Groups: &groups}))

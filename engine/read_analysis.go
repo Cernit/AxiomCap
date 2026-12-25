@@ -61,15 +61,12 @@ func (c readClient) analyzeRecords(ctx context.Context, q analysisQuery) (analys
 		if q.Ref.InstanceID != c.e.reads.instance || q.Ref.SessionID != q.SessionID || q.Ref.RecordID == "" {
 			return analysisPage{}, errReadMissing
 		}
-		if !c.permits("targets") {
-			return analysisPage{}, errReadForbidden
-		}
 	}
 	plan, err := c.compileFilter(q.Filter)
 	if err != nil {
 		return analysisPage{}, err
 	}
-	plan.needsOrigin = plan.needsOrigin || c.permits("targets")
+	plan.needsOrigin = true
 	if err := c.e.reads.acquire(ctx); err != nil {
 		return analysisPage{}, err
 	}
@@ -96,7 +93,7 @@ func (c readClient) analyzeRecords(ctx context.Context, q analysisQuery) (analys
 			if plan.searches() {
 				search = func(t *query.TextQuery) bool { return plan.find(view.exchanges[i], t) }
 			}
-			p.add(&view.rows[i], plan, search, c.permits("targets"), q.Ref != nil)
+			p.add(&view.rows[i], plan, search, q.Ref != nil)
 		}
 		return c.report(ctx, q, p, plan.searches())
 	case closedHistory:
@@ -106,7 +103,7 @@ func (c readClient) analyzeRecords(ctx context.Context, q analysisQuery) (analys
 	}
 }
 
-func (p *analysisProgress) add(row *query.Row, plan recordPlan, search func(*query.TextQuery) bool, targets, links bool) {
+func (p *analysisProgress) add(row *query.Row, plan recordPlan, search func(*query.TextQuery) bool, links bool) {
 	p.Scanned++
 	outcome := row.Outcome()
 	if !outcome.Known {
@@ -120,7 +117,7 @@ func (p *analysisProgress) add(row *query.Row, plan recordPlan, search func(*que
 		p.links = append(p.links, row.Link())
 	}
 	if plan.Match(row, outcome, search) {
-		p.samples = append(p.samples, row.AnonymousSample(targets))
+		p.samples = append(p.samples, row.AnonymousSample(true))
 		p.Matched++
 	}
 }
@@ -138,18 +135,12 @@ func (c readClient) report(ctx context.Context, q analysisQuery, p analysisProgr
 	overview := query.Summarize(rows, false, false, q.Limit)
 	out := &analysisReport{HTTP: overview.HTTP, Failures: overview.Failures, Findings: overview.Findings,
 		Start: overview.Start, Span: overview.Span, Latency: overview.Latency, Ranked: overview.Ranked, Diagnosis: query.Diagnose(rows, q.Limit)}
-	if c.permits("messages") {
-		out.Messages = &overview.Messages
+	out.Messages = &overview.Messages
+	sites, err := query.GroupSites(ctx, rows, q.Limit)
+	if err != nil {
+		return analysisPage{}, err
 	}
-	if c.permits("targets") {
-		sites, err := query.GroupSites(ctx, rows, q.Limit)
-		if err != nil {
-			return analysisPage{}, err
-		}
-		out.Sites = &sites
-	} else {
-		delete(out.Diagnosis, "unknownApp")
-	}
+	out.Sites = &sites
 	if q.Ref != nil {
 		links, ok := query.Related(p.links, q.Ref.RecordID, q.Limit, true)
 		if !ok {
@@ -165,17 +156,17 @@ func (c readClient) report(ctx context.Context, q analysisQuery, p analysisProgr
 // jointly capped at maxFrames source positions, with no open files, raw
 // targets, query text, bodies or references back into an Exchange.
 type analysisScan struct {
-	mu                sync.Mutex
-	key, token, grant string
-	total             int
-	expires           time.Time
-	timer             *time.Timer
+	mu                   sync.Mutex
+	key, token, clientID string
+	total                int
+	expires              time.Time
+	timer                *time.Timer
 	analysisProgress
 }
 
-func (s *readState) resumeAnalysis(key, token, grant string) (*analysisScan, error) {
+func (s *readState) resumeAnalysis(key, token, clientID string) (*analysisScan, error) {
 	if token == "" {
-		return &analysisScan{key: key, grant: grant}, nil
+		return &analysisScan{key: key, clientID: clientID}, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -193,18 +184,18 @@ func (s *readState) dropAnalysisToken(token string) {
 	s.analyses = slices.DeleteFunc(s.analyses, func(scan *analysisScan) bool { return scan.token == token })
 }
 
-func (s *readState) dropAnalyses(grant string) {
+func (s *readState) dropAnalyses(clientID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.extensions = slices.DeleteFunc(s.extensions, func(scan *extensionScan) bool {
-		if scan.grant != grant {
+		if scan.clientID != clientID {
 			return false
 		}
 		scan.timer.Stop()
 		return true
 	})
 	s.analyses = slices.DeleteFunc(s.analyses, func(scan *analysisScan) bool {
-		if scan.grant != grant {
+		if scan.clientID != clientID {
 			return false
 		}
 		scan.timer.Stop()
@@ -252,9 +243,9 @@ func (c readClient) historyAnalysis(ctx context.Context, q analysisQuery, plan r
 	if q.Version != "" && q.Version != r.version {
 		return analysisPage{}, errReadRevision
 	}
-	key := readDigest("analysis", c.pageKey(q.recordsQuery, r.version), c.queryFields, q.Version, q.Ref)
+	key := readDigest("analysis", c.pageKey(q.recordsQuery, r.version), q.Version, q.Ref)
 	state := &c.e.reads
-	scan, err := state.resumeAnalysis(key, q.Cursor, c.grant)
+	scan, err := state.resumeAnalysis(key, q.Cursor, c.clientID)
 	if err != nil {
 		return analysisPage{}, err
 	}
@@ -289,7 +280,7 @@ func (c readClient) historyAnalysis(ctx context.Context, q analysisQuery, plan r
 			p.Unreadable++
 			continue
 		}
-		p.add((*query.Row)(&row), plan, search, c.permits("targets"), q.Ref != nil)
+		p.add((*query.Row)(&row), plan, search, q.Ref != nil)
 	}
 	p.ScanComplete = p.Scanned == p.Total && !r.index.partial && p.Unreadable == 0
 	page, err := c.report(ctx, q, p, plan.searches())

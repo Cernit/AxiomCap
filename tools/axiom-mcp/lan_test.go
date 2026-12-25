@@ -1,11 +1,12 @@
 package main
 
 import (
-	"crypto/sha256"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
+	"crypto/x509"
 	"io"
 	"log"
 	"net/http"
@@ -14,84 +15,85 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"dev.axiomcap/remote"
 )
 
 func TestLANLaunchValidation(t *testing.T) {
-	pin := strings.Repeat("01", 32)
-	for _, address := range []string{"example.org:80", "127.0.0.1:8080", "192.168.0.1", "10.0.0.2:0", "10.0.0.2:70/",
-		"192.168.1.1:123@10.0.0.2:123", "203.0.113.2:443", "[::1]:443", "https://10.0.0.2:44"} {
-		if _, err := lanPhone(address, pin); err == nil {
-			t.Errorf("accepted endpoint %s", address)
+	for _, address := range []string{"", "127.0.0.2", "127.0.0.1:0", "0.0.0.0:9527", "localhost", "10.0.0.1:65536", "::1", "10.0.0.1:123@10.0.0.2:123", "203.0.113.2:443", "[::1]:443", "https://10.0.0.2:44"} {
+		if _, err := endpointAddress(address); err == nil {
+			t.Fatal("accepted", address)
 		}
 	}
-	for _, invalid := range []string{"", pin[2:], pin + "11", strings.Repeat("GG", 32)} {
-		if _, err := lanPhone("10.0.0.2:54", invalid); err == nil {
-			t.Fatal("accepted invalid fingerprint")
+	for addr, want := range map[string]string{"10.0.0.2": "10.0.0.2:9527", "172.16.4.5:23": "172.16.4.5:23", "127.0.0.1": "127.0.0.1:9527"} {
+		if got, err := endpointAddress(addr); err != nil || got != want {
+			t.Fatal(addr, got, err)
 		}
 	}
-	p, err := lanPhone("192.168.1.2:123", pin)
-	if err != nil || p.origin != "https://192.168.1.2:123" || p.client.Transport.(*http.Transport).Proxy != nil {
-		t.Fatal("LAN destination", err)
+}
+
+func testCert(t *testing.T, use x509.ExtKeyUsage) tls.Certificate {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
 	}
+	cert, err := remote.Certificate(k, use)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+func testServer(t *testing.T, cert tls.Certificate, h http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	s := httptest.NewUnstartedServer(h)
+	s.Config.ErrorLog = log.New(io.Discard, "", 0)
+	s.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAnyClientCert,
+		VerifyConnection: func(cs tls.ConnectionState) error { return remote.Verify(cs, x509.ExtKeyUsageClientAuth, "") }}
+	s.StartTLS()
+	t.Cleanup(s.Close)
+	return s
 }
 
 func pinnedTestPhone(t *testing.T, h http.HandlerFunc) *phone {
 	t.Helper()
-	s := httptest.NewUnstartedServer(h)
-	s.Config.ErrorLog = log.New(io.Discard, "", 0)
-	s.StartTLS()
-	t.Cleanup(s.Close)
-	hash := sha256.Sum256(s.Certificate().Raw)
-	p, err := lanPhone("192.168.1.2:123", hex.EncodeToString(hash[:]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.origin = s.URL
-	p.client = phoneClient(pinnedTLS("127.0.0.1", hash[:]))
-	return p
+	cert := testCert(t, x509.ExtKeyUsageServerAuth)
+	s := testServer(t, cert, h)
+	e := target(s.Listener.Addr().String(), remote.ID(cert.Leaf), testCert(t, x509.ExtKeyUsageClientAuth))
+	t.Cleanup(e.client.CloseIdleConnections)
+	return &phone{request: e.request}
 }
 
-func TestLANMCPPinnedBeforeRequest(t *testing.T) {
-	var requests atomic.Int32
-	p := pinnedTestPhone(t, func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		if r.TLS.Version != tls.VersionTLS13 || r.Header.Get("Origin") != "" {
-			t.Error("incorrect role or TLS")
-		}
-		if r.URL.Path == "/v1/pair" {
-			io.WriteString(w, `{"token":"phone-grant","code":"012345","expiresMs":12345}`)
-		} else if r.Method == "GET" || r.Header.Get("Authorization") == "Bearer phone-grant" {
-			io.WriteString(w, `{"instanceId":"test-phone"}`)
-		} else {
-			t.Error("missing token")
-		}
-	})
-	c := connectTestClient(t, p)
-	for _, name := range []string{"pair", "capabilities"} {
-		r, err := c.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
-		if err != nil || r.IsError {
-			t.Fatal("stdio tool", name, err)
-		}
-		raw, _ := json.Marshal(r)
-		if strings.Contains(string(raw), "phone-grant") {
-			t.Fatal("grant reached model")
-		}
+func TestWrongIdentityReceivesNoRequests(t *testing.T) {
+	var received atomic.Int32
+	s := testServer(t, testCert(t, x509.ExtKeyUsageServerAuth), func(w http.ResponseWriter, r *http.Request) { received.Add(1) })
+	e := target(s.Listener.Addr().String(), remote.ID(testCert(t, x509.ExtKeyUsageServerAuth).Leaf), testCert(t, x509.ExtKeyUsageClientAuth))
+	if err := checkPhone(t.Context(), e); err != errIdentity || received.Load() != 0 {
+		t.Fatal("wrong identity", err, received.Load())
 	}
-	resp, err := p.client.Get(p.origin)
-	if err != nil {
+}
+
+func TestWriteNotRetriedAfterConnect(t *testing.T) {
+	var received atomic.Int32
+	cert := testCert(t, x509.ExtKeyUsageServerAuth)
+	s := testServer(t, cert, func(w http.ResponseWriter, r *http.Request) {
+		received.Add(1)
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		c.Close()
+	})
+	d := &desktop{dir: t.TempDir(), cert: testCert(t, x509.ExtKeyUsageClientAuth), discover: func(context.Context, func(string) bool) { t.Error("retried uncertain outcome") }}
+	dev := device{ID: remote.ID(cert.Leaf), Address: "192.168.1.1:9527"}
+	if err := d.update(func(s *devices) error { s.Active, s.Phones = dev.ID, []device{dev}; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
-	sum := sha256.Sum256(resp.TLS.PeerCertificates[0].Raw)
-	for _, config := range []*tls.Config{pinnedTLS("192.168.1.2", sum[:]), pinnedTLS("127.0.0.1", make([]byte, 32))} {
-		bad := &phone{origin: p.origin, client: phoneClient(config)}
-		if err := bad.post(t.Context(), "capabilities", "secret", struct{}{}, &struct{}{}); !errors.Is(err, errIdentity) {
-			t.Fatal("wrong IP or fingerprint accepted", err)
-		}
-	}
-	if requests.Load() != 3 {
-		t.Fatal("sent HTTP before verifying phone")
+	d.current, d.cached = dev, target(s.Listener.Addr().String(), dev.ID, d.cert)
+	err := d.phone("").post(t.Context(), "session_delete", struct{}{}, &struct{}{})
+	if err != unavailable || received.Load() != 1 {
+		t.Fatal("repeated request", err, received.Load())
 	}
 }
 
@@ -108,19 +110,11 @@ func TestLANBrowserBoundary(t *testing.T) {
 			io.WriteString(w, "<html>")
 			return
 		}
-		if r.Header.Get("Origin") != "https://"+r.Host {
-			t.Error("web became MCP")
+		if r.Header.Get("Origin") != "" || r.Header.Get("Authorization") != "" {
+			t.Error("forwarded browser credentials")
 		}
 		switch r.URL.Path {
-		case "/v1/pair":
-			if r.Header.Get("Authorization") != "" {
-				t.Error("credential on pair")
-			}
-			io.WriteString(w, `{"token":"phone-grant","code":"012345","expiresMs":12345}`)
 		case "/v1/capabilities":
-			if r.Header.Get("Authorization") != "Bearer phone-grant" {
-				t.Error("wrong credential")
-			}
 			io.WriteString(w, "{}")
 		case "/v1/records_get":
 			http.Redirect(w, r, "/outside", 307)
@@ -128,7 +122,7 @@ func TestLANBrowserBoundary(t *testing.T) {
 			t.Error("unexpected path", r.URL.Path)
 		}
 	})
-	b := &browser{host: "127.0.0.1:3456", phone: p}
+	b := &browser{host: "127.0.0.1:3456", phone: p, handle: rand.Text()}
 	request := func(path, handle string, status int, change func(*http.Request)) []byte {
 		t.Helper()
 		r := httptest.NewRequest("POST", path, strings.NewReader(`{"client":"web"}`))
@@ -162,7 +156,7 @@ func TestLANBrowserBoundary(t *testing.T) {
 		func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") },
 		func(r *http.Request) { r.Method = "OPTIONS" },
 	} {
-		request("/v1/pair", "", 403, change)
+		request("/v1/capabilities", b.handle, 403, change)
 	}
 	for _, path := range []string{"/v1/pair?query", "/v1/%70air", "/v1/../pair", "//example.org/v1/pair"} {
 		request(path, "", 403, nil)
@@ -173,15 +167,12 @@ func TestLANBrowserBoundary(t *testing.T) {
 		t.Fatal("forwarded invalid requests")
 	}
 	request("/", "", 200, func(r *http.Request) { r.Method = "GET"; r.Header.Del("Origin") })
-	var out struct{ Token string }
-	if json.Unmarshal(request("/v1/pair", "", 200, nil), &out) != nil || len(out.Token) < 24 {
-		t.Fatal("local handle missing")
-	}
-	request("/v1/capabilities", out.Token, 200, nil)
-	request("/v1/records_get", out.Token, 502, nil)
-	request("/v1/pair", "", 200, nil)
-	request("/v1/capabilities", out.Token, 401, nil)
-	if requests.Load() != 5 {
-		t.Fatal("followed redirect or reused grant")
+	request("/v1/pair", b.handle, 403, nil)
+	request("/v1/unpair", b.handle, 403, nil)
+	request("/v1/capabilities", "", 401, nil)
+	request("/v1/capabilities", b.handle, 200, nil)
+	request("/v1/records_get", b.handle, 502, nil)
+	if requests.Load() != 3 {
+		t.Fatal("unexpected forwarding", requests.Load())
 	}
 }

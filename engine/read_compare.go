@@ -7,8 +7,7 @@ import (
 	"dev.axiomcap/engine/internal/inspect"
 )
 
-// Search grants are intentionally insufficient to return any captured
-// content, including names, byte offsets, snippets and difference counts.
+// Inspection and comparison refer to one version of the selected source.
 type messageQueryOptions struct {
 	pageRequest
 	Source    string `json:"source"`
@@ -68,31 +67,20 @@ type comparisonPage struct {
 	inspect.Differences
 }
 
-func (c readClient) authorizeMessage(q messageQueryOptions, comparison bool) error {
+func (c readClient) validateMessage(q messageQueryOptions, comparison bool) error {
 	if !q.valid() || q.Version == "" || q.Direction != "request" && q.Direction != "response" ||
 		q.Direction == "response" && (q.Part == "query" || q.Part == "form") {
 		return errReadInvalid
 	}
-	var field string
 	switch q.Part {
 	case "summary":
-		if !comparison {
-			return errReadInvalid
+		if comparison {
+			return nil
 		}
+	case "query", "headers", "body", "bytes", "form":
 		return nil
-	case "query":
-		field = "url"
-	case "headers":
-		field = "headers"
-	case "body", "bytes", "form":
-		field = "bodies"
-	default:
-		return errReadInvalid
 	}
-	if !c.canRead(field) {
-		return errReadForbidden
-	}
-	return nil
+	return errReadInvalid
 }
 
 // Both records must come from one revision. Capture only holds its lock
@@ -195,7 +183,7 @@ func (q messageQueryOptions) page(total int) messagePage {
 
 func (c readClient) inspectRecord(ctx context.Context, q inspectQuery) (inspectionPage, error) {
 	var page inspectionPage
-	if err := c.authorizeMessage(q.messageQueryOptions, false); err != nil {
+	if err := c.validateMessage(q.messageQueryOptions, false); err != nil {
 		return page, err
 	}
 	state := &c.e.reads
@@ -205,7 +193,7 @@ func (c readClient) inspectRecord(ctx context.Context, q inspectQuery) (inspecti
 	defer state.release()
 	token := q.Cursor
 	q.Cursor = ""
-	key := readDigest(c.grant, c.root, "inspect", q)
+	key := readDigest(c.clientID, c.root, "inspect", q)
 	start, err := state.resume(token, key)
 	if err != nil {
 		return page, err
@@ -225,7 +213,7 @@ func (c readClient) inspectRecord(ctx context.Context, q inspectQuery) (inspecti
 
 func (c readClient) compareRecords(ctx context.Context, q compareQuery) (comparisonPage, error) {
 	var page comparisonPage
-	if err := c.authorizeMessage(q.messageQueryOptions, true); err != nil {
+	if err := c.validateMessage(q.messageQueryOptions, true); err != nil {
 		return page, err
 	}
 	state := &c.e.reads
@@ -235,7 +223,7 @@ func (c readClient) compareRecords(ctx context.Context, q compareQuery) (compari
 	defer state.release()
 	token := q.Cursor
 	q.Cursor = ""
-	key := readDigest(c.grant, c.root, "compare", q)
+	key := readDigest(c.clientID, c.root, "compare", q)
 	start, err := state.resume(token, key)
 	if err != nil {
 		return page, err

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"slices"
 	"strings"
 
 	"dev.axiomcap/engine/internal/query"
@@ -25,7 +24,7 @@ type recordsQuery struct {
 }
 
 func (c readClient) pageKey(q recordsQuery, version string) string {
-	return readDigest(c.grant, c.root, q.SessionID, q.Source, q.Filter, version, q.size())
+	return readDigest(c.clientID, c.root, q.SessionID, q.Source, q.Filter, version, q.size())
 }
 
 type recordSummary struct {
@@ -192,7 +191,7 @@ type workingView struct {
 	evicted   *int
 }
 
-// Keep at most two empty scratch arrays, never exchanges, rows or grants.
+// Keep at most two empty scratch arrays, never exchanges, rows or client state.
 // A reader owns its array until it has materialized its independent page.
 // Never wait for a buffer or clear its references under the capture lock.
 func (s *readState) releaseRows(rows []query.Row) {
@@ -262,10 +261,6 @@ func (c readClient) workingRows(session string, search bool, ids ...string) work
 	return view
 }
 
-func (c readClient) needsRowRevision() bool {
-	return c.local || slices.Contains(c.mutations, "records_annotate") || slices.Contains(c.mutations, "pending_resolve") || c.canReplay()
-}
-
 func (c readClient) workingPage(ctx context.Context, q recordsQuery, plan recordPlan) (recordsPage, error) {
 	var search func(int, *query.TextQuery) bool
 	if plan.searches() {
@@ -297,12 +292,10 @@ func (c readClient) workingPage(ctx context.Context, q recordsQuery, plan record
 		return recordsPage{}, errReadCursor
 	}
 	end := min(start+q.size(), page.Matched)
-	editable := c.needsRowRevision()
+
 	for _, pos := range selection.Positions[start:end] {
 		summary := recordFacts(view.rows[pos]).summary(c.e.reads.instance)
-		if editable {
-			summary.Revision = c.rowRevision(q.SessionID, summary.Ref.RecordID, view.revisions[pos])
-		}
+		summary.Revision = c.rowRevision(q.SessionID, summary.Ref.RecordID, view.revisions[pos])
 		page.Items = append(page.Items, summary)
 	}
 	page.Incomplete = view.evicted != nil && *view.evicted > 0 || q.Filter.NeedsOutcome() && page.UnknownFailures > 0 ||
@@ -338,16 +331,10 @@ func (c readClient) getRecord(ctx context.Context, q recordLookup) (recordDetail
 			WaitMs: x.WaitMs, Simulated: x.Simulation != nil,
 			HasRequest: x.Request != nil, HasResponse: x.Response != nil, HasSent: x.Sent != nil, HasDelivered: x.Delivered != nil,
 		}
-		if c.needsRowRevision() {
-			detail.Revision = c.rowRevision(x.Session, x.ID, x.changedAt)
-		}
-		if c.canRead("notes") || slices.Contains(c.mutations, "records_annotate") {
-			detail.Annotation = &annotationView{x.Highlight, x.Comment}
-		}
-		if slices.Contains(c.mutations, "pending_resolve") {
+		detail.Revision = c.rowRevision(x.Session, x.ID, x.changedAt)
+		detail.Annotation = &annotationView{x.Highlight, x.Comment}
+		if !c.local {
 			detail.Pending, detail.PendingUnavailable = c.e.waitingOffer(x)
-		}
-		if c.canReplay() {
 			for _, variant := range []string{"request", "sent"} {
 				if _, err := x.replayVariant(variant); err == nil {
 					detail.ReplayVariants = append(detail.ReplayVariants, variant)

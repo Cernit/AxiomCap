@@ -44,11 +44,6 @@ func (c readClient) previewRule(ctx context.Context, q ruleQuery) (ruleResult, e
 	if len(d.Header) > 4096 || !validRule(savedRule{Rule: r}) {
 		return ruleResult{}, errReadInvalid
 	}
-	name, _, _ := strings.Cut(d.Header, ":")
-	if (d.App != "" || d.Host != "" || d.IP != "" || d.Path != "" || strings.EqualFold(strings.TrimSpace(name), "host")) && !c.permits("targets") ||
-		d.Header != "" && !c.permits("headers") && !c.canRead("headers") {
-		return ruleResult{}, errReadForbidden
-	}
 	x, gap, err := c.sample(ctx, q.recordLookup)
 	if err != nil {
 		return ruleResult{}, err
@@ -121,9 +116,6 @@ type draftPreview struct {
 func (c readClient) testDraft(ctx context.Context, q scriptTest) (draftResult, error) {
 	// Even a response script can print request data or context to the log.
 	// Require all fields before loading a sample, regardless of the stage.
-	if !c.permits("targets") || !c.canRead("url") || !c.canRead("headers") || !c.canRead("bodies") {
-		return draftResult{}, errReadForbidden
-	}
 	s, err := q.Script.script()
 	if err != nil {
 		return draftResult{}, err

@@ -26,14 +26,14 @@ type annotationView struct {
 	Comment   string `json:"comment"`
 }
 
-// The public revision is opaque and bound to one grant and row. Unrelated
+// The public revision is opaque and bound to one client and row. Unrelated
 // arrivals in a busy capture must not invalidate an edit. Android already has
 // the numeric row revision in its incremental snapshot.
 func (c readClient) rowRevision(session, id string, rev int64) string {
 	if c.local {
 		return strconv.FormatInt(rev, 10)
 	}
-	return readDigest(c.grant, c.e.reads.instance, session, id, rev)
+	return readDigest(c.clientID, c.e.reads.instance, session, id, rev)
 }
 
 func (c readClient) validateAnnotation(q *annotationRequest) error {
@@ -67,9 +67,6 @@ func (c readClient) validateAnnotation(q *annotationRequest) error {
 }
 
 func (c readClient) annotateRecords(p *remotePeer, q annotationRequest) (mutationResult, error) {
-	if p != nil && !p.permits("records_annotate") {
-		return mutationResult{}, errReadForbidden
-	}
 	digest := readDigest(q)
 	if err := c.validateAnnotation(&q); err != nil {
 		return mutationResult{}, err

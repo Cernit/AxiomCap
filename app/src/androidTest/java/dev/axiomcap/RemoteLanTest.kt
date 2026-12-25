@@ -3,54 +3,11 @@ package dev.axiomcap
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import java.net.Proxy
-import java.net.URL
-import java.security.MessageDigest
-import java.security.cert.CertificateException
-import java.security.cert.X509Certificate
-import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
-import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-
-// Connect back over the chosen address. Trust only this test window,
-// leaving the default hostname verifier and system trust store intact.
-internal suspend fun postLan(state: RemoteState, token: String = "",
-    op: String = if (token.isEmpty()) "pair" else "capabilities",
-    args: Json = if (op == "pair") json("client" to "web") else json(),
-    web: Boolean = true) = withContext(Dispatchers.IO) {
-    val trust = object : X509TrustManager {
-        override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
-        override fun checkClientTrusted(chain: Array<X509Certificate>, auth: String) = throw CertificateException()
-        override fun checkServerTrusted(chain: Array<X509Certificate>, auth: String) {
-            val leaf = chain.single()
-            leaf.checkValidity()
-            val hash = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
-            if (hash.joinToString("") { "%02x".format(it) } != state.pin) throw CertificateException()
-        }
-    }
-    val origin = "https://${state.lan.substringBefore('/')}:${state.port}"
-    val conn = URL("$origin/v1/$op").openConnection(Proxy.NO_PROXY) as HttpsURLConnection
-    try {
-        conn.sslSocketFactory = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory
-        conn.connectTimeout = 3000
-        conn.readTimeout = 3000
-        conn.instanceFollowRedirects = false
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json")
-        if (web) conn.setRequestProperty("Origin", origin)
-        if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
-        conn.outputStream.use { it.write(args.toString().toByteArray()) }
-        val stream = if (conn.responseCode == 200) conn.inputStream else conn.errorStream
-        Json(stream.bufferedReader().use { it.readText() })
-    } finally {
-        conn.disconnect()
-    }
-}
 
 @RunWith(AndroidJUnit4::class)
 class RemoteLanTest {
@@ -72,49 +29,65 @@ class RemoteLanTest {
         assertTrue(app.remote.issue.contains("局域网"))
     }
 
+    @Test fun closeWhileWaitingForNetworkStaysClosed() = runBlocking<Unit>(Dispatchers.Main) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("testLan") == "true")
+        val remote = app.remote
+        assertEquals(0, Bridge.invoke("remoteStatus").getInt("port"))
+        try {
+            remote.startLan()
+            awaitRemote()
+            assertTrue(remote.issue, remote.state.port > 0)
+            // The interface stays usable, so an uncancelled rebind would
+            // immediately succeed at the next retry.
+            remote.networkLost(remote.state.window)
+            withTimeout(5000) { while (remote.state.port != 0) delay(20) }
+            assertTrue(remote.reconnecting)
+            remote.stop()
+            delay(2000)
+            awaitRemote()
+            assertEquals(0, remote.state.port)
+            assertFalse(remote.reconnecting)
+            assertFalse(remote.standby.active)
+        } finally {
+            remote.stop()
+            withTimeout(5000) { while (remote.state.port != 0) delay(20) }
+        }
+    }
+
     // Explicit opt-in for a test device on a trusted Wi-Fi or Ethernet link.
-    // No incoming client is approved, even on the isolated test build.
-    @Test fun lanWindowRotatesIdentityAndRejectsStaleClose() = runBlocking(Dispatchers.Main) {
+    @Test fun lanReusesIdentityAndRejectsStaleClose() = runBlocking<Unit>(Dispatchers.Main) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("testLan") == "true")
         val link = checkNotNull(app.lanLink())
         assertEquals(0, Bridge.invoke("remoteStatus").getInt("port"))
         val remote = app.remote
+        val pc = RemoteComputer(link.cidr.substringBefore('/'))
         try {
             remote.startLan()
             awaitRemote()
             val first = remote.state
             assertEquals(remote.issue, link.cidr, first.lan)
-            assertTrue(first.pin.matches(Regex("[0-9a-f]{64}")))
-            assertTrue(first.pairUntilMs in System.currentTimeMillis()..first.expiresMs)
-            val pair = postLan(first)
-            val token = pair.getString("token")
-            awaitRemote()
-            val peer = remote.state.peers.single { it.client == "web" }
-            assertEquals(pair.getString("code"), peer.code)
-            assertEquals(link.cidr.substringBefore('/'), peer.address)
-            assertEquals("needs_device_action", postLan(first, token).str("error"))
-            remote.revoke(peer)
-            awaitRemote()
-            assertEquals("unauthorized", postLan(first, token).str("error"))
-            remote.openPairing()
-            awaitRemote()
-            assertEquals(first.expiresMs, remote.state.expiresMs)
-            assertEquals(first.pin, remote.state.pin)
+            withContext(Dispatchers.IO) {
+                pc.pair(first.port)
+                pc.post(first.port, "capabilities")
+            }
             remote.stop()
-            awaitRemote()
-            assertEquals(0, remote.state.port)
+            withTimeout(5000) { while (remote.state.port != 0) delay(20) }
             remote.startLan()
             awaitRemote()
             val second = remote.state
-            assertEquals(link.cidr, second.lan)
-            assertNotEquals(first.pin, second.pin)
+            assertNotEquals(first.window, second.window)
             remote.stop(first.window)
             awaitRemote()
             assertEquals(second.window, remote.state.window)
+            withContext(Dispatchers.IO) {
+                pc.post(second.port, "capabilities")
+                pc.post(second.port, "unpair")
+                pc.post(second.port, "capabilities", status = 401)
+            }
         } finally {
+            pc.revoke()
             remote.stop()
-            awaitRemote()
-            assertEquals(0, remote.state.port)
+            withTimeout(5000) { while (remote.state.port != 0) delay(20) }
         }
     }
 }

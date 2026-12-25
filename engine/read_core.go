@@ -36,35 +36,23 @@ var (
 	errReadClosing   = errors.New("history_closing")
 )
 
-// The host, never a query, supplies the private store and the caller's grant.
-// A restricted reader gets a fresh grant ID for each authorization and a
-// fixed set of sessions. Only the in-process Android host is a local reader.
+// The host supplies the private store. Each paired computer gets a
+// separate cursor namespace. All current and future sessions are visible.
 type readClient struct {
-	e            *Engine
-	root         string
-	grant        string
-	local        bool
-	allowStatus  bool
-	queryFields  []string
-	mutations    []string
-	tools        []string
-	detailFields []string
-	sessions     map[string]bool
+	e              *Engine
+	root, clientID string
+	local          bool
 }
 
 func (e *Engine) localReader(root string) readClient {
-	return readClient{e: e, root: root, grant: "android", local: true}
+	return readClient{e: e, root: root, clientID: "android", local: true}
 }
 
 func (c readClient) visible(id string) bool {
-	return id != "" && c.grant != "" && (c.local || c.sessions[id])
+	return id != "" && c.clientID != "" && (c.local || recordID.MatchString(id))
 }
 
 var detailFields = []string{"notes", "url", "headers", "bodies", "messages", "checks", "tags"}
-
-func (c readClient) canRead(field string) bool {
-	return c.local || slices.Contains(c.detailFields, field)
-}
 
 type readCapabilities struct {
 	PluginRevision string   `json:"pluginRevision,omitempty"`
@@ -81,26 +69,14 @@ type readCapabilities struct {
 
 func (c readClient) capabilities() readCapabilities {
 	ops := []string{"capabilities", "sessions_list", "records_list", "records_get", "records_analyze", "records_compare"}
-	if c.local || c.allowStatus {
-		ops = append(ops, "capture_status")
-	}
-	fields, details := c.queryFields, c.detailFields
+	ops = append(ops, "capture_status", "records_messages", "records_checks", "records_tags", "records_inspect")
 	if c.local {
-		fields, details = queryFields, detailFields
 		ops = append(ops, "records_annotate", "operations_get")
-	}
-	for _, field := range []string{"messages", "checks", "tags"} {
-		if c.canRead(field) {
-			ops = append(ops, "records_"+field)
-		}
-	}
-	if c.canRead("url") || c.canRead("headers") || c.canRead("bodies") {
-		ops = append(ops, "records_inspect")
 	}
 	caps := readCapabilities{
 		InstanceID: c.e.reads.instance, Operations: ops, Sources: []string{workingSet, closedHistory},
 		MaxPageSize: readPageLimit, RowLimit: rowLimit, WeightLimit: byteLimit,
-		QueryFields: append([]string{}, fields...), DetailFields: append([]string{}, details...),
+		QueryFields: slices.Clone(queryFields), DetailFields: slices.Clone(detailFields),
 	}
 	c.addAnalysisTools(&caps)
 	return caps
@@ -121,16 +97,9 @@ type captureStatus struct {
 }
 
 func (c readClient) captureStatus() (captureStatus, error) {
-	if !c.local && !c.allowStatus {
-		return captureStatus{}, errReadForbidden
-	}
 	c.e.mu.Lock()
 	defer c.e.mu.Unlock()
-	s := c.e.publishedLocked()
-	if !c.visible(s.SessionID) {
-		s.SessionID = ""
-	}
-	return s, nil
+	return c.e.publishedLocked(), nil
 }
 
 type pageRequest struct {
@@ -331,7 +300,7 @@ func (c readClient) listSessions(ctx context.Context, p pageRequest) (sessionPag
 	if err := ctx.Err(); err != nil {
 		return sessionPage{}, err
 	}
-	key := readDigest(c.grant, c.root, "sessions", page.Version, p.size())
+	key := readDigest(c.clientID, c.root, "sessions", page.Version, p.size())
 	start, err := e.reads.resume(p.Cursor, key)
 	if err != nil {
 		return sessionPage{}, err

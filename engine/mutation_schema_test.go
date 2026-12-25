@@ -13,8 +13,6 @@ func TestSchemaChangesRequireReviewAndExactRevision(t *testing.T) {
 	root := t.TempDir()
 	d.e.remote.current.schemaRoot = root
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.allowWrites(web, nil, "schema_list", "schema_import", "schema_select", "schema_remove")
-	d.allowWrites(ai, nil, "schema_list")
 	var current schemaCatalog
 	d.post(web, "schema_list", "{}", 200, &current)
 	if current.Revision == "" || current.Active != "" || current.Groups == nil {
@@ -23,7 +21,7 @@ func TestSchemaChangesRequireReviewAndExactRevision(t *testing.T) {
 	file := netlabSchema(t)
 	id := d.upload(web, file.Name, file.Data)
 	q := schemaImport{schemaRequest{uid(), current.Revision}, []string{id}}
-	d.post(ai, "schema_import", q, 403, nil)
+	d.post(ai, "schema_import", q, 404, nil)
 	d.post(web, "schema_import", q, 200, nil)
 	if d.e.schemas.active.Load() != nil {
 		t.Fatal("preview changed active schema")
@@ -31,7 +29,7 @@ func TestSchemaChangesRequireReviewAndExactRevision(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "protobuf-schemas.json")); !os.IsNotExist(err) {
 		t.Fatal("preview wrote a file")
 	}
-	r := d.decide(web, true)
+	r := d.runTask(web)
 	if r.State != "succeeded" || r.Revision == current.Revision || d.e.schemas.active.Load() == nil {
 		t.Fatal(r)
 	}
@@ -41,7 +39,7 @@ func TestSchemaChangesRequireReviewAndExactRevision(t *testing.T) {
 	}
 	d.post(web, "schema_select", schemaTarget{schemaRequest{uid(), q.Expected}, new("")}, 409, nil)
 	d.post(web, "schema_select", schemaTarget{schemaRequest{uid(), current.Revision}, new("")}, 200, nil)
-	r = d.decide(web, true)
+	r = d.runTask(web)
 	if r.State != "succeeded" || d.e.schemas.active.Load() != nil {
 		t.Fatal(r)
 	}
@@ -50,11 +48,11 @@ func TestSchemaChangesRequireReviewAndExactRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r = d.decide(web, true); r.Error != "revision_conflict" || d.e.schemas.active.Load() == nil {
+	if r = d.runTask(web); r.Error != "revision_conflict" || d.e.schemas.active.Load() == nil {
 		t.Fatal("stale removal applied", r)
 	}
 	d.post(web, "schema_remove", schemaTarget{schemaRequest{uid(), fresh.Revision}, &current.Active}, 200, nil)
-	r = d.decide(web, true)
+	r = d.runTask(web)
 	d.post(web, "schema_list", "{}", 200, &current)
 	if r.State != "succeeded" || len(current.Groups) != 0 || current.Active != "" || d.e.schemas.active.Load() != nil {
 		t.Fatal(r, current)
@@ -80,10 +78,8 @@ func TestDeleteSessionAcrossPeersAndLocalPreview(t *testing.T) {
 	d := startRemoteTest(t)
 	session, other := importShop(t, d.e, d.root), importShop(t, d.e, d.root)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.allowWrites(web, []string{session}, "session_delete")
-	d.allowWrites(ai, []string{session}, "session_delete", "records_annotate")
 	q := deleteRequest{uid(), d.e.reads.instance, session}
-	d.post(web, "session_delete", deleteRequest{uid(), q.Instance, other}, 404, nil)
+	d.post(web, "session_delete", deleteRequest{uid(), q.Instance, uid()}, 404, nil)
 	d.post(web, "session_delete", deleteRequest{uid(), uid(), session}, 404, nil)
 	var r mutationResult
 	d.post(web, "session_delete", q, 200, &r)
@@ -97,7 +93,7 @@ func TestDeleteSessionAcrossPeersAndLocalPreview(t *testing.T) {
 	mark := d.targets(ai, session)
 	mark.Highlight = new("red")
 	d.post(ai, "records_annotate", mark, 200, nil)
-	if r = d.decide(web, true); r.Error != "revision_conflict" {
+	if r = d.runTask(web); r.Error != "revision_conflict" {
 		t.Fatal(r)
 	}
 	if _, err = d.e.deleteSession(d.root, session, preview.Revision, true, nil); err != errReadRevision {
@@ -106,10 +102,10 @@ func TestDeleteSessionAcrossPeersAndLocalPreview(t *testing.T) {
 	q.ID = uid()
 	d.post(web, "session_delete", q, 200, nil)
 	d.post(ai, "session_delete", q, 200, nil)
-	if r = d.decide(ai, true); r.State != "succeeded" {
+	if r = d.runTask(ai); r.State != "succeeded" {
 		t.Fatal(r)
 	}
-	if r = d.decide(web, true); r.Error != "not_found" {
+	if r = d.runTask(web); r.Error != "not_found" {
 		t.Fatal(r)
 	}
 	var duplicate mutationResult
@@ -134,7 +130,6 @@ func TestDeleteReviewDetectsReplacedRecordingWithSameSizeAndMtime(t *testing.T) 
 	d := startRemoteTest(t)
 	session := importShop(t, d.e, d.root)
 	web := d.pair("web")
-	d.allowWrites(web, []string{session}, "session_delete")
 	q := deleteRequest{uid(), d.e.reads.instance, session}
 	dir := filepath.Join(d.root, session)
 	path := filepath.Join(dir, "traffic")
@@ -163,7 +158,7 @@ func TestDeleteReviewDetectsReplacedRecordingWithSameSizeAndMtime(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	if got := d.decide(web, true); got.Error != "revision_conflict" {
+	if got := d.runTask(web); got.Error != "revision_conflict" {
 		t.Fatal(got)
 	}
 	q.ID = uid()
@@ -171,7 +166,7 @@ func TestDeleteReviewDetectsReplacedRecordingWithSameSizeAndMtime(t *testing.T) 
 	if _, err := os.ReadFile(path); err != nil {
 		t.Fatal(err)
 	}
-	if got := d.decide(web, true); got.State != "succeeded" {
+	if got := d.runTask(web); got.State != "succeeded" {
 		t.Fatal(got)
 	}
 }
@@ -183,11 +178,8 @@ func TestTransferRejectsInvalidScopeAndForeignEvictions(t *testing.T) {
 		d.e.put(d.e.record(flow{}, id))
 	}
 	peer := d.pair("web")
-	d.allowWrites(peer, nil, "session_import")
 	file := d.upload(peer, "shop.har", sampleHAR(t))
-	if !strings.Contains(d.post(peer, "session_import", importRequest{uid(), file}, 403, nil), "forbidden") {
-		t.Fatal("preview leaked another session")
-	}
+	d.post(peer, "session_import", importRequest{uid(), file}, 200, nil)
 	if len(d.e.order) != rowLimit {
 		t.Fatal("preview evicted rows")
 	}
@@ -197,10 +189,9 @@ func TestTransferRejectsInvalidScopeAndForeignEvictions(t *testing.T) {
 	}
 	d.host(command{Op: "remoteRevoke", ID: peer.id})
 	peer = d.pair("web")
-	d.allowWrites(peer, []string{id}, "session_import")
 	file = d.upload(peer, "shop.har", sampleHAR(t))
 	d.post(peer, "session_import", importRequest{uid(), file}, 200, nil)
-	before := d.review(peer)
+	before := d.task(peer)
 	if before.Preview.Evictions != 6 {
 		t.Fatal(before)
 	}
@@ -210,7 +201,7 @@ func TestTransferRejectsInvalidScopeAndForeignEvictions(t *testing.T) {
 	if err := d.e.waitChanges(id); err != nil {
 		t.Fatal(err)
 	}
-	if r := d.decide(peer, true); r.Error != "revision_conflict" {
+	if r := d.runTask(peer); r.Error != "revision_conflict" {
 		t.Fatal(r)
 	}
 	if len(d.e.order) != rowLimit {

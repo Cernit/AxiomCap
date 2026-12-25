@@ -31,7 +31,7 @@
         <service android:name=".RemoteStandbyService" android:exported="false"
             android:stopWithTask="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-initiated, time-limited remote network diagnostics and approved capture control from a paired computer"/>
+                android:value="User-initiated remote network diagnostics and capture control from a paired computer"/>
         </service>
         <service android:name=".CaptureService" android:exported="false"
             android:foregroundServiceType="specialUse" android:permission="android.permission.BIND_VPN_SERVICE">

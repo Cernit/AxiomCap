@@ -10,27 +10,36 @@ import (
 	"time"
 )
 
-func (d *remoteTest) review(p testPeer) *mutationReview {
-	d.t.Helper()
-	for _, peer := range d.host(command{Op: "remoteStatus"}).Peers {
-		if peer.ID == p.id && peer.Review != nil {
-			return peer.Review
-		}
-	}
-	d.t.Fatal("no pending confirmation")
-	return nil
+type pendingMutation struct {
+	Token string
+	mutationResult
 }
 
-func (d *remoteTest) decide(p testPeer, accept bool) mutationResult {
+// Simulate Android's automatic dispatch at a deterministic point in tests.
+func (d *remoteTest) task(p testPeer) pendingMutation {
 	d.t.Helper()
-	review := d.review(p)
-	cmd := command{Op: "mutationDecide", ID: p.id, Token: review.Confirmation, Confirmed: accept}
-	r, err := d.e.decideMutation(cmd)
+	for _, task := range d.host(command{Op: "remoteStatus"}).Tasks {
+		if task.ID == p.id && task.Action != "config_apply" {
+			d.e.remote.mu.Lock()
+			defer d.e.remote.mu.Unlock()
+			d.e.mu.Lock()
+			defer d.e.mu.Unlock()
+			return pendingMutation{task.Token, d.e.remote.current.peers[p.key].proposal.result}
+		}
+	}
+	d.t.Fatal("no queued task")
+	return pendingMutation{}
+}
+
+func (d *remoteTest) runTask(p testPeer) mutationResult {
+	d.t.Helper()
+	cmd := command{Op: "mutationRun", ID: p.id, Token: d.task(p).Token}
+	r, err := d.e.runMutation(cmd)
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	if _, err = d.e.decideMutation(cmd); err != errConfirmation {
-		d.t.Fatal("confirmation was reusable", err)
+	if _, err = d.e.runMutation(cmd); err != errConfirmation {
+		d.t.Fatal("task was reusable", err)
 	}
 	var queried mutationResult
 	d.post(p, "operations_get", map[string]string{"operationId": r.ID}, 200, &queried)
@@ -59,8 +68,6 @@ func TestSessionTransfersBoundToGrantContentAndSelection(t *testing.T) {
 	d := startRemoteTest(t)
 	web, ai := d.pair("web"), d.pair("mcp")
 	session := importShop(t, d.e, d.root)
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{session}, Mutations: []string{"session_import", "session_export"}, DetailFields: detailFields})
-	d.host(command{Op: "remoteApprove", ID: ai.id, IDs: []string{session}, Mutations: []string{"session_import", "session_export"}, DetailFields: []string{"url", "headers"}})
 	shop, err := os.ReadFile("../tools/shop.har")
 	if err != nil {
 		t.Fatal(err)
@@ -83,14 +90,14 @@ func TestSessionTransfersBoundToGrantContentAndSelection(t *testing.T) {
 	if r.State != "pending" || r.Count != 6 || r.Preview.Bytes != len(shop) || strings.Contains(raw, "confirmationId") {
 		t.Fatal(raw)
 	}
-	confirm := d.review(web)
+	confirm := d.task(web)
 	d.post(web, "mutationDecide", "{}", 404, nil)
 	d.post(web, "session_import", map[string]any{"operationId": q.ID, "fileId": q.File, "confirmed": true}, 400, nil)
-	if _, err := d.e.decideMutation(command{ID: ai.id, Token: confirm.Confirmation, Confirmed: true}); err != errConfirmation {
+	if _, err := d.e.runMutation(command{ID: ai.id, Token: confirm.Token}); err != errConfirmation {
 		t.Fatal(err)
 	}
 	d.post(web, "session_import", importRequest{uid(), q.File}, 429, nil)
-	imported := d.decide(web, true)
+	imported := d.runTask(web)
 	if imported.State != "succeeded" || imported.Session == session || imported.Session == "" {
 		t.Fatal(imported)
 	}
@@ -98,7 +105,7 @@ func TestSessionTransfersBoundToGrantContentAndSelection(t *testing.T) {
 	if r.Session != imported.Session {
 		t.Fatal("retry created a second session")
 	}
-	d.post(web, "records_list", recordsQuery{Source: workingSet, SessionID: imported.Session}, 404, nil)
+	d.post(web, "records_list", recordsQuery{Source: workingSet, SessionID: imported.Session}, 200, nil)
 	d.post(web, "session_import", importRequest{uid(), q.File}, 404, nil)
 	for _, source := range []string{workingSet, closedHistory} {
 		var page recordsPage
@@ -108,12 +115,15 @@ func TestSessionTransfersBoundToGrantContentAndSelection(t *testing.T) {
 		}
 		for _, format := range []string{"har", "json"} {
 			ex := exportRequest{ID: uid(), Instance: d.e.reads.instance, Session: session, Source: source, Version: page.Version, Format: format, IDs: []string{page.Items[0].Ref.RecordID}, Bodies: true}
-			d.post(ai, "session_export", ex, 403, nil)
+			d.post(ai, "session_export", ex, 200, nil)
+			if second := d.runTask(ai); second.State != "succeeded" {
+				t.Fatal(second)
+			}
 			d.post(web, "session_export", ex, 200, &r)
 			if r.Count != 1 || r.State != "pending" {
 				t.Fatal(r)
 			}
-			done := d.decide(web, true)
+			done := d.runTask(web)
 			if done.State != "succeeded" || done.File == "" {
 				t.Fatal(done)
 			}
@@ -142,14 +152,13 @@ func TestSessionTransferConflictAndRevocation(t *testing.T) {
 	d := startRemoteTest(t)
 	session := importShop(t, d.e, d.root)
 	web := d.pair("web")
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{session}, Mutations: []string{"session_import", "session_export"}, DetailFields: detailFields})
 	for _, name := range []string{"../shop.har", "a\\shop.har", "shop.har\n", "/tmp/x.proto", "a.txt"} {
 		d.post(web, "files_stage", stageChunk{Upload: uid(), Name: name, Size: 1, Data: []byte{1}}, 400, nil)
 	}
 	shop, _ := os.ReadFile("../tools/shop.har")
 	id := d.upload(web, "shop.har", shop)
 	d.post(web, "session_import", importRequest{uid(), id}, 200, nil)
-	p := d.e.remote.current.peers["web"]
+	p := d.e.remote.current.peers[web.key]
 	p.files.mu.Lock()
 	// An externally replaced document with a different, still valid digest.
 	_, err := p.files.files[id].file.WriteAt([]byte(" "), int64(len(shop)-1))
@@ -157,7 +166,7 @@ func TestSessionTransferConflictAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := d.decide(web, true); r.State != "failed" || r.Error != "revision_conflict" {
+	if r := d.runTask(web); r.State != "failed" || r.Error != "revision_conflict" {
 		t.Fatal(r)
 	}
 	var page recordsPage
@@ -169,7 +178,7 @@ func TestSessionTransferConflictAndRevocation(t *testing.T) {
 	if err := d.e.annotate(session, page.Items[0].Ref.RecordID, "red", ""); err != nil {
 		t.Fatal(err)
 	}
-	if r := d.decide(web, true); r.State != "failed" || r.Error != "revision_conflict" || r.File != "" {
+	if r := d.runTask(web); r.State != "failed" || r.Error != "revision_conflict" || r.File != "" {
 		t.Fatal(r)
 	}
 	if err := d.e.waitChanges(session); err != nil {
@@ -178,7 +187,7 @@ func TestSessionTransferConflictAndRevocation(t *testing.T) {
 	d.post(web, "records_list", recordsQuery{SessionID: session, Source: closedHistory}, 200, &page)
 	q.Source, q.Version, q.ID = closedHistory, page.Version, uid()
 	d.post(web, "session_export", q, 200, nil)
-	if r := d.decide(web, false); r.State != "rejected" || r.File != "" {
+	if r := d.runTask(web); r.State != "succeeded" || r.File == "" {
 		t.Fatal(r)
 	}
 	q.ID = uid()
@@ -193,9 +202,9 @@ func TestSessionTransferConflictAndRevocation(t *testing.T) {
 	}
 	q.ID = uid()
 	d.post(web, "session_export", q, 200, nil)
-	confirm := d.review(web)
+	confirm := d.task(web)
 	d.host(command{Op: "remoteRevoke", ID: web.id})
-	if _, err := d.e.decideMutation(command{ID: web.id, Token: confirm.Confirmation, Confirmed: true}); err != errUnauthorized {
+	if _, err := d.e.runMutation(command{ID: web.id, Token: confirm.Token}); err != errUnauthorized {
 		t.Fatal(err)
 	}
 	for range 100 {
@@ -220,8 +229,7 @@ func TestSessionTransferConflictAndRevocation(t *testing.T) {
 func TestFileChunkValidationExpiryQuotaAndRepeatedFailure(t *testing.T) {
 	d := startRemoteTest(t)
 	web := d.pair("web")
-	d.allowWrites(web, nil, "session_import")
-	p := d.e.remote.current.peers["web"]
+	p := d.e.remote.current.peers[web.key]
 	bad := stageChunk{Upload: uid(), Name: "demo.har", Data: []byte{1}, Size: 1}
 	raw, _ := json.Marshal(bad)
 	for _, badData := range []string{`[1]`, `"A\nQ=="`, `"AR=="`} {
@@ -260,7 +268,7 @@ func TestFileChunkValidationExpiryQuotaAndRepeatedFailure(t *testing.T) {
 	p.files.mu.Lock()
 	p.files.files[file.File].expires = time.Now().Add(-time.Second).UnixMilli()
 	p.files.mu.Unlock()
-	if got := d.decide(web, true); got.State != "failed" || got.Error != "not_found" {
+	if got := d.runTask(web); got.State != "failed" || got.Error != "not_found" {
 		t.Fatal(got)
 	}
 	p.releaseFiles(file.File)
@@ -270,28 +278,31 @@ func TestFileChunkValidationExpiryQuotaAndRepeatedFailure(t *testing.T) {
 	d.post(web, "files_stage", stageChunk{Upload: uid(), Name: "small.har", Data: []byte("a"), Size: 1}, 429, nil)
 }
 
-func TestFilesRetainOnlyAuthorizedContent(t *testing.T) {
+func TestExportOptionsAndExpiry(t *testing.T) {
 	d := startRemoteTest(t)
 	session := importShop(t, d.e, d.root)
 	web := d.pair("web")
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{session}, Mutations: []string{"session_export"}, DetailFields: []string{"url", "headers"}})
 	var page recordsPage
 	d.post(web, "records_list", recordsQuery{SessionID: session, Source: workingSet}, 200, &page)
-	if page.Items[0].Revision != "" {
-		t.Fatal("export alone exposed row mutation versions")
+	if page.Items[0].Revision == "" {
+		t.Fatal("missing row version")
 	}
 	q := exportRequest{ID: uid(), Instance: d.e.reads.instance, Session: session, Source: workingSet, Version: page.Version, Format: "har", IDs: []string{page.Items[0].Ref.RecordID}}
 	comments, bodies, allVersions := q, q, q
 	comments.Comments, bodies.Bodies, allVersions.Format = true, true, "json"
-	for _, bad := range []exportRequest{comments, bodies, allVersions} {
-		d.post(web, "session_export", bad, 403, nil)
+	for _, opt := range []exportRequest{comments, bodies, allVersions} {
+		opt.ID = uid()
+		d.post(web, "session_export", opt, 200, nil)
+		if got := d.runTask(web); got.State != "succeeded" {
+			t.Fatal(got)
+		}
 	}
 	d.post(web, "session_export", q, 200, nil)
-	r := d.decide(web, true)
+	r := d.runTask(web)
 	if r.State != "succeeded" || r.File == "" || r.FileExpires <= time.Now().UnixMilli() {
 		t.Fatal(r)
 	}
-	peer := d.e.remote.current.peers["web"]
+	peer := d.e.remote.current.peers[web.key]
 	peer.files.mu.Lock()
 	peer.files.files[r.File].expires = time.Now().Add(-time.Second).UnixMilli()
 	peer.files.mu.Unlock()

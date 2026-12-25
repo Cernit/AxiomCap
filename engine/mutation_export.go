@@ -42,9 +42,6 @@ func (c readClient) validateExport(q exportRequest) error {
 
 func (p *remotePeer) requestExport(ctx context.Context, q exportRequest) (mutationResult, error) {
 	r := mutationResult{ID: q.ID, Action: "session_export", Session: q.Session}
-	if !p.permits(r.Action) {
-		return mutationResult{}, errReadForbidden
-	}
 	c := p.reader
 	if !c.visible(q.Session) || q.Instance != c.e.reads.instance {
 		return mutationResult{}, errReadMissing
@@ -55,19 +52,12 @@ func (p *remotePeer) requestExport(ctx context.Context, q exportRequest) (mutati
 	if err := c.validateExport(q); err != nil {
 		return mutationResult{}, err
 	}
-	// Both portable formats preserve original header values. JSON can also
-	// include highlights, passive findings and long-connection messages.
-	if !c.canRead("url") || !c.canRead("headers") || q.Bodies && !c.canRead("bodies") ||
-		(q.Comments || q.Format == "json") && !c.canRead("notes") ||
-		q.Format == "json" && (!c.canRead("checks") || q.Bodies && !c.canRead("messages")) {
-		return mutationResult{}, errReadForbidden
-	}
 	return p.propose(ctx, r, q, func() (mutationPlan, error) {
 		report, digest, err := c.renderExport(ctx, q, io.Discard)
 		if err != nil {
 			return mutationPlan{}, err
 		}
-		plan := mutationPlan{preview: report.mutationPreview, count: report.Count, detail: q}
+		plan := mutationPlan{preview: report.mutationPreview, count: report.Count}
 		plan.commit = func() (mutationOutcome, error) {
 			f, err := temporaryFile(c.root)
 			if err != nil {
@@ -155,7 +145,7 @@ func (c readClient) exportVersion(q exportRequest) (string, error) {
 
 // The existing encoders produce both passes. Hash the actual bytes including
 // archive body suffixes, and recheck the source version on both sides of
-// rendering. Never expose a partial or unconfirmed file to the downloader.
+// rendering. Never expose a partial or inconsistent file to the downloader.
 func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.Writer) (exportReport, string, error) {
 	var empty exportReport
 	e := c.e

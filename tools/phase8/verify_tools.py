@@ -3,6 +3,7 @@
 import argparse
 import base64
 import json
+import os
 import pathlib
 import secrets
 import subprocess
@@ -14,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/phase7"))
-from run import MCP  # Same stdio transport exercised by the device stress tests.
+from run import MCP, compare_code, web_url
 
 BUILD = ROOT / "build/phase8"
 APP = "dev.axiomcap.phase8"
@@ -196,7 +197,7 @@ def proto_checks(page, mcp, rpc):
         assert len(decoded["frames"]) == 3
         expect(page.locator("#toolOutput button").last).to_be_disabled()
     assert mcp.call("records_protobuf", {**args, "frame": 2})["unavailable"] == "not_protobuf"
-    denied(mcp, "schema_list", {})
+    assert mcp.call("schema_list")["revision"]
     check_panel(page, "protobuf")
     assert page.input_value("#protoFrame") == "1"
     page.select_option("#protoDirection", "request")
@@ -273,8 +274,7 @@ def plugin_checks(page, mcp, session, device):
     assert OPS <= set(caps["operations"])
     assert initial["tagRevision"] != caps["tagRevision"]
     assert caps["pluginRevision"] == catalog["version"] != initial["pluginRevision"]
-    assert actions["tools"]["actionRef"] != web_actions["tools"]["actionRef"]
-    denied(mcp, "plugin_tool", {"actionRef": web_actions["tools"]["actionRef"]}, "revision_conflict")
+    assert actions["tools"]["actionRef"] == web_actions["tools"]["actionRef"]
     select_action(page, "提取 JSON 字段")
     page.fill("#param-data", "x" * 4097)
     page.click("#toolRun")
@@ -359,56 +359,33 @@ def revocation_checks(page, mcp, device, before, inspector):
         expect(page.locator("#toolPermission")).to_contain_text(version)
         expect(page.locator("#toolRun")).to_be_visible()
     print("disable, update, rollback and previous activation rejection passed", flush=True)
-    device.command("revoke", role="mcp")
-    denied(mcp, "plugin_inspect", inspector, "unauthorized")
-    # Revoking one client does not revoke the independently paired browser.
     page.select_option("#toolKind", "bytes_transform")
     page.select_option("#byteFormat", "base64")
     page.select_option("#byteAction", FIXTURE["transform"]["action"])
     page.fill("#byteData", FIXTURE["transform"]["data"])
     assert invoke(page, "bytes_transform") == FIXTURE["transformed"]
-    device.command("revoke", role="web")
-    page.click("#toolRun")
-    expect(page.locator("#workspace")).to_be_hidden()
+    device.command("revoke")
+    denied(mcp, "plugin_inspect", inspector, "unauthorized")
+    # The next heartbeat must clear the view even with no user input.
+    expect(page.locator("#workspace")).to_be_hidden(timeout=16000)
     expect(page.locator("#toolOutput")).to_be_empty()
     assert not page.input_value("#draftScript") and not page.input_value("#byteData")
-    page.click("#pair")
-    expect(page.locator("#code")).to_be_visible()
-    device.command("approve", role="web", code=page.inner_text("#code"), limited=True)
-    device.command("approve", role="mcp", code=mcp.call("pair")["code"], limited=True)
-    expect(page.locator("#empty")).to_contain_text("暂无可读会话")
-    page.locator("#tools summary").click()
-    expect(page.locator("#toolKind option")).to_have_count(3)
-    assert not mcp.call("sessions_list")["items"]
-    assert OPS.intersection(mcp.call("capabilities")["operations"]) == {"bytes_transform", "scripts_check", "plugin_actions"}
-    for op in sorted(OPS - {"bytes_transform", "scripts_check", "plugin_actions"}):
-        denied(mcp, op, EXAMPLES[op]["request"])
-    assert all("actionRef" not in x for x in mcp.call("plugin_actions")["items"])
-    page.select_option("#toolKind", "plugin_actions")
-    select_action(page, "提取 JSON 字段")
-    expect(page.locator("#toolPermission")).to_contain_text("当前无权调用")
-    expect(page.locator("#toolRun")).to_be_hidden()
-    page.select_option("#toolKind", "scripts_test")
-    page.fill("#draftScript", FIXTURE["script"]["source"])
-    expect(page.locator("#toolRun")).to_be_hidden()
-    assert invoke(page, "scripts_check", "#toolCheck")["valid"]
-    print("tag refresh, stale refs, client revocation and session-free grants passed", flush=True)
+    print("tag refresh, stale refs and shared device revocation passed", flush=True)
 
 
 def exercise(device, executable):
     errors = []
     with device.start() as ready, ExitStack() as stack, sync_playwright() as pw:
-        mcp = MCP(stack, [str(BUILD / "axiom-mcp"), "-port", str(ready["port"])])
+        os.environ["AXIOM_MCP_HOME"] = str(BUILD / "profile")
+        cmd = [str(BUILD / "axiom-mcp")]
+        mcp = MCP(stack, [*cmd, "serve"])
+        compare_code(cmd, ready, lambda code: device.command("approve", code=code))
         browser = pw.chromium.launch(executable_path=executable, headless=True)
         page = browser.new_page(viewport={"width": 1280, "height": 920})
         page.set_default_timeout(12000)
         page.on("pageerror", lambda err: errors.append(str(err)))
         try:
-            page.goto("http://127.0.0.1:{}/".format(ready["port"]))
-            page.click("#pair")
-            expect(page.locator("#code")).to_be_visible()
-            device.command("approve", role="web", code=page.inner_text("#code"))
-            device.command("approve", role="mcp", code=mcp.call("pair")["code"])
+            page.goto(web_url(stack, cmd))
             expect(page.locator("#rows tr").first).to_be_visible()
             page.click("#tools summary")
             byte_checks(page, mcp)

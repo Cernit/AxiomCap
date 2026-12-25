@@ -31,9 +31,6 @@ type schemaCatalog struct {
 }
 
 func (p *remotePeer) listSchemas() (schemaCatalog, error) {
-	if !p.permits("schema_list") {
-		return schemaCatalog{}, errReadForbidden
-	}
 	if !filepath.IsAbs(p.schemaRoot) {
 		return schemaCatalog{}, errNeedsDevice
 	}
@@ -56,9 +53,6 @@ func (p *remotePeer) requestSchemaImport(ctx context.Context, q schemaImport) (m
 }
 
 func (p *remotePeer) requestSchema(ctx context.Context, action string, q schemaRequest, group string, ids []string) (mutationResult, error) {
-	if !p.permits(action) {
-		return mutationResult{}, errReadForbidden
-	}
 	if !filepath.IsAbs(p.schemaRoot) {
 		return mutationResult{}, errNeedsDevice
 	}
@@ -113,27 +107,9 @@ func (p *remotePeer) requestSchema(ctx context.Context, action string, q schemaR
 		if err != nil {
 			return mutationPlan{}, err
 		}
-		var target schemaGroup
-		for _, g := range current.Groups {
-			if g.ID == group {
-				target = g
-			}
-		}
-		if action == "schema_import" {
-			for _, g := range next.Groups {
-				if g.ID == next.Active {
-					target = schemaGroup{g.ID, g.Name, g.Messages, g.Methods}
-				}
-			}
-		}
 		return mutationPlan{
 			deadline: expires,
 			count:    len(next.Groups),
-			detail: struct {
-				Target schemaGroup `json:"target"`
-				Active string      `json:"active"`
-				Next   string      `json:"next"`
-			}{target, current.Active, next.Active},
 			commit: func() (mutationOutcome, error) {
 				result, err := change(true, next.FileDigest)
 				if err != nil {

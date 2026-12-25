@@ -3,6 +3,7 @@ module dev.axiomcap/engine
 go 1.26.3
 
 require (
+	dev.axiomcap/remote v0.0.0
 	github.com/andybalholm/brotli v1.3.0
 	github.com/bufbuild/protocompile v0.14.1
 	github.com/buke/quickjs-go v0.7.8
@@ -24,3 +25,5 @@ require (
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 )
+
+replace dev.axiomcap/remote => ../remote

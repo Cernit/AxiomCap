@@ -18,6 +18,10 @@ val buildEngine =
                 exclude("**/*_test.go")
             }
         )
+        inputs.files(fileTree(rootProject.file("remote")) {
+            include("*.go", "go.mod")
+            exclude("*_test.go")
+        })
         inputs.property("abis", abis)
         outputs.dir(nativeDir)
         outputs.dir(tunAssets)
@@ -75,6 +79,8 @@ dependencies {
     implementation("androidx.compose.material3:material3:1.4.0")
     implementation("androidx.compose.ui:ui:1.10.4")
     testImplementation("junit:junit:4.13.2")
+    // Issue a fresh mTLS client certificate for each instrumented test.
+    androidTestImplementation("org.bouncycastle:bcpkix-jdk18on:1.80.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")

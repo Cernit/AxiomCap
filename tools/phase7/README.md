@@ -45,7 +45,7 @@ fi
 uv run netlab/echo.py --lan 192.168.1.8 > build/phase7/echo.log
 ```
 
-每轮前先唤醒并解锁设备。脚本通过系统启动隔离应用，指定 VPN 只抓隔离 NetLab。退出工作区后，脚本只批准自己从两个客户端拿到的核对码。审批指令经 ADB 写入本次测试的应用私有缓存。实际监听器未增加测试接口，客户端令牌不写入结果。每轮结束后等待停采和录制收尾。各轮独立启动进程，保留本轮的关闭存档供后续历史查询。
+每轮前先唤醒并解锁设备。脚本通过系统启动隔离应用，指定 VPN 只抓隔离 NetLab。退出工作区后，脚本核对电脑连接程序与手机上的六位码，配对一次供网页和 MCP 共用。指令经 ADB 写入隔离包的私有缓存。实际监听器未增加测试接口，配对码与私钥不写入结果。每轮结束后等待停采和录制收尾。各轮独立启动进程，保留本轮的关闭存档供后续历史查询。
 
 ```sh
 phase7_run() {
@@ -84,14 +84,14 @@ phase7_usb --mode live --count 1200
 `--sleep` 要求每个采样点都熄屏。通过 `lockedSamples`、`idleSamples`、`uptime`、`maxSampleGap` 及系统最后一次唤醒和熄屏时间复核实际环境。锁屏、深度 Doze 和 CPU 暂停调度分开判断。供电类型按电池广播的 `EXTRA_PLUGGED` 核对，USB 为 2，断电为 0。`--power unplugged` 同时要求没有充电样本。仅在实际拔线且未使用无线供电时测放电，不能用 `dumpsys battery unplug` 或 USB 充电时的读数推算耗电。
 
 - 默认 600 次，每秒一条。用 `--count` 和 `--interval`（毫秒）固定流量，单轮最多 25 分钟，给配对和收尾留时间。每轮按序号发起，若前一条延迟，后续按原定时刻追赶。`maxLag` 显示最迟偏离计划的毫秒数。每轮开始前重新唤醒手机。省略 `--sleep` 就不主动熄屏。
-- `off` 关闭远程，`standby` 仅开待命。`live` 用 Web 同源 HTTP 请求和实际 MCP stdio 同时查工作集。默认由 ADB 把同号端口转发到电脑，`--lan` 使用真实 HTTPS 和固定指纹的电脑连接程序。不会将记录发给模型。
-- `history` 交替查询已关闭的同一份存档，每端独立轮换上游 200、交付 200 和无异常，分别续页。使用较大的完整成功样本。至少要运行到三组都翻过页。`slow` 额外每两秒断开一次未传完的连接，直到停采。回环模式挂起已授权的请求体，局域网模式在 TLS 握手前等待。
-- `guard` 先对同一个测试包开启防护，调试结束后检查恢复，再停止防护。`mutate` 仅用 ADB 回环，两个客户端同时申请放行同一条真实请求，手机测试代码并发提交两个审批。唯一成功后 Web 再申请一次重放，提交后只收 HTTP 响应头即断开，在手机批准前丢弃响应正文。只按原操作 ID 查询，两次查询都必须指向同一条子记录。只对无副作用的回显 GET 使用。
-- 结果保存在 `build/phase7/<run>.json`。用 `python3 tools/phase7/verify.py build/phase7/<run>.json` 离线重新核对。任一发送失败、漏记、同数替换、重复 ID、重复发送、额外行、录制未关闭、队列拒收、错误淘汰或审批不一致均视为失败。断点竞争中失效的操作应收到版本冲突。列表查询遇到明确的 `device_unavailable` 时继续按原间隔读取同一页，以维持后续负载，记录 `interruptions`，该轮仍判失败。变更不会自动重交。其他查询失败时只要设备仍可读，先保存发送、收件及录制结果，并标记 `clientFailure`。用 `python3 -m unittest discover -s tools/phase7` 验证检查器。
+- `off` 关闭远程，`standby` 仅开待命。`live` 用 Web 同源 HTTP 请求和实际 MCP stdio 同时查工作集。默认由 ADB 把同号端口转发到电脑，`--lan` 使用双向 TLS 和电脑连接程序。不会将记录发给模型。
+- `history` 交替查询已关闭的同一份存档，每端独立轮换上游 200、交付 200 和无异常，分别续页。使用较大的完整成功样本。至少要运行到三组都翻过页。`slow` 额外每两秒断开一次未传完的连接，直到停采。两种模式都在 TLS 握手前等待。
+- `guard` 先对同一个测试包开启防护，调试结束后检查恢复，再停止防护。`mutate` 仅用 ADB 回环，网页和 MCP 使用同一个操作 ID 并发放行同一请求，验证只执行一次且两端回执相同。随后网页重放一次，只收响应头就断开。用相同操作 ID 从 MCP 和网页取回同一条子记录。只对无副作用的回显 GET 使用。
+- 结果保存在 `build/phase7/<run>.json`。用 `python3 tools/phase7/verify.py build/phase7/<run>.json` 离线重新核对。任一发送失败、漏记、同数替换、重复 ID、重复发送、额外行、录制未关闭、队列拒收、错误淘汰或回执不一致均视为失败。列表查询遇到明确的 `device_unavailable` 时继续按原间隔读取同一页，以维持后续负载，记录 `interruptions`，该轮仍判失败。变更不会自动重交。其他查询失败时只要设备仍可读，先保存发送、收件及录制结果，并标记 `clientFailure`。用 `python3 -m unittest discover -s tools/phase7` 验证检查器。
 
 ## 待命与链路失效
 
-先检查电脑与真机的 HTTPS 通路。手机亮屏解锁时执行下列命令。用例在手机界面开启局域网，使用电脑网页连接程序配对，核对私有缓存中的验证码，点击「拒绝电脑网页请求」。同一连接程序和同一本地令牌在拒绝前须返回 403 和 `needs_device_action`，拒绝后的第一次请求须返回 401 和 `unauthorized`。不重试，不批准任何客户端。离线网页测试另检查身份变化清理、过时响应和断线后只查原操作 ID。
+先检查电脑与真机的 HTTPS 通路。手机亮屏解锁时执行下列命令。用例在手机界面开启局域网，通过电脑连接程序发起配对，核对两端的六位码后点击「拒绝」。电脑应收到拒绝结果，手机不会信任这台电脑。离线网页测试另检查身份变化清理、过时响应和断线后只查原操作 ID。
 
 ```sh
 python3 tools/phase7/reject.py --serial "$ANDROID_SERIAL"
@@ -106,13 +106,13 @@ adb shell am instrument -w -e lifetime true -e class dev.axiomcap.LifetimeTest#r
 adb shell run-as dev.axiomcap.phase7 cat cache/lifetime
 ```
 
-连接 Wi-Fi 后运行。实际等待约 30 分钟，不缩短生产期限。手机在自己的局域网地址上用本次指纹校验 TLS。用例退出工作区并熄屏，依次验证待命、第一次启停、停采后再启动、重开配对、到期前后的授权与采集。若无线 ADB 中断，重连后检查手机日志和通知。结合系统休眠记录判断是否连续熄屏。插桩可能影响进程优先级，不能外推厂商的后台回收行为。
+连接 Wi-Fi 后运行。用例退出工作区并熄屏，按实际时间验证十分钟后启动、停止并等待十分钟、再次启动。超过半小时后确认原监听与抓包仍在运行。手动关闭远程不会中断采集。重新开启后原电脑依然可用，旧游标失效。若无线 ADB 中断，重连后检查手机日志和通知。结合系统休眠记录判断是否连续熄屏。插桩可能影响进程优先级，不能外推厂商的后台回收行为。
 
 强制 Doze 会影响整台设备。只在专用测试机上、确定没有其他测试占用且 `adb shell cmd deviceidle get force` 原值为 `false` 时，等日志出现 `closed running=off` 后在另一终端执行 `adb shell cmd deviceidle force-idle deep`。不论成败，结束后都要执行 `adb shell cmd deviceidle unforce` 并确认 `get force` 回到 `false`。在重新亮屏前检查 `adb shell dumpsys power` 的最近唤醒和熄屏时间。强制进入系统空闲状态与真实断电休眠分开记录。
 
 电池豁免归属单独使用 `adb shell am instrument -w -e isolatedDevice true -e standbyPower isolated -e class dev.axiomcap.StandbyPowerTest "$RUNNER"`。先确认 `adb shell cmd deviceidle whitelist` 没有本轮隔离包的豁免，结束后再次核对。用例通过测试 shell 执行与 Root 开关相同的系统命令，验证新增和撤销、已有豁免不被接管。它不调用 `su`，不能验证真实 Root 授权或保活效果。
 
-复验已有豁免的完整期限时，先确认隔离包原本没有豁免。在第二轮开始前执行 `adb shell cmd deviceidle whitelist +dev.axiomcap.phase7`，重复相同的 30 分钟用例，核对各检查点的 `exempt=true`。结束或中断后执行 `adb shell cmd deviceidle whitelist -dev.axiomcap.phase7`，只清理本轮添加的豁免。
+复验有电池豁免的待命行为时，先确认隔离包原本没有豁免。在第二轮开始前执行 `adb shell cmd deviceidle whitelist +dev.axiomcap.phase7`，重复相同的 30 分钟用例，核对各检查点的 `exempt=true`。结束或中断后执行 `adb shell cmd deviceidle whitelist -dev.axiomcap.phase7`，只清理本轮添加的豁免。
 
 仅有无线 ADB 时，可以改用下列方式在手机本地运行一次，避免熄屏时电脑侧的连接中断影响结果。先确认没有另一轮插桩。重连后读取同一份日志。系统休眠可能推迟插桩的执行，启动第二次采集后还需等满 10 分钟。看到 `cleaned` 表示用例已结束清理，还要核对插桩结果和每个检查点。
 
@@ -125,13 +125,13 @@ adb shell cat /data/local/tmp/axiom7-life.log
 adb shell rm -f /data/local/tmp/axiom7-life.log
 ```
 
-仅在可丢弃的模拟器上，另行运行断网用例。它会禁用并重新启用虚拟 Wi-Fi，核对手机端监听、待命通知和重新连接后的旧令牌。另一项保持原地址可达，给监听器注入不同的旧地址，触发同一物理网络上的地址变化回调。
+仅在可丢弃的模拟器上，另行运行断网用例。它会禁用并重新启用虚拟 Wi-Fi，核对旧监听关闭、待命通知保留、网络恢复后原电脑自动重连。另一项保持原地址可达，给监听器注入不同的旧地址，触发同一物理网络上的地址变化回调。
 
 ```sh
 adb shell am instrument -w -e isolatedWifi true -e class dev.axiomcap.NetworkLossTest "$RUNNER"
 ```
 
-专用真机通过 USB 控制时可以观察真实网络变化。第二条命令等候外部操作，用例本身不改网络。用另一终端查看 `cache/link-loss`，本轮出现 `ready observe` 后在两分钟内切换到另一个可信 Wi-Fi，或断开后等 `closed` 再接回。用例要求新网络句柄、旧窗口及通知消失、无自动监听，以及新窗口拒绝旧令牌。相同 Wi-Fi 重连也会换句柄，要另记是否真的切了接入点。可控 DHCP 环境中把 `reconnect` 换为 `dhcp`，在原网络更新租约，要求网络句柄不变、IPv4 改变且系统报告 DHCP 服务器。第一条命令只注入地址变化回调，不算实际换址。
+专用真机通过 USB 控制时可以观察真实网络变化。第二条命令等候外部操作，用例本身不改网络。用另一终端查看 `cache/link-loss`，本轮出现 `ready observe` 后在两分钟内切换到另一个可信 Wi-Fi，或断开后等 `old listener closed` 再接回。用例要求新网络句柄、旧监听关闭、通知保留、新地址自动监听和原电脑公钥有效。相同 Wi-Fi 重连也会换句柄，要另记是否真的切了接入点。可控 DHCP 环境中把 `reconnect` 换为 `dhcp`，在原网络更新租约，要求网络句柄不变、IPv4 改变且系统报告 DHCP 服务器。第一条命令只注入地址变化回调，不算实际换址。
 
 ```sh
 adb shell am instrument -w -e isolatedDevice true -e class dev.axiomcap.NetworkLossTest#addressCallback "$RUNNER"
@@ -139,7 +139,7 @@ adb shell am instrument -w -e isolatedDevice true -e linkChange reconnect -e cla
 adb shell run-as dev.axiomcap.phase7 cat cache/link-loss
 ```
 
-进程重启测试可在一次性模拟器或专用真机的隔离包上运行。先授权局域网、连接可信 Wi-Fi，确认没有活动 VPN。第一步故意终止隔离进程，预期插桩中断。须核对已写好测试凭据、旧进程及待命服务已退出。第二步在新进程中验证无监听和待命，打开新窗口拒绝旧令牌、待确认申请和游标。用例在隔离包私有缓存短暂保存测试身份，读取即删除。若中途失败，先清理本轮隔离包再重试。主动结束进程不能模拟低内存回收。
+进程重启测试可在一次性模拟器或专用真机的隔离包上运行。先授权局域网、连接可信 Wi-Fi，确认没有活动 VPN。第一步故意终止隔离进程，预期插桩中断。须核对已写好测试凭据、旧进程及待命服务已退出。第二步在新进程中验证无监听和待命，重新开启后仍保存手机身份和配对记录，拒绝同名不同密钥的电脑和旧游标。用例在隔离包私有缓存短暂保存测试公钥、配对 ID 和游标，读取即删除。若中途失败，先清理本轮隔离包再重试。主动结束进程不能模拟低内存回收。
 
 ```sh
 restart_case=dev.axiomcap.LifetimeTest#processRestart
@@ -156,21 +156,12 @@ adb shell pm grant dev.axiomcap.phase7 android.permission.ACCESS_LOCAL_NETWORK
 adb shell am instrument -w -e restart verify -e class "$restart_case" "$RUNNER"
 ```
 
-## 休眠计时器的定向测试
-
-在 macOS 上使用项目指定的 NDK 和一次性 arm64 模拟器。确认 `ANDROID_SERIAL` 指向该模拟器。以下用例检查计时描述符触发和取消、握手前已过期的套接字、配对截止及窗口撤权。它们能快速定位清理问题，真机的 30 分钟用例仍需独立执行。
+## 配对与重连的定向测试
 
 ```sh
-(
-  cd engine
-  export GOOS=android GOARCH=arm64 CGO_ENABLED=1
-  export CC="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android29-clang"
-  export CGO_LDFLAGS="-Wl,-z,max-page-size=16384"
-  go test -c -o ../build/phase7/check-clock .
-)
-adb push build/phase7/check-clock /data/local/tmp/phase7-clock
-adb shell 'cd /data/local/tmp && chmod 700 phase7-clock && TMPDIR=/data/local/tmp ./phase7-clock -test.run "^(TestRemoteConfirmationDeadline|TestElapsedTimer|TestRemoteLANExpiredBeforeTLS|TestRemoteLANPairingNearExpiry|TestRemoteListenerExpires)$" -test.v -test.count=3 -test.timeout=25s'
-adb shell rm -f /data/local/tmp/phase7-clock
+(cd remote && go test -race ./...)
+(cd engine && go test -race -run 'TestRemote|TestReadHistoryFromTwoClientsOnOneComputer' .)
+(cd tools/axiom-mcp && go test -race ./...)
 ```
 
 ## 可选的双模拟器局域网复验
@@ -186,12 +177,14 @@ adb -s "$peer" reverse --no-rebind tcp:18765 tcp:8765
 adb -s "$peer" shell "exec nc -4 -s $peer_ip -L -p 8765 nc 127.0.0.1 18765"
 ```
 
-再开一个终端设置相同的 `peer` 和 `peer_ip`。两台之间的业务请求和固定指纹的 HTTPS 都走虚拟 Wi-Fi。ADB 连接电脑与第二台的回环网页入口、stdio 和回显服务。可把 `live` 换为 `history --history 关闭存档ID`。
+再开一个终端设置相同的 `peer` 和 `peer_ip`。两台之间的业务请求和双向 TLS 都走虚拟 Wi-Fi。ADB 连接电脑与第二台的回环网页入口、stdio 和回显服务。可把 `live` 换为 `history --history 关闭存档ID`。
 
 ```sh
 python3 tools/phase7/run.py --serial "$ANDROID_SERIAL" --host "$peer_ip" --log build/phase7/echoemu.log \
   --mode live --lan --emulator-peer "$peer" --count 120 --interval 150 --sleep
 ```
+
+可用 `python3 tools/phase7/reject.py --serial "$ANDROID_SERIAL" --emulator-peer "$peer"` 核对拒绝配对的界面及电脑端结果。
 
 结束后停止第二台的 `nc`，用 `adb -s "$peer" reverse --remove tcp:18765` 移除本轮反向转发，关闭一次性模拟器。
 

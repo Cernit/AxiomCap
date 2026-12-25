@@ -178,11 +178,9 @@ func TestExtensionsRemotePermissionsAndCursors(t *testing.T) {
 	plugin := installTestPlugin(t, d.e, bundled(t, "business"))
 	pluginCall(t, d.e, plugin)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{id}, QueryFields: queryFields})
-	d.host(command{Op: "remoteApprove", ID: ai.id, IDs: []string{id}, DetailFields: []string{"checks", "messages", "tags"}})
 	var caps remoteCapabilities
 	d.post(ai, "capabilities", "{}", 200, &caps)
-	if slices.Contains(caps.Operations, "records_inspect") {
+	if !slices.Contains(caps.Operations, "records_inspect") {
 		t.Fatal(caps)
 	}
 	for _, op := range []string{"snapshot_tags", "cancel_tags", "recheck", "plugin"} {
@@ -195,13 +193,17 @@ func TestExtensionsRemotePermissionsAndCursors(t *testing.T) {
 			if !slices.Contains(caps.Operations, op) {
 				t.Fatal(caps)
 			}
-			d.post(web, op, base, 403, nil)
+			d.post(web, op, base, 200, nil)
 			bad := base
 			bad.SessionID = uid()
-			d.post(ai, op, bad, 404, nil)
+			missingStatus := 404
+			if source == workingSet {
+				missingStatus = 409
+			}
+			d.post(ai, op, bad, missingStatus, nil)
 			bad = base
 			bad.Filter.Host = "example.test"
-			d.post(ai, op, bad, 403, nil)
+			d.post(ai, op, bad, 200, nil)
 			bad = base
 			bad.Version = "stale"
 			d.post(ai, op, bad, 409, nil)
@@ -240,6 +242,7 @@ func TestExtensionsRemotePermissionsAndCursors(t *testing.T) {
 	d.post(ai, "records_tags", q, 409, nil)
 	d.host(command{Op: "remoteRevoke", ID: ai.id})
 	d.post(ai, "records_tags", q, 401, nil)
+	d.host(command{Op: "remoteRevoke", ID: web.id})
 	if len(d.e.reads.extensions) != 0 {
 		t.Fatal("retained revoked pages")
 	}

@@ -48,37 +48,31 @@ class LifetimeTest {
         check(remote.state.lan.isNotEmpty()) { remote.issue }
     }
 
-    private suspend fun authorize(id: String, profile: String = ""): String {
-        val pair = postLan(remote.state)
-        withContext(Dispatchers.Main) { remote.refresh() }
-        val peer = remote.state.peers.single { it.client == "web" && it.code == pair.getString("code") }
-        val controls = if (profile.isEmpty()) emptySet() else setOf("capture_start", "capture_stop")
-        withContext(Dispatchers.Main) { remote.approve(peer, setOf(id), true, emptySet(), emptySet(), controls, profile) }
-        until { !remote.busy }
-        check(remote.issue.isEmpty()) { remote.issue }
-        return pair.getString("token")
-    }
+    private val pc by lazy { RemoteComputer(remote.state.lan.substringBefore('/')) }
 
     private fun page(shop: String) = json("sessionId" to shop, "source" to "closedHistory", "limit" to 1)
 
-    private suspend fun credentials(shop: String, token: String): Json {
+    private fun credentials(shop: String): Json {
         val state = remote.state
-        val old = postLan(state, args = json("client" to "mcp"), web = false).getString("token")
-        check(postLan(state, old, web = false).str("error") == "needs_device_action")
-        val cursor = postLan(state, token, "records_list", page(shop)).getString("nextCursor")
-        return json("shop" to shop, "token" to token, "old" to old, "cursor" to cursor, "pin" to state.pin)
+        val cursor = pc.post(state.port, "records_list", page(shop)).getString("nextCursor")
+        return json("shop" to shop, "computer" to pc.id, "cursor" to cursor, "key" to RemoteIdentity.encoded)
     }
 
     private suspend fun checkNewWindow(previous: Json) {
         open()
         val next = remote.state
-        check(next.pin != previous.getString("pin") && next.peers.isEmpty())
-        check(postLan(next, previous.getString("token")).str("error") == "unauthorized")
-        check(postLan(next, previous.getString("old"), web = false).str("error") == "unauthorized")
+        val id = previous.getString("computer")
+        check(RemoteIdentity.encoded == previous.str("key") && next.peers.any { it.id == id && !it.pending })
+        // This process no longer has the first ephemeral client private key.
+        // Even the same IP and display name must not restore a lost key.
+        pc.post(next.port, "capabilities", status = 401)
+        Bridge.invoke("remoteRevoke", "ID" to id)
+        pc.pair(next.port)
         val shop = previous.getString("shop")
-        val fresh = authorize(shop)
         val args = page(shop).put("cursor", previous.getString("cursor"))
-        check(postLan(next, fresh, "records_list", args).str("error") == "cursor_expired")
+        check(pc.post(next.port, "records_list", args, 409).str("error") == "cursor_expired")
+        pc.post(next.port, "records_list", page(shop))
+        pc.revoke()
     }
 
     // The test runner intentionally dies in the first invocation. A second
@@ -107,7 +101,8 @@ class LifetimeTest {
                 val preview = app.readSessionFile(SessionFormat.HAR, null)
                 val shop = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
                 open()
-                val snapshot = credentials(shop, authorize(shop)).put("pid", Process.myPid())
+                pc.pair(remote.state.port)
+                val snapshot = credentials(shop).put("pid", Process.myPid())
                 withContext(Dispatchers.Main) { activity.finish() }
                 until { activity.isDestroyed }
                 file.writeText(snapshot.toString())
@@ -143,10 +138,9 @@ class LifetimeTest {
             }
             open()
             val first = remote.state
-            val deadline = first.expiresMs - System.currentTimeMillis() + elapsed
-            check(deadline - elapsed in 1_790_000..1_800_000)
-            val token = authorize(shop, withContext(Dispatchers.Main) { app.capture.savedProfile().also { check(it.isNotEmpty()) } })
-            suspend fun call(op: String, args: Json = json()) = postLan(first, token, op, args)
+            val deadline = elapsed + 1_800_000L
+            pc.pair(first.port)
+            suspend fun call(op: String, args: Json = json()) = pc.post(first.port, op, args)
             suspend fun checkState(phase: String, running: Boolean) {
                 val s = call("capture_status")
                 mark("$phase running=${s.str("mode")} requiresWorkspace=${s.optBoolean("startRequiresWorkspace")}")
@@ -189,31 +183,25 @@ class LifetimeTest {
             val second = app.session
             val activeAt = elapsed
             checkState("second", true)
-            val mcp = json("client" to "mcp")
-            check(postLan(first, args = mcp, web = false).str("error") == "pairing_closed")
-            waitForTime(deadline - 110_000)
-            withContext(Dispatchers.Main) { remote.openPairing() }
-            until { !remote.busy }
-            check(remote.state.expiresMs == first.expiresMs && remote.state.pairUntilMs == first.expiresMs)
-            mark("pairing reopened")
-            waitForTime(deadline - 30_000)
-            val previous = credentials(shop, token)
-            checkState("before-expiry", true)
-            waitForTime(deadline + 1000)
-            mark("deadline standby=${remote.standby.active} port=${remote.state.port}")
-            until { !remote.standby.active && remote.state.port == 0 }
-            check(Bridge.invoke("remoteStatus").getInt("port") == 0)
-            waitForTime(activeAt + interval)
+            waitForTime(maxOf(deadline + 1000, activeAt + interval))
+            checkState("after-30-minutes", true)
+            check(remote.state.window == first.window && remote.standby.active)
             check(app.debug && app.session == second && Bridge.invoke("health").getBoolean("Healthy"))
-            check(notifications.activeNotifications.any { it.id == 41 })
-            check(notifications.activeNotifications.none { it.id == 42 })
-            mark("active10")
-            checkNewWindow(previous)
-            mark("old credentials and cursor rejected")
+            val previous = credentials(shop)
+            withContext(Dispatchers.Main) { remote.stop() }
+            until { !remote.standby.active && remote.state.port == 0 }
+            check(app.debug && app.session == second && notifications.activeNotifications.any { it.id == 41 })
+            open()
+            val next = remote.state
+            check(next.window != first.window && next.peers.any { it.id == pc.id })
+            val args = page(shop).put("cursor", previous.getString("cursor"))
+            check(pc.post(next.port, "records_list", args, 409).str("error") == "cursor_expired")
+            mark("paired client retained, old cursor rejected")
         } catch (t: Throwable) {
             mark("failure $t ${remote.issue} ${remote.standby.issue} ${app.message}")
             throw t
         } finally {
+            pc.revoke()
             withContext(Dispatchers.Main) {
                 remote.stop()
                 if (app.running) app.stop()

@@ -61,7 +61,7 @@ class WorkspaceSettingsTest {
         }
     }
 
-    @Test fun webChangeNeedsPhoneAndSurvivesReload() {
+    @Test fun webChangeAutoSavesAndSurvivesReload() {
         val host = app
         val original = host.workspace.saved
         val preferences = host.getSharedPreferences("workspace", 0)
@@ -71,14 +71,12 @@ class WorkspaceSettingsTest {
         val guard = host.guardTarget
         val setup = host.setup
         check(!host.running && !host.busy && Bridge.invoke("remoteStatus").getInt("port") == 0)
-        val port = Bridge.invoke("remoteStart", "Path" to host.recordings.root).getInt("port")
-        var token = ""
-        fun call(op: String, data: Json = json(), status: Int = 200) = post(port, op, data, token, status)
+        val port = startTestRemote(host)
+        val pc = RemoteComputer()
+        fun call(op: String, data: Json = json(), status: Int = 200) = pc.post(port, op, data, status)
         try {
-            token = call("pair", json("client" to "web")).getString("token")
-            val peer = Bridge.invoke("remoteStatus").getJSONArray("peers").getJSONObject(0)
-            Bridge.invoke("remoteApprove", "ID" to peer.str("id"), "ConfigAccess" to "edit")
-            assertEquals("forbidden", call("capture_status", status = 403).str("error"))
+            pc.pair(port)
+            call("capture_status")
             val view = call("config_get")
             assertEquals(original.revision, view.str("savedRevision"))
             assertFalse(view.getJSONObject("config").has("guardTarget"))
@@ -87,18 +85,7 @@ class WorkspaceSettingsTest {
             val change = call("config_preview", preview).getJSONObject("change")
             val apply = json("expectedRevision" to original.revision, "confirmationId" to change.str("confirmationId"))
             assertEquals("pending", call("config_apply", apply).getJSONObject("change").str("state"))
-            assertEquals(original, host.workspace.saved)
-            runBlocking(Dispatchers.Main) {
-                host.remote.refresh()
-                val web = host.remote.state.peers.single()
-                host.workspace.decide(web, requireNotNull(web.change), true)
-                repeat(100) {
-                    if (!host.workspace.saving) return@runBlocking
-                    kotlinx.coroutines.delay(40)
-                }
-                fail("save timed out")
-            }
-            val saved = call("config_get")
+            val saved = pc.await(port, "config_get", json()) { it.getJSONObject("change").str("state") == "saved" }
             assertEquals("saved", saved.getJSONObject("change").str("state"))
             assertEquals(groups, host.appGroups)
             val reload = host.getSharedPreferences("workspace", 0).readWorkspace()
@@ -109,6 +96,7 @@ class WorkspaceSettingsTest {
             assertEquals(setup, host.setup)
             assertFalse(host.running)
         } finally {
+            pc.revoke()
             Bridge.invoke("remoteStop")
             runBlocking(Dispatchers.Main) {
                 if (host.appGroups != original.groups) host.saveAppGroups(original.groups)

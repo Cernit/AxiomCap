@@ -2,7 +2,6 @@ package dev.axiomcap
 
 import android.app.NotificationManager
 import android.content.Intent
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.content.edit
@@ -10,7 +9,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -21,26 +19,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-// Exercise the real loopback listener without changing the app's network
-// security configuration or exposing a test-only approval HTTP endpoint.
-internal fun post(port: Int, operation: String, body: Json, token: String = "", status: Int = 200): Json {
-    val data = body.toString().toByteArray()
-    val host = "127.0.0.1:$port"
-    return Socket("127.0.0.1", port).use { socket ->
-        socket.soTimeout = 5000
-        val headers = buildString {
-            append("POST /v1/$operation HTTP/1.1\r\nHost: $host\r\nOrigin: http://$host\r\n")
-            if (token.isNotEmpty()) append("Authorization: Bearer $token\r\n")
-            append("Content-Type: application/json\r\nContent-Length: ${data.size}\r\nConnection: close\r\n\r\n")
-        }
-        socket.getOutputStream().apply { write(headers.toByteArray()); write(data); flush() }
-        val reply = socket.getInputStream().bufferedReader()
-        assertEquals(status.toString(), reply.readLine().split(' ')[1])
-        while (!reply.readLine().isNullOrEmpty()) Unit
-        Json(reply.readText())
-    }
-}
-
 @RunWith(AndroidJUnit4::class)
 class RemoteReadTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
@@ -50,11 +28,21 @@ class RemoteReadTest {
         ui.onNode(matcher).performClick()
     }
 
-    private fun grant(matcher: SemanticsMatcher) {
-        // A toggle near the bottom of a lazy item can be behind a snackbar
-        // from a preceding test. Check its state before leaving the section.
-        ui.onNode(matcher).performScrollTo()
-            .assertIsOff().performSemanticsAction(SemanticsActions.OnClick).assertIsOn()
+    private val pc = RemoteComputer()
+
+    private fun pairInWorkspace(app: CapApp): Int {
+        tap(hasText("远程连接"))
+        tap(hasText("ADB 转发"))
+        tap(hasText("开启 ADB 连接"))
+        ui.waitUntil(8000) { app.remote.state.port != 0 }
+        val port = app.remote.state.port
+        pc.pair(port, approve = false)
+        ui.waitUntil(5000) { app.remote.state.peers.any { it.id == pc.id && it.pending } }
+        val code = app.remote.state.peers.first { it.id == pc.id }.code
+        ui.onNodeWithText(code.chunked(3).joinToString(" ")).assertExists()
+        tap(hasText("确认配对"))
+        ui.waitUntil(5000) { app.remote.state.peers.any { it.id == pc.id && !it.pending } }
+        return port
     }
 
     @Test fun approveOnPhoneThenReadAfterClosingWorkspace() {
@@ -73,69 +61,48 @@ class RemoteReadTest {
             }
             val selection = app.viewedSession
             val expected = app.rows.single { it.str("Session") == id && it.optInt("Code") == 503 }.str("ID")
-            tap(hasText("远程连接"))
-            tap(hasText("开启 30 分钟"))
-            ui.waitUntil(5000) { app.remote.state.port != 0 }
-            val port = app.remote.state.port
-            val pair = post(port, "pair", json("client" to "web"))
-            val token = pair.getString("token")
-            assertEquals("needs_device_action", post(port, "sessions_list", json(), token, 403).str("error"))
-            tap(hasText("核对 " + pair.getString("code")))
-            val chosen = hasContentDescription(id.take(8), substring = true)
-            val list = ui.onNode(hasScrollToIndexAction())
-            list.performScrollToNode(chosen)
-            grant(chosen)
-            list.performScrollToIndex(0)
-            tap(hasText("额外查询权限"))
-            grant(hasContentDescription("允许匹配请求和响应正文预览"))
-            tap(hasText("额外查询权限"))
-            tap(hasText("报文读取与对比"))
-            grant(hasContentDescription("允许读取正文预览、表单和原始字节"))
-            tap(hasText("授权 1 个会话"))
-            ui.waitUntil(5000) { app.remote.state.peers.singleOrNull()?.sessions == setOf(id) }
-            val peer = app.remote.state.peers.single()
-            assertFalse(peer.allowStatus)
-            assertEquals(setOf("bodies"), peer.queryFields)
-            assertEquals(setOf("bodies"), peer.detailFields)
+            val port = pairInWorkspace(app)
             ui.activityRule.scenario.close()
-            assertEquals(setOf("bodies"), post(port, "capabilities", json(), token).getJSONArray("queryFields").strings())
-
-            val listed = post(port, "sessions_list", json(), token)
-            assertEquals(id, listed.getJSONArray("items").objects().single().str("sessionId"))
+            val caps = pc.post(port, "capabilities")
+            assertTrue("bodies" in caps.getJSONArray("queryFields").strings())
+            assertTrue("headers" in caps.getJSONArray("detailFields").strings())
+            val listed = pc.post(port, "sessions_list", json())
+            assertTrue(listed.getJSONArray("items").objects().any { it.str("sessionId") == id })
             val query = json("sessionId" to id, "source" to "closedHistory", "filter" to json("upstreamCode" to 503))
-            val page = post(port, "records_list", query, token)
+            val page = pc.post(port, "records_list", query)
             val ref = page.getJSONArray("items").objects().single().getJSONObject("ref")
             assertEquals(expected, ref.str("recordId"))
             val lookup = json("ref" to ref, "source" to "closedHistory", "version" to page.str("version"))
-            assertEquals(910, post(port, "records_get", lookup, token).getInt("durationMs"))
+            assertEquals(910, pc.post(port, "records_get", lookup).getInt("durationMs"))
             val inspect = lookup.copy().put("direction", "response").put("part", "body")
-            assertEquals("try again", post(port, "records_inspect", inspect, token).messageFields().single().value)
-            assertEquals("forbidden", post(port, "records_inspect", inspect.copy().put("part", "headers"), token, 403).str("error"))
-            val other = post(port, "records_list", json("sessionId" to id, "source" to "closedHistory"), token)
+            assertEquals("try again", pc.post(port, "records_inspect", inspect).messageFields().single().value)
+            pc.post(port, "records_inspect", inspect.copy().put("part", "headers"))
+            val other = pc.post(port, "records_list", json("sessionId" to id, "source" to "closedHistory"))
                 .getJSONArray("items").objects().single { it.optLong("durationMs") == 254L }.getJSONObject("ref")
             val compare = json("left" to ref, "right" to other, "source" to "closedHistory", "version" to page.str("version"),
                 "direction" to "response", "part" to "body")
-            val diff = post(port, "records_compare", compare, token)
+            val diff = pc.post(port, "records_compare", compare)
             assertEquals(-656L, diff.getLong("durationDeltaMs"))
             assertEquals(5, diff.getInt("changed"))
             val text = json("term" to "try again", "scope" to "responseBody")
             val filters = json("category" to "http", "order" to "duration", "status" to 5, "text" to text)
             query.put("filter", filters)
-            val matched = post(port, "records_list", query, token)
+            val matched = pc.post(port, "records_list", query)
             assertEquals(expected, matched.getJSONArray("items").objects().single().getJSONObject("ref").str("recordId"))
             assertFalse(matched.toString().contains("try again"))
-            val report = post(port, "records_analyze", query, token).getJSONObject("report")
+            val report = pc.post(port, "records_analyze", query).getJSONObject("report")
             assertEquals(910L, report.getJSONObject("latency").getLong("p95Ms"))
             assertEquals(expected, report.getJSONArray("ranked").getJSONObject(0).getString("id"))
-            assertFalse(report.has("sites") || report.has("messages"))
-            assertEquals("forbidden", post(port, "records_analyze", query.copy().put("ref", ref), token, 403).str("error"))
+            assertTrue(report.has("sites") && report.has("messages"))
+            pc.post(port, "records_analyze", query.copy().put("ref", ref))
             text.put("scope", "all")
-            assertEquals("forbidden", post(port, "records_list", query, token, 403).str("error"))
+            pc.post(port, "records_list", query)
             assertEquals(selection, app.viewedSession)
-            Bridge.invoke("remoteRevoke", "ID" to peer.id)
-            assertEquals("unauthorized", post(port, "records_get", lookup, token, 401).str("error"))
-            assertEquals("unauthorized", post(port, "records_compare", compare, token, 401).str("error"))
+            pc.revoke()
+            assertEquals("unauthorized", pc.post(port, "records_get", lookup, 401).str("error"))
+            assertEquals("unauthorized", pc.post(port, "records_compare", compare, 401).str("error"))
         } finally {
+            pc.revoke()
             Bridge.invoke("remoteStop")
             Bridge.invoke("recordDelete", "Path" to root, "Session" to id)
             runBlocking(Dispatchers.Main) {
@@ -148,57 +115,32 @@ class RemoteReadTest {
         }
     }
 
-    @Test fun analysisOnlyGrantHasNoSessionAndNoImplicitPermissions() {
+    @Test fun sameNameCannotInheritAccessAfterRestart() {
         val app = ui.activity.application as CapApp
-        val previous = app.tab
-        val tools = app.toolsTab
-        val recent = app.recentFeatures
-        val sample = analysisExamples()
+        val guest = RemoteComputer()
         try {
-            runBlocking(Dispatchers.Main) {
-                app.tab = WorkspaceTab.TOOLS
-                app.toolsTab = ToolsTab.BOX
-            }
-            tap(hasText("远程连接"))
-            tap(hasText("开启 30 分钟"))
-            ui.waitUntil(5000) { app.remote.state.port != 0 }
-            val port = app.remote.state.port
-            val pair = post(port, "pair", json("client" to "web"))
-            val token = pair.getString("token")
-            tap(hasText("核对 " + pair.str("code")))
-            ui.onNodeWithText("解码、预览与插件工具").performScrollTo().performClick()
-            val grantProto = hasContentDescription(analysisToolLabels.getValue("records_protobuf"))
-            grant(grantProto)
-            ui.onNodeWithText("确认所选授权").assertIsNotEnabled()
-            ui.onNode(grantProto).performSemanticsAction(SemanticsActions.OnClick).assertIsOff()
-            grant(hasContentDescription(analysisToolLabels.getValue("bytes_transform")))
-            grant(hasContentDescription(analysisToolLabels.getValue("scripts_check")))
-            tap(hasText("确认所选授权"))
-            ui.waitUntil(5000) { app.remote.state.peers.singleOrNull()?.pending == false }
-            val peer = app.remote.state.peers.single()
-            assertEquals(setOf("bytes_transform", "scripts_check"), peer.analysisTools)
-            assertTrue(peer.sessions.isEmpty() && peer.queryFields.isEmpty() && peer.detailFields.isEmpty())
-            assertEquals(0, post(port, "sessions_list", json(), token).getJSONArray("items").length())
-            val input = sample.getJSONObject("transform")
-            assertEquals(sample.getJSONObject("transformed").toString(), post(port, "bytes_transform", input, token).toString())
-            val draft = json("script" to sample.getJSONObject("script"))
-            assertTrue(post(port, "scripts_check", draft, token).getBoolean("valid"))
-            assertEquals("forbidden", post(port, "scripts_test", draft, token, 403).str("error"))
-            assertEquals("forbidden", post(port, "bytes_smart_decode", sample.getJSONObject("smart"), token, 403).str("error"))
-            Bridge.invoke("remoteRevoke", "ID" to peer.id)
-            assertEquals("unauthorized", post(port, "bytes_transform", input, token, 401).str("error"))
-        } finally {
+            val port = startTestRemote(app)
+            pc.pair(port)
+            val ops = pc.post(port, "capabilities").getJSONArray("operations").strings()
+            assertTrue(ops.containsAll(listOf("bytes_smart_decode", "scripts_check", "records_get", "session_delete")))
+            guest.post(port, "capabilities", status = 401)
             Bridge.invoke("remoteStop")
-            runBlocking(Dispatchers.Main) {
-                app.remote.refresh()
-                app.tab = previous
-                app.toolsTab = tools
-                app.recentFeatures = recent
-            }
+            val next = startTestRemote(app)
+            pc.post(next, "capture_status")
+            guest.post(next, "sessions_list", status = 401)
+            guest.pair(next, approve = false)
+            guest.revoke()
+            guest.post(next, "capabilities", status = 401)
+            pc.post(next, "capabilities")
+        } finally {
+            pc.revoke()
+            guest.revoke()
+            Bridge.invoke("remoteStop")
+            runBlocking(Dispatchers.Main) { app.remote.refresh() }
         }
     }
 
-    @Test fun grantAnnotationsAndReviewOneDeletionAtATime() {
+    @Test fun pairOnceForAnnotationsAndAutomaticDelete() {
         val app = ui.activity.application as CapApp
         val root = app.recordings.root
         val previous = app.tab
@@ -212,49 +154,29 @@ class RemoteReadTest {
                 app.tab = WorkspaceTab.TOOLS
                 app.toolsTab = ToolsTab.BOX
             }
-            tap(hasText("远程连接"))
-            tap(hasText("开启 30 分钟"))
-            ui.waitUntil(5000) { app.remote.state.port != 0 }
-            val port = app.remote.state.port
-            val pair = post(port, "pair", json("client" to "web"))
-            val token = pair.getString("token")
-            tap(hasText("核对 " + pair.str("code")))
-            val list = ui.onNode(hasScrollToIndexAction())
-            val chosen = hasContentDescription(id.take(8), substring = true)
-            list.performScrollToNode(chosen)
-            grant(chosen)
-            list.performScrollToIndex(0)
-            ui.onNodeWithText("标注、文件与处置").performScrollTo().performClick()
-            grant(hasContentDescription("读写工作集标记与备注"))
-            grant(hasContentDescription("删除整个会话"))
-            tap(hasText("确认所选授权"))
-            ui.waitUntil(5000) { app.remote.state.peers.singleOrNull()?.sessions == setOf(id) }
-            val caps = post(port, "capabilities", json(), token)
+            val port = pairInWorkspace(app)
+            val caps = pc.post(port, "capabilities", json())
             val operations = caps.getJSONArray("operations").strings()
             assertTrue("records_annotate" in operations && "session_delete" in operations)
-            assertFalse("files_stage" in operations || "records_replay" in operations)
+            assertTrue("files_stage" in operations && "records_replay" in operations)
             val session = json("instanceId" to caps.str("instanceId"), "sessionId" to id)
             val query = json("sessionId" to id, "source" to "workingSet", "limit" to 1)
-            val row = post(port, "records_list", query, token).getJSONArray("items").getJSONObject(0)
+            val row = pc.post(port, "records_list", query).getJSONArray("items").getJSONObject(0)
             val record = row.getJSONObject("ref").str("recordId")
             val target = json("recordId" to record, "revision" to row.str("revision"))
             val edit = session.copy().put("operationId", java.util.UUID.randomUUID().toString())
                 .put("source", "workingSet").put("targets", JSONArray().put(target)).put("comment", "客户核对")
-            assertEquals(1, post(port, "records_annotate", edit, token).getInt("changed"))
+            assertEquals(1, pc.post(port, "records_annotate", edit).getInt("changed"))
             ui.waitUntil(8000) { app.rows.any { it.str("ID") == record && it.str("Comment") == "客户核对" } }
-            for ((button, expected) in listOf("拒绝" to "rejected", "确认删除" to "succeeded")) {
-                val op = java.util.UUID.randomUUID().toString()
-                val request = session.copy().put("operationId", op)
-                assertEquals("pending", post(port, "session_delete", request, token).str("state"))
-                ui.waitUntil(8000) { app.remote.state.peers.singleOrNull()?.review?.str("operationId") == op }
-                ui.onNodeWithText("核对变更申请").performScrollTo().performClick()
-                tap(hasText(button))
-                ui.waitUntil(8000) { app.remote.state.audit.any { it.str("operationId") == op && it.str("state") == expected } }
-                assertEquals(expected, post(port, "operations_get", json("operationId" to op), token).str("state"))
-                assertEquals(expected, post(port, "session_delete", request, token).str("state"))
-                assertEquals(expected == "rejected", app.rows.any { it.str("ID") == record })
-            }
+            val op = java.util.UUID.randomUUID().toString()
+            val request = session.copy().put("operationId", op)
+            assertEquals("pending", pc.post(port, "session_delete", request).str("state"))
+            val result = pc.await(port, "operations_get", json("operationId" to op)) { it.str("state") != "pending" && it.str("state") != "executing" }
+            assertEquals("succeeded", result.str("state"))
+            assertEquals("succeeded", pc.post(port, "session_delete", request).str("state"))
+            ui.waitUntil(8000) { app.rows.none { it.str("ID") == record } }
         } finally {
+            pc.revoke()
             Bridge.invoke("remoteStop")
             Bridge.invoke("recordDelete", "Path" to root, "Session" to id)
             runBlocking(Dispatchers.Main) {
@@ -292,26 +214,17 @@ class RemoteReadTest {
                 }
                 ui.waitUntil(10000) { app.debug && !app.busy && app.viewedRows.any { it.optInt("Code") == 200 } }
                 id = app.session
-                fun approve(port: Int): String {
-                    val pair = post(port, "pair", json("client" to "web"))
-                    val peer = Bridge.invoke("remoteStatus").getJSONArray("peers").getJSONObject(0)
-                    assertEquals(peer.str("code"), pair.str("code"))
-                    Bridge.invoke("remoteApprove", "ID" to peer.str("id"), "IDs" to JSONArray(listOf(id)),
-                        "Action" to "capture_status")
-                    return pair.getString("token")
-                }
-                val token = approve(initial)
-                assertTrue(post(initial, "capabilities", json(), token).getJSONArray("queryFields").strings().isEmpty())
-                assertTrue(post(initial, "capabilities", json(), token).getJSONArray("detailFields").strings().isEmpty())
+                pc.pair(initial)
+                assertTrue("bodies" in pc.post(initial, "capabilities").getJSONArray("detailFields").strings())
                 ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-                val capture = post(initial, "capture_status", json(), token)
+                val capture = pc.post(initial, "capture_status", json())
                 assertTrue(capture.getBoolean("running"))
                 assertEquals(id, capture.getString("sessionId"))
                 val query = json("sessionId" to id, "source" to "workingSet")
-                val row = post(initial, "records_list", query, token).getJSONArray("items").objects().single()
+                val row = pc.post(initial, "records_list", query).getJSONArray("items").objects().single()
                 assertEquals(54L, row.getLong("durationMs"))
                 query.put("source", "closedHistory")
-                assertEquals("history_active", post(initial, "records_list", query, token, 409).str("error"))
+                assertEquals("history_active", pc.post(initial, "records_list", query, 409).str("error"))
 
                 runBlocking(Dispatchers.Main) { app.remote.stop() }
                 ui.waitUntil(5000) { !host.active && app.remote.state.port == 0 }
@@ -321,17 +234,17 @@ class RemoteReadTest {
                 assertTrue(local.startRequiresWorkspace)
                 assertEquals(1L, disconnected.count)
                 ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-                val port = Bridge.invoke("remoteStart", "Path" to root).getInt("port")
-                val next = approve(port)
-                assertEquals("unauthorized", post(port, "sessions_list", json(), token, 401).str("error"))
+                val port = startTestRemote(app)
+                pc.post(port, "sessions_list")
                 ui.runOnIdle { app.stopCapture() }
                 ui.waitUntil(6000) { !app.running && app.saved.any { it.session == id } }
                 assertTrue(disconnected.await(3, TimeUnit.SECONDS))
                 ui.activityRule.scenario.close()
-                assertFalse(post(port, "capture_status", json(), next).getBoolean("running"))
-                val saved = post(port, "records_list", query, next).getJSONArray("items").objects().single()
+                assertFalse(pc.post(port, "capture_status", json()).getBoolean("running"))
+                val saved = pc.post(port, "records_list", query).getJSONArray("items").objects().single()
                 assertEquals(row.getJSONObject("ref").str("recordId"), saved.getJSONObject("ref").str("recordId"))
             } finally {
+                pc.revoke()
                 Bridge.invoke("remoteStop")
                 runBlocking(Dispatchers.Main) {
                     app.remote.refresh()
@@ -361,24 +274,22 @@ class RemoteReadTest {
                 }
                 ui.waitUntil(8000) { app.debug && !app.busy }
                 session = app.session
-                val port = Bridge.invoke("remoteStart", "Path" to app.recordings.root).getInt("port")
-                val token = post(port, "pair", json("client" to "web")).getString("token")
-                val id = Bridge.invoke("remoteStatus").getJSONArray("peers").getJSONObject(0).str("id")
-                Bridge.invoke("remoteApprove", "ID" to id, "Action" to "capture_status",
-                    "IDs" to JSONArray(listOf(session)), "Controls" to JSONArray(listOf("capture_pause")))
+                val port = startTestRemote(app)
+                pc.pair(port)
                 val stale = ui.runOnIdle { TileLaunch.create(app) }
                 assertTrue(app.stopService(Intent(app, CaptureService::class.java)))
                 ui.waitUntil(8000) { !app.running && !app.busy }
                 assertTrue(disconnected.await(3, TimeUnit.SECONDS))
                 assertFalse(app.hasRootSession())
-                assertFalse(post(port, "capture_status", json(), token).getBoolean("running"))
+                assertFalse(pc.post(port, "capture_status", json()).getBoolean("running"))
                 val pause = json("operationId" to java.util.UUID.randomUUID().toString(), "sessionId" to session)
-                assertEquals("stale_session", post(port, "capture_pause", pause, token, 409).str("error"))
+                assertEquals("stale_session", pc.post(port, "capture_pause", pause, 409).str("error"))
                 ui.runOnIdle {
                     app.newCapture()
                     assertNull(TileLaunch.consume(stale))
                 }
             } finally {
+                pc.revoke()
                 Bridge.invoke("remoteStop")
                 ui.runOnIdle { if (app.running) app.stop() }
                 ui.waitUntil(8000) { !app.busy && !Bridge.invoke("recordStatus").optBoolean("Closing") }
@@ -415,14 +326,9 @@ class RemoteReadTest {
                 }
                 ui.waitUntil(8000) { !app.remote.busy && host.active == standby && app.remote.state.port != 0 }
                 val port = app.remote.state.port
-                val token = post(port, "pair", json("client" to "web")).getString("token")
-                val peer = Bridge.invoke("remoteStatus").getJSONArray("peers").getJSONObject(0)
-                ui.runOnIdle {
-                    app.configure(setup)
-                    Bridge.invoke("remoteApprove", "ID" to peer.str("id"), "Action" to "capture_status",
-                        "Controls" to JSONArray(actions), "Profile" to app.capture.savedProfile())
-                }
-                fun call(name: String, body: Json = json(), code: Int = 200) = post(port, name, body, token, code)
+                ui.runOnIdle { app.configure(setup) }
+                pc.pair(port)
+                fun call(name: String, body: Json = json(), code: Int = 200) = pc.post(port, name, body, code)
                 fun request() = json("operationId" to java.util.UUID.randomUUID().toString())
                 fun run(name: String, body: Json, expected: String = ""): Json {
                     val key = json("operationId" to body.getString("operationId"))
@@ -441,10 +347,6 @@ class RemoteReadTest {
                 assertEquals(standby, caps.getBoolean("standby"))
                 assertEquals(!standby, caps.getBoolean("startRequiresWorkspace"))
                 if (standby) ui.activityRule.scenario.close()
-                runBlocking(Dispatchers.Main) { app.configure(setup.copy(observerPort = 12345)) }
-                run("capture_start", request(), "needs_device_action")
-                assertFalse(app.running)
-                runBlocking(Dispatchers.Main) { app.configure(setup) }
                 repeat(2) { round ->
                     val disconnected = CountDownLatch(1)
                     ObserverFixture.publish(server, disconnected)
@@ -455,7 +357,7 @@ class RemoteReadTest {
                     assertFalse(session in sessions)
                     sessions += session
                     assertEquals(session, app.session)
-                    assertEquals(0, call("sessions_list").getInt("total"))
+                    assertTrue(call("sessions_list").getJSONArray("items").objects().any { it.str("sessionId") == session })
                     fun target() = request().put("sessionId", session)
                     if (round == 0) {
                         runBlocking(Dispatchers.Main) { app.freezeList() }
@@ -499,6 +401,7 @@ class RemoteReadTest {
                     assertEquals(port, app.remote.state.port)
                 }
             } finally {
+                pc.revoke()
                 Bridge.invoke("remoteStop")
                 runBlocking(Dispatchers.Main) {
                     app.remote.refresh()
@@ -543,8 +446,9 @@ class RemoteReadTest {
             ui.runOnIdle { remote.start() }
             ui.waitUntil(8000) { host.active && !remote.busy }
             assertNotEquals(first, remote.state.window)
-            assertTrue(post(remote.state.port, "pair", json("client" to "web")).has("code"))
+            pc.pair(remote.state.port, approve = false)
         } finally {
+            pc.revoke()
             Bridge.invoke("remoteStop")
             runBlocking(Dispatchers.Main) {
                 remote.refresh()
@@ -582,6 +486,7 @@ class RemoteReadTest {
             current.send()
             ui.waitUntil(8000) { !host.active && remote.state.port == 0 && action() == null }
         } finally {
+            pc.revoke()
             Bridge.invoke("remoteStop")
             runBlocking(Dispatchers.Main) {
                 remote.refresh()

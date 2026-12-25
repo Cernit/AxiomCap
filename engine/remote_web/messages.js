@@ -9,14 +9,14 @@ const messageViews = (() => {
     json: "JSON 字段", text: "文本", bytes: "原始字节", missing: "内容不可用"};
   const types = {header: "头", trailer: "尾部", cookie: "Cookie", setCookie: "Set-Cookie",
     string: "字符串", number: "数字", object: "空对象", array: "空数组", boolean: "布尔值", null: "空值"};
-  let grants, canCompare, canInspect, pinned, current, selection, next, shown, loading;
+  let fields, canCompare, canInspect, pinned, current, selection, next, shown, loading;
 
   function configure(caps) {
-    grants = caps.detailFields ?? [];
-    canInspect = caps.operations.includes("records_inspect") && grants.length > 0;
+    fields = caps.detailFields ?? [];
+    canInspect = caps.operations.includes("records_inspect") && fields.length > 0;
     canCompare = caps.operations.includes("records_compare");
-    text("messageGrants", canInspect ? "允许读取 " + grants.map(key => labels[key]).filter(Boolean).join("、") :
-      "可对比摘要。如需原文，请在手机配对时勾选「报文读取与对比」。");
+    text("messageGrants", canInspect ? "可查看 " + fields.map(key => labels[key]).filter(Boolean).join("、") :
+      "可对比摘要。");
   }
 
   function resetRows() {
@@ -73,10 +73,10 @@ const messageViews = (() => {
     const response = $("direction").value === "response";
     const parts = [];
     if (selection.right) parts.push("summary");
-    if (!response && grants.includes("url")) parts.push("query");
-    if (!response && grants.includes("bodies")) parts.push("form");
-    if (grants.includes("headers")) parts.push("headers");
-    if (grants.includes("bodies")) parts.push("body", "bytes");
+    if (!response && fields.includes("url")) parts.push("query");
+    if (!response && fields.includes("bodies")) parts.push("form");
+    if (fields.includes("headers")) parts.push("headers");
+    if (fields.includes("bodies")) parts.push("body", "bytes");
     $("part").replaceChildren();
     for (const part of parts) {
       const title = part === "body" ? "正文" : kinds[part];
@@ -98,7 +98,7 @@ const messageViews = (() => {
       " · " + page.sessionId.slice(0, 8) + " · 版本 " + page.version.slice(0, 8));
     $("swap").hidden = $("rightVersion").hidden = $("onlyLabel").hidden = !compare;
     text("versionLabel", compare ? "A 版本" : "报文版本");
-    const requestOnly = !compare && !grants.includes("headers") && !grants.includes("bodies");
+    const requestOnly = !compare && !fields.includes("headers") && !fields.includes("bodies");
     const same = right?.recordId === left.recordId;
     // A local delivery without an upstream response resolves to Delivered
     // on both sides. Prefer the two request versions in that case.

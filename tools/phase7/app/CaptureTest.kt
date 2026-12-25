@@ -23,13 +23,12 @@ class CaptureTest {
     private val args = InstrumentationRegistry.getArguments()
     private val run = args.getString("run")!!
     private val mode = args.getString("mode")!!
-    private val history = args.getString("history").orEmpty()
     private val remote = app.remote
     private val battery = app.getSystemService(BatteryManager::class.java)
     private val power = app.getSystemService(PowerManager::class.java)
     private val keyguard = app.getSystemService(KeyguardManager::class.java)
     private val directory = File(app.cacheDir, run)
-    private val events = JSONArray()
+    private var computer: String? = null
 
     private fun sample(): Json {
         val status = Bridge.invoke("recordStatus")
@@ -85,41 +84,18 @@ class CaptureTest {
         withContext(Dispatchers.Main) { activity.finish() }
         until { activity.isDestroyed }
         val s = remote.state
-        directory.publish("ready", json("port" to s.port, "lan" to s.lan, "pin" to s.pin, "session" to app.session))
+        directory.publish("ready", json("port" to s.port, "lan" to s.lan, "session" to app.session))
     }
 
-    // The PC writes only the codes it obtained from its own two clients,
-    // over run-as on the isolated APK. Never approve by role alone.
-    private suspend fun approve(role: String, code: String) {
-        require(role in setOf("web", "mcp") && code.matches(Regex("[0-9]{6}")))
+    // Only the isolated test APK accepts this comparison over run-as.
+    private suspend fun approve(code: String) {
+        require(computer == null && code.matches(Regex("[0-9]{6}")))
         withContext(Dispatchers.Main) { remote.refresh() }
-        val peer = remote.state.peers.single { it.pending && it.client == role && it.code == code }
-        val mutations = if (mode == "mutate") setOf("pending_resolve", "records_replay") else emptySet()
-        val details = if (mutations.isEmpty()) emptySet() else setOf("url", "headers", "bodies")
-        val ids = if (mode == "history") setOf(app.session, history) else setOf(app.session)
-        withContext(Dispatchers.Main) { remote.approve(peer, ids, true, emptySet(), details, emptySet(), "", mutations = mutations) }
+        val peer = remote.state.peers.single { it.pending && it.code == code }
+        withContext(Dispatchers.Main) { remote.approve(peer) }
         until { !remote.busy }
         check(remote.issue.isEmpty()) { remote.issue }
-    }
-
-    private suspend fun decide(ids: List<String>) = coroutineScope {
-        check(mode == "mutate")
-        val reviews = Bridge.invoke("remoteStatus").getJSONArray("peers").objects().mapNotNull { peer ->
-            peer.optJSONObject("review")?.let { peer.str("id") to it }
-        }
-        check(reviews.size == ids.size && reviews.map { it.second.str("operationId") }.toSet() == ids.toSet())
-        // Freeze both confirmations before submitting either. A stale second
-        // decision may be rejected here or reported through operations_get.
-        val results = reviews.map { (peer, review) ->
-            check(review.str("sessionId") == app.session)
-            check(review.str("action") == if (ids.size == 2) "pending_resolve" else "records_replay")
-            async(Dispatchers.IO) {
-                val result = Bridge.invoke("mutationDecide", "ID" to peer, "Token" to review.getString("confirmationId"),
-                    "Confirmed" to true)
-                json("op" to review.str("operationId"), "decision" to result.str("state"))
-            }
-        }
-        results.awaitAll().forEach { events.put(it) }
+        computer = peer.id
     }
 
     private suspend fun collect(): JSONArray {
@@ -132,8 +108,7 @@ class CaptureTest {
                 val cmd = input.readText().trim().split(" ")
                 input.delete()
                 when (cmd.first()) {
-                    "approve" -> approve(cmd[1], cmd[2])
-                    "decide" -> decide(cmd.drop(1))
+                    "approve" -> approve(cmd[1])
                     "begin" -> measuring = true
                     "stop" -> break
                     else -> error("invalid test command")
@@ -184,7 +159,7 @@ class CaptureTest {
         val result = json("samples" to samples, "stop" to stopped, "seal" to sealed, "status" to status,
             "guard" to app.guarding, "dropped" to snapshot.getInt("CaptureDropped"), "rows" to rows,
             "live" to JSONArray(live.map { json("record" to it.str("ID"), "path" to it.str("Path")) }),
-            "decisions" to events, "audit" to Bridge.invoke("remoteStatus").optJSONArray("audit"))
+            "audit" to Bridge.invoke("remoteStatus").optJSONArray("audit"))
         directory.publish("result", result)
     }
 
@@ -197,6 +172,7 @@ class CaptureTest {
             val samples = withTimeout(28 * 60_000L) { collect() }
             finish(samples)
         } finally {
+            computer?.let { Bridge.invoke("remoteRevoke", "ID" to it) }
             withContext(Dispatchers.Main) {
                 remote.stop()
                 if (app.running) app.capture.stop(confirmed = true)

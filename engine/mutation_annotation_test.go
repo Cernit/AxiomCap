@@ -10,11 +10,6 @@ import (
 	"testing"
 )
 
-func (d *remoteTest) allowWrites(peer testPeer, ids []string, actions ...string) {
-	d.t.Helper()
-	d.host(command{Op: "remoteApprove", ID: peer.id, IDs: ids, Mutations: actions})
-}
-
 func (d *remoteTest) targets(peer testPeer, session string) annotationRequest {
 	d.t.Helper()
 	var page recordsPage
@@ -30,22 +25,18 @@ func TestAnnotationGrantsVersionsAtomicityAndRecovery(t *testing.T) {
 	d := startRemoteTest(t)
 	id, other := importShop(t, d.e, d.root), importShop(t, d.e, d.root)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.allowWrites(web, []string{id}, "records_annotate")
-	d.allowWrites(ai, []string{id})
 	var caps remoteCapabilities
 	d.post(web, "capabilities", "{}", 200, &caps)
-	if !slices.Contains(caps.Operations, "records_annotate") || !slices.Contains(caps.Operations, "operations_get") || slices.Contains(caps.Operations, "capture_status") {
+	if !slices.Contains(caps.Operations, "records_annotate") || !slices.Contains(caps.Operations, "operations_get") || !slices.Contains(caps.Operations, "capture_status") {
 		t.Fatal(caps)
 	}
 	all := d.targets(web, id)
-	if len(all.Targets) != 6 || all.Targets[0].Revision == "" || d.targets(ai, id).Targets[0].Revision != "" {
+	if len(all.Targets) != 6 || all.Targets[0].Revision == "" || d.targets(ai, id).Targets[0].Revision == "" {
 		t.Fatal("missing or leaked edit version")
 	}
 	one := all
 	one.ID, one.Targets, one.Comment = uid(), one.Targets[1:2], new("  仅限本次 🧪  ")
 	all.Highlight = new("green")
-	d.post(ai, "records_annotate", one, 403, nil)
-	d.post(ai, "operations_get", map[string]string{"operationId": one.ID}, 403, nil)
 	var result mutationResult
 	d.post(web, "records_annotate", one, 200, &result)
 	if result.State != "succeeded" || *result.Changed != 1 {
@@ -76,8 +67,9 @@ func TestAnnotationGrantsVersionsAtomicityAndRecovery(t *testing.T) {
 	if detail.Annotation == nil || detail.Annotation.Highlight != "green" || detail.Annotation.Comment != "仅限本次 🧪" {
 		t.Fatal(detail)
 	}
+	d.post(ai, "operations_get", map[string]string{"operationId": one.ID}, 404, nil)
 	raw := d.post(ai, "records_get", q, 200, nil)
-	if strings.Contains(raw, "annotation") || strings.Contains(raw, "仅限") || strings.Contains(raw, "revision") {
+	if !strings.Contains(raw, "annotation") || !strings.Contains(raw, "仅限") || !strings.Contains(raw, "revision") {
 		t.Fatal(raw)
 	}
 	if err := d.e.waitChanges(id); err != nil {
@@ -123,7 +115,7 @@ func TestAnnotationGrantsVersionsAtomicityAndRecovery(t *testing.T) {
 	d.post(web, "operations_get", map[string]string{"operationId": one.ID}, 401, nil)
 	d.host(command{Op: "remoteStop"})
 	offline := d.host(command{Op: "remoteStatus"})
-	if offline.Port != 0 || len(offline.Peers) != 0 || len(offline.Audit) == 0 || offline.Audit[len(offline.Audit)-1].ID != fresh.ID {
+	if offline.Port != 0 || len(offline.Peers) != 1 || offline.Peers[0].ID != ai.id || len(offline.Audit) == 0 || offline.Audit[len(offline.Audit)-1].ID != fresh.ID {
 		t.Fatal("phone could not inspect the outcome with the listener off")
 	}
 }
@@ -132,14 +124,12 @@ func TestConcurrentAnnotationAndGrantIsolation(t *testing.T) {
 	d := startRemoteTest(t)
 	session := importShop(t, d.e, d.root)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.allowWrites(web, []string{session}, "records_annotate")
-	d.allowWrites(ai, []string{session}, "records_annotate")
 	q := d.targets(web, session)
 	q.Highlight = new("purple")
 	d.post(ai, "records_annotate", q, 409, nil)
 	// A different arrival must not invalidate the selected rows.
 	d.e.mu.Lock()
-	p := d.e.remote.current.peers["web"]
+	p := d.e.remote.current.peers[web.key]
 	d.e.putLocked(d.e.record(flow{}, session))
 	d.e.mu.Unlock()
 	var wg sync.WaitGroup
@@ -166,7 +156,6 @@ func TestAnnotationWriteFailureReportedOnce(t *testing.T) {
 	d := startRemoteTest(t)
 	session := importShop(t, d.e, d.root)
 	p := d.pair("web")
-	d.allowWrites(p, []string{session}, "records_annotate")
 	q := d.targets(p, session)
 	q.Highlight = new("purple")
 	if err := os.Remove(filepath.Join(d.root, session, "traffic")); err != nil {
@@ -191,18 +180,6 @@ func TestMutationInputsAndFullWorkingSet(t *testing.T) {
 		d.e.put(d.e.record(flow{}, session))
 	}
 	web := d.pair("web")
-	for _, grant := range []command{
-		{Mutations: []string{"session_export"}, DetailFields: []string{"url"}},
-		{Mutations: []string{"records_replay"}, DetailFields: []string{"headers", "url"}},
-		{Mutations: []string{"schema_import"}},
-		{Mutations: []string{"session_delete", "session_delete"}},
-	} {
-		grant.ID, grant.IDs, grant.Op = web.id, []string{session}, "remoteApprove"
-		if _, err := d.e.remoteCommand(grant); err != errReadInvalid {
-			t.Fatalf("accepted incomplete grant: %v", grant.Mutations)
-		}
-	}
-	d.allowWrites(web, []string{session}, "records_annotate")
 	request := annotationRequest{ID: uid(), Instance: d.e.reads.instance, Session: session, Source: workingSet, Highlight: new("green")}
 	for query := (recordsQuery{SessionID: session, Source: workingSet}); ; {
 		var page recordsPage

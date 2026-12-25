@@ -67,14 +67,14 @@ type extensionPage struct {
 // Consume each cursor once. A concurrent replay cannot mutate a scan or
 // splice two versions. No file, VM, compiled expression or body is parked.
 type extensionScan struct {
-	token, key, grant string
-	expires           time.Time
-	timer             *time.Timer
-	coverage          recordCoverage
-	offset            int
-	feed              *messageFeed
-	checks            *checkReport
-	tags              *tagReport
+	token, key, clientID string
+	expires              time.Time
+	timer                *time.Timer
+	coverage             recordCoverage
+	offset               int
+	feed                 *messageFeed
+	checks               *checkReport
+	tags                 *tagReport
 }
 
 func (s *readState) takeExtension(token, key string) (*extensionScan, error) {
@@ -124,9 +124,6 @@ type extensionPlan struct {
 }
 
 func (c readClient) readMessages(ctx context.Context, q streamQuery) (extensionPage, error) {
-	if !c.canRead("messages") {
-		return extensionPage{}, errReadForbidden
-	}
 	feed, err := newMessageFeed(messageQuery{Protocol: q.Protocol, Direction: q.Direction, Kind: q.Kind,
 		Search: searchOptions{Term: q.Term, Regex: q.Regex, CaseSensitive: q.CaseSensitive}})
 	if err != nil || q.Term == "" && (q.Regex || q.CaseSensitive) {
@@ -138,16 +135,10 @@ func (c readClient) readMessages(ctx context.Context, q streamQuery) (extensionP
 }
 
 func (c readClient) readChecks(ctx context.Context, q extensionQuery) (extensionPage, error) {
-	if !c.canRead("checks") {
-		return extensionPage{}, errReadForbidden
-	}
 	return c.extensions(ctx, q, "", extensionPlan{kind: "checks"})
 }
 
 func (c readClient) readTags(ctx context.Context, q tagsQuery) (extensionPage, error) {
-	if !c.canRead("tags") {
-		return extensionPage{}, errReadForbidden
-	}
 	p := extensionPlan{kind: "tags", plugins: c.e.plugins.tagPlan(), negative: q.Negative}
 	if q.Tags != nil {
 		for _, k := range q.Tags.Keys {
@@ -213,8 +204,8 @@ func (c readClient) extensions(ctx context.Context, q extensionQuery, options st
 	if q.Version != coverage.Version {
 		return extensionPage{}, errReadRevision
 	}
-	key := readDigest(p.kind, options, c.pageKey(q.recordsQuery, q.Version), c.queryFields, c.detailFields)
-	scan := &extensionScan{key: key, grant: c.grant, coverage: coverage}
+	key := readDigest(p.kind, options, c.pageKey(q.recordsQuery, q.Version))
+	scan := &extensionScan{key: key, clientID: c.clientID, coverage: coverage}
 	if q.Cursor != "" {
 		scan, err = s.takeExtension(q.Cursor, key)
 		if err != nil {

@@ -43,7 +43,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
                         }
                     }
                 }
-                if (app.remote.state.port != 0) RemoteIndicator(nav)
+                if (app.remote.state.port != 0 || app.remote.reconnecting) RemoteIndicator(nav)
                 if (app.pending.isNotEmpty() &&
                     (app.tab != WorkspaceTab.RULES || app.ruleTab != RuleTab.BREAKPOINTS)
                 ) PendingLink(app)

@@ -44,7 +44,7 @@ internal fun StandbySettings(app: CapApp) {
         else -> "未生效"
     }
     Section("远程待命", status)
-    Setting("待命保活", subtitle = "远程开启时显示通知。退出工作区后，已授权客户端可尝试开始抓包。", trailing = {
+    Setting("待命保活", subtitle = "远程开启时显示通知。退出工作区后，已配对电脑可尝试开始抓包。", trailing = {
         Toggle(host.enabled, "待命保活") { on ->
             if (on && Build.VERSION.SDK_INT >= 33 && app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -88,6 +88,6 @@ internal fun StandbySettings(app: CapApp) {
         }
     }) {
         Note("仅为 AxiomCap 添加系统电池优化豁免。此设置可能增加耗电，关闭远程或重启后仍然生效，可在这里手动关闭。", true)
-        Note("不会开启远程连接、延长授权或允许电脑使用 Root。")
+        Note("不会开启远程连接或允许电脑使用 Root。")
     }
 }

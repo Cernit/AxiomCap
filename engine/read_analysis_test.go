@@ -162,7 +162,7 @@ func TestAnalysisContinuationAndCoverage(t *testing.T) {
 				t.Fatal(err)
 			}
 			other := c
-			other.grant = uid()
+			other.clientID = uid()
 			if _, err := other.analyzeRecords(t.Context(), q); err != errReadCursor {
 				t.Fatal(err)
 			}
@@ -191,17 +191,15 @@ func TestAnalysisRemoteGrants(t *testing.T) {
 	id := importShop(t, d.e, d.root)
 	other := importShop(t, d.e, d.root)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{id}, QueryFields: []string{"targets", "messages"}})
-	d.host(command{Op: "remoteApprove", ID: ai.id, IDs: []string{id}})
 	for _, source := range []string{workingSet, closedHistory} {
 		q := analysisQuery{recordsQuery: recordsQuery{SessionID: id, Source: source}}
 		var basic analysisPage
 		raw := d.post(ai, "records_analyze", q, 200, &basic)
-		if basic.Report.Sites != nil || basic.Report.Messages != nil || basic.Report.HTTP != 6 || strings.Contains(raw, "unknownApp") {
+		if basic.Report.Sites == nil || basic.Report.Messages == nil || basic.Report.HTTP != 6 {
 			t.Fatal(raw)
 		}
 		q.Ref = &recordRef{d.e.reads.instance, id, d.e.order[2]}
-		d.post(ai, "records_analyze", q, 403, nil)
+		d.post(ai, "records_analyze", q, 200, nil)
 		var result analysisPage
 		raw = d.post(web, "records_analyze", q, 200, &result)
 		if result.Report.Sites.Origins != 2 || result.Report.Relations.SameRoute.Count != 3 || result.Report.Messages == nil ||
@@ -209,7 +207,7 @@ func TestAnalysisRemoteGrants(t *testing.T) {
 			t.Fatal(raw)
 		}
 		q.Filter.Text = &query.TextQuery{Term: "test", Scope: "responseBody"}
-		d.post(web, "records_analyze", q, 403, nil)
+		d.post(web, "records_analyze", q, 200, nil)
 		q.Filter = recordFilter{}
 		q.Ref.SessionID = other
 		d.post(web, "records_analyze", q, 404, nil)
@@ -250,7 +248,7 @@ func TestAnalysisEvictionAndAbandonedScan(t *testing.T) {
 			t.Fatal(end)
 		}
 	}
-	c.e.reads.dropAnalyses(c.grant)
+	c.e.reads.dropAnalyses(c.clientID)
 	if len(c.e.reads.analyses) != 0 {
 		t.Fatal("abandoned progress")
 	}
@@ -388,7 +386,7 @@ func TestAnalysisConcurrentCursorAndRevision(t *testing.T) {
 	if _, err := c.analyzeRecords(t.Context(), q); err != errReadCursor {
 		t.Fatal("resumed across metadata versions", err)
 	}
-	c.e.reads.dropAnalyses(c.grant)
+	c.e.reads.dropAnalyses(c.clientID)
 }
 
 func TestAnalysisRevokeDiscardsOnlyThatPeer(t *testing.T) {
@@ -404,7 +402,6 @@ func TestAnalysisRevokeDiscardsOnlyThatPeer(t *testing.T) {
 	web, ai := d.pair("web"), d.pair("mcp")
 	q := analysisQuery{recordsQuery: recordsQuery{SessionID: id, Source: closedHistory}}
 	start := func(peer testPeer) string {
-		d.host(command{Op: "remoteApprove", ID: peer.id, IDs: []string{id}})
 		var page analysisPage
 		d.post(peer, "records_analyze", q, 200, &page)
 		if page.Report != nil || page.Next == "" {

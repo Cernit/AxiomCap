@@ -1,13 +1,12 @@
 "use strict";
 
-// This tab owns the editable form. The phone owns the preview and only a
-// matching, locally confirmed request can update its durable preferences.
+// The tab holds drafts. Apply the exact phone preview against its saved revision.
 const workspaceConfig = (() => {
   const modes = {include: "指定应用", exclude: "排除应用", all: "全部应用"};
   const status = {
-    preview: "请核对变更后提交。", pending: "请在手机的远程连接页面核对设置变更。",
-    saving: "手机正在保存…", saved: "手机已保存设置。", rejected: "手机已拒绝申请。",
-    failed: "未保存，请在手机查看失败原因。", expired: "申请已过期，请重新预览。",
+    preview: "请核对变更后提交。", pending: "已提交，等待保存。",
+    saving: "手机正在保存…", saved: "手机已保存设置。",
+    failed: "未保存，请在手机查看失败原因。", expired: "预览已过期，请重新预览。",
     conflict: "设置已变化，请重新读取并核对。"
   };
   const groups = $("appGroups");
@@ -20,7 +19,7 @@ const workspaceConfig = (() => {
   const domain = $("configDomain");
   const fields = $("domainFields");
   const domains = {
-    "": ["下次抓包设置", "当前抓包和日常防护不变，远程启动可能需要重新授权。"],
+    "": ["下次抓包设置", "使用已保存的设置开始下次抓包。"],
     backend: ["采集后端", "下次启动生效。不会申请权限或重新连接。"],
     https: ["HTTPS 解析范围", "仅影响 VPN 或 Root 代理的后续连接。每行一个域名，可使用 *.example.test，排除优先。"],
     rules: ["断点与日常防护规则", "按列表顺序替换持久规则。保存可能立即影响防护或断点，临时拦截不变。"],
@@ -249,7 +248,7 @@ const workspaceConfig = (() => {
     invalidate();
     if (change && (action === "config_preview" || change.state !== "preview")) {
       text("settingsStatus", change.state === "saved" && change.savedRevision !== savedRevision
-        ? "上次申请已保存，之后设置又有更新。"
+        ? "上次变更已保存，之后设置又有更新。"
         : status[change.state] ?? "请在手机核对保存状态。");
       if (action === "config_preview" || waiting) {
         text("settingsPreview", describe(change));
@@ -327,7 +326,7 @@ const workspaceConfig = (() => {
     $("domainLabel").hidden = !allowed.length;
     selectDomain();
     editing = operations.includes("config_preview") && operations.includes("config_apply");
-    text("settingsMode", editing ? "可申请修改" : "只读");
+    text("settingsMode", editing ? "可编辑" : "只读");
     $("previewConfig").hidden = !editing;
     $("settingsPanel").hidden = false;
   }

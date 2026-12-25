@@ -203,7 +203,7 @@ class VerificationTest(unittest.TestCase):
         self.assertEqual([c.args[1]["cursor"] for c in calls[4:]], ["one", "two", "three"])
         self.assertTrue(all(c.args[0] == "records_list" for c in calls))
 
-    def test_replay_requires_independent_approvals_and_one_child(self):
+    def test_replay_shared_receipts_and_archived_approvals(self):
         run = fixture(1)
         result = run["capture"]
         result["status"].update(Count=2, Replays=1)
@@ -212,9 +212,15 @@ class VerificationTest(unittest.TestCase):
         run["received"] *= 2
         page = [{"sessionId": "s", "recordId": i} for i in ("1", "0")]
         success = {"operationId": "a", "action": "pending_resolve", "state": "succeeded", "recordId": "0"}
-        failed = dict(success, operationId="b", state="failed", error="revision_conflict")
         replay = dict(success, operationId="c", action="records_replay", recordId="1", sourceRecordId="0")
-        run.update(mode="mutate", refs=[page, page], outcomes=[success, failed, replay])
+        run.update(mode="mutate", refs=[page, page], outcomes=[success, replay])
+        result["audit"] = [dict(success, peerId="pc"), dict(replay, peerId="pc")]
+        verify(run)
+        result["audit"][0]["peerId"] = "different"
+        with self.assertRaisesRegex(RuntimeError, "phone/client disagreement"):
+            verify(run)
+        failed = dict(success, operationId="b", state="failed", error="revision_conflict")
+        run["outcomes"] = [success, failed, replay]
         result["audit"] = [
             dict(success, client="web"),
             dict(failed, client="mcp"),

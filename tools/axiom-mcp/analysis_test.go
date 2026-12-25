@@ -55,16 +55,16 @@ func TestAnalysisByteLimitsThroughConnectors(t *testing.T) {
 	body, _ := json.Marshal(args)
 	p := pinnedTestPhone(t, func(w http.ResponseWriter, r *http.Request) {
 		input, err := io.ReadAll(r.Body)
-		if err != nil || string(input) != string(body) || r.Header.Get("Authorization") != "Bearer mobile" {
+		if err != nil || string(input) != string(body) || r.Header.Get("Authorization") != "" {
 			t.Error("wrong byte envelope or credential")
 		}
 		io.WriteString(w, result)
 	})
 	var response json.RawMessage
-	if err := p.post(t.Context(), "bytes_smart_decode", "mobile", args, &response); err != nil || string(response) != strings.TrimSpace(result) {
+	if err := p.post(t.Context(), "bytes_smart_decode", args, &response); err != nil || string(response) != strings.TrimSpace(result) {
 		t.Fatal("MCP dropped a bounded result", err, len(response))
 	}
-	b := &browser{host: "127.0.0.1:3456", phone: p, handle: "local", token: "mobile"}
+	b := &browser{host: "127.0.0.1:3456", phone: p, handle: "local"}
 	for _, tc := range []struct {
 		data   string
 		status int

@@ -6,6 +6,7 @@ import contextlib
 import http.client
 import ipaddress
 import json
+import os
 import pathlib
 import re
 import secrets
@@ -116,21 +117,20 @@ class DeviceUnavailable(RuntimeError):
 
 
 class Web:
-    def __init__(self, port):
+    def __init__(self, port, handle):
         self.port = port
-        self.token = ""
+        self.handle = handle
 
     def call(self, op, data=None, disconnect=False, expected=200):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
         headers = {"Origin": f"http://127.0.0.1:{self.port}", "Content-Type": "application/json"}
-        if self.token:
-            headers["Authorization"] = "Bearer " + self.token
+        headers["Authorization"] = "Bearer " + self.handle
         try:
             conn.request("POST", "/v1/" + op, json.dumps(data or {}).encode(), headers)
             if disconnect:
                 # Closing the ADB tunnel while the request is still buffered
                 # can discard it. Confirm delivery from the response headers,
-                # then disconnect before reading the body or approving on-device.
+                # then disconnect before reading the body.
                 reply = conn.getresponse()
                 reply.close()
                 require(reply.status == 200, (op, reply.status))
@@ -140,8 +140,6 @@ class Web:
             if response.status == 502 and body.get("error") == "device_unavailable":
                 raise DeviceUnavailable(op)
             require(response.status == expected, (op, response.status, body.get("error")))
-            if op == "pair":
-                self.token = body.pop("token")
             return body
         finally:
             conn.close()
@@ -186,43 +184,53 @@ class MCP:
         return result["structuredContent"]
 
 
-def web_connection(device, stack, ready):
-    binary = str(BUILD / "axiom-mcp")
-    port = ready["port"]
-    if ready["lan"]:
-        address = ready["lan"].split("/")[0]
-        # The host has no route into the emulator's virtual Wi-Fi subnet.
-        # Run the same connector on a second emulator, within that subnet.
-        if device.peer:
-            peer = ["adb", "-s", device.peer]
-            binary = "/data/local/tmp/axiom7-mcp"
-        cmd = [binary, "-lan", f"{address}:{port}", "-pin", ready["pin"]]
-        if device.peer:
-            cmd = [*peer, "shell", "-T", *cmd]
-        proxy = subprocess.Popen([*cmd, "-web"], stderr=subprocess.PIPE, text=True)
-        stack.callback(proxy.terminate)
-        url = proxy.stderr.readline()
-        match = re.search(r"http://127\.0\.0\.1:(\d+)/", url)
-        require(match, url)
-        web = Web(int(match[1]))
-        if device.peer:
-            tcp = f"tcp:{web.port}"
-            subprocess.run([*peer, "forward", "--no-rebind", tcp, tcp], check=True)
-            stack.callback(subprocess.run, [*peer, "forward", "--remove", tcp], check=True)
-    else:
-        # ADB Web checks Host and Origin against the device port.
-        device.adb("forward", "--no-rebind", f"tcp:{port}", f"tcp:{port}")
-        stack.callback(device.adb, "forward", "--remove", f"tcp:{port}")
-        web = Web(port)
-        cmd = [binary, "-port", str(port)]
-    return web, cmd
+def compare_code(cmd, ready, decide, *, reject=False):
+    """Only the isolated instrumentation APK may simulate the phone tap."""
+    host = ready.get("lan", "").split("/")[0] or "127.0.0.1"
+    with subprocess.Popen([*cmd, "connect", f"{host}:{ready['port']}"], stdout=subprocess.PIPE,
+                          encoding="utf-8") as process:
+        try:
+            match = re.search(r"(\d{3}) (\d{3})$", process.stdout.readline().strip())
+            require(match, "expected a fresh comparison code")
+            decide("".join(match.groups()))
+            require((process.wait(timeout=20) != 0) == reject, "unexpected pairing result")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+
+
+def web_url(stack, cmd):
+    proc = stack.enter_context(subprocess.Popen([*cmd, "web", "--no-open"], stderr=subprocess.PIPE, encoding="utf-8"))
+    stack.callback(proc.terminate)
+    url = re.search(r"http://127\.0\.0\.1:\d+/#(?:[A-Z2-7]{26,64})", proc.stderr.readline())
+    require(url, "local browser helper failed to start")
+    return url.group()
+
+
+def connector(device):
+    if device.peer:
+        # Only the disposable peer can access the isolated virtual LAN.
+        return ["adb", "-s", device.peer, "shell", "-T",
+                "AXIOM_MCP_HOME=/data/local/tmp/axiom7-profile", "/data/local/tmp/axiom7-mcp"]
+    os.environ["AXIOM_MCP_HOME"] = str((BUILD / "profile").resolve())
+    return [str(BUILD / "axiom-mcp")]
 
 
 def clients(device, stack, ready):
-    web, cmd = web_connection(device, stack, ready)
-    mcp = MCP(stack, cmd)
-    device.command("approve", "web", web.call("pair", {"client": "web"})["code"])
-    device.command("approve", "mcp", mcp.call("pair")["code"])
+    cmd = connector(device)
+    if not ready["lan"]:
+        tcp = f"tcp:{ready['port']}"
+        device.adb("forward", "--no-rebind", tcp, tcp)
+        stack.callback(device.adb, "forward", "--remove", tcp)
+    compare_code(cmd, ready, lambda code: device.command("approve", code))
+    url, handle = web_url(stack, cmd).split("/#")
+    web = Web(int(url.rsplit(":", 1)[1]), handle)
+    if device.peer:
+        peer = ["adb", "-s", device.peer]
+        tcp = f"tcp:{web.port}"
+        subprocess.run([*peer, "forward", "--no-rebind", tcp, tcp], check=True)
+        stack.callback(subprocess.run, [*peer, "forward", "--remove", tcp], check=True)
+    mcp = MCP(stack, [*cmd, "serve"])
     for client in (web, mcp):
         status = client.call("capture_status")
         require(
@@ -290,23 +298,12 @@ def query(client, session, history, stop, expected=None):
     return stats
 
 
-def slow(ready, web, stop):
-    # A partial upload occupies one reader until disconnect or the 5 s timeout.
+def slow(ready, stop):
+    # Occupy one pre-handshake slot, on either transport, without credentials.
     count = 0
     while not stop.is_set():
         host = ready["lan"].split("/")[0] or "127.0.0.1"
-        with socket.create_connection((host, ready["port"]), timeout=5) as conn:
-            # A LAN socket stalls before TLS, without sending any credentials.
-            # On loopback, hold an authenticated upload open after the first byte.
-            if not ready["lan"]:
-                origin = f"127.0.0.1:{ready['port']}"
-                conn.sendall(
-                    (
-                        f"POST /v1/capabilities HTTP/1.1\r\nHost: {origin}\r\nOrigin: http://{origin}\r\n"
-                        f"Authorization: Bearer {web.token}\r\n"
-                        "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{"
-                    ).encode()
-                )
+        with socket.create_connection((host, ready["port"]), timeout=5):
             count += 1
             stop.wait(2)
     return {"disconnected": count}
@@ -317,32 +314,27 @@ def outcome(client, op):
     require(result["operationId"] == op, "operation id changed")
     if result["state"] in ("preparing", "pending", "executing"):
         return None
-    require(result["state"] in ("succeeded", "failed"), "unknown operation state")
+    require(result["state"] in ("succeeded", "failed"), (result["state"], result.get("error")))
     return result
 
 
-def mutate(device, web, mcp, session, pool):
+def mutate(web, mcp, session, pool):
     source = "workingSet"
     listing = {"source": source, "sessionId": session}
     row = wait_until(lambda: web.call("records_list", listing)["items"])[0]
     lookup = {"source": source, "ref": row["ref"]}
 
-    def resolve(client):
-        detail = client.call("records_get", lookup)
-        require(detail.get("pending", {}).get("stage") == "request", "no request breakpoint")
-        op = str(uuid.uuid4())
-        result = client.call(
-            "pending_resolve",
-            dict(lookup, revision=detail["revision"], operationId=op, stage="request", decision="pass"),
-        )
-        require(result["state"] == "pending", "unexpected preapproval")
-        return op
-
-    jobs = [pool.submit(resolve, c) for c in (web, mcp)]
-    a, b = [job.result() for job in jobs]
-    device.command("decide", a, b)
-    outcomes = [wait_until(lambda: outcome(web, a)), wait_until(lambda: outcome(mcp, b))]
-    require(sorted(item["state"] for item in outcomes) == ["failed", "succeeded"], outcomes)
+    # Both front ends now share one identity. A retry on the other
+    # transport must resolve the breakpoint once and share its receipt.
+    detail = web.call("records_get", lookup)
+    require(detail.get("pending", {}).get("stage") == "request", "no request breakpoint")
+    op = str(uuid.uuid4())
+    args = dict(lookup, revision=detail["revision"], operationId=op, stage="request", decision="pass")
+    jobs = [pool.submit(c.call, "pending_resolve", args) for c in (web, mcp)]
+    for job in jobs:
+        require(job.result()["operationId"] == op, "unexpected operation ID")
+    resolved = wait_until(lambda: outcome(web, op))
+    require(resolved == outcome(mcp, op) and resolved["state"] == "succeeded", "resolution receipt differs")
 
     def replayable():
         detail = web.call("records_get", lookup)
@@ -355,16 +347,15 @@ def mutate(device, web, mcp, session, pool):
         dict(lookup, revision=detail["revision"], operationId=op, variant="request"),
         disconnect=True,
     )
-    # Never resubmit an ambiguous request. Confirm only this exact operation.
-    device.command("decide", op)
-    replay = wait_until(lambda: outcome(web, op))
+    # Never resubmit an ambiguous request. Recover the receipt via MCP.
+    replay = wait_until(lambda: outcome(mcp, op))
     require(
         replay == outcome(web, op)
         and replay["state"] == "succeeded"
         and replay["sourceRecordId"] == row["ref"]["recordId"],
         "replay outcome changed",
     )
-    return outcomes + [replay]
+    return [resolved, replay]
 
 
 def execute(args):
@@ -410,7 +401,7 @@ def execute(args):
             if args.mode in ("live", "history", "slow", "guard"):
                 tasks = [pool.submit(query, c, ready["session"], args.history, stop, expected) for c in (web, mcp)]
                 if args.mode == "slow":
-                    tasks.append(pool.submit(slow, ready, web, disconnect))
+                    tasks.append(pool.submit(slow, ready, disconnect))
             lab, check_lab = device.test(
                 stack,
                 LAB,
@@ -422,7 +413,7 @@ def execute(args):
                 foreground=str(args.foreground_sender).lower(),
             )
             if args.mode == "mutate":
-                outcomes = mutate(device, web, mcp, ready["session"], pool)
+                outcomes = mutate(web, mcp, ready["session"], pool)
             lab.wait(timeout=args.count * args.interval / 1000 + 150)
             check_lab()
             stop.set()

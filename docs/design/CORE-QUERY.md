@@ -6,11 +6,11 @@
 
 ## 从商城样例复验
 
-按[回环连接步骤](CORE-REMOTE.md)导入内置商城样例，分别批准两个客户端访问同一会话。仅勾选「请求和响应正文预览」就可以做下面的查询。网页选择「已关闭存档」和「耗时最长」，在「更多筛选」中填入方法 `GET`、全文搜索词 `try again`、范围「响应正文」。在 MCP 上先查 `capabilities` 和 `sessions_list`，再把相同条件交给 `records_list`。
+按[连接步骤](CORE-REMOTE.md)配对一次，导入内置商城样例。网页选择「已关闭存档」和「耗时最长」，在「更多筛选」中填入方法 `GET`、全文搜索词 `try again`、范围「响应正文」。在 MCP 上先查 `capabilities` 和 `sessions_list`，再把相同条件交给 `records_list`。
 
 ```json
 {
-  "sessionId": "<已授权会话 ID>",
+  "sessionId": "<会话 ID>",
   "source": "closedHistory",
   "filter": {
     "methods": ["GET"],
@@ -64,13 +64,13 @@ val detail = reader.record(item.ref, source, page.version)
 - 本机工作区用 `displayed` 显式指定正在显示的版本。合并期间由 Go 对该版摘要计算，下一次刷新确认新版本后旧版返回 `revision_conflict`。旧范围条件被拒绝时，Android 仅缩小候选 ID，其他条件和排序仍由 Go 执行。详见[阶段 9 验收](CORE-REFACTOR.md#阶段-9-旧实现清理与发布验收)。HTTP 和分页 JNI 直接返回错误，禁止跨版本拼接。
 - `query_scope` 校验规则。`query_presets` 批量投影[本机预设](../../app/src/main/java/dev/axiomcap/FilterPresets.kt)，兼容原有 `analysis` 偏好格式。保留相对时长、是否使用当前目标范围和搜索条件。固定打点区间、基准时钟、实际规则、记录 ID、命中结果及摘录不保存。应用预设时在当前会话重新检索。三项新增命令均限本机 JNI。
 
-## 远程匹配权限
+## 远程匹配字段
 
-网页和 MCP 分别由手机授权。默认 `capabilities.queryFields` 为空。基本状态、分类、协议、方法、时间、耗时、大小、断点和内容状态可直接筛选。额外授权只允许在手机上判定是否匹配。即使不返回原文，也可能由多次查询和计数推断内容。
+网页和 MCP 共用电脑配对。`capabilities.queryFields` 列出可匹配的字段。基本状态、分类、协议、方法、时间、耗时、大小、断点和内容状态也可直接筛选。
 
-查看具体字段和报文差异需要独立的 [`detailFields` 授权](CORE-COMPARE.md#字段授权)。两组权限中的 `headers` 和 `bodies` 互不替代。
+查看报文和对比时使用 [`detailFields`](CORE-COMPARE.md#报文字段)。
 
-| 需要的额外字段 | 可以使用的条件 |
+| 查询字段 | 可以使用的条件 |
 | --- | --- |
 | `targets` | 应用、主机、响应类型、参数、静态后缀、站点和目标范围 |
 | `annotations` | `annotation` 和全文范围 `comment` |
@@ -81,7 +81,7 @@ val detail = reader.record(item.ref, source, page.version)
 | `targets`、`headers`、`bodies` | 全文范围 `request` 或 `response` |
 | 全部五项 | `inline` 或全文范围 `all`，包括 DNS 信息 |
 
-[授权检查](../../engine/read_query.go)在扫描前执行，缺少字段返回 `forbidden`。列表、详情和计数继续按授权隔离。HTTP 请求上限仍为 4096 字节，查询不能提交授权、内部路径、选中行或搜索结果。可选条件用省略表示。显式传 `null` 时，HTTP 返回 `invalid_argument`，MCP 在工具参数校验时直接拒绝。两端均保留 `scope: []` 和 `isFailure: false` 的含义。仅本机的批量查询允许更大的参数，最多 8 MiB。
+[查询校验](../../engine/read_query.go)在扫描前执行。HTTP 请求上限仍为 4096 字节，查询不能提交授权、内部路径、选中行或搜索结果。可选条件用省略表示。显式传 `null` 时，HTTP 返回 `invalid_argument`，MCP 在工具参数校验时直接拒绝。两端均保留 `scope: []` 和 `isFailure: false` 的含义。仅本机的批量查询允许更大的参数，最多 8 MiB。
 
 ## 存档和覆盖
 
@@ -90,7 +90,7 @@ val detail = reader.record(item.ref, source, page.version)
 - 每次最多检查 1,024 帧和 8 MiB 载荷，每页最多 80 条。冷索引另读帧头。全局排序可能连续返回空页。只要有 `nextCursor` 就用相同参数继续取页。每页的 `matched` 和 `scanned` 都是累计值，不能相加。
 - `scanComplete` 与 `incomplete` 表示不同事实。检查完所有可定位的记录，仍可能存在淘汰、漏记或预览截断。`partialRecords` 统计已扫描的部分记录，全文查询遇到这些记录会标明覆盖不完整。其他字段见[分页与完整性](CORE-READ.md#分页与完整性)。
 - [缓存](../../engine/recording_cache.go)保留一个帧索引和最多六组扫描。每个位置预留 4 字节，全局排序另为每条候选预留两个 64 位键，数组预留总预算 9,000,000 字节，可并存三组各 150,000 条的全局排序。不缓存报文、搜索原文或摘要。排序后释放键，取消或文件变化时不发布本次进度。
-- 存档及工作集全文预览共用两个并发名额。查询不打开历史会话，不改变手机选择、采集或工作集。版本、授权、条件或页大小发生变化时重新查首页。
+- 存档及工作集全文预览共用两个并发名额。查询不打开历史会话，不改变手机选择、采集或工作集。版本、连接、条件或页大小发生变化时重新查首页。
 
 工作集分页的摘要数组只在一次读取期间属于当前读者。引擎最多复用两块空数组，每块最多 500 行。无论成功、取消或游标失败，归还前都会清空引用。报文与搜索结果不放入复用数组。
 
@@ -153,6 +153,8 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class "${tests%,}" \
 AndroidJUnitRunner 在用例失败时也可能让 adb 正常退出。核对末尾的 `OK (96 tests)`，中断后重跑整组。
 
 </details>
+
+> 以下为历史验证记录，旧版分项授权和限时连接步骤已失效。当前使用方法见[远程连接](CORE-REMOTE.md)。
 
 ## 本次验证
 

@@ -35,17 +35,18 @@ class WorkspaceDomainsTest {
             config("extensions").getJSONObject("rewriteOrder").rewriteOrder()[RewriteStage.RESPONSE])
     }
 
-    @Test fun approvedDomainsReachTheSamePreferencesAndRuntime() {
+    @Test fun pairedDomainsReachTheSamePreferencesAndRuntime() {
         val host = app
         val store = host.workspace
         runBlocking { host.plugins.awaitReady() }
         check(!host.running && !host.busy && Bridge.invoke("remoteStatus").getInt("port") == 0)
-        val original = configLabels.keys.associateWith { store.config(it).copy() }
+        val domains = setOf("backend", "https", "rules", "analysis", "extensions", "sources")
+        val original = domains.associateWith { store.config(it).copy() }
         val guard = host.guardTarget
         val target = store.saved
-        val port = Bridge.invoke("remoteStart", "Path" to host.recordings.root).getInt("port")
-        var token = ""
-        fun call(op: String, body: Json, status: Int = 200) = post(port, op, body, token, status)
+        val port = startTestRemote(host)
+        val pc = RemoteComputer()
+        fun call(op: String, body: Json, status: Int = 200) = pc.post(port, op, body, status)
         fun commit(domain: String, patch: Json) {
             val selector = json("domain" to domain)
             val base = call("config_get", selector).getString("savedRevision")
@@ -53,14 +54,7 @@ class WorkspaceDomainsTest {
             val preview = call("config_preview", request).getJSONObject("change")
             val apply = json("expectedRevision" to base, "confirmationId" to preview.getString("confirmationId"))
             assertEquals("pending", call("config_apply", apply).getJSONObject("change").str("state"))
-            assertEquals(base, store.revision(domain))
-            runBlocking(Dispatchers.Main) {
-                host.remote.refresh()
-                val peer = host.remote.state.peers.single()
-                store.decide(peer, requireNotNull(peer.change), true)
-                withTimeout(5000) { while (store.saving) delay(20) }
-            }
-            val view = call("config_get", selector)
+            val view = pc.await(port, "config_get", selector) { it.getJSONObject("change").str("state") == "saved" }
             assertEquals("saved", view.getJSONObject("change").str("state"))
             assertNotEquals(base, view.str("savedRevision"))
             val reload = store.readStored().getJSONObject("Domains").getJSONObject(domain)
@@ -69,10 +63,8 @@ class WorkspaceDomainsTest {
             assertEquals("revision_conflict", call("config_preview", request, 409).str("error"))
         }
         try {
-            token = call("pair", json("client" to "web")).getString("token")
-            val peer = Bridge.invoke("remoteStatus").getJSONArray("peers").getJSONObject(0)
-            Bridge.invoke("remoteApprove", "ID" to peer.str("id"), "ConfigAccess" to "edit", "ConfigDomains" to JSONArray(configLabels.keys))
-            assertEquals(configLabels.keys, call("capabilities", json()).getJSONArray("configDomains").strings())
+            pc.pair(port)
+            assertEquals(domains, call("capabilities", json()).getJSONArray("configDomains").strings())
             assertFalse(call("config_get", json()).getJSONObject("config").has("scripts"))
             val backend = if (host.setup.backend == "vpn") "ecapture" else "vpn"
             commit("backend", json("backend" to backend))
@@ -102,6 +94,7 @@ class WorkspaceDomainsTest {
             assertEquals(guard, host.guardTarget)
             assertFalse(host.running)
         } finally {
+            pc.revoke()
             Bridge.invoke("remoteStop")
             runBlocking(Dispatchers.Main) {
                 original.forEach { (domain, config) ->

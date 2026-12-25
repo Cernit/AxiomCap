@@ -155,15 +155,10 @@ func (c readClient) historyDetail(ctx context.Context, q recordLookup) (recordDe
 		WaitMs: x.WaitMs, Simulated: x.Simulation != nil,
 		HasRequest: x.Request != nil, HasResponse: x.Response != nil, HasSent: x.Sent != nil, HasDelivered: x.Delivered != nil,
 	}
-	if slices.Contains(c.mutations, "pending_resolve") {
-		detail.PendingUnavailable = "closed_history"
+	if !c.local {
+		detail.PendingUnavailable, detail.ReplayUnavailable = "closed_history", "closed_history"
 	}
-	if c.canReplay() {
-		detail.ReplayUnavailable = "closed_history"
-	}
-	if c.canRead("notes") {
-		detail.Annotation = &annotationView{x.Highlight, x.Comment}
-	}
+	detail.Annotation = &annotationView{x.Highlight, x.Comment}
 	return detail, nil
 }
 
@@ -208,9 +203,10 @@ func (c readClient) historyPage(ctx context.Context, q recordsQuery, plan record
 	if err != nil {
 		return recordsPage{}, err
 	}
-	if !entry.mu.TryLock() {
-		return recordsPage{}, errReadBusy
-	}
+	// Web, CLI and MCP share the same computer identity and hence the same
+	// scan for identical filters. Serialize its bounded prefix updates. The
+	// disk slots above already cap readers and no capture lock is held.
+	entry.mu.Lock()
 	defer entry.mu.Unlock()
 	// Only commit the new prefix after checking cancellation and the file
 	// version. The backing array is append-only while this scan is locked.

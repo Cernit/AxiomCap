@@ -7,6 +7,8 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Process
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -42,9 +44,8 @@ internal fun CapApp.lanLink(): LanLink? {
     }
 }
 
-// Owned by the application. Switching even to a network with the same IP
-// requires a new identity and fresh phone grants. Late callbacks are scoped
-// to the old listener, including when the workspace has already closed.
+// Rebind only after invalidating the previous interface. Late callbacks
+// belong to the old listener and cannot close its successor.
 internal class LanWatch(private val app: CapApp, private val link: LanLink, val window: String,
     private val lost: (String) -> Unit) : ConnectivityManager.NetworkCallback() {
     private var monitor: Job? = null
@@ -78,7 +79,30 @@ internal class LanWatch(private val app: CapApp, private val link: LanLink, val 
         return true
     }
 
+    // Discovery is a hint, never proof of identity. Publish a rotating
+    // instance name, no public-key fingerprint or personal device name.
+    private val nsd = app.getSystemService(NsdManager::class.java)
+    private val registration = object : NsdManager.RegistrationListener {
+        override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) = Unit
+        override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) = Unit
+        override fun onServiceRegistered(info: NsdServiceInfo) = Unit
+        override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
+    }
+
+    fun announce(port: Int) {
+        runCatching {
+            val service = NsdServiceInfo().apply {
+                serviceName = "AxiomCap-" + window.take(8)
+                serviceType = "_axiomcap._tcp"
+                this.port = port
+                if (Build.VERSION.SDK_INT >= 33) network = link.network
+            }
+            nsd.registerService(service, NsdManager.PROTOCOL_DNS_SD, registration)
+        }
+    }
+
     fun close() {
+        runCatching { nsd.unregisterService(registration) }
         monitor?.cancel()
         runCatching { app.connectivity.unregisterNetworkCallback(physical) }
         runCatching { app.connectivity.unregisterNetworkCallback(this) }
@@ -113,7 +137,7 @@ internal fun StartRemoteButton(app: CapApp, lan: Boolean, modifier: Modifier) {
     val permit = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) remote.startLan() else remote.permissionDenied()
     }
-    Act(if (lan) "开启局域网 30 分钟" else "开启 30 分钟", modifier, enabled = !remote.busy) {
+    Act(if (lan) "开启局域网连接" else "开启 ADB 连接", modifier, enabled = !remote.busy) {
         when {
             !lan -> remote.start()
             Build.VERSION.SDK_INT >= 37 && !app.lanAllowed() -> permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
@@ -123,25 +147,19 @@ internal fun StartRemoteButton(app: CapApp, lan: Boolean, modifier: Modifier) {
 }
 
 @Composable
-internal fun LanInstructions(remote: RemoteAccess) {
-    val state = remote.state
-    val address = "${state.lan.substringBefore('/')}:${state.port}"
-    val args = "-lan $address -pin ${state.pin}"
-    var open by remember(state.pairUntilMs) { mutableStateOf(state.pairUntilMs > System.currentTimeMillis()) }
-    LaunchedEffect(state.pairUntilMs) {
-        delay((state.pairUntilMs - System.currentTimeMillis()).coerceAtLeast(0))
-        open = false
+internal fun ConnectionInstructions(state: RemoteState) {
+    val adb = state.lan.isEmpty()
+    val host = if (adb) "127.0.0.1" else state.lan.substringBefore('/')
+    val address = "$host:${state.port}"
+    val connect = "axiom-mcp connect " + if (state.port == 9527) host else address
+    Section(if (adb) "ADB 转发" else "局域网连接", "已开启")
+    InfoRow("设备地址", address, true)
+    if (adb) {
+        val forward = "adb forward --no-rebind tcp:${state.port} tcp:${state.port}"
+        Section("电脑上先转发端口") { CopyTextButton("复制", forward) }
+        Label(forward, Modifier.gutter(), 13, mono = true)
     }
-    InfoRow("局域网 HTTPS", address, mono = true)
-    Section("本次证书指纹", "SHA-256") { CopyTextButton("复制指纹", state.pin) }
-    Label(state.pin.chunked(8).joinToString(" "), Modifier.gutter(), mono = true)
-    Note("在同一子网的可信电脑上运行连接程序，使用完整指纹。网页打开程序显示的本机地址。MCP 用相同参数，去掉 -web。")
-    Section("电脑网页") { CopyTextButton("复制网页命令", "axiom-mcp -web $args") }
-    Label("axiom-mcp -web $args", Modifier.gutter(), 13, mono = true)
-    Section("MCP 参数") { CopyTextButton("复制 MCP 参数", args) }
-    if (open) Note("接受新配对至 ${stamp(state.pairUntilMs)}。更换网络或地址将关闭远程并撤销授权。")
-    else {
-        Note("新配对已关闭。已授权的连接可继续使用。")
-        Act("再次允许配对 2 分钟", Modifier.gutter(), Style.Alt, !remote.busy) { remote.openPairing() }
-    }
+    Section("电脑连接命令") { CopyTextButton("复制", connect) }
+    Label(connect, Modifier.gutter(), 14, mono = true)
+    Note("配对后运行 axiom-mcp web 打开网页。AI 客户端只需配置一次 axiom-mcp serve。")
 }

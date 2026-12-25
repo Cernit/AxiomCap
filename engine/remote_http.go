@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -12,15 +11,17 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"dev.axiomcap/remote"
 )
 
 //go:embed remote_web/*
 var remoteWeb embed.FS
 
 var (
-	errUnauthorized  = errors.New("unauthorized")
-	errPairingClosed = errors.New("pairing_closed")
-	errNeedsDevice   = errors.New("needs_device_action")
+	errUnauthorized = errors.New("unauthorized")
+
+	errNeedsDevice = errors.New("needs_device_action")
 )
 
 func remoteError(w http.ResponseWriter, err error) {
@@ -30,7 +31,7 @@ func remoteError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errUnauthorized:
 		status = http.StatusUnauthorized
-	case errReadForbidden, errNeedsDevice, errPairingClosed:
+	case errReadForbidden, errNeedsDevice:
 		status = http.StatusForbidden
 	case errReadMissing:
 		status = http.StatusNotFound
@@ -50,20 +51,37 @@ func remoteError(w http.ResponseWriter, err error) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
 
-func (s *remoteServer) authorize(r *http.Request, role string) (*remotePeer, error) {
-	s.e.remote.mu.Lock()
-	defer s.e.remote.mu.Unlock()
-	p := s.peerLocked(role)
-	addr, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if s.e.remote.current != s || s.expired() || p == nil || s.link != "" && addr != p.info.Address || len(r.Header.Values("Authorization")) != 1 ||
-		subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+p.token)) != 1 {
+func (s *remoteServer) authorize(r *http.Request) (*remotePeer, error) {
+	c := &s.e.remote
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.current != s {
 		return nil, errUnauthorized
 	}
-	if p.reader.grant == "" {
-		return nil, errNeedsDevice
+	key := remote.ID(r.TLS.PeerCertificates[0])
+	p := s.peers[key]
+	if p == nil {
+		if pending := s.pendingLocked(); pending != nil && pending.key == key && pending.info.Code != "" {
+			return nil, errNeedsDevice
+		}
+		return nil, errUnauthorized
 	}
+	p.info.Address, _, _ = net.SplitHostPort(r.RemoteAddr)
 	s.active[r.Context().Value(remoteConnKey{}).(net.Conn)] = p
 	return p, nil
+}
+
+func (s *remoteServer) forget(r *http.Request, p *remotePeer) error {
+	c := &s.e.remote
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.current != s || p.revoked() {
+		return errUnauthorized
+	}
+	// Let this one request receive its receipt. Subsequent requests must
+	// authenticate against the updated trust list, including on this socket.
+	delete(s.active, r.Context().Value(remoteConnKey{}).(net.Conn))
+	return c.forgetLocked(p.info.ID)
 }
 
 func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -73,23 +91,17 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	h.Set("Content-Type", "application/json")
-	scheme := "http://"
-	if s.link != "" {
-		scheme = "https://"
-	}
-	if (s.link != "") != (r.TLS != nil) || r.Host != s.host || r.RequestURI != r.URL.Path {
+	if r.TLS == nil || len(r.TLS.PeerCertificates) != 1 || r.Host != s.host || r.RequestURI != r.URL.Path ||
+		len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Authorization")) != 0 {
 		remoteError(w, errReadForbidden)
 		return
 	}
-	role := "mcp"
-	if origins := r.Header.Values("Origin"); len(origins) != 0 {
-		if len(origins) != 1 || origins[0] != scheme+s.host {
-			remoteError(w, errReadForbidden)
-			return
-		}
-		role = "web"
+	var peer *remotePeer
+	var authErr error
+	if r.URL.Path != "/v1/pair" {
+		peer, authErr = s.authorize(r)
 	}
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet && peer != nil {
 		serveRemoteWeb(w, r.URL.Path)
 		return
 	}
@@ -98,31 +110,18 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		remoteError(w, errReadInvalid)
 		return
 	}
-	// Register the socket before the body arrives so revocation interrupts
-	// slow uploads. Even on a denied read, consume the bounded request before
-	// replying: closing with unread TCP data can reset a valid 401/403 reply.
-	var peer *remotePeer
-	var authErr error
-	if r.URL.Path != "/v1/pair" {
-		peer, authErr = s.authorize(r, role)
-	}
+	// Consume even denied requests within a small bound. Otherwise closing
+	// an unread socket can reset a valid 401/403 response.
 	limit := int64(maxReadInput)
-	if authErr == nil && peer != nil && peer.info.ConfigAccess == "edit" && len(peer.info.ConfigDomains) > 0 && r.URL.Path == "/v1/config_preview" {
-		limit = maxConfigInput
-	}
-	if authErr == nil && peer != nil {
-		if op, ok := strings.CutPrefix(r.URL.Path, "/v1/"); ok && peer.reader.canUseTool(op) {
-			limit = int64(toolInputLimit(op))
-		}
+	if peer != nil {
+		limit = int64(toolInputLimit(strings.TrimPrefix(r.URL.Path, "/v1/")))
 		switch r.URL.Path {
+		case "/v1/config_preview":
+			limit = maxConfigInput
 		case "/v1/records_annotate", "/v1/session_export":
-			if peer.permits(strings.TrimPrefix(r.URL.Path, "/v1/")) {
-				limit = maxMutationInput
-			}
+			limit = maxMutationInput
 		case "/v1/files_stage":
-			if peer.canUpload() {
-				limit = maxChunkInput
-			}
+			limit = maxChunkInput
 		}
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
@@ -135,20 +134,34 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if peer == nil {
-		var q struct {
-			Client string `json:"client"`
-		}
-		if !decodeRead(raw, &q) || q.Client != role {
+		var q remote.PairRequest
+		if !decodeRead(raw, &q) {
 			remoteError(w, errReadInvalid)
 			return
 		}
-		addr, _, _ := net.SplitHostPort(r.RemoteAddr)
-		pair, err := s.pair(role, addr)
+		pair, err := s.pair(r, q)
 		if err != nil {
 			remoteError(w, err)
 			return
 		}
+		if pair.ExpiresMs != 0 {
+			s.e.remote.notify()
+		}
 		_ = json.NewEncoder(w).Encode(pair)
+		return
+	}
+	if r.URL.Path == "/v1/unpair" {
+		if !decodeRead(raw, &struct{}{}) {
+			remoteError(w, errReadInvalid)
+			return
+		}
+		if err := s.forget(r, peer); err != nil {
+			remoteError(w, err)
+			return
+		}
+		w.Header().Set("Connection", "close")
+		_ = json.NewEncoder(w).Encode(struct{}{})
+		s.e.remote.notify()
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -156,7 +169,14 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stop := context.AfterFunc(peer.ctx, cancel)
 	defer stop()
 	result, err := peer.remoteOperation(ctx, r.URL.Path, raw)
-	if peer.ctx.Err() != nil || s.expired() {
+	if err == nil {
+		// Wake Android outside engine locks. Neither the remote screen nor
+		// a periodic status poll is needed to finish writes.
+		if job, ok := result.(mutationResult); ok && job.State == "pending" || r.URL.Path == "/v1/config_apply" {
+			s.e.remote.notify()
+		}
+	}
+	if peer.ctx.Err() != nil {
 		remoteError(w, errUnauthorized)
 	} else if ctx.Err() != nil {
 		remoteError(w, ctx.Err())
@@ -173,7 +193,6 @@ type remoteCapabilities struct {
 	StartRequiresWorkspace bool     `json:"startRequiresWorkspace"`
 	readCapabilities
 	APIVersion string `json:"apiVersion"`
-	ExpiresMs  int64  `json:"expiresMs"`
 }
 
 // This is the complete network allowlist. Neither the JNI command type nor
@@ -186,36 +205,15 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 			return nil, errReadInvalid
 		}
 		if path == "/v1/capture_status" {
-			if !c.allowStatus {
-				return nil, errReadForbidden
-			}
-			c.e.mu.Lock()
-			defer c.e.mu.Unlock()
-			return p.projectLocked(c.e.publishedLocked()), nil
+			return c.captureStatus()
 		}
 		caps := c.capabilities()
-		if p.info.ConfigAccess != "" {
-			caps.Operations = append(caps.Operations, "config_get")
-			if p.info.ConfigAccess == "edit" {
-				caps.Operations = append(caps.Operations, "config_preview", "config_apply")
-			}
-		}
-		if len(p.info.Controls) > 0 {
-			caps.Operations = append(caps.Operations, p.info.Controls...)
-		}
-		caps.Operations = append(caps.Operations, p.info.Mutations...)
-		if p.canUpload() {
-			caps.Operations = append(caps.Operations, "files_stage")
-		}
-		if p.permits("session_export") {
-			caps.Operations = append(caps.Operations, "files_read")
-		}
-		if len(p.info.Controls) > 0 || len(p.info.Mutations) > 0 {
-			caps.Operations = append(caps.Operations, "operations_get")
-		}
+		caps.Operations = append(caps.Operations, "config_get", "config_preview", "config_apply", "files_stage", "files_read", "operations_get")
+		caps.Operations = append(caps.Operations, captureActions...)
+		caps.Operations = append(caps.Operations, mutationActions...)
 		c.e.mu.Lock()
 		defer c.e.mu.Unlock()
-		return remoteCapabilities{ConfigDomains: p.info.ConfigDomains, readCapabilities: caps, APIVersion: "v1", ExpiresMs: p.info.ExpiresMs,
+		return remoteCapabilities{ConfigDomains: configDomains, readCapabilities: caps, APIVersion: "v1",
 			Standby: c.e.control.standby, StartRequiresWorkspace: c.e.control.requiresWorkspace()}, nil
 	case "/v1/config_get", "/v1/config_preview", "/v1/config_apply":
 		return p.configOperation(path, raw)
@@ -248,9 +246,6 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 	case "/v1/sessions_list":
 		return callRead(ctx, raw, c.listSessions)
 	case "/v1/files_stage":
-		if !p.canUpload() {
-			return nil, errReadForbidden
-		}
 		q := stageChunk{Offset: -1} // offset is required even for the first chunk
 		if !decodeRequest(raw, &q, maxChunkInput) || q.Offset < 0 {
 			return nil, errReadInvalid

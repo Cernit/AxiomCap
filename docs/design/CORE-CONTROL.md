@@ -2,19 +2,19 @@
 
 [重构方案](CORE-REFACTOR.md) · [配对与端口转发](CORE-REMOTE.md) · [OpenAPI 3.1](remote-v1.yaml) · [验收矩阵](CORE-VALIDATION.md)
 
-2026-12-23，基于 `d339609`。在「工具 → 远程连接」中分别授权网页和 MCP。只读授权继续有效，五项采集控制默认全关。以下复验使用可信电脑经 ADB 转发手机回环端口。阶段 6 起也可按[局域网 HTTPS 接入步骤](CORE-LAN.md)连接，采集控制沿用相同授权。阶段 3.1 新增[独立待命](CORE-STANDBY.md)。默认保活关闭，开始前需要打开工作区。保活生效且系统允许时，可以在工作区关闭后按原授权开始。
+手机与电脑按[连接步骤](CORE-REMOTE.md)配对后，网页、CLI 和 MCP 都能操作采集。默认保活关闭，远程启动前需要打开工作区。[独立待命](CORE-STANDBY.md)生效且系统允许时，也可以在关闭工作区后启动。
 
-## 从手机授权到停止抓包
+## 从电脑启动和停止抓包
 
-1. 如要控制已有抓包，先在手机启动。按[配对步骤](CORE-REMOTE.md#用商城样例核对网页和-mcp)开启远程，转发相同端口，核对网页或 MCP 的六位码。打开「允许读取采集状态 → 采集控制」，逐项勾选所需动作，再选「本次抓包」。仅授予读取状态或记录的客户端无法打点或停采。
-2. 如要从电脑开始抓包，在采集和防护都关闭时核对手机已保存的下次配置，勾选「按已保存配置开始抓包」。按需同时授予暂停、继续、打点、停止。可不选已有会话。仅支持已有系统授权、没有其他 VPN 的本地 VPN，或手动旁路订阅。Root 透明代理、托管探针和需要设备增强的代理启动请在手机操作。开始请求不能关闭防护、替换现有 VPN、指定目标、端口、规则或脚本。编辑下次目标需要[独立的设置授权与手机确认](CORE-CONFIG.md)。
-3. 远程开始会绑定手机确认时的配置摘要。再次执行时核对目标、后端、HTTPS 与证书、规则、脚本、插件和录制选项。有效配置不一致时须重新确认。启动方可以按所获操作权限控制新会话，**不会自动获得新记录的读取权**。如需读取，另一个客户端可独立配对并选择该会话，原客户端也可撤销后重新配对。
+1. 在电脑读取 `capture_status`。如要控制已有抓包，用状态中返回的当前会话 ID。
+2. 如要发起新抓包，先核对手机已保存的下次配置，确保采集和防护均已关闭。支持已有系统授权且无其他 VPN 的本地 VPN，或手动旁路订阅。需要启用 Root 透明代理、托管探针或设备增强的场景在手机操作。
+3. `capture_start` 使用当前已保存的设置。启动成功后，已配对电脑可以立即查询新会话。新建会话或改变 IP 无需重新配对。
 4. 网页「采集控制」始终指向状态栏显示的当前抓包，与下方查询的历史会话无关。测试暂停、添加标记、继续和停止。手机上的「暂停列表」只冻结本机视图。暂停采集保留已等待的断点，打点沿用单行 60 字符、每次最多 128 个的限制。旁路后端只观察，不接受改写。
-5. 若手机从防护切到调试，停止时按原意图恢复防护。仍有等待断点时远程不能强制终止，请回到手机处理。停止抓包不撤销远程，关闭远程也不停止本机抓包。完成后撤销授权并移除本次 ADB 转发。
+5. 若手机从防护切到调试，停止时按原意图恢复防护。仍有等待断点时先处置等待项。停止抓包和关闭远程互相独立。完成后可关闭远程并移除本次 ADB 转发。
 
 ## 接口和断线处理
 
-`capabilities.operations` 列出本客户端获准操作。`capture_status` 返回已生效的 `mode`、`running` 和 `capturePaused`，另列 `switching`、`resumeGuard`、`restoreFailed`、`controlsTraffic` 及 `workspaceVisible`。阶段 3.1 新增 `standby` 和 `startRequiresWorkspace`，与 `capabilities` 同义。启动前请重读状态，兼容旧端时缺失值依次按假、真处理。只有获准会话才有 `sessionId`。`controlsTraffic` 表示后端能力，不能据此提交规则。Android 在执行前另行检查 VPN 授权、应用 UID 和设备条件。
+`capabilities.operations` 列出可用操作。`capture_status` 返回已生效的 `mode`、`running` 和 `capturePaused`，另列 `switching`、`resumeGuard`、`restoreFailed`、`controlsTraffic` 及 `workspaceVisible`。阶段 3.1 新增 `standby` 和 `startRequiresWorkspace`，与 `capabilities` 同义。启动前请重读状态，兼容旧端时缺失值依次按假、真处理。当前调试会话提供 `sessionId`。`controlsTraffic` 表示后端能力，不能据此提交规则。Android 在执行前另行检查 VPN 授权、应用 UID 和设备条件。
 
 每个操作对应一个 `POST /v1/<操作名>` 和同名 MCP 工具。客户端先生成 16–64 位随机 `operationId`，仅使用英文字母、数字、下划线和短横线。下面的会话 ID 为示意值，请使用本次 `capture_status` 返回的完整 ID。
 
@@ -42,10 +42,10 @@
 }
 ```
 
-- 同次授权内，同 ID、同动作和同参数只执行一次，不同参数返回 `revision_conflict`。断线后先用 `operations_get` 查原 ID。找不到结果时先在手机核对，不自动重发。操作记录保留至撤销、过期或进程退出，每次授权最多 256 个，最后一个名额只用于停止。
-- 请求阶段的 `busy` 表示有其他操作在执行或已达到授权上限。`stale_session` 表示目标已失效。无权访问的会话和其他客户端的操作返回 `not_found`。`needs_device_action` 可在提交时返回，也可在最终复核时成为失败原因。手机在 10 秒内未开始执行远程操作时，计划失效。
-- `switch_failed` 表示切换未完成，`service_stopped` 表示服务在操作中被回收，`mark_limit` 表示本次标记已满。停止调试和恢复防护要分别核对，特别留意 `mode: off` 与 `restoreFailed: true`。撤销会取消尚未开始的计划。已经执行的资源切换继续完成清理，旧令牌无法再取结果。
-- [Go 控制逻辑](../../engine/capture_control.go)在引擎锁内检查会话、等待项、授权及串行条件。释放锁后通过 JNI 通知[宿主协调器](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt)。[手机授权界面](../../app/src/main/java/dev/axiomcap/CaptureActions.kt)负责系统对话框，[采集服务](../../app/src/main/java/dev/axiomcap/CaptureService.kt)申请并释放平台资源。切换期间展示上次生效状态，完成后才公布结果。HTTP 和 MCP 只映射明确定义的操作，内部计划 ID 及配置摘要不对外提供。
+- 同一电脑的三个入口共用回执。同一 ID、动作和参数只执行一次，更换参数返回 `revision_conflict`。断线后先用 `operations_get` 查原 ID。若结果已清理，先在手机核对，避免重发。每台电脑最多保留 256 个采集控制操作，最后一个名额留给停止。终态回执在 30 分钟后可被回收。解除配对、关闭监听或进程退出会清除临时回执。
+- `busy` 表示有其他操作在执行或已达到回执上限。`stale_session` 表示目标已失效。找不到该电脑的回执时返回 `not_found`。`needs_device_action` 可在提交时返回，也可在最终复核时成为失败原因。手机在 10 秒内未开始执行远程操作时，计划失效。
+- `switch_failed` 表示切换未完成，`service_stopped` 表示服务在操作中被回收，`mark_limit` 表示本次标记已满。停止调试和恢复防护要分别核对，特别留意 `mode: off` 与 `restoreFailed: true`。撤销会取消尚未开始的计划。已经执行的资源切换继续完成清理，已解除配对的电脑无法再取结果。
+- [Go 控制逻辑](../../engine/capture_control.go)在引擎锁内检查会话、等待项、配对及串行条件。释放锁后通过 JNI 通知[宿主协调器](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt)。[手机授权界面](../../app/src/main/java/dev/axiomcap/CaptureActions.kt)负责系统对话框，[采集服务](../../app/src/main/java/dev/axiomcap/CaptureService.kt)申请并释放平台资源。切换期间展示上次生效状态，完成后才公布结果。HTTP 和 MCP 只映射明确定义的操作，内部计划 ID不对外提供。
 
 ## 复验
 

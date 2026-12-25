@@ -37,8 +37,6 @@ func TestAnalysisPluginActionsAndDataIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.allowTools(web, id)
-	d.host(command{Op: "remoteApprove", ID: ai.id, IDs: []string{id}, AnalysisTools: analysisTools, QueryFields: []string{"targets"}, DetailFields: []string{"headers", "url", "bodies", "tags"}})
 	d.post(web, "plugin_actions", "{}", 403, nil)
 	for _, name := range []string{"json-tools", "business", "session-report", "mock"} {
 		cmd := installTestPlugin(t, d.e, bundled(t, name))
@@ -118,7 +116,11 @@ func TestAnalysisPluginActionsAndDataIsolation(t *testing.T) {
 			inspect.Ref.RecordID = rows[1].ID
 			d.post(p, "plugin_inspect", inspect, 400, nil)
 			inspect.Ref.SessionID = uid()
-			d.post(p, "plugin_inspect", inspect, 404, nil)
+			missingStatus := 404
+			if source == workingSet {
+				missingStatus = 409
+			}
+			d.post(p, "plugin_inspect", inspect, missingStatus, nil)
 			session := pluginSessionQuery{pluginToolQuery{actions["analyzers"].Ref, nil}, base.Ref.InstanceID, id, source, base.Version}
 			var report pluginReport
 			raw = d.post(p, "plugin_session", session, 200, &report)
@@ -159,9 +161,6 @@ func TestAnalysisPluginInvalidationAndGrants(t *testing.T) {
 	d := startRemoteTest(t)
 	id := importShop(t, d.e, d.root)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.allowTools(web, id)
-	d.host(command{Op: "remoteApprove", ID: ai.id, IDs: []string{id}, QueryFields: queryFields,
-		DetailFields: []string{"headers", "url"}, AnalysisTools: []string{"plugin_actions", "plugin_inspect"}})
 	state := func() remoteCapabilities {
 		var caps remoteCapabilities
 		d.post(web, "capabilities", "{}", 200, &caps)
@@ -173,12 +172,12 @@ func TestAnalysisPluginInvalidationAndGrants(t *testing.T) {
 		t.Fatal("installed disabled contribution became runnable")
 	}
 	pluginCall(t, d.e, cmd)
-	partial := d.actionList(ai)
-	if a := partial["inspectors"]; a.Ref != "" || a.Unavailable != "forbidden" || !slices.Equal(a.RequiredFields, []string{"url", "headers", "bodies"}) {
-		t.Fatal("partial inspector grant", a)
+	second := d.actionList(ai)
+	if a := second["inspectors"]; a.Ref == "" || a.Unavailable != "" || !slices.Equal(a.RequiredFields, []string{"url", "headers", "bodies"}) {
+		t.Fatal("missing inspector", a)
 	}
-	if partial["tools"].Ref != "" || partial["annotations"].Ref != "" || partial["annotations"].Unavailable != "forbidden" {
-		t.Fatal(partial)
+	if second["tools"].Ref == "" || second["annotations"].Operation != "records_tags" {
+		t.Fatal(second)
 	}
 	full := d.actionList(web)
 	d.post(ai, "plugin_inspect", pluginRecordQuery{full["inspectors"].Ref, sampleRef(t, d, id, workingSet, 0)}, 409, nil)
@@ -252,7 +251,6 @@ func TestAnalysisPluginInvalidationAndGrants(t *testing.T) {
 	d.host(command{Op: "remoteRevoke", ID: web.id})
 	d.post(web, "plugin_tool", tool, 401, nil)
 	again := d.pair("web")
-	d.allowTools(again, id)
 	d.post(again, "plugin_tool", tool, 409, nil)
 	tool.Ref = d.actionList(again)["tools"].Ref
 	cmd.Action = "remove"

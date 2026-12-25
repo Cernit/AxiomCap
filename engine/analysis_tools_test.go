@@ -39,12 +39,6 @@ func analysisExamples(t *testing.T) toolExamples {
 	return examples
 }
 
-func (d *remoteTest) allowTools(peer testPeer, sessions ...string) {
-	d.t.Helper()
-	d.host(command{Op: "remoteApprove", ID: peer.id, IDs: sessions,
-		QueryFields: queryFields, DetailFields: detailFields, AnalysisTools: analysisTools})
-}
-
 // Exercise the same boundary the Android bridge calls, including its wire
 // result shape (some tools already serialize while enforcing the byte cap).
 func (d *remoteTest) localTool(op string, q, result any) {
@@ -63,41 +57,25 @@ func (d *remoteTest) localTool(op string, q, result any) {
 	}
 }
 
-func TestAnalysisToolGrantIsolation(t *testing.T) {
+func TestPairedAnalysisToolsAndRevocation(t *testing.T) {
 	d := startRemoteTest(t)
-	session := importShop(t, d.e, d.root)
+	importShop(t, d.e, d.root)
 	web, ai := d.pair("web"), d.pair("mcp")
-	for _, actions := range [][]string{
-		{"unknown"}, {"bytes_transform", "bytes_transform"}, {"plugin_tool"}, {"plugin_session"},
-		{"records_protobuf"}, {"scripts_test"}, {"plugin_actions", "plugin_inspect"},
-	} {
-		_, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: web.id, IDs: []string{session}, AnalysisTools: actions})
-		if err != errReadInvalid {
-			t.Fatal(actions, err)
-		}
-	}
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{session}, DetailFields: detailFields, QueryFields: queryFields,
-		Mutations: []string{"schema_list"}, ConfigAccess: "edit", ConfigDomains: []string{"rules", "extensions"}})
 	var caps remoteCapabilities
 	d.post(web, "capabilities", "{}", 200, &caps)
-	// Content + query + management grants do not imply analysis execution.
 	for _, op := range append(slices.Clone(analysisTools), "protobuf_types") {
-		if slices.Contains(caps.Operations, op) || caps.PluginRevision != "" {
+		if !strings.HasPrefix(op, "plugin_") && !slices.Contains(caps.Operations, op) {
 			t.Fatal(op, caps)
 		}
-		d.post(web, op, "{}", 403, nil)
 	}
 	for _, op := range []string{"transform", "smartDecode", "protoDecode", "checkScript", "testScript", "workspaceRulePreview", "plugin"} {
 		d.post(web, op, "{}", 404, nil)
 	}
-	d.host(command{Op: "remoteApprove", ID: ai.id, AnalysisTools: []string{"bytes_smart_decode", "scripts_check"}})
 	var page sessionPage
 	d.post(ai, "sessions_list", "{}", 200, &page)
-	if len(page.Items) != 0 {
-		t.Fatal("standalone grant can read history")
+	if len(page.Items) != 1 {
+		t.Fatal(page)
 	}
-	d.post(ai, "bytes_transform", "{}", 403, nil)
-	d.post(ai, "scripts_test", "{}", 403, nil)
 	d.post(ai, "scripts_check", scriptCheck{analysisExamples(t).Script}, 200, nil)
 	d.host(command{Op: "remoteRevoke", ID: ai.id})
 	for _, op := range append(slices.Clone(analysisTools), "protobuf_types") {
@@ -110,9 +88,6 @@ func TestAnalysisBytesJNIAndHTTP(t *testing.T) {
 	d := startRemoteTest(t)
 	ex := analysisExamples(t)
 	web, ai := d.pair("web"), d.pair("mcp")
-	for _, peer := range []testPeer{web, ai} {
-		d.host(command{Op: "remoteApprove", ID: peer.id, AnalysisTools: []string{"bytes_transform", "bytes_smart_decode"}})
-	}
 	for _, tc := range []struct {
 		op   string
 		q    any
@@ -193,8 +168,6 @@ func TestAnalysisRuleAndScriptSamples(t *testing.T) {
 	ex := analysisExamples(t)
 	session, other := importShop(t, d.e, d.root), importShop(t, d.e, d.root)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.allowTools(web, session)
-	d.allowTools(ai, session)
 	before := d.e.snapshot(0)
 	for _, source := range []string{workingSet, closedHistory} {
 		q := sampleRef(t, d, session, source, 3)
@@ -245,7 +218,7 @@ func TestAnalysisRuleAndScriptSamples(t *testing.T) {
 				ref    recordLookup
 				status int
 			}{
-				{wrong, 404}, {recordLookup{q.Ref, source, ""}, 400}, {recordLookup{q.Ref, source, "stale"}, 409},
+				{wrong, 200}, {recordLookup{q.Ref, source, ""}, 400}, {recordLookup{q.Ref, source, "stale"}, 409},
 				{recordLookup{recordRef{uid(), session, q.Ref.RecordID}, source, q.Version}, 404},
 				{recordLookup{recordRef{q.Ref.InstanceID, session, wrong.Ref.RecordID}, source, q.Version}, 404},
 			} {
@@ -284,13 +257,11 @@ func TestAnalysisPreviewFieldPermissionsAndUnknown(t *testing.T) {
 		Request: &Message{URL: "https://api.test/x", Method: "GET"}}
 	d.e.put(x)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{id}, AnalysisTools: []string{"rules_preview"}})
-	d.allowTools(ai, id)
 	q := sampleRef(t, d, id, workingSet, 0)
 	for _, rule := range []ruleDraft{
 		{Action: "request", Header: "X-ID"}, {Action: "request", App: "example"}, {Action: "request", IP: "10.0.0.1"},
 	} {
-		d.post(web, "rules_preview", ruleQuery{q, rule}, 403, nil)
+		d.post(web, "rules_preview", ruleQuery{q, rule}, 200, nil)
 		var result ruleResult
 		d.post(ai, "rules_preview", ruleQuery{q, rule}, 200, &result)
 		if result.Result != "unknown" {

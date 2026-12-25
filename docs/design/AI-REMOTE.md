@@ -1,5 +1,7 @@
 # 手机远程接入与 AI 接口提案
 
+> 本文保留原方案和分阶段验证记录。当前版本使用[一次配对](CORE-REMOTE.md)和[双向 TLS](CORE-LAN.md)，旧版独立授权、长 PIN 和 30 分钟到期步骤已失效。
+
 [重构总方案](CORE-REFACTOR.md) · [Kotlin 职责清单](KOTLIN-INVENTORY.md) · [性能与模块边界](CORE-PERFORMANCE.md) · [验证记录与验收矩阵](CORE-VALIDATION.md)
 
 **状态**　2026-12-25，设计基线 `b5b8bbe`。以下是目标设计。选型时的临时实验程序已移除。现有 [ADB 测试连接](CORE-REMOTE.md)按 [OpenAPI 契约](remote-v1.yaml)提供配对、受限读取和单独授权的采集控制。阶段 2 已接入[查询与匹配授权](CORE-QUERY.md)、[统计与关联](CORE-ANALYSIS.md)、[报文详情与对比](CORE-COMPARE.md)。阶段 3 已接入[采集控制与操作查询](CORE-CONTROL.md)。阶段 3.1 已接入[可选独立待命](CORE-STANDBY.md)。阶段 4 已接入[跨端配置](CORE-CONFIG.md)。阶段 5 已接入[记录与文件操作](CORE-MUTATIONS.md)。阶段 6 已接入[局域网 HTTPS](CORE-LAN.md)，保留 ADB 回环。阶段 8 已接入[离线分析工具](CORE-TOOLS.md)，输入和输出见[12 组样例](remote-v1-tools.json)。

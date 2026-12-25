@@ -169,6 +169,7 @@ fun Workspace(app: CapApp) {
             app.verifying != null -> RuleDetail(app, ::add) { app.verifying = null }
             !nav.extensions.active -> WorkspaceSheets(nav)
         }
+        RemotePairingSheet(app.remote)
         val bottomInset = when {
             !primary -> 80
             app.tab == WorkspaceTab.CAPTURE -> if (app.pending.isEmpty()) 134 else 178

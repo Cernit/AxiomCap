@@ -107,7 +107,6 @@ func TestPhoneExportPickerBindsSelectionFormatAndGrant(t *testing.T) {
 	d := startRemoteTest(t)
 	peer := d.pair("web")
 	session := importShop(t, d.e, d.root)
-	d.allowWrites(peer, []string{session}, "records_annotate")
 	q := exportRequest{Session: session, Format: "json", IDs: []string{d.e.order[4], d.e.order[1]}, Comments: true}
 	cmd, review := reviewPhoneExport(t, d.e, phoneExport(t, d.e, d.root, "selection", q))
 	if review.Source != closedHistory || review.Count != 2 || review.Marks != 0 {

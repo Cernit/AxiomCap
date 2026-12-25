@@ -22,15 +22,8 @@ type command struct {
 	ExpectedRevision                                 string
 	importPeer                                       *remotePeer
 	exportSink                                       io.Writer
-	Mutations                                        []string
-	AnalysisTools                                    []string
-	ConfigDomains                                    []string
-	ConfigAccess                                     string
 	Device                                           captureDevice
-	Controls                                         []string
-	Profile                                          string
 	Confirmed                                        bool
-	QueryFields, DetailFields                        []string
 	Read                                             json.RawMessage
 	Since, Until                                     int64
 	Offset                                           int
@@ -177,19 +170,19 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.localDelete(cmd)
 	case "schemaChangePreview", "schemaChange":
 		return e.localSchema(cmd)
-	case "mutationDecide":
-		return e.decideMutation(cmd)
+	case "mutationRun":
+		return e.runMutation(cmd)
 	case "records_annotate":
 		var q annotationRequest
 		if !decodeRequest(cmd.Read, &q, maxMutationInput) {
 			return nil, errReadInvalid
 		}
 		return e.localReader(cmd.Path).annotateRecords(nil, q)
-	case "workspaceLoad", "workspaceDecode", "workspacePrepare", "workspaceDecide", "workspaceFinish", "workspaceRuntime", "workspaceRulePreview":
+	case "workspaceLoad", "workspaceDecode", "workspacePrepare", "workspaceTake", "workspaceFinish", "workspaceRuntime", "workspaceRulePreview":
 		return e.workspaceCommand(cmd)
 	case "controlHost", "controlPreview", "controlSubmit", "controlTake", "controlBegin", "controlFinish", "controlReset":
 		return e.controlCommand(cmd)
-	case "remoteStart", "remoteStartLAN", "remotePairing", "remoteStop", "remoteStatus", "remoteApprove", "remoteRevoke", "remoteStandby":
+	case "remoteStart", "remoteStartLAN", "remoteStop", "remoteStatus", "remoteApprove", "remoteRevoke", "remoteStandby":
 		return e.remoteCommand(cmd)
 	case "capabilities":
 		return e.localReader(cmd.Path).capabilities(), nil
