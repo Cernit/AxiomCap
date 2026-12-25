@@ -24,9 +24,6 @@ type deletion struct {
 }
 
 func (p *remotePeer) requestDelete(ctx context.Context, q deleteRequest) (mutationResult, error) {
-	if !p.permits("session_delete") {
-		return mutationResult{}, errReadForbidden
-	}
 	c := p.reader
 	if q.Instance != c.e.reads.instance || !c.visible(q.Session) {
 		return mutationResult{}, errReadMissing
@@ -38,7 +35,7 @@ func (p *remotePeer) requestDelete(ctx context.Context, q deleteRequest) (mutati
 			return mutationPlan{}, err
 		}
 		return mutationPlan{
-			preview: mutationPreview{Working: d.Working, History: d.History}, detail: d,
+			preview: mutationPreview{Working: d.Working, History: d.History},
 			commit: func() (mutationOutcome, error) {
 				_, err := c.e.deleteSession(c.root, q.Session, d.Revision, true, p)
 				return mutationOutcome{}, err

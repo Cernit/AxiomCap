@@ -4,58 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 )
 
-// These grants are independent of config access and of any mutation grant.
-// Decoding an active type exposes its name, never the rest of the catalog.
 var analysisTools = []string{
 	"bytes_transform", "bytes_smart_decode", "records_protobuf", "rules_preview",
 	"scripts_check", "scripts_test", "plugin_actions", "plugin_tool", "plugin_transform",
 	"plugin_inspect", "plugin_session",
 }
 
-func validAnalysisGrant(cmd command) bool {
-	if !validGrant(cmd.AnalysisTools, analysisTools) {
-		return false
-	}
-	for _, op := range cmd.AnalysisTools {
-		if strings.HasPrefix(op, "plugin_") && !slices.Contains(cmd.AnalysisTools, "plugin_actions") {
-			return false
-		}
-		switch op {
-		case "records_protobuf":
-			if len(cmd.IDs) == 0 || !slices.Contains(cmd.DetailFields, "bodies") {
-				return false
-			}
-		case "rules_preview":
-			if len(cmd.IDs) == 0 {
-				return false
-			}
-		case "scripts_test", "plugin_inspect", "plugin_session":
-			if len(cmd.IDs) == 0 || !slices.Contains(cmd.QueryFields, "targets") {
-				return false
-			}
-			if op == "scripts_test" && (!slices.Contains(cmd.DetailFields, "url") ||
-				!slices.Contains(cmd.DetailFields, "headers") || !slices.Contains(cmd.DetailFields, "bodies")) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func (c readClient) canUseTool(op string) bool {
-	if op == "protobuf_types" {
-		op = "records_protobuf"
-	}
-	return c.local || slices.Contains(c.tools, op)
-}
-
 func (c readClient) addAnalysisTools(caps *readCapabilities) {
 	for _, op := range analysisTools {
-		if !c.canUseTool(op) || strings.HasPrefix(op, "plugin_") {
+		if strings.HasPrefix(op, "plugin_") {
 			continue
 		}
 		if op == "records_protobuf" {
@@ -63,11 +23,7 @@ func (c readClient) addAnalysisTools(caps *readCapabilities) {
 		}
 		caps.Operations = append(caps.Operations, op)
 	}
-	if c.canUseTool("plugin_actions") {
-		c.addPluginActions(caps)
-	} else if c.canRead("tags") {
-		caps.TagRevision = readDigest(c.grant, c.e.plugins.currentTags())
-	}
+	c.addPluginActions(caps)
 }
 
 func toolInputLimit(op string) int {
@@ -95,11 +51,8 @@ func callTool[Q, R any](ctx context.Context, raw []byte, limit int, call func(co
 }
 
 func (c readClient) analysisTool(ctx context.Context, op string, raw []byte) (any, error) {
-	if !c.canUseTool(op) {
-		return nil, errReadForbidden
-	}
 	// Share the two bounded read slots with archive lookups, never a live
-	// capture/forwarding slot. No grant-derived cache of samples or results.
+	// capture/forwarding slot. No per-client cache of samples or results.
 	if err := c.e.reads.acquire(ctx); err != nil {
 		return nil, err
 	}
@@ -180,7 +133,7 @@ func pageTools[T any](ctx context.Context, c readClient, q pageRequest, kind, ve
 	if !q.valid() {
 		return toolPage[T]{}, errReadInvalid
 	}
-	key := readDigest(c.grant, kind, version, q.size())
+	key := readDigest(c.clientID, kind, version, q.size())
 	start, err := c.e.reads.resume(q.Cursor, key)
 	if err != nil {
 		return toolPage[T]{}, err

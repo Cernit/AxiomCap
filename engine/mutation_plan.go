@@ -9,14 +9,11 @@ import (
 const mutationLifetime = 2 * time.Minute
 
 var (
-	errStorage         = errors.New("storage_failed")
-	errRejected        = errors.New("rejected")
+	errStorage = errors.New("storage_failed")
+
 	errMutationTimeout = errors.New("timeout")
 )
 
-// Only information suitable for the requesting grant goes in a result.
-// The Android-only review also contains the exact selection, the destination
-// and any local consequences that should not be disclosed to the applicant.
 type mutationPreview struct {
 	Format    string `json:"format,omitempty"`
 	Source    string `json:"source,omitempty"`
@@ -30,12 +27,6 @@ type mutationPreview struct {
 	Variant   string `json:"variant,omitempty"`
 }
 
-type mutationReview struct {
-	mutationResult
-	Confirmation string `json:"confirmationId"`
-	Detail       any    `json:"detail,omitempty"`
-}
-
 type mutationOutcome struct {
 	fileExpires int64
 	replay      <-chan error
@@ -46,8 +37,8 @@ type mutationOutcome struct {
 }
 
 type mutationPlan struct {
-	preview  mutationPreview
-	detail   any
+	preview mutationPreview
+
 	count    int
 	deadline int64
 	commit   func() (mutationOutcome, error)
@@ -65,12 +56,9 @@ func mutationFailure(err error) error {
 	return errUnknown
 }
 
-// At most one unconfirmed or executing plan per peer. Never hold a listener
-// or capture lock across a preview, filesystem I/O, JNI callback or user wait.
+// At most one queued or executing plan per peer. Never hold a listener
+// or capture lock across a preview, filesystem I/O, or JNI callback.
 func (p *remotePeer) propose(ctx context.Context, result mutationResult, args any, prepare func() (mutationPlan, error)) (mutationResult, error) {
-	if !p.permits(result.Action) {
-		return mutationResult{}, errReadForbidden
-	}
 	if result.Session != "" && !p.reader.visible(result.Session) {
 		return mutationResult{}, errReadMissing
 	}
@@ -116,11 +104,11 @@ func (p *remotePeer) propose(ctx context.Context, result mutationResult, args an
 	r := &job.result
 	preview := plan.preview
 	r.State, r.Count, r.Preview = "pending", plan.count, &preview
-	r.Expires = min(time.Now().Add(mutationLifetime).UnixMilli(), p.info.ExpiresMs)
+	r.Expires = time.Now().Add(mutationLifetime).UnixMilli()
 	if plan.deadline > 0 {
 		r.Expires = min(r.Expires, plan.deadline)
 	}
-	job.confirmation, job.plan = uid(), &plan
+	job.ticket, job.plan = uid(), &plan
 	p.expireMutationLocked()
 	return job.result, nil
 }
@@ -131,21 +119,12 @@ func (p *remotePeer) expireMutationLocked() {
 	}
 }
 
-func (p *remotePeer) reviewLocked() *mutationReview {
-	p.expireMutationLocked()
-	job := p.proposal
-	if job == nil || job.result.State != "pending" {
-		return nil
-	}
-	return &mutationReview{job.result, job.confirmation, job.plan.detail}
-}
-
-// Only the trusted phone host can consume the single-use confirmation.
-// Validation is repeated at each operation's actual commit point.
-func (e *Engine) decideMutation(cmd command) (mutationResult, error) {
+// The Android host dequeues a prepared plan once, then refreshes the
+// corresponding local state. Revalidate at the actual commit point.
+func (e *Engine) runMutation(cmd command) (mutationResult, error) {
 	e.remote.mu.Lock()
 	s := e.remote.current
-	if s == nil || s.expired() {
+	if s == nil {
 		e.remote.mu.Unlock()
 		return mutationResult{}, errUnauthorized
 	}
@@ -157,14 +136,9 @@ func (e *Engine) decideMutation(cmd command) (mutationResult, error) {
 	e.mu.Lock()
 	p.expireMutationLocked()
 	job := p.proposal
-	if p.revoked() || job == nil || job.result.State != "pending" || job.confirmation != cmd.Token {
+	if p.revoked() || job == nil || job.result.State != "pending" || job.ticket != cmd.Token {
 		e.mu.Unlock()
 		return mutationResult{}, errConfirmation
-	}
-	if !cmd.Confirmed {
-		r := p.finishMutationLocked(job, "rejected", errRejected)
-		e.mu.Unlock()
-		return r, nil
 	}
 	job.result.State = "executing"
 	commit := job.plan.commit

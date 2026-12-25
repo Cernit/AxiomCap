@@ -568,7 +568,7 @@ func TestQueryWorkingScratchIsolation(t *testing.T) {
 	var readers sync.WaitGroup
 	for i := range 8 {
 		session := []string{first, second}[i%2]
-		c := readClient{e: e, root: root, grant: uid(), sessions: map[string]bool{session: true}, queryFields: []string{"targets", "annotations"}}
+		c := readClient{e: e, root: root, clientID: uid()}
 		readers.Go(func() {
 			for range 12 {
 				page, err := c.listRecords(t.Context(), request(session))

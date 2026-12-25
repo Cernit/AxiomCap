@@ -21,7 +21,7 @@ const (
 	fileLifetime  = 5 * time.Minute
 )
 
-// One pool per grant. Unlink on creation so that even process death leaves
+// One pool per paired computer. Unlink on creation so that even process death leaves
 // no readable copy behind. The host supplies the private directory; a client
 // filename is display metadata and is never used to open a file.
 type transferPool struct {
@@ -121,7 +121,7 @@ func (p *remotePeer) keepFileLocked(t *transfer) {
 		context.AfterFunc(p.ctx, b.close)
 	}
 	t.id = uid()
-	t.expires = min(p.info.ExpiresMs, time.Now().Add(fileLifetime).UnixMilli())
+	t.expires = time.Now().Add(fileLifetime).UnixMilli()
 	b.files[t.id] = t
 	t.timer = time.AfterFunc(time.Until(time.UnixMilli(t.expires)), func() {
 		b.mu.Lock()
@@ -140,21 +140,18 @@ func (p *remotePeer) stage(q stageChunk) (fileChunk, error) {
 		return empty, errReadInvalid
 	}
 	kind := strings.ToLower(filepath.Ext(q.Name))
-	action := "session_import"
+
 	limit := sessionFileLimit
 	switch kind {
 	case ".json", ".axcap":
 	case ".har":
 		limit = harLimit
 	case ".proto":
-		action, limit = "schema_import", protoSourceLimit
+		limit = protoSourceLimit
 	case ".protoset":
-		action, limit = "schema_import", protoSetLimit
+		limit = protoSetLimit
 	default:
 		return empty, errReadInvalid
-	}
-	if !p.permits(action) {
-		return empty, errReadForbidden
 	}
 	if q.Size > limit {
 		return empty, errReadInvalid
@@ -207,7 +204,7 @@ func (p *remotePeer) stage(q stageChunk) (fileChunk, error) {
 	return fileChunk{File: t.id, Size: t.size, Next: t.written, Expires: t.expires}, nil
 }
 
-// Caller must re-read at confirmation. File identity alone is not consent.
+// Re-read when executing the job. The staged transfer may have expired.
 func (p *remotePeer) uploaded(id string, schema bool) (schemaFile, int64, error) {
 	b := &p.files
 	b.mu.Lock()
@@ -240,9 +237,6 @@ func (p *remotePeer) releaseFiles(ids ...string) {
 // Only exports that passed phone review can be read. Upload handles cannot
 // be used for download, nor can another peer guess its way into this pool.
 func (p *remotePeer) download(q readChunk) (fileChunk, error) {
-	if !p.permits("session_export") {
-		return fileChunk{}, errReadForbidden
-	}
 	b := &p.files
 	b.mu.Lock()
 	defer b.mu.Unlock()

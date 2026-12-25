@@ -13,7 +13,7 @@ import (
 var errConfirmation = errors.New("confirmation_expired")
 
 // Each document lives in exactly one preferences file. The empty domain is
-// the original next-capture contract. New domains require separate grants.
+// the original next-capture contract.
 var configDomains = []string{"backend", "https", "rules", "analysis", "extensions", "sources"}
 
 const maxConfigInput = 256 << 10
@@ -167,9 +167,6 @@ func (p *remotePeer) changeLocked() *configChange {
 }
 
 func (p *remotePeer) configOperation(path string, raw []byte) (configView, error) {
-	if p.info.ConfigAccess == "" || path != "/v1/config_get" && p.info.ConfigAccess != "edit" {
-		return configView{}, errReadForbidden
-	}
 	var get struct {
 		Domain string `json:"domain"`
 	}
@@ -196,9 +193,6 @@ func (p *remotePeer) configOperation(path string, raw []byte) (configView, error
 	if domain != "" {
 		if !slices.Contains(configDomains, domain) {
 			return configView{}, errReadInvalid
-		}
-		if !slices.Contains(p.info.ConfigDomains, domain) {
-			return configView{}, errReadForbidden
 		}
 	}
 	e := p.reader.e
@@ -246,7 +240,7 @@ func (p *remotePeer) configOperation(path string, raw []byte) (configView, error
 			return configView{}, err
 		}
 		p.change = &configChange{configApply: configApply{preview.Expected, uid()}, Domain: domain, State: "preview", Patch: plan.Patch, plan: plan,
-			Expires: min(p.info.ExpiresMs, time.Now().Add(2*time.Minute).UnixMilli())}
+			Expires: time.Now().Add(2 * time.Minute).UnixMilli()}
 	case "/v1/config_apply":
 		if c.State == "preview" {
 			p.change.State = "pending"
@@ -256,7 +250,7 @@ func (p *remotePeer) configOperation(path string, raw []byte) (configView, error
 	if p.change != nil && p.change.Domain == domain {
 		out.Change = p.changeLocked()
 	}
-	if domain == "analysis" || domain == "sources" || p.info.AllowStatus && e.control.active == nil && e.captureLocked().Running {
+	if domain == "analysis" || domain == "sources" || e.control.active == nil && e.captureLocked().Running {
 		out.Effective = s.effective
 	}
 	return out, nil
@@ -321,15 +315,15 @@ func (e *Engine) workspaceCommand(cmd command) (any, error) {
 			return nil, err
 		}
 		return plan, nil
-	case "workspaceDecide":
+	case "workspaceTake":
 		e.remote.mu.Lock()
 		defer e.remote.mu.Unlock()
 		s := e.remote.current
-		if s == nil || s.expired() {
+		if s == nil {
 			return nil, errUnauthorized
 		}
 		p := s.findLocked(cmd.ID)
-		if p == nil || p.info.ConfigAccess != "edit" {
+		if p == nil {
 			return nil, errUnauthorized
 		}
 		e.mu.Lock()
@@ -340,10 +334,6 @@ func (e *Engine) workspaceCommand(cmd command) (any, error) {
 				return nil, errReadRevision
 			}
 			return nil, errConfirmation
-		}
-		if !cmd.Confirmed {
-			p.change.State = "rejected"
-			return nil, nil
 		}
 		plan := c.plan
 		if err := e.reserveConfigLocked(plan, c.Expected); err != nil {

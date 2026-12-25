@@ -34,15 +34,13 @@ func TestAnalysisProtobufAcrossSourcesAndClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.allowTools(web, id, plain)
-	d.host(command{Op: "remoteApprove", ID: ai.id, IDs: []string{id, plain}, DetailFields: []string{"bodies"}, AnalysisTools: []string{"records_protobuf"}})
 	var types toolPage[string]
 	d.localTool("protobuf_types", pageRequest{}, &types)
 	if !slices.Equal(types.Items, lib.Types) || len(types.Items) != 2 {
 		t.Fatal(types)
 	}
 	for _, p := range []testPeer{web, ai} {
-		d.post(p, "schema_list", "{}", 403, nil)
+		d.post(p, "schema_list", "{}", 200, nil)
 		var first, next toolPage[string]
 		q := pageRequest{Limit: 1}
 		raw := d.post(p, "protobuf_types", q, 200, &first)
@@ -74,15 +72,14 @@ func TestAnalysisProtobufAcrossSourcesAndClients(t *testing.T) {
 				t.Fatal("unexpected decoded RPC result", raw)
 			}
 			var wire protobufResult
-			raw = d.post(ai, "records_protobuf", q, 200, &wire)
-			if wire.View == nil || wire.View.Method != "" || wire.View.Type != "" || strings.Contains(raw, ex.Method) ||
-				len(wire.View.Fields) == 0 || wire.View.Fields[0].Number != 1 {
-				t.Fatal("body-only grant inferred URL", raw)
+			d.post(ai, "records_protobuf", q, 200, &wire)
+			if !reflect.DeepEqual(wire, auto) {
+				t.Fatal("clients decoded different messages")
 			}
 			pick := q
 			pick.Type = ex.Type
 			d.post(ai, "records_protobuf", pick, 200, &manual)
-			if manual.View == nil || manual.View.Method != "" || !reflect.DeepEqual(manual.View.Fields, auto.View.Fields) {
+			if manual.View == nil || !reflect.DeepEqual(manual.View.Fields, auto.View.Fields) {
 				t.Fatal(manual)
 			}
 		}

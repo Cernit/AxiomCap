@@ -2,25 +2,25 @@
 
 [重构方案](CORE-REFACTOR.md) · [配对和 ADB 转发](CORE-REMOTE.md) · [OpenAPI 1.10.0](remote-v1.yaml) · [18 组请求与响应样例](remote-v1-mutations.json) · [验收矩阵](CORE-VALIDATION.md)
 
-阶段 5 在 `08bb73b` 上接入网页和 MCP，在 `4cb1740` 上补齐手机侧操作与跨端复核。以下复验通过 ADB 转发连接手机回环接口。阶段 6 起也可经[局域网 HTTPS](CORE-LAN.md)接入，沿用相同的变更权限与审批。进入「工具 → 远程连接」，分别核对网页和 MCP 的配对码，在「标注、文件与处置」选取需要的权限。所有新增权限默认关闭。更换客户端、操作或会话范围需要重新配对。
+[完成配对](CORE-REMOTE.md)后，网页、MCP 和 CLI 可通过 ADB 回环或[局域网 HTTPS](CORE-LAN.md)使用相同的操作。手机的「远程连接 → 变更记录」可查看结果。
 
-**授权标注后可以立即读写工作集的色标与备注。** 其余影响会话、类型库或流量的变更，需要在手机的「核对变更申请」中逐次确认。临时上传、读取类型库、下载已批准的导出文件无需再次确认。只想查备注时，可单独授权「报文读取与对比 → 标记颜色和备注原文」即 `detailFields.notes`。`queryFields.annotations` 仍然只允许匹配。
+**已配对电脑可以直接修改标注、导入或删除会话、修改类型库、处置断点和重放请求。** 手机自动执行，无逐次审批。删除、上传和重放可能产生不可撤销的影响，务必在客户端核对目标。
 
-[阶段 7 受控断点与重放](CORE-DEVICE.md#受控断点与重放)补充 NetLab 的真实 GET、双端竞争、手机审核和断线后按操作 ID 取回子记录的结果。
+[隔离设备测试](../../tools/phase7/README.md)覆盖同一电脑从网页和 MCP 并发处理同一断点，并在断线后按操作 ID 查询重放结果。
 
-## 一次申请怎样完成
+## 一次操作怎样完成
 
-1. 先读 `capabilities.operations`，只使用已列出的动作。用 `sessions_list` 和 `records_list` 获取授权会话和选区。`version` 固定数据源及其当前内容，`revision` 固定工作集的一行，`schema_list.revision` 固定类型库。三者用途不同。不要在客户端计算版本或跨授权复用行版本。
+1. 先读 `capabilities.operations`，只使用已列出的动作。用 `sessions_list` 和 `records_list` 获取会话和选区。`version` 固定数据源及其当前内容，`revision` 固定工作集的一行，`schema_list.revision` 固定类型库。三者用途不同。不要在客户端计算版本或跨电脑复用行版本。
 2. 对一次明确的意图生成一个随机 `operationId`，长度 16–64，字符为字母、数字、下划线或连字符。用 `POST /v1/<操作名>` 或同名 MCP 工具提交。[样例](remote-v1-mutations.json)中的 ID、版本和时间仅供说明，各例可独立阅读。实测时必须换用当前客户端实际读到的值。
-3. `preparing` 表示准备预览，`pending` 等待用户批准，`executing` 表示已开始执行。等待时只调用 `operations_get`，例如 `{"operationId":"sample-operation-06"}`，值换成原操作 ID。每端同时最多一份待审或执行中的变更申请，标注单独进行。确认最长保留两分钟，到授权、输入文件或等待项的原截止时间为止，以最早者为准。
-4. 手机查看申请方、目标、报文版本、范围及后果。一次性确认标识只交给本机 JNI。确认时 Go 重新获取源记录、校验权限和版本并复查影响范围。过期、撤销、文件替换或目标改变均不能沿用旧确认。断点申请被拒绝时，等待项仍遵守原有期限。
-5. `succeeded` 表示本次动作完成。重放完成只说明收到了完整的 HTTP 结果，业务状态请看新记录。`failed`、`rejected`、`expired` 分别表示失败、手机拒绝和过期。`outcome_unknown` 表示已发生或可能发生外部影响，无法确认最终结果。**断线或结果未知时禁止自动重发。** 保留原授权与操作 ID 查结果。网页用同一标签页「重新连接」，MCP 保留原进程。撤销、窗口关闭、应用进程退出或换一份授权后无法查询原操作。
+3. `preparing` 表示准备计划，`pending` 表示等待手机自动执行，`executing` 表示已经开始。等待时只调用 `operations_get`，例如 `{"operationId":"sample-operation-06"}`。同一台电脑最多有一个排队或执行中的计划，标注单独处理。排队最长两分钟，输入文件或断点更早失效时按其截止时间处理。
+4. 手机宿主经 JNI 取走任务，Go 在真正执行时复查记录版本、目标和影响范围。过期、解除配对、文件替换或目标改变均会使尚未执行的计划失效。
+5. `succeeded` 表示动作完成。重放完成仅表示收到了完整 HTTP 结果，业务状态需查看子记录。`failed` 和 `expired` 分别表示失败和过期。`outcome_unknown` 表示可能已产生外部影响，无法确认最终结果。**断线或结果未知时禁止自动重发。** 使用原操作 ID 查询结果。解除配对、监听重启或进程退出会清除临时回执。
 
-同一授权下，采集控制和本阶段操作共用操作 ID 命名空间。已受理的同一动作和参数返回原状态，即使目标已删除也不会重复执行。复用 ID 更换动作或参数会冲突。每份授权最多登记 256 个本阶段操作，达到上限时保持已有结果可查。`files_stage` 使用专门的 `uploadId` 和字节偏移。配置的确认与查询仍按[阶段 4](CORE-CONFIG.md)处理。
+同一台电脑的采集和变更共用操作 ID。同一个 ID 和相同参数返回原状态，重复使用 ID 提交不同动作或参数会冲突。每台电脑最多登记 256 个变更，终态回执保留 30 分钟后可回收。`files_stage` 使用专门的 `uploadId` 和字节偏移。配置操作见[配置契约](CORE-CONFIG.md)。
 
 ## 手机端怎样接续
 
-[Android 宿主](../../app/src/main/java/dev/axiomcap/CoreMutations.kt)处理文件选择、表单、确认和展示。[Go 核心](../../engine/mutation_local.go)区分本机进程与各个远程授权。下表的 JNI 命令和宿主字段仅在手机内使用。网页和 MCP 只能调用下一节的公开操作。
+[Android 宿主](../../app/src/main/java/dev/axiomcap/CoreMutations.kt)处理文件选择、表单、确认和展示。[Go 核心](../../engine/mutation_local.go)区分本机进程与各台配对电脑。下表的 JNI 命令和宿主字段仅在手机内使用。网页和 MCP 只能调用下一节的公开操作。
 
 文件、类型库、删除和重放的预览返回 `operationId` 和 `expiresMs`。确认时将原 ID 放入 `Token`，按原参数提交。核心只为预览保留校验摘要、目标引用和影响摘要。预览最长有效两分钟，待提交和已过期的预览最多 32 份，空间不足优先清理过期或最早的预览。每进程最多 512 份回执，执行中的操作不会被清理，终态保留 30 分钟。手机通过 `operations_get` 的 `Read` 传入 `{"operationId":"sample-operation-06"}` 查询自己的回执。换进程后原回执失效。
 
@@ -38,60 +38,60 @@
 
 **编辑与草稿**　`editorBuild` 从 `Read` 接收方法、网址、状态码、头字段和正文。Go 保留重复头、原始尾部字段和不可编辑的二进制正文，移除由传输层生成的字段。正文与头部（含尾部字段）各限 64 KiB。手机按会话和记录区分快速草稿与命名副本，合计最多 12 份、2 MiB。原记录离开工作集后清除对应副本。网页和 MCP 都无法读取未提交内容。
 
-## 操作、授权与影响
+## 操作与影响
 
-下表每个操作名都对应 [JSON 样例](remote-v1-mutations.json)中的 `operation`。`request` 是完整请求体，`response` 是返回对象。除文件分块和查询外，客户端还需对应的单项操作授权。会话操作必须使用获准的会话。
+下表每个操作名都对应 [JSON 样例](remote-v1-mutations.json)中的 `operation`。`request` 是完整请求体，`response` 是返回对象。
 
 | 操作 | 关键输入和成功结果 | 可用范围及核对重点 |
 | --- | --- | --- |
 | `records_annotate` | `targets` 中每条提供 `recordId`、`revision`。结果返回 `count` 和实际改动数 `changed` | 仅 `workingSet`，一次 1–500 条。遗漏字段保留，空串清除。色标可批量修改，备注限单条、最多 500 个 Unicode 码点。任一行缺失或过期都不改动整批 |
-| `files_stage` | 每个文件固定 `uploadId`、`name`、`size`，从 `offset: 0` 开始发送 Base64 `data`。返回 `fileId`、`next`、`size`、`expiresMs` | 需对应的会话或类型库导入授权。只接受文件名。按 `next` 续传，已写字节不能替换。`next == size` 才可申请导入 |
-| `session_import` | 提交已完成的 `fileId`，预览条数、字节数、跳过、不完整和淘汰数。确认后返回新 `sessionId` | 支持 HAR、AxiomCap JSON 和 .axcap。手机展示文件摘要及预计移出的会话。淘汰涉及未授权会话时拒绝。导入的新会话不自动共享 |
-| `session_export` | 提交 `source`、列表 `version`、`format` 和范围。完成后返回 `fileId` 与 `fileExpiresMs` | 必须明确选用非空 `recordIds` 或 `wholeSource: true`，后者忽略筛选。支持工作集与已关闭存档，具体权限见下文 |
-| `files_read` | 用导出返回的 `fileId`、`offset` 获取 Base64 `data`。按 `next` 读取至 `size` | 仅原导出授权可以下载。不能读取上传文件、任意路径、其他客户端的文件或已过期文件。下载后的副本无法收回 |
+| `files_stage` | 每个文件固定 `uploadId`、`name`、`size`，从 `offset: 0` 开始发送 Base64 `data`。返回 `fileId`、`next`、`size`、`expiresMs` | 只接受文件名。按 `next` 续传，已写字节不能替换。`next == size` 才可导入 |
+| `session_import` | 提交已完成的 `fileId`，成功后返回新 `sessionId` | 支持 HAR、AxiomCap JSON 和 .axcap。完成后新会话直接可见 |
+| `session_export` | 提交 `source`、列表 `version`、`format` 和范围。完成后返回 `fileId` 与 `fileExpiresMs` | 必须明确选用非空 `recordIds` 或 `wholeSource: true`，后者忽略筛选。支持工作集与已关闭存档，导出内容见下文 |
+| `files_read` | 用导出返回的 `fileId`、`offset` 获取 Base64 `data`。按 `next` 读取至 `size` | 仅发起导出的电脑可以下载。不能读取上传文件、任意路径、其他电脑的文件或已过期文件。下载后的副本无法收回 |
 | `session_delete` | `instanceId` 和 `sessionId`，预览工作集及存档数量 | 删除整个会话及其本机正文、标注和对应草稿。活动会话、写入收尾、等待或重放中不可删除。审批后目标变化须重新核对 |
-| `schema_list` | `{}` 返回 `revision`、`active` 和 `groups` | 单独授权后可查类型库摘要，不返回描述文件。以下三项还需各自的变更授权，并提交 `expectedRevision` |
-| `schema_import` | 提交 `fileIds`，确认后启用对应分组并返回新版本 | 1–32 个 .proto 合计最多 512 KiB，或一个 .protoset 最多 2 MiB。预览只编译和校验。最多保留 16 组、合计 8 MiB |
+| `schema_list` | `{}` 返回 `revision`、`active` 和 `groups` | 只提供类型库摘要，不返回描述文件。以下三项变更需提交 `expectedRevision` |
+| `schema_import` | 提交 `fileIds`，成功后启用对应分组并返回新版本 | 1–32 个 .proto 合计最多 512 KiB，或一个 .protoset 最多 2 MiB。预览只编译和校验。最多保留 16 组、合计 8 MiB |
 | `schema_select` | 提交 `groupId`，成功返回 `revision` | 必须显式指定分组。空串停用用户类型。影响手机上的 Protobuf 解码 |
 | `schema_remove` | 提交非空 `groupId`，成功返回 `revision` | 移除当前分组也会停用它。不会修改已保存的会话 |
 | `pending_resolve` | `records_get.pending` 提供 `stage` 和 `deadlineMs`。提交 `ref`、`source`、`revision`、原 `stage` 及 `decision` | 只在当前调试抓包的 VPN 或 Root 代理后端使用。仅支持原样放行 `pass` 或终止 `abort`。同一等待项最多接受一个决定 |
-| `records_replay` | 提交 `ref`、`source`、`revision` 和 `replayVariants` 中的 `request` 或 `sent`。发送后 `recordId` 是子记录，`sourceRecordId` 是来源 | 另需 `url`、`headers` 和 `bodies`。只使用完整且符合条件的工作集请求。手机核对方法、目标、版本、正文长度和可能的淘汰。重复发送可能产生外部影响 |
-| `operations_get` | 用原 `operationId` 查询本次授权下的受理状态和终态 | 采集控制仍返回带 `status` 的控制结果。记录变更返回 `MutationResult`。未查到结果不代表未执行 |
+| `records_replay` | 提交 `ref`、`source`、`revision` 和 `replayVariants` 中的 `request` 或 `sent`。发送后 `recordId` 是子记录，`sourceRecordId` 是来源 | 只使用完整且符合条件的工作集请求。手机核对方法、目标、版本、正文长度和可能的淘汰。重复发送可能产生外部影响 |
+| `operations_get` | 用原 `operationId` 查询本次连接中的受理状态和终态 | 采集控制仍返回带 `status` 的控制结果。记录变更返回 `MutationResult`。未查到结果不代表未执行 |
 
 ### 判断断点和重放是否可用
 
-先检查操作和详情授权。只有 `records_get` 提供 `pending` 时才可申请处置，申请重放也只能使用 `replayVariants` 列出的版本。未获相应权限时省略可用性字段。网页和 MCP 不应从报文摘要推测权限或自行构造目标。
+先读 `records_get`。仅当详情提供 `pending` 时才能处置断点。重放只能使用 `replayVariants` 列出的版本。请直接使用接口给出的可用性信息。
 
 - `pendingUnavailable` 区分非等待项、阶段或版本已变、等待到期、会话已失效、忙碌和不支持的来源。重新获取记录不会延长等待期限。
 - `replayUnavailable` 区分只读导入、请求仍在处理、无请求、正文不完整、协议升级和尚不支持的来源。`closed_history` 表示读取的是已关闭存档。两种操作都需要当前工作集引用。
 
 ### 导出与文件约束
 
-- **网址和头字段**。两种格式都需 `url` 和 `headers`。原始头字段可能含 Cookie 和凭据。关闭 `includeQuery` 仅移除请求地址的查询串，无法清除头字段、正文和其他业务数据中的敏感内容。
-- **可选内容**。默认不附查询串、正文或备注。`includeBodies` 另需 `bodies`，`includeComments` 另需 `notes`。HAR 默认使用原始请求与上游响应，`actual: true` 优先实际发出与交付。HAR 只保留可表示的 HTTP 交换，最多 500 条、16 MiB。
-- **AxiomCap JSON**。保存所有已保留的报文版本、色标与检查结果，另需 `notes` 和 `checks`，正文开启时另需 `messages`。时间标记要求包含备注，且导出覆盖完整的已关闭存档。手机「导出当前列表」由 Go 核对是否覆盖完整存档。手工选区即使恰好选中全部记录也不附时间标记。存档可能包含大于正文预览的内容，导出文件也可能超过手机重新导入的记录或正文上限。
-- **引用与配额**。每块最多 192 KiB 原始数据。单份授权的上传和下载各最多 32 个引用、合计各 32 MiB。文件引用最长存活五分钟，撤销或关闭时释放。输入由安卓文档选择器或客户端选择文件，远端只传字节和授权内引用。HTTP 不接受本机路径、FD、内部引擎命令、票据、`Original` 或任意重放目标。客户端不共享未提交的草稿。
-- **变更后的内存**。导入和重放均模拟工作集淘汰，确认前后核对相同记录和版本。等待项不会被淘汰。重放响应到达时若空间不足，宁可让该子记录离开工作集，也不会扩大已批准的淘汰范围。记录能否从历史读回取决于该会话是否已启用并成功写入存档。
+- **网址和头字段**。两种格式都包含网址和头字段。原始头字段可能含 Cookie 和凭据。关闭 `includeQuery` 仅移除请求地址的查询串，无法清除头字段、正文和其他业务数据中的敏感内容。
+- **可选内容**。默认不附查询串、正文或备注。用 `includeBodies` 和 `includeComments` 选择是否附加正文与备注。HAR 默认使用原始请求与上游响应，`actual: true` 优先实际发出与交付。HAR 只保留可表示的 HTTP 交换，最多 500 条、16 MiB。
+- **AxiomCap JSON**。保存所有已保留的报文版本、色标与检查结果。时间标记要求包含备注，且导出覆盖完整的已关闭存档。手机「导出当前列表」由 Go 核对是否覆盖完整存档。手工选区即使恰好选中全部记录也不附时间标记。存档可能包含大于正文预览的内容，导出文件也可能超过手机重新导入的记录或正文上限。
+- **引用与配额**。每块最多 192 KiB 原始数据。每台电脑的上传和下载各最多 32 个引用、合计各 32 MiB。文件引用最长存活五分钟，撤销或关闭时释放。输入由安卓文档选择器或客户端选择文件，远端只传字节和本次连接的文件引用。HTTP 不接受本机路径、FD、内部引擎命令、票据、`Original` 或任意重放目标。客户端不共享未提交的草稿。
+- **变更后的内存**。导入和重放均模拟工作集淘汰，执行前核对相同记录和版本。等待项不会被淘汰。重放响应到达时若空间不足，宁可让该子记录离开工作集，也不会扩大原计划的淘汰范围。记录能否从历史读回取决于该会话是否已启用并成功写入存档。
 
 ## 失败与审计
 
 | 返回 | 后续动作 |
 | --- | --- |
 | `invalid_argument`、`unsupported_scope` | 检查格式、字段、长度、选区、数据来源与报文完整性。空选区不能退回全量导出 |
-| `unauthorized`、`forbidden`、`needs_device_action` | 在手机核对本次授权、字段和当前状态。重新配对后旧引用与操作不会转移 |
+| `unauthorized`、`forbidden`、`needs_device_action` | 核对配对、请求来源和设备状态。重新配对后旧引用与回执失效 |
 | `revision_conflict`、`confirmation_expired`、`stale_session` | 重新读取版本、目标和影响范围，重新取得用户意图后用新 ID 提交 |
 | `not_found` | 目标已移除、不可见、文件尚未完成或引用失效。查不到操作结果时先在手机核实 |
 | `history_active`、`history_closing`、`history_damaged`、`storage_failed` | 核对会话是否仍在采集、收尾或存储失败。查看本机记录，不能声称已经持久化 |
 | `busy`、`timeout`、`internal_error` 或连接中断 | 等待、检查配额和连接。对已发送的写操作先查询原 ID，不能重发来探测结果 |
 | `outcome_unknown` | 可能已发出请求，或工作集已修改但无法确认存档写入。检查子记录、目标系统或存档，由用户决定下一步 |
 
-手机「远程连接 → 变更记录」展示本进程最近 64 条已登记的变更终态，区分本机、网页与 MCP。审计记录被替换不影响有效期内的操作查询。关闭监听后仍可在手机查看。记录时间、客户端及授权标识、操作 ID、动作、适用的目标引用与数量、结果和错误码。只读请求、分块、格式或授权检查阶段拒绝的输入不单列为变更。审计不持久化，不保存访问令牌、确认标识、备注、报文、文件内容或编辑草稿。撤销会阻止未执行的申请，已发送的请求和已交付的副本不能撤回。
+手机「远程连接 → 变更记录」展示本进程最近 64 条变更终态，区分本机和不同电脑。记录包括时间、电脑名称与配对标识、操作 ID、动作、目标引用、数量、结果和错误码。审计不持久化，不含密钥、备注、报文和文件内容。解除配对可阻止尚未执行的操作，无法撤回已发送的请求和已交付的副本。
 
 ## 复验
 
-1. 按[配对步骤](CORE-REMOTE.md)导入内置商城样例，分别授权网页与 MCP。先只给网页标注权限，确认另一端的 `records_get` 看不到备注。重新配对 MCP 并授予所需权限后两端读取同一行。网页写备注，MCP 用旧 `revision` 批量修改，确认整批冲突。刷新后批量改色，原备注应保留。
-2. 网页选一条记录申请 HAR 导出。确认前不能下载，手机核对完整 ID 后批准，文件仅含该条。再用其他授权读取相同 `fileId` 应失败。用已暂存的商城文件申请导入，确认后新会话仍需另行授权。
-3. 使用独立测试目录导入一组类型。在另一端停用后，旧版本的移除申请不能生效。对测试会话先申请删除，再修改其中一条备注，旧确认应失败。重新审批前可明确拒绝并查看终态。
+1. 按[配对步骤](CORE-REMOTE.md)导入商城样例。网页与 MCP 读取同一行。网页写入备注，MCP 用旧 `revision` 更新，预期发生版本冲突。重读详情后可以看到新备注。
+2. 网页选一条记录导出 HAR，从 MCP 读取同一文件并核对仅含该条。换另一台电脑访问此 `fileId` 应失败。导入已暂存的商城文件，检查新会话是否直接可见。
+3. 使用独立测试目录导入一组类型。在另一端停用后，旧版本的移除操作不能生效。修改测试会话的一条备注，使用旧版本提交删除应被拒绝。
 4. 用下方测试内的模拟等待项并发提交放行与终止，只能有一个成功。重放仅使用测试内的本机 HTTP 回环服务。分别验证断线后查询、相同 ID 重发、上游已接收后断开连接三种情形。核对服务实际收到的请求数和子记录 ID。
 
 ```sh
@@ -100,7 +100,7 @@
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:testDebugUnitTest :app:lintDebug -x :app:buildZygisk
 ```
 
-[Android 核心测试](../../app/src/androidTest/java/dev/axiomcap/CoreMutationsTest.kt)使用独立临时目录和回环服务。[手机界面测试](../../app/src/androidTest/java/dev/axiomcap/RemoteReadTest.kt)覆盖授权、接收网页标注、拒绝和确认删除。运行安装及仪器测试时使用独立测试包或无用户数据的测试设备。
+[Android 核心测试](../../app/src/androidTest/java/dev/axiomcap/CoreMutationsTest.kt)使用独立临时目录和回环服务。[手机界面测试](../../app/src/androidTest/java/dev/axiomcap/RemoteReadTest.kt)覆盖配对、标注与自动执行删除。请使用隔离测试设备。
 
 <details>
 <summary>Android 回归范围与复跑方法</summary>
@@ -116,7 +116,7 @@ CoreQueryTest
 SessionFileTest
 WorkspaceDomainsTest
 WorkspaceSettingsTest
-RemoteReadTest#grantAnnotationsAndReviewOneDeletionAtATime
+RemoteReadTest#pairOnceForAnnotationsAndAutomaticDelete
 RemoteReadTest#approveOnPhoneThenReadAfterClosingWorkspace
 ProtobufTest
 ReviewTest
@@ -150,6 +150,8 @@ adb -s "${ANDROID_SERIAL:?}" shell am instrument -w -e class "$classes" \
 核对运行器末行的通过数量和是否跳过。仅凭 ADB 退出码无法判断所有用例都通过。
 
 </details>
+
+> 以下为历史验证记录，旧版分项授权和限时连接步骤已失效。当前使用方法见[远程连接](CORE-REMOTE.md)。
 
 ## 阶段 5 收尾复验
 

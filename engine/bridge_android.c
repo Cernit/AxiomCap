@@ -5,8 +5,8 @@
 static JavaVM *vm;
 static jclass bridge;
 static jmethodID owner;
-static jmethodID ready, closed;
-static jmethodID signCertificate, exportFile;
+static jmethodID ready, changed;
+static jmethodID signCertificate, signRemote, exportFile;
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved) {
     JNIEnv *env;
     if ((*jvm)->GetEnv(jvm, (void **) &env, JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
@@ -17,9 +17,10 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved) {
     owner = (*env)->GetStaticMethodID(env, cls, "owner", "(ILjava/lang/String;ILjava/lang/String;I)Ljava/lang/String;");
     signCertificate = (*env)->GetStaticMethodID(env, cls, "signCertificate", "([B[B)[B");
     ready = (*env)->GetStaticMethodID(env, cls, "controlReady", "()V");
-    closed = (*env)->GetStaticMethodID(env, cls, "remoteClosed", "()V");
+    changed = (*env)->GetStaticMethodID(env, cls, "remoteChanged", "()V");
+    signRemote = (*env)->GetStaticMethodID(env, cls, "signRemote", "([B[B)[B");
     exportFile = (*env)->GetStaticMethodID(env, cls, "openExport", "(Ljava/lang/String;)I");
-    return owner && signCertificate && ready && closed && exportFile ? JNI_VERSION_1_6 : JNI_ERR;
+    return owner && signCertificate && ready && changed && signRemote && exportFile ? JNI_VERSION_1_6 : JNI_ERR;
 }
 
 // No request data crosses this callback. Android dequeues through JNI.
@@ -32,7 +33,7 @@ static void signalHost(jmethodID method) {
     if (attach) (*vm)->DetachCurrentThread(vm);
 }
 void controlReady(void) { signalHost(ready); }
-void remoteClosed(void) { signalHost(closed); }
+void remoteChanged(void) { signalHost(changed); }
 
 // Only the operation ID crosses the bridge. Android owns the picker URI
 // and transfers one descriptor to Go after the source has been verified.
@@ -55,7 +56,7 @@ int openExport(const char *operation) {
 }
 
 // Called on both the exporting Java thread and Go's TLS handshake threads.
-int signDigest(const void *keyHash, const void *digest, void *out, int capacity) {
+int signDigest(int remote, const void *keyHash, const void *digest, void *out, int capacity) {
     JNIEnv *env;
     int attach = (*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6) != JNI_OK;
     if (attach && (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return 0;
@@ -65,7 +66,7 @@ int signDigest(const void *keyHash, const void *digest, void *out, int capacity)
     if (keyArg && digestArg) {
         (*env)->SetByteArrayRegion(env, keyArg, 0, 32, keyHash);
         (*env)->SetByteArrayRegion(env, digestArg, 0, 32, digest);
-        jbyteArray result = (*env)->CallStaticObjectMethod(env, bridge, signCertificate, keyArg, digestArg);
+        jbyteArray result = (*env)->CallStaticObjectMethod(env, bridge, remote ? signRemote : signCertificate, keyArg, digestArg);
         if (!(*env)->ExceptionCheck(env) && result) {
             int n = (*env)->GetArrayLength(env, result);
             if (n > 0 && n <= capacity) {

@@ -17,9 +17,6 @@ func (s *protoSchema) typeVersion() string {
 }
 
 func (c readClient) protoTypes(ctx context.Context, q pageRequest) (toolPage[string], error) {
-	if !c.canRead("bodies") {
-		return toolPage[string]{}, errReadForbidden
-	}
 	s := c.e.schemas.active.Load()
 	var names []string
 	if s != nil {
@@ -79,9 +76,6 @@ func (x *Exchange) protoTarget(m *Message, response bool) string {
 
 func (c readClient) recordProtobuf(ctx context.Context, q protobufQuery) (protobufResult, error) {
 	var out protobufResult
-	if !c.canRead("bodies") {
-		return out, errReadForbidden
-	}
 	if q.SchemaVersion == "" || q.Direction != "request" && q.Direction != "response" ||
 		q.Frame != nil && (*q.Frame < 0 || *q.Frame >= rpcFrameLimit) {
 		return out, errReadInvalid
@@ -149,10 +143,7 @@ func (c readClient) recordProtobuf(ctx context.Context, q protobufQuery) (protob
 		}
 		data = frame.Body
 	}
-	var target string
-	if c.canRead("url") {
-		target = x.protoTarget(msg, response)
-	}
+	target := x.protoTarget(msg, response)
 	decodeMu.Lock()
 	defer decodeMu.Unlock()
 	if err := ctx.Err(); err != nil {

@@ -8,7 +8,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 
-// The PC owns the token. Only the code and the public connection parameters
+// The PC owns the private key. Only the code and the public connection parameters
 // cross the isolated app's ADB mailbox. Never approve a request in this test.
 class LanRejectionTest {
     @get:Rule val ui = createEmptyComposeRule()
@@ -34,22 +34,21 @@ class LanRejectionTest {
                 app.toolsTab = ToolsTab.BOX
             }
             click("远程连接")
-            click("局域网 HTTPS")
-            click("开启局域网 30 分钟")
+            click("开启局域网连接")
             ui.waitUntil(10_000) { !remote.busy && remote.state.lan.isNotEmpty() }
             val first = remote.state
-            directory.publish("ready", json("port" to first.port, "lan" to first.lan, "pin" to first.pin))
+            directory.publish("ready", json("port" to first.port, "lan" to first.lan))
             val request = File(directory, "request")
             ui.waitUntil(30_000) { request.exists() }
             val command = request.readText().trim()
             check(command.matches(Regex("reject [0-9]{6}")))
             val code = command.substringAfter(' ')
             ui.waitUntil(8000) {
-                remote.state.peers.any { it.pending && it.client == "web" && it.code == code }
+                remote.state.peers.any { it.pending && it.code == code }
             }
-            ui.onNode(hasText("核对 $code")).assertExists()
-            click("拒绝电脑网页请求")
-            ui.waitUntil(8000) { !remote.busy && remote.state.peers.none { it.client == "web" } }
+            ui.onNode(hasText(code.chunked(3).joinToString(" "))).assertExists()
+            click("拒绝")
+            ui.waitUntil(8000) { !remote.busy && remote.state.peers.none { it.pending } }
             check(remote.state.window == first.window)
             directory.publish("ack", json("command" to command))
             // Keep this window open until the first desktop response arrives.

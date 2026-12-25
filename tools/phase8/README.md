@@ -7,13 +7,14 @@
 ## 核心、网页及契约
 
 ```sh
+(cd remote && go vet ./... && go test -race -count=1 ./...)
 (cd engine && go vet ./... && go test -race -count=1 ./...)
 (cd tools/axiom-mcp && go vet ./... && go test -race -count=1 ./...)
 node --test tools/phase7/remote_web.test.mjs
 uv run --with pyyaml --with jsonschema --with openapi-spec-validator python tools/phase8/check_contract.py
 ```
 
-[检查器](check_contract.py)从 Android 源码提取功能入口、插件贡献与授权项，和[跨端任务清单](../../docs/design/KOTLIN-INVENTORY.md#跨端任务清单)、[OpenAPI 3.1](../../docs/design/remote-v1.yaml)及示例核对。`protobuf_types` 与 `records_protobuf` 共用一项授权。
+[检查器](check_contract.py)从 Android 和 Go 源码提取功能入口、插件贡献与分析接口，和[跨端任务清单](../../docs/design/KOTLIN-INVENTORY.md#跨端任务清单)、[OpenAPI 3.1](../../docs/design/remote-v1.yaml)及示例核对。还会检查双向 TLS 与配对接口的声明。
 
 ## 构建隔离包
 
@@ -53,9 +54,9 @@ uv run --with pyyaml --with jsonschema --with openapi-spec-validator \
   python tools/phase8/check_contract.py --live build/phase8/examples.json
 ```
 
-[桌面脚本](verify_tools.py)经 ADB 启动测试进程。控制器只接受本次运行标识和递增序号，用 `run-as` 向测试包的私有缓存传递配对码，逐一核对 Web 和 MCP 申请。手机仅对本机回环开启正常的 v1 接口。脚本使用 `adb forward --no-rebind`，结束时移除自己的转发，关闭共享并删除本次导入的会话和插件。不会打开 VPN、变更系统授权或调用普通包。
+[桌面脚本](verify_tools.py)经 ADB 启动测试进程。控制器只接受本次运行标识和递增序号，用 `run-as` 向测试包的私有缓存传递配对码，核对一次后供 Web 和 MCP 共用。手机仅对本机回环开启正常的 v1 接口。脚本使用 `adb forward --no-rebind`，结束时移除自己的转发，关闭共享并删除本次导入的会话和插件。不会打开 VPN、变更系统授权或调用普通包。
 
-- 核对字节转换、脚本、规则、gRPC-Web 和三个内置插件。用内置业务插件的内存副本更新版本和动作标题，随后回滚。每次重新启用都检查标签版本和动作引用。分别撤销两个客户端，再以三项权限和零会话重连。检查 1280 和 390 像素宽的工具区。
+- 核对字节转换、脚本、规则、gRPC-Web 和三个内置插件。用内置业务插件的内存副本更新版本和动作标题，随后回滚。每次重新启用都检查标签版本和动作引用。在手机解除配对后，检查 MCP 拒绝请求且网页心跳清空内容。检查 1280 和 390 像素宽的工具区。
 - `build/phase8/instrument.log` 应为 `OK (1 test)`。`build/phase8/` 另含工具区截图和使用测试数据的 `examples.json`，不收录配对码或令牌。公开样例替换了动态 ID。`--live` 校验结构、具体内容及前后引用关系，允许标识值、脚本耗时及 Protobuf JSON 排版不同。
 
 ## Android 本机回归
@@ -70,8 +71,8 @@ run_phase8_test() {
 run_phase8_test dev.axiomcap.CoreReadTest,dev.axiomcap.AnalysisToolsTest
 adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
   -n dev.axiomcap.phase8/dev.axiomcap.MainActivity
-run_phase8_test 'dev.axiomcap.RemoteReadTest#analysisOnlyGrantHasNoSessionAndNoImplicitPermissions'
-run_phase8_test 'dev.axiomcap.RemoteReadTest#approveOnPhoneThenReadAfterClosingWorkspace,dev.axiomcap.RemoteReadTest#grantAnnotationsAndReviewOneDeletionAtATime'
+run_phase8_test 'dev.axiomcap.RemoteReadTest#sameNameCannotInheritAccessAfterRestart'
+run_phase8_test 'dev.axiomcap.RemoteReadTest#approveOnPhoneThenReadAfterClosingWorkspace,dev.axiomcap.RemoteReadTest#pairOnceForAnnotationsAndAutomaticDelete'
 run_phase8_test 'dev.axiomcap.ProtobufTest#importAndInspectBothSidesOfStream,dev.axiomcap.PluginTest#independentToolsAndDecoderSteps,dev.axiomcap.PluginTest#twoAnnotationsIndependentPanelsAndReport,dev.axiomcap.ScriptTest#nativeVmIsBoundedAndIsolated'
 ```
 

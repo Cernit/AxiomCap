@@ -17,16 +17,15 @@
 <header><div class="bar">
   <b class="brand"><span class="mark" aria-hidden="true"></span>AxiomCap</b>
   <span class="mode">远程连接</span>
-  <span id="connection" role="status">未配对</span>
+  <span id="connection" role="status">连接中</span>
 </div></header>
 <main>
   <section id="welcome">
-    <small>电脑本机 · 手机授权</small>
+    <small>电脑本机 · AxiomCap</small>
     <h1>连接手机工作区</h1>
-    <p>在手机的「工具 → 远程连接」核对配对码，选择要共享的会话和操作。仅使用字节工具或检查脚本时，可以不选会话。</p>
-    <p id="code" aria-live="polite" hidden></p>
-    <button id="pair" class="primary">申请配对</button>
-    <p id="hint">授权仅在当前标签页有效。刷新后，请在手机撤销原授权再配对。</p>
+    <p>请在电脑运行 <code>axiom-mcp connect 手机IP</code>，核对六位码后在手机上确认配对。</p>
+    <button id="pair" class="primary">重新连接</button>
+    <p id="hint">若已配对，请用 <code>axiom-mcp web</code> 显示的完整本机链接打开网页。</p>
   </section>
   <div id="workspace" hidden>
     <div class="heading"><h1>会话记录</h1><span id="capture"></span><button id="refresh">刷新会话</button></div>
@@ -71,7 +70,7 @@
           <p role="status" class="note" id="settingsStatus"></p>
           <button id="reloadConfig">重新读取</button>
           <button id="previewConfig">预览变更</button>
-          <button id="applyConfig" class="primary" hidden>提交手机确认</button>
+          <button id="applyConfig" class="primary" hidden>保存设置</button>
         </div>
       </details>
     </section>
@@ -142,7 +141,7 @@
     </section>
     <section id="filters">
       <div class="controls">
-        <label class="session">授权会话<select id="session"></select></label>
+        <label class="session">会话<select id="session"></select></label>
         <label>数据来源<select id="source">
           <option value="workingSet">实时工作集</option><option value="closedHistory">已关闭存档</option>
         </select></label>
@@ -226,7 +225,6 @@
           <p class="note">搜索已保留的可读预览。正则使用 RE2 语法，排除命中也会保留没有可读内容的记录。</p>
         </div>
         <div class="actions">
-          <span class="note" id="grants"></span>
           <button id="reset">重置条件</button><button class="primary" id="apply">应用筛选</button>
         </div>
       </details>
@@ -252,17 +250,17 @@
           <label><input type="checkbox" id="exportQuery">保留地址查询串</label>
           <label><input type="checkbox" id="exportBodies">包含正文</label>
           <label><input type="checkbox" id="exportComments">包含备注</label>
-          <button id="requestExport" data-write>申请导出</button>
+          <button id="requestExport" data-write>导出</button>
         </div>
-        <p class="note">导出保留原始请求头、响应头和应用信息，可能含凭据。JSON 还会保留各报文版本、色标和检查结果。请在手机核对范围。</p>
+        <p class="note">导出保留原始请求头、响应头和应用信息，可能含凭据。JSON 还会保留各报文版本、色标和检查结果。请核对导出范围。</p>
       </details>
       <details id="importPanel" hidden>
         <summary>导入会话</summary>
         <div class="checks">
           <label>HAR 或 AxiomCap JSON<input id="sessionFile" type="file" accept=".har,.json,.axcap"></label>
-          <button id="requestImport" data-write>上传并申请导入</button>
+          <button id="requestImport" data-write>上传并导入</button>
         </div>
-        <p class="note">确认前只临时存放文件。请在手机核对将被淘汰的会话。导入后需另行授权新会话。</p>
+        <p class="note">导入完成后可直接查看新会话。工作集空间不足时会淘汰较早的记录。</p>
       </details>
       <details id="schemaPanel" hidden>
         <summary>Protobuf 类型库</summary>
@@ -270,16 +268,16 @@
         <div id="schemaGroups"></div>
         <div id="schemaUpload" class="checks" hidden>
           <label>一组 .proto 或一个 .protoset<input id="schemaFiles" type="file" accept=".proto,.protoset" multiple></label>
-          <button id="schemaImport" data-write>申请导入并启用</button>
+          <button id="schemaImport" data-write>导入并启用</button>
         </div>
       </details>
       <details id="deletePanel" hidden>
         <summary>删除会话</summary>
         <p class="note" id="deleteHint"></p>
-        <button id="requestDelete" class="bad" data-write>申请删除整个会话</button>
+        <button id="requestDelete" class="bad" data-write>删除整个会话</button>
       </details>
       <p role="status" id="mutationStatus" hidden></p>
-      <button id="downloadFile" hidden>下载已批准的文件</button>
+      <button id="downloadFile" hidden>下载导出文件</button>
     </section>
     <div class="results">
       <div id="coverage" role="status"></div>

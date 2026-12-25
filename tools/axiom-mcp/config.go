@@ -3,7 +3,7 @@ package main
 // Deliberately mirrors the public document fields, never the JNI command,
 // running config, signed catalog cache, plugin grants or device resources.
 type configGet struct {
-	Domain string `json:"domain,omitempty" jsonschema:"Omit for next-capture apps/groups/limits. Other values require an explicit configDomains grant."`
+	Domain string `json:"domain,omitempty" jsonschema:"Omit for next-capture apps/groups/limits."`
 }
 
 type configRule struct {

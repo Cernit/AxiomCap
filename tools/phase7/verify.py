@@ -116,30 +116,46 @@ def verify(data):
         )
     if mode == "mutate":
         audit = {item["operationId"]: item for item in result["audit"]}
-        decisions = {item["op"]: item["decision"] for item in result["decisions"]}
         outcomes = data["outcomes"]
-        require(
-            len(result["decisions"]) == 3
-            and len(result["audit"]) == len(audit) == 3
-            and decisions.keys() == audit.keys()
-            and len(outcomes) == 3
-            and {op["operationId"] for op in outcomes} == set(audit)
-            and [op["action"] for op in outcomes] == ["pending_resolve", "pending_resolve", "records_replay"]
-            and sorted(op["state"] for op in outcomes[:2]) == ["failed", "succeeded"]
-            and all(op.get("error") == "revision_conflict" for op in outcomes[:2] if op["state"] == "failed")
-            and all(decisions[op["operationId"]] == op["state"] for op in outcomes[:2])
-            and decisions[outcomes[-1]["operationId"]] in ("executing", "succeeded")
-            and outcomes[-1]["state"] == "succeeded"
-            and all(
-                audit[op["operationId"]]["client"] == role
-                and all(audit[op["operationId"]].get(k) == op.get(k) for k in ("action", "state", "error"))
-                for op, role in zip(outcomes, ("web", "mcp", "web"))
-            ),
-            "phone/client disagreement",
-        )
+        if "decisions" in result:
+            # Preserve the ability to validate archived runs from before
+            # the Web and MCP clients shared a computer identity.
+            decisions = {item["op"]: item["decision"] for item in result["decisions"]}
+            require(
+                len(result["decisions"]) == 3
+                and len(result["audit"]) == len(audit) == 3
+                and decisions.keys() == audit.keys()
+                and len(outcomes) == 3
+                and {op["operationId"] for op in outcomes} == set(audit)
+                and [op["action"] for op in outcomes] == ["pending_resolve", "pending_resolve", "records_replay"]
+                and sorted(op["state"] for op in outcomes[:2]) == ["failed", "succeeded"]
+                and all(op.get("error") == "revision_conflict" for op in outcomes[:2] if op["state"] == "failed")
+                and all(decisions[op["operationId"]] == op["state"] for op in outcomes[:2])
+                and decisions[outcomes[-1]["operationId"]] in ("executing", "succeeded")
+                and outcomes[-1]["state"] == "succeeded"
+                and all(
+                    audit[op["operationId"]]["client"] == role
+                    and all(audit[op["operationId"]].get(k) == op.get(k) for k in ("action", "state", "error"))
+                    for op, role in zip(outcomes, ("web", "mcp", "web"))
+                ),
+                "phone/client disagreement",
+            )
+        else:
+            require(
+                len(result["audit"]) == len(audit) == len(outcomes) == 2
+                and [op["action"] for op in outcomes] == ["pending_resolve", "records_replay"]
+                and {op["operationId"] for op in outcomes} == set(audit)
+                and len({event["peerId"] for event in audit.values()}) == 1
+                and all(
+                    op["state"] == "succeeded"
+                    and all(audit[op["operationId"]].get(k) == op.get(k) for k in ("action", "state", "error"))
+                    for op in outcomes
+                ),
+                "phone/client disagreement",
+            )
         replay = outcomes[-1]
         require(
-            outcomes[0]["recordId"] == outcomes[1]["recordId"] == replay["sourceRecordId"]
+            all(op["recordId"] == replay["sourceRecordId"] for op in outcomes[:-1])
             and [r["record"] for r in disk if not r["parent"]] == [replay["sourceRecordId"]]
             and [(r["record"], r["parent"]) for r in disk if r["parent"]]
             == [(replay["recordId"], replay["sourceRecordId"])],

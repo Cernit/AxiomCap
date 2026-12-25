@@ -3,6 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,13 +18,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"dev.axiomcap/remote"
 )
 
 type remoteTest struct {
 	t          *testing.T
 	e          *Engine
 	root, base string
-	http       http.Client
+	start      command
+	pin        string
+	guest      testPeer
 }
 
 func (d *remoteTest) host(cmd command) remoteStatus {
@@ -33,22 +42,74 @@ func (d *remoteTest) host(cmd command) remoteStatus {
 
 func startRemoteTest(t *testing.T) *remoteTest {
 	t.Helper()
-	d := &remoteTest{t: t, e: newEngine(), root: t.TempDir(), http: http.Client{Timeout: 4 * time.Second}}
+	d := &remoteTest{t: t, e: newEngine(), root: t.TempDir()}
 	if d.host(command{Op: "remoteStatus"}).Port != 0 {
 		t.Fatal("listener enabled by default")
 	}
-	start := command{Op: "remoteStart", Path: d.root}
-	port := d.host(start).Port
+	d.start = command{Op: "remoteStart", Path: d.root, Out: t.TempDir()}
+	d.setIdentity()
+	d.open()
 	t.Cleanup(func() { d.host(command{Op: "remoteStop"}) })
-	d.base = fmt.Sprintf("http://127.0.0.1:%d", port)
-	if d.host(start).Port != port || d.e.remote.current.host != strings.TrimPrefix(d.base, "http://") {
-		t.Fatal("listener is not an idempotent loopback bind")
-	}
 	return d
 }
 
+func (d *remoteTest) setIdentity() {
+	d.t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	d.start.Data, err = x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	d.e.remote.sign = func(_, digest []byte) ([]byte, error) { return ecdsa.SignASN1(rand.Reader, key, digest) }
+}
+
+func (d *remoteTest) open() {
+	d.t.Helper()
+	port := d.host(d.start).Port
+	d.base = fmt.Sprintf("https://127.0.0.1:%d", port)
+	d.pin = d.e.remote.trust.Phone
+	d.guest = d.computer()
+	if d.host(d.start).Port != port || d.e.remote.current.host != strings.TrimPrefix(d.base, "https://") {
+		d.t.Fatal("listener is not idempotent")
+	}
+}
+
+// A restarted listener may bind the same address immediately. Force a new
+// handshake so the assertion tests the saved identity, not an idle socket
+// whose close notification is still in the client's TCP receive queue.
+func (d *remoteTest) reopen(peers ...testPeer) {
+	d.t.Helper()
+	for _, peer := range peers {
+		peer.http.CloseIdleConnections()
+	}
+	d.open()
+}
+
 type testPeer struct {
-	role, token, id string
+	id, key string
+	http    *http.Client
+	config  *tls.Config
+}
+
+func (d *remoteTest) computer() testPeer {
+	d.t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	cert, err := remote.Certificate(key, x509.ExtKeyUsageClientAuth)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	pin := d.pin
+	config := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, InsecureSkipVerify: true,
+		VerifyConnection: func(cs tls.ConnectionState) error { return remote.Verify(cs, x509.ExtKeyUsageServerAuth, pin) }}
+	httpClient := &http.Client{Transport: &http.Transport{TLSClientConfig: config}, Timeout: 5 * time.Second}
+	d.t.Cleanup(httpClient.CloseIdleConnections)
+	return testPeer{key: remote.ID(cert.Leaf), http: httpClient, config: config}
 }
 
 func (d *remoteTest) post(p testPeer, op string, input any, status int, result any) string {
@@ -66,13 +127,10 @@ func (d *remoteTest) post(p testPeer, op string, input any, status int, result a
 		d.t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if p.role == "web" {
-		req.Header.Set("Origin", d.base)
+	if p.http == nil {
+		p = d.guest
 	}
-	if p.token != "" {
-		req.Header.Set("Authorization", "Bearer "+p.token)
-	}
-	resp, err := d.http.Do(req)
+	resp, err := p.http.Do(req)
 	if err != nil {
 		d.t.Fatal(op, err)
 	}
@@ -81,7 +139,7 @@ func (d *remoteTest) post(p testPeer, op string, input any, status int, result a
 	if err != nil || resp.StatusCode != status || resp.Header.Get("Cache-Control") != "no-store" {
 		d.t.Fatalf("%s: status %d want %d, err %v", op, resp.StatusCode, status, err)
 	}
-	for _, forbidden := range []string{d.root, p.token, "shop.example", "example=demo", "Ticket", "Authorization", "Path", "Offset", "Header"} {
+	for _, forbidden := range []string{d.root, p.key, "Ticket", "Authorization"} {
 		if forbidden != "" && bytes.Contains(raw, []byte(forbidden)) {
 			d.t.Fatalf("%s leaked private data", op)
 		}
@@ -94,27 +152,46 @@ func (d *remoteTest) post(p testPeer, op string, input any, status int, result a
 	return string(raw)
 }
 
-func (d *remoteTest) pair(role string) testPeer {
+func (d *remoteTest) request(name string) testPeer {
 	d.t.Helper()
-	p := testPeer{role: role}
-	var response pairResponse
-	d.post(p, "pair", map[string]string{"client": role}, 200, &response)
+	p := d.computer()
+	nonce := remote.Nonce()
+	raw, _ := json.Marshal(remote.PairRequest{Name: name, Commitment: remote.Commit(p.key, nonce)})
+	resp, err := p.http.Post(d.base+"/v1/pair", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var offer remote.PairResponse
+	if json.NewDecoder(resp.Body).Decode(&offer) != nil || len(offer.Nonce) != 32 {
+		d.t.Fatal("pairing offer", resp.Status)
+	}
+	binding, err := remote.Binding(resp.TLS)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	code := remote.Code(binding, p.key, d.pin, nonce, offer.Nonce)
+	p.id = offer.Request
+	var result remote.PairResponse
+	body := d.post(p, "pair", remote.PairRequest{Request: p.id, Nonce: nonce}, 200, &result)
+	if bytes.Contains([]byte(body), []byte(`"code"`)) || result.Paired || result.ExpiresMs == 0 {
+		d.t.Fatal("unexpected response", body)
+	}
 	state := d.host(command{Op: "remoteStatus"})
-	raw, _ := json.Marshal(state)
-	if len(response.Code) != 6 || len(response.Token) < 24 || bytes.Contains(raw, []byte(response.Token)) {
-		d.t.Fatal("bad pair response or exposed credential")
+	if len(state.Peers) == 0 || state.Peers[0].ID != p.id || state.Peers[0].Code != code || len(code) != 6 || state.Peers[0].ExpiresMs != result.ExpiresMs {
+		d.t.Fatal("pairing comparison failed", state)
 	}
-	for _, peer := range state.Peers {
-		if peer.Client == role && peer.Code == response.Code && peer.ExpiresMs == response.ExpiresMs {
-			p.token, p.id = response.Token, peer.ID
-			if !strings.Contains(d.post(p, "sessions_list", "{}", 403, nil), "needs_device_action") {
-				d.t.Fatal("pairing did not require approval")
-			}
-			return p
-		}
+	if !strings.Contains(d.post(p, "sessions_list", "{}", 403, nil), "needs_device_action") {
+		d.t.Fatal("missing phone approval")
 	}
-	d.t.Fatal("missing pending request")
-	return testPeer{}
+	return p
+}
+
+func (d *remoteTest) pair(name string) testPeer {
+	d.t.Helper()
+	p := d.request(name)
+	d.host(command{Op: "remoteApprove", ID: p.id})
+	return p
 }
 
 func TestRemoteReadAndIndependentRevocation(t *testing.T) {
@@ -127,29 +204,26 @@ func TestRemoteReadAndIndependentRevocation(t *testing.T) {
 	capture, _ := e.localReader(d.root).captureStatus()
 	web, ai := d.pair("web"), d.pair("mcp")
 	d.post(testPeer{}, "capabilities", "{}", 401, nil)
-	d.post(testPeer{}, "pair", `{"client":"mcp"}`, 429, nil)
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{id}, Action: "capture_status"})
-	d.host(command{Op: "remoteApprove", ID: ai.id, IDs: []string{id, other}})
-	d.post(testPeer{role: "web", token: ai.token}, "sessions_list", "{}", 401, nil)
+	d.post(d.guest, "pair", `{"client":"mcp"}`, 400, nil)
 	var list sessionPage
 	raw := d.post(web, "sessions_list", "{}", 200, &list)
-	if list.Total != 1 || len(list.Items) != 1 || list.Items[0].SessionID != id || strings.Contains(raw, other) {
-		t.Fatal("session scope")
+	if list.Total != 3 || !strings.Contains(raw, other) || !strings.Contains(raw, id) {
+		t.Fatal(list)
 	}
 	d.post(ai, "sessions_list", "{}", 200, &list)
-	if list.Total != 2 {
+	if list.Total != 3 {
 		t.Fatal(list.Total)
 	}
 	var caps remoteCapabilities
 	d.post(ai, "capabilities", "{}", 200, &caps)
-	if caps.APIVersion != "v1" || caps.ExpiresMs <= time.Now().UnixMilli() || slices.Contains(caps.Operations, "capture_status") {
+	if caps.APIVersion != "v1" || !slices.Contains(caps.Operations, "capture_status") {
 		t.Fatal("incorrect capabilities", caps)
 	}
-	d.post(ai, "capture_status", "{}", 403, nil)
+	d.post(ai, "capture_status", "{}", 200, nil)
 	var status captureStatus
 	d.post(web, "capture_status", "{}", 200, &status)
-	if !status.Running || status.Mode != "debug" || status.SessionID != "" {
-		t.Fatal("device status exposed another session")
+	if !status.Running || status.Mode != "debug" || status.SessionID != e.session {
+		t.Fatal("missing active session")
 	}
 
 	var ref recordRef
@@ -173,19 +247,19 @@ func TestRemoteReadAndIndependentRevocation(t *testing.T) {
 		}
 		d.post(ai, "records_get", recordLookup{ref, source, "stale"}, 409, nil)
 		q.SessionID = other
-		d.post(web, "records_list", q, 404, nil)
+		d.post(web, "records_list", q, 200, nil)
 		q.SessionID = id
 		q.Filter = recordFilter{}
 		q.Limit = 1
 		d.post(ai, "records_list", q, 200, &page)
 		q.Cursor = page.Next
 		if q.Cursor == "" || !strings.Contains(d.post(web, "records_list", q, 409, nil), "cursor_expired") {
-			t.Fatal("cross-grant cursor")
+			t.Fatal("cross-client cursor")
 		}
 	}
 	var otherPage recordsPage
 	d.post(ai, "records_list", recordsQuery{SessionID: other, Source: workingSet}, 200, &otherPage)
-	d.post(web, "records_get", recordLookup{Ref: otherPage.Items[0].Ref, Source: workingSet}, 404, nil)
+	d.post(web, "records_get", recordLookup{Ref: otherPage.Items[0].Ref, Source: workingSet}, 200, nil)
 	q := recordsQuery{SessionID: id, Source: closedHistory, pageRequest: pageRequest{Limit: 1}}
 	var page recordsPage
 	d.post(ai, "records_list", q, 200, &page)
@@ -195,11 +269,11 @@ func TestRemoteReadAndIndependentRevocation(t *testing.T) {
 	d.post(ai, "records_get", recordLookup{Ref: ref, Source: closedHistory}, 401, nil)
 	d.post(web, "records_get", recordLookup{Ref: ref, Source: closedHistory}, 200, nil)
 	next := d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: next.id, IDs: []string{id, other}})
+
 	d.post(next, "records_list", q, 409, nil)
 	d.post(ai, "capabilities", "{}", 401, nil)
 	d.host(command{Op: "remoteStop"})
-	if conn, err := net.DialTimeout("tcp", strings.TrimPrefix(d.base, "http://"), time.Second); err == nil {
+	if conn, err := net.DialTimeout("tcp", strings.TrimPrefix(d.base, "https://"), time.Second); err == nil {
 		conn.Close()
 		t.Fatal("listener survived stop")
 	}
@@ -211,8 +285,9 @@ func TestRemoteReadAndIndependentRevocation(t *testing.T) {
 
 func TestRemoteHTTPBoundary(t *testing.T) {
 	d := startRemoteTest(t)
+	p := d.pair("mcp")
 	for _, path := range []string{"/", "/app.js", "/config.js", "/capture.js", "/messages.js", "/extensions.js", "/mutations.js", "/tools.js", "/app.css"} {
-		resp, err := d.http.Get(d.base + path)
+		resp, err := p.http.Get(d.base + path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -233,7 +308,7 @@ func TestRemoteHTTPBoundary(t *testing.T) {
 		r, _ := http.NewRequest("POST", d.base+"/v1/pair", strings.NewReader(`{"client":"mcp"}`))
 		r.Header.Set("Content-Type", "application/json")
 		change(r)
-		resp, err := d.http.Do(r)
+		resp, err := p.http.Do(r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,13 +318,9 @@ func TestRemoteHTTPBoundary(t *testing.T) {
 		}
 	}
 	d.post(testPeer{}, "pair", `{"client":"web"}`, 400, nil)
-	p := d.pair("mcp")
-	for _, ids := range [][]string{nil, {"../"}, {"*"}, {p.id, p.id}, make([]string, 17)} {
-		if _, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: p.id, IDs: ids}); err != errReadInvalid {
-			t.Fatal("invalid grant", err)
-		}
+	if _, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: p.id}); err != errReadMissing {
+		t.Fatal("reused pairing request")
 	}
-	d.host(command{Op: "remoteApprove", ID: p.id, IDs: []string{uid()}})
 	for _, op := range []string{"remoteApprove", "remoteStart", "remoteStop", "remoteStandby", "switch", "command", "recordOpen", "recordDelete", "rules", "replay"} {
 		d.post(p, op, "{}", 404, nil)
 	}
@@ -262,17 +333,13 @@ func TestRemoteHTTPBoundary(t *testing.T) {
 
 func TestRemoteConfirmationDeadline(t *testing.T) {
 	d := startRemoteTest(t)
-	web, ai := d.pair("web"), d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: ai.id, IDs: []string{uid()}})
-	// Both displayed deadlines are still in the future, but two minutes
-	// have elapsed. Only the already approved grant can outlive confirmation.
+	ai := d.pair("mcp")
+	web := d.request("web")
 	control := &d.e.remote
 	control.mu.Lock()
-	for _, p := range control.current.peers {
-		p.confirmUntil = time.Now().Add(-time.Second)
-	}
+	control.current.pairing.deadline = time.Now().Add(-time.Second)
 	control.mu.Unlock()
-	if _, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: web.id, IDs: []string{uid()}}); err != errReadMissing {
+	if _, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: web.id}); err != errReadMissing {
 		t.Fatal("accepted a late confirmation", err)
 	}
 	d.post(web, "capabilities", "{}", 401, nil)
@@ -282,28 +349,32 @@ func TestRemoteConfirmationDeadline(t *testing.T) {
 
 func TestRemoteExpirationSlowClientAndRestart(t *testing.T) {
 	d := startRemoteTest(t)
-	old := d.pair("web")
+	old := d.request("web")
 	control := &d.e.remote
 	control.mu.Lock()
 	s := control.current
-	s.peers["web"].info.ExpiresMs = time.Now().Add(-time.Second).UnixMilli()
+	s.pairing.info.ExpiresMs = time.Now().Add(-time.Second).UnixMilli()
 	control.mu.Unlock()
 	d.post(old, "sessions_list", "{}", 401, nil)
 	web := d.pair("web")
-	if _, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: old.id, IDs: []string{uid()}}); err != errReadMissing {
+	if _, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: old.id}); err != errReadMissing {
 		t.Fatal("stale approval")
 	}
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{uid()}})
-	slow, err := net.DialTimeout("tcp", s.host, time.Second)
+	slow, err := tls.Dial("tcp", s.host, web.config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer slow.Close()
-	fmt.Fprintf(slow, "POST /v1/sessions_list HTTP/1.1\r\nHost: %s\r\nOrigin: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{", s.host, d.base, web.token)
+	fmt.Fprintf(slow, "POST /v1/sessions_list HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{", s.host)
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		control.mu.Lock()
-		active := len(s.active)
+		active := 0
+		for conn := range s.active {
+			if conn.RemoteAddr().String() == slow.LocalAddr().String() {
+				active++
+			}
+		}
 		control.mu.Unlock()
 		if active > 0 {
 			break
@@ -319,8 +390,7 @@ func TestRemoteExpirationSlowClientAndRestart(t *testing.T) {
 		t.Fatal("slow connection still open", err)
 	}
 	d.host(command{Op: "remoteStop"})
-	port := d.host(command{Op: "remoteStart", Path: d.root}).Port
-	d.base = fmt.Sprintf("http://127.0.0.1:%d", port)
+	d.reopen(web)
 	d.post(web, "capabilities", "{}", 401, nil)
 }
 
@@ -332,7 +402,7 @@ func TestRemoteCancelsArchiveRead(t *testing.T) {
 			d := startRemoteTest(t)
 			id := importShop(t, d.e, d.root)
 			p := d.pair("mcp")
-			d.host(command{Op: "remoteApprove", ID: p.id, IDs: []string{id}})
+
 			cache := &d.e.recordingIndex
 			cache.mu.Lock()
 			blocked := make(chan struct{})
@@ -344,10 +414,10 @@ func TestRemoteCancelsArchiveRead(t *testing.T) {
 			body, _ := json.Marshal(recordsQuery{SessionID: id, Source: closedHistory})
 			r, _ := http.NewRequestWithContext(ctx, "POST", d.base+"/v1/records_list", bytes.NewReader(body))
 			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("Authorization", "Bearer "+p.token)
+
 			done := make(chan *http.Response, 1)
 			go func() {
-				resp, _ := d.http.Do(r)
+				resp, _ := p.http.Do(r)
 				done <- resp
 			}()
 			await := func(n int) {
@@ -387,25 +457,20 @@ func TestRemoteCancelsArchiveRead(t *testing.T) {
 	}
 }
 
-func TestRemoteListenerExpires(t *testing.T) {
+func TestRemoteShutdownPreservesTrustAndRevokesRuntime(t *testing.T) {
 	d := startRemoteTest(t)
-	p := d.pair("mcp")
-	status := d.host(command{Op: "remoteApprove", ID: p.id, IDs: []string{uid()}})
+	p := d.pair("PC")
+	status := d.host(command{Op: "remoteStatus"})
 	d.host(command{Op: "remoteStandby", ID: status.Window, Device: captureDevice{Standby: true, BackgroundStart: true}})
-	d.e.remote.mu.Lock()
-	s := d.e.remote.current
-	peer := s.peers["mcp"]
-	s.timer.Reset(time.Millisecond)
-	d.e.remote.mu.Unlock()
-	select {
-	case <-peer.ctx.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("remote timer did not revoke the grant")
+	peer := d.e.remote.current.peers[p.key]
+	stopped := d.host(command{Op: "remoteStop"})
+	if peer.ctx.Err() == nil || stopped.Port != 0 || len(stopped.Peers) != 1 || d.e.control.standby || !d.e.control.requiresWorkspace() {
+		t.Fatal(stopped)
 	}
-	if state := d.host(command{Op: "remoteStatus"}); state.Port != 0 || len(state.Peers) > 0 {
-		t.Fatal("remote still active after timer")
-	}
-	if d.e.control.standby || !d.e.control.requiresWorkspace() {
-		t.Fatal("standby survived expiration")
-	}
+	d.reopen(p)
+	d.post(p, "capabilities", "{}", 200, nil)
+	d.host(command{Op: "remoteStop"})
+	d.host(command{Op: "remoteRevoke", ID: p.id})
+	d.reopen(p)
+	d.post(p, "capabilities", "{}", 401, nil)
 }

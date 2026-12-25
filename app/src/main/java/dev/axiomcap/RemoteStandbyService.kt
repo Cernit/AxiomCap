@@ -42,12 +42,26 @@ internal class RemoteStandby(private val app: CapApp) {
         }
         enabled = on
         prefs.edit { putBoolean("standby", on) }
-        if (!on) end(window)
+        if (!on) end()
         else update(app.remote.state, opening = true)
     }
 
     fun update(state: RemoteState, opening: Boolean) {
-        if (window != state.window) end(window)
+        // Keep our notification and foreground service alive while waiting
+        // for Wi-Fi. Android can block starting a new service in the background.
+        if (active && app.remote.reconnecting) {
+            if (state.window.isEmpty()) {
+                checkHost()
+                return
+            }
+            if (opening) {
+                window = state.window
+                if (!publish()) failed("网络已变化，无法恢复远程待命。")
+                checkHost()
+                return
+            }
+        }
+        if (window != state.window) end()
         if (opening && enabled && window.isEmpty() && state.window.isNotEmpty()) {
             issue = ""
             window = state.window
@@ -94,17 +108,17 @@ internal class RemoteStandby(private val app: CapApp) {
     fun receive(service: RemoteStandbyService, intent: Intent?) {
         if (request.isEmpty() || intent?.getStringExtra("request") != request) return
         if (intent.action == CLOSE) {
-            if (owner === service) app.remote.stop(window)
+            if (owner === service) app.remote.stop()
             return
         }
         if (intent.action != START || active) return
         val state = app.remote.state
-        if (window != state.window || state.expiresMs <= System.currentTimeMillis() || !notificationsAllowed()) {
+        if (window != state.window || !notificationsAllowed()) {
             failed("待命条件已变化，请重新检查通知和远程连接。")
             return
         }
         try {
-            service.promote(request, state.expiresMs)
+            service.promote(request)
             owner = service
             backgroundStart = !app.getSystemService(ActivityManager::class.java).isBackgroundRestricted
             if (!publish()) failed("远程连接已结束。")
@@ -115,13 +129,13 @@ internal class RemoteStandby(private val app: CapApp) {
 
     private fun failed(message: String) {
         issue = message
-        end(window)
+        end()
     }
 
     fun owns(service: RemoteStandbyService) = owner === service
 
-    fun end(id: String) {
-        if (id.isEmpty() || window != id) return
+    fun end() {
+        if (window.isEmpty()) return
         val old = owner
         owner = null
         backgroundStart = false
@@ -138,7 +152,7 @@ internal class RemoteStandby(private val app: CapApp) {
         backgroundStart = false
         publish()
         issue = "待命服务已中断，远程连接已关闭。"
-        app.remote.stop(window)
+        app.remote.stop()
     }
 }
 
@@ -173,7 +187,7 @@ class RemoteStandbyService : Service() {
         return START_NOT_STICKY
     }
 
-    internal fun promote(request: String, expiresMs: Long) {
+    internal fun promote(request: String) {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val manage = PendingIntent.getActivity(this, NOTICE,
             Intent(this, MainActivity::class.java).setAction(MANAGE), flags)
@@ -183,7 +197,7 @@ class RemoteStandbyService : Service() {
         val notice = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.notify)
             .setContentTitle("AxiomCap · 远程待命")
-            .setContentText("点按管理连接 · ${stamp(expiresMs)} 自动关闭")
+            .setContentText("点按管理已配对的电脑或关闭远程")
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(manage)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .addAction(Notification.Action.Builder(null, "关闭远程", stop).build())

@@ -107,8 +107,6 @@ const analysisTools = (() => {
     } else if (session && runnable) {
       scope = page ? source + " · 会话 " + page.sessionId.slice(0, 8) + " 的全部摘要，忽略列表筛选，最多 500 条。" : "请先查询一个会话。";
     }
-    if (rule && (!target || $("draftHeader").disabled)) scope += " 灰色条件需要相应的目标或头字段授权。";
-    if (proto && !caps?.detailFields?.includes("url")) scope += " 未授权网址，自动模式仅按字段号解码。";
     text("toolScope", scope);
     text("toolHint", hints[mode()] || "");
   }
@@ -180,7 +178,7 @@ const analysisTools = (() => {
     const notes = [];
     if (action) {
       notes.push(action.pluginId + " v" + action.version);
-      if (action.requiredFields?.length) notes.push("需授权" + action.requiredFields.map(k => labels[k]).join("、"));
+      if (action.requiredFields?.length) notes.push("涉及字段" + action.requiredFields.map(k => labels[k]).join("、"));
       if (action.unavailable) notes.push(action.unavailable === "forbidden" ? "当前无权调用" : "请在手机上配置和使用");
       else if (!action.actionRef) notes.push("请在「扩展分析」中查看" + labels[action.operation?.slice(8)]);
       for (const field of action.fields || []) {
@@ -243,7 +241,7 @@ const analysisTools = (() => {
       const result = await api(op, {cursor: catalog?.nextCursor}, signal);
       if (catalog && catalog.version !== result.version) throw new Error("revision_conflict");
       const proto = op === "protobuf_types";
-      // A plugin can be enabled between heartbeats. Refresh both grants
+      // A plugin can be enabled between heartbeats. Refresh both capabilities
       // and tag state before accepting a newly discovered action.
       if (!proto && result.version !== caps.pluginRevision) {
         const current = await api("capabilities", {}, signal);

@@ -98,10 +98,8 @@ func TestConfigLiveProjections(t *testing.T) {
 func TestConfigGrantsAndCrossDomainConflicts(t *testing.T) {
 	d := setupWorkspace(t)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: web.id, ConfigAccess: "edit", ConfigDomains: configDomains})
-	d.host(command{Op: "remoteApprove", ID: ai.id, ConfigAccess: "read", ConfigDomains: []string{"analysis"}})
-	d.post(ai, "config_get", `{"domain":"extensions"}`, 403, nil)
-	d.post(ai, "config_preview", `{}`, 403, nil)
+	d.post(ai, "config_get", `{"domain":"extensions"}`, 200, nil)
+	d.post(ai, "config_preview", `{}`, 400, nil)
 	var caps remoteCapabilities
 	d.post(web, "capabilities", "{}", 200, &caps)
 	if !slices.Equal(caps.ConfigDomains, configDomains) {
@@ -118,7 +116,7 @@ func TestConfigGrantsAndCrossDomainConflicts(t *testing.T) {
 		t.Fatal("cross domain disclosure")
 	}
 	saveDomain(t, d.e, "backend", `{"backend":"ecapture"}`, true)
-	raw, err := d.e.workspaceCommand(command{Op: "workspaceDecide", ID: web.id, Token: view.Change.ID, Confirmed: true})
+	raw, err := d.e.workspaceCommand(command{Op: "workspaceTake", ID: web.id, Token: view.Change.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +135,6 @@ func TestConfigGrantsAndCrossDomainConflicts(t *testing.T) {
 func TestConfigRejectsMixedOrUnsafeEdits(t *testing.T) {
 	d := setupWorkspace(t)
 	web := d.pair("web")
-	d.host(command{Op: "remoteApprove", ID: web.id, ConfigAccess: "edit", ConfigDomains: configDomains})
 	for domain, invalid := range map[string][]string{
 		"backend":    {`{"backend":"tproxy","rules":[]}`, `{"backend":"vpn","observerPort":12}`, `{"backend":"bad"}`},
 		"https":      {`{"httpsPolicy":{"Only":[],"Exclude":[]}}`, `{"httpsPolicy":{"Only":["https://bad"],"Exclude":[],"Bypass":true}}`},
@@ -198,7 +195,6 @@ func TestConfigSubscriptionPlansRequireFreshTrust(t *testing.T) {
 	d := setupWorkspace(t)
 	e := d.e
 	p := d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: p.id, ConfigAccess: "edit", ConfigDomains: []string{"sources"}})
 	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
 	patch := `{"sources":[{"url":"https://catalog.test/index.json","key":"` + key + `"}]}`
 	rev := e.workspace.slot("sources").revision
@@ -209,7 +205,7 @@ func TestConfigSubscriptionPlansRequireFreshTrust(t *testing.T) {
 		t.Fatal("must fetch on first use")
 	}
 	d.post(p, "config_apply", view.Change.configApply, 200, &view)
-	raw, err := e.workspaceCommand(command{Op: "workspaceDecide", ID: p.id, Token: view.Change.ID, Confirmed: true})
+	raw, err := e.workspaceCommand(command{Op: "workspaceTake", ID: p.id, Token: view.Change.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +233,6 @@ func TestConfigCanonicalScriptPreviewAndActivation(t *testing.T) {
 	d := setupWorkspace(t)
 	e := d.e
 	p := d.pair("web")
-	d.host(command{Op: "remoteApprove", ID: p.id, ConfigAccess: "edit", ConfigDomains: []string{"extensions"}})
 	q := configPreview{Domain: "extensions", Expected: e.workspace.slot("extensions").revision}
 	script := savedScript{ID: "one", Name: "Demo", Action: "response", Source: strings.Repeat(" ", 6000) + "return"}
 	q.Patch.Scripts = &[]savedScript{script}
@@ -247,10 +242,8 @@ func TestConfigCanonicalScriptPreviewAndActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Header.Set("Origin", d.base)
-	resp.Header.Set("Authorization", "Bearer "+p.token)
 	resp.Header.Set("Content-Type", "application/json")
-	response, err := d.http.Do(resp)
+	response, err := p.http.Do(resp)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,64 +2,215 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
+	"strings"
+	"sync/atomic"
 	"time"
+
+	"dev.axiomcap/remote"
+	zeroconf "github.com/libp2p/zeroconf/v2"
 )
 
-var errIdentity = errors.New("device_identity_mismatch")
+var (
+	errIdentity     = remote.ErrIdentity
+	errUnauthorized = errors.New("unauthorized")
+	errNeedsDevice  = errors.New("needs_device_action")
+	errPair         = errors.New("pair_required")
+	unavailable     = errors.New("device_unavailable")
+)
 
-// The endpoint and fingerprint come exclusively from launch arguments, not
-// tool calls, browser input, system proxies, redirects or name resolution.
-func lanPhone(address, pin string) (*phone, error) {
-	addr, err := netip.ParseAddrPort(address)
-	if err != nil || !addr.Addr().Is4() || !addr.Addr().IsPrivate() || addr.Port() == 0 {
-		return nil, errors.New("expected private IPv4:port")
+// The destination comes only from the local CLI or paired device store.
+// No system proxy, redirects, DNS resolution or cleartext fallback.
+func endpointAddress(address string) (string, error) {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		ip, e := netip.ParseAddr(address)
+		if e != nil {
+			return "", errors.New("请输入手机的私有 IPv4 地址或 127.0.0.1，可带端口")
+		}
+		ap = netip.AddrPortFrom(ip, remote.Port)
 	}
-	fingerprint, err := hex.DecodeString(pin)
-	if err != nil || len(fingerprint) != sha256.Size {
-		return nil, errors.New("expected full SHA-256 fingerprint")
+	if !ap.Addr().Is4() || !(ap.Addr().IsPrivate() || ap.Addr() == netip.MustParseAddr("127.0.0.1")) || ap.Port() == 0 {
+		return "", errors.New("只支持局域网 IPv4 和 ADB 回环地址")
 	}
-	return &phone{
-		origin: "https://" + addr.String(),
-		client: phoneClient(pinnedTLS(addr.Addr().String(), fingerprint)),
-	}, nil
+	return ap.String(), nil
 }
 
-func pinnedTLS(ip string, fingerprint []byte) *tls.Config {
-	return &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		// Replace public roots with exactly the leaf shown on the phone.
-		// VerifyConnection runs during every handshake, before sending HTTP.
+type endpoint struct {
+	origin string
+	client http.Client
+}
+
+func target(address, pin string, cert tls.Certificate) *endpoint {
+	config := &tls.Config{
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert},
+		// The remote identity is the paired public key and can move IP.
 		InsecureSkipVerify: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			if len(cs.PeerCertificates) != 1 {
-				return errIdentity
-			}
-			leaf := cs.PeerCertificates[0]
-			sum := sha256.Sum256(leaf.Raw)
-			if !bytes.Equal(sum[:], fingerprint) {
-				return errIdentity
-			}
-			roots := x509.NewCertPool()
-			roots.AddCert(leaf)
-			if _, err := leaf.Verify(x509.VerifyOptions{DNSName: ip, Roots: roots}); err != nil {
-				return errIdentity
-			}
-			return nil
+			return remote.Verify(cs, x509.ExtKeyUsageServerAuth, pin)
+		},
+	}
+	return &endpoint{
+		origin: "https://" + address,
+		client: http.Client{
+			Timeout: 12 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig: config, DisableCompression: true, MaxConnsPerHost: 12,
+				DialContext:         (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+				TLSHandshakeTimeout: 4 * time.Second, IdleConnTimeout: 20 * time.Second,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 }
 
-func phoneClient(config *tls.Config) http.Client {
-	return http.Client{
-		Timeout:       10 * time.Second,
-		Transport:     &http.Transport{TLSClientConfig: config, DisableCompression: true, DisableKeepAlives: true, MaxConnsPerHost: 12},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+func (e *endpoint) request(ctx context.Context, method, path string, data []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, e.origin+path, bytes.NewReader(data))
+	if err != nil {
+		return nil, unavailable
+	}
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := e.client.Do(req)
+	if errors.Is(err, errIdentity) {
+		return nil, errIdentity
+	}
+	if err != nil {
+		return nil, unavailable
+	}
+	return resp, nil
+}
+
+type phone struct {
+	request func(context.Context, string, string, []byte) (*http.Response, error)
+}
+
+func (p *phone) post(ctx context.Context, name string, args, output any) error {
+	data, err := json.Marshal(args)
+	if err != nil || len(data) > inputLimit(name) || !operationName(name) {
+		return errors.New("invalid_argument")
+	}
+	resp, err := p.request(ctx, http.MethodPost, "/v1/"+name, data)
+	if err != nil {
+		return err
+	}
+	return decode(resp, name, output)
+}
+
+func decode(resp *http.Response, name string, output any) error {
+	defer resp.Body.Close()
+	limit := outputLimit(name)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit+1)))
+	if err != nil || len(body) > limit {
+		return unavailable
+	}
+	if resp.StatusCode != http.StatusOK {
+		var failure struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &failure)
+		switch failure.Error {
+		case "unauthorized":
+			return errUnauthorized
+		case "needs_device_action":
+			return errNeedsDevice
+		case "forbidden", "not_found", "invalid_argument",
+			"busy", "cursor_expired", "history_active", "history_closing", "history_damaged",
+			"revision_conflict", "confirmation_expired", "storage_failed", "outcome_unknown", "stale_session", "unsupported_scope", "output_limit", "timeout":
+			return errors.New(failure.Error)
+		}
+		return unavailable
+	}
+	if json.Unmarshal(body, output) != nil {
+		return unavailable
+	}
+	return nil
+}
+
+func operationName(name string) bool {
+	return name != "" && name != "pair" && name != "unpair" && strings.IndexFunc(name, func(r rune) bool { return r != '_' && (r < 'a' || r > 'z') }) < 0
+}
+
+// Read the active selection on each call, including in a running stdio
+// server. A web process remains scoped to the device that supplied its UI.
+func (d *desktop) phone(bound string) *phone {
+	return &phone{request: func(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+		dev, err := d.selected(bound)
+		if err != nil {
+			return nil, err
+		}
+		e, err := d.endpoint(dev)
+		if err != nil {
+			return nil, err
+		}
+		var connected atomic.Bool
+		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
+		resp, err := e.request(httptrace.WithClientTrace(ctx, trace), method, path, body)
+		// Rediscover only if no connection was handed to HTTP. After any
+		// possible write, leave recovery to operations_get, never replay it.
+		if err == nil || connected.Load() || ctx.Err() != nil || strings.HasPrefix(dev.Address, "127.") {
+			return resp, err
+		}
+		if _, findErr := d.rediscover(ctx, dev); findErr != nil {
+			return nil, err
+		}
+		current, err := d.selected(dev.ID)
+		if err != nil {
+			return nil, err
+		}
+		e, err = d.endpoint(current)
+		if err != nil {
+			return nil, err
+		}
+		return e.request(ctx, method, path, body)
+	}}
+}
+
+// DNS-SD is only an address hint. A candidate must prove possession of the
+// selected phone key before receiving even a capabilities request.
+func browse(ctx context.Context, visit func(string) bool) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	results := make(chan *zeroconf.ServiceEntry, 16)
+	go func() {
+		_ = zeroconf.Browse(ctx, remote.Service, "local.", results, zeroconf.SelectIPTraffic(zeroconf.IPv4))
+		cancel()
+	}()
+	seen := map[string]bool{}
+	for len(seen) < 16 {
+		select {
+		case <-ctx.Done():
+			return
+		case entry, ok := <-results:
+			if !ok {
+				return
+			}
+			if entry.Port < 1 || entry.Port > 65535 {
+				continue
+			}
+			for _, ip := range entry.AddrIPv4 {
+				addr, ok := netip.AddrFromSlice(ip.To4())
+				if !ok || !addr.IsPrivate() {
+					continue
+				}
+				address := netip.AddrPortFrom(addr, uint16(entry.Port)).String()
+				if !seen[address] {
+					seen[address] = true
+					if visit(address) {
+						return
+					}
+				}
+			}
+		}
 	}
 }

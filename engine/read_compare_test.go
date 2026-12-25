@@ -253,21 +253,12 @@ func TestCompareGrantsAndRevocation(t *testing.T) {
 	id := importShop(t, d.e, d.root)
 	other := importShop(t, d.e, d.root)
 	web, ai := d.pair("web"), d.pair("mcp")
-	for _, bad := range [][]string{{"targets"}, {"headers", "headers"}, {"annotations"}} {
-		if _, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: web.id, IDs: []string{id}, DetailFields: bad}); err != errReadInvalid {
-			t.Fatal(err)
+	for _, p := range []testPeer{web, ai} {
+		var caps remoteCapabilities
+		d.post(p, "capabilities", "{}", 200, &caps)
+		if !slices.Equal(caps.DetailFields, detailFields) || !slices.Contains(caps.Operations, "records_inspect") || !slices.Contains(caps.Operations, "records_compare") {
+			t.Fatal(caps)
 		}
-	}
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{id}, QueryFields: queryFields})
-	d.host(command{Op: "remoteApprove", ID: ai.id, IDs: []string{id, other}, DetailFields: []string{"bodies"}})
-	var caps remoteCapabilities
-	d.post(web, "capabilities", "{}", 200, &caps)
-	if len(caps.DetailFields) != 0 || slices.Contains(caps.Operations, "records_inspect") || !slices.Contains(caps.Operations, "records_compare") {
-		t.Fatal(caps)
-	}
-	d.post(ai, "capabilities", "{}", 200, &caps)
-	if len(caps.QueryFields) != 0 || !slices.Equal(caps.DetailFields, []string{"bodies"}) || !slices.Contains(caps.Operations, "records_inspect") {
-		t.Fatal(caps)
 	}
 	for _, source := range []string{workingSet, closedHistory} {
 		var page recordsPage
@@ -282,11 +273,11 @@ func TestCompareGrantsAndRevocation(t *testing.T) {
 		for _, part := range []string{"query", "headers", "body", "bytes", "form"} {
 			q.Part, q.Direction = part, "request"
 			lookup := inspectQuery{messageQueryOptions: q.messageQueryOptions, Ref: q.Left}
-			d.post(web, "records_compare", q, 403, nil)
-			d.post(web, "records_inspect", lookup, 403, nil)
+			d.post(web, "records_compare", q, 200, nil)
+			d.post(web, "records_inspect", lookup, 200, nil)
 			if part == "query" || part == "headers" {
-				d.post(ai, "records_inspect", lookup, 403, nil)
-				d.post(ai, "records_compare", q, 403, nil)
+				d.post(ai, "records_inspect", lookup, 200, nil)
+				d.post(ai, "records_compare", q, 200, nil)
 			}
 		}
 		q.Direction, q.Part, q.Limit = "response", "body", 1
@@ -295,7 +286,7 @@ func TestCompareGrantsAndRevocation(t *testing.T) {
 			t.Fatal(comparison)
 		}
 		q.Cursor = comparison.Next
-		d.post(web, "records_compare", q, 403, nil)
+		d.post(web, "records_compare", q, 409, nil)
 		d.post(ai, "records_compare", q, 200, &comparison)
 		if comparison.Fields[0].Name != "code" {
 			t.Fatal(comparison)
@@ -312,7 +303,7 @@ func TestCompareGrantsAndRevocation(t *testing.T) {
 		q.Right.RecordID = d.e.order[6]
 		d.post(ai, "records_compare", q, 404, nil)
 		q.Left.SessionID, q.Right.SessionID = other, other
-		d.post(web, "records_compare", compareQuery{messageQueryOptions: opt, Left: q.Left, Right: q.Right}, 404, nil)
+		d.post(web, "records_compare", compareQuery{messageQueryOptions: opt, Left: q.Left, Right: q.Right}, 409, nil)
 		lookup := inspectQuery{messageQueryOptions: q.messageQueryOptions, Ref: page.Items[3].Ref}
 		d.post(ai, "records_inspect", lookup, 200, nil)
 		lookup.Version = "stale"
@@ -353,7 +344,7 @@ func TestCompareBudgetAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	local := e.localReader(root)
-	c := readClient{e: e, root: root, grant: uid(), sessions: map[string]bool{id: true}, detailFields: []string{"headers", "bodies"}}
+	c := readClient{e: e, root: root, clientID: uid()}
 	for _, source := range []string{workingSet, closedHistory} {
 		page := mustRecords(t, local, recordsQuery{SessionID: id, Source: source})
 		q := compareQuery{messageQueryOptions: messageQueryOptions{Source: source, Version: page.Version, Direction: "response", Part: "body"},
@@ -383,7 +374,7 @@ func TestCompareBudgetAndIsolation(t *testing.T) {
 				break
 			}
 			fresh := c
-			fresh.grant = uid()
+			fresh.clientID = uid()
 			if _, err := fresh.compareRecords(t.Context(), q); err != errReadCursor {
 				t.Fatal("cursor shared", err)
 			}
@@ -459,33 +450,20 @@ func TestCompareFieldProjection(t *testing.T) {
 		{"summary", "", ""}, {"query", "url", address}, {"headers", "headers", header},
 		{"form", "bodies", body}, {"body", "bodies", body}, {"bytes", "bodies", "6b 65 79 3d"},
 	}
-	for mask := 0; mask < 8; mask++ {
-		var granted []string
-		for i, field := range []string{"url", "headers", "bodies"} {
-			if mask&(1<<i) != 0 {
-				granted = append(granted, field)
-			}
-		}
+	{
 		peer := d.pair("web")
-		d.host(command{Op: "remoteApprove", ID: peer.id, IDs: []string{session}, DetailFields: granted})
 		for _, source := range []string{workingSet, closedHistory} {
 			var list recordsPage
 			d.post(peer, "records_list", recordsQuery{SessionID: session, Source: source}, 200, &list)
 			left, right := list.Items[0].Ref, list.Items[1].Ref
-			// Reading a field never implicitly grants a search across it.
-			d.post(peer, "records_analyze", analysisQuery{recordsQuery: recordsQuery{SessionID: session, Source: source},
-				Ref: &left, Version: list.Version}, 403, nil)
 			for _, family := range families {
 				opts := messageQueryOptions{Source: source, Version: list.Version, Direction: "request", Part: family.part}
 				status := 200
-				if family.field != "" && !slices.Contains(granted, family.field) {
-					status = 403
-				}
 				verify := func(raw string) {
 					t.Helper()
 					for _, marker := range []string{address, header, body, "6b 65 79 3d"} {
 						if strings.Contains(raw, marker) != (status == 200 && marker == family.marker) {
-							t.Fatalf("unexpected field projection for %v %s %s", granted, source, family.part)
+							t.Fatalf("unexpected field projection for %s %s", source, family.part)
 						}
 					}
 				}

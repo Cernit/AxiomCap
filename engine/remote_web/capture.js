@@ -48,8 +48,8 @@ const captureControls = (() => {
     text("captureTarget", live ? "当前抓包 " + s.sessionId.slice(0, 8) +
       (s.controlsTraffic ? "" : " · 旁路只读") + (s.resumeGuard ? " · 停止后恢复防护" : "") :
       canStart ? (background ? "手机待命中，可在后台尝试启动。" : "开始前请打开手机工作区。") +
-        "仅使用手机批准的配置，新会话记录需另行授权。" :
-      "没有可控制的抓包。请在手机启动并授权当前会话。");
+        "使用手机当前保存的配置。" :
+      "请先在手机切换到抓包模式。");
   }
 
   function result(r) {
@@ -62,6 +62,7 @@ const captureControls = (() => {
       show(title[r.action] + "成功" + (r.moment ? " · " + r.moment.Label + " · " + clock(r.moment.At) : "") +
         (r.status.mode === "guard" ? " · 已恢复防护" : ""));
       if (r.moment) $("markText").value = "";
+      if (r.action === "capture_start" && r.status.sessionId) loadSessions();
     } else show(messages[r.error] ?? "操作未完成，请在手机核对状态。", true);
   }
 
@@ -98,8 +99,7 @@ const captureControls = (() => {
 
   async function submit(name) {
     if (pending || !target || $(name).hidden || $(name).disabled) return;
-    if (name === "capture_stop" && !confirm("停采会断开采集中的连接，保留远程授权。是否继续？")) return;
-    if (name === "capture_start" && !confirm("使用手机已批准的配置开始抓包？")) return;
+    if (name === "capture_stop" && !confirm("停采会断开采集中的连接，保留远程连接。是否继续？")) return;
     const turn = ++epoch;
     const body = {operationId: crypto.randomUUID()};
     if (name !== "capture_start") body.sessionId = target.sessionId;

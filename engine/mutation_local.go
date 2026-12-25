@@ -3,6 +3,7 @@ package main
 import "time"
 
 const (
+	receiptLifetime  = 30 * time.Minute
 	maxLocalReceipts = 512
 	maxLocalPreviews = 32
 )
@@ -30,7 +31,7 @@ func (e *Engine) expireLocalLocked() {
 			// Do not let abandoned previews displace submitted operations.
 			receipt.result.State, receipt.result.Error = "expired", errConfirmation.Error()
 			receipt.check, receipt.err = "", errConfirmation
-			receipt.expires = receipt.expires.Add(remoteLifetime)
+			receipt.expires = receipt.expires.Add(receiptLifetime)
 		}
 		if !now.Before(receipt.expires) {
 			delete(e.localWrites, token)
@@ -59,7 +60,7 @@ func (e *Engine) rememberLocalLocked(digest string, r mutationResult) *localRece
 	if e.localWrites == nil {
 		e.localWrites = make(map[string]*localReceipt)
 	}
-	receipt := &localReceipt{digest: digest, result: r, expires: time.Now().Add(remoteLifetime)}
+	receipt := &localReceipt{digest: digest, result: r, expires: time.Now().Add(receiptLifetime)}
 	e.localWrites[r.ID] = receipt
 	return receipt
 }
@@ -131,7 +132,7 @@ func (e *Engine) finishLocalLocked(job *localReceipt, err error) {
 			r.State = "outcome_unknown"
 		}
 	}
-	job.expires = time.Now().Add(remoteLifetime)
+	job.expires = time.Now().Add(receiptLifetime)
 	e.auditLocked("android", "", *r)
 	if job.done != nil {
 		close(job.done)

@@ -1,14 +1,13 @@
 "use strict";
 
-// Only this tab has the short-lived credential. Never put a token in a
-// URL, cookie, storage, clipboard or error message.
+// A local, tab-scoped handle unlocks the loopback helper. No phone
+// credential, address or pairing protocol is exposed to the page.
 const $ = id => document.getElementById(id);
 const text = (id, value) => { $(id).textContent = value; };
 const messages = {
-  pairing_closed: "新配对已关闭，请在手机上点「再次允许配对 2 分钟」。",
-  device_identity_mismatch: "手机身份校验失败，请在手机核对本次地址、完整指纹和两端时间。",
-  unauthorized: "授权已失效或请求被拒绝，请重新配对。",
-  forbidden: "未获得此操作的授权。",
+  device_identity_mismatch: "手机身份变化或已切换设备，请重新运行 axiom-mcp web。",
+  unauthorized: "连接已失效。请检查配对，并使用 axiom-mcp web 提供的完整地址。",
+  forbidden: "当前请求不可用。",
   needs_device_action: "请打开手机工作区，核对待命状态、权限、配置和等待中的断点。",
   stale_session: "该次抓包已结束，请刷新状态。",
   switch_failed: "手机切换失败，请检查实际采集与防护状态。",
@@ -24,10 +23,9 @@ const messages = {
   invalid_argument: "请检查参数或文件格式。查询请求最多 4096 字节。",
   unsupported_scope: "此数据源不支持该查询。",
   output_limit: "输出超过上限，请缩小输入后再试。",
-  confirmation_expired: "确认已过期，或该等待项已结束。请重新核对。",
+  confirmation_expired: "预览已过期或操作已结束，请刷新后重试。",
   storage_failed: "手机存储操作失败，请在手机检查文件与可用空间。",
   outcome_unknown: "结果未知，请先在手机核实，切勿重复提交。",
-  rejected: "手机已拒绝本次操作。",
   internal_error: "手机读取失败，请稍后重试。",
   timeout: "读取超时，请稍后重试。"
 };
@@ -98,7 +96,7 @@ function disconnect(message, retry = false) {
   $("session").replaceChildren();
   $("connection").className = "";
   text("connection", retry ? "已断开" : "未配对");
-  if (!retry) text("code", "");
+  if (!retry && typeof sessionStorage !== "undefined") sessionStorage.removeItem("axiom-handle");
   text("capture", "");
   captureControls.reset(retry);
   recordMutations.reset(retry);
@@ -106,8 +104,7 @@ function disconnect(message, retry = false) {
   workspaceConfig.reset();
   $("welcome").hidden = $("pair").disabled = false;
   $("workspace").hidden = true;
-  $("code").hidden = !$("code").textContent;
-  text("pair", retry ? "重新连接" : "申请配对");
+  text("pair", "重新连接");
   error(message);
 }
 
@@ -118,7 +115,7 @@ function authorizationLost(e) {
 }
 
 function offline() {
-  disconnect("连接中断，已清除当前页。请在手机检查远程窗口、待命通知和网络。窗口仍有效时可重新连接核对结果，请勿重复提交变更。", true);
+  disconnect("连接中断。请检查手机远程开关和网络，必要时运行 axiom-mcp connect 新地址。请勿重复提交变更。", true);
 }
 
 // Cancel superseded reads. A late detail or cursor must never be attached
@@ -147,9 +144,8 @@ async function checkConnection(id) {
     if ($("workspace").hidden) {
       $("welcome").hidden = true;
       $("workspace").hidden = false;
-      text("code", "");
       workspaceConfig.configure(caps.operations, caps.configDomains);
-      showPermissions(caps.queryFields ?? []);
+      showFilters(caps.queryFields ?? []);
       messageViews.configure(caps);
       extensions.configure(caps);
       recordMutations.configure(caps);
@@ -157,7 +153,7 @@ async function checkConnection(id) {
     }
     analysisTools.configure(caps);
     extensions.checkTags(caps.tagRevision);
-    text("connection", "已授权 · " + clock(caps.expiresMs) + " 结束");
+    text("connection", "已连接");
     $("connection").className = "online";
     if (caps.operations.includes("capture_status")) {
       await captureControls.refresh(caps.operations);
@@ -165,41 +161,46 @@ async function checkConnection(id) {
   } catch (e) {
     if (id !== generation) return;
     if (authorizationLost(e)) return disconnect(messages[e.message]);
-    if (e.message !== "needs_device_action") return offline();
-    text("connection", "等待手机确认");
-    if ($("pair").textContent === "重新连接") text("pair", "等待手机确认");
+    return offline();
   }
-  if (id === generation) heartbeat = setTimeout(() => checkConnection(id), $("workspace").hidden ? 1500 : 10000);
+  if (id === generation) heartbeat = setTimeout(() => checkConnection(id), 10000);
 }
 
-$("pair").onclick = async () => {
+$("pair").onclick = () => {
+  if (!token) return error("请使用 axiom-mcp web 提供的完整本机链接。");
   error();
   $("pair").disabled = true;
-  if (token) return checkConnection(++generation);
-  try {
-    const result = await api("pair", {client: "web"});
-    token = result.token;
-    text("code", result.code);
-    $("code").hidden = false;
-    text("pair", clock(result.expiresMs) + " 前在手机确认");
-    checkConnection(++generation);
-  } catch (e) {
-    disconnect(e.message === "busy" ? "已有网页申请或授权，请先在手机拒绝或撤销。" : messages[e.message] || "连接失败，请检查手机、局域网连接程序或 ADB 转发。");
-  }
+  return checkConnection(++generation);
 };
+
+if (typeof window !== "undefined") window.addEventListener("DOMContentLoaded", () => {
+  const handle = location.hash.slice(1);
+  if (handle) {
+    history.replaceState(null, "", location.pathname);
+    if (/^[A-Z2-7]{26,64}$/.test(handle)) sessionStorage.setItem("axiom-handle", handle);
+  }
+  token = sessionStorage.getItem("axiom-handle") || "";
+  if (token) $("pair").onclick();
+});
 
 function loadSessions() {
   run(async signal => {
     clearPage();
     const previous = $("session").value;
-    const sessions = (await api("sessions_list", {}, signal)).items;
+    const sessions = [];
+    let cursor;
+    do {
+      const result = await api("sessions_list", {limit: 80, cursor}, signal);
+      sessions.push(...result.items);
+      cursor = result.nextCursor;
+    } while (cursor);
     $("session").replaceChildren();
     for (const s of sessions) {
       const date = s.startedMs ? new Date(s.startedMs).toLocaleString("zh-CN", {month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hour12:false}) : "当前";
       $("session").add(new Option(date + " · " + s.sessionId.slice(0, 8) + " · 工作集 " + s.workingSetCount, s.sessionId));
     }
     $("query").disabled = !sessions.length;
-    if (!sessions.length) return text("empty", "暂无可读会话。读取新会话需在手机另行授权。");
+    if (!sessions.length) return text("empty", "暂无会话。开始抓包或导入文件后，刷新会话即可查看。");
     if (sessions.some(s => s.sessionId === previous)) $("session").value = previous;
     else $("source").value = sessions[0].workingSetCount || sessions[0].historyStatus === "active" ? "workingSet" : "closedHistory";
     await query(signal);
@@ -218,7 +219,7 @@ const scopes = [
   ["comment", "备注", ["annotations"]]
 ];
 
-function showPermissions(fields) {
+function showFilters(fields) {
   targetsAllowed = fields.includes("targets");
   const allowed = names => names.every(name => fields.includes(name));
   for (const el of document.querySelectorAll("[data-fields]")) {
@@ -229,8 +230,6 @@ function showPermissions(fields) {
     if (allowed(required)) $("textScope").add(new Option(label, value));
   }
   $("textSearch").hidden = !$("textScope").options.length;
-  text("grants", fields.length ? "额外允许匹配 " + fields.map(key => fieldLabels[key]).filter(Boolean).join("、") :
-    "仅可筛选基础摘要。如需匹配敏感字段，请重新配对并在手机选择额外查询权限。");
 }
 
 function resetFilters() {

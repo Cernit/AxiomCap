@@ -1,7 +1,7 @@
 "use strict";
 
 // A selection belongs to one version of one source. A write belongs to the
-// grant, independent of navigation. Only its ID is needed to resume polling.
+// paired computer, independent of navigation. Only its ID is needed to resume polling.
 const recordMutations = (() => {
   const colors = {"": "无色标", orange: "橙色", red: "红色", green: "绿色", blue: "蓝色", purple: "紫色"};
   const names = {records_annotate: "更新标注", session_export: "导出会话", session_import: "导入会话",
@@ -70,8 +70,8 @@ const recordMutations = (() => {
     show();
   }
 
-  function configure(grant) {
-    caps = grant;
+  function configure(capabilities) {
+    caps = capabilities;
     $("recordTools").hidden = !Object.keys(names).some(allowed) && !allowed("schema_list");
     $("importPanel").hidden = !allowed("session_import");
     $("schemaPanel").hidden = !allowed("schema_list");
@@ -159,13 +159,13 @@ const recordMutations = (() => {
       const {stage, deadlineMs} = d.pending;
       box.append(element("p", (stage === "request" ? "请求" : "响应") + "断点 · " + clock(deadlineMs) + " 截止"));
       for (const [decision, label] of [["pass", "原样放行"], ["abort", "中止"]]) {
-        box.append(writeButton("申请" + label, () => submit("pending_resolve", {...target, stage, decision}), decision === "abort"));
+        box.append(writeButton(label, () => submit("pending_resolve", {...target, stage, decision}), decision === "abort"));
       }
     }
     if (d.replayVariants?.length && allowed("records_replay")) {
       box.append(element("p", "重放会向记录中的目标再次发送请求。请先核对地址和报文。"));
       for (const variant of d.replayVariants) {
-        box.append(writeButton(variant === "request" ? "申请重放原始请求" : "申请重放已发请求",
+        box.append(writeButton(variant === "request" ? "重放原始请求" : "重放已发请求",
           () => submit("records_replay", {...target, variant})));
       }
     }
@@ -190,7 +190,7 @@ const recordMutations = (() => {
     }
     if (r.action === "records_replay" && r.sourceRecordId && r.recordId) parts.push("新记录 " + r.recordId);
     if (["preparing", "pending", "executing"].includes(r.state)) {
-      parts.push(r.state === "pending" ? "请在手机确认，截止 " + clock(r.expiresMs) : "正在处理");
+      parts.push("正在处理");
       const id = epoch;
       timer = setTimeout(() => poll(id), 1200);
     } else {
@@ -198,7 +198,6 @@ const recordMutations = (() => {
       if (r.state === "succeeded") {
         parts.push("已完成");
         if (r.fileId) file = r;
-        if (r.action === "session_import") parts.push("新会话需另行授权");
         if (r.action.startsWith("schema_")) loadSchemas();
         if (r.action === "session_delete" || r.action === "session_import") loadSessions();
         else if (r.sessionId === page?.sessionId && r.action !== "session_export" && page) {
@@ -234,6 +233,9 @@ const recordMutations = (() => {
 
   async function submit(action, body, files) {
     if (!allowed(action) || busy || pending) return;
+    if (action === "session_delete" && !confirm("删除整个会话 " + body.sessionId + "？记录、正文和标记将永久删除。")) return;
+    if (action === "records_replay" && !confirm("再次发送这条请求？这可能会重复提交数据。")) return;
+    if (action === "schema_remove" && !confirm("移除这个 Protobuf 类型分组？")) return;
     const id = epoch;
     busy = true;
     error();
@@ -342,10 +344,10 @@ const recordMutations = (() => {
         const request = {expectedRevision: revision, groupId: g.groupId};
         if (allowed("schema_select")) {
           const on = active === g.groupId;
-          row.append(writeButton(on ? "申请停用" : "申请启用",
+          row.append(writeButton(on ? "停用" : "启用",
             () => submit("schema_select", {...request, groupId: on ? "" : g.groupId})));
         }
-        if (allowed("schema_remove")) row.append(writeButton("申请移除", () => submit("schema_remove", request), true));
+        if (allowed("schema_remove")) row.append(writeButton("移除", () => submit("schema_remove", request), true));
         $("schemaGroups").append(row);
       }
       $("schemaUpload").hidden = !allowed("schema_import");

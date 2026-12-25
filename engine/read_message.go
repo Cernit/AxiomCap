@@ -75,8 +75,7 @@ func (x Exchange) retainedOriginals() Exchange {
 	return x
 }
 
-// Restrict decoding to the retained preview. In particular a body grant
-// does not authorize RPC trailers, header values or archive suffixes.
+// Decode the retained preview only. Archive suffixes are not part of it.
 func inspectionMessage(m *Message, part string) *inspect.Message {
 	if m == nil {
 		return nil

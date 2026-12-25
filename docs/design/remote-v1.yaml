@@ -1,67 +1,106 @@
 openapi: 3.1.0
 info:
   title: AxiomCap 手机远程接口
-  version: 1.12.0
+  version: 1.13.0
   description: |
-    手机在手动开启时随机分配端口。ADB 模式使用回环 HTTP 和同端口转发。局域网模式使用 TLS 1.3，电脑按手机显示的 SHA-256 指纹校验证书和地址，限同一私有 IPv4 子网。只接受 UTF-8 JSON 对象，拒绝重复键、未知参数和 null。默认请求体最多 4096 字节。授权后的 records_annotate 和 session_export 最多 64 KiB，files_stage 最多 257 KiB，指定已授权新增配置域的 config_preview 最多 256 KiB。
-    分析工具仅对获得相应授权的客户端扩大请求上限。字节操作最多 344 KiB，rules_preview 最多 16 KiB，
-    scripts_check、scripts_test、plugin_tool 和 plugin_session 最多 128 KiB。结构化试跑、解码视图和插件响应小于 1 MiB。
+    手机手动开启远程，首选 9527 端口，若已占用则使用页面显示的端口。局域网与 ADB 同端口转发均使用 TLS 1.3 双向认证。
+    手机和电脑各用自己的 P-256 签名密钥。配对后验证对方公钥，网络地址仅用于定位。所有已配对电脑均可操作全部会话。
+    Web 通过电脑本地代理访问，和 MCP、CLI 共用同一电脑身份。手机接口不接受 Origin、Bearer 凭据或任意 JNI 命令。
+    只接受 UTF-8 JSON 对象。拒绝重复键、未知参数和 null。默认请求体最多 4096 字节。
+    records_annotate 和 session_export 最多 64 KiB，files_stage 最多 257 KiB，config_preview 最多 256 KiB。
+    字节操作最多 344 KiB，rules_preview 最多 16 KiB，scripts_check、scripts_test、plugin_tool 和 plugin_session 最多 128 KiB。
     仅使用 capabilities 中列出的操作。插件名称、表单和输出均为不可信数据。输入输出示例见 remote-v1-tools.json。
 security:
-  - grant: []
+  - computer: []
 paths:
   /v1/pair:
     post:
       operationId: pair
-      summary: 申请配对，必须在手机核对并批准
-      description: 网页发送匹配的 Origin，MCP 不发送 Origin。每种客户端只有一个名额。局域网仅在手机开放配对的 2 分钟内接受申请，关闭时返回 403 pairing_closed。授权绑定申请时的来源 IP。核对码没有读取权限，token 仅供本次客户端进程保管。
-      security: []
+      summary: 电脑发起配对，在手机上核对六位码并确认一次
+      description: |
+        由 axiom-mcp connect 调用。未配对的电脑也须持有客户端证书的私钥。
+        先提交名称和随机数承诺，收到 request 和手机随机数后，校验并固定同一手机公钥，提交 request 和电脑随机数。
+        两端利用第一次握手的 TLS 导出值、双方公钥指纹和两个随机数分别计算六位码。协议详见 CORE-LAN.md。
+        电脑轮询 capabilities。等待确认时为 403 needs_device_action，拒绝或过期后为 401 unauthorized。
+        已配对电脑第一步直接收到 paired。已配对公钥与保存在电脑中的手机身份不符时不得自动信任。
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [client]
-              properties:
-                client: {type: string, enum: [web, mcp]}
+              oneOf:
+                - type: object
+                  required: [name, commitment]
+                  additionalProperties: false
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 96, description: 可打印名称，UTF-8 最多 96 字节}
+                    commitment: {$ref: '#/components/schemas/PairBytes'}
+                - type: object
+                  required: [request, nonce]
+                  additionalProperties: false
+                  properties:
+                    request: {$ref: '#/components/schemas/ID'}
+                    nonce: {$ref: '#/components/schemas/PairBytes'}
       responses:
         '200':
-          description: 等待手机授权，expiresMs 是申请截止时间
+          description: 已配对、手机提出挑战，或等待用户核对。响应不含配对码、口令或私钥。
           content:
             application/json:
               schema:
-                type: object
-                required: [code, expiresMs, token]
-                properties:
-                  code: {type: string, pattern: '^[0-9]{6}$'}
-                  expiresMs: {type: integer, format: int64}
-                  token: {type: string}
+                oneOf:
+                  - type: object
+                    required: [paired]
+                    additionalProperties: false
+                    properties:
+                      paired: {const: true}
+                  - type: object
+                    required: [request, nonce]
+                    additionalProperties: false
+                    properties:
+                      request: {$ref: '#/components/schemas/ID'}
+                      nonce: {$ref: '#/components/schemas/PairBytes'}
+                  - type: object
+                    required: [request, expiresMs]
+                    additionalProperties: false
+                    properties:
+                      request: {$ref: '#/components/schemas/ID'}
+                      expiresMs: {type: integer, format: int64, description: 本次六位码的截止时间}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/unpair:
+    post:
+      operationId: unpair
+      summary: 解除当前电脑自己的配对，其他电脑不受影响
+      description: 仅供 axiom-mcp forget 使用。手机也可在关闭监听后解除配对。
+      requestBody: {$ref: '#/components/requestBodies/Empty'}
+      responses:
+        '200':
+          description: 配对记录已删除
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false}
         default: {$ref: '#/components/responses/Failure'}
   /v1/capabilities:
     post:
       operationId: capabilities
-      summary: 查看实例、本次授权有效期和可用操作
+      summary: 查看实例、可用操作与数据源
       requestBody: {$ref: '#/components/requestBodies/Empty'}
       responses:
         '200':
-          description: 只列出获准操作
+          description: 列出当前支持的操作，插件能力随启用状态变化
           content:
             application/json:
               schema:
                 type: object
-                required: [apiVersion, expiresMs, instanceId, operations, standby, startRequiresWorkspace, sources, maxPageSize, workingSetRowLimit, workingSetWeightBytes, queryFields, detailFields]
+                required: [apiVersion, instanceId, operations, standby, startRequiresWorkspace, sources, maxPageSize, workingSetRowLimit, workingSetWeightBytes, queryFields, detailFields]
                 properties:
                   apiVersion: {const: v1}
                   configDomains: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/ConfigDomain'}}
                   standby: {type: boolean, description: 本次远程连接的独立待命服务已生效}
-                  startRequiresWorkspace: {type: boolean, description: 为真时远程开始需工作区可见。为假仍须通过授权、配置及系统检查}
-                  expiresMs: {type: integer, format: int64}
+                  startRequiresWorkspace: {type: boolean, description: 为真时远程开始需工作区可见。为假仍须满足当前设备和系统条件}
                   instanceId: {$ref: '#/components/schemas/ID'}
                   operations: {type: array, items: {type: string}}
-                  pluginRevision: {$ref: '#/components/schemas/Revision', description: 仅授权 plugin_actions 时提供。变化后丢弃旧动作和表单，重新发现。}
-                  tagRevision: {$ref: '#/components/schemas/Revision', description: 仅授权 tags 时提供。变化后丢弃标签结果和游标，重新扫描。}
+                  pluginRevision: {$ref: '#/components/schemas/Revision', description: 变化后丢弃旧动作和表单，重新发现。}
+                  tagRevision: {$ref: '#/components/schemas/Revision', description: 变化后丢弃标签结果和游标，重新扫描。}
                   sources: {type: array, items: {$ref: '#/components/schemas/Source'}}
                   maxPageSize: {type: integer}
                   workingSetRowLimit: {type: integer}
@@ -69,22 +108,22 @@ paths:
                   queryFields:
                     type: array
                     uniqueItems: true
-                    description: 手机为当前客户端授权的匹配字段。默认空数组。这项授权不允许返回原文。
+                    description: 可用于匹配的字段。列表不返回命中的原文。
                     items: {type: string, enum: [targets, annotations, headers, bodies, messages]}
                   detailFields:
                     type: array
                     uniqueItems: true
-                    description: 单独授权原文与差异。notes 允许读取色标和备注，url 对应完整网址与查询，headers 包括 Cookie 和尾部字段，bodies 包括表单和原始字节。messages、checks、tags 分别允许读取消息预览、已有检查与运行标签插件读取结果。默认空数组。
+                    description: 可读取的详情和差异。notes 允许读取色标和备注，url 对应完整网址与查询，headers 包括 Cookie 和尾部字段，bodies 包括表单和原始字节。messages、checks、tags 分别允许读取消息预览、已有检查与运行标签插件读取结果。
                     items: {type: string, enum: [url, headers, bodies, messages, checks, tags, notes]}
         default: {$ref: '#/components/responses/Failure'}
   /v1/capture_status:
     post:
       operationId: capture_status
-      summary: 读取单独授权的采集状态
+      summary: 读取采集状态
       requestBody: {$ref: '#/components/requestBodies/Empty'}
       responses:
         '200':
-          description: 仅在当前调试会话获授权时包含 sessionId
+          description: 调试采集运行时包含 sessionId
           content:
             application/json:
               schema: {$ref: '#/components/schemas/CaptureStatus'}
@@ -92,7 +131,7 @@ paths:
   /v1/config_get:
     post:
       operationId: config_get
-      summary: 读取单个已授权配置域及本端在该域的最近变更
+      summary: 读取配置域及本电脑在该域的最近变更
       requestBody:
         required: true
         content:
@@ -108,8 +147,8 @@ paths:
   /v1/config_preview:
     post:
       operationId: config_preview
-      summary: 校验变更并替换本端预览，须有申请修改权限
-      description: 不写盘。两分钟内须提交并在手机确认。待确认或写入时不能替换。一次提交一个域，数组整体替换，未提交的字段保持原样。
+      summary: 校验变更并替换本端预览
+      description: 此步不写盘。两分钟内可调用 config_apply 自动保存。排队或写入时不能替换。一次提交一个域，数组整体替换，未提交的字段保持原样。
       requestBody:
         required: true
         content:
@@ -156,8 +195,8 @@ paths:
   /v1/config_apply:
     post:
       operationId: config_apply
-      summary: 将本端预览送至手机确认，须有申请修改权限
-      description: 重复提交同一预览只返回现有状态。换端、换授权或换预览后失效。断线先用 config_get 核对 confirmationId 和 change.state。
+      summary: 提交预览并在手机自动保存
+      description: 重复提交同一预览只返回现有状态。换电脑、重启监听或替换预览后失效。断线先用 config_get 核对 confirmationId 和 change.state。
       requestBody:
         required: true
         content:
@@ -175,7 +214,7 @@ paths:
   /v1/capture_start:
     post:
       operationId: capture_start
-      summary: 按手机批准的已保存配置开始调试采集。仅限空闲时，须满足最新 capture_status 的工作区要求。新会话记录需另行授权
+      summary: 按当前已保存配置开始调试采集。仅限空闲时，须满足最新 capture_status 的工作区要求。新会话自动可见
       requestBody:
         required: true
         content:
@@ -235,7 +274,7 @@ paths:
   /v1/operations_get:
     post:
       operationId: operations_get
-      summary: 查询本次授权提交的操作。断线后先查结果，找不到时不得自动重发
+      summary: 查询本电脑在本次监听期间提交的操作。断线后先查结果，找不到时不得自动重发
       requestBody:
         required: true
         content:
@@ -243,7 +282,7 @@ paths:
             schema: {$ref: '#/components/schemas/OperationKey'}
       responses:
         '200':
-          description: 只查询本次授权的操作。结果未知或找不到操作时禁止自动重试。
+          description: 同一电脑的 CLI、网页和 MCP 共用回执。已完成回执保留至少 30 分钟，关闭监听或解配时清除。结果未知或找不到操作时禁止自动重试。
           content:
             application/json:
               schema:
@@ -255,7 +294,7 @@ paths:
     post:
       operationId: records_annotate
       summary: 原子更新工作集色标或单条备注
-      description: 单独授权后立即执行。所有目标都必须匹配同一会话的记录和各自的 revision。整批成功或整批拒绝。
+      description: 所有目标都必须匹配同一会话的记录和各自的 revision。整批成功或整批拒绝。
       requestBody:
         required: true
         content:
@@ -268,7 +307,7 @@ paths:
     post:
       operationId: files_stage
       summary: 分块暂存待导入文件
-      description: 需 session_import 或 schema_import，按后缀检查。名称只作显示，禁止路径。按 next 续传，next 等于 size 才可用于对应导入。
+      description: 按后缀检查对应的导入格式。名称只作显示，禁止路径。按 next 续传，next 等于 size 才可用于对应导入。
       requestBody:
         required: true
         content:
@@ -284,8 +323,8 @@ paths:
   /v1/files_read:
     post:
       operationId: files_read
-      summary: 下载本次授权确认过的导出文件
-      description: 需 session_export。只接受本次授权生成的导出引用，按 next 分块读取，next 等于 size 时停止。
+      summary: 下载当前电脑的导出文件
+      description: 只接受同一电脑在当前监听期间生成的导出引用，按 next 分块读取，next 等于 size 时停止。
       requestBody:
         required: true
         content:
@@ -301,8 +340,8 @@ paths:
   /v1/session_import:
     post:
       operationId: session_import
-      summary: 申请导入已暂存的 HAR 或 AxiomCap JSON
-      description: 手机确认前只做预览。提交时复核文件内容及将被淘汰的记录和版本，新会话不自动共享。
+      summary: 导入已暂存的 HAR 或 AxiomCap JSON
+      description: 自动执行前复核文件内容及将被淘汰的记录和版本。新会话自动可见。
       requestBody:
         required: true
         content:
@@ -314,8 +353,8 @@ paths:
   /v1/session_export:
     post:
       operationId: session_export
-      summary: 申请按选区或整个数据源导出
-      description: 另需 url 和 headers。备注需 notes，正文需 bodies。JSON 还需 notes 和 checks，JSON 含正文时另需 messages。手机确认并重验后用 files_read 下载。
+      summary: 按选区或整个数据源导出
+      description: 按所选格式、范围和字段生成导出文件。执行成功后用 files_read 下载。
       requestBody:
         required: true
         content:
@@ -327,7 +366,7 @@ paths:
   /v1/session_delete:
     post:
       operationId: session_delete
-      summary: 申请删除整个会话
+      summary: 删除整个会话
       description: 复核内存和存档版本。活动抓包、写入收尾、等待和重放中的会话均不可删除。
       requestBody:
         required: true
@@ -341,7 +380,7 @@ paths:
     post:
       operationId: schema_list
       summary: 读取用户 Protobuf 类型库目录和版本
-      description: 单独授权。只返回分组摘要，无描述文件和类型定义。
+      description: 只返回分组摘要，无描述文件和类型定义。
       requestBody: {$ref: '#/components/requestBodies/Empty'}
       responses:
         '200':
@@ -353,8 +392,8 @@ paths:
   /v1/schema_import:
     post:
       operationId: schema_import
-      summary: 申请导入并启用一个类型分组
-      description: 另需 schema_list。核对暂存文件摘要与类型库基础版本，确认后持久化。
+      summary: 导入并启用一个类型分组
+      description: 核对暂存文件摘要与类型库基础版本，通过后持久化。
       requestBody:
         required: true
         content:
@@ -366,8 +405,8 @@ paths:
   /v1/schema_select:
     post:
       operationId: schema_select
-      summary: 申请启用或停用用户类型
-      description: 另需 schema_list。必须显式提交 groupId，空串停用。
+      summary: 启用或停用用户类型
+      description: 必须显式提交 groupId，空串停用。
       requestBody:
         required: true
         content:
@@ -379,8 +418,8 @@ paths:
   /v1/schema_remove:
     post:
       operationId: schema_remove
-      summary: 申请移除一个类型分组
-      description: 另需 schema_list。移除启用中的分组也会停用它。
+      summary: 移除一个类型分组
+      description: 移除启用中的分组也会停用它。
       requestBody:
         required: true
         content:
@@ -392,7 +431,7 @@ paths:
   /v1/pending_resolve:
     post:
       operationId: pending_resolve
-      summary: 申请原样放行或终止等待中的断点
+      summary: 原样放行或终止等待中的断点
       description: 仅限当前可控制的调试会话。只能引用已有等待项和原阶段，不延长等待时限，不接受票据或编辑。
       requestBody:
         required: true
@@ -405,8 +444,8 @@ paths:
   /v1/records_replay:
     post:
       operationId: records_replay
-      summary: 申请独立重放一份已有请求
-      description: 另需 url、headers、bodies。只能使用原工作集记录允许的版本。手机逐次批准，不接收客户端构造的报文和目标。
+      summary: 独立重放一份已有请求
+      description: 只可使用原工作集记录可重放的版本。提交后自动执行，不接收客户端构造的报文和目标。
       requestBody:
         required: true
         content:
@@ -418,7 +457,7 @@ paths:
   /v1/sessions_list:
     post:
       operationId: sessions_list
-      summary: 列出本端可见的会话
+      summary: 列出所有会话，包括刚导入或新开始的会话
       requestBody:
         required: true
         content:
@@ -495,8 +534,8 @@ paths:
       operationId: records_analyze
       summary: 分析完整命中集合，可按引用查找同一来源和会话中的关联记录
       description: |
-        复用 records_list 的筛选与字段授权。统计在扫描结束后返回，limit 只限制每组示例和排行的长度。
-        站点汇总、应用归属和按引用关联需 targets，消息数量需 messages。不返回原始地址、备注或正文。
+        复用 records_list 的筛选。统计在扫描结束后返回，limit 只限制每组示例和排行的长度。
+        提供站点汇总、应用归属、按引用关联和消息数量。不返回原始地址、备注或正文。
         关联查找独立于 filter，即使按异常筛选也可找到同一会话的其他请求。
       requestBody:
         required: true
@@ -524,7 +563,7 @@ paths:
   /v1/records_get:
     post:
       operationId: records_get
-      summary: 按引用核对获准的有限详情
+      summary: 按引用核对记录详情
       requestBody:
         required: true
         content:
@@ -539,7 +578,7 @@ paths:
                 version: {type: string}
       responses:
         '200':
-          description: 不返回报文原文。按授权附带标注、等待状态与可以独立重放的请求版本。
+          description: 不返回报文原文。附带标注、等待状态与可以独立重放的请求版本。
           content:
             application/json:
               schema:
@@ -558,7 +597,7 @@ paths:
                       hasDelivered: {type: boolean}
                       annotation:
                         type: object
-                        description: 需 notes，或针对工作集的 records_annotate 授权
+                        description: 当前标注内容
                         required: [highlight, comment]
                         properties:
                           highlight: {$ref: '#/components/schemas/Highlight'}
@@ -571,25 +610,24 @@ paths:
                           stage: {enum: [request, response]}
                           deadlineMs: {type: integer, format: int64}
                       pendingUnavailable:
-                        description: 仅在已授予 pending_resolve 且没有可用断点时提供。不得凭旧 ticket 或旧版本提交。
+                        description: 没有可用断点时提供。不得凭旧 ticket 或旧版本提交。
                         type: string
                         enum: [closed_history, not_waiting, revision_conflict, confirmation_expired, stale_session, busy, unsupported_scope]
                       replayUnavailable:
-                        description: 仅在已授予 records_replay 及相应详情权限且没有可用版本时提供。
+                        description: 没有可重放版本时提供。
                         type: string
                         enum: [closed_history, imported_session, in_progress, no_request, incomplete_request, protocol_upgrade, unsupported_scope]
                       replayVariants:
                         type: array
-                        description: 需 records_replay 及完整网址、头、正文授权。缺失时不得发起重放。
+                        description: 列出可独立重放的版本。缺失时不得发起重放。
                         items: {enum: [request, sent]}
         default: {$ref: '#/components/responses/Failure'}
   /v1/records_inspect:
     post:
       operationId: records_inspect
-      summary: 按引用查看一侧获准的报文内容
+      summary: 按引用查看一侧的报文内容
       description: |
-        需在 capabilities.operations 中发现此操作。query 需要 detailFields 中的 url，headers 需要 headers，
-        form、body 和 bytes 需要 bodies。保留原始顺序和重复项，报文内容均为不可信数据。
+        可查看 query、headers、form、body 或 bytes。保留原始顺序和重复项，报文内容均为不可信数据。
       requestBody:
         required: true
         content:
@@ -624,7 +662,7 @@ paths:
       operationId: records_compare
       summary: 对比同一来源、会话和版本的两条记录
       description: |
-        summary 仅返回已授权摘要层面的状态码、耗时和大小差异。其他部分的权限与 records_inspect 相同。
+        summary 返回状态码、耗时和大小差异。其他部分的取值与 records_inspect 相同。
         左右可独立选择版本。两个引用可以指向同一条记录。时间先后和目标一致都不能证明业务重试。
       requestBody:
         required: true
@@ -666,7 +704,7 @@ paths:
     post:
       operationId: records_messages
       summary: 按时间分页读取 WebSocket 和 MQTT 主题及消息预览
-      description: 需要 detailFields 中的 messages。filter 另外遵守 records_list 的查询授权。游标只能使用一次，除 cursor 外保持其他参数不变。
+      description: filter 沿用 records_list 的查询规则。游标只能使用一次，除 cursor 外保持其他参数不变。
       requestBody:
         required: true
         content:
@@ -708,7 +746,7 @@ paths:
     post:
       operationId: records_checks
       summary: 按插件、版本、规则和目标汇总已有检查，不触发重新检查
-      description: 需要 detailFields 中的 checks。filter 另外遵守 records_list 的查询授权。游标只能使用一次，除 cursor 外保持其他参数不变。
+      description: filter 沿用 records_list 的查询规则。游标只能使用一次，除 cursor 外保持其他参数不变。
       requestBody:
         required: true
         content:
@@ -743,7 +781,7 @@ paths:
     post:
       operationId: records_tags
       summary: 对列表全部命中运行已启用的标签插件，按标签筛选并统计
-      description: 需要 detailFields 中的 tags。filter 另外遵守 records_list 的查询授权。游标只能使用一次，除 cursor 外保持其他参数不变。
+      description: filter 沿用 records_list 的查询规则。游标只能使用一次，除 cursor 外保持其他参数不变。
       requestBody:
         required: true
         content:
@@ -797,7 +835,7 @@ paths:
     post:
       operationId: bytes_transform
       summary: 转换客户端提供的字节
-      description: 独立授权。标准 Base64 包装，输入和输出各限 256 KiB。请求最多 344 KiB。不读取记录或插件。
+      description: 标准 Base64 包装，输入和输出各限 256 KiB。请求最多 344 KiB。不读取记录或插件。
       requestBody:
         required: true
         content:
@@ -814,7 +852,7 @@ paths:
     post:
       operationId: bytes_smart_decode
       summary: 逐步尝试解码客户端提供的字节
-      description: 独立授权。请求最多 344 KiB，输入及每步输出最多 256 KiB。最多 6 步，不自动调用插件。
+      description: 请求最多 344 KiB，输入及每步输出最多 256 KiB。最多 6 步，不自动调用插件。
       requestBody:
         required: true
         content:
@@ -831,7 +869,7 @@ paths:
     post:
       operationId: protobuf_types
       summary: 列出当前生效的消息类型
-      description: 随 records_protobuf 授权并要求 bodies。不需要 schema_list。只含生效的全限定类型名。翻页保持 limit 不变。
+      description: 只含生效的全限定类型名。翻页保持 limit 不变。
       requestBody:
         required: true
         content:
@@ -848,7 +886,7 @@ paths:
     post:
       operationId: records_protobuf
       summary: 解码所选报文或其中一帧
-      description: 需本操作授权和 bodies。自动匹配方法还需 url。类型须来自生效列表。普通报文省略 frame，流式默认第 0 帧。仅使用保留的 64 KiB，解压限 256 KiB，树限 256 个节点和 8 层。版本失效返回 revision_conflict。
+      description: 类型须来自生效列表。普通报文省略 frame，流式默认第 0 帧。仅使用保留的 64 KiB，解压限 256 KiB，树限 256 个节点和 8 层。版本失效返回 revision_conflict。
       requestBody:
         required: true
         content:
@@ -864,8 +902,8 @@ paths:
   /v1/rules_preview:
     post:
       operationId: rules_preview
-      summary: 对一条授权记录预览规则
-      description: 需本操作授权。应用、主机、路径、IP 和 Host 头条件还需 targets。请求头条件还需允许匹配或读取 headers。请求最多 16 KiB。不保存规则或改变流量。
+      summary: 对一条记录预览规则
+      description: 请求最多 16 KiB。不保存规则或改变流量。
       requestBody:
         required: true
         content:
@@ -899,7 +937,7 @@ paths:
     post:
       operationId: scripts_test
       summary: 在一条保留的原始报文上试跑脚本
-      description: 需本操作授权、targets 和详情 url、headers、bodies。请求最多 128 KiB。独立 VM 限时 150 ms，堆 8 MiB，栈 256 KiB。作用范围只用于返回 matches，未匹配也会试跑。不保存、不发出请求。
+      description: 请求最多 128 KiB。独立 VM 限时 150 ms，堆 8 MiB，栈 256 KiB。作用范围只用于返回 matches，未匹配也会试跑。不保存、不发出请求。
       requestBody:
         required: true
         content:
@@ -924,7 +962,7 @@ paths:
             schema: {$ref: '#/components/schemas/ToolPageRequest'}
       responses:
         '200':
-          description: version 对应当前授权下的 capabilities.pluginRevision
+          description: version 对应当前的 capabilities.pluginRevision
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PluginActionPage'}
@@ -933,7 +971,7 @@ paths:
     post:
       operationId: plugin_tool
       summary: 调用插件独立工具
-      description: 需 plugin_actions 和本操作授权。只接受当前授权的动作引用和已声明的表单参数，请求最多 128 KiB。插件设置可影响结果，私有存储和会话存储使用空白副本。
+      description: 只接受本电脑获得的动作引用和已声明的表单参数，请求最多 128 KiB。插件设置可影响结果，私有存储和会话存储使用空白副本。
       requestBody:
         required: true
         content:
@@ -950,7 +988,7 @@ paths:
     post:
       operationId: plugin_transform
       summary: 调用插件编解码器
-      description: 需 plugin_actions 和本操作授权。只处理客户端提供的标准 Base64 字节，输入和输出各限 256 KiB。请求最多 344 KiB。
+      description: 只处理客户端提供的标准 Base64 字节，输入和输出各限 256 KiB。请求最多 344 KiB。
       requestBody:
         required: true
         content:
@@ -966,8 +1004,8 @@ paths:
   /v1/plugin_inspect:
     post:
       operationId: plugin_inspect
-      summary: 在一条授权记录上运行详情插件
-      description: 需 plugin_actions、本操作授权、targets 和动作声明的 requiredFields。只允许匹配插件范围的原始记录，插件可读取应用、主机和去除查询串的路径。不使用另存的正文后缀。
+      summary: 在一条记录上运行详情插件
+      description: 动作声明的 requiredFields 列出插件使用的字段。只允许匹配插件范围的原始记录，插件可读取应用、主机和去除查询串的路径。不使用另存的正文后缀。
       requestBody:
         required: true
         content:
@@ -984,7 +1022,7 @@ paths:
     post:
       operationId: plugin_session
       summary: 读取会话插件的分析或导出结果
-      description: 需 plugin_actions、本操作授权、targets 和插件 session.read。使用所选来源中符合插件范围的全部摘要，忽略列表筛选。最多 500 条，存档载荷最多 8 MiB，超限返回 unsupported_scope。请求最多 128 KiB。
+      description: 插件须声明 session.read。使用所选来源中符合插件范围的全部摘要，忽略列表筛选。最多 500 条，存档载荷最多 8 MiB，超限返回 unsupported_scope。请求最多 128 KiB。
       requestBody:
         required: true
         content:
@@ -999,7 +1037,7 @@ paths:
         default: {$ref: '#/components/responses/Failure'}
 components:
   securitySchemes:
-    grant: {type: http, scheme: bearer}
+    computer: {type: mutualTLS, description: 电脑用专用客户端证书证明自己持有私钥。配对后手机按其公钥识别。}
   requestBodies:
     Empty:
       required: true
@@ -1018,7 +1056,7 @@ components:
               savedRevision: {$ref: '#/components/schemas/ID'}
               effectiveRevision:
                 $ref: '#/components/schemas/ID'
-                description: 分析和订阅返回当前版本。其他域需获准查看状态，返回该域实际生效的版本。
+                description: 分析和订阅返回当前版本。采集运行时其他域返回实际生效的版本。
               domain: {$ref: '#/components/schemas/ConfigDomain'}
               config:
                 oneOf:
@@ -1039,7 +1077,7 @@ components:
                   expectedRevision: {$ref: '#/components/schemas/ID'}
                   confirmationId: {$ref: '#/components/schemas/ID'}
                   expiresMs: {type: integer, format: int64}
-                  state: {enum: [preview, pending, saving, saved, rejected, expired, conflict, failed]}
+                  state: {enum: [preview, pending, saving, saved, expired, conflict, failed]}
                   domain: {$ref: '#/components/schemas/ConfigDomain'}
                   patch:
                     oneOf:
@@ -1052,12 +1090,12 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ControlResult'}
     Mutation:
-      description: pending 表示等待手机确认。只用原 operationId 查询结果，不能将已受理视为成功。
+      description: pending 表示已排队，手机会自动处理。只用原 operationId 查询结果，不能将已受理视为成功。
       content:
         application/json:
           schema: {$ref: '#/components/schemas/MutationResult'}
     Failure:
-      description: 400 检查输入和范围，401 需重新配对，403 需手机处理或另行授权，404 资源不可见，408 超时，409 需重新查询或等待，422 检查存储或缩小输出，429 请退避
+      description: 400 检查输入和范围，401 需重新配对，403 需核对配对、设备状态或请求来源，404 资源不可见，408 超时，409 需重新查询或等待，422 检查存储或缩小输出，429 请退避
       content:
         application/json:
           schema:
@@ -1065,8 +1103,13 @@ components:
             required: [error]
             properties:
               error:
-                enum: [invalid_argument, unsupported_scope, unauthorized, pairing_closed, needs_device_action, forbidden, not_found, stale_session, cursor_expired, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_failed, output_limit, busy, timeout, internal_error]
+                enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, cursor_expired, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_failed, output_limit, busy, timeout, internal_error]
   schemas:
+    PairBytes:
+      type: string
+      contentEncoding: base64
+      pattern: '^[A-Za-z0-9+/]{43}=$'
+      description: 32 字节，使用标准 Base64 编码
     AppSelection:
       type: object
       additionalProperties: false
@@ -1288,7 +1331,7 @@ components:
             properties:
               url: {type: string, pattern: '^https://', maxLength: 1024}
               key: {type: string, description: Base64 编码的 Ed25519 公钥}
-              refresh: {type: boolean, description: 仅本次确认后刷新。新增或更换公钥时自动开启。}
+              refresh: {type: boolean, description: 本次保存后刷新。新增或更换公钥时自动开启。}
     DomainPatch:
       oneOf:
         - {$ref: '#/components/schemas/BackendPatch'}
@@ -1312,7 +1355,7 @@ components:
     OperationID:
       type: string
       pattern: '^[A-Za-z0-9_-]{16,64}$'
-      description: 客户端提交前生成的随机 ID。授权内按 ID 去重，复用时动作和参数必须完全相同
+      description: 客户端提交前生成的随机 ID。本次监听期间按电脑和 ID 去重，复用时动作和参数必须完全相同
     OperationKey:
       type: object
       additionalProperties: false
@@ -1347,7 +1390,7 @@ components:
           uniqueItems: true
           minItems: 1
           maxItems: 500
-          description: 每个 recordId 只能出现一次，使用本次授权返回的记录版本
+          description: 每个 recordId 只能出现一次，使用本电脑读取到的记录版本
           items:
             type: object
             additionalProperties: false
@@ -1504,15 +1547,15 @@ components:
       properties:
         operationId: {$ref: '#/components/schemas/OperationID'}
         action: {enum: [records_annotate, session_import, session_export, session_delete, schema_import, schema_select, schema_remove, pending_resolve, records_replay]}
-        state: {enum: [preparing, pending, executing, succeeded, failed, rejected, expired, outcome_unknown]}
-        error: {enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_failed, busy, timeout, rejected, outcome_unknown]}
-        expiresMs: {type: integer, format: int64, description: 原手机确认截止时间}
-        sessionId: {$ref: '#/components/schemas/ID', description: 目标会话，或导入生成的新会话。新会话需另行授权。}
+        state: {enum: [preparing, pending, executing, succeeded, failed, expired, outcome_unknown]}
+        error: {enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_failed, busy, timeout, outcome_unknown]}
+        expiresMs: {type: integer, format: int64, description: 排队任务的截止时间}
+        sessionId: {$ref: '#/components/schemas/ID', description: 目标会话，或导入生成的新会话。新会话自动可见。}
         recordId: {$ref: '#/components/schemas/ID', description: 单条目标 ID。重放启动后为生成的子记录 ID。}
         sourceRecordId: {$ref: '#/components/schemas/ID', description: 重放生成子记录后保留的源记录 ID}
         count: {type: integer, description: 记录数或变更后的类型分组数，零值可省略}
         changed: {type: integer, description: 实际更改标注的记录数}
-        fileId: {$ref: '#/components/schemas/ID', description: 仅确认并生成导出文件后返回}
+        fileId: {$ref: '#/components/schemas/ID', description: 生成导出文件后返回}
         fileExpiresMs: {type: integer, format: int64, description: 导出引用截止时间}
         revision: {$ref: '#/components/schemas/Revision', description: 类型库成功保存的版本}
         preview:
@@ -1554,7 +1597,7 @@ components:
         switching: {type: boolean, description: 有在途操作，展示上次生效状态}
         resumeGuard: {type: boolean, description: 调试结束时应恢复防护}
         restoreFailed: {type: boolean, description: 日常防护未恢复}
-        controlsTraffic: {type: boolean, description: 当前后端能否控制流量，不授予改写权限}
+        controlsTraffic: {type: boolean, description: 当前后端能否控制流量}
         workspaceVisible: {type: boolean, description: 手机工作区处于前台}
         standby: {type: boolean, description: 独立待命服务当前生效}
         startRequiresWorkspace: {type: boolean, description: 远程开始需要工作区可见。旧服务缺少此字段时按真处理}
@@ -1580,8 +1623,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        各条件取交集。methods、protocols 分别允许多个选项。敏感字段需要 capabilities.queryFields 中相应权限，
-        缺少授权返回 forbidden。当前分页接口不提供插件标签或搜索片段。
+        各条件取交集。methods、protocols 分别允许多个选项。匹配字段见 capabilities.queryFields。当前分页接口不提供插件标签或搜索片段。
       properties:
         upstreamCode: {type: integer, minimum: 100, maximum: 599}
         clientCode: {type: integer, minimum: 100, maximum: 599}
@@ -1632,7 +1674,7 @@ components:
           description: 需 targets。排除优先。省略表示不限制，空数组或全部停用表示无命中。
           items: {$ref: '#/components/schemas/ScopeRule'}
         query: {type: string, description: 摘要关键词，同时需要 targets 和 annotations}
-        inline: {type: boolean, description: 将预览全文命中并入摘要关键词结果，需全部五项权限}
+        inline: {type: boolean, description: 将预览全文命中并入摘要关键词结果}
         text: {$ref: '#/components/schemas/TextQuery'}
       allOf:
         - if:
@@ -1662,8 +1704,7 @@ components:
       additionalProperties: false
       required: [term, scope]
       description: |
-        对保留的预览搜索。结果与其他条件取交集。all 需全部权限，request 和 response 需 targets、headers、bodies。
-        headers 需 headers，两侧正文需 bodies，messages 需 messages，comment 需 annotations。
+        对保留的预览搜索。结果与其他条件取交集。all 匹配全部字段，request 和 response 分别匹配请求和响应。
       properties:
         term: {type: string, minLength: 1, maxLength: 256}
         scope: {type: string, enum: [all, request, response, headers, requestBody, responseBody, messages, comment]}
@@ -1938,7 +1979,7 @@ components:
         operation: {enum: [plugin_tool, plugin_transform, plugin_inspect, plugin_session, records_checks, records_tags]}
         requiredFields: {type: array, items: {enum: [url, headers, bodies, checks, tags]}}
         unavailable: {enum: [forbidden, needs_device_action]}
-        actionRef: {$ref: '#/components/schemas/Revision', description: 绑定本次授权、插件状态和动作，只能交给匹配的操作}
+        actionRef: {$ref: '#/components/schemas/Revision', description: 绑定当前电脑、监听实例、插件状态和动作，只能交给匹配的操作}
         fields: {type: array, maxItems: 16, items: {$ref: '#/components/schemas/PluginField'}}
         extension: {type: string}
     PluginParameters:
@@ -2024,7 +2065,7 @@ components:
       required: [ref, atMs, grpcStatus, isFailure, durationMs, partial]
       properties:
         ref: {$ref: '#/components/schemas/Ref'}
-        revision: {$ref: '#/components/schemas/Revision', description: 仅提供给允许标注、处置或重放的工作集客户端。与列表 version 分开使用。}
+        revision: {$ref: '#/components/schemas/Revision', description: 工作集的标注、处置和重放使用此版本。与列表 version 分开使用。}
         atMs: {type: integer, format: int64}
         method: {type: string, maxLength: 64}
         upstreamCode: {type: integer}
@@ -2256,7 +2297,7 @@ components:
               durationMs: {type: integer, format: int64}
         diagnosis:
           type: object
-          description: 不含独立重放。各组可能重叠，省略空组和未授权组。
+          description: 不含独立重放。各组可能重叠，省略空组。
           propertyNames:
             enum: [captured, parsed, https, http, failure, unknownApp, partial, skipped, tls, handshake, ca, owner, sni, alpn, scope, excluded, bypass, target, readonly, otherTLS]
           additionalProperties: {$ref: '#/components/schemas/AnalysisGroup'}

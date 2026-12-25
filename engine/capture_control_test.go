@@ -39,28 +39,14 @@ func TestControlScopeIdempotencyAndRevocation(t *testing.T) {
 	defer e.switchMode(Config{Mode: "off"})
 	session := e.session
 	web, ai := d.pair("web"), d.pair("mcp")
-	approve := command{Op: "remoteApprove", ID: web.id, IDs: []string{session}, Action: "capture_status"}
-	for _, controls := range [][]string{{"capture_start"}, {"capture_mark", "capture_mark"}, {"rules"}, {"guard_stop"}} {
-		approve.Controls = controls
-		if _, err := e.remoteCommand(approve); err != errReadInvalid {
-			t.Fatal("unsafe grant", controls, err)
-		}
-	}
-	approve.Controls = []string{"capture_mark", "capture_pause", "capture_resume", "capture_stop"}
-	d.host(approve)
-	approve.ID = ai.id
-	approve.Controls = []string{"capture_pause"}
-	d.host(approve)
 	var caps remoteCapabilities
 	d.post(web, "capabilities", "{}", 200, &caps)
-	if caps.Standby || !caps.StartRequiresWorkspace || !slices.Contains(caps.Operations, "operations_get") || slices.Contains(caps.Operations, "capture_start") {
+	if caps.Standby || !caps.StartRequiresWorkspace || !slices.Contains(caps.Operations, "operations_get") || !slices.Contains(caps.Operations, "capture_start") {
 		t.Fatal(caps)
 	}
 	mark := controlRequest{ID: uid(), Session: session, Label: "step"}
 	lookup := map[string]string{"operationId": mark.ID}
-	d.post(ai, "capture_mark", mark, 403, nil)
-	d.post(web, "capture_start", lookup, 403, nil)
-	d.post(web, "capture_stop", controlRequest{ID: uid(), Session: uid()}, 404, nil)
+	d.post(web, "capture_stop", controlRequest{ID: uid(), Session: uid()}, 409, nil)
 	for _, body := range []any{
 		controlRequest{ID: "tiny", Session: session}, controlRequest{ID: uid(), Session: session, Label: strings.Repeat("a", 61)},
 		map[string]any{"operationId": uid(), "sessionId": session, "Confirmed": true},
@@ -128,7 +114,6 @@ func TestControlChecksPendingTwice(t *testing.T) {
 	e.switchMode(Config{Mode: "debug", Backend: "vpn"})
 	defer e.switchMode(Config{Mode: "off"})
 	p := d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: p.id, IDs: []string{e.session}, Action: "capture_status", Controls: []string{"capture_stop"}})
 	stop := controlRequest{ID: uid(), Session: e.session}
 	d.post(p, "capture_stop", stop, 200, nil)
 	plan := takeControl(t, e)
@@ -149,20 +134,19 @@ func TestControlChecksPendingTwice(t *testing.T) {
 	}
 }
 
-func TestControlRequiresApprovedProfileAndCommit(t *testing.T) {
+func TestControlRequiresReadyDeviceAndCommit(t *testing.T) {
 	d := startRemoteTest(t)
 	e := d.e
 	defer e.switchMode(Config{Mode: "off"})
 	p := d.pair("web")
-	d.host(command{Op: "remoteApprove", ID: p.id, Action: "capture_status", Controls: captureActions, Profile: "saved"})
 	d.post(p, "capture_start", controlRequest{ID: uid()}, 403, nil)
 	e.controlCommand(command{Op: "controlHost", Device: captureDevice{Visible: true}})
 	for _, device := range []captureDevice{
-		{AppsReady: true, Backend: "vpn", Profile: "saved"},
-		{AppsReady: true, Backend: "vpn", Profile: "saved", VPNReady: true, OtherVPN: true},
-		{AppsReady: true, Backend: "ecapture", Profile: "changed"},
-		{AppsReady: true, Backend: "tproxy", Profile: "saved"},
-		{AppsReady: true, Backend: "ecapture", Profile: "saved", Managed: true},
+		{AppsReady: true, Backend: "vpn", RemoteReady: true},
+		{AppsReady: true, Backend: "vpn", RemoteReady: true, VPNReady: true, OtherVPN: true},
+		{AppsReady: true, Backend: "ecapture"},
+		{AppsReady: true, Backend: "tproxy", RemoteReady: true},
+		{AppsReady: true, Backend: "ecapture", RemoteReady: true, Managed: true},
 	} {
 		d.post(p, "capture_start", controlRequest{ID: uid()}, 200, nil)
 		r := beginControl(t, e, takeControl(t, e), device)
@@ -172,7 +156,7 @@ func TestControlRequiresApprovedProfileAndCommit(t *testing.T) {
 	}
 	d.post(p, "capture_start", controlRequest{ID: uid()}, 200, nil)
 	plan := takeControl(t, e)
-	device := captureDevice{AppsReady: true, Backend: "ecapture", Profile: "saved"}
+	device := captureDevice{AppsReady: true, Backend: "ecapture", RemoteReady: true}
 	if r := beginControl(t, e, plan, device); r.State != "pending" {
 		t.Fatal(r)
 	}
@@ -188,8 +172,8 @@ func TestControlRequiresApprovedProfileAndCommit(t *testing.T) {
 	}
 	var listed sessionPage
 	d.post(p, "sessions_list", "{}", 200, &listed)
-	if listed.Total != 0 {
-		t.Fatal("start granted data")
+	if listed.Total != 1 || listed.Items[0].SessionID != e.session {
+		t.Fatal("new session unavailable")
 	}
 	d.post(p, "capture_stop", controlRequest{ID: uid(), Session: e.session}, 200, nil)
 	plan = takeControl(t, e)
@@ -256,9 +240,8 @@ func TestControlConcurrentSubmissionsHaveOneOwner(t *testing.T) {
 	peers := make([]*remotePeer, 0, 2)
 	for _, role := range []string{"web", "mcp"} {
 		p := d.pair(role)
-		d.host(command{Op: "remoteApprove", ID: p.id, IDs: []string{e.session}, Action: "capture_status", Controls: []string{"capture_mark"}})
 		d.post(p, "capture_pause", map[string]string{"operationId": uid(), "sessionId": e.session, "label": ""}, 400, nil)
-		peers = append(peers, e.remote.current.peers[role])
+		peers = append(peers, e.remote.current.peers[p.key])
 	}
 	// The wakeup may call right back into Go. It must run outside e.mu.
 	woke := make(chan bool, 1)
@@ -308,7 +291,6 @@ func TestStandbyBoundToListenerAndRecheckedAtCommit(t *testing.T) {
 	d := startRemoteTest(t)
 	e := d.e
 	p := d.pair("web")
-	d.host(command{Op: "remoteApprove", ID: p.id, Action: "capture_status", Controls: captureActions, Profile: "saved"})
 	window := d.host(command{Op: "remoteStatus"}).Window
 	if window == "" {
 		t.Fatal("missing local window")
@@ -334,13 +316,13 @@ func TestStandbyBoundToListenerAndRecheckedAtCommit(t *testing.T) {
 	start(200)
 	plan := takeControl(t, e)
 	set(false, false)
-	device := captureDevice{AppsReady: true, Backend: "ecapture", Profile: "saved"}
+	device := captureDevice{AppsReady: true, Backend: "ecapture", RemoteReady: true}
 	if r := beginControl(t, e, plan, device); r.Error != "needs_device_action" {
 		t.Fatal("standby lost before commit", r)
 	}
 	set(true, true)
 	start(200)
-	if r := beginControl(t, e, takeControl(t, e), captureDevice{AppsReady: true, Backend: "vpn", Profile: "saved"}); r.Error != "needs_device_action" {
+	if r := beginControl(t, e, takeControl(t, e), captureDevice{AppsReady: true, Backend: "vpn", RemoteReady: true}); r.Error != "needs_device_action" {
 		t.Fatal("missing VPN grant", r)
 	}
 	for range 2 {
@@ -363,7 +345,7 @@ func TestStandbyBoundToListenerAndRecheckedAtCommit(t *testing.T) {
 		}
 	}
 	d.host(command{Op: "remoteStop", ID: window})
-	next := d.host(command{Op: "remoteStart", Path: d.root})
+	next := d.host(d.start)
 	if next.Window == window || e.control.standby || !e.control.requiresWorkspace() {
 		t.Fatal("standby leaked")
 	}

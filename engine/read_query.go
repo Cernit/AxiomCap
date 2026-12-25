@@ -2,28 +2,14 @@ package main
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 
 	"dev.axiomcap/engine/internal/query"
 )
 
-// Extra field grants are issued by Android, independently for each peer.
-// Even a count or an empty page can disclose which values occur in a field.
 var queryFields = []string{"targets", "annotations", "headers", "bodies", "messages"}
 
-func (c readClient) permits(fields ...string) bool {
-	for _, field := range fields {
-		if !c.local && !slices.Contains(c.queryFields, field) {
-			return false
-		}
-	}
-	return true
-}
-
-func (c readClient) authorizeFilter(f recordFilter) error {
-	// Only a method token that could itself appear in the public summary
-	// may be tested by an unprivileged client.
+func (c readClient) validateFilter(f recordFilter) error {
 	if !c.local {
 		for _, method := range f.Methods {
 			if !publicMethod(method) {
@@ -32,37 +18,15 @@ func (c readClient) authorizeFilter(f recordFilter) error {
 		}
 	}
 	if f.Tags != nil || f.Text != nil && f.Text.Scope == "tags" {
-		// Remote tags require a separate grant and the records_tags operation.
+		// Use records_tags for plugin tag queries.
 		return errReadScope
 	}
-	if (f.Target != "" || f.Host != "" || f.Mime != "" || f.Site != nil || f.Scope != nil || f.HideStatic ||
-		f.WithParameters || f.Query != "") && !c.permits("targets") ||
-		(f.Annotation != "" || f.Query != "") && !c.permits("annotations") ||
-		f.Inline && !c.permits(queryFields...) {
-		return errReadForbidden
-	}
-	if f.Text == nil {
-		return nil
-	}
-	var allowed bool
-	switch f.Text.Scope {
-	case "all":
-		allowed = c.permits(queryFields...)
-	case "request", "response":
-		allowed = c.permits("targets", "headers", "bodies")
-	case "headers":
-		allowed = c.permits("headers")
-	case "requestBody", "responseBody":
-		allowed = c.permits("bodies")
-	case "messages":
-		allowed = c.permits("messages")
-	case "comment":
-		allowed = c.permits("annotations")
-	default:
-		return errReadInvalid
-	}
-	if !allowed {
-		return errReadForbidden
+	if f.Text != nil {
+		switch f.Text.Scope {
+		case "all", "request", "response", "headers", "requestBody", "responseBody", "messages", "comment":
+		default:
+			return errReadInvalid
+		}
 	}
 	return nil
 }
@@ -85,7 +49,7 @@ type recordPlan struct {
 }
 
 func (c readClient) compileFilter(f recordFilter) (recordPlan, error) {
-	if err := c.authorizeFilter(f); err != nil {
+	if err := c.validateFilter(f); err != nil {
 		return recordPlan{}, err
 	}
 	plan, err := query.Compile(f, query.Results{})
@@ -113,7 +77,7 @@ func (c readClient) compileFilter(f recordFilter) (recordPlan, error) {
 func (p recordPlan) searches() bool { return p.inline != nil || p.text != nil }
 
 // Reuse the existing preview and RE2 semantics. Only the boolean result
-// crosses into the query package. Excerpts never leave a restricted reader.
+// crosses into the query package.
 func (p recordPlan) find(x Exchange, text *query.TextQuery) bool {
 	if text == nil {
 		return findInExchange(x, "all", p.inline, nil) != nil

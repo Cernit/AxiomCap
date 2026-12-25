@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import platform
-import re
 import subprocess
 import sys
 import tempfile
@@ -14,13 +13,13 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "phase8"))
-from verify_tools import BUILD, Device, choose_session
+from verify_tools import BUILD, Device, choose_session, compare_code, web_url
 
 BINARY = BUILD / ("axiom-mcp.exe" if os.name == "nt" else "axiom-mcp")
 
 
 @contextmanager
-def codex(args):
+def codex():
     # A disposable MCP client. No user config, model turns, or stored credentials.
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp).resolve()
@@ -28,12 +27,13 @@ def codex(args):
             "[mcp_servers.axiom]\ncommand = "
             + json.dumps(str(BINARY))
             + "\nargs = "
-            + json.dumps(args)
+            + json.dumps(["serve"])
+            + "\nenv = { AXIOM_MCP_HOME = " + json.dumps(os.environ["AXIOM_MCP_HOME"]) + " }"
             + "\n"
         )
         (home / "config.toml").write_text(config)
         env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ}
-        env.update(HOME=str(home), CODEX_HOME=str(home))
+        env.update(HOME=os.environ.get("HOME", str(home)), CODEX_HOME=str(home))
         proc = subprocess.Popen(
             ["codex", "app-server", "--stdio"],
             cwd=home,
@@ -91,27 +91,18 @@ def codex(args):
 def check(device, browser, transport):
     with ExitStack() as clients:
         with device.start(transport) as ready:
-            port = str(ready["port"])
-            if transport == "lan":
-                args = ["-lan", ready["lan"].split("/")[0] + ":" + port, "-pin", ready["pin"]]
-                helper = clients.enter_context(
-                    subprocess.Popen([BINARY, *args, "-web"], stderr=subprocess.PIPE, text=True)
-                )
-                clients.callback(helper.terminate)
-                url = re.search(r"http://127\.0\.0\.1:\d+/", helper.stderr.readline()).group()
-            else:
-                args = ["-port", port]
-                url = "http://127.0.0.1:" + port + "/"
-            call = clients.enter_context(codex(args))
+            os.environ["AXIOM_MCP_HOME"] = str(BUILD / "profile")
+            cmd = [str(BINARY)]
+            call = clients.enter_context(codex())
             page = browser.new_page()
             clients.callback(page.close)
             page.set_default_timeout(12000)
-            page.goto(url)
             for attempt in range(2):
-                page.click("#pair")
-                expect(page.locator("#code")).to_be_visible()
-                device.command("approve", role="web", code=page.inner_text("#code"))
-                device.command("approve", role="mcp", code=call("pair")["code"])
+                compare_code(cmd, ready, lambda code: device.command("approve", code=code))
+                page.goto(web_url(clients, cmd))
+                expect(page.locator("#rows tr").first).to_be_visible()
+                page.reload()
+                expect(page.locator("#rows tr").first).to_be_visible()
                 assert [s["sessionId"] for s in call("sessions_list")["items"]] == [ready["shop"]]
                 choose_session(page, ready["shop"], "closedHistory")
                 page.fill("#upstream", "503")
@@ -127,15 +118,13 @@ def check(device, browser, transport):
                 assert (row["method"], row["upstreamCode"], row["durationMs"]) == ("GET", 503, 910)
                 query = {"ref": row["ref"], "version": listing["version"], "source": "closedHistory"}
                 detail = call("records_get", query)
-                if not attempt:
-                    device.command("revoke", role="mcp")
-                    call("records_get", query, error="unauthorized")
                 with page.expect_response("**/v1/records_get") as web:
                     page.locator("#rows button").click()
                 assert web.value.json() == detail
                 expect(page.locator("#fields")).to_contain_text(ready["record"])
                 if not attempt:
-                    device.command("revoke", role="web")
+                    device.command("revoke")
+                    call("records_get", query, error="unauthorized")
                     page.click("#query")
                     expect(page.locator("#workspace")).to_be_hidden()
                     expect(page.locator("#fields")).to_be_empty()

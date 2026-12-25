@@ -107,19 +107,11 @@ internal class WorkspaceSettings(private val app: CapApp) {
         return commit(plan, done)
     }
 
-    fun decide(peer: RemotePeer, change: Json, approve: Boolean) {
-        if (saving || app.busy) return
-        try {
-            val plan = Bridge.invoke("workspaceDecide", "ID" to peer.id,
-                "Token" to change.getString("confirmationId"), "Confirmed" to approve)
-            if (approve) {
-                commit(plan, { app.message = "设置已保存" }, remote = true)
-                return
-            }
-        } catch (e: Exception) {
-            app.message = configIssue(e)
-        }
-        app.work { app.remote.refresh() }
+    // Called only by the application-level dispatcher, never by a screen.
+    fun applyRemote(job: Json) {
+        if (saving || app.busy || job.str("domain") == "extensions" && app.plugins.busy) return
+        val plan = Bridge.invoke("workspaceTake", "ID" to job.getString("id"), "Token" to job.getString("token"))
+        commit(plan, {}, remote = true)
     }
 
     // Build and check every Android projection before committing the file.
@@ -190,7 +182,7 @@ internal class WorkspaceSettings(private val app: CapApp) {
         "revision_conflict" -> "设置已被修改，请重新打开后核对。"
         "busy" -> "正在保存设置，请稍后重试。"
         "invalid_argument" -> "设置无效，请检查输入内容。"
-        else -> "申请已失效，请重新预览。"
+        else -> "预览已失效，请重新预览。"
     }
 }
 

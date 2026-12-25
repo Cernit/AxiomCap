@@ -146,12 +146,12 @@ func TestReadScopeAndProjection(t *testing.T) {
 	x.Request = &Message{URL: "https://private-host/private-path", Body: []byte("sensitive body"),
 		Headers: http.Header{"Authorization": {"private-credential"}}}
 	e.put(x)
-	c := readClient{e: e, root: root, grant: uid(), sessions: map[string]bool{id: true}}
-	if _, err := c.captureStatus(); err == nil || slices.Contains(c.capabilities().Operations, "capture_status") {
-		t.Fatal("restricted reader received device status")
+	c := readClient{e: e, root: root, clientID: uid()}
+	if _, err := c.captureStatus(); err != nil || !slices.Contains(c.capabilities().Operations, "capture_status") {
+		t.Fatal("paired reader missing device status")
 	}
 	list, err := c.listSessions(t.Context(), pageRequest{})
-	if err != nil || list.Total != 1 || len(list.Items) != 1 || list.Items[0].SessionID != id {
+	if err != nil || list.Total != 2 || len(list.Items) != 2 {
 		t.Fatal(list, err)
 	}
 	check := func(v any) {
@@ -160,7 +160,7 @@ func TestReadScopeAndProjection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, denied := range []string{root, other, "private-", "c2Vuc2l0aXZl", "shop.example", "page=", "example=demo", "第一次库存记录", "Authorization", "Ticket", "Offset"} {
+		for _, denied := range []string{root, "private-ticket", "private-path", "private-credential", "c2Vuc2l0aXZl", "shop.example", "page=", "example=demo", "Authorization", "Ticket", "Offset"} {
 			if strings.Contains(string(raw), denied) {
 				t.Fatalf("exposed %q: %s", denied, raw)
 			}
@@ -179,11 +179,11 @@ func TestReadScopeAndProjection(t *testing.T) {
 			check(d)
 		}
 		q.SessionID = other
-		if _, err := c.listRecords(t.Context(), q); !errors.Is(err, errReadMissing) {
-			t.Fatal("ungranted session", err)
+		if _, err := c.listRecords(t.Context(), q); err != nil {
+			t.Fatal(err)
 		}
 		for _, ref := range []recordRef{
-			{e.reads.instance, other, e.order[6]}, {e.reads.instance, id, e.order[6]},
+			{e.reads.instance, id, e.order[6]},
 			{uid(), id, e.order[0]}, {e.reads.instance, id, uid()},
 		} {
 			if _, err := c.getRecord(t.Context(), recordLookup{Ref: ref, Source: source}); !errors.Is(err, errReadMissing) {
@@ -222,9 +222,9 @@ func TestReadCursorsAndRevisions(t *testing.T) {
 				t.Fatal(invalid, err)
 			}
 		}
-		restricted := readClient{e: e, root: root, grant: uid(), sessions: map[string]bool{id: true}}
+		restricted := readClient{e: e, root: root, clientID: uid()}
 		if _, err := restricted.listRecords(t.Context(), q); !errors.Is(err, errReadCursor) {
-			t.Fatalf("reused cursor under a different grant: %v", err)
+			t.Fatalf("reused cursor under a different client: %v", err)
 		}
 		// An unrelated edit and an intervening archive lookup must not
 		// invalidate the original view.

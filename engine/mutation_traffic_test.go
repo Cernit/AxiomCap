@@ -30,9 +30,6 @@ func TestTwoPhoneReviewedDecisionsOnlyOneCanResolve(t *testing.T) {
 	ctx := d.e.switchMode(Config{Mode: "debug", Backend: "vpn"})
 	defer d.e.switchMode(Config{Mode: "off"})
 	web, ai := d.pair("web"), d.pair("mcp")
-	for _, p := range []testPeer{web, ai} {
-		d.allowWrites(p, []string{d.e.session}, "pending_resolve")
-	}
 	x := d.e.record(flow{}, d.e.session)
 	x.Request = &Message{Method: "GET", URL: "http://local.test/fixture"}
 	answer := make(chan decision, 1)
@@ -49,12 +46,12 @@ func TestTwoPhoneReviewedDecisionsOnlyOneCanResolve(t *testing.T) {
 	d.post(web, "pending_resolve", resolveRequest{request.trafficTarget, "request", "edit"}, 400, nil)
 	d.post(web, "pending_resolve", request, 200, nil)
 	d.post(ai, "pending_resolve", resolveRequest{other, "request", "abort"}, 200, nil)
-	opts := []command{{ID: web.id, Token: d.review(web).Confirmation, Confirmed: true}, {ID: ai.id, Token: d.review(ai).Confirmation, Confirmed: true}}
+	opts := []command{{ID: web.id, Token: d.task(web).Token}, {ID: ai.id, Token: d.task(ai).Token}}
 	var wg sync.WaitGroup
 	var results [2]mutationResult
 	for i, q := range opts {
 		wg.Go(func() {
-			r, err := d.e.decideMutation(q)
+			r, err := d.e.runMutation(q)
 			if err != nil {
 				t.Error(err)
 			}
@@ -81,7 +78,6 @@ func TestPendingDeadlineObserverAndLocalEditing(t *testing.T) {
 	ctx := d.e.switchMode(Config{Mode: "debug", Backend: "vpn"})
 	defer d.e.switchMode(Config{Mode: "off"})
 	web := d.pair("web")
-	d.allowWrites(web, []string{d.e.session}, "pending_resolve")
 	x := d.e.record(flow{}, d.e.session)
 	x.Request = &Message{Method: "GET", URL: "http://local.test/fixture"}
 	x.Response = &Message{Code: 200, Body: []byte{0, 1}}
@@ -103,14 +99,14 @@ func TestPendingDeadlineObserverAndLocalEditing(t *testing.T) {
 	d.e.mu.Unlock()
 	q.ID = uid()
 	d.post(web, "pending_resolve", resolveRequest{q, "response", "pass"}, 200, nil)
-	review := d.review(web)
+	review := d.task(web)
 	if review.Expires != wait.Deadline {
 		t.Fatal(review)
 	}
 	if got := <-answer; got.Action == pass {
 		t.Fatal("approval extended or consumed a deadline")
 	}
-	if _, err := d.e.decideMutation(command{ID: web.id, Token: review.Confirmation, Confirmed: true}); err != errConfirmation {
+	if _, err := d.e.runMutation(command{ID: web.id, Token: review.Token}); err != errConfirmation {
 		t.Fatal(err)
 	}
 }
@@ -140,14 +136,12 @@ func TestReplayExactReferenceAndUnknownOutcome(t *testing.T) {
 	x.CanReplay, x.State = true, "已完成"
 	d.e.put(x)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{session}, Mutations: []string{"records_replay", "session_delete"}, DetailFields: []string{"url", "headers", "bodies"}})
-	d.allowWrites(ai, []string{session}, "records_annotate")
 	ref, detail := d.trafficTarget(web, x)
 	if len(detail.ReplayVariants) != 2 {
 		t.Fatal(detail)
 	}
 	q := replayRequest{ref, "sent"}
-	d.post(ai, "records_replay", q, 403, nil)
+	d.post(ai, "records_replay", q, 409, nil)
 	d.post(web, "records_replay", `{"original":{},"edit":{}}`, 400, nil)
 	d.post(web, "records_replay", q, 200, nil)
 	if sent.Load() != 0 {
@@ -156,12 +150,12 @@ func TestReplayExactReferenceAndUnknownOutcome(t *testing.T) {
 	if err := d.e.annotate(session, x.ID, "red", ""); err != nil {
 		t.Fatal(err)
 	}
-	if r := d.decide(web, true); r.Error != "revision_conflict" {
+	if r := d.runTask(web); r.Error != "revision_conflict" {
 		t.Fatal(r)
 	}
 	q.trafficTarget, _ = d.trafficTarget(web, x)
 	d.post(web, "records_replay", q, 200, nil)
-	r := d.decide(web, true)
+	r := d.runTask(web)
 	if r.Record == "" || r.Record == x.ID || r.State != "executing" {
 		t.Fatal(r)
 	}
@@ -209,7 +203,7 @@ func TestReplayExactReferenceAndUnknownOutcome(t *testing.T) {
 	q.trafficTarget, _ = d.trafficTarget(web, y)
 	q.Variant = "request"
 	d.post(web, "records_replay", q, 200, nil)
-	d.decide(web, true)
+	d.runTask(web)
 	if done := await(q.ID, "outcome_unknown"); done.Record == "" || done.Error != "outcome_unknown" {
 		t.Fatal(done)
 	}
@@ -267,14 +261,13 @@ func TestMutationOperationIDsShareCaptureNamespace(t *testing.T) {
 	d := startRemoteTest(t)
 	id := importShop(t, d.e, d.root)
 	p := d.pair("web")
-	d.host(command{Op: "remoteApprove", ID: p.id, IDs: []string{id}, Mutations: []string{"records_annotate"}, Action: "capture_status", Controls: []string{"capture_pause"}})
 	q := d.targets(p, id)
 	q.Highlight = new("red")
 	d.post(p, "records_annotate", q, 200, nil)
 	d.post(p, "capture_pause", map[string]string{"sessionId": id, "operationId": q.ID}, 409, nil)
-	client := d.e.remote.current.peers["web"]
+	client := d.e.remote.current.peers[p.key]
 	d.host(command{Op: "remoteRevoke", ID: p.id})
-	if _, err := client.requestReplay(context.Background(), replayRequest{}); err != errReadForbidden {
+	if _, err := client.requestReplay(context.Background(), replayRequest{}); err != errUnauthorized {
 		t.Fatal(err)
 	}
 }
@@ -295,32 +288,23 @@ func TestRemoteReplayRechecksEvictionsAndDoesNotExpandThemForResponse(t *testing
 	x.Request = &Message{Method: "GET", URL: origin.URL}
 	x.CanReplay, x.State = true, "已完成"
 	d.e.put(x)
-	web, ai := d.pair("web"), d.pair("mcp")
-	for _, p := range []testPeer{web, ai} {
-		sessions := []string{session}
-		if p == ai {
-			sessions = append(sessions, other)
-		}
-		d.host(command{Op: "remoteApprove", ID: p.id, IDs: sessions, Mutations: []string{"records_replay"}, DetailFields: detailFields})
-	}
-	target, _ := d.trafficTarget(web, x)
-	d.post(web, "records_replay", replayRequest{target, "request"}, 403, nil)
-	target, _ = d.trafficTarget(ai, x)
+	ai := d.pair("mcp")
+	target, _ := d.trafficTarget(ai, x)
 	d.post(ai, "records_replay", replayRequest{target, "request"}, 200, nil)
-	review := d.review(ai)
-	if review.Preview.Evictions != 1 || review.Detail.(trafficReview).Victims[0] != other {
+	review := d.task(ai)
+	if review.Preview.Evictions != 1 {
 		t.Fatal(review)
 	}
 	if err := d.e.annotate(other, d.e.order[0], "red", ""); err != nil {
 		t.Fatal(err)
 	}
-	if r := d.decide(ai, true); r.Error != "revision_conflict" || sent.Load() != 0 {
+	if r := d.runTask(ai); r.Error != "revision_conflict" || sent.Load() != 0 {
 		t.Fatal(r)
 	}
 	first := d.e.order[0]
 	target.ID = uid()
 	d.post(ai, "records_replay", replayRequest{target, "request"}, 200, nil)
-	result := d.decide(ai, true)
+	result := d.runTask(ai)
 	if result.SourceRecord != x.ID || result.Record == x.ID {
 		t.Fatal(result)
 	}
@@ -359,9 +343,6 @@ func TestActionAvailabilityIsScopedToTheGrantAndSource(t *testing.T) {
 	d := startRemoteTest(t)
 	session := importShop(t, d.e, d.root)
 	web, ai := d.pair("web"), d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: web.id, IDs: []string{session},
-		Mutations: []string{"records_replay", "pending_resolve"}, DetailFields: detailFields})
-	d.allowWrites(ai, []string{session})
 	for _, source := range []string{workingSet, closedHistory} {
 		q := recordLookup{Ref: recordRef{d.e.reads.instance, session, d.e.order[0]}, Source: source}
 		var detail recordDetail
@@ -373,9 +354,10 @@ func TestActionAvailabilityIsScopedToTheGrantAndSource(t *testing.T) {
 			source == closedHistory && (detail.PendingUnavailable != "closed_history" || detail.ReplayUnavailable != "closed_history") {
 			t.Fatal(detail)
 		}
-		raw := d.post(ai, "records_get", q, 200, nil)
-		if strings.Contains(raw, "Unavailable") || strings.Contains(raw, "replayVariants") || strings.Contains(raw, "pending") {
-			t.Fatal("leaked ungranted mutation details", raw)
+		var second recordDetail
+		d.post(ai, "records_get", q, 200, &second)
+		if second.PendingUnavailable != detail.PendingUnavailable || second.ReplayUnavailable != detail.ReplayUnavailable {
+			t.Fatal(second)
 		}
 	}
 	x := d.e.record(flow{}, session)
@@ -415,17 +397,16 @@ func TestRevocationDuringCommitPreventsDeleteAndCannotUndoASend(t *testing.T) {
 	d := startRemoteTest(t)
 	session := importShop(t, d.e, d.root)
 	web := d.pair("web")
-	d.allowWrites(web, []string{session}, "session_delete")
 	req := deleteRequest{uid(), d.e.reads.instance, session}
 	d.post(web, "session_delete", req, 200, nil)
-	confirmation := d.review(web).Confirmation
+	confirmation := d.task(web).Token
 	// Hold publication, not Engine.mu. Revoke after acceptance and before
 	// the irreversible commit. No timing guess should be needed.
 	func() {
 		d.e.history.publish.Lock()
 		defer d.e.history.publish.Unlock()
 		go func() {
-			_, _ = d.e.decideMutation(command{ID: web.id, Token: confirmation, Confirmed: true})
+			_, _ = d.e.runMutation(command{ID: web.id, Token: confirmation})
 		}()
 		end := time.Now().Add(3 * time.Second)
 		for {
@@ -477,10 +458,9 @@ func TestRevocationDuringCommitPreventsDeleteAndCannotUndoASend(t *testing.T) {
 	x.CanReplay, x.State, x.Request = true, "已完成", &Message{Method: "POST", URL: srv.URL}
 	d.e.put(x)
 	mcp := d.pair("mcp")
-	d.host(command{Op: "remoteApprove", ID: mcp.id, IDs: []string{x.Session}, Mutations: []string{"records_replay"}, DetailFields: detailFields})
 	target, _ := d.trafficTarget(mcp, x)
 	d.post(mcp, "records_replay", replayRequest{target, "request"}, 200, nil)
-	child := d.decide(mcp, true)
+	child := d.runTask(mcp)
 	select {
 	case <-entered:
 	case <-time.After(3 * time.Second):
@@ -494,6 +474,5 @@ func TestRevocationDuringCommitPreventsDeleteAndCannotUndoASend(t *testing.T) {
 	key := map[string]string{"operationId": target.ID}
 	d.post(mcp, "operations_get", key, 401, nil)
 	other := d.pair("mcp")
-	d.allowWrites(other, []string{x.Session}, "records_annotate")
 	d.post(other, "operations_get", key, 404, nil)
 }

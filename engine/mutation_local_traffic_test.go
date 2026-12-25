@@ -76,7 +76,6 @@ func TestPhoneResolveRechecksTicketAndDeduplicatesAgainstPeer(t *testing.T) {
 	ctx := e.switchMode(Config{Mode: "debug", Backend: "vpn"})
 	defer e.switchMode(Config{Mode: "off"})
 	peer := d.pair("web")
-	d.allowWrites(peer, []string{e.session}, "pending_resolve")
 	x := e.record(flow{}, e.session)
 	x.Request = &Message{Method: "GET", URL: "http://local.test/request"}
 	x.Response = &Message{Code: 200, Body: []byte("before"), Trailers: http.Header{"X-True": {"yes"}}}
@@ -123,7 +122,7 @@ func TestPhoneResolveRechecksTicketAndDeduplicatesAgainstPeer(t *testing.T) {
 		got.Edit.Trailers.Get("X-True") != "yes" || got.Edit.Trailers.Get("X-Fake") != "" {
 		t.Fatal(got)
 	}
-	if r := d.decide(peer, true); r.State != "failed" || r.Error != "revision_conflict" {
+	if r := d.runTask(peer); r.State != "failed" || r.Error != "revision_conflict" {
 		t.Fatal(r)
 	}
 	var q localDecision

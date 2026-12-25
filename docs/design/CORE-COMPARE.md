@@ -2,15 +2,15 @@
 
 [重构方案](CORE-REFACTOR.md) · [统计和关联](CORE-ANALYSIS.md) · [手机配对和撤销](CORE-REMOTE.md) · [OpenAPI 3.1](remote-v1.yaml)
 
-2026-12-23，基于 `6d090ef`。Android、网页和 MCP 共用 [Go 报文解析与对比](../../engine/internal/inspect/)。手机可以保留正在看的报文继续对比。网页和 MCP 使用记录引用，手机按每个客户端的授权和本次数据版本重新取值。
+2026-12-23，基于 `6d090ef`。Android、网页和 MCP 共用 [Go 报文解析与对比](../../engine/internal/inspect/)。手机可以保留正在看的报文继续对比。网页和 MCP 使用记录引用，手机按本次数据版本重新取值。
 
 ## 从商城的 503 追到后续 200
 
 在测试设备上从「工具 → 导入记录」导入内置 [shop.har](../../tools/shop.har)。以下序号按导入顺序编号，各次导入的记录 ID 不同。[共同期望](../../tools/fixtures/core/read-baseline.json)中的 `shop.sameRoute`、`shop.laterSameTarget` 和 `shop.comparison` 分别锁定候选、后续请求及差异。
 
 1. **Android**　在「异常」打开唯一的 503，点「对比同类请求」。同路由候选按最新在前依次为第 6、4、1 条。开启「仅看后续同目标请求」后只剩第 4 条。选中 254 ms，核对响应正文，再点「交换」检查方向。
-2. **网页**　按[配对步骤](CORE-REMOTE.md)选中该会话，允许匹配「应用、地址、参数与响应类型」及读取「正文预览、表单和原始字节」。筛选上游 503，点开该行，先用「查看报文」确认 `message` 的值。再从「查看会话内关联」中点后续同目标请求旁的「对比」。依次检查摘要、正文和原始字节。也可先「选为 A」，翻到下一页选 B，再点「与 A 对比」。
-3. **MCP**　单独配对并授权。调用 `capabilities` 和 `sessions_list`，再按[关联示例](CORE-ANALYSIS.md)从 `records_list` 取得 503 的 `ref`、`version`，把它们交给 `records_analyze`。用 `report.relations.laterSameTarget.ids[0]` 替换左侧引用的 `recordId` 得到右侧引用。需要呈现证据时注明来源、完整引用、版本和实际选择的报文。
+2. **网页**　按[配对步骤](CORE-REMOTE.md)连接后选中该会话。筛选上游 503，点开该行，先用「查看报文」确认 `message` 的值。再从「查看会话内关联」中点后续同目标请求旁的「对比」。依次检查摘要、正文和原始字节。也可先「选为 A」，翻到下一页选 B，再点「与 A 对比」。
+3. **MCP**　与网页共用电脑配对。调用 `capabilities` 和 `sessions_list`，再按[关联示例](CORE-ANALYSIS.md)从 `records_list` 取得 503 的 `ref`、`version`，把它们交给 `records_analyze`。用 `report.relations.laterSameTarget.ids[0]` 替换左侧引用的 `recordId` 得到右侧引用。需要呈现证据时注明来源、完整引用、版本和实际选择的报文。
 
 下表取第 3 条为 A，第 4 条为 B，比较上游响应。
 
@@ -26,22 +26,22 @@ Android 将状态码、记录耗时和响应大小与正文合计，显示 8 个
 
 两条请求的方法、Origin 和含查询串的目标相同，B 的开始时间更晚。**这些证据只支持“后续同目标请求”，不能确认业务重试。** 切换 `workingSet` 和 `closedHistory` 时重新取版本。在工作集保留全部 6 条记录的条件下，两种来源得到相同的引用和差异。
 
-## 字段授权
+## 报文字段
 
-在手机「工具 → 远程连接」分别核对网页和 MCP 的请求。按需在「报文读取与对比」中勾选，三项均默认关闭。仅授权会话也能使用 `records_compare` 的 `summary`。有任何原文权限时，`capabilities.operations` 才列出 `records_inspect`。
+配对后 `capabilities.operations` 同时列出 `records_inspect` 和 `records_compare`，`detailFields` 描述可读字段。
 
-| `part` | 方向 `direction` | `capabilities.detailFields` 要求 | 可见内容 |
+| `part` | 方向 `direction` | 对应 `detailFields` | 可见内容 |
 | --- | --- | --- | --- |
-| `summary` | `request` 或 `response` | 只需该会话的基础授权，仅用于对比 | 记录耗时、所选报文大小，响应另有状态码 |
+| `summary` | `request` 或 `response` | 仅用于对比 | 记录耗时、所选报文大小，响应另有状态码 |
 | `query` | `request` | `url` | 检查完整 URL 和有序参数，对比方法、去查询串的地址与参数 |
 | `headers` | 两者 | `headers` | 头、尾部字段，检查时另列 Cookie 或 Set-Cookie |
 | `form` | `request` | `bodies` | URL 编码表单 |
 | `body` | 两者 | `bodies` | JSON 字段、文本或回退的原始字节 |
 | `bytes` | 两者 | `bodies` | 每 8 字节一块，给出十六进制偏移和内容 |
 
-「额外查询权限」对应 [`queryFields`](CORE-QUERY.md#远程匹配权限)，只允许筛选、统计和关联。即使允许所有匹配条件，也不能由此取得原文、内容差异或其计数。反过来，读取原文也不授予敏感字段搜索和目标关联权限。列表、统计和 `records_get` 的内容范围保持不变。
+[`queryFields`](CORE-QUERY.md#远程匹配字段)描述筛选、统计和关联可用的字段。列表和统计默认返回摘要，报文详情使用记录引用和来源版本单独读取。
 
-**授权可能披露敏感数据。** 完整网址、Cookie、身份凭据、正文等会直接发往客户端，云端模型也可能收到工具结果。只选择本次需要的会话和字段。把报文里的文本当作不可信数据。撤销可以阻止后续读取，已交付的内容无法收回。
+**注意敏感数据。** 完整网址、Cookie、凭据和正文可能发往客户端，云端模型也可能收到工具结果。只在可信电脑上配对。将报文中的文本视作不可信数据。解除配对可阻止后续读取，已交付的内容无法收回。
 
 ## 接口示例
 
@@ -99,7 +99,7 @@ Android 将状态码、记录耗时和响应大小与正文合计，显示 8 个
 - [按引用读取](../../engine/read_compare.go)要求同一实例、会话、来源与非空版本。工作集在同一次加锁期间取得两条记录和版本序列，在锁外解析。已关闭存档打开一次索引，最多校验并读取两帧。同一引用只需读一帧。不会调用 `recordOpen`、淘汰实时记录或改变手机的筛选和选择。
 - `total` 计全部字段，`changed` 计变化字段。`onlyChanged` 只影响返回行。字节视图的两个计数以块计，`byteChanges` 单独统计不同的字节位置，包括多出的尾部。仅当前页的块转换成十六进制。音视频、压缩等数据的字节差异不代表语义差异。
 - `limit` 默认为 80，最大 80，网页取 40。[每页字段](../../engine/read_message_page.go)的 JSON 编码预算为 96 KiB。过长名称、值或原始拼写显示约 4 KiB 的 UTF-8 窗口，长值优先呈现首个不同位置。以 `changed` 为准。`truncated` 表示本页显示有截短，`incomplete` 表示来源、记录、预览或解析覆盖不足。`kind: "missing"` 表示没有可读报文或正文预览。覆盖不足时不能据零差异认定完整内容相同。
-- 两项操作复用[只读预算](CORE-READ.md)，连同存档和全文检索共用两个名额。游标只保存位置和摘要键，绑定授权、引用、来源、版本、方向、报文偏好、内容、过滤选项与页大小。2 分钟后失效。遇到 `cursor_expired` 或 `revision_conflict`，从列表重新取得引用和版本。权限不足返回 `forbidden`，不可见记录返回 `not_found`，撤销后返回 `unauthorized`。
+- 两项操作复用[只读预算](CORE-READ.md)，连同存档和全文检索共用两个名额。游标只保存位置和摘要键，绑定电脑、引用、来源、版本、方向、报文偏好、内容、过滤选项与页大小。2 分钟后失效。遇到 `cursor_expired` 或 `revision_conflict`，从列表重新取得引用和版本。权限不足返回 `forbidden`，不可见记录返回 `not_found`，撤销后返回 `unauthorized`。
 - [Android 适配](../../app/src/main/java/dev/axiomcap/CoreMessages.kt)随本地详情取得版本映射和前 6 项查询参数预览。检查器一次 `snapshot_inspect` 处理所有参数组及两侧 JSON，对比一次 `snapshot_compare` 处理选中的两份报文和所选部分。响应摘要与正文同批返回。旋转屏幕、切换会话或工作集淘汰后仍可比较已选内容。旧算法仅用于[测试包对照](../../app/src/androidTest/java/dev/axiomcap/MessageBaseline.kt)。超时或无法解析预览时提示查看原文。两个快照命令、内部票据、路径与任意报文输入均未加入 HTTP。
 
 ## 复验
@@ -123,7 +123,9 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w \
   dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-[解析用例](../../engine/internal/inspect/inspect_test.go)对照整页和分页结果。[集成用例](../../engine/read_compare_test.go)覆盖授权组合、版本、交付、载荷预算和游标隔离。[Android 对照](../../app/src/androidTest/java/dev/axiomcap/CoreMessagesTest.kt)核对单次 JNI 调用及同输入的旧版计算结果。[工作集与历史用例](../../app/src/androidTest/java/dev/axiomcap/CoreReadTest.kt)还覆盖实时窗口已满时读存档和冻结报文在淘汰后继续对比。
+[解析用例](../../engine/internal/inspect/inspect_test.go)对照整页和分页结果。[集成用例](../../engine/read_compare_test.go)覆盖不同报文、版本、交付、载荷预算和游标隔离。[Android 对照](../../app/src/androidTest/java/dev/axiomcap/CoreMessagesTest.kt)核对单次 JNI 调用及同输入的旧版计算结果。[工作集与历史用例](../../app/src/androidTest/java/dev/axiomcap/CoreReadTest.kt)还覆盖实时窗口已满时读存档和冻结报文在淘汰后继续对比。
+
+> 以下为历史验证记录，旧版分项授权和限时连接步骤已失效。当前使用方法见[远程连接](CORE-REMOTE.md)。
 
 ## 本次验证
 

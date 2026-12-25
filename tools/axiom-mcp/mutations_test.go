@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"net"
+
 	"net/http"
-	"net/http/httptest"
+
 	"os"
 	"reflect"
 	"strings"
@@ -41,7 +41,7 @@ func testExampleRoundTrip(t *testing.T, name string) {
 		t.Fatal("invalid remote examples", err)
 	}
 	var calls atomic.Int32
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	p := pinnedTestPhone(t, func(w http.ResponseWriter, r *http.Request) {
 		i := int(calls.Add(1)) - 1
 		var got map[string]any
 		if i >= len(examples) || r.URL.Path != "/v1/"+examples[i].Operation ||
@@ -51,10 +51,7 @@ func testExampleRoundTrip(t *testing.T, name string) {
 			return
 		}
 		json.NewEncoder(w).Encode(examples[i].Response)
-	}))
-	defer api.Close()
-	p := newPhone(api.Listener.Addr().(*net.TCPAddr).Port)
-	p.token = "example"
+	})
 	c := connectTestClient(t, p)
 	for i, example := range examples {
 		t.Run(example.Operation, func(t *testing.T) {

@@ -1,0 +1,139 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const usage = `axiom-mcp · AxiomCap 电脑连接程序
+
+  connect [IP[:端口] | 设备 ID]   首次配对、更新地址或重连
+  devices                         查看已配对手机，* 表示当前选择
+  disconnect                      断开当前选择，保留配对
+  forget [设备 ID]                通知手机解除配对并删除本机记录
+  forget --local 设备ID           只清理已无法联系的手机在本机的记录
+  web [--no-open]                 启动本机网页
+  serve                           启动 MCP stdio，无需填写地址
+  call 操作名 [JSON | -]          调用手机 API，- 从标准输入读取
+
+默认端口 9527。示例
+  axiom-mcp connect 192.168.1.103
+  axiom-mcp call sessions_list`
+
+func main() {
+	args := os.Args[1:]
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		fmt.Println(usage)
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	d, err := openDesktop()
+	if err == nil {
+		err = d.run(ctx, args, os.Stdin, os.Stdout)
+	}
+	if err != nil {
+		switch err {
+		case errPair:
+			fmt.Fprintln(os.Stderr, "请先运行 axiom-mcp connect 手机IP")
+		case errUnauthorized:
+			fmt.Fprintln(os.Stderr, "手机未信任这台电脑，请运行 axiom-mcp connect 手机IP 重新配对。")
+		case errIdentity:
+			fmt.Fprintln(os.Stderr, "手机身份不匹配，已停止连接。请核对地址及已配对设备。")
+		case unavailable:
+			fmt.Fprintln(os.Stderr, "连接失败，请检查手机远程开关和网络，或运行 axiom-mcp connect 新地址。")
+		default:
+			fmt.Fprintln(os.Stderr, err)
+		}
+		os.Exit(1)
+	}
+}
+
+func (d *desktop) run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+	argument := ""
+	if len(args) > 1 {
+		argument = args[1]
+	}
+	switch {
+	case args[0] == "serve" && len(args) == 1:
+		return server(d.phone("")).Run(ctx, &mcp.StdioTransport{})
+	case args[0] == "devices" && len(args) == 1:
+		state, err := d.load()
+		if err != nil {
+			return err
+		}
+		if len(state.Phones) == 0 {
+			fmt.Fprintln(out, "尚未配对，请运行 axiom-mcp connect 手机IP")
+		}
+		for _, dev := range state.Phones {
+			active := " "
+			if dev.ID == state.Active {
+				active = "*"
+			}
+			fmt.Fprintf(out, "%s %s  %s\n", active, dev.ID[:12], dev.Address)
+		}
+		return nil
+	case args[0] == "connect" && len(args) <= 2:
+		dev, err := d.connect(ctx, argument, out)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "已连接 %s  %s\n", dev.ID[:12], dev.Address)
+		return nil
+	case args[0] == "disconnect" && len(args) == 1:
+		if err := d.update(func(s *devices) error { s.Active = ""; return nil }); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "已断开，配对已保留。")
+		return nil
+	case args[0] == "forget" && len(args) == 3 && argument == "--local" && args[2] != "":
+		if err := d.forget(ctx, args[2], true); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "仅移除了本机记录。原手机仍可能信任本机，请在手机上解除配对。")
+		return nil
+	case args[0] == "forget" && len(args) <= 2 && argument != "--local":
+		if err := d.forget(ctx, argument, false); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "已解除配对。")
+		return nil
+	case args[0] == "web" && (len(args) == 1 || len(args) == 2 && argument == "--no-open"):
+		dev, err := d.selected("")
+		if err != nil {
+			return err
+		}
+		return serveBrowser(ctx, d.phone(dev.ID), argument == "")
+	case args[0] == "call" && len(args) >= 2 && len(args) <= 3 && operationName(argument):
+		data := []byte("{}")
+		if len(args) == 3 {
+			if args[2] == "-" {
+				var err error
+				data, err = io.ReadAll(io.LimitReader(in, int64(inputLimit(argument)+1)))
+				if err != nil {
+					return err
+				}
+			} else {
+				data = []byte(args[2])
+			}
+		}
+		if len(data) > inputLimit(argument) || !json.Valid(data) {
+			return errors.New("invalid_argument")
+		}
+		var raw json.RawMessage
+		if err := d.phone("").post(ctx, argument, json.RawMessage(data), &raw); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(out, string(raw))
+		return err
+	default:
+		return errors.New(usage)
+	}
+}

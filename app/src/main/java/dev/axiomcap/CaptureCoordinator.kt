@@ -2,12 +2,10 @@ package dev.axiomcap
 
 import android.content.Intent
 import android.net.VpnService
-import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 
 internal class CapturePlan(data: Json) {
     val id = data.getString("ID")
@@ -42,18 +40,11 @@ internal class CaptureCoordinator(private val app: CapApp) {
 
     // The only remotely selectable profile is the already saved next capture.
     // Do not start a root prompt, replace a VPN or enable device hooks remotely.
-    fun savedProfile(): String {
+    private fun remoteStartReady(): Boolean {
         val setup = app.setup
-        if (app.running || app.workspace.saving || !setup.apps.ready || setup.managed || setup.capabilities == Backend.ROOT_PROXY ||
-            !app.plugins.loaded || app.plugins.busy || app.unpin.config.enabled && setup.capabilities.controlsTraffic
-        ) return ""
-        val plugins = app.plugins.enabled.map {
-            json("digest" to it.pkg.digest, "scope" to it.scope, "values" to it.values, "network" to it.network)
-        }
-        val snapshot = json("config" to app.config("debug"), "plugins" to JSONArray(plugins),
-            "certificate" to if (setup.https) app.certificate?.ca?.encoded else null)
-        return android.util.Base64.encodeToString(
-            MessageDigest.getInstance("SHA-256").digest(snapshot.toString().toByteArray()), android.util.Base64.NO_WRAP)
+        return !app.running && !app.workspace.saving && setup.apps.ready && !setup.managed &&
+            setup.capabilities != Backend.ROOT_PROXY && app.plugins.loaded && !app.plugins.busy &&
+            !(app.unpin.config.enabled && setup.capabilities.controlsTraffic)
     }
 
     private fun action(next: String) = when (next) {
@@ -74,7 +65,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
             "RootReady" to (root?.fresh(app) == true && root.coverage?.complete == true && root.network?.note.isNullOrEmpty()),
             "VPNReady" to (!backend.requiresVpn || preview || VpnService.prepare(app) == null),
             "OtherVPN" to (backend.requiresVpn && (preview || remote) && app.hasVpn),
-            "Profile" to if (remote && mode == "debug") savedProfile() else null,
+            "RemoteReady" to (remote && mode == "debug" && remoteStartReady()),
         )
     }
 
@@ -151,7 +142,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
                 if (plan.mode == "debug") {
                     app.plugins.awaitReady()
                     if (current !== plan) return@launch
-                    if (plan.remote && savedProfile().isEmpty()) {
+                    if (plan.remote && !remoteStartReady()) {
                         finish(plan, "needs_device_action")
                         return@launch
                     }

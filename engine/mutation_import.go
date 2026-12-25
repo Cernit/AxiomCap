@@ -11,12 +11,6 @@ type importRequest struct {
 	File string `json:"fileId"`
 }
 
-type importReview struct {
-	Name    string   `json:"name"`
-	Digest  string   `json:"sha256"`
-	Victims []string `json:"evictedSessions,omitempty"`
-}
-
 func (p *remotePeer) requestImport(ctx context.Context, q importRequest) (mutationResult, error) {
 	r := mutationResult{ID: q.ID, Action: "session_import"}
 	return p.propose(ctx, r, q, func() (mutationPlan, error) {
@@ -46,7 +40,7 @@ func (p *remotePeer) requestImport(ctx context.Context, q importRequest) (mutati
 			deadline: expires,
 			count:    report.Count,
 			preview:  mutationPreview{Format: format, Bytes: report.Bytes, Partial: report.Partial, Evictions: report.Evictions, Skipped: skipped},
-			detail:   importReview{file.Name, digest, report.EvictedSessions},
+
 			commit: func() (mutationOutcome, error) {
 				f, _, err := p.uploaded(q.File, false)
 				if err != nil {
@@ -64,7 +58,7 @@ func (p *remotePeer) requestImport(ctx context.Context, q importRequest) (mutati
 					return mutationOutcome{}, errStorage
 				}
 				p.releaseFiles(q.File)
-				// The new session is not automatically added to the grant.
+
 				return mutationOutcome{Session: imported.Session}, nil
 			},
 		}, nil
@@ -72,7 +66,7 @@ func (p *remotePeer) requestImport(ctx context.Context, q importRequest) (mutati
 }
 
 // Reuse the phone's bounded parser and publication path. The private import
-// directory is renamed only with the exact approved eviction set.
+// directory is renamed only if the planned eviction set still matches.
 func (p *remotePeer) importSession(data []byte, format string, expected *importConfirmation) (importReport, int, error) {
 	cmd := command{Op: "inspect", Data: data, importPeer: p}
 	if expected != nil {

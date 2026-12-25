@@ -2,14 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -33,22 +33,15 @@ func connectTestClient(t *testing.T, p *phone) *mcp.ClientSession {
 	return c
 }
 
-func TestPairAndReadThroughMCP(t *testing.T) {
+func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 	const credential = "private-credential"
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	online := pinnedTestPhone(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Origin") != "" {
 			t.Error("bad request")
 		}
 		body, _ := io.ReadAll(r.Body)
-		if r.URL.Path == "/v1/pair" {
-			if r.Header.Get("Authorization") != "" || string(body) != `{"client":"mcp"}` {
-				t.Error("bad pair request")
-			}
-			io.WriteString(w, `{"token":"private-credential","code":"012345","expiresMs":12345}`)
-			return
-		}
-		if r.Header.Get("Authorization") != "Bearer "+credential {
-			t.Error("missing credential")
+		if r.URL.Path == "/v1/pair" || r.Header.Get("Authorization") != "" {
+			t.Error("MCP must use the paired transport")
 		}
 		if mutationStub(t, r.URL.Path, body, w) {
 			return
@@ -121,12 +114,17 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
 		}
-	}))
-	defer api.Close()
+	})
 	ctx := t.Context()
-	c := connectTestClient(t, newPhone(api.Listener.Addr().(*net.TCPAddr).Port))
+	var connected atomic.Bool
+	c := connectTestClient(t, &phone{request: func(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+		if !connected.Load() {
+			return nil, errPair
+		}
+		return online.request(ctx, method, path, body)
+	}})
 	list, err := c.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 45 {
+	if err != nil || len(list.Tools) != 44 {
 		t.Fatal(err)
 	}
 	call := func(name, args, want string, failed bool) {
@@ -152,7 +150,12 @@ func TestPairAndReadThroughMCP(t *testing.T) {
 	}
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","ref":null}`, "validating", true)
 	call("records_analyze", `{"sessionId":"s","source":"closedHistory","filter":{"scope":null}}`, "validating", true)
-	call("pair", "{}", "012345", false)
+	for _, tool := range list.Tools {
+		if tool.Name == "pair" || tool.Name == "unpair" {
+			t.Fatal(tool.Name)
+		}
+	}
+	connected.Store(true)
 	checkMutationTools(t, list.Tools, call)
 	for _, tool := range list.Tools {
 		if (strings.HasPrefix(tool.Name, "capture_") && tool.Name != "capture_status" || tool.Name == "config_apply" || tool.Name == "config_preview") && tool.Annotations != nil && tool.Annotations.ReadOnlyHint {

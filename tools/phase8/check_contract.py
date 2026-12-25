@@ -31,9 +31,13 @@ def check_inventory(spec):
     features = set(re.findall(r'^    ([A-Z_]+)\("', feature_source, re.MULTILINE))
     kinds = (kotlin / "Plugins.kt").read_text().split("val pluginKinds = linkedMapOf(")[1].split(")")[0]
     contributions = set(re.findall(r'"(\w+)" to ', kinds))
-    grants = (kotlin / "RemoteAnalysis.kt").read_text().split("val analysisToolLabels = linkedMapOf(")[1].split(")")[0]
-    if set(re.findall(r'"(\w+)" to ', grants)) != OPERATIONS - {"protobuf_types"}:
-        raise ValueError("Update the tool grants and cases together")
+    tools = (ROOT / "engine/analysis_tools.go").read_text().split("var analysisTools = []string{")[1].split("}")[0]
+    if set(re.findall(r'"(\w+)"', tools)) != OPERATIONS - {"protobuf_types"}:
+        raise ValueError("Update the engine tool list and cases together")
+    if spec["security"] != [{"computer": []}] or spec["components"]["securitySchemes"]["computer"]["type"] != "mutualTLS":
+        raise ValueError("Phone API requires mTLS")
+    if any("security" in path["post"] for path in spec["paths"].values()):
+        raise ValueError("Routes must share the device identity requirement")
     text = (DESIGN / "KOTLIN-INVENTORY.md").read_text().split("### 跨端任务清单")[1].split("## 9.")[0]
     rows = re.findall(r'^\| `([A-Z_]+)`', text, re.MULTILINE)
     if not features or set(rows) != features or len(rows) != len(features):
@@ -67,7 +71,7 @@ def check(spec, filename, tools):
 
 def comparable(examples):
     # Preserve identity across requests and replies (including reused records,
-    # versions, grants and action references) without storing live identifiers.
+    # versions, devices and action references) without storing live identifiers.
     identities = {}
 
     def normalize(value, key=""):

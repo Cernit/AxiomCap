@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-function tab(fetch) {
+function tab(fetch, globals = {}) {
   const elements = new Map();
   function element() {
     return {
@@ -34,7 +34,7 @@ function tab(fetch) {
   };
   document.getElementById("exportFormat").options = [{}, {}];
   const context = vm.createContext({
-    document, fetch, AbortController, crypto, TextEncoder, TextDecoder, atob, btoa, confirm: () => true,
+    ...globals, document, fetch, AbortController, crypto, TextEncoder, TextDecoder, atob, btoa, confirm: () => true,
     Option: class { constructor(text, value) { Object.assign(this, {text, value}); } },
     clearTimeout() {}, setTimeout() { throw Error("unexpected polling after disconnect"); },
     messageViews: {clearDetail() {}, unpin() {}}
@@ -53,7 +53,7 @@ const success = body => ({ok: true, json: async () => body});
 
 for (const code of ["device_identity_mismatch", "unauthorized"]) {
   for (const action of ['captureControls.refresh()', '$("reloadConfig").onclick()', '$("schemaLoad").onclick()']) {
-    test(code + " clears the grant during " + action, async () => {
+    test(code + " clears the local connection during " + action, async () => {
       const run = tab(async () => failure(code));
       await run(action);
       assert.equal(run("token"), "");
@@ -179,4 +179,53 @@ test("a tag revision change interrupts a scan without expiring the other tools",
   assert.equal(run('$("extRun").disabled'), false);
   assert.equal(run('$("toolPanel").hidden'), false);
   assert.equal(run("token"), "old");
+});
+
+test("the local handle leaves the address bar, survives refresh and is removed on revocation", () => {
+  const state = new Map();
+  const location = {hash: "#" + "A".repeat(26), pathname: "/"};
+  let start;
+  const globals = {
+    window: {addEventListener(name, callback) { assert.equal(name, "DOMContentLoaded"); start = callback; }},
+    history: {replaceState(_, __, path) { assert.equal(path, "/"); location.hash = ""; }},
+    location,
+    sessionStorage: {
+      getItem: key => state.get(key), setItem: (key, value) => state.set(key, value),
+      removeItem: key => state.delete(key)
+    }
+  };
+  for (const reload of [false, true]) {
+    const run = tab(assert.fail, globals);
+    run('token = ""; $("pair").onclick = () => { generation++; }');
+    start();
+    assert.equal(location.hash, "");
+    assert.equal(run("token"), "A".repeat(26));
+    assert.equal(run("generation"), 1);
+    if (reload) run("disconnect(messages.unauthorized)");
+  }
+  assert.equal(state.size, 0);
+  location.hash = "#invalid";
+  const run = tab(assert.fail, globals);
+  start();
+  assert.equal(location.hash, "");
+  assert.equal(run("token"), "");
+  assert.equal(run("generation"), 0);
+});
+
+test("the session selector traverses the full list and preserves a selection on a later page", async () => {
+  const cursors = [];
+  const run = tab(async (path, {body}) => {
+    assert.equal(path, "/v1/sessions_list");
+    const {limit, cursor} = JSON.parse(body);
+    assert.equal(limit, 80);
+    cursors.push(cursor);
+    return success(cursor ? {items: [{sessionId: "selected"}]} :
+      {items: [{sessionId: "new"}], nextCursor: "more"});
+  });
+  run('$("session").value = "selected"; query = async () => {}; loadSessions()');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(cursors, [undefined, "more"]);
+  assert.equal(run('$("session").value'), "selected");
+  assert.equal(run('$("session").options.length'), 2);
+  assert.equal(run('$("query").disabled'), false);
 });

@@ -2,13 +2,13 @@ package main
 
 import (
 	"context"
-	"slices"
+
 	"time"
 )
 
 // A remote proposal contains only a source reference and an existing variant.
 // Edited bodies, alternate destinations and raw breakpoint tickets are private
-// to the local editor. One approval cannot be reused for another request.
+// to the local editor. Recheck the revision before committing.
 type trafficTarget struct {
 	ID       string    `json:"operationId"`
 	Ref      recordRef `json:"ref"`
@@ -27,13 +27,6 @@ type replayRequest struct {
 type pendingView struct {
 	Stage    string `json:"stage"`
 	Deadline int64  `json:"deadlineMs"`
-}
-type trafficReview struct {
-	Victims []string `json:"evictedSessions,omitempty"`
-	Method  string   `json:"method"`
-	URL     string   `json:"url"`
-	Stage   string   `json:"stage,omitempty"`
-	Bytes   int      `json:"bodyBytes"`
 }
 
 func (p *remotePeer) trafficRowLocked(q trafficTarget) (Exchange, error) {
@@ -119,14 +112,9 @@ func (p *remotePeer) requestResolve(ctx context.Context, q resolveRequest) (muta
 		if err != nil {
 			return mutationPlan{}, err
 		}
-		request := x.Request
-		if q.Stage == "response" && x.Sent != nil {
-			request = x.Sent
-		}
 		return mutationPlan{
 			count: 1, deadline: x.Deadline,
 			preview: mutationPreview{Source: q.Source, Decision: q.Decision},
-			detail:  trafficReview{Method: request.Method, URL: request.URL, Stage: q.Stage, Bytes: len(request.Body)},
 			commit: func() (mutationOutcome, error) {
 				e.mu.Lock()
 				defer e.mu.Unlock()
@@ -210,14 +198,7 @@ func (x Exchange) replayVariant(variant string) (*Message, error) {
 	return &copy, nil
 }
 
-func (c readClient) canReplay() bool {
-	return slices.Contains(c.mutations, "records_replay") && c.canRead("url") && c.canRead("headers") && c.canRead("bodies")
-}
-
 func (p *remotePeer) requestReplay(ctx context.Context, q replayRequest) (mutationResult, error) {
-	if !p.reader.canReplay() {
-		return mutationResult{}, errReadForbidden
-	}
 	r := mutationResult{ID: q.ID, Action: "records_replay", Session: q.Ref.SessionID, Record: q.Ref.RecordID}
 	e := p.reader.e
 	return p.propose(ctx, r, q, func() (mutationPlan, error) {
@@ -237,7 +218,6 @@ func (p *remotePeer) requestReplay(ctx context.Context, q replayRequest) (mutati
 		}
 		return mutationPlan{
 			count: 1, preview: mutationPreview{Source: q.Source, Variant: q.Variant, Evictions: impact.count},
-			detail: trafficReview{Method: m.Method, URL: m.URL, Bytes: len(m.Body), Victims: impact.sessions},
 			commit: func() (mutationOutcome, error) {
 				e.mu.Lock()
 				defer e.mu.Unlock()
@@ -259,7 +239,7 @@ func (p *remotePeer) requestReplay(ctx context.Context, q replayRequest) (mutati
 }
 
 // Recompute the eviction plan and reserve the child in one critical section.
-// Local and paired callers both approve only the victims in their preview.
+// Both local and paired callers must match the previously computed set.
 func (e *Engine) commitReplayLocked(x Exchange, m *Message, p *remotePeer, expected string) (mutationOutcome, error) {
 	child := e.replayChild(x, m)
 	now, err := e.evictionsLocked(1, child.weight(), p)

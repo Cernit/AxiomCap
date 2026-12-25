@@ -69,9 +69,13 @@ func TestReadSessionsPageAcrossMemoryAndDisk(t *testing.T) {
 	if _, err := c.listSessions(t.Context(), q); !errors.Is(err, errReadCursor) {
 		t.Fatal(err)
 	}
-	only := readClient{e: c.e, root: c.root, grant: uid(), sessions: map[string]bool{id: true}}
-	partial, err := only.listSessions(t.Context(), pageRequest{})
-	if err != nil || partial.Total != 1 || len(partial.Items) != 1 || partial.Items[0].HistoryCount != nil ||
+	remote := readClient{e: c.e, root: c.root, clientID: uid()}
+	now, err := remote.listSessions(t.Context(), pageRequest{})
+	if err != nil || now.Next == "" {
+		t.Fatal(err)
+	}
+	partial, err := remote.listSessions(t.Context(), pageRequest{Cursor: now.Next})
+	if err != nil || partial.Total != readPageLimit+1 || len(partial.Items) != 1 || partial.Items[0].HistoryCount != nil ||
 		partial.Items[0].HistoryStatus != "partial" || partial.Items[0].SessionID != id {
 		t.Fatal(partial, err)
 	}
@@ -300,6 +304,42 @@ func TestReadActiveClosingAndStopped(t *testing.T) {
 	}
 }
 
+func TestReadHistoryFromTwoClientsOnOneComputer(t *testing.T) {
+	c, rows := readArchive(t, 125, nil)
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	for range 2 {
+		group.Go(func() {
+			<-start
+			q := recordsQuery{SessionID: rows[0].Session, Source: closedHistory, pageRequest: pageRequest{Limit: 17}}
+			want := len(rows)
+			for {
+				page, err := c.listRecords(t.Context(), q)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				for _, row := range page.Items {
+					want--
+					if want < 0 || row.Ref.RecordID != rows[want].ID {
+						t.Error("overlapping reads changed the order of the archive")
+						return
+					}
+				}
+				if page.Next == "" {
+					if want != 0 {
+						t.Error("short page traversal", want)
+					}
+					return
+				}
+				q.Cursor = page.Next
+			}
+		})
+	}
+	close(start)
+	group.Wait()
+}
+
 func TestReadBudgetsAndConcurrentCapture(t *testing.T) {
 	c, rows := readArchive(t, rowLimit+1, nil)
 	e := c.e
@@ -336,7 +376,7 @@ func TestReadBudgetsAndConcurrentCapture(t *testing.T) {
 		group.Go(func() {
 			for range 10 {
 				reader := c
-				reader.grant = fmt.Sprint(i)
+				reader.clientID = fmt.Sprint(i)
 				if _, err := reader.listRecords(t.Context(), q); err != nil {
 					t.Error(err)
 				}

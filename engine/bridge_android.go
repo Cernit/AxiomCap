@@ -3,10 +3,10 @@ package main
 /*
 #include <stdlib.h>
 void controlReady(void);
-void remoteClosed(void);
+void remoteChanged(void);
 int openExport(const char *);
 char *lookup(int, char *, int, char *, int);
-int signDigest(const void *, const void *, void *, int);
+int signDigest(int, const void *, const void *, void *, int);
 */
 import "C"
 import (
@@ -16,25 +16,30 @@ import (
 
 func init() {
 	runtimeEngine.control.wake = func() { C.controlReady() }
-	runtimeEngine.remote.closed = func() { C.remoteClosed() }
+	runtimeEngine.remote.changed = func() { C.remoteChanged() }
 	runtimeEngine.openExport = func(operation string) int {
 		id := C.CString(operation)
 		defer C.free(unsafe.Pointer(id))
 		return int(C.openExport(id))
 	}
-	runtimeEngine.signDigest = func(keyHash, digest []byte) ([]byte, error) {
+	runtimeEngine.signDigest = androidSigner(0)
+	runtimeEngine.remote.sign = androidSigner(1)
+}
+
+func androidSigner(remote C.int) func([]byte, []byte) ([]byte, error) {
+	return func(keyHash, digest []byte) ([]byte, error) {
 		if len(keyHash) != 32 || len(digest) != 32 {
-			return nil, errors.New("HTTPS 抓包证书签名不可用")
+			return nil, errors.New("证书签名不可用")
 		}
 		var signature [72]byte // DER-encoded P-256 ECDSA signature
-		n := C.signDigest(
+		n := C.signDigest(remote,
 			unsafe.Pointer(&keyHash[0]),
 			unsafe.Pointer(&digest[0]),
 			unsafe.Pointer(&signature[0]),
 			C.int(len(signature)),
 		)
 		if n == 0 {
-			return nil, errors.New("无法使用 Android Keystore 签发HTTPS 抓包证书")
+			return nil, errors.New("Android Keystore 签名失败")
 		}
 		return signature[:n], nil
 	}

@@ -53,12 +53,9 @@ func (c readClient) describeAction(b pluginBinding, revision string) pluginActio
 		a.Operation = "plugin_transform"
 	case "inspectors":
 		a.Operation, a.RequiredFields = "plugin_inspect", m.inspectorFields()
-		if !c.permits("targets") || slices.ContainsFunc(a.RequiredFields, func(field string) bool { return !c.canRead(field) }) {
-			a.Unavailable = "forbidden"
-		}
 	case "analyzers", "exporters":
 		a.Operation = "plugin_session"
-		if !m.allows("session.read") || !c.permits("targets") {
+		if !m.allows("session.read") {
 			a.Unavailable = "forbidden"
 		}
 	case "annotations", "passive":
@@ -68,9 +65,6 @@ func (c readClient) describeAction(b pluginBinding, revision string) pluginActio
 			field = "checks"
 		}
 		a.Operation, a.RequiredFields = "records_"+field, []string{field}
-		if !c.canRead(field) {
-			a.Unavailable = "forbidden"
-		}
 		return a
 	default:
 		a.Effect, a.Unavailable = "device", "needs_device_action"
@@ -78,9 +72,6 @@ func (c readClient) describeAction(b pluginBinding, revision string) pluginActio
 	}
 	if m.allows("storage") || m.allows("session.storage") {
 		a.Effect = "isolated"
-	}
-	if !c.canUseTool(a.Operation) {
-		a.Unavailable = "forbidden"
 	}
 	if a.Unavailable == "" {
 		a.Ref = readDigest(revision, m.ID, b.p.saved.Digest, b.kind, b.item.ID)
@@ -123,7 +114,7 @@ func (c readClient) actions() actionSnapshot {
 }
 
 func (c readClient) actionVersion(generation uint64) string {
-	return readDigest(c.e.reads.instance, c.grant, "plugins", generation)
+	return readDigest(c.e.reads.instance, c.clientID, "plugins", generation)
 }
 
 func (c readClient) pluginRevision() string {
@@ -137,9 +128,7 @@ func (c readClient) pluginRevision() string {
 func (c readClient) addPluginActions(caps *readCapabilities) {
 	s := c.actions()
 	caps.PluginRevision = s.revision
-	if c.canRead("tags") {
-		caps.TagRevision = readDigest(c.grant, s.tags)
-	}
+	caps.TagRevision = readDigest(c.clientID, s.tags)
 	caps.Operations = append(caps.Operations, "plugin_actions")
 	for _, b := range s.bindings {
 		a := c.describeAction(b, s.revision)
@@ -165,7 +154,7 @@ func (c readClient) pluginActions(ctx context.Context, q pageRequest) (toolPage[
 	return page, err
 }
 
-// A grant-specific reference is re-derived only for runnable contributions.
+// A client-specific reference is re-derived only for runnable contributions.
 // Re-enabling the same digest or rolling back an update cannot revive one.
 type selectedAction struct {
 	pluginBinding
@@ -173,9 +162,6 @@ type selectedAction struct {
 }
 
 func (c readClient) selectAction(op, ref string) (selectedAction, error) {
-	if !c.canUseTool("plugin_actions") || !c.canUseTool(op) {
-		return selectedAction{}, errReadForbidden
-	}
 	if ref == "" {
 		return selectedAction{}, errReadInvalid
 	}

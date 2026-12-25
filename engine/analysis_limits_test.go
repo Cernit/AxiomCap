@@ -23,7 +23,6 @@ func TestAnalysisRetainedOriginals(t *testing.T) {
     }]}));`
 	pluginCall(t, d.e, installTestPlugin(t, d.e, pluginZip(t, "manifest.json", manifest, "main.js", source)))
 	p := d.pair("mcp")
-	d.allowTools(p, x.Session)
 	ref := sampleRef(t, d, x.Session, workingSet, 0)
 	var report pluginReport
 	d.post(p, "plugin_inspect", pluginRecordQuery{d.actionList(p)["inspectors"].Ref, ref}, 200, &report)
@@ -75,7 +74,6 @@ func TestAnalysisOutputAndVMQuota(t *testing.T) {
            axiom.registerTool("slow", () => { for (;;) {} });`
 	pluginCall(t, d.e, installTestPlugin(t, d.e, pluginZip(t, "manifest.json", manifest, "main.js", code)))
 	p := d.pair("web")
-	d.allowTools(p, id)
 	a := d.actionList(p)
 	ref := sampleRef(t, d, id, workingSet, 0)
 	q := pluginSessionQuery{pluginToolQuery{a["exporters"].Ref, nil}, ref.Ref.InstanceID, id, workingSet, ref.Version}
@@ -101,12 +99,11 @@ func TestAnalysisOutputAndVMQuota(t *testing.T) {
 func TestAnalysisWaitingVMRevoked(t *testing.T) {
 	d := startRemoteTest(t)
 	p := d.pair("web")
-	d.host(command{Op: "remoteApprove", ID: p.id, AnalysisTools: []string{"plugin_actions", "plugin_tool", "scripts_check"}})
 	cmd := installTestPlugin(t, d.e, pluginZip(t, "manifest.json", actionManifest, "main.js", actionJS))
 	pluginCall(t, d.e, cmd)
 	actions := d.actionList(p)
 	d.e.remote.mu.Lock()
-	peer := d.e.remote.current.peers[p.role]
+	peer := d.e.remote.current.peers[p.key]
 	d.e.remote.mu.Unlock()
 	// A caller that resolved an action before disable must recheck it after
 	// obtaining a slot, even if the same package has already been re-enabled.
