@@ -67,8 +67,25 @@ class CoreMessagesTest {
         assertEquals(2, calls)
         assertNull(missing.durationDeltaMs)
         assertNull(missing.summary[1].b)
-        val fallback = SnapshotMessages { _, _ -> error("timeout") }.compare(a, b, ComparePart.BODY, left to right)
-        assertEquals(missing.formattedSummary(), fallback.formattedSummary())
+    }
+
+    @Test fun rejectedOrTimedOutMessagesDoNotBypassTheCore() {
+        for (reason in listOf("invalid_argument", "timeout")) {
+            var attempts = 0
+            val failing = SnapshotMessages { _, _ -> attempts++; error(reason) }
+            val request = message("a")
+            val response = message("b")
+            val compare = assertThrows(IllegalStateException::class.java) {
+                failing.compare(request, response, ComparePart.BODY)
+            }
+            val inspect = assertThrows(IllegalStateException::class.java) {
+                failing.inspect(request, response)
+            }
+            assertEquals(reason, compare.message)
+            assertEquals(reason, inspect.message)
+            assertTrue(compare.messageReadError().contains("报文"))
+            assertEquals(2, attempts)
+        }
     }
 
     @Test fun frozenComparisonsMatchTheAndroidBaselineInOneCall() {
@@ -101,8 +118,5 @@ class CoreMessagesTest {
             "Headers" to json("X-Tag" to JSONArray().put("first").put("second"), "x-tag" to JSONArray().put(last)),
             "Trailers" to json("X-Tag" to JSONArray().put(last)))
         verify(headers("one"), headers("two"), ComparePart.HEADERS)
-        val fallback = SnapshotMessages { _, _ -> error("invalid_argument") }
-        assertEquals(compareMessages(headers("one"), headers("two"), ComparePart.HEADERS),
-            fallback.compare(headers("one"), headers("two"), ComparePart.HEADERS))
     }
 }

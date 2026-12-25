@@ -100,7 +100,7 @@ Android 将状态码、记录耗时和响应大小与正文合计，显示 8 个
 - `total` 计全部字段，`changed` 计变化字段。`onlyChanged` 只影响返回行。字节视图的两个计数以块计，`byteChanges` 单独统计不同的字节位置，包括多出的尾部。仅当前页的块转换成十六进制。音视频、压缩等数据的字节差异不代表语义差异。
 - `limit` 默认为 80，最大 80，网页取 40。[每页字段](../../engine/read_message_page.go)的 JSON 编码预算为 96 KiB。过长名称、值或原始拼写显示约 4 KiB 的 UTF-8 窗口，长值优先呈现首个不同位置。以 `changed` 为准。`truncated` 表示本页显示有截短，`incomplete` 表示来源、记录、预览或解析覆盖不足。`kind: "missing"` 表示没有可读报文或正文预览。覆盖不足时不能据零差异认定完整内容相同。
 - 两项操作复用[只读预算](CORE-READ.md)，连同存档和全文检索共用两个名额。游标只保存位置和摘要键，绑定授权、引用、来源、版本、方向、报文偏好、内容、过滤选项与页大小。2 分钟后失效。遇到 `cursor_expired` 或 `revision_conflict`，从列表重新取得引用和版本。权限不足返回 `forbidden`，不可见记录返回 `not_found`，撤销后返回 `unauthorized`。
-- [Android 适配](../../app/src/main/java/dev/axiomcap/CoreMessages.kt)随本地详情取得版本映射和前 6 项查询参数预览。检查器一次 `snapshot_inspect` 处理所有参数组及两侧 JSON，对比一次 `snapshot_compare` 处理选中的两份报文和所选部分。响应摘要与正文同批返回。旋转屏幕、切换会话或工作集淘汰后仍可比较已选内容。旧 Kotlin 实现保留用于同输入对照和本机兼容。两个快照命令、内部票据、路径与任意报文输入均未加入 HTTP。
+- [Android 适配](../../app/src/main/java/dev/axiomcap/CoreMessages.kt)随本地详情取得版本映射和前 6 项查询参数预览。检查器一次 `snapshot_inspect` 处理所有参数组及两侧 JSON，对比一次 `snapshot_compare` 处理选中的两份报文和所选部分。响应摘要与正文同批返回。旋转屏幕、切换会话或工作集淘汰后仍可比较已选内容。旧算法仅用于[测试包对照](../../app/src/androidTest/java/dev/axiomcap/MessageBaseline.kt)。超时或无法解析预览时提示查看原文。两个快照命令、内部票据、路径与任意报文输入均未加入 HTTP。
 
 ## 复验
 
@@ -123,7 +123,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w \
   dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-[解析用例](../../engine/internal/inspect/inspect_test.go)对照整页和分页结果。[集成用例](../../engine/read_compare_test.go)覆盖授权组合、版本、交付、载荷预算和游标隔离。[Android 对照](../../app/src/androidTest/java/dev/axiomcap/CoreMessagesTest.kt)核对单次 JNI 调用及 Kotlin 兼容结果。[工作集与历史用例](../../app/src/androidTest/java/dev/axiomcap/CoreReadTest.kt)还覆盖实时窗口已满时读存档和冻结报文在淘汰后继续对比。
+[解析用例](../../engine/internal/inspect/inspect_test.go)对照整页和分页结果。[集成用例](../../engine/read_compare_test.go)覆盖授权组合、版本、交付、载荷预算和游标隔离。[Android 对照](../../app/src/androidTest/java/dev/axiomcap/CoreMessagesTest.kt)核对单次 JNI 调用及同输入的旧版计算结果。[工作集与历史用例](../../app/src/androidTest/java/dev/axiomcap/CoreReadTest.kt)还覆盖实时窗口已满时读存档和冻结报文在淘汰后继续对比。
 
 ## 本次验证
 

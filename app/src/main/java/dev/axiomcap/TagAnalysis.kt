@@ -22,13 +22,6 @@ data class TagFilter(val keys: Set<TagKey> = emptySet(), val tagged: Boolean = t
         tagged -> "有插件标签"
         else -> "无插件标签"
     }
-
-    fun matches(row: RowTags?): Boolean = when {
-        row == null -> false // pending is not the same as untagged
-        keys.isNotEmpty() -> row.labels.any { it.key in keys }
-        tagged -> row.labels.isNotEmpty()
-        else -> row.labels.isEmpty() && !row.failed
-    }
 }
 
 @Composable

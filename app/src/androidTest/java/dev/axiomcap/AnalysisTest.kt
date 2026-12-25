@@ -637,16 +637,16 @@ class AnalysisTest {
     fun diffPreservesNonUniqueKeysNumbersLongTextAndRawBytes() {
         val a = msg("""{"a.b":1,"a":{"b":2},"id":99999999999999999999,"id":"four"}""")
         val b = msg("""{"a.b":1,"a":{"b":3},"id":99999999999999999998,"id":"five"}""")
-        val json = compareMessages(a, b, ComparePart.BODY)
+        val json = SnapshotMessages().compare(a, b, ComparePart.BODY)
         assertEquals(listOf("a.b", "id", "id#2"), json.fields.filter { it.changed }.map { it.name })
         assertEquals("99999999999999999999", json.fields.first { it.name == "id" }.a)
         val long = "a".repeat(16384)
-        assertTrue(compareMessages(msg(long), msg(long + "x"), ComparePart.BODY).fields.single().changed)
-        val inserted = compareMessages(msg("a\nb\nc"), msg("a\nnew\nb\nc"), ComparePart.BODY)
+        assertTrue(SnapshotMessages().compare(msg(long), msg(long + "x"), ComparePart.BODY).fields.single().changed)
+        val inserted = SnapshotMessages().compare(msg("a\nb\nc"), msg("a\nnew\nb\nc"), ComparePart.BODY)
         assertEquals("new", inserted.fields.single { it.changed }.b)
-        val bytes = compareMessages(msg("\u0000a"), msg("\u0000bc"), ComparePart.BODY)
+        val bytes = SnapshotMessages().compare(msg("\u0000a"), msg("\u0000bc"), ComparePart.BODY)
         assertEquals(2, bytes.byteChanges)
-        val repeated = compareMessages(
+        val repeated = SnapshotMessages().compare(
             msg("q=a&q=x", FORM_TYPE), msg("q=a&q=y", FORM_TYPE), ComparePart.PARAMETERS
         )
         assertEquals("表单 · q #2", repeated.fields.single { it.changed }.name)
@@ -654,7 +654,7 @@ class AnalysisTest {
             "Headers" to json("Cookie" to JSONArray().put("v=$value")),
             "Trailers" to json("Authorization" to JSONArray().put("Bearer $value")),
         )
-        val fields = compareMessages(withHeaders("one"), withHeaders("two"), ComparePart.HEADERS)
+        val fields = SnapshotMessages().compare(withHeaders("one"), withHeaders("two"), ComparePart.HEADERS)
         assertEquals(listOf("cookie", "尾部 · authorization"), fields.fields.filter { it.changed }.map { it.name })
         assertEquals("v=one", fields.fields.first().a)
         assertEquals("Bearer two", fields.fields.last().b)
@@ -671,14 +671,14 @@ class AnalysisTest {
         assertEquals(2001, prefix.parameterCount())
         assertEquals(0, "".parameterCount())
         assertEquals("00…", "00🍊".preview(3))
-        val form = compareMessages(msg(prefix + "q=1", FORM_TYPE), msg(prefix + "q=2", FORM_TYPE), ComparePart.PARAMETERS)
+        val form = SnapshotMessages().compare(msg(prefix + "q=1", FORM_TYPE), msg(prefix + "q=2", FORM_TYPE), ComparePart.PARAMETERS)
         assertTrue(form.notices.single().contains("512"))
         assertTrue(form.fields.single { it.changed }.b!!.endsWith("q=2"))
         val before = "[" + "1,".repeat(600)
-        val large = compareMessages(msg(before + "2]"), msg(before + "3]"), ComparePart.BODY)
+        val large = SnapshotMessages().compare(msg(before + "2]"), msg(before + "3]"), ComparePart.BODY)
         assertTrue(large.fields.single().changed)
         assertTrue(large.notices.single().contains("JSON"))
-        assertEquals(2, compareMessages(msg("{}"), msg("""{"正文":{}}"""), ComparePart.BODY)
+        assertEquals(2, SnapshotMessages().compare(msg("{}"), msg("""{"正文":{}}"""), ComparePart.BODY)
             .fields.count { it.changed })
         val encoded = "abc".repeat(2000).toByteArray()
         assertTrue(renderBody(encoded, 2, encoded.size).contains("1768  62 63"))

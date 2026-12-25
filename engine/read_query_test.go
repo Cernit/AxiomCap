@@ -585,3 +585,44 @@ func TestQueryWorkingScratchIsolation(t *testing.T) {
 		t.Fatal("returned page mutated after reuse")
 	}
 }
+
+func TestDisplayedSnapshotSurvivesEvictionUntilMerge(t *testing.T) {
+	e := newEngine()
+	session := importShop(t, e, t.TempDir())
+	view := e.snapshotFor(0, true).(map[string]any)
+	base := view["Rev"].(int64)
+	failed := e.order[2]
+	q := snapshotQuery{Displayed: true, Revision: base, SessionID: session, Filter: recordFilter{Category: "failures"}}
+	raw, _ := json.Marshal(q)
+	report := snapshotAnalysis{Displayed: true, Revision: base, SessionID: session, IDs: []string{failed}, Kind: "overview"}
+	e.mu.Lock()
+	e.evictLocked(2)
+	e.mu.Unlock()
+	// Cancel the first merge, then request a fresh delta from the same base.
+	var latest int64
+	for i := 1; i <= 2; i++ {
+		e.put(e.record(flow{}, session))
+		delta := e.snapshotFor(base, true).(map[string]any)
+		latest = delta["Rev"].(int64)
+		if len(delta["Rows"].([]androidSummary)) != i || slices.Contains(delta["Order"].([]string), failed) {
+			t.Fatal("unexpected delta or evicted row")
+		}
+		got, err := e.selectSnapshot(raw)
+		if err != nil || !slices.Equal(got.IDs, []string{failed}) {
+			t.Fatalf("displayed selection changed: %+v %v", got, err)
+		}
+		summary, err := e.analyzeSnapshot(t.Context(), report)
+		if err != nil || summary.Overview.Failures != 1 || summary.Revision != base {
+			t.Fatalf("displayed analysis changed: %+v %v", summary, err)
+		}
+	}
+	if e.snapshotFor(latest, true) != nil {
+		t.Fatal("unchanged snapshot produced a delta")
+	}
+	if _, err := e.selectSnapshot(raw); err != errReadRevision {
+		t.Fatal("kept obsolete selection after publication", err)
+	}
+	if _, err := e.analyzeSnapshot(t.Context(), report); err != errReadRevision {
+		t.Fatal("kept obsolete analysis after publication", err)
+	}
+}

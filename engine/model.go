@@ -142,6 +142,7 @@ type Engine struct {
 	history        sessionHistory
 	reads          readState
 	androidView    querySnapshot
+	androidBase    querySnapshot
 	remote         remoteControl
 	mutationLog    []mutationAudit
 	workspace      workspaceStore
@@ -589,6 +590,18 @@ func (e *Engine) snapshot(rev int64) any {
 
 func (e *Engine) snapshotFor(rev int64, android bool) any {
 	e.mu.Lock()
+	if android {
+		// The caller's revision is the delta it has actually published.
+		// Keep only that base while its replacement is in flight, including
+		// when a cancelled refresh asks for the same delta again.
+		if rev == e.rev || rev == 0 {
+			e.androidBase = querySnapshot{}
+		} else if rev == e.androidView.revision {
+			e.androidBase = e.androidView
+		} else if rev != e.androidBase.revision {
+			e.androidBase = querySnapshot{}
+		}
+	}
 	if rev == e.rev {
 		e.mu.Unlock()
 		return nil

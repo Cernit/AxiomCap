@@ -25,6 +25,7 @@ class AnalysisDeviceTest {
     private val directory = File(app.cacheDir, "phase8")
     private val sessions = mutableListOf<String>()
     private val peers = mutableMapOf<String, String>()
+    private val desktop = InstrumentationRegistry.getArguments().getString("desktop")
     private val installed = mutableListOf<PluginPackage>()
     private lateinit var inspector: PluginAction
     private lateinit var cartId: String
@@ -37,11 +38,25 @@ class AnalysisDeviceTest {
 
     private fun asset(name: String) = instrument.context.assets.open(name).use { it.readBytes().pluginData() }
 
-    private fun prepare(): Json {
-        val examples = analysisExamples()
+    private suspend fun prepare(): Json {
         val preview = app.readSessionFile(SessionFormat.HAR, null)
         val shop = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
         sessions += shop
+        if (desktop != null) {
+            check(desktop == "adb" || desktop == "lan")
+            val remote = app.remote
+            withContext(Dispatchers.Main) {
+                app.refresh()
+                if (desktop == "lan") remote.startLan() else remote.start()
+                withTimeout(8000) { while (remote.busy) delay(20) }
+            }
+            val failed = app.rows.single { it.str("Session") == shop && it.isFailure() }
+            val state = remote.state
+            check(state.port > 0 && (desktop == "lan") == state.lan.isNotEmpty()) { remote.issue }
+            return json("shop" to shop, "record" to failed.str("ID"), "port" to state.port,
+                "lan" to state.lan, "pin" to state.pin)
+        }
+        val examples = analysisExamples()
         val schema = json("Name" to "inventory.proto", "Data" to asset("inventory.proto"))
         Bridge.invoke("protoSchema", "Action" to "import", "Path" to directory.path, "Files" to JSONArray().put(schema))
         val rpc = Bridge.invoke("import", "Action" to "https", "Path" to app.recordings.root,
@@ -73,8 +88,12 @@ class AnalysisDeviceTest {
         val query = if (limited) emptyList() else listOf("targets", "headers")
         val fields = if (limited) emptyList() else listOf("url", "bodies", "headers", "tags", "checks")
         val id = request.getString("id")
-        Bridge.invoke("remoteApprove", "ID" to id, "IDs" to JSONArray(grants), "QueryFields" to JSONArray(query),
-            "DetailFields" to JSONArray(fields), "AnalysisTools" to JSONArray(tools))
+        if (desktop != null) {
+            Bridge.invoke("remoteApprove", "ID" to id, "IDs" to JSONArray(listOf(sessions.single())))
+        } else {
+            Bridge.invoke("remoteApprove", "ID" to id, "IDs" to JSONArray(grants), "QueryFields" to JSONArray(query),
+                "DetailFields" to JSONArray(fields), "AnalysisTools" to JSONArray(tools))
+        }
         peers[role] = id
     }
 
@@ -175,6 +194,7 @@ class AnalysisDeviceTest {
                     check(command.delete())
                     check(args.getString("run") == run && args.getInt("seq") == seq)
                     val role = args.str("role")
+                    if (desktop != null) check(args.str("op") in setOf("approve", "revoke", "stop"))
                     var result = json()
                     when (args.getString("op")) {
                         "approve" -> approve(role, args.getString("code"), args.optBoolean("limited"))
@@ -188,6 +208,7 @@ class AnalysisDeviceTest {
                 }
             }
         } finally {
+            if (desktop != null) app.remote.stop()
             Bridge.invoke("remoteStop")
             installed.forEach { it.call("remove") }
             sessions.forEach { Bridge.invoke("recordDelete", "Path" to app.recordings.root, "Session" to it) }

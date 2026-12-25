@@ -233,6 +233,26 @@ class CoreQueryTest {
         assertEquals("revision_conflict", runCatching { selected(fixed) }.exceptionOrNull()?.message)
     }
 
+    @Test fun legacyScopeStillIntersectsOtherFiltersAndKeepsOrdering() {
+        val session = shop()
+        val rows = refresh(session)
+        val rule = ScopeRule("shop.example.test/v2/items")
+        val scope = TargetScope(listOf(rule, rule))
+        val filter = RecordFilter(inScope = true, status = 2, order = RowOrder.DURATION)
+        val expected = filter.select(rows.reference(), 1, scope.matcher()).ids()
+        assertTrue(expected.size > 1)
+        runBlocking(Dispatchers.Main) {
+            val previous = app.filterSession
+            try {
+                app.filterSession = session
+                assertEquals(expected, app.selectRows(rows, filter, 1, scope).ids())
+                assertTrue(app.selectRows(rows, filter.copy(status = 4), 1, scope).isEmpty())
+            } finally {
+                app.filterSession = previous
+            }
+        }
+    }
+
     @Test fun concurrentRefreshUsesOnlyTheDisplayedRows() {
         val first = shop()
         val rows = refresh(first)
@@ -250,6 +270,8 @@ class CoreQueryTest {
             selector.select(previous, first, rows, criteria, 0, TargetScope(), now)
         }.exceptionOrNull()?.message)
         assertEquals(legacyAnalysis(frozen, true), original.summary(waterfall = true))
+        assertEquals(legacyDiagnosis(frozen), original.diagnosis())
+        assertEquals(observedSites(frozen, "", true), original.sites(errorsFirst = true))
         runBlocking(Dispatchers.Main) {
             assertEquals(expected, app.selectRows(frozen, criteria, preserveOrder = true).ids())
             app.refresh()
@@ -258,6 +280,17 @@ class CoreQueryTest {
             assertEquals(2, matches.size)
             assertTrue(matches.all { it.str("Session") == next })
         }
+    }
+
+    @Test fun expiredAnalysisIsDistinctFromAnEmptySelection() {
+        val expired = SnapshotAnalysis(1, listOf(json("Session" to "s", "ID" to "a"))) { error("revision_conflict") }
+        assertNull(expired.summary())
+        assertNull(expired.diagnosis())
+        assertNull(expired.sites())
+        val empty = SnapshotAnalysis(1, emptyList()) { error("unexpected call") }
+        assertEquals(0, empty.summary()!!.failures)
+        assertTrue(empty.diagnosis()!!.isEmpty())
+        assertTrue(empty.sites()!!.isEmpty())
     }
 
     @Test fun oneBatchAtOneEightyAndFiveHundredRows() {
@@ -278,7 +311,7 @@ class CoreQueryTest {
             val summary = SnapshotAnalysis(rev, rows) {
                 batches++
                 Bridge.invoke("snapshot_analyze", "Read" to it)
-            }.summary()
+            }.summary()!!
             assertEquals(1, batches)
             assertEquals(count, summary.latency.count)
             assertEquals(result.size, summary.failures)

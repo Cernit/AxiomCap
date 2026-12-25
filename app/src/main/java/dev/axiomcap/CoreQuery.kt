@@ -33,6 +33,7 @@ internal fun RecordFilter.conditions(category: Int, scope: TargetScope, nowMs: L
 // The selection is one JNI call for the whole revision. Never send summaries,
 // request bodies or excerpts back to Go. A missing ID set and [] are distinct.
 internal class SnapshotSelector(
+    private val displayed: Boolean = false,
     private val invoke: (Json) -> Json = { Bridge.invoke("snapshot_select", "Read" to it) },
 ) {
     fun select(
@@ -56,7 +57,7 @@ internal class SnapshotSelector(
             "inlineIds" to inlineHits.takeIf { it.isNotEmpty() }?.let { JSONArray(it) },
             "tags" to labels,
         )
-        val reply = invoke(json("revision" to revision, "sessionId" to session,
+        val reply = invoke(json("displayed" to displayed, "revision" to revision, "sessionId" to session,
             "filter" to criteria.conditions(category, scope, nowMs), "results" to results,
             "tagVersion" to tagVersion, "tagIds" to tagVersion?.let {
                 JSONArray(rows.filter { it in indexed }.map { it.str("ID") })

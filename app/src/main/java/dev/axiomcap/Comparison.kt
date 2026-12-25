@@ -348,9 +348,14 @@ private fun ComparisonTable(
     val before = a?.viewedMessage(response, edited)
     val after = b.viewedMessage(response, edited)
     val responseRows = if (response && part == ComparePart.BODY) a to b else null
+    var readError by remember(before, after, part, responseRows) { mutableStateOf<String?>(null) }
     val data by key(before, after, part, responseRows) {
         produceState<Differences?>(null) {
-            value = withContext(Dispatchers.Default) { SnapshotMessages().compare(before, after, part, responseRows) }
+            try {
+                value = withContext(Dispatchers.Default) { SnapshotMessages().compare(before, after, part, responseRows) }
+            } catch (e: IllegalStateException) {
+                readError = e.messageReadError()
+            }
         }
     }
     val labels = if (!replay) "A" to "B" else if (reversed) "重放" to "原记录" else "原记录" to "重放"
@@ -385,7 +390,9 @@ private fun ComparisonTable(
             }
         }
         val result = data
-        if (result == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        val error = readError
+        if (error != null) item { Note(error, true) }
+        else if (result == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         else {
             val byteMode = result.byteChanges != null
             val fields = summary + result.fields

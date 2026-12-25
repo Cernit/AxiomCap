@@ -18,7 +18,7 @@
 
 | 实现 | 每次筛选的 JNI 次数 | P50 | P95 |
 | --- | ---: | ---: | ---: |
-| 现有 [RecordFilter.select](../../app/src/main/java/dev/axiomcap/Filter.kt#L81) 筛选后取 ID | 0 | 0.389 ms | 0.521 ms |
+| 基线 [RecordFilter.select](../../app/src/androidTest/java/dev/axiomcap/FilterBaseline.kt) 筛选后取 ID | 0 | 0.389 ms | 0.521 ms |
 | 临时 Go 实现，每次带会话和一条记录 ID 查询是否异常 | 500 | 2.487 ms | 3.091 ms |
 | 临时 Go 实现，一次提交会话，返回全部异常 ID | 1 | 0.070 ms | 0.102 ms |
 

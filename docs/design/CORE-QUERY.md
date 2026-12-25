@@ -58,10 +58,10 @@ val detail = reader.record(item.ref, source, page.version)
 
 ## Android 的快照和预设
 
-- [增量刷新](../../app/src/main/java/dev/axiomcap/Store.kt)通过 `snapshot` 的 `Action=query` 取得完整顺序和变动摘要。Go 在采集锁内复制必要字段，仅保留最近一份不可变查询视图，在锁外排序和分类，不保留正文。其他快照调用不切换该视图。
+- [增量刷新](../../app/src/main/java/dev/axiomcap/Store.kt)通过 `snapshot` 的 `Action=query` 取得完整顺序和变动摘要。Go 在采集锁内复制必要字段，保留最新视图和仍在合并的增量所对应的显示版本，在锁外排序和分类，不保留正文。其他快照调用不切换该视图。
 - [SnapshotSelector](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)一次传入版本、会话、筛选条件和必要的结果集合。`snapshot_select` 一次返回同版本的有序 ID 和 `matched`。默认列表直接用刷新顺序。冻结列表、多选和比较候选可限制 ID 集合，候选选择器保留原有次序。应用内统计和导出继续使用完整筛选集合。
 - `withinIds` 和高级全文结果 `textIds` 取交集，缺省与空集不同。`inlineIds` 只能补充关键词命中。标签来自与当前摘要对象对应的本机插件索引。未扫描和失败均不计为无标签。分页接口不接收本机结果 ID 或插件标签。远程标签筛选使用[扩展分析](CORE-EXTENSIONS.md)的 `records_tags`，由核心按授权扫描。
-- 已替换的本机视图返回 `revision_conflict`。工作区在合并下一批变更前可用当前显示的同一组行执行旧版 Kotlin 判定。旧版条件未通过新校验时也保留本机兼容路径。HTTP 和分页 JNI 直接返回错误，禁止跨版本拼接。
+- 本机工作区用 `displayed` 显式指定正在显示的版本。合并期间由 Go 对该版摘要计算，下一次刷新确认新版本后旧版返回 `revision_conflict`。旧范围条件被拒绝时，Android 仅缩小候选 ID，其他条件和排序仍由 Go 执行。详见[阶段 9 验收](CORE-REFACTOR.md#阶段-9-旧实现清理与发布验收)。HTTP 和分页 JNI 直接返回错误，禁止跨版本拼接。
 - `query_scope` 校验规则。`query_presets` 批量投影[本机预设](../../app/src/main/java/dev/axiomcap/FilterPresets.kt)，兼容原有 `analysis` 偏好格式。保留相对时长、是否使用当前目标范围和搜索条件。固定打点区间、基准时钟、实际规则、记录 ID、命中结果及摘录不保存。应用预设时在当前会话重新检索。三项新增命令均限本机 JNI。
 
 ## 远程匹配权限
@@ -113,7 +113,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w \
   dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-[CoreQueryTest](../../app/src/androidTest/java/dev/axiomcap/CoreQueryTest.kt)去掉新投影的分类字段，让原 Kotlin 算法在相同摘要上独立计算。除商城样例外，还验证相同时间的乱序输入、IDN、含双连字符的子域、IPv6、保留编码的路径、空结果集、冻结筛选、预设跨会话应用和刷新竞争。1、80、500 条记录每次选择均只调用一次 JNI。这里单独计算快照筛选，全文检索与插件扫描各自生成输入结果。
+[CoreQueryTest](../../app/src/androidTest/java/dev/axiomcap/CoreQueryTest.kt)去掉新投影的分类字段，让[测试包内的 Kotlin 算法](../../app/src/androidTest/java/dev/axiomcap/FilterBaseline.kt)在相同摘要上独立计算。除商城样例外，还验证相同时间的乱序输入、IDN、含双连字符的子域、IPv6、保留编码的路径、空结果集、冻结筛选、预设跨会话应用和刷新竞争。1、80、500 条记录每次选择均只调用一次 JNI。这里单独计算快照筛选，全文检索与插件扫描各自生成输入结果。
 
 [Go 集成测试](../../engine/read_query_test.go)覆盖超过 1,024 条的乱序存档、跨页并列、取消后恢复、旧帧派生字段、8 个读者并发时的会话隔离和三组超过 8 MiB 的交替分页。另有[授权测试](../../engine/remote_query_test.go)和 [MCP 映射测试](../../tools/axiom-mcp/main_test.go)核对查询条件、权限与引用。
 

@@ -125,30 +125,13 @@ internal fun ConfirmPassthrough(app: CapApp, host: String, close: () -> Unit) {
     }
 }
 
-internal fun legacyDiagnosis(source: List<Json>): Map<String, List<Json>> {
-    val rows = source.filter { it.str("Parent").isEmpty() }
-    val parsed = rows.filter { it.http() }
-    val tls = rows.filter { it.str("TLSReason").isNotEmpty() }
-    return mapOf(
-        "captured" to rows, "parsed" to parsed, "tls" to tls,
-        "https" to parsed.filter { it.str("Protocol").startsWith("HTTPS/") },
-        "http" to parsed.filter { it.str("Protocol").startsWith("HTTP/") },
-        "failure" to rows.filter { it.isFailure() && it.str("TLSReason") != "handshake" },
-        "unknownApp" to rows.filter { it.str("App").isEmpty() },
-        "partial" to rows.filter { it.optBoolean("Partial") },
-        "skipped" to rows.filter { r -> r.str("Note").contains("跳过") ||
-            r.optJSONArray("ScriptRuns")?.objects()?.any { it.str("Result").contains("跳过") } == true },
-    ).filterValues { it.isNotEmpty() } + tls.groupBy {
-        it.str("TLSReason").takeIf { key -> key in reasons || key == "readonly" } ?: "otherTLS"
-    }
-}
-
 @Composable
 internal fun DiagnosisPage(nav: WorkspaceNavigator) {
     val app = nav.app
     val session = app.viewedSession
     val loaded = app.viewedRows
     val groups = remember(loaded) { app.analysis(loaded).diagnosis() }
+        ?: return Page("抓包诊断", nav::back) { Note(ANALYSIS_EXPIRED, true) }
     val rows = groups["captured"].orEmpty()
     val current = session.isNotEmpty() && app.session == session && app.filterSession.isEmpty()
     val live = current && app.debug

@@ -7,7 +7,7 @@ import (
 	"dev.axiomcap/engine/internal/query"
 )
 
-// One immutable summary view for Android's most recent incremental refresh.
+// Immutable summary view for Android's incremental refresh.
 // A capture may move on while Kotlin merges a delta. Never apply the query
 // to newer data, re-fetch full rows, or retain a second set of bodies.
 type querySnapshot struct {
@@ -48,12 +48,27 @@ func (s querySnapshot) project(changes []Summary, order []string) []androidSumma
 }
 
 type snapshotQuery struct {
+	Displayed  bool          `json:"displayed,omitempty"`
 	TagVersion *uint64       `json:"tagVersion,omitempty"`
 	TagIDs     []string      `json:"tagIds,omitempty"`
 	Revision   int64         `json:"revision"`
 	SessionID  string        `json:"sessionId"`
 	Filter     query.Filter  `json:"filter"`
 	Results    query.Results `json:"results"`
+}
+
+// Only a local view explicitly bound to the displayed revision may read
+// the base of a pending delta. Never redirect a stale query to newer rows.
+func (e *Engine) snapshotView(revision int64, displayed bool) (querySnapshot, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if revision == e.androidView.revision {
+		return e.androidView, nil
+	}
+	if displayed && revision == e.androidBase.revision {
+		return e.androidBase, nil
+	}
+	return querySnapshot{}, errReadRevision
 }
 
 // Only consult entries that Android has already received. A background
@@ -92,11 +107,9 @@ func (e *Engine) selectSnapshot(raw []byte) (snapshotSelection, error) {
 		len(q.Results.InlineIDs) > rowLimit || len(q.Results.Tags) > rowLimit {
 		return snapshotSelection{}, errReadInvalid
 	}
-	e.mu.Lock()
-	view := e.androidView
-	e.mu.Unlock()
-	if q.Revision != view.revision {
-		return snapshotSelection{}, errReadRevision
+	view, err := e.snapshotView(q.Revision, q.Displayed)
+	if err != nil {
+		return snapshotSelection{}, err
 	}
 	if q.TagVersion != nil {
 		if q.Results.Tags != nil || len(q.TagIDs) > rowLimit {
@@ -167,6 +180,7 @@ func validateQueryScope(raw []byte) (any, error) {
 // The Android list already holds the ordered result of snapshot_select,
 // including frozen IDs, text hits and plugin tags. Analyze exactly that set.
 type snapshotAnalysis struct {
+	Displayed   bool     `json:"displayed,omitempty"`
 	TagVersion  uint64   `json:"tagVersion,omitempty"`
 	Revision    int64    `json:"revision"`
 	SessionID   string   `json:"sessionId"`
@@ -192,11 +206,9 @@ func (e *Engine) analyzeSnapshot(ctx context.Context, q snapshotAnalysis) (snaps
 	if q.Revision <= 0 || q.SessionID == "" || q.IDs == nil || len(q.IDs) > rowLimit {
 		return snapshotReport{}, errReadInvalid
 	}
-	e.mu.Lock()
-	view := e.androidView
-	e.mu.Unlock()
-	if view.revision != q.Revision {
-		return snapshotReport{}, errReadRevision
+	view, err := e.snapshotView(q.Revision, q.Displayed)
+	if err != nil {
+		return snapshotReport{}, err
 	}
 	index := make(map[string]*query.Row, len(view.rows))
 	for i := range view.rows {

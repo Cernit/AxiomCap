@@ -55,14 +55,19 @@ class Device:
             return self.read(f"reply-{self.seq}")
 
     @contextmanager
-    def start(self):
+    def start(self, desktop=None):
         self.call("get-state", check=True)
         cmd = ["shell", "am", "instrument", "-w", "-e", "run", self.run, "-e", "class",
                "dev.axiomcap.AnalysisDeviceTest", APP + ".test/androidx.test.runner.AndroidJUnitRunner"]
+        if desktop:
+            cmd[-1:-1] = ["-e", "desktop", desktop]
         with (BUILD / "instrument.log").open("w") as log:
             self.proc = subprocess.Popen([*self.adb, *cmd], stdout=log, stderr=log)
             try:
                 ready = self.read("ready")
+                if desktop == "lan":
+                    yield ready
+                    return
                 tcp = "tcp:" + str(ready["port"])
                 self.call("forward", "--no-rebind", tcp, tcp, check=True)
                 try:

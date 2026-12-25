@@ -167,7 +167,7 @@ internal fun CapApp.openOrdered(row: Json, rows: List<Json>, tab: Int = -1) {
 @Composable
 private fun Overview(nav: WorkspaceNavigator, rows: List<Json>, select: (AnalysisTab) -> Unit) {
     val app = nav.app
-    val overview = remember(rows) { app.analysis(rows).summary() }
+    val overview = remember(rows) { app.analysis(rows).summary() } ?: return Note(ANALYSIS_EXPIRED, true)
     val ranked = overview.ranked
     val checks = overview.findings
     val messages = overview.messages
@@ -213,7 +213,7 @@ private fun Overview(nav: WorkspaceNavigator, rows: List<Json>, select: (Analysi
 @Composable
 private fun Timing(nav: WorkspaceNavigator, rows: List<Json>) {
     val app = nav.app
-    val overview = remember(rows) { app.analysis(rows).summary() }
+    val overview = remember(rows) { app.analysis(rows).summary() } ?: return Note(ANALYSIS_EXPIRED, true)
     val ranked = overview.ranked
     val latency = overview.latency
     val timeline = app.timelineMode
@@ -284,7 +284,7 @@ private fun LatencyRow(row: Json, span: Long, start: Long? = null, open: () -> U
 @Composable
 private fun Sites(nav: WorkspaceNavigator, rows: List<Json>) {
     val app = nav.app
-    val sites = remember(rows) { app.analysis(rows).sites() }
+    val sites = remember(rows) { app.analysis(rows).sites() } ?: return Note(ANALYSIS_EXPIRED, true)
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     val open = expanded ?: sites.firstOrNull()?.origin
     var picked by remember { mutableStateOf<Route?>(null) }

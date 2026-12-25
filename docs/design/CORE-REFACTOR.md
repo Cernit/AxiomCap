@@ -1,14 +1,14 @@
 # AxiomCap 手机 Go 核心与多端重构方案
 
-**状态**　2026-12-25，阶段 8 已完成[跨端分析工具与同样本复验](CORE-TOOLS.md)。阶段 7 已在 PME110 完成[本地 VPN 采集隔离、锁屏到期、变更去重及 USB 供电下的熄屏对照](CORE-DEVICE.md)。手机 Go 核心已提供本机、ADB 回环及可选的局域网 HTTPS 接入。远程默认关闭，手机和远端的变更都由 Go 复核。
+**状态**　2026-12-25，阶段 0–9 的功能迁移和旧实现清理已完成。[阶段 9 验收](#阶段-9-旧实现清理与发布验收)在 Android 15 真机和 macOS 上通过。手机运行 Go 核心，Android、网页和 MCP 共用查询、分析、控制、配置与变更能力。远程默认关闭。
 
-**接下来**　阶段 7 仍缺其他系统版本及 Root 真机、低内存回收、断电功耗、跨 Wi-Fi 和 DHCP 换址实测。阶段 9 将清理旧实现并进行发布验收。各项进度见[剩余验收事项](CORE-VALIDATION.md#剩余验收事项)，功能范围见[跨端任务清单](KOTLIN-INVENTORY.md#跨端任务清单)。
+**体验入口**　手机导入内置商城样例，按 [ADB 回环](CORE-REMOTE.md#用商城样例核对网页和-mcp)或[局域网 HTTPS](CORE-LAN.md#首次连接)分别授权网页和 MCP。第一步核对上游 503、耗时 910 ms 的 GET，再比较后续同目标请求。完整功能见[跨端任务清单](KOTLIN-INVENTORY.md#跨端任务清单)。[剩余验收事项](CORE-VALIDATION.md#剩余验收事项)单列其他桌面系统与设备条件。
 
 **首批实现**　[只读查询与复验方法](CORE-READ.md)记录了阶段 0 的共享行为样例和阶段 1 的五个 Go 进程内操作。Android 已可通过 JNI 进行对照，现有工作区继续使用增量刷新。
 
 **阶段 1 进度**　[PR 3 远程只读与复验方法](CORE-REMOTE.md)接通了手机授权、ADB 回环转发、同源网页和 MCP stdio。模拟器可核对商城样例的同一条 503。真机待命、负载与功耗的后续进展见[阶段 7](CORE-DEVICE.md)。
 
-**阶段 2A 进度**　[统一查询与复验方法](CORE-QUERY.md)涵盖 Android 增量快照、分页读取、Web 和 MCP。Go 负责筛选、协议分类、目标范围、全局排序、预设条件与全文命中组合。Kotlin 保留同快照对照和本机兼容路径。
+**阶段 2A 进度**　[统一查询与复验方法](CORE-QUERY.md)涵盖 Android 增量快照、分页读取、Web 和 MCP。Go 负责筛选、协议分类、目标范围、全局排序、预设条件与全文命中组合。旧算法在测试包中做同快照对照。
 
 **阶段 2B 进度**　[统计和关联复验方法](CORE-ANALYSIS.md)涵盖站点与路由、异常、分位数、排行、诊断、同目标请求与重放关系。Android 按快照批量分析，Web 与 MCP 可对完整筛选集合执行 `records_analyze`。
 
@@ -32,7 +32,7 @@
 
 | 想了解什么 | 阅读入口 |
 | --- | --- |
-| 先做什么、为什么、怎样回退 | 本文的业务边界、行为基线、阶段 0–6 交付、阶段 7 实测、阶段 8 复验与阶段 9 计划 |
+| 先做什么、为什么、怎样回退 | 本文的业务边界、行为基线、阶段 0–6 交付、阶段 7 实测、阶段 8 复验与阶段 9 验收 |
 | Kotlin 哪些代码需要迁移、哪些继续留在手机 | [Kotlin 职责、功能入口和引擎命令清单](KOTLIN-INVENTORY.md) |
 | 网页和 AI 如何连接，权限、接口和异常如何处理 | [远程接入与 AI 接口提案](AI-REMOTE.md) |
 | 为什么保留增量刷新，怎样防止 Go 核心难以改动 | [性能实测、模块边界和构建约束](CORE-PERFORMANCE.md) |
@@ -51,10 +51,10 @@
 
 | 领域 | Kotlin 目前还决定什么 | 目标归属与迁移顺序 |
 | --- | --- | --- |
-| 运行状态与记录 | [CapApp](../../app/src/main/java/dev/axiomcap/Store.kt#L153) 合并快照，维护浏览会话、过滤集合、临时规则及配置信息。[Sessions](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) 合并内存和存档 | **先迁查询**。Go 统一数据范围、引用、版本、记录能力和完整性。每个客户端自己选会话、暂停列表、缓存页 |
-| 筛选与分析 | [Filter](../../app/src/main/java/dev/axiomcap/Filter.kt#L13)、[TargetScope](../../app/src/main/java/dev/axiomcap/TargetScope.kt)、[Timeline](../../app/src/main/java/dev/axiomcap/Timeline.kt#L20)、[SiteMap](../../app/src/main/java/dev/axiomcap/SiteMap.kt) 决定哪些记录算命中、失败、同一路由和有效耗时 | **优先下沉**到同一 Go 查询与聚合层，供表格、图、AI 结论和导出共用 |
-| 详情与对比 | [Detail](../../app/src/main/java/dev/axiomcap/Detail.kt) 和 [Comparison](../../app/src/main/java/dev/axiomcap/Comparison.kt) 保留版本偏好、左右选择、着色和折叠。[ComparisonData](../../app/src/main/java/dev/axiomcap/ComparisonData.kt) 暂留对照和兼容算法 | [Go](../../engine/internal/inspect/) 负责版本回退、参数解析、JSON 路径和差异。客户端通过[快照或记录引用](CORE-COMPARE.md)取得结果 |
-| 采集生命周期 | [MainActivity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L173)、[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L195)、[Store](../../app/src/main/java/dev/axiomcap/Store.kt#L822) 分担切换、授权、恢复防护及错误清理 | **拆开**。Go 判断业务前置条件，制定切换计划，管理会话。Android 串行调度，负责系统授权、前台服务及资源生命周期 |
+| 运行状态与记录 | [CapApp](../../app/src/main/java/dev/axiomcap/Store.kt#L153) 合并快照，维护浏览会话、过滤集合、临时规则及配置信息。[Sessions](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) 合并内存和存档 | Go 统一数据范围、引用、版本、记录能力和完整性。每个客户端自己选会话、暂停列表、缓存页 |
+| 筛选与分析 | [Filter](../../app/src/main/java/dev/axiomcap/Filter.kt) 收集条件，[CoreQuery](../../app/src/main/java/dev/axiomcap/CoreQuery.kt) 和 [CoreAnalysis](../../app/src/main/java/dev/axiomcap/CoreAnalysis.kt) 按版本提交条件与选区，复用屏幕上的行对象 | [Go 查询包](../../engine/internal/query/)负责匹配、排序、站点、统计、诊断与关联。客户端负责选区、图表和跳转 |
+| 详情与对比 | [Detail](../../app/src/main/java/dev/axiomcap/Detail.kt) 和 [Comparison](../../app/src/main/java/dev/axiomcap/Comparison.kt) 保留版本偏好、左右选择、着色和折叠。[ComparisonData](../../app/src/main/java/dev/axiomcap/ComparisonData.kt) 保留展示类型及缺少版本映射时的本机选择 | [Go](../../engine/internal/inspect/) 负责版本回退、参数解析、JSON 路径和差异。客户端通过[快照或记录引用](CORE-COMPARE.md)取得结果 |
+| 采集生命周期 | [MainActivity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L173)、[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L195)、[Store](../../app/src/main/java/dev/axiomcap/Store.kt#L822) 分担切换、授权、恢复防护及错误清理 | Go 判断业务前置条件，制定切换计划，管理会话。Android 串行调度，负责系统授权、前台服务及资源生命周期 |
 | 设置、规则、改写、插件 | [config](../../app/src/main/java/dev/axiomcap/Store.kt#L650) 拼装实际生效配置，[RewritePlan](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt#L46) 合并阶段与顺序，[CoreTags](../../app/src/main/java/dev/axiomcap/CoreTags.kt) 合并标签需求并接收核心结果 | [Go](../../engine/workspace.go) 负责校验、保存计划和生效版本。Android 适配旧存储，保留系统交互、未提交表单及顺序展示 |
 | 变更与文件 | [Editor](../../app/src/main/java/dev/axiomcap/Editor.kt#L21)、[SessionImport](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38)、[SessionExport](../../app/src/main/java/dev/axiomcap/SessionExport.kt) 采集用户选择、编辑内容和确认 | **已接入 Go**。核心复核来源、版本、影响范围及确认。系统文件选择器和实际句柄由宿主管理 |
 | 设备与展示 | VPN、系统网络、包名与 UID、Android Keystore、通知、悬浮窗、磁贴、导航、图标、滚动与高亮 | **长期留在 Android 或各客户端**。向核心提供必要的设备事实与可执行动作，授权对话框由用户在手机完成 |
@@ -150,7 +150,7 @@ flowchart LR
 | 2C　详情与对比 | 报文版本选择、Query 与表单、JSON 路径、头字段、结构化及字节差异，复用 Go 预览与解码 | 503 对应 3 条同路由候选。另按含查询串的请求目标及时间找到后续 200，耗时从 910 ms 到 254 ms。只能称为后续同目标请求，业务重试需要更多证据 |
 | 2D　扩展分析 | 消息分页、被动检查与插件标签。把扫描从 Compose 移到可取消、限并发的核心任务，按记录和插件配置版本失效 | 无界面也能完成分析，明确未扫描、失败和无命中三种状态。失败项不进入无标签或负向命中集合 |
 
-Android 旧算法与 Go 暂时读取同一快照对照，逐项切换。聚合和导出接收同一查询定义或冻结的结果引用，不能只统计已显示的一页。高成本计算在锁外完成，数据范围不足就返回覆盖说明。验收时随记录数增加检查 JNI 调用次数，单次筛选应保持一次批量调用，不能随列表长度线性增加。
+Android 插桩测试用原 Kotlin 算法与 Go 读取同一快照对照。聚合和导出接收同一查询定义或冻结的结果引用，不能只统计已显示的一页。高成本计算在锁外完成，数据范围不足就返回覆盖说明。验收时随记录数增加检查 JNI 调用次数，单次筛选应保持一次批量调用，不能随列表长度线性增加。
 
 ### 阶段 3　让所有入口走同一套采集控制
 
@@ -226,12 +226,32 @@ Android 旧算法与 Go 暂时读取同一快照对照，逐项切换。聚合�
 
 [OpenAPI 1.12.0](remote-v1.yaml)及[12 组输入输出](remote-v1-tools.json)已通过[自动检查](../../tools/phase8/check_contract.py)。[复验记录](CORE-TOOLS.md#复验记录)区分 PME110 真机同样本对照和 Go 的越权、更新、撤权、并发与资源边界测试。
 
-### 阶段 9　旧实现清理与发布验收
+### 阶段 9 旧实现清理与发布验收
 
-1. 对照 [Kotlin 筛选](../../app/src/main/java/dev/axiomcap/Filter.kt)、[统计与诊断](../../app/src/main/java/dev/axiomcap/CoreAnalysis.kt)及[报文对比](../../app/src/main/java/dev/axiomcap/ComparisonData.kt)与 Go 的同快照结果。逐项移除已有等价实现的重复计算，保留必要的旧条件兼容、增量刷新和本机交互。记录保留原因及回退办法。
-2. 在三个桌面系统实跑网页和实际 MCP 客户端，分别核对局域网 HTTPS 和 ADB 回环。汇总真机、模拟器、自动化与手工结果，同步更新接入说明、功能清单和验收矩阵。
+**本轮结果**　相对 `bbf8581`，旧版[筛选](../../app/src/androidTest/java/dev/axiomcap/FilterBaseline.kt)、[统计与诊断](../../app/src/androidTest/java/dev/axiomcap/AnalysisBaseline.kt)、[报文检查与对比](../../app/src/androidTest/java/dev/axiomcap/MessageBaseline.kt)只编入插桩测试包。正式包使用 Go 批量操作。未改偏好、存档格式、授权默认值或远程接口版本。
 
-**通过条件**为清理前后同一输入的匹配、排序、统计、诊断和差异结果一致，未引入逐行 JNI 或全量刷新。发布说明列明已验证的设备、后端、桌面系统、浏览器和 MCP 客户端版本，以及未测组合与已知限制。
+| 环境 | 本次验证 |
+| --- | --- |
+| PME110，Android 15 / API 35，arm64 隔离包 | 清理前 17 项核心用例通过，清理后 20 项通过。核对商城筛选与四种排序、旧范围条件、分位数、诊断、站点、冻结报文和工作集淘汰。8 项 Compose 用例通过，含站点地图、预设、时间线、Cookie、结构化及字节差异 |
+| macOS 27.0.1 arm64，Edge 159.0.4402.72，Codex CLI 0.171.0，axiom-mcp 1.12.0 | [桌面联测](../../tools/phase9/desktop.py)分别走 ADB 回环和真实 Wi-Fi HTTPS。网页与 Codex 的 MCP 客户端独立配对，读取同一份关闭存档，核对完整引用、GET、503、910 ms 和详情。撤销 MCP 后原引用被拒绝，网页仍可查。撤销网页后清空结果。重新配对后可读，关闭远程后两端断开。未向模型发送样本 |
+| 自动化 | 引擎和连接程序的 `go vet`、全量竞态测试通过。网页 12 项测试通过，OpenAPI 1.12.0 的 45 个操作与 12 组分析工具实测样例通过[契约检查](../../tools/phase8/check_contract.py)。Android Debug、测试 APK、未签名 Release 构建和 5 项 JVM 用例通过。两个应用包均含 arm64-v8a 和 x86_64 引擎，16 KiB 对齐检查通过。Debug lint 0 错误、6 条既有提示 |
+| 其他环境 | [阶段 7](CORE-DEVICE.md)保留 PME110 本地 VPN 和 API 31、37 模拟器的历史实测。Windows、Linux amd64 仅交叉编译。其他真机、Root 透明代理及旁路、系统低内存回收、断电功耗、跨 Wi-Fi 和 DHCP 换址见[未测组合](CORE-VALIDATION.md#剩余验收事项) |
+
+**增量刷新**　[Store](../../app/src/main/java/dev/axiomcap/Store.kt)串行合并变化行和完整顺序。[Go](../../engine/read_snapshot.go)最多保留最新摘要和本次增量对应的显示版本，均不持有正文。下一次刷新确认新版本时释放旧版本。[撤销刷新与淘汰测试](../../engine/read_query_test.go)验证旧行在合并期间仍可查询，过期后拒绝读取。过期分析给出提示，空选区才显示空统计。
+
+**批量开销**　[真机测试](../../app/src/androidTest/java/dev/axiomcap/CoreQueryTest.kt)中，1、80、500 行的常规筛选和概览各调用一次 JNI。Apple M5、Go 1.26.5，`BenchmarkQuerySnapshot` 500 行、每组 300 ms、三轮取中位数，异常筛选从 10.90 到 11.08 µs，范围筛选从 41.00 到 41.01 µs，关键词从 161.24 到 162.13 µs。分配次数分别保持 23、39、23。此项只测 Go 查询及结果编码，未测手机绘制或功耗。
+
+**保留的本机行为**　旧范围条件校验失败时先用本机规则缩小 ID 集合，再由 Go 执行其余条件及排序。标签缓存先于界面变化时可提交已显示的标签重算。这两种兼容处理至多追加一次批量调用。详情来源已被淘汰时仍可用本机行查找关联。无版本映射的旧详情保留报文选择和短查询预览。未提交的编辑草稿继续使用本机参数及 JSON 编辑逻辑。报文检查或对比超时会提示重试，用户仍可查看已保留的原文。
+
+**复验与回退**　按[隔离构建](../../tools/phase8/README.md#构建隔离包)安装测试包，运行下列命令。桌面脚本使用临时 Codex 配置，仅调用 MCP 工具。默认只走 ADB，可信同子网可加 `--lan`。浏览器可用 `--browser` 指定本机 Edge 或 Chromium。复验后按隔离构建说明移除测试包。
+
+```sh
+adb shell am instrument -w -e class dev.axiomcap.CoreQueryTest,dev.axiomcap.CoreReadTest,dev.axiomcap.CoreMessagesTest \
+  dev.axiomcap.phase8.test/androidx.test.runner.AndroidJUnitRunner
+uv run --with playwright python tools/phase9/desktop.py --lan
+```
+
+局域网不可用时关闭远程，按 [ADB 回环](CORE-REMOTE.md)重新配对。若本次清理导致本机结果回归，可回退阶段 9 提交，或用 `bbf8581` 的 Android 和配套 Go 库一起重建。回退前停止采集并关闭远程，保留应用数据。
 
 ## 四、首批交付回顾和退路
 
@@ -241,6 +261,6 @@ Android 旧算法与 Go 暂时读取同一快照对照，逐项切换。聚合�
 | PR 2　新增 Go 只读查询 | 实现工作集与已关闭存档的有界查询和类型化结果。先从 JNI 调用，在 Android 测试中与旧路径比对，无网络监听 |
 | PR 3　接通最小远程读链路 | [受限测试连接](CORE-REMOTE.md)已接通。手机显式开启和撤销，Web 与 MCP 经同一 API 查询，经授权后按引用核对详情。验收断连、越权、慢客户端和关闭界面 |
 
-读路径按操作切换，出现差异可退回 Android 旧实现，并暂停提供对应远程查询。写入和启停只在一个入口执行，测试用预览和假宿主比对计划，禁止双重执行。配置回退前检查版本，不能用旧备份直接覆盖迁移后的新编辑。
+读路径出现差异时，按阶段 9 的办法回退，并暂停提供对应远程查询。写入和启停只在一个入口执行，测试用预览和假宿主比对计划，禁止双重执行。配置回退前检查版本，不能用旧备份直接覆盖迁移后的新编辑。
 
 **验证边界**见[实验与验收记录](CORE-VALIDATION.md)。阶段 0 的共享样例用于复验业务语义。真机负载、长时待命和桌面兼容性按实际测试环境分别验收。

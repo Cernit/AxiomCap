@@ -283,7 +283,21 @@ func Compile(f Filter, results Results) (*Plan, error) {
 		}
 		var err error
 		if p.clock, err = time.LoadLocation(f.TimeZone); err != nil {
-			return nil, errFilter
+			// Android also returns fixed-offset zone IDs, e.g. GMT+05:30.
+			// They have no entry in the IANA database.
+			offset := f.TimeZone
+			if strings.HasPrefix(offset, "GMT") || strings.HasPrefix(offset, "UTC") {
+				offset = offset[3:]
+			}
+			parsed, parseErr := time.Parse("-07:00", offset)
+			if parseErr != nil || parsed.Format("-07:00") != offset {
+				return nil, errFilter
+			}
+			_, seconds := parsed.Zone()
+			if seconds < -18*3600 || seconds > 18*3600 {
+				return nil, errFilter
+			}
+			p.clock = time.FixedZone(f.TimeZone, seconds)
 		}
 	}
 	return p, nil

@@ -38,6 +38,8 @@ func TestOrderAndClock(t *testing.T) {
 	selected(t, rows, Filter{Minutes: 1, NowMs: 120001, SinceMs: 60003}, Results{}, 1)
 	selected(t, rows, Filter{Query: "08:01:00", TimeZone: "Asia/Shanghai"}, Results{}, 1, 3, 2, 0)
 	selected(t, rows, Filter{Query: "08:01:00", TimeZone: "UTC"}, Results{})
+	selected(t, rows, Filter{Query: "05:31:00", TimeZone: "GMT+05:30"}, Results{}, 1, 3, 2, 0)
+	selected(t, rows, Filter{Query: "20:01:00", TimeZone: "UTC-04:00"}, Results{}, 1, 3, 2, 0)
 }
 
 func TestProtocolLayers(t *testing.T) {

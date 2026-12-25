@@ -19,15 +19,12 @@ data class SiteScope(val origin: String, val method: String = "", val path: Stri
 
 internal data class Route(
     val scope: SiteScope, val records: List<Json>,
-    val failures: Int = records.count { it.isFailure() },
-    val slowest: Long = records.maxOf { it.optLong("Duration") },
-    val codes: List<Int> = records.map { it.clientCode() }.filter { it > 0 }.distinct().sorted(),
+    val failures: Int, val slowest: Long, val codes: List<Int>,
 )
 
 internal data class Site(
     val origin: String, val routes: List<Route>,
-    val count: Int = routes.sumOf { it.records.size },
-    val failures: Int = routes.sumOf { it.failures },
+    val count: Int, val failures: Int,
 )
 
 // Build one visible level at a time. Even a deeply nested path costs only
@@ -41,32 +38,6 @@ internal class SiteLevel(site: Site, val prefix: String) {
     val routes = groups[""].orEmpty()
     val folders = groups.filterKeys { it.isNotEmpty() }
     val parent = prefix.dropLast(1).substringBeforeLast('/', "") + "/"
-}
-
-internal fun observedSites(rows: List<Json>, query: String, errorsFirst: Boolean): List<Site> {
-    val term = query.trim()
-    return rows.asSequence()
-        .filter { it.str("Origin").isNotEmpty() && it.str("Method").isNotEmpty() }
-        .groupBy { SiteScope(it.str("Origin"), it.str("Method"), it.str("Path").substringBefore('?')) }
-        .filterKeys { term.isEmpty() || it.origin.contains(term, true) || it.label.contains(term, true) }
-        .map { Route(it.key, it.value) }
-        .groupBy { it.scope.origin }
-        .map { (origin, routes) ->
-            Site(
-                origin,
-                routes.sortedWith(
-                    compareByDescending<Route> { if (errorsFirst) it.failures else 0 }
-                        .thenByDescending { it.records.size }
-                        .thenBy { it.scope.path }
-                        .thenBy { it.scope.method }
-                ),
-            )
-        }
-        .sortedWith(
-            compareByDescending<Site> { if (errorsFirst) it.failures else 0 }
-                .thenByDescending { it.count }
-                .thenBy { it.origin }
-        )
 }
 
 @Composable
@@ -89,6 +60,7 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
         val rows = if (all) source else app.selectRows(source, base, category, targets, inlineHits, indexed)
         app.analysis(rows).sites(query, errorsFirst)
     }
+        ?: return Page("站点地图", close) { Note(ANALYSIS_EXPIRED, true) }
     fun show(scope: SiteScope) {
         app.filter = (if (all) RecordFilter() else base).copy(site = scope)
         app.category = if (all) 0 else category

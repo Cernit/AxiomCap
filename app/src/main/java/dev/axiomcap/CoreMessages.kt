@@ -61,23 +61,12 @@ private fun Json.document() = InspectedJson(messageFields().map { field ->
 
 // Always use the frozen messages the user has on screen, even if the
 // working set changes. One background JNI call for the whole operation.
-// The local fallback also handles older previews the bridge cannot decode.
+// A rejected or timed-out read must not start a second, unbounded comparison.
 internal class SnapshotMessages(
     private val invoke: (String, Json) -> Json = { op, args -> Bridge.invoke(op, "Read" to args) },
 ) {
-    private fun read(op: String, args: Json): Json? = try {
-        invoke(op, args)
-    } catch (e: IllegalStateException) {
-        if (e.message != "invalid_argument" && e.message != "timeout") throw e
-        null
-    }
-
     fun inspect(request: Json, response: Json?): MessageInspection {
-        val reply = read("snapshot_inspect", json("request" to request, "response" to response))
-            ?: return MessageInspection(inspectParameters(request, response), buildMap {
-                request.inspectJson()?.let { put(1, it) }
-                response?.inspectJson()?.let { put(2, it) }
-            })
+        val reply = invoke("snapshot_inspect", json("request" to request, "response" to response))
         val groups = reply.optJSONArray("groups")?.objects().orEmpty().map {
             val kind = it.getString("kind")
             val title = when (kind) {
@@ -101,19 +90,17 @@ internal class SnapshotMessages(
         val left = timing(responseRows?.first)
         val right = timing(responseRows?.second)
         if (responseRows != null) args.put("times", json("a" to left, "b" to right))
-        val reply = read("snapshot_compare", args)
-        val result = reply?.differences() ?: compareMessages(a, b, part)
+        val reply = invoke("snapshot_compare", args)
+        val result = reply.differences()
         if (responseRows == null) return result
-        val summary = reply?.getJSONObject("summary")?.differences()?.fields ?: listOf(
-            FieldDiff("状态码", a?.optInt("Code")?.takeIf { it > 0 }?.toString(), b?.optInt("Code")?.takeIf { it > 0 }?.toString()),
-            FieldDiff("耗时", left?.toString(), right?.toString()),
-            FieldDiff("响应大小", a?.optLong("Size")?.takeIf { it >= 0 }?.toString(), b?.optLong("Size")?.takeIf { it >= 0 }?.toString()),
-        )
-        val delta = when {
-            reply == null -> if (left != null && right != null) right - left else null
-            reply.isNull("durationDeltaMs") -> null
-            else -> reply.getLong("durationDeltaMs")
-        }
+        val summary = reply.getJSONObject("summary").differences().fields
+        val delta = if (reply.isNull("durationDeltaMs")) null else reply.getLong("durationDeltaMs")
         return result.copy(summary = summary, durationDeltaMs = delta)
     }
+}
+
+internal fun IllegalStateException.messageReadError() = when (message) {
+    "timeout" -> "分析超时，请重试或查看原始报文。"
+    "invalid_argument" -> "无法解析这份报文预览，请查看原始报文。"
+    else -> throw this
 }

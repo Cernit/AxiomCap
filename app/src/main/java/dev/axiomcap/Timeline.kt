@@ -17,32 +17,6 @@ internal fun Long.durationLabel() = when {
     else -> "%.1f min".format(Locale.ROOT, this / 60000.0)
 }
 
-internal fun Json.measuredResponse() =
-    hasTiming() && !has("Simulation") && optInt("Code") >= 200 &&
-        str("State") in listOf("已完成", "已修改") && !ticket() &&
-        optLong("Duration", -1) >= 0
-
-internal class Latencies(rows: List<Json>) {
-    private val sorted = rows.filter { it.measuredResponse() }.map { it.optLong("Duration") }.sorted()
-
-    val count = sorted.size
-    // Nearest rank, including zero-millisecond responses and repeated values.
-    fun percentile(p: Int): Long? = sorted.getOrNull((count * p + 99) / 100 - 1)
-}
-
-internal class RequestTimeline(source: List<Json>) {
-    val rows = source.filter { it.str("Origin").isNotEmpty() && it.str("Method").isNotEmpty() }
-        .sortedBy { it.optLong("At") }
-    val latency = Latencies(rows)
-    val failures = rows.count(Json::isFailure)
-    val start = rows.firstOrNull()?.optLong("At") ?: 0L
-    val span = rows.maxOfOrNull { it.optLong("At") - start + it.elapsedMillis() } ?: 0L
-    val longest = latency.percentile(100) ?: 0L
-    val routes = observedSites(rows, "", false).flatMap { it.routes }.map { it to Latencies(it.records) }
-        .sortedWith(compareByDescending<Pair<Route, Latencies>> { it.second.percentile(95) }
-            .thenByDescending { it.first.records.size })
-}
-
 internal fun Json.elapsedMillis() = optLong("Duration").coerceAtLeast(0) + optLong("WaitMs").coerceAtLeast(0)
 
 @Composable
@@ -52,6 +26,7 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
     var help by remember { mutableStateOf(false) }
     val rows = if (all) app.viewedRows else app.filteredRows
     val timeline = remember(rows) { app.analysis(rows).summary(waterfall = true) }
+        ?: return Page("请求时间线", close) { Note(ANALYSIS_EXPIRED, true) }
     val stats = timeline.latency
     var marking by remember { mutableStateOf(false) }
     if (marking) TimePicker(app) { marking = false; all = false }

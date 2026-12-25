@@ -444,17 +444,14 @@ class CapApp : Application() {
         val retained = frozenIds?.takeIf { debug && filterSession.isEmpty() && viewedSession == session }
         if (retained == null) viewedRows else viewedRows.filter { it.str("ID") in retained }
     }
-    private val selector = SnapshotSelector()
+    private val selector = SnapshotSelector(displayed = true)
 
     internal fun analysis(source: List<Json>) = SnapshotAnalysis(rev, source)
 
     internal fun relations(source: Json) =
         analysis(rows.filter { it.str("Session") == source.str("Session") }).relations(source)
 
-    // Use the exact summary revision the user can see, including a frozen
-    // subset. A concurrent refresh may replace the native view before this
-    // composition ends. Use the same rows for a stale revision or a legacy
-    // local condition the native validator cannot represent.
+    // Keep frozen subsets and the published revision together during a refresh.
     internal fun selectRows(
         source: List<Json>, criteria: RecordFilter, kind: Int = 0, scope: TargetScope = analysisSettings.scope,
         inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap(),
@@ -462,13 +459,22 @@ class CapApp : Application() {
     ): List<Json> {
         if (source.isEmpty() || criteria == RecordFilter() && kind == 0) return source
         val session = if (preserveOrder) "" else viewedSession
+        val version = plugins.tagIndex.version.takeIf { criteria.usesTags && indexed.isNotEmpty() }
+        fun select(rows: List<Json>, filter: RecordFilter, tagVersion: Long?) =
+            selector.select(rev, session, rows, filter, kind, scope, nowMs, inlineHits, indexed,
+                subset = preserveOrder || rows !== viewedRows, preserveOrder = preserveOrder, tagVersion = tagVersion)
         return try {
-            selector.select(rev, session, source, criteria, kind, scope, nowMs, inlineHits, indexed,
-                subset = preserveOrder || source !== viewedRows, preserveOrder = preserveOrder,
-                tagVersion = plugins.tagIndex.version.takeIf { criteria.usesTags && indexed.isNotEmpty() })
+            select(source, criteria, version)
         } catch (e: IllegalStateException) {
-            if (e.message != "revision_conflict" && e.message != "invalid_argument") throw e
-            criteria.select(source, kind, scope.matcher(), inlineHits, indexed, nowMs)
+            when {
+                // Older scopes may contain duplicate or no-longer-valid addresses.
+                // Narrow the input locally, leaving all other predicates and ordering in Go.
+                e.message == "invalid_argument" && criteria.inScope ->
+                    select(source.filter(scope.matcher()), criteria.copy(inScope = false), null)
+                // The plugin cache can advance before the displayed labels do.
+                e.message == "revision_conflict" && version != null -> select(source, criteria, null)
+                else -> throw e
+            }
         }
     }
 
@@ -950,7 +956,26 @@ class CapApp : Application() {
 
     private data class RowSnapshot(val rev: Long, val rows: List<Json>, val dropped: Int, val history: Long)
 
+    // Only one native delta may be awaiting publication on the main thread.
+    private val refreshLock = Mutex()
+
     suspend fun refresh() {
+        val history = refreshLock.withLock { mergeRows() }
+        if (history > historyRev) {
+            historyRev = history
+            reloadFiles()
+        }
+        if (tab == WorkspaceTab.RULES && ruleTab == RuleTab.GUARD) {
+            val log =
+                withContext(Dispatchers.Default) { Bridge.invoke("guardHits", "Rev" to guardRev) }
+            if (log.optLong("Rev") > guardRev) {
+                guardRev = log.getLong("Rev")
+                guardHits = log.getJSONArray("Hits").objects()
+            }
+        }
+    }
+
+    private suspend fun mergeRows(): Long {
         // Pair the revision with its immutable row references before leaving the main thread.
         val since = rev
         val previous = rows
@@ -1012,18 +1037,7 @@ class CapApp : Application() {
                 }
             }
         }
-        if (update != null && update.history > historyRev) {
-            historyRev = update.history
-            reloadFiles()
-        }
-        if (tab == WorkspaceTab.RULES && ruleTab == RuleTab.GUARD) {
-            val log =
-                withContext(Dispatchers.Default) { Bridge.invoke("guardHits", "Rev" to guardRev) }
-            if (log.optLong("Rev") > guardRev) {
-                guardRev = log.getLong("Rev")
-                guardHits = log.getJSONArray("Hits").objects()
-            }
-        }
+        return update?.history ?: 0L
     }
 
     fun work(job: suspend () -> Unit) {

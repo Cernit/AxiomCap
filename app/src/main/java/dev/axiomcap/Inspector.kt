@@ -60,50 +60,6 @@ internal fun Parameter.field(cookie: String? = null) =
     MessageField(cookie ?: if (form) "form" else "query", if (cookie == null) decode(name) else name,
         if (cookie == null) decode(value) else value, raw, !hasValue)
 
-private fun Sequence<Parameter>.group(title: String, notice: String = "", cookie: String? = null): ParameterGroup {
-    val list = take(PARAMETER_LIMIT + 1).map { it.field(cookie) }.toList()
-    if (list.size <= PARAMETER_LIMIT) return ParameterGroup(title, list, notice)
-    val limited = "仅列出前 $PARAMETER_LIMIT 项，其余请查看原文。"
-    return ParameterGroup(title, list.take(PARAMETER_LIMIT), notice + limited)
-}
-
-private fun Json.cookieGroup(response: Boolean): ParameterGroup? {
-    val key = if (response) "Set-Cookie" else "Cookie"
-    val headers = optJSONObject("Headers") ?: return null
-    val lines = headers.keys().asSequence().filter { it.equals(key, true) }.sorted().flatMap { name ->
-        val values = headers.getJSONArray(name)
-        (0 until values.length()).asSequence().map { values.getString(it) }
-    }
-    val values = lines.flatMap { line ->
-        if (response) sequenceOf(line) else line.splitToSequence(';')
-    }.map { Parameter(it.trim(), false) }
-    return values.group(
-        key,
-        cookie = if (response) "setCookie" else "cookie",
-        notice = if (response) "每个 Set-Cookie 单独显示，属性保留在值后。" else "",
-    ).takeIf { it.values.isNotEmpty() }
-}
-
-internal fun inspectParameters(request: Json, response: Json?): List<ParameterGroup> = buildList {
-    val query = request.str("URL").encodedQuery()
-    if (query.isNotEmpty()) add(parameters(query).group("查询参数"))
-    if (request.type().trim().equals(FORM_TYPE, true)) {
-        val view = request.bodyPreview()
-        val raw = if (view.isNull("Body")) request.body() else view.body()
-        val text = raw.text()
-        val issue = when {
-            view.str("Notice").isNotEmpty() -> view.str("Notice")
-            text == null -> "无法按 UTF-8 读取表单。"
-            request.optBoolean("Partial") -> "表单不完整，最后一项可能已截断。"
-            else -> ""
-        }
-        val values = if (view.str("Notice").isEmpty()) parameters(text.orEmpty(), true) else emptySequence()
-        add(values.group("表单参数", issue))
-    }
-    request.cookieGroup(false)?.let { add(it) }
-    response?.cookieGroup(true)?.let { add(it) }
-}
-
 @Composable
 fun InspectorPage(
     request: Json, response: Json?, decode: (ByteArray) -> Unit, initialPart: Int = 0, close: () -> Unit,
@@ -113,9 +69,14 @@ fun InspectorPage(
     var expanded by remember(raw) { mutableStateOf<Pair<String, String>?>(null) }
     val query = remember(request) { request.str("URL").encodedQuery() }
     val state = rememberLazyListState()
+    var readError by remember(request, response) { mutableStateOf<String?>(null) }
     val inspection by key(request, response) {
         produceState<MessageInspection?>(null) {
-            value = withContext(Dispatchers.Default) { SnapshotMessages().inspect(request, response) }
+            try {
+                value = withContext(Dispatchers.Default) { SnapshotMessages().inspect(request, response) }
+            } catch (e: IllegalStateException) {
+                readError = e.messageReadError()
+            }
         }
     }
     val documents = inspection?.documents
@@ -123,6 +84,10 @@ fun InspectorPage(
     val parts = listOf(0) + documents.orEmpty().keys
     val active = part.takeIf { it in parts } ?: 0
     Page("参数检查器", close) {
+        readError?.let {
+            Note(it, true)
+            return@Page
+        }
         if (documents == null && part != 0) {
             Note("正在读取 JSON 字段…")
             return@Page

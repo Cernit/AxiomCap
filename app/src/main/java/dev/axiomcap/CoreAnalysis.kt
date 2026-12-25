@@ -2,9 +2,7 @@ package dev.axiomcap
 
 import org.json.JSONArray
 
-internal data class Percentiles(val count: Int, val p50: Long?, val p95: Long?, val longest: Long?) {
-    constructor(old: Latencies) : this(old.count, old.percentile(50), old.percentile(95), old.percentile(100))
-}
+internal data class Percentiles(val count: Int, val p50: Long?, val p95: Long?, val longest: Long?)
 
 internal fun Json.percentiles() = Percentiles(getInt("count"),
     if (isNull("p50Ms")) null else getLong("p50Ms"),
@@ -21,6 +19,8 @@ internal data class RowRelations(
     val sameRoute: List<Json>, val laterSameTarget: List<Json>, val replays: List<Json>,
 )
 
+internal const val ANALYSIS_EXPIRED = "记录已更新，请重新打开分析。"
+
 // Bind the result to the actual objects in this composition. A concurrent
 // incremental refresh must never replace a displayed row during drill-down.
 internal class SnapshotAnalysis(
@@ -31,7 +31,8 @@ internal class SnapshotAnalysis(
 
     private fun read(kind: String, vararg fields: Pair<String, Any?>): Json? {
         val session = rows.firstOrNull()?.str("Session") ?: return null
-        val args = json("revision" to revision, "sessionId" to session, "ids" to JSONArray(byId.keys), "kind" to kind, *fields)
+        val args = json("revision" to revision, "sessionId" to session, "ids" to JSONArray(byId.keys),
+            "displayed" to true, "kind" to kind, *fields)
         return try {
             invoke(args).also { check(it.getLong("revision") == revision) }
         } catch (e: IllegalStateException) {
@@ -53,17 +54,19 @@ internal class SnapshotAnalysis(
             getJSONArray("ids").records(), getInt("failures"), getLong("slowestMs"), List(codes.length()) { codes.getInt(it) })
     }
 
-    fun sites(term: String = "", errorsFirst: Boolean = false): List<Site> {
+    fun sites(term: String = "", errorsFirst: Boolean = false): List<Site>? {
+        if (rows.isEmpty()) return emptyList()
         val result = read("sites", "term" to term, "errorsFirst" to errorsFirst)
-            ?: return observedSites(rows, term, errorsFirst)
+            ?: return null
         return result.optJSONArray("sites")?.objects().orEmpty().map { site ->
             val routes = site.getJSONArray("routes").objects().map { it.route() }
             Site(routes.first().scope.origin, routes, site.getInt("count"), site.getInt("failures"))
         }
     }
 
-    fun summary(waterfall: Boolean = false): RowAnalysis {
-        val result = read(if (waterfall) "timeline" else "overview") ?: return legacyAnalysis(rows, waterfall)
+    fun summary(waterfall: Boolean = false): RowAnalysis? {
+        if (rows.isEmpty()) return RowAnalysis(emptyList(), emptyList(), 0, 0, 0, 0, 0, Percentiles(0, null, null, null))
+        val result = read(if (waterfall) "timeline" else "overview") ?: return null
         val overview = result.getJSONObject("overview")
         return RowAnalysis(overview.optJSONArray("timeline").records(),
             overview.getJSONArray("ranked").objects().map { byId.getValue(it.getString("id")) },
@@ -72,8 +75,9 @@ internal class SnapshotAnalysis(
             result.optJSONArray("routes")?.objects().orEmpty().map { it.route() to it.getJSONObject("latency").percentiles() })
     }
 
-    fun diagnosis(): Map<String, List<Json>> {
-        val result = read("diagnosis") ?: return legacyDiagnosis(rows)
+    fun diagnosis(): Map<String, List<Json>>? {
+        if (rows.isEmpty()) return emptyMap()
+        val result = read("diagnosis") ?: return null
         val groups = result.optJSONObject("diagnosis") ?: return emptyMap()
         return groups.keys().asSequence().associateWith { groups.getJSONObject(it).getJSONArray("ids").records() }
     }
@@ -81,6 +85,7 @@ internal class SnapshotAnalysis(
     fun relations(source: Json): RowRelations {
         val id = source.str("ID")
         val result = if (id in byId) read("relations", "recordId" to id) else null
+        // A retained detail can outlive its source in the working set.
         if (result == null) {
             val same = relatedRequests(source, rows)
             return RowRelations(same, same.filter {
@@ -91,20 +96,4 @@ internal class SnapshotAnalysis(
         fun group(name: String) = links.getJSONObject(name).getJSONArray("ids").records()
         return RowRelations(group("sameRoute"), group("laterSameTarget"), group("replays"))
     }
-}
-
-// Compatibility path for a replaced snapshot. Keep the old predicates
-// independent of the native results for same-revision instrumentation tests.
-internal fun legacyAnalysis(rows: List<Json>, waterfall: Boolean): RowAnalysis {
-    val timeline = if (waterfall) RequestTimeline(rows) else null
-    val http = timeline?.rows ?: rows.filter { it.http() }.sortedBy { it.optLong("At") }
-    val ranked = (timeline?.rows ?: rows.filter { it.http() }).filter { it.measuredResponse() }
-        .sortedByDescending { it.optLong("Duration") }
-    val start = http.firstOrNull()?.optLong("At") ?: 0L
-    val source = timeline?.rows ?: rows
-    return RowAnalysis(http, ranked, source.count(Json::isFailure), source.sumOf { it.optInt("MessageCount") },
-        source.sumOf { it.optJSONArray("Findings")?.length() ?: 0 }, start,
-        http.maxOfOrNull { it.optLong("At") - start + it.elapsedMillis() } ?: 0L,
-        Percentiles(timeline?.latency ?: Latencies(ranked)),
-        timeline?.routes.orEmpty().map { it.first to Percentiles(it.second) })
 }
