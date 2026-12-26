@@ -63,9 +63,11 @@ class CaptureTest {
             until { !app.busy }
             check(app.guarding && app.guardTarget == TARGET) { app.message }
         }
-        withContext(Dispatchers.Main) { app.capture.start("debug", confirmed = true) }
-        until { !app.busy }
-        check(app.debug && app.captureSetup.target == TARGET) { app.message }
+        if (mode != "headless") {
+            withContext(Dispatchers.Main) { app.capture.start("debug", confirmed = true) }
+            until { !app.busy }
+            check(app.debug && app.captureSetup.target == TARGET) { app.message }
+        }
         if (mode == "mutate") {
             withContext(Dispatchers.Main) {
                 check(app.update(json("Action" to "request", "Enabled" to true, "Path" to "/phase7/$run/0",
@@ -125,11 +127,15 @@ class CaptureTest {
     }
 
     private suspend fun finish(samples: JSONArray) {
+        if (mode == "headless") {
+            check(!app.running && !app.busy && app.captureSetup.target == TARGET)
+            check(app.setup.target == TARGET)
+        }
         val session = app.session
         val snapshot = Bridge.invoke("snapshot")
         val live = snapshot.getJSONArray("Rows").objects().filter { it.str("Session") == session }
         val start = elapsedRealtime()
-        withContext(Dispatchers.Main) { app.stop() }
+        if (mode != "headless") withContext(Dispatchers.Main) { app.stop() }
         until { !app.busy && !app.debug }
         val stopped = elapsedRealtime() - start
         if (mode == "guard") check(app.guarding && app.guardTarget == TARGET)
@@ -165,7 +171,7 @@ class CaptureTest {
 
     @Test fun capture() = runBlocking {
         check(app.packageName == "dev.axiomcap.phase7" && run.matches(Regex("[0-9a-f]{12}")))
-        check(mode in setOf("off", "standby", "live", "history", "slow", "mutate", "guard"))
+        check(mode in setOf("off", "standby", "live", "history", "slow", "mutate", "guard", "headless"))
         check(directory.mkdir())
         try {
             prepare()

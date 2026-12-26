@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -83,6 +85,10 @@ func (e *endpoint) request(ctx context.Context, method, path string, data []byte
 	}
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
+		if captureWrite(strings.TrimPrefix(path, "/v1/")) || path == "/v1/operations_get" {
+			// Older phones can ignore this and reply pending as before.
+			req.Header.Set("Prefer", "wait=3")
+		}
 	}
 	resp, err := e.client.Do(req)
 	if errors.Is(err, errIdentity) {
@@ -104,16 +110,58 @@ type phone struct {
 	request func(context.Context, string, string, []byte) (*http.Response, error)
 }
 
+func captureWrite(name string) bool {
+	switch name {
+	case "capture_start", "capture_pause", "capture_resume", "capture_mark", "capture_stop":
+		return true
+	}
+	return false
+}
+
+// Add a recovery key only if omitted. Preserve the original object members
+// (including duplicate keys) so the phone still rejects ambiguous requests.
+func withCaptureID(data []byte) ([]byte, string) {
+	var key struct {
+		ID json.RawMessage `json:"operationId"`
+	}
+	if len(data) < 2 || data[0] != '{' || json.Unmarshal(data, &key) != nil || key.ID != nil {
+		return data, ""
+	}
+	id := rand.Text()
+	prefix := []byte(`{"operationId":"` + id + `"`)
+	if len(data) > 2 {
+		prefix = append(prefix, ',')
+	}
+	return append(prefix, data[1:]...), id
+}
+
 func (p *phone) post(ctx context.Context, name string, args, output any) error {
 	data, err := json.Marshal(args)
+	var id string
+	if err == nil && captureWrite(name) {
+		data, id = withCaptureID(data)
+	}
 	if err != nil || len(data) > inputLimit(name) || !operationName(name) {
 		return errors.New("invalid_argument")
 	}
-	resp, err := p.request(ctx, http.MethodPost, "/v1/"+name, data)
-	if err != nil {
-		return err
+	// The CLI can pass raw JSON without MCP schema validation. Do not send
+	// obsolete scope or backend overrides even if the phone still accepts them.
+	if name == "capture_preflight" || name == "capture_start" {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(data, &fields) != nil || fields == nil ||
+			name == "capture_preflight" && len(fields) != 0 ||
+			name == "capture_start" && (len(fields) != 1 || fields["operationId"] == nil) {
+			return errors.New("invalid_argument")
+		}
 	}
-	return decode(resp, name, output)
+	resp, err := p.request(ctx, http.MethodPost, "/v1/"+name, data)
+	if err == nil {
+		err = decode(resp, name, output)
+	}
+	if id != "" && err != nil && (errors.Is(err, unavailable) || err.Error() == "timeout") {
+		return fmt.Errorf("%w (operationId=%s, check operations_get before retrying)", err, id)
+	}
+	return err
 }
 
 func decode(resp *http.Response, name string, output any) error {

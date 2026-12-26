@@ -25,6 +25,12 @@ const usage = `axiom-mcp · AxiomCap 电脑连接程序
 
 默认端口 9527。示例
   axiom-mcp connect 192.168.1.103
+  axiom-mcp call capture_apps '{"query":"NetLab"}'
+  axiom-mcp call config_get
+  axiom-mcp call capture_preflight
+  axiom-mcp call capture_start
+  axiom-mcp call capture_status
+  axiom-mcp call capture_stop '{"sessionId":"替换为本次的 status.sessionId"}'
   axiom-mcp call sessions_list`
 
 func main() {

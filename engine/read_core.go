@@ -83,6 +83,9 @@ func (c readClient) capabilities() readCapabilities {
 }
 
 type captureStatus struct {
+	captureScope
+	Backend                string `json:"backend,omitempty"`
+	PendingBreakpoints     int    `json:"pendingBreakpoints"`
 	Switching              bool   `json:"switching"`
 	ResumeGuard            bool   `json:"resumeGuard"`
 	RestoreFailed          bool   `json:"restoreFailed"`

@@ -25,6 +25,12 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
+internal class RootAccessDenied(cause: Throwable? = null) :
+    IllegalStateException("未获得 Root 权限，请在 Root 管理器中授权", cause)
+
+internal class RootUnavailable(cause: Throwable) :
+    IllegalStateException("无法启动 su，请检查设备的 Root 环境", cause)
+
 internal data class ProcLookupKeys(
     val v4Local: String,
     val v4Remote: String,
@@ -212,9 +218,16 @@ internal class RootProxy private constructor(
             return start(spawnSu(), script)
         }
 
+        // An explicit refusal from su may appear before our script can
+        // print its own reply. Never infer a denial from EOF/exit code alone.
+        private val denial = Regex(
+            """(?:(?:\S*/)?su:\s*)?(?:permission denied|access denied|request (?:rejected|denied)|not allowed|unauthorized|拒绝授权|权限被拒绝)\.?""",
+            RegexOption.IGNORE_CASE,
+        )
+
         internal fun start(process: Process, script: String): RootProxy {
             val stderr = StringBuilder()
-            Thread({
+            val errors = Thread({
                     runCatching {
                         BufferedReader(InputStreamReader(process.errorStream, Charsets.UTF_8)).use {
                             val buf = CharArray(512)
@@ -235,18 +248,29 @@ internal class RootProxy private constructor(
             val writer = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
             val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
             val proxy = RootProxy(process, writer, reader, stderr)
+            var reply: String? = null
             try {
                 writer.write(script.trimEnd() + "\n")
                 writer.flush()
-                val ready = proxy.readLineTimed(15_000L)
+                reply = proxy.readLineTimed(15_000L)
                 when {
-                    ready == "READY" -> return proxy
-                    ready != null && ready.startsWith("ERR") ->
-                        error(ready.removePrefix("ERR").trim().ifEmpty { "未获得 Root 权限" })
-                    else -> error(proxy.errorDetail("未获得 Root 权限，请在 Root 管理器中授权"))
+                    reply == "READY" -> return proxy
+                    reply == "ERR ROOT_REQUIRED" -> throw RootAccessDenied()
+                    reply != null && reply.startsWith("ERR") ->
+                        error(reply.removePrefix("ERR").trim().ifEmpty { "Root 服务启动失败" })
+                    else -> error(proxy.errorDetail("Root 服务未就绪"))
                 }
             } catch (ex: Exception) {
                 proxy.close()
+                if (reply == null || denial.matches(reply.trim())) {
+                    // su can close stdin early (broken pipe) and write the
+                    // denial to stderr just before exiting.
+                    errors.join(200)
+                    val message = synchronized(stderr) { stderr.toString() }
+                    if (reply != null || message.lineSequence().any { denial.matches(it.trim()) }) {
+                        throw RootAccessDenied(ex)
+                    }
+                }
                 throw ex
             }
         }
@@ -263,7 +287,7 @@ internal class RootProxy private constructor(
                     last = ex
                 }
             }
-            throw IllegalStateException("未检测到 su，无法获取 Root 权限", last)
+            throw RootUnavailable(checkNotNull(last))
         }
 
         internal fun procKeys(

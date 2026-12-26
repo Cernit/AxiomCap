@@ -86,7 +86,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.localReader(cmd.Path).annotateRecords(nil, q)
 	case "workspaceLoad", "workspaceDecode", "workspacePrepare", "workspaceTake", "workspaceFinish", "workspaceRuntime", "workspaceRulePreview":
 		return e.workspaceCommand(cmd)
-	case "controlHost", "controlPreview", "controlSubmit", "controlTake", "controlBegin", "controlFinish", "controlReset":
+	case "controlHost", "controlPreview", "controlSubmit", "controlTake", "controlReport", "controlCheck", "controlBegin", "controlFinish", "controlReset":
 		return e.controlCommand(cmd)
 	case "remoteStart", "remoteStartLAN", "remoteStop", "remoteStatus", "remoteApprove", "remoteRevoke", "remoteStandby":
 		return e.remoteCommand(cmd)

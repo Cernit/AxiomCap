@@ -3,10 +3,11 @@ PATH=/system/bin:/system/xbin:/product/bin:/vendor/bin:/sbin
 export PATH
 umask 077
 set +e
-if [ "$(id -u 2>/dev/null)" != 0 ]; then
-    echo "ERR 需要 Root 权限"
-    exit 1
-fi
+case "$(id -u 2>/dev/null)" in
+    0) ;;
+    ''|*[!0-9]*) echo "ERR 无法确认当前用户"; exit 1 ;;
+    *) echo "ERR ROOT_REQUIRED"; exit 1 ;;
+esac
 CHAIN=AXIOMCAP_OUT
 TCP_CHAIN=AXIOMCAP_TCP
 UDP_CHAIN=AXIOMCAP_UDP

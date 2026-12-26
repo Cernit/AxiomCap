@@ -216,7 +216,17 @@ def connector(device):
     return [str(BUILD / "axiom-mcp")]
 
 
-def clients(device, stack, ready):
+def control(mcp, action, **args):
+    result = mcp.call(action, args)
+    if result["state"] == "pending":
+        op = result["operationId"]
+        result = wait_until(lambda: outcome(mcp, op))
+    require(result["state"] == "succeeded" and result["action"] == action, result)
+    require(not result["status"]["workspaceVisible"], "phone workspace reopened")
+    return result
+
+
+def clients(device, stack, ready, headless=False):
     cmd = connector(device)
     if not ready["lan"]:
         tcp = f"tcp:{ready['port']}"
@@ -231,6 +241,22 @@ def clients(device, stack, ready):
         subprocess.run([*peer, "forward", "--no-rebind", tcp, tcp], check=True)
         stack.callback(subprocess.run, [*peer, "forward", "--remove", tcp], check=True)
     mcp = MCP(stack, [*cmd, "serve"])
+    if headless:
+        matches = mcp.call("capture_apps", {"query": "NetLab"})
+        require(any(item["packageName"] == LAB for item in matches["items"]), "missing NetLab")
+        saved = mcp.call("config_get")
+        require(saved["config"]["target"] == {"mode": "include", "packages": [LAB]}, "unexpected saved target")
+        check = mcp.call("capture_preflight")
+        require(check["ready"] and check["backend"] == "vpn" and not check["status"]["workspaceVisible"], check)
+        require(check["targetMode"] == "include" and check["packageName"] == LAB and check["packageCount"] == 1, check)
+        start = control(mcp, "capture_start")
+        require(mcp.call("config_get")["savedRevision"] == saved["savedRevision"], "start changed saved scope")
+        require(start["status"]["packageName"] == LAB and start["status"]["running"], start)
+        require(web.call("operations_get", {"operationId": start["operationId"]}) == start, "receipt mismatch")
+        ready["session"] = session = start["status"]["sessionId"]
+        require(control(mcp, "capture_pause", sessionId=session)["status"]["capturePaused"], "pause failed")
+        require(control(mcp, "capture_mark", sessionId=session, label="NetLab")["moment"]["Label"] == "NetLab", "missing mark")
+        require(not control(mcp, "capture_resume", sessionId=session)["status"]["capturePaused"], "resume failed")
     for client in (web, mcp):
         status = client.call("capture_status")
         require(
@@ -393,9 +419,13 @@ def execute(args):
         outcomes = []
         refs = []
         read_error = None
+        remote_stop_ms = None
         try:
+            if args.mode == "headless" and args.sleep and not args.foreground_sender:
+                device.adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
+                wait_until(lambda: "mWakefulness=Asleep" in device.adb("shell", "dumpsys", "power"))
             if args.mode not in ("off", "standby"):
-                web, mcp = clients(device, stack, ready)
+                web, mcp = clients(device, stack, ready, args.mode == "headless")
             if not args.sleep:
                 device.command("begin")
             if args.mode in ("live", "history", "slow", "guard"):
@@ -427,6 +457,11 @@ def execute(args):
                     for client in (web, mcp):
                         page = client.call("records_list", request)
                         refs.append([row["ref"] for row in page["items"]])
+                    if args.mode == "headless":
+                        before = time.monotonic()
+                        stopped = control(mcp, "capture_stop", sessionId=ready["session"])["status"]
+                        remote_stop_ms = round((time.monotonic() - before) * 1000)
+                        require(stopped["mode"] == "off" and stopped["standby"], stopped)
             except (OSError, RuntimeError, http.client.HTTPException, ValueError, KeyError) as error:
                 # A query failure does not imply a lost recording. Preserve
                 # the sender, echo and archive evidence before failing the run.
@@ -467,6 +502,9 @@ def execute(args):
             "received": receipts,
             "capture": device.read("result"),
         }
+        if args.mode == "headless":
+            # The host stopped capture before the phone inspected its archive.
+            data["capture"].update(stop=remote_stop_ms, seal=None)
         if read_error:
             data["clientFailure"] = type(read_error).__name__
         (BUILD / f"{run}.json").write_text(json.dumps(data, ensure_ascii=False))
@@ -481,7 +519,7 @@ if __name__ == "__main__":
     parser.add_argument("--host", required=True, type=lambda s: str(ipaddress.IPv4Address(s)))
     parser.add_argument("--log", required=True, type=pathlib.Path)
     parser.add_argument(
-        "--mode", choices=["off", "standby", "live", "history", "slow", "guard", "mutate"], required=True
+        "--mode", choices=["off", "standby", "live", "history", "slow", "guard", "mutate", "headless"], required=True
     )
     history = parser.add_mutually_exclusive_group()
     history.add_argument("--history")
@@ -497,10 +535,10 @@ if __name__ == "__main__":
     if args.emulator_peer:
         require(
             args.lan
-            and args.mode in ("live", "history", "guard")
+            and args.mode in ("live", "history", "guard", "headless")
             and args.serial != args.emulator_peer
             and all(re.fullmatch(r"emulator-[0-9]+", s) for s in (args.serial, args.emulator_peer)),
-            "use two emulators with --lan and live, history or guard",
+            "use two emulators with --lan and live, history, guard or headless",
         )
     require(
         (args.mode == "history") == bool(args.history or args.history_file)

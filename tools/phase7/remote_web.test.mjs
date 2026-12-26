@@ -97,6 +97,18 @@ test("a lost start response resumes by operation ID without a second start", asy
   assert.deepEqual(calls[2][1], calls[1][1]);
 });
 
+test("background eligibility is independent of standby and missing eligibility fails closed", async () => {
+  const status = {mode: "off", workspaceVisible: false, standby: false};
+  const run = tab(async () => success(status));
+  for (const [standby, required, disabled] of [
+    [false, undefined, true], [false, false, false], [true, false, false], [true, true, true]
+  ]) {
+    Object.assign(status, {standby, startRequiresWorkspace: required});
+    await run('captureControls.refresh(["capture_start"])');
+    assert.equal(run('$("capture_start").disabled'), disabled);
+  }
+});
+
 const submit = '$("toolForm").onsubmit({preventDefault(){}})';
 
 test("a rule reply cannot follow a newly selected record", async () => {

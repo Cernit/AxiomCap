@@ -46,7 +46,7 @@
 - 每个域独立核对版本。一次只提交一个域，数组整体替换。每台电脑同时保留一份预览，新预览替换未提交的预览。写入过程中不能替换。断线后在原域用 `config_get` 查询。预览过期、配对解除或版本冲突时，未开始的写入将失效。
 - 新增域的 `config_preview` 请求和可远程编辑的单域配置各限 256 KiB。原 4A 请求上限 4096 字节，原配置上限 96 KiB。超大配置留在本机管理。MCP 只转发有类型的公开字段。签名目录的缓存、摘要、文件位置与原始引擎命令不对外共享。
 - [Go](../../engine/workspace.go) 在锁外完成[条件验证](../../engine/workspace_domains.go)和[脚本检查](../../engine/workspace_extensions.go)，再次核对版本后保留不可变计划。Android 使用原 `workspace`、`analysis`、`javascript`、`pluginCatalogs`，把变动键和对应的 `<domain>Revision` 一次提交。读取时不批量重写旧偏好。提交失败只恢复涉及的键，恢复也失败时提示检查存储并重启核对。
-- 成功后在引擎锁内更新[当前模式所需字段](../../engine/workspace_runtime.go)。`savedRevision` 反映落盘结果，`effectiveRevision` 反映该域在当前模式实际采用的版本。分析及订阅可直接核对，其他域仅在可以确定当前版本时提供。缺少该字段不能推断停采。下次启动使用最新已保存配置。
+- 成功后在引擎锁内更新[当前模式所需字段](../../engine/workspace_runtime.go)。`savedRevision` 反映落盘结果，`effectiveRevision` 反映该域在当前模式实际采用的版本。分析及订阅可直接核对，其他域仅在可以确定当前版本时提供。缺少该字段不能推断停采。下次启动默认使用最新已保存配置。[`capture_start`](CORE-CONTROL.md) 只使用已保存的设置。调整范围需先保存目标并核对版本，再用 `capture_preflight` 检查。当前会话的实际范围用 `capture_status` 核对。
 - 规则预览在手机批量提交最多 500 个样本，使用执行匹配器规范化域名、方法、IP 和路径。缺少必要字段时显示无法判定。样本不保存在远程预览中。
 
 ### 复验记录

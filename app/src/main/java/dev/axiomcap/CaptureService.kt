@@ -10,6 +10,8 @@ import android.os.Looper
 import android.os.Process
 import androidx.core.net.toUri
 import java.util.concurrent.Executors
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 internal fun Context.targetUids(apps: CaptureApps): Map<String, Int> = apps.packages.associateWith { name ->
     val uid = try {
@@ -38,6 +40,7 @@ class CaptureService : VpnService() {
     private var lastPaused = false
     private val markCount get() = if (app.debug) app.moments[app.session]?.size ?: 0 else 0
     private var active = false
+    private var preparing: Job? = null
     private var serviceSession = ""
     @Volatile private var destroyed = false
     private var verifyTicks = 0
@@ -220,23 +223,28 @@ class CaptureService : VpnService() {
     }
 
     internal fun applyPlan(plan: CapturePlan) {
-        try {
-            launchBackend(plan)
-        } catch (ex: Exception) {
-            app.message = ex.message ?: "网络服务启动失败"
-            if (!active) {
-                detach()
-                app.capture.service = null
-                stopSelf()
+        // Main.immediate promotes the service before any suspending work.
+        preparing = app.tasks.launch {
+            try {
+                launchBackend(plan)
+            } catch (ex: Exception) {
+                if (destroyed) return@launch
+                val launchFailed = !active && app.capture.service !== this@CaptureService
+                app.message = ex.message ?: "网络服务启动失败"
+                if (!active) {
+                    detach()
+                    app.capture.service = null
+                    stopSelf()
+                }
+                if (launchFailed && plan.remote && plan.action == "capture_start") {
+                    app.capture.launchDenied(plan)
+                    app.capture.finish(plan, "needs_device_action")
+                } else app.capture.finish(plan, "switch_failed")
             }
-            if (plan.remote && plan.action == "capture_start" && !active) {
-                app.capture.launchDenied(plan)
-                app.capture.finish(plan, "needs_device_action")
-            } else app.capture.finish(plan, "switch_failed")
         }
     }
 
-    private fun launchBackend(plan: CapturePlan) {
+    private suspend fun launchBackend(plan: CapturePlan) {
         val mode = plan.mode
         val restoring = plan.restoring
         val wasGuard = plan.fallback
@@ -260,8 +268,9 @@ class CaptureService : VpnService() {
             return
         }
         app.capture.service = this
-        val setup = app.setup
-        val targetConfig = app.config(mode)
+        val setup = app.capture.prepare(plan)
+        if (destroyed) return
+        val targetConfig = app.config(mode, setup)
         // Only protection requires the confirmed scope. Capture uses the paths available at setup.
         val expected = if (mode == "guard" && !restoring && targetConfig.str("Backend") == "tproxy")
             app.rootCheckFor(mode)?.coverage else null
@@ -299,6 +308,13 @@ class CaptureService : VpnService() {
                 val reason =
                     ex.message
                         ?: "${Backend.from(targetConfig.str("Backend")).label}启动失败"
+                val failure = if (mode == "debug" && targetConfig.str("Backend") == Backend.ROOT_PROXY.id) {
+                    when (ex) {
+                        is RootAccessDenied -> "root_required"
+                        is RootUnavailable -> "root_unavailable"
+                        else -> "switch_failed"
+                    }
+                } else "switch_failed"
                 // The observer verifies its local connection before switching sessions.
                 // A failed handshake leaves the original guard and its sockets intact.
                 if (fallbackGuardConfig != null && targetConfig.str("Backend") == Backend.ECAPTURE.id &&
@@ -307,7 +323,7 @@ class CaptureService : VpnService() {
                     handler.post {
                         if (destroyed) return@post
                         app.message = "日常防护仍在运行 · $reason"
-                        app.capture.finish(plan, "switch_failed")
+                        app.capture.finish(plan, failure)
                     }
                     return@execute
                 }
@@ -328,11 +344,11 @@ class CaptureService : VpnService() {
                         handler.removeCallbacks(monitor)
                         handler.post(monitor)
                         app.message = "抓包启动失败，已恢复防护 · $reason"
-                        app.capture.finish(plan, "switch_failed")
+                        app.capture.finish(plan, failure)
                     } else {
                         app.restoreFailed = restoring || wasGuard
                         app.message = if (app.restoreFailed) "日常防护未恢复 · $reason" else reason
-                        app.capture.shutdown(plan, "switch_failed")
+                        app.capture.shutdown(plan, failure)
                     }
                 }
             }
@@ -444,6 +460,7 @@ class CaptureService : VpnService() {
 
     internal fun detach() {
         destroyed = true
+        preparing?.cancel()
         worker.shutdownNow()
         floating.hide()
         active = false
@@ -453,7 +470,8 @@ class CaptureService : VpnService() {
 
     // A closing worker may still own a just-established tunnel. Drain it
     // before releasing the plan, so it cannot close the next session.
-    internal fun awaitWorker() {
+    internal suspend fun awaitWorker() {
+        preparing?.join()
         while (!worker.awaitTermination(1, java.util.concurrent.TimeUnit.SECONDS)) Unit
     }
 

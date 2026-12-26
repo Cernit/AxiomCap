@@ -170,6 +170,9 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	result, err := peer.remoteOperation(ctx, r.URL.Path, raw)
 	if err == nil {
+		if control, ok := result.(controlResult); ok && control.State == "pending" && r.Header.Get("Prefer") == "wait=3" {
+			result = peer.waitControl(ctx, control, 3*time.Second)
+		}
 		// Wake Android outside engine locks. Neither the remote screen nor
 		// a periodic status poll is needed to finish writes.
 		if job, ok := result.(mutationResult); ok && job.State == "pending" || r.URL.Path == "/v1/config_apply" {
@@ -209,6 +212,7 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 		}
 		caps := c.capabilities()
 		caps.Operations = append(caps.Operations, "config_get", "config_preview", "config_apply", "files_stage", "files_read", "operations_get")
+		caps.Operations = append(caps.Operations, "capture_preflight", "capture_apps")
 		caps.Operations = append(caps.Operations, captureActions...)
 		caps.Operations = append(caps.Operations, mutationActions...)
 		c.e.mu.Lock()
@@ -217,6 +221,20 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 			Standby: c.e.control.standby, StartRequiresWorkspace: c.e.control.requiresWorkspace()}, nil
 	case "/v1/config_get", "/v1/config_preview", "/v1/config_apply":
 		return p.configOperation(path, raw)
+	case "/v1/capture_apps":
+		var q struct {
+			Query   string `json:"query"`
+			ByLabel bool   `json:"byLabel"`
+		}
+		if !decodeRead(raw, &q) || q.Query == "" || !safeLabel(q.Query, 80) {
+			return nil, errReadInvalid
+		}
+		return p.inspectCapture(ctx, inspectionPlan{Action: "capture_apps", Query: q.Query, ByLabel: q.ByLabel})
+	case "/v1/capture_preflight":
+		if !decodeRead(raw, &struct{}{}) {
+			return nil, errReadInvalid
+		}
+		return p.inspectCapture(ctx, inspectionPlan{Action: "capture_preflight"})
 	case "/v1/capture_start", "/v1/operations_get":
 		var key struct {
 			ID string `json:"operationId"`
@@ -224,10 +242,10 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 		if !decodeRead(raw, &key) {
 			return nil, errReadInvalid
 		}
-		if path == "/v1/operations_get" {
-			return p.operation(key.ID)
+		if path == "/v1/capture_start" {
+			return p.submitControl("capture_start", controlRequest{ID: key.ID})
 		}
-		return p.submitControl("capture_start", controlRequest{ID: key.ID})
+		return p.operation(key.ID)
 	case "/v1/capture_pause", "/v1/capture_resume", "/v1/capture_stop":
 		var target struct {
 			ID      string `json:"operationId"`
@@ -238,11 +256,15 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 		}
 		return p.submitControl(strings.TrimPrefix(path, "/v1/"), controlRequest{ID: target.ID, Session: target.Session})
 	case "/v1/capture_mark":
-		var q controlRequest
+		var q struct {
+			ID      string `json:"operationId"`
+			Session string `json:"sessionId"`
+			Label   string `json:"label"`
+		}
 		if !decodeRead(raw, &q) {
 			return nil, errReadInvalid
 		}
-		return p.submitControl("capture_mark", q)
+		return p.submitControl("capture_mark", controlRequest{ID: q.ID, Session: q.Session, Label: q.Label})
 	case "/v1/files_stage":
 		q := stageChunk{Offset: -1} // offset is required even for the first chunk
 		if !decodeRequest(raw, &q, maxChunkInput) || q.Offset < 0 {

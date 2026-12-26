@@ -20,7 +20,7 @@
 
 **阶段 3 进度**　[统一采集控制与复验](CORE-CONTROL.md)接通了手机、磁贴、通知、悬浮窗、网页和 MCP。Go 检查权限、会话和等待项并生成切换计划，Android 串行执行。远程开始只使用手机已批准的配置。阶段 3 验证了在真机上退出工作区后控制已有采集。
 
-**阶段 3.1 进度**　[独立待命与复验](CORE-STANDBY.md)提供待命保活和 Root 增强保活两个本机开关，默认均关闭。待命服务和采集服务可以单独停止。后台启动须结合实时能力及操作结果判断，[强制 Doze 复验](CORE-DEVICE.md#完整期限复验)已验证 PME110 后台两次启动，真实放电功耗待测。
+**阶段 3.1 进度**　[独立待命与复验](CORE-STANDBY.md)提供待命保活和 Root 增强保活两个本机开关。手动开启远程时默认请求普通待命，Root 增强默认关闭。待命服务和采集服务可以单独停止。后台启动须结合 `capture_preflight` 及操作结果判断，[强制 Doze 复验](CORE-DEVICE.md#完整期限复验)已验证 PME110 后台两次启动，真实放电功耗待测。
 
 **阶段 4A 进度**　[下次抓包设置与复验](CORE-CONFIG.md)覆盖目标应用、常用分组顺序和记录配额。手机、网页与 MCP 共用 Go 校验和版本检查。远程变更须逐次在手机确认，保留原偏好格式，进行中的会话和日常防护不变。
 
@@ -164,7 +164,7 @@ Android 插桩测试用原 Kotlin 算法与 Go 读取同一快照对照。聚合
 
 ### 阶段 3.1　独立远程待命
 
-- 手机在「工具 → 远程连接」手动开启 30 分钟的回环连接。选择待命保活后，独立的 [RemoteStandbyService](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) 显示通知，与采集服务共享主进程及 Go 核心。停采释放采集资源，远程关闭或到期撤销连接并结束待命。
+- 手机在「工具 → 远程连接」手动开启局域网或回环连接。选择待命保活后，独立的 [RemoteStandbyService](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) 显示通知，与采集服务共享主进程及 Go 核心。停采释放采集资源，远程关闭时结束待命。
 - 另一个开关通过 [StandbyPowerManager](../../app/src/main/java/dev/axiomcap/StandbyPowerManager.kt) 管理本应用的系统电池优化豁免。只在手机明确操作时调用 Root，豁免独立于远程期限，已有系统豁免由用户在系统管理。没有开机自启、进程拉起或授权恢复。
 - 工作区可见性、实际待命、后台启动限制和操作授权分别判断。提交与执行前均复核。系统限制后台启动时仍允许授权查询，客户端按 `startRequiresWorkspace` 提示回到手机。参见[复验步骤及验证边界](CORE-STANDBY.md)。
 

@@ -39,7 +39,7 @@ fi
 
 ## 负载与变更
 
-另开终端运行回显服务，将 `192.168.1.8` 换为电脑在同一可信网络上的私有 IPv4。模拟器使用 `uv run netlab/echo.py --local-only` 和 `--host 10.0.2.2`。
+另开终端运行回显服务，将 `192.168.1.8` 换为电脑在同一可信网络上的私有 IPv4。单台模拟器可在默认数据网络下使用 `uv run netlab/echo.py --local-only` 和 `--host 10.0.2.2`。部分虚拟 Wi-Fi 无法访问这个宿主机别名，请按[双模拟器局域网复验](#可选的双模拟器局域网复验)转发回显。
 
 ```sh
 uv run netlab/echo.py --lan 192.168.1.8 > build/phase7/echo.log
@@ -53,6 +53,7 @@ phase7_run() {
 }
 phase7_run --mode off --sleep
 phase7_run --mode standby --sleep
+phase7_run --mode headless --sleep --count 25 --interval 140
 phase7_run --mode live --sleep
 phase7_run --mode history --history '首轮输出的24位session' --sleep
 phase7_run --mode slow --sleep
@@ -85,6 +86,7 @@ phase7_usb --mode live --count 1200
 
 - 默认 600 次，每秒一条。用 `--count` 和 `--interval`（毫秒）固定流量，单轮最多 25 分钟，给配对和收尾留时间。每轮按序号发起，若前一条延迟，后续按原定时刻追赶。`maxLag` 显示最迟偏离计划的毫秒数。每轮开始前重新唤醒手机。省略 `--sleep` 就不主动熄屏。
 - `off` 关闭远程，`standby` 仅开待命。`live` 用 Web 同源 HTTP 请求和实际 MCP stdio 同时查工作集。默认由 ADB 把同号端口转发到电脑，`--lan` 使用双向 TLS 和电脑连接程序。不会将记录发给模型。
+- `headless` 在手机工作区退出后，用实际 MCP stdio 搜索 NetLab、预检、启动、暂停、打点、继续、读取和停止。手机事先把测试包保存为唯一目标。MCP 核对配置、预检和实际范围一致，再核对配置版本、网页回执、发送记录和存档。使用 `--sleep` 且未指定 `--foreground-sender` 时，在远程启动前先熄屏。`stop` 是电脑从发出停止命令到收到终态的毫秒数，`seal` 留空。和其他模式一样，下一轮前要先唤醒并解锁测试机。
 - `history` 交替查询已关闭的同一份存档，每端独立轮换上游 200、交付 200 和无异常，分别续页。使用较大的完整成功样本。至少要运行到三组都翻过页。`slow` 额外每两秒断开一次未传完的连接，直到停采。两种模式都在 TLS 握手前等待。
 - `guard` 先对同一个测试包开启防护，调试结束后检查恢复，再停止防护。`mutate` 仅用 ADB 回环，网页和 MCP 使用同一个操作 ID 并发放行同一请求，验证只执行一次且两端回执相同。随后网页重放一次，只收响应头就断开。用相同操作 ID 从 MCP 和网页取回同一条子记录。只对无副作用的回显 GET 使用。
 - 结果保存在 `build/phase7/<run>.json`。用 `python3 tools/phase7/verify.py build/phase7/<run>.json` 离线重新核对。任一发送失败、漏记、同数替换、重复 ID、重复发送、额外行、录制未关闭、队列拒收、错误淘汰或回执不一致均视为失败。列表查询遇到明确的 `device_unavailable` 时继续按原间隔读取同一页，以维持后续负载，记录 `interruptions`，该轮仍判失败。变更不会自动重交。其他查询失败时只要设备仍可读，先保存发送、收件及录制结果，并标记 `clientFailure`。用 `python3 -m unittest discover -s tools/phase7` 验证检查器。
@@ -177,7 +179,7 @@ adb -s "$peer" reverse --no-rebind tcp:18765 tcp:8765
 adb -s "$peer" shell "exec nc -4 -s $peer_ip -L -p 8765 nc 127.0.0.1 18765"
 ```
 
-再开一个终端设置相同的 `peer` 和 `peer_ip`。两台之间的业务请求和双向 TLS 都走虚拟 Wi-Fi。ADB 连接电脑与第二台的回环网页入口、stdio 和回显服务。可把 `live` 换为 `history --history 关闭存档ID`。
+再开一个终端设置相同的 `peer` 和 `peer_ip`。两台之间的业务请求和双向 TLS 都走虚拟 Wi-Fi。ADB 连接电脑与第二台的回环网页入口、stdio 和回显服务。可把 `live` 换为 `headless` 复验 MCP 启停，或换为 `history --history 关闭存档ID`。
 
 ```sh
 python3 tools/phase7/run.py --serial "$ANDROID_SERIAL" --host "$peer_ip" --log build/phase7/echoemu.log \

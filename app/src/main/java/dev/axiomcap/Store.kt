@@ -472,9 +472,8 @@ class CapApp : Application() {
             else -> setup.capabilities
         }
 
-    fun config(next: String): Json {
-        val capture = if (debug) captureSetup else setup
-        val backend = targetBackend(next)
+    fun config(next: String, capture: Setup = if (debug) captureSetup else setup): Json {
+        val backend = if (next == "debug") capture.capabilities else targetBackend(next)
         val runtime = if (backend.controlsTraffic && next in listOf("guard", "debug")) {
             Bridge.invoke("workspaceRuntime", "Action" to next, "Read" to json(
                 "Temporary" to JSONArray(if (next == "debug") sessionRules else emptyList())))

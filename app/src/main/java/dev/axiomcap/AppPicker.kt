@@ -1,6 +1,5 @@
 package dev.axiomcap
 
-import android.content.Intent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -76,13 +75,12 @@ private fun AppPickerSheet(
     val loaded by produceState<List<Choice>?>(null) {
         value = withContext(Dispatchers.IO) {
             val pm = app.packageManager
-            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-                .filter { it.activityInfo.packageName != app.packageName }
-                .distinctBy { it.activityInfo.packageName }
+            app.launcherApps()
                 .map {
                     Choice(it.loadLabel(pm).toString(), it.activityInfo.packageName, it.activityInfo.applicationInfo.uid)
                 }
                 .sortedWith(compareBy({ it.id !in initial }, { it.name.lowercase() }))
+                .toList()
         }
     }
     val choices = loaded.orEmpty()
