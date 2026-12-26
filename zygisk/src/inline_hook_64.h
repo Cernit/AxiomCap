@@ -13,6 +13,10 @@ struct InlinePatchPlan {
   std::vector<uint8_t> trampoline; // Executable trampoline returning to target + patch_len
 };
 
+// Parses the token list after "VmFlags:" in /proc/self/smaps. Every whitespace character,
+// including the trailing newline emitted by procfs, must advance the parser.
+bool vm_flags_have_bti(const char* flags);
+
 // Pure C++ instruction decoders & trampoline builders (host unit-testable on any architecture).
 // When `preserve_bti_landing_pad` is true on ARM64, emits a 20-byte BTI-safe patch starting with
 // `BTI c` (for PROT_BTI code pages invoked via indirect BLR); otherwise emits a 16-byte patch.

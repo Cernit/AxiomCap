@@ -41,7 +41,8 @@ if(AXIOM_BUILD_HOST_TESTS)
             breaker_test
             shm_ipc_test
             static_tls_scanner_test
-            inline_hook_64_test)
+            inline_hook_64_test
+            native_hooks_logic_test)
         add_executable(${test_name} tests/${test_name}.cpp)
         target_include_directories(${test_name} PRIVATE src tests)
         target_link_libraries(${test_name} PRIVATE axiom_core)
