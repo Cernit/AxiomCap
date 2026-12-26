@@ -441,7 +441,7 @@ const analysisTools = (() => {
     if ($("tools").open) {
       if (!catalog || selectedOp() !== "plugin_inspect") selectMode();
     } else $("tools").open = true;
-    $("tools").scrollIntoView({block: "start"});
+    desk.dock("tools");
   };
   $("toolKind").onchange = selectMode;
   $("toolReload").onclick = () => loadCatalog();

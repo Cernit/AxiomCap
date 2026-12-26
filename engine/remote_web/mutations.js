@@ -38,10 +38,12 @@ const recordMutations = (() => {
     $("selectPage").disabled = !page?.items.length;
     $("unselect").disabled = !selected.size;
     $("batchSave").disabled = blocked || !selected.size;
+    $("batchCompare").hidden = !allowed("records_compare") || selected.size !== 2;
     $("requestExport").disabled = blocked || ($("exportScope").value === "selected" && !selected.size);
     $("requestImport").disabled = blocked || !$("sessionFile").files.length;
     $("schemaImport").disabled = blocked || !$("schemaFiles").files.length;
     text("selectionCount", "已选 " + selected.size + " 条");
+    desk.selection(selected.size);
     const json = $("exportFormat").value === "json";
     $("exportVersionLabel").hidden = json;
     $("exportBodies").disabled = !field("bodies") || (json && !field("messages"));
@@ -92,11 +94,12 @@ const recordMutations = (() => {
       $("exportPanel").open = $("deletePanel").open = false;
     }
     $("batchBar").hidden = $("exportPanel").hidden = $("deletePanel").hidden = true;
+    if ($("recordTools").open) $("recordTools").close();
     text("deleteHint", "");
   }
 
   function pageReady() {
-    $("batchBar").hidden = !editable() && !canExport();
+    $("batchBar").hidden = !editable() && !canExport() && !allowed("records_compare");
     $("batchSave").hidden = $("colorLabel").hidden = !editable();
     $("exportPanel").hidden = !canExport();
     $("deletePanel").hidden = !allowed("session_delete");
@@ -199,7 +202,7 @@ const recordMutations = (() => {
         parts.push("已完成");
         if (r.fileId) file = r;
         if (r.action.startsWith("schema_")) loadSchemas();
-        if (r.action === "session_delete" || r.action === "session_import") loadSessions();
+        if (r.action === "session_delete" || r.action === "session_import") loadSessions(r.sessionId);
         else if (r.sessionId === page?.sessionId && r.action !== "session_export" && page) {
           run(signal => query(signal));
         }
@@ -377,6 +380,11 @@ const recordMutations = (() => {
     for (const box of $("rows").querySelectorAll("input:checked")) box.checked = false;
     update();
   };
+  $("batchCompare").onclick = () => {
+    if (selected.size !== 2 || !allowed("records_compare")) return;
+    const refs = [...selected.keys()].map(recordId => ({instanceId: caps.instanceId, sessionId: page.sessionId, recordId}));
+    messageViews.compare(...refs);
+  };
   $("batchSave").onclick = () => submit("records_annotate",
     {...scope(), targets: [...selected.values()], highlight: $("batchColor").value});
   for (const id of ["exportScope", "exportFormat", "sessionFile", "schemaFiles"]) $(id).onchange = update;
@@ -390,5 +398,5 @@ const recordMutations = (() => {
   $("requestImport").onclick = () => submit("session_import", {}, [...$("sessionFile").files]);
   $("requestDelete").onclick = () => submit("session_delete", {instanceId: caps.instanceId, sessionId: page.sessionId});
 
-  return {reset, configure, clearDetail, clearPage, pageReady, addSelector, select};
+  return {reset, configure, clearDetail, clearPage, pageReady, addSelector, select, syncSelection: () => desk.selection(selected.size)};
 })();

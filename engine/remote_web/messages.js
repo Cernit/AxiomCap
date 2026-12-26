@@ -12,7 +12,7 @@ const messageViews = (() => {
   let fields, canCompare, canInspect, pinned, current, selection, next, shown, loading;
 
   function configure(caps) {
-    fields = caps.detailFields ?? [];
+    fields = (caps.detailFields ?? []).filter(key => Object.hasOwn(labels, key));
     canInspect = caps.operations.includes("records_inspect") && fields.length > 0;
     canCompare = caps.operations.includes("records_compare");
     text("messageGrants", canInspect ? "可查看 " + fields.map(key => labels[key]).filter(Boolean).join("、") :
@@ -29,6 +29,7 @@ const messageViews = (() => {
 
   function close() {
     selection = null;
+    if ($("messageView").open) $("messageView").close();
     $("messageView").hidden = true;
     resetRows();
     text("messageSource", "");
@@ -42,7 +43,7 @@ const messageViews = (() => {
 
   function select(detail) {
     current = detail;
-    $("inspect").hidden = !canInspect || !(detail.hasRequest || detail.hasSent || detail.hasResponse || detail.hasDelivered);
+    $("inspect").hidden = !supports("request") && !supports("response");
     $("pin").hidden = !canCompare || pinned?.recordId === detail.ref.recordId;
     const same = !pinned || pinned.recordId === detail.ref.recordId;
     const versions = detail.hasRequest && detail.hasSent || detail.hasResponse && detail.hasDelivered;
@@ -89,7 +90,13 @@ const messageViews = (() => {
     }
   }
 
-  function open(left, right) {
+  function supports(direction) {
+    if (!current || !canInspect) return false;
+    return direction === "request" ? current.hasRequest || current.hasSent :
+      (current.hasResponse || current.hasDelivered) && (fields.includes("headers") || fields.includes("bodies"));
+  }
+
+  function open(left, right, direction) {
     const compare = !!right;
     selection = {left, right};
     $("messageView").hidden = false;
@@ -98,21 +105,21 @@ const messageViews = (() => {
       " · " + page.sessionId.slice(0, 8) + " · 版本 " + page.version.slice(0, 8));
     $("swap").hidden = $("rightVersion").hidden = $("onlyLabel").hidden = !compare;
     text("versionLabel", compare ? "A 版本" : "报文版本");
-    const requestOnly = !compare && !fields.includes("headers") && !fields.includes("bodies");
     const same = right?.recordId === left.recordId;
     // A local delivery without an upstream response resolves to Delivered
     // on both sides. Prefer the two request versions in that case.
     const requestFirst = compare ? same && !(current?.hasResponse && current.hasDelivered) :
-      !current.hasResponse && !current.hasDelivered;
-    $("direction").options[1].disabled = requestOnly;
-    $("direction").value = requestOnly || requestFirst ? "request" : "response";
+      !supports("response");
+    $("direction").options[0].disabled = !compare && !supports("request");
+    $("direction").options[1].disabled = !compare && !supports("response");
+    $("direction").value = direction || (requestFirst ? "request" : "response");
     $("leftActual").value = "original";
     $("rightActual").value = same ? "actual" : "original";
     $("onlyChanged").checked = true;
     $("showRaw").checked = false;
-    chooseParts(compare ? "summary" : "body");
+    chooseParts(compare ? "summary" : direction === "request" && fields.includes("url") ? "query" : "body");
+    $("messageView").showModal();
     read();
-    $("messageView").scrollIntoView({block: "start"});
   }
 
   function side(record, slot) {
@@ -168,8 +175,49 @@ const messageViews = (() => {
       if (end > start) cell.append(element("mark", a.slice(start, end).join("")));
       cell.append(a.slice(end).join(""));
     } else cell.textContent = value;
+    if (value && !bytes) {
+      const content = element("span");
+      content.className = "field-value";
+      content.append(...cell.childNodes);
+      cell.append(content);
+    }
     return cell;
   }
+
+  // Measure rendered lines, including wrapped or highlighted text. A value
+  // that fits on desktop may need folding when the same dialog narrows.
+  function fitValues() {
+    const values = [...$("messageRows").querySelectorAll(".field-value:not(.expanded)")];
+    const overflow = values.map(node => node.scrollHeight > node.clientHeight + 1);
+    values.forEach((node, i) => {
+      const actions = node.nextElementSibling;
+      if (!overflow[i]) return actions?.remove();
+      if (actions) return;
+      const bar = element("span"), toggle = element("button", "展开"), copy = element("button", "复制");
+      bar.className = "field-actions";
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.onclick = () => {
+        const expanded = node.classList.toggle("expanded");
+        toggle.setAttribute("aria-expanded", String(expanded));
+        toggle.textContent = expanded ? "收起" : "展开";
+        if (!expanded) {
+          node.scrollIntoView({block: "nearest"});
+          fitValues();
+        }
+      };
+      copy.title = "复制手机返回的字段值，已截短时仅复制返回部分";
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(node.textContent);
+          copy.textContent = "已复制";
+        } catch { copy.textContent = "请手动复制"; }
+        setTimeout(() => { copy.textContent = "复制"; }, 1800);
+      };
+      bar.append(toggle, copy);
+      node.after(bar);
+    });
+  }
+  new ResizeObserver(fitValues).observe($("messageRows"));
 
   function inspectFields(fields) {
     $("messageRows").replaceChildren();
@@ -184,6 +232,7 @@ const messageViews = (() => {
       row.append(valueCell(f.flag ? "（无等号）" : value));
       $("messageRows").append(row);
     }
+    fitValues();
   }
 
   function render(result, start) {
@@ -235,6 +284,7 @@ const messageViews = (() => {
         row.append(valueCell(f.a, f.b, bytes), valueCell(f.b, f.a, bytes));
         $("messageRows").append(row);
       }
+      fitValues();
     } else {
       inspectFields(result.fields);
       if (!$("rawLabel").hidden) $("showRaw").onchange = () => inspectFields(result.fields);
@@ -297,6 +347,10 @@ const messageViews = (() => {
     if (loading && request?.signal === loading) request.abort();
     close();
   };
+  $("messageView").oncancel = event => {
+    event.preventDefault();
+    $("closeMessage").click();
+  };
   $("swap").onclick = () => {
     [selection.left, selection.right] = [selection.right, selection.left];
     const a = $("leftActual"), b = $("rightActual");
@@ -310,5 +364,6 @@ const messageViews = (() => {
   };
   $("messageFirst").onclick = () => { read(); $("messageView").scrollIntoView({block: "start"}); };
   $("messageNext").onclick = () => { read(next, shown); $("messageView").scrollIntoView({block: "start"}); };
-  return {configure, select, unpin, clearDetail, relation};
+  return {configure, select, unpin, clearDetail, relation, supports,
+    inspect: direction => open(current.ref, null, direction), compare: (left, right) => open(left, right)};
 })();
