@@ -30,9 +30,6 @@ internal suspend fun localMutation(op: String, request: Json, vararg args: Pair<
         }
     }
 
-internal fun localOperation(id: String) =
-    Bridge.invoke("operations_get", "Read" to json("operationId" to id))
-
 internal fun Json.mutationTarget() = json("recordId" to getString("ID"), "revision" to getLong("RowVersion").toString())
 
 internal suspend fun annotateSelection(session: String, rows: List<Json>, highlight: String, comment: String? = null): Int {

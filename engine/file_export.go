@@ -1,89 +1,111 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
-	"os"
 )
-
-// Both formats take an explicit selection or a complete session. A missing
-// selection is distinct from an empty list. Never widen a stale selection.
-type fileOptions struct {
-	importConfirmation
-	IDs                            []string
-	IncludeQuery                   bool // Request URL and path only. Headers are always preserved.
-	IncludeBodies, IncludeComments bool
-	Actual                         bool // HAR can carry only one version of an exchange.
-	OmitMoments                    bool // A view with only part of a saved session loaded.
-}
-
-// Path can refer to a legacy single-file archive or to the directory
-// holding the append-only session histories. Empty paths use live rows.
-func (cmd command) isHistory() bool {
-	if cmd.Path == "" {
-		return false
-	}
-	info, err := os.Stat(cmd.Path)
-	return err == nil && info.IsDir()
-}
 
 // Copy exchange values under the same lock as their session markers. Nested
 // messages are immutable and are copied only when a writer changes them.
-func (e *Engine) exportSource(cmd command, options fileOptions) (archiveData, error) {
-	var a archiveData
-	if cmd.Path != "" {
-		f, err := os.Open(cmd.Path)
-		if err != nil {
-			return a, err
+func (e *Engine) workingArchive(session string) archiveData {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	a := archiveData{Version: 1, Moments: e.moments[session]}
+	for _, id := range e.order {
+		if x := e.rows[id]; x.Session == session {
+			a.Rows = append(a.Rows, x)
 		}
-		defer f.Close()
-		if json.NewDecoder(f).Decode(&a) != nil {
-			return a, errors.New("无法读取已有存档")
-		}
-	} else {
-		e.mu.Lock()
-		for _, id := range e.order {
-			if x := e.rows[id]; x.Session == cmd.Session {
-				a.Rows = append(a.Rows, x)
+	}
+	return a
+}
+
+// A render uses one memory snapshot or one open recording. Disk exports
+// pin selected offsets, never all of the saved messages or body suffixes.
+type exportSource struct {
+	rows    []Exchange
+	history *closedRecording
+	offsets []int64
+	marks   []moment
+}
+
+// Remote requests name a source and version. For the local picker prefer
+// saved bodies only if every requested row is available in that recording.
+func (c readClient) openExport(ctx context.Context, q *exportRequest) (exportSource, error) {
+	if q.Source == closedHistory || c.local && recordID.MatchString(q.Session) {
+		r, err := c.openRecording(ctx, q.Session)
+		if err == nil {
+			var s exportSource
+			s, err = r.exportSelection(*q)
+			if err == nil {
+				q.Source, q.Version = closedHistory, r.version
+				return s, nil
+			}
+			r.f.Close()
+			if !c.local && err != errReadRevision {
+				return exportSource{}, errReadScope
 			}
 		}
-		a.Moments = e.moments[cmd.Session]
-		e.mu.Unlock()
-		a.Version = 1
-	}
-	for i := range a.Rows {
-		if a.Rows[i].Session != cmd.Session {
-			return archiveData{}, errors.New("记录不属于所选会话")
+		if !c.local || err != errReadActive && err != errReadClosing && err != errReadMissing {
+			return exportSource{}, err
 		}
 	}
-	if options.IDs != nil {
-		if len(options.IDs) == 0 || len(options.IDs) > rowLimit {
-			return archiveData{}, errReadInvalid
-		}
-		// Use the same order as a disk selection. Removing each consumed
-		// key also rejects duplicate IDs instead of silently shrinking it.
-		positions := make(map[string]int, len(a.Rows))
-		for i := range a.Rows {
-			positions[a.Rows[i].ID] = i
-		}
-		selected := make([]Exchange, len(options.IDs))
-		for i, id := range options.IDs {
-			pos, found := positions[id]
-			if !found {
-				return archiveData{}, errors.New("部分记录已移出内存或重复，请重新选择")
+	if !c.local && q.Source != workingSet {
+		return exportSource{}, errReadScope
+	}
+	version, err := c.exportVersion(*q)
+	if err != nil {
+		return exportSource{}, err
+	}
+	if !c.local && version != q.Version {
+		return exportSource{}, errReadRevision
+	}
+	q.Source, q.Version = workingSet, version
+	// A working set may be only a window into a larger session. Never
+	// include whole-session markers, even when every visible row is selected.
+	if q.All {
+		return exportSource{rows: c.e.workingArchive(q.Session).Rows}, nil
+	}
+	rows := make([]Exchange, len(q.IDs))
+	c.e.mu.Lock()
+	defer c.e.mu.Unlock()
+	for i, id := range q.IDs {
+		x, ok := c.e.rows[id]
+		if !ok || x.Session != q.Session {
+			if !c.local {
+				return exportSource{}, errReadScope
 			}
-			selected[i] = a.Rows[pos]
-			delete(positions, id)
+			return exportSource{}, errReadMissing
 		}
-		// Legacy complete-session copies can pass every ID and still
-		// expect archive order and marks. Explicit selection plans always
-		// set OmitMoments, even when all visible IDs happen to be selected.
-		if options.OmitMoments || len(selected) < len(a.Rows) {
-			a.Rows, a.Moments = selected, nil
+		rows[i] = x
+	}
+	return exportSource{rows: rows}, nil
+}
+
+func (r *closedRecording) exportSelection(q exportRequest) (exportSource, error) {
+	if q.Version != "" && r.version != q.Version {
+		return exportSource{}, errReadRevision
+	}
+	if len(r.index.order) == 0 {
+		return exportSource{}, errReadMissing
+	}
+	s := exportSource{history: r, offsets: r.index.order}
+	if !q.All {
+		s.offsets = make([]int64, len(q.IDs))
+		for i, id := range q.IDs {
+			pos, err := r.index.locate(id)
+			if err != nil {
+				return exportSource{}, errReadMissing
+			}
+			s.offsets[i] = pos
 		}
+	} else if r.index.partial {
+		return exportSource{}, errors.New("记录文件不完整，请从列表选择可读取的记录导出")
 	}
-	if options.OmitMoments {
-		a.Moments = nil
+	if q.Format == "json" && (q.All || q.currentList) && !r.index.partial && len(s.offsets) == len(r.index.order) {
+		if r.meta.ID == "" {
+			return exportSource{}, errRecording
+		}
+		s.marks = r.meta.Moments
 	}
-	return a, nil
+	return s, nil
 }

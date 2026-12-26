@@ -44,7 +44,7 @@ func TestSchemaChangesRequireReviewAndExactRevision(t *testing.T) {
 		t.Fatal(r)
 	}
 	d.post(web, "schema_remove", schemaTarget{schemaRequest{uid(), r.Revision}, &current.Active}, 200, nil)
-	fresh, err := d.e.schemas.command(command{Action: "select", ID: current.Active, Path: root, ExpectedRevision: r.Revision})
+	fresh, err := d.e.schemas.applyFixture(command{Action: "select", ID: current.Active, Path: root, ExpectedRevision: r.Revision})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,15 +61,15 @@ func TestSchemaChangesRequireReviewAndExactRevision(t *testing.T) {
 
 func TestSchemaLocalFileSwapAndRemotePhaseIsolation(t *testing.T) {
 	e := newEngine()
-	preview := command{Op: "schemaPreview", Action: "import", Files: []schemaFile{netlabSchema(t)}, Path: t.TempDir()}
-	r, err := e.schemas.command(preview)
+	preview := command{Action: "import", Files: []schemaFile{netlabSchema(t)}, Path: t.TempDir()}
+	r, err := e.schemas.change(preview, true, nil)
 	if err != nil || r.FileDigest == "" || r.Active == "" || e.schemas.active.Load() != nil {
 		t.Fatal(r, err)
 	}
 	commit := preview
-	commit.Op, commit.Token, commit.ExpectedRevision = "protoSchema", r.FileDigest, r.BaseRevision
+	commit.Token, commit.ExpectedRevision = r.FileDigest, r.BaseRevision
 	commit.Files = []schemaFile{{"other.proto", []byte(`syntax="proto3";message Another{string text=1;}`)}}
-	if _, err := e.schemas.command(commit); err != errReadRevision || e.schemas.active.Load() != nil {
+	if _, err := e.schemas.change(commit, false, nil); err != errReadRevision || e.schemas.active.Load() != nil {
 		t.Fatal(err)
 	}
 }
@@ -86,7 +86,7 @@ func TestDeleteSessionAcrossPeersAndLocalPreview(t *testing.T) {
 	if r.Preview.History != 6 || r.Preview.Working != 6 {
 		t.Fatal(r)
 	}
-	preview, err := d.e.deleteSession(d.root, session, "", false, nil)
+	preview, err := d.e.deleteSession(d.root, session, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestDeleteSessionAcrossPeersAndLocalPreview(t *testing.T) {
 	if r = d.runTask(web); r.Error != "revision_conflict" {
 		t.Fatal(r)
 	}
-	if _, err = d.e.deleteSession(d.root, session, preview.Revision, true, nil); err != errReadRevision {
+	if _, err = d.e.deleteSession(d.root, session, &preview.Revision, nil); err != errReadRevision {
 		t.Fatal(err)
 	}
 	q.ID = uid()
@@ -214,7 +214,7 @@ func TestPhoneSchemaAndDeleteRecheckTargetsAndReplayOnlyReceipts(t *testing.T) {
 	root := t.TempDir()
 	list := func() schemaList {
 		t.Helper()
-		catalog, err := e.schemas.command(command{Op: "schemaPreview", Path: root, Action: "list"})
+		catalog, err := e.schemas.change(command{Path: root, Action: "list"}, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -291,6 +291,7 @@ func TestPhoneSchemaAndDeleteRecheckTargetsAndReplayOnlyReceipts(t *testing.T) {
 	if err := e.waitChanges(session); err != nil {
 		t.Fatal(err)
 	}
+	before := len(e.mutationLog)
 	if _, err := e.execute(del, nil); err != errReadRevision {
 		t.Fatal("stale target", err)
 	}
@@ -303,7 +304,7 @@ func TestPhoneSchemaAndDeleteRecheckTargetsAndReplayOnlyReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit(del)
-	if _, err := os.Stat(dir); err != nil || len(e.mutationLog) != 6 {
+	if _, err := os.Stat(dir); err != nil || len(e.mutationLog) != before+2 {
 		t.Fatal(err, e.mutationLog)
 	}
 }
@@ -316,7 +317,7 @@ func TestDeleteReviewDetectsInPlaceBodyReplacement(t *testing.T) {
 	if err := os.WriteFile(body, []byte("before"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	first, err := e.deleteSession(root, session, "", false, nil)
+	first, err := e.deleteSession(root, session, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +331,7 @@ func TestDeleteReviewDetectsInPlaceBodyReplacement(t *testing.T) {
 	if err := os.Chtimes(body, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.deleteSession(root, session, first.Revision, true, nil); err != errReadRevision {
+	if _, err := e.deleteSession(root, session, &first.Revision, nil); err != errReadRevision {
 		t.Fatal("deleted a changed body", err)
 	}
 }

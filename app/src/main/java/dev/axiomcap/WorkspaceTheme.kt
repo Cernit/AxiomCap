@@ -69,7 +69,6 @@ internal class WorkspaceColors(val dark: Boolean) {
 private val lightPalette = WorkspaceColors(false)
 private val darkPalette = WorkspaceColors(true)
 internal val LocalPalette = staticCompositionLocalOf { lightPalette }
-internal val theme get() = lightPalette.scheme
 
 @Composable
 internal fun WorkspaceTheme(appearance: Appearance, content: @Composable (Boolean) -> Unit) {

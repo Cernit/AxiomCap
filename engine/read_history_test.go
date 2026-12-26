@@ -254,7 +254,7 @@ func TestReadActiveClosingAndStopped(t *testing.T) {
 	x := e.record(flow{}, id)
 	x.Code, x.State = 503, "已完成"
 	e.put(x)
-	if _, err := e.execute(command{Op: "pauseCapture", Session: id}, nil); err != nil {
+	if _, err := e.localControl("capture_pause", id, ""); err != nil {
 		t.Fatal(err)
 	}
 	status, err := c.captureStatus()
@@ -491,7 +491,7 @@ func TestReadLegacyPageCachePreservesOrderAndRefreshesEdits(t *testing.T) {
 			t.Fatal("alternating searches lost order or evicted one another")
 		}
 	}
-	if _, err := e.execute(command{Op: "annotate", Session: id, ID: first[0].ID, Highlight: "blue"}, nil); err != nil {
+	if err := e.annotate(id, first[0].ID, "blue", ""); err != nil {
 		t.Fatal(err)
 	}
 	got := get("items", 0)

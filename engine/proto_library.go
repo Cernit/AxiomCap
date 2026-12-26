@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -88,10 +87,6 @@ func saveSchemas(name string, index schemaIndex, peer *remotePeer) error {
 	return os.Rename(f.Name(), name)
 }
 
-func (l *protoLibrary) command(cmd command) (schemaList, error) {
-	return l.change(cmd, nil)
-}
-
 func (index schemaIndex) revision() string {
 	groups := make([]string, 0, len(index.Groups))
 	for _, g := range index.Groups {
@@ -102,7 +97,7 @@ func (index schemaIndex) revision() string {
 
 // Validate previews with the same compiler and budget as a real change.
 // Never publish or persist the tentative active types.
-func (l *protoLibrary) change(cmd command, peer *remotePeer) (schemaList, error) {
+func (l *protoLibrary) change(cmd command, preview bool, peer *remotePeer) (schemaList, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out schemaList
@@ -112,10 +107,10 @@ func (l *protoLibrary) change(cmd command, peer *remotePeer) (schemaList, error)
 		return out, err
 	}
 	base := index.revision()
-	if cmd.ExpectedRevision != "" && cmd.ExpectedRevision != base {
+	committing := !preview && cmd.Action != "list"
+	if (committing || cmd.ExpectedRevision != "") && cmd.ExpectedRevision != base {
 		return out, errReadRevision
 	}
-	preview := cmd.Op == "schemaPreview"
 	var active *protoSchema
 	switch cmd.Action {
 	case "list":
@@ -130,14 +125,14 @@ func (l *protoLibrary) change(cmd command, peer *remotePeer) (schemaList, error)
 		}
 	case "import":
 		out.FileDigest = readDigest(cmd.Files)
-		if cmd.Token != "" && cmd.Token != out.FileDigest {
+		if !preview && cmd.Token != out.FileDigest {
 			return out, errReadRevision
 		}
 		data, s, err := importSchema(cmd.Files)
 		if err != nil {
 			return out, err
 		}
-		id := fmt.Sprintf("%x", sha256.Sum256(data))
+		id := fileDigest(data)
 		n := len(data)
 		exists := false
 		for _, group := range index.Groups {
@@ -188,7 +183,7 @@ func (l *protoLibrary) change(cmd command, peer *remotePeer) (schemaList, error)
 		out.BaseRevision = base
 		return out, nil
 	}
-	if cmd.Action != "list" {
+	if committing {
 		if peer != nil && peer.revoked() {
 			return out, errUnauthorized
 		}

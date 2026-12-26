@@ -10,7 +10,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
-import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -28,7 +27,7 @@ import org.junit.runner.RunWith
 class AnalysisTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
     private val app get() = ui.activity.application as CapApp
-    private val session = UUID.randomUUID().toString().replace("-", "").take(24)
+    private val session = fixtureId()
     private fun rowId(index: Int) = index.toString(16).padStart(6, '0') + session.takeLast(18)
     private val now = System.currentTimeMillis()
 
@@ -80,13 +79,7 @@ class AnalysisTest {
             row(2, pathB, """{"items":["oak","pine"]}""", 503),
             row(3, pathC, """{"items":["rice"]}""", port = 8443),
         ) + additional
-        val file = File.createTempFile("review", ".json", ui.activity.cacheDir)
-        try {
-            file.writeText(json("Version" to 1, "Rows" to JSONArray(rows)).toString())
-            Bridge.invoke("open", "Path" to file.path, "Out" to if (persist) app.recordings.root else null)
-        } finally {
-            file.delete()
-        }
+        app.openFixture(json("Version" to 1, "Rows" to JSONArray(rows)), persist)
         sync {
             app.refresh()
             app.filterSession = session

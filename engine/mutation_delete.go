@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -30,14 +31,14 @@ func (p *remotePeer) requestDelete(ctx context.Context, q deleteRequest) (mutati
 	}
 	r := mutationResult{ID: q.ID, Session: q.Session, Action: "session_delete"}
 	return p.propose(ctx, r, q, func() (mutationPlan, error) {
-		d, err := c.e.deleteSession(c.root, q.Session, "", false, p)
+		d, err := c.e.deleteSession(c.root, q.Session, nil, p)
 		if err != nil {
 			return mutationPlan{}, err
 		}
 		return mutationPlan{
 			preview: mutationPreview{Working: d.Working, History: d.History},
 			commit: func() (mutationOutcome, error) {
-				_, err := c.e.deleteSession(c.root, q.Session, d.Revision, true, p)
+				_, err := c.e.deleteSession(c.root, q.Session, &d.Revision, p)
 				return mutationOutcome{}, err
 			},
 		}, nil
@@ -75,16 +76,12 @@ func (s recordStore) deletionFiles() ([]byte, bool, error) {
 
 // Serialize with publishing imports and reopening an archive. Compare both
 // the append-only disk generation and the exact set of in-memory revisions.
-// A blind legacy JNI cleanup still drains previous writes. A reviewed operation
-// must instead stop and request a new preview when the set changes.
-func (e *Engine) deleteSession(root, id, expected string, commit bool, p *remotePeer) (deletion, error) {
+// A nil expected revision only previews. Every deletion requires a match.
+func (e *Engine) deleteSession(root, id string, expected *string, p *remotePeer) (deletion, error) {
 	var d deletion
 	s, err := openStore(root, id)
 	if err != nil || !filepath.IsAbs(root) {
 		return d, errReadInvalid
-	}
-	if commit && expected == "" {
-		_ = e.waitChanges(id)
 	}
 	e.history.publish.Lock()
 	defer e.history.publish.Unlock()
@@ -134,7 +131,7 @@ func (e *Engine) deleteSession(root, id, expected string, commit bool, p *remote
 		if x.Session != id {
 			continue
 		}
-		if x.Ticket != "" || x.State == "发送中" || x.State == "等待上游" {
+		if x.busy() {
 			e.mu.Unlock()
 			return d, errReadBusy
 		}
@@ -144,16 +141,16 @@ func (e *Engine) deleteSession(root, id, expected string, commit bool, p *remote
 		}{key, x.changedAt})
 	}
 	d.Working = len(rows)
-	if !exists && len(rows) == 0 && (!commit || expected != "") {
+	if !exists && len(rows) == 0 {
 		e.mu.Unlock()
 		return d, errReadMissing
 	}
 	d.Revision = readDigest(e.reads.instance, id, rows, e.moments[id], disk)
-	if !commit {
+	if expected == nil {
 		e.mu.Unlock()
 		return d, nil
 	}
-	if expected != "" && d.Revision != expected {
+	if d.Revision != *expected {
 		e.mu.Unlock()
 		return d, errReadRevision
 	}
@@ -183,7 +180,7 @@ type deleteReview struct {
 func (e *Engine) localDelete(cmd command) (any, error) {
 	args := readDigest(cmd.Path, cmd.Session)
 	if cmd.Op == "sessionDeletePreview" {
-		d, err := e.deleteSession(cmd.Path, cmd.Session, "", false, nil)
+		d, err := e.deleteSession(cmd.Path, cmd.Session, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -193,7 +190,42 @@ func (e *Engine) localDelete(cmd command) (any, error) {
 		return deleteReview{review, d}, err
 	}
 	return e.commitLocal(cmd.Token, "session_delete", args, func(expected string, _ mutationResult) (mutationOutcome, error) {
-		_, err := e.deleteSession(cmd.Path, cmd.Session, expected, true, nil)
+		_, err := e.deleteSession(cmd.Path, cmd.Session, &expected, nil)
 		return mutationOutcome{}, err
 	})
+}
+
+func (x Exchange) busy() bool {
+	return x.Ticket != "" || x.State == "发送中" || x.State == "等待上游"
+}
+
+func (e *Engine) removeRowsLocked(session string) error {
+	for _, id := range e.order {
+		x := e.rows[id]
+		if x.Session != session {
+			continue
+		}
+		if x.busy() {
+			return errors.New("请先处理等待中的请求")
+		}
+	}
+	keep := make([]string, 0, len(e.order))
+	for _, id := range e.order {
+		if x := e.rows[id]; x.Session == session {
+			// Removing the in-memory session must not discard an in-flight
+			// check that the independent recording is still draining.
+			if x.Scan == "pending" {
+				e.detachLocked(x)
+			}
+			e.used -= x.weight()
+			delete(e.rows, id)
+			e.plugins.dropTags(id)
+		} else {
+			keep = append(keep, id)
+		}
+	}
+	e.order = keep
+	e.pruneMomentsLocked(session)
+	e.rev++
+	return nil
 }

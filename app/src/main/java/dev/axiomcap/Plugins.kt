@@ -163,7 +163,7 @@ internal class PluginManager(private val app: CapApp) {
         if (version != tagIndex.version) {
             tagIndex.cancel()
             tagIndex = PluginTagIndex(app, actions.filter { it.kind == "annotations" }, version)
-            app.invalidateTagSearches()
+            app.recordLists.invalidateTagSearches()
         }
     }
 

@@ -90,7 +90,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
         else submit("guard_stop")
     }
 
-    fun mark(label: String, session: String = app.session) =
+    fun mark(label: String = "", session: String = app.session) =
         submit("capture_mark", session, label = label)?.optJSONObject("moment")?.asMoment()
 
     fun togglePause() =

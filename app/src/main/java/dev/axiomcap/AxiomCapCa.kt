@@ -45,16 +45,6 @@ internal data class CertificateStatus(val ca: AxiomCapCa?, val location: CaLocat
         return installed && now >= cert.notBefore.time && now < cert.notAfter.time
     }
 
-    val summary: String
-        get() =
-            when {
-                location == CaLocation.UNKNOWN -> "无法检测"
-                location == CaLocation.DIFFERENT -> "证书不匹配"
-                !installed -> "未安装"
-                !usable() -> "证书无效"
-                else -> "已安装"
-            }
-
     companion object {
         fun read(): CertificateStatus =
             try {

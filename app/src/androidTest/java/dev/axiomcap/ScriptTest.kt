@@ -1,6 +1,5 @@
 package dev.axiomcap
 
-import android.util.Base64
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -159,14 +158,14 @@ class ScriptTest {
         val data = "POST /items?page=1 HTTP/1.1\r\nHost: shop.example.test\r\n" +
             "Cookie: private-cookie\r\nX-Tag: one\r\nX-Tag: two\r\nX-Keep: private-other\r\n" +
             "Content-Length: 8\r\n\r\noriginalHTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nold"
-        val ref = Bridge.invoke("import", "Action" to "http", "Data" to Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP))
-        session = ref.str("Session")
-        val before = Bridge.invoke("detail", "ID" to ref.str("ID"))
+        val ref = importFixture(app.recordings.root, "http", data.toByteArray().pluginData())
+        session = ref.str("sessionId")
+        val before = Bridge.invoke("detail", "ID" to ref.str("recordId"))
         runBlocking {
             withContext(Dispatchers.Main) {
                 app.refresh()
                 app.filterSession = session
-                app.selected = ref.str("ID")
+                app.selected = ref.str("recordId")
             }
         }
         waitFor("请求详情")
@@ -206,7 +205,7 @@ class ScriptTest {
             assertNull(saved.plugin!!.request.body)
             for (secret in listOf("original", "private-cookie", "private-other", "page=1"))
                 assertFalse(saved.toLocalJson().toString().contains(secret))
-            assertEquals(before.toString(), Bridge.invoke("detail", "ID" to ref.str("ID")).toString())
+            assertEquals(before.toString(), Bridge.invoke("detail", "ID" to ref.str("recordId")).toString())
         }
     }
 
@@ -269,13 +268,13 @@ class ScriptTest {
     fun ruleRequestUsesRecordScopeAndRejectsProtectedHeaders() {
         val data = "GET /items?page=1&flag HTTP/1.1\r\nHost: shop.example.test\r\nCookie: private\r\n\r\n" +
             "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nold"
-        val ref = Bridge.invoke("import", "Action" to "http", "Data" to Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP))
-        session = ref.str("Session")
+        val ref = importFixture(app.recordings.root, "http", data.toByteArray().pluginData())
+        session = ref.str("sessionId")
         runBlocking {
             withContext(Dispatchers.Main) {
                 app.refresh()
                 app.filterSession = session
-                app.selected = ref.str("ID")
+                app.selected = ref.str("recordId")
             }
         }
         waitFor("请求详情")
@@ -452,9 +451,9 @@ class ScriptTest {
             val data = "GET /items?page=1 HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n" +
                 "Authorization: private-token\r\nCookie: private-cookie\r\n\r\n" +
                 "HTTP/1.1 200 OK\r\nSet-Cookie: private-set\r\nContent-Length: 3\r\n\r\nold"
-            val ref = Bridge.invoke("import", "Action" to "http", "Data" to Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP))
-            session = ref.str("Session")
-            val id = ref.str("ID")
+            val ref = importFixture(app.recordings.root, "http", data.toByteArray().pluginData())
+            session = ref.str("sessionId")
+            val id = ref.str("recordId")
             val before = Bridge.invoke("detail", "ID" to id)
             runBlocking {
                 withContext(Dispatchers.Main) {

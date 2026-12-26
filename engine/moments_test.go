@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -23,7 +22,7 @@ func TestCaptureMomentsArchiveAndRange(t *testing.T) {
 		t.Fatal(mark, err)
 	}
 	for i := -1; i <= 1; i++ {
-		x := e.record(flow{Host: "api.example"}, id)
+		x := e.record(flow{Host: "api.example", Protocol: "HTTPS/1.1"}, id)
 		x.At = mark.At + int64(i)
 		x.Method, x.State = "GET", "已完成"
 		x.Request = &Message{Method: "GET", URL: "https://api.example/test"}
@@ -48,14 +47,10 @@ func TestCaptureMomentsArchiveAndRange(t *testing.T) {
 	if len(marks) != 2 || marks[0] != mark || page["Matches"] != 1 || page["Rows"].([]diskIndex)[0].At != mark.At {
 		t.Fatal(page)
 	}
-	file := filepath.Join(t.TempDir(), "session.json")
-	if _, err := e.execute(command{Op: "archive", Session: id, Out: file}, nil); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := e.execute(command{Op: "delete", Session: id}, nil); err != nil || len(e.moments) != 0 {
 		t.Fatal(err, len(e.moments))
 	}
-	if _, err := e.execute(command{Op: "open", Path: file}, nil); err != nil || len(e.moments[id]) != 2 {
+	if _, err := e.execute(command{Op: "recordOpen", Session: id, Path: o.Dir}, nil); err != nil || len(e.moments[id]) != 2 {
 		t.Fatal(err, e.moments)
 	}
 	data, err := e.execute(command{Op: "archive", Session: id}, nil)
@@ -65,12 +60,10 @@ func TestCaptureMomentsArchiveAndRange(t *testing.T) {
 		t.Fatal(err, string(b))
 	}
 	// Old formats remain readable without changing the version.
-	if err := writeArchiveFile(file, a.Rows); err != nil {
-		t.Fatal(err)
-	}
+	a.Moments = nil
 	fresh := newEngine()
-	if _, err := fresh.execute(command{Op: "open", Path: file}, nil); err != nil || len(fresh.rows) != 3 || len(fresh.moments) != 0 {
-		t.Fatal(err)
+	if r := importSession(t, fresh, encodeSession(t, a)); r.Count != 3 || len(fresh.moments) != 0 {
+		t.Fatal(r)
 	}
 }
 

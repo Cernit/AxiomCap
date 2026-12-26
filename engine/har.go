@@ -15,11 +15,6 @@ const (
 	harLimit  = 16 << 20
 )
 
-type harReport struct {
-	importReport
-	Skipped, OmittedBodies int
-}
-
 type harField struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`

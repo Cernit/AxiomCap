@@ -151,10 +151,6 @@ func validServerName(host string) bool {
 	return true
 }
 
-func (ca *axiomCapCA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	return ca.certificateForFlow(context.Background(), "", hello, false)
-}
-
 func (ca *axiomCapCA) certificateForFlow(ctx context.Context, destAddr string, hello *tls.ClientHelloInfo, allowQUIC bool) (*tls.Certificate, error) {
 	host := domain(hello.ServerName)
 	if !validServerName(host) {

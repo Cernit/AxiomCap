@@ -104,7 +104,7 @@ class RemoteReadTest {
         } finally {
             pc.revoke()
             Bridge.invoke("remoteStop")
-            Bridge.invoke("recordDelete", "Path" to root, "Session" to id)
+            deleteFixture(root, id)
             runBlocking(Dispatchers.Main) {
                 app.remote.refresh()
                 app.refresh()
@@ -178,7 +178,7 @@ class RemoteReadTest {
         } finally {
             pc.revoke()
             Bridge.invoke("remoteStop")
-            Bridge.invoke("recordDelete", "Path" to root, "Session" to id)
+            deleteFixture(root, id)
             runBlocking(Dispatchers.Main) {
                 app.remote.refresh()
                 app.refresh()
@@ -210,7 +210,7 @@ class RemoteReadTest {
                 val initial = app.remote.state.port
                 ui.runOnIdle {
                     app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
-                    app.start("debug")
+                    app.capture.start("debug")
                 }
                 ui.waitUntil(10000) { app.debug && !app.busy && app.viewedRows.any { it.optInt("Code") == 200 } }
                 id = app.session
@@ -253,7 +253,7 @@ class RemoteReadTest {
                     app.configure(original)
                     app.session = previous
                 }
-                if (id.isNotEmpty()) Bridge.invoke("recordDelete", "Path" to root, "Session" to id)
+                if (id.isNotEmpty()) deleteFixture(root, id)
                 runBlocking(Dispatchers.Main) { app.refresh() }
             }
         }
@@ -270,7 +270,7 @@ class RemoteReadTest {
                 ObserverFixture.publish(server, disconnected)
                 ui.runOnIdle {
                     app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
-                    app.start("debug")
+                    app.capture.start("debug")
                 }
                 ui.waitUntil(8000) { app.debug && !app.busy }
                 session = app.session

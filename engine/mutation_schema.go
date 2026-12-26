@@ -34,7 +34,7 @@ func (p *remotePeer) listSchemas() (schemaCatalog, error) {
 	if !filepath.IsAbs(p.schemaRoot) {
 		return schemaCatalog{}, errNeedsDevice
 	}
-	list, err := p.reader.e.schemas.command(command{Op: "schemaPreview", Action: "list", Path: p.schemaRoot})
+	list, err := p.reader.e.schemas.change(command{Action: "list", Path: p.schemaRoot}, true, p)
 	if err != nil {
 		return schemaCatalog{}, errStorage
 	}
@@ -70,11 +70,8 @@ func (p *remotePeer) requestSchema(ctx context.Context, action string, q schemaR
 		}
 		var expires int64
 		change := func(commit bool, digest string) (schemaList, error) {
-			cmd := command{Op: "schemaPreview", Action: strings.TrimPrefix(action, "schema_"), Path: p.schemaRoot,
+			cmd := command{Token: digest, Action: strings.TrimPrefix(action, "schema_"), Path: p.schemaRoot,
 				ExpectedRevision: q.Expected, ID: group}
-			if commit {
-				cmd.Op, cmd.Token = "protoSchema", digest
-			}
 			seen := map[string]bool{}
 			total := 0
 			for _, id := range ids {
@@ -95,7 +92,7 @@ func (p *remotePeer) requestSchema(ctx context.Context, action string, q schemaR
 				}
 				cmd.Files = append(cmd.Files, f)
 			}
-			list, err := p.reader.e.schemas.change(cmd, p)
+			list, err := p.reader.e.schemas.change(cmd, !commit, p)
 			switch err {
 			case nil, errReadRevision, errUnauthorized, errStorage:
 				return list, err
@@ -148,8 +145,7 @@ func (e *Engine) localSchema(cmd command) (any, error) {
 	action := "schema_" + cmd.Action
 	digest := readDigest(cmd.Path, cmd.ID, cmd.ExpectedRevision, cmd.Files)
 	if cmd.Op == "schemaChangePreview" {
-		cmd.Op, cmd.Token = "schemaPreview", ""
-		list, err := e.schemas.command(cmd)
+		list, err := e.schemas.change(cmd, true, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -157,8 +153,8 @@ func (e *Engine) localSchema(cmd command) (any, error) {
 		return localSchemaReview{review, list}, err
 	}
 	return e.commitLocal(cmd.Token, action, digest, func(check string, _ mutationResult) (mutationOutcome, error) {
-		cmd.Op, cmd.Token = "protoSchema", check
-		list, err := e.schemas.command(cmd)
+		cmd.Token = check
+		list, err := e.schemas.change(cmd, false, nil)
 		return mutationOutcome{Revision: list.Revision}, err
 	})
 }

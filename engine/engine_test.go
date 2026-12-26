@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -279,11 +277,10 @@ func TestOfflineObservation(t *testing.T) {
 		{"partial plaintext", false, 0},
 		{"GET /feed HTTP/1.1\r\nHost: api.test\r\n\r\nunrelated", false, 0},
 	} {
-		out, err := e.importHTTP([]byte(test.data), "https")
+		x, err := e.parseHTTP([]byte(test.data), "https")
 		if err != nil {
 			t.Fatal(err)
 		}
-		x, _ := e.lookup(out.(map[string]string)["ID"])
 		if x.CanReplay != test.replay || x.Code != test.code || x.Ticket != "" || x.App != "" || x.Session == e.session {
 			t.Fatalf("%+v", x)
 		}
@@ -508,161 +505,8 @@ func TestGuardLogDoesNotEvictCaptures(t *testing.T) {
 	}
 }
 
-func TestArchiveMergeRowLimitByteLimitAndMeta(t *testing.T) {
-	dir := t.TempDir()
-	e := newEngine()
-	e.switchMode(Config{Mode: "debug", Backend: "vpn"})
-	sess := e.session
-	base := time.Now().UnixMilli()
-
-	// 1. Fill to rowLimit (500) and archive to disk.
-	var firstIDs []string
-	for i := 0; i < rowLimit; i++ {
-		x := e.record(flow{App: "dev.netlab", IP: "10.0.2.2", Host: "api.example.test", Source: "本地 VPN", Protocol: "HTTP/1.1"}, sess)
-		x.At = base + int64(i)
-		x.State = "已完成"
-		x.Code = 200
-		x.Method = "GET"
-		x.Path = fmt.Sprintf("/items?page=%d", i)
-		e.put(x)
-		firstIDs = append(firstIDs, x.ID)
-	}
-	archivePath := filepath.Join(dir, "session.json")
-	out, err := e.execute(command{Op: "archive", Session: sess, Out: archivePath}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta := out.(archiveMeta)
-	if meta.Count != rowLimit || meta.StartAt != base || meta.App != "dev.netlab" || len(meta.Hosts) != 1 || meta.Hosts[0] != "api.example.test" || len(meta.IPs) != 1 || meta.IPs[0] != "10.0.2.2" {
-		t.Fatalf("unexpected meta: %+v", meta)
-	}
-
-	// Add a replay that evicts firstIDs[0] from memory.
-	replay := e.record(flow{App: "AxiomCap", IP: "10.0.2.2", Host: "api.test", Source: "独立重放", Protocol: "HTTP/1.1"}, sess)
-	replay.At = base + int64(rowLimit)
-	replay.Parent = firstIDs[len(firstIDs)-1]
-	replay.State = "已完成"
-	replay.Code = 200
-	e.put(replay)
-	if _, ok := e.lookup(firstIDs[0]); ok {
-		t.Fatal("expected oldest row to be evicted from memory")
-	}
-
-	updatedPath := filepath.Join(dir, "session_updated.json")
-	out2, err := e.execute(command{Op: "archive", Session: sess, Path: archivePath, Out: updatedPath}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta2 := out2.(archiveMeta)
-	if meta2.Count != rowLimit+1 || meta2.StartAt != base || meta2.Replays != 1 {
-		t.Fatalf("unexpected merged meta: %+v", meta2)
-	}
-	data, err := os.ReadFile(updatedPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var saved struct{ Rows []Exchange }
-	if err := json.Unmarshal(data, &saved); err != nil {
-		t.Fatal(err)
-	}
-	gotIDs := map[string]bool{}
-	for _, x := range saved.Rows {
-		gotIDs[x.ID] = true
-	}
-	for _, id := range firstIDs {
-		if !gotIDs[id] {
-			t.Fatalf("lost original ID %s after rowLimit merge", id)
-		}
-	}
-	if !gotIDs[replay.ID] {
-		t.Fatal("missing replay ID after rowLimit merge")
-	}
-
-	// Verify meta op matches on cold read.
-	coldMeta, err := e.execute(command{Op: "meta", Path: updatedPath}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cm := coldMeta.(archiveMeta)
-	if cm.Count != rowLimit+1 || cm.Replays != 1 || cm.App != "dev.netlab" {
-		t.Fatalf("cold meta mismatch: %+v", cm)
-	}
-
-	// 2. Test 16 MiB byteLimit eviction + merge archive.
-	e2 := newEngine()
-	e2.switchMode(Config{Mode: "debug", Backend: "vpn"})
-	sess2 := e2.session
-	chunk := bytes.Repeat([]byte("x"), bodyLimit)
-	var bigIDs []string
-	// Each row weighs ~128 KiB (req+resp), so 128 rows = ~16 MiB (well below rowLimit 500).
-	for i := 0; i < 128; i++ {
-		x := e2.record(flow{App: "dev.netlab", IP: "10.0.2.2", Host: "10.0.2.2", Source: "本地 VPN", Protocol: "HTTP/1.1"}, sess2)
-		x.At = base + int64(i)
-		x.State = "已完成"
-		x.Code = 200
-		x.Request = &Message{Method: "POST", URL: "http://10.0.2.2:8888/upload", Body: chunk, Size: bodyLimit}
-		x.Response = &Message{Code: 200, Body: chunk, Size: bodyLimit}
-		e2.put(x)
-		bigIDs = append(bigIDs, x.ID)
-	}
-	// Record what actually fit before first save.
-	bigPath := filepath.Join(dir, "big.json")
-	if _, err := e2.execute(command{Op: "archive", Session: sess2, Out: bigPath}, nil); err != nil {
-		t.Fatal(err)
-	}
-	rawBig, _ := os.ReadFile(bigPath)
-	var beforeBig struct{ Rows []Exchange }
-	_ = json.Unmarshal(rawBig, &beforeBig)
-	if len(beforeBig.Rows) >= rowLimit || len(beforeBig.Rows) < 100 {
-		t.Fatalf("expected byteLimit-bounded count < rowLimit, got %d", len(beforeBig.Rows))
-	}
-	// Add 2 more heavy replay rows to force byteLimit eviction (not rowLimit!).
-	var newBigIDs []string
-	for i := 0; i < 2; i++ {
-		rx := e2.record(flow{App: "AxiomCap", IP: "10.0.2.2", Host: "10.0.2.2", Source: "独立重放", Protocol: "HTTP/1.1"}, sess2)
-		rx.At = base + 1000 + int64(i)
-		rx.Parent = beforeBig.Rows[len(beforeBig.Rows)-1].ID
-		rx.State = "已完成"
-		rx.Code = 200
-		rx.Request = &Message{Method: "POST", URL: "http://10.0.2.2:8888/upload", Body: chunk, Size: bodyLimit}
-		rx.Response = &Message{Code: 200, Body: chunk, Size: bodyLimit}
-		e2.put(rx)
-		newBigIDs = append(newBigIDs, rx.ID)
-	}
-	if _, ok := e2.lookup(beforeBig.Rows[0].ID); ok {
-		t.Fatal("expected byteLimit to evict oldest big row from memory")
-	}
-	bigUpdated := filepath.Join(dir, "big_updated.json")
-	if _, err := e2.execute(command{Op: "archive", Session: sess2, Path: bigPath, Out: bigUpdated}, nil); err != nil {
-		t.Fatal(err)
-	}
-	rawBigAfter, _ := os.ReadFile(bigUpdated)
-	var afterBig struct{ Rows []Exchange }
-	_ = json.Unmarshal(rawBigAfter, &afterBig)
-	if len(afterBig.Rows) != len(beforeBig.Rows)+2 {
-		t.Fatalf("expected %d rows after byteLimit merge, got %d", len(beforeBig.Rows)+2, len(afterBig.Rows))
-	}
-	afterSet := map[string]bool{}
-	for _, x := range afterBig.Rows {
-		afterSet[x.ID] = true
-	}
-	for _, x := range beforeBig.Rows {
-		if !afterSet[x.ID] {
-			t.Fatalf("lost big row %s after 16 MiB merge", x.ID)
-		}
-	}
-	for _, id := range newBigIDs {
-		if !afterSet[id] {
-			t.Fatalf("missing new replay %s after 16 MiB merge", id)
-		}
-	}
-
-	// 3. Corrupt existing archive must fail cleanly without overwriting.
-	corrupt := filepath.Join(dir, "corrupt.json")
-	_ = os.WriteFile(corrupt, []byte("{broken"), 0o600)
-	if _, err := e2.execute(command{Op: "archive", Session: sess2, Path: corrupt, Out: filepath.Join(dir, "nope.json")}, nil); err == nil {
-		t.Fatal("expected error when existing archive is corrupt")
-	}
+func (e *Engine) snapshot(rev int64) any {
+	return e.snapshotFor(rev, false)
 }
 
 func TestBuiltInLabBackendRemoved(t *testing.T) {

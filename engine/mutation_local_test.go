@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"hash/crc32"
@@ -15,42 +16,58 @@ import (
 	"time"
 )
 
+func TestStreamingExportPropagatesWriteFailures(t *testing.T) {
+	e := newEngine()
+	session := importShop(t, e, "")
+	q := exportRequest{Session: session}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	read, broken := io.Pipe()
+	read.Close()
+	defer broken.Close()
+	for _, format := range []string{"json", "har"} {
+		q.Format = format
+		write := q.writeJSON
+		if format == "har" {
+			write = q.writeHAR
+		}
+		for _, tc := range []struct {
+			out  limitedExport
+			want error
+		}{
+			{limitedExport{t.Context(), 128, io.Discard}, errReadScope},
+			{limitedExport{cancelled, sessionFileLimit, io.Discard}, context.Canceled},
+			{limitedExport{t.Context(), sessionFileLimit, broken}, errStorage},
+		} {
+			source := exportSource{rows: e.workingArchive(session).Rows}
+			if err := write(&tc.out, source, &exportReport{}); err != tc.want {
+				t.Errorf("%s: expected %v, got %v", format, tc.want, err)
+			}
+		}
+	}
+}
+
 func TestExportPreservesExactSelectionInBothSources(t *testing.T) {
 	e := newEngine()
 	root := t.TempDir()
 	session := importShop(t, e, root)
 	ids := []string{e.order[4], e.order[1], e.order[0]}
-	for _, path := range []string{"", root} {
-		var got []string
-		opts := fileOptions{IDs: ids, OmitMoments: true}
-		if path == "" {
-			a, err := e.exportSource(command{Session: session}, opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, x := range a.Rows {
-				got = append(got, x.ID)
-			}
-		} else {
-			s, err := e.historyFile(command{Path: path, Session: session}, opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = s.walk(opts, func(x *Exchange) error {
-				got = append(got, x.ID)
-				return nil
-			})
-			s.f.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
+	for _, path := range []string{t.TempDir(), root} {
+		b, report := exportFixture(t, e, path, exportRequest{Session: session, Format: "json", IDs: ids})
+		var data sessionFile
+		if err := json.Unmarshal(b, &data); err != nil {
+			t.Fatal(err)
 		}
-		if !slices.Equal(got, ids) {
-			t.Errorf("path %q: selected order changed from %v to %v", path, ids, got)
+		var got []string
+		for _, x := range data.Rows {
+			got = append(got, x.ID)
+		}
+		if !slices.Equal(got, ids) || (path == root) != (report.Source == closedHistory) {
+			t.Errorf("%s: selected order changed from %v to %v", report.Source, ids, got)
 		}
 		for _, bad := range [][]string{{}, {ids[0], ids[0]}, {ids[0], uid()}} {
-			_, err := e.exportJSON(command{Op: "previewJSON", Path: path, Session: session, JSON: fileOptions{IDs: bad}})
-			if err == nil {
+			cmd := phoneExport(t, path, "selection", exportRequest{Session: session, Format: "json", IDs: bad})
+			if _, err := e.execute(cmd, nil); err == nil {
 				t.Errorf("accepted empty, repeated or missing selection %v", bad)
 			}
 		}
@@ -58,14 +75,46 @@ func TestExportPreservesExactSelectionInBothSources(t *testing.T) {
 	// A caller can select a visible window that looks complete after evictions.
 	// Explicit selections must not disclose whole-session markers.
 	e.moments[session] = []moment{{ID: uid(), Label: "private"}}
-	b, _ := makeSessionFile(t, e, command{Session: session, JSON: fileOptions{IDs: slices.Clone(e.order), IncludeComments: true, OmitMoments: true}})
+	b, _ := exportFixture(t, e, t.TempDir(), exportRequest{Session: session, Format: "json", IDs: slices.Clone(e.order), Comments: true})
 	var data sessionFile
 	if err := json.Unmarshal(b, &data); err != nil || len(data.Moments) > 0 {
 		t.Fatal("selected rows leaked session markers", err)
 	}
 }
 
-func phoneExport(t *testing.T, e *Engine, root, action string, q exportRequest) command {
+func TestExportSelectionSpanningSavedAndUnsavedRows(t *testing.T) {
+	e := newEngine()
+	session := importShop(t, e, "")
+	root := persistWorkingSession(t, e, session)
+	saved := e.order[1]
+	x := e.record(flow{Protocol: "DNS"}, session)
+	e.put(x)
+	q := exportRequest{Format: "json", Session: session, IDs: []string{x.ID, saved}}
+	b, report := exportFixture(t, e, root, q)
+	var data sessionFile
+	if err := json.Unmarshal(b, &data); err != nil || report.Source != workingSet || len(data.Rows) != 2 ||
+		data.Rows[0].ID != x.ID || data.Rows[1].ID != saved {
+		t.Fatal("local export must use the entire selection in order", report, err)
+	}
+
+	// A paired client explicitly chose the saved file. Do not widen its scope.
+	c := readClient{e: e, root: root, clientID: "viewer"}
+	r, err := c.openRecording(t.Context(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Source, q.Version = closedHistory, r.version
+	r.f.Close()
+	if _, _, err := c.renderExport(t.Context(), q, io.Discard); err != errReadScope {
+		t.Fatal("remote export included unsaved rows", err)
+	}
+	q.Version = "stale"
+	if _, _, err := c.renderExport(t.Context(), q, io.Discard); err != errReadRevision {
+		t.Fatal("accepted stale recording", err)
+	}
+}
+
+func phoneExport(t testing.TB, root, action string, q exportRequest) command {
 	t.Helper()
 	raw, err := json.Marshal(q)
 	if err != nil {
@@ -103,12 +152,47 @@ func writePhoneExport(t *testing.T, e *Engine, cmd command, target *os.File) (an
 	return e.execute(cmd, nil)
 }
 
+func exportFixture(t *testing.T, e *Engine, root string, q exportRequest) ([]byte, exportReview) {
+	t.Helper()
+	q.All = q.IDs == nil
+	cmd, report := reviewPhoneExport(t, e, phoneExport(t, root, "selection", q))
+	return writeReviewedExport(t, e, cmd, report), report
+}
+
+func writeReviewedExport(t *testing.T, e *Engine, cmd command, report exportReview) []byte {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "export")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := writePhoneExport(t, e, cmd, f); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(f.Name())
+	if err != nil || len(data) != report.Bytes || !json.Valid(data) {
+		t.Fatal("invalid export", err, len(data), report.Bytes)
+	}
+	return data
+}
+
+func assertStaleExport(t *testing.T, e *Engine, cmd command) {
+	t.Helper()
+	e.openExport = func(string) int {
+		t.Fatal("opened destination after a stale preview")
+		return -1
+	}
+	if _, err := e.execute(cmd, nil); err != errReadRevision {
+		t.Fatal("expected a stale export to be rejected", err)
+	}
+}
+
 func TestPhoneExportPickerBindsSelectionFormatAndGrant(t *testing.T) {
 	d := startRemoteTest(t)
 	peer := d.pair("web")
 	session := importShop(t, d.e, d.root)
 	q := exportRequest{Session: session, Format: "json", IDs: []string{d.e.order[4], d.e.order[1]}, Comments: true}
-	cmd, review := reviewPhoneExport(t, d.e, phoneExport(t, d.e, d.root, "selection", q))
+	cmd, review := reviewPhoneExport(t, d.e, phoneExport(t, d.root, "selection", q))
 	if review.Source != closedHistory || review.Count != 2 || review.Marks != 0 {
 		t.Fatal(review)
 	}
@@ -164,22 +248,14 @@ func TestPhoneExportOnlyIncludesMarkersForCompleteSavedLists(t *testing.T) {
 	slices.Reverse(q.IDs)
 	check := func(action, source string, marks int) {
 		t.Helper()
-		cmd, review := reviewPhoneExport(t, e, phoneExport(t, e, root, action, q))
+		cmd, review := reviewPhoneExport(t, e, phoneExport(t, root, action, q))
 		if review.Source != source || review.Marks != marks || !q.All && review.Count != len(q.IDs) {
 			t.Fatalf("%s: expected %d markers from %s, got %+v", action, marks, source, review)
 		}
 		// The picker counts available markers even when its switch is off.
 		// Verify the switch against the actual bytes sent to the provider.
-		out, err := os.CreateTemp(t.TempDir(), "export")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer out.Close()
-		if _, err := writePhoneExport(t, e, cmd, out); err != nil {
-			t.Fatal(err)
-		}
 		var saved sessionFile
-		if err := json.NewDecoder(io.NewSectionReader(out, 0, int64(review.Bytes))).Decode(&saved); err != nil {
+		if err := json.Unmarshal(writeReviewedExport(t, e, cmd, review), &saved); err != nil {
 			t.Fatal(err)
 		}
 		if !q.Comments {
@@ -212,7 +288,7 @@ func TestPhoneExportDuringCaptureAndStalePicker(t *testing.T) {
 	e, root := newEngine(), t.TempDir()
 	session := importShop(t, e, "")
 	q := exportRequest{Session: session, Format: "har", IDs: []string{e.order[0]}}
-	cmd, review := reviewPhoneExport(t, e, phoneExport(t, e, root, "selection", q))
+	cmd, review := reviewPhoneExport(t, e, phoneExport(t, root, "selection", q))
 	if review.Source != workingSet {
 		t.Fatal(review)
 	}
@@ -225,7 +301,7 @@ func TestPhoneExportDuringCaptureAndStalePicker(t *testing.T) {
 	if _, err := writePhoneExport(t, e, cmd, target); err != nil {
 		t.Fatal("arrival outside selection broke export", err)
 	}
-	cmd, _ = reviewPhoneExport(t, e, phoneExport(t, e, root, "selection", q))
+	cmd, _ = reviewPhoneExport(t, e, phoneExport(t, root, "selection", q))
 	// The bytes would be identical because HAR doesn't carry highlights.
 	// The selected row revision must still invalidate the approval.
 	if err := e.annotate(session, q.IDs[0], "purple", ""); err != nil {
@@ -238,7 +314,7 @@ func TestPhoneExportDuringCaptureAndStalePicker(t *testing.T) {
 	if err != nil || r.State != "failed" || r.Error != "revision_conflict" {
 		t.Fatal(r, err)
 	}
-	cmd, _ = reviewPhoneExport(t, e, phoneExport(t, e, root, "selection", q))
+	cmd, _ = reviewPhoneExport(t, e, phoneExport(t, root, "selection", q))
 	e.localWrites[cmd.Token].expires = time.Now().Add(-time.Second)
 	if _, err := writePhoneExport(t, e, cmd, target); err != errConfirmation {
 		t.Fatal(err)
@@ -249,7 +325,7 @@ func TestPhoneExportDuringCaptureAndStalePicker(t *testing.T) {
 	if pos, _ := target.Seek(0, io.SeekCurrent); pos != int64(review.Bytes) {
 		t.Fatal("stale picker wrote more bytes", pos)
 	}
-	cmd, _ = reviewPhoneExport(t, e, phoneExport(t, e, root, "selection", q))
+	cmd, _ = reviewPhoneExport(t, e, phoneExport(t, root, "selection", q))
 	readOnly, err := os.Open(target.Name())
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +396,7 @@ func TestPhoneExportRejectsSameSizeBodyReplacement(t *testing.T) {
 	}
 	writeSuffix("old!")
 	q := exportRequest{Session: x.Session, Format: "json", All: true, Bodies: true}
-	cmd, review := reviewPhoneExport(t, e, phoneExport(t, e, root, "", q))
+	cmd, review := reviewPhoneExport(t, e, phoneExport(t, root, "", q))
 	if !review.ExceedsImportLimits || review.Source != closedHistory {
 		t.Fatal(review)
 	}
@@ -437,7 +513,7 @@ func TestPhoneExportOpensProviderOnceAcrossConcurrentCallbacks(t *testing.T) {
 	e, root := newEngine(), t.TempDir()
 	session := importShop(t, e, root)
 	q := exportRequest{Session: session, Format: "json", All: true, Bodies: true}
-	cmd, preview := reviewPhoneExport(t, e, phoneExport(t, e, root, "selection", q))
+	cmd, preview := reviewPhoneExport(t, e, phoneExport(t, root, "selection", q))
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

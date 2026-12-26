@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -50,6 +51,10 @@ func testAuthority(t *testing.T, target string) (*Engine, *axiomCapCA) {
 	}
 	e.switchMode(cfg)
 	return e, ca
+}
+
+func (ca *axiomCapCA) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return ca.certificateForFlow(context.Background(), "", hello, false)
 }
 
 func TestHTTPSForSelectedApp(t *testing.T) {

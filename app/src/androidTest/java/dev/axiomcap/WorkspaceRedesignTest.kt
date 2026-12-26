@@ -539,10 +539,7 @@ class WorkspaceRedesignTest {
         val hit = json("ID" to "original-rule", "Action" to "response", "Name" to "库存响应")
         row.put("Ticket", "original-ticket").put("Deadline", 9999999999999L)
             .put("State", "等待响应").put("Hits", JSONArray().put(hit)).put("CanReplay", true)
-        val data = android.util.Base64.encodeToString(source.toString().toByteArray(), android.util.Base64.NO_WRAP)
-        val preview = Bridge.invoke("inspectJSON", "Data" to data)
-        val result = Bridge.invoke("importJSON", "Data" to data, "JSON" to preview)
-        val id = result.getString("Session")
+        val id = importFixture(app.recordings.root, "json", source.toString().toByteArray().pluginData()).getString("sessionId")
         imported.add(id)
         runBlocking(Dispatchers.Main) { app.refresh() }
         ui.runOnIdle {

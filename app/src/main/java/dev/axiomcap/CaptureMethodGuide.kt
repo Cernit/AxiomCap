@@ -75,7 +75,6 @@ private val reported @Composable get() = Cell("依赖采集器", Gold)
 private val readOnly @Composable get() = Cell("只读")
 private val needsTrust @Composable get() = Cell("需信任", Gold)
 private val passthrough @Composable get() = Cell("加密透传")
-private val mayFail @Composable get() = Cell("可能失败", Gold)
 private val withModule @Composable get() = Cell("配模块支持", Green)
 
 @Composable

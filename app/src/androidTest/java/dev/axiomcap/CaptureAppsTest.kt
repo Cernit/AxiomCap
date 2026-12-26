@@ -150,7 +150,7 @@ class CaptureAppsTest {
         ui.runOnIdle {
             // The service must reject the entire selection before touching a backend.
             app.configure(Setup("tproxy", initial))
-            app.start("debug")
+            app.capture.start("debug")
         }
         ui.waitUntil(8000) { !app.busy }
         assertFalse(app.running)

@@ -48,6 +48,19 @@ func diskCall(t *testing.T, e *Engine, c command) map[string]any {
 	return v.(map[string]any)
 }
 
+func deleteRecording(t *testing.T, e *Engine, root, session string) {
+	t.Helper()
+	cmd := command{Op: "sessionDeletePreview", Path: root, Session: session}
+	review, err := e.execute(cmd, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Op, cmd.Token = "sessionDelete", review.(deleteReview).Operation
+	if _, err := e.execute(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRecordingSurvivesEvictionAndRestart(t *testing.T) {
 	e := newEngine()
 	o := diskTestOptions(t)
@@ -123,15 +136,11 @@ func TestRecordingSurvivesEvictionAndRestart(t *testing.T) {
 	if recovered["Count"] != 1199 || recovered["Partial"] != true {
 		t.Fatal("torn final frame recovery", recovered["Count"])
 	}
-	c.Op = "recordDelete"
-	if _, err := fresh.recordCommand(c); err != nil {
-		t.Fatal(err)
-	}
+	deleteRecording(t, fresh, c.Path, c.Session)
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatal("not deleted")
 	}
-	c.Session = "../"
-	if _, err := fresh.recordCommand(c); err == nil {
+	if _, err := fresh.execute(command{Op: "sessionDeletePreview", Path: c.Path, Session: "../"}, nil); err == nil {
 		t.Fatal("traversal")
 	}
 }
@@ -211,16 +220,15 @@ func TestRecordingBigBodiesForwardAndExport(t *testing.T) {
 					t.Fatalf("wrong %s export %d/%d", side, len(saved), available)
 				}
 			}
-			selection := command{Op: "previewJSON", Path: o.Dir, Session: m.ID,
-				JSON: fileOptions{IDs: []string{x.ID}, IncludeBodies: true}}
-			p, err := read.execute(selection, nil)
-			if err != nil || (p.(jsonExportReport).Partial == 1) != (available < len(data)) {
-				t.Fatal("wrong preview completeness", err, p)
+			q := exportRequest{Session: m.ID, Format: "json", IDs: []string{x.ID}, Bodies: true}
+			selection, p := reviewPhoneExport(t, read, phoneExport(t, o.Dir, "selection", q))
+			if (p.Partial == 1) != (available < len(data)) {
+				t.Fatal("wrong preview completeness", p)
 			}
 			if size <= 1100000 {
-				selection.JSON.Digest = p.(jsonExportReport).Digest
+				raw := writeReviewedExport(t, read, selection, p)
 				var selected archiveData
-				if json.Unmarshal(readTestJSON(t, read, selection), &selected) != nil || len(selected.Rows) != 1 ||
+				if json.Unmarshal(raw, &selected) != nil || len(selected.Rows) != 1 ||
 					!bytes.Equal(selected.Rows[0].Request.Body, data[:available]) ||
 					!bytes.Equal(selected.Rows[0].Response.Body, data[:available]) {
 					t.Fatal("selected export lost saved body data")

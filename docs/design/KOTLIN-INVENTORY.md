@@ -4,7 +4,7 @@
 
 **清点基线**　2026-12-23，`b5b8bbe`。范围是 [app 主程序](../../app/src/main/java/dev/axiomcap/) 的全部 75 个 Kotlin 文件，共 21,151 行，含界面、注释和空行。未计入测试、NetLab 和第三方模块。第 1–7 节按文件给出迁移建议，第 8–9 节从 UI 入口和引擎命令复核覆盖，第 10 节列出已有测试。
 
-**基线之后**　新增 [CoreReader.kt](../../app/src/main/java/dev/axiomcap/CoreReader.kt)，通过 JNI 调用 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。这五项[只读操作](CORE-READ.md)单独验收，未计入下表的 59 个基线命令。阶段 2A 增加 [CoreQuery.kt](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)，将列表和预览切到 Go，`snapshot_select`、`query_scope`、`query_presets` 仅供本机使用。[迁移范围与兼容路径](CORE-QUERY.md)单独记录。
+**基线之后**　插桩测试使用 [CoreReader.kt](../../app/src/androidTest/java/dev/axiomcap/CoreReader.kt)，通过 JNI 调用 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。这五项[只读操作](CORE-READ.md)单独验收，未计入下表的 59 个基线命令。阶段 2A 增加 [CoreQuery.kt](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)，将列表和预览切到 Go，`snapshot_select`、`query_scope`、`query_presets` 仅供本机使用。[迁移范围与兼容路径](CORE-QUERY.md)单独记录。
 
 **阶段 2D**　[CoreTags.kt](../../app/src/main/java/dev/axiomcap/CoreTags.kt)合并标签请求，通过本机 `snapshot_tags` 和 `cancel_tags` 调度扫描。Go 按记录与插件版本缓存结果，`snapshot_analyze` 汇总被动检查和标签。CoreReader 增加 `records_messages`、`records_checks`、`records_tags`，详见[扩展分析](CORE-EXTENSIONS.md)。
 
@@ -20,21 +20,23 @@
 
 **阶段 9**　[阶段 9 验收](CORE-REFACTOR.md#阶段-9-旧实现清理与发布验收)将旧筛选、统计、诊断、报文检查和对比算法移至 `androidTest`。下表的基线文件分工结合本节迁移结果阅读。
 
+**当前实现**　[JNI 入口](../../app/src/main/java/dev/axiomcap/Bridge.kt)和[抓包配置](../../app/src/main/java/dev/axiomcap/CaptureSetup.kt)已从 Store 拆出。[列表状态](../../app/src/main/java/dev/axiomcap/RecordListState.kt)按会话分别保存实时页和历史页的筛选条件，[记录列表](../../app/src/main/java/dev/axiomcap/RecordList.kt)和[报文内容](../../app/src/main/java/dev/axiomcap/MessageContent.kt)负责展示。脚本和改包编辑器共用[保存和校验逻辑](../../app/src/main/java/dev/axiomcap/ScriptEditorState.kt)。
+
 表中每行给出一个定位入口。阶段数字对应主方案，出现多个数字表示按职责分次迁移。「宿主」表示设备能力长期由 Android 实现，「界面」表示按客户端独立维护。已在 Go 完成的工作只需复用。文件大小不代表迁移工作量。
 
 ## 1. 应用、导航与运行状态
 
-最先拆的是 [CapApp](../../app/src/main/java/dev/axiomcap/Store.kt#L153) 的依赖。它同时拥有设备资源、业务配置、数据缓存和界面选择。迁移按调用路径推进，保留现有 [JNI](../../engine/bridge_android.go) 和 [Android 服务](../../app/src/main/java/dev/axiomcap/CaptureService.kt) 的生存期。
+最先拆的是 [CapApp](../../app/src/main/java/dev/axiomcap/Store.kt#L17) 的依赖。它同时拥有设备资源、业务配置、数据缓存和界面选择。迁移按调用路径推进，保留现有 [JNI](../../engine/bridge_android.go) 和 [Android 服务](../../app/src/main/java/dev/axiomcap/CaptureService.kt) 的生存期。
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
-| [Store.kt](../../app/src/main/java/dev/axiomcap/Store.kt#L153) | 1–5 | 将会话查询、配置生成、规则适用性、写入约束分别交给 Go。逐步收窄 CapApp，见下表 | Application 初始化、宿主协调、生命周期与 Android 视图状态 |
+| [Store.kt](../../app/src/main/java/dev/axiomcap/Store.kt#L17) | 1–5 | 将会话查询、配置生成、规则适用性、写入约束分别交给 Go。逐步收窄 CapApp，见下表 | Application 初始化、宿主协调、生命周期与 Android 视图状态 |
 | [MainActivity.kt](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L173) | 3 | 把 change、startAuthorizedMode 中的能否切换、等待事项和确认原因整理成统一的操作结果 | 系统权限启动、确认 UI、界面可见时的刷新、导航 |
-| [Traffic.kt](../../app/src/main/java/dev/axiomcap/Traffic.kt#L42) | 1、2、3 | canStartCapture、HTTP/修改/计时判定、CaptureEffects、计数与会话状态。复用 Go 流量计数 | 应用名与图标、列表虚拟化、速率图、颜色与耗时格式 |
+| [Traffic.kt](../../app/src/main/java/dev/axiomcap/Traffic.kt#L26) | 1、2、3 | canStartCapture、HTTP/修改/计时判定、CaptureEffects、计数与会话状态。复用 Go 流量计数 | 应用名与图标、列表虚拟化、速率图、颜色与耗时格式 |
 | [Features.kt](../../app/src/main/java/dev/axiomcap/Features.kt#L39) | 1、4 | 维护功能与业务操作的对应关系。插件可用性从核心能力和安装状态读取 | 中文搜索、别名评分、工具箱排列和快捷入口 |
 | [WorkspaceNavigation.kt](../../app/src/main/java/dev/axiomcap/WorkspaceNavigation.kt#L87) | 界面 | 启动操作交给业务入口，当前路由、最近使用和返回栈无需同步 | 每端独立的页面、标签、筛选跳转和返回行为 |
 | [WorkspacePages.kt](../../app/src/main/java/dev/axiomcap/WorkspacePages.kt#L96) | 3 | 停止确认统一提交同一条操作，防止弹窗用过期状态决定能否停止 | 页面组合、遮罩、弹窗及确认交互 |
-| [WorkspaceComponents.kt](../../app/src/main/java/dev/axiomcap/WorkspaceComponents.kt#L51) | 界面 | 无共用业务计算 | 通用组件、主题选项、导航与状态展示 |
+| [WorkspaceComponents.kt](../../app/src/main/java/dev/axiomcap/WorkspaceComponents.kt#L52) | 界面 | 无共用业务计算 | 通用组件、主题选项、导航与状态展示 |
 | [WorkspaceTheme.kt](../../app/src/main/java/dev/axiomcap/WorkspaceTheme.kt#L10) | 界面 | 无 | 外观和颜色 |
 | [Design.kt](../../app/src/main/java/dev/axiomcap/Design.kt#L43) | 界面 | 向查询传数字时间、单位和时区，避免用显示字符串决定结果 | 排版、交互、日期和字节格式 |
 | [Glyph.kt](../../app/src/main/java/dev/axiomcap/Glyph.kt#L4) | 界面 | 无 | 图标 |
@@ -45,14 +47,14 @@
 
 | 入口 | 谁决定结果 | 谁保留状态 |
 | --- | --- | --- |
-| [Bridge 与 JSON 辅助函数](../../app/src/main/java/dev/axiomcap/Store.kt#L51) | Go 统一状态码和规则分类，JNI 只做有类型的适配 | Kotlin 持有 Android 回调，Go 保留内部命令 |
-| [setup 与设置](../../app/src/main/java/dev/axiomcap/Store.kt#L218)、[onCreate](../../app/src/main/java/dev/axiomcap/Store.kt#L501) | Go 根据配置、证书可用性和后端能力计算候选配置 | Kotlin 先负责读取旧偏好和设备事实，主题等一直本地保存 |
-| [rootCheckFor 到 lookupRootUid](../../app/src/main/java/dev/axiomcap/Store.kt#L272) | 宿主判定系统资源和探测结果，Go 只消费结构化能力 | Android 独占进程、连接、锁、网络对象与 UID 查询 |
-| [viewedSession 到 filteredRows](../../app/src/main/java/dev/axiomcap/Store.kt#L387) | 客户端选会话和条件，Go 计算匹配集合与排序 | 当前页、筛选草稿和冻结视图按客户端隔离 |
-| [config](../../app/src/main/java/dev/axiomcap/Store.kt#L650)、[update](../../app/src/main/java/dev/axiomcap/Store.kt#L721)、[applicability](../../app/src/main/java/dev/axiomcap/Store.kt#L749) | Go 生成生效计划、校验作用范围、应用版本化变更 | 永久配置、当前会话临时规则、日常防护三者分开 |
-| [start 到 shutdown](../../app/src/main/java/dev/axiomcap/Store.kt#L822) | 宿主串行调度，Go 验证业务前置条件、提交引擎状态 | Android 拥有系统资源，核心拥有已生效的会话和采集状态 |
-| [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L982)、[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L1108) | 核心管理数据版本、淘汰和存档读策略 | Kotlin 串行合并增量快照并保留页面缓存，远程读取不触发本机打开历史 |
-| [replay、标注](../../app/src/main/java/dev/axiomcap/Store.kt#L1045)、[remove](../../app/src/main/java/dev/axiomcap/Store.kt#L1156) | 核心返回变更及失效范围 | 客户端自行清理选中项、搜索摘录及对应草稿，决定是否跳转 |
+| [Bridge 与 JSON 辅助函数](../../app/src/main/java/dev/axiomcap/Bridge.kt) | Go 统一状态码和规则分类，JNI 只做有类型的适配 | Kotlin 持有 Android 回调，Go 保留内部命令 |
+| [setup 与设置](../../app/src/main/java/dev/axiomcap/Store.kt#L80)、[onCreate](../../app/src/main/java/dev/axiomcap/Store.kt#L339) | Go 根据配置、证书可用性和后端能力计算候选配置 | Kotlin 先负责读取旧偏好和设备事实，主题等一直本地保存 |
+| [rootCheckFor 到 lookupRootUid](../../app/src/main/java/dev/axiomcap/Store.kt#L131) | 宿主判定系统资源和探测结果，Go 只消费结构化能力 | Android 独占进程、连接、锁、网络对象与 UID 查询 |
+| [viewedSession 到 filteredRows](../../app/src/main/java/dev/axiomcap/Store.kt#L245) | 客户端选会话和条件，Go 计算匹配集合与排序 | 当前页、筛选草稿和冻结视图按客户端隔离 |
+| [config](../../app/src/main/java/dev/axiomcap/Store.kt#L475)、[update](../../app/src/main/java/dev/axiomcap/Store.kt#L528)、[applicability](../../app/src/main/java/dev/axiomcap/Store.kt#L552) | Go 生成生效计划、校验作用范围、应用版本化变更 | 永久配置、当前会话临时规则、日常防护三者分开 |
+| [start 到 shutdown](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt#L76) | 宿主串行调度，Go 验证业务前置条件、提交引擎状态 | Android 拥有系统资源，核心拥有已生效的会话和采集状态 |
+| [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L726)、[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L828) | 核心管理数据版本、淘汰和存档读策略 | Kotlin 串行合并增量快照并保留页面缓存，远程读取不触发本机打开历史 |
+| [replay、标注](../../app/src/main/java/dev/axiomcap/Store.kt#L780)、[remove](../../app/src/main/java/dev/axiomcap/Store.kt#L874) | 核心返回变更及失效范围 | 客户端自行清理选中项、搜索摘录及对应草稿，决定是否跳转 |
 
 ## 2. 采集配置与 Android 系统能力
 
@@ -66,7 +68,7 @@
 | [AppPicker.kt](../../app/src/main/java/dev/axiomcap/AppPicker.kt#L64) | 3 | 对宿主返回的可用应用校验提交目标，拒绝缺失或无效名单 | PackageManager 枚举、名称图标、检索、未确认的选择 |
 | [Settings.kt](../../app/src/main/java/dev/axiomcap/Settings.kt#L27) | 3、4 | 后端切换约束、端口范围、规则域名合法性与保存 | 设备信息、网络权限、控件和输入提示 |
 | [CaptureOptions.kt](../../app/src/main/java/dev/axiomcap/CaptureOptions.kt#L40) | 3、4 | 生效时机、记录配额选项和条件交给配置操作 | 紧凑布局、浮窗和通知偏好 |
-| [CaptureMethodGuide.kt](../../app/src/main/java/dev/axiomcap/CaptureMethodGuide.kt#L82) | 3 | 复用后端声明和设备实际能力，区分预检与运行结果 | 说明、建议文字与对比表 |
+| [CaptureMethodGuide.kt](../../app/src/main/java/dev/axiomcap/CaptureMethodGuide.kt#L20) | 3 | 复用后端声明和设备实际能力，区分预检与运行结果 | 说明、建议文字与对比表 |
 | [RootCheck.kt](../../app/src/main/java/dev/axiomcap/RootCheck.kt#L40) | 宿主 | 向核心发布能力、来源、时效和可能需要本机确认的状态 | 默认网络、探测时钟、可用性复核和系统交互 |
 | [RootCoverage.kt](../../app/src/main/java/dev/axiomcap/RootCoverage.kt#L13) | 宿主 | 核心接收按地址族、协议区分的结果，供诊断和适用性判断 | 平台回执解析、覆盖范围核对和降级检测 |
 | [RootProxy.kt](../../app/src/main/java/dev/axiomcap/RootProxy.kt#L36) | 宿主 | 只暴露状态与受限的生命周期操作 | 本机资源管理、应用归属、健康检查和清理 |
@@ -94,12 +96,12 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | [Passive.kt](../../app/src/main/java/dev/axiomcap/Passive.kt#L29) | 2 | CheckSummary 和 groupedFindings，区分检查项数、命中记录数、未完成数。按插件、版本、规则与目标分组 | 严重度样式、详情展开和证据导航 |
 | [MessageHistory.kt](../../app/src/main/java/dev/axiomcap/MessageHistory.kt#L15) | 2 | 由 Go 根据明确的查询范围得到候选连接，再使用现有 messages，保持原始序号 | 翻页、方向选择、点击定位 |
 | [Annotations.kt](../../app/src/main/java/dev/axiomcap/Annotations.kt#L36) | 2、5 | 统一 annotated 条件，复用现有注释与批量标记校验，写入后通知其他端 | 调色板、备注输入、颜色渲染 |
-| [CaptureMoments.kt](../../app/src/main/java/dev/axiomcap/CaptureMoments.kt#L21) | 2、3 | 核心已有打点。按标记限定的时间段统一按左闭右开计算，暂停采集走控制入口 | 标记插入位置、暂停列表、唤起目标应用与按钮 |
+| [CaptureMoments.kt](../../app/src/main/java/dev/axiomcap/CaptureMoments.kt#L15) | 2、3 | 核心已有打点。按标记限定的时间段统一按左闭右开计算，暂停采集走控制入口 | 标记插入位置、暂停列表、唤起目标应用与按钮 |
 | [SelectRecords.kt](../../app/src/main/java/dev/axiomcap/SelectRecords.kt#L22) | 2、5 | 冻结选中集合及顺序、校验缺失记录和操作可用性。批量标注沿用 Go 原子检查 | 勾选、在选择框内再次搜索和显示隐藏项数 |
 
 ## 4. 会话、存档与文件
 
-[recordOpen](../../engine/recording_history.go#L215) 会填充共享工作集。[recordPage、recordDetail 与 recordSlice](../../engine/recording_read.go#L348) 能单独读取存档。远程读操作应走后者，明确返回实际覆盖的数据。
+[recordOpen](../../engine/recording_history.go#L215) 会填充共享工作集。[recordPage、recordDetail 与 recordSlice](../../engine/recording_read.go#L354) 能单独读取存档。远程读操作应走后者，明确返回实际覆盖的数据。
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
@@ -111,13 +113,13 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 5. 详情、解析与对比
 
-**阶段 2C**　[CoreMessages.kt](../../app/src/main/java/dev/axiomcap/CoreMessages.kt)从本机详情取得 Go 计算的版本和查询预览。`snapshot_inspect`、`snapshot_compare` 只处理 Android 当前冻结报文，旧 Kotlin 算法仅在测试包内用于同输入对照。按引用读取的 `records_inspect`、`records_compare` 由 [CoreReader.kt](../../app/src/main/java/dev/axiomcap/CoreReader.kt)、网页和 MCP 共用。具体边界见[详情与对比](CORE-COMPARE.md)。
+**阶段 2C**　[CoreMessages.kt](../../app/src/main/java/dev/axiomcap/CoreMessages.kt)从本机详情取得 Go 计算的版本和查询预览。`snapshot_inspect`、`snapshot_compare` 只处理 Android 当前冻结报文，旧 Kotlin 算法仅在测试包内用于同输入对照。按引用读取的 `records_inspect`、`records_compare` 由 [CoreReader.kt](../../app/src/androidTest/java/dev/axiomcap/CoreReader.kt)、网页和 MCP 共用。具体边界见[详情与对比](CORE-COMPARE.md)。
 
 已有 [Go 正文预览](../../engine/preview.go)、[转换](../../engine/decoder.go)、[智能解码](../../engine/smart_decode.go)、[类型库](../../engine/proto_library.go)和[消息解码](../../engine/proto_decode.go)。先统一对比所用的原始数据、解析结果、截断和错误。可见区域内的排版、折叠和高亮由客户端决定。
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
-| [Detail.kt](../../app/src/main/java/dev/axiomcap/Detail.kt#L330) | 1、2、4、5 | 规范 Request、Sent、Response、Delivered 的选择与回退，给出可用动作和原因。按来源、CanReplay、握手状态等判断，支持从记录生成规则草稿 | 选中的页签和版本、弹窗、导航、展示文案 |
+| [Detail.kt](../../app/src/main/java/dev/axiomcap/Detail.kt#L198) | 1、2、4、5 | 规范 Request、Sent、Response、Delivered 的选择与回退，给出可用动作和原因。按来源、CanReplay、握手状态等判断，支持从记录生成规则草稿 | 选中的页签和版本、弹窗、导航、展示文案 |
 | [Comparison.kt](../../app/src/main/java/dev/axiomcap/Comparison.kt#L22) | 2 | relatedRequests 在同会话查同 Origin、方法和去查询串的编码路径，缺 Origin 时核对主机、端口和协议。排除自己、等待中和重放子项。结果是候选，不能据此断言发生了重试 | 左右选中项、前后顺序与跳转 |
 | [ComparisonData.kt](../../app/src/main/java/dev/axiomcap/ComparisonData.kt) | 2 | Go 选择报文版本并对比重复参数、头与尾部字段、结构化 JSON、限长文本和字节偏移 | 旧详情版本兼容、差异行样式、折叠与滚动 |
 | [Inspector.kt](../../app/src/main/java/dev/axiomcap/Inspector.kt#L25) | 2 | Query 中加号按字面保留，表单中解作空格。保留重复项、顺序、原始编码、flag 与 flag=、Cookie 与 Set-Cookie 语义。沿用 512 项预览上限 | 分组展示、选择和复制 |
@@ -133,7 +135,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 6. 规则、改写与重放
 
-[Rule.matches](../../engine/model.go#L302)、[脚本匹配](../../engine/script.go)、[改写执行](../../engine/rewrite.go)和[重放](../../engine/http.go#L714)已有 Go 实现。配置预览与实际执行应共享同一套规范化和匹配逻辑。保存配置与处理一条正在等待的记录需要分开授权。
+[Rule.matches](../../engine/model.go#L319)、[脚本匹配](../../engine/script.go)、[改写执行](../../engine/rewrite.go)和[重放](../../engine/http.go#L714)已有 Go 实现。配置预览与实际执行应共享同一套规范化和匹配逻辑。保存配置与处理一条正在等待的记录需要分开授权。
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
@@ -141,7 +143,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | [Editor.kt](../../app/src/main/java/dev/axiomcap/Editor.kt#L21) | 5 | [Go 编辑校验](../../engine/mutation_local_traffic.go)按引用取源，处理重复头、正文和尾部字段。提交时复核断点阶段、期限或重放影响 | 未提交内容、光标和变更预览界面 |
 | [ReplayDrafts.kt](../../app/src/main/java/dev/axiomcap/ReplayDrafts.kt#L26) | 5 | 提交引用包含会话、记录及当前行版本。手机在内存中按会话和记录隔离快速草稿与命名副本，最多 12 份、合计 2 MiB | 默认每端独立的内存草稿，命名、切换和删除。不能自动把草稿共享给其他调用方 |
 | [ReplayHistory.kt](../../app/src/main/java/dev/axiomcap/ReplayHistory.kt#L15) | 2、5 | Go relations 按同会话的父子 ID 查重放历史，处理缺失祖先和环。replayFamily 兼容来源已淘汰或快照失效的详情 | 版本选择和原记录跳转 |
-| [PacketEditor.kt](../../app/src/main/java/dev/axiomcap/PacketEditor.kt#L99) | 4 | 把改动、样本和预览结果绑定，保存前复查。样本失效时让调用方重选 | 表单、预览选择、未提交的编辑 |
+| [PacketEditor.kt](../../app/src/main/java/dev/axiomcap/PacketEditor.kt#L24) | 4 | 把改动、样本和预览结果绑定，保存前复查。样本失效时让调用方重选 | 表单、预览选择、未提交的编辑 |
 | [PacketPlugin.kt](../../app/src/main/java/dev/axiomcap/PacketPlugin.kt#L70) | 4 | 只展开有修改的阶段，区分未改与清空，保留重复头的索引。复用现有生成器 | 编辑控件与选区 |
 | [Rewrite.kt](../../app/src/main/java/dev/axiomcap/Rewrite.kt#L143) | 4 | 改写步骤的阶段限制和候选字段提取。保存选择的字段名，避免把样本原值自动带入配置 | 选择器和草稿输入 |
 | [RewriteOrder.kt](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt#L46) | 4 | RewritePlan 合并脚本和插件的分阶段顺序。保留禁用项的位置，去掉已删除项，追加新项。区分完全覆盖和可能重叠 | 拖动、分组和提示样式 |
@@ -155,7 +157,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
 | [ExtensionCenter.kt](../../app/src/main/java/dev/axiomcap/ExtensionCenter.kt#L85) | 4 | 将启停、更新、已安装项识别和改写冲突判断纳入同一变更流程 | 扩展中心导航和面板状态 |
-| [Plugins.kt](../../app/src/main/java/dev/axiomcap/Plugins.kt#L158) | 2、4 | 合并 AppPlugin.matches 与运行时的范围判定。迁移 PluginTagIndex 的分批调度、错误和缓存失效。记录版本、插件版本、配置与授权变化都要使旧结果失效 | 安装列表呈现、任务进度和重试交互 |
+| [Plugins.kt](../../app/src/main/java/dev/axiomcap/Plugins.kt#L136) | 2、4 | 合并 AppPlugin.matches 与运行时的范围判定。迁移 PluginTagIndex 的分批调度、错误和缓存失效。记录版本、插件版本、配置与授权变化都要使旧结果失效 | 安装列表呈现、任务进度和重试交互 |
 | [PluginSources.kt](../../app/src/main/java/dev/axiomcap/PluginSources.kt#L42) | 4 | 订阅源校验、目录版本与摘要、包身份及更新判定。复用 Go 校验，迁移 pluginCatalogs 中的业务配置 | 宿主按批准的来源获取受限输入，负责文件与确认交互 |
 | [PluginPage.kt](../../app/src/main/java/dev/axiomcap/PluginPage.kt#L273) | 4 | 统一配置字段、授权范围、保存和禁用约束。根据授权决定样本与数据可见性 | 设置表单、预览、设备确认 |
 | [PluginViews.kt](../../app/src/main/java/dev/axiomcap/PluginViews.kt#L123) | 4 | 将可调用动作、输入校验、结果与输入版本的关联纳入核心。复用插件运行时 | 原生面板和导出文件选择 |
@@ -244,7 +246,9 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 9. 从 Go 内部命令反查职责
 
-下表覆盖基线 [Engine.execute](../../engine/api.go#L120) 的 59 个顶层命令名。这里记录的是已有引擎能力和复用边界。客户端使用[面向任务的操作](AI-REMOTE.md)，不直接接收内部命令或完整返回值。一个内部命令可以承载多个子动作，同一业务任务也可能需要多个内部调用。
+下表覆盖基线 [Engine.execute](../../engine/api.go#L61) 的 59 个顶层命令名。这里记录的是已有引擎能力和复用边界。客户端使用[面向任务的操作](AI-REMOTE.md)，不直接接收内部命令或完整返回值。一个内部命令可以承载多个子动作，同一业务任务也可能需要多个内部调用。
+
+**当前入口**　暂停、继续与打点通过 [controlSubmit](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt) 提交，单条和批量标注共用 [records_annotate](../../app/src/main/java/dev/axiomcap/CoreMutations.kt)。会话导入、导出、删除和类型库变更均走[预览与提交](CORE-MUTATIONS.md)。[只读分发](../../engine/read_dispatch.go)由 JNI 和 HTTP 共用。下表保留迁移前的名称。
 
 | 领域 | 基线中的命令名 | 迁移时需要做的判断 |
 | --- | --- | --- |
@@ -267,9 +271,9 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 | 迁移内容 | 现有测试入口 |
 | --- | --- |
-| 记录与状态 | [阻断和交付状态](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L705)、[快照顺序](../../engine/engine_test.go#L681)、[淘汰按会话计数](../../engine/https_policy_test.go#L65)、[超出内存的历史会话](../../engine/recording_history_test.go#L17) |
-| 范围与查询 | [转义路径与端口](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L111)、[负向查询和预设](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L204)、[标签失败](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L430)、[容量上限时的搜索](../../engine/history_test.go#L207)、[消息分页](../../engine/message_history_test.go#L12) |
-| 时间与对比 | [打点区间](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L27)、[分位数与等待](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L318)、[同路由候选](../../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt#L419)、[重名键、长文本和字节](../../app/src/androidTest/java/dev/axiomcap/AnalysisTest.kt#L637) |
-| 采集控制 | [暂停与待处理项](../../engine/capture_pause_test.go#L30)、[调试与防护切换](../../engine/engine_test.go#L293)、[分组、会话与防护独立](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt#L176) |
-| 配置与改写 | [损坏的 HTTPS 偏好](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L48)、[Kotlin 顺序与覆盖提示](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L621)、[Go 混合改写顺序](../../engine/plugin_test.go#L459) |
-| 变更与文件 | [重放关系](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L397)、[草稿限制](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L417)、[批量标注](../../engine/history_test.go#L13)、[文件替换](../../app/src/androidTest/java/dev/axiomcap/SessionFileTest.kt#L182)、[确认绑定与淘汰](../../engine/json_import_test.go#L167) |
+| 记录与状态 | [阻断和交付状态](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L701)、[快照顺序](../../engine/engine_test.go#L525)、[淘汰按会话计数](../../engine/https_policy_test.go#L67)、[超出内存的历史会话](../../engine/recording_history_test.go#L117) |
+| 范围与查询 | [转义路径与端口](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L107)、[负向查询和预设](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L200)、[标签失败](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L434)、[容量上限时的搜索](../../engine/history_test.go#L241)、[消息分页](../../engine/message_history_test.go#L12) |
+| 时间与对比 | [打点区间](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L27)、[分位数与等待](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L318)、[同路由候选](../../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt#L518)、[重名键、长文本和字节](../../app/src/androidTest/java/dev/axiomcap/AnalysisTest.kt#L630) |
+| 采集控制 | [暂停与待处理项](../../engine/capture_pause_test.go#L30)、[调试与防护切换](../../engine/engine_test.go#L290)、[分组、会话与防护独立](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt#L184) |
+| 配置与改写 | [损坏的 HTTPS 偏好](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L48)、[Kotlin 顺序与覆盖提示](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L668)、[Go 混合改写顺序](../../engine/plugin_test.go#L459) |
+| 变更与文件 | [重放关系](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L401)、[草稿限制](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L421)、[批量标注](../../engine/history_test.go#L52)、[文件替换](../../app/src/androidTest/java/dev/axiomcap/SessionFileTest.kt#L223)、[确认绑定与淘汰](../../engine/json_import_test.go#L150) |

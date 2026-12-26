@@ -38,7 +38,7 @@ class CoreMutationsTest {
         pc.revoke()
         if (port != 0) Bridge.invoke("remoteStop")
         if (::root.isInitialized) {
-            sessions.forEach { Bridge.invoke("recordDelete", "Path" to root.path, "Session" to it) }
+            sessions.forEach { deleteFixture(root.path, it) }
             root.deleteRecursively()
         }
     }
@@ -52,9 +52,7 @@ class CoreMutationsTest {
 
     private fun seed(): String {
         val data = app.assets.open("samples/shop.har").use { it.readBytes() }.pluginData()
-        val preview = Bridge.invoke("inspectHAR", "Data" to data)
-        val opts = json("Digest" to preview.str("Digest"), "Evictions" to preview.optInt("Evictions"))
-        val session = Bridge.invoke("importHAR", "Data" to data, "Path" to root.path, "HAR" to opts).getString("Session")
+        val session = importFixture(root.path, "har", data).getString("sessionId")
         sessions += session
         return session
     }
@@ -123,9 +121,9 @@ class CoreMutationsTest {
         val deletion = target.copy().put("operationId", operation())
         val preview = Bridge.invoke("sessionDeletePreview", "Session" to session, "Path" to root.path)
         runBlocking { annotateSelection(session, listOf(localDetail(row.str("recordId"))), "blue", "已变更") }
-        assertTrue(runCatching {
-            Bridge.invoke("recordDelete", "Path" to root.path, "Session" to session, "ExpectedRevision" to preview.str("revision"))
-        }.isFailure)
+        assertEquals("revision_conflict", runCatching {
+            Bridge.invoke("sessionDelete", "Path" to root.path, "Session" to session, "Token" to preview.getString("operationId"))
+        }.exceptionOrNull()?.message)
         deletion.put("operationId", operation())
         call("session_delete", deletion)
         assertEquals("succeeded", awaitResult(deletion.str("operationId")).str("state"))
@@ -193,8 +191,8 @@ class CoreMutationsTest {
     @Test fun replayUsesOnlyTheRetainedLoopbackSource() {
         LocalOrigin().use { origin ->
             val raw = "GET /items?page=2 HTTP/1.1\r\nHost: 127.0.0.1:${origin.port}\r\n\r\n"
-            val seeded = Bridge.invoke("import", "Data" to raw.toByteArray().pluginData(), "Action" to "http", "Path" to root.path)
-            val session = seeded.getString("Session")
+            val seeded = importFixture(root.path, "http", raw.toByteArray().pluginData())
+            val session = seeded.getString("sessionId")
             sessions += session
             checkOperations("records_replay")
             val row = call("records_list", json("sessionId" to session, "source" to "workingSet")).getJSONArray("items").getJSONObject(0)
@@ -208,7 +206,7 @@ class CoreMutationsTest {
             assertEquals("succeeded", call("operations_get", key).str("state"))
             assertEquals(child, call("records_replay", request).str("recordId"))
             assertEquals(listOf("/items?page=2"), origin.requests.toList())
-            assertEquals(seeded.str("ID"), localDetail(child).str("Parent"))
+            assertEquals(seeded.str("recordId"), localDetail(child).str("Parent"))
         }
     }
 }

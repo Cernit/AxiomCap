@@ -53,15 +53,15 @@
 
 | 领域 | Kotlin 目前还决定什么 | 目标归属与迁移顺序 |
 | --- | --- | --- |
-| 运行状态与记录 | [CapApp](../../app/src/main/java/dev/axiomcap/Store.kt#L153) 合并快照，维护浏览会话、过滤集合、临时规则及配置信息。[Sessions](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) 合并内存和存档 | Go 统一数据范围、引用、版本、记录能力和完整性。每个客户端自己选会话、暂停列表、缓存页 |
+| 运行状态与记录 | [CapApp](../../app/src/main/java/dev/axiomcap/Store.kt#L17) 合并快照，维护浏览会话、过滤集合、临时规则及配置信息。[Sessions](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) 合并内存和存档 | Go 统一数据范围、引用、版本、记录能力和完整性。每个客户端自己选会话、暂停列表、缓存页 |
 | 筛选与分析 | [Filter](../../app/src/main/java/dev/axiomcap/Filter.kt) 收集条件，[CoreQuery](../../app/src/main/java/dev/axiomcap/CoreQuery.kt) 和 [CoreAnalysis](../../app/src/main/java/dev/axiomcap/CoreAnalysis.kt) 按版本提交条件与选区，复用屏幕上的行对象 | [Go 查询包](../../engine/internal/query/)负责匹配、排序、站点、统计、诊断与关联。客户端负责选区、图表和跳转 |
 | 详情与对比 | [Detail](../../app/src/main/java/dev/axiomcap/Detail.kt) 和 [Comparison](../../app/src/main/java/dev/axiomcap/Comparison.kt) 保留版本偏好、左右选择、着色和折叠。[ComparisonData](../../app/src/main/java/dev/axiomcap/ComparisonData.kt) 保留展示类型及缺少版本映射时的本机选择 | [Go](../../engine/internal/inspect/) 负责版本回退、参数解析、JSON 路径和差异。客户端通过[快照或记录引用](CORE-COMPARE.md)取得结果 |
-| 采集生命周期 | [MainActivity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L173)、[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L195)、[Store](../../app/src/main/java/dev/axiomcap/Store.kt#L822) 分担切换、授权、恢复防护及错误清理 | Go 判断业务前置条件，制定切换计划，管理会话。Android 串行调度，负责系统授权、前台服务及资源生命周期 |
-| 设置、规则、改写、插件 | [config](../../app/src/main/java/dev/axiomcap/Store.kt#L650) 拼装实际生效配置，[RewritePlan](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt#L46) 合并阶段与顺序，[CoreTags](../../app/src/main/java/dev/axiomcap/CoreTags.kt) 合并标签需求并接收核心结果 | [Go](../../engine/workspace.go) 负责校验、保存计划和生效版本。Android 适配旧存储，保留系统交互、未提交表单及顺序展示 |
+| 采集生命周期 | [MainActivity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L173)、[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L195)、[CaptureCoordinator](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt#L76) 分担切换、授权、恢复防护及错误清理 | Go 判断业务前置条件，制定切换计划，管理会话。Android 串行调度，负责系统授权、前台服务及资源生命周期 |
+| 设置、规则、改写、插件 | [config](../../app/src/main/java/dev/axiomcap/Store.kt#L475) 拼装实际生效配置，[RewritePlan](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt#L46) 合并阶段与顺序，[CoreTags](../../app/src/main/java/dev/axiomcap/CoreTags.kt) 合并标签需求并接收核心结果 | [Go](../../engine/workspace.go) 负责校验、保存计划和生效版本。Android 适配旧存储，保留系统交互、未提交表单及顺序展示 |
 | 变更与文件 | [Editor](../../app/src/main/java/dev/axiomcap/Editor.kt#L21)、[SessionImport](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38)、[SessionExport](../../app/src/main/java/dev/axiomcap/SessionExport.kt) 采集用户选择、编辑内容和确认 | **已接入 Go**。核心复核来源、版本、影响范围及确认。系统文件选择器和实际句柄由宿主管理 |
 | 设备与展示 | VPN、系统网络、包名与 UID、Android Keystore、通知、悬浮窗、磁贴、导航、图标、滚动与高亮 | **长期留在 Android 或各客户端**。向核心提供必要的设备事实与可执行动作，授权对话框由用户在手机完成 |
 
-选型时的 [Go 引擎入口](../../engine/api.go#L120) 已有 59 个顶层操作名，采集、协议、持久化记录、全文检索、标注、规则执行、插件运行、解码和导入导出均有实现。当时 Kotlin 中有 31 个文件直接调用 `Bridge.invoke` 或 `Bridge.bytes`，共 78 处。其中 Store 有 18 处，CaptureService 有 8 处，Plugins 有 7 处。两组数字分别统计命令名和调用位置，不能用来推算已完成的功能比例。
+选型时的 [Go 引擎入口](../../engine/api.go#L61) 已有 59 个顶层操作名，采集、协议、持久化记录、全文检索、标注、规则执行、插件运行、解码和导入导出均有实现。当时 Kotlin 中有 31 个文件直接调用 `Bridge.invoke` 或 `Bridge.bytes`，共 78 处。其中 Store 有 18 处，CaptureService 有 8 处，Plugins 有 7 处。两组数字分别统计命令名和调用位置，不能用来推算已完成的功能比例。
 
 ### 建议的调用关系
 
@@ -85,7 +85,7 @@ flowchart LR
 
 ### 1. 异常、交付状态和历史快速筛选含义不同
 
-[isFailure](../../app/src/main/java/dev/axiomcap/Filter.kt#L13) 看上游 400–599、非零 gRPC 状态及指定失败状态。[clientCode](../../app/src/main/java/dev/axiomcap/Store.kt#L41) 优先看交付码。[磁盘索引](../../engine/recording.go#L303)保存单个优先交付的状态码，[errors](../../engine/recording_read.go#L116) 另有自己的判定。三个最小样例的现有结果如下。
+[isFailure](../../app/src/main/java/dev/axiomcap/Filter.kt#L13) 看上游 400–599、非零 gRPC 状态及指定失败状态。[clientCode](../../app/src/main/java/dev/axiomcap/Bridge.kt) 优先看交付码。[磁盘索引](../../engine/recording.go#L303)保存单个优先交付的状态码，[errors](../../engine/recording_read.go#L136) 另有自己的判定。三个最小样例的现有结果如下。
 
 | 样例 | 手机「异常」 | 手机状态码筛选 | 存档索引 errors |
 | --- | --- | --- | --- |
@@ -97,7 +97,7 @@ flowchart LR
 
 ### 2. 查历史可能改变正在看的实时数据
 
-[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L1108) 可调用 [recordOpen](../../engine/recording_history.go#L215)，将历史记录写入共享工作集并触发[全局裁剪](../../engine/model.go#L528)。在 500 条实时记录、另一份 6 条已落盘记录的临时测试里，`recordOpen` 后实时记录剩 494 条，采集淘汰计数增加 6，版本增加 6。这是内存淘汰，磁盘文件仍在。改用 [recordPage](../../engine/recording_read.go#L190) 返回 6 条，500 条实时记录、淘汰计数和版本都不变。
+[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L828) 可调用 [recordOpen](../../engine/recording_history.go#L215)，将历史记录写入共享工作集并触发[全局裁剪](../../engine/model.go#L551)。在 500 条实时记录、另一份 6 条已落盘记录的临时测试里，`recordOpen` 后实时记录剩 494 条，采集淘汰计数增加 6，版本增加 6。这是内存淘汰，磁盘文件仍在。改用 [recordPage](../../engine/recording_read.go#L196) 返回 6 条，500 条实时记录、淘汰计数和版本都不变。
 
 远程只读路径使用 `recordList / recordPage / recordDetail / recordSlice`，不能借用手机「打开会话」动作。实时窗口与已关闭存档分开查询，正在写入或收尾的会话明确提示暂不可翻存档。
 
@@ -134,8 +134,8 @@ flowchart LR
 
 ### 阶段 1　首个可用版本，手机采集，PC 和 AI 只读
 
-1. 在 Go 内加入 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。仅开放授权摘要、有限详情和状态筛选。Kotlin 暂留 [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L982) 供旧列表使用，远程数据源与 [Activity 的刷新周期](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L35)解耦。
-2. 记录引用至少包含实例、会话、记录 ID。查询显式选择 `workingSet` 或 `closedHistory`，返回版本、游标、覆盖范围、淘汰和截断信息。区分实时窗口上限 500 条或 16 MiB 权重与落盘配额。[snapshot](../../engine/model.go#L559) 随变更返回当前完整顺序，仅凭版本号无法推导已删除 ID。
+1. 在 Go 内加入 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。仅开放授权摘要、有限详情和状态筛选。Kotlin 暂留 [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L726) 供旧列表使用，远程数据源与 [Activity 的刷新周期](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L35)解耦。
+2. 记录引用至少包含实例、会话、记录 ID。查询显式选择 `workingSet` 或 `closedHistory`，返回版本、游标、覆盖范围、淘汰和截断信息。区分实时窗口上限 500 条或 16 MiB 权重与落盘配额。[snapshot](../../engine/model.go#L587) 随变更返回当前完整顺序，仅凭版本号无法推导已删除 ID。
 3. 手机明确开启、配对只读、独立授权网页和 AI。先跑受限测试连接，再开放局域网。默认不返回敏感头、完整 URL、备注或正文。慢客户端使用有界队列，断线后重新取页，过期游标不能拼接成同一快照。
 4. 交替使用两个和三个不同条件翻看同一份大存档。按授权范围、存档版本和查询条件复用有限的命中偏移，限制缓存总字节、任务并发及存活时间。查询取消时释放引用。
 

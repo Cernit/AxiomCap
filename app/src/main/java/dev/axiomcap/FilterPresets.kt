@@ -23,8 +23,6 @@ internal data class FilterPreset(
         require(criteria.annotation in annotationChoices && criteria.minBytes >= 0 && criteria.minMillis >= 0)
     }
 
-    fun toJson() = presetData(listOf(this)).getJSONObject(0)
-
     suspend fun applyTo(app: CapApp) = criteria.copy(since = 0, until = 0, text = search?.search(app))
 
     companion object {
@@ -52,7 +50,7 @@ internal data class FilterPreset(
     }
 }
 
-private fun presetData(presets: List<FilterPreset>): JSONArray {
+internal fun presetData(presets: List<FilterPreset>): JSONArray {
     val items = JSONArray(presets.map { preset ->
         // Store only the fact that scope filtering was selected. Actual
         // rules and the reference clock come from the next query.

@@ -1,0 +1,150 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"sync"
+)
+
+var lifecycle sync.Mutex
+
+// Check the same conditions when a saved configuration is loaded and when
+// it is edited. A malformed exclusion must not turn into implicit opt-in.
+func (c Config) validateCapture() error {
+	if err := c.validateApps(); err != nil {
+		return err
+	}
+	if err := c.TLS.validate(); err != nil {
+		return err
+	}
+	if c.Recording != nil && (c.Mode != "debug" || !c.Recording.valid()) {
+		return errors.New("抓包存储设置无效")
+	}
+	if len(c.UnpinMacKey) != 0 && len(c.UnpinMacKey) != 32 {
+		return errors.New("Unpin 会话密钥长度无效")
+	}
+	return nil
+}
+
+func (e *Engine) switchCapture(cmd command, owner ownerLookup) (any, error) {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	c := cmd.Config
+	if c.Mode == "off" {
+		e.switchMode(c)
+		return nil, nil
+	}
+	if err := c.validateCapture(); err != nil {
+		if cmd.FD > 0 && (c.Backend == "vpn" || c.Backend == "tproxy") {
+			os.NewFile(uintptr(cmd.FD), "tun").Close()
+		}
+		return nil, err
+	}
+	switch c.Backend {
+	case "ecapture":
+		return e.startObserver(c)
+	case "vpn":
+		if cmd.FD <= 0 {
+			return nil, errors.New("VPN 未建立")
+		}
+		file := os.NewFile(uintptr(cmd.FD), "tun")
+		ca, err := e.captureCA(c, cmd.Data)
+		if err != nil {
+			file.Close()
+			return nil, err
+		}
+		ctx := e.switchMode(c)
+		e.setCA(ctx, ca)
+		err = e.connectTun(ctx, file, owner, ca)
+		if err != nil {
+			e.switchMode(Config{Mode: "off"})
+			return nil, err
+		}
+		_, session, _ := e.config()
+		return map[string]string{"Session": session}, nil
+	case "tproxy":
+		// The optional descriptor belongs to the engine even if the CA
+		// or TCP setup fails. Never route packets until its reader is ready.
+		var tun *os.File
+		if cmd.FD > 0 {
+			tun = os.NewFile(uintptr(cmd.FD), "root-tun")
+			defer func() {
+				if tun != nil {
+					tun.Close()
+				}
+			}()
+		}
+		ca, err := e.captureCA(c, cmd.Data)
+		if err != nil {
+			return nil, err
+		}
+		ln4, ln6 := listenTProxy()
+		if ln4 == nil && ln6 == nil && tun == nil {
+			return nil, errors.New("Root 透明代理的 TCP 监听和 TUN 均不可用")
+		}
+		ctx := e.switchMode(c)
+		e.setCA(ctx, ca)
+		port4, port6 := e.connectTProxy(ctx, ln4, ln6, owner, ca)
+		tunReady := false
+		if tun != nil {
+			err = e.connectTun(ctx, tun, owner, ca)
+			tun = nil // connectTun owns it, including on error
+			if err != nil && ln4 == nil && ln6 == nil {
+				e.switchMode(Config{Mode: "off"})
+				return nil, err
+			}
+			tunReady = err == nil
+		}
+		_, session, _ := e.config()
+		return map[string]any{"Session": session, "Port4": port4, "Port6": port6, "TUN": tunReady, "UDP": tunReady}, nil
+	default:
+		return nil, errors.New("不支持的抓包方式")
+	}
+}
+
+func (e *Engine) captureView(session string) (map[string]any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cfg.Mode != "debug" || e.session != session {
+		return nil, errors.New("本次抓包已结束")
+	}
+	var ids []string
+	for id, row := range e.rows {
+		if row.Session == session {
+			ids = append(ids, id)
+		}
+	}
+	return map[string]any{"IDs": ids}, nil
+}
+
+func (e *Engine) captureHealth() map[string]any {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	flagged, high, visible := 0, 0, 0
+	if e.cfg.Mode == "debug" {
+		for _, x := range e.rows {
+			if x.Session != e.session {
+				continue
+			}
+			if x.Parent == "" {
+				visible++
+			}
+			if len(x.Findings) > 0 {
+				flagged++
+				if x.Findings[0].Severity == "high" {
+					high++
+				}
+			}
+		}
+	}
+	var recording any
+	if e.cfg.Mode == "debug" && e.lastRecorder != nil {
+		recording = e.lastRecorder.state()
+	}
+	return map[string]any{
+		"CapturePaused": e.cfg.capturePaused,
+		"Recording":     recording, "Count": visible + e.captureDropped,
+		"Healthy": e.current != nil && e.current.Err() == nil, "Pending": len(e.pending),
+		"Issue": e.backendIssue, "Skipped": e.skipped, "Flagged": flagged, "High": high,
+	}
+}

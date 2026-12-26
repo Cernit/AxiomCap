@@ -58,14 +58,9 @@ func TestPassiveAutomaticScopeAndArchive(t *testing.T) {
 	if other := waitFor(t, r.Engine, func(x Exchange) bool { return x.Path == "/other" }); other.Scan != "" {
 		t.Fatal(other.Scan)
 	}
-	file := filepath.Join(t.TempDir(), "saved.json")
-	if _, err := r.execute(command{Op: "archive", Session: x.Session, Out: file}, nil); err != nil {
-		t.Fatal(err)
-	}
+	root := persistWorkingSession(t, r.Engine, x.Session)
 	e := newEngine()
-	if _, err := e.execute(command{Op: "open", Path: file}, nil); err != nil {
-		t.Fatal(err)
-	}
+	diskCall(t, e, command{Op: "recordOpen", Session: x.Session, Path: root})
 	if z, _ := e.lookup(x.ID); !slices.Equal(x.Findings, z.Findings) {
 		t.Fatal(z)
 	}

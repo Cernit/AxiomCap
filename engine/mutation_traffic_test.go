@@ -167,7 +167,7 @@ func TestReplayExactReferenceAndUnknownOutcome(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("no loopback request")
 	}
-	if _, err := d.e.deleteSession(d.root, session, "", false, nil); err != errReadBusy {
+	if _, err := d.e.deleteSession(d.root, session, nil, nil); err != errReadBusy {
 		t.Fatal("deletion during send", err)
 	}
 	d.post(web, "records_replay", q, 200, nil)
@@ -438,7 +438,7 @@ func TestRevocationDuringCommitPreventsDeleteAndCannotUndoASend(t *testing.T) {
 	if r := waitAudit(req.ID); r.State != "failed" || r.Error != "unauthorized" {
 		t.Fatal(r)
 	}
-	if d, err := d.e.deleteSession(d.root, session, "", false, nil); err != nil || d.Working != 6 || d.History != 6 {
+	if d, err := d.e.deleteSession(d.root, session, nil, nil); err != nil || d.Working != 6 || d.History != 6 {
 		t.Fatal(d, err)
 	}
 

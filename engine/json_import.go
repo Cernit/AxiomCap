@@ -34,26 +34,14 @@ type jsonSharing struct {
 	IncludeQuery, IncludeBodies, IncludeComments bool
 }
 
-type jsonReport struct {
-	importReport
-	HTTP, Messages, Modified, MomentCount int
-	Export                                *jsonSharing `json:",omitempty"`
-	Moments                               []moment     `json:",omitempty"`
-}
-
-func (e *Engine) importJSON(cmd command) (jsonReport, error) {
-	var report jsonReport
-	data, err := report.readFile(cmd, "AxiomCap JSON", sessionFileLimit)
-	if err != nil {
-		return report, err
-	}
+func (report *importReport) parseJSON(data []byte) (archiveData, error) {
 	var file sessionFile
 	if checkJSON(data, 1024) != nil || json.Unmarshal(data, &file) != nil ||
 		(file.Format != "" && file.Format != "AxiomCap") || file.Version == 0 {
-		return report, errors.New("请选择 AxiomCap 导出的 .axcap 或 .json 会话文件。HAR 文件请切换到 HAR 1.2")
+		return archiveData{}, errors.New("请选择 AxiomCap 导出的 .axcap 或 .json 会话文件。HAR 文件请切换到 HAR 1.2")
 	}
 	if err := file.validateSession(); err != nil {
-		return report, err
+		return archiveData{}, err
 	}
 	for i := range file.Moments {
 		file.Moments[i].ID = uid()
@@ -98,11 +86,7 @@ func (e *Engine) importJSON(cmd command) (jsonReport, error) {
 	}
 	report.Hosts, report.MomentCount, report.Export = len(hosts), len(file.Moments), file.Export
 	slices.SortStableFunc(file.Rows, func(a, b Exchange) int { return cmp.Compare(a.At, b.At) })
-	err = e.applyImport(cmd.Path, &report.importReport, file.Rows, file.Moments, cmd.Op == "importJSON", cmd.JSON.importConfirmation, cmd.importPeer)
-	if err == nil && report.Session != "" {
-		report.Moments = file.Moments
-	}
-	return report, err
+	return file.archiveData, nil
 }
 
 // Check both directions against the same schema. A selected replay may

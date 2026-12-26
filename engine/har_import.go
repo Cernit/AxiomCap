@@ -18,12 +18,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-func (e *Engine) importHAR(cmd command) (harReport, error) {
-	var report harReport
-	data, err := report.readFile(cmd, "HAR", harLimit)
-	if err != nil {
-		return report, err
-	}
+func (report *importReport) parseHAR(data []byte) (archiveData, error) {
 	var archive struct {
 		Log struct {
 			Version string
@@ -31,22 +26,22 @@ func (e *Engine) importHAR(cmd command) (harReport, error) {
 		}
 	}
 	if json.Unmarshal(data, &archive) != nil || archive.Log.Version != "1.2" {
-		return report, errors.New("请选择 UTF-8 格式的 HAR 1.2 文件")
+		return archiveData{}, errors.New("请选择 UTF-8 格式的 HAR 1.2 文件")
 	}
 	reader := json.NewDecoder(bytes.NewReader(archive.Log.Entries))
 	if token, err := reader.Token(); err != nil || token != json.Delim('[') {
-		return report, errors.New("找不到 HAR 请求列表")
+		return archiveData{}, errors.New("找不到 HAR 请求列表")
 	}
 	session := uid()
 	rows := []Exchange{}
 	hosts := make(map[string]struct{})
 	for reader.More() {
 		if len(rows)+report.Skipped >= rowLimit {
-			return report, errors.New("HAR 文件超过 500 条记录，请拆分后导入")
+			return archiveData{}, errors.New("HAR 文件超过 500 条记录，请拆分后导入")
 		}
 		var raw json.RawMessage
 		if err := reader.Decode(&raw); err != nil {
-			return report, errors.New("无法解析 HAR 记录")
+			return archiveData{}, errors.New("无法解析 HAR 记录")
 		}
 		var entry harEntry
 		if json.Unmarshal(raw, &entry) != nil {
@@ -71,12 +66,11 @@ func (e *Engine) importHAR(cmd command) (harReport, error) {
 		rows = append(rows, x)
 	}
 	if len(rows) == 0 {
-		return report, errors.New("没有有效的 HTTP 记录，请检查请求地址、时间和头部格式")
+		return archiveData{}, errors.New("没有有效的 HTTP 记录，请检查请求地址、时间和头部格式")
 	}
 	report.Hosts = len(hosts)
 	slices.SortStableFunc(rows, func(a, b Exchange) int { return cmp.Compare(a.At, b.At) })
-	err = e.applyImport(cmd.Path, &report.importReport, rows, nil, cmd.Op == "importHAR", cmd.HAR.importConfirmation, cmd.importPeer)
-	return report, err
+	return archiveData{Rows: rows}, nil
 }
 
 func harProtocol(raw, scheme string) string {

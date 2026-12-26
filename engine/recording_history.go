@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"slices"
@@ -327,14 +328,21 @@ func (s recordStore) writeImport(rows []Exchange, marks []moment) error {
 		return err
 	}
 	defer f.Close()
-	id := rows[0].Session
-	meta := summarizeArchive(rows)
+	first := &rows[0]
+	hosts := make(map[string]struct{})
 	w := recordWriter{recordStore: s, f: f, seen: make(map[string]diskChecks),
-		meta: recordingStatus{ID: id, Started: meta.StartAt, Ended: meta.EndAt, OfflineTitle: meta.OfflineTitle,
-			HostCount: len(meta.Hosts), Moments: marks, Limit: 1 << 30, BodyKiB: bodyLimit >> 10}}
-	for _, x := range rows {
-		if x.Session != id {
+		meta: recordingStatus{ID: first.Session, Moments: marks, Limit: 1 << 30, BodyKiB: bodyLimit >> 10}}
+	for i := range rows {
+		x := rows[i]
+		if x.Session != first.Session {
 			return errRecording
+		}
+		if x.At < first.At {
+			first = &rows[i]
+		}
+		w.meta.Ended = max(w.meta.Ended, x.At+x.Duration+x.WaitMs)
+		if x.Host != "" {
+			hosts[x.Host] = struct{}{}
 		}
 		x.describeRecord()
 		if err := w.appendRow(x); err != nil {
@@ -343,6 +351,12 @@ func (s recordStore) writeImport(rows []Exchange, marks []moment) error {
 	}
 	if err := f.Sync(); err != nil {
 		return err
+	}
+	// appendRow already tracks the app, source and all per-row counters.
+	w.meta.Started, w.meta.HostCount = first.At, len(hosts)
+	switch first.Source {
+	case "离线明文", harSource, jsonSource:
+		w.meta.OfflineTitle = cmp.Or(first.Host, first.IP, "未知目标")
 	}
 	return s.writeMeta(w.meta)
 }

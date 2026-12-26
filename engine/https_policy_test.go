@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+func (c Config) debugHTTPS(f flow) bool { return c.httpsReason(f) == "" }
+
 func TestHTTPSPolicyNamesAndOrder(t *testing.T) {
 	p := httpsPolicy{Only: []string{"*.test.example", "ONLY.EXAMPLE."}, Exclude: []string{"no.test.example", "*.skip.test.example"}}
 	if p.validate() != nil {

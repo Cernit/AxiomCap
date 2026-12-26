@@ -321,7 +321,7 @@ func TestRemoteHTTPBoundary(t *testing.T) {
 	if _, err := d.e.remoteCommand(command{Op: "remoteApprove", ID: p.id}); err != errReadMissing {
 		t.Fatal("reused pairing request")
 	}
-	for _, op := range []string{"remoteApprove", "remoteStart", "remoteStop", "remoteStandby", "switch", "command", "recordOpen", "recordDelete", "rules", "replay"} {
+	for _, op := range []string{"remoteApprove", "remoteStart", "remoteStop", "remoteStandby", "switch", "command", "recordOpen", "sessionDelete", "rules", "replay"} {
 		d.post(p, op, "{}", 404, nil)
 	}
 	for _, body := range []string{`{"Path":"/"}`, `{"Op":"switch"}`, `{"FD":0}`, `{"limit":81}`, "{}{}", "null", "[]", strings.Repeat(" ", 4096) + "{}"} {

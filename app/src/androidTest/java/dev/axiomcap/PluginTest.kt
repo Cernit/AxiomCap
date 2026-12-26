@@ -89,8 +89,8 @@ class PluginTest {
         val data = "POST /graphql?token=hidden HTTP/1.1\r\nHost: shop.example.test\r\n" +
             "Content-Type: application/json\r\nContent-Length: ${post.length}\r\n\r\n$post" +
             "HTTP/1.1 200 OK\r\n${responseHeaders}Content-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n$body"
-        val ref = Bridge.invoke("import", "Action" to "http", "Data" to data.toByteArray().pluginData())
-        session = ref.str("Session")
+        val ref = importFixture(app.recordings.root, "http", data.toByteArray().pluginData())
+        session = ref.str("sessionId")
         runBlocking {
             withContext(Dispatchers.Main) {
                 app.refresh()
@@ -243,13 +243,13 @@ class PluginTest {
             tap("确认启用")
             ui.waitUntil(5000) { app.plugins.network != null }
             ui.runOnIdle {
-                app.shutdown()
+                app.capture.shutdown()
                 assertFalse(app.plugins.items.single().enabled)
                 assertEquals("api.example.test", app.plugins.items.single().scope.str("host"))
             }
         } finally {
             ui.runOnIdle {
-                if (app.debug) app.shutdown()
+                if (app.debug) app.capture.shutdown()
                 app.configure(original)
             }
         }
@@ -306,7 +306,7 @@ class PluginTest {
         }
         runBlocking { withContext(Dispatchers.Main) { app.recheck(session) } }
         ui.waitUntil(6000) { app.viewedRows.singleOrNull()?.str("Scan") == "done" }
-        val x = Bridge.invoke("detail", "ID" to imported.str("ID"))
+        val x = Bridge.invoke("detail", "ID" to imported.str("recordId"))
         assertTrue(x.getJSONArray("Findings").objects().any { it.str("id") == "querySecret" })
         assertFalse(x.getJSONArray("Findings").toString().contains("hidden"))
         assertTrue(x.getJSONObject("Request").str("URL").contains("hidden"))
@@ -376,7 +376,7 @@ class PluginTest {
         tap("查看 4 条匹配记录")
         assertEquals(4, app.filteredRows.size)
         val preset = FilterPreset("业务", 0, app.filter)
-        assertEquals(preset, FilterPreset.from(Json(preset.toJson().toString())))
+        assertEquals(preset, FilterPreset.from(Json(presetData(listOf(preset)).getJSONObject(0).toString())))
         tap("重置")
         val quick = ui.onNodeWithContentDescription("搜索当前会话记录")
         quick.performTextReplacement("业务异常")
@@ -498,7 +498,7 @@ class PluginTest {
     @Test
     fun tagScanIncludesOffscreenRowsBeyondTheOldCacheSize() {
         val business = install("business")
-        session = java.util.UUID.randomUUID().toString().replace("-", "").take(24)
+        session = fixtureId()
         val rows = org.json.JSONArray()
         repeat(500) { i ->
             val body = if (i == 0) """{"code":789}""" else """{"code":0}"""
@@ -508,14 +508,10 @@ class PluginTest {
                 "Request" to json("Method" to "GET", "URL" to "https://shop.example.test/item/$i"),
                 "Response" to json("Body" to body.toByteArray().pluginData(), "Code" to 200)))
         }
-        val file = java.io.File.createTempFile("tags", ".json", ui.activity.cacheDir)
-        try {
-            file.writeText(json("Version" to 1, "Rows" to rows).toString())
-            Bridge.invoke("open", "Path" to file.path, "Out" to app.recordings.root)
-            // Force tag scanning to use the reloaded history, not the original rows.
-            Bridge.invoke("delete", "Session" to session)
-            Bridge.invoke("recordOpen", "Path" to app.recordings.root, "Session" to session)
-        } finally { file.delete() }
+        app.openFixture(json("Version" to 1, "Rows" to rows), persist = true)
+        // The scan must use the reloaded history.
+        Bridge.invoke("delete", "Session" to session)
+        Bridge.invoke("recordOpen", "Path" to app.recordings.root, "Session" to session)
         runBlocking(Dispatchers.Main) {
             app.refresh()
             app.imported(session)
@@ -557,8 +553,8 @@ class PluginTest {
         val ref = sample()
         waitFor("业务异常 420")
         waitFor("GraphQL 错误")
-        val before = Bridge.invoke("detail", "ID" to ref.str("ID")).toString()
-        ui.runOnIdle { app.selected = ref.str("ID") }
+        val before = Bridge.invoke("detail", "ID" to ref.str("recordId")).toString()
+        ui.runOnIdle { app.selected = ref.str("recordId") }
         tap("插件分析")
         tap("业务响应详情")
         waitFor("sold out")
@@ -572,7 +568,7 @@ class PluginTest {
         tap("[0]")
         waitFor("message")
         ui.onNodeWithContentDescription("关闭").performClick()
-        assertEquals(before, Bridge.invoke("detail", "ID" to ref.str("ID")).toString())
+        assertEquals(before, Bridge.invoke("detail", "ID" to ref.str("recordId")).toString())
         assertFalse(business.pkg.call("events").toString().contains("sold out"))
         ui.runOnIdle { app.selected = "" }
         tap("分析此会话")

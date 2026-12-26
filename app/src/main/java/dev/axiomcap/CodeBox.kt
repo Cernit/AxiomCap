@@ -273,9 +273,6 @@ private fun Json.declaredText(data: ByteArray): String? {
         .getOrNull()?.takeUnless { '\u0000' in it }
 }
 
-fun Json.formattedBody(raw: ByteArray, view: Json = bodyPreview()) =
-    view.str("Fields").ifEmpty { formattedText(if (view.isNull("Body")) raw else view.body()) ?: binaryHint }
-
 internal fun Json.formattedText(data: ByteArray): String? {
     val media = type().lowercase()
     if (data.size >= 4 && data[0] == 0x50.toByte() && data[1] == 0x4b.toByte() &&

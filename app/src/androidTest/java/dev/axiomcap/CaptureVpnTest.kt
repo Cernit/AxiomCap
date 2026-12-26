@@ -35,7 +35,7 @@ class CaptureVpnTest {
         try {
             ui.runOnIdle {
                 app.configure(target)
-                app.start("debug")
+                app.capture.start("debug")
             }
             ui.waitUntil(8000) { !app.busy }
             assertFalse(app.running)
@@ -74,7 +74,7 @@ class CaptureVpnTest {
             ui.runOnIdle {
                 app.configureGuard("dev.netlab")
                 app.configure(target)
-                app.start("guard")
+                app.capture.start("guard")
             }
             waitMode("guard")
             val closed = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
@@ -108,7 +108,7 @@ class CaptureVpnTest {
             assertTrue(status().getBoolean("restoreFailed"))
             assertNull(app.capture.service)
         } finally {
-            ui.runOnIdle { if (app.running) app.shutdown() }
+            ui.runOnIdle { if (app.running) app.capture.shutdown() }
             ui.waitUntil(8000) { !app.busy && !Bridge.invoke("recordStatus").optBoolean("Closing") }
             ui.runOnIdle {
                 app.configure(original)

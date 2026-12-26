@@ -16,11 +16,7 @@ func (d *remoteTest) loadHTTP(file string) string {
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	out, err := d.e.importHTTP(data, "https", d.root)
-	if err != nil {
-		d.t.Fatal(err)
-	}
-	return out.(map[string]string)["Session"]
+	return commitImport(d.t, d.e, d.root, "https", data).Session
 }
 
 func TestAnalysisProtobufAcrossSourcesAndClients(t *testing.T) {
@@ -28,8 +24,8 @@ func TestAnalysisProtobufAcrossSourcesAndClients(t *testing.T) {
 	ex := analysisExamples(t).Proto
 	id := d.loadHTTP("netlab-grpc-web.http")
 	plain := d.loadHTTP("netlab-protobuf.http")
-	cmd := command{Op: "protoSchema", Action: "import", Path: t.TempDir(), Files: []schemaFile{netlabSchema(t)}}
-	lib, err := d.e.schemas.command(cmd)
+	cmd := command{Action: "import", Path: t.TempDir(), Files: []schemaFile{netlabSchema(t)}}
+	lib, err := d.e.schemas.applyFixture(cmd)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +118,7 @@ func TestAnalysisProtobufAcrossSourcesAndClients(t *testing.T) {
 		t.Fatal("type override modified capture")
 	}
 	cmd.Action, cmd.Files = "select", nil
-	disabled, err := d.e.schemas.command(cmd)
+	disabled, err := d.e.schemas.applyFixture(cmd)
 	if err != nil || disabled.Active != "" {
 		t.Fatal(err)
 	}

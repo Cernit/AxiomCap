@@ -56,7 +56,7 @@ class CaptureTest {
             check(app.setup.target == TARGET && app.setup.backend == "vpn" && !app.setup.https)
             if (mode == "guard") {
                 app.configureGuard(TARGET)
-                app.start("guard")
+                app.capture.start("guard")
             }
         }
         if (mode == "guard") {

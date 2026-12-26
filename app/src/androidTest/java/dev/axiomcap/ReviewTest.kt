@@ -7,7 +7,6 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.junit.After
@@ -21,7 +20,7 @@ import org.junit.runner.RunWith
 class ReviewTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
     private val app get() = ui.activity.application as CapApp
-    private val session = UUID.randomUUID().toString().replace("-", "").take(24)
+    private val session = fixtureId()
     private val now = System.currentTimeMillis()
     private lateinit var previousScope: TargetScope
     private lateinit var previousPresets: List<FilterPreset>
@@ -72,13 +71,7 @@ class ReviewTest {
 
     private fun seed(vararg extra: Json) {
         val rows = listOf(record(1, pathA), record(2, pathB, code = 503), record(3, pathC)) + extra
-        val file = File.createTempFile("review", ".json", ui.activity.cacheDir)
-        try {
-            file.writeText(json("Version" to 1, "Rows" to JSONArray(rows)).toString())
-            Bridge.invoke("open", "Path" to file.path)
-        } finally {
-            file.delete()
-        }
+        app.openFixture(json("Version" to 1, "Rows" to JSONArray(rows)))
         sync {
             app.refresh()
             app.filterSession = session
@@ -118,27 +111,27 @@ class ReviewTest {
             ScopeRule("api.example.test/v1/orders", excluded = true),
             ScopeRule("example.test/v1/new", excluded = true, enabled = false),
             ScopeRule("http://[::1]:8080/orders", exact = true),
-        ))
-        assertTrue(target.contains(row("https://example.test:443", "/v1/new")))
-        assertTrue(target.contains(row("https://a.api.example.test", pathA)))
-        assertTrue(target.contains(row("https://api.example.test", "/v1?key=x")))
-        assertTrue(target.contains(row("http://[0:0:0:0:0:0:0:1]:8080", "/orders?a=1")))
-        assertFalse(target.contains(row("http://[::1]:8080", "/orders/")))
-        assertFalse(target.contains(row("https://api.example.test", pathA)))
-        assertFalse(target.contains(row("https://example.test", pathC)))
-        assertFalse(target.contains(row("https://example.test", "/v1%2Fnew")))
+        )).matcher()
+        assertTrue(target(row("https://example.test:443", "/v1/new")))
+        assertTrue(target(row("https://a.api.example.test", pathA)))
+        assertTrue(target(row("https://api.example.test", "/v1?key=x")))
+        assertTrue(target(row("http://[0:0:0:0:0:0:0:1]:8080", "/orders?a=1")))
+        assertFalse(target(row("http://[::1]:8080", "/orders/")))
+        assertFalse(target(row("https://api.example.test", pathA)))
+        assertFalse(target(row("https://example.test", pathC)))
+        assertFalse(target(row("https://example.test", "/v1%2Fnew")))
         for (origin in listOf("", "https://badexample.test", "https://example.test.bad",
             "http://example.test", "https://example.test:8080")) {
-            assertFalse(origin, target.contains(row(origin, "/v1")))
+            assertFalse(origin, target(row(origin, "/v1")))
         }
         for (bad in listOf("https://", "ftp://local", "x:0", "example.test:65536", "u:p@host",
             "https://example.test/?token=demo", "*.example.test", "example.test#x")) {
             assertThrows(Exception::class.java) { ScopeRule(bad) }
         }
-        assertFalse(TargetScope().contains(row("https://example.test", "/")))
-        val negative = TargetScope(listOf(ScopeRule("other.example.test", excluded = true)))
-        assertTrue(negative.contains(row("https://example.test", "/")))
-        assertFalse(negative.contains(row("", "/")))
+        assertFalse(TargetScope().matcher()(row("https://example.test", "/")))
+        val negative = TargetScope(listOf(ScopeRule("other.example.test", excluded = true))).matcher()
+        assertTrue(negative(row("https://example.test", "/")))
+        assertFalse(negative(row("", "/")))
         val international = ScopeRule("例子.test")
         assertTrue(international.matches(TargetAddress.parse("https://xn--fsqu00a.test"), "/"))
         val unicode = TargetScope(listOf(ScopeRule("例子.test/商品")))
@@ -214,7 +207,7 @@ class ReviewTest {
         val base = RecordFilter(withParameters = true, withResponse = true, minBytes = 10, minMillis = 35,
             hideStatic = true, protocols = setOf("HTTP"), methods = setOf("GET"), order = RowOrder.OLDEST)
         val preset = FilterPreset("状态", 1, base, q)
-        val raw = preset.toJson().toString()
+        val raw = presetData(listOf(preset)).getJSONObject(0).toString()
         assertFalse(raw.contains(session))
         assertEquals(preset, FilterPreset.from(Json(raw)))
         val applied = runBlocking(Dispatchers.Main) { preset.applyTo(app) }
@@ -634,7 +627,8 @@ class ReviewTest {
         ui.onNodeWithText("选择保存位置").assertIsEnabled()
         ui.onNodeWithText(secret, substring = true).assertDoesNotExist()
         ui.onNodeWithText("已遮盖", substring = true).assertDoesNotExist()
-        val report = Bridge.invoke("previewHAR", "Session" to session, "HAR" to json("IncludeBodies" to true))
+        val request = json("sessionId" to session, "format" to "har", "wholeSource" to true, "includeBodies" to true)
+        val report = Bridge.invoke("sessionExportPreview", "Path" to app.recordings.root, "Read" to request)
         assertFalse(report.has("Preview"))
         assertFalse(report.has("Echoed"))
     }
@@ -653,9 +647,9 @@ class ReviewTest {
         waitText("1 条 HTTP 记录", true)
         tap("取消")
         val selection = JSONArray(app.filteredRows.map { it.str("ID") })
-        val options = json("IDs" to selection, "IncludeQuery" to true, "IncludeBodies" to true)
-        val preview = Bridge.invoke("previewHAR", "Session" to session, "HAR" to options)
-        val bytes = sessionBytes(SessionFormat.HAR, json("Session" to session, "HAR" to options.put("Digest", preview.str("Digest"))))
+        val request = json("sessionId" to session, "format" to "har", "recordIds" to selection,
+            "includeQuery" to true, "includeBodies" to true)
+        val (bytes, _) = app.exportFixture(request)
         val entry = Json(String(bytes)).getJSONObject("log").getJSONArray("entries").objects().single()
         assertEquals("https://api.example.test$pathB", entry.getJSONObject("request").str("url"))
         assertEquals(503, entry.getJSONObject("response").optInt("status"))
@@ -683,6 +677,25 @@ class ReviewTest {
         } finally {
             file.delete()
             if (imported.isNotEmpty()) sync { app.remove(imported) }
+        }
+    }
+
+    @Test fun lateSearchCannotRestoreAnEditedNote() {
+        val term = "临时备注"
+        seed(record(4, "/a").put("Comment", term), record(5, "/b").put("Comment", term))
+        sync {
+            val observed = app.viewedRows
+            val result = TextQuery(term).search(app)
+            assertEquals(setOf("$session-4", "$session-5"), result.ids)
+            app.filter = RecordFilter(query = term, text = result)
+            app.annotate(observed.single { it.str("ID") == "$session-4" }, "", "新内容")
+
+            // Simulate the in-flight search completing after the annotation.
+            app.recordLists.publishSearch(session, observed, result)
+            val remaining = setOf("$session-5")
+            assertEquals(remaining, app.inlineResults?.hits?.keys)
+            assertEquals(remaining, app.filter.text?.ids)
+            assertEquals(remaining, app.filteredRows.map { it.str("ID") }.toSet())
         }
     }
 }

@@ -55,17 +55,7 @@ func baseline(t *testing.T) readBaseline {
 
 func importShop(t *testing.T, e *Engine, root string) string {
 	t.Helper()
-	c := command{Op: "inspectHAR", Data: sampleHAR(t), Path: root}
-	preview, err := e.importHAR(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.Op, c.HAR.Digest, c.HAR.Evictions = "importHAR", preview.Digest, preview.Evictions
-	result, err := e.importHAR(c)
-	if err != nil || result.Session == "" || result.Count != preview.Count {
-		t.Fatalf("import: %+v, %v", result, err)
-	}
-	return result.Session
+	return commitImport(t, e, root, "har", sampleHAR(t)).Session
 }
 
 func TestReadBaselineShop(t *testing.T) {

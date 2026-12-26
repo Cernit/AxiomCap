@@ -71,3 +71,32 @@ internal class SnapshotSelector(
         return List(ids.length()) { byId.getValue(ids.getString(it)) }
     }
 }
+
+private val displayedSelector = SnapshotSelector(displayed = true)
+
+// Keep frozen subsets and the published revision together during a refresh.
+internal fun CapApp.selectRows(
+    source: List<Json>, criteria: RecordFilter, kind: Int = 0, scope: TargetScope = analysisSettings.scope,
+    inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap(),
+    nowMs: Long = System.currentTimeMillis(), preserveOrder: Boolean = false,
+): List<Json> {
+    if (source.isEmpty() || criteria == RecordFilter() && kind == 0) return source
+    val session = if (preserveOrder) "" else viewedSession
+    val version = plugins.tagIndex.version.takeIf { criteria.usesTags && indexed.isNotEmpty() }
+    fun select(rows: List<Json>, filter: RecordFilter, tagVersion: Long?) =
+        displayedSelector.select(snapshotRevision, session, rows, filter, kind, scope, nowMs, inlineHits, indexed,
+            subset = preserveOrder || rows !== viewedRows, preserveOrder = preserveOrder, tagVersion = tagVersion)
+    return try {
+        select(source, criteria, version)
+    } catch (e: IllegalStateException) {
+        when {
+            // Older scopes may contain duplicate or no-longer-valid addresses.
+            // Narrow the input locally, leaving all other predicates and ordering in Go.
+            e.message == "invalid_argument" && criteria.inScope ->
+                select(source.filter(scope.matcher()), criteria.copy(inScope = false), null)
+            // The plugin cache can advance before the displayed labels do.
+            e.message == "revision_conflict" && version != null -> select(source, criteria, null)
+            else -> throw e
+        }
+    }
+}

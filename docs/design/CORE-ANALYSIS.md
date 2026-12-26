@@ -54,7 +54,7 @@
 
 ## 读取与覆盖
 
-- [Android 适配](../../app/src/main/java/dev/axiomcap/CoreAnalysis.kt)向仅限 JNI 的 `snapshot_analyze` 提交增量视图版本、会话、有序 ID 和所需分析类型。概览、瀑布、站点、诊断或关联各用一次批量调用。筛选、全文和标签结果沿用 2A。按 ID 复用当前行对象，合并增量期间仍由 Go 分析正在显示的版本。失效时提示重新打开，详见[阶段 9 验收](CORE-REFACTOR.md#阶段-9-旧实现清理与发布验收)。Android 工作区只统计已加载的集合，读取整个关闭存档可用 [CoreReader.analyze](../../app/src/main/java/dev/axiomcap/CoreReader.kt)。
+- [Android 适配](../../app/src/main/java/dev/axiomcap/CoreAnalysis.kt)向仅限 JNI 的 `snapshot_analyze` 提交增量视图版本、会话、有序 ID 和所需分析类型。概览、瀑布、站点、诊断或关联各用一次批量调用。筛选、全文和标签结果沿用 2A。按 ID 复用当前行对象，合并增量期间仍由 Go 分析正在显示的版本。失效时提示重新打开，详见[阶段 9 验收](CORE-REFACTOR.md#阶段-9-旧实现清理与发布验收)。Android 工作区只统计已加载的集合，插桩测试核对完整存档可用 [CoreReader.analyze](../../app/src/androidTest/java/dev/axiomcap/CoreReader.kt)。
 - [records_analyze](../../engine/read_analysis.go)接收同一份 `filter`，可传 `version` 固定列表版本。省略排序默认按最新在前。与详情相同，引用绑定实例和会话。只读操作不会打开存档到工作集或改变手机选择。现有客户端若未发现该操作，可继续使用列表和详情。
 - 已配对电脑可查看耗时、异常、诊断、站点统计、未知应用组、消息数及按引用关联。统计结果省略域名、路径、分组摘要键、TLS 原因原文、脚本输出和报文。可按引用单独查看详情。
 - `limit` 默认 10，上限 20。各组 `count` 为全数，`ids` 为有限示例。排行及站点、路由示例也各受此限制。所有示例共用外层实例、会话、来源和版本。切换来源需要重新取版本。

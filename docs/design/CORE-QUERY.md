@@ -25,7 +25,7 @@
 
 [共享样例](../../tools/fixtures/core/query-baseline.json)用导入序号表示随机 ID，固定 `nowMs`。其中 17 组期望包含四种顺序、协议和状态组合、时间标记、目标范围、标注、站点、行内及正反向全文搜索。工作集保留全部 6 条记录时才能直接和完整存档比较。
 
-应用内可用 [CoreReader](../../app/src/main/java/dev/axiomcap/CoreReader.kt) 的 `RecordFilter` 重载复验同一条记录。下例在协程中执行，`sessionId` 来自刚导入的商城会话。
+Android 插桩测试可用 [CoreReader](../../app/src/androidTest/java/dev/axiomcap/CoreReader.kt) 的 `RecordFilter` 重载复验同一条记录。下例在协程中执行，`sessionId` 来自刚导入的商城会话。
 
 ```kotlin
 val reader = app.recordings.core
