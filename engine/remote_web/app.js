@@ -38,7 +38,9 @@ function error(message = "") {
   $("error").hidden = !message;
   text("error", message);
   if (message) {
-    ($("workspace").hidden ? $("welcome") : $("filters")).after($("error"));
+    const modal = document.querySelector("dialog[open]");
+    if (modal) modal.querySelector(".dialog-title").after($("error"));
+    else ($("workspace").hidden ? $("pair") : $("notices")).before($("error"));
     $("error").scrollIntoView({block: "nearest"});
   }
 }
@@ -64,8 +66,8 @@ function clearDetail() {
   $("copy").hidden = $("related").hidden = true;
   $("fields").replaceChildren();
   $("pick").hidden = false;
-  text("pick", "选择一条记录，按列表版本核对详情。");
-  document.querySelector(".selected")?.classList.remove("selected");
+  desk.clearInspector();
+  document.querySelector("#rows .selected")?.classList.remove("selected");
 }
 
 function clearPage(keepPin = false) {
@@ -80,17 +82,21 @@ function clearPage(keepPin = false) {
   text("progress", "");
   $("rows").replaceChildren();
   $("next").disabled = $("first").disabled = true;
+  $("followLabel").hidden = true;
   $("empty").hidden = false;
   text("empty", "请查询记录");
   text("coverage", "");
   text("count", "");
+  desk.pageCleared(keepPin);
 }
 
 function disconnect(message, retry = false) {
   clearTimeout(heartbeat);
+  liveList.status(null);
   request?.abort();
   generation++;
   if (!retry) token = "";
+  desk.closeFilters(true);
   clearPage();
   if (!retry) resetFilters();
   $("session").replaceChildren();
@@ -102,6 +108,8 @@ function disconnect(message, retry = false) {
   recordMutations.reset(retry);
   analysisTools.reset();
   workspaceConfig.reset();
+  desk.reset();
+  $("pair").hidden = !token;
   $("welcome").hidden = $("pair").disabled = false;
   $("workspace").hidden = true;
   text("pair", "重新连接");
@@ -120,7 +128,8 @@ function offline() {
 
 // Cancel superseded reads. A late detail or cursor must never be attached
 // to a different session, source, filter, page or authorization.
-async function run(action) {
+async function run(action, job) {
+  if (job === undefined) liveList.stop();
   request?.abort();
   const current = request = new AbortController();
   error();
@@ -128,13 +137,57 @@ async function run(action) {
   try {
     await action(current.signal);
   } catch (e) {
-    if (current.signal.aborted) return;
+    if (current.signal.aborted || job !== undefined && !liveList.ready(job)) return;
+    liveList.stop();
     if (authorizationLost(e)) return disconnect(messages[e.message]);
     if (["cursor_expired", "revision_conflict"].includes(e.message)) clearPage();
     if (!messages[e.message]) return offline();
     error(messages[e.message]);
   }
 }
+
+// Only follow the first page of the current capture on explicit opt-in.
+// Schedule the next read after this one returns. Discard late results if
+// the user starts interacting with a snapshot, even within the same version.
+const liveList = (() => {
+  const toggle = $("follow");
+  let liveSession, timer;
+
+  function stop() {
+    clearTimeout(timer);
+    timer = undefined;
+    toggle.checked = false;
+  }
+
+  function sync() {
+    $("followLabel").hidden = !liveSession || page?.sessionId !== liveSession ||
+      page.source !== "workingSet" || !$("first").disabled;
+    if ($("followLabel").hidden) stop();
+  }
+
+  function status(s) {
+    liveSession = s?.running && s.mode === "debug" && !s.capturePaused && !s.switching ? s.sessionId : "";
+    sync();
+  }
+
+  function ready(job) {
+    return timer === job && toggle.checked && !document.hidden && !document.querySelector("dialog[open]");
+  }
+
+  function schedule() {
+    const job = timer = setTimeout(async () => {
+      if (ready(job)) await run(signal => query(signal, undefined, job), job);
+      if (timer === job) schedule();
+    }, 3000);
+  }
+
+  toggle.onchange = () => {
+    if (!toggle.checked) return stop();
+    $("rows").closest(".scroll").scrollTop = 0;
+    schedule();
+  };
+  return {status, sync, stop, ready};
+})();
 
 async function checkConnection(id) {
   if (id !== generation) return;
@@ -149,9 +202,10 @@ async function checkConnection(id) {
       messageViews.configure(caps);
       extensions.configure(caps);
       recordMutations.configure(caps);
+      analysisTools.configure(caps);
+      desk.configure(caps);
       loadSessions();
-    }
-    analysisTools.configure(caps);
+    } else analysisTools.configure(caps);
     extensions.checkTags(caps.tagRevision);
     text("connection", "已连接");
     $("connection").className = "online";
@@ -169,6 +223,9 @@ async function checkConnection(id) {
 $("pair").onclick = () => {
   if (!token) return error("请使用 axiom-mcp web 提供的完整本机链接。");
   error();
+  text("connection", "连接中");
+  text("pair", "正在连接…");
+  $("pair").hidden = false;
   $("pair").disabled = true;
   return checkConnection(++generation);
 };
@@ -183,10 +240,13 @@ if (typeof window !== "undefined") window.addEventListener("DOMContentLoaded", (
   if (token) $("pair").onclick();
 });
 
-function loadSessions() {
+function loadSessions(preferred) {
   run(async signal => {
     clearPage();
-    const previous = $("session").value;
+    text("empty", "正在读取会话…");
+    const current = $("session").value;
+    const previous = typeof preferred === "string" ? preferred : current;
+    $("query").disabled = true;
     const sessions = [];
     let cursor;
     do {
@@ -199,10 +259,15 @@ function loadSessions() {
       const date = s.startedMs ? new Date(s.startedMs).toLocaleString("zh-CN", {month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hour12:false}) : "当前";
       $("session").add(new Option(date + " · " + s.sessionId.slice(0, 8) + " · 工作集 " + s.workingSetCount, s.sessionId));
     }
+    desk.setSessions(sessions);
     $("query").disabled = !sessions.length;
-    if (!sessions.length) return text("empty", "暂无会话。开始抓包或导入文件后，刷新会话即可查看。");
-    if (sessions.some(s => s.sessionId === previous)) $("session").value = previous;
-    else $("source").value = sessions[0].workingSetCount || sessions[0].historyStatus === "active" ? "workingSet" : "closedHistory";
+    if (!sessions.length) return;
+    const selected = sessions.find(s => s.sessionId === previous) || sessions[0];
+    if (selected.sessionId !== current) {
+      $("source").value = desk.preferredSource(selected);
+      resetFilters();
+    }
+    $("session").value = selected.sessionId;
     await query(signal);
   });
 }
@@ -246,7 +311,7 @@ function resetFilters() {
 function readFilter() {
   for (const el of $("filters").querySelectorAll("input")) {
     if (!el.checkValidity()) {
-      if (el.closest("details")) $("advanced").open = true;
+      if (el.closest("#advanced") && !$("advanced").open) $("showFilters").click();
       el.reportValidity();
       return;
     }
@@ -257,7 +322,6 @@ function readFilter() {
     if (value(key)) filter[key + "Code"] = Number(value(key));
   }
   if (value("failure")) filter.isFailure = value("failure") === "true";
-  const top = Object.keys(filter).length;
   for (const key of ["category", "content", "annotation", "host", "target", "mime"]) {
     if (value(key)) filter[key] = value(key);
   }
@@ -309,26 +373,32 @@ function readFilter() {
     error("请填写站点 Origin。指定路由方法时还需填写完整的编码路径。");
     return;
   }
-  text("applied", Object.keys(filter).length > top ? "已启用" : "");
+  desk.closeFilters();
+  desk.filterState();
   return filter;
 }
 
-async function query(signal, cursor) {
+async function query(signal, cursor, job) {
   const sessionId = $("session").value;
-  if (!sessionId) return;
+  if (!sessionId) return desk.closeFilters();
   // Reuse the exact conditions, especially the relative clock, until a
   // new first page is requested. Never read a moving clock mid-scan.
-  const filter = cursor ? page.filter : readFilter();
+  const automatic = job !== undefined;
+  const filter = automatic ? {...page.filter} : cursor ? page.filter : readFilter();
   if (!filter) return;
+  if (automatic && filter.minutes) filter.nowMs = Date.now();
   const source = $("source").value;
-  if (!cursor) clearPage();
+  if (!cursor && !automatic) {
+    clearPage();
+    text("empty", "正在查询记录…");
+  }
   $("next").disabled = true;
   try {
     const result = await api("records_list", {sessionId, source, filter, cursor, limit: 40}, signal);
+    if (automatic && (!liveList.ready(job) || result.version === page.version && !filter.minutes)) return;
     if (cursor && result.version !== page?.version) throw new Error("cursor_expired");
     clearPage(!!cursor);
     page = {...result, filter, sessionId};
-    recordMutations.pageReady();
     analysisTools.selection();
     $("openExtensions").disabled = $("analyze").disabled = false;
     const scanning = !page.items.length && page.nextCursor;
@@ -344,24 +414,10 @@ async function query(signal, cursor) {
     $("first").disabled = !cursor;
     $("empty").hidden = !!page.items.length;
     text("empty", scanning ? "正在分批检查存档。继续扫描后，按全局顺序显示记录。" : "当前可读范围没有匹配记录。");
-    for (const row of page.items) {
-      const tr = $("rows").insertRow();
-      for (const value of [clock(row.atMs), row.method, row.upstreamCode, row.clientCode, outcome(row), duration(row.durationMs)]) {
-        tr.insertCell().textContent = value ?? "—";
-      }
-      if (row.upstreamCode >= 400) tr.cells[2].className = "bad";
-      if (row.isFailure) tr.cells[4].className = "bad";
-      const button = document.createElement("button");
-      button.textContent = row.ref.recordId.slice(0, 10);
-      button.title = row.ref.recordId;
-      const cell = tr.insertCell();
-      recordMutations.addSelector(row, cell);
-      cell.append(button);
-      tr.onclick = () => run(sig => detail(sig, row.ref, tr));
-    }
-    document.querySelector(".scroll").scrollTop = 0;
-    if ($("advanced").open && $("coverage").getBoundingClientRect().top > window.innerHeight - 160)
-      $("coverage").scrollIntoView({block: "start"});
+    recordMutations.pageReady();
+    desk.showPage();
+    recordMutations.syncSelection();
+    liveList.sync();
   } finally {
     if (!signal.aborted) $("next").disabled = !page?.nextCursor;
   }
@@ -369,13 +425,22 @@ async function query(signal, cursor) {
 
 async function detail(signal, ref, tr) {
   clearDetail();
-  tr?.classList.add("selected");
-  const d = await api("records_get", {ref, source: page.source, version: page.version}, signal);
+  desk.startInspector(tr, ref);
+  signal.addEventListener("abort", clearDetail, {once: true});
+  let d;
+  try {
+    d = await api("records_get", {ref, source: page.source, version: page.version}, signal);
+  } catch (e) {
+    if (!signal.aborted) clearDetail();
+    throw e;
+  } finally {
+    signal.removeEventListener("abort", clearDetail);
+  }
   const parts = ["Request", "Sent", "Response", "Delivered"].flatMap((key, i) =>
     d["has" + key] ? [["请求", "发出", "响应", "交付"][i]] : []);
   const fields = {
-    方法: d.method, 上游: d.upstreamCode, 交付: d.clientCode, gRPC: d.grpcStatus,
-    判定: outcome(d), 耗时: duration(d.durationMs), 等待: duration(d.waitMs),
+    上游状态码: d.upstreamCode, 交付状态码: d.clientCode, gRPC: d.grpcStatus,
+    异常判定: outcome(d), 断点等待: duration(d.waitMs),
     模拟: d.simulated ? "是" : "否", 部分记录: d.partial ? "是" : "否",
     报文: parts.join(" · ") || "无", "记录 ID": ref.recordId, 会话: ref.sessionId, 实例: ref.instanceId
   };
@@ -392,7 +457,7 @@ async function detail(signal, ref, tr) {
   $("pick").hidden = true;
   $("copy").hidden = false;
   $("related").hidden = !targetsAllowed;
-  if (!tr) $("fields").scrollIntoView({block: "nearest"});
+  desk.inspector(d);
   text("copy", "复制完整引用");
 }
 
@@ -406,6 +471,7 @@ $("refresh").onclick = loadSessions;
 $("first").onclick = $("apply").onclick = $("query").onclick = () => run(signal => query(signal));
 $("next").onclick = () => run(signal => query(signal, page.nextCursor));
 function changed() {
+  liveList.stop();
   request?.abort();
   clearPage();
   error();
@@ -413,21 +479,25 @@ function changed() {
 }
 
 $("filters").oninput = event => {
+  if (event.target.closest("#advanced") || event.target.id === "order") return;
+  if (event.target.id === "keyword" && !event.target.value) $("inline").checked = false;
   changed();
-  if (event.target.matches(".controls select")) $("query").click();
+  text("empty", "按回车或点击查询，应用当前条件。");
+  desk.filterState();
 };
 $("filters").onkeydown = event => {
   if (event.key === "Enter" && !event.isComposing && event.target.matches("input")) $("query").click();
 };
 $("reset").onclick = () => {
+  desk.closeFilters();
   resetFilters();
+  desk.filterState();
   $("query").click();
 };
 $("addScope").onclick = () => {
   if ($("scopeRules").children.length >= 64) return error("最多可添加 64 条范围规则。");
-  changed();
   const rule = $("scopeTemplate").content.firstElementChild.cloneNode(true);
-  rule.querySelector("button").onclick = () => { rule.remove(); changed(); };
+  rule.querySelector("button").onclick = () => rule.remove();
   $("scopeRules").append(rule);
   rule.querySelector("input").focus();
 };
@@ -500,7 +570,20 @@ function showReport(result, anchor) {
   }
   if (ranked.length) {
     const part = section("耗时排行 · 前 " + ranked.length + " 条", !relations);
-    line(part, "核对详情", ...ranked.map(item => link(item.id, duration(item.durationMs) + " · ")));
+    const chart = element("div");
+    chart.className = "ranking";
+    for (const [i, item] of ranked.entries()) {
+      const button = link(item.id);
+      const meter = element("progress");
+      meter.max = Math.max(1, ranked[0].durationMs);
+      meter.value = item.durationMs;
+      meter.setAttribute("aria-hidden", "true");
+      button.prepend(element("span", String(i + 1).padStart(2, "0") + " "));
+      button.append(meter, element("strong", " " + duration(item.durationMs)));
+      button.title = "查看记录 " + item.id;
+      chart.append(button);
+    }
+    part.append(chart);
   }
   if (sites?.origins) {
     const part = section("站点和路由 · 按请求数排序");
@@ -526,11 +609,15 @@ function showReport(result, anchor) {
 // reading a new clock. A superseded request cannot repopulate the panel.
 async function analyze(signal, ref) {
   const {sessionId, source, filter, version} = page;
+  desk.analysis("analysis");
   $("analysis").hidden = false;
   $("report").replaceChildren();
-  text("closeAnalysis", "取消");
+  $("closeAnalysis").hidden = false;
   text("progress", "正在分析全部命中…");
-  const cancel = () => { $("analysis").hidden = true; };
+  const cancel = () => {
+    $("analysis").hidden = $("closeAnalysis").hidden = true;
+    desk.hideAnalysis("analysis");
+  };
   signal.addEventListener("abort", cancel, {once: true});
   try {
     let cursor;
@@ -548,9 +635,9 @@ async function analyze(signal, ref) {
       text("progress", info.join(" · "));
       if (!cursor) showReport(result, ref);
     } while (cursor);
-    text("closeAnalysis", "收起");
+    $("closeAnalysis").hidden = true;
   } catch (e) {
-    cancel();
+    if (!signal.aborted) cancel();
     throw e;
   } finally {
     signal.removeEventListener("abort", cancel);
@@ -558,11 +645,5 @@ async function analyze(signal, ref) {
 }
 
 $("analyze").onclick = () => run(signal => analyze(signal));
-$("related").onclick = () => {
-  run(signal => analyze(signal, reference));
-  $("analysis").scrollIntoView({block: "start"});
-};
-$("closeAnalysis").onclick = () => {
-  if ($("closeAnalysis").textContent === "取消") request?.abort();
-  $("analysis").hidden = true;
-};
+$("related").onclick = () => run(signal => analyze(signal, reference));
+$("closeAnalysis").onclick = () => request?.abort();

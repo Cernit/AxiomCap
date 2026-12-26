@@ -88,6 +88,103 @@ def codex():
                 proc.wait()
 
 
+def check_workspace(page, shop, record):
+    """Exercise the inspector and navigation on the same six imported rows."""
+    rows = page.locator("#rows tr")
+    expect(rows).to_have_count(6)
+    expect(page.locator("#insights .latency button")).to_have_count(6)
+    assert page.locator("#rows").bounding_box()["y"] < page.viewport_size["height"]
+    page.click("#theme")
+    page.click('#themes [data-theme="dark"]')
+    page.reload()
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    expect(rows).to_have_count(6)
+    page.click("#theme")
+    page.click('#themes [data-theme="auto"]')
+    page.keyboard.press("/")
+    expect(page.locator("#keyword")).to_be_focused()
+    page.locator("#keyword").fill("/v2/items")
+    page.keyboard.press("Enter")
+    expect(rows).to_have_count(4)
+    page.click('[data-category="failures"]')
+    expect(rows).to_have_count(1)
+    page.click("#tickPage")
+    page.click("#showFilters")
+    page.fill("#methods", "POST")
+    page.click("#addScope")
+    page.keyboard.press("Escape")
+    expect(page.locator("#methods")).to_have_value("")
+    expect(page.locator("#scopeRules > div")).to_have_count(0)
+    expect(page.locator("#selectionCount")).to_contain_text("1")
+    page.click("#historyNav")
+    page.fill("#historySearch", shop[:10])
+    page.select_option("#historyType", "closedHistory")
+    page.click("#historyList button")
+    expect(rows).to_have_count(6)
+    expect(page.locator("#keyword")).to_have_value("")
+    expect(page.locator("#source")).to_have_value("closedHistory")
+    expect(page.locator("#tickPage")).not_to_be_checked()
+    page.click("#showFilters")
+    page.fill("#term", "try again")
+    page.select_option("#textScope", "responseBody")
+    page.click("#apply")
+    expect(rows).to_have_count(1)
+    page.click("#insights .latency button")
+    expect(page.locator("#fields")).to_contain_text(record)
+    page.click('[data-detail="response"]')
+    expect(page.locator("#messageRows")).to_contain_text("try again")
+    page.keyboard.press("Escape")
+    page.click("#related")
+    page.locator("#report .examples", has_text="后续同目标请求").get_by_text("对比").click()
+    page.select_option("#part", "body")
+    expect(page.locator("#messageStatus")).to_contain_text("耗时减少 656 ms")
+    expect(page.locator("#messageRows .changed")).to_have_count(5)
+    desktop = page.viewport_size
+    for width in [320, 390, 820, 1024, 1440]:
+        page.set_viewport_size({"width": width, "height": 740})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+        assert page.locator("#messageView").evaluate("el => el.scrollWidth <= el.clientWidth + 1"), width
+    page.set_viewport_size(desktop)
+    page.click("#swap")
+    expect(page.locator("#messageStatus")).to_contain_text("耗时增加 656 ms")
+    page.click("#closeMessage")
+    page.click("#trafficNav")
+    page.click("#closeDetail")
+    expect(rows).to_have_count(1)
+    page.click("#filterChips .link")
+    expect(rows).to_have_count(6)
+    page.keyboard.press("ArrowDown")
+    expect(rows.first).to_have_class("selected")
+    page.keyboard.press("ArrowDown")
+    expect(rows.nth(1)).to_have_class("selected")
+    expect(page.locator("#fields")).to_contain_text(rows.nth(1).locator("button").get_attribute("title"))
+    page.keyboard.press("Escape")
+    expect(page.locator("#inspector")).to_be_hidden()
+    page.click("#waterfall")
+    expect(page.locator("#rows .record-id line")).to_have_count(6)
+    expect(page.locator("#timeScale")).to_contain_text("2004 ms")
+    for i in (3, 2):
+        rows.nth(i).locator("input").check()
+    page.click("#batchCompare")
+    page.select_option("#part", "body")
+    expect(page.locator("#messageStatus")).to_contain_text("耗时减少 656 ms")
+    expect(page.locator("#messageSides > div").first).to_contain_text(record)
+    page.keyboard.press("Escape")
+    page.click("#unselect")
+    expect(page.locator("#batchCompare")).to_be_hidden()
+    page.set_viewport_size({"width": 390, "height": 740})
+    rows.nth(3).locator(".record-id button").click()
+    page.click("#related")
+    expect(page.locator("#analysis")).to_be_visible()
+    expect(page.locator("#inspector")).to_be_hidden()
+    page.click("#trafficNav")
+    expect(page.locator("#fields")).to_contain_text(record)
+    page.click("#closeDetail")
+    page.click("#waterfall")
+    page.set_viewport_size(desktop)
+    print("theme, search, filters, history, waterfall, comparisons, narrow layout and keyboard passed", flush=True)
+
+
 def check(device, browser, transport):
     with ExitStack() as clients:
         with device.start(transport) as ready:
@@ -97,6 +194,8 @@ def check(device, browser, transport):
             page = browser.new_page()
             clients.callback(page.close)
             page.set_default_timeout(12000)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
             for attempt in range(2):
                 compare_code(cmd, ready, lambda code: device.command("approve", code=code))
                 page.goto(web_url(clients, cmd))
@@ -104,6 +203,8 @@ def check(device, browser, transport):
                 page.reload()
                 expect(page.locator("#rows tr").first).to_be_visible()
                 assert [s["sessionId"] for s in call("sessions_list")["items"]] == [ready["shop"]]
+                if not attempt:
+                    check_workspace(page, ready["shop"], ready["record"])
                 choose_session(page, ready["shop"], "closedHistory")
                 page.fill("#upstream", "503")
                 with page.expect_response("**/v1/records_list") as web:
@@ -133,6 +234,7 @@ def check(device, browser, transport):
             page.click("#query")
         expect(page.locator("#workspace")).to_be_hidden()
         expect(page.locator("#fields")).to_be_empty()
+        assert not errors, errors
         print(
             transport,
             "GET 503 / 910 ms, full reference, revocation, re-pairing and disconnect passed",

@@ -17,7 +17,7 @@ const extensions = (() => {
     $("extOutput").replaceChildren();
     text("extStatus", "");
     text("extCount", "");
-    text("extClose", "收起");
+    $("extClose").hidden = true;
     $("extNext").disabled = $("extFirst").disabled = true;
     $("extRun").disabled = false;
   }
@@ -144,7 +144,7 @@ const extensions = (() => {
     queryArgs = params;
     active = request;
     $("extRun").disabled = true;
-    text("extClose", "取消");
+    $("extClose").hidden = false;
     text("extStatus", "正在扫描…");
     const stop = () => {
       active = null;
@@ -177,7 +177,7 @@ const extensions = (() => {
       signal.removeEventListener("abort", stop);
       if (!signal.aborted) {
         active = null;
-        text("extClose", "收起");
+        $("extClose").hidden = true;
         $("extFirst").disabled = !continuation;
         $("extRun").disabled = false;
       }
@@ -187,16 +187,13 @@ const extensions = (() => {
   $("openExtensions").onclick = () => {
     select();
     $("extensions").hidden = false;
-    $("extensions").scrollIntoView({block: "nearest"});
+    desk.analysis("extensions");
   };
   $("extKind").onchange = select;
   $("extForm").oninput = reset;
   $("extForm").onsubmit = event => { event.preventDefault(); run(signal => load(signal)); };
   $("extNext").onclick = () => run(signal => load(signal, next));
   $("extFirst").onclick = () => run(signal => load(signal));
-  $("extClose").onclick = () => {
-    if (active) active.abort();
-    else { close(); $("openExtensions").disabled = !page; }
-  };
+  $("extClose").onclick = () => active?.abort();
   return {configure, close, checkTags};
 })();

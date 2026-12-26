@@ -8,7 +8,9 @@ function tab(fetch, globals = {}) {
   const elements = new Map();
   function element() {
     return {
-      textContent: "", value: "", files: [], options: [], children: [],
+      textContent: "", value: "", files: [], options: [], children: [], dataset: {},
+      setAttribute() {}, removeAttribute() {}, before() {}, querySelector: element, closest: element,
+      get selectedOptions() { return this.options.length ? [this.options[0]] : [{text: ""}]; },
       classList: {toggle() {}}, querySelectorAll() { return []; },
       replaceChildren(...nodes) {
         this.options = [];
@@ -24,6 +26,7 @@ function tab(fetch, globals = {}) {
     };
   }
   const document = {
+    addEventListener() {},
     createElement: element,
     querySelector() { return null; },
     querySelectorAll() { return []; },
@@ -39,7 +42,7 @@ function tab(fetch, globals = {}) {
     clearTimeout() {}, setTimeout() { throw Error("unexpected polling after disconnect"); },
     messageViews: {clearDetail() {}, unpin() {}}
   });
-  for (const script of ["app", "config", "capture", "extensions", "mutations", "tools"]) {
+  for (const script of ["app", "config", "capture", "extensions", "mutations", "tools", "workspace"]) {
     const path = new URL("../../engine/remote_web/" + script + ".js", import.meta.url);
     vm.runInContext(readFileSync(path, "utf8"), context, {filename: script + ".js"});
   }
@@ -228,4 +231,36 @@ test("the session selector traverses the full list and preserves a selection on 
   assert.equal(run('$("session").value'), "selected");
   assert.equal(run('$("session").options.length'), 2);
   assert.equal(run('$("query").disabled'), false);
+});
+
+test("live updates use a first page request and never replace a new selection", async () => {
+  let reply, params;
+  const run = tab((path, {body}) => {
+    assert.equal(path, "/v1/records_list");
+    params = JSON.parse(body);
+    return new Promise(resolve => { reply = resolve; });
+  });
+  run(`
+    let jobs = [];
+    setTimeout = (fn, delay) => jobs.push({fn, delay});
+    page = {sessionId: "session", source: "workingSet", version: "old", filter: {order: "newest"}};
+    $("session").value = page.sessionId;
+    $("source").value = page.source;
+    $("first").disabled = true;
+    liveList.status({running: true, mode: "debug", sessionId: page.sessionId});
+  `);
+  assert.equal(run('$("followLabel").hidden'), false);
+  assert.equal(run("jobs.length"), 0);
+  run('$("follow").checked = true; $("follow").onchange()');
+  assert.equal(run("jobs[0].delay"), 3000);
+  const waiting = run("jobs[0].fn()");
+  assert.deepEqual(params, {sessionId: "session", source: "workingSet", filter: {order: "newest"}, limit: 40});
+  run("desk.selection(1)");
+  reply(success({version: "new", items: []}));
+  await waiting;
+  assert.equal(run("page.version"), "old");
+  assert.equal(run('$("follow").checked'), false);
+  assert.equal(run("jobs.length"), 1);
+  run('page.source = "closedHistory"; liveList.sync()');
+  assert.equal(run('$("followLabel").hidden'), true);
 });

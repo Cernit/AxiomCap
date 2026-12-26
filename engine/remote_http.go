@@ -303,7 +303,7 @@ func serveRemoteWeb(w http.ResponseWriter, path string) {
 		path, mimeType = "/index.html", "text/html"
 	case "/app.css":
 		mimeType = "text/css"
-	case "/app.js", "/capture.js", "/config.js", "/messages.js", "/extensions.js", "/mutations.js", "/tools.js":
+	case "/app.js", "/capture.js", "/config.js", "/messages.js", "/extensions.js", "/mutations.js", "/tools.js", "/workspace.js":
 		mimeType = "text/javascript"
 	default:
 		remoteError(w, errReadMissing)

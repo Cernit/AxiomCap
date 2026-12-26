@@ -27,7 +27,7 @@ const workspaceConfig = (() => {
     extensions: ["脚本与改写顺序", "新建或修改脚本请先停用并保存，再单独启用。顺序按阶段排列，首个匹配项生效。"],
     sources: ["插件订阅源", "新增、换公钥或勾选刷新后，手机将联网校验签名。安装和授权需在手机另行确认。"]
   };
-  let readDomain;
+  let readDomain, currentDomain = "";
 
   // Controls retain drafts locally. Build typed values only at preview time.
   function element(parent, tag, content, cls) {
@@ -301,7 +301,7 @@ const workspaceConfig = (() => {
     domain.disabled = false;
     editing = false;
     $("settingsPanel").hidden = true;
-    $("settings").open = false;
+    if ($("settingsPanel").open) $("settingsPanel").close();
     $("settingsFields").disabled = true;
     groups.replaceChildren();
     $("appPackages").value = $("appMode").value = $("appBudget").value = $("appBody").value = "";
@@ -310,6 +310,7 @@ const workspaceConfig = (() => {
   }
 
   function selectDomain() {
+    currentDomain = domain.value;
     saved = readDomain = null;
     fields.replaceChildren();
     $("captureFields").hidden = !!domain.value;
@@ -317,7 +318,31 @@ const workspaceConfig = (() => {
     text("settingsVersion", "");
     invalidate();
   }
-  domain.onchange = () => { selectDomain(); send("config_get"); };
+  function discardDraft() {
+    if (!saved || !editing || $("settingsFields").disabled) return true;
+    try { if (!Object.keys(patch()).length) return true; } catch {}
+    return confirm("此类别有未保存的修改。放弃修改并继续？");
+  }
+  domain.onchange = () => {
+    if (!discardDraft()) {
+      domain.value = currentDomain;
+      return;
+    }
+    selectDomain();
+    send("config_get");
+  };
+
+  function open(kind = currentDomain) {
+    if ($("settingsPanel").hidden) return;
+    const change = kind !== currentDomain && !domain.disabled;
+    if (change && !discardDraft()) return;
+    if (change) {
+      domain.value = kind;
+      selectDomain();
+    }
+    $("settingsPanel").showModal();
+    if (!saved && !domain.disabled) send("config_get");
+  }
 
   function configure(operations, allowed = []) {
     reset();
@@ -331,10 +356,9 @@ const workspaceConfig = (() => {
     $("settingsPanel").hidden = false;
   }
 
-  $("settings").ontoggle = () => { if ($("settings").open && !saved) send("config_get"); };
   $("settingsFields").oninput = invalidate;
   $("addGroup").onclick = () => { add({name: "", packages: []}); invalidate(); };
-  $("reloadConfig").onclick = () => send("config_get");
+  $("reloadConfig").onclick = () => { if (discardDraft()) return send("config_get"); };
   $("previewConfig").onclick = () => {
     let changes;
     try { changes = patch(); } catch {
@@ -344,5 +368,5 @@ const workspaceConfig = (() => {
     send("config_preview", {expectedRevision: saved.savedRevision, patch: changes});
   };
   $("applyConfig").onclick = () => { if (preview) send("config_apply", preview); };
-  return {reset, configure};
+  return {reset, configure, open};
 })();
