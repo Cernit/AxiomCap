@@ -20,6 +20,7 @@
 #include "dl_monitor.h"
 #include "ipc_io.h"
 #include "jni_conscrypt_hooks.h"
+#include "native_hooks_logic.h"
 #include "plt_hook.h"
 #include "protocol.h"
 #include "static_tls_scanner.h"
@@ -34,12 +35,13 @@ namespace axiom {
 namespace {
 
 constexpr int kSslVerifyOk = 0;
-constexpr int kSslVerifyRetry = 2;
 constexpr long kX509VOk = 0;
 constexpr int kTlsExtHostName = 0;
 constexpr size_t kMaxTlsLibSlots = 16;
 constexpr size_t kMaxTrackedPointers = 2048;
 constexpr size_t kMbedtlsCrtAllocSize = 4096;
+constexpr long kCtxExDataOpenSsl = 0x5A01;
+constexpr long kCtxExDataWolfSsl = 0x5A02;
 
 using BoringCustomVerifyCb = int (*)(void* ssl, uint8_t* out_alert);
 using OpenSslVerifyCb = int (*)(int preverify_ok, void* x509_store_ctx);
@@ -54,6 +56,13 @@ using FnX509VerifyCert = int (*)(void* store_ctx);
 using FnSslGetVerifyResult = long (*)(const void* ssl);
 using FnSslFree = void (*)(void* ssl);
 using FnSslCtxFree = void (*)(void* ctx);
+using FnSslNew = void* (*)(void* ctx);
+using FnSslCtxGetExNewIndex = int (*)(long argl, void* argp, void* new_func, void* dup_func,
+                                      void* free_func);
+using FnCryptoGetExNewIndex = int (*)(int class_index, long argl, void* argp, void* new_func,
+                                      void* dup_func, void* free_func);
+using FnSslCtxSetExData = int (*)(void* ctx, int idx, void* data);
+using FnSslCtxGetExData = void* (*)(const void* ctx, int idx);
 
 using FnSslGetSslCtx = void* (*)(const void* ssl);
 using FnSslGet0PeerCerts = const void* (*)(const void* ssl);
@@ -116,45 +125,6 @@ struct CertVerifyCbEntry {
   void* arg = nullptr;
 };
 
-template <typename Key, typename Val>
-struct TrackedMap {
-  std::unordered_map<Key, Val> map;
-  std::deque<Key> order;
-
-  void put(const Key& k, Val v) {
-    auto it = map.find(k);
-    if (it != map.end()) {
-      it->second = std::move(v);
-      return;
-    }
-    while (map.size() >= kMaxTrackedPointers && !order.empty()) {
-      Key victim = order.front();
-      order.pop_front();
-      map.erase(victim);
-    }
-    map.emplace(k, std::move(v));
-    order.push_back(k);
-  }
-
-  bool get(const Key& k, Val* out) const {
-    auto it = map.find(k);
-    if (it == map.end()) return false;
-    if (out != nullptr) *out = it->second;
-    return true;
-  }
-
-  void erase(const Key& k) {
-    map.erase(k);
-    if (order.size() > kMaxTrackedPointers * 2) {
-      std::deque<Key> compacted;
-      for (const Key& item : order) {
-        if (map.find(item) != map.end()) compacted.push_back(item);
-      }
-      order = std::move(compacted);
-    }
-  }
-};
-
 struct TlsLibSyms {
   uintptr_t fbase = 0;
 
@@ -168,6 +138,7 @@ struct TlsLibSyms {
   FnSslGetVerifyResult orig_ssl_get_verify_result = nullptr;
   FnSslFree orig_ssl_free = nullptr;
   FnSslCtxFree orig_ssl_ctx_free = nullptr;
+  FnSslNew orig_ssl_new = nullptr;
   FnSslGet0PeerCerts orig_ssl_get0_peer_certs = nullptr;
   FnSslGetPeerCert orig_ssl_get_peer_cert = nullptr;
   FnSslGetPeerCert orig_ssl_get1_peer_cert = nullptr;
@@ -186,6 +157,7 @@ struct TlsLibSyms {
   FnSslGetPeerCert orig_wolfssl_get_peer_cert = nullptr;
   FnSslFree orig_wolfssl_free = nullptr;
   FnSslCtxFree orig_wolfssl_ctx_free = nullptr;
+  FnSslNew orig_wolfssl_new = nullptr;
 
   // Helper symbols resolved from same TLS/crypto library
   FnSslGetSslCtx ssl_get_ssl_ctx = nullptr;
@@ -228,6 +200,31 @@ struct TlsLibSyms {
   FnMbedtlsCrtInit mbedtls_crt_init = nullptr;
   FnMbedtlsCrtParseDer mbedtls_crt_parse_der = nullptr;
   FnMbedtlsCrtFree mbedtls_crt_free = nullptr;
+
+  // CTX ex_data guard: the free callback runs only when the TLS library drops the
+  // final reference, so callback maps never need to be kept after true destruction.
+  FnSslCtxGetExNewIndex ssl_ctx_get_ex_new_index = nullptr;
+  FnCryptoGetExNewIndex ssl_crypto_get_ex_new_index = nullptr;
+  FnSslCtxSetExData ssl_ctx_set_ex_data = nullptr;
+  FnSslCtxGetExData ssl_ctx_get_ex_data = nullptr;
+  int ctx_ex_data_idx = -1;
+  FnSslCtxGetExNewIndex wolfssl_ctx_get_ex_new_index = nullptr;
+  FnSslCtxSetExData wolfssl_ctx_set_ex_data = nullptr;
+  FnSslCtxGetExData wolfssl_ctx_get_ex_data = nullptr;
+  int wolf_ctx_ex_data_idx = -1;
+};
+
+enum class NativeCacheKind {
+  kBoringChainStack,
+  kOpenSslChainStack,
+  kOpenSslLeafX509,
+  kMbedtlsPeerCrt,
+};
+
+struct RetiredNativeHandle {
+  NativeCacheKind kind;
+  void* ptr = nullptr;
+  size_t slot = kMaxTlsLibSlots;
 };
 
 struct CachedSslShadow {
@@ -240,6 +237,9 @@ struct CachedSslShadow {
   size_t openssl_leaf_slot = kMaxTlsLibSlots;
   void* mbedtls_peer_crt = nullptr;     // mbedtls_x509_crt* owned until mbedtls_ssl_free
   size_t mbedtls_slot = kMaxTlsLibSlots;
+  // Native views previously handed out to callers. They must stay alive until the
+  // TLS object is freed because the public getters return borrowed pointers.
+  std::vector<RetiredNativeHandle> retired;
 };
 
 struct VerifiedSslRing {
@@ -304,7 +304,7 @@ struct RuntimeState {
   std::mutex plt_mu;
   std::unordered_set<uintptr_t> plt_patched_bases;
 
-  // Per-library resolved TLS symbols & callback registries (FIFO-bounded)
+  // Per-library resolved TLS symbols & callback registries (LRU-bounded)
   std::mutex tls_mu;
   std::array<TlsLibSyms, kMaxTlsLibSlots> lib_slots{};
   size_t lib_slot_count = 0;
@@ -328,6 +328,28 @@ RuntimeState& rt() {
   return *instance;
 }
 
+void on_ssl_ctx_ex_data_free(void* parent,
+                             void* ptr,
+                             void* ad,
+                             int idx,
+                             long argl,
+                             void* argp) {
+  (void)ptr;
+  (void)ad;
+  (void)idx;
+  (void)argp;
+  if (parent == nullptr) return;
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.tls_mu);
+  if (argl == kCtxExDataWolfSsl) {
+    st.wolf_ctx_verify_cbs.erase(parent);
+  } else if (argl == kCtxExDataOpenSsl) {
+    st.ctx_custom_cbs.erase(parent);
+    st.ctx_verify_cbs.erase(parent);
+    st.ctx_cert_verify_cbs.erase(parent);
+  }
+}
+
 int64_t steady_now_ms() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
@@ -348,52 +370,85 @@ void close_companion_locked(RuntimeState& st) {
   }
 }
 
-void free_cached_native_stacks(CachedSslShadow& entry) {
+void free_native_handle(NativeCacheKind kind, void* ptr, size_t slot) {
+  if (ptr == nullptr || slot >= kMaxTlsLibSlots) return;
   auto& st = rt();
-  if (entry.boring_chain_stack != nullptr && entry.boring_slot < kMaxTlsLibSlots) {
-    TlsLibSyms syms{};
-    {
-      std::lock_guard<std::mutex> lock(st.tls_mu);
-      syms = st.lib_slots[entry.boring_slot];
-    }
-    if (syms.sk_pop_free != nullptr && syms.crypto_buffer_free != nullptr) {
-      syms.sk_pop_free(entry.boring_chain_stack, syms.crypto_buffer_free);
-    }
+  TlsLibSyms syms{};
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    syms = st.lib_slots[slot];
+  }
+  switch (kind) {
+    case NativeCacheKind::kBoringChainStack:
+      if (syms.sk_pop_free != nullptr && syms.crypto_buffer_free != nullptr) {
+        syms.sk_pop_free(ptr, syms.crypto_buffer_free);
+      }
+      break;
+    case NativeCacheKind::kOpenSslChainStack:
+      if (syms.sk_pop_free != nullptr && syms.x509_free != nullptr) {
+        syms.sk_pop_free(ptr, syms.x509_free);
+      }
+      break;
+    case NativeCacheKind::kOpenSslLeafX509:
+      if (syms.x509_free != nullptr) syms.x509_free(ptr);
+      break;
+    case NativeCacheKind::kMbedtlsPeerCrt:
+      if (syms.mbedtls_crt_free != nullptr) syms.mbedtls_crt_free(ptr);
+      std::free(ptr);
+      break;
+  }
+}
+
+void free_cached_native_stacks(CachedSslShadow& entry) {
+  free_native_handle(NativeCacheKind::kBoringChainStack, entry.boring_chain_stack,
+                     entry.boring_slot);
+  entry.boring_chain_stack = nullptr;
+  entry.boring_slot = kMaxTlsLibSlots;
+  free_native_handle(NativeCacheKind::kOpenSslChainStack, entry.openssl_chain_stack,
+                     entry.openssl_slot);
+  entry.openssl_chain_stack = nullptr;
+  entry.openssl_slot = kMaxTlsLibSlots;
+  free_native_handle(NativeCacheKind::kOpenSslLeafX509, entry.openssl_leaf_x509,
+                     entry.openssl_leaf_slot);
+  entry.openssl_leaf_x509 = nullptr;
+  entry.openssl_leaf_slot = kMaxTlsLibSlots;
+  free_native_handle(NativeCacheKind::kMbedtlsPeerCrt, entry.mbedtls_peer_crt,
+                     entry.mbedtls_slot);
+  entry.mbedtls_peer_crt = nullptr;
+  entry.mbedtls_slot = kMaxTlsLibSlots;
+  for (const auto& handle : entry.retired) {
+    free_native_handle(handle.kind, handle.ptr, handle.slot);
+  }
+  entry.retired.clear();
+}
+
+// Drop the current native views from CachedSslShadow without freeing them. Used when
+// the replayed chain changes for an SSL object that callers may still hold pointers
+// into; the handles are released together with the SSL cache entry.
+void retire_cached_native_stacks(CachedSslShadow& entry) {
+  if (entry.boring_chain_stack != nullptr) {
+    entry.retired.push_back(
+        {NativeCacheKind::kBoringChainStack, entry.boring_chain_stack, entry.boring_slot});
     entry.boring_chain_stack = nullptr;
+    entry.boring_slot = kMaxTlsLibSlots;
   }
-  if (entry.openssl_chain_stack != nullptr && entry.openssl_slot < kMaxTlsLibSlots) {
-    TlsLibSyms syms{};
-    {
-      std::lock_guard<std::mutex> lock(st.tls_mu);
-      syms = st.lib_slots[entry.openssl_slot];
-    }
-    if (syms.sk_pop_free != nullptr && syms.x509_free != nullptr) {
-      syms.sk_pop_free(entry.openssl_chain_stack, syms.x509_free);
-    }
+  if (entry.openssl_chain_stack != nullptr) {
+    entry.retired.push_back(
+        {NativeCacheKind::kOpenSslChainStack, entry.openssl_chain_stack, entry.openssl_slot});
     entry.openssl_chain_stack = nullptr;
+    entry.openssl_slot = kMaxTlsLibSlots;
   }
-  if (entry.openssl_leaf_x509 != nullptr && entry.openssl_leaf_slot < kMaxTlsLibSlots) {
-    TlsLibSyms syms{};
-    {
-      std::lock_guard<std::mutex> lock(st.tls_mu);
-      syms = st.lib_slots[entry.openssl_leaf_slot];
-    }
-    if (syms.x509_free != nullptr) {
-      syms.x509_free(entry.openssl_leaf_x509);
-    }
+  if (entry.openssl_leaf_x509 != nullptr) {
+    entry.retired.push_back(
+        {NativeCacheKind::kOpenSslLeafX509, entry.openssl_leaf_x509, entry.openssl_leaf_slot});
     entry.openssl_leaf_x509 = nullptr;
+    entry.openssl_leaf_slot = kMaxTlsLibSlots;
   }
-  if (entry.mbedtls_peer_crt != nullptr && entry.mbedtls_slot < kMaxTlsLibSlots) {
-    TlsLibSyms syms{};
-    {
-      std::lock_guard<std::mutex> lock(st.tls_mu);
-      syms = st.lib_slots[entry.mbedtls_slot];
-    }
-    if (syms.mbedtls_crt_free != nullptr) {
-      syms.mbedtls_crt_free(entry.mbedtls_peer_crt);
-    }
-    std::free(entry.mbedtls_peer_crt);
+  if (entry.mbedtls_peer_crt != nullptr) {
+    entry.retired.push_back(
+        {NativeCacheKind::kMbedtlsPeerCrt, entry.mbedtls_peer_crt, entry.mbedtls_slot});
     entry.mbedtls_peer_crt = nullptr;
+    entry.mbedtls_slot = kMaxTlsLibSlots;
   }
 }
 
@@ -702,6 +757,26 @@ size_t get_or_register_tls_slot(void* callee_addr) {
   syms.mbedtls_crt_free = reinterpret_cast<FnMbedtlsCrtFree>(
       resolve_sym_with_fallback(h_primary, h_crypto, "mbedtls_x509_crt_free"));
 
+  // CTX life-cycle guard hooks (optional; used when the TLS library exposes ex_data).
+  syms.ssl_ctx_get_ex_new_index = reinterpret_cast<FnSslCtxGetExNewIndex>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "SSL_CTX_get_ex_new_index"));
+  if (syms.ssl_ctx_get_ex_new_index == nullptr) {
+    // OpenSSL implements SSL_CTX_get_ex_new_index as a macro over the generic
+    // libcrypto entry point; CRYPTO_EX_INDEX_SSL_CTX == 1 in OpenSSL.
+    syms.ssl_crypto_get_ex_new_index = reinterpret_cast<FnCryptoGetExNewIndex>(
+        resolve_sym_with_fallback(h_primary, h_crypto, "CRYPTO_get_ex_new_index"));
+  }
+  syms.ssl_ctx_set_ex_data = reinterpret_cast<FnSslCtxSetExData>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "SSL_CTX_set_ex_data"));
+  syms.ssl_ctx_get_ex_data = reinterpret_cast<FnSslCtxGetExData>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "SSL_CTX_get_ex_data"));
+  syms.wolfssl_ctx_get_ex_new_index = reinterpret_cast<FnSslCtxGetExNewIndex>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_CTX_get_ex_new_index"));
+  syms.wolfssl_ctx_set_ex_data = reinterpret_cast<FnSslCtxSetExData>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_CTX_set_ex_data"));
+  syms.wolfssl_ctx_get_ex_data = reinterpret_cast<FnSslCtxGetExData>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "wolfSSL_CTX_get_ex_data"));
+
   if (h_primary != nullptr) xdl_close(h_primary);
   if (h_crypto != nullptr) xdl_close(h_crypto);
 
@@ -710,6 +785,26 @@ size_t get_or_register_tls_slot(void* callee_addr) {
     if (st.lib_slots[i].fbase == fbase) return i;
   }
   if (st.lib_slot_count >= kMaxTlsLibSlots) return kMaxTlsLibSlots;
+  if (syms.ssl_ctx_set_ex_data != nullptr &&
+      (syms.ssl_ctx_get_ex_new_index != nullptr || syms.ssl_crypto_get_ex_new_index != nullptr)) {
+    int ex_idx = -1;
+    if (syms.ssl_ctx_get_ex_new_index != nullptr) {
+      ex_idx = syms.ssl_ctx_get_ex_new_index(
+          kCtxExDataOpenSsl, nullptr, nullptr, nullptr,
+          reinterpret_cast<void*>(&on_ssl_ctx_ex_data_free));
+    } else {
+      ex_idx = syms.ssl_crypto_get_ex_new_index(
+          1 /* CRYPTO_EX_INDEX_SSL_CTX */, kCtxExDataOpenSsl, nullptr, nullptr, nullptr,
+          reinterpret_cast<void*>(&on_ssl_ctx_ex_data_free));
+    }
+    if (ex_idx >= 0) syms.ctx_ex_data_idx = ex_idx;
+  }
+  if (syms.wolfssl_ctx_get_ex_new_index != nullptr && syms.wolfssl_ctx_set_ex_data != nullptr) {
+    int ex_idx = syms.wolfssl_ctx_get_ex_new_index(
+        kCtxExDataWolfSsl, nullptr, nullptr, nullptr,
+        reinterpret_cast<void*>(&on_ssl_ctx_ex_data_free));
+    if (ex_idx >= 0) syms.wolf_ctx_ex_data_idx = ex_idx;
+  }
   size_t idx = st.lib_slot_count++;
   st.lib_slots[idx] = syms;
   LOGI("Registered TLS lib slot %zu for %s", idx, fname.c_str());
@@ -821,6 +916,16 @@ bool extract_leaf_der_from_wolfssl_x509(const TlsLibSyms& syms,
   return false;
 }
 
+// Attach a tiny ex_data guard to a CTX that owns callback mappings. The TLS library
+// invokes on_ssl_ctx_ex_data_free() only when the last reference to the CTX is dropped,
+// so mappings survive caller-side SSL_CTX_free() while live SSL objects remain and are
+// removed before the address can be reused by a new CTX.
+void attach_ctx_ex_data_guard(void* ctx, FnSslCtxSetExData set_ex_data, int idx) {
+  if (ctx != nullptr && set_ex_data != nullptr && idx >= 0) {
+    (void)set_ex_data(ctx, idx, ctx);
+  }
+}
+
 // --- Verify callback trampolines ---
 
 template <size_t Slot>
@@ -851,34 +956,42 @@ int custom_verify_trampoline(void* ssl, uint8_t* out_alert) {
   VerifyResult vr = VerifyResult::kInvalidInput;
   const bool bypassed = evaluate_leaf_policy(
       has_leaf ? leaf_der.data() : nullptr, leaf_der.size(), expected_sni, &bundle, &vr);
-  if (bypassed) {
-    st.verified_ssls.mark(ssl);
-    if (vr == VerifyResult::kVerified && !bundle.upstream_certs.empty()) {
-      cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
-    }
-    report_runtime_event(EventType::kNativeBypass);
+  if (bypassed && vr == VerifyResult::kVerified && !bundle.upstream_certs.empty()) {
+    // Cache before invoking app code so the original callback can observe the replayed
+    // upstream chain on its first invocation (including async verification retries).
+    cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
   }
 
   // The original callback is app code (Cronet, for example). It may populate connection state,
   // extract the peer chain, or request an asynchronous retry. Always run it after caching the
   // replayed chain. In CA-bound mode its final result stays authoritative; permissive mode may
   // override an invalid result, but must propagate retry so async verification can resume.
+  const bool has_orig_cb = orig_cb != nullptr;
   int orig_ret = kSslVerifyOk;
-  if (orig_cb != nullptr) {
+  if (has_orig_cb) {
     uint8_t local_alert = 0;
     orig_ret = orig_cb(ssl, out_alert != nullptr ? out_alert : &local_alert);
-  } else if (!bypassed) {
-    orig_ret = 1;
   }
+  const verify_logic::CustomVerifyOutcome outcome = verify_logic::resolve_custom_verify(
+      bypassed, has_orig_cb, orig_ret, bypassed && query_live_permissive_active());
   if (bypassed) {
-    if (orig_cb != nullptr && orig_ret == kSslVerifyRetry) return orig_ret;
-    if (query_live_permissive_active()) return kSslVerifyOk;
-    return orig_ret;
+    if (outcome.accepted) {
+      st.verified_ssls.mark(ssl);
+      report_runtime_event(EventType::kNativeBypass);
+    } else if (outcome.clear_verified) {
+      // CA-bound verification rejected, or no original callback was available to honor.
+      // Fail closed and revoke any success state from an earlier tentative attempt.
+      st.verified_ssls.erase(ssl);
+      if (is_reject_telemetry_reason(vr)) {
+        report_runtime_event(EventType::kCaMismatchReject, static_cast<uint32_t>(vr));
+      }
+    }
+    return outcome.return_value;
   }
-  if (orig_ret != kSslVerifyOk && is_reject_telemetry_reason(vr)) {
+  if (outcome.return_value != kSslVerifyOk && is_reject_telemetry_reason(vr)) {
     report_runtime_event(EventType::kCaMismatchReject, static_cast<uint32_t>(vr));
   }
-  return orig_ret;
+  return outcome.return_value;
 }
 
 template <size_t Slot>
@@ -1084,13 +1197,18 @@ template <size_t Slot>
 void proxy_SSL_CTX_set_custom_verify(void* ctx, int mode, BoringCustomVerifyCb cb) {
   auto& st = rt();
   FnSslCtxSetCustomVerify orig = nullptr;
+  FnSslCtxSetExData set_ex_data = nullptr;
+  int ex_data_idx = -1;
   {
     std::lock_guard<std::mutex> lock(st.tls_mu);
     orig = st.lib_slots[Slot].orig_ssl_ctx_set_custom_verify;
+    set_ex_data = st.lib_slots[Slot].ssl_ctx_set_ex_data;
+    ex_data_idx = st.lib_slots[Slot].ctx_ex_data_idx;
     if (ctx != nullptr) {
       if (cb != nullptr) {
         st.ctx_custom_cbs.put(ctx, cb);
         cb = &custom_verify_trampoline<Slot>;
+        attach_ctx_ex_data_guard(ctx, set_ex_data, ex_data_idx);
       } else {
         st.ctx_custom_cbs.erase(ctx);
       }
@@ -1122,13 +1240,18 @@ template <size_t Slot>
 void proxy_SSL_CTX_set_verify(void* ctx, int mode, OpenSslVerifyCb cb) {
   auto& st = rt();
   FnSslCtxSetVerify orig = nullptr;
+  FnSslCtxSetExData set_ex_data = nullptr;
+  int ex_data_idx = -1;
   {
     std::lock_guard<std::mutex> lock(st.tls_mu);
     orig = st.lib_slots[Slot].orig_ssl_ctx_set_verify;
+    set_ex_data = st.lib_slots[Slot].ssl_ctx_set_ex_data;
+    ex_data_idx = st.lib_slots[Slot].ctx_ex_data_idx;
     if (ctx != nullptr) {
       if (cb != nullptr) {
         st.ctx_verify_cbs.put(ctx, cb);
         cb = &openssl_verify_cb_trampoline<Slot>;
+        attach_ctx_ex_data_guard(ctx, set_ex_data, ex_data_idx);
       } else if (mode != 0) {
         // Wrap default peer verification (cb == NULL) so single-SO OpenSSL builds are covered.
         st.ctx_verify_cbs.erase(ctx);
@@ -1166,15 +1289,20 @@ template <size_t Slot>
 void proxy_SSL_CTX_set_cert_verify_callback(void* ctx, OpenSslCertVerifyCb cb, void* arg) {
   auto& st = rt();
   FnSslCtxSetCertVerifyCb orig = nullptr;
+  FnSslCtxSetExData set_ex_data = nullptr;
+  int ex_data_idx = -1;
   void* pass_arg = arg;
   {
     std::lock_guard<std::mutex> lock(st.tls_mu);
     orig = st.lib_slots[Slot].orig_ssl_ctx_set_cert_verify_cb;
+    set_ex_data = st.lib_slots[Slot].ssl_ctx_set_ex_data;
+    ex_data_idx = st.lib_slots[Slot].ctx_ex_data_idx;
     if (ctx != nullptr) {
       if (cb != nullptr) {
         st.ctx_cert_verify_cbs.put(ctx, CertVerifyCbEntry{cb, arg});
         cb = &cert_verify_cb_trampoline<Slot>;
         pass_arg = ctx;
+        attach_ctx_ex_data_guard(ctx, set_ex_data, ex_data_idx);
       } else {
         st.ctx_cert_verify_cbs.erase(ctx);
       }
@@ -1262,11 +1390,45 @@ void proxy_SSL_CTX_free(void* ctx) {
   FnSslCtxFree orig = nullptr;
   {
     std::lock_guard<std::mutex> lock(st.tls_mu);
-    // SSL_CTX_free only drops the caller's reference; SSL objects may keep the ctx alive and
-    // still invoke our trampolines later. Keep callback mappings until the bounded LRU evicts them.
-    orig = st.lib_slots[Slot].orig_ssl_ctx_free;
+    auto& syms = st.lib_slots[Slot];
+    orig = syms.orig_ssl_ctx_free;
+    if (ctx != nullptr) {
+      // With the ex_data guard, the free callback erases mappings only when the TLS
+      // library releases the final reference. Without it, erase at caller-side free
+      // instead of leaving stale raw-pointer keys that an address reuse could hit.
+      const bool guarded = syms.ctx_ex_data_idx >= 0 &&
+                           syms.ssl_ctx_get_ex_data != nullptr &&
+                           syms.ssl_ctx_get_ex_data(ctx, syms.ctx_ex_data_idx) == ctx;
+      if (!guarded) {
+        st.ctx_custom_cbs.erase(ctx);
+        st.ctx_verify_cbs.erase(ctx);
+        st.ctx_cert_verify_cbs.erase(ctx);
+      }
+    }
   }
   if (orig != nullptr) orig(ctx);
+}
+
+template <size_t Slot>
+void* proxy_SSL_new(void* ctx) {
+  auto& st = rt();
+  FnSslNew orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_ssl_new;
+  }
+  if (orig == nullptr) return nullptr;
+  void* ssl = orig(ctx);
+  if (ssl != nullptr && ctx != nullptr) {
+    // Snapshot CTX-level callbacks onto the SSL object. This keeps the original
+    // callback available even on TLS builds without the ex_data life-cycle guard.
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    BoringCustomVerifyCb custom_cb = nullptr;
+    if (st.ctx_custom_cbs.get(ctx, &custom_cb)) st.ssl_custom_cbs.put(ssl, custom_cb);
+    OpenSslVerifyCb verify_cb = nullptr;
+    if (st.ctx_verify_cbs.get(ctx, &verify_cb)) st.ssl_verify_cbs.put(ssl, verify_cb);
+  }
+  return ssl;
 }
 
 // --- Group B: Post-handshake native certificate replay ---
@@ -1295,15 +1457,12 @@ const void* build_or_get_boring_chain_stack(const TlsLibSyms& syms,
           }
         }
         if (pushed > 0) {
-          if (it->second.boring_chain_stack != nullptr && it->second.boring_slot < kMaxTlsLibSlots) {
-            TlsLibSyms old_syms{};
-            {
-              std::lock_guard<std::mutex> tlock(st.tls_mu);
-              old_syms = st.lib_slots[it->second.boring_slot];
-            }
-            if (old_syms.sk_pop_free != nullptr && old_syms.crypto_buffer_free != nullptr) {
-              old_syms.sk_pop_free(it->second.boring_chain_stack, old_syms.crypto_buffer_free);
-            }
+          if (it->second.boring_chain_stack != nullptr) {
+            it->second.retired.push_back({NativeCacheKind::kBoringChainStack,
+                                          it->second.boring_chain_stack,
+                                          it->second.boring_slot});
+            it->second.boring_chain_stack = nullptr;
+            it->second.boring_slot = kMaxTlsLibSlots;
           }
           it->second.boring_chain_stack = sk;
           it->second.boring_slot = Slot;
@@ -1369,16 +1528,12 @@ void* build_or_get_openssl_chain_stack(const TlsLibSyms& syms,
           }
         }
         if (pushed > 0) {
-          if (it->second.openssl_chain_stack != nullptr &&
-              it->second.openssl_slot < kMaxTlsLibSlots) {
-            TlsLibSyms old_syms{};
-            {
-              std::lock_guard<std::mutex> tlock(st.tls_mu);
-              old_syms = st.lib_slots[it->second.openssl_slot];
-            }
-            if (old_syms.sk_pop_free != nullptr && old_syms.x509_free != nullptr) {
-              old_syms.sk_pop_free(it->second.openssl_chain_stack, old_syms.x509_free);
-            }
+          if (it->second.openssl_chain_stack != nullptr) {
+            it->second.retired.push_back({NativeCacheKind::kOpenSslChainStack,
+                                          it->second.openssl_chain_stack,
+                                          it->second.openssl_slot});
+            it->second.openssl_chain_stack = nullptr;
+            it->second.openssl_slot = kMaxTlsLibSlots;
           }
           it->second.openssl_chain_stack = sk;
           it->second.openssl_slot = Slot;
@@ -1498,16 +1653,12 @@ void* proxy_SSL_get0_peer_certificate(const void* ssl) {
       void* up_x509 = syms.d2i_x509(
           nullptr, &p, static_cast<long>(it->second.bundle.upstream_certs[0].size()));
       if (up_x509 != nullptr) {
-        if (it->second.openssl_leaf_x509 != nullptr &&
-            it->second.openssl_leaf_slot < kMaxTlsLibSlots) {
-          TlsLibSyms old_syms{};
-          {
-            std::lock_guard<std::mutex> tlock(st.tls_mu);
-            old_syms = st.lib_slots[it->second.openssl_leaf_slot];
-          }
-          if (old_syms.x509_free != nullptr) {
-            old_syms.x509_free(it->second.openssl_leaf_x509);
-          }
+        if (it->second.openssl_leaf_x509 != nullptr) {
+          it->second.retired.push_back({NativeCacheKind::kOpenSslLeafX509,
+                                        it->second.openssl_leaf_x509,
+                                        it->second.openssl_leaf_slot});
+          it->second.openssl_leaf_x509 = nullptr;
+          it->second.openssl_leaf_slot = kMaxTlsLibSlots;
         }
         it->second.openssl_leaf_x509 = up_x509;
         it->second.openssl_leaf_slot = Slot;
@@ -1740,6 +1891,13 @@ const void* proxy_mbedtls_ssl_get_peer_cert(const void* ssl) {
           }
         }
         if (any_ok) {
+          if (it->second.mbedtls_peer_crt != nullptr) {
+            it->second.retired.push_back({NativeCacheKind::kMbedtlsPeerCrt,
+                                          it->second.mbedtls_peer_crt,
+                                          it->second.mbedtls_slot});
+            it->second.mbedtls_peer_crt = nullptr;
+            it->second.mbedtls_slot = kMaxTlsLibSlots;
+          }
           it->second.mbedtls_peer_crt = buf;
           it->second.mbedtls_slot = Slot;
           report_runtime_event(EventType::kNativeBypass, kDetailMbedTlsBypass);
@@ -1788,13 +1946,18 @@ template <size_t Slot>
 void proxy_wolfSSL_CTX_set_verify(void* ctx, int mode, OpenSslVerifyCb cb) {
   auto& st = rt();
   FnSslCtxSetVerify orig = nullptr;
+  FnSslCtxSetExData set_ex_data = nullptr;
+  int ex_data_idx = -1;
   {
     std::lock_guard<std::mutex> lock(st.tls_mu);
     orig = st.lib_slots[Slot].orig_wolfssl_ctx_set_verify;
+    set_ex_data = st.lib_slots[Slot].wolfssl_ctx_set_ex_data;
+    ex_data_idx = st.lib_slots[Slot].wolf_ctx_ex_data_idx;
     if (ctx != nullptr) {
       if (cb != nullptr) {
         st.wolf_ctx_verify_cbs.put(ctx, cb);
         cb = &wolfssl_verify_cb_trampoline<Slot>;
+        attach_ctx_ex_data_guard(ctx, set_ex_data, ex_data_idx);
       } else if (mode != 0) {
         st.wolf_ctx_verify_cbs.erase(ctx);
         cb = &wolfssl_verify_cb_trampoline<Slot>;
@@ -1903,11 +2066,36 @@ void proxy_wolfSSL_CTX_free(void* ctx) {
   FnSslCtxFree orig = nullptr;
   {
     std::lock_guard<std::mutex> lock(st.tls_mu);
-    // See proxy_SSL_CTX_free: decrementing the caller's reference must not discard callbacks
-    // still reachable by live SSL objects.
-    orig = st.lib_slots[Slot].orig_wolfssl_ctx_free;
+    auto& syms = st.lib_slots[Slot];
+    orig = syms.orig_wolfssl_ctx_free;
+    if (ctx != nullptr) {
+      const bool guarded = syms.wolf_ctx_ex_data_idx >= 0 &&
+                           syms.wolfssl_ctx_get_ex_data != nullptr &&
+                           syms.wolfssl_ctx_get_ex_data(ctx, syms.wolf_ctx_ex_data_idx) == ctx;
+      if (!guarded) st.wolf_ctx_verify_cbs.erase(ctx);
+    }
   }
   if (orig != nullptr) orig(ctx);
+}
+
+template <size_t Slot>
+void* proxy_wolfSSL_new(void* ctx) {
+  auto& st = rt();
+  FnSslNew orig = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    orig = st.lib_slots[Slot].orig_wolfssl_new;
+  }
+  if (orig == nullptr) return nullptr;
+  void* ssl = orig(ctx);
+  if (ssl != nullptr && ctx != nullptr) {
+    std::lock_guard<std::mutex> lock(st.tls_mu);
+    OpenSslVerifyCb verify_cb = nullptr;
+    if (st.wolf_ctx_verify_cbs.get(ctx, &verify_cb)) {
+      st.wolf_ssl_verify_cbs.put(ssl, verify_cb);
+    }
+  }
+  return ssl;
 }
 
 // --- Slot dispatch helper for PLT registration ---
@@ -1948,6 +2136,7 @@ MAKE_RESOLVER(X509_verify_cert, FnX509VerifyCert, proxy_X509_verify_cert, orig_x
 MAKE_RESOLVER(SSL_get_verify_result, FnSslGetVerifyResult, proxy_SSL_get_verify_result, orig_ssl_get_verify_result)
 MAKE_RESOLVER(SSL_free, FnSslFree, proxy_SSL_free, orig_ssl_free)
 MAKE_RESOLVER(SSL_CTX_free, FnSslCtxFree, proxy_SSL_CTX_free, orig_ssl_ctx_free)
+MAKE_RESOLVER(SSL_new, FnSslNew, proxy_SSL_new, orig_ssl_new)
 MAKE_RESOLVER(SSL_get0_peer_certificates, FnSslGet0PeerCerts, proxy_SSL_get0_peer_certificates, orig_ssl_get0_peer_certs)
 MAKE_RESOLVER(SSL_get_peer_certificate, FnSslGetPeerCert, proxy_SSL_get_peer_certificate, orig_ssl_get_peer_cert)
 MAKE_RESOLVER(SSL_get1_peer_certificate, FnSslGetPeerCert, proxy_SSL_get1_peer_certificate, orig_ssl_get1_peer_cert)
@@ -1966,6 +2155,7 @@ MAKE_RESOLVER(wolfSSL_get_verify_result, FnSslGetVerifyResult, proxy_wolfSSL_get
 MAKE_RESOLVER(wolfSSL_get_peer_certificate, FnSslGetPeerCert, proxy_wolfSSL_get_peer_certificate, orig_wolfssl_get_peer_cert)
 MAKE_RESOLVER(wolfSSL_free, FnSslFree, proxy_wolfSSL_free, orig_wolfssl_free)
 MAKE_RESOLVER(wolfSSL_CTX_free, FnSslCtxFree, proxy_wolfSSL_CTX_free, orig_wolfssl_ctx_free)
+MAKE_RESOLVER(wolfSSL_new, FnSslNew, proxy_wolfSSL_new, orig_wolfssl_new)
 
 #undef MAKE_RESOLVER
 
@@ -1983,6 +2173,7 @@ void apply_native_tls_plt_hooks() {
       {"SSL_get_verify_result", &resolve_SSL_get_verify_result, nullptr},
       {"SSL_free", &resolve_SSL_free, nullptr},
       {"SSL_CTX_free", &resolve_SSL_CTX_free, nullptr},
+      {"SSL_new", &resolve_SSL_new, nullptr},
       // Group B: Native post-handshake certificate replay
       {"SSL_get0_peer_certificates", &resolve_SSL_get0_peer_certificates, nullptr},
       {"SSL_get_peer_certificate", &resolve_SSL_get_peer_certificate, nullptr},
@@ -2003,6 +2194,7 @@ void apply_native_tls_plt_hooks() {
       {"wolfSSL_get_peer_certificate", &resolve_wolfSSL_get_peer_certificate, nullptr},
       {"wolfSSL_free", &resolve_wolfSSL_free, nullptr},
       {"wolfSSL_CTX_free", &resolve_wolfSSL_CTX_free, nullptr},
+      {"wolfSSL_new", &resolve_wolfSSL_new, nullptr},
   };
   apply_plt_hooks_incremental(kTargets, &st.plt_patched_bases, false);
 }
@@ -2141,7 +2333,12 @@ void cache_shadow_bundle_for_ssl(const void* ssl, ShadowCertBundle bundle) {
   std::lock_guard<std::mutex> lock(st.bundle_mu);
   auto it = st.ssl_bundles.find(ssl);
   if (it != st.ssl_bundles.end()) {
-    free_cached_native_stacks(it->second);
+    // Async verification re-enters the verify callback with the same leaf. Keep the
+    // existing native views (and any pointers already handed to callers) intact in that
+    // common case; only retire them when the replayed chain actually changes.
+    if (it->second.bundle.upstream_certs != bundle.upstream_certs) {
+      retire_cached_native_stacks(it->second);
+    }
     it->second.bundle = std::move(bundle);
     return;
   }
