@@ -145,7 +145,8 @@ func TestControlChecksPendingTwice(t *testing.T) {
 	plan := takeControl(t, e)
 	e.pending["breakpoint"] = waiting{}
 	result := beginControl(t, e, plan, captureDevice{})
-	if result.Error != "needs_device_action" || len(e.pending) != 1 || !result.Status.Running {
+	if result.Error != "needs_device_action" || result.Blocker != "pending_breakpoints" ||
+		len(e.pending) != 1 || result.Status.PendingBreakpoints != 1 || !result.Status.Running {
 		t.Fatal(result)
 	}
 	stop.ID = uid()
@@ -171,8 +172,7 @@ func TestControlRequiresReadyDeviceAndCommit(t *testing.T) {
 		{AppsReady: true, Backend: "vpn", RemoteReady: true},
 		{AppsReady: true, Backend: "vpn", RemoteReady: true, VPNReady: true, OtherVPN: true},
 		{AppsReady: true, Backend: "ecapture"},
-		{AppsReady: true, Backend: "tproxy", RemoteReady: true},
-		{AppsReady: true, Backend: "ecapture", RemoteReady: true, Managed: true},
+		{AppsReady: true, Backend: "ecapture", RemoteReady: true, Managed: true, Extended: true},
 	} {
 		d.post(p, "capture_start", controlRequest{ID: uid()}, 200, nil)
 		r := beginControl(t, e, takeControl(t, e), device)
@@ -327,22 +327,28 @@ func TestStandbyBoundToListenerAndRecheckedAtCommit(t *testing.T) {
 		var s captureStatus
 		d.post(p, "capabilities", "{}", 200, &caps)
 		d.post(p, "capture_status", "{}", 200, &s)
-		if caps.Standby != standby || caps.StartRequiresWorkspace != !(standby && background) ||
+		if caps.Standby != standby || caps.StartRequiresWorkspace == background ||
 			s.Standby != caps.Standby || s.StartRequiresWorkspace != caps.StartRequiresWorkspace || s.WorkspaceVisible {
 			t.Fatal(caps, s)
 		}
 	}
 	start := func(code int) { d.post(p, "capture_start", controlRequest{ID: uid()}, code, nil) }
 	set(false, true)
+	start(200)
+	plan := takeControl(t, e)
+	set(false, false)
+	device := captureDevice{AppsReady: true, Backend: "ecapture", RemoteReady: true}
+	if r := beginControl(t, e, plan, device); r.Blocker != "background_restricted" {
+		t.Fatal("ignored background restrictions", r)
+	}
 	start(403)
 	set(true, false)
 	start(403)
 	set(true, true)
 	d.post(p, "capture_start", map[string]string{"operationId": uid(), "Standby": "true"}, 400, nil)
 	start(200)
-	plan := takeControl(t, e)
+	plan = takeControl(t, e)
 	set(false, false)
-	device := captureDevice{AppsReady: true, Backend: "ecapture", RemoteReady: true}
 	if r := beginControl(t, e, plan, device); r.Error != "needs_device_action" {
 		t.Fatal("standby lost before commit", r)
 	}

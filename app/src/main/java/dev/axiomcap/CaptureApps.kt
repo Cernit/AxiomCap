@@ -1,7 +1,45 @@
 package dev.axiomcap
 
+import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Process
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
+
+internal fun Context.launcherApps() =
+    packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        .asSequence()
+        .filter { it.activityInfo.applicationInfo.uid != Process.myUid() }
+        .filter { CaptureApps.validPackage(it.activityInfo.packageName) }
+        .distinctBy { it.activityInfo.packageName }
+
+// loadLabel can map another APK's resources into this process. Match package
+// names first and only scan localized labels on a miss or an explicit request.
+internal suspend fun Context.captureMatches(query: String, byLabel: Boolean): Json {
+    val context = currentCoroutineContext()
+    val apps = launcherApps().filter { it.activityInfo.packageName.length <= 255 }
+    val packages = if (byLabel) emptyList() else apps.filter {
+        it.activityInfo.packageName.contains(query, ignoreCase = true)
+    }.take(21).toList()
+    val labels = packages.isEmpty()
+    val items = JSONArray()
+    var truncated = false
+    for (info in if (labels) apps else packages.asSequence()) {
+        context.ensureActive()
+        val id = info.activityInfo.packageName
+        val label = runCatching { info.loadLabel(packageManager).toString().trim().take(128) }
+            .getOrDefault(id).ifEmpty { id }
+        if (labels && !label.contains(query, ignoreCase = true)) continue
+        if (items.length() == 20) {
+            truncated = true
+            break
+        }
+        items.put(json("packageName" to id, "label" to label))
+    }
+    return json("items" to items, "truncated" to truncated, "matchedBy" to if (labels) "label" else "packageName")
+}
 
 enum class AppMode(val label: String) {
     INCLUDE("指定应用"),
@@ -21,7 +59,7 @@ private fun Json.packageSet(): Set<String> {
 data class CaptureApps(val mode: AppMode, val packages: Set<String>) {
     init {
         require(mode != AppMode.ALL || packages.isEmpty())
-        require(packages.all { it != "dev.axiomcap" && packageName.matches(it) })
+        require(packages.all(::validPackage))
     }
 
     val all get() = mode == AppMode.ALL
@@ -55,6 +93,7 @@ data class CaptureApps(val mode: AppMode, val packages: Set<String>) {
 
     companion object {
         private val packageName = Regex("android|[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+")
+        internal fun validPackage(id: String) = id != "dev.axiomcap" && packageName.matches(id)
         val All = CaptureApps(AppMode.ALL, emptySet())
 
         fun forTarget(id: String) = if (id.isEmpty()) All else CaptureApps(AppMode.INCLUDE, setOf(id))

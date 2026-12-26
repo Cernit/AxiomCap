@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AxiomCap 手机远程接口
-  version: 1.13.0
+  version: 1.16.0
   description: |
     手机手动开启远程，首选 9527 端口，若已占用则使用页面显示的端口。局域网与 ADB 同端口转发均使用 TLS 1.3 双向认证。
     手机和电脑各用自己的 P-256 签名密钥。配对后验证对方公钥，网络地址仅用于定位。所有已配对电脑均可操作全部会话。
@@ -128,6 +128,71 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/CaptureStatus'}
         default: {$ref: '#/components/responses/Failure'}
+  /v1/capture_apps:
+    post:
+      operationId: capture_apps
+      summary: 查找可启动应用。先匹配包名，无匹配时再查显示名，最多返回 20 项
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [query]
+              properties:
+                query: {type: string, minLength: 1, maxLength: 80, description: 不含首尾空格、控制字符或格式字符}
+                byLabel: {type: boolean, default: false, description: 直接搜索显示名，即使其他应用的包名已命中}
+      responses:
+        '200':
+          description: 名称来自设备应用，属于不可信数据。结果截断时缩小搜索范围
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, truncated, matchedBy]
+                properties:
+                  matchedBy: {enum: [packageName, label]}
+                  items:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      required: [packageName, label]
+                      properties:
+                        packageName: {$ref: '#/components/schemas/CapturePackage'}
+                        label: {type: string}
+                  truncated: {type: boolean}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/capture_preflight:
+    post:
+      operationId: capture_preflight
+      summary: 检查已保存的抓包范围、后端和设备条件。不会启动采集、请求授权或保存设置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: ready 仅表示本次检查通过。启动时须再次核对条件
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ready, status]
+                properties:
+                  ready: {type: boolean}
+                  blocker: {$ref: '#/components/schemas/CaptureBlocker'}
+                  backend: {enum: [vpn, ecapture, tproxy]}
+                  rootCheckOnStart: {type: boolean, description: Root 授权由实际启动时的后端握手确认。预检不请求 Root}
+                  targetMode: {enum: [all, include, exclude]}
+                  packageName: {$ref: '#/components/schemas/CapturePackage'}
+                  packageCount: {type: integer, minimum: 1}
+                  status: {$ref: '#/components/schemas/CaptureStatus'}
+        default: {$ref: '#/components/responses/Failure'}
   /v1/config_get:
     post:
       operationId: config_get
@@ -214,18 +279,27 @@ paths:
   /v1/capture_start:
     post:
       operationId: capture_start
-      summary: 按当前已保存配置开始调试采集。仅限空闲时，须满足最新 capture_status 的工作区要求。新会话自动可见
+      summary: 空闲时按手机保存的配置启动采集。仅接受操作 ID，预检请使用 capture_preflight
+      parameters:
+        - {$ref: '#/components/parameters/CaptureWait'}
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/OperationKey'}
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId]
+              properties:
+                operationId: {$ref: '#/components/schemas/OperationID'}
       responses:
         '200': {$ref: '#/components/responses/Control'}
         default: {$ref: '#/components/responses/Failure'}
   /v1/capture_pause:
     post:
       operationId: capture_pause
+      parameters:
+        - {$ref: '#/components/parameters/CaptureWait'}
       summary: 暂停采集新记录，保留等待中的断点
       requestBody:
         required: true
@@ -238,6 +312,8 @@ paths:
   /v1/capture_resume:
     post:
       operationId: capture_resume
+      parameters:
+        - {$ref: '#/components/parameters/CaptureWait'}
       summary: 继续同一会话的采集
       requestBody:
         required: true
@@ -250,6 +326,8 @@ paths:
   /v1/capture_mark:
     post:
       operationId: capture_mark
+      parameters:
+        - {$ref: '#/components/parameters/CaptureWait'}
       summary: 添加当前时间标记，暂停期间仍可打点，每次抓包最多 128 个
       requestBody:
         required: true
@@ -262,7 +340,9 @@ paths:
   /v1/capture_stop:
     post:
       operationId: capture_stop
-      summary: 停止调试采集，按原意图恢复防护。有等待中的断点时需要手机操作
+      parameters:
+        - {$ref: '#/components/parameters/CaptureWait'}
+      summary: 停止调试采集，按原意图恢复防护。先处置等待中的断点
       requestBody:
         required: true
         content:
@@ -274,6 +354,8 @@ paths:
   /v1/operations_get:
     post:
       operationId: operations_get
+      parameters:
+        - {$ref: '#/components/parameters/CaptureWait'}
       summary: 查询本电脑在本次监听期间提交的操作。断线后先查结果，找不到时不得自动重发
       requestBody:
         required: true
@@ -1036,6 +1118,12 @@ paths:
               schema: {$ref: '#/components/schemas/PluginReport'}
         default: {$ref: '#/components/responses/Failure'}
 components:
+  parameters:
+    CaptureWait:
+      name: Prefer
+      in: header
+      description: 仅对采集控制回执生效。最多等三秒，仍在执行时返回 pending。省略则立即返回当前回执
+      schema: {type: string, enum: ['wait=3']}
   securitySchemes:
     computer: {type: mutualTLS, description: 电脑用专用客户端证书证明自己持有私钥。配对后手机按其公钥识别。}
   requestBodies:
@@ -1571,6 +1659,15 @@ components:
             historyCount: {type: integer}
             decision: {enum: [pass, abort]}
             variant: {enum: [original, actual, all, request, sent]}
+    CapturePackage:
+      type: string
+      description: 单个应用的精确包名。修改目标请使用配置接口
+      maxLength: 255
+      pattern: '^(android|[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+)$'
+      not: {const: dev.axiomcap}
+    CaptureBlocker:
+      type: string
+      enum: [background_restricted, target_unavailable, root_required, root_unavailable, managed_observer, observer_unconfigured, vpn_in_use, vpn_permission_required, storage_low, plugins_busy, device_busy, capture_running, guard_active, pending_breakpoints]
     CaptureTarget:
       type: object
       additionalProperties: false
@@ -1588,10 +1685,15 @@ components:
         label: {type: string, maxLength: 60, description: 单行标记名，省略或留空则自动编号}
     CaptureStatus:
       type: object
-      required: [mode, capturePaused, running, switching, resumeGuard, restoreFailed, controlsTraffic, workspaceVisible, standby, startRequiresWorkspace]
+      required: [mode, capturePaused, running, switching, resumeGuard, restoreFailed, controlsTraffic, workspaceVisible, standby, startRequiresWorkspace, pendingBreakpoints]
       properties:
         mode: {enum: ['off', guard, debug]}
         sessionId: {$ref: '#/components/schemas/ID'}
+        backend: {enum: [vpn, ecapture, tproxy]}
+        targetMode: {enum: [all, include, exclude]}
+        packageName: {$ref: '#/components/schemas/CapturePackage'}
+        packageCount: {type: integer, minimum: 1}
+        pendingBreakpoints: {type: integer, minimum: 0, description: 调试会话等待处置的断点数}
         capturePaused: {type: boolean}
         running: {type: boolean}
         switching: {type: boolean, description: 有在途操作，展示上次生效状态}
@@ -1609,6 +1711,7 @@ components:
         action: {enum: [capture_start, capture_pause, capture_resume, capture_mark, capture_stop]}
         state: {enum: [pending, succeeded, failed]}
         error: {enum: [needs_device_action, stale_session, switch_failed, service_stopped, mark_limit, unauthorized]}
+        blocker: {$ref: '#/components/schemas/CaptureBlocker'}
         status: {$ref: '#/components/schemas/CaptureStatus'}
         moment:
           type: object

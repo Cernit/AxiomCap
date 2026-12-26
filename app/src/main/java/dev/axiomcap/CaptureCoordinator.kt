@@ -3,6 +3,7 @@ package dev.axiomcap
 import android.content.Intent
 import android.net.VpnService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -22,6 +23,7 @@ internal class CapturePlan(data: Json) {
 internal class CaptureCoordinator(private val app: CapApp) {
     private var current: CapturePlan? = null
     private var launching: CapturePlan? = null
+    private var inspection: Job? = null
     private var preSynced = false
     private var closing = false
     private var workspaceVisible = false
@@ -30,21 +32,13 @@ internal class CaptureCoordinator(private val app: CapApp) {
     fun visible(value: Boolean) {
         workspaceVisible = value
         Bridge.invoke("controlHost", "Device" to json("Visible" to value))
+        if (value && app.remote.state.port != 0) app.remote.standby.foregrounded()
     }
 
     fun launchDenied(plan: CapturePlan) {
         if (plan.remote && plan.action == "capture_start" && !workspaceVisible) {
             app.remote.standby.restrictStart()
         }
-    }
-
-    // The only remotely selectable profile is the already saved next capture.
-    // Do not start a root prompt, replace a VPN or enable device hooks remotely.
-    private fun remoteStartReady(): Boolean {
-        val setup = app.setup
-        return !app.running && !app.workspace.saving && setup.apps.ready && !setup.managed &&
-            setup.capabilities != Backend.ROOT_PROXY && app.plugins.loaded && !app.plugins.busy &&
-            !(app.unpin.config.enabled && setup.capabilities.controlsTraffic)
     }
 
     private fun action(next: String) = when (next) {
@@ -55,18 +49,58 @@ internal class CaptureCoordinator(private val app: CapApp) {
 
     private fun device(mode: String, remote: Boolean = false, preview: Boolean = false): Json {
         if (mode != "debug" && mode != "guard") return json()
-        val backend = app.targetBackend(mode)
+        val setup = app.setup
+        val backend = if (mode == "debug") setup.capabilities else app.targetBackend(mode)
         val root = if (preview && mode == "guard" && backend == Backend.ROOT_PROXY) app.rootCheckFor(mode) else null
+        val otherVpn = backend.requiresVpn && (preview || remote) && app.hasVpn
         return json(
             "Backend" to backend.id,
-            "AppsReady" to (mode == "guard" || app.setup.apps.ready),
-            "Managed" to app.setup.managed,
-            "Extended" to app.setup.apps.extended,
-            "RootReady" to (root?.fresh(app) == true && root.coverage?.complete == true && root.network?.note.isNullOrEmpty()),
-            "VPNReady" to (!backend.requiresVpn || preview || VpnService.prepare(app) == null),
-            "OtherVPN" to (backend.requiresVpn && (preview || remote) && app.hasVpn),
-            "RemoteReady" to (remote && mode == "debug" && remoteStartReady()),
+            "AppsReady" to (mode == "guard" || setup.apps.ready),
+            "Managed" to setup.managed,
+            "Extended" to setup.apps.extended,
+            "GuardCoverageReady" to (root?.fresh(app) == true && root.coverage?.complete == true && root.network?.note.isNullOrEmpty()),
+            "VPNReady" to (!backend.requiresVpn || preview || !otherVpn && VpnService.prepare(app) == null),
+            "OtherVPN" to otherVpn,
+            "InvalidPort" to (backend == Backend.ECAPTURE && setup.observerPort !in 1..65535),
+            "PluginsBusy" to (!app.plugins.loaded || app.plugins.busy),
+            "RemoteReady" to (remote && mode == "debug" && !app.running && !app.workspace.saving),
         )
+    }
+
+    // Keep local error details (e.g. the missing package in an exclusion
+    // list) on the phone. The engine receives only the two readiness flags.
+    private class StartFacts(val device: Json, val issue: String?)
+
+    // Only explicit preflight/start requests reach PackageManager and storage.
+    // Never invoke a permission launcher or a privileged backend from here.
+    private suspend fun startFacts(remote: Boolean): StartFacts {
+        val apps = app.setup.apps
+        val (target, storage) = withContext(Dispatchers.IO) {
+            runCatching { app.targetUids(apps) }.exceptionOrNull() to
+                runCatching { app.recordings.checkSpace() }.exceptionOrNull()
+        }
+        if (remote) app.remote.standby.checkHost()
+        val facts = device("debug", remote = remote)
+            .put("AppsReady", apps.ready && target == null).put("StorageLow", storage != null)
+        return StartFacts(facts, (target ?: storage)?.message)
+    }
+
+    private fun inspect(data: Json) {
+        // The engine grants only one read slot. A new request means the
+        // preceding one has completed, timed out or lost its connection.
+        inspection?.cancel()
+        inspection = app.tasks.launch {
+            val id = data.getString("ID")
+            val apps = data.str("Action") == "capture_apps"
+            val result = runCatching {
+                if (apps) withContext(Dispatchers.IO) {
+                    app.captureMatches(data.getString("Query"), data.optBoolean("ByLabel"))
+                }
+                else startFacts(remote = true).device
+            }.getOrNull()
+            // Timeout, listener shutdown or revocation can retire the private ID.
+            runCatching { Bridge.invoke("controlReport", "ID" to id, (if (apps) "Read" else "Device") to result) }
+        }
     }
 
     fun preview(next: String, confirmed: Boolean = false): String =
@@ -112,9 +146,12 @@ internal class CaptureCoordinator(private val app: CapApp) {
     }
 
     fun takeRemote() {
-        app.remote.standby.checkHost()
         val data = Bridge.invoke("controlTake")
-        if (data.has("ID")) accept(CapturePlan(data))
+        if (!data.has("ID")) return
+        when (data.str("Action")) {
+            "capture_apps", "capture_preflight" -> inspect(data)
+            else -> accept(CapturePlan(data))
+        }
     }
 
     private fun accept(plan: CapturePlan): Json? {
@@ -142,19 +179,16 @@ internal class CaptureCoordinator(private val app: CapApp) {
                 if (plan.mode == "debug") {
                     app.plugins.awaitReady()
                     if (current !== plan) return@launch
-                    if (plan.remote && !remoteStartReady()) {
-                        finish(plan, "needs_device_action")
-                        return@launch
-                    }
-                    if (app.setup.capabilities.controlsTraffic) {
-                        app.refreshCertificate()
-                        if (current !== plan) return@launch
-                        if (!plan.remote && app.unpin.config.enabled) {
-                            app.unpin.rotateSessionMacKey()
-                            preSynced = true
-                            app.unpin.syncCaptureState(ca = app.certificate?.ca, captureApps = app.setup.apps,
-                                captureActive = true, sessionId = "")
+                    val facts = startFacts(plan.remote)
+                    if (current !== plan) return@launch
+                    val check = Bridge.invoke("controlCheck", "ID" to plan.id, "Device" to facts.device)
+                    if (check.str("state") != "pending") {
+                        release(plan, failed = true)
+                        if (!plan.remote) {
+                            if (facts.issue != null) app.message = facts.issue
+                            else report(check.str("blocker").ifEmpty { check.str("error") })
                         }
+                        return@launch
                     }
                 }
                 if (current !== plan) return@launch
@@ -200,12 +234,36 @@ internal class CaptureCoordinator(private val app: CapApp) {
         if (!result.has("error")) return result
         if (!plan.remote && plan.action == "capture_stop" && result.str("error") == "needs_device_action")
             app.confirmStop = true
-        report(result.str("error"))
+        report(result.str("blocker").ifEmpty { result.str("error") })
         return null
+    }
+
+    // The service calls this only after controlBegin has rechecked ownership
+    // and committed the start. No request can supply or override the setup.
+    suspend fun prepare(plan: CapturePlan): Setup {
+        check(current === plan && !closing)
+        if (plan.mode == "debug" && app.setup.capabilities.controlsTraffic) {
+            app.refreshCertificate()
+            check(current === plan && !closing)
+        }
+        val setup = app.setup
+        if (plan.mode == "debug" && setup.capabilities.controlsTraffic && app.unpin.config.enabled) {
+            app.unpin.rotateSessionMacKey()
+            preSynced = true
+            app.unpin.syncCaptureState(ca = app.certificate?.ca, captureApps = setup.apps,
+                captureActive = true, sessionId = "")
+            check(current === plan && !closing)
+        }
+        return setup
     }
 
     private fun report(code: String?) {
         app.message = when (code) {
+            "target_unavailable" -> "未找到所选应用，请重新选择抓包范围"
+            "vpn_permission_required" -> "未获得 VPN 授权，未启动"
+            "observer_unconfigured" -> "请检查旁路订阅端口"
+            "storage_low" -> "存储空间不足，未开始抓包"
+            "plugins_busy" -> "插件正在加载或更新，请稍后重试"
             "needs_device_action" -> "请在手机核对抓包配置和权限后重试"
             "stale_session" -> "本次抓包已结束"
             "busy" -> "正在切换抓包方式"

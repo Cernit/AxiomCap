@@ -111,6 +111,7 @@ internal class RemoteAccess(private val app: CapApp) {
             val result = withContext(Dispatchers.IO) {
                 Bridge.invoke(op, "LAN" to link?.cidr.orEmpty(), "Path" to app.recordings.root,
                     "ID" to id, "Out" to app.noBackupFilesDir.absolutePath,
+                    "Device" to if (opening) json("BackgroundStart" to standby.canStartInBackground()) else null,
                     "Data" to if (opening) RemoteIdentity.encoded else null)
             }
             val peers = result.optJSONArray("peers")?.objects().orEmpty().map {
@@ -217,7 +218,7 @@ internal fun RemotePairingSheet(remote: RemoteAccess) {
             Label(peer.code.chunked(3).joinToString(" "), Modifier.fillMaxWidth().padding(vertical = 12.dp),
                 32, Active, mono = true, align = TextAlign.Center)
             Note("请确认是你刚发起的连接，且电脑上的六位码完全一致。${stamp(peer.expiresMs)} 前有效。")
-            Note("远程开启时，这台电脑可查看所有抓包内容、控制采集、修改配置、删除会话和重放请求，无需再次确认。", true)
+            Note("远程开启时，这台电脑可查询可启动的应用、在后台开始或停止抓包、查看所有抓包内容、修改配置、删除会话和重放请求，无需再次确认。", true)
             if (remote.issue.isNotBlank()) Note(remote.issue, true)
         }
     }

@@ -6,11 +6,11 @@
 
 ## 手机上的两个开关
 
-两个开关初始都关闭，可单独调整。需要在手机选择连接方式并手动开启监听。切换保活不会重置端口或配对。
+远程监听默认关闭，必须在手机选择连接方式并手动开启。此时默认请求普通待命，已明确关闭的偏好继续生效。Root 增强默认关闭。切换保活不会重置端口或配对。
 
 | 选项 | 开启 | 关闭 |
 | --- | --- | --- |
-| 待命保活 | 保存偏好。远程已开启时立即请求前台服务，否则在下次手动开启远程时请求。要求允许待命通知 | 结束待命服务。保留配对和本机采集，应用进程存活期间仍可查询。远程开始须打开工作区 |
+| 待命保活 | 远程开启时请求前台服务。需允许待命通知。通知未授权时仍可使用普通远程连接 | 结束待命服务。保留配对和本机采集。系统可能冻结后台进程，连接仍可用且系统允许时可尝试启动 |
 | Root 增强保活 | 在手机确认后为 AxiomCap 添加系统电池优化豁免。可能增加耗电，关闭远程或设备重启后仍可生效 | 仅移除由本开关添加的豁免。普通待命、采集和授权保持原状 |
 
 「待命环境」显示电池优化、后台限制、低功耗待机及可用的上次进程退出记录。上次退出可能发生在其他使用场景。已由用户或系统豁免时，Root 开关不接管该设置，可点「电池优化」前往系统管理。未获得 Root、执行超时或验证失败时，按页面提示核对实际状态。关闭失败时仍可能保留豁免。
@@ -21,7 +21,7 @@
 
 1. [RemoteAccess](../../app/src/main/java/dev/axiomcap/RemoteAccess.kt) 管理本机操作。[Go 监听器](../../engine/remote.go)为每次开启分配只在宿主内部使用的窗口 ID。Android 用新的请求 ID 校验服务启动和关闭通知，延迟到达的旧操作不能关闭新窗口。
 2. [RemoteStandbyService](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) 是主进程内的非导出前台服务，返回 `START_NOT_STICKY`，与 [CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt) 共用一份 Go 引擎。待命本身不建立 VPN，不启动采集、不持有常驻 Root 进程或唤醒锁。等待局域网恢复时保留待命服务及通知。手动关闭或意外关闭监听时经 JNI 通知 Android 重读当前状态。意外销毁待命服务时关闭对应远程连接。
-3. [StandbyPowerManager](../../app/src/main/java/dev/axiomcap/StandbyPowerManager.kt) 仅允许对本应用执行固定的添加或移除电池豁免操作，用系统 API 复核结果。Root 不参与网页与 MCP 请求，也不改变采集授权。需要 Root 透明代理、托管探针或设备增强的采集需从手机启动。VPN 仍需已有授权且没有其他 VPN。
+3. [StandbyPowerManager](../../app/src/main/java/dev/axiomcap/StandbyPowerManager.kt) 仅允许对本应用执行固定的添加或移除电池豁免操作，用系统 API 复核结果。电池豁免与抓包授权分开管理。网页和 MCP 按手机保存的配置启动抓包，Root 透明代理在实际启动时检查应用的 Root 授权。VPN 仍需已有授权且没有其他 VPN。
 4. [Go 控制器](../../engine/capture_control.go)在提交和执行前分别检查宿主条件、会话、等待项和操作 ID。启动后已配对电脑可直接查看新记录。断线后按原 ID 查询结果。
 
 `capabilities` 与 `capture_status` 返回以下动态字段。开始抓包仍取决于设备空闲状态、系统授权和手机已保存的配置。`workspaceVisible` 表示手机工作区实际可见性。
@@ -29,10 +29,11 @@
 | standby | startRequiresWorkspace | 客户端行为 |
 | --- | --- | --- |
 | false | true | 无独立待命，要求工作区可见。缺字段的旧服务也按此处理 |
+| false | false | 普通连接还可达，可尝试后台启动，未提供独立保活 |
 | true | true | 待命中，系统限制后台启动或本次后台启动已遭拒。仍可查询和控制现有抓包 |
 | true | false | 可尝试后台启动。系统仍可能拒绝，须核对操作终态 |
 
-如返回 `needs_device_action`，打开工作区核对系统权限、待命和配置。解除后台限制后可在手机关闭再开启待命保活以重新检查。网络中断时先查询原操作结果，避免自动重复启动。
+先调用 [`capture_preflight`](CORE-CONTROL.md) 核对本次目标、权限和后台条件。若系统拒绝从后台启动，当前连接会更新 `startRequiresWorkspace`。返回工作区时重新检查。网络中断时先用原操作 ID 查询结果，避免重复启动。
 
 [前台服务类型](https://developer.android.com/develop/background-work/services/fgs/service-types)使用单独声明用途的 `specialUse`。发布前需按分发渠道核对用途要求。[后台启动限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)、[Doze](https://developer.android.com/training/monitoring-device-state/doze-standby) 和 [Low Power Standby](https://developer.android.com/reference/android/os/PowerManager#isLowPowerStandbyEnabled()) 需分别检查。电池豁免无法保证设备始终可达。
 

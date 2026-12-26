@@ -134,15 +134,19 @@ internal class LanWatch(private val app: CapApp, private val link: LanLink, val 
 @Composable
 internal fun StartRemoteButton(app: CapApp, lan: Boolean, modifier: Modifier) {
     val remote = app.remote
-    val permit = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) remote.startLan() else remote.permissionDenied()
+    fun open() {
+        if (!lan) remote.start()
+        else if (app.lanAllowed()) remote.startLan() else remote.permissionDenied()
     }
+    val permit = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { open() }
     Act(if (lan) "开启局域网连接" else "开启 ADB 连接", modifier, enabled = !remote.busy) {
-        when {
-            !lan -> remote.start()
-            Build.VERSION.SDK_INT >= 37 && !app.lanAllowed() -> permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-            else -> remote.startLan()
+        val permissions = buildList {
+            if (Build.VERSION.SDK_INT >= 37 && lan && !app.lanAllowed()) add(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            if (Build.VERSION.SDK_INT >= 33 && remote.standby.enabled &&
+                app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                add(Manifest.permission.POST_NOTIFICATIONS)
         }
+        if (permissions.isEmpty()) open() else permit.launch(permissions.toTypedArray())
     }
 }
 

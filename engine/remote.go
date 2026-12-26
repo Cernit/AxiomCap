@@ -226,6 +226,7 @@ func (e *Engine) startRemoteLocked(cmd command) (*remoteServer, error) {
 		},
 	}
 	c.current = s
+	s.standbyLocked(captureDevice{BackgroundStart: cmd.Device.BackgroundStart})
 	go func() {
 		_ = s.http.Serve(ln)
 		c.mu.Lock()
@@ -250,7 +251,9 @@ func (s *remoteServer) standbyLocked(d captureDevice) {
 	s.e.mu.Lock()
 	defer s.e.mu.Unlock()
 	s.e.control.standby = d.Standby
-	s.e.control.backgroundStart = d.Standby && d.BackgroundStart
+	// The optional foreground service keeps the listener reachable. Whether
+	// Android allows starting capture is a separate, window-scoped fact.
+	s.e.control.backgroundStart = d.BackgroundStart
 }
 
 func (s *remoteServer) stopLocked() {

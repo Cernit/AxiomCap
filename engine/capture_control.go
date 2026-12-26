@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"slices"
@@ -16,10 +17,10 @@ var (
 // Only Android supplies these facts. No platform permissions, configuration,
 // paths or confirmation flags are accepted from HTTP.
 type captureDevice struct {
-	Backend                                                              string
-	RemoteReady                                                          bool
-	Visible, VPNReady, OtherVPN, Managed, Extended, RootReady, AppsReady bool
-	Standby, BackgroundStart                                             bool
+	Backend                                                                       string
+	RemoteReady, PluginsBusy, StorageLow, InvalidPort                             bool
+	Visible, VPNReady, OtherVPN, Managed, Extended, GuardCoverageReady, AppsReady bool
+	Standby, BackgroundStart                                                      bool
 }
 
 type controlRequest struct {
@@ -29,12 +30,13 @@ type controlRequest struct {
 }
 
 type controlResult struct {
-	ID     string        `json:"operationId"`
-	Action string        `json:"action"`
-	State  string        `json:"state"`
-	Error  string        `json:"error,omitempty"`
-	Status captureStatus `json:"status"`
-	Moment *moment       `json:"moment,omitempty"`
+	ID      string        `json:"operationId"`
+	Action  string        `json:"action"`
+	State   string        `json:"state"`
+	Error   string        `json:"error,omitempty"`
+	Blocker string        `json:"blocker,omitempty"`
+	Status  captureStatus `json:"status"`
+	Moment  *moment       `json:"moment,omitempty"`
 }
 
 // Internal plan IDs are never supplied by the network. Only one plan can
@@ -50,22 +52,25 @@ type captureJob struct {
 	request                     controlRequest
 	peer                        *remotePeer
 	before                      captureStatus
+	startBackend                string
 	result                      controlResult
 	confirmed, taken, executing bool
 	timer                       *time.Timer
+	done                        chan struct{}
 }
 
 // Protected by Engine.mu, including each peer's operation history.
 // The callback only posts a wakeup and is always invoked outside that lock.
 type captureControl struct {
 	active                              *captureJob
+	inspection                          *captureInspection
 	wake                                func()
 	visible, resumeGuard, restoreFailed bool
 	standby, backgroundStart            bool
 }
 
 func (c *captureControl) requiresWorkspace() bool {
-	return !c.standby || !c.backgroundStart
+	return !c.backgroundStart
 }
 
 func (e *Engine) captureLocked() captureStatus {
@@ -75,6 +80,9 @@ func (e *Engine) captureLocked() captureStatus {
 		ControlsTraffic: e.cfg.Mode != "off" && (e.cfg.Backend == "vpn" || e.cfg.Backend == "tproxy")}
 	if s.Mode == "debug" {
 		s.SessionID = e.session
+		s.Backend = e.cfg.Backend
+		s.PendingBreakpoints = len(e.pending)
+		s.captureScope = scopeSummary(e.cfg.Target, e.cfg.Apps)
 	}
 	return s
 }
@@ -168,7 +176,7 @@ func (e *Engine) controlPreview(cmd command) string {
 		if d.Backend == "vpn" && d.OtherVPN && e.cfg.Mode == "off" {
 			return "vpn"
 		}
-		if cmd.Action == "guard_start" && d.Backend == "tproxy" && !d.RootReady {
+		if cmd.Action == "guard_start" && d.Backend == "tproxy" && !d.GuardCoverageReady {
 			return "rootGuard"
 		}
 		if d.Managed && d.Extended && cmd.Action == "capture_start" {
@@ -247,6 +255,36 @@ func (p *remotePeer) submitControl(action string, q controlRequest) (controlResu
 	return job.result, nil
 }
 
+// Only clients requesting a short wait allocate a notification channel.
+// A disconnect stops this wait, never the operation or its recovery receipt.
+func (p *remotePeer) waitControl(ctx context.Context, r controlResult, limit time.Duration) controlResult {
+	e := p.reader.e
+	e.mu.Lock()
+	job := p.jobs[r.ID]
+	if job == nil || job.result.State != "pending" {
+		if job != nil {
+			r = job.result
+		}
+		e.mu.Unlock()
+		return r
+	}
+	if job.done == nil {
+		job.done = make(chan struct{})
+	}
+	done := job.done
+	e.mu.Unlock()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	case <-done:
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return job.result
+}
+
 func (p *remotePeer) operation(id string) (any, error) {
 	if !operationID.MatchString(id) {
 		return controlResult{}, errReadInvalid
@@ -317,6 +355,27 @@ func (e *Engine) finishControlLocked(job *captureJob, failure string) controlRes
 	}
 	job.finished = time.Now()
 	job.result.Status = e.publishedLocked()
+	if job.done != nil {
+		close(job.done)
+	}
+	return job.result
+}
+
+// Both entry points check the saved setup before launching the service and
+// again at the commit point. A plan carries no capture configuration.
+func (e *Engine) checkStartLocked(job *captureJob, d captureDevice) controlResult {
+	if job.peer != nil && job.peer.revoked() {
+		return e.finishControlLocked(job, "unauthorized")
+	}
+	if reason := e.startBlockerLocked(d, job.peer != nil); reason != "" {
+		job.result.Blocker = reason
+		return e.finishControlLocked(job, "needs_device_action")
+	}
+	if job.startBackend != "" && d.Backend != job.startBackend {
+		job.result.Blocker = "device_busy"
+		return e.finishControlLocked(job, "needs_device_action")
+	}
+	job.startBackend = d.Backend
 	return job.result
 }
 
@@ -332,15 +391,15 @@ func (e *Engine) beginControlLocked(job *captureJob, d captureDevice) controlRes
 		return e.finishControlLocked(job, "stale_session")
 	}
 	if plan.Action == "capture_stop" && !job.confirmed && len(e.pending) > 0 {
+		job.result.Blocker = "pending_breakpoints"
 		return e.finishControlLocked(job, "needs_device_action")
 	}
-	if plan.Mode == "debug" || plan.Mode == "guard" && !plan.Restore {
-		if !d.AppsReady || d.Backend == "ecapture" && plan.Mode == "guard" ||
-			d.Backend == "vpn" && !d.VPNReady || !slices.Contains([]string{"vpn", "tproxy", "ecapture"}, d.Backend) {
-			return e.finishControlLocked(job, "needs_device_action")
+	if plan.Mode == "debug" {
+		if r := e.checkStartLocked(job, d); r.State != "pending" {
+			return r
 		}
-		if p != nil && plan.Mode == "debug" && (!e.control.visible && e.control.requiresWorkspace() || !d.RemoteReady ||
-			d.Managed || d.Backend == "tproxy" || d.Backend == "vpn" && d.OtherVPN) {
+	} else if plan.Mode == "guard" && !plan.Restore {
+		if !d.AppsReady || d.Backend == "ecapture" || d.Backend == "vpn" && !d.VPNReady || !validBackend(d.Backend) {
 			return e.finishControlLocked(job, "needs_device_action")
 		}
 	}
@@ -380,11 +439,13 @@ func (e *Engine) controlCommand(cmd command) (any, error) {
 		}
 		return job.plan, nil
 	case "controlTake":
-		if job == nil || job.taken {
-			return nil, nil
+		if job != nil && !job.taken {
+			job.taken = true
+			return job.plan, nil
 		}
-		job.taken = true
-		return job.plan, nil
+		return e.takeInspectionLocked(), nil
+	case "controlReport":
+		return nil, e.reportInspectionLocked(cmd)
 	case "controlReset":
 		if e.control.resumeGuard {
 			e.control.restoreFailed = true
@@ -399,6 +460,11 @@ func (e *Engine) controlCommand(cmd command) (any, error) {
 		return nil, errStaleSession
 	}
 	switch cmd.Op {
+	case "controlCheck":
+		if job.plan.Action != "capture_start" || job.executing {
+			return nil, errReadInvalid
+		}
+		return e.checkStartLocked(job, cmd.Device), nil
 	case "controlBegin":
 		if job.executing {
 			return nil, errReadBusy
@@ -406,9 +472,22 @@ func (e *Engine) controlCommand(cmd command) (any, error) {
 		return e.beginControlLocked(job, cmd.Device), nil
 	case "controlFinish":
 		switch cmd.Action {
+		case "root_required", "root_unavailable":
+			// Only the host's actual Root backend startup can attest to
+			// a denied grant or missing runtime. Never infer either from a
+			// backend name, a guard coverage probe, or a client parameter.
+			if !job.executing || job.plan.Action != "capture_start" || job.startBackend != "tproxy" {
+				return nil, errReadInvalid
+			}
+			job.result.Blocker = cmd.Action
+			return e.finishControlLocked(job, "needs_device_action"), nil
 		case "", "switch_failed", "needs_device_action", "service_stopped":
 			if !job.executing && cmd.Action == "" {
 				return nil, errReadInvalid
+			}
+			if cmd.Action == "needs_device_action" && job.plan.Action == "capture_start" &&
+				!e.control.visible && e.control.requiresWorkspace() {
+				job.result.Blocker = "background_restricted"
 			}
 			return e.finishControlLocked(job, cmd.Action), nil
 		}

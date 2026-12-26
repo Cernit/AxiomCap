@@ -3,6 +3,7 @@ package dev.axiomcap
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.VpnService
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,20 +38,29 @@ internal fun StandbySettings(app: CapApp) {
             .onFailure { app.message = "请在系统设置中打开 AxiomCap 的应用信息。" }
     }
     val status = when {
-        host.backgroundStart -> "待命中"
+        host.active && host.backgroundStart -> "待命中"
         host.active -> "开始需打开工作区"
         !host.enabled -> "已关闭"
         app.remote.state.port == 0 -> "随远程开启"
         else -> "未生效"
     }
     Section("远程待命", status)
-    Setting("待命保活", subtitle = "远程开启时显示通知。退出工作区后，已配对电脑可尝试开始抓包。", trailing = {
+    Setting("待命保活", subtitle = "仅在开启远程时显示通知，方便退出界面后连接。关闭保活后，系统可能冻结连接。", trailing = {
         Toggle(host.enabled, "待命保活") { on ->
             if (on && Build.VERSION.SDK_INT >= 33 && app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
             else host.configure(on)
         }
     })
+    if (!app.running) {
+        val vpn = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            app.message = if (it.resultCode == android.app.Activity.RESULT_OK) "已授权本地 VPN，未启动抓包。" else "未获得 VPN 授权。"
+        }
+        Setting("本地 VPN 授权", subtitle = "允许已配对电脑启动本地 VPN。仅检查或申请授权，不开始抓包。", value = "检查") {
+            if (app.hasVpn) app.message = "已有 VPN 连接，未更改授权。"
+            else VpnService.prepare(app)?.let { vpn.launch(it) } ?: run { app.message = "已授权本地 VPN。" }
+        }
+    }
     if (host.issue.isNotEmpty()) Note(host.issue, true)
     if (!notifications) InfoRow("待命通知", "去系统设置") {
         settings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName))

@@ -315,7 +315,7 @@ class RemoteReadTest {
         val original = app.setup
         val previous = app.session
         val sessions = mutableListOf<String>()
-        val actions = listOf("capture_start", "capture_pause", "capture_resume", "capture_mark", "capture_stop")
+        val actions = listOf("capture_apps", "capture_preflight", "capture_start", "capture_pause", "capture_resume", "capture_mark", "capture_stop")
         ui.waitUntil(8000) { !app.plugins.busy }
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             val setup = Setup("ecapture", observerPort = server.localPort, autoObserver = false)
@@ -345,13 +345,50 @@ class RemoteReadTest {
                 val caps = call("capabilities")
                 assertTrue(caps.getJSONArray("operations").strings().containsAll(actions))
                 assertEquals(standby, caps.getBoolean("standby"))
-                assertEquals(!standby, caps.getBoolean("startRequiresWorkspace"))
+                assertFalse(caps.getBoolean("startRequiresWorkspace"))
                 if (standby) ui.activityRule.scenario.close()
+                val pkg = app.launcherApps().first().activityInfo.packageName
+                val search = call("capture_apps", json("query" to pkg))
+                assertEquals("packageName", search.str("matchedBy"))
+                val matches = search.getJSONArray("items").objects()
+                assertTrue(matches.any { it.str("packageName") == pkg && !it.has("uid") })
+                val label = matches.first { it.str("packageName") == pkg }.str("label")
+                val labels = call("capture_apps", json("query" to label.take(80), "byLabel" to true))
+                assertEquals("label", labels.str("matchedBy"))
+                assertTrue(labels.getJSONArray("items").objects().any { it.str("packageName") == pkg })
+                val missing = "dev.axiomcap.uninstalled"
+                for (obsolete in listOf("basicVpn" to true, "packageName" to pkg)) {
+                    assertEquals("invalid_argument", call("capture_preflight", json(obsolete), 400).str("error"))
+                    assertEquals("invalid_argument", call("capture_start", request().put(obsolete.first, obsolete.second), 400).str("error"))
+                }
+                runBlocking(Dispatchers.Main) { app.configure(setup.copy(apps = CaptureApps.forTarget(missing))) }
+                assertEquals("target_unavailable", call("capture_preflight").str("blocker"))
+                assertEquals("target_unavailable", run("capture_start", request(), "needs_device_action").str("blocker"))
+                assertNull(app.capture.service)
+                assertEquals(previous, app.session)
                 repeat(2) { round ->
+                    val apps = if (round == 0) CaptureApps.forTarget(pkg) else CaptureApps.All
+                    val base = call("config_get").getString("savedRevision")
+                    val preview = json("expectedRevision" to base, "patch" to json("target" to apps.selection()))
+                    val change = call("config_preview", preview).getJSONObject("change")
+                    call("config_apply", json("expectedRevision" to base, "confirmationId" to change.str("confirmationId")))
+                    val revision = pc.await(port, "config_get", json()) {
+                        it.getJSONObject("change").str("state") == "saved"
+                    }.getString("savedRevision")
                     val disconnected = CountDownLatch(1)
                     ObserverFixture.publish(server, disconnected)
+                    val preflight = call("capture_preflight")
+                    assertTrue(preflight.toString(), preflight.getBoolean("ready"))
+                    assertEquals("ecapture", preflight.str("backend"))
+                    assertEquals(if (round == 0) "include" else "all", preflight.str("targetMode"))
                     val status = run("capture_start", request()).getJSONObject("status")
-                    assertEquals(!standby, status.getBoolean("workspaceVisible"))
+                    assertEquals(!standby && round == 0, status.getBoolean("workspaceVisible"))
+                    assertEquals(if (round == 0) pkg else "", status.str("packageName"))
+                    assertEquals(status.str("packageName"), app.captureSetup.target)
+                    assertEquals(app.setup, app.captureSetup)
+                    assertEquals(apps, app.setup.apps)
+                    assertEquals(revision, call("config_get").str("savedRevision"))
+                    assertEquals("capture_running", call("capture_preflight").str("blocker"))
                     assertFalse(status.getBoolean("controlsTraffic"))
                     val session = status.getString("sessionId")
                     assertFalse(session in sessions)
@@ -362,7 +399,7 @@ class RemoteReadTest {
                     if (round == 0) {
                         runBlocking(Dispatchers.Main) { app.freezeList() }
                         val frozen = app.frozenIds
-                        if (!standby) ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+                        if (!standby) ui.activityRule.scenario.close()
                         run("capture_pause", target())
                         assertTrue(app.capturePaused)
                         val mark = target().put("label", "打开商品")
@@ -382,20 +419,18 @@ class RemoteReadTest {
                         assertTrue(off.getBoolean("standby"))
                         assertFalse(off.getBoolean("workspaceVisible"))
                         assertNull(app.capture.service)
-                    } else if (round == 0) {
-                        assertEquals("needs_device_action", call("capture_start", request(), 403).str("error"))
-                        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
                     }
                 }
                 server.close()
                 run("capture_start", request(), "switch_failed")
                 assertFalse(app.running || app.busy || app.hasRootSession())
                 assertEquals(sessions.last(), app.session)
+                runBlocking(Dispatchers.Main) { host.restrictStart() }
+                assertTrue(call("capabilities").getBoolean("startRequiresWorkspace"))
+                assertEquals("background_restricted", call("capture_preflight").str("blocker"))
+                assertEquals(standby, call("capture_status").getBoolean("standby"))
+                assertEquals("needs_device_action", call("capture_start", request(), 403).str("error"))
                 if (standby) {
-                    runBlocking(Dispatchers.Main) { host.restrictStart() }
-                    assertTrue(call("capabilities").getBoolean("startRequiresWorkspace"))
-                    assertTrue(call("capture_status").getBoolean("standby"))
-                    assertEquals("needs_device_action", call("capture_start", request(), 403).str("error"))
                     runBlocking(Dispatchers.Main) { host.configure(false) }
                     assertFalse(call("capabilities").getBoolean("standby"))
                     assertEquals(port, app.remote.state.port)

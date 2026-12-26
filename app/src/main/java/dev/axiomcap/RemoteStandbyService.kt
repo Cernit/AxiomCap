@@ -20,11 +20,13 @@ private const val CLOSE = "closeRemote"
 internal class RemoteStandby(private val app: CapApp) {
     private val prefs = app.getSharedPreferences("remote", Application.MODE_PRIVATE)
     private val notifications = app.getSystemService(NotificationManager::class.java)
+    private val manager = app.getSystemService(ActivityManager::class.java)
     private var window = ""
     private var request = ""
     private var owner by mutableStateOf<RemoteStandbyService?>(null)
     val active get() = owner != null
-    var enabled by mutableStateOf(prefs.getBoolean("standby", false))
+    // Only a user-opened listener can start standby. Respect an explicit opt-out.
+    var enabled by mutableStateOf(prefs.getBoolean("standby", true))
         private set
     var backgroundStart by mutableStateOf(false)
         private set
@@ -34,6 +36,8 @@ internal class RemoteStandby(private val app: CapApp) {
     fun notificationsAllowed() = notifications.areNotificationsEnabled() &&
         notifications.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
 
+    fun canStartInBackground() = !manager.isBackgroundRestricted
+
     fun configure(on: Boolean) {
         issue = ""
         if (on && !notificationsAllowed()) {
@@ -42,7 +46,7 @@ internal class RemoteStandby(private val app: CapApp) {
         }
         enabled = on
         prefs.edit { putBoolean("standby", on) }
-        if (!on) end()
+        if (!on) releaseService()
         else update(app.remote.state, opening = true)
     }
 
@@ -61,10 +65,13 @@ internal class RemoteStandby(private val app: CapApp) {
                 return
             }
         }
-        if (window != state.window) end()
-        if (opening && enabled && window.isEmpty() && state.window.isNotEmpty()) {
-            issue = ""
+        if (window != state.window) {
+            end()
             window = state.window
+            backgroundStart = window.isNotEmpty() && canStartInBackground()
+        }
+        if (opening && enabled && request.isEmpty() && window.isNotEmpty()) {
+            issue = ""
             request = UUID.randomUUID().toString()
             val token = request
             try {
@@ -88,9 +95,17 @@ internal class RemoteStandby(private val app: CapApp) {
     }
 
     fun checkHost() {
-        if (!active) return
-        if (!notificationsAllowed()) failed("通知已关闭，待命已停止。")
-        else if (app.getSystemService(ActivityManager::class.java).isBackgroundRestricted) restrictStart()
+        if (window.isEmpty()) return
+        if (active && !notificationsAllowed()) failed("通知已关闭，待命已停止。")
+        if (!canStartInBackground()) restrictStart()
+    }
+
+    fun foregrounded() {
+        if (window.isNotEmpty() && !backgroundStart && canStartInBackground()) {
+            backgroundStart = true
+            issue = ""
+            publish()
+        }
     }
 
     fun restrictStart() {
@@ -120,7 +135,7 @@ internal class RemoteStandby(private val app: CapApp) {
         try {
             service.promote(request)
             owner = service
-            backgroundStart = !app.getSystemService(ActivityManager::class.java).isBackgroundRestricted
+            backgroundStart = canStartInBackground()
             if (!publish()) failed("远程连接已结束。")
         } catch (_: Exception) {
             failed("无法显示前台通知，未启用独立待命。")
@@ -129,18 +144,22 @@ internal class RemoteStandby(private val app: CapApp) {
 
     private fun failed(message: String) {
         issue = message
-        end()
+        releaseService()
     }
 
     fun owns(service: RemoteStandbyService) = owner === service
 
     fun end() {
         if (window.isEmpty()) return
+        backgroundStart = false
+        releaseService()
+        window = ""
+    }
+
+    private fun releaseService() {
         val old = owner
         owner = null
-        backgroundStart = false
         if (old != null) publish()
-        window = ""
         request = ""
         old?.stopForeground(Service.STOP_FOREGROUND_REMOVE)
         old?.stopSelf()

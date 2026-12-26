@@ -37,7 +37,7 @@ const captureControls = (() => {
     $("capturePanel").hidden = !actions.some(action => allowed.includes(action));
     const live = s.mode === "debug" && s.running && !!s.sessionId;
     const canStart = allowed.includes("capture_start") && s.mode === "off";
-    const background = s.standby && s.startRequiresWorkspace === false;
+    const background = s.startRequiresWorkspace === false;
     const blocked = !!pending || s.switching;
     for (const name of actions) {
       const start = name === "capture_start";
@@ -50,8 +50,7 @@ const captureControls = (() => {
     $("captureRefresh").disabled = submitting;
     text("captureTarget", live ? "当前抓包 " + s.sessionId.slice(0, 8) +
       (s.controlsTraffic ? "" : " · 旁路只读") + (s.resumeGuard ? " · 停止后恢复防护" : "") :
-      canStart ? (background ? "手机待命中，将使用已保存的配置。" :
-        s.workspaceVisible ? "使用手机当前保存的配置。" : "开始前请打开手机工作区。") :
+      canStart ? (background || s.workspaceVisible ? "使用手机当前保存的配置。" : "系统限制后台启动，请打开手机工作区。") :
       "请先在手机切换到抓包模式。");
   }
 
@@ -66,7 +65,7 @@ const captureControls = (() => {
         (r.status.mode === "guard" ? " · 已恢复防护" : ""));
       if (r.moment) $("markText").value = "";
       if (r.action === "capture_start" && r.status.sessionId) loadSessions(r.status.sessionId);
-    } else show(messages[r.error] ?? "操作未完成，请在手机核对状态。", true);
+    } else show(messages[r.blocker] ?? messages[r.error] ?? "操作未完成，请核对采集状态。", true);
   }
 
   function failed(e) {

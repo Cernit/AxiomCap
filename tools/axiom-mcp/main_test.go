@@ -124,7 +124,7 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 		return online.request(ctx, method, path, body)
 	}})
 	list, err := c.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 44 {
+	if err != nil || len(list.Tools) != 46 {
 		t.Fatal(err)
 	}
 	call := func(name, args, want string, failed bool) {
@@ -158,7 +158,7 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 	connected.Store(true)
 	checkMutationTools(t, list.Tools, call)
 	for _, tool := range list.Tools {
-		if (strings.HasPrefix(tool.Name, "capture_") && tool.Name != "capture_status" || tool.Name == "config_apply" || tool.Name == "config_preview") && tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
+		if (captureWrite(tool.Name) || tool.Name == "config_apply" || tool.Name == "config_preview") && tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
 			t.Fatal("write marked as read", tool.Name)
 		}
 	}
