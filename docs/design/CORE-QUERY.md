@@ -6,7 +6,7 @@
 
 ## 从商城样例复验
 
-按[连接步骤](CORE-REMOTE.md)配对一次，导入内置商城样例。网页选择「已关闭存档」和「耗时最长」，在「更多筛选」中填入方法 `GET`、全文搜索词 `try again`、范围「响应正文」。在 MCP 上先查 `capabilities` 和 `sessions_list`，再把相同条件交给 `records_list`。
+按[连接步骤](CORE-REMOTE.md)配对一次，从「历史 → 已导入」打开「商城库存与重试（示例）」。网页选择「已关闭存档」和「耗时最长」，在「更多筛选」中填入方法 `GET`、全文搜索词 `try again`、范围「响应正文」。在 MCP 上先查 `capabilities` 和 `sessions_list`，再把相同条件交给 `records_list`。
 
 ```json
 {
@@ -25,7 +25,7 @@
 
 [共享样例](../../tools/fixtures/core/query-baseline.json)用导入序号表示随机 ID，固定 `nowMs`。其中 17 组期望包含四种顺序、协议和状态组合、时间标记、目标范围、标注、站点、行内及正反向全文搜索。工作集保留全部 6 条记录时才能直接和完整存档比较。
 
-Android 插桩测试可用 [CoreReader](../../app/src/androidTest/java/dev/axiomcap/CoreReader.kt) 的 `RecordFilter` 重载复验同一条记录。下例在协程中执行，`sessionId` 来自刚导入的商城会话。
+Android 插桩测试可用 [CoreReader](../../app/src/androidTest/java/dev/axiomcap/CoreReader.kt) 的 `RecordFilter` 重载复验同一条记录。下例在协程中执行，`sessionId` 来自刚打开的商城 HAR 会话。
 
 ```kotlin
 val reader = app.recordings.core
@@ -96,7 +96,7 @@ val detail = reader.record(item.ref, source, page.version)
 
 ## 复验命令
 
-以下命令在仓库根目录运行。Android 设备步骤仅对专用测试模拟器执行。建议先跑自动化回归，再手动导入商城样例。构建使用 JDK 21，沿用前一阶段的范围，跳过与本次查询无关的系统增强模块。
+以下命令在仓库根目录运行。Android 设备步骤仅对专用测试模拟器执行。建议先跑自动化回归，再打开商城 HAR 示例。构建使用 JDK 21，沿用前一阶段的范围，跳过与本次查询无关的系统增强模块。
 
 ```sh
 (cd engine && go vet ./... && go test -race -count=1 ./... && go test -cover ./internal/query)

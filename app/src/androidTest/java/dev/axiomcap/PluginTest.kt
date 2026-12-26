@@ -320,10 +320,9 @@ class PluginTest {
     @Test
     fun businessTagsFollowTheSwitchOnExistingShopRecords() {
         tap("历史")
-        tap("导入")
-        tap("导入 6 条记录")
+        tap("已导入")
+        tap("商城库存与重试（示例）")
         waitFor("分析此会话")
-        session = ui.runOnIdle { app.filterSession }
         ui.onNodeWithText("业务异常 1001").assertDoesNotExist()
 
         val business = install("business")
@@ -351,8 +350,7 @@ class PluginTest {
     }
 
     private fun shop() {
-        val preview = app.readSessionFile(SessionFormat.HAR, null)
-        session = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
+        session = app.importShopFixture()
         runBlocking(Dispatchers.Main) {
             app.refresh()
             app.imported(session)

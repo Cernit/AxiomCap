@@ -24,6 +24,7 @@ class WorkspaceRedesignTest {
     private lateinit var app: CapApp
     private lateinit var restore: () -> Unit
     private val imported = mutableSetOf<String>()
+    private val documents = mutableListOf<File>()
 
     @Before fun prepare() {
         app = ui.activity.application as CapApp
@@ -60,6 +61,7 @@ class WorkspaceRedesignTest {
     }
 
     @After fun clean() {
+        documents.forEach { it.delete() }
         ui.runOnIdle {
             restore()
             imported.forEach(app::remove)
@@ -80,9 +82,35 @@ class WorkspaceRedesignTest {
     private fun tap(text: String) { label(text).performClick() }
     private fun icon(text: String) = waitFor(hasContentDescription(text))
     private fun tab(text: String) = waitFor(hasText(text) and isSelectable())
+
+    private fun pickDocument(action: String, file: File?) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val filter = IntentFilter(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addDataType("*/*")
+        }
+        val result = if (file == null) Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            else Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(Uri.fromFile(file)))
+        val picker = instrumentation.addMonitor(filter, result, true)
+        try {
+            tap(action)
+            ui.waitUntil(5000) { picker.hits == 1 }
+        } finally {
+            instrumentation.removeMonitor(picker)
+        }
+    }
+
+    private fun pickSample(sample: SessionSample): File {
+        val file = File.createTempFile("picked", "." + sample.asset.substringAfterLast('.'), app.cacheDir)
+        documents += file
+        file.writeBytes(app.assets.open("samples/${sample.asset}").use { it.readBytes() })
+        pickDocument("选择 ${sample.format.name} 文件", file)
+        label("导入预览")
+        return file
+    }
+
     private fun sample() {
-        val preview = app.readSessionFile(SessionFormat.HAR, null)
-        val id = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
+        val id = app.importShopFixture()
         imported.add(id)
         runBlocking(Dispatchers.Main) {
             app.refresh()
@@ -198,6 +226,8 @@ class WorkspaceRedesignTest {
         assertEquals(Feature.RANK, findFeatures("慢请求").first())
         assertEquals(Feature.HTTPS, findFeatures("证书安装").first())
         assertTrue(Feature.IMPORT in findFeatures("导入"))
+        assertEquals(Feature.HISTORY, findFeatures("商城分析练习").first())
+        assertFalse(Feature.IMPORT in findFeatures("示例"))
         assertTrue(findFeatures("no such tool").isEmpty())
         tab("历史").performClick()
         icon("更多操作").performClick()
@@ -215,12 +245,20 @@ class WorkspaceRedesignTest {
         val before = ui.runOnIdle { app.rows.map { it.str("ID") } }
         tab("历史").performClick()
         tap("导入")
+        tab("HAR 1.2").assertIsSelected()
+        ui.onNodeWithText("导入预览").assertDoesNotExist()
+        ui.onNodeWithText("重新预览").assertDoesNotExist()
+        ui.onNode(hasText("示例", substring = true) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        pickDocument("选择 HAR 文件", null)
+        ui.onNodeWithText("导入预览").assertDoesNotExist()
+        pickSample(SessionSample.STOCK)
         label("导入 6 条记录").assertIsEnabled()
         label("2 个")
         label("异常记录")
         icon("关闭").performClick()
         ui.runOnIdle { assertEquals(before, app.rows.map { it.str("ID") }) }
         tap("导入")
+        pickSample(SessionSample.STOCK)
         tap("导入 6 条记录")
         ui.waitUntil(5000) { app.filterSession.isNotEmpty() }
         imported.add(app.filterSession)
@@ -228,11 +266,20 @@ class WorkspaceRedesignTest {
         ui.runOnIdle {
             assertEquals(6, app.viewedRows.size)
             assertTrue(app.viewedRows.all { it.str("Source") == HAR_SOURCE })
-            assertEquals(1, app.saved.count { it.session == app.filterSession })
+            assertNull(app.saved.single { it.session == app.filterSession }.sample)
         }
         Espresso.pressBack()
         tab("已导入").performClick().assertIsSelected()
-        waitFor(hasText("HAR 导入", substring = true))
+        fun checkOrder() {
+            val imported = waitFor(hasText("HAR 导入", substring = true)).fetchSemanticsNode().boundsInRoot
+            val examples = label("内置示例").fetchSemanticsNode().boundsInRoot
+            assertTrue(imported.bottom <= examples.top)
+        }
+        checkOrder()
+        icon("筛选会话").performClick()
+        icon("按最早时间排序").performClick()
+        icon("关闭").performClick()
+        checkOrder()
     }
 
     @Test fun deleteRechecksTheReviewedSessionAndOnlyForgetsItOnSuccess() {
@@ -277,16 +324,38 @@ class WorkspaceRedesignTest {
         imported.remove(session)
     }
 
+    @Test fun switchingFormatsOrPickingAnInvalidFileClearsThePreview() {
+        tab("历史").performClick()
+        tap("导入")
+        val file = pickSample(SessionSample.STOCK)
+        label("导入 6 条记录")
+        tab("JSON").performClick()
+        label("选择 JSON 文件")
+        ui.onNodeWithText("导入预览").assertDoesNotExist()
+        ui.onNode(hasText("示例", substring = true) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        ui.onNodeWithText("导入 6 条记录").assertDoesNotExist()
+        pickSample(SessionSample.NETLAB)
+        label("导入 7 条记录")
+        pickDocument("重新选择文件", file)
+        label("重新预览").assertIsEnabled()
+        ui.onNodeWithText("导入预览").assertDoesNotExist()
+        ui.onNodeWithText("导入 7 条记录").assertDoesNotExist()
+        file.writeBytes(app.assets.open("samples/netlab.axcap").use { it.readBytes() })
+        tap("重新预览")
+        label("导入 7 条记录").assertIsEnabled()
+        icon("关闭").performClick()
+    }
+
     @Test fun singleHttpImportIsSeparateFromSessionPreviews() {
         tab("历史").performClick()
         tap("导入")
-        label("导入 6 条记录")
+        label("选择 HAR 文件")
         label("导入单条 HTTP 报文").performScrollTo().performClick()
         label("选择明文文件").assertIsEnabled()
         tab("HTTPS").assertIsSelected()
         tab("HTTP").performClick().assertIsSelected()
         tap("返回")
-        label("导入 6 条记录").assertIsEnabled()
+        label("选择 HAR 文件").assertHasClickAction()
         icon("关闭").performClick()
         ui.onNodeWithText("导入预览").assertDoesNotExist()
     }
@@ -297,20 +366,13 @@ class WorkspaceRedesignTest {
         fun write(path: String) = source.writeBytes(
             "POST /$path HTTP/1.1\r\nHost: preview.test\r\nContent-Length: 2\r\n\r\n".toByteArray() +
                 byteArrayOf(0, -1))
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val filter = IntentFilter(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            addDataType("*/*")
-        }
-        val choice = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(Uri.fromFile(source)))
-        val picker = instrumentation.addMonitor(filter, choice, true)
         try {
             write("first")
             tab("历史").performClick()
             tap("导入")
-            label("导入 6 条记录")
+            label("选择 HAR 文件")
             label("导入单条 HTTP 报文").performScrollTo().performClick()
-            tap("选择明文文件")
+            pickDocument("选择明文文件", source)
             label("POST · preview.test")
             label("确认导入这条报文").assertIsEnabled()
             tab("HTTP").performClick().assertIsSelected()
@@ -330,10 +392,8 @@ class WorkspaceRedesignTest {
             assertEquals("离线明文", row.str("Source"))
             assertEquals("http://preview.test/other", row.getJSONObject("Request").str("URL"))
             assertArrayEquals(byteArrayOf(0, -1), row.getJSONObject("Request").body())
-            assertEquals(1, picker.hits)
             ui.runOnIdle { assertEquals(1, app.rows.count { it.str("Session") == session }) }
         } finally {
-            instrumentation.removeMonitor(picker)
             source.delete()
         }
     }
@@ -342,9 +402,12 @@ class WorkspaceRedesignTest {
         val before = ui.runOnIdle { app.rows.map { it.str("ID") } }
         tab("历史").performClick()
         tap("导入")
-        label("导入 6 条记录")
+        label("选择 HAR 文件")
         tab("JSON").performClick()
-        label("netlab.axcap")
+        label("选择 JSON 文件")
+        ui.onNodeWithText("netlab.axcap").assertDoesNotExist()
+        ui.onNodeWithText("导入预览").assertDoesNotExist()
+        pickSample(SessionSample.NETLAB)
         label("导入 7 条记录").assertIsEnabled()
         ui.activityRule.scenario.recreate()
         tab("JSON").assertIsSelected()
@@ -666,7 +729,7 @@ class WorkspaceRedesignTest {
         tap("快速改包")
         tap("从请求记录填入")
         icon("搜索内存中的 HTTP 记录").performTextReplacement("cart/preview")
-        tap("POST  /v2/cart/preview")
+        waitFor(hasText("POST  /v2/cart/preview") and hasText(app.number(preview), substring = true)).performClick()
         waitFor(hasText("Lime", substring = true))
         label("保存改包").assertIsNotEnabled()
         icon("编辑正文").performTextReplacement("""{"qty":3}""")

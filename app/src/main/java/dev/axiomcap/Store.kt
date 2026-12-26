@@ -19,11 +19,6 @@ class CapApp : Application() {
     val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { getSharedPreferences("workspace", MODE_PRIVATE) }
 
-    // Only a confirmed import from the bundled assets identifies a practice
-    // session. Never infer it from a document name, hostname or payload.
-    internal fun rememberSample(id: String, sample: String) = prefs.edit { putString("sample.$id", sample) }
-    internal fun sampleFor(id: String): String? = prefs.getString("sample.$id", null)
-
     internal var appearance by mutableStateOf(Appearance.SYSTEM)
         private set
     internal var compactRows by mutableStateOf(false)
@@ -319,6 +314,7 @@ class CapApp : Application() {
     internal var saved by mutableStateOf<List<Saved>>(emptyList())
         private set
     private val historyLock = Mutex()
+    private var samplesReady = false
     private var historyRev = 0L
     internal var historyError by mutableStateOf("")
         private set
@@ -816,9 +812,13 @@ class CapApp : Application() {
         refresh()
     }
 
-    internal suspend fun reloadFiles() = historyLock.withLock {
+    internal suspend fun reloadFiles(restore: Set<SessionSample> = emptySet()) = historyLock.withLock {
         try {
             saved = recordings.list()
+            if (!samplesReady || restore.isNotEmpty()) {
+                if (recordings.installSamples(saved, restore)) saved = recordings.list()
+                samplesReady = true
+            }
             historyError = ""
             if (!debug) saved.find { it.session == recordingStatus?.id }?.let { recordingStatus = it.status }
         } catch (e: CancellationException) {

@@ -30,6 +30,12 @@ internal fun CapApp.openFixture(archive: Json, persist: Boolean = false) {
     }
 }
 
+// Tests that edit or delete a session use an independent, ordinary import.
+internal fun CapApp.importShopFixture(): String {
+    val data = assets.open("samples/shop.har").use { it.readBytes() }
+    return importFixture(recordings.root, "har", data.pluginData()).getString("sessionId")
+}
+
 internal fun importFixture(root: String, format: String, data: String): Json {
     val args = arrayOf("Path" to root, "Action" to format, "Data" to data)
     val preview = Bridge.invoke("sessionImportPreview", *args)

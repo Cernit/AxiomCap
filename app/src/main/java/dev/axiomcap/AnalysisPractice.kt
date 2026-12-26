@@ -121,25 +121,29 @@ internal fun ShopPractice(
     key(lesson) {
         val current = app.viewedSession
         val scope = rememberCoroutineScope()
-        val baseline = if (lesson == ShopLesson.SESSIONS) app.sessions().firstOrNull {
-            it.sample == SessionFormat.HAR.sample && it.saved?.status?.closing != true
-        }?.id else null
+        fun baseline() = app.saved.firstOrNull { it.sample == SessionSample.STOCK && !it.status.closing }?.session
+        val needsBaseline = lesson == ShopLesson.SESSIONS && baseline() == null
+        var restoring by remember { mutableStateOf(false) }
         var reveal by rememberSaveable { mutableStateOf(false) }
         var issue by remember { mutableStateOf("") }
         fun start(har: String?) {
             if (index != null && lesson.start(view, index, actions, current, har)) {
                 detail = null
                 select(lesson.tab)
-            } else issue = "示例记录或时间标记不完整。请从「历史」重新打开商城示例。"
+            } else issue = "示例记录或时间标记不完整。请从「历史 → 已导入」重新打开「${SessionSample.SHOP.title}」。"
         }
         val next = lessons.getOrNull(lesson.ordinal + 1)
-        val needsImport = lesson == ShopLesson.SESSIONS && baseline == null
+        val action = when {
+            restoring -> "正在恢复…"
+            needsBaseline -> "恢复示例并对比"
+            lesson == active -> "重新定位"
+            else -> "去分析"
+        }
         Sheet("练习 ${lesson.ordinal + 1} / ${lessons.size}", { detail = null },
             headerAction = { Tag(lesson.tool, Tone.BLUE) },
             footer = {
                 if (issue.isNotEmpty()) Note(issue, true)
-                if (needsImport) PracticeBaseline(app, index != null) { if (scope.isActive) start(it) }
-                else Footer(if (lesson == active) "重新定位" else "去分析",
+                Footer(action,
                     if (!reveal) "查看答案" else if (next != null) "下一题" else "结束练习",
                     {
                         if (!reveal) reveal = true
@@ -147,53 +151,26 @@ internal fun ShopPractice(
                             detail = next
                             if (next == null) view.lesson = null
                         }
-                    }, enabled = index != null) { start(baseline) }
+                    }, enabled = index != null && !restoring) {
+                    if (!needsBaseline) start(baseline())
+                    else if (!restoring) {
+                        restoring = true
+                        app.work {
+                            app.reloadFiles(restore = setOf(SessionSample.STOCK))
+                            if (scope.isActive) {
+                                restoring = false
+                                val id = baseline()
+                                if (id != null) start(id)
+                                else issue = app.historyError.ifBlank { "无法恢复对照示例，请重试。" }
+                            }
+                        }
+                    }
+                }
             }) {
             Label(lesson.question, Modifier.gutter().padding(vertical = 8.dp), 18, bold = true)
             Label(lesson.hint, Modifier.gutter(), 15, Body)
             if (reveal) Notice(lesson.answer, Tone.GREEN, Glyph.CircleCheck)
-            if (needsImport) {
-                Note("对比需要另一份内置示例 shop.har。确认后会单独保存到「历史」，下次练习直接复用。")
-                if (!reveal) Box(Modifier.gutter()) { Link("查看答案", Active) { reveal = true } }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PracticeBaseline(app: CapApp, ready: Boolean, compare: (String) -> Unit) {
-    var preview by remember { mutableStateOf<Json?>(null) }
-    var issue by remember { mutableStateOf("") }
-    var attempt by remember { mutableIntStateOf(0) }
-    var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(attempt) {
-        issue = ""
-        try {
-            preview = withContext(Dispatchers.IO) { app.readSessionFile(SessionFormat.HAR, null) }
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { issue = "无法预览内置 HAR。" }
-    }
-    val report = preview
-    if (issue.isNotEmpty()) Note(issue, true)
-    if (report == null) {
-        Footer(if (issue.isEmpty()) "正在预览…" else "重新预览", enabled = issue.isNotEmpty()) { attempt++ }
-        return
-    }
-    EvictionWarning(report)
-    Footer(if (busy) "正在导入…" else "导入 ${report.optInt("Count")} 条并对比", enabled = ready && !busy) {
-        if (busy) return@Footer
-        busy = true
-        app.work {
-            try {
-                val result = withContext(Dispatchers.IO) { app.readSessionFile(SessionFormat.HAR, null, report) }
-                app.refresh()
-                compare(result.getString("Session"))
-            } catch (e: Exception) {
-                preview = null
-                issue = mutationMessage(e.message ?: "导入失败，请重新预览")
-            } finally {
-                busy = false
-            }
+            if (needsBaseline) Note("这道题需要「${SessionSample.STOCK.title}」。恢复后会保存在「历史 → 已导入」。")
         }
     }
 }

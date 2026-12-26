@@ -60,7 +60,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
                     }
                 }
                 GroupCard {
-                    Setting("导入 HAR 或 JSON", Glyph.FileInput, "含内置示例") { nav.launch(Feature.IMPORT) }
+                    Setting("导入记录", Glyph.FileInput, "HAR · JSON · HTTP") { nav.launch(Feature.IMPORT) }
                     DividerLine()
                     Setting("开始新抓包", Glyph.Activity) { nav.navigate(WorkspaceTab.CAPTURE) }
                 }
@@ -82,7 +82,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
             // Conflate rapid updates instead of cancelling every in-flight read
             // during a busy capture. Old rows are checked by version in Go.
             snapshotFlow {
-                val covered = nav.page != null && nav.page != WorkspacePage.ARCHIVE_ANALYSIS
+                val covered = nav.page != null && nav.page != WorkspacePage.ARCHIVE_ANALYSIS && nav.page != WorkspacePage.PRACTICE
                 if (covered || app.selected.isNotEmpty() || view.archived != null || app.viewedSession != id) null
                 else app.viewedRows
             }.filterNotNull().distinctUntilChanged().conflate().collect { rows ->
@@ -110,10 +110,9 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
         val archived = view.archived
         val route = view.route
         val actions = remember(index, app.viewedMoments) { operationWindows(app.viewedMoments, index?.timeline.orEmpty()) }
-        val practice = session?.sample == SHOP_ACTIONS
-        var catalog by rememberSaveable { mutableStateOf(false) }
+        val practice = session?.sample == SessionSample.SHOP
         val guide: @Composable () -> Unit = {
-            if (practice) ShopPractice(app, view, index, actions, catalog, { catalog = false }, ::select)
+            if (practice) ShopPractice(app, view, index, actions, nav.page == WorkspacePage.PRACTICE, nav::back, ::select)
         }
         fun compareOperations(a: String, b: String) {
             view.operations = a to b
@@ -129,7 +128,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
                 archived != null -> RecordingDetail(app, archived.session, remember(archived) {
                     json("ID" to archived.id, "Offset" to archived.offset)
                 }) { view.archived = null }
-                index != null && trace != null -> TracePage(app, index, trace, guide) { view.trace = null }
+                index != null && trace != null -> TracePage(app, index, trace, guide) { view.trace = it }
                 index != null && visit != null -> pages.SaveableStateProvider("visit") {
                     Page("操作", {
                         pages.removeState("visit")
@@ -146,7 +145,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
                     }
                 }
                 else -> Column(Modifier.fillMaxSize().background(Paper)) {
-                    AnalysisHeader(nav, session, archive, if (practice) ({ catalog = true }) else null)
+                    AnalysisHeader(nav, session, archive, if (practice) ({ nav.push(WorkspacePage.PRACTICE) }) else null)
                     Tabs(AnalysisTab.entries.map { it.title }, tab.ordinal) { select(AnalysisTab.entries[it]) }
                     guide()
                     if (issue.isNotEmpty()) Notice("无法更新分析 · $issue · 点击重试", Tone.GOLD) {
@@ -175,9 +174,9 @@ private fun AnalysisHeader(nav: WorkspaceNavigator, session: Session?, archive: 
     var tools by rememberSaveable { mutableStateOf(false) }
     val rows = app.viewedRows
     val total = app.storedStatus(app.viewedSession)?.count ?: 0
-    val compact = practice != null && with(LocalDensity.current) {
-        LocalWindowInfo.current.containerSize.width.toDp() / fontScale < 350.dp
-    }
+    val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() / fontScale }
+    val compact = session?.sample != null && width < (if (practice == null) 405.dp else 460.dp)
+    val narrow = width < 320.dp
     HLine(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(end = 6.dp), 0) {
         if (archive) TinyButton(Glyph.ArrowLeft, "返回", box = 48, onClick = nav::back)
         if (!compact) Label(if (archive) "会话分析" else "分析", Modifier.padding(start = if (archive) 0.dp else 18.dp),
@@ -186,17 +185,17 @@ private fun AnalysisHeader(nav: WorkspaceNavigator, session: Session?, archive: 
             .semantics { contentDescription = "切换分析会话" }
             .clickable { nav.push(WorkspacePage.SOURCES) }).heightIn(min = 48.dp), 6) {
             if (!compact) {
-                if (session?.offline == true) Symbol(Glyph.FileJson, Tone.BLUE, 27)
-                else AppIcon(session?.appId ?: app.currentSetup.target, 27)
+                if (session != null) SessionIcon(session, 27) else AppIcon(app.currentSetup.target, 27)
             }
             Column(Modifier.weight(1f, false)) {
-                Label(session?.displayTitle(app::label) ?: app.currentSetup.displayName(), size = if (compact) 17 else 14, bold = true, lines = 1)
+                Label(session?.displayTitle(app::label) ?: app.currentSetup.displayName(), size = if (compact && !narrow) 17 else 14,
+                    bold = true, lines = if (compact) 2 else 1)
                 if (total > rows.size) Label("已加载 ${rows.size} / $total 条", size = 12, color = Muted)
                 else if (app.debug && app.session == app.viewedSession) Label(app.captureStatus, size = 12, color = Muted)
             }
             if (!archive) IconLine(Glyph.ChevronDown, Muted, 15)
         }
-        if (practice != null) Link("练习", Active, Glyph.BookOpen, practice)
+        if (practice != null) Link("练习", Active, if (narrow) null else Glyph.BookOpen, practice)
         TinyButton(Glyph.LayoutGrid, "分析工具") { tools = true }
         if (!archive) MoreButton { nav.push(WorkspacePage.MORE) }
     }
@@ -263,13 +262,13 @@ internal fun AnalysisSources(nav: WorkspaceNavigator) {
             }
             if (sessions.isEmpty() && !app.debug) item {
                 Note("暂无会话。可以导入记录，或先开始抓包。")
-                Setting("导入记录", Glyph.FileInput, "含内置示例") { nav.back(); nav.launch(Feature.IMPORT) }
+                Setting("导入记录", Glyph.FileInput, "HAR · JSON · HTTP") { nav.back(); nav.launch(Feature.IMPORT) }
             }
             items(sessions, key = { it.id }) { session ->
                 HLine(Modifier.fillMaxWidth().clickable(!loading) { choose(session.id) }.gutter().padding(vertical = 13.dp), 12) {
-                    if (session.offline) Symbol(Glyph.FileJson, Tone.BLUE, 35) else AppIcon(session.appId, 35)
+                    SessionIcon(session, 35)
                     Column(Modifier.weight(1f)) {
-                        Label(session.displayTitle(app::label), size = 15, bold = true, lines = 1)
+                        Label(session.displayTitle(app::label), size = 15, bold = true, lines = if (session.sample == null) 1 else 2)
                         Gap(3)
                         val date = if (session.active) app.captureStatus else stamp(session.at, "MM-dd HH:mm")
                         Label("$date · ${app.sessionStatus(session.id)} · ${session.count} 条", size = 13, color = Muted)

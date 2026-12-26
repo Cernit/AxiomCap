@@ -6,7 +6,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 
 internal enum class WorkspacePage(val modal: Boolean = false) {
     MORE(true), METHOD(true), TARGET(true), CERTIFICATE(true), UNPIN(true), OPTIONS(true), IMPORT(true),
-    SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), NO_SESSION(true),
+    SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), PRACTICE(true), NO_SESSION(true),
     NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
     FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, RECORDING, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
     COMPARE, DRAFTS, DECODER, ARCHIVE_ANALYSIS, REMOTE,

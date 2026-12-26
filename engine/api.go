@@ -70,6 +70,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.localOperation(q.ID)
 	case "sessionImportPreview", "sessionImport":
 		return e.localImport(cmd)
+	case "recordSample":
+		return e.recordSample(cmd)
 	case "sessionExportPreview", "sessionExport":
 		return e.localExport(cmd)
 	case "sessionDeletePreview", "sessionDelete":

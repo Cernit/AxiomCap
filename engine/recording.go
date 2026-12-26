@@ -49,7 +49,8 @@ type recordingStatus struct {
 	Flagged, High, Unchecked                      int
 	Replays, Modified, Blocked, Hits, Annotations int
 	Source, App, OfflineTitle                     string
-	HostCount                                     int `json:",omitempty"`
+	Sample                                        string `json:",omitempty"`
+	HostCount                                     int    `json:",omitempty"`
 	Frames                                        int
 	Moments                                       []moment `json:",omitempty"`
 	ID, Target, Backend, Issue                    string

@@ -94,9 +94,9 @@ internal enum class Feature(
     IMPORT_PLUGIN("导入插件", Glyph.Package, WorkspaceTab.TOOLS, "导入插件", "axplugin 本地插件 安装包"),
     PLUGIN_TOOLS("插件工具", Glyph.LayoutGrid, WorkspaceTab.TOOLS, "工具箱", "独立工具 会话分析 会话导出"),
 
-    IMPORT("导入记录", Glyph.FileInput, WorkspaceTab.HISTORY, "导入", "离线 har json axcap http 明文 会话 示例 商城 NetLab 导入文件 daoru", Tone.GREEN),
+    IMPORT("导入记录", Glyph.FileInput, WorkspaceTab.HISTORY, "导入", "离线 har json axcap http 明文 会话 导入文件 daoru", Tone.GREEN),
     EXPORT("导出记录", Glyph.Share, WorkspaceTab.HISTORY, "会话导出", "分享 保存 导出har 导出json axcap daochu", Tone.GREEN),
-    HISTORY("会话历史", Glyph.History, WorkspaceTab.HISTORY, "", "存档 自动保存 回看 本机 旧记录 历史会话");
+    HISTORY("会话历史", Glyph.History, WorkspaceTab.HISTORY, "", "存档 自动保存 回看 本机 旧记录 历史会话 已导入 内置示例 商城分析练习 商城库存与重试 多协议与改包 NetLab");
 
     val location get() = section.title + if (group.isEmpty()) "" else " · $group"
 }

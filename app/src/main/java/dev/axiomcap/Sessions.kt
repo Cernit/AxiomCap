@@ -14,8 +14,8 @@ import kotlinx.coroutines.*
 internal data class Session(
     val id: String, val rows: List<Json>, val saved: Saved?, val active: Boolean,
     val captureApps: CaptureApps? = saved?.captureApps,
-    val sample: String? = null,
 ) {
+    val sample = saved?.sample
     val at = saved?.time ?: rows.last().optLong("At")
     val endAt =
         listOfNotNull(
@@ -46,7 +46,7 @@ internal data class Session(
 
     fun displayTitle(label: (String) -> String) =
         when {
-            sample == SHOP_ACTIONS -> "商城示例"
+            sample != null -> sample.title
             source == HAR_SOURCE && hostCount > 1 -> "HAR · $hostCount 个主机"
             source == JSON_SOURCE && appId.isNotEmpty() -> label(appId)
             source == JSON_SOURCE && hostCount > 1 -> "AxiomCap · $hostCount 个主机"
@@ -61,6 +61,7 @@ internal data class Session(
         if (q.isEmpty()) return true
         return id.contains(q, true) ||
             displayTitle(label).contains(q, true) ||
+            sample?.asset?.contains(q, true) == true ||
             source.contains(q, true) || summary().contains(q, true) ||
             rows.any { it.str("Comment").contains(q, true) || it.str("Path").contains(q, true) } ||
             hosts.any { it.contains(q, true) } ||
@@ -68,6 +69,10 @@ internal data class Session(
             apps.any { it.contains(q, true) || label(it).contains(q, true) }
     }
 }
+
+// Keep the examples together below the user's sessions, independent of their fixture dates.
+private fun historyOrder(oldestFirst: Boolean = false) =
+    compareBy<Session> { it.sample?.ordinal ?: -1 }.thenBy { if (oldestFirst) it.at else -it.at }.thenBy { it.id }
 
 @Composable
 internal fun CapApp.sessions(): List<Session> =
@@ -77,19 +82,30 @@ internal fun CapApp.sessions(): List<Session> =
         (groups.keys + files.keys)
             .map { id ->
                 val targets = files[id]?.captureApps ?: captureSetup.apps.takeIf { id == session && it.extended }
-                Session(id, groups[id].orEmpty(), files[id], debug && id == session, targets, sampleFor(id))
+                Session(id, groups[id].orEmpty(), files[id], debug && id == session, targets)
             }
-            .sortedByDescending { it.at }
+            .sortedWith(historyOrder())
     }
 
 private val historyTabs = listOf("全部", "抓包记录", "已导入")
 
 internal fun Session.summary() = when {
+    sample == SessionSample.SHOP -> "${ShopLesson.entries.size} 道练习 · JSON"
+    sample != null -> sample.format.tab
     source == HAR_SOURCE -> "HAR 导入"
     source == JSON_SOURCE -> "JSON 导入"
     offline -> "HTTP 导入"
     endAt != null && endAt > at -> elapsed(at, endAt)
     else -> source.sourceLabel()
+}
+
+@Composable
+internal fun SessionIcon(session: Session, size: Int) {
+    when {
+        session.sample == SessionSample.SHOP -> Symbol(Glyph.BookOpen, Tone.BLUE, size)
+        session.offline -> Symbol(Glyph.FileJson, Tone.BLUE, size)
+        else -> AppIcon(session.appId, size)
+    }
 }
 
 @Composable
@@ -100,26 +116,32 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
     HLine(Modifier.fillMaxWidth().combinedClickable(
         onClick = { app.open(s.id) }, onLongClick = if (writing) null else menu::open,
     ).padding(start = 18.dp, end = 6.dp, top = 13.dp, bottom = 13.dp), 10) {
-        if (s.offline) Symbol(Glyph.FileJson, Tone.BLUE, 37) else AppIcon(s.appId, 37)
+        SessionIcon(s, 37)
         Column(Modifier.weight(1f)) {
             HLine(space = 5) {
-                Label(s.displayTitle(app::label), Modifier.weight(1f, false), 15, bold = true, lines = 1)
+                Label(s.displayTitle(app::label), Modifier.weight(1f, false), 15, bold = true, lines = if (s.sample == null) 1 else 2)
                 if (s.annotated) IconLine(Glyph.BookmarkCheck, Active, 15)
             }
             Gap(3)
             if (s.captureApps != null) Label(memberNames(s.captureApps.packages), size = 13, color = Body, lines = 1)
             val disk = app.storedStatus(s.id)
-            val size = disk?.bytesWritten?.takeIf { it > 0 }?.let { " · " + bytes(it) }.orEmpty()
-            Label("${stamp(s.at, "HH:mm")} · ${maxOf(s.count, disk?.count ?: 0)} 条 · ${s.summary()}$size", size = 13, color = Muted, lines = 2)
+            val changes = listOf(s.replays to "重放", s.modified to "修改", s.blocked to "阻断")
+                .filter { it.first > 0 }.joinToString(" · ") { "${it.first} 次${it.second}" }
+            val detail = "${maxOf(s.count, disk?.count ?: 0)} 条 · ${s.summary()}"
+            val summary = if (s.sample != null) {
+                if (changes.isEmpty()) detail else "$detail · $changes"
+            } else {
+                val size = disk?.bytesWritten?.takeIf { it > 0 }?.let { " · " + bytes(it) }.orEmpty()
+                "${stamp(s.at, "HH:mm")} · $detail$size"
+            }
+            Label(summary, size = 13, color = Muted, lines = 2)
             if (disk != null && disk.warning.isNotEmpty()) Label(disk.warning, size = 12, color = Gold)
             if (disk != null && (disk.flagged > 0 || disk.unchecked > 0))
                 Label("发现 ${disk.flagged} 条 · 未完成 ${disk.unchecked} 条", size = 12, color = Gold)
-            val changes = listOf(s.replays to "重放", s.modified to "修改", s.blocked to "阻断")
-                .filter { it.first > 0 }.joinToString(" · ") { "${it.first} 次${it.second}" }
-            if (changes.isNotEmpty()) Label(changes, size = 12, color = Body)
+            if (s.sample == null && changes.isNotEmpty()) Label(changes, size = 12, color = Body)
         }
         HLine(space = 0) {
-            Tag(state, when (state) {
+            if (s.sample == null || state != "已保存") Tag(state, when (state) {
                 "已保存" -> Tone.GREEN
                 "抓包中", "抓包已暂停", "正在写入", "保存不完整", "未写入" -> Tone.ORANGE
                 else -> Tone.NEUTRAL
@@ -186,7 +208,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             }
             type && (!filtered || s.hasActivity) && (!annotated || s.annotated) &&
                 (s.id in savedMatches.orEmpty() || s.matches(q, app::label))
-        }.let { if (sort) it.asReversed() else it }
+        }.let { if (sort) it.sortedWith(historyOrder(oldestFirst = true)) else it }
     }
     val list = rememberLazyListState()
     Column {
@@ -222,12 +244,13 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                     }
                 }
             }
-            shown.groupBy { stamp(it.at, "yyyyMMdd") }.forEach { (day, group) ->
+            shown.groupBy { if (it.sample == null) stamp(it.at, "yyyyMMdd") else null }.forEach { (day, group) ->
                 item(key = "date-$day") {
                     val date = java.util.Calendar.getInstance()
                     val today = stamp(date.timeInMillis, "yyyyMMdd")
                     date.add(java.util.Calendar.DATE, -1)
                     val title = when (day) {
+                        null -> "内置示例"
                         today -> "今天"
                         stamp(date.timeInMillis, "yyyyMMdd") -> "昨天"
                         else -> stamp(group.first().at, if (day.take(4) == today.take(4)) "M 月 d 日" else "yyyy 年 M 月 d 日")
@@ -254,6 +277,16 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             Section("仅看有标记或备注的会话") { Toggle(annotated, "仅看有标注的会话") { annotated = it } }
             Section("按最早时间排序") { Toggle(sort, "按最早时间排序") { sort = it } }
             Note("本机已保存 ${app.saved.size} 份会话，共 ${bytes(app.saved.sumOf { it.status.bytesWritten })}。")
+            val missing = SessionSample.entries.toSet() - groups.mapNotNull { it.sample }
+            if (missing.isNotEmpty()) {
+                Setting("恢复内置示例", Glyph.BookOpen, "${missing.size} 份", subtitle = "只补回缺少的示例，保留现有会话。") {
+                    want = ""
+                    app.work {
+                        app.reloadFiles(restore = missing)
+                        if (app.historyError.isEmpty()) app.message = "已恢复 ${missing.size} 份示例，可在「已导入」查看"
+                    }
+                }
+            }
         }
         "导出" -> {
             val session = groups.find { it.id == id }
@@ -273,7 +306,10 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             preview?.let { target ->
                 val counts = "工作集 ${target.optInt("workingSetCount")} 条，存档 ${target.optInt("historyCount")} 条。"
                 val warning = if (target.optBoolean("damaged")) "存档可能损坏或未完成，数量可能不准确。" else ""
-                Confirm("删除会话？", counts + warning + "将删除本次会话的全部记录、正文、标记和草稿，无法撤销。", "删除", { want = "" }) {
+                val impact = if (groups.any { it.id == id && it.sample != null })
+                    "删除后可从「历史」的筛选菜单恢复原始示例。个人标记、备注和草稿无法恢复。"
+                else "将删除本次会话的全部记录、正文、标记和草稿，无法撤销。"
+                Confirm("删除会话？", counts + warning + impact, "删除", { want = "" }) {
                     app.remove(id, target.getString("operationId"))
                 }
             }
@@ -294,6 +330,11 @@ internal fun HistoryRecords(nav: WorkspaceNavigator) {
         Dock {
             if (s?.active == true) DockAction("查看实时", Glyph.Activity, Modifier.weight(1f)) {
                 nav.navigate(WorkspaceTab.CAPTURE)
+            }
+            else if (s?.sample == SessionSample.SHOP) DockAction("开始练习", Glyph.BookOpen, Modifier.weight(1f),
+                enabled = app.viewedRows.isNotEmpty()) {
+                nav.analysis(AnalysisTab.SITES)
+                nav.push(WorkspacePage.PRACTICE)
             }
             else if (s?.saved != null && !s.offline) DockAction("全部记录", Glyph.Database, Modifier.weight(1f)) {
                 nav.recording = s.id

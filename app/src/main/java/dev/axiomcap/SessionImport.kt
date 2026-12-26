@@ -2,7 +2,6 @@ package dev.axiomcap
 
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -10,15 +9,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 internal const val HAR_SOURCE = "离线 HAR"
 internal const val JSON_SOURCE = "离线 JSON"
 
-internal enum class SessionFormat(val tab: String, val sample: String, val description: String, val limit: Int) {
-    HAR("HAR 1.2", "shop.har", "商城 · 库存与重试", 16),
-    JSON("JSON", "netlab.axcap", "多协议与改包", 32),
+internal enum class SessionFormat(val tab: String, val suffixes: String, val limit: Int) {
+    HAR("HAR 1.2", ".har", 16),
+    JSON("JSON", ".axcap 或 .json", 32),
 }
 
 @Composable
@@ -35,29 +35,16 @@ internal fun FormatPicker(format: SessionFormat, busy: Boolean, select: (Session
     })
 }
 
-internal const val SHOP_ACTIONS = "shop-actions.axcap"
+internal fun CapApp.readSessionFile(format: SessionFormat, uri: Uri, preview: Json? = null) =
+    readImport(format.name.lowercase(), uri, preview)
 
-internal fun CapApp.readSessionFile(
-    format: SessionFormat, uri: Uri?, preview: Json? = null, sample: String = format.sample,
-) = readImport(format.name.lowercase(), uri, preview, sample).also {
-    if (uri == null && preview != null && (sample == SHOP_ACTIONS || sample == SessionFormat.HAR.sample)) {
-        rememberSample(it.getString("Session"), sample)
-    }
-}
-
-internal fun CapApp.readImport(format: String, uri: Uri?, preview: Json? = null, sampleName: String? = null): Json {
+private fun CapApp.readImport(format: String, uri: Uri, preview: Json? = null): Json {
     val operation = preview?.getString("operationId")
-    val input = if (uri == null) {
-        val sample = assets.open("samples/${checkNotNull(sampleName)}").use { it.readBytes() }
-        "Data" to Base64.encodeToString(sample, Base64.NO_WRAP)
-    } else {
-        // A content provider can supply a pipe. The engine owns and closes the
-        // descriptor and bounds its reads even when the provider omits the size.
-        val file = checkNotNull(contentResolver.openFileDescriptor(uri, "r")) { "无法打开会话文件" }
-        "FD" to file.detachFd()
-    }
+    // A content provider can supply a pipe. The engine owns and closes the
+    // descriptor and bounds its reads even when the provider omits the size.
+    val file = checkNotNull(contentResolver.openFileDescriptor(uri, "r")) { "无法打开会话文件" }
     val op = if (preview == null) "sessionImportPreview" else "sessionImport"
-    val reply = Bridge.invoke(op, "Path" to recordings.root, "Action" to format, "Token" to operation, input)
+    val reply = Bridge.invoke(op, "Path" to recordings.root, "Action" to format, "Token" to operation, "FD" to file.detachFd())
     if (preview == null) return reply
     return preview.copy().put("Session", reply.getString("sessionId")).put("ID", reply.str("recordId"))
         .put("Moments", reply.optJSONArray("Moments"))
@@ -78,53 +65,50 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
         return
     }
     var file by rememberSaveable(format) { mutableStateOf<Uri?>(null) }
-    var sample by rememberSaveable { mutableStateOf(format.sample) }
     var name by rememberSaveable(format) { mutableStateOf("") }
     var previewText by rememberSaveable(format) { mutableStateOf<String?>(null) }
-    val report = remember(previewText) { previewText?.let(::Json) }
-    var busy by remember { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
     var issue by remember(format) { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-    fun inspect(uri: Uri?) {
-        if (busy) return
-        previewText = null
-        file = uri
-        name = ""
-        issue = ""
-        busy = true
-        scope.launch {
-            try {
-                name = withContext(Dispatchers.IO) { uri?.let(app::documentName).orEmpty() }
-                previewText = withContext(Dispatchers.IO) { app.readSessionFile(format, uri, sample = sample).toString() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                issue = e.message ?: "无法预览文件"
-            } finally {
-                busy = false
-            }
+    var submitting by remember { mutableStateOf(false) }
+    val uri = file
+    val report = remember(previewText) { previewText?.let(::Json) }
+    val busy = submitting || uri != null && report == null && issue.isBlank()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked ->
+        if (picked != null) {
+            previewText = null
+            issue = ""
+            name = ""
+            file = picked
+            retry++
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) inspect(uri)
+    LaunchedEffect(format, uri, retry) {
+        if (uri == null || report != null) return@LaunchedEffect
+        try {
+            name = withContext(Dispatchers.IO) { app.documentName(uri) }
+            previewText = withContext(Dispatchers.IO) { app.readSessionFile(format, uri).toString() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            issue = e.message?.takeIf { it.isNotBlank() } ?: "无法预览文件"
+        }
     }
-    // Both tabs preview a local example. Selecting a real file always clears
-    // the previous preview, including when the new document is invalid.
-    LaunchedEffect(format) { if (report == null) inspect(file) }
-    Sheet("导入记录", close, previewHeight = 645.dp, footer = {
+    Sheet("导入记录", close, previewHeight = if (uri == null) Dp.Unspecified else 550.dp, footer = {
         if (issue.isNotEmpty()) Note(issue, true)
         EvictionWarning(report)
-        if (report == null) {
-            Footer(if (busy) "正在预览…" else "重新预览", "取消", close, !busy) { inspect(file) }
-        } else {
-            Footer(if (busy) "正在导入…" else "导入 ${report.optInt("Count")} 条记录", enabled = !busy) {
-                if (busy) return@Footer
-                val uri = file
-                busy = true
+        if (uri != null && report == null) {
+            Footer(if (busy) "正在预览…" else "重新预览", "取消", close, !busy) {
+                issue = ""
+                retry++
+            }
+        } else if (uri != null && report != null) {
+            Footer(if (submitting) "正在导入…" else "导入 ${report.optInt("Count")} 条记录", enabled = !busy) {
+                if (submitting) return@Footer
+                submitting = true
                 issue = ""
                 app.work {
                     try {
-                        val result = withContext(Dispatchers.IO) { app.readSessionFile(format, uri, report, sample) }
+                        val result = withContext(Dispatchers.IO) { app.readSessionFile(format, uri, report) }
                         app.refresh()
                         app.imported(result.getString("Session"), result.moments())
                         close()
@@ -132,53 +116,21 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
                         previewText = null
                         issue = mutationMessage(e.message ?: "导入失败，请重新预览")
                     } finally {
-                        busy = false
+                        submitting = false
                     }
                 }
             }
         }
     }) {
-        FormatPicker(format, busy) {
-            sample = it.sample
-            format = it
-        }
+        FormatPicker(format, busy) { format = it }
         GroupCard {
-            if (file == null) {
-                val practice = sample == SHOP_ACTIONS
-                val size = "${ShopLesson.entries.size} 道练习"
-                if (practice) Setting("商城分析练习 · ${ShopLesson.entries.size} 题", Glyph.BookOpen, subtitle = sample, tone = Tone.BLUE)
-                else Setting(sample, Glyph.FileJson, subtitle = format.description, tone = Tone.BLUE,
-                    trailing = { Tag("内置示例", Tone.BLUE) })
-                DividerLine()
-                if (format == SessionFormat.HAR) {
-                    Setting("商城分析练习", Glyph.BookOpen, size, tone = Tone.BLUE) {
-                        if (!busy) {
-                            sample = SHOP_ACTIONS
-                            format = SessionFormat.JSON
-                        }
-                    }
-                } else {
-                    Setting(if (practice) "切换到多协议示例" else "切换到商城示例", Glyph.Repeat2,
-                        if (practice) "" else size) {
-                        if (!busy) {
-                            sample = if (practice) format.sample else SHOP_ACTIONS
-                            inspect(null)
-                        }
-                    }
-                }
-            } else Setting("预览内置示例", Glyph.FileJson, sample, tone = Tone.BLUE) { inspect(null) }
-            DividerLine()
-            val suffixes = if (format == SessionFormat.JSON) ".axcap 或 .json" else ".har"
-            Setting(if (file == null) "选择 ${format.name} 文件" else "重新选择文件", Glyph.FileInput,
-                subtitle = if (file != null) name else "$suffixes · ≤ ${format.limit}\u00a0MiB") {
+            Setting(if (uri == null) "选择 ${format.name} 文件" else "重新选择文件", Glyph.FileInput,
+                subtitle = if (uri == null) "${format.suffixes} · ≤ ${format.limit}\u00a0MiB" else name, tone = Tone.BLUE) {
                 if (!busy) picker.launch(arrayOf("*/*"))
             }
         }
-        if (file == null && sample == SHOP_ACTIONS) {
-            Notice("导入后点「分析此会话」→「练习」。用内置离线记录查订单、比运费、核对退款。", Tone.BLUE, Glyph.BookOpen)
-        }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (report != null) ImportPreview(format, report, file == null)
+        if (report != null) ImportPreview(format, report)
         Box(Modifier.gutter()) {
             Link("导入单条 HTTP 报文", Active) { if (!busy) plain = true }
         }
@@ -186,7 +138,7 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
 }
 
 @Composable
-private fun ImportPreview(format: SessionFormat, report: Json, sample: Boolean) {
+private fun ImportPreview(format: SessionFormat, report: Json) {
     val count = report.optInt("Count")
     Section("导入预览", bytes(report.optLong("Bytes")))
     if (format == SessionFormat.HAR) {
@@ -216,8 +168,7 @@ private fun ImportPreview(format: SessionFormat, report: Json, sample: Boolean) 
         }
     }
     if (report.optInt("Partial") > 0) Note("有 ${report.optInt("Partial")} 条记录内容不完整。", true)
-    Notice(if (sample) "仅导入内置示例。确认后会自动保存为本机只读会话。"
-        else "确认后会自动保存为本机只读会话，不会发送请求或覆盖原会话。")
+    Notice("确认后会自动保存为本机只读会话，不会发送请求或覆盖原会话。")
 }
 
 @Composable

@@ -8,13 +8,16 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
+@OptIn(ExperimentalTestApi::class)
 class InterfaceAnalysisTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    // Queue recompositions on the test clock when an archive read finishes on a worker.
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>(effectContext = StandardTestDispatcher())
     private val app get() = ui.activity.application as CapApp
     private val imports = mutableListOf<String>()
 
@@ -22,12 +25,13 @@ class InterfaceAnalysisTest {
         ui.runOnIdle {
             app.selected = ""
             app.filterSession = ""
+            app.analysisSource = ""
             app.tab = WorkspaceTab.CAPTURE
         }
         for (id in imports) {
             deleteFixture(app.recordings.root, id)
             runBlocking(Dispatchers.Main) { app.forgetSession(id) }
-            assertNull(app.sampleFor(id))
+            assertTrue(app.saved.none { it.session == id })
         }
     }
 
@@ -45,56 +49,58 @@ class InterfaceAnalysisTest {
     private fun icon(value: String) = waitFor(hasContentDescription(value))
     private fun back() = Espresso.pressBack()
 
-    private fun import(format: SessionFormat = SessionFormat.JSON) {
-        val sample = if (format == SessionFormat.JSON) SHOP_ACTIONS else format.sample
-        val preview = app.readSessionFile(format, null, sample = sample)
-        val report = app.readSessionFile(format, null, preview, sample)
-        val id = report.getString("Session")
-        imports += id
-        runBlocking(Dispatchers.Main) {
-            app.refresh()
-            app.reloadFiles()
-            app.imported(id, report.moments())
-        }
+    private fun openSample(sample: SessionSample) {
+        ui.waitUntil(8000) { app.saved.any { it.sample == sample } }
+        val id = ui.runOnIdle { app.saved.first { it.sample == sample }.session }
+        ui.runOnIdle { app.open(id) }
+        ui.waitUntil(8000) { app.filterSession == id }
         text("分析此会话")
     }
 
     private fun shop() {
-        import()
+        openSample(SessionSample.SHOP)
         tap("分析此会话")
         waitFor(hasText("6 个站点 · 20 个接口", substring = true))
         ui.runOnIdle { assertEquals(32, app.viewedRows.size) }
     }
 
-    @Test fun extendedSampleIsOptInAndPreviewSurvivesRecreation() {
-        val original = app.rows.map { it.str("ID") }
+    @Test fun bundledSessionsAreSavedOnceAndOpenFromImportedHistory() {
         ui.runOnIdle {
             app.filterSession = ""
             app.tab = WorkspaceTab.HISTORY
         }
-        tap("导入")
-        text("导入预览")
-        tap("商城分析练习")
-        text("导入 32 条记录")
-        tap("HAR 1.2")
-        text("导入 6 条记录")
-        tap("JSON")
-        text("netlab.axcap")
-        text("导入 7 条记录")
-        tap("切换到商城示例")
-        text(SHOP_ACTIONS)
-        text("导入 32 条记录")
+        tap("已导入")
+        val titles = listOf("商城分析练习（示例）", "商城库存与重试（示例）", "多协议与改包（示例）")
+        titles.forEach { text(it).assertHasClickAction() }
+        val original = ui.runOnIdle { app.rows.map { it.str("ID") } }
+        val saved = ui.runOnIdle { app.saved.filter { it.sample != null } }
+        assertEquals(3, saved.size)
+        assertEquals(mapOf(SessionSample.SHOP to 32, SessionSample.STOCK to 6, SessionSample.NETLAB to 7),
+            saved.associate { it.sample to it.count })
+        tap("抓包记录")
+        titles.forEach { ui.onNodeWithText(it).assertDoesNotExist() }
+        runBlocking(Dispatchers.Main) { app.reloadFiles() }
         ui.activityRule.scenario.recreate()
-        text(SHOP_ACTIONS)
-        ui.runOnIdle { assertEquals(original, app.rows.map { it.str("ID") }) }
-        tap("导入 32 条记录")
+        ui.runOnIdle {
+            assertEquals(saved, app.saved.filter { it.sample != null })
+            assertEquals(original, app.rows.map { it.str("ID") })
+        }
+        tap("已导入")
+        tap(titles.first())
         text("分析此会话")
-        imports += app.filterSession
-        ui.runOnIdle { assertEquals(12, app.viewedMoments.size) }
-        tap("分析此会话")
+        ui.runOnIdle {
+            assertEquals(12, app.viewedMoments.size)
+            assertEquals(saved.single { it.sample == SessionSample.SHOP }.session, app.viewedSession)
+        }
+        tap("开始练习")
+        text("商城分析练习")
+        ui.activityRule.scenario.recreate()
+        text(ShopLesson.ORDERS.question)
+        icon("关闭").performClick()
         text("/v2/orders/{id}")
         text("练习")
-        ui.runOnIdle { assertEquals(SHOP_ACTIONS, app.sampleFor(imports.last())) }
+        back()
+        text("分析此会话")
     }
 
     private fun chooseLesson(lesson: ShopLesson) {
@@ -105,17 +111,17 @@ class InterfaceAnalysisTest {
     }
 
     @Test fun aCopyFromTheFilePickerDoesNotBecomeAPracticeSession() {
-        val file = File(app.cacheDir, SHOP_ACTIONS)
+        val file = File(app.cacheDir, SessionSample.SHOP.asset)
         try {
-            file.writeBytes(app.assets.open("samples/$SHOP_ACTIONS").use { it.readBytes() })
+            file.writeBytes(app.assets.open("samples/${file.name}").use { it.readBytes() })
             val uri = Uri.fromFile(file)
             val preview = app.readSessionFile(SessionFormat.JSON, uri)
-            val result = app.readSessionFile(SessionFormat.JSON, uri, preview, SHOP_ACTIONS)
+            val result = app.readSessionFile(SessionFormat.JSON, uri, preview)
             val id = result.getString("Session")
             imports += id
-            assertNull(app.sampleFor(id))
             runBlocking(Dispatchers.Main) {
                 app.refresh()
+                assertNull(app.saved.single { it.session == id }.sample)
                 app.imported(id, result.moments())
             }
             tap("分析此会话")
@@ -199,9 +205,11 @@ class InterfaceAnalysisTest {
         text("改为次日达")
         text("响应 · JSON · shippingFee")
         text("响应 · JSON · payable")
-        ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("B 中未配对的记录"))
-        text("/v2/delivery/slots")
-        text("/v2/checkout/confirm")
+        val comparison = ui.onAllNodes(hasScrollToIndexAction()).onFirst()
+        for (item in listOf("B 中未配对的记录", "/v2/delivery/slots", "/v2/checkout/confirm")) {
+            comparison.performScrollToNode(hasText(item))
+            text(item).assertIsDisplayed()
+        }
         tap("提示")
         tap("重新定位")
         text("普通配送").assertIsDisplayed()
@@ -218,31 +226,24 @@ class InterfaceAnalysisTest {
         text(ShopLesson.REFUND.answer)
     }
 
-    @Test fun sessionLessonOnlyImportsTheBaselineWithConsentAndReusesIt() {
+    @Test fun sessionLessonReusesTheSavedHarWithoutAddingOrOpeningAnySession() {
         shop()
         val original = app.viewedSession
-        val before = app.rows.map { it.str("Session") }.toSet()
-        chooseLesson(ShopLesson.SESSIONS)
-        text("导入 6 条并对比")
-        icon("关闭").performClick()
-        ui.runOnIdle { assertEquals(before, app.rows.map { it.str("Session") }.toSet()) }
-        chooseLesson(ShopLesson.SESSIONS)
-        tap("导入 6 条并对比")
-        ui.waitUntil(8000) { app.rows.any { it.str("Session") !in before } }
-        val har = (app.rows.map { it.str("Session") }.toSet() - before).single()
-        imports += har
+        val before = app.rows.map { it.str("ID") }
+        val files = app.saved
+        startLesson(ShopLesson.SESSIONS)
         text("3 → 20 个接口")
         text("新增 17 · 减少 0 · 变化 1")
-        ui.runOnIdle {
-            assertEquals(SessionFormat.HAR.sample, app.sampleFor(har))
-            assertEquals(original, app.viewedSession)
-        }
         icon("交换会话").performClick()
         text("20 → 3 个接口")
         tap("提示")
         tap("重新定位")
         text("3 → 20 个接口")
-        ui.runOnIdle { assertEquals(before + har, app.rows.map { it.str("Session") }.toSet()) }
+        ui.runOnIdle {
+            assertEquals(original, app.viewedSession)
+            assertEquals(before, app.rows.map { it.str("ID") })
+            assertEquals(files, app.saved)
+        }
     }
 
     @Test fun searchAndUnmergeOnlyChangePresentation() {
@@ -313,7 +314,7 @@ class InterfaceAnalysisTest {
     }
 
     @Test fun compareUsesAnEditablePairAndTimeMarkersAreOptional() {
-        import(SessionFormat.HAR)
+        openSample(SessionSample.STOCK)
         tap("分析此会话")
         ui.onNodeWithText("练习").assertDoesNotExist()
         tap("对比")
@@ -333,7 +334,7 @@ class InterfaceAnalysisTest {
         tap("操作对比")
         text("需要两个操作标记")
         tap("会话对比")
-        text("需要两个会话")
+        text("20 → 3 个接口")
         tap("操作")
         text("全部记录")
         ui.runOnIdle { assertTrue(app.viewedMoments.isEmpty()) }
@@ -369,8 +370,8 @@ class InterfaceAnalysisTest {
     }
 
     @Test fun sessionComparisonOpensArchiveWithoutReplacingTheCurrentSession() {
-        import(SessionFormat.HAR)
         shop()
+        val id = app.viewedSession
         val original = app.viewedRows
         tap("对比")
         tap("会话对比")
@@ -390,7 +391,7 @@ class InterfaceAnalysisTest {
         waitFor(hasScrollToIndexAction()).performScrollToIndex(0)
         text("20 → 3 个接口")
         ui.runOnIdle {
-            assertEquals(imports.last(), app.viewedSession)
+            assertEquals(id, app.viewedSession)
             assertEquals(original, app.viewedRows)
         }
     }

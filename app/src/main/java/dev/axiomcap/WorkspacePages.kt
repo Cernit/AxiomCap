@@ -137,9 +137,9 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         WorkspacePage.SOURCES -> AnalysisSources(nav)
         WorkspacePage.NOTIFICATIONS -> NotificationSheet(app, close)
         WorkspacePage.NO_SESSION -> Sheet("选择会话", close) {
-            Notice("先打开一份历史会话，或导入 HAR、AxiomCap JSON 文件或内置示例。")
+            Notice("从历史记录中选择会话，或导入本地文件。")
             Setting("从历史选择", Glyph.History) { nav.navigate(WorkspaceTab.HISTORY) }
-            Setting("导入记录", Glyph.FileInput, "含内置示例") { nav.launch(Feature.IMPORT) }
+            Setting("导入记录", Glyph.FileInput, "HAR · JSON · HTTP") { nav.launch(Feature.IMPORT) }
             Gap(10)
             Act("前往抓包", Modifier.fillMaxWidth().gutter(), icon = Glyph.Activity) { nav.navigate(WorkspaceTab.CAPTURE) }
         }

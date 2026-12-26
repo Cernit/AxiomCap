@@ -73,6 +73,38 @@ func readImportFile(format string, data []byte, fd int) (importFile, error) {
 	return importFile{format, fileDigest(data), data}, nil
 }
 
+func (file importFile) parseArchive(r *importReport) (archiveData, error) {
+	if !utf8.Valid(file.data) {
+		return archiveData{}, errors.New("请选择 UTF-8 编码的文件")
+	}
+	data := bytes.TrimPrefix(file.data, []byte{0xef, 0xbb, 0xbf})
+	switch file.format {
+	case "har":
+		return r.parseHAR(data)
+	case "json":
+		return r.parseJSON(data)
+	default:
+		return archiveData{}, errReadInvalid
+	}
+}
+
+// Only Android's bundled assets take this path. Save a closed archive without
+// opening it, so installing examples cannot evict rows or change the selection.
+func (e *Engine) recordSample(cmd command) (any, error) {
+	if cmd.ID == "" || cmd.Path == "" || cmd.FD != 0 {
+		return nil, errReadInvalid
+	}
+	file, err := readImportFile(cmd.Action, cmd.Data, 0)
+	if err != nil {
+		return nil, err
+	}
+	a, err := file.parseArchive(&importReport{})
+	if err != nil {
+		return nil, err
+	}
+	return nil, e.publishImport(cmd.Path, a.Rows, a.Moments, cmd.ID, nil)
+}
+
 // A nil confirmation only computes the impact. Local and remote commits
 // reparse the input and verify the exact set of evictions before publishing.
 func (e *Engine) importSession(root string, file importFile, expected *importConfirmation, peer *remotePeer) (importReport, error) {
@@ -81,15 +113,7 @@ func (e *Engine) importSession(root string, file importFile, expected *importCon
 	var err error
 	switch file.format {
 	case "har", "json":
-		if !utf8.Valid(file.data) {
-			return r, errors.New("请选择 UTF-8 编码的文件")
-		}
-		data := bytes.TrimPrefix(file.data, []byte{0xef, 0xbb, 0xbf})
-		if file.format == "har" {
-			a, err = r.parseHAR(data)
-		} else {
-			a, err = r.parseJSON(data)
-		}
+		a, err = file.parseArchive(&r)
 	case "http", "https":
 		x, parseErr := e.parseHTTP(file.data, file.format)
 		if parseErr != nil {

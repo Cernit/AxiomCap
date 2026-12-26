@@ -105,7 +105,7 @@ axiom-mcp web
 
 ## 用商城样例核对网页和 MCP
 
-1. 在网页「导入会话」上传 [shop.har](../../tools/shop.har)，或在手机导入内置商城样例。
+1. 在网页「导入会话」上传 [shop.har](../../tools/shop.har)，或在手机「历史 → 已导入」打开「商城库存与重试（示例）」。
 2. 在同一会话筛选上游状态码 503。预期只有一条 GET，耗时 910 毫秒。
 3. 在 MCP 调用 `sessions_list` 取得 `sessionId`，再调用 `records_list`。命令行也能直接执行同一操作。
 

@@ -582,40 +582,26 @@ class ReviewTest {
         assertEquals("保留原备注", app.viewedRows.single { it.str("Path") == pathA }.str("Comment"))
     }
 
-    @Test fun bundledSampleIsOptInAndUsableOffline() {
-        val sessions = app.rows.map { it.str("Session") }.toSet()
+    @Test fun bundledHarOpensFromHistoryAndIsUsableOffline() {
         sync {
             app.filterSession = ""
             app.tab = WorkspaceTab.HISTORY
         }
-        tap("导入")
-        waitText("导入预览")
-        ui.onNodeWithText("HAR 1.2").assertIsSelected()
-        ui.onNodeWithText("shop.har").assertExists()
-        assertEquals(sessions, app.rows.map { it.str("Session") }.toSet())
-        ui.activityRule.scenario.recreate()
-        waitText("导入预览")
-        try {
-            tap("导入 6 条记录")
-            waitText("分析此会话")
-            val records = app.viewedRows
-            assertEquals(6, records.size)
-            assertTrue(records.all { it.str("Source") == HAR_SOURCE && !it.optBoolean("CanReplay") })
-            assertEquals(1, records.count { it.isFailure() })
-            tap("分析此会话")
-            ui.onNodeWithContentDescription("分析工具").performClick()
-            tap("请求时间线")
-            waitText("6 / 1")
-            waitText("164 ms")
-            waitText("910 ms")
-            tap("耗时排行")
-            ui.onNode(hasText("503") and hasText("910 ms") and hasClickAction()).assertIsDisplayed()
-        } finally {
-            sync {
-                app.rows.filter { it.str("Source") == HAR_SOURCE }.map { it.str("Session") }
-                    .distinct().filterNot { it in sessions }.forEach { app.remove(it) }
-            }
-        }
+        tap("已导入")
+        tap("商城库存与重试（示例）")
+        waitText("分析此会话")
+        val records = app.viewedRows
+        assertEquals(6, records.size)
+        assertTrue(records.all { it.str("Source") == HAR_SOURCE && !it.optBoolean("CanReplay") })
+        assertEquals(1, records.count { it.isFailure() })
+        tap("分析此会话")
+        ui.onNodeWithContentDescription("分析工具").performClick()
+        tap("请求时间线")
+        waitText("6 / 1")
+        waitText("164 ms")
+        waitText("910 ms")
+        tap("耗时排行")
+        ui.onNode(hasText("503") and hasText("910 ms") and hasClickAction()).assertIsDisplayed()
     }
 
     @Test fun harExportSummaryOmitsHeaderSamplesAndEchoWarnings() {

@@ -51,8 +51,7 @@ class RemoteReadTest {
         val previous = app.tab
         val recent = app.recentFeatures
         val tools = app.toolsTab
-        val preview = app.readSessionFile(SessionFormat.HAR, null)
-        val id = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
+        val id = app.importShopFixture()
         try {
             runBlocking(Dispatchers.Main) {
                 app.refresh()
@@ -146,8 +145,7 @@ class RemoteReadTest {
         val previous = app.tab
         val tools = app.toolsTab
         val recent = app.recentFeatures
-        val preview = app.readSessionFile(SessionFormat.HAR, null)
-        val id = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
+        val id = app.importShopFixture()
         try {
             runBlocking(Dispatchers.Main) {
                 app.refresh()
