@@ -35,8 +35,11 @@ internal fun FormatPicker(format: SessionFormat, busy: Boolean, select: (Session
     })
 }
 
-internal fun CapApp.readSessionFile(format: SessionFormat, uri: Uri?, preview: Json? = null) =
-    readImport(format.name.lowercase(), uri, preview, format.sample)
+internal const val SHOP_ACTIONS = "shop-actions.axcap"
+
+internal fun CapApp.readSessionFile(
+    format: SessionFormat, uri: Uri?, preview: Json? = null, sample: String = format.sample,
+) = readImport(format.name.lowercase(), uri, preview, sample)
 
 internal fun CapApp.readImport(format: String, uri: Uri?, preview: Json? = null, sampleName: String? = null): Json {
     val operation = preview?.getString("operationId")
@@ -71,6 +74,7 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
         return
     }
     var file by rememberSaveable(format) { mutableStateOf<Uri?>(null) }
+    var sample by rememberSaveable(format) { mutableStateOf(format.sample) }
     var name by rememberSaveable(format) { mutableStateOf("") }
     var previewText by rememberSaveable(format) { mutableStateOf<String?>(null) }
     val report = remember(previewText) { previewText?.let(::Json) }
@@ -87,7 +91,7 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
         scope.launch {
             try {
                 name = withContext(Dispatchers.IO) { uri?.let(app::documentName).orEmpty() }
-                previewText = withContext(Dispatchers.IO) { app.readSessionFile(format, uri).toString() }
+                previewText = withContext(Dispatchers.IO) { app.readSessionFile(format, uri, sample = sample).toString() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -116,7 +120,7 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
                 issue = ""
                 app.work {
                     try {
-                        val result = withContext(Dispatchers.IO) { app.readSessionFile(format, uri, report) }
+                        val result = withContext(Dispatchers.IO) { app.readSessionFile(format, uri, report, sample) }
                         app.refresh()
                         app.imported(result.getString("Session"), result.moments())
                         close()
@@ -133,9 +137,20 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
         FormatPicker(format, busy) { format = it }
         GroupCard {
             if (file == null) {
-                Setting(format.sample, Glyph.FileJson, subtitle = format.description, tone = Tone.BLUE,
+                Setting(sample, Glyph.FileJson, subtitle = if (sample == SHOP_ACTIONS) "商城 · 订单追踪与操作对比" else format.description, tone = Tone.BLUE,
                     trailing = { Tag("内置示例", Tone.BLUE) })
-            } else Setting("预览内置示例", Glyph.FileJson, format.sample, tone = Tone.BLUE) { inspect(null) }
+                if (format == SessionFormat.JSON) {
+                    DividerLine()
+                    val alternate = if (sample == SHOP_ACTIONS) format.sample else SHOP_ACTIONS
+                    Setting(if (alternate == SHOP_ACTIONS) "切换到商城示例" else "切换到多协议示例", Glyph.Repeat2,
+                        if (alternate == SHOP_ACTIONS) "6 个操作" else "多协议与改包") {
+                        if (!busy) {
+                            sample = alternate
+                            inspect(null)
+                        }
+                    }
+                }
+            } else Setting("预览内置示例", Glyph.FileJson, sample, tone = Tone.BLUE) { inspect(null) }
             DividerLine()
             val suffixes = if (format == SessionFormat.JSON) ".axcap 或 .json" else ".har"
             Setting(if (file == null) "选择 ${format.name} 文件" else "重新选择文件", Glyph.FileInput,

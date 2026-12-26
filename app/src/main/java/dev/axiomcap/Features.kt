@@ -32,7 +32,7 @@ internal enum class ToolsTab(val title: String) {
 }
 
 internal enum class AnalysisTab(val title: String) {
-    OVERVIEW("概览"), TIMING("耗时"), SITES("站点"), CHECKS("检查"),
+    SITES("接口"), DATA("数据"), COMPARE("对比"), OPERATIONS("操作"),
 }
 
 // The same destinations drive the toolbox, search results and shortcuts in other pages.
@@ -58,13 +58,15 @@ internal enum class Feature(
     FILTER("筛选记录", Glyph.ListFilter, WorkspaceTab.CAPTURE, "筛选", "预设 保存预设 标记 备注 筛选 排序 打点"),
     NEW("新抓包", Glyph.Plus, WorkspaceTab.CAPTURE, "开始前", "开始抓包 停止 选择目标 启动"),
 
-    RANK("耗时排行", Glyph.ChartNoAxesGantt, WorkspaceTab.ANALYSIS, "耗时",
+    RANK("耗时排行", Glyph.ChartNoAxesGantt, WorkspaceTab.ANALYSIS, "分析工具",
         "慢请求 p50 p95 耗时分析 延迟 接口慢 耗时排名 慢接口 超时 slow manqingqiu", Tone.ORANGE),
-    TIMELINE("请求时间线", Glyph.ChartGantt, WorkspaceTab.ANALYSIS, "耗时", "时间轴 瀑布图 时间线", Tone.ORANGE),
-    SITES("站点地图", Glyph.Network, WorkspaceTab.ANALYSIS, "站点", "域名 网址 接口 路径 目录 site map", Tone.BLUE),
-    DIAGNOSIS("抓包诊断", Glyph.Stethoscope, WorkspaceTab.ANALYSIS, "概览", "没流量 抓不到 透传 失败 排查 证书 诊断", Tone.GREEN),
-    MESSAGES("消息历史", Glyph.MessagesSquare, WorkspaceTab.ANALYSIS, "概览", "ws wss websocket mqtt", Tone.VIOLET),
-    COMPARE("记录对比", Glyph.Columns2, WorkspaceTab.ANALYSIS, "概览", "对照 比较 比对 请求差异 diff compare duibi", Tone.BLUE),
+    TIMELINE("请求时间线", Glyph.ChartGantt, WorkspaceTab.ANALYSIS, "分析工具", "时间轴 瀑布图 时间线", Tone.ORANGE),
+    SITES("站点地图", Glyph.Network, WorkspaceTab.ANALYSIS, "接口", "域名 网址 接口 路径 目录 site map", Tone.BLUE),
+    DATA("字段索引", Glyph.Braces, WorkspaceTab.ANALYSIS, "数据", "追踪 值追踪 查找参数 字段名 同值 字段检索", Tone.VIOLET),
+    OPERATIONS("操作记录", Glyph.Flag, WorkspaceTab.ANALYSIS, "操作", "操作标记 操作对比 时间标记 分段查看", Tone.ORANGE),
+    DIAGNOSIS("抓包诊断", Glyph.Stethoscope, WorkspaceTab.ANALYSIS, "分析工具", "没流量 抓不到 透传 失败 排查 证书 诊断", Tone.GREEN),
+    MESSAGES("消息历史", Glyph.MessagesSquare, WorkspaceTab.ANALYSIS, "分析工具", "ws wss websocket mqtt", Tone.VIOLET),
+    COMPARE("记录对比", Glyph.Columns2, WorkspaceTab.ANALYSIS, "对比", "报文对比 对照 比较 比对 请求差异 diff compare duibi", Tone.BLUE),
 
     BREAKPOINTS("断点规则", Glyph.CirclePause, WorkspaceTab.RULES, "断点",
         "等待队列 请求暂停 处理 待处理 放行 breakpoint duandian", Tone.ORANGE),

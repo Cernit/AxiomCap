@@ -140,7 +140,7 @@ internal fun RecordingRows(app: CapApp, session: String, initialFilter: String =
 }
 
 @Composable
-private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () -> Unit) {
+internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: () -> Unit) {
     val args = arrayOf("ID" to index.str("ID"), "Rev" to index.getLong("Offset"))
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var sent by rememberSaveable { mutableStateOf(false) }

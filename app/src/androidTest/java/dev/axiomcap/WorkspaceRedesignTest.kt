@@ -52,7 +52,7 @@ class WorkspaceRedesignTest {
             app.tab = WorkspaceTab.CAPTURE
             app.toolsTab = ToolsTab.BOX
             app.analysisSource = ""
-            app.analysisTab = AnalysisTab.OVERVIEW
+            app.analysisTab = AnalysisTab.SITES
             app.timelineMode = false
             app.filterSession = ""
             app.selected = ""
@@ -608,17 +608,23 @@ class WorkspaceRedesignTest {
         sample()
         tab("异常").performClick()
         tap("分析此会话")
-        tab("耗时").performClick()
+        tab("接口").assertIsSelected()
+        label("2 个站点 · 3 个接口 · 6 条记录")
+        ui.onNodeWithText("检查").assertDoesNotExist()
+        ui.onNodeWithText("耗时").assertDoesNotExist()
+        tab("操作").performClick()
         tap("503")
         ui.runOnIdle {
             assertEquals(6, app.previewOrder.size)
-            assertEquals(app.previewOrder.first().id, app.selected)
+            assertEquals(app.previewOrder[2].id, app.selected)
+            assertEquals(app.viewedRows.sortedBy { it.optLong("At") }.map { it.str("ID") }, app.previewOrder.map { it.id })
         }
         Espresso.pressBack()
-        tab("耗时").assertIsSelected()
-        tab("站点").performClick()
+        tab("操作").assertIsSelected()
+        tab("接口").performClick()
         tap("/v2/items")
-        tap("在列表中查看")
+        tap("记录 4")
+        label("在列表中查看").performScrollTo().performClick()
         label("分析此会话")
         ui.runOnIdle {
             assertEquals(4, app.filteredRows.size)
@@ -637,7 +643,7 @@ class WorkspaceRedesignTest {
         if (previous.isEmpty()) tap("选择历史会话") else icon("切换分析会话").performClick()
         label("选择分析会话")
         waitFor(hasText("HAR · 2 个主机") and hasClickAction()).performClick()
-        label("耗时最长的请求")
+        label("2 个站点 · 3 个接口 · 6 条记录")
         ui.runOnIdle {
             assertEquals(source, app.viewedSession)
             assertEquals(previous, app.session)

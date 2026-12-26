@@ -101,6 +101,10 @@ func (m *Message) text() (string, bool) {
 // JSON is also used for the Android inspector tabs. An absent tab is
 // different from a declared document which could not be inspected.
 func (m *Message) JSON() *Document {
+	return m.jsonDocument(false)
+}
+
+func (m *Message) jsonDocument(groupArrays bool) *Document {
 	if m == nil {
 		return nil
 	}
@@ -119,13 +123,35 @@ func (m *Message) JSON() *Document {
 	case text == "":
 		return nil
 	default:
-		doc.Fields = leaves(text)
+		doc.Fields = parseLeaves(text, groupArrays)
 		if doc.Fields == nil {
 			doc.Notice = "无法展开为完整的 JSON 对象或数组。最多支持 500 个字段、64 层嵌套，路径总长也有限制。"
 		}
 	}
 	doc.Incomplete = doc.Notice != ""
 	return doc
+}
+
+// Index groups array members while visiting the JSON tokens, so a literal
+// key containing “[0]” cannot collide with a real array. Never return header
+// or cookie values to the session-wide index.
+func (m *Message) Index(request bool) []Document {
+	var docs []Document
+	if request {
+		for _, kind := range []string{"query", "form"} {
+			if kind == "form" && m.Partial {
+				continue
+			}
+			doc, _ := m.params(kind)
+			if len(doc.Fields) > 0 || doc.Incomplete {
+				docs = append(docs, doc)
+			}
+		}
+	}
+	if doc := m.jsonDocument(true); doc != nil {
+		docs = append(docs, *doc)
+	}
+	return docs
 }
 
 func decode(s string, form bool) string {

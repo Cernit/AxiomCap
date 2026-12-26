@@ -1,0 +1,700 @@
+{
+  "Format": "AxiomCap",
+  "Version": 1,
+  "Export": {
+    "IncludeQuery": true,
+    "IncludeBodies": true
+  },
+  "Rows": [
+    {
+      "ID": "shop-1",
+      "Session": "shop-actions",
+      "At": 1797466326000,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/items?page=1&tag=fruit&tag=local",
+      "State": "已完成",
+      "Duration": 135,
+      "Code": 200,
+      "Size": 56,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/items?page=1&tag=fruit&tag=local",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Body": "eyJjb2RlIjowLCJwYWdlIjoxLCJpdGVtcyI6W3sibmFtZSI6IkxpbWUiLCJzdG9jayI6MTJ9XX0=",
+        "Size": 56
+      }
+    },
+    {
+      "ID": "shop-2",
+      "Session": "shop-actions",
+      "At": 1797466326010,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "static.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/theme/app.css?rev=1",
+      "State": "已完成",
+      "Duration": 42,
+      "Code": 200,
+      "Size": 23,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://static.example.test/theme/app.css?rev=1",
+        "Headers": {
+          "Accept": [
+            "text/css"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "text/css"
+          ]
+        },
+        "Body": "Ym9keSB7IGNvbG9yOiAjMWQzNTMwIH0=",
+        "Size": 23
+      }
+    },
+    {
+      "ID": "shop-3",
+      "Session": "shop-actions",
+      "At": 1797466326235,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/items?page=2",
+      "State": "已完成",
+      "Duration": 910,
+      "Code": 503,
+      "Size": 23,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/items?page=2",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 503,
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Body": "eyJtZXNzYWdlIjoidHJ5IGFnYWluIn0=",
+        "Size": 23
+      }
+    },
+    {
+      "ID": "shop-4",
+      "Session": "shop-actions",
+      "At": 1797466327250,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/items?page=2",
+      "State": "已完成",
+      "Duration": 254,
+      "Code": 200,
+      "Size": 57,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/items?page=2",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Body": "eyJjb2RlIjowLCJwYWdlIjoyLCJpdGVtcyI6W3sibmFtZSI6Ik9yYW5nZSIsInN0b2NrIjo1fV19",
+        "Size": 57
+      }
+    },
+    {
+      "ID": "shop-5",
+      "Session": "shop-actions",
+      "At": 1797466327530,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/v2/cart/preview",
+      "State": "已完成",
+      "Duration": 190,
+      "Code": 200,
+      "Size": 76,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://shop.example.test/v2/cart/preview",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ],
+          "Content-Type": [
+            "application/x-www-form-urlencoded"
+          ]
+        },
+        "Body": "aXRlbT1MaW1lJnF0eT0y",
+        "Size": 15
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Body": "eyJjb2RlIjoxMDAxLCJtZXNzYWdlIjoi5q+P5Lq66ZmQ6LStIDEg5Lu2IiwiaXRlbSI6IkxpbWUiLCJxdHkiOjIsInRvdGFsIjo4fQ==",
+        "Size": 76
+      }
+    },
+    {
+      "ID": "shop-6",
+      "Session": "shop-actions",
+      "At": 1797466327840,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/items?page=1&tag=fruit",
+      "State": "已完成",
+      "Duration": 164,
+      "Code": 200,
+      "Size": 55,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/items?page=1&tag=fruit",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Body": "eyJjb2RlIjowLCJwYWdlIjoxLCJpdGVtcyI6W3sibmFtZSI6IkxpbWUiLCJzdG9jayI6OX1dfQ==",
+        "Size": 55
+      }
+    },
+    {
+      "ID": "shop-7",
+      "Session": "shop-actions",
+      "At": 1797466331026,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/v2/cart/preview",
+      "State": "已完成",
+      "Duration": 47,
+      "Code": 200,
+      "Size": 42,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://shop.example.test/v2/cart/preview",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ],
+          "Content-Type": [
+            "application/x-www-form-urlencoded"
+          ]
+        },
+        "Body": "aXRlbT1MaW1lJnF0eT0x",
+        "Size": 15
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Body": "eyJjb2RlIjowLCJpdGVtIjoiTGltZSIsInF0eSI6MSwidG90YWwiOjR9",
+        "Size": 42
+      }
+    },
+    {
+      "ID": "shop-8",
+      "Session": "shop-actions",
+      "At": 1797466334143,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/v2/orders",
+      "State": "已完成",
+      "Duration": 47,
+      "Code": 200,
+      "Size": 35,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://shop.example.test/v2/orders",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Body": "eyJpdGVtIjoiTGltZSIsInF0eSI6MX0=",
+        "Size": 23
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Body": "eyJjb2RlIjowLCJvcmRlcklkIjo4NzIxLCJ0b3RhbCI6NH0=",
+        "Size": 35
+      }
+    },
+    {
+      "ID": "shop-9",
+      "Session": "shop-actions",
+      "At": 1797466334495,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/orders/8721",
+      "State": "已完成",
+      "Duration": 47,
+      "Code": 200,
+      "Size": 53,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/orders/8721",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Body": "eyJjb2RlIjowLCJvcmRlcklkIjo4NzIxLCJzdGF0ZSI6ImNyZWF0ZWQiLCJ0b3RhbCI6NH0=",
+        "Size": 53
+      }
+    },
+    {
+      "ID": "shop-10",
+      "Session": "shop-actions",
+      "At": 1797466334603,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "rpc.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/Delivery/Track",
+      "State": "已完成",
+      "Duration": 47,
+      "Code": 200,
+      "Size": 38,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://rpc.example.test/Delivery/Track",
+        "Headers": {
+          "Accept": [
+            "application/grpc+json"
+          ],
+          "Content-Type": [
+            "application/grpc+json"
+          ]
+        },
+        "Body": "AAAAABB7Im9yZGVySWQiOjg3MjF9",
+        "Size": 21
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/grpc+json"
+          ]
+        },
+        "Body": "AAAAACF7InN0YXRlIjoicGVuZGluZyIsInpvbmUiOiJFYXN0In0=",
+        "Size": 38,
+        "Trailers": {
+          "Grpc-Status": [
+            "0"
+          ]
+        }
+      },
+      "Application": "gRPC",
+      "GRPCStatus": "0"
+    },
+    {
+      "ID": "shop-11",
+      "Session": "shop-actions",
+      "At": 1797466336209,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/1.1",
+      "Host": "push.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/orders",
+      "State": "连接结束",
+      "Duration": 320,
+      "Code": 101,
+      "Size": 0,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://push.example.test/orders",
+        "Headers": {
+          "Upgrade": [
+            "websocket"
+          ],
+          "Connection": [
+            "Upgrade"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 101,
+        "Headers": {
+          "Upgrade": [
+            "websocket"
+          ],
+          "Connection": [
+            "Upgrade"
+          ]
+        },
+        "Size": 0
+      },
+      "Application": "WebSocket",
+      "MessageCount": 1,
+      "Messages": [
+        {
+          "At": 1797466336289,
+          "Outgoing": false,
+          "Kind": "Text",
+          "Body": "eyJldmVudCI6Im9yZGVyLnVwZGF0ZWQiLCJvcmRlcklkIjo4NzIxLCJzdGF0ZSI6InBhaWQifQ==",
+          "Size": 55
+        }
+      ]
+    },
+    {
+      "ID": "shop-12",
+      "Session": "shop-actions",
+      "At": 1797466337151,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/orders/8721",
+      "State": "已完成",
+      "Duration": 47,
+      "Code": 200,
+      "Size": 50,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/orders/8721",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Body": "eyJjb2RlIjowLCJvcmRlcklkIjo4NzIxLCJzdGF0ZSI6InBhaWQiLCJ0b3RhbCI6NH0=",
+        "Size": 50
+      }
+    },
+    {
+      "ID": "shop-13",
+      "Session": "shop-actions",
+      "At": 1797466337392,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/orders/8722",
+      "State": "已完成",
+      "Duration": 47,
+      "Code": 200,
+      "Size": 53,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/orders/8722",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Body": "eyJjb2RlIjowLCJvcmRlcklkIjo4NzIyLCJzdGF0ZSI6InNoaXBwZWQiLCJ0b3RhbCI6OH0=",
+        "Size": 53
+      }
+    },
+    {
+      "ID": "shop-14",
+      "Session": "shop-actions",
+      "At": 1797466337624,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "rpc.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/Delivery/Track",
+      "State": "已完成",
+      "Duration": 47,
+      "Code": 200,
+      "Size": 39,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://rpc.example.test/Delivery/Track",
+        "Headers": {
+          "Accept": [
+            "application/grpc+json"
+          ],
+          "Content-Type": [
+            "application/grpc+json"
+          ]
+        },
+        "Body": "AAAAABB7Im9yZGVySWQiOjg3MjJ9",
+        "Size": 21
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/grpc+json"
+          ]
+        },
+        "Body": "AAAAACJ7InN0YXRlIjoic2hpcHBlZCIsInpvbmUiOiJOb3J0aCJ9",
+        "Size": 39,
+        "Trailers": {
+          "Grpc-Status": [
+            "0"
+          ]
+        }
+      },
+      "Application": "gRPC",
+      "GRPCStatus": "0"
+    },
+    {
+      "ID": "shop-15",
+      "Session": "shop-actions",
+      "At": 1797466339741,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/1.1",
+      "Host": "push.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/orders",
+      "State": "连接结束",
+      "Duration": 310,
+      "Code": 101,
+      "Size": 0,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://push.example.test/orders",
+        "Headers": {
+          "Upgrade": [
+            "websocket"
+          ],
+          "Connection": [
+            "Upgrade"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 101,
+        "Headers": {
+          "Upgrade": [
+            "websocket"
+          ],
+          "Connection": [
+            "Upgrade"
+          ]
+        },
+        "Size": 0
+      },
+      "Application": "WebSocket",
+      "MessageCount": 1,
+      "Messages": [
+        {
+          "At": 1797466339821,
+          "Outgoing": false,
+          "Kind": "Text",
+          "Body": "eyJldmVudCI6Im9yZGVyLnVwZGF0ZWQiLCJvcmRlcklkIjo4NzIyLCJzdGF0ZSI6ImRlbGl2ZXJlZCJ9",
+          "Size": 60
+        }
+      ]
+    },
+    {
+      "ID": "shop-16",
+      "Session": "shop-actions",
+      "At": 1797466339908,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "static.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/assets/box.svg",
+      "State": "已完成",
+      "Duration": 47,
+      "Code": 200,
+      "Size": 78,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://static.example.test/assets/box.svg",
+        "Headers": {
+          "Accept": [
+            "image/svg+xml"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "image/svg+xml"
+          ]
+        },
+        "Body": "PHN2ZyB3aWR0aD0iMTYiIGhlaWdodD0iMTYiPjxyZWN0IHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiIgZmlsbD0ib3JhbmdlIi8+PC9zdmc+",
+        "Size": 78
+      }
+    }
+  ],
+  "Moments": [
+    {
+      "ID": "mark-1",
+      "Label": "打开商城",
+      "At": 1797466325900
+    },
+    {
+      "ID": "mark-2",
+      "Label": "翻到第二页",
+      "At": 1797466326200
+    },
+    {
+      "ID": "mark-3",
+      "Label": "预览 2 件",
+      "At": 1797466327500
+    },
+    {
+      "ID": "mark-4",
+      "Label": "预览 1 件",
+      "At": 1797466331000
+    },
+    {
+      "ID": "mark-5",
+      "Label": "提交订单",
+      "At": 1797466334100
+    },
+    {
+      "ID": "mark-6",
+      "Label": "查看订单",
+      "At": 1797466337100
+    }
+  ]
+}

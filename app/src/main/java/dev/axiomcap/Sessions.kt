@@ -239,7 +239,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                             app.loadSession(session.id)
                             nav.navigate(WorkspaceTab.ANALYSIS)
                             app.analysisSource = session.id
-                            app.analysisTab = AnalysisTab.OVERVIEW
+                            app.analysisTab = AnalysisTab.SITES
                         } else want = op
                     }
                 }
@@ -298,7 +298,7 @@ internal fun HistoryRecords(nav: WorkspaceNavigator) {
                 nav.push(WorkspacePage.RECORDING)
             }
             Act("分析此会话", Modifier.weight(1.25f), enabled = app.viewedRows.isNotEmpty(), icon = Glyph.ChartNoAxesColumn, height = 42,
-                size = 14) { nav.analysis(AnalysisTab.OVERVIEW) }
+                size = 14) { nav.analysis(AnalysisTab.SITES) }
         }
     }) {
         if (s != null && !WindowInsets.isImeVisible) HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 9.dp), 7) {

@@ -230,8 +230,8 @@ class CapApp : Application() {
     var pendingAlerts by mutableStateOf(true)
     internal var ruleTab by mutableStateOf(RuleTab.BREAKPOINTS)
     internal var toolsTab by mutableStateOf(ToolsTab.BOX)
-    internal var analysisTab by mutableStateOf(AnalysisTab.OVERVIEW)
-    internal var timelineMode by mutableStateOf(false)
+    internal var analysisTab by mutableStateOf(AnalysisTab.SITES)
+    internal var timelineMode by mutableStateOf(true)
     internal var analysisSource by mutableStateOf("")
     internal var recentFeatures by mutableStateOf<List<Feature>>(emptyList())
     var guardTab by mutableIntStateOf(0)
@@ -278,6 +278,7 @@ class CapApp : Application() {
 
     var openQueue by mutableIntStateOf(0)
     internal var openRemote = false
+    internal var openChecks = false
     internal val moments = mutableStateMapOf<String, List<CaptureMoment>>()
     internal val viewedMoments get() = moments[viewedSession].orEmpty()
     internal var capturePaused by mutableStateOf(false)
@@ -637,8 +638,8 @@ class CapApp : Application() {
             stopped = 0L
             session = id
             analysisSource = ""
-            analysisTab = AnalysisTab.OVERVIEW
-            timelineMode = false
+            analysisTab = AnalysisTab.SITES
+            timelineMode = true
             recordingStatus = Bridge.invoke("recordStatus").asRecordingStatus()?.takeIf { it.id == id }
             filterSession = ""
             dropped = 0

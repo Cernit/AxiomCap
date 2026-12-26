@@ -229,7 +229,7 @@ internal fun PluginDetail(
                     }
                     if ("inspectors" in pkg.kinds) Note("在匹配的记录详情中点「插件分析」。")
                     if ("encoders" in pkg.kinds || "decoders" in pkg.kinds) Note("启用后可在「编解码」选择插件操作。")
-                    if (plugin.actions.any { it.needsSession }) Note("打开会话后从「分析 → 概览 → 插件工具」运行。")
+                    if (plugin.actions.any { it.needsSession }) Note("打开会话后从「分析 → 分析工具 → 插件工具」运行。")
                     Section("权限")
                     Column(Modifier.gutter()) { PluginGrants(pkg, scopeLabel) }
                     Gap(12)

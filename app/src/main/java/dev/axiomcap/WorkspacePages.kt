@@ -70,7 +70,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             }
             WorkspacePage.SELECT -> SelectRecords(app, nav::back)
             WorkspacePage.SITES -> SiteMapPage(app, nav::back) { nav.list(app.filter, app.category) }
-            WorkspacePage.CHECKS -> PassivePage(app, nav::back, nav.finding)
+            WorkspacePage.CHECKS -> PassivePage(app, nav::back)
             WorkspacePage.RECORDING -> RecordingRows(app, nav.recording, back = nav::back)
             WorkspacePage.DIAGNOSIS -> DiagnosisPage(nav)
             WorkspacePage.SCOPE -> TargetScopePage(app, nav::back) {
@@ -78,7 +78,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             }
             WorkspacePage.MESSAGES -> MessageHistoryPage(app, nav::back)
             WorkspacePage.TIMELINE -> TimelinePage(app, nav::back) { nav.list(app.filter, app.category) }
-            WorkspacePage.COMPARE -> RecordComparer(app, null, close = nav::back)
+            WorkspacePage.COMPARE -> RecordComparer(app, null, showTiming = !nav.archive && app.tab != WorkspaceTab.ANALYSIS, close = nav::back)
             WorkspacePage.DRAFTS -> ReplayDraftPage(app, nav::back)
             WorkspacePage.REMOTE -> RemotePage(app, nav::back)
             WorkspacePage.DECODER -> DecoderPage(null, nav::back)
