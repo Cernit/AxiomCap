@@ -22,12 +22,17 @@ func TestExploreShopActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Rows) != 16 || len(e.moments[session]) != 6 || report.Connections != 0 || report.Limited || report.Missing != 0 {
-		t.Fatal(report)
+	marks := e.moments[session]
+	if len(report.Rows) != 32 || len(marks) != 12 || report.Connections != 0 || report.Limited || report.Missing != 0 {
+		t.Fatalf("rows %d, markers %d, connections %d, limited %t, missing %d", len(report.Rows), len(marks), report.Connections, report.Limited, report.Missing)
 	}
+	sites := map[string]bool{}
 	routes := map[[3]string]bool{}
 	protocols := map[string]int{}
 	orders := map[string]int{}
+	skus := map[string]int{}
+	coupon := map[string]string{}
+	var refund []int64
 	for _, row := range report.Rows {
 		if row.Partial {
 			t.Fatal(row)
@@ -37,20 +42,44 @@ func TestExploreShopActions(t *testing.T) {
 			path = row.Path
 		}
 		routes[[3]string{row.Origin, row.Method, path}] = true
+		sites[row.Origin] = true
 		protocols[row.Protocol]++
+		if row.Path == "/v2/returns/504" {
+			refund = append(refund, row.At)
+		}
 		fields := row.Fields
 		for _, message := range row.Messages {
+			if row.Path == "/returns" && message.Index == 3 && !message.Outgoing &&
+				slices.Contains(message.Fields, exploreField{Name: "stage", Source: "JSON", Kind: "string", Value: "refunded", Response: true}) {
+				refund = append(refund, message.At)
+			}
 			fields = append(fields, message.Fields...)
 		}
 		for _, f := range fields {
-			if f.Name == "orderId" {
+			switch f.Name {
+			case "orderId":
 				orders[f.Value]++
+			case "lines[].sku":
+				skus[f.Value]++
+			}
+			if f.Value == "SAVE8" && !f.Hidden {
+				coupon[f.Name] = row.Path
 			}
 		}
 	}
-	if len(routes) != 8 || protocols["WebSocket"] != 2 || protocols["gRPC"] != 2 || protocols["static"] != 2 ||
+	if len(sites) != 6 || len(routes) != 20 || protocols["WebSocket"] != 3 || protocols["gRPC"] != 2 || protocols["static"] != 2 ||
 		orders["8721"] != 5 || orders["8722"] != 3 {
-		t.Fatal(routes, protocols, orders)
+		t.Fatal(sites, routes, protocols, orders)
+	}
+	if skus["P-10"] != 2 || skus["T-14"] != 2 || !reflect.DeepEqual(coupon, map[string]string{
+		"offers[].ref": "/v1/coupons", "voucher": "/v1/apply", "applied[].code": "/v2/baskets/B-336",
+	}) {
+		t.Fatal(skus, coupon)
+	}
+	// Rows are newest-first. The last push belongs between the two polls,
+	// even though its connection started before the final marker.
+	if len(refund) != 3 || !(marks[11].At < refund[1] && refund[1] < refund[2] && refund[2] < refund[0]) {
+		t.Fatal(marks, refund)
 	}
 }
 

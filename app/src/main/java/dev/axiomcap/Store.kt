@@ -18,6 +18,12 @@ class CapApp : Application() {
     val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { getSharedPreferences("workspace", MODE_PRIVATE) }
+
+    // Only a confirmed import from the bundled assets identifies a practice
+    // session. Never infer it from a document name, hostname or payload.
+    internal fun rememberSample(id: String, sample: String) = prefs.edit { putString("sample.$id", sample) }
+    internal fun sampleFor(id: String): String? = prefs.getString("sample.$id", null)
+
     internal var appearance by mutableStateOf(Appearance.SYSTEM)
         private set
     internal var compactRows by mutableStateOf(false)
@@ -881,6 +887,7 @@ class CapApp : Application() {
     }
 
     internal suspend fun forgetSession(id: String) {
+        prefs.edit { remove("sample.$id") }
         if (recordingStatus?.id == id) recordingStatus = null
         replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.key) }
         reloadFiles()

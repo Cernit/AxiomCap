@@ -26,7 +26,7 @@ private class IndexLine(val selection: TraceSelection, val samples: List<Occurre
 
 @Composable
 internal fun DataIndex(index: AnalysisIndex, view: AnalysisView) {
-    var byValue by rememberSaveable { mutableStateOf(false) }
+    val byValue = view.byValue
     val query = if (byValue) view.valueSearch else view.fieldSearch
     val lines = remember(index, byValue) {
         val groups = if (byValue) {
@@ -49,7 +49,7 @@ internal fun DataIndex(index: AnalysisIndex, view: AnalysisView) {
         BoxWithConstraints(Modifier.gutter().padding(top = 13.dp)) {
             val modes: @Composable () -> Unit = {
                 Segments(listOf("字段索引", "值追踪"), if (byValue) 1 else 0) {
-                    byValue = it == 1
+                    view.byValue = it == 1
                     list.requestScrollToItem(0)
                 }
             }
@@ -115,7 +115,9 @@ internal fun DataIndex(index: AnalysisIndex, view: AnalysisView) {
 }
 
 @Composable
-internal fun TracePage(app: CapApp, index: AnalysisIndex, selection: TraceSelection, close: () -> Unit) {
+internal fun TracePage(
+    app: CapApp, index: AnalysisIndex, selection: TraceSelection, guide: @Composable () -> Unit, close: () -> Unit,
+) {
     val name = selection.name
     val values = remember(index, name) {
         if (name == null) emptyList() else index.fields.asSequence().filter { it.field.name == name }
@@ -132,6 +134,7 @@ internal fun TracePage(app: CapApp, index: AnalysisIndex, selection: TraceSelect
     val refs = remember(shown) { shown.map { it.ref() }.distinct() }
     val count = remember(shown) { shown.distinctBy { it.event.key }.size }
     Page(name?.ifEmpty { "（空名称）" } ?: "值追踪", close) {
+        guide()
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 18.dp)) {
             item {
                 if (name != null && values.isNotEmpty()) {

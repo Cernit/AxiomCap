@@ -3,7 +3,8 @@
   "Version": 1,
   "Export": {
     "IncludeQuery": true,
-    "IncludeBodies": true
+    "IncludeBodies": true,
+    "IncludeComments": true
   },
   "Rows": [
     {
@@ -41,7 +42,9 @@
         },
         "Body": "eyJjb2RlIjowLCJwYWdlIjoxLCJpdGVtcyI6W3sibmFtZSI6IkxpbWUiLCJzdG9jayI6MTJ9XX0=",
         "Size": 56
-      }
+      },
+      "Highlight": "blue",
+      "Comment": "第 1 页。留意重复的 tag 参数和商品库存。"
     },
     {
       "ID": "shop-2",
@@ -115,7 +118,9 @@
         },
         "Body": "eyJtZXNzYWdlIjoidHJ5IGFnYWluIn0=",
         "Size": 23
-      }
+      },
+      "Highlight": "orange",
+      "Comment": "第 2 页第一次请求，和下一条核对查询参数。"
     },
     {
       "ID": "shop-4",
@@ -193,7 +198,9 @@
         },
         "Body": "eyJjb2RlIjoxMDAxLCJtZXNzYWdlIjoi5q+P5Lq66ZmQ6LStIDEg5Lu2IiwiaXRlbSI6IkxpbWUiLCJxdHkiOjIsInRvdGFsIjo4fQ==",
         "Size": 76
-      }
+      },
+      "Highlight": "orange",
+      "Comment": "预览 2 件。HTTP 请求成功后，业务是否也成功了？"
     },
     {
       "ID": "shop-6",
@@ -450,7 +457,9 @@
           "Body": "eyJldmVudCI6Im9yZGVyLnVwZGF0ZWQiLCJvcmRlcklkIjo4NzIxLCJzdGF0ZSI6InBhaWQifQ==",
           "Size": 55
         }
-      ]
+      ],
+      "Highlight": "purple",
+      "Comment": "订单推送。对照前一次查询和后一次查询里的订单状态。"
     },
     {
       "ID": "shop-12",
@@ -663,6 +672,682 @@
         "Body": "PHN2ZyB3aWR0aD0iMTYiIGhlaWdodD0iMTYiPjxyZWN0IHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiIgZmlsbD0ib3JhbmdlIi8+PC9zdmc+",
         "Size": 78
       }
+    },
+    {
+      "ID": "shop-17",
+      "Session": "shop-actions",
+      "At": 1797466345100,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/bundles/43?tag=fruit&tag=tea",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 174,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/bundles/43?tag=fruit&tag=tea",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ]
+        },
+        "Size": 174,
+        "Body": "eyJidW5kbGVLZXkiOiJCT1gtNDMiLCJsaW5lcyI6W3sic2t1IjoiUC0xMCIsIm5hbWUiOiLnmb3moYMiLCJxdHkiOjIsInVuaXRQcmljZSI6MTB9LHsic2t1IjoiVC0xNCIsIm5hbWUiOiLkuYzpvpnojLYiLCJxdHkiOjEsInVuaXRQcmljZSI6MTR9XSwic3VidG90YWwiOjM0LCJjdXJyZW5jeSI6IkNOWSJ9"
+      },
+      "Highlight": "blue",
+      "Comment": "组合里有几种商品？展开 lines 数组，分别看数量和单价。"
+    },
+    {
+      "ID": "shop-18",
+      "Session": "shop-actions",
+      "At": 1797466345350,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "checkout.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/v2/baskets",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 49,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://checkout.example.test/v2/baskets",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Size": 78,
+        "Body": "eyJidW5kbGVLZXkiOiJCT1gtNDMiLCJsaW5lcyI6W3sic2t1IjoiUC0xMCIsInF0eSI6Mn0seyJza3UiOiJULTE0IiwicXR5IjoxfV19"
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ]
+        },
+        "Size": 49,
+        "Body": "eyJiYXNrZXRJZCI6IkItMzM2IiwidG90YWxVbml0cyI6Mywic3VidG90YWwiOjM0fQ=="
+      }
+    },
+    {
+      "ID": "shop-19",
+      "Session": "shop-actions",
+      "At": 1797466345670,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "deals.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v1/coupons?basketId=B-336",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 100,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://deals.example.test/v1/coupons?basketId=B-336",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ]
+        },
+        "Size": 100,
+        "Body": "eyJvZmZlcnMiOlt7InJlZiI6IlNBVkU4IiwibWluU3BlbmQiOjMwLCJkaXNjb3VudCI6OH0seyJyZWYiOiJTQVZFMTUiLCJtaW5TcGVuZCI6NTAsImRpc2NvdW50IjoxNX1dfQ=="
+      }
+    },
+    {
+      "ID": "shop-20",
+      "Session": "shop-actions",
+      "At": 1797466348110,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "deals.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/v1/apply",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 79,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://deals.example.test/v1/apply",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ],
+          "Content-Type": [
+            "application/x-www-form-urlencoded"
+          ]
+        },
+        "Size": 29,
+        "Body": "YmFza2V0SWQ9Qi0zMzYmdm91Y2hlcj1TQVZFMTU="
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ],
+          "X-Rule-Version": [
+            "campaign-2"
+          ]
+        },
+        "Size": 79,
+        "Body": "eyJjb2RlIjoxMjAzLCJtZXNzYWdlIjoi5pyq5ruhIDUwIOWFgyIsIm1pblNwZW5kIjo1MCwiZGlzY291bnQiOjAsInBheWFibGUiOjM0fQ=="
+      },
+      "Highlight": "orange",
+      "Comment": "第一次试券。对比请求参数、响应正文和两次使用的规则版本。"
+    },
+    {
+      "ID": "shop-21",
+      "Session": "shop-actions",
+      "At": 1797466349530,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "deals.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/v1/apply",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 72,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://deals.example.test/v1/apply",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ],
+          "Content-Type": [
+            "application/x-www-form-urlencoded"
+          ]
+        },
+        "Size": 28,
+        "Body": "YmFza2V0SWQ9Qi0zMzYmdm91Y2hlcj1TQVZFOA=="
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ],
+          "X-Rule-Version": [
+            "campaign-2"
+          ]
+        },
+        "Size": 72,
+        "Body": "eyJjb2RlIjowLCJtZXNzYWdlIjoi5bey5oq15omjIiwibWluU3BlbmQiOjMwLCJkaXNjb3VudCI6OCwicGF5YWJsZSI6MjZ9"
+      },
+      "Highlight": "green",
+      "Comment": "换一张券。到「数据 → 值追踪」找出这张券在其他接口中的字段名。"
+    },
+    {
+      "ID": "shop-22",
+      "Session": "shop-actions",
+      "At": 1797466349760,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "checkout.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/baskets/B-336",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 100,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://checkout.example.test/v2/baskets/B-336",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ]
+        },
+        "Size": 100,
+        "Body": "eyJiYXNrZXRJZCI6IkItMzM2Iiwic3VidG90YWwiOjM0LCJhcHBsaWVkIjpbeyJjb2RlIjoiU0FWRTgiLCJhbW91bnQiOjh9XSwiZGlzY291bnQiOjgsInBheWFibGUiOjI2fQ=="
+      }
+    },
+    {
+      "ID": "shop-23",
+      "Session": "shop-actions",
+      "At": 1797466352080,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "checkout.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/delivery/options?zone=east",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 90,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://checkout.example.test/v2/delivery/options?zone=east",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ]
+        },
+        "Size": 90,
+        "Body": "eyJtZXRob2RzIjpbeyJtZXRob2QiOiJzdGFuZGFyZCIsImZlZSI6MCwiZGF5cyI6M30seyJtZXRob2QiOiJleHByZXNzIiwiZmVlIjo2LCJkYXlzIjoxfV19"
+      }
+    },
+    {
+      "ID": "shop-24",
+      "Session": "shop-actions",
+      "At": 1797466352230,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "checkout.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/v2/checkout/quote",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 74,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://checkout.example.test/v2/checkout/quote",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Size": 56,
+        "Body": "eyJiYXNrZXRJZCI6IkItMzM2Iiwic2hpcHBpbmciOiJzdGFuZGFyZCIsInpvbmUiOiJlYXN0In0="
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ]
+        },
+        "Size": 74,
+        "Body": "eyJzdWJ0b3RhbCI6MzQsImRpc2NvdW50Ijo4LCJzaGlwcGluZ0ZlZSI6MCwicGF5YWJsZSI6MjYsImRlbGl2ZXJ5RGF5cyI6M30="
+      },
+      "Highlight": "blue",
+      "Comment": "配送报价。核对优惠金额、配送费和应付金额。"
+    },
+    {
+      "ID": "shop-25",
+      "Session": "shop-actions",
+      "At": 1797466355080,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "checkout.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/delivery/options?zone=east",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 90,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://checkout.example.test/v2/delivery/options?zone=east",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ]
+        },
+        "Size": 90,
+        "Body": "eyJtZXRob2RzIjpbeyJtZXRob2QiOiJzdGFuZGFyZCIsImZlZSI6MCwiZGF5cyI6M30seyJtZXRob2QiOiJleHByZXNzIiwiZmVlIjo2LCJkYXlzIjoxfV19"
+      }
+    },
+    {
+      "ID": "shop-26",
+      "Session": "shop-actions",
+      "At": 1797466355180,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "checkout.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/delivery/slots?zone=east&method=express",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 110,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://checkout.example.test/v2/delivery/slots?zone=east&method=express",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ]
+        },
+        "Size": 110,
+        "Body": "eyJzbG90cyI6W3sic3RhcnQiOiIwOTowMCIsImVuZCI6IjExOjAwIiwiYXZhaWxhYmxlIjp0cnVlfSx7InN0YXJ0IjoiMTM6MDAiLCJlbmQiOiIxNTowMCIsImF2YWlsYWJsZSI6ZmFsc2V9XX0="
+      }
+    },
+    {
+      "ID": "shop-27",
+      "Session": "shop-actions",
+      "At": 1797466355430,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "checkout.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/v2/checkout/quote",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 74,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://checkout.example.test/v2/checkout/quote",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Size": 55,
+        "Body": "eyJiYXNrZXRJZCI6IkItMzM2Iiwic2hpcHBpbmciOiJleHByZXNzIiwiem9uZSI6ImVhc3QifQ=="
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ]
+        },
+        "Size": 74,
+        "Body": "eyJzdWJ0b3RhbCI6MzQsImRpc2NvdW50Ijo4LCJzaGlwcGluZ0ZlZSI6NiwicGF5YWJsZSI6MzIsImRlbGl2ZXJ5RGF5cyI6MX0="
+      },
+      "Highlight": "blue",
+      "Comment": "配送报价。核对优惠金额、配送费和应付金额。"
+    },
+    {
+      "ID": "shop-28",
+      "Session": "shop-actions",
+      "At": 1797466356900,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "checkout.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/v2/checkout/confirm",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 35,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://checkout.example.test/v2/checkout/confirm",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Size": 69,
+        "Body": "eyJiYXNrZXRJZCI6IkItMzM2Iiwic2hpcHBpbmciOiJleHByZXNzIiwic2xvdCI6IjA5OjAwIiwicGF5YWJsZSI6MzJ9"
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ]
+        },
+        "Size": 35,
+        "Body": "eyJpbnZvaWNlTm8iOiJJTlYtMzM2IiwiYW1vdW50IjozMn0="
+      }
+    },
+    {
+      "ID": "shop-29",
+      "Session": "shop-actions",
+      "At": 1797466362060,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "POST",
+      "Path": "/v2/returns",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 52,
+      "Request": {
+        "Method": "POST",
+        "URL": "https://shop.example.test/v2/returns",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "Size": 44,
+        "Body": "eyJpbnZvaWNlTm8iOiJJTlYtMzM2Iiwic2t1IjoiVC0xNCIsInF0eSI6MX0="
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ]
+        },
+        "Size": 52,
+        "Body": "eyJyZWZ1bmRJZCI6IlItNTA0IiwiYW1vdW50IjoxNCwic3RhZ2UiOiJyZXF1ZXN0ZWQifQ=="
+      }
+    },
+    {
+      "ID": "shop-30",
+      "Session": "shop-actions",
+      "At": 1797466362240,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/1.1",
+      "Host": "push.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/returns",
+      "State": "连接结束",
+      "Duration": 8170,
+      "Code": 101,
+      "Size": 91,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://push.example.test/returns",
+        "Headers": {
+          "Connection": [
+            "Upgrade"
+          ],
+          "Upgrade": [
+            "websocket"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 101,
+        "Headers": {
+          "Connection": [
+            "Upgrade"
+          ],
+          "Upgrade": [
+            "websocket"
+          ]
+        },
+        "Size": 0
+      },
+      "Application": "WebSocket",
+      "MessageCount": 3,
+      "Messages": [
+        {
+          "At": 1797466362330,
+          "Outgoing": true,
+          "Kind": "Text",
+          "Size": 37,
+          "Body": "eyJhY3Rpb24iOiJ3YXRjaCIsInJlZnVuZElkIjoiUi01MDQifQ=="
+        },
+        {
+          "At": 1797466362950,
+          "Outgoing": false,
+          "Kind": "Text",
+          "Size": 40,
+          "Body": "eyJyZWZ1bmRJZCI6IlItNTA0Iiwic3RhZ2UiOiJyZXZpZXdpbmcifQ=="
+        },
+        {
+          "At": 1797466368150,
+          "Outgoing": false,
+          "Kind": "Text",
+          "Size": 51,
+          "Body": "eyJyZWZ1bmRJZCI6IlItNTA0Iiwic3RhZ2UiOiJyZWZ1bmRlZCIsImFtb3VudCI6MTR9"
+        }
+      ],
+      "Highlight": "purple",
+      "Comment": "同一条连接跨越两个操作标记，三条消息按各自时间排列。"
+    },
+    {
+      "ID": "shop-31",
+      "Session": "shop-actions",
+      "At": 1797466366250,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/returns/504",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 52,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/returns/504",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ],
+          "ETag": [
+            "\"refund-1\""
+          ]
+        },
+        "Size": 52,
+        "Body": "eyJyZWZ1bmRJZCI6IlItNTA0Iiwic3RhZ2UiOiJyZXZpZXdpbmciLCJhbW91bnQiOjE0fQ=="
+      }
+    },
+    {
+      "ID": "shop-32",
+      "Session": "shop-actions",
+      "At": 1797466369320,
+      "App": "dev.netlab",
+      "Source": "VPN · HTTPS 抓包",
+      "Protocol": "HTTPS/2",
+      "Host": "shop.example.test",
+      "Port": 443,
+      "Transport": "TCP",
+      "Method": "GET",
+      "Path": "/v2/returns/504",
+      "State": "已完成",
+      "Duration": 45,
+      "Code": 200,
+      "Size": 51,
+      "Request": {
+        "Method": "GET",
+        "URL": "https://shop.example.test/v2/returns/504",
+        "Headers": {
+          "Accept": [
+            "application/json"
+          ]
+        },
+        "Size": 0
+      },
+      "Response": {
+        "Code": 200,
+        "Headers": {
+          "Content-Type": [
+            "application/json; charset=utf-8"
+          ],
+          "ETag": [
+            "\"refund-2\""
+          ]
+        },
+        "Size": 51,
+        "Body": "eyJyZWZ1bmRJZCI6IlItNTA0Iiwic3RhZ2UiOiJyZWZ1bmRlZCIsImFtb3VudCI6MTR9"
+      },
+      "Highlight": "green",
+      "Comment": "退款完成。查询和推送里，哪一条更早出现 refunded？"
     }
   ],
   "Moments": [
@@ -695,6 +1380,36 @@
       "ID": "mark-6",
       "Label": "查看订单",
       "At": 1797466337100
+    },
+    {
+      "ID": "mark-7",
+      "Label": "挑选组合",
+      "At": 1797466345000
+    },
+    {
+      "ID": "mark-8",
+      "Label": "使用优惠券",
+      "At": 1797466348000
+    },
+    {
+      "ID": "mark-9",
+      "Label": "普通配送",
+      "At": 1797466352000
+    },
+    {
+      "ID": "mark-10",
+      "Label": "改为次日达",
+      "At": 1797466355000
+    },
+    {
+      "ID": "mark-11",
+      "Label": "申请退款",
+      "At": 1797466362000
+    },
+    {
+      "ID": "mark-12",
+      "Label": "查看退款进度",
+      "At": 1797466366000
     }
   ]
 }

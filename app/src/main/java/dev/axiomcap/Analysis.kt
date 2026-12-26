@@ -10,6 +10,8 @@ import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -30,10 +32,13 @@ internal class AnalysisView {
     var search by mutableStateOf("")
     var fieldSearch by mutableStateOf("")
     var valueSearch by mutableStateOf("")
+    var byValue by mutableStateOf(false)
     var compareMode by mutableIntStateOf(0)
     var records by mutableStateOf<Pair<String, String>?>(null)
     var operations by mutableStateOf<Pair<String, String>?>(null)
     var sessions by mutableStateOf<Pair<String, String>?>(null)
+    var lesson by mutableStateOf<ShopLesson?>(null)
+    var lessonRun by mutableIntStateOf(0)
 }
 
 @Composable
@@ -96,13 +101,20 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
                 if (active) delay(750)
             }
         }
-        val pages = rememberSaveableStateHolder()
+        // An explicit exercise jump should not restore a past scroll position
+        // or an expanded filter over the newly selected example.
+        val pages = key(view.lessonRun) { rememberSaveableStateHolder() }
         val index = result
         val trace = view.trace
         val visit = view.visiting
         val archived = view.archived
         val route = view.route
         val actions = remember(index, app.viewedMoments) { operationWindows(app.viewedMoments, index?.timeline.orEmpty()) }
+        val practice = session?.sample == SHOP_ACTIONS
+        var catalog by rememberSaveable { mutableStateOf(false) }
+        val guide: @Composable () -> Unit = {
+            if (practice) ShopPractice(app, view, index, actions, catalog, { catalog = false }, ::select)
+        }
         fun compareOperations(a: String, b: String) {
             view.operations = a to b
             view.compareMode = 1
@@ -117,31 +129,33 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
                 archived != null -> RecordingDetail(app, archived.session, remember(archived) {
                     json("ID" to archived.id, "Offset" to archived.offset)
                 }) { view.archived = null }
-                index != null && trace != null -> TracePage(app, index, trace) { view.trace = null }
+                index != null && trace != null -> TracePage(app, index, trace, guide) { view.trace = null }
                 index != null && visit != null -> pages.SaveableStateProvider("visit") {
                     Page("操作", {
                         pages.removeState("visit")
                         view.visiting = null
                     }) {
+                        guide()
                         OperationList(app, index, actions, view, true, ::compareOperations)
                     }
                 }
                 index != null && route != null -> pages.SaveableStateProvider("profile") {
-                    InterfaceProfile(nav, index.routes[route], view, actions, compare) {
+                    InterfaceProfile(nav, index.routes[route], view, actions, compare, guide) {
                         pages.removeState("profile")
                         view.route = null
                     }
                 }
                 else -> Column(Modifier.fillMaxSize().background(Paper)) {
-                    AnalysisHeader(nav, session, archive)
+                    AnalysisHeader(nav, session, archive, if (practice) ({ catalog = true }) else null)
                     Tabs(AnalysisTab.entries.map { it.title }, tab.ordinal) { select(AnalysisTab.entries[it]) }
+                    guide()
                     if (issue.isNotEmpty()) Notice("无法更新分析 · $issue · 点击重试", Tone.GOLD) {
                         issue = ""
                         retry++
                     }
                     if (index == null) {
                         if (issue.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    } else pages.SaveableStateProvider(tab.name) {
+                    } else pages.SaveableStateProvider("${tab.name}.${view.lessonRun}") {
                         when (tab) {
                             AnalysisTab.SITES -> InterfaceList(nav, index, view) { select(AnalysisTab.OPERATIONS) }
                             AnalysisTab.DATA -> DataIndex(index, view)
@@ -156,27 +170,33 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator, archive: Boolean = false) 
 }
 
 @Composable
-private fun AnalysisHeader(nav: WorkspaceNavigator, session: Session?, archive: Boolean) {
+private fun AnalysisHeader(nav: WorkspaceNavigator, session: Session?, archive: Boolean, practice: (() -> Unit)?) {
     val app = nav.app
     var tools by rememberSaveable { mutableStateOf(false) }
     val rows = app.viewedRows
     val total = app.storedStatus(app.viewedSession)?.count ?: 0
+    val compact = practice != null && with(LocalDensity.current) {
+        LocalWindowInfo.current.containerSize.width.toDp() / fontScale < 350.dp
+    }
     HLine(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(end = 6.dp), 0) {
         if (archive) TinyButton(Glyph.ArrowLeft, "返回", box = 48, onClick = nav::back)
-        Label(if (archive) "会话分析" else "分析", Modifier.padding(start = if (archive) 0.dp else 18.dp),
+        if (!compact) Label(if (archive) "会话分析" else "分析", Modifier.padding(start = if (archive) 0.dp else 18.dp),
             size = if (archive) 18 else 24, bold = true)
-        HLine(Modifier.weight(1f).padding(start = 14.dp).then(if (archive) Modifier else Modifier
+        HLine(Modifier.weight(1f).padding(start = if (compact && archive) 0.dp else 14.dp).then(if (archive) Modifier else Modifier
             .semantics { contentDescription = "切换分析会话" }
             .clickable { nav.push(WorkspacePage.SOURCES) }).heightIn(min = 48.dp), 6) {
-            if (session?.offline == true) Symbol(Glyph.FileJson, Tone.BLUE, 27)
-            else AppIcon(session?.appId ?: app.currentSetup.target, 27)
+            if (!compact) {
+                if (session?.offline == true) Symbol(Glyph.FileJson, Tone.BLUE, 27)
+                else AppIcon(session?.appId ?: app.currentSetup.target, 27)
+            }
             Column(Modifier.weight(1f, false)) {
-                Label(session?.displayTitle(app::label) ?: app.currentSetup.displayName(), size = 14, bold = true, lines = 1)
+                Label(session?.displayTitle(app::label) ?: app.currentSetup.displayName(), size = if (compact) 17 else 14, bold = true, lines = 1)
                 if (total > rows.size) Label("已加载 ${rows.size} / $total 条", size = 12, color = Muted)
                 else if (app.debug && app.session == app.viewedSession) Label(app.captureStatus, size = 12, color = Muted)
             }
             if (!archive) IconLine(Glyph.ChevronDown, Muted, 15)
         }
+        if (practice != null) Link("练习", Active, Glyph.BookOpen, practice)
         TinyButton(Glyph.LayoutGrid, "分析工具") { tools = true }
         if (!archive) MoreButton { nav.push(WorkspacePage.MORE) }
     }
