@@ -48,16 +48,7 @@ bool is_arm64_bti_page(uintptr_t addr) {
       continue;
     }
     if (in_target_vma && std::strncmp(line, "VmFlags:", 8) == 0) {
-      const char* p = line + 8;
-      while (*p != '\0') {
-        while (*p == ' ' || *p == '\t') ++p;
-        if (p[0] == 'b' && p[1] == 't' &&
-            (p[2] == ' ' || p[2] == '\t' || p[2] == '\n' || p[2] == '\r' || p[2] == '\0')) {
-          has_bti = true;
-          break;
-        }
-        while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') ++p;
-      }
+      has_bti = vm_flags_have_bti(line + 8);
       break;
     }
   }

@@ -96,6 +96,16 @@ void test_arm64_safe_and_fail_closed() {
   EXPECT_TRUE(!lit_plan.ok);
 }
 
+void test_vm_flags_parser_terminates_on_newline() {
+  EXPECT_TRUE(axiom::vm_flags_have_bti(" rd wr mr mw me ac bt\n"));
+  EXPECT_TRUE(axiom::vm_flags_have_bti("bt\n"));
+  EXPECT_TRUE(axiom::vm_flags_have_bti("rd bt sd\n"));
+  EXPECT_TRUE(!axiom::vm_flags_have_bti(" rd wr mr mw me ac sd\n"));
+  EXPECT_TRUE(!axiom::vm_flags_have_bti(" rd abt sd\n"));
+  EXPECT_TRUE(!axiom::vm_flags_have_bti("\n"));
+  EXPECT_TRUE(!axiom::vm_flags_have_bti(nullptr));
+}
+
 void test_x86_64_safe_and_fail_closed() {
   // Standard x86_64 prologue:
   // ENDBR64 (4B); push rbp (1B); mov rbp, rsp (3B); push r15 (2B); push r14 (2B); sub rsp, 0x20 (4B) => 16B >= 14B
@@ -162,6 +172,7 @@ void test_x86_64_safe_and_fail_closed() {
 
 int main() {
   test_arm64_safe_and_fail_closed();
+  test_vm_flags_parser_terminates_on_newline();
   test_x86_64_safe_and_fail_closed();
 
   if (g_failures != 0) {

@@ -34,6 +34,7 @@ namespace axiom {
 namespace {
 
 constexpr int kSslVerifyOk = 0;
+constexpr int kSslVerifyRetry = 2;
 constexpr long kX509VOk = 0;
 constexpr int kTlsExtHostName = 0;
 constexpr size_t kMaxTlsLibSlots = 16;
@@ -848,17 +849,32 @@ int custom_verify_trampoline(void* ssl, uint8_t* out_alert) {
 
   ShadowCertBundle bundle;
   VerifyResult vr = VerifyResult::kInvalidInput;
-  if (evaluate_leaf_policy(has_leaf ? leaf_der.data() : nullptr, leaf_der.size(), expected_sni,
-                           &bundle, &vr)) {
+  const bool bypassed = evaluate_leaf_policy(
+      has_leaf ? leaf_der.data() : nullptr, leaf_der.size(), expected_sni, &bundle, &vr);
+  if (bypassed) {
     st.verified_ssls.mark(ssl);
     if (vr == VerifyResult::kVerified && !bundle.upstream_certs.empty()) {
       cache_shadow_bundle_for_ssl(ssl, std::move(bundle));
     }
     report_runtime_event(EventType::kNativeBypass);
-    return kSslVerifyOk;
   }
 
-  int orig_ret = (orig_cb != nullptr) ? orig_cb(ssl, out_alert) : 1;
+  // The original callback is app code (Cronet, for example). It may populate connection state,
+  // extract the peer chain, or request an asynchronous retry. Always run it after caching the
+  // replayed chain. In CA-bound mode its final result stays authoritative; permissive mode may
+  // override an invalid result, but must propagate retry so async verification can resume.
+  int orig_ret = kSslVerifyOk;
+  if (orig_cb != nullptr) {
+    uint8_t local_alert = 0;
+    orig_ret = orig_cb(ssl, out_alert != nullptr ? out_alert : &local_alert);
+  } else if (!bypassed) {
+    orig_ret = 1;
+  }
+  if (bypassed) {
+    if (orig_cb != nullptr && orig_ret == kSslVerifyRetry) return orig_ret;
+    if (query_live_permissive_active()) return kSslVerifyOk;
+    return orig_ret;
+  }
   if (orig_ret != kSslVerifyOk && is_reject_telemetry_reason(vr)) {
     report_runtime_event(EventType::kCaMismatchReject, static_cast<uint32_t>(vr));
   }
@@ -1246,11 +1262,8 @@ void proxy_SSL_CTX_free(void* ctx) {
   FnSslCtxFree orig = nullptr;
   {
     std::lock_guard<std::mutex> lock(st.tls_mu);
-    if (ctx != nullptr) {
-      st.ctx_custom_cbs.erase(ctx);
-      st.ctx_verify_cbs.erase(ctx);
-      st.ctx_cert_verify_cbs.erase(ctx);
-    }
+    // SSL_CTX_free only drops the caller's reference; SSL objects may keep the ctx alive and
+    // still invoke our trampolines later. Keep callback mappings until the bounded LRU evicts them.
     orig = st.lib_slots[Slot].orig_ssl_ctx_free;
   }
   if (orig != nullptr) orig(ctx);
@@ -1890,9 +1903,8 @@ void proxy_wolfSSL_CTX_free(void* ctx) {
   FnSslCtxFree orig = nullptr;
   {
     std::lock_guard<std::mutex> lock(st.tls_mu);
-    if (ctx != nullptr) {
-      st.wolf_ctx_verify_cbs.erase(ctx);
-    }
+    // See proxy_SSL_CTX_free: decrementing the caller's reference must not discard callbacks
+    // still reachable by live SSL objects.
     orig = st.lib_slots[Slot].orig_wolfssl_ctx_free;
   }
   if (orig != nullptr) orig(ctx);
