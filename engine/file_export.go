@@ -24,6 +24,7 @@ func (e *Engine) workingArchive(session string) archiveData {
 type exportSource struct {
 	rows    []Exchange
 	history *closedRecording
+	live    *recorder
 	offsets []int64
 	marks   []moment
 }
@@ -44,6 +45,12 @@ func (c readClient) openExport(ctx context.Context, q *exportRequest) (exportSou
 			if !c.local && err != errReadRevision {
 				return exportSource{}, errReadScope
 			}
+		}
+		if c.local && q.sessionList {
+			if err == errReadActive {
+				return c.openSessionExport(ctx, q)
+			}
+			return exportSource{}, err
 		}
 		if !c.local || err != errReadActive && err != errReadClosing && err != errReadMissing {
 			return exportSource{}, err

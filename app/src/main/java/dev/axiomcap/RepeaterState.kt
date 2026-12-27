@@ -343,16 +343,17 @@ internal class RepeaterState(private val app: CapApp) {
 
     fun open(x: Json, initial: RepeaterRequest? = null): Boolean {
         val source = RepeaterSource(x.str("Session"), x.str("ID"))
-        if (!x.repeaterCandidate() || x.isNull("Request") || app.rows.none(source::matches)) {
+        val archived = x.optLong("RowVersion") < 0 && app.storedStatus(source.session) != null
+        if (!x.repeaterCandidate() || x.isNull("Request") || !archived && app.rows.none(source::matches)) {
             app.message = "请求已移出或无法查看，请重新选择。"
             return false
         }
         val request = x.getJSONObject("Request")
-        val original = request.repeaterRequest()
+        val original = request.repeaterRequest(archived = archived)
         val destination = x.repeaterWorkspace()
         return add {
             val tab = RepeaterTab(it, source, x.httpVersion(), original, initial ?: original,
-                dirty = initial != null && initial != original, workspace = destination)
+                dirty = initial != null && initial != original, workspace = destination, archivedSource = archived)
             sources.add(destination, RepeaterLink(source.id, tab.group))
             tab
         }
@@ -445,7 +446,7 @@ internal class RepeaterState(private val app: CapApp) {
         if (tabs.isEmpty()) return
         val removed = tabs.filter { tab ->
             val source = tab.source ?: return@filter false
-            if (tab.archivedSource) app.saved.none { it.session == source.session }
+            if (tab.archivedSource) app.storedStatus(source.session) == null
             else rows.none(source::matches)
         }
         if (active in removed && app.tab == WorkspaceTab.REPEATER) {
@@ -463,7 +464,7 @@ internal class RepeaterState(private val app: CapApp) {
     private fun row(tab: RepeaterTab): Json? {
         val source = tab.source ?: return null
         app.rows.find(source::matches)?.let { return it }
-        if (tab.archivedSource && app.saved.any { it.session == source.session }) return null
+        if (tab.archivedSource && app.storedStatus(source.session) != null) return null
         error("原记录已移出内存，请重新选择。")
     }
 

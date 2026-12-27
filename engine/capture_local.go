@@ -114,7 +114,7 @@ func (e *Engine) captureView(session string) (map[string]any, error) {
 			ids = append(ids, id)
 		}
 	}
-	return map[string]any{"IDs": ids}, nil
+	return map[string]any{"IDs": ids, "Through": e.rev, "Count": len(ids) + e.captureDropped}, nil
 }
 
 func (e *Engine) captureHealth() map[string]any {

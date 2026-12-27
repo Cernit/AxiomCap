@@ -28,7 +28,7 @@ func (o exportRequest) writeHAR(out io.Writer, s exportSource, report *exportRep
 			report.Skipped++
 			return nil
 		}
-		if report.Count >= rowLimit {
+		if !o.sessionList && report.Count >= rowLimit {
 			return errors.New("超过 500 条 HTTP 记录，请筛选后再导出")
 		}
 		if report.Count > 0 {

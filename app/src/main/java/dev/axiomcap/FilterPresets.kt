@@ -19,7 +19,7 @@ internal data class FilterPreset(
     init {
         require(name.isNotBlank() && name.length <= 32 && category in 0..3)
         require(criteria.text == null && !criteria.paused)
-        require(criteria.minutes in listOf(0, 5, 15, 60) && criteria.status in 0..5 && criteria.content in 0..6)
+        require(criteria.minutes in listOf(0, 5, 15, 60) && criteria.status in 0..5 && criteria.content in 0..8)
         require(criteria.annotation in annotationChoices && criteria.minBytes >= 0 && criteria.minMillis >= 0)
     }
 

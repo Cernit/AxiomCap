@@ -76,7 +76,6 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.SELECT -> SelectRecords(app, nav::back)
             WorkspacePage.SITES -> SiteMapPage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.CHECKS -> PassivePage(app, nav::back)
-            WorkspacePage.RECORDING -> RecordingRows(app, nav.recording, back = nav::back)
             WorkspacePage.RECORDED_REPLAYS -> RecordingRows(app, nav.recording, "replay", nav::back)
             WorkspacePage.PRACTICE_RECORDS -> Page("练习记录", nav::back) { RecordList(nav) }
             WorkspacePage.DIAGNOSIS -> DiagnosisPage(nav)
@@ -146,7 +145,8 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         WorkspacePage.EXPORT -> {
             val session = app.viewedSession
             val all = nav.archive || !nav.history && app.tab == WorkspaceTab.ANALYSIS
-            RecordExportSheet(app, session, if (all) app.viewedRows else app.filteredRows, currentList = true, close = close)
+            if (app.sessionSelection) SessionListExport(app, all, close)
+            else RecordExportSheet(app, session, if (all) app.viewedRows else app.filteredRows, currentList = true, close = close)
         }
         WorkspacePage.SESSION -> CaptureSessionSheet(app, close)
         WorkspacePage.MARKS -> TimePicker(app, close)

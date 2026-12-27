@@ -5,7 +5,7 @@ import org.json.JSONArray
 
 // UI indices and labels stay local. The engine, web and MCP use named values.
 private val categories = listOf("all", "http", "connections", "failures")
-private val contents = listOf("", "replayable", "partial", "encrypted", "modified", "replay", "blocked")
+private val contents = listOf("", "replayable", "partial", "encrypted", "modified", "replay", "blocked", "large", "findings")
 
 internal fun ScopeRule.condition() = json("address" to address, "excluded" to excluded,
     "subdomains" to subdomains, "exact" to exact, "enabled" to enabled)

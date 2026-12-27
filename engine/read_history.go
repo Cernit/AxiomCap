@@ -83,16 +83,17 @@ func (r *closedRecording) check(ctx context.Context) error {
 	return nil
 }
 
-// Empty structs record presence without decoding message contents. A
+// Project sizes and presence without decoding message contents. A
 // delivered message can carry a status even when DeliveredCode is absent.
 type storedRecordFacts struct {
 	recordFacts
-	Hits                                []Hit
-	Ticket, Note                        string
-	ScriptRuns                          []scriptRun
-	Findings                            []struct{}
-	Request, Response, Sent, Simulation *struct{}
-	Delivered                           *struct{ Code int }
+	Hits              []Hit
+	Ticket, Note      string
+	ScriptRuns        []scriptRun
+	Findings          []struct{}
+	Request, Response *struct{ Size int64 }
+	Sent, Simulation  *struct{}
+	Delivered         *struct{ Code int }
 }
 
 func (r *closedRecording) facts(h recordFrame, session string, plan recordPlan) (storedRecordFacts, error) {
@@ -116,6 +117,7 @@ func (r *closedRecording) facts(h recordFrame, session string, plan recordPlan) 
 	x.Breakpoint = hasBreakpoint(x.Hits)
 	x.Pending, x.Simulated = x.Ticket != "", x.Simulation != nil
 	x.FindingCount, x.Skipped = len(x.Findings), skippedAction(x.Note, x.ScriptRuns)
+	x.LargeBody = x.Request != nil && x.Request.Size > bodyLimit || x.Response != nil && x.Response.Size > bodyLimit
 	if x.DeliveredCode <= 0 && x.Delivered != nil {
 		x.DeliveredCode = x.Delivered.Code
 	}

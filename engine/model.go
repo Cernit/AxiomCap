@@ -83,6 +83,7 @@ type Exchange struct {
 	Request, Response, Sent, Delivered *Message
 	Messages                           []StreamMessage `json:",omitempty"`
 	changedAt                          int64           // Engine revision, never serialized into archives.
+	firstSeen                          int64           // Stable order for equal timestamps and a paused list.
 	scanPhase                          int
 	writtenAt                          int64
 }
@@ -144,6 +145,7 @@ type Engine struct {
 	recordings     map[string]*recorder
 	lastRecorder   *recorder
 	recordingIndex recordIndexCache
+	browser        sessionBrowser
 	history        sessionHistory
 	reads          readState
 	androidView    querySnapshot
@@ -489,6 +491,13 @@ func (e *Engine) updateCapture(x Exchange) {
 				x.Scan, x.Findings, x.scanPhase = old.Scan, old.Findings, old.scanPhase
 				x.Comment, x.Highlight = old.Comment, old.Highlight
 			}
+			if note, ok := e.recordings[x.Session].edited[x.ID]; ok {
+				x.Comment, x.Highlight = note.Comment, note.Highlight
+			}
+			// Wake list readers even when the completed exchange no longer
+			// has a working-set slot. Its identity and sort position remain.
+			e.rev++
+			x.changedAt = e.rev
 			e.enqueueChecksLocked(&x, false)
 			if x.Scan == "pending" {
 				e.detachLocked(x)
@@ -521,18 +530,20 @@ func (e *Engine) putLocked(x Exchange) {
 	x.describeRecord()
 	old, existed := e.rows[x.ID]
 	if existed {
+		x.firstSeen = old.firstSeen
 		x.writtenAt = old.writtenAt
 		// A socket callback can have an older copy than the one the user annotated.
 		x.Highlight, x.Comment = old.Highlight, old.Comment
 		x.Scan, x.Findings, x.scanPhase = old.Scan, old.Findings, old.scanPhase
 		e.used -= old.weight()
 	} else {
+		x.firstSeen = e.rev + 1
 		e.order = append(e.order, x.ID)
 	}
 	e.enqueueChecksLocked(&x, false)
-	e.recordProgressLocked(&x, old, existed)
 	e.rev++
 	x.changedAt = e.rev
+	e.recordProgressLocked(&x, old, existed)
 	e.rows[x.ID] = x
 	e.used += x.weight()
 	e.trimLocked()
@@ -576,6 +587,9 @@ func (e *Engine) evictLocked(idx int) {
 	e.detachLocked(e.rows[id])
 	e.order = append(e.order[:idx], e.order[idx+1:]...)
 	x := e.rows[id]
+	if r := e.recordings[x.Session]; r != nil && (x.Comment != "" || x.Highlight != "") {
+		r.rememberNote(x)
+	}
 	if x.Session == e.lastCapture && e.lastCapture != "" {
 		e.captureDropped++
 		if x.isReplay() {

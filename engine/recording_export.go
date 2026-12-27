@@ -17,13 +17,29 @@ func (s exportSource) walk(bodies bool, visit func(*Exchange) error) error {
 		return nil
 	}
 	for _, pos := range s.offsets {
-		x, err := s.history.exchange(s.history.f, pos)
-		if err != nil {
-			return err
+		var x Exchange
+		if pos < 0 {
+			x = s.rows[-1-pos]
+		} else {
+			var err error
+			x, err = s.history.exchange(s.history.f, pos)
+			if err != nil {
+				return err
+			}
 		}
 		for side, m := range map[string]*Message{"req": x.Request, "res": x.Response} {
 			if m == nil || m.Size <= bodyLimit || len(m.Body) != bodyLimit {
 				continue
+			}
+			if pos < 0 {
+				// A hot row shares immutable messages with the capture.
+				copy := *m
+				m = &copy
+				if side == "req" {
+					x.Request = m
+				} else {
+					x.Response = m
+				}
 			}
 			var body bytes.Buffer
 			// Without bodies only inspect the suffix length.

@@ -24,13 +24,14 @@ import org.junit.runner.RunWith
 internal object ObserverFixture {
     // Golden binary messages serialized with upstream v2.12.0 LogEntry.
     // Heartbeat, GET /observed?page=1, then 200 "pong" 54 ms later.
-    fun publish(server: ServerSocket, disconnected: CountDownLatch, sensitiveSample: Boolean = false) {
+    fun publish(server: ServerSocket, disconnected: CountDownLatch, sensitiveSample: Boolean = false,
+        requests: Int = 1, beforeRequest: (Int) -> Unit = {}) {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
         val frames = assets.open("ecapture-v2.frames").bufferedReader().use { it.readLines() }
         thread(isDaemon = true) {
             val socket = runCatching { server.accept() }.getOrNull() ?: return@thread
             socket.use {
-                it.soTimeout = 20000
+                it.soTimeout = if (requests > 1) 60000 else 20000
                 val input = it.getInputStream().bufferedReader()
                 val key = generateSequence { input.readLine() }.takeWhile { line -> line.isNotEmpty() }
                     .first { line -> line.startsWith("Sec-WebSocket-Key:", true) }
@@ -42,21 +43,32 @@ internal object ObserverFixture {
                 output.writeBytes("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
                 output.writeBytes("Sec-WebSocket-Accept: " + Base64.encodeToString(digest, Base64.NO_WRAP) + "\r\n")
                 output.writeBytes("Sec-WebSocket-Protocol: ecapture.v2\r\n\r\n")
-                for (frame in frames) {
-                    val original = Base64.decode(frame, Base64.DEFAULT)
-                    // Both fields are six ASCII bytes so the protobuf lengths stay valid.
-                    val bytes = if (!sensitiveSample) original else String(original, Charsets.ISO_8859_1)
-                        .replace("page=1", "pwd=xy").toByteArray(Charsets.ISO_8859_1)
-                    output.writeByte(0x82)
-                    if (bytes.size < 126) output.writeByte(bytes.size)
-                    else {
-                        output.writeByte(126)
-                        output.writeShort(bytes.size)
+                val messages = frames.map { String(Base64.decode(it, Base64.DEFAULT), Charsets.ISO_8859_1) }
+                try {
+                    repeat(requests) { i ->
+                        beforeRequest(i)
+                        // Keep the field at six bytes so protobuf lengths stay valid.
+                        val query = when {
+                            sensitiveSample -> "pwd=xy"
+                            requests > 1 -> "i=" + i.toString().padStart(4, '0')
+                            else -> "page=1"
+                        }
+                        for (frame in messages) {
+                            val bytes = frame.replace("page=1", query).toByteArray(Charsets.ISO_8859_1)
+                            output.writeByte(0x82)
+                            if (bytes.size < 126) output.writeByte(bytes.size)
+                            else {
+                                output.writeByte(126)
+                                output.writeShort(bytes.size)
+                            }
+                            output.write(bytes)
+                        }
+                        output.flush()
                     }
-                    output.write(bytes)
+                    if (input.read() == -1) disconnected.countDown()
+                } catch (_: java.net.SocketException) {
+                    disconnected.countDown()
                 }
-                output.flush()
-                if (input.read() == -1) disconnected.countDown()
             }
         }
     }
@@ -428,9 +440,9 @@ class ObserverTest {
                 assertTrue(disconnected.await(3, TimeUnit.SECONDS))
                 ui.onNodeWithText("保存会话").assertDoesNotExist()
                 ui.waitUntil(5000) { app.saved.any { it.session == session && it.count == 1 } }
-                ui.onNodeWithText("全部记录").performClick()
-                ui.waitUntil(5000) { ui.onAllNodesWithText("匹配 1 / 1 条").fetchSemanticsNodes().isNotEmpty() }
-                ui.onNodeWithContentDescription("返回").performClick()
+                ui.onNodeWithText("全部记录").assertDoesNotExist()
+                ui.onNodeWithText("/observed?page=1").assertExists()
+                ui.onNodeWithContentDescription("排序").assertExists()
                 ui.onNodeWithText("新抓包").performClick()
                 Bridge.invoke("delete", "Session" to session)
                 ui.waitUntil(5000) { app.rows.none { it.str("Session") == session } }
@@ -438,7 +450,7 @@ class ObserverTest {
                 ui.onNodeWithText("抓包记录").performClick()
                 ui.onAllNodesWithText("· 1 条 ·", substring = true).onFirst().performClick()
                 ui.waitUntil(5000) { app.filterSession == session && app.viewedRows.size == 1 }
-                ui.onNodeWithText("全部记录").assertIsEnabled()
+                ui.onNodeWithText("全部记录").assertDoesNotExist()
                 ui.onNodeWithText("/observed?page=1").assertExists()
                 ui.onNodeWithText("分析此会话").assertExists()
                 ui.onNodeWithText("/observed?page=1").performClick()

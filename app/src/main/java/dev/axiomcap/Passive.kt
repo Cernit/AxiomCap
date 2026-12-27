@@ -213,7 +213,7 @@ internal fun PassivePage(app: CapApp, close: () -> Unit) {
                     val label = "${disk.flagged} 条有发现 · 高风险 ${disk.high} 条"
                     if (active || disk.closing) {
                         InfoRow("已保存到本机", label, color = if (disk.high > 0) Danger else Body)
-                        Note("这里包括已移出实时列表的记录。停止后可在「全部记录」查看。")
+                        Note("在记录列表中打开「筛选 → 内容状态 → 有发现」，可查看本次会话中有发现的请求。")
                     } else InfoRow("查看全部发现", label, color = Active) { archived = true }
                     if (disk.unchecked > 0) Note("本机记录中有 ${disk.unchecked} 条未完成检查。", true)
                 }

@@ -40,7 +40,7 @@ func (c readClient) validateAnnotation(q *annotationRequest) error {
 	if !c.local && q.Instance != c.e.reads.instance || !c.visible(q.Session) {
 		return errReadMissing
 	}
-	if q.Source != workingSet {
+	if q.Source != workingSet && !(c.local && q.Source == "session") {
 		return errReadScope
 	}
 	if len(q.Targets) == 0 || len(q.Targets) > rowLimit || q.Highlight == nil && q.Comment == nil ||
@@ -67,6 +67,9 @@ func (c readClient) validateAnnotation(q *annotationRequest) error {
 }
 
 func (c readClient) annotateRecords(p *remotePeer, q annotationRequest) (mutationResult, error) {
+	if c.local && q.Source == "session" {
+		return c.annotateSession(q)
+	}
 	digest := readDigest(q)
 	if err := c.validateAnnotation(&q); err != nil {
 		return mutationResult{}, err

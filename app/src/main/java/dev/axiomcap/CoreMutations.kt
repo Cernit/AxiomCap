@@ -38,10 +38,14 @@ internal suspend fun annotateSelection(session: String, rows: List<Json>, highli
         check(row.str("Session") == session) { "请在同一会话内选择记录。" }
         targets.put(row.mutationTarget())
     }
+    val app = Bridge.app
+    val archive = app.practice == null && app.storedStatus(session) != null &&
+        (rows.any { it.optLong("RowVersion") < 0 } || app.viewedSession == session && app.pagedSession)
     return localMutation("records_annotate", json(
-        "operationId" to UUID.randomUUID().toString(), "sessionId" to session, "source" to "workingSet",
+        "operationId" to UUID.randomUUID().toString(), "sessionId" to session,
+        "source" to if (archive) "session" else "workingSet",
         "targets" to targets, "highlight" to highlight, "comment" to comment,
-    ), "Practice" to Bridge.app.practice?.tokenFor(session)).getInt("changed")
+    ), "Path" to app.recordings.root.takeIf { archive }, "Practice" to app.practice?.tokenFor(session)).getInt("changed")
 }
 
 internal fun Json.trafficArgs() = arrayOf(

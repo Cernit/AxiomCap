@@ -305,8 +305,14 @@ internal fun PluginTags(app: CapApp, row: Json) {
     val index = app.plugins.tagIndex
     if (!index.enabled) return
     key(row, index) {
-        LaunchedEffect(row, index) { index.request(listOf(row)) }
-        val tags = index.results[row]?.labels.orEmpty()
+        val paged = row.has("Labels")
+        LaunchedEffect(row, index) { if (!paged && row.optLong("RowVersion") > 0) index.request(listOf(row)) }
+        val tags = when {
+            !paged -> index.results[row]?.labels.orEmpty()
+            !row.isNull("Labels") -> remember(row) { row.getJSONArray("Labels").objects().map { it.pluginTag() } }
+            else -> app.currentWindow?.labels?.get(row.str("ID"))
+                ?.takeIf { it.version == row.optLong("RowVersion") }?.tags?.labels.orEmpty()
+        }
         if (tags.isNotEmpty()) {
             HLine(Modifier.horizontalScroll(rememberScrollState()).gutter().padding(bottom = 8.dp)) {
                 tags.forEach { tag ->

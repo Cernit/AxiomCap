@@ -79,6 +79,8 @@ type recordEvent struct {
 }
 
 type recorder struct {
+	feed   listFeed
+	edited map[string]annotationView // Notes surviving late completions, protected by Engine.mu.
 	// This lock protects only enqueue and close, never file I/O.
 	mu                 sync.Mutex
 	closed             bool
@@ -176,6 +178,11 @@ func (e *Engine) startRecordingLocked(o recordingOptions, c Config) {
 			e.mu.Lock()
 		}
 		delete(e.recordings, m.ID)
+		// The most recent status remains available after Stop. It need
+		// not retain the live index, queued references or annotations.
+		r.feed.mu.Lock()
+		r.feed.log, r.feed.pending, r.edited = nil, nil, nil
+		r.feed.mu.Unlock()
 		e.historyChangedLocked()
 		close(r.done)
 		e.mu.Unlock()
@@ -188,17 +195,30 @@ func (r *recorder) send(ev recordEvent) bool {
 	if r.closed || r.status.Load().Issue != "" {
 		return false
 	}
-	if pending := r.pending.Add(ev.cost); pending <= recordQueueBytes {
-		select {
-		case r.queue <- ev:
-			r.peakBytes = max(r.peakBytes, pending)
-			return true
-		default:
-		}
+	if r.pending.Load()+ev.cost > recordQueueBytes || len(r.queue) == cap(r.queue) {
+		r.refused++
+		return false
 	}
-	r.pending.Add(-ev.cost)
-	r.refused++
-	return false
+	if ev.row != nil {
+		r.feed.mu.Lock()
+		defer r.feed.mu.Unlock()
+	}
+	r.enqueue(ev)
+	return true
+}
+
+// All senders hold r.mu and reserve space before calling enqueue. The
+// receiver can only free space. Row senders also hold r.feed.mu so an
+// immediately completed write cannot race the pending reference.
+func (r *recorder) enqueue(ev recordEvent) {
+	r.peakBytes = max(r.peakBytes, r.pending.Add(ev.cost))
+	if ev.row != nil {
+		if r.feed.pending == nil {
+			r.feed.pending = make(map[string]*Exchange)
+		}
+		r.feed.pending[ev.row.ID] = ev.row
+	}
+	r.queue <- ev
 }
 
 func (r *recorder) close() {
@@ -310,12 +330,17 @@ func (t *bodyTail) flush() {
 }
 
 type diskIndex struct {
+	List                                                listFields `json:",omitzero"`
 	ID, App, Host, IP, Method, Protocol, Path, State    string
 	At, Offset, Size                                    int64
 	Code, Issues                                        int
 	Severity                                            string
 	Partial, Large, Marked                              bool
 	Replay, Modified, Blocked, Hit, Unchecked, LongPath bool `json:",omitempty"`
+}
+
+func (x *Exchange) hasLargeBody() bool {
+	return x.Request != nil && x.Request.Size > bodyLimit || x.Response != nil && x.Response.Size > bodyLimit
 }
 
 func makeDiskIndex(x Exchange, offset int64) diskIndex {
@@ -334,16 +359,20 @@ func makeDiskIndex(x Exchange, offset int64) diskIndex {
 	if i.Issues > 0 {
 		i.Severity = x.Findings[0].Severity
 	}
-	i.Large = x.Request != nil && x.Request.Size > bodyLimit || x.Response != nil && x.Response.Size > bodyLimit
+	i.Large = x.hasLargeBody()
+	i.List = listFieldsOf(&x)
 	return i
 }
 
-// Keep only per-ID counters while writing. Progress, annotations and later
-// check results replace an earlier version of the same exchange.
-type diskChecks struct{ flagged, high, incomplete, replay, modified, blocked, hit, marked bool }
+// Progress, annotations and later check results replace the counters,
+// but must keep the original order even after the exchange left memory.
+type diskChecks struct {
+	serial                                                            int64
+	flagged, high, incomplete, replay, modified, blocked, hit, marked bool
+}
 
 func (i diskIndex) checks() diskChecks {
-	return diskChecks{i.Issues > 0, i.Severity == "high", i.Unchecked, i.Replay, i.Modified, i.Blocked, i.Hit, i.Marked}
+	return diskChecks{i.List.Serial, i.Issues > 0, i.Severity == "high", i.Unchecked, i.Replay, i.Modified, i.Blocked, i.Hit, i.Marked}
 }
 
 func (m *recordingStatus) countChecks(c diskChecks, delta int) {
@@ -393,6 +422,10 @@ func (w *recordWriter) appendRow(x Exchange) error {
 		return errRecording
 	}
 	index := makeDiskIndex(x, w.pos)
+	old, exists := w.seen[x.ID]
+	if exists {
+		index.List.Serial = old.serial
+	}
 	summary, err := json.Marshal(index)
 	if err != nil || len(summary) > 64<<10 {
 		return errRecording
@@ -417,7 +450,7 @@ func (w *recordWriter) appendRow(x Exchange) error {
 	w.pos += int64(total)
 	w.meta.Bytes += int64(total)
 	w.meta.Frames++
-	if old, ok := w.seen[x.ID]; ok {
+	if exists {
 		w.meta.countChecks(old, -1)
 	} else {
 		if w.meta.Count == 0 || !x.isReplay() && w.meta.Count == w.meta.Replays {
@@ -515,6 +548,7 @@ func (r *recorder) run(o recordingOptions) {
 				flush(true)
 				return
 			}
+			start := w.pos
 			if w.meta.Issue == "" {
 				if ev.row != nil {
 					err = w.appendRow(*ev.row)
@@ -541,6 +575,9 @@ func (r *recorder) run(o recordingOptions) {
 			} else {
 				r.missed.Add(1)
 			}
+			if ev.row != nil {
+				r.feed.finish(ev.row, start, start != w.pos)
+			}
 			r.pending.Add(-ev.cost)
 			dirty = true
 		}
@@ -552,6 +589,9 @@ func (r *recorder) failed(m recordingStatus) {
 	status := m
 	r.status.Store(&status)
 	for ev := range r.queue {
+		if ev.row != nil {
+			r.feed.finish(ev.row, 0, false)
+		}
 		r.pending.Add(-ev.cost)
 		r.missed.Add(1)
 	}
