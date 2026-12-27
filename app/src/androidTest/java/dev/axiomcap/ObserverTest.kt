@@ -254,7 +254,7 @@ class ObserverTest {
         val original = app.setup
         ui.waitUntil(8000) { !app.plugins.busy }
         org.junit.Assume.assumeTrue(!app.running && app.plugins.items.isEmpty())
-        val raw = app.assets.open("plugins/passive.axplugin").use { it.boundedBytes() }
+        val raw = examplePluginBytes("passive")
         val pkg = inspectPlugin(raw).pkg
         val disconnected = CountDownLatch(1)
         var session = ""

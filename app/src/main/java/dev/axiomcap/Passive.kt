@@ -169,7 +169,7 @@ internal fun PassivePage(app: CapApp, close: () -> Unit) {
     var selected by rememberSaveable { mutableStateOf("") }
     var severity by rememberSaveable { mutableStateOf("") }
     if (configure) {
-        ExtensionCenter(app, startLibrary = plugins.isEmpty()) { configure = false }
+        ExtensionCenter(app) { configure = false }
         return
     }
     val focus = groups.find { it.key() == selected }
@@ -218,14 +218,14 @@ internal fun PassivePage(app: CapApp, close: () -> Unit) {
                     if (disk.unchecked > 0) Note("本机记录中有 ${disk.unchecked} 条未完成检查。", true)
                 }
             }
-            if (enabled.isEmpty()) item {
+            if (plugins.isNotEmpty() && enabled.isEmpty()) item {
                 Section("自动检查抓到的请求")
                 Note("启用插件后，离开抓包页也会继续检查新请求。插件按授权读取原始 HTTP 记录，无需逐条打开。")
-                Act(if (plugins.isEmpty()) "选择检查插件" else "前往启用插件", Modifier.fillMaxWidth().gutter(), icon = Glyph.ShieldCheck) {
+                Act("前往启用插件", Modifier.fillMaxWidth().gutter(), icon = Glyph.ShieldCheck) {
                     configure = true
                 }
                 Gap(12)
-            } else item {
+            } else if (enabled.isNotEmpty()) item {
                 Section("自动检查", "${enabled.size} 个插件")
                 enabled.forEach { InfoRow(it.pkg.name, it.scope.scopeTitle(), icon = Glyph.ShieldCheck) { configure = true } }
                 if (session.isNotEmpty() && !active && rows.isNotEmpty() && stats.pending == 0)

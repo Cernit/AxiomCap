@@ -96,8 +96,10 @@ class AnalysisDeviceTest {
 
     private suspend fun install(): Json {
         check(installed.isEmpty())
-        for (file in listOf("json-tools", "business", "session-report")) {
-            val raw = app.assets.open("plugins/$file.axplugin").use { it.boundedBytes() }
+        val bundled = listOf("json-tools", "business").map { file ->
+            app.assets.open("plugins/$file.axplugin").use { it.boundedBytes() }
+        }
+        for (raw in bundled + examplePluginBytes("session-report")) {
             val pkg = inspectPlugin(raw).pkg
             pkg.call("install", "Data" to raw.pluginData())
             installed += pkg

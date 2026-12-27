@@ -38,16 +38,16 @@ func TestAnalysisPluginActionsAndDataIsolation(t *testing.T) {
 	}
 	web, ai := d.pair("web"), d.pair("mcp")
 	d.post(web, "plugin_actions", "{}", 403, nil)
-	for _, name := range []string{"json-tools", "business", "session-report", "mock"} {
-		cmd := installTestPlugin(t, d.e, bundled(t, name))
-		if name == "business" || name == "session-report" {
-			settings := cmd
-			settings.Action = "settings"
-			settings.Plugin.Scope.Host = "one.test"
-			pluginCall(t, d.e, settings)
-		}
+	pluginCall(t, d.e, installTestPlugin(t, d.e, bundled(t, "json-tools")))
+	for _, raw := range [][]byte{bundled(t, "business"), examplePlugin(t, "session-report")} {
+		cmd := installTestPlugin(t, d.e, raw)
+		settings := cmd
+		settings.Action = "settings"
+		settings.Plugin.Scope.Host = "one.test"
+		pluginCall(t, d.e, settings)
 		pluginCall(t, d.e, cmd)
 	}
+	pluginCall(t, d.e, installTestPlugin(t, d.e, examplePlugin(t, "mock")))
 	registry := filepath.Join(d.e.plugins.dir, "registry.json")
 	before, err := os.ReadFile(registry)
 	if err != nil {

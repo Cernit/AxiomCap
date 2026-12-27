@@ -56,7 +56,7 @@ uv run --with pyyaml --with jsonschema --with openapi-spec-validator \
 
 [桌面脚本](verify_tools.py)经 ADB 启动测试进程。控制器只接受本次运行标识和递增序号，用 `run-as` 向测试包的私有缓存传递配对码，核对一次后供 Web 和 MCP 共用。手机仅对本机回环开启正常的 v1 接口。脚本使用 `adb forward --no-rebind`，结束时移除自己的转发，关闭共享并删除本次导入的会话和插件。不会打开 VPN、变更系统授权或调用普通包。
 
-- 核对字节转换、脚本、规则、gRPC-Web 和三个内置插件。用内置业务插件的内存副本更新版本和动作标题，随后回滚。每次重新启用都检查标签版本和动作引用。在手机解除配对后，检查 MCP 拒绝请求且网页心跳清空内容。检查 1280 和 390 像素宽的工具区。
+- 核对字节转换、脚本、规则、gRPC-Web、内置的「JSON 工具箱」「业务状态码」及测试包中的[会话报告示例](../../examples/plugins/session-report)。用内置业务插件的内存副本更新版本和动作标题，随后回滚。每次重新启用都检查标签版本和动作引用。在手机解除配对后，检查 MCP 拒绝请求且网页心跳清空内容。检查 1280 和 390 像素宽的工具区。
 - `build/phase8/instrument.log` 应为 `OK (1 test)`。`build/phase8/` 另含工具区截图和使用测试数据的 `examples.json`，不收录配对码或令牌。公开样例替换了动态 ID。`--live` 校验结构、具体内容及前后引用关系，允许标识值、脚本耗时及 Protobuf JSON 排版不同。
 
 ## Android 本机回归
