@@ -378,15 +378,32 @@ class RepeaterTest {
             assertEquals(2, state.entries().size)
             assertTrue(state.tabs.isEmpty())
             state.choose("")
+            assertFalse(state.records.any { it.archiveOnly })
             state.openHistory(session)
-            assertTrue(state.archive.loading)
+            // A warm archive can finish before openHistory returns. Switch
+            // immediately and check what each workspace actually displays.
+            assertEquals(session, state.workspace)
             state.choose("")
         }
         ui.waitForIdle()
         ui.runOnIdle {
+            assertEquals("", app.repeater.workspace)
             assertFalse(app.repeater.archive.loading)
             assertFalse(app.repeater.records.any { it.archiveOnly })
             assertTrue(app.repeater.entries().isEmpty())
+            app.repeater.openHistory(session)
+        }
+        ui.waitUntil(10_000) { !app.repeater.archive.loading }
+        ui.runOnIdle {
+            val state = app.repeater
+            assertEquals("", state.archive.issue)
+            assertEquals(session, state.workspace)
+            assertNull(state.active)
+            assertEquals(2, state.entries().size)
+            val timeline = state.entries().mapNotNull { it.timeline }.single()
+            assertEquals(listOf(older, newer), timeline.rows.map { it.str("ID") })
+            assertTrue(timeline.rows.first().archiveOnly)
+            assertFalse(timeline.latest.archiveOnly)
         }
     }
 
