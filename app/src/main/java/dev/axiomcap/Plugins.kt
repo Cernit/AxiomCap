@@ -123,7 +123,7 @@ internal class PluginAction(val plugin: AppPlugin, val kind: String, val item: J
     val needsSession = kind == "analyzers" || kind == "exporters"
 
     fun run(session: String = "", row: String = "", data: ByteArray? = null, values: Json? = null) =
-        Bridge.invoke(
+        Bridge.forRecord(if (needsSession) session else row,
             "plugin", "Action" to "run", "ID" to plugin.pkg.id, "Session" to session, "Token" to row,
             "Data" to data?.pluginData(),
             "Plugin" to json(
@@ -160,10 +160,12 @@ internal class PluginManager(private val app: CapApp) {
         loaded = true
         app.syncPluginOrder()
         val version = list.getLong("TagVersion")
-        if (version != tagIndex.version) {
-            tagIndex.cancel()
-            tagIndex = PluginTagIndex(app, actions.filter { it.kind == "annotations" }, version)
-            app.recordLists.invalidateTagSearches()
+        if (version != personalTags.version) {
+            personalTags.cancel()
+            app.practice?.tags?.cancel()
+            personalTags = PluginTagIndex(app, actions.filter { it.kind == "annotations" }, version)
+            app.personalLists.invalidateTagSearches()
+            app.practice?.lists?.invalidateTagSearches()
         }
     }
 
@@ -229,8 +231,9 @@ internal class PluginManager(private val app: CapApp) {
         }
     }
 
-    var tagIndex by mutableStateOf(PluginTagIndex(app, emptyList(), 0))
+    var personalTags by mutableStateOf(PluginTagIndex(app, emptyList(), 0))
         private set
+    val tagIndex get() = app.practice?.tags ?: personalTags
 }
 
 data class TagKey(val pluginId: String, val text: String)

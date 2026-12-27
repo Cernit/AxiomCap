@@ -103,7 +103,7 @@ internal suspend fun readAnalysisIndex(
     else request.put("rows", Json().apply {
         rows.forEach { row -> put(row.getString("ID"), row.getLong("RowVersion")) }
     })
-    val report = Bridge.invoke("snapshot_explore", "Path" to root, "Read" to request)
+    val report = Bridge.forRecord(session, "snapshot_explore", "Path" to root, "Read" to request)
     val events = buildList {
         // The engine prioritizes newest records when applying its budgets.
         // Restore capture order before the stable time sort for tied timestamps.

@@ -25,7 +25,7 @@ internal const val ANALYSIS_EXPIRED = "记录已更新，请重新打开分析�
 // incremental refresh must never replace a displayed row during drill-down.
 internal class SnapshotAnalysis(
     private val revision: Long, private val rows: List<Json>,
-    private val invoke: (Json) -> Json = { Bridge.invoke("snapshot_analyze", "Read" to it) },
+    private val invoke: (Json) -> Json = { Bridge.forRecord(it.str("sessionId"), "snapshot_analyze", "Read" to it) },
 ) {
     private val byId = rows.associateBy { it.getString("ID") }
 

@@ -4,7 +4,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalDensity
@@ -116,14 +115,16 @@ internal fun DataIndex(index: AnalysisIndex, view: AnalysisView) {
 
 @Composable
 internal fun TracePage(
-    app: CapApp, index: AnalysisIndex, selection: TraceSelection, guide: @Composable () -> Unit, close: () -> Unit,
+    nav: WorkspaceNavigator, index: AnalysisIndex, selection: TraceSelection, select: (TraceSelection?) -> Unit,
 ) {
+    val app = nav.app
     val name = selection.name
     val values = remember(index, name) {
         if (name == null) emptyList() else index.fields.asSequence().filter { it.field.name == name }
             .mapNotNull { it.field.trace }.distinct().toList()
     }
-    var value by retain { mutableStateOf(selection.value) }
+    // Keep the current choice with the session while the index reloads after rotation.
+    val value = selection.value
     var same by rememberSaveable { mutableStateOf(name != null) }
     val matches = remember(index, name, value) {
         // If no traceable sample exists, show occurrences by name only.
@@ -133,8 +134,7 @@ internal fun TracePage(
     val shown = remember(matches, name, same) { if (same) matches.filter { it.field.name == name } else matches }
     val refs = remember(shown) { shown.map { it.ref() }.distinct() }
     val count = remember(shown) { shown.distinctBy { it.event.key }.size }
-    Page(name?.ifEmpty { "（空名称）" } ?: "值追踪", close) {
-        guide()
+    Page(name?.ifEmpty { "（空名称）" } ?: "值追踪", { select(null) }, action = { QuestionLink(nav) }) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 18.dp)) {
             item {
                 if (name != null && values.isNotEmpty()) {
@@ -143,7 +143,7 @@ internal fun TracePage(
                     LazyRow(state = choices, contentPadding = PaddingValues(horizontal = 18.dp),
                         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         items(values) { candidate ->
-                            AnalysisChoice(candidate.display, value == candidate) { value = candidate }
+                            AnalysisChoice(candidate.display, value == candidate) { select(selection.copy(value = candidate)) }
                         }
                     }
                 }

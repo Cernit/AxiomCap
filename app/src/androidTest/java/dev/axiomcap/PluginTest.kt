@@ -360,11 +360,7 @@ class PluginTest {
 
     @Test
     fun businessTagsFollowTheSwitchOnExistingShopRecords() {
-        tap("历史")
-        tap("导入")
-        tap("导入 6 条记录")
-        waitFor("分析此会话")
-        session = ui.runOnIdle { app.filterSession }
+        shop()
         ui.onNodeWithText("业务异常 1001").assertDoesNotExist()
 
         val business = install("business")
@@ -391,9 +387,42 @@ class PluginTest {
         ui.onNodeWithText("插件分析").assertDoesNotExist()
     }
 
+    @Test
+    fun practiceUsesEnabledTagsInspectorsAndReportsWithoutChangingPersonalResults() {
+        val business = install("business")
+        val report = install(examplePluginBytes("session-report"))
+        val before = app.plugins.tagIndex
+        val log = business.pkg.call("events").toString()
+        tap("分析")
+        tap("练习")
+        waitFor("商城练习")
+        ui.onNodeWithContentDescription("切换练习记录").performClick()
+        tap("商城库存与重试")
+        waitFor("2 个站点 · 3 个接口 · 6 条记录")
+        val id = app.viewedSession
+        val cart = app.viewedRows.single { it.str("Path") == "/v2/cart/preview" }
+        ui.onNodeWithContentDescription("分析工具").performClick()
+        waitFor("业务异常 1001")
+        val results = runBlocking(Dispatchers.Main) { TextQuery("业务异常 1001", "tags").search(app) }
+        assertEquals(setOf(cart.str("ID")), results.ids)
+        assertTrue(business.actions.single { it.kind == "inspectors" }.run(id, cart.str("ID")).toString().contains("每人限购"))
+        assertTrue(report.actions.single { it.kind == "analyzers" }.run(id).toString().contains("HTTP"))
+        assertEquals(log, business.pkg.call("events").toString())
+        tap("业务异常 1001")
+        waitFor("练习记录")
+        ui.runOnIdle { assertEquals(listOf(cart), app.filteredRows) }
+        ui.onNodeWithContentDescription("返回").performClick()
+        waitFor("题目")
+        ui.onNodeWithContentDescription("退出练习").performClick()
+        waitFor("练习")
+        ui.runOnIdle {
+            assertSame(before, app.plugins.tagIndex)
+            assertTrue(before.results.isEmpty())
+        }
+    }
+
     private fun shop() {
-        val preview = app.readSessionFile(SessionFormat.HAR, null)
-        session = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
+        session = app.importShopFixture()
         runBlocking(Dispatchers.Main) {
             app.refresh()
             app.imported(session)

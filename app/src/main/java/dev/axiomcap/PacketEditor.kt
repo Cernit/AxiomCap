@@ -38,7 +38,7 @@ internal fun PacketEditor(
     // null means editing an existing plugin without an original. "" is the demo.
     var sampleId by rememberSaveable { mutableStateOf(recordId ?: if (creating) "" else null) }
     val id = sampleId
-    val row = if (id.isNullOrEmpty()) null else app.rows.firstOrNull { it.str("ID") == id }
+    val row = if (id.isNullOrEmpty()) null else app.inspectionRows.firstOrNull { it.str("ID") == id }
     val missing = !id.isNullOrEmpty() && row == null
     val sampleName = when {
         id == null -> "选择试跑报文"
@@ -49,7 +49,7 @@ internal fun PacketEditor(
     val sample by key(id, missing) {
         produceState<Result<Json>?>(null) {
             if (id != null && !missing) value = withContext(Dispatchers.Default) {
-                runCatching { Bridge.invoke("scriptSample", "ID" to id) }
+                runCatching { Bridge.forRecord(id, "scriptSample", "ID" to id) }
             }
         }
     }
@@ -80,7 +80,7 @@ internal fun PacketEditor(
         val draft = script.normalized()
         output = withContext(Dispatchers.Default) {
             val part = draft.copy(response = response, source = edits.compile(stage).source, plugin = null)
-            Bridge.invoke("testScript", "ID" to id, "Script" to part.toJson())
+            Bridge.forRecord(id.orEmpty(), "testScript", "ID" to id, "Script" to part.toJson())
         }
     }
     fun save() = editor.save(script, close)
@@ -115,7 +115,7 @@ internal fun PacketEditor(
     if (choosing) ScriptSamples(app, { choosing = false }) { selected ->
         choosing = false
         if (selected != id) {
-            val record = app.rows.find { it.str("ID") == selected }
+            val record = app.inspectionRows.find { it.str("ID") == selected }
             if (creating) {
                 val draft = packetDraft(record, response)
                 script = draft.copy(name = script.name)

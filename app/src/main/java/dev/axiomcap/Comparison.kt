@@ -37,12 +37,14 @@ internal fun relatedRequests(current: Json, rows: List<Json>): List<Json> {
 
 @Composable
 internal fun WithRecordComparison(
-    app: CapApp, showTiming: Boolean = true, content: @Composable (compare: (String, String) -> Unit) -> Unit,
+    app: CapApp, showTiming: Boolean = true, action: @Composable RowScope.() -> Unit = {},
+    content: @Composable (compare: (String, String) -> Unit) -> Unit,
 ) {
-    var requested by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var records by remember { mutableStateOf<Pair<Json, Json>?>(null) }
+    var requested by retain { mutableStateOf<Pair<String, String>?>(null) }
+    var records by retain { mutableStateOf<Pair<Json, Json>?>(null) }
     LaunchedEffect(requested) {
         val ids = requested ?: return@LaunchedEffect
+        if (records != null) return@LaunchedEffect
         try {
             records = withContext(Dispatchers.Default) {
                 localDetail(ids.first) to localDetail(ids.second)
@@ -60,7 +62,7 @@ internal fun WithRecordComparison(
         }
         if (requested != null && records == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         records?.let { (a, b) ->
-            RecordComparer(app, a, b, showTiming) {
+            RecordComparer(app, a, b, showTiming, action) {
                 records = null
                 requested = null
             }
@@ -69,7 +71,10 @@ internal fun WithRecordComparison(
 }
 
 @Composable
-fun RecordComparer(app: CapApp, first: Json?, second: Json? = null, showTiming: Boolean = true, close: () -> Unit) {
+fun RecordComparer(
+    app: CapApp, first: Json?, second: Json? = null, showTiming: Boolean = true,
+    action: @Composable RowScope.() -> Unit = {}, close: () -> Unit,
+) {
     // Keep the selected messages across rotation, without serializing their bodies into a Bundle.
     var a by retain { mutableStateOf(first) }
     var b by retain { mutableStateOf(second) }
@@ -119,7 +124,7 @@ fun RecordComparer(app: CapApp, first: Json?, second: Json? = null, showTiming: 
     }
     val before = a ?: return
     val after = b ?: return
-    Page("记录对比", close, footer = {
+    Page("记录对比", close, action = action, footer = {
         Dock {
             Act("重选记录", Modifier.weight(1f), Style.Alt, icon = Glyph.ListFilter, height = 44) {
                 restart = true
@@ -182,8 +187,8 @@ private fun ComparePicker(
 ) {
     var query by retain { mutableStateOf("") }
     val current = if (fromDetail && other != null) other.str("Session") else app.viewedSession
-    val candidates = remember(app.rows, other) {
-        app.rows.filter { it.http() && !it.ticket() && it.str("ID") != other?.str("ID") }
+    val candidates = remember(app.inspectionRows, other) {
+        app.inspectionRows.filter { it.http() && !it.ticket() && it.str("ID") != other?.str("ID") }
     }
     val session = remember(candidates, current) { candidates.filter { it.str("Session") == current } }
     val related = remember(session, other, fromDetail) {

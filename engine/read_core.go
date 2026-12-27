@@ -275,6 +275,9 @@ func (c readClient) listSessions(ctx context.Context, p pageRequest) (sessionPag
 		}
 		store, _ := openStore(c.root, id)
 		m, err := store.metadata()
+		if err == nil && m.untouchedSample() {
+			continue
+		}
 		s.SessionID, s.HistoryStatus = id, "partial"
 		if err == nil && m.Ended != 0 {
 			// Keep only the count, not every archive's apps and moments.

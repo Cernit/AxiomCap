@@ -41,8 +41,7 @@ class AnalysisToolsTest {
     }
 
     @Test fun shopRuleAndScriptUseTheSameOriginalResponse() {
-        val preview = app.readSessionFile(SessionFormat.HAR, null)
-        val session = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
+        val session = app.importShopFixture()
         try {
             val row = runBlocking(Dispatchers.Main) {
                 app.refresh()

@@ -497,6 +497,9 @@ func (e *Engine) recordCommand(cmd command) (any, error) {
 					}
 				}
 			}
+			if m.untouchedSample() {
+				continue
+			}
 			m.Moments = nil
 			items = append(items, m)
 		}

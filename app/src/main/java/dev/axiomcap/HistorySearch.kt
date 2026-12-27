@@ -61,7 +61,7 @@ data class TextQuery(
 
     fun search(session: String): TextResults {
         val args = json("Term" to term, "Scope" to scope, "CaseSensitive" to caseSensitive, "Regex" to regex)
-        return decode(Bridge.invoke("search", "Session" to session, "Search" to args))
+        return decode(Bridge.forRecord(session, "search", "Session" to session, "Search" to args))
     }
 
     private fun decode(reply: Json): TextResults {

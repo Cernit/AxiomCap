@@ -81,10 +81,15 @@ internal fun CapApp.selectRows(
     nowMs: Long = System.currentTimeMillis(), preserveOrder: Boolean = false,
 ): List<Json> {
     if (source.isEmpty() || criteria == RecordFilter() && kind == 0) return source
+    val id = source.first().str("Session")
+    val visit = practice?.takeIf { it.tokenFor(id) != null }
+    val selector = if (visit == null) displayedSelector else SnapshotSelector(displayed = true) {
+        Bridge.forRecord(id, "snapshot_select", "Read" to it)
+    }
     val session = if (preserveOrder) "" else viewedSession
     val version = plugins.tagIndex.version.takeIf { criteria.usesTags && indexed.isNotEmpty() }
     fun select(rows: List<Json>, filter: RecordFilter, tagVersion: Long?) =
-        displayedSelector.select(snapshotRevision, session, rows, filter, kind, scope, nowMs, inlineHits, indexed,
+        selector.select(visit?.revision ?: snapshotRevision, session, rows, filter, kind, scope, nowMs, inlineHits, indexed,
             subset = preserveOrder || rows !== viewedRows, preserveOrder = preserveOrder, tagVersion = tagVersion)
     return try {
         select(source, criteria, version)

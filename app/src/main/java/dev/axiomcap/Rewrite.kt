@@ -141,7 +141,7 @@ internal fun RewriteForm(
 // Inspect the same sanitized, decompressed original as the offline preview.
 // Only the selected name, never the sample value, enters the saved draft.
 private fun rewriteFields(kind: RewriteKind, response: Boolean, id: String): Map<String, String> {
-    val msg = Bridge.invoke("scriptSample", "ID" to id).optJSONObject(if (response) "response" else "request")
+    val msg = Bridge.forRecord(id, "scriptSample", "ID" to id).optJSONObject(if (response) "response" else "request")
         ?: error("没有可用的完整报文")
     return when (kind) {
         RewriteKind.JSON -> jsonFields(msg.str("body")).orEmpty().filterKeys { it != "$" }

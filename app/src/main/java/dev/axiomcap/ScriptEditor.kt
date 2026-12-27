@@ -64,7 +64,7 @@ internal fun ScriptEditor(
     val focus = LocalFocusManager.current
     val editor = rememberScriptEditor(app, initial, focus)
     val size = remember(script.source) { script.source.toByteArray().size }
-    val sample = if (sampleId.isEmpty()) null else app.rows.firstOrNull { it.str("ID") == sampleId }
+    val sample = if (sampleId.isEmpty()) null else app.inspectionRows.firstOrNull { it.str("ID") == sampleId }
     val sampleName = when {
         sampleId.isEmpty() -> "内置样本  /v2/items"
         sample == null -> "记录已移出内存"
@@ -98,7 +98,7 @@ internal fun ScriptEditor(
         val draft = script.normalized()
         val id = sampleId
         val output = withContext(Dispatchers.Default) {
-            Bridge.invoke("testScript", "Script" to draft.generated().toJson(), "ID" to id)
+            Bridge.forRecord(id, "testScript", "Script" to draft.generated().toJson(), "ID" to id)
         }
         if (id == sampleId) result = output
     }
@@ -257,7 +257,7 @@ internal fun ScriptEditor(
 @Composable
 internal fun ScriptSamples(app: CapApp, close: () -> Unit, title: String = "试跑数据", select: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
-    val records = app.rows.filter { x ->
+    val records = app.inspectionRows.filter { x ->
         x.str("Method").isNotBlank() &&
             listOf("Path", "Host", "Method", "App").any { x.str(it).contains(query.trim(), true) }
     }

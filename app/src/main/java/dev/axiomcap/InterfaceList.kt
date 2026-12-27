@@ -41,7 +41,6 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
     var filters by rememberSaveable { mutableStateOf(false) }
     var adding by remember { mutableStateOf<SiteScope?>(null) }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    var collapsed by remember { mutableStateOf(emptySet<String>()) }
     val term = view.search.trim()
     val protocol = view.protocol
     val compact = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() / fontScale < 350.dp }
@@ -52,7 +51,7 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
     val open = expanded ?: sites.firstOrNull()?.key
     val list = rememberLazyListState()
     fun reset() {
-        collapsed = emptySet()
+        view.collapsed = emptySet()
         expanded = null
         list.requestScrollToItem(0)
     }
@@ -89,14 +88,14 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
             } else if (index.connections == 0) Note("暂无可显示的接口，收到请求后会自动更新。")
         }
         for ((origin, routes) in sites) {
-            val selected = if (term.isNotEmpty()) origin !in collapsed else open == origin
+            val selected = if (term.isNotEmpty()) origin !in view.collapsed else open == origin
             val first = routes.first().route
             val mqtt = first.protocol == "MQTT"
             item(key = origin) {
                 HLine(Modifier.fillMaxWidth().gutter().clip(Soft).background(Base).combinedClickable(
                     onClick = {
                         if (term.isEmpty()) expanded = if (selected) "" else origin
-                        else collapsed = if (selected) collapsed + origin else collapsed - origin
+                        else view.collapsed = if (selected) view.collapsed + origin else view.collapsed - origin
                     },
                     onLongClickLabel = "加入目标范围",
                     onLongClick = if (mqtt) null else ({ adding = SiteScope(origin) }),

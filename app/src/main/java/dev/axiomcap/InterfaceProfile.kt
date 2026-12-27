@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun InterfaceProfile(
     nav: WorkspaceNavigator, group: InterfaceGroup?, view: AnalysisView, actions: List<OperationWindow>,
-    compare: (String, String) -> Unit, guide: @Composable () -> Unit, close: () -> Unit,
+    compare: (String, String) -> Unit, close: () -> Unit,
 ) {
     if (group == null) return Page("接口画像", close) { Note("这些记录已移出当前会话。") }
     val app = nav.app
@@ -42,11 +42,11 @@ internal fun InterfaceProfile(
             TinyButton(Glyph.ArrowLeft, "返回", box = 46, size = 23, onClick = close)
             MethodBadge(route)
             Endpoint(route.path, Modifier.weight(1f), size = 15, lines = 3)
+            QuestionLink(nav, compact = true)
             if (pair != null && route.protocol != "MQTT")
                 Link(if (stream) "对比握手" else "对比", Active, Glyph.Columns2) { compare(pair.first, pair.second) }
         }
         DividerLine(false)
-        guide()
         val state = rememberLazyListState()
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 18.dp)) {
             item {
