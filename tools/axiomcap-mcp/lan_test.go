@@ -110,6 +110,36 @@ func TestWriteNotRetriedAfterConnect(t *testing.T) {
 	}
 }
 
+func TestScanStopsIfSelectedPhoneChanges(t *testing.T) {
+	d := &desktop{dir: t.TempDir(), cert: testCert(t, x509.ExtKeyUsageClientAuth)}
+	var calls atomic.Int32
+	first, second := testCert(t, x509.ExtKeyUsageServerAuth), testCert(t, x509.ExtKeyUsageServerAuth)
+	b := testServer(t, second, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("forwarded cursor to a different phone")
+	})
+	a := testServer(t, first, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if err := d.update(func(s *devices) error {
+			s.Active = remote.ID(second.Leaf)
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+		io.WriteString(w, `{"source":"closedHistory","version":"v","total":2000,"scanned":1024,"scanComplete":false,"nextCursor":"more"}`)
+	})
+	if err := d.update(func(s *devices) error {
+		s.Active = remote.ID(first.Leaf)
+		s.Phones = []device{{s.Active, a.Listener.Addr().String()}, {remote.ID(second.Leaf), b.Listener.Addr().String()}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.phone("").readRecords(t.Context(), "records_analyze", &analysis{SessionID: "s", Source: "closedHistory"})
+	if err != errIdentity || calls.Load() != 1 {
+		t.Fatal("scan did not stop at selection change", err, calls.Load())
+	}
+}
+
 func TestLANBrowserBoundary(t *testing.T) {
 	var requests atomic.Int32
 	p := pinnedTestPhone(t, func(w http.ResponseWriter, r *http.Request) {

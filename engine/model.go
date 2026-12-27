@@ -15,10 +15,11 @@ import (
 	"time"
 
 	"dev.axiomcap/engine/internal/query"
+	"dev.axiomcap/remote"
 )
 
 const (
-	bodyLimit = 64 << 10
+	bodyLimit = remote.BodyPageBytes
 	rowLimit  = 500
 	byteLimit = 16 << 20
 )
@@ -185,7 +186,7 @@ func newEngine() *Engine {
 	return &Engine{
 		tagJobs: tagJobs{gate: make(chan struct{}, 1)}, moments: make(map[string][]moment), cfg: Config{Mode: "off"}, rows: map[string]Exchange{},
 		pending: map[string]waiting{}, timeout: 60 * time.Second, rev: 1,
-		reads: readState{instance: uid(), slots: make(chan struct{}, 2), buffers: make(chan []query.Row, 2)},
+		reads: readState{instance: uid(), slots: make(chan struct{}, maxReadSlots), buffers: make(chan []query.Row, maxReadSlots)},
 	}
 }
 func uid() string {

@@ -1,5 +1,6 @@
 package dev.axiomcap
 
+import android.provider.Settings
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
@@ -40,21 +41,30 @@ class WorkspaceDomainsTest {
         val store = host.workspace
         runBlocking { host.plugins.awaitReady() }
         check(!host.running && !host.busy && Bridge.invoke("remoteStatus").getInt("port") == 0)
-        val domains = setOf("backend", "https", "rules", "analysis", "extensions", "sources")
+        val domains = setOf("backend", "https", "rules", "analysis", "extensions", "sources", "display", "observer", "guard", "standby")
         val original = domains.associateWith { store.config(it).copy() }
         val guard = host.guardTarget
         val target = store.saved
         val port = startTestRemote(host)
         val pc = RemoteComputer()
         fun call(op: String, body: Json, status: Int = 200) = pc.post(port, op, body, status)
-        fun commit(domain: String, patch: Json) {
+        fun commit(domain: String, patch: Json, blocked: Boolean = false) {
             val selector = json("domain" to domain)
             val base = call("config_get", selector).getString("savedRevision")
             val request = json("domain" to domain, "expectedRevision" to base, "patch" to patch)
             val preview = call("config_preview", request).getJSONObject("change")
             val apply = json("expectedRevision" to base, "confirmationId" to preview.getString("confirmationId"))
             assertEquals("pending", call("config_apply", apply).getJSONObject("change").str("state"))
-            val view = pc.await(port, "config_get", selector) { it.getJSONObject("change").str("state") == "saved" }
+            val view = pc.await(port, "config_get", selector) {
+                it.getJSONObject("change").str("state") !in setOf("pending", "saving")
+            }
+            if (blocked) {
+                assertEquals("failed", view.getJSONObject("change").str("state"))
+                assertEquals("needs_device_action", view.getJSONObject("change").str("blocker"))
+                assertEquals(base, view.str("savedRevision"))
+                assertEquals(base, store.readStored().getJSONObject("Domains").getJSONObject(domain).str("savedRevision"))
+                return
+            }
             assertEquals("saved", view.getJSONObject("change").str("state"))
             assertNotEquals(base, view.str("savedRevision"))
             val reload = store.readStored().getJSONObject("Domains").getJSONObject(domain)
@@ -66,6 +76,37 @@ class WorkspaceDomainsTest {
             pc.pair(port)
             assertEquals(domains, call("capabilities", json()).getJSONArray("configDomains").strings())
             assertFalse(call("config_get", json()).getJSONObject("config").has("scripts"))
+            val compact = !host.compactRows
+            val rate = !host.showRate
+            val theme = if (host.appearance == Appearance.DARK) Appearance.LIGHT else Appearance.DARK
+            commit("display", json("appearance" to theme.name, "compactRows" to compact, "showRate" to rate))
+            assertEquals(theme, host.appearance)
+            assertEquals(compact, host.compactRows)
+            assertEquals(rate, host.showRate)
+            if (!Settings.canDrawOverlays(host) && !host.floatingControls) {
+                commit("display", json("floatingControls" to true), blocked = true)
+                assertFalse(host.floatingControls)
+            }
+            if (host.remote.standby.enabled) {
+                commit("standby", json("standby" to false))
+                assertFalse(host.remote.standby.enabled)
+            }
+            if (!host.remote.standby.notificationsAllowed()) {
+                commit("standby", json("standby" to true), blocked = true)
+                assertFalse(host.remote.standby.enabled)
+            }
+            val oldMode = host.setup.autoObserver
+            val portValue = if (host.setup.observerPort == 19012) 19013 else 19012
+            commit("observer", json("observerPort" to portValue))
+            assertEquals(portValue, host.setup.observerPort)
+            assertEquals(oldMode, host.setup.autoObserver)
+            commit("observer", json("autoObserver" to !oldMode))
+            assertEquals(!oldMode, host.setup.autoObserver)
+            val protection = if (guard.isEmpty()) "com.android.settings" else ""
+            commit("guard", json("guardTarget" to protection))
+            assertEquals(protection, host.guardTarget)
+            if (guard.isEmpty()) commit("guard", json("guardTarget" to ""))
+            else runBlocking(Dispatchers.Main) { host.configureGuard(guard) }
             val backend = if (host.setup.backend == "vpn") "ecapture" else "vpn"
             commit("backend", json("backend" to backend))
             assertEquals(backend, host.setup.backend)

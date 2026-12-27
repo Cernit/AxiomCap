@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"dev.axiomcap/remote"
 )
 
 var analysisTools = []string{
@@ -26,18 +28,6 @@ func (c readClient) addAnalysisTools(caps *readCapabilities) {
 	c.addPluginActions(caps)
 }
 
-func toolInputLimit(op string) int {
-	switch op {
-	case "bytes_transform", "bytes_smart_decode", "plugin_transform":
-		return 344 << 10 // 256 KiB as padded Base64, plus the envelope
-	case "scripts_check", "scripts_test", "plugin_tool", "plugin_session":
-		return 128 << 10
-	case "rules_preview":
-		return 16 << 10
-	}
-	return maxReadInput
-}
-
 var errOutputLimit = errors.New("output_limit")
 
 func (c readClient) analysisTool(ctx context.Context, op string, raw []byte) (any, error) {
@@ -47,7 +37,7 @@ func (c readClient) analysisTool(ctx context.Context, op string, raw []byte) (an
 		return nil, err
 	}
 	defer c.e.reads.release()
-	limit := toolInputLimit(op)
+	limit := remote.InputLimit(op)
 	var result any
 	var err error
 	switch op {

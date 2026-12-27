@@ -16,13 +16,14 @@ const (
 	historyReadRows  = 1024
 )
 
-type closedRecording struct {
+type recordingView struct {
 	recordStore
 	f       *os.File
 	stat    os.FileInfo
 	index   frameIndex
 	meta    recordingStatus
 	version string
+	live    *liveSnapshot
 }
 
 func (c readClient) checkClosed(session string) error {
@@ -38,7 +39,7 @@ func (c readClient) checkClosed(session string) error {
 	return nil
 }
 
-func (c readClient) openRecording(ctx context.Context, session string) (*closedRecording, error) {
+func (c readClient) openRecording(ctx context.Context, session string) (*recordingView, error) {
 	store, err := openStore(c.root, session)
 	if err != nil {
 		return nil, errReadMissing
@@ -68,16 +69,38 @@ func (c readClient) openRecording(ctx context.Context, session string) (*closedR
 	}
 	version := readDigest(c.e.reads.instance, session, index.version,
 		m.Ended, m.Count, m.Frames, m.Missed, m.BodyMisses, m.Issue)
-	return &closedRecording{store, f, stat, index, m, version}, nil
+	return &recordingView{recordStore: store, f: f, stat: stat, index: index, meta: m, version: version}, nil
+}
+
+func (r *recordingView) close() {
+	if r.f != nil {
+		r.f.Close()
+	}
 }
 
 // An edit appends a replacement frame and a deletion can unlink an open
 // file. Never publish a response from two different versions of the store.
-func (r *closedRecording) check(ctx context.Context) error {
+func (r *recordingView) check(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if stat, err := os.Stat(r.f.Name()); err != nil || !sameRecording(stat, r.stat) {
+	if r.live != nil {
+		if r.live.writer.stopped.Load() {
+			return errReadRevision
+		}
+		// The device failed to create its archive. The pinned in-memory
+		// records remain useful, but coverage must always indicate the gap.
+		if r.f == nil {
+			return nil
+		}
+		stat, err := os.Stat(r.f.Name())
+		if err != nil || !os.SameFile(stat, r.stat) || stat.Size() < r.index.size {
+			return errReadRevision
+		}
+		return nil
+	}
+	stat, err := os.Stat(r.f.Name())
+	if err != nil || !sameRecording(stat, r.stat) {
 		return errReadRevision
 	}
 	return nil
@@ -86,6 +109,8 @@ func (r *closedRecording) check(ctx context.Context) error {
 // Project sizes and presence without decoding message contents. A
 // delivered message can carry a status even when DeliveredCode is absent.
 type storedRecordFacts struct {
+	PreparationMs, UpstreamMs int64
+	ReadOnly                  bool
 	recordFacts
 	Hits              []Hit
 	Ticket, Note      string
@@ -96,7 +121,25 @@ type storedRecordFacts struct {
 	Delivered         *struct{ Code int }
 }
 
-func (r *closedRecording) facts(h recordFrame, session string, plan recordPlan) (storedRecordFacts, error) {
+func (r *recordingView) facts(h recordFrame, session string, plan recordPlan) (storedRecordFacts, error) {
+	if h.offset < 0 {
+		row := r.live.rows[-1-h.offset]
+		r.live.applyStreams(&row)
+		x := storedRecordFacts{recordFacts: row.queryFacts(), PreparationMs: row.PreparationMs, UpstreamMs: row.UpstreamMs, ReadOnly: row.ReadOnly}
+		if row.Request != nil {
+			x.Request = &struct{ Size int64 }{row.Request.Size}
+		}
+		if row.Response != nil {
+			x.Response = &struct{ Size int64 }{row.Response.Size}
+		}
+		if row.Sent != nil {
+			x.Sent = &struct{}{}
+		}
+		if row.Delivered != nil {
+			x.Delivered = &struct{ Code int }{row.Delivered.Code}
+		}
+		return x, nil
+	}
 	var x storedRecordFacts
 	raw, err := readFramePart(r.f, h, false)
 	if err != nil || json.Unmarshal(raw, &x) != nil || x.ID != string(h.header[:24]) || x.Session != session {
@@ -114,6 +157,11 @@ func (r *closedRecording) facts(h recordFrame, session string, plan recordPlan) 
 		old.describeHistory()
 		x.Origin, x.HasParameters, x.ResponseType = old.Origin, old.HasParameters, old.ResponseType
 	}
+	if r.live != nil && x.State == "传输中" {
+		if stream, ok := r.live.streams[x.ID+".res"]; ok {
+			x.Size, x.Partial = stream.received, true
+		}
+	}
 	x.Breakpoint = hasBreakpoint(x.Hits)
 	x.Pending, x.Simulated = x.Ticket != "", x.Simulation != nil
 	x.FindingCount, x.Skipped = len(x.Findings), skippedAction(x.Note, x.ScriptRuns)
@@ -124,16 +172,16 @@ func (r *closedRecording) facts(h recordFrame, session string, plan recordPlan) 
 	return x, nil
 }
 
-func (c readClient) historyDetail(ctx context.Context, q recordLookup) (recordDetail, error) {
+func (c readClient) historyDetail(ctx context.Context, q detailRequest) (recordDetail, error) {
 	if err := c.e.reads.acquire(ctx); err != nil {
 		return recordDetail{}, err
 	}
 	defer c.e.reads.release()
-	r, err := c.openRecording(ctx, q.Ref.SessionID)
+	r, err := c.openHistoryView(ctx, q.Ref.SessionID, q.Source, q.Version, "")
 	if err != nil {
 		return recordDetail{}, err
 	}
-	defer r.f.Close()
+	defer r.close()
 	pos, err := r.index.locate(q.Ref.RecordID)
 	if err != nil {
 		return recordDetail{}, errReadMissing
@@ -141,7 +189,7 @@ func (c readClient) historyDetail(ctx context.Context, q recordLookup) (recordDe
 	if q.Version != "" && q.Version != r.version {
 		return recordDetail{}, errReadRevision
 	}
-	h, err := readFrame(r.f, pos)
+	h, err := r.frame(pos)
 	if err != nil {
 		return recordDetail{}, errReadDamaged
 	}
@@ -153,12 +201,19 @@ func (c readClient) historyDetail(ctx context.Context, q recordLookup) (recordDe
 		return recordDetail{}, err
 	}
 	detail := recordDetail{
-		recordSummary: x.summary(c.e.reads.instance), Source: closedHistory, Version: r.version,
-		WaitMs: x.WaitMs, Simulated: x.Simulation != nil,
+		recordSummary: x.summary(c.e.reads.instance), Source: q.Source, Version: r.version,
+		WaitMs: x.WaitMs, Simulated: x.Simulated,
 		HasRequest: x.Request != nil, HasResponse: x.Response != nil, HasSent: x.Sent != nil, HasDelivered: x.Delivered != nil,
 	}
+	if q.IncludeContext {
+		detail.describe(x.recordFacts, x.PreparationMs, x.UpstreamMs, x.ReadOnly)
+	}
 	if !c.local {
-		detail.PendingUnavailable, detail.ReplayUnavailable = "closed_history", "closed_history"
+		reason := "closed_history"
+		if r.live != nil {
+			reason = "live_history"
+		}
+		detail.PendingUnavailable, detail.ReplayUnavailable = reason, reason
 	}
 	detail.Annotation = &annotationView{x.Highlight, x.Comment}
 	return detail, nil
@@ -166,7 +221,7 @@ func (c readClient) historyDetail(ctx context.Context, q recordLookup) (recordDe
 
 // Full-text evaluation reads the stored preview only, never the separately
 // stored suffix. Cached hits need only the summary projection.
-func (r *closedRecording) candidate(h recordFrame, session string, plan recordPlan, cached bool) (recordFacts, func(*query.TextQuery) bool, error) {
+func (r *recordingView) candidate(h recordFrame, session string, plan recordPlan, cached bool) (recordFacts, func(*query.TextQuery) bool, error) {
 	if cached {
 		plan = recordPlan{}
 	}
@@ -174,8 +229,8 @@ func (r *closedRecording) candidate(h recordFrame, session string, plan recordPl
 		row, err := r.facts(h, session, plan)
 		return row.recordFacts, nil, err
 	}
-	var x Exchange
-	if r.readPart(r.f, h, false, &x) != nil || x.ID != string(h.header[:24]) || x.Session != session {
+	x, err := r.row(h)
+	if err != nil || x.Session != session {
 		return recordFacts{}, nil, errReadDamaged
 	}
 	if plan.needsOrigin || plan.needsMIME {
@@ -184,20 +239,23 @@ func (r *closedRecording) candidate(h recordFrame, session string, plan recordPl
 	return x.queryFacts(), func(t *query.TextQuery) bool { return plan.find(x, t) }, nil
 }
 
-func (c readClient) historyPage(ctx context.Context, q recordsQuery, plan recordPlan) (recordsPage, error) {
+func (c readClient) historyPage(ctx context.Context, q listRequest, plan recordPlan) (recordsPage, error) {
 	state := &c.e.reads
 	if err := state.acquire(ctx); err != nil {
 		return recordsPage{}, err
 	}
 	defer state.release()
-	r, err := c.openRecording(ctx, q.SessionID)
+	r, err := c.openHistoryView(ctx, q.SessionID, q.Source, q.Version, q.Cursor)
 	if err != nil {
 		return recordsPage{}, err
 	}
-	defer r.f.Close()
+	defer r.close()
+	if q.Version != "" && q.Version != r.version {
+		return recordsPage{}, errReadRevision
+	}
 	total := len(r.index.order)
 	ordered := orderedHistory(q.Filter)
-	entry := c.e.recordingIndex.historyScan(c.pageKey(q, r.version), total, q.Cursor != "", ordered)
+	entry := c.e.recordingIndex.historyScan(c.listKey(q, r.version), total, q.Cursor != "", ordered)
 	if entry == nil {
 		return recordsPage{}, errReadCursor
 	}
@@ -240,7 +298,7 @@ func (c readClient) historyPage(ctx context.Context, q recordsQuery, plan record
 		} else if i < 0 {
 			break
 		}
-		h, err := readFrame(r.f, r.index.order[i])
+		h, err := r.frame(r.index.order[i])
 		if err == nil && h.payload > left {
 			break
 		}
@@ -254,7 +312,7 @@ func (c readClient) historyPage(ctx context.Context, q recordsQuery, plan record
 			if err != nil {
 				return recordsPage{}, errReadDamaged
 			}
-			page.Items = append(page.Items, row.summary(state.instance))
+			page.Items = append(page.Items, q.summary(row, state.instance))
 			continue
 		}
 		scan.scanned++
@@ -280,7 +338,7 @@ func (c readClient) historyPage(ctx context.Context, q recordsQuery, plan record
 			}
 			scan.keys[i] = q.Filter.Key(facts)
 		} else {
-			page.Items = append(page.Items, row.summary(state.instance))
+			page.Items = append(page.Items, q.summary(row, state.instance))
 		}
 	}
 	if err := r.check(ctx); err != nil {
@@ -293,15 +351,23 @@ func (c readClient) historyPage(ctx context.Context, q recordsQuery, plan record
 	page.Incomplete = page.Incomplete || scan.unreadable != 0 || q.Filter.NeedsOutcome() && page.UnknownFailures > 0 ||
 		plan.searches() && page.PartialRecords > 0
 	if next := start + len(page.Items); next < page.Matched || scan.scanned < total {
-		page.Next = state.next(entry.id, next)
+		page.Next = state.nextVersion(entry.id, next, r.version)
 	}
 	return page, nil
 }
 
-func (r *closedRecording) coverage() recordCoverage {
+func (r *recordingView) coverage() recordCoverage {
 	total := len(r.index.order)
 	page := recordCoverage{pageInfo: pageInfo{Version: r.version, Total: total}, Source: closedHistory}
 	m := r.meta
+	if r.live != nil {
+		page.Source, page.SnapshotMs = liveHistory, r.live.at
+		page.StreamCount, page.StreamsLimited = len(r.live.streams), r.live.streamsLimited
+		page.StoredCount, page.OverlayCount = new(m.Count), new(len(r.live.rows))
+		page.Missed, page.BodyMisses = new(m.Missed), new(m.BodyMisses)
+		page.Incomplete = r.live.streamsLimited || m.Frames != r.index.frames || m.Issue != "" || m.Missed != 0 || m.BodyMisses != 0
+		return page
+	}
 	if m.Ended != 0 {
 		page.Missed, page.BodyMisses = new(m.Missed), new(m.BodyMisses)
 	}

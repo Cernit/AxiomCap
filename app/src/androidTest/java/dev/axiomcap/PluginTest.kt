@@ -87,6 +87,42 @@ class PluginTest {
         return app.plugins.enabled.first { it.pkg.id == pkg.id }
     }
 
+    @Test fun pairedSettingsRefreshTheInstalledPlugin() {
+        val plugin = install("business")
+        val pc = RemoteComputer()
+        val port = startTestRemote(app)
+        try {
+            pc.pair(port)
+            val query = json("includeSettings" to true)
+            val list = pc.post(port, "plugins_list", query)
+            val item = list.getJSONArray("items").objects().single()
+            assertEquals(plugin.pkg.id, item.str("pluginId"))
+            assertTrue(item.getBoolean("enabled"))
+            assertTrue(item.getJSONObject("values").getBoolean("showOK"))
+            val id = java.util.UUID.randomUUID().toString()
+            val edit = json("operationId" to id, "pluginId" to plugin.pkg.id, "action" to "settings",
+                "expectedRevision" to list.str("version"), "scope" to json("host" to "shop.test"),
+                "values" to json("showOK" to false))
+            assertEquals("pending", pc.post(port, "plugin_configure", edit).str("state"))
+            val receipt = pc.await(port, "operations_get", json("operationId" to id)) {
+                it.str("state") !in listOf("pending", "executing")
+            }
+            assertEquals("succeeded", receipt.str("state"))
+            ui.waitUntil(8000) { !app.plugins.busy && !app.plugins.items.single().enabled }
+            val saved = app.plugins.items.single()
+            assertEquals("shop.test", saved.scope.str("host"))
+            assertFalse(saved.values.getBoolean("showOK"))
+            assertEquals("code", saved.values.str("field"))
+            assertEquals(receipt.str("revision"), pc.post(port, "plugins_list", query).str("version"))
+            edit.put("operationId", java.util.UUID.randomUUID().toString())
+            assertEquals("revision_conflict", pc.post(port, "plugin_configure", edit, 409).str("error"))
+        } finally {
+            pc.revoke()
+            Bridge.invoke("remoteStop")
+            runBlocking(Dispatchers.Main) { app.remote.refresh() }
+        }
+    }
+
     private fun sample(responseHeaders: String = ""): Json {
         val post = """{"query":"query Basket { items }","variables":{"section":"store"}}"""
         val body = """{"code":420,"message":"sold out","errors":[{"message":"test error"}]}"""
@@ -513,7 +549,7 @@ class PluginTest {
             val index = app.plugins.tagIndex.results
             val stats = TagStats(app.viewedRows, index)
             assertEquals(stats, app.tagStats(app.viewedRows, index))
-            for (source in CoreReader.Source.entries) {
+            for (source in CoreReader.Source.archived) {
                 val reader = app.recordings.core
                 val version = reader.records(session, source).version
                 val q = CoreReader.ExtensionRequest(session, source, version)

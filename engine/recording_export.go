@@ -18,29 +18,25 @@ func (s exportSource) walk(bodies bool, visit func(*Exchange) error) error {
 	}
 	for _, pos := range s.offsets {
 		var x Exchange
-		if pos < 0 {
+		// Local selections own their in-memory rows. A paired client's
+		// negative offsets refer to its pinned recording view instead.
+		if pos < 0 && s.sessionWriter != nil {
 			x = s.rows[-1-pos]
 		} else {
 			var err error
-			x, err = s.history.exchange(s.history.f, pos)
+			x, err = s.history.exchangeAt(pos)
 			if err != nil {
 				return err
 			}
 		}
-		for side, m := range map[string]*Message{"req": x.Request, "res": x.Response} {
+		// Overlay messages are shared with the active capture.
+		for side, ptr := range map[string]**Message{"req": &x.Request, "res": &x.Response} {
+			m := *ptr
 			if m == nil || m.Size <= bodyLimit || len(m.Body) != bodyLimit {
 				continue
 			}
-			if pos < 0 {
-				// A hot row shares immutable messages with the capture.
-				copy := *m
-				m = &copy
-				if side == "req" {
-					x.Request = m
-				} else {
-					x.Response = m
-				}
-			}
+			*ptr = new(*m)
+			m = *ptr
 			var body bytes.Buffer
 			// Without bodies only inspect the suffix length.
 			var dest io.Writer = io.Discard

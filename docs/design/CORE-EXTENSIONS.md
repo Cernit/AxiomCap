@@ -2,7 +2,7 @@
 
 [重构方案](CORE-REFACTOR.md) · [统一查询](CORE-QUERY.md) · [手机配对和撤销](CORE-REMOTE.md) · [OpenAPI 3.1](remote-v1.yaml)
 
-2026-12-23，基于 `3a72e39`。手机上的 Go 核心负责长连接消息分页、已有被动检查结果的汇总和按需运行标签插件。应用进程存活时，三项操作都能在工作区关闭后运行。网页和 MCP 共用[读取实现](../../engine/read_extensions.go)，可以分别分析当前工作集或已关闭的存档。
+2026-12-23，基于 `3a72e39`。手机上的 Go 核心负责长连接消息分页、字段索引、已有被动检查结果的汇总和按需运行标签插件。应用进程存活时，这些操作都能在工作区关闭后运行。网页和 MCP 共用[读取实现](../../engine/read_extensions.go)，可以分别分析当前工作集、[抓包中快照](CORE-MCP.md)或已关闭的存档。
 
 ## 用商城样例核对标签
 
@@ -26,11 +26,12 @@
 
 ## 操作与字段
 
-HTTP 使用 `POST /v1/<操作名>`，MCP 使用同名工具。已配对的电脑可直接读取下列三项。`queryFields.messages` 描述消息筛选和统计，`detailFields.messages` 描述消息预览。
+HTTP 使用 `POST /v1/<操作名>`，MCP 使用同名工具。已配对的电脑可直接读取下列四项。`queryFields.messages` 描述消息筛选和统计，`detailFields.messages` 描述消息预览。
 
 | 操作 | detailFields | 结果与边界 |
 | --- | --- | --- |
 | `records_messages` | `messages` | 连接 ID、原始序号、时间、方向、类型、主题和预览。只搜索已保留的可读正文和主题。 |
+| `records_fields` | `url`、`bodies`、`messages` | 对所有命中的保留预览汇总字段名称、方向、来源、类型、记录数与出现次数，不返回值。最多保留 2048 个分组，超过时可用 `name` 精确指定字段名。示例的 `recordId` 和可选的 `messageIndex` 供 `records_explore` 定位。 |
 | `records_checks` | `checks` | 按插件 ID、版本、规则和目标汇总已有发现。仅返回规则说明、计数和示例引用，目标参与分组，远程结果省略主机名和 IP。重新检查仍由手机用户发起。 |
 | `records_tags` | `tags` | 运行已启用且范围匹配的标签回调，返回标签、来源和示例引用。插件自身的字段权限仍生效，标签文字可能包含敏感内容。 |
 
@@ -38,12 +39,12 @@ HTTP 使用 `POST /v1/<操作名>`，MCP 使用同名工具。已配对的电脑
 
 ### 查询和翻页
 
-三个操作都要求 `sessionId`、`source` 和 `version`，可传与 `records_list` 相同的 `filter`。先按过滤条件筛选完整记录集合，再处理消息、发现或标签。外层 `matched` 始终是记录数。
+四个操作都要求 `sessionId`、`source` 和 `version`，可传与 `records_list` 相同的 `filter`。先按过滤条件筛选完整记录集合，再处理消息、字段、发现或标签。外层 `matched` 始终是记录数。
 
-- 首次请求省略 `cursor`。收到 `nextCursor` 时原样保留其余参数，用该值作为下一次的 `cursor`。若尚无 `messages`、`checks` 或 `tags` 报告，只展示扫描进度。报告出现后继续翻页只追加明细，汇总数字每页重复，不能相加。
+- 首次请求省略 `cursor`。收到 `nextCursor` 时原样保留其余参数，用该值作为下一次的 `cursor`。若尚无 `messages`、`fields`、`checks` 或 `tags` 报告，只展示扫描进度。报告出现后继续翻页只追加明细，汇总数字每页重复，不能相加。
 - 每页至多 80 项，网页取 20 项。明细序列化预算为 96 KiB。每次扫描至多处理 1024 条记录、读取 8 MiB 存档数据，约 600 ms 后在记录间让出执行机会。取消息页时可另读最多 8 MiB 以生成预览。
-- 游标一次有效，保留 2 分钟，核心最多保留 3 份扩展进度。游标绑定电脑、操作、来源、版本和查询参数，标签游标还绑定插件配置版本。遇到 `cursor_expired` 或 `revision_conflict` 重新获取列表并从首页开始。撤销授权会清理该客户端的进度。
-- `scanComplete` 表示能否完整遍历该来源，`incomplete` 还反映淘汰、漏记、内容缺失或分析未完成等限制。即使扫描结束，也要核对两者和报告中的 `truncated`。每组至多返回按列表排序的 10 个示例 ID（跨来源对照时显式指定 `filter.order`），`count` 统计整组。
+- 游标一次有效，保留 2 分钟，核心最多保留 3 份扩展进度。游标绑定电脑、操作、来源、版本和查询参数，标签游标还绑定插件配置版本，字段游标绑定 Protobuf 类型库版本。遇到 `cursor_expired` 或 `revision_conflict` 重新获取列表并从首页开始。撤销授权会清理该客户端的进度。
+- `scanComplete` 表示能否完整遍历该来源，`incomplete` 还反映淘汰、漏记、内容缺失或分析未完成等限制。即使扫描结束，也要核对两者和报告中的 `truncated`。检查和标签各组至多返回按列表排序的 10 个示例 ID（跨来源对照时显式指定 `filter.order`），`count` 统计整组。
 
 ### 如何解释结果
 
@@ -65,7 +66,7 @@ HTTP 使用 `POST /v1/<操作名>`，MCP 使用同名工具。已配对的电脑
 
 ```sh
 (cd engine && go vet ./... && go test -race -count=1 ./...)
-(cd tools/axiom-mcp && go vet ./... && go test -race -count=1 ./...)
+(cd tools/axiomcap-mcp && go vet ./... && go test -race -count=1 ./...)
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 ```
 

@@ -1,9 +1,13 @@
 package dev.axiomcap
 
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -38,9 +42,43 @@ class AnalysisDeviceTest {
 
     private fun asset(name: String) = instrument.context.assets.open(name).use { it.readBytes().pluginData() }
 
+    private var activity: ActivityScenario<MainActivity>? = null
+    private var fixture: ServerSocket? = null
+    private var original: Setup? = null
+
+    // No VPN, managed observer, LAN listener or physical device traffic.
+    // Only the isolated APK can publish the golden loopback exchange.
+    private suspend fun prepareLive(): Json {
+        activity = ActivityScenario.launch(MainActivity::class.java)
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        fixture = server
+        ObserverFixture.publish(server, CountDownLatch(1))
+        return withContext(Dispatchers.Main) {
+            original = app.setup
+            app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
+            check(app.setup.backend == "ecapture" && !app.setup.autoObserver && app.setup.observerPort == server.localPort)
+            app.capture.start("debug")
+            withTimeout(10000) {
+                while (!app.debug || app.busy || app.viewedRows.none { it.optInt("Code") == 200 }) delay(25)
+            }
+            sessions += app.session
+            json("sessionId" to app.session, "port" to startTestRemote(app))
+        }
+    }
+
+    private suspend fun closeLive() {
+        withContext(Dispatchers.Main) {
+            if (app.debug) app.stopCapture()
+            withTimeout(8000) { while (app.busy || app.running) delay(25) }
+            original?.let { app.configure(it) }
+        }
+        fixture?.close()
+        activity?.close()
+    }
+
     private suspend fun prepare(): Json {
-        val preview = app.readSessionFile(SessionFormat.HAR, null)
-        val shop = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
+        if (desktop == "live") return prepareLive()
+        val shop = app.importShopFixture()
         sessions += shop
         if (desktop != null) {
             check(desktop == "adb" || desktop == "lan")
@@ -207,7 +245,8 @@ class AnalysisDeviceTest {
             }
         } finally {
             if (computer != null) revoke()
-            if (desktop != null) withContext(Dispatchers.Main) { app.remote.stop() }
+            if (desktop == "live") closeLive()
+            else if (desktop != null) withContext(Dispatchers.Main) { app.remote.stop() }
             Bridge.invoke("remoteStop")
             installed.forEach { it.call("remove") }
             sessions.forEach { deleteFixture(app.recordings.root, it) }

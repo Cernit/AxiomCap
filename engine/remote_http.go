@@ -114,15 +114,7 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// an unread socket can reset a valid 401/403 response.
 	limit := int64(maxReadInput)
 	if peer != nil {
-		limit = int64(toolInputLimit(strings.TrimPrefix(r.URL.Path, "/v1/")))
-		switch r.URL.Path {
-		case "/v1/config_preview":
-			limit = maxConfigInput
-		case "/v1/records_annotate", "/v1/session_export":
-			limit = maxMutationInput
-		case "/v1/files_stage":
-			limit = maxChunkInput
-		}
+		limit = int64(remote.InputLimit(strings.TrimPrefix(r.URL.Path, "/v1/")))
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
@@ -277,6 +269,8 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 			return nil, errReadInvalid
 		}
 		return p.download(q)
+	case "/v1/plugin_configure":
+		return callRequest(ctx, raw, remote.InputLimit("plugin_configure"), p.requestPlugin)
 	case "/v1/schema_list":
 		if !decodeRead(raw, &struct{}{}) {
 			return nil, errReadInvalid

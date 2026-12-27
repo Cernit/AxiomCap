@@ -22,26 +22,30 @@ func (e *Engine) workingArchive(session string) archiveData {
 // A render uses one memory snapshot or one open recording. Disk exports
 // pin selected offsets, never all of the saved messages or body suffixes.
 type exportSource struct {
-	rows    []Exchange
-	history *closedRecording
-	live    *recorder
-	offsets []int64
-	marks   []moment
+	rows          []Exchange
+	history       *recordingView
+	sessionWriter *recorder // Android selection only. Remote snapshots live in history.live.
+	offsets       []int64
+	marks         []moment
 }
 
 // Remote requests name a source and version. For the local picker prefer
 // saved bodies only if every requested row is available in that recording.
 func (c readClient) openExport(ctx context.Context, q *exportRequest) (exportSource, error) {
-	if q.Source == closedHistory || c.local && recordID.MatchString(q.Session) {
-		r, err := c.openRecording(ctx, q.Session)
+	if q.Source == closedHistory || q.Source == liveHistory || c.local && recordID.MatchString(q.Session) {
+		source := q.Source
+		if c.local {
+			source = closedHistory
+		}
+		r, err := c.openHistoryView(ctx, q.Session, source, q.Version, "")
 		if err == nil {
 			var s exportSource
 			s, err = r.exportSelection(*q)
 			if err == nil {
-				q.Source, q.Version = closedHistory, r.version
+				q.Source, q.Version = source, r.version
 				return s, nil
 			}
-			r.f.Close()
+			r.close()
 			if !c.local && err != errReadRevision {
 				return exportSource{}, errReadScope
 			}
@@ -88,7 +92,7 @@ func (c readClient) openExport(ctx context.Context, q *exportRequest) (exportSou
 	return exportSource{rows: rows}, nil
 }
 
-func (r *closedRecording) exportSelection(q exportRequest) (exportSource, error) {
+func (r *recordingView) exportSelection(q exportRequest) (exportSource, error) {
 	if q.Version != "" && r.version != q.Version {
 		return exportSource{}, errReadRevision
 	}

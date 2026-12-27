@@ -107,6 +107,8 @@ func (e *endpoint) request(ctx context.Context, method, path string, data []byte
 }
 
 type phone struct {
+	// Pin multi-request MCP reads to the selection at the start of the call.
+	pin     func() (*phone, error)
 	request func(context.Context, string, string, []byte) (*http.Response, error)
 }
 
@@ -201,7 +203,7 @@ func operationName(name string) bool {
 // Read the active selection on each call, including in a running stdio
 // server. A web process remains scoped to the device that supplied its UI.
 func (d *desktop) phone(bound string) *phone {
-	return &phone{request: func(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	p := &phone{request: func(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
 		dev, err := d.selected(bound)
 		if err != nil {
 			return nil, err
@@ -231,6 +233,16 @@ func (d *desktop) phone(bound string) *phone {
 		}
 		return e.request(ctx, method, path, body)
 	}}
+	if bound == "" {
+		p.pin = func() (*phone, error) {
+			dev, err := d.selected("")
+			if err != nil {
+				return nil, err
+			}
+			return d.phone(dev.ID), nil
+		}
+	}
+	return p
 }
 
 // DNS-SD is only an address hint. A candidate must prove possession of the

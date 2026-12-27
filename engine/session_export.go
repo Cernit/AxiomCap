@@ -4,7 +4,7 @@ import "context"
 
 // The recording frame limit plus the hot and not-yet-committed windows.
 // This only applies to the local list, not the paired API or importers.
-const maxSessionSelection = maxFrames + rowLimit + 2048
+const maxSessionSelection = maxFrames + rowLimit + recordQueueRows
 
 // Pin a selection by ID and revision. A committed frame never moves.
 // Negative positions reference immutable copies of the hot summaries and
@@ -48,7 +48,7 @@ func (c readClient) openSessionExport(ctx context.Context, q *exportRequest) (ex
 		s.close()
 		return exportSource{}, errReadClosing
 	}
-	source := exportSource{history: &closedRecording{recordStore: s.recordStore, f: s.f}, live: s.live}
+	source := exportSource{history: &recordingView{recordStore: s.recordStore, f: s.f}, sessionWriter: s.live}
 	version, err := s.exportPositions(q.IDs, &source)
 	if err != nil {
 		s.close()

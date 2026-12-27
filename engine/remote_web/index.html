@@ -144,13 +144,13 @@
         <li>
           <h2>在电脑终端配对</h2>
           <p id="pairStep">将「手机IP」替换为手机上显示的地址。核对两端的六位码，一致时在手机上点「确认配对」。</p>
-          <div class="command"><code id="connectCommand">axiom-mcp connect 手机IP</code>
+          <div class="command"><code id="connectCommand">axiomcap-mcp connect 手机IP</code>
             <button class="icon" data-copy data-icon="copy" title="复制配对命令"></button></div>
         </li>
         <li>
           <h2>打开工作区</h2>
           <p id="hint">已配对的电脑只需运行以下命令，保持终端开启。</p>
-          <div class="command"><code>axiom-mcp web</code>
+          <div class="command"><code>axiomcap-mcp web</code>
             <button class="icon" data-copy data-icon="copy" title="复制启动命令"></button></div>
         </li>
       </ol>
@@ -168,7 +168,7 @@
         <div class="session-controls">
           <label data-icon="layers"><select id="session" aria-label="会话"></select></label>
           <label><select id="source" aria-label="数据来源">
-            <option value="workingSet">实时工作集</option><option value="closedHistory">已关闭存档</option>
+            <option value="workingSet">实时工作集</option><option value="liveHistory">抓包中快照</option><option value="closedHistory">已关闭存档</option>
           </select></label>
           <button id="refresh" class="icon" data-icon="refresh" title="刷新会话"></button>
         </div>
@@ -593,7 +593,7 @@
           <input id="historySearch" type="search" placeholder="搜索会话 ID 或日期" aria-label="搜索会话" autocomplete="off">
         </label>
         <select id="historyType" aria-label="会话范围">
-          <option value="">全部会话</option><option value="workingSet">有工作集</option><option value="closedHistory">有存档</option>
+          <option value="">全部会话</option><option value="workingSet">有工作集</option><option value="liveHistory">正在抓包</option><option value="closedHistory">有存档</option>
         </select>
       </div>
       <div id="historyList" class="dialog-content"></div>
@@ -626,7 +626,7 @@
         <details id="importPanel" hidden>
           <summary>导入会话</summary>
           <div class="checks">
-            <label>HAR 或 AxiomCap JSON<input id="sessionFile" type="file" accept=".har,.json,.axcap"></label>
+            <label>HAR、AxiomCap JSON 或离线 HTTP 报文<input id="sessionFile" type="file" accept=".har,.json,.axcap,.http,.https"></label>
             <button id="requestImport" data-write>上传并导入</button>
           </div>
           <p class="note">导入完成后可直接查看新会话。工作集空间不足时会淘汰较早的记录。</p>
@@ -686,7 +686,7 @@
     </div>
     <div class="dialog-content" tabindex="0">
       <h3>连接手机</h3>
-      <p>电脑运行 <code>axiom-mcp web</code> 后，保持终端开启，使用它显示的完整本机链接。手机换网后，运行 <code>axiom-mcp connect 新IP</code> 再次连接。</p>
+      <p>电脑运行 <code>axiomcap-mcp web</code> 后，保持终端开启，使用它显示的完整本机链接。手机换网后，运行 <code>axiomcap-mcp connect 新IP</code> 再次连接。</p>
       <p>只配对可信电脑。已配对的电脑可查看全部会话、修改配置和控制抓包。在手机「工具 → 远程连接」中可随时解除配对。</p>
       <h3>浏览记录</h3>
       <p>实时工作集包含手机当前保留的记录。查看结束的会话时，可以切换到已关闭存档。两种来源的数量可能不同。</p>

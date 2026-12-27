@@ -162,8 +162,8 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 	if err != nil {
 		return empty, "", err
 	}
-	if source.history != nil && source.history.f != nil {
-		defer source.history.f.Close()
+	if source.history != nil {
+		defer source.history.close()
 	}
 	limit := sessionFileLimit
 	if q.Format == "har" {
@@ -190,13 +190,15 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 			err = errors.New("JSON 超过 32 MiB，请关闭正文或分批导出")
 		}
 	}
-	if source.live != nil {
-		if err := c.checkSessionExport(ctx, q, source.live); err != nil {
+	if source.sessionWriter != nil {
+		if err := c.checkSessionExport(ctx, q, source.sessionWriter); err != nil {
 			return empty, "", err
 		}
 	} else if source.history != nil {
-		if changed := c.checkClosed(q.Session); changed != nil {
-			return empty, "", changed
+		if source.history.live == nil {
+			if changed := c.checkClosed(q.Session); changed != nil {
+				return empty, "", changed
+			}
 		}
 		if changed := source.history.check(ctx); changed != nil {
 			return empty, "", changed

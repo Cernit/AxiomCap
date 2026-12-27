@@ -140,9 +140,10 @@ func (e *Engine) transport(dest string, major int, secure bool) *http.Transport 
 // For known short messages read before forwarding. Unknown-length and large
 // messages are forwarded incrementally, retaining a bounded preview only.
 type preview struct {
-	tail *bodyTail
-	data []byte
-	n    int64
+	stream *recordingStream
+	tail   *bodyTail
+	data   []byte
+	n      int64
 }
 
 func (p *preview) Write(b []byte) (int, error) {
@@ -150,6 +151,7 @@ func (p *preview) Write(b []byte) (int, error) {
 	n := min(len(b), bodyLimit-len(p.data))
 	p.data = append(p.data, b[:n]...)
 	p.tail.add(b[n:])
+	p.publish()
 	return len(b), nil
 }
 func (p *preview) finish(m *Message, failed bool) *Message {
@@ -419,6 +421,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 				requestPreview = &upload{reader: body, in: in, out: up}
 				if capture {
 					requestPreview.captured.tail = e.bodyTail(s, x.ID, "req")
+					defer e.trackStream(s, x.ID, "req", &requestPreview.captured)()
 				}
 				up.Body = io.NopCloser(requestPreview)
 				if reqRule != nil {
@@ -575,6 +578,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 				src = bytes.NewReader(out.Body)
 			} else if capture {
 				responsePreview = &preview{tail: e.bodyTail(s, x.ID, "res")}
+				defer e.trackStream(s, x.ID, "res", responsePreview)()
 				src = io.TeeReader(src, responsePreview)
 				if respRule != nil {
 					x.Note = "流式或超过 64 KiB，跳过响应断点"

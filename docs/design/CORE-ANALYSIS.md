@@ -98,7 +98,7 @@
 ```sh
 (cd engine && go vet ./... && go test -race -count=1 ./... && go test -cover ./internal/query)
 (cd engine && GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkAnalysisHistoryMaxFrames$' -benchmem -benchtime=1x .)
-(cd tools/axiom-mcp && go vet ./... && go test -race -count=1 ./...)
+(cd tools/axiomcap-mcp && go vet ./... && go test -race -count=1 ./...)
 node --check engine/remote_web/app.js
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:testDebugUnitTest :app:lintDebug -x :app:buildZygisk
 

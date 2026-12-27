@@ -79,7 +79,7 @@ type listSource struct {
 	*listBook
 	recordStore
 	f                    *os.File
-	closed               *closedRecording
+	closed               *recordingView
 	live                 *recorder
 	memory               map[string]*Exchange
 	session              string

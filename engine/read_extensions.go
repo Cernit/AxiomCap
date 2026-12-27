@@ -61,6 +61,7 @@ type extensionPage struct {
 	SessionID  string        `json:"sessionId"`
 	Messages   *streamReport `json:"messages,omitempty"`
 	Checks     *checkReport  `json:"checks,omitempty"`
+	Fields     *fieldReport  `json:"fields,omitempty"`
 	Tags       *tagReport    `json:"tags,omitempty"`
 }
 
@@ -75,6 +76,7 @@ type extensionScan struct {
 	feed                 *messageFeed
 	checks               *checkReport
 	tags                 *tagReport
+	fields               *fieldReport
 }
 
 func (s *readState) takeExtension(token, key string) (*extensionScan, error) {
@@ -114,13 +116,15 @@ func (s *readState) saveExtension(scan *extensionScan) string {
 }
 
 type extensionPlan struct {
-	kind     string
-	feed     *messageFeed
-	oldest   bool
-	plugins  tagPlan
-	tags     *query.Plan
-	text     *regexp.Regexp
-	negative bool
+	schema                   *protoSchema
+	schemaVersion, fieldName string
+	kind                     string
+	feed                     *messageFeed
+	oldest                   bool
+	plugins                  tagPlan
+	tags                     *query.Plan
+	text                     *regexp.Regexp
+	negative                 bool
 }
 
 func (c readClient) readMessages(ctx context.Context, q streamQuery) (extensionPage, error) {
@@ -177,7 +181,7 @@ func (c readClient) extensions(ctx context.Context, q extensionQuery, options st
 	if err != nil {
 		return extensionPage{}, err
 	}
-	if q.Source != workingSet && q.Source != closedHistory {
+	if q.Source != workingSet && q.Source != closedHistory && q.Source != liveHistory {
 		return extensionPage{}, errReadScope
 	}
 	s := &c.e.reads
@@ -186,7 +190,7 @@ func (c readClient) extensions(ctx context.Context, q extensionQuery, options st
 	}
 	defer s.release()
 	var view workingView
-	var history *closedRecording
+	var history *recordingView
 	var coverage recordCoverage
 	if q.Source == workingSet {
 		view = c.workingRows(q.SessionID, true)
@@ -194,11 +198,11 @@ func (c readClient) extensions(ctx context.Context, q extensionQuery, options st
 		coverage = recordCoverage{pageInfo: pageInfo{Version: view.version, Total: len(view.rows)}, Source: workingSet,
 			Evicted: view.evicted, Incomplete: view.evicted != nil && *view.evicted > 0}
 	} else {
-		history, err = c.openRecording(ctx, q.SessionID)
+		history, err = c.openHistoryView(ctx, q.SessionID, q.Source, q.Version, "")
 		if err != nil {
 			return extensionPage{}, err
 		}
-		defer history.f.Close()
+		defer history.close()
 		coverage = history.coverage()
 	}
 	if q.Version != coverage.Version {
@@ -219,6 +223,8 @@ func (c readClient) extensions(ctx context.Context, q extensionQuery, options st
 		switch p.kind {
 		case "messages":
 			scan.feed = p.feed
+		case "fields":
+			scan.fields = &fieldReport{SchemaVersion: p.schemaVersion, seen: make(map[fieldKey]int)}
 		case "checks":
 			scan.checks = &checkReport{}
 		case "tags":
@@ -249,6 +255,9 @@ func (c readClient) extensions(ctx context.Context, q extensionQuery, options st
 			return extensionPage{}, err
 		}
 	}
+	if p.kind == "fields" && c.e.schemas.active.Load() != p.schema {
+		return extensionPage{}, errReadRevision
+	}
 	if p.kind == "tags" && c.e.plugins.currentTags() != p.plugins.version {
 		return extensionPage{}, errReadRevision
 	}
@@ -265,9 +274,9 @@ func (c readClient) extensions(ctx context.Context, q extensionQuery, options st
 	return page, nil
 }
 
-// All three projections walk the same authorized population in first
+// The projections walk the same authorized population in first
 // observation order. Apply the record predicate before invoking a plugin.
-func (scan *extensionScan) collect(ctx context.Context, c readClient, p extensionPlan, filter recordPlan, q extensionQuery, rows []Exchange, r *closedRecording) error {
+func (scan *extensionScan) collect(ctx context.Context, c readClient, p extensionPlan, filter recordPlan, q extensionQuery, rows []Exchange, r *recordingView) error {
 	v := &scan.coverage
 	left := historyReadBytes
 	until := time.Now().Add(600 * time.Millisecond)
@@ -284,14 +293,17 @@ func (scan *extensionScan) collect(ctx context.Context, c readClient, p extensio
 		if r == nil {
 			x = rows[pos]
 		} else {
-			h, err := readFrame(r.f, r.index.order[pos])
+			h, err := r.frame(r.index.order[pos])
 			if err == nil {
 				if h.payload > left {
 					break
 				}
 				left -= h.payload
 			}
-			if err != nil || r.readPart(r.f, h, false, &x) != nil || x.Session != q.SessionID || x.ID != string(h.header[:24]) {
+			if err == nil {
+				x, err = r.row(h)
+			}
+			if err != nil || x.Session != q.SessionID {
 				v.Scanned++
 				v.Unreadable++
 				v.Incomplete = true
@@ -323,6 +335,8 @@ func (scan *extensionScan) collect(ctx context.Context, c readClient, p extensio
 		switch p.kind {
 		case "messages":
 			scan.feed.add(pos, &x, false)
+		case "fields":
+			scan.fields.add(&x, p)
 		case "checks":
 			scan.checks.add(ref, x.Host, x.IP, x.Scan, x.Partial, x.Findings, true)
 		case "tags":
@@ -350,6 +364,10 @@ func (scan *extensionScan) collect(ctx context.Context, c readClient, p extensio
 		case "messages":
 			scan.feed.finish(p.oldest)
 			v.Incomplete = v.Incomplete || scan.feed.partial || scan.feed.truncated
+		case "fields":
+			g := scan.fields
+			g.finish()
+			v.Incomplete = v.Incomplete || g.Truncated || g.Partial > 0 || g.Missing > 0
 		case "checks":
 			s := scan.checks
 			s.finish()
@@ -379,7 +397,13 @@ func groupPage[T any](items []T, offset *int, limit int) []T {
 	return out
 }
 
-func (scan *extensionScan) page(ctx context.Context, out *extensionPage, limit int, rows []Exchange, r *closedRecording) (bool, error) {
+func (scan *extensionScan) page(ctx context.Context, out *extensionPage, limit int, rows []Exchange, r *recordingView) (bool, error) {
+	if scan.fields != nil {
+		report := *scan.fields
+		report.Items = groupPage(report.Items, &scan.offset, limit)
+		out.Fields = &report
+		return scan.offset < report.Groups, nil
+	}
 	if scan.checks != nil {
 		report := *scan.checks
 		report.Items = groupPage(report.Items, &scan.offset, limit)
@@ -407,11 +431,14 @@ func (scan *extensionScan) page(ctx context.Context, out *extensionPage, limit i
 			x = rows[pos.row]
 		} else if last != pos.row {
 			x = Exchange{}
-			h, err := readFrame(r.f, r.index.order[pos.row])
+			h, err := r.frame(r.index.order[pos.row])
 			if err == nil && h.payload > left {
 				break
 			}
-			if err != nil || r.readPart(r.f, h, false, &x) != nil || x.Session != out.SessionID || x.ID != string(h.header[:24]) {
+			if err == nil {
+				x, err = r.row(h)
+			}
+			if err != nil || x.Session != out.SessionID {
 				return false, errReadDamaged
 			}
 			last = pos.row

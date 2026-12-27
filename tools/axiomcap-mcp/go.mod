@@ -1,4 +1,4 @@
-module dev.axiomcap/axiom-mcp
+module dev.axiomcap/axiomcap-mcp
 
 go 1.26.3
 

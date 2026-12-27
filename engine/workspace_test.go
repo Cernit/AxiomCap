@@ -45,7 +45,11 @@ func TestConfigBoundaries(t *testing.T) {
 	if !strings.Contains(raw, "dev.original") || strings.Contains(raw, "guard.secret") || strings.Contains(raw, "effectiveRevision") {
 		t.Fatal(raw)
 	}
-	d.post(ai, "config_get", `{"domain":"guard"}`, 400, nil)
+	raw = d.post(ai, "config_get", `{"domain":"guard"}`, 200, nil)
+	if !strings.Contains(raw, "guard.secret") || strings.Contains(raw, "dev.original") {
+		t.Fatal(raw)
+	}
+	d.post(ai, "config_get", `{"domain":"unknown"}`, 400, nil)
 }
 
 func TestConfigApprovalAndEffectiveVersion(t *testing.T) {
@@ -220,6 +224,20 @@ func TestConfigLargeStoreStaysEditableLocally(t *testing.T) {
 	groups := make([]workspace.Group, 1000)
 	for i := range groups {
 		groups[i] = workspace.Group{Name: strconv.Itoa(i), Packages: []string{"dev." + strings.Repeat("a", 100)}}
+	}
+	save(groups)
+	var large configView
+	d.post(p, "config_get", "{}", 200, &large)
+	if !reflect.DeepEqual(*large.Config.Groups, groups) {
+		t.Fatal("truncated large capture settings")
+	}
+	groups = make([]workspace.Group, 3000)
+	for i := range groups {
+		g := workspace.Group{Name: strconv.Itoa(i)}
+		for j := range 4 {
+			g.Packages = append(g.Packages, "dev."+strings.Repeat("a", 100)+strconv.Itoa(j))
+		}
+		groups[i] = g
 	}
 	save(groups)
 	if raw := d.post(p, "config_get", "{}", 400, nil); !strings.Contains(raw, "unsupported_scope") {

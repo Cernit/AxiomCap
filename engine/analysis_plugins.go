@@ -192,7 +192,7 @@ func (c readClient) pluginSession(ctx context.Context, q pluginSessionQuery) (pl
 		for _, x := range view.exchanges {
 			add(x)
 		}
-	case closedHistory:
+	case closedHistory, liveHistory:
 		partial, err := c.pluginHistory(ctx, q, add)
 		if err != nil {
 			return pluginReport{}, err
@@ -210,11 +210,11 @@ func (c readClient) pluginSession(ctx context.Context, q pluginSessionQuery) (pl
 // A JS analyzer receives the whole scoped summary list in observation order.
 // Do not silently feed it a page, import the archive, or splice partial runs.
 func (c readClient) pluginHistory(ctx context.Context, q pluginSessionQuery, add func(Exchange)) (bool, error) {
-	r, err := c.openRecording(ctx, q.Session)
+	r, err := c.openHistoryView(ctx, q.Session, q.Source, q.Version, "")
 	if err != nil {
 		return false, err
 	}
-	defer r.f.Close()
+	defer r.close()
 	if r.version != q.Version {
 		return false, errReadRevision
 	}
@@ -226,13 +226,17 @@ func (c readClient) pluginHistory(ctx context.Context, q pluginSessionQuery, add
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		h, err := readFrame(r.f, pos)
+		h, err := r.frame(pos)
 		if err != nil {
 			return false, errReadDamaged
 		}
 		left -= h.payload
 		if left < 0 {
 			return false, errReadScope
+		}
+		if h.offset < 0 {
+			add(r.live.rows[-1-h.offset])
+			continue
 		}
 		raw, err := readFramePart(r.f, h, false)
 		var x Exchange

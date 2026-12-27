@@ -78,6 +78,9 @@ func (e *Engine) captureLocked() captureStatus {
 		Running:     e.current != nil && e.current.Err() == nil,
 		ResumeGuard: e.control.resumeGuard, RestoreFailed: e.control.restoreFailed,
 		ControlsTraffic: e.cfg.Mode != "off" && (e.cfg.Backend == "vpn" || e.cfg.Backend == "tproxy")}
+	if s.Mode != "off" && e.traffic != nil {
+		s.UpBytes, s.DownBytes, s.Skipped = e.traffic.up.Load(), e.traffic.down.Load(), e.skipped
+	}
 	if s.Mode == "debug" {
 		s.SessionID = e.session
 		s.Backend = e.cfg.Backend

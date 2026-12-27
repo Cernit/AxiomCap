@@ -155,7 +155,7 @@ internal fun ConnectionInstructions(state: RemoteState) {
     val adb = state.lan.isEmpty()
     val host = if (adb) "127.0.0.1" else state.lan.substringBefore('/')
     val address = "$host:${state.port}"
-    val connect = "axiom-mcp connect " + if (state.port == 9527) host else address
+    val connect = "axiomcap-mcp connect " + if (state.port == 9527) host else address
     Section(if (adb) "ADB 转发" else "局域网连接", "已开启")
     InfoRow("设备地址", address, true)
     if (adb) {
@@ -165,5 +165,5 @@ internal fun ConnectionInstructions(state: RemoteState) {
     }
     Section("电脑连接命令") { CopyTextButton("复制", connect) }
     Label(connect, Modifier.gutter(), 14, mono = true)
-    Note("配对后运行 axiom-mcp web 打开网页。AI 客户端只需配置一次 axiom-mcp serve。")
+    Note("配对后运行 axiomcap-mcp web 打开网页。AI 客户端只需配置一次 axiomcap-mcp serve。")
 }

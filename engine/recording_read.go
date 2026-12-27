@@ -275,6 +275,10 @@ func (s recordStore) page(f *os.File, cmd command, cache *recordIndexCache) (*re
 // Suffix chunks are stored separately so reading or saving a large body
 // never allocates the entire transfer on either side of JNI.
 func (s recordStore) readBody(id, side string, m *Message, offset int, limit int, w io.Writer) (int, error) {
+	return s.readBodyAt(id, side, m, offset, limit, w, -1)
+}
+
+func (s recordStore) readBodyAt(id, side string, m *Message, offset, limit int, w io.Writer, pinned int64) (int, error) {
 	if m == nil || offset < 0 || offset > maxStoredBody || limit < 0 || limit > maxStoredBody || len(m.Body) > bodyLimit {
 		return 0, errRecording
 	}
@@ -292,7 +296,7 @@ func (s recordStore) readBody(id, side string, m *Message, offset int, limit int
 	if err := chunk(m.Body); err != nil {
 		return 0, err
 	}
-	if len(m.Body) < bodyLimit || m.Size <= bodyLimit {
+	if len(m.Body) < bodyLimit || m.Size <= bodyLimit || pinned == 0 {
 		return total, nil
 	}
 	name := id + "." + side
@@ -300,7 +304,7 @@ func (s recordStore) readBody(id, side string, m *Message, offset int, limit int
 		return 0, errRecording
 	}
 	f, err := os.Open(filepath.Join(s.dir, name))
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) && pinned < 0 {
 		return total, nil
 	}
 	if err != nil {
@@ -317,6 +321,12 @@ func (s recordStore) readBody(id, side string, m *Message, offset int, limit int
 	overhead := int64(chunkHeader)
 	stride := int64(tailChunk) + overhead
 	sizeOnDisk := stat.Size()
+	if pinned > 0 {
+		if sizeOnDisk < pinned {
+			return total, errRecording
+		}
+		sizeOnDisk = pinned
+	}
 	blocks := (sizeOnDisk + stride - 1) / stride
 	if sizeOnDisk <= 0 || sizeOnDisk > stride*((maxStoredBody-bodyLimit)/tailChunk) || sizeOnDisk-(blocks-1)*stride <= overhead {
 		return total, errRecording

@@ -47,6 +47,20 @@ def check_inventory(spec):
     missing = (operations | contributions) - mentioned
     if missing or not contributions:
         raise ValueError("Missing tool or plugin kind in inventory", missing)
+    # Every Android preference document must have a public patch schema.
+    store = (kotlin / "WorkspaceSettings.kt").read_text().split("private val keys = mapOf(")[1].split("fun revision(")[0]
+    domains = {domain: set(re.findall(r'"(\w+)"', fields)) for domain, fields in
+               re.findall(r'"(\w+)" to listOf\(([^)]*)\)', store)}
+    names = set(spec["components"]["schemas"]["ConfigDomain"]["enum"])
+    if names != domains.keys():
+        raise ValueError("Android and v1 configuration domains differ", names.symmetric_difference(domains))
+    preview = spec["paths"]["/v1/config_preview"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    patches = {case["properties"]["domain"]["const"]: resolve(spec, case["properties"]["patch"])
+               for case in preview["oneOf"] if "domain" in case["properties"]}
+    for name, fields in domains.items():
+        if set(patches[name]["properties"]) != fields:
+            raise ValueError("Android and v1 configuration fields differ", name, fields)
+    print(f"Settings: {len(domains)} named domains and the default capture document")
     print(f"Inventory: {len(features)} Android entries, {len(contributions)} contribution kinds, {len(operations)} operations")
 
 
@@ -95,6 +109,7 @@ def comparable(examples):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", type=Path)
+    parser.add_argument("--live-snapshot", type=Path, help="Check the synthetic Android and Codex pairs produced by phase9")
     args = parser.parse_args()
     spec = yaml.safe_load((DESIGN / "remote-v1.yaml").read_text())
     validate(spec)
@@ -105,6 +120,14 @@ if __name__ == "__main__":
     check_inventory(spec)
     documented = check(spec, DESIGN / "remote-v1-tools.json", True)
     check(spec, DESIGN / "remote-v1-mutations.json", False)
+    if args.live_snapshot:
+        actual = check(spec, args.live_snapshot, False)
+        required = {"records_list", "records_get", "records_body", "records_explore", "session_get", "records_analyze",
+                    "records_tags", "records_messages", "records_checks", "records_fields", "guard_events", "plugins_list",
+                    "config_get", "config_preview", "config_apply"}
+        missing = required - {example["operation"] for example in actual}
+        if missing:
+            raise ValueError("Missing live examples", missing)
     if args.live:
         actual = comparable(check(spec, args.live, True))
         expected = comparable(documented)

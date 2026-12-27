@@ -8,15 +8,16 @@ import (
 	"time"
 
 	"dev.axiomcap/engine/internal/workspace"
+	"dev.axiomcap/remote"
 )
 
 var errConfirmation = errors.New("confirmation_expired")
 
 // Each document lives in exactly one preferences file. The empty domain is
 // the original next-capture contract.
-var configDomains = []string{"backend", "https", "rules", "analysis", "extensions", "sources"}
+var configDomains = remote.ConfigDomains()
 
-const maxConfigInput = 256 << 10
+const maxConfigInput = remote.ConfigInput
 
 type configSlot struct {
 	saved               configFields
@@ -59,6 +60,7 @@ type configApply struct {
 }
 
 type configChange struct {
+	Blocker string `json:"blocker,omitempty"`
 	configApply
 	Domain  string       `json:"domain,omitempty"`
 	Expires int64        `json:"expiresMs"`
@@ -105,6 +107,8 @@ func (e *Engine) writableLocked(domain, expected string) error {
 		return errNeedsDevice
 	case expected != s.revision:
 		return errReadRevision
+	case domain == "guard" && (e.cfg.Mode == "guard" || e.control.resumeGuard):
+		return errReadBusy
 	case e.workspace.writing != nil || e.control.active != nil:
 		return errReadBusy
 	}
@@ -131,8 +135,8 @@ func (e *Engine) prepareConfig(q configPreview, remote bool) (*workspaceWrite, e
 	if remote && reflect.DeepEqual(old, plan.Config) && !plan.Patch.refreshing() {
 		return nil, errReadInvalid
 	}
-	plan.tooLarge = !shareable(q.Domain, plan.Config)
-	if remote && (plan.tooLarge || !shareable(q.Domain, plan.Patch)) {
+	plan.tooLarge = !shareable(plan.Config)
+	if remote && (plan.tooLarge || !shareable(plan.Patch)) {
 		return nil, errReadScope
 	}
 	return plan, nil
@@ -178,7 +182,7 @@ func (p *remotePeer) configOperation(path string, raw []byte) (configView, error
 			return configView{}, errReadInvalid
 		}
 	case "/v1/config_preview":
-		if !decodeRequest(raw, &preview, maxConfigInput) || !recordID.MatchString(preview.Expected) || preview.Domain == "" && len(raw) > maxReadInput {
+		if !decodeRequest(raw, &preview, maxConfigInput) || !recordID.MatchString(preview.Expected) {
 			return configView{}, errReadInvalid
 		}
 		get.Domain = preview.Domain
@@ -243,6 +247,9 @@ func (p *remotePeer) configOperation(path string, raw []byte) (configView, error
 			Expires: time.Now().Add(2 * time.Minute).UnixMilli()}
 	case "/v1/config_apply":
 		if c.State == "preview" {
+			if err := e.writableLocked(domain, c.Expected); err != nil {
+				return configView{}, err
+			}
 			p.change.State = "pending"
 		}
 	}
@@ -250,19 +257,15 @@ func (p *remotePeer) configOperation(path string, raw []byte) (configView, error
 	if p.change != nil && p.change.Domain == domain {
 		out.Change = p.changeLocked()
 	}
-	if domain == "analysis" || domain == "sources" || e.control.active == nil && e.captureLocked().Running {
+	if immediateDomain(domain) || e.control.active == nil && e.captureLocked().Running {
 		out.Effective = s.effective
 	}
 	return out, nil
 }
 
-func shareable(domain string, s configFields) bool {
-	limit := maxConfigInput
-	if domain == "" {
-		limit = 96 << 10
-	}
+func shareable(s configFields) bool {
 	b, err := json.Marshal(s)
-	return err == nil && len(b) <= limit
+	return err == nil && len(b) <= maxConfigInput
 }
 
 func (e *Engine) workspaceCommand(cmd command) (any, error) {
@@ -281,6 +284,10 @@ func (e *Engine) workspaceCommand(cmd command) (any, error) {
 		if !recordID.MatchString(legacy.Revision) {
 			legacy.Revision = uid()
 		}
+		if legacy.Values == nil {
+			legacy.Values = map[string]string{}
+		}
+		legacy.Values["guardTarget"] = guard
 		state, cache := importDomains(legacy.Values, legacy.Revisions)
 		state.configSlot = newConfigSlot("", captureFields(settings), legacy.Revision)
 		views := map[string]configView{}
@@ -337,7 +344,7 @@ func (e *Engine) workspaceCommand(cmd command) (any, error) {
 		}
 		plan := c.plan
 		if err := e.reserveConfigLocked(plan, c.Expected); err != nil {
-			if err == errReadRevision {
+			if err == errReadRevision || plan.Domain == "guard" && (e.cfg.Mode == "guard" || e.control.resumeGuard) {
 				p.change.State = "conflict"
 			}
 			return nil, err
@@ -363,6 +370,9 @@ func (e *Engine) workspaceCommand(cmd command) (any, error) {
 			}
 		} else if plan.change != nil {
 			plan.change.State = "failed"
+			if cmd.Action == "needs_device_action" {
+				plan.change.Blocker = cmd.Action
+			}
 		}
 		return nil, nil
 	}

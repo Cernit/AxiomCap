@@ -5,8 +5,8 @@
 const $ = id => document.getElementById(id);
 const text = (id, value) => { $(id).textContent = value; };
 const messages = {
-  device_identity_mismatch: "手机身份变化或已切换设备，请重新运行 axiom-mcp web。",
-  unauthorized: "连接已失效。请检查配对，并使用 axiom-mcp web 提供的完整地址。",
+  device_identity_mismatch: "手机身份变化或已切换设备，请重新运行 axiomcap-mcp web。",
+  unauthorized: "连接已失效。请检查配对，并使用 axiomcap-mcp web 提供的完整地址。",
   forbidden: "当前请求不可用。",
   needs_device_action: "请检查采集权限、日常防护和等待中的断点。",
   background_restricted: "系统限制后台启动，请打开手机工作区。",
@@ -27,7 +27,7 @@ const messages = {
   mark_limit: "本次抓包已达 128 个时间标记上限。",
   busy: "手机正在处理其他请求，请稍后重试。",
   not_found: "会话或记录不可用，请刷新会话。",
-  history_active: "存档仍在写入，请切换到实时工作集。",
+  history_active: "存档仍在写入。请用抓包中快照读取已保存的记录，或用实时工作集跟踪新流量。",
   history_closing: "存档正在收尾，请稍后重试。",
   history_damaged: "存档无法读取。",
   cursor_expired: "分页已失效，请重新查询首页。",
@@ -136,7 +136,7 @@ function authorizationLost(e) {
 }
 
 function offline() {
-  disconnect("连接中断。请检查手机远程开关和网络，必要时运行 axiom-mcp connect 新地址。请勿重复提交变更。", true);
+  disconnect("连接中断。请检查手机远程开关和网络，必要时运行 axiomcap-mcp connect 新地址。请勿重复提交变更。", true);
 }
 
 // Cancel superseded reads. A late detail or cursor must never be attached
@@ -238,7 +238,7 @@ async function checkConnection(id) {
 }
 
 $("pair").onclick = () => {
-  if (!token) return error("请使用 axiom-mcp web 提供的完整本机链接。");
+  if (!token) return error("请使用 axiomcap-mcp web 提供的完整本机链接。");
   error();
   text("connection", "连接中");
   text("pair", "正在连接…");
@@ -421,6 +421,10 @@ async function query(signal, cursor, job) {
     const scanning = !page.items.length && page.nextCursor;
     text("next", scanning ? "继续扫描" : "下一页");
     const info = ["已匹配 " + page.matched, "扫描 " + page.scanned + " / " + page.total];
+    if (page.snapshotMs) info.push("快照 " + new Date(page.snapshotMs).toLocaleTimeString("zh-CN") +
+      " · 已保存 " + page.storedCount + " · 内存更新 " + page.overlayCount);
+    if (page.streamCount) info.push("流式正文 " + page.streamCount);
+    if (page.streamsLimited) info.push("流式正文快照达到上限");
     if (!page.scanComplete) info.push("扫描未完成");
     if (page.incomplete) info.push("覆盖不完整");
     for (const [key, label] of Object.entries({evicted:"淘汰", recordingMissed:"漏记更新", bodyMisses:"正文缺失", unreadable:"不可读", unknownFailures:"异常未知", partialRecords:"记录不完整"})) {

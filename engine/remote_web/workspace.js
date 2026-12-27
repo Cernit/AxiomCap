@@ -104,7 +104,7 @@ const desk = (() => {
         "用 USB 连接手机，在「工具 → 远程连接」中开启 ADB 转发。在电脑执行转发命令，端口以手机显示为准。");
       text("pairStep", button === lan ? pairing :
         "若端口有变，请使用 127.0.0.1:端口。核对两端的六位码，一致时在手机上点「确认配对」。");
-      text("connectCommand", button === lan ? "axiom-mcp connect 手机IP" : "axiom-mcp connect 127.0.0.1");
+      text("connectCommand", button === lan ? "axiomcap-mcp connect 手机IP" : "axiomcap-mcp connect 127.0.0.1");
       text("copyState", "");
     };
     let feedback;
@@ -134,7 +134,8 @@ const desk = (() => {
     list.replaceChildren();
     const states = {active: "采集中", closing: "存档收尾中", closed: "已存档", partial: "部分存档", none: "未存档"};
     for (const s of sessions) {
-      if (source === "closedHistory" && !canArchive(s) || source === "workingSet" && !s.workingSetCount) continue;
+      if (source === "closedHistory" && !canArchive(s) || source === "workingSet" && !s.workingSetCount ||
+          source === "liveHistory" && s.historyStatus !== "active") continue;
       const date = sessionDate(s.startedMs);
       if (needle && !(s.sessionId + " " + date).toLowerCase().includes(needle)) continue;
       const button = element("button"), title = element("strong", date);

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -8,6 +9,50 @@ import (
 
 	"dev.axiomcap/engine/internal/query"
 )
+
+// The Android selection and a paired snapshot can both have negative
+// offsets, but their in-memory rows need not refer to the same revision.
+func TestSessionListExportWithPinnedLiveHistory(t *testing.T) {
+	f := newListFixture(t)
+	early := f.insert(0)
+	for i := 1; i <= rowLimit; i++ {
+		f.insert(i)
+	}
+	pending := liveRow(f.Engine, rowLimit+1)
+	pending.State, pending.Code, pending.Response = "等待上游", 0, nil
+	f.put(pending)
+
+	paired := readClient{e: f.Engine, root: f.root, clientID: uid()}
+	page := mustRecords(t, paired, recordsQuery{SessionID: f.id, Source: liveHistory})
+	if page.Total != rowLimit+2 || page.Incomplete || *page.OverlayCount != 1 {
+		t.Fatal(page.recordCoverage)
+	}
+	selection := exportRequest{Session: f.id, Format: "json", IDs: []string{pending.ID, early.ID}}
+	remote := selection
+	remote.Source, remote.Version = liveHistory, page.Version
+	selection.sessionList = true
+	check := func(c readClient, q exportRequest, code int) {
+		t.Helper()
+		var data bytes.Buffer
+		report, _, err := c.renderExport(t.Context(), q, &data)
+		if err != nil || report.Count != 2 {
+			t.Fatal(report, err)
+		}
+		var result struct{ Rows []Exchange }
+		if err := json.Unmarshal(data.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Rows) != 2 || result.Rows[0].ID != pending.ID || result.Rows[0].Code != code || result.Rows[1].ID != early.ID {
+			t.Fatal("unexpected export order or revision", result.Rows)
+		}
+	}
+	local := f.localReader(f.root)
+	check(local, selection, 0)
+	pending.State, pending.Code, pending.Response = "已完成", 204, &Message{Code: 204}
+	f.put(pending)
+	check(local, selection, 204)
+	check(paired, remote, 0)
+}
 
 func TestSessionListExportPinsSelection(t *testing.T) {
 	f := newListFixture(t)
