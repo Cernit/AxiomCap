@@ -62,7 +62,7 @@ class CoreReadTest {
         assertEquals(1, android.failed)
         assertEquals(1, android.groups.single().records.size)
         val before = Bridge.invoke("snapshot").getLong("Rev")
-        for (source in CoreReader.Source.entries) {
+        for (source in CoreReader.Source.archived) {
             val version = reader.records(session, source).version
             val q = CoreReader.ExtensionRequest(session, source, version, limit = 2)
             val checks = reader.checks(q).report!!
@@ -135,7 +135,7 @@ class CoreReadTest {
         assertEquals(relatedRequests(failed, rows), related.sameRoute)
         assertEquals(254L, related.laterSameTarget.single().getLong("Duration"))
         val ordinal = rows.asReversed().mapIndexed { i, x -> x.str("ID") to i + 1 }.toMap()
-        for (source in CoreReader.Source.entries) {
+        for (source in CoreReader.Source.archived) {
             val page = reader.records(session, source, limit = 1)
             assertNotNull(page.nextCursor)
             val result = reader.analyze(session, source, ref = ref, version = page.version, limit = 3)
@@ -175,7 +175,7 @@ class CoreReadTest {
             assertEquals(case.getBoolean("indexErrors"), row.getString("ID") in errors)
         }
         runBlocking {
-            for (source in CoreReader.Source.entries) {
+            for (source in CoreReader.Source.archived) {
                 val page = reader.records(session, source)
                 assertEquals(rows.map { it.getString("ID") }, page.items.map { it.ref.recordId }.reversed())
                 page.items.asReversed().zip(rows).forEach { (item, row) ->
@@ -202,8 +202,8 @@ class CoreReadTest {
         val session = shop()
         val rows = refresh(session)
         val caps = reader.capabilities()
-        assertEquals(setOf("capabilities", "capture_status", "sessions_list", "records_list", "records_get",
-            "records_analyze", "records_inspect", "records_compare", "records_messages", "records_checks", "records_tags",
+        assertEquals(setOf("capabilities", "capture_status", "sessions_list", "session_get", "records_list", "records_get", "records_explore",
+            "records_analyze", "records_inspect", "guard_events", "plugins_list", "records_body", "records_compare", "records_messages", "records_checks", "records_fields", "records_tags",
             "records_annotate", "operations_get", "bytes_transform", "bytes_smart_decode", "protobuf_types",
             "records_protobuf", "rules_preview", "scripts_check", "scripts_test", "plugin_actions"),
             caps.operations - setOf("plugin_tool", "plugin_transform", "plugin_inspect", "plugin_session"))
@@ -218,7 +218,7 @@ class CoreReadTest {
         assertEquals("closed", descriptor.historyStatus)
         val expected = RecordFilter().select(rows, 3).single()
         val ref = CoreReader.Ref(caps.instanceId, session, expected.getString("ID"))
-        for (source in CoreReader.Source.entries) {
+        for (source in CoreReader.Source.archived) {
             val page = reader.records(session, source, CoreReader.Filter(upstreamCode = 503))
             assertEquals(rows.size, page.total)
             assertTrue(page.scanComplete)
@@ -248,7 +248,7 @@ class CoreReadTest {
                 if (it.isNull("b")) null else it.getString("b"))
         }
         val response = CoreReader.Direction.RESPONSE
-        for (source in CoreReader.Source.entries) {
+        for (source in CoreReader.Source.archived) {
             val list = reader.records(session, source, CoreReader.Filter(upstreamCode = 503))
             val left = list.items.single().ref
             val links = checkNotNull(reader.analyze(session, source, ref = left, version = list.version).report?.relations)
@@ -329,7 +329,7 @@ class CoreReadTest {
 
     @Test fun cursorCannotMixFiltersOrRevisions() = runBlocking {
         val session = shop()
-        for (source in CoreReader.Source.entries) {
+        for (source in CoreReader.Source.archived) {
             assertEquals("invalid_argument", runCatching {
                 reader.records(session, source, CoreReader.Filter(upstreamCode = 0))
             }.exceptionOrNull()?.message)

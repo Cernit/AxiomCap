@@ -13,6 +13,7 @@ import (
 
 	"dev.axiomcap/engine/internal/query"
 	"dev.axiomcap/engine/internal/workspace"
+	"dev.axiomcap/remote"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -20,6 +21,10 @@ import (
 // array is an intentional clear. No session state or host resources.
 type configFields struct {
 	workspace.Patch
+	remote.DisplayOptions
+	remote.ObserverOptions
+	remote.GuardOptions
+	remote.StandbyOptions
 	Backend *string         `json:"backend,omitempty"`
 	HTTPS   *savedHTTPS     `json:"httpsPolicy,omitempty"`
 	Rules   *[]savedRule    `json:"rules,omitempty"`
@@ -69,11 +74,23 @@ func newConfigSlot(domain string, fields configFields, rev string) configSlot {
 	if !recordID.MatchString(rev) {
 		rev = uid()
 	}
-	s := configSlot{saved: fields, revision: rev, tooLarge: !shareable(domain, fields)}
-	if domain == "analysis" || domain == "sources" {
+	s := configSlot{saved: fields, revision: rev, tooLarge: !shareable(fields)}
+	if immediateDomain(domain) {
 		s.effective = rev
 	}
 	return s
+}
+
+func immediateDomain(domain string) bool {
+	switch domain {
+	case "analysis", "sources", "display", "standby":
+		return true
+	}
+	return false
+}
+
+func validAppearance(value string) bool {
+	return value == "SYSTEM" || value == "LIGHT" || value == "DARK"
 }
 
 func validBackend(id string) bool { return id == "vpn" || id == "tproxy" || id == "ecapture" }
@@ -165,6 +182,35 @@ func importDomains(v, revisions map[string]string) (workspaceStore, []cachedCata
 		s := newConfigSlot(domain, f, revisions[domain])
 		w.domains[domain] = &s
 	}
+	boolValue := func(key string, defaultValue bool) *bool {
+		switch v[key] {
+		case "true":
+			return new(true)
+		case "false":
+			return new(false)
+		}
+		return &defaultValue
+	}
+	appearance := v["appearance"]
+	if !validAppearance(appearance) {
+		appearance = "SYSTEM"
+	}
+	add("display", configFields{DisplayOptions: remote.DisplayOptions{
+		Appearance: &appearance, CompactRows: boolValue("compactRows", false), ShowRate: boolValue("showRate", true),
+		PendingAlerts: boolValue("pendingAlerts", true), FloatingControls: boolValue("floatingControls", false),
+	}})
+	add("standby", configFields{StandbyOptions: remote.StandbyOptions{Standby: boolValue("standby", true)}})
+	rawPort, hasPort := v["observerPort"]
+	port, err := strconv.Atoi(rawPort)
+	if err != nil {
+		port = 28257
+	}
+	add("observer", configFields{ObserverOptions: remote.ObserverOptions{AutoObserver: boolValue("autoObserver", !hasPort), ObserverPort: &port}})
+	guard := v["guardTarget"]
+	if guard != "" && !workspace.ValidPackage(guard) {
+		guard = "!"
+	}
+	add("guard", configFields{GuardOptions: remote.GuardOptions{GuardTarget: &guard}})
 	backend := v["backend"]
 	if !validBackend(backend) {
 		backend = "vpn"
@@ -243,6 +289,49 @@ func (plan *workspaceWrite) build(remote bool) error {
 		if p.Target != nil {
 			plan.Patch.Target = s.Target
 		}
+	case "display":
+		if p.Appearance != nil {
+			if !validAppearance(*p.Appearance) {
+				return errReadInvalid
+			}
+			s.Appearance = p.Appearance
+		}
+		if p.CompactRows != nil {
+			s.CompactRows = p.CompactRows
+		}
+		if p.ShowRate != nil {
+			s.ShowRate = p.ShowRate
+		}
+		if p.FloatingControls != nil {
+			s.FloatingControls = p.FloatingControls
+		}
+		if p.PendingAlerts != nil {
+			s.PendingAlerts = p.PendingAlerts
+		}
+		accepted.DisplayOptions = p.DisplayOptions
+	case "standby":
+		if p.Standby == nil {
+			return errReadInvalid
+		}
+		accepted.Standby, s.Standby = p.Standby, p.Standby
+	case "observer":
+		if p.AutoObserver != nil {
+			s.AutoObserver = p.AutoObserver
+		}
+		if p.ObserverPort != nil {
+			// Android lets the user clear the field while typing. A remote
+			// submission is final, so it must contain a usable port.
+			if *p.ObserverPort < 0 || *p.ObserverPort > 99999 || remote && (*p.ObserverPort < 1 || *p.ObserverPort > 65535) {
+				return errReadInvalid
+			}
+			s.ObserverPort = p.ObserverPort
+		}
+		accepted.ObserverOptions = p.ObserverOptions
+	case "guard":
+		if p.GuardTarget == nil || *p.GuardTarget != "" && !workspace.ValidPackage(*p.GuardTarget) {
+			return errReadInvalid
+		}
+		accepted.GuardTarget, s.GuardTarget = p.GuardTarget, p.GuardTarget
 	case "backend":
 		if p.Backend == nil || !validBackend(*p.Backend) {
 			return errReadInvalid

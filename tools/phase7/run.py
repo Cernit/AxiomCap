@@ -211,9 +211,9 @@ def connector(device):
     if device.peer:
         # Only the disposable peer can access the isolated virtual LAN.
         return ["adb", "-s", device.peer, "shell", "-T",
-                "AXIOM_MCP_HOME=/data/local/tmp/axiom7-profile", "/data/local/tmp/axiom7-mcp"]
-    os.environ["AXIOM_MCP_HOME"] = str((BUILD / "profile").resolve())
-    return [str(BUILD / "axiom-mcp")]
+                "AXIOMCAP_MCP_HOME=/data/local/tmp/axiom7-profile", "/data/local/tmp/axiom7-mcp"]
+    os.environ["AXIOMCAP_MCP_HOME"] = str((BUILD / "profile").resolve())
+    return [str(BUILD / "axiomcap-mcp")]
 
 
 def control(mcp, action, **args):

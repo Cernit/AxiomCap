@@ -189,6 +189,15 @@ internal class PluginManager(private val app: CapApp) {
 
     fun refresh() = accept(Bridge.invoke("plugin", "Action" to "list"))
 
+    suspend fun remoteChange(commit: suspend () -> Json): Json {
+        busy = true
+        return try {
+            commit().also { if (it.str("state") == "succeeded") refresh() }
+        } finally {
+            busy = false
+        }
+    }
+
     // Capture changes can invalidate an in-flight command's snapshot.
     private var generation = 0
 

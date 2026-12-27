@@ -2,7 +2,7 @@
 
 [重构方案](CORE-REFACTOR.md) · [基础读操作](CORE-READ.md) · [配对和撤销](CORE-REMOTE.md) · [OpenAPI 3.1](remote-v1.yaml)
 
-2026-12-23，基于 `4ba0f16`。Android 工作区、应用内分页、网页和 MCP 共用手机上的 [Go 查询包](../../engine/internal/query/)。给定相同的数据版本、会话、条件、时钟和搜索结果，核对的是**完整的有序 ID 列表与命中总数**。工作集与已关闭存档有各自的版本和可见数据，不能用其中一份的计数代替另一份。
+2026-12-23，基于 `4ba0f16`。Android 工作区、应用内分页、网页和 MCP 共用手机上的 [Go 查询包](../../engine/internal/query/)。给定相同的数据版本、会话、条件、时钟和搜索结果，核对的是**完整的有序 ID 列表与命中总数**。工作集、抓包中快照和已关闭存档有各自的版本和可见数据。请按来源分别核对计数。
 
 ## 从商城样例复验
 
@@ -81,7 +81,7 @@ val detail = reader.record(item.ref, source, page.version)
 | `targets`、`headers`、`bodies` | 全文范围 `request` 或 `response` |
 | 全部五项 | `inline` 或全文范围 `all`，包括 DNS 信息 |
 
-[查询校验](../../engine/read_query.go)在扫描前执行。HTTP 请求上限仍为 4096 字节，查询不能提交授权、内部路径、选中行或搜索结果。可选条件用省略表示。显式传 `null` 时，HTTP 返回 `invalid_argument`，MCP 在工具参数校验时直接拒绝。两端均保留 `scope: []` 和 `isFailure: false` 的含义。仅本机的批量查询允许更大的参数，最多 8 MiB。
+[查询校验](../../engine/read_query.go)在扫描前执行。列表、分析、消息、检查和标签查询的 HTTP 请求上限为 256 KiB，查询不能提交授权、内部路径、选中行或搜索结果。可选条件用省略表示。显式传 `null` 时，HTTP 返回 `invalid_argument`，MCP 在工具参数校验时直接拒绝。两端均保留 `scope: []` 和 `isFailure: false` 的含义。仅本机的批量查询允许更大的参数，最多 8 MiB。
 
 ## 存档和覆盖
 
@@ -100,7 +100,7 @@ val detail = reader.record(item.ref, source, page.version)
 
 ```sh
 (cd engine && go vet ./... && go test -race -count=1 ./... && go test -cover ./internal/query)
-(cd tools/axiom-mcp && go vet ./... && go test -race -count=1 ./...)
+(cd tools/axiomcap-mcp && go vet ./... && go test -race -count=1 ./...)
 (cd engine && GOMAXPROCS=4 go test -run '^$' -bench '^(BenchmarkQuerySnapshot|BenchmarkReadWorkingSet)$' -benchmem -benchtime=500ms -count=3 .)
 (cd engine && GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkQueryHistoryMaxFrames$' -benchmem -benchtime=1x .)
 node --check engine/remote_web/app.js
@@ -115,7 +115,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w \
 
 [CoreQueryTest](../../app/src/androidTest/java/dev/axiomcap/CoreQueryTest.kt)去掉新投影的分类字段，让[测试包内的 Kotlin 算法](../../app/src/androidTest/java/dev/axiomcap/FilterBaseline.kt)在相同摘要上独立计算。除商城样例外，还验证相同时间的乱序输入、IDN、含双连字符的子域、IPv6、保留编码的路径、空结果集、冻结筛选、预设跨会话应用和刷新竞争。1、80、500 条记录每次选择均只调用一次 JNI。这里单独计算快照筛选，全文检索与插件扫描各自生成输入结果。
 
-[Go 集成测试](../../engine/read_query_test.go)覆盖超过 1,024 条的乱序存档、跨页并列、取消后恢复、旧帧派生字段、8 个读者并发时的会话隔离和三组超过 8 MiB 的交替分页。另有[授权测试](../../engine/remote_query_test.go)和 [MCP 映射测试](../../tools/axiom-mcp/main_test.go)核对查询条件、权限与引用。
+[Go 集成测试](../../engine/read_query_test.go)覆盖超过 1,024 条的乱序存档、跨页并列、取消后恢复、旧帧派生字段、8 个读者并发时的会话隔离和三组超过 8 MiB 的交替分页。另有[授权测试](../../engine/remote_query_test.go)和 [MCP 映射测试](../../tools/axiomcap-mcp/main_test.go)核对查询条件、权限与引用。
 
 <details>
 <summary>扩大到 96 项 Android 回归的测试清单</summary>

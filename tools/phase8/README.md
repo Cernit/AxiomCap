@@ -9,7 +9,7 @@
 ```sh
 (cd remote && go vet ./... && go test -race -count=1 ./...)
 (cd engine && go vet ./... && go test -race -count=1 ./...)
-(cd tools/axiom-mcp && go vet ./... && go test -race -count=1 ./...)
+(cd tools/axiomcap-mcp && go vet ./... && go test -race -count=1 ./...)
 node --test tools/phase7/remote_web.test.mjs
 uv run --with pyyaml --with jsonschema --with openapi-spec-validator python tools/phase8/check_contract.py
 ```
@@ -24,7 +24,7 @@ uv run --with pyyaml --with jsonschema --with openapi-spec-validator python tool
 adb devices -l
 adb shell pm list packages phase8
 mkdir -p build/phase8
-(cd tools/axiom-mcp && go build -o ../../build/phase8/axiom-mcp .)
+(cd tools/axiomcap-mcp && go build -o ../../build/phase8/axiomcap-mcp .)
 ./gradlew -I tools/phase8/isolated.gradle -Paxiom.abis=arm64-v8a \
   :app:assembleDebug :app:assembleDebugAndroidTest
 ```
@@ -58,6 +58,18 @@ uv run --with pyyaml --with jsonschema --with openapi-spec-validator \
 
 - 核对字节转换、脚本、规则、gRPC-Web、内置的「JSON 工具箱」「业务状态码」及测试包中的[会话报告示例](../../examples/plugins/session-report)。用内置业务插件的内存副本更新版本和动作标题，随后回滚。每次重新启用都检查标签版本和动作引用。在手机解除配对后，检查 MCP 拒绝请求且网页心跳清空内容。检查 1280 和 390 像素宽的工具区。
 - `build/phase8/instrument.log` 应为 `OK (1 test)`。`build/phase8/` 另含工具区截图和使用测试数据的 `examples.json`，不收录配对码或令牌。公开样例替换了动态 ID。`--live` 校验结构、具体内容及前后引用关系，允许标识值、脚本耗时及 Protobuf JSON 排版不同。
+
+## 用 Codex 验证抓包中快照
+
+在上面的隔离包和电脑程序准备好之后，安装 Codex CLI，通过临时配置启动 `axiomcap-mcp serve`。测试使用本机回环样本，并在同一个活动会话内读取分段响应、查询字段、执行分析、切换和恢复列表密度。可加 `--serial` 指定测试模拟器。
+
+```sh
+uv run --with playwright python tools/phase9/desktop.py --live-only
+uv run --with pyyaml --with jsonschema --with openapi-spec-validator \
+  python tools/phase8/check_contract.py --live-snapshot build/phase8/live-snapshot.json
+```
+
+`--live-snapshot` 检查该次运行的请求和返回值。去掉 `--live-only` 可以继续检查 Chromium 与 Codex 是否看到相同的归档记录、断开连接与撤销授权。独立的 Go 测试还覆盖了持续写入、内存淘汰、二进制大正文、正在传输的 SSE、失效游标和文件替换。
 
 ## Android 本机回归
 

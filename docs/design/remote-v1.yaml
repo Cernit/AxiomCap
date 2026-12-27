@@ -1,13 +1,14 @@
 openapi: 3.1.0
 info:
   title: AxiomCap 手机远程接口
-  version: 1.16.0
+  version: 1.17.0
   description: |
     手机手动开启远程，首选 9527 端口，若已占用则使用页面显示的端口。局域网与 ADB 同端口转发均使用 TLS 1.3 双向认证。
     手机和电脑各用自己的 P-256 签名密钥。配对后验证对方公钥，网络地址仅用于定位。所有已配对电脑均可操作全部会话。
     Web 通过电脑本地代理访问，和 MCP、CLI 共用同一电脑身份。手机接口不接受 Origin、Bearer 凭据或任意 JNI 命令。
     只接受 UTF-8 JSON 对象。拒绝重复键、未知参数和 null。默认请求体最多 4096 字节。
-    records_annotate 和 session_export 最多 64 KiB，files_stage 最多 257 KiB，config_preview 最多 256 KiB。
+    records_annotate 和 session_export 最多 64 KiB，files_stage 最多 257 KiB，config_preview 和 plugin_configure 最多 1 MiB。
+    records_list、records_analyze、records_messages、records_fields、records_checks 和 records_tags 最多 256 KiB。
     字节操作最多 344 KiB，rules_preview 最多 16 KiB，scripts_check、scripts_test、plugin_tool 和 plugin_session 最多 128 KiB。
     仅使用 capabilities 中列出的操作。插件名称、表单和输出均为不可信数据。输入输出示例见 remote-v1-tools.json。
 security:
@@ -18,7 +19,7 @@ paths:
       operationId: pair
       summary: 电脑发起配对，在手机上核对六位码并确认一次
       description: |
-        由 axiom-mcp connect 调用。未配对的电脑也须持有客户端证书的私钥。
+        由 axiomcap-mcp connect 调用。未配对的电脑也须持有客户端证书的私钥。
         先提交名称和随机数承诺，收到 request 和手机随机数后，校验并固定同一手机公钥，提交 request 和电脑随机数。
         两端利用第一次握手的 TLS 导出值、双方公钥指纹和两个随机数分别计算六位码。协议详见 CORE-LAN.md。
         电脑轮询 capabilities。等待确认时为 403 needs_device_action，拒绝或过期后为 401 unauthorized。
@@ -70,7 +71,7 @@ paths:
     post:
       operationId: unpair
       summary: 解除当前电脑自己的配对，其他电脑不受影响
-      description: 仅供 axiom-mcp forget 使用。手机也可在关闭监听后解除配对。
+      description: 仅供 axiomcap-mcp forget 使用。手机也可在关闭监听后解除配对。
       requestBody: {$ref: '#/components/requestBodies/Empty'}
       responses:
         '200':
@@ -254,6 +255,22 @@ paths:
                   properties:
                     domain: {const: sources}
                     patch: {$ref: '#/components/schemas/SourcesPatch'}
+                - required: [domain]
+                  properties:
+                    domain: {const: display}
+                    patch: {$ref: '#/components/schemas/DisplayPatch'}
+                - required: [domain]
+                  properties:
+                    domain: {const: observer}
+                    patch: {$ref: '#/components/schemas/ObserverPatch'}
+                - required: [domain]
+                  properties:
+                    domain: {const: guard}
+                    patch: {$ref: '#/components/schemas/GuardPatch'}
+                - required: [domain]
+                  properties:
+                    domain: {const: standby}
+                    patch: {$ref: '#/components/schemas/StandbyPatch'}
       responses:
         '200': {$ref: '#/components/responses/Workspace'}
         default: {$ref: '#/components/responses/Failure'}
@@ -422,7 +439,7 @@ paths:
   /v1/session_import:
     post:
       operationId: session_import
-      summary: 导入已暂存的 HAR 或 AxiomCap JSON
+      summary: 导入已暂存的 HAR、AxiomCap JSON 或单条离线 HTTP 报文
       description: 自动执行前复核文件内容及将被淘汰的记录和版本。新会话自动可见。
       requestBody:
         required: true
@@ -566,13 +583,32 @@ paths:
                             sessionId: {$ref: '#/components/schemas/ID'}
                             startedMs: {type: integer, format: int64}
                             workingSetCount: {type: integer}
+                            recommendedSource: {$ref: '#/components/schemas/Source'}
                             historyCount: {type: integer}
                             historyStatus: {enum: [none, active, closing, closed, partial]}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/session_get:
+    post:
+      operationId: session_get
+      summary: 读取会话详情和时间标记
+      description: 读取指定来源的保存量、漏记计数和时间标记。沿用列表版本可查看同一快照。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SessionLookup'}
+      responses:
+        '200':
+          description: 请求成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SessionDetail'}
         default: {$ref: '#/components/responses/Failure'}
   /v1/records_list:
     post:
       operationId: records_list
       summary: 按会话、数据源与条件分页读取摘要
+      description: 抓包期间建议使用 liveHistory。同一版本的不同查询共享已固定的记录。需要查看新增流量时重新请求首页并省略 version。
       requestBody:
         required: true
         content:
@@ -586,6 +622,8 @@ paths:
               properties:
                 sessionId: {$ref: '#/components/schemas/ID'}
                 source: {$ref: '#/components/schemas/Source'}
+                version: {$ref: '#/components/schemas/Revision'}
+                includeContext: {type: boolean, default: false}
                 filter: {$ref: '#/components/schemas/RecordFilter'}
       responses:
         '200':
@@ -595,6 +633,7 @@ paths:
               schema:
                 allOf:
                   - {$ref: '#/components/schemas/Page'}
+                  - {$ref: '#/components/schemas/SnapshotInfo'}
                   - type: object
                     required: [source, matched, scanned, scanComplete, incomplete, unreadable, unknownFailures, partialRecords]
                     properties:
@@ -658,6 +697,7 @@ paths:
                 ref: {$ref: '#/components/schemas/Ref'}
                 source: {$ref: '#/components/schemas/Source'}
                 version: {type: string}
+                includeContext: {type: boolean, default: false, description: 请求协议、连接、端点、状态及可用的耗时分段}
       responses:
         '200':
           description: 不返回报文原文。附带标注、等待状态与可以独立重放的请求版本。
@@ -694,15 +734,49 @@ paths:
                       pendingUnavailable:
                         description: 没有可用断点时提供。不得凭旧 ticket 或旧版本提交。
                         type: string
-                        enum: [closed_history, not_waiting, revision_conflict, confirmation_expired, stale_session, busy, unsupported_scope]
+                        enum: [closed_history, live_history, not_waiting, revision_conflict, confirmation_expired, stale_session, busy, unsupported_scope]
                       replayUnavailable:
                         description: 没有可重放版本时提供。
                         type: string
-                        enum: [closed_history, imported_session, in_progress, no_request, incomplete_request, protocol_upgrade, unsupported_scope]
+                        enum: [closed_history, live_history, imported_session, in_progress, no_request, incomplete_request, protocol_upgrade, unsupported_scope]
                       replayVariants:
                         type: array
                         description: 列出可独立重放的版本。缺失时不得发起重放。
                         items: {enum: [request, sent]}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/records_explore:
+    post:
+      operationId: records_explore
+      summary: 按手机分析页的口径浏览接口与字段
+      description: 读取一条记录的路径模式和结构化预览，包含长连接消息下标。hidden 表示已隐藏，不能用于关联。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FieldsRequest'}
+      responses:
+        '200':
+          description: 请求成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FieldsPage'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/records_body:
+    post:
+      operationId: records_body
+      summary: 分段读取已保留的请求或响应正文
+      description: offset、limit 和 nextOffset 均以字节计。原始消息可读到存档的实际保留上限，改写后的消息不拼接原文。文本在 UTF-8 边界换页，二进制或无法容纳一个码点时返回 Base64。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BodyRequest'}
+      responses:
+        '200':
+          description: 请求成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BodyPage'}
         default: {$ref: '#/components/responses/Failure'}
   /v1/records_inspect:
     post:
@@ -742,10 +816,10 @@ paths:
   /v1/records_compare:
     post:
       operationId: records_compare
-      summary: 对比同一来源、会话和版本的两条记录
+      summary: 在同一实例内对比两条记录
       description: |
         summary 返回状态码、耗时和大小差异。其他部分的取值与 records_inspect 相同。
-        左右可独立选择版本。两个引用可以指向同一条记录。时间先后和目标一致都不能证明业务重试。
+        默认使用同一会话和快照。跨会话或跨快照时同时传入 rightSource 和 rightVersion。两个引用可以指向同一条记录。时间先后和目标一致都不能证明业务重试。
       requestBody:
         required: true
         content:
@@ -756,7 +830,12 @@ paths:
                 - {$ref: '#/components/schemas/MessageRequest'}
               unevaluatedProperties: false
               required: [left, right, part]
+              dependentRequired:
+                rightSource: [rightVersion]
+                rightVersion: [rightSource]
               properties:
+                rightSource: {$ref: '#/components/schemas/Source'}
+                rightVersion: {$ref: '#/components/schemas/Revision'}
                 left: {$ref: '#/components/schemas/Ref'}
                 right: {$ref: '#/components/schemas/Ref'}
                 leftActual: {type: boolean, default: false}
@@ -776,6 +855,8 @@ paths:
                     properties:
                       left: {$ref: '#/components/schemas/SelectedMessage'}
                       right: {$ref: '#/components/schemas/SelectedMessage'}
+                      rightSource: {$ref: '#/components/schemas/Source'}
+                      rightVersion: {$ref: '#/components/schemas/Revision'}
                       durationDeltaMs: {type: [integer, 'null'], format: int64, description: 右侧减左侧，任一计时未知时为空}
                       changed: {type: integer, minimum: 0, description: 不同字段总数，字节视图中为不同的 8 字节块数}
                       byteChanges: {type: integer, minimum: 0, description: 原始预览逐字节比较的不同位置数，含多出部分}
@@ -823,6 +904,42 @@ paths:
                   - required: [messages]
                 properties:
                   messages: {$ref: '#/components/schemas/StreamReport'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/records_fields:
+    post:
+      operationId: records_fields
+      summary: 汇总全部命中记录的字段名、方向、类型及出现次数，省略字段值
+      description: filter 沿用 records_list 的查询规则。游标只能使用一次，除 cursor 外保持其他参数不变。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              allOf:
+                - {$ref: '#/components/schemas/PageRequest'}
+              required: [sessionId, source, version]
+              unevaluatedProperties: false
+              properties:
+                sessionId: {$ref: '#/components/schemas/ID'}
+                source: {$ref: '#/components/schemas/Source'}
+                version: {type: string, minLength: 1}
+                filter: {$ref: '#/components/schemas/RecordFilter'}
+                name: {type: string, maxLength: 256, description: 与 records_explore 一致的完整字段名，按 UTF-8 最多 256 字节}
+      responses:
+        '200':
+          description: 扫描中只返回进度和 nextCursor。最终统计随各页重复，不能累加。只要有 nextCursor 即可继续。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ScanCoverage'}
+                type: object
+                anyOf:
+                  - required: [nextCursor]
+                  - required: [fields]
+                properties:
+                  fields: {$ref: '#/components/schemas/FieldReport'}
         default: {$ref: '#/components/responses/Failure'}
   /v1/records_checks:
     post:
@@ -1032,6 +1149,53 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ScriptOutcome'}
         default: {$ref: '#/components/responses/Failure'}
+  /v1/guard_events:
+    post:
+      operationId: guard_events
+      summary: 从新到旧读取手机防护日志
+      description: 与客户端共用最近 500 条命中事件。无报文、路径或会话引用。超过保留窗口的游标失效。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ToolPageRequest'}
+      responses:
+        '200':
+          description: 请求成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GuardPage'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/plugins_list:
+    post:
+      operationId: plugins_list
+      summary: 列出已安装插件及启用状态
+      description: 默认仅返回摘要、权限和作用范围。可选择读取表单设置。版本与当前配对绑定。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InstalledQuery'}
+      responses:
+        '200':
+          description: 请求成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InstalledPage'}
+        default: {$ref: '#/components/responses/Failure'}
+  /v1/plugin_configure:
+    post:
+      operationId: plugin_configure
+      summary: 保存已安装插件设置、停用或上移
+      description: 提交时再次验证 plugins_list.version。保存设置会停用插件。安装、启用、权限与私有存储由手机管理。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PluginChange'}
+      responses:
+        '200': {$ref: '#/components/responses/Mutation'}
+        default: {$ref: '#/components/responses/Failure'}
   /v1/plugin_actions:
     post:
       operationId: plugin_actions
@@ -1144,7 +1308,7 @@ components:
               savedRevision: {$ref: '#/components/schemas/ID'}
               effectiveRevision:
                 $ref: '#/components/schemas/ID'
-                description: 分析和订阅返回当前版本。采集运行时其他域返回实际生效的版本。
+                description: 分析、订阅、显示和待命偏好返回当前版本。采集运行时其他域返回实际生效的版本。
               domain: {$ref: '#/components/schemas/ConfigDomain'}
               config:
                 oneOf:
@@ -1166,6 +1330,7 @@ components:
                   confirmationId: {$ref: '#/components/schemas/ID'}
                   expiresMs: {type: integer, format: int64}
                   state: {enum: [preview, pending, saving, saved, expired, conflict, failed]}
+                  blocker: {enum: [needs_device_action], description: 保存失败且需在手机上处理授权或设备状态}
                   domain: {$ref: '#/components/schemas/ConfigDomain'}
                   patch:
                     oneOf:
@@ -1224,7 +1389,7 @@ components:
         bodyKiB: {type: integer, enum: [64, 256, 1024, 2048, 4096, 8192]}
     ConfigDomain:
       type: string
-      enum: [backend, https, rules, analysis, extensions, sources]
+      enum: [backend, https, rules, analysis, extensions, sources, display, observer, guard, standby]
       description: 需在 configDomains 中。省略时访问原下次抓包目标、分组及配额。
     Strings:
       type: array
@@ -1420,6 +1585,35 @@ components:
               url: {type: string, pattern: '^https://', maxLength: 1024}
               key: {type: string, description: Base64 编码的 Ed25519 公钥}
               refresh: {type: boolean, description: 本次保存后刷新。新增或更换公钥时自动开启。}
+    DisplayPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        appearance: {enum: [SYSTEM, LIGHT, DARK]}
+        compactRows: {type: boolean}
+        showRate: {type: boolean}
+        floatingControls: {type: boolean, description: 开启前须有悬浮窗权限}
+        pendingAlerts: {type: boolean, description: 开启前须有通知权限}
+    ObserverPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        autoObserver: {type: boolean}
+        observerPort: {type: integer, minimum: 1, maximum: 65535}
+    GuardPatch:
+      type: object
+      additionalProperties: false
+      required: [guardTarget]
+      properties:
+        guardTarget: {type: string, description: 单个应用包名。空字符串选择全部应用。防护中或待恢复时不可修改。}
+    StandbyPatch:
+      type: object
+      additionalProperties: false
+      required: [standby]
+      properties:
+        standby: {type: boolean, description: 仅控制用户已在手机打开的远程连接是否使用普通前台待命}
     DomainPatch:
       oneOf:
         - {$ref: '#/components/schemas/BackendPatch'}
@@ -1428,6 +1622,10 @@ components:
         - {$ref: '#/components/schemas/AnalysisPatch'}
         - {$ref: '#/components/schemas/ExtensionsPatch'}
         - {$ref: '#/components/schemas/SourcesPatch'}
+        - {$ref: '#/components/schemas/DisplayPatch'}
+        - {$ref: '#/components/schemas/ObserverPatch'}
+        - {$ref: '#/components/schemas/GuardPatch'}
+        - {$ref: '#/components/schemas/StandbyPatch'}
     WorkspacePatch:
       type: object
       additionalProperties: false
@@ -1497,7 +1695,7 @@ components:
           minLength: 1
           maxLength: 256
           pattern: '^[^/\\:\x00-\x1f]+$'
-          description: 文件名最多 256 个 UTF-8 字节。仅限 .har、.axcap、.json、.proto 和 .protoset。
+          description: 文件名最多 256 个 UTF-8 字节。仅限 .har、.axcap、.json、.http、.https、.proto 和 .protoset。离线 HTTP 报文最大 1 MiB，扩展名指定原传输方式。
         size: {type: integer, minimum: 1, maximum: 33554432, description: 整份文件的原始字节数。HAR 最多 16 MiB，Protobuf 另有限制。}
         offset: {type: integer, minimum: 0}
         data: {$ref: '#/components/schemas/ChunkData'}
@@ -1634,7 +1832,7 @@ components:
       required: [operationId, action, state]
       properties:
         operationId: {$ref: '#/components/schemas/OperationID'}
-        action: {enum: [records_annotate, session_import, session_export, session_delete, schema_import, schema_select, schema_remove, pending_resolve, records_replay]}
+        action: {enum: [records_annotate, session_import, session_export, session_delete, schema_import, schema_select, schema_remove, pending_resolve, records_replay, plugin_configure]}
         state: {enum: [preparing, pending, executing, succeeded, failed, expired, outcome_unknown]}
         error: {enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_failed, busy, timeout, outcome_unknown]}
         expiresMs: {type: integer, format: int64, description: 排队任务的截止时间}
@@ -1645,11 +1843,11 @@ components:
         changed: {type: integer, description: 实际更改标注的记录数}
         fileId: {$ref: '#/components/schemas/ID', description: 生成导出文件后返回}
         fileExpiresMs: {type: integer, format: int64, description: 导出引用截止时间}
-        revision: {$ref: '#/components/schemas/Revision', description: 类型库成功保存的版本}
+        revision: {$ref: '#/components/schemas/Revision', description: 类型库或插件成功保存的版本}
         preview:
           type: object
           properties:
-            format: {enum: [har, json]}
+            format: {enum: [har, json, http, https]}
             source: {$ref: '#/components/schemas/Source'}
             bytes: {type: integer}
             partial: {type: integer}
@@ -1657,7 +1855,7 @@ components:
             evictions: {type: integer}
             workingSetCount: {type: integer}
             historyCount: {type: integer}
-            decision: {enum: [pass, abort]}
+            decision: {enum: [pass, abort, settings, disable, up]}
             variant: {enum: [original, actual, all, request, sent]}
     CapturePackage:
       type: string
@@ -1688,6 +1886,9 @@ components:
       required: [mode, capturePaused, running, switching, resumeGuard, restoreFailed, controlsTraffic, workspaceVisible, standby, startRequiresWorkspace, pendingBreakpoints]
       properties:
         mode: {enum: ['off', guard, debug]}
+        upBytes: {type: integer, format: int64}
+        downBytes: {type: integer, format: int64}
+        skipped: {type: integer}
         sessionId: {$ref: '#/components/schemas/ID'}
         backend: {enum: [vpn, ecapture, tproxy]}
         targetMode: {enum: [all, include, exclude]}
@@ -1721,7 +1922,13 @@ components:
             Label: {type: string}
             At: {type: integer, format: int64, description: 手机打点时的 Unix 毫秒}
     ID: {type: string, pattern: '^[0-9a-f]{24}$'}
-    Source: {type: string, enum: [workingSet, closedHistory]}
+    Source:
+      type: string
+      enum: [workingSet, closedHistory, liveHistory]
+      description: |
+        liveHistory 可在抓包时读取存档和正在传输的记录。首次查询省略 version 和 cursor，续页沿用 nextCursor，详情和分析沿用版本。
+        抓包继续写入不改变已取得的快照。两分钟未使用、缓存淘汰、撤销配对或抓包停止会使快照失效。
+        workingSet 是内存中的近期记录。closedHistory 用于停止归档后读取。
     RecordFilter:
       type: object
       additionalProperties: false
@@ -2085,6 +2292,83 @@ components:
         actionRef: {$ref: '#/components/schemas/Revision', description: 绑定当前电脑、监听实例、插件状态和动作，只能交给匹配的操作}
         fields: {type: array, maxItems: 16, items: {$ref: '#/components/schemas/PluginField'}}
         extension: {type: string}
+    GuardPage:
+      type: object
+      allOf: [{$ref: '#/components/schemas/Page'}]
+      required: [evicted, incomplete]
+      properties:
+        evicted: {type: integer, format: int64}
+        incomplete: {type: boolean}
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, atMs, hits]
+            properties:
+              id: {type: string}
+              atMs: {type: integer, format: int64}
+              app: {type: string}
+              ip: {type: string}
+              port: {type: integer}
+              host: {type: string}
+              protocol: {type: string}
+              state: {type: string}
+              ruleName: {type: string}
+              clientCode: {type: integer}
+              hits:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    ID: {type: string}
+                    Name: {type: string}
+                    Action: {type: string}
+    InstalledQuery:
+      type: object
+      allOf: [{$ref: '#/components/schemas/PageRequest'}]
+      unevaluatedProperties: false
+      properties:
+        includeSettings: {type: boolean, default: false}
+    InstalledPage:
+      type: object
+      allOf: [{$ref: '#/components/schemas/Page'}]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [pluginId, name, version, enabled, kinds, permissions, scope]
+            properties:
+              pluginId: {type: string}
+              name: {type: string}
+              version: {type: string}
+              enabled: {type: boolean}
+              kinds: {$ref: '#/components/schemas/Strings'}
+              permissions: {$ref: '#/components/schemas/Strings'}
+              scope: {$ref: '#/components/schemas/DraftScope'}
+              settings: {type: array, items: {$ref: '#/components/schemas/PluginField'}}
+              values: {$ref: '#/components/schemas/PluginParameters'}
+              hidden: {$ref: '#/components/schemas/Strings', description: 仅能在手机编辑的字段名}
+    PluginChange:
+      type: object
+      additionalProperties: false
+      required: [operationId, expectedRevision, pluginId, action]
+      properties:
+        operationId: {$ref: '#/components/schemas/OperationID'}
+        expectedRevision: {$ref: '#/components/schemas/Revision'}
+        pluginId: {type: string, maxLength: 96, pattern: '^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$'}
+        action: {enum: [settings, disable, up]}
+        scope:
+          allOf: [{$ref: '#/components/schemas/DraftScope'}]
+          unevaluatedProperties: false
+          description: 替换整个作用范围，省略时保留
+        values:
+          $ref: '#/components/schemas/PluginParameters'
+          minProperties: 1
+          description: 只传更改的设置，其他值保留
+      if: {properties: {action: {const: settings}}}
+      then: {anyOf: [{required: [scope]}, {required: [values]}]}
+      else: {not: {anyOf: [{required: [scope]}, {required: [values]}]}}
     PluginParameters:
       type: object
       description: 按 fields 声明的类型及取值范围填写。省略字段使用默认值，不能传入其他字段。
@@ -2163,11 +2447,158 @@ components:
           properties:
             total: {type: integer, minimum: 0, maximum: 500}
             count: {type: integer, minimum: 0, maximum: 500, description: 按插件范围筛选后实际传入的条数}
+    SessionLookup:
+      type: object
+      additionalProperties: false
+      required: [sessionId, source]
+      properties:
+        sessionId: {$ref: '#/components/schemas/ID'}
+        source: {$ref: '#/components/schemas/Source'}
+        version: {$ref: '#/components/schemas/Revision'}
+    SnapshotInfo:
+      type: object
+      properties:
+        snapshotMs: {type: integer, format: int64, description: 抓包中快照的时间}
+        storedCount: {type: integer, description: 存档中不同记录 ID 的数量}
+        overlayCount: {type: integer, description: 内存中新增或比磁盘更新的记录数。可能与 storedCount 重叠}
+        streamCount: {type: integer, description: 已固定内存进度的 HTTP 请求或响应正文数}
+        streamsLimited: {type: boolean, description: 可用于流式正文的快照空间已满，部分进度无法保留}
+    SessionDetail:
+      type: object
+      allOf: [{$ref: '#/components/schemas/SnapshotInfo'}]
+      required: [instanceId, sessionId, source, version, total, incomplete, moments, storageIssue]
+      properties:
+        instanceId: {$ref: '#/components/schemas/ID'}
+        sessionId: {$ref: '#/components/schemas/ID'}
+        source: {$ref: '#/components/schemas/Source'}
+        version: {$ref: '#/components/schemas/Revision'}
+        total: {type: integer}
+        incomplete: {type: boolean}
+        storageIssue: {type: boolean}
+        evicted: {type: integer}
+        recordingMissed: {type: integer}
+        bodyMisses: {type: integer}
+        startedMs: {type: integer, format: int64}
+        endedMs: {type: integer, format: int64}
+        bytes: {type: integer, format: int64}
+        limitBytes: {type: integer, format: int64}
+        bodyKiB: {type: integer}
+        backend: {type: string}
+        format: {type: string}
+        title: {type: string}
+        moments:
+          type: array
+          maxItems: 128
+          items:
+            type: object
+            required: [id, atMs, label]
+            properties:
+              id: {$ref: '#/components/schemas/ID'}
+              atMs: {type: integer, format: int64}
+              label: {type: string}
+    FieldsRequest:
+      type: object
+      allOf:
+        - {$ref: '#/components/schemas/ToolSample'}
+        - {$ref: '#/components/schemas/PageRequest'}
+      unevaluatedProperties: false
+    FieldsPage:
+      type: object
+      allOf:
+        - {$ref: '#/components/schemas/Page'}
+        - {$ref: '#/components/schemas/ToolSample'}
+      required: [incomplete, partial]
+      properties:
+        origin: {type: string}
+        method: {type: string}
+        path: {type: string}
+        pattern: {type: string}
+        protocol: {type: string}
+        schemaVersion: {type: string}
+        incomplete: {type: boolean}
+        partial: {type: boolean}
+        items:
+          type: array
+          items:
+            type: object
+            required: [name, source, kind, response, hidden]
+            properties:
+              name: {type: string}
+              source: {type: string}
+              kind: {type: string}
+              response: {type: boolean}
+              hidden: {type: boolean}
+              value: {type: string}
+              messageIndex: {type: integer, minimum: 1}
+    BodyRequest:
+      type: object
+      allOf: [{$ref: '#/components/schemas/ToolSample'}]
+      unevaluatedProperties: false
+      required: [direction]
+      properties:
+        direction: {enum: [request, response]}
+        actual: {type: boolean, default: false}
+        offset: {type: integer, minimum: 0, maximum: 8388608}
+        limit: {type: integer, minimum: 0, maximum: 65536, description: 0 或省略时取 65536}
+        encoding: {enum: [base64, utf8], default: base64}
+    BodyPage:
+      type: object
+      allOf: [{$ref: '#/components/schemas/ToolSample'}]
+      required: [message, offset, bytes, retainedBytes, size, partial, incomplete, decoded, encoding, data]
+      properties:
+        message: {enum: [Request, Response, Sent, Delivered]}
+        offset: {type: integer}
+        bytes: {type: integer}
+        nextOffset: {type: integer}
+        retainedBytes: {type: integer}
+        size: {type: integer, format: int64}
+        partial: {type: boolean, description: 未完整保留本条正文}
+        incomplete: {type: boolean, description: 来源有缺失或本条正文未完整保留}
+        decoded: {type: boolean}
+        encoding: {enum: [base64, utf8]}
+        data: {type: string}
+    DisplayContext:
+      type: object
+      description: 列表提供应用、端点、协议和状态。记录详情还提供连接、响应类型和手机可用的耗时分段。
+      required: [size]
+      properties:
+        transport: {type: string}
+        alpn: {type: string}
+        upstreamProtocol: {type: string}
+        connectionId: {type: string}
+        streamId: {type: string}
+        captureSource: {type: string}
+        responseType: {type: string}
+        tlsReason: {type: string}
+        ruleName: {type: string}
+        requestAction: {type: string}
+        responseAction: {type: string}
+        messageCount: {type: integer}
+        findingCount: {type: integer}
+        timing:
+          type: object
+          required: [preparationMs, upstreamMs, transferMs]
+          properties:
+            preparationMs: {type: integer, minimum: 0}
+            upstreamMs: {type: integer, minimum: 0}
+            transferMs: {type: integer, minimum: 0}
+        app: {type: string}
+        host: {type: string}
+        ip: {type: string}
+        port: {type: integer}
+        path: {type: string, description: 不含查询参数}
+        protocol: {type: string}
+        application: {type: string}
+        state: {type: string}
+        size: {type: integer, format: int64}
+        parentId: {type: string}
+        truncated: {type: boolean}
     Summary:
       type: object
       required: [ref, atMs, grpcStatus, isFailure, durationMs, partial]
       properties:
         ref: {$ref: '#/components/schemas/Ref'}
+        context: {$ref: '#/components/schemas/DisplayContext'}
         revision: {$ref: '#/components/schemas/Revision', description: 工作集的标注、处置和重放使用此版本。与列表 version 分开使用。}
         atMs: {type: integer, format: int64}
         method: {type: string, maxLength: 64}
@@ -2245,6 +2676,7 @@ components:
 
     ScanCoverage:
       type: object
+      allOf: [{$ref: '#/components/schemas/SnapshotInfo'}]
       required: [instanceId, sessionId, source, version, total, scanned, matched, scanComplete, incomplete, unreadable, unknownFailures, partialRecords]
       properties:
         instanceId: {$ref: '#/components/schemas/ID'}
@@ -2333,6 +2765,34 @@ components:
               text: {type: string}
               source: {type: string}
               color: {type: string}
+    FieldReport:
+      type: object
+      description: 按字段名、来源、类型、请求或响应及是否为长连接消息分组。按记录数和出现次数降序。保留前 2048 个不同分组，超过时标记 truncated。每组给出一条示例记录 ID。
+      required: [connections, missing, partial, groups, truncated, items]
+      properties:
+        schemaVersion: {type: string}
+        connections: {type: integer, minimum: 0}
+        missing: {type: integer, minimum: 0}
+        partial: {type: integer, minimum: 0}
+        groups: {type: integer, minimum: 0, maximum: 2048}
+        truncated: {type: boolean}
+        items:
+          type: array
+          maxItems: 80
+          items:
+            type: object
+            required: [name, source, kind, response, message, records, occurrences, hidden, recordId]
+            properties:
+              name: {type: string}
+              source: {type: string}
+              kind: {type: string}
+              response: {type: boolean}
+              message: {type: boolean}
+              records: {type: integer, minimum: 1}
+              occurrences: {type: integer, minimum: 1}
+              hidden: {type: integer, minimum: 0}
+              recordId: {$ref: '#/components/schemas/ID'}
+              messageIndex: {type: integer, minimum: 1}
     CheckReport:
       type: object
       additionalProperties: false

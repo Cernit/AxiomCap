@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"dev.axiomcap/remote"
+	"dev.axiomcap/remote/contracttest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -124,9 +126,17 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 		return online.request(ctx, method, path, body)
 	}})
 	list, err := c.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 46 {
+	if err != nil {
 		t.Fatal(err)
 	}
+	if info := c.InitializeResult().ServerInfo; info.Name != "axiomcap-mcp" || info.Version != executableVersion {
+		t.Fatal(info)
+	}
+	names := make([]string, 0, len(list.Tools))
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	contracttest.Operations(t, "../../docs/design/remote-v1.yaml", names)
 	call := func(name, args, want string, failed bool) {
 		t.Helper()
 		r, err := c.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: json.RawMessage(args)})
@@ -165,7 +175,7 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 	const rev = `"expectedRevision":"123456789012345678901234"`
 	call("config_get", "{}", "savedRevision", false)
 	call("config_get", `{"domain":"extensions"}`, "savedRevision", false)
-	call("config_get", `{"domain":"guard"}`, "validating", true)
+	call("config_get", `{"domain":"unknown"}`, "validating", true)
 	for _, change := range []string{
 		`"domain":"backend","patch":{"backend":"ecapture"}`,
 		`"domain":"https","patch":{"httpsPolicy":{"Bypass":true,"Only":[],"Exclude":[]}}`,
@@ -263,5 +273,124 @@ func TestQueryFixturesRoundTrip(t *testing.T) {
 				t.Fatalf("%s became %s", tc.Filter, out)
 			}
 		})
+	}
+}
+
+// Mirror requests through the SDK and verify that false values, cleared
+// fields, cross-session references and pinned versions reach the phone.
+func TestLiveAndSettingsToolContract(t *testing.T) {
+	var forwarded atomic.Int32
+	c := connectTestClient(t, pinnedTestPhone(t, func(w http.ResponseWriter, r *http.Request) {
+		forwarded.Add(1)
+		var args map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+			t.Error(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"path": r.URL.Path, "input": args})
+	}))
+	ctx := t.Context()
+	tools, err := c.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		var schema struct {
+			Properties map[string]struct {
+				Enum       []string       `json:"enum"`
+				Properties map[string]any `json:"properties"`
+			} `json:"properties"`
+		}
+		raw, _ := json.Marshal(tool.InputSchema)
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatal(tool.Name, err)
+		}
+		switch tool.Name {
+		case "config_get", "config_preview":
+			if !reflect.DeepEqual(schema.Properties["domain"].Enum, remote.ConfigDomains()) {
+				t.Fatal("config domains", tool.Name)
+			}
+			if tool.Name == "config_preview" {
+				patch := schema.Properties["patch"].Properties
+				for _, domain := range append([]string{""}, remote.ConfigDomains()...) {
+					for _, name := range remote.ConfigFields(domain) {
+						if _, exists := patch[name]; !exists {
+							t.Fatal("missing property", domain, name)
+						}
+						delete(patch, name)
+					}
+				}
+				if len(patch) != 0 {
+					t.Fatal("unassigned patch fields", patch)
+				}
+			}
+		case "records_list", "records_get", "records_body", "records_analyze", "records_inspect", "records_compare", "records_explore", "records_tags", "records_checks", "records_fields", "records_messages", "session_get":
+			if !reflect.DeepEqual(schema.Properties["source"].Enum, remote.ReadSources()) {
+				t.Fatal(tool.Name, "missing source")
+			}
+			fallthrough
+		case "guard_events", "plugins_list", "plugin_configure":
+			if tool.Annotations == nil || tool.Annotations.ReadOnlyHint != (tool.Name != "plugin_configure") {
+				t.Fatal("read-only annotation", tool.Name)
+			}
+		}
+	}
+	const ref = `{"instanceId":"i","sessionId":"s","recordId":"r"}`
+	const sample = `"ref":` + ref + `,"source":"liveHistory","version":"v"`
+	const body = sample + `,"direction":"response"`
+	const compare = `"left":` + ref + `,"right":{"instanceId":"i","sessionId":"s2","recordId":"r2"},"source":"liveHistory","version":"v","direction":"response","part":"summary"`
+	const plugin = `"operationId":"0123456789abcdef","expectedRevision":"1234567890abcdef1234567890abcdef","pluginId":"org.test"`
+	const rev = `"expectedRevision":"123456789012345678901234",`
+	for _, tc := range []struct {
+		tool, args string
+		valid      bool
+	}{
+		{"records_list", `"source":"liveHistory","sessionId":"s","version":"v","includeContext":true`, true},
+		{"records_get", sample + `,"includeContext":true`, true},
+		{"records_body", body + `,"encoding":"utf8","offset":65536,"limit":65536`, true},
+		{"records_body", body + `,"offset":-1`, false},
+		{"records_body", body + `,"limit":65537`, false},
+		{"records_body", body + `,"encoding":"json"`, false},
+		{"records_explore", sample + `,"cursor":"next","limit":1`, true},
+		{"session_get", `"sessionId":"s","source":"liveHistory","version":"v"`, true},
+		{"records_compare", compare + `,"rightSource":"closedHistory","rightVersion":"v2"`, true},
+		{"records_compare", compare + `,"rightSource":"closedHistory"`, false},
+		{"records_compare", compare + `,"rightVersion":"v2"`, false},
+		{"guard_events", `"limit":1`, true},
+		{"plugins_list", `"includeSettings":true`, true},
+		{"plugin_configure", plugin + `,"action":"settings","scope":{},"values":{"compact":false,"title":"","count":0}`, true},
+		{"plugin_configure", plugin + `,"action":"up"`, true},
+		{"plugin_configure", plugin + `,"action":"disable","values":{"active":true}`, false},
+		{"plugin_configure", plugin + `,"action":"settings"`, false},
+		{"config_preview", rev + `"domain":"display","patch":{"appearance":"LIGHT","compactRows":false,"showRate":false,"pendingAlerts":false,"floatingControls":false}`, true},
+		{"config_preview", rev + `"domain":"guard","patch":{"guardTarget":""}`, true},
+		{"config_preview", rev + `"domain":"observer","patch":{"autoObserver":false,"observerPort":65535}`, true},
+		{"config_preview", rev + `"domain":"standby","patch":{"standby":false}`, true},
+		{"config_preview", rev + `"domain":"display","patch":{"standby":false,"compactRows":true}`, false},
+		{"config_preview", rev + `"domain":"display","patch":{"appearance":"invalid"}`, false},
+		{"config_preview", rev + `"domain":"observer","patch":{"observerPort":65536}`, false},
+	} {
+		before := forwarded.Load()
+		raw := json.RawMessage("{" + tc.args + "}")
+		result, err := c.CallTool(ctx, &mcp.CallToolParams{Name: tc.tool, Arguments: raw})
+		if err != nil || result.IsError == tc.valid {
+			t.Fatalf("%s %s: %v %+v", tc.tool, raw, err, result)
+		}
+		if !tc.valid {
+			if forwarded.Load() != before {
+				t.Fatal("invalid request sent to device", tc.tool)
+			}
+			continue
+		}
+		var input any
+		if err := json.Unmarshal(raw, &input); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"path": "/v1/" + tc.tool, "input": input}
+		// SDK versions may bind numbers to json.Number or float64.
+		expected, _ := json.Marshal(want)
+		got, err := json.Marshal(result.StructuredContent)
+		if err != nil || !bytes.Equal(expected, got) {
+			t.Fatalf("%s %s became %+v", tc.tool, raw, result.StructuredContent)
+		}
 	}
 }

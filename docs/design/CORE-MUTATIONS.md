@@ -49,8 +49,8 @@
 | --- | --- | --- |
 | `records_annotate` | `targets` 中每条提供 `recordId`、`revision`。结果返回 `count` 和实际改动数 `changed` | 仅 `workingSet`，一次 1–500 条。遗漏字段保留，空串清除。色标可批量修改，备注限单条、最多 500 个 Unicode 码点。任一行缺失或过期都不改动整批 |
 | `files_stage` | 每个文件固定 `uploadId`、`name`、`size`，从 `offset: 0` 开始发送 Base64 `data`。返回 `fileId`、`next`、`size`、`expiresMs` | 只接受文件名。按 `next` 续传，已写字节不能替换。`next == size` 才可导入 |
-| `session_import` | 提交已完成的 `fileId`，成功后返回新 `sessionId` | 支持 HAR、AxiomCap JSON 和 .axcap。完成后新会话直接可见 |
-| `session_export` | 提交 `source`、列表 `version`、`format` 和范围。完成后返回 `fileId` 与 `fileExpiresMs` | 必须明确选用非空 `recordIds` 或 `wholeSource: true`，后者忽略筛选。支持工作集与已关闭存档，导出内容见下文 |
+| `session_import` | 提交已完成的 `fileId`，成功后返回新 `sessionId` | 支持 HAR、AxiomCap JSON、.axcap 以及至多 1 MiB 的单条 .http 或 .https 离线报文。完成后新会话直接可见 |
+| `session_export` | 提交 `source`、列表 `version`、`format` 和范围。完成后返回 `fileId` 与 `fileExpiresMs` | 必须明确选用非空 `recordIds` 或 `wholeSource: true`，后者忽略筛选。支持工作集、抓包中快照和已关闭存档，导出内容见下文 |
 | `files_read` | 用导出返回的 `fileId`、`offset` 获取 Base64 `data`。按 `next` 读取至 `size` | 仅发起导出的电脑可以下载。不能读取上传文件、任意路径、其他电脑的文件或已过期文件。下载后的副本无法收回 |
 | `session_delete` | `instanceId` 和 `sessionId`，预览工作集及存档数量 | 删除整个会话及其本机正文、标注和重发列表。活动会话、写入收尾、等待或重放中不可删除。审批后目标变化须重新核对 |
 | `schema_list` | `{}` 返回 `revision`、`active` 和 `groups` | 只提供类型库摘要，不返回描述文件。以下三项变更需提交 `expectedRevision` |
@@ -66,7 +66,7 @@
 先读 `records_get`。仅当详情提供 `pending` 时才能处置断点。重放只能使用 `replayVariants` 列出的版本。请直接使用接口给出的可用性信息。
 
 - `pendingUnavailable` 区分非等待项、阶段或版本已变、等待到期、会话已失效、忙碌和不支持的来源。重新获取记录不会延长等待期限。
-- `replayUnavailable` 区分只读导入、请求仍在处理、无请求、正文不完整、协议升级和尚不支持的来源。`closed_history` 表示读取的是已关闭存档。两种操作都需要当前工作集引用。
+- `replayUnavailable` 区分只读导入、请求仍在处理、无请求、正文不完整、协议升级和尚不支持的来源。`closed_history` 表示读取的是已关闭存档，`live_history` 表示抓包中快照。两种操作都需要当前工作集引用。
 
 ### 导出与文件约束
 
@@ -103,7 +103,7 @@
 (cd engine && go vet ./... && go test -race -count=1 -shuffle=on ./...)
 # 分别测量 JSON 和 HAR 预览的每次分配量。样本含 200 条记录，正文共 12.5 MiB。
 (cd engine && GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkPreviewWorkingSet$' -benchmem -benchtime=8x -count=5 .)
-(cd tools/axiom-mcp && go vet ./... && go test -race -count=1 -shuffle=on ./...)
+(cd tools/axiomcap-mcp && go vet ./... && go test -race -count=1 -shuffle=on ./...)
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:testDebugUnitTest :app:lintDebug -x :app:buildZygisk
 ```
 
@@ -167,7 +167,7 @@ adb -s "${ANDROID_SERIAL:?}" shell am instrument -w -e class "$classes" \
 | 环境 | 本轮结果 |
 | --- | --- |
 | Go 引擎和 MCP | 两个模块通过 `go vet` 和乱序竞态检测，引擎 343 项顶层测试，MCP 3 组，无失败或跳过。另选 17 项手机操作、并发、撤权和替换用例重复 12 轮通过 |
-| 契约 | OpenAPI 3.1 校验通过，共 33 条路径。17 种操作的 96 组实测请求与响应、18 组文档样例通过 JSON Schema 校验。另验未声明字段、空值和私有字段拒绝。[MCP 往返测试](../../tools/axiom-mcp/mutations_test.go)逐例核对实际转发的参数、结构化结果和 HTTP 请求次数，重复 12 轮通过 |
+| 契约 | OpenAPI 3.1 校验通过，共 33 条路径。17 种操作的 96 组实测请求与响应、18 组文档样例通过 JSON Schema 校验。另验未声明字段、空值和私有字段拒绝。[MCP 往返测试](../../tools/axiomcap-mcp/mutations_test.go)逐例核对实际转发的参数、结构化结果和 HTTP 请求次数，重复 12 轮通过 |
 | 网页与 MCP | Edge 159 与 MCP 1.10.0 经 ADB 转发连接同一隔离应用。跨端标注冲突、分块文件传输、类型库版本、删除、撤权和重新配对通过。网页断线后按 ID 取回结果，MCP 重复同一操作得到相同子记录。两次独立确认对应回环服务两次收件 |
 | 并发处置 | Go 测试进程中，网页和 MCP 对同一模拟等待项分别申请放行和终止。并发确认只有一方成功，重复提交没有第二次处置 |
 | Android 构建 | 常规包名的 Debug、测试 APK、未签名 Release 构建通过，检查包名、arm64-v8a 和 x86_64 的 16 KiB 对齐及临时宿主排除。5 项单元测试通过。Lint 为 0 错误、6 条既有警告，涉及依赖版本和偏好编辑器用法。跳过独立 Zygisk 模块 |
@@ -192,4 +192,4 @@ adb -s "${ANDROID_SERIAL:?}" shell am instrument -w -e class "$classes" \
 | Android 15 真机 | API 35 独立应用 ID 下，29 项核心与文件等测试、3 项界面测试通过。系统阻止测试框架从后台打开页面时，用 ADB 在前台启动隔离应用，未更改系统权限。测试完成后已卸载两个临时包，删除设备上的临时测试日志，保留原安装。 |
 | Android 17 模拟器 | API 37、16 KiB 内存页。首轮 79 项实际执行通过，两项待命测试因通知权限跳过。只在临时模拟器上为测试包授予通知权限，补跑两项并增加六项正文导出、存档、编辑后搜索及观察模式测试，均通过。共 87 项。 |
 
-[批量标注验证](../../engine/mutation_annotation_test.go)、[文件传输验证](../../engine/mutation_files_test.go)、[类型库与删除验证](../../engine/mutation_schema_test.go)、[断点和重放验证](../../engine/mutation_traffic_test.go)以及 [MCP 工具验证](../../tools/axiom-mcp/mutations_test.go)可在仓库内重跑。浏览器与 MCP 的联合验证使用临时测试宿主，常规 APK 不包含该宿主。测试仅使用合成数据、商城样例和回环服务，未连接云端模型，未对真实业务流量执行断点或重放。
+[批量标注验证](../../engine/mutation_annotation_test.go)、[文件传输验证](../../engine/mutation_files_test.go)、[类型库与删除验证](../../engine/mutation_schema_test.go)、[断点和重放验证](../../engine/mutation_traffic_test.go)以及 [MCP 工具验证](../../tools/axiomcap-mcp/mutations_test.go)可在仓库内重跑。浏览器与 MCP 的联合验证使用临时测试宿主，常规 APK 不包含该宿主。测试仅使用合成数据、商城样例和回环服务，未连接云端模型，未对真实业务流量执行断点或重放。

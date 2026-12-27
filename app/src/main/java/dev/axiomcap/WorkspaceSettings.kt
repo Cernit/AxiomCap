@@ -1,6 +1,8 @@
 package dev.axiomcap
 
+import android.app.NotificationManager
 import android.content.SharedPreferences
+import android.provider.Settings
 import androidx.compose.runtime.*
 import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
@@ -46,12 +48,16 @@ internal class WorkspaceSettings(private val app: CapApp) {
         "analysis" -> app.getSharedPreferences("analysis", 0)
         "extensions" -> app.getSharedPreferences("javascript", 0)
         "sources" -> app.getSharedPreferences("pluginCatalogs", 0)
+        "standby" -> app.getSharedPreferences("remote", 0)
         else -> prefs
     }
     private val keys = mapOf(
         "backend" to listOf("backend"), "https" to listOf("httpsPolicy"), "rules" to listOf("rules"),
         "analysis" to listOf("scope", "presets"), "extensions" to listOf("scripts", "rewriteOrder"),
         "sources" to listOf("sources"),
+        "display" to listOf("appearance", "compactRows", "showRate", "floatingControls", "pendingAlerts"),
+        "observer" to listOf("autoObserver", "observerPort"), "guard" to listOf("guardTarget"),
+        "standby" to listOf("standby"),
     )
 
     fun revision(domain: String) = if (domain.isEmpty()) saved.revision else documents.getValue(domain).getString("savedRevision")
@@ -62,13 +68,20 @@ internal class WorkspaceSettings(private val app: CapApp) {
         val versions = json()
         keys.forEach { (domain, names) ->
             val values = storage(domain).all
-            for (key in names) if (key in values) extra.put(key, values[key] as? String ?: "!")
+            for (key in names) if (key in values) {
+                val raw = when (key) {
+                    "showRate", "compactRows", "pendingAlerts", "floatingControls", "autoObserver", "standby" -> values[key] as? Boolean
+                    "observerPort" -> values[key] as? Int
+                    else -> values[key] as? String
+                }
+                extra.put(key, raw?.toString() ?: "!")
+            }
             versions.put(domain, values[domain + "Revision"] as? String)
         }
         return prefs.readWorkspace(load, extra, versions)
     }
 
-    fun load(): String {
+    fun load() {
         val data = readStored(load = true)
         val domains = data.getJSONObject("Domains")
         for (domain in keys.keys) {
@@ -90,7 +103,6 @@ internal class WorkspaceSettings(private val app: CapApp) {
                 putString("workspaceRevision", saved.revision)
             }
         }
-        return guard
     }
 
     fun save(patch: Json, expected: String = saved.revision, done: (() -> Unit)? = null) {
@@ -116,12 +128,21 @@ internal class WorkspaceSettings(private val app: CapApp) {
 
     // Build and check every Android projection before committing the file.
     // A failed write must leave both the UI and live engine on the old revision.
-    private fun persistDomain(domain: String, revision: String, patch: Json, config: Json): () -> Unit {
+    private fun persistDomain(domain: String, revision: String, patch: Json, config: Json, remote: Boolean): () -> Unit {
         val file = storage(domain)
-        val values = mutableMapOf(domain + "Revision" to revision)
+        val values = mutableMapOf<String, Any>(domain + "Revision" to revision)
         val nextCatalogs = if (domain == "sources") {
             verifiedCatalogs(patch.getJSONArray("sources"), catalogs)
         } else emptyList()
+        if (remote) {
+            if (patch.optBoolean("floatingControls") && !app.floatingControls && !Settings.canDrawOverlays(app))
+                throw PermissionRequired("请先在手机允许悬浮窗。")
+            if (patch.optBoolean("pendingAlerts") && !app.pendingAlerts && !app.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+                throw PermissionRequired("请先在手机允许断点通知。")
+            if (patch.optBoolean("standby") && !app.remote.standby.enabled && !app.remote.standby.notificationsAllowed())
+                throw PermissionRequired("请先在手机允许远程待命通知。")
+            if (domain == "guard") app.targetUids(CaptureApps.forTarget(config.getString("guardTarget")))
+        }
         when (domain) {
             "analysis" -> {
                 config.getJSONArray("scope").objects().forEach { ScopeRule.from(it) }
@@ -130,17 +151,30 @@ internal class WorkspaceSettings(private val app: CapApp) {
             "extensions" -> config.getJSONArray("scripts").objects().forEach { UserScript.from(it) }
         }
         for (key in keys.getValue(domain)) if (patch.has(key)) {
-            values[key] = if (key == "sources") JSONArray(nextCatalogs).toString() else config.get(key).toString()
+            values[key] = when (key) {
+                "sources" -> JSONArray(nextCatalogs).toString()
+                "showRate", "compactRows", "pendingAlerts", "floatingControls", "autoObserver", "standby" -> config.getBoolean(key)
+                "observerPort" -> config.getInt(key)
+                else -> config.get(key).toString()
+            }
         }
+        // Legacy profiles without an explicit mode infer it from the absence
+        // of a port. A port-only patch must not switch mode after a restart.
+        if (domain == "observer" && patch.has("observerPort")) values["autoObserver"] = config.getBoolean("autoObserver")
         check(writeDocument(file, values)) { "保存配置失败，仍使用原设置。" }
         return {
             documents[domain] = json("savedRevision" to revision, "config" to config)
             when (domain) {
                 "backend" -> app.backendChanged()
+                "display" -> if (patch.has("floatingControls")) app.floatingControlsUnavailable = false
+                "guard" -> app.guardTargetChanged()
+                "standby" -> app.remote.standby.preferenceChanged()
                 "sources" -> catalogs = nextCatalogs
             }
         }
     }
+
+    private class PermissionRequired(message: String) : IllegalStateException(message)
 
     private fun commit(plan: Json, done: (() -> Unit)?, remote: Boolean = false): Boolean {
         val revision = plan.getString("revision")
@@ -150,7 +184,7 @@ internal class WorkspaceSettings(private val app: CapApp) {
         val previous = saved
         saving = true
         fun persist(): () -> Unit {
-            if (domain.isNotEmpty()) return persistDomain(domain, revision, patch, config)
+            if (domain.isNotEmpty()) return persistDomain(domain, revision, patch, config, remote)
             val next = SavedWorkspace(config, revision)
             if (remote && patch.has("target")) app.targetUids(next.apps)
             check(writeWorkspace(prefs, next, patch)) { "保存配置失败，仍使用原设置。" }
@@ -160,7 +194,8 @@ internal class WorkspaceSettings(private val app: CapApp) {
             }
         }
         fun finish(result: Result<() -> Unit>): Boolean {
-            Bridge.invoke("workspaceFinish", "ID" to revision, "Confirmed" to result.isSuccess)
+            val blocker = if (result.exceptionOrNull() is PermissionRequired) "needs_device_action" else ""
+            Bridge.invoke("workspaceFinish", "ID" to revision, "Confirmed" to result.isSuccess, "Action" to blocker)
             saving = false
             val publish = result.getOrElse {
                 app.message = it.message ?: "保存配置失败"
@@ -209,10 +244,17 @@ internal fun writeWorkspace(prefs: SharedPreferences, next: SavedWorkspace, patc
     return commitPreferences(prefs, old, keys, edit)
 }
 
-internal fun writeDocument(prefs: SharedPreferences, values: Map<String, String>): Boolean {
+internal fun writeDocument(prefs: SharedPreferences, values: Map<String, Any>): Boolean {
     val old = prefs.all
     val edit = prefs.edit()
-    values.forEach { (key, value) -> edit.putString(key, value) }
+    values.forEach { (key, value) ->
+        when (value) {
+            is Boolean -> edit.putBoolean(key, value)
+            is Int -> edit.putInt(key, value)
+            is String -> edit.putString(key, value)
+            else -> error("设置类型无效")
+        }
+    }
     return commitPreferences(prefs, old, values.keys, edit)
 }
 

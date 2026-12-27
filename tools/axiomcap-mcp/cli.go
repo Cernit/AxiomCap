@@ -12,7 +12,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const usage = `axiom-mcp · AxiomCap 电脑连接程序
+const (
+	executableName    = "axiomcap-mcp"
+	executableVersion = "2.4.0"
+)
+
+const usage = `axiomcap-mcp · AxiomCap 电脑连接程序
 
   connect [IP[:端口] | 设备 ID]   首次配对、更新地址或重连
   devices                         检查已保存手机的连接和授权状态，* 表示当前选择
@@ -21,20 +26,26 @@ const usage = `axiom-mcp · AxiomCap 电脑连接程序
   forget --local 设备ID           只清理已无法联系的手机在本机的记录
   web [--no-open]                 启动本机网页
   serve                           启动 MCP stdio，无需填写地址
+  --version                       显示电脑程序和 MCP 服务版本
   call 操作名 [JSON | -]          调用手机 API，- 从标准输入读取
 
 默认端口 9527。示例
-  axiom-mcp connect 192.168.1.103
-  axiom-mcp call capture_apps '{"query":"NetLab"}'
-  axiom-mcp call config_get
-  axiom-mcp call capture_preflight
-  axiom-mcp call capture_start
-  axiom-mcp call capture_status
-  axiom-mcp call capture_stop '{"sessionId":"替换为本次的 status.sessionId"}'
-  axiom-mcp call sessions_list`
+  axiomcap-mcp connect 192.168.1.103
+  axiomcap-mcp call capture_apps '{"query":"NetLab"}'
+  axiomcap-mcp call config_get
+  axiomcap-mcp call capture_preflight
+  axiomcap-mcp call capture_start
+  axiomcap-mcp call capture_status
+  axiomcap-mcp call records_list '{"sessionId":"替换为本次的 status.sessionId","source":"liveHistory","includeContext":true}'
+  axiomcap-mcp call capture_stop '{"sessionId":"替换为本次的 status.sessionId"}'
+  axiomcap-mcp call sessions_list`
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
+		fmt.Println(executableName, executableVersion)
+		return
+	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Println(usage)
 		return
@@ -48,13 +59,13 @@ func main() {
 	if err != nil {
 		switch err {
 		case errPair:
-			fmt.Fprintln(os.Stderr, "请先运行 axiom-mcp connect 手机IP")
+			fmt.Fprintln(os.Stderr, "请先运行 axiomcap-mcp connect 手机IP")
 		case errUnauthorized:
-			fmt.Fprintln(os.Stderr, "手机未信任这台电脑，请运行 axiom-mcp connect 手机IP 重新配对。")
+			fmt.Fprintln(os.Stderr, "手机未信任这台电脑，请运行 axiomcap-mcp connect 手机IP 重新配对。")
 		case errIdentity:
 			fmt.Fprintln(os.Stderr, "手机身份不匹配，已停止连接。请核对地址及已配对设备。")
 		case unavailable:
-			fmt.Fprintln(os.Stderr, "连接失败，请检查手机远程开关和网络，或运行 axiom-mcp connect 新地址。")
+			fmt.Fprintln(os.Stderr, "连接失败，请检查手机远程开关和网络，或运行 axiomcap-mcp connect 新地址。")
 		default:
 			fmt.Fprintln(os.Stderr, err)
 		}
@@ -76,7 +87,7 @@ func (d *desktop) run(ctx context.Context, args []string, in io.Reader, out io.W
 			return err
 		}
 		if len(state.Phones) == 0 {
-			fmt.Fprintln(out, "尚未配对，请运行 axiom-mcp connect 手机IP")
+			fmt.Fprintln(out, "尚未配对，请运行 axiomcap-mcp connect 手机IP")
 			return nil
 		}
 		status := d.deviceStatuses(ctx, state.Phones)

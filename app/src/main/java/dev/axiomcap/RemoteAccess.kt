@@ -169,9 +169,14 @@ internal class RemoteAccess(private val app: CapApp) {
                                 continue
                             }
                             if (action.startsWith("schema_") && app.protoLibrary.busy) continue
-                            val result = withContext(Dispatchers.IO) {
-                                Bridge.invoke("mutationRun", "ID" to job.getString("id"), "Token" to job.getString("token"))
+                            val pluginChange = action == "plugin_configure"
+                            if (pluginChange && (app.plugins.busy || app.workspace.saving)) continue
+                            val commit: suspend () -> Json = {
+                                withContext(Dispatchers.IO) {
+                                    Bridge.invoke("mutationRun", "ID" to job.getString("id"), "Token" to job.getString("token"))
+                                }
                             }
+                            val result = if (pluginChange) app.plugins.remoteChange(commit) else commit()
                             if (result.str("state") == "succeeded") {
                                 when {
                                     action == "session_delete" -> app.forgetSession(job.getString("session"))

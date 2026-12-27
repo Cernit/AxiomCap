@@ -46,11 +46,18 @@ func (e *Engine) workspaceRuntime(cmd command) (any, error) {
 }
 
 func (s *configSlot) applied(domain string, c Config) bool {
-	if domain == "analysis" || domain == "sources" {
+	if immediateDomain(domain) {
 		return true
 	}
 	if c.Mode != "debug" && c.Mode != "guard" {
 		return false
+	}
+	if domain == "guard" {
+		return c.Mode == "guard" && c.Target == *s.saved.GuardTarget
+	}
+	if domain == "observer" {
+		return c.Mode == "debug" && c.Backend == "ecapture" && c.AutoObserver == *s.saved.AutoObserver &&
+			(c.AutoObserver || c.ObserverPort == *s.saved.ObserverPort)
 	}
 	if domain == "backend" {
 		return c.Backend == *s.saved.Backend
@@ -77,7 +84,7 @@ func (s *configSlot) applied(domain string, c Config) bool {
 // currently relevant projection under Engine.mu, leaving session resources,
 // in-flight requests, temporary rules and network simulation untouched.
 func (e *Engine) activateLocked(domain string, s *configSlot) {
-	if domain == "analysis" || domain == "sources" {
+	if immediateDomain(domain) {
 		s.effective = s.revision
 		return
 	}

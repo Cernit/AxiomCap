@@ -19,36 +19,25 @@ class CapApp : Application() {
     val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { getSharedPreferences("workspace", MODE_PRIVATE) }
 
-    internal var appearance by mutableStateOf(Appearance.SYSTEM)
-        private set
-    internal var compactRows by mutableStateOf(false)
-        private set
-    internal var showRate by mutableStateOf(true)
-        private set
-    internal var floatingControls by mutableStateOf(false)
-        private set
+    private val display get() = workspace.config("display")
+    internal val appearance get() = Appearance.valueOf(display.getString("appearance"))
+    internal val compactRows get() = display.getBoolean("compactRows")
+    internal val showRate get() = display.getBoolean("showRate")
+    internal val floatingControls get() = display.getBoolean("floatingControls")
     internal var floatingControlsUnavailable by mutableStateOf(false)
     internal val shouldShowFloatingControls
         get() = debug && floatingControls && !floatingControlsUnavailable
 
     internal fun setAppearance(value: Appearance) {
-        appearance = value
-        prefs.edit { putString("appearance", value.name) }
+        workspace.saveDomain("display", json("appearance" to value.name))
     }
 
     internal fun configureFloatingControls(enabled: Boolean) {
-        floatingControls = enabled
-        floatingControlsUnavailable = false
-        prefs.edit { putBoolean("floatingControls", enabled) }
+        workspace.saveDomain("display", json("floatingControls" to enabled))
     }
 
     internal fun setListDisplay(compact: Boolean = compactRows, rate: Boolean = showRate) {
-        compactRows = compact
-        showRate = rate
-        prefs.edit {
-            putBoolean("compactRows", compact)
-            putBoolean("showRate", rate)
-        }
+        workspace.saveDomain("display", json("compactRows" to compact, "showRate" to rate))
     }
 
     internal val scripts by derivedStateOf {
@@ -64,8 +53,8 @@ class CapApp : Application() {
     private val captureBackend get() = workspace.config("backend").getString("backend")
     internal val collector by lazy { CollectorPackage(this) }
     internal val unpin by lazy { UnpinManager(this) }
-    private var autoObserver by mutableStateOf(true)
-    private var observerPort by mutableIntStateOf(28257)
+    private val autoObserver get() = workspace.config("observer").getBoolean("autoObserver")
+    private val observerPort get() = workspace.config("observer").getInt("observerPort")
     internal var skippedEvents by mutableIntStateOf(0)
     internal val workspace = WorkspaceSettings(this)
     private val captureApps get() = workspace.saved.apps
@@ -112,8 +101,7 @@ class CapApp : Application() {
     var started by mutableLongStateOf(0L)
     var stopped by mutableLongStateOf(0L)
     var captureSetup by mutableStateOf(Setup())
-    var guardTarget by mutableStateOf("")
-        private set
+    val guardTarget get() = workspace.config("guard").getString("guardTarget")
     internal val guardTargetValid get() = guardTarget != "!"
     var guardBackend by mutableStateOf("vpn")
         private set
@@ -228,7 +216,7 @@ class CapApp : Application() {
     val currentSetup
         get() = if (debug || reviewing) captureSetup else setup
 
-    var pendingAlerts by mutableStateOf(true)
+    val pendingAlerts get() = display.getBoolean("pendingAlerts")
     internal var ruleTab by mutableStateOf(RuleTab.BREAKPOINTS)
     internal var toolsTab by mutableStateOf(ToolsTab.BOX)
     internal var analysisTab by mutableStateOf(AnalysisTab.SITES)
@@ -356,17 +344,10 @@ class CapApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Bridge.app = this
-        appearance = Appearance.entries.find { it.name == prefs.getString("appearance", null) } ?: Appearance.SYSTEM
-        compactRows = prefs.getBoolean("compactRows", false)
-        showRate = prefs.getBoolean("showRate", true)
-        floatingControls = prefs.getBoolean("floatingControls", false)
-        guardTarget = workspace.load()
+        workspace.load()
         plugins.initialize()
         protoLibrary.update("list")
         unpin.initialize()
-        pendingAlerts = prefs.getBoolean("pendingAlerts", true)
-        autoObserver = prefs.getBoolean("autoObserver", !prefs.contains("observerPort"))
-        observerPort = prefs.getInt("observerPort", 28257)
         if (prefs.contains("host") || prefs.contains("https")) prefs.edit {
             remove("host")
             remove("https")
@@ -377,9 +358,11 @@ class CapApp : Application() {
     fun configureGuard(target: String) {
         check(!guarding && !resumeGuard && !busy)
         CaptureApps.forTarget(target) // Never persist a malformed or self-referential guard.
-        if (target != guardTarget) rootPreviews.remove("guard")
-        guardTarget = target
-        prefs.edit { putString("guardTarget", target) }
+        if (target != guardTarget) workspace.saveDomain("guard", json("guardTarget" to target))
+    }
+
+    internal fun guardTargetChanged() {
+        rootPreviews.remove("guard")
     }
 
     fun cachedLabel(id: String) = appLabels[id]
@@ -405,11 +388,8 @@ class CapApp : Application() {
             if (captureApps != next.apps) return
         }
         if (next.backend != captureBackend && !workspace.saveDomain("backend", json("backend" to next.capabilities.id))) return
-        observerPort = next.observerPort
-        autoObserver = next.autoObserver
-        prefs.edit {
-            putInt("observerPort", observerPort)
-            putBoolean("autoObserver", autoObserver)
+        if (next.observerPort != observerPort || next.autoObserver != autoObserver) {
+            if (!workspace.saveDomain("observer", json("observerPort" to next.observerPort, "autoObserver" to next.autoObserver))) return
         }
         if (!appsChanged && unpin.syncIssue.isNotBlank()) syncTarget()
     }
@@ -478,8 +458,7 @@ class CapApp : Application() {
     }
 
     fun setAlerts(on: Boolean) {
-        pendingAlerts = on
-        prefs.edit { putBoolean("pendingAlerts", on) }
+        workspace.saveDomain("display", json("pendingAlerts" to on))
     }
 
     fun targetBackend(next: String): Backend =

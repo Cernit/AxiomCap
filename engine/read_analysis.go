@@ -96,7 +96,7 @@ func (c readClient) analyzeRecords(ctx context.Context, q analysisQuery) (analys
 			p.add(&view.rows[i], plan, search, q.Ref != nil)
 		}
 		return c.report(ctx, q, p, plan.searches())
-	case closedHistory:
+	case closedHistory, liveHistory:
 		return c.historyAnalysis(ctx, q, plan)
 	default:
 		return analysisPage{}, errReadScope
@@ -187,6 +187,7 @@ func (s *readState) dropAnalysisToken(token string) {
 func (s *readState) dropAnalyses(clientID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.dropLiveLocked(func(v *liveSnapshot) bool { return v.owner == clientID })
 	s.extensions = slices.DeleteFunc(s.extensions, func(scan *extensionScan) bool {
 		if scan.clientID != clientID {
 			return false
@@ -224,7 +225,7 @@ func (s *readState) saveAnalysis(scan *analysisScan, progress analysisProgress) 
 	for _, entry := range s.analyses {
 		total += entry.total
 	}
-	for len(s.analyses) >= 3 || total > maxFrames {
+	for len(s.analyses) >= 3 || total > maxFrames && len(s.analyses) > 0 {
 		oldest := s.analyses[0]
 		oldest.timer.Stop()
 		total -= oldest.total
@@ -235,15 +236,15 @@ func (s *readState) saveAnalysis(scan *analysisScan, progress analysisProgress) 
 }
 
 func (c readClient) historyAnalysis(ctx context.Context, q analysisQuery, plan recordPlan) (analysisPage, error) {
-	r, err := c.openRecording(ctx, q.SessionID)
+	r, err := c.openHistoryView(ctx, q.SessionID, q.Source, q.Version, q.Cursor)
 	if err != nil {
 		return analysisPage{}, err
 	}
-	defer r.f.Close()
+	defer r.close()
 	if q.Version != "" && q.Version != r.version {
 		return analysisPage{}, errReadRevision
 	}
-	key := readDigest("analysis", c.pageKey(q.recordsQuery, r.version), q.Version, q.Ref)
+	key := readDigest("analysis", c.pageKey(q.recordsQuery, r.version), q.Ref)
 	state := &c.e.reads
 	scan, err := state.resumeAnalysis(key, q.Cursor, c.clientID)
 	if err != nil {
@@ -265,7 +266,7 @@ func (c readClient) historyAnalysis(ctx context.Context, q analysisQuery, plan r
 		if err := ctx.Err(); err != nil {
 			return analysisPage{}, err
 		}
-		h, err := readFrame(r.f, r.index.order[p.Scanned])
+		h, err := r.frame(r.index.order[p.Scanned])
 		if err == nil && h.payload > left {
 			break
 		}

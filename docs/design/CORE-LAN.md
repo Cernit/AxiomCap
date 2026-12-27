@@ -4,13 +4,13 @@
 
 ## 首次连接
 
-手机显式开启远程后，电脑运行 `axiom-mcp connect 手机IP`。首次配对比较六位码，手机点一次确认。两端各自生成独立的 P-256 签名密钥。设备 ID 为公钥 SubjectPublicKeyInfo 的 SHA-256 摘要，证书续期不改变身份。设备名、MAC 地址和 IP 均不参与授权判定。
+手机显式开启远程后，电脑运行 `axiomcap-mcp connect 手机IP`。首次配对比较六位码，手机点一次确认。两端各自生成独立的 P-256 签名密钥。设备 ID 为公钥 SubjectPublicKeyInfo 的 SHA-256 摘要，证书续期不改变身份。设备名、MAC 地址和 IP 均不参与授权判定。
 
 | 位置 | 保存内容 |
 | --- | --- |
 | 手机 | Android Keystore 保存远程签名密钥，与抓包 CA 分离。应用的 `noBackupFilesDir/paired-computers.json` 保存本机公钥指纹、已配对电脑的公钥指纹、名称和配对 ID |
 | 电脑私钥 | macOS、Windows、Linux 共用同一文件格式。`identity` 保存随机标签，同目录的 `<标签>.key` 保存未加密的 P-256 私钥（SEC 1 DER）。拒绝符号链接和非普通文件。macOS 和 Linux 用 `0600` 创建私钥，拒绝组或其他用户拥有权限的文件。Windows 使用目录继承的文件访问权限 |
-| 电脑配置 | 系统用户配置目录的 `AxiomCap` 子目录。`devices.json` 保存手机公钥指纹、上次地址和当前选择。隔离联测可用绝对路径 `AXIOM_MCP_HOME` 指定单独的配置目录 |
+| 电脑配置 | 系统用户配置目录的 `AxiomCap` 子目录。`devices.json` 保存手机公钥指纹、上次地址和当前选择。隔离联测可用绝对路径 `AXIOMCAP_MCP_HOME` 指定单独的配置目录 |
 
 仅在显式执行 `connect 手机IP` 且私钥不存在时生成新私钥。配对重试、证书续期、Web 和 MCP 都复用该文件。已有私钥损坏或权限不符合要求时，程序会报错并保留原文件。
 
@@ -37,7 +37,7 @@
 ```sh
 (cd remote && go test -race ./...)
 (cd engine && go test -race ./...)
-(cd tools/axiom-mcp && go test -race ./...)
+(cd tools/axiomcap-mcp && go test -race ./...)
 node --test tools/phase7/remote_web.test.mjs
 ```
 

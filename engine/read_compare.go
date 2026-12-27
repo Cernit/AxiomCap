@@ -7,7 +7,7 @@ import (
 	"dev.axiomcap/engine/internal/inspect"
 )
 
-// Inspection and comparison refer to one version of the selected source.
+// Each selected session is pinned to a specific source and version.
 type messageQueryOptions struct {
 	pageRequest
 	Source    string `json:"source"`
@@ -23,6 +23,8 @@ type inspectQuery struct {
 }
 
 type compareQuery struct {
+	RightSource  string `json:"rightSource,omitempty"`
+	RightVersion string `json:"rightVersion,omitempty"`
 	messageQueryOptions
 	Left        recordRef `json:"left"`
 	Right       recordRef `json:"right"`
@@ -59,6 +61,8 @@ type inspectionPage struct {
 }
 
 type comparisonPage struct {
+	RightSource  string `json:"rightSource,omitempty"`
+	RightVersion string `json:"rightVersion,omitempty"`
 	messagePage
 	Left            selectedMessage `json:"left"`
 	Right           selectedMessage `json:"right"`
@@ -103,36 +107,22 @@ func (c readClient) messageRows(ctx context.Context, q messageQueryOptions, left
 			return a, b, false, errReadMissing
 		}
 		return view.exchanges[0], view.exchanges[1], view.evicted != nil && *view.evicted > 0, ctx.Err()
-	case closedHistory:
-		r, err := c.openRecording(ctx, session)
+	case closedHistory, liveHistory:
+		r, err := c.openHistoryView(ctx, session, q.Source, q.Version, "")
 		if err != nil {
 			return a, b, false, err
 		}
-		defer r.f.Close()
+		defer r.close()
 		if q.Version != r.version {
 			return a, b, false, errReadRevision
 		}
-		load := func(id string) (Exchange, error) {
-			if err := ctx.Err(); err != nil {
-				return Exchange{}, err
-			}
-			pos, err := r.index.locate(id)
-			if err != nil {
-				return Exchange{}, errReadMissing
-			}
-			x, err := r.exchange(r.f, pos)
-			if err != nil || x.ID != id {
-				return Exchange{}, errReadDamaged
-			}
-			return x, nil
-		}
-		a, err = load(left.RecordID)
+		a, err = r.lookup(left.RecordID)
 		if err != nil {
 			return a, b, false, err
 		}
 		b = a
 		if left != right {
-			b, err = load(right.RecordID)
+			b, err = r.lookup(right.RecordID)
 			if err != nil {
 				return a, b, false, err
 			}
@@ -228,7 +218,25 @@ func (c readClient) compareRecords(ctx context.Context, q compareQuery) (compari
 	if err != nil {
 		return page, err
 	}
-	a, b, gap, err := c.messageRows(ctx, q.messageQueryOptions, q.Left, q.Right)
+	var a, b Exchange
+	var gap bool
+	switch {
+	case q.RightSource == "" && q.RightVersion == "":
+		a, b, gap, err = c.messageRows(ctx, q.messageQueryOptions, q.Left, q.Right)
+	case q.RightSource == "" || q.RightVersion == "":
+		return page, errReadInvalid
+	default:
+		// Reuse the same-epoch lookup on each side. Never silently select
+		// a newer version for the second session.
+		a, _, gap, err = c.messageRows(ctx, q.messageQueryOptions, q.Left, q.Left)
+		if err == nil {
+			right := messageQueryOptions{Source: q.RightSource, Version: q.RightVersion}
+			var rightGap bool
+			b, _, rightGap, err = c.messageRows(ctx, right, q.Right, q.Right)
+			gap = gap || rightGap
+			page.RightSource, page.RightVersion = q.RightSource, q.RightVersion
+		}
+	}
 	if err != nil {
 		return page, err
 	}

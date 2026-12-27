@@ -60,16 +60,16 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 ## 电脑连接
 
 1. 手机上打开「工具 → 远程连接 → 开启局域网连接」。让电脑和手机连到同一可信局域网。
-2. 在电脑上运行手机显示的命令，例如 `axiom-mcp connect 192.168.1.103`。默认端口是 9527。
-3. 核对电脑和手机上的六位码，一致时在手机点「确认配对」。运行 `axiom-mcp web` 打开网页，或用 `axiom-mcp call sessions_list` 查看会话。
+2. 在电脑上运行手机显示的命令，例如 `axiomcap-mcp connect 192.168.1.103`。默认端口是 9527。
+3. 核对电脑和手机上的六位码，一致时在手机点「确认配对」。运行 `axiomcap-mcp web` 打开网页，或用 `axiomcap-mcp call sessions_list` 查看会话。
 
 **只配对自己信任的电脑。** 远程开启期间，已配对电脑上的网页、CLI 和 MCP 都能查询可启动的应用、后台启停采集、读取全部会话、修改配置、删除记录及重放请求。手机可以随时关闭远程，或单独解除某台电脑的配对。
 
 电脑配对私钥保存在本地文件中，请勿分享。使用旧版 macOS 或 Windows 系统密钥的电脑需[重新配对一次](docs/design/CORE-REMOTE.md#从系统密钥存储升级)。
 
-AI 客户端使用固定的 stdio 命令 `axiom-mcp serve`。换 IP 后程序会在局域网查找原手机。如果网络禁止组播，运行 `axiom-mcp connect 新IP` 即可更新地址，原配对继续有效。
+AI 客户端使用固定的 stdio 命令 `axiomcap-mcp serve`。换 IP 后程序会在局域网查找原手机。如果网络禁止组播，运行 `axiomcap-mcp connect 新IP` 即可更新地址，原配对继续有效。
 
-[构建、ADB 和 MCP 配置](docs/design/CORE-REMOTE.md) · [设备身份和换网重连](docs/design/CORE-LAN.md) · [接口契约](docs/design/remote-v1.yaml)
+[边抓边分析](docs/design/CORE-MCP.md) · [构建、ADB 和 MCP 配置](docs/design/CORE-REMOTE.md) · [设备身份和换网重连](docs/design/CORE-LAN.md) · [接口契约](docs/design/remote-v1.yaml)
 
 ## 让 Agent 直接抓包
 
@@ -77,16 +77,20 @@ AI 客户端使用固定的 stdio 命令 `axiom-mcp serve`。换 IP 后程序会
 
 首次使用本地 VPN，可在「工具 → 远程连接 → 本地 VPN 授权」点「检查」。使用 Root 透明代理时由手机应用在启动时获取授权，预检不会运行 Root 命令。须在设备上处理首次授权。
 
-以下示例假设已把采集范围保存为测试应用 NetLab。先核对 `capture_preflight` 的 `ready`、`backend` 和 `packageName`。若范围不符，请先通过[配置接口](docs/design/CORE-CONFIG.md)修改并核对，避免误抓其他应用。将后两条命令中的会话 ID 替换为启动返回的 `status.sessionId`。
+以下示例假设已把采集范围保存为测试应用 NetLab。先核对 `capture_preflight` 的 `ready`、`backend` 和 `packageName`。若范围不符，请先通过[配置接口](docs/design/CORE-CONFIG.md)修改并核对，避免误抓其他应用。将后两条命令中的会话 ID 替换为启动返回的 `status.sessionId`，再把列表返回的 `version` 填到分析命令中。
 
 ```sh
-axiom-mcp call capture_apps '{"query":"NetLab"}'
-axiom-mcp call config_get
-axiom-mcp call capture_preflight
-axiom-mcp call capture_start
-axiom-mcp call records_list '{"sessionId":"本次会话ID","source":"workingSet"}'
-axiom-mcp call capture_stop '{"sessionId":"本次会话ID"}'
+axiomcap-mcp call capture_apps '{"query":"NetLab"}'
+axiomcap-mcp call config_get
+axiomcap-mcp call capture_preflight
+axiomcap-mcp call capture_start
+axiomcap-mcp call records_list '{"sessionId":"本次会话ID","source":"liveHistory","includeContext":true}'
+axiomcap-mcp call records_analyze '{"sessionId":"本次会话ID","source":"liveHistory","version":"列表版本"}'
 ```
+
+**抓包期间可以直接分析，不需要暂停或停采。** 先确认 `capabilities.sources` 包含 `liveHistory`。它会合并已保存的记录和正在传输的记录。继续翻页用 `nextCursor`，查看详情、分析和导出沿用同一份 `version`。读取超过 64 KiB 的已保存正文用 `records_body`，按 `nextOffset` 继续。查看新流量时重新取首页。请检查 `incomplete`、`partial` 和漏记计数，详见[快照与正文示例](docs/design/CORE-MCP.md)。
+
+需要结束采集时调用 `axiomcap-mcp call capture_stop '{"sessionId":"本次会话ID"}'`。存档写完后用 `closedHistory`。`workingSet` 适合跟踪最新状态和操作当前记录，受 500 条和 16 MiB 内存上限约束。
 
 预检 `ready=false` 时先看 `blocker`。控制结果为 `pending` 或连接中断时，用原 `operationId` 调用 `operations_get` 查询，避免重复启动。系统收回 VPN 授权、限制后台启动或终止应用后，可能需要回到手机处理。
 
@@ -104,7 +108,7 @@ axiom-mcp call capture_stop '{"sessionId":"本次会话ID"}'
 
 [统一采集控制](docs/design/CORE-CONTROL.md)说明如何从网页或 MCP 启停、暂停、继续和打点，以及如何在断线后查询操作结果。「工具 → 远程连接」可管理[独立待命](docs/design/CORE-STANDBY.md)。普通待命无需 Root，Root 增强保活默认关闭。
 
-[跨端配置](docs/design/CORE-CONFIG.md)支持应用范围、分组、配额、后端、HTTPS、规则、分析条件、脚本与改写顺序、插件订阅源。在电脑预览并提交修改后，手机自动保存。后端下次启动生效，规则和已启用改写可影响后续流量。
+[跨端配置](docs/design/CORE-CONFIG.md)支持应用范围、分组、配额、后端、HTTPS、规则、分析条件、脚本与改写顺序、插件订阅源、显示与通知、旁路订阅、日常防护目标和普通待命。在电脑预览并提交修改后，手机自动保存。后端下次启动生效，规则和已启用改写可影响后续流量。
 
 [记录与文件操作](docs/design/CORE-MUTATIONS.md)支持单条和批量标注、会话导入导出、Protobuf 类型库、删除、断点处置和独立重放。未发送的编辑只保留在本机当前编辑器或标签中。导出、删除和重放会复核预览内容，断线后凭原操作 ID 查结果。
 

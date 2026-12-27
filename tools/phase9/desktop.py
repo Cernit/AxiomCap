@@ -7,6 +7,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -15,20 +16,20 @@ from playwright.sync_api import expect, sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "phase8"))
 from verify_tools import BUILD, Device, choose_session, compare_code, web_url
 
-BINARY = BUILD / ("axiom-mcp.exe" if os.name == "nt" else "axiom-mcp")
+BINARY = BUILD / ("axiomcap-mcp.exe" if os.name == "nt" else "axiomcap-mcp")
 
 
 @contextmanager
-def codex():
+def codex(examples=None):
     # A disposable MCP client. No user config, model turns, or stored credentials.
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp).resolve()
         config = (
-            "[mcp_servers.axiom]\ncommand = "
+            "[mcp_servers.axiomcap-mcp]\ncommand = "
             + json.dumps(str(BINARY))
             + "\nargs = "
             + json.dumps(["serve"])
-            + "\nenv = { AXIOM_MCP_HOME = " + json.dumps(os.environ["AXIOM_MCP_HOME"]) + " }"
+            + "\nenv = { AXIOMCAP_MCP_HOME = " + json.dumps(os.environ["AXIOMCAP_MCP_HOME"]) + " }"
             + "\n"
         )
         (home / "config.toml").write_text(config)
@@ -70,12 +71,14 @@ def codex():
 
             def call(tool, args=None, error=None):
                 reply = request(
-                    "mcpServer/tool/call", threadId=thread, server="axiom", tool=tool, arguments=args or {}
+                    "mcpServer/tool/call", threadId=thread, server="axiomcap-mcp", tool=tool, arguments=args or {}
                 )
                 if error:
                     assert reply.get("isError") and reply["content"][0]["text"] == error, (tool, error)
                     return
                 assert not reply.get("isError"), (tool, reply["content"][0]["text"])
+                if examples is not None:
+                    examples.append({"operation": tool, "request": args or {}, "response": reply["structuredContent"]})
                 return reply["structuredContent"]
 
             yield call
@@ -185,10 +188,66 @@ def check_workspace(page, shop, record):
     print("theme, search, filters, history, waterfall, comparisons, narrow layout and keyboard passed", flush=True)
 
 
+def check_live(device):
+    """Verify Codex sees saved settings and a complete loopback response before capture stops."""
+    with tempfile.TemporaryDirectory() as profile:
+        os.environ["AXIOMCAP_MCP_HOME"] = profile
+        examples = []
+        with codex(examples) as call, device.start("live") as ready:
+            compare_code([str(BINARY)], ready, lambda code: device.command("approve", code=code))
+            caps = call("capabilities")
+            assert "liveHistory" in caps["sources"] and "records_body" in caps["operations"]
+            assert {"display", "observer", "guard", "standby"} <= set(caps["configDomains"])
+            active = call("capture_status")
+            assert active["running"] and not active["capturePaused"] and active["sessionId"] == ready["sessionId"]
+            source = {"sessionId": ready["sessionId"], "source": "liveHistory"}
+            page = call("records_list", {**source, "includeContext": True})
+            (row,) = page["items"]
+            assert row["context"]["path"] == "/observed" and row["durationMs"] == 54
+            version = page["version"]
+            sample = {"source": "liveHistory", "ref": row["ref"], "version": version}
+            detail = call("records_get", {**sample, "includeContext": True})
+            assert detail["hasResponse"] and detail["context"]["path"] == "/observed"
+            assert call("records_explore", sample)["path"] == "/observed"
+            body = {**sample, "direction": "response", "encoding": "utf8", "limit": 2}
+            left = call("records_body", body)
+            right = call("records_body", {**body, "offset": left["nextOffset"]})
+            assert left["data"] + right["data"] == "pong" and "nextOffset" not in right
+            assert not right["partial"] and not right["incomplete"]
+            assert call("records_analyze", {**source, "version": version})["report"]["http"] == 1
+            assert call("session_get", {**source, "version": version})["snapshotMs"] == page["snapshotMs"]
+            for op in ("records_messages", "records_checks", "records_tags", "records_fields"):
+                report = call(op, {**source, "version": version})
+                assert report["version"] == version and report["scanComplete"] and report["total"] == 1
+            for op in ("plugins_list", "guard_events"):
+                assert "items" in call(op)
+            for domain in caps["configDomains"]:
+                assert "savedRevision" in call("config_get", {"domain": domain})
+            display = {"domain": "display"}
+            original = call("config_get", display)["config"]["compactRows"]
+            for value in (not original, original):
+                base = call("config_get", display)["savedRevision"]
+                preview = call("config_preview", {**display, "expectedRevision": base, "patch": {"compactRows": value}})
+                confirm = {"expectedRevision": base, "confirmationId": preview["change"]["confirmationId"]}
+                call("config_apply", confirm)
+                until = time.monotonic() + 5
+                while True:
+                    saved = call("config_get", display)
+                    if saved["change"]["state"] not in {"pending", "saving"}:
+                        break
+                    assert time.monotonic() < until, "Configuration did not finish"
+                    time.sleep(0.1)
+                assert saved["change"]["state"] == "saved" and saved["config"]["compactRows"] is value
+            after = call("capture_status")
+            assert after["running"] and not after["capturePaused"] and after["sessionId"] == ready["sessionId"]
+            (BUILD / "live-snapshot.json").write_text(json.dumps(examples, ensure_ascii=False), encoding="utf-8")
+            print("Codex + Android liveHistory, body paging, exploration, analysis and settings passed", flush=True)
+
+
 def check(device, browser, transport):
     with ExitStack() as clients:
         with device.start(transport) as ready:
-            os.environ["AXIOM_MCP_HOME"] = str(BUILD / "profile")
+            os.environ["AXIOMCAP_MCP_HOME"] = str(BUILD / "profile")
             cmd = [str(BINARY)]
             call = clients.enter_context(codex())
             page = browser.new_page()
@@ -249,7 +308,11 @@ if __name__ == "__main__":
     parser.add_argument("--serial")
     parser.add_argument("--browser")
     parser.add_argument("--lan", action="store_true", help="Also open LAN HTTPS on a trusted Wi-Fi network")
+    parser.add_argument("--live-only", action="store_true", help="Only run the local synthetic capture and Codex checks")
     options = parser.parse_args()
+    check_live(Device(options.serial))
+    if options.live_only:
+        raise SystemExit(0)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=options.browser)
         try:

@@ -8,7 +8,11 @@ internal val RecordingStore.core get() = CoreReader(this)
 // The caller supplies a session and a source on every read. Nothing here
 // consults the workspace selection, frozen list or incremental snapshot.
 internal class CoreReader(private val store: RecordingStore) {
-    enum class Source(val wire: String) { WORKING_SET("workingSet"), CLOSED_HISTORY("closedHistory") }
+    enum class Source(val wire: String) {
+        WORKING_SET("workingSet"), CLOSED_HISTORY("closedHistory"), LIVE_HISTORY("liveHistory");
+
+        companion object { val archived = listOf(WORKING_SET, CLOSED_HISTORY) }
+    }
 
     data class Capabilities(
         val instanceId: String, val operations: Set<String>, val sources: Set<String>,

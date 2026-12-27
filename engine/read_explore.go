@@ -79,7 +79,7 @@ func (c readClient) explore(ctx context.Context, q exploreQuery) (exploreReport,
 		if err != nil {
 			return exploreReport{}, err
 		}
-		defer r.f.Close()
+		defer r.close()
 		b.Total = len(r.index.order)
 		b.Limited = r.index.partial || r.meta.Missed > 0 || b.Total > rowLimit
 		used := 0

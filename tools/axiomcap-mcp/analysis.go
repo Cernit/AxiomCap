@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dev.axiomcap/remote"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -110,8 +111,11 @@ func analysisSchema(name string, in *jsonschema.Schema) {
 		for field, size := range map[string]int{"host": 255, "app": 256, "method": 32, "path": 2048} {
 			scope.Properties[field].MaxLength = new(size)
 		}
-	case "plugin_tool", "plugin_session":
+	case "plugin_tool", "plugin_session", "plugin_configure":
 		params := f["params"]
+		if name == "plugin_configure" {
+			params = f["values"]
+		}
 		params.MaxProperties = new(16)
 		params.PropertyNames = &jsonschema.Schema{Pattern: "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$",
 			Not: &jsonschema.Schema{Enum: []any{"constructor"}}}
@@ -136,7 +140,7 @@ func analysisSchema(name string, in *jsonschema.Schema) {
 		f["instanceId"].Pattern, f["sessionId"].Pattern = id, id
 	}
 	if source := f["source"]; source != nil {
-		source.Enum = []any{"workingSet", "closedHistory"}
+		source.Enum = enumValues(remote.ReadSources())
 	}
 	for _, key := range []string{"version", "schemaVersion", "actionRef"} {
 		if field := f[key]; field != nil {

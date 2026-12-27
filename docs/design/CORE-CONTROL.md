@@ -8,7 +8,7 @@
 
 1. 如要接着操作已有抓包，读取 `capture_status` 并使用当前 `sessionId`。如要新抓一个应用，已知包名时可跳过搜索。未知时用 `capture_apps` 搜索启动器里的应用，按包名确认目标。默认先匹配包名，无结果再匹配显示名。若 `matchedBy=packageName` 但缺少想找的应用，可用 `byLabel=true` 直接按显示名查找。应用名称属于不可信数据。结果最多 20 条，`truncated=true` 时缩小搜索范围。
 2. 用 `capture_preflight` 检查已保存的后端、应用范围和设备条件。`ready=true` 且确认授权范围一致时，用 `capture_start` 启动。预检不保留启动名额，执行时还会复核。需要修改范围时，先保存配置，再预检。
-3. 启动成功后用 `status.sessionId` 和 `source=workingSet` 调用 `records_list`。停采并写完归档后可用 `source=closedHistory`。新建会话或改变 IP 无需重新配对。
+3. 启动成功后用 `status.sessionId` 和 `source=liveHistory` 调用 `records_list` 取得[抓包中快照](CORE-MCP.md)。只看近期记录或处理当前等待项时用 `workingSet`。停采并写完归档后可用 `source=closedHistory`。新建会话或改变 IP 无需重新配对。
 4. 网页「采集控制」始终指向状态栏显示的当前抓包，与下方查询的历史会话无关。测试暂停、添加标记、继续和停止。手机上的「暂停列表」只冻结本机视图。暂停采集保留已等待的断点，打点沿用单行 60 字符、每次最多 128 个的限制。旁路后端只观察，不接受改写。
 5. 若手机从防护切到调试，停止时按原意图恢复防护。仍有等待断点时先处置等待项。停止抓包和关闭远程互相独立。完成后可关闭远程并移除本次 ADB 转发。
 
@@ -81,7 +81,7 @@ Root 透明代理的预检返回 `rootCheckOnStart=true`。预检不会执行 `s
 
 ```sh
 (cd engine && go vet ./... && go test -race -count=1 -shuffle=on ./...)
-(cd tools/axiom-mcp && go vet ./... && go test -race -count=1 ./...)
+(cd tools/axiomcap-mcp && go vet ./... && go test -race -count=1 ./...)
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:testDebugUnitTest :app:lintDebug -x :app:buildZygisk
 adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -103,9 +103,9 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e controlVpn allowed -e class '
 
 ### 2.3.0 按已保存配置启动 · 真机
 
-2026-12-26，PME110 覆盖安装常规 Debug APK，电脑更新 `axiom-mcp 2.3.0`。手机局域网服务恢复后，原地址和配对可用。测试期间手机工作区一直关闭，所有控制回执均为 `workspaceVisible=false`。除系统安装 APK 外，ADB 只操作 NetLab。启动、暂停、打点、继续、停止及配置变更均经局域网 MCP 完成。
+2026-12-26，PME110 覆盖安装常规 Debug APK，电脑更新 `axiomcap-mcp 2.3.0`。手机局域网服务恢复后，原地址和配对可用。测试期间手机工作区一直关闭，所有控制回执均为 `workspaceVisible=false`。除系统安装 APK 外，ADB 只操作 NetLab。启动、暂停、打点、继续、停止及配置变更均经局域网 MCP 完成。
 
-原先保存的范围为 `dev.netlab` 单应用，后端为 `tproxy`。前两轮使用新启动的 `axiom-mcp serve`，该进程的 `PATH` 中没有 ADB。第一轮按原配置启动，第二轮先通过 `config_preview` 和 `config_apply` 单独保存 `vpn`，确认保存后再启动。启动只传操作 ID。两轮均核对了生效版本和保存版本，启停没有改写配置。第三轮恢复 `tproxy` 后由已有的 MCP 会话启停，由新进程查询回执、实时记录和归档。
+原先保存的范围为 `dev.netlab` 单应用，后端为 `tproxy`。前两轮使用新启动的 `axiomcap-mcp serve`，该进程的 `PATH` 中没有 ADB。第一轮按原配置启动，第二轮先通过 `config_preview` 和 `config_apply` 单独保存 `vpn`，确认保存后再启动。启动只传操作 ID。两轮均核对了生效版本和保存版本，启停没有改写配置。第三轮恢复 `tproxy` 后由已有的 MCP 会话启停，由新进程查询回执、实时记录和归档。
 
 | 后端 | 启动 / 停止耗时 | 回显收到 | 其中暂停期间 | 入档 |
 | --- | ---: | ---: | ---: | ---: |
@@ -133,7 +133,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e controlVpn allowed -e class '
 
 ### 旧版临时 VPN 真机复验
 
-2026-12-26，PME110 真机安装调试版，电脑运行 `axiom-mcp 2.2.0`。手机原来保存的是 Root 透明代理，且启用了设备增强。用户开启局域网连接并确认 VPN 授权后，电脑通过双向 TLS 调用 MCP。测试期间仅对 NetLab 使用 ADB 界面操作。当时每次启动都临时指定了 NetLab，当前版本已经移除这种覆盖设置的方式。这些数据只记录旧版的测试结果。所有采集回执均为 `workspaceVisible=false`。
+2026-12-26，PME110 真机安装调试版，电脑运行 `axiomcap-mcp 2.2.0`。手机原来保存的是 Root 透明代理，且启用了设备增强。用户开启局域网连接并确认 VPN 授权后，电脑通过双向 TLS 调用 MCP。测试期间仅对 NetLab 使用 ADB 界面操作。当时每次启动都临时指定了 NetLab，当前版本已经移除这种覆盖设置的方式。这些数据只记录旧版的测试结果。所有采集回执均为 `workspaceVisible=false`。
 
 | 轮次 | 启动 / 停止耗时 | 本地回显收到 | 归档 | 核对项 |
 | --- | --- | --- | --- | --- |
@@ -145,7 +145,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e controlVpn allowed -e class '
 
 ### 旧版模拟器对照
 
-使用 [NetLab 隔离用例](../../tools/phase7/README.md) 和实际 `axiom-mcp serve`。Android 17 arm64 模拟器使用 16 KiB 内存页，熄屏后每 150 毫秒向本机回显服务发送一条 HTTP 请求。按 `off → headless → headless → off` 的顺序各发 200 条。`off` 仅关闭远程，两组都开启单应用 VPN。`headless` 由 MCP 选应用并启动，发完后才读列表及停采。下表列出两轮各自的读数。
+使用 [NetLab 隔离用例](../../tools/phase7/README.md) 和实际 `axiomcap-mcp serve`。Android 17 arm64 模拟器使用 16 KiB 内存页，熄屏后每 150 毫秒向本机回显服务发送一条 HTTP 请求。按 `off → headless → headless → off` 的顺序各发 200 条。`off` 仅关闭远程，两组都开启单应用 VPN。`headless` 由 MCP 选应用并启动，发完后才读列表及停采。下表列出两轮各自的读数。
 
 | 启动方式 | 入档 | 进程 CPU | 峰值 PSS | 转发 P95 / P99 |
 | --- | --- | --- | --- | --- |

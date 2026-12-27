@@ -124,7 +124,7 @@ class CoreQueryTest {
             val selected = selector.select(rev, session, rows, fixed, category, scope, now, hits)
             assertEquals("$name snapshot", expected, selected.ids())
             assertTrue(selected.all { it in rows })
-            for (source in CoreReader.Source.entries) {
+            for (source in CoreReader.Source.archived) {
                 assertEquals("$name $source", expected, paged(session, source, criteria, category, scope, text, inline))
             }
         }
@@ -173,7 +173,7 @@ class CoreQueryTest {
         for (criteria in cases) {
             val wanted = criteria.select(old, 0, scope.matcher(), nowMs = now).ids()
             assertEquals(wanted, selector.select(rev, session, rows, criteria, 0, scope, now).ids())
-            for (source in CoreReader.Source.entries) assertEquals(wanted, paged(session, source, criteria, scope = scope))
+            for (source in CoreReader.Source.archived) assertEquals(wanted, paged(session, source, criteria, scope = scope))
         }
         assertThrows(IllegalStateException::class.java) {
             scope.updated(-1, ScopeRule("https://example.test:443/v1", subdomains = true))
