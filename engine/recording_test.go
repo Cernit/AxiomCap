@@ -249,7 +249,7 @@ func TestRecordingBigBodiesForwardAndExport(t *testing.T) {
 func TestRecordingFlushesChecksAndPreservesHistory(t *testing.T) {
 	e := newEngine()
 	o := diskTestOptions(t)
-	pluginCall(t, e, installTestPlugin(t, e, bundled(t, "passive")))
+	pluginCall(t, e, installTestPlugin(t, e, examplePlugin(t, "passive")))
 	e.switchMode(Config{Mode: "debug", Backend: "vpn", Recording: o})
 	for range 45 {
 		x := e.record(flow{Host: "test.example"}, e.session)
@@ -301,7 +301,7 @@ func TestRecordingQuotaAndGuard(t *testing.T) {
 func TestRecordingPassiveBurstSurvivesEviction(t *testing.T) {
 	e := newEngine()
 	o := diskTestOptions(t)
-	pluginCall(t, e, installTestPlugin(t, e, bundled(t, "passive")))
+	pluginCall(t, e, installTestPlugin(t, e, examplePlugin(t, "passive")))
 	e.switchMode(Config{Mode: "debug", Recording: o})
 	// Force the worker to start after the first 12 rows have been evicted,
 	// and force an additional burst beyond its bounded backlog.
@@ -331,7 +331,7 @@ func TestRecordingPassiveBurstSurvivesEviction(t *testing.T) {
 func TestRecordingDeleteInMemoryWhileClosing(t *testing.T) {
 	e := newEngine()
 	o := diskTestOptions(t)
-	pluginCall(t, e, installTestPlugin(t, e, bundled(t, "passive")))
+	pluginCall(t, e, installTestPlugin(t, e, examplePlugin(t, "passive")))
 	e.switchMode(Config{Mode: "debug", Recording: o})
 	r := e.lastRecorder
 	// Start the worker by hand after deletion to cover the stop/drain gap

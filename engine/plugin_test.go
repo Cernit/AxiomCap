@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +46,29 @@ func pluginZip(t *testing.T, files ...string) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func bundled(t *testing.T, name string) []byte {
+	t.Helper()
+	return pluginFromDir(t, filepath.Join("..", "plugins", name))
+}
+
+func examplePlugin(t *testing.T, name string) []byte {
+	t.Helper()
+	return pluginFromDir(t, filepath.Join("..", "examples", "plugins", name))
+}
+
+func pluginFromDir(t *testing.T, dir string) []byte {
+	t.Helper()
+	var parts []string
+	for _, file := range []string{"manifest.json", "main.js"} {
+		b, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts = append(parts, file, string(b))
+	}
+	return pluginZip(t, parts...)
 }
 
 func pluginCall(t *testing.T, e *Engine, c command) string {

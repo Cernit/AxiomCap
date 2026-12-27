@@ -403,7 +403,7 @@ func TestHARImportLimitsAndMalformedEntries(t *testing.T) {
 
 func TestHARSamplePassiveReviewRequiresExplicitAction(t *testing.T) {
 	e := newEngine()
-	pluginCall(t, e, installTestPlugin(t, e, bundled(t, "passive")))
+	pluginCall(t, e, installTestPlugin(t, e, examplePlugin(t, "passive")))
 	// Importing a second session while capturing must never authorize an
 	// automatic review or let findings escape into the live notification.
 	e.switchMode(Config{Mode: "debug"})

@@ -87,23 +87,36 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.10.4")
 }
 
-// The bundled catalog uses the same single-file packages as local imports.
-val pluginAssets = layout.buildDirectory.dir("generated/pluginAssets")
-val bundledPlugins = rootProject.file("plugins").listFiles().orEmpty().filter { it.isDirectory }.map { dir ->
-    tasks.register<Zip>("bundlePlugin" + dir.name.replace("-", "")) {
+// Only plugins/ ships with the app. Package optional examples separately for import tests.
+fun pluginPackages(source: String, taskPrefix: String) = rootProject.file(source).listFiles().orEmpty()
+    .filter { it.isDirectory }.map { dir ->
+    tasks.register<Zip>(taskPrefix + dir.name.replace("-", "")) {
         from(dir)
         archiveFileName.set(dir.name + ".axplugin")
-        destinationDirectory.set(layout.buildDirectory.dir("bundledPlugins/" + dir.name))
+        destinationDirectory.set(layout.buildDirectory.dir("bundledPlugins/$source/" + dir.name))
         isPreserveFileTimestamps = false
         isReproducibleFileOrder = true
     }
 }
+val pluginAssets = layout.buildDirectory.dir("generated/pluginAssets")
+val bundledPlugins = pluginPackages("plugins", "bundlePlugin")
 val pluginCatalog = tasks.register<Sync>("pluginCatalog") {
     from(bundledPlugins)
     into(pluginAssets.map { it.dir("plugins") })
 }
 android.sourceSets["main"].assets.directories.add(pluginAssets.get().asFile.path)
 tasks.named("preBuild") { dependsOn(pluginCatalog) }
+
+val exampleAssets = layout.buildDirectory.dir("generated/exampleAssets")
+val examplePlugins = pluginPackages("examples/plugins", "bundleExamplePlugin")
+val examplePluginCatalog = tasks.register<Sync>("examplePluginCatalog") {
+    from(examplePlugins)
+    into(exampleAssets.map { it.dir("examples") })
+}
+android.sourceSets["androidTest"].assets.directories.add(exampleAssets.get().asFile.path)
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("AndroidTestAssets") }.configureEach {
+    dependsOn(examplePluginCatalog)
+}
 
 // Use the same offline exchanges in the app, the walkthrough and engine tests.
 val sampleAssets = layout.buildDirectory.dir("generated/sampleAssets")

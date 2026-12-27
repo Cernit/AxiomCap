@@ -4,6 +4,16 @@
 
 [远程分析](design/CORE-TOOLS.md#插件动作与标签)由手机另行授权。独立工具、编解码、详情分析和会话动作可以读取自己的设置。远程调用使用空白临时存储，无法读取本机持久存储，写入也不会保留。清单、启用状态或授权发生变化时，客户端需要重新获取动作引用。
 
+## 可选示例
+
+以下示例仅供插件开发和测试，不随应用分发。
+
+- [被动安全检查](../examples/plugins/passive)演示只读检查。
+- [Mock 响应](../examples/plugins/mock)替换服务器返回的 JSON，请求仍会发往服务器。需要在手机上直接返回测试响应时，使用内置的[本地 Mock](#本地应答)。
+- [会话报告](../examples/plugins/session-report)演示如何按域名汇总请求并导出 Markdown 表格。
+
+在仓库根目录运行 `./gradlew :app:examplePluginCatalog`，将 `app/build/generated/exampleAssets/examples/` 下需要的 `.axplugin` 文件复制到手机，从「工具 → 导入插件」安装。安装检查插件后，可从「工具箱 → 被动检查」查看结果。卸载后，已有检查结果仍可从会话记录列表打开。
+
 ## 一个可运行的插件
 
 在电脑上准备两个 UTF-8 文件。将两个文件直接放进 ZIP 根目录，将后缀改为 `.axplugin`。在手机上点「工具 → 插件库」，从右上角「导入插件」打开文件，确认安装，核对权限后启用。列表会在匹配的 HTTP 记录上显示「慢请求」或「正常」。点标签筛选同类记录，点记录里的「插件分析」查看具体耗时。
@@ -115,7 +125,7 @@ axiom.registerInspector("info", ctx => ({
 
 ### 被动检查
 
-[被动安全检查示例](../plugins/passive) 实现了抓包时的自动检查。交互参考 [Burp 的实时被动任务](https://portswigger.net/burp/documentation/desktop/running-scans/live-tasks)。可对照 OWASP 的[查询字符串信息暴露](https://community.owasp.org/vulnerabilities/Information_exposure_through_query_strings_in_url)和[会话管理指南](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)核实 URL 与 Cookie 线索。
+[被动安全检查示例](../examples/plugins/passive)实现了抓包时的自动检查。交互参考 [Burp 的实时被动任务](https://portswigger.net/burp/documentation/desktop/running-scans/live-tasks)。可对照 OWASP 的[查询字符串信息暴露](https://community.owasp.org/vulnerabilities/Information_exposure_through_query_strings_in_url)和[会话管理指南](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)核实 URL 与 Cookie 线索。
 
 下面的清单片段声明一项只需要摘要信息的检查。规则和识别逻辑都随插件安装，卸载不改变引擎的网络行为。
 
@@ -222,7 +232,7 @@ axiom.registerRequest("page", ctx => {
 });
 ```
 
-上面需要在 `contributes.request` 声明 `{"id":"page"}`，并授予 `request.write`、`request.url.read` 和 `session.storage`。只能改写同协议、主机和端口下的目标。改头部使用 `ctx.response.headers["x-debug"] = "demo"`，删除单个头用 `delete`，不要删除整个 `headers`。不可写入未授权字段、受保护的头部或为 `null` 的正文。Go 会重新检查结果。响应改写发生在收到上游响应之后，原请求仍会发送。参见 [Mock 响应](../plugins/mock)。
+上面需要在 `contributes.request` 声明 `{"id":"page"}`，并授予 `request.write`、`request.url.read` 和 `session.storage`。只能改写同协议、主机和端口下的目标。改头部使用 `ctx.response.headers["x-debug"] = "demo"`，删除单个头用 `delete`，不要删除整个 `headers`。不可写入未授权字段、受保护的头部或为 `null` 的正文。Go 会重新检查结果。响应改写发生在收到上游响应之后，原请求仍会发送。参见 [可选示例 Mock 响应](../examples/plugins/mock)。
 
 ### 设置、输入和持久化
 

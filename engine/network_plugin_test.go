@@ -52,7 +52,7 @@ func TestNetworkPluginLifetime(t *testing.T) {
 		t.Fatal(list)
 	}
 	// Even a registry write by an unrelated plugin cannot make the grant persistent.
-	pluginCall(t, e, installTestPlugin(t, e, bundled(t, "passive")))
+	pluginCall(t, e, installTestPlugin(t, e, examplePlugin(t, "passive")))
 	reopened := newEngine()
 	pluginCall(t, reopened, command{Action: "open", Path: e.plugins.dir})
 	p, _ := reopened.plugins.find(c.ID)
