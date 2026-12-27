@@ -6,8 +6,21 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -177,6 +190,7 @@ class WorkspaceRedesignTest {
         for (name in listOf("抓包", "分析", "规则", "历史", "工具")) {
             tab(name).performClick().assertIsSelected()
             icon("更多操作").performClick()
+            label("开源许可与致谢").assertHasClickAction()
             label("主题").assertIsDisplayed()
             if (name == "工具") {
                 tap("深色")
@@ -190,6 +204,106 @@ class WorkspaceRedesignTest {
             icon("关闭").performClick()
             tab(name).assertIsSelected()
         }
+    }
+
+    @Test fun openSourceNoticesCoverThePackagedRuntime() {
+        val files = app.assets.list("notices")!!.toList()
+        val modules = app.assets.open("open-source-modules.txt").bufferedReader().use { it.readLines() }
+        val projects = openSourceProjects(files, modules)
+        assertEquals(files.toSet(), projects.map { it.notice }.toSet())
+        assertEquals(projects.size, projects.distinctBy { it.name }.size)
+        assertEquals(modules.sorted(), projects.flatMap { it.modules }.sorted())
+        assertTrue(modules.any { it.startsWith("androidx.compose.ui:ui-android:") })
+        assertTrue(modules.any { it.startsWith("gvisor.dev/gvisor:") })
+        assertTrue(modules.none { it.contains("junit") || it.startsWith("androidx.test") })
+        for (project in projects) {
+            if ('@' in project.notice && project.modules.isNotEmpty()) {
+                assertEquals(project.notice, project.notice.substringAfter('@').removeSuffix(".txt"), project.version)
+            }
+            val raw = app.assets.open("notices/${project.notice}").bufferedReader().use { it.readText() }
+            assertTrue(project.name, raw.isNotBlank())
+            val spaces = Regex("\\s+")
+            assertEquals(project.name, raw.trim().replace(spaces, " "), reflowNotice(raw).replace(spaces, " "))
+        }
+    }
+
+    @Test fun openSourceSearchAndLicenseSurviveRecreationAndBack() {
+        tab("历史").performClick()
+        icon("更多操作").performClick()
+        tap("找功能")
+        icon("搜索功能").performTextReplacement("开源组件")
+        tap("开源许可与致谢")
+        icon("搜索开源组件").performTextReplacement("no-such-project")
+        label("没有匹配的项目")
+        tap("查看全部项目")
+        icon("搜索开源组件").performTextReplacement("cole bemis")
+        tap("Lucide")
+        waitFor(hasText("Copyright (c) 2013-present Cole Bemis", substring = true))
+        icon("复制许可原文").assertIsEnabled()
+        ui.activityRule.scenario.recreate()
+        waitFor(hasText("ISC License", substring = true))
+        Espresso.pressBack()
+        icon("搜索开源组件").assertTextContains("cole bemis")
+        label("Lucide").assertIsDisplayed()
+        icon("搜索开源组件").performTextReplacement("androidx.compose.ui:ui-android")
+        tap("Jetpack Compose")
+        tap("依赖模块")
+        waitFor(hasText("androidx.compose.ui:ui-android:", substring = true))
+        icon("返回").performClick()
+        Espresso.pressBack()
+        tab("历史").assertIsSelected()
+    }
+
+    @Test fun openSourceListKeepsItsPlaceWhenReturningFromAProject() {
+        icon("更多操作").performClick()
+        tap("开源许可与致谢")
+        waitFor(hasScrollToIndexAction()).performScrollToNode(hasText("eCapture"))
+        label("eCapture").performScrollTo().performClick()
+        label("许可原文")
+        ui.activityRule.scenario.recreate()
+        label("许可原文")
+        icon("返回").performClick()
+        label("eCapture").assertIsDisplayed()
+        ui.activityRule.scenario.recreate()
+        label("eCapture").assertIsDisplayed()
+        Espresso.pressBack()
+        tab("抓包").assertIsSelected()
+    }
+
+    @Test fun openSourceLargeTextKeepsTheOriginalAndWorksWithoutABrowser() {
+        var copied: String? = null
+        val unavailable = object : UriHandler {
+            override fun openUri(uri: String) = throw IllegalArgumentException("No browser")
+        }
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                val clipboard = object : Clipboard by LocalClipboard.current {
+                    override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+                        copied = clipEntry?.clipData?.getItemAt(0)?.text?.toString()
+                    }
+                }
+                CompositionLocalProvider(
+                    LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.6f),
+                    LocalClipboard provides clipboard,
+                    LocalUriHandler provides unavailable,
+                ) {
+                    WorkspaceTheme(Appearance.DARK) {
+                        Box(Modifier.width(320.dp)) { OpenSourcePage {} }
+                    }
+                }
+            }
+        }
+        icon("搜索开源组件").performTextReplacement("Material Apache 2.0")
+        waitFor(hasText("Material 3") and hasText("\nApache-2.0", substring = true)).assertIsDisplayed()
+        tap("Material 3")
+        label("许可原文")
+        icon("复制许可原文").performClick()
+        val original = app.assets.open("notices/Apache-2.0.txt").bufferedReader().use { it.readText() }
+        ui.runOnIdle { assertEquals(original, copied) }
+        val site = "github.com/androidx/androidx/tree/androidx-main/compose/material3"
+        label(site).performScrollTo().performClick()
+        icon("复制项目地址").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals("https://$site", copied) }
     }
 
     @Test fun finderResolvesAliasesAndOpensTheCorrectRuleTab() {
