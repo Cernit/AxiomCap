@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -15,6 +16,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+
+internal fun examplePluginBytes(name: String) =
+    InstrumentationRegistry.getInstrumentation().context.assets.open("examples/$name.axplugin").use { it.boundedBytes() }
 
 @RunWith(AndroidJUnit4::class)
 class PluginTest {
@@ -111,8 +115,10 @@ class PluginTest {
         ui.onNodeWithText("插件工具").assertDoesNotExist()
 
         // Configuration shortcuts are useful as soon as the plugin is installed, even before enabling.
-        val installed = listOf("weak-network", "local-mock", "json-tools", "passive").map { name ->
-            val raw = app.assets.open("plugins/$name.axplugin").use { it.boundedBytes() }
+        val bundled = listOf("weak-network", "local-mock", "json-tools").map { name ->
+            app.assets.open("plugins/$name.axplugin").use { it.boundedBytes() }
+        }
+        val installed = (bundled + examplePluginBytes("passive")).map { raw ->
             inspectPlugin(raw).pkg.also { it.call("install", "Data" to raw.pluginData()) }
         }
         ui.runOnIdle { app.plugins.refresh() }
@@ -132,6 +138,37 @@ class PluginTest {
         ui.onNodeWithText("被动检查").assertDoesNotExist()
         ui.onNodeWithContentDescription("搜索功能").performTextReplacement("弱网")
         waitFor("未找到相关功能")
+    }
+
+    @Test
+    fun libraryGroupsOnlyBundledPluginsAndExplainsForwarding() {
+        val bundled = listOf("business", "graphql", "json-tools", "local-mock", "weak-network")
+        assertEquals(bundled.map { "$it.axplugin" }, app.assets.list("plugins").orEmpty().sorted())
+        tap("工具")
+        tap("插件库")
+        listOf("场景模拟", "本地 Mock", "弱网模拟", "流量分析", "业务状态码", "GraphQL 助手",
+            "数据处理", "JSON 工具箱").forEach { waitFor(it) }
+        ui.onNodeWithText("被动安全检查").assertDoesNotExist()
+        ui.onNodeWithText("Mock 响应").assertDoesNotExist()
+        ui.onNodeWithText("会话报告").assertDoesNotExist()
+        tap("规则")
+        tap("改写")
+        waitFor("修改发往服务器的请求或服务器返回的响应")
+        waitFor("命中后由手机直接应答，请求不发往服务器")
+    }
+
+    @Test
+    fun analysisToolsOnlyOfferSessionPluginsWhenEnabled() {
+        sample()
+        tap("分析此会话")
+        ui.onNodeWithContentDescription("分析工具").performClick()
+        waitFor("详细站点地图")
+        ui.onNodeWithText("插件工具").assertDoesNotExist()
+        val report = install(examplePluginBytes("session-report"))
+        waitFor("插件工具")
+        report.pkg.call("disable")
+        ui.runOnIdle { app.plugins.refresh() }
+        ui.onNodeWithText("插件工具").assertDoesNotExist()
     }
 
     @Test
@@ -298,7 +335,7 @@ class PluginTest {
 
     @Test
     fun onlyExplicitRecheckReadsAnImportedSession() {
-        install("passive")
+        val plugin = install(examplePluginBytes("passive"))
         val imported = sample()
         ui.runOnIdle {
             assertFalse(app.viewedRows.single().has("Scan"))
@@ -310,7 +347,11 @@ class PluginTest {
         assertTrue(x.getJSONArray("Findings").objects().any { it.str("id") == "querySecret" })
         assertFalse(x.getJSONArray("Findings").toString().contains("hidden"))
         assertTrue(x.getJSONObject("Request").str("URL").contains("hidden"))
+        plugin.pkg.call("remove")
+        ui.runOnIdle { app.plugins.refresh() }
         tap("被动检查")
+        waitFor("有发现的请求")
+        ui.onNodeWithText("选择检查插件").assertDoesNotExist()
         waitFor("查询参数含疑似凭据")
         tap("查询参数含疑似凭据")
         waitFor("POST  /graphql")
@@ -349,7 +390,7 @@ class PluginTest {
     @Test
     fun practiceUsesEnabledTagsInspectorsAndReportsWithoutChangingPersonalResults() {
         val business = install("business")
-        val report = install("session-report")
+        val report = install(examplePluginBytes("session-report"))
         val before = app.plugins.tagIndex
         val log = business.pkg.call("events").toString()
         tap("分析")
@@ -579,7 +620,7 @@ class PluginTest {
     fun twoAnnotationsIndependentPanelsAndReport() {
         val business = install("business")
         install("graphql")
-        val report = install("session-report")
+        val report = install(examplePluginBytes("session-report"))
         val ref = sample()
         waitFor("业务异常 420")
         waitFor("GraphQL 错误")
@@ -618,7 +659,7 @@ class PluginTest {
     @Test
     fun independentToolsAndDecoderSteps() {
         val tools = install("json-tools")
-        install("mock")
+        install(examplePluginBytes("mock"))
         tap("工具")
         tap("工具箱")
         tap("插件工具")
@@ -700,7 +741,7 @@ class PluginTest {
         val script = UserScript(id = "one", name = "库存", enabled = true, host = "SHOP.example.test.",
             plugin = PacketPlugin(PacketEdits(body = "a"), PacketEdits(body = "b")).compile())
         ui.runOnIdle { app.updateScripts(listOf(script)) }
-        val mock = install("mock")
+        val mock = install(examplePluginBytes("mock"))
         install("business")
         val response = RewriteStage.RESPONSE
         val request = RewriteStage.REQUEST

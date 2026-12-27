@@ -9,7 +9,7 @@ internal enum class WorkspacePage(val modal: Boolean = false) {
     SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), PRACTICE(true), QUESTIONS(true), NO_SESSION(true),
     NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
     FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, RECORDING, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
-    COMPARE, DRAFTS, DECODER, ARCHIVE_ANALYSIS, PRACTICE_RECORDS, REMOTE,
+    COMPARE, DRAFTS, DECODER, ARCHIVE_ANALYSIS, PRACTICE_RECORDS, REMOTE, OPEN_SOURCE,
 }
 
 @Stable
@@ -146,6 +146,7 @@ internal class WorkspaceNavigator(
             Feature.JSON -> extensions.bundled("json-tools")
             Feature.DECODER -> push(WorkspacePage.DECODER)
             Feature.REMOTE -> push(WorkspacePage.REMOTE)
+            Feature.OPEN_SOURCE -> push(WorkspacePage.OPEN_SOURCE)
             Feature.PROTOBUF -> push(WorkspacePage.PROTOBUF)
             Feature.LIBRARY -> tools(ToolsTab.CATALOG)
             Feature.INSTALLED -> tools(ToolsTab.INSTALLED)

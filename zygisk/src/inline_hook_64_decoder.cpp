@@ -6,6 +6,10 @@ namespace axiom {
 
 namespace {
 
+bool is_ascii_space(char c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+
 uint32_t read_u32_le(const uint8_t* p) {
   return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
          (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
@@ -246,6 +250,19 @@ size_t decode_x86_64_safe_prologue_insn(const uint8_t* p, size_t avail) {
 }
 
 }  // namespace
+
+bool vm_flags_have_bti(const char* flags) {
+  if (flags == nullptr) return false;
+  const char* p = flags;
+  while (*p != '\0') {
+    while (is_ascii_space(*p)) ++p;
+    if (*p == '\0') break;
+    const char* token = p;
+    while (*p != '\0' && !is_ascii_space(*p)) ++p;
+    if (p - token == 2 && token[0] == 'b' && token[1] == 't') return true;
+  }
+  return false;
+}
 
 InlinePatchPlan build_arm64_inline_plan(uint64_t target_addr,
                                         const uint8_t* target_code,

@@ -125,7 +125,7 @@ func TestResponderAndPassiveOnMultiplexedStreams(t *testing.T) {
 				w.Write([]byte("from origin"))
 			}), rule("request", "/items"))
 			localTestProvider(t, r.Engine, "按顺序，最后一项重复")
-			pluginCall(t, r.Engine, installTestPlugin(t, r.Engine, bundled(t, "passive")))
+			pluginCall(t, r.Engine, installTestPlugin(t, r.Engine, examplePlugin(t, "passive")))
 			if got := <-r.fetch(t.Context(), "/items"); got != (result{503, "busy"}) {
 				t.Fatal(got)
 			}

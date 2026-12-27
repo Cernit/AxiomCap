@@ -94,6 +94,8 @@ internal enum class Feature(
     INSTALLED("我的插件", Glyph.Puzzle, WorkspaceTab.TOOLS, "已安装", "扩展中心 管理插件 设置与范围 我的扩展", Tone.BLUE),
     IMPORT_PLUGIN("导入插件", Glyph.Package, WorkspaceTab.TOOLS, "导入插件", "axplugin 本地插件 安装包"),
     PLUGIN_TOOLS("插件工具", Glyph.LayoutGrid, WorkspaceTab.TOOLS, "工具箱", "独立工具 会话分析 会话导出"),
+    OPEN_SOURCE("开源许可与致谢", Glyph.FileText, WorkspaceTab.TOOLS, "更多操作",
+        "第三方开源组件 开源库 开源协议 第三方库 第三方依赖 版权 许可证 关于 open source opensource licenses notices credits"),
 
     IMPORT("导入记录", Glyph.FileInput, WorkspaceTab.HISTORY, "导入", "离线 har json axcap http 明文 会话 导入文件 daoru", Tone.GREEN),
     EXPORT("导出记录", Glyph.Share, WorkspaceTab.HISTORY, "会话导出", "分享 保存 导出har 导出json axcap daochu", Tone.GREEN),

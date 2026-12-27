@@ -167,7 +167,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ### 跨端任务清单
 
-2026-12-27，按 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt) 的 42 个入口、详情与批量操作、系统入口和插件贡献核对。表内 Web 名称取自[手机提供的页面](../../engine/remote_web/index.html)，MCP 名称对应 [v1 操作](remote-v1.yaml)。同一能力可从多个入口到达。分析工具的输入、上限和复验结果见[阶段 8](CORE-TOOLS.md)。
+2026-12-27，按 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt) 的 43 个入口、详情与批量操作、系统入口和插件贡献核对。表内 Web 名称取自[手机提供的页面](../../engine/remote_web/index.html)，MCP 名称对应 [v1 操作](remote-v1.yaml)。同一能力可从多个入口到达。分析工具的输入、上限和复验结果见[阶段 8](CORE-TOOLS.md)。
 
 [一次配对](CORE-REMOTE.md)后，同一台电脑的 Web、MCP 和 CLI 共用权限。所有现有和新增会话都可访问。`capabilities` 返回支持的操作、字段和配置域，插件只列出手机已启用的贡献。配置从 `config_get` 读取，用 `config_preview` 校验、`config_apply` 提交，手机自动保存。采集控制与记录变更均可按操作 ID 查 `operations_get`。
 
@@ -215,6 +215,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `LIBRARY` 插件库 | 手机设置 → 插件订阅源 | `config_get`、`config_preview`、`config_apply` | `sources` 域。可刷新、修改源。浏览包、安装与更新在手机 |
 | `INSTALLED` 我的插件 | 分析工具 → 插件动作 | `plugin_actions` | 仅看已启用贡献。启停、授权、设置、更新、回滚和移除均在手机 |
 | `IMPORT_PLUGIN` 导入插件 | 回手机「工具 → 导入插件」 | 无远程操作 | 仅手机选择安装包并核对权限。文件暂存不能安装插件 |
+| `OPEN_SOURCE` 开源许可与致谢 | 手机「工具 → 更多操作」 | 仅本机 | 查看随应用分发的开源组件、版权信息和许可文本 |
 | `IMPORT` 导入记录 | 导入会话 → 上传并导入 | `files_stage`、`session_import` | 新会话直接可见。单条 HTTP 和系统文件选择器在手机 |
 | `EXPORT` 导出记录 | 导出记录 → 导出 → 下载文件 | `session_export`、`files_read` | 文件有下载时限，详见[文件契约](CORE-MUTATIONS.md) |
 

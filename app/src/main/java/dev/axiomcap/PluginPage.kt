@@ -17,16 +17,26 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
+private enum class PluginGroup(val title: String) {
+    SIMULATION("场景模拟"), ANALYSIS("流量分析"), DATA("数据处理"),
+}
+
+private fun PluginPackage.group() = when {
+    shapesNetwork || "responders" in kinds -> PluginGroup.SIMULATION
+    usesRecords -> PluginGroup.ANALYSIS
+    else -> PluginGroup.DATA
+}
+
 @Composable
-internal fun PluginLibrary(app: CapApp, sources: () -> Unit, prioritize: String?, choose: (PluginCandidate) -> Unit) {
-    var packages by remember { mutableStateOf<List<PluginCandidate>?>(null) }
+internal fun PluginLibrary(app: CapApp, sources: () -> Unit, choose: (PluginCandidate) -> Unit) {
+    var packages by remember { mutableStateOf<Map<PluginGroup, List<PluginCandidate>>?>(null) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         try {
             packages = withContext(Dispatchers.IO) {
                 app.assets.list("plugins").orEmpty().sorted().map {
                     app.assets.open("plugins/$it").use { stream -> inspectPlugin(stream.boundedBytes()) }
-                }
+                }.groupBy { it.pkg.group() }.toSortedMap()
             }
         } catch (e: CancellationException) {
             throw e
@@ -36,25 +46,27 @@ internal fun PluginLibrary(app: CapApp, sources: () -> Unit, prioritize: String?
     }
     Scroll {
         InfoRow("订阅源", "添加与刷新", icon = Glyph.Package, click = sources)
-        Section("随应用提供", "本地可用")
         if (error.isNotEmpty()) Note(error, true) else if (packages == null)
             LinearProgressIndicator(Modifier.fillMaxWidth())
-        packages?.sortedByDescending { prioritize != null && prioritize in it.pkg.kinds }?.forEach { candidate ->
-            val pkg = candidate.pkg
-            val old = app.plugins.items.find { it.pkg.id == pkg.id }
-            val same = old?.pkg?.digest == pkg.digest
-            Column(Modifier.fillMaxWidth().clickable { choose(candidate) }.gutter().padding(vertical = 14.dp)) {
-                HLine {
-                    PluginIdentity(pkg, Modifier.weight(1f))
-                    if (same) Pill("已安装", Glyph.Check, Green)
-                    else Pill(if (old == null) "安装" else "替换", color = Active)
+        packages?.forEach { (group, candidates) ->
+            Section(group.title)
+            candidates.forEach { candidate ->
+                val pkg = candidate.pkg
+                val old = app.plugins.items.find { it.pkg.id == pkg.id }
+                val same = old?.pkg?.digest == pkg.digest
+                Column(Modifier.fillMaxWidth().clickable { choose(candidate) }.gutter().padding(vertical = 14.dp)) {
+                    HLine {
+                        PluginIdentity(pkg, Modifier.weight(1f))
+                        if (same) Pill("已安装", Glyph.Check, Green)
+                        else Pill(if (old == null) "安装" else "替换", color = Active)
+                    }
+                    Gap(9)
+                    Label(pkg.description, size = 14, color = Body)
                 }
-                Gap(9)
-                Label(pkg.description, size = 14, color = Body)
+                DividerLine()
             }
-            DividerLine()
         }
-        Note("也可导入本地 .axplugin 文件。相同 ID 会在确认后替换。")
+        Note("内置插件可离线安装。也可导入本地 .axplugin 文件，相同 ID 会在确认后替换。")
     }
 }
 
@@ -148,11 +160,12 @@ internal fun PluginIdentity(pkg: PluginPackage, modifier: Modifier, active: Bool
             else IconLine(
                 when (pkg.kinds.first()) {
                     "passive" -> Glyph.ShieldCheck
-                    "responders" -> Glyph.ArrowLeft
+                    "responders" -> Glyph.FlaskConical
                     "inspectors" -> Glyph.Search
                     "annotations" -> Glyph.Pencil
                     "decoders", "encoders" -> Glyph.Code
-                    "analyzers", "exporters", "networkProfiles" -> Glyph.Activity
+                    "analyzers", "exporters" -> Glyph.Activity
+                    "networkProfiles" -> Glyph.Gauge
                     "request", "response" -> Glyph.ArrowRight
                     else -> Glyph.Package
                 },

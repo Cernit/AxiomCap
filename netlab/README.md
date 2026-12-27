@@ -67,7 +67,7 @@ adb reverse tcp:8767 tcp:8767
 | 组 | 项数 | 核对方法 |
 | --- | ---: | --- |
 | 商城 · 库存与重试 | 4 | 对比首尾响应的 `items[0].stock`，从 12 到 9。中间两条地址相同，按 `X-NetLab-Attempt` 固定返回慢 503 和正常 200，可单发或整组重跑。 |
-| 插件与改写 | 6 | 启用「GraphQL 助手」「业务状态码」「被动安全检查」。核对 FindItem 和 errors、业务码 0 和 1001，以及虚构凭据与普通响应的差异。重放下单请求，把 count 改为 1，服务还会返回两个 X-Tag 值。 |
+| 插件与改写 | 6 | 启用「GraphQL 助手」和「业务状态码」，核对 FindItem 和 errors、业务码 0 和 1001。可另行导入[被动安全检查示例](../docs/plugins.md#可选示例)，启用后对比虚构凭据与普通响应。重放下单请求，把 count 改为 1，服务还会返回两个 X-Tag 值。 |
 | Protobuf | 3 | 对照[字段表](#protobuf-样本)检查未压缩、Gzip 和长度不符的消息。 |
 | RPC 消息 | 4 | 比较 gRPC-Web 二进制与 Base64、Connect 服务端流、原生 gRPC 的帧和尾部字段。 |
 | HTTP 基础 | 10 | 查看查询参数、JSON、表单、multipart、二进制、PATCH、DELETE、HEAD、OPTIONS、Cookie 和自定义头。 |
