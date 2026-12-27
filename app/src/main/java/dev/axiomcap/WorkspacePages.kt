@@ -81,6 +81,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.COMPARE -> RecordComparer(app, null, showTiming = !nav.archive && app.tab != WorkspaceTab.ANALYSIS, close = nav::back)
             WorkspacePage.DRAFTS -> ReplayDraftPage(app, nav::back)
             WorkspacePage.REMOTE -> RemotePage(app, nav::back)
+            WorkspacePage.OPEN_SOURCE -> OpenSourcePage(nav::back)
             WorkspacePage.DECODER -> DecoderPage(null, nav::back)
             else -> Unit
         }
@@ -113,7 +114,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         }
     }
     when (nav.page) {
-        WorkspacePage.MORE -> MoreSheet(app, close, { nav.launch(Feature.METHOD) }) {
+        WorkspacePage.MORE -> MoreSheet(app, close, nav::launch) {
             close()
             nav.push(WorkspacePage.FIND)
         }

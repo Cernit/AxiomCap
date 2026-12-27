@@ -1,3 +1,6 @@
+import java.io.ByteArrayOutputStream
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -128,3 +131,42 @@ val bundleAnalysisSample = tasks.register<Sync>("bundleAnalysisSample") {
 }
 android.sourceSets["main"].assets.directories.add(sampleAssets.get().asFile.path)
 tasks.named("preBuild") { dependsOn(bundleAnalysisSample) }
+
+// Use the resolved Android artifacts and the modules linked into libaxiom.
+// Keep build paths, compiler flags and test-only dependencies out of the APK.
+abstract class WriteOpenSourceModules : DefaultTask() {
+    @get:Input abstract val libraries: ListProperty<String>
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val engines: ConfigurableFileCollection
+    @get:OutputDirectory abstract val assets: DirectoryProperty
+    @get:Inject abstract val exec: ExecOperations
+
+    @TaskAction fun write() {
+        val info = ByteArrayOutputStream()
+        exec.exec {
+            commandLine("go", "version", "-m")
+            args(engines.files)
+            standardOutput = info
+        }
+        val lines = info.toString(Charsets.UTF_8).lines()
+        val modules = libraries.get().toSortedSet()
+        modules.add("Go:" + lines.first().substringAfterLast(": ").removePrefix("go"))
+        for (line in lines.filter { it.startsWith("\tdep\t") }) {
+            val (_, _, path, version) = line.split('\t')
+            if (!path.startsWith("dev.axiomcap/")) modules.add("$path:$version")
+        }
+        assets.file("open-source-modules.txt").get().asFile.writeText(modules.joinToString("\n"))
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val artifacts = variant.runtimeConfiguration.incoming.artifacts.resolvedArtifacts
+    val modules = tasks.register<WriteOpenSourceModules>(variant.computeTaskName("write", "OpenSourceModules")) {
+        libraries.set(artifacts.map { entries ->
+            entries.map { it.id.componentIdentifier }.filterIsInstance<ModuleComponentIdentifier>()
+                .map { "${it.group}:${it.module}:${it.version}" }.distinct().sorted()
+        })
+        dependsOn(buildEngine)
+        engines.from(nativeDir.map { it.asFileTree.matching { include("*/libaxiom.so") } })
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(modules, WriteOpenSourceModules::assets)
+}
