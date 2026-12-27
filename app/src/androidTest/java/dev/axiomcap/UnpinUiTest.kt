@@ -43,7 +43,7 @@ class UnpinUiTest {
                             onToggleEnabled = { configState.value = configState.value.copy(enabled = it) },
                             onToggleFollowCapture = {},
                             onPickCustomScope = {},
-                            onSelectMode = {},
+                            onSelectMode = { configState.value = configState.value.copy(mode = it) },
                             onToggleNative = {},
                             onToggleJava = {
                                 javaToggled = it
@@ -174,7 +174,9 @@ class UnpinUiTest {
         // Expand advanced options and check V3 layer toggles
         ui.onNodeWithText("高级选项").performScrollTo().performClick()
         ui.onNodeWithText("仅放行本机证书").performScrollTo().assertExists()
-        ui.onNodeWithText("宽容模式").performScrollTo().assertExists()
+        ui.onNodeWithText("宽容模式").performScrollTo().performClick()
+        ui.onNodeWithText("启用宽容模式？").assertDoesNotExist()
+        ui.onNodeWithText("更容易被目标应用检测到", substring = true).performScrollTo().assertExists()
         ui.onNodeWithText("底层绕过（BoringSSL / OpenSSL / MbedTLS / WolfSSL）").performScrollTo().assertExists()
         ui.onNodeWithText("Flutter 及静态 TLS 绕过").performScrollTo().assertExists()
         ui.onNodeWithText("应用层绕过（Conscrypt 回放 / Provider / Cronet / WebView）").performScrollTo().assertExists()
