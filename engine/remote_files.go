@@ -12,12 +12,14 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"dev.axiomcap/remote"
 )
 
 const (
 	maxTransfers  = 32
 	chunkLimit    = 192 << 10
-	maxChunkInput = 257 << 10
+	maxChunkInput = remote.FileInput
 	fileLifetime  = 5 * time.Minute
 )
 
@@ -144,6 +146,8 @@ func (p *remotePeer) stage(q stageChunk) (fileChunk, error) {
 	limit := sessionFileLimit
 	switch kind {
 	case ".json", ".axcap":
+	case ".http", ".https":
+		limit = 1 << 20
 	case ".har":
 		limit = harLimit
 	case ".proto":

@@ -17,14 +17,18 @@ func (s exportSource) walk(bodies bool, visit func(*Exchange) error) error {
 		return nil
 	}
 	for _, pos := range s.offsets {
-		x, err := s.history.exchange(s.history.f, pos)
+		x, err := s.history.exchangeAt(pos)
 		if err != nil {
 			return err
 		}
-		for side, m := range map[string]*Message{"req": x.Request, "res": x.Response} {
+		// Overlay messages are shared with the active capture.
+		for side, ptr := range map[string]**Message{"req": &x.Request, "res": &x.Response} {
+			m := *ptr
 			if m == nil || m.Size <= bodyLimit || len(m.Body) != bodyLimit {
 				continue
 			}
+			*ptr = new(*m)
+			m = *ptr
 			var body bytes.Buffer
 			// Without bodies only inspect the suffix length.
 			var dest io.Writer = io.Discard

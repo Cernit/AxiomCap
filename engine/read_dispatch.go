@@ -7,9 +7,11 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"dev.axiomcap/remote"
 )
 
-const maxReadInput = 4096
+const maxReadInput = remote.DefaultInput
 
 // A local query can also contain the 500-row tag snapshot and up to 64
 // target rules. This limit never applies to network requests.
@@ -70,7 +72,7 @@ func queryRead[Q, R any](ctx context.Context, raw []byte, local bool, localLimit
 	if local {
 		return localRead(raw, localLimit, call)
 	}
-	return callRead(ctx, raw, call)
+	return callRequest(ctx, raw, min(localLimit, remote.FilterInput), call)
 }
 
 // Only read operations shared by JNI and /v1 belong here. Capture control,
@@ -79,12 +81,22 @@ func (c readClient) readOperation(ctx context.Context, op string, raw []byte) (a
 	switch op {
 	case "sessions_list":
 		return queryRead(ctx, raw, c.local, maxReadInput, c.listSessions)
+	case "guard_events":
+		return queryRead(ctx, raw, c.local, maxReadInput, c.guardEvents)
+	case "plugins_list":
+		return queryRead(ctx, raw, c.local, maxReadInput, c.installed)
+	case "session_get":
+		return queryRead(ctx, raw, c.local, maxReadInput, c.getSession)
+	case "records_explore":
+		return queryRead(ctx, raw, c.local, maxReadInput, c.fields)
 	case "records_list":
-		return queryRead(ctx, raw, c.local, maxLocalQuery, c.listRecords)
+		return queryRead(ctx, raw, c.local, maxLocalQuery, c.listPage)
 	case "records_messages":
 		return queryRead(ctx, raw, c.local, maxLocalQuery, c.readMessages)
 	case "records_tags":
 		return queryRead(ctx, raw, c.local, maxLocalQuery, c.readTags)
+	case "records_fields":
+		return queryRead(ctx, raw, c.local, maxLocalQuery, c.readFieldGroups)
 	case "records_checks":
 		return queryRead(ctx, raw, c.local, maxLocalQuery, c.readChecks)
 	case "records_analyze":
@@ -93,8 +105,10 @@ func (c readClient) readOperation(ctx context.Context, op string, raw []byte) (a
 		return queryRead(ctx, raw, c.local, maxReadInput, c.inspectRecord)
 	case "records_compare":
 		return queryRead(ctx, raw, c.local, maxReadInput, c.compareRecords)
+	case "records_body":
+		return queryRead(ctx, raw, c.local, maxReadInput, c.body)
 	case "records_get":
-		return queryRead(ctx, raw, c.local, maxReadInput, c.getRecord)
+		return queryRead(ctx, raw, c.local, maxReadInput, c.recordDetails)
 	}
 	if op == "protobuf_types" || slices.Contains(analysisTools, op) {
 		if c.local {

@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"dev.axiomcap/remote"
 )
 
 // Live traffic hands immutable snapshots to a bounded queue. Disk I/O must
@@ -20,7 +22,8 @@ import (
 // private, backup-excluded directory for every capture, never for guard mode.
 const (
 	recordQueueBytes = 24 << 20
-	maxStoredBody    = 8 << 20
+	recordQueueRows  = 2048
+	maxStoredBody    = remote.MaxStoredBodyBytes
 	maxFrames        = 150000
 	maxFrame         = 4 << 20
 	frameHeader      = 24 + 4 + 4 + 4 + 4 // record ID, index/payload lengths and CRCs
@@ -72,19 +75,22 @@ func (m recordingStatus) untouchedSample() bool {
 }
 
 type recordEvent struct {
-	row   *Exchange
-	tail  string
-	chunk []byte
-	cost  int64
+	checkpoint chan<- recordingCheckpoint
+	row        *Exchange
+	tail       string
+	chunk      []byte
+	cost       int64
 }
 
 type recorder struct {
+	streams map[string]*recordingStream // Active original HTTP bodies, protected by Engine.mu.
 	// This lock protects only enqueue and close, never file I/O.
 	mu                 sync.Mutex
 	closed             bool
 	queue              chan recordEvent
 	done               chan struct{}
 	pending            atomic.Int64
+	checkpoints        atomic.Int32
 	peakBytes, refused int64 // protected by mu, per recording, never written to disk
 	missed, bodyMisses atomic.Int64
 	status             atomic.Pointer[recordingStatus]
@@ -145,7 +151,7 @@ func (r *recorder) state() recordingStatus {
 }
 
 func (e *Engine) startRecordingLocked(o recordingOptions, c Config) {
-	r := &recorder{queue: make(chan recordEvent, 2048), done: make(chan struct{})}
+	r := &recorder{queue: make(chan recordEvent, recordQueueRows+maxReadSlots), done: make(chan struct{})}
 	m := recordingStatus{ID: e.session, Target: c.Target, Apps: c.Apps, Backend: c.Backend,
 		Started: time.Now().UnixMilli(), Limit: int64(o.BudgetMiB) << 20, BodyKiB: o.BodyKiB}
 	r.status.Store(&m)
@@ -198,6 +204,25 @@ func (r *recorder) send(ev recordEvent) bool {
 	return false
 }
 
+// Give readers their own extra slots. Even if the client cancels a request
+// before it drains, checkpoints cannot displace any of the original 2048
+// data slots. A full or failed recording can still publish a checkpoint.
+func (r *recorder) checkpoint(done chan<- recordingCheckpoint) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.checkpoints.Load() >= maxReadSlots {
+		return false
+	}
+	r.checkpoints.Add(1)
+	select {
+	case r.queue <- recordEvent{checkpoint: done}:
+		return true
+	default:
+		r.checkpoints.Add(-1)
+		return false
+	}
+}
+
 func (r *recorder) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -213,6 +238,9 @@ func (e *Engine) stopRecordingLocked() {
 		return
 	}
 	r.stopped.Store(true)
+	e.reads.mu.Lock()
+	e.reads.dropLiveLocked(func(v *liveSnapshot) bool { return v.writer == r })
+	e.reads.mu.Unlock()
 	// Drain any pending findings before sealing the recording, without
 	// waiting for JS from a foreground-service stop callback.
 	if e.passive.running {
@@ -474,6 +502,11 @@ func (r *recorder) run(o recordingOptions) {
 		return
 	}
 	defer f.Close()
+	identity, err := f.Stat()
+	if err != nil {
+		r.failed(m)
+		return
+	}
 	w := recordWriter{recordStore: s, f: f, seen: make(map[string]diskChecks), meta: m}
 	var marks *[]moment
 	flush := func(done bool) {
@@ -500,6 +533,8 @@ func (r *recorder) run(o recordingOptions) {
 	// A later, shorter chunk may still fit after we reject a full block. Never
 	// append it across the gap, even when the row itself can still be stored.
 	blocked := make(map[string]bool)
+	var frames []liveFrame
+	var chunks []liveChunk
 	for {
 		select {
 		case <-tick.C:
@@ -512,14 +547,28 @@ func (r *recorder) run(o recordingOptions) {
 				flush(true)
 				return
 			}
+			if ev.checkpoint != nil {
+				r.checkpoints.Add(-1)
+				m := w.meta
+				m.Missed, m.BodyMisses = int(r.missed.Load()), int(r.bodyMisses.Load())
+				ev.checkpoint <- recordingCheckpoint{meta: m, file: identity, size: w.pos, frames: frames, chunks: chunks}
+				continue
+			}
 			if w.meta.Issue == "" {
 				if ev.row != nil {
+					pos := w.pos
 					err = w.appendRow(*ev.row)
+					if err == nil {
+						frames = append(frames, liveFrame{ev.row.ID, pos, ev.row.changedAt})
+					}
 				} else if blocked[ev.tail] {
 					r.pending.Add(-ev.cost)
 					continue
 				} else {
 					err = w.appendChunk(ev)
+					if err == nil {
+						chunks = append(chunks, liveChunk{ev.tail, int64(chunkHeader + len(ev.chunk))})
+					}
 				}
 				if err != nil {
 					if ev.row == nil && errors.Is(err, errRecordFull) {
@@ -549,6 +598,11 @@ func (r *recorder) failed(m recordingStatus) {
 	status := m
 	r.status.Store(&status)
 	for ev := range r.queue {
+		if ev.checkpoint != nil {
+			r.checkpoints.Add(-1)
+			ev.checkpoint <- recordingCheckpoint{meta: r.state()}
+			continue
+		}
 		r.pending.Add(-ev.cost)
 		r.missed.Add(1)
 	}

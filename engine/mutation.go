@@ -4,11 +4,13 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"dev.axiomcap/remote"
 )
 
-var mutationActions = []string{"records_annotate", "session_import", "session_export", "session_delete", "pending_resolve", "records_replay", "schema_list", "schema_import", "schema_select", "schema_remove"}
+var mutationActions = []string{"records_annotate", "session_import", "session_export", "session_delete", "pending_resolve", "records_replay", "schema_list", "schema_import", "schema_select", "schema_remove", "plugin_configure"}
 
-const maxMutationInput = 64 << 10
+const maxMutationInput = remote.MutationInput
 
 type mutationResult struct {
 	SourceRecord string           `json:"sourceRecordId,omitempty"`

@@ -15,8 +15,14 @@
 | `analysis` | `scope`、`presets` | 范围立即用于显示筛选。预设仅保存条件，应用时重新搜索，不写命中 ID、时间标记、摘录或选中项 |
 | `extensions` | `scripts`、`rewriteOrder` | 最多 16 个脚本或改包表单。对 VPN 或 Root 调试模式的后续匹配生效。停用项保留顺序。请求与响应各自按优先级选择首个匹配项 |
 | `sources` | `sources`，每项含 `url`、`key`，可加 `refresh: true` | 最多 8 个 HTTPS 目录。新增、更换公钥或刷新时，由手机联网并核验签名和版本。失败保留原目录。安装、替换与授权仍须在手机另行确认 |
+| `display` | `appearance` 取 `SYSTEM`、`LIGHT`、`DARK`，以及 `compactRows`、`showRate`、`floatingControls`、`pendingAlerts` | 保存后手机界面更新。开启悬浮窗、断点通知前需要对应 Android 权限 |
+| `observer` | `autoObserver`、`observerPort` | 下次旁路采集生效。手动订阅使用手机本机的 1 至 65535 端口 |
+| `guard` | `guardTarget` | 独立于抓包，传包名或显式空字符串选择全部应用。正在防护或待恢复时不可修改 |
+| `standby` | `standby` | 控制已开启远程连接的普通前台待命。无法打开远程连接或授予通知权限 |
 
-插件安装目录和类型库沿用原存储。日常防护目标、旁路端口和托管方式、设备权限、证书与密钥、外观和悬浮窗位置不开放。网络模拟及临时规则随会话结束而失效。
+保存失败时检查 `change.blocker`。`needs_device_action` 表示需要手机上的授权或设备处理。设备权限、系统证书与密钥、悬浮窗位置保留在手机。网络模拟及临时规则随会话结束而失效。
+
+[已安装插件](CORE-MCP.md)按插件库版本单独保存。`plugins_list` 可选 `includeSettings`，`plugin_configure` 支持更改作用范围、表单设置、停用或上移。省略的设置值保留，提交 `scope` 时替换整个范围。修改设置会停用插件，重新启用时须在手机确认权限。
 
 ### 从网页保存脚本，再从 MCP 调序
 
@@ -44,7 +50,7 @@
 ### 配置边界与恢复
 
 - 每个域独立核对版本。一次只提交一个域，数组整体替换。每台电脑同时保留一份预览，新预览替换未提交的预览。写入过程中不能替换。断线后在原域用 `config_get` 查询。预览过期、配对解除或版本冲突时，未开始的写入将失效。
-- 新增域的 `config_preview` 请求和可远程编辑的单域配置各限 256 KiB。原 4A 请求上限 4096 字节，原配置上限 96 KiB。超大配置留在本机管理。MCP 只转发有类型的公开字段。签名目录的缓存、摘要、文件位置与原始引擎命令不对外共享。
+- 所有域的 `config_preview` 请求和可远程编辑的单域配置各限 1 MiB。超大配置留在本机管理。MCP 只转发有类型的公开字段。签名目录的缓存、摘要、文件位置与原始引擎命令不对外共享。
 - [Go](../../engine/workspace.go) 在锁外完成[条件验证](../../engine/workspace_domains.go)和[脚本检查](../../engine/workspace_extensions.go)，再次核对版本后保留不可变计划。Android 使用原 `workspace`、`analysis`、`javascript`、`pluginCatalogs`，把变动键和对应的 `<domain>Revision` 一次提交。读取时不批量重写旧偏好。提交失败只恢复涉及的键，恢复也失败时提示检查存储并重启核对。
 - 成功后在引擎锁内更新[当前模式所需字段](../../engine/workspace_runtime.go)。`savedRevision` 反映落盘结果，`effectiveRevision` 反映该域在当前模式实际采用的版本。分析及订阅可直接核对，其他域仅在可以确定当前版本时提供。缺少该字段不能推断停采。下次启动默认使用最新已保存配置。[`capture_start`](CORE-CONTROL.md) 只使用已保存的设置。调整范围需先保存目标并核对版本，再用 `capture_preflight` 检查。当前会话的实际范围用 `capture_status` 核对。
 - 规则预览在手机批量提交最多 500 个样本，使用执行匹配器规范化域名、方法、IP 和路径。缺少必要字段时显示无法判定。样本不保存在远程预览中。
@@ -142,7 +148,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class "$cases" dev.axiomcap.t
 
 ```sh
 (cd engine && go vet ./... && go test -race -count=1 -shuffle=on ./...)
-(cd tools/axiom-mcp && go vet ./... && go test -race -count=1 ./...)
+(cd tools/axiomcap-mcp && go vet ./... && go test -race -count=1 ./...)
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease :app:testDebugUnitTest :app:lintDebug -x :app:buildZygisk
 adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -156,7 +162,7 @@ cases="$cases,dev.axiomcap.RemoteReadTest,dev.axiomcap.CaptureControlsTest,dev.a
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e class "$cases" dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-[配置接口测试](../../engine/workspace_test.go)覆盖越权、反复提交、两端冲突、写入失败、过期、撤销、生效版本、启动与写入互斥以及超大配置的本机编辑。[Android 测试](../../app/src/androidTest/java/dev/axiomcap/WorkspaceSettingsTest.kt)模拟偏好内存已变化但提交失败，以及恢复提交也失败的情况，另经实际回环 HTTP 和 JNI 测试一轮分组保存及还原。[MCP 测试](../../tools/axiom-mcp/main_test.go)覆盖空数组、空值、字段限制和工具副作用标记。
+[配置接口测试](../../engine/workspace_test.go)覆盖越权、反复提交、两端冲突、写入失败、过期、撤销、生效版本、启动与写入互斥以及超大配置的本机编辑。[Android 测试](../../app/src/androidTest/java/dev/axiomcap/WorkspaceSettingsTest.kt)模拟偏好内存已变化但提交失败，以及恢复提交也失败的情况，另经实际回环 HTTP 和 JNI 测试一轮分组保存及还原。[MCP 测试](../../tools/axiomcap-mcp/main_test.go)覆盖空数组、空值、字段限制和工具副作用标记。
 
 ### 本次结果与边界
 

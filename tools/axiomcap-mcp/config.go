@@ -1,5 +1,7 @@
 package main
 
+import "dev.axiomcap/remote"
+
 // Deliberately mirrors the public document fields, never the JNI command,
 // running config, signed catalog cache, plugin grants or device resources.
 type configGet struct {
@@ -80,6 +82,10 @@ type configScript struct {
 }
 
 type configDocuments struct {
+	remote.DisplayOptions
+	remote.ObserverOptions
+	remote.GuardOptions
+	remote.StandbyOptions
 	Backend string `json:"backend,omitempty"`
 	HTTPS   *struct {
 		Bypass        bool

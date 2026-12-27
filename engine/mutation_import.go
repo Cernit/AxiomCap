@@ -23,9 +23,9 @@ func (p *remotePeer) requestImport(ctx context.Context, q importRequest) (mutati
 		if err != nil {
 			return mutationPlan{}, err
 		}
-		format := "json"
-		if strings.EqualFold(filepath.Ext(file.Name), ".har") {
-			format = "har"
+		format := strings.TrimPrefix(strings.ToLower(filepath.Ext(file.Name)), ".")
+		if format == "axcap" {
+			format = "json"
 		}
 		input, err := readImportFile(format, file.Data, 0)
 		if err != nil {
@@ -64,7 +64,7 @@ func (p *remotePeer) requestImport(ctx context.Context, q importRequest) (mutati
 				}
 				p.releaseFiles(q.File)
 
-				return mutationOutcome{Session: imported.Session}, nil
+				return mutationOutcome{Session: imported.Session, Record: imported.record}, nil
 			},
 		}, nil
 	})

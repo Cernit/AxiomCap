@@ -68,7 +68,11 @@ type desktop struct {
 
 func openDesktop() (*desktop, error) {
 	// An isolated integration run can use its own profile without changing HOME.
-	dir := os.Getenv("AXIOM_MCP_HOME")
+	env := "AXIOMCAP_MCP_HOME"
+	if _, set := os.LookupEnv(env); !set {
+		env = "AXIOM_MCP_HOME" // Retain profiles configured before the executable was renamed.
+	}
+	dir := os.Getenv(env)
 	if dir == "" {
 		config, err := os.UserConfigDir()
 		if err != nil {
@@ -76,7 +80,7 @@ func openDesktop() (*desktop, error) {
 		}
 		dir = filepath.Join(config, "AxiomCap")
 	} else if !filepath.IsAbs(dir) {
-		return nil, errors.New("AXIOM_MCP_HOME 需要使用绝对路径")
+		return nil, errors.New(env + " 需要使用绝对路径")
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
@@ -301,7 +305,7 @@ func deviceStatus(ctx context.Context, e *endpoint) string {
 	case errIdentity:
 		return "手机身份不匹配"
 	case errPair:
-		return "在线（请运行 axiom-mcp connect 手机IP 重新配对）"
+		return "在线（请运行 axiomcap-mcp connect 手机IP 重新配对）"
 	case errLocalKey:
 		return "未检测（本机密钥不可用）"
 	case unavailable:
@@ -473,7 +477,7 @@ func (d *desktop) forget(ctx context.Context, id string, localOnly bool) error {
 		}
 	}
 	if err == unavailable || err == errIdentity {
-		return fmt.Errorf("未能连接到原手机，请核对地址或在手机上解除配对。仅清理本机记录可用 axiom-mcp forget --local %s", dev.ID[:12])
+		return fmt.Errorf("未能连接到原手机，请核对地址或在手机上解除配对。仅清理本机记录可用 axiomcap-mcp forget --local %s", dev.ID[:12])
 	}
 	// An authenticated 401 means the phone already removed this PC.
 	if err != nil && err != errUnauthorized {

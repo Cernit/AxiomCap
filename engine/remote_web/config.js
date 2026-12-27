@@ -25,6 +25,10 @@ const workspaceConfig = (() => {
     rules: ["断点与日常防护规则", "按列表顺序替换持久规则。保存可能立即影响防护或断点，临时拦截不变。"],
     analysis: ["分析范围与预设", "只保存条件。应用预设时使用当前会话重新搜索。"],
     extensions: ["脚本与改写顺序", "新建或修改脚本请先停用并保存，再单独启用。顺序按阶段排列，首个匹配项生效。"],
+    display: ["显示与通知", "外观和列表设置立即保存。开启悬浮控件或断点提醒前，请在手机授予对应权限。"],
+    observer: ["旁路订阅", "下次旁路采集使用。手动订阅仅连接手机本机端口，范围为 1 至 65535。"],
+    guard: ["日常防护目标", "只影响日常防护。清空包名表示全部应用，正在防护或等待恢复时不可更改。"],
+    standby: ["远程待命", "开启时需要手机允许通知。只在手机已打开远程连接时维持前台服务。"],
     sources: ["插件订阅源", "新增、换公钥或勾选刷新后，手机将联网校验签名。安装和授权需在手机另行确认。"]
   };
   let readDomain, currentDomain = "";
@@ -95,6 +99,25 @@ const workspaceConfig = (() => {
   function editor(kind, config) {
     const id = () => crypto.randomUUID();
     switch (kind) {
+      case "display": {
+        const appearance = input(fields, "外观", config.appearance, {SYSTEM: "跟随系统", LIGHT: "浅色", DARK: "深色"});
+        const toggles = {compactRows: "紧凑列表", showRate: "显示速率", floatingControls: "悬浮控件", pendingAlerts: "断点通知"};
+        const readers = Object.entries(toggles).map(([key, title]) => [key, input(fields, title, config[key])]);
+        return () => ({appearance: appearance(), ...Object.fromEntries(readers.map(([key, read]) => [key, read()]))});
+      }
+      case "observer": {
+        const auto = input(fields, "自动托管", config.autoObserver);
+        const port = input(fields, "订阅端口", config.observerPort);
+        return () => ({autoObserver: auto(), observerPort: port()});
+      }
+      case "guard": {
+        const target = input(fields, "防护应用包名", config.guardTarget);
+        return () => ({guardTarget: target().trim()});
+      }
+      case "standby": {
+        const value = input(fields, "启用远程待命", config.standby);
+        return () => ({standby: value()});
+      }
       case "backend": {
         const value = input(fields, "下次采集", config.backend, {vpn: "本地 VPN", tproxy: "Root 透明代理", ecapture: "eBPF 旁路（只读）"});
         return () => ({backend: value()});
@@ -249,6 +272,7 @@ const workspaceConfig = (() => {
     if (change && (action === "config_preview" || change.state !== "preview")) {
       text("settingsStatus", change.state === "saved" && change.savedRevision !== savedRevision
         ? "上次变更已保存，之后设置又有更新。"
+        : change.blocker === "needs_device_action" ? "请先在手机检查所需权限或应用状态，再重新预览。"
         : status[change.state] ?? "请在手机核对保存状态。");
       if (action === "config_preview" || waiting) {
         text("settingsPreview", describe(change));
@@ -284,8 +308,8 @@ const workspaceConfig = (() => {
       text("settingsStatus", e.message === "revision_conflict" ? status.conflict :
         e.message === "confirmation_expired" ? status.expired :
         e.message === "unsupported_scope" ? "配置过大，请在手机编辑。" :
-        e.message === "invalid_argument" ? (domain.value ? "请检查条件、重复项和代码。新建或改动脚本须先停用，整个请求最多 256 KiB。" :
-          "请检查包名、重复分组和配额，变更最多 4096 字节。") : messages[e.message]);
+        e.message === "invalid_argument" ? (domain.value ? "请检查条件、重复项和代码。新建或改动脚本须先停用，整个请求最多 1 MiB。" :
+          "请检查包名、重复分组和配额，整个请求最多 1 MiB。") : messages[e.message]);
       $("settingsFields").disabled = $("previewConfig").disabled = !editing || !saved || e.message === "revision_conflict";
     } finally {
       if (current === request) $("reloadConfig").disabled = $("applyConfig").disabled = false;

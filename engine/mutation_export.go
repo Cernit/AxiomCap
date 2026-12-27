@@ -158,7 +158,7 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 		return empty, "", err
 	}
 	if source.history != nil {
-		defer source.history.f.Close()
+		defer source.history.close()
 	}
 	limit := sessionFileLimit
 	if q.Format == "har" {
@@ -186,8 +186,10 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 		}
 	}
 	if source.history != nil {
-		if changed := c.checkClosed(q.Session); changed != nil {
-			return empty, "", changed
+		if source.history.live == nil {
+			if changed := c.checkClosed(q.Session); changed != nil {
+				return empty, "", changed
+			}
 		}
 		if changed := source.history.check(ctx); changed != nil {
 			return empty, "", changed

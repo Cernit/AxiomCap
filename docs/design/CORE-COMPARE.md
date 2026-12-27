@@ -92,11 +92,12 @@ Android 将状态码、记录耗时和响应大小与正文合计，显示 8 个
 - **头和 Cookie**　检查结果分别列出头、尾部字段和每行值。请求 Cookie 按分号拆项，Set-Cookie 逐行保留属性，包括 Expires 里的逗号。比较时头名称忽略大小写，同名字段保持行序，尾部字段另列。
 - **JSON**　按 token 读取完整的对象或数组，忽略开头的 UTF-8 BOM。保留重名键序号、空结构、数字原文和类型。`["a.b"]` 与 `a.b` 分别指带点的键和两层路径。检查时字符串返回解码值，对比时用带引号的字面量。差异中的 `null` 表示一侧缺失，字符串 `"null"` 表示报文里的 JSON 空值。上限为 500 个叶子、深度 64、累计路径 262,144 个 UTF-16 代码单元。任一侧截断、解析失败、含孤立代理项或超出上限时，整体退回文本或字节。
 - **文本**　双方都是有效 UTF-8 且不含 NUL 时可按文本比较。多行文本在每侧不超过 500 行时用最长公共子序列对齐，其他情况比较整段已保留文本。差异先按 A 的字段顺序列出，随后追加 B 独有的字段。行对齐保留插入位置。
-- **解压和原始字节**　只读每份报文最多 64 KiB 的保留预览。按需调用 [Go 预览](../../engine/preview.go)，最多 3 层压缩，单层解压结果上限 256 KiB。`decompressed` 表示本次解压成功。`decoded` 表示来源已提供解码后的内容，例如 HAR，此时不重复解压。二进制或无法解压时返回字节与提示。`bytes` 始终针对保存的预览，未读取存档的额外大正文，不能据此还原完整传输。
+- 需要超过预览长度的原始内容时，用 [`records_body`](CORE-MCP.md) 按字节读取两侧实际保留的正文。
+- **解压和原始字节**　检查和对比只读每份报文最多 64 KiB 的保留预览。按需调用 [Go 预览](../../engine/preview.go)，最多 3 层压缩，单层解压结果上限 256 KiB。`decompressed` 表示本次解压成功。`decoded` 表示来源已提供解码后的内容，例如 HAR，此时不重复解压。二进制或无法解压时返回字节与提示。`bytes` 始终针对保存的预览，未读取存档的额外大正文，不能据此还原完整传输。
 
 ## 分页与一致性
 
-- [按引用读取](../../engine/read_compare.go)要求同一实例、会话、来源与非空版本。工作集在同一次加锁期间取得两条记录和版本序列，在锁外解析。已关闭存档打开一次索引，最多校验并读取两帧。同一引用只需读一帧。不会调用 `recordOpen`、淘汰实时记录或改变手机的筛选和选择。
+- [按引用读取](../../engine/read_compare.go)要求同一实例和非空版本。默认两侧使用同一会话、来源和版本。跨会话或快照对比时，从右侧列表取得 `rightSource` 和 `rightVersion` 并同时传入，分别复核两侧引用。对于相同来源的单个版本，工作集在同一次加锁期间取得两条记录和版本序列，在锁外解析。已关闭存档打开一次索引，最多校验并读取两帧。同一引用只需读一帧。不会调用 `recordOpen`、淘汰实时记录或改变手机的筛选和选择。
 - `total` 计全部字段，`changed` 计变化字段。`onlyChanged` 只影响返回行。字节视图的两个计数以块计，`byteChanges` 单独统计不同的字节位置，包括多出的尾部。仅当前页的块转换成十六进制。音视频、压缩等数据的字节差异不代表语义差异。
 - `limit` 默认为 80，最大 80，网页取 40。[每页字段](../../engine/read_message_page.go)的 JSON 编码预算为 96 KiB。过长名称、值或原始拼写显示约 4 KiB 的 UTF-8 窗口，长值优先呈现首个不同位置。以 `changed` 为准。`truncated` 表示本页显示有截短，`incomplete` 表示来源、记录、预览或解析覆盖不足。`kind: "missing"` 表示没有可读报文或正文预览。覆盖不足时不能据零差异认定完整内容相同。
 - 两项操作复用[只读预算](CORE-READ.md)，连同存档和全文检索共用两个名额。游标只保存位置和摘要键，绑定电脑、引用、来源、版本、方向、报文偏好、内容、过滤选项与页大小。2 分钟后失效。遇到 `cursor_expired` 或 `revision_conflict`，从列表重新取得引用和版本。权限不足返回 `forbidden`，不可见记录返回 `not_found`，撤销后返回 `unauthorized`。
@@ -112,7 +113,7 @@ Android 将状态码、记录耗时和响应大小与正文合计，显示 8 个
 (cd engine && go test -run '^$' -fuzz '^FuzzRetainedFields$' -fuzztime 1m -fuzzminimizetime 1s -parallel 2 ./internal/inspect)
 (cd engine && go test -race -shuffle=on -count=5 -run '^TestCompare' .)
 (cd engine && go test -run '^$' -bench '^BenchmarkMessagePage$' -benchmem -benchtime=350ms -count=3 .)
-(cd tools/axiom-mcp && go vet ./... && go test -race -count=1 ./...)
+(cd tools/axiomcap-mcp && go vet ./... && go test -race -count=1 ./...)
 node --check engine/remote_web/app.js
 node --check engine/remote_web/messages.js
 ./gradlew :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintDebug -x :app:buildZygisk

@@ -189,7 +189,7 @@ func TestExtensionsRemotePermissionsAndCursors(t *testing.T) {
 	for _, source := range []string{workingSet, closedHistory} {
 		base := extensionInput(t, d.e.localReader(d.root), id, source)
 		base.Limit = 1
-		for _, op := range []string{"records_messages", "records_checks", "records_tags"} {
+		for _, op := range []string{"records_messages", "records_checks", "records_fields", "records_tags"} {
 			if !slices.Contains(caps.Operations, op) {
 				t.Fatal(caps)
 			}

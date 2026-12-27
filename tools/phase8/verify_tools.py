@@ -376,8 +376,8 @@ def revocation_checks(page, mcp, device, before, inspector):
 def exercise(device, executable):
     errors = []
     with device.start() as ready, ExitStack() as stack, sync_playwright() as pw:
-        os.environ["AXIOM_MCP_HOME"] = str(BUILD / "profile")
-        cmd = [str(BUILD / "axiom-mcp")]
+        os.environ["AXIOMCAP_MCP_HOME"] = str(BUILD / "profile")
+        cmd = [str(BUILD / "axiomcap-mcp")]
         mcp = MCP(stack, [*cmd, "serve"])
         compare_code(cmd, ready, lambda code: device.command("approve", code=code))
         browser = pw.chromium.launch(executable_path=executable, headless=True)

@@ -249,7 +249,7 @@ func TestDevicesMissingIdentityKeepsLocalRecordsVisible(t *testing.T) {
 	if err := d.run(t.Context(), []string{"devices"}, nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), dev.ID[:12]+"  "+dev.Address+"  在线（请运行 axiom-mcp connect 手机IP 重新配对）") {
+	if !strings.Contains(out.String(), dev.ID[:12]+"  "+dev.Address+"  在线（请运行 axiomcap-mcp connect 手机IP 重新配对）") {
 		t.Fatal(out.String())
 	}
 	server.Close()
@@ -320,5 +320,26 @@ func TestForgetOfflineRequiresExplicitIDAndKeepsOtherDevices(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(d.dir, "identity")); !os.IsNotExist(err) {
 		t.Fatal("offline removal must not access signing keys")
+	}
+}
+
+func TestDesktopProfileSurvivesRename(t *testing.T) {
+	legacy, current := t.TempDir(), t.TempDir()
+	t.Setenv("AXIOM_MCP_HOME", legacy)
+	t.Setenv("AXIOMCAP_MCP_HOME", current)
+	d, err := openDesktop()
+	if err != nil || d.dir != current {
+		t.Fatal("new profile", err)
+	}
+	t.Setenv("AXIOMCAP_MCP_HOME", "relative")
+	if _, err := openDesktop(); err == nil || !strings.Contains(err.Error(), "AXIOMCAP_MCP_HOME") {
+		t.Fatal("new directory validation", err)
+	}
+	if err := os.Unsetenv("AXIOMCAP_MCP_HOME"); err != nil {
+		t.Fatal(err)
+	}
+	d, err = openDesktop()
+	if err != nil || d.dir != legacy {
+		t.Fatal("legacy profile", err)
 	}
 }

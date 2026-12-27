@@ -6,7 +6,7 @@
 
 ## 连接和选择输入
 
-1. 在手机「工具 → 远程连接」开启 [ADB 回环](CORE-REMOTE.md) 或[局域网 HTTPS](CORE-LAN.md)，用 `axiom-mcp connect` 完成一次配对。
+1. 在手机「工具 → 远程连接」开启 [ADB 回环](CORE-REMOTE.md) 或[局域网 HTTPS](CORE-LAN.md)，用 `axiomcap-mcp connect` 完成一次配对。
 2. 字节转换、智能解码、检查语法、插件发现、独立工具和插件编解码可不选会话。需要样本时选择记录。
 3. 网页展开「分析工具」，也可从「记录详情 → 用此记录分析」进入。MCP 先调用 `capabilities`，只使用 `operations` 中的操作。`tools/list` 仅列出适配器声明的全部接口，实际可用性以手机为准。
 4. 样本来自 `records_list`。原样保留 `ref` 中的实例、会话、记录 ID，以及同一页的 `source` 和 `version`。`workingSet` 是当前保留集合，`closedHistory` 是已关闭存档。两者版本不能混用。记录工具不接收文件名、路径、用户拼接的报文或手机当前选区。
@@ -90,7 +90,7 @@
 - [Android 本机](../../app/src/androidTest/java/dev/axiomcap/AnalysisToolsTest.kt)与[隔离测试控制器](../../tools/phase8/app/AnalysisDeviceTest.kt)使用现有的编解码、详情选帧、规则摘要、脚本预览和插件调用。另用[手机界面测试](../../app/src/androidTest/java/dev/axiomcap/RemoteReadTest.kt)验证无会话授权、缺少配套权限时无法批准、撤销及原有读取和操作流程。本机读取与分析 11 项、授权界面 3 项、原有 Protobuf、插件和脚本回归 4 项、三端联测控制器 1 项，分组通过。
 - [网页和 MCP](../../tools/phase8/verify_tools.py)分别配对，用同一手机、会话和记录核对 12 个新操作。在 1280 和 390 像素宽度检查布局。验证两步智能解码、256 KiB 边界、超长脚本和插件表单拒绝、工作集和关闭存档、按帧解码、三种规则结果、语法错误和超时、试跑后仍为 503。内置插件的工具、编码、详情分析、会话分析及导出共五项输出与手机相同。禁用后清除标签。将隔离包的业务插件从 1.1.0 更新到测试用的 2.0.0 再回滚，重新启用后仍拒绝各版本旧引用。只撤销 MCP 时网页仍可用。双方重新配对并仅授权三项后，无可读会话，其余九项被拒绝。
 - [网页异步回归](../../tools/phase7/remote_web.test.mjs)共 12 项。新增 4 项验证切换记录、编辑或取消脚本、重新配对、更新插件和中断标签扫描后丢弃迟到结果。
-- Go [工具测试](../../engine/analysis_tools_test.go)、[报文测试](../../engine/analysis_protobuf_test.go)、[插件测试](../../engine/analysis_plugins_test.go)与[边界测试](../../engine/analysis_limits_test.go)覆盖权限拆分、越权、截断、版本变化、安装更新及回滚、关闭和撤销、并发名额、超时、会话和序列化预算。[MCP 测试](../../tools/axiom-mcp/analysis_test.go)另验参数与回环代理大响应。
+- Go [工具测试](../../engine/analysis_tools_test.go)、[报文测试](../../engine/analysis_protobuf_test.go)、[插件测试](../../engine/analysis_plugins_test.go)与[边界测试](../../engine/analysis_limits_test.go)覆盖权限拆分、越权、截断、版本变化、安装更新及回滚、关闭和撤销、并发名额、超时、会话和序列化预算。[MCP 测试](../../tools/axiomcap-mcp/analysis_test.go)另验参数与回环代理大响应。
 - [契约检查](../../tools/phase8/check_contract.py)核对 Android 入口、插件贡献、授权清单、OpenAPI 路由及样例。公开样例使用替代 ID，不能拿来访问设备。命令加 `--live` 可对照真机返回，保留 ID 与动作引用在不同操作间的对应关系，忽略随机标识、试跑耗时及 Protobuf JSON 排版差异。
 
 常规构建通过 Debug、未签名 Release、测试 APK 和 5 项本地单元测试。Debug Lint 为 0 错误、6 条已有提示，涉及 Gradle、AndroidX 版本及 `WorkspaceSettings.kt` 的 KTX 建议。常规包不含额外的隔离控制器和 NetLab 测试资源。Go 核心和 MCP 的 `go vet`、全量测试及竞态测试均通过。复验后已卸载两份隔离包并核实转发已移除。

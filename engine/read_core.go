@@ -14,12 +14,15 @@ import (
 	"time"
 
 	"dev.axiomcap/engine/internal/query"
+	"dev.axiomcap/remote"
 )
 
 const (
-	workingSet    = "workingSet"
-	closedHistory = "closedHistory"
+	workingSet    = remote.WorkingSet
+	closedHistory = remote.ClosedHistory
+	liveHistory   = remote.LiveHistory
 	readPageLimit = recordingPageSize
+	maxReadSlots  = 2
 	cursorTTL     = 2 * time.Minute
 )
 
@@ -68,13 +71,13 @@ type readCapabilities struct {
 }
 
 func (c readClient) capabilities() readCapabilities {
-	ops := []string{"capabilities", "sessions_list", "records_list", "records_get", "records_analyze", "records_compare"}
-	ops = append(ops, "capture_status", "records_messages", "records_checks", "records_tags", "records_inspect")
+	ops := []string{"capabilities", "sessions_list", "session_get", "records_list", "records_get", "records_explore", "records_analyze", "records_compare"}
+	ops = append(ops, "guard_events", "plugins_list", "records_body", "capture_status", "records_messages", "records_checks", "records_fields", "records_tags", "records_inspect")
 	if c.local {
 		ops = append(ops, "records_annotate", "operations_get")
 	}
 	caps := readCapabilities{
-		InstanceID: c.e.reads.instance, Operations: ops, Sources: []string{workingSet, closedHistory},
+		InstanceID: c.e.reads.instance, Operations: ops, Sources: remote.ReadSources(),
 		MaxPageSize: readPageLimit, RowLimit: rowLimit, WeightLimit: byteLimit,
 		QueryFields: slices.Clone(queryFields), DetailFields: slices.Clone(detailFields),
 	}
@@ -83,6 +86,9 @@ func (c readClient) capabilities() readCapabilities {
 }
 
 type captureStatus struct {
+	UpBytes   int64 `json:"upBytes"`
+	DownBytes int64 `json:"downBytes"`
+	Skipped   int   `json:"skipped"`
 	captureScope
 	Backend                string `json:"backend,omitempty"`
 	PendingBreakpoints     int    `json:"pendingBreakpoints"`
@@ -127,22 +133,24 @@ func (p pageRequest) size() int {
 	return p.Limit
 }
 
-// Cursors are short-lived handles, not user-supplied offsets. No messages,
-// paths or selectors are retained here. Capture never takes this mutex.
+// Cursors are short-lived handles, not user-supplied offsets. Only the
+// bounded live snapshots retain in-flight rows. The stop path drops them
+// under mu, so never hold mu during file I/O or while acquiring Engine.mu.
 type readState struct {
 	instance   string
 	slots      chan struct{}
 	buffers    chan []query.Row
 	mu         sync.Mutex
 	cursors    []readCursor
+	live       []*liveSnapshot
 	analyses   []*analysisScan
 	extensions []*extensionScan
 }
 
 type readCursor struct {
-	token, key string
-	offset     int
-	expires    time.Time
+	token, key, version string
+	offset              int
+	expires             time.Time
 }
 
 func readDigest(values ...any) string {
@@ -166,7 +174,11 @@ func (s *readState) resume(token, key string) (int, error) {
 }
 
 func (s *readState) next(key string, offset int) string {
-	p := readCursor{uid(), key, offset, time.Now().Add(cursorTTL)}
+	return s.nextVersion(key, offset, "")
+}
+
+func (s *readState) nextVersion(key string, offset int, version string) string {
+	p := readCursor{uid(), key, version, offset, time.Now().Add(cursorTTL)}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.cursors) == 256 {
@@ -193,11 +205,12 @@ func (s *readState) acquire(ctx context.Context) error {
 func (s *readState) release() { <-s.slots }
 
 type sessionSummary struct {
-	SessionID     string `json:"sessionId"`
-	StartedMs     int64  `json:"startedMs"`
-	WorkingCount  int    `json:"workingSetCount"`
-	HistoryStatus string `json:"historyStatus"`
-	HistoryCount  *int   `json:"historyCount,omitempty"`
+	RecommendedSource string `json:"recommendedSource"`
+	SessionID         string `json:"sessionId"`
+	StartedMs         int64  `json:"startedMs"`
+	WorkingCount      int    `json:"workingSetCount"`
+	HistoryStatus     string `json:"historyStatus"`
+	HistoryCount      *int   `json:"historyCount,omitempty"`
 }
 
 type sessionPage struct {
@@ -291,8 +304,16 @@ func (c readClient) listSessions(ctx context.Context, p pageRequest) (sessionPag
 
 	items := make([]sessionSummary, 0, len(byID))
 	for _, s := range byID {
-		if s.HistoryStatus == "" {
-			s.HistoryStatus = "none"
+		switch s.HistoryStatus {
+		case "active":
+			s.RecommendedSource = liveHistory
+		case "closed", "partial":
+			s.RecommendedSource = closedHistory
+		default:
+			if s.HistoryStatus == "" {
+				s.HistoryStatus = "none"
+			}
+			s.RecommendedSource = workingSet
 		}
 		items = append(items, s)
 	}

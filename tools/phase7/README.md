@@ -13,7 +13,7 @@ export ANDROID_SERIAL='测试设备序列号'
 adb shell pm list packages phase7
 adb shell dumpsys vpn_management
 mkdir -p build/phase7
-(cd tools/axiom-mcp && go build -o ../../build/phase7/axiom-mcp .)
+(cd tools/axiomcap-mcp && go build -o ../../build/phase7/axiomcap-mcp .)
 ./gradlew -I tools/phase7/isolated.gradle -Paxiom.abis=arm64-v8a \
   :app:assembleDebug :app:assembleDebugAndroidTest :netlab:assembleDebug :netlab:assembleDebugAndroidTest \
   -x :app:buildZygisk -x :netlab:buildPhase2TestNative
@@ -163,7 +163,7 @@ adb shell am instrument -w -e restart verify -e class "$restart_case" "$RUNNER"
 ```sh
 (cd remote && go test -race ./...)
 (cd engine && go test -race -run 'TestRemote|TestReadHistoryFromTwoClientsOnOneComputer' .)
-(cd tools/axiom-mcp && go test -race ./...)
+(cd tools/axiomcap-mcp && go test -race ./...)
 ```
 
 ## 可选的双模拟器局域网复验
@@ -173,7 +173,7 @@ adb shell am instrument -w -e restart verify -e class "$restart_case" "$RUNNER"
 ```sh
 peer=emulator-5588
 peer_ip=10.0.2.17
-(cd tools/axiom-mcp && GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o ../../build/phase7/emu-mcp .)
+(cd tools/axiomcap-mcp && GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o ../../build/phase7/emu-mcp .)
 adb -s "$peer" push build/phase7/emu-mcp /data/local/tmp/axiom7-mcp
 adb -s "$peer" reverse --no-rebind tcp:18765 tcp:8765
 adb -s "$peer" shell "exec nc -4 -s $peer_ip -L -p 8765 nc 127.0.0.1 18765"

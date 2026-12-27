@@ -169,22 +169,22 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 2026-12-27，按 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt) 的 43 个入口、详情与批量操作、系统入口和插件贡献核对。表内 Web 名称取自[手机提供的页面](../../engine/remote_web/index.html)，MCP 名称对应 [v1 操作](remote-v1.yaml)。同一能力可从多个入口到达。分析工具的输入、上限和复验结果见[阶段 8](CORE-TOOLS.md)。
 
-[一次配对](CORE-REMOTE.md)后，同一台电脑的 Web、MCP 和 CLI 共用权限。所有现有和新增会话都可访问。`capabilities` 返回支持的操作、字段和配置域，插件只列出手机已启用的贡献。配置从 `config_get` 读取，用 `config_preview` 校验、`config_apply` 提交，手机自动保存。采集控制与记录变更均可按操作 ID 查 `operations_get`。
+[一次配对](CORE-REMOTE.md)后，同一台电脑的 Web、MCP 和 CLI 共用权限。所有现有和新增会话都可访问。`capabilities` 返回支持的操作、字段和配置域，`plugin_actions` 列出已启用的贡献，`plugins_list` 列出所有已安装插件。配置从 `config_get` 读取，用 `config_preview` 校验、`config_apply` 提交，手机自动保存。采集控制与记录变更均可按操作 ID 查 `operations_get`。
 
 #### 从手机功能入口查找
 
 | Android 入口与任务 | Web 入口 | MCP 工具 | 操作条件及手机接续 |
 | --- | --- | --- | --- |
-| `REMOTE` 工具 → 远程连接 | 顶部连接状态 | `capabilities` | CLI 独立处理 `pair` 与 `unpair`。手机核对六位码、解除配对和管理待命 |
-| `HISTORY` 会话历史 | 会话 → 实时工作集或已关闭存档，删除会话 | `sessions_list`、`records_list`、`records_get`、`session_delete` | 存档仍在写入时选工作集。临时练习记录不进入历史。删除会清除整个会话 |
+| `REMOTE` 工具 → 远程连接 | 顶部连接状态 | `capabilities` | CLI 独立处理 `pair` 与 `unpair`。手机核对六位码，`standby` 域可设置普通待命 |
+| `HISTORY` 会话历史 | 会话 → 实时工作集、抓包中快照或已关闭存档，删除会话 | `sessions_list`、`session_get`、`records_list`、`records_get`、`session_delete` | 抓包时用 `liveHistory` 固定快照，已有存档和正在传输的记录可一起分页。临时练习记录不进入历史。删除会清除整个会话 |
 | `FILTER` 筛选记录 | 查询、更多筛选、手机设置 → 分析范围与预设 | `records_list`、`config_get` | 筛选时按条件匹配目标和标注。用 `analysis` 域保存预设 |
 | `SEARCH` 全文搜索 | 更多筛选 → 全文搜索 | `records_list` 的 `filter.text` | 会话。按搜索域匹配 `targets`、`headers`、`bodies`、`messages` 或 `annotations` |
 | `SCOPE` 目标范围 | 更多筛选 → 添加范围规则，手机设置 → 分析范围与预设 | `records_list` 的 `filter.scope`、`config_get` | 用 `analysis` 域保存目标范围 |
 | `SELECT` 多选记录 | 勾选记录、选择本页、批量色标、导出记录 | `records_annotate`、`session_export` | 勾选状态由各端保管，见下表 |
 | `NEW` 新抓包 | 采集控制 → 开始、暂停、继续、打标记、停止 | `capture_status`、`capture_preflight`、`capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop` | 启动使用手机已保存的配置，其余控制绑定当前抓包。系统授权和更换 VPN 回手机 |
 | `TARGET` 目标应用 | 手机设置 → 下次抓包设置 | `capture_apps`、`config_get`、`config_preview`、`config_apply` | 可按包名或显示名查找应用、查看或编辑下次配置。按包名维护目标和分组 |
-| `OPTIONS` 其他设置 | 手机设置 → 下次抓包设置 → 记录配额 | `config_get`、`config_preview`、`config_apply` | 查看或编辑下次配置。悬浮窗授权、磁贴、速率图和列表偏好由手机管理 |
-| `METHOD` 抓包方式 | 采集控制、手机设置 → 采集后端 | `capture_status`、`config_get` | 状态或 `backend` 域。Root 操作、系统检查和授权在手机 |
+| `OPTIONS` 其他设置 | 手机设置 → 记录配额、显示与通知 | `config_get`、`config_preview`、`config_apply` | `display` 管理外观、列表密度、速率、悬浮控件和断点通知。系统授权和磁贴由手机管理 |
+| `METHOD` 抓包方式 | 采集控制、手机设置 → 采集后端 | `capture_status`、`config_get` | `backend` 和 `observer` 域可设置后端及旁路订阅偏好。Root 操作、系统检查和授权在手机 |
 | `GUIDE` 抓包方式对比 | 手机设置只显示可选后端 | `config_get` | 查看 `backend` 域。完整说明和设备适用性在手机「抓包方式对比」 |
 | `HTTPS` HTTPS 解析 | 手机设置 → HTTPS 解析范围 | `config_get`、`config_preview`、`config_apply` | `https` 域。证书安装和信任设置回手机 |
 | `UNPIN` 设备增强 | 回手机的 HTTPS 解析页 | 无远程操作 | 仅手机。系统资源、Root 和相关授权不对远端开放 |
@@ -192,16 +192,16 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `TIMELINE` 请求时间线 | 记录列表按时间排序、记录详情 | `records_list`、`records_get` | 会话。瀑布图、缩放与定位在手机，客户端也可按时间和耗时展示 |
 | `SITES` 站点地图 | 分析全部命中 → 站点和路由 | `records_analyze`、`records_list` | 按站点或路由条件下钻 |
 | `PRACTICE` 分析练习 | 手机「分析 → 练习」 | 仅本机 | 临时会话复用分析页，不对外发布。跨端演练可手动导入同一份文件 |
-| `DATA` 字段索引 | 手机「分析 → 数据」 | `records_inspect` | 跨记录的字段索引和值追踪在手机完成，远端可检查单条报文 |
-| `OPERATIONS` 操作记录 | 手机「分析 → 操作」 | `records_list` | 操作标记分段和配对在手机完成，远端可按时间范围查记录 |
+| `DATA` 字段索引 | 手机「分析 → 数据」 | `records_fields`、`records_explore`、`records_inspect` | 按固定版本汇总会话内字段名、方向、类型和频次，逐条读取接口模式、字段与长连接消息下标，隐藏值不用于关联 |
+| `OPERATIONS` 操作记录 | 手机「分析 → 操作」 | `session_get`、`records_list` | 可在同一快照读取全部时间标记，按时间区间查记录 |
 | `DIAGNOSIS` 抓包诊断 | 分析全部命中 → 诊断、采集控制 | `records_analyze`、`capture_status` | 系统证书、网络和应用归属问题在手机排查 |
 | `MESSAGES` 消息历史 | 扩展分析 → 消息历史 | `records_messages` | 按方向、协议、类型和消息预览查询 |
-| `COMPARE` 记录对比 | 记录详情 → 选为 A → 与 A 对比 | `records_compare` | 同一会话、来源与版本。摘要可直接比较，内容按需读取 `url`、`headers`、`bodies` |
+| `COMPARE` 记录对比 | 记录详情 → 选为 A → 与 A 对比 | `records_compare` | 用 `rightSource` 和 `rightVersion` 可跨会话、跨快照对比。摘要可直接比较，内容按需读取 `url`、`headers`、`bodies` |
 | `DECODER` 编解码 | 分析工具 → 字节转换、智能解码 | `bytes_transform`、`bytes_smart_decode` | 只处理客户端输入，无需会话。插件编码和解码见下表 |
 | `PROTOBUF` 类型库及报文选类型 | Protobuf 类型库，记录详情 → 用此记录分析 → Protobuf 报文 | `schema_list`、`files_stage`、`schema_import`、`schema_select`、`schema_remove`、`protobuf_types`、`records_protobuf` | 管理类型库或根据保留的正文解码。自动匹配方法使用记录网址 |
 | `BREAKPOINTS` 断点规则 | 手机设置 → 断点与日常防护规则，分析工具 → 规则预览，记录详情 → 等待项 | `config_get`、`rules_preview`、`pending_resolve` | 保存至 `rules` 域。可对当前等待项原样放行或终止，编辑放行回手机 |
 | `INTERCEPT` 本次拦截 | 分析工具 → 规则预览 | `rules_preview` | 按记录预览规则。建立、开关和移除临时拦截回手机 |
-| `GUARD` 日常防护 | 手机设置 → 断点与日常防护规则，分析工具 → 规则预览 | `config_get`、`rules_preview` | 持久规则保存在 `rules` 域。防护目标、启停和通知操作在手机 |
+| `GUARD` 日常防护 | 手机设置 → 断点与日常防护规则，分析工具 → 规则预览 | `config_get`、`rules_preview` | `rules` 保存持久规则，`guard` 设置防护目标。`guard_events` 查看防护命中。启停和通知操作在手机 |
 | `QUICK` 快速改包 | 分析工具 → 脚本试跑，手机设置 → 脚本与改写顺序 | `scripts_test`、`config_get` | 试跑文本草稿。手机表单生成、手工编辑和发送副本在手机，保存使用 `extensions` 域 |
 | `SCRIPT` 新建脚本 | 分析工具 → 检查语法、试跑脚本 | `scripts_check`、`scripts_test` | 语法检查无需会话，试跑使用指定版本的记录样本 |
 | `REWRITES` 改写规则 | 手机设置 → 脚本与改写顺序 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。新增或修改后先保存停用版本，再启用 |
@@ -209,21 +209,21 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `DRAFTS` 重放草稿 | 记录详情 → 独立重放、查看会话内关联 | `records_replay`、`records_analyze` | 重放仅限工作集中指定版本的完整请求。编辑、管理和发送草稿回手机 |
 | `CHECKS` 被动检查 | 扩展分析 → 被动检查 | `records_checks` | 只汇总已有结果，重新检查和插件管理回手机 |
 | `JSON` JSON 工具箱 | 分析工具 → 插件动作 | `plugin_actions`、`plugin_tool`、`plugin_transform` | 手机先启用插件。远端每次都从空白临时存储开始 |
-| `WEAK` 弱网模拟 | 插件动作 → 网络配置 → 手机接续 | `plugin_actions` | 只列出已启用贡献。效果预览、确认及启停在手机 |
-| `MOCK` 本地 Mock | 插件动作 → 模拟响应 → 手机接续 | `plugin_actions` | 仅发现，指定范围、配置与授权在手机。无远程应答或流量钩子 |
+| `WEAK` 弱网模拟 | 插件动作 → 网络配置 → 手机接续 | `plugin_actions` | 可用 `plugins_list` 查看表单。效果预览和启用确认在手机 |
+| `MOCK` 本地 Mock | 插件动作 → 模拟响应 → 手机接续 | `plugin_actions` | 可用 `plugin_configure` 保存已安装插件的设置和范围。启用与授权在手机 |
 | `PLUGIN_TOOLS` 插件工具 | 分析工具 → 插件动作 | `plugin_actions`、`plugin_tool`、`plugin_session` | 会话动作受插件自己的 `session.read` 声明和范围约束 |
 | `LIBRARY` 插件库 | 手机设置 → 插件订阅源 | `config_get`、`config_preview`、`config_apply` | `sources` 域。可刷新、修改源。浏览包、安装与更新在手机 |
-| `INSTALLED` 我的插件 | 分析工具 → 插件动作 | `plugin_actions` | 仅看已启用贡献。启停、授权、设置、更新、回滚和移除均在手机 |
+| `INSTALLED` 我的插件 | 分析工具 → 插件动作 | `plugin_actions`、`plugins_list`、`plugin_configure` | 读取表单、修改设置和范围、停用或上移。启用、授权、更新、回滚和移除在手机 |
 | `IMPORT_PLUGIN` 导入插件 | 回手机「工具 → 导入插件」 | 无远程操作 | 仅手机选择安装包并核对权限。文件暂存不能安装插件 |
 | `OPEN_SOURCE` 开源许可与致谢 | 手机「工具 → 更多操作」 | 仅本机 | 查看随应用分发的开源组件、版权信息和许可文本 |
-| `IMPORT` 导入记录 | 导入会话 → 上传并导入 | `files_stage`、`session_import` | 新会话直接可见。单条 HTTP 和系统文件选择器在手机 |
+| `IMPORT` 导入记录 | 导入会话 → 上传并导入 | `files_stage`、`session_import` | 新会话直接可见。单条离线 HTTP 报文可用 .http 或 .https 文件 |
 | `EXPORT` 导出记录 | 导出记录 → 导出 → 下载文件 | `session_export`、`files_read` | 文件有下载时限，详见[文件契约](CORE-MUTATIONS.md) |
 
 #### 详情、批量与系统入口
 
 | Android 操作 | Web 入口 | MCP 工具 | 范围和接续 |
 | --- | --- | --- | --- |
-| [详情](../../app/src/main/java/dev/axiomcap/Detail.kt) → 参数检查器、查看不同报文、复制、编解码 | 记录详情 → 查看报文、复制完整引用、用此记录分析 | `records_get`、`records_inspect`、`records_protobuf` | 字节工具须自行提供输入，手机剪贴板及另存的正文留在本机 |
+| [详情](../../app/src/main/java/dev/axiomcap/Detail.kt) → 参数检查器、查看不同报文、复制、编解码 | 记录详情 → 查看报文、复制完整引用、用此记录分析 | `records_get`、`records_inspect`、`records_body`、`records_protobuf` | `records_body` 可分段读取已保存正文。手机剪贴板留在本机 |
 | 更多操作 → 添加到目标范围、筛选同域名、透传此域名 | 更多筛选 → 主机或添加范围规则，手机设置 → 分析范围与预设或 HTTPS 解析范围 | `records_list`、`config_get`、`config_preview`、`config_apply` | 匹配 `targets`，保存需 `analysis` 或 `https` 域。按记录创建的未提交草稿仍在手机 |
 | 创建拦截、复制到日常防护、请求和响应断点、快速改包、用脚本试跑 | 用此记录分析 → 规则预览或脚本试跑，手机设置 → 对应域 | `rules_preview`、`scripts_check`、`scripts_test`、`config_preview`、`config_apply` | 临时规则和修改放行在手机，持久规则与脚本通过预览后保存 |
 | 重放完整请求副本、与其他记录对比、重放对比、处理结果 | 记录详情 → 查看会话内关联、与 A 对比、重放或处置 | `records_analyze`、`records_compare`、`records_replay`、`pending_resolve`、`operations_get` | 处理日志、编辑与发送新副本在手机。同一台电脑的三个入口共用操作回执 |

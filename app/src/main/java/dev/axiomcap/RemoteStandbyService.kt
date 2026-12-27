@@ -4,7 +4,6 @@ import android.app.*
 import android.content.Intent
 import android.os.Build
 import androidx.compose.runtime.*
-import androidx.core.content.edit
 import androidx.core.net.toUri
 import java.util.UUID
 import kotlinx.coroutines.delay
@@ -18,7 +17,6 @@ private const val CLOSE = "closeRemote"
 // All ownership changes run on the main thread. The preference alone never
 // opens a listener. Each foreground start needs a fresh in-memory request.
 internal class RemoteStandby(private val app: CapApp) {
-    private val prefs = app.getSharedPreferences("remote", Application.MODE_PRIVATE)
     private val notifications = app.getSystemService(NotificationManager::class.java)
     private val manager = app.getSystemService(ActivityManager::class.java)
     private var window = ""
@@ -26,8 +24,7 @@ internal class RemoteStandby(private val app: CapApp) {
     private var owner by mutableStateOf<RemoteStandbyService?>(null)
     val active get() = owner != null
     // Only a user-opened listener can start standby. Respect an explicit opt-out.
-    var enabled by mutableStateOf(prefs.getBoolean("standby", true))
-        private set
+    val enabled get() = app.workspace.config("standby").getBoolean("standby")
     var backgroundStart by mutableStateOf(false)
         private set
     var issue by mutableStateOf("")
@@ -44,9 +41,12 @@ internal class RemoteStandby(private val app: CapApp) {
             issue = "需允许远程待命通知，请在系统设置中开启。"
             return
         }
-        enabled = on
-        prefs.edit { putBoolean("standby", on) }
-        if (!on) releaseService()
+        app.workspace.saveDomain("standby", json("standby" to on))
+    }
+
+    fun preferenceChanged() {
+        issue = ""
+        if (!enabled) releaseService()
         else update(app.remote.state, opening = true)
     }
 
