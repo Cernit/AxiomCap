@@ -15,6 +15,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.junit.After
@@ -24,8 +25,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
+@OptIn(ExperimentalTestApi::class)
 class AnalysisTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    // Let the Compose test clock resume UI work after background archive reads.
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>(effectContext = StandardTestDispatcher())
     private val app get() = ui.activity.application as CapApp
     private val session = fixtureId()
     private fun rowId(index: Int) = index.toString(16).padStart(6, '0') + session.takeLast(18)
