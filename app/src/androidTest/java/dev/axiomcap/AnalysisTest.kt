@@ -750,10 +750,10 @@ class AnalysisTest {
     }
 
     @Test
-    fun savedDraftFromHomeSendsOnlyAfterConfirmationAndReturnsToItsSession() {
+    fun editorTransfersOnlyLiveChangesAndSendsOnlyAfterConfirmation() {
         LocalOrigin().use { origin ->
             val host = "http://127.0.0.1:${origin.port}"
-            val path = "/draft?page=1"
+            val path = "/live?page=1"
             val record = row(4, path, """{"page":"1","items":["oak","lime"]}""")
                 .put("Host", "127.0.0.1").put("IP", "127.0.0.1").put("Port", origin.port)
                 .put("Protocol", "HTTP/1.1").put("Method", "GET")
@@ -764,98 +764,91 @@ class AnalysisTest {
             tap("独立重放")
             ui.onNodeWithContentDescription("参数值").performTextReplacement("2")
             Espresso.closeSoftKeyboard()
-            tap("存为草稿")
-            Espresso.pressBack()
-            waitText("请求详情")
-            ui.onNodeWithContentDescription("返回").performClick()
-            Espresso.pressBack()
-            waitText("开始抓包")
-            tap("工具")
-            tap("工具箱")
-            tap("重放草稿")
-            tap("$host/draft?page=2")
-            tap("确认发送")
+            tap("发送到重发器")
+            waitText("重发器")
+            ui.runOnIdle {
+                val tab = app.repeater.active!!
+                assertTrue(tab.hasUnsentEdits)
+                assertEquals(host + path, tab.original.url)
+                assertEquals("$host/live?page=2", tab.request.url)
+                assertTrue(tab.runs.isEmpty())
+            }
+            tap("发送")
             tap("取消")
             assertTrue(origin.requests.isEmpty())
-            tap("确认发送")
+            tap("发送")
             tap("发送新请求")
-            waitText("重放对比")
-            waitText("items[1]")
-            assertEquals(listOf("/draft?page=2"), origin.requests.toList())
+            waitText("响应正文")
+            ui.waitUntil(5_000) { app.repeater.active?.sending == false }
+            assertEquals(listOf("/live?page=2"), origin.requests.toList())
             ui.runOnIdle {
                 assertEquals(session, app.viewedSession)
-                assertFalse(record.str("ID") in app.replayDrafts)
-                assertEquals(record.str("ID"), app.rows.single { it.str("ID") == app.selected }.str("Parent"))
+                val item = app.repeater.entries().single()
+                assertEquals(record.str("ID"), item.timeline!!.source)
+                assertEquals(1, item.timeline.rows.size)
+                assertEquals("/live?page=2", item.row!!.str("Path"))
             }
-            Espresso.pressBack()
-            waitText("分析此会话")
-            ui.onNodeWithText("/draft?page=2").assertExists()
-            ui.onNodeWithText(path).assertExists()
+            ui.onNodeWithContentDescription("关闭标签").performClick()
+            waitText("1 次发送")
+            ui.onNodeWithText("/live?page=2").assertExists()
+            ui.onNodeWithText(path).assertDoesNotExist()
         }
     }
 
     @Test
-    fun draftLimitsPreserveOtherEditsAndEvictionClearsExcerpts() {
-        seed((4..13).map { row(it, "/test$it", "draft example") })
+    fun tabLimitsPreserveOtherEntriesAndEvictionClearsExcerpts() {
+        seed((4..13).map { row(it, "/test$it", "response excerpt") })
         val source = app.viewedRows.map { Bridge.invoke("detail", "ID" to it.str("ID")) }
-        val hits = TextQuery("draft example", "responseBody").search(session)
+        val hits = TextQuery("response excerpt", "responseBody").search(session)
         sync {
             app.filter = RecordFilter(text = hits)
             val last = source.last()
-            for (x in source.dropLast(1)) assertNull(app.storeDraft(x, x.getJSONObject("Request")))
-            assertTrue(app.storeDraft(last, last.getJSONObject("Request"))!!.contains("12"))
-            assertTrue(app.storeDraft(source.first(), json("Body" to "x".repeat(2 * 1024 * 1024)))!!.contains("MiB"))
-            assertEquals(12, app.replayDrafts.size)
-            assertEquals(source.first().getJSONObject("Request"), app.replayDrafts.getValue(source.first().str("ID")).edit)
+            val state = app.repeater
+            for (x in source.dropLast(1)) assertTrue(state.open(x))
+            assertFalse(state.open(last))
+            assertEquals(REPEATER_LIMIT, state.visibleTabs.size)
+            assertEquals(REPEATER_LIMIT, state.entries().size)
+            state.visibleTabs.toList().forEach { state.close(it) }
+            assertEquals(REPEATER_LIMIT, state.entries().size)
+            assertTrue(state.entries().none { it.row!!.str("ID") == last.str("ID") })
+            assertTrue(state.open(source.first()))
             Bridge.invoke("delete", "Session" to session)
             app.refresh()
-            assertTrue(app.replayDrafts.isEmpty())
+            assertTrue(state.visibleTabs.isEmpty())
+            assertTrue(state.entries().isEmpty())
             assertNull(app.filter.text)
         }
     }
 
     @Test
-    fun independentFormDraftsSurviveSwitchAndOnlyResetTheirOwnSource() {
+    fun standaloneFormChangesAreDiscardedOnResetAndExit() {
         seed()
-        fun saveDraft(path: String, value: String) {
+        for ((path, value) in listOf(pathA to "new + first", pathB to "second")) {
             tap(path)
             waitText("请求详情")
             tap("独立重放")
             val entry = ui.onAllNodesWithContentDescription("表单值")[0]
-            entry.performScrollTo().performTextReplacement(value)
+            entry.performScrollTo().assertTextContains("old value").performTextReplacement(value)
             Espresso.closeSoftKeyboard()
-            tap("存为草稿")
+            entry.assertTextContains(value)
+            tap("重置")
+            entry.assertTextContains("old value")
+            entry.performTextReplacement(value)
+            Espresso.closeSoftKeyboard()
+            Espresso.pressBack()
+            waitText("请求详情")
+            tap("独立重放")
+            entry.performScrollTo().assertTextContains("old value")
             Espresso.pressBack()
             waitText("请求详情")
             ui.onNodeWithContentDescription("返回").performClick()
         }
-        saveDraft(pathA, "new + first")
-        saveDraft(pathB, "second")
-        val first = rowId(1)
-        val second = rowId(2)
         ui.runOnIdle {
-            assertEquals("q=new+%2B+first&q=%2B&flag&empty=", app.replayDrafts.getValue(first).edit.body().text())
-            assertEquals("q=second&q=%2B&flag&empty=", app.replayDrafts.getValue(second).edit.body().text())
-        }
-        Espresso.pressBack()
-        tap("工具")
-        tap("工具箱")
-        tap("重放草稿")
-        tap("https://api.example.test:443$pathA")
-        waitText("独立重放")
-        ui.onAllNodesWithContentDescription("表单值")[0].assertTextContains("new + first")
-        tap("重置")
-        ui.runOnIdle {
-            assertFalse(first in app.replayDrafts)
-            assertTrue(second in app.replayDrafts)
+            app.repeater.choose(session)
+            assertTrue(app.repeater.entries().isEmpty())
             assertEquals(3, app.rows.count { it.str("Session") == session })
         }
-        Espresso.pressBack()
-        waitText("重放草稿")
-        ui.onNodeWithContentDescription("移除草稿").performClick()
-        tap("移除")
-        waitText("暂无重放草稿")
-        assertEquals("q=old+value&q=%2B&flag&empty=",
-            Bridge.invoke("detail", "ID" to first).getJSONObject("Request").body().text())
+        for (i in 1..2) assertEquals("q=old+value&q=%2B&flag&empty=",
+            localDetail(rowId(i)).getJSONObject("Request").body().text())
     }
 }

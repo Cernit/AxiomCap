@@ -9,7 +9,7 @@ internal enum class WorkspacePage(val modal: Boolean = false) {
     SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), NO_SESSION(true),
     NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
     FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, RECORDING, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
-    COMPARE, DRAFTS, DECODER, ARCHIVE_ANALYSIS, RECORDED_REPLAYS, REMOTE,
+    COMPARE, REPLAY_HISTORY, DECODER, ARCHIVE_ANALYSIS, RECORDED_REPLAYS, REMOTE,
 }
 
 @Stable
@@ -56,8 +56,8 @@ internal class WorkspaceNavigator(
         app.tab = tab
     }
 
-    fun openRepeater(record: Json, initial: RepeaterRequest? = null, name: String = "") {
-        if (!app.repeater.open(record, initial, name)) return
+    fun openRepeater(record: Json, initial: RepeaterRequest? = null) {
+        if (!app.repeater.open(record, initial)) return
         app.selected = ""
         showTab(WorkspaceTab.REPEATER)
     }
@@ -147,7 +147,7 @@ internal class WorkspaceNavigator(
             Feature.SCRIPT -> extensions.create("js")
             Feature.ORDER -> extensions.order()
             Feature.REPEATER -> navigate(WorkspaceTab.REPEATER)
-            Feature.DRAFTS -> push(WorkspacePage.DRAFTS)
+            Feature.REPLAY_HISTORY -> push(WorkspacePage.REPLAY_HISTORY)
             Feature.WEAK -> extensions.bundled("weak-network")
             Feature.MOCK -> extensions.bundled("local-mock")
             Feature.JSON -> extensions.bundled("json-tools")
@@ -171,7 +171,9 @@ internal fun rememberWorkspaceNavigator(app: CapApp): WorkspaceNavigator {
     return rememberSaveable(saver = listSaver(
         save = { nav: WorkspaceNavigator -> listOf(nav.recording, nav.archiveTab.name) + nav.stack.map { it.name } },
         restore = { saved ->
-            WorkspaceNavigator(app, extensions, saved.drop(2).map(WorkspacePage::valueOf)).apply {
+            WorkspaceNavigator(app, extensions, saved.drop(2).mapNotNull { name ->
+                WorkspacePage.entries.find { it.name == name }
+            }).apply {
                 recording = saved[0]
                 archiveTab = AnalysisTab.valueOf(saved[1])
             }

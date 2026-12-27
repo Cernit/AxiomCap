@@ -81,7 +81,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.MESSAGES -> MessageHistoryPage(app, nav::back)
             WorkspacePage.TIMELINE -> TimelinePage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.COMPARE -> RecordComparer(app, null, close = nav::back)
-            WorkspacePage.DRAFTS -> ReplayDraftPage(nav)
+            WorkspacePage.REPLAY_HISTORY -> ReplayHistoryPage(nav)
             WorkspacePage.REMOTE -> RemotePage(app, nav::back)
             WorkspacePage.DECODER -> DecoderPage(null, nav::back)
             else -> Unit

@@ -5,7 +5,6 @@ import java.util.UUID
 import kotlinx.coroutines.*
 
 internal const val REPEATER_LIMIT = 12
-internal const val REPEATER_DEMO = "https://demo.axiomcap.invalid"
 private const val MAX_EDITOR_BYTES = 256 * 1024
 private val inProgressStates = setOf("发送中", "等待上游", "等待请求", "等待响应")
 
@@ -92,9 +91,9 @@ internal class RepeaterTab(
         private set
     var revision by mutableIntStateOf(0)
         private set
-    private var saved by mutableIntStateOf(if (dirty) -1 else 0)
+    private var baseline by mutableIntStateOf(if (dirty) -1 else 0)
     private var sent by mutableIntStateOf(if (editable && history.isNotEmpty()) 0 else -1)
-    val unsaved get() = revision != saved && revision != sent
+    val hasUnsentEdits get() = revision != baseline && revision != sent
     val modifiedSinceSend get() = sent >= 0 && revision != sent
 
     // Keep record IDs, not copies of responses. The bounded working set owns
@@ -203,10 +202,8 @@ internal class RepeaterTab(
 
     fun reset() {
         restore(original)
-        saved = revision
+        baseline = revision
     }
-
-    fun saved(at: Int) { saved = at }
 
     fun show(index: Int) {
         if (index !in runs.indices) return
@@ -221,7 +218,7 @@ internal class RepeaterTab(
         it.raw = raw
         it.scheme = scheme
         it.part = part
-        if (unsaved || request != original || raw?.let { text -> text != original.raw(version) } == true) it.revision++
+        if (hasUnsentEdits || request != original || raw?.let { text -> text != original.raw(version) } == true) it.revision++
         if (!editable) it.position = position
     }
 
@@ -263,10 +260,18 @@ internal class RepeaterReview(
     var submitted = false
 }
 
-// State lives with the application, like the existing private draft library.
-// No URLs, headers or bodies enter savedInstanceState, preferences or logs.
+// Unsent edits belong only to live tabs. The request list remembers source IDs
+// and reconstructs completed timelines from the session's own records.
 internal class RepeaterState(private val app: CapApp) {
     val tabs = mutableStateListOf<RepeaterTab>()
+    private val sources = RepeaterSources(app)
+
+    fun entries() = repeaterEntries(app.rows, workspace, visibleTabs, sources.links(workspace))
+
+    fun overview() {
+        active = null
+    }
+
     // Empty means a temporary workspace. A tab's own destination never
     // changes as the user navigates or starts another capture.
     var workspace by mutableStateOf("")
@@ -321,12 +326,12 @@ internal class RepeaterState(private val app: CapApp) {
         return true
     }
 
-    fun blank(example: Boolean = false): Boolean {
-        val request = if (example) RepeaterRequest(url = "$REPEATER_DEMO/items?page=1") else RepeaterRequest()
+    fun blank(): Boolean {
+        val request = RepeaterRequest()
         return add { RepeaterTab(it, null, "HTTP/1.1", request, request, workspace = workspace) }
     }
 
-    fun open(x: Json, initial: RepeaterRequest? = null, name: String = ""): Boolean {
+    fun open(x: Json, initial: RepeaterRequest? = null): Boolean {
         val source = RepeaterSource(x.str("Session"), x.str("ID"))
         if (!x.repeaterCandidate() || x.isNull("Request") || app.rows.none(source::matches)) {
             app.message = "请求已移出或无法查看，请重新选择。"
@@ -334,7 +339,7 @@ internal class RepeaterState(private val app: CapApp) {
         }
         val editable = x.canEditInRepeater()
         if (!editable && initial != null) {
-            app.message = "此来源只支持查看原记录和历史响应，无法载入编辑副本。"
+            app.message = "此来源只支持查看原记录和历史响应，无法带入编辑内容。"
             return false
         }
         val request = x.getJSONObject("Request")
@@ -342,8 +347,13 @@ internal class RepeaterState(private val app: CapApp) {
         val history = if (editable) emptyList() else listOf(source.id) +
             replayFamily(app.rows, x, includeOriginal = true).filterNot(source::matches)
                 .sortedBy { it.optLong("At") }.map { it.str("ID") }
-        return add { RepeaterTab(it, source, x.httpVersion(), original, initial ?: original, name, editable, history,
-            dirty = initial != null && initial != original && name.isBlank(), workspace = x.repeaterWorkspace()) }
+        val destination = x.repeaterWorkspace()
+        return add {
+            val tab = RepeaterTab(it, source, x.httpVersion(), original, initial ?: original, editable = editable, history = history,
+                dirty = initial != null && initial != original, workspace = destination)
+            sources.add(destination, RepeaterLink(source.id, tab.group))
+            tab
+        }
     }
 
     suspend fun resume(timeline: RepeaterTimeline): Boolean {
@@ -398,6 +408,7 @@ internal class RepeaterState(private val app: CapApp) {
     }
 
     fun forget(session: String) {
+        sources.forget(session)
         tabs.filter { it.source?.session == session || it.workspace == session }.forEach(::close)
         if (workspace == session) choose(app.session.takeUnless { it == session }.orEmpty())
     }
@@ -416,16 +427,6 @@ internal class RepeaterState(private val app: CapApp) {
             val preview = ReviewedReplay(edit, Bridge.invoke("replayPreview", *tab.args(row), "Edit" to edit))
             RepeaterReview(tab, row, request, preview, revision)
         }
-    }
-
-    suspend fun save(tab: RepeaterTab, key: String, name: String, group: String, note: String): String? {
-        check(tab.editable) { "此标签仅供查看。" }
-        val row = checkNotNull(row(tab)) { "新请求首次发送后可以保存副本。" }
-        val revision = tab.revision
-        val request = tab.current()
-        val edit = withContext(Dispatchers.Default) { request.build(tab, row) }
-        check(tab in tabs && tab.revision == revision) { "标签或请求已变化，请再次核对。" }
-        return app.storeDraft(row, edit, key, name, group, note).also { if (it == null) tab.saved(revision) }
     }
 
     fun send(tab: RepeaterTab, review: RepeaterReview) {

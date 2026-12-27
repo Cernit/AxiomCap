@@ -78,7 +78,7 @@ internal enum class Feature(
 
     REPEATER("重发器", Glyph.Repeat2, WorkspaceTab.REPEATER, "请求调试",
         "重发 重放 独立重放 编辑请求 重试 多标签 原文 发送历史 repeater replay resend chongfa chongfang", Tone.ORANGE),
-    DRAFTS("重放草稿", Glyph.Bookmark, WorkspaceTab.TOOLS, "请求调试", "独立重放 草稿 副本 发送历史 replay chongfang", Tone.GREEN),
+    REPLAY_HISTORY("发送历史", Glyph.History, WorkspaceTab.TOOLS, "请求调试", "独立重放 重发器 发送历史 replay chongfang", Tone.GREEN),
     WEAK("弱网模拟", Glyph.Gauge, WorkspaceTab.TOOLS, "插件快捷方式",
         "模拟弱网 慢网络 限速 抖动 丢包 延迟 ruowang slow network", Tone.ORANGE),
     MOCK("本地 Mock", Glyph.FlaskConical, WorkspaceTab.TOOLS, "插件快捷方式", "拦截 返回 本地应答 模拟响应 503", Tone.VIOLET),
@@ -141,7 +141,7 @@ internal fun Toolbox(app: CapApp, open: (Feature) -> Unit) {
     val tools = app.plugins.tools
     Scroll {
         Section("请求调试")
-        FeatureGrid(listOf(Feature.DRAFTS, Feature.QUICK, Feature.SCRIPT, Feature.COMPARE), open)
+        FeatureGrid(listOf(Feature.REPLAY_HISTORY, Feature.QUICK, Feature.SCRIPT, Feature.COMPARE), open)
         DividerLine(false)
         Section("记录与数据")
         FeatureGrid(listOf(Feature.DECODER, Feature.DIAGNOSIS, Feature.IMPORT, Feature.EXPORT), open)

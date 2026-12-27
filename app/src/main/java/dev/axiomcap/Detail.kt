@@ -557,7 +557,7 @@ private fun RecordDetail(
                             else
                                 Segments(listOf("上游响应", "实际交付"), if (showDelivered) 1 else 0, 40) { showDelivered = it == 1 }
                         }
-                        if (tab == 1 && showSent && !imported) Note("当前显示发送版本。独立重放从原始请求或已保存的副本开始。")
+                        if (tab == 1 && showSent && !imported) Note("当前显示发送版本。独立重放从原始请求开始。")
                     }
                     when {
                         tab == 0 -> {

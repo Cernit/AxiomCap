@@ -229,9 +229,7 @@ private fun RequestPane(tab: RepeaterTab) {
                 }
             }
         }
-        if (request.url.startsWith("$REPEATER_DEMO/"))
-            Note("离线示例 · page 可填 1 或 2。用 /echo 回看方法、参数和正文。")
-        else if (tab.source == null)
+        if (tab.source == null)
             Note("填写本机开发接口的完整 HTTP(S) 地址，或切换到「原文」粘贴请求。")
         val source = tab.source
         if (source != null) {
@@ -290,7 +288,7 @@ private fun ResponsePane(
                 tab.restore(sent.repeaterRequest())
                 restore = false
             }
-            if (restore) Confirm("载入这次请求？", "未保存的修改会被替换，载入后不会自动发送。",
+            if (restore) Confirm("载入这次请求？", "未发送的修改会被替换，载入后不会自动发送。",
                 "载入", { restore = false }) { load() }
             Scroll {
                 HLine(Modifier.gutter().padding(top = 6.dp), 6) {
@@ -302,7 +300,7 @@ private fun ResponsePane(
                     })
                     Label(sent.str("Method"), color = sent.methodColor(), mono = true, size = 13)
                     Endpoint(x.str("Path"), Modifier.weight(1f), 13, 2)
-                    if (tab.editable) Link("载入请求", Active) { if (tab.unsaved) restore = true else load() }
+                    if (tab.editable) Link("载入请求", Active) { if (tab.hasUnsentEdits) restore = true else load() }
                     else Label(if (showRequest) "请求" else "响应", color = Muted, size = 13)
                 }
                 Label(x.str("Origin") + "  ·  " + stamp(x.optLong("At"), "HH:mm:ss.SSS"),

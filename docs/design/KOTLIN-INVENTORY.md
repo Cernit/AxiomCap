@@ -54,7 +54,7 @@
 | [config](../../app/src/main/java/dev/axiomcap/Store.kt#L475)、[update](../../app/src/main/java/dev/axiomcap/Store.kt#L528)、[applicability](../../app/src/main/java/dev/axiomcap/Store.kt#L552) | Go 生成生效计划、校验作用范围、应用版本化变更 | 永久配置、当前会话临时规则、日常防护三者分开 |
 | [start 到 shutdown](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt#L76) | 宿主串行调度，Go 验证业务前置条件、提交引擎状态 | Android 拥有系统资源，核心拥有已生效的会话和采集状态 |
 | [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L726)、[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L828) | 核心管理数据版本、淘汰和存档读策略 | Kotlin 串行合并增量快照并保留页面缓存，远程读取不触发本机打开历史 |
-| [replay、标注](../../app/src/main/java/dev/axiomcap/Store.kt#L780)、[remove](../../app/src/main/java/dev/axiomcap/Store.kt#L874) | 核心返回变更及失效范围 | 客户端自行清理选中项、搜索摘录及对应草稿，决定是否跳转 |
+| [replay、标注](../../app/src/main/java/dev/axiomcap/Store.kt#L780)、[remove](../../app/src/main/java/dev/axiomcap/Store.kt#L874) | 核心返回变更及失效范围 | 客户端自行清理选中项、搜索摘录及重发标签，决定是否跳转 |
 
 ## 2. 采集配置与 Android 系统能力
 
@@ -141,7 +141,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | --- | --- | --- | --- |
 | [Rules.kt](../../app/src/main/java/dev/axiomcap/Rules.kt#L479) | 4、5 | 规则校验与规范化、样本预览、命中汇总、复制到防护时默认禁用。临时拦截和复制预览的简化比较改用执行匹配器。处理等待项时复核期限与可执行状态 | 表单、倒计时、确认和命中跳转 |
 | [Editor.kt](../../app/src/main/java/dev/axiomcap/Editor.kt#L21) | 5 | [Go 编辑校验](../../engine/mutation_local_traffic.go)按引用取源，处理重复头、正文和尾部字段。提交时复核断点阶段、期限或重放影响 | 未提交内容、光标和变更预览界面 |
-| [ReplayDrafts.kt](../../app/src/main/java/dev/axiomcap/ReplayDrafts.kt#L26) | 5 | 提交引用包含会话、记录及当前行版本。手机在内存中按会话和记录隔离快速草稿与命名副本，最多 12 份、合计 2 MiB | 默认每端独立的内存草稿，命名、切换和删除。不能自动把草稿共享给其他调用方 |
+| [RepeaterEntries.kt](../../app/src/main/java/dev/axiomcap/RepeaterEntries.kt) | 5 | 已发送记录按会话和标签标识归组。手机只为已保存会话另记主动加入的原记录 ID 和标签 ID | [请求列表](../../app/src/main/java/dev/axiomcap/RepeaterOverview.kt)、切换标签和未发送的编辑保留在手机。关闭标签放弃未发送的修改 |
 | [ReplayHistory.kt](../../app/src/main/java/dev/axiomcap/ReplayHistory.kt#L15) | 2、5 | Go relations 按同会话的父子 ID 查重放历史，处理缺失祖先和环。replayFamily 兼容来源已淘汰或快照失效的详情 | 版本选择和原记录跳转 |
 | [PacketEditor.kt](../../app/src/main/java/dev/axiomcap/PacketEditor.kt#L24) | 4 | 把改动、样本和预览结果绑定，保存前复查。样本失效时让调用方重选 | 表单、预览选择、未提交的编辑 |
 | [PacketPlugin.kt](../../app/src/main/java/dev/axiomcap/PacketPlugin.kt#L70) | 4 | 只展开有修改的阶段，区分未改与清空，保留重复头的索引。复用现有生成器 | 编辑控件与选区 |
@@ -203,8 +203,8 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `SCRIPT` 新建脚本 | 分析工具 → 检查语法、试跑脚本 | `scripts_check`、`scripts_test` | 语法检查无需会话，试跑使用指定版本的记录样本 |
 | `REWRITES` 改写规则 | 手机设置 → 脚本与改写顺序 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。新增或修改后先保存停用版本，再启用 |
 | `ORDER` 改写顺序 | 手机设置 → 脚本与改写顺序 → 请求或响应阶段 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。各阶段分别排序，插件本身的授权回手机 |
-| `REPEATER` [重发器](REPEATER.md) | 重发 → 切换工作区，历史 → 打开重发器，或记录详情 → 在重发器查看 | `records_get`、`records_inspect`、`records_analyze`、`records_compare` | 网页可并排回看报文、查找同源重放和对比。切换会话、恢复标签、编辑和发送本机开发请求及运行离线示例均在手机操作 |
-| `DRAFTS` 重放草稿 | 记录详情 → 独立重放、查看会话内关联 | `records_replay`、`records_analyze` | 重放仅限工作集中指定版本的完整请求。编辑、管理和发送草稿回手机 |
+| `REPEATER` [重发器](REPEATER.md) | 重发 → 切换工作区，历史 → 打开重发器，或记录详情 → 在重发器查看 | `records_get`、`records_inspect`、`records_analyze`、`records_compare` | 网页可并排回看报文、查找同源重放和对比。切换会话、恢复标签、编辑和发送本机开发请求均在手机操作 |
+| `REPLAY_HISTORY` 发送历史 | 记录详情 → 独立重放、查看会话内关联 | `records_replay`、`records_analyze` | 重放仅限工作集中指定版本的完整请求。手机可按工作区浏览已发送记录、恢复版本和比较结果 |
 | `CHECKS` 被动检查 | 扩展分析 → 被动检查 | `records_checks` | 只汇总已有结果，重新检查和插件管理回手机 |
 | `JSON` JSON 工具箱 | 分析工具 → 插件动作 | `plugin_actions`、`plugin_tool`、`plugin_transform` | 手机先启用插件。远端每次都从空白临时存储开始 |
 | `WEAK` 弱网模拟 | 插件动作 → 网络配置 → 手机接续 | `plugin_actions` | 只列出已启用贡献。效果预览、确认及启停在手机 |
@@ -277,4 +277,4 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | 时间与对比 | [打点区间](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L27)、[分位数与等待](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L318)、[同路由候选](../../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt#L518)、[重名键、长文本和字节](../../app/src/androidTest/java/dev/axiomcap/AnalysisTest.kt#L630) |
 | 采集控制 | [暂停与待处理项](../../engine/capture_pause_test.go#L30)、[调试与防护切换](../../engine/engine_test.go#L290)、[分组、会话与防护独立](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt#L184) |
 | 配置与改写 | [损坏的 HTTPS 偏好](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L48)、[Kotlin 顺序与覆盖提示](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L668)、[Go 混合改写顺序](../../engine/plugin_test.go#L459) |
-| 变更与文件 | [重放关系](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L401)、[草稿限制](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L421)、[批量标注](../../engine/history_test.go#L52)、[文件替换](../../app/src/androidTest/java/dev/axiomcap/SessionFileTest.kt#L223)、[确认绑定与淘汰](../../engine/json_import_test.go#L150) |
+| 变更与文件 | [重放关系](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L401)、[重发列表隔离](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L421)、[批量标注](../../engine/history_test.go#L52)、[文件替换](../../app/src/androidTest/java/dev/axiomcap/SessionFileTest.kt#L223)、[确认绑定与淘汰](../../engine/json_import_test.go#L150) |

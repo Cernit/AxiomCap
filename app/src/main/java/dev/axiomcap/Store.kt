@@ -236,7 +236,6 @@ class CapApp : Application() {
     internal var recentFeatures by mutableStateOf<List<Feature>>(emptyList())
     var guardTab by mutableIntStateOf(0)
     var messageRule by mutableStateOf<String?>(null)
-    val replayDrafts = mutableStateMapOf<String, ReplayDraft>()
     internal val repeater = RepeaterState(this)
     internal val analysisSettings by lazy { AnalysisSettings(this) }
     internal val recordLists = RecordListState(this)
@@ -885,7 +884,6 @@ class CapApp : Application() {
     internal suspend fun forgetSession(id: String) {
         repeater.forget(id)
         if (recordingStatus?.id == id) recordingStatus = null
-        replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.key) }
         reloadFiles()
         recordLists.reset(id)
         moments.remove(id)

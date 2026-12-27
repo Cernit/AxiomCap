@@ -3,10 +3,8 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
@@ -32,76 +30,24 @@ internal fun replayFamily(rows: List<Json>, source: Json, includeOriginal: Boole
 }
 
 @Composable
-internal fun DraftNameSheet(
-    draft: ReplayDraft?,
-    close: () -> Unit,
-    save: suspend (String, String, String) -> String?,
-) {
-    var name by remember { mutableStateOf(draft?.name.orEmpty()) }
-    var group by remember { mutableStateOf(draft?.group.orEmpty()) }
-    var note by remember { mutableStateOf(draft?.note.orEmpty()) }
-    var error by remember { mutableStateOf("") }
-    var saving by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    Sheet(if (draft == null) "另存为命名副本" else "编辑副本信息", close, footer = {
-        if (error.isNotEmpty()) Note(error, true)
-        Footer(if (draft == null) "创建副本" else "保存信息", "取消", close, name.isNotBlank() && !saving) {
-            saving = true
-            scope.launch {
-                try {
-                    error = save(name, group, note).orEmpty()
-                    if (error.isEmpty()) close()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    error = mutationMessage(e.message ?: "无法保存副本")
-                } finally {
-                    saving = false
-                }
-            }
-        }
-    }) {
-        Section("名称", "${name.length} / 32")
-        Entry(name, Modifier.fillMaxWidth().gutter(), "副本名称", mono = false) { if (it.length <= 32) name = it }
-        Section("分组", "选填")
-        Entry(group, Modifier.fillMaxWidth().gutter(), "分组名称", mono = false) { if (it.length <= 24) group = it }
-        Section("备注", "${note.length} / 240")
-        Entry(note, Modifier.fillMaxWidth().gutter(), "副本备注", multi = true, minRows = 2, mono = false) {
-            if (it.length <= 240) note = it
-        }
-        Note("命名副本只在内存中保存。发送后保留上次保存的版本，不随会话存档。")
-    }
-}
-
-@Composable
-internal fun DraftTabs(
-    app: CapApp, source: Json, selected: String, choose: (String) -> Unit,
-) {
-    val id = source.str("ID")
-    val drafts = app.replayDrafts.values.filter { it.matches(source) && it.key != id }.sortedBy { it.createdAt }
-    if (drafts.isEmpty()) return
-    val keys = listOf(id) + drafts.map { it.key }
-    val scroll = rememberLazyListState()
-    LaunchedEffect(selected, keys) {
-        val index = keys.indexOf(selected)
-        if (index >= 0) scroll.scrollToItem(index)
-    }
-    Gap(10)
-    LazyRow(state = scroll, contentPadding = PaddingValues(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(keys, key = { it }) { key ->
-            val draft = app.replayDrafts[key]
-            val title = if (key == id || draft == null) "临时副本" else
-                listOf(draft.group, draft.name).filter { it.isNotEmpty() }.joinToString(" / ")
-            val on = selected == key
-            Box(Modifier.widthIn(max = 210.dp).background(if (on) Wash else Base, Soft)
-                .selectable(on, role = Role.Tab) { choose(key) }.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Label(title, color = if (on) Active else Body, bold = on, lines = 1)
+internal fun ReplayHistoryPage(nav: WorkspaceNavigator) {
+    val app = nav.app
+    val workspace = app.repeater.workspace.takeIf { app.tab == WorkspaceTab.REPEATER }
+    var all by remember(workspace) { mutableStateOf(workspace == null) }
+    val history = remember(app.rows, app.viewedSession, workspace, all) {
+        app.rows.filter { row ->
+            row.isReplay() && when {
+                all -> true
+                workspace != null -> row.repeaterWorkspace() == workspace
+                else -> row.str("Session") == app.viewedSession
             }
         }
     }
-    Gap(8)
-    DividerLine(false)
+    WithRecordComparison(app) { compare ->
+        Page("发送历史", nav::back) {
+            ReplayHistory(app, history, compare, workspace, all) { all = it }
+        }
+    }
 }
 
 @Composable
@@ -127,7 +73,7 @@ internal fun ReplaySummary(app: CapApp, x: Json, onClick: () -> Unit, action: @C
 }
 
 @Composable
-internal fun ReplayHistory(
+private fun ReplayHistory(
     app: CapApp, history: List<Json>, compare: (String, String) -> Unit, workspace: String?,
     all: Boolean, showAll: (Boolean) -> Unit,
 ) {

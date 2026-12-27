@@ -147,28 +147,3 @@ internal fun RepeaterWorkspaces(app: CapApp, close: () -> Unit) {
         }
     }
 }
-
-@Composable
-internal fun RepeaterTimelineRow(app: CapApp, timeline: RepeaterTimeline, onClick: () -> Unit) {
-    val row = timeline.latest
-    val tab = app.repeater.tabs.find { it.group == timeline.group && it.source?.session == timeline.session }
-    HLine(Modifier.fillMaxWidth().clickable(onClick = onClick).gutter().padding(vertical = 13.dp), 9) {
-        Column(Modifier.weight(1f)) {
-            HLine(space = 7) {
-                Label(row.str("Method"), color = row.methodColor(), mono = true, bold = true, size = 14)
-                Label(tab?.name?.ifEmpty { null } ?: row.str("Path"), Modifier.weight(1f), 14, mono = true, lines = 1)
-                Label(row.clientCode().takeIf { it > 0 }?.toString() ?: row.str("State"),
-                    color = if (row.isFailure()) Danger else Body, mono = true, size = 13)
-            }
-            Gap(4)
-            Label(row.str("Origin"), size = 12, mono = true, color = Muted, lines = 1)
-        }
-        Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
-            Label("${timeline.rows.size} 次发送", color = Active, size = 13)
-            Gap(4)
-            Label(stamp(row.optLong("At"), "HH:mm:ss"), color = Muted, size = 12, mono = true)
-        }
-        IconLine(Glyph.ChevronRight, Faint, 16)
-    }
-    DividerLine()
-}

@@ -56,7 +56,7 @@ func repeaterOrigin(m *Message) (string, error) {
 		return "https://" + repeaterDemo, nil
 	}
 	if u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
-		return "", errors.New("重发器仅向本机开发接口发送请求，请使用 127.0.0.1 或 [::1]，也可以打开离线示例")
+		return "", errors.New("重发器仅向本机开发接口发送请求，请使用 127.0.0.1 或 [::1]")
 	}
 	if strings.HasSuffix(u.Host, ":") {
 		return "", errors.New("请填写端口号")

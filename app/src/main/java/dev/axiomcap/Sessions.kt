@@ -276,7 +276,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             preview?.let { target ->
                 val counts = "工作集 ${target.optInt("workingSetCount")} 条，存档 ${target.optInt("historyCount")} 条。"
                 val warning = if (target.optBoolean("damaged")) "存档可能损坏或未完成，数量可能不准确。" else ""
-                Confirm("删除会话？", counts + warning + "将删除本次会话的全部记录、正文、标记和草稿，无法撤销。", "删除", { want = "" }) {
+                Confirm("删除会话？", counts + warning + "将删除本次会话的全部记录、正文、标记和重发历史，无法撤销。", "删除", { want = "" }) {
                     app.remove(id, target.getString("operationId"))
                 }
             }

@@ -843,7 +843,6 @@ SOFTWARE.
       blocks:[],protect:[{title:'静态资源',host:'static.example.test',enabled:false,stage:'阻断'}],
       scope:host,plugins:['被动安全检查','JSON 工具箱','弱网模拟'],enabled:['被动安全检查','JSON 工具箱'],
       recents:[],pending:null,handled:[],
-      drafts:[{title:'检查第二页',session:current,row:current.rows[3],path:'/v2/items?page=2',body:''}],
       preset:null,notice:false
     }
   }
@@ -1785,12 +1784,11 @@ SOFTWARE.
       (values||empty('Equal','没有差异','两条记录在当前视图下内容一致。',action('查看全部字段',()=>{p.diff=false;render()}))),
       dock(action('重选记录',()=>{S.stack.pop();selectCompare(s,a)},'ListRestart')+primary('完成',pop,'Check')))
   }
-  function replay(s,r,draft=null){
-    go('replay',{s,r,draft,path:draft?.path??r.path,body:draft?.body??r.data??''})
+  function replay(s,r){
+    go('replay',{s,r,path:r.path,body:r.data??''})
   }
   pageMap.replay=p=>{
     const r=p.r
-    const save=()=>show('saveDraft',{p,title:p.draft?.title||'重放副本 '+(S.drafts.length+1)})
     const send=()=>{
       if(!p.path.startsWith('/'))return toast('路径需要以 / 开头')
       confirmAction('确认独立重放？','将另发一份请求，原应用收到的响应保持不变。预览仅演示操作，不会连接服务器。','模拟发送',()=>{
@@ -1801,27 +1799,18 @@ SOFTWARE.
         compare(p.s,r,output)
       },false,`<div class="gutter mono wrap">${r.m} https://${esc(r.host+p.path)}</div>`)
     }
-    return content(subbar('独立重放',link('存为草稿',save,'BookmarkPlus')),
-      note('正在编辑独立副本，保留原始请求。')+
+    return content(subbar('独立重放',link('发送历史',()=>go('replayHistory'),'History')),
+      note('本次编辑不会更改原始请求。')+
       group('请求')+pairs([['方法',r.m],['主机',r.host]])+
       field('replay-path','路径和查询参数',p.path,v=>{p.path=v},{area:2,mono:true})+
       field('replay-body','请求正文',p.body,v=>{p.body=v},{area:4,mono:true,placeholder:'无正文'})+
       row('查看原记录',()=>openRow(p.s,p.r,[p.r]),'FileText','#'+r.id),
       dock(action('重置',()=>{p.path=r.path;p.body=r.data||'';render()})+primary('确认发送',send,'Send')))
   }
-  sheetMap.saveDraft=p=>sheet('重放草稿',field('draft-title','副本名称',p.title,v=>{p.title=v},{max:50}),
-    primary('保存草稿',()=>{
-      const v=p.p,draft={title:p.title.trim()||'重放副本',r:v.r,row:v.r,session:v.s,path:v.path,body:v.body}
-      if(v.draft)Object.assign(v.draft,draft)
-      else {S.drafts.unshift(draft);v.draft=draft}
-      pop();toast('草稿已保留在本次预览中')
-    }))
-  pageMap.drafts=p=>{
+  pageMap.replayHistory=()=>{
     const rows=[...new Set([S.current,...S.saved].filter(Boolean))].flatMap(s=>s.rows.filter(r=>r.replay).map(r=>({s,r})))
-    return content(subbar('独立重放')+tabs(['重放草稿','发送历史'],p.sent?1:0,i=>{p.sent=i===1;render({reset:true})}),
-      p.sent?(rows.map(({s,r})=>recordRow(r,()=>openRow(s,r))).join('')||empty('History','暂无发送历史','重放后的记录会显示在这里。')):
-      S.drafts.map(d=>row(esc(d.title),()=>replay(d.session,d.row,d),'FilePenLine',d.row.m,esc(d.path))).join('')+note('草稿仅在当前预览中保留。'),
-      dock(primary('从记录新建',()=>chooseRecord('选择要重放的请求',(s,r)=>replay(s,r),true),'Plus')))
+    return content(subbar('发送历史'),
+      rows.map(({s,r})=>recordRow(r,()=>openRow(s,r))).join('')||empty('History','暂无发送历史','重放后的记录会显示在这里。'))
   }
   function chooseRecord(title,fn,onlyEditable=false){
     const s=S.current||S.source
@@ -2194,7 +2183,7 @@ SOFTWARE.
     ['decoder','编解码','Binary','工具 · 数据处理','智能解码 base64 url gzip JSON 格式化 转换 编码 decode code bianjiema',()=>decoder(),'cold'],
     ['import','导入记录','FileInput','历史 · 导入','离线 har json axcap 会话 示例 商城 NetLab 导入文件 daoru',()=>importPreview(),'sea'],
     ['bp','断点规则','CirclePause','规则 · 断点','等待队列 请求暂停 处理 待处理 放行 breakpoint duandian',()=>navigate(2,{index:0,reset:true}),'warm'],
-    ['replay','重放草稿','Repeat2','工具 · 请求调试','独立重放 重发 草稿 副本 发送历史 replay chongfang',()=>go('drafts',{sent:false}),'sea'],
+    ['replay','发送历史','History','工具 · 请求调试','独立重放 重发 发送历史 replay chongfang',()=>go('replayHistory'),'sea'],
     ['mock','本地 Mock','FlaskConical','工具 · 场景模拟','mock 拦截 返回 本地应答 模拟响应 503',()=>plugin('本地 Mock'),'grape'],
     ['script','新建脚本','FileCode2','规则 · 改写','js javascript 脚本 插件 jiaoben',()=>editRewrite(null,null,'脚本'),'grape'],
     ['rewrite','改写规则','ListFilter','规则 · 改写','按规则改写 替换 管理脚本 我的扩展',()=>navigate(2,{index:1,reset:true}),'cold'],

@@ -158,7 +158,10 @@ fun Workspace(app: CapApp) {
         rule = draft
     }
     val primary = rule == null && app.verifying == null && !nav.active
-    BackHandler(enabled = primary && app.tab != WorkspaceTab.CAPTURE) { nav.navigate(WorkspaceTab.CAPTURE) }
+    BackHandler(enabled = primary && app.tab != WorkspaceTab.CAPTURE) {
+        if (app.tab == WorkspaceTab.REPEATER && app.repeater.active != null) app.repeater.overview()
+        else nav.navigate(WorkspaceTab.CAPTURE)
+    }
     Box(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing)) {
         val editing = rule != null || app.verifying != null
         Box(if (editing) Modifier.clearAndSetSemantics {} else Modifier) {

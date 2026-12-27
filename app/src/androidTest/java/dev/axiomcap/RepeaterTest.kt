@@ -16,6 +16,9 @@ import org.junit.runner.RunWith
 import java.net.InetAddress
 import java.net.ServerSocket
 
+// A synthetic, in-process origin for deterministic UI tests.
+private const val REPEATER_DEMO = "https://demo.axiomcap.invalid"
+
 @RunWith(AndroidJUnit4::class)
 class RepeaterTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
@@ -93,6 +96,11 @@ class RepeaterTest {
         }
     }
 
+    private fun newTestRequest() {
+        tap("新建空白请求")
+        type("目标地址与参数", "$REPEATER_DEMO$path")
+    }
+
     private fun send() {
         tap("发送")
         tap("发送新请求")
@@ -160,8 +168,8 @@ class RepeaterTest {
             assertEquals(runs.first(), timeline.latest.str("Parent"))
         }
         icon("关闭标签")
-        waitLabel("继续上次调试")
-        tap("全部重发 · 2")
+        waitLabel("重发请求")
+        tap("全部重发")
         waitLabel("匹配 2 / 3 条")
         icon("返回")
         tap("历史")
@@ -176,7 +184,7 @@ class RepeaterTest {
             assertEquals(runs, resumed.runs)
             assertEquals(runs.last(), resumed.result)
             assertEquals("$REPEATER_DEMO$path", resumed.original.url)
-            assertFalse(resumed.unsaved)
+            assertFalse(resumed.hasUnsentEdits)
             assertFalse(resumed.sending)
         }
         icon("上一次发送")
@@ -193,7 +201,7 @@ class RepeaterTest {
         type("目标地址与参数", "$REPEATER_DEMO/echo?unsent=1")
         val captureTab = ui.runOnIdle { app.repeater.active!! }
         switchTo("临时工作区")
-        tap("试用离线示例")
+        newTestRequest()
         tap("发送")
         waitLabel("记录到「临时工作区」")
         tap("发送新请求")
@@ -212,7 +220,7 @@ class RepeaterTest {
         switchTo(fixtureApp)
         ui.runOnIdle {
             assertSame(captureTab, app.repeater.active)
-            assertTrue(captureTab.unsaved)
+            assertTrue(captureTab.hasUnsentEdits)
             assertNull(captureTab.source)
             assertEquals("$REPEATER_DEMO/echo?unsent=1", captureTab.request.url)
         }
@@ -242,7 +250,9 @@ class RepeaterTest {
                 assertEquals(2, history.size)
                 assertEquals(setOf(id), history.map { it.source }.toSet())
                 assertEquals(2, history.map { it.group }.distinct().size)
+                assertEquals(2, state.entries().size)
                 state.tabs.toList().forEach { state.close(it) }
+                assertEquals(history.toSet(), state.entries().map { it.timeline }.toSet())
                 history
             }
             sync {
@@ -306,9 +316,121 @@ class RepeaterTest {
         }
     }
 
-    @Test fun offlineExampleSavesIndependentNamedCopy() {
+    @Test fun overviewContainsOnlyAddedRequestsAndClosingDiscardsUnsentChanges() {
+        capture()
         tap("重发")
-        tap("试用离线示例")
+        waitLabel("暂无重发请求")
+        ui.onNodeWithText("最近请求").assertDoesNotExist()
+        ui.onNodeWithText("/echo").assertDoesNotExist()
+        ui.onNodeWithText("试用离线示例").assertDoesNotExist()
+        ui.onNodeWithContentDescription("新建重发标签").assertDoesNotExist()
+        ui.onNodeWithContentDescription("草稿与发送历史").assertDoesNotExist()
+        ui.onNodeWithContentDescription("更多操作").assertHasClickAction()
+        tap("从记录选择")
+        waitLabel("/echo")
+        Espresso.pressBack()
+        waitLabel("暂无重发请求")
+        ui.onNodeWithText("/echo").assertDoesNotExist()
+        tap("从记录选择")
+        tap("/echo")
+        waitLabel("重发器")
+        ui.onNodeWithContentDescription("新建重发标签").assertDoesNotExist()
+        ui.onNodeWithContentDescription("草稿与发送历史").assertDoesNotExist()
+        type("目标地址与参数", "$REPEATER_DEMO/changed")
+        val live = ui.runOnIdle { app.repeater.active!! }
+        icon("返回重发列表")
+        waitLabel("未发送")
+        tap("/echo")
+        ui.runOnIdle {
+            assertSame(live, app.repeater.active)
+            assertEquals("$REPEATER_DEMO/changed", live.request.url)
+            assertEquals(1, app.repeater.entries().size)
+        }
+        icon("关闭标签")
+        tap("关闭标签")
+        waitLabel("未发送")
+        ui.activityRule.scenario.recreate()
+        waitLabel("重发请求")
+        ui.runOnIdle {
+            assertTrue(app.repeater.tabs.isEmpty())
+            val fresh = RepeaterState(app)
+            fresh.choose(session)
+            assertEquals(id, fresh.entries().single().row!!.str("ID"))
+            assertEquals(0, app.saved.single { it.session == session }.replays)
+            val prefs = app.getSharedPreferences("repeater_sources", 0)
+            val entry = JSONArray(prefs.getString(session, null)).objects().single()
+            assertEquals(setOf("id", "group"), entry.keys().asSequence().toSet())
+            assertEquals(id, entry.str("id"))
+            assertEquals(live.group, entry.str("group"))
+        }
+        tap("/echo")
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("$REPEATER_DEMO/echo")
+        ui.runOnIdle {
+            val tab = app.repeater.active!!
+            assertNotSame(live, tab)
+            assertFalse(tab.hasUnsentEdits)
+            assertTrue(tab.runs.isEmpty())
+            assertEquals(1, app.rows.count { it.str("Session") == session })
+        }
+        icon("关闭标签")
+        waitLabel("未发送")
+        deleteFixture(app.recordings.root, session)
+        sync {
+            app.forgetSession(session)
+            assertFalse(app.getSharedPreferences("repeater_sources", 0).contains(session))
+            assertTrue(app.repeater.entries().isEmpty())
+        }
+    }
+
+    @Test fun sendingTheSameOriginalToAnotherTabDoesNotHideTheUnsentEntry() {
+        capture()
+        val detail = localDetail(id)
+        ui.runOnIdle {
+            assertTrue(app.repeater.open(detail))
+            app.tab = WorkspaceTab.REPEATER
+        }
+        type("目标地址与参数", "$REPEATER_DEMO/echo?confirmed")
+        send()
+        icon("关闭标签")
+        waitLabel("1 次发送")
+        ui.runOnIdle {
+            val state = app.repeater
+            assertEquals(1, state.entries().size)
+            assertTrue(state.open(detail))
+            val next = state.active!!
+            next.edit(next.request.copy(url = "$REPEATER_DEMO/do-not-keep"))
+            state.close(next)
+            val entries = state.entries()
+            assertEquals(2, entries.size)
+            assertEquals(id, entries.single { it.timeline == null }.row!!.str("ID"))
+            assertEquals("/echo?confirmed", entries.single { it.timeline != null }.row!!.str("Path"))
+        }
+        tap("未发送")
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("$REPEATER_DEMO/echo")
+        ui.runOnIdle { assertTrue(app.repeater.active!!.runs.isEmpty()) }
+    }
+
+    @Test fun backRetainsOpenBlankButClosingItCreatesNoRecord() {
+        capture()
+        tap("重发")
+        tap("新建空白请求")
+        type("目标地址与参数", "$REPEATER_DEMO/temporary")
+        Espresso.pressBack()
+        waitLabel("重发请求")
+        tap("/temporary")
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("$REPEATER_DEMO/temporary")
+        icon("关闭标签")
+        tap("关闭标签")
+        waitLabel("暂无重发请求")
+        ui.runOnIdle {
+            assertTrue(app.repeater.entries().isEmpty())
+            assertFalse(app.getSharedPreferences("repeater_sources", 0).contains(session))
+        }
+    }
+
+    @Test fun copiedTabKeepsEditsAndComparesItsOwnSend() {
+        tap("重发")
+        newTestRequest()
         send()
         waitLabel("oak", true)
         ui.runOnIdle {
@@ -320,13 +442,8 @@ class RepeaterTest {
         tap("请求")
         type("参数值", "2")
         icon("标签操作")
-        tap("另存为命名副本")
-        waitLabel("创建副本")
-        type("副本名称", "示例第二页")
-        tap("创建副本")
-        ui.waitUntil(5_000) { app.replayDrafts.values.any { it.name == "示例第二页" } }
-        icon("草稿与发送历史")
-        tap("示例第二页")
+        ui.onNodeWithText("另存为命名副本").assertDoesNotExist()
+        tap("复制标签")
         waitLabel("重发器")
         ui.onNodeWithContentDescription("参数值").assertTextContains("2")
         ui.runOnIdle {
@@ -401,7 +518,7 @@ class RepeaterTest {
 
     @Test fun formAndRawViewsKeepTheSameOfflineRequest() {
         tap("重发")
-        tap("试用离线示例")
+        tap("新建空白请求")
         type("方法", "POST")
         type("目标地址与参数", "$REPEATER_DEMO/echo?x=1&x=2&flag")
         tap("请求头")
@@ -435,7 +552,7 @@ class RepeaterTest {
 
     @Test fun fullScreenRawEditorRejectsOversizedPasteAndKeepsTheLastText() {
         tap("重发")
-        tap("试用离线示例")
+        newTestRequest()
         tap("原文")
         icon("全屏编辑")
         waitLabel("编辑请求原文")
@@ -471,8 +588,9 @@ class RepeaterTest {
         app.openFixture(json("Rows" to JSONArray().put(row)))
         sync { app.refresh() }
         tap("重发")
-        icon("新建重发标签")
-        waitLabel("新建重发标签")
+        ui.onNodeWithText(route).assertDoesNotExist()
+        tap("从记录选择")
+        waitLabel(route)
         type("搜索主机、方法或路径", "nothing-here")
         waitLabel("没有匹配的请求", true)
         type("搜索主机、方法或路径", "offline-inventory")
@@ -504,7 +622,7 @@ class RepeaterTest {
                 ui.runOnIdle {
                     val tab = app.repeater.active!!
                     assertEquals(1, tab.runs.size)
-                    assertTrue(tab.unsaved)
+                    assertTrue(tab.hasUnsentEdits)
                     val reply = app.rows.single { it.str("Parent") == id }
                     assertEquals("重放失败", reply.str("State"))
                     assertEquals("已停止等待响应", reply.str("Note"))
@@ -526,8 +644,8 @@ class RepeaterTest {
                 assertTrue(input.readLine().contains(path))
                 while (!input.readLine().isNullOrEmpty()) { /* Drain headers. */ }
                 ui.waitUntil(5_000) { first.sending && first.result != null }
-                icon("新建重发标签")
-                tap("试用离线示例")
+                icon("返回重发列表")
+                newTestRequest()
                 type("参数值", "2")
                 send()
                 waitLabel("pine", true)
@@ -568,7 +686,7 @@ class RepeaterTest {
             ui.onNodeWithContentDescription("参数值").assertTextContains("2")
             ui.runOnIdle {
                 val tab = app.repeater.active!!
-                assertTrue(tab.unsaved)
+                assertTrue(tab.hasUnsentEdits)
                 assertTrue(tab.original.url.endsWith(path))
                 assertTrue(tab.runs.isEmpty())
                 assertTrue(server.requests.isEmpty())
