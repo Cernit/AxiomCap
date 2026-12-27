@@ -139,7 +139,6 @@ internal fun UnpinSheet(app: CapApp, close: () -> Unit) {
 @Composable
 private fun UnpinSettings(app: CapApp) {
     var confirmEnable by remember { mutableStateOf(false) }
-    var confirmPermissive by remember { mutableStateOf(false) }
     var pickingScope by remember { mutableStateOf(false) }
 
     val unpin = app.unpin
@@ -187,9 +186,7 @@ private fun UnpinSettings(app: CapApp) {
         },
         onPickCustomScope = { pickingScope = true },
         onSelectMode = { mode ->
-            if (mode == UnpinPolicyMode.PERMISSIVE && unpin.config.mode != UnpinPolicyMode.PERMISSIVE) {
-                confirmPermissive = true
-            } else {
+            if (mode != unpin.config.mode) {
                 saveUnpin(unpin.config.copy(mode = mode))
             }
         },
@@ -230,17 +227,6 @@ private fun UnpinSettings(app: CapApp) {
             close = { confirmEnable = false },
         ) {
             saveUnpin(unpin.config.copy(enabled = true))
-        }
-    }
-
-    if (confirmPermissive) {
-        Confirm(
-            title = "启用宽容模式？",
-            detail = "宽容模式仅在 AxiomCap 正在抓包期间临时放宽目标应用的底层证书校验，用于排查特殊证书链问题；停止抓包后自动失效。请仅在可信测试网络和授权应用中使用。",
-            yes = "确认启用",
-            close = { confirmPermissive = false },
-        ) {
-            saveUnpin(unpin.config.copy(mode = UnpinPolicyMode.PERMISSIVE))
         }
     }
 
@@ -464,7 +450,7 @@ internal fun UnpinModuleSection(
                     if (config.mode == UnpinPolicyMode.CA_BOUND)
                         "使用单会话 256 位随机密钥 HMAC-SHA256 认证与真实上游证书链回放，停止抓包后立即密码学失效，公网连接校验完全不受影响。"
                     else
-                        "宽容模式仅在 AxiomCap 抓包租约有效期间临时生效，用于排查特殊握手问题。",
+                        "宽容模式会放宽对非本机证书的校验，更容易被目标应用检测到。",
                     warning = config.mode == UnpinPolicyMode.PERMISSIVE,
                 )
                 HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
