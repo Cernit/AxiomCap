@@ -46,6 +46,9 @@ type guardEvent struct {
 	Hits                                         []Hit
 }
 type Summary struct {
+	// Opaque tab identity, scoped to a session. No unsent editor state.
+	RepeaterID                                                           string      `json:",omitempty"`
+	RepeaterTemporary                                                    bool        `json:",omitempty"`
 	OriginalSource                                                       string      `json:",omitempty"`
 	Simulation                                                           *simulation `json:",omitempty"`
 	TLSReason                                                            string      `json:",omitempty"`
@@ -132,6 +135,7 @@ type Engine struct {
 	practice       atomic.Pointer[Engine] // Android's temporary, isolated analysis workspace
 	localWrites    map[string]*localReceipt
 	replays        map[string]int // also counts in-flight children evicted from the working set
+	repeaterTemp   string         // One in-memory Repeater session, never a capture destination.
 	schemas        protoLibrary
 	plugins        pluginHost
 	tagJobs        tagJobs
@@ -171,6 +175,7 @@ type Engine struct {
 	used, dropped  int
 	lastCapture    string
 	captureDropped int
+	replayDropped  int // Subset of captureDropped, excluded from captured request counts.
 	timeout        time.Duration
 }
 
@@ -220,7 +225,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 	}
 	e.rev++
 	for id, x := range e.rows {
-		if x.Session == e.session && x.Parent == "" {
+		if x.Session == e.session && !x.isReplay() {
 			switch x.State {
 			case "连接中", "已连接", "等待上游", "传输中", "协议升级", "模拟延迟":
 				x.State = "切换模式，已中断"
@@ -257,6 +262,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 		}
 		e.lastCapture = e.session
 		e.captureDropped = 0
+		e.replayDropped = 0
 	}
 	e.plugins.resetSession(e.session, c)
 	if c.Mode == "off" {
@@ -436,11 +442,11 @@ func (e *Engine) put(x Exchange) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	// Late socket callbacks must not resurrect a stopped or deleted session.
-	if e.current != nil && x.Session != e.session && x.Parent == "" {
+	if e.current != nil && x.Session != e.session && !x.isReplay() {
 		return
 	}
 	// Independent replays belong to their original capture even while guard is running.
-	if e.cfg.Mode == "guard" && x.Parent == "" {
+	if e.cfg.Mode == "guard" && !x.isReplay() {
 		if len(x.Hits) == 0 {
 			return
 		}
@@ -461,7 +467,7 @@ func (e *Engine) put(x Exchange) {
 
 func (e *Engine) publishLocked(x Exchange) {
 	e.putLocked(x)
-	if x.Parent != "" && x.State != "发送中" && (e.recordings[x.Session] == nil || e.recordings[x.Session].stopped.Load()) {
+	if x.isReplay() && x.State != "发送中" && (e.recordings[x.Session] == nil || e.recordings[x.Session].stopped.Load()) {
 		if saved, ok := e.rows[x.ID]; ok {
 			x = saved
 		}
@@ -569,10 +575,13 @@ func (e *Engine) evictLocked(idx int) {
 	id := e.order[idx]
 	e.detachLocked(e.rows[id])
 	e.order = append(e.order[:idx], e.order[idx+1:]...)
-	if e.rows[id].Session == e.lastCapture && e.lastCapture != "" {
-		e.captureDropped++
-	}
 	x := e.rows[id]
+	if x.Session == e.lastCapture && e.lastCapture != "" {
+		e.captureDropped++
+		if x.isReplay() {
+			e.replayDropped++
+		}
+	}
 	e.used -= x.weight()
 	delete(e.rows, id)
 	e.plugins.dropTags(id)

@@ -166,7 +166,10 @@ fun Workspace(app: CapApp) {
         rule = draft
     }
     val primary = rule == null && app.verifying == null && !nav.active
-    BackHandler(enabled = primary && app.tab != WorkspaceTab.CAPTURE) { nav.navigate(WorkspaceTab.CAPTURE) }
+    BackHandler(enabled = primary && app.tab != WorkspaceTab.CAPTURE) {
+        if (app.tab == WorkspaceTab.REPEATER && app.repeater.active != null) app.repeater.overview()
+        else nav.navigate(WorkspaceTab.CAPTURE)
+    }
     Box(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing)) {
         val editing = rule != null || app.verifying != null
         Box(if (editing) Modifier.clearAndSetSemantics {} else Modifier) {
@@ -180,7 +183,8 @@ fun Workspace(app: CapApp) {
         RemotePairingSheet(app.remote)
         val bottomInset = when {
             !primary -> 80
-            app.tab == WorkspaceTab.CAPTURE -> if (app.pending.isEmpty()) 134 else 178
+            app.tab == WorkspaceTab.CAPTURE || app.tab == WorkspaceTab.REPEATER && app.repeater.active != null ->
+                if (app.pending.isEmpty()) 134 else 178
             app.pending.isNotEmpty() -> 118
             else -> 74
         }

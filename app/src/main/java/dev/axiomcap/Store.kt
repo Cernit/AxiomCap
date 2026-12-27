@@ -238,7 +238,7 @@ class CapApp : Application() {
     internal var recentFeatures by mutableStateOf<List<Feature>>(emptyList())
     var guardTab by mutableIntStateOf(0)
     var messageRule by mutableStateOf<String?>(null)
-    val replayDrafts = mutableStateMapOf<String, ReplayDraft>()
+    internal val repeater = RepeaterState(this)
     private val personalSettings by lazy { AnalysisSettings(this) }
     internal val analysisSettings get() = practice?.settings ?: personalSettings
     internal val personalLists = RecordListState(this)
@@ -254,6 +254,7 @@ class CapApp : Application() {
         get() = filterSession.ifBlank {
             when (tab) {
                 WorkspaceTab.CAPTURE -> session
+                WorkspaceTab.REPEATER -> repeater.active?.source?.session ?: repeater.workspace
                 WorkspaceTab.ANALYSIS -> analysisSource.ifBlank { session }
                 else -> session.ifBlank { analysisSource }
             }
@@ -778,6 +779,7 @@ class CapApp : Application() {
             plugins.personalTags.retain(rows)
             dropped = update.dropped
             personalLists.retain(previous, rows)
+            repeater.retain(rows)
         }
         return update?.history ?: 0L
     }
@@ -864,6 +866,9 @@ class CapApp : Application() {
         filterSession = id
         personalLists.reset(id, historyOnly = true)
         if (session.isEmpty()) analysisSource = id
+        // The history screen clears its filter on Back. Keep the selected
+        // session for the bottom Repeater tab even after that happens.
+        repeater.openHistory(id)
     }
 
     internal fun imported(id: String, marks: List<CaptureMoment> = emptyList()) {
@@ -900,9 +905,9 @@ class CapApp : Application() {
     }
 
     internal suspend fun forgetSession(id: String) {
+        repeater.forget(id)
         prefs.edit { remove("sample.$id") }
         if (recordingStatus?.id == id) recordingStatus = null
-        replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.key) }
         reloadFiles()
         personalLists.reset(id)
         moments.remove(id)

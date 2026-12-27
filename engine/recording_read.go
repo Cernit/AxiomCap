@@ -121,6 +121,10 @@ func (index frameIndex) locate(id string) (int64, error) {
 
 func (i diskIndex) matches(filter, term string) bool {
 	switch filter {
+	case "replay":
+		if !i.Replay {
+			return false
+		}
 	case "issues":
 		if i.Issues == 0 {
 			return false
@@ -193,7 +197,14 @@ func (s recordStore) matches(f *os.File, term string) (bool, error) {
 	return false, nil
 }
 
-func (s recordStore) page(f *os.File, cmd command, cache *recordIndexCache) (any, error) {
+type recordingPage struct {
+	rows           []diskIndex
+	moments        []moment
+	count, matches int
+	partial        bool
+}
+
+func (s recordStore) page(f *os.File, cmd command, cache *recordIndexCache) (*recordingPage, error) {
 	if cmd.Rev < 0 || cmd.Rev > maxFrames || len(cmd.Token) > 1024 || len(cmd.Action) > 16 {
 		return nil, errRecording
 	}
@@ -258,7 +269,7 @@ func (s recordStore) page(f *os.File, cmd command, cache *recordIndexCache) (any
 			return nil, errRecording
 		}
 	}
-	return map[string]any{"Rows": rows, "Moments": meta.Moments, "Count": len(index.order), "Matches": count, "Partial": partial || err != nil, "PageSize": recordingPageSize}, nil
+	return &recordingPage{rows: rows, moments: meta.Moments, count: len(index.order), matches: count, partial: partial || err != nil}, nil
 }
 
 // Suffix chunks are stored separately so reading or saving a large body
@@ -358,7 +369,15 @@ func (s recordStore) read(cmd command, export io.Writer, cache *recordIndexCache
 	}
 	defer f.Close()
 	if cmd.Op == "recordPage" {
-		return s.page(f, cmd, cache)
+		if cmd.Action == "repeater" {
+			return s.repeaterPage(f, cmd, cache)
+		}
+		page, err := s.page(f, cmd, cache)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"Rows": page.rows, "Moments": page.moments, "Count": page.count, "Matches": page.matches,
+			"Partial": page.partial, "PageSize": recordingPageSize}, nil
 	}
 	if cmd.Op == "recordMatch" {
 		match, err := s.matches(f, cmd.Token)

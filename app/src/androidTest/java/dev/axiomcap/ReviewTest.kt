@@ -421,42 +421,36 @@ class ReviewTest {
         assertEquals(cycle, replayFamily(cycle + rows, cycle.first()))
     }
 
-    @Test fun namedDraftLimitsKeepPreviousContentAndProtectOtherSources() {
+    @Test fun repeaterOverviewIsSessionScopedAndDoesNotInventHistory() {
         seed()
-        val first = record(1, pathA)
-        val other = record(2, pathB)
-        val edit = first.getJSONObject("Request")
+        val first = localDetail(record(1, pathA).str("ID"))
+        val second = localDetail(record(2, pathB).str("ID"))
         ui.runOnIdle {
-            assertNotNull(app.storeDraft(first, edit, "a", "  "))
-            assertNull(app.storeDraft(first, edit, "a", " 首页 ", " 订单 ", " 保留 "))
-            val saved = app.replayDrafts.getValue("a")
-            assertTrue(saved.matches(first))
-            assertFalse(saved.matches(first.copy().put("Session", "restored-session")))
-            assertEquals("订单", saved.group)
-            assertEquals("保留", saved.note)
-            assertNotNull(app.storeDraft(first, edit, "b", "首页", "订单"))
-            assertNotNull(app.storeDraft(other, other.getJSONObject("Request"), "a"))
-            assertNull(app.storeDraft(first, edit, "b", "首页", "另一组"))
-            assertNull(app.storeDraft(other, other.getJSONObject("Request"), "c", "首页", "订单"))
-            assertNotNull(app.storeDraft(first, edit, "b", "首页", "订单"))
-            assertEquals("另一组", app.replayDrafts.getValue("b").group)
-            repeat(9) { i -> assertNull(app.storeDraft(first, edit, "extra-$i", "分页 $i")) }
-            assertNotNull(app.storeDraft(first, edit, "overflow", "超出"))
-            assertNotNull(app.storeDraft(first, json("Body" to "x".repeat(2 * 1024 * 1024)), "a"))
-            assertSame(saved, app.replayDrafts.getValue("a"))
-            assertEquals(12, app.replayDrafts.size)
-            assertNull(app.storeDraft(first, edit, "a", "第一页", "订单"))
-            assertEquals(saved.createdAt, app.replayDrafts.getValue("a").createdAt)
+            val state = app.repeater
+            state.choose(session)
+            assertTrue(state.entries().isEmpty())
+            assertFalse(state.open(first.copy().put("Session", "other")))
+            for (source in listOf(first, second, first)) {
+                assertTrue(state.open(source))
+                state.close(state.active!!)
+            }
+            val entries = state.entries()
+            assertEquals(listOf(pathA, pathB), entries.map { it.row!!.str("Path") })
+            assertTrue(entries.all { it.tab == null && it.timeline == null })
+            state.choose("")
+            assertTrue(state.entries().isEmpty())
+            state.choose(session)
+            assertEquals(entries, state.entries())
         }
         sync {
             Bridge.invoke("delete", "Session" to session)
             app.refresh()
-            assertTrue(app.replayDrafts.isEmpty())
-            assertNotNull(app.storeDraft(first, edit, "a", "过期"))
+            assertTrue(app.repeater.entries().isEmpty())
+            assertFalse(app.repeater.open(first))
         }
     }
 
-    @Test fun namedReplayTabsAndHistoryCompareOnlyConfirmedRequests() {
+    @Test fun standaloneHistoryComparesOnlyConfirmedRequests() {
         LocalOrigin().use { origin ->
             val base = "http://127.0.0.1:${origin.port}"
             val path = "/versions?page=1"
@@ -468,28 +462,9 @@ class ReviewTest {
                 ui.onNodeWithContentDescription("参数值").performTextReplacement(number)
                 Espresso.closeSoftKeyboard()
             }
-            fun duplicate(name: String) {
-                tap("另存为")
-                waitText("另存为命名副本")
-                ui.onNodeWithContentDescription("副本名称").performTextReplacement(name)
-                ui.onNodeWithContentDescription("分组名称").performTextReplacement("列表")
-                ui.onNodeWithContentDescription("副本备注").performTextReplacement("页码测试")
-                Espresso.closeSoftKeyboard()
-                tap("创建副本")
-                waitText("列表 / $name")
-            }
+            ui.onNodeWithText("另存为").assertDoesNotExist()
+            ui.onNodeWithText("存为草稿").assertDoesNotExist()
             page("2")
-            duplicate("第二页")
-            page("3")
-            duplicate("第三页")
-            page("4")
-            tap("列表 / 第二页")
-            ui.onNodeWithContentDescription("参数值").assertTextContains("2")
-            tap("列表 / 第三页")
-            ui.onNodeWithContentDescription("参数值").assertTextContains("4")
-            page("3")
-            tap("存为草稿")
-            tap("列表 / 第二页")
             tap("确认发送")
             tap("取消")
             assertTrue(origin.requests.isEmpty())
@@ -499,8 +474,8 @@ class ReviewTest {
             ui.waitUntil(5000) { origin.requests.size == 1 && app.rows.any { it.str("Parent") == original.str("ID") && it.optInt("Code") == 200 } }
             tap("查看原记录")
             tap("独立重放")
-            tap("列表 / 第三页")
-            ui.onNodeWithContentDescription("参数值").assertTextContains("3")
+            ui.onNodeWithContentDescription("参数值").assertTextContains("1")
+            page("3")
             tap("确认发送")
             tap("发送新请求")
             waitText("重放对比")
@@ -515,11 +490,9 @@ class ReviewTest {
             Espresso.pressBack()
             tap("工具")
             tap("工具箱")
-            tap("重放草稿")
-            waitText("列表")
-            ui.onNodeWithText("第二页").assertExists()
-            ui.onNodeWithText("第三页").assertExists()
-            tap("发送历史  2")
+            ui.onNodeWithText("重放草稿").assertDoesNotExist()
+            tap("发送历史")
+            waitText("选作 A")
             ui.onAllNodesWithText("选作 A")[0].performClick()
             tap("与 A 对比")
             waitText("记录对比")
@@ -528,11 +501,10 @@ class ReviewTest {
             tap("请求参数")
             waitText("查询 · page")
             assertEquals(listOf("/versions?page=2", "/versions?page=3"), origin.requests.toList())
-            ui.runOnIdle { assertEquals(2, app.replayDrafts.size) }
-            sync {
-                Bridge.invoke("delete", "Session" to session)
-                app.refresh()
-                assertTrue(app.replayDrafts.isEmpty())
+            ui.runOnIdle {
+                app.repeater.choose(session)
+                assertTrue(app.repeater.entries().isEmpty())
+                assertEquals(2, app.rows.count { it.str("Session") == session && it.isReplay() })
             }
         }
     }

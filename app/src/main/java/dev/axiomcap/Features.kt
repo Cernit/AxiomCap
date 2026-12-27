@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 enum class WorkspaceTab(val title: String, val icon: Glyph) {
     CAPTURE("抓包", Glyph.Activity),
     ANALYSIS("分析", Glyph.ChartNoAxesColumn),
+    REPEATER("重发", Glyph.Repeat2),
     RULES("规则", Glyph.SlidersHorizontal),
     TOOLS("工具", Glyph.LayoutGrid),
     HISTORY("历史", Glyph.History),
@@ -78,7 +79,9 @@ internal enum class Feature(
     INTERCEPT("本次拦截", Glyph.ShieldBan, WorkspaceTab.RULES, "本次拦截", "阻断 域名 临时 屏蔽 放行 拦截规则 lanjie", Tone.ORANGE),
     GUARD("日常防护", Glyph.ShieldCheck, WorkspaceTab.RULES, "日常防护", "长期 常驻 防火墙 拦截 黑名单 保护 guard fanghu", Tone.GREEN),
 
-    DRAFTS("重放草稿", Glyph.Repeat2, WorkspaceTab.TOOLS, "请求调试", "独立重放 重发 草稿 副本 发送历史 replay chongfang", Tone.GREEN),
+    REPEATER("重发器", Glyph.Repeat2, WorkspaceTab.REPEATER, "请求调试",
+        "重发 重放 独立重放 编辑请求 重试 多标签 原文 发送历史 repeater replay resend chongfa chongfang", Tone.ORANGE),
+    REPLAY_HISTORY("发送历史", Glyph.History, WorkspaceTab.TOOLS, "请求调试", "独立重放 重发器 发送历史 replay chongfang", Tone.GREEN),
     WEAK("弱网模拟", Glyph.Gauge, WorkspaceTab.TOOLS, "插件快捷方式",
         "模拟弱网 慢网络 限速 抖动 丢包 延迟 ruowang slow network", Tone.ORANGE),
     MOCK("本地 Mock", Glyph.FlaskConical, WorkspaceTab.TOOLS, "插件快捷方式", "拦截 返回 本地应答 模拟响应 503", Tone.VIOLET),
@@ -143,7 +146,7 @@ internal fun Toolbox(app: CapApp, open: (Feature) -> Unit) {
     val tools = app.plugins.tools
     Scroll {
         Section("请求调试")
-        FeatureGrid(listOf(Feature.DRAFTS, Feature.QUICK, Feature.SCRIPT, Feature.COMPARE), open)
+        FeatureGrid(listOf(Feature.REPLAY_HISTORY, Feature.QUICK, Feature.SCRIPT, Feature.COMPARE), open)
         DividerLine(false)
         Section("记录与数据")
         FeatureGrid(listOf(Feature.DECODER, Feature.DIAGNOSIS, Feature.IMPORT, Feature.EXPORT), open)

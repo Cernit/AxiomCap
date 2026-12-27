@@ -38,6 +38,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
                         when (app.tab) {
                             WorkspaceTab.CAPTURE -> Traffic(nav, change)
                             WorkspaceTab.ANALYSIS -> SessionAnalysis(nav)
+                            WorkspaceTab.REPEATER -> RepeaterPage(nav)
                             WorkspaceTab.RULES -> Rules(nav, change, edit)
                             WorkspaceTab.TOOLS -> Tools(nav)
                             WorkspaceTab.HISTORY -> Sessions(nav)
@@ -76,6 +77,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.SITES -> SiteMapPage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.CHECKS -> PassivePage(app, nav::back)
             WorkspacePage.RECORDING -> RecordingRows(app, nav.recording, back = nav::back)
+            WorkspacePage.RECORDED_REPLAYS -> RecordingRows(app, nav.recording, "replay", nav::back)
             WorkspacePage.PRACTICE_RECORDS -> Page("练习记录", nav::back) { RecordList(nav) }
             WorkspacePage.DIAGNOSIS -> DiagnosisPage(nav)
             WorkspacePage.SCOPE -> TargetScopePage(app, nav::back) {
@@ -85,7 +87,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.TIMELINE -> TimelinePage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.COMPARE -> RecordComparer(app, null, showTiming = !nav.archive && app.tab != WorkspaceTab.ANALYSIS,
                 action = { QuestionLink(nav) }, close = nav::back)
-            WorkspacePage.DRAFTS -> ReplayDraftPage(app, nav::back)
+            WorkspacePage.REPLAY_HISTORY -> ReplayHistoryPage(nav)
             WorkspacePage.REMOTE -> RemotePage(app, nav::back)
             WorkspacePage.OPEN_SOURCE -> OpenSourcePage(nav::back)
             WorkspacePage.DECODER -> DecoderPage(null, nav::back)
@@ -94,7 +96,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
     }
     ExtensionFlow(nav.extensions)
     if (preview) Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
-        Detail(app, { nav.push(WorkspacePage.CERTIFICATE) }, edit) { id, criteria ->
+        Detail(app, { nav.push(WorkspacePage.CERTIFICATE) }, edit, { x, initial -> nav.openRepeater(x, initial) }) { id, criteria ->
             if (nav.practicing) {
                 app.practice?.let { visit ->
                     visit.sessions.firstOrNull { it.id == id }?.practice?.let(visit::select)

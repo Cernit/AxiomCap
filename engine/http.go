@@ -716,6 +716,10 @@ func copyResponse(w http.ResponseWriter, src io.Reader, flush bool, progress fun
 func (e *Engine) replayChild(parent Exchange, m *Message) Exchange {
 	u, _ := url.Parse(m.URL)
 	x := e.record(flow{App: "AxiomCap", Source: "独立重放", Host: u.Hostname(), Protocol: strings.ToUpper(u.Scheme), Application: httpApplication(m.Headers)}, parent.Session)
+	if parent.ID == "" || parent.Source == repeaterSource {
+		x.Source = repeaterSource
+	}
+	x.RepeaterTemporary = parent.RepeaterTemporary
 	x.Parent, x.Request, x.Path, x.Method, x.CanReplay = parent.ID, m, u.RequestURI(), m.Method, true
 	x.State = "发送中"
 	return x
@@ -746,7 +750,7 @@ func (e *Engine) completeReplayLocked(x Exchange) {
 // The caller has re-read and validated the exact source under Engine.mu.
 // Reserve the child before returning. Its completion can outlive the HTTP
 // request, the UI, the working-set row and even the requesting grant.
-func (e *Engine) startReplayLocked(parent, x Exchange) (string, <-chan error) {
+func (e *Engine) startReplayLocked(parent, x Exchange) mutationOutcome {
 	if e.replays == nil {
 		e.replays = make(map[string]int)
 	}
@@ -755,11 +759,11 @@ func (e *Engine) startReplayLocked(parent, x Exchange) (string, <-chan error) {
 	m := x.Request
 	e.putLocked(x)
 	id := x.ID
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	go func() {
 		start := time.Now()
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		ctx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
 			switch peer := info.Conn.RemoteAddr().(type) {
 			case *net.TCPAddr:
 				x.Transport = "TCP"
@@ -775,8 +779,14 @@ func (e *Engine) startReplayLocked(parent, x Exchange) (string, <-chan error) {
 		}})
 		req, err := requestFrom(ctx, m)
 		var resp *http.Response
-		if err == nil {
-			tr, closeTransport := e.independentTransport(parent.Protocol, parent.Transport, req.URL)
+		if err == nil && strings.EqualFold(req.URL.Host, repeaterDemo) {
+			resp = demoResponse(m, req.URL)
+		} else if err == nil {
+			proto := parent.Protocol
+			if parent.Host != "" && !strings.EqualFold(parent.Host, req.URL.Hostname()) {
+				proto = ""
+			}
+			tr, closeTransport := e.independentTransport(proto, parent.Transport, req.URL)
 			defer closeTransport()
 			resp, err = tr.RoundTrip(req)
 		}
@@ -798,6 +808,9 @@ func (e *Engine) startReplayLocked(parent, x Exchange) (string, <-chan error) {
 		if err != nil {
 			x.State = "重放失败"
 			x.Note = err.Error()
+			if ctx.Err() == context.Canceled {
+				x.Note = "已停止等待响应"
+			}
 		}
 		x.Duration = time.Since(start).Milliseconds()
 		e.mu.Lock()
@@ -809,5 +822,5 @@ func (e *Engine) startReplayLocked(parent, x Exchange) (string, <-chan error) {
 		e.mu.Unlock()
 		done <- err
 	}()
-	return id, done
+	return mutationOutcome{Record: id, replay: done, cancelReplay: cancel}
 }

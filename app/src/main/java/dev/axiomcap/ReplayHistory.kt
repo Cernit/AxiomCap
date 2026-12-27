@@ -3,16 +3,14 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 // A replay may itself have been edited and resent. Follow the archived parent
 // IDs, not the URL, so unrelated requests to the same endpoint stay separate.
-internal fun replayFamily(rows: List<Json>, source: Json): List<Json> {
+internal fun replayFamily(rows: List<Json>, source: Json, includeOriginal: Boolean = false): List<Json> {
     val members = rows.filter { it.str("Session") == source.str("Session") }
     val parents = members.associate { it.str("ID") to it.str("Parent") }
     val family = mutableSetOf<String>()
@@ -28,71 +26,39 @@ internal fun replayFamily(rows: List<Json>, source: Json): List<Json> {
             if (family.add(id)) queue.addLast(id)
         }
     }
-    return members.filter { it.str("ID") in family && it.str("Parent").isNotEmpty() }
+    return members.filter { it.str("ID") in family && (includeOriginal || it.str("Parent").isNotEmpty()) }
 }
 
 @Composable
-internal fun DraftNameSheet(
-    draft: ReplayDraft?,
-    close: () -> Unit,
-    save: (String, String, String) -> String?,
-) {
-    var name by remember { mutableStateOf(draft?.name.orEmpty()) }
-    var group by remember { mutableStateOf(draft?.group.orEmpty()) }
-    var note by remember { mutableStateOf(draft?.note.orEmpty()) }
-    var error by remember { mutableStateOf("") }
-    Sheet(if (draft == null) "另存为命名副本" else "编辑副本信息", close, footer = {
-        if (error.isNotEmpty()) Note(error, true)
-        Footer(if (draft == null) "创建副本" else "保存信息", "取消", close, name.isNotBlank()) {
-            error = save(name, group, note).orEmpty()
-            if (error.isEmpty()) close()
-        }
-    }) {
-        Section("名称", "${name.length} / 32")
-        Entry(name, Modifier.fillMaxWidth().gutter(), "副本名称", mono = false) { if (it.length <= 32) name = it }
-        Section("分组", "选填")
-        Entry(group, Modifier.fillMaxWidth().gutter(), "分组名称", mono = false) { if (it.length <= 24) group = it }
-        Section("备注", "${note.length} / 240")
-        Entry(note, Modifier.fillMaxWidth().gutter(), "副本备注", multi = true, minRows = 2, mono = false) {
-            if (it.length <= 240) note = it
-        }
-        Note("命名副本只在内存中保存。发送后保留上次保存的版本，不随会话存档。")
+internal fun ReplayHistoryPage(nav: WorkspaceNavigator) {
+    val app = nav.app
+    val workspace = app.repeater.workspace.takeIf { app.tab == WorkspaceTab.REPEATER }
+    var all by remember(workspace) { mutableStateOf(workspace == null) }
+    var archivedDetail by remember(workspace) { mutableStateOf<Json?>(null) }
+    archivedDetail?.let { row ->
+        RecordingDetail(app, row.str("Session"), row) { archivedDetail = null }
+        return
     }
-}
-
-@Composable
-internal fun DraftTabs(
-    app: CapApp, source: Json, selected: String, choose: (String) -> Unit,
-) {
-    val id = source.str("ID")
-    val drafts = app.replayDrafts.values.filter { it.matches(source) && it.key != id }.sortedBy { it.createdAt }
-    if (drafts.isEmpty()) return
-    val keys = listOf(id) + drafts.map { it.key }
-    val scroll = rememberLazyListState()
-    LaunchedEffect(selected, keys) {
-        val index = keys.indexOf(selected)
-        if (index >= 0) scroll.scrollToItem(index)
-    }
-    Gap(10)
-    LazyRow(state = scroll, contentPadding = PaddingValues(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(keys, key = { it }) { key ->
-            val draft = app.replayDrafts[key]
-            val title = if (key == id || draft == null) "临时副本" else
-                listOf(draft.group, draft.name).filter { it.isNotEmpty() }.joinToString(" / ")
-            val on = selected == key
-            Box(Modifier.widthIn(max = 210.dp).background(if (on) Wash else Base, Soft)
-                .selectable(on, role = Role.Tab) { choose(key) }.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Label(title, color = if (on) Active else Body, bold = on, lines = 1)
+    val includeArchive = !all && (workspace ?: app.viewedSession) == app.repeater.workspace
+    val records = if (includeArchive) app.repeater.records else app.rows
+    val history = remember(records, app.viewedSession, workspace, all) {
+        records.filter { row ->
+            row.isReplay() && when {
+                all -> true
+                workspace != null -> row.repeaterWorkspace() == workspace
+                else -> row.str("Session") == app.viewedSession
             }
         }
     }
-    Gap(8)
-    DividerLine(false)
+    WithRecordComparison(app) { compare ->
+        Page("发送历史", nav::back) {
+            ReplayHistory(app, history, compare, workspace, all, { archivedDetail = it }) { all = it }
+        }
+    }
 }
 
 @Composable
-private fun ReplaySummary(app: CapApp, x: Json, onClick: () -> Unit, action: @Composable () -> Unit = {}) {
+internal fun ReplaySummary(app: CapApp, x: Json, onClick: () -> Unit, action: @Composable () -> Unit = {}) {
     HLine(Modifier.fillMaxWidth().recordMark(x).clickable(onClick = onClick)
         .gutter().padding(vertical = 12.dp)) {
         Column(Modifier.weight(1f)) {
@@ -114,23 +80,34 @@ private fun ReplaySummary(app: CapApp, x: Json, onClick: () -> Unit, action: @Co
 }
 
 @Composable
-internal fun ReplayHistory(app: CapApp, history: List<Json>, compare: (String, String) -> Unit) {
+private fun ReplayHistory(
+    app: CapApp, history: List<Json>, compare: (String, String) -> Unit, workspace: String?,
+    all: Boolean, showArchive: (Json) -> Unit, showAll: (Boolean) -> Unit,
+) {
     var query by remember { mutableStateOf("") }
-    var all by remember { mutableStateOf(true) }
     var first by remember { mutableStateOf("") }
-    val session = app.viewedSession
-    val rows = remember(history, query, session, all) {
-        val source = if (all) history else history.filter { it.str("Session") == session }
-        app.selectRows(source, RecordFilter(query), preserveOrder = true)
+    val rows = remember(history, query) {
+        if (query.isBlank()) history else {
+            // Native snapshot selection only accepts live IDs. Preserve the
+            // same ordering when older, read-only archive hits are included.
+            val live = app.selectRows(history.filterNot { it.archiveOnly }, RecordFilter(query), preserveOrder = true).toSet()
+            val term = query.trim()
+            history.filter { row ->
+                if (!row.archiveOnly) row in live
+                else row.str("Path").contains(term, true) || row.str("Origin").contains(term, true) ||
+                    row.str("Method").contains(term, true) || row.clientCode().toString().contains(term)
+            }
+        }
     }
-    val a = history.find { it.str("ID") == first }
-    val refs = remember(rows) { rows.map { PreviewRef(it.str("ID")) } }
+    val a = history.find { !it.archiveOnly && it.str("ID") == first }
+    val refs = remember(rows) { rows.filterNot { it.archiveOnly }.map { PreviewRef(it.str("ID")) } }
     Gap(10)
     Search(query, "搜索重放路径、主机或状态码", Modifier.fillMaxWidth().gutter()) { query = it }
-    if (session.isNotEmpty()) {
+    if (app.viewedSession.isNotEmpty() || workspace != null) {
         Gap(10)
         Box(Modifier.gutter()) {
-            Segments(listOf("当前会话", "所有内存记录"), if (all) 1 else 0, 40) { all = it == 1 }
+            Segments(listOf(if (workspace == "") "临时工作区" else "当前会话", "所有内存记录"),
+                if (all) 1 else 0, 40) { showAll(it == 1); first = "" }
         }
     }
     if (a != null) HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
@@ -139,10 +116,13 @@ internal fun ReplayHistory(app: CapApp, history: List<Json>, compare: (String, S
     }
     LazyColumn(Modifier.fillMaxSize()) {
         if (rows.isEmpty()) item { Empty(Glyph.History, "暂无重放记录", "已发送的重放请求可在这里查看和对比。") }
-        itemsIndexed(rows, key = { _, x -> x.str("ID") }) { index, x ->
+        items(rows, key = { it.str("ID") }) { x ->
             val id = x.str("ID")
-            ReplaySummary(app, x, onClick = { app.previewInOrder(refs[index], refs) }) {
-                if (x.str("State") != "发送中" && first != id) {
+            ReplaySummary(app, x, onClick = {
+                if (x.archiveOnly) showArchive(x) else app.previewInOrder(PreviewRef(id), refs)
+            }) {
+                if (x.archiveOnly) Tag("存档")
+                else if (x.str("State") != "发送中" && first != id) {
                     Link(if (a == null) "选作 A" else "与 A 对比", Active) {
                         if (a == null) first = id
                         else compare(first, id)

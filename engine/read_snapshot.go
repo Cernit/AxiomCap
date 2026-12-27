@@ -42,7 +42,8 @@ func (s querySnapshot) project(changes []Summary, order []string) []androidSumma
 	for i, x := range changes {
 		row := query.Row{Source: x.Source, Method: x.Method, Code: x.Code, DeliveredCode: x.DeliveredCode,
 			GRPCStatus: x.GRPCStatus, Application: x.Application, Protocol: x.Protocol, State: x.State}
-		out[i] = androidSummary{s.extensions[x.ID].revision, x, row.Protocols(), row.HTTP(), row.Outcome().IsFailure, row.Encrypted()}
+		ext := s.extensions[x.ID]
+		out[i] = androidSummary{ext.revision, x, row.Protocols(), row.HTTP(), row.Outcome().IsFailure, row.Encrypted()}
 	}
 	return out
 }

@@ -96,13 +96,13 @@ const messageViews = (() => {
       (current.hasResponse || current.hasDelivered) && (fields.includes("headers") || fields.includes("bodies"));
   }
 
-  function open(left, right, direction) {
+  function open(left, right, direction, scope = page) {
     const compare = !!right;
-    selection = {left, right};
+    selection = {left, right, scope};
     $("messageView").hidden = false;
     text("messageTitle", compare ? "记录对比" : "报文详情");
-    text("messageSource", (page.source === "workingSet" ? "实时工作集" : "已关闭存档") +
-      " · " + page.sessionId.slice(0, 8) + " · 版本 " + page.version.slice(0, 8));
+    text("messageSource", (scope.source === "workingSet" ? "实时工作集" : "已关闭存档") +
+      " · " + scope.sessionId.slice(0, 8) + " · 版本 " + scope.version.slice(0, 8));
     $("swap").hidden = $("rightVersion").hidden = $("onlyLabel").hidden = !compare;
     text("versionLabel", compare ? "A 版本" : "报文版本");
     const same = right?.recordId === left.recordId;
@@ -298,7 +298,7 @@ const messageViews = (() => {
 
   function read(cursor, start = 0) {
     const {left, right} = selection;
-    const {source, version} = page;
+    const {source, version} = selection.scope;
     const direction = $("direction").value, part = $("part").value;
     const actual = $("leftActual").value === "actual";
     const options = {source, version, direction, part, cursor, limit: 40};
@@ -365,5 +365,5 @@ const messageViews = (() => {
   $("messageFirst").onclick = () => { read(); $("messageView").scrollIntoView({block: "start"}); };
   $("messageNext").onclick = () => { read(next, shown); $("messageView").scrollIntoView({block: "start"}); };
   return {configure, select, unpin, clearDetail, relation, supports,
-    inspect: direction => open(current.ref, null, direction), compare: (left, right) => open(left, right)};
+    inspect: direction => open(current.ref, null, direction), compare: (left, right, scope) => open(left, right, null, scope)};
 })();

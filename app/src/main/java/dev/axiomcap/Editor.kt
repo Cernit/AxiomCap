@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -13,30 +14,25 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
-import java.util.UUID
 import kotlinx.coroutines.*
 
 @Composable
-fun ExchangeEditor(
-    app: CapApp, x: Json, replay: Boolean, live: Boolean, initialKey: String = x.str("ID"), close: () -> Unit,
+internal fun ExchangeEditor(
+    app: CapApp, x: Json, replay: Boolean, live: Boolean,
+    openRepeater: ((RepeaterRequest) -> Unit)? = null, close: () -> Unit,
 ) {
     val source = remember(x.str("Session"), x.str("ID"), x.str("Ticket")) { x }
     val request = replay || source.str("State") == "等待请求"
     val focus = LocalFocusManager.current
     val m = source.getJSONObject(if (request) "Request" else "Response")
     val id = x.str("ID")
-    var draftKey by remember { mutableStateOf(initialKey) }
-    fun draft(key: String) = app.replayDrafts[key]?.takeIf { it.matches(source) }
-    val initial = remember { if (replay) draft(initialKey)?.edit ?: m else m }
-    var saveAs by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
-    var unsaved by remember { mutableStateOf(false) }
     val raw = remember { m.body().text() }
-    var method by remember { mutableStateOf(initial.str("Method")) }
-    var url by remember { mutableStateOf(initial.str("URL")) }
-    var code by remember { mutableStateOf(initial.str("Code")) }
-    var headers by remember { mutableStateOf(initial.headers()) }
-    var body by remember { mutableStateOf(initial.body().text().orEmpty()) }
+    var method by remember { mutableStateOf(m.str("Method")) }
+    var url by remember { mutableStateOf(m.str("URL")) }
+    var code by remember { mutableStateOf(m.str("Code")) }
+    var headers by remember { mutableStateOf(m.headers()) }
+    var body by remember { mutableStateOf(raw.orEmpty()) }
     var error by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf<ReviewedReplay?>(null) }
     var submitting by remember { mutableStateOf(false) }
@@ -73,29 +69,11 @@ fun ExchangeEditor(
         code = version.str("Code")
         headers = version.headers()
         body = version.body().text().orEmpty()
-        unsaved = false
         error = ""
-    }
-    fun reset() {
-        if (draftKey == id && draft(id) != null) app.replayDrafts.remove(id)
-        load(draft(draftKey)?.edit ?: m)
     }
     fun copyEdit() = buildEdit(source, replay, json(
         "Method" to method, "URL" to url, "Code" to code, "Headers" to headers, "Body" to body,
     ))
-    fun changeDraft(next: String) {
-        if (submitting || next == draftKey) return
-        if (unsaved) {
-            val copy = runCatching { copyEdit() }.getOrElse {
-                error = mutationMessage(it.message.orEmpty())
-                return
-            }
-            error = app.storeDraft(source, copy, draftKey).orEmpty()
-            if (error.isNotEmpty()) return
-        }
-        draftKey = next
-        load(draft(next)?.edit ?: m)
-    }
     fun commit(action: String, reviewed: ReviewedReplay? = null) {
         if (submitting || expired) return
         val edit =
@@ -106,14 +84,6 @@ fun ExchangeEditor(
                         return
                     }
             else null
-        if (action == "保存副本") {
-            error = app.storeDraft(source, checkNotNull(edit), draftKey).orEmpty()
-            if (error.isEmpty()) {
-                unsaved = false
-                app.message = "副本已暂存，可从「工具 → 重放草稿」继续编辑"
-            }
-            return
-        }
         submitting = true
         app.work {
             try {
@@ -121,7 +91,6 @@ fun ExchangeEditor(
                     confirm = withContext(Dispatchers.Default) { previewReplay(source, checkNotNull(edit)) }
                 } else if (reviewed != null) {
                     app.replay(source, reviewed)
-                    if (draftKey == id && draft(id) != null) app.replayDrafts.remove(id)
                 } else {
                     withContext(Dispatchers.Default) { resolveReference(source, action, edit) }
                     close()
@@ -135,59 +104,21 @@ fun ExchangeEditor(
             }
         }
     }
-    if (saveAs) DraftNameSheet(null, { saveAs = false }) { name, group, note ->
-        val next = UUID.randomUUID().toString()
-        runCatching {
-            app.storeDraft(source, copyEdit(), next, name, group, note).also { issue ->
-                if (issue == null) {
-                    focus.clearFocus()
-                    draftKey = next
-                    unsaved = false
-                    error = ""
-                }
-            }
-        }.getOrElse { mutationMessage(it.message ?: "无法创建副本") }
-    }
     if (history) ReplayVersionSheet(app, x, { history = false }) { previous ->
         val data = previous.body()
         require(if (raw == null) data.contentEquals(m.body()) else data.text() != null) {
             "该版本的二进制正文不同，请直接打开对应的重放记录"
         }
         load(previous)
-        unsaved = true
     }
     confirm?.let { review ->
-        Confirm(
-            "确认独立重放？",
-            "服务端将再次收到请求，可能重复提交数据。新响应只在这里显示，原应用不会收到。" +
-                if (draftKey != id && unsaved) "本次编辑尚未保存，命名副本会保留上次保存的版本。" else "",
-            "发送新请求",
-            { confirm = null },
-            preview = {
-                val url = review.report.getString("URL")
-                val method = review.report.getString("Method")
-                val target = url.toUri()
-                val path =
-                    target.encodedPath.orEmpty().ifEmpty { "/" } +
-                        target.encodedQuery?.let { "?$it" }.orEmpty()
-                Label("$method  $path", size = 16, mono = true)
-                Label(
-                    if (target.encodedAuthority == null) url
-                    else "${target.scheme}://${target.encodedAuthority}",
-                    color = Muted,
-                )
-                Label("正文 ${review.report.getInt("Bytes")} B", size = 13, color = Muted)
-                EvictionWarning(review.report)
-            },
-        ) {
-            commit("重放", review)
-        }
+        ReplayConfirmation(review, m.str("URL"), { confirm = null }) { commit("重放", review) }
     }
     if (full && !expired) {
         Page("编辑正文", { full = false }, action = { Link("完成") { full = false } }) {
             Scroll {
                 if (isJson) Section(if (valid) "JSON 有效" else "JSON 无效")
-                CodeBox(body, original = raw) { body = it; unsaved = true }
+                CodeBox(body, original = raw) { body = it }
             }
         }
         return
@@ -203,8 +134,6 @@ fun ExchangeEditor(
         action = {
             if (replay) {
                 TinyButton(Glyph.History, "发送历史", enabled = !submitting) { history = true }
-                Link("另存为") { if (!submitting) saveAs = true }
-                Link("存为草稿", Active, Glyph.BookmarkPlus) { if (!submitting) commit("保存副本") }
             } else Link("队列 (${app.pending.size})") { queue() }
         },
         footer = {
@@ -212,8 +141,8 @@ fun ExchangeEditor(
             when {
                 expired -> Footer("返回等待队列") { queue() }
                 replay -> Dock {
-                    Act(if (draftKey == id) "重置" else "还原", Modifier.weight(1f), Style.Alt, enabled = !submitting,
-                        height = 46) { reset() }
+                    Act("重置", Modifier.weight(1f), Style.Alt, enabled = !submitting,
+                        height = 46) { load(m) }
                     Act("确认发送", Modifier.weight(1.4f), enabled = !submitting, icon = Glyph.Send, height = 46) { commit("预览重放") }
                 }
                 else ->
@@ -242,19 +171,20 @@ fun ExchangeEditor(
             }
         },
     ) {
-        if (replay) DraftTabs(app, source, draftKey, ::changeDraft)
         Scroll {
             if (replay) {
-                Notice("正在编辑独立副本，保留原始请求。")
+                if (openRepeater != null) {
+                    InfoRow("发送到重发器", "带入当前编辑", icon = Glyph.Repeat2) {
+                        if (!submitting) openRepeater(RepeaterRequest(method, url, headers, body.takeIf { raw != null }))
+                    }
+                } else Notice("本次编辑不会更改原始请求。")
                 InfoRow("查看原记录", app.number(x) + " · " + x.str("Source").sourceLabel(), icon = Glyph.FileCode2, click = close)
-                draft(draftKey)?.note?.takeIf { it.isNotBlank() }?.let { Note(it) }
                 Gap(12)
                 Section("请求地址")
                 HLine(Modifier.gutter()) {
-                    Entry(method, Modifier.width(86.dp), "方法") { method = it.uppercase().trim(); unsaved = true }
+                    Entry(method, Modifier.width(86.dp), "方法") { method = it.uppercase().trim() }
                     Entry(url, Modifier.weight(1f), "目标地址与参数", multi = true, minRows = 1) {
                         url = it.trim()
-                        unsaved = true
                     }
                 }
                 Gap(18)
@@ -331,11 +261,11 @@ fun ExchangeEditor(
                             }
                         }
                         Section("查询参数")
-                        ParameterEditor(query, false) { url = url.withQuery(it); unsaved = true }
+                        ParameterEditor(query, false) { url = url.withQuery(it) }
                         if (form) {
                             Gap(10)
                             Section("表单参数")
-                            ParameterEditor(body, true) { body = it; unsaved = true }
+                            ParameterEditor(body, true) { body = it }
                             Note("表单参数和请求正文同步更新，加号按空格处理。")
                         }
                     } else
@@ -347,7 +277,6 @@ fun ExchangeEditor(
                     else {
                         Entry(headers, Modifier.gutter().fillMaxWidth(), "头部（每行一项）", true) {
                             headers = it
-                            unsaved = true
                         }
                         Note("Host 与长度自动计算。编辑器显示真实字段，请留意认证信息。")
                     }
@@ -379,9 +308,9 @@ fun ExchangeEditor(
                                         if (valid) Green else Danger,
                                     )
                                 Pill("全屏", Glyph.Maximize2) { full = true }
-                                Pill("还原", Glyph.RotateCcw) { body = raw; unsaved = true }
+                                Pill("还原", Glyph.RotateCcw) { body = raw }
                             }
-                            CodeBox(body, original = raw) { body = it; unsaved = true }
+                            CodeBox(body, original = raw) { body = it }
                             if (!replay) Notice("原文 ${raw.toByteArray().size} B · 修改后 ${body.toByteArray().size} B" +
                                 if (isJson) (if (valid) " · JSON 有效" else " · JSON 无效") else "",
                                 if (valid) Tone.GREEN else Tone.GOLD, if (valid) Glyph.CircleCheck else Glyph.TriangleAlert)
@@ -424,13 +353,14 @@ fun ExchangeEditor(
 }
 
 @Composable
-private fun ParameterEditor(input: String, form: Boolean, update: (String) -> Unit) {
+internal fun ParameterEditor(input: String, form: Boolean, update: (String) -> Unit) {
     val pairs = remember(input, form) { parameters(input, form).take(65).toList() }
     if (pairs.size > 64) {
         Note(if (form) "表单超过 64 项，请直接编辑正文。" else "查询参数超过 64 项，请直接编辑地址。")
         return
     }
     val label = if (form) "表单" else "参数"
+    val keyboard = KeyboardOptions(autoCorrectEnabled = false)
     fun save(at: Int, replacement: String?) {
         val next = pairs.map { it.raw }.toMutableList()
         if (replacement == null) next.removeAt(at)
@@ -440,10 +370,10 @@ private fun ParameterEditor(input: String, form: Boolean, update: (String) -> Un
     }
     pairs.forEachIndexed { i, pair ->
         HLine(Modifier.gutter().padding(vertical = 5.dp)) {
-            Entry(pair.decode(pair.name), Modifier.weight(1f), "${label}名") {
+            Entry(pair.decode(pair.name), Modifier.weight(1f), "${label}名", keyboardOptions = keyboard) {
                 save(i, pair.rename(it))
             }
-            Entry(pair.decode(pair.value), Modifier.weight(1.1f), "${label}值") {
+            Entry(pair.decode(pair.value), Modifier.weight(1.1f), "${label}值", keyboardOptions = keyboard) {
                 save(i, pair.replaceValue(it))
             }
             TinyButton(Glyph.CircleMinus, "删除${label}", Muted, 36, 20) {
@@ -488,4 +418,37 @@ private fun ChangePreview(title: String, text: String, other: String, before: Bo
             fontSize = 15.sp,
         )
     }
+}
+
+@Composable
+internal fun ReplayConfirmation(
+    review: ReviewedReplay, originalUrl: String?, close: () -> Unit,
+    destination: RepeaterDestination? = null, send: () -> Unit,
+) {
+    val target = review.report.getString("URL").toUri()
+    val demo = target.host.equals("demo.axiomcap.invalid", true) && target.port == -1
+    val origin = originalUrl?.toUri()
+    val changed = origin != null && (!origin.scheme.equals(target.scheme, true) ||
+        !origin.encodedAuthority.equals(target.encodedAuthority, true))
+    Confirm(
+        if (origin == null) "确认发送新请求？" else "确认独立重放？",
+        if (demo) "本次请求在本机处理，无需联网。"
+            else if (origin == null) "将从手机发送这条请求。"
+            else "服务端将再次收到请求，可能重复提交数据。原应用不会收到新响应。",
+        "发送新请求", close,
+        preview = {
+            if (destination != null) {
+                Label("记录到「${destination.title}」", size = 15, bold = true, lines = 2)
+                Label(destination.detail, size = 13, color = if (destination.warning) Gold else Muted)
+            }
+            Label("${target.scheme}://${target.encodedAuthority}", color = if (changed) Danger else Ink,
+                size = 16, mono = true, bold = true)
+            if (changed) Label("目标已更改，请核对 Cookie、认证头和正文是否适合发送到此地址。", color = Danger)
+            val path = target.encodedPath.orEmpty().ifEmpty { "/" } +
+                target.encodedQuery?.let { "?$it" }.orEmpty()
+            Label(review.report.getString("Method") + "  " + path, size = 15, mono = true)
+            Label("正文 ${review.report.getInt("Bytes")} B", size = 13, color = Muted)
+            EvictionWarning(review.report)
+        }, accept = send,
+    )
 }

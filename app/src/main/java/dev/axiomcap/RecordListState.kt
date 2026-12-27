@@ -69,19 +69,16 @@ internal class RecordListState(private val app: CapApp) {
         if (result.dependsOnTags) TextResults(result.query, emptyMap(), 0, 0, stale = true) else result
     }
 
-    // Drop drafts and excerpts when their source records disappear or change.
+    // Drop excerpts when their source records disappear or change.
     // Unmodified rows retain their object identity across native deltas.
     fun retain(previous: List<Json>, rows: List<Json>) {
         val searches = inlineSearch != null || views.values.any { it.filter.text != null }
-        if (!searches && app.replayDrafts.isEmpty() && app.moments.isEmpty()) return
+        if (!searches && app.moments.isEmpty()) return
         val sessions = rows.mapTo(hashSetOf()) { it.str("Session") }
         app.moments.keys.toList().filterNot { it == app.session || it in sessions }.forEach { app.moments.remove(it) }
-        if (!searches && app.replayDrafts.isEmpty()) return
+        if (!searches) return
 
         val changes = Changes(previous, rows)
-        app.replayDrafts.values.filterNot { changes.current[it.id]?.str("Session") == it.session }
-            .forEach { app.replayDrafts.remove(it.key) }
-        if (!searches) return
 
         inlineSearch?.let { (id, result) ->
             if (id !in sessions) inlineSearch = null

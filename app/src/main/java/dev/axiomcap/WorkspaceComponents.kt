@@ -298,11 +298,15 @@ internal fun WorkspaceNavigation(app: CapApp, select: (WorkspaceTab) -> Unit) {
             val selected = app.tab == page
             val color = if (selected) Active else Muted
             val pending = if (page == WorkspaceTab.RULES) app.pending.size else 0
-            val running = page == WorkspaceTab.CAPTURE && app.debug && !selected
+            val running = !selected && when (page) {
+                WorkspaceTab.CAPTURE -> app.debug
+                WorkspaceTab.REPEATER -> app.repeater.tabs.any { it.sending }
+                else -> false
+            }
             Column(
                 Modifier.weight(1f).selectable(selected, role = Role.Tab) { select(page) }
                     .semantics {
-                        if (running) stateDescription = "正在抓包"
+                        if (running) stateDescription = if (page == WorkspaceTab.REPEATER) "正在发送请求" else "正在抓包"
                         if (pending > 0) stateDescription = "$pending 个待处理断点"
                     }
                     .heightIn(min = 57.dp).padding(top = 4.dp, bottom = 2.dp),

@@ -259,6 +259,8 @@ class InterfaceAnalysisTest {
         ui.runOnIdle { app.selected = id }
         text("请求详情")
         tap("请求")
+        ui.onNodeWithText("在重发器查看").assertDoesNotExist()
+        ui.onNodeWithText("发送到重发器").assertDoesNotExist()
         icon("更多操作").performClick()
         tap("用脚本试跑")
         text("使用原始报文的副本试跑，不会发送请求。")

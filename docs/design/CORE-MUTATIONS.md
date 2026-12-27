@@ -31,13 +31,15 @@
 | `practiceOpen` → `practiceClose` | Android 在「分析 → 练习」从安装包载入三份离线记录。练习期间的本地读取和标注携带本次练习的 `Practice` 标识 | 在独立内存中解析，不发布到历史或真实工作集。退出时按标识释放本次数据，过期操作不能访问新练习 |
 | `sessionExportPreview` → `sessionExport` | `Read` 传会话、格式、有序 `recordIds` 或 `wholeSource: true` 和导出选项。预览返回 `source`、`Count`、`bytes`、`Marks`。成功后 `state` 为 `succeeded` | 优先使用能覆盖选区的已关闭存档，写入中或选区缺行时核对工作集。只用一个来源，保持原顺序。复核来源版本和文件全部字节后才打开目标 |
 | `schemaChangePreview` → `schemaChange` | `Action` 取 `import`、`select`、`remove`，带 `ExpectedRevision` 和 `Files` 或分组 `ID`。预览含 `BaseRevision`、`Groups`，成功返回 `revision` | 再读输入，核对文件、分组和库版本，提交前复核授权。预览不改变已启用的库 |
-| `sessionDeletePreview` → `sessionDelete` | `Session` 指定会话。预览返回 `workingSetCount`、`historyCount` 与 `damaged`。成功后手机清除对应视图和草稿 | 核对活动、写入、等待和重放状态，比较同一组记录版本、时间标记、目录和文件元数据。正文文件原地替换也会使旧确认失效 |
+| `sessionDeletePreview` → `sessionDelete` | `Session` 指定会话。预览返回 `workingSetCount`、`historyCount` 与 `damaged`。成功后手机清除对应视图、重发标签和原记录引用 | 核对活动、写入、等待和重放状态，比较同一组记录版本、时间标记、目录和文件元数据。正文文件原地替换也会使旧确认失效 |
 | `editorBuild` → `resolve` | `Session`、`ID`、`Rev`、本机票据和 `Read` 中的操作 ID、`stage`。`Action` 取「原样放行」「已终止」或「修改放行」，仅修改时附 `Edit`。可按 ID 查 `pending_resolve` 终态 | 复查后端、等待阶段、票据、原期限和编辑内容。每个等待项只允许一次决定 |
 | `editorBuild` → `replayPreview` → `replay` | 绑定 `Session`、`ID`、`Rev`、`Edit`。预览显示 `Method`、`URL`、`Bytes`、`Evictions` 与受影响会话。提交返回子记录 `ID` | 再取来源并校验资格、编辑内容和淘汰集合。拿到子记录时可能仍在执行。按原操作 ID 查最终结果，连接异常时保留子记录引用 |
+| [重发器](REPEATER.md)沿用上面三个步骤 | 空白请求用 `Action=composeInSession` 指定当前或已载入的本地会话，或用 `Action=compose` 进入引擎分配的临时会话。两者均无来源 ID。已有来源用 `Action=repeater` 并提供完整引用 | 确认摘要绑定会话、标签标识、来源和请求。提交时重新核对范围和会话，删除、切换或清空后不会自动改投其他会话。首次确认后才发布记录 |
+| `replayCancel` | `Token` 为本机已提交的操作 ID | 取消该次等待，保留记录和回执。服务端可能已收到请求，不能据此判断未执行或自动重试 |
 
 **文件交付**　`Path` 是宿主提供的私有根目录，文件选择器的 URI 留在 Android。预览的 `Comments` 和 `Marks` 表示可选的备注与时间标记数量，写入时按 `includeComments` 决定是否附带。导出先流式写入应用私有的匿名临时文件，需要约一份输出文件大小的可用空间。核对成功后，仅获得执行权的那一次提交能请求目标写入句柄。过期、源文件变化或重复回调都不会重新打开并截断目标。目标已打开后发生写入或关闭错误，应核对文件，不能自动重写。
 
-**编辑与草稿**　`editorBuild` 从 `Read` 接收方法、网址、状态码、头字段和正文。Go 保留重复头、原始尾部字段和不可编辑的二进制正文，移除由传输层生成的字段。正文与头部（含尾部字段）各限 64 KiB。手机按会话和记录区分快速草稿与命名副本，合计最多 12 份、2 MiB。原记录离开工作集后清除对应副本。网页和 MCP 都无法读取未提交内容。
+**编辑与重发标签**　`editorBuild` 从 `Read` 接收方法、网址、状态码、头字段和正文。Go 保留重复头、原始尾部字段和不可编辑的二进制正文，移除由传输层生成的字段。正文与头部（含尾部字段）各限 64 KiB。手机最多打开 12 个重发标签。未发送的修改只保留在打开的编辑器和标签内。已保存会话的重发列表只另记原记录 ID 和标签 ID。网页和 MCP 都无法读取未提交内容。
 
 ## 操作与影响
 
@@ -50,7 +52,7 @@
 | `session_import` | 提交已完成的 `fileId`，成功后返回新 `sessionId` | 支持 HAR、AxiomCap JSON 和 .axcap。完成后新会话直接可见 |
 | `session_export` | 提交 `source`、列表 `version`、`format` 和范围。完成后返回 `fileId` 与 `fileExpiresMs` | 必须明确选用非空 `recordIds` 或 `wholeSource: true`，后者忽略筛选。支持工作集与已关闭存档，导出内容见下文 |
 | `files_read` | 用导出返回的 `fileId`、`offset` 获取 Base64 `data`。按 `next` 读取至 `size` | 仅发起导出的电脑可以下载。不能读取上传文件、任意路径、其他电脑的文件或已过期文件。下载后的副本无法收回 |
-| `session_delete` | `instanceId` 和 `sessionId`，预览工作集及存档数量 | 删除整个会话及其本机正文、标注和对应草稿。活动会话、写入收尾、等待或重放中不可删除。审批后目标变化须重新核对 |
+| `session_delete` | `instanceId` 和 `sessionId`，预览工作集及存档数量 | 删除整个会话及其本机正文、标注和重发列表。活动会话、写入收尾、等待或重放中不可删除。审批后目标变化须重新核对 |
 | `schema_list` | `{}` 返回 `revision`、`active` 和 `groups` | 只提供类型库摘要，不返回描述文件。以下三项变更需提交 `expectedRevision` |
 | `schema_import` | 提交 `fileIds`，成功后启用对应分组并返回新版本 | 1–32 个 .proto 合计最多 512 KiB，或一个 .protoset 最多 2 MiB。预览只编译和校验。最多保留 16 组、合计 8 MiB |
 | `schema_select` | 提交 `groupId`，成功返回 `revision` | 必须显式指定分组。空串停用用户类型。影响手机上的 Protobuf 解码 |
@@ -73,7 +75,7 @@
 - **网址和头字段**。两种格式都包含网址和头字段。原始头字段可能含 Cookie 和凭据。关闭 `includeQuery` 仅移除请求地址的查询串，无法清除头字段、正文和其他业务数据中的敏感内容。
 - **可选内容**。默认不附查询串、正文或备注。用 `includeBodies` 和 `includeComments` 选择是否附加正文与备注。HAR 默认使用原始请求与上游响应，`actual: true` 优先实际发出与交付。HAR 只保留可表示的 HTTP 交换，最多 500 条、16 MiB。
 - **AxiomCap JSON**。保存所有已保留的报文版本、色标与检查结果。时间标记要求包含备注，且导出覆盖完整的已关闭存档。手机「导出当前列表」由 Go 核对是否覆盖完整存档。手工选区即使恰好选中全部记录也不附时间标记。存档可能包含大于正文预览的内容，导出文件也可能超过手机重新导入的记录或正文上限。
-- **引用与配额**。每块最多 192 KiB 原始数据。每台电脑的上传和下载各最多 32 个引用、合计各 32 MiB。文件引用最长存活五分钟，撤销或关闭时释放。输入由安卓文档选择器或客户端选择文件，远端只传字节和本次连接的文件引用。HTTP 不接受本机路径、FD、内部引擎命令、票据、`Original` 或任意重放目标。客户端不共享未提交的草稿。
+- **引用与配额**。每块最多 192 KiB 原始数据。每台电脑的上传和下载各最多 32 个引用、合计各 32 MiB。文件引用最长存活五分钟，撤销或关闭时释放。输入由安卓文档选择器或客户端选择文件，远端只传字节和本次连接的文件引用。HTTP 不接受本机路径、FD、内部引擎命令、票据、`Original` 或任意重放目标。客户端不共享未提交的编辑。
 - **变更后的内存**。导入和重放均模拟工作集淘汰，执行前核对相同记录和版本。等待项不会被淘汰。重放响应到达时若空间不足，宁可让该子记录离开工作集，也不会扩大原计划的淘汰范围。记录能否从历史读回取决于该会话是否已启用并成功写入存档。
 
 ## 失败与审计

@@ -38,7 +38,8 @@ func (x Exchange) localDetail(action string) any {
 		RowVersion              int64
 		Versions                inspect.Versions
 		RequestQuery, SentQuery *inspect.QueryPreview `json:",omitempty"`
-	}{x, reason, x.changedAt, x.versions(), query(x.Request), query(x.Sent)}
+	}{x, reason, x.changedAt,
+		x.versions(), query(x.Request), query(x.Sent)}
 }
 
 func (x *Exchange) message(response, actual bool) (string, *Message) {

@@ -78,7 +78,8 @@ func (e *Engine) independentTransport(proto, transport string, u *url.URL) (http
 		return tr, func() { _ = tr.Close() }
 	}
 	major := 1
-	if strings.HasSuffix(proto, "/2") || strings.HasSuffix(proto, "/2.0") {
+	if (strings.HasSuffix(proto, "/2") || strings.HasSuffix(proto, "/2.0")) &&
+		(secure || !strings.HasPrefix(proto, "HTTPS")) {
 		major = 2
 	}
 	tr := e.transport("", major, secure)

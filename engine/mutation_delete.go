@@ -225,6 +225,9 @@ func (e *Engine) removeRowsLocked(session string) error {
 		}
 	}
 	e.order = keep
+	if session == e.repeaterTemp {
+		e.repeaterTemp = ""
+	}
 	e.pruneMomentsLocked(session)
 	e.rev++
 	return nil

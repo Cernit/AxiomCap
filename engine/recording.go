@@ -160,19 +160,22 @@ func (e *Engine) startRecordingLocked(o recordingOptions, c Config) {
 	go func() {
 		r.run(o)
 		last := r.state()
+		e.mu.Lock()
+		// A Repeater request can be the only activity in a capture. Its
+		// final response may arrive after the live writer has closed.
 		empty := last.Count == 0 && last.Bytes == 0 && last.Missed == 0 &&
-			last.BodyMisses == 0 && last.Issue == "" && r.moments.Load() == nil
+			last.BodyMisses == 0 && last.Issue == "" && r.moments.Load() == nil &&
+			e.replays[m.ID] == 0 && e.history.pending[m.ID] == nil
 		if empty {
+			delete(e.history.stores, m.ID)
+			e.mu.Unlock()
 			// No user-visible session would point to this directory.
 			if s, err := openStore(o.Dir, m.ID); err == nil {
 				_ = os.RemoveAll(s.dir)
 			}
+			e.mu.Lock()
 		}
-		e.mu.Lock()
 		delete(e.recordings, m.ID)
-		if empty {
-			delete(e.history.stores, m.ID)
-		}
 		e.historyChangedLocked()
 		close(r.done)
 		e.mu.Unlock()
@@ -228,7 +231,7 @@ func (e *Engine) writeRecordLocked(x Exchange) {
 		e.queueChangeLocked(x)
 		return
 	}
-	if x.Ticket != "" || x.Parent != "" && r.stopped.Load() {
+	if x.Ticket != "" || x.isReplay() && r.stopped.Load() {
 		return
 	}
 	if x.Scan == "pending" {
@@ -326,7 +329,7 @@ func makeDiskIndex(x Exchange, offset int64) diskIndex {
 	}
 	i := diskIndex{ID: x.ID, App: x.App, Host: x.Host, IP: x.IP, Method: x.Method, Protocol: x.Protocol, Path: path, State: x.State,
 		At: x.At, Offset: offset, Size: x.Size, Code: code, Issues: len(x.Findings), Partial: x.Partial, Marked: x.Highlight != "" || x.Comment != "",
-		Replay: x.Parent != "", Modified: x.RequestAction == edit || x.ResponseAction == edit, Blocked: x.State == "已阻断",
+		Replay: x.isReplay(), Modified: x.RequestAction == edit || x.ResponseAction == edit, Blocked: x.State == "已阻断",
 		LongPath: len(path) != len(x.Path), Hit: len(x.Hits) > 0, Unchecked: x.Scan != "" && x.Scan != "done"}
 	if i.Issues > 0 {
 		i.Severity = x.Findings[0].Severity
@@ -417,9 +420,9 @@ func (w *recordWriter) appendRow(x Exchange) error {
 	if old, ok := w.seen[x.ID]; ok {
 		w.meta.countChecks(old, -1)
 	} else {
-		if w.meta.Count == 0 {
+		if w.meta.Count == 0 || !x.isReplay() && w.meta.Count == w.meta.Replays {
 			w.meta.Source, w.meta.App = x.Source, x.App
-		} else if x.Parent == "" && x.App != w.meta.App {
+		} else if !x.isReplay() && x.App != w.meta.App {
 			w.meta.App = ""
 		}
 		w.meta.Count++

@@ -30,7 +30,7 @@ var tlsReasons = [...]string{
 var groups = slices.Concat(recordGroups[:], tlsReasons[:])
 
 func (r *Row) diagnosis(http, failure bool) uint32 {
-	if r.Parent != "" {
+	if IsReplay(r.Parent, r.Source) {
 		return 0
 	}
 	var mask uint32

@@ -17,7 +17,7 @@ type Link struct {
 }
 
 func (r *Row) Link() *Link {
-	l := &Link{ID: r.ID, parent: r.Parent, at: r.At, replay: r.Parent != ""}
+	l := &Link{ID: r.ID, parent: r.Parent, at: r.At, replay: IsReplay(r.Parent, r.Source)}
 	// On-disk record IDs are 24 characters. Bound even malformed imported
 	// parent fields while retaining sibling equality.
 	if len(l.parent) > 128 {
@@ -97,7 +97,7 @@ func Related(rows []*Link, id string, limit int, newest bool) (Relations, bool) 
 	for _, i := range order {
 		r := rows[i]
 		if r.replay {
-			if family[r.ID] {
+			if family[r.ID] && r.parent != "" {
 				out.Replays.add(r.ID, limit)
 			}
 		} else if r.ID != id && anchor.route != "" && r.route == anchor.route {

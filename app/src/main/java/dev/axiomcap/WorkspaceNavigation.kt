@@ -9,7 +9,7 @@ internal enum class WorkspacePage(val modal: Boolean = false) {
     SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), PRACTICE(true), QUESTIONS(true), NO_SESSION(true),
     NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
     FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, RECORDING, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
-    COMPARE, DRAFTS, DECODER, ARCHIVE_ANALYSIS, PRACTICE_RECORDS, REMOTE, OPEN_SOURCE,
+    COMPARE, REPLAY_HISTORY, DECODER, ARCHIVE_ANALYSIS, RECORDED_REPLAYS, PRACTICE_RECORDS, REMOTE, OPEN_SOURCE,
 }
 
 @Stable
@@ -46,9 +46,27 @@ internal class WorkspaceNavigator(
     }
 
     fun navigate(tab: WorkspaceTab) {
+        if (tab == WorkspaceTab.REPEATER && app.tab != tab) app.repeater.enter()
+        showTab(tab)
+    }
+
+    private fun showTab(tab: WorkspaceTab) {
         reset()
         app.filterSession = ""
         app.tab = tab
+    }
+
+    fun openRepeater(record: Json, initial: RepeaterRequest? = null) {
+        if (!app.repeater.open(record, initial)) return
+        app.selected = ""
+        showTab(WorkspaceTab.REPEATER)
+    }
+
+    fun openRepeaterSession(id: String) = app.work {
+        app.loadSession(id)
+        app.repeater.openHistory(id)
+        app.selected = ""
+        showTab(WorkspaceTab.REPEATER)
     }
 
     fun rules(tab: RuleTab) {
@@ -140,7 +158,8 @@ internal class WorkspaceNavigator(
             Feature.QUICK -> extensions.quickRewrite()
             Feature.SCRIPT -> extensions.create("js")
             Feature.ORDER -> extensions.order()
-            Feature.DRAFTS -> push(WorkspacePage.DRAFTS)
+            Feature.REPEATER -> navigate(WorkspaceTab.REPEATER)
+            Feature.REPLAY_HISTORY -> push(WorkspacePage.REPLAY_HISTORY)
             Feature.WEAK -> extensions.bundled("weak-network")
             Feature.MOCK -> extensions.bundled("local-mock")
             Feature.JSON -> extensions.bundled("json-tools")
@@ -165,7 +184,9 @@ internal fun rememberWorkspaceNavigator(app: CapApp): WorkspaceNavigator {
     return rememberSaveable(saver = listSaver(
         save = { nav: WorkspaceNavigator -> listOf(nav.recording, nav.archiveTab.name) + nav.stack.map { it.name } },
         restore = { saved ->
-            val stack = saved.drop(2).map(WorkspacePage::valueOf)
+            val stack = saved.drop(2).mapNotNull { name ->
+                WorkspacePage.entries.find { it.name == name }
+            }
             // A process restart has no temporary engine or underlying analysis.
             WorkspaceNavigator(app, extensions, if (app.practice != null) stack
                 else stack.takeWhile { it != WorkspacePage.PRACTICE }).apply {

@@ -95,6 +95,7 @@ fun CodeBox(
     javascript: Boolean = false,
     scrollEditor: Boolean = javascript,
     acceptEdit: ((String) -> Boolean)? = null,
+    editorDescription: String = if (javascript) "脚本代码" else "编辑正文",
     set: ((String) -> Unit)? = null,
 ) {
     val colors = LocalPalette.current
@@ -178,9 +179,10 @@ fun CodeBox(
                         if (it.text != current.text) set(it.text)
                     }
                 },
-                content.semantics { contentDescription = if (javascript) "脚本代码" else "编辑正文" },
+                content.semantics { contentDescription = editorDescription },
                 minLines = if (javascript) 6 else 1,
-                keyboardOptions = if (javascript) KeyboardOptions(autoCorrectEnabled = false) else KeyboardOptions.Default,
+                // Code and request payloads must keep the user's spelling.
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                 textStyle = style,
                 cursorBrush = SolidColor(Accent),
                 onTextLayout = { layout = it },

@@ -29,6 +29,12 @@ type Row struct {
 	Pending, Simulated, Skipped                                        bool
 }
 
+// The first request composed in Repeater has no captured parent, but
+// belongs to the same filter and statistics as subsequent sends.
+const RepeaterSource = "重发器"
+
+func IsReplay(parent, source string) bool { return parent != "" || source == RepeaterSource }
+
 func (r *Row) HTTP() bool {
 	return strings.TrimSpace(r.Method) != "" || r.Source == "离线明文"
 }
@@ -429,7 +435,7 @@ func (p *Plan) Match(r *Row, outcome Outcome, search func(*TextQuery) bool) bool
 	if f.Content == "replayable" && !r.CanReplay || f.Content == "partial" && !r.Partial ||
 		f.Content == "encrypted" && !r.Encrypted() ||
 		f.Content == "modified" && r.RequestAction != "修改放行" && r.ResponseAction != "修改放行" ||
-		f.Content == "replay" && r.Parent == "" || f.Content == "blocked" && r.State != "已阻断" {
+		f.Content == "replay" && !IsReplay(r.Parent, r.Source) || f.Content == "blocked" && r.State != "已阻断" {
 		return false
 	}
 	if p.term != "" && !p.inline[r.ID] && !p.keyword(r) && !(f.Inline && search != nil && search(nil)) {

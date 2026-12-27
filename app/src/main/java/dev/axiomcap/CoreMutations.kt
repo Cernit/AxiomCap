@@ -44,7 +44,7 @@ internal suspend fun annotateSelection(session: String, rows: List<Json>, highli
     ), "Practice" to Bridge.app.practice?.tokenFor(session)).getInt("changed")
 }
 
-private fun Json.trafficArgs() = arrayOf(
+internal fun Json.trafficArgs() = arrayOf(
     "Session" to getString("Session"), "ID" to getString("ID"), "Rev" to getLong("RowVersion"),
 )
 

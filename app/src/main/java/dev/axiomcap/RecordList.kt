@@ -120,8 +120,8 @@ internal fun RecordList(nav: WorkspaceNavigator) {
         if (app.filter.copy(query = "") != RecordFilter()) FilterSummary(nav, matches.size)
         if (tagging) TagLoading(app, source) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         val multi = (!history && app.currentSetup.target.isEmpty()) || remember(rows) {
-            val first = rows.firstOrNull { it.str("Parent").isEmpty() }?.str("App")
-            rows.any { it.str("Parent").isEmpty() && it.str("App") != first }
+            val first = rows.firstOrNull { !it.isReplay() }?.str("App")
+            rows.any { !it.isReplay() && it.str("App") != first }
         }
         val quick = app.inlineResults
         LazyColumn(Modifier.fillMaxSize(), state = list) {
@@ -315,10 +315,9 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
         else -> x.endpoint()
     }
     val annotations = buildList {
-        if (app.replayDrafts.values.any { it.matches(x) }) add("草稿")
         if (x.has("ScriptRuns")) add(if (state.startsWith("本地应答")) "本地" else "扩展")
         if (x.modified()) add("已修改")
-        if (x.str("Parent").isNotEmpty()) add("重放")
+        if (x.isReplay()) add("重放")
         x.protocolHint().takeIf { it.isNotBlank() }?.let(::add)
     }
     val meta = (annotations + secondary).joinToString(" · ") +

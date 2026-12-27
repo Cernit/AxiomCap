@@ -538,7 +538,8 @@ class WorkspaceTest {
 
             ui.onNodeWithText("历史").performClick()
             ui.onNodeWithText("导入").performClick()
-            waitText("导入预览")
+            waitText("选择 HAR 文件")
+            ui.onNodeWithText("导入预览").assertDoesNotExist()
             ui.onNodeWithText("HTTP 明文").assertDoesNotExist()
             ui.onNodeWithText("JSON").performClick()
             ui.onNodeWithText("选择 JSON 文件").assertIsDisplayed()
