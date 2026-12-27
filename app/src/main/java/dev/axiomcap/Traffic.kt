@@ -409,6 +409,7 @@ internal fun CapApp.sessionStatus(id: String): String {
         status?.closing == true -> "正在写入"
         status != null && status.warning.isNotBlank() -> "保存不完整"
         status != null -> "已保存"
+        rows.any { it.str("Session") == id && it.optBoolean("RepeaterTemporary") } -> "仅内存"
         else -> "未写入"
     }
 }

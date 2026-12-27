@@ -59,7 +59,10 @@ private fun RecordingError(result: RecordingResult, back: (() -> Unit)? = null) 
     }
 }
 
-private val filters = linkedMapOf("" to "全部", "issues" to "有发现", "large" to "大正文", "errors" to "异常", "marked" to "已标记", "http" to "HTTP")
+private val filters = linkedMapOf(
+    "" to "全部", "replay" to "重发", "issues" to "有发现", "large" to "大正文",
+    "errors" to "异常", "marked" to "已标记", "http" to "HTTP",
+)
 
 @Composable
 internal fun RecordingRows(app: CapApp, session: String, initialFilter: String = "", back: () -> Unit) {
@@ -126,6 +129,7 @@ internal fun RecordingRows(app: CapApp, session: String, initialFilter: String =
                         if (path.isNotBlank()) Label(path, mono = true, size = 13, lines = 2)
                         HLine {
                             Label(listOfNotNull(stamp(row.optLong("At"), "HH:mm:ss.SSS"), bytes(row.optLong("Size")),
+                                "重发".takeIf { row.optBoolean("Replay") },
                                 "大正文".takeIf { row.optBoolean("Large") }, "已标记".takeIf { row.optBoolean("Marked") }).joinToString(" · "),
                                 Modifier.weight(1f), size = 12, color = Muted)
                             if (row.optInt("Issues") > 0) Label("${row.optInt("Issues")} 项发现", size = 13,

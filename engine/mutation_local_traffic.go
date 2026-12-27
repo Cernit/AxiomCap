@@ -18,7 +18,15 @@ type editorFields struct {
 // A new Repeater tab has no source. This is an explicit, local-only choice:
 // an evicted record or a malformed reference can never turn into a new request.
 func (cmd command) newRequest() bool {
-	return cmd.Action == "compose" && cmd.ID == "" && cmd.Session == "" && cmd.Rev == 0
+	return cmd.ID == "" && cmd.Rev == 0 &&
+		(cmd.Action == "compose" && cmd.Session == "" || cmd.Action == "composeInSession" && cmd.Session != "")
+}
+
+func (e *Engine) composeSourceLocked(cmd command) (Exchange, error) {
+	if cmd.Action == "composeInSession" && !e.canComposeLocked(cmd.Session) {
+		return Exchange{}, errors.New("所选会话已移出或只读，请重新选择会话")
+	}
+	return Exchange{Summary: Summary{Session: cmd.Session, RepeaterTemporary: cmd.Action == "compose"}, Request: &Message{}}, nil
 }
 
 func (e *Engine) localTrafficLocked(cmd command) (Exchange, error) {
@@ -76,11 +84,12 @@ func checkedEdit(original, m *Message, request bool) (*Message, error) {
 }
 
 func (e *Engine) editorSource(cmd command) (*Message, error) {
-	if cmd.newRequest() {
-		return &Message{}, nil
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if cmd.newRequest() {
+		x, err := e.composeSourceLocked(cmd)
+		return x.Request, err
+	}
 	switch cmd.Action {
 	case "replay", "repeater":
 		x, err := e.localTrafficLocked(cmd)
@@ -208,16 +217,22 @@ type localReplayReport struct {
 
 func (e *Engine) localReplayLocked(cmd command) (Exchange, *Message, error) {
 	var x Exchange
+	if cmd.RepeaterID != "" && (!recordID.MatchString(cmd.RepeaterID) || !cmd.newRequest() && cmd.Action != "repeater") {
+		return x, nil, errReadInvalid
+	}
+	var err error
 	if cmd.newRequest() {
 		if cmd.Edit == nil || !editableBody(cmd.Edit) || len(cmd.Edit.Trailers) != 0 {
 			return x, nil, errReadInvalid
 		}
-		x.Request = &Message{}
+		x, err = e.composeSourceLocked(cmd)
+		if err != nil {
+			return x, nil, err
+		}
 	} else {
 		if cmd.Action != "" && cmd.Action != "replay" && cmd.Action != "repeater" {
 			return x, nil, errReadInvalid
 		}
-		var err error
 		x, err = e.localTrafficLocked(cmd)
 		if err != nil {
 			return x, nil, err
@@ -242,7 +257,7 @@ func (e *Engine) localReplayLocked(cmd command) (Exchange, *Message, error) {
 }
 
 func replayDigest(cmd command) string {
-	return readDigest(cmd.Action, cmd.ID, cmd.Session, cmd.Rev, cmd.Edit)
+	return readDigest(cmd.Action, cmd.ID, cmd.Session, cmd.Rev, cmd.Edit, cmd.RepeaterID)
 }
 
 func (e *Engine) previewReplay(cmd command) (localReplayReport, error) {
@@ -253,14 +268,17 @@ func (e *Engine) previewReplay(cmd command) (localReplayReport, error) {
 	if err == nil {
 		impact, err = e.evictionsLocked(1, e.replayChild(x, m).weight(), nil)
 	}
+	if err == nil && cmd.Action == "compose" {
+		// Multiple temporary tabs share one in-memory session without
+		// producing a fresh entry in History for every blank request.
+		if e.repeaterTemp == "" {
+			e.repeaterTemp = uid()
+		}
+		x.Session = e.repeaterTemp
+	}
 	e.mu.Unlock()
 	if err != nil {
 		return report, err
-	}
-	// Only the engine allocates the session. Nothing is published at preview
-	// time, and an accepted request never lands in the active capture.
-	if cmd.newRequest() {
-		x.Session = uid()
 	}
 	report.Session = x.Session
 	report.Method, report.URL, report.Bytes = m.Method, m.URL, len(m.Body)
@@ -279,10 +297,15 @@ func (e *Engine) replayLocal(cmd command) (string, error) {
 		if err != nil {
 			return mutationOutcome{}, err
 		}
-		if cmd.newRequest() {
+		if cmd.Action == "compose" {
+			if preview.Session != e.repeaterTemp {
+				return mutationOutcome{}, errReadRevision
+			}
 			x.Session = preview.Session
 		}
-		return e.commitReplayLocked(x, m, nil, check)
+		child := e.replayChild(x, m)
+		child.RepeaterID = cmd.RepeaterID
+		return e.commitReplayLocked(x, child, nil, check)
 	})
 	if err != nil {
 		return "", err

@@ -479,7 +479,7 @@ private fun ChangePreview(title: String, text: String, other: String, before: Bo
 @Composable
 internal fun ReplayConfirmation(
     review: ReviewedReplay, originalUrl: String?, close: () -> Unit,
-    extra: String = "", send: () -> Unit,
+    extra: String = "", destination: RepeaterDestination? = null, send: () -> Unit,
 ) {
     val target = review.report.getString("URL").toUri()
     val demo = target.host.equals("demo.axiomcap.invalid", true) && target.port == -1
@@ -489,10 +489,14 @@ internal fun ReplayConfirmation(
     Confirm(
         if (demo) "运行离线示例？" else if (origin == null) "确认发送新请求？" else "确认独立重放？",
         (if (demo) "示例在手机内生成响应，无需联网。"
-            else if (origin == null) "将从手机发送请求，结果保留在独立的内存会话中。"
+            else if (origin == null) "将从手机发送这条请求。"
             else "服务端将再次收到请求，可能重复提交数据。原应用不会收到新响应。") + extra,
         "发送新请求", close,
         preview = {
+            if (destination != null) {
+                Label("记录到「${destination.title}」", size = 15, bold = true, lines = 2)
+                Label(destination.detail, size = 13, color = if (destination.warning) Gold else Muted)
+            }
             Label("${target.scheme}://${target.encodedAuthority}", color = if (changed) Danger else Ink,
                 size = 16, mono = true, bold = true)
             if (changed) Label("目标已更改，请核对 Cookie、认证头和正文是否适合发送到此地址。", color = Danger)

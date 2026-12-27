@@ -232,7 +232,7 @@ func (p *remotePeer) requestReplay(ctx context.Context, q replayRequest) (mutati
 				if request.Method != m.Method || request.URL != m.URL {
 					return mutationOutcome{}, errReadRevision
 				}
-				return e.commitReplayLocked(current, request, p, impact.digest)
+				return e.commitReplayLocked(current, e.replayChild(current, request), p, impact.digest)
 			},
 		}, nil
 	})
@@ -240,8 +240,7 @@ func (p *remotePeer) requestReplay(ctx context.Context, q replayRequest) (mutati
 
 // Recompute the eviction plan and reserve the child in one critical section.
 // Both local and paired callers must match the previously computed set.
-func (e *Engine) commitReplayLocked(x Exchange, m *Message, p *remotePeer, expected string) (mutationOutcome, error) {
-	child := e.replayChild(x, m)
+func (e *Engine) commitReplayLocked(x, child Exchange, p *remotePeer, expected string) (mutationOutcome, error) {
 	now, err := e.evictionsLocked(1, child.weight(), p)
 	if err != nil {
 		return mutationOutcome{}, err

@@ -1,6 +1,7 @@
 package dev.axiomcap
 
 import androidx.compose.runtime.*
+import java.util.UUID
 import kotlinx.coroutines.*
 
 internal const val REPEATER_LIMIT = 12
@@ -10,6 +11,36 @@ private val inProgressStates = setOf("发送中", "等待上游", "等待请求"
 
 internal data class RepeaterSource(val session: String, val id: String) {
     fun matches(row: Json) = row.str("Session") == session && row.str("ID") == id
+}
+
+internal fun Json.isReplay() = str("Parent").isNotEmpty() || str("Source") == "重发器"
+internal fun Json.repeaterWorkspace() = if (optBoolean("RepeaterTemporary")) "" else str("Session")
+
+// A timeline belongs to one tab, not to an endpoint. Two copies of the
+// same original may be edited and sent independently.
+internal data class RepeaterTimeline(
+    val session: String, val group: String, val source: String, val rows: List<Json>,
+) {
+    val latest get() = rows.last()
+}
+
+internal fun repeaterTimelines(rows: List<Json>, workspace: String): List<RepeaterTimeline> =
+    rows.asSequence().filter {
+        it.repeaterWorkspace() == workspace && it.str("RepeaterID").isNotBlank() && it.repeaterCandidate()
+    }.groupBy { it.str("Session") to it.str("RepeaterID") }.map { (key, newestFirst) ->
+        val latest = newestFirst.first()
+        val source = latest.str("Parent").ifEmpty { latest.str("ID") }
+        RepeaterTimeline(key.first, key.second, source, newestFirst.asReversed().filter {
+            it.str("Parent").ifEmpty { it.str("ID") } == source
+        })
+    }
+
+private fun Json.canEditInRepeater() = optBoolean("CanReplay") && !optBoolean("ReadOnly") && optBoolean("RepeaterEditable")
+
+private fun Json.httpVersion() = when (str("Protocol").substringAfter('/')) {
+    "3", "3.0" -> "HTTP/3"
+    "2", "2.0" -> "HTTP/2"
+    else -> "HTTP/1.1"
 }
 
 // Summaries label the picker. Open a tab from fresh detail only, and let
@@ -25,6 +56,9 @@ internal fun Json.repeaterRequest() = RepeaterRequest(
     getString("Method"), getString("URL"), headers(), body().text(),
 )
 
+private fun Json.readOnlyRequest() =
+    RepeaterRequest(str("Method"), str("URL").substringBefore('?').substringBefore('#'), body = null)
+
 internal enum class RequestPart(val title: String) {
     PARAMETERS("参数"), HEADERS("请求头"), BODY("正文"), RAW("原文"),
 }
@@ -39,6 +73,9 @@ internal class RepeaterTab(
     val editable: Boolean = true,
     history: List<String> = emptyList(),
     dirty: Boolean = false,
+    val workspace: String = source?.session.orEmpty(),
+    val group: String = UUID.randomUUID().toString().replace("-", "").take(24),
+    val timelineOnly: Boolean = false,
 ) {
     var source by mutableStateOf(source)
         private set
@@ -56,7 +93,7 @@ internal class RepeaterTab(
     var revision by mutableIntStateOf(0)
         private set
     private var saved by mutableIntStateOf(if (dirty) -1 else 0)
-    private var sent by mutableIntStateOf(-1)
+    private var sent by mutableIntStateOf(if (editable && history.isNotEmpty()) 0 else -1)
     val unsaved get() = revision != saved && revision != sent
     val modifiedSinceSend get() = sent >= 0 && revision != sent
 
@@ -64,7 +101,7 @@ internal class RepeaterTab(
     // message bytes. Two tabs with the same parent have independent timelines.
     var runs by mutableStateOf(history)
         private set
-    var position by mutableIntStateOf(if (history.isEmpty()) -1 else 0)
+    var position by mutableIntStateOf(if (editable || timelineOnly || history.isEmpty()) history.lastIndex else 0)
         private set
     val result get() = runs.getOrNull(position)
     val displayId get() = result ?: source?.id?.takeUnless { sending }
@@ -179,7 +216,8 @@ internal class RepeaterTab(
 
     fun copyAs(next: Int) = RepeaterTab(next, source, version, original, request,
         name = if (name.isBlank()) "" else name.take(28) + " 副本",
-        editable = editable, history = if (editable) emptyList() else runs).also {
+        editable = editable, history = if (editable) emptyList() else runs, workspace = workspace,
+        timelineOnly = timelineOnly).also {
         it.raw = raw
         it.scheme = scheme
         it.part = part
@@ -229,13 +267,47 @@ internal class RepeaterReview(
 // No URLs, headers or bodies enter savedInstanceState, preferences or logs.
 internal class RepeaterState(private val app: CapApp) {
     val tabs = mutableStateListOf<RepeaterTab>()
+    // Empty means a temporary workspace. A tab's own destination never
+    // changes as the user navigates or starts another capture.
+    var workspace by mutableStateOf("")
+        private set
+    private var lastContext: String? = null
+    private val currentSession get() = app.session.takeIf { app.debug || app.reviewing }
+        ?: app.analysisSource.takeIf { id -> id.isNotBlank() && app.rows.any { it.str("Session") == id } }.orEmpty()
+    private val lastTab = mutableMapOf<String, Int>()
+    val visibleTabs get() = tabs.filter { it.workspace == workspace }
     var active by mutableStateOf<RepeaterTab?>(null)
         private set
     private var next = 1
     val full get() = tabs.size >= REPEATER_LIMIT
 
+    fun enter() {
+        val current = currentSession
+        when {
+            app.filterSession.isNotBlank() -> choose(app.filterSession)
+            app.tab == WorkspaceTab.ANALYSIS && app.analysisSource.isNotBlank() -> choose(app.analysisSource)
+            current.isNotBlank() && current != lastContext -> choose(current)
+            workspace.isNotEmpty() && workspace != current && app.rows.none { it.str("Session") == workspace } &&
+                app.saved.none { it.session == workspace } && active == null -> choose(current)
+        }
+        lastContext = current
+    }
+
+    fun choose(session: String) {
+        val temporary = app.rows.any { it.str("Session") == session && it.optBoolean("RepeaterTemporary") }
+        workspace = if (temporary) "" else session
+        lastContext = currentSession
+        active = visibleTabs.let { visible ->
+            visible.find { it.number == lastTab[workspace] } ?: visible.lastOrNull()
+        }
+    }
+
     fun select(tab: RepeaterTab) {
-        if (tab in tabs) active = tab
+        if (tab !in tabs) return
+        workspace = tab.workspace
+        lastContext = currentSession
+        active = tab
+        lastTab[workspace] = tab.number
     }
 
     private fun add(create: (Int) -> RepeaterTab): Boolean {
@@ -245,13 +317,13 @@ internal class RepeaterState(private val app: CapApp) {
         }
         val tab = create(next++)
         tabs.add(tab)
-        active = tab
+        select(tab)
         return true
     }
 
     fun blank(example: Boolean = false): Boolean {
         val request = if (example) RepeaterRequest(url = "$REPEATER_DEMO/items?page=1") else RepeaterRequest()
-        return add { RepeaterTab(it, null, "HTTP/1.1", request, request) }
+        return add { RepeaterTab(it, null, "HTTP/1.1", request, request, workspace = workspace) }
     }
 
     fun open(x: Json, initial: RepeaterRequest? = null, name: String = ""): Boolean {
@@ -260,33 +332,60 @@ internal class RepeaterState(private val app: CapApp) {
             app.message = "请求已移出或无法查看，请重新选择。"
             return false
         }
-        val editable = x.optBoolean("CanReplay") && !x.optBoolean("ReadOnly") && x.optBoolean("RepeaterEditable")
+        val editable = x.canEditInRepeater()
         if (!editable && initial != null) {
             app.message = "此来源只支持查看原记录和历史响应，无法载入编辑副本。"
             return false
         }
         val request = x.getJSONObject("Request")
-        val original = if (editable) request.repeaterRequest() else
-            RepeaterRequest(request.str("Method"), request.str("URL").substringBefore('?').substringBefore('#'), body = null)
+        val original = if (editable) request.repeaterRequest() else request.readOnlyRequest()
         val history = if (editable) emptyList() else listOf(source.id) +
             replayFamily(app.rows, x, includeOriginal = true).filterNot(source::matches)
                 .sortedBy { it.optLong("At") }.map { it.str("ID") }
-        val version = when (x.str("Protocol").substringAfter('/')) {
-            "3", "3.0" -> "HTTP/3"
-            "2", "2.0" -> "HTTP/2"
-            else -> "HTTP/1.1"
+        return add { RepeaterTab(it, source, x.httpVersion(), original, initial ?: original, name, editable, history,
+            dirty = initial != null && initial != original && name.isBlank(), workspace = x.repeaterWorkspace()) }
+    }
+
+    suspend fun resume(timeline: RepeaterTimeline): Boolean {
+        val session = timeline.session
+        fun existing() = tabs.find { it.source?.session == session && it.group == timeline.group }
+        existing()?.let { select(it); return true }
+        val latest = timeline.latest.str("ID")
+        val source = RepeaterSource(session, timeline.source)
+        val hasSource = app.rows.any(source::matches)
+        val (base, last) = withContext(Dispatchers.Default) {
+            val sent = localDetail(latest)
+            val origin = if (hasSource && latest != source.id) localDetail(source.id) else sent
+            origin to sent
         }
-        return add { RepeaterTab(it, source, version, original, initial ?: original, name, editable, history,
-            dirty = initial != null && initial != original && name.isBlank()) }
+        check(last.str("Session") == session && last.str("RepeaterID") == timeline.group &&
+            last.repeaterWorkspace() == workspace && last.repeaterCandidate() &&
+            app.rows.any { it.str("ID") == latest && it.str("Session") == session }) { "发送记录已变化，请重新选择。" }
+        existing()?.let { select(it); return true }
+        val history = timeline.rows.map { it.str("ID") }
+        // Never substitute another source for an evicted or read-only one.
+        if (!source.matches(base) || !base.canEditInRepeater() || !last.canEditInRepeater() ||
+            app.rows.none(source::matches)) {
+            val preview = last.getJSONObject("Request").readOnlyRequest()
+            return add { RepeaterTab(it, RepeaterSource(session, latest), last.httpVersion(), preview, preview,
+                editable = false, history = history, workspace = workspace, group = timeline.group, timelineOnly = true) }
+        }
+        val original = base.getJSONObject("Request").repeaterRequest()
+        val request = last.getJSONObject("Request").repeaterRequest()
+        return add { RepeaterTab(it, source, base.httpVersion(), original, request,
+            history = history, workspace = workspace, group = timeline.group) }
     }
 
     fun duplicate(tab: RepeaterTab) = add { tab.copyAs(it) }
 
     fun close(tab: RepeaterTab) {
-        val index = tabs.indexOf(tab)
-        if (index < 0) return
-        tabs.removeAt(index)
-        if (active === tab) active = tabs.getOrNull(minOf(index, tabs.lastIndex))
+        val index = visibleTabs.indexOf(tab)
+        if (!tabs.remove(tab)) return
+        if (lastTab[tab.workspace] == tab.number) lastTab.remove(tab.workspace)
+        if (active === tab) {
+            val remaining = visibleTabs
+            active = remaining.getOrNull(minOf(index, remaining.lastIndex))
+        }
     }
 
     fun retain(rows: List<Json>) {
@@ -298,7 +397,10 @@ internal class RepeaterState(private val app: CapApp) {
         removed.forEach(::close)
     }
 
-    fun forget(session: String) = tabs.filter { it.source?.session == session }.forEach(::close)
+    fun forget(session: String) {
+        tabs.filter { it.source?.session == session || it.workspace == session }.forEach(::close)
+        if (workspace == session) choose(app.session.takeUnless { it == session }.orEmpty())
+    }
 
     private fun row(tab: RepeaterTab): Json? = tab.source?.let { source ->
         checkNotNull(app.rows.find(source::matches)) { "原记录已移出内存，请重新选择。" }
@@ -310,8 +412,8 @@ internal class RepeaterState(private val app: CapApp) {
         val revision = tab.revision
         val request = tab.current()
         return withContext(Dispatchers.Default) {
-            val edit = request.build(row)
-            val preview = ReviewedReplay(edit, Bridge.invoke("replayPreview", *row.repeaterArgs(), "Edit" to edit))
+            val edit = request.build(tab, row)
+            val preview = ReviewedReplay(edit, Bridge.invoke("replayPreview", *tab.args(row), "Edit" to edit))
             RepeaterReview(tab, row, request, preview, revision)
         }
     }
@@ -321,7 +423,7 @@ internal class RepeaterState(private val app: CapApp) {
         val row = checkNotNull(row(tab)) { "新请求首次发送后可以保存副本。" }
         val revision = tab.revision
         val request = tab.current()
-        val edit = withContext(Dispatchers.Default) { request.build(row) }
+        val edit = withContext(Dispatchers.Default) { request.build(tab, row) }
         check(tab in tabs && tab.revision == revision) { "标签或请求已变化，请再次核对。" }
         return app.storeDraft(row, edit, key, name, group, note).also { if (it == null) tab.saved(revision) }
     }
@@ -340,7 +442,7 @@ internal class RepeaterState(private val app: CapApp) {
             try {
                 val preview = review.preview
                 val id = withContext(Dispatchers.Default) {
-                    val reply = Bridge.invoke("replay", *review.row.repeaterArgs(),
+                    val reply = Bridge.invoke("replay", *tab.args(review.row),
                         "Token" to preview.report.getString("operationId"), "Edit" to preview.edit)
                     reply.getString("ID")
                 }
@@ -397,10 +499,16 @@ internal class RepeaterState(private val app: CapApp) {
     }
 }
 
-private fun Json?.repeaterArgs(): Array<out Pair<String, Any?>> =
-    if (this == null) arrayOf("Action" to "compose") else arrayOf(*trafficArgs(), "Action" to "repeater")
+private fun RepeaterTab.args(row: Json?): Array<out Pair<String, Any?>> {
+    val tab = "RepeaterID" to group
+    return when {
+        row != null -> arrayOf(*row.trafficArgs(), "Action" to "repeater", tab)
+        workspace.isNotEmpty() -> arrayOf("Session" to workspace, "Action" to "composeInSession", tab)
+        else -> arrayOf("Action" to "compose", tab)
+    }
+}
 
-private fun RepeaterRequest.build(row: Json?): Json {
+private fun RepeaterRequest.build(tab: RepeaterTab, row: Json?): Json {
     val fields = json("Method" to method, "URL" to url, "Headers" to headers, "Body" to body.orEmpty(), "Code" to "")
-    return Bridge.invoke("editorBuild", *row.repeaterArgs(), "Read" to fields)
+    return Bridge.invoke("editorBuild", *tab.args(row), "Read" to fields)
 }

@@ -126,7 +126,7 @@ func (e *Engine) captureHealth() map[string]any {
 			if x.Session != e.session {
 				continue
 			}
-			if x.Parent == "" {
+			if !x.isReplay() {
 				visible++
 			}
 			if len(x.Findings) > 0 {
@@ -143,7 +143,7 @@ func (e *Engine) captureHealth() map[string]any {
 	}
 	return map[string]any{
 		"CapturePaused": e.cfg.capturePaused,
-		"Recording":     recording, "Count": visible + e.captureDropped,
+		"Recording":     recording, "Count": visible + e.captureDropped - e.replayDropped,
 		"Healthy": e.current != nil && e.current.Err() == nil, "Pending": len(e.pending),
 		"Issue": e.backendIssue, "Skipped": e.skipped, "Flagged": flagged, "High": high,
 	}

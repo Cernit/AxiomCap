@@ -683,7 +683,7 @@ private fun ScopePreview(app: CapApp, rule: Json) {
         app.rows
             .filter {
                 it.str("Session") == app.viewedSession &&
-                    it.str("Parent") == "" &&
+                    !it.isReplay() &&
                     it.str("Source") != "离线明文" && it.str("Source") != JSON_SOURCE &&
                     it.str("Path") != ""
             }

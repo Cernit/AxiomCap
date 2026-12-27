@@ -114,7 +114,7 @@ func (q *passiveQueue) release(id string) {
 func (e *Engine) detachLocked(x Exchange) {
 	q := &e.passive
 	q.release(x.ID)
-	if e.recordings[x.Session] == nil || x.Parent != "" {
+	if e.recordings[x.Session] == nil || x.isReplay() {
 		return
 	}
 	if x.Scan == "pending" {
@@ -163,7 +163,7 @@ func (h *pluginHost) checks(x Exchange) []*installedPlugin {
 }
 
 func (e *Engine) enqueueChecksLocked(x *Exchange, manual bool) bool {
-	if x.Request == nil || x.Method == "" || x.Ticket != "" || x.Parent != "" {
+	if x.Request == nil || x.Method == "" || x.Ticket != "" || x.isReplay() {
 		return false
 	}
 	phase := 3

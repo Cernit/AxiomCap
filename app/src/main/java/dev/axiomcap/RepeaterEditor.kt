@@ -14,7 +14,7 @@ import kotlinx.coroutines.*
 
 @Composable
 internal fun ColumnScope.RepeaterEditor(
-    app: CapApp, tab: RepeaterTab, split: Boolean, inline: Boolean, typing: Boolean,
+    app: CapApp, tab: RepeaterTab, destination: RepeaterDestination, split: Boolean, inline: Boolean, typing: Boolean,
     compare: (String, String) -> Unit, history: () -> Unit, tabs: @Composable RowScope.() -> Unit,
 ) {
     val state = app.repeater
@@ -49,7 +49,8 @@ internal fun ColumnScope.RepeaterEditor(
         }
     }
     review?.let { pending ->
-        ReplayConfirmation(pending.preview, tab.original.url.takeIf { it.isNotEmpty() }, { review = null }) {
+        ReplayConfirmation(pending.preview, tab.original.url.takeIf { tab.source != null }, { review = null },
+            destination = destination) {
             state.send(tab, pending)
         }
     }
@@ -71,7 +72,7 @@ internal fun ColumnScope.RepeaterEditor(
         if (!tab.editable) {
             val source = tab.source?.id
             val id = tab.result
-            Act("对比原记录", Modifier.weight(1.4f), Style.Alt, height = 43, size = 14,
+            Act(if (tab.timelineOnly) "对比最近一次" else "对比原记录", Modifier.weight(1.4f), Style.Alt, height = 43, size = 14,
                 enabled = source != null && id != null && id != source && result != null) {
                 if (source != null && id != null) compare(source, id)
             }
@@ -231,7 +232,7 @@ private fun RequestPane(tab: RepeaterTab) {
         if (request.url.startsWith("$REPEATER_DEMO/"))
             Note("离线示例 · page 可填 1 或 2。用 /echo 回看方法、参数和正文。")
         else if (tab.source == null)
-            Note("请填写本机开发接口的完整地址，例如 http://127.0.0.1:8080/items。首次确认发送后会创建独立会话。")
+            Note("填写本机开发接口的完整 HTTP(S) 地址，或切换到「原文」粘贴请求。")
         val source = tab.source
         if (source != null) {
             DividerLine()
@@ -294,6 +295,7 @@ private fun ResponsePane(
             Scroll {
                 HLine(Modifier.gutter().padding(top = 6.dp), 6) {
                     Tag(when {
+                        tab.timelineOnly -> "第 ${tab.position + 1} 次"
                         tab.showingSource || !tab.editable && tab.position == 0 -> "原始"
                         !tab.editable -> "记录 ${tab.position + 1}"
                         else -> "第 ${tab.position + 1} 次"
@@ -305,7 +307,8 @@ private fun ResponsePane(
                 }
                 Label(x.str("Origin") + "  ·  " + stamp(x.optLong("At"), "HH:mm:ss.SSS"),
                     Modifier.gutter(), size = 12, color = Muted, lines = 2, mono = true)
-                if (!tab.editable && showRequest) Note("只读 · 这里可以查看请求、响应和已有重放记录。")
+                if (tab.timelineOnly) Note("只读 · 原记录已移出或无法编辑，仅显示本标签可用的发送记录。")
+                else if (!tab.editable && showRequest) Note("只读 · 这里可以查看请求、响应和已有重放记录。")
                 if (tab.editable && (tab.modifiedSinceSend || tab.position != tab.runs.lastIndex))
                     Note("当前显示第 ${tab.position + 1} 次发送的结果，编辑区保留自己的修改。")
                 if (tab.editable) HLine(Modifier.fillMaxWidth().padding(horizontal = 9.dp), 0) {

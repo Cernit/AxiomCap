@@ -9,7 +9,7 @@ internal enum class WorkspacePage(val modal: Boolean = false) {
     SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), NO_SESSION(true),
     NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
     FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, RECORDING, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
-    COMPARE, DRAFTS, DECODER, ARCHIVE_ANALYSIS, REMOTE,
+    COMPARE, DRAFTS, DECODER, ARCHIVE_ANALYSIS, RECORDED_REPLAYS, REMOTE,
 }
 
 @Stable
@@ -46,6 +46,11 @@ internal class WorkspaceNavigator(
     }
 
     fun navigate(tab: WorkspaceTab) {
+        if (tab == WorkspaceTab.REPEATER && app.tab != tab) app.repeater.enter()
+        showTab(tab)
+    }
+
+    private fun showTab(tab: WorkspaceTab) {
         reset()
         app.filterSession = ""
         app.tab = tab
@@ -54,7 +59,14 @@ internal class WorkspaceNavigator(
     fun openRepeater(record: Json, initial: RepeaterRequest? = null, name: String = "") {
         if (!app.repeater.open(record, initial, name)) return
         app.selected = ""
-        navigate(WorkspaceTab.REPEATER)
+        showTab(WorkspaceTab.REPEATER)
+    }
+
+    fun openRepeaterSession(id: String) = app.work {
+        app.loadSession(id)
+        app.repeater.choose(id)
+        app.selected = ""
+        showTab(WorkspaceTab.REPEATER)
     }
 
     fun rules(tab: RuleTab) {

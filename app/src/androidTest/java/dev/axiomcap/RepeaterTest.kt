@@ -24,6 +24,7 @@ class RepeaterTest {
     private val id = fixtureId()
     private val path = "/items?page=1"
     private val created = mutableSetOf<String>()
+    private val fixtureApp = "dev.example.inventory"
 
     private fun sync(job: suspend () -> Unit) = runBlocking { withContext(Dispatchers.Main) { job() } }
 
@@ -99,6 +100,210 @@ class RepeaterTest {
             app.repeater.active?.let { !it.sending && it.result != null && it.response } == true
         }
         waitLabel("响应正文")
+    }
+
+    // A persisted, stopped capture with no active network I/O.
+    private fun capture() {
+        created.add(session)
+        val row = json(
+            "ID" to id, "Session" to session, "App" to fixtureApp, "Source" to "本地 VPN",
+            "State" to "已完成", "Host" to "demo.axiomcap.invalid", "Path" to "/echo", "Method" to "GET",
+            "Protocol" to "HTTPS/1.1", "At" to System.currentTimeMillis(), "Duration" to 15,
+            "Code" to 200, "CanReplay" to true,
+            "Request" to message("").put("URL", "$REPEATER_DEMO/echo").put("Method", "GET"),
+            "Response" to message("{}").put("Code", 200),
+        )
+        app.openFixture(json("Rows" to JSONArray().put(row)), persist = true)
+        sync {
+            app.refresh()
+            app.session = session
+        }
+    }
+
+    private fun switchTo(title: String) {
+        icon("切换重发工作区")
+        waitLabel("切换工作区")
+        ui.onNode(hasText(title) and hasAnyAncestor(isDialog())).performScrollTo().performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("切换工作区").fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test fun blankFollowsCurrentSessionAndReopensSentVersionsFromHistory() {
+        capture()
+        tap("重发")
+        waitLabel(fixtureApp)
+        ui.onNodeWithText("127.0.0.1", substring = true).assertDoesNotExist()
+        tap("新建空白请求")
+        ui.runOnIdle {
+            val tab = app.repeater.active!!
+            assertEquals(session, tab.workspace)
+            assertEquals("", tab.request.url)
+            assertNull(tab.source)
+        }
+        type("目标地址与参数", "$REPEATER_DEMO$path")
+        tap("发送")
+        waitLabel("记录到「$fixtureApp」")
+        tap("取消")
+        ui.runOnIdle { assertEquals(1, app.rows.count { it.str("Session") == session }) }
+        send()
+        tap("请求")
+        type("参数值", "2")
+        send()
+        val runs = ui.runOnIdle { app.repeater.active!!.runs }
+        ui.waitUntil(6_000) { app.saved.any { it.session == session && it.replays == 2 } }
+        ui.runOnIdle {
+            val sessionRows = app.rows.filter { it.str("Session") == session }
+            assertEquals(3, sessionRows.size)
+            val timeline = repeaterTimelines(sessionRows, session).single()
+            assertEquals(runs, timeline.rows.map { it.str("ID") })
+            assertEquals(runs.first(), timeline.source)
+            assertEquals(2, sessionRows.count { it.isReplay() })
+            assertEquals(runs.first(), timeline.latest.str("Parent"))
+        }
+        icon("关闭标签")
+        waitLabel("继续上次调试")
+        tap("全部重发 · 2")
+        waitLabel("匹配 2 / 3 条")
+        icon("返回")
+        tap("历史")
+        waitLabel(fixtureApp)
+        ui.onNode(hasContentDescription("会话操作") and hasAnyAncestor(hasAnyDescendant(hasText(fixtureApp))))
+            .performClick()
+        tap("打开重发器")
+        tap("2 次发送")
+        ui.onNodeWithContentDescription("参数值").assertTextContains("2")
+        ui.runOnIdle {
+            val resumed = app.repeater.active!!
+            assertEquals(runs, resumed.runs)
+            assertEquals(runs.last(), resumed.result)
+            assertEquals("$REPEATER_DEMO$path", resumed.original.url)
+            assertFalse(resumed.unsaved)
+            assertFalse(resumed.sending)
+        }
+        icon("上一次发送")
+        waitLabel("oak", true)
+        icon("下一次发送")
+        waitLabel("pine", true)
+        ui.runOnIdle { assertEquals(3, app.rows.count { it.str("Session") == session }) }
+    }
+
+    @Test fun temporaryWorkspaceKeepsEditsAndResultsOutOfTheRecordedSession() {
+        capture()
+        tap("重发")
+        tap("新建空白请求")
+        type("目标地址与参数", "$REPEATER_DEMO/echo?unsent=1")
+        val captureTab = ui.runOnIdle { app.repeater.active!! }
+        switchTo("临时工作区")
+        tap("试用离线示例")
+        tap("发送")
+        waitLabel("记录到「临时工作区」")
+        tap("发送新请求")
+        waitLabel("oak", true)
+        val temp = ui.runOnIdle {
+            val tab = app.repeater.active!!
+            val ref = tab.source!!
+            created.add(ref.session)
+            assertNotEquals(session, ref.session)
+            assertTrue(app.rows.single(ref::matches).optBoolean("RepeaterTemporary"))
+            assertEquals(1, app.rows.count { it.str("Session") == session })
+            assertEquals(listOf(tab), app.repeater.visibleTabs)
+            assertTrue(app.saved.none { it.session == ref.session })
+            tab
+        }
+        switchTo(fixtureApp)
+        ui.runOnIdle {
+            assertSame(captureTab, app.repeater.active)
+            assertTrue(captureTab.unsaved)
+            assertNull(captureTab.source)
+            assertEquals("$REPEATER_DEMO/echo?unsent=1", captureTab.request.url)
+        }
+        switchTo("临时工作区")
+        ui.runOnIdle {
+            assertSame(temp, app.repeater.active)
+            assertEquals(1, temp.runs.size)
+            assertEquals(0, app.saved.single { it.session == session }.replays)
+        }
+        deleteFixture(app.recordings.root, session)
+        sync { app.forgetSession(session) }
+        ui.runOnIdle { assertEquals(listOf(temp), app.repeater.tabs.toList()) }
+    }
+
+    @Test fun copiedTabsWithSameOriginRestoreSeparateTimelinesWithoutSending() {
+        LocalOrigin().use { server ->
+            seed(server.port)
+            type("参数值", "2")
+            send()
+            icon("标签操作")
+            tap("复制标签")
+            type("参数值", "3")
+            send()
+            val timelines = ui.runOnIdle {
+                val state = app.repeater
+                val history = repeaterTimelines(app.rows, session)
+                assertEquals(2, history.size)
+                assertEquals(setOf(id), history.map { it.source }.toSet())
+                assertEquals(2, history.map { it.group }.distinct().size)
+                state.tabs.toList().forEach { state.close(it) }
+                history
+            }
+            sync {
+                for (timeline in timelines) {
+                    assertTrue(app.repeater.resume(timeline))
+                    val tab = app.repeater.active!!
+                    assertEquals(timeline.group, tab.group)
+                    assertEquals(listOf(timeline.latest.str("ID")), tab.runs)
+                    assertTrue(tab.request.url.endsWith(timeline.latest.str("Path")))
+                    assertTrue(app.repeater.resume(timeline))
+                    assertSame(tab, app.repeater.active)
+                }
+            }
+            ui.runOnIdle {
+                assertEquals(2, app.repeater.tabs.size)
+                assertEquals(listOf("/items?page=2", "/items?page=3"), server.requests.toList())
+            }
+        }
+    }
+
+    @Test fun missingSourceKeepsOnlyTheSelectedTabsRecordedVersions() {
+        created.add(session)
+        val selected = fixtureId()
+        val next = fixtureId()
+        val rows = JSONArray()
+        val time = System.currentTimeMillis()
+        val runs = List(3) { fixtureId() }
+        for ((n, key) in listOf(selected, next, selected).withIndex()) {
+            val route = "/echo?version=$n"
+            rows.put(json(
+                "Session" to session, "ID" to runs[n], "Parent" to id, "RepeaterID" to key,
+                "Method" to "GET", "Protocol" to "HTTPS/1.1", "Source" to "独立重放",
+                "Host" to "demo.axiomcap.invalid", "Path" to route, "At" to time + n,
+                "Code" to 200, "State" to "已完成", "CanReplay" to true,
+                "Request" to message("").put("URL", "$REPEATER_DEMO$route").put("Method", "GET"),
+                "Response" to message("""{"version":$n}""").put("Code", 200),
+            ))
+        }
+        app.openFixture(json("Rows" to rows))
+        sync {
+            app.refresh()
+            val state = app.repeater
+            state.choose(session)
+            app.tab = WorkspaceTab.REPEATER
+            val history = repeaterTimelines(app.rows, session).single { it.group == selected }
+            assertTrue(state.resume(history))
+            val tab = state.active!!
+            assertFalse(tab.editable)
+            assertEquals(listOf(runs[0], runs[2]), tab.runs)
+            assertEquals(runs[2], tab.result)
+            assertTrue(state.resume(history))
+            assertSame(tab, state.active)
+        }
+        waitLabel("仅显示本标签", true)
+        ui.onNodeWithText("发送").assertDoesNotExist()
+        icon("上一次发送")
+        waitLabel("响应正文")
+        ui.runOnIdle {
+            assertEquals(runs[0], app.repeater.active!!.result)
+            assertEquals(3, app.rows.count { it.str("Session") == session })
+        }
     }
 
     @Test fun offlineExampleSavesIndependentNamedCopy() {
@@ -339,7 +544,10 @@ class RepeaterTest {
                     assertEquals(1, first.runs.size)
                     assertEquals(1, second.runs.size)
                     assertNotEquals(first.result, second.result)
-                    assertNotEquals(first.source!!.session, second.source!!.session)
+                    assertEquals(session, first.source!!.session)
+                    assertEquals(session, second.source!!.session)
+                    assertNotEquals(first.group, second.group)
+                    assertEquals(2, repeaterTimelines(app.rows, session).size)
                     app.repeater.select(first)
                 }
                 waitLabel("first", true)

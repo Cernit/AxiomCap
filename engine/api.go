@@ -13,6 +13,7 @@ import (
 var runtimeEngine = newEngine()
 
 type command struct {
+	RepeaterID       string
 	LAN              string
 	ExpectedRevision string
 	Device           captureDevice

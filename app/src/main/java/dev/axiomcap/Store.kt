@@ -247,7 +247,7 @@ class CapApp : Application() {
         get() = filterSession.ifBlank {
             when (tab) {
                 WorkspaceTab.CAPTURE -> session
-                WorkspaceTab.REPEATER -> repeater.active?.source?.session ?: session.ifBlank { analysisSource }
+                WorkspaceTab.REPEATER -> repeater.active?.source?.session ?: repeater.workspace
                 WorkspaceTab.ANALYSIS -> analysisSource.ifBlank { session }
                 else -> session.ifBlank { analysisSource }
             }

@@ -73,6 +73,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.SITES -> SiteMapPage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.CHECKS -> PassivePage(app, nav::back, nav.finding)
             WorkspacePage.RECORDING -> RecordingRows(app, nav.recording, back = nav::back)
+            WorkspacePage.RECORDED_REPLAYS -> RecordingRows(app, nav.recording, "replay", nav::back)
             WorkspacePage.DIAGNOSIS -> DiagnosisPage(nav)
             WorkspacePage.SCOPE -> TargetScopePage(app, nav::back) {
                 nav.list(app.filter.copy(inScope = true, paused = false), if (app.category == 2) 0 else app.category)

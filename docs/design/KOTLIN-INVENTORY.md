@@ -203,7 +203,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `SCRIPT` 新建脚本 | 分析工具 → 检查语法、试跑脚本 | `scripts_check`、`scripts_test` | 语法检查无需会话，试跑使用指定版本的记录样本 |
 | `REWRITES` 改写规则 | 手机设置 → 脚本与改写顺序 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。新增或修改后先保存停用版本，再启用 |
 | `ORDER` 改写顺序 | 手机设置 → 脚本与改写顺序 → 请求或响应阶段 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。各阶段分别排序，插件本身的授权回手机 |
-| `REPEATER` [重发器](REPEATER.md) | 重发 → 打开标签，或记录详情 → 在重发器查看 | `records_get`、`records_inspect`、`records_analyze`、`records_compare` | 网页可并排回看报文、查找同源重放和对比。编辑、发送本机开发请求及运行离线示例均在手机操作 |
+| `REPEATER` [重发器](REPEATER.md) | 重发 → 切换工作区，历史 → 打开重发器，或记录详情 → 在重发器查看 | `records_get`、`records_inspect`、`records_analyze`、`records_compare` | 网页可并排回看报文、查找同源重放和对比。切换会话、恢复标签、编辑和发送本机开发请求及运行离线示例均在手机操作 |
 | `DRAFTS` 重放草稿 | 记录详情 → 独立重放、查看会话内关联 | `records_replay`、`records_analyze` | 重放仅限工作集中指定版本的完整请求。编辑、管理和发送草稿回手机 |
 | `CHECKS` 被动检查 | 扩展分析 → 被动检查 | `records_checks` | 只汇总已有结果，重新检查和插件管理回手机 |
 | `JSON` JSON 工具箱 | 分析工具 → 插件动作 | `plugin_actions`、`plugin_tool`、`plugin_transform` | 手机先启用插件。远端每次都从空白临时存储开始 |

@@ -719,6 +719,7 @@ func (e *Engine) replayChild(parent Exchange, m *Message) Exchange {
 	if parent.ID == "" || parent.Source == repeaterSource {
 		x.Source = repeaterSource
 	}
+	x.RepeaterTemporary = parent.RepeaterTemporary
 	x.Parent, x.Request, x.Path, x.Method, x.CanReplay = parent.ID, m, u.RequestURI(), m.Method, true
 	x.State = "发送中"
 	return x

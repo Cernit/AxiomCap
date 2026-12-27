@@ -121,6 +121,10 @@ func (index frameIndex) locate(id string) (int64, error) {
 
 func (i diskIndex) matches(filter, term string) bool {
 	switch filter {
+	case "replay":
+		if !i.Replay {
+			return false
+		}
 	case "issues":
 		if i.Issues == 0 {
 			return false

@@ -26,16 +26,18 @@ internal data class Session(
             .maxOrNull()
     val count = maxOf(rows.size, saved?.count ?: 0)
     val first = rows.lastOrNull()
-    val appId = captureApps?.single ?: saved?.appId ?: rows.asSequence().filter { it.str("Parent").isEmpty() }
+    val appId = captureApps?.single ?: saved?.appId ?: rows.asSequence().filterNot { it.isReplay() }
         .map { it.str("App") }.distinct().singleOrNull().orEmpty()
-    val source = first?.str("Source")?.ifEmpty { null } ?: saved?.source?.ifEmpty { null } ?: "本机记录"
+    val source = rows.lastOrNull { !it.isReplay() }?.str("Source")?.ifEmpty { null } ?:
+        saved?.source?.ifEmpty { null } ?: first?.str("Source")?.ifEmpty { null } ?: "本机记录"
+    val temporary = first?.optBoolean("RepeaterTemporary") == true
     val offline = source == "离线明文" || source == HAR_SOURCE || source == JSON_SOURCE
     val offlineTitle = first?.title() ?: saved?.offlineTitle?.ifEmpty { null } ?: source
     val apps = (rows.mapNotNull { it.str("App").ifBlank { null } } + appId + captureApps?.packages.orEmpty()).toSet()
     private val hosts = rows.mapNotNull { it.str("Host").ifBlank { null } }.toSet()
     private val hostCount = maxOf(hosts.size, saved?.hostCount ?: 0)
     val ips = rows.mapNotNull { it.str("IP").ifBlank { null } }
-    val replays = maxOf(rows.count { it.str("Parent") != "" }, saved?.replays ?: 0)
+    val replays = maxOf(rows.count { it.isReplay() }, saved?.replays ?: 0)
     val modified = maxOf(rows.count { it.modified() }, saved?.modified ?: 0)
     val blocked = maxOf(rows.count { it.str("State") == "已阻断" }, saved?.blocked ?: 0)
     val annotated = rows.any { it.annotated() } ||
@@ -45,6 +47,7 @@ internal data class Session(
 
     fun displayTitle(label: (String) -> String) =
         when {
+            temporary -> "临时工作区"
             source == HAR_SOURCE && hostCount > 1 -> "HAR · $hostCount 个主机"
             source == JSON_SOURCE && appId.isNotEmpty() -> label(appId)
             source == JSON_SOURCE && hostCount > 1 -> "AxiomCap · $hostCount 个主机"
@@ -124,6 +127,7 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
             })
             if (writing) IconLine(Glyph.ChevronRight, Muted, 18)
             else menu.Button("会话操作", Muted, 18) {
+                Item("打开重发器", Glyph.Repeat2) { action("重发") }
                 Item("会话分析", Glyph.ChartNoAxesColumn) { action("分析") }
                 Item("导出", Glyph.Share) { action("导出") }
                 Item("删除", Glyph.CircleMinus, destructive = true) { action("删除") }
@@ -178,7 +182,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
     val shown = remember(groups, index, filtered, annotated, q, savedMatches, sort) {
         groups.filter { s ->
             val type = when (index) {
-                1 -> !s.offline
+                1 -> !s.offline && !s.temporary
                 2 -> s.offline
                 else -> true
             }
@@ -235,7 +239,8 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                 items(group, key = { it.id }) { session ->
                     SessionRow(app, session) { op ->
                         id = session.id
-                        if (op == "分析") app.work {
+                        if (op == "重发") nav.openRepeaterSession(session.id)
+                        else if (op == "分析") app.work {
                             app.loadSession(session.id)
                             nav.navigate(WorkspaceTab.ANALYSIS)
                             app.analysisSource = session.id
@@ -286,6 +291,7 @@ internal fun HistoryRecords(nav: WorkspaceNavigator) {
     val s = app.sessions().find { it.id == app.viewedSession }
     var showApps by remember { mutableStateOf(false) }
     Page(s?.displayTitle(app::label) ?: "会话记录", { app.filterSession = "" }, action = {
+        if (s != null) TinyButton(Glyph.Repeat2, "打开重发器") { nav.openRepeaterSession(s.id) }
         if (s?.captureApps != null) TinyButton(Glyph.LayoutGrid, "查看应用范围") { showApps = true }
         TinyButton(Glyph.Share, "导出") { nav.push(WorkspacePage.EXPORT) }
     }, footer = {

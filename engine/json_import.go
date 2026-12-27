@@ -201,6 +201,7 @@ func (x *Exchange) prepareJSON() {
 		x.OriginalSource = x.Source
 	}
 	x.Source, x.ReadOnly, x.CanReplay = jsonSource, true, false
+	x.RepeaterID, x.RepeaterTemporary = "", false
 	x.Ticket, x.Deadline = "", 0
 	if x.Scan == "pending" {
 		x.Scan = "skipped"

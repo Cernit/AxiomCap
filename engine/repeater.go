@@ -9,12 +9,32 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"dev.axiomcap/engine/internal/query"
 )
 
 const (
 	repeaterDemo   = "demo.axiomcap.invalid"
-	repeaterSource = "重发器"
+	repeaterSource = query.RepeaterSource
 )
+
+func (x *Summary) isReplay() bool { return query.IsReplay(x.Parent, x.Source) }
+
+// A new message can join a live capture even before the first packet.
+// Otherwise require a loaded, local session. In particular neither a
+// caller-provided ID nor an imported read-only archive is a destination.
+func (e *Engine) canComposeLocked(session string) bool {
+	if e.cfg.Mode == "debug" && session == e.session {
+		return true
+	}
+	for _, row := range e.rows {
+		if row.Session == session && !row.ReadOnly && !row.RepeaterTemporary &&
+			row.Source != jsonSource && row.Source != harSource && row.Source != "离线明文" {
+			return true
+		}
+	}
+	return false
+}
 
 func (x *Exchange) repeaterEditable() bool {
 	return x.changedAt > 0 && !x.ReadOnly && x.replayable() && repeaterScope(nil, x.Request) == nil

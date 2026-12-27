@@ -28,7 +28,7 @@ internal fun relatedRequests(current: Json, rows: List<Json>): List<Json> {
     if (route.origin.isEmpty() && host.isEmpty()) return emptyList()
     return rows.filter { row ->
         row.str("ID") != id && row.str("Session") == session && !row.ticket() &&
-            row.str("Parent").isEmpty() && route.matches(row) &&
+            !row.isReplay() && route.matches(row) &&
             (route.origin.isNotEmpty() || host.equals(row.str("Host"), true) &&
                 current.optInt("Port") == row.optInt("Port") &&
                 current.str("Protocol").substringBefore('/') == row.str("Protocol").substringBefore('/'))

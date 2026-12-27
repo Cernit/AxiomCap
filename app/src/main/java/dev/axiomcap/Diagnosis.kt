@@ -97,7 +97,7 @@ internal fun HttpsResult(x: Json) {
         reason.isNotBlank() -> "未解析" to Muted
         !x.str("Protocol").startsWith("HTTPS/") || x.isNull("Request") -> return
         x.str("Source") in listOf(HAR_SOURCE, JSON_SOURCE, "离线明文") -> "已导入明文" to Body
-        x.str("Parent").isNotEmpty() -> return
+        x.isReplay() -> return
         x.optBoolean("ReadOnly") -> "旁路已还原" to Green
         else -> "解析成功" to Green
     }
@@ -106,7 +106,7 @@ internal fun HttpsResult(x: Json) {
 }
 
 internal fun Json.passthroughHost(policy: HttpsPolicy): String? {
-    if (policy.bypass || optBoolean("ReadOnly") || str("Parent").isNotEmpty() ||
+    if (policy.bypass || optBoolean("ReadOnly") || isReplay() ||
         str("Source") in listOf(HAR_SOURCE, JSON_SOURCE, "离线明文") ||
         !str("Protocol").startsWith("HTTPS/") && str("TLSReason") !in reasons) return null
     val host = str("Host").lowercase().removeSuffix(".")

@@ -127,23 +127,24 @@ internal fun ReplaySummary(app: CapApp, x: Json, onClick: () -> Unit, action: @C
 }
 
 @Composable
-internal fun ReplayHistory(app: CapApp, history: List<Json>, compare: (String, String) -> Unit) {
+internal fun ReplayHistory(
+    app: CapApp, history: List<Json>, compare: (String, String) -> Unit, workspace: String?,
+    all: Boolean, showAll: (Boolean) -> Unit,
+) {
     var query by remember { mutableStateOf("") }
-    var all by remember { mutableStateOf(true) }
     var first by remember { mutableStateOf("") }
-    val session = app.viewedSession
-    val rows = remember(history, query, session, all) {
-        val source = if (all) history else history.filter { it.str("Session") == session }
-        app.selectRows(source, RecordFilter(query), preserveOrder = true)
+    val rows = remember(history, query) {
+        app.selectRows(history, RecordFilter(query), preserveOrder = true)
     }
     val a = history.find { it.str("ID") == first }
     val refs = remember(rows) { rows.map { PreviewRef(it.str("ID")) } }
     Gap(10)
     Search(query, "搜索重放路径、主机或状态码", Modifier.fillMaxWidth().gutter()) { query = it }
-    if (session.isNotEmpty()) {
+    if (app.viewedSession.isNotEmpty() || workspace != null) {
         Gap(10)
         Box(Modifier.gutter()) {
-            Segments(listOf("当前会话", "所有内存记录"), if (all) 1 else 0, 40) { all = it == 1 }
+            Segments(listOf(if (workspace == "") "临时工作区" else "当前会话", "所有内存记录"),
+                if (all) 1 else 0, 40) { showAll(it == 1); first = "" }
         }
     }
     if (a != null) HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {

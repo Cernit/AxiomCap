@@ -62,8 +62,17 @@ private fun ReplayWorkspace(nav: WorkspaceNavigator, close: () -> Unit, compare:
     var removing by remember { mutableStateOf<ReplayDraft?>(null) }
     var renaming by remember { mutableStateOf<ReplayDraft?>(null) }
     var query by remember { mutableStateOf("") }
-    var tab by remember { mutableIntStateOf(0) }
-    val history = remember(app.rows) { app.rows.filter { it.str("Parent").isNotEmpty() || it.str("Source") == "重发器" } }
+    val history = remember(app.rows) { app.rows.filter { it.isReplay() } }
+    val workspace = app.repeater.workspace.takeIf { app.tab == WorkspaceTab.REPEATER }
+    var all by remember(workspace) { mutableStateOf(workspace == null) }
+    val scoped = remember(history, app.viewedSession, workspace, all) {
+        when {
+            all -> history
+            workspace != null -> history.filter { it.repeaterWorkspace() == workspace }
+            else -> history.filter { it.str("Session") == app.viewedSession }
+        }
+    }
+    var tab by remember { mutableIntStateOf(if (workspace != null && drafts.isEmpty() && scoped.isNotEmpty()) 1 else 0) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(app.selected) {
@@ -80,9 +89,9 @@ private fun ReplayWorkspace(nav: WorkspaceNavigator, close: () -> Unit, compare:
             .any { it.contains(query.trim(), true) }
     }
     Page("重放草稿", close) {
-        Tabs(listOf("副本  ${drafts.size}", "发送历史  ${history.size}"), tab) { tab = it }
+        Tabs(listOf("副本  ${drafts.size}", "发送历史  ${scoped.size}"), tab) { tab = it }
         if (tab == 1) {
-            ReplayHistory(app, history, compare)
+            ReplayHistory(app, scoped, compare, workspace, all) { all = it }
             return@Page
         }
         if (drafts.isEmpty()) {
