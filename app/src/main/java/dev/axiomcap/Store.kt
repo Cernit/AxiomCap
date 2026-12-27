@@ -846,6 +846,9 @@ class CapApp : Application() {
         filterSession = id
         recordLists.reset(id, historyOnly = true)
         if (session.isEmpty()) analysisSource = id
+        // The history screen clears its filter on Back. Keep the selected
+        // session for the bottom Repeater tab even after that happens.
+        repeater.openHistory(id)
     }
 
     internal fun imported(id: String, marks: List<CaptureMoment> = emptyList()) {

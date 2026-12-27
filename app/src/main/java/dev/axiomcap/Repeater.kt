@@ -22,6 +22,13 @@ internal fun RepeaterPage(nav: WorkspaceNavigator) {
     val state = app.repeater
     val active = state.active
     val destination = app.repeaterDestination()
+    val file = app.saved.find { it.session == state.workspace }
+    LaunchedEffect(file, state.workspace, app.rows) { state.refreshArchive() }
+    var archivedDetail by remember(active) { mutableStateOf<Json?>(null) }
+    archivedDetail?.let { row ->
+        RecordingDetail(app, row.str("Session"), row) { archivedDetail = null }
+        return
+    }
     val focus = LocalFocusManager.current
     var dialog by remember(active) { mutableStateOf<RepeaterDialog?>(null) }
     fun dismiss() { dialog = null }
@@ -73,14 +80,15 @@ internal fun RepeaterPage(nav: WorkspaceNavigator) {
                                 Spacer(Modifier.weight(1f))
                                 TinyButton(destination.icon, "切换重发工作区", box = 40, onClick = ::switch)
                             }
-                            TabMenu(nav, active, { dialog = it }) { close(active) }
+                            TabMenu(nav, active, { archivedDetail = it }, { dialog = it }) { close(active) }
                         }
                     }
                     key(active.number) {
-                        RepeaterEditor(app, active, destination, split, inline, typing, compare, { dialog = RepeaterDialog.HISTORY }) {
+                        RepeaterEditor(app, active, destination, split, inline, typing, compare, { archivedDetail = it },
+                            { dialog = RepeaterDialog.HISTORY }) {
                             if (short) TinyButton(Glyph.ArrowLeft, "返回重发列表", box = 42, onClick = ::overview)
                             TabStrip(state, active, Modifier.weight(1f)) { close(active) }
-                            if (short) TabMenu(nav, active, { dialog = it }) { close(active) }
+                            if (short) TabMenu(nav, active, { archivedDetail = it }, { dialog = it }) { close(active) }
                         }
                     }
                 }
@@ -132,7 +140,10 @@ internal fun RepeaterPage(nav: WorkspaceNavigator) {
 }
 
 @Composable
-private fun TabMenu(nav: WorkspaceNavigator, tab: RepeaterTab, open: (RepeaterDialog) -> Unit, close: () -> Unit) {
+private fun TabMenu(
+    nav: WorkspaceNavigator, tab: RepeaterTab, showArchive: (Json) -> Unit,
+    open: (RepeaterDialog) -> Unit, close: () -> Unit,
+) {
     val menu = remember(tab) { OverflowMenu() }
     val app = nav.app
     menu.Button("标签操作") {
@@ -140,8 +151,17 @@ private fun TabMenu(nav: WorkspaceNavigator, tab: RepeaterTab, open: (RepeaterDi
         Item("复制标签", Glyph.Copy) { app.repeater.duplicate(tab) }
         Item("重命名标签", Glyph.Pencil) { open(RepeaterDialog.RENAME) }
         tab.source?.let { ref ->
-            Item(if (tab.timelineOnly) "查看最近发送" else "查看原记录", Glyph.FileCode2) {
-                app.previewInOrder(PreviewRef(ref.id, initialTab = 1), emptyList())
+            val records = app.repeater.records
+            val source = records.find(ref::matches)
+            val parent = if (tab.timelineOnly) source?.str("Parent")?.takeIf { it.isNotEmpty() } else null
+            val original = parent?.let { id -> records.find(RepeaterSource(ref.session, id)::matches) }
+            val record = original ?: source
+            if (record != null) {
+                val label = if (tab.timelineOnly && original == null) "查看最近发送" else "查看原记录"
+                Item(label, Glyph.FileCode2) {
+                    if (record.archiveOnly) showArchive(record)
+                    else app.previewInOrder(PreviewRef(record.str("ID"), initialTab = 1), emptyList())
+                }
             }
         }
         Item("全部发送历史", Glyph.History) { nav.push(WorkspacePage.REPLAY_HISTORY) }
@@ -185,8 +205,9 @@ private fun TabStrip(state: RepeaterState, active: RepeaterTab, modifier: Modifi
 
 @Composable
 private fun TabHistory(app: CapApp, tab: RepeaterTab, close: () -> Unit, history: () -> Unit) {
-    val byId = remember(app.rows, tab.source) {
-        app.rows.filter { it.str("Session") == tab.source?.session }.associateBy { it.str("ID") }
+    val records = app.repeater.records
+    val byId = remember(records, tab.source) {
+        records.filter { it.str("Session") == tab.source?.session }.associateBy { it.str("ID") }
     }
     Sheet(if (tab.editable || tab.timelineOnly) "本标签发送历史" else "同源记录", close, scrollable = false, footer = {
         Footer("全部发送历史", click = history)
@@ -202,7 +223,8 @@ private fun TabHistory(app: CapApp, tab: RepeaterTab, close: () -> Unit, history
                 val row = byId[tab.runs[index]]
                 if (row == null) Note("第 ${index + 1} 次发送的记录已移出内存。")
                 else ReplaySummary(app, row, { tab.show(index); close() }) {
-                    Tag(if (!tab.editable && !tab.timelineOnly && index == 0) "原始" else "${index + 1}",
+                    val label = if (!tab.editable && !tab.timelineOnly && index == 0) "原始" else "${index + 1}"
+                    Tag(if (row.archiveOnly) "存档 · $label" else label,
                         if (tab.position == index) Tone.ORANGE else Tone.NEUTRAL, true)
                 }
             }

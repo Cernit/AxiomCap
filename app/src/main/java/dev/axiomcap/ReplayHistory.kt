@@ -34,8 +34,15 @@ internal fun ReplayHistoryPage(nav: WorkspaceNavigator) {
     val app = nav.app
     val workspace = app.repeater.workspace.takeIf { app.tab == WorkspaceTab.REPEATER }
     var all by remember(workspace) { mutableStateOf(workspace == null) }
-    val history = remember(app.rows, app.viewedSession, workspace, all) {
-        app.rows.filter { row ->
+    var archivedDetail by remember(workspace) { mutableStateOf<Json?>(null) }
+    archivedDetail?.let { row ->
+        RecordingDetail(app, row.str("Session"), row) { archivedDetail = null }
+        return
+    }
+    val includeArchive = !all && (workspace ?: app.viewedSession) == app.repeater.workspace
+    val records = if (includeArchive) app.repeater.records else app.rows
+    val history = remember(records, app.viewedSession, workspace, all) {
+        records.filter { row ->
             row.isReplay() && when {
                 all -> true
                 workspace != null -> row.repeaterWorkspace() == workspace
@@ -45,7 +52,7 @@ internal fun ReplayHistoryPage(nav: WorkspaceNavigator) {
     }
     WithRecordComparison(app) { compare ->
         Page("发送历史", nav::back) {
-            ReplayHistory(app, history, compare, workspace, all) { all = it }
+            ReplayHistory(app, history, compare, workspace, all, { archivedDetail = it }) { all = it }
         }
     }
 }
@@ -75,15 +82,25 @@ internal fun ReplaySummary(app: CapApp, x: Json, onClick: () -> Unit, action: @C
 @Composable
 private fun ReplayHistory(
     app: CapApp, history: List<Json>, compare: (String, String) -> Unit, workspace: String?,
-    all: Boolean, showAll: (Boolean) -> Unit,
+    all: Boolean, showArchive: (Json) -> Unit, showAll: (Boolean) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var first by remember { mutableStateOf("") }
     val rows = remember(history, query) {
-        app.selectRows(history, RecordFilter(query), preserveOrder = true)
+        if (query.isBlank()) history else {
+            // Native snapshot selection only accepts live IDs. Preserve the
+            // same ordering when older, read-only archive hits are included.
+            val live = app.selectRows(history.filterNot { it.archiveOnly }, RecordFilter(query), preserveOrder = true).toSet()
+            val term = query.trim()
+            history.filter { row ->
+                if (!row.archiveOnly) row in live
+                else row.str("Path").contains(term, true) || row.str("Origin").contains(term, true) ||
+                    row.str("Method").contains(term, true) || row.clientCode().toString().contains(term)
+            }
+        }
     }
-    val a = history.find { it.str("ID") == first }
-    val refs = remember(rows) { rows.map { PreviewRef(it.str("ID")) } }
+    val a = history.find { !it.archiveOnly && it.str("ID") == first }
+    val refs = remember(rows) { rows.filterNot { it.archiveOnly }.map { PreviewRef(it.str("ID")) } }
     Gap(10)
     Search(query, "搜索重放路径、主机或状态码", Modifier.fillMaxWidth().gutter()) { query = it }
     if (app.viewedSession.isNotEmpty() || workspace != null) {
@@ -99,10 +116,13 @@ private fun ReplayHistory(
     }
     LazyColumn(Modifier.fillMaxSize()) {
         if (rows.isEmpty()) item { Empty(Glyph.History, "暂无重放记录", "已发送的重放请求可在这里查看和对比。") }
-        itemsIndexed(rows, key = { _, x -> x.str("ID") }) { index, x ->
+        items(rows, key = { it.str("ID") }) { x ->
             val id = x.str("ID")
-            ReplaySummary(app, x, onClick = { app.previewInOrder(refs[index], refs) }) {
-                if (x.str("State") != "发送中" && first != id) {
+            ReplaySummary(app, x, onClick = {
+                if (x.archiveOnly) showArchive(x) else app.previewInOrder(PreviewRef(id), refs)
+            }) {
+                if (x.archiveOnly) Tag("存档")
+                else if (x.str("State") != "发送中" && first != id) {
                     Link(if (a == null) "选作 A" else "与 A 对比", Active) {
                         if (a == null) first = id
                         else compare(first, id)

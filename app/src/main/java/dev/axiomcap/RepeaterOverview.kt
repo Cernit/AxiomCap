@@ -48,6 +48,14 @@ internal fun RepeaterOverview(
                     SelectRequest()
                 }
             }
+            if (state.archive.loading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Note("正在读取此会话的重发记录…")
+            }
+            if (state.archive.issue.isNotEmpty()) {
+                Note(state.archive.issue, true)
+                Box(Modifier.gutter()) { Link("重试", Active) { state.refreshArchive(retry = true) } }
+            }
             if (entries.isNotEmpty() || archived > 0) Section("重发请求") {
                 if (archived > 0) Link("全部重发", Active, Glyph.Database) {
                     nav.recording = destination.id
@@ -55,7 +63,8 @@ internal fun RepeaterOverview(
                 }
             }
         }
-        if (entries.isEmpty()) item {
+        if (state.archive.loading) return@LazyColumn
+        if (entries.isEmpty() && state.archive.issue.isEmpty()) item {
             Empty(Glyph.Repeat2, "暂无重发请求", "从记录详情选择「发送到重发器」，或在这里新建请求。")
         }
         items(entries, key = { it.key }) { entry ->
@@ -162,6 +171,7 @@ private fun requestOpener(app: CapApp, close: () -> Unit = {}): (RepeaterEntry) 
                     when {
                         entry.tab != null -> state.select(entry.tab)
                         entry.timeline != null -> if (state.resume(entry.timeline)) close()
+                        entry.row?.archiveOnly == true -> if (state.openArchived(entry.row)) close()
                         else -> {
                             val row = requireNotNull(entry.row)
                             val source = RepeaterSource(row.str("Session"), row.str("ID"))

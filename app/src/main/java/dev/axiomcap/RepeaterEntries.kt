@@ -25,7 +25,8 @@ internal class RepeaterSources(private val app: CapApp) {
     // Persist only the two IDs needed to reopen an original or its sent versions.
     // A repeated selection of the same unsent record leaves one entry on close.
     fun add(workspace: String, link: RepeaterLink) {
-        val next = (listOf(link) + links(workspace).filterNot { it.id == link.id }).take(500)
+        val selected = listOf(link) + links(workspace).filterNot { it.id == link.id }
+        val next = if (workspace.isEmpty()) selected.take(500) else selected
         opened[workspace] = next
         if (workspace.isNotEmpty() && app.storedStatus(workspace) != null) {
             val records = JSONArray(next.map { json("id" to it.id, "group" to it.group) })
@@ -64,6 +65,7 @@ internal fun repeaterEntries(
             val source = tab.source
             val timeline = source?.let { timelines.remove(it.session to tab.group) }
             if (source != null) visible.add(RepeaterLink(source.id, tab.group))
+            if (timeline != null) visible.add(RepeaterLink(timeline.source, timeline.group))
             add(RepeaterEntry(timeline?.latest ?: source?.let { byId[it.id] }, tab, timeline))
         }
         for (link in links) {

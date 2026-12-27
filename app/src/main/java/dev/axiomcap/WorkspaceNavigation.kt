@@ -64,7 +64,7 @@ internal class WorkspaceNavigator(
 
     fun openRepeaterSession(id: String) = app.work {
         app.loadSession(id)
-        app.repeater.choose(id)
+        app.repeater.openHistory(id)
         app.selected = ""
         showTab(WorkspaceTab.REPEATER)
     }

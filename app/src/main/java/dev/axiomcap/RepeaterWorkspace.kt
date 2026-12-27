@@ -35,8 +35,7 @@ private fun CapApp.destination(id: String, sessionInfo: Session?): RepeaterDesti
     if (id.isEmpty()) return temporary
     val live = debug && session == id
     val stored = storedStatus(id)
-    val readOnly = !live && sessionInfo != null && (sessionInfo.offline ||
-        sessionInfo.rows.isNotEmpty() && sessionInfo.rows.all { it.optBoolean("ReadOnly") })
+    val readOnly = !live && sessionInfo?.readOnly == true
     val title = when {
         live -> if (captureSetup.apps.extended) captureSetup.apps.summary else label(captureSetup.target)
         sessionInfo != null -> sessionInfo.displayTitle(::label)

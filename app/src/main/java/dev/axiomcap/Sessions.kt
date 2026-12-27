@@ -32,6 +32,7 @@ internal data class Session(
         saved?.source?.ifEmpty { null } ?: first?.str("Source")?.ifEmpty { null } ?: "本机记录"
     val temporary = first?.optBoolean("RepeaterTemporary") == true
     val offline = source == "离线明文" || source == HAR_SOURCE || source == JSON_SOURCE
+    val readOnly = offline || rows.isNotEmpty() && rows.all { it.optBoolean("ReadOnly") }
     val offlineTitle = first?.title() ?: saved?.offlineTitle?.ifEmpty { null } ?: source
     val apps = (rows.mapNotNull { it.str("App").ifBlank { null } } + appId + captureApps?.packages.orEmpty()).toSet()
     private val hosts = rows.mapNotNull { it.str("Host").ifBlank { null } }.toSet()
@@ -309,7 +310,7 @@ internal fun HistoryRecords(nav: WorkspaceNavigator) {
     }) {
         if (s != null && !WindowInsets.isImeVisible) HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 9.dp), 7) {
             Label("${stamp(s.at, "MM-dd HH:mm")} · ${s.count} 条 · ${s.source.sourceLabel()}", Modifier.weight(1f), 13, Muted, lines = 2)
-            if (s.offline || s.rows.isNotEmpty() && s.rows.all { it.optBoolean("ReadOnly") }) Tag("只读")
+            if (s.readOnly) Tag("只读")
             Tag(app.sessionStatus(s.id), if (s.saved?.status?.warning == "") Tone.GREEN else Tone.NEUTRAL)
         }
         RecordList(nav)

@@ -144,7 +144,7 @@ internal fun RecordingRows(app: CapApp, session: String, initialFilter: String =
 }
 
 @Composable
-private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () -> Unit) {
+internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: () -> Unit) {
     val args = arrayOf("ID" to index.str("ID"), "Rev" to index.getLong("Offset"))
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var sent by rememberSaveable { mutableStateOf(false) }
@@ -197,7 +197,7 @@ private fun RecordingDetail(app: CapApp, session: String, index: Json, back: () 
                         if (x.has("Messages")) StreamMessages(x, 0, decode) { i, m ->
                             reader = Triple("消息 #$i", m, if (m.body().text() == null) 2 else 0)
                         }
-                        Note("此处只读，包含已保存的检查结果和标注。")
+                        Note("只读 · 这里是会话存档，展示已保存的请求、响应、检查结果和标注。")
                     } else if (message == null || display == null) {
                         Note("没有捕获到该侧内容。")
                     } else {

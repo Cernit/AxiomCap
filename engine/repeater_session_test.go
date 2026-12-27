@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -235,9 +236,104 @@ func TestRepeaterArchiveCanFindOlderRunOutsideWorkingSet(t *testing.T) {
 	if page["Matches"] != 1 || len(hits) != 1 || hits[0].ID != first.ID || !hits[0].Replay {
 		t.Fatal("the archived manual request was not found", page["Matches"])
 	}
+	restored := diskCall(t, restarted, command{Op: "recordPage", Session: id, Path: o.Dir, Action: "repeater"})
+	summaries := restored["Rows"].([]repeaterArchiveRow)
+	if len(summaries) != 1 || summaries[0].ID != first.ID || summaries[0].RepeaterID != first.RepeaterID ||
+		summaries[0].Path != "/items" || summaries[0].Offset != hits[0].Offset || summaries[0].Session != id ||
+		restored["Next"] != 0 || restored["Partial"] != false {
+		t.Fatalf("invalid archive projection: %#v", restored)
+	}
 	x := diskCall(t, restarted, command{Op: "recordDetail", ID: first.ID, Session: id, Path: o.Dir, Rev: hits[0].Offset})["Row"].(Exchange)
 	if x.RepeaterID != first.RepeaterID || x.Response == nil || x.Response.Code != 200 || len(restarted.rows) != 0 {
 		t.Fatal("archive read should leave the working set untouched", x)
+	}
+}
+
+func TestRepeaterArchiveOutsideByteLimit(t *testing.T) {
+	o := diskTestOptions(t)
+	session := uid()
+	group := uid()
+	old := Exchange{
+		Summary: Summary{ID: uid(), Session: session, RepeaterID: group, Source: repeaterSource,
+			State: "已完成", Method: "GET", At: 1, Path: "/old", Code: 200},
+		Request: &Message{Method: "GET", URL: "https://example.test/old"},
+	}
+	rows := []Exchange{old}
+	large := &Message{Body: make([]byte, bodyLimit), Size: bodyLimit}
+	for n := range byteLimit/(4*bodyLimit) + 1 {
+		rows = append(rows, Exchange{
+			Summary: Summary{ID: uid(), Session: session, State: "已完成", At: int64(n + 2)},
+			Request: large, Sent: large, Response: large, Delivered: large,
+		})
+	}
+	if err := newEngine().importRows(o.Dir, rows, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newEngine()
+	diskCall(t, restarted, command{Op: "recordOpen", Session: session, Path: o.Dir})
+	working := len(restarted.rows)
+	if _, found := restarted.lookup(old.ID); found || working == 0 || working >= rowLimit {
+		t.Fatal("fixture should hit the byte limit before the row limit", working)
+	}
+	page := diskCall(t, restarted, command{Op: "recordPage", Session: session, Path: o.Dir, Action: "repeater"})
+	hits := page["Rows"].([]repeaterArchiveRow)
+	if len(hits) != 1 || hits[0].ID != old.ID || hits[0].RepeaterID != group || len(restarted.rows) != working {
+		t.Fatal("the archive should recover older sends without replacing live rows", hits)
+	}
+}
+
+func TestRepeaterArchivePagesAndSelectedOriginals(t *testing.T) {
+	o := diskTestOptions(t)
+	session, group := uid(), uid()
+	original := uid()
+	makeRow := func(id, parent, tab string, at int64) Exchange {
+		return Exchange{
+			Summary: Summary{ID: id, Session: session, Parent: parent, RepeaterID: tab,
+				Source: "本地 VPN", State: "已完成", Method: "GET", At: at, Code: 200, Path: "/route?secret=query"},
+			Request: &Message{Method: "GET", URL: "https://example.test/route?secret=query",
+				Headers: http.Header{"X-Private": {"secret-input"}}, Body: []byte("secret-body")},
+			Response: &Message{Code: 200, Body: []byte("secret-response")},
+		}
+	}
+	rows := []Exchange{makeRow(original, "", "", 1), makeRow(uid(), "", "", 2)}
+	for n := range recordingPageSize + 1 {
+		rows = append(rows, makeRow(uid(), original, group, int64(n+3)))
+	}
+	// An independent one-shot belongs in the session's history, never
+	// assigned to any tab of the same parent.
+	rows = append(rows, makeRow(uid(), original, "", 100))
+	if err := newEngine().importRows(o.Dir, rows, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newEngine()
+	cmd := command{Op: "recordPage", Path: o.Dir, Session: session, Action: "repeater"}
+	first := diskCall(t, restarted, cmd)
+	page := first["Rows"].([]repeaterArchiveRow)
+	if first["Next"] != recordingPageSize || len(page) != recordingPageSize ||
+		page[0].RepeaterID != "" || page[0].Parent != original || page[1].RepeaterID != group || page[1].Origin != "https://example.test" {
+		t.Fatal("missing or incorrect group metadata", first["Next"], len(page))
+	}
+	data, err := json.Marshal(page)
+	if err != nil || strings.Contains(string(data), "secret") || strings.Contains(string(data), "Request") ||
+		strings.Contains(string(data), "Response") || strings.Contains(string(data), "RowVersion") {
+		t.Fatal("archive list must return summaries only", err)
+	}
+	cmd.Rev = int64(first["Next"].(int))
+	second := diskCall(t, restarted, cmd)
+	tail := second["Rows"].([]repeaterArchiveRow)
+	if second["Next"] != 0 || len(tail) != 2 || tail[1].ID != rows[2].ID || tail[1].Path != "/route" {
+		t.Fatal("older sends missing", second)
+	}
+	cmd.Rev = 0
+	cmd.Read, _ = json.Marshal(map[string][]string{"IDs": {original, uid()}})
+	selected := diskCall(t, restarted, cmd)
+	hits := selected["Rows"].([]repeaterArchiveRow)
+	if len(hits) != 1 || hits[0].ID != original || hits[0].Parent != "" || selected["Partial"] != true || len(restarted.rows) != 0 {
+		t.Fatal("selected originals must not load unrelated or editable rows", selected)
+	}
+	cmd.Read, _ = json.Marshal(map[string][]string{"IDs": make([]string, recordingPageSize+1)})
+	if _, err := restarted.recordCommand(cmd); err == nil {
+		t.Fatal("unbounded original lookup accepted")
 	}
 }
 

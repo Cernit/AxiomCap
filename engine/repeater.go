@@ -37,8 +37,34 @@ func (e *Engine) canComposeLocked(session string) bool {
 }
 
 func (x *Exchange) repeaterEditable() bool {
-	return x.changedAt > 0 && !x.ReadOnly && x.replayable() && repeaterScope(nil, x.Request) == nil
+	return x.repeaterUnavailable() == ""
 }
+
+// Use the same decision for the picker and for the explanation on a local
+// detail page. Never include a URL, header value or body in the explanation.
+func (x *Exchange) repeaterUnavailable() string {
+	if x.changedAt <= 0 {
+		return "closed_history"
+	}
+	if x.Source == harSource || x.Source == jsonSource {
+		return "imported_session"
+	}
+	if x.ReadOnly {
+		return "read_only_source"
+	}
+	if reason := x.replayUnavailable(); reason != "" {
+		return reason
+	}
+	if err := repeaterScope(nil, x.Request); err != nil {
+		if err == errRepeaterNonLocal {
+			return "non_loopback"
+		}
+		return err.Error()
+	}
+	return ""
+}
+
+var errRepeaterNonLocal = errors.New("重发器仅向本机开发接口发送请求，请使用 127.0.0.1 或 [::1]")
 
 // The workspace can inspect any eligible record. Editing and sending are
 // limited to the built-in example and local development endpoints. Use
@@ -56,7 +82,7 @@ func repeaterOrigin(m *Message) (string, error) {
 		return "https://" + repeaterDemo, nil
 	}
 	if u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
-		return "", errors.New("重发器仅向本机开发接口发送请求，请使用 127.0.0.1 或 [::1]")
+		return "", errRepeaterNonLocal
 	}
 	if strings.HasSuffix(u.Host, ":") {
 		return "", errors.New("请填写端口号")

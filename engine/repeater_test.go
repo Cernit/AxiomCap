@@ -173,10 +173,16 @@ func TestRepeaterPickerMatchesDetailAndEditor(t *testing.T) {
 		if len(rows) != 1 || rows[0].ID != x.ID || rows[0].RepeaterEditable != tc.want {
 			t.Fatal("unexpected picker eligibility", rows)
 		}
-		var detail struct{ RepeaterEditable bool }
+		var detail struct {
+			RepeaterEditable    bool
+			RepeaterUnavailable string
+		}
 		data, err := json.Marshal(x.localDetail("view"))
 		if err != nil || json.Unmarshal(data, &detail) != nil || detail.RepeaterEditable != tc.want {
 			t.Fatal("detail does not agree with picker", detail, err)
+		}
+		if (detail.RepeaterUnavailable == "") != tc.want || strings.Contains(detail.RepeaterUnavailable, "example") || strings.Contains(detail.RepeaterUnavailable, tc.url) {
+			t.Fatal("eligibility explanation missing or exposed request data", detail)
 		}
 		read, _ := json.Marshal(editorFields{Method: "GET", URL: tc.url})
 		cmd := command{Action: "repeater", ID: x.ID, Session: x.Session, Rev: x.changedAt, Read: read, Edit: x.Request}
@@ -185,6 +191,36 @@ func TestRepeaterPickerMatchesDetailAndEditor(t *testing.T) {
 		}
 		if _, err := e.previewReplay(cmd); (err == nil) != tc.want {
 			t.Fatal("preview", err)
+		}
+	}
+}
+
+func TestRepeaterHistoryReadOnlyReasons(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		change func(*Exchange)
+	}{
+		{"closed_history", func(x *Exchange) { x.changedAt = 0 }},
+		{"closed_history", func(x *Exchange) { x.changedAt = -1 }},
+		{"imported_session", func(x *Exchange) { x.Source, x.ReadOnly = harSource, true }},
+		{"imported_session", func(x *Exchange) { x.Source, x.ReadOnly = jsonSource, true }},
+		{"read_only_source", func(x *Exchange) { x.ReadOnly = true }},
+		{"unsupported_scope", func(x *Exchange) { x.CanReplay = false }},
+		{"no_request", func(x *Exchange) { x.Request = nil }},
+		{"in_progress", func(x *Exchange) { x.State = "发送中" }},
+		{"incomplete_request", func(x *Exchange) { x.Request.Partial = true }},
+		{"incomplete_request", func(x *Exchange) { x.Request.Size = 1 }},
+		{"incomplete_request", func(x *Exchange) { x.Request.Body = make([]byte, bodyLimit+1) }},
+		{"protocol_upgrade", func(x *Exchange) { x.Code = 101 }},
+		{"non_loopback", func(x *Exchange) { x.Request.URL = "https://shop.example.test/items" }},
+		{"non_loopback", func(x *Exchange) { x.Request.URL = "http://localhost/items" }},
+		{"", func(x *Exchange) { x.Request.URL = "http://[::1]/items" }},
+	} {
+		x := Exchange{Summary: Summary{State: "已完成", CanReplay: true}, changedAt: 1,
+			Request: &Message{Method: "GET", URL: "http://127.0.0.1/items"}}
+		tc.change(&x)
+		if got := x.repeaterUnavailable(); got != tc.reason || x.repeaterEditable() != (got == "") {
+			t.Errorf("got %q, want %q", got, tc.reason)
 		}
 	}
 }
