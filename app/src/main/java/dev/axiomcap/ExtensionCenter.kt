@@ -54,7 +54,7 @@ internal class ExtensionState(val app: CapApp) {
     }
 
     fun quickRewrite() {
-        if (app.rows.any { it.str("Method").isNotBlank() }) packetSource = PacketSource.CHOOSE
+        if (app.inspectionRows.any { it.str("Method").isNotBlank() }) packetSource = PacketSource.CHOOSE
         else create("quick")
     }
 
@@ -204,7 +204,7 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
         null -> Unit
     }
     val source = record ?: sample.takeIf { it.isNotEmpty() }?.let { id ->
-        app.rows.firstOrNull { it.str("ID") == id }
+        app.inspectionRows.firstOrNull { it.str("ID") == id }
     }
     val script = when (selected) {
         "quick" -> packetDraft(source, response)
@@ -266,7 +266,7 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
         page == ExtensionPage.TRIAL && record != null -> Page("用脚本试跑", ::reset) {
             Scroll {
                 InfoRow("试跑记录 " + app.number(record), record.title(), mono = true)
-                if (app.rows.none { it.str("ID") == record.str("ID") })
+                if (app.inspectionRows.none { it.str("ID") == record.str("ID") })
                     Note("记录已移出内存，请在编辑器中重新选择试跑数据。", true)
                 else Note("使用原始报文的副本试跑，不会发送请求。")
                 CreateActions(::create)

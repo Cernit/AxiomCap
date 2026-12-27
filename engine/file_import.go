@@ -88,23 +88,6 @@ func (file importFile) parseArchive(r *importReport) (archiveData, error) {
 	}
 }
 
-// Only Android's bundled assets take this path. Save a closed archive without
-// opening it, so installing examples cannot evict rows or change the selection.
-func (e *Engine) recordSample(cmd command) (any, error) {
-	if cmd.ID == "" || cmd.Path == "" || cmd.FD != 0 {
-		return nil, errReadInvalid
-	}
-	file, err := readImportFile(cmd.Action, cmd.Data, 0)
-	if err != nil {
-		return nil, err
-	}
-	a, err := file.parseArchive(&importReport{})
-	if err != nil {
-		return nil, err
-	}
-	return nil, e.publishImport(cmd.Path, a.Rows, a.Moments, cmd.ID, nil)
-}
-
 // A nil confirmation only computes the impact. Local and remote commits
 // reparse the input and verify the exact set of evictions before publishing.
 func (e *Engine) importSession(root string, file importFile, expected *importConfirmation, peer *remotePeer) (importReport, error) {

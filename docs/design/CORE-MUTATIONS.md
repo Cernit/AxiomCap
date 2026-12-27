@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | `records_annotate` | `Read` 提交本机生成的操作 ID、会话、`workingSet` 和选区。`revision` 使用本机 `RowVersion` 的十进制字符串。返回 `count`、`changed` | 逐行校验同一会话、版本及重复项，再整批写入。存档写入无法确认时保留工作集结果，回执为 `outcome_unknown` |
 | `sessionImportPreview` → `sessionImport` | `Action` 取 `json`、`har`、`http` 或 `https`。每次交付新读取句柄。预览返回 `Count`、`Bytes`、`Evictions`，成功返回 `sessionId`。单报文还有 `recordId` | 重新读取全部字节，复查原始协议、文件摘要和将移出工作集的记录及版本。单条 HTTP 上限 1 MiB，HAR 16 MiB，JSON 32 MiB |
-| `recordSample` | Android 从安装包读取示例，传入资源名 `ID`、格式 `Action` 和内容 `Data` | 首次启动或明确恢复时检查本地示例标识。按 HAR 或 JSON 规则解析，写入已关闭存档，保持工作集不变 |
+| `practiceOpen` → `practiceClose` | Android 在「分析 → 练习」从安装包载入三份离线记录。练习期间的本地读取和标注携带本次练习的 `Practice` 标识 | 在独立内存中解析，不发布到历史或真实工作集。退出时按标识释放本次数据，过期操作不能访问新练习 |
 | `sessionExportPreview` → `sessionExport` | `Read` 传会话、格式、有序 `recordIds` 或 `wholeSource: true` 和导出选项。预览返回 `source`、`Count`、`bytes`、`Marks`。成功后 `state` 为 `succeeded` | 优先使用能覆盖选区的已关闭存档，写入中或选区缺行时核对工作集。只用一个来源，保持原顺序。复核来源版本和文件全部字节后才打开目标 |
 | `schemaChangePreview` → `schemaChange` | `Action` 取 `import`、`select`、`remove`，带 `ExpectedRevision` 和 `Files` 或分组 `ID`。预览含 `BaseRevision`、`Groups`，成功返回 `revision` | 再读输入，核对文件、分组和库版本，提交前复核授权。预览不改变已启用的库 |
 | `sessionDeletePreview` → `sessionDelete` | `Session` 指定会话。预览返回 `workingSetCount`、`historyCount` 与 `damaged`。成功后手机清除对应视图和草稿 | 核对活动、写入、等待和重放状态，比较同一组记录版本、时间标记、目录和文件元数据。正文文件原地替换也会使旧确认失效 |
@@ -92,7 +92,7 @@
 
 ## 复验
 
-1. 按[配对步骤](CORE-REMOTE.md)连接，打开「历史 → 已导入 → 商城库存与重试（示例）」。网页与 MCP 读取同一行。网页写入备注，MCP 用旧 `revision` 更新，预期发生版本冲突。重读详情后可以看到新备注。
+1. 按[配对步骤](CORE-REMOTE.md)连接，从「历史 → 导入」选择 [shop.har](../../tools/shop.har) 并确认导入。网页与 MCP 读取同一行。网页写入备注，MCP 用旧 `revision` 更新，预期发生版本冲突。重读详情后可以看到新备注。
 2. 网页选一条记录导出 HAR，从 MCP 读取同一文件并核对仅含该条。换另一台电脑访问此 `fileId` 应失败。导入已暂存的商城文件，检查新会话是否直接可见。
 3. 使用独立测试目录导入一组类型。在另一端停用后，旧版本的移除操作不能生效。修改测试会话的一条备注，使用旧版本提交删除应被拒绝。
 4. 用下方测试内的模拟等待项并发提交放行与终止，只能有一个成功。重放仅使用测试内的本机 HTTP 回环服务。分别验证断线后查询、相同 ID 重发、上游已接收后断开连接三种情形。核对服务实际收到的请求数和子记录 ID。

@@ -65,20 +65,33 @@ internal fun presetData(presets: List<FilterPreset>): JSONArray {
     }
 }
 
-internal class AnalysisSettings(private val app: CapApp) {
+internal class AnalysisSettings(private val app: CapApp, val temporary: Boolean = false) {
     private val workspace get() = app.workspace
-    val revision get() = workspace.revision("analysis")
-    private val config get() = workspace.config("analysis")
+    private var local by mutableStateOf(if (temporary) json("scope" to JSONArray(), "presets" to JSONArray()) else null)
+    private var generation by mutableLongStateOf(0L)
+    val revision get() = if (temporary) generation.toString() else workspace.revision("analysis")
+    private val config get() = local ?: workspace.config("analysis")
     val scope by derivedStateOf { TargetScope(config.getJSONArray("scope").objects().map(ScopeRule::from)) }
     val presets by derivedStateOf { config.getJSONArray("presets").objects().map(FilterPreset::from) }
 
+    private fun save(key: String, items: JSONArray, expected: String): Boolean {
+        if (!temporary) return workspace.saveDomain("analysis", json(key to items), expected)
+        if (expected != revision) {
+            app.message = "练习设置已变更，请重新打开。"
+            return false
+        }
+        local = config.copy().put(key, items)
+        generation++
+        return true
+    }
+
     fun setTarget(next: TargetScope, expected: String = revision) =
-        workspace.saveDomain("analysis", json("scope" to JSONArray(next.rules.map { it.toJson() })), expected)
+        save("scope", JSONArray(next.rules.map { it.toJson() }), expected)
 
     fun savePresets(next: List<FilterPreset>, expected: String = revision) {
         require(next.size <= 20) { "最多保存 20 份预设" }
         val items = presetData(next)
-        require(workspace.saveDomain("analysis", json("presets" to items), expected)) { app.message }
+        require(save("presets", items, expected)) { app.message }
     }
 }
 
@@ -113,7 +126,8 @@ internal fun PresetSheet(
         Section("保存当前条件", "${presets.size} / 20")
         Entry(name, Modifier.fillMaxWidth().gutter(), "预设名称", mono = false) { if (it.length <= 32) name = it }
         if (duplicate) Note("已有同名预设，请换一个名称。", true)
-        Note("分类、条件、排序和搜索词会保存在本机。使用时在当前会话重新检索，目标范围沿用最新规则。")
+        Note(if (settings.temporary) "预设仅在本次练习中可用，退出练习后清除。"
+            else "分类、条件、排序和搜索词会保存在本机。使用时在当前会话重新检索，目标范围沿用最新规则。")
         if (criteria.tags?.keys?.isNotEmpty() == true) Note("预设会保存选中的标签文字和来源插件 ID。标签可能包含业务数据。")
         if (criteria.since > 0) Note("当前会话的时间标记范围不保存到预设。")
         if (presets.isNotEmpty()) Section("选择预设", "选择后可继续调整")
@@ -147,7 +161,7 @@ internal fun PresetSheet(
         }
     }
     removing?.let { preset ->
-        Confirm("删除预设", "将从本机移除「${preset.name}」，当前筛选不变。", "删除", { removing = null }) {
+        Confirm("删除预设", "将移除「${preset.name}」，当前筛选不变。", "删除", { removing = null }) {
             try {
                 settings.savePresets(presets - preset, revision)
                 revision = settings.revision

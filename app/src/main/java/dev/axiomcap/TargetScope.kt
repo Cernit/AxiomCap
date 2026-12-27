@@ -183,10 +183,11 @@ internal fun ScopeEditor(
         Section("包含子域名") { Toggle(children, "包含子域名") { children = it } }
         Section("精确路径") { Toggle(exact, "精确路径") { exact = it } }
         Note(if (exact) "只匹配完全相同的路径，忽略查询串。" else "匹配该路径及下级目录，/v2 不会匹配 /v20。忽略查询串。")
-        Note("规则保存在本机，仅用于显示筛选。")
+        Note(if (settings.temporary) "规则仅在本次练习中可用，退出练习后清除。" else "规则保存在本机，仅用于显示筛选。")
         if (current != null) Box(Modifier.gutter()) { Link("删除规则", Danger) { remove = true } }
     }
-    if (remove) Confirm("删除范围规则", "其他会话中的范围筛选也会随之变化。", "删除", { remove = false }) {
+    if (remove) Confirm("删除范围规则", if (settings.temporary) "将从本次练习中移除此规则。"
+        else "其他会话中的范围筛选也会随之变化。", "删除", { remove = false }) {
         if (settings.setTarget(TargetScope(settings.scope.rules.filterIndexed { i, _ -> i != index }), revision)) close()
     }
 }
@@ -209,7 +210,8 @@ internal fun TargetScopePage(app: CapApp, close: () -> Unit, use: () -> Unit) {
             item {
                 Metrics("匹配请求" to "$count", "包含规则" to scope.active.count { !it.excluded }.toString(),
                     "排除规则" to scope.active.count { it.excluded }.toString())
-                Note("按原始 HTTP 地址筛选，排除优先。规则在本机跨会话共用，不改变抓包、断点、改写或防护。")
+                Note(if (settings.temporary) "按原始 HTTP 地址筛选，排除优先。规则仅在本次练习中可用。"
+                    else "按原始 HTTP 地址筛选，排除优先。规则在本机跨会话共用，不改变抓包、断点、改写或防护。")
                 if (scope.excludeOnly) Note("仅启用了排除规则，将显示其余所有 HTTP 地址。", true)
                 DividerLine(false)
             }

@@ -235,7 +235,7 @@ func TestArchiveExportRejectsReplacementOfEqualLength(t *testing.T) {
 	}
 	x := e.record(flow{Host: "fixture.test"}, session)
 	x.Comment = "before"
-	if err := (recordStore{dir}).writeImport([]Exchange{x}, nil, ""); err != nil {
+	if err := (recordStore{dir}).writeImport([]Exchange{x}, nil); err != nil {
 		t.Fatal(err)
 	}
 	q := exportRequest{Session: session, Format: "json", All: true, Comments: true}
@@ -247,7 +247,7 @@ func TestArchiveExportRejectsReplacementOfEqualLength(t *testing.T) {
 	}
 	other := t.TempDir()
 	x.Comment = "change"
-	if err := (recordStore{other}).writeImport([]Exchange{x}, nil, ""); err != nil {
+	if err := (recordStore{other}).writeImport([]Exchange{x}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(filepath.Join(other, "traffic"), file); err != nil {

@@ -249,7 +249,7 @@ private fun RecordDetail(
 ) {
     val id = app.selected
     val summary by remember(id) {
-        derivedStateOf { app.rows.firstOrNull { it.str("ID") == id } }
+        derivedStateOf { app.inspectionRows.firstOrNull { it.str("ID") == id } }
     }
     var record by remember { mutableStateOf<Json?>(null) }
     var original by remember { mutableStateOf<Json?>(null) }
@@ -372,7 +372,7 @@ private fun RecordDetail(
     val readOnly = offline || observed || (app.debug && !app.captureSetup.capabilities.controlsTraffic)
     val socket = !har && x.str("Application") == "WebSocket" && x.optInt("Code") == 101
     val canReplay = x.optBoolean("CanReplay")
-    val relatedCount = remember(x, app.rows, http, parent) {
+    val relatedCount = remember(x, app.inspectionRows, http, parent) {
         if (http && !socket && parent == null) app.relations(x).sameRoute.size else 0
     }
     val related: @Composable () -> Unit = {
@@ -494,6 +494,7 @@ private fun RecordDetail(
             } else {
                 if (!editable) Label(
                     when {
+                        app.practice != null -> "临时练习记录，退出练习后不保留标记和备注"
                         imported -> "导入记录只读，不支持重放或断点"
                         offline -> "导入记录只读，仅可处理副本"
                         socket -> "消息连接只读，不支持重放或断点"

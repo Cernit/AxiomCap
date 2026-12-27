@@ -6,7 +6,7 @@
 
 ## 从商城的 503 追到后续 200
 
-在测试设备上从「历史 → 已导入」打开[商城库存与重试（示例）](../../tools/shop.har)。以下序号按导入顺序编号，各次导入的记录 ID 不同。[共同期望](../../tools/fixtures/core/read-baseline.json)中的 `shop.sameRoute`、`shop.laterSameTarget` 和 `shop.comparison` 分别锁定候选、后续请求及差异。
+在测试设备的「历史 → 导入」选择 [shop.har](../../tools/shop.har) 并确认导入。以下序号按导入顺序编号，各次导入的记录 ID 不同。[共同期望](../../tools/fixtures/core/read-baseline.json)中的 `shop.sameRoute`、`shop.laterSameTarget` 和 `shop.comparison` 分别锁定候选、后续请求及差异。
 
 1. **Android**　在「异常」打开唯一的 503，点「对比同类请求」。同路由候选按最新在前依次为第 6、4、1 条。开启「仅看后续同目标请求」后只剩第 4 条。选中 254 ms，核对响应正文，再点「交换」检查方向。
 2. **网页**　按[配对步骤](CORE-REMOTE.md)连接后选中该会话。筛选上游 503，点开该行，先用「查看报文」确认 `message` 的值。再从「查看会话内关联」中点后续同目标请求旁的「对比」。依次检查摘要、正文和原始字节。也可先「选为 A」，翻到下一页选 B，再点「与 A 对比」。

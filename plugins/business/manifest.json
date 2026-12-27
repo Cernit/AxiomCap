@@ -4,7 +4,7 @@
   "version": "1.1.0",
   "apiVersion": 1,
   "author": "AxiomCap",
-  "description": "默认读取原始 JSON 响应的顶层 code。0 标为「业务成功」，其他业务码标为「业务异常」，HTTP 状态不变。启用后可打开「历史 → 已导入 → 商城库存与重试（示例）」查看标签。",
+  "description": "默认读取原始 JSON 响应的顶层 code。0 标为「业务成功」，其他业务码标为「业务异常」，HTTP 状态不变。启用后可在「分析 → 练习 → 分析工具」查看商城记录的标签。",
   "settings": [
     {"id":"field","title":"顶层状态码字段","type":"text","default":"code"},
     {"id":"success","title":"成功值","type":"text","default":"0"},

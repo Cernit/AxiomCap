@@ -115,8 +115,9 @@ internal fun DataIndex(index: AnalysisIndex, view: AnalysisView) {
 
 @Composable
 internal fun TracePage(
-    app: CapApp, index: AnalysisIndex, selection: TraceSelection, guide: @Composable () -> Unit, select: (TraceSelection?) -> Unit,
+    nav: WorkspaceNavigator, index: AnalysisIndex, selection: TraceSelection, select: (TraceSelection?) -> Unit,
 ) {
+    val app = nav.app
     val name = selection.name
     val values = remember(index, name) {
         if (name == null) emptyList() else index.fields.asSequence().filter { it.field.name == name }
@@ -133,8 +134,7 @@ internal fun TracePage(
     val shown = remember(matches, name, same) { if (same) matches.filter { it.field.name == name } else matches }
     val refs = remember(shown) { shown.map { it.ref() }.distinct() }
     val count = remember(shown) { shown.distinctBy { it.event.key }.size }
-    Page(name?.ifEmpty { "（空名称）" } ?: "值追踪", { select(null) }) {
-        guide()
+    Page(name?.ifEmpty { "（空名称）" } ?: "值追踪", { select(null) }, action = { QuestionLink(nav) }) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 18.dp)) {
             item {
                 if (name != null && values.isNotEmpty()) {

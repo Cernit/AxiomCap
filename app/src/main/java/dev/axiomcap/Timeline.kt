@@ -23,7 +23,7 @@ internal fun Json.elapsedMillis() = optLong("Duration").coerceAtLeast(0) + optLo
 @Composable
 internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
     var all by remember { mutableStateOf(false) }
-    var tab by rememberSaveable { mutableIntStateOf(if (app.timelineMode) 0 else 1) }
+    var tab by rememberSaveable { mutableIntStateOf(if (app.practice != null || app.timelineMode) 0 else 1) }
     var help by remember { mutableStateOf(false) }
     val rows = if (all) app.viewedRows else app.filteredRows
     val timeline = remember(rows) { app.analysis(rows).summary(waterfall = true) }

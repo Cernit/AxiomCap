@@ -6,7 +6,7 @@
 
 ## 从商城样例复验
 
-按[连接步骤](CORE-REMOTE.md)配对一次，从「历史 → 已导入」打开「商城库存与重试（示例）」。网页选择「已关闭存档」和「耗时最长」，在「更多筛选」中填入方法 `GET`、全文搜索词 `try again`、范围「响应正文」。在 MCP 上先查 `capabilities` 和 `sessions_list`，再把相同条件交给 `records_list`。
+按[连接步骤](CORE-REMOTE.md)配对一次，在「历史 → 导入」选择 [shop.har](../../tools/shop.har) 并确认导入。网页选择「已关闭存档」和「耗时最长」，在「更多筛选」中填入方法 `GET`、全文搜索词 `try again`、范围「响应正文」。在 MCP 上先查 `capabilities` 和 `sessions_list`，再把相同条件交给 `records_list`。
 
 ```json
 {
@@ -96,7 +96,7 @@ val detail = reader.record(item.ref, source, page.version)
 
 ## 复验命令
 
-以下命令在仓库根目录运行。Android 设备步骤仅对专用测试模拟器执行。建议先跑自动化回归，再打开商城 HAR 示例。构建使用 JDK 21，沿用前一阶段的范围，跳过与本次查询无关的系统增强模块。
+以下命令在仓库根目录运行。Android 设备步骤仅对专用测试模拟器执行。建议先跑自动化回归，再导入商城 HAR 文件。构建使用 JDK 21，沿用前一阶段的范围，跳过与本次查询无关的系统增强模块。
 
 ```sh
 (cd engine && go vet ./... && go test -race -count=1 ./... && go test -cover ./internal/query)

@@ -15,8 +15,9 @@ internal class PluginTagIndex(
     private val app: CapApp,
     val actions: List<PluginAction>,
     val version: Long,
+    private val practice: String? = null,
     private val invoke: (String, Json) -> Json = { token, args ->
-        Bridge.invoke("snapshot_tags", "Token" to token, "Read" to args)
+        Bridge.invoke("snapshot_tags", "Practice" to practice, "Token" to token, "Read" to args)
     },
 ) {
     val enabled get() = actions.isNotEmpty()
@@ -84,7 +85,7 @@ internal class PluginTagIndex(
             }
             val args = json("rows" to ids, "version" to version, "sessionId" to session, "search" to query?.condition())
             val result = suspendCancellableCoroutine<Json> { continuation ->
-                continuation.invokeOnCancellation { Bridge.invoke("cancel_tags", "Token" to token) }
+                continuation.invokeOnCancellation { Bridge.bytes("cancel_tags", "Practice" to practice, "Token" to token) }
                 if (continuation.isActive) continuation.resumeWith(runCatching { invoke(token, args) })
             }
             val values = result.getJSONObject("rows")
@@ -96,7 +97,7 @@ internal class PluginTagIndex(
             }
         }
         check(version == app.plugins.tagIndex.version) { "revision_conflict" }
-        val alive = app.rows.toHashSet()
+        val alive = (if (practice == null) app.rows else app.practice?.rows.orEmpty()).toHashSet()
         cache.putAll(labels.filterKeys { it in alive })
         issue = ""
         if (query != null) check(labels.size == rows.size && labels.keys.all { it in alive }) {

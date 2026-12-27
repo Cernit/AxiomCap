@@ -62,6 +62,7 @@ internal enum class Feature(
         "慢请求 p50 p95 耗时分析 延迟 接口慢 耗时排名 慢接口 超时 slow manqingqiu", Tone.ORANGE),
     TIMELINE("请求时间线", Glyph.ChartGantt, WorkspaceTab.ANALYSIS, "分析工具", "时间轴 瀑布图 时间线", Tone.ORANGE),
     SITES("站点地图", Glyph.Network, WorkspaceTab.ANALYSIS, "接口", "域名 网址 接口 路径 目录 site map", Tone.BLUE),
+    PRACTICE("分析练习", Glyph.BookOpen, WorkspaceTab.ANALYSIS, "", "练习 题目 内置示例 商城分析练习 商城练习 商城库存与重试 多协议与改包 NetLab", Tone.ORANGE),
     DATA("字段索引", Glyph.Braces, WorkspaceTab.ANALYSIS, "数据", "追踪 值追踪 查找参数 字段名 同值 字段检索", Tone.VIOLET),
     OPERATIONS("操作记录", Glyph.Flag, WorkspaceTab.ANALYSIS, "操作", "操作标记 操作对比 时间标记 分段查看", Tone.ORANGE),
     DIAGNOSIS("抓包诊断", Glyph.Stethoscope, WorkspaceTab.ANALYSIS, "分析工具", "没流量 抓不到 透传 失败 排查 证书 诊断", Tone.GREEN),
@@ -96,7 +97,7 @@ internal enum class Feature(
 
     IMPORT("导入记录", Glyph.FileInput, WorkspaceTab.HISTORY, "导入", "离线 har json axcap http 明文 会话 导入文件 daoru", Tone.GREEN),
     EXPORT("导出记录", Glyph.Share, WorkspaceTab.HISTORY, "会话导出", "分享 保存 导出har 导出json axcap daochu", Tone.GREEN),
-    HISTORY("会话历史", Glyph.History, WorkspaceTab.HISTORY, "", "存档 自动保存 回看 本机 旧记录 历史会话 已导入 内置示例 商城分析练习 商城库存与重试 多协议与改包 NetLab");
+    HISTORY("会话历史", Glyph.History, WorkspaceTab.HISTORY, "", "存档 自动保存 回看 本机 旧记录 历史会话 已导入");
 
     val location get() = section.title + if (group.isEmpty()) "" else " · $group"
 }

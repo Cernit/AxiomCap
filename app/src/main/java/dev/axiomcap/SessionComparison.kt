@@ -33,7 +33,7 @@ private fun comparisonSide(app: CapApp, session: Session, current: AnalysisIndex
 @Composable
 internal fun SessionComparison(nav: WorkspaceNavigator, view: AnalysisView, current: AnalysisIndex) {
     val app = nav.app
-    val sessions = app.sessions().filter { it.rows.isNotEmpty() || it.saved?.status?.closing == false }
+    val sessions = app.analysisSessions().filter { it.rows.isNotEmpty() || it.saved?.status?.closing == false }
     if (sessions.size < 2) {
         Scroll {
             Empty(Glyph.History, "需要两个会话", "可以导入另一份 HAR 或 AxiomCap 记录，查看接口和字段的变化。") {

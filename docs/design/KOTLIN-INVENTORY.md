@@ -167,7 +167,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ### 跨端任务清单
 
-2026-12-25，按 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt) 的 39 个入口、详情与批量操作、系统入口和插件贡献核对。表内 Web 名称取自[手机提供的页面](../../engine/remote_web/index.html)，MCP 名称对应 [v1 操作](remote-v1.yaml)。同一能力可从多个入口到达。分析工具的输入、上限和复验结果见[阶段 8](CORE-TOOLS.md)。
+2026-12-27，按 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt) 的 42 个入口、详情与批量操作、系统入口和插件贡献核对。表内 Web 名称取自[手机提供的页面](../../engine/remote_web/index.html)，MCP 名称对应 [v1 操作](remote-v1.yaml)。同一能力可从多个入口到达。分析工具的输入、上限和复验结果见[阶段 8](CORE-TOOLS.md)。
 
 [一次配对](CORE-REMOTE.md)后，同一台电脑的 Web、MCP 和 CLI 共用权限。所有现有和新增会话都可访问。`capabilities` 返回支持的操作、字段和配置域，插件只列出手机已启用的贡献。配置从 `config_get` 读取，用 `config_preview` 校验、`config_apply` 提交，手机自动保存。采集控制与记录变更均可按操作 ID 查 `operations_get`。
 
@@ -176,13 +176,13 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | Android 入口与任务 | Web 入口 | MCP 工具 | 操作条件及手机接续 |
 | --- | --- | --- | --- |
 | `REMOTE` 工具 → 远程连接 | 顶部连接状态 | `capabilities` | CLI 独立处理 `pair` 与 `unpair`。手机核对六位码、解除配对和管理待命 |
-| `HISTORY` 会话历史 | 会话 → 实时工作集或已关闭存档，删除会话 | `sessions_list`、`records_list`、`records_get`、`session_delete` | 存档仍在写入时选工作集。内置示例在「历史 → 已导入」。删除会清除整个会话 |
+| `HISTORY` 会话历史 | 会话 → 实时工作集或已关闭存档，删除会话 | `sessions_list`、`records_list`、`records_get`、`session_delete` | 存档仍在写入时选工作集。临时练习记录不进入历史。删除会清除整个会话 |
 | `FILTER` 筛选记录 | 查询、更多筛选、手机设置 → 分析范围与预设 | `records_list`、`config_get` | 筛选时按条件匹配目标和标注。用 `analysis` 域保存预设 |
 | `SEARCH` 全文搜索 | 更多筛选 → 全文搜索 | `records_list` 的 `filter.text` | 会话。按搜索域匹配 `targets`、`headers`、`bodies`、`messages` 或 `annotations` |
 | `SCOPE` 目标范围 | 更多筛选 → 添加范围规则，手机设置 → 分析范围与预设 | `records_list` 的 `filter.scope`、`config_get` | 用 `analysis` 域保存目标范围 |
 | `SELECT` 多选记录 | 勾选记录、选择本页、批量色标、导出记录 | `records_annotate`、`session_export` | 勾选状态由各端保管，见下表 |
-| `NEW` 新抓包 | 采集控制 → 开始、暂停、继续、打标记、停止 | `capture_status`、`capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop` | 启动使用手机已保存的配置，其余控制绑定当前抓包。系统授权和更换 VPN 回手机 |
-| `TARGET` 目标应用 | 手机设置 → 下次抓包设置 | `config_get`、`config_preview`、`config_apply` | 查看或编辑下次配置。按包名维护目标和分组，设备应用选择器在手机 |
+| `NEW` 新抓包 | 采集控制 → 开始、暂停、继续、打标记、停止 | `capture_status`、`capture_preflight`、`capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop` | 启动使用手机已保存的配置，其余控制绑定当前抓包。系统授权和更换 VPN 回手机 |
+| `TARGET` 目标应用 | 手机设置 → 下次抓包设置 | `capture_apps`、`config_get`、`config_preview`、`config_apply` | 可按包名或显示名查找应用、查看或编辑下次配置。按包名维护目标和分组 |
 | `OPTIONS` 其他设置 | 手机设置 → 下次抓包设置 → 记录配额 | `config_get`、`config_preview`、`config_apply` | 查看或编辑下次配置。悬浮窗授权、磁贴、速率图和列表偏好由手机管理 |
 | `METHOD` 抓包方式 | 采集控制、手机设置 → 采集后端 | `capture_status`、`config_get` | 状态或 `backend` 域。Root 操作、系统检查和授权在手机 |
 | `GUIDE` 抓包方式对比 | 手机设置只显示可选后端 | `config_get` | 查看 `backend` 域。完整说明和设备适用性在手机「抓包方式对比」 |
@@ -191,6 +191,9 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `RANK` 耗时排行 | 分析全部命中 → 耗时、排行 | `records_analyze` | 会话。统计覆盖全部命中，示例条数另有限制 |
 | `TIMELINE` 请求时间线 | 记录列表按时间排序、记录详情 | `records_list`、`records_get` | 会话。瀑布图、缩放与定位在手机，客户端也可按时间和耗时展示 |
 | `SITES` 站点地图 | 分析全部命中 → 站点和路由 | `records_analyze`、`records_list` | 按站点或路由条件下钻 |
+| `PRACTICE` 分析练习 | 手机「分析 → 练习」 | 仅本机 | 临时会话复用分析页，不对外发布。跨端演练可手动导入同一份文件 |
+| `DATA` 字段索引 | 手机「分析 → 数据」 | `records_inspect` | 跨记录的字段索引和值追踪在手机完成，远端可检查单条报文 |
+| `OPERATIONS` 操作记录 | 手机「分析 → 操作」 | `records_list` | 操作标记分段和配对在手机完成，远端可按时间范围查记录 |
 | `DIAGNOSIS` 抓包诊断 | 分析全部命中 → 诊断、采集控制 | `records_analyze`、`capture_status` | 系统证书、网络和应用归属问题在手机排查 |
 | `MESSAGES` 消息历史 | 扩展分析 → 消息历史 | `records_messages` | 按方向、协议、类型和消息预览查询 |
 | `COMPARE` 记录对比 | 记录详情 → 选为 A → 与 A 对比 | `records_compare` | 同一会话、来源与版本。摘要可直接比较，内容按需读取 `url`、`headers`、`bodies` |

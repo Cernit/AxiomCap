@@ -282,9 +282,9 @@ internal fun PluginSettings(app: CapApp, plugin: AppPlugin, close: () -> Unit) {
         picking = false
         coroutine.launch {
             try {
-                val msg = withContext(Dispatchers.Default) { Bridge.invoke("scriptSample", "ID" to id) }
+                val msg = withContext(Dispatchers.Default) { Bridge.forRecord(id, "scriptSample", "ID" to id) }
                 val response = msg.optJSONObject("response") ?: error("该记录没有可用的原始响应")
-                val row = if (id.isEmpty()) null else app.rows.firstOrNull { it.str("ID") == id } ?: error("记录已移出内存")
+                val row = if (id.isEmpty()) null else app.inspectionRows.firstOrNull { it.str("ID") == id } ?: error("记录已移出内存")
                 val draft = UserScript.draft(row, true)
                 val filled = values.copy()
                 for (field in sampleFields) {

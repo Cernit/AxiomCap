@@ -23,6 +23,7 @@ internal fun ExportSheet(
     var format by rememberSaveable(id) { mutableStateOf(if (startHar) SessionFormat.HAR else SessionFormat.JSON) }
     val har = format == SessionFormat.HAR
     val scope = if (currentList) "list" else "selection"
+    val root = if (app.practice?.tokenFor(id) == null) app.recordings.root else app.cacheDir.absolutePath
     var query by rememberSaveable(format) { mutableStateOf(true) }
     var bodies by rememberSaveable(format) { mutableStateOf(true) }
     var comments by rememberSaveable(format) { mutableStateOf(true) }
@@ -53,7 +54,7 @@ internal fun ExportSheet(
                     val args = Json(snapshot)
                     val operation = args.getString("operationId")
                     val request = args.getJSONObject("request")
-                    Bridge.exportDocument(operation, uri, app.recordings.root, args.str("scope"), request)
+                    Bridge.exportDocument(operation, uri, root, args.str("scope"), request)
                 }
                 app.message = if (har) "已导出 HAR 文件" else "已导出 AxiomCap JSON 会话"
                 close()
@@ -77,7 +78,7 @@ internal fun ExportSheet(
         LaunchedEffect(options, retry) {
             try {
                 report = withContext(exportDispatcher) {
-                    Bridge.invoke("sessionExportPreview", "Path" to app.recordings.root, "Action" to scope, "Read" to options)
+                    Bridge.forRecord(id, "sessionExportPreview", "Path" to root, "Action" to scope, "Read" to options)
                 }
             } catch (e: CancellationException) {
                 throw e

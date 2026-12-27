@@ -21,14 +21,15 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
     val preview = app.selected.isNotEmpty()
     val overlay = nav.stack.lastOrNull { !it.modal && it != WorkspacePage.ARCHIVE_ANALYSIS }
     val covered = preview || nav.extensions.fullScreen
-    // Keep the original list composed under record, filter and analysis pages.
+    // Keep the original list composed under record and filter pages.
     // A notification can change the workspace without dismissing a system permission request.
     Box(Modifier.fillMaxSize().covered(covered || overlay != null || nav.archive)) {
         if (nav.history) {
-            // Keep the scroll position for this visit only. Returning from a
-            // detail leaves this list composed, reopening from History does not.
+            // Suspend the list for the entire archive analysis visit. Recreating
+            // its back handler on exit from practice would cover the analysis one.
             key(app.filterSession) {
-                HistoryRecords(nav)
+                val history = rememberSaveableStateHolder()
+                if (!nav.archive) history.SaveableStateProvider("history") { HistoryRecords(nav) }
             }
         } else {
             Column(Modifier.fillMaxSize()) {
@@ -46,7 +47,10 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
                 if (app.remote.state.port != 0 || app.remote.reconnecting) RemoteIndicator(nav)
                 if (app.pending.isNotEmpty() &&
                     (app.tab != WorkspaceTab.RULES || app.ruleTab != RuleTab.BREAKPOINTS)
-                ) PendingLink(app)
+                ) PendingLink(app) { id ->
+                    if (nav.practicing) nav.reset()
+                    app.selected = id
+                }
                 // Give search results the space above the keyboard. Pending breakpoints
                 // remain actionable even while the user is typing.
                 if (!WindowInsets.isImeVisible) WorkspaceNavigation(app, nav::navigate)
@@ -72,13 +76,15 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.SITES -> SiteMapPage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.CHECKS -> PassivePage(app, nav::back)
             WorkspacePage.RECORDING -> RecordingRows(app, nav.recording, back = nav::back)
+            WorkspacePage.PRACTICE_RECORDS -> Page("练习记录", nav::back) { RecordList(nav) }
             WorkspacePage.DIAGNOSIS -> DiagnosisPage(nav)
             WorkspacePage.SCOPE -> TargetScopePage(app, nav::back) {
                 nav.list(app.filter.copy(inScope = true, paused = false), if (app.category == 2) 0 else app.category)
             }
             WorkspacePage.MESSAGES -> MessageHistoryPage(app, nav::back)
             WorkspacePage.TIMELINE -> TimelinePage(app, nav::back) { nav.list(app.filter, app.category) }
-            WorkspacePage.COMPARE -> RecordComparer(app, null, showTiming = !nav.archive && app.tab != WorkspaceTab.ANALYSIS, close = nav::back)
+            WorkspacePage.COMPARE -> RecordComparer(app, null, showTiming = !nav.archive && app.tab != WorkspaceTab.ANALYSIS,
+                action = { QuestionLink(nav) }, close = nav::back)
             WorkspacePage.DRAFTS -> ReplayDraftPage(app, nav::back)
             WorkspacePage.REMOTE -> RemotePage(app, nav::back)
             WorkspacePage.DECODER -> DecoderPage(null, nav::back)
@@ -88,8 +94,15 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
     ExtensionFlow(nav.extensions)
     if (preview) Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
         Detail(app, { nav.push(WorkspacePage.CERTIFICATE) }, edit) { id, criteria ->
-            nav.reset()
-            app.showRecords(id, criteria)
+            if (nav.practicing) {
+                app.practice?.let { visit ->
+                    visit.sessions.firstOrNull { it.id == id }?.practice?.let(visit::select)
+                }
+                nav.list(criteria)
+            } else {
+                nav.reset()
+                app.showRecords(id, criteria)
+            }
         }
     }
 }
@@ -135,6 +148,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         WorkspacePage.SESSION -> CaptureSessionSheet(app, close)
         WorkspacePage.MARKS -> TimePicker(app, close)
         WorkspacePage.SOURCES -> AnalysisSources(nav)
+        WorkspacePage.QUESTIONS -> app.practice?.let { PracticeQuestions(it, close) }
         WorkspacePage.NOTIFICATIONS -> NotificationSheet(app, close)
         WorkspacePage.NO_SESSION -> Sheet("选择会话", close) {
             Notice("从历史记录中选择会话，或导入本地文件。")

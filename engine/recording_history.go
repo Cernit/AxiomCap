@@ -260,14 +260,10 @@ func (e *Engine) openHistory(s recordStore) (any, error) {
 	return map[string]any{"Moments": m.Moments, "Count": len(order), "Partial": partial}, nil
 }
 
-func (e *Engine) importRows(root string, rows []Exchange, marks []moment, validate func() error) error {
-	return e.publishImport(root, rows, marks, "", validate)
-}
-
 // Build a complete, private directory before changing the working set.
 // Recheck the approved file import evictions under the same lock as inserting rows.
 // A failed staging write or a stale preview leaves history and memory untouched.
-func (e *Engine) publishImport(root string, rows []Exchange, marks []moment, sample string, validate func() error) (result error) {
+func (e *Engine) importRows(root string, rows []Exchange, marks []moment, validate func() error) (result error) {
 	if len(rows) == 0 || len(marks) > maxMoments {
 		return errRecording
 	}
@@ -286,7 +282,7 @@ func (e *Engine) publishImport(root string, rows []Exchange, marks []moment, sam
 			return err
 		}
 		defer os.RemoveAll(temp)
-		if err := (recordStore{temp}).writeImport(rows, marks, sample); err != nil {
+		if err := (recordStore{temp}).writeImport(rows, marks); err != nil {
 			return err
 		}
 		e.history.publish.Lock()
@@ -319,9 +315,6 @@ func (e *Engine) publishImport(root string, rows []Exchange, marks []moment, sam
 	defer e.mu.Unlock()
 	if root != "" {
 		e.historyChangedLocked()
-		if sample != "" {
-			return nil
-		}
 		e.bindHistoryLocked(s)
 	}
 	id := rows[0].Session
@@ -336,7 +329,7 @@ func (e *Engine) publishImport(root string, rows []Exchange, marks []moment, sam
 	return nil
 }
 
-func (s recordStore) writeImport(rows []Exchange, marks []moment, sample string) error {
+func (s recordStore) writeImport(rows []Exchange, marks []moment) error {
 	f, err := os.OpenFile(filepath.Join(s.dir, "traffic"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
@@ -345,7 +338,7 @@ func (s recordStore) writeImport(rows []Exchange, marks []moment, sample string)
 	first := &rows[0]
 	hosts := make(map[string]struct{})
 	w := recordWriter{recordStore: s, f: f, seen: make(map[string]diskChecks),
-		meta: recordingStatus{ID: first.Session, Sample: sample, Moments: marks, Limit: 1 << 30, BodyKiB: bodyLimit >> 10}}
+		meta: recordingStatus{ID: first.Session, Moments: marks, Limit: 1 << 30, BodyKiB: bodyLimit >> 10}}
 	for i := range rows {
 		x := rows[i]
 		if x.Session != first.Session {

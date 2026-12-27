@@ -94,6 +94,7 @@ class ReviewTest {
 
     @After fun clean() {
         ui.runOnIdle {
+            app.leavePractice()
             app.selected = ""
             app.filterSession = ""
             app.tab = WorkspaceTab.CAPTURE
@@ -582,19 +583,20 @@ class ReviewTest {
         assertEquals("保留原备注", app.viewedRows.single { it.str("Path") == pathA }.str("Comment"))
     }
 
-    @Test fun bundledHarOpensFromHistoryAndIsUsableOffline() {
+    @Test fun temporaryHarUsesTheSameTimelineAndRankingOffline() {
         sync {
             app.filterSession = ""
-            app.tab = WorkspaceTab.HISTORY
+            app.tab = WorkspaceTab.ANALYSIS
         }
-        tap("已导入")
-        tap("商城库存与重试（示例）")
-        waitText("分析此会话")
+        tap("练习")
+        waitText("商城练习")
+        ui.onNodeWithContentDescription("切换练习记录").performClick()
+        tap("商城库存与重试")
+        waitText("2 个站点 · 3 个接口 · 6 条记录")
         val records = app.viewedRows
         assertEquals(6, records.size)
         assertTrue(records.all { it.str("Source") == HAR_SOURCE && !it.optBoolean("CanReplay") })
         assertEquals(1, records.count { it.isFailure() })
-        tap("分析此会话")
         ui.onNodeWithContentDescription("分析工具").performClick()
         tap("请求时间线")
         waitText("6 / 1")

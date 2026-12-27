@@ -226,7 +226,7 @@ class WorkspaceRedesignTest {
         assertEquals(Feature.RANK, findFeatures("慢请求").first())
         assertEquals(Feature.HTTPS, findFeatures("证书安装").first())
         assertTrue(Feature.IMPORT in findFeatures("导入"))
-        assertEquals(Feature.HISTORY, findFeatures("商城分析练习").first())
+        assertEquals(Feature.PRACTICE, findFeatures("商城分析练习").first())
         assertFalse(Feature.IMPORT in findFeatures("示例"))
         assertTrue(findFeatures("no such tool").isEmpty())
         tab("历史").performClick()
@@ -266,20 +266,21 @@ class WorkspaceRedesignTest {
         ui.runOnIdle {
             assertEquals(6, app.viewedRows.size)
             assertTrue(app.viewedRows.all { it.str("Source") == HAR_SOURCE })
-            assertNull(app.saved.single { it.session == app.filterSession }.sample)
+            assertEquals(1, app.saved.count { it.session == app.filterSession })
+            assertNull(app.practice)
         }
         Espresso.pressBack()
         tab("已导入").performClick().assertIsSelected()
-        fun checkOrder() {
-            val imported = waitFor(hasText("HAR 导入", substring = true)).fetchSemanticsNode().boundsInRoot
-            val examples = label("内置示例").fetchSemanticsNode().boundsInRoot
-            assertTrue(imported.bottom <= examples.top)
+        fun checkImported() {
+            waitFor(hasText("HAR 导入", substring = true)).assertIsDisplayed()
+            ui.onNodeWithText("内置示例").assertDoesNotExist()
         }
-        checkOrder()
+        checkImported()
         icon("筛选会话").performClick()
+        ui.onNodeWithText("恢复内置示例").assertDoesNotExist()
         icon("按最早时间排序").performClick()
         icon("关闭").performClick()
-        checkOrder()
+        checkImported()
     }
 
     @Test fun deleteRechecksTheReviewedSessionAndOnlyForgetsItOnSuccess() {

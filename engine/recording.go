@@ -60,6 +60,17 @@ type recordingStatus struct {
 	Closing, Active                               bool
 }
 
+// Older Android builds installed closed examples automatically. Edits append
+// a frame, including clearing a supplied comment. Keep those sessions visible
+// as ordinary imports. Never remove files or infer provenance from their data.
+func (m recordingStatus) untouchedSample() bool {
+	switch m.Sample {
+	case "shop-actions.axcap", "shop.har", "netlab.axcap":
+		return m.Count > 0 && m.Frames == m.Count && m.Ended != 0 && m.Issue == "" && m.Missed == 0 && m.BodyMisses == 0
+	}
+	return false
+}
+
 type recordEvent struct {
 	row   *Exchange
 	tail  string

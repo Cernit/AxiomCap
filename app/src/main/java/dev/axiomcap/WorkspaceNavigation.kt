@@ -6,10 +6,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 
 internal enum class WorkspacePage(val modal: Boolean = false) {
     MORE(true), METHOD(true), TARGET(true), CERTIFICATE(true), UNPIN(true), OPTIONS(true), IMPORT(true),
-    SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), PRACTICE(true), NO_SESSION(true),
+    SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), PRACTICE(true), QUESTIONS(true), NO_SESSION(true),
     NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
     FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, RECORDING, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
-    COMPARE, DRAFTS, DECODER, ARCHIVE_ANALYSIS, REMOTE,
+    COMPARE, DRAFTS, DECODER, ARCHIVE_ANALYSIS, PRACTICE_RECORDS, REMOTE,
 }
 
 @Stable
@@ -25,6 +25,7 @@ internal class WorkspaceNavigator(
 
     val page get() = stack.lastOrNull()
     val archive get() = WorkspacePage.ARCHIVE_ANALYSIS in stack
+    val practicing get() = WorkspacePage.PRACTICE in stack
     val history get() = app.filterSession.isNotBlank()
     val hasCapture get() = app.debug || app.reviewing
     val active get() = page != null || extensions.active || history || app.selected.isNotEmpty()
@@ -34,10 +35,12 @@ internal class WorkspaceNavigator(
     }
 
     fun back() {
+        if (page == WorkspacePage.PRACTICE) app.leavePractice()
         if (stack.isNotEmpty()) stack = stack.dropLast(1)
     }
 
     fun reset() {
+        app.leavePractice()
         stack = emptyList()
         extensions.reset()
     }
@@ -71,6 +74,12 @@ internal class WorkspaceNavigator(
     }
 
     fun list(filter: RecordFilter, category: Int = 0) {
+        if (practicing) {
+            app.filter = filter
+            app.category = category
+            push(WorkspacePage.PRACTICE_RECORDS)
+            return
+        }
         val id = app.viewedSession
         reset()
         app.showRecords(id, filter, category)
@@ -114,6 +123,10 @@ internal class WorkspaceNavigator(
                 sessionPage(WorkspacePage.TIMELINE)
             }
             Feature.SITES -> analysis(AnalysisTab.SITES)
+            Feature.PRACTICE -> {
+                navigate(WorkspaceTab.ANALYSIS)
+                push(WorkspacePage.PRACTICE)
+            }
             Feature.DATA -> analysis(AnalysisTab.DATA)
             Feature.OPERATIONS -> analysis(AnalysisTab.OPERATIONS)
             Feature.CHECKS -> push(WorkspacePage.CHECKS)
@@ -151,7 +164,10 @@ internal fun rememberWorkspaceNavigator(app: CapApp): WorkspaceNavigator {
     return rememberSaveable(saver = listSaver(
         save = { nav: WorkspaceNavigator -> listOf(nav.recording, nav.archiveTab.name) + nav.stack.map { it.name } },
         restore = { saved ->
-            WorkspaceNavigator(app, extensions, saved.drop(2).map(WorkspacePage::valueOf)).apply {
+            val stack = saved.drop(2).map(WorkspacePage::valueOf)
+            // A process restart has no temporary engine or underlying analysis.
+            WorkspaceNavigator(app, extensions, if (app.practice != null) stack
+                else stack.takeWhile { it != WorkspacePage.PRACTICE }).apply {
                 recording = saved[0]
                 archiveTab = AnalysisTab.entries.find { it.name == saved[1] } ?: AnalysisTab.SITES
             }
