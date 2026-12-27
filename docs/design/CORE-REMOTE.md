@@ -31,7 +31,7 @@ mkdir -p build
 
 ## MCP 只配置一次
 
-运行 `axiomcap-mcp --version` 核对版本。2.4.0 开始支持[抓包中快照和分段正文](CORE-MCP.md)。MCP 使用 stdio。配置文件中只写可执行文件和 `serve`。以下为支持 `mcpServers` 的客户端示例。
+运行 `axiomcap-mcp --version` 核对版本。2.4.0 开始支持[抓包中快照和分段正文](CORE-MCP.md)。桌面端 2.5.0 为 [MCP 会话查询](CORE-MCP.md#通过-mcp-分析大批记录)增加自动扫描和单次返回大小限制。MCP 使用 stdio。配置文件中只写可执行文件和 `serve`。以下为支持 `mcpServers` 的客户端示例。
 
 ```json
 {
@@ -52,7 +52,7 @@ command = "/absolute/path/to/axiomcap-mcp"
 args = ["serve"]
 ```
 
-MCP 可以先启动。首次调用前，在同一个系统账户下运行 `connect` 并完成配对。运行中的 MCP 每次调用都读取当前设备。它提供 53 个业务工具，`pair` 和 `unpair` 只在电脑连接程序中使用。调用 `capabilities` 查看当前支持的操作。插件的启用状态也会影响该列表。
+MCP 可以先启动。首次调用前，在同一个系统账户下运行 `connect` 并完成配对。运行中的 MCP 每次调用都读取当前设备。一次自动扫描期间切换设备会中止这次查询。它提供 53 个业务工具，`pair` 和 `unpair` 只在电脑连接程序中使用。调用 `capabilities` 查看当前支持的操作。插件的启用状态也会影响该列表。
 
 要让 Agent [直接抓包](CORE-CONTROL.md)，在手机「远程连接」允许待命通知。使用本地 VPN 时可提前点「本地 VPN 授权 → 检查」。之后在同一远程连接中，Agent 可按需用 `capture_apps` 查找应用，用 `capture_preflight` 检查，再用 `capture_start` 启动。两个操作都使用手机保存的配置。使用 `config_get` 核对保存的范围，需要调整时先完成[配置预览和保存](CORE-CONFIG.md)。使用 Root 透明代理时，实际授权由手机上的 AxiomCap 在启动时向 Root 管理器确认。
 

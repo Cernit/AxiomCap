@@ -344,15 +344,15 @@ func TestLiveAndSettingsToolContract(t *testing.T) {
 		tool, args string
 		valid      bool
 	}{
-		{"records_list", `"source":"liveHistory","sessionId":"s","version":"v","includeContext":true`, true},
+		{"records_list", `"source":"liveHistory","sessionId":"s","version":"v","includeContext":true,"limit":10`, true},
 		{"records_get", sample + `,"includeContext":true`, true},
-		{"records_body", body + `,"encoding":"utf8","offset":65536,"limit":65536`, true},
+		{"records_body", body + `,"encoding":"utf8","offset":65536,"limit":2048`, true},
 		{"records_body", body + `,"offset":-1`, false},
 		{"records_body", body + `,"limit":65537`, false},
 		{"records_body", body + `,"encoding":"json"`, false},
 		{"records_explore", sample + `,"cursor":"next","limit":1`, true},
 		{"session_get", `"sessionId":"s","source":"liveHistory","version":"v"`, true},
-		{"records_compare", compare + `,"rightSource":"closedHistory","rightVersion":"v2"`, true},
+		{"records_compare", compare + `,"rightSource":"closedHistory","rightVersion":"v2","limit":10`, true},
 		{"records_compare", compare + `,"rightSource":"closedHistory"`, false},
 		{"records_compare", compare + `,"rightVersion":"v2"`, false},
 		{"guard_events", `"limit":1`, true},

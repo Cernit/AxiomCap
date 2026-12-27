@@ -88,6 +88,8 @@ axiomcap-mcp call records_list '{"sessionId":"本次会话ID","source":"liveHist
 axiomcap-mcp call records_analyze '{"sessionId":"本次会话ID","source":"liveHistory","version":"列表版本"}'
 ```
 
+**通过 MCP 分析大批记录时，先调用 `records_analyze`。** 从桌面端 2.5.0 起，手机统计全部匹配记录，MCP 默认只返回每组 3 个样本。再按返回的 `version` 调用 `records_list` 查看 10 条摘要，选中记录后用 `records_body` 读取需要的字节。桌面端会自动跳过只有扫描进度的页面，详见[大数据量下的 MCP 调用](docs/design/CORE-MCP.md#通过-mcp-分析大批记录)。
+
 **抓包期间可以直接分析，不需要暂停或停采。** 先确认 `capabilities.sources` 包含 `liveHistory`。它会合并已保存的记录和正在传输的记录。继续翻页用 `nextCursor`，查看详情、分析和导出沿用同一份 `version`。读取超过 64 KiB 的已保存正文用 `records_body`，按 `nextOffset` 继续。查看新流量时重新取首页。请检查 `incomplete`、`partial` 和漏记计数，详见[快照与正文示例](docs/design/CORE-MCP.md)。
 
 需要结束采集时调用 `axiomcap-mcp call capture_stop '{"sessionId":"本次会话ID"}'`。存档写完后用 `closedHistory`。`workingSet` 适合跟踪最新状态和操作当前记录，受 500 条和 16 MiB 内存上限约束。

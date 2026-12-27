@@ -14,7 +14,7 @@ import (
 
 const (
 	executableName    = "axiomcap-mcp"
-	executableVersion = "2.4.0"
+	executableVersion = "2.5.0"
 )
 
 const usage = `axiomcap-mcp · AxiomCap 电脑连接程序

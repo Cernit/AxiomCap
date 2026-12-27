@@ -14,7 +14,31 @@
 | 跟踪最新状态和处理当前可编辑记录 | `workingSet` | 所有会话共享 500 条、16 MiB 内存上限，数据变化可能使旧版本失效 |
 | 抓包结束后分析 | `closedHistory` | 等待存档写完，再以此来源重新取得版本。收尾期间可能收到 `history_closing` |
 
-下面的 CLI 与 MCP 使用相同参数。把 `SESSION` 换成正在采集的会话 ID，把 `VERSION` 和 `CURSOR` 换成首页返回的值。没有 `nextCursor` 时跳过续页命令。
+## 通过 MCP 分析大批记录
+
+桌面端 2.5.0 的 `axiomcap-mcp serve` 会控制单次查询进入 AI 上下文的数据量。升级后重启 MCP 服务。已有支持 `liveHistory` 的手机无需为此调整存储设置。
+
+1. 想知道总数、失败占比或耗时分布，先调用 `records_analyze`，传入 `sessionId` 和 `source`，可选 `filter`。手机统计整个快照中的匹配记录，默认每组给 3 个示例。核对 `report`、`matched`、`scanned` 和 `incomplete`。列表首页的 `matched` 可能还在增长。
+2. 用返回的 `version` 查看同一快照。可将示例 ID 与 `instanceId`、`sessionId` 组成 `ref` 查询 `records_get`。需要别的样本时再用 `records_list` 筛选或排序，例如 `{"category":"failures","order":"oldest"}` 作为 `filter`。
+3. 仅在需要核对正文时调用 `records_body`。用 `nextOffset` 继续读取所需区间，每页分别确认 `encoding`。遇到二进制、UTF-8 边界或 JSON 转义后过长的内容时可能返回 Base64。
+
+| MCP 查询 | 省略 `limit` 或设为 0 | 单次上限 |
+| --- | --- | --- |
+| `records_analyze` | 每组 3 个样本 | 每组最多 20 个，统计范围不随样本数变化 |
+| `records_list` | 10 条摘要 | 历史摘要 20 条，`includeContext` 或 `workingSet` 模式 10 条 |
+| `records_body` | 1,024 字节 | 2,048 字节 |
+| 其他分页记录查询、`sessions_list`、`guard_events` | 10 条 | 10 条 |
+
+在手机原本接受的参数范围内，较大的 `limit` 会按上表调小。手机按实际页大小签发游标。后续请求保持原参数和时间基准，仅更新 `cursor`。不要在 MCP 和 CLI 之间混用游标。
+
+- `records_list`、`records_analyze`、`records_fields`、`records_messages`、`records_tags`、`records_checks` 查询历史时，MCP 在内部继续只有扫描进度的页面。遇到第一批数据或最终报告就返回。手机的逐批读取和覆盖范围检查保持不变。
+- 单次工具调用最多请求 128 批，在批次之间检查约 12 秒的时间预算，客户端截止时间较早时会提前交还进度。收到 `scanPending: true` 时尚未查完，用 `nextCursor` 续查。已有结果且仅有 `nextCursor` 时，按需翻页。每个游标只用一次。
+- 会话、记录和防护日志查询以单份结果文本约 4,000 token 为目标，按 JSON 估算，另设 6,000 字节上限。遇到 `mcpOmitted` 要说明省略了哪些示例或展示字段，勿将缩短的预览当作原值。无法保留必要数据时会提示缩小查询或使用 CLI。手机报告的 `incomplete` 独立反映源数据缺口。
+- 不同分词器和宿主对文本、结构化结果的处理方式会影响实际用量。连续翻完每一页仍会累积上下文。需要批量处理原始数据时，使用本地程序配合 CLI，向 AI 提供汇总和相关样本。
+
+## 通过 CLI 逐页读取
+
+`axiomcap-mcp call` 和网页保留手机接口的分页行为。CLI 使用与 MCP 相同的参数名，请自行处理进度页。把 `SESSION` 换成正在采集的会话 ID，把 `VERSION` 和 `CURSOR` 换成首页返回的值。没有 `nextCursor` 时跳过续页命令。
 
 ```sh
 axiomcap-mcp call capture_status
@@ -43,13 +67,13 @@ axiomcap-mcp call records_analyze '{"sessionId":"SESSION","source":"liveHistory"
   "ref": {"instanceId": "INSTANCE", "sessionId": "SESSION", "recordId": "RECORD"},
   "direction": "response",
   "encoding": "utf8",
-  "limit": 16384
+  "limit": 1024
 }
 ```
 
 用 `records_get` 并指定 `includeContext: true` 可查看连接、传输协议、响应类型和手机已测得的准备请求、等待上游、传输正文三段耗时。没有分段计时时会省略 `context.timing`。
 
-调用 `records_body`，把返回的 `nextOffset` 作为下一次的 `offset`，直到没有下一页。偏移按字节计算，每页最多 65,536 字节。默认返回 Base64。请求 UTF-8 时也要检查每页的 `encoding`。二进制页应逐页解码再拼接。读取原始保存内容可超过 64 KiB 的列表预览，每侧最多保留手机配置的上限，最高 8 MiB。`actual` 优先选择实际发送或交付的版本，核对返回的 `message`。
+调用 `records_body`，把返回的 `nextOffset` 作为下一次的 `offset`，按需继续读取。偏移按字节计算，CLI 每页最多 65,536 字节，MCP 每页最多 2,048 字节。默认返回 Base64。请求 UTF-8 时也要检查每页的 `encoding`。二进制页应逐页解码再拼接。读取原始保存内容可超过 64 KiB 的列表预览，每侧最多保留手机配置的上限，最高 8 MiB。`actual` 优先选择实际发送或交付的版本，核对返回的 `message`。
 
 `retainedBytes` 表示可读取的总量，`size` 是记录报告的长度。仍在传输、只保留部分正文或达到预算时，请同时检查 `partial` 和 `incomplete`。后续字节在新快照里查看。`records_inspect`、搜索和结构化对比仍按保留预览工作。
 
