@@ -151,21 +151,16 @@ private fun TabMenu(
         Item("复制标签", Glyph.Copy) { app.repeater.duplicate(tab) }
         Item("重命名标签", Glyph.Pencil) { open(RepeaterDialog.RENAME) }
         tab.source?.let { ref ->
-            val records = app.repeater.records
-            val source = records.find(ref::matches)
-            val parent = if (tab.timelineOnly) source?.str("Parent")?.takeIf { it.isNotEmpty() } else null
-            val original = parent?.let { id -> records.find(RepeaterSource(ref.session, id)::matches) }
-            val record = original ?: source
+            val record = app.repeater.records.find(ref::matches)
             if (record != null) {
-                val label = if (tab.timelineOnly && original == null) "查看最近发送" else "查看原记录"
-                Item(label, Glyph.FileCode2) {
+                Item("查看原记录", Glyph.FileCode2) {
                     if (record.archiveOnly) showArchive(record)
                     else app.previewInOrder(PreviewRef(record.str("ID"), initialTab = 1), emptyList())
                 }
             }
         }
         Item("全部发送历史", Glyph.History) { nav.push(WorkspacePage.REPLAY_HISTORY) }
-        if (tab.editable) Item("重置请求", Glyph.RotateCcw) { open(RepeaterDialog.RESET) }
+        Item("重置请求", Glyph.RotateCcw) { open(RepeaterDialog.RESET) }
         Item("更多操作", Glyph.Settings2) { nav.push(WorkspacePage.MORE) }
         Item("关闭当前标签", Glyph.X, destructive = true, onClick = close)
     }
@@ -193,7 +188,6 @@ private fun TabStrip(state: RepeaterState, active: RepeaterTab, modifier: Modifi
                     Label(tab.title, Modifier.widthIn(max = 148.dp), size = 14, color = color, bold = selected,
                         lines = 1, mono = tab.name.isEmpty() && tab.request.url.isNotBlank())
                     if (tab.sending) IconLine(Glyph.Clock, Active, 15)
-                    else if (!tab.editable) IconLine(Glyph.LockKeyhole, Muted, 14)
                     else if (tab.hasUnsentEdits) Box(Modifier.size(6.dp).background(Accent, CircleShape)
                         .semantics { stateDescription = "有未发送的修改" })
                 }
@@ -209,21 +203,17 @@ private fun TabHistory(app: CapApp, tab: RepeaterTab, close: () -> Unit, history
     val byId = remember(records, tab.source) {
         records.filter { it.str("Session") == tab.source?.session }.associateBy { it.str("ID") }
     }
-    Sheet(if (tab.editable || tab.timelineOnly) "本标签发送历史" else "同源记录", close, scrollable = false, footer = {
+    Sheet("本标签发送历史", close, scrollable = false, footer = {
         Footer("全部发送历史", click = history)
     }) {
-        Note(when {
-            tab.editable -> "点选记录查看响应。选择「载入请求」才会替换编辑内容。"
-            tab.timelineOnly -> "仅显示本标签可用的发送记录。"
-            else -> "按时间查看原记录和已有的重放响应。"
-        })
+        Note("点选记录查看响应。选择「载入请求」才会替换编辑内容。")
         LazyColumn(Modifier.fillMaxSize()) {
             if (tab.runs.isEmpty()) item { Note("当前标签还没有发送过请求。") }
             items(tab.runs.indices.reversed().toList(), key = { tab.runs[it] }) { index ->
                 val row = byId[tab.runs[index]]
                 if (row == null) Note("第 ${index + 1} 次发送的记录已移出内存。")
                 else ReplaySummary(app, row, { tab.show(index); close() }) {
-                    val label = if (!tab.editable && !tab.timelineOnly && index == 0) "原始" else "${index + 1}"
+                    val label = "${index + 1}"
                     Tag(if (row.archiveOnly) "存档 · $label" else label,
                         if (tab.position == index) Tone.ORANGE else Tone.NEUTRAL, true)
                 }

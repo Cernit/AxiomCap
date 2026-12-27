@@ -27,14 +27,10 @@ internal fun repeaterTimelines(rows: List<Json>, workspace: String): List<Repeat
     rows.asSequence().filter {
         it.repeaterWorkspace() == workspace && it.str("RepeaterID").isNotBlank() && it.repeaterCandidate()
     }.groupBy { it.str("Session") to it.str("RepeaterID") }.map { (key, newestFirst) ->
-        val latest = newestFirst.first()
-        val source = latest.str("Parent").ifEmpty { latest.str("ID") }
-        RepeaterTimeline(key.first, key.second, source, newestFirst.asReversed().filter {
-            it.str("Parent").ifEmpty { it.str("ID") } == source
-        })
+        val ordered = newestFirst.asReversed()
+        val source = ordered.first().str("Parent").ifEmpty { ordered.first().str("ID") }
+        RepeaterTimeline(key.first, key.second, source, ordered)
     }
-
-private fun Json.canEditInRepeater() = optBoolean("CanReplay") && !optBoolean("ReadOnly") && optBoolean("RepeaterEditable")
 
 private fun Json.httpVersion() = when (str("Protocol").substringAfter('/')) {
     "3", "3.0" -> "HTTP/3"
@@ -42,36 +38,23 @@ private fun Json.httpVersion() = when (str("Protocol").substringAfter('/')) {
     else -> "HTTP/1.1"
 }
 
-// Summaries label the picker. Open a tab from fresh detail only, and let
-// the engine revalidate permissions before it accepts each change.
+// Summaries label the picker. Open a tab from fresh detail or disk archive,
+// and let the engine validate the HTTP request before each send.
 internal fun Json.repeaterCandidate(): Boolean {
     if (ticket() || str("State") in inProgressStates) return false
+    if (optInt("Code") == 101 || str("Application") == "WebSocket") return false
     val request = optJSONObject("Request")
     return if (request == null) optBoolean("CanReplay") || optBoolean("IsHTTP") && str("Method").isNotEmpty()
     else request.str("URL").let { it.startsWith("https://", true) || it.startsWith("http://", true) }
 }
 
-internal fun Json.repeaterRequest() = RepeaterRequest(
-    getString("Method"), getString("URL"), headers(), body().text(),
-)
-
-private fun Json.readOnlyRequest() =
-    RepeaterRequest(str("Method"), str("URL").substringBefore('?').substringBefore('#'), body = null)
-
-private const val ARCHIVE_REASON = "这条记录仅保留在会话存档中。"
-
-private fun Json.repeaterReason(): String = when (val reason = str("RepeaterUnavailable")) {
-    "closed_history" -> ARCHIVE_REASON
-    "non_loopback" -> "重发器仅向本机开发接口发送请求。支持的地址为 127.0.0.1 和 [::1]。"
-    "read_only_source" -> "此记录来自只读采集，无法在重发器中编辑。"
-    "imported_session" -> "导入会话仅供查看。"
-    "in_progress" -> "请求仍在进行中。"
-    "no_request" -> "没有可用的请求。"
-    "incomplete_request" -> "请求正文不完整或超过 64 KiB。"
-    "protocol_upgrade" -> "不支持 WebSocket 或协议升级请求。"
-    "unsupported_scope" -> "此来源不支持重放。"
-    "" -> "此记录仅支持查看请求和响应。"
-    else -> reason.trimEnd('。') + "。"
+internal fun Json.repeaterRequest(archived: Boolean = false): RepeaterRequest {
+    val partial = optBoolean("Partial") || optLong("Size") > body().size
+    val text = body().text()
+    return RepeaterRequest(
+        getString("Method"), getString("URL"), headers(),
+        if ((partial || archived) && text == null) "" else text,
+    )
 }
 
 internal enum class RequestPart(val title: String) {
@@ -85,14 +68,11 @@ internal class RepeaterTab(
     original: RepeaterRequest,
     initial: RepeaterRequest,
     name: String = "",
-    val editable: Boolean = true,
     history: List<String> = emptyList(),
     dirty: Boolean = false,
     val workspace: String = source?.session.orEmpty(),
     val group: String = UUID.randomUUID().toString().replace("-", "").take(24),
-    val timelineOnly: Boolean = false,
-    val archiveOnly: Boolean = false,
-    val readOnlyReason: String = "",
+    val archivedSource: Boolean = false,
 ) {
     var source by mutableStateOf(source)
         private set
@@ -110,7 +90,7 @@ internal class RepeaterTab(
     var revision by mutableIntStateOf(0)
         private set
     private var baseline by mutableIntStateOf(if (dirty) -1 else 0)
-    private var sent by mutableIntStateOf(if (editable && history.isNotEmpty()) 0 else -1)
+    private var sent by mutableIntStateOf(if (history.isNotEmpty()) 0 else -1)
     val hasUnsentEdits get() = revision != baseline && revision != sent
     val modifiedSinceSend get() = sent >= 0 && revision != sent
 
@@ -118,11 +98,11 @@ internal class RepeaterTab(
     // selected archive. Copies of the same original have separate histories.
     var runs by mutableStateOf(history)
         private set
-    var position by mutableIntStateOf(if (editable || timelineOnly || history.isEmpty()) history.lastIndex else 0)
+    var position by mutableIntStateOf(history.lastIndex)
         private set
     val result get() = runs.getOrNull(position)
     val displayId get() = result ?: source?.id?.takeUnless { sending }
-    val showingSource get() = editable && result == null && displayId != null
+    val showingSource get() = result == null && displayId != null
     var response by mutableStateOf(false)
     var issue by mutableStateOf("")
     var sending by mutableStateOf(false)
@@ -147,7 +127,7 @@ internal class RepeaterTab(
 
     // Reject a paste before the text field retains the oversized value
     // or moves its cursor. Keep the same limit for non-UI edits below.
-    fun acceptsCode(text: String): Boolean = editable && when (part) {
+    fun acceptsCode(text: String): Boolean = when (part) {
         RequestPart.RAW -> fits(text)
         RequestPart.HEADERS -> fits(request.method, request.url, text, request.body.orEmpty())
         RequestPart.BODY -> request.body != null && fits(request.method, request.url, request.headers, text)
@@ -155,7 +135,7 @@ internal class RepeaterTab(
     }
 
     fun edit(next: RepeaterRequest) {
-        if (!editable || !fits(next.method, next.url, next.headers, next.body.orEmpty())) return
+        if (!fits(next.method, next.url, next.headers, next.body.orEmpty())) return
         request = next
         scheme = next.scheme
         revision++
@@ -163,7 +143,7 @@ internal class RepeaterTab(
     }
 
     fun editRaw(text: String, protocol: String = scheme) {
-        if (!editable || !fits(text)) return
+        if (!fits(text)) return
         raw = text
         scheme = protocol
         revision++
@@ -177,7 +157,7 @@ internal class RepeaterTab(
     }
 
     fun select(next: RequestPart) {
-        if (!editable || next == part) return
+        if (next == part) return
         issue = ""
         if (next == RequestPart.RAW) {
             if (request.body == null) {
@@ -208,7 +188,6 @@ internal class RepeaterTab(
     }
 
     fun restore(value: RepeaterRequest) {
-        if (!editable) return
         request = value
         scheme = value.scheme
         raw = null
@@ -231,13 +210,11 @@ internal class RepeaterTab(
 
     fun copyAs(next: Int) = RepeaterTab(next, source, version, original, request,
         name = if (name.isBlank()) "" else name.take(28) + " 副本",
-        editable = editable, history = if (editable) emptyList() else runs, workspace = workspace,
-        timelineOnly = timelineOnly, archiveOnly = archiveOnly, readOnlyReason = readOnlyReason).also {
+        workspace = workspace, archivedSource = archivedSource).also {
         it.raw = raw
         it.scheme = scheme
         it.part = part
         if (hasUnsentEdits || request != original || raw?.let { text -> text != original.raw(version) } == true) it.revision++
-        if (!editable) it.position = position
     }
 
     fun begin() {
@@ -272,7 +249,7 @@ internal class RepeaterTab(
 }
 
 internal class RepeaterReview(
-    val owner: RepeaterTab, val row: Json?, val request: RepeaterRequest,
+    val owner: RepeaterTab, val source: RepeaterSource?, val row: Json?, val request: RepeaterRequest,
     val preview: ReviewedReplay, val revision: Int,
 ) {
     var submitted = false
@@ -364,43 +341,57 @@ internal class RepeaterState(private val app: CapApp) {
         return add { RepeaterTab(it, null, "HTTP/1.1", request, request, workspace = workspace) }
     }
 
-    private fun relatedHistory(source: RepeaterSource, row: Json) = listOf(source.id) +
-        replayFamily(records, row, includeOriginal = true).filterNot(source::matches)
-            .sortedBy { it.optLong("At") }.map { it.str("ID") }
-
     fun open(x: Json, initial: RepeaterRequest? = null): Boolean {
         val source = RepeaterSource(x.str("Session"), x.str("ID"))
         if (!x.repeaterCandidate() || x.isNull("Request") || app.rows.none(source::matches)) {
             app.message = "请求已移出或无法查看，请重新选择。"
             return false
         }
-        val editable = x.canEditInRepeater()
-        if (!editable && initial != null) {
-            app.message = "此来源只支持查看原记录和历史响应，无法带入编辑内容。"
-            return false
-        }
         val request = x.getJSONObject("Request")
-        val original = if (editable) request.repeaterRequest() else request.readOnlyRequest()
-        val history = if (editable) emptyList() else relatedHistory(source, x)
+        val original = request.repeaterRequest()
         val destination = x.repeaterWorkspace()
         return add {
-            val tab = RepeaterTab(it, source, x.httpVersion(), original, initial ?: original, editable = editable, history = history,
-                dirty = initial != null && initial != original, workspace = destination,
-                readOnlyReason = if (editable) "" else x.repeaterReason())
+            val tab = RepeaterTab(it, source, x.httpVersion(), original, initial ?: original,
+                dirty = initial != null && initial != original, workspace = destination)
             sources.add(destination, RepeaterLink(source.id, tab.group))
             tab
         }
     }
 
-    fun openArchived(row: Json, timeline: RepeaterTimeline? = null): Boolean {
+    suspend fun openArchived(row: Json, timeline: RepeaterTimeline? = null): Boolean {
         val ref = RepeaterSource(row.str("Session"), row.str("ID"))
         check(row.archiveOnly && ref.session == workspace && records.any { it === row }) { "存档已变化，请重新选择。" }
         val group = timeline?.group ?: sources.links(workspace).first { it.id == ref.id }.group
-        val request = RepeaterRequest(row.str("Method"), row.str("Origin") + row.str("Path"), body = null)
-        val history = timeline?.rows?.map { it.str("ID") } ?: relatedHistory(ref, row)
-        return add { RepeaterTab(it, ref, row.httpVersion(), request, request, editable = false, history = history,
-            workspace = workspace, group = group, timelineOnly = timeline != null,
-            archiveOnly = true, readOnlyReason = ARCHIVE_REASON) }
+        fun existing() = tabs.find { it.workspace == workspace && it.group == group }
+        existing()?.let { select(it); return true }
+        val sourceId = timeline?.source ?: ref.id
+        val sourceRow = if (sourceId != ref.id) records.find { it.str("Session") == ref.session && it.str("ID") == sourceId } else null
+        val (base, last) = withContext(Dispatchers.IO) {
+            val detail = app.recordings.read("recordDetail", ref.session, "ID" to ref.id,
+                "Rev" to row.getLong("Offset"), "Action" to "view").getJSONObject("Row")
+            val origin = when {
+                sourceRow == null -> detail
+                sourceRow.archiveOnly -> app.recordings.read("recordDetail", ref.session, "ID" to sourceId,
+                    "Rev" to sourceRow.getLong("Offset"), "Action" to "view").getJSONObject("Row")
+                else -> localDetail(sourceId)
+            }
+            origin to detail
+        }
+        check(ref.matches(last) && ref.session == workspace && records.any { it === row } && !last.isNull("Request")) {
+            "存档已变化，请重新选择。"
+        }
+        existing()?.let { select(it); return true }
+        val liveOrigin = sourceRow != null && !sourceRow.archiveOnly &&
+            app.rows.any { it.str("Session") == ref.session && it.str("ID") == sourceId }
+        val original = base.optJSONObject("Request")?.repeaterRequest(archived = !liveOrigin)
+            ?: last.getJSONObject("Request").repeaterRequest(archived = !liveOrigin)
+        val request = last.getJSONObject("Request").repeaterRequest(archived = !liveOrigin)
+        val history = timeline?.rows?.map { it.str("ID") }.orEmpty()
+        val tabSource = if (sourceRow != null) RepeaterSource(ref.session, sourceId) else ref
+        return add {
+            RepeaterTab(it, tabSource, last.httpVersion(), original, request, history = history,
+                workspace = workspace, group = group, archivedSource = !liveOrigin)
+        }
     }
 
     suspend fun resume(timeline: RepeaterTimeline): Boolean {
@@ -410,10 +401,16 @@ internal class RepeaterState(private val app: CapApp) {
         if (timeline.latest.archiveOnly) return openArchived(timeline.latest, timeline)
         val latest = timeline.latest.str("ID")
         val source = RepeaterSource(session, timeline.source)
-        val hasSource = app.rows.any(source::matches)
-        val (base, last) = withContext(Dispatchers.Default) {
+        val liveSource = app.rows.any(source::matches)
+        val archivedSource = if (liveSource) null else records.find { it.archiveOnly && source.matches(it) }
+        val (base, last) = withContext(Dispatchers.IO) {
             val sent = localDetail(latest)
-            val origin = if (hasSource && latest != source.id) localDetail(source.id) else sent
+            val origin = when {
+                liveSource && latest != source.id -> localDetail(source.id)
+                archivedSource != null -> app.recordings.read("recordDetail", session,
+                    "ID" to source.id, "Rev" to archivedSource.getLong("Offset"), "Action" to "view").getJSONObject("Row")
+                else -> sent
+            }
             origin to sent
         }
         check(last.str("Session") == session && last.str("RepeaterID") == timeline.group &&
@@ -421,24 +418,15 @@ internal class RepeaterState(private val app: CapApp) {
             app.rows.any { it.str("ID") == latest && it.str("Session") == session }) { "发送记录已变化，请重新选择。" }
         existing()?.let { select(it); return true }
         val history = timeline.rows.map { it.str("ID") }
-        // Never substitute another source for an evicted or read-only one.
-        if (!source.matches(base) || !base.canEditInRepeater() || !last.canEditInRepeater() ||
-            app.rows.none(source::matches)) {
-            val reason = when {
-                records.any { it.archiveOnly && source.matches(it) } -> "原请求已存档，可从标签菜单查看。"
-                !source.matches(base) || app.rows.none(source::matches) -> "原请求已移出内存。"
-                !base.canEditInRepeater() -> base.repeaterReason()
-                else -> last.repeaterReason()
-            }
-            val preview = last.getJSONObject("Request").readOnlyRequest()
-            return add { RepeaterTab(it, RepeaterSource(session, latest), last.httpVersion(), preview, preview,
-                editable = false, history = history, workspace = workspace, group = timeline.group,
-                timelineOnly = true, readOnlyReason = reason) }
+        val archivedOrigin = archivedSource != null
+        val original = base.optJSONObject("Request")?.repeaterRequest(archived = archivedOrigin)
+            ?: last.getJSONObject("Request").repeaterRequest(archived = archivedOrigin)
+        val request = last.getJSONObject("Request").repeaterRequest(archived = archivedOrigin)
+        val tabSource = if (liveSource || archivedOrigin) source else RepeaterSource(session, latest)
+        return add {
+            RepeaterTab(it, tabSource, last.httpVersion(), original, request,
+                history = history, workspace = workspace, group = timeline.group, archivedSource = archivedOrigin)
         }
-        val original = base.getJSONObject("Request").repeaterRequest()
-        val request = last.getJSONObject("Request").repeaterRequest()
-        return add { RepeaterTab(it, source, base.httpVersion(), original, request,
-            history = history, workspace = workspace, group = timeline.group) }
     }
 
     fun duplicate(tab: RepeaterTab) = add { tab.copyAs(it) }
@@ -456,7 +444,9 @@ internal class RepeaterState(private val app: CapApp) {
     fun retain(rows: List<Json>) {
         if (tabs.isEmpty()) return
         val removed = tabs.filter { tab ->
-            !tab.archiveOnly && tab.source?.let { source -> rows.none(source::matches) } == true
+            val source = tab.source ?: return@filter false
+            if (tab.archivedSource) app.saved.none { it.session == source.session }
+            else rows.none(source::matches)
         }
         if (active in removed && app.tab == WorkspaceTab.REPEATER) {
             app.message = "原记录已移出，关联的重发标签已关闭。"
@@ -470,25 +460,29 @@ internal class RepeaterState(private val app: CapApp) {
         if (workspace == session) choose(app.session.takeUnless { it == session }.orEmpty())
     }
 
-    private fun row(tab: RepeaterTab): Json? = tab.source?.let { source ->
-        checkNotNull(app.rows.find(source::matches)) { "原记录已移出内存，请重新选择。" }
+    private fun row(tab: RepeaterTab): Json? {
+        val source = tab.source ?: return null
+        app.rows.find(source::matches)?.let { return it }
+        if (tab.archivedSource && app.saved.any { it.session == source.session }) return null
+        error("原记录已移出内存，请重新选择。")
     }
 
     suspend fun review(tab: RepeaterTab): RepeaterReview {
-        check(tab in tabs && tab.editable && !tab.sending) { "此标签当前无法发送。" }
+        check(tab in tabs && !tab.sending) { "此标签当前无法发送。" }
         val row = row(tab)
+        val source = tab.source
         val revision = tab.revision
         val request = tab.current()
         return withContext(Dispatchers.Default) {
             val edit = request.build(tab, row)
             val preview = ReviewedReplay(edit, Bridge.invoke("replayPreview", *tab.args(row), "Edit" to edit))
-            RepeaterReview(tab, row, request, preview, revision)
+            RepeaterReview(tab, source, row, request, preview, revision)
         }
     }
 
     fun send(tab: RepeaterTab, review: RepeaterReview) {
-        if (tab !in tabs || !tab.editable || tab.sending || review.submitted) return
-        if (tab !== review.owner || tab.revision != review.revision || (tab.source == null) != (review.row == null) ||
+        if (tab !in tabs || tab.sending || review.submitted) return
+        if (tab !== review.owner || tab.revision != review.revision || tab.source != review.source ||
             review.row != null && tab.source?.matches(review.row) != true) {
             tab.issue = "请求已变化，请重新确认。"
             return

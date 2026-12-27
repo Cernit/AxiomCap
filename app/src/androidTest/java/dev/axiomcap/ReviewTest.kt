@@ -432,7 +432,6 @@ class ReviewTest {
             assertFalse(state.open(first.copy().put("Session", "other")))
             for (source in listOf(first, second, first)) {
                 assertTrue(state.open(source))
-                assertFalse(state.active!!.editable)
                 state.close(state.active!!)
             }
             val entries = state.entries()

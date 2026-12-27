@@ -32,16 +32,13 @@ func (x Exchange) localDetail(action string) any {
 		reason = "closed_history"
 	}
 	x.CanReplay = reason == ""
-	repeaterReason := x.repeaterUnavailable()
 	return struct {
 		Exchange
 		ReplayUnavailable       string `json:",omitempty"`
 		RowVersion              int64
-		RepeaterEditable        bool
-		RepeaterUnavailable     string `json:",omitempty"`
 		Versions                inspect.Versions
 		RequestQuery, SentQuery *inspect.QueryPreview `json:",omitempty"`
-	}{x, reason, x.changedAt, repeaterReason == "", repeaterReason,
+	}{x, reason, x.changedAt,
 		x.versions(), query(x.Request), query(x.Sent)}
 }
 

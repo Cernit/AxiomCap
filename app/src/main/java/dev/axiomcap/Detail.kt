@@ -177,7 +177,7 @@ private fun RecordHeader(x: Json, allowRepeater: Boolean, openRepeater: () -> Un
             Label(x.title() + " · " + x.str("Protocol").replace("HTTPS/", "HTTP/"),
                 Modifier.weight(1f), 13, Muted, lines = 2)
             if (canView)
-                Link(if (x.optBoolean("RepeaterEditable")) "发送到重发器" else "在重发器查看", Active, Glyph.Repeat2, openRepeater)
+                Link("发送到重发器", Active, Glyph.Repeat2, openRepeater)
             else Label(stamp(x.optLong("At")), size = 12, color = Muted, mono = true)
         }
     }

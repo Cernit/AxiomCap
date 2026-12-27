@@ -173,7 +173,7 @@ internal fun ExchangeEditor(
     ) {
         Scroll {
             if (replay) {
-                if (openRepeater != null && source.optBoolean("RepeaterEditable")) {
+                if (openRepeater != null) {
                     InfoRow("发送到重发器", "带入当前编辑", icon = Glyph.Repeat2) {
                         if (!submitting) openRepeater(RepeaterRequest(method, url, headers, body.takeIf { raw != null }))
                     }

@@ -24,7 +24,7 @@ func (cmd command) newRequest() bool {
 
 func (e *Engine) composeSourceLocked(cmd command) (Exchange, error) {
 	if cmd.Action == "composeInSession" && !e.canComposeLocked(cmd.Session) {
-		return Exchange{}, errors.New("所选会话已移出或只读，请重新选择会话")
+		return Exchange{}, errors.New("所选会话已移出或不可用，请重新选择会话")
 	}
 	return Exchange{Summary: Summary{Session: cmd.Session, RepeaterTemporary: cmd.Action == "compose"}, Request: &Message{}}, nil
 }
@@ -83,6 +83,16 @@ func checkedEdit(original, m *Message, request bool) (*Message, error) {
 	return out, nil
 }
 
+// When a captured or imported request body was truncated past the 64 KiB
+// preview limit, Repeater still lets the user edit and send a text body
+// while keeping any original trailers intact.
+func repeaterEditBase(original *Message) *Message {
+	if original != nil && (original.Partial || original.Size > int64(len(original.Body)) || len(original.Body) > bodyLimit) {
+		return &Message{Trailers: original.Trailers}
+	}
+	return original
+}
+
 func (e *Engine) editorSource(cmd command) (*Message, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -91,15 +101,24 @@ func (e *Engine) editorSource(cmd command) (*Message, error) {
 		return x.Request, err
 	}
 	switch cmd.Action {
-	case "replay", "repeater":
+	case "replay":
 		x, err := e.localTrafficLocked(cmd)
 		if err != nil {
 			return nil, err
 		}
-		if !x.replayable() || cmd.Action == "repeater" && x.ReadOnly {
+		if !x.replayable() {
 			return nil, errReadScope
 		}
 		return x.Request, nil
+	case "repeater":
+		x, err := e.localTrafficLocked(cmd)
+		if err != nil {
+			return nil, err
+		}
+		if !x.repeaterSourceAllowed() {
+			return nil, errReadScope
+		}
+		return repeaterEditBase(x.Request), nil
 	case "request", "response":
 		x, err := e.localWaitingLocked(cmd, cmd.Action)
 		if err != nil {
@@ -150,15 +169,12 @@ func (e *Engine) buildEdit(cmd command) (*Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	return m, cmd.checkRepeater(original, m)
+	return m, cmd.checkRepeater(m)
 }
 
-func (cmd command) checkRepeater(original, request *Message) error {
-	if cmd.newRequest() {
-		return repeaterScope(nil, request)
-	}
-	if cmd.Action == "repeater" {
-		return repeaterScope(original, request)
+func (cmd command) checkRepeater(request *Message) error {
+	if cmd.newRequest() || cmd.Action == "repeater" {
+		return checkRepeaterRequest(request)
 	}
 	return nil
 }
@@ -221,6 +237,7 @@ func (e *Engine) localReplayLocked(cmd command) (Exchange, *Message, error) {
 		return x, nil, errReadInvalid
 	}
 	var err error
+	var base *Message
 	if cmd.newRequest() {
 		if cmd.Edit == nil || !editableBody(cmd.Edit) || len(cmd.Edit.Trailers) != 0 {
 			return x, nil, errReadInvalid
@@ -229,6 +246,7 @@ func (e *Engine) localReplayLocked(cmd command) (Exchange, *Message, error) {
 		if err != nil {
 			return x, nil, err
 		}
+		base = x.Request
 	} else {
 		if cmd.Action != "" && cmd.Action != "replay" && cmd.Action != "repeater" {
 			return x, nil, errReadInvalid
@@ -237,23 +255,32 @@ func (e *Engine) localReplayLocked(cmd command) (Exchange, *Message, error) {
 		if err != nil {
 			return x, nil, err
 		}
-		if !x.replayable() || cmd.Action == "repeater" && x.ReadOnly {
-			return x, nil, errReadScope
+		if cmd.Action == "repeater" {
+			if !x.repeaterSourceAllowed() {
+				return x, nil, errReadScope
+			}
+			base = repeaterEditBase(x.Request)
+			if base != x.Request && (cmd.Edit == nil || !editableBody(cmd.Edit)) {
+				return x, nil, errReadInvalid
+			}
+		} else {
+			if !x.replayable() {
+				return x, nil, errReadScope
+			}
+			base = x.Request
 		}
 	}
-	m, err := checkedEdit(x.Request, cmd.Edit, true)
+	m, err := checkedEdit(base, cmd.Edit, true)
 	if err != nil {
+		return x, nil, err
+	}
+	if err := cmd.checkRepeater(m); err != nil {
 		return x, nil, err
 	}
 	if m.Headers.Get("Upgrade") != "" {
 		return x, nil, errReadScope
 	}
-	// A standalone development session retains its original destination
-	// even when one of its records is opened through the one-shot editor.
-	if x.Source == repeaterSource {
-		return x, m, repeaterScope(x.Request, m)
-	}
-	return x, m, cmd.checkRepeater(x.Request, m)
+	return x, m, nil
 }
 
 func replayDigest(cmd command) string {

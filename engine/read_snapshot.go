@@ -17,17 +17,15 @@ type querySnapshot struct {
 }
 
 type extensionRow struct {
-	revision         int64
-	scan             string
-	findings         []finding
-	repeaterEditable bool
+	revision int64
+	scan     string
+	findings []finding
 }
 type androidSummary struct {
 	RowVersion int64
 	Summary
 	ProtocolTags                           []string
 	IsHTTP, IsFailure, EncryptedConnection bool
-	RepeaterEditable                       bool `json:",omitempty"`
 }
 
 func (s querySnapshot) project(changes []Summary, order []string) []androidSummary {
@@ -45,7 +43,7 @@ func (s querySnapshot) project(changes []Summary, order []string) []androidSumma
 		row := query.Row{Source: x.Source, Method: x.Method, Code: x.Code, DeliveredCode: x.DeliveredCode,
 			GRPCStatus: x.GRPCStatus, Application: x.Application, Protocol: x.Protocol, State: x.State}
 		ext := s.extensions[x.ID]
-		out[i] = androidSummary{ext.revision, x, row.Protocols(), row.HTTP(), row.Outcome().IsFailure, row.Encrypted(), ext.repeaterEditable}
+		out[i] = androidSummary{ext.revision, x, row.Protocols(), row.HTTP(), row.Outcome().IsFailure, row.Encrypted()}
 	}
 	return out
 }

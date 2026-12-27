@@ -337,20 +337,28 @@ func TestRepeaterArchivePagesAndSelectedOriginals(t *testing.T) {
 	}
 }
 
-func TestRepeaterSessionRejectsMissingOrReadOnlyDestination(t *testing.T) {
+func TestRepeaterSessionAllowsAnyLoadedSessionAndRejectsInvalidDestinations(t *testing.T) {
 	e := newEngine()
 	m := &Message{Method: "GET", URL: "https://" + repeaterDemo + "/items"}
-	for _, source := range []string{jsonSource, harSource, "离线明文", "只读"} {
+	for _, source := range []string{jsonSource, harSource, "离线明文", "eBPF 旁路 · eCapture"} {
 		x := e.record(flow{Source: source}, uid())
-		x.ReadOnly = source == "只读"
+		x.ReadOnly = source != "离线明文"
 		e.put(x)
-		if _, err := e.previewReplay(command{Action: "composeInSession", Session: x.Session, Edit: m}); err == nil {
-			t.Fatal("read-only destination", source)
+		if _, err := e.previewReplay(command{Action: "composeInSession", Session: x.Session, Edit: m}); err != nil {
+			t.Fatalf("rejected loaded session %s: %v", source, err)
 		}
 	}
 	temp := sendInWorkspace(t, e, command{Action: "compose", Edit: m})
 	e.switchMode(Config{Mode: "debug", Backend: "vpn"})
 	defer e.switchMode(Config{Mode: "off"})
+	for _, edit := range []*Message{
+		{Method: "GET", URL: "https://example.invalid/"},
+		{Method: "GET", URL: m.URL, Headers: http.Header{"Cookie": {"private"}}},
+	} {
+		if _, err := e.previewReplay(command{Action: "composeInSession", Session: e.session, Edit: edit}); err != nil {
+			t.Fatalf("rejected valid composeInSession request %s: %v", edit.URL, err)
+		}
+	}
 	for _, cmd := range []command{
 		{Action: "composeInSession"},
 		{Action: "composeInSession", Session: uid()},
@@ -358,8 +366,8 @@ func TestRepeaterSessionRejectsMissingOrReadOnlyDestination(t *testing.T) {
 		{Action: "composeInSession", Session: e.session, ID: uid()},
 		{Action: "composeInSession", Session: e.session, Rev: 1},
 		{Action: "composeInSession", Session: e.session, RepeaterID: "unbounded"},
-		{Action: "composeInSession", Session: e.session, Edit: &Message{Method: "GET", URL: "https://example.invalid/"}},
-		{Action: "composeInSession", Session: e.session, Edit: &Message{Method: "GET", URL: m.URL, Headers: http.Header{"Cookie": {"private"}}}},
+		{Action: "composeInSession", Session: e.session, Edit: &Message{Method: "GET", URL: "https://example.invalid:65536/"}},
+		{Action: "composeInSession", Session: e.session, Edit: &Message{Method: "GET", URL: m.URL, Headers: http.Header{"Upgrade": {"websocket"}}}},
 	} {
 		if cmd.Edit == nil {
 			cmd.Edit = m

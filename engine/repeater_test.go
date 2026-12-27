@@ -115,7 +115,7 @@ func TestRepeaterComposeThenEdit(t *testing.T) {
 	}
 }
 
-func TestRepeaterRejectsUnsafeOrAmbiguousNewRequests(t *testing.T) {
+func TestRepeaterRejectsInvalidNewRequestsAndAllowsAnyHostOrHeaders(t *testing.T) {
 	e := newEngine()
 	const url = "http://127.0.0.1:8080/"
 	m := &Message{Method: "GET", URL: url}
@@ -126,11 +126,10 @@ func TestRepeaterRejectsUnsafeOrAmbiguousNewRequests(t *testing.T) {
 		{Action: "compose", Edit: m, Rev: 1},
 		{Action: "compose"},
 		{Action: "repeater", Edit: m},
-		{Action: "compose", Edit: &Message{Method: "GET", URL: "https://example.test/"}},
-		{Action: "compose", Edit: &Message{Method: "GET", URL: "https://127.0.0.1.example.test/"}},
 		{Action: "compose", Edit: &Message{Method: "GET", URL: "https://127.0.0.1:65536/"}},
-		{Action: "compose", Edit: &Message{Method: "GET", URL: url, Headers: http.Header{"Cookie": {"test"}}}},
-		{Action: "compose", Edit: &Message{Method: "GET", URL: url, Headers: http.Header{"authorization": {"test"}}}},
+		{Action: "compose", Edit: &Message{Method: "GET", URL: "http://127.0.0.1:/"}},
+		{Action: "compose", Edit: &Message{Method: "GET", URL: "https://example.test/#frag"}},
+		{Action: "compose", Edit: &Message{Method: "GET", URL: "https://user@example.test/"}},
 		{Action: "compose", Edit: &Message{Method: "CONNECT", URL: url}},
 		{Action: "compose", Edit: &Message{Method: "GET", URL: url, Body: []byte{0, 255}}},
 		{Action: "compose", Edit: &Message{Method: "GET", URL: url, Trailers: http.Header{"X-End": {"x"}}}},
@@ -145,83 +144,91 @@ func TestRepeaterRejectsUnsafeOrAmbiguousNewRequests(t *testing.T) {
 	if len(e.localWrites) != 0 || len(e.rows) != 0 {
 		t.Fatal("invalid requests created state")
 	}
-}
-
-func TestRepeaterPickerMatchesDetailAndEditor(t *testing.T) {
-	e := newEngine()
-	var rev int64
-	for _, tc := range []struct {
-		url      string
-		readOnly bool
-		headers  http.Header
-		want     bool
-	}{
-		{"http://127.0.0.1:8080/items", false, nil, true},
-		{"http://127.0.0.1:8080/items", true, nil, false},
-		{"http://127.0.0.1:8080/items", false, http.Header{"Cookie": {"example"}}, false},
-		{"https://example.test/items", false, nil, false},
-		{"https://" + repeaterDemo + "/items", false, nil, true},
+	for _, edit := range []*Message{
+		{Method: "GET", URL: "https://example.test/items"},
+		{Method: "GET", URL: "https://127.0.0.1.example.test/"},
+		{Method: "GET", URL: "http://localhost:8080/items"},
+		{Method: "GET", URL: "http://[::1]:9000/"},
+		{Method: "GET", URL: "https://example.test/items", Headers: http.Header{
+			"Cookie": {"session=abc"}, "Authorization": {"Bearer token"}, "X-Api-Key": {"k1"},
+		}},
 	} {
-		x := e.record(flow{}, uid())
-		x.CanReplay, x.State, x.ReadOnly = true, "已完成", tc.readOnly
-		x.Request = &Message{Method: "GET", URL: tc.url, Headers: tc.headers}
-		e.put(x)
-		x, _ = e.lookup(x.ID)
-		delta := e.snapshotFor(rev, true).(map[string]any)
-		rev = delta["Rev"].(int64)
-		rows := delta["Rows"].([]androidSummary)
-		if len(rows) != 1 || rows[0].ID != x.ID || rows[0].RepeaterEditable != tc.want {
-			t.Fatal("unexpected picker eligibility", rows)
-		}
-		var detail struct {
-			RepeaterEditable    bool
-			RepeaterUnavailable string
-		}
-		data, err := json.Marshal(x.localDetail("view"))
-		if err != nil || json.Unmarshal(data, &detail) != nil || detail.RepeaterEditable != tc.want {
-			t.Fatal("detail does not agree with picker", detail, err)
-		}
-		if (detail.RepeaterUnavailable == "") != tc.want || strings.Contains(detail.RepeaterUnavailable, "example") || strings.Contains(detail.RepeaterUnavailable, tc.url) {
-			t.Fatal("eligibility explanation missing or exposed request data", detail)
-		}
-		read, _ := json.Marshal(editorFields{Method: "GET", URL: tc.url})
-		cmd := command{Action: "repeater", ID: x.ID, Session: x.Session, Rev: x.changedAt, Read: read, Edit: x.Request}
-		if _, err := e.buildEdit(cmd); (err == nil) != tc.want {
-			t.Fatal("editor", err)
-		}
-		if _, err := e.previewReplay(cmd); (err == nil) != tc.want {
-			t.Fatal("preview", err)
+		if _, err := e.previewReplay(command{Action: "compose", Edit: edit}); err != nil {
+			t.Fatalf("rejected valid repeater request %s: %v", edit.URL, err)
 		}
 	}
 }
 
-func TestRepeaterHistoryReadOnlyReasons(t *testing.T) {
+func TestRepeaterAllowsExternalReadOnlyImportedAndAuthSources(t *testing.T) {
+	e := newEngine()
 	for _, tc := range []struct {
-		reason string
+		name     string
+		source   string
+		url      string
+		readOnly bool
+		canRep   bool
+		partial  bool
+		headers  http.Header
+		trailers http.Header
+	}{
+		{"loopback", "本地 VPN", "http://127.0.0.1:8080/items", false, true, false, nil, nil},
+		{"ecapture", "eBPF 旁路 · eCapture", "https://api.example.test/items", true, true, false, http.Header{"Authorization": {"Bearer abc"}}, nil},
+		{"cookies", "本地 VPN", "https://shop.example.test/items", false, true, false, http.Header{"Cookie": {"sid=1"}, "X-Auth-Token": {"t"}}, http.Header{"X-End": {"1"}}},
+		{"har", harSource, "https://shop.example.test/har", true, false, false, nil, nil},
+		{"json", jsonSource, "https://shop.example.test/json", true, false, false, nil, nil},
+		{"partial", "本地 VPN", "https://shop.example.test/large", false, false, true, nil, nil},
+		{"demo", "本地 VPN", "https://" + repeaterDemo + "/items", false, true, false, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := e.record(flow{Source: tc.source}, uid())
+			x.CanReplay, x.State, x.ReadOnly = tc.canRep, "已完成", tc.readOnly
+			x.Request = &Message{Method: "POST", URL: tc.url, Headers: tc.headers, Trailers: tc.trailers,
+				Body: []byte("hello"), Partial: tc.partial}
+			if tc.partial {
+				x.Request.Size = int64(bodyLimit + 100)
+			}
+			e.put(x)
+			x, _ = e.lookup(x.ID)
+			read, _ := json.Marshal(editorFields{
+				Method: "POST", URL: "https://other.example.test/changed",
+				Headers: "Cookie: edited=1\nAuthorization: Bearer next", Body: "updated",
+			})
+			cmd := command{Action: "repeater", ID: x.ID, Session: x.Session, Rev: x.changedAt, Read: read}
+			edit, err := e.buildEdit(cmd)
+			if err != nil {
+				t.Fatal("buildEdit failed:", err)
+			}
+			if edit.Headers.Get("Cookie") != "edited=1" || edit.Headers.Get("Authorization") != "Bearer next" ||
+				edit.Trailers.Get("X-End") != tc.trailers.Get("X-End") {
+				t.Fatal("unexpected headers or trailers:", edit.Headers, edit.Trailers)
+			}
+			cmd.Edit = edit
+			if _, err := e.previewReplay(cmd); err != nil {
+				t.Fatal("previewReplay failed:", err)
+			}
+		})
+	}
+	// In-progress or missing requests still cannot be used as Repeater sources.
+	for _, tc := range []struct {
+		name   string
 		change func(*Exchange)
 	}{
-		{"closed_history", func(x *Exchange) { x.changedAt = 0 }},
-		{"closed_history", func(x *Exchange) { x.changedAt = -1 }},
-		{"imported_session", func(x *Exchange) { x.Source, x.ReadOnly = harSource, true }},
-		{"imported_session", func(x *Exchange) { x.Source, x.ReadOnly = jsonSource, true }},
-		{"read_only_source", func(x *Exchange) { x.ReadOnly = true }},
-		{"unsupported_scope", func(x *Exchange) { x.CanReplay = false }},
 		{"no_request", func(x *Exchange) { x.Request = nil }},
 		{"in_progress", func(x *Exchange) { x.State = "发送中" }},
-		{"incomplete_request", func(x *Exchange) { x.Request.Partial = true }},
-		{"incomplete_request", func(x *Exchange) { x.Request.Size = 1 }},
-		{"incomplete_request", func(x *Exchange) { x.Request.Body = make([]byte, bodyLimit+1) }},
-		{"protocol_upgrade", func(x *Exchange) { x.Code = 101 }},
-		{"non_loopback", func(x *Exchange) { x.Request.URL = "https://shop.example.test/items" }},
-		{"non_loopback", func(x *Exchange) { x.Request.URL = "http://localhost/items" }},
-		{"", func(x *Exchange) { x.Request.URL = "http://[::1]/items" }},
+		{"waiting_ticket", func(x *Exchange) { x.Ticket = uid() }},
 	} {
-		x := Exchange{Summary: Summary{State: "已完成", CanReplay: true}, changedAt: 1,
-			Request: &Message{Method: "GET", URL: "http://127.0.0.1/items"}}
-		tc.change(&x)
-		if got := x.repeaterUnavailable(); got != tc.reason || x.repeaterEditable() != (got == "") {
-			t.Errorf("got %q, want %q", got, tc.reason)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			x := e.record(flow{}, uid())
+			x.State, x.Request = "已完成", &Message{Method: "GET", URL: "https://example.test/items"}
+			tc.change(&x)
+			e.put(x)
+			x, _ = e.lookup(x.ID)
+			cmd := command{Action: "repeater", ID: x.ID, Session: x.Session, Rev: x.changedAt,
+				Edit: &Message{Method: "GET", URL: "https://example.test/items"}}
+			if _, err := e.previewReplay(cmd); err == nil {
+				t.Fatal("accepted unavailable source")
+			}
+		})
 	}
 }
 
@@ -283,18 +290,13 @@ func TestRepeaterOfflineExampleAndOriginBinding(t *testing.T) {
 	if result.Kind != "json" || diff.Changed != 3 {
 		t.Fatal(result, diff)
 	}
-	cmd.Edit = &Message{Method: "GET", URL: "http://127.0.0.1:9000/"}
-	if _, err := e.previewReplay(cmd); err == nil {
-		t.Fatal("allowed changing the origin")
+	cmd.Edit = &Message{Method: "GET", URL: "https://example.test/other", Headers: http.Header{"Cookie": {"sid=1"}}}
+	if _, err := e.previewReplay(cmd); err != nil {
+		t.Fatal("failed changing origin in repeater tab:", err)
 	}
 	cmd.Action = ""
-	if _, err := e.previewReplay(cmd); err == nil {
-		t.Fatal("a standalone development session lost its origin binding")
-	}
-	if repeaterScope(nil, &Message{URL: "http://[::1]:9000/"}) != nil ||
-		repeaterScope(&Message{URL: "http://127.0.0.1:8000/"}, cmd.Edit) == nil ||
-		repeaterScope(&Message{URL: "https://example.test/"}, cmd.Edit) == nil {
-		t.Fatal("unexpected origin binding")
+	if _, err := e.previewReplay(cmd); err != nil {
+		t.Fatal("failed changing origin in one-shot replay:", err)
 	}
 }
 

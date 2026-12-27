@@ -300,24 +300,27 @@ class RepeaterTest {
             assertEquals(2, state.entries().size)
             val archive = state.records.filter { it.archiveOnly }
             assertEquals(setOf(id, original, older, newer, single), archive.map { it.str("ID") }.toSet())
-            assertTrue(archive.none { it.has("Request") || it.has("Response") || it.optBoolean("RepeaterEditable") })
+            assertTrue(archive.none { it.has("Request") || it.has("Response") })
         }
         tap("/marked")
-        waitLabel("仅保留在会话存档中", true)
-        ui.onNodeWithText("发送").assertDoesNotExist()
-        tap("响应  200")
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("$REPEATER_DEMO/marked")
+        ui.onNodeWithText("发送").assertIsDisplayed()
+        tap("原始响应  200")
         waitLabel("body/marked", true)
         icon("关闭标签")
         tap("2 次发送")
-        waitLabel("仅显示本标签", true)
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("$REPEATER_DEMO/second")
+        ui.onNodeWithText("发送").assertIsDisplayed()
         ui.runOnIdle {
             val state = app.repeater
-            assertFalse(state.active!!.editable)
+            assertTrue(state.active!!.archivedSource)
             assertEquals(listOf(older, newer), state.active!!.runs)
             assertEquals(2, state.entries().size)
         }
         icon("上一次发送")
         waitLabel("body/first", true)
+        tap("载入请求")
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("$REPEATER_DEMO/first")
         tap("1 / 2")
         waitLabel("本标签发送历史")
         tap("全部发送历史")
@@ -347,11 +350,11 @@ class RepeaterTest {
     @Test fun historyMergesArchivedAndLiveSendsWithoutDuplicatingTheLatestResult() {
         val (original, older, newer) = archivedHistory(keepLatest = true)
         tap("2 次发送")
-        waitLabel("仅显示本标签", true)
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("$REPEATER_DEMO/second")
         ui.runOnIdle {
             val state = app.repeater
             val active = state.active!!
-            assertFalse(active.editable)
+            assertTrue(active.archivedSource)
             assertEquals(2, state.entries().size)
             assertEquals(listOf(older, newer), active.runs)
             assertEquals(newer, active.result)
@@ -365,14 +368,23 @@ class RepeaterTest {
         tap("响应")
         waitLabel("body/parent", true)
         Espresso.pressBack()
-        waitLabel("仅显示本标签", true)
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("$REPEATER_DEMO/second")
         icon("上一次发送")
         waitLabel("body/first", true)
-        ui.onNodeWithText("载入请求").assertDoesNotExist()
+        ui.onNodeWithText("载入请求").assertIsDisplayed()
         icon("下一次发送")
         waitLabel("body/second", true)
+        tap("请求")
+        type("目标地址与参数", "$REPEATER_DEMO/items?page=2")
+        send()
+        waitLabel("pine", true)
+        val third = ui.runOnIdle {
+            val active = app.repeater.active!!
+            assertEquals(3, active.runs.size)
+            active.runs.last()
+        }
         icon("关闭标签")
-        waitLabel("2 次发送")
+        waitLabel("3 次发送")
         ui.runOnIdle {
             val state = app.repeater
             assertEquals(2, state.entries().size)
@@ -401,7 +413,7 @@ class RepeaterTest {
             assertNull(state.active)
             assertEquals(2, state.entries().size)
             val timeline = state.entries().mapNotNull { it.timeline }.single()
-            assertEquals(listOf(older, newer), timeline.rows.map { it.str("ID") })
+            assertEquals(listOf(older, newer, third), timeline.rows.map { it.str("ID") })
             assertTrue(timeline.rows.first().archiveOnly)
             assertFalse(timeline.latest.archiveOnly)
         }
@@ -544,14 +556,13 @@ class RepeaterTest {
             val history = repeaterTimelines(app.rows, session).single { it.group == selected }
             assertTrue(state.resume(history))
             val tab = state.active!!
-            assertFalse(tab.editable)
             assertEquals(listOf(runs[0], runs[2]), tab.runs)
             assertEquals(runs[2], tab.result)
             assertTrue(state.resume(history))
             assertSame(tab, state.active)
         }
-        waitLabel("仅显示本标签", true)
-        ui.onNodeWithText("发送").assertDoesNotExist()
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("$REPEATER_DEMO/echo?version=2")
+        ui.onNodeWithText("发送").assertIsDisplayed()
         icon("上一次发送")
         waitLabel("响应正文")
         ui.runOnIdle {
@@ -702,57 +713,61 @@ class RepeaterTest {
         tap("完成")
     }
 
-    @Test fun externalRecordIsReadOnlyAndCanCompareRecordedResponses() {
+    @Test fun externalRecordWithAuthHeadersIsEditableAndCanRetargetAndSend() {
         created.add(session)
-        val child = fixtureId()
-        fun recorded(rowID: String, page: Int): Json {
-            val route = "/items?page=$page"
-            val request = message("").put("URL", "https://shop.example.test$route").put("Method", "GET")
-            return json(
-                "ID" to rowID, "Session" to session, "Source" to if (page == 1) "本地 VPN" else "独立重放",
-                "State" to "已完成", "Host" to "shop.example.test", "Path" to route, "Method" to "GET",
-                "Protocol" to "HTTP/1.1", "At" to System.currentTimeMillis() + page, "Duration" to 20,
-                "Code" to 200, "CanReplay" to true, "Request" to request, "Parent" to if (page == 1) "" else id,
-                "Response" to message("""{"items":["item-$page"]}""").put("Code", 200),
-                "Delivered" to message("""{"items":["display-$page"]}""").put("Code", 200),
-            )
-        }
-        app.openFixture(json("Rows" to JSONArray().put(recorded(id, 1)).put(recorded(child, 2))))
+        val request = message("").put("URL", "https://shop.example.test$path").put("Method", "GET")
+            .put("Headers", json("Cookie" to JSONArray().put("sid=abc"), "Authorization" to JSONArray().put("Bearer demo")))
+        val row = json(
+            "ID" to id, "Session" to session, "Source" to "本地 VPN",
+            "State" to "已完成", "Host" to "shop.example.test", "Path" to path, "Method" to "GET",
+            "Protocol" to "HTTPS/1.1", "At" to System.currentTimeMillis(), "Duration" to 20,
+            "Code" to 200, "CanReplay" to true, "Request" to request,
+            "Response" to message("""{"items":["item-1"]}""").put("Code", 200),
+            "Delivered" to message("""{"items":["display-1"]}""").put("Code", 200),
+        )
+        app.openFixture(json("Rows" to JSONArray().put(row)))
         sync { app.refresh(); app.filterSession = session }
         tap(path)
-        tap("在重发器查看")
-        waitLabel("仅向本机开发接口", true)
-        ui.onNodeWithText("发送").assertDoesNotExist()
-        ui.onNodeWithContentDescription("目标地址与参数").assertDoesNotExist()
-        icon("下一次发送")
-        waitLabel("item-2", true)
+        tap("发送到重发器")
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("https://shop.example.test$path")
+        ui.onNodeWithText("发送").assertIsDisplayed()
+        ui.onNodeWithText("只读", substring = true).assertDoesNotExist()
+        tap("原始响应  200")
+        waitLabel("item-1", true)
         tap("实际交付")
-        waitLabel("display-2", true)
+        waitLabel("display-1", true)
         tap("上游响应")
-        waitLabel("item-2", true)
-        ui.onNodeWithText("载入请求").assertDoesNotExist()
-        ui.runOnIdle {
-            assertFalse(app.repeater.active!!.editable)
-            assertEquals(child, app.repeater.active!!.result)
-        }
+        waitLabel("item-1", true)
+        tap("请求")
+        type("目标地址与参数", "$REPEATER_DEMO/items?page=2")
+        tap("发送")
+        waitLabel("目标已更改", true)
+        tap("发送新请求")
+        ui.waitUntil(10_000) { app.repeater.active?.let { !it.sending && it.result != null && it.response } == true }
+        waitLabel("pine", true)
         tap("对比原记录")
         waitLabel("items[0]")
         tap("完成")
         ui.runOnIdle { assertEquals(2, app.rows.count { it.str("Session") == session }) }
     }
 
-    @Test fun standaloneRequestsValidateLocallyBeforeConfirmation() {
+    @Test fun standaloneRequestsAllowExternalUrlsAndAuthHeadersAndRejectInvalidUrls() {
         tap("重发")
         tap("新建空白请求")
-        type("目标地址与参数", "https://example.test/items")
+        type("目标地址与参数", "https://example.test:65536/items")
         tap("发送")
-        waitLabel("仅向本机开发接口", true)
+        waitLabel("端口范围为 1 到 65535", true)
         ui.onNodeWithText("发送新请求").assertDoesNotExist()
-        type("目标地址与参数", "http://127.0.0.1:9080/items")
+        type("目标地址与参数", "https://example.test/items")
         tap("请求头")
-        type("编辑请求头", "Cookie: synthetic")
+        type("编辑请求头", "Cookie: synthetic\nAuthorization: Bearer test")
         tap("发送")
-        waitLabel("仅供查看", true)
+        waitLabel("发送新请求")
+        tap("取消")
+        type("编辑请求头", "Upgrade: websocket")
+        tap("发送")
+        waitLabel("不支持发送协议升级请求", true)
+        ui.onNodeWithText("发送新请求").assertDoesNotExist()
         ui.runOnIdle {
             val tab = app.repeater.active!!
             assertTrue(tab.runs.isEmpty())
@@ -818,14 +833,14 @@ class RepeaterTest {
         }
     }
 
-    @Test fun pickerFindsImportedLocalSampleButDoesNotEnableEditing() {
+    @Test fun pickerFindsImportedSampleAndOpensEditableRepeaterTab() {
         created.add(session)
         val route = "/offline-inventory?item=37"
-        val request = message("").put("URL", "http://127.0.0.1:8091$route").put("Method", "GET")
+        val request = message("").put("URL", "https://shop.example.test$route").put("Method", "GET")
         val row = json(
             "ID" to id, "Session" to session, "Source" to HAR_SOURCE, "State" to "已完成",
-            "Method" to "GET", "Host" to "127.0.0.1", "Path" to route, "Port" to 8091,
-            "Protocol" to "HTTP/1.1", "At" to System.currentTimeMillis(), "Duration" to 8,
+            "Method" to "GET", "Host" to "shop.example.test", "Path" to route, "Port" to 443,
+            "Protocol" to "HTTPS/1.1", "At" to System.currentTimeMillis(), "Duration" to 8,
             "CanReplay" to false, "ReadOnly" to true, "Request" to request,
             "Code" to 200, "Response" to message("""{"item":"pencil"}""").put("Code", 200),
         )
@@ -835,15 +850,20 @@ class RepeaterTest {
         ui.onNodeWithText(route).assertDoesNotExist()
         tap("从记录选择")
         waitLabel(route)
+        ui.onNodeWithText("只读").assertDoesNotExist()
         type("搜索主机、方法或路径", "nothing-here")
         waitLabel("没有匹配的请求", true)
         type("搜索主机、方法或路径", "offline-inventory")
         ui.onNode(hasText(route) and hasAnyAncestor(isDialog())).performScrollTo().performClick()
-        waitLabel("导入会话仅供查看", true)
-        ui.onNodeWithText("发送").assertDoesNotExist()
-        tap("响应  200")
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("https://shop.example.test$route")
+        ui.onNodeWithText("发送").assertIsDisplayed()
+        tap("原始响应  200")
         waitLabel("pencil", true)
-        ui.runOnIdle { assertFalse(app.repeater.active!!.editable) }
+        tap("请求")
+        type("目标地址与参数", "$REPEATER_DEMO/items?page=1")
+        send()
+        waitLabel("oak", true)
+        ui.runOnIdle { assertEquals(2, app.rows.count { it.str("Session") == session }) }
     }
 
     @Test fun stopWhileWaitingAfterRotationDoesNotSubmitAgain() {

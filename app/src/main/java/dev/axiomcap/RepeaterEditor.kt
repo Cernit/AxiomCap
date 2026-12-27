@@ -70,21 +70,7 @@ internal fun ColumnScope.RepeaterEditor(
             tab.show(tab.position + 1)
         }
         Spacer(Modifier.width(4.dp))
-        if (!tab.editable && (tab.archiveOnly || result?.archiveOnly == true)) {
-            Act("查看存档", Modifier.weight(1.4f), Style.Alt, enabled = result != null, height = 43, size = 14) {
-                result?.let { row ->
-                    if (row.archiveOnly) showArchive(row)
-                    else app.previewInOrder(PreviewRef(row.str("ID")), emptyList())
-                }
-            }
-        } else if (!tab.editable) {
-            val source = tab.source?.id
-            val id = tab.result
-            Act(if (tab.timelineOnly) "对比最近一次" else "对比原记录", Modifier.weight(1.4f), Style.Alt, height = 43, size = 14,
-                enabled = source != null && id != null && id != source && result != null) {
-                if (source != null && id != null) compare(source, id)
-            }
-        } else if (tab.sending) {
+        if (tab.sending) {
             Act(if (tab.canceling) "正在停止" else "停止等待", Modifier.weight(1.4f), Style.DangerAlt,
                 enabled = tab.operation.isNotBlank() && !tab.canceling, height = 43, size = 14) { state.cancel(tab) }
         } else {
@@ -111,10 +97,7 @@ internal fun ColumnScope.RepeaterEditor(
     if (preparing || tab.sending) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent)
     Row(Modifier.fillMaxWidth().weight(1f)) {
         if (split || !tab.response) {
-            Box(Modifier.weight(1f)) {
-                if (tab.editable) RequestPane(tab)
-                else key(tab.displayId, result == null) { ResponsePane(app, tab, result, compare, showArchive, requestOnly = true) }
-            }
+            Box(Modifier.weight(1f)) { RequestPane(tab) }
         }
         if (split) VerticalDivider(color = Hair)
         if (split || tab.response) {
@@ -238,7 +221,7 @@ private fun RequestPane(tab: RepeaterTab) {
             }
         }
         if (tab.source == null)
-            Note("填写本机开发接口的完整 HTTP(S) 地址，或切换到「原文」粘贴请求。")
+            Note("填写完整的 HTTP(S) 地址，或切换到「原文」粘贴请求。")
         val source = tab.source
         if (source != null) {
             DividerLine()
@@ -251,13 +234,13 @@ private fun RequestPane(tab: RepeaterTab) {
 @Composable
 private fun ResponsePane(
     app: CapApp, tab: RepeaterTab, row: Json?, compare: (String, String) -> Unit,
-    showArchive: (Json) -> Unit, requestOnly: Boolean = false,
+    showArchive: (Json) -> Unit,
 ) {
     val id = tab.displayId
     var detail by remember { mutableStateOf<Json?>(null) }
     var error by remember { mutableStateOf("") }
     var restore by remember { mutableStateOf(false) }
-    var showRequest by remember { mutableStateOf(requestOnly) }
+    var showRequest by remember { mutableStateOf(false) }
     var actual by remember(showRequest) { mutableStateOf(false) }
     var read by remember { mutableIntStateOf(-1) }
     var inspect by remember { mutableStateOf(false) }
@@ -271,8 +254,9 @@ private fun ResponsePane(
                     "Rev" to row.getLong("Offset"), "Action" to "view").getJSONObject("Row")
             } else withContext(Dispatchers.Default) { localDetail(id) }
             check(x.str("ID") == id && x.str("Session") == tab.source?.session &&
-                (x.str("Parent") == tab.source?.id || tab.source?.id == id ||
-                    !tab.editable && id in tab.runs)) { "此记录与当前标签不匹配。" }
+                (x.str("Parent") == tab.source?.id || tab.source?.id == id || id in tab.runs)) {
+                "此记录与当前标签不匹配。"
+            }
             detail = x
         } catch (e: CancellationException) {
             throw e
@@ -298,34 +282,23 @@ private fun ResponsePane(
         else -> {
             val sent = x.getJSONObject("Request")
             fun load() {
-                tab.restore(sent.repeaterRequest())
+                tab.restore(sent.repeaterRequest(archived = row.archiveOnly || tab.archivedSource))
                 restore = false
             }
             if (restore) Confirm("载入这次请求？", "未发送的修改会被替换，载入后不会自动发送。",
                 "载入", { restore = false }) { load() }
             Scroll {
                 HLine(Modifier.gutter().padding(top = 6.dp), 6) {
-                    Tag(when {
-                        tab.timelineOnly -> "第 ${tab.position + 1} 次"
-                        tab.showingSource || !tab.editable && tab.position == 0 -> "原始"
-                        !tab.editable -> "记录 ${tab.position + 1}"
-                        else -> "第 ${tab.position + 1} 次"
-                    })
+                    Tag(if (tab.showingSource) "原始" else "第 ${tab.position + 1} 次")
                     Label(sent.str("Method"), color = sent.methodColor(), mono = true, size = 13)
                     Endpoint(x.str("Path"), Modifier.weight(1f), 13, 2)
-                    if (tab.editable && !row.archiveOnly) Link("载入请求", Active) { if (tab.hasUnsentEdits) restore = true else load() }
-                    else Label(if (showRequest) "请求" else "响应", color = Muted, size = 13)
+                    Link("载入请求", Active) { if (tab.hasUnsentEdits) restore = true else load() }
                 }
                 Label(x.str("Origin") + "  ·  " + stamp(x.optLong("At"), "HH:mm:ss.SSS"),
                     Modifier.gutter(), size = 12, color = Muted, lines = 2, mono = true)
-                when {
-                    tab.timelineOnly -> Note("只读 · ${tab.readOnlyReason}仅显示本标签的发送记录。")
-                    !tab.editable && showRequest -> Note("只读 · ${tab.readOnlyReason}")
-                    row.archiveOnly -> Note("只读 · 这次发送仅保留在会话存档中。")
-                }
-                if (tab.editable && (tab.modifiedSinceSend || tab.position != tab.runs.lastIndex))
+                if (tab.modifiedSinceSend || tab.position != tab.runs.lastIndex)
                     Note("当前显示第 ${tab.position + 1} 次发送的结果，编辑区保留自己的修改。")
-                if (tab.editable) HLine(Modifier.fillMaxWidth().padding(horizontal = 9.dp), 0) {
+                HLine(Modifier.fillMaxWidth().padding(horizontal = 9.dp), 0) {
                     val title = when {
                         showRequest -> "查看响应"
                         tab.showingSource -> "原始请求"
@@ -337,7 +310,8 @@ private fun ResponsePane(
                     }
                     val source = tab.source?.id
                     val previous = tab.runs.getOrNull(tab.position - 1)
-                    if (!row.archiveOnly && source != null && source != id)
+                    if (!row.archiveOnly && source != null && source != id &&
+                        app.rows.any { it.str("ID") == source && it.str("Session") == tab.source?.session })
                         DockAction("对比原记录", Glyph.Columns2, Modifier.weight(1f)) { compare(source, id) }
                     if (!row.archiveOnly && previous != null && previous != source &&
                         app.rows.any { it.str("ID") == previous && it.str("Session") == tab.source?.session })

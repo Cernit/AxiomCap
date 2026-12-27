@@ -14,17 +14,13 @@ import kotlinx.coroutines.*
 
 internal data class RepeaterDestination(
     val id: String, val title: String, val status: String, val detail: String,
-    val readOnly: Boolean = false, val warning: Boolean = false,
+    val warning: Boolean = false,
 ) {
     val temporary get() = id.isEmpty()
-    val icon get() = when {
-        temporary -> Glyph.Clock
-        readOnly -> Glyph.LockKeyhole
-        else -> Glyph.Database
-    }
+    val icon get() = if (temporary) Glyph.Clock else Glyph.Database
     val tone get() = when {
         warning -> Tone.GOLD
-        temporary || readOnly -> Tone.NEUTRAL
+        temporary -> Tone.NEUTRAL
         else -> Tone.BLUE
     }
 }
@@ -35,14 +31,12 @@ private fun CapApp.destination(id: String, sessionInfo: Session?): RepeaterDesti
     if (id.isEmpty()) return temporary
     val live = debug && session == id
     val stored = storedStatus(id)
-    val readOnly = !live && sessionInfo?.readOnly == true
     val title = when {
         live -> if (captureSetup.apps.extended) captureSetup.apps.summary else label(captureSetup.target)
         sessionInfo != null -> sessionInfo.displayTitle(::label)
         else -> "会话 #${id.take(6)}"
     }
     val status = when {
-        readOnly -> "只读会话"
         live -> captureStatus
         stored == null -> "仅内存"
         else -> sessionStatus(id)
@@ -50,7 +44,7 @@ private fun CapApp.destination(id: String, sessionInfo: Session?): RepeaterDesti
     val time = (if (live) started else sessionInfo?.at)?.takeIf { it > 0 }?.let { stamp(it, "MM-dd HH:mm") }
     val count = sessionInfo?.replays ?: 0
     val detail = listOfNotNull(time, status, if (count > 0) "$count 次重发" else null).joinToString(" · ")
-    return RepeaterDestination(id, title, status, detail, readOnly, !stored?.warning.isNullOrBlank())
+    return RepeaterDestination(id, title, status, detail, !stored?.warning.isNullOrBlank())
 }
 
 @Composable

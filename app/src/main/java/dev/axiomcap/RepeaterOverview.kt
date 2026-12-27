@@ -20,10 +20,7 @@ internal fun RepeaterOverview(
     val open = requestOpener(app)
     @Composable
     fun NewRequest() {
-        Setting("新建空白请求", Glyph.Plus, tone = Tone.ORANGE) {
-            if (destination.readOnly && !state.full) state.choose("")
-            state.blank()
-        }
+        Setting("新建空白请求", Glyph.Plus, tone = Tone.ORANGE) { state.blank() }
     }
     @Composable
     fun SelectRequest() = Setting("从记录选择", Glyph.FileCode2, tone = Tone.BLUE, onClick = pick)
@@ -33,7 +30,6 @@ internal fun RepeaterOverview(
                 Gap(12)
                 RepeaterWorkspaceButton(destination, compact = false, switch)
             }
-            if (destination.readOnly) Note("本会话仅供查看。新请求会在临时工作区打开。")
             Gap(if (compact) 6 else 12)
             GroupCard {
                 if (compact) {
@@ -83,7 +79,6 @@ private fun RepeaterEntryRow(entry: RepeaterEntry, open: () -> Unit) {
     val status = when {
         tab?.sending == true -> "发送中"
         count > 0 -> "$count 次发送"
-        tab?.editable == false || row != null && !row.optBoolean("RepeaterEditable") -> "只读"
         else -> "未发送"
     }
     HLine(Modifier.fillMaxWidth().clickable(onClick = open).gutter().padding(vertical = 13.dp), 9) {
@@ -146,8 +141,7 @@ internal fun RequestPicker(nav: WorkspaceNavigator, destination: RepeaterDestina
         }
         items(rows, key = { it.str("ID") }) { row ->
             ReplaySummary(app, row, { open(RepeaterEntry(row)) }) {
-                if (!row.optBoolean("RepeaterEditable")) Tag("只读")
-                else IconLine(Glyph.Plus, Active, 18)
+                IconLine(Glyph.Plus, Active, 18)
             }
         }
     }

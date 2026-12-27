@@ -65,26 +65,27 @@ class RepeaterRequestTest {
         assertEquals(source, tab.request)
     }
 
-    @Test fun readOnlyTabsKeepTheirHistoryAndRejectEditorChanges() {
-        val source = RepeaterRequest(url = "https://example.test/items", body = null)
+    @Test fun externalTabsAllowEditingOriginAndHeadersAndCopyWithoutHistory() {
+        val source = RepeaterRequest("POST", "https://example.test/items", "Cookie: sid=1\nAuthorization: Bearer a", "old")
         val ref = RepeaterSource("session", "initial")
-        val tab = RepeaterTab(1, ref, version, source, source, editable = false, history = listOf("initial", "next"))
-        val other = RepeaterRequest(url = "http://127.0.0.1:8080/")
-        tab.show(1)
-        tab.edit(other)
-        tab.restore(other)
-        tab.editRaw(other.raw(version))
-        tab.select(RequestPart.RAW)
-        assertEquals(source, tab.current())
-        assertEquals(RequestPart.PARAMETERS, tab.part)
-        assertEquals(0, tab.revision)
-        val copy = tab.copyAs(2)
+        val tab = RepeaterTab(1, ref, version, source, source, history = listOf("initial", "next"))
+        val other = RepeaterRequest("PUT", "https://other.example.test:8443/items", "Cookie: sid=2", "new")
         tab.show(0)
-        assertFalse(copy.editable)
-        assertEquals("next", copy.displayId)
         assertEquals("initial", tab.displayId)
+        tab.edit(other)
+        assertEquals(other, tab.current())
+        assertEquals(1, tab.revision)
+        assertTrue(tab.hasUnsentEdits)
+        tab.select(RequestPart.RAW)
+        assertEquals(RequestPart.RAW, tab.part)
+        val copy = tab.copyAs(2)
+        assertEquals(other, copy.current())
+        assertTrue(copy.runs.isEmpty())
         assertEquals(ref, copy.source)
-        assertFalse(copy.hasUnsentEdits)
+        assertTrue(copy.hasUnsentEdits)
+        tab.reset()
+        assertEquals(source, tab.current())
+        assertFalse(tab.hasUnsentEdits)
     }
 
     @Test fun byteLimitRejectsOversizePastesWithoutLosingPreviousText() {

@@ -66,7 +66,7 @@ internal class RepeaterArchive(private val app: CapApp) {
             if (data.optBoolean("Partial")) partial = true
             for (row in data.getJSONArray("Rows").objects()) {
                 check(row.str("Session") == id && row.str("ID").isNotBlank())
-                rows[row.str("ID")] = row.put("ArchiveOnly", true).put("ReadOnly", true).put("IsHTTP", true)
+                rows[row.str("ID")] = row.put("ArchiveOnly", true).put("IsHTTP", true)
             }
             return data.getInt("Next")
         }

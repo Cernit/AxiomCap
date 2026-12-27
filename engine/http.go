@@ -782,7 +782,11 @@ func (e *Engine) startReplayLocked(parent, x Exchange) mutationOutcome {
 		if err == nil && strings.EqualFold(req.URL.Host, repeaterDemo) {
 			resp = demoResponse(m, req.URL)
 		} else if err == nil {
-			tr, closeTransport := e.independentTransport(parent.Protocol, parent.Transport, req.URL)
+			proto := parent.Protocol
+			if parent.Host != "" && !strings.EqualFold(parent.Host, req.URL.Hostname()) {
+				proto = ""
+			}
+			tr, closeTransport := e.independentTransport(proto, parent.Transport, req.URL)
 			defer closeTransport()
 			resp, err = tr.RoundTrip(req)
 		}
