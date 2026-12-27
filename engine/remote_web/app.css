@@ -575,6 +575,51 @@ fieldset { min-width: 0; padding: 0; border: none }
 .dock .panel-title .tabs, .dock .panel-title h2 { flex: none }
 .dock .panel-title .note { margin-inline: 12px auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .dock .panel-title .icon { margin-left: 0 }
+
+/* Repeater keeps one pair of panes on screen. The record list and its
+   scroll position stay mounted underneath when the user returns to it. */
+#workspace[data-dock=repeater] :is(.grid, .sessionbar, #noSessions) { display: none }
+#workspace[data-dock=repeater] #docks { flex: 1 0 380px; padding-top: var(--gap) }
+#repeaterDesk, #rpActive, .rp-pane { display: flex; flex-direction: column; min-height: 0 }
+#repeaterDesk .panel-title { min-height: 56px; gap: 9px }
+#rpPick { min-width: 0; width: min(33%, 320px); font: 13px var(--mono) }
+#rpTabs, .rp-bar, .rp-pane > div:last-child { display: flex; align-items: center; gap: 8px }
+#rpTabs { padding: 10px 18px; overflow-x: auto; flex: none; border-bottom: 1px solid var(--hair); scrollbar-width: thin }
+#rpTabs > div { display: flex; background: var(--base); border-radius: 9px; flex: none }
+#rpTabs > div:has([aria-pressed=true]) { background: var(--wash); color: var(--active) }
+#rpTabs button { color: inherit; background: transparent; border: none; font: 13px var(--mono); height: 34px }
+#rpTabs button + button { font: 20px system-ui; padding-inline: 7px 10px }
+#rpTabs button:hover { background: var(--shade) }
+#rpEmpty { flex: 1; display: grid; place-content: center; justify-items: center; gap: 12px; text-align: center; padding: 22px }
+#rpActive { flex: 1 }
+.rp-bar { padding: 10px 18px; flex-wrap: wrap }
+.rp-bar select { width: auto; font-size: 13px }
+.rp-bar button, .rp-bar select { height: 33px }
+#rpScope { margin-left: auto; overflow-wrap: anywhere }
+#rpStatus:not(:empty) { padding: 0 18px 12px; color: var(--active) }
+#rpPanes { border-top: 1px solid var(--hair); flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 0 }
+.rp-pane { min-width: 0; overflow: hidden }
+.rp-pane + .rp-pane { border-left: 1px solid var(--hair) }
+.rp-pane .rp-bar { background: var(--subtle); border-bottom: 1px solid var(--hair) }
+.rp-pane h3 { margin-right: auto }
+.rp-pane p:not(:empty) { padding: 12px 18px 4px }
+.rp-pane dl { flex: 1; align-content: start; grid-template-columns: minmax(72px, 22%) minmax(0, 1fr); gap: 0; overflow: auto; padding: 4px 18px 24px; font: 14px/1.65 var(--mono); overflow-wrap: anywhere }
+.rp-pane dt, .rp-pane dd { padding: 11px 0; white-space: pre-wrap; border-bottom: 1px solid var(--hair) }
+.rp-pane dt { color: var(--muted); padding-right: 10px; font-size: 13px }
+.rp-pane dd { font: inherit; text-align: left; user-select: text }
+.rp-pane > div:last-child:not(:empty) { justify-content: center; border-top: 1px solid var(--hair); padding: 6px }
+@media (max-width: 820px) {
+  #workspace[data-dock=repeater] #docks { padding: 0; min-height: 48dvh }
+  #repeaterDesk .panel-title :is(h2, .note) { display: none }
+  #rpPick { flex: 1 }
+  #rpPanes { grid-template-columns: 1fr }
+  .rp-pane { min-height: 210px; max-height: 62dvh }
+  .rp-pane dl { flex: 1 1 auto; padding-inline: 12px }
+  .rp-pane + .rp-pane { border-left: 0; border-top: 1px solid var(--line) }
+  #rpTabs, .rp-bar { padding-inline: 12px }
+  #rpScope { margin: 0; width: 100% }
+  #rpRun { flex: 1; min-width: 130px }
+}
 .dock-body { padding: 16px 20px; flex: 1 }
 #analysisDesk[data-tab=extensions] #analysis, #analysisDesk[data-tab=analysis] #extensions { display: none }
 #analysis .heading, #extensions .heading { gap: 8px }

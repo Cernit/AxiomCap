@@ -50,19 +50,20 @@ internal fun CapApp.storeDraft(
 }
 
 @Composable
-fun ReplayDraftPage(app: CapApp, close: () -> Unit) {
-    WithRecordComparison(app) { compare -> ReplayWorkspace(app, close, compare) }
+internal fun ReplayDraftPage(nav: WorkspaceNavigator) {
+    WithRecordComparison(nav.app) { compare -> ReplayWorkspace(nav, nav::back, compare) }
 }
 
 @Composable
-private fun ReplayWorkspace(app: CapApp, close: () -> Unit, compare: (String, String) -> Unit) {
+private fun ReplayWorkspace(nav: WorkspaceNavigator, close: () -> Unit, compare: (String, String) -> Unit) {
+    val app = nav.app
     val drafts = app.replayDrafts.values.sortedByDescending { it.savedAt }
     var editing by remember { mutableStateOf<Pair<Json, String>?>(null) }
     var removing by remember { mutableStateOf<ReplayDraft?>(null) }
     var renaming by remember { mutableStateOf<ReplayDraft?>(null) }
     var query by remember { mutableStateOf("") }
     var tab by remember { mutableIntStateOf(0) }
-    val history = remember(app.rows) { app.rows.filter { it.str("Parent").isNotEmpty() } }
+    val history = remember(app.rows) { app.rows.filter { it.str("Parent").isNotEmpty() || it.str("Source") == "重发器" } }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(app.selected) {
@@ -70,7 +71,8 @@ private fun ReplayWorkspace(app: CapApp, close: () -> Unit, compare: (String, St
     }
     val source = editing
     if (source != null) {
-        ExchangeEditor(app, source.first, replay = true, live = true, initialKey = source.second) { editing = null }
+        ExchangeEditor(app, source.first, replay = true, live = true, initialKey = source.second,
+            openRepeater = { nav.openRepeater(source.first, it) }) { editing = null }
         return
     }
     val shown = drafts.filter { draft ->
@@ -84,7 +86,7 @@ private fun ReplayWorkspace(app: CapApp, close: () -> Unit, compare: (String, St
             return@Page
         }
         if (drafts.isEmpty()) {
-            Empty(Glyph.Pencil, "暂无重放草稿", "在「独立重放」里点「保存副本」保留临时编辑，或用「另存为」创建多个命名副本。")
+            Empty(Glyph.Pencil, "暂无重放草稿", "在独立重放中保存副本，或在重发标签发送后打开「标签操作 → 另存为命名副本」。")
         } else {
             Gap(10)
             Search(query, "搜索副本、分组、地址或备注", Modifier.gutter().fillMaxWidth()) { query = it }
@@ -103,9 +105,11 @@ private fun ReplayWorkspace(app: CapApp, close: () -> Unit, compare: (String, St
                                             val record = withContext(Dispatchers.Default) {
                                                 localDetail(draft.id)
                                             }
-                                            if (app.replayDrafts[draft.key] == draft && draft.matches(record))
-                                                editing = record to draft.key
-                                            else app.message = "原记录或草稿已变化，请重新选择。"
+                                            if (app.replayDrafts[draft.key] == draft && draft.matches(record)) {
+                                                if (app.tab == WorkspaceTab.REPEATER)
+                                                    nav.openRepeater(record, draft.edit.repeaterRequest(), draft.name)
+                                                else editing = record to draft.key
+                                            } else app.message = "原记录或草稿已变化，请重新选择。"
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (e: Exception) {

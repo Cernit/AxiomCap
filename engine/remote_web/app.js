@@ -72,6 +72,7 @@ async function api(operation, body = {}, signal) {
 
 function clearDetail() {
   reference = null;
+  $("openRepeater").hidden = true;
   analysisTools.selection();
   messageViews.clearDetail();
   recordMutations.clearDetail();
@@ -217,7 +218,11 @@ async function checkConnection(id) {
       analysisTools.configure(caps);
       desk.configure(caps);
       loadSessions();
-    } else analysisTools.configure(caps);
+    } else {
+      analysisTools.configure(caps);
+      messageViews.configure(caps);
+      repeater.configure(caps);
+    }
     extensions.checkTags(caps.tagRevision);
     text("connection", "已连接");
     $("connection").className = "online";
@@ -466,6 +471,7 @@ async function detail(signal, ref, tr) {
   analysisTools.selection();
   messageViews.select(d);
   recordMutations.select(d);
+  $("openRepeater").hidden = $("repeaterNav").hidden || !(d.hasRequest || d.hasSent);
   $("pick").hidden = true;
   $("copy").hidden = false;
   $("related").hidden = !targetsAllowed;

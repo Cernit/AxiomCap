@@ -261,6 +261,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 	case "replay":
 		id, err := e.replayLocal(cmd)
 		return map[string]string{"ID": id}, err
+	case "replayCancel":
+		return nil, e.cancelLocalReplay(cmd.Token)
 	case "archive":
 		if cmd.Out != "" || cmd.Path != "" {
 			return nil, errReadInvalid

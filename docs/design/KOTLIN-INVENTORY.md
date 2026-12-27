@@ -167,7 +167,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ### 跨端任务清单
 
-2026-12-25，按 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt) 的 39 个入口、详情与批量操作、系统入口和插件贡献核对。表内 Web 名称取自[手机提供的页面](../../engine/remote_web/index.html)，MCP 名称对应 [v1 操作](remote-v1.yaml)。同一能力可从多个入口到达。分析工具的输入、上限和复验结果见[阶段 8](CORE-TOOLS.md)。
+2026-12-27，按 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt) 的 40 个入口、详情与批量操作、系统入口和插件贡献核对。表内 Web 名称取自[手机提供的页面](../../engine/remote_web/index.html)，MCP 名称对应 [v1 操作](remote-v1.yaml)。同一能力可从多个入口到达。分析工具的输入、上限和复验结果见[阶段 8](CORE-TOOLS.md)。
 
 [一次配对](CORE-REMOTE.md)后，同一台电脑的 Web、MCP 和 CLI 共用权限。所有现有和新增会话都可访问。`capabilities` 返回支持的操作、字段和配置域，插件只列出手机已启用的贡献。配置从 `config_get` 读取，用 `config_preview` 校验、`config_apply` 提交，手机自动保存。采集控制与记录变更均可按操作 ID 查 `operations_get`。
 
@@ -181,8 +181,8 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `SEARCH` 全文搜索 | 更多筛选 → 全文搜索 | `records_list` 的 `filter.text` | 会话。按搜索域匹配 `targets`、`headers`、`bodies`、`messages` 或 `annotations` |
 | `SCOPE` 目标范围 | 更多筛选 → 添加范围规则，手机设置 → 分析范围与预设 | `records_list` 的 `filter.scope`、`config_get` | 用 `analysis` 域保存目标范围 |
 | `SELECT` 多选记录 | 勾选记录、选择本页、批量色标、导出记录 | `records_annotate`、`session_export` | 勾选状态由各端保管，见下表 |
-| `NEW` 新抓包 | 采集控制 → 开始、暂停、继续、打标记、停止 | `capture_status`、`capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop` | 启动使用手机已保存的配置，其余控制绑定当前抓包。系统授权和更换 VPN 回手机 |
-| `TARGET` 目标应用 | 手机设置 → 下次抓包设置 | `config_get`、`config_preview`、`config_apply` | 查看或编辑下次配置。按包名维护目标和分组，设备应用选择器在手机 |
+| `NEW` 新抓包 | 采集控制 → 开始、暂停、继续、打标记、停止 | `capture_status`、`capture_preflight`、`capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop` | 启动使用手机已保存的配置，其余控制绑定当前抓包。系统授权和更换 VPN 回手机 |
+| `TARGET` 目标应用 | 手机设置 → 下次抓包设置 | `capture_apps`、`config_get`、`config_preview`、`config_apply` | 查看或编辑下次配置。按包名维护目标和分组，设备应用选择器在手机 |
 | `OPTIONS` 其他设置 | 手机设置 → 下次抓包设置 → 记录配额 | `config_get`、`config_preview`、`config_apply` | 查看或编辑下次配置。悬浮窗授权、磁贴、速率图和列表偏好由手机管理 |
 | `METHOD` 抓包方式 | 采集控制、手机设置 → 采集后端 | `capture_status`、`config_get` | 状态或 `backend` 域。Root 操作、系统检查和授权在手机 |
 | `GUIDE` 抓包方式对比 | 手机设置只显示可选后端 | `config_get` | 查看 `backend` 域。完整说明和设备适用性在手机「抓包方式对比」 |
@@ -203,6 +203,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `SCRIPT` 新建脚本 | 分析工具 → 检查语法、试跑脚本 | `scripts_check`、`scripts_test` | 语法检查无需会话，试跑使用指定版本的记录样本 |
 | `REWRITES` 改写规则 | 手机设置 → 脚本与改写顺序 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。新增或修改后先保存停用版本，再启用 |
 | `ORDER` 改写顺序 | 手机设置 → 脚本与改写顺序 → 请求或响应阶段 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。各阶段分别排序，插件本身的授权回手机 |
+| `REPEATER` [重发器](REPEATER.md) | 重发 → 打开标签，或记录详情 → 在重发器查看 | `records_get`、`records_inspect`、`records_analyze`、`records_compare` | 网页可并排回看报文、查找同源重放和对比。编辑、发送本机开发请求及运行离线示例均在手机操作 |
 | `DRAFTS` 重放草稿 | 记录详情 → 独立重放、查看会话内关联 | `records_replay`、`records_analyze` | 重放仅限工作集中指定版本的完整请求。编辑、管理和发送草稿回手机 |
 | `CHECKS` 被动检查 | 扩展分析 → 被动检查 | `records_checks` | 只汇总已有结果，重新检查和插件管理回手机 |
 | `JSON` JSON 工具箱 | 分析工具 → 插件动作 | `plugin_actions`、`plugin_tool`、`plugin_transform` | 手机先启用插件。远端每次都从空白临时存储开始 |

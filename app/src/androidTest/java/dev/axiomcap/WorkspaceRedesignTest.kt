@@ -174,7 +174,7 @@ class WorkspaceRedesignTest {
     }
 
     @Test fun everyWorkspaceHasThemeAndKeepsSelectedTabAcrossRecreation() {
-        for (name in listOf("抓包", "分析", "规则", "历史", "工具")) {
+        for (name in listOf("抓包", "分析", "重发", "规则", "历史", "工具")) {
             tab(name).performClick().assertIsSelected()
             icon("更多操作").performClick()
             label("主题").assertIsDisplayed()

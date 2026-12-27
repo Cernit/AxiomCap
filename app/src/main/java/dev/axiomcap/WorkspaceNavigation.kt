@@ -51,6 +51,12 @@ internal class WorkspaceNavigator(
         app.tab = tab
     }
 
+    fun openRepeater(record: Json, initial: RepeaterRequest? = null, name: String = "") {
+        if (!app.repeater.open(record, initial, name)) return
+        app.selected = ""
+        navigate(WorkspaceTab.REPEATER)
+    }
+
     fun rules(tab: RuleTab) {
         navigate(WorkspaceTab.RULES)
         app.ruleTab = tab
@@ -128,6 +134,7 @@ internal class WorkspaceNavigator(
             Feature.QUICK -> extensions.quickRewrite()
             Feature.SCRIPT -> extensions.create("js")
             Feature.ORDER -> extensions.order()
+            Feature.REPEATER -> navigate(WorkspaceTab.REPEATER)
             Feature.DRAFTS -> push(WorkspacePage.DRAFTS)
             Feature.WEAK -> extensions.bundled("weak-network")
             Feature.MOCK -> extensions.bundled("local-mock")

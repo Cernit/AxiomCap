@@ -286,7 +286,7 @@ func TestRemoteReadAndIndependentRevocation(t *testing.T) {
 func TestRemoteHTTPBoundary(t *testing.T) {
 	d := startRemoteTest(t)
 	p := d.pair("mcp")
-	for _, path := range []string{"/", "/app.js", "/config.js", "/capture.js", "/messages.js", "/extensions.js", "/mutations.js", "/tools.js", "/workspace.js", "/app.css"} {
+	for _, path := range []string{"/", "/app.js", "/config.js", "/capture.js", "/messages.js", "/extensions.js", "/mutations.js", "/tools.js", "/repeater.js", "/workspace.js", "/app.css"} {
 		resp, err := p.http.Get(d.base + path)
 		if err != nil {
 			t.Fatal(err)

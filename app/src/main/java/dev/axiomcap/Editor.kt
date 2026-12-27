@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -17,8 +18,9 @@ import java.util.UUID
 import kotlinx.coroutines.*
 
 @Composable
-fun ExchangeEditor(
-    app: CapApp, x: Json, replay: Boolean, live: Boolean, initialKey: String = x.str("ID"), close: () -> Unit,
+internal fun ExchangeEditor(
+    app: CapApp, x: Json, replay: Boolean, live: Boolean, initialKey: String = x.str("ID"),
+    openRepeater: ((RepeaterRequest) -> Unit)? = null, close: () -> Unit,
 ) {
     val source = remember(x.str("Session"), x.str("ID"), x.str("Ticket")) { x }
     val request = replay || source.str("State") == "等待请求"
@@ -157,31 +159,10 @@ fun ExchangeEditor(
         unsaved = true
     }
     confirm?.let { review ->
-        Confirm(
-            "确认独立重放？",
-            "服务端将再次收到请求，可能重复提交数据。新响应只在这里显示，原应用不会收到。" +
-                if (draftKey != id && unsaved) "本次编辑尚未保存，命名副本会保留上次保存的版本。" else "",
-            "发送新请求",
-            { confirm = null },
-            preview = {
-                val url = review.report.getString("URL")
-                val method = review.report.getString("Method")
-                val target = url.toUri()
-                val path =
-                    target.encodedPath.orEmpty().ifEmpty { "/" } +
-                        target.encodedQuery?.let { "?$it" }.orEmpty()
-                Label("$method  $path", size = 16, mono = true)
-                Label(
-                    if (target.encodedAuthority == null) url
-                    else "${target.scheme}://${target.encodedAuthority}",
-                    color = Muted,
-                )
-                Label("正文 ${review.report.getInt("Bytes")} B", size = 13, color = Muted)
-                EvictionWarning(review.report)
-            },
-        ) {
-            commit("重放", review)
-        }
+        ReplayConfirmation(
+            review, m.str("URL"), { confirm = null },
+            if (draftKey != id && unsaved) "本次编辑尚未保存，命名副本会保留上次保存的版本。" else "",
+        ) { commit("重放", review) }
     }
     if (full && !expired) {
         Page("编辑正文", { full = false }, action = { Link("完成") { full = false } }) {
@@ -245,7 +226,11 @@ fun ExchangeEditor(
         if (replay) DraftTabs(app, source, draftKey, ::changeDraft)
         Scroll {
             if (replay) {
-                Notice("正在编辑独立副本，保留原始请求。")
+                if (openRepeater != null && source.optBoolean("RepeaterEditable")) {
+                    InfoRow("发送到重发器", "带入当前编辑", icon = Glyph.Repeat2) {
+                        if (!submitting) openRepeater(RepeaterRequest(method, url, headers, body.takeIf { raw != null }))
+                    }
+                } else Notice("正在编辑独立副本，保留原始请求。")
                 InfoRow("查看原记录", app.number(x) + " · " + x.str("Source").sourceLabel(), icon = Glyph.FileCode2, click = close)
                 draft(draftKey)?.note?.takeIf { it.isNotBlank() }?.let { Note(it) }
                 Gap(12)
@@ -424,13 +409,14 @@ fun ExchangeEditor(
 }
 
 @Composable
-private fun ParameterEditor(input: String, form: Boolean, update: (String) -> Unit) {
+internal fun ParameterEditor(input: String, form: Boolean, update: (String) -> Unit) {
     val pairs = remember(input, form) { parameters(input, form).take(65).toList() }
     if (pairs.size > 64) {
         Note(if (form) "表单超过 64 项，请直接编辑正文。" else "查询参数超过 64 项，请直接编辑地址。")
         return
     }
     val label = if (form) "表单" else "参数"
+    val keyboard = KeyboardOptions(autoCorrectEnabled = false)
     fun save(at: Int, replacement: String?) {
         val next = pairs.map { it.raw }.toMutableList()
         if (replacement == null) next.removeAt(at)
@@ -440,10 +426,10 @@ private fun ParameterEditor(input: String, form: Boolean, update: (String) -> Un
     }
     pairs.forEachIndexed { i, pair ->
         HLine(Modifier.gutter().padding(vertical = 5.dp)) {
-            Entry(pair.decode(pair.name), Modifier.weight(1f), "${label}名") {
+            Entry(pair.decode(pair.name), Modifier.weight(1f), "${label}名", keyboardOptions = keyboard) {
                 save(i, pair.rename(it))
             }
-            Entry(pair.decode(pair.value), Modifier.weight(1.1f), "${label}值") {
+            Entry(pair.decode(pair.value), Modifier.weight(1.1f), "${label}值", keyboardOptions = keyboard) {
                 save(i, pair.replaceValue(it))
             }
             TinyButton(Glyph.CircleMinus, "删除${label}", Muted, 36, 20) {
@@ -488,4 +474,33 @@ private fun ChangePreview(title: String, text: String, other: String, before: Bo
             fontSize = 15.sp,
         )
     }
+}
+
+@Composable
+internal fun ReplayConfirmation(
+    review: ReviewedReplay, originalUrl: String?, close: () -> Unit,
+    extra: String = "", send: () -> Unit,
+) {
+    val target = review.report.getString("URL").toUri()
+    val demo = target.host.equals("demo.axiomcap.invalid", true) && target.port == -1
+    val origin = originalUrl?.toUri()
+    val changed = origin != null && (!origin.scheme.equals(target.scheme, true) ||
+        !origin.encodedAuthority.equals(target.encodedAuthority, true))
+    Confirm(
+        if (demo) "运行离线示例？" else if (origin == null) "确认发送新请求？" else "确认独立重放？",
+        (if (demo) "示例在手机内生成响应，无需联网。"
+            else if (origin == null) "将从手机发送请求，结果保留在独立的内存会话中。"
+            else "服务端将再次收到请求，可能重复提交数据。原应用不会收到新响应。") + extra,
+        "发送新请求", close,
+        preview = {
+            Label("${target.scheme}://${target.encodedAuthority}", color = if (changed) Danger else Ink,
+                size = 16, mono = true, bold = true)
+            if (changed) Label("目标已更改，请核对 Cookie、认证头和正文是否适合发送到此地址。", color = Danger)
+            val path = target.encodedPath.orEmpty().ifEmpty { "/" } +
+                target.encodedQuery?.let { "?$it" }.orEmpty()
+            Label(review.report.getString("Method") + "  " + path, size = 15, mono = true)
+            Label("正文 ${review.report.getInt("Bytes")} B", size = 13, color = Muted)
+            EvictionWarning(review.report)
+        }, accept = send,
+    )
 }

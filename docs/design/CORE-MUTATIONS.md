@@ -33,6 +33,8 @@
 | `sessionDeletePreview` → `sessionDelete` | `Session` 指定会话。预览返回 `workingSetCount`、`historyCount` 与 `damaged`。成功后手机清除对应视图和草稿 | 核对活动、写入、等待和重放状态，比较同一组记录版本、时间标记、目录和文件元数据。正文文件原地替换也会使旧确认失效 |
 | `editorBuild` → `resolve` | `Session`、`ID`、`Rev`、本机票据和 `Read` 中的操作 ID、`stage`。`Action` 取「原样放行」「已终止」或「修改放行」，仅修改时附 `Edit`。可按 ID 查 `pending_resolve` 终态 | 复查后端、等待阶段、票据、原期限和编辑内容。每个等待项只允许一次决定 |
 | `editorBuild` → `replayPreview` → `replay` | 绑定 `Session`、`ID`、`Rev`、`Edit`。预览显示 `Method`、`URL`、`Bytes`、`Evictions` 与受影响会话。提交返回子记录 `ID` | 再取来源并校验资格、编辑内容和淘汰集合。拿到子记录时可能仍在执行。按原操作 ID 查最终结果，连接异常时保留子记录引用 |
+| [重发器](REPEATER.md)沿用上面三个步骤 | `Action=compose` 明确表示无来源，预览分配独立 `Session`。已有来源用 `Action=repeater` 并提供完整引用 | 预览前和提交时均检查目标范围，首次确认后才发布记录。后续发送关联原记录，不允许变更本机接口 |
+| `replayCancel` | `Token` 为本机已提交的操作 ID | 取消该次等待，保留记录和回执。服务端可能已收到请求，不能据此判断未执行或自动重试 |
 
 **文件交付**　`Path` 是宿主提供的私有根目录，文件选择器的 URI 留在 Android。预览的 `Comments` 和 `Marks` 表示可选的备注与时间标记数量，写入时按 `includeComments` 决定是否附带。导出先流式写入应用私有的匿名临时文件，需要约一份输出文件大小的可用空间。核对成功后，仅获得执行权的那一次提交能请求目标写入句柄。过期、源文件变化或重复回调都不会重新打开并截断目标。目标已打开后发生写入或关闭错误，应核对文件，不能自动重写。
 

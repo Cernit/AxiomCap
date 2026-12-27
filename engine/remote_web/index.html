@@ -12,6 +12,7 @@
   <script src="/extensions.js" defer></script>
   <script src="/mutations.js" defer></script>
   <script src="/tools.js" defer></script>
+  <script src="/repeater.js" defer></script>
   <script src="/workspace.js" defer></script>
 </head>
 <body>
@@ -25,6 +26,7 @@
   <nav id="navigation" aria-label="工作区" hidden>
     <button id="trafficNav" data-icon="pulse" aria-current="page">抓包</button>
     <button id="analysisNav" data-icon="chart" aria-controls="analysisDesk">分析</button>
+    <button id="repeaterNav" data-icon="repeat" aria-controls="repeaterDesk" hidden>重发</button>
     <button id="rulesNav" data-icon="branch" aria-haspopup="dialog">规则</button>
     <details id="tools">
       <summary data-icon="tools" aria-controls="toolPanel">工具</summary>
@@ -381,6 +383,7 @@
             <dl id="fields"></dl>
             <div class="detail-actions">
               <button id="inspect" class="primary" hidden>查看报文</button>
+              <button id="openRepeater" hidden>在重发器查看</button>
               <button id="pin" hidden>选为 A</button>
               <button id="compare" hidden>与 A 对比</button>
               <button id="related" hidden>查看会话内关联</button>
@@ -395,6 +398,35 @@
     </div>
 
     <div id="docks">
+      <section id="repeaterDesk" class="pane dock" aria-label="重发记录" hidden>
+        <div class="panel-title">
+          <h2>重发记录</h2>
+          <span class="note">只读 · 可在手机上调试本机接口</span>
+          <select id="rpPick" aria-label="从当前页选择记录"></select>
+          <button id="rpAdd" class="primary">打开标签</button>
+          <button class="icon" data-undock data-icon="x" title="返回抓包"></button>
+        </div>
+        <div id="rpTabs" role="group" aria-label="已打开的记录"></div>
+        <div id="rpEmpty">
+          <h2>并排查看请求和响应</h2>
+          <p class="note" id="rpHint"></p>
+          <button data-undock>返回抓包</button>
+        </div>
+        <div id="rpActive" hidden>
+          <div class="rp-bar">
+            <button id="rpRefresh" data-icon="sync">刷新</button>
+            <select id="rpRun" aria-label="同源重放记录"></select>
+            <button id="rpHistory">查找同源重放</button>
+            <button id="rpCompare">与起始记录对比</button>
+            <span class="note" id="rpScope"></span>
+          </div>
+          <p role="status" class="note" id="rpStatus"></p>
+          <div id="rpPanes">
+            <section class="rp-pane" aria-label="请求" id="rpRequest"></section>
+            <section class="rp-pane" aria-label="响应" id="rpResponse"></section>
+          </div>
+        </div>
+      </section>
       <section id="analysisDesk" class="pane dock" hidden aria-label="会话分析">
         <div class="panel-title">
           <div class="tabs" role="group" aria-label="分析视图">

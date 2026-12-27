@@ -6,6 +6,7 @@ const desk = (() => {
   const glyphs = {
     pulse: "M2 12h5l3-9 4 18 3-9h5",
     chart: "M4 19V10m8 9V4m8 15v-6",
+    repeat: "m15 2 4 4-4 4M19 6H7a4 4 0 0 0-4 4v3m6 9-4-4 4-4m-4 4h12a4 4 0 0 0 4-4v-3",
     waterfall: "M3 4v16m4-14h5m-2 6h7m-3 6h7",
     branch: "M4 6a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M15 6a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M9.5 18a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M6.5 9v1q0 2 2 2h7q2 0 2-2V9M12 12v3",
     tools: "M4 7h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V9q0-2 2-2Zm4 0V5q0-2 2-2h4q2 0 2 2v2M2 12h20M8 11v3m8-3v3",
@@ -193,6 +194,7 @@ const desk = (() => {
   }
 
   function configure(caps) {
+    repeater.configure(caps);
     $("navigation").hidden = false;
     $("openConfig").hidden = $("settingsPanel").hidden;
     $("rulesNav").hidden = $("settingsPanel").hidden || !caps.configDomains?.includes("rules");
@@ -204,6 +206,7 @@ const desk = (() => {
   }
 
   function reset() {
+    repeater.reset();
     sessions = [];
     timeline = false;
     pressed($("waterfall"), false);
@@ -220,16 +223,18 @@ const desk = (() => {
   // drops the selected record. The full-height layout is explicit on desktop.
   function dock(name) {
     if (name) liveList.stop();
+    if (activeDock === "repeater" && name !== "repeater") repeater.hide();
     if (activeDock !== name) expand(false);
     activeDock = name;
     $("analysisDesk").hidden = name !== "analysis";
+    $("repeaterDesk").hidden = name !== "repeater";
     // An open tool can stay alongside analysis on wide screens. Only an
     // explicit close releases its catalogue and cancels a pending job.
     if (name !== "analysis") $("tools").open = name === "tools";
     if (name) $("workspace").dataset.dock = name;
     else delete $("workspace").dataset.dock;
-    text("dockTitle", name === "analysis" ? "会话分析" : name === "tools" ? "工具" : "");
-    for (const [id, match] of [["trafficNav", ""], ["analysisNav", "analysis"], ["tools", "tools"]]) {
+    text("dockTitle", name === "repeater" ? "重发记录" : name === "analysis" ? "会话分析" : name === "tools" ? "工具" : "");
+    for (const [id, match] of [["trafficNav", ""], ["analysisNav", "analysis"], ["repeaterNav", "repeater"], ["tools", "tools"]]) {
       if (name === match) $(id).setAttribute("aria-current", "page");
       else $(id).removeAttribute("aria-current");
     }
@@ -280,6 +285,7 @@ const desk = (() => {
       if ($("tools").open) dock("tools");
       else if (activeDock === "tools") dock("");
     });
+    $("repeaterNav").onclick = () => repeater.show();
     $("analysisNav").onclick = () => {
       if (!page) return analysis("analysis");
       if ($("analyze").hidden) $("openExtensions").click();
@@ -293,6 +299,7 @@ const desk = (() => {
       else analysis("extensions");
     };
     for (const button of document.querySelectorAll("[data-undock]")) button.onclick = () => {
+      if (button.closest("#repeaterDesk")) return dock("");
       if (button.closest("#toolPanel")) {
         $("tools").open = false;
         return;
@@ -592,6 +599,7 @@ const desk = (() => {
   }
 
   function pageCleared(keep) {
+    repeater.pageChanged();
     $("insights").replaceChildren();
     $("waterfall").disabled = true;
     $("recordList").classList.toggle("waterfall", false);
@@ -604,6 +612,7 @@ const desk = (() => {
   }
 
   function showPage() {
+    repeater.pageChanged();
     overview(page.items);
     drawTimeline();
     text("pick", page.items.length ? "选择一条记录查看详情" : "本页暂无可统计的记录。");
@@ -689,7 +698,7 @@ const desk = (() => {
       if (!$("inspector").hidden && matchMedia("(max-width: 820px)").matches) $("closeDetail").click();
       $("keyword").focus();
       $("keyword").select();
-    } else if (["ArrowUp", "ArrowDown"].includes(event.key) && page?.items.length &&
+    } else if (activeDock !== "repeater" && ["ArrowUp", "ArrowDown"].includes(event.key) && page?.items.length &&
                !event.target.closest(".dock") && !$("workspace").classList.contains("expanded")) {
       event.preventDefault();
       jump(index < 0 ? 0 : index + (event.key === "ArrowDown" ? 1 : -1));

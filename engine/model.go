@@ -615,7 +615,10 @@ func (e *Engine) snapshotFor(rev int64, android bool) any {
 		order = append(order, x.ID)
 		if android {
 			x.fillQueryRow(&view.rows[i])
-			view.extensions[x.ID] = extensionRow{x.changedAt, x.Scan, x.Findings}
+			// The picker only needs eligibility for rows in this delta.
+			// Never retain messages in the Android query snapshot.
+			view.extensions[x.ID] = extensionRow{x.changedAt, x.Scan, x.Findings,
+				(rev == 0 || x.changedAt > rev) && x.repeaterEditable()}
 			x.DeliveredCode = view.rows[i].DeliveredCode
 		}
 		if rev == 0 || x.changedAt > rev {

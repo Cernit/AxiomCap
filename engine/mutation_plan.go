@@ -28,12 +28,13 @@ type mutationPreview struct {
 }
 
 type mutationOutcome struct {
-	fileExpires int64
-	replay      <-chan error
-	Session     string `json:"sessionId,omitempty"`
-	Record      string `json:"recordId,omitempty"`
-	File        string `json:"fileId,omitempty"`
-	Revision    string `json:"revision,omitempty"`
+	cancelReplay context.CancelFunc
+	fileExpires  int64
+	replay       <-chan error
+	Session      string `json:"sessionId,omitempty"`
+	Record       string `json:"recordId,omitempty"`
+	File         string `json:"fileId,omitempty"`
+	Revision     string `json:"revision,omitempty"`
 }
 
 type mutationPlan struct {

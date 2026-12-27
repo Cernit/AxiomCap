@@ -252,6 +252,5 @@ func (e *Engine) commitReplayLocked(x Exchange, m *Message, p *remotePeer, expec
 	if p != nil && p.revoked() {
 		return mutationOutcome{}, errUnauthorized
 	}
-	id, done := e.startReplayLocked(x, child)
-	return mutationOutcome{Record: id, replay: done}, nil
+	return e.startReplayLocked(x, child), nil
 }

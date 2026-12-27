@@ -172,7 +172,8 @@ fun Workspace(app: CapApp) {
         RemotePairingSheet(app.remote)
         val bottomInset = when {
             !primary -> 80
-            app.tab == WorkspaceTab.CAPTURE -> if (app.pending.isEmpty()) 134 else 178
+            app.tab == WorkspaceTab.CAPTURE || app.tab == WorkspaceTab.REPEATER && app.repeater.active != null ->
+                if (app.pending.isEmpty()) 134 else 178
             app.pending.isNotEmpty() -> 118
             else -> 74
         }

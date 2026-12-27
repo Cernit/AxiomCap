@@ -237,6 +237,7 @@ class CapApp : Application() {
     var guardTab by mutableIntStateOf(0)
     var messageRule by mutableStateOf<String?>(null)
     val replayDrafts = mutableStateMapOf<String, ReplayDraft>()
+    internal val repeater = RepeaterState(this)
     internal val analysisSettings by lazy { AnalysisSettings(this) }
     internal val recordLists = RecordListState(this)
     var filter by recordLists::filter
@@ -246,6 +247,7 @@ class CapApp : Application() {
         get() = filterSession.ifBlank {
             when (tab) {
                 WorkspaceTab.CAPTURE -> session
+                WorkspaceTab.REPEATER -> repeater.active?.source?.session ?: session.ifBlank { analysisSource }
                 WorkspaceTab.ANALYSIS -> analysisSource.ifBlank { session }
                 else -> session.ifBlank { analysisSource }
             }
@@ -762,6 +764,7 @@ class CapApp : Application() {
             plugins.tagIndex.retain(rows)
             dropped = update.dropped
             recordLists.retain(previous, rows)
+            repeater.retain(rows)
         }
         return update?.history ?: 0L
     }
@@ -880,6 +883,7 @@ class CapApp : Application() {
     }
 
     internal suspend fun forgetSession(id: String) {
+        repeater.forget(id)
         if (recordingStatus?.id == id) recordingStatus = null
         replayDrafts.values.filter { it.session == id }.forEach { replayDrafts.remove(it.key) }
         reloadFiles()

@@ -12,7 +12,7 @@ import kotlinx.coroutines.*
 
 // A replay may itself have been edited and resent. Follow the archived parent
 // IDs, not the URL, so unrelated requests to the same endpoint stay separate.
-internal fun replayFamily(rows: List<Json>, source: Json): List<Json> {
+internal fun replayFamily(rows: List<Json>, source: Json, includeOriginal: Boolean = false): List<Json> {
     val members = rows.filter { it.str("Session") == source.str("Session") }
     val parents = members.associate { it.str("ID") to it.str("Parent") }
     val family = mutableSetOf<String>()
@@ -28,24 +28,37 @@ internal fun replayFamily(rows: List<Json>, source: Json): List<Json> {
             if (family.add(id)) queue.addLast(id)
         }
     }
-    return members.filter { it.str("ID") in family && it.str("Parent").isNotEmpty() }
+    return members.filter { it.str("ID") in family && (includeOriginal || it.str("Parent").isNotEmpty()) }
 }
 
 @Composable
 internal fun DraftNameSheet(
     draft: ReplayDraft?,
     close: () -> Unit,
-    save: (String, String, String) -> String?,
+    save: suspend (String, String, String) -> String?,
 ) {
     var name by remember { mutableStateOf(draft?.name.orEmpty()) }
     var group by remember { mutableStateOf(draft?.group.orEmpty()) }
     var note by remember { mutableStateOf(draft?.note.orEmpty()) }
     var error by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     Sheet(if (draft == null) "另存为命名副本" else "编辑副本信息", close, footer = {
         if (error.isNotEmpty()) Note(error, true)
-        Footer(if (draft == null) "创建副本" else "保存信息", "取消", close, name.isNotBlank()) {
-            error = save(name, group, note).orEmpty()
-            if (error.isEmpty()) close()
+        Footer(if (draft == null) "创建副本" else "保存信息", "取消", close, name.isNotBlank() && !saving) {
+            saving = true
+            scope.launch {
+                try {
+                    error = save(name, group, note).orEmpty()
+                    if (error.isEmpty()) close()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = mutationMessage(e.message ?: "无法保存副本")
+                } finally {
+                    saving = false
+                }
+            }
         }
     }) {
         Section("名称", "${name.length} / 32")
@@ -92,7 +105,7 @@ internal fun DraftTabs(
 }
 
 @Composable
-private fun ReplaySummary(app: CapApp, x: Json, onClick: () -> Unit, action: @Composable () -> Unit = {}) {
+internal fun ReplaySummary(app: CapApp, x: Json, onClick: () -> Unit, action: @Composable () -> Unit = {}) {
     HLine(Modifier.fillMaxWidth().recordMark(x).clickable(onClick = onClick)
         .gutter().padding(vertical = 12.dp)) {
         Column(Modifier.weight(1f)) {

@@ -40,9 +40,9 @@ function tab(fetch, globals = {}) {
     ...globals, document, fetch, AbortController, crypto, TextEncoder, TextDecoder, atob, btoa, confirm: () => true,
     Option: class { constructor(text, value) { Object.assign(this, {text, value}); } },
     clearTimeout() {}, setTimeout() { throw Error("unexpected polling after disconnect"); },
-    messageViews: {clearDetail() {}, unpin() {}}
+    messageViews: {configure() {}, clearDetail() {}, unpin() {}}
   });
-  for (const script of ["app", "config", "capture", "extensions", "mutations", "tools", "workspace"]) {
+  for (const script of ["app", "config", "capture", "extensions", "mutations", "tools", "repeater", "workspace"]) {
     const path = new URL("../../engine/remote_web/" + script + ".js", import.meta.url);
     vm.runInContext(readFileSync(path, "utf8"), context, {filename: script + ".js"});
   }
@@ -53,6 +53,143 @@ function tab(fetch, globals = {}) {
 
 const failure = error => ({ok: false, json: async () => ({error})});
 const success = body => ({ok: true, json: async () => body});
+
+function repeaterTab(fetch) {
+  const run = tab(fetch);
+  run('repeater.configure({operations:["records_get","records_inspect","records_compare","records_analyze"],' +
+    'detailFields:["url","headers","bodies"],queryFields:["targets"]});' +
+    'page = {sessionId:"session",source:"workingSet",version:"list",items:["a","b"].map(recordId=>' +
+    '({ref:{instanceId:"instance",sessionId:"session",recordId},atMs:1000,method:"GET"}))};' +
+    'reference=page.items[0].ref; messageViews.compare=(...args)=>messageViews.args=args;');
+  return run;
+}
+
+function repeaterRead(op, q) {
+  if (op === "records_get") return success({...q, version:"snapshot", hasRequest:true, hasResponse:true, atMs:1000});
+  if (op === "records_inspect") return success({...q, record:{ref:q.ref, message:q.direction === "request" ? "Request" : "Response"},
+    fields:[{name:q.part, value:"<p>" + q.ref.recordId + "</p>"}]});
+  throw Error("Unexpected operation " + op);
+}
+
+test("repeater reads two panes and follows same-session history without writing or using the list version", async () => {
+  const calls = [];
+  const run = repeaterTab(async (path, options) => {
+    const op = path.slice(4), q = JSON.parse(options.body);
+    calls.push([op, q]);
+    if (op === "records_analyze") return success({instanceId:"instance",sessionId:q.sessionId,source:q.source,
+      version:q.version,scanComplete:true,report:{relations:{replays:{ids:["a","b"],count:2}}}});
+    return repeaterRead(op, q);
+  });
+  await run('$("openRepeater").onclick()');
+  assert.equal(run('$("rpRequest").children[2].children[0].textContent'), "query");
+  assert.equal(run('$("rpResponse").children[2].children[0].textContent'), "body");
+  assert.equal(run('$("rpResponse").children[2].children[1].textContent'), "<p>a</p>");
+  await run('$("rpHistory").onclick()');
+  assert.equal(run('$("rpRun").options.length'), 2);
+  await run('$("rpRun").value = "b"; $("rpRun").onchange()');
+  assert.equal(run('$("rpResponse").children[2].children[1].textContent'), "<p>b</p>");
+  run('page = null; $("rpCompare").onclick()');
+  assert.equal(run("messageViews.args[0].recordId"), "a");
+  assert.equal(run("messageViews.args[1].recordId"), "b");
+  assert.equal(run("messageViews.args[2].version"), "snapshot");
+  assert.deepEqual(calls.map(([op]) => op), ["records_get","records_inspect","records_inspect","records_analyze",
+    "records_get","records_inspect","records_inspect"]);
+  assert.ok(calls.every(([op, q]) => op === "records_get" || q.version === "snapshot"));
+});
+
+test("repeater aborts a superseded read, discards an old response and clears its DOM at disconnect", async () => {
+  let finish;
+  const run = repeaterTab((path, options) => {
+    const q = JSON.parse(options.body);
+    if (q.ref.recordId === "a") return new Promise(resolve => { finish = () => resolve(repeaterRead("records_get", q)); });
+    return repeaterRead(path.slice(4), q);
+  });
+  const first = run('$("openRepeater").onclick()');
+  await run('reference=page.items[1].ref; $("openRepeater").onclick()');
+  finish();
+  await first;
+  assert.equal(run('$("rpTabs").children.length'), 2);
+  assert.equal(run('$("rpRequest").children[2].children[1].textContent'), "<p>b</p>");
+  run('disconnect("disconnected")');
+  for (const id of ["rpRequest","rpResponse","rpTabs","rpRun","rpPick"])
+    assert.equal(run('$("' + id + '").children.length'), 0);
+  assert.equal(run('$("rpScope").textContent'), "");
+});
+
+test("a mismatched repeater record fails closed and a reduced grant hides unavailable controls", async () => {
+  const calls = [];
+  const run = repeaterTab((path, options) => {
+    const op = path.slice(4), q = JSON.parse(options.body);
+    calls.push(op);
+    if (op === "records_inspect") q.ref.sessionId = "another";
+    return repeaterRead(op, q);
+  });
+  run('repeater.configure({operations:["records_get","records_inspect"],detailFields:["url"]})');
+  await run('$("openRepeater").onclick()');
+  assert.deepEqual(calls, ["records_get", "records_inspect"]);
+  assert.match(run('$("rpStatus").textContent'), /版本/);
+  assert.equal(run('$("rpRequest").children.length'), 0);
+  assert.equal(run('$("rpHistory").hidden'), true);
+  assert.equal(run('$("rpCompare").hidden'), true);
+  run('repeater.configure({operations:["records_get"],detailFields:[]})');
+  assert.equal(run('$("repeaterNav").hidden'), true);
+});
+
+test("a changed pairing scope clears the repeater even before the next read", async () => {
+  const run = repeaterTab((path, options) => repeaterRead(path.slice(4), JSON.parse(options.body)));
+  await run('$("openRepeater").onclick()');
+  assert.equal(run('$("rpTabs").children.length'), 1);
+  run('repeater.configure({operations:["records_get","records_inspect"], detailFields:["url"]})');
+  assert.equal(run('$("repeaterDesk").hidden'), true);
+  assert.equal(run('$("rpTabs").children.length'), 0);
+  assert.equal(run('$("rpResponse").children.length'), 0);
+  assert.equal(run('$("rpRequest").children.length'), 0);
+});
+
+test("repeater pages the selected message version and closing the last tab clears the history", async () => {
+  const calls = [];
+  const run = repeaterTab((path, options) => {
+    const op = path.slice(4), q = JSON.parse(options.body);
+    if (op === "records_get")
+      return success({...q, version:"snapshot", hasRequest:true, hasResponse:true, hasDelivered:true, atMs:1000});
+    if (op === "records_inspect" && q.direction === "response" && q.actual) {
+      calls.push(q);
+      return success({...q, record:{ref:q.ref,message:"Delivered"}, nextCursor:q.cursor ? "" : "after",
+        fields:[{name:"item",value:q.cursor ? "two" : "one"}]});
+    }
+    return repeaterRead(op, q);
+  });
+  await run('$("openRepeater").onclick()');
+  await run('const versionMenu = $("rpResponse").children[0].children[1];' +
+    'versionMenu.value="Delivered";versionMenu.onchange()');
+  assert.equal(run('$("rpResponse").children[2].children[1].textContent'), "one");
+  await run('$("rpResponse").children[3].children[2].onclick()');
+  assert.equal(run('$("rpResponse").children[2].children[1].textContent'), "two");
+  assert.deepEqual(calls.map(q => q.cursor), [undefined, "after"]);
+  assert.ok(calls.every(q => q.version === "snapshot" && q.part === "body"));
+  await run('$("rpTabs").children[0].children[1].onclick()');
+  assert.equal(run('$("rpEmpty").hidden'), false);
+  assert.equal(run('$("rpRun").options.length'), 0);
+  for (const id of ["rpRequest", "rpResponse", "rpTabs"])
+    assert.equal(run('$("' + id + '").children.length'), 0);
+});
+
+test("a newer repeater field read wins within the same response pane", async () => {
+  let release;
+  const run = repeaterTab((path, options) => {
+    const op = path.slice(4), q = JSON.parse(options.body);
+    if (op === "records_inspect" && q.part === "headers")
+      return new Promise(resolve => { release = () => resolve(repeaterRead(op, q)); });
+    return repeaterRead(op, q);
+  });
+  await run('$("openRepeater").onclick()');
+  const older = run('const partMenu=$("rpResponse").children[0].children[2];' +
+    'partMenu.value="headers";partMenu.onchange()');
+  await run('partMenu.value="bytes";partMenu.onchange()');
+  release();
+  await older;
+  assert.equal(run('$("rpResponse").children[2].children[0].textContent'), "bytes");
+});
 
 for (const code of ["device_identity_mismatch", "unauthorized"]) {
   for (const action of ['captureControls.refresh()', '$("reloadConfig").onclick()', '$("schemaLoad").onclick()']) {

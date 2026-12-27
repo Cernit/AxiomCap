@@ -37,6 +37,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
                         when (app.tab) {
                             WorkspaceTab.CAPTURE -> Traffic(nav, change)
                             WorkspaceTab.ANALYSIS -> SessionAnalysis(nav)
+                            WorkspaceTab.REPEATER -> RepeaterPage(nav)
                             WorkspaceTab.RULES -> Rules(nav, change, edit)
                             WorkspaceTab.TOOLS -> Tools(nav)
                             WorkspaceTab.HISTORY -> Sessions(nav)
@@ -79,7 +80,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.MESSAGES -> MessageHistoryPage(app, nav::back)
             WorkspacePage.TIMELINE -> TimelinePage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.COMPARE -> RecordComparer(app, null, close = nav::back)
-            WorkspacePage.DRAFTS -> ReplayDraftPage(app, nav::back)
+            WorkspacePage.DRAFTS -> ReplayDraftPage(nav)
             WorkspacePage.REMOTE -> RemotePage(app, nav::back)
             WorkspacePage.DECODER -> DecoderPage(null, nav::back)
             else -> Unit
@@ -87,7 +88,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
     }
     ExtensionFlow(nav.extensions)
     if (preview) Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
-        Detail(app, { nav.push(WorkspacePage.CERTIFICATE) }, edit) { id, criteria ->
+        Detail(app, { nav.push(WorkspacePage.CERTIFICATE) }, edit, { x, initial -> nav.openRepeater(x, initial) }) { id, criteria ->
             nav.reset()
             app.showRecords(id, criteria)
         }

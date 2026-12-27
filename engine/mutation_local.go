@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 const (
 	receiptLifetime  = 30 * time.Minute
@@ -12,12 +15,13 @@ const (
 // review keeps only digests, never a descriptor, path, draft or file.
 // All receipt fields are protected by Engine.mu.
 type localReceipt struct {
-	digest  string
-	check   string
-	result  mutationResult
-	expires time.Time
-	done    chan struct{}
-	err     error
+	cancelReplay context.CancelFunc
+	digest       string
+	check        string
+	result       mutationResult
+	expires      time.Time
+	done         chan struct{}
+	err          error
 }
 
 func (e *Engine) expireLocalLocked() {
@@ -118,6 +122,7 @@ func (e *Engine) localOperation(id string) (mutationResult, error) {
 }
 
 func (e *Engine) finishLocalLocked(job *localReceipt, err error) {
+	job.cancelReplay = nil
 	r := &job.result
 	r.State = "succeeded"
 	if err != nil {
@@ -174,6 +179,7 @@ func (e *Engine) commitLocal(id, action, digest string, commit func(check string
 	if err == nil {
 		job.result.apply(out)
 		if out.replay != nil {
+			job.cancelReplay = out.cancelReplay
 			close(job.done)
 			job.done = nil
 			go func() {

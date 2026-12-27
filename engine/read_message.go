@@ -36,9 +36,11 @@ func (x Exchange) localDetail(action string) any {
 		Exchange
 		ReplayUnavailable       string `json:",omitempty"`
 		RowVersion              int64
+		RepeaterEditable        bool
 		Versions                inspect.Versions
 		RequestQuery, SentQuery *inspect.QueryPreview `json:",omitempty"`
-	}{x, reason, x.changedAt, x.versions(), query(x.Request), query(x.Sent)}
+	}{x, reason, x.changedAt, x.repeaterEditable(),
+		x.versions(), query(x.Request), query(x.Sent)}
 }
 
 func (x *Exchange) message(response, actual bool) (string, *Message) {

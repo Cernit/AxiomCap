@@ -15,6 +15,12 @@ type editorFields struct {
 	Method, URL, Code, Headers, Body string
 }
 
+// A new Repeater tab has no source. This is an explicit, local-only choice:
+// an evicted record or a malformed reference can never turn into a new request.
+func (cmd command) newRequest() bool {
+	return cmd.Action == "compose" && cmd.ID == "" && cmd.Session == "" && cmd.Rev == 0
+}
+
 func (e *Engine) localTrafficLocked(cmd command) (Exchange, error) {
 	x, ok := e.rows[cmd.ID]
 	if !ok || x.Session != cmd.Session {
@@ -70,15 +76,18 @@ func checkedEdit(original, m *Message, request bool) (*Message, error) {
 }
 
 func (e *Engine) editorSource(cmd command) (*Message, error) {
+	if cmd.newRequest() {
+		return &Message{}, nil
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch cmd.Action {
-	case "replay":
+	case "replay", "repeater":
 		x, err := e.localTrafficLocked(cmd)
 		if err != nil {
 			return nil, err
 		}
-		if !x.replayable() {
+		if !x.replayable() || cmd.Action == "repeater" && x.ReadOnly {
 			return nil, errReadScope
 		}
 		return x.Request, nil
@@ -128,7 +137,21 @@ func (e *Engine) buildEdit(cmd command) (*Message, error) {
 	} else {
 		return nil, errReadInvalid
 	}
-	return checkedEdit(original, m, cmd.Action != "response")
+	m, err = checkedEdit(original, m, cmd.Action != "response")
+	if err != nil {
+		return nil, err
+	}
+	return m, cmd.checkRepeater(original, m)
+}
+
+func (cmd command) checkRepeater(original, request *Message) error {
+	if cmd.newRequest() {
+		return repeaterScope(nil, request)
+	}
+	if cmd.Action == "repeater" {
+		return repeaterScope(original, request)
+	}
+	return nil
 }
 
 type localDecision struct {
@@ -177,18 +200,31 @@ func (e *Engine) resolveLocal(cmd command) error {
 
 type localReplayReport struct {
 	localConfirmation
+	Session          string
 	Method, URL      string
 	Bytes, Evictions int
 	EvictedSessions  []string `json:",omitempty"`
 }
 
 func (e *Engine) localReplayLocked(cmd command) (Exchange, *Message, error) {
-	x, err := e.localTrafficLocked(cmd)
-	if err != nil {
-		return x, nil, err
-	}
-	if !x.replayable() {
-		return x, nil, errReadScope
+	var x Exchange
+	if cmd.newRequest() {
+		if cmd.Edit == nil || !editableBody(cmd.Edit) || len(cmd.Edit.Trailers) != 0 {
+			return x, nil, errReadInvalid
+		}
+		x.Request = &Message{}
+	} else {
+		if cmd.Action != "" && cmd.Action != "replay" && cmd.Action != "repeater" {
+			return x, nil, errReadInvalid
+		}
+		var err error
+		x, err = e.localTrafficLocked(cmd)
+		if err != nil {
+			return x, nil, err
+		}
+		if !x.replayable() || cmd.Action == "repeater" && x.ReadOnly {
+			return x, nil, errReadScope
+		}
 	}
 	m, err := checkedEdit(x.Request, cmd.Edit, true)
 	if err != nil {
@@ -197,11 +233,16 @@ func (e *Engine) localReplayLocked(cmd command) (Exchange, *Message, error) {
 	if m.Headers.Get("Upgrade") != "" {
 		return x, nil, errReadScope
 	}
-	return x, m, nil
+	// A standalone development session retains its original destination
+	// even when one of its records is opened through the one-shot editor.
+	if x.Source == repeaterSource {
+		return x, m, repeaterScope(x.Request, m)
+	}
+	return x, m, cmd.checkRepeater(x.Request, m)
 }
 
 func replayDigest(cmd command) string {
-	return readDigest(cmd.ID, cmd.Session, cmd.Rev, cmd.Edit)
+	return readDigest(cmd.Action, cmd.ID, cmd.Session, cmd.Rev, cmd.Edit)
 }
 
 func (e *Engine) previewReplay(cmd command) (localReplayReport, error) {
@@ -216,6 +257,12 @@ func (e *Engine) previewReplay(cmd command) (localReplayReport, error) {
 	if err != nil {
 		return report, err
 	}
+	// Only the engine allocates the session. Nothing is published at preview
+	// time, and an accepted request never lands in the active capture.
+	if cmd.newRequest() {
+		x.Session = uid()
+	}
+	report.Session = x.Session
 	report.Method, report.URL, report.Bytes = m.Method, m.URL, len(m.Body)
 	report.Evictions, report.EvictedSessions = impact.count, impact.sessions
 	r := mutationResult{Action: "records_replay", Session: x.Session, Record: x.ID, Count: 1,
@@ -225,12 +272,15 @@ func (e *Engine) previewReplay(cmd command) (localReplayReport, error) {
 }
 
 func (e *Engine) replayLocal(cmd command) (string, error) {
-	r, err := e.commitLocal(cmd.Token, "records_replay", replayDigest(cmd), func(check string, _ mutationResult) (mutationOutcome, error) {
+	r, err := e.commitLocal(cmd.Token, "records_replay", replayDigest(cmd), func(check string, preview mutationResult) (mutationOutcome, error) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		x, m, err := e.localReplayLocked(cmd)
 		if err != nil {
 			return mutationOutcome{}, err
+		}
+		if cmd.newRequest() {
+			x.Session = preview.Session
 		}
 		return e.commitReplayLocked(x, m, nil, check)
 	})
@@ -238,4 +288,19 @@ func (e *Engine) replayLocal(cmd command) (string, error) {
 		return "", err
 	}
 	return r.Record, nil
+}
+
+// Cancel only the transport belonging to a submitted local operation. The
+// receipt and child remain available even when the server got the request.
+func (e *Engine) cancelLocalReplay(id string) error {
+	e.mu.Lock()
+	job := e.localWrites[id]
+	if job == nil || job.result.Action != "records_replay" || job.cancelReplay == nil {
+		e.mu.Unlock()
+		return errReadMissing
+	}
+	cancel := job.cancelReplay
+	e.mu.Unlock()
+	cancel()
+	return nil
 }
