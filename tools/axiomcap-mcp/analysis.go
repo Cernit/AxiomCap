@@ -19,7 +19,7 @@ type smartDecode struct {
 type sample struct {
 	Ref     reference `json:"ref"`
 	Source  string    `json:"source"`
-	Version string    `json:"version" jsonschema:"Exact records_list version for this source"`
+	Version string    `json:"version" jsonschema:"Exact records_analyze or records_list version for this source"`
 }
 type protobufSample struct {
 	sample
@@ -73,7 +73,7 @@ type pluginSession struct {
 	InstanceID string `json:"instanceId"`
 	SessionID  string `json:"sessionId"`
 	Source     string `json:"source"`
-	Version    string `json:"version" jsonschema:"Exact records_list version for this source"`
+	Version    string `json:"version" jsonschema:"Exact records_analyze or records_list version for this source"`
 }
 
 func analysisSchema(name string, in *jsonschema.Schema) {
