@@ -4,26 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 )
-
-func bundled(t *testing.T, name string) []byte {
-	t.Helper()
-	var parts []string
-	for _, file := range []string{"manifest.json", "main.js"} {
-		b, err := os.ReadFile(filepath.Join("..", "plugins", name, file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		parts = append(parts, file, string(b))
-	}
-	return pluginZip(t, parts...)
-}
 
 func fieldIDs(x Exchange) []string {
 	var ids []string
@@ -36,7 +21,7 @@ func fieldIDs(x Exchange) []string {
 
 func TestPassiveAutomaticScopeAndArchive(t *testing.T) {
 	r := setup(t)
-	c := installTestPlugin(t, r.Engine, bundled(t, "passive"))
+	c := installTestPlugin(t, r.Engine, examplePlugin(t, "passive"))
 	c.Action = "settings"
 	c.Plugin.Scope = pluginScope{Host: "api.test", Path: "/items"}
 	pluginCall(t, r.Engine, c)
@@ -75,7 +60,7 @@ func TestPassiveAutomaticScopeAndArchive(t *testing.T) {
 
 func TestPassiveCookiesBodiesAndBatch(t *testing.T) {
 	e := newEngine()
-	c := installTestPlugin(t, e, bundled(t, "passive"))
+	c := installTestPlugin(t, e, examplePlugin(t, "passive"))
 	pluginCall(t, e, c)
 	e.switchMode(Config{Mode: "debug", Backend: "ecapture"})
 	type tc struct {
@@ -116,7 +101,7 @@ func TestPassiveCookiesBodiesAndBatch(t *testing.T) {
 }
 
 func TestPassiveIsolatedAndBounded(t *testing.T) {
-	raw := bundled(t, "passive")
+	raw := examplePlugin(t, "passive")
 	p, err := parsePlugin(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +129,7 @@ func TestPassiveIsolatedAndBounded(t *testing.T) {
 
 func TestPassiveBurstAndEviction(t *testing.T) {
 	e := newEngine()
-	pluginCall(t, e, installTestPlugin(t, e, bundled(t, "passive")))
+	pluginCall(t, e, installTestPlugin(t, e, examplePlugin(t, "passive")))
 	e.switchMode(Config{Mode: "debug"})
 	start := time.Now()
 	e.mu.Lock()
@@ -179,7 +164,7 @@ func TestPassiveBurstAndEviction(t *testing.T) {
 
 func TestPassiveRevocationAndSessionIsolation(t *testing.T) {
 	e := newEngine()
-	plugin := installTestPlugin(t, e, bundled(t, "passive"))
+	plugin := installTestPlugin(t, e, examplePlugin(t, "passive"))
 	pluginCall(t, e, plugin)
 	e.switchMode(Config{Mode: "debug"})
 	row := func(path string) Exchange {
@@ -236,7 +221,7 @@ func TestPassiveCookieMetadataUsesCaptureTime(t *testing.T) {
 
 func TestPassiveCompressedBatchStaysWithinVMInput(t *testing.T) {
 	e := newEngine()
-	pluginCall(t, e, installTestPlugin(t, e, bundled(t, "passive")))
+	pluginCall(t, e, installTestPlugin(t, e, examplePlugin(t, "passive")))
 	e.switchMode(Config{Mode: "debug"})
 	// These JSON bodies compress well, but expand sixfold again in an
 	// HTML-safe JSON encoding. One small wire batch can exceed VM input.
@@ -262,7 +247,7 @@ func TestPassiveCompressedBatchStaysWithinVMInput(t *testing.T) {
 
 func TestPassiveSettingsAndRedirects(t *testing.T) {
 	e := newEngine()
-	c := installTestPlugin(t, e, bundled(t, "passive"))
+	c := installTestPlugin(t, e, examplePlugin(t, "passive"))
 	c.Action = "settings"
 	c.Plugin.Values = map[string]any{"plain": false, "privacy": false, "diagnostics": false, "cookies": false}
 	pluginCall(t, e, c)

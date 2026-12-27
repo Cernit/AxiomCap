@@ -249,7 +249,7 @@ internal class OverflowMenu {
 
 @Composable
 internal fun MoreSheet(
-    app: CapApp, close: () -> Unit, openMethod: () -> Unit, find: () -> Unit,
+    app: CapApp, close: () -> Unit, open: (Feature) -> Unit, find: () -> Unit,
 ) {
     val setup = app.captureSetup
     var showApps by remember { mutableStateOf(false) }
@@ -270,10 +270,12 @@ internal fun MoreSheet(
                     }
                     DividerLine()
                 }
-                Setting("抓包方式", Glyph.Network, app.methodSetup.backendLabel, onClick = openMethod)
+                Setting("抓包方式", Glyph.Network, app.methodSetup.backendLabel) { open(Feature.METHOD) }
                 DividerLine()
             }
             Setting("找功能", Glyph.Search, onClick = find)
+            DividerLine()
+            Setting(Feature.OPEN_SOURCE.title, Feature.OPEN_SOURCE.icon) { open(Feature.OPEN_SOURCE) }
         }
         Gap(6)
         DividerLine()

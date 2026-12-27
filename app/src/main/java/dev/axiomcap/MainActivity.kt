@@ -62,6 +62,11 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        if (isFinishing) app.leavePractice()
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         jump(intent)
@@ -100,7 +105,7 @@ class MainActivity : ComponentActivity() {
             intent.getBooleanExtra("checks", false) -> {
                 app.tab = WorkspaceTab.ANALYSIS
                 app.analysisSource = ""
-                app.analysisTab = AnalysisTab.CHECKS
+                app.openChecks = true
             }
             else -> app.tab = WorkspaceTab.CAPTURE
         }
@@ -126,6 +131,9 @@ fun Workspace(app: CapApp) {
             if (app.openRemote) {
                 app.openRemote = false
                 nav.push(WorkspacePage.REMOTE)
+            } else if (app.openChecks) {
+                app.openChecks = false
+                nav.push(WorkspacePage.CHECKS)
             }
             rule = null
             app.verifying = null

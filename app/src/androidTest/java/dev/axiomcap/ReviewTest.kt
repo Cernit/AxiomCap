@@ -94,6 +94,7 @@ class ReviewTest {
 
     @After fun clean() {
         ui.runOnIdle {
+            app.leavePractice()
             app.selected = ""
             app.filterSession = ""
             app.tab = WorkspaceTab.CAPTURE
@@ -143,7 +144,7 @@ class ReviewTest {
     @Test fun scopePresetsDirectoryAndPausePreserveSource() {
         seed()
         tap("分析此会话")
-        tap("站点")
+        ui.onNodeWithContentDescription("分析工具").performClick()
         tap("详细站点地图")
         tap("按目录")
         tap("v1/")
@@ -165,7 +166,7 @@ class ReviewTest {
         tap("保存规则")
         ui.onNodeWithContentDescription("返回").performClick()
         tap("分析此会话")
-        tap("站点")
+        ui.onNodeWithContentDescription("分析工具").performClick()
         tap("目标范围")
         tap("仅看范围内记录")
         waitText("目标范围内")
@@ -230,6 +231,7 @@ class ReviewTest {
         seed(record(4, "/closed", code = 101).put("Application", "WebSocket")
             .put("MessageCount", 1).put("Messages", JSONArray().put(frame)))
         tap("分析此会话")
+        ui.onNodeWithContentDescription("分析工具").performClick()
         tap("消息历史")
         waitText("1 条消息")
         ui.waitUntil(8000) {
@@ -262,6 +264,7 @@ class ReviewTest {
         )
         seed(ws, mqtt)
         tap("分析此会话")
+        ui.onNodeWithContentDescription("分析工具").performClick()
         tap("消息历史")
         waitText("3 条消息")
         ui.onNodeWithContentDescription("筛选消息").performClick()
@@ -331,8 +334,8 @@ class ReviewTest {
         assertEquals(legacyDiagnosis(app.viewedRows), analysis.diagnosis())
         assertEquals(1, timeline.failures)
         tap("分析此会话")
-        tap("耗时")
-        tap("详细时间线")
+        ui.onNodeWithContentDescription("分析工具").performClick()
+        tap("请求时间线")
         waitText("4 条计入分位数")
         tap("耗时排行")
         tap("/slow")
@@ -553,40 +556,27 @@ class ReviewTest {
         assertEquals("保留原备注", app.viewedRows.single { it.str("Path") == pathA }.str("Comment"))
     }
 
-    @Test fun bundledSampleIsOptInAndUsableOffline() {
-        val sessions = app.rows.map { it.str("Session") }.toSet()
+    @Test fun temporaryHarUsesTheSameTimelineAndRankingOffline() {
         sync {
             app.filterSession = ""
-            app.tab = WorkspaceTab.HISTORY
+            app.tab = WorkspaceTab.ANALYSIS
         }
-        tap("导入")
-        waitText("导入预览")
-        ui.onNodeWithText("HAR 1.2").assertIsSelected()
-        ui.onNodeWithText("shop.har").assertExists()
-        assertEquals(sessions, app.rows.map { it.str("Session") }.toSet())
-        ui.activityRule.scenario.recreate()
-        waitText("导入预览")
-        try {
-            tap("导入 6 条记录")
-            waitText("分析此会话")
-            val records = app.viewedRows
-            assertEquals(6, records.size)
-            assertTrue(records.all { it.str("Source") == HAR_SOURCE && !it.optBoolean("CanReplay") })
-            assertEquals(1, records.count { it.isFailure() })
-            tap("分析此会话")
-            tap("耗时")
-            tap("详细时间线")
-            waitText("6 / 1")
-            waitText("164 ms")
-            waitText("910 ms")
-            tap("耗时排行")
-            ui.onNode(hasText("503") and hasText("910 ms") and hasClickAction()).assertIsDisplayed()
-        } finally {
-            sync {
-                app.rows.filter { it.str("Source") == HAR_SOURCE }.map { it.str("Session") }
-                    .distinct().filterNot { it in sessions }.forEach { app.remove(it) }
-            }
-        }
+        tap("练习")
+        waitText("商城练习")
+        ui.onNodeWithContentDescription("切换练习记录").performClick()
+        tap("商城库存与重试")
+        waitText("2 个站点 · 3 个接口 · 6 条记录")
+        val records = app.viewedRows
+        assertEquals(6, records.size)
+        assertTrue(records.all { it.str("Source") == HAR_SOURCE && !it.optBoolean("CanReplay") })
+        assertEquals(1, records.count { it.isFailure() })
+        ui.onNodeWithContentDescription("分析工具").performClick()
+        tap("请求时间线")
+        waitText("6 / 1")
+        waitText("164 ms")
+        waitText("910 ms")
+        tap("耗时排行")
+        ui.onNode(hasText("503") and hasText("910 ms") and hasClickAction()).assertIsDisplayed()
     }
 
     @Test fun harExportSummaryOmitsHeaderSamplesAndEchoWarnings() {

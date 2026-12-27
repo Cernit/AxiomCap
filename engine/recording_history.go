@@ -262,8 +262,8 @@ func (e *Engine) openHistory(s recordStore) (any, error) {
 
 // Build a complete, private directory before changing the working set.
 // Recheck the approved file import evictions under the same lock as inserting rows.
-// A failed write or a stale preview leaves both history and memory untouched.
-func (e *Engine) importRows(root string, rows []Exchange, marks []moment, validate func() error) error {
+// A failed staging write or a stale preview leaves history and memory untouched.
+func (e *Engine) importRows(root string, rows []Exchange, marks []moment, validate func() error) (result error) {
 	if len(rows) == 0 || len(marks) > maxMoments {
 		return errRecording
 	}
@@ -290,6 +290,13 @@ func (e *Engine) importRows(root string, rows []Exchange, marks []moment, valida
 		if err := os.Rename(temp, s.dir); err != nil {
 			return err
 		}
+		// Commit the final directory name (or rollback) after releasing e.mu
+		// and before announcing success or allowing another history listing.
+		defer func() {
+			if syncImportPath(root) != nil {
+				result = errUnknown
+			}
+		}()
 	}
 	e.mu.Lock()
 	if validate != nil {
@@ -307,8 +314,8 @@ func (e *Engine) importRows(root string, rows []Exchange, marks []moment, valida
 	}
 	defer e.mu.Unlock()
 	if root != "" {
-		e.bindHistoryLocked(s)
 		e.historyChangedLocked()
+		e.bindHistoryLocked(s)
 	}
 	id := rows[0].Session
 	if len(marks) > 0 && len(e.moments[id]) == 0 && id != e.session {
@@ -358,5 +365,22 @@ func (s recordStore) writeImport(rows []Exchange, marks []moment) error {
 	case "离线明文", harSource, jsonSource:
 		w.meta.OfflineTitle = cmp.Or(first.Host, first.IP, "未知目标")
 	}
-	return s.writeMeta(w.meta)
+	// The directory is still private. Flush both the archive identity and
+	// the directory entries before publishing it alongside existing sessions.
+	if err := s.writeMeta(w.meta); err != nil {
+		return err
+	}
+	if err := syncImportPath(filepath.Join(s.dir, "info")); err != nil {
+		return err
+	}
+	return syncImportPath(s.dir)
+}
+
+func syncImportPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }

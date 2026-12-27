@@ -31,8 +31,7 @@ class CoreQueryTest {
     }
 
     private fun shop(): String {
-        val preview = app.readSessionFile(SessionFormat.HAR, null)
-        return app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session").also { sessions += it }
+        return app.importShopFixture().also { sessions += it }
     }
 
     private fun load(rows: List<Json>): String {

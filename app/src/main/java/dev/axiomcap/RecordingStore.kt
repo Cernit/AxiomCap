@@ -70,6 +70,7 @@ internal data class Saved(
 // storage permissions are needed. Explicit exports use the system picker.
 internal class RecordingStore(private val context: Context) {
     val root = File(context.noBackupFilesDir, "captures").path
+    private val prefs = context.getSharedPreferences("workspace", Context.MODE_PRIVATE)
 
     fun config(options: RecordingOptions): Json =
         json("Dir" to root, "BudgetMiB" to options.budgetMiB, "BodyKiB" to options.bodyKiB)
@@ -85,6 +86,12 @@ internal class RecordingStore(private val context: Context) {
         items.mapNotNull { row ->
             val status = row.asRecordingStatus() ?: return@mapNotNull null
             if (row.optBoolean("Active")) return@mapNotNull null
+            // Pre-metadata versions marked bundled files in preferences. Personal
+            // annotations append a new frame, even when they clear a supplied note.
+            val legacy = prefs.getString("sample.${status.id}", null)
+            if (legacy != null && SessionSample.entries.any { it.asset == legacy } &&
+                status.count > 0 && row.optInt("Frames") == status.count && row.optLong("Ended") > 0 &&
+                status.warning.isEmpty()) return@mapNotNull null
             Saved(
                 status, row.optLong("Started"), row.optLong("Ended"),
                 row.str("Target").ifBlank { row.str("App") }, row.str("Source"), row.str("OfflineTitle"),

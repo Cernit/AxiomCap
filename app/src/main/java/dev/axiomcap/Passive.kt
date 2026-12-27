@@ -150,64 +150,7 @@ private fun groupedFindings(rows: List<Json>): List<FindingGroup> {
 }
 
 @Composable
-internal fun ChecksOverview(nav: WorkspaceNavigator, rows: List<Json>) {
-    val app = nav.app
-    val plugins = app.plugins.items.filter { "passive" in it.pkg.kinds }
-    val enabled = plugins.filter { it.enabled }
-    val stats = remember(rows) { CheckSummary(rows, app.analysis(rows).checks()) }
-    val groups = stats.groups
-    val session = app.viewedSession
-    val live = app.debug && app.session == session
-    var confirm by remember { mutableStateOf(false) }
-    fun configure() {
-        nav.extensions.page = if (plugins.isEmpty()) ExtensionPage.LIBRARY else ExtensionPage.INSTALLED
-    }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        item {
-            Section("被动检查") { Link("检查插件", icon = Glyph.Puzzle, click = ::configure) }
-            if (stats.pending > 0) Note("还有 ${stats.pending} 条正在检查…")
-            if (stats.incomplete > 0 || stats.limited > 0)
-                Notice("${stats.incomplete} 条未完整检查，${stats.limited} 条内容不完整。查看检查详情。", Tone.GOLD) {
-                    nav.push(WorkspacePage.CHECKS)
-                }
-        }
-        items(groups, key = { it.key() }) { group ->
-            val issue = group.issue
-            Setting(issue.str("title"), Glyph.ShieldAlert, subtitle = "${group.host} · ${group.records.size} 条",
-                tone = Tone.GOLD, trailing = { Pill(issue.level(), color = issue.tint()) }) {
-                nav.finding = group.key()
-                nav.push(WorkspacePage.CHECKS)
-            }
-            DividerLine()
-        }
-        item {
-            when {
-                enabled.isEmpty() && groups.isEmpty() -> Empty(Glyph.ShieldCheck, "检查插件未开启", "启用后可在这里查看发现和对应的原始记录。") {
-                    Act(if (plugins.isEmpty()) "选择检查插件" else "前往启用插件", icon = Glyph.Puzzle, click = ::configure)
-                }
-                stats.checked > 0 && groups.isEmpty() && stats.incomplete == 0 && stats.pending == 0 -> Notice("已检查 ${stats.checked} 条，目前未发现提示项。", Tone.GREEN, Glyph.ShieldCheck)
-                stats.checked == 0 && stats.pending == 0 && stats.incomplete == 0 && groups.isEmpty() -> Note(
-                    if (live) "等待可检查的 HTTP 请求。" else "这份会话尚未检查。原始内容只在本机用于检查。"
-                )
-            }
-            if (!live && enabled.isNotEmpty() && rows.isNotEmpty() && stats.pending == 0) {
-                Gap(10)
-                Act("检查已加载的记录", Modifier.fillMaxWidth().gutter(), Style.Alt, icon = Glyph.Scan) { confirm = true }
-            }
-            InfoRow("检查详情", "已检查 ${stats.checked} 条 · ${stats.flagged} 条有发现", icon = Glyph.ShieldCheck) { nav.push(WorkspacePage.CHECKS) }
-            Section("抓包状态")
-            GroupCard {
-                Setting("抓包诊断", Glyph.Stethoscope, "握手、透传与截断") { nav.push(WorkspacePage.DIAGNOSIS) }
-            }
-        }
-    }
-    if (confirm) Confirm("检查已加载的记录？",
-        "已启用的检查插件将读取此会话已保留且匹配范围的原始请求和响应，替换这些记录的检查结果。不会发送请求。",
-        "开始检查", { confirm = false }) { app.work { app.recheck(session) } }
-}
-
-@Composable
-internal fun PassivePage(app: CapApp, close: () -> Unit, initial: String = "") {
+internal fun PassivePage(app: CapApp, close: () -> Unit) {
     val rows = app.viewedRows
     val session = app.viewedSession
     val plugins = app.plugins.items.filter { "passive" in it.pkg.kinds }
@@ -223,16 +166,16 @@ internal fun PassivePage(app: CapApp, close: () -> Unit, initial: String = "") {
     val groups = stats.groups
     var configure by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
-    var selected by rememberSaveable { mutableStateOf(initial) }
+    var selected by rememberSaveable { mutableStateOf("") }
     var severity by rememberSaveable { mutableStateOf("") }
     if (configure) {
-        ExtensionCenter(app, startLibrary = plugins.isEmpty()) { configure = false }
+        ExtensionCenter(app) { configure = false }
         return
     }
     val focus = groups.find { it.key() == selected }
     if (focus != null) {
         val refs = focus.records.map { PreviewRef(it.str("ID"), initialTab = focus.issue.evidenceTab()) }
-        Page("检查结果", { if (initial.isNotBlank()) close() else selected = "" }, footer = {
+        Page("检查结果", { selected = "" }, footer = {
             val response = focus.issue.evidenceTab() == 2
             Footer(if (response) "查看原始响应" else "查看原始请求") { app.previewInOrder(refs.first(), refs) }
         }) {
@@ -275,14 +218,14 @@ internal fun PassivePage(app: CapApp, close: () -> Unit, initial: String = "") {
                     if (disk.unchecked > 0) Note("本机记录中有 ${disk.unchecked} 条未完成检查。", true)
                 }
             }
-            if (enabled.isEmpty()) item {
+            if (plugins.isNotEmpty() && enabled.isEmpty()) item {
                 Section("自动检查抓到的请求")
                 Note("启用插件后，离开抓包页也会继续检查新请求。插件按授权读取原始 HTTP 记录，无需逐条打开。")
-                Act(if (plugins.isEmpty()) "选择检查插件" else "前往启用插件", Modifier.fillMaxWidth().gutter(), icon = Glyph.ShieldCheck) {
+                Act("前往启用插件", Modifier.fillMaxWidth().gutter(), icon = Glyph.ShieldCheck) {
                     configure = true
                 }
                 Gap(12)
-            } else item {
+            } else if (enabled.isNotEmpty()) item {
                 Section("自动检查", "${enabled.size} 个插件")
                 enabled.forEach { InfoRow(it.pkg.name, it.scope.scopeTitle(), icon = Glyph.ShieldCheck) { configure = true } }
                 if (session.isNotEmpty() && !active && rows.isNotEmpty() && stats.pending == 0)

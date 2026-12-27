@@ -41,7 +41,7 @@ internal suspend fun annotateSelection(session: String, rows: List<Json>, highli
     return localMutation("records_annotate", json(
         "operationId" to UUID.randomUUID().toString(), "sessionId" to session, "source" to "workingSet",
         "targets" to targets, "highlight" to highlight, "comment" to comment,
-    )).getInt("changed")
+    ), "Practice" to Bridge.app.practice?.tokenFor(session)).getInt("changed")
 }
 
 internal fun Json.trafficArgs() = arrayOf(

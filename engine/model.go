@@ -132,6 +132,7 @@ type trafficCounters struct {
 	up, down atomic.Int64
 }
 type Engine struct {
+	practice       atomic.Pointer[Engine] // Android's temporary, isolated analysis workspace
 	localWrites    map[string]*localReceipt
 	replays        map[string]int // also counts in-flight children evicted from the working set
 	repeaterTemp   string         // One in-memory Repeater session, never a capture destination.

@@ -61,10 +61,10 @@ internal fun Rules(nav: WorkspaceNavigator, change: (String) -> Unit, edit: (Jso
 }
 
 @Composable
-internal fun PendingLink(app: CapApp) {
+internal fun PendingLink(app: CapApp, open: (String) -> Unit) {
     val entry = app.pending.minByOrNull { it.optLong("Deadline") } ?: return
     HLine(
-        Modifier.fillMaxWidth().background(Wash).clickable { app.selected = entry.str("ID") }
+        Modifier.fillMaxWidth().background(Wash).clickable { open(entry.str("ID")) }
             .gutter().heightIn(min = 44.dp), 7,
     ) {
         IconLine(Glyph.CirclePause, Active, 18)

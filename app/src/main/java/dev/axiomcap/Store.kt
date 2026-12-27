@@ -18,6 +18,7 @@ class CapApp : Application() {
     val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     val tasks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { getSharedPreferences("workspace", MODE_PRIVATE) }
+
     internal var appearance by mutableStateOf(Appearance.SYSTEM)
         private set
     internal var compactRows by mutableStateOf(false)
@@ -230,19 +231,26 @@ class CapApp : Application() {
     var pendingAlerts by mutableStateOf(true)
     internal var ruleTab by mutableStateOf(RuleTab.BREAKPOINTS)
     internal var toolsTab by mutableStateOf(ToolsTab.BOX)
-    internal var analysisTab by mutableStateOf(AnalysisTab.OVERVIEW)
-    internal var timelineMode by mutableStateOf(false)
+    internal var analysisTab by mutableStateOf(AnalysisTab.SITES)
+    internal var timelineMode by mutableStateOf(true)
     internal var analysisSource by mutableStateOf("")
+    internal var practice by mutableStateOf<PracticeSessions?>(null)
     internal var recentFeatures by mutableStateOf<List<Feature>>(emptyList())
     var guardTab by mutableIntStateOf(0)
     var messageRule by mutableStateOf<String?>(null)
     internal val repeater = RepeaterState(this)
-    internal val analysisSettings by lazy { AnalysisSettings(this) }
-    internal val recordLists = RecordListState(this)
-    var filter by recordLists::filter
-    var category by recordLists::category
+    private val personalSettings by lazy { AnalysisSettings(this) }
+    internal val analysisSettings get() = practice?.settings ?: personalSettings
+    internal val personalLists = RecordListState(this)
+    internal val recordLists get() = practice?.lists ?: personalLists
+    var filter: RecordFilter
+        get() = recordLists.filter
+        set(value) { recordLists.filter = value }
+    var category: Int
+        get() = recordLists.category
+        set(value) { recordLists.category = value }
 
-    val viewedSession
+    internal val personalSession
         get() = filterSession.ifBlank {
             when (tab) {
                 WorkspaceTab.CAPTURE -> session
@@ -252,20 +260,27 @@ class CapApp : Application() {
             }
         }
 
+    val viewedSession get() = practice?.current?.id ?: personalSession
+    internal val inspectionRows get() = practice?.rows ?: rows
     val viewedRows by derivedStateOf(structuralEqualityPolicy()) {
+        practice?.let { return@derivedStateOf it.current.rows }
         val id = viewedSession
         rows.filter { it.str("Session") == id }
     }
-    internal val inlineResults by recordLists::inlineResults
+    internal val inlineResults get() = recordLists.inlineResults
 
     internal val visibleSource by derivedStateOf(structuralEqualityPolicy()) {
         val retained = frozenIds?.takeIf { debug && filterSession.isEmpty() && viewedSession == session }
         if (retained == null) viewedRows else viewedRows.filter { it.str("ID") in retained }
     }
-    internal fun analysis(source: List<Json>) = SnapshotAnalysis(snapshotRevision, source)
+    internal fun analysis(source: List<Json>): SnapshotAnalysis {
+        val id = source.firstOrNull()?.str("Session").orEmpty()
+        val visit = practice?.takeIf { it.tokenFor(id) != null }
+        return SnapshotAnalysis(visit?.revision ?: snapshotRevision, source)
+    }
 
     internal fun relations(source: Json) =
-        analysis(rows.filter { it.str("Session") == source.str("Session") }).relations(source)
+        analysis(inspectionRows.filter { it.str("Session") == source.str("Session") }).relations(source)
 
     val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
         val criteria = filter.effective
@@ -279,8 +294,9 @@ class CapApp : Application() {
 
     var openQueue by mutableIntStateOf(0)
     internal var openRemote = false
+    internal var openChecks = false
     internal val moments = mutableStateMapOf<String, List<CaptureMoment>>()
-    internal val viewedMoments get() = moments[viewedSession].orEmpty()
+    internal val viewedMoments get() = practice?.moments ?: moments[viewedSession].orEmpty()
     internal var capturePaused by mutableStateOf(false)
     internal val captureStatus get() = if (capturePaused) "抓包已暂停" else "抓包中"
     internal var frozenIds by mutableStateOf<Set<String>?>(null)
@@ -638,8 +654,8 @@ class CapApp : Application() {
             stopped = 0L
             session = id
             analysisSource = ""
-            analysisTab = AnalysisTab.OVERVIEW
-            timelineMode = false
+            analysisTab = AnalysisTab.SITES
+            timelineMode = true
             recordingStatus = Bridge.invoke("recordStatus").asRecordingStatus()?.takeIf { it.id == id }
             filterSession = ""
             dropped = 0
@@ -695,7 +711,7 @@ class CapApp : Application() {
     internal fun clearView() {
         if (!debug || busy) return
         frozenIds = null
-        recordLists.clearCapture(session)
+        personalLists.clearCapture(session)
     }
 
     fun stopCapture(confirmed: Boolean = false) {
@@ -743,7 +759,7 @@ class CapApp : Application() {
         // Pair the revision with its immutable row references before leaving the main thread.
         val since = snapshotRevision
         val previous = rows
-        val tags = plugins.tagIndex
+        val tags = plugins.personalTags
         var tagVersion = tags.version
         val update = withContext(Dispatchers.Default) {
             val snapshot = Bridge.invoke("snapshot", "Rev" to since, "Action" to "query", "Since" to tags.version)
@@ -756,13 +772,13 @@ class CapApp : Application() {
             RowSnapshot(snapshot.getLong("Rev"), sorted, snapshot.optInt("CaptureDropped"), snapshot.optLong("HistoryRev"))
         }
         // Plugin storage may change without any traffic delta.
-        if (tags === plugins.tagIndex && tags.version != tagVersion && plugins.loaded) plugins.refresh()
+        if (tags === plugins.personalTags && tags.version != tagVersion && plugins.loaded) plugins.refresh()
         if (update != null && update.rev > snapshotRevision) {
             snapshotRevision = update.rev
             rows = update.rows
-            plugins.tagIndex.retain(rows)
+            plugins.personalTags.retain(rows)
             dropped = update.dropped
-            recordLists.retain(previous, rows)
+            personalLists.retain(previous, rows)
             repeater.retain(rows)
         }
         return update?.history ?: 0L
@@ -798,17 +814,21 @@ class CapApp : Application() {
     }
 
     suspend fun markRecords(id: String, records: List<Json>, highlight: String): Int {
+        val visit = practice?.takeIf { it.tokenFor(id) != null }
         val changed = annotateSelection(id, records, highlight)
-        if (changed > 0) refresh()
+        if (changed > 0) {
+            if (visit != null) visit.refresh() else refresh()
+        }
         return changed
     }
 
     suspend fun annotate(row: Json, highlight: String, comment: String) {
         val id = row.str("Session")
+        val visit = practice?.takeIf { it.tokenFor(id) != null }
         annotateSelection(id, listOf(row), highlight, comment)
-        recordLists.clearInlineSearch(id)
+        (visit?.lists ?: personalLists).clearInlineSearch(id)
         // Local and remote note edits share the same snapshot invalidation.
-        refresh()
+        if (visit != null) visit.refresh() else refresh()
     }
 
     internal suspend fun reloadFiles() = historyLock.withLock {
@@ -844,7 +864,7 @@ class CapApp : Application() {
 
     private fun openHistory(id: String) {
         filterSession = id
-        recordLists.reset(id, historyOnly = true)
+        personalLists.reset(id, historyOnly = true)
         if (session.isEmpty()) analysisSource = id
         // The history screen clears its filter on Back. Keep the selected
         // session for the bottom Repeater tab even after that happens.
@@ -886,9 +906,10 @@ class CapApp : Application() {
 
     internal suspend fun forgetSession(id: String) {
         repeater.forget(id)
+        prefs.edit { remove("sample.$id") }
         if (recordingStatus?.id == id) recordingStatus = null
         reloadFiles()
-        recordLists.reset(id)
+        personalLists.reset(id)
         moments.remove(id)
         if (session == id) session = ""
         if (analysisSource == id) analysisSource = ""

@@ -411,7 +411,7 @@ func TestHistoryRecoveryAndReplay(t *testing.T) {
 func TestHistoryAnnotationWhileChecksDrain(t *testing.T) {
 	e := newEngine()
 	o := diskTestOptions(t)
-	pluginCall(t, e, installTestPlugin(t, e, bundled(t, "passive")))
+	pluginCall(t, e, installTestPlugin(t, e, examplePlugin(t, "passive")))
 	e.switchMode(Config{Mode: "debug", Recording: o})
 	r := e.lastRecorder
 	e.passive.running = true

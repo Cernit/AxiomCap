@@ -6,10 +6,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 
 internal enum class WorkspacePage(val modal: Boolean = false) {
     MORE(true), METHOD(true), TARGET(true), CERTIFICATE(true), UNPIN(true), OPTIONS(true), IMPORT(true),
-    SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), NO_SESSION(true),
+    SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), PRACTICE(true), QUESTIONS(true), NO_SESSION(true),
     NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
     FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, RECORDING, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
-    COMPARE, REPLAY_HISTORY, DECODER, ARCHIVE_ANALYSIS, RECORDED_REPLAYS, REMOTE,
+    COMPARE, REPLAY_HISTORY, DECODER, ARCHIVE_ANALYSIS, RECORDED_REPLAYS, PRACTICE_RECORDS, REMOTE, OPEN_SOURCE,
 }
 
 @Stable
@@ -18,14 +18,14 @@ internal class WorkspaceNavigator(
     val extensions: ExtensionState,
     restored: List<WorkspacePage> = emptyList(),
 ) {
-    var archiveTab by mutableStateOf(AnalysisTab.OVERVIEW)
-    var finding by mutableStateOf("")
+    var archiveTab by mutableStateOf(AnalysisTab.SITES)
     var recording by mutableStateOf("")
     var stack by mutableStateOf(restored)
         private set
 
     val page get() = stack.lastOrNull()
     val archive get() = WorkspacePage.ARCHIVE_ANALYSIS in stack
+    val practicing get() = WorkspacePage.PRACTICE in stack
     val history get() = app.filterSession.isNotBlank()
     val hasCapture get() = app.debug || app.reviewing
     val active get() = page != null || extensions.active || history || app.selected.isNotEmpty()
@@ -35,13 +35,13 @@ internal class WorkspaceNavigator(
     }
 
     fun back() {
-        if (page == WorkspacePage.CHECKS) finding = ""
+        if (page == WorkspacePage.PRACTICE) app.leavePractice()
         if (stack.isNotEmpty()) stack = stack.dropLast(1)
     }
 
     fun reset() {
+        app.leavePractice()
         stack = emptyList()
-        finding = ""
         extensions.reset()
     }
 
@@ -92,6 +92,12 @@ internal class WorkspaceNavigator(
     }
 
     fun list(filter: RecordFilter, category: Int = 0) {
+        if (practicing) {
+            app.filter = filter
+            app.category = category
+            push(WorkspacePage.PRACTICE_RECORDS)
+            return
+        }
         val id = app.viewedSession
         reset()
         app.showRecords(id, filter, category)
@@ -132,9 +138,15 @@ internal class WorkspaceNavigator(
             }
             Feature.RANK, Feature.TIMELINE -> {
                 app.timelineMode = feature == Feature.TIMELINE
-                analysis(AnalysisTab.TIMING)
+                sessionPage(WorkspacePage.TIMELINE)
             }
             Feature.SITES -> analysis(AnalysisTab.SITES)
+            Feature.PRACTICE -> {
+                navigate(WorkspaceTab.ANALYSIS)
+                push(WorkspacePage.PRACTICE)
+            }
+            Feature.DATA -> analysis(AnalysisTab.DATA)
+            Feature.OPERATIONS -> analysis(AnalysisTab.OPERATIONS)
             Feature.CHECKS -> push(WorkspacePage.CHECKS)
             Feature.DIAGNOSIS -> sessionPage(WorkspacePage.DIAGNOSIS)
             Feature.MESSAGES -> sessionPage(WorkspacePage.MESSAGES)
@@ -153,6 +165,7 @@ internal class WorkspaceNavigator(
             Feature.JSON -> extensions.bundled("json-tools")
             Feature.DECODER -> push(WorkspacePage.DECODER)
             Feature.REMOTE -> push(WorkspacePage.REMOTE)
+            Feature.OPEN_SOURCE -> push(WorkspacePage.OPEN_SOURCE)
             Feature.PROTOBUF -> push(WorkspacePage.PROTOBUF)
             Feature.LIBRARY -> tools(ToolsTab.CATALOG)
             Feature.INSTALLED -> tools(ToolsTab.INSTALLED)
@@ -171,11 +184,14 @@ internal fun rememberWorkspaceNavigator(app: CapApp): WorkspaceNavigator {
     return rememberSaveable(saver = listSaver(
         save = { nav: WorkspaceNavigator -> listOf(nav.recording, nav.archiveTab.name) + nav.stack.map { it.name } },
         restore = { saved ->
-            WorkspaceNavigator(app, extensions, saved.drop(2).mapNotNull { name ->
+            val stack = saved.drop(2).mapNotNull { name ->
                 WorkspacePage.entries.find { it.name == name }
-            }).apply {
+            }
+            // A process restart has no temporary engine or underlying analysis.
+            WorkspaceNavigator(app, extensions, if (app.practice != null) stack
+                else stack.takeWhile { it != WorkspacePage.PRACTICE }).apply {
                 recording = saved[0]
-                archiveTab = AnalysisTab.valueOf(saved[1])
+                archiveTab = AnalysisTab.entries.find { it.name == saved[1] } ?: AnalysisTab.SITES
             }
         },
     )) { WorkspaceNavigator(app, extensions) }

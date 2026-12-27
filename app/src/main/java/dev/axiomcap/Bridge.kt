@@ -48,7 +48,8 @@ object Bridge {
     internal fun exportDocument(operation: String, uri: Uri, root: String, scope: String, request: Json): Json {
         check(exports.putIfAbsent(operation, uri) == null) { "busy" }
         return try {
-            invoke("sessionExport", "Path" to root, "Token" to operation, "Action" to scope, "Read" to request)
+            forRecord(request.str("sessionId"), "sessionExport", "Path" to root,
+                "Token" to operation, "Action" to scope, "Read" to request)
         } finally {
             exports.remove(operation)
         }
@@ -117,4 +118,9 @@ object Bridge {
         if (reply.has("Error")) error(reply.str("Error"))
         return reply
     }
+
+    // Scope only a referenced session or record. Capture refresh, imports and
+    // remote requests continue to use the ordinary engine during practice.
+    internal fun forRecord(id: String, op: String, vararg args: Pair<String, Any?>): Json =
+        invoke(op, "Practice" to app.practice?.tokenFor(id), *args)
 }

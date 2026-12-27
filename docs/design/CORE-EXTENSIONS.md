@@ -6,7 +6,7 @@
 
 ## 用商城样例核对标签
 
-1. 在独立测试环境导入 [shop.har](../../tools/shop.har)。只启用[业务状态码插件](../../plugins/business/)，保留默认设置。手机打开「分析 → 概览 → 标签统计」。6 条记录中 3 条为「业务成功」，1 条为「业务异常 1001」，2 条无标签。
+1. 在独立测试环境导入 [shop.har](../../tools/shop.har)。只启用[业务状态码插件](../../plugins/business/)，保留默认设置。手机打开「分析 → 分析工具 → 标签统计」。6 条记录中 3 条为「业务成功」，1 条为「业务异常 1001」，2 条无标签。
 2. 按[配对步骤](CORE-REMOTE.md)连接电脑。退出工作区后，网页选「已关闭存档」，清空记录筛选，查询后打开「扩展分析 → 插件标签 → 扫描标签」。再选择无标签，符合条件的记录应为 2 条。
 3. MCP 从 `capabilities.operations` 确认有 `records_tags`，用 `sessions_list` 和 `records_list` 取得会话和版本。按下面的参数调用 `records_tags`。应返回 `matched=6`、`tags.tagged.count=4`、`tags.selected.count=1`。用外层的 `instanceId`、`sessionId` 和 `tags.selected.ids[0]` 组成完整引用，沿用来源和版本交给 `records_get` 核对。业务码与 HTTP 状态分开统计。
 

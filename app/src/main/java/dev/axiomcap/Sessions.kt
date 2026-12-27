@@ -14,6 +14,7 @@ import kotlinx.coroutines.*
 internal data class Session(
     val id: String, val rows: List<Json>, val saved: Saved?, val active: Boolean,
     val captureApps: CaptureApps? = saved?.captureApps,
+    val practice: SessionSample? = null,
 ) {
     val at = saved?.time ?: rows.last().optLong("At")
     val endAt =
@@ -49,6 +50,7 @@ internal data class Session(
     fun displayTitle(label: (String) -> String) =
         when {
             temporary -> "临时工作区"
+            practice != null -> practice.title
             source == HAR_SOURCE && hostCount > 1 -> "HAR · $hostCount 个主机"
             source == JSON_SOURCE && appId.isNotEmpty() -> label(appId)
             source == JSON_SOURCE && hostCount > 1 -> "AxiomCap · $hostCount 个主机"
@@ -71,6 +73,9 @@ internal data class Session(
     }
 }
 
+private fun historyOrder(oldestFirst: Boolean = false) =
+    compareBy<Session> { if (oldestFirst) it.at else -it.at }.thenBy { it.id }
+
 @Composable
 internal fun CapApp.sessions(): List<Session> =
     remember(rows, saved, session, debug, captureSetup.apps) {
@@ -81,7 +86,7 @@ internal fun CapApp.sessions(): List<Session> =
                 val targets = files[id]?.captureApps ?: captureSetup.apps.takeIf { id == session && it.extended }
                 Session(id, groups[id].orEmpty(), files[id], debug && id == session, targets)
             }
-            .sortedByDescending { it.at }
+            .sortedWith(historyOrder())
     }
 
 private val historyTabs = listOf("全部", "抓包记录", "已导入")
@@ -95,6 +100,14 @@ internal fun Session.summary() = when {
 }
 
 @Composable
+internal fun SessionIcon(session: Session, size: Int) {
+    when {
+        session.offline -> Symbol(Glyph.FileJson, Tone.BLUE, size)
+        else -> AppIcon(session.appId, size)
+    }
+}
+
+@Composable
 private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
     val menu = remember { OverflowMenu() }
     val state = app.sessionStatus(s.id)
@@ -102,7 +115,7 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
     HLine(Modifier.fillMaxWidth().combinedClickable(
         onClick = { app.open(s.id) }, onLongClick = if (writing) null else menu::open,
     ).padding(start = 18.dp, end = 6.dp, top = 13.dp, bottom = 13.dp), 10) {
-        if (s.offline) Symbol(Glyph.FileJson, Tone.BLUE, 37) else AppIcon(s.appId, 37)
+        SessionIcon(s, 37)
         Column(Modifier.weight(1f)) {
             HLine(space = 5) {
                 Label(s.displayTitle(app::label), Modifier.weight(1f, false), 15, bold = true, lines = 1)
@@ -111,13 +124,14 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
             Gap(3)
             if (s.captureApps != null) Label(memberNames(s.captureApps.packages), size = 13, color = Body, lines = 1)
             val disk = app.storedStatus(s.id)
+            val changes = listOf(s.replays to "重放", s.modified to "修改", s.blocked to "阻断")
+                .filter { it.first > 0 }.joinToString(" · ") { "${it.first} 次${it.second}" }
+            val detail = "${maxOf(s.count, disk?.count ?: 0)} 条 · ${s.summary()}"
             val size = disk?.bytesWritten?.takeIf { it > 0 }?.let { " · " + bytes(it) }.orEmpty()
-            Label("${stamp(s.at, "HH:mm")} · ${maxOf(s.count, disk?.count ?: 0)} 条 · ${s.summary()}$size", size = 13, color = Muted, lines = 2)
+            Label("${stamp(s.at, "HH:mm")} · $detail$size", size = 13, color = Muted, lines = 2)
             if (disk != null && disk.warning.isNotEmpty()) Label(disk.warning, size = 12, color = Gold)
             if (disk != null && (disk.flagged > 0 || disk.unchecked > 0))
                 Label("发现 ${disk.flagged} 条 · 未完成 ${disk.unchecked} 条", size = 12, color = Gold)
-            val changes = listOf(s.replays to "重放", s.modified to "修改", s.blocked to "阻断")
-                .filter { it.first > 0 }.joinToString(" · ") { "${it.first} 次${it.second}" }
             if (changes.isNotEmpty()) Label(changes, size = 12, color = Body)
         }
         HLine(space = 0) {
@@ -189,7 +203,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             }
             type && (!filtered || s.hasActivity) && (!annotated || s.annotated) &&
                 (s.id in savedMatches.orEmpty() || s.matches(q, app::label))
-        }.let { if (sort) it.asReversed() else it }
+        }.let { if (sort) it.sortedWith(historyOrder(oldestFirst = true)) else it }
     }
     val list = rememberLazyListState()
     Column {
@@ -245,7 +259,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                             app.loadSession(session.id)
                             nav.navigate(WorkspaceTab.ANALYSIS)
                             app.analysisSource = session.id
-                            app.analysisTab = AnalysisTab.OVERVIEW
+                            app.analysisTab = AnalysisTab.SITES
                         } else want = op
                     }
                 }
@@ -277,7 +291,8 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             preview?.let { target ->
                 val counts = "工作集 ${target.optInt("workingSetCount")} 条，存档 ${target.optInt("historyCount")} 条。"
                 val warning = if (target.optBoolean("damaged")) "存档可能损坏或未完成，数量可能不准确。" else ""
-                Confirm("删除会话？", counts + warning + "将删除本次会话的全部记录、正文、标记和重发历史，无法撤销。", "删除", { want = "" }) {
+                val impact = "将删除本次会话的全部记录、正文、标记和重发历史，无法撤销。"
+                Confirm("删除会话？", counts + warning + impact, "删除", { want = "" }) {
                     app.remove(id, target.getString("operationId"))
                 }
             }
@@ -305,7 +320,7 @@ internal fun HistoryRecords(nav: WorkspaceNavigator) {
                 nav.push(WorkspacePage.RECORDING)
             }
             Act("分析此会话", Modifier.weight(1.25f), enabled = app.viewedRows.isNotEmpty(), icon = Glyph.ChartNoAxesColumn, height = 42,
-                size = 14) { nav.analysis(AnalysisTab.OVERVIEW) }
+                size = 14) { nav.analysis(AnalysisTab.SITES) }
         }
     }) {
         if (s != null && !WindowInsets.isImeVisible) HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 9.dp), 7) {

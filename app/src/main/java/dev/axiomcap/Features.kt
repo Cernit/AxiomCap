@@ -33,7 +33,7 @@ internal enum class ToolsTab(val title: String) {
 }
 
 internal enum class AnalysisTab(val title: String) {
-    OVERVIEW("概览"), TIMING("耗时"), SITES("站点"), CHECKS("检查"),
+    SITES("接口"), DATA("数据"), COMPARE("对比"), OPERATIONS("操作"),
 }
 
 // The same destinations drive the toolbox, search results and shortcuts in other pages.
@@ -59,13 +59,16 @@ internal enum class Feature(
     FILTER("筛选记录", Glyph.ListFilter, WorkspaceTab.CAPTURE, "筛选", "预设 保存预设 标记 备注 筛选 排序 打点"),
     NEW("新抓包", Glyph.Plus, WorkspaceTab.CAPTURE, "开始前", "开始抓包 停止 选择目标 启动"),
 
-    RANK("耗时排行", Glyph.ChartNoAxesGantt, WorkspaceTab.ANALYSIS, "耗时",
+    RANK("耗时排行", Glyph.ChartNoAxesGantt, WorkspaceTab.ANALYSIS, "分析工具",
         "慢请求 p50 p95 耗时分析 延迟 接口慢 耗时排名 慢接口 超时 slow manqingqiu", Tone.ORANGE),
-    TIMELINE("请求时间线", Glyph.ChartGantt, WorkspaceTab.ANALYSIS, "耗时", "时间轴 瀑布图 时间线", Tone.ORANGE),
-    SITES("站点地图", Glyph.Network, WorkspaceTab.ANALYSIS, "站点", "域名 网址 接口 路径 目录 site map", Tone.BLUE),
-    DIAGNOSIS("抓包诊断", Glyph.Stethoscope, WorkspaceTab.ANALYSIS, "概览", "没流量 抓不到 透传 失败 排查 证书 诊断", Tone.GREEN),
-    MESSAGES("消息历史", Glyph.MessagesSquare, WorkspaceTab.ANALYSIS, "概览", "ws wss websocket mqtt", Tone.VIOLET),
-    COMPARE("记录对比", Glyph.Columns2, WorkspaceTab.ANALYSIS, "概览", "对照 比较 比对 请求差异 diff compare duibi", Tone.BLUE),
+    TIMELINE("请求时间线", Glyph.ChartGantt, WorkspaceTab.ANALYSIS, "分析工具", "时间轴 瀑布图 时间线", Tone.ORANGE),
+    SITES("站点地图", Glyph.Network, WorkspaceTab.ANALYSIS, "接口", "域名 网址 接口 路径 目录 site map", Tone.BLUE),
+    PRACTICE("分析练习", Glyph.BookOpen, WorkspaceTab.ANALYSIS, "", "练习 题目 内置示例 商城分析练习 商城练习 商城库存与重试 多协议与改包 NetLab", Tone.ORANGE),
+    DATA("字段索引", Glyph.Braces, WorkspaceTab.ANALYSIS, "数据", "追踪 值追踪 查找参数 字段名 同值 字段检索", Tone.VIOLET),
+    OPERATIONS("操作记录", Glyph.Flag, WorkspaceTab.ANALYSIS, "操作", "操作标记 操作对比 时间标记 分段查看", Tone.ORANGE),
+    DIAGNOSIS("抓包诊断", Glyph.Stethoscope, WorkspaceTab.ANALYSIS, "分析工具", "没流量 抓不到 透传 失败 排查 证书 诊断", Tone.GREEN),
+    MESSAGES("消息历史", Glyph.MessagesSquare, WorkspaceTab.ANALYSIS, "分析工具", "ws wss websocket mqtt", Tone.VIOLET),
+    COMPARE("记录对比", Glyph.Columns2, WorkspaceTab.ANALYSIS, "对比", "报文对比 对照 比较 比对 请求差异 diff compare duibi", Tone.BLUE),
 
     BREAKPOINTS("断点规则", Glyph.CirclePause, WorkspaceTab.RULES, "断点",
         "等待队列 请求暂停 处理 待处理 放行 breakpoint duandian", Tone.ORANGE),
@@ -94,10 +97,12 @@ internal enum class Feature(
     INSTALLED("我的插件", Glyph.Puzzle, WorkspaceTab.TOOLS, "已安装", "扩展中心 管理插件 设置与范围 我的扩展", Tone.BLUE),
     IMPORT_PLUGIN("导入插件", Glyph.Package, WorkspaceTab.TOOLS, "导入插件", "axplugin 本地插件 安装包"),
     PLUGIN_TOOLS("插件工具", Glyph.LayoutGrid, WorkspaceTab.TOOLS, "工具箱", "独立工具 会话分析 会话导出"),
+    OPEN_SOURCE("开源许可与致谢", Glyph.FileText, WorkspaceTab.TOOLS, "更多操作",
+        "第三方开源组件 开源库 开源协议 第三方库 第三方依赖 版权 许可证 关于 open source opensource licenses notices credits"),
 
-    IMPORT("导入记录", Glyph.FileInput, WorkspaceTab.HISTORY, "导入", "离线 har json axcap http 明文 会话 示例 商城 NetLab 导入文件 daoru", Tone.GREEN),
+    IMPORT("导入记录", Glyph.FileInput, WorkspaceTab.HISTORY, "导入", "离线 har json axcap http 明文 会话 导入文件 daoru", Tone.GREEN),
     EXPORT("导出记录", Glyph.Share, WorkspaceTab.HISTORY, "会话导出", "分享 保存 导出har 导出json axcap daochu", Tone.GREEN),
-    HISTORY("会话历史", Glyph.History, WorkspaceTab.HISTORY, "", "存档 自动保存 回看 本机 旧记录 历史会话");
+    HISTORY("会话历史", Glyph.History, WorkspaceTab.HISTORY, "", "存档 自动保存 回看 本机 旧记录 历史会话 已导入");
 
     val location get() = section.title + if (group.isEmpty()) "" else " · $group"
 }

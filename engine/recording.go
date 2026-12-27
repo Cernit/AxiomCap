@@ -49,7 +49,8 @@ type recordingStatus struct {
 	Flagged, High, Unchecked                      int
 	Replays, Modified, Blocked, Hits, Annotations int
 	Source, App, OfflineTitle                     string
-	HostCount                                     int `json:",omitempty"`
+	Sample                                        string `json:",omitempty"`
+	HostCount                                     int    `json:",omitempty"`
 	Frames                                        int
 	Moments                                       []moment `json:",omitempty"`
 	ID, Target, Backend, Issue                    string
@@ -57,6 +58,17 @@ type recordingStatus struct {
 	Started, Ended, Bytes, Limit                  int64
 	Count, Missed, BodyMisses, BodyKiB            int
 	Closing, Active                               bool
+}
+
+// Older Android builds installed closed examples automatically. Edits append
+// a frame, including clearing a supplied comment. Keep those sessions visible
+// as ordinary imports. Never remove files or infer provenance from their data.
+func (m recordingStatus) untouchedSample() bool {
+	switch m.Sample {
+	case "shop-actions.axcap", "shop.har", "netlab.axcap":
+		return m.Count > 0 && m.Frames == m.Count && m.Ended != 0 && m.Issue == "" && m.Missed == 0 && m.BodyMisses == 0
+	}
+	return false
 }
 
 type recordEvent struct {

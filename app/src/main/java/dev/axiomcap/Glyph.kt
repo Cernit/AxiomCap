@@ -2,6 +2,7 @@ package dev.axiomcap
 
 // Lucide paths from the workspace design. See assets/notices/Lucide.txt.
 enum class Glyph(val d: String) {
+    BookOpen("M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5Q16 3 12 6v14"),
     Break(
         "M2.2 10.3 10.3 2.2 Q12 .5 13.7 2.2 L21.8 10.3 Q23.5 12 21.8 13.7 L13.7 21.8 Q12 23.5 10.3 21.8 L2.2 13.7 Q.5 12 2.2 10.3Z M9.75 9.25V14.75 M14.25 9.25V14.75"
     ),

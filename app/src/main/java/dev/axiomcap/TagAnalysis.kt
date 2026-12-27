@@ -116,16 +116,16 @@ private fun TagProgress(app: CapApp, rows: List<Json>, stats: TagStats) {
 }
 
 @Composable
-internal fun TagOverview(nav: WorkspaceNavigator, rows: List<Json>) {
+internal fun TagOverview(nav: WorkspaceNavigator, rows: List<Json>, close: () -> Unit) {
     val indexed = sessionTags(nav.app, rows)
     val stats = remember(rows, indexed) { nav.app.tagStats(rows, indexed) }
     Section("插件标签", "${stats.tagged} / ${stats.total} 条") {
-        Link("标签统计", icon = Glyph.ChevronRight) { nav.push(WorkspacePage.TAGS) }
+        Link("标签统计", icon = Glyph.ChevronRight) { close(); nav.push(WorkspacePage.TAGS) }
     }
     TagProgress(nav.app, rows, stats)
     if (stats.counts.isEmpty() && stats.failed == 0 && stats.processed == stats.total) Note("当前会话还没有插件标签。")
     stats.counts.take(3).forEach { item ->
-        TagCountRow(item, stats.total) { nav.list(RecordFilter(tags = TagFilter(setOf(item.tag.key)))) }
+        TagCountRow(item, stats.total) { close(); nav.list(RecordFilter(tags = TagFilter(setOf(item.tag.key)))) }
     }
 }
 

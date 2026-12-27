@@ -44,7 +44,7 @@ internal class BundledZygiskPayloadProvider(private val context: Context) : Zygi
 
 internal enum class UnpinPolicyMode(val wire: String, val label: String) {
     CA_BOUND("ca_bound", "仅放行本机抓包证书（推荐）"),
-    PERMISSIVE("permissive", "宽容模式（仅限本次抓包）");
+    PERMISSIVE("permissive", "宽容模式（仅抓包期间生效）");
 
     companion object {
         fun fromWire(value: String?) = entries.firstOrNull { it.wire == value } ?: CA_BOUND

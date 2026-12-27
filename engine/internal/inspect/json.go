@@ -45,8 +45,9 @@ func jsonPrefix(text string) bool {
 
 type parser struct {
 	*json.Decoder
-	fields []Field
-	budget int
+	fields      []Field
+	budget      int
+	groupArrays bool
 }
 
 // encoding/json replaces unmatched UTF-16 surrogate escapes with U+FFFD.
@@ -82,11 +83,15 @@ func validSurrogates(text string) bool {
 // Token traversal preserves duplicate members, encounter order and the
 // original decimal spelling. Never publish a prefix of a failed parse.
 func leaves(text string) []Field {
+	return parseLeaves(text, false)
+}
+
+func parseLeaves(text string, groupArrays bool) []Field {
 	text = strings.TrimPrefix(text, "\uFEFF")
 	if !jsonPrefix(text) || !utf8.ValidString(text) || !validSurrogates(text) {
 		return nil
 	}
-	p := parser{Decoder: json.NewDecoder(strings.NewReader(text)), budget: pathBudget}
+	p := parser{Decoder: json.NewDecoder(strings.NewReader(text)), budget: pathBudget, groupArrays: groupArrays}
 	p.UseNumber()
 	if !p.visit("", 0) {
 		return nil
@@ -143,7 +148,11 @@ func (p *parser) visit(path string, depth int) bool {
 			}
 		} else {
 			for i := 0; p.More(); i++ {
-				if !p.visit(path+"["+strconv.Itoa(i)+"]", depth+1) {
+				index := "[]"
+				if !p.groupArrays {
+					index = "[" + strconv.Itoa(i) + "]"
+				}
+				if !p.visit(path+index, depth+1) {
 					return false
 				}
 			}

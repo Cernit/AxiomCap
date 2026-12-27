@@ -14,6 +14,7 @@ var runtimeEngine = newEngine()
 
 type command struct {
 	RepeaterID       string
+	Practice         string
 	LAN              string
 	ExpectedRevision string
 	Device           captureDevice
@@ -60,6 +61,9 @@ func handle(input []byte, owner ownerLookup) []byte {
 }
 
 func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
+	if cmd.Practice != "" {
+		return e.practiceCommand(cmd)
+	}
 	switch cmd.Op {
 	case "operations_get":
 		var q struct {
@@ -71,6 +75,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.localOperation(q.ID)
 	case "sessionImportPreview", "sessionImport":
 		return e.localImport(cmd)
+	case "practiceOpen":
+		return e.openPractice(cmd.Read)
 	case "sessionExportPreview", "sessionExport":
 		return e.localExport(cmd)
 	case "sessionDeletePreview", "sessionDelete":
@@ -118,6 +124,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return result, err
 	case "snapshot_analyze":
 		return localRead(cmd.Read, maxLocalQuery, e.analyzeSnapshot)
+	case "snapshot_explore":
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).explore)
 	case "query_presets":
 		return queryPresets(cmd.Read)
 	case "query_scope":

@@ -4,7 +4,7 @@ import android.util.JsonToken
 
 // The four preferences are resolved together by Go on the detail read.
 // Keep the old selector for a retained detail without a version map.
-internal fun localDetail(id: String) = Bridge.invoke("detail", "ID" to id, "Action" to "view")
+internal fun localDetail(id: String) = Bridge.forRecord(id, "detail", "ID" to id, "Action" to "view")
 
 internal fun Json.viewedMessage(response: Boolean, actual: Boolean): Json? {
     val versions = optJSONObject("Versions") ?: return comparisonMessage(response, actual)

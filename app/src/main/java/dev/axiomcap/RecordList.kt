@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.conflate
 internal fun RecordList(nav: WorkspaceNavigator) {
     val app = nav.app
     val current = app.viewedSession
-    val history = nav.history
+    val history = nav.history || nav.practicing
     val rows = app.viewedRows
     val source = app.visibleSource
     val matches = app.filteredRows
@@ -206,7 +206,7 @@ private fun FilterSummary(nav: WorkspaceNavigator, count: Int) {
 private fun ListNotices(nav: WorkspaceNavigator, rows: List<Json>) {
     val app = nav.app
     RecordingBanner(nav)
-    if (!nav.history) {
+    if (!nav.history && !nav.practicing) {
         if (app.debug) app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
         val active = app.sessionRules.count { it.optBoolean("Enabled") }
         if (active > 0) HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
@@ -217,19 +217,20 @@ private fun ListNotices(nav: WorkspaceNavigator, rows: List<Json>) {
         if (!app.currentSetup.capabilities.controlsTraffic && app.skippedEvents > 0)
             Note("已跳过 ${app.skippedEvents} 个范围外、无法识别或无法配对的事件。")
     }
-    if ((nav.history || !app.debug) && app.viewedMoments.isNotEmpty()) {
+    if ((nav.history || nav.practicing || !app.debug) && app.viewedMoments.isNotEmpty()) {
         HLine(Modifier.fillMaxWidth().gutter()) {
             Label("${app.viewedMoments.size} 个时间标记", Modifier.weight(1f), 13, Muted)
             Link("按标记筛选", Active) { nav.push(WorkspacePage.MARKS) }
         }
     }
-    PassiveStatus(app, rows) { nav.analysis(AnalysisTab.CHECKS) }
+    PassiveStatus(app, rows) { nav.push(WorkspacePage.CHECKS) }
 }
 
 @Composable
 private fun NoRecords(nav: WorkspaceNavigator) {
     val app = nav.app
-    val waiting = app.viewedRows.isEmpty() && !nav.history && app.debug && app.category == 0 && app.filter == RecordFilter()
+    val waiting = app.viewedRows.isEmpty() && !nav.history && !nav.practicing && app.debug &&
+        app.category == 0 && app.filter == RecordFilter()
     if (waiting && app.capturePaused) {
         Empty(Glyph.Pause, "暂无记录", "点下方「恢复抓包」后，新的请求才会出现在这里。")
         return

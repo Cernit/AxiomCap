@@ -23,8 +23,8 @@ internal data class MessageFilter(
 ) {
     val protocolName get() = messageProtocols[protocol]
 
-    fun query(session: String, ids: Collection<String>, page: Int): Json = Bridge.invoke(
-        "messages", "Session" to session,
+    fun query(session: String, ids: Collection<String>, page: Int): Json = Bridge.forRecord(
+        session, "messages", "Session" to session,
         "Messages" to json(
             "IDs" to JSONArray(ids.toList()), "Direction" to direction, "Kind" to kind,
             "Protocol" to protocolName,

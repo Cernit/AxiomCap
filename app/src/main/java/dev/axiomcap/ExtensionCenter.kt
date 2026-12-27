@@ -54,7 +54,7 @@ internal class ExtensionState(val app: CapApp) {
     }
 
     fun quickRewrite() {
-        if (app.rows.any { it.str("Method").isNotBlank() }) packetSource = PacketSource.CHOOSE
+        if (app.inspectionRows.any { it.str("Method").isNotBlank() }) packetSource = PacketSource.CHOOSE
         else create("quick")
     }
 
@@ -132,7 +132,7 @@ internal fun Tools(nav: WorkspaceNavigator) {
         tabs.SaveableStateProvider(app.toolsTab.name) {
             when (app.toolsTab) {
                 ToolsTab.BOX -> Toolbox(app, nav::launch)
-                ToolsTab.CATALOG -> PluginLibrary(app, { state.sources = true }, null, state::choose)
+                ToolsTab.CATALOG -> PluginLibrary(app, { state.sources = true }, state::choose)
                 ToolsTab.INSTALLED -> InstalledPlugins(state) { app.toolsTab = ToolsTab.CATALOG }
             }
         }
@@ -143,13 +143,12 @@ internal fun Tools(nav: WorkspaceNavigator) {
 @Composable
 internal fun ExtensionCenter(
     app: CapApp, record: Json? = null, response: Boolean = true, startQuick: Boolean = false,
-    startLibrary: Boolean = false, close: () -> Unit,
+    close: () -> Unit,
 ) {
     val state = rememberExtensions(app) {
         when {
             startQuick -> create("quick")
             record != null -> page = ExtensionPage.TRIAL
-            startLibrary -> page = ExtensionPage.LIBRARY
             else -> page = ExtensionPage.INSTALLED
         }
     }
@@ -204,7 +203,7 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
         null -> Unit
     }
     val source = record ?: sample.takeIf { it.isNotEmpty() }?.let { id ->
-        app.rows.firstOrNull { it.str("ID") == id }
+        app.inspectionRows.firstOrNull { it.str("ID") == id }
     }
     val script = when (selected) {
         "quick" -> packetDraft(source, response)
@@ -266,7 +265,7 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
         page == ExtensionPage.TRIAL && record != null -> Page("用脚本试跑", ::reset) {
             Scroll {
                 InfoRow("试跑记录 " + app.number(record), record.title(), mono = true)
-                if (app.rows.none { it.str("ID") == record.str("ID") })
+                if (app.inspectionRows.none { it.str("ID") == record.str("ID") })
                     Note("记录已移出内存，请在编辑器中重新选择试跑数据。", true)
                 else Note("使用原始报文的副本试跑，不会发送请求。")
                 CreateActions(::create)
@@ -284,7 +283,7 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
             Tabs(listOf("插件库", "已安装"), if (page == ExtensionPage.LIBRARY) 0 else 1) {
                 page = if (it == 0) ExtensionPage.LIBRARY else ExtensionPage.INSTALLED
             }
-            if (page == ExtensionPage.LIBRARY) PluginLibrary(app, { sources = true }, "passive", ::choose)
+            if (page == ExtensionPage.LIBRARY) PluginLibrary(app, { sources = true }, ::choose)
             else InstalledPlugins(state) { page = ExtensionPage.LIBRARY }
         }
         page == ExtensionPage.TOOLS -> Page("插件工具", ::reset) { PluginTools(app) { tool = it.key } }
@@ -372,7 +371,7 @@ internal fun RewriteWorkspace(state: ExtensionState) {
     Scroll {
         Section("新建改写")
         GroupCard {
-            Setting("快速改包", Glyph.SquarePen, subtitle = "修改请求或响应", tone = Tone.ORANGE,
+            Setting("快速改包", Glyph.SquarePen, subtitle = "修改发往服务器的请求或服务器返回的响应", tone = Tone.ORANGE,
                 onClick = state::quickRewrite)
             DividerLine()
             Setting("按规则改写", Glyph.ListFilter, "匹配并替换") { state.create("rules") }
@@ -410,7 +409,9 @@ internal fun RewriteWorkspace(state: ExtensionState) {
         }
         Section("相关插件")
         GroupCard {
-            Setting("本地 Mock", Glyph.FlaskConical, "设置与范围") { state.bundled("local-mock") }
+            Setting("本地 Mock", Glyph.FlaskConical, subtitle = "命中后由手机直接应答，请求不发往服务器", tone = Tone.VIOLET) {
+                state.bundled("local-mock")
+            }
             plugins.forEach { plugin ->
                 if (plugin.pkg.id != "dev.axiomcap.local-mock") {
                     DividerLine()
