@@ -856,6 +856,9 @@ class RepeaterTest {
                 pending.soTimeout = 5_000
                 assertTrue(pending.getInputStream().bufferedReader().readLine().contains(path))
                 ui.waitUntil(5_000) { app.repeater.active?.result != null }
+                // Wait for the confirmation sheet to return focus before recreating its host.
+                val host = ui.activity
+                ui.waitUntil(5_000) { ui.runOnUiThread { host.hasWindowFocus() } }
                 ui.activityRule.scenario.recreate()
                 waitLabel("停止等待")
                 tap("请求")

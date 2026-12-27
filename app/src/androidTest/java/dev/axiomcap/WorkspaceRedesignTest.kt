@@ -26,14 +26,16 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlinx.coroutines.*
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.json.JSONArray
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
+@OptIn(ExperimentalTestApi::class)
 class WorkspaceRedesignTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>(effectContext = StandardTestDispatcher())
     private lateinit var app: CapApp
     private lateinit var restore: () -> Unit
     private val imported = mutableSetOf<String>()
