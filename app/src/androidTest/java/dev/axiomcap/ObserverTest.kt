@@ -312,7 +312,7 @@ class ObserverTest {
                 }
                 ui.onNodeWithText("重置").performClick()
                 ui.onNodeWithText("被动检查").performClick()
-                ui.onNodeWithText("检查详情").performClick()
+                ui.onNodeWithText("检查详情").assertDoesNotExist()
                 ui.onNodeWithText("有发现的请求").assertExists()
                 ui.onNodeWithText(issues.getJSONObject(0).str("title")).performClick()
                 ui.onNodeWithText("GET  /observed").performClick()

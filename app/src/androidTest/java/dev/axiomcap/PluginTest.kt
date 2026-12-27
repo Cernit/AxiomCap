@@ -386,6 +386,7 @@ class PluginTest {
         quick.performTextClearance()
         androidx.test.espresso.Espresso.closeSoftKeyboard()
         tap("分析此会话")
+        ui.onNodeWithContentDescription("分析工具").performClick()
         waitFor("4 / 6 条")
         tap("标签统计")
         waitFor("无插件标签")
@@ -572,6 +573,7 @@ class PluginTest {
         assertFalse(business.pkg.call("events").toString().contains("sold out"))
         ui.runOnIdle { app.selected = "" }
         tap("分析此会话")
+        ui.onNodeWithContentDescription("分析工具").performClick()
         tap("插件工具")
         tap("域名耗时统计")
         waitFor("HTTP · 1 个主机")

@@ -117,6 +117,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return result, err
 	case "snapshot_analyze":
 		return localRead(cmd.Read, maxLocalQuery, e.analyzeSnapshot)
+	case "snapshot_explore":
+		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).explore)
 	case "query_presets":
 		return queryPresets(cmd.Read)
 	case "query_scope":

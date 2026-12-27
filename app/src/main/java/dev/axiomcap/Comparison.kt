@@ -37,7 +37,7 @@ internal fun relatedRequests(current: Json, rows: List<Json>): List<Json> {
 
 @Composable
 internal fun WithRecordComparison(
-    app: CapApp, content: @Composable (compare: (String, String) -> Unit) -> Unit,
+    app: CapApp, showTiming: Boolean = true, content: @Composable (compare: (String, String) -> Unit) -> Unit,
 ) {
     var requested by remember { mutableStateOf<Pair<String, String>?>(null) }
     var records by remember { mutableStateOf<Pair<Json, Json>?>(null) }
@@ -60,7 +60,7 @@ internal fun WithRecordComparison(
         }
         if (requested != null && records == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         records?.let { (a, b) ->
-            RecordComparer(app, a, b) {
+            RecordComparer(app, a, b, showTiming) {
                 records = null
                 requested = null
             }
@@ -69,7 +69,7 @@ internal fun WithRecordComparison(
 }
 
 @Composable
-fun RecordComparer(app: CapApp, first: Json?, second: Json? = null, close: () -> Unit) {
+fun RecordComparer(app: CapApp, first: Json?, second: Json? = null, showTiming: Boolean = true, close: () -> Unit) {
     // Keep the selected messages across rotation, without serializing their bodies into a Bundle.
     var a by retain { mutableStateOf(first) }
     var b by retain { mutableStateOf(second) }
@@ -128,8 +128,8 @@ fun RecordComparer(app: CapApp, first: Json?, second: Json? = null, close: () ->
             Act("完成", Modifier.weight(1.3f), icon = Glyph.Check, height = 44, click = close)
         }
     }) {
-        ComparisonTable(before, after, replay = false) {
-            CompareHeader(app, before, after, { choosing = 0 }, { choosing = 1 }) {
+        ComparisonTable(before, after, replay = false, showTiming = showTiming) {
+            CompareHeader(app, before, after, { choosing = 0 }, { choosing = 1 }, showTiming) {
                 a = after
                 b = before
             }
@@ -139,8 +139,9 @@ fun RecordComparer(app: CapApp, first: Json?, second: Json? = null, close: () ->
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CompareHeader(
-    app: CapApp, a: Json, b: Json, left: (() -> Unit)? = null, right: (() -> Unit)? = null, swap: () -> Unit,
+internal fun CompareHeader(
+    app: CapApp, a: Json, b: Json, left: (() -> Unit)? = null, right: (() -> Unit)? = null,
+    showTiming: Boolean = true, swap: () -> Unit,
 ) {
     @Composable
     fun RowScope.Side(row: Json, slot: String, open: (() -> Unit)?) {
@@ -148,6 +149,7 @@ private fun CompareHeader(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 Tag(slot, if (slot == "A") Tone.NEUTRAL else Tone.BLUE, code = true)
                 Label(app.number(row), size = 12, mono = true, color = Body)
+                if (open != null) IconLine(Glyph.ChevronDown, Muted, 14)
                 Label(stamp(row.optLong("At"), "HH:mm:ss.SSS"), size = 12, mono = true, color = Muted)
             }
             Gap(4)
@@ -157,7 +159,7 @@ private fun CompareHeader(
             Gap(4)
             HLine(space = 6) {
                 if (row.clientCode() > 0) StatusCode(row.clientCode()) else Label(row.str("State"), size = 12, color = Body)
-                if (row.hasTiming()) Label(row.optLong("Duration").durationLabel(), size = 12, mono = true,
+                if (showTiming && row.hasTiming()) Label(row.optLong("Duration").durationLabel(), size = 12, mono = true,
                     color = if (row.optLong("Duration") >= 500) Active else Muted)
             }
         }
@@ -331,12 +333,13 @@ fun Comparison(
 }
 
 @Composable
-private fun ComparisonTable(
+internal fun ComparisonTable(
     a: Json?,
     b: Json,
     replay: Boolean,
     reversed: Boolean = false,
     detail: (() -> Unit)? = null,
+    showTiming: Boolean = true,
     heading: @Composable () -> Unit,
 ) {
     var response by retain {
@@ -367,7 +370,9 @@ private fun ComparisonTable(
         !it.isNull(versionKey) && (!response || !it.isNull("Response"))
     }
     var expanded by remember(before, after, part) { mutableStateOf<FieldDiff?>(null) }
-    val summary = remember(data) { data?.formattedSummary().orEmpty() }
+    val summary = remember(data, showTiming) {
+        data?.formattedSummary().orEmpty().filterIndexed { i, _ -> showTiming || i != 1 }
+    }
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             heading()
@@ -409,7 +414,7 @@ private fun ComparisonTable(
                 if (visible.isEmpty()) Note(if (fields.isEmpty()) "没有可比较的内容。" else "已比较的内容没有差异。")
             }
             items(visible) { field ->
-                val delta = if (summary.getOrNull(1) === field) result.durationDeltaMs ?: 0L else 0L
+                val delta = if (showTiming && summary.getOrNull(1) === field) result.durationDeltaMs ?: 0L else 0L
                 DifferenceRow(field, delta) { expanded = field }
             }
         }

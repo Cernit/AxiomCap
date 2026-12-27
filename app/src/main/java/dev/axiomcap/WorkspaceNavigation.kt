@@ -18,8 +18,7 @@ internal class WorkspaceNavigator(
     val extensions: ExtensionState,
     restored: List<WorkspacePage> = emptyList(),
 ) {
-    var archiveTab by mutableStateOf(AnalysisTab.OVERVIEW)
-    var finding by mutableStateOf("")
+    var archiveTab by mutableStateOf(AnalysisTab.SITES)
     var recording by mutableStateOf("")
     var stack by mutableStateOf(restored)
         private set
@@ -35,13 +34,11 @@ internal class WorkspaceNavigator(
     }
 
     fun back() {
-        if (page == WorkspacePage.CHECKS) finding = ""
         if (stack.isNotEmpty()) stack = stack.dropLast(1)
     }
 
     fun reset() {
         stack = emptyList()
-        finding = ""
         extensions.reset()
     }
 
@@ -114,9 +111,11 @@ internal class WorkspaceNavigator(
             }
             Feature.RANK, Feature.TIMELINE -> {
                 app.timelineMode = feature == Feature.TIMELINE
-                analysis(AnalysisTab.TIMING)
+                sessionPage(WorkspacePage.TIMELINE)
             }
             Feature.SITES -> analysis(AnalysisTab.SITES)
+            Feature.DATA -> analysis(AnalysisTab.DATA)
+            Feature.OPERATIONS -> analysis(AnalysisTab.OPERATIONS)
             Feature.CHECKS -> push(WorkspacePage.CHECKS)
             Feature.DIAGNOSIS -> sessionPage(WorkspacePage.DIAGNOSIS)
             Feature.MESSAGES -> sessionPage(WorkspacePage.MESSAGES)
@@ -154,7 +153,7 @@ internal fun rememberWorkspaceNavigator(app: CapApp): WorkspaceNavigator {
         restore = { saved ->
             WorkspaceNavigator(app, extensions, saved.drop(2).map(WorkspacePage::valueOf)).apply {
                 recording = saved[0]
-                archiveTab = AnalysisTab.valueOf(saved[1])
+                archiveTab = AnalysisTab.entries.find { it.name == saved[1] } ?: AnalysisTab.SITES
             }
         },
     )) { WorkspaceNavigator(app, extensions) }

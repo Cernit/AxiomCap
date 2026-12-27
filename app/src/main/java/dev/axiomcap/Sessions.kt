@@ -14,6 +14,7 @@ import kotlinx.coroutines.*
 internal data class Session(
     val id: String, val rows: List<Json>, val saved: Saved?, val active: Boolean,
     val captureApps: CaptureApps? = saved?.captureApps,
+    val sample: String? = null,
 ) {
     val at = saved?.time ?: rows.last().optLong("At")
     val endAt =
@@ -45,6 +46,7 @@ internal data class Session(
 
     fun displayTitle(label: (String) -> String) =
         when {
+            sample == SHOP_ACTIONS -> "商城示例"
             source == HAR_SOURCE && hostCount > 1 -> "HAR · $hostCount 个主机"
             source == JSON_SOURCE && appId.isNotEmpty() -> label(appId)
             source == JSON_SOURCE && hostCount > 1 -> "AxiomCap · $hostCount 个主机"
@@ -75,7 +77,7 @@ internal fun CapApp.sessions(): List<Session> =
         (groups.keys + files.keys)
             .map { id ->
                 val targets = files[id]?.captureApps ?: captureSetup.apps.takeIf { id == session && it.extended }
-                Session(id, groups[id].orEmpty(), files[id], debug && id == session, targets)
+                Session(id, groups[id].orEmpty(), files[id], debug && id == session, targets, sampleFor(id))
             }
             .sortedByDescending { it.at }
     }
@@ -239,7 +241,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                             app.loadSession(session.id)
                             nav.navigate(WorkspaceTab.ANALYSIS)
                             app.analysisSource = session.id
-                            app.analysisTab = AnalysisTab.OVERVIEW
+                            app.analysisTab = AnalysisTab.SITES
                         } else want = op
                     }
                 }
@@ -298,7 +300,7 @@ internal fun HistoryRecords(nav: WorkspaceNavigator) {
                 nav.push(WorkspacePage.RECORDING)
             }
             Act("分析此会话", Modifier.weight(1.25f), enabled = app.viewedRows.isNotEmpty(), icon = Glyph.ChartNoAxesColumn, height = 42,
-                size = 14) { nav.analysis(AnalysisTab.OVERVIEW) }
+                size = 14) { nav.analysis(AnalysisTab.SITES) }
         }
     }) {
         if (s != null && !WindowInsets.isImeVisible) HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 9.dp), 7) {

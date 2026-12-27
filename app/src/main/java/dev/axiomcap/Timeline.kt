@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -22,7 +23,7 @@ internal fun Json.elapsedMillis() = optLong("Duration").coerceAtLeast(0) + optLo
 @Composable
 internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
     var all by remember { mutableStateOf(false) }
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(if (app.timelineMode) 0 else 1) }
     var help by remember { mutableStateOf(false) }
     val rows = if (all) app.viewedRows else app.filteredRows
     val timeline = remember(rows) { app.analysis(rows).summary(waterfall = true) }

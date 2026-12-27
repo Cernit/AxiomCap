@@ -92,7 +92,7 @@ internal fun PluginTools(app: CapApp, select: (PluginAction) -> Unit) {
                 Section(pluginKinds.getValue(kind))
                 group.forEach { action ->
                     InfoRow(action.title, action.plugin.pkg.name, icon = Glyph.Package) {
-                        if (action.needsSession && app.viewedSession.isEmpty()) app.message = "请先打开会话，再从「分析 → 概览 → 插件工具」进入"
+                        if (action.needsSession && app.viewedSession.isEmpty()) app.message = "请先打开会话，再从「分析 → 分析工具 → 插件工具」进入"
                         else select(action)
                     }
                 }

@@ -35,8 +35,15 @@ internal fun FormatPicker(format: SessionFormat, busy: Boolean, select: (Session
     })
 }
 
-internal fun CapApp.readSessionFile(format: SessionFormat, uri: Uri?, preview: Json? = null) =
-    readImport(format.name.lowercase(), uri, preview, format.sample)
+internal const val SHOP_ACTIONS = "shop-actions.axcap"
+
+internal fun CapApp.readSessionFile(
+    format: SessionFormat, uri: Uri?, preview: Json? = null, sample: String = format.sample,
+) = readImport(format.name.lowercase(), uri, preview, sample).also {
+    if (uri == null && preview != null && (sample == SHOP_ACTIONS || sample == SessionFormat.HAR.sample)) {
+        rememberSample(it.getString("Session"), sample)
+    }
+}
 
 internal fun CapApp.readImport(format: String, uri: Uri?, preview: Json? = null, sampleName: String? = null): Json {
     val operation = preview?.getString("operationId")
@@ -71,6 +78,7 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
         return
     }
     var file by rememberSaveable(format) { mutableStateOf<Uri?>(null) }
+    var sample by rememberSaveable { mutableStateOf(format.sample) }
     var name by rememberSaveable(format) { mutableStateOf("") }
     var previewText by rememberSaveable(format) { mutableStateOf<String?>(null) }
     val report = remember(previewText) { previewText?.let(::Json) }
@@ -87,7 +95,7 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
         scope.launch {
             try {
                 name = withContext(Dispatchers.IO) { uri?.let(app::documentName).orEmpty() }
-                previewText = withContext(Dispatchers.IO) { app.readSessionFile(format, uri).toString() }
+                previewText = withContext(Dispatchers.IO) { app.readSessionFile(format, uri, sample = sample).toString() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -116,7 +124,7 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
                 issue = ""
                 app.work {
                     try {
-                        val result = withContext(Dispatchers.IO) { app.readSessionFile(format, uri, report) }
+                        val result = withContext(Dispatchers.IO) { app.readSessionFile(format, uri, report, sample) }
                         app.refresh()
                         app.imported(result.getString("Session"), result.moments())
                         close()
@@ -130,18 +138,44 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
             }
         }
     }) {
-        FormatPicker(format, busy) { format = it }
+        FormatPicker(format, busy) {
+            sample = it.sample
+            format = it
+        }
         GroupCard {
             if (file == null) {
-                Setting(format.sample, Glyph.FileJson, subtitle = format.description, tone = Tone.BLUE,
+                val practice = sample == SHOP_ACTIONS
+                val size = "${ShopLesson.entries.size} 道练习"
+                if (practice) Setting("商城分析练习 · ${ShopLesson.entries.size} 题", Glyph.BookOpen, subtitle = sample, tone = Tone.BLUE)
+                else Setting(sample, Glyph.FileJson, subtitle = format.description, tone = Tone.BLUE,
                     trailing = { Tag("内置示例", Tone.BLUE) })
-            } else Setting("预览内置示例", Glyph.FileJson, format.sample, tone = Tone.BLUE) { inspect(null) }
+                DividerLine()
+                if (format == SessionFormat.HAR) {
+                    Setting("商城分析练习", Glyph.BookOpen, size, tone = Tone.BLUE) {
+                        if (!busy) {
+                            sample = SHOP_ACTIONS
+                            format = SessionFormat.JSON
+                        }
+                    }
+                } else {
+                    Setting(if (practice) "切换到多协议示例" else "切换到商城示例", Glyph.Repeat2,
+                        if (practice) "" else size) {
+                        if (!busy) {
+                            sample = if (practice) format.sample else SHOP_ACTIONS
+                            inspect(null)
+                        }
+                    }
+                }
+            } else Setting("预览内置示例", Glyph.FileJson, sample, tone = Tone.BLUE) { inspect(null) }
             DividerLine()
             val suffixes = if (format == SessionFormat.JSON) ".axcap 或 .json" else ".har"
             Setting(if (file == null) "选择 ${format.name} 文件" else "重新选择文件", Glyph.FileInput,
                 subtitle = if (file != null) name else "$suffixes · ≤ ${format.limit}\u00a0MiB") {
                 if (!busy) picker.launch(arrayOf("*/*"))
             }
+        }
+        if (file == null && sample == SHOP_ACTIONS) {
+            Notice("导入后点「分析此会话」→「练习」。用内置离线记录查订单、比运费、核对退款。", Tone.BLUE, Glyph.BookOpen)
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (report != null) ImportPreview(format, report, file == null)

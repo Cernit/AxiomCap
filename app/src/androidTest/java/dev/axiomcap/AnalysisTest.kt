@@ -514,6 +514,19 @@ class AnalysisTest {
     }
 
     @Test
+    fun savedPluginStatusOpensItsOwnPageWithoutAnAnalysisTab() {
+        seed(listOf(row(4, "/status", "{}").put("Scan", "done")))
+        tap("被动检查")
+        waitText("有发现的请求")
+        ui.onNodeWithText("检查详情").assertDoesNotExist()
+        Espresso.pressBack()
+        tap("分析此会话")
+        waitText("接口")
+        ui.onNodeWithText("检查").assertDoesNotExist()
+        ui.onNodeWithText("被动检查").assertDoesNotExist()
+    }
+
+    @Test
     fun siteMapKeepsPortsAndGroupsOnlyQueryVariants() {
         seed()
         val rows = app.viewedRows
@@ -526,7 +539,7 @@ class AnalysisTest {
         for (variant in listOf("/items/", "/items/sub", "/%69tems", "/items%2F"))
             assertFalse(site.matches(rows.last().copy().put("Path", variant)))
         tap("分析此会话")
-        tap("站点")
+        ui.onNodeWithContentDescription("分析工具").performClick()
         tap("详细站点地图")
         waitText("2 个站点 · 2 个接口")
         tap("https://api.example.test")
@@ -582,6 +595,7 @@ class AnalysisTest {
         val b = row(5, "/large", "\u0001".repeat(2560)).put("Duration", 28870)
         seed(listOf(a, b))
         tap("分析此会话")
+        ui.onNodeWithContentDescription("分析工具").performClick()
         tap("记录对比")
         waitText("选择记录 A")
         tap("/small")
@@ -601,6 +615,7 @@ class AnalysisTest {
     fun compareIndependentRecordsAndSwitchBetweenRepresentations() {
         seed()
         tap("分析此会话")
+        ui.onNodeWithContentDescription("分析工具").performClick()
         tap("记录对比")
         waitText("选择记录 A")
         tap(pathA)

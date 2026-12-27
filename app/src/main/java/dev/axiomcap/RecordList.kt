@@ -223,7 +223,7 @@ private fun ListNotices(nav: WorkspaceNavigator, rows: List<Json>) {
             Link("按标记筛选", Active) { nav.push(WorkspacePage.MARKS) }
         }
     }
-    PassiveStatus(app, rows) { nav.analysis(AnalysisTab.CHECKS) }
+    PassiveStatus(app, rows) { nav.push(WorkspacePage.CHECKS) }
 }
 
 @Composable

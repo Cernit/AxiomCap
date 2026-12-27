@@ -109,6 +109,7 @@ tasks.named("preBuild") { dependsOn(pluginCatalog) }
 val sampleAssets = layout.buildDirectory.dir("generated/sampleAssets")
 val bundleAnalysisSample = tasks.register<Sync>("bundleAnalysisSample") {
     from(rootProject.file("tools/shop.har"))
+    from(rootProject.file("tools/shop-actions.axcap"))
     from(rootProject.file("tools/netlab.axcap"))
     into(sampleAssets.map { it.dir("samples") })
 }
