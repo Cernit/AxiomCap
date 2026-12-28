@@ -79,7 +79,7 @@ data class CaptureApps(val mode: AppMode, val packages: Set<String>) {
     fun appliesTo(id: String) = ready && id != "dev.axiomcap" &&
         (id.isEmpty() || all || (id in packages) == (mode == AppMode.INCLUDE))
 
-    // Preserve the single-package wire format for existing captures and guard.
+    // Preserve the single-package wire format for existing captures.
     internal fun extra() = if (extended) json(
         "Mode" to mode.name.lowercase(), "Packages" to JSONArray(packages.sorted()),
     ) else null

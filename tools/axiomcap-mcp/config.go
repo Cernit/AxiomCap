@@ -84,7 +84,6 @@ type configScript struct {
 type configDocuments struct {
 	remote.DisplayOptions
 	remote.ObserverOptions
-	remote.GuardOptions
 	remote.StandbyOptions
 	Backend string `json:"backend,omitempty"`
 	HTTPS   *struct {

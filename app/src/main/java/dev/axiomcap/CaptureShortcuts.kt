@@ -22,8 +22,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 
 // MainActivity is exported. Only consume the one-shot intent minted by the
-// permission-protected tile in this process. It still uses the normal VPN,
-// guard and pending-breakpoint flows.
+// permission-protected tile in this process. It still uses the normal VPN
+// and pending-breakpoint flows.
 internal object TileLaunch {
     private var ticket: String? = null
     private var deadline = 0L

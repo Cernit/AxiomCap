@@ -183,7 +183,7 @@ func TestScriptPrecedenceAndIsolation(t *testing.T) {
 	if got := <-ch; got.code != 200 || <-r.origin != "/items" {
 		t.Fatal(got)
 	}
-	for _, cfg := range []Config{{Mode: "guard"}, {Mode: "off"}, {Mode: "debug", Backend: "ecapture"}} {
+	for _, cfg := range []Config{{Mode: "off"}, {Mode: "debug", Backend: "ecapture"}} {
 		cfg.Scripts = []Script{{Rule: Rule{Enabled: true, Action: "request"}}}
 		if cfg.matchScript(flow{}, &http.Request{}, 0, "request") != nil {
 			t.Fatal(cfg)

@@ -27,7 +27,7 @@ func (h *pluginHost) requestHooks(f flow, req *http.Request, session string) (*p
 			continue
 		}
 		r := p.saved.Scope.rule("request")
-		if !r.matches(f, req, 0, true) {
+		if !r.matches(f, req, 0) {
 			continue
 		}
 		p.mem.sequence++

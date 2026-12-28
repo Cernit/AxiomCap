@@ -73,7 +73,7 @@ type readCapabilities struct {
 
 func (c readClient) capabilities() readCapabilities {
 	ops := []string{"capabilities", "sessions_list", "session_get", "records_list", "records_get", "records_explore", "records_analyze", "records_compare"}
-	ops = append(ops, "guard_events", "plugins_list", "records_body", "capture_status", "records_messages", "records_checks", "records_fields", "records_tags", "records_inspect")
+	ops = append(ops, "plugins_list", "records_body", "capture_status", "records_messages", "records_checks", "records_fields", "records_tags", "records_inspect")
 	if c.local {
 		ops = append(ops, "records_annotate", "operations_get")
 	}
@@ -111,8 +111,6 @@ type captureStatus struct {
 	Backend                string `json:"backend,omitempty"`
 	PendingBreakpoints     int    `json:"pendingBreakpoints"`
 	Switching              bool   `json:"switching"`
-	ResumeGuard            bool   `json:"resumeGuard"`
-	RestoreFailed          bool   `json:"restoreFailed"`
 	ControlsTraffic        bool   `json:"controlsTraffic"`
 	WorkspaceVisible       bool   `json:"workspaceVisible"`
 	Standby                bool   `json:"standby"`

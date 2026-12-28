@@ -296,7 +296,7 @@ class SessionBookTest {
         val lib = app.ruleGroups
         val name = "规则组 " + fixtureId().take(6)
         try {
-            tap("规则")
+            node(hasText("规则") and isSelectable()).performClick()
             if (lib.members.isEmpty() && lib.groups.isEmpty()) {
                 tap("规则组")
                 node(hasText("还没有可分组的规则"))
@@ -363,7 +363,7 @@ class SessionBookTest {
                 assertTrue(lib.apply(lib.preview(lib.groups.single { it.id == groupId }, false)))
             }
             open(first)
-            tap("规则")
+            node(hasText("规则") and isSelectable()).performClick()
             tap("规则组")
             node(hasText("改名后"))
             node(hasText("已启用 0 / 1"))

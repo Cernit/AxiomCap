@@ -106,22 +106,14 @@ func (s Settings) Apply(p Patch) (Settings, bool) {
 }
 
 // Legacy is populated only by the trusted preference adapter. An absent
-// captureApps differs from a present but unreadable list. Guard was once
-// shared with the single target and must be frozen before any edits.
+// captureApps differs from a present but unreadable list.
 type Legacy struct {
 	Target, AppGroups, Revision string
-	CaptureApps, GuardTarget    *string
+	CaptureApps                 *string
 	BudgetMiB, BodyKiB          int
 }
 
-func (l Legacy) Import() (Settings, string) {
-	guard := l.Target
-	if l.GuardTarget != nil {
-		guard = *l.GuardTarget
-	}
-	if guard != "" && !ValidPackage(guard) {
-		guard = "!" // Block protection until a valid selection is made on the phone.
-	}
+func (l Legacy) Import() Settings {
 	s := Settings{Target: Selection{"include", []string{}}, Groups: []Group{}, Recording: Limits{1024, 8192}}
 	if l.CaptureApps == nil {
 		if l.Target == "" {
@@ -153,5 +145,5 @@ func (l Legacy) Import() (Settings, string) {
 	if slices.Contains(bodies, l.BodyKiB) {
 		s.Recording.BodyKiB = l.BodyKiB
 	}
-	return s, guard
+	return s
 }

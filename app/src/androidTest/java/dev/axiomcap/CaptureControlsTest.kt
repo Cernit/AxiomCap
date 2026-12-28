@@ -16,7 +16,7 @@ class CaptureControlsTest {
         val launch = json("Backend" to "vpn", "Target" to "dev.netlab", "ServerFirstPort" to 9000)
         for (c in listOf(config().put("Target", ""), config().put("Target", "dev.other"),
             config().put("Backend", "tproxy"), config().put("Backend", "ecapture"),
-            config().put("Apps", json()), config().put("Mode", "guard"))) {
+            config().put("Apps", json()))) {
             assertTrue(runCatching { c.applyPacketOptions(launch) }.isFailure)
             assertFalse(c.getJSONObject("Recording").has("Packets"))
         }

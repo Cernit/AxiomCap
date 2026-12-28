@@ -195,7 +195,7 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 		call("config_preview", "{"+rev+","+change+"}", "validating", true)
 	}
 	call("config_preview", "{"+rev+`,"patch":{"target":{"mode":"all","packages":[]},"groups":[],"recording":{"budgetMiB":512,"bodyKiB":64}}}`, "pending", false)
-	for _, patch := range []string{`{}`, `{"target":null}`, `{"groups":null}`, `{"guardTarget":"dev.app"}`, `{"recording":{"budgetMiB":7,"bodyKiB":64}}`} {
+	for _, patch := range []string{`{}`, `{"target":null}`, `{"groups":null}`, `{"recording":{"budgetMiB":7,"bodyKiB":64}}`} {
 		call("config_preview", "{"+rev+`,"patch":`+patch+"}", "validating", true)
 	}
 	call("config_apply", "{"+rev+`,"confirmationId":"123456789012345678901234"}`, "pending", false)
@@ -328,7 +328,7 @@ func TestLiveAndSettingsToolContract(t *testing.T) {
 				t.Fatal(tool.Name, "missing source")
 			}
 			fallthrough
-		case "guard_events", "plugins_list", "plugin_configure":
+		case "plugins_list", "plugin_configure":
 			if tool.Annotations == nil || tool.Annotations.ReadOnlyHint != (tool.Name != "plugin_configure") {
 				t.Fatal("read-only annotation", tool.Name)
 			}
@@ -355,14 +355,12 @@ func TestLiveAndSettingsToolContract(t *testing.T) {
 		{"records_compare", compare + `,"rightSource":"closedHistory","rightVersion":"v2","limit":10`, true},
 		{"records_compare", compare + `,"rightSource":"closedHistory"`, false},
 		{"records_compare", compare + `,"rightVersion":"v2"`, false},
-		{"guard_events", `"limit":1`, true},
 		{"plugins_list", `"includeSettings":true`, true},
 		{"plugin_configure", plugin + `,"action":"settings","scope":{},"values":{"compact":false,"title":"","count":0}`, true},
 		{"plugin_configure", plugin + `,"action":"up"`, true},
 		{"plugin_configure", plugin + `,"action":"disable","values":{"active":true}`, false},
 		{"plugin_configure", plugin + `,"action":"settings"`, false},
 		{"config_preview", rev + `"domain":"display","patch":{"appearance":"LIGHT","compactRows":false,"showRate":false,"pendingAlerts":false,"floatingControls":false}`, true},
-		{"config_preview", rev + `"domain":"guard","patch":{"guardTarget":""}`, true},
 		{"config_preview", rev + `"domain":"observer","patch":{"autoObserver":false,"observerPort":65535}`, true},
 		{"config_preview", rev + `"domain":"standby","patch":{"standby":false}`, true},
 		{"config_preview", rev + `"domain":"display","patch":{"standby":false,"compactRows":true}`, false},

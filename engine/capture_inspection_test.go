@@ -137,7 +137,6 @@ func TestSavedRootCaptureUsesBackendResult(t *testing.T) {
 			saveDomain(t, e, "backend", `{"backend":"tproxy"}`, true)
 			revision, scope := e.workspace.slot("backend").revision, e.workspace.revision
 			device := captureDevice{AppsReady: true, Backend: "tproxy", RemoteReady: true}
-			// Guard route coverage is neither requested nor evidence of a Root grant.
 			pre := e.preflightLocked(device)
 			if !pre.Ready || !pre.RootCheckOnStart || pre.Backend != "tproxy" || pre.PackageName != "dev.original" {
 				t.Fatal(pre)
@@ -255,11 +254,6 @@ func TestPreflightAndCommitShareBlockers(t *testing.T) {
 		if r := beginControl(t, e, plan, facts); r.Blocker != reason || r.Error != "needs_device_action" || r.Status.Running || r.Status.Switching {
 			t.Fatal(reason, r)
 		}
-	}
-	e.switchMode(Config{Mode: "guard", Backend: "vpn"})
-	defer e.switchMode(Config{Mode: "off"})
-	if r := e.preflightLocked(ready); r.Ready || r.Blocker != "guard_active" {
-		t.Fatal(r)
 	}
 }
 

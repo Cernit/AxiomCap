@@ -118,10 +118,9 @@ func TestHTTPSRequiresAppAndValidSNI(t *testing.T) {
 			t.Errorf("unexpected TLS handling for %+v", f)
 		}
 	}
-	for _, c := range []Config{{Mode: "debug"}, {Mode: "guard", HTTPS: true}, {Mode: "guard", Target: "probe", HTTPS: true}} {
-		if cert, err := e.captureCA(c, ca.root.Raw); err != nil || cert != nil || c.debugHTTPS(flow{App: "probe", Host: "a.test"}) {
-			t.Fatal("expected passthrough", c)
-		}
+	c := Config{Mode: "debug"}
+	if cert, err := e.captureCA(c, ca.root.Raw); err != nil || cert != nil || c.debugHTTPS(flow{App: "probe", Host: "a.test"}) {
+		t.Fatal("expected passthrough", c)
 	}
 	cfg.Target = ""
 	if cfg.debugHTTPS(flow{Host: "a.test"}) || cfg.debugHTTPS(flow{App: "other", Host: "*.test"}) {

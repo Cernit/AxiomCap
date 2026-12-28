@@ -203,7 +203,7 @@ class CoreReadTest {
         val rows = refresh(session)
         val caps = reader.capabilities()
         assertEquals(setOf("capabilities", "capture_status", "sessions_list", "session_get", "records_list", "records_get", "records_explore",
-            "records_analyze", "records_inspect", "guard_events", "plugins_list", "records_body", "records_compare", "records_messages", "records_checks", "records_fields", "records_tags",
+            "records_analyze", "records_inspect", "plugins_list", "records_body", "records_compare", "records_messages", "records_checks", "records_fields", "records_tags",
             "records_annotate", "operations_get", "bytes_transform", "bytes_smart_decode", "protobuf_types",
             "records_protobuf", "rules_preview", "scripts_check", "scripts_test", "plugin_actions"),
             caps.operations - setOf("plugin_tool", "plugin_transform", "plugin_inspect", "plugin_session"))

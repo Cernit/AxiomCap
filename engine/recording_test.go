@@ -272,13 +272,9 @@ func TestRecordingFlushesChecksAndPreservesHistory(t *testing.T) {
 	}
 }
 
-func TestRecordingQuotaAndGuard(t *testing.T) {
+func TestRecordingQuota(t *testing.T) {
 	o := diskTestOptions(t)
 	e := newEngine()
-	e.switchMode(Config{Mode: "guard", Recording: o})
-	if len(e.recordings) != 0 {
-		t.Fatal("guard retained traffic")
-	}
 	e.switchMode(Config{Mode: "debug", Recording: o})
 	if raw, _ := json.Marshal(e.cfg); strings.Contains(string(raw), o.Dir) {
 		t.Fatal("leaked settings")

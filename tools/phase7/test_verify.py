@@ -48,7 +48,6 @@ def fixture(count):
         "capture": {
             "rows": disk,
             "status": status,
-            "guard": False,
             "live": disk[:500],
             "dropped": max(count - 500, 0),
             "samples": [dict(sample, at=0), dict(sample, at=count * 10)],

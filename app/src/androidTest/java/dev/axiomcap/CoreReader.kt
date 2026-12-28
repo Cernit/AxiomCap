@@ -22,7 +22,7 @@ internal class CoreReader(private val store: RecordingStore) {
 
     data class Capture(
         val mode: String, val sessionId: String?, val capturePaused: Boolean, val running: Boolean,
-        val switching: Boolean, val resumeGuard: Boolean, val restoreFailed: Boolean,
+        val switching: Boolean,
         val controlsTraffic: Boolean, val workspaceVisible: Boolean,
         val standby: Boolean, val startRequiresWorkspace: Boolean,
     )
@@ -103,7 +103,7 @@ internal class CoreReader(private val store: RecordingStore) {
 
     suspend fun captureStatus() = read("capture_status") {
         Capture(it.getString("mode"), it.str("sessionId").ifEmpty { null }, it.getBoolean("capturePaused"), it.getBoolean("running"),
-            it.getBoolean("switching"), it.getBoolean("resumeGuard"), it.getBoolean("restoreFailed"),
+            it.getBoolean("switching"),
             it.getBoolean("controlsTraffic"), it.getBoolean("workspaceVisible"),
             it.getBoolean("standby"), it.getBoolean("startRequiresWorkspace"))
     }

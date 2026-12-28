@@ -102,9 +102,9 @@ func TestDNSTrackerAndDoH(t *testing.T) {
 	}
 }
 
-func TestDNSPipelineAndGuard(t *testing.T) {
+func TestDNSPipeline(t *testing.T) {
 	e := newEngine()
-	ctx := e.switchMode(Config{Mode: "guard", Rules: []Rule{rule("block", "")}})
+	ctx := e.switchMode(Config{Mode: "debug", Rules: []Rule{rule("block", "")}})
 	defer e.switchMode(Config{Mode: "off"})
 	origin, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -150,10 +150,6 @@ func TestDNSPipelineAndGuard(t *testing.T) {
 	}
 	if <-seen != "good.test" {
 		t.Fatal("blocked question reached upstream")
-	}
-	hits := e.guardSnapshot(0).(map[string]any)["Hits"].([]guardEvent)
-	if len(hits) != 1 || hits[0].Host != "api.test" || hits[0].Protocol != "DNS" {
-		t.Fatal(hits)
 	}
 }
 

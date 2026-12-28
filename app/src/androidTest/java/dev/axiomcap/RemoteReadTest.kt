@@ -208,7 +208,7 @@ class RemoteReadTest {
                 val initial = app.remote.state.port
                 ui.runOnIdle {
                     app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
-                    app.capture.start("debug")
+                    app.capture.start()
                 }
                 ui.waitUntil(10000) { app.debug && !app.busy && app.viewedRows.any { it.optInt("Code") == 200 } }
                 id = app.session
@@ -282,7 +282,7 @@ class RemoteReadTest {
                 ObserverFixture.publish(server, disconnected)
                 ui.runOnIdle {
                     app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
-                    app.capture.start("debug")
+                    app.capture.start()
                 }
                 ui.waitUntil(8000) { app.debug && !app.busy }
                 session = app.session

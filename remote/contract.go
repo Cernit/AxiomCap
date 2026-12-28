@@ -12,7 +12,7 @@ const (
 
 func ReadSources() []string { return []string{WorkingSet, ClosedHistory, LiveHistory} }
 func ConfigDomains() []string {
-	return []string{"backend", "https", "rules", "analysis", "extensions", "sources", "display", "observer", "guard", "standby"}
+	return []string{"backend", "https", "rules", "analysis", "extensions", "sources", "display", "observer", "standby"}
 }
 
 // Nil means "leave this field unchanged". These fields preserve explicit
@@ -28,10 +28,6 @@ type DisplayOptions struct {
 type ObserverOptions struct {
 	AutoObserver *bool `json:"autoObserver,omitempty" jsonschema:"Use the existing managed observer on the next observer capture. False selects a manual local subscription."`
 	ObserverPort *int  `json:"observerPort,omitempty" jsonschema:"Manual subscription port on loopback, 1–65535"`
-}
-
-type GuardOptions struct {
-	GuardTarget *string `json:"guardTarget,omitempty" jsonschema:"Single package or explicit empty string for all apps. Independent of capture. Unavailable while protection is active or suspended."`
 }
 
 type StandbyOptions struct {
@@ -58,8 +54,6 @@ func ConfigFields(domain string) []string {
 		return []string{"sources"}
 	case "display":
 		return []string{"appearance", "compactRows", "showRate", "floatingControls", "pendingAlerts"}
-	case "guard":
-		return []string{"guardTarget"}
 	case "observer":
 		return []string{"observerPort", "autoObserver"}
 	case "standby":

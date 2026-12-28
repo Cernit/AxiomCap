@@ -66,7 +66,7 @@ class CaptureMethodGuideTest {
             ui.runOnIdle {
                 assertEquals(manual, app.setup)
                 assertFalse(app.running)
-                app.activated("debug", "guide_fixture", Backend.VPN.id)
+                app.activated("guide_fixture", Backend.VPN.id)
             }
             ui.onNodeWithContentDescription("更多操作").performClick()
             ui.onNodeWithText("抓包方式").performClick()
@@ -164,13 +164,13 @@ class CaptureMethodGuideTest {
             ui.onNodeWithText("抓包方式").performClick()
             ui.onNode(hasText("Root 透明代理") and isSelectable()).performClick()
             ui.onNodeWithText("立即检测").assertDoesNotExist()
-            ui.waitUntil(30_000) { app.rootCheckFor("debug")?.checking == false }
-            val result = checkNotNull(app.rootCheckFor("debug"))
+            ui.waitUntil(30_000) { app.rootCheck?.checking == false }
+            val result = checkNotNull(app.rootCheck)
             if (rootProbe == "yes") {
                 assertTrue(result.toString(), result.coverage?.usable == true)
                 ui.onNodeWithText("IPv6 TCP").performScrollTo().assertIsDisplayed()
                 ui.onNodeWithText("HTTP/3").performScrollTo().assertIsDisplayed()
-                result.network?.note?.takeIf { it.isNotBlank() }?.let {
+                result.networkNote?.takeIf { it.isNotBlank() }?.let {
                     ui.onNode(hasText(it) and !hasClickAction()).performScrollTo().assertIsDisplayed()
                 }
             } else {
@@ -186,15 +186,15 @@ class CaptureMethodGuideTest {
             ui.onNodeWithText(result.summary).assertExists()
             ui.onNodeWithText("开始抓包").assertIsEnabled()
             ui.runOnIdle {
-                assertSame(result, app.rootCheckFor("debug"))
+                assertSame(result, app.rootCheck)
                 assertFalse(app.running)
                 assertFalse(app.hasRootSession())
                 assertNull(app.rootCoverage)
                 assertEquals("", app.session)
                 app.configure(Setup("tproxy", target = "dev.netlab"))
-                assertNull(app.rootCheckFor("debug"))
+                assertNull(app.rootCheck)
             }
-            ui.waitUntil(5_000) { app.rootCheckFor("debug")?.apps?.single == "dev.netlab" }
+            ui.waitUntil(5_000) { app.rootCheck?.apps?.single == "dev.netlab" }
         } finally {
             ui.runOnIdle {
                 app.session = session
@@ -223,13 +223,13 @@ class CaptureMethodGuideTest {
                 app.message = ""
                 app.configure(Setup("tproxy", target = missing))
             }
-            ui.waitUntil(30_000) { app.rootCheckFor("debug")?.issue?.isNotBlank() == true }
-            val failed = app.rootCheckFor("debug")
+            ui.waitUntil(30_000) { app.rootCheck?.issue?.isNotBlank() == true }
+            val failed = app.rootCheck
             ui.onNodeWithText("开始抓包").assertIsEnabled().performClick()
             ui.onNodeWithText("抓包前检测").assertDoesNotExist()
             ui.waitUntil(8_000) { !app.busy && app.message.contains(missing) }
             ui.runOnIdle {
-                assertSame(failed, app.rootCheckFor("debug"))
+                assertSame(failed, app.rootCheck)
                 app.message = ""
                 app.configure(Setup("tproxy", target = "$missing.tile"))
                 app.quickAction = "debug"

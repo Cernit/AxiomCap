@@ -65,7 +65,7 @@ func prepareRecords(name string, args any) *recordScan {
 }
 
 func isRecordRead(name string) bool {
-	return strings.HasPrefix(name, "records_") || name == "session_get" || name == "sessions_list" || name == "guard_events"
+	return strings.HasPrefix(name, "records_") || name == "session_get" || name == "sessions_list"
 }
 
 func (p *phone) readRecords(ctx context.Context, name string, args any) (map[string]any, error) {

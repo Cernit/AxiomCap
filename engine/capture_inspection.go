@@ -174,8 +174,6 @@ func (e *Engine) preflightLocked(d captureDevice) capturePreflight {
 	switch {
 	case r.Status.Switching || e.workspace.writing != nil:
 		r.Blocker = "device_busy"
-	case r.Status.Mode == "guard":
-		r.Blocker = "guard_active"
 	case r.Status.Mode == "debug":
 		r.Blocker = "capture_running"
 	default:

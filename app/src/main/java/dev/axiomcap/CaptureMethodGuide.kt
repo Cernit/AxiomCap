@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.dp
 internal fun CaptureMethodGuide(
     selected: Backend, live: Boolean, rootCoverage: RootCoverage?, preview: RootCoverage? = null, back: () -> Unit,
 ) {
-    // Daily protection may be using Root while the picker configures a different session.
     val coverage = if (selected == Backend.ROOT_PROXY) (if (live) rootCoverage else preview) else null
     Page("抓包方式对比", back) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -158,7 +157,7 @@ private fun DebugSupport(stacked: Boolean) {
     ComparisonRow(stacked, "按应用抓包", supported, supported, supported)
     ComparisonRow(stacked, "断点与改包", supported, supported, unsupported)
     ComparisonRow(stacked, "脚本改写", supported, supported, unsupported)
-    ComparisonRow(stacked, "拦截与防护", supported, supported, unsupported)
+    ComparisonRow(stacked, "本次拦截", supported, supported, unsupported)
     ComparisonRow(stacked, "独立重放", supported, supported, supported)
     Note("三种方式都能多选、排除应用或抓取全部应用。eCapture 自动模式多选或排除时从全局事件中筛选，手动订阅只筛选收到的消息。")
     Note("断点和改写要求可解析的 HTTP 交换，流式或过大的正文可能跳过。")

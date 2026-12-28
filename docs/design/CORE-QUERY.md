@@ -118,7 +118,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w \
 [Go 集成测试](../../engine/read_query_test.go)覆盖超过 1,024 条的乱序存档、跨页并列、取消后恢复、旧帧派生字段、8 个读者并发时的会话隔离和三组超过 8 MiB 的交替分页。另有[授权测试](../../engine/remote_query_test.go)和 [MCP 映射测试](../../tools/axiomcap-mcp/main_test.go)核对查询条件、权限与引用。
 
 <details>
-<summary>扩大到 96 项 Android 回归的测试清单</summary>
+<summary>Android 回归测试清单</summary>
 
 在 Bash 中使用相同的测试 APK，先确认 `ANDROID_SERIAL` 指向专用测试模拟器。前 8 个类整类运行，其余按方法选择。[WorkspaceRedesignTest](../../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt) 会导入商城样例，三项界面用例按唯一的「HAR · 2 个主机」标题点击。模拟器已有同名会话时，请改用干净的测试实例。
 
@@ -127,7 +127,7 @@ classes=(
   CoreQueryTest CoreReadTest RemoteReadTest ReviewTest
   SessionFileTest WorkspaceRedesignTest AnalysisTest CaptureControlsTest
   CaptureAppsTest#legacySettingsAndInvalidScopes
-  CaptureAppsTest#rulesAndSessionScopeStayIndependentFromGuardAndGroupEdits
+  CaptureAppsTest#rulesAndSessionScopeStayIndependentFromGroupEdits
   WorkspaceTest#combinedFilterMatchesAcrossDimensions
   WorkspaceTest#protocolFiltersPreserveApplicationAndTransport
   WorkspaceTest#archiveDisplaysMessagesAndOriginalTrailers
@@ -136,7 +136,6 @@ classes=(
   WorkspaceTest#blockedRecordMatches4xxAndDistinguishesLocalDelivery
   WorkspaceTest#previewNavigatesFilteredRowsAndReturnsToTheSameScrollPosition
   WorkspaceTest#archiveUpdatePreservesEvictedRecords
-  WorkspaceTest#captureAndGuardHaveIndependentScopesAndRules
   PluginTest#businessTagsFollowTheSwitchOnExistingShopRecords
   PluginTest#tagSearchFiltersAndStatisticsUseTheSameRecords
   PluginTest#failedTagsAreNotCountedAsUntaggedOrNegativeMatches
@@ -150,7 +149,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class "${tests%,}" \
   dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-AndroidJUnitRunner 在用例失败时也可能让 adb 正常退出。核对末尾的 `OK (96 tests)`，中断后重跑整组。
+AndroidJUnitRunner 在用例失败时也可能让 adb 正常退出。核对末尾的 `OK` 和用例数，中断后重跑整组。
 
 </details>
 
@@ -163,7 +162,7 @@ AndroidJUnitRunner 在用例失败时也可能让 adb 正常退出。核对末�
 - Go 引擎、查询包和 MCP 通过 `go vet` 和竞态检测。共 248 项顶层测试，另有 105 个子用例。`internal/query` 单包的语句覆盖率为 100%。查询包另以随机顺序重复 50 轮，重点集成用例带竞态检测重复 5 轮。
 - `BenchmarkQueryHistoryMaxFrames` 在新引擎上对 150,000 条模拟存档交替执行最新、最早和最长耗时三种查询。每两个连续写入的时间相同，最长和最短耗时相邻。每种查询经过 146 次空页续扫，随后取得 1,875 页数据。总计 6,063 次请求，逐一核对了 450,000 个位置上的记录 ID 和每组最终计数。
 - Android 的 5 项 JVM 测试通过。`lintDebug` 报告 0 个错误、5 条已有的版本提示。Debug、未签名 Release 和测试 APK 均构建成功。两个应用包分别包含 arm64-v8a 和 x86_64 的 Go 库，同一架构的库内容一致。ELF 加载段与 APK 内未压缩库均通过 16 KiB 对齐检查。共享期望只进入测试 APK。
-- 两台 arm64 模拟器使用同一套最终 APK。API 31（4 KiB 页）和 API 37（16 KiB 页）各通过上列 96 项插桩测试。早期运行曾在切换页面时短暂无 Compose 根节点，[等待逻辑](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt)已改为在原有超时内继续查找目标。API 31 联调后的同名样例干扰了三项点击测试，移出该样例后整组通过。API 37 曾在另一台模拟器退出时中断，该次未计入结果。
+- 两台 arm64 模拟器使用同一套最终 APK。API 31（4 KiB 页）和 API 37（16 KiB 页）各通过当时的 96 项插桩测试。早期运行曾在切换页面时短暂无 Compose 根节点，[等待逻辑](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt)已改为在原有超时内继续查找目标。API 31 联调后的同名样例干扰了三项点击测试，移出该样例后整组通过。API 37 曾在另一台模拟器退出时中断，该次未计入结果。
 - Gradle 的 [Go 输入](../../app/build.gradle.kts)已递归匹配 `**/*.go`。先确认 `:app:buildEngine` 无需重建，再仅改动 `internal/query` 的三个实现文件。`--info` 逐个列出了变化的输入并重新构建。
 - API 31 模拟器上，网页与本机 MCP stdio 分别配对，授权同一个商城会话。工作区退到后台后，Edge 和 MCP 都打开了上游 503、耗时 910 ms 的同一条记录，完整引用一致。工作集、已关闭存档各按每页两条核对。网页获准匹配全部五类字段，17 组结果均符合预期。MCP 只获准额外匹配正文，8 组可用条件的 ID、顺序、计数和该来源的版本均与网页一致，另 9 组收到 `forbidden`。
 - 网页还通过表单验证了范围排除、时间边界、行内搜索、反向正则、无效输入和重置，320 至 1280 像素的五种视口均无页面横向溢出。测试结束后已关闭远程入口并撤销 ADB 转发。

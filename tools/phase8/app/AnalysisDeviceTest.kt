@@ -57,7 +57,7 @@ class AnalysisDeviceTest {
             original = app.setup
             app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
             check(app.setup.backend == "ecapture" && !app.setup.autoObserver && app.setup.observerPort == server.localPort)
-            app.capture.start("debug")
+            app.capture.start()
             withTimeout(10000) {
                 while (!app.debug || app.busy || app.viewedRows.none { it.optInt("Code") == 200 }) delay(25)
             }

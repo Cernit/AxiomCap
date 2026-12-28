@@ -19,7 +19,7 @@ func capturePreview(expected string, p workspace.Patch) configPreview {
 func setupWorkspace(t *testing.T) *remoteTest {
 	t.Helper()
 	d := startRemoteTest(t)
-	if _, err := d.e.execute(command{Op: "workspaceLoad", Read: json.RawMessage(`{"Target":"dev.original","GuardTarget":"guard.secret","BodyKiB":64,"BudgetMiB":128}`)}, nil); err != nil {
+	if _, err := d.e.execute(command{Op: "workspaceLoad", Read: json.RawMessage(`{"Target":"dev.original","BodyKiB":64,"BudgetMiB":128}`)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	return d
@@ -42,11 +42,7 @@ func TestConfigBoundaries(t *testing.T) {
 		d.post(ai, op, "{}", 404, nil)
 	}
 	raw := d.post(ai, "config_get", "{}", 200, nil)
-	if !strings.Contains(raw, "dev.original") || strings.Contains(raw, "guard.secret") || strings.Contains(raw, "effectiveRevision") {
-		t.Fatal(raw)
-	}
-	raw = d.post(ai, "config_get", `{"domain":"guard"}`, 200, nil)
-	if !strings.Contains(raw, "guard.secret") || strings.Contains(raw, "dev.original") {
+	if !strings.Contains(raw, "dev.original") || strings.Contains(raw, "effectiveRevision") {
 		t.Fatal(raw)
 	}
 	d.post(ai, "config_get", `{"domain":"unknown"}`, 400, nil)
@@ -64,7 +60,7 @@ func TestConfigApprovalAndEffectiveVersion(t *testing.T) {
 	if got.Effective != base || got.Saved != base {
 		t.Fatal(got)
 	}
-	for _, patch := range []string{`{}`, `{"guardTarget":""}`, `{"backend":"vpn"}`, `{"target":{"mode":"all"}}`,
+	for _, patch := range []string{`{}`, `{"backend":"vpn"}`, `{"target":{"mode":"all"}}`,
 		`{"target":{"mode":"exclude","packages":[]}}`, `{"groups":null}`, `{"recording":{"bodyKiB":0,"budgetMiB":32}}`,
 		`{"target":{"mode":"include","packages":["dev.axiomcap"]}}`} {
 		d.post(web, "config_preview", `{"expectedRevision":"`+base+`","patch":`+patch+`}`, 400, nil)

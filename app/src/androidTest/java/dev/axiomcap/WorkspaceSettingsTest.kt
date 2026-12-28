@@ -17,7 +17,7 @@ class WorkspaceSettingsTest {
         val prefs = app.getSharedPreferences("workspaceFixture", 0)
         try {
             prefs.edit().clear().putString("target", "dev.old").putString("unrelated", "keep").commit()
-            assertEquals("dev.old", prefs.readWorkspace().str("GuardTarget"))
+            assertEquals("dev.old", CaptureApps.read(prefs).single)
             val before = prefs.all
             var failures = 1
             val failing = object : SharedPreferences by prefs {
@@ -49,12 +49,10 @@ class WorkspaceSettingsTest {
             val error = runCatching { writeWorkspace(failing, proposed, patch) }.exceptionOrNull()
             assertTrue(error is IllegalStateException && error.message.orEmpty().contains("无法确认"))
             assertEquals(before, prefs.all)
-            prefs.edit().putString("guardTarget", "dev.guard").putInt("captureApps", 42).commit()
+            prefs.edit().putInt("captureApps", 42).commit()
             assertFalse(CaptureApps.read(prefs).ready)
-            assertEquals("dev.guard", prefs.readWorkspace().str("GuardTarget"))
             assertTrue(writeWorkspace(prefs, proposed, patch))
             val reload = prefs.readWorkspace()
-            assertEquals("dev.guard", reload.str("GuardTarget"))
             assertEquals(proposed, SavedWorkspace(reload.getJSONObject("Config"), reload.str("Revision")))
         } finally {
             prefs.edit().clear().commit()
@@ -68,7 +66,6 @@ class WorkspaceSettingsTest {
         if (preferences.contains("workspaceRevision")) {
             assertEquals(preferences.getString("workspaceRevision", null), original.revision)
         }
-        val guard = host.guardTarget
         val setup = host.setup
         check(!host.running && !host.busy && Bridge.invoke("remoteStatus").getInt("port") == 0)
         val port = startTestRemote(host)
@@ -79,7 +76,6 @@ class WorkspaceSettingsTest {
             call("capture_status")
             val view = call("config_get")
             assertEquals(original.revision, view.str("savedRevision"))
-            assertFalse(view.getJSONObject("config").has("guardTarget"))
             val groups = listOf(AppGroup("阶段 4 测试", setOf("dev.test.app"))) + original.groups
             val preview = json("expectedRevision" to original.revision, "patch" to json("groups" to groups.groupsJson()))
             val change = call("config_preview", preview).getJSONObject("change")
@@ -92,7 +88,6 @@ class WorkspaceSettingsTest {
             assertEquals(host.workspace.saved, SavedWorkspace(reload.getJSONObject("Config"), reload.str("Revision")))
             assertEquals(host.workspace.saved.revision, saved.str("savedRevision"))
             assertEquals("revision_conflict", call("config_preview", preview, 409).str("error"))
-            assertEquals(guard, host.guardTarget)
             assertEquals(setup, host.setup)
             assertFalse(host.running)
         } finally {

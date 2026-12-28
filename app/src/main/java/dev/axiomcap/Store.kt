@@ -117,44 +117,23 @@ class CapApp : Application() {
     var started by mutableLongStateOf(0L)
     var stopped by mutableLongStateOf(0L)
     var captureSetup by mutableStateOf(Setup())
-    val guardTarget get() = workspace.config("guard").getString("guardTarget")
-    internal val guardTargetValid get() = guardTarget != "!"
-    var guardBackend by mutableStateOf("vpn")
-        private set
-
     internal var rootCoverage by mutableStateOf<RootCoverage?>(null)
         private set
-    // Capture and protection have independent target selections and lifetimes.
-    private val rootPreviews = mutableStateMapOf<String, RootCheck>()
+    private var rootPreview by mutableStateOf<RootCheck?>(null)
     private val previewLock = Mutex()
 
-    private fun rootApps(next: String) =
-        if (next != "guard") setup.apps
-        else if (!guardTargetValid) CaptureApps(AppMode.INCLUDE, emptySet())
-        else CaptureApps.forTarget(guardTarget)
+    internal val rootCheck: RootCheck?
+        get() = rootPreview?.takeIf { !debug && setup.capabilities == Backend.ROOT_PROXY && it.apps == setup.apps }
 
-    internal fun rootCheckFor(next: String): RootCheck? {
-        if (targetBackend(next) != Backend.ROOT_PROXY || debug) return null
-        val apps = rootApps(next)
-        // A running guard owns the policy and chains. Do not probe against
-        // them or tear them down until the user commits to switching.
-        if (guarding && activeBackend == "tproxy") {
-            return rootCoverage?.let { RootCheck(apps, coverage = it, fromGuard = true) }
-        }
-        return rootPreviews[next]?.takeIf { it.apps == apps }
-    }
-
-    internal fun checkRoot(next: String) {
-        if (busy || debug || targetBackend(next) != Backend.ROOT_PROXY) return
-        if (guarding && activeBackend == "tproxy") return
-        if (rootCheckFor(next)?.checking == true) return
-        val pending = RootCheck(rootApps(next))
+    internal fun checkRoot() {
+        if (busy || debug || setup.capabilities != Backend.ROOT_PROXY || rootCheck?.checking == true) return
+        val pending = RootCheck(setup.apps)
         if (!pending.apps.ready) return
-        rootPreviews[next] = pending
+        rootPreview = pending
         tasks.launch {
             val result = try {
                 val coverage = previewLock.withLock {
-                    if (rootPreviews[next] !== pending) return@launch
+                    if (rootPreview !== pending) return@launch
                     withContext(Dispatchers.IO) {
                         RootProxy.open(this@CapApp).use { it.probe(this@CapApp, pending.apps) }
                     }
@@ -165,12 +144,12 @@ class CapApp : Application() {
             } catch (e: Exception) {
                 pending.copy(issue = e.message?.takeIf { it.isNotBlank() } ?: "未能确认 Root 转发能力")
             }
-            if (rootPreviews[next] === pending) rootPreviews[next] = result
+            if (rootPreview === pending) rootPreview = result
         }
     }
 
     private fun rootResult(apps: CaptureApps, coverage: RootCoverage) =
-        RootCheck(apps, coverage, network = rootNetwork(), checkedAt = android.os.SystemClock.elapsedRealtime())
+        RootCheck(apps, coverage, networkNote = rootNetworkNote())
 
     private val rootLock = Any()
     @Volatile internal var activeBackend: String = "vpn"
@@ -211,20 +190,11 @@ class CapApp : Application() {
     internal fun lookupRootUid(protocol: Int, local: String, lp: Int, remote: String, rp: Int): Int =
         synchronized(rootLock) { rootSession as? RootProxy }?.lookupUid(protocol, local, lp, remote, rp) ?: -1
 
-    var resumeGuard by mutableStateOf(false)
-    var restoreFailed by mutableStateOf(false)
     var sessionRules by mutableStateOf<List<Json>>(emptyList())
         private set
 
-    var guardHits by mutableStateOf<List<Json>>(emptyList())
-        private set
-
-    private var guardRev = 0L
     val allRules
         get() = rules + sessionRules
-
-    val guarding
-        get() = mode == "guard"
 
     val reviewing
         get() = !debug && session.isNotEmpty() && rows.any { it.str("Session") == session }
@@ -245,7 +215,6 @@ class CapApp : Application() {
         set(value) { book.current.timeline = value }
     internal var practice by mutableStateOf<PracticeSessions?>(null)
     internal var recentFeatures by mutableStateOf<List<Feature>>(emptyList())
-    var guardTab by mutableIntStateOf(0)
     var messageRule by mutableStateOf<String?>(null)
     internal val repeater = RepeaterState(this)
     private val personalSettings by lazy { AnalysisSettings(this) }
@@ -310,7 +279,6 @@ class CapApp : Application() {
         private set
     internal var quickAction by mutableStateOf("")
     var confirmStop by mutableStateOf(false)
-    var verifying by mutableStateOf<Json?>(null)
     var busy by mutableStateOf(false)
     val rules by derivedStateOf { workspace.config("rules").getJSONArray("rules").objects() }
     var rows by mutableStateOf<List<Json>>(emptyList())
@@ -349,7 +317,7 @@ class CapApp : Application() {
     internal var snapshotRevision by mutableLongStateOf(0L)
         private set
     val running
-        get() = mode != "off"
+        get() = debug
 
     val debug
         get() = mode == "debug"
@@ -378,16 +346,6 @@ class CapApp : Application() {
             remove("https")
         }
         work { reloadFiles(); book.restoreLast() }
-    }
-
-    fun configureGuard(target: String) {
-        check(!guarding && !resumeGuard && !busy)
-        CaptureApps.forTarget(target) // Never persist a malformed or self-referential guard.
-        if (target != guardTarget) workspace.saveDomain("guard", json("guardTarget" to target))
-    }
-
-    internal fun guardTargetChanged() {
-        rootPreviews.remove("guard")
     }
 
     fun cachedLabel(id: String) = appLabels[id]
@@ -421,13 +379,13 @@ class CapApp : Application() {
 
     internal fun backendChanged() {
         clearPacketOptions()
-        rootPreviews.clear()
+        rootPreview = null
         if (!debug) plugins.clearNetwork()
     }
 
     internal fun captureTargetChanged(remote: Boolean) {
         clearPacketOptions()
-        rootPreviews.remove("debug")
+        rootPreview = null
         if (!debug) plugins.clearNetwork()
         if (!remote && !debug) syncTarget()
     }
@@ -488,18 +446,11 @@ class CapApp : Application() {
         workspace.saveDomain("display", json("pendingAlerts" to on))
     }
 
-    fun targetBackend(next: String): Backend =
-        when {
-            next == "guard" && (guarding || resumeGuard) -> Backend.from(guardBackend)
-            next == "debug" && debug -> captureSetup.capabilities
-            else -> setup.capabilities
-        }
-
-    fun config(next: String, capture: Setup = if (debug) captureSetup else setup): Json {
-        val backend = if (next == "debug") capture.capabilities else targetBackend(next)
-        val runtime = if (backend.controlsTraffic && next in listOf("guard", "debug")) {
-            Bridge.invoke("workspaceRuntime", "Action" to next, "Read" to json(
-                "Temporary" to JSONArray(if (next == "debug") sessionRules else emptyList())))
+    fun config(next: String, capture: Setup = methodSetup): Json {
+        require(next == "debug" || next == "off")
+        val backend = capture.capabilities
+        val runtime = if (backend.controlsTraffic && next == "debug") {
+            Bridge.invoke("workspaceRuntime", "Action" to next, "Read" to json("Temporary" to JSONArray(sessionRules)))
         } else json()
         val unpinMac = if (next == "debug" && backend.controlsTraffic && capture.https) {
             unpin.currentEngineMac()
@@ -510,7 +461,7 @@ class CapApp : Application() {
             "Backend" to backend.id,
             "ObserverPort" to capture.observerPort,
             "AutoObserver" to (next == "debug" && capture.managed),
-            "Target" to if (next == "guard") guardTarget else capture.target,
+            "Target" to capture.target,
             "Apps" to if (next == "debug") capture.apps.extra() else null,
             "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
             "UnpinMacKey" to unpinMac?.second,
@@ -559,11 +510,7 @@ class CapApp : Application() {
             index < 0 && (delete || rule.has("ID")) -> return false
             index < 0 -> list.add(rule.put("ID", UUID.randomUUID().toString()))
             delete -> list.removeAt(index)
-            else -> {
-                if (temporary && rule.optBoolean("Enabled") != list[index].optBoolean("Enabled"))
-                    rule.put("ChangedAt", System.currentTimeMillis())
-                list[index] = rule
-            }
+            else -> list[index] = rule
         }
         if (!temporary) return saveRules(list, expected)
         sessionRules = list
@@ -573,16 +520,12 @@ class CapApp : Application() {
     }
 
     fun applicability(r: Json): String {
-        val forCapture = r.isBreakpoint() || r.has("CaptureSession")
         val id = r.str("App")
         return when {
             !r.optBoolean("Enabled") -> "已停用"
-            !forCapture && r.deep() -> "防护不可见 HTTP 字段"
-            forCapture && !targetBackend("debug").controlsTraffic -> "旁路只读，断点不生效"
-            forCapture && !methodSetup.apps.appliesTo(id) -> "不在应用范围"
-            !forCapture && guardTarget.isNotEmpty() && id !in listOf("", guardTarget) -> "不在应用范围"
-            forCapture && !debug -> "等待抓包"
-            !forCapture && !guarding -> if (resumeGuard) "已暂停" else "等待开启防护"
+            !methodSetup.capabilities.controlsTraffic -> "旁路只读，断点不生效"
+            !methodSetup.apps.appliesTo(id) -> "不在应用范围"
+            !debug -> "等待抓包"
             r.deep() && rootCoverage?.tcp == false ->
                 if (captureSetup.https && !httpsPolicy.bypass) "仅可解析的 HTTP/3" else "TCP 直连，HTTPS 加密透传"
             r.deep() && (!captureSetup.https || httpsPolicy.bypass) -> "明文 HTTP/1.x 和 h2c"
@@ -646,41 +589,33 @@ class CapApp : Application() {
     }
 
     // Only a successfully established capture replaces the session under inspection.
-    fun activated(next: String, id: String, backend: String = setup.backend, applied: Setup = setup,
+    fun activated(id: String, backend: String = setup.backend, applied: Setup = setup,
         previous: String = "", remoteStart: Boolean = false) {
-        rootPreviews.remove("guard")
         rootCoverage = (rootSession as? RootProxy)?.coverage
-        if (next == "debug") {
-            resumeGuard = guarding
-            clearPacketOptions()
-            capturePaused = false
-            activeLimits = recordingOptions
-            captureSetup = applied.copy(backend = Backend.from(backend).id)
-            // The committed paths supersede any in-flight probe and remain useful after stop.
-            rootCoverage?.let { rootPreviews["debug"] = rootResult(captureSetup.apps, it) }
-            skippedEvents = 0
-            started = System.currentTimeMillis()
-            stopped = 0L
-            session = id
-            recordingStatus = Bridge.invoke("recordStatus").asRecordingStatus()?.takeIf { it.id == id }
-            book.started(id, previous, remoteStart)
-            dropped = 0
-            if (captureSetup.capabilities.controlsTraffic && unpin.config.enabled) {
-                work {
-                    unpin.syncCaptureState(
-                        ca = certificate?.ca,
-                        captureApps = captureSetup.apps,
-                        captureActive = true,
-                        sessionId = id,
-                    )
-                }
+        clearPacketOptions()
+        capturePaused = false
+        activeLimits = recordingOptions
+        captureSetup = applied.copy(backend = Backend.from(backend).id)
+        // The committed paths supersede any in-flight probe and remain useful after stop.
+        rootCoverage?.let { rootPreview = rootResult(captureSetup.apps, it) }
+        skippedEvents = 0
+        started = System.currentTimeMillis()
+        stopped = 0L
+        session = id
+        recordingStatus = Bridge.invoke("recordStatus").asRecordingStatus()?.takeIf { it.id == id }
+        book.started(id, previous, remoteStart)
+        dropped = 0
+        if (captureSetup.capabilities.controlsTraffic && unpin.config.enabled) {
+            work {
+                unpin.syncCaptureState(
+                    ca = certificate?.ca,
+                    captureApps = captureSetup.apps,
+                    captureActive = true,
+                    sessionId = id,
+                )
             }
-        } else {
-            if (debug) endSession()
-            guardBackend = Backend.from(backend).id
-            resumeGuard = false
         }
-        mode = next
+        mode = "debug"
         plugins.sessionChanged()
         work { refresh() }
     }
@@ -732,12 +667,10 @@ class CapApp : Application() {
     }
 
     internal fun deactivated() {
-        rootPreviews.remove("guard")
         rootCoverage = null
         activeBackend = "vpn"
         activeTarget = ""
         if (debug) endSession()
-        resumeGuard = false
         mode = "off"
         plugins.sessionChanged()
         work { refresh() }
@@ -753,14 +686,6 @@ class CapApp : Application() {
         if (history > historyRev) {
             historyRev = history
             reloadFiles()
-        }
-        if (tab == WorkspaceTab.RULES && ruleTab == RuleTab.GUARD) {
-            val log =
-                withContext(Dispatchers.Default) { Bridge.invoke("guardHits", "Rev" to guardRev) }
-            if (log.optLong("Rev") > guardRev) {
-                guardRev = log.getLong("Rev")
-                guardHits = log.getJSONArray("Hits").objects()
-            }
         }
     }
 

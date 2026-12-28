@@ -102,18 +102,6 @@ func (c Config) httpsSource() string {
 	return "VPN · HTTPS 抓包"
 }
 
-func (c Config) inspect() bool {
-	if c.Mode == "debug" {
-		return true
-	}
-	for _, r := range c.Rules {
-		if r.Enabled && r.Host != "" && (r.Action == "block" || r.Action == "allow") {
-			return true
-		}
-	}
-	return false
-}
-
 // A known server-first endpoint cannot send its greeting until we dial it.
 // Keep normal inspection whenever a control could need application metadata.
 // Re-evaluate at connection time because rules and plugins can change live.
@@ -214,14 +202,14 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 	}
 	f.Protocol, f.Transport = "TCP", "TCP"
 	reader := bufio.NewReader(conn)
-	if f.Port == 53 && c.inspect() {
+	if f.Port == 53 {
 		e.dnsTCP(ctx, f, conn, reader, session)
 		return
 	}
 	var data io.Reader = reader
 	var ch clientHello
 	serverFirst := c.serverFirst(f.Port)
-	if c.inspect() && !serverFirst {
+	if !serverFirst {
 		ch, data = inspectTCP(conn, reader, &f)
 	}
 	if ctx.Err() != nil {
@@ -246,13 +234,11 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 	}
 	r := c.match(f, nil, 0, "block", "allow")
 	x.hit(r)
-	if r != nil && (c.Mode != "debug" || r.Action == "block") {
+	if r != nil && r.Action == "block" {
 		if !c.capturePaused {
 			e.put(x)
 		}
-		if r.Action == "block" {
-			return
-		}
+		return
 	}
 	if f.Protocol == "TLS" {
 		x.TLSReason = c.tlsDecision(f, ca, ch.offers("h2") || ch.offers("http/1.1") || len(ch.protos) == 0 && inspectPort(f.Port) && f.Port != 853)
@@ -290,7 +276,7 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 	if c.capturePaused {
 		e.resumeContent(conn, f, session)
 	}
-	e.relayTCP(ctx, conn, data, f.addr(), x, c.Mode == "debug" && !c.capturePaused)
+	e.relayTCP(ctx, conn, data, f.addr(), x, !c.capturePaused)
 }
 
 func (e *Engine) relayTCP(ctx context.Context, conn net.Conn, data io.Reader, dest string, x Exchange, debug bool) {

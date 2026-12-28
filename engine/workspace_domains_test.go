@@ -15,7 +15,7 @@ func TestConfigDomainMigration(t *testing.T) {
 	legacy := map[string]string{
 		"backend":      "unrecognized",
 		"httpsPolicy":  `{"Bypass":false,"Only":["*.test"],"Exclude":null}`,
-		"rules":        `[null,{"Action":"block","ID":"a","Host":"A.Test.","Enabled":true},{"Action":"allow","ID":"b","CaptureSession":"tmp"}]`,
+		"rules":        `[null,{"Action":"request","ID":"a","Host":"A.Test.","Enabled":true},{"Action":"allow","ID":"b","Host":"b.test"},{"Action":"response","ID":"c","CaptureSession":"tmp"}]`,
 		"scope":        `[{"Address":"test","Children":true}]`,
 		"presets":      `[{},{"Name":"search","Minutes":15,"Order":"DURATION","Selected":"secret","Text":{"Term":"find","Field":"requestBody","IDs":["secret"]}}]`,
 		"scripts":      `[{"ID":"broken","Action":"request","Name":"broken","Source":"if(","Enabled":true},{"ID":"both","Action":"response","Name":"two","Enabled":true,"PacketPlugin":{"Request":{"Headers":[],"Body":"","Source":"hidden()"},"Response":{"Headers":[{"Kind":"headerLine","Key":"x-key","Index":2,"Value":"ok"}]}}}]`,
@@ -66,8 +66,8 @@ func saveDomain(t *testing.T, e *Engine, name, patch string, success bool) *work
 func TestConfigLiveProjections(t *testing.T) {
 	e := setupWorkspace(t).e
 	defer e.switchMode(Config{Mode: "off"})
-	e.switchMode(Config{Mode: "guard", Target: "guard.test", Backend: "vpn"})
-	const rules = `{"rules":[{"ID":"guard","Action":"block","Host":"a.test","Enabled":true},{"ID":"suspended","Action":"block","Path":"/deep","Enabled":true},{"ID":"break","Action":"request","Host":"a.test","Enabled":true}]}`
+	e.switchMode(Config{Mode: "debug", Target: "dev.original", Backend: "vpn"})
+	const rules = `{"rules":[{"ID":"break","Action":"request","Host":"a.test","Enabled":true}]}`
 	base := e.workspace.slot("rules").revision
 	saveDomain(t, e, "rules", rules, false)
 	if e.workspace.slot("rules").revision != base || len(e.cfg.Rules) != 0 {
@@ -76,7 +76,7 @@ func TestConfigLiveProjections(t *testing.T) {
 	plan := saveDomain(t, e, "rules", rules, true)
 	saveDomain(t, e, "backend", `{"backend":"tproxy"}`, true)
 	saveDomain(t, e, "https", `{"httpsPolicy":{"Bypass":true,"Only":[],"Exclude":[]}}`, true)
-	if len(e.cfg.Rules) != 1 || e.cfg.Rules[0].ID != "guard" || e.cfg.Target != "guard.test" || e.cfg.Backend != "vpn" || e.cfg.TLS.Bypass ||
+	if len(e.cfg.Rules) != 1 || e.cfg.Rules[0].ID != "break" || e.cfg.Target != "dev.original" || e.cfg.Backend != "vpn" || !e.cfg.TLS.Bypass ||
 		e.workspace.slot("rules").effective != plan.Revision || e.workspace.slot("backend").effective == e.workspace.slot("backend").revision {
 		t.Fatal(e.cfg)
 	}
@@ -138,7 +138,7 @@ func TestConfigRejectsMixedOrUnsafeEdits(t *testing.T) {
 	for domain, invalid := range map[string][]string{
 		"backend":    {`{"backend":"tproxy","rules":[]}`, `{"backend":"vpn","observerPort":12}`, `{"backend":"bad"}`},
 		"https":      {`{"httpsPolicy":{"Only":[],"Exclude":[]}}`, `{"httpsPolicy":{"Only":["https://bad"],"Exclude":[],"Bypass":true}}`},
-		"rules":      {`{"rules":[{"ID":"x","Action":"allow","CaptureSession":"x"}]}`, `{"rules":[{"ID":"x","Action":"block"}]}`, `{"rules":[{"ID":"x","Action":"response","Code":605}]}`},
+		"rules":      {`{"rules":[{"ID":"x","Action":"allow","CaptureSession":"x"}]}`, `{"rules":[{"ID":"x","Action":"block","Host":"a.test"}]}`, `{"rules":[{"ID":"x","Action":"response","Code":605}]}`},
 		"extensions": {`{"scripts":[{"ID":"a","Name":"code","Enabled":true,"Source":"return","Action":"response"}]}`, `{"scripts":[{"ID":"a","Name":"code","Source":"if(","Action":"response"}]}`, `{"scripts":[{"ID":"a","Name":"code","Action":"request","Changes":[{"Kind":"header","Key":"Cookie"}]}]}`},
 		"analysis":   {`{"presets":[{"Name":"test","IDs":["x"]}]}`, `{"scope":[{"Address":"a.test"},{"Address":"A.test."}]}`, `{"presets":[{"Name":"a","Text":{"Term":"[","Field":"all","Regex":true}}]}`},
 		"sources":    {`{"sources":[{"url":"file:///dir","key":"a"}]}`, `{"sources":[{"url":"https://a.test/list","key":"x","catalog":{}}]}`},

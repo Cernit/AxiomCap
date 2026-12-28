@@ -119,7 +119,7 @@ class SessionRowsTest {
                     app.selected = ""
                     app.book.followCapture()
                     app.configure(Setup(backend = "ecapture", observerPort = server.localPort, autoObserver = false))
-                    app.capture.start("debug")
+                    app.capture.start()
                 }
                 ui.waitUntil(15000) { app.debug && app.viewedRows.size == 499 && app.storedStatus(app.session) != null }
                 session = app.session
@@ -130,7 +130,12 @@ class SessionRowsTest {
                 ui.runOnIdle {
                     if (session.isEmpty() && app.debug) session = app.session
                     app.stop()
+                }
+                // The control operation owns the workspace until stop completes.
+                ui.waitUntil(8000) { !app.busy && !app.running }
+                ui.runOnIdle {
                     app.configure(original)
+                    assertEquals(original.backend, app.setup.backend)
                     app.selected = ""
                     app.session = ""
                 }

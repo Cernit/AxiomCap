@@ -102,8 +102,7 @@ def verify(data):
     require(
         all(r["ip"] == data["host"] and r["app"] == LAB for r in disk if not r["parent"]), "unexpected origin"
     )
-    require(result["guard"] == (mode == "guard"), "wrong protection state")
-    if mode in ("live", "history", "slow", "guard"):
+    if mode in ("live", "history", "slow"):
         readers = data["clients"][:2]
         require(len(readers) == 2 and all(r["queries"] > 0 for r in readers), "missing concurrent queries")
         require(not any(r.get("interruptions") for r in readers), "interrupted client reads")

@@ -24,7 +24,7 @@
 
 **阶段 4A**　[下次抓包设置复验](CORE-CONFIG.md)验证旧目标导入、常用分组顺序、配额、手机确认、版本冲突、写盘失败和进程重启。
 
-**阶段 4B**　[分域配置复验](CORE-CONFIG.md)覆盖损坏偏好、插件未加载时的顺序、当前防护与临时拦截、网页保存后真机应用冷启动、模拟器整机重启及 MCP 重新配对、调序和旧版本冲突。
+**阶段 4B**　[分域配置复验](CORE-CONFIG.md)覆盖损坏偏好、插件未加载时的顺序、断点与临时拦截、网页保存后真机应用冷启动、模拟器整机重启及 MCP 重新配对、调序和旧版本冲突。
 
 **阶段 5**　[变更接口](CORE-MUTATIONS.md)列出本机 JNI、网页及 MCP 的输入、输出与授权。[收尾复验](CORE-MUTATIONS.md#阶段-5-收尾复验)覆盖文件和目标替换、选区顺序、满载工作集、编辑限制、重复回调、授权隔离以及断线查询。并发断点使用 Go 测试中的模拟等待项，重放只使用本机回环服务。
 
@@ -73,7 +73,7 @@
 | 对比商城第 3、4 条的上游响应 | 910 ms 降至 254 ms，减少 656 ms。JSON 有 5 项变化，按原始字节比较有 55 个位置不同 | 按[同一份期望](../../tools/fixtures/core/read-baseline.json)核对方向、字段路径、缺失值与字节数。仅允许匹配时不得返回报文或其内容差异 |
 | 本地阻断交付 403、上游 503 改为 200、HTTP 200 且 gRPC 状态 7 | 手机异常依次为否、是、是，客户端状态依次为 403、200、200。旧存档快速筛选依次为是、否、否 | 三种语义分别测试，未知字段不能当成正常。详见[主方案](CORE-REFACTOR.md) |
 | 500 条实时记录，另有 6 条已关闭存档记录 | 先用 `recordPage` 查询，实时数和版本均不变。再用 `recordOpen`，实时记录剩 494 条，实时淘汰数和版本各增加 6 | 只读查询不改变实时记录、手机当前选择或存档。区分内存淘汰与磁盘漏记 |
-| 规则与样本的主机名仅大小写不同 | 简化字段比较可返回不匹配，Go 匹配器在其他条件满足时可匹配 | 对照[预览逻辑](../../app/src/main/java/dev/axiomcap/Rules.kt#L677)和[实际匹配器](../../engine/model.go#L319)。原实验直接比较条件，未运行整套预览界面 |
+| 规则与样本的主机名仅大小写不同 | 简化字段比较可返回不匹配，Go 匹配器在其他条件满足时可匹配 | 对照[预览逻辑](../../app/src/main/java/dev/axiomcap/Rules.kt#L427)和[实际匹配器](../../engine/model.go#L323)。原实验直接比较条件，未运行整套预览界面 |
 
 ## 3. 后续验收矩阵
 
@@ -87,9 +87,9 @@
 | 1 | 手机已采集，Web 与 AI 查看同一会话。撤销 AI 后继续用网页 | 同权限时引用一致，独立撤销互不影响。切换会话和分页不改变手机工作区，关闭远程不停止手机采集 |
 | 1–2 | 超过 500 条记录、大正文、两个或三个筛选条件交替翻页，存档正在收尾或损坏 | 返回真实覆盖范围、截断与失效原因。缓存和并发受限，无跨授权复用，取消后释放资源 |
 | 2 | 三端按同一条件筛选、排序、对比、统计，包含等待、模拟、重放、重复键和插件失败 | 结果及顺序一致，样例符合上表，部分扫描明确标记。无界面时也能完成分析 |
-| 3 | 手机、通知、网页和 AI 并发启停，拒绝或撤回权限，断连、进程回收、防护恢复 | 操作有唯一结果与实际生效状态。具备待命能力时能二次启动，否则报告需手机操作 |
+| 3 | 手机、通知、网页和 AI 并发启停，拒绝或撤回权限，断连、进程回收 | 操作有唯一结果与实际生效状态。具备待命能力时能二次启动，否则报告需手机操作 |
 | 3.1 | 分别切换两种保活、待命中首次和再次启动、通知关闭、连接到期、系统回收、Root 拒绝与已有豁免 | 能力与实际服务一致，关远程保留采集，原有电池设置不被撤销，进程重启不恢复授权 |
-| 4 | 旧设置升级、两端同时修改、写入失败、重启、插件目录尚未加载完成 | 已保存与生效版本可核对，冲突不静默覆盖。防护、当前会话和下次配置隔离，表单与顺序能还原 |
+| 4 | 旧设置升级、两端同时修改、写入失败、重启、插件目录尚未加载完成 | 已保存与生效版本可核对，冲突不静默覆盖。当前会话和下次配置隔离，表单与顺序能还原 |
 | 5 | 预览后替换文件、更改目标或权限、调整工作集、重复文件回调、同时处置及断线查询 | 旧确认失效时保留原目标。重复操作不再写入或发送。相同等待项只有一次处置。无法确认的结果可查询且不自动重试，草稿按来源隔离 |
 | 6 | 可信子网内核对手机指纹，分别批准、拒绝、撤销 Web 与 MCP。关闭和重开配对，切网、撤回权限、到期后重新开启远程 | 指纹不符时不发业务请求。两端可核对同一条 503，撤销只影响指定端。重开配对不延长远程期限，新窗口更换身份，旧授权失效 |
 | 7 | 真机受控采集、锁屏待命、同负载对照和断线恢复 | 业务记录与回显日志可核对，远程通信未被录入。提供后台能力边界、性能数据和并发操作的唯一结果 |
@@ -105,7 +105,7 @@
 按[设备记录](CORE-DEVICE.md)和[复验命令](../../tools/phase7/README.md)逐项补测。模拟器的网络、休眠和电量条件不能代替真机。
 
 - [x] **P0　采集隔离**　[PME110 本地 VPN 与双端对照](CORE-DEVICE.md#真机同负载对照)通过。只采集隔离 NetLab，按路径和 ID 核对服务端、存档与工作集。Web、MCP 配对和查询未混入业务记录。该设备不具备可用的 Root 授权，透明代理和旁路仍需在有条件的设备上单独验证。
-- [ ] **P0　后台生存与恢复**　[PME110、API 31 和 37 模拟器](CORE-DEVICE.md#完整期限复验)均通过未采集、停采后、采集中各 10 分钟的后台检查。PME110 在无豁免和已有系统电池豁免两种状态下均通过连续锁屏、强制 Doze 和后台两次启动 VPN，另验证调试后恢复防护、[进程重启及已有豁免保护](CORE-DEVICE.md#真机断线与恢复)。仍缺较旧版和目标版真机、低内存回收及真实 Root 增强对照。主动终止进程和测试 shell 不能替代后两项。
+- [ ] **P0　后台生存与恢复**　[PME110、API 31 和 37 模拟器](CORE-DEVICE.md#完整期限复验)均通过未采集、停采后、采集中各 10 分钟的后台检查。PME110 在无豁免和已有系统电池豁免两种状态下均通过连续锁屏、强制 Doze 和后台两次启动 VPN，另验证[进程重启及已有豁免保护](CORE-DEVICE.md#真机断线与恢复)。仍缺较旧版和目标版真机、低内存回收及真实 Root 增强对照。主动终止进程和测试 shell 不能替代后两项。
 - [x] **P0　完整到期**　[计时器修复后的 30 分钟复验](CORE-DEVICE.md#完整期限复验)通过。真机和两台模拟器重开配对均不延期，到期关闭监听与待命、保留健康采集。新窗口拒绝旧授权、待确认申请及旧游标。真机使用 USB 供电并强制进入 Doze，不能推断自然深睡期间通知按秒消失。
 - [ ] **P0　性能基线**　[PME110 真实 Wi-Fi、USB 供电下的熄屏对照](CORE-DEVICE.md#真机熄屏同负载复验)通过。含五组 10 分钟、5,000 条存档及两组 20 分钟，均未出现此前的查询中断。已核对转发、录制、队列、CPU、PSS、GC 和停采时长。还需断电时控制相同条件测熄屏耗电，充电中的电量变化不作功耗结论。
 - [ ] **P1　局域网异常路径**　[真机界面拒绝、断网与重启](CORE-DEVICE.md#真机断线与恢复)通过。真实 Wi-Fi 上三轮拒绝后首次查询即为 401。同一网络断开再连接后 IP 未变，监听未自行恢复，新窗口拒绝旧令牌。[API 37 模拟器](CORE-DEVICE.md#进程权限和链路)已测权限撤回。仍需两个可信 Wi-Fi 间切换和同一网络 DHCP 换址。
@@ -129,7 +129,7 @@
 这些链接指向基线已有测试。重新执行时可按名称选择，记录实际通过项。它们无法重建已移除的原型或临时性能实验。
 
 <details>
-<summary>Go 现有测试，共 27 项</summary>
+<summary>Go 现有测试，共 26 项</summary>
 
 在 [engine 模块](../../engine/go.mod) 中使用支持 CGO 与竞态检测的 Go 工具链，按表中函数名选择用例。例如 `go test -race -count=1 -run '^TestLocalBlockedDeliveredStatus$' .` 只复验本地阻断状态。测试使用仓库相对路径，需保留样例和插件目录。
 
@@ -137,13 +137,13 @@
 | --- | ---: | --- |
 | [capture_apps_test.go](../../engine/capture_apps_test.go) | 1 | [TestCaptureAppsValidation](../../engine/capture_apps_test.go#L15) |
 | [capture_pause_test.go](../../engine/capture_pause_test.go) | 1 | [TestCapturePausePreservesPendingAndSkipsNewRequests](../../engine/capture_pause_test.go#L30) |
-| [engine_test.go](../../engine/engine_test.go) | 3 | [TestGuardDebugGuardAndRestore](../../engine/engine_test.go#L290)<br>[TestLocalBlockedDeliveredStatus](../../engine/engine_test.go#L440)<br>[TestSnapshotChangesAndCurrentOrder](../../engine/engine_test.go#L525) |
-| [har_test.go](../../engine/har_test.go) | 2 | [TestHAROfflineImportAndRoundTrip](../../engine/har_test.go#L26)<br>[TestHARPreviewNeverWidensOrMutates](../../engine/har_test.go#L259) |
+| [engine_test.go](../../engine/engine_test.go) | 2 | [TestLocalBlockedDeliveredStatus](../../engine/engine_test.go#L390)<br>[TestSnapshotChangesAndCurrentOrder](../../engine/engine_test.go#L431) |
+| [har_test.go](../../engine/har_test.go) | 2 | [TestHAROfflineImportAndRoundTrip](../../engine/har_test.go#L26)<br>[TestHARPreviewNeverWidensOrMutates](../../engine/har_test.go#L257) |
 | [history_test.go](../../engine/history_test.go) | 7 | [TestMarkSelectionIsAtomicAndKeepsNotes](../../engine/history_test.go#L52)<br>[TestHistoryAnnotations](../../engine/history_test.go#L91)<br>[TestHistoryOrigin](../../engine/history_test.go#L135)<br>[TestSessionTextSearch](../../engine/history_test.go#L153)<br>[TestHistorySearchAtCapacity](../../engine/history_test.go#L241)<br>[TestHistorySearchConcurrentUpdates](../../engine/history_test.go#L285)<br>[TestPluginTagSearchSnapshot](../../engine/history_test.go#L315) |
 | [https_policy_test.go](../../engine/https_policy_test.go) | 2 | [TestHTTPSPolicyNamesAndOrder](../../engine/https_policy_test.go#L15)<br>[TestCaptureEvictionsAreSessionSpecific](../../engine/https_policy_test.go#L67) |
 | [json_import_test.go](../../engine/json_import_test.go) | 3 | [TestJSONSampleRoundTripAndLocalArchive](../../engine/json_import_test.go#L36)<br>[TestJSONUntrustedIDsTicketsAndReplays](../../engine/json_import_test.go#L100)<br>[TestJSONConfirmationBindsFileAndEvictions](../../engine/json_import_test.go#L150) |
 | [message_history_test.go](../../engine/message_history_test.go) | 2 | [TestMessageHistoryPageAndSnapshot](../../engine/message_history_test.go#L12)<br>[TestTextSearchComplementAndParameterFlag](../../engine/message_history_test.go#L156) |
-| [plugin_test.go](../../engine/plugin_test.go) | 1 | [TestMixedRewriteOrder](../../engine/plugin_test.go#L459) |
+| [plugin_test.go](../../engine/plugin_test.go) | 1 | [TestMixedRewriteOrder](../../engine/plugin_test.go#L487) |
 | [proto_decode_test.go](../../engine/proto_decode_test.go) | 2 | [TestProtoTreeLimits](../../engine/proto_decode_test.go#L188)<br>[TestNetLabGRPCWebSample](../../engine/proto_decode_test.go#L279) |
 | [recording_history_test.go](../../engine/recording_history_test.go) | 2 | [TestHistoryReopenAnnotateAndExportBeyondMemory](../../engine/recording_history_test.go#L117)<br>[TestHistoryImportFailureDoesNotEvictOrPublish](../../engine/recording_history_test.go#L323) |
 | [recording_test.go](../../engine/recording_test.go) | 1 | [TestRecordingSurvivesEvictionAndRestart](../../engine/recording_test.go#L64) |
@@ -151,19 +151,19 @@
 </details>
 
 <details>
-<summary>Android 现有测试，每台模拟器 24 项</summary>
+<summary>Android 现有测试，每台模拟器 23 项</summary>
 
 使用 [AndroidJUnitRunner](../../app/build.gradle.kts#L54) 选择表中测试类及方法，运行于独立测试设备。此前使用 arm64 Debug APK 和测试 APK。跳过的系统模块不属于本表验收范围。
 
 | 测试类 | 数量 | 测试方法 |
 | --- | ---: | --- |
 | [AnalysisTest](../../app/src/androidTest/java/dev/axiomcap/AnalysisTest.kt) | 3 | [siteMapKeepsPortsAndGroupsOnlyQueryVariants](../../app/src/androidTest/java/dev/axiomcap/AnalysisTest.kt#L517)<br>[diffPreservesNonUniqueKeysNumbersLongTextAndRawBytes](../../app/src/androidTest/java/dev/axiomcap/AnalysisTest.kt#L630)<br>[compareStillFindsChangesBeyondStructuredDisplayLimits](../../app/src/androidTest/java/dev/axiomcap/AnalysisTest.kt#L662) |
-| [CaptureAppsTest](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt) | 2 | [legacySettingsAndInvalidScopes](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt#L162)<br>[rulesAndSessionScopeStayIndependentFromGuardAndGroupEdits](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt#L184) |
-| [CaptureControlsTest](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt) | 3 | [simulatedExchangesKeepLabelsAndStayOutOfLatencyStatsWithoutThePlugin](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L14)<br>[marksUseStartInclusiveEndExclusiveAndExportWithComments](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L27)<br>[damagedHttpsSettingsKeepTrafficEncrypted](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L48) |
-| [PluginTest](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt) | 2 | [failedTagsAreNotCountedAsUntaggedOrNegativeMatches](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L434)<br>[mixedRewriteOrderAndCoverage](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L668) |
+| [CaptureAppsTest](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt) | 2 | [legacySettingsAndInvalidScopes](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt#L159)<br>[rulesAndSessionScopeStayIndependentFromGroupEdits](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt#L181) |
+| [CaptureControlsTest](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt) | 3 | [simulatedExchangesKeepLabelsAndStayOutOfLatencyStatsWithoutThePlugin](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L56)<br>[marksUseStartInclusiveEndExclusiveAndExportWithComments](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L69)<br>[damagedHttpsSettingsKeepTrafficEncrypted](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L90) |
+| [PluginTest](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt) | 2 | [failedTagsAreNotCountedAsUntaggedOrNegativeMatches](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L541)<br>[mixedRewriteOrderAndCoverage](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L807) |
 | [ReviewTest](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt) | 6 | [scopeMatchesAuthorityAndEscapedSegmentsOnly](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L107)<br>[negativeSearchAndFilterPresetsRetainOnlyCriteria](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L200)<br>[timelinePercentilesExcludeWaitAndMissingMeasurements](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L318)<br>[inspectNestedJsonKeepsDuplicateKeysAndExactNumbers](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L350)<br>[replayHistoryFollowsAncestryAcrossEvictionsWithoutMixingSessions](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L401)<br>[namedDraftLimitsKeepPreviousContentAndProtectOtherSources](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L421) |
 | [SessionFileTest](../../app/src/androidTest/java/dev/axiomcap/SessionFileTest.kt) | 1 | [replacingPreviewedFileRequiresNewConfirmation](../../app/src/androidTest/java/dev/axiomcap/SessionFileTest.kt#L223) |
 | [WorkspaceRedesignTest](../../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt) | 3 | [historyOfTheCurrentCaptureHasItsOwnFilterAndCategory](../../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt#L427)<br>[comparisonMatchesAnExactRouteAndExcludesPendingOrUnrelatedRecords](../../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt#L518)<br>[inlineBodySearchAndExportShareTheFilteredSelection](../../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt#L588) |
-| [WorkspaceTest](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt) | 4 | [combinedFilterMatchesAcrossDimensions](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L248)<br>[protocolFiltersPreserveApplicationAndTransport](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L278)<br>[blockedRecordMatches4xxAndDistinguishesLocalDelivery](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L701)<br>[captureAndGuardHaveIndependentScopesAndRules](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L1016) |
+| [WorkspaceTest](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt) | 3 | [combinedFilterMatchesAcrossDimensions](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L217)<br>[protocolFiltersPreserveApplicationAndTransport](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L247)<br>[blockedRecordMatches4xxAndDistinguishesLocalDelivery](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L712) |
 
 </details>

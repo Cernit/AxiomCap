@@ -140,10 +140,10 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
                 Section("本次转发范围")
                 app.rootCoverage?.let { RootPaths(app, it) }
             } else {
-                val check = app.rootCheckFor("debug")
+                val check = app.rootCheck
                 Section("Root 转发检测") {
-                    if (editable && setup.apps.ready && check != null && !check.checking && !check.fromGuard)
-                        Link("重新检测", Active) { app.checkRoot("debug") }
+                    if (editable && setup.apps.ready && check != null && !check.checking)
+                        Link("重新检测", Active) { app.checkRoot() }
                 }
                 if (setup.apps.ready) RootCheckDetails(app, check)
                 else Note("选择有效的应用范围后会自动检测。")

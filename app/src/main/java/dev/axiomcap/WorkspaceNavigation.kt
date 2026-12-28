@@ -102,7 +102,6 @@ internal class WorkspaceNavigator(
     fun rules(tab: RuleTab) {
         navigate(WorkspaceTab.RULES)
         app.ruleTab = tab
-        if (tab == RuleTab.GUARD) app.guardTab = 0
     }
 
     fun tools(tab: ToolsTab) {
@@ -177,7 +176,6 @@ internal class WorkspaceNavigator(
             Feature.BREAKPOINTS -> rules(RuleTab.BREAKPOINTS)
             Feature.REWRITES -> rules(RuleTab.REWRITES)
             Feature.INTERCEPT -> rules(RuleTab.INTERCEPT)
-            Feature.GUARD -> rules(RuleTab.GUARD)
             Feature.QUICK -> extensions.quickRewrite()
             Feature.SCRIPT -> extensions.create("js")
             Feature.ORDER -> extensions.order()

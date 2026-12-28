@@ -30,7 +30,7 @@ internal fun SharedPreferences.readWorkspace(load: Boolean = false, extra: Json 
     return Bridge.invoke(if (load) "workspaceLoad" else "workspaceDecode", "Read" to json(
         "Values" to extra, "Revisions" to revisions,
         "Target" to string("target"), "CaptureApps" to string("captureApps"), "AppGroups" to string("appGroups"),
-        "GuardTarget" to string("guardTarget"), "Revision" to string("workspaceRevision"),
+        "Revision" to string("workspaceRevision"),
         "BudgetMiB" to (values["captureBudgetMiB"] as? Int), "BodyKiB" to (values["captureBodyKiB"] as? Int)))
 }
 
@@ -56,7 +56,7 @@ internal class WorkspaceSettings(private val app: CapApp) {
         "analysis" to listOf("scope", "presets"), "extensions" to listOf("scripts", "rewriteOrder"),
         "sources" to listOf("sources"),
         "display" to listOf("appearance", "compactRows", "showRate", "floatingControls", "pendingAlerts"),
-        "observer" to listOf("autoObserver", "observerPort"), "guard" to listOf("guardTarget"),
+        "observer" to listOf("autoObserver", "observerPort"),
         "standby" to listOf("standby"),
     )
 
@@ -92,16 +92,8 @@ internal class WorkspaceSettings(private val app: CapApp) {
         }
         catalogs = data.getJSONArray("Catalogs").objects()
         saved = SavedWorkspace(data.getJSONObject("Config"), data.getString("Revision"))
-        val guard = data.getString("GuardTarget")
-        // Freeze the legacy shared target before any capture-only change.
-        if (!prefs.contains("guardTarget") || prefs.all["workspaceRevision"] != saved.revision) {
-            prefs.edit {
-                if (!prefs.contains("guardTarget")) {
-                    putString("guardTarget", guard)
-                    remove("protect")
-                }
-                putString("workspaceRevision", saved.revision)
-            }
+        if (prefs.all["workspaceRevision"] != saved.revision) {
+            prefs.edit { putString("workspaceRevision", saved.revision) }
         }
     }
 
@@ -141,7 +133,6 @@ internal class WorkspaceSettings(private val app: CapApp) {
                 throw PermissionRequired("请先在手机允许断点通知。")
             if (patch.optBoolean("standby") && !app.remote.standby.enabled && !app.remote.standby.notificationsAllowed())
                 throw PermissionRequired("请先在手机允许远程待命通知。")
-            if (domain == "guard") app.targetUids(CaptureApps.forTarget(config.getString("guardTarget")))
         }
         when (domain) {
             "analysis" -> {
@@ -167,7 +158,6 @@ internal class WorkspaceSettings(private val app: CapApp) {
             when (domain) {
                 "backend" -> app.backendChanged()
                 "display" -> if (patch.has("floatingControls")) app.floatingControlsUnavailable = false
-                "guard" -> app.guardTargetChanged()
                 "standby" -> app.remote.standby.preferenceChanged()
                 "sources" -> catalogs = nextCatalogs
             }

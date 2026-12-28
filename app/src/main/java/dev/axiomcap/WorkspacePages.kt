@@ -35,7 +35,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
                         else Traffic(nav, change)
                     WorkspaceTab.ANALYSIS -> SessionAnalysis(nav)
                     WorkspaceTab.REPEATER -> RepeaterPage(nav)
-                    WorkspaceTab.RULES -> Rules(nav, change, edit)
+                    WorkspaceTab.RULES -> Rules(nav, edit)
                     WorkspaceTab.TOOLS -> Tools(nav)
                     WorkspaceTab.HISTORY -> Sessions(nav)
                 }
@@ -57,7 +57,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.GUIDE ->
                 CaptureMethodGuide(
                     app.methodSetup.capabilities, app.debug, app.rootCoverage,
-                    app.rootCheckFor("debug")?.coverage, nav::back,
+                    app.rootCheck?.coverage, nav::back,
                 )
             WorkspacePage.FILTER -> FilterPage(app, nav::back)
             WorkspacePage.TAGS -> TagPage(app, app.viewedRows, null, nav::back, statistics = true) {

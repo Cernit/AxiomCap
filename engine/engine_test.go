@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -178,7 +177,7 @@ func TestCancelTimeoutSwitch(t *testing.T) {
 			case "cancel":
 				cancel()
 			case "switch":
-				r.switchMode(Config{Mode: "guard"})
+				r.switchMode(Config{Mode: "off"})
 			}
 			<-res
 			x := waitFor(t, r.Engine, func(x Exchange) bool { return x.ID == p.ID && x.RequestAction != "" })
@@ -189,7 +188,7 @@ func TestCancelTimeoutSwitch(t *testing.T) {
 	}
 }
 
-func TestGuardScope(t *testing.T) {
+func TestSessionRuleScopeAndPriority(t *testing.T) {
 	path := rule("block", "/ads")
 	r := setup(t, path)
 	if (<-r.fetch(t.Context(), "/ads?x=1")).code != 403 {
@@ -198,28 +197,15 @@ func TestGuardScope(t *testing.T) {
 	if (<-r.fetch(t.Context(), "/feed")).code != 200 {
 		t.Fatal("broadened rule")
 	}
-	r.switchMode(Config{Mode: "guard", Rules: []Rule{path}})
-
 	f := flow{Host: "api.test", IP: "127.0.0.1", App: "probe"}
-	in, _ := http.NewRequest("GET", "http://api.test/ads", nil)
-	if r.cfg.match(f, in, 0, "block") != nil {
-		t.Fatal("path matched in guard")
+	if r.cfg.match(f, nil, 0, "block") != nil {
+		t.Fatal("path matched without an HTTP request")
 	}
 	full := rule("block", "")
 	allow := rule("allow", "")
 	r.rules([]Rule{allow, full})
 	if r.cfg.match(f, nil, 0, "block", "allow").ID != full.ID {
 		t.Fatal("wrong priority")
-	}
-	handler := r.handler(f, "", false, r.session)
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, in)
-	if w.Code != 403 {
-		t.Fatal(w.Code)
-	}
-	x := r.guardSnapshot(0).(map[string]any)["Hits"].([]guardEvent)[0]
-	if x.RuleName == "" || x.Host != "api.test" || x.State != "已阻断" {
-		t.Fatal("protection persisted HTTP content or lost reason")
 	}
 	f.Host = ""
 	if r.cfg.match(f, nil, 0, "block") != nil {
@@ -287,129 +273,93 @@ func TestOfflineObservation(t *testing.T) {
 	}
 }
 
-func TestGuardDebugGuardAndRestore(t *testing.T) {
+func TestStreamingSSEOrderAndCancel(t *testing.T) {
+	sentFirst := make(chan struct{})
+	sendSecond := make(chan struct{})
+	originDone := make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		defer close(originDone)
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		fmt.Fprint(w, "data: 1\n\n")
+		w.(http.Flusher).Flush()
+		close(sentFirst)
+		select {
+		case <-sendSecond:
+			fmt.Fprint(w, "data: 2\n\n")
+			w.(http.Flusher).Flush()
+			fmt.Fprint(w, "data: 3\n\n")
+			w.(http.Flusher).Flush()
+		case <-req.Context().Done():
+			return
+		}
+		<-req.Context().Done()
+	}))
+	defer origin.Close()
+
 	e := newEngine()
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.Write([]byte("ok")) }))
-	defer upstream.Close()
-	guard := rule("block", "")
-	path := rule("block", "/ads")
-	run := func(mode string, rules []Rule, path string) int {
-		e.switchMode(Config{Mode: mode, Rules: rules})
-		h := e.handler(flow{App: "probe"}, upstream.Listener.Addr().String(), false, e.session)
-		in := httptest.NewRequest("GET", "http://api.test"+path, nil)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, in)
-		return w.Code
+	e.switchMode(Config{Mode: "debug", Backend: "vpn", Rules: []Rule{{Action: "block", Enabled: true, Host: "other.test"}}})
+	defer e.switchMode(Config{Mode: "off"})
+
+	handlerDone := make(chan struct{})
+	h := e.handler(flow{App: "probe", IP: "127.0.0.1", Source: "test"}, origin.Listener.Addr().String(), false, e.session)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		h(w, r)
+	}))
+	defer front.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", front.URL+"/events", nil)
+	resp, err := front.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, mode := range []string{"guard", "debug", "guard"} {
-		if run(mode, []Rule{guard, path}, "/feed") != 403 {
-			t.Fatalf("rule lost in %s", mode)
+	defer resp.Body.Close()
+
+	<-sentFirst
+	reader := bufio.NewReader(resp.Body)
+	readLine := func() string {
+		t.Helper()
+		ch := make(chan string, 1)
+		go func() {
+			line, _ := reader.ReadString('\n')
+			ch <- line
+		}()
+		select {
+		case line := <-ch:
+			return line
+		case <-time.After(1 * time.Second):
+			t.Fatal("timed out waiting for streamed SSE line")
+			return ""
 		}
 	}
-	guard.Enabled = false
-	if run("guard", []Rule{guard, path}, "/ads") != 200 || run("guard", []Rule{guard, path}, "/feed") != 200 {
-		t.Fatal("blocked in guard mode")
+
+	if got := readLine(); got != "data: 1\n" {
+		t.Fatalf("first event = %q", got)
 	}
-	if run("debug", []Rule{guard, path}, "/ads") != 403 {
-		t.Fatal("path missed")
+	_ = readLine() // blank separator line
+	close(sendSecond)
+	if got := readLine(); got != "data: 2\n" {
+		t.Fatalf("second event = %q", got)
 	}
-	e.switchMode(Config{Mode: "off"})
-	if e.cfg.match(flow{Host: "api.test", App: "probe"}, nil, 0, "block") != nil {
-		t.Fatal("still blocking")
+	_ = readLine()
+	if got := readLine(); got != "data: 3\n" {
+		t.Fatalf("third event = %q", got)
 	}
-}
 
-func TestStreamingSSEOrderAndCancel(t *testing.T) {
-	for _, mode := range []string{"debug", "guard"} {
-		t.Run(mode, func(t *testing.T) {
-			sentFirst := make(chan struct{})
-			sendSecond := make(chan struct{})
-			originDone := make(chan struct{})
-			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				defer close(originDone)
-				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-				fmt.Fprint(w, "data: 1\n\n")
-				w.(http.Flusher).Flush()
-				close(sentFirst)
-				select {
-				case <-sendSecond:
-					fmt.Fprint(w, "data: 2\n\n")
-					w.(http.Flusher).Flush()
-					fmt.Fprint(w, "data: 3\n\n")
-					w.(http.Flusher).Flush()
-				case <-req.Context().Done():
-					return
-				}
-				<-req.Context().Done()
-			}))
-			defer origin.Close()
-
-			e := newEngine()
-			e.switchMode(Config{Mode: mode, Backend: "vpn", Rules: []Rule{{Action: "block", Enabled: true, Host: "other.test"}}})
-			defer e.switchMode(Config{Mode: "off"})
-
-			handlerDone := make(chan struct{})
-			h := e.handler(flow{App: "probe", IP: "127.0.0.1", Source: "test"}, origin.Listener.Addr().String(), false, e.session)
-			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				defer close(handlerDone)
-				h(w, r)
-			}))
-			defer front.Close()
-
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			req, _ := http.NewRequestWithContext(ctx, "GET", front.URL+"/events", nil)
-			resp, err := front.Client().Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-
-			<-sentFirst
-			reader := bufio.NewReader(resp.Body)
-			readLine := func() string {
-				t.Helper()
-				ch := make(chan string, 1)
-				go func() {
-					line, _ := reader.ReadString('\n')
-					ch <- line
-				}()
-				select {
-				case line := <-ch:
-					return line
-				case <-time.After(1 * time.Second):
-					t.Fatal("timed out waiting for streamed SSE line")
-					return ""
-				}
-			}
-
-			if got := readLine(); got != "data: 1\n" {
-				t.Fatalf("first event = %q", got)
-			}
-			_ = readLine() // blank separator line
-			close(sendSecond)
-			if got := readLine(); got != "data: 2\n" {
-				t.Fatalf("second event = %q", got)
-			}
-			_ = readLine()
-			if got := readLine(); got != "data: 3\n" {
-				t.Fatalf("third event = %q", got)
-			}
-
-			// Cancel client and ensure proxy forwarding and upstream finish promptly.
-			cancel()
-			resp.Body.Close()
-			select {
-			case <-handlerDone:
-			case <-time.After(2 * time.Second):
-				t.Fatal("proxy handler did not finish after client cancel")
-			}
-			select {
-			case <-originDone:
-			case <-time.After(2 * time.Second):
-				t.Fatal("origin request was not cancelled after client disconnect")
-			}
-		})
+	// Cancel client and ensure proxy forwarding and upstream finish promptly.
+	cancel()
+	resp.Body.Close()
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy handler did not finish after client cancel")
+	}
+	select {
+	case <-originDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("origin request was not cancelled after client disconnect")
 	}
 }
 
@@ -458,50 +408,6 @@ func TestLocalBlockedDeliveredStatus(t *testing.T) {
 	fx := waitFor(t, r.Engine, func(x Exchange) bool { return x.State == "已完成" && x.Path == "/feed" })
 	if fx.Code != 200 || fx.DeliveredCode != 0 || fx.Delivered != nil || fx.Response == nil {
 		t.Fatalf("normal response mismatch: %+v", fx)
-	}
-
-	// Guard mode block records metadata DeliveredCode=403 without persisting bodies.
-	r.switchMode(Config{Mode: "guard", Rules: []Rule{rule("block", "")}})
-	in := httptest.NewRequest("GET", "http://api.test/ads", nil)
-	w := httptest.NewRecorder()
-	r.handler(flow{App: "probe", Host: "api.test", IP: "127.0.0.1"}, "", false, r.session).ServeHTTP(w, in)
-	if w.Code != 403 {
-		t.Fatalf("guard block code=%d", w.Code)
-	}
-	gx := r.guardSnapshot(0).(map[string]any)["Hits"].([]guardEvent)[0]
-	if gx.DeliveredCode != 403 || gx.State != "已阻断" {
-		t.Fatalf("guard block mismatch: %+v", gx)
-	}
-}
-
-func TestGuardLogDoesNotEvictCaptures(t *testing.T) {
-	e := newEngine()
-	e.switchMode(Config{Mode: "debug"})
-	capture := e.session
-	e.put(Exchange{Summary: Summary{Session: capture, ID: "keep", Path: "/items"}})
-	e.switchMode(Config{Mode: "guard"})
-	rev := e.rev
-	for i := 0; i < 620; i++ {
-		x := e.record(flow{Host: "api.test"}, e.session)
-		x.At = int64(i)
-		x.Path = "/private"
-		x.Request = &Message{Body: []byte("private")}
-		block := rule("block", "")
-		x.hit(&block)
-		e.put(x)
-	}
-	if e.snapshot(rev) != nil || e.dropped != 0 || len(e.rows) != 1 || e.rows["keep"].Path != "/items" {
-		t.Fatal("guard changed the capture buffer")
-	}
-	log := e.guardSnapshot(0).(map[string]any)
-	hits := log["Hits"].([]guardEvent)
-	data, _ := json.Marshal(hits)
-	if len(hits) != 500 || hits[0].At != 619 || bytes.Contains(data, []byte("private")) || bytes.Contains(data, []byte("Request")) {
-		t.Fatal("invalid guard metadata")
-	}
-	e.put(Exchange{Summary: Summary{Session: capture, ID: "child", Parent: "keep"}})
-	if len(e.rows) != 2 || e.guardSnapshot(log["Rev"].(int64)) != nil {
-		t.Fatal("replay leaked into guard")
 	}
 }
 

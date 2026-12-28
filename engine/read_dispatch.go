@@ -81,8 +81,6 @@ func (c readClient) readOperation(ctx context.Context, op string, raw []byte) (a
 	switch op {
 	case "sessions_list":
 		return queryRead(ctx, raw, c.local, maxReadInput, c.listSessions)
-	case "guard_events":
-		return queryRead(ctx, raw, c.local, maxReadInput, c.guardEvents)
 	case "plugins_list":
 		return queryRead(ctx, raw, c.local, maxReadInput, c.installed)
 	case "session_get":

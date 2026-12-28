@@ -220,14 +220,13 @@ func (e *Engine) handler(f flow, dest string, secure bool, session string) http.
 func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTripper) http.HandlerFunc {
 	return func(w http.ResponseWriter, in *http.Request) {
 		c, s, _ := e.config()
-		if s != session || c.Mode == "off" {
+		if s != session || c.Mode != "debug" {
 			http.Error(w, "Session ended", 503)
 			return
 		}
-		active := c.Mode == "debug"
 		// Decide once per request, including on multiplexed connections. Pausing
 		// must not interrupt in-flight work or bypass blocks, rewrites or mocks.
-		capture := active && !c.capturePaused
+		capture := !c.capturePaused
 		meta := f
 		meta.Host = hostname(in.Host)
 		scheme := "http"
@@ -265,32 +264,22 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 			if in.Context().Err() == nil {
 				x.DeliveredCode = code
 				body := "AxiomCap: " + state + "\n"
-				if active {
-					x.Delivered = &Message{
-						Code: code,
-						Headers: http.Header{
-							"Content-Type":           {"text/plain; charset=utf-8"},
-							"X-Content-Type-Options": {"nosniff"},
-						},
-						Body: []byte(body),
-						Size: int64(len(body)),
-					}
+				x.Delivered = &Message{
+					Code: code,
+					Headers: http.Header{
+						"Content-Type":           {"text/plain; charset=utf-8"},
+						"X-Content-Type-Options": {"nosniff"},
+					},
+					Body: []byte(body),
+					Size: int64(len(body)),
 				}
 			}
-			if active {
-				record()
-			} else if len(x.Hits) > 0 {
-				x.Duration = (time.Since(start) - waited).Milliseconds()
-				x.WaitMs = waited.Milliseconds()
-				e.put(x)
-			}
+			record()
 			http.Error(w, "AxiomCap: "+state, code)
 		}
 		rule := c.match(meta, in, 0, "block", "allow")
-		if active {
-			x.Method, x.Path = in.Method, in.URL.RequestURI()
-			x.Request = &Message{Method: in.Method, URL: scheme + "://" + in.Host + x.Path, Headers: in.Header.Clone(), Size: in.ContentLength, Partial: in.ContentLength != 0}
-		}
+		x.Method, x.Path = in.Method, in.URL.RequestURI()
+		x.Request = &Message{Method: in.Method, URL: scheme + "://" + in.Host + x.Path, Headers: in.Header.Clone(), Size: in.ContentLength, Partial: in.ContentLength != 0}
 		x.hit(rule)
 		if rule != nil && rule.Action == "block" {
 			fail("已阻断", 403, "请求未发送")
@@ -302,7 +291,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		}
 		var provider *pluginBinding
 		var seq uint64
-		if active && c.plugins != nil {
+		if c.plugins != nil {
 			provider, seq, x.Simulation = c.plugins.requestHooks(meta, in, s)
 		}
 		if sim := x.Simulation; sim != nil {
@@ -352,9 +341,6 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 			}
 			return
 		}
-		if !active && rule != nil {
-			e.put(x)
-		}
 		up := in.Clone(in.Context())
 		up.RequestURI = ""
 		up.URL.Scheme, up.URL.Host = scheme, in.Host
@@ -369,10 +355,6 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 				up.Header.Set("Connection", "Upgrade, HTTP2-Settings")
 				up.Header.Set("HTTP2-Settings", in.Header.Get("HTTP2-Settings"))
 			}
-		}
-		if !active {
-			// In guard mode forward declared trailers directly without retaining a body.
-			up.Trailer = in.Trailer
 		}
 		rt := origin
 		var requestPreview *upload
@@ -390,82 +372,80 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 			}
 			return d, true
 		}
-		if active {
-			reqRule := c.match(meta, in, 0, "request")
-			if !capture {
-				reqRule = nil
+		reqRule := c.match(meta, in, 0, "request")
+		if !capture {
+			reqRule = nil
+		}
+		reqScript := c.matchScript(meta, in, 0, "request")
+		var body io.Reader = in.Body
+		if !upgrade && in.ContentLength < 0 && shouldProbeBody(in.ProtoMajor, reqRule, reqScript) {
+			body, up.ContentLength = probeBody(body)
+		}
+		complete, err := captureBody(x.Request, body, up.ContentLength)
+		if err != nil {
+			fail("请求不完整", 400, err.Error())
+			return
+		}
+		x.CanReplay = complete && !upgrade && strings.HasPrefix(x.Path, "/")
+		if complete {
+			x.Request.Trailers = trailers(in.Trailer)
+			up.Trailer = x.Request.Trailers.Clone()
+			if up.ContentLength > 0 || len(up.Trailer) > 0 {
+				up.Body = io.NopCloser(bytes.NewReader(x.Request.Body))
+			} else {
+				up.Body = nil
 			}
-			reqScript := c.matchScript(meta, in, 0, "request")
-			var body io.Reader = in.Body
-			if !upgrade && in.ContentLength < 0 && shouldProbeBody(in.ProtoMajor, reqRule, reqScript) {
-				body, up.ContentLength = probeBody(body)
+		} else {
+			if in.ProtoMajor >= 2 && up.Trailer == nil {
+				up.Trailer = make(http.Header)
 			}
-			complete, err := captureBody(x.Request, body, up.ContentLength)
-			if err != nil {
-				fail("请求不完整", 400, err.Error())
+			requestPreview = &upload{reader: body, in: in, out: up}
+			if capture {
+				requestPreview.captured.tail = e.bodyTail(s, x.ID, "req")
+				defer e.trackStream(s, x.ID, "req", &requestPreview.captured)()
+			}
+			up.Body = io.NopCloser(requestPreview)
+			if reqRule != nil {
+				x.Note = "流式或超过 64 KiB，跳过请求断点"
+			}
+		}
+		if reqScript != nil {
+			skip := ""
+			switch {
+			case !x.CanReplay:
+				skip = "流式、大正文或协议升级，已跳过"
+			case reqRule != nil:
+				skip = "手动断点优先，已跳过"
+			}
+			x.Sent = x.applyScript(in.Context(), reqScript, skip)
+			if x.Sent != nil {
+				x.RequestAction = edit
+			}
+		}
+		if reqRule != nil && x.CanReplay {
+			d, ok := check("request", reqRule)
+			if !ok {
 				return
 			}
-			x.CanReplay = complete && !upgrade && strings.HasPrefix(x.Path, "/")
-			if complete {
-				x.Request.Trailers = trailers(in.Trailer)
-				up.Trailer = x.Request.Trailers.Clone()
-				if up.ContentLength > 0 || len(up.Trailer) > 0 {
-					up.Body = io.NopCloser(bytes.NewReader(x.Request.Body))
-				} else {
-					up.Body = nil
-				}
-			} else {
-				if in.ProtoMajor >= 2 && up.Trailer == nil {
-					up.Trailer = make(http.Header)
-				}
-				requestPreview = &upload{reader: body, in: in, out: up}
-				if capture {
-					requestPreview.captured.tail = e.bodyTail(s, x.ID, "req")
-					defer e.trackStream(s, x.ID, "req", &requestPreview.captured)()
-				}
-				up.Body = io.NopCloser(requestPreview)
-				if reqRule != nil {
-					x.Note = "流式或超过 64 KiB，跳过请求断点"
-				}
+			if d.Edit != nil {
+				x.Sent = withTrailers(d.Edit, x.Request)
 			}
-			if reqScript != nil {
-				skip := ""
-				switch {
-				case !x.CanReplay:
-					skip = "流式、大正文或协议升级，已跳过"
-				case reqRule != nil:
-					skip = "手动断点优先，已跳过"
-				}
-				x.Sent = x.applyScript(in.Context(), reqScript, skip)
-				if x.Sent != nil {
-					x.RequestAction = edit
-				}
-			}
-			if reqRule != nil && x.CanReplay {
-				d, ok := check("request", reqRule)
-				if !ok {
-					return
-				}
-				if d.Edit != nil {
-					x.Sent = withTrailers(d.Edit, x.Request)
-				}
-			}
-			if x.Sent != nil {
-				up, err = requestFrom(in.Context(), x.Sent)
-				if err != nil {
-					fail("请求无效", 400, err.Error())
-					return
-				}
-				if up.URL.Host != in.Host || up.URL.Scheme != scheme {
-					// An edited target must not inherit the original pinned address.
-					var closeTransport func()
-					rt, closeTransport = e.independentTransport(meta.Protocol, meta.Transport, up.URL)
-					defer closeTransport()
-				}
-			}
-			x.State = "等待上游"
-			record()
 		}
+		if x.Sent != nil {
+			up, err = requestFrom(in.Context(), x.Sent)
+			if err != nil {
+				fail("请求无效", 400, err.Error())
+				return
+			}
+			if up.URL.Host != in.Host || up.URL.Scheme != scheme {
+				// An edited target must not inherit the original pinned address.
+				var closeTransport func()
+				rt, closeTransport = e.independentTransport(meta.Protocol, meta.Transport, up.URL)
+				defer closeTransport()
+			}
+		}
+		x.State = "等待上游"
+		record()
 		if in.Context().Err() != nil {
 			fail("连接已取消", 502, "请求未发送")
 			return
@@ -520,7 +500,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		if !capture {
 			respRule = nil
 		}
-		if active && !upgrade && length < 0 && shouldProbeBody(in.ProtoMajor, respRule, respScript) && !isEventStream(h) {
+		if !upgrade && length < 0 && shouldProbeBody(in.ProtoMajor, respRule, respScript) && !isEventStream(h) {
 			src, length = probeBody(src)
 		}
 		stream := length < 0 || (isEventStream(h) && length != 0)

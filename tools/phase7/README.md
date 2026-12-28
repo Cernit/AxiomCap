@@ -2,7 +2,7 @@
 
 [验收记录](../../docs/design/CORE-DEVICE.md) · [NetLab](../../netlab/README.md) · [远程连接](../../docs/design/CORE-LAN.md)
 
-使用专用测试设备和可信 Wi-Fi。电脑准备 JDK 21、Android SDK、Go、uv 和 Python 3.9 以上版本。网页回归测试另用 Node.js 22 以上版本。在仓库根目录执行。只对测试设备操作，先确认没有活动 VPN、防护或其他测试任务。推荐用 USB 做 ADB 控制，业务请求始终走 Wi-Fi。测放电时需另记供电和无线调试状态。
+使用专用测试设备和可信 Wi-Fi。电脑准备 JDK 21、Android SDK、Go、uv 和 Python 3.9 以上版本。网页回归测试另用 Node.js 22 以上版本。在仓库根目录执行。只对测试设备操作，先确认没有活动 VPN或其他测试任务。推荐用 USB 做 ADB 控制，业务请求始终走 Wi-Fi。测放电时需另记供电和无线调试状态。
 
 ## 隔离构建
 
@@ -58,7 +58,6 @@ phase7_run --mode headless --packets --count 25 --interval 140
 phase7_run --mode live --sleep
 phase7_run --mode history --history '首轮输出的24位session' --sleep
 phase7_run --mode slow --sleep
-phase7_run --mode guard --count 10
 phase7_run --mode mutate --count 1
 phase7_run --mode live --lan --count 60
 phase7_run --mode off --sleep --count 1200
@@ -91,7 +90,7 @@ phase7_usb --mode live --count 1200
 - `off` 关闭远程，`standby` 仅开待命。`live` 用 Web 同源 HTTP 请求和实际 MCP stdio 同时查工作集。默认由 ADB 把同号端口转发到电脑，`--lan` 使用双向 TLS 和电脑连接程序。不会将记录发给模型。
 - `headless` 在手机工作区退出后，用实际 MCP stdio 搜索 NetLab、预检、启动、暂停、打点、继续、读取和停止。手机事先把测试包保存为唯一目标。MCP 核对配置、预检和实际范围一致，再核对配置版本、网页回执、发送记录和存档。使用 `--sleep` 且未指定 `--foreground-sender` 时，在远程启动前先熄屏。`stop` 是电脑从发出停止命令到收到终态的毫秒数，`seal` 留空。和其他模式一样，下一轮前要先唤醒并解锁测试机。
 - `history` 交替查询已关闭的同一份存档，每端独立轮换上游 200、交付 200 和无异常，分别续页。使用较大的完整成功样本。至少要运行到三组都翻过页。`slow` 额外每两秒断开一次未传完的连接，直到停采。两种模式都在 TLS 握手前等待。
-- `guard` 先对同一个测试包开启防护，调试结束后检查恢复，再停止防护。`mutate` 仅用 ADB 回环，网页和 MCP 使用同一个操作 ID 并发放行同一请求，验证只执行一次且两端回执相同。随后网页重放一次，只收响应头就断开。用相同操作 ID 从 MCP 和网页取回同一条子记录。只对无副作用的回显 GET 使用。
+- `mutate` 仅用 ADB 回环，网页和 MCP 使用同一个操作 ID 并发放行同一请求，验证只执行一次且两端回执相同。随后网页重放一次，只收响应头就断开。用相同操作 ID 从 MCP 和网页取回同一条子记录。只对无副作用的回显 GET 使用。
 - 结果保存在 `build/phase7/<run>.json`。用 `python3 tools/phase7/verify.py build/phase7/<run>.json` 离线重新核对。任一发送失败、漏记、同数替换、重复 ID、重复发送、额外行、录制未关闭、队列拒收、错误淘汰或回执不一致均视为失败。列表查询遇到明确的 `device_unavailable` 时继续按原间隔读取同一页，以维持后续负载，记录 `interruptions`，该轮仍判失败。变更不会自动重交。其他查询失败时只要设备仍可读，先保存发送、收件及录制结果，并标记 `clientFailure`。用 `python3 -m unittest discover -s tools/phase7` 验证检查器。
 
 ## 待命与链路失效

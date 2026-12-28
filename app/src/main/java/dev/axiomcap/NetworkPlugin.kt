@@ -42,7 +42,7 @@ internal fun NetworkSettings(app: CapApp, plugin: AppPlugin, details: () -> Unit
     val target = plugin.scope.str("app").ifBlank { setup.target }
     val needsTarget = target.isEmpty() && plugin.scope.str("host").isEmpty()
     val outside = !setup.apps.appliesTo(target)
-    val controllable = app.targetBackend("debug").controlsTraffic
+    val controllable = app.methodSetup.capabilities.controlsTraffic
     val active = plugin.enabled
     Page("插件设置", close, action = {
         Link("插件详情", click = details)

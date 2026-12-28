@@ -396,7 +396,7 @@ func TestPluginConcurrentRevocation(t *testing.T) {
 		pluginCall(t, e, c)
 	}
 	group.Wait()
-	for _, mode := range []Config{{Mode: "guard"}, {Mode: "debug", Backend: "ecapture"}, {Mode: "off"}} {
+	for _, mode := range []Config{{Mode: "debug", Backend: "ecapture"}, {Mode: "off"}} {
 		e.switchMode(mode)
 		cfg, _, _ = e.config()
 		if cfg.matchScript(flow{Host: "api.test"}, req, 0, "request") != nil {
@@ -493,7 +493,7 @@ func TestMixedRewriteOrder(t *testing.T) {
 	// Namespaces must stay independent even with identical IDs.
 	req.ID, resp.ID = c.ID, c.ID
 	s, p := "script:"+c.ID, "plugin:"+c.ID
-	cfg := Config{Scripts: []Script{req, resp}, RewriteOrder: map[string][]string{
+	cfg := Config{Mode: "debug", Scripts: []Script{req, resp}, RewriteOrder: map[string][]string{
 		"request":  {"plugin:removed", p, s},
 		"response": {s, p},
 	}}

@@ -79,7 +79,7 @@ func TestObserverSubscription(t *testing.T) {
 	}
 	result := call(command{Op: "switch", Config: Config{Mode: "debug", Backend: "ecapture", ObserverPort: port, Target: "dev.sample"}})
 	session := result.(map[string]string)["Session"]
-	call(command{Op: "rules", Config: Config{Rules: []Rule{rule("request", "")}}})
+	call(command{Op: "rules", Config: Config{Mode: "debug", Rules: []Rule{rule("request", "")}}})
 	x := waitFor(t, e, func(x Exchange) bool { return x.Code == 200 })
 	if !x.ReadOnly || x.Ticket != "" || !x.CanReplay || x.App != "dev.sample" || x.Session != session || x.Duration != 54 ||
 		x.Request.URL != "https://example.test/observed?page=1" || string(x.Response.Body) != "pong" || x.IP != "192.0.2.2" || x.Port != 443 {
@@ -126,11 +126,10 @@ func TestObserverSubscription(t *testing.T) {
 
 func TestObserverRejectsBadFeedAndControls(t *testing.T) {
 	e := newEngine()
-	e.switchMode(Config{Mode: "guard", Backend: "vpn"})
+	e.switchMode(Config{Mode: "debug", Backend: "vpn"})
 	_, old, _ := e.config()
 	port, _ := runFeed(t, [][]byte{{0xff}})
 	for _, cfg := range []Config{
-		{Mode: "guard", Backend: "ecapture", ObserverPort: port},
 		{Mode: "debug", Backend: "ecapture", ObserverPort: port, HTTPS: true},
 		{Mode: "debug", Backend: "ecapture", ObserverPort: port, Rules: []Rule{rule("block", "")}},
 		{Mode: "debug", Backend: "ecapture", ObserverPort: -1},
@@ -145,7 +144,7 @@ func TestObserverRejectsBadFeedAndControls(t *testing.T) {
 			t.Fatal("accepted", cfg)
 		}
 		if _, s, ctx := e.config(); s != old || ctx.Err() != nil {
-			t.Fatal("failed start replaced guard")
+			t.Fatal("failed start replaced the active session")
 		}
 	}
 	frames := observerFixture(t)
