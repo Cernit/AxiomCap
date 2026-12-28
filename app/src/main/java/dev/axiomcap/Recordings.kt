@@ -17,7 +17,7 @@ import kotlinx.coroutines.delay
 internal class RecordingResult(val value: Json?, val error: String, val retry: () -> Unit)
 
 @Composable
-private fun rememberRecording(vararg keys: Any?, read: suspend () -> Json): RecordingResult =
+internal fun rememberRecording(vararg keys: Any?, read: suspend () -> Json): RecordingResult =
     key(keys.toList()) {
         var value by remember { mutableStateOf<Json?>(null) }
         var error by remember { mutableStateOf("") }
@@ -35,7 +35,7 @@ private fun rememberRecording(vararg keys: Any?, read: suspend () -> Json): Reco
     }
 
 @Composable
-private fun RecordingRead(
+internal fun RecordingRead(
     vararg keys: Any?,
     back: (() -> Unit)? = null,
     read: suspend () -> Json,
@@ -50,7 +50,7 @@ private fun RecordingRead(
 }
 
 @Composable
-private fun RecordingError(result: RecordingResult, back: (() -> Unit)? = null) {
+internal fun RecordingError(result: RecordingResult, back: (() -> Unit)? = null) {
     Empty(Glyph.TriangleAlert, "无法读取记录", result.error) {
         HLine {
             if (back != null) Link("返回", click = back)
@@ -150,6 +150,7 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
     var sent by rememberSaveable { mutableStateOf(false) }
     var delivered by rememberSaveable { mutableStateOf(false) }
     var inspect by remember { mutableIntStateOf(-1) }
+    var packetTerm by rememberSaveable { mutableStateOf("") }
     var reader by remember { mutableStateOf<Triple<String, Json, Int>?>(null) }
     var side by rememberSaveable { mutableStateOf("") }
     var input by remember { mutableStateOf<ByteArray?>(null) }
@@ -168,6 +169,7 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
             SavedBody(session, index, name, stored.getInt(name)) else null
         val display = if (message != null && tab in 1..2) rememberBodyDisplay(message, saved) else null
         when {
+            packetTerm.isNotEmpty() -> PacketBrowser(app, session, { packetTerm = "" }, packetTerm)
             input != null -> DecoderPage(input!!) { input = null }
             reader != null -> {
                 val (title, m, mode) = reader!!
@@ -179,6 +181,7 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
             else -> Page("记录详情", back) {
                 Scroll {
                     RequestTitle(app, x)
+                    if (tab == 0) PacketLink(app, x) { packetTerm = it }
                     RecordFindings(x, archived = true) { tab = it; sent = false; delivered = false }
                     if (result.optBoolean("Damaged")) Note("正文分段损坏，以下仅显示已验证的预览。", true)
                     if (req != null) Tabs(listOf("概览", "请求", "响应"), tab) { tab = it }

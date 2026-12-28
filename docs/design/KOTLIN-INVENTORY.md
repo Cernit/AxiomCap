@@ -181,7 +181,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `SEARCH` 全文搜索 | 更多筛选 → 全文搜索 | `records_list` 的 `filter.text` | 会话。按搜索域匹配 `targets`、`headers`、`bodies`、`messages` 或 `annotations` |
 | `SCOPE` 目标范围 | 更多筛选 → 添加范围规则，手机设置 → 分析范围与预设 | `records_list` 的 `filter.scope`、`config_get` | 用 `analysis` 域保存目标范围 |
 | `SELECT` 多选记录 | 勾选记录、选择本页、批量色标、导出记录 | `records_annotate`、`session_export` | 勾选状态由各端保管，见下表 |
-| `NEW` 新抓包 | 采集控制 → 开始、暂停、继续、打标记、停止 | `capture_status`、`capture_preflight`、`capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop` | 启动使用手机已保存的配置，其余控制绑定当前抓包。系统授权和更换 VPN 回手机 |
+| `NEW` 新抓包 | 采集控制 → 开始、暂停、继续、打标记、停止 | `capture_status`、`capture_preflight`、`capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop` | 启动使用手机已保存的配置。MCP 和 CLI 支持[本次原始包选项](../packets.md#从-axiomcap-mcp-启动)，其余控制绑定当前抓包。系统授权和更换 VPN 回手机 |
 | `TARGET` 目标应用 | 手机设置 → 下次抓包设置 | `capture_apps`、`config_get`、`config_preview`、`config_apply` | 可按包名或显示名查找应用、查看或编辑下次配置。按包名维护目标和分组 |
 | `OPTIONS` 其他设置 | 手机设置 → 记录配额、显示与通知 | `config_get`、`config_preview`、`config_apply` | `display` 管理外观、列表密度、速率、悬浮控件和断点通知。系统授权和磁贴由手机管理 |
 | `METHOD` 抓包方式 | 采集控制、手机设置 → 采集后端 | `capture_status`、`config_get` | `backend` 和 `observer` 域可设置后端及旁路订阅偏好。Root 操作、系统检查和授权在手机 |

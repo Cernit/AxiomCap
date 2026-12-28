@@ -295,6 +295,7 @@ private fun RecordDetail(
     var scripts by rememberSaveable { mutableStateOf<ScriptAction?>(null) }
     var full by remember { mutableIntStateOf(-1) }
     var savedBody by remember { mutableStateOf<SavedBody?>(null) }
+    var packetTerm by rememberSaveable { mutableStateOf("") }
     var connection by remember { mutableStateOf(false) }
     val search = if (app.filterSession.isEmpty() && app.tab == WorkspaceTab.RULES) null
         else app.inlineResults?.takeIf { id in it.ids } ?: app.filter.effective.text
@@ -423,6 +424,10 @@ private fun RecordDetail(
         if (shownResponse === delivered) "Delivered" else "Response"
     } else if (shownRequest === sent) "Sent" else "Request"
     val matching = hit?.takeIf { it.tab == tab && it.version == version }
+    if (packetTerm.isNotEmpty()) {
+        PacketBrowser(app, x.str("Session"), { packetTerm = "" }, packetTerm)
+        return
+    }
     savedBody?.let { body ->
         RecordingSlices(app, body.session, body.index, body.side, body.size, decode) { savedBody = null }
         return
@@ -557,6 +562,7 @@ private fun RecordDetail(
                     RecordHeader(x, allowRepeater = app.practice == null) { openRepeater(x, null) }
                     Tabs(tabs, tab) { selectedTab.intValue = it }
                 } else RequestTitle(app, x)
+                if (!http || tab == 0) PacketLink(app, x) { packetTerm = it }
                 if (x.has("Simulation")) Note("弱网模拟 · " + x.simulationLabel(), true)
                 RecordFindings(x) { evidenceTab ->
                     selectedTab.intValue = evidenceTab

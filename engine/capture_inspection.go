@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"dev.axiomcap/engine/internal/workspace"
+	"dev.axiomcap/remote"
 )
 
 // Keep status and retained receipts constant-size even for large app lists.
@@ -31,6 +32,8 @@ func scopeSummary(target string, apps *captureApps) captureScope {
 
 type capturePreflight struct {
 	captureScope
+	Packets          bool          `json:"packets"`
+	ServerFirstPort  int           `json:"serverFirstPort,omitempty"`
 	Backend          string        `json:"backend,omitempty"`
 	RootCheckOnStart bool          `json:"rootCheckOnStart,omitempty"`
 	Ready            bool          `json:"ready"`
@@ -53,6 +56,39 @@ type inspectionPlan struct {
 	ID, Action string
 	Query      string `json:",omitempty"`
 	ByLabel    bool   `json:",omitempty"`
+	packets    packetChoice
+}
+
+// Value semantics matter here. Replaying an operation ID must compare the
+// actual request, including the distinction between off and unspecified.
+type packetChoice struct {
+	explicit, enabled bool
+	port              int
+}
+
+func packetChoiceFor(opts remote.PacketOptions) packetChoice {
+	var p packetChoice
+	if opts.Packets != nil {
+		p.explicit, p.enabled = true, *opts.Packets
+	}
+	if opts.ServerFirstPort != nil {
+		p.port = *opts.ServerFirstPort
+	}
+	return p
+}
+
+func (p packetChoice) apply(d captureDevice) captureDevice {
+	if p.explicit {
+		d.Packets, d.ServerFirstPort = p.enabled, p.port
+	}
+	return d
+}
+
+// The target is supplied by Android and checked against the saved selection.
+// It binds the validated choice across asynchronous service preparation.
+type packetLaunch struct {
+	Target          string
+	ServerFirstPort int
 }
 
 type captureInspection struct {
@@ -93,6 +129,12 @@ func (e *Engine) startBlockerLocked(d captureDevice, remote bool) string {
 		return "device_busy"
 	case !d.AppsReady:
 		return "target_unavailable"
+	case d.Packets && (d.Backend != "vpn" || !workspace.ValidPackage(d.PacketTarget)):
+		return "packets_require_single_vpn"
+	case d.Packets && remote && !e.packetTargetMatchesLocked(d.PacketTarget):
+		return "device_busy"
+	case d.Packets && d.PacketUIDUnavailable:
+		return "packets_require_exclusive_uid"
 	case remote && d.Managed && d.Extended:
 		// A managed observer may collect beyond the requested scope.
 		// This is the same confirmation the workspace presents.
@@ -113,8 +155,13 @@ func (e *Engine) startBlockerLocked(d captureDevice, remote bool) string {
 	return ""
 }
 
+func (e *Engine) packetTargetMatchesLocked(target string) bool {
+	t := e.workspace.saved.Target
+	return t != nil && t.Mode == "include" && len(t.Packages) == 1 && t.Packages[0] == target
+}
+
 func (e *Engine) preflightLocked(d captureDevice) capturePreflight {
-	r := capturePreflight{Status: e.publishedLocked()}
+	r := capturePreflight{Status: e.publishedLocked(), Packets: d.Packets, ServerFirstPort: d.ServerFirstPort}
 	if t := e.workspace.saved.Target; t != nil {
 		r.captureScope = scopeSummary("", &captureApps{t.Mode, t.Packages})
 	}
@@ -149,7 +196,7 @@ func (p *remotePeer) inspectCapture(ctx context.Context, plan inspectionPlan) (a
 		return nil, errUnauthorized
 	}
 	if plan.Action == "capture_preflight" && (e.control.active != nil || e.cfg.Mode != "off" || e.workspace.writing != nil) {
-		r := e.preflightLocked(captureDevice{})
+		r := e.preflightLocked(plan.packets.apply(captureDevice{}))
 		e.mu.Unlock()
 		return r, nil
 	}
@@ -190,7 +237,7 @@ func (p *remotePeer) inspectCapture(ctx context.Context, plan inspectionPlan) (a
 		if saved != e.workspace.revision || backend != nil && revision != backend.revision {
 			return nil, errReadRevision
 		}
-		return e.preflightLocked(q.device), nil
+		return e.preflightLocked(plan.packets.apply(q.device)), nil
 	}
 	e.mu.Unlock()
 	var matches captureMatches

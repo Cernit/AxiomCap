@@ -11,6 +11,48 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class CaptureControlsTest {
     @Test
+    fun committedPacketsRequireSameSingleVpnTarget() {
+        fun config() = json("Mode" to "debug", "Backend" to "vpn", "Target" to "dev.netlab", "Recording" to json())
+        val launch = json("Target" to "dev.netlab", "ServerFirstPort" to 9000)
+        for (c in listOf(config().put("Target", ""), config().put("Target", "dev.other"),
+            config().put("Backend", "tproxy"), config().put("Backend", "ecapture"),
+            config().put("Apps", json()), config().put("Mode", "guard"))) {
+            assertTrue(runCatching { c.applyPacketOptions(launch) }.isFailure)
+            assertFalse(c.getJSONObject("Recording").has("Packets"))
+        }
+        val c = config()
+        val recording = c.getJSONObject("Recording")
+        c.applyPacketOptions(launch)
+        assertTrue(recording.getBoolean("Packets"))
+        assertEquals(9000, recording.getInt("ServerFirstPort"))
+        c.applyPacketOptions(json("Target" to "dev.netlab"))
+        assertTrue(recording.getBoolean("Packets"))
+        assertFalse(recording.has("ServerFirstPort"))
+        c.applyPacketOptions(launch)
+        c.applyPacketOptions(null)
+        assertFalse(recording.has("Packets"))
+        assertFalse(recording.has("ServerFirstPort"))
+        for (p in listOf(-1, 53, 65536)) {
+            assertNull(p.toString().validServerFirstPort())
+            assertTrue(runCatching { c.applyPacketOptions(launch.copy().put("ServerFirstPort", p)) }.isFailure)
+        }
+    }
+
+    @Test
+    fun packetStatusKeepsLocalLossSeparateFromOrdinaryRecords() {
+        val m = json("ID" to "test", "Count" to 3)
+        assertNull(m.asRecordingStatus()!!.packets)
+        m.put("Packets", json("Count" to 200000, "Flows" to 3, "QueueDrops" to 5,
+            "FlowDrops" to 1, "StorageDrops" to 2, "Invalid" to 1))
+        val status = m.asRecordingStatus()!!
+        assertEquals(3, status.count)
+        assertEquals(200000L, status.packets!!.count)
+        assertEquals(9L, status.packets!!.missed)
+        assertEquals("本机漏记 9 个包", status.warning)
+        assertEquals("记录中断", json("Gap" to true, "Interval" to 7).packetInterval())
+    }
+
+    @Test
     fun simulatedExchangesKeepLabelsAndStayOutOfLatencyStatsWithoutThePlugin() {
         val actual = json("Code" to 200, "State" to "已完成", "Duration" to 20)
         val simulated = actual.copy().put("Duration", 4000).put("Simulation",

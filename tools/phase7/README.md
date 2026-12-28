@@ -54,6 +54,7 @@ phase7_run() {
 phase7_run --mode off --sleep
 phase7_run --mode standby --sleep
 phase7_run --mode headless --sleep --count 25 --interval 140
+phase7_run --mode headless --packets --count 25 --interval 140
 phase7_run --mode live --sleep
 phase7_run --mode history --history '首轮输出的24位session' --sleep
 phase7_run --mode slow --sleep
@@ -63,6 +64,8 @@ phase7_run --mode live --lan --count 60
 phase7_run --mode off --sleep --count 1200
 phase7_run --mode live --sleep --count 1200
 ```
+
+`--packets` 只配合 `--mode headless` 使用，可以加 `--sleep` 复验熄屏启动。脚本先核对手机保存的目标为隔离 NetLab，再通过 MCP 预检并开启本次原始包录制。它检查暂停、打点、继续、停采和下次预检，用手机归档核对实时包数、连接数和本机漏记数，并验证 `sessions_list` 最终计数完全一致。实时计数来自最近一次写入，可能小于最终归档计数。
 
 PME110 会冻结后台发送进程。使用 `--foreground-sender` 时，隔离 NetLab 在亮屏时启动前台传输，系统确认服务已在前台后才熄屏、开始采样和发请求，结束时停止服务。仅对本轮新装的隔离 NetLab 检查 `adb shell cmd appops get dev.netlab.phase7 RUN_ANY_IN_BACKGROUND`。若为 `ignore`，记录原值，用 `adb shell cmd appops set dev.netlab.phase7 RUN_ANY_IN_BACKGROUND allow` 允许测试发送，结束时恢复 `ignore`。不改采集端设置。常规后台发送仍可用来复现冻结。
 

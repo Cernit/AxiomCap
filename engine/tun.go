@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"dev.axiomcap/engine/internal/packets"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -35,6 +36,12 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 	})
 	device := channel.New(1024, 1500, "")
 	traffic := e.counters()
+	var tap *packets.Tap
+	e.mu.Lock()
+	if r := e.recordings[e.session]; r != nil && e.current == ctx {
+		tap = r.tap
+	}
+	e.mu.Unlock()
 	const nic = 1
 	var options tcpip.Error
 	if c.Backend == "vpn" {
@@ -113,6 +120,9 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 			default:
 				continue
 			}
+			if tap != nil {
+				tap.Record(buf[:n], true)
+			}
 			p := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), buf[:n]...))})
 			traffic.up.Add(int64(n))
 			device.InjectInbound(proto, p)
@@ -129,6 +139,9 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 			v := p.ToView()
 			p.DecRef()
 			n, err := file.Write(v.AsSlice())
+			if tap != nil && err == nil && n == v.Size() {
+				tap.Record(v.AsSlice(), false)
+			}
 			traffic.down.Add(int64(n))
 			v.Release()
 			if err != nil {

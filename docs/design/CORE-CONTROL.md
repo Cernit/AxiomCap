@@ -14,7 +14,9 @@
 
 ### 配置和采集控制
 
-手机工作区和远程请求共用采集计划、启动检查及采集服务。预检只读，启动只接受操作 ID。启动不会选应用、更换后端、改变 HTTPS 设置或改写设备增强开关。旧客户端发送的临时配置字段会被拒绝，不能直接删除字段重试，须先核对保存的范围。
+手机工作区和远程请求共用采集计划、启动检查及采集服务。预检只读。启动使用操作 ID，并可指定[本次原始包选项](../packets.md#从-axiomcap-mcp-启动)。启动不会选应用、更换后端、改变 HTTPS 设置或改写设备增强开关。旧客户端发送的临时范围或后端字段会被拒绝，须先核对保存的范围。
+
+手机返回 `capabilities.packetRecording=true` 时，`capture_preflight` 和 `capture_start` 都接受 `packets` 与可选的 `serverFirstPort`。两个操作分别解析本次参数，预检不会保存或消耗选项。省略选项时沿用手机的下次抓包选择，显式指定开关时同时覆盖端口。成功启动才清除手机上的选择。相同操作 ID 重试须保留原参数，包括是否省略开关。生效设置和本机录制计数见 `capture_status`。
 
 修改抓包范围时，用 `config_get` 取得 `savedRevision`，用 `config_preview` 预览目标，例如 `{"target":{"mode":"include","packages":["dev.netlab"]}}`。核对后通过 `config_apply` 提交，等待 `config_get` 确认同一个 `confirmationId` 已进入 `saved` 状态。后端在 `backend` 域单独配置。详见[配置协议](CORE-CONFIG.md)。配置写入和开始抓包互斥，查询、开始和停止都不会修改已保存版本。
 
@@ -67,6 +69,8 @@ Root 透明代理的预检返回 `rootCheckOnStart=true`。预检不会执行 `s
 | `capture_running`、`guard_active` | 先核对现有会话或防护。远程开始不会替换防护 |
 | `background_restricted` | 系统限制后台启动，回到手机工作区检查待命和系统设置 |
 | `target_unavailable` | 核对包名、安装状态和保存的范围。无效的范围不会自动扩大 |
+| `packets_require_single_vpn` | 录制原始包需要本地 VPN 和单个目标应用 |
+| `packets_require_exclusive_uid` | 所选应用的独占 UID 无法确认 |
 | `vpn_permission_required`、`vpn_in_use` | 在手机检查 VPN 授权或已有 VPN。远程不会弹窗或替换其他 VPN |
 | `root_required` | 启动时 Root 管理器明确拒绝授权，或后端确认未取得 Root 身份。请核对 AxiomCap 的授权 |
 | `root_unavailable` | 无法启动 `su`，请检查设备的 Root 环境。握手异常、超时和转发失败另报 `switch_failed` |

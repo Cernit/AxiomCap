@@ -49,6 +49,7 @@ class CaptureMethodGuideTest {
             ui.onNodeWithText("底层方式").assertDoesNotExist()
             ui.onNodeWithText("开始抓包").assertDoesNotExist()
             checkCell("IPv6 TCP，Root 透明代理，视设备而定")
+            checkCell("原始包和 PCAPNG，本地 VPN，指定单应用")
             checkCell("抓包 CA，eBPF 旁路，无需")
             checkCell("证书固定，本地 VPN，配模块支持")
             checkCell("HTTP/3，eBPF 旁路，不支持")

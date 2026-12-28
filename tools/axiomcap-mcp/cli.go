@@ -14,7 +14,7 @@ import (
 
 const (
 	executableName    = "axiomcap-mcp"
-	executableVersion = "2.5.0"
+	executableVersion = "2.6.0"
 )
 
 const usage = `axiomcap-mcp · AxiomCap 电脑连接程序
@@ -38,7 +38,11 @@ const usage = `axiomcap-mcp · AxiomCap 电脑连接程序
   axiomcap-mcp call capture_status
   axiomcap-mcp call records_list '{"sessionId":"替换为本次的 status.sessionId","source":"liveHistory","includeContext":true}'
   axiomcap-mcp call capture_stop '{"sessionId":"替换为本次的 status.sessionId"}'
-  axiomcap-mcp call sessions_list`
+  axiomcap-mcp call sessions_list
+
+本次抓包录制原始包（本地 VPN 单应用）
+  axiomcap-mcp call capture_preflight '{"packets":true}'
+  axiomcap-mcp call capture_start '{"packets":true}'`
 
 func main() {
 	args := os.Args[1:]

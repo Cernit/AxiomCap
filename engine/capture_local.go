@@ -4,9 +4,17 @@ import (
 	"errors"
 	"os"
 	"sync"
+
+	"dev.axiomcap/engine/internal/workspace"
 )
 
 var lifecycle sync.Mutex
+
+// Only a per-application VpnService supplies a complete IP view of both
+// transports. Android also verifies the selected package owns its UID.
+func (c Config) packetScope() bool {
+	return c.Mode == "debug" && c.Backend == "vpn" && c.Apps == nil && workspace.ValidPackage(c.Target)
+}
 
 // Check the same conditions when a saved configuration is loaded and when
 // it is edited. A malformed exclusion must not turn into implicit opt-in.
@@ -19,6 +27,9 @@ func (c Config) validateCapture() error {
 	}
 	if c.Recording != nil && (c.Mode != "debug" || !c.Recording.valid()) {
 		return errors.New("抓包存储设置无效")
+	}
+	if c.Recording != nil && c.Recording.Packets && !c.packetScope() {
+		return errors.New("原始包录制仅支持本地 VPN 指定单个应用")
 	}
 	if len(c.UnpinMacKey) != 0 && len(c.UnpinMacKey) != 32 {
 		return errors.New("Unpin 会话密钥长度无效")

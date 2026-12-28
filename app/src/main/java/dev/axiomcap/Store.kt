@@ -82,6 +82,22 @@ class CapApp : Application() {
     internal val recordings by lazy { RecordingStore(this) }
     internal val recordingOptions get() = workspace.saved.limits
     private var activeLimits = RecordingOptions()
+    // The next local or remote start shares this one-shot choice. It never
+    // moves to a different target or becomes a persistent workspace setting.
+    internal var packetTarget by mutableStateOf("")
+        private set
+    internal var serverFirstPort by mutableStateOf("")
+
+    internal fun setPacketRecording(enabled: Boolean) {
+        if (debug || busy) return
+        clearPacketOptions()
+        if (enabled && setup.capabilities == Backend.VPN) packetTarget = setup.target
+    }
+
+    private fun clearPacketOptions() {
+        packetTarget = ""
+        serverFirstPort = ""
+    }
 
     internal fun setRecordingLimits(options: RecordingOptions, expected: String = workspace.saved.revision, done: (() -> Unit)? = null) =
         workspace.save(json("recording" to options.limits()), expected, done)
@@ -401,11 +417,13 @@ class CapApp : Application() {
     }
 
     internal fun backendChanged() {
+        clearPacketOptions()
         rootPreviews.clear()
         if (!debug) plugins.clearNetwork()
     }
 
     internal fun captureTargetChanged(remote: Boolean) {
+        clearPacketOptions()
         rootPreviews.remove("debug")
         if (!debug) plugins.clearNetwork()
         if (!remote && !debug) syncTarget()
@@ -629,6 +647,7 @@ class CapApp : Application() {
         rootCoverage = (rootSession as? RootProxy)?.coverage
         if (next == "debug") {
             resumeGuard = guarding
+            clearPacketOptions()
             capturePaused = false
             activeLimits = recordingOptions
             captureSetup = applied.copy(backend = Backend.from(backend).id)

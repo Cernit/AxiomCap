@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -112,6 +113,8 @@ type phone struct {
 	request func(context.Context, string, string, []byte) (*http.Response, error)
 }
 
+var operationID = regexp.MustCompile("^[A-Za-z0-9_-]{16,64}$")
+
 func captureWrite(name string) bool {
 	switch name {
 	case "capture_start", "capture_pause", "capture_resume", "capture_mark", "capture_stop":
@@ -146,13 +149,27 @@ func (p *phone) post(ctx context.Context, name string, args, output any) error {
 	if err != nil || len(data) > inputLimit(name) || !operationName(name) {
 		return errors.New("invalid_argument")
 	}
-	// The CLI can pass raw JSON without MCP schema validation. Do not send
-	// obsolete scope or backend overrides even if the phone still accepts them.
+	// The CLI can pass raw JSON without MCP schema validation. Only one-shot
+	// packet options are accepted alongside an ID. Never override scope here.
 	if name == "capture_preflight" || name == "capture_start" {
 		var fields map[string]json.RawMessage
-		if json.Unmarshal(data, &fields) != nil || fields == nil ||
-			name == "capture_preflight" && len(fields) != 0 ||
-			name == "capture_start" && (len(fields) != 1 || fields["operationId"] == nil) {
+		if json.Unmarshal(data, &fields) != nil || fields == nil {
+			return errors.New("invalid_argument")
+		}
+		if name == "capture_start" {
+			var key string
+			if json.Unmarshal(fields["operationId"], &key) != nil || !operationID.MatchString(key) {
+				return errors.New("invalid_argument")
+			}
+			delete(fields, "operationId")
+		}
+		for field, v := range fields {
+			if (field != "packets" && field != "serverFirstPort") || string(v) == "null" {
+				return errors.New("invalid_argument")
+			}
+		}
+		var opts remote.PacketOptions
+		if json.Unmarshal(data, &opts) != nil || !opts.Valid() {
 			return errors.New("invalid_argument")
 		}
 	}

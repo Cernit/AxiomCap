@@ -3,15 +3,18 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 
 internal val CapApp.optionsLabel: String get() = buildList {
     add(budgetLabel(recordingOptions.budgetMiB))
+    if (packetTarget.isNotEmpty()) add("原始包")
     if (floatingControls) add("悬浮控制")
 }.joinToString(" · ")
 
@@ -62,6 +65,20 @@ internal fun CaptureOptions(nav: WorkspaceNavigator, close: () -> Unit) {
         }
         Setting("记录存储", Glyph.Database, app.recordingOptions.label,
             if (app.debug) "调整后从下次抓包生效" else "自动保存到本机") { recording = true }
+        if (!nav.hasCapture) {
+            DividerLine()
+            val eligible = app.setup.capabilities == Backend.VPN && app.setup.target.isNotBlank()
+            val enabled = eligible && app.packetTarget == app.setup.target
+            val description = "主要用于游戏抓包，可能产生大量数据"
+            Setting("录制 TCP / UDP 原始包", Glyph.Activity,
+                subtitle = if (eligible) description else "$description\n请选择本地 VPN 和单个目标应用",
+                trailing = { Toggle(enabled, "录制原始包", eligible && !app.busy, app::setPacketRecording) })
+            if (enabled) {
+                Note("仅对下次抓包生效")
+                LanAccessSetting(app, "访问局域网测试服")
+                ServerFirstPortSetting(app)
+            }
+        }
         if (app.debug) app.recordingStatus?.let { status ->
             InfoRow("本次已写入", status.label)
             if (status.warning.isNotBlank()) Note(status.warning, true)
@@ -86,10 +103,50 @@ internal fun CaptureOptions(nav: WorkspaceNavigator, close: () -> Unit) {
 }
 
 @Composable
+private fun ServerFirstPortSetting(app: CapApp) {
+    var expanded by rememberSaveable(app.packetTarget) { mutableStateOf(false) }
+    val port = app.serverFirstPort
+    val invalid = port.isNotEmpty() && port.validServerFirstPort() == null
+    HLine(Modifier.fillMaxWidth().clickable(
+        role = Role.Button, onClickLabel = if (expanded) "收起" else "展开",
+    ) { expanded = !expanded }.gutter().heightIn(min = 56.dp)) {
+        Column(Modifier.weight(1f)) {
+            Label("服务端先发的 TCP 端口", size = 15)
+            Gap(2)
+            Label("可选，不确定请留空", size = 13, color = Muted)
+        }
+        if (!expanded && port.isNotEmpty()) {
+            if (invalid) Label("端口无效", color = Gold)
+            else Label(port, color = Active, mono = true)
+        }
+        IconLine(if (expanded) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
+    }
+    if (expanded) {
+        Note("有些客户端要等服务器先发来欢迎包、协议版本或随机挑战值等数据，才会继续通信。仅在这种情况下填写服务器的 TCP 端口，可缩短首包等待时间。")
+        Entry(port, Modifier.fillMaxWidth().gutter(), "服务器 TCP 端口", mono = false,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)) {
+            if (it.length <= 5 && it.all { c -> c in '0'..'9' }) app.serverFirstPort = it
+        }
+        if (invalid) Note("该端口无效，将按常规方式探测。支持 1–65535，保留 DNS 端口 53。", true)
+        else if (port.isNotEmpty()) Note("HTTPS 解析、规则、脚本或流量插件需要探测协议时，仍按常规方式处理。")
+    }
+}
+
+@Composable
 internal fun RecordingBanner(nav: WorkspaceNavigator) {
     val app = nav.app
     val id = app.viewedSession
     val status = app.storedStatus(id) ?: return
+    status.packets?.let { p ->
+        HLine(Modifier.fillMaxWidth().background(Wash).gutter().heightIn(min = 44.dp)) {
+            IconLine(Glyph.Activity, Active, 17)
+            Label(p.summary, Modifier.weight(1f), 13, Body)
+            Link("原始包", Active, Glyph.ChevronRight) {
+                nav.recording = id
+                nav.push(WorkspacePage.PACKETS)
+            }
+        }
+    }
     val live = app.debug && id == app.session
     val warning = status.warning.isNotBlank()
     if (!warning && !status.closing) return

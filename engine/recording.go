@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"dev.axiomcap/engine/internal/packets"
 	"dev.axiomcap/remote"
 )
 
@@ -38,17 +39,21 @@ var (
 )
 
 type recordingOptions struct {
-	Dir       string
-	BudgetMiB int
-	BodyKiB   int
+	Dir             string
+	BudgetMiB       int
+	BodyKiB         int
+	Packets         bool `json:",omitempty"`
+	ServerFirstPort int  `json:",omitempty"`
 }
 
 func (o recordingOptions) valid() bool {
 	return filepath.IsAbs(o.Dir) && o.BudgetMiB >= 16 && o.BudgetMiB <= 4096 &&
-		o.BodyKiB >= 64 && o.BodyKiB <= maxStoredBody>>10
+		o.BodyKiB >= 64 && o.BodyKiB <= maxStoredBody>>10 &&
+		(o.ServerFirstPort == 0 || o.Packets && remote.ValidServerFirstPort(o.ServerFirstPort))
 }
 
 type recordingStatus struct {
+	Packets                                       *packets.Status `json:",omitempty"`
 	Flagged, High, Unchecked                      int
 	Replays, Modified, Blocked, Hits, Annotations int
 	Source, App, OfflineTitle                     string
@@ -86,6 +91,7 @@ type recorder struct {
 	feed    listFeed
 	edited  map[string]annotationView   // Notes surviving late completions, protected by Engine.mu.
 	streams map[string]*recordingStream // Active original HTTP bodies, protected by Engine.mu.
+	tap     *packets.Tap
 	// This lock protects only enqueue and close, never file I/O.
 	mu                 sync.Mutex
 	closed             bool
@@ -156,6 +162,10 @@ func (e *Engine) startRecordingLocked(o recordingOptions, c Config) {
 	r := &recorder{queue: make(chan recordEvent, recordQueueRows+maxReadSlots), done: make(chan struct{})}
 	m := recordingStatus{ID: e.session, Target: c.Target, Apps: c.Apps, Backend: c.Backend,
 		Started: time.Now().UnixMilli(), Limit: int64(o.BudgetMiB) << 20, BodyKiB: o.BodyKiB}
+	if o.Packets && c.packetScope() {
+		r.tap = packets.NewTap()
+		m.Packets = &packets.Status{}
+	}
 	r.status.Store(&m)
 	if e.recordings == nil {
 		e.recordings = map[string]*recorder{}
@@ -171,7 +181,8 @@ func (e *Engine) startRecordingLocked(o recordingOptions, c Config) {
 		e.mu.Lock()
 		// A Repeater request can be the only activity in a capture. Its
 		// final response may arrive after the live writer has closed.
-		empty := last.Count == 0 && last.Bytes == 0 && last.Missed == 0 &&
+		empty := (last.Packets == nil || *last.Packets == (packets.Status{})) &&
+			last.Count == 0 && last.Bytes == 0 && last.Missed == 0 &&
 			last.BodyMisses == 0 && last.Issue == "" && r.moments.Load() == nil &&
 			e.replays[m.ID] == 0 && e.history.pending[m.ID] == nil
 		if empty {
@@ -264,6 +275,7 @@ func (e *Engine) stopRecordingLocked() {
 	e.reads.mu.Lock()
 	e.reads.dropLiveLocked(func(v *liveSnapshot) bool { return v.writer == r })
 	e.reads.mu.Unlock()
+	r.tap.Flush(true)
 	// Drain any pending findings before sealing the recording, without
 	// waiting for JS from a foreground-service stop callback.
 	if e.passive.running {
@@ -525,6 +537,7 @@ func validSideName(name string) bool {
 }
 
 func (r *recorder) run(o recordingOptions) {
+	defer r.tap.Dispose()
 	m := r.state()
 	m.Closing = false // transient state, never store it on disk
 	s, err := openStore(o.Dir, m.ID)
@@ -544,8 +557,28 @@ func (r *recorder) run(o recordingOptions) {
 		return
 	}
 	w := recordWriter{recordStore: s, f: f, seen: make(map[string]diskChecks), meta: m}
+	var raw *packets.Writer
+	ready := r.tap.Ready()
+	if r.tap != nil {
+		raw = packets.NewWriter(s.dir)
+		defer raw.Close()
+	}
+	appendBatch := func(b *packets.Batch) {
+		w.meta.Bytes += raw.Append(b, w.meta.Limit-w.meta.Bytes-maxFrame)
+		r.tap.Release(b)
+	}
 	var marks *[]moment
 	flush := func(done bool) {
+		if raw != nil {
+			r.tap.Flush(done)
+			// Drain this checkpoint's prefix only. New traffic cannot
+			// indefinitely delay publishing the index or regular records.
+			for range len(ready) {
+				appendBatch(<-ready)
+			}
+			status := raw.Checkpoint(r.tap.Lost())
+			w.meta.Packets = &status
+		}
 		marks = r.moments.Load()
 		if marks != nil {
 			w.meta.Moments = *marks
@@ -572,8 +605,11 @@ func (r *recorder) run(o recordingOptions) {
 	var chunks []liveChunk
 	for {
 		select {
+		case b := <-ready:
+			appendBatch(b)
+			dirty = true
 		case <-tick.C:
-			if dirty || r.moments.Load() != marks {
+			if dirty || r.moments.Load() != marks || r.tap.Pending() {
 				flush(false)
 				dirty = false
 			}
@@ -634,6 +670,7 @@ func (r *recorder) run(o recordingOptions) {
 }
 
 func (r *recorder) failed(m recordingStatus) {
+	r.tap.Flush(true)
 	m.Issue = "无法创建抓包文件，当前记录仅在实时列表中显示"
 	status := m
 	r.status.Store(&status)

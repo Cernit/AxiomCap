@@ -1,7 +1,6 @@
 package dev.axiomcap
 
 import android.Manifest
-import android.content.pm.PackageManager
 import android.net.InetAddresses
 import android.os.Build
 import android.util.Patterns
@@ -25,6 +24,18 @@ import kotlinx.coroutines.*
 
 // After capture stops, the picker and guide both describe the next capture.
 internal val CapApp.methodSetup get() = if (debug) captureSetup else setup
+
+@Composable
+internal fun LanAccessSetting(app: CapApp, label: String = "局域网访问") {
+    if (Build.VERSION.SDK_INT < 37) return
+    var allowed by remember { mutableStateOf(app.lanAllowed()) }
+    if (!allowed) {
+        val permit = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            allowed = it
+        }
+        InfoRow(label, "按需授权") { permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }
+    }
+}
 
 @Composable
 fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
@@ -138,22 +149,7 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
                 else Note("选择有效的应用范围后会自动检测。")
             }
         }
-        if (Build.VERSION.SDK_INT >= 37) {
-            var allowed by remember {
-                mutableStateOf(
-                    app.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) ==
-                        PackageManager.PERMISSION_GRANTED
-                )
-            }
-            val permit =
-                rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-                    allowed = it
-                }
-            if (!allowed)
-                InfoRow("局域网访问", "按需授权") {
-                    permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-                }
-        }
+        LanAccessSetting(app)
         HLine(
             Modifier.fillMaxWidth().clickable { showInfo = !showInfo }.gutter().heightIn(min = 54.dp)
         ) {

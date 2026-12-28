@@ -114,6 +114,43 @@ func (c Config) inspect() bool {
 	return false
 }
 
+// A known server-first endpoint cannot send its greeting until we dial it.
+// Keep normal inspection whenever a control could need application metadata.
+// Re-evaluate at connection time because rules and plugins can change live.
+func (c Config) serverFirst(port int) bool {
+	if port == 0 || port == 53 || port != c.serverFirstPort || c.HTTPS || !c.packetScope() {
+		return false
+	}
+	for _, r := range c.Rules {
+		if r.Enabled {
+			return false
+		}
+	}
+	for _, s := range c.Scripts {
+		if s.Enabled {
+			return false
+		}
+	}
+	if h := c.plugins; h != nil {
+		h.mu.RLock()
+		defer h.mu.RUnlock()
+		if h.network != nil {
+			return false
+		}
+		for _, p := range h.list {
+			if !p.saved.Enabled {
+				continue
+			}
+			for _, kind := range []string{"request", "response", "responders", "passive"} {
+				if len(p.pkg.Manifest.Contributes[kind]) != 0 {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // Wait only briefly on unknown ports. A server-first protocol must not wait for
 // a client greeting. Once a TLS record starts, allow for a fragmented hello.
 func inspectTCP(conn net.Conn, reader *bufio.Reader, f *flow) (clientHello, io.Reader) {
@@ -182,7 +219,8 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 	}
 	var data io.Reader = reader
 	var ch clientHello
-	if c.inspect() {
+	serverFirst := c.serverFirst(f.Port)
+	if c.inspect() && !serverFirst {
 		ch, data = inspectTCP(conn, reader, &f)
 	}
 	if ctx.Err() != nil {
@@ -199,6 +237,9 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 	}
 	x := e.record(f, session)
 	x.Note = "未解析正文 · " + f.addr()
+	if serverFirst {
+		x.Note = "TCP 服务端先发 · " + f.addr()
+	}
 	if f.Protocol == "TLS" {
 		x.Note = "TLS 加密透传 · " + f.addr()
 	}

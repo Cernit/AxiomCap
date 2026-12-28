@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"dev.axiomcap/engine/internal/packets"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/sys/unix"
@@ -41,9 +42,15 @@ func TestTUNProtocols(t *testing.T) {
 	}{{"10.0.0.2", "192.0.2.7", ipv4.ProtocolNumber}, {"fd42::2", "2001:db8::7", ipv6.ProtocolNumber}} {
 		for _, backend := range []string{"vpn", "tproxy"} {
 			t.Run(backend+"/"+addr.src, func(t *testing.T) {
-				e, ca := testAuthority(t, "probe")
+				const target = "dev.test.probe"
+				e, ca := testAuthority(t, target)
 				cfg, _, _ := e.config()
 				cfg.Backend = backend
+				if backend == "vpn" {
+					cfg.Recording = diskTestOptions(t)
+					cfg.Recording.Packets = true
+					cfg.Recording.ServerFirstPort = 443 // controls must still run
+				}
 				defer e.switchMode(Config{Mode: "off"})
 				pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 				if err != nil {
@@ -67,7 +74,7 @@ func TestTUNProtocols(t *testing.T) {
 					case 17:
 						udpFlows.Add(1)
 					}
-					return "probe"
+					return target
 				}
 				out, err := e.execute(command{Op: "switch", Config: cfg, Data: ca.root.Raw, FD: pair[0]}, owner)
 				if err != nil {
@@ -161,7 +168,7 @@ func TestTUNProtocols(t *testing.T) {
 						t.Fatal(resp)
 					}
 					waitFor(t, e, func(x Exchange) bool {
-						return x.Protocol == httpVersion(true, i+2, 0) && x.DeliveredCode == 403 && x.App == "probe" && x.IP == addr.dst && x.Source == wantSource
+						return x.Protocol == httpVersion(true, i+2, 0) && x.DeliveredCode == 403 && x.App == target && x.IP == addr.dst && x.Source == wantSource
 					})
 				}
 				if tcpFlows.Load() != 1 || udpFlows.Load() != 1 || e.traffic.up.Load() == 0 || e.traffic.down.Load() == 0 {
@@ -195,6 +202,21 @@ func TestTUNProtocols(t *testing.T) {
 							}
 						}
 					})
+					m := stopDisk(t, e)
+					result, err := packetCommand(command{Op: "packetFlows", Session: m.ID, Path: cfg.Recording.Dir})
+					if err != nil {
+						t.Fatal(err)
+					}
+					count := map[string]int{}
+					for _, f := range result.(packets.Overview).Items {
+						if f.Up == 0 || f.Down == 0 {
+							t.Fatalf("one-way flow: %+v", f)
+						}
+						count[f.Transport]++
+					}
+					if count["TCP"] < 3 || count["UDP"] < 1 {
+						t.Fatal(count)
+					}
 				}
 			})
 		}

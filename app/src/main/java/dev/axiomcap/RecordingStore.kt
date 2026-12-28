@@ -32,19 +32,55 @@ internal data class RecordingStatus(
     val flagged: Int,
     val high: Int,
     val unchecked: Int,
+    val packets: PacketStatus? = null,
 ) {
     val label get() = "$count 条 · ${bytes(bytesWritten)} / ${budgetLabel((limit shr 20).toInt())}"
+}
+
+internal data class PacketStatus(
+    val count: Long, val flows: Int, val queue: Long, val storage: Long, val overflow: Long,
+    val invalid: Long, val issue: String,
+) {
+    val missed get() = queue + storage + overflow + invalid
+    val summary get() = "$flows 个连接 · $count 个包"
+}
+
+internal fun String.validServerFirstPort() = toIntOrNull()?.takeIf { it in 1..65535 && it != 53 }
+
+// Both entry points use the service's committed choice. Do not re-read UI
+// state or silently switch targets if setup changed during preparation.
+internal fun Json.applyPacketOptions(launch: Json?) {
+    val recording = optJSONObject("Recording")
+    recording?.remove("Packets")
+    recording?.remove("ServerFirstPort")
+    if (launch == null) return
+    val target = launch.str("Target")
+    check(recording != null && target.isNotBlank() && str("Mode") == "debug" &&
+        str("Backend") == Backend.VPN.id && !has("Apps") && str("Target") == target
+    ) { "原始包录制范围已变更，请重新开始抓包" }
+    val port = launch.optInt("ServerFirstPort")
+    check(port == 0 || port in 1..65535 && port != 53) { "服务端先发端口无效" }
+    recording.put("Packets", true)
+    if (port != 0) recording.put("ServerFirstPort", port)
+}
+
+private fun Json.packetStatus() = optJSONObject("Packets")?.let {
+    PacketStatus(it.optLong("Count"), it.optInt("Flows"), it.optLong("QueueDrops"),
+        it.optLong("StorageDrops"), it.optLong("FlowDrops"), it.optLong("Invalid"), it.str("Issue"))
 }
 
 internal fun Json.recordingWarning() = listOfNotNull(
     str("Issue").ifEmpty { null },
     optInt("Missed").takeIf { it > 0 }?.let { "$it 次记录更新未写入" },
     optInt("BodyMisses").takeIf { it > 0 }?.let { "$it 段正文未能完整保留" },
+    packetStatus()?.let { p ->
+        p.issue.ifEmpty { if (p.missed > 0) "本机漏记 ${p.missed} 个包" else null }
+    },
 ).joinToString(" · ")
 
 internal fun Json.asRecordingStatus() = str("ID").takeIf { it.isNotEmpty() }?.let {
     RecordingStatus(it, optInt("Count"), optLong("Bytes"), optLong("Limit"), recordingWarning(), optBoolean("Closing"),
-        optInt("Flagged"), optInt("High"), optInt("Unchecked"))
+        optInt("Flagged"), optInt("High"), optInt("Unchecked"), packetStatus())
 }
 
 internal data class Saved(
@@ -110,6 +146,14 @@ internal class RecordingStore(private val context: Context) {
     suspend fun export(uri: Uri, session: String, index: Json, side: String): Long = withContext(Dispatchers.IO) {
         val dest = context.contentResolver.openFileDescriptor(uri, "wt") ?: error("无法创建文件")
         dest.use { writeBody(it, session, index, side) }
+    }
+
+    suspend fun exportPackets(uri: Uri, session: String, flow: Int): Long = withContext(Dispatchers.IO) {
+        val dest = context.contentResolver.openFileDescriptor(uri, "wt") ?: error("无法创建文件")
+        dest.use {
+            Bridge.invoke("packetExport", "Path" to root, "Session" to session,
+                "ID" to flow.takeIf { it > 0 }?.toString(), "FD" to it.detachFd()).getLong("Bytes")
+        }
     }
 
     private fun writeBody(dest: ParcelFileDescriptor, session: String, index: Json, side: String): Long {

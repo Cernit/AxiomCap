@@ -65,6 +65,12 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 
 构建时会从 Android 运行时依赖和 Go 引擎中提取模块与版本。新增或升级组件时，请同步核对[项目署名和用途](app/src/main/java/dev/axiomcap/OpenSourceCatalog.kt)与[许可文件](app/src/main/assets/notices/)。
 
+## 游戏和自定义协议
+
+在手机选择 **本地 VPN** 和单个已获授权、独占 UID 的测试应用，打开 **其他设置 → 录制 TCP / UDP 原始包**。该选项默认关闭，仅对下次抓包生效，支持手机和远程启动。点实时列表或历史会话中的 **原始包**，按连接查看双向时间线、包速率、包长与间隔，或导出 PCAPNG。
+
+[原始包使用说明](docs/packets.md)介绍游戏协议提示、TCP 分帧、字节范围和测试方法。
+
 ## 电脑连接
 
 1. 手机上打开「工具 → 远程连接 → 开启局域网连接」。让电脑和手机连到同一可信局域网。
@@ -95,6 +101,8 @@ axiomcap-mcp call capture_start
 axiomcap-mcp call records_list '{"sessionId":"本次会话ID","source":"liveHistory","includeContext":true}'
 axiomcap-mcp call records_analyze '{"sessionId":"本次会话ID","source":"liveHistory","version":"列表版本"}'
 ```
+
+要在本次启动时[录制 TCP / UDP 原始包](docs/packets.md#从-axiomcap-mcp-启动)，给 `capture_preflight` 和 `capture_start` 都传入 `{"packets":true}`。省略时沿用手机的下次抓包选项，显式传入 `{"packets":false}` 可关闭本次录制。
 
 **通过 MCP 分析大批记录时，先调用 `records_analyze`。** 从桌面端 2.5.0 起，手机统计全部匹配记录，MCP 默认只返回每组 3 个样本。再按返回的 `version` 调用 `records_list` 查看 10 条摘要，选中记录后用 `records_body` 读取需要的字节。桌面端会自动跳过只有扫描进度的页面，详见[大数据量下的 MCP 调用](docs/design/CORE-MCP.md#通过-mcp-分析大批记录)。
 

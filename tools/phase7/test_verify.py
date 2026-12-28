@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from run import DeviceUnavailable, outcome, query
+from run import DeviceUnavailable, outcome, query, working_refs
 from verify import LAB, percentiles, port_reuses, verify
 
 
@@ -59,6 +59,51 @@ def fixture(count):
 
 
 class VerificationTest(unittest.TestCase):
+    def test_compare_working_set_across_mcp_page_limits(self):
+        rows = [{"ref": {"sessionId": "s", "recordId": str(i)}} for i in range(90)]
+        for count in (25, 90):
+            for size in (10, 80):
+                client = Mock()
+                client.call.side_effect = [
+                    {"version": "v", "items": rows[i:min(i + size, count)],
+                     "nextCursor": str(i + size) if i + size < count else ""}
+                    for i in range(0, count, size)
+                ]
+                self.assertEqual(working_refs(client, "s"), [row["ref"] for row in rows[:min(count, 80)]])
+                for i, call in enumerate(client.call.call_args_list):
+                    expected = {"sessionId": "s", "source": "workingSet", "limit": 80}
+                    if i:
+                        expected["cursor"] = str(i * size)
+                    self.assertEqual(call.args, ("records_list", expected))
+
+    def test_working_set_rejects_changed_versions_and_repeated_cursors(self):
+        for version, error in (("different", "changed"), ("v", "repeated")):
+            client = Mock()
+            page = {"version": "v", "items": [], "nextCursor": "cursor"}
+            client.call.side_effect = [page, dict(page, version=version)]
+            with self.assertRaisesRegex(RuntimeError, error):
+                working_refs(client, "s")
+
+    def test_remote_packets_match_sealed_session(self):
+        data = fixture(5)
+        data["packetStatus"] = dict(packets=True, sessionId="s", packetCount=9, packetFlows=1, packetMissed=0)
+        data["packetArchive"] = dict(data["packetStatus"], historyStatus="closed", packetCount=10)
+        saved = dict(Count=10, Flows=1, QueueDrops=0, StorageDrops=0, FlowDrops=0, Invalid=0, Issue="")
+        data["capture"]["status"]["Packets"] = saved
+        self.assertEqual(verify(data)["packets"], 10)
+        for field, value in (("Count", 8), ("QueueDrops", 1), ("Issue", "storage")):
+            data["capture"]["status"]["Packets"] = {**saved, field: value}
+            with self.assertRaisesRegex(RuntimeError, "packet"):
+                verify(data)
+        data["capture"]["status"]["Packets"] = saved
+        data["packetArchive"]["packetCount"] = 9
+        with self.assertRaisesRegex(RuntimeError, "final packet counts"):
+            verify(data)
+        data["packetArchive"]["packetCount"] = 10
+        data["packetStatus"]["sessionId"] = "other"
+        with self.assertRaisesRegex(RuntimeError, "missing packet"):
+            verify(data)
+
     def test_replay_waits_for_terminal_state_without_resubmission(self):
         client = Mock()
         for state in ("preparing", "pending", "executing", "succeeded", "failed"):
