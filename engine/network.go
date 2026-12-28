@@ -86,7 +86,19 @@ func hello(conn net.Conn, r io.Reader) (clientHello, io.Reader) {
 	}}).Handshake()
 	return ch, io.MultiReader(&saved, r)
 }
-func (f flow) addr() string { return net.JoinHostPort(f.IP, strconv.Itoa(f.Port)) }
+func (f flow) addr() string {
+	if f.upstream != nil && f.upstream.target != "" {
+		return f.upstream.target
+	}
+	host := f.IP
+	if host == "" {
+		host = f.Host
+	}
+	if host == "" {
+		return ""
+	}
+	return net.JoinHostPort(host, strconv.Itoa(f.Port))
+}
 func inspectPort(port int) bool {
 	switch port {
 	case 80, 443, 853, 3000, 5000, 8000, 8080, 8081, 8443, 8888, 9000, 9090, 50051:
@@ -143,12 +155,28 @@ func (c Config) serverFirst(port int) bool {
 // a client greeting. Once a TLS record starts, allow for a fragmented hello.
 func inspectTCP(conn net.Conn, reader *bufio.Reader, f *flow) (clientHello, io.Reader) {
 	delay := 150 * time.Millisecond
-	if inspectPort(f.Port) {
+	if f.localProxy || inspectPort(f.Port) {
 		delay = 8 * time.Second
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(delay))
 	defer conn.SetReadDeadline(time.Time{})
 	if b, err := reader.Peek(1); err == nil {
+		if f.localProxy {
+			if b[0] >= 'A' && b[0] <= 'Z' {
+				if isHTTPConnect(reader) {
+					f.Protocol = "CONNECT"
+				} else if isHTTPProxyForm(reader) {
+					f.Protocol = "HTTP_PROXY"
+				}
+			}
+			if f.Protocol == "TCP" {
+				b, _ := reader.Peek(min(1024, reader.Buffered()))
+				if proto := tcpProtocol(b, f.Port); proto != "" {
+					f.Protocol = proto
+				}
+			}
+			return clientHello{}, reader
+		}
 		switch {
 		case b[0] == 0x10:
 			if proto := mqttProtocol(reader); proto != "" {
@@ -161,7 +189,10 @@ func inspectTCP(conn net.Conn, reader *bufio.Reader, f *flow) (clientHello, io.R
 			}
 			_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
 			ch, data := hello(conn, reader)
-			f.Host, f.Protocol, f.ALPN = ch.host, "TLS", visibleALPN(ch.protos)
+			if ch.host != "" {
+				f.Host = ch.host
+			}
+			f.Protocol, f.ALPN = "TLS", visibleALPN(ch.protos)
 			f.Application = tlsApplication(ch)
 			return ch, data
 		case b[0] >= 'A' && b[0] <= 'Z':
@@ -171,6 +202,10 @@ func inspectTCP(conn net.Conn, reader *bufio.Reader, f *flow) (clientHello, io.R
 				if string(p) == http2.ClientPreface {
 					f.Protocol = "HTTP/2"
 				}
+			} else if f.upstream == nil && isHTTPConnect(reader) {
+				f.Protocol = "CONNECT"
+			} else if f.upstream == nil && isHTTPProxyForm(reader) {
+				f.Protocol = "HTTP_PROXY"
 			} else if isHTTP1(reader) {
 				f.Protocol = "HTTP/1.1"
 			}
@@ -190,6 +225,10 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
+	e.tcpWithReader(ctx, f, conn, bufio.NewReader(conn), ca)
+}
+
+func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reader *bufio.Reader, ca *axiomCapCA) {
 	c, session, active := e.config()
 	if ctx != active || ctx.Err() != nil {
 		return
@@ -197,22 +236,57 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 	// The OS scopes the tunnel by UID. If a socket has a conflicting owner,
 	// forward it without parsing, applying controls, or storing its contents.
 	if c.Apps != nil && !c.Apps.allows("", f.App) {
-		e.relayTCP(ctx, conn, conn, f.addr(), Exchange{}, false)
+		e.relayTCP(ctx, conn, reader, f, Exchange{}, false)
 		return
 	}
 	f.Protocol, f.Transport = "TCP", "TCP"
-	reader := bufio.NewReader(conn)
-	if f.Port == 53 {
+	if f.Port == 53 && !f.localProxy {
 		e.dnsTCP(ctx, f, conn, reader, session)
 		return
 	}
 	var data io.Reader = reader
 	var ch clientHello
-	serverFirst := c.serverFirst(f.Port)
+	serverFirst := !f.localProxy && f.upstream == nil && c.serverFirst(f.Port)
 	if !serverFirst {
 		ch, data = inspectTCP(conn, reader, &f)
 	}
 	if ctx.Err() != nil {
+		return
+	}
+	if f.Protocol == "CONNECT" && f.upstream == nil {
+		_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		creq, err := readConnectRequest(reader)
+		_ = conn.SetReadDeadline(time.Time{})
+		if err != nil {
+			_, _ = io.WriteString(conn, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+			return
+		}
+		if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			return
+		}
+		inner := flow{
+			Connection: f.Connection,
+			App:        f.App,
+			Source:     f.Source,
+			IP:         creq.ip,
+			Host:       creq.host,
+			Port:       creq.port,
+			upstream: &proxyUpstream{
+				addr:   f.addr(),
+				target: creq.targetAddr,
+				auth:   creq.auth,
+			},
+		}
+		e.tcpWithReader(ctx, inner, conn, reader, ca)
+		return
+	}
+	if f.Protocol == "HTTP_PROXY" && f.upstream == nil {
+		proxyAddr := f.addr()
+		f.Protocol = "HTTP/1.1"
+		f.localProxy = false
+		f.upstream = &proxyUpstream{addr: proxyAddr}
+		client := &bufferedConn{Conn: conn, reader: data, closed: make(chan struct{})}
+		e.serve(ctx, client, client.closed, e.explicitProxyHandler(ctx, f, ca, session))
 		return
 	}
 	client := &bufferedConn{Conn: conn, reader: data, closed: make(chan struct{})}
@@ -241,13 +315,15 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 		return
 	}
 	if f.Protocol == "TLS" {
-		x.TLSReason = c.tlsDecision(f, ca, ch.offers("h2") || ch.offers("http/1.1") || len(ch.protos) == 0 && inspectPort(f.Port) && f.Port != 853)
+		sniFlow := f
+		sniFlow.Host = ch.host
+		x.TLSReason = c.tlsDecision(sniFlow, ca, ch.offers("h2") || ch.offers("http/1.1") || len(ch.protos) == 0 && inspectPort(f.Port) && f.Port != 853)
 	}
 	if f.Protocol == "TLS" && x.TLSReason == "" {
 		destAddr := f.addr()
 		t := tls.Server(client, &tls.Config{
 			GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-				return ca.certificateForFlow(ctx, destAddr, h, false)
+				return ca.certificateForFlowViaProxy(ctx, destAddr, h, false, f.upstream)
 			},
 			NextProtos:             []string{"h2", "http/1.1"},
 			MinVersion:             tls.VersionTLS12,
@@ -276,15 +352,14 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 	if c.capturePaused {
 		e.resumeContent(conn, f, session)
 	}
-	e.relayTCP(ctx, conn, data, f.addr(), x, !c.capturePaused)
+	e.relayTCP(ctx, conn, data, f, x, !c.capturePaused)
 }
 
-func (e *Engine) relayTCP(ctx context.Context, conn net.Conn, data io.Reader, dest string, x Exchange, debug bool) {
+func (e *Engine) relayTCP(ctx context.Context, conn net.Conn, data io.Reader, f flow, x Exchange, debug bool) {
 	if debug {
 		e.put(x)
 	}
-	d := net.Dialer{Timeout: 12 * time.Second}
-	remote, err := d.DialContext(ctx, "tcp", dest)
+	remote, err := e.dialUpstreamTCP(ctx, f, 12*time.Second)
 	if err != nil {
 		if debug {
 			x.State = "连接失败"
@@ -307,7 +382,7 @@ func (e *Engine) relayTCP(ctx context.Context, conn net.Conn, data io.Reader, de
 		go func() {
 			defer close(done)
 			e.relayMQTT(remote, data, x, true)
-			_ = remote.(*net.TCPConn).CloseWrite()
+			closeWrite(remote)
 		}()
 		e.relayMQTT(conn, remote, x, false)
 		_ = conn.Close()
@@ -318,7 +393,7 @@ func (e *Engine) relayTCP(ctx context.Context, conn net.Conn, data io.Reader, de
 	}
 	go func() {
 		_, _ = io.Copy(remote, data)
-		_ = remote.(*net.TCPConn).CloseWrite()
+		closeWrite(remote)
 	}()
 	var src io.Reader = remote
 	if debug && x.Protocol == "TCP" {
@@ -354,7 +429,7 @@ func (e *Engine) serve(ctx context.Context, client net.Conn, closed <-chan struc
 // Each downstream connection owns one upstream pool. Streams share a transport,
 // never decisions, request contexts or mutable exchange data.
 func (e *Engine) serveH2(ctx context.Context, conn net.Conn, closed <-chan struct{}, f flow, secure bool, session string) {
-	tr := e.transport(f.addr(), 2, secure)
+	tr := e.transportWithProxy(f.addr(), 2, secure, f.upstream)
 	defer tr.CloseIdleConnections()
 	e.serve(ctx, conn, closed, e.proxy(f, secure, session, tr))
 }

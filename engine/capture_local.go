@@ -40,6 +40,9 @@ func (c Config) validateCapture() error {
 	if len(c.UnpinMacKey) != 0 && len(c.UnpinMacKey) != 32 {
 		return errors.New("Unpin 会话密钥长度无效")
 	}
+	if err := validateLocalProxies(c.LocalProxies); err != nil {
+		return err
+	}
 	return nil
 }
 

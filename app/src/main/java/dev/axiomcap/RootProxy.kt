@@ -125,29 +125,50 @@ internal class RootProxy private constructor(
     }
 
     private fun prepare(
-        commandName: String, myUid: Int, mode: AppMode, uids: Set<Int>, port4: Int, port6: Int, tunReady: Boolean,
+        commandName: String,
+        myUid: Int,
+        mode: AppMode,
+        uids: Set<Int>,
+        port4: Int,
+        port6: Int,
+        tunReady: Boolean,
         packets: Boolean = false,
+        localProxies: List<LocalProxyEndpoint> = emptyList(),
     ): RootCoverage {
         require(myUid > 0 && uids.all { it >= 0 && it != myUid }) { "无效的目标 UID" }
         require((mode == AppMode.ALL) == uids.isEmpty()) { "请重新选择目标应用" }
         require(port4 in 0..65535 && port6 in 0..65535) { "无效的监听端口" }
         val target = if (uids.isEmpty()) "all" else mode.name.lowercase() + ":" + uids.sorted().joinToString(",")
-        val line = "$commandName $myUid $target $port4 $port6 ${if (tunReady) 1 else 0}" + if (packets) " packets" else ""
+        val modeArg = if (packets) "packets" else "default"
+        val proxies = if (packets) "none" else formatLocalProxiesWire(normalizeLocalProxies(localProxies))
+        val line = "$commandName $myUid $target $port4 $port6 ${if (tunReady) 1 else 0} $modeArg $proxies"
         return RootCoverage.parse(command(line, 32_000L + 200L * uids.size))
     }
 
     fun setup(
-        myUid: Int, mode: AppMode, uids: Set<Int>, port4: Int, port6: Int, tunReady: Boolean,
+        myUid: Int,
+        mode: AppMode,
+        uids: Set<Int>,
+        port4: Int,
+        port6: Int,
+        tunReady: Boolean,
         packets: Boolean = false,
+        localProxies: List<LocalProxyEndpoint> = emptyList(),
     ) {
         if (packets) require(mode == AppMode.INCLUDE && uids.size == 1) { "录制原始包需要选择一个独占 UID 的应用" }
         if (packets && (!tunReady || port4 != 0 || port6 != 0)) throw RootPacketPathUnavailable()
-        val actual = prepare("SETUP", myUid, mode, uids, port4, port6, tunReady, packets)
+        val actual = prepare("SETUP", myUid, mode, uids, port4, port6, tunReady, packets, localProxies)
         // SETUP has not linked OUTPUT yet. Never commit a partial packet recording.
         if (packets && !actual.allTun) throw RootPacketPathUnavailable()
         check(actual.usable) { "Root 无可用的 TCP 或 UDP 转发路径，请检查系统支持或使用本地 VPN" }
         check(command("COMMIT", 8_000L) == "OK") { "Root 转发规则未生效，请重新检测" }
         coverage = actual
+    }
+
+    fun updateLocalProxies(localProxies: List<LocalProxyEndpoint>): Boolean {
+        if (!alive) return false
+        val wire = formatLocalProxiesWire(normalizeLocalProxies(localProxies))
+        return runCatching { command("PROXIES $wire", 6_000L) == "OK" }.getOrDefault(false)
     }
 
     fun lookupUid(protocol: Int, localIp: String, localPort: Int, remoteIp: String, remotePort: Int): Int {

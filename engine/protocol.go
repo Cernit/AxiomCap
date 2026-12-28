@@ -9,6 +9,62 @@ import (
 	"strings"
 )
 
+func peekFirstLine(r *bufio.Reader) ([]byte, bool) {
+	for {
+		buf, _ := r.Peek(r.Buffered())
+		if line, _, ok := bytes.Cut(buf, []byte{'\n'}); ok {
+			return bytes.TrimSuffix(line, []byte{'\r'}), true
+		}
+		if len(buf) == r.Size() {
+			return nil, false
+		}
+		if _, err := r.Peek(len(buf) + 1); err != nil {
+			return nil, false
+		}
+	}
+}
+
+func isHTTPConnect(r *bufio.Reader) bool {
+	p, err := r.Peek(8)
+	if err != nil || !bytes.Equal(p, []byte("CONNECT ")) {
+		return false
+	}
+	line, ok := peekFirstLine(r)
+	if !ok {
+		return false
+	}
+	var rest []byte
+	switch {
+	case bytes.HasSuffix(line, []byte(" HTTP/1.1")):
+		rest = line[8 : len(line)-9]
+	case bytes.HasSuffix(line, []byte(" HTTP/1.0")):
+		rest = line[8 : len(line)-9]
+	default:
+		return false
+	}
+	if len(rest) == 0 || bytes.IndexByte(rest, ' ') >= 0 {
+		return false
+	}
+	_, _, _, _, err = parseConnectAuthority(string(rest))
+	return err == nil
+}
+
+func isHTTPProxyForm(r *bufio.Reader) bool {
+	if !isHTTP1(r) {
+		return false
+	}
+	line, ok := peekFirstLine(r)
+	if !ok {
+		return false
+	}
+	sp := bytes.IndexByte(line, ' ')
+	if sp < 0 || sp+1 >= len(line) {
+		return false
+	}
+	rest := line[sp+1:]
+	return len(rest) >= 7 && strings.EqualFold(string(rest[:7]), "http://")
+}
+
 // Require the method delimiter and a plausible request target. For instance
 // "POST" can also start a non-HTTP command on a custom port.
 func isHTTP1(r *bufio.Reader) bool {
@@ -23,7 +79,7 @@ func isHTTP1(r *bufio.Reader) bool {
 				"PROPFIND", "PROPPATCH", "COPY", "MOVE", "LOCK", "UNLOCK", "MKCOL",
 				"REPORT", "SEARCH", "ACL", "PURGE", "LINK", "UNLINK", "MKCALENDAR":
 				target, err := r.Peek(n + 1)
-				if err != nil || target[n] != '/' && target[n] != '*' && target[n] != 'h' {
+				if err != nil || target[n] != '/' && target[n] != '*' && target[n] != 'h' && target[n] != 'H' {
 					return false
 				}
 				// SIP and RTSP also have OPTIONS. Check the actual version

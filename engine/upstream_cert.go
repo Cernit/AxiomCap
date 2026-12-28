@@ -60,21 +60,23 @@ type upstreamProbeCall struct {
 }
 
 type upstreamCertCache struct {
-	mu       sync.Mutex
-	entries  map[string]*upstreamBundle
-	inflight map[string]*upstreamProbeCall
-	nowFn    func() time.Time
-	tcpFn    func(ctx context.Context, destAddr, sni string) (upstreamBundle, bool)
-	quicFn   func(ctx context.Context, destAddr, sni string) (upstreamBundle, bool)
+	mu         sync.Mutex
+	entries    map[string]*upstreamBundle
+	inflight   map[string]*upstreamProbeCall
+	nowFn      func() time.Time
+	tcpFn      func(ctx context.Context, destAddr, sni string) (upstreamBundle, bool)
+	tcpProxyFn func(ctx context.Context, destAddr, sni string, proxy *proxyUpstream) (upstreamBundle, bool)
+	quicFn     func(ctx context.Context, destAddr, sni string) (upstreamBundle, bool)
 }
 
 func newUpstreamCertCache() *upstreamCertCache {
 	return &upstreamCertCache{
-		entries:  make(map[string]*upstreamBundle),
-		inflight: make(map[string]*upstreamProbeCall),
-		nowFn:    time.Now,
-		tcpFn:    probeUpstreamTCP,
-		quicFn:   probeUpstreamQUIC,
+		entries:    make(map[string]*upstreamBundle),
+		inflight:   make(map[string]*upstreamProbeCall),
+		nowFn:      time.Now,
+		tcpFn:      probeUpstreamTCP,
+		tcpProxyFn: probeUpstreamTCPViaProxy,
+		quicFn:     probeUpstreamQUIC,
 	}
 }
 
@@ -86,10 +88,17 @@ func (c *upstreamCertCache) now() time.Time {
 }
 
 func (c *upstreamCertCache) lookup(ctx context.Context, destAddr, sni string, allowQUIC bool) upstreamBundle {
+	return c.lookupViaProxy(ctx, destAddr, sni, allowQUIC, nil)
+}
+
+func (c *upstreamCertCache) lookupViaProxy(ctx context.Context, destAddr, sni string, allowQUIC bool, proxy *proxyUpstream) upstreamBundle {
 	if c == nil || destAddr == "" || sni == "" {
 		return upstreamBundle{failed: true}
 	}
 	key := destAddr + "|" + sni
+	if proxy != nil && proxy.addr != "" {
+		key = proxy.addr + "|" + key
+	}
 	now := c.now()
 
 	c.mu.Lock()
@@ -118,7 +127,7 @@ func (c *upstreamCertCache) lookup(ctx context.Context, destAddr, sni string, al
 	c.inflight[key] = call
 	c.mu.Unlock()
 
-	bundle := c.doProbe(ctx, destAddr, sni, allowQUIC)
+	bundle := c.doProbe(ctx, destAddr, sni, allowQUIC, proxy)
 	bundle.fetchedAt = c.now()
 
 	c.mu.Lock()
@@ -145,7 +154,17 @@ func (c *upstreamCertCache) lookup(ctx context.Context, destAddr, sni string, al
 	return bundle
 }
 
-func (c *upstreamCertCache) doProbe(ctx context.Context, destAddr, sni string, allowQUIC bool) upstreamBundle {
+func (c *upstreamCertCache) doProbe(ctx context.Context, destAddr, sni string, allowQUIC bool, proxy *proxyUpstream) upstreamBundle {
+	if proxy != nil && proxy.addr != "" {
+		proxyProbe := c.tcpProxyFn
+		if proxyProbe == nil {
+			proxyProbe = probeUpstreamTCPViaProxy
+		}
+		if b, ok := proxyProbe(ctx, destAddr, sni, proxy); ok {
+			return b
+		}
+		return upstreamBundle{failed: true}
+	}
 	tcpProbe := c.tcpFn
 	if tcpProbe == nil {
 		tcpProbe = probeUpstreamTCP
@@ -225,6 +244,42 @@ func probeUpstreamTCP(ctx context.Context, destAddr, sni string) (upstreamBundle
 		return captured, true
 	}
 	_ = err
+	return upstreamBundle{failed: true}, false
+}
+
+func probeUpstreamTCPViaProxy(ctx context.Context, destAddr, sni string, proxy *proxyUpstream) (upstreamBundle, bool) {
+	if proxy == nil || proxy.addr == "" {
+		return probeUpstreamTCP(ctx, destAddr, sni)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, upstreamTCPProxyProbeTimeout)
+	defer cancel()
+
+	rawConn, err := dialViaHTTPProxy(probeCtx, proxy.addr, destAddr, proxy.auth, upstreamTCPProxyProbeTimeout)
+	if err != nil {
+		return upstreamBundle{failed: true}, false
+	}
+	defer rawConn.Close()
+
+	var captured upstreamBundle
+	var ok bool
+	tlsConn := tls.Client(rawConn, &tls.Config{
+		ServerName:         sni,
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true, // Probe-only: never sends HTTP data or credentials.
+		NextProtos:         []string{"h2", "http/1.1"},
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			captured, ok = captureConnectionState(cs)
+			return errProbeCaptured
+		},
+	})
+	_ = tlsConn.HandshakeContext(probeCtx)
+	if !ok {
+		captured, ok = captureConnectionState(tlsConn.ConnectionState())
+	}
+	_ = tlsConn.Close()
+	if ok {
+		return captured, true
+	}
 	return upstreamBundle{failed: true}, false
 }
 

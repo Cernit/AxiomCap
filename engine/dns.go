@@ -272,8 +272,7 @@ func (e *Engine) dnsTCP(ctx context.Context, f flow, conn net.Conn, data io.Read
 			continue
 		}
 		if remote == nil {
-			d := net.Dialer{Timeout: 12 * time.Second}
-			remote, err = d.DialContext(ctx, "tcp", f.addr())
+			remote, err = e.dialUpstreamTCP(ctx, f, 12*time.Second)
 			if err != nil {
 				return
 			}

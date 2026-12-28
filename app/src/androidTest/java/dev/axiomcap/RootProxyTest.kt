@@ -824,4 +824,37 @@ class RootProxyTest {
             assertTrue(tcp.verifyHealthy())
         }
     }
+
+    @Test
+    fun emulatorLocalLoopbackProxyRulesAndLiveUpdates() {
+        val proxy = proxy(shell())
+        try {
+            val initial = listOf(LocalProxyEndpoint(4, "127.0.0.1", 7890))
+            proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, false, localProxies = initial)
+            assertTrue(proxy.verifyHealthy())
+            val outChain = run("su 0 iptables -t nat -S AXIOMCAP_OUT")
+            assertTrue(outChain, outChain.contains("-o lo -p tcp -j AXIOMCAP_PROXY"))
+            val proxyChain = run("su 0 iptables -t nat -S AXIOMCAP_PROXY")
+            assertTrue(proxyChain, proxyChain.contains("-d 127.0.0.1/32") && proxyChain.contains("--dport 7890") && proxyChain.contains("--to-ports 38010"))
+
+            assertTrue(proxy.updateLocalProxies(listOf(LocalProxyEndpoint(4, "127.0.0.1", 10809))))
+            assertTrue(proxy.verifyHealthy())
+            val updated = run("su 0 iptables -t nat -S AXIOMCAP_PROXY")
+            assertFalse(updated, updated.contains("--dport 7890"))
+            assertTrue(updated, updated.contains("--dport 10809"))
+
+            // Clearing proxies empties AXIOMCAP_PROXY while leaving AXIOMCAP_OUT healthy.
+            assertTrue(proxy.updateLocalProxies(emptyList()))
+            assertTrue(proxy.verifyHealthy())
+            assertFalse(run("su 0 iptables -t nat -S AXIOMCAP_PROXY").contains("-A AXIOMCAP_PROXY"))
+
+            // Tampering with AXIOMCAP_PROXY must fail health checks.
+            assertTrue(proxy.updateLocalProxies(initial))
+            run("su 0 iptables -t nat -F AXIOMCAP_PROXY")
+            assertFalse(proxy.verifyHealthy())
+        } finally {
+            proxy.close()
+        }
+        assertFalse(run("su 0 iptables -t nat -S").contains("AXIOMCAP_PROXY"))
+    }
 }

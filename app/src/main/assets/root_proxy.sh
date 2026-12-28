@@ -9,6 +9,7 @@ case "$(id -u 2>/dev/null)" in
     *) echo "ERR ROOT_REQUIRED"; exit 1 ;;
 esac
 CHAIN=AXIOMCAP_OUT
+PROXY_CHAIN=AXIOMCAP_PROXY
 TCP_CHAIN=AXIOMCAP_TCP
 UDP_CHAIN=AXIOMCAP_UDP
 NATIVE_CHAIN=AXIOMCAP_TPROXY
@@ -43,6 +44,13 @@ tcp4=direct
 tcp6=direct
 udp4=direct
 udp6=direct
+redirect_port4=0
+redirect_port6=0
+proxy4_ready=0
+proxy6_ready=0
+proxy4_rules=
+proxy6_rules=
+proxy_entries=
 
 # Extract only an APK-bundled helper verified by the application. The
 # temporary executable and handshake files are accessible only to Root.
@@ -138,6 +146,16 @@ exclusions() {
             ipt "$1" -t "$2" -A "$3" -m owner --uid-owner "$uid" -j RETURN || return 1
         done
     fi
+    if [ "$2" = mangle ]; then
+        # Do not steal protected sockets or marks in our own field. Marks
+        # outside it survive --set-xmark, even if they vary between packets.
+        ipt "$1" -t mangle -A "$3" -m mark ! --mark 0/0x13020000 -j RETURN || return 1
+    else
+        ipt "$1" -t nat -A "$3" -m mark --mark 0x20000/0x20000 -j RETURN || true
+        if [ "$4" = 1 ]; then
+            ipt "$1" -t nat -A "$3" -o lo -p tcp -j "$PROXY_CHAIN" || return 1
+        fi
+    fi
     ipt "$1" -t "$2" -A "$3" -o lo -j RETURN || return 1
     if [ "$1" = 4 ]; then
         skip="0.0.0.0/8 127.0.0.0/8 224.0.0.0/4 240.0.0.0/4"
@@ -147,13 +165,6 @@ exclusions() {
     for addr in $skip; do
         ipt "$1" -t "$2" -A "$3" -d "$addr" -j RETURN || return 1
     done
-    if [ "$2" = mangle ]; then
-        # Do not steal protected sockets or marks in our own field. Marks
-        # outside it survive --set-xmark, even if they vary between packets.
-        ipt "$1" -t mangle -A "$3" -m mark ! --mark 0/0x13020000 -j RETURN || return 1
-    else
-        ipt "$1" -t nat -A "$3" -m mark --mark 0x20000/0x20000 -j RETURN || true
-    fi
 }
 target_rule() {
     case "$selection" in
@@ -173,6 +184,8 @@ remember_chain() {
     case "$1:$3" in
         4:$CHAIN|4:$TCP_CHAIN) tcp4_rules=$chain ;;
         6:$CHAIN|6:$TCP_CHAIN) tcp6_rules=$chain ;;
+        4:$PROXY_CHAIN) proxy4_rules=$chain ;;
+        6:$PROXY_CHAIN) proxy6_rules=$chain ;;
         4:$NATIVE_CHAIN) native4_rules=$chain ;;
         6:$NATIVE_CHAIN) native6_rules=$chain ;;
         4:$UDP_NATIVE_CHAIN) udp_native4_rules=$chain ;;
@@ -185,12 +198,94 @@ check_chain() {
     ipt "$1" -t "$2" -C OUTPUT -p "$3" -j "$4" &&
         chain=$(ipt "$1" -t "$2" -S "$4") && [ "$chain" = "$5" ]
 }
+valid_ipv4_loopback() {
+    case "$1" in *[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+    case "$1" in 127.*.*.*) ;; *) return 1 ;; esac
+    old_ifs=$IFS
+    IFS=.
+    set -- $1
+    IFS=$old_ifs
+    [ $# -eq 4 ] || return 1
+    for oct in "$@"; do
+        case "$oct" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$oct" -ge 0 ] && [ "$oct" -le 255 ] || return 1
+    done
+    [ "$1" -eq 127 ]
+}
+parse_local_proxies() {
+    if [ -z "$1" ] || [ "$1" = none ]; then
+        proxy_entries=
+        return 0
+    fi
+    case "$1" in ,*|*,|*,,*) return 1 ;; esac
+    entries=$(echo "$1" | tr ',' ' ') || return 1
+    count=0
+    for entry in $entries; do
+        count=$((count + 1))
+        [ "$count" -le 16 ] || return 1
+        fam=${entry%%@*}
+        rest=${entry#*@}
+        [ "$rest" != "$entry" ] || return 1
+        ip=${rest%%@*}
+        port=${rest#*@}
+        [ "$port" != "$rest" ] || return 1
+        case "$port" in *@*|''|*[!0-9]*) return 1 ;; esac
+        [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
+        case "$fam" in
+            4) valid_ipv4_loopback "$ip" || return 1 ;;
+            6) [ "$ip" = "::1" ] || return 1 ;;
+            *) return 1 ;;
+        esac
+    done
+    proxy_entries=$entries
+    return 0
+}
+populate_proxy_chain() {
+    ipt "$1" -t nat -F "$PROXY_CHAIN" || return 1
+    for entry in $proxy_entries; do
+        fam=${entry%%@*}
+        [ "$fam" = "$1" ] || continue
+        rest=${entry#*@}
+        ip=${rest%%@*}
+        port=${rest#*@}
+        [ "$port" != "$2" ] || continue
+        if [ "$1" = 4 ]; then dst="$ip/32"; else dst="$ip/128"; fi
+        target_rule "$1" -t nat -A "$PROXY_CHAIN" -d "$dst" -p tcp --dport "$port" -j REDIRECT --to-ports "$2" || return 1
+    done
+    remember_chain "$1" nat "$PROXY_CHAIN"
+}
 prepare_redirect() {
-    [ "$2" -gt 0 ] &&
-        new_chain "$1" nat "$CHAIN" &&
-        exclusions "$1" nat "$CHAIN" &&
-        target_rule "$1" -t nat -A "$CHAIN" -p tcp -j REDIRECT --to-ports "$2" &&
-        remember_chain "$1" nat "$CHAIN"
+    [ "$2" -gt 0 ] || return 1
+    proxy_ready=0
+    if new_chain "$1" nat "$PROXY_CHAIN"; then
+        proxy_ready=1
+    fi
+    if ! new_chain "$1" nat "$CHAIN"; then
+        if [ "$proxy_ready" = 1 ]; then
+            ipt "$1" -t nat -F "$PROXY_CHAIN"
+            ipt "$1" -t nat -X "$PROXY_CHAIN"
+            chains=${chains#"$1:nat:$PROXY_CHAIN "}
+        fi
+        return 1
+    fi
+    if ! { exclusions "$1" nat "$CHAIN" "$proxy_ready" &&
+           target_rule "$1" -t nat -A "$CHAIN" -p tcp -j REDIRECT --to-ports "$2" &&
+           remember_chain "$1" nat "$CHAIN" &&
+           { [ "$proxy_ready" = 0 ] || populate_proxy_chain "$1" "$2"; }; }; then
+        ipt "$1" -t nat -F "$CHAIN"
+        ipt "$1" -t nat -X "$CHAIN"
+        chains=${chains#"$1:nat:$CHAIN "}
+        if [ "$proxy_ready" = 1 ]; then
+            ipt "$1" -t nat -F "$PROXY_CHAIN"
+            ipt "$1" -t nat -X "$PROXY_CHAIN"
+            chains=${chains#"$1:nat:$PROXY_CHAIN "}
+        fi
+        return 1
+    fi
+    if [ "$proxy_ready" = 1 ]; then
+        if [ "$1" = 4 ]; then proxy4_ready=1; else proxy6_ready=1; fi
+    fi
+    return 0
 }
 # Reject a matching selector even if the other program used a different
 # mask or an unmasked mark. Disjoint fields (e.g. netd) are independent.
@@ -425,6 +520,11 @@ prepare_rules() {
     my_uid=$1
     if [ "$6" = packets ]; then relay_socket=; fi
     if ! parse_selection "$2"; then echo "ERR 无效的应用范围"; return 1; fi
+    if ! parse_local_proxies "${7:-none}"; then echo "ERR 无效的本地代理地址"; return 1; fi
+    redirect_port4=$3
+    redirect_port6=$4
+    proxy4_ready=0
+    proxy6_ready=0
     tun_ready=0
     if [ "$5" = 1 ] && [ -n "$tun" ] && ip link set dev "$tun" mtu 1500 up; then tun_ready=1; fi
     # SETUP may start before PROBE finishes. Keep every temporary resource
@@ -432,6 +532,7 @@ prepare_rules() {
     if [ "$cmd" = PROBE ]; then
         ingress=${tun:-lo}
         CHAIN=${CHAIN}_PROBE
+        PROXY_CHAIN=${PROXY_CHAIN}_PROBE
         TCP_CHAIN=${TCP_CHAIN}_PROBE
         UDP_CHAIN=${UDP_CHAIN}_PROBE
         NATIVE_CHAIN=${NATIVE_CHAIN}_PROBE
@@ -471,7 +572,14 @@ enable_family() {
 }
 check_family() {
     case "$2" in
-        redirect) check_chain "$1" nat tcp "$CHAIN" "$4" || return 1 ;;
+        redirect)
+            check_chain "$1" nat tcp "$CHAIN" "$4" || return 1
+            if [ "$1" = 4 ] && [ "$proxy4_ready" = 1 ]; then
+                chain=$(ipt 4 -t nat -S "$PROXY_CHAIN") && [ "$chain" = "$proxy4_rules" ] || return 1
+            elif [ "$1" = 6 ] && [ "$proxy6_ready" = 1 ]; then
+                chain=$(ipt 6 -t nat -S "$PROXY_CHAIN") && [ "$chain" = "$proxy6_rules" ] || return 1
+            fi
+            ;;
         tun|tproxy) check_chain "$1" mangle tcp "$TCP_CHAIN" "$4" || return 1 ;;
     esac
     if [ "$3" != direct ]; then check_chain "$1" mangle udp "$UDP_CHAIN" "$5" || return 1; fi
@@ -501,6 +609,17 @@ syn_count() {
             case "$1" in ''|*[!0-9]*) echo - ;; *) echo "$1" ;; esac ;;
         *) echo - ;;
     esac
+}
+update_proxies() {
+    if [ "$phase" != active ]; then echo "ERR 透明代理未激活"; return 1; fi
+    if ! parse_local_proxies "${1:-none}"; then echo "ERR 无效的本地代理地址"; return 1; fi
+    if [ "$tcp4" = redirect ] && [ "$proxy4_ready" = 1 ]; then
+        populate_proxy_chain 4 "$redirect_port4" || { echo "ERR 更新本地代理规则失败"; return 1; }
+    fi
+    if [ "$tcp6" = redirect ] && [ "$proxy6_ready" = 1 ]; then
+        populate_proxy_chain 6 "$redirect_port6" || { echo "ERR 更新本地代理规则失败"; return 1; }
+    fi
+    echo OK
 }
 healthy() {
     [ "$phase" = active ] &&
@@ -540,7 +659,7 @@ lookup_file() {
     done < "$1"
 }
 echo READY
-while read -r cmd a1 a2 a3 a4 a5 a6; do
+while read -r cmd a1 a2 a3 a4 a5 a6 a7; do
     case "$cmd" in
         TUN)
             if make_tun "$a1" "$a2" "$a3" "$a4" "$a5" "$a6" 2>/dev/null; then
@@ -563,7 +682,10 @@ while read -r cmd a1 a2 a3 a4 a5 a6; do
             fi
             ;;
         PROBE|SETUP)
-            prepare_rules "$a1" "$a2" "$a3" "$a4" "$a5" "$a6" 2>/dev/null
+            prepare_rules "$a1" "$a2" "$a3" "$a4" "$a5" "$a6" "$a7" 2>/dev/null
+            ;;
+        PROXIES)
+            update_proxies "$a1" 2>/dev/null
             ;;
         COMMIT)
             commit_rules 2>/dev/null
