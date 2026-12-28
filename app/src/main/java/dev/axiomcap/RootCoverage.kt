@@ -1,5 +1,9 @@
 package dev.axiomcap
 
+internal class RootPacketPathUnavailable : IllegalStateException(
+    "Root 原始包录制需要 IPv4 和 IPv6 的 TCP、UDP 均可通过 TUN 转发。请改用本地 VPN 或关闭原始包录制。"
+)
+
 internal enum class TcpPath(val label: String) {
     REDIRECT("REDIRECT"),
     TUN("TUN"),
@@ -20,6 +24,7 @@ internal data class RootCoverage(
     val udp get() = udp4 || udp6
     val usable get() = tcp || udp
     val complete get() = tcp4.forwarded && tcp6.forwarded && udp4 && udp6
+    val allTun get() = tcp4 == TcpPath.TUN && tcp6 == TcpPath.TUN && udp4 && udp6
     val tcpLabel get() = families(tcp4.forwarded, tcp6.forwarded)
     val udpLabel get() = families(udp4, udp6)
     val status get() = listOfNotNull(

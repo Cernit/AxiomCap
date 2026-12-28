@@ -67,14 +67,20 @@ internal fun CaptureOptions(nav: WorkspaceNavigator, close: () -> Unit) {
             if (app.debug) "调整后从下次抓包生效" else "自动保存到本机") { recording = true }
         if (!nav.hasCapture) {
             DividerLine()
-            val eligible = app.setup.capabilities == Backend.VPN && app.setup.target.isNotBlank()
+            val eligible = app.setup.packetApp.isNotEmpty()
             val enabled = eligible && app.packetTarget == app.setup.target
             val description = "主要用于游戏抓包，可能产生大量数据"
             Setting("录制 TCP / UDP 原始包", Glyph.Activity,
-                subtitle = if (eligible) description else "$description\n请选择本地 VPN 和单个目标应用",
+                subtitle = if (eligible) description else "$description\n请选择本地 VPN 或 Root 透明代理，并指定单个应用",
                 trailing = { Toggle(enabled, "录制原始包", eligible && !app.busy, app::setPacketRecording) })
+            if (app.setup.capabilities.controlsTraffic) {
+                Note("关闭此项仍会保存双向 TCP 字节流和 UDP 数据报，可在记录详情查看。开启后还会保存 IP 包头和分段，可导出 PCAPNG。")
+            }
             if (enabled) {
                 Note("仅对下次抓包生效")
+                if (app.setup.capabilities == Backend.ROOT_PROXY) {
+                    Note("本次 TCP 和 UDP 都将走 Root TUN。若 IPv4 或 IPv6 无法完整转发，抓包不会启动。")
+                }
                 LanAccessSetting(app, "访问局域网测试服")
                 ServerFirstPortSetting(app)
             }
@@ -187,6 +193,7 @@ private fun RecordingSettings(app: CapApp, close: () -> Unit) {
         }
     }) {
         Note("抓包时自动保存到应用私有目录。停止后可在「会话管理」查看或删除。")
+        Note("本地 VPN 和 Root 透明代理会保存应用侧双向 TCP 字节流和 UDP 数据报，共用单次存储上限。下方的 HTTP 正文上限只影响 HTTP 记录。")
         Section("单次抓包上限") {
             Link("恢复默认", Active) {
                 val defaults = RecordingOptions()

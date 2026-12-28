@@ -46,11 +46,9 @@ func TestTUNProtocols(t *testing.T) {
 				e, ca := testAuthority(t, target)
 				cfg, _, _ := e.config()
 				cfg.Backend = backend
-				if backend == "vpn" {
-					cfg.Recording = diskTestOptions(t)
-					cfg.Recording.Packets = true
-					cfg.Recording.ServerFirstPort = 443 // controls must still run
-				}
+				cfg.Recording = diskTestOptions(t)
+				cfg.Recording.Packets = true
+				cfg.Recording.ServerFirstPort = 443 // controls must still run
 				defer e.switchMode(Config{Mode: "off"})
 				pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 				if err != nil {
@@ -83,7 +81,7 @@ func TestTUNProtocols(t *testing.T) {
 				_, _, ctx := e.config()
 				wantSource := "VPN · HTTPS 抓包"
 				if backend == "tproxy" {
-					if reply := out.(map[string]any); reply["TUN"] != true || reply["Port4"].(int) <= 0 {
+					if reply := out.(map[string]any); reply["TUN"] != true || reply["Port4"] != 0 || reply["Port6"] != 0 {
 						t.Fatalf("incomplete Root switch: %v", reply)
 					}
 					wantSource = "Root 透明代理 · HTTPS 抓包"
@@ -156,6 +154,7 @@ func TestTUNProtocols(t *testing.T) {
 					},
 				}
 				defer h3.Close()
+				var connections []string
 				for i, tr := range []http.RoundTripper{h2, h3} {
 					client := http.Client{Transport: tr, Timeout: 5 * time.Second}
 					resp, err := client.Get("https://api.test/local")
@@ -167,9 +166,10 @@ func TestTUNProtocols(t *testing.T) {
 					if resp.StatusCode != 403 || resp.ProtoMajor != i+2 {
 						t.Fatal(resp)
 					}
-					waitFor(t, e, func(x Exchange) bool {
+					x := waitFor(t, e, func(x Exchange) bool {
 						return x.Protocol == httpVersion(true, i+2, 0) && x.DeliveredCode == 403 && x.App == target && x.IP == addr.dst && x.Source == wantSource
 					})
+					connections = append(connections, x.Connection)
 				}
 				if tcpFlows.Load() != 1 || udpFlows.Load() != 1 || e.traffic.up.Load() == 0 || e.traffic.down.Load() == 0 {
 					t.Fatal(tcpFlows.Load(), udpFlows.Load())
@@ -202,21 +202,29 @@ func TestTUNProtocols(t *testing.T) {
 							}
 						}
 					})
-					m := stopDisk(t, e)
-					result, err := packetCommand(command{Op: "packetFlows", Session: m.ID, Path: cfg.Recording.Dir})
-					if err != nil {
-						t.Fatal(err)
+				}
+				m := stopDisk(t, e)
+				for i, key := range connections {
+					page := readPayloadCommand[packets.PayloadPage](t, e, command{
+						Op: "payloadPage", Session: m.ID, Path: cfg.Recording.Dir, ID: key,
+					})
+					if page.Datagram != (i == 1) || page.UpBytes == 0 || page.DownBytes == 0 || page.UpGap || page.DownGap {
+						t.Fatalf("missing app-side transport for HTTP/%d: up %d, down %d", i+2, page.UpBytes, page.DownBytes)
 					}
-					count := map[string]int{}
-					for _, f := range result.(packets.Overview).Items {
-						if f.Up == 0 || f.Down == 0 {
-							t.Fatalf("one-way flow: %+v", f)
-						}
-						count[f.Transport]++
+				}
+				result, err := packetCommand(command{Op: "packetFlows", Session: m.ID, Path: cfg.Recording.Dir})
+				if err != nil {
+					t.Fatal(err)
+				}
+				count := map[string]int{}
+				for _, f := range result.(packets.Overview).Items {
+					if f.Up == 0 || f.Down == 0 {
+						t.Fatalf("one-way flow: %+v", f)
 					}
-					if count["TCP"] < 3 || count["UDP"] < 1 {
-						t.Fatal(count)
-					}
+					count[f.Transport]++
+				}
+				if count["TCP"] < 1 || backend == "vpn" && count["TCP"] < 3 || count["UDP"] < 1 {
+					t.Fatal(count)
 				}
 			})
 		}

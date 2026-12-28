@@ -37,6 +37,7 @@ class CaptureMethodGuideTest {
             ui.runOnIdle {
                 app.stop()
                 app.session = ""
+                app.book.followCapture()
                 app.tab = WorkspaceTab.CAPTURE
                 app.configure(manual)
             }
@@ -50,6 +51,8 @@ class CaptureMethodGuideTest {
             ui.onNodeWithText("开始抓包").assertDoesNotExist()
             checkCell("IPv6 TCP，Root 透明代理，视设备而定")
             checkCell("原始包和 PCAPNG，本地 VPN，指定单应用")
+            checkCell("原始包和 PCAPNG，Root 透明代理，单应用 · 需 TUN")
+            checkCell("TCP 字节流和 UDP 数据报，Root 透明代理，已转发连接")
             checkCell("抓包 CA，eBPF 旁路，无需")
             checkCell("证书固定，本地 VPN，配模块支持")
             checkCell("HTTP/3，eBPF 旁路，不支持")
@@ -83,6 +86,7 @@ class CaptureMethodGuideTest {
             ui.runOnIdle {
                 app.stop()
                 app.session = session
+                app.book.followCapture()
                 app.configure(original)
             }
         }

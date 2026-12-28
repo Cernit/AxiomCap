@@ -278,7 +278,7 @@ class CaptureService : VpnService() {
         if (destroyed) return
         val targetConfig = app.config(mode, setup)
         targetConfig.applyPacketOptions(approval.optJSONObject("launchPackets"))
-        // Only protection requires the confirmed scope. Capture uses the paths available at setup.
+        // Protection checks its preview. Raw capture separately requires all TUN paths at setup.
         val expected = if (mode == "guard" && !restoring && targetConfig.str("Backend") == "tproxy")
             app.rootCheckFor(mode)?.coverage else null
         val fallbackGuardConfig = if (wasGuard && mode == "debug") app.config("guard") else null
@@ -319,6 +319,7 @@ class CaptureService : VpnService() {
                     when (ex) {
                         is RootAccessDenied -> "root_required"
                         is RootUnavailable -> "root_unavailable"
+                        is RootPacketPathUnavailable -> "packets_require_root_tun"
                         else -> "switch_failed"
                     }
                 } else "switch_failed"
@@ -415,12 +416,14 @@ class CaptureService : VpnService() {
         config: Json, ca: String?, apps: CaptureApps, uids: Map<String, Int>, expected: RootCoverage?,
     ): Pair<String, String> {
         // Acquire Root before disrupting any running guard tunnel or engine state.
+        val packets = config.optJSONObject("Recording")?.optBoolean("Packets") == true
         val proxy = RootProxy.open(this)
         var switched = false
         try {
             check(!destroyed && uids == targetUids(apps)) { "抓包服务或目标应用已变更，请重试" }
             app.closeRootSession()
             val result = proxy.openTun(this).use { tun ->
+                if (packets && tun == null) throw RootPacketPathUnavailable()
                 Bridge.invoke("switch", "Config" to config, "Data" to ca, "FD" to (tun?.detachFd() ?: 0))
             }
             switched = true
@@ -429,8 +432,11 @@ class CaptureService : VpnService() {
             val port6 = result.optInt("Port6")
             // Only an exclusive single UID can bypass per-socket owner lookups.
             val exclusive = uids[apps.single]?.let { packageManager.getPackagesForUid(it)?.singleOrNull() }
+            if (packets) check(exclusive == apps.single && uids == targetUids(apps)) {
+                "录制原始包需要选择一个独占 UID 的应用"
+            }
             app.attachBackend(proxy, "tproxy", exclusive?.takeIf { it == apps.single }.orEmpty())
-            proxy.setup(Process.myUid(), apps.mode, uids.values.toSet(), port4, port6, result.optBoolean("TUN"), expected)
+            proxy.setup(Process.myUid(), apps.mode, uids.values.toSet(), port4, port6, result.optBoolean("TUN"), expected, packets)
             check(!destroyed) { "抓包服务已关闭" }
             return session to "tproxy"
         } catch (ex: Exception) {

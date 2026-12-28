@@ -6,7 +6,7 @@ import (
 )
 
 // Stream one immutable prefix. LINKTYPE_RAW (101) describes the actual IP
-// bytes at the VPN boundary. EPB flags use the application's point of view.
+// bytes at the TUN boundary. EPB flags use the application's point of view.
 func (r *Reader) Export(out io.Writer, id int) (int64, error) {
 	if id < 0 || id > len(r.flows) {
 		return 0, invalid

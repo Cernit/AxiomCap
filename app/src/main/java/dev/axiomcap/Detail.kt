@@ -296,6 +296,7 @@ private fun RecordDetail(
     var full by remember { mutableIntStateOf(-1) }
     var savedBody by remember { mutableStateOf<SavedBody?>(null) }
     var packetTerm by rememberSaveable { mutableStateOf("") }
+    var payload by rememberSaveable { mutableStateOf(false) }
     var connection by remember { mutableStateOf(false) }
     val search = if (app.tab == WorkspaceTab.RULES) null
         else app.inlineResults?.takeIf { id in it.ids } ?: app.filter.effective.text
@@ -424,6 +425,10 @@ private fun RecordDetail(
         if (shownResponse === delivered) "Delivered" else "Response"
     } else if (shownRequest === sent) "Sent" else "Request"
     val matching = hit?.takeIf { it.tab == tab && it.version == version }
+    if (payload) {
+        ConnectionContents(app, x) { payload = false }
+        return
+    }
     if (packetTerm.isNotEmpty()) {
         PacketBrowser(app, x.str("Session"), { packetTerm = "" }, packetTerm)
         return
@@ -562,7 +567,10 @@ private fun RecordDetail(
                     RecordHeader(x, allowRepeater = app.practice == null) { openRepeater(x, null) }
                     Tabs(tabs, tab) { selectedTab.intValue = it }
                 } else RequestTitle(app, x)
-                if (!http || tab == 0) PacketLink(app, x) { packetTerm = it }
+                if (!http || tab == 0) {
+                    ContentLink(app, x) { payload = true }
+                    PacketLink(app, x) { packetTerm = it }
+                }
                 if (x.has("Simulation")) Note("弱网模拟 · " + x.simulationLabel(), true)
                 RecordFindings(x) { evidenceTab ->
                     selectedTab.intValue = evidenceTab
@@ -684,7 +692,7 @@ private fun Connection(
     Section(if (encrypted) "加密连接" else "连接信息") {
         if (encrypted) IconLine(Glyph.LockKeyhole, Body, 20)
     }
-    if (encrypted) Note("只能查看连接信息。未取得请求路径、请求头和正文，无法独立重放。")
+    if (encrypted) Note("未取得明文请求路径、请求头和正文，无法独立重放。传输时的加密数据仍是密文。")
     if (x.str("Note") != "") Note(x.str("Note"))
     if (x.has("OriginalSource")) InfoRow("原始来源", x.str("OriginalSource").sourceLabel())
     InfoRow("归属应用", appName(x.str("App").ifBlank { "归属未知" }))

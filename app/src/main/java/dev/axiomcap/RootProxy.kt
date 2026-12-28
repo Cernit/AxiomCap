@@ -113,9 +113,13 @@ internal class RootProxy private constructor(
 
     fun setup(
         myUid: Int, mode: AppMode, uids: Set<Int>, port4: Int, port6: Int, tunReady: Boolean,
-        expected: RootCoverage? = null,
+        expected: RootCoverage? = null, packets: Boolean = false,
     ) {
+        if (packets) require(mode == AppMode.INCLUDE && uids.size == 1) { "录制原始包需要选择一个独占 UID 的应用" }
+        if (packets && (!tunReady || port4 != 0 || port6 != 0)) throw RootPacketPathUnavailable()
         val actual = prepare("SETUP", myUid, mode, uids, port4, port6, tunReady)
+        // SETUP has not linked OUTPUT yet. Never commit a partial packet recording.
+        if (packets && !actual.allTun) throw RootPacketPathUnavailable()
         check(actual.usable) { "Root 无可用的 TCP 或 UDP 转发路径，请检查系统支持或使用本地 VPN" }
         check(expected == null || actual.covers(expected)) { "Root 转发范围已变化，请重新检测 · ${actual.status}" }
         check(command("COMMIT", 8_000L) == "OK") { "Root 转发规则未生效，请重新检测" }

@@ -140,6 +140,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.captureView(cmd.Session)
 	case "packetFlows", "packetPage", "packetDetail", "packetFrames", "packetExport":
 		return packetCommand(cmd)
+	case "payloadPage", "payloadItem", "payloadStream", "payloadFrames", "payloadExport":
+		return payloadCommand(cmd)
 	case "recordList", "recordOpen", "recordMatch", "recordPage", "recordDetail", "recordBodyInfo", "recordSlice", "recordExport", "recordStatus":
 		return e.recordCommand(cmd)
 	case "rootPorts":

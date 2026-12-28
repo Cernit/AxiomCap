@@ -33,6 +33,8 @@ data class Setup(
 
     val capabilities get() = Backend.from(backend)
 
+    val packetApp get() = if (backend == Backend.VPN.id || backend == Backend.ROOT_PROXY.id) target else ""
+
     val managed get() = capabilities == Backend.ECAPTURE && autoObserver
 
     val backendLabel get() = capabilities.label

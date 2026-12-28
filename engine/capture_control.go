@@ -395,7 +395,7 @@ func (e *Engine) checkStartLocked(job *captureJob, d captureDevice) controlResul
 	}
 	var packets packetLaunch
 	if d.Packets {
-		packets = packetLaunch{Target: d.PacketTarget, ServerFirstPort: d.ServerFirstPort}
+		packets = packetLaunch{Backend: d.Backend, Target: d.PacketTarget, ServerFirstPort: d.ServerFirstPort}
 	}
 	if job.startBackend != "" && (d.Backend != job.startBackend || packets != job.startPackets) {
 		job.result.Blocker = "device_busy"
@@ -445,6 +445,7 @@ func (e *Engine) beginControlLocked(job *captureJob, d captureDevice) controlRes
 		e.cfg.capturePaused = plan.Action == "capture_pause"
 		if r := e.recordings[e.session]; r != nil {
 			r.tap.Pause(e.cfg.capturePaused)
+			r.payloads.Pause(e.cfg.capturePaused)
 		}
 	case "capture_mark":
 		m, err := e.markMomentLocked(plan.Session, job.request.Label)
@@ -508,11 +509,12 @@ func (e *Engine) controlCommand(cmd command) (any, error) {
 		return e.beginControlLocked(job, cmd.Device), nil
 	case "controlFinish":
 		switch cmd.Action {
-		case "root_required", "root_unavailable":
+		case "root_required", "root_unavailable", "packets_require_root_tun":
 			// Only the host's actual Root backend startup can attest to
 			// a denied grant or missing runtime. Never infer either from a
 			// backend name, a guard coverage probe, or a client parameter.
-			if !job.executing || job.plan.Action != "capture_start" || job.startBackend != "tproxy" {
+			if !job.executing || job.plan.Action != "capture_start" || job.startBackend != "tproxy" ||
+				cmd.Action == "packets_require_root_tun" && job.startPackets.Target == "" {
 				return nil, errReadInvalid
 			}
 			job.result.Blocker = cmd.Action

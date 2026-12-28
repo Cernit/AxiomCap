@@ -2,6 +2,21 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## 双向连接内容与 Root 原始包
+
+2026-12-28。在隔离的 Android 12 ARM64 userdebug 模拟器上，使用独占 UID 的测试客户端和宿主机回环回显服务，核对[连接内容和 IP 包](packets.md)。在 Android 17 ARM64 模拟器（16 KiB 内存页）上另行复测了 VPN 与查看界面。未使用个人手机、实际聊天或外部测试服。
+
+- [VPN 界面测试](../app/src/androidTest/java/dev/axiomcap/CaptureVpnTest.kt)关闭原始包录制，从实时详情打开上行和下行，分别核对三次写入组成的 17 字节 TCP 文本。停采后从历史详情打开 UDP 数据报，检查方向、长度和相邻记录切换。
+- [Root 转发测试](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)分别使用普通 IPv4 TCP REDIRECT 和开启原始包的双栈 TUN。两种模式均逐字节核对 TCP 上下行，以及同一 UDP 套接字发往两个端口的 17、1,350、4,096 字节数据报和回包。原始包模式还核对了同一端口的 TCP 和 UDP 双向包、导出文件长度和 PCAPNG 文件头。模拟部分转发路径不可用时，原始包模式在关联 OUTPUT 前退出。
+- [Go 转发测试](../engine/transport_content_test.go)与[存储测试](../engine/internal/packets/payload_test.go)覆盖空数据报、65,507 字节数据报、超过 10 MiB 的 TCP 字节流、短写、暂停恢复、单方向缺口、队列溢出、配额、索引校验、重启读取和删除。[虚拟网卡测试](../engine/tun_protocol_test.go)核对 IPv4 与 IPv6 上 HTTP/2 和 HTTP/3 的应用侧双向内容与 IP 包。
+
+复验时按[Root 透明代理的 UDP 和 HTTP/3](#root-透明代理的-udp-和-http3)准备隔离模拟器、回显服务和测试客户端。在删除测试客户端前执行以下用例。第二条命令要求模拟器已经授予 AxiomCap VPN 权限，且没有其他 VPN 或抓包任务运行。
+
+```sh
+adb shell am instrument -w -e rootUdp yes -e class dev.axiomcap.RootProxyTest#emulatorUdp,dev.axiomcap.RootProxyTest#emulatorTunOnly,dev.axiomcap.RootProxyTest#emulatorIndependentPathsAndOwnership dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
+adb shell am instrument -w -e contentVpn yes -e class dev.axiomcap.CaptureVpnTest#contentWithoutPackets dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## Android 长会话列表
 
 2026-12-27，在本机 Go 引擎和 ARM64 Android 12 模拟器上用合成记录复验。实时用例只向模拟器内的回环端口发送固定测试报文，未采集外部应用流量。

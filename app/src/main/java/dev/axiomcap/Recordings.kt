@@ -151,6 +151,7 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
     var delivered by rememberSaveable { mutableStateOf(false) }
     var inspect by remember { mutableIntStateOf(-1) }
     var packetTerm by rememberSaveable { mutableStateOf("") }
+    var payload by rememberSaveable { mutableStateOf(false) }
     var reader by remember { mutableStateOf<Triple<String, Json, Int>?>(null) }
     var side by rememberSaveable { mutableStateOf("") }
     var input by remember { mutableStateOf<ByteArray?>(null) }
@@ -169,6 +170,7 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
             SavedBody(session, index, name, stored.getInt(name)) else null
         val display = if (message != null && tab in 1..2) rememberBodyDisplay(message, saved) else null
         when {
+            payload -> ConnectionContents(app, x) { payload = false }
             packetTerm.isNotEmpty() -> PacketBrowser(app, session, { packetTerm = "" }, packetTerm)
             input != null -> DecoderPage(input!!) { input = null }
             reader != null -> {
@@ -181,7 +183,10 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
             else -> Page("记录详情", back) {
                 Scroll {
                     RequestTitle(app, x)
-                    if (tab == 0) PacketLink(app, x) { packetTerm = it }
+                    if (tab == 0) {
+                        ContentLink(app, x) { payload = true }
+                        PacketLink(app, x) { packetTerm = it }
+                    }
                     RecordFindings(x, archived = true) { tab = it; sent = false; delivered = false }
                     if (result.optBoolean("Damaged")) Note("正文分段损坏，以下仅显示已验证的预览。", true)
                     if (req != null) Tabs(listOf("概览", "请求", "响应"), tab) { tab = it }

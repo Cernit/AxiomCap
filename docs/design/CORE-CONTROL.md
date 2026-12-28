@@ -69,8 +69,9 @@ Root 透明代理的预检返回 `rootCheckOnStart=true`。预检不会执行 `s
 | `capture_running`、`guard_active` | 先核对现有会话或防护。远程开始不会替换防护 |
 | `background_restricted` | 系统限制后台启动，回到手机工作区检查待命和系统设置 |
 | `target_unavailable` | 核对包名、安装状态和保存的范围。无效的范围不会自动扩大 |
-| `packets_require_single_vpn` | 录制原始包需要本地 VPN 和单个目标应用 |
+| `packets_require_single_app` | 录制原始包需要本地 VPN 或 Root 透明代理和单个目标应用 |
 | `packets_require_exclusive_uid` | 所选应用的独占 UID 无法确认 |
+| `packets_require_root_tun` | 实际启动时无法让 IPv4 和 IPv6 的 TCP、UDP 全部经由 Root TUN 转发。可使用本地 VPN 或关闭原始包 |
 | `vpn_permission_required`、`vpn_in_use` | 在手机检查 VPN 授权或已有 VPN。远程不会弹窗或替换其他 VPN |
 | `root_required` | 启动时 Root 管理器明确拒绝授权，或后端确认未取得 Root 身份。请核对 AxiomCap 的授权 |
 | `root_unavailable` | 无法启动 `su`，请检查设备的 Root 环境。握手异常、超时和转发失败另报 `switch_failed` |

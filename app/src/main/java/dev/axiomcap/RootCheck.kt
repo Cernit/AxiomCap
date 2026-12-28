@@ -121,7 +121,7 @@ internal fun RootPaths(app: CapApp, c: RootCoverage, guard: Boolean = false) {
         }, color = if (https && c.udp4 && c.udp6) Ink else Gold)
         if (c.udp) Note(
             if (https) "HTTP/3 支持 QUIC v1、v2。应用需信任抓包证书，新连接需提供范围内的服务器名并协商 h3。"
-            else "当前 HTTPS 加密透传。HTTP/3 只能查看连接和可识别的握手信息。"
+            else "当前 HTTPS 加密透传。HTTP/3 可查看加密数据报和可识别的握手信息。"
         )
     }
     if (c.tcp4 == TcpPath.TUN || c.tcp6 == TcpPath.TUN)

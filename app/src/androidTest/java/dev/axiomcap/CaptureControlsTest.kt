@@ -11,9 +11,9 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class CaptureControlsTest {
     @Test
-    fun committedPacketsRequireSameSingleVpnTarget() {
+    fun committedPacketsRequireSameBackendAndSingleTarget() {
         fun config() = json("Mode" to "debug", "Backend" to "vpn", "Target" to "dev.netlab", "Recording" to json())
-        val launch = json("Target" to "dev.netlab", "ServerFirstPort" to 9000)
+        val launch = json("Backend" to "vpn", "Target" to "dev.netlab", "ServerFirstPort" to 9000)
         for (c in listOf(config().put("Target", ""), config().put("Target", "dev.other"),
             config().put("Backend", "tproxy"), config().put("Backend", "ecapture"),
             config().put("Apps", json()), config().put("Mode", "guard"))) {
@@ -25,7 +25,7 @@ class CaptureControlsTest {
         c.applyPacketOptions(launch)
         assertTrue(recording.getBoolean("Packets"))
         assertEquals(9000, recording.getInt("ServerFirstPort"))
-        c.applyPacketOptions(json("Target" to "dev.netlab"))
+        c.applyPacketOptions(json("Target" to "dev.netlab", "Backend" to "vpn"))
         assertTrue(recording.getBoolean("Packets"))
         assertFalse(recording.has("ServerFirstPort"))
         c.applyPacketOptions(launch)
@@ -36,6 +36,16 @@ class CaptureControlsTest {
             assertNull(p.toString().validServerFirstPort())
             assertTrue(runCatching { c.applyPacketOptions(launch.copy().put("ServerFirstPort", p)) }.isFailure)
         }
+        val root = config().put("Backend", "tproxy")
+        val rootLaunch = launch.copy().put("Backend", "tproxy")
+        root.applyPacketOptions(rootLaunch)
+        assertTrue(root.getJSONObject("Recording").getBoolean("Packets"))
+        assertEquals(9000, root.getJSONObject("Recording").getInt("ServerFirstPort"))
+        assertTrue(runCatching { c.applyPacketOptions(rootLaunch) }.isFailure)
+        assertTrue(runCatching { root.applyPacketOptions(launch) }.isFailure)
+        assertFalse(root.getJSONObject("Recording").has("Packets"))
+        assertEquals("dev.netlab", Setup("tproxy", target = "dev.netlab").packetApp)
+        assertEquals("", Setup("ecapture", target = "dev.netlab").packetApp)
     }
 
     @Test
@@ -49,6 +59,12 @@ class CaptureControlsTest {
         assertEquals(200000L, status.packets!!.count)
         assertEquals(9L, status.packets!!.missed)
         assertEquals("本机漏记 9 个包", status.warning)
+        assertNull(status.payloadCount)
+        m.put("Payloads", json("Count" to 181L, "QueueDrops" to 1, "StorageDrops" to 2))
+        val contents = m.asRecordingStatus()!!
+        assertEquals(181L, contents.payloadCount)
+        assertEquals("本机会话漏记 3 段连接内容", contents.payloadWarning)
+        assertEquals("本机会话漏记 3 段连接内容 · 本机漏记 9 个包", contents.warning)
         assertEquals("记录中断", json("Gap" to true, "Interval" to 7).packetInterval())
     }
 

@@ -33,6 +33,8 @@ internal data class RecordingStatus(
     val high: Int,
     val unchecked: Int,
     val packets: PacketStatus? = null,
+    val payloadCount: Long? = null,
+    val payloadWarning: String = "",
 ) {
     val label get() = "$count 条 · ${bytes(bytesWritten)} / ${budgetLabel((limit shr 20).toInt())}"
 }
@@ -55,8 +57,10 @@ internal fun Json.applyPacketOptions(launch: Json?) {
     recording?.remove("ServerFirstPort")
     if (launch == null) return
     val target = launch.str("Target")
+    val backend = launch.str("Backend")
     check(recording != null && target.isNotBlank() && str("Mode") == "debug" &&
-        str("Backend") == Backend.VPN.id && !has("Apps") && str("Target") == target
+        (backend == Backend.VPN.id || backend == Backend.ROOT_PROXY.id) && str("Backend") == backend &&
+        !has("Apps") && str("Target") == target
     ) { "原始包录制范围已变更，请重新开始抓包" }
     val port = launch.optInt("ServerFirstPort")
     check(port == 0 || port in 1..65535 && port != 53) { "服务端先发端口无效" }
@@ -69,10 +73,17 @@ private fun Json.packetStatus() = optJSONObject("Packets")?.let {
         it.optLong("StorageDrops"), it.optLong("FlowDrops"), it.optLong("Invalid"), it.str("Issue"))
 }
 
+private fun Json.payloadWarning() = optJSONObject("Payloads")?.let {
+    val missed = it.optLong("QueueDrops") + it.optLong("StorageDrops")
+    listOfNotNull(it.str("Issue").ifBlank { null }, "本机会话漏记 $missed 段连接内容".takeIf { missed > 0 })
+        .joinToString(" · ")
+}.orEmpty()
+
 internal fun Json.recordingWarning() = listOfNotNull(
     str("Issue").ifEmpty { null },
     optInt("Missed").takeIf { it > 0 }?.let { "$it 次记录更新未写入" },
     optInt("BodyMisses").takeIf { it > 0 }?.let { "$it 段正文未能完整保留" },
+    payloadWarning().ifEmpty { null },
     packetStatus()?.let { p ->
         p.issue.ifEmpty { if (p.missed > 0) "本机漏记 ${p.missed} 个包" else null }
     },
@@ -80,7 +91,8 @@ internal fun Json.recordingWarning() = listOfNotNull(
 
 internal fun Json.asRecordingStatus() = str("ID").takeIf { it.isNotEmpty() }?.let {
     RecordingStatus(it, optInt("Count"), optLong("Bytes"), optLong("Limit"), recordingWarning(), optBoolean("Closing"),
-        optInt("Flagged"), optInt("High"), optInt("Unchecked"), packetStatus())
+        optInt("Flagged"), optInt("High"), optInt("Unchecked"), packetStatus(),
+        optJSONObject("Payloads")?.optLong("Count"), payloadWarning())
 }
 
 internal data class Saved(
@@ -155,6 +167,15 @@ internal class RecordingStore(private val context: Context) {
                 "ID" to flow.takeIf { it > 0 }?.toString(), "FD" to it.detachFd()).getLong("Bytes")
         }
     }
+
+    suspend fun exportStream(uri: Uri, session: String, connection: String, direction: String): Long =
+        withContext(Dispatchers.IO) {
+            val dest = context.contentResolver.openFileDescriptor(uri, "wt") ?: error("无法创建文件")
+            dest.use {
+                Bridge.invoke("payloadExport", "Path" to root, "Session" to session, "ID" to connection,
+                    "Action" to direction, "FD" to it.detachFd()).getLong("Bytes")
+            }
+        }
 
     private fun writeBody(dest: ParcelFileDescriptor, session: String, index: Json, side: String): Long {
         // The native writer owns and closes the detached descriptor, including on failure.

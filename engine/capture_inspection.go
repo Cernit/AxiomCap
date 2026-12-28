@@ -87,7 +87,7 @@ func (p packetChoice) apply(d captureDevice) captureDevice {
 // The target is supplied by Android and checked against the saved selection.
 // It binds the validated choice across asynchronous service preparation.
 type packetLaunch struct {
-	Target          string
+	Backend, Target string
 	ServerFirstPort int
 }
 
@@ -129,8 +129,8 @@ func (e *Engine) startBlockerLocked(d captureDevice, remote bool) string {
 		return "device_busy"
 	case !d.AppsReady:
 		return "target_unavailable"
-	case d.Packets && (d.Backend != "vpn" || !workspace.ValidPackage(d.PacketTarget)):
-		return "packets_require_single_vpn"
+	case d.Packets && (!packetBackend(d.Backend) || !workspace.ValidPackage(d.PacketTarget)):
+		return "packets_require_single_app"
 	case d.Packets && remote && !e.packetTargetMatchesLocked(d.PacketTarget):
 		return "device_busy"
 	case d.Packets && d.PacketUIDUnavailable:

@@ -1,5 +1,5 @@
-// Package packets records the application side of a per-app VPN. It has no
-// access to sockets, keys or rules and never changes the forwarded bytes.
+// Package packets records application-side transport data and optionally
+// the IP packets on a VPN or Root TUN. It never changes forwarded bytes.
 package packets
 
 import (
@@ -19,7 +19,9 @@ const (
 var le = binary.LittleEndian
 
 type Batch struct {
-	data        [header + maxIP]byte
+	// Fit four 16 KiB TLS records or two 32 KiB io.Copy reads, including
+	// headers. Losing a few bytes here would halve effective TCP capacity.
+	data        [64<<10 + 4*header]byte
 	used, count int
 }
 
@@ -32,8 +34,8 @@ type Tap struct {
 	lost            atomic.Int64
 }
 
-// One preallocated ring shared by the two TUN directions. The network path
-// never waits for the disk or the engine lock, even while fsync is stalled.
+// Each format has a separate ring shared by its two directions. The network
+// path never waits for the disk or the engine lock, even during fsync.
 func NewTap() *Tap {
 	t := &Tap{free: make(chan *Batch, slabs), ready: make(chan *Batch, slabs)}
 	for range slabs {
@@ -61,16 +63,60 @@ func (t *Tap) Record(ip []byte, up bool) {
 			return
 		}
 	}
+	t.add(ip, up, nil)
+}
+
+// One per socket. Only an actual omitted read or write breaks that direction
+// of this connection. A busy socket must not invalidate every idle stream.
+type PayloadTap struct {
+	queue    *Tap
+	id       ConnectionID
+	datagram bool
+	gap      [2]bool // protected by queue.mu
+}
+
+func (t *Tap) Payload(id ConnectionID, datagram bool) PayloadTap {
+	return PayloadTap{queue: t, id: id, datagram: datagram}
+}
+
+// Preserve a datagram (including an empty one) as one item. A TCP read or
+// write may span multiple buffers. Return whether any part was queued.
+func (p *PayloadTap) Record(up bool, data []byte) bool {
+	recorded := false
+	if !p.datagram {
+		for len(data) > maxIP {
+			if p.queue.add(data[:maxIP], up, p) {
+				recorded = true
+			}
+			data = data[maxIP:]
+		}
+		if len(data) == 0 {
+			return recorded
+		}
+	}
+	return p.queue.add(data, up, p) || recorded
+}
+
+func (t *Tap) add(data []byte, up bool, payload *PayloadTap) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	var side byte
+	if up {
+		side = 1
+	}
+	var gap bool
+	if payload != nil {
+		gap = payload.gap[side]
+		payload.gap[side] = true // cleared only after the copy succeeds
+	}
 	if t.stopped || t.paused {
-		return
+		return false
 	}
-	if len(ip) == 0 || len(ip) > maxIP {
+	if len(data) == 0 && (payload == nil || !payload.datagram) || len(data) > maxIP {
 		t.lose()
-		return
+		return false
 	}
-	if t.current != nil && len(t.current.data)-t.current.used < len(ip)+header {
+	if t.current != nil && len(t.current.data)-t.current.used < len(data)+header {
 		t.seal()
 	}
 	if t.current == nil {
@@ -78,25 +124,36 @@ func (t *Tap) Record(ip []byte, up bool) {
 		case t.current = <-t.free:
 		default:
 			t.lose()
-			return
+			return false
 		}
 	}
 	b := t.current
-	p := b.data[b.used:][:header+len(ip)]
+	p := b.data[b.used:][:header+len(data)]
 	// Only the disk worker parses packets and builds the final header.
-	le.PutUint64(p[8:], uint64(time.Now().UnixMicro()))
-	le.PutUint64(p[16:], t.generation)
-	le.PutUint16(p[28:], uint16(len(ip)))
-	p[30], p[31] = 0, 0
-	if up {
-		p[30] = 1
+	now := uint64(time.Now().UnixMicro())
+	p[30], p[31] = side, 0
+	if payload == nil {
+		le.PutUint64(p[8:], now)
+		le.PutUint64(p[16:], t.generation)
+	} else {
+		copy(p[4:16], payload.id[:])
+		le.PutUint64(p[16:], now)
+		if payload.datagram {
+			p[30] |= 2
+		}
+		if gap {
+			p[31] = 1
+		}
+		payload.gap[side] = false
 	}
-	copy(p[header:], ip)
+	le.PutUint16(p[28:], uint16(len(data)))
+	copy(p[header:], data)
 	b.count++
 	b.used += len(p)
 	if b.count == 128 {
 		t.seal()
 	}
+	return true
 }
 
 func (t *Tap) lose() {

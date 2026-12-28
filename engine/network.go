@@ -198,6 +198,7 @@ func inspectTCP(conn net.Conn, reader *bufio.Reader, f *flow) (clientHello, io.R
 }
 
 func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA) {
+	conn = e.transportContent(ctx, &f, conn, false)
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -285,6 +286,9 @@ func (e *Engine) tcp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 		}
 		e.serve(ctx, t, client.closed, e.handler(f, f.addr(), true, session))
 		return
+	}
+	if c.capturePaused {
+		e.resumeContent(conn, f, session)
 	}
 	e.relayTCP(ctx, conn, data, f.addr(), x, c.Mode == "debug" && !c.capturePaused)
 }

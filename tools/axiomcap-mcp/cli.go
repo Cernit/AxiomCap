@@ -40,7 +40,7 @@ const usage = `axiomcap-mcp · AxiomCap 电脑连接程序
   axiomcap-mcp call capture_stop '{"sessionId":"替换为本次的 status.sessionId"}'
   axiomcap-mcp call sessions_list
 
-本次抓包录制原始包（本地 VPN 单应用）
+本次抓包录制原始包（本地 VPN 或 Root 透明代理，指定独占 UID 的单个应用）
   axiomcap-mcp call capture_preflight '{"packets":true}'
   axiomcap-mcp call capture_start '{"packets":true}'`
 
