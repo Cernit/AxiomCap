@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"dev.axiomcap/engine/internal/packets"
 	"dev.axiomcap/engine/internal/query"
 	"dev.axiomcap/remote"
 )
@@ -85,11 +86,28 @@ func (c readClient) capabilities() readCapabilities {
 	return caps
 }
 
+// PacketTotals describes one published checkpoint, independent of HTTP rows.
+// Keep zero counts explicit, including in a finalized packet-only session.
+type PacketTotals struct {
+	PacketCount  int64 `json:"packetCount"`
+	PacketFlows  int   `json:"packetFlows"`
+	PacketMissed int64 `json:"packetMissed"`
+}
+
+func packetTotals(p *packets.Status) PacketTotals {
+	return PacketTotals{PacketCount: p.Count, PacketFlows: p.Flows,
+		PacketMissed: p.QueueDrops + p.StorageDrops + p.FlowDrops + p.Invalid}
+}
+
 type captureStatus struct {
 	UpBytes   int64 `json:"upBytes"`
 	DownBytes int64 `json:"downBytes"`
 	Skipped   int   `json:"skipped"`
 	captureScope
+	PacketTotals
+	Packets                bool   `json:"packets"`
+	ServerFirstPort        int    `json:"serverFirstPort,omitempty"`
+	PacketIssue            string `json:"packetIssue,omitempty"`
 	Backend                string `json:"backend,omitempty"`
 	PendingBreakpoints     int    `json:"pendingBreakpoints"`
 	Switching              bool   `json:"switching"`
@@ -211,6 +229,10 @@ type sessionSummary struct {
 	WorkingCount      int    `json:"workingSetCount"`
 	HistoryStatus     string `json:"historyStatus"`
 	HistoryCount      *int   `json:"historyCount,omitempty"`
+	Packets           bool   `json:"packets,omitempty"`
+	// Only report final counts here. Publishing live checkpoints would
+	// invalidate the sessions cursor every second during a packet capture.
+	*PacketTotals
 }
 
 type sessionPage struct {
@@ -259,6 +281,7 @@ func (c readClient) listSessions(ctx context.Context, p pageRequest) (sessionPag
 		if c.visible(id) {
 			s := byID[id]
 			s.SessionID, s.StartedMs, s.HistoryStatus = id, r.status.Load().Started, "active"
+			s.Packets = r.tap != nil
 			if r.stopped.Load() {
 				s.HistoryStatus = "closing"
 			}
@@ -293,8 +316,12 @@ func (c readClient) listSessions(ctx context.Context, p pageRequest) (sessionPag
 		}
 		s.SessionID, s.HistoryStatus = id, "partial"
 		if err == nil && m.Ended != 0 {
-			// Keep only the count, not every archive's apps and moments.
+			// Keep only the counts, not every archive's apps and moments.
 			s.StartedMs, s.HistoryCount = m.Started, new(m.Count)
+			if m.Packets != nil {
+				s.Packets = true
+				s.PacketTotals = new(packetTotals(m.Packets))
+			}
 			if m.Issue == "" && m.Missed == 0 && m.BodyMisses == 0 {
 				s.HistoryStatus = "closed"
 			}

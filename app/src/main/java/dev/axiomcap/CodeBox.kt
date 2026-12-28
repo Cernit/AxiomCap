@@ -104,6 +104,8 @@ fun CodeBox(
         TextStyle(
             color = if (dim) Muted else Ink,
             fontFamily = Mono,
+            // A byte dump must preserve one glyph per ASCII byte, even for "<=>".
+            fontFeatureSettings = if (hex) "'liga' 0, 'calt' 0" else null,
             fontSize = 14.sp,
             lineHeight = 25.sp,
         )

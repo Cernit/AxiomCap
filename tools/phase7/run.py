@@ -226,7 +226,37 @@ def control(mcp, action, **args):
     return result
 
 
-def clients(device, stack, ready, headless=False):
+def working_refs(client, session):
+    # MCP may cap each page below the phone's 80-row limit. Use each
+    # client's own cursors to compare the same prefix after sending stops.
+    request = {"source": "workingSet", "sessionId": session, "limit": 80}
+    refs = []
+    version = None
+    seen = set()
+    while len(refs) < request["limit"]:
+        page = client.call("records_list", request)
+        version = version or page["version"]
+        require(version and version == page["version"], "working set changed during comparison")
+        refs.extend(row["ref"] for row in page["items"])
+        cursor = page.get("nextCursor")
+        if not cursor:
+            break
+        require(cursor not in seen, "repeated working set cursor")
+        seen.add(cursor)
+        request = {**request, "cursor": cursor}
+    return refs[:request["limit"]]
+
+
+def packet_archive(mcp, session):
+    # A new isolated run is the newest entry. Do not use a different
+    # session if the writer is still closing this one.
+    for item in mcp.call("sessions_list")["items"]:
+        if item["sessionId"] == session and item["historyStatus"] == "closed":
+            return item
+    return None
+
+
+def clients(device, stack, ready, headless=False, packets=False):
     cmd = connector(device)
     if not ready["lan"]:
         tcp = f"tcp:{ready['port']}"
@@ -246,10 +276,15 @@ def clients(device, stack, ready, headless=False):
         require(any(item["packageName"] == LAB for item in matches["items"]), "missing NetLab")
         saved = mcp.call("config_get")
         require(saved["config"]["target"] == {"mode": "include", "packages": [LAB]}, "unexpected saved target")
-        check = mcp.call("capture_preflight")
+        options = {"packets": True} if packets else {}
+        if packets:
+            require(mcp.call("capabilities").get("packetRecording"), "missing packet option")
+        check = mcp.call("capture_preflight", options)
         require(check["ready"] and check["backend"] == "vpn" and not check["status"]["workspaceVisible"], check)
         require(check["targetMode"] == "include" and check["packageName"] == LAB and check["packageCount"] == 1, check)
-        start = control(mcp, "capture_start")
+        require(check.get("packets", False) == packets, "wrong preflight packet setting")
+        start = control(mcp, "capture_start", **options)
+        require(start["status"].get("packets", False) == packets, "wrong active packet setting")
         require(mcp.call("config_get")["savedRevision"] == saved["savedRevision"], "start changed saved scope")
         require(start["status"]["packageName"] == LAB and start["status"]["running"], start)
         require(web.call("operations_get", {"operationId": start["operationId"]}) == start, "receipt mismatch")
@@ -420,12 +455,14 @@ def execute(args):
         refs = []
         read_error = None
         remote_stop_ms = None
+        packet_status = None
+        packet_archive_status = None
         try:
             if args.mode == "headless" and args.sleep and not args.foreground_sender:
                 device.adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
                 wait_until(lambda: "mWakefulness=Asleep" in device.adb("shell", "dumpsys", "power"))
             if args.mode not in ("off", "standby"):
-                web, mcp = clients(device, stack, ready, args.mode == "headless")
+                web, mcp = clients(device, stack, ready, args.mode == "headless", args.packets)
             if not args.sleep:
                 device.command("begin")
             if args.mode in ("live", "history", "slow", "guard"):
@@ -453,15 +490,23 @@ def execute(args):
                         task.result()
                     # Compare only after the sender has drained. Queries during a
                     # changing capture can legitimately see different revisions.
-                    request = {"source": "workingSet", "sessionId": ready["session"], "limit": 80}
                     for client in (web, mcp):
-                        page = client.call("records_list", request)
-                        refs.append([row["ref"] for row in page["items"]])
+                        refs.append(working_refs(client, ready["session"]))
                     if args.mode == "headless":
+                        if args.packets:
+                            def recorded():
+                                status = mcp.call("capture_status")
+                                return status if status.get("packetCount") or status.get("packetIssue") else None
+
+                            packet_status = wait_until(recorded, timeout=5)
                         before = time.monotonic()
                         stopped = control(mcp, "capture_stop", sessionId=ready["session"])["status"]
                         remote_stop_ms = round((time.monotonic() - before) * 1000)
                         require(stopped["mode"] == "off" and stopped["standby"], stopped)
+                        if args.packets:
+                            require(not stopped["packets"], "packet option active after stop")
+                            require(not mcp.call("capture_preflight")["packets"], "packet option persisted")
+                            packet_archive_status = wait_until(lambda: packet_archive(mcp, ready["session"]))
             except (OSError, RuntimeError, http.client.HTTPException, ValueError, KeyError) as error:
                 # A query failure does not imply a lost recording. Preserve
                 # the sender, echo and archive evidence before failing the run.
@@ -505,6 +550,9 @@ def execute(args):
         if args.mode == "headless":
             # The host stopped capture before the phone inspected its archive.
             data["capture"].update(stop=remote_stop_ms, seal=None)
+        if args.packets:
+            data["packetStatus"] = packet_status
+            data["packetArchive"] = packet_archive_status
         if read_error:
             data["clientFailure"] = type(read_error).__name__
         (BUILD / f"{run}.json").write_text(json.dumps(data, ensure_ascii=False))
@@ -527,11 +575,13 @@ if __name__ == "__main__":
     parser.add_argument("--lan", action="store_true")
     parser.add_argument("--emulator-peer", help="run both LAN clients on a second emulator")
     parser.add_argument("--sleep", action="store_true")
+    parser.add_argument("--packets", action="store_true", help="record one headless NetLab run with TCP/UDP packets")
     parser.add_argument("--foreground-sender", action="store_true", help="foreground isolated NetLab only")
     parser.add_argument("--power", choices=["usb", "unplugged"], help="require the same supply at every sample")
     parser.add_argument("--count", type=int, default=600)
     parser.add_argument("--interval", type=int, default=1000)
     args = parser.parse_args()
+    require(not args.packets or args.mode == "headless", "--packets requires --mode headless")
     if args.emulator_peer:
         require(
             args.lan

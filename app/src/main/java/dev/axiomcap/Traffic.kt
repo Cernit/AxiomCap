@@ -260,7 +260,7 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
         DividerLine()
         Setting(
             Feature.OPTIONS.title, Feature.OPTIONS.icon, app.optionsLabel,
-            hint("存储、悬浮控制与显示"), tall = !compact,
+            hint("原始包、存储、悬浮控制与显示"), tall = !compact,
         ) { nav.push(WorkspacePage.OPTIONS) }
     }
 }

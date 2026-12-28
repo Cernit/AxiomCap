@@ -31,7 +31,7 @@ mkdir -p build
 
 ## MCP 只配置一次
 
-运行 `axiomcap-mcp --version` 核对版本。2.4.0 开始支持[抓包中快照和分段正文](CORE-MCP.md)。桌面端 2.5.0 为 [MCP 会话查询](CORE-MCP.md#通过-mcp-分析大批记录)增加自动扫描和单次返回大小限制。MCP 使用 stdio。配置文件中只写可执行文件和 `serve`。以下为支持 `mcpServers` 的客户端示例。
+运行 `axiomcap-mcp --version` 核对版本。2.4.0 开始支持[抓包中快照和分段正文](CORE-MCP.md)。桌面端 2.5.0 为 [MCP 会话查询](CORE-MCP.md#通过-mcp-分析大批记录)增加自动扫描和单次返回大小限制。2.6.0 支持[本次原始包录制](../packets.md#从-axiomcap-mcp-启动)，需要手机返回 `capabilities.packetRecording=true`。MCP 使用 stdio。配置文件中只写可执行文件和 `serve`。以下为支持 `mcpServers` 的客户端示例。
 
 ```json
 {

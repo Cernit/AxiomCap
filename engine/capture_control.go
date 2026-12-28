@@ -14,10 +14,13 @@ var (
 	captureActions  = []string{"capture_start", "capture_pause", "capture_resume", "capture_mark", "capture_stop"}
 )
 
-// Only Android supplies these facts. No platform permissions, configuration,
-// paths or confirmation flags are accepted from HTTP.
+// Only Android supplies these facts, including the actual single-app target.
+// The one-shot recording preference cannot change the backend or the scope.
 type captureDevice struct {
 	Backend                                                                       string
+	PacketTarget                                                                  string
+	Packets, PacketUIDUnavailable                                                 bool
+	ServerFirstPort                                                               int
 	RemoteReady, PluginsBusy, StorageLow, InvalidPort                             bool
 	Visible, VPNReady, OtherVPN, Managed, Extended, GuardCoverageReady, AppsReady bool
 	Standby, BackgroundStart                                                      bool
@@ -27,6 +30,7 @@ type controlRequest struct {
 	ID      string `json:"operationId"`
 	Session string `json:"sessionId,omitempty"`
 	Label   string `json:"label,omitempty"`
+	packets packetChoice
 }
 
 type controlResult struct {
@@ -37,6 +41,8 @@ type controlResult struct {
 	Blocker string        `json:"blocker,omitempty"`
 	Status  captureStatus `json:"status"`
 	Moment  *moment       `json:"moment,omitempty"`
+	// Attached only to the private controlBegin reply, never the stored receipt.
+	LaunchPackets *packetLaunch `json:"launchPackets,omitempty"`
 }
 
 // Internal plan IDs are never supplied by the network. Only one plan can
@@ -53,6 +59,7 @@ type captureJob struct {
 	peer                        *remotePeer
 	before                      captureStatus
 	startBackend                string
+	startPackets                packetLaunch
 	result                      controlResult
 	confirmed, taken, executing bool
 	timer                       *time.Timer
@@ -86,6 +93,17 @@ func (e *Engine) captureLocked() captureStatus {
 		s.Backend = e.cfg.Backend
 		s.PendingBreakpoints = len(e.pending)
 		s.captureScope = scopeSummary(e.cfg.Target, e.cfg.Apps)
+		if r := e.recordings[e.session]; r != nil && r.tap != nil {
+			s.Packets, s.ServerFirstPort = true, e.cfg.serverFirstPort
+			state := r.state()
+			s.PacketIssue = state.Issue
+			if saved := state.Packets; saved != nil {
+				s.PacketTotals = packetTotals(saved)
+				if saved.Issue != "" {
+					s.PacketIssue = saved.Issue
+				}
+			}
+		}
 	}
 	return s
 }
@@ -370,15 +388,20 @@ func (e *Engine) checkStartLocked(job *captureJob, d captureDevice) controlResul
 	if job.peer != nil && job.peer.revoked() {
 		return e.finishControlLocked(job, "unauthorized")
 	}
+	d = job.request.packets.apply(d)
 	if reason := e.startBlockerLocked(d, job.peer != nil); reason != "" {
 		job.result.Blocker = reason
 		return e.finishControlLocked(job, "needs_device_action")
 	}
-	if job.startBackend != "" && d.Backend != job.startBackend {
+	var packets packetLaunch
+	if d.Packets {
+		packets = packetLaunch{Target: d.PacketTarget, ServerFirstPort: d.ServerFirstPort}
+	}
+	if job.startBackend != "" && (d.Backend != job.startBackend || packets != job.startPackets) {
 		job.result.Blocker = "device_busy"
 		return e.finishControlLocked(job, "needs_device_action")
 	}
-	job.startBackend = d.Backend
+	job.startBackend, job.startPackets = d.Backend, packets
 	return job.result
 }
 
@@ -411,8 +434,18 @@ func (e *Engine) beginControlLocked(job *captureJob, d captureDevice) controlRes
 		job.timer.Stop()
 	}
 	switch plan.Action {
+	case "capture_start":
+		result := job.result
+		if job.startPackets.Target != "" {
+			options := job.startPackets
+			result.LaunchPackets = &options
+		}
+		return result
 	case "capture_pause", "capture_resume":
 		e.cfg.capturePaused = plan.Action == "capture_pause"
+		if r := e.recordings[e.session]; r != nil {
+			r.tap.Pause(e.cfg.capturePaused)
+		}
 	case "capture_mark":
 		m, err := e.markMomentLocked(plan.Session, job.request.Label)
 		if err != nil {

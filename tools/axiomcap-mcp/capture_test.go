@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -120,13 +121,66 @@ func TestHeadlessCaptureTools(t *testing.T) {
 	}
 }
 
+var invalidPacketInputs = []string{
+	`{"packets":null}`, `{"packets":0}`, `{"serverFirstPort":9000}`, `{"packets":false,"serverFirstPort":9000}`,
+	`{"packets":true,"serverFirstPort":null}`, `{"packets":true,"serverFirstPort":"9000"}`,
+	`{"packets":true,"serverFirstPort":53}`, `{"packets":true,"serverFirstPort":0}`,
+	`{"packets":true,"serverFirstPort":65536}`, `{"packets":true,"serverFirstPort":9.5}`,
+}
+
+func TestPacketOptionsThroughMCP(t *testing.T) {
+	requests := make(chan map[string]any, 1)
+	client := connectTestClient(t, pinnedTestPhone(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		id, _ := body["operationId"].(string)
+		if r.URL.Path == "/v1/capture_start" {
+			if len(id) < 16 || r.Header.Get("Prefer") != "wait=3" {
+				t.Error("missing operation ID or short wait")
+			}
+			delete(body, "operationId")
+		} else if r.URL.Path != "/v1/capture_preflight" || id != "" {
+			t.Error("unexpected request", r.URL.Path)
+		}
+		requests <- body
+		io.WriteString(w, `{"packets":true}`)
+	}))
+	for _, name := range []string{"capture_preflight", "capture_start"} {
+		for _, args := range []map[string]any{
+			{}, {"packets": false}, {"packets": true}, {"packets": true, "serverFirstPort": 1.0},
+			{"packets": true, "serverFirstPort": 65535.0},
+		} {
+			r, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+			if err != nil || r.IsError {
+				t.Fatal(name, args, r, err)
+			}
+			if got := <-requests; !maps.Equal(got, args) {
+				t.Fatal("altered one-shot options", name, args, got)
+			}
+		}
+		for _, body := range invalidPacketInputs {
+			r, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: json.RawMessage(body)})
+			if err != nil || !r.IsError || len(requests) != 0 {
+				t.Fatal("invalid packet request reached the phone", name, body, r, err)
+			}
+		}
+	}
+}
+
 func TestRawCaptureControlRejectsOverridesBeforeTransport(t *testing.T) {
 	p := &phone{request: func(context.Context, string, string, []byte) (*http.Response, error) {
 		t.Fatal("sent a configuration override")
 		return nil, nil
 	}}
 	for _, name := range []string{"capture_preflight", "capture_start"} {
-		for _, body := range []string{`{"packageName":"dev.netlab"}`, `{"basicVpn":true}`, `{"backend":"vpn"}`, `{"operationId":"my-unique-start-key","target":"dev.netlab"}`, "null"} {
+		bad := []string{
+			`{"packageName":"dev.netlab"}`, `{"basicVpn":true}`, `{"backend":"vpn"}`, `{"operationId":"my-unique-start-key","target":"dev.netlab"}`,
+			`{"operationId":null,"packets":false}`, `{"operationId":"bad","packets":true}`, "null",
+		}
+		for _, body := range append(bad, invalidPacketInputs...) {
 			if err := p.post(t.Context(), name, json.RawMessage(body), nil); err == nil || err.Error() != "invalid_argument" {
 				t.Fatal(name, body, err)
 			}

@@ -53,8 +53,13 @@ internal class CaptureCoordinator(private val app: CapApp) {
         val backend = if (mode == "debug") setup.capabilities else app.targetBackend(mode)
         val root = if (preview && mode == "guard" && backend == Backend.ROOT_PROXY) app.rootCheckFor(mode) else null
         val otherVpn = backend.requiresVpn && (preview || remote) && app.hasVpn
+        val target = if (mode == "debug" && backend == Backend.VPN) setup.target else ""
+        val packets = target.isNotEmpty() && target == app.packetTarget
         return json(
             "Backend" to backend.id,
+            "PacketTarget" to target,
+            "Packets" to packets,
+            "ServerFirstPort" to if (packets) app.serverFirstPort.validServerFirstPort() else null,
             "AppsReady" to (mode == "guard" || setup.apps.ready),
             "Managed" to setup.managed,
             "Extended" to setup.apps.extended,
@@ -67,21 +72,24 @@ internal class CaptureCoordinator(private val app: CapApp) {
         )
     }
 
-    // Keep local error details (e.g. the missing package in an exclusion
-    // list) on the phone. The engine receives only the two readiness flags.
+    // Keep package manager errors and UID values on the phone.
     private class StartFacts(val device: Json, val issue: String?)
 
     // Only explicit preflight/start requests reach PackageManager and storage.
     // Never invoke a permission launcher or a privileged backend from here.
     private suspend fun startFacts(remote: Boolean): StartFacts {
-        val apps = app.setup.apps
-        val (target, storage) = withContext(Dispatchers.IO) {
-            runCatching { app.targetUids(apps) }.exceptionOrNull() to
-                runCatching { app.recordings.checkSpace() }.exceptionOrNull()
+        val setup = app.setup
+        val apps = setup.apps
+        val (target, storage, uidUnavailable) = withContext(Dispatchers.IO) {
+            val uids = runCatching { app.targetUids(apps) }
+            val checkUid = setup.capabilities == Backend.VPN && apps.single.isNotEmpty()
+            Triple(uids.exceptionOrNull(), runCatching { app.recordings.checkSpace() }.exceptionOrNull(),
+                checkUid && !runCatching { app.exclusiveTarget(apps, uids.getOrThrow()) }.getOrDefault(false))
         }
         if (remote) app.remote.standby.checkHost()
         val facts = device("debug", remote = remote)
-            .put("AppsReady", apps.ready && target == null).put("StorageLow", storage != null)
+            .put("AppsReady", apps.ready && target == null && setup == app.setup)
+            .put("PacketUIDUnavailable", uidUnavailable).put("StorageLow", storage != null)
         return StartFacts(facts, (target ?: storage)?.message)
     }
 
@@ -260,6 +268,8 @@ internal class CaptureCoordinator(private val app: CapApp) {
     private fun report(code: String?) {
         app.message = when (code) {
             "target_unavailable" -> "未找到所选应用，请重新选择抓包范围"
+            "packets_require_single_vpn" -> "录制原始包需要选择本地 VPN 和单个目标应用"
+            "packets_require_exclusive_uid" -> "录制原始包需要选择一个独占 UID 的应用"
             "vpn_permission_required" -> "未获得 VPN 授权，未启动"
             "observer_unconfigured" -> "请检查旁路订阅端口"
             "storage_low" -> "存储空间不足，未开始抓包"

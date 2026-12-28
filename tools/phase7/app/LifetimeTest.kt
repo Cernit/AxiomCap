@@ -98,8 +98,7 @@ class LifetimeTest {
                 checkNewWindow(previous)
             } else {
                 check(!file.exists() && app.lanAllowed())
-                val preview = app.readSessionFile(SessionFormat.HAR, null)
-                val shop = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
+                val shop = app.importShopFixture()
                 open()
                 pc.pair(remote.state.port)
                 val snapshot = credentials(shop).put("pid", Process.myPid())
@@ -128,8 +127,7 @@ class LifetimeTest {
         log.writeText("")
         val activity = workspace(app)
         try {
-            val preview = app.readSessionFile(SessionFormat.HAR, null)
-            val shop = app.readSessionFile(SessionFormat.HAR, null, preview).getString("Session")
+            val shop = app.importShopFixture()
             until { app.plugins.loaded && !app.plugins.busy }
             withContext(Dispatchers.Main) {
                 app.configure(Setup(target = "dev.netlab.phase7"))

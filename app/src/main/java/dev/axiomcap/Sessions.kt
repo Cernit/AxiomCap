@@ -129,6 +129,7 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
             val detail = "${maxOf(s.count, disk?.count ?: 0)} 条 · ${s.summary()}"
             val size = disk?.bytesWritten?.takeIf { it > 0 }?.let { " · " + bytes(it) }.orEmpty()
             Label("${stamp(s.at, "HH:mm")} · $detail$size", size = 13, color = Muted, lines = 2)
+            disk?.packets?.let { Label("原始包 · ${it.summary}", size = 13, color = Active) }
             if (disk != null && disk.warning.isNotEmpty()) Label(disk.warning, size = 12, color = Gold)
             if (disk != null && (disk.flagged > 0 || disk.unchecked > 0))
                 Label("发现 ${disk.flagged} 条 · 未完成 ${disk.unchecked} 条", size = 12, color = Gold)

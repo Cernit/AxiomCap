@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+
+	"dev.axiomcap/engine/internal/packets"
 )
 
 // A closed session stays editable without copying its traffic file into RAM.
@@ -122,7 +124,7 @@ func (s recordStore) recoverForEdit(f *os.File, index frameIndex, m *recordingSt
 	}
 	m.Bytes = index.size
 	for _, entry := range files {
-		if !validSideName(entry.Name()) {
+		if !validSideName(entry.Name()) && entry.Name() != packets.DataName && entry.Name() != packets.IndexName {
 			continue
 		}
 		item, err := entry.Info()

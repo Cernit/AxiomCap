@@ -97,6 +97,8 @@ private fun NetworkSupport(stacked: Boolean, coverage: RootCoverage?, live: Bool
     ComparisonRow(stacked, "IPv6 TCP", supported, forwarding(coverage?.tcp6?.forwarded, live), reported)
     ComparisonRow(stacked, "IPv4 UDP", supported, forwarding(coverage?.udp4, live), unsupported)
     ComparisonRow(stacked, "IPv6 UDP", supported, forwarding(coverage?.udp6, live), unsupported)
+    ComparisonRow(stacked, "原始包和 PCAPNG", Cell("指定单应用"), unsupported, unsupported)
+    Note("本地 VPN 选择单个应用后，可在「其他设置」开启 TCP / UDP 原始包录制。加密流量保留接口上的密文。")
     Note("本地 VPN 可能替换现有 VPN。选择 Root 代理后会自动检测转发能力，无需等待即可抓包。TCP 在系统重定向不可用时尝试 TUN。未接管的流量保持直连。受 VPN 保护的连接可能抓不到。")
     Note("旁路不转发流量，只显示 eCapture 上报的 HTTP 消息。自动启停需要 Root 和兼容内核。手动订阅时，AxiomCap 不申请 Root。")
 }

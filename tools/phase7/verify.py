@@ -74,6 +74,25 @@ def verify(data):
         not any(status[k] for k in ("Missed", "BodyMisses", "QueueRefused", "PendingBytes", "Closing")),
         "recording losses",
     )
+    if "packetStatus" in data:
+        remote, saved = data["packetStatus"], status.get("Packets")
+        require(remote and saved and remote["packets"] and remote["sessionId"] == status["ID"], "missing packet recording")
+        require(
+            0 < remote["packetCount"] <= saved["Count"] and 0 < remote["packetFlows"] <= saved["Flows"],
+            "packet counts disagree with archive",
+        )
+        require(
+            not remote["packetMissed"] and not remote.get("packetIssue")
+            and not any(saved[k] for k in ("QueueDrops", "StorageDrops", "FlowDrops", "Invalid", "Issue")),
+            "packet recording losses",
+        )
+        final = data["packetArchive"]
+        require(
+            final["sessionId"] == status["ID"] and final["historyStatus"] == "closed" and final["packets"]
+            and final["packetCount"] == saved["Count"] and final["packetFlows"] == saved["Flows"]
+            and final["packetMissed"] == 0,
+            "MCP final packet counts disagree with archive",
+        )
     require(result["dropped"] == len(disk) - len(live) == max(0, len(disk) - 500), "unexpected eviction")
     require(
         Counter((r["record"], r["path"]) for r in live)
@@ -180,6 +199,7 @@ def verify(data):
         "session": status["ID"],
         "mode": mode,
         "count": len(disk),
+        **({"packets": status["Packets"]["Count"]} if "packetStatus" in data else {}),
         "elapsed": ms,
         "e2e": percentiles(s["ms"] for s in sent),
         "forward": percentiles(s["ms"] for s in disk),

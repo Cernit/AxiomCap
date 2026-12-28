@@ -23,6 +23,11 @@ internal fun Context.targetUids(apps: CaptureApps): Map<String, Int> = apps.pack
     uid
 }
 
+internal fun Context.exclusiveTarget(apps: CaptureApps, uids: Map<String, Int>): Boolean {
+    val uid = uids[apps.single] ?: return false
+    return packageManager.getPackagesForUid(uid)?.singleOrNull() == apps.single
+}
+
 class CaptureService : VpnService() {
     private val app
         get() = application as CapApp
@@ -260,7 +265,8 @@ class CaptureService : VpnService() {
                     .build(),
             )
         }
-        if (app.capture.begin(plan) == null) {
+        val approval = app.capture.begin(plan)
+        if (approval == null) {
             if (!active) {
                 detach()
                 stopSelf()
@@ -271,6 +277,7 @@ class CaptureService : VpnService() {
         val setup = app.capture.prepare(plan)
         if (destroyed) return
         val targetConfig = app.config(mode, setup)
+        targetConfig.applyPacketOptions(approval.optJSONObject("launchPackets"))
         // Only protection requires the confirmed scope. Capture uses the paths available at setup.
         val expected = if (mode == "guard" && !restoring && targetConfig.str("Backend") == "tproxy")
             app.rootCheckFor(mode)?.coverage else null
@@ -360,6 +367,11 @@ class CaptureService : VpnService() {
         val apps = CaptureApps.from(config)
         require(apps.ready) { "请重新选择目标应用" }
         val uids = targetUids(apps)
+        if (config.optJSONObject("Recording")?.optBoolean("Packets") == true) {
+            check(exclusiveTarget(apps, uids)) {
+                "录制原始包需要选择一个独占 UID 的应用"
+            }
+        }
         return when (backend) {
             Backend.ROOT_PROXY -> activateTProxy(config, ca, apps, uids, expected)
             Backend.VPN -> activateVpn(config, ca, apps)

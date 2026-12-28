@@ -184,6 +184,7 @@ func (s *remoteServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type remoteCapabilities struct {
 	ConfigDomains          []string `json:"configDomains,omitempty"`
+	PacketRecording        bool     `json:"packetRecording"`
 	Standby                bool     `json:"standby"`
 	StartRequiresWorkspace bool     `json:"startRequiresWorkspace"`
 	readCapabilities
@@ -209,7 +210,7 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 		caps.Operations = append(caps.Operations, mutationActions...)
 		c.e.mu.Lock()
 		defer c.e.mu.Unlock()
-		return remoteCapabilities{ConfigDomains: configDomains, readCapabilities: caps, APIVersion: "v1",
+		return remoteCapabilities{ConfigDomains: configDomains, readCapabilities: caps, APIVersion: "v1", PacketRecording: true,
 			Standby: c.e.control.standby, StartRequiresWorkspace: c.e.control.requiresWorkspace()}, nil
 	case "/v1/config_get", "/v1/config_preview", "/v1/config_apply":
 		return p.configOperation(path, raw)
@@ -223,19 +224,26 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 		}
 		return p.inspectCapture(ctx, inspectionPlan{Action: "capture_apps", Query: q.Query, ByLabel: q.ByLabel})
 	case "/v1/capture_preflight":
-		if !decodeRead(raw, &struct{}{}) {
+		var opts remote.PacketOptions
+		if !decodeRead(raw, &opts) || !opts.Valid() {
 			return nil, errReadInvalid
 		}
-		return p.inspectCapture(ctx, inspectionPlan{Action: "capture_preflight"})
-	case "/v1/capture_start", "/v1/operations_get":
+		return p.inspectCapture(ctx, inspectionPlan{Action: "capture_preflight", packets: packetChoiceFor(opts)})
+	case "/v1/capture_start":
+		var start struct {
+			ID string `json:"operationId"`
+			remote.PacketOptions
+		}
+		if !decodeRead(raw, &start) || !start.PacketOptions.Valid() {
+			return nil, errReadInvalid
+		}
+		return p.submitControl("capture_start", controlRequest{ID: start.ID, packets: packetChoiceFor(start.PacketOptions)})
+	case "/v1/operations_get":
 		var key struct {
 			ID string `json:"operationId"`
 		}
 		if !decodeRead(raw, &key) {
 			return nil, errReadInvalid
-		}
-		if path == "/v1/capture_start" {
-			return p.submitControl("capture_start", controlRequest{ID: key.ID})
 		}
 		return p.operation(key.ID)
 	case "/v1/capture_pause", "/v1/capture_resume", "/v1/capture_stop":

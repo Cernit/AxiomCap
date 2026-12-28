@@ -98,6 +98,7 @@ type Config struct {
 	TLS                   httpsPolicy
 	plugins               *pluginHost
 	capturePaused         bool
+	serverFirstPort       int
 	Mode, Backend, Target string
 	Apps                  *captureApps
 	ObserverPort          int
@@ -250,6 +251,10 @@ func (e *Engine) switchMode(c Config) context.Context {
 		c.plugins = &e.plugins
 	}
 	recording := c.Recording
+	c.serverFirstPort = 0
+	if recording != nil && recording.Packets && c.packetScope() {
+		c.serverFirstPort = recording.ServerFirstPort
+	}
 	e.workspace.switched(c)
 	c.Recording = nil
 	c.capturePaused = false

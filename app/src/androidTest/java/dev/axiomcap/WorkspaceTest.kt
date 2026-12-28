@@ -434,6 +434,51 @@ class WorkspaceTest {
     }
 
     @Test
+    fun gameCaptureKeepsServerFirstPortOptionalAndCollapsed() {
+        val app = ui.activity.application as CapApp
+        val original = app.setup
+        val tab = app.tab
+        val session = app.session
+        val toggle = ui.onNodeWithContentDescription("录制原始包")
+        val header = ui.onNodeWithText("服务端先发的 TCP 端口")
+        val field = ui.onNodeWithContentDescription("服务器 TCP 端口")
+        try {
+            ui.runOnIdle {
+                app.stop()
+                app.session = ""
+                app.tab = WorkspaceTab.CAPTURE
+                app.configure(Setup("vpn", target = "dev.netlab"))
+                app.setPacketRecording(false)
+            }
+            ui.onNodeWithText("其他设置").performScrollTo().performClick()
+            ui.onNodeWithText("主要用于游戏抓包，可能产生大量数据").performScrollTo().assertIsDisplayed()
+            header.assertDoesNotExist()
+            toggle.performClick()
+            ui.onNodeWithText("可选，不确定请留空").performScrollTo().assertIsDisplayed()
+            field.assertDoesNotExist()
+            header.performClick()
+            ui.onNodeWithText("欢迎包、协议版本或随机挑战值", substring = true).assertExists()
+            field.performScrollTo().performTextReplacement("9000")
+            androidx.test.espresso.Espresso.closeSoftKeyboard()
+            header.performScrollTo().performClick()
+            field.assertDoesNotExist()
+            ui.onNodeWithText("9000").assertExists()
+            header.performClick()
+            field.assertTextContains("9000")
+            toggle.performScrollTo().performClick().performClick()
+            field.assertDoesNotExist()
+            ui.runOnIdle { assertEquals("", app.serverFirstPort) }
+        } finally {
+            ui.runOnIdle {
+                app.setPacketRecording(false)
+                app.configure(original)
+                app.tab = tab
+                app.session = session
+            }
+        }
+    }
+
+    @Test
     fun httpsAndRecordingOptionsAreScopedToDebugCapture() {
         val app = ui.activity.application as CapApp
         val original = app.setup
