@@ -41,8 +41,17 @@ func dialQUIC(ctx context.Context, dest string, tlsCfg *tls.Config, cfg *quic.Co
 // The socket goes to the original UDP endpoint, including alternate H3
 // ports. TLS still authenticates the authority of the HTTP request.
 func (e *Engine) h3Transport(dest string, version quic.Version) *http3.Transport {
+	return e.h3TransportWithOptions(dest, version, "")
+}
+
+func (e *Engine) h3TransportWithOptions(dest string, version quic.Version, noSNIIP string) *http3.Transport {
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: e.originRoots}
+	if noSNIIP != "" {
+		tlsCfg.ServerName = noSNIIP
+		tlsCfg.InsecureSkipVerify = true
+	}
 	tr := &http3.Transport{
-		TLSClientConfig:    &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: e.originRoots},
+		TLSClientConfig:    tlsCfg,
 		QUICConfig:         &quic.Config{Versions: []quic.Version{version}, HandshakeIdleTimeout: 12 * time.Second, MaxIdleTimeout: 90 * time.Second},
 		DisableCompression: true, MaxResponseHeaderBytes: 128 << 10,
 	}

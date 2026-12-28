@@ -174,11 +174,108 @@ void test_negative_security_cases() {
             axiom::VerifyResult::kInvalidInput);
 }
 
+void test_valid_go_issued_ip_shadow_leaves() {
+  axiom::ShadowVerifier verifier;
+  verifier.set_session_key(42, kTestMacKey);
+
+  // 1. IPv4 leaf with copied upstream DNS SANs (*.httpdns.test, edge.example.test),
+  //    real upstream cert, SCT, and OCSP.
+  axiom::ShadowCertBundle bundle;
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv4ShadowLeaf, sizeof(kTestValidIPv4ShadowLeaf),
+                                 "", 1700001000, &bundle),
+            axiom::VerifyResult::kVerified);
+  EXPECT_EQ(bundle.session_mac_gen, 42ULL);
+  EXPECT_EQ(bundle.flags, static_cast<uint8_t>(axiom::kShadowFlagHasChain |
+                                               axiom::kShadowFlagHasScts |
+                                               axiom::kShadowFlagHasOcsp |
+                                               axiom::kShadowFlagIpTarget));
+  EXPECT_EQ(bundle.upstream_certs.size(), 1U);
+  EXPECT_EQ(bundle.upstream_certs[0].size(), sizeof(kTestIpUpstreamCert));
+  EXPECT_TRUE(std::memcmp(bundle.upstream_certs[0].data(), kTestIpUpstreamCert,
+                          sizeof(kTestIpUpstreamCert)) == 0);
+
+  // Matching IPv4 and IPv4-mapped IPv6 strings.
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv4ShadowLeaf, sizeof(kTestValidIPv4ShadowLeaf),
+                                 "192.0.2.10", 1700001000),
+            axiom::VerifyResult::kVerified);
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv4ShadowLeaf, sizeof(kTestValidIPv4ShadowLeaf),
+                                 "::ffff:192.0.2.10", 1700001000),
+            axiom::VerifyResult::kVerified);
+  // Matching copied wildcard & exact DNS SANs (HTTPDNS).
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv4ShadowLeaf, sizeof(kTestValidIPv4ShadowLeaf),
+                                 "API.HTTPDNS.TEST.", 1700001000),
+            axiom::VerifyResult::kVerified);
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv4ShadowLeaf, sizeof(kTestValidIPv4ShadowLeaf),
+                                 "edge.example.test", 1700001000),
+            axiom::VerifyResult::kVerified);
+  // Reject wrong IP, multi-label wildcard bypass, and unrelated domain.
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv4ShadowLeaf, sizeof(kTestValidIPv4ShadowLeaf),
+                                 "192.0.2.11", 1700001000),
+            axiom::VerifyResult::kSanMismatch);
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv4ShadowLeaf, sizeof(kTestValidIPv4ShadowLeaf),
+                                 "a.b.httpdns.test", 1700001000),
+            axiom::VerifyResult::kSanMismatch);
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv4ShadowLeaf, sizeof(kTestValidIPv4ShadowLeaf),
+                                 "evil.example.test", 1700001000),
+            axiom::VerifyResult::kSanMismatch);
+
+  // Tampering the kShadowFlagIpTarget bit breaks either SAN check or HMAC.
+  std::vector<uint8_t> tampered(kTestValidIPv4ShadowLeaf,
+                                kTestValidIPv4ShadowLeaf + sizeof(kTestValidIPv4ShadowLeaf));
+  size_t axsh_pos = 0;
+  for (size_t i = 0; i + 6 <= tampered.size(); ++i) {
+    if (tampered[i] == 'A' && tampered[i + 1] == 'X' && tampered[i + 2] == 'S' &&
+        tampered[i + 3] == 'H') {
+      axsh_pos = i;
+      break;
+    }
+  }
+  EXPECT_TRUE(axsh_pos > 0);
+  tampered[axsh_pos + 5] &= static_cast<uint8_t>(~axiom::kShadowFlagIpTarget);
+  EXPECT_EQ(verifier.verify_leaf(tampered.data(), tampered.size(), "", 1700001000),
+            axiom::VerifyResult::kSanMismatch);
+
+  // 2. IPv6 2001:db8::1:0:0:1 (RFC 5952 leftmost tie-break), pure IP (no DNS SANs).
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv6ShadowLeaf, sizeof(kTestValidIPv6ShadowLeaf),
+                                 "", 1700001000),
+            axiom::VerifyResult::kVerified);
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv6ShadowLeaf, sizeof(kTestValidIPv6ShadowLeaf),
+                                 "2001:db8::1:0:0:1", 1700001000),
+            axiom::VerifyResult::kVerified);
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv6ShadowLeaf, sizeof(kTestValidIPv6ShadowLeaf),
+                                 "[2001:0DB8:0000:0000:0001:0000:0000:0001]", 1700001000),
+            axiom::VerifyResult::kVerified);
+  // Pure IP leaf with no copied DNS SANs permits HTTPDNS domain verification once MAC passes.
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv6ShadowLeaf, sizeof(kTestValidIPv6ShadowLeaf),
+                                 "api.custom.test", 1700001000),
+            axiom::VerifyResult::kVerified);
+  // Wrong IPv6 is still rejected.
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv6ShadowLeaf, sizeof(kTestValidIPv6ShadowLeaf),
+                                 "2001:db8::1:0:0:2", 1700001000),
+            axiom::VerifyResult::kSanMismatch);
+
+  // 3. IPv6 ::1 (leading :: compression).
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv6LoopbackShadowLeaf,
+                                 sizeof(kTestValidIPv6LoopbackShadowLeaf), "", 1700001000),
+            axiom::VerifyResult::kVerified);
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv6LoopbackShadowLeaf,
+                                 sizeof(kTestValidIPv6LoopbackShadowLeaf), "[::1]", 1700001000),
+            axiom::VerifyResult::kVerified);
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv6LoopbackShadowLeaf,
+                                 sizeof(kTestValidIPv6LoopbackShadowLeaf), "0:0:0:0:0:0:0:1",
+                                 1700001000),
+            axiom::VerifyResult::kVerified);
+  EXPECT_EQ(verifier.verify_leaf(kTestValidIPv6LoopbackShadowLeaf,
+                                 sizeof(kTestValidIPv6LoopbackShadowLeaf), "::2", 1700001000),
+            axiom::VerifyResult::kSanMismatch);
+}
+
 }  // namespace
 
 int main() {
   test_sha256_and_hmac_vectors();
   test_valid_go_issued_shadow_leaf();
+  test_valid_go_issued_ip_shadow_leaves();
   test_negative_security_cases();
 
   if (g_failures != 0) {

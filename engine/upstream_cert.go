@@ -24,6 +24,7 @@ const (
 	axiomShadowFlagHasChain     = 1 << 0
 	axiomShadowFlagHasSCTs      = 1 << 1
 	axiomShadowFlagHasOCSP      = 1 << 2
+	axiomShadowFlagIPTarget     = 1 << 3
 	axiomShadowHeaderSize       = 48
 	axiomShadowMaxExtSize       = 16384
 	axiomShadowMaxChainBudget   = 12288
@@ -92,7 +93,7 @@ func (c *upstreamCertCache) lookup(ctx context.Context, destAddr, sni string, al
 }
 
 func (c *upstreamCertCache) lookupViaProxy(ctx context.Context, destAddr, sni string, allowQUIC bool, proxy *proxyUpstream) upstreamBundle {
-	if c == nil || destAddr == "" || sni == "" {
+	if c == nil || destAddr == "" {
 		return upstreamBundle{failed: true}
 	}
 	key := destAddr + "|" + sni
@@ -357,10 +358,25 @@ func buildAxiomShadowExtension(
 	notAfterUnix int64,
 	bundle upstreamBundle,
 ) (pkix.Extension, error) {
+	return buildAxiomShadowExtensionWithFlags(
+		macKey, macGen, leafSPKIRaw, canonicalSNI, false, notBeforeUnix, notAfterUnix, bundle,
+	)
+}
+
+func buildAxiomShadowExtensionWithFlags(
+	macKey []byte,
+	macGen uint64,
+	leafSPKIRaw []byte,
+	canonicalTarget string,
+	ipTarget bool,
+	notBeforeUnix int64,
+	notAfterUnix int64,
+	bundle upstreamBundle,
+) (pkix.Extension, error) {
 	if len(macKey) != 32 {
 		return pkix.Extension{}, errors.New("invalid unpin mac key length")
 	}
-	canonicalSNI = strings.ToLower(strings.TrimSuffix(canonicalSNI, "."))
+	canonicalTarget = strings.ToLower(strings.TrimSuffix(canonicalTarget, "."))
 
 	// Select upstream certificates respecting count (<=6) and chain budget (<=12 KiB).
 	var certs [][]byte
@@ -424,6 +440,9 @@ func buildAxiomShadowExtension(
 	if len(ocsp) > 0 {
 		flags |= axiomShadowFlagHasOCSP
 	}
+	if ipTarget {
+		flags |= axiomShadowFlagIPTarget
+	}
 
 	totalLen := axiomShadowHeaderSize + tailSize()
 	extVal := make([]byte, totalLen)
@@ -454,7 +473,7 @@ func buildAxiomShadowExtension(
 	off += len(ocsp)
 
 	tail := extVal[axiomShadowHeaderSize:off]
-	tag := computeAxiomShadowHMAC(macKey, leafSPKIRaw, canonicalSNI, notBeforeUnix, notAfterUnix, macGen, flags, tail)
+	tag := computeAxiomShadowHMAC(macKey, leafSPKIRaw, canonicalTarget, notBeforeUnix, notAfterUnix, macGen, flags, tail)
 	copy(extVal[16:48], tag[:])
 
 	return pkix.Extension{

@@ -5,7 +5,7 @@
 
 namespace axiom {
 
-inline constexpr uint32_t kModuleVersionCode = 302;
+inline constexpr uint32_t kModuleVersionCode = 303;
 inline constexpr uint32_t kIpcMagic = 0x41585550U;  // 'AXUP'
 inline constexpr uint16_t kIpcVersion = 2;
 inline constexpr uint32_t kIpcMaxPayload = 16384;

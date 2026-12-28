@@ -35,6 +35,35 @@ func TestHTTPSPolicyNamesAndOrder(t *testing.T) {
 	}
 }
 
+func TestHTTPSPolicyNoDomainIP(t *testing.T) {
+	c := Config{
+		HTTPS: true,
+		Mode:  "debug",
+		TLS:   httpsPolicy{Only: []string{"only.example.test"}, Exclude: []string{"skip.example.test"}},
+	}
+	for _, tc := range []struct {
+		name string
+		f    flow
+		want string
+	}{
+		{"ipv4 no sni", flow{App: "test", IP: "127.0.0.1", Host: ""}, ""},
+		{"ipv4 literal sni", flow{App: "test", IP: "127.0.0.1", Host: "127.0.0.1"}, ""},
+		{"ipv6 no sni", flow{App: "test", IP: "2001:db8::1", Host: ""}, ""},
+		{"ipv6 literal sni", flow{App: "test", IP: "2001:db8::1", Host: "[2001:db8::1]"}, ""},
+		{"invalid sni rejected even with ip", flow{App: "test", IP: "127.0.0.1", Host: "*.test"}, "sni"},
+		{"no sni and no ip rejected", flow{App: "test", Host: ""}, "sni"},
+		{"no owner still rejected", flow{IP: "127.0.0.1", Host: ""}, "owner"},
+	} {
+		if got := c.httpsReason(tc.f); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+	c.TLS.Bypass = true
+	if got := c.httpsReason(flow{App: "test", IP: "127.0.0.1", Host: ""}); got != "bypass" {
+		t.Fatalf("bypass should still win for IP TLS, got %q", got)
+	}
+}
+
 func TestHTTPSBypassUsesUpstreamCertificate(t *testing.T) {
 	e, ca := testAuthority(t, "")
 	_, _, ctx := e.config()

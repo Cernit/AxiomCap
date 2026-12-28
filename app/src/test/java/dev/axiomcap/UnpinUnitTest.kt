@@ -140,14 +140,14 @@ class UnpinUnitTest {
             BEGIN_META
             module_installed=1
             module_disabled=0
-            prop_version=3.0.2
-            prop_versionCode=302
+            prop_version=3.0.3
+            prop_versionCode=303
             has_zygisk_dir=1
             zygisk_hint=0
             current_boot_id=boot-1
             END_META
             BEGIN_MODULE_STATE
-            module_version_code=302
+            module_version_code=303
             boot_id=boot-1
             END_MODULE_STATE
             OK
@@ -156,23 +156,8 @@ class UnpinUnitTest {
         assertEquals(UnpinModuleState.ZYGISK_MISSING, zygiskMissing.state)
         assertTrue(zygiskMissing.unpinInstalled)
 
-        // V3 v3.0.1 (301) must be flagged as OUTDATED when expecting V3 v3.0.2 (302)
-        val v301Outdated = UnpinStatus.parse(
-            """
-            BEGIN_META
-            module_installed=1
-            module_disabled=0
-            prop_version=3.0.1
-            prop_versionCode=301
-            has_zygisk_dir=1
-            zygisk_hint=1
-            END_META
-            OK
-            """.trimIndent()
-        )
-        assertEquals(UnpinModuleState.OUTDATED, v301Outdated.state)
-
-        val ready = UnpinStatus.parse(
+        // V3 v3.0.2 (302) must be flagged as OUTDATED when expecting V3 v3.0.3 (303)
+        val v302Outdated = UnpinStatus.parse(
             """
             BEGIN_META
             module_installed=1
@@ -181,11 +166,26 @@ class UnpinUnitTest {
             prop_versionCode=302
             has_zygisk_dir=1
             zygisk_hint=1
+            END_META
+            OK
+            """.trimIndent()
+        )
+        assertEquals(UnpinModuleState.OUTDATED, v302Outdated.state)
+
+        val ready = UnpinStatus.parse(
+            """
+            BEGIN_META
+            module_installed=1
+            module_disabled=0
+            prop_version=3.0.3
+            prop_versionCode=303
+            has_zygisk_dir=1
+            zygisk_hint=1
             current_boot_id=boot-1
             END_META
             BEGIN_STATUS
             version=1
-            module_version_code=302
+            module_version_code=303
             zygisk_alive=1
             boot_id=boot-1
             config_generation=7

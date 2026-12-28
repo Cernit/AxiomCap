@@ -122,6 +122,10 @@ func (e *Engine) transport(dest string, major int, secure bool) *http.Transport 
 }
 
 func (e *Engine) transportWithProxy(dest string, major int, secure bool, proxy *proxyUpstream) *http.Transport {
+	return e.transportWithOptions(dest, major, secure, proxy, "")
+}
+
+func (e *Engine) transportWithOptions(dest string, major int, secure bool, proxy *proxyUpstream, noSNIIP string) *http.Transport {
 	if proxy != nil && proxy.addr != "" && proxy.target == "" && !secure {
 		return e.httpProxyTransport(proxy.addr)
 	}
@@ -129,11 +133,21 @@ func (e *Engine) transportWithProxy(dest string, major int, secure bool, proxy *
 	protos.SetHTTP1(secure || major != 2)
 	protos.SetHTTP2(secure && major == 2)
 	protos.SetUnencryptedHTTP2(!secure && major == 2)
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: e.originRoots}
+	if secure && noSNIIP != "" {
+		// Mirror the client's no-SNI handshake: setting ServerName to the literal IP
+		// prevents net/http from substituting the HTTP Host header as SNI while
+		// crypto/tls omits the SNI extension on the wire per RFC 6066.
+		// IP/no-SNI endpoints commonly use self-signed, private-CA, or Host-mismatched
+		// certificates; the client still validates the replayed upstream chain.
+		tlsCfg.ServerName = noSNIIP
+		tlsCfg.InsecureSkipVerify = true
+	}
 	return &http.Transport{
 		Protocols: protos, DisableCompression: true, DisableKeepAlives: major == 1,
 		IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 15 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second, MaxResponseHeaderBytes: 128 << 10,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: e.originRoots},
+		TLSClientConfig: tlsCfg,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			if dest != "" {
 				address = dest
@@ -224,7 +238,11 @@ func captureBody(m *Message, body io.Reader, length int64) (bool, error) {
 	return true, nil
 }
 func (e *Engine) handler(f flow, dest string, secure bool, session string) http.HandlerFunc {
-	return e.proxy(f, secure, session, e.transportWithProxy(dest, 1, secure, f.upstream))
+	noSNIIP := ""
+	if secure && f.noSNI {
+		noSNIIP = f.IP
+	}
+	return e.proxy(f, secure, session, e.transportWithOptions(dest, 1, secure, f.upstream, noSNIIP))
 }
 
 func (e *Engine) explicitProxyHandler(ctx context.Context, f flow, ca *axiomCapCA, session string) http.HandlerFunc {
@@ -302,9 +320,16 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 			meta.Host = hostname(in.Host)
 		}
 		if secure {
-			if meta.Host != f.Host {
+			if !f.noSNI && meta.Host != f.Host {
 				http.Error(w, "Host does not match TLS server name", 421)
 				return
+			}
+			if authority == "" {
+				authority = f.addr()
+				meta.Host = hostname(authority)
+			}
+			if ip := net.ParseIP(authority); ip != nil && strings.Contains(authority, ":") {
+				authority = "[" + authority + "]"
 			}
 			scheme = "https"
 		}
