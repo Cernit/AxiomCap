@@ -17,9 +17,17 @@ func (s exportSource) walk(bodies bool, visit func(*Exchange) error) error {
 		return nil
 	}
 	for _, pos := range s.offsets {
-		x, err := s.history.exchangeAt(pos)
-		if err != nil {
-			return err
+		var x Exchange
+		// Local selections own their in-memory rows. A paired client's
+		// negative offsets refer to its pinned recording view instead.
+		if pos < 0 && s.sessionWriter != nil {
+			x = s.rows[-1-pos]
+		} else {
+			var err error
+			x, err = s.history.exchangeAt(pos)
+			if err != nil {
+				return err
+			}
 		}
 		// Overlay messages are shared with the active capture.
 		for side, ptr := range map[string]**Message{"req": &x.Request, "res": &x.Response} {

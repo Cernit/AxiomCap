@@ -230,6 +230,8 @@ class CapApp : Application() {
     private val personalSettings by lazy { AnalysisSettings(this) }
     internal val analysisSettings get() = practice?.settings ?: personalSettings
     internal val personalLists = RecordListState(this)
+    internal var recordWindow by mutableStateOf<SessionWindow?>(null)
+    internal val currentWindow get() = recordWindow?.takeIf { it.query.session == viewedSession && practice == null }
     internal val recordLists get() = practice?.lists ?: personalLists
     var filter: RecordFilter
         get() = recordLists.filter
@@ -288,6 +290,10 @@ class CapApp : Application() {
     internal var capturePaused by mutableStateOf(false)
     internal val captureStatus get() = if (capturePaused) "抓包已暂停" else "抓包中"
     internal var frozenIds by mutableStateOf<Set<String>?>(null)
+    internal var frozenThrough by mutableLongStateOf(0L)
+        private set
+    internal var frozenCount by mutableIntStateOf(0)
+        private set
     internal var quickAction by mutableStateOf("")
     var confirmStop by mutableStateOf(false)
     var verifying by mutableStateOf<Json?>(null)
@@ -321,7 +327,7 @@ class CapApp : Application() {
     internal var historyError by mutableStateOf("")
         private set
     private val appLabels = ConcurrentHashMap<String, String>()
-    internal var snapshotRevision = 0L
+    internal var snapshotRevision by mutableLongStateOf(0L)
         private set
     val running
         get() = mode != "off"
@@ -684,7 +690,10 @@ class CapApp : Application() {
 
     internal fun freezeList() {
         if (!debug || busy) return
-        frozenIds = if (frozenIds != null) null else Bridge.invoke("captureView", "Session" to session).optJSONArray("IDs").strings()
+        val snapshot = if (frozenIds == null) Bridge.invoke("captureView", "Session" to session) else null
+        frozenThrough = snapshot?.optLong("Through") ?: 0L
+        frozenCount = snapshot?.optInt("Count") ?: 0
+        frozenIds = snapshot?.optJSONArray("IDs")?.strings()
     }
 
     internal fun clearView() {

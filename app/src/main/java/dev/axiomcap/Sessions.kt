@@ -315,10 +315,6 @@ internal fun HistoryRecords(nav: WorkspaceNavigator) {
             if (s?.active == true) DockAction("查看实时", Glyph.Activity, Modifier.weight(1f)) {
                 nav.navigate(WorkspaceTab.CAPTURE)
             }
-            else if (s?.saved != null && !s.offline) DockAction("全部记录", Glyph.Database, Modifier.weight(1f)) {
-                nav.recording = s.id
-                nav.push(WorkspacePage.RECORDING)
-            }
             Act("分析此会话", Modifier.weight(1.25f), enabled = app.viewedRows.isNotEmpty(), icon = Glyph.ChartNoAxesColumn, height = 42,
                 size = 14) { nav.analysis(AnalysisTab.SITES) }
         }
@@ -341,5 +337,6 @@ internal fun RecordExportSheet(app: CapApp, id: String, rows: List<Json>, curren
         Sheet("导出记录", close) { Note("当前没有可导出的记录。请调整筛选条件或选择其他会话。") }
         return
     }
-    ExportSheet(app, id, ids.toList(), rows.all { it.http() && it.str("Source") != JSON_SOURCE }, currentList, close)
+    ExportSheet(app, id, ids.toList(), rows.all { it.http() && it.str("Source") != JSON_SOURCE }, currentList,
+        fromSession = app.viewedSession == id && app.pagedSession, close = close)
 }

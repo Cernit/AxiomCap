@@ -22,10 +22,11 @@ func (e *Engine) workingArchive(session string) archiveData {
 // A render uses one memory snapshot or one open recording. Disk exports
 // pin selected offsets, never all of the saved messages or body suffixes.
 type exportSource struct {
-	rows    []Exchange
-	history *recordingView
-	offsets []int64
-	marks   []moment
+	rows          []Exchange
+	history       *recordingView
+	sessionWriter *recorder // Android selection only. Remote snapshots live in history.live.
+	offsets       []int64
+	marks         []moment
 }
 
 // Remote requests name a source and version. For the local picker prefer
@@ -48,6 +49,12 @@ func (c readClient) openExport(ctx context.Context, q *exportRequest) (exportSou
 			if !c.local && err != errReadRevision {
 				return exportSource{}, errReadScope
 			}
+		}
+		if c.local && q.sessionList {
+			if err == errReadActive {
+				return c.openSessionExport(ctx, q)
+			}
+			return exportSource{}, err
 		}
 		if !c.local || err != errReadActive && err != errReadClosing && err != errReadMissing {
 			return exportSource{}, err

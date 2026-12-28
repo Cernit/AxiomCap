@@ -91,16 +91,10 @@ internal fun RecordingBanner(nav: WorkspaceNavigator) {
     val id = app.viewedSession
     val status = app.storedStatus(id) ?: return
     val live = app.debug && id == app.session
-    val more = status.count > app.viewedRows.size
     val warning = status.warning.isNotBlank()
-    if (!warning && !status.closing && !more && !(live && app.dropped > 0)) return
+    if (!warning && !status.closing) return
     HLine(Modifier.fillMaxWidth().background(if (warning) Amber else Wash).gutter().heightIn(min = 42.dp)) {
-        val label = when {
-            warning -> status.warning
-            status.closing -> "正在写入 · " + status.label
-            live -> "实时列表显示最近 ${app.viewedRows.size} 条，已保存 ${status.count} 条"
-            else -> "当前加载 ${app.viewedRows.size} 条，共 ${status.count} 条"
-        }
+        val label = if (warning) status.warning else "正在写入 · " + status.label
         Label(label, Modifier.weight(1f), color = if (warning) Gold else Body, size = 13)
         if (live) Link("存储详情", Active) { nav.push(WorkspacePage.OPTIONS) }
     }

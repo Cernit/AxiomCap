@@ -132,6 +132,10 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return validateQueryScope(cmd.Read)
 	case "snapshot_select":
 		return e.selectSnapshot(cmd.Read)
+	case "sessionTags":
+		return e.sessionTags(cmd)
+	case "sessionPage", "sessionDetail", "sessionIDs", "sessionTargets":
+		return e.browseSession(cmd)
 	case "captureView":
 		return e.captureView(cmd.Session)
 	case "recordList", "recordOpen", "recordMatch", "recordPage", "recordDetail", "recordBodyInfo", "recordSlice", "recordExport", "recordStatus":

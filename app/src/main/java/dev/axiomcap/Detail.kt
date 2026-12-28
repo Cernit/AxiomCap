@@ -126,11 +126,33 @@ internal fun PreviewPage(
 ) {
     BackHandler(enabled = backEnabled, onBack = back)
     val explicit = app.previewOrder
-    val rows = if (app.filterSession.isEmpty() && app.tab == WorkspaceTab.RULES) app.breakpointHistory else app.filteredRows
+    val rules = app.filterSession.isEmpty() && app.tab == WorkspaceTab.RULES
+    val window = app.currentWindow?.takeIf { !rules && explicit.isEmpty() }
+    val page = window?.pageFor(app.selected)
+    val rows = if (rules) app.breakpointHistory else if (page != null) emptyList() else app.filteredRows
     val order = remember(rows, explicit) { explicit.ifEmpty { rows.map { PreviewRef(it.str("ID")) } } }
-    val index = if (explicit.isEmpty()) order.indexOfFirst { it.id == app.selected } else order.indexOf(app.preview)
+    val index = page?.indexOf(app.selected) ?: if (explicit.isEmpty()) order.indexOfFirst { it.id == app.selected } else order.indexOf(app.preview)
+    val count = page?.count ?: order.size
+    val scope = rememberCoroutineScope()
     fun go(position: Int) {
-        if (explicit.isEmpty()) app.selected = order[position].id else app.previewInOrder(order[position], order)
+        if (window != null && page != null) {
+            val from = app.selected
+            val neighbor = page[position]
+            if (neighbor != null) app.selected = neighbor.str("ID")
+            else scope.launch {
+                try {
+                    val next = window.query.page(app, index, from)
+                    if (app.selected != from || next[next.focus]?.str("ID") != from) return@launch
+                    val row = next[next.focus + position - index] ?: return@launch
+                    window.previewPage = next
+                    app.selected = row.str("ID")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    app.message = mutationMessage(e.message.orEmpty())
+                }
+            }
+        } else if (explicit.isEmpty()) app.selected = order[position].id else app.previewInOrder(order[position], order)
     }
     Column(Modifier.fillMaxSize().background(Paper).semantics { paneTitle = title }) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -140,14 +162,14 @@ internal fun PreviewPage(
                 TinyButton(Glyph.ArrowLeft, "返回", box = if (compact) 42 else 54, size = 23, onClick = back)
                 HLine(Modifier.weight(1f), 5) {
                     Label(title, Modifier.weight(1f, false), if (compact) 16 else 18, bold = true)
-                    if (index >= 0 && order.size > 1 && !compact)
-                        Label("${index + 1}/${order.size}", size = 12, color = Muted, lines = 1)
+                    if (index >= 0 && count > 1 && !compact)
+                        Label("${index + 1}/$count", size = 12, color = Muted, lines = 1)
                 }
                 bookmark?.invoke()
-                if (index >= 0 && order.size > 1) {
+                if (index >= 0 && count > 1) {
                     val kind = if (app.preview.messageIndex > 0) "消息" else "记录"
                     TinyButton(Glyph.ChevronUp, "上一条$kind", box = button, enabled = index > 0) { go(index - 1) }
-                    TinyButton(Glyph.ChevronDown, "下一条$kind", box = button, enabled = index < order.lastIndex) { go(index + 1) }
+                    TinyButton(Glyph.ChevronDown, "下一条$kind", box = button, enabled = index < count - 1) { go(index + 1) }
                 }
                 action()
             }
@@ -254,9 +276,12 @@ private fun RecordDetail(
     openMessage: (Int, Json) -> Unit,
 ) {
     val id = app.selected
+    val window = app.currentWindow
+    val pagedRow = window?.pageFor(id)?.row(id)
     val summary by remember(id) {
         derivedStateOf { app.inspectionRows.firstOrNull { it.str("ID") == id } }
     }
+    val recordSession = remember(id) { pagedRow?.str("Session") ?: summary?.str("Session") ?: app.viewedSession }
     var record by remember { mutableStateOf<Json?>(null) }
     var original by remember { mutableStateOf<Json?>(null) }
     var pending by remember { mutableStateOf<Json?>(null) }
@@ -277,7 +302,7 @@ private fun RecordDetail(
     // An explicit evidence or diagnosis link always targets the original
     // message, even if a search happened to match a rewritten copy.
     val explicitTab = app.preview.initialTab >= 0
-    val hit = search?.hits?.get(id)?.takeIf { messageIndex == 0 && !explicitTab }
+    val hit = (pagedRow?.searchExcerpt() ?: search?.hits?.get(id))?.takeIf { messageIndex == 0 && !explicitTab }
     var compare by rememberSaveable { mutableStateOf(hit == null && !explicitTab) }
     var result by rememberSaveable { mutableStateOf(hit == null && !explicitTab) }
     var showSent by rememberSaveable { mutableStateOf(hit?.version == "Sent") }
@@ -285,22 +310,21 @@ private fun RecordDetail(
     fun back() {
         app.selected = ""
     }
-    LaunchedEffect(summary) {
-        runCatching { withContext(Dispatchers.Default) { localDetail(id) } }
-            .onSuccess { x ->
-                record = x
-                if (x.ticket() && pending == null) pending = x
-                if (x.str("Parent") != "")
-                    original =
-                        withContext(Dispatchers.Default) {
-                            runCatching { localDetail(x.str("Parent")) }
-                                .getOrNull()
-                        }
-            }
-            .onFailure {
-                issue = it.message.orEmpty()
-                record = null
-            }
+    LaunchedEffect(summary, pagedRow?.optLong("RowVersion"), app.storedStatus(recordSession)?.closing,
+        sheet == DetailSheet.ANNOTATION) {
+        if (sheet == DetailSheet.ANNOTATION) return@LaunchedEffect
+        try {
+            val x = app.readRecord(recordSession, id)
+            record = x
+            issue = ""
+            if (x.ticket() && pending == null) pending = x
+            if (x.str("Parent") != "") original = runCatching { app.readRecord(recordSession, x.str("Parent")) }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            issue = mutationMessage(e.message.orEmpty())
+            if (e.message != "history_closing") record = null
+        }
     }
     val hold = pending
     if (hold != null) {
@@ -377,7 +401,7 @@ private fun RecordDetail(
     val offline = imported || x.str("Source") == "离线明文"
     val readOnly = offline || observed || (app.debug && !app.captureSetup.capabilities.controlsTraffic)
     val socket = !har && x.str("Application") == "WebSocket" && x.optInt("Code") == 101
-    val canReplay = x.optBoolean("CanReplay")
+    val canReplay = x.optBoolean("CanReplay") && x.optLong("RowVersion") > 0
     val relatedCount = remember(x, app.inspectionRows, http, parent) {
         if (http && !socket && parent == null) app.relations(x).sameRoute.size else 0
     }
@@ -596,7 +620,7 @@ private fun RecordDetail(
                             }
                         }
                     }
-                    if (!imported && !socket && !canReplay) {
+                    if (!imported && !socket && !canReplay && !x.optBoolean("CanReplay")) {
                         if (x.optJSONArray("ScriptRuns")?.objects()?.any { it.str("Action") == "responders" } == true)
                             Note("本地应答不提供独立重放，以免误发到上游。")
                         else Note(when (x.str("ReplayUnavailable")) {
@@ -608,7 +632,7 @@ private fun RecordDetail(
                         }, true)
                     }
                     if (x.str("Source") == "离线明文") Note(x.str("Note"))
-                    if (x.str("Parent") != "" && parent == null) Note("原记录不在当前内存中。", true)
+                    if (x.str("Parent") != "" && parent == null) Note("本次会话中找不到原记录。", true)
                 }
             }
         }

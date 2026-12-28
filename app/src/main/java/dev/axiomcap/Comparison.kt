@@ -38,6 +38,7 @@ internal fun relatedRequests(current: Json, rows: List<Json>): List<Json> {
 @Composable
 internal fun WithRecordComparison(
     app: CapApp, showTiming: Boolean = true, action: @Composable RowScope.() -> Unit = {},
+    session: String? = null,
     content: @Composable (compare: (String, String) -> Unit) -> Unit,
 ) {
     var requested by retain { mutableStateOf<Pair<String, String>?>(null) }
@@ -46,9 +47,8 @@ internal fun WithRecordComparison(
         val ids = requested ?: return@LaunchedEffect
         if (records != null) return@LaunchedEffect
         try {
-            records = withContext(Dispatchers.Default) {
-                localDetail(ids.first) to localDetail(ids.second)
-            }
+            records = if (session != null) app.readRecord(session, ids.first) to app.readRecord(session, ids.second)
+                else withContext(Dispatchers.Default) { localDetail(ids.first) to localDetail(ids.second) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -198,20 +198,27 @@ private fun ComparePicker(
     val showRelated = retain { !related?.sameRoute.isNullOrEmpty() }
     var laterOnly by retain { mutableStateOf(false) }
     val labels = if (showRelated) listOf("同类请求", "当前会话", "已加载记录") else listOf("当前会话", "所有内存记录")
-    var selected by retain { mutableIntStateOf(if (session.isEmpty()) labels.lastIndex else 0) }
+    val paged = current == app.viewedSession && app.pagedSession
+    var selected by retain { mutableIntStateOf(if (session.isEmpty() && !paged) labels.lastIndex else 0) }
+    val request = if (paged && selected == labels.lastIndex - 1)
+        app.sessionQuery(RecordFilter(query), 1).copy(picker = true, exclude = other?.str("ID").orEmpty()) else null
     val pool = when {
         showRelated && selected == 0 -> if (laterOnly) related?.laterSameTarget.orEmpty() else related?.sameRoute.orEmpty()
         selected == labels.lastIndex -> candidates
         else -> session
     }
-    val choices = remember(query, pool) {
-        app.selectRows(pool, RecordFilter(query), preserveOrder = true)
+    val choices = remember(query, pool, request) {
+        if (request != null) emptyList() else app.selectRows(pool, RecordFilter(query), preserveOrder = true)
     }
     var loading by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     Page("选择记录 $slot", back) {
         val list = rememberLazyListState()
+        val window = rememberSessionWindow(app, request, list, if (other == null) 1 else 2)
+        val page = window?.page
+        val count = page?.count ?: choices.size
+        LaunchedEffect(query, selected) { list.requestScrollToItem(0) }
         // Keep the candidates reachable in landscape and with the keyboard open.
         LazyColumn(Modifier.fillMaxSize(), state = list) {
             if (other != null) item { CompareSource(app, other, if (slot == "A") "B" else "A") }
@@ -239,22 +246,22 @@ private fun ComparePicker(
                     Note(if (laterOnly) "含查询串的目标相同且开始时间更晚，不能据此认定为业务重试。"
                         else "同一会话、站点、方法和路径，忽略查询参数。")
                 } else Note("选择一条 HTTP 记录进行本地对比。可先在历史中打开其他会话。")
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (loading || window?.busy == true) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (issue.isNotEmpty()) Note(issue, true)
+                if (window != null && window.issue.isNotEmpty()) Note(window.issue, true)
             }
-            if (choices.isEmpty()) item {
+            if (count == 0 && window?.busy != true && window?.issue.isNullOrEmpty()) item {
                 Empty(Glyph.Compare, "没有可选的记录", if (query.isNotBlank()) "请尝试其他关键词或切换范围。"
                     else "需要两条不同的 HTTP 记录，等待处理的断点不参与对比。")
             }
-            items(choices, key = { it.str("ID") }) { row ->
-                CompareSource(app, row, "") {
+            items(count, key = { (page?.get(it) ?: choices.getOrNull(it))?.str("ID") ?: "loading-$it" }) { i ->
+                val row = page?.get(i) ?: choices.getOrNull(i)
+                if (row == null) LoadingRow() else CompareSource(app, row, "") {
                     if (!loading) {
                         loading = true
                         scope.launch {
                             try {
-                                val record = withContext(Dispatchers.Default) {
-                                    localDetail(row.str("ID"))
-                                }
+                                val record = app.readRecord(row.str("Session"), row.str("ID"))
                                 choose(record)
                             } catch (e: CancellationException) {
                                 throw e

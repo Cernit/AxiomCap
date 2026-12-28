@@ -46,6 +46,9 @@ internal fun sessionTags(app: CapApp, rows: List<Json>, needed: Boolean = true):
 
 internal data class TagCount(val tag: PluginTag, val count: Int)
 
+internal val tagCountOrder = compareByDescending<TagCount> { it.count }
+    .thenBy { it.tag.source }.thenBy { it.tag.key.text }.thenBy { it.tag.key.pluginId }
+
 internal data class TagStats(
     val total: Int, val processed: Int, val tagged: Int, val failed: Int, val untagged: Int, val counts: List<TagCount>,
 )
@@ -60,8 +63,7 @@ internal fun TagStats(rows: List<Json>, indexed: Map<Json, RowTags>): TagStats {
     }
     return TagStats(rows.size, processed.size, processed.count { it.labels.isNotEmpty() },
         processed.count { it.failed }, processed.count { it.labels.isEmpty() && !it.failed },
-        groups.values.sortedWith(compareByDescending<TagCount> { it.count }
-            .thenBy { it.tag.source }.thenBy { it.tag.key.text }.thenBy { it.tag.key.pluginId }))
+        groups.values.sortedWith(tagCountOrder))
 }
 
 internal fun CapApp.tagStats(rows: List<Json>, indexed: Map<Json, RowTags>): TagStats {
@@ -134,8 +136,9 @@ internal fun TagPage(
     app: CapApp, rows: List<Json>, initial: TagFilter?, close: () -> Unit,
     statistics: Boolean = false, apply: (TagFilter?) -> Unit,
 ) {
-    val indexed = sessionTags(app, rows)
-    val stats = remember(rows, indexed) { app.tagStats(rows, indexed) }
+    val complete = if (app.pagedSession) sessionTagStats(app) else null
+    val indexed = sessionTags(app, rows, complete == null)
+    val stats = complete?.first ?: remember(rows, indexed) { app.tagStats(rows, indexed) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(initial) }
     val keys = selected?.keys.orEmpty()
@@ -160,7 +163,15 @@ internal fun TagPage(
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 if (!app.plugins.tagIndex.enabled) Note("没有已启用的标签插件。", true)
-                else TagProgress(app, rows, stats)
+                else if (complete == null) TagProgress(app, rows, stats)
+                else if (complete.second.isNotEmpty()) Note(complete.second, true)
+                else {
+                    if (stats.processed < stats.total) {
+                        Note("正在读取插件标签 · ${stats.processed} / ${stats.total}")
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    if (stats.failed > 0) Note("${stats.failed} 条记录的标签读取失败，统计可能不完整。", true)
+                }
                 if (query.isBlank() && app.plugins.tagIndex.enabled) {
                     listOf(true, false).forEach { tagged ->
                         val filter = TagFilter(tagged = tagged)
@@ -172,7 +183,7 @@ internal fun TagPage(
                     }
                 }
                 Section("标签明细", "共 ${stats.total} 条记录")
-                Note(if (statistics) "按记录数排序，占比以整个会话已加载的记录为准。一条记录可有多个标签。点标签查看记录。"
+                Note(if (statistics) "按记录数排序，占比以当前会话的记录为准。一条记录可有多个标签。点标签查看记录。"
                     else "可多选，匹配任一选中标签即可。数量按当前列表筛选前的记录计算。")
             }
             items(options, key = { it.tag.key.pluginId + "/" + it.tag.key.text }) { item ->

@@ -217,6 +217,7 @@ func (x *Exchange) fillQueryRow(row *query.Row) {
 		Breakpoint: hasBreakpoint(x.Hits), Port: x.Port, TLSReason: x.TLSReason, WaitMs: x.WaitMs,
 		Pending: x.Ticket != "", Simulated: x.Simulation != nil, MessageCount: x.MessageCount,
 		FindingCount: len(x.Findings), Skipped: skippedAction(x.Note, x.ScriptRuns),
+		LargeBody: x.hasLargeBody(),
 	}
 }
 

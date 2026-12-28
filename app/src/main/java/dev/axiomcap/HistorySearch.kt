@@ -47,8 +47,18 @@ data class TextQuery(
     suspend fun search(app: CapApp): TextResults {
         val session = app.viewedSession
         val index = app.plugins.tagIndex
+        val through = if (app.debug && session == app.session && app.practice == null)
+            app.frozenThrough.takeIf { app.frozenIds != null } ?: app.snapshotRevision else 0L
         val readTags = scope == "all" || scope == "tags"
         if (scope == "tags") require(index.enabled) { "请先启用提供标签的插件" }
+        if (app.pagedSession) {
+            // Validate with the same RE2 compiler. The paged query evaluates
+            // the predicate on each record and returns only visible excerpts.
+            val result = TextResults(this, emptyMap(), 0, 0, through = through)
+            app.sessionQuery(RecordFilter(text = result), 0).page(app, 0, limit = 0)
+            check(session == app.viewedSession) { "会话已变更，请重新搜索" }
+            return result
+        }
         val rows = if (readTags && index.enabled) app.viewedRows else null
         val result = if (rows != null) {
             decode(index.search(session, rows, this))
@@ -56,7 +66,8 @@ data class TextQuery(
         check(session == app.viewedSession && (!readTags || index === app.plugins.tagIndex)) {
             "会话或插件已变更，请重新搜索"
         }
-        return result
+        return if (through == 0L) result else TextResults(this, result.hits, result.scanned, result.partial,
+            result.ids, result.stale, result.tagFailures, through)
     }
 
     fun search(session: String): TextResults {
@@ -86,11 +97,12 @@ class TextResults(
     val ids: Set<String> = hits.keys,
     val stale: Boolean = false,
     val tagFailures: Int = 0,
+    val through: Long = 0L,
 ) {
     fun retained(ids: Set<String>): TextResults {
         if (this.ids.all { it in ids }) return this
         val remaining = hits.filterKeys { it in ids }
-        return TextResults(query, remaining, scanned, partial, this.ids.intersect(ids), stale, tagFailures)
+        return TextResults(query, remaining, scanned, partial, this.ids.intersect(ids), stale, tagFailures, through)
     }
 }
 
@@ -187,9 +199,9 @@ fun TextSearchSheet(
         if (q.regex) Note("使用 RE2 语法，不支持环视或反向引用。")
         Section("排除匹配记录") { Toggle(q.negative, "排除匹配记录") { q = q.copy(negative = it) } }
         if (q.negative) Note("只显示本次检索未命中的记录，也包含没有可读内容的记录。")
-        if (current != null)
+        if (current != null && !app.pagedSession)
             Note("上次搜索了 ${current.scanned} 条记录（${current.partial} 条不完整），保留 ${current.ids.size} 条。")
-        Note("搜索本会话在内存中的记录，与列表筛选叠加。每条显示第一处匹配，新增或变更后可重新搜索。")
+        Note("搜索当前会话，与列表筛选叠加。每条显示第一处匹配，正文检索范围为保留的预览。")
         Note("查找头部、尾部字段和正文中的可读文本，支持解压预览，跳过二进制内容。")
     }
 }

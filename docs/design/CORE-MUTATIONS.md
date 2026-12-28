@@ -26,10 +26,10 @@
 
 | 手机入口 | 提交内容与返回 | 执行前的检查 |
 | --- | --- | --- |
-| `records_annotate` | `Read` 提交本机生成的操作 ID、会话、`workingSet` 和选区。`revision` 使用本机 `RowVersion` 的十进制字符串。返回 `count`、`changed` | 逐行校验同一会话、版本及重复项，再整批写入。存档写入无法确认时保留工作集结果，回执为 `outcome_unknown` |
+| `records_annotate` | `Read` 提交本机生成的操作 ID、会话、来源和选区。工作集用 `workingSet`，本机长会话列表用 `session`。`revision` 使用本机 `RowVersion` 的十进制字符串。返回 `count`、`changed` | 每批最多 500 条。逐行校验同一会话、版本及重复项，再整批写入。已移出内存的记录直接追加存档版本。存档写入无法确认时保留工作集结果，回执为 `outcome_unknown` |
 | `sessionImportPreview` → `sessionImport` | `Action` 取 `json`、`har`、`http` 或 `https`。每次交付新读取句柄。预览返回 `Count`、`Bytes`、`Evictions`，成功返回 `sessionId`。单报文还有 `recordId` | 重新读取全部字节，复查原始协议、文件摘要和将移出工作集的记录及版本。单条 HTTP 上限 1 MiB，HAR 16 MiB，JSON 32 MiB |
 | `practiceOpen` → `practiceClose` | Android 在「分析 → 练习」从安装包载入三份离线记录。练习期间的本地读取和标注携带本次练习的 `Practice` 标识 | 在独立内存中解析，不发布到历史或真实工作集。退出时按标识释放本次数据，过期操作不能访问新练习 |
-| `sessionExportPreview` → `sessionExport` | `Read` 传会话、格式、有序 `recordIds` 或 `wholeSource: true` 和导出选项。预览返回 `source`、`Count`、`bytes`、`Marks`。成功后 `state` 为 `succeeded` | 优先使用能覆盖选区的已关闭存档，写入中或选区缺行时核对工作集。只用一个来源，保持原顺序。复核来源版本和文件全部字节后才打开目标 |
+| `sessionExportPreview` → `sessionExport` | `Read` 传会话、格式、有序 `recordIds` 或 `wholeSource: true` 和导出选项。预览返回 `source`、`Count`、`bytes`、`Marks`。成功后 `state` 为 `succeeded` | 本机 `sessionList` 和 `sessionSelection` 按有序编号读取完整列表或选区。抓包中固定已写入的位置和最新内存版本，停止后读取已关闭的存档。其他调用仍按存档或工作集选择单一来源。复核来源版本和文件全部字节后才打开目标 |
 | `schemaChangePreview` → `schemaChange` | `Action` 取 `import`、`select`、`remove`，带 `ExpectedRevision` 和 `Files` 或分组 `ID`。预览含 `BaseRevision`、`Groups`，成功返回 `revision` | 再读输入，核对文件、分组和库版本，提交前复核授权。预览不改变已启用的库 |
 | `sessionDeletePreview` → `sessionDelete` | `Session` 指定会话。预览返回 `workingSetCount`、`historyCount` 与 `damaged`。成功后手机清除对应视图、重发标签和原记录引用 | 核对活动、写入、等待和重放状态，比较同一组记录版本、时间标记、目录和文件元数据。正文文件原地替换也会使旧确认失效 |
 | `editorBuild` → `resolve` | `Session`、`ID`、`Rev`、本机票据和 `Read` 中的操作 ID、`stage`。`Action` 取「原样放行」「已终止」或「修改放行」，仅修改时附 `Edit`。可按 ID 查 `pending_resolve` 终态 | 复查后端、等待阶段、票据、原期限和编辑内容。每个等待项只允许一次决定 |

@@ -75,7 +75,8 @@ internal class RecordListState(private val app: CapApp) {
         val searches = inlineSearch != null || views.values.any { it.filter.text != null }
         if (!searches && app.moments.isEmpty()) return
         val sessions = rows.mapTo(hashSetOf()) { it.str("Session") }
-        app.moments.keys.toList().filterNot { it == app.session || it in sessions }.forEach { app.moments.remove(it) }
+        app.moments.keys.toList().filterNot { it == app.session || it in sessions || app.storedStatus(it) != null }
+            .forEach { app.moments.remove(it) }
         if (!searches) return
 
         val changes = Changes(previous, rows)
@@ -86,7 +87,7 @@ internal class RecordListState(private val app: CapApp) {
         }
         updateSearches { id, result ->
             when {
-                id !in sessions -> null
+                id !in sessions && app.storedStatus(id) == null -> null
                 result.dependsOnTags -> result.retained(changes.unchanged)
                 result.query.scope in listOf("comment", "all") -> result.retained(changes.sameNotes)
                 else -> result.retained(changes.current.keys)

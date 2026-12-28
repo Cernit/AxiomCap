@@ -11,6 +11,7 @@ import (
 
 type exportRequest struct {
 	currentList bool     // JNI only. The history index still has to prove completeness.
+	sessionList bool     // Local, explicit IDs selected from the full capture list.
 	ID          string   `json:"operationId"`
 	Instance    string   `json:"instanceId"`
 	Session     string   `json:"sessionId"`
@@ -26,8 +27,12 @@ type exportRequest struct {
 }
 
 func (c readClient) validateExport(q exportRequest) error {
+	limit := rowLimit
+	if c.local && q.sessionList {
+		limit = maxSessionSelection
+	}
 	if q.Format != "json" && q.Format != "har" || q.Format == "json" && q.Actual ||
-		q.All && q.IDs != nil || !q.All && len(q.IDs) == 0 || len(q.IDs) > rowLimit {
+		q.All && q.IDs != nil || !q.All && len(q.IDs) == 0 || len(q.IDs) > limit {
 		return errReadInvalid
 	}
 	seen := make(map[string]bool, len(q.IDs))
@@ -185,7 +190,11 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 			err = errors.New("JSON 超过 32 MiB，请关闭正文或分批导出")
 		}
 	}
-	if source.history != nil {
+	if source.sessionWriter != nil {
+		if err := c.checkSessionExport(ctx, q, source.sessionWriter); err != nil {
+			return empty, "", err
+		}
+	} else if source.history != nil {
 		if source.history.live == nil {
 			if changed := c.checkClosed(q.Session); changed != nil {
 				return empty, "", changed

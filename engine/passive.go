@@ -331,6 +331,8 @@ func (e *Engine) runChecks() {
 			if !live {
 				e.passive.release(x.ID)
 				x.Scan, x.Findings = item.status, item.findings
+				e.rev++
+				x.changedAt = e.rev
 				e.writeRecordLocked(x)
 				continue
 			}

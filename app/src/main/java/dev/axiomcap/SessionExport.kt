@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
@@ -16,13 +17,51 @@ import org.json.JSONArray
 private val exportDispatcher = Dispatchers.IO.limitedParallelism(1)
 
 @Composable
+internal fun SessionListExport(app: CapApp, all: Boolean, close: () -> Unit) {
+    val snapshot = retain { app.listSnapshot(all) }
+    var ids by retain { mutableStateOf<List<String>?>(null) }
+    var error by remember { mutableStateOf("") }
+    LaunchedEffect(snapshot) {
+        if (ids != null) return@LaunchedEffect
+        try {
+            ids = snapshot.ids(app)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = mutationMessage(e.message ?: "读取列表失败")
+        }
+    }
+    val selection = ids
+    if (selection.isNullOrEmpty()) {
+        Sheet("导出记录", close) {
+            when {
+                error.isNotEmpty() -> Note(error, true)
+                selection == null -> {
+                    Note("正在整理当前列表…")
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                else -> Note("当前没有可导出的记录。请调整筛选条件或选择其他会话。")
+            }
+        }
+        return
+    }
+    ExportSheet(app, snapshot.session, selection, startHar = snapshot.category == 1 && selection.size <= 500,
+        currentList = true, fromSession = true, close = close)
+}
+
+@Composable
 internal fun ExportSheet(
     app: CapApp, id: String, selectedIds: List<String>? = null,
-    startHar: Boolean = true, currentList: Boolean = false, close: () -> Unit,
+    startHar: Boolean = true, currentList: Boolean = false, fromSession: Boolean = false, close: () -> Unit,
 ) {
     var format by rememberSaveable(id) { mutableStateOf(if (startHar) SessionFormat.HAR else SessionFormat.JSON) }
     val har = format == SessionFormat.HAR
-    val scope = if (currentList) "list" else "selection"
+    val scope = when {
+        fromSession && currentList -> "sessionList"
+        fromSession -> "sessionSelection"
+        currentList -> "list"
+        else -> "selection"
+    }
     val root = if (app.practice?.tokenFor(id) == null) app.recordings.root else app.cacheDir.absolutePath
     var query by rememberSaveable(format) { mutableStateOf(true) }
     var bodies by rememberSaveable(format) { mutableStateOf(true) }
@@ -30,11 +69,14 @@ internal fun ExportSheet(
     var actual by rememberSaveable { mutableStateOf(false) }
     var jsonSuffix by rememberSaveable(id) { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
-    var pending by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    // A selection can exceed Binder's saved-state limit. Keep its native
+    // confirmation and immutable request in-process during the document picker.
+    var pending by retain { mutableStateOf<Json?>(null) }
     val busy = pending != null
-    val options = remember(id, format, selectedIds, query, bodies, comments, actual) {
+    val recordIds = remember(selectedIds) { selectedIds?.let { JSONArray(it) } }
+    val options = remember(id, format, recordIds, query, bodies, comments, actual) {
         json("sessionId" to id, "format" to format.name.lowercase(),
-            "recordIds" to selectedIds?.let { JSONArray(it) }, "wholeSource" to (selectedIds == null),
+            "recordIds" to recordIds, "wholeSource" to (selectedIds == null),
             "includeQuery" to query, "includeBodies" to bodies, "includeComments" to comments, "actual" to (har && actual))
     }
     var issue by remember(options, retry) { mutableStateOf("") }
@@ -51,7 +93,7 @@ internal fun ExportSheet(
         else app.work {
             try {
                 withContext(exportDispatcher) {
-                    val args = Json(snapshot)
+                    val args = snapshot
                     val operation = args.getString("operationId")
                     val request = args.getJSONObject("request")
                     Bridge.exportDocument(operation, uri, root, args.str("scope"), request)
@@ -71,7 +113,7 @@ internal fun ExportSheet(
         if (issue.isNotEmpty()) Note(issue, true)
         Footer(if (busy) "正在导出…" else "选择保存位置", "取消", close, r != null && !busy) {
             if (busy || r == null) return@Footer
-            pending = json("operationId" to r.getString("operationId"), "request" to options, "scope" to scope).toString()
+            pending = json("operationId" to r.getString("operationId"), "request" to options, "scope" to scope)
             export.launch("AxiomCap-${id.take(8)}.$suffix")
         }
     }) {
@@ -88,7 +130,8 @@ internal fun ExportSheet(
         }
         FormatPicker(format, busy) { format = it }
         val source = when {
-            selectedIds != null && har -> "已选记录 · ${selectedIds.size} 条"
+            fromSession && currentList && selectedIds != null -> "当前列表 · ${selectedIds.size} 条"
+            selectedIds != null && (har || fromSession) -> "已选记录 · ${selectedIds.size} 条"
             selectedIds != null -> "已选记录"
             r?.str("source") == "closedHistory" -> "已关闭存档"
             else -> "当前工作集"
@@ -103,7 +146,11 @@ internal fun ExportSheet(
             Label(bytes(r.optLong("bytes")), size = 14, color = Muted)
         }
         if (r != null && selectedIds != null)
-            Note(if (r.str("source") == "closedHistory") "从已关闭存档读取所选记录。" else "从工作集读取所选记录，仅含内存中保留的内容。")
+            Note(when (r.str("source")) {
+                "closedHistory" -> "从已关闭存档读取所选记录。"
+                "session" -> "导出本次选择的记录，后续新增的请求不会加入。"
+                else -> "从工作集读取所选记录，仅含内存中保留的内容。"
+            })
         if (!har && r?.optBoolean("ExceedsImportLimits") == true)
             Note("可保存完整副本，但已超过应用的导入上限。要重新导入，请分批导出或关闭正文。单次最多 500 条、文件 32 MiB、内容 16 MiB、每侧正文 64 KiB。", true)
         if (har) {

@@ -122,12 +122,6 @@ internal fun Traffic(nav: WorkspaceNavigator, change: (String) -> Unit) {
             if (app.debug) CaptureActions(app, { nav.push(WorkspacePage.MARKS) }) { change("off") }
             else Dock {
                 DockAction("导出", Glyph.Share, Modifier.weight(.73f)) { nav.push(WorkspacePage.EXPORT) }
-                val status = app.storedStatus(app.session)
-                DockAction("全部记录", Glyph.Database, Modifier.weight(1f),
-                    enabled = status != null && !status.closing && status.count > 0) {
-                    nav.recording = app.session
-                    nav.push(WorkspacePage.RECORDING)
-                }
                 Act("新抓包", Modifier.weight(1.2f), enabled = !app.busy, icon = Glyph.Plus, height = 42,
                     size = 14, click = app::newCapture)
             }

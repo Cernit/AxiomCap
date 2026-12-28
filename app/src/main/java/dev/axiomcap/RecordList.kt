@@ -17,6 +17,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.conflate
 
+private class LastRows {
+    var rows: List<Json> = emptyList()
+    var total: Int? = null
+    var errors: Int? = null
+}
+
 @Composable
 internal fun RecordList(nav: WorkspaceNavigator) {
     val app = nav.app
@@ -24,24 +30,76 @@ internal fun RecordList(nav: WorkspaceNavigator) {
     val history = nav.history || nav.practicing
     val rows = app.viewedRows
     val source = app.visibleSource
-    val matches = app.filteredRows
     val markers = app.viewedMoments
     val criteria = app.filter.effective
-    val marks = remember(matches, markers, criteria, app.frozenIds) {
+    val list = key(current) { rememberLazyListState() }
+    val paged = app.pagedSession
+    // During the transition to a disk-backed list, keep the previous
+    // composition until its first page can replace it at the same anchor.
+    val prior = remember(current) { LastRows() }
+    val snapshot = if (paged) prior.rows else app.filteredRows
+    val window = rememberSessionWindow(app, if (paged) app.sessionQuery() else null, list, initial = snapshot)
+    if (window != null) VisibleSessionTags(app, window, list, headers = 1)
+    DisposableEffect(window) {
+        app.recordWindow = window
+        onDispose { if (app.recordWindow === window) app.recordWindow = null }
+    }
+    val page = window?.page
+    val matches = page?.rows ?: snapshot
+    val total = if (paged) page?.total ?: prior.total ?: maxOf(source.size, app.storedStatus(current)?.count ?: 0)
+        else source.size
+    val errors = if (paged) page?.failures ?: prior.errors ?: 0 else remember(source) { source.count(Json::isFailure) }
+    SideEffect {
+        if (!paged) prior.rows = snapshot else if (page != null) prior.rows = emptyList()
+        prior.total = total
+        if (!paged || page != null) prior.errors = errors
+    }
+    val count = page?.count ?: matches.size
+    val start = page?.start ?: 0
+    val observing = app.debug && !history && app.frozenIds == null
+    val newest = page?.newest ?: remember(matches, criteria.order) {
+        when (criteria.order) {
+            RowOrder.NEWEST -> 0
+            RowOrder.OLDEST -> matches.lastIndex
+            else -> matches.indices.maxByOrNull { matches[it].optLong("At") } ?: 0
+        }
+    }
+    val following by remember(list, newest, criteria.order) {
+        derivedStateOf {
+            when (criteria.order) {
+                RowOrder.NEWEST -> !list.canScrollBackward && list.firstVisibleItemIndex == 0
+                RowOrder.OLDEST -> !list.canScrollForward
+                else -> list.layoutInfo.visibleItemsInfo.any { it.index == newest + 1 }
+            }
+        }
+    }
+    var seen by remember(current, observing, criteria, app.category) { mutableIntStateOf(-1) }
+    val track = observing && window?.busy != true && following && app.selected.isEmpty()
+    SideEffect {
+        if (observing && window?.busy != true && (seen < 0 || count < seen || track)) {
+            if (track && criteria.order == RowOrder.NEWEST && count > seen && !list.isScrollInProgress) list.requestScrollToItem(0)
+            seen = count
+        }
+    }
+    LaunchedEffect(window, app.selected.isEmpty()) {
+        if (app.selected.isEmpty()) window?.previewPage = null
+    }
+    val marks = remember(matches, markers, criteria, app.frozenIds, start, count) {
         if (criteria.order !in setOf(RowOrder.NEWEST, RowOrder.OLDEST) || app.frozenIds != null && !history) emptyMap()
         else momentPositions(matches, markers.filter { it.at >= criteria.since && (criteria.until == 0L || it.at < criteria.until) },
-            criteria.order == RowOrder.OLDEST)
+            criteria.order == RowOrder.OLDEST).filterKeys { i ->
+                (i > 0 || start == 0) && (i < matches.size || start + i == count)
+            }
     }
-    val list = key(current) { rememberLazyListState() }
     val query = criteria.query.trim()
-    val indexed = sessionTags(app, source, criteria.usesTags)
-    val tagging = criteria.usesTags && app.plugins.tagIndex.enabled && source.any { it !in indexed }
-    val failedTags = if (indexed.isEmpty()) 0 else source.count { indexed[it]?.failed == true }
+    val indexed = sessionTags(app, source, !paged && criteria.usesTags)
+    val tagging = !paged && criteria.usesTags && app.plugins.tagIndex.enabled && source.any { it !in indexed }
+    val failedTags = page?.tagFailures ?: if (indexed.isEmpty()) 0 else source.count { indexed[it]?.failed == true }
     var searching by remember(current, query) { mutableStateOf(query.isNotEmpty()) }
     // Search only the visible session, off the UI thread. Conflate revisions so that a busy
     // capture cannot keep cancelling an expensive scan of the bodies.
-    LaunchedEffect(current, query) {
-        if (query.isEmpty() || current.isEmpty()) {
+    LaunchedEffect(current, query, paged) {
+        if (paged || query.isEmpty() || current.isEmpty()) {
             app.recordLists.clearInlineSearch(current)
             searching = false
             return@LaunchedEffect
@@ -66,6 +124,17 @@ internal fun RecordList(nav: WorkspaceNavigator) {
         wasFrozen = app.frozenIds != null
     }
     val scope = rememberCoroutineScope()
+    var sort by remember { mutableStateOf(false) }
+    var lastCriteria by remember(current) { mutableStateOf(criteria) }
+    LaunchedEffect(criteria) {
+        if (criteria != lastCriteria) list.requestScrollToItem(0)
+        lastCriteria = criteria
+    }
+    if (sort) RecordSortSheet(criteria.order, { sort = false }) { order ->
+        app.filter = app.filter.copy(order = order)
+        sort = false
+        list.requestScrollToItem(0)
+    }
     Column(Modifier.fillMaxSize()) {
         if (!history && app.debug) {
             NetworkBanner(app) { nav.launch(Feature.WEAK) }
@@ -74,13 +143,14 @@ internal fun RecordList(nav: WorkspaceNavigator) {
             ) {
                 IconLine(Glyph.Pause, Body, 15)
                 Label(if (app.capturePaused) "列表已暂停" else "列表已暂停，抓包仍在继续", Modifier.weight(1f), 13, Body)
-                Label("恢复 +${rows.size - source.size}", size = 13, color = Active, bold = true)
+                val added = rows.size + app.dropped - app.frozenCount
+                Label("恢复 +${added.coerceAtLeast(0)}", size = 13, color = Active, bold = true)
             }
         }
         val search: @Composable () -> Unit = {
             HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp), 5) {
                 Search(
-                    app.filter.query, "搜索域名、路径、标签或正文", Modifier.weight(1f),
+                    app.filter.query, "搜索域名、路径或正文", Modifier.weight(1f),
                     description = "搜索当前会话记录", leadingAction = { nav.push(WorkspacePage.SEARCH) },
                 ) {
                     if (it.codePointCount(0, it.length) <= 256) {
@@ -88,7 +158,19 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                         list.requestScrollToItem(0)
                     }
                 }
-                val active = app.filter.copy(query = "") != RecordFilter()
+                val sorted = criteria.order != RowOrder.NEWEST
+                HLine(Modifier.clip(Soft).background(if (sorted) Wash else Paper)
+                    .clickable(role = Role.Button) { sort = true }
+                    .semantics {
+                        contentDescription = "排序"
+                        stateDescription = criteria.order.label
+                    }
+                    .heightIn(min = 44.dp).padding(horizontal = 6.dp), 4) {
+                    IconLine(Glyph.ArrowUpDown, if (sorted) Active else Ink, 18)
+                    Label(if (sorted) criteria.order.label else "排序", color = if (sorted) Active else Ink,
+                        weight = FontWeight.Medium, lines = 1)
+                }
+                val active = app.filter.filtersActive
                 HLine(Modifier.clip(Soft).background(if (active) Wash else Paper)
                     .clickable(role = Role.Button) { nav.push(WorkspacePage.FILTER) }
                     .semantics { contentDescription = "筛选记录" }.heightIn(min = 44.dp).padding(horizontal = 6.dp), 5) {
@@ -98,7 +180,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
             }
         }
         val tabs: @Composable () -> Unit = {
-            RecordTabs(source.size, remember(source) { source.count(Json::isFailure) }, app.category,
+            RecordTabs(total, errors, app.category,
                 select = {
                     app.category = it
                     scope.launch { list.scrollToItem(0) }
@@ -117,36 +199,98 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                 tabs()
             }
         }
-        if (app.filter.copy(query = "") != RecordFilter()) FilterSummary(nav, matches.size)
+        if (app.filter.filtersActive) FilterSummary(nav, count)
+        else if (query.isNotBlank() && window?.busy != true && !searching && !tagging && count > 0)
+            Label("已匹配 $count 条", Modifier.gutter().padding(vertical = 5.dp), 12, Muted)
         if (tagging) TagLoading(app, source) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (window?.busy == true) {
+            if (page != null) Label("正在检索 ${page.scanned} / ${page.total} 条 · 已匹配 $count 条", Modifier.gutter(), 12, Muted)
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (window != null && window.issue.isNotEmpty()) HLine(Modifier.gutter()) {
+            Label(window.issue, Modifier.weight(1f), 13, Danger)
+            Link("重试", Active) { window.issue = ""; window.retry++ }
+        }
         val multi = (!history && app.currentSetup.target.isEmpty()) || remember(rows) {
             val first = rows.firstOrNull { !it.isReplay() }?.str("App")
             rows.any { !it.isReplay() && it.str("App") != first }
         }
         val quick = app.inlineResults
-        LazyColumn(Modifier.fillMaxSize(), state = list) {
-            item(key = "notices") {
-                ListNotices(nav, rows)
-                val search = criteria.text
-                val errors = maxOf(failedTags, search?.tagFailures ?: 0)
-                if (errors > 0) {
-                    if (search != null && search.query.negative && search.tagFailures > 0)
-                        Note("排除搜索已跳过 ${search.tagFailures} 条标签读取失败的记录。", true)
-                    else Note("$errors 条记录的插件标签读取失败，结果可能不完整。", true)
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            // Measuring a header-only list would clamp a restored scroll
+            // position to zero before the first disk page can be read.
+            if (window != null && page == null && snapshot.isEmpty()) {
+                if (window.busy) Column { repeat(6) { LoadingRow(app.compactRows) } }
+            } else LazyColumn(Modifier.fillMaxSize(), state = list) {
+                item(key = "notices") {
+                    // Keep the leading key measurable even when no banner is shown.
+                    // LazyColumn can then follow live insertions at the top.
+                    Spacer(Modifier.height(1.dp))
+                    ListNotices(nav, rows)
+                    if (page != null && page.unreadable > 0) Note("部分记录损坏，仅显示可读取的内容。", true)
+                    if (window != null && window.labelIssue.isNotEmpty()) Note(window.labelIssue, true)
+                    val search = criteria.text
+                    val errors = maxOf(failedTags, search?.tagFailures ?: 0)
+                    if (errors > 0) {
+                        if (search != null && search.query.negative && search.tagFailures > 0)
+                            Note("排除搜索已跳过 ${search.tagFailures} 条标签读取失败的记录。", true)
+                        else Note("$errors 条记录的插件标签读取失败，结果可能不完整。", true)
+                    }
+                }
+                if (count == 0 && !tagging && (window == null || !window.busy && window.issue.isEmpty())) item {
+                    if (searching) LinearProgressIndicator(Modifier.fillMaxWidth()) else NoRecords(nav)
+                }
+                items(count, key = { matches.getOrNull(it - start)?.str("ID") ?: "loading-$it" },
+                    contentType = { if (it - start in matches.indices) "traffic" else "loading" }) { i ->
+                    val row = matches.getOrNull(i - start)
+                    if (row == null) {
+                        LoadingRow(app.compactRows)
+                        return@items
+                    }
+                    marks[i - start]?.forEach { MomentLine(it) { nav.push(WorkspacePage.MARKS) } }
+                    val id = row.str("ID")
+                    val hit = if (paged) row.searchExcerpt() else criteria.text?.hits?.get(id)
+                        ?: quick?.hits?.get(id)?.takeIf { it.field.isNotBlank() }
+                    TrafficRow(app, row, multi, hit)
+                }
+                marks[matches.size]?.forEach { m -> item(key = m.id) {
+                    MomentLine(m) { nav.push(WorkspacePage.MARKS) }
+                } }
+            }
+            val added = if (seen < 0 || window?.busy == true) 0 else count - seen
+            if (added > 0 && observing && count > 0) {
+                val direction by remember(list, newest) {
+                    derivedStateOf { if (newest + 1 > list.firstVisibleItemIndex) Glyph.ArrowDown else Glyph.ArrowUp }
+                }
+                Act("$added 条新记录", Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                    icon = direction, height = 40, size = 13) {
+                    seen = count
+                    scope.launch { list.scrollToItem(if (newest == 0) 0 else newest + 1) }
                 }
             }
-            if (matches.isEmpty() && !tagging) item {
-                if (searching) LinearProgressIndicator(Modifier.fillMaxWidth()) else NoRecords(nav)
+        }
+    }
+}
+
+@Composable
+internal fun LoadingRow(compact: Boolean = false) {
+    HLine(Modifier.fillMaxWidth().height(if (compact) 50.dp else 64.dp).gutter()) {
+        Box(Modifier.width(42.dp).height(12.dp).background(Wash, Soft))
+        Box(Modifier.weight(1f).height(12.dp).background(Wash, Soft))
+        Box(Modifier.width(34.dp).height(12.dp).background(Wash, Soft))
+    }
+    DividerLine()
+}
+
+@Composable
+internal fun RecordSortSheet(order: RowOrder, close: () -> Unit, select: (RowOrder) -> Unit) {
+    Sheet("排序", close) {
+        RowOrder.entries.forEach { value ->
+            HLine(Modifier.fillMaxWidth().selectable(order == value, role = Role.RadioButton) { select(value) }
+                .gutter().heightIn(min = 52.dp)) {
+                Label(value.label, Modifier.weight(1f), 16, if (order == value) Active else Ink)
+                if (order == value) IconLine(Glyph.Check, Active, 19)
             }
-            itemsIndexed(matches, key = { _, row -> row.str("ID") }, contentType = { _, _ -> "traffic" }) { i, row ->
-                marks[i]?.forEach { MomentLine(it) { nav.push(WorkspacePage.MARKS) } }
-                val id = row.str("ID")
-                val hit = criteria.text?.hits?.get(id) ?: quick?.hits?.get(id)?.takeIf { it.field.isNotBlank() }
-                TrafficRow(app, row, multi, hit)
-            }
-            marks[matches.size]?.forEach { m -> item(key = m.id) {
-                MomentLine(m) { nav.push(WorkspacePage.MARKS) }
-            } }
         }
     }
 }
@@ -154,7 +298,9 @@ internal fun RecordList(nav: WorkspaceNavigator) {
 @Composable
 private fun RecordTabs(count: Int, errors: Int, selected: Int, select: (Int) -> Unit, multi: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val small = maxWidth / LocalDensity.current.fontScale < 365.dp
+        val scaledWidth = maxWidth / LocalDensity.current.fontScale
+        val small = scaledWidth < 365.dp
+        val stack = scaledWidth < 300.dp || (small && count >= 1_000) || scaledWidth < 415.dp && count >= 10_000
         val font = if (small) 13 else 14
         HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = Hair)
         HLine(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(IntrinsicSize.Min), 0) {
@@ -166,14 +312,17 @@ private fun RecordTabs(count: Int, errors: Int, selected: Int, select: (Int) -> 
                         .selectable(on, role = Role.Tab) { select(i) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    HLine(space = 4) {
-                        Label(label, size = font, color = text, bold = on)
-                        if (i == 0) Label("$count", size = 12, color = text, bold = on)
+                    val content: @Composable () -> Unit = {
+                        Label(label, size = font, color = text, bold = on, lines = 1)
+                        if (i == 0) Label("$count", size = 12, color = text, bold = on, lines = 1)
                         if (i == 3 && errors > 0) Label(
                             "$errors", Modifier.background(Rose, RoundedCornerShape(5.dp)).padding(horizontal = 4.dp),
-                            11, Danger, bold = true,
+                            11, Danger, bold = true, lines = 1,
                         )
                     }
+                    if (stack) Column(Modifier.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        content()
+                    } else HLine(space = 4) { content() }
                     if (on) Box(Modifier.align(Alignment.BottomCenter).size(24.dp, 3.dp).background(Accent, CircleShape))
                 }
             }
@@ -198,7 +347,7 @@ private fun FilterSummary(nav: WorkspaceNavigator, count: Int) {
             if (app.filter.paused) "恢复筛选" else "暂停筛选", box = 40, size = 18) {
             app.filter = app.filter.copy(paused = !app.filter.paused)
         }
-        Link("重置", Active) { app.filter = RecordFilter() }
+        Link("重置", Active) { app.filter = RecordFilter(order = app.filter.order) }
     }
 }
 
@@ -230,7 +379,7 @@ private fun ListNotices(nav: WorkspaceNavigator, rows: List<Json>) {
 private fun NoRecords(nav: WorkspaceNavigator) {
     val app = nav.app
     val waiting = app.viewedRows.isEmpty() && !nav.history && !nav.practicing && app.debug &&
-        app.category == 0 && app.filter == RecordFilter()
+        app.category == 0 && app.filter.copy(order = RowOrder.NEWEST) == RecordFilter()
     if (waiting && app.capturePaused) {
         Empty(Glyph.Pause, "暂无记录", "点下方「恢复抓包」后，新的请求才会出现在这里。")
         return
@@ -267,7 +416,7 @@ private fun NoRecords(nav: WorkspaceNavigator) {
             app.filter = app.filter.copy(since = 0, until = 0)
         } else if (!waiting) Link("清除筛选") {
             app.category = 0
-            app.filter = RecordFilter()
+            app.filter = RecordFilter(order = app.filter.order)
         }
     }
     if (showApps) SessionAppsSheet(app, setup.apps, app.debug) { showApps = false }

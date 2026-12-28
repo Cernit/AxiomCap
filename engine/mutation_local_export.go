@@ -15,17 +15,24 @@ type exportReview struct {
 func (e *Engine) localExport(cmd command) (any, error) {
 	preview := cmd.Op == "sessionExportPreview"
 	var q exportRequest
-	if !decodeRequest(cmd.Read, &q, maxMutationInput) || !filepath.IsAbs(cmd.Path) || q.Session == "" ||
+	q.sessionList = cmd.Action == "sessionList" || cmd.Action == "sessionSelection"
+	limit, items := maxMutationInput, 4096
+	if q.sessionList {
+		limit, items = maxLocalQuery, maxSessionSelection
+	}
+	if len(cmd.Read) > limit || scanJSON(cmd.Read, items, true) != nil || !decodeBounded(cmd.Read, &q, limit) ||
+		!filepath.IsAbs(cmd.Path) || q.Session == "" ||
 		q.Source != "" || q.Version != "" || q.ID != "" || q.Instance != "" ||
-		cmd.FD != 0 || preview != (cmd.Token == "") || cmd.Action != "" && cmd.Action != "list" && cmd.Action != "selection" {
+		cmd.FD != 0 || preview != (cmd.Token == "") || q.sessionList && q.All ||
+		!q.sessionList && cmd.Action != "" && cmd.Action != "list" && cmd.Action != "selection" {
 		return nil, errReadInvalid
 	}
 	c := e.localReader(cmd.Path)
 	if err := c.validateExport(q); err != nil {
 		return nil, err
 	}
-	q.currentList = cmd.Action == "list"
-	digest := readDigest(cmd.Path, q.currentList, q)
+	q.currentList = cmd.Action == "list" || cmd.Action == "sessionList"
+	digest := readDigest(cmd.Path, q.currentList, q.sessionList, q)
 	render := func(w io.Writer) (exportReport, string, error) {
 		return c.renderExport(context.Background(), q, w)
 	}

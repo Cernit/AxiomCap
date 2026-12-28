@@ -602,12 +602,10 @@ class PluginTest {
         }
     }
 
-    @Test
-    fun tagScanIncludesOffscreenRowsBeyondTheOldCacheSize() {
-        val business = install("business")
+    private fun taggedRecording(count: Int) {
         session = fixtureId()
         val rows = org.json.JSONArray()
-        repeat(500) { i ->
+        repeat(count) { i ->
             val body = if (i == 0) """{"code":789}""" else """{"code":0}"""
             rows.put(json("Session" to session, "ID" to i.toString(16).padStart(6, '0') + session.takeLast(18), "At" to 100000L + i,
                 "Path" to "/item/$i", "Host" to "shop.example.test", "Protocol" to "HTTP/1.1",
@@ -616,6 +614,39 @@ class PluginTest {
                 "Response" to json("Body" to body.toByteArray().pluginData(), "Code" to 200)))
         }
         app.openFixture(json("Version" to 1, "Rows" to rows), persist = true)
+    }
+
+    @Test
+    fun archivedTagsAreVisibleAndFilterableAcrossTheFullSession() {
+        install("business")
+        taggedRecording(620)
+        runBlocking(Dispatchers.Main) {
+            app.refresh()
+            app.reloadFiles()
+            app.imported(session)
+            app.filter = RecordFilter(order = RowOrder.OLDEST)
+        }
+        waitFor("/item/0")
+        waitFor("业务异常 789")
+        ui.onNodeWithContentDescription("筛选记录").performClick()
+        tap("插件标签")
+        waitFor("共 620 条记录")
+        waitFor("619 条")
+        tap("业务异常 789")
+        tap("应用 1 个标签")
+        tap("查看 1 条匹配记录")
+        waitFor("/item/0")
+        assertEquals(500, app.viewedRows.size)
+        assertEquals(1, app.currentWindow!!.page!!.count)
+        ui.runOnIdle { app.filter = RecordFilter(query = "业务异常") }
+        ui.waitUntil(8000) { app.currentWindow?.let { it.query.filter.query == "业务异常" && it.page?.count == 1 } == true }
+        waitFor("/item/0")
+    }
+
+    @Test
+    fun tagScanIncludesOffscreenRowsBeyondTheOldCacheSize() {
+        val business = install("business")
+        taggedRecording(500)
         // The scan must use the reloaded history.
         Bridge.invoke("delete", "Session" to session)
         Bridge.invoke("recordOpen", "Path" to app.recordings.root, "Session" to session)

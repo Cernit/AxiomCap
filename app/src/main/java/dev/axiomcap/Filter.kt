@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.conflate
 
 fun Json.isFailure(): Boolean {
     if (has("IsFailure")) return getBoolean("IsFailure")
@@ -54,7 +55,8 @@ data class RecordFilter(
     val tags: TagFilter? = null,
 ) {
     val usesTags get() = tags != null || query.isNotBlank()
-    val effective get() = if (paused) RecordFilter() else this
+    val effective get() = if (paused) RecordFilter(order = order) else this
+    val filtersActive get() = copy(query = "", order = RowOrder.NEWEST) != RecordFilter()
 
     val label: String
         get() = when {
@@ -68,7 +70,6 @@ data class RecordFilter(
             host.isNotEmpty() -> host
             annotation.isNotEmpty() -> annotationChoices[annotation] ?: "已标记"
             mime.isNotEmpty() -> mime
-            order != RowOrder.NEWEST -> order.label
             else -> "已筛选"
         }
 }
@@ -80,10 +81,36 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
     val rows = app.visibleSource
     val scope = app.analysisSettings.scope
     val inline = app.inlineResults?.takeIf { it.query.term == f.query.trim() }
-    val indexed = sessionTags(app, rows, f.usesTags)
-    val count = remember(rows, category, f, scope, inline, indexed) {
-        app.selectRows(rows, f, category, scope, inline?.ids.orEmpty(), indexed).size
+    val query = if (app.pagedSession) app.sessionQuery(f, category) else null
+    val indexed = sessionTags(app, rows, query == null && f.usesTags)
+    var preview by remember(query) { mutableStateOf<SessionPage?>(null) }
+    var choices by remember(app.viewedSession) { mutableStateOf<Json?>(null) }
+    var issue by remember(query) { mutableStateOf("") }
+    LaunchedEffect(query, app.plugins.tagIndex) {
+        if (query == null) return@LaunchedEffect
+        if (query.filter.query.isNotBlank()) delay(190)
+        snapshotFlow { app.snapshotRevision }.conflate().collect {
+            try {
+                do {
+                    val page = query.page(app, 0, limit = 0, options = true)
+                    preview = page
+                    if (page.choices != null && (!page.more || choices == null)) choices = page.choices
+                    issue = ""
+                    if (!page.more) break
+                    yield()
+                } while (isActive)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                issue = mutationMessage(e.message.orEmpty())
+            }
+        }
     }
+    val count = if (query != null) preview?.takeUnless { it.more }?.count else
+        remember(rows, category, f, scope, inline, indexed) {
+            app.selectRows(rows, f, category, scope, inline?.ids.orEmpty(), indexed).size
+        }
+    fun options(name: String) = choices?.optJSONArray(name).strings()
     var open by remember { mutableStateOf("") }
     if (open == "插件标签") {
         TagPage(app, rows, f.tags, { open = "" }) {
@@ -102,21 +129,23 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
     }
     val times = mapOf(0 to "不限", 5 to "最近 5 分钟", 15 to "最近 15 分钟", 60 to "最近 1 小时")
     val statuses = mapOf(0 to "不限", 1 to "1xx", 2 to "2xx", 3 to "3xx", 4 to "4xx", 5 to "5xx")
-    val contents = listOf("不限", "可重放", "内容不完整", "加密连接", "已修改", "独立重放", "已阻断")
+    val contents = listOf("不限", "可重放", "内容不完整", "加密连接", "已修改", "独立重放", "已阻断", "大正文", "有发现")
     Page(
         "筛选记录",
         close,
         action = {
             Link("预设", Active) { open = "预设" }
             Link("重置") {
-                f = RecordFilter()
+                f = RecordFilter(order = f.order)
                 category = 0
             }
         },
         footer = {
-            val loading = f.usesTags && app.plugins.tagIndex.enabled && rows.any { it !in indexed }
+            val loading = query == null && f.usesTags && app.plugins.tagIndex.enabled && rows.any { it !in indexed }
             if (loading) TagLoading(app, rows) { Note("正在读取插件标签…") }
-            Footer("查看 $count 条匹配记录", "取消", close) {
+            if (issue.isNotEmpty()) Note(issue, true)
+            else if (count == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Footer(if (count == null) "查看匹配记录" else "查看 $count 条匹配记录", "取消", close) {
                 app.filter = f
                 app.category = category
                 close()
@@ -161,7 +190,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             Chips(
                 "协议",
                 (listOf("HTTP", "HTTP/2", "HTTP/3", "QUIC", "TLS", "DNS") +
-                    rows.flatMap { it.protocolTags() } + f.protocols).distinct(),
+                    rows.flatMap { it.protocolTags() } + options("protocols") + f.protocols).distinct(),
                 f.protocols,
             ) {
                 f = f.copy(protocols = it)
@@ -170,7 +199,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             Chips(
                 "请求方法",
                 (listOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS") +
-                        rows.map { it.str("Method") }.filter { it.isNotEmpty() })
+                        rows.map { it.str("Method") }.filter { it.isNotEmpty() } + options("methods") + f.methods)
                     .distinct(),
                 f.methods,
             ) {
@@ -221,6 +250,11 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             Note("留空或填 0 表示不限。耗时不含断点等待，大小沿用列表中的内容大小。")
         }
     }
+    else if (open == "排序")
+        RecordSortSheet(f.order, { open = "" }) {
+            f = f.copy(order = it)
+            open = ""
+        }
     else if (open == "全文搜索")
         TextSearchSheet(app, f.text, { open = "" }) {
             f = f.copy(text = it)
@@ -235,17 +269,17 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
                 Gap(14)
                 Act("确定", Modifier.fillMaxWidth().gutter()) { open = "" }
             } else {
+                if (open == "内容状态") Note("大正文指单侧请求或响应正文超过 64 KiB。有发现指被动检查已报告问题。")
                 if (open == "响应状态") Note("按客户端实际收到的状态码筛选，含本地阻断或修改后返回的状态码。")
                 if (open == "响应类型") Note("按交付响应的 Content-Type 筛选，忽略字符集等附加参数。")
                 val options =
                     when (open) {
                         "标记与备注" -> annotationChoices
-                        "排序" -> RowOrder.entries.associate { it.name to it.label }
                         "响应类型" -> mapOf("" to "不限") +
-                            (rows.map { it.str("ResponseType") } + f.mime)
+                            (rows.map { it.str("ResponseType") } + options("mime") + f.mime)
                                 .filter { it.isNotEmpty() }.distinct().sorted().associateWith { it }
                         "目标应用" ->
-                            (listOf("") + rows.map { it.str("App") }).distinct().associateWith {
+                            (listOf("") + rows.map { it.str("App") } + options("apps") + f.target).distinct().associateWith {
                                 it
                             }
                         "时间范围" -> times.mapKeys { it.key.toString() }
@@ -257,7 +291,6 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
                         f =
                             when (open) {
                                 "标记与备注" -> f.copy(annotation = key)
-                                "排序" -> f.copy(order = RowOrder.valueOf(key))
                                 "响应类型" -> f.copy(mime = key)
                                 "目标应用" -> f.copy(target = key)
                                 "时间范围" -> f.copy(minutes = key.toInt())

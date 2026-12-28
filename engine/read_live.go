@@ -8,24 +8,19 @@ import (
 	"time"
 )
 
-// A checkpoint is a FIFO marker, not a flush or a pause. The writer publishes
-// only offsets of complete writes. Its append-only slices can grow while a
-// reader indexes their immutable prefixes, outside both capture and writer locks.
-type liveFrame struct {
-	id               string
-	offset, revision int64
-}
-
 type liveChunk struct {
 	name  string
 	bytes int64
 }
 
+// The writer processes the checkpoint in FIFO order. Both the Android
+// list and paired readers can index the immutable prefix of completed
+// frames while the recorder appends new entries.
 type recordingCheckpoint struct {
 	file   os.FileInfo
 	meta   recordingStatus
 	size   int64
-	frames []liveFrame
+	frames []listStamp
 	chunks []liveChunk
 }
 
@@ -165,11 +160,11 @@ func (c readClient) startLive(ctx context.Context, session string, store recordS
 			return nil, ctx.Err()
 		}
 		if j, ok := v.index.byID[f.id]; ok {
-			v.index.order[j], revisions[j] = f.offset, f.revision
+			v.index.order[j], revisions[j] = f.offset, f.Revision
 		} else {
 			v.index.byID[f.id] = len(v.index.order)
 			v.index.order = append(v.index.order, f.offset)
-			revisions = append(revisions, f.revision)
+			revisions = append(revisions, f.Revision)
 		}
 	}
 	for _, chunk := range cut.chunks {

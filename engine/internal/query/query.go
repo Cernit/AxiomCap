@@ -26,7 +26,7 @@ type Row struct {
 	Port, MessageCount, FindingCount                                   int
 	TLSReason                                                          string
 	WaitMs                                                             int64
-	Pending, Simulated, Skipped                                        bool
+	Pending, Simulated, Skipped, LargeBody                             bool
 }
 
 // The first request composed in Repeater has no captured parent, but
@@ -242,7 +242,7 @@ var (
 	errFilter = errors.New("查询条件无效")
 	// The positions are also used by existing Android presets.
 	categories = []string{"all", "http", "connections", "failures"}
-	contents   = []string{"", "replayable", "partial", "encrypted", "modified", "replay", "blocked"}
+	contents   = []string{"", "replayable", "partial", "encrypted", "modified", "replay", "blocked", "large", "findings"}
 )
 
 // Kotlin's ignoreCase compares the lower case of the upper case of each
@@ -435,7 +435,8 @@ func (p *Plan) Match(r *Row, outcome Outcome, search func(*TextQuery) bool) bool
 	if f.Content == "replayable" && !r.CanReplay || f.Content == "partial" && !r.Partial ||
 		f.Content == "encrypted" && !r.Encrypted() ||
 		f.Content == "modified" && r.RequestAction != "修改放行" && r.ResponseAction != "修改放行" ||
-		f.Content == "replay" && !IsReplay(r.Parent, r.Source) || f.Content == "blocked" && r.State != "已阻断" {
+		f.Content == "replay" && !IsReplay(r.Parent, r.Source) || f.Content == "blocked" && r.State != "已阻断" ||
+		f.Content == "large" && !r.LargeBody || f.Content == "findings" && r.FindingCount == 0 {
 		return false
 	}
 	if p.term != "" && !p.inline[r.ID] && !p.keyword(r) && !(f.Inline && search != nil && search(nil)) {
