@@ -8,7 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class CapturePlan(data: Json) {
+internal class CapturePlan(data: Json, val previous: String = "") {
     val id = data.getString("ID")
     val action = data.getString("Action")
     val mode = data.str("Mode")
@@ -115,12 +115,12 @@ internal class CaptureCoordinator(private val app: CapApp) {
         Bridge.invoke("controlPreview", "Action" to action(next), "Confirmed" to confirmed,
             "Session" to if (app.debug) app.session else "", "Device" to device(next, preview = true)).str("Prompt")
 
-    fun start(next: String, confirmed: Boolean = false) {
+    fun start(next: String, confirmed: Boolean = false, previous: String = "") {
         if (next == "guard" && !app.guardTargetValid) {
             app.message = "防护范围无效，请重新选择应用。"
             return
         }
-        if (next == "debug" || next == "guard") submit(action(next), confirmed = confirmed)
+        if (next == "debug" || next == "guard") submit(action(next), confirmed = confirmed, previous = previous)
     }
 
     fun stop(confirmed: Boolean = false, session: String = app.session) {
@@ -138,7 +138,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
     fun togglePause() =
         submit(if (app.capturePaused) "capture_resume" else "capture_pause", app.session)?.str("state") == "succeeded"
 
-    private fun submit(action: String, session: String = "", confirmed: Boolean = false, label: String = ""): Json? {
+    private fun submit(action: String, session: String = "", confirmed: Boolean = false, label: String = "", previous: String = ""): Json? {
         if (app.busy) return null
         val data = runCatching {
             Bridge.invoke("controlSubmit", "Action" to action, "Session" to session,
@@ -150,7 +150,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
             } else report(it.message)
             return null
         }
-        return accept(CapturePlan(data))
+        return accept(CapturePlan(data, previous))
     }
 
     fun takeRemote() {

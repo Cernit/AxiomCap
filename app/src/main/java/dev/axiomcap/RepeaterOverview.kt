@@ -11,7 +11,7 @@ import kotlinx.coroutines.*
 
 @Composable
 internal fun RepeaterOverview(
-    nav: WorkspaceNavigator, destination: RepeaterDestination, compact: Boolean, switch: () -> Unit, pick: () -> Unit,
+    nav: WorkspaceNavigator, destination: RepeaterDestination, compact: Boolean, pick: () -> Unit,
 ) {
     val app = nav.app
     val state = app.repeater
@@ -26,10 +26,11 @@ internal fun RepeaterOverview(
     fun SelectRequest() = Setting("从记录选择", Glyph.FileCode2, tone = Tone.BLUE, onClick = pick)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 14.dp)) {
         item {
-            if (!compact) {
-                Gap(12)
-                RepeaterWorkspaceButton(destination, compact = false, switch)
+            val waiting = app.book.current.waiting.size
+            if (waiting > 0) Notice("$waiting 个标签未恢复，请检查原记录或关闭其他标签后重试。", Tone.GOLD) {
+                nav.switchSession(destination.id, WorkspaceTab.REPEATER)
             }
+            if (destination.temporary) Note("临时工作区仅保留在内存中。")
             Gap(if (compact) 6 else 12)
             GroupCard {
                 if (compact) {
@@ -70,7 +71,7 @@ internal fun RepeaterOverview(
 }
 
 @Composable
-private fun RepeaterEntryRow(entry: RepeaterEntry, open: () -> Unit) {
+internal fun RepeaterEntryRow(entry: RepeaterEntry, open: () -> Unit) {
     val tab = entry.tab
     val row = entry.row
     val count = entry.timeline?.rows?.size ?: 0
@@ -78,6 +79,7 @@ private fun RepeaterEntryRow(entry: RepeaterEntry, open: () -> Unit) {
     val subtitle = row?.str("Origin") ?: tab?.request?.authority?.substringAfterLast('@').orEmpty()
     val status = when {
         tab?.sending == true -> "发送中"
+        tab?.hasUnsentEdits == true -> "草稿"
         count > 0 -> "$count 次发送"
         else -> "未发送"
     }
@@ -115,7 +117,7 @@ internal fun RequestPicker(nav: WorkspaceNavigator, destination: RepeaterDestina
     var query by remember { mutableStateOf("") }
     val candidates = remember(app.rows, destination.id) {
         app.rows.filter {
-            (destination.temporary || it.str("Session") == destination.id) && it.repeaterCandidate()
+            it.repeaterWorkspace() == destination.id && it.repeaterCandidate()
         }
     }
     val rows = remember(candidates, query) {
@@ -130,9 +132,9 @@ internal fun RequestPicker(nav: WorkspaceNavigator, destination: RepeaterDestina
         if (rows.isEmpty()) item {
             if (query.isNotBlank()) Note("没有匹配的请求，请更换关键词。")
             else {
-                Note("当前没有可选择的 HTTP 请求。可以从历史中打开其他会话。")
+                Note("当前没有可选择的 HTTP 请求。可切换会话后再选择。")
                 Box(Modifier.gutter()) {
-                    Link("打开历史", Active, Glyph.History) {
+                    Link("切换会话", Active, Glyph.History) {
                         close()
                         nav.navigate(WorkspaceTab.HISTORY)
                     }
@@ -148,7 +150,7 @@ internal fun RequestPicker(nav: WorkspaceNavigator, destination: RepeaterDestina
 }
 
 @Composable
-private fun requestOpener(app: CapApp, close: () -> Unit = {}): (RepeaterEntry) -> Unit {
+internal fun requestOpener(app: CapApp, close: () -> Unit = {}): (RepeaterEntry) -> Unit {
     val state = app.repeater
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
@@ -163,7 +165,10 @@ private fun requestOpener(app: CapApp, close: () -> Unit = {}): (RepeaterEntry) 
             scope.launch {
                 try {
                     when {
-                        entry.tab != null -> state.select(entry.tab)
+                        entry.tab != null -> {
+                            state.select(entry.tab)
+                            close()
+                        }
                         entry.timeline != null -> if (state.resume(entry.timeline)) close()
                         entry.row?.archiveOnly == true -> if (state.openArchived(entry.row)) close()
                         else -> {

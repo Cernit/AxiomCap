@@ -113,7 +113,7 @@ internal class RecordingStore(private val context: Context) {
 
     fun checkSpace() {
         check(StatFs(context.noBackupFilesDir.path).availableBytes > (16L shl 20)) {
-            "可用空间不足，请在「历史」删除不需要的会话或清理手机存储"
+            "可用空间不足，请在「会话管理」删除不需要的会话或清理手机存储"
         }
     }
 

@@ -209,12 +209,12 @@ class CoreQueryTest {
         val other = shop()
         val next = refresh(other)
         val applied = runBlocking(Dispatchers.Main) {
-            val previous = app.filterSession
+            val previous = app.personalSession
             try {
-                app.filterSession = other
+                app.book.select(other)
                 restored.applyTo(app)
             } finally {
-                app.filterSession = previous
+                app.book.select(previous)
             }
         }
         val current = checkNotNull(applied.text).ids
@@ -231,13 +231,13 @@ class CoreQueryTest {
         val expected = filter.select(rows.reference(), 1, scope.matcher()).ids()
         assertTrue(expected.size > 1)
         runBlocking(Dispatchers.Main) {
-            val previous = app.filterSession
+            val previous = app.personalSession
             try {
-                app.filterSession = session
+                app.book.select(session, WorkspaceTab.CAPTURE)
                 assertEquals(expected, app.selectRows(rows, filter, 1, scope).ids())
                 assertTrue(app.selectRows(rows, filter.copy(status = 4), 1, scope).isEmpty())
             } finally {
-                app.filterSession = previous
+                app.book.select(previous)
             }
         }
     }

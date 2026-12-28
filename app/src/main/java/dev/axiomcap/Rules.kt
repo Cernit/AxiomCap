@@ -45,6 +45,7 @@ internal fun Rules(nav: WorkspaceNavigator, change: (String) -> Unit, edit: (Jso
     val tabs = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize()) {
         AppBar("规则") {
+            Link("规则组", Active, Glyph.ListFilter) { nav.push(WorkspacePage.RULE_GROUPS) }
             TinyButton(Glyph.Bell, "断点通知") { nav.push(WorkspacePage.NOTIFICATIONS) }
             MoreButton { nav.push(WorkspacePage.MORE) }
         }

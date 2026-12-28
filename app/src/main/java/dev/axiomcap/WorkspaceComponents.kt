@@ -189,27 +189,16 @@ internal fun DockAction(
 }
 
 @Composable
-internal fun BrandBar(
-    active: Boolean, options: () -> Unit, more: () -> Unit, status: @Composable RowScope.() -> Unit,
-) {
-    HLine(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 15.dp, end = 7.dp), 4) {
-        val logo = remember {
-            PathParser().parsePathString("M4 32 16.9 8h6.2L36 32h-7.4L20 15.3 11.4 32Z").toPath()
+internal fun BrandIcon() {
+    val logo = remember {
+        PathParser().parsePathString("M4 32 16.9 8h6.2L36 32h-7.4L20 15.3 11.4 32Z").toPath()
+    }
+    val colors = LocalPalette.current
+    Canvas(Modifier.size(29.dp)) {
+        scale(size.width / 40f, pivot = Offset.Zero) {
+            drawPath(logo, colors.ink)
+            drawCircle(colors.accent, 3.6f, Offset(20f, 28.6f))
         }
-        val colors = LocalPalette.current
-        Canvas(Modifier.size(29.dp)) {
-            scale(size.width / 40f, pivot = Offset.Zero) {
-                drawPath(logo, colors.ink)
-                drawCircle(colors.accent, 3.6f, Offset(20f, 28.6f))
-            }
-        }
-        Text(
-            "AxiomCap", Modifier.weight(1f), Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.7).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        status()
-        if (active) TinyButton(Glyph.Settings2, Feature.OPTIONS.title, onClick = options)
-        MoreButton(more)
     }
 }
 
@@ -259,7 +248,7 @@ internal fun MoreSheet(
     }
     Sheet("更多", close) {
         Column(Modifier.padding(horizontal = 4.dp)) {
-            if (app.tab == WorkspaceTab.CAPTURE && (app.debug || app.reviewing)) {
+            if (app.tab == WorkspaceTab.CAPTURE && app.book.viewingCapture && (app.debug || app.reviewing)) {
                 if (app.debug && setup.apps.mode == AppMode.INCLUDE) {
                     Setting("打开目标应用", Glyph.Smartphone, setup.displayName()) {
                         if (setup.apps.extended) showApps = true
@@ -271,6 +260,10 @@ internal fun MoreSheet(
                     DividerLine()
                 }
                 Setting("抓包方式", Glyph.Network, app.methodSetup.backendLabel) { open(Feature.METHOD) }
+                DividerLine()
+            }
+            if (app.tab != WorkspaceTab.HISTORY) {
+                Setting("会话管理", Glyph.History) { open(Feature.HISTORY) }
                 DividerLine()
             }
             Setting("找功能", Glyph.Search, onClick = find)
@@ -294,7 +287,8 @@ internal fun MoreSheet(
 internal fun WorkspaceNavigation(app: CapApp, select: (WorkspaceTab) -> Unit) {
     DividerLine(false)
     HLine(Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 3.dp), 0) {
-        WorkspaceTab.entries.forEach { page ->
+        WorkspaceTab.entries.filterNot { it == WorkspaceTab.HISTORY }.forEach { page ->
+            if (page == WorkspaceTab.RULES) Box(Modifier.width(1.dp).height(25.dp).background(Hair))
             val selected = app.tab == page
             val color = if (selected) Active else Muted
             val pending = if (page == WorkspaceTab.RULES) app.pending.size else 0

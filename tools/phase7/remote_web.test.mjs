@@ -364,6 +364,73 @@ test("the local handle leaves the address bar, survives refresh and is removed o
   assert.equal(run("generation"), 0);
 });
 
+test("switching sessions isolates tabs, focus, and late reads even for matching record IDs", async () => {
+  let finish;
+  const run = repeaterTab((path, options) => {
+    const q = JSON.parse(options.body), op = path.slice(4);
+    if (op === "records_get" && q.ref.sessionId === "session" && !finish)
+      return new Promise(resolve => { finish = () => resolve(repeaterRead(op, q)); });
+    return repeaterRead(op, q);
+  });
+  run(`
+    function pick(id) {
+      $("session").value = page.sessionId = id;
+      page.items.forEach(row => row.ref.sessionId = id);
+      return repeater.pageChanged();
+    }
+    $("session").value = "session";
+  `);
+  const first = run('$("openRepeater").onclick()');
+  await run('pick("other")');
+  assert.equal(run('$("rpTabs").children.length'), 0);
+  assert.equal(run('$("rpRequest").children.length'), 0);
+  await run('$("openRepeater").onclick()');
+  finish();
+  await first;
+  assert.equal(run('$("rpTabs").children.length'), 1);
+  assert.equal(run('$("rpTabs").children[0].children[0].title'), "other / a");
+  await run('$("rpPick").value = "b"; $("rpAdd").onclick()');
+  await run('pick("session")');
+  assert.equal(run('$("rpTabs").children.length'), 1);
+  assert.equal(run('$("rpTabs").children[0].children[0].title'), "session / a");
+  await run('$("rpTabs").children[0].children[1].onclick()');
+  assert.equal(run('$("rpTabs").children.length'), 0);
+  await run('pick("other")');
+  assert.equal(run('$("rpTabs").children.length'), 2);
+  assert.equal(run('$("rpResponse").children[2].children[1].textContent'), "<p>b</p>");
+  run('desk.setSessions([{sessionId:"session"}])');
+  assert.equal(run('$("rpTabs").children.length'), 0);
+  assert.equal(run('$("rpResponse").children.length'), 0);
+});
+
+test("each session retains its own filters only while connected and still listed", () => {
+  const run = tab(() => { throw Error("unexpected request"); });
+  run(`
+    const labels = [{sessionId:"a"}, {sessionId:"b"}];
+    const keyword = $("keyword"), flag = $("hideStatic");
+    flag.type = "checkbox";
+    $("filters").querySelectorAll = () => [keyword, flag];
+    desk.setSessions(labels);
+    desk.switchSession(labels[0]);
+    keyword.value = "alpha";
+    flag.checked = true;
+    $("scopeRules").append({name:"first"});
+    desk.switchSession(labels[1]);
+  `);
+  assert.equal(run('keyword.value'), "");
+  assert.equal(run('flag.checked'), false);
+  assert.equal(run('$("scopeRules").children.length'), 0);
+  run('keyword.value="beta"; desk.switchSession(labels[0])');
+  assert.equal(run('keyword.value'), "alpha");
+  assert.equal(run('flag.checked'), true);
+  assert.equal(run('$("scopeRules").children[0].name'), "first");
+  run('desk.setSessions([labels[0]]); desk.setSessions(labels); desk.switchSession(labels[1])');
+  assert.equal(run("keyword.value"), "");
+  run('disconnect(""); desk.setSessions(labels); desk.switchSession(labels[0])');
+  assert.equal(run('keyword.value'), "");
+  assert.equal(run('$("scopeRules").children.length'), 0);
+});
+
 test("the session selector traverses the full list and preserves a selection on a later page", async () => {
   const cursors = [];
   const run = tab(async (path, {body}) => {

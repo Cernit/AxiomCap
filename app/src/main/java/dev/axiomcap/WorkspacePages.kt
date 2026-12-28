@@ -19,50 +19,40 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
     val app = nav.app
     val pages = rememberSaveableStateHolder()
     val preview = app.selected.isNotEmpty()
-    val overlay = nav.stack.lastOrNull { !it.modal && it != WorkspacePage.ARCHIVE_ANALYSIS }
+    val overlay = nav.stack.lastOrNull { !it.modal }
     val covered = preview || nav.extensions.fullScreen
     // Keep the original list composed under record and filter pages.
     // A notification can change the workspace without dismissing a system permission request.
-    Box(Modifier.fillMaxSize().covered(covered || overlay != null || nav.archive)) {
-        if (nav.history) {
-            // Suspend the list for the entire archive analysis visit. Recreating
-            // its back handler on exit from practice would cover the analysis one.
-            key(app.filterSession) {
-                val history = rememberSaveableStateHolder()
-                if (!nav.archive) history.SaveableStateProvider("history") { HistoryRecords(nav) }
-            }
-        } else {
-            Column(Modifier.fillMaxSize()) {
-                Box(Modifier.weight(1f)) {
-                    pages.SaveableStateProvider(app.tab.name) {
-                        when (app.tab) {
-                            WorkspaceTab.CAPTURE -> Traffic(nav, change)
-                            WorkspaceTab.ANALYSIS -> SessionAnalysis(nav)
-                            WorkspaceTab.REPEATER -> RepeaterPage(nav)
-                            WorkspaceTab.RULES -> Rules(nav, change, edit)
-                            WorkspaceTab.TOOLS -> Tools(nav)
-                            WorkspaceTab.HISTORY -> Sessions(nav)
-                        }
-                    }
+    Column(Modifier.fillMaxSize().covered(covered || overlay != null)) {
+        if (app.book.backgroundCapture && !nav.practicing && app.tab != WorkspaceTab.HISTORY) {
+            BackgroundCapture(nav)
+        }
+        Box(Modifier.weight(1f)) {
+            val key = if (app.tab.inSession) "${app.personalSession}/${app.tab.name}" else app.tab.name
+            pages.SaveableStateProvider(key) {
+                when (app.tab) {
+                    WorkspaceTab.CAPTURE -> if (nav.history && app.book.continuing.isEmpty()) HistoryRecords(nav)
+                        else Traffic(nav, change)
+                    WorkspaceTab.ANALYSIS -> SessionAnalysis(nav)
+                    WorkspaceTab.REPEATER -> RepeaterPage(nav)
+                    WorkspaceTab.RULES -> Rules(nav, change, edit)
+                    WorkspaceTab.TOOLS -> Tools(nav)
+                    WorkspaceTab.HISTORY -> Sessions(nav)
                 }
-                if (app.remote.state.port != 0 || app.remote.reconnecting) RemoteIndicator(nav)
-                if (app.pending.isNotEmpty() &&
-                    (app.tab != WorkspaceTab.RULES || app.ruleTab != RuleTab.BREAKPOINTS)
-                ) PendingLink(app) { id ->
-                    if (nav.practicing) nav.reset()
-                    app.selected = id
-                }
-                // Give search results the space above the keyboard. Pending breakpoints
-                // remain actionable even while the user is typing.
-                if (!WindowInsets.isImeVisible) WorkspaceNavigation(app, nav::navigate)
             }
         }
-    }
-    if (nav.archive) {
-        Surface(Modifier.fillMaxSize().covered(covered || overlay != null)) { SessionAnalysis(nav, archive = true) }
+        if (app.remote.state.port != 0 || app.remote.reconnecting) RemoteIndicator(nav)
+        if (app.pending.isNotEmpty() &&
+            (app.tab != WorkspaceTab.RULES || app.ruleTab != RuleTab.BREAKPOINTS)
+        ) PendingLink(app) { id ->
+            if (nav.practicing) nav.reset()
+            app.selected = id
+        }
+        if (!WindowInsets.isImeVisible && app.tab != WorkspaceTab.HISTORY) WorkspaceNavigation(app, nav::navigate)
     }
     if (overlay != null) Surface(Modifier.fillMaxSize().covered(covered)) {
         when (overlay) {
+            WorkspacePage.RULE_GROUPS -> RuleGroupPage(app, nav::back)
             WorkspacePage.FIND -> FindFeature(app, nav::back, nav::launch)
             WorkspacePage.GUIDE ->
                 CaptureMethodGuide(
@@ -85,7 +75,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             }
             WorkspacePage.MESSAGES -> MessageHistoryPage(app, nav::back)
             WorkspacePage.TIMELINE -> TimelinePage(app, nav::back) { nav.list(app.filter, app.category) }
-            WorkspacePage.COMPARE -> RecordComparer(app, null, showTiming = !nav.archive && app.tab != WorkspaceTab.ANALYSIS,
+            WorkspacePage.COMPARE -> RecordComparer(app, null, showTiming = app.tab != WorkspaceTab.ANALYSIS,
                 action = { QuestionLink(nav) }, close = nav::back)
             WorkspacePage.REPLAY_HISTORY -> ReplayHistoryPage(nav)
             WorkspacePage.REMOTE -> RemotePage(app, nav::back)
@@ -145,7 +135,7 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         }
         WorkspacePage.EXPORT -> {
             val session = app.viewedSession
-            val all = nav.archive || !nav.history && app.tab == WorkspaceTab.ANALYSIS
+            val all = app.tab == WorkspaceTab.ANALYSIS
             if (app.sessionSelection) SessionListExport(app, all, close)
             else RecordExportSheet(app, session, if (all) app.viewedRows else app.filteredRows, currentList = true, close = close)
         }
@@ -153,17 +143,18 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         WorkspacePage.MARKS -> TimePicker(app, close)
         WorkspacePage.SOURCES -> AnalysisSources(nav)
         WorkspacePage.QUESTIONS -> app.practice?.let { PracticeQuestions(it, close) }
+        WorkspacePage.RULE_SNAPSHOT -> RuleSnapshotSheet(app, close)
         WorkspacePage.NOTIFICATIONS -> NotificationSheet(app, close)
         WorkspacePage.NO_SESSION -> Sheet("选择会话", close) {
-            Notice("从历史记录中选择会话，或导入本地文件。")
-            Setting("从历史选择", Glyph.History) { nav.navigate(WorkspaceTab.HISTORY) }
+            Notice("打开已有会话，或导入本地文件。")
+            Setting("会话管理", Glyph.History) { nav.navigate(WorkspaceTab.HISTORY) }
             Setting("导入记录", Glyph.FileInput, "HAR · JSON · HTTP") { nav.launch(Feature.IMPORT) }
             Gap(10)
             Act("前往抓包", Modifier.fillMaxWidth().gutter(), icon = Glyph.Activity) { nav.navigate(WorkspaceTab.CAPTURE) }
         }
         WorkspacePage.NEW_CAPTURE -> Confirm(
             "结束当前抓包？",
-            "已写入的记录可从「历史」继续查看。" +
+            "已写入的记录可从「会话管理」继续查看。" +
                 if (app.pending.isNotEmpty()) "仍在等待的 ${app.pending.size} 个断点将终止。" else "",
             "停止并新建", close,
         ) {

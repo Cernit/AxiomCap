@@ -74,7 +74,7 @@ class ReviewTest {
         app.openFixture(json("Version" to 1, "Rows" to JSONArray(rows)))
         sync {
             app.refresh()
-            app.filterSession = session
+            app.book.select(session, WorkspaceTab.CAPTURE)
             app.filter = RecordFilter()
             app.category = 0
             app.tab = WorkspaceTab.CAPTURE
@@ -96,7 +96,7 @@ class ReviewTest {
         ui.runOnIdle {
             app.leavePractice()
             app.selected = ""
-            app.filterSession = ""
+            app.book.followCapture()
             app.tab = WorkspaceTab.CAPTURE
             app.analysisSettings.setTarget(previousScope)
             app.analysisSettings.savePresets(previousPresets)
@@ -143,7 +143,7 @@ class ReviewTest {
 
     @Test fun scopePresetsDirectoryAndPausePreserveSource() {
         seed()
-        tap("分析此会话")
+        tap("分析")
         ui.onNodeWithContentDescription("分析工具").performClick()
         tap("详细站点地图")
         tap("按目录")
@@ -165,7 +165,7 @@ class ReviewTest {
         waitText("本会话匹配 2 条")
         tap("保存规则")
         ui.onNodeWithContentDescription("返回").performClick()
-        tap("分析此会话")
+        tap("分析")
         ui.onNodeWithContentDescription("分析工具").performClick()
         tap("目标范围")
         tap("仅看范围内记录")
@@ -230,7 +230,7 @@ class ReviewTest {
             "Body" to Base64.encodeToString(raw, Base64.NO_WRAP), "Size" to raw.size)
         seed(record(4, "/closed", code = 101).put("Application", "WebSocket")
             .put("MessageCount", 1).put("Messages", JSONArray().put(frame)))
-        tap("分析此会话")
+        tap("分析")
         ui.onNodeWithContentDescription("分析工具").performClick()
         tap("消息历史")
         waitText("1 条消息")
@@ -263,7 +263,7 @@ class ReviewTest {
             "Messages" to JSONArray().put(frame(2, "second echo", false, "PUBLISH").put("Topic", "demo/topic")),
         )
         seed(ws, mqtt)
-        tap("分析此会话")
+        tap("分析")
         ui.onNodeWithContentDescription("分析工具").performClick()
         tap("消息历史")
         waitText("3 条消息")
@@ -333,7 +333,7 @@ class ReviewTest {
         assertEquals(legacyAnalysis(app.viewedRows, false), analysis.summary())
         assertEquals(legacyDiagnosis(app.viewedRows), analysis.diagnosis())
         assertEquals(1, timeline.failures)
-        tap("分析此会话")
+        tap("分析")
         ui.onNodeWithContentDescription("分析工具").performClick()
         tap("请求时间线")
         waitText("4 条计入分位数")
@@ -427,7 +427,7 @@ class ReviewTest {
         val second = localDetail(record(2, pathB).str("ID"))
         ui.runOnIdle {
             val state = app.repeater
-            state.choose(session)
+            app.book.select(session)
             assertTrue(state.entries().isEmpty())
             assertFalse(state.open(first.copy().put("Session", "other")))
             for (source in listOf(first, second, first)) {
@@ -437,9 +437,9 @@ class ReviewTest {
             val entries = state.entries()
             assertEquals(listOf(pathA, pathB), entries.map { it.row!!.str("Path") })
             assertTrue(entries.all { it.tab == null && it.timeline == null })
-            state.choose("")
+            app.book.select("")
             assertTrue(state.entries().isEmpty())
-            state.choose(session)
+            app.book.select(session)
             assertEquals(entries, state.entries())
         }
         sync {
@@ -487,7 +487,6 @@ class ReviewTest {
             Espresso.pressBack()
             waitText("重放对比")
             ui.onNodeWithContentDescription("返回").performClick()
-            Espresso.pressBack()
             tap("工具")
             tap("工具箱")
             ui.onNodeWithText("重放草稿").assertDoesNotExist()
@@ -502,7 +501,7 @@ class ReviewTest {
             waitText("查询 · page")
             assertEquals(listOf("/versions?page=2", "/versions?page=3"), origin.requests.toList())
             ui.runOnIdle {
-                app.repeater.choose(session)
+                app.book.select(session)
                 assertTrue(app.repeater.entries().isEmpty())
                 assertEquals(2, app.rows.count { it.str("Session") == session && it.isReplay() })
             }
@@ -557,7 +556,7 @@ class ReviewTest {
 
     @Test fun temporaryHarUsesTheSameTimelineAndRankingOffline() {
         sync {
-            app.filterSession = ""
+            app.book.followCapture()
             app.tab = WorkspaceTab.ANALYSIS
         }
         tap("练习")
@@ -627,7 +626,7 @@ class ReviewTest {
             imported = result.getString("Session")
             sync {
                 app.refresh()
-                app.filterSession = imported
+                app.book.select(imported, WorkspaceTab.CAPTURE)
             }
             tap(pathB)
             waitText("导入记录只读", true)

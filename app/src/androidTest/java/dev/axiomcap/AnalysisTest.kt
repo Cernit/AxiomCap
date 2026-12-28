@@ -85,7 +85,7 @@ class AnalysisTest {
         app.openFixture(json("Version" to 1, "Rows" to JSONArray(rows)), persist)
         sync {
             app.refresh()
-            app.filterSession = session
+            app.book.select(session, WorkspaceTab.CAPTURE)
             app.filter = RecordFilter()
             app.category = 0
             app.tab = WorkspaceTab.CAPTURE
@@ -98,7 +98,7 @@ class AnalysisTest {
     fun clean() {
         ui.runOnIdle {
             app.selected = ""
-            app.filterSession = ""
+            app.book.followCapture()
             app.tab = WorkspaceTab.CAPTURE
             app.remove(session)
         }
@@ -523,7 +523,7 @@ class AnalysisTest {
         waitText("有发现的请求")
         ui.onNodeWithText("检查详情").assertDoesNotExist()
         Espresso.pressBack()
-        tap("分析此会话")
+        tap("分析")
         waitText("接口")
         ui.onNodeWithText("检查").assertDoesNotExist()
         ui.onNodeWithText("被动检查").assertDoesNotExist()
@@ -541,7 +541,7 @@ class AnalysisTest {
         assertTrue(site.matches(rows.last()))
         for (variant in listOf("/items/", "/items/sub", "/%69tems", "/items%2F"))
             assertFalse(site.matches(rows.last().copy().put("Path", variant)))
-        tap("分析此会话")
+        tap("分析")
         ui.onNodeWithContentDescription("分析工具").performClick()
         tap("详细站点地图")
         waitText("2 个站点 · 2 个接口")
@@ -597,7 +597,7 @@ class AnalysisTest {
         val a = row(4, "/small", "\u0000".repeat(219)).put("Duration", 26250)
         val b = row(5, "/large", "\u0001".repeat(2560)).put("Duration", 28870)
         seed(listOf(a, b))
-        tap("分析此会话")
+        tap("分析")
         ui.onNodeWithContentDescription("分析工具").performClick()
         tap("记录对比")
         waitText("选择记录 A")
@@ -617,7 +617,7 @@ class AnalysisTest {
     @Test
     fun compareIndependentRecordsAndSwitchBetweenRepresentations() {
         seed()
-        tap("分析此会话")
+        tap("分析")
         ui.onNodeWithContentDescription("分析工具").performClick()
         tap("记录对比")
         waitText("选择记录 A")
@@ -639,9 +639,13 @@ class AnalysisTest {
         ui.onNodeWithContentDescription("交换").performClick()
         ui.runOnIdle { assertEquals(3, app.viewedRows.size) }
         Espresso.pressBack()
-        waitText("会话分析")
+        waitText("接口")
         Espresso.pressBack()
-        waitText("分析此会话")
+        waitText(pathA)
+        ui.runOnIdle {
+            assertEquals(WorkspaceTab.CAPTURE, app.tab)
+            assertEquals(session, app.personalSession)
+        }
     }
 
     @Test
@@ -783,7 +787,7 @@ class AnalysisTest {
             ui.onNodeWithContentDescription("参数值").performTextReplacement("2")
             Espresso.closeSoftKeyboard()
             tap("发送到重发器")
-            waitText("重发器")
+            waitText("请求")
             ui.runOnIdle {
                 val tab = app.repeater.active!!
                 assertTrue(tab.hasUnsentEdits)
@@ -862,7 +866,7 @@ class AnalysisTest {
             ui.onNodeWithContentDescription("返回").performClick()
         }
         ui.runOnIdle {
-            app.repeater.choose(session)
+            app.book.select(session)
             assertTrue(app.repeater.entries().isEmpty())
             assertEquals(3, app.rows.count { it.str("Session") == session })
         }

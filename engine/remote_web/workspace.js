@@ -121,6 +121,8 @@ const desk = (() => {
   }
 
   let sessions = [], activeDock = "", index = -1, timeline = false;
+  const filtersBySession = new Map();
+  let currentSession = "";
   const sourceLabel = () => $("source").selectedOptions[0].text;
   const canArchive = s => ["closed", "partial"].includes(s.historyStatus);
   const preferredSource = s => s.workingSetCount || !canArchive(s) ? "workingSet" : "closedHistory";
@@ -148,10 +150,8 @@ const desk = (() => {
       button.append(title, element("code", s.sessionId), element("span", counts.join(" · ")), icon("right"));
       button.onclick = () => {
         $("history").close();
-        $("session").value = s.sessionId;
-        $("source").value = source || preferredSource(s);
-        resetFilters();
         dock("");
+        switchSession(s, source);
         $("query").click();
       };
       list.append(button);
@@ -161,6 +161,13 @@ const desk = (() => {
 
   function setSessions(items) {
     sessions = items;
+    const ids = new Set(items.map(s => s.sessionId));
+    repeater.retain(ids);
+    for (const id of filtersBySession.keys()) if (!ids.has(id)) filtersBySession.delete(id);
+    if (currentSession && !ids.has(currentSession)) {
+      currentSession = "";
+      resetFilters();
+    }
     $("source").disabled = $("session").disabled = !items.length;
     $("noSessions").hidden = !!items.length;
     if (!items.length) {
@@ -208,6 +215,8 @@ const desk = (() => {
 
   function reset() {
     repeater.reset();
+    filtersBySession.clear();
+    currentSession = "";
     sessions = [];
     timeline = false;
     pressed($("waterfall"), false);
@@ -359,18 +368,40 @@ const desk = (() => {
 
   // The sheet edits the same typed fields read by the query builder. Keep the
   // original nodes (and rule handlers) until Apply, so Escape is a real cancel.
+  function snapshotFilters(root) {
+    const rules = [...$("scopeRules").children];
+    const state = [...root.querySelectorAll("input,select")].filter(node =>
+      node.id !== "session" && node.id !== "source").map(node => [node, node.value, node.checked]);
+    return () => {
+      $("scopeRules").replaceChildren(...rules);
+      for (const [node, value, checked] of state) {
+        node.value = value;
+        if (node.type === "checkbox") node.checked = checked;
+      }
+    };
+  }
+
+  // Filters and record references live only in the connected browser tab.
+  // Never reuse an old result page, selection, cursor or read version.
+  function switchSession(item, source) {
+    const id = item.sessionId;
+    if (currentSession !== id) {
+      closeFilters(true);
+      if (currentSession) filtersBySession.set(currentSession, snapshotFilters($("filters")));
+      resetFilters();
+      filtersBySession.get(id)?.();
+      filtersBySession.delete(id);
+      currentSession = id;
+      $("source").value = preferredSource(item);
+    }
+    $("session").value = id;
+    if (source) $("source").value = source;
+  }
+
   let draft;
   function setupFilters() {
     $("showFilters").onclick = () => {
-      const rules = [...$("scopeRules").children];
-      const state = [...$("advanced").querySelectorAll("input,select")].map(node => [node, node.value, node.checked]);
-      draft = () => {
-        $("scopeRules").replaceChildren(...rules);
-        for (const [node, value, checked] of state) {
-          node.value = value;
-          if (node.type === "checkbox") node.checked = checked;
-        }
-      };
+      draft = snapshotFilters($("advanced"));
       $("advanced").showModal();
       $("advanced").querySelector(".dialog-content").scrollTop = 0;
     };
@@ -385,8 +416,7 @@ const desk = (() => {
     $("clearEmpty").onclick = () => $("reset").click();
     $("session").onchange = () => {
       const item = sessions.find(s => s.sessionId === $("session").value);
-      if (item) $("source").value = preferredSource(item);
-      resetFilters();
+      if (item) switchSession(item);
       $("query").click();
     };
     $("source").onchange = $("order").onchange = () => $("query").click();
@@ -732,7 +762,7 @@ const desk = (() => {
     document.addEventListener("keydown", key);
   }
 
-  return {init, configure, reset, setSessions, preferredSource, filterState, closeFilters, pageCleared, showPage,
+  return {init, configure, reset, setSessions, switchSession, preferredSource, filterState, closeFilters, pageCleared, showPage,
     clearInspector, startInspector, inspector, selection, analysis, hideAnalysis, dock};
 })();
 document.addEventListener("DOMContentLoaded", desk.init);

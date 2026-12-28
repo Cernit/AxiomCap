@@ -34,7 +34,7 @@ class PluginTest {
             isolated = app.plugins.items.isEmpty() && app.scripts.isEmpty() && !app.running
             if (isolated) {
                 app.session = ""
-                app.filterSession = ""
+                app.book.followCapture()
                 app.selected = ""
                 app.tab = WorkspaceTab.CAPTURE
             }
@@ -51,7 +51,7 @@ class PluginTest {
             app.plugins.refresh()
             app.updateScripts(emptyList())
             app.selected = ""
-            app.filterSession = ""
+            app.book.followCapture()
             if (session.isNotEmpty()) app.remove(session)
         }
         if (session.isNotEmpty()) ui.waitUntil(8000) {
@@ -134,7 +134,7 @@ class PluginTest {
         runBlocking {
             withContext(Dispatchers.Main) {
                 app.refresh()
-                app.filterSession = session
+                app.book.select(session, WorkspaceTab.CAPTURE)
             }
         }
         return ref
@@ -331,7 +331,7 @@ class PluginTest {
     @Test
     fun localProviderPrefillsOnlyAuthorizedFieldsAndFiltersModes() {
         sample("Set-Cookie: private=ignore-this\r\nX-Debug: do-not-copy\r\n")
-        ui.runOnIdle { app.filterSession = "" }
+        ui.runOnIdle { app.book.followCapture() }
         openPlugins()
         tap("浏览插件库")
         tap("本地 Mock")

@@ -280,11 +280,7 @@ function loadSessions(preferred) {
     $("query").disabled = !sessions.length;
     if (!sessions.length) return;
     const selected = sessions.find(s => s.sessionId === previous) || sessions[0];
-    if (selected.sessionId !== current) {
-      $("source").value = desk.preferredSource(selected);
-      resetFilters();
-    }
-    $("session").value = selected.sessionId;
+    desk.switchSession(selected);
     await query(signal);
   });
 }

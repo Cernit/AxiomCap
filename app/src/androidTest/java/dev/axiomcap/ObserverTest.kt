@@ -280,7 +280,7 @@ class ObserverTest {
                     app.session = ""
                     app.tab = WorkspaceTab.CAPTURE
                     app.selected = ""
-                    app.filterSession = ""
+                    app.book.followCapture()
                     app.configure(Setup("ecapture", observerPort = server.localPort, autoObserver = false))
                 }
                 ui.runOnIdle {
@@ -372,7 +372,7 @@ class ObserverTest {
                     app.stop()
                     app.configure(original)
                     app.selected = ""
-                    app.filterSession = ""
+                    app.book.followCapture()
                     app.session = ""
                     app.openQueue++
                     app.recordingStatus = null
@@ -402,7 +402,7 @@ class ObserverTest {
                     app.session = ""
                     app.tab = WorkspaceTab.CAPTURE
                     app.selected = ""
-                    app.filterSession = ""
+                    app.book.followCapture()
                     app.configure(Setup(observerPort = server.localPort, autoObserver = false))
                 }
                 ui.onNodeWithText("抓包方式").performClick()
@@ -443,16 +443,16 @@ class ObserverTest {
                 ui.onNodeWithText("全部记录").assertDoesNotExist()
                 ui.onNodeWithText("/observed?page=1").assertExists()
                 ui.onNodeWithContentDescription("排序").assertExists()
-                ui.onNodeWithText("新抓包").performClick()
+                ui.onNodeWithText("新建会话").performClick()
                 Bridge.invoke("delete", "Session" to session)
                 ui.waitUntil(5000) { app.rows.none { it.str("Session") == session } }
-                ui.onNodeWithText("历史").performClick()
+                ui.onNodeWithContentDescription("切换会话").performClick()
                 ui.onNodeWithText("抓包记录").performClick()
                 ui.onAllNodesWithText("· 1 条 ·", substring = true).onFirst().performClick()
-                ui.waitUntil(5000) { app.filterSession == session && app.viewedRows.size == 1 }
+                ui.waitUntil(5000) { app.personalSession == session && app.viewedRows.size == 1 }
                 ui.onNodeWithText("全部记录").assertDoesNotExist()
                 ui.onNodeWithText("/observed?page=1").assertExists()
-                ui.onNodeWithText("分析此会话").assertExists()
+                ui.onNodeWithText("继续抓包").assertExists()
                 ui.onNodeWithText("/observed?page=1").performClick()
                 ui.waitUntil(5000) { ui.onAllNodesWithText("导出正文").fetchSemanticsNodes().isNotEmpty() }
             } finally {
@@ -465,7 +465,7 @@ class ObserverTest {
                 if (session.isNotEmpty()) {
                     ui.waitUntil(6000) { !Bridge.invoke("recordStatus").optBoolean("Closing") }
                     ui.runOnIdle {
-                        app.filterSession = ""
+                        app.book.followCapture()
                         app.tab = WorkspaceTab.CAPTURE
                         app.remove(session)
                     }

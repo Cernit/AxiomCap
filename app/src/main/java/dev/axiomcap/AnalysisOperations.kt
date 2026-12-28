@@ -80,7 +80,7 @@ internal fun OperationList(
     val common = remember(events) { commonValue(events) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var marking by rememberSaveable { mutableStateOf(false) }
-    val list = rememberLazyListState()
+    val list = if (nested) rememberLazyListState() else view.listState("operations")
     fun show(id: String) {
         if (nested) view.visiting = id else view.operation = id
         picking = false

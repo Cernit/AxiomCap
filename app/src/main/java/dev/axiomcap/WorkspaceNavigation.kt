@@ -7,9 +7,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 internal enum class WorkspacePage(val modal: Boolean = false) {
     MORE(true), METHOD(true), TARGET(true), CERTIFICATE(true), UNPIN(true), OPTIONS(true), IMPORT(true),
     SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), PRACTICE(true), QUESTIONS(true), NO_SESSION(true),
-    NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
-    FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
-    COMPARE, REPLAY_HISTORY, DECODER, ARCHIVE_ANALYSIS, RECORDED_REPLAYS, PRACTICE_RECORDS, REMOTE, OPEN_SOURCE, PACKETS,
+    RULE_SNAPSHOT(true), NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
+    RULE_GROUPS, FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
+    COMPARE, REPLAY_HISTORY, DECODER, RECORDED_REPLAYS, PRACTICE_RECORDS, REMOTE, OPEN_SOURCE, PACKETS,
 }
 
 @Stable
@@ -18,17 +18,16 @@ internal class WorkspaceNavigator(
     val extensions: ExtensionState,
     restored: List<WorkspacePage> = emptyList(),
 ) {
-    var archiveTab by mutableStateOf(AnalysisTab.SITES)
+    var previousTab = WorkspaceTab.CAPTURE
     var recording by mutableStateOf("")
     var stack by mutableStateOf(restored)
         private set
 
     val page get() = stack.lastOrNull()
-    val archive get() = WorkspacePage.ARCHIVE_ANALYSIS in stack
     val practicing get() = WorkspacePage.PRACTICE in stack
-    val history get() = app.filterSession.isNotBlank()
-    val hasCapture get() = app.debug || app.reviewing
-    val active get() = page != null || extensions.active || history || app.selected.isNotEmpty()
+    val history get() = app.browsingArchive
+    val hasCapture get() = app.book.continuing.isEmpty() && app.book.viewingCapture && (app.debug || app.reviewing || app.storedStatus(app.session) != null)
+    val active get() = page != null || extensions.active || app.selected.isNotEmpty()
 
     fun push(next: WorkspacePage) {
         if (page != next) stack = stack + next
@@ -46,28 +45,59 @@ internal class WorkspaceNavigator(
     }
 
     fun navigate(tab: WorkspaceTab) {
-        if (tab == WorkspaceTab.REPEATER && app.tab != tab) app.repeater.enter()
-        showTab(tab)
+        if (app.tab == WorkspaceTab.HISTORY || app.book.loading) app.book.cancelOpen()
+        if (tab == WorkspaceTab.HISTORY && app.tab != tab) previousTab = app.tab
+        reset()
+        app.tab = tab
+        if (tab == WorkspaceTab.REPEATER) {
+            app.book.bindTemporary()
+            app.repeater.refreshArchive()
+        }
     }
 
-    private fun showTab(tab: WorkspaceTab) {
-        reset()
-        app.filterSession = ""
-        app.tab = tab
+    fun sessions() = navigate(WorkspaceTab.HISTORY)
+
+    fun closeSessions() = navigate(previousTab)
+
+    fun switchSession(id: String, tab: WorkspaceTab? = null) {
+        app.work { app.book.open(id, tab, ::reset) }
+    }
+
+    fun compareRounds(previous: String, id: String) {
+        app.work {
+            app.book.open(id, WorkspaceTab.ANALYSIS) {
+                reset()
+                val view = app.book.view(id)
+                view.analysisTab = AnalysisTab.COMPARE
+                with(view.analysis) {
+                    archived = null
+                    route = null
+                    trace = null
+                    visiting = null
+                    compareMode = 2
+                    sessions = previous to id
+                }
+            }
+        }
     }
 
     fun openRepeater(record: Json, initial: RepeaterRequest? = null) {
-        if (!app.repeater.open(record, initial)) return
-        app.selected = ""
-        showTab(WorkspaceTab.REPEATER)
+        fun openTab() {
+            if (!app.repeater.open(record, initial)) return
+            app.selected = ""
+            navigate(WorkspaceTab.REPEATER)
+        }
+        val id = record.str("Session")
+        if (id == app.personalSession) openTab()
+        else app.work {
+            app.book.open(id) {
+                reset()
+                openTab()
+            }
+        }
     }
 
-    fun openRepeaterSession(id: String) = app.work {
-        app.loadSession(id)
-        app.repeater.openHistory(id)
-        app.selected = ""
-        showTab(WorkspaceTab.REPEATER)
-    }
+    fun openRepeaterSession(id: String) = switchSession(id, WorkspaceTab.REPEATER)
 
     fun rules(tab: RuleTab) {
         navigate(WorkspaceTab.RULES)
@@ -81,14 +111,8 @@ internal class WorkspaceNavigator(
     }
 
     fun analysis(tab: AnalysisTab) {
-        if (history) {
-            archiveTab = tab
-            if (!archive) push(WorkspacePage.ARCHIVE_ANALYSIS)
-        } else {
-            if (app.tab != WorkspaceTab.ANALYSIS && hasCapture) app.analysisSource = ""
-            navigate(WorkspaceTab.ANALYSIS)
-            app.analysisTab = tab
-        }
+        navigate(WorkspaceTab.ANALYSIS)
+        app.analysisTab = tab
     }
 
     fun list(filter: RecordFilter, category: Int = 0) {
@@ -128,8 +152,7 @@ internal class WorkspaceNavigator(
             }
             Feature.SCOPE -> push(WorkspacePage.SCOPE)
             Feature.SEARCH, Feature.FILTER, Feature.SELECT -> {
-                if (!history && !hasCapture && app.viewedSession.isNotEmpty()) app.filterSession = app.viewedSession
-                else if (!history) navigate(WorkspaceTab.CAPTURE)
+                navigate(WorkspaceTab.CAPTURE)
                 sessionPage(when (feature) {
                     Feature.SEARCH -> WorkspacePage.SEARCH
                     Feature.FILTER -> WorkspacePage.FILTER
@@ -182,7 +205,7 @@ internal class WorkspaceNavigator(
 internal fun rememberWorkspaceNavigator(app: CapApp): WorkspaceNavigator {
     val extensions = rememberExtensions(app)
     return rememberSaveable(saver = listSaver(
-        save = { nav: WorkspaceNavigator -> listOf(nav.recording, nav.archiveTab.name) + nav.stack.map { it.name } },
+        save = { nav: WorkspaceNavigator -> listOf(nav.recording, nav.previousTab.name) + nav.stack.map { it.name } },
         restore = { saved ->
             val stack = saved.drop(2).mapNotNull { name ->
                 WorkspacePage.entries.find { it.name == name }
@@ -191,7 +214,7 @@ internal fun rememberWorkspaceNavigator(app: CapApp): WorkspaceNavigator {
             WorkspaceNavigator(app, extensions, if (app.practice != null) stack
                 else stack.takeWhile { it != WorkspacePage.PRACTICE }).apply {
                 recording = saved[0]
-                archiveTab = AnalysisTab.entries.find { it.name == saved[1] } ?: AnalysisTab.SITES
+                previousTab = WorkspaceTab.entries.find { it.name == saved[1] } ?: app.book.current.page
             }
         },
     )) { WorkspaceNavigator(app, extensions) }

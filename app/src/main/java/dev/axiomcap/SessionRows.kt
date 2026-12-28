@@ -59,7 +59,7 @@ internal data class SessionQuery(
 
 internal fun CapApp.sessionQuery(
     criteria: RecordFilter = filter.effective, kind: Int = category,
-    through: Long = if (debug && filterSession.isEmpty() && frozenIds != null) frozenThrough else 0,
+    through: Long = if (debug && viewedSession == session && frozenIds != null) frozenThrough else 0,
 ): SessionQuery {
     val textThrough = criteria.text?.through ?: 0L
     val limit = when {
@@ -188,6 +188,7 @@ internal fun rememberSessionWindow(
             if (same && window.page?.nearEdge(signal.index) == false) return@collect
             previous = signal
             var failures = 0
+            var nextProgress = 0L
             do {
                 val old = window.page
                 val previousIndex = window.scroll?.index ?: list.firstVisibleItemIndex
@@ -208,6 +209,16 @@ internal fun rememberSessionWindow(
                     return@collect
                 }
                 ensureActive()
+                // A large search can advance through many batches without
+                // changing a single row. Limit progress-only recompositions,
+                // but always publish new matches, a moved window and the end.
+                val now = android.os.SystemClock.uptimeMillis()
+                if (next.more && now < nextProgress && old != null && old.count == next.count &&
+                    old.start == next.start && old.through == next.through && old.focus == next.focus) {
+                    yield()
+                    continue
+                }
+                nextProgress = now + 100
                 window.issue = ""
                 if (anchor.isNotEmpty() && next.focus != index && !list.isScrollInProgress &&
                     (window.scroll?.index ?: list.firstVisibleItemIndex) == previousIndex &&

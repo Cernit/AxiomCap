@@ -58,7 +58,7 @@ internal fun ExchangeEditor(
     val valid = remember(body) { !isJson || validJson(body) }
     fun queue() {
         close()
-        app.filterSession = ""
+        app.book.select(app.session)
         app.tab = WorkspaceTab.RULES
         app.ruleTab = RuleTab.BREAKPOINTS
     }
