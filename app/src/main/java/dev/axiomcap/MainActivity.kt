@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
         TileLaunch.consume(intent)?.let { requested ->
             if (app.busy || app.debug != (requested == "off")) return
             app.selected = ""
-            app.filterSession = ""
+            app.book.followCapture()
             app.tab = WorkspaceTab.CAPTURE
             app.quickAction = requested
             app.openQueue++
@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
         val pending = intent.getBooleanExtra("pending", false)
         if (!guard && !pending && !(app.debug && intent.getBooleanExtra("capture", false))) return
         app.selected = ""
-        app.filterSession = ""
+        if (!guard && !pending) app.book.followCapture()
         when {
             guard || pending -> {
                 app.tab = WorkspaceTab.RULES
@@ -104,7 +104,6 @@ class MainActivity : ComponentActivity() {
             }
             intent.getBooleanExtra("checks", false) -> {
                 app.tab = WorkspaceTab.ANALYSIS
-                app.analysisSource = ""
                 app.openChecks = true
             }
             else -> app.tab = WorkspaceTab.CAPTURE
@@ -165,9 +164,13 @@ fun Workspace(app: CapApp) {
     fun add(draft: Json) {
         rule = draft
     }
+    BackHandler(enabled = app.book.continuing.isNotEmpty() && app.tab == WorkspaceTab.CAPTURE && !nav.active) {
+        app.book.cancelContinuation()
+    }
     val primary = rule == null && app.verifying == null && !nav.active
     BackHandler(enabled = primary && app.tab != WorkspaceTab.CAPTURE) {
-        if (app.tab == WorkspaceTab.REPEATER && app.repeater.active != null) app.repeater.overview()
+        if (app.tab == WorkspaceTab.HISTORY) nav.closeSessions()
+        else if (app.tab == WorkspaceTab.REPEATER && app.repeater.active != null) app.repeater.overview()
         else nav.navigate(WorkspaceTab.CAPTURE)
     }
     Box(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing)) {

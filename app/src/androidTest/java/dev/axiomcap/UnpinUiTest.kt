@@ -191,11 +191,11 @@ class UnpinUiTest {
         val prevSession = app.session
         val prevMode = app.mode
         val prevSetup = app.captureSetup
-        val prevFilterSession = app.filterSession
+        val prevFilterSession = app.personalSession
         try {
             ui.runOnUiThread {
                 app.session = "pin-diag-session"
-                app.filterSession = ""
+                app.book.followCapture()
                 app.mode = "debug"
                 app.captureSetup = Setup(backend = "vpn", target = "dev.netlab", https = true)
                 app.rows = listOf(
@@ -246,7 +246,7 @@ class UnpinUiTest {
                 app.session = prevSession
                 app.mode = prevMode
                 app.captureSetup = prevSetup
-                app.filterSession = prevFilterSession
+                app.book.select(prevFilterSession)
             }
         }
     }

@@ -235,9 +235,14 @@ class CapApp : Application() {
     val pendingAlerts get() = display.getBoolean("pendingAlerts")
     internal var ruleTab by mutableStateOf(RuleTab.BREAKPOINTS)
     internal var toolsTab by mutableStateOf(ToolsTab.BOX)
-    internal var analysisTab by mutableStateOf(AnalysisTab.SITES)
-    internal var timelineMode by mutableStateOf(true)
-    internal var analysisSource by mutableStateOf("")
+    internal val ruleGroups = RuleGroups(this)
+    internal val book = SessionBook(this)
+    internal var analysisTab: AnalysisTab
+        get() = book.current.analysisTab
+        set(value) { book.current.analysisTab = value }
+    internal var timelineMode: Boolean
+        get() = book.current.timeline
+        set(value) { book.current.timeline = value }
     internal var practice by mutableStateOf<PracticeSessions?>(null)
     internal var recentFeatures by mutableStateOf<List<Feature>>(emptyList())
     var guardTab by mutableIntStateOf(0)
@@ -256,15 +261,8 @@ class CapApp : Application() {
         get() = recordLists.category
         set(value) { recordLists.category = value }
 
-    internal val personalSession
-        get() = filterSession.ifBlank {
-            when (tab) {
-                WorkspaceTab.CAPTURE -> session
-                WorkspaceTab.REPEATER -> repeater.active?.source?.session ?: repeater.workspace
-                WorkspaceTab.ANALYSIS -> analysisSource.ifBlank { session }
-                else -> session.ifBlank { analysisSource }
-            }
-        }
+    internal val personalSession get() = book.id
+    internal val browsingArchive get() = personalSession.isNotEmpty() && !book.viewingCapture
 
     val viewedSession get() = practice?.current?.id ?: personalSession
     internal val inspectionRows get() = practice?.rows ?: rows
@@ -276,7 +274,7 @@ class CapApp : Application() {
     internal val inlineResults get() = recordLists.inlineResults
 
     internal val visibleSource by derivedStateOf(structuralEqualityPolicy()) {
-        val retained = frozenIds?.takeIf { debug && filterSession.isEmpty() && viewedSession == session }
+        val retained = frozenIds?.takeIf { debug && viewedSession == session }
         if (retained == null) viewedRows else viewedRows.filter { it.str("ID") in retained }
     }
     internal fun analysis(source: List<Json>): SnapshotAnalysis {
@@ -318,7 +316,13 @@ class CapApp : Application() {
     var rows by mutableStateOf<List<Json>>(emptyList())
     var session by mutableStateOf("")
     var dropped by mutableIntStateOf(0)
-    var tab by mutableStateOf(WorkspaceTab.CAPTURE)
+    private var selectedTab by mutableStateOf(WorkspaceTab.CAPTURE)
+    var tab: WorkspaceTab
+        get() = selectedTab
+        set(value) {
+            selectedTab = value
+            if (value.inSession) book.current.page = value
+        }
     var message by mutableStateOf("")
     internal var preview by mutableStateOf(PreviewRef(""))
         private set
@@ -335,7 +339,6 @@ class CapApp : Application() {
         previewOrder = order
         preview = item
     }
-    var filterSession by mutableStateOf("")
     internal var saved by mutableStateOf<List<Saved>>(emptyList())
         private set
     private val historyLock = Mutex()
@@ -374,7 +377,7 @@ class CapApp : Application() {
             remove("host")
             remove("https")
         }
-        work { reloadFiles() }
+        work { reloadFiles(); book.restoreLast() }
     }
 
     fun configureGuard(target: String) {
@@ -565,6 +568,7 @@ class CapApp : Application() {
         if (!temporary) return saveRules(list, expected)
         sessionRules = list
         Bridge.invoke("rules", "Config" to config(mode))
+        book.recordRules()
         return true
     }
 
@@ -642,7 +646,8 @@ class CapApp : Application() {
     }
 
     // Only a successfully established capture replaces the session under inspection.
-    fun activated(next: String, id: String, backend: String = setup.backend, applied: Setup = setup) {
+    fun activated(next: String, id: String, backend: String = setup.backend, applied: Setup = setup,
+        previous: String = "", remoteStart: Boolean = false) {
         rootPreviews.remove("guard")
         rootCoverage = (rootSession as? RootProxy)?.coverage
         if (next == "debug") {
@@ -657,11 +662,8 @@ class CapApp : Application() {
             started = System.currentTimeMillis()
             stopped = 0L
             session = id
-            analysisSource = ""
-            analysisTab = AnalysisTab.SITES
-            timelineMode = true
             recordingStatus = Bridge.invoke("recordStatus").asRecordingStatus()?.takeIf { it.id == id }
-            filterSession = ""
+            book.started(id, previous, remoteStart)
             dropped = 0
             if (captureSetup.capabilities.controlsTraffic && unpin.config.enabled) {
                 work {
@@ -787,6 +789,7 @@ class CapApp : Application() {
             dropped = update.dropped
             personalLists.retain(previous, rows)
             repeater.retain(rows)
+            book.bindTemporary()
         }
         return update?.history ?: 0L
     }
@@ -808,8 +811,7 @@ class CapApp : Application() {
             }
         refresh()
         val id = origin.str("Session")
-        if (viewedSession != id) filterSession = id
-        selected = reply.str("ID")
+        if (viewedSession == id) selected = reply.str("ID")
     }
 
     internal suspend fun recheck(id: String) {
@@ -864,42 +866,31 @@ class CapApp : Application() {
         refresh()
     }
 
-    fun open(id: String) = work {
-        loadSession(id)
-        openHistory(id)
-    }
-
-    private fun openHistory(id: String) {
-        filterSession = id
-        personalLists.reset(id, historyOnly = true)
-        if (session.isEmpty()) analysisSource = id
-        // The history screen clears its filter on Back. Keep the selected
-        // session for the bottom Repeater tab even after that happens.
-        repeater.openHistory(id)
-    }
+    fun open(id: String) = work { book.open(id) }
 
     internal fun imported(id: String, marks: List<CaptureMoment> = emptyList()) {
         if (marks.isNotEmpty()) moments[id] = marks
-        tab = WorkspaceTab.HISTORY
-        openHistory(id)
         selected = ""
+        book.select(id, WorkspaceTab.CAPTURE)
+        book.watch(id)
     }
 
     internal fun showRecords(id: String, criteria: RecordFilter, kind: Int = 0) {
-        if (id == session && filterSession != id) {
-            filterSession = ""
+        fun applyFilter() {
+            filter = criteria
+            category = kind
+        }
+        if (id != personalSession) work { book.open(id, WorkspaceTab.CAPTURE, ::applyFilter) }
+        else {
             tab = WorkspaceTab.CAPTURE
-        } else filterSession = id
-        filter = criteria
-        category = kind
+            applyFilter()
+        }
     }
 
     internal fun newCapture() {
         if (debug || busy) return
         session = ""
-        filterSession = ""
-        analysisSource = ""
-        tab = WorkspaceTab.CAPTURE
+        book.select("", WorkspaceTab.CAPTURE)
     }
 
     fun remove(id: String, operation: String) = work {
@@ -918,9 +909,8 @@ class CapApp : Application() {
         reloadFiles()
         personalLists.reset(id)
         moments.remove(id)
+        book.forget(id)
         if (session == id) session = ""
-        if (analysisSource == id) analysisSource = ""
-        if (filterSession == id) filterSession = ""
         refresh()
         if (selected.isNotEmpty() && rows.none { it.str("ID") == selected }) selected = ""
     }

@@ -34,7 +34,7 @@ class RepeaterTest {
     @Before fun start() {
         ui.runOnIdle {
             app.selected = ""
-            app.filterSession = ""
+            app.book.followCapture()
             app.tab = WorkspaceTab.CAPTURE
         }
     }
@@ -42,7 +42,7 @@ class RepeaterTest {
     @After fun clean() {
         ui.runOnIdle {
             app.selected = ""
-            app.filterSession = ""
+            app.book.followCapture()
             app.tab = WorkspaceTab.CAPTURE
             app.repeater.tabs.toList().forEach { app.repeater.close(it) }
         }
@@ -87,12 +87,12 @@ class RepeaterTest {
         app.openFixture(json("Rows" to JSONArray().put(row)))
         sync {
             app.refresh()
-            app.filterSession = session
+            app.book.select(session, WorkspaceTab.CAPTURE)
         }
         tap(path)
         if (openTab) {
             tap("发送到重发器")
-            waitLabel("重发器")
+            waitLabel("请求")
         }
     }
 
@@ -129,10 +129,10 @@ class RepeaterTest {
     }
 
     private fun switchTo(title: String) {
-        icon("切换重发工作区")
-        waitLabel("切换工作区")
-        ui.onNode(hasText(title) and hasAnyAncestor(isDialog())).performScrollTo().performClick()
-        ui.waitUntil(5_000) { ui.onAllNodesWithText("切换工作区").fetchSemanticsNodes().isEmpty() }
+        icon("切换会话")
+        waitLabel("会话管理")
+        tap(title)
+        ui.waitUntil(5_000) { app.tab != WorkspaceTab.HISTORY }
     }
 
     @Test fun blankFollowsCurrentSessionAndReopensSentVersionsFromHistory() {
@@ -172,7 +172,7 @@ class RepeaterTest {
         tap("全部重发")
         waitLabel("匹配 2 / 3 条")
         icon("返回")
-        tap("历史")
+        icon("切换会话")
         waitLabel(fixtureApp)
         ui.onNode(hasContentDescription("会话操作") and hasAnyAncestor(hasAnyDescendant(hasText(fixtureApp))))
             .performClick()
@@ -194,7 +194,7 @@ class RepeaterTest {
         ui.runOnIdle { assertEquals(3, app.rows.count { it.str("Session") == session }) }
     }
 
-    @Test fun historySelectionSurvivesBackAndOpensTheListWithoutCreatingTabs() {
+    @Test fun sessionSelectionRetainsTheLastTabAndDoesNotCreateNewOnes() {
         capture()
         val other = fixtureId()
         created.add(other)
@@ -209,16 +209,15 @@ class RepeaterTest {
             val state = app.repeater
             assertTrue(state.open(detail))
             state.close(state.active!!)
-            state.choose("")
+            app.book.select("")
         }
-        tap("历史")
+        icon("切换会话")
         tap(fixtureApp)
-        waitLabel("分析此会话")
+        ui.waitUntil(5000) { app.personalSession == session && app.tab == WorkspaceTab.CAPTURE }
         ui.runOnIdle {
             assertEquals(session, app.repeater.workspace)
             assertEquals(other, app.session)
         }
-        Espresso.pressBack()
         tap("重发")
         waitLabel("/echo")
         ui.runOnIdle {
@@ -228,14 +227,13 @@ class RepeaterTest {
             assertTrue(app.repeater.tabs.isEmpty())
         }
         tap("/echo")
-        ui.runOnIdle { assertEquals(id, app.repeater.active!!.source!!.id) }
-        tap("历史")
+        val opened = ui.runOnIdle { app.repeater.active!! }
+        assertEquals(id, opened.source!!.id)
+        icon("切换会话")
         tap(fixtureApp)
-        waitLabel("分析此会话")
-        icon("打开重发器")
-        waitLabel("重发请求")
+        ui.waitUntil(5000) { app.tab == WorkspaceTab.REPEATER }
         ui.runOnIdle {
-            assertNull(app.repeater.active)
+            assertSame(opened, app.repeater.active)
             assertEquals(1, app.repeater.tabs.size)
             assertEquals(0, app.saved.single { it.session == session }.replays)
         }
@@ -278,11 +276,11 @@ class RepeaterTest {
             saved.add(session, RepeaterLink(id, fixtureId()))
             // The mixed case simulates a send from before source markers existed.
             if (!keepLatest) saved.add(session, RepeaterLink(original, group))
-            app.repeater.choose("")
+            app.book.select("")
         }
-        tap("历史")
+        icon("切换会话")
         tap(fixtureApp)
-        waitLabel("分析此会话")
+        ui.waitUntil(5000) { app.personalSession == session && app.tab == WorkspaceTab.CAPTURE }
         icon("打开重发器")
         waitLabel("2 次发送")
         return refs
@@ -336,7 +334,7 @@ class RepeaterTest {
         ui.runOnIdle {
             assertTrue(app.rows.none { it.str("ID") in setOf(id, original, older, newer, single) })
             assertEquals(3, app.saved.single { it.session == session }.replays)
-            app.repeater.choose("")
+            app.book.select("")
             assertFalse(app.repeater.records.any { it.archiveOnly })
         }
         deleteFixture(app.recordings.root, session)
@@ -389,13 +387,13 @@ class RepeaterTest {
             val state = app.repeater
             assertEquals(2, state.entries().size)
             assertTrue(state.tabs.isEmpty())
-            state.choose("")
+            app.book.select("")
             assertFalse(state.records.any { it.archiveOnly })
-            state.openHistory(session)
-            // A warm archive can finish before openHistory returns. Switch
+            app.book.select(session)
+            // A warm archive can finish before the selection returns. Switch
             // immediately and check what each workspace actually displays.
             assertEquals(session, state.workspace)
-            state.choose("")
+            app.book.select("")
         }
         ui.waitForIdle()
         ui.runOnIdle {
@@ -403,7 +401,7 @@ class RepeaterTest {
             assertFalse(app.repeater.archive.loading)
             assertFalse(app.repeater.records.any { it.archiveOnly })
             assertTrue(app.repeater.entries().isEmpty())
-            app.repeater.openHistory(session)
+            app.book.select(session)
         }
         ui.waitUntil(10_000) { !app.repeater.archive.loading }
         ui.runOnIdle {
@@ -435,7 +433,7 @@ class RepeaterTest {
             app.refresh()
             app.reloadFiles()
             RepeaterSources(app).add(session, RepeaterLink(ids.last(), fixtureId()))
-            app.repeater.openHistory(session)
+            app.book.select(session)
         }
         ui.waitUntil(10_000) { !app.repeater.archive.loading }
         ui.runOnIdle {
@@ -551,7 +549,7 @@ class RepeaterTest {
         sync {
             app.refresh()
             val state = app.repeater
-            state.choose(session)
+            app.book.select(session)
             app.tab = WorkspaceTab.REPEATER
             val history = repeaterTimelines(app.rows, session).single { it.group == selected }
             assertTrue(state.resume(history))
@@ -588,7 +586,7 @@ class RepeaterTest {
         ui.onNodeWithText("/echo").assertDoesNotExist()
         tap("从记录选择")
         tap("/echo")
-        waitLabel("重发器")
+        waitLabel("请求")
         ui.onNodeWithContentDescription("新建重发标签").assertDoesNotExist()
         ui.onNodeWithContentDescription("草稿与发送历史").assertDoesNotExist()
         type("目标地址与参数", "$REPEATER_DEMO/changed")
@@ -609,7 +607,7 @@ class RepeaterTest {
         ui.runOnIdle {
             assertTrue(app.repeater.tabs.isEmpty())
             val fresh = RepeaterState(app)
-            fresh.choose(session)
+            app.book.select(session)
             assertEquals(id, fresh.entries().single().row!!.str("ID"))
             assertEquals(0, app.saved.single { it.session == session }.replays)
             val prefs = app.getSharedPreferences("repeater_sources", 0)
@@ -699,7 +697,7 @@ class RepeaterTest {
         icon("标签操作")
         ui.onNodeWithText("另存为命名副本").assertDoesNotExist()
         tap("复制标签")
-        waitLabel("重发器")
+        waitLabel("请求")
         ui.onNodeWithContentDescription("参数值").assertTextContains("2")
         ui.runOnIdle {
             assertEquals(2, app.repeater.tabs.size)
@@ -726,7 +724,7 @@ class RepeaterTest {
             "Delivered" to message("""{"items":["display-1"]}""").put("Code", 200),
         )
         app.openFixture(json("Rows" to JSONArray().put(row)))
-        sync { app.refresh(); app.filterSession = session }
+        sync { app.refresh(); app.book.select(session, WorkspaceTab.CAPTURE) }
         tap(path)
         tap("发送到重发器")
         ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("https://shop.example.test$path")
@@ -846,8 +844,14 @@ class RepeaterTest {
         )
         app.openFixture(json("Rows" to JSONArray().put(row)))
         sync { app.refresh() }
+        // No current session. The temporary workspace must not expose other sessions.
         tap("重发")
         ui.onNodeWithText(route).assertDoesNotExist()
+        tap("从记录选择")
+        ui.onNodeWithText(route).assertDoesNotExist()
+        Espresso.pressBack()
+        sync { app.book.open(session, WorkspaceTab.REPEATER) }
+        ui.runOnIdle { assertEquals(session, app.repeater.workspace) }
         tap("从记录选择")
         waitLabel(route)
         ui.onNodeWithText("只读").assertDoesNotExist()
@@ -949,7 +953,7 @@ class RepeaterTest {
             waitLabel("带入当前编辑")
             type("参数值", "2")
             tap("发送到重发器")
-            waitLabel("重发器")
+            waitLabel("请求")
             ui.onNodeWithContentDescription("参数值").assertTextContains("2")
             ui.runOnIdle {
                 val tab = app.repeater.active!!
@@ -985,7 +989,7 @@ class RepeaterTest {
             ui.runOnIdle {
                 assertEquals(WorkspaceTab.REPEATER, app.tab)
                 assertEquals("", app.selected)
-                assertEquals("", app.filterSession)
+                assertEquals("", app.personalSession)
                 val tab = app.repeater.active!!
                 assertEquals(2, tab.runs.size)
                 assertEquals(tab.runs.toSet(), app.rows.filter { it.str("Parent") == id }.map { it.str("ID") }.toSet())

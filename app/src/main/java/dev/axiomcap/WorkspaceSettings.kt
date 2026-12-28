@@ -202,6 +202,7 @@ internal class WorkspaceSettings(private val app: CapApp) {
                 return false
             }
             publish()
+            if (app.debug && (domain == "rules" || domain == "extensions")) app.book.recordRules()
             done?.invoke()
             return true
         }

@@ -159,6 +159,7 @@ internal class PluginManager(private val app: CapApp) {
         items = list.getJSONArray("Items").objects().map(::AppPlugin)
         loaded = true
         app.syncPluginOrder()
+        if (app.debug) app.book.recordRules()
         val version = list.getLong("TagVersion")
         if (version != personalTags.version) {
             personalTags.cancel()

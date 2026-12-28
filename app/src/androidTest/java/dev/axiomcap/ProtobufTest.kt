@@ -71,7 +71,7 @@ class ProtobufTest {
         try {
             runBlocking(Dispatchers.Main) {
                 app.refresh()
-                app.filterSession = result.str("sessionId")
+                app.book.select(result.str("sessionId"), WorkspaceTab.CAPTURE)
                 app.selected = result.str("recordId")
             }
             label("7 PERMISSION_DENIED · 权限不足")
@@ -118,7 +118,7 @@ class ProtobufTest {
             assertArrayEquals(response, row.getJSONObject("Response").body())
         } finally {
             instrumentation.removeMonitor(picker)
-            ui.runOnIdle { app.selected = ""; app.filterSession = "" }
+            ui.runOnIdle { app.selected = ""; app.book.followCapture() }
             ui.waitUntil(8000) { !library.busy }
             val added = library.groups.firstOrNull { it.str("ID") !in existing }
             if (added != null) {

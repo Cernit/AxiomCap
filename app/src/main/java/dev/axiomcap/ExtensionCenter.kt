@@ -326,7 +326,7 @@ private fun CreateActions(create: (String) -> Unit) {
 }
 
 @Composable
-private fun EnableWarnings(plan: RewritePlan, key: String) {
+internal fun EnableWarnings(plan: RewritePlan, key: String) {
     for (stage in RewriteStage.entries) plan.warning(stage, key, enabling = true)?.let {
         Label("$it。可在「改写顺序」调整。", color = Gold)
     }

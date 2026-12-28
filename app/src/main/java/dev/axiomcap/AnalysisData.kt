@@ -39,7 +39,7 @@ internal fun DataIndex(index: AnalysisIndex, view: AnalysisView) {
             .thenByDescending { it.request && it.response }.thenByDescending { it.samples.size })
     }
     val shown = remember(lines, query) { lines.filter { it.matches(query.trim()) } }
-    val list = rememberLazyListState()
+    val list = view.listState("data")
     fun search(text: String) {
         if (byValue) view.valueSearch = text else view.fieldSearch = text
         list.requestScrollToItem(0)

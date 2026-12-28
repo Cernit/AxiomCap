@@ -117,7 +117,11 @@ val examplePluginCatalog = tasks.register<Sync>("examplePluginCatalog") {
     into(exampleAssets.map { it.dir("examples") })
 }
 android.sourceSets["androidTest"].assets.directories.add(exampleAssets.get().asFile.path)
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("AndroidTestAssets") }.configureEach {
+tasks.matching {
+    it.name.startsWith("merge") && it.name.endsWith("AndroidTestAssets") ||
+        it.name.startsWith("generate") && it.name.endsWith("AndroidTestLintModel") ||
+        it.name.startsWith("lintAnalyze") && it.name.endsWith("AndroidTest")
+}.configureEach {
     dependsOn(examplePluginCatalog)
 }
 

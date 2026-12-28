@@ -75,11 +75,11 @@ class WorkflowTest {
             ui.runOnIdle {
                 app.stop()
                 app.selected = ""
-                app.filterSession = ""
+                app.book.followCapture()
                 app.tab = WorkspaceTab.CAPTURE
             }
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
-            ui.onNodeWithText("历史").assertIsDisplayed()
+            ui.onNodeWithContentDescription("切换会话").assertIsDisplayed()
             ui.onNodeWithText("工具").assertIsDisplayed()
             ui.onNodeWithText("本机实验").assertDoesNotExist()
             ui.onNodeWithText("无需 VPN").assertDoesNotExist()

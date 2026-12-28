@@ -32,7 +32,7 @@ class ScriptTest {
             app.updateScripts(emptyList())
             app.configure(setup.copy(backend = "vpn"))
             app.selected = ""
-            app.filterSession = ""
+            app.book.followCapture()
             app.tab = WorkspaceTab.CAPTURE
             app.session = ""
         }
@@ -44,7 +44,7 @@ class ScriptTest {
             app.updateScripts(saved)
             app.configure(setup)
             app.selected = ""
-            app.filterSession = ""
+            app.book.followCapture()
             if (session.isNotEmpty()) app.remove(session)
         }
     }
@@ -164,7 +164,7 @@ class ScriptTest {
         runBlocking {
             withContext(Dispatchers.Main) {
                 app.refresh()
-                app.filterSession = session
+                app.book.select(session, WorkspaceTab.CAPTURE)
                 app.selected = ref.str("recordId")
             }
         }
@@ -273,7 +273,7 @@ class ScriptTest {
         runBlocking {
             withContext(Dispatchers.Main) {
                 app.refresh()
-                app.filterSession = session
+                app.book.select(session, WorkspaceTab.CAPTURE)
                 app.selected = ref.str("recordId")
             }
         }
@@ -458,7 +458,7 @@ class ScriptTest {
             runBlocking {
                 withContext(Dispatchers.Main) {
                     app.refresh()
-                    app.filterSession = session
+                    app.book.select(session, WorkspaceTab.CAPTURE)
                     app.selected = id
                 }
             }

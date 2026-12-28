@@ -23,6 +23,22 @@ private class LastRows {
     var errors: Int? = null
 }
 
+// Persist settled positions, never individual frames of a fling.
+@Composable
+internal fun rememberWorkspaceList(
+    restore: () -> Pair<Int, Int>?, save: (Pair<Int, Int>) -> Unit,
+): LazyListState {
+    val position = remember { restore() ?: (0 to 0) }
+    val list = rememberLazyListState(position.first, position.second)
+    val onSettled by rememberUpdatedState(save)
+    LaunchedEffect(list) {
+        snapshotFlow {
+            if (list.isScrollInProgress) null else list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+        }.collect { if (it != null) onSettled(it) }
+    }
+    return list
+}
+
 @Composable
 internal fun RecordList(nav: WorkspaceNavigator) {
     val app = nav.app
@@ -32,7 +48,8 @@ internal fun RecordList(nav: WorkspaceNavigator) {
     val source = app.visibleSource
     val markers = app.viewedMoments
     val criteria = app.filter.effective
-    val list = key(current) { rememberLazyListState() }
+    val view = if (nav.practicing) null else app.book.current
+    val list = key(current) { rememberWorkspaceList({ view?.scroll }) { view?.scroll = it } }
     val paged = app.pagedSession
     // During the transition to a disk-backed list, keep the previous
     // composition until its first page can replace it at the same anchor.
@@ -44,7 +61,11 @@ internal fun RecordList(nav: WorkspaceNavigator) {
         app.recordWindow = window
         onDispose { if (app.recordWindow === window) app.recordWindow = null }
     }
+    // The item count, placeholders and empty state must describe the same
+    // published page, even when the next search batch is already available.
     val page = window?.page
+    val loading = window?.busy == true
+    val issue = window?.issue.orEmpty()
     val matches = page?.rows ?: snapshot
     val total = if (paged) page?.total ?: prior.total ?: maxOf(source.size, app.storedStatus(current)?.count ?: 0)
         else source.size
@@ -74,9 +95,9 @@ internal fun RecordList(nav: WorkspaceNavigator) {
         }
     }
     var seen by remember(current, observing, criteria, app.category) { mutableIntStateOf(-1) }
-    val track = observing && window?.busy != true && following && app.selected.isEmpty()
+    val track = observing && !loading && following && app.selected.isEmpty()
     SideEffect {
-        if (observing && window?.busy != true && (seen < 0 || count < seen || track)) {
+        if (observing && !loading && (seen < 0 || count < seen || track)) {
             if (track && criteria.order == RowOrder.NEWEST && count > seen && !list.isScrollInProgress) list.requestScrollToItem(0)
             seen = count
         }
@@ -200,15 +221,15 @@ internal fun RecordList(nav: WorkspaceNavigator) {
             }
         }
         if (app.filter.filtersActive) FilterSummary(nav, count)
-        else if (query.isNotBlank() && window?.busy != true && !searching && !tagging && count > 0)
+        else if (query.isNotBlank() && !loading && !searching && !tagging && count > 0)
             Label("已匹配 $count 条", Modifier.gutter().padding(vertical = 5.dp), 12, Muted)
         if (tagging) TagLoading(app, source) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        if (window?.busy == true) {
+        if (loading) {
             if (page != null) Label("正在检索 ${page.scanned} / ${page.total} 条 · 已匹配 $count 条", Modifier.gutter(), 12, Muted)
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        if (window != null && window.issue.isNotEmpty()) HLine(Modifier.gutter()) {
-            Label(window.issue, Modifier.weight(1f), 13, Danger)
+        if (window != null && issue.isNotEmpty()) HLine(Modifier.gutter()) {
+            Label(issue, Modifier.weight(1f), 13, Danger)
             Link("重试", Active) { window.issue = ""; window.retry++ }
         }
         val multi = (!history && app.currentSetup.target.isEmpty()) || remember(rows) {
@@ -220,7 +241,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
             // Measuring a header-only list would clamp a restored scroll
             // position to zero before the first disk page can be read.
             if (window != null && page == null && snapshot.isEmpty()) {
-                if (window.busy) Column { repeat(6) { LoadingRow(app.compactRows) } }
+                if (loading) Column { repeat(6) { LoadingRow(app.compactRows) } }
             } else LazyColumn(Modifier.fillMaxSize(), state = list) {
                 item(key = "notices") {
                     // Keep the leading key measurable even when no banner is shown.
@@ -237,7 +258,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                         else Note("$errors 条记录的插件标签读取失败，结果可能不完整。", true)
                     }
                 }
-                if (count == 0 && !tagging && (window == null || !window.busy && window.issue.isEmpty())) item {
+                if (count == 0 && !tagging && !loading && issue.isEmpty()) item {
                     if (searching) LinearProgressIndicator(Modifier.fillMaxWidth()) else NoRecords(nav)
                 }
                 items(count, key = { matches.getOrNull(it - start)?.str("ID") ?: "loading-$it" },
@@ -257,7 +278,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                     MomentLine(m) { nav.push(WorkspacePage.MARKS) }
                 } }
             }
-            val added = if (seen < 0 || window?.busy == true) 0 else count - seen
+            val added = if (seen < 0 || loading) 0 else count - seen
             if (added > 0 && observing && count > 0) {
                 val direction by remember(list, newest) {
                     derivedStateOf { if (newest + 1 > list.firstVisibleItemIndex) Glyph.ArrowDown else Glyph.ArrowUp }

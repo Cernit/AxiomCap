@@ -40,7 +40,6 @@ internal fun AnalysisChoice(text: String, checked: Boolean, icon: Glyph? = null,
 internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: AnalysisView, operations: () -> Unit) {
     var filters by rememberSaveable { mutableStateOf(false) }
     var adding by remember { mutableStateOf<SiteScope?>(null) }
-    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     val term = view.search.trim()
     val protocol = view.protocol
     val compact = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() / fontScale < 350.dp }
@@ -48,11 +47,11 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
         index.routes.values.filter { (protocol.isEmpty() || it.route.protocol == protocol) && it.matches(term) }
             .groupBy { it.route.origin }.entries.sortedByDescending { site -> site.value.sumOf { it.records.size } }
     }
-    val open = expanded ?: sites.firstOrNull()?.key
-    val list = rememberLazyListState()
+    val open = view.expandedOrigin ?: sites.firstOrNull()?.key
+    val list = view.listState("sites")
     fun reset() {
         view.collapsed = emptySet()
-        expanded = null
+        view.expandedOrigin = null
         list.requestScrollToItem(0)
     }
     HLine(Modifier.fillMaxWidth().gutter().padding(top = 13.dp), 6) {
@@ -72,12 +71,23 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
                 }
                 if (!view.merge) Pill("原始路径", Glyph.X, Active) { view.merge = true; reset() }
             }
+            val records = sites.sumOf { site -> site.value.sumOf { it.records.size } }
             HLine(Modifier.fillMaxWidth().gutter(), 4) {
                 val count = sites.sumOf { it.value.size }
-                val records = sites.sumOf { site -> site.value.sumOf { it.records.size } }
                 val summary = "${sites.size} 个站点 · $count 个接口"
                 Label(if (compact) summary else "$summary · $records 条记录", Modifier.weight(1f), 13, Muted)
                 Link("按操作查看", Body, Glyph.Flag, operations)
+            }
+            val rows = nav.app.viewedRows
+            val replays = remember(rows, sites) {
+                val ids = rows.asSequence().filter { it.isReplay() }.map { it.str("ID") }.toHashSet()
+                if (ids.isEmpty()) 0 else sites.sumOf { site ->
+                    site.value.sumOf { route -> route.records.count { it.id in ids } }
+                }
+            }
+            if (replays > 0) HLine(Modifier.fillMaxWidth().gutter()) {
+                Label("原始 ${records - replays} 条 · 重发 $replays 条", Modifier.weight(1f), 13, Body)
+                if (!nav.practicing) Link("发送历史", Active, Glyph.History) { nav.push(WorkspacePage.REPLAY_HISTORY) }
             }
         }
         if (sites.isEmpty()) item {
@@ -94,7 +104,7 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
             item(key = origin) {
                 HLine(Modifier.fillMaxWidth().gutter().clip(Soft).background(Base).combinedClickable(
                     onClick = {
-                        if (term.isEmpty()) expanded = if (selected) "" else origin
+                        if (term.isEmpty()) view.expandedOrigin = if (selected) "" else origin
                         else view.collapsed = if (selected) view.collapsed + origin else view.collapsed - origin
                     },
                     onLongClickLabel = "加入目标范围",
@@ -125,7 +135,7 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
                 val line = Line
                 val allowScope = !mqtt && group.records.all { it.path == key.path }
                 HLine(Modifier.fillMaxWidth().combinedClickable(
-                    onClick = { view.route = key }, onLongClickLabel = "加入目标范围",
+                    onClick = { view.openProfile(key) }, onLongClickLabel = "加入目标范围",
                     onLongClick = if (!allowScope) null else ({ adding = SiteScope(origin, key.method, key.path) }),
                 ).gutter().drawBehind {
                     val x = if (compact) 11.dp.toPx() else 21.dp.toPx()

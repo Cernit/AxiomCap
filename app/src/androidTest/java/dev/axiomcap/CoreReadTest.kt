@@ -363,10 +363,10 @@ class CoreReadTest {
         val rows = refresh(live)
         assertEquals(size, rows.size)
         val before = Bridge.invoke("snapshot")
-        val previous = app.filterSession to app.selected
+        val previous = app.personalSession to app.selected
         try {
             instrumentation.runOnMainSync {
-                app.filterSession = live
+                app.book.select(live)
                 app.selected = rows.first().getString("ID")
             }
             val page = runBlocking { app.recordings.read("recordPage", history) }
@@ -399,7 +399,7 @@ class CoreReadTest {
             assertEquals(rows.first().getString("ID"), app.selected)
         } finally {
             instrumentation.runOnMainSync {
-                app.filterSession = previous.first
+                app.book.select(previous.first)
                 app.selected = previous.second
             }
         }

@@ -186,7 +186,7 @@ private fun RecordingSettings(app: CapApp, close: () -> Unit) {
             app.setRecordingLimits(RecordingOptions(budget, body), revision, close)
         }
     }) {
-        Note("抓包时自动保存到应用私有目录。停止后可在「历史」查看或删除。")
+        Note("抓包时自动保存到应用私有目录。停止后可在「会话管理」查看或删除。")
         Section("单次抓包上限") {
             Link("恢复默认", Active) {
                 val defaults = RecordingOptions()

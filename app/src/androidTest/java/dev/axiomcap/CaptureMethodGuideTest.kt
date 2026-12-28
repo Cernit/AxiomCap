@@ -176,8 +176,8 @@ class CaptureMethodGuideTest {
                 ui.onNodeWithText("重新检测").assertIsEnabled()
             }
             ui.onNodeWithContentDescription("关闭").performClick()
-            ui.onNodeWithText("历史").performClick()
-            ui.onNodeWithText("抓包").performClick()
+            ui.onNodeWithContentDescription("切换会话").performClick()
+            ui.onNodeWithContentDescription("返回").performClick()
             ui.activityRule.scenario.recreate()
             ui.onNodeWithText(result.summary).assertExists()
             ui.onNodeWithText("开始抓包").assertIsEnabled()

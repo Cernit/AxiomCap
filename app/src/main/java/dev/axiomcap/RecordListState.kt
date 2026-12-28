@@ -2,15 +2,23 @@ package dev.axiomcap
 
 import androidx.compose.runtime.*
 
-// Capture and History can display independent views of the same session.
-// Store each filter with its category so resetting a view clears both.
+// One list belongs to one recording, regardless of which screen opened it.
 internal class RecordListState(private val app: CapApp) {
-    private data class Key(val session: String, val history: Boolean)
     private data class View(val filter: RecordFilter = RecordFilter(), val category: Int = 0)
 
-    private val views = mutableStateMapOf<Key, View>()
+    private val views = mutableStateMapOf<String, View>()
     private val default = View()
-    private val current get() = Key(app.viewedSession, app.filterSession.isNotEmpty())
+    private val current get() = app.viewedSession
+
+    fun snapshot(id: String) = (views[id] ?: default).let { it.filter.snapshot(it.category) }
+
+    fun restore(id: String, data: Json) {
+        val preset = FilterPreset.from(data)
+        views[id] = View(preset.criteria.copy(
+            since = data.optLong("since"), until = data.optLong("until"), paused = data.optBoolean("paused"),
+            text = preset.search?.let { TextResults(it, emptyMap(), 0, 0, stale = true) },
+        ), preset.category)
+    }
 
     var filter: RecordFilter
         get() = (views[current] ?: default).filter
@@ -41,14 +49,13 @@ internal class RecordListState(private val app: CapApp) {
         if (inlineSearch?.first == id) inlineSearch = null
     }
 
-    fun reset(id: String, historyOnly: Boolean = false) {
-        views.remove(Key(id, history = true))
-        if (!historyOnly) views.remove(Key(id, history = false))
+    fun reset(id: String) {
+        views.remove(id)
         clearInlineSearch(id)
     }
 
     fun clearCapture(id: String) {
-        val key = Key(id, history = false)
+        val key = id
         val view = views[key] ?: default
         views[key] = view.copy(filter = view.filter.copy(since = System.currentTimeMillis(), until = 0, paused = false))
     }
@@ -56,7 +63,7 @@ internal class RecordListState(private val app: CapApp) {
     private inline fun updateSearches(change: (String, TextResults) -> TextResults?) {
         for ((key, view) in views.toMap()) {
             val old = view.filter.text ?: continue
-            val next = change(key.session, old)
+            val next = change(key, old)
             if (old !== next) views[key] = view.copy(filter = view.filter.copy(text = next))
         }
     }

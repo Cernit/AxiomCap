@@ -47,7 +47,10 @@ internal fun SessionComparison(nav: WorkspaceNavigator, view: AnalysisView, curr
     LaunchedEffect(a.id, b.id) { view.sessions = a.id to b.id }
     var slot by rememberSaveable { mutableStateOf("") }
     var attempt by remember { mutableIntStateOf(0) }
-    fun Session.description() = displayTitle(app::label) to "${stamp(at, "MM-dd HH:mm")} · $count 条"
+    fun Session.description(): Pair<String, String> {
+        val round = if (nav.practicing) "" else "第 ${app.book.round(id)} 轮 · "
+        return displayTitle(app::label) to "$round${stamp(at, "MM-dd HH:mm")} · $count 条"
+    }
     Column(Modifier.fillMaxSize()) {
         ComparisonChoices("会话", a.description(), b.description(), { slot = it }) {
             view.sessions = b.id to a.id

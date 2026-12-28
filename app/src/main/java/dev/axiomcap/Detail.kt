@@ -126,7 +126,7 @@ internal fun PreviewPage(
 ) {
     BackHandler(enabled = backEnabled, onBack = back)
     val explicit = app.previewOrder
-    val rules = app.filterSession.isEmpty() && app.tab == WorkspaceTab.RULES
+    val rules = app.tab == WorkspaceTab.RULES
     val window = app.currentWindow?.takeIf { !rules && explicit.isEmpty() }
     val page = window?.pageFor(app.selected)
     val rows = if (rules) app.breakpointHistory else if (page != null) emptyList() else app.filteredRows
@@ -297,7 +297,7 @@ private fun RecordDetail(
     var savedBody by remember { mutableStateOf<SavedBody?>(null) }
     var packetTerm by rememberSaveable { mutableStateOf("") }
     var connection by remember { mutableStateOf(false) }
-    val search = if (app.filterSession.isEmpty() && app.tab == WorkspaceTab.RULES) null
+    val search = if (app.tab == WorkspaceTab.RULES) null
         else app.inlineResults?.takeIf { id in it.ids } ?: app.filter.effective.text
     val messageIndex = app.preview.messageIndex
     // An explicit evidence or diagnosis link always targets the original

@@ -17,15 +17,32 @@ internal fun InterfaceProfile(
     if (group == null) return Page("接口画像", close) { Note("这些记录已移出当前会话。") }
     val app = nav.app
     val route = group.route
+    val entries by remember(app, group) {
+        val ids = group.records.mapTo(hashSetOf()) { it.id }
+        derivedStateOf {
+            if (app.practice != null) emptyList() else app.repeater.entries().filter { entry ->
+                entry.tab?.source?.id in ids || entry.timeline?.source in ids ||
+                    entry.row?.str("ID") in ids || entry.timeline?.rows?.any { it.str("ID") in ids } == true
+            }
+        }
+    }
+    var relatedOpen by rememberSaveable { mutableStateOf(false) }
+    if (relatedOpen) Sheet("关联重发", { relatedOpen = false }, scrollable = false) {
+        val open = requestOpener(app) {
+            relatedOpen = false
+            nav.navigate(WorkspaceTab.REPEATER)
+        }
+        LazyColumn(Modifier.weight(1f, fill = false)) {
+            items(entries, key = { it.key }) { entry -> RepeaterEntryRow(entry) { open(entry) } }
+        }
+    }
     val messages = remember(group) { group.events.filter { it.message } }
     val stream = messages.isNotEmpty()
     val source = if (stream) messages else group.records
     val unit = if (stream) "条消息" else "条记录"
     val states = remember(source) { source.groupingBy { it.status }.eachCount() }
-    var selection by rememberSaveable { mutableStateOf("") }
-    val status = selection.takeIf { it in states }.orEmpty()
+    val status = view.profileStatus.takeIf { it in states }.orEmpty()
     val rows = remember(source, status) { if (status.isEmpty()) source else source.filter { it.status == status } }
-    var list by rememberSaveable { mutableStateOf(false) }
     val related = remember(actions, rows) {
         val keys = rows.mapTo(mutableSetOf()) { it.key }
         actions.filter { action -> action.events.any { it.key in keys } }
@@ -47,7 +64,7 @@ internal fun InterfaceProfile(
                 Link(if (stream) "对比握手" else "对比", Active, Glyph.Columns2) { compare(pair.first, pair.second) }
         }
         DividerLine(false)
-        val state = rememberLazyListState()
+        val state = view.listState("profile")
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 18.dp)) {
             item {
                 HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 13.dp), 7) {
@@ -56,22 +73,29 @@ internal fun InterfaceProfile(
                     Label("${route.type} · ${source.size} $unit", size = 13, color = Muted)
                 }
                 Box(Modifier.gutter()) {
-                    Segments(listOf("接口画像", (if (stream) "消息 " else "记录 ") + source.size), if (list) 1 else 0) {
-                        list = it == 1
+                    Segments(listOf("接口画像", (if (stream) "消息 " else "记录 ") + source.size), if (view.profileList) 1 else 0) {
+                        view.profileList = it == 1
                     }
+                }
+                if (entries.isNotEmpty()) {
+                    val drafts = entries.count { it.tab?.hasUnsentEdits == true || it.timeline == null && it.tab != null }
+                    val sent = entries.sumOf { it.timeline?.rows?.size ?: 0 }
+                    val detail = listOfNotNull(if (drafts > 0) "$drafts 份草稿" else null,
+                        if (sent > 0) "$sent 次发送" else null).joinToString(" · ")
+                    InfoRow("关联重发", detail.ifEmpty { "查看请求" }, icon = Glyph.Repeat2) { relatedOpen = true }
                 }
                 Section(if (stream) "消息方向" else "响应状态", "共 ${rows.size} $unit")
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    if (states.size > 1) item { AnalysisChoice("全部", status.isEmpty()) { selection = "" } }
+                    if (states.size > 1) item { AnalysisChoice("全部", status.isEmpty()) { view.profileStatus = "" } }
                     items(states.keys.toList()) { label ->
                         AnalysisChoice("$label × ${states.getValue(label)}", status == label) {
-                            selection = if (status == label) "" else label
+                            view.profileStatus = if (status == label) "" else label
                         }
                     }
                 }
                 Gap(8)
             }
-            if (list) {
+            if (view.profileList) {
                 items(rows, key = { it.key }) { event ->
                     EvidenceRow(event) { app.openAnalysisEvent(event, rows) }
                 }
@@ -119,7 +143,7 @@ internal fun InterfaceProfile(
                         Link(if (only == null) "查看 ${rows.size} $unit" else "查看 ${only.number} 原文", Active, Glyph.ChevronRight) {
                             if (only != null) app.openAnalysisEvent(only, rows)
                             else {
-                                list = true
+                                view.profileList = true
                                 state.requestScrollToItem(0)
                             }
                         }

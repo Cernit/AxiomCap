@@ -60,9 +60,7 @@ class SessionRowsTest {
             sync { app.refresh(); app.reloadFiles() }
             val start = SystemClock.elapsedRealtime()
             sync {
-                app.loadSession(id)
-                app.tab = WorkspaceTab.HISTORY
-                app.filterSession = id
+                app.book.open(id, WorkspaceTab.CAPTURE)
                 app.filter = RecordFilter()
                 app.category = 0
             }
@@ -96,7 +94,7 @@ class SessionRowsTest {
             assertEquals(500, app.viewedRows.size)
         } finally {
             file.delete()
-            ui.runOnIdle { app.selected = ""; app.filterSession = ""; app.tab = WorkspaceTab.CAPTURE }
+            ui.runOnIdle { app.selected = ""; app.book.followCapture(); app.tab = WorkspaceTab.CAPTURE }
             if (app.saved.any { it.session == id }) deleteFixture(app.recordings.root, id)
             sync { app.forgetSession(id) }
         }
@@ -119,7 +117,7 @@ class SessionRowsTest {
                     app.session = ""
                     app.tab = WorkspaceTab.CAPTURE
                     app.selected = ""
-                    app.filterSession = ""
+                    app.book.followCapture()
                     app.configure(Setup(backend = "ecapture", observerPort = server.localPort, autoObserver = false))
                     app.capture.start("debug")
                 }
@@ -236,7 +234,10 @@ class SessionRowsTest {
         ui.waitUntil(12000) { app.currentWindow?.page?.let { !it.more && it.count == 499 } == true }
     }
 
-    private fun withSession(test: (String) -> Unit) {
+    private fun withSession(
+        beforeOpen: suspend (String, Json) -> Unit = { _, _ -> },
+        test: (String) -> Unit,
+    ) {
         val id = fixtureId()
         val now = System.currentTimeMillis()
         val rows = JSONArray()
@@ -256,8 +257,8 @@ class SessionRowsTest {
             sync {
                 app.refresh()
                 app.reloadFiles()
-                app.tab = WorkspaceTab.HISTORY
-                app.filterSession = id
+                beforeOpen(id, rows.getJSONObject(0))
+                app.book.open(id, WorkspaceTab.CAPTURE)
                 app.filter = RecordFilter()
                 app.category = 0
             }
@@ -266,9 +267,32 @@ class SessionRowsTest {
             assertEquals(1240, app.currentWindow?.page?.count)
             test(id)
         } finally {
-            ui.runOnIdle { app.selected = ""; app.filterSession = ""; app.tab = WorkspaceTab.CAPTURE }
+            ui.runOnIdle { app.selected = ""; app.book.followCapture(); app.tab = WorkspaceTab.CAPTURE }
             deleteFixture(app.recordings.root, id)
             sync { app.forgetSession(id) }
+        }
+    }
+
+    @Test fun aDraftCanRestoreItsOriginalOutsideTheWorkingSet() = withSession(beforeOpen = { session, first ->
+        val id = first.str("ID")
+        assertTrue(app.rows.none { it.str("ID") == id })
+        val source = first.getJSONObject("Request").repeaterRequest(archived = true)
+        val draft = RepeaterTab(1, RepeaterSource(session, id), "HTTP/1.1", source, source, archivedSource = true)
+        draft.edit(source.copy(url = "https://sample.invalid/edited"))
+        val data = SessionView().snapshot(app, session).put("focus", draft.group)
+            .put("tabs", JSONArray().put(draft.draft()))
+        SessionJournal(app).write(session, data.toString())
+    }) { session ->
+        tap("重发")
+        ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("https://sample.invalid/edited")
+        ui.runOnIdle {
+            val tab = app.repeater.active!!
+            assertEquals("http://paged.example.test/trace/0", tab.original.url)
+            assertEquals(session, tab.source?.session)
+            assertTrue(tab.hasUnsentEdits)
+            assertTrue(app.book.current.waiting.isEmpty())
+            assertEquals(500, app.viewedRows.size)
+            assertTrue(app.viewedRows.none { it.str("ID") == tab.source!!.id })
         }
     }
 
@@ -277,7 +301,7 @@ class SessionRowsTest {
         tap("最早在前")
         tap("/trace/0")
         tap("发送到重发器")
-        text("重发器")
+        text("请求")
         ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("http://paged.example.test/trace/0")
         ui.runOnIdle {
             val tab = app.repeater.active!!

@@ -21,7 +21,9 @@ enum class WorkspaceTab(val title: String, val icon: Glyph) {
     REPEATER("重发", Glyph.Repeat2),
     RULES("规则", Glyph.SlidersHorizontal),
     TOOLS("工具", Glyph.LayoutGrid),
-    HISTORY("历史", Glyph.History),
+    HISTORY("会话", Glyph.History);
+
+    val inSession get() = this == CAPTURE || this == ANALYSIS || this == REPEATER
 }
 
 internal enum class RuleTab(val title: String) {
@@ -57,7 +59,7 @@ internal enum class Feature(
         "抓包选项 悬浮控制 悬浮窗 磁贴 设置 记录存储 单次上限 大正文 速率图 紧凑列表"),
     TARGET("目标应用", Glyph.Smartphone, WorkspaceTab.CAPTURE, "开始前", "选择应用 包名 切换 目标 全部应用 指定应用 多选 排除应用 常用分组"),
     FILTER("筛选记录", Glyph.ListFilter, WorkspaceTab.CAPTURE, "筛选", "预设 保存预设 标记 备注 筛选 排序 打点"),
-    NEW("新抓包", Glyph.Plus, WorkspaceTab.CAPTURE, "开始前", "开始抓包 停止 选择目标 启动"),
+    NEW("新建会话", Glyph.Plus, WorkspaceTab.CAPTURE, "开始前", "新抓包 开始抓包 停止 选择目标 启动"),
 
     RANK("耗时排行", Glyph.ChartNoAxesGantt, WorkspaceTab.ANALYSIS, "分析工具",
         "慢请求 p50 p95 耗时分析 延迟 接口慢 耗时排名 慢接口 超时 slow manqingqiu", Tone.ORANGE),
@@ -102,7 +104,7 @@ internal enum class Feature(
 
     IMPORT("导入记录", Glyph.FileInput, WorkspaceTab.HISTORY, "导入", "离线 har json axcap http 明文 会话 导入文件 daoru", Tone.GREEN),
     EXPORT("导出记录", Glyph.Share, WorkspaceTab.HISTORY, "会话导出", "分享 保存 导出har 导出json axcap daochu", Tone.GREEN),
-    HISTORY("会话历史", Glyph.History, WorkspaceTab.HISTORY, "", "存档 自动保存 回看 本机 旧记录 历史会话 已导入");
+    HISTORY("会话管理", Glyph.History, WorkspaceTab.HISTORY, "", "存档 自动保存 回看 本机 旧记录 历史会话 已导入");
 
     val location get() = section.title + if (group.isEmpty()) "" else " · $group"
 }

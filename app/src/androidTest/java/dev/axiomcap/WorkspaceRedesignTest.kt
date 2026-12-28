@@ -46,17 +46,15 @@ class WorkspaceRedesignTest {
         ui.runOnIdle {
             val theme = app.appearance
             val tab = app.tab
-            val source = app.analysisSource
             val analysis = app.analysisTab
             val timeline = app.timelineMode
             val tools = app.toolsTab
             val rules = app.ruleTab
             val recent = app.recentFeatures
-            val history = app.filterSession
+            val history = app.personalSession
             restore = {
                 app.selected = ""
-                app.filterSession = history
-                app.analysisSource = source
+                app.book.select(history)
                 app.analysisTab = analysis
                 app.timelineMode = timeline
                 app.toolsTab = tools
@@ -67,10 +65,9 @@ class WorkspaceRedesignTest {
             }
             app.tab = WorkspaceTab.CAPTURE
             app.toolsTab = ToolsTab.BOX
-            app.analysisSource = ""
             app.analysisTab = AnalysisTab.SITES
             app.timelineMode = false
-            app.filterSession = ""
+            app.book.followCapture()
             app.selected = ""
         }
     }
@@ -184,7 +181,7 @@ class WorkspaceRedesignTest {
                 app.dropped = 17
                 app.mode = "debug"
             }
-            tap(targets.summary)
+            ui.onAllNodesWithText(targets.summary).onLast().performClick()
             label("本次抓包")
             listOf("抓包方式", "HTTPS", "抓包时长", "记录总数").forEach { label(it).assertHasNoClickAction() }
             label("17 条").assertIsDisplayed()
@@ -217,7 +214,7 @@ class WorkspaceRedesignTest {
     }
 
     @Test fun everyWorkspaceHasThemeAndKeepsSelectedTabAcrossRecreation() {
-        for (name in listOf("抓包", "分析", "重发", "规则", "历史", "工具")) {
+        for (name in listOf("抓包", "分析", "重发", "规则", "工具")) {
             tab(name).performClick().assertIsSelected()
             icon("更多操作").performClick()
             label("开源许可与致谢").assertHasClickAction()
@@ -258,7 +255,7 @@ class WorkspaceRedesignTest {
     }
 
     @Test fun openSourceSearchAndLicenseSurviveRecreationAndBack() {
-        tab("历史").performClick()
+        icon("切换会话").performClick()
         icon("更多操作").performClick()
         tap("找功能")
         icon("搜索功能").performTextReplacement("开源组件")
@@ -281,7 +278,7 @@ class WorkspaceRedesignTest {
         waitFor(hasText("androidx.compose.ui:ui-android:", substring = true))
         icon("返回").performClick()
         Espresso.pressBack()
-        tab("历史").assertIsSelected()
+        label("会话管理").assertIsDisplayed()
     }
 
     @Test fun openSourceListKeepsItsPlaceWhenReturningFromAProject() {
@@ -345,7 +342,7 @@ class WorkspaceRedesignTest {
         assertEquals(Feature.PRACTICE, findFeatures("商城分析练习").first())
         assertFalse(Feature.IMPORT in findFeatures("示例"))
         assertTrue(findFeatures("no such tool").isEmpty())
-        tab("历史").performClick()
+        icon("切换会话").performClick()
         icon("更多操作").performClick()
         tap("找功能")
         icon("搜索功能").performTextReplacement("gaibao")
@@ -359,7 +356,7 @@ class WorkspaceRedesignTest {
 
     @Test fun importPreviewDoesNotCreateASessionUntilConfirmed() {
         val before = ui.runOnIdle { app.rows.map { it.str("ID") } }
-        tab("历史").performClick()
+        icon("切换会话").performClick()
         tap("导入")
         tab("HAR 1.2").assertIsSelected()
         ui.onNodeWithText("导入预览").assertDoesNotExist()
@@ -376,16 +373,16 @@ class WorkspaceRedesignTest {
         tap("导入")
         pickSample(SessionSample.STOCK)
         tap("导入 6 条记录")
-        ui.waitUntil(5000) { app.filterSession.isNotEmpty() }
-        imported.add(app.filterSession)
+        ui.waitUntil(5000) { app.personalSession.isNotEmpty() }
+        imported.add(app.personalSession)
         label("分析此会话")
         ui.runOnIdle {
             assertEquals(6, app.viewedRows.size)
             assertTrue(app.viewedRows.all { it.str("Source") == HAR_SOURCE })
-            assertEquals(1, app.saved.count { it.session == app.filterSession })
+            assertEquals(1, app.saved.count { it.session == app.personalSession })
             assertNull(app.practice)
         }
-        Espresso.pressBack()
+        icon("切换会话").performClick()
         tab("已导入").performClick().assertIsSelected()
         fun checkImported() {
             waitFor(hasText("HAR 导入", substring = true)).assertIsDisplayed()
@@ -405,7 +402,7 @@ class WorkspaceRedesignTest {
         val record = app.viewedRows.first().str("ID")
         val root = app.recordings.root
         val directory = File(root, session)
-        Espresso.pressBack()
+        icon("切换会话").performClick()
         icon("搜索会话、主机或备注").performTextReplacement(session)
         fun review() {
             icon("会话操作").performClick()
@@ -442,7 +439,7 @@ class WorkspaceRedesignTest {
     }
 
     @Test fun switchingFormatsOrPickingAnInvalidFileClearsThePreview() {
-        tab("历史").performClick()
+        icon("切换会话").performClick()
         tap("导入")
         val file = pickSample(SessionSample.STOCK)
         label("导入 6 条记录")
@@ -464,7 +461,7 @@ class WorkspaceRedesignTest {
     }
 
     @Test fun singleHttpImportIsSeparateFromSessionPreviews() {
-        tab("历史").performClick()
+        icon("切换会话").performClick()
         tap("导入")
         label("选择 HAR 文件")
         label("导入单条 HTTP 报文").performScrollTo().performClick()
@@ -485,7 +482,7 @@ class WorkspaceRedesignTest {
                 byteArrayOf(0, -1))
         try {
             write("first")
-            tab("历史").performClick()
+            icon("切换会话").performClick()
             tap("导入")
             label("选择 HAR 文件")
             label("导入单条 HTTP 报文").performScrollTo().performClick()
@@ -501,8 +498,8 @@ class WorkspaceRedesignTest {
             ui.runOnIdle { assertEquals(before, app.rows.map { it.str("ID") }) }
             label("重新预览").performScrollTo().performClick()
             tap("确认导入这条报文")
-            ui.waitUntil(8000) { app.selected.isNotEmpty() && app.filterSession.isNotEmpty() }
-            val session = app.filterSession
+            ui.waitUntil(8000) { app.selected.isNotEmpty() && app.personalSession.isNotEmpty() }
+            val session = app.personalSession
             imported += session
             val row = localDetail(app.selected)
             assertEquals(session, row.str("Session"))
@@ -517,7 +514,7 @@ class WorkspaceRedesignTest {
 
     @Test fun nativeImportRestoresMessagesMarkersAndVersionsButNeverLiveActions() {
         val before = ui.runOnIdle { app.rows.map { it.str("ID") } }
-        tab("历史").performClick()
+        icon("切换会话").performClick()
         tap("导入")
         label("选择 HAR 文件")
         tab("JSON").performClick()
@@ -530,8 +527,8 @@ class WorkspaceRedesignTest {
         tab("JSON").assertIsSelected()
         ui.runOnIdle { assertEquals(before, app.rows.map { it.str("ID") }) }
         tap("导入 7 条记录")
-        ui.waitUntil(8000) { app.filterSession.isNotEmpty() }
-        imported.add(app.filterSession)
+        ui.waitUntil(8000) { app.personalSession.isNotEmpty() }
+        imported.add(app.personalSession)
         label("分析此会话")
         ui.runOnIdle {
             assertEquals(7, app.viewedRows.size)
@@ -569,14 +566,14 @@ class WorkspaceRedesignTest {
         tab("HAR 1.2").performClick()
         waitFor(hasText("6 条 HTTP 记录 · 跳过 1 条", substring = true))
         tap("取消")
-        Espresso.pressBack()
+        icon("切换会话").performClick()
         tab("已导入").performClick()
         waitFor(hasText("JSON 导入", substring = true))
     }
 
-    @Test fun reopeningHistoryResetsTheListButReturningFromDetailKeepsItsFilters() {
+    @Test fun openingTheSameSessionFromTheManagerPreservesItsListAndFilters() {
         sample()
-        val id = app.filterSession
+        val id = app.personalSession
         tab("异常").performClick()
         icon("搜索当前会话记录").performTextReplacement("try again")
         Espresso.closeSoftKeyboard()
@@ -591,22 +588,23 @@ class WorkspaceRedesignTest {
             assertEquals(RowOrder.DURATION, app.filter.order)
             assertEquals(503, app.filteredRows.single().clientCode())
         }
-        Espresso.pressBack()
+        icon("切换会话").performClick()
         tab("已导入").performClick()
         waitFor(hasText("HAR · 2 个主机") and hasClickAction()).performClick()
         label("分析此会话")
-        tab("全部").assertIsSelected()
+        tab("异常").assertIsSelected()
         ui.runOnIdle {
-            assertEquals(id, app.filterSession)
-            assertEquals(RecordFilter(), app.filter)
-            assertNull(app.inlineResults)
-            assertEquals(6, app.filteredRows.size)
+            assertEquals(id, app.personalSession)
+            assertEquals("try again", app.filter.query)
+            assertEquals(RowOrder.DURATION, app.filter.order)
+            assertEquals(setOf("GET"), app.filter.methods)
+            assertEquals(503, app.filteredRows.single().clientCode())
         }
     }
 
-    @Test fun historyOfTheCurrentCaptureHasItsOwnFilterAndCategory() {
+    @Test fun reselectingTheCurrentCapturePreservesPauseAndFilter() {
         sample()
-        val id = app.filterSession
+        val id = app.personalSession
         val previous = app.session
         val mode = app.mode
         val frozen = app.frozenIds
@@ -615,7 +613,7 @@ class WorkspaceRedesignTest {
         val captureFilter = RecordFilter(query = "items", status = 5)
         try {
             ui.runOnIdle {
-                app.filterSession = ""
+                app.book.followCapture()
                 app.session = id
                 app.mode = "debug"
                 app.frozenIds = pausedRows
@@ -624,26 +622,15 @@ class WorkspaceRedesignTest {
                 app.filter = captureFilter
                 app.category = 3
             }
-            tab("历史").performClick()
+            icon("切换会话").performClick()
             waitFor(hasText("HAR · 2 个主机") and hasClickAction()).performClick()
-            label("分析此会话")
-            ui.runOnIdle { assertEquals(6, app.filteredRows.size) }
-            tap("按标记筛选")
-            tap("从此处开始")
+            ui.waitUntil(5000) { app.tab == WorkspaceTab.CAPTURE }
+            tab("分析").performClick()
             ui.runOnIdle {
-                assertEquals(start, app.filter.since)
+                assertEquals(id, app.personalSession)
                 assertEquals(pausedRows, app.frozenIds)
+                assertEquals(6, app.viewedRows.size)
             }
-            tab("HTTP").performClick()
-            tap("503")
-            icon("更多操作").performClick()
-            label("筛选同域名记录").performScrollTo().performClick()
-            label("分析此会话")
-            ui.runOnIdle {
-                assertEquals(id, app.filterSession)
-                assertEquals("shop.example.test", app.filter.host)
-            }
-            Espresso.pressBack()
             tab("抓包").performClick()
             tab("异常").assertIsSelected()
             ui.runOnIdle {
@@ -813,26 +800,25 @@ class WorkspaceRedesignTest {
         }
     }
 
-    @Test fun analysisSourcePickerDoesNotReplaceTheCurrentCapture() {
+    @Test fun switchingFromAnalysisBindsAllThreeTabsWithoutReplacingTheCollector() {
         sample()
-        val source = app.filterSession
+        val source = app.personalSession
         val previous = app.session
-        Espresso.pressBack()
-        ui.runOnIdle { app.analysisSource = "" }
+        ui.runOnIdle { app.book.followCapture() }
         tab("分析").performClick()
-        if (previous.isEmpty()) tap("选择历史会话") else icon("切换分析会话").performClick()
-        label("选择分析会话")
+        icon("切换会话").performClick()
+        label("会话管理")
         waitFor(hasText("HAR · 2 个主机") and hasClickAction()).performClick()
-        label("2 个站点 · 3 个接口 · 6 条记录")
-        ui.runOnIdle {
-            assertEquals(source, app.viewedSession)
-            assertEquals(previous, app.session)
-            assertTrue(app.filterSession.isEmpty())
-        }
-        tab("抓包").performClick()
-        ui.runOnIdle { assertEquals(previous, app.viewedSession) }
         tab("分析").performClick()
-        ui.runOnIdle { assertEquals(source, app.viewedSession) }
+        label("2 个站点 · 3 个接口 · 6 条记录")
+        for (title in listOf("重发", "抓包", "规则", "工具", "分析")) {
+            tab(title).performClick()
+            ui.runOnIdle {
+                assertEquals(source, app.viewedSession)
+                assertEquals(source, app.repeater.workspace)
+                assertEquals(previous, app.session)
+            }
+        }
     }
 
     @Test fun quickRewriteUsesTheChosenCopyAndNeverEditsTheSource() {
@@ -841,7 +827,6 @@ class WorkspaceRedesignTest {
         val id = preview.str("ID")
         fun original() = Bridge.invoke("detail", "ID" to id).getJSONObject("Response").str("Body")
         val initial = original()
-        Espresso.pressBack()
         tab("工具").performClick()
         tap("快速改包")
         tap("从请求记录填入")

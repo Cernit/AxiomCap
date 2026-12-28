@@ -3,7 +3,10 @@
 // This view has no mutation path. Tabs retain record references and UI choices
 // only. Read the selected message again on activation, under one phone version.
 const repeater = (() => {
-  const tabs = [], limit = 12;
+  const tabs = [], focused = new Map(), limit = 12;
+  const session = () => $("session").value || page?.sessionId || "";
+  const inSession = tab => tab.base.sessionId === session();
+  let showing = "";
   const parts = [
     ["query", "参数", "url"], ["headers", "头部", "headers"], ["body", "正文", "bodies"],
     ["form", "表单", "bodies"], ["bytes", "字节", "bodies"]
@@ -54,6 +57,8 @@ const repeater = (() => {
   function reset() {
     hide();
     selected = null;
+    showing = "";
+    focused.clear();
     grant = null;
     enabled = false;
     fields = [];
@@ -63,11 +68,26 @@ const repeater = (() => {
     $("repeaterNav").hidden = true;
   }
 
+  function retain(ids) {
+    for (let i = tabs.length - 1; i >= 0; --i) {
+      if (!ids.has(tabs[i].base.sessionId)) tabs.splice(i, 1);
+    }
+    for (const id of focused.keys()) if (!ids.has(id)) focused.delete(id);
+    if (selected && !tabs.includes(selected)) {
+      selected = null;
+      clearRead();
+      $("rpRun").replaceChildren();
+      strip();
+    }
+  }
+
   function pageChanged() {
     if (!visible) return;
+    if (showing !== session()) return show();
     const list = $("rpPick");
     list.replaceChildren();
     for (const row of page?.items ?? []) {
+      if (row.ref.sessionId !== session()) continue;
       list.add(new Option([row.method, row.clientCode || row.upstreamCode, clock(row.atMs),
         row.ref.recordId.slice(0, 8)].filter(Boolean).join(" · "), row.ref.recordId));
     }
@@ -85,7 +105,7 @@ const repeater = (() => {
     $("rpEmpty").hidden = !!selected;
     $("rpActive").hidden = !selected;
     if (!selected) return;
-    for (const tab of tabs) {
+    for (const tab of tabs.filter(inSession)) {
       const item = element("div"), title = tab.base.recordId.slice(0, 10);
       const button = element("button", [tab.method, title].filter(Boolean).join("  "));
       button.title = tab.base.sessionId + " / " + tab.base.recordId;
@@ -96,11 +116,11 @@ const repeater = (() => {
       close.onclick = () => {
         const i = tabs.indexOf(tab);
         if (i < 0) return;
+        const siblings = tabs.filter(inSession);
+        const position = siblings.indexOf(tab);
+        if (position < 0) return;
         tabs.splice(i, 1);
-        if (selected === tab) {
-          selected = tabs[i] ?? tabs[i - 1];
-          return show();
-        }
+        if (selected === tab) return show(siblings[position + 1] ?? siblings[position - 1] ?? null);
         strip();
       };
       item.append(button, close);
@@ -110,7 +130,7 @@ const repeater = (() => {
   }
 
   function open(ref, source, method) {
-    if (!enabled || !ref || !source) return;
+    if (!enabled || !ref || !source || ref.sessionId !== session()) return;
     let tab = tabs.find(t => t.source === source && same(t.base, ref));
     if (!tab) {
       if (tabs.length >= limit) return error("最多打开 12 个重发标签，请先关闭一个。");
@@ -210,10 +230,13 @@ const repeater = (() => {
     select.disabled = tab.ids.length < 2;
   }
 
-  async function show(tab = selected) {
-    if (!enabled) return;
+  async function show(tab = focused.get(session())) {
+    if (!enabled || tab && (!inSession(tab) || !tabs.includes(tab))) return;
     desk.dock("repeater");
     visible = true;
+    showing = session();
+    if (tab) focused.set(showing, tab);
+    else focused.delete(showing);
     selected = tab;
     clearRead();
     pageChanged();
@@ -284,5 +307,5 @@ const repeater = (() => {
   };
   $("openRepeater").onclick = () => open(reference, page?.source,
     page?.items?.find(item => same(item.ref, reference))?.method);
-  return {configure, show, hide, reset, pageChanged};
+  return {configure, show, hide, reset, pageChanged, retain};
 })();

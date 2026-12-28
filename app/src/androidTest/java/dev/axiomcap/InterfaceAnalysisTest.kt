@@ -23,8 +23,7 @@ class InterfaceAnalysisTest {
         ui.runOnIdle {
             app.leavePractice()
             app.selected = ""
-            app.filterSession = ""
-            app.analysisSource = ""
+            app.book.followCapture()
             app.analysisTab = AnalysisTab.SITES
             app.tab = WorkspaceTab.CAPTURE
         }
@@ -51,7 +50,7 @@ class InterfaceAnalysisTest {
 
     private fun shop() {
         ui.runOnIdle {
-            app.filterSession = ""
+            app.book.followCapture()
             app.tab = WorkspaceTab.ANALYSIS
         }
         tap("练习")
@@ -84,7 +83,7 @@ class InterfaceAnalysisTest {
         val original = app.viewedSession
         ui.runOnIdle {
             assertEquals(12, app.viewedMoments.size)
-            assertEquals("", app.filterSession)
+            assertEquals("", app.personalSession)
             assertFalse(app.saved.any { it.session == original })
             assertTrue(app.rows.none { it.str("Session") == original })
             assertEquals(listOf(32, 6, 7), app.practice!!.sessions.map { it.count })
@@ -111,7 +110,8 @@ class InterfaceAnalysisTest {
         }
         shop()
         ui.runOnIdle { assertNotEquals(original, app.viewedSession) }
-        waitFor(hasText("历史") and isSelectable()).performClick()
+        icon("退出练习").performClick()
+        icon("切换会话").performClick()
         tap("已导入")
         ui.onNodeWithText("内置示例").assertDoesNotExist()
         ui.onNodeWithText("商城练习").assertDoesNotExist()
@@ -123,7 +123,7 @@ class InterfaceAnalysisTest {
         runBlocking(Dispatchers.Main) {
             app.refresh()
             app.tab = WorkspaceTab.ANALYSIS
-            app.analysisSource = id
+            app.book.select(id)
             app.analysisTab = AnalysisTab.SITES
         }
         text("/v2/orders/{id}")
@@ -145,7 +145,7 @@ class InterfaceAnalysisTest {
         text("/v2/orders/{id}")
         val practice = app.viewedSession
         assertNotEquals(id, practice)
-        assertEquals(id, app.analysisSource)
+        assertEquals(id, app.personalSession)
         assertEquals(AnalysisTab.DATA, app.analysisTab)
         tap("操作")
         text("打开商城")
@@ -174,7 +174,7 @@ class InterfaceAnalysisTest {
             app.imported(id)
             app.filter = filter
         }
-        tap("分析此会话")
+        tap("分析")
         text("2 个站点 · 3 个接口 · 6 条记录")
         tap("数据")
         text("字段索引")
@@ -189,7 +189,7 @@ class InterfaceAnalysisTest {
         ui.runOnIdle {
             assertEquals(2, app.filteredRows.size)
             assertTrue(app.filteredRows.all { it.str("Session") == app.viewedSession })
-            assertEquals(id, app.filterSession)
+            assertEquals(id, app.personalSession)
         }
         back()
         text("记录 2").assertIsSelected()
@@ -531,7 +531,7 @@ class InterfaceAnalysisTest {
             app.refresh()
             app.imported(id)
         }
-        tap("分析此会话")
+        tap("分析")
         text("/v2/orders/{id}")
         val original = app.viewedRows
         tap("对比")
@@ -575,7 +575,7 @@ class InterfaceAnalysisTest {
             app.refresh()
             app.imported(id)
         }
-        tap("分析此会话")
+        tap("分析")
         text("1 个站点 · 1 个接口 · 500 条记录")
         text("/catalog/{id}").assertIsDisplayed()
         waitFor(hasText("仅索引部分预览", substring = true))

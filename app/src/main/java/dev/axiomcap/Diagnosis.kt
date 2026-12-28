@@ -133,7 +133,7 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
     val groups = remember(loaded) { app.analysis(loaded).diagnosis() }
         ?: return Page("抓包诊断", nav::back) { Note(ANALYSIS_EXPIRED, true) }
     val rows = groups["captured"].orEmpty()
-    val current = session.isNotEmpty() && app.session == session && app.filterSession.isEmpty()
+    val current = session.isNotEmpty() && app.session == session
     val live = current && app.debug
     val setup = if (current) app.captureSetup else app.setup
     val parsed = groups["parsed"].orEmpty()

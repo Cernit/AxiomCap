@@ -32,23 +32,16 @@ internal fun replayFamily(rows: List<Json>, source: Json, includeOriginal: Boole
 @Composable
 internal fun ReplayHistoryPage(nav: WorkspaceNavigator) {
     val app = nav.app
-    val workspace = app.repeater.workspace.takeIf { app.tab == WorkspaceTab.REPEATER }
-    var all by remember(workspace) { mutableStateOf(workspace == null) }
+    val workspace = app.repeater.workspace
+    var all by remember(workspace) { mutableStateOf(false) }
     var archivedDetail by remember(workspace) { mutableStateOf<Json?>(null) }
     archivedDetail?.let { row ->
         RecordingDetail(app, row.str("Session"), row) { archivedDetail = null }
         return
     }
-    val includeArchive = !all && (workspace ?: app.viewedSession) == app.repeater.workspace
-    val records = if (includeArchive) app.repeater.records else app.rows
-    val history = remember(records, app.viewedSession, workspace, all) {
-        records.filter { row ->
-            row.isReplay() && when {
-                all -> true
-                workspace != null -> row.repeaterWorkspace() == workspace
-                else -> row.str("Session") == app.viewedSession
-            }
-        }
+    val records = if (all) app.rows else app.repeater.records
+    val history = remember(records, workspace, all) {
+        records.filter { row -> row.isReplay() && (all || row.repeaterWorkspace() == workspace) }
     }
     WithRecordComparison(app) { compare ->
         Page("发送历史", nav::back) {
@@ -81,7 +74,7 @@ internal fun ReplaySummary(app: CapApp, x: Json, onClick: () -> Unit, action: @C
 
 @Composable
 private fun ReplayHistory(
-    app: CapApp, history: List<Json>, compare: (String, String) -> Unit, workspace: String?,
+    app: CapApp, history: List<Json>, compare: (String, String) -> Unit, workspace: String,
     all: Boolean, showArchive: (Json) -> Unit, showAll: (Boolean) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -103,12 +96,10 @@ private fun ReplayHistory(
     val refs = remember(rows) { rows.filterNot { it.archiveOnly }.map { PreviewRef(it.str("ID")) } }
     Gap(10)
     Search(query, "搜索重放路径、主机或状态码", Modifier.fillMaxWidth().gutter()) { query = it }
-    if (app.viewedSession.isNotEmpty() || workspace != null) {
-        Gap(10)
-        Box(Modifier.gutter()) {
-            Segments(listOf(if (workspace == "") "临时工作区" else "当前会话", "所有内存记录"),
-                if (all) 1 else 0, 40) { showAll(it == 1); first = "" }
-        }
+    Gap(10)
+    Box(Modifier.gutter()) {
+        Segments(listOf(if (workspace.isEmpty()) "临时工作区" else "当前会话", "所有内存记录"),
+            if (all) 1 else 0, 40) { showAll(it == 1); first = "" }
     }
     if (a != null) HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
         Label("A  " + a.str("Path"), Modifier.weight(1f), mono = true, lines = 2)

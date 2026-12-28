@@ -111,7 +111,7 @@ class WorkspaceTest {
                 seedFile = seedSession(sessionId, listOf(row))
                 sync {
                     app.refresh()
-                    app.filterSession = sessionId
+                    app.book.select(sessionId, WorkspaceTab.CAPTURE)
                     app.category = 0
                     app.filter = RecordFilter()
                     app.selected = ""
@@ -148,7 +148,7 @@ class WorkspaceTest {
             } finally {
                 ui.runOnIdle {
                     app.selected = ""
-                    app.filterSession = ""
+                    app.book.followCapture()
                     app.tab = WorkspaceTab.CAPTURE
                 }
                 runCatching { Bridge.invoke("delete", "Session" to sessionId) }
@@ -208,7 +208,7 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.tab = WorkspaceTab.CAPTURE
                 app.ruleTab = RuleTab.BREAKPOINTS
-                app.filterSession = ""
+                app.book.followCapture()
             }
         }
     }
@@ -334,7 +334,7 @@ class WorkspaceTest {
         try {
             sync {
                 app.refresh()
-                app.filterSession = session
+                app.book.select(session, WorkspaceTab.CAPTURE)
                 app.category = 0
                 app.filter = RecordFilter()
                 app.selected = ""
@@ -354,7 +354,7 @@ class WorkspaceTest {
             ui.onNodeWithText("1 · 消息").performScrollTo().assertIsDisplayed().performClick()
             waitText("pong")
         } finally {
-            ui.runOnIdle { app.selected = ""; app.filterSession = "" }
+            ui.runOnIdle { app.selected = ""; app.book.followCapture() }
             Bridge.invoke("delete", "Session" to session)
             sync { app.refresh() }
             seed.delete()
@@ -493,7 +493,7 @@ class WorkspaceTest {
                 app.stop()
                 app.session = ""
                 app.selected = ""
-                app.filterSession = ""
+                app.book.followCapture()
                 app.tab = WorkspaceTab.CAPTURE
                 app.configure(Setup("vpn"))
                 app.updateHttpsPolicy(HttpsPolicy())
@@ -581,7 +581,7 @@ class WorkspaceTest {
             ui.onNodeWithContentDescription("关闭").performClick()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
-            ui.onNodeWithText("历史").performClick()
+            ui.onNodeWithContentDescription("切换会话").performClick()
             ui.onNodeWithText("导入").performClick()
             waitText("选择 HAR 文件")
             ui.onNodeWithText("导入预览").assertDoesNotExist()
@@ -589,7 +589,7 @@ class WorkspaceTest {
             ui.onNodeWithText("JSON").performClick()
             ui.onNodeWithText("选择 JSON 文件").assertIsDisplayed()
             ui.onNodeWithContentDescription("关闭").performClick()
-            ui.onNodeWithText("抓包").performClick()
+            ui.onNodeWithContentDescription("返回").performClick()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
             // Breakpoint tab has no duplicate settings gear, and Back returns to Capture.
@@ -599,8 +599,8 @@ class WorkspaceTest {
             androidx.test.espresso.Espresso.pressBack()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
 
-            // History tab Back also returns to Capture instead of exiting the app.
-            ui.onNodeWithText("历史").performClick()
+            // The session manager also returns to Capture instead of exiting the app.
+            ui.onNodeWithContentDescription("切换会话").performClick()
             waitText("已导入")
             androidx.test.espresso.Espresso.pressBack()
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
@@ -731,11 +731,12 @@ class WorkspaceTest {
             // Open archive, then go back and verify identical search results.
             ui.runOnIdle { app.open(sessionId) }
             ui.waitUntil(5000) { app.rows.any { it.str("Session") == sessionId } }
-            ui.runOnIdle { app.filterSession = "" }
+            ui.waitUntil(5000) { app.personalSession == sessionId }
+            ui.onNodeWithContentDescription("切换会话").performClick()
             checkSearches()
         } finally {
             ui.runOnIdle {
-                app.filterSession = ""
+                app.book.followCapture()
                 app.remove(sessionId)
                 app.tab = WorkspaceTab.CAPTURE
             }
@@ -868,7 +869,7 @@ class WorkspaceTest {
         try {
             sync {
                 app.refresh()
-                app.filterSession = sessionId
+                app.book.select(sessionId, WorkspaceTab.CAPTURE)
                 app.category = 0
                 app.filter = RecordFilter(status = 4)
             }
@@ -894,7 +895,7 @@ class WorkspaceTest {
         } finally {
             ui.runOnIdle {
                 app.selected = ""
-                app.filterSession = ""
+                app.book.followCapture()
                 app.filter = RecordFilter()
                 app.category = 0
             }
@@ -927,7 +928,7 @@ class WorkspaceTest {
         try {
             sync {
                 app.refresh()
-                app.filterSession = sessionId
+                app.book.select(sessionId, WorkspaceTab.CAPTURE)
                 app.filter = RecordFilter(host = "api.test")
                 app.category = 1
             }
@@ -954,14 +955,14 @@ class WorkspaceTest {
             row.performClick()
             waitText("请求详情")
             androidx.test.espresso.Espresso.pressBack()
-            ui.onNodeWithText("分析此会话").assertIsDisplayed()
+            ui.onNodeWithContentDescription("切换会话").assertIsDisplayed()
             assertEquals(top, row.fetchSemanticsNode().boundsInRoot.top, 1f)
             assertEquals("api.test", app.filter.host)
             assertEquals(1, app.category)
         } finally {
             ui.runOnIdle {
                 app.selected = ""
-                app.filterSession = ""
+                app.book.followCapture()
                 app.tab = WorkspaceTab.CAPTURE
             }
             Bridge.invoke("delete", "Session" to sessionId)
@@ -1141,7 +1142,7 @@ class WorkspaceTest {
             waitText("已停止")
             ui.onNodeWithText("/trace").assertIsDisplayed()
             ui.onNodeWithText("保存会话").assertDoesNotExist()
-            ui.onNodeWithText("新抓包").assertExists()
+            ui.onNodeWithText("新建会话").assertExists()
             assertEquals("api.test", app.filter.host)
             assertEquals(1, app.category)
             ui.onNodeWithText("规则").performClick()
@@ -1151,7 +1152,7 @@ class WorkspaceTest {
             waitText("/trace")
             ui.onNodeWithText("已保存").assertExists()
             ui.waitUntil(5000) { app.saved.any { it.session == sessionId } }
-            ui.onNodeWithText("新抓包").performClick()
+            ui.onNodeWithText("新建会话").performClick()
             waitText("开始抓包")
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
             ui.onNodeWithText("抓包期间继续执行防护规则").assertDoesNotExist()

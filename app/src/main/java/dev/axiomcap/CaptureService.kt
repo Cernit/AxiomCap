@@ -294,7 +294,7 @@ class CaptureService : VpnService() {
                     if (destroyed) return@post
                     if (mode != "debug") floating.hide()
                     serviceSession = session
-                    app.activated(mode, session, backend, setup)
+                    app.activated(mode, session, backend, setup, plan.previous, plan.remote)
                     if (mode == "guard") app.restoreFailed = false
                     if (restoring) app.message = "日常防护已恢复"
                     startForeground(41, notice(0))

@@ -125,6 +125,6 @@ internal fun TimePicker(app: CapApp, close: () -> Unit) {
     val live = app.debug && app.viewedSession == app.session
     MomentPicker(app.viewedMoments, close, if (live) { label -> app.capture.mark(label) } else null) { start, end ->
         app.filter = app.filter.copy(since = start, until = end, paused = false)
-        if (live && app.filterSession.isEmpty()) app.frozenIds = null
+        if (live) app.frozenIds = null
     }
 }

@@ -13,7 +13,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 
-private enum class RepeaterDialog { PICK, WORKSPACE, RENAME, RESET, CLOSE, HISTORY }
+private enum class RepeaterDialog { PICK, RENAME, RESET, CLOSE, HISTORY }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -32,10 +32,6 @@ internal fun RepeaterPage(nav: WorkspaceNavigator) {
     val focus = LocalFocusManager.current
     var dialog by remember(active) { mutableStateOf<RepeaterDialog?>(null) }
     fun dismiss() { dialog = null }
-    fun switch() {
-        focus.clearFocus()
-        dialog = RepeaterDialog.WORKSPACE
-    }
     fun close(tab: RepeaterTab) {
         if (tab.hasUnsentEdits || tab.sending) dialog = RepeaterDialog.CLOSE else state.close(tab)
     }
@@ -57,37 +53,19 @@ internal fun RepeaterPage(nav: WorkspaceNavigator) {
             val typing = WindowInsets.isImeVisible && maxHeight < 200.dp
             Column(Modifier.fillMaxSize()) {
                 if (active == null) {
-                    HLine(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(start = 18.dp, end = 6.dp), 9) {
-                        Label("重发器", size = 23, bold = true, lines = 1)
-                        if (width > 285.dp) Label("Repeater", size = 14, color = Muted, mono = true)
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                            if (inline && short) RepeaterWorkspaceButton(destination, compact = true, ::switch)
-                        }
-                        MoreButton { nav.push(WorkspacePage.MORE) }
-                    }
+                    SessionBar(nav) { MoreButton { nav.push(WorkspacePage.MORE) } }
                     DividerLine(false)
-                    RepeaterOverview(nav, destination, inline && short, ::switch) { dialog = RepeaterDialog.PICK }
+                    RepeaterOverview(nav, destination, inline && short) { dialog = RepeaterDialog.PICK }
                 } else {
-                    if (!short) {
-                        HLine(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 6.dp), 0) {
-                            TinyButton(Glyph.ArrowLeft, "返回重发列表", box = 44, onClick = ::overview)
-                            Label("重发器", size = 21, bold = true, lines = 1)
-                            if (width > 298.dp) {
-                                Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                                    RepeaterWorkspaceButton(destination, compact = true, ::switch)
-                                }
-                            } else {
-                                Spacer(Modifier.weight(1f))
-                                TinyButton(destination.icon, "切换重发工作区", box = 40, onClick = ::switch)
-                            }
-                            TabMenu(nav, active, { archivedDetail = it }, { dialog = it }) { close(active) }
-                        }
+                    if (!short) SessionBar(nav, back = ::overview) {
+                        TabMenu(nav, active, { archivedDetail = it }, { dialog = it }) { close(active) }
                     }
                     key(active.number) {
                         RepeaterEditor(app, active, destination, split, inline, typing, compare, { archivedDetail = it },
                             { dialog = RepeaterDialog.HISTORY }) {
                             if (short) TinyButton(Glyph.ArrowLeft, "返回重发列表", box = 42, onClick = ::overview)
                             TabStrip(state, active, Modifier.weight(1f)) { close(active) }
+                            if (short) TinyButton(Glyph.History, "切换会话", box = 40, onClick = nav::sessions)
                             if (short) TabMenu(nav, active, { archivedDetail = it }, { dialog = it }) { close(active) }
                         }
                     }
@@ -96,7 +74,6 @@ internal fun RepeaterPage(nav: WorkspaceNavigator) {
         }
     }
     when (dialog) {
-        RepeaterDialog.WORKSPACE -> RepeaterWorkspaces(app, ::dismiss)
         RepeaterDialog.PICK -> Sheet("从记录选择", ::dismiss, scrollable = false) {
             RequestPicker(nav, destination, ::dismiss)
         }
@@ -147,7 +124,7 @@ private fun TabMenu(
     val menu = remember(tab) { OverflowMenu() }
     val app = nav.app
     menu.Button("标签操作") {
-        Item("切换工作区", Glyph.Database) { open(RepeaterDialog.WORKSPACE) }
+        Item("切换会话", Glyph.Database, onClick = nav::sessions)
         Item("复制标签", Glyph.Copy) { app.repeater.duplicate(tab) }
         Item("重命名标签", Glyph.Pencil) { open(RepeaterDialog.RENAME) }
         tab.source?.let { ref ->

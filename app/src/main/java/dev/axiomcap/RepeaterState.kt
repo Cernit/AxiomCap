@@ -87,9 +87,9 @@ internal class RepeaterTab(
         private set
     var scheme by mutableStateOf(initial.scheme)
         private set
-    var revision by mutableIntStateOf(0)
+    var revision by mutableIntStateOf(if (dirty) 1 else 0)
         private set
-    private var baseline by mutableIntStateOf(if (dirty) -1 else 0)
+    private var baseline by mutableIntStateOf(0)
     private var sent by mutableIntStateOf(if (history.isNotEmpty()) 0 else -1)
     val hasUnsentEdits get() = revision != baseline && revision != sent
     val modifiedSinceSend get() = sent >= 0 && revision != sent
@@ -197,6 +197,14 @@ internal class RepeaterTab(
         issue = ""
     }
 
+    internal fun restoreDisplay(page: RequestPart, text: String?, protocol: String, index: Int, showResponse: Boolean) {
+        part = page
+        raw = text
+        scheme = protocol
+        position = index.coerceIn(-1, runs.lastIndex)
+        response = showResponse
+    }
+
     fun reset() {
         restore(original)
         baseline = revision
@@ -255,8 +263,7 @@ internal class RepeaterReview(
     var submitted = false
 }
 
-// Unsent edits belong only to live tabs. The request list remembers source IDs
-// and reconstructs completed timelines from the session's own records.
+// The request list reconstructs completed timelines from the session’s own records.
 internal class RepeaterState(private val app: CapApp) {
     val tabs = mutableStateListOf<RepeaterTab>()
     private val sources = RepeaterSources(app)
@@ -269,58 +276,50 @@ internal class RepeaterState(private val app: CapApp) {
         archive.load(workspace, sources.links(workspace), retry)
     }
 
-    fun openHistory(id: String) {
-        choose(id)
-        overview()
-    }
-
     fun overview() {
         active = null
+        lastTab.remove(workspace)
     }
 
-    // Empty means a temporary workspace. A tab's own destination never
-    // changes as the user navigates or starts another capture.
-    var workspace by mutableStateOf("")
-        private set
-    private var lastContext: String? = null
-    private val currentSession get() = app.session.takeIf { app.debug || app.reviewing }
-        ?: app.analysisSource.takeIf { id -> id.isNotBlank() && app.rows.any { it.str("Session") == id } }.orEmpty()
-    private val lastTab = mutableMapOf<String, Int>()
+    // UI selection follows the session book. The immutable destination on
+    // each tab is still used by work that is already in progress.
+    val workspace get() = app.personalSession.let { id ->
+        if (id.isNotEmpty() && app.rows.any { it.str("Session") == id && it.optBoolean("RepeaterTemporary") }) "" else id
+    }
+    private val lastTab = mutableStateMapOf<String, Int>()
     val visibleTabs get() = tabs.filter { it.workspace == workspace }
     var active by mutableStateOf<RepeaterTab?>(null)
         private set
     private var next = 1
     val full get() = tabs.size >= REPEATER_LIMIT
 
-    fun enter() {
-        val current = currentSession
-        when {
-            app.filterSession.isNotBlank() -> openHistory(app.filterSession)
-            app.tab == WorkspaceTab.ANALYSIS && app.analysisSource.isNotBlank() -> choose(app.analysisSource)
-            current.isNotBlank() && current != lastContext -> choose(current)
-            workspace.isNotEmpty() && workspace != current && app.rows.none { it.str("Session") == workspace } &&
-                app.saved.none { it.session == workspace } && active == null -> choose(current)
+    fun focusedGroup(id: String) = tabs.find { it.workspace == id && it.number == lastTab[id] }?.group
+
+    fun restoreTabs(id: String, drafts: List<Json>, originals: Map<String, RepeaterRequest>, focused: String): List<Json> {
+        val waiting = drafts.filter { data ->
+            val ref = data.str("source")
+            when {
+                tabs.any { it.workspace == id && it.group == data.str("group") } -> false
+                full || ref.isNotEmpty() && ref !in originals -> true
+                else -> {
+                    val original = originals[ref] ?: RepeaterRequest()
+                    tabs.add(data.restoreTab(next++, id, original))
+                    false
+                }
+            }
         }
-        lastContext = current
+        tabs.find { it.workspace == id && it.group == focused }?.let { lastTab[id] = it.number }
+        return waiting
     }
 
-    fun choose(session: String) {
-        val temporary = app.rows.any { it.str("Session") == session && it.optBoolean("RepeaterTemporary") }
-        workspace = if (temporary) "" else session
+    fun bind() {
         refreshArchive()
-        lastContext = currentSession
-        active = visibleTabs.let { visible ->
-            visible.find { it.number == lastTab[workspace] } ?: visible.lastOrNull()
-        }
+        active = visibleTabs.find { it.number == lastTab[workspace] }
     }
 
     fun select(tab: RepeaterTab) {
         if (tab !in tabs) return
-        if (workspace != tab.workspace) {
-            workspace = tab.workspace
-            refreshArchive()
-        }
-        lastContext = currentSession
+        if (workspace != tab.workspace) app.book.select(tab.workspace)
         active = tab
         lastTab[workspace] = tab.number
     }
@@ -439,6 +438,7 @@ internal class RepeaterState(private val app: CapApp) {
         if (active === tab) {
             val remaining = visibleTabs
             active = remaining.getOrNull(minOf(index, remaining.lastIndex))
+            active?.let { lastTab[workspace] = it.number }
         }
     }
 
@@ -446,8 +446,7 @@ internal class RepeaterState(private val app: CapApp) {
         if (tabs.isEmpty()) return
         val removed = tabs.filter { tab ->
             val source = tab.source ?: return@filter false
-            if (tab.archivedSource) app.storedStatus(source.session) == null
-            else rows.none(source::matches)
+            rows.none(source::matches) && app.storedStatus(source.session) == null
         }
         if (active in removed && app.tab == WorkspaceTab.REPEATER) {
             app.message = "原记录已移出，关联的重发标签已关闭。"
@@ -458,7 +457,7 @@ internal class RepeaterState(private val app: CapApp) {
     fun forget(session: String) {
         sources.forget(session)
         tabs.filter { it.source?.session == session || it.workspace == session }.forEach(::close)
-        if (workspace == session) choose(app.session.takeUnless { it == session }.orEmpty())
+        lastTab.remove(session)
     }
 
     private fun row(tab: RepeaterTab): Json? {
