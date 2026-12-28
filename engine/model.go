@@ -127,8 +127,10 @@ type waiting struct {
 type trafficCounters struct {
 	up, down   atomic.Int64
 	tcp4, tcp6 rootTCPStats
+	udp4, udp6 rootUDPStats
 }
 type Engine struct {
+	udpMappings    udpMappings
 	practice       atomic.Pointer[Engine] // Android's temporary, isolated analysis workspace
 	localWrites    map[string]*localReceipt
 	replays        map[string]int // also counts in-flight children evicted from the working set

@@ -68,9 +68,19 @@ func (c *contentConn) Read(b []byte) (int, error) {
 }
 
 func (c *contentConn) Write(b []byte) (int, error) {
+	return c.WriteFrom(b, 0)
+}
+
+func (c *contentConn) WriteFrom(b []byte, port uint16) (n int, err error) {
 	c.write.Lock()
 	defer c.write.Unlock()
-	n, err := c.Conn.Write(b)
+	if port == 0 {
+		n, err = c.Conn.Write(b)
+	} else if w, ok := c.Conn.(udpPortWriter); ok {
+		n, err = w.WriteFrom(b, port)
+	} else {
+		return 0, net.ErrClosed
+	}
 	if n > 0 || c.datagram && err == nil {
 		if c.tap.Record(false, b[:n]) && c.onResume != nil {
 			c.onResume(n)

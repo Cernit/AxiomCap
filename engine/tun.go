@@ -10,6 +10,7 @@ import (
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
@@ -26,7 +27,7 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 	c, _, _ := e.config()
 	source := "本地 VPN"
 	if c.Backend == "tproxy" {
-		// Root decides per address family which TCP packets to route here.
+		// Root decides per address family which packets to route here.
 		// Install both forwarders before the shell can enable any routes.
 		source = "Root 透明代理"
 	}
@@ -89,7 +90,11 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 		if err != nil {
 			return false
 		}
-		go func() { e.udp(ctx, meta(17, id), gonet.NewUDPConn(&w, ep), ca) }()
+		var conn udpEndpoint = &tunUDPConn{UDPConn: gonet.NewUDPConn(&w, ep), stack: s, id: id}
+		if c.Backend == "tproxy" {
+			conn = traffic.countUDP(conn, id.LocalAddress.Len() == 4, false)
+		}
+		go func() { e.udp(ctx, meta(17, id), conn, ca) }()
 		return true
 	})
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, uh.HandlePacket)
@@ -145,4 +150,44 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 	}()
 	context.AfterFunc(ctx, func() { device.Close(); s.Destroy() })
 	return nil
+}
+
+type tunUDPConn struct {
+	*gonet.UDPConn
+	stack *stack.Stack
+	id    stack.TransportEndpointID
+}
+
+// The connected forwarder always emits its original source port. For a
+// changed port send via the same gVisor route without binding a competing
+// endpoint that could swallow the app's next outgoing datagram.
+func (c *tunUDPConn) WriteFrom(b []byte, port uint16) (int, error) {
+	proto := ipv4.ProtocolNumber
+	if c.id.LocalAddress.Len() == 16 {
+		proto = ipv6.ProtocolNumber
+	}
+	route, err := c.stack.FindRoute(1, c.id.LocalAddress, c.id.RemoteAddress, proto, false)
+	if err != nil {
+		return 0, fmt.Errorf("UDP route: %s", err)
+	}
+	defer route.Release()
+	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
+		ReserveHeaderBytes: int(route.MaxHeaderLength()) + header.UDPMinimumSize,
+		Payload:            buffer.MakeWithData(append([]byte(nil), b...)),
+	})
+	defer pkt.DecRef()
+	pkt.TransportProtocolNumber = udp.ProtocolNumber
+	h := header.UDP(pkt.TransportHeader().Push(header.UDPMinimumSize))
+	length := uint16(pkt.Size())
+	h.Encode(&header.UDPFields{SrcPort: port, DstPort: c.id.RemotePort, Length: length})
+	pseudo := header.PseudoHeaderChecksum(udp.ProtocolNumber, c.id.LocalAddress, c.id.RemoteAddress, length)
+	sum := ^h.CalculateChecksum(checksum.Combine(pseudo, pkt.Data().Checksum()))
+	if sum == 0 {
+		sum = 0xffff
+	}
+	h.SetChecksum(sum)
+	if err := route.WritePacket(stack.NetworkHeaderParams{Protocol: udp.ProtocolNumber, TTL: route.DefaultTTL()}, pkt); err != nil {
+		return 0, fmt.Errorf("UDP reply: %s", err)
+	}
+	return len(b), nil
 }

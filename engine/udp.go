@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+func dnsPort(port int) bool { return port == 53 || port == 5353 || port == 5355 }
+
 func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA) {
 	conn = e.transportContent(ctx, &f, conn, true)
 	defer conn.Close()
@@ -13,14 +15,18 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 	defer cancel()
 	f.Protocol, f.Transport = "UDP", "UDP"
 	buf := make([]byte, 65535)
-	var upstream net.Conn
+	var upstream *udpBinding
+	idle := 2 * time.Minute
+	if dnsPort(f.Port) {
+		idle = time.Minute
+	}
 	var tracker dnsTracker
 	var previousRule *Rule
 	var reportedProtocol string
 	var inScope bool
 	first := true
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(idle))
 		n, err := conn.Read(buf)
 		if err != nil {
 			return
@@ -46,7 +52,7 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 				}
 			}
 		}
-		dns := inScope && f.Protocol != "QUIC" && (f.Port == 53 || f.Port == 5353 || f.Port == 5355)
+		dns := inScope && f.Protocol != "QUIC" && dnsPort(f.Port)
 		if dns {
 			f.Protocol = map[int]string{53: "DNS", 5353: "mDNS", 5355: "LLMNR"}[f.Port]
 			if tracker.query(e, c, s, f, packets[0]) {
@@ -85,31 +91,18 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 		}
 		first = false
 		if upstream == nil {
-			d := net.Dialer{Timeout: 10 * time.Second}
-			upstream, err = d.DialContext(ctx, "udp", f.addr())
+			var response func([]byte)
+			if dns {
+				response = func(b []byte) { tracker.response(e, b) }
+			}
+			upstream, err = e.udpMappings.bind(ctx, f, conn, response, idle)
 			if err != nil {
 				return
 			}
-			defer upstream.Close()
-			go func(remote net.Conn) {
-				b := make([]byte, 65535)
-				for {
-					count, err := remote.Read(b)
-					if err != nil {
-						return
-					}
-					_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-					if dns {
-						tracker.response(e, b[:count])
-					}
-					if _, err = conn.Write(b[:count]); err != nil {
-						return
-					}
-				}
-			}(upstream)
+			defer upstream.close()
 		}
 		for _, packet := range packets {
-			if _, err = upstream.Write(packet); err != nil {
+			if err = upstream.send(packet); err != nil && !udpPacketError(err) {
 				return
 			}
 		}

@@ -13,21 +13,29 @@ internal enum class TcpPath(val label: String) {
     val forwarded get() = this != DIRECT
 }
 
+internal enum class UdpPath(val label: String) {
+    TPROXY("TPROXY"),
+    TUN("TUN"),
+    DIRECT("直连");
+
+    val forwarded get() = this != DIRECT
+}
+
 // A preview never counts as a live session. Only SETUP + COMMIT can publish
 // this as the active coverage, after installing and checking the OUTPUT hooks.
 internal data class RootCoverage(
     val tcp4: TcpPath,
     val tcp6: TcpPath,
-    val udp4: Boolean,
-    val udp6: Boolean,
+    val udp4: UdpPath,
+    val udp6: UdpPath,
 ) {
     val tcp get() = tcp4.forwarded || tcp6.forwarded
-    val udp get() = udp4 || udp6
+    val udp get() = udp4.forwarded || udp6.forwarded
     val usable get() = tcp || udp
-    val complete get() = tcp4.forwarded && tcp6.forwarded && udp4 && udp6
-    val allTun get() = tcp4 == TcpPath.TUN && tcp6 == TcpPath.TUN && udp4 && udp6
+    val complete get() = tcp4.forwarded && tcp6.forwarded && udp4.forwarded && udp6.forwarded
+    val allTun get() = tcp4 == TcpPath.TUN && tcp6 == TcpPath.TUN && udp4 == UdpPath.TUN && udp6 == UdpPath.TUN
     val tcpLabel get() = families(tcp4.forwarded, tcp6.forwarded)
-    val udpLabel get() = families(udp4, udp6)
+    val udpLabel get() = families(udp4.forwarded, udp6.forwarded)
     val status get() = listOfNotNull(
         when {
             !tcp -> "TCP 直连，HTTP/1.x 和 HTTP/2 不可用"
@@ -37,8 +45,8 @@ internal data class RootCoverage(
         },
         when {
             !udp -> "UDP 直连，HTTP/3 不可用"
-            !udp4 -> "IPv4 UDP 直连，HTTP/3 仅 IPv6"
-            !udp6 -> "IPv6 UDP 直连，HTTP/3 仅 IPv4"
+            !udp4.forwarded -> "IPv4 UDP 直连，HTTP/3 仅 IPv6"
+            !udp6.forwarded -> "IPv6 UDP 直连，HTTP/3 仅 IPv4"
             else -> null
         },
     ).joinToString(" · ")
@@ -63,12 +71,13 @@ internal data class RootCoverage(
                 "direct" -> TcpPath.DIRECT
                 else -> error(invalid)
             }
-            fun flag(s: String) = when (s) {
-                "1" -> true
-                "0" -> false
+            fun udpPath(s: String) = when (s) {
+                "tproxy" -> UdpPath.TPROXY
+                "tun", "1" -> UdpPath.TUN
+                "direct", "0" -> UdpPath.DIRECT
                 else -> error(invalid)
             }
-            return RootCoverage(path(parts[1]), path(parts[2]), flag(parts[3]), flag(parts[4]))
+            return RootCoverage(path(parts[1]), path(parts[2]), udpPath(parts[3]), udpPath(parts[4]))
         }
     }
 }

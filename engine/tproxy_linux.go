@@ -98,7 +98,7 @@ func socketOriginalDst(conn *net.TCPConn) (net.IP, int, error) {
 	return dstIP, dstPort, nil
 }
 
-// The Root helper holds the transparent TCP sockets. The app owns the
+// The Root helpers hold the transparent TCP and UDP sockets. The app owns the
 // random abstract socket and accepts streams only from a Root peer.
 func (e *Engine) listenRelay(ctx context.Context, owner ownerLookup, ca *axiomCapCA) string {
 	name := rootrelay.Prefix + uid()

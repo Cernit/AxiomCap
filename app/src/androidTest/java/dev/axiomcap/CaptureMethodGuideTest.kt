@@ -94,7 +94,7 @@ class CaptureMethodGuideTest {
 
     @Test
     fun guideSeparatesLiveAndPreviewCoverage() {
-        val coverage = mutableStateOf(RootCoverage(TcpPath.REDIRECT, TcpPath.DIRECT, false, true))
+        val coverage = mutableStateOf(RootCoverage(TcpPath.REDIRECT, TcpPath.DIRECT, UdpPath.DIRECT, UdpPath.TUN))
         val live = mutableStateOf(true)
         val preview = mutableStateOf<RootCoverage?>(null)
         ui.runOnUiThread {
@@ -108,13 +108,13 @@ class CaptureMethodGuideTest {
         checkCell("IPv4 UDP，Root 透明代理，直连")
         checkCell("IPv6 UDP，Root 透明代理，已转发")
         checkCell("HTTP/3，Root 透明代理，仅 IPv6")
-        ui.runOnIdle { coverage.value = RootCoverage(TcpPath.REDIRECT, TcpPath.TUN, false, false) }
+        ui.runOnIdle { coverage.value = RootCoverage(TcpPath.REDIRECT, TcpPath.TUN, UdpPath.DIRECT, UdpPath.DIRECT) }
         checkCell("HTTP/3，Root 透明代理，不可用")
         checkCell("DNS · TCP，Root 透明代理，支持")
         checkCell("DNS · UDP，Root 透明代理，不可用")
         ui.runOnIdle { live.value = false }
         checkCell("HTTP/3，Root 透明代理，需 UDP")
-        ui.runOnIdle { preview.value = RootCoverage(TcpPath.DIRECT, TcpPath.TUN, true, false) }
+        ui.runOnIdle { preview.value = RootCoverage(TcpPath.DIRECT, TcpPath.TUN, UdpPath.TUN, UdpPath.DIRECT) }
         checkCell("IPv4 TCP，Root 透明代理，直连")
         checkCell("IPv6 TCP，Root 透明代理，可转发")
         checkCell("HTTP/2，Root 透明代理，仅 IPv6")
@@ -135,18 +135,18 @@ class CaptureMethodGuideTest {
         ui.onNodeWithText("检测未完成 · 未获得 Root 权限").assertIsDisplayed()
         ui.onNodeWithText("IPv6 TCP").assertDoesNotExist()
         ui.runOnIdle {
-            check.value = RootCheck(CaptureApps.All, RootCoverage(TcpPath.REDIRECT, TcpPath.TUN, false, false))
+            check.value = RootCheck(CaptureApps.All, RootCoverage(TcpPath.REDIRECT, TcpPath.TUN, UdpPath.DIRECT, UdpPath.DIRECT))
         }
         ui.onNodeWithText("UDP 直连，HTTP/3 不可用", substring = true).assertIsDisplayed()
         ui.onNodeWithText("TUN").performScrollTo().assertIsDisplayed()
         ui.runOnIdle {
-            check.value = RootCheck(CaptureApps.All, RootCoverage(TcpPath.REDIRECT, TcpPath.TPROXY, true, true))
+            check.value = RootCheck(CaptureApps.All, RootCoverage(TcpPath.REDIRECT, TcpPath.TPROXY, UdpPath.TUN, UdpPath.TUN))
         }
         ui.onNodeWithText("TPROXY").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("已有的 TCP 连接可能需要重连", substring = true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("HTTP/3").performScrollTo().assertIsDisplayed()
         ui.runOnIdle {
-            check.value = RootCheck(CaptureApps.All, RootCoverage(TcpPath.DIRECT, TcpPath.DIRECT, false, false))
+            check.value = RootCheck(CaptureApps.All, RootCoverage(TcpPath.DIRECT, TcpPath.DIRECT, UdpPath.DIRECT, UdpPath.DIRECT))
         }
         ui.onNodeWithText("没有可用的转发路径", substring = true).performScrollTo().assertIsDisplayed()
     }

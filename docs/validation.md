@@ -100,12 +100,17 @@ Android 12（4 KiB 页）通过 130 项工作区、记录和会话回归。Andro
 | TUN | 通过临时的 `acudp*` 网卡交给 gVisor。TCP 和 UDP 各用独立的转发链，共用该地址族的 TUN 策略路由。 |
 | 直连 | 该地址族无可用 TCP 入口。界面标明未接管的范围。所有协议都无可用路径时，抓包不会启动。 |
 
-TPROXY 和 TUN 均对匹配应用的每个 TCP 包写入路由标记。第三次握手的 ACK、请求正文、重传和关闭包无需依赖 `CONNMARK`。启用时已有连接可能重连。按 [AOSP 的 Fwmark 定义](https://android.googlesource.com/platform/system/netd/+/refs/heads/main/include/Fwmark.h)避开低 21 位和最高 3 位，并避开实测 OEM 掩码 `0x0ce00000`。仅使用 `0x13000000` 中的三位，保留其余位。TUN 使用 `0x11000000` 和表 `45942`，TPROXY 使用 `0x12000000` 和表 `45946`。预检分别用表 `45941`、`45945`。这些位在其他 ROM 上仍可能被占用，启动时检查现有标记、优先级与路由表冲突。
+**UDP 和 QUIC 路径**　每个地址族独立尝试 [UDP TPROXY](../engine/cmd/rootrelay/udp_linux.go)、TUN，最后才直连并提示。预检只验证透明绑定、规则和路由。抓包启动时还要通过本机双向自检。辅助进程从每条数据报获取原始目的地址，将 4096 字节随机数据经应用引擎回送，校验内容及来源地址和端口。自检不访问外网，不产生记录或流量统计。TCP 和 UDP 各有独立的中继进程与 PREROUTING 链，同一地址族可共用本地路由。UDP 自检失败会撤销本次 UDP 的挂接，保留已就绪的 TCP。原始包录制跳过两种原生中继。
 
-**监听与清理**　预检只尝试透明绑定和未挂接的规则。实际启动时，[Root 辅助进程](../engine/cmd/rootrelay/main_linux.go)持有回环透明监听，应用和辅助进程通过随机命名的本机 Unix 套接字互验 UID。中继只交付原始两端地址与 TCP 字节流，应用引擎继续负责归属、解析、录制和上游连接。启用应用的 OUTPUT 规则前，辅助进程向另一个预留回环端口发起带标记的 TCP 握手，核对原始目标和来源并通过应用回送随机数据。自检不会生成抓包记录。失败时撤销该地址族的临时监听、钩子和路由，再尝试 TUN。停止和控制管道关闭时只清理本次会话创建的资源。
+TPROXY 和 TUN 均对匹配应用的每个 TCP 包和 UDP 数据报写入路由标记。第三次握手的 ACK、请求正文、重传和关闭包无需依赖 `CONNMARK`。启用时已有连接可能重连。按 [AOSP 的 Fwmark 定义](https://android.googlesource.com/platform/system/netd/+/refs/heads/main/include/Fwmark.h)避开低 21 位和最高 3 位，并避开实测 OEM 掩码 `0x0ce00000`。仅使用 `0x13000000` 中的三位，保留其余位。TUN 使用 `0x11000000` 和表 `45942`，TPROXY 使用 `0x12000000` 和表 `45946`。预检分别用表 `45941`、`45945`。这些位在其他 ROM 上仍可能被占用，启动时检查现有标记、优先级与路由表冲突。
+
+**监听与清理**　预检只尝试透明绑定和未挂接的规则。实际启动时，[Root 辅助进程](../engine/cmd/rootrelay/main_linux.go)持有回环透明监听，应用和辅助进程通过随机命名的本机 Unix 套接字互验 UID。中继交付原始两端地址与 TCP 字节流或[逐条分帧的 UDP 数据报](../engine/internal/rootrelay/datagram.go)，应用引擎继续负责归属、解析、录制和上游连接。启用应用的 OUTPUT 规则前，TCP 辅助进程向另一个预留回环端口发起带标记的握手，核对原始目标和来源并通过应用回送随机数据。自检不会生成抓包记录。失败时撤销该地址族的临时监听、钩子和路由，再尝试 TUN。停止和控制管道关闭时只清理本次会话创建的资源。
+
+**UDP 映射**　[转发引擎](../engine/udp_mapping.go)按抓包会话、应用和本地源 IP、端口复用普通 UDP 的上游套接字。目标 IP 相同且只有一条候选流时，可接收来自另一端口的回包并保留实际来源端口。DNS、已识别的 QUIC 透传和归属不明的流只接受原目标回包。普通 UDP 空闲 2 分钟后释放，DNS 为 1 分钟。HTTP/3 解析允许同一五元组上并发的同名主机连接，逐次检查解析权限。未实现跨网络迁移。UDP 原生中继每个地址族最多维护 512 条流，每条排队 32 个数据报，合计最多 1024 个。超出容量时会丢包。
 
 **抓包诊断**　约每 5 秒检查监听进程、转发链、钩子和策略路由。系统命令支持按标记查路时，还通过 `ip route get` 确认实际命中接口，不发送外部探测包。确定转发失效时停止抓包。HTTP/3 仍依赖对应地址族的 UDP 路径。
 
+- UDP 按地址族统计引擎从应用侧读入和写回的数据报，包括 QUIC。单向发送、主动阻断或对端不回包时，两侧计数可以不同。写回计数不保证应用已收到。
 - SYN 数包含重传，只有 TPROXY 或 TUN 且内核支持 TCP 标志匹配时显示。统计规则放在逐包 MARK 之后，不参与选路。
 - 已建立、收到数据和回送数据各按连接计一次。至少出现 3 个 SYN、再经一次检查仍未建立新连接时，诊断页与通知提示检查该地址族。请求取消也可能出现同样现象，单凭此信号不会中断会话。有新连接、计数重置或持续空闲后解除提示。
 - 已建立但无数据时先看应用是否实际发送了内容。已有收发记录但无法解析 HTTPS 时，再检查证书信任、服务器名和解析范围。
@@ -449,7 +454,14 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.AnalysisTe
 
 ## Root 透明代理的 UDP 和 HTTP/3
 
-2026-12-17。Android 12 ARM64 只读模拟器使用测试 shell 获取 Root，SELinux 保持 enforcing。[设备测试](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)运行正式的网卡辅助程序、转发脚本、应用 JNI 和引擎。测试只把独立客户端所在的 shell UID 送入代理。应用端使用实际套接字归属查询，测试客户端仅信任传入的本机调试 CA，未向系统安装证书。
+**2026-12-28 双栈 UDP 回归**　Android 12 ARM64 只读模拟器使用双栈 `eth0`，SELinux 保持 enforcing。运行 [Root 转发](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)和[抓包方式界面](../app/src/androidTest/java/dev/axiomcap/CaptureMethodGuideTest.kt)两组测试，21 项通过，另有 3 项需要设备端授权环境的用例按条件跳过。
+
+- 原生 UDP TPROXY、回退到 TUN、无 TUN 和原始包路径均做了双向回显。使用同一源端口访问宿主机两个端口，IPv4 载荷为 17、1350、4096 字节，IPv6 为 17、1200、1350 字节。另测双栈 HTTP/3、已连接 UDP 的 DNS 规则、应用归属和收发统计。
+- 单独使 IPv6 UDP 启动自检失败，确认只有该路径回退到 TUN，IPv4 UDP 和双栈 TCP 仍走 TPROXY。主动结束 IPv4 UDP 中继后健康检查报错，结束会话后未见残留的转发链或策略路由。
+- 在这个模拟器上，向宿主机 `fec0::2` 回显 4096 字节 IPv6 UDP 数据报时，直连、TPROXY 和 TUN 均超时。常规回显用例不依赖这项能力。原生中继的 4096 字节回环自检和 [gVisor 双栈测试](../engine/tun_protocol_test.go)通过，未验证实体网络的大包传输。
+- [映射测试](../engine/udp_mapping_test.go)验证跨目标端口复用、同 IP 换端口回包、歧义丢弃、跨应用隔离和临时写失败恢复。[QUIC 测试](../engine/quic_test.go)让同一 UDP 五元组同时承载 v1 和 v2，验证关闭一条连接后另一条仍能处理请求，并拒绝另一主机名继承已有权限。
+
+**历史记录，2026-12-17**　Android 12 ARM64 只读模拟器使用测试 shell 获取 Root，SELinux 保持 enforcing。[设备测试](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)运行正式的网卡辅助程序、转发脚本、应用 JNI 和引擎。测试只把独立客户端所在的 shell UID 送入代理。应用端使用实际套接字归属查询，测试客户端仅信任传入的本机调试 CA，未向系统安装证书。
 
 - **协议与来源**。同一会话在 IPv4 的 443 和 IPv6 的 8443 端口分别发起 QUIC v1、v2 的 HTTP/3 请求，另发起 IPv4 TCP 上的 HTTP/2 请求。五次请求都在应用内按路径规则返回 403。核对客户端协议、ALPN、QUIC 版本、应用归属、目标 IP、Root 来源和双向流量。该模拟器缺少 IPv6 NAT 表，IPv6 UDP 仍生效。
 - **数据报**。同一未连接套接字依次访问宿主机的两个本地 UDP 回显服务，17、1350、4096 字节的数据报均收到原始内容，来源 IP 和端口一致。另用已连接的 UDP 套接字验证根据查询名阻断 DNS。
@@ -464,7 +476,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.AnalysisTe
 (cd engine && go run ../tools/root_udp_client.go serve)
 ```
 
-另一个终端运行以下命令。确保模拟器能通过 `10.0.2.2` 和 `fec0::2` 直接访问宿主机的回环服务。若已确认 IPv4 与 IPv6 都走虚拟 Wi-Fi，可在 `-e rootUdp yes` 后加 `-e rootDualStack wlan0` 同时复验 TCP 专项。
+另一个终端运行以下命令。确保模拟器能通过 `10.0.2.2` 和 `fec0::2` 直接访问宿主机的回环服务。先用 `echo` 检查直连，再用 `echo6-large` 单独记录 IPv6 大包基线。下方命令假设双栈网卡为 `eth0`，请根据实际接口修改 `-e rootDualStack eth0`，省略此参数将跳过 TCP 网卡专项。
 
 ```sh
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
@@ -473,7 +485,9 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 (cd engine && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o ../app/build/axiomcap-h3 ../tools/root_udp_client.go)
 adb push app/build/axiomcap-h3 /data/local/tmp/axiomcap-h3
 adb shell chmod 755 /data/local/tmp/axiomcap-h3
-adb shell am instrument -w -e rootUdp yes -e class dev.axiomcap.RootProxyTest dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
+adb shell /data/local/tmp/axiomcap-h3 echo
+adb shell /data/local/tmp/axiomcap-h3 echo6-large
+adb shell am instrument -r -w -e rootUdp yes -e rootDualStack eth0 -e class dev.axiomcap.RootProxyTest,dev.axiomcap.CaptureMethodGuideTest dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 adb shell rm -f /data/local/tmp/axiomcap-h3
 ```
 

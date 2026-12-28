@@ -13,9 +13,15 @@ internal data class RootTcpSample(
     ).joinToString(" · ")
 }
 
+internal data class RootUdpSample(val read: Long = 0, val written: Long = 0) {
+    val summary get() = "收到 $read 个数据报 · 回送 $written 个"
+}
+
 internal data class RootTraffic(
     val ipv4: RootTcpSample,
     val ipv6: RootTcpSample,
+    val udp4: RootUdpSample,
+    val udp6: RootUdpSample,
     val warning: String,
 )
 

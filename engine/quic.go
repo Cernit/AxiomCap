@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -46,7 +47,7 @@ func initialVersion(b []byte) quic.Version {
 	return version
 }
 
-// A gonet UDP endpoint is already connected to a single app socket. Before
+// Each UDP endpoint is already connected to a single app socket. Before
 // committing to HTTP/3, save the original datagrams and suppress ALL writes
 // (including ACKs and TLS alerts). For passthrough the listener is stopped
 // first, then the exact buffered datagrams go to the true destination.
@@ -60,9 +61,19 @@ type quicEndpoint struct {
 
 func (p *quicEndpoint) ReadFrom(b []byte) (int, net.Addr, error) {
 	if p.committed.Load() {
-		p.pending, p.scratch = nil, nil
-		n, err := p.Read(b)
-		return n, p.peer, err
+		p.pending = nil
+		// Read whole datagrams for recording. A packet larger than the
+		// QUIC reader's buffer must not terminate every connection ID.
+		buf := p.scratch[:cap(p.scratch)]
+		for {
+			n, err := p.Read(buf)
+			if err != nil {
+				return 0, nil, err
+			}
+			if n <= len(b) {
+				return copy(b, buf[:n]), p.peer, nil
+			}
+		}
 	}
 	if len(p.pending) >= 32 {
 		return 0, nil, net.ErrClosed
@@ -92,7 +103,7 @@ func (p *quicEndpoint) WriteTo(b []byte, _ net.Addr) (int, error) {
 	return p.Write(b)
 }
 
-// inspectQUIC either serves one authenticated HTTP/3 connection, or returns
+// inspectQUIC either serves authenticated HTTP/3 connections, or returns
 // every original datagram for the existing UDP policy and forwarding path.
 func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first []byte, version quic.Version, ca *axiomCapCA) (flow, [][]byte) {
 	peer := conn.RemoteAddr()
@@ -104,16 +115,28 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	offer := make(chan clientHello, 1)
 	decision := make(chan struct{})
 	var claimed atomic.Bool
+	// Published by closing decision. A second handshake never inherits
+	// permission from the first and cannot change the approved authority.
+	var selected flow
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{http3.NextProtoH3},
 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-			if !claimed.CompareAndSwap(false, true) {
-				return nil, errors.New("unexpected second QUIC connection")
+			hello := clientHello{domain(h.ServerName), h.SupportedProtos}
+			primary := claimed.CompareAndSwap(false, true)
+			if primary {
+				offer <- hello
 			}
-			offer <- clientHello{domain(h.ServerName), h.SupportedProtos}
 			<-decision
 			if !endpoint.committed.Load() {
 				return nil, errors.New("QUIC passthrough")
+			}
+			if !primary {
+				cfg, _, current := e.config()
+				if current != ctx || ctx.Err() != nil || hello.host != selected.Host ||
+					cfg.tlsDecision(selected, ca, hello.offers(http3.NextProtoH3)) != "" ||
+					cfg.match(selected, nil, 0, "block") != nil {
+					return nil, errors.New("QUIC connection outside active policy")
+				}
 			}
 			return nil, nil
 		},
@@ -127,7 +150,7 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 	ln, err := tr.Listen(tlsCfg, &quic.Config{
-		Versions: []quic.Version{version}, HandshakeIdleTimeout: 12 * time.Second,
+		Versions: []quic.Version{quic.Version1, quic.Version2}, HandshakeIdleTimeout: 12 * time.Second,
 		MaxIdleTimeout: 90 * time.Second, MaxIncomingStreams: 128,
 	})
 	if err != nil {
@@ -147,6 +170,7 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	f.TLSReason = c.tlsDecision(f, ca, ch.offers(http3.NextProtoH3))
 	if active == ctx && ctx.Err() == nil && f.TLSReason == "" &&
 		c.match(f, nil, 0, "block") == nil {
+		selected = f
 		endpoint.committed.Store(true)
 	}
 	close(decision)
@@ -157,6 +181,8 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 		}
 		return f, endpoint.pending
 	}
+	var workers sync.WaitGroup
+	defer workers.Wait()
 	defer tr.Close()
 	defer ln.Close()
 	f.Source, f.ALPN = c.httpsSource(), http3.NextProtoH3
@@ -172,7 +198,38 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 		}
 		return f, nil
 	}
+	// quic-go demultiplexes connection IDs on one UDP tuple. Keep the
+	// listener alive while any request connection is still in use.
+	acceptCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	var live atomic.Int32
+	for {
+		if live.Load() >= 16 {
+			_ = client.CloseWithError(0x2, "connection limit")
+		} else {
+			live.Add(1)
+			c := client
+			workers.Go(func() {
+				defer func() {
+					if live.Add(-1) == 0 {
+						stop()
+					}
+				}()
+				e.serveHTTP3(c, f, session)
+			})
+		}
+		client, err = ln.Accept(acceptCtx)
+		if err != nil {
+			break
+		}
+	}
+	return f, nil
+}
+
+func (e *Engine) serveHTTP3(client *quic.Conn, f flow, session string) {
 	defer client.CloseWithError(0, "")
+	version := client.ConnectionState().Version
+	f.Transport = "QUIC " + version.String()
 	up := e.h3Transport(f.addr(), version)
 	defer up.Close()
 	srv := http3.Server{
@@ -180,5 +237,4 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 		ReadHeaderTimeout: 20 * time.Second, IdleTimeout: 90 * time.Second,
 	}
 	_ = srv.ServeQUICConn(client)
-	return f, nil
 }

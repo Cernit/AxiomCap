@@ -72,14 +72,15 @@ internal fun RootPaths(app: CapApp, c: RootCoverage) {
     else if (!c.complete) Note(c.status + "。直连流量不会经过 AxiomCap。", true)
     InfoRow("IPv4 TCP", c.tcp4.label, color = if (c.tcp4.forwarded) Ink else Gold)
     InfoRow("IPv6 TCP", c.tcp6.label, color = if (c.tcp6.forwarded) Ink else Gold)
-    InfoRow("UDP", c.udpLabel, color = if (c.udp4 && c.udp6) Ink else Gold)
+    InfoRow("IPv4 UDP", c.udp4.label, color = if (c.udp4.forwarded) Ink else Gold)
+    InfoRow("IPv6 UDP", c.udp6.label, color = if (c.udp6.forwarded) Ink else Gold)
     val https = app.methodSetup.https && !app.httpsPolicy.bypass
     InfoRow("HTTP/1.x、HTTP/2", c.tcpLabel, color = if (c.tcp4.forwarded && c.tcp6.forwarded) Ink else Gold)
     InfoRow("HTTP/3", when {
         !c.udp -> "不可用"
         !https -> "加密透传 · ${c.udpLabel}"
         else -> c.udpLabel
-    }, color = if (https && c.udp4 && c.udp6) Ink else Gold)
+    }, color = if (https && c.udp4.forwarded && c.udp6.forwarded) Ink else Gold)
     if (c.udp) Note(
         if (https) "HTTP/3 支持 QUIC v1、v2。应用需信任抓包证书，新连接需提供范围内的服务器名并协商 h3。"
         else "当前 HTTPS 加密透传。HTTP/3 可查看加密数据报和可识别的握手信息。"

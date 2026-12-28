@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"dev.axiomcap/engine/internal/rootrelay"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 )
@@ -270,5 +271,82 @@ func TestRootHTTP3IPv6Upstream(t *testing.T) {
 		x.Protocol != "HTTPS/3" || x.UpstreamProtocol != x.Protocol || x.IP != "::1" ||
 		x.Source != "Root 透明代理 · HTTPS 抓包" || x.Transport != "QUIC v2" {
 		t.Fatal(x)
+	}
+}
+
+func TestQUICSharedTupleOversize(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	limit := time.Now().Add(2 * time.Second)
+	_ = a.SetDeadline(limit)
+	_ = b.SetDeadline(limit)
+	tx := rootrelay.NewDatagrams(a, 443)
+	p := &quicEndpoint{Conn: rootrelay.NewDatagrams(b, 443), scratch: make([]byte, 1200, 65535)}
+	p.committed.Store(true)
+	go func() {
+		_, _ = tx.Write(make([]byte, 4096))
+		_, _ = tx.Write([]byte("next"))
+	}()
+	buf := make([]byte, 1500)
+	if n, _, err := p.ReadFrom(buf); err != nil || string(buf[:n]) != "next" {
+		t.Fatal(n, err)
+	}
+}
+
+// Two QUIC connections with separate connection IDs can share a single
+// UDP socket and server. Closing one must not close the other.
+func TestQUICSharedTuple(t *testing.T) {
+	e, ca := testAuthority(t, "probe")
+	_, _, ctx := e.config()
+	defer e.switchMode(Config{Mode: "off"})
+	roots := x509.NewCertPool()
+	roots.AddCert(ca.root)
+	front, app := listenUDP(t), listenUDP(t)
+	f := flow{App: "probe", IP: "127.0.0.1", Port: 443, Connection: uid()}
+	go e.udp(ctx, f, &udpPeer{UDPConn: front}, ca)
+	transport := &quic.Transport{Conn: app}
+	defer transport.Close()
+	timeout, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	dial := func(version quic.Version, host string) (*quic.Conn, error) {
+		return transport.Dial(timeout, front.LocalAddr(), &tls.Config{RootCAs: roots, ServerName: host, NextProtos: []string{"h3"}}, &quic.Config{Versions: []quic.Version{version}})
+	}
+	request := func(client *http3.ClientConn) {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(timeout, "GET", "https://api.test/local", nil)
+		resp, err := client.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 403 || resp.ProtoMajor != 3 {
+			t.Fatal(resp)
+		}
+	}
+	h3 := new(http3.Transport)
+	first, err := dial(quic.Version1, "api.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.CloseWithError(0, "")
+	request(h3.NewClientConn(first))
+	second, err := dial(quic.Version2, "api.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.CloseWithError(0, "")
+	stillOpen := h3.NewClientConn(second)
+	request(stillOpen)
+	_ = first.CloseWithError(0, "")
+	if other, err := dial(quic.Version1, "other.test"); err == nil {
+		_ = other.CloseWithError(0, "")
+		t.Fatal("a second authority inherited the original decision")
+	}
+	request(stillOpen)
+	for _, version := range []string{"QUIC v1", "QUIC v2"} {
+		waitFor(t, e, func(x Exchange) bool {
+			return x.Connection == f.Connection && x.Transport == version && x.DeliveredCode == 403
+		})
 	}
 }

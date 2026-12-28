@@ -1,6 +1,6 @@
 // A single-family transparent listener for the duration of a Root session.
-// SELinux may prohibit passing a Root TCP descriptor to the app. Only the
-// accepted stream and its endpoints cross the app-owned Unix socket.
+// SELinux may prohibit passing a Root descriptor to the app. Only the
+// stream or datagrams and their endpoints cross the app-owned Unix socket.
 package main
 
 import (
@@ -133,7 +133,7 @@ func setOption(level, key, value int) func(string, string, syscall.RawConn) erro
 }
 
 func run() error {
-	if len(os.Args) != 5 || os.Geteuid() != 0 {
+	if len(os.Args) != 6 || os.Geteuid() != 0 {
 		return errors.New("invalid launch")
 	}
 	uid, err := strconv.ParseUint(os.Args[2], 10, 32)
@@ -148,11 +148,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	network := "tcp" + os.Args[1]
+	network := os.Args[5] + os.Args[1]
 	host, level, key := "127.0.0.1", unix.SOL_IP, unix.IP_TRANSPARENT
 	switch network {
-	case "tcp4":
-	case "tcp6":
+	case "tcp4", "udp4":
+	case "tcp6", "udp6":
 		host, level, key = "::1", unix.SOL_IPV6, unix.IPV6_TRANSPARENT
 	default:
 		return errors.New("invalid family")
@@ -166,6 +166,9 @@ func run() error {
 		// Protect only our local reply socket, as Android VPNs do.
 		return setOption(unix.SOL_SOCKET, unix.SO_MARK, 0x20000)(network, address, raw)
 	}}
+	if os.Args[5] == "udp" {
+		return r.serveUDP(conf, network, host, int(mark))
+	}
 	listener, err := conf.Listen(context.Background(), network, net.JoinHostPort(host, "0"))
 	if err != nil {
 		return err
@@ -173,27 +176,16 @@ func run() error {
 	defer listener.Close()
 	ln := listener.(*net.TCPListener)
 	fmt.Println(ln.Addr().(*net.TCPAddr).Port)
-	if mark == 0 { // PROBE binds only. It must never link a hook.
+	if mark == 0 {
 		return nil
 	}
-	// The shell creates this file in the private staging directory once
-	// the marked loopback hook is installed. Never wait for it indefinitely.
-	limit := time.Now().Add(4 * time.Second)
-	for {
-		if _, err = os.Stat("check"); err == nil {
-			break
-		}
-		if time.Now().After(limit) {
-			return errors.New("setup timed out")
-		}
-		time.Sleep(20 * time.Millisecond)
+	if err = waitForHook(); err != nil {
+		return err
 	}
 	if err = r.check(ln, network, host, int(mark)); err != nil {
 		return err
 	}
-	fmt.Println("READY")
-	_ = os.Stdout.Close()
-	_ = os.Chdir("/")
+	ready()
 	slots := make(chan struct{}, 512)
 	for {
 		c, err := ln.AcceptTCP()
@@ -221,4 +213,26 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func waitForHook() error {
+	// The shell creates this file in the private staging directory once
+	// the marked loopback hook is installed. Never wait for it indefinitely.
+	limit := time.Now().Add(4 * time.Second)
+	for {
+		if _, err := os.Stat("check"); err == nil {
+			break
+		}
+		if time.Now().After(limit) {
+			return errors.New("setup timed out")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return nil
+}
+
+func ready() {
+	fmt.Println("READY")
+	_ = os.Stdout.Close()
+	_ = os.Chdir("/")
 }
