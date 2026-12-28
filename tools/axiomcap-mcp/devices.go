@@ -430,8 +430,8 @@ func (d *desktop) pair(ctx context.Context, addr string, known devices, progress
 	if pending.Request != offer.Request || pending.ExpiresMs == 0 || pending.Paired {
 		return device{}, unavailable
 	}
-	fmt.Fprintf(progress, "配对码  %s %s\n请核对手机上的数字，确认一致后点「确认配对」。\n", code[:3], code[3:])
-	wait, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	fmt.Fprintf(progress, "配对码  %s %s\n请在手机倒计时结束前核对数字，确认一致后点「确认配对」。\n", code[:3], code[3:])
+	wait, cancel := context.WithTimeout(ctx, remote.PairLifetime)
 	defer cancel()
 	for {
 		select {

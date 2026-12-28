@@ -157,6 +157,11 @@ func TestAnalysisContinuationAndCoverage(t *testing.T) {
 			}
 			q.Cursor = first.Next
 			wrong := q
+			wrong.IncludeContext = true
+			if _, err := c.analyzeRecords(t.Context(), wrong); err != errReadCursor {
+				t.Fatal("cursor accepted a context change", err)
+			}
+			wrong = q
 			wrong.Filter.Status = 2
 			if _, err := c.analyzeRecords(t.Context(), wrong); err != errReadCursor {
 				t.Fatal(err)
@@ -195,8 +200,21 @@ func TestAnalysisRemoteGrants(t *testing.T) {
 		q := analysisQuery{recordsQuery: recordsQuery{SessionID: id, Source: source}}
 		var basic analysisPage
 		raw := d.post(ai, "records_analyze", q, 200, &basic)
-		if basic.Report.Sites == nil || basic.Report.Messages == nil || basic.Report.HTTP != 6 {
+		if basic.Report.Sites == nil || basic.Report.Messages == nil || basic.Report.HTTP != 6 ||
+			strings.Contains(raw, "shop.example.test") || strings.Contains(raw, "/v2/items") {
 			t.Fatal(raw)
+		}
+		display := q
+		display.IncludeContext, display.Version = true, basic.Version
+		var labeled analysisPage
+		raw = d.post(ai, "records_analyze", display, 200, &labeled)
+		sites := labeled.Report.Sites
+		first := sites.TopRoutes[0]
+		if sites.TopSites[0].Host != "shop.example.test" || first.Host != "shop.example.test" ||
+			first.Method != "GET" || first.Path != "/v2/items" || first.Count != 4 || first.Masked ||
+			first.ID != basic.Report.Sites.TopRoutes[0].ID || first.OriginID != basic.Report.Sites.TopRoutes[0].OriginID ||
+			labeled.Version != basic.Version || labeled.Matched != basic.Matched || strings.Contains(raw, "page=") {
+			t.Fatal(source, raw)
 		}
 		q.Ref = &recordRef{d.e.reads.instance, id, d.e.order[2]}
 		d.post(ai, "records_analyze", q, 200, nil)
@@ -221,6 +239,43 @@ func TestAnalysisRemoteGrants(t *testing.T) {
 	d.post(web, "records_analyze", `{"sessionId":"`+id+`","source":"workingSet","ref":null}`, 400, nil)
 	d.host(command{Op: "remoteRevoke", ID: web.id})
 	d.post(web, "records_analyze", "{}", 401, nil)
+}
+
+func TestAnalysisPathLabels(t *testing.T) {
+	for _, tc := range []struct {
+		raw, want         string
+		masked, truncated bool
+	}{
+		{"/v1/a%2Fb//items/?q=private", "/v1/a%2Fb//items/", false, false},
+		{"/v1/users/42/7a931783-8cc5-49b8-b51c-bb5b74f30ab2#private", "/v1/users/{id}/{id}", true, false},
+		{"/token/short/%61uth/abc?password=private", "/token/{hidden}/%61uth/{hidden}", true, false},
+		{"/token//value", "/token//{hidden}", true, false},
+		{"/id/" + strings.Repeat("a", 48), "/id/{hidden}", true, false},
+		{"/email/name%40example.org", "/email/{hidden}", true, false},
+		{"/v1/" + strings.Repeat("x", 300), "/v1/…", false, true},
+	} {
+		path, masked, truncated := analysisPath(tc.raw)
+		if path != tc.want || masked != tc.masked || truncated != tc.truncated {
+			t.Errorf("%q: %q, masked=%v truncated=%v", tc.raw, path, masked, truncated)
+		}
+	}
+}
+
+func TestLiveAnalysisContextUsesPinnedSnapshot(t *testing.T) {
+	c := liveReader(t)
+	e := c.e
+	first := liveRow(e, 0)
+	e.put(first)
+	q := analysisQuery{recordsQuery: recordsQuery{SessionID: e.session, Source: liveHistory}, IncludeContext: true}
+	page := mustAnalyze(t, c, q)
+	q.Version = page.Version
+	e.put(liveRow(e, 1))
+	again := mustAnalyze(t, c, q)
+	route := again.Report.Sites.TopRoutes[0]
+	if !reflect.DeepEqual(again.Report, page.Report) || again.Matched != 1 ||
+		route.Host != "local.test" || route.ID != first.ID || route.Path != "/test/{id}" || !route.Masked {
+		t.Fatalf("unexpected label or snapshot: %+v", route)
+	}
 }
 
 func TestAnalysisEvictionAndAbandonedScan(t *testing.T) {

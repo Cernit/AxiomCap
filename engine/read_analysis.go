@@ -13,8 +13,9 @@ import (
 // References in the result share the instanceId and sessionId envelope.
 type analysisQuery struct {
 	recordsQuery
-	Version string     `json:"version,omitempty"`
-	Ref     *recordRef `json:"ref,omitempty"`
+	IncludeContext bool       `json:"includeContext,omitempty"`
+	Version        string     `json:"version,omitempty"`
+	Ref            *recordRef `json:"ref,omitempty"`
 }
 
 type analysisPage struct {
@@ -95,7 +96,11 @@ func (c readClient) analyzeRecords(ctx context.Context, q analysisQuery) (analys
 			}
 			p.add(&view.rows[i], plan, search, q.Ref != nil)
 		}
-		return c.report(ctx, q, p, plan.searches())
+		page, err := c.report(ctx, q, p, plan.searches())
+		if err == nil && q.IncludeContext {
+			err = page.describeSites(ctx, view.rows, nil)
+		}
+		return page, err
 	case closedHistory, liveHistory:
 		return c.historyAnalysis(ctx, q, plan)
 	default:
@@ -244,7 +249,7 @@ func (c readClient) historyAnalysis(ctx context.Context, q analysisQuery, plan r
 	if q.Version != "" && q.Version != r.version {
 		return analysisPage{}, errReadRevision
 	}
-	key := readDigest("analysis", c.pageKey(q.recordsQuery, r.version), q.Ref)
+	key := readDigest("analysis", c.pageKey(q.recordsQuery, r.version), q.Ref, q.IncludeContext)
 	state := &c.e.reads
 	scan, err := state.resumeAnalysis(key, q.Cursor, c.clientID)
 	if err != nil {
@@ -287,6 +292,11 @@ func (c readClient) historyAnalysis(ctx context.Context, q analysisQuery, plan r
 	page, err := c.report(ctx, q, p, plan.searches())
 	if err != nil {
 		return analysisPage{}, err
+	}
+	if q.IncludeContext && page.Report != nil {
+		if err := page.describeSites(ctx, nil, r); err != nil {
+			return analysisPage{}, err
+		}
 	}
 	if err := r.check(ctx); err != nil {
 		return analysisPage{}, err

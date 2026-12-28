@@ -84,8 +84,6 @@ class RemoteSetupTest {
         ui.onNodeWithText("HTTPS（自签名证书）", substring = true).assertIsDisplayed()
         ui.onNodeWithText("复制给 AI").assertIsDisplayed().performClick()
         ui.runOnIdle { assertEquals(prompt, copied) }
-        ui.onNodeWithText(setup.sha256).assertDoesNotExist()
-        ui.onNodeWithText("校验值").performClick()
         ui.onNodeWithText(setup.sha256).assertIsDisplayed()
         ui.onNodeWithContentDescription("复制引导页校验值").performClick()
         ui.runOnIdle { assertEquals(setup.sha256, copied) }

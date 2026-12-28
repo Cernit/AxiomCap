@@ -166,6 +166,37 @@ func TestReadHistoryThreeInterleavedFilters(t *testing.T) {
 	}
 }
 
+func TestAnalysisSkipsDamagedDisplayIndex(t *testing.T) {
+	e, root := newEngine(), t.TempDir()
+	id := importShop(t, e, root)
+	store, err := openStore(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(store.dir, "traffic"), os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// Damage the display index only. Payloads still contain all six requests.
+	index, err := offsets(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range index.order {
+		if _, err := f.WriteAt([]byte("!"), offset+frameHeader); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := analysisQuery{recordsQuery: recordsQuery{SessionID: id, Source: closedHistory}, IncludeContext: true}
+	page := mustAnalyze(t, e.localReader(root), q)
+	sites := page.Report.Sites
+	if page.Incomplete || page.Matched != 6 || !sites.ContextIncomplete ||
+		sites.TopRoutes[0].Count != 4 || sites.TopRoutes[0].Host != "" || sites.TopRoutes[0].Path != "" {
+		t.Fatal(page.recordCoverage, sites)
+	}
+}
+
 func TestReadHistoryCoverageAndCorruption(t *testing.T) {
 	c, rows := readArchive(t, 4, nil)
 	id := rows[0].Session

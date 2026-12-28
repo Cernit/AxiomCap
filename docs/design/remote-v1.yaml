@@ -668,7 +668,7 @@ paths:
       summary: 分析完整命中集合，可按引用查找同一来源和会话中的关联记录
       description: |
         复用 records_list 的筛选。统计在扫描结束后返回，limit 只限制每组示例和排行的长度。
-        提供站点汇总、应用归属、按引用关联和消息数量。不返回原始地址、备注或正文。
+        提供站点汇总、应用归属、按引用关联和消息数量。默认省略域名和路径。始终省略查询串、备注和正文。
         关联查找独立于 filter，即使按异常筛选也可找到同一会话的其他请求。
       requestBody:
         required: true
@@ -684,6 +684,7 @@ paths:
                 filter: {$ref: '#/components/schemas/RecordFilter'}
                 version: {type: string, description: 可固定为本来源的列表版本}
                 ref: {$ref: '#/components/schemas/Ref'}
+                includeContext: {type: boolean, default: false, description: 为排行榜附上主机、方法和经过遮盖的路径预览。续页时保持不变}
                 limit: {type: integer, minimum: 0, maximum: 20, description: 0 或省略时为 10}
                 cursor: {type: string, description: 上一步的 nextCursor，其余参数保持不变}
       responses:
@@ -2839,6 +2840,7 @@ components:
           description: 按请求量降序，使用代表记录 ID 识别分组，originId 指向所属站点的代表记录。
           required: [origins, routes, topSites, topRoutes]
           properties:
+            contextIncomplete: {type: boolean, description: 部分代表记录的展示信息不可用，分组计数不受影响}
             origins: {type: integer}
             routes: {type: integer}
             topSites:
@@ -2849,6 +2851,7 @@ components:
                 required: [id, count, failures, routes]
                 properties:
                   id: {$ref: '#/components/schemas/ID'}
+                  host: {type: string, maxLength: 256, description: includeContext 时代表记录的主机名}
                   count: {type: integer}
                   failures: {type: integer}
                   routes: {type: integer}
@@ -2861,6 +2864,11 @@ components:
                 properties:
                   id: {$ref: '#/components/schemas/ID'}
                   originId: {$ref: '#/components/schemas/ID'}
+                  host: {type: string, maxLength: 256, description: includeContext 时代表记录的主机名}
+                  method: {type: string, maxLength: 64}
+                  path: {type: string, description: 仅供展示的路径，省略查询串，常见标识符和疑似敏感段会替换为占位符}
+                  masked: {type: boolean, description: 路径含遮盖的片段}
+                  truncated: {type: boolean, description: 路径预览已缩短}
                   count: {type: integer}
                   failures: {type: integer}
                   latency: {$ref: '#/components/schemas/Latency'}

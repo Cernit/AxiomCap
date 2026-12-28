@@ -185,16 +185,22 @@ internal fun ConnectionInstructions(state: RemoteState) {
     if (!adb) {
         val setup = state.setup
         if (setup != null) {
-            var showDigest by remember(setup) { mutableStateOf(false) }
             Section("AI 自动配置") {
-                Link(if (showDigest) "收起" else "校验值", Muted) { showDigest = !showDigest }
                 CopyTextButton("复制给 AI", setup.prompt, showLabel = true)
             }
             ConnectionCode(setup.prompt)
-            Note("首次配对时，仅查看指引和下载文件使用 HTTP。配对及后续连接均使用 HTTPS（自签名证书）。")
-            if (showDigest) {
-                Section("引导页 SHA-256") { CopyTextButton("复制引导页校验值", setup.sha256) }
-                Label(setup.sha256, Modifier.gutter(), 13, mono = true)
+            Note("请在可信局域网内使用。仅查看指引和下载文件使用 HTTP，配对及后续连接均使用 HTTPS（自签名证书）。")
+            HLine(Modifier.fillMaxWidth().gutter()) {
+                Label("引导页 SHA-256（可选核对）", Modifier.weight(1f), 13, Muted)
+                CopyTextButton("复制引导页校验值", setup.sha256)
+            }
+            FlowRow(
+                Modifier.fillMaxWidth().gutter().padding(bottom = 12.dp)
+                    .clearAndSetSemantics { text = AnnotatedString(setup.sha256) },
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                maxItemsInEachRow = 4,
+            ) {
+                for (group in setup.sha256.chunked(8)) Label(group, size = 13, color = Muted, mono = true)
             }
             DividerLine()
         } else Note("AI 下载服务暂不可用，仍可使用下方命令连接。", true)

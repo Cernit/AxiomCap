@@ -21,8 +21,6 @@ import (
 	"dev.axiomcap/remote"
 )
 
-const pairLifetime = 2 * time.Minute
-
 type trustedPC struct {
 	peerInfo
 	Key string `json:"key"`
@@ -128,7 +126,7 @@ func (s *remoteServer) pair(r *http.Request, q remote.PairRequest) (remote.PairR
 		return out, errReadInvalid
 	}
 	p.info.Code = remote.Code(p.binding, key, c.trust.Phone, q.Nonce, p.nonce)
-	p.deadline = time.Now().Add(pairLifetime)
+	p.deadline = time.Now().Add(remote.PairLifetime)
 	p.info.ExpiresMs = p.deadline.UnixMilli()
 	return remote.PairResponse{Request: p.info.ID, ExpiresMs: p.info.ExpiresMs}, nil
 }

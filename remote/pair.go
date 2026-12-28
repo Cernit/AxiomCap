@@ -6,7 +6,11 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
+	"time"
 )
+
+// PairLifetime starts when both peers can display the comparison code.
+const PairLifetime = 5 * time.Minute
 
 // A pairing uses two POSTs. The PC commits before seeing the phone nonce,
 // then opens its commitment on a connection pinned to the first phone key.

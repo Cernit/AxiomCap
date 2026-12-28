@@ -89,18 +89,18 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 
 让电脑和手机连到同一可信局域网，在手机上打开「工具 → 远程连接 → 开启局域网连接」。任选一种连接方式。
 
-- **用 AI 连接**时，点「复制给 AI」，把完整文本粘贴给能访问本机终端和局域网的 AI。它可以直接从手机下载并校验对应的 `axiomcap-mcp` 和 [Skill](tools/axiomcap-mcp/skills/axiomcap/SKILL.md)。APK 内置 Apple 芯片 Mac、Windows x86_64 和 Linux x86_64 三种版本。
+- **用 AI 连接**时，点「复制给 AI」，或手动输入手机显示的网址，让能访问电脑终端和该局域网的 AI 按指引连接。它可以直接从手机下载并校验对应的 `axiomcap-mcp` 和 [Skill](tools/axiomcap-mcp/skills/axiomcap/SKILL.md)。APK 内置 Apple 芯片 Mac、Windows x86_64 和 Linux x86_64 三种版本。
 - **手动连接**时，在电脑上运行手机显示的命令，例如 `axiomcap-mcp connect 192.168.1.103`。默认控制端口是 9527。[ADB 转发](docs/design/CORE-REMOTE.md#使用-adb)仍可单独使用。
 
-首次连接请核对电脑和手机上的六位码，一致时在手机点「确认配对」。之后可以通过 AI 工作，也可运行 `axiomcap-mcp web` 打开网页，或用 `axiomcap-mcp call sessions_list` 查看会话。
+首次连接时，请在手机的五分钟倒计时内核对电脑和手机上的六位码，一致时点「确认配对」。之后可以通过 AI 工作，也可运行 `axiomcap-mcp web` 打开网页，或用 `axiomcap-mcp call sessions_list` 查看会话。
 
-局域网开启时，同一网段的电脑可从[独立下载入口](docs/design/CORE-REMOTE.md#从手机下载电脑程序)取得安装包和说明。引导页默认使用 HTTP 9528 端口。「复制给 AI」只复制显示的那句话。首次安装或更新时，点「校验值」核对引导页的 SHA-256。换网、重开连接或更新应用后，请使用手机显示的最新地址。
+局域网开启时，同一网段的电脑可从[独立下载入口](docs/design/CORE-REMOTE.md#从手机下载电脑程序)取得安装包和说明。引导页默认使用 HTTP 9528 端口。「复制给 AI」只复制显示的那句话。手机单独显示引导页的 SHA-256，供需要时核对。请只在可信局域网下载。换网、重开连接或更新应用后，请使用手机显示的最新地址。
 
 **只配对自己信任的电脑。** 远程开启期间，已配对电脑上的网页、CLI 和 MCP 都能查询可启动的应用、后台启停采集、读取全部会话、修改配置、删除记录及重放请求。手机可以随时关闭远程，或单独解除某台电脑的配对。
 
 电脑配对私钥保存在本地文件中，请勿分享。使用旧版 macOS 或 Windows 系统密钥的电脑需[重新配对一次](docs/design/CORE-REMOTE.md#从系统密钥存储升级)。
 
-AI 客户端使用固定的 stdio 命令 `axiomcap-mcp serve`。换 IP 后程序会在局域网查找原手机。如果网络禁止组播，运行 `axiomcap-mcp connect 新IP` 即可更新地址，原配对继续有效。
+AI 客户端使用固定的 stdio 命令 `axiomcap-mcp serve`。按[安装指引](tools/axiomcap-mcp/skills/axiomcap/references/setup.md)使用不含版本号的程序路径，升级后重启服务即可。换 IP 后程序会在局域网查找原手机。如果网络禁止组播，运行 `axiomcap-mcp connect 新IP` 即可更新地址，原配对继续有效。
 
 [边抓边分析](docs/design/CORE-MCP.md) · [构建、ADB 和 MCP 配置](docs/design/CORE-REMOTE.md) · [设备身份和换网重连](docs/design/CORE-LAN.md) · [接口契约](docs/design/remote-v1.yaml)
 
@@ -118,7 +118,7 @@ axiomcap-mcp call config_get
 axiomcap-mcp call capture_preflight
 axiomcap-mcp call capture_start
 axiomcap-mcp call records_list '{"sessionId":"本次会话ID","source":"liveHistory","includeContext":true}'
-axiomcap-mcp call records_analyze '{"sessionId":"本次会话ID","source":"liveHistory","version":"列表版本"}'
+axiomcap-mcp call records_analyze '{"sessionId":"本次会话ID","source":"liveHistory","version":"列表版本","includeContext":true}'
 ```
 
 要在本次启动时[录制 TCP / UDP 原始包](docs/packets.md#从-axiomcap-mcp-启动)，给 `capture_preflight` 和 `capture_start` 都传入 `{"packets":true}`。省略时沿用手机的下次抓包选项，显式传入 `{"packets":false}` 可关闭本次录制。

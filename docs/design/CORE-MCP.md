@@ -29,7 +29,9 @@
 | `records_body` | 1,024 字节 | 2,048 字节 |
 | 其他分页记录查询、`sessions_list` | 10 条 | 10 条 |
 
-在手机原本接受的参数范围内，较大的 `limit` 会按上表调小。手机按实际页大小签发游标。后续请求保持原参数和时间基准，仅更新 `cursor`。不要在 MCP 和 CLI 之间混用游标。
+桌面端 2.7.0 的工具定义直接标明上表限制。旧客户端沿用原有的手机页大小时，服务仍会按上表调小。手机按实际页大小签发游标。后续请求保持原参数和时间基准，仅更新 `cursor`。不要在 MCP 和 CLI 之间混用游标。
+
+需要看域名和路由时，给 `records_analyze` 加上 `includeContext: true`。最终报告的 `sites.topSites` 和 `sites.topRoutes` 可直接查看 `host`，后者还有 `method` 和 `path`。路径预览会去掉查询串并遮盖常见标识符。默认只给代表记录 ID。接口用途需要结合请求证据判断，推测应明确标注。
 
 - `records_list`、`records_analyze`、`records_fields`、`records_messages`、`records_tags`、`records_checks` 查询历史时，MCP 在内部继续只有扫描进度的页面。遇到第一批数据或最终报告就返回。手机的逐批读取和覆盖范围检查保持不变。
 - 单次工具调用最多请求 128 批，在批次之间检查约 12 秒的时间预算，客户端截止时间较早时会提前交还进度。收到 `scanPending: true` 时尚未查完，用 `nextCursor` 续查。已有结果且仅有 `nextCursor` 时，按需翻页。每个游标只用一次。
@@ -38,7 +40,7 @@
 
 ## 通过 CLI 逐页读取
 
-`axiomcap-mcp call` 和网页保留手机接口的分页行为。CLI 使用与 MCP 相同的参数名，请自行处理进度页。把 `SESSION` 换成正在采集的会话 ID，把 `VERSION` 和 `CURSOR` 换成首页返回的值。没有 `nextCursor` 时跳过续页命令。
+`axiomcap-mcp call` 和网页保留手机接口的分页行为。自定义批量统计可通过本地程序调用 CLI 的 `records_list` 逐页处理，每页最多 80 条。CLI 使用与 MCP 相同的参数名，请自行处理进度页。把 `SESSION` 换成正在采集的会话 ID，把 `VERSION` 和 `CURSOR` 换成首页返回的值。没有 `nextCursor` 时跳过续页命令。
 
 ```sh
 axiomcap-mcp call capture_status

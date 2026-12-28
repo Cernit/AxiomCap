@@ -355,19 +355,26 @@ type OriginSummary struct {
 	Count    int    `json:"count"`
 	Failures int    `json:"failures"`
 	Routes   int    `json:"routes"`
+	Host     string `json:"host,omitempty"`
 }
 type RouteSummary struct {
-	ID       string  `json:"id"`
-	OriginID string  `json:"originId"`
-	Count    int     `json:"count"`
-	Failures int     `json:"failures"`
-	Latency  Latency `json:"latency"`
+	ID        string  `json:"id"`
+	OriginID  string  `json:"originId"`
+	Count     int     `json:"count"`
+	Failures  int     `json:"failures"`
+	Latency   Latency `json:"latency"`
+	Host      string  `json:"host,omitempty"`
+	Method    string  `json:"method,omitempty"`
+	Path      string  `json:"path,omitempty"`
+	Masked    bool    `json:"masked,omitempty"`
+	Truncated bool    `json:"truncated,omitempty"`
 }
 type SiteSummary struct {
-	Origins   int             `json:"origins"`
-	Routes    int             `json:"routes"`
-	TopSites  []OriginSummary `json:"topSites"`
-	TopRoutes []RouteSummary  `json:"topRoutes"`
+	ContextIncomplete bool            `json:"contextIncomplete,omitempty"`
+	Origins           int             `json:"origins"`
+	Routes            int             `json:"routes"`
+	TopSites          []OriginSummary `json:"topSites"`
+	TopRoutes         []RouteSummary  `json:"topRoutes"`
 }
 
 func leading[T any](items []T, item T, limit int, compare func(T, T) int) []T {
@@ -408,7 +415,7 @@ func GroupSites(ctx context.Context, rows []*Sample, limit int) (SiteSummary, er
 			site.Count += route.Count
 			site.Failures += route.Failures
 			site.Routes++
-			item := RouteSummary{route.IDs[0], site.ID, route.Count, route.Failures, route.Latency}
+			item := RouteSummary{ID: route.IDs[0], OriginID: site.ID, Count: route.Count, Failures: route.Failures, Latency: route.Latency}
 			out.TopRoutes = leading(out.TopRoutes, item, limit, func(a, b RouteSummary) int {
 				return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.ID, b.ID))
 			})
