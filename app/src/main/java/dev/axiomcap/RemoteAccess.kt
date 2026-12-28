@@ -20,8 +20,12 @@ internal data class RemotePeer(
 
 internal data class RemoteState(
     val port: Int = 0, val peers: List<RemotePeer> = emptyList(), val window: String = "",
-    val audit: List<Json> = emptyList(), val lan: String = "",
+    val audit: List<Json> = emptyList(), val lan: String = "", val setup: RemoteSetup? = null,
 )
+
+internal data class RemoteSetup(val url: String, val sha256: String) {
+    val prompt = "访问 $url 并根据指引配对抓包程序"
+}
 
 internal class RemoteAccess(private val app: CapApp) {
     val standby by lazy { RemoteStandby(app) }
@@ -110,6 +114,7 @@ internal class RemoteAccess(private val app: CapApp) {
             } else null
             val result = withContext(Dispatchers.IO) {
                 Bridge.invoke(op, "LAN" to link?.cidr.orEmpty(), "Path" to app.recordings.root,
+                    "APK" to if (link != null) app.applicationInfo.sourceDir else null,
                     "ID" to id, "Out" to app.noBackupFilesDir.absolutePath,
                     "Device" to if (opening) json("BackgroundStart" to standby.canStartInBackground()) else null,
                     "Data" to if (opening) RemoteIdentity.encoded else null)
@@ -118,7 +123,8 @@ internal class RemoteAccess(private val app: CapApp) {
                 RemotePeer(it.getString("id"), it.getString("client"), it.str("address"), it.str("code"), it.optLong("expiresMs"))
             }
             state = RemoteState(result.getInt("port"), peers, result.str("window"),
-                result.optJSONArray("audit")?.objects().orEmpty(), result.str("lan"))
+                result.optJSONArray("audit")?.objects().orEmpty(), result.str("lan"),
+                result.optJSONObject("setup")?.let { RemoteSetup(it.getString("url"), it.getString("sha256")) })
             if (opening) issue = ""
             if (watch?.window != state.window) {
                 watch?.close()
@@ -259,7 +265,7 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
                     Box(Modifier.gutter()) {
                         Segments(listOf("局域网", "ADB 转发"), if (lan) 0 else 1) { lan = it == 0 }
                     }
-                    Note(if (lan) "电脑与手机需在同一可信局域网。切换网络后可用新地址重连，配对关系保留。"
+                    Note(if (lan) "请连接同一可信局域网。开启后，局域网内的电脑可下载连接程序和 AI 使用说明。访问手机数据仍需配对。"
                         else "仅监听手机回环地址。在可信电脑上使用 ADB 转发端口。")
                 }
                 else -> ConnectionInstructions(state)

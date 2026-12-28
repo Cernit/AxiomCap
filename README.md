@@ -73,7 +73,7 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 
 感谢为 AxiomCap 提供代码、字体和图标的开源项目及其贡献者。在手机任一主页面点右上角的「更多操作 → 开源许可与致谢」，可以按项目、作者或许可证搜索，离线查看和复制许可原文。
 
-构建时会从 Android 运行时依赖和 Go 引擎中提取模块与版本。新增或升级组件时，请同步核对[项目署名和用途](app/src/main/java/dev/axiomcap/OpenSourceCatalog.kt)与[许可文件](app/src/main/assets/notices/)。
+构建时会从 Android 运行时依赖、Go 引擎和内置电脑程序中提取模块与版本。新增或升级组件时，请同步核对[项目署名和用途](app/src/main/java/dev/axiomcap/OpenSourceCatalog.kt)与[许可文件](app/src/main/assets/notices/)。
 
 ## 游戏和自定义协议
 
@@ -87,9 +87,14 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 
 ## 电脑连接
 
-1. 手机上打开「工具 → 远程连接 → 开启局域网连接」。让电脑和手机连到同一可信局域网。
-2. 在电脑上运行手机显示的命令，例如 `axiomcap-mcp connect 192.168.1.103`。默认端口是 9527。
-3. 核对电脑和手机上的六位码，一致时在手机点「确认配对」。运行 `axiomcap-mcp web` 打开网页，或用 `axiomcap-mcp call sessions_list` 查看会话。
+让电脑和手机连到同一可信局域网，在手机上打开「工具 → 远程连接 → 开启局域网连接」。任选一种连接方式。
+
+- **用 AI 连接**时，点「复制给 AI」，把完整文本粘贴给能访问本机终端和局域网的 AI。它可以直接从手机下载并校验对应的 `axiomcap-mcp` 和 [Skill](tools/axiomcap-mcp/skills/axiomcap/SKILL.md)。APK 内置 Apple 芯片 Mac、Windows x86_64 和 Linux x86_64 三种版本。
+- **手动连接**时，在电脑上运行手机显示的命令，例如 `axiomcap-mcp connect 192.168.1.103`。默认控制端口是 9527。[ADB 转发](docs/design/CORE-REMOTE.md#使用-adb)仍可单独使用。
+
+首次连接请核对电脑和手机上的六位码，一致时在手机点「确认配对」。之后可以通过 AI 工作，也可运行 `axiomcap-mcp web` 打开网页，或用 `axiomcap-mcp call sessions_list` 查看会话。
+
+局域网开启时，同一网段的电脑可从[独立下载入口](docs/design/CORE-REMOTE.md#从手机下载电脑程序)取得安装包和说明。引导页默认使用 HTTP 9528 端口。「复制给 AI」只复制显示的那句话。首次安装或更新时，点「校验值」核对引导页的 SHA-256。换网、重开连接或更新应用后，请使用手机显示的最新地址。
 
 **只配对自己信任的电脑。** 远程开启期间，已配对电脑上的网页、CLI 和 MCP 都能查询可启动的应用、后台启停采集、读取全部会话、修改配置、删除记录及重放请求。手机可以随时关闭远程，或单独解除某台电脑的配对。
 

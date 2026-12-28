@@ -82,6 +82,22 @@ internal fun openSourceProjects(notices: List<String>, modules: List<String>) = 
         "Brian Wang · Kenta Iwasaki · Fabrice Bellard · Charlie Gordon",
         "buke/quickjs-go", "MIT")
 
+    val desktop = "电脑连接程序"
+    githubModule(desktop, "MCP Go SDK", "向 AI 客户端提供 MCP 工具", "Model Context Protocol 贡献者",
+        "modelcontextprotocol/go-sdk", "Apache-2.0 · MIT", "mcp-go-sdk")
+    githubModule(desktop, "JSON Schema Go", "描述 MCP 工具参数", "JSON Schema Go Project Authors",
+        "google/jsonschema-go", "MIT")
+    githubModule(desktop, "flock", "协调电脑端配对文件的并发访问", "The Gofrs · Tim Heckman",
+        "gofrs/flock", "BSD-3-Clause")
+    githubModule(desktop, "zeroconf", "查找局域网中已配对的手机", "Stefan Smarzly · Oleksandr Lobunets",
+        "libp2p/zeroconf/v2", "MIT", "zeroconf")
+    githubModule(desktop, "DNS", "解析局域网发现消息", "The Go Authors · Miek Gieben",
+        "miekg/dns", "BSD-3-Clause")
+    githubModule(desktop, "Segment Encoding", "读写 JSON 数据", "Segment.io, Inc.", "segmentio/encoding", "MIT")
+    githubModule(desktop, "Segment ASM", "加速字节处理", "Segment", "segmentio/asm", "MIT")
+    githubModule(desktop, "URI Template", "解析 URI 模板", "Kohei YOSHIDA",
+        "yosida95/uritemplate/v3", "BSD-3-Clause", "uritemplate")
+
     val go = "Go 运行时与基础库"
     project(go, "Go", "核心引擎的运行时和标准库", "The Go Authors", "go.dev", "BSD-3-Clause", "Go", "Go:")
     fun goLibrary(name: String, purpose: String) {
@@ -93,6 +109,7 @@ internal fun openSourceProjects(notices: List<String>, modules: List<String>) = 
     goLibrary("sys", "系统调用与平台接口")
     goLibrary("crypto", "网络协议使用的加密算法")
     goLibrary("sync", "并发任务同步")
+    goLibrary("oauth2", "MCP SDK 使用的 OAuth 2.0 库")
     goLibrary("time", "速率限制")
     goLibrary("exp", "泛型类型约束")
     githubModule(go, "Google B-tree", "有序数据索引", "Google Inc.", "google/btree", "Apache-2.0", "google-btree")

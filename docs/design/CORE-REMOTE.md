@@ -2,6 +2,24 @@
 
 [设备身份与局域网](CORE-LAN.md) · [OpenAPI 3.1](remote-v1.yaml) · [配置](CORE-CONFIG.md) · [记录与文件](CORE-MUTATIONS.md)
 
+## 从手机下载电脑程序
+
+在手机「工具 → 远程连接」开启局域网，点「复制给 AI」，将界面上显示的那句连接指令粘贴给能访问这台电脑终端和局域网的 AI。首次安装或更新时，点「校验值」核对引导页摘要。首次配对时，请在电脑上查看六位码并在手机确认。只需本地网络即可从手机取得文件，AI 客户端本身可能还需要联网。当前会话无法加载新 MCP 时，先用 CLI 验证 `axiomcap-mcp call capabilities`，再按宿主要求重新加载。
+
+| 电脑 | 清单中的平台 | ZIP 内的程序 |
+| --- | --- | --- |
+| macOS，Apple 芯片 | `darwin-arm64` | `axiomcap-mcp` |
+| Windows x86_64 | `windows-amd64` | `axiomcap-mcp.exe` |
+| Linux x86_64 | `linux-amd64` | `axiomcap-mcp` |
+
+手动下载时也可使用相同步骤。
+
+1. 直接保存「AI 自动配置」网址的原始响应，不跟随重定向。计算文件的 SHA-256，与手机「AI 自动配置 → 校验值」中的值核对。macOS 可用 `shasum -a 256`，Linux 用 `sha256sum`，Windows PowerShell 用 `Get-FileHash -Algorithm SHA256`。不一致时停止安装，检查手机当前地址。
+2. 读取校验通过的 Markdown 首页，按页内 JSON 的 `packages` 选择平台。用同一下载地址拼接 `path`，核对 ZIP 的 `size` 和 `sha256` 后再解压。对照 `executableSha256` 检查程序，对照 `skills` 检查说明。ZIP 内含完整的 `skills/axiomcap` 目录和许可文件。程序哈希相同时可只下载变动的 Skill 文件。
+3. 使用首页列出的控制地址完成配对。下载端口和控制端口可能因占用而变化。手机升级或换网后请使用新复制的内容。已有安装可以保留配对文件，按[连接说明](../../tools/axiomcap-mcp/skills/axiomcap/references/setup.md)更新程序、MCP 启动路径和 Skill。
+
+普通 APK 构建会自动执行 `:app:bundleDesktop`。也可以在仓库根目录运行 `./gradlew :app:bundleDesktop`，单独生成 `app/build/generated/desktopAssets/ai/`。程序与清单共用 [VERSION](../../tools/axiomcap-mcp/VERSION)。其他电脑架构可按下文从源码构建。
+
 ## 首次配对
 
 在电脑上安装与手机同一版本的 `axiomcap-mcp`。从源码构建时，在仓库根目录执行以下命令。Windows 可将输出文件名改为 `axiomcap-mcp.exe`。三个桌面平台都可以关闭 cgo 构建。
@@ -21,7 +39,7 @@ mkdir -p build
 
 **一台电脑只需配对一次。** 使用该电脑配置和密钥的所有本机进程，包括网页代理、命令行和 AI 客户端，都可以调用全部远程功能。旧会话和之后新建、导入的会话都可见。操作可能改变设备配置、删除数据或向原目标重新发送请求。仅在可信电脑上配置。插件自身的运行范围、数据保留上限以及 Android 的 VPN、通知、Root 等系统条件仍然适用。
 
-升级时请同时更新手机和电脑。旧的 HTTP、`-port`、`-lan`、`-pin` 以及网页和 MCP 独立配对的流程已经移除。首次升级到此协议需要重新配对一次。
+升级时请同时更新手机和电脑。旧的 HTTP 控制接口、`-port`、`-lan`、`-pin` 以及网页和 MCP 独立配对的流程已经移除。首次升级到此协议需要重新配对一次。
 
 ### 从系统密钥存储升级
 
@@ -52,7 +70,7 @@ command = "/absolute/path/to/axiomcap-mcp"
 args = ["serve"]
 ```
 
-MCP 可以先启动。首次调用前，在同一个系统账户下运行 `connect` 并完成配对。运行中的 MCP 每次调用都读取当前设备。一次自动扫描期间切换设备会中止这次查询。它提供 53 个业务工具，`pair` 和 `unpair` 只在电脑连接程序中使用。调用 `capabilities` 查看当前支持的操作。插件的启用状态也会影响该列表。
+MCP 可以先启动。首次调用前，在同一个系统账户下运行 `connect` 并完成配对。运行中的 MCP 每次调用都读取当前设备。一次自动扫描期间切换设备会中止这次查询。`pair` 和 `unpair` 只在电脑连接程序中使用。调用 `capabilities` 查看当前支持的操作。插件的启用状态也会影响该列表。
 
 要让 Agent [直接抓包](CORE-CONTROL.md)，在手机「远程连接」允许待命通知。使用本地 VPN 时可提前点「本地 VPN 授权 → 检查」。之后在同一远程连接中，Agent 可按需用 `capture_apps` 查找应用，用 `capture_preflight` 检查，再用 `capture_start` 启动。两个操作都使用手机保存的配置。使用 `config_get` 核对保存的范围，需要调整时先完成[配置预览和保存](CORE-CONFIG.md)。使用 Root 透明代理时，实际授权由手机上的 AxiomCap 在启动时向 Root 管理器确认。
 

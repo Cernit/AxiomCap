@@ -16,6 +16,7 @@ type command struct {
 	RepeaterID       string
 	Practice         string
 	LAN              string
+	APK              string
 	ExpectedRevision string
 	Device           captureDevice
 	Confirmed        bool

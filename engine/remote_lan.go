@@ -6,6 +6,15 @@ import (
 	"net/netip"
 )
 
+// Prefer the documented port, but report the actual address if it is busy.
+func listenRemote(ip netip.Addr, port uint16) (net.Listener, error) {
+	ln, err := net.Listen("tcp4", netip.AddrPortFrom(ip, port).String())
+	if err != nil {
+		return net.Listen("tcp4", netip.AddrPortFrom(ip, 0).String())
+	}
+	return ln, nil
+}
+
 // The Android host selects a physical link, never a host name or a wildcard.
 // A malformed LAN request must not fall back to cleartext.
 func remoteLANPrefix(link string) (netip.Prefix, error) {

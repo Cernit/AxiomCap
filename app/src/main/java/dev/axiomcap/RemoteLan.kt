@@ -13,8 +13,18 @@ import android.os.Build
 import android.os.Process
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
 import java.net.Inet4Address
 import kotlinx.coroutines.*
 
@@ -151,19 +161,51 @@ internal fun StartRemoteButton(app: CapApp, lan: Boolean, modifier: Modifier) {
 }
 
 @Composable
+private fun ConnectionCode(value: String) {
+    // Wrap between arguments while keeping one complete line for accessibility.
+    FlowRow(
+        Modifier.fillMaxWidth().gutter()
+            .background(Base, Soft)
+            .border(1.dp, Hair, Soft)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .clearAndSetSemantics { text = AnnotatedString(value) },
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        for (part in value.split(' ')) Label(part, size = 13, mono = true)
+    }
+}
+
+@Composable
 internal fun ConnectionInstructions(state: RemoteState) {
     val adb = state.lan.isEmpty()
     val host = if (adb) "127.0.0.1" else state.lan.substringBefore('/')
     val address = "$host:${state.port}"
     val connect = "axiomcap-mcp connect " + if (state.port == 9527) host else address
     Section(if (adb) "ADB 转发" else "局域网连接", "已开启")
+    if (!adb) {
+        val setup = state.setup
+        if (setup != null) {
+            var showDigest by remember(setup) { mutableStateOf(false) }
+            Section("AI 自动配置") {
+                Link(if (showDigest) "收起" else "校验值", Muted) { showDigest = !showDigest }
+                CopyTextButton("复制给 AI", setup.prompt, showLabel = true)
+            }
+            ConnectionCode(setup.prompt)
+            Note("首次配对时，仅查看指引和下载文件使用 HTTP。配对及后续连接均使用 HTTPS（自签名证书）。")
+            if (showDigest) {
+                Section("引导页 SHA-256") { CopyTextButton("复制引导页校验值", setup.sha256) }
+                Label(setup.sha256, Modifier.gutter(), 13, mono = true)
+            }
+            DividerLine()
+        } else Note("AI 下载服务暂不可用，仍可使用下方命令连接。", true)
+    }
     InfoRow("设备地址", address, true)
     if (adb) {
         val forward = "adb forward --no-rebind tcp:${state.port} tcp:${state.port}"
         Section("电脑上先转发端口") { CopyTextButton("复制", forward) }
-        Label(forward, Modifier.gutter(), 13, mono = true)
+        ConnectionCode(forward)
     }
     Section("电脑连接命令") { CopyTextButton("复制", connect) }
-    Label(connect, Modifier.gutter(), 14, mono = true)
+    ConnectionCode(connect)
     Note("配对后运行 axiomcap-mcp web 打开网页。AI 客户端只需配置一次 axiomcap-mcp serve。")
 }

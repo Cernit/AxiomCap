@@ -2,20 +2,24 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const (
-	executableName    = "axiomcap-mcp"
-	executableVersion = "2.6.0"
-)
+const executableName = "axiomcap-mcp"
+
+//go:embed VERSION
+var versionFile string
+
+var executableVersion = strings.TrimSpace(versionFile)
 
 const usage = `axiomcap-mcp · AxiomCap 电脑连接程序
 
