@@ -2,9 +2,11 @@ package dev.axiomcap
 
 import android.os.ParcelFileDescriptor
 import android.os.Process as OsProcess
+import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.junit.Assert.*
@@ -19,6 +21,10 @@ class RootProxyTest {
         val full = RootCoverage.parse("OK redirect tun 1 1")
         assertEquals("", full.status)
         assertTrue(full.complete)
+        assertFalse(full.allTun)
+        assertTrue(RootCoverage.parse("OK tun tun 1 1").allTun)
+        assertFalse(RootCoverage.parse("OK tun tun 0 1").allTun)
+        assertFalse(RootCoverage.parse("OK tun direct 1 1").allTun)
         assertTrue(full.covers(RootCoverage.parse("OK tun redirect 1 1")))
         assertEquals("IPv6 TCP 直连", RootCoverage.parse("OK redirect direct 1 1").status)
         assertTrue(RootCoverage.parse("OK direct tun 1 0").status.contains("HTTP/3 仅 IPv4"))
@@ -59,6 +65,15 @@ class RootProxyTest {
 
     private fun proxy(process: Process) =
         RootProxy.start(process, app.assets.open("root_proxy.sh").bufferedReader().use { it.readText() })
+
+    // The coordinator detaches the Root session on a worker. Do not read
+    // final coverage or start the next capture while teardown is pending.
+    private fun shutdown() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { app.capture.shutdown() }
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+        while (app.busy && System.nanoTime() < end) Thread.sleep(20)
+        assertFalse("capture did not stop", app.busy || app.running)
+    }
 
     // A device's Root manager may authorize the application but not adb shell.
     // This opt-in probe runs under the app's own UID and never enables OUTPUT.
@@ -113,7 +128,7 @@ class RootProxyTest {
                 }
             } finally {
                 proxy.close()
-                app.capture.shutdown()
+                shutdown()
             }
         }
     }
@@ -166,7 +181,7 @@ class RootProxyTest {
             exchange("after")
         } finally {
             proxy.close()
-            app.capture.shutdown()
+            shutdown()
             writer.close()
             reader.close()
         }
@@ -216,21 +231,34 @@ class RootProxyTest {
 
     private fun checkTraffic(forceTun: Boolean, device: Boolean = false) {
         val proxy = if (device) RootProxy.open(app) else proxy(shell())
+        val archive = if (device) null else File(app.cacheDir, "test-root-${System.nanoTime()}")
         try {
             val ca = AxiomCapCa.export { it.encoded }
             val cfg = json("Backend" to "tproxy", "Mode" to "debug", "HTTPS" to true,
                 "Rules" to JSONArray()
                     .put(json("Enabled" to true, "Action" to "block", "Path" to "/local"))
                     .put(json("Enabled" to true, "Action" to "block", "Host" to "blocked.axiom.test")))
+            if (archive != null) {
+                cfg.put("Target", "com.android.shell")
+                val apps = CaptureApps.forTarget(cfg.str("Target"))
+                val uids = app.targetUids(apps)
+                assertEquals(mapOf("com.android.shell" to 2000), uids)
+                if (forceTun) assertTrue(app.exclusiveTarget(apps, uids))
+                cfg.put("Recording", app.recordings.config(RecordingOptions(32, 64))
+                    .put("Dir", archive.path).put("Packets", forceTun))
+            }
             val tun = checkNotNull(proxy.openTun(app)) { "TUN handoff failed" }
             val reply = Bridge.invoke("switch", "Config" to cfg, "FD" to tun.detachFd(), "Data" to ca)
             assertTrue(reply.optBoolean("TUN"))
-            app.attachBackend(proxy, "tproxy", "")
+            // Raw mode uses the verified exclusive UID just like CaptureService.
+            // Retain the per-socket lookup test on the ordinary REDIRECT path.
+            app.attachBackend(proxy, "tproxy", if (forceTun) cfg.str("Target") else "")
             proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000),
-                if (forceTun) 0 else reply.getInt("Port4"), if (forceTun) 0 else reply.getInt("Port6"), true)
+                reply.getInt("Port4"), reply.getInt("Port6"), true, packets = forceTun)
             val coverage = checkNotNull(proxy.coverage)
             assertTrue("incomplete setup: $coverage", coverage.complete)
             if (forceTun) assertEquals(RootCoverage(TcpPath.TUN, TcpPath.TUN, true, true), coverage)
+            else if (!device) assertEquals(TcpPath.REDIRECT, coverage.tcp4)
             assertTrue(proxy.verifyHealthy())
             assertTrue(Bridge.invoke("health").optBoolean("Healthy"))
             val result = if (device) run("/data/local/tmp/axiomcap-root-check-h3 $ca local")
@@ -245,7 +273,8 @@ class RootProxyTest {
             }
             assertEquals("rows=$summary", "OK", result)
             val captured = rows.filter { it.str("Session") == reply.str("Session") }
-            assertTrue(captured.toString(), captured.all { it.str("App").isNotBlank() })
+            val unknown = captured.filter { it.str("App").isBlank() }
+            assertTrue(unknown.toString(), unknown.isEmpty())
             val h2 = captured.filter {
                 it.str("Protocol") == "HTTPS/2" && it.str("ALPN") == "h2" && it.optInt("DeliveredCode") == 403 &&
                     it.str("Source") == "Root 透明代理 · HTTPS 抓包"
@@ -266,9 +295,62 @@ class RootProxyTest {
             assertTrue(proxy.verifyHealthy())
             val traffic = Bridge.invoke("traffic")
             assertTrue(traffic.optLong("Up") > 0 && traffic.optLong("Down") > 0)
+            if (archive != null) {
+                proxy.close()
+                Bridge.invoke("switch", "Config" to json("Mode" to "off"))
+                val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (Bridge.invoke("recordStatus").optBoolean("Closing") && System.nanoTime() < end) Thread.sleep(20)
+                val status = checkNotNull(Bridge.invoke("recordStatus").asRecordingStatus())
+                assertFalse(status.closing)
+                assertEquals(reply.str("Session"), status.id)
+                assertEquals("", status.warning)
+                assertEquals(forceTun, status.packets != null)
+                if (forceTun) {
+                    val recorded = Bridge.invoke("packetFlows", "Path" to archive.path, "Session" to status.id,
+                        "Action" to "10.0.2.2:18881")
+                    val flows = recorded.getJSONArray("Items").objects()
+                    assertEquals(setOf("TCP", "UDP"), flows.map { it.str("Transport") }.toSet())
+                    assertTrue(flows.all { it.optInt("Up") > 0 && it.optInt("Down") > 0 })
+                    assertEquals(status.packets!!.count, recorded.getLong("Packets"))
+                    val pcap = File(archive, "test.pcapng")
+                    val fd = ParcelFileDescriptor.open(pcap, ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_WRITE_ONLY)
+                    val saved = Bridge.invoke("packetExport", "Path" to archive.path, "Session" to status.id, "FD" to fd.detachFd())
+                    assertEquals(pcap.length(), saved.getLong("Bytes"))
+                    assertTrue(pcap.length() > 48)
+                    val header = ByteArray(4)
+                    pcap.inputStream().use { assertEquals(4, it.read(header)) }
+                    assertArrayEquals(byteArrayOf(10, 13, 13, 10), header)
+                }
+                checkEchoContent(archive, captured)
+            }
         } finally {
             proxy.close()
-            app.capture.shutdown()
+            shutdown()
+            archive?.deleteRecursively()
+        }
+    }
+
+    private fun checkEchoContent(archive: File, rows: List<Json>) {
+        fun Json.read(op: String, vararg args: Pair<String, Any?>) =
+            Bridge.invoke(op, "Path" to archive.path, "Session" to str("Session"), "ID" to str("Connection"), *args)
+        val echo = rows.filter { it.str("IP") == "10.0.2.2" }
+        val tcp = echo.single { it.str("Transport") == "TCP" }
+        for (direction in listOf("up", "down")) {
+            val stream = tcp.read("payloadStream", "Action" to direction)
+            assertFalse(stream.getBoolean("HasGap"))
+            assertEquals("axiom-stream-2026", String(Base64.decode(stream.str("Data"), Base64.DEFAULT)))
+        }
+        for (port in listOf(18881, 18882)) {
+            val udp = echo.single { it.str("Transport") == "UDP" && it.optInt("Port") == port }
+            val page = udp.read("payloadPage")
+            assertTrue(page.getBoolean("Datagram"))
+            assertEquals(6, page.getInt("Count"))
+            for (number in 1..6) {
+                val item = udp.read("payloadItem", "Offset" to number).getJSONArray("Items").getJSONObject(0)
+                assertEquals(number % 2 == 1, item.getBoolean("Up"))
+                val size = listOf(17, 1350, 4096)[(number - 1) / 2]
+                assertArrayEquals(ByteArray(size) { port.toByte() }, Base64.decode(item.str("Data"), Base64.DEFAULT))
+            }
         }
     }
 
@@ -297,7 +379,7 @@ class RootProxyTest {
             }
         }
         clean()
-        // Only a guard with a confirmed scope rejects a loss of coverage.
+        // A guard with a confirmed scope rejects a loss of coverage.
         proxy(shell()).use { p ->
             assertThrows(IllegalStateException::class.java) {
                 p.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, false, preview)
@@ -317,12 +399,12 @@ class RootProxyTest {
                 app.activated("debug", "root_fixture")
                 val actual = RootCoverage(TcpPath.REDIRECT, TcpPath.DIRECT, false, false)
                 assertEquals(actual, app.rootCoverage)
-                app.capture.shutdown()
+                shutdown()
                 assertNull(app.rootCoverage)
                 assertEquals(actual, app.rootCheckFor("debug")?.coverage)
             }
         } finally {
-            if (app.running) app.capture.shutdown()
+            if (app.running) shutdown()
             app.session = session
             app.configure(original)
         }
@@ -369,6 +451,17 @@ class RootProxyTest {
                 run("su 0 $bin -t mangle -N $chain")
                 installed += bin to chain
                 run("su 0 $bin -t mangle -A $chain -j RETURN")
+            }
+            // A partial setup must not link OUTPUT when packet recording is requested.
+            proxy(shell()).use { raw ->
+                checkNotNull(raw.openTun(app)).use {
+                    assertThrows(RootPacketPathUnavailable::class.java) {
+                        raw.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 0, 0, true, packets = true)
+                    }
+                    assertNull(raw.coverage)
+                    assertFalse(run("su 0 iptables -t mangle -S OUTPUT").contains("AXIOMCAP_"))
+                    assertFalse(run("su 0 ip6tables -t mangle -S OUTPUT").contains("AXIOMCAP_"))
+                }
             }
             checkNotNull(proxy.openTun(app)).use {
                 proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2001), 0, 0, true)

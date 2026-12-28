@@ -2,6 +2,10 @@ package dev.axiomcap
 
 import android.app.NotificationManager
 import android.net.VpnService
+import android.os.ParcelFileDescriptor
+import androidx.activity.compose.setContent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -27,6 +31,86 @@ class CaptureVpnTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("controlVpn") == mode)
         check(!app.running && !app.hasVpn && !app.unpin.config.enabled)
         app.targetUids(target.apps)
+    }
+
+    // Isolated emulator only. The test helper talks exclusively to the
+    // host loopback echo servers. Neither the VPN grant nor UID is changed.
+    @Test fun contentWithoutPackets() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("contentVpn") == "yes")
+        check(VpnService.prepare(app) == null && !app.running && !app.hasVpn)
+        val config = Setup("vpn", target = "com.android.shell")
+        assertEquals(mapOf("com.android.shell" to 2000), app.targetUids(config.apps))
+        val original = app.setup
+        val previous = app.session
+        var session = ""
+        fun show(label: String): SemanticsNodeInteraction {
+            ui.waitUntil(8000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+            return ui.onNodeWithText(label)
+        }
+        try {
+            ui.waitUntil(8000) { app.plugins.loaded && !app.busy }
+            ui.runOnIdle {
+                app.configure(config)
+                app.setPacketRecording(false)
+                app.capture.start("debug", confirmed = true)
+            }
+            ui.waitUntil(8000) { !app.busy }
+            assertTrue(app.message, app.debug)
+            session = app.session
+            val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+            fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
+                .bufferedReader().use { it.readText().trim() }
+            // The VPN service can finish before Android has switched the test
+            // UID to its new route. Only open the test socket once it is in scope.
+            ui.waitUntil(8000) { shell("ip route get 10.0.2.2").contains("src 10.193.0.1 ") }
+            val result = shell("/data/local/tmp/axiomcap-h3 echo")
+            assertEquals("OK", result)
+            ui.waitUntil(8000) { (app.recordingStatus?.payloadCount ?: 0L) >= 18 }
+            assertNull(app.recordingStatus?.packets)
+            val echo = app.rows.filter { it.str("Session") == session && it.str("IP") == "10.0.2.2" }
+            val tcp = echo.single { it.str("Transport") == "TCP" }
+            val udp = echo.single { it.str("Transport") == "UDP" && it.optInt("Port") == 18881 }
+            ui.runOnIdle { app.selected = tcp.str("ID") }
+            show("查看双向内容").performScrollTo().performClick()
+            show("上行 17 B").performClick()
+            show("保存整条上行流").assertExists()
+            show("文本").performClick()
+            show("axiom-stream-2026").assertExists()
+            ui.onNodeWithText("下行").performClick()
+            show("保存整条下行流").assertExists()
+            show("文本").performClick()
+            show("axiom-stream-2026").assertExists()
+            ui.runOnIdle {
+                app.selected = ""
+                app.capture.stop(confirmed = true)
+            }
+            ui.waitUntil(8000) { !app.busy && !app.running && app.recordingStatus?.closing == false }
+            val index = runBlocking { app.recordings.read("recordPage", session) }
+                .getJSONArray("Rows").objects().single { it.str("ID") == udp.str("ID") }
+            ui.runOnIdle {
+                ui.activity.setContent { MaterialTheme { RecordingDetail(app, session, index) {} } }
+            }
+            show("查看双向内容").performScrollTo().performClick()
+            show("UDP 数据报").assertExists()
+            show("#1").performClick()
+            show("数据报 #1").assertExists()
+            show("Hex / ASCII").assertExists()
+            ui.onNodeWithText("下一条").performClick()
+            show("数据报 #2").assertExists()
+            show("下行").assertExists()
+            ui.onNodeWithText("下一条").performClick()
+            show("数据报 #3").assertExists()
+            ui.waitUntil(8000) { ui.onAllNodesWithText("1350 B").fetchSemanticsNodes().isNotEmpty() }
+        } finally {
+            ui.runOnIdle { if (app.running) app.capture.shutdown() }
+            ui.waitUntil(8000) { !app.busy && !Bridge.invoke("recordStatus").optBoolean("Closing") }
+            ui.runOnIdle {
+                app.selected = ""
+                app.configure(original)
+                app.session = previous
+                if (session.isNotEmpty()) app.remove(session)
+            }
+        }
     }
 
     @Test fun cannotStartWithoutPermission() {

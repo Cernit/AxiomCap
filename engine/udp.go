@@ -7,6 +7,7 @@ import (
 )
 
 func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA) {
+	conn = e.transportContent(ctx, &f, conn, true)
 	defer conn.Close()
 	cancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer cancel()
@@ -58,6 +59,9 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 				}
 			}
 			r := c.match(f, nil, 0, "block", "allow")
+			if first && c.capturePaused && r == nil && e.resumeContent(conn, f, s) {
+				reportedProtocol = f.Protocol
+			}
 			// A flow opened while paused can still carry new datagrams after resume.
 			if !c.capturePaused && (f.Protocol != reportedProtocol || r != previousRule) && (r != nil || c.Mode == "debug") {
 				x := e.record(f, s)

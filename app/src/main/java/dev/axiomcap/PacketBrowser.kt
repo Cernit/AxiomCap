@@ -55,8 +55,8 @@ private fun ExportPackets(app: CapApp, session: String, flow: Int) {
 
 // Keep a visible page while a newer checkpoint is being read.
 @Composable
-private fun PacketRead(
-    liveRevision: Any?, vararg keys: Any?, read: suspend () -> Json, render: @Composable (Json) -> Unit,
+internal fun CheckpointRead(
+    liveRevision: Any?, vararg keys: Any?, subject: String = "原始包", read: suspend () -> Json, render: @Composable (Json) -> Unit,
 ) = key(keys.toList()) {
     var result by remember { mutableStateOf<Json?>(null) }
     var error by remember { mutableStateOf("") }
@@ -68,11 +68,11 @@ private fun PacketRead(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message ?: "未能读取原始包"
+            error = e.message ?: "未能读取$subject"
         }
     }
     when {
-        error.isNotEmpty() -> Empty(Glyph.TriangleAlert, "无法读取原始包", error) {
+        error.isNotEmpty() -> Empty(Glyph.TriangleAlert, "无法读取$subject", error) {
             Link("重试", Active) { retry++ }
         }
         result == null -> Note("正在读取…")
@@ -117,7 +117,7 @@ internal fun PacketBrowser(app: CapApp, session: String, back: () -> Unit, initi
     when {
         packet > 0 -> PacketDetail(app, session, flow, packet) { packet = 0 }
         flow > 0 -> Page("包时间线", { flow = 0 }, action = { ExportPackets(app, session, flow) }) {
-            PacketRead(revision to (stats == 0), flow, number, read = {
+            CheckpointRead(revision to (stats == 0), flow, number, read = {
                 store.read("packetPage", session, "ID" to flow.toString(), "Offset" to number,
                     "Action" to if (stats == 0) "rates" else "")
             }) { page ->
@@ -184,7 +184,7 @@ internal fun PacketBrowser(app: CapApp, session: String, back: () -> Unit, initi
                     overview.requestScrollToItem(0)
                 }
             }
-            PacketRead(revision, offset, term, read = {
+            CheckpointRead(revision, offset, term, read = {
                 if (term.isNotEmpty()) delay(180)
                 store.read("packetFlows", session, "Offset" to offset, "Action" to term)
             }) { page ->
@@ -204,7 +204,7 @@ internal fun PacketBrowser(app: CapApp, session: String, back: () -> Unit, initi
                             Note(listOf(status.issue, "本机漏记 ${status.missed} 个包 · 队列 ${status.queue} · 存储 ${status.storage} · 连接上限 ${status.overflow} · 无效 ${status.invalid}")
                                 .filter(String::isNotBlank).joinToString("\n"), true)
                         }
-                        Note("本地 VPN 应用侧 · 按 IP 包数排序。协议标签为推测。导出包含${if (live) "当前已写入的" else ""}全部连接和原始载荷。")
+                        Note("应用侧 TUN · 按 IP 包数排序。协议标签为推测。导出包含${if (live) "当前已写入的" else ""}全部连接和原始载荷。")
                         if (items.isEmpty()) Note(if (term.isEmpty()) "还没有已保存的 TCP 或 UDP 包" else "没有匹配的连接")
                     }
                     items(items, key = { it.getInt("ID") }) { f ->

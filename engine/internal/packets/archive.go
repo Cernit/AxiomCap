@@ -257,9 +257,13 @@ func (w *Writer) checkpoint() bool {
 			off += 4
 		}
 	}
+	return publishIndex(w.dir, IndexName, b)
+}
+
+func publishIndex(dir, name string, b []byte) bool {
 	le.PutUint32(b[28:], indexCRC(b))
-	tmp := filepath.Join(w.dir, "."+IndexName)
-	if os.WriteFile(tmp, b, 0600) != nil || os.Rename(tmp, filepath.Join(w.dir, IndexName)) != nil {
+	tmp := filepath.Join(dir, "."+name)
+	if os.WriteFile(tmp, b, 0600) != nil || os.Rename(tmp, filepath.Join(dir, name)) != nil {
 		_ = os.Remove(tmp)
 		return false
 	}

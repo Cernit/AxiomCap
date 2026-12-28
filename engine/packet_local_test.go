@@ -18,7 +18,8 @@ func TestPacketScope(t *testing.T) {
 		{Mode: "debug", Backend: "vpn"},
 		{Mode: "debug", Backend: "vpn", Apps: &captureApps{Mode: "include", Packages: []string{"dev.netlab"}}},
 		{Mode: "debug", Backend: "ecapture", Target: "dev.netlab"},
-		{Mode: "debug", Backend: "tproxy", Target: "dev.netlab"},
+		{Mode: "debug", Backend: "tproxy"},
+		{Mode: "debug", Backend: "tproxy", Apps: &captureApps{Mode: "exclude", Packages: []string{"dev.netlab"}}},
 		{Mode: "guard", Backend: "vpn", Target: "dev.netlab"},
 	} {
 		c.Recording = o
@@ -27,6 +28,14 @@ func TestPacketScope(t *testing.T) {
 		}
 	}
 	e := newEngine()
+	c := Config{Mode: "debug", Backend: "tproxy", Target: "dev.netlab", Recording: o}
+	if err := c.validateCapture(); err != nil {
+		t.Fatal(err)
+	}
+	guard := e.switchMode(Config{Mode: "guard", Backend: "tproxy"})
+	if _, err := e.execute(command{Op: "switch", Config: c}, nil); err == nil || guard.Err() != nil || e.lastRecorder != nil {
+		t.Fatal("missing Root TUN must fail before switching", err)
+	}
 	o.Packets = false
 	e.switchMode(Config{Mode: "debug", Backend: "vpn", Target: "dev.netlab", Recording: o})
 	if e.lastRecorder.tap != nil || stopDisk(t, e).Packets != nil {

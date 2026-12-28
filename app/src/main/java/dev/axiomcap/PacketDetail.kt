@@ -26,7 +26,9 @@ internal fun PacketDetail(app: CapApp, session: String, flow: Int, position: Lon
             if (result.error.isEmpty()) Note("正在读取…") else RecordingError(result, back)
         }
         frames -> pages.SaveableStateProvider("frames") {
-            TCPFrames(app, session, flow, position, packet.optBoolean("Up"), { decoder = it }, { frames = false })
+            TCPFrames(app, "flow-$flow-$position", packet.optBoolean("Up"), null, { decoder = it }, { frames = false }) { rule ->
+                app.recordings.read("packetFrames", session, "ID" to flow.toString(), "Rev" to position, "Read" to rule)
+            }
         }
         else -> pages.SaveableStateProvider("packet") {
             val raw = remember(packet) { Base64.decode(packet.str("Raw"), Base64.DEFAULT) }
@@ -72,17 +74,21 @@ internal fun PacketDetail(app: CapApp, session: String, flow: Int, position: Lon
 }
 
 @Composable
-private fun PacketBytes(app: CapApp, data: ByteArray, down: Boolean, name: String, decode: (ByteArray) -> Unit) {
+internal fun PacketBytes(app: CapApp, data: ByteArray, down: Boolean, name: String, decode: (ByteArray) -> Unit) {
     if (data.isEmpty()) {
         Note("消息体为空")
         return
     }
-    var start by rememberSaveable { mutableIntStateOf(0) }
-    var end by rememberSaveable { mutableIntStateOf(data.size) }
+    // A live TCP page may grow while reading it. Follow its end until a
+    // range is selected, then keep the exact selected bytes and viewer mode.
+    var firstByte by rememberSaveable { mutableIntStateOf(0) }
+    var limit by rememberSaveable { mutableIntStateOf(-1) }
+    val end = limit.takeIf { it in 1..data.size } ?: data.size
+    val start = firstByte.takeIf { it in 0 until end } ?: 0
     var editing by rememberSaveable { mutableStateOf(false) }
     if (editing) ByteRange(data.size, start, end, { editing = false }) { first, last ->
-        start = first
-        end = last
+        firstByte = first
+        limit = last
         editing = false
     }
     val selected = remember(data, start, end) {
@@ -99,7 +105,7 @@ private fun PacketBytes(app: CapApp, data: ByteArray, down: Boolean, name: Strin
     }
     if (selected !== data) HLine(Modifier.fillMaxWidth().gutter()) {
         Label("偏移 $start · 选中 ${selected.size} / ${data.size} B", Modifier.weight(1f), 13, Muted)
-        Link("恢复全部") { start = 0; end = data.size }
+        Link("恢复全部") { firstByte = 0; limit = -1 }
     }
     when (mode) {
         0 -> key(selected) { ProtoRaw(selected, hex = true) }
@@ -136,8 +142,9 @@ private fun ByteRange(size: Int, start: Int, end: Int, close: () -> Unit, apply:
 }
 
 @Composable
-private fun TCPFrames(
-    app: CapApp, session: String, flow: Int, position: Long, up: Boolean, decode: (ByteArray) -> Unit, back: () -> Unit,
+internal fun TCPFrames(
+    app: CapApp, name: String, up: Boolean, streamOffset: Long?, decode: (ByteArray) -> Unit, back: () -> Unit,
+    read: suspend (Json) -> Json,
 ) {
     var width by rememberSaveable { mutableIntStateOf(1) }
     var little by rememberSaveable { mutableStateOf(false) }
@@ -151,7 +158,9 @@ private fun TCPFrames(
     val length = offset?.let { a -> after.toIntOrNull()?.let { b -> a + size + b } }
     Page("TCP 分帧", back) {
         Scroll {
-            Note("从所选包载荷的首字节开始，仅拼接${if (up) "上行" else "下行"}数据。请选择一条消息的起始包。遇到记录中断或序号不连续时停止。")
+            val side = if (up) "上行" else "下行"
+            Note(if (streamOffset == null) "从所选包载荷的首字节开始，仅拼接${side}数据。请选择一条消息的起始包。遇到记录中断或序号不连续时停止。"
+                else "从${side}字节流的偏移 $streamOffset 开始，遇到记录中断时停止。可返回字节流跳转到其他起点。")
             Section("长度字段宽度")
             Column(Modifier.gutter()) {
                 Segments(listOf("1 字节", "2 字节", "4 字节"), width) { width = it; rule = "" }
@@ -184,8 +193,8 @@ private fun TCPFrames(
                     "Offset" to offset, "Header" to length).toString()
             }
             if (length != null && length > 256) Note("消息头不能超过 256 字节", true)
-            if (rule.isNotEmpty()) RecordingRead(session, flow, position, rule, attempt, read = {
-                app.recordings.read("packetFrames", session, "ID" to flow.toString(), "Rev" to position, "Read" to Json(rule))
+            if (rule.isNotEmpty()) RecordingRead(name, rule, attempt, read = {
+                read(Json(rule))
             }) { response ->
                 val frames = response.optJSONArray("Frames")
                 val count = frames?.length() ?: 0
@@ -200,7 +209,7 @@ private fun TCPFrames(
                     }
                     key(index) {
                         val data = remember(frames, index) { Base64.decode(frames.getString(index), Base64.DEFAULT) }
-                        PacketBytes(app, data, !up, "flow-$flow-$position-frame-${index+1}", decode)
+                        PacketBytes(app, data, !up, "$name-frame-${index+1}", decode)
                     }
                 }
             }

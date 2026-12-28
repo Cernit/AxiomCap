@@ -74,7 +74,7 @@ func TestRemotePacketStart(t *testing.T) {
 			t.Fatal(tc, check)
 		}
 		start := beginControl(t, e, plan, ready)
-		want := packetLaunch{Target: ready.PacketTarget, ServerFirstPort: tc.port}
+		want := packetLaunch{Backend: ready.Backend, Target: ready.PacketTarget, ServerFirstPort: tc.port}
 		if start.State != "pending" || (start.LaunchPackets != nil) != tc.on || tc.on && *start.LaunchPackets != want {
 			t.Fatal(tc, start)
 		}
@@ -136,9 +136,9 @@ func TestPacketStartBlockersAndRecheck(t *testing.T) {
 		change func(*captureDevice)
 		want   string
 	}{
-		{func(d *captureDevice) { d.Backend = "tproxy" }, "packets_require_single_vpn"},
-		{func(d *captureDevice) { d.Backend = "ecapture" }, "packets_require_single_vpn"},
-		{func(d *captureDevice) { d.PacketTarget = "" }, "packets_require_single_vpn"},
+		{func(d *captureDevice) { d.Backend = "tproxy"; d.PacketUIDUnavailable = true }, "packets_require_exclusive_uid"},
+		{func(d *captureDevice) { d.Backend = "ecapture" }, "packets_require_single_app"},
+		{func(d *captureDevice) { d.PacketTarget = "" }, "packets_require_single_app"},
 		{func(d *captureDevice) { d.PacketTarget = "dev.changed" }, "device_busy"},
 		{func(d *captureDevice) { d.PacketUIDUnavailable = true }, "packets_require_exclusive_uid"},
 		{func(d *captureDevice) { d.VPNReady = false }, "vpn_permission_required"},
@@ -169,5 +169,44 @@ func TestPacketStartBlockersAndRecheck(t *testing.T) {
 	ready.ServerFirstPort++
 	if r := beginControl(t, e, plan, ready); r.State != "failed" || r.Blocker != "device_busy" || r.LaunchPackets != nil {
 		t.Fatal("accepted changed packet options", r)
+	}
+}
+
+func TestRootPacketLaunchBoundToBackend(t *testing.T) {
+	d := setupWorkspace(t)
+	e := d.e
+	pc := d.pair("mcp")
+	e.control.backgroundStart = true
+	saveDomain(t, e, "backend", `{"backend":"tproxy"}`, true)
+	device := captureDevice{Backend: "tproxy", AppsReady: true, RemoteReady: true, OtherVPN: true, PacketTarget: "dev.original", Packets: true}
+	if p := e.preflightLocked(device); !p.Ready || !p.RootCheckOnStart || !p.Packets {
+		t.Fatal(p)
+	}
+	for _, fail := range []bool{true, false} {
+		d.post(pc, "capture_start", map[string]any{"operationId": uid(), "packets": true, "serverFirstPort": 9000}, 200, nil)
+		plan := takeControl(t, e)
+		check := controlCall[controlResult](t, e, command{Op: "controlCheck", ID: plan.ID, Device: device})
+		if check.State != "pending" {
+			t.Fatal(check)
+		}
+		begin := beginControl(t, e, plan, device)
+		if begin.LaunchPackets == nil || *begin.LaunchPackets != (packetLaunch{Backend: "tproxy", Target: device.PacketTarget, ServerFirstPort: 9000}) {
+			t.Fatal(begin)
+		}
+		if fail {
+			r := controlCall[controlResult](t, e, command{Op: "controlFinish", ID: plan.ID, Action: "packets_require_root_tun"})
+			if r.State != "failed" || r.Blocker != "packets_require_root_tun" || r.Status.Running {
+				t.Fatal(r)
+			}
+			continue
+		}
+		opts := diskTestOptions(t)
+		opts.Packets, opts.ServerFirstPort = true, 9000
+		e.switchMode(Config{Mode: "debug", Backend: "tproxy", Target: device.PacketTarget, Recording: opts})
+		finishControl(t, e, plan, "")
+		if s := e.captureLocked(); !s.Packets || s.Backend != "tproxy" || s.ServerFirstPort != 9000 {
+			t.Fatal(s)
+		}
+		stopDisk(t, e)
 	}
 }

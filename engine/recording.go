@@ -53,7 +53,8 @@ func (o recordingOptions) valid() bool {
 }
 
 type recordingStatus struct {
-	Packets                                       *packets.Status `json:",omitempty"`
+	Packets                                       *packets.Status        `json:",omitempty"`
+	Payloads                                      *packets.PayloadStatus `json:",omitempty"`
 	Flagged, High, Unchecked                      int
 	Replays, Modified, Blocked, Hits, Annotations int
 	Source, App, OfflineTitle                     string
@@ -88,10 +89,11 @@ type recordEvent struct {
 }
 
 type recorder struct {
-	feed    listFeed
-	edited  map[string]annotationView   // Notes surviving late completions, protected by Engine.mu.
-	streams map[string]*recordingStream // Active original HTTP bodies, protected by Engine.mu.
-	tap     *packets.Tap
+	feed     listFeed
+	edited   map[string]annotationView   // Notes surviving late completions, protected by Engine.mu.
+	streams  map[string]*recordingStream // Active original HTTP bodies, protected by Engine.mu.
+	tap      *packets.Tap
+	payloads *packets.Tap // application-side streams and datagrams, independent of IP recording
 	// This lock protects only enqueue and close, never file I/O.
 	mu                 sync.Mutex
 	closed             bool
@@ -162,6 +164,10 @@ func (e *Engine) startRecordingLocked(o recordingOptions, c Config) {
 	r := &recorder{queue: make(chan recordEvent, recordQueueRows+maxReadSlots), done: make(chan struct{})}
 	m := recordingStatus{ID: e.session, Target: c.Target, Apps: c.Apps, Backend: c.Backend,
 		Started: time.Now().UnixMilli(), Limit: int64(o.BudgetMiB) << 20, BodyKiB: o.BodyKiB}
+	if c.Mode == "debug" && packetBackend(c.Backend) {
+		r.payloads = packets.NewTap()
+		m.Payloads = &packets.PayloadStatus{}
+	}
 	if o.Packets && c.packetScope() {
 		r.tap = packets.NewTap()
 		m.Packets = &packets.Status{}
@@ -276,6 +282,7 @@ func (e *Engine) stopRecordingLocked() {
 	e.reads.dropLiveLocked(func(v *liveSnapshot) bool { return v.writer == r })
 	e.reads.mu.Unlock()
 	r.tap.Flush(true)
+	r.payloads.Flush(true)
 	// Drain any pending findings before sealing the recording, without
 	// waiting for JS from a foreground-service stop callback.
 	if e.passive.running {
@@ -538,6 +545,7 @@ func validSideName(name string) bool {
 
 func (r *recorder) run(o recordingOptions) {
 	defer r.tap.Dispose()
+	defer r.payloads.Dispose()
 	m := r.state()
 	m.Closing = false // transient state, never store it on disk
 	s, err := openStore(o.Dir, m.ID)
@@ -567,6 +575,16 @@ func (r *recorder) run(o recordingOptions) {
 		w.meta.Bytes += raw.Append(b, w.meta.Limit-w.meta.Bytes-maxFrame)
 		r.tap.Release(b)
 	}
+	var content *packets.PayloadWriter
+	payloadReady := r.payloads.Ready()
+	if r.payloads != nil {
+		content = packets.NewPayloadWriter(s.dir)
+		defer content.Close()
+	}
+	appendPayload := func(b *packets.Batch) {
+		w.meta.Bytes += content.Append(b, w.meta.Limit-w.meta.Bytes-maxFrame)
+		r.payloads.Release(b)
+	}
 	var marks *[]moment
 	flush := func(done bool) {
 		if raw != nil {
@@ -578,6 +596,14 @@ func (r *recorder) run(o recordingOptions) {
 			}
 			status := raw.Checkpoint(r.tap.Lost())
 			w.meta.Packets = &status
+		}
+		if content != nil {
+			r.payloads.Flush(done)
+			for range len(payloadReady) {
+				appendPayload(<-payloadReady)
+			}
+			status := content.Checkpoint(r.payloads.Lost())
+			w.meta.Payloads = &status
 		}
 		marks = r.moments.Load()
 		if marks != nil {
@@ -608,8 +634,11 @@ func (r *recorder) run(o recordingOptions) {
 		case b := <-ready:
 			appendBatch(b)
 			dirty = true
+		case b := <-payloadReady:
+			appendPayload(b)
+			dirty = true
 		case <-tick.C:
-			if dirty || r.moments.Load() != marks || r.tap.Pending() {
+			if dirty || r.moments.Load() != marks || r.tap.Pending() || r.payloads.Pending() {
 				flush(false)
 				dirty = false
 			}
@@ -671,6 +700,7 @@ func (r *recorder) run(o recordingOptions) {
 
 func (r *recorder) failed(m recordingStatus) {
 	r.tap.Flush(true)
+	r.payloads.Flush(true)
 	m.Issue = "无法创建抓包文件，当前记录仅在实时列表中显示"
 	status := m
 	r.status.Store(&status)

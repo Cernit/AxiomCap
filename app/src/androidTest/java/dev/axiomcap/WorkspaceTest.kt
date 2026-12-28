@@ -434,6 +434,30 @@ class WorkspaceTest {
     }
 
     @Test
+    fun growingStreamPreservesViewerModeAndRange() {
+        val app = ui.activity.application as CapApp
+        var sample by mutableStateOf("abc")
+        ui.runOnIdle {
+            ui.activity.setContent {
+                MaterialTheme { Scroll { PacketBytes(app, sample.toByteArray(), false, "test-data") {} } }
+            }
+        }
+        ui.onNodeWithText("文本").performClick()
+        waitText("abc")
+        ui.runOnIdle { sample = "abcdef" }
+        waitText("abcdef")
+        ui.onNodeWithText("范围").performClick()
+        ui.onNodeWithContentDescription("留空表示一直到末尾").performTextInput("2")
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        ui.onNodeWithText("应用").performClick()
+        waitText("ab")
+        ui.runOnIdle { sample = "abcdefg" }
+        waitText("偏移 0 · 选中 2 / 7 B")
+        ui.onNodeWithText("恢复全部").performClick()
+        waitText("abcdefg")
+    }
+
+    @Test
     fun gameCaptureKeepsServerFirstPortOptionalAndCollapsed() {
         val app = ui.activity.application as CapApp
         val original = app.setup
@@ -468,6 +492,14 @@ class WorkspaceTest {
             toggle.performScrollTo().performClick().performClick()
             field.assertDoesNotExist()
             ui.runOnIdle { assertEquals("", app.serverFirstPort) }
+            ui.runOnIdle { app.configure(Setup("tproxy", target = "dev.netlab")) }
+            toggle.assertIsOff().performClick()
+            ui.onNodeWithText("本次 TCP 和 UDP 都将走 Root TUN", substring = true).performScrollTo().assertIsDisplayed()
+            ui.runOnIdle {
+                assertEquals("dev.netlab", app.packetTarget)
+                app.configure(Setup("vpn", target = "dev.netlab"))
+                assertEquals("", app.packetTarget)
+            }
         } finally {
             ui.runOnIdle {
                 app.setPacketRecording(false)

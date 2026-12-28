@@ -124,7 +124,8 @@ func (s recordStore) recoverForEdit(f *os.File, index frameIndex, m *recordingSt
 	}
 	m.Bytes = index.size
 	for _, entry := range files {
-		if !validSideName(entry.Name()) && entry.Name() != packets.DataName && entry.Name() != packets.IndexName {
+		if !validSideName(entry.Name()) && entry.Name() != packets.DataName && entry.Name() != packets.IndexName &&
+			entry.Name() != packets.PayloadDataName && entry.Name() != packets.PayloadIndexName {
 			continue
 		}
 		item, err := entry.Info()

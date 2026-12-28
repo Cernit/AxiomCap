@@ -1881,7 +1881,7 @@ components:
       not: {const: dev.axiomcap}
     PacketChoice:
       type: boolean
-      description: 仅对本次抓包生效。省略时沿用手机的下次抓包选项。显式指定时同时覆盖端口，未指定端口则留空。开启需要本地 VPN 和单个独占 UID 的目标应用
+      description: 仅对本次抓包生效。省略时沿用手机的下次抓包选项。显式指定时同时覆盖端口，未指定端口则留空。开启需要本地 VPN 或 Root 透明代理和单个独占 UID 的目标应用。Root 启动时还会检查 IPv4 和 IPv6 的 TCP、UDP 是否均可通过 TUN 转发
     ServerFirstPort:
       type: integer
       minimum: 1
@@ -1890,7 +1890,7 @@ components:
       description: 可选的服务端先发 TCP 端口，须同时指定 packets=true。端口 53 保留给 DNS
     CaptureBlocker:
       type: string
-      enum: [background_restricted, target_unavailable, packets_require_single_vpn, packets_require_exclusive_uid, root_required, root_unavailable, managed_observer, observer_unconfigured, vpn_in_use, vpn_permission_required, storage_low, plugins_busy, device_busy, capture_running, guard_active, pending_breakpoints]
+      enum: [background_restricted, target_unavailable, packets_require_single_app, packets_require_exclusive_uid, packets_require_root_tun, root_required, root_unavailable, managed_observer, observer_unconfigured, vpn_in_use, vpn_permission_required, storage_low, plugins_busy, device_busy, capture_running, guard_active, pending_breakpoints]
     CaptureTarget:
       type: object
       additionalProperties: false

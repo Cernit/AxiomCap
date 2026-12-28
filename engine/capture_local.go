@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net"
 	"os"
 	"sync"
 
@@ -10,10 +11,12 @@ import (
 
 var lifecycle sync.Mutex
 
-// Only a per-application VpnService supplies a complete IP view of both
-// transports. Android also verifies the selected package owns its UID.
+// Both backends can supply a per-application TUN. Android verifies the UID
+// and, for Root, checks the actual routes before committing the rules.
+func packetBackend(backend string) bool { return backend == "vpn" || backend == "tproxy" }
+
 func (c Config) packetScope() bool {
-	return c.Mode == "debug" && c.Backend == "vpn" && c.Apps == nil && workspace.ValidPackage(c.Target)
+	return c.Mode == "debug" && packetBackend(c.Backend) && c.Apps == nil && workspace.ValidPackage(c.Target)
 }
 
 // Check the same conditions when a saved configuration is loaded and when
@@ -29,7 +32,7 @@ func (c Config) validateCapture() error {
 		return errors.New("抓包存储设置无效")
 	}
 	if c.Recording != nil && c.Recording.Packets && !c.packetScope() {
-		return errors.New("原始包录制仅支持本地 VPN 指定单个应用")
+		return errors.New("录制原始包需要选择本地 VPN 或 Root 透明代理，并指定单个应用")
 	}
 	if len(c.UnpinMacKey) != 0 && len(c.UnpinMacKey) != 32 {
 		return errors.New("Unpin 会话密钥长度无效")
@@ -85,11 +88,20 @@ func (e *Engine) switchCapture(cmd command, owner ownerLookup) (any, error) {
 				}
 			}()
 		}
+		raw := c.Recording != nil && c.Recording.Packets
+		if raw && tun == nil {
+			return nil, errors.New("Root 原始包录制需要可用的 TUN 接口")
+		}
 		ca, err := e.captureCA(c, cmd.Data)
 		if err != nil {
 			return nil, err
 		}
-		ln4, ln6 := listenTProxy()
+		// A REDIRECT socket has already lost the TCP segment boundaries.
+		// Zero ports make the Root helper try only TUN for both families.
+		var ln4, ln6 net.Listener
+		if !raw {
+			ln4, ln6 = listenTProxy()
+		}
 		if ln4 == nil && ln6 == nil && tun == nil {
 			return nil, errors.New("Root 透明代理的 TCP 监听和 TUN 均不可用")
 		}

@@ -91,7 +91,7 @@ class CapApp : Application() {
     internal fun setPacketRecording(enabled: Boolean) {
         if (debug || busy) return
         clearPacketOptions()
-        if (enabled && setup.capabilities == Backend.VPN) packetTarget = setup.target
+        if (enabled) packetTarget = setup.packetApp
     }
 
     private fun clearPacketOptions() {

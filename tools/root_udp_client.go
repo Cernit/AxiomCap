@@ -127,6 +127,32 @@ func datagrams() error {
 			}
 		}
 	}
+	return nil
+}
+
+func echoTraffic() error {
+	c, err := net.DialTimeout("tcp4", "10.0.2.2:18881", 4*time.Second)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(4 * time.Second))
+	for _, s := range []string{"axiom-", "stream-", "2026"} {
+		if _, err := io.WriteString(c, s); err != nil {
+			return err
+		}
+		b := make([]byte, len(s))
+		if _, err := io.ReadFull(c, b); err != nil {
+			return err
+		}
+		if string(b) != s {
+			return fmt.Errorf("unexpected TCP echo")
+		}
+	}
+	return datagrams()
+}
+
+func blockedDNS() error {
 	// Exercise connected socket attribution, too. A domain rule rejects
 	// the DNS query locally; the instrumentation checks its recorded name.
 	dns, err := net.Dial("udp4", "192.0.2.7:53")
@@ -152,6 +178,14 @@ func datagrams() error {
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "serve" {
 		serve()
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "echo" {
+		if err := echoTraffic(); err != nil {
+			fmt.Println(err)
+			return
+		}
+		fmt.Println("OK")
 		return
 	}
 	localOnly := len(os.Args) == 3 && os.Args[2] == "local"
@@ -184,7 +218,11 @@ func main() {
 		}
 	}
 	if !localOnly {
-		if err := datagrams(); err != nil {
+		if err := echoTraffic(); err != nil {
+			fmt.Println(err)
+			return
+		}
+		if err := blockedDNS(); err != nil {
 			fmt.Println(err)
 			return
 		}

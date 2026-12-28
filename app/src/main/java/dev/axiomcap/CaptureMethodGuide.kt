@@ -97,8 +97,9 @@ private fun NetworkSupport(stacked: Boolean, coverage: RootCoverage?, live: Bool
     ComparisonRow(stacked, "IPv6 TCP", supported, forwarding(coverage?.tcp6?.forwarded, live), reported)
     ComparisonRow(stacked, "IPv4 UDP", supported, forwarding(coverage?.udp4, live), unsupported)
     ComparisonRow(stacked, "IPv6 UDP", supported, forwarding(coverage?.udp6, live), unsupported)
-    ComparisonRow(stacked, "原始包和 PCAPNG", Cell("指定单应用"), unsupported, unsupported)
-    Note("本地 VPN 选择单个应用后，可在「其他设置」开启 TCP / UDP 原始包录制。加密流量保留接口上的密文。")
+    ComparisonRow(stacked, "TCP 字节流和 UDP 数据报", supported, Cell("已转发连接"), unsupported)
+    ComparisonRow(stacked, "原始包和 PCAPNG", Cell("指定单应用"), Cell("单应用 · 需 TUN"), unsupported)
+    Note("普通抓包可从连接详情查看双向内容。选择独占 UID 的单个应用后，可在「其他设置」另存完整 IP 包。Root 录制原始包需双栈 TCP 和 UDP 都走 TUN。加密流量保留密文。")
     Note("本地 VPN 可能替换现有 VPN。选择 Root 代理后会自动检测转发能力，无需等待即可抓包。TCP 在系统重定向不可用时尝试 TUN。未接管的流量保持直连。受 VPN 保护的连接可能抓不到。")
     Note("旁路不转发流量，只显示 eCapture 上报的 HTTP 消息。自动启停需要 Root 和兼容内核。手动订阅时，AxiomCap 不申请 Root。")
 }
@@ -133,7 +134,7 @@ private fun ProtocolSupport(stacked: Boolean, coverage: RootCoverage?) {
     ComparisonRow(stacked, "TLS 握手", supported, tcp, unsupported)
     ComparisonRow(stacked, "QUIC 握手", supported, udp, unsupported)
     Note("明文 HTTP/1.x 和 h2c 无需证书。HTTP/3（QUIC v1、v2 的 h3）需要解析 HTTPS 并转发对应 IP 版本的 UDP。Root 代理无法转发时可改用本地 VPN。")
-    Note("加密透传时只能看到连接和可识别的握手信息。其他 QUIC 和 DTLS 不解析正文。")
+    Note("加密透传时可查看传输字节和可识别的握手信息。其他 QUIC 和 DTLS 不解析正文。")
     ComparisonRow(stacked, "DNS · TCP", supported, tcp, unsupported)
     ComparisonRow(stacked, "DNS · UDP", supported, udp, unsupported)
     val http = when {
