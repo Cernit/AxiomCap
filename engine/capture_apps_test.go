@@ -14,7 +14,7 @@ import (
 
 func TestCaptureAppsValidation(t *testing.T) {
 	e := newEngine()
-	e.switchMode(Config{Mode: "guard", Backend: "vpn", Target: "dev.guard"})
+	e.switchMode(Config{Mode: "debug", Backend: "vpn", Target: "dev.original"})
 	prev := e.session
 	apps := &captureApps{"include", []string{"dev.a", "dev.b"}}
 	for _, c := range []Config{
@@ -26,9 +26,8 @@ func TestCaptureAppsValidation(t *testing.T) {
 		{Apps: &captureApps{"include", []string{"dev.a", "dev.a"}}},
 		{Apps: &captureApps{"exclude", []string{"dev.a,dev.b"}}},
 		{Apps: apps, Target: "dev.a"},
-		{Apps: apps, Mode: "guard"},
 	} {
-		c.Backend = "tproxy"
+		c.Mode, c.Backend = "debug", "tproxy"
 		if err := c.validateCapture(); err == nil {
 			t.Fatal("accepted invalid application scope", c)
 		}

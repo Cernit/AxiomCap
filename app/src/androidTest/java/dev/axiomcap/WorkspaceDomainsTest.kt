@@ -41,9 +41,8 @@ class WorkspaceDomainsTest {
         val store = host.workspace
         runBlocking { host.plugins.awaitReady() }
         check(!host.running && !host.busy && Bridge.invoke("remoteStatus").getInt("port") == 0)
-        val domains = setOf("backend", "https", "rules", "analysis", "extensions", "sources", "display", "observer", "guard", "standby")
+        val domains = setOf("backend", "https", "rules", "analysis", "extensions", "sources", "display", "observer", "standby")
         val original = domains.associateWith { store.config(it).copy() }
-        val guard = host.guardTarget
         val target = store.saved
         val port = startTestRemote(host)
         val pc = RemoteComputer()
@@ -102,21 +101,14 @@ class WorkspaceDomainsTest {
             assertEquals(oldMode, host.setup.autoObserver)
             commit("observer", json("autoObserver" to !oldMode))
             assertEquals(!oldMode, host.setup.autoObserver)
-            val protection = if (guard.isEmpty()) "com.android.settings" else ""
-            commit("guard", json("guardTarget" to protection))
-            assertEquals(protection, host.guardTarget)
-            if (guard.isEmpty()) commit("guard", json("guardTarget" to ""))
-            else runBlocking(Dispatchers.Main) { host.configureGuard(guard) }
             val backend = if (host.setup.backend == "vpn") "ecapture" else "vpn"
             commit("backend", json("backend" to backend))
             assertEquals(backend, host.setup.backend)
             if (backend != "vpn") commit("backend", json("backend" to "vpn"))
             commit("https", json("httpsPolicy" to HttpsPolicy(only = listOf("*.stage.test")).toJson()))
             assertEquals("*.stage.test", host.httpsPolicy.only.single())
-            val rules = JSONArray("""[{"ID":"r1","Action":"block","Host":"domain.test","Enabled":true},
-                {"ID":"r2","Action":"response","Code":503,"Enabled":true}]""")
+            val rules = JSONArray("""[{"ID":"r2","Action":"response","Code":503,"Enabled":true}]""")
             commit("rules", json("rules" to rules))
-            assertEquals("r1", host.config("guard").getJSONArray("Rules").objects().single().str("ID"))
             assertEquals("r2", host.config("debug").getJSONArray("Rules").objects().single().str("ID"))
             commit("analysis", json("scope" to JSONArray().put(ScopeRule("domain.test").toJson()),
                 "presets" to JSONArray("""[{"Name":"查找","Order":"NEWEST","Text":{"Term":"orders","Field":"all"}}]""")))
@@ -130,9 +122,7 @@ class WorkspaceDomainsTest {
             assertEquals(listOf(b.extensionKey, a.extensionKey), host.readRewriteOrder()[RewriteStage.RESPONSE]?.take(2))
             assertEquals(b, host.readScripts().last())
             assertEquals("first", host.config("debug").getJSONArray("Scripts").objects().single().str("ID"))
-            assertEquals(0, host.config("guard").getJSONArray("Scripts").length())
             assertEquals(target, store.saved)
-            assertEquals(guard, host.guardTarget)
             assertFalse(host.running)
         } finally {
             pc.revoke()

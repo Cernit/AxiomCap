@@ -69,10 +69,6 @@ func TestCaptureMomentsArchiveAndRange(t *testing.T) {
 
 func TestCaptureMomentsBoundedAndIsolated(t *testing.T) {
 	e := newEngine()
-	e.switchMode(Config{Mode: "guard"})
-	if _, err := e.markMoment(e.session, "guard"); err == nil {
-		t.Fatal("captured guard")
-	}
 	e.switchMode(Config{Mode: "debug"})
 	for range maxMoments {
 		if _, err := e.markMoment(e.session, ""); err != nil {

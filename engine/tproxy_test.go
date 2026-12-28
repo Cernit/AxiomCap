@@ -16,16 +16,16 @@ import (
 	"time"
 )
 
-func TestRootPortCheckLeavesGuardRunning(t *testing.T) {
+func TestRootPortCheckLeavesCaptureRunning(t *testing.T) {
 	e := newEngine()
-	guard := e.switchMode(Config{Mode: "guard"})
+	ctx := e.switchMode(Config{Mode: "debug"})
 	defer e.switchMode(Config{Mode: "off"})
 	_, session, _ := e.config()
 	result, err := e.execute(command{Op: "rootPorts"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, id, active := e.config(); active != guard || guard.Err() != nil || id != session {
+	if _, id, active := e.config(); active != ctx || ctx.Err() != nil || id != session {
 		t.Fatal("port probe replaced the active session")
 	}
 	ports := result.(map[string]int)
@@ -238,46 +238,4 @@ func TestTProxyPassthroughSelfLoopRejectionAndTeardown(t *testing.T) {
 		conn.Close()
 		t.Fatal("listener remained open after switch off")
 	}
-}
-
-func TestTProxyGuardBlocksByTLSServerName(t *testing.T) {
-	e := newEngine()
-	e.originalDst = func(*net.TCPConn) (net.IP, int, error) {
-		return net.IPv4(198, 51, 100, 20), 443, nil
-	}
-	out, err := e.execute(command{
-		Op: "switch",
-		Config: Config{
-			Mode:    "guard",
-			Backend: "tproxy",
-			Rules:   []Rule{{ID: "g1", Name: "block-ads", Action: "block", Host: "ads.example.test", Enabled: true}},
-		},
-	}, func(int, string, int, string, int) string { return "dev.netlab" })
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer e.execute(command{Op: "switch", Config: Config{Mode: "off"}}, nil)
-
-	port4 := out.(map[string]any)["Port4"].(int)
-	raw, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", port4), 2*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
-	_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
-	if err := tls.Client(raw, &tls.Config{ServerName: "ads.example.test", InsecureSkipVerify: true}).Handshake(); err == nil {
-		t.Fatal("expected guard block to close TLS handshake")
-	}
-
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if snap := e.guardSnapshot(0); snap != nil {
-			hits := snap.(map[string]any)["Hits"].([]guardEvent)
-			if len(hits) == 1 && hits[0].Host == "ads.example.test" && hits[0].State == "已阻断" {
-				return
-			}
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("expected guard hit for blocked SNI over tproxy")
 }

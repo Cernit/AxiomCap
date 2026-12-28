@@ -20,7 +20,7 @@ import (
 
 // Live traffic hands immutable snapshots to a bounded queue. Disk I/O must
 // never hold the engine lock or delay network forwarding. The app supplies its
-// private, backup-excluded directory for every capture, never for guard mode.
+// private, backup-excluded directory for every capture.
 const (
 	recordQueueBytes = 24 << 20
 	recordQueueRows  = 2048

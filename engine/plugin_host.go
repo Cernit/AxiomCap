@@ -109,7 +109,7 @@ func (h *pluginHost) match(f flow, req *http.Request, code int, stage string, or
 			continue
 		}
 		r := p.saved.Scope.rule(stage)
-		if r.matches(f, req, code, true) {
+		if r.matches(f, req, code) {
 			r.ID, r.Name = p.pkg.Manifest.ID, p.pkg.Manifest.Name
 			best = &Script{Rule: r, plugin: &pluginBinding{h, p, stage, items[0]}}
 			rank = n

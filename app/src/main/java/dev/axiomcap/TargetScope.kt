@@ -211,7 +211,7 @@ internal fun TargetScopePage(app: CapApp, close: () -> Unit, use: () -> Unit) {
                 Metrics("匹配请求" to "$count", "包含规则" to scope.active.count { !it.excluded }.toString(),
                     "排除规则" to scope.active.count { it.excluded }.toString())
                 Note(if (settings.temporary) "按原始 HTTP 地址筛选，排除优先。规则仅在本次练习中可用。"
-                    else "按原始 HTTP 地址筛选，排除优先。规则在本机跨会话共用，不改变抓包、断点、改写或防护。")
+                    else "按原始 HTTP 地址筛选，排除优先。规则在本机跨会话共用，不改变抓包、断点或改写。")
                 if (scope.excludeOnly) Note("仅启用了排除规则，将显示其余所有 HTTP 地址。", true)
                 DividerLine(false)
             }

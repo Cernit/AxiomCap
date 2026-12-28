@@ -214,37 +214,6 @@ class WorkspaceTest {
     }
 
     @Test
-    fun guardKeepsPathRuleEnabledButSuspended() {
-        val app = ui.activity.application as CapApp
-        val oldRules = app.rules
-        try {
-            ui.runOnIdle {
-                val rule = json("Enabled" to true, "Action" to "block", "Path" to "/ads", "Name" to "path", "ID" to "r1")
-                assertTrue(app.saveRules(listOf(rule)))
-                app.mode = "guard"
-                app.tab = WorkspaceTab.RULES
-                app.ruleTab = RuleTab.GUARD
-                app.guardTab = 0
-            }
-            ui.onNodeWithText("已启用 · 暂挂").assertIsDisplayed()
-            ui.onNodeWithContentDescription("path").assertIsOn().assertIsNotEnabled()
-            ui.onNodeWithText("命中记录", substring = true).performClick()
-            ui.onNodeWithContentDescription("返回").assertIsDisplayed().performClick()
-            ui.onNodeWithText("适用应用").assertIsDisplayed()
-            ui.onNodeWithText("抓包").performClick()
-            ui.onNodeWithText("开始抓包").assertIsDisplayed()
-        } finally {
-            ui.runOnIdle {
-                app.mode = "off"
-                app.ruleTab = RuleTab.BREAKPOINTS
-                assertTrue(app.saveRules(oldRules))
-                app.tab = WorkspaceTab.CAPTURE
-                app.guardTab = 0
-            }
-        }
-    }
-
-    @Test
     fun combinedFilterMatchesAcrossDimensions() {
         val row =
             json(
@@ -408,13 +377,13 @@ class WorkspaceTest {
                 app.tab = WorkspaceTab.CAPTURE
                 app.configureFloatingControls(true)
                 assertFalse(app.shouldShowFloatingControls)
-                app.activated("debug", "floating1")
+                app.activated("floating1")
                 assertTrue(app.shouldShowFloatingControls)
                 app.floatingControlsUnavailable = true
                 assertFalse(app.shouldShowFloatingControls)
-                app.activated("guard", "guard1")
+                app.deactivated()
                 assertFalse(app.shouldShowFloatingControls)
-                app.activated("debug", "floating2")
+                app.activated("floating2")
                 assertTrue(app.shouldShowFloatingControls)
                 app.capture.shutdown()
                 assertFalse(app.shouldShowFloatingControls)
@@ -552,11 +521,8 @@ class WorkspaceTest {
                 val capture = app.config("debug")
                 assertEquals("private.example.test", capture.getJSONObject("TLS").getJSONArray("Exclude").getString(0))
                 assertFalse(capture.has("Network"))
-                assertFalse(app.config("guard").has("Network"))
-                assertFalse(app.config("guard").has("TLS"))
                 assertEquals(512, capture.getJSONObject("Recording").getInt("BudgetMiB"))
                 assertEquals(2048, capture.getJSONObject("Recording").getInt("BodyKiB"))
-                assertFalse(app.config("guard").has("Recording"))
                 app.configure(Setup("vpn", target = "dev.netlab"))
                 assertEquals(RecordingOptions(512, 2048), app.recordingOptions)
                 val prefs = app.getSharedPreferences("workspace", 0)
@@ -584,11 +550,14 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.stop()
                 app.configure(vpn)
-                app.tab = WorkspaceTab.CAPTURE
-                app.guardTab = 0
+                app.newCapture()
             }
             ui.onNodeWithText("导入明文记录").assertDoesNotExist()
-            WorkspaceTab.entries.forEach { ui.onNode(hasText(it.title) and isSelectable()).assertIsDisplayed() }
+            for (tab in WorkspaceTab.entries) {
+                val item = ui.onNode(hasText(tab.title) and isSelectable())
+                if (tab == WorkspaceTab.HISTORY) item.assertDoesNotExist() else item.assertIsDisplayed()
+            }
+            ui.onNodeWithContentDescription("切换会话").assertIsDisplayed()
             ui.onNodeWithText("最近会话").assertDoesNotExist()
             ui.onNodeWithText("本机实验").assertDoesNotExist()
             ui.onNodeWithText("无需 VPN").assertDoesNotExist()
@@ -1093,58 +1062,6 @@ class WorkspaceTest {
     }
 
     @Test
-    fun captureAndGuardHaveIndependentScopesAndRules() {
-        val app = ui.activity.application as CapApp
-        val original = app.setup
-        val guardTarget = app.guardTarget
-        val oldRules = app.rules
-        val guard = json("ID" to "g", "Action" to "block", "Host" to "api.test", "Enabled" to true)
-        val breakpoint =
-            json("ID" to "b", "Action" to "request", "Host" to "api.test", "Enabled" to true)
-        fun ids(mode: String) =
-            app.config(mode).getJSONArray("Rules").objects().map { it.str("ID") }
-        try {
-            ui.runOnIdle {
-                app.stop()
-                app.configureGuard("test.guard")
-                app.configure(Setup(target = "test.capture", https = true))
-                assertTrue(app.saveRules(listOf(guard, breakpoint, guard.copy().put("ID", "deep").put("Path", "/ads"))))
-                assertEquals(listOf("g"), ids("guard"))
-                assertEquals(listOf("b"), ids("debug"))
-                assertEquals("test.guard", app.config("guard").str("Target"))
-                assertFalse(app.config("guard").getBoolean("HTTPS"))
-                app.activated("guard", "g1")
-                app.activated("debug", "c1")
-                assertTrue(app.resumeGuard)
-                val local =
-                    guard.independentRule(app.guardTarget).put("CaptureSession", app.session)
-                app.update(local)
-                assertEquals("test.guard", local.str("App"))
-                assertNotEquals(guard.str("ID"), local.str("ID"))
-                assertEquals(listOf("b", local.str("ID")), ids("debug"))
-                assertEquals(listOf("g"), ids("guard"))
-                val copy = local.guardCopy("test.capture")
-                assertFalse(copy.has("CaptureSession"))
-                assertFalse(copy.has("ID"))
-                assertFalse(copy.optBoolean("Enabled"))
-                app.activated("guard", "g2")
-                assertEquals("c1", app.session)
-                assertFalse(app.resumeGuard)
-                assertTrue(app.sessionRules.isEmpty())
-                assertEquals(listOf("b"), ids("debug"))
-            }
-        } finally {
-            ui.runOnIdle {
-                app.stop()
-                assertTrue(app.saveRules(oldRules))
-                app.session = ""
-                app.configure(original)
-                app.configureGuard(guardTarget)
-            }
-        }
-    }
-
-    @Test
     fun stopKeepsTrafficAndFiltersUntilNewCapture() {
         val app = ui.activity.application as CapApp
         val sessionId = "4b60a2fb10d637149ceff000"
@@ -1161,16 +1078,19 @@ class WorkspaceTest {
                 "Code" to 200,
             )
         val seed = seedSession(sessionId, listOf(row), persist = true)
+        val temporary = json("Action" to "block", "Host" to "api.test", "Enabled" to true, "CaptureSession" to sessionId)
+        fun ruleIds() = app.config("debug", app.captureSetup).getJSONArray("Rules").objects().map { it.str("ID") }
         try {
             sync {
                 app.tab = WorkspaceTab.CAPTURE
-                app.activated("debug", sessionId)
+                app.activated(sessionId, backend = "vpn")
+                assertTrue(app.update(temporary))
+                assertTrue(temporary.str("ID") in ruleIds())
                 app.refresh()
                 app.filter = RecordFilter(host = "api.test")
                 app.category = 1
             }
             waitText("/trace")
-            ui.onNodeWithText("防护").assertDoesNotExist()
             ui.onNodeWithText("停止").performClick()
             waitText("已停止")
             ui.onNodeWithText("/trace").assertIsDisplayed()
@@ -1178,9 +1098,13 @@ class WorkspaceTest {
             ui.onNodeWithText("新建会话").assertExists()
             assertEquals("api.test", app.filter.host)
             assertEquals(1, app.category)
+            ui.runOnIdle {
+                assertTrue(app.sessionRules.isEmpty())
+                assertFalse(temporary.str("ID") in ruleIds())
+            }
             ui.onNodeWithText("规则").performClick()
-            ui.onNode(hasText("日常防护") and isSelectable()).performClick()
-            ui.onNodeWithText("适用应用").assertIsDisplayed()
+            ui.onNode(hasText("本次拦截") and isSelectable()).performClick()
+            ui.onNodeWithText("本次拦截暂不可用").assertIsDisplayed()
             ui.onNodeWithText("抓包").performClick()
             waitText("/trace")
             ui.onNodeWithText("已保存").assertExists()
@@ -1188,7 +1112,6 @@ class WorkspaceTest {
             ui.onNodeWithText("新建会话").performClick()
             waitText("开始抓包")
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
-            ui.onNodeWithText("抓包期间继续执行防护规则").assertDoesNotExist()
             ui.onNodeWithText("最近会话").assertDoesNotExist()
             assertTrue(app.rows.any { it.str("Session") == sessionId })
             assertFalse(app.running)

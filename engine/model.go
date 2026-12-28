@@ -39,13 +39,6 @@ type Message struct {
 }
 type Hit struct{ ID, Name, Action string }
 
-// A guard event cannot carry a request, path, response or capture session.
-type guardEvent struct {
-	ID, App, IP, Host, Protocol, State, RuleName string
-	Port, DeliveredCode                          int
-	At                                           int64
-	Hits                                         []Hit
-}
 type Summary struct {
 	// Opaque tab identity, scoped to a session. No unsent editor state.
 	RepeaterID                                                           string      `json:",omitempty"`
@@ -173,8 +166,6 @@ type Engine struct {
 	rev            int64
 	rows           map[string]Exchange
 	order          []string
-	guardLog       []guardEvent
-	guardRev       int64
 	pending        map[string]waiting
 	used, dropped  int
 	lastCapture    string
@@ -281,15 +272,13 @@ func (e *Engine) switchMode(c Config) context.Context {
 func (e *Engine) updateRules(c Config) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.cfg.Backend == "ecapture" {
+	if e.cfg.Mode != "debug" || e.cfg.Backend == "ecapture" {
 		return
 	}
 	e.cfg.Rules = c.Rules
-	if e.cfg.Mode == "debug" {
-		e.cfg.TLS = c.TLS
-		e.cfg.Scripts = c.Scripts
-		e.cfg.RewriteOrder = c.RewriteOrder
-	}
+	e.cfg.TLS = c.TLS
+	e.cfg.Scripts = c.Scripts
+	e.cfg.RewriteOrder = c.RewriteOrder
 	e.rev++
 }
 func (e *Engine) setCA(ctx context.Context, ca *axiomCapCA) {
@@ -331,13 +320,13 @@ func (r Rule) deep() bool {
 	return r.Method != "" || r.Path != "" || r.Header != "" || r.Code != 0 || r.Action == "request" || r.Action == "response"
 }
 
-func (r Rule) matches(f flow, req *http.Request, code int, debug bool) bool {
+func (r Rule) matches(f flow, req *http.Request, code int) bool {
 	if !r.Enabled || r.App != "" && r.App != f.App ||
 		r.Host != "" && domain(r.Host) != domain(f.Host) ||
 		r.IP != "" && !net.ParseIP(r.IP).Equal(net.ParseIP(f.IP)) {
 		return false
 	}
-	if r.deep() && (!debug || req == nil) {
+	if r.deep() && req == nil {
 		return false
 	}
 	if r.Code != 0 && r.Code != code || r.Method != "" && !strings.EqualFold(req.Method, r.Method) ||
@@ -375,13 +364,13 @@ func (r Rule) matches(f flow, req *http.Request, code int, debug bool) bool {
 	return true
 }
 func (c Config) match(f flow, req *http.Request, code int, actions ...string) *Rule {
-	if c.Mode == "off" {
+	if c.Mode != "debug" {
 		return nil
 	}
 	for _, action := range actions {
 		for i := range c.Rules {
 			r := &c.Rules[i]
-			if r.Action == action && r.matches(f, req, code, c.Mode == "debug") {
+			if r.Action == action && r.matches(f, req, code) {
 				return r
 			}
 		}
@@ -453,23 +442,6 @@ func (e *Engine) put(x Exchange) {
 	if e.current != nil && x.Session != e.session && !x.isReplay() {
 		return
 	}
-	// Independent replays belong to their original capture even while guard is running.
-	if e.cfg.Mode == "guard" && !x.isReplay() {
-		if len(x.Hits) == 0 {
-			return
-		}
-		const guardLimit = 500
-		if len(e.guardLog) == guardLimit {
-			e.guardLog = e.guardLog[1:]
-		}
-		e.guardLog = append(e.guardLog, guardEvent{
-			ID: x.ID, App: x.App, IP: x.IP, Host: x.Host, Protocol: x.Protocol,
-			Port: x.Port, At: x.At, State: x.State, DeliveredCode: x.DeliveredCode,
-			RuleName: x.RuleName, Hits: x.Hits,
-		})
-		e.guardRev++
-		return
-	}
 	e.publishLocked(x)
 }
 
@@ -515,18 +487,6 @@ func (e *Engine) updateCapture(x Exchange) {
 	}
 }
 
-func (e *Engine) guardSnapshot(rev int64) any {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if rev == e.guardRev {
-		return nil
-	}
-	hits := make([]guardEvent, len(e.guardLog))
-	for i, hit := range e.guardLog {
-		hits[len(hits)-1-i] = hit
-	}
-	return map[string]any{"Rev": e.guardRev, "Hits": hits}
-}
 func (x *Exchange) describeRecord() {
 	x.describeHistory()
 	x.Partial = x.Source == jsonSource && x.Partial || x.incomplete()

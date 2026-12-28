@@ -27,13 +27,13 @@
 | `records_analyze` | 每组 3 个样本 | 每组最多 20 个，统计范围不随样本数变化 |
 | `records_list` | 10 条摘要 | 历史摘要 20 条，`includeContext` 或 `workingSet` 模式 10 条 |
 | `records_body` | 1,024 字节 | 2,048 字节 |
-| 其他分页记录查询、`sessions_list`、`guard_events` | 10 条 | 10 条 |
+| 其他分页记录查询、`sessions_list` | 10 条 | 10 条 |
 
 在手机原本接受的参数范围内，较大的 `limit` 会按上表调小。手机按实际页大小签发游标。后续请求保持原参数和时间基准，仅更新 `cursor`。不要在 MCP 和 CLI 之间混用游标。
 
 - `records_list`、`records_analyze`、`records_fields`、`records_messages`、`records_tags`、`records_checks` 查询历史时，MCP 在内部继续只有扫描进度的页面。遇到第一批数据或最终报告就返回。手机的逐批读取和覆盖范围检查保持不变。
 - 单次工具调用最多请求 128 批，在批次之间检查约 12 秒的时间预算，客户端截止时间较早时会提前交还进度。收到 `scanPending: true` 时尚未查完，用 `nextCursor` 续查。已有结果且仅有 `nextCursor` 时，按需翻页。每个游标只用一次。
-- 会话、记录和防护日志查询以单份结果文本约 4,000 token 为目标，按 JSON 估算，另设 6,000 字节上限。遇到 `mcpOmitted` 要说明省略了哪些示例或展示字段，勿将缩短的预览当作原值。无法保留必要数据时会提示缩小查询或使用 CLI。手机报告的 `incomplete` 独立反映源数据缺口。
+- 会话和记录查询以单份结果文本约 4,000 token 为目标，按 JSON 估算，另设 6,000 字节上限。遇到 `mcpOmitted` 要说明省略了哪些示例或展示字段，勿将缩短的预览当作原值。无法保留必要数据时会提示缩小查询或使用 CLI。手机报告的 `incomplete` 独立反映源数据缺口。
 - 不同分词器和宿主对文本、结构化结果的处理方式会影响实际用量。连续翻完每一页仍会累积上下文。需要批量处理原始数据时，使用本地程序配合 CLI，向 AI 提供汇总和相关样本。
 
 ## 通过 CLI 逐页读取
@@ -83,13 +83,12 @@ axiomcap-mcp call records_analyze '{"sessionId":"SESSION","source":"liveHistory"
 | 时间线与操作标记 | `session_get.moments`，按时间区间筛选 `records_list` |
 | 两个会话或两个时刻的差异 | `records_compare` 分别传两条引用。右侧不同来源或版本时同时指定 `rightSource` 和 `rightVersion` |
 | 查询会话内的标签、检查、消息和延迟分布 | `records_tags`、`records_checks`、`records_messages`、`records_analyze` 沿用同一来源与版本 |
-| 读取防护记录 | `guard_events` 从新到旧读取最近 500 条命中事件，检查 `evicted` |
 | 离线导入 HTTP | `files_stage` 暂存单条 `.http` 或 `.https`，再调用 `session_import`。最大 1 MiB，不会发出请求 |
 
 ## 让手机和 MCP 使用同一份设置
 
 先调用 `config_get`，再用该域的 `savedRevision` 调用 `config_preview`。核对 `change.patch` 后使用返回的 `expectedRevision` 和 `confirmationId` 调用 `config_apply`。重新读取该域，确认 `change.state` 为 `saved`。冲突时重新读取并核对。Android 提示 `needs_device_action` 时应在手机完成所需授权。
 
-省略 `domain` 管理目标应用、分组和配额。其他十个域见[配置表](CORE-CONFIG.md)。已安装插件用 `plugins_list` 查询，指定 `includeSettings` 显示可编辑表单。用返回的 `version` 作为 `plugin_configure.expectedRevision`，为本次变更生成独立的 `operationId`，通过 `operations_get` 确认最终结果。修改设置会停用插件，安装、授权和重新启用在手机完成。
+省略 `domain` 管理目标应用、分组和配额。其他九个域见[配置表](CORE-CONFIG.md)。已安装插件用 `plugins_list` 查询，指定 `includeSettings` 显示可编辑表单。用返回的 `version` 作为 `plugin_configure.expectedRevision`，为本次变更生成独立的 `operationId`，通过 `operations_get` 确认最终结果。修改设置会停用插件，安装、授权和重新启用在手机完成。
 
 手机的系统授权、证书信任、设备增强和配对确认仍由设备管理。界面上的临时选区、草稿和剪贴板保留在本机。

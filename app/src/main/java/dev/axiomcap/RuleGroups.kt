@@ -19,14 +19,11 @@ internal data class RuleGroup(val id: String, val name: String, val keys: Set<St
 
 internal data class RuleMember(
     val key: String, val name: String, val kind: String, val scope: String,
-    val enabled: Boolean, val suspended: Boolean = false,
+    val enabled: Boolean,
 )
 
 private val Json.ruleKey get() = "rule:" + str("ID")
-private fun Json.member() = RuleMember(ruleKey, str("Name"), when {
-    isBreakpoint() -> "断点"
-    else -> "日常防护"
-}, conditions(), optBoolean("Enabled"), !isBreakpoint() && deep())
+private fun Json.member() = RuleMember(ruleKey, str("Name"), "断点", conditions(), optBoolean("Enabled"))
 
 private fun UserScript.member() = RuleMember(extensionKey, name, kindTitle, "$phase · $scope", enabled)
 
@@ -41,7 +38,7 @@ internal class RuleGroups(private val app: CapApp) {
     }
     val groups get() = state.value
     val members by derivedStateOf {
-        app.rules.filterNot { it.has("CaptureSession") }.map { it.member() } + app.scripts.map { it.member() }
+        app.rules.map { it.member() } + app.scripts.map { it.member() }
     }
 
     fun save(group: RuleGroup): Boolean {
@@ -87,10 +84,6 @@ internal class RuleGroups(private val app: CapApp) {
             return false
         }
         val keys = change.items.mapTo(mutableSetOf()) { it.key }
-        if (change.enable && change.items.any { it.suspended }) {
-            app.message = "部分防护规则包含不可见字段，请先编辑这些规则。"
-            return false
-        }
         val before = app.rules
         val native = before.any { it.ruleKey in keys }
         if (native && !app.saveRules(before.map {
@@ -124,11 +117,11 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
             item { Note("规则组全局共用。同一条规则可加入多个组，开关同步。切换会话不改变开关。") }
             if (lib.groups.isEmpty()) item {
                 if (lib.members.isEmpty()) {
-                    Empty(Glyph.ListFilter, "还没有可分组的规则", "先添加断点、改写脚本或日常防护规则，再来这里分组。") {
+                    Empty(Glyph.ListFilter, "还没有可分组的规则", "先添加断点或改写脚本，再来这里分组。") {
                         Act("返回规则", Modifier.widthIn(min = 144.dp), click = back)
                     }
                 } else {
-                    Empty(Glyph.ListFilter, "还没有规则组", "选择常用的断点、改写脚本或日常防护规则，集中管理。") {
+                    Empty(Glyph.ListFilter, "还没有规则组", "选择常用的断点或改写脚本，集中管理。") {
                         Act("新建规则组", Modifier.widthIn(min = 144.dp), icon = Glyph.Plus) { editing = "new" }
                     }
                 }
@@ -179,7 +172,7 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
         }) {
             Entry(name, Modifier.fillMaxWidth().gutter(), "组名", mono = false) { if (it.length <= 40) name = it }
             if (collision) Note("此名称已使用。", true)
-            if (lib.members.isEmpty()) Note("请先在「规则」中创建断点、改写或防护规则。")
+            if (lib.members.isEmpty()) Note("请先在「规则」中创建断点或改写脚本。")
             for ((kind, rows) in lib.members.groupBy { it.kind }) {
                 Section(kind)
                 for (row in rows) {
@@ -205,7 +198,7 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
         val action = if (change.enable) "启用" else "停用"
         val scripts = change.enable && change.items.any { it.key.startsWith("script:") }
         Confirm("$action「${change.group.name}」中的 ${change.items.size} 项？",
-            "更改适用于当前及以后的匹配流量。日常防护仍需单独开启。" +
+            "更改适用于当前及以后的匹配流量。" +
                 if (scripts) "脚本可读取地址和正文并修改报文，请核对范围，仅启用可信代码。" else "",
             "确认$action", { pending = null }, preview = {
                 for (row in change.items) {

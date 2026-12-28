@@ -28,11 +28,10 @@ const captureControls = (() => {
   function render(s) {
     target = s;
     liveList.status(s);
-    const state = !s.running ? "未运行" : s.mode === "guard" ? "日常防护" :
-      s.capturePaused ? "采集已暂停" : "采集中";
+    const state = !s.running ? "未运行" : s.capturePaused ? "采集已暂停" : "采集中";
     $("capture").classList.toggle("live", s.running && !s.capturePaused && s.mode === "debug");
-    $("capture").classList.toggle("warning", s.restoreFailed || !!s.capturePaused);
-    text("capture", state + (s.switching ? " · 正在切换" : "") + (s.restoreFailed ? " · 防护未恢复" : "") +
+    $("capture").classList.toggle("warning", !!s.capturePaused);
+    text("capture", state + (s.switching ? " · 正在切换" : "") +
       (s.standby ? " · 远程待命中" : ""));
     $("capturePanel").hidden = !actions.some(action => allowed.includes(action));
     const live = s.mode === "debug" && s.running && !!s.sessionId;
@@ -49,9 +48,9 @@ const captureControls = (() => {
     $("markText").disabled = blocked;
     $("captureRefresh").disabled = submitting;
     text("captureTarget", live ? "当前抓包 " + s.sessionId.slice(0, 8) +
-      (s.controlsTraffic ? "" : " · 旁路只读") + (s.resumeGuard ? " · 停止后恢复防护" : "") :
+      (s.controlsTraffic ? "" : " · 旁路只读") :
       canStart ? (background || s.workspaceVisible ? "使用手机当前保存的配置。" : "系统限制后台启动，请打开手机工作区。") :
-      "请先在手机切换到抓包模式。");
+      "请在手机上确认当前抓包状态。");
   }
 
   function result(r) {
@@ -61,8 +60,7 @@ const captureControls = (() => {
     }
     pending = "";
     if (r.state === "succeeded") {
-      show(title[r.action] + "成功" + (r.moment ? " · " + r.moment.Label + " · " + clock(r.moment.At) : "") +
-        (r.status.mode === "guard" ? " · 已恢复防护" : ""));
+      show(title[r.action] + "成功" + (r.moment ? " · " + r.moment.Label + " · " + clock(r.moment.At) : ""));
       if (r.moment) $("markText").value = "";
       if (r.action === "capture_start" && r.status.sessionId) loadSessions(r.status.sessionId);
     } else show(messages[r.blocker] ?? messages[r.error] ?? "操作未完成，请核对采集状态。", true);

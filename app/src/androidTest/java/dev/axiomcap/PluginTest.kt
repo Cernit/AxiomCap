@@ -303,7 +303,7 @@ class PluginTest {
             // Only start the engine's loopback listener. No root or traffic redirection.
             ui.runOnIdle {
                 val reply = Bridge.invoke("switch", "Config" to app.config("debug").put("HTTPS", false))
-                app.activated("debug", reply.str("Session"))
+                app.activated(reply.str("Session"))
             }
             waitFor("弱网模拟 · 1500 ± 300 ms")
             tap("关闭模拟")
@@ -828,7 +828,6 @@ class PluginTest {
             assertEquals(original.reversed(), app.readRewriteOrder()[response])
             assertEquals(listOf(script.extensionKey), app.readRewriteOrder()[request])
             assertEquals(app.readRewriteOrder(), app.config("debug").getJSONObject("RewriteOrder").rewriteOrder())
-            assertFalse(app.config("guard").has("RewriteOrder"))
             assertFalse(app.config("off").has("RewriteOrder"))
         }
         ui.onNodeWithContentDescription("返回").performClick()

@@ -27,7 +27,7 @@ enum class WorkspaceTab(val title: String, val icon: Glyph) {
 }
 
 internal enum class RuleTab(val title: String) {
-    BREAKPOINTS("断点"), REWRITES("改写"), INTERCEPT("本次拦截"), GUARD("日常防护"),
+    BREAKPOINTS("断点"), REWRITES("改写"), INTERCEPT("本次拦截"),
 }
 
 internal enum class ToolsTab(val title: String) {
@@ -79,7 +79,6 @@ internal enum class Feature(
     REWRITES("改写规则", Glyph.ListFilter, WorkspaceTab.RULES, "改写", "按规则改写 替换 管理脚本 我的扩展", Tone.BLUE),
     ORDER("改写顺序", Glyph.ArrowUpDown, WorkspaceTab.RULES, "改写", "优先级 顺序 排序 冲突"),
     INTERCEPT("本次拦截", Glyph.ShieldBan, WorkspaceTab.RULES, "本次拦截", "阻断 域名 临时 屏蔽 放行 拦截规则 lanjie", Tone.ORANGE),
-    GUARD("日常防护", Glyph.ShieldCheck, WorkspaceTab.RULES, "日常防护", "长期 常驻 防火墙 拦截 黑名单 保护 guard fanghu", Tone.GREEN),
 
     REPEATER("重发器", Glyph.Repeat2, WorkspaceTab.REPEATER, "请求调试",
         "重发 重放 独立重放 编辑请求 重试 多标签 原文 发送历史 repeater replay resend chongfa chongfang", Tone.ORANGE),

@@ -9,8 +9,6 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import java.net.InetAddress
-import java.net.ServerSocket
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -52,7 +50,7 @@ class CaptureVpnTest {
             ui.runOnIdle {
                 app.configure(config)
                 app.setPacketRecording(false)
-                app.capture.start("debug", confirmed = true)
+                app.capture.start()
             }
             ui.waitUntil(8000) { !app.busy }
             assertTrue(app.message, app.debug)
@@ -137,7 +135,7 @@ class CaptureVpnTest {
             assertNull(app.capture.service)
             check(VpnService.prepare(app) != null)
             ui.runOnIdle {
-                app.capture.start("debug")
+                app.capture.start()
             }
             ui.waitUntil(8000) { !app.busy }
             assertFalse(app.running)
@@ -271,11 +269,10 @@ class CaptureVpnTest {
         }
     }
 
-    @Test fun guardSurvivesFailureAndReturnsAfterNotificationStop() {
+    @Test fun notificationActionsStayBoundToTheirCapture() {
         isolated("allowed")
         check(VpnService.prepare(app) == null)
         val original = app.setup
-        val guard = app.guardTarget
         val previous = app.session
         val sessions = mutableSetOf<String>()
         fun status() = Bridge.invoke("capture_status")
@@ -287,28 +284,12 @@ class CaptureVpnTest {
         fun debug() {
             ui.runOnIdle {
                 app.configure(target)
-                assertEquals("switch", app.capture.preview("debug"))
-                app.capture.start("debug", confirmed = true)
+                app.capture.start()
             }
             waitMode("debug")
             sessions.add(app.session)
-            assertTrue(status().getBoolean("resumeGuard"))
         }
         try {
-            ui.runOnIdle {
-                app.configureGuard("dev.netlab")
-                app.configure(target)
-                app.capture.start("guard")
-            }
-            waitMode("guard")
-            val closed = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-            ui.runOnIdle {
-                app.configure(Setup("ecapture", observerPort = closed, autoObserver = false))
-                app.capture.start("debug", confirmed = true)
-            }
-            waitMode("guard")
-            assertFalse(app.restoreFailed)
-            assertEquals(previous, app.session)
             debug()
             val notifications = app.getSystemService(NotificationManager::class.java)
             fun actions() = notifications.activeNotifications.firstOrNull { it.id == 41 }?.notification?.actions
@@ -318,8 +299,7 @@ class CaptureVpnTest {
             mark.send()
             ui.waitUntil(5000) { app.moments[app.session]?.size == 1 }
             stop.send()
-            waitMode("guard")
-            assertFalse(app.resumeGuard || app.restoreFailed)
+            waitMode("off")
             debug()
             // Delivery from the previous notification must not affect this session.
             mark.send()
@@ -329,14 +309,12 @@ class CaptureVpnTest {
             assertTrue(app.moments[app.session].isNullOrEmpty())
             ui.runOnIdle { app.capture.service!!.onRevoke() }
             waitMode("off")
-            assertTrue(status().getBoolean("restoreFailed"))
             assertNull(app.capture.service)
         } finally {
             ui.runOnIdle { if (app.running) app.capture.shutdown() }
             ui.waitUntil(8000) { !app.busy && !Bridge.invoke("recordStatus").optBoolean("Closing") }
             ui.runOnIdle {
                 app.configure(original)
-                app.configureGuard(guard)
                 app.session = previous
                 sessions.forEach { app.remove(it) }
             }

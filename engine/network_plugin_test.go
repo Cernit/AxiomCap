@@ -78,7 +78,7 @@ func TestNetworkPluginLifetime(t *testing.T) {
 		t.Fatal("reused previous grant")
 	}
 	for _, next := range []Config{
-		{Mode: "off"}, {Mode: "guard", Backend: "vpn"},
+		{Mode: "off"},
 		{Mode: "debug", Backend: "ecapture", Target: "probe"},
 		{Mode: "debug", Backend: "vpn", Target: "other"},
 		{Mode: "debug", Backend: "tproxy", Target: "probe"},

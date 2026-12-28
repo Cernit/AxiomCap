@@ -91,11 +91,11 @@ Android 12（4 KiB 页）通过 130 项工作区、记录和会话回归。Andro
 
 2026-12-23。选择「Root 透明代理」、以该模式打开应用或更换抓包范围后，后台自动检测转发能力。检测需要 Root 授权，不建立抓包会话，不把应用流量导入代理。从首页或快捷磁贴开始抓包都无需等待检测或再次确认检测结果。切换页面保留结果，停止抓包后显示最近一次实际生效的转发范围。可在「抓包方式」中点「重新检测」。
 
-[界面测试](../app/src/androidTest/java/dev/axiomcap/CaptureMethodGuideTest.kt)覆盖自动检测、切换页面、重建界面、更换目标和检测失败后的启动。[转发测试](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)在 Android 12 模拟器上延后清理临时规则，验证抓包仍可启动，清理后抓包规则仍有效。后台检测使用独立的临时网卡、未挂到 OUTPUT 的链、标记和路由表，策略只匹配该网卡的入站流量。日常防护占用 Root 规则时，首页按防护范围估算，切换时再按抓包目标配置。
+[界面测试](../app/src/androidTest/java/dev/axiomcap/CaptureMethodGuideTest.kt)覆盖自动检测、切换页面、重建界面、更换目标和检测失败后的启动。[转发测试](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)在 Android 12 模拟器上延后清理临时规则，验证抓包仍可启动，清理后抓包规则仍有效。后台检测使用独立的临时网卡、未挂到 OUTPUT 的链、标记和路由表，策略只匹配该网卡的入站流量。
 
 - **TCP**。IPv4、IPv6 分别优先使用 REDIRECT。某一侧无法建立监听或配置重定向时，该侧可通过临时 TUN 转发。支持 CONNMARK 的设备只接管新建连接，缺少连接标记时使用包标记，已有连接可能需要重连。
 - **UDP 和 HTTP/3**。UDP 与回退到 TUN 的 TCP 共用同一地址族的策略路由，各自检查转发链。HTTP/3 需要对应地址族的 UDP 转发。应用未信任抓包证书或缺少有效的服务器名时，不能保证解析 HTTPS 正文。
-- **转发范围**。检测结果、当前会话、默认网络路由分别显示。抓包启动时按实际可用路径转发，范围缩小时提示哪些流量直连。未获得 Root 授权、没有可用路径或规则未生效时仍会报错。日常防护保留原有的范围确认和校验。
+- **转发范围**。检测结果、当前会话、默认网络路由分别显示。抓包启动时按实际可用路径转发，范围缩小时提示哪些流量直连。未获得 Root 授权、没有可用路径或规则未生效时仍会报错。
 
 [引擎测试](../engine/tun_protocol_test.go)覆盖 VPN 与 Root 的双栈 HTTP/2 和 HTTP/3。[Android 12 模拟器](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)没有 IPv6 NAT 表，IPv4 TCP 使用 REDIRECT，IPv6 TCP 通过 TUN。另测双栈 TCP 全走 TUN、多 UID 指定和排除、无 TUN、策略路由冲突、外部同名链、预检后能力下降、停止和异常退出。用本机 TCP 回显服务验证已建立连接在启停前后继续通信，新连接进入代理。复验使用下文的[模拟器命令](#root-透明代理的-udp-和-http3)，启动模拟器时应确保其能直接访问宿主机回环服务。
 
@@ -156,7 +156,7 @@ adb shell rm -f /data/local/tmp/axiomcap-root-check-h3
 
 2026-12-19。Android 12（API 31，4 KiB 页）和 Android 17（API 37，16 KiB 页）两台 ARM64 模拟器各通过 114 项常规仪器测试，零跳过。Android 12 另执行了 3 项需要测试 shell Root 的用例。
 
-- [应用选择与分组](../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt)覆盖跨搜索多选、空名单、取消、切换范围、复用分组、更新成员、改名、删除、旧配置和缺失应用。检查了抓包与日常防护的独立性。Android 17 在 320 dp 宽、1.15 倍字体下另通过 6 项相关测试。Android 12 人工核对横屏输入、旋转后保留选择和更新分组。
+- [应用选择与分组](../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt)覆盖跨搜索多选、空名单、取消、切换范围、复用分组、更新成员、改名、删除、旧配置和缺失应用。Android 17 在 320 dp 宽、1.15 倍字体下另通过 6 项相关测试。Android 12 人工核对横屏输入、旋转后保留选择和更新分组。
 - **本地 VPN**。在两台设备上分别安装 3 个不同 UID 的临时测试应用 A、B、C，同时请求宿主机的 HTTP 服务和 UDP 回显服务。指定 A、B 后只看到它们的 2 条 HTTP 和 2 条 UDP 记录。重启应用并改为排除 A、B 后，三个测试应用中只看到 C 的 1 条 HTTP 和 1 条 UDP 记录。两轮所有客户端均收到 204 与原样回显。按端口和包名核对本机存档，另行区分系统后台流量。
 - **Root 透明代理**。Android 12 用上述 3 个应用复测，指定和排除结果与 VPN 相同。[转发规则测试](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)检查 IPv4 TCP、IPv4 和 IPv6 UDP 的多 UID 匹配、放行顺序和停止清理。删除一条选中 UID 的规则后健康检查失败。该内核没有 IPv6 NAT 表，IPv6 TCP 走直连。复验命令见[Root 联调](#root-透明代理的-udp-和-http3)。
 - **eCapture**。在 Android 17 上从手动订阅入口接入本机模拟源，使用 v2.12.0 二进制样本，交错上报 A 的子进程、B、C、AxiomCap、线程名和空进程名共 6 对请求响应。指定 A、B 时保留 2 对，排除 A、B 时保留 C 的 1 对。确认自动模式会在启动全局采集前提示，取消后不启动。未运行真实 eBPF 探针，未在真机上测试。
@@ -489,7 +489,7 @@ adb shell rm -f /data/local/tmp/axiomcap-h3
 2026-12-16，Pixel 6（Android 12）和 Pixel 10（Android 17）只读模拟器各通过 25 项仪器测试。双 ABI 调试包构建通过，Android Lint 报告 0 个错误、6 条警告（5 条版本提示，1 条已有的 Compose 参数顺序提示）。
 
 - [Android 测试](../app/src/androidTest/java/dev/axiomcap/ObserverTest.kt) 使用本机 WebSocket 测试服务和 [v2.12.0 LogEntry 序列化的合成消息](../app/src/androidTest/assets/ecapture-v2.frames)。覆盖选择旁路、端口和配置、前台服务、JNI、请求列表与预览。单次 GET 和 200 响应合并为一条 54 ms 的只读记录，可独立重放，无断点入口。停止后测试服务检测到连接关闭，应用保留保存入口。端口不可用时不启动 VPN，也不替换旧会话。
-- [Go 测试](../engine/ecapture_test.go) 覆盖握手与异常消息、禁止旁路防护与规则、进程名筛选、HTTP/1.x 顺序配对、HTTP/2 两个流逆序返回、二进制正文、截断和淘汰、停止后拒绝迟到记录、归档重开及向本机服务独立重放。通过 `go mod verify`、`go vet ./...` 和 `go test -race -count=2 ./...`。
+- [Go 测试](../engine/ecapture_test.go) 覆盖握手与异常消息、旁路不应用拦截规则、进程名筛选、HTTP/1.x 顺序配对、HTTP/2 两个流逆序返回、二进制正文、截断和淘汰、停止后拒绝迟到记录、归档重开及向本机服务独立重放。通过 `go mod verify`、`go vet ./...` 和 `go test -race -count=2 ./...`。
 - [安装器测试](../engine/ecapture_install_test.go) 覆盖架构、两层 SHA-256 校验、解压成员和权限、失败保留旧版、临时文件清理及随机订阅路径。另用 [v2.12.0 官方发布包](https://github.com/gojue/ecapture/releases/tag/v2.12.0) 实测了 ARM64 和 x86_64 两份压缩包的解压及哈希。两台 ARM64 模拟器均通过应用内下载、校验、移除和离线导入测试。下载测试使用 Android 系统 HTTP 代理。
 - Android 仪器测试还覆盖了普通应用的搜索与选择、无匹配结果提示、全部应用、取消时保留配置、启动失败时关闭子进程、停止时保留外部进程。另用独立的 Android 12 ARM64 测试模拟器（内核 5.10）执行了[启动脚本](../app/src/main/assets/ecapture.sh)，确认错误哈希和提前退出得到处理。官方采集器就绪后关闭控制管道，观察到进程退出，临时目录已清空。
 - 真实采集验证使用临时构建的调试版 probe，经 HTTPS 访问宿主机受控的 `/items?page=1`。官方 eCapture 上报的两条消息都没有进程名，AxiomCap 依据已限定的 UID 合并为一条状态码 200 的记录。对照组只改变采集 UID，同一请求仍返回 200，工作区没有产生记录。当时的默认 Probe 使用 HTTP，临时 HTTPS 证书与测试代码不随应用交付。
@@ -501,7 +501,7 @@ adb shell rm -f /data/local/tmp/axiomcap-h3
 
 - Android 12 从旧版升级后，查看证书时原指纹和到期时间未变。通过系统文件选择器导出模块后，证书到期时间从 2027-01-15 变为 2125-12-16。ZIP 中的公开证书与再次导出的 `.crt` 逐字节一致。Android 17 上模拟写入失败后，旧证书指纹和到期时间保持不变。
 - 在 Android 12 用户证书库安装新 CA，选择全部应用，两个不同 UID 的临时测试客户端在同一次抓包中访问本地测试地址。两个客户端均校验了 `sample.axiom.test` 的连接证书，路径规则 `/capture` 均返回本地 403。详情分别显示正确的包名、查询参数和 HTTPS/1.1。未向上游发送请求，未在真机上安装模块。
-- [Go 测试](../engine/certificate_test.go) 覆盖指定应用和全部应用的 TLS 握手、证书有效期与到期拒绝签发，以及日常防护、归属未知和不支持的协议透传。通过 `go vet ./...` 和 `go test -race -count=2 ./...`。
+- [Go 测试](../engine/certificate_test.go) 覆盖指定应用和全部应用的 TLS 握手、证书有效期与到期拒绝签发，以及归属未知和不支持的协议透传。通过 `go vet ./...` 和 `go test -race -count=2 ./...`。
 
 ## 请求预览、采集设置与长列表
 
@@ -516,7 +516,7 @@ adb shell rm -f /data/local/tmp/axiomcap-h3
 
 2026-12-16 在 macOS ARM64 主机上验证了[抓包证书配置](../README.md#安装抓包证书)。
 
-- Pixel 6（Android 12）和 Pixel 10（Android 17）只读模拟器各通过 17 项仪器测试。[证书测试](../app/src/androidTest/java/dev/axiomcap/CertificateTest.kt) 覆盖无域名开关、调试和防护范围隔离、Keystore 证书复用、ZIP 内容与只读检测。利用内存证书库验证了系统、用户、两处均有、同名不同证书与哈希冲突。
+- Pixel 6（Android 12）和 Pixel 10（Android 17）只读模拟器各通过 17 项仪器测试。[证书测试](../app/src/androidTest/java/dev/axiomcap/CertificateTest.kt) 覆盖无域名开关、Keystore 证书复用、ZIP 内容与只读检测。利用内存证书库验证了系统、用户、两处均有、同名不同证书与哈希冲突。
 - 在 Android 12 使用系统文件选择器导出 `axiomcap-ca.zip` 与 `axiomcap-ca.crt`，逐字节核对公开证书。OpenSSL 的 `subject_hash_old` 与 ZIP 内的 `2a0e98f0.0` 一致。手动运行启动脚本后，系统证书从 129 张增至 130 张，面板显示已安装。移除临时挂载后恢复为 129 张。
 - 在同一台 Android 12 模拟器上，选择独立的临时测试应用并开启 HTTPS 调试。客户端向本地测试地址依次使用 `api.service.test`、`images.other.test` 和 `api.service.test` 发起 TLS 握手，系统校验均成功。两张连接证书的 SAN 分别只包含对应域名，第三次连接复用了第一张证书。
 - [Go 测试](../engine/certificate_test.go) 在本地 TLS 连接中验证上述两个域名的 HTTP 请求都能命中同一路径规则并收到 403，还覆盖了过期、无效服务器名称、应用归属不符与仅支持 HTTP/2 时的透传判断。通过 `go vet ./...` 和 `go test -race -count=2 ./...`。
@@ -527,9 +527,9 @@ adb shell rm -f /data/local/tmp/axiomcap-h3
 
 2026-12-15 在 macOS ARM64 主机上使用两个只读 Android 模拟器。
 
-- Pixel 6（Android 12）与 Pixel 10（Android 17）只读模拟器各通过 14 个 Android 仪器测试。覆盖停止后继续筛选及保存、新建抓包、防护二级页、两套规则和应用范围隔离，以及原有导入、回看、重放、断点编辑和导出遮盖测试。
-- 在 Pixel 6 上另外使用独立 Probe 和本地服务端。仅本次抓包阻断 `/ads` 后，Probe 收到本地 403，`/feed` 返回 200。随后停止抓包，从记录创建副本，手动移除路径条件，保存为停用规则，随后在防护页启用测试应用的 IP 阻断。防护拦下连接，开始抓包后两个路径均返回 200。停止时保留 HTTP 列表的两条记录，防护恢复，下一次连接再次被阻断。两条防护命中与两次抓包会话分开显示。
-- Go 测试向防护队列写入 620 条事件，验证队列只返回最近 500 条，原抓包记录未被移出，独立重放仍归抓包。Android Lint 无错误，有 5 条构建工具与依赖版本提示。
+- Pixel 6（Android 12）与 Pixel 10（Android 17）只读模拟器各通过 14 个 Android 仪器测试。覆盖停止后继续筛选及保存、新建抓包，以及原有导入、回看、重放、断点编辑和导出遮盖测试。
+- 在 Pixel 6 上另外使用独立 Probe 和本地服务端。仅本次抓包阻断 `/ads` 后，Probe 收到本地 403，`/feed` 返回 200。
+- Android Lint 无错误，有 5 条构建工具与依赖版本提示。
 - 未在真机验证，未逐项模拟恢复时授权被撤销、应用被卸载或 VPN 建立失败。
 
 ## 复现外部客户端测试
@@ -547,7 +547,7 @@ adb install -r netlab/build/outputs/apk/debug/netlab-debug.apk
 3. 打开第一页记录，选择独立重放，把页码改为 `page=2` 并确认发送。核对服务端新增的一条日志和工作区中的响应差异。NetLab 仍只收到第一页。
 4. 在原记录详情添加请求断点。在 NetLab 再点一次 `/items?page=1`，等待时检查服务端没有新增日志。修改为 `page=2` 后放行，确认 NetLab 收到第二页。
 5. 在 NetLab 发送一次 `/ads`，从抓包记录右上角的更多菜单创建本次拦截，再分别触发 `/ads` 和 `/feed`。停止抓包后新建会话，再触发一次，确认临时规则已失效。
-6. 测试结束后停止抓包。如果开启了日常防护，在防护页单独关闭。用 Ctrl+C 结束本地服务。
+6. 测试结束后停止抓包。用 Ctrl+C 结束本地服务。
 
 ## 改版前的实测结果
 
@@ -558,7 +558,7 @@ adb install -r netlab/build/outputs/apk/debug/netlab-debug.apk
 | A05 请求断点 | Android 12 上等待时服务端无新增请求。修改放行后只收到一次第二页，Probe 实际收到 pine 和 fir。终止未发送由 Go 测试覆盖 |
 | A06 响应断点 | Android 12 本机实验中将列表改为 []，客户端显示 200 和空数组。Go 测试另核对了服务端调用次数、原始响应与交付版本 |
 | A08 失效 | Go 测试覆盖客户端取消、超时、切换模式和拒绝旧令牌，断点按请求和响应分别处置 |
-| A09、A10、A11 规则范围 | Android 12 的 Probe 在调试时 /ads 返回 403，/feed 返回 200。切到日常防护后两条请求都返回 200。Go 测试覆盖域名规则跨模式、停用恢复、未知域名、优先级与防护不留正文 |
+| A09、A10、A11 规则范围 | Android 12 的 Probe 在调试时 /ads 返回 403，/feed 返回 200。Go 测试覆盖路径匹配、停用、未知域名与阻断优先级 |
 | A12 历史 | 两台模拟器均通过存档、内存删除、重开和重放测试。Go 测试检查超过 64 KiB 的正文仍完整转发，记录显式标为截断。系统文件选择器的外部导出未逐项实测 |
 | A15 只读观察 | 两台模拟器已验证离线明文导入不产生等待项，完整请求可建立副本。未验证实时 eBPF |
 

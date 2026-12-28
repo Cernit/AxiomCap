@@ -22,13 +22,16 @@ func (c Config) packetScope() bool {
 // Check the same conditions when a saved configuration is loaded and when
 // it is edited. A malformed exclusion must not turn into implicit opt-in.
 func (c Config) validateCapture() error {
+	if c.Mode != "debug" {
+		return errors.New("无效的抓包模式")
+	}
 	if err := c.validateApps(); err != nil {
 		return err
 	}
 	if err := c.TLS.validate(); err != nil {
 		return err
 	}
-	if c.Recording != nil && (c.Mode != "debug" || !c.Recording.valid()) {
+	if c.Recording != nil && !c.Recording.valid() {
 		return errors.New("抓包存储设置无效")
 	}
 	if c.Recording != nil && c.Recording.Packets && !c.packetScope() {

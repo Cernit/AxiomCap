@@ -54,17 +54,9 @@ class CaptureTest {
         withContext(Dispatchers.Main) {
             app.configure(Setup(target = TARGET))
             check(app.setup.target == TARGET && app.setup.backend == "vpn" && !app.setup.https)
-            if (mode == "guard") {
-                app.configureGuard(TARGET)
-                app.capture.start("guard")
-            }
-        }
-        if (mode == "guard") {
-            until { !app.busy }
-            check(app.guarding && app.guardTarget == TARGET) { app.message }
         }
         if (mode != "headless") {
-            withContext(Dispatchers.Main) { app.capture.start("debug", confirmed = true) }
+            withContext(Dispatchers.Main) { app.capture.start() }
             until { !app.busy }
             check(app.debug && app.captureSetup.target == TARGET) { app.message }
         }
@@ -138,7 +130,6 @@ class CaptureTest {
         if (mode != "headless") withContext(Dispatchers.Main) { app.stop() }
         until { !app.busy && !app.debug }
         val stopped = elapsedRealtime() - start
-        if (mode == "guard") check(app.guarding && app.guardTarget == TARGET)
         until { !Bridge.invoke("recordStatus").optBoolean("Closing") }
         val sealed = elapsedRealtime() - start
         val status = Bridge.invoke("recordStatus")
@@ -163,7 +154,7 @@ class CaptureTest {
             }
         }
         val result = json("samples" to samples, "stop" to stopped, "seal" to sealed, "status" to status,
-            "guard" to app.guarding, "dropped" to snapshot.getInt("CaptureDropped"), "rows" to rows,
+            "dropped" to snapshot.getInt("CaptureDropped"), "rows" to rows,
             "live" to JSONArray(live.map { json("record" to it.str("ID"), "path" to it.str("Path")) }),
             "audit" to Bridge.invoke("remoteStatus").optJSONArray("audit"))
         directory.publish("result", result)
@@ -171,7 +162,7 @@ class CaptureTest {
 
     @Test fun capture() = runBlocking {
         check(app.packageName == "dev.axiomcap.phase7" && run.matches(Regex("[0-9a-f]{12}")))
-        check(mode in setOf("off", "standby", "live", "history", "slow", "mutate", "guard", "headless"))
+        check(mode in setOf("off", "standby", "live", "history", "slow", "mutate", "headless"))
         check(directory.mkdir())
         try {
             prepare()
@@ -183,9 +174,7 @@ class CaptureTest {
                 remote.stop()
                 if (app.running) app.capture.stop(confirmed = true)
             }
-            until { !app.busy && !remote.standby.active && remote.state.port == 0 }
-            if (app.guarding) withContext(Dispatchers.Main) { app.stop() }
-            until { !app.running && !app.busy }
+            until { !app.running && !app.busy && !remote.standby.active && remote.state.port == 0 }
         }
         Unit
     }

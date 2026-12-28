@@ -9,15 +9,14 @@
 | `domain` | 可编辑字段 | 保存后的行为 |
 | --- | --- | --- |
 | 省略 | `target`、`groups`、`recording` | 保持 4A 契约。目标和配额用于下次抓包，分组复制后互相独立 |
-| `backend` | `backend` 取 `vpn`、`tproxy`、`ecapture` | 下次启动时选择后端。运行中及将要恢复的防护继续用原后端。不会调用 Root 或申请系统权限 |
+| `backend` | `backend` 取 `vpn`、`tproxy`、`ecapture` | 下次启动时选择后端。不会调用 Root 或申请系统权限 |
 | `https` | `httpsPolicy` 含 `Bypass`、`Only`、`Exclude` | 只影响调试抓包中 VPN 或 Root 代理的后续连接。域名合计最多 128 条，排除优先。损坏的旧策略按全部透传处理 |
-| `rules` | `rules` 按顺序替换全部持久规则 | 调试模式只更新请求和响应断点，保留临时拦截。防护只更新不依赖 HTTP 字段的放行与阻断。旁路不应用规则 |
+| `rules` | `rules` 按顺序替换全部请求和响应断点 | 保存时保留本次抓包的临时拦截。旁路不应用规则 |
 | `analysis` | `scope`、`presets` | 范围立即用于显示筛选。预设仅保存条件，应用时重新搜索，不写命中 ID、时间标记、摘录或选中项 |
 | `extensions` | `scripts`、`rewriteOrder` | 最多 16 个脚本或改包表单。对 VPN 或 Root 调试模式的后续匹配生效。停用项保留顺序。请求与响应各自按优先级选择首个匹配项 |
 | `sources` | `sources`，每项含 `url`、`key`，可加 `refresh: true` | 最多 8 个 HTTPS 目录。新增、更换公钥或刷新时，由手机联网并核验签名和版本。失败保留原目录。安装、替换与授权仍须在手机另行确认 |
 | `display` | `appearance` 取 `SYSTEM`、`LIGHT`、`DARK`，以及 `compactRows`、`showRate`、`floatingControls`、`pendingAlerts` | 保存后手机界面更新。开启悬浮窗、断点通知前需要对应 Android 权限 |
 | `observer` | `autoObserver`、`observerPort` | 下次旁路采集生效。手动订阅使用手机本机的 1 至 65535 端口 |
-| `guard` | `guardTarget` | 独立于抓包，传包名或显式空字符串选择全部应用。正在防护或待恢复时不可修改 |
 | `standby` | `standby` | 控制已开启远程连接的普通前台待命。无法打开远程连接或授予通知权限 |
 
 保存失败时检查 `change.blocker`。`needs_device_action` 表示需要手机上的授权或设备处理。设备权限、系统证书与密钥、悬浮窗位置保留在手机。网络模拟及临时规则随会话结束而失效。
@@ -68,13 +67,11 @@
 | Go 和接口 | 引擎与 MCP 的 `go vet` 和竞态测试通过，MCP 构建成功。检查了 OpenAPI 的 21 个操作、引用和 7 类配置的请求及响应样例。 |
 | Android 构建 | Debug、测试 APK 和未签名 Release 构建成功，5 项单元测试通过。Lint 为 0 错误、6 项警告，其中 5 项提示版本更新，1 项建议使用 KTX。偏好回退需要检查 `commit()` 的返回值。 |
 
-[Go 测试](../../engine/workspace_domains_test.go)覆盖旧偏好、跨域隔离、授权与冲突、写失败、当前防护、临时规则、旁路、插件加载与密钥更换。[Android 配置测试](../../app/src/androidTest/java/dev/axiomcap/WorkspaceDomainsTest.kt)经真实 JNI 和本机 HTTP 走完提交与旧格式重读。运行下方 4A 构建和安装命令后，可按以下列表复跑 47 项用例。
+[Go 测试](../../engine/workspace_domains_test.go)覆盖旧偏好、跨域隔离、授权与冲突、写失败、临时规则、旁路、插件加载与密钥更换。[Android 配置测试](../../app/src/androidTest/java/dev/axiomcap/WorkspaceDomainsTest.kt)经真实 JNI 和本机 HTTP 走完提交与旧格式重读。运行下方 4A 构建和安装命令后，可按以下列表复跑相关用例。
 
 ```sh
 cases='dev.axiomcap.WorkspaceSettingsTest,dev.axiomcap.WorkspaceDomainsTest,dev.axiomcap.CaptureAppsTest'
 cases="$cases,dev.axiomcap.WorkspaceTest#httpsAndRecordingOptionsAreScopedToDebugCapture"
-cases="$cases,dev.axiomcap.WorkspaceTest#captureAndGuardHaveIndependentScopesAndRules"
-cases="$cases,dev.axiomcap.WorkspaceTest#guardKeepsPathRuleEnabledButSuspended"
 cases="$cases,dev.axiomcap.ReviewTest#scopeMatchesAuthorityAndEscapedSegmentsOnly"
 cases="$cases,dev.axiomcap.ReviewTest#negativeSearchAndFilterPresetsRetainOnlyCriteria"
 cases="$cases,dev.axiomcap.ReviewTest#scopePresetsDirectoryAndPausePreserveSource"
@@ -134,11 +131,11 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class "$cases" dev.axiomcap.t
 - 每次只提交变动字段。指定或排除模式要求非空名单，全部模式须显式传 `{"mode":"all","packages":[]}`。包名不得重复或包含 AxiomCap。分组按顺序整体替换，空数组会清空分组。配额须同时指定两项，允许值以 [OpenAPI](remote-v1.yaml) 为准。请求最多 4096 字节，配置超过 96 KiB 时远程返回 `unsupported_scope`，保留本机管理。
 - `preview` 只生成预览，`pending` 等待手机处理，`saving` 正在执行。仅 `saved` 表示写入成功。`change.savedRevision` 是此次成功产生的版本，顶层 `savedRevision` 是读取时的最新版本。遇到 `rejected`、`failed`、`expired` 或 `conflict` 时核对手机和最新配置。
 - 基础版本过旧返回 `revision_conflict`。过期、已被替换或不属于该授权的确认返回 `confirmation_expired`。手机批准前再次核对授权、确认和基础版本。授权撤销使未执行的确认失效。手机已批准并进入写入阶段的操作会收尾。
-- 修改配置和开始抓包共用互斥检查。当前抓包继续使用启动时的目标与记录上限。日常防护、后端、HTTPS 策略、规则、脚本、插件、文件路径及设备权限不进入这三个操作。
+- 修改配置和开始抓包共用互斥检查。当前抓包继续使用启动时的目标与记录上限。后端、HTTPS 策略、规则、脚本、插件、文件路径及设备权限不进入这三个操作。
 
 ### 旧偏好和写入失败
 
-[Android 适配器](../../app/src/main/java/dev/axiomcap/WorkspaceSettings.kt)只向 [Go 配置包](../../engine/internal/workspace/)传入相关旧键。首次启动时将旧单应用 `target` 独立固化为缺失的 `guardTarget`。损坏的防护目标须在手机重选。旧多应用 `captureApps` 与非空 `target` 互斥，损坏时使用不可启动的空指定名单。分组按原顺序保留有效项，同名取第一组。非法配额按字段恢复原默认值。其他偏好沿用旧路径。
+[Android 适配器](../../app/src/main/java/dev/axiomcap/WorkspaceSettings.kt)只向 [Go 配置包](../../engine/internal/workspace/)传入相关旧键。旧规则列表只读取有效的请求和响应断点。旧多应用 `captureApps` 与非空 `target` 互斥，损坏时使用不可启动的空指定名单。分组按原顺序保留有效项，同名取第一组。非法配额按字段恢复原默认值。其他偏好沿用旧路径。
 
 [Go 控制器](../../engine/workspace.go)按同一基础版本生成写入计划，每次仅允许一个写入方。Android 继续使用原 `workspace` 键格式，在一次 `commit()` 中写入涉及的字段和 `workspaceRevision`。只有提交成功才发布新版本。提交失败时尝试恢复涉及的偏好键，Go 和手机保留原配置，远程报告失败。持续存储故障下仍须修复设备并重启核查。本次没有切换存储格式或建立第二份配置库。
 
@@ -154,7 +151,6 @@ adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 cases='dev.axiomcap.WorkspaceSettingsTest,dev.axiomcap.CaptureAppsTest'
 cases="$cases,dev.axiomcap.WorkspaceTest#httpsAndRecordingOptionsAreScopedToDebugCapture"
-cases="$cases,dev.axiomcap.WorkspaceTest#captureAndGuardHaveIndependentScopesAndRules"
 cases="$cases,dev.axiomcap.WorkspaceTest#settingsRequiresPickerConfirmationAndUnifiesHomeNavigation"
 cases="$cases,dev.axiomcap.ObserverTest#observerPickerSupportsAnyAppAndAllAppsWithoutManualSubscription"
 cases="$cases,dev.axiomcap.ObserverTest#unavailableSubscriptionDoesNotStartVpnOrReplaceSession"
@@ -172,8 +168,8 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class "$cases" dev.axiomcap.t
 | --- | --- |
 | Go 与接口 | 引擎和 MCP 的 `go vet`、竞态测试通过，MCP 构建成功。检查了 OpenAPI 的 21 个路径、引用和配置请求及响应样例。 |
 | Android 构建 | Debug、测试 APK 和未签名 Release 构建成功，5 项单元测试通过。Lint 为 0 错误、2 项警告，分别提示 Gradle 更新及使用 KTX。恢复旧偏好时需要读取 `commit()` 结果，保留原生编辑器。 |
-| Android 12 API 31、Android 17 API 37 模拟器 | 上述 31 项插桩各通过一轮。覆盖选择和分组、采集中变更下次目标和配额、日常防护隔离、远程授权、控制与读取。 |
-| Android 15 API 35 真机 | 以独立应用 ID 运行 `WorkspaceSettingsTest`，两轮各 2 项通过。检查原应用的目标、分组、防护目标和后端未变，已移除临时应用及测试包。 |
+| Android 12 API 31、Android 17 API 37 模拟器 | 当时的 31 项插桩各通过一轮。覆盖选择和分组、采集中变更下次目标和配额、远程授权、控制与读取。 |
+| Android 15 API 35 真机 | 以独立应用 ID 运行 `WorkspaceSettingsTest`，两轮各 2 项通过。检查原应用的目标、分组和后端未变，已移除临时应用及测试包。 |
 | Edge 159 与 Android 17 模拟器 | 网页选择系统设置应用、调整两个分组的顺序并提交 512 MiB / 2048 KiB 配额。手机确认后重启应用，以只读权限重新配对，核对保存版本、表单值及禁用的编辑控件。 |
 | 整机重启与 MCP 1.7.0 | 重启同一模拟器，确认系统启动 ID 已变化。MCP 重新配对后读取的完整版本号与重启前保存的版本一致，目标、分组顺序和配额均保留。MCP 再申请调换分组并改为 256 MiB / 1024 KiB。手机确认后读回新版本，目标未变。 |
 

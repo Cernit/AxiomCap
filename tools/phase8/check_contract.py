@@ -123,7 +123,7 @@ if __name__ == "__main__":
     if args.live_snapshot:
         actual = check(spec, args.live_snapshot, False)
         required = {"records_list", "records_get", "records_body", "records_explore", "session_get", "records_analyze",
-                    "records_tags", "records_messages", "records_checks", "records_fields", "guard_events", "plugins_list",
+                    "records_tags", "records_messages", "records_checks", "records_fields", "plugins_list",
                     "config_get", "config_preview", "config_apply"}
         missing = required - {example["operation"] for example in actual}
         if missing:

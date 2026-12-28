@@ -22,9 +22,9 @@
 
 **阶段 3.1 进度**　[独立待命与复验](CORE-STANDBY.md)提供待命保活和 Root 增强保活两个本机开关。手动开启远程时默认请求普通待命，Root 增强默认关闭。待命服务和采集服务可以单独停止。后台启动须结合 `capture_preflight` 及操作结果判断，[强制 Doze 复验](CORE-DEVICE.md#完整期限复验)已验证 PME110 后台两次启动，真实放电功耗待测。
 
-**阶段 4A 进度**　[下次抓包设置与复验](CORE-CONFIG.md)覆盖目标应用、常用分组顺序和记录配额。手机、网页与 MCP 共用 Go 校验和版本检查。远程变更须逐次在手机确认，保留原偏好格式，进行中的会话和日常防护不变。
+**阶段 4A 进度**　[下次抓包设置与复验](CORE-CONFIG.md)覆盖目标应用、常用分组顺序和记录配额。手机、网页与 MCP 共用 Go 校验和版本检查。远程变更须逐次在手机确认，保留原偏好格式，进行中的会话不变。
 
-**阶段 4B 进度**　[跨端配置与复验](CORE-CONFIG.md)补齐后端、HTTPS、持久规则、分析条件、脚本及两阶段改写顺序、插件订阅源。新增类别按域授权和检查版本。日常防护目标、系统资源、插件安装和权限仍由手机管理。
+**阶段 4B 进度**　[跨端配置与复验](CORE-CONFIG.md)补齐后端、HTTPS、断点、分析条件、脚本及两阶段改写顺序、插件订阅源。新增类别按域授权和检查版本。系统资源、插件安装和权限仍由手机管理。
 
 **阶段 5 完成**　[记录变更与复验](CORE-MUTATIONS.md)覆盖手机、网页和 MCP 的标注、文件、Protobuf 类型库、删除、断点和重放。Go 绑定来源、版本、选区顺序及可能移出的记录，执行前再次校验。手机保留系统文件选择、编辑草稿和远端申请审批。三端可在各自的调用范围内按操作 ID 查结果。
 
@@ -56,8 +56,8 @@
 | 运行状态与记录 | [CapApp](../../app/src/main/java/dev/axiomcap/Store.kt#L17) 合并快照，维护浏览会话、过滤集合、临时规则及配置信息。[Sessions](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) 合并内存和存档 | Go 统一数据范围、引用、版本、记录能力和完整性。每个客户端自己选会话、暂停列表、缓存页 |
 | 筛选与分析 | [Filter](../../app/src/main/java/dev/axiomcap/Filter.kt) 收集条件，[CoreQuery](../../app/src/main/java/dev/axiomcap/CoreQuery.kt) 和 [CoreAnalysis](../../app/src/main/java/dev/axiomcap/CoreAnalysis.kt) 按版本提交条件与选区，复用屏幕上的行对象 | [Go 查询包](../../engine/internal/query/)负责匹配、排序、站点、统计、诊断与关联。客户端负责选区、图表和跳转 |
 | 详情与对比 | [Detail](../../app/src/main/java/dev/axiomcap/Detail.kt) 和 [Comparison](../../app/src/main/java/dev/axiomcap/Comparison.kt) 保留版本偏好、左右选择、着色和折叠。[ComparisonData](../../app/src/main/java/dev/axiomcap/ComparisonData.kt) 保留展示类型及缺少版本映射时的本机选择 | [Go](../../engine/internal/inspect/) 负责版本回退、参数解析、JSON 路径和差异。客户端通过[快照或记录引用](CORE-COMPARE.md)取得结果 |
-| 采集生命周期 | [MainActivity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L173)、[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L195)、[CaptureCoordinator](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt#L76) 分担切换、授权、恢复防护及错误清理 | Go 判断业务前置条件，制定切换计划，管理会话。Android 串行调度，负责系统授权、前台服务及资源生命周期 |
-| 设置、规则、改写、插件 | [config](../../app/src/main/java/dev/axiomcap/Store.kt#L475) 拼装实际生效配置，[RewritePlan](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt#L46) 合并阶段与顺序，[CoreTags](../../app/src/main/java/dev/axiomcap/CoreTags.kt) 合并标签需求并接收核心结果 | [Go](../../engine/workspace.go) 负责校验、保存计划和生效版本。Android 适配旧存储，保留系统交互、未提交表单及顺序展示 |
+| 采集生命周期 | [MainActivity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L173)、[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L212)、[CaptureCoordinator](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt#L109) 分担切换、授权及错误清理 | Go 判断业务前置条件，制定切换计划，管理会话。Android 串行调度，负责系统授权、前台服务及资源生命周期 |
+| 设置、规则、改写、插件 | [config](../../app/src/main/java/dev/axiomcap/Store.kt#L446) 拼装实际生效配置，[RewritePlan](../../app/src/main/java/dev/axiomcap/RewriteOrder.kt#L46) 合并阶段与顺序，[CoreTags](../../app/src/main/java/dev/axiomcap/CoreTags.kt) 合并标签需求并接收核心结果 | [Go](../../engine/workspace.go) 负责校验、保存计划和生效版本。Android 适配旧存储，保留系统交互、未提交表单及顺序展示 |
 | 变更与文件 | [Editor](../../app/src/main/java/dev/axiomcap/Editor.kt#L21)、[SessionImport](../../app/src/main/java/dev/axiomcap/SessionImport.kt#L38)、[SessionExport](../../app/src/main/java/dev/axiomcap/SessionExport.kt) 采集用户选择、编辑内容和确认 | **已接入 Go**。核心复核来源、版本、影响范围及确认。系统文件选择器和实际句柄由宿主管理 |
 | 设备与展示 | VPN、系统网络、包名与 UID、Android Keystore、通知、悬浮窗、磁贴、导航、图标、滚动与高亮 | **长期留在 Android 或各客户端**。向核心提供必要的设备事实与可执行动作，授权对话框由用户在手机完成 |
 
@@ -97,7 +97,7 @@ flowchart LR
 
 ### 2. 查历史可能改变正在看的实时数据
 
-[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L828) 可调用 [recordOpen](../../engine/recording_history.go#L215)，将历史记录写入共享工作集并触发[全局裁剪](../../engine/model.go#L551)。在 500 条实时记录、另一份 6 条已落盘记录的临时测试里，`recordOpen` 后实时记录剩 494 条，采集淘汰计数增加 6，版本增加 6。这是内存淘汰，磁盘文件仍在。改用 [recordPage](../../engine/recording_read.go#L196) 返回 6 条，500 条实时记录、淘汰计数和版本都不变。
+[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L778) 可调用 [recordOpen](../../engine/recording_history.go#L215)，将历史记录写入共享工作集并触发[全局裁剪](../../engine/model.go#L535)。在 500 条实时记录、另一份 6 条已落盘记录的临时测试里，`recordOpen` 后实时记录剩 494 条，采集淘汰计数增加 6，版本增加 6。这是内存淘汰，磁盘文件仍在。改用 [recordPage](../../engine/recording_read.go#L196) 返回 6 条，500 条实时记录、淘汰计数和版本都不变。
 
 远程只读路径使用 `recordList / recordPage / recordDetail / recordSlice`，不能借用手机「打开会话」动作。实时窗口与已关闭存档分开查询，正在写入或收尾的会话明确提示暂不可翻存档。
 
@@ -116,7 +116,7 @@ flowchart LR
 | 0　基线 | 现有版本 | 复现商城样例，试验关闭工作区后的可连接性 | 区分采集中、未采集及停采后的服务寿命 |
 | 1　只读 | 0 的行为基线 | 手机启动后，网页与 AI 读取同一条已授权记录 | 只读隔离、撤销、过期游标、大存档多条件查询 |
 | 2　分析 | 1 | 在三个入口得到可核对的筛选、统计和对比结果 | 统计口径、覆盖范围、批量调用、任务取消 |
-| 3　控制 | 1 和可用的宿主生命周期 | 用手机已批准的配置启停、暂停、继续和打点 | 权限撤销、并发切换与恢复防护。再次远程启动依赖待命能力 |
+| 3　控制 | 1 和可用的宿主生命周期 | 用手机已批准的配置启停、暂停、继续和打点 | 权限撤销、并发切换。再次远程启动依赖待命能力 |
 | 3.1　独立待命 | 3 | 手机开启限时待命后，PC 可在工作区关闭时按授权尝试首次和再次启动 | 服务独立性、后台启动限制、通知、Root 豁免归属与熄屏功耗 |
 | 4　配置 | 3，查询及范围预览复用 2 | 跨端编辑规则、脚本、插件及配置 | 旧数据迁移、版本冲突、重启与失败回退 |
 | 5　变更 | 按操作依赖 1–4 | 标注、文件交换、断点处置、重放和删除 | 权限、确认、去重、结果未知和不可撤销的外部影响 |
@@ -134,8 +134,8 @@ flowchart LR
 
 ### 阶段 1　首个可用版本，手机采集，PC 和 AI 只读
 
-1. 在 Go 内加入 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。仅开放授权摘要、有限详情和状态筛选。Kotlin 暂留 [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L726) 供旧列表使用，远程数据源与 [Activity 的刷新周期](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L35)解耦。
-2. 记录引用至少包含实例、会话、记录 ID。查询显式选择 `workingSet` 或 `closedHistory`，返回版本、游标、覆盖范围、淘汰和截断信息。区分实时窗口上限 500 条或 16 MiB 权重与落盘配额。[snapshot](../../engine/model.go#L587) 随变更返回当前完整顺序，仅凭版本号无法推导已删除 ID。
+1. 在 Go 内加入 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。仅开放授权摘要、有限详情和状态筛选。Kotlin 暂留 [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L679) 供旧列表使用，远程数据源与 [Activity 的刷新周期](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L35)解耦。
+2. 记录引用至少包含实例、会话、记录 ID。查询显式选择 `workingSet` 或 `closedHistory`，返回版本、游标、覆盖范围、淘汰和截断信息。区分实时窗口上限 500 条或 16 MiB 权重与落盘配额。[snapshot](../../engine/model.go#L577) 随变更返回当前完整顺序，仅凭版本号无法推导已删除 ID。
 3. 手机明确开启、配对只读、独立授权网页和 AI。先跑受限测试连接，再开放局域网。默认不返回敏感头、完整 URL、备注或正文。慢客户端使用有界队列，断线后重新取页，过期游标不能拼接成同一快照。
 4. 交替使用两个和三个不同条件翻看同一份大存档。按授权范围、存档版本和查询条件复用有限的命中偏移，限制缓存总字节、任务并发及存活时间。查询取消时释放引用。
 
@@ -157,10 +157,10 @@ Android 插桩测试用原 Kotlin 算法与 Go 读取同一快照对照。聚合
 ### 阶段 3　让所有入口走同一套采集控制
 
 - [手机交互](../../app/src/main/java/dev/axiomcap/CaptureActions.kt)、`CapApp.start/shutdown` 和 `CaptureService` 通过 [Kotlin 协调器](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt)调用 [Go 控制操作](../../engine/capture_control.go)。手机、磁贴、通知、Web 和 AI 都提交同一种操作。首版只允许启动手机已保存且明确授权的配置，开始请求不能携带目标或规则。下次目标的编辑见阶段 4A。
-- 分开描述远程开关、采集模式（关闭、防护、调试）、暂停采集、切换进度与本机权限。暂停列表只冻结客户端视图。Go 根据已授权配置、有效会话和设备事实生成计划，Android 复核现场、申请资源、执行切换，成功后再发布生效状态。
-- 使用异步操作 ID。需用户交互时返回 `needs_device_action`，并发切换返回 `busy`，旧会话请求返回 `stale_session`。禁止持有引擎锁等待 JNI 回调、系统弹窗或网络。失败时清理已申请的资源，按原意图恢复防护并报告实际结果。
+- 分开描述远程开关、采集模式（关闭、抓包）、暂停采集、切换进度与本机权限。暂停列表只冻结客户端视图。Go 根据已授权配置、有效会话和设备事实生成计划，Android 复核现场、申请资源、执行切换，成功后再发布生效状态。
+- 使用异步操作 ID。需用户交互时返回 `needs_device_action`，并发切换返回 `busy`，旧会话请求返回 `stale_session`。禁止持有引擎锁等待 JNI 回调、系统弹窗或网络。失败时清理已申请的资源，报告实际结果。
 
-**通过条件**为 PC 可在许可范围内控制已有采集并打点。具备待命能力的设备还应能启动、停止和再次启动。未能独立待命的设备须在能力发现中明确限制，不能将它们记为已通过远程再启动。覆盖拒绝授权、权限撤销、重复提交、断连、残留等待项、切换失败、调试结束恢复防护。仅观察的后端不能接收流量改写操作。远程关闭、服务回收与本机停采分别测试。
+**通过条件**为 PC 可在许可范围内控制已有采集并打点。具备待命能力的设备还应能启动、停止和再次启动。未能独立待命的设备须在能力发现中明确限制，不能将它们记为已通过远程再启动。覆盖拒绝授权、权限撤销、重复提交、断连、残留等待项、切换失败。仅观察的后端不能接收流量改写操作。远程关闭、服务回收与本机停采分别测试。
 
 ### 阶段 3.1　独立远程待命
 
@@ -172,11 +172,11 @@ Android 插桩测试用原 Kotlin 算法与 Go 读取同一快照对照。聚合
 
 **4A 已接通**　先做 `workspace` 中彼此关联的目标、常用分组和记录配额。[Go 配置包](../../engine/internal/workspace/)导入旧偏好，[配置操作](../../engine/workspace.go)校验版本与确认，[Android 适配器](../../app/src/main/java/dev/axiomcap/WorkspaceSettings.kt)负责检查设备和写盘。Web 和 MCP 分别获得查看或申请修改的权限。按[阶段 4A 复验方法](CORE-CONFIG.md)核对启动快照、重启恢复、冲突与写失败。
 
-**4B 已接通**　[配置域](../../engine/workspace_domains.go)分别导入和校验旧数据，沿用同一套预览、手机确认、提交和回退流程。一次只写一个域及其版本，避免跨偏好文件的半次提交。后端在下次启动生效，HTTPS 影响后续连接，持久规则和脚本按当前模式更新。日常防护目标只在手机管理。参见[分域权限、复验步骤和验证边界](CORE-CONFIG.md)。
+**4B 已接通**　[配置域](../../engine/workspace_domains.go)分别导入和校验旧数据，沿用同一套预览、手机确认、提交和回退流程。一次只写一个域及其版本，避免跨偏好文件的半次提交。后端在下次启动生效，HTTPS 影响后续连接，断点和脚本按当前模式更新。参见[分域权限、复验步骤和验证边界](CORE-CONFIG.md)。
 
 | 现有存储或范围 | 迁移顺序与约束 |
 | --- | --- |
-| `workspace` 的目标、分组、后端、配额、HTTPS 策略和规则 | 先导入并校验旧 `target`、`captureApps`、`appGroups`、独立 `guardTarget`，兼容损坏 HTTPS 设置的保守透传行为。保留设置对当前或下次会话的生效时机 |
+| `workspace` 的目标、分组、后端、配额、HTTPS 策略和规则 | 先导入并校验旧 `target`、`captureApps`、`appGroups`，兼容损坏 HTTPS 设置的保守透传行为。保留设置对当前或下次会话的生效时机 |
 | `analysis` 的 `scope` 和 `presets` | 只存条件。恢复时重新执行搜索，不持久化命中 ID、摘录和选中状态 |
 | `javascript` 的 `scripts` 和 `rewriteOrder` | 一起迁移可编辑表单、脚本、启用状态及顺序。插件目录未加载完成时不得清除未知位置 |
 | `pluginCatalogs` 的来源、已有 Go 插件和类型库存储 | 迁移订阅及更新决策，沿用已有安装、授权、运行和类型库能力。安装与修改授权单独确认 |
@@ -186,7 +186,7 @@ Android 插桩测试用原 Kotlin 算法与 Go 读取同一快照对照。聚合
 2. 用 `expectedRevision` 防止覆盖其他客户端的新修改。确认绑定本次变更和基础版本。分别返回已保存版本及生效版本。执行失败应明确保留旧生效版本或回滚，不能让页面误报成功。
 3. 如需改存储格式，先备份并验证往返，再按配置域一次切换读写方。迁移标记可重入，保留可恢复的旧版本。无需同时重写全部偏好或长期写两份。
 
-**通过条件**为网页修改后手机重启仍能看到同一配置和顺序，过期编辑收到冲突。验证旧配置升级、损坏输入、磁盘写失败、插件加载中、已启用防护和仅本次抓包的隔离。
+**通过条件**为网页修改后手机重启仍能看到同一配置和顺序，过期编辑收到冲突。验证旧配置升级、损坏输入、磁盘写失败、插件加载中、断点与本次拦截的隔离。
 
 ### 阶段 5　补齐有副作用的操作
 
@@ -222,7 +222,7 @@ Android 插桩测试用原 Kotlin 算法与 Go 读取同一快照对照。聚合
 
 ### 阶段 8　跨端功能覆盖补齐
 
-**已完成**　[跨端任务清单](KOTLIN-INVENTORY.md#跨端任务清单)按 39 个功能入口、详情菜单、批量操作、通知和 12 类插件贡献列出 Android、Web 与 MCP 的入口、权限或本机接续方式。系统授权、Root 操作、插件安装和授权、手机编辑草稿仍在本机处理。
+**已完成**　[跨端任务清单](KOTLIN-INVENTORY.md#跨端任务清单)按 43 个功能入口、详情菜单、批量操作、通知和 12 类插件贡献列出 Android、Web 与 MCP 的入口、权限或本机接续方式。系统授权、Root 操作、插件安装和授权、手机编辑草稿仍在本机处理。
 
 [分析工具](CORE-TOOLS.md)覆盖受限字节转换、智能解码、按报文和帧选择 Protobuf 类型、规则样本预览、脚本检查与试跑、动态插件发现、独立工具、编解码、详情和会话分析。每项列明输入、上限、权限及不可用原因。网页和 MCP 分开配对，手机在执行前和返回结果时检查插件版本。
 

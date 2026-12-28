@@ -135,7 +135,6 @@ class ScriptTest {
             assertTrue(parts.all { !it.has("PacketPlugin") && it.str("Name") == saved.name })
             assertFalse(parts.first().str("Source").contains("request.body"))
             assertFalse(parts.last().str("Source").contains("content-type"))
-            assertEquals(0, app.config("guard").getJSONArray("Scripts").length())
         }
         tap("双向改包")
         body.assertTextEquals(text)
@@ -345,7 +344,6 @@ class ScriptTest {
             assertTrue(entry.enabled)
             assertEquals(source, entry.source)
             assertEquals(source, app.config("debug").getJSONArray("Scripts").getJSONObject(0).str("Source"))
-            assertEquals(0, app.config("guard").getJSONArray("Scripts").length())
             assertEquals(0, app.config("off").getJSONArray("Scripts").length())
             app.configure(app.setup.copy(backend = "ecapture"))
             assertEquals(0, app.config("debug").getJSONArray("Scripts").length())

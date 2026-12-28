@@ -86,12 +86,12 @@ class ObserverTest {
             ui.runOnIdle {
                 app.stop()
                 app.session = ""
+                app.book.followCapture()
                 app.tab = WorkspaceTab.CAPTURE
                 app.selected = ""
                 app.configure(Setup("ecapture", observerPort = 23456, autoObserver = true))
                 assertTrue(app.config("debug").optBoolean("AutoObserver"))
                 assertEquals("", app.config("debug").str("Target"))
-                assertFalse(app.config("guard").optBoolean("AutoObserver"))
             }
             ui.onNodeWithText("全部应用").assertExists()
             ui.onNodeWithText("选择抓包范围").assertDoesNotExist()
@@ -137,6 +137,7 @@ class ObserverTest {
             ui.runOnIdle {
                 app.stop()
                 app.session = ""
+                app.book.followCapture()
                 app.selected = ""
                 app.tab = WorkspaceTab.CAPTURE
                 app.configure(managed)
@@ -208,7 +209,7 @@ class ObserverTest {
                 app.stop()
                 app.configure(Setup("ecapture", autoObserver = true))
                 app.attachBackend(collector, "ecapture", "dev.sample")
-                app.activated("debug", "managed_fixture")
+                app.activated("managed_fixture")
                 assertTrue(app.hasRootSession())
                 app.stopCapture()
             }
@@ -238,9 +239,7 @@ class ObserverTest {
                 app.stop()
                 app.session = "previous_capture"
                 app.configure(Setup("ecapture", observerPort = port, autoObserver = false))
-                assertFalse(app.targetBackend("guard").controlsTraffic)
-                assertEquals("ecapture", app.config("guard").str("Backend"))
-                app.capture.start("debug")
+                app.capture.start()
             }
             ui.waitUntil(8000) { !app.busy }
             ui.runOnIdle {
@@ -249,7 +248,7 @@ class ObserverTest {
                 assertFalse(Bridge.invoke("health").optBoolean("Healthy"))
                 app.configure(app.setup.copy(backend = "vpn"))
                 assertEquals(port, app.setup.observerPort)
-                assertTrue(app.targetBackend("debug").requiresVpn)
+                assertTrue(app.methodSetup.capabilities.requiresVpn)
             }
         } finally {
             ui.runOnIdle {
@@ -288,8 +287,7 @@ class ObserverTest {
                     assertEquals(1024, storage.getInt("BudgetMiB"))
                     assertEquals(8192, storage.getInt("BodyKiB"))
                     assertFalse(storage.has("Key"))
-                    assertFalse(app.config("guard").has("Recording"))
-                    app.capture.start("debug")
+                    app.capture.start()
                 }
                 ui.waitUntil(10000) { app.debug && app.viewedRows.any { it.optInt("Code") == 200 && it.str("Scan") == "done" } }
                 session = app.session
@@ -417,9 +415,9 @@ class ObserverTest {
                     assertEquals("ecapture", cfg.str("Backend"))
                     assertFalse(cfg.optBoolean("HTTPS"))
                     assertEquals(0, cfg.getJSONArray("Rules").length())
-                    assertFalse(app.targetBackend("debug").requiresVpn)
+                    assertFalse(app.methodSetup.capabilities.requiresVpn)
                     // Do not require a system notification prompt on newer emulators.
-                    if (Build.VERSION.SDK_INT >= 33) app.capture.start("debug")
+                    if (Build.VERSION.SDK_INT >= 33) app.capture.start()
                 }
                 if (Build.VERSION.SDK_INT < 33) ui.onNodeWithText("开始抓包").performClick()
                 ui.waitUntil(10000) { app.debug && app.viewedRows.any { it.optInt("Code") == 200 } }

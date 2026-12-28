@@ -42,10 +42,6 @@ internal data class RootCoverage(
         },
     ).joinToString(" · ")
 
-    fun covers(expected: RootCoverage) =
-        (!expected.tcp4.forwarded || tcp4.forwarded) && (!expected.tcp6.forwarded || tcp6.forwarded) &&
-            (!expected.udp4 || udp4) && (!expected.udp6 || udp6)
-
     companion object {
         private fun families(v4: Boolean, v6: Boolean) = when {
             v4 && v6 -> "IPv4 和 IPv6"

@@ -260,12 +260,11 @@ func TestRootUDPDescriptorLifetime(t *testing.T) {
 
 func TestHTTPSPolicyRejectsInvalidStartBeforeSwitch(t *testing.T) {
 	e := newEngine()
-	guard := e.switchMode(Config{Mode: "guard"})
+	ctx := e.switchMode(Config{Mode: "debug"})
 	defer e.switchMode(Config{Mode: "off"})
 	for _, cfg := range []Config{
 		{Backend: "vpn", Mode: "debug", TLS: httpsPolicy{Exclude: []string{"https://example.test"}}},
 		{Backend: "tproxy", Mode: "debug", TLS: httpsPolicy{Exclude: []string{"*"}}},
-		{Backend: "vpn", Mode: "guard", Recording: diskTestOptions(t)},
 		{Backend: "vpn", Mode: "debug", Recording: &recordingOptions{}},
 	} {
 		pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
@@ -273,7 +272,7 @@ func TestHTTPSPolicyRejectsInvalidStartBeforeSwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer unix.Close(pair[1])
-		if _, err := e.execute(command{Op: "switch", Config: cfg, FD: pair[0]}, nil); err == nil || guard.Err() != nil {
+		if _, err := e.execute(command{Op: "switch", Config: cfg, FD: pair[0]}, nil); err == nil || ctx.Err() != nil {
 			t.Errorf("%s did not reject invalid capture before switching", cfg.Backend)
 		}
 		if _, err := unix.Write(pair[1], []byte{0}); err == nil {

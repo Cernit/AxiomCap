@@ -383,7 +383,7 @@ internal fun RewriteWorkspace(state: ExtensionState) {
             Link("调整顺序", icon = Glyph.ArrowUpDown) { state.order() }
         }
         if (app.scripts.size >= MAX_SCRIPTS) Note("改包和脚本已达 $MAX_SCRIPTS 项，删除后可继续新建。", true)
-        if (!app.targetBackend("debug").controlsTraffic && plan.stages.values.any { it.isNotEmpty() })
+        if (!app.methodSetup.capabilities.controlsTraffic && plan.stages.values.any { it.isNotEmpty() })
             Note("eBPF 旁路只读，自动改写仅在本地 VPN 或 Root 透明代理抓包时生效。", true)
         if (app.scripts.isEmpty()) Note("还没有改写。新建后默认关闭，可以先用报文副本试跑。")
         else GroupCard {

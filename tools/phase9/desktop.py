@@ -197,7 +197,7 @@ def check_live(device):
             compare_code([str(BINARY)], ready, lambda code: device.command("approve", code=code))
             caps = call("capabilities")
             assert "liveHistory" in caps["sources"] and "records_body" in caps["operations"]
-            assert {"display", "observer", "guard", "standby"} <= set(caps["configDomains"])
+            assert {"display", "observer", "standby"} <= set(caps["configDomains"])
             active = call("capture_status")
             assert active["running"] and not active["capturePaused"] and active["sessionId"] == ready["sessionId"]
             source = {"sessionId": ready["sessionId"], "source": "liveHistory"}
@@ -219,8 +219,7 @@ def check_live(device):
             for op in ("records_messages", "records_checks", "records_tags", "records_fields"):
                 report = call(op, {**source, "version": version})
                 assert report["version"] == version and report["scanComplete"] and report["total"] == 1
-            for op in ("plugins_list", "guard_events"):
-                assert "items" in call(op)
+            assert "items" in call("plugins_list")
             for domain in caps["configDomains"]:
                 assert "savedRevision" in call("config_get", {"domain": domain})
             display = {"domain": "display"}

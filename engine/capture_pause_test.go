@@ -125,10 +125,6 @@ func TestCapturePauseObserverKeepsFIFOAndIsSessionScoped(t *testing.T) {
 	if _, err := e.localControl("capture_pause", o.session, ""); err == nil || e.cfg.capturePaused {
 		t.Fatal("pause leaked into next session")
 	}
-	e.switchMode(Config{Mode: "guard"})
-	if _, err := e.localControl("capture_pause", e.session, ""); err == nil {
-		t.Fatal("paused guard")
-	}
 }
 
 func TestCapturePauseUDPResumesOnExistingFlow(t *testing.T) {

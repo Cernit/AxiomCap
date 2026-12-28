@@ -48,13 +48,13 @@
 | 入口 | 谁决定结果 | 谁保留状态 |
 | --- | --- | --- |
 | [Bridge 与 JSON 辅助函数](../../app/src/main/java/dev/axiomcap/Bridge.kt) | Go 统一状态码和规则分类，JNI 只做有类型的适配 | Kotlin 持有 Android 回调，Go 保留内部命令 |
-| [setup 与设置](../../app/src/main/java/dev/axiomcap/Store.kt#L80)、[onCreate](../../app/src/main/java/dev/axiomcap/Store.kt#L339) | Go 根据配置、证书可用性和后端能力计算候选配置 | Kotlin 先负责读取旧偏好和设备事实，主题等一直本地保存 |
-| [rootCheckFor 到 lookupRootUid](../../app/src/main/java/dev/axiomcap/Store.kt#L131) | 宿主判定系统资源和探测结果，Go 只消费结构化能力 | Android 独占进程、连接、锁、网络对象与 UID 查询 |
-| [viewedSession 到 filteredRows](../../app/src/main/java/dev/axiomcap/Store.kt#L245) | 客户端选会话和条件，Go 计算匹配集合与排序 | 当前页、筛选草稿和冻结视图按客户端隔离 |
-| [config](../../app/src/main/java/dev/axiomcap/Store.kt#L475)、[update](../../app/src/main/java/dev/axiomcap/Store.kt#L528)、[applicability](../../app/src/main/java/dev/axiomcap/Store.kt#L552) | Go 生成生效计划、校验作用范围、应用版本化变更 | 永久配置、当前会话临时规则、日常防护三者分开 |
-| [start 到 shutdown](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt#L76) | 宿主串行调度，Go 验证业务前置条件、提交引擎状态 | Android 拥有系统资源，核心拥有已生效的会话和采集状态 |
-| [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L726)、[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L828) | 核心管理数据版本、淘汰和存档读策略 | Kotlin 串行合并增量快照并保留页面缓存，远程读取不触发本机打开历史 |
-| [replay、标注](../../app/src/main/java/dev/axiomcap/Store.kt#L780)、[remove](../../app/src/main/java/dev/axiomcap/Store.kt#L874) | 核心返回变更及失效范围 | 客户端自行清理选中项、搜索摘录及重发标签，决定是否跳转 |
+| [setup 与设置](../../app/src/main/java/dev/axiomcap/Store.kt#L70)、[onCreate](../../app/src/main/java/dev/axiomcap/Store.kt#L334) | Go 根据配置、证书可用性和后端能力计算候选配置 | Kotlin 先负责读取旧偏好和设备事实，主题等一直本地保存 |
+| [rootCheck 到 lookupRootUid](../../app/src/main/java/dev/axiomcap/Store.kt#L125) | 宿主判定系统资源和探测结果，Go 只消费结构化能力 | Android 独占进程、连接、锁、网络对象与 UID 查询 |
+| [viewedSession 到 filteredRows](../../app/src/main/java/dev/axiomcap/Store.kt#L238) | 客户端选会话和条件，Go 计算匹配集合与排序 | 当前页、筛选草稿和冻结视图按客户端隔离 |
+| [config](../../app/src/main/java/dev/axiomcap/Store.kt#L446)、[update](../../app/src/main/java/dev/axiomcap/Store.kt#L495)、[applicability](../../app/src/main/java/dev/axiomcap/Store.kt#L515) | Go 生成生效计划、校验作用范围、应用版本化变更 | 持久断点与本次拦截分开管理 |
+| [start 到 shutdown](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt#L109) | 宿主串行调度，Go 验证业务前置条件、提交引擎状态 | Android 拥有系统资源，核心拥有已生效的会话和采集状态 |
+| [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L679)、[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L778) | 核心管理数据版本、淘汰和存档读策略 | Kotlin 串行合并增量快照并保留页面缓存，远程读取不触发本机打开历史 |
+| [replay、标注](../../app/src/main/java/dev/axiomcap/Store.kt#L726)、[remove](../../app/src/main/java/dev/axiomcap/Store.kt#L827) | 核心返回变更及失效范围 | 客户端自行清理选中项、搜索摘录及重发标签，决定是否跳转 |
 
 ## 2. 采集配置与 Android 系统能力
 
@@ -62,7 +62,7 @@
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
-| [CaptureService.kt](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L195) | 3 | 提取启停前置条件、待处理项、恢复防护意图及失败结果，复用 Go 的 switch、health | 前台通知、权限撤回、系统资源申请与释放、启动失败后的实际恢复 |
+| [CaptureService.kt](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L212) | 3 | 提取启停前置条件、待处理项及失败结果，复用 Go 的 switch、health | 前台通知、权限撤回、系统资源申请与释放、启动失败后的清理 |
 | [CaptureApps.kt](../../app/src/main/java/dev/axiomcap/CaptureApps.kt#L22) | 3、4 | 应用选择模式、旧 Target 与 Apps 互斥、规则适用范围、AppGroup 校验和去重。区分空条件与未知归属 | 包是否存在及 UID 的权威校验、旧偏好读写适配 |
 | [AppGroups.kt](../../app/src/main/java/dev/axiomcap/AppGroups.kt#L27) | 4 | 分组新增、重命名、同名替换、应用时复制名单，不改已生效范围 | 输入、确认与列表 |
 | [AppPicker.kt](../../app/src/main/java/dev/axiomcap/AppPicker.kt#L64) | 3 | 对宿主返回的可用应用校验提交目标，拒绝缺失或无效名单 | PackageManager 枚举、名称图标、检索、未确认的选择 |
@@ -135,11 +135,11 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 6. 规则、改写与重放
 
-[Rule.matches](../../engine/model.go#L319)、[脚本匹配](../../engine/script.go)、[改写执行](../../engine/rewrite.go)和[重放](../../engine/http.go#L714)已有 Go 实现。配置预览与实际执行应共享同一套规范化和匹配逻辑。保存配置与处理一条正在等待的记录需要分开授权。
+[Rule.matches](../../engine/model.go#L323)、[脚本匹配](../../engine/script.go)、[改写执行](../../engine/rewrite.go)和[重放](../../engine/http.go#L714)已有 Go 实现。配置预览与实际执行应共享同一套规范化和匹配逻辑。保存配置与处理一条正在等待的记录需要分开授权。
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
-| [Rules.kt](../../app/src/main/java/dev/axiomcap/Rules.kt#L479) | 4、5 | 规则校验与规范化、样本预览、命中汇总、复制到防护时默认禁用。临时拦截和复制预览的简化比较改用执行匹配器。处理等待项时复核期限与可执行状态 | 表单、倒计时、确认和命中跳转 |
+| [Rules.kt](../../app/src/main/java/dev/axiomcap/Rules.kt#L225) | 4、5 | 规则校验与规范化、样本预览、命中汇总。临时拦截的预览和执行共用匹配器。处理等待项时复核期限与可执行状态 | 表单、倒计时、确认和命中跳转 |
 | [Editor.kt](../../app/src/main/java/dev/axiomcap/Editor.kt#L21) | 5 | [Go 编辑校验](../../engine/mutation_local_traffic.go)按引用取源，处理重复头、正文和尾部字段。提交时复核断点阶段、期限或重放影响 | 未提交内容、光标和变更预览界面 |
 | [RepeaterEntries.kt](../../app/src/main/java/dev/axiomcap/RepeaterEntries.kt) | 5 | 已发送记录按会话和标签标识归组。手机只为已保存会话另记主动加入的原记录 ID 和标签 ID | [请求列表](../../app/src/main/java/dev/axiomcap/RepeaterOverview.kt)、切换标签和未发送的编辑保留在手机。关闭标签放弃未发送的修改 |
 | [ReplayHistory.kt](../../app/src/main/java/dev/axiomcap/ReplayHistory.kt#L15) | 2、5 | Go relations 按同会话的父子 ID 查重放历史，处理缺失祖先和环。replayFamily 兼容来源已淘汰或快照失效的详情 | 版本选择和原记录跳转 |
@@ -167,7 +167,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ### 跨端任务清单
 
-2026-12-27，按 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt) 的 44 个入口、详情与批量操作、系统入口和插件贡献核对。表内 Web 名称取自[手机提供的页面](../../engine/remote_web/index.html)，MCP 名称对应 [v1 操作](remote-v1.yaml)。同一能力可从多个入口到达。分析工具的输入、上限和复验结果见[阶段 8](CORE-TOOLS.md)。
+按 [Feature](../../app/src/main/java/dev/axiomcap/Features.kt) 的 43 个入口、详情与批量操作、系统入口和插件贡献核对。表内 Web 名称取自[手机提供的页面](../../engine/remote_web/index.html)，MCP 名称对应 [v1 操作](remote-v1.yaml)。同一能力可从多个入口到达。分析工具的输入、上限和复验结果见[阶段 8](CORE-TOOLS.md)。
 
 [一次配对](CORE-REMOTE.md)后，同一台电脑的 Web、MCP 和 CLI 共用权限。所有现有和新增会话都可访问。`capabilities` 返回支持的操作、字段和配置域，`plugin_actions` 列出已启用的贡献，`plugins_list` 列出所有已安装插件。配置从 `config_get` 读取，用 `config_preview` 校验、`config_apply` 提交，手机自动保存。采集控制与记录变更均可按操作 ID 查 `operations_get`。
 
@@ -199,9 +199,8 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `COMPARE` 记录对比 | 记录详情 → 选为 A → 与 A 对比 | `records_compare` | 用 `rightSource` 和 `rightVersion` 可跨会话、跨快照对比。摘要可直接比较，内容按需读取 `url`、`headers`、`bodies` |
 | `DECODER` 编解码 | 分析工具 → 字节转换、智能解码 | `bytes_transform`、`bytes_smart_decode` | 只处理客户端输入，无需会话。插件编码和解码见下表 |
 | `PROTOBUF` 类型库及报文选类型 | Protobuf 类型库，记录详情 → 用此记录分析 → Protobuf 报文 | `schema_list`、`files_stage`、`schema_import`、`schema_select`、`schema_remove`、`protobuf_types`、`records_protobuf` | 管理类型库或根据保留的正文解码。自动匹配方法使用记录网址 |
-| `BREAKPOINTS` 断点规则 | 手机设置 → 断点与日常防护规则，分析工具 → 规则预览，记录详情 → 等待项 | `config_get`、`rules_preview`、`pending_resolve` | 保存至 `rules` 域。可对当前等待项原样放行或终止，编辑放行回手机 |
+| `BREAKPOINTS` 断点规则 | 手机设置 → 断点规则，分析工具 → 规则预览，记录详情 → 等待项 | `config_get`、`rules_preview`、`pending_resolve` | 保存至 `rules` 域。可对当前等待项原样放行或终止，编辑放行回手机 |
 | `INTERCEPT` 本次拦截 | 分析工具 → 规则预览 | `rules_preview` | 按记录预览规则。建立、开关和移除临时拦截回手机 |
-| `GUARD` 日常防护 | 手机设置 → 断点与日常防护规则，分析工具 → 规则预览 | `config_get`、`rules_preview` | `rules` 保存持久规则，`guard` 设置防护目标。`guard_events` 查看防护命中。启停和通知操作在手机 |
 | `QUICK` 快速改包 | 分析工具 → 脚本试跑，手机设置 → 脚本与改写顺序 | `scripts_test`、`config_get` | 试跑文本草稿。手机表单生成、手工编辑和发送副本在手机，保存使用 `extensions` 域 |
 | `SCRIPT` 新建脚本 | 分析工具 → 检查语法、试跑脚本 | `scripts_check`、`scripts_test` | 语法检查无需会话，试跑使用指定版本的记录样本 |
 | `REWRITES` 改写规则 | 手机设置 → 脚本与改写顺序 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。新增或修改后先保存停用版本，再启用 |
@@ -226,11 +225,11 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | --- | --- | --- | --- |
 | [详情](../../app/src/main/java/dev/axiomcap/Detail.kt) → 参数检查器、查看不同报文、复制、编解码 | 记录详情 → 查看报文、复制完整引用、用此记录分析 | `records_get`、`records_inspect`、`records_body`、`records_protobuf` | `records_body` 可分段读取已保存正文。手机剪贴板留在本机 |
 | 更多操作 → 添加到目标范围、筛选同域名、透传此域名 | 更多筛选 → 主机或添加范围规则，手机设置 → 分析范围与预设或 HTTPS 解析范围 | `records_list`、`config_get`、`config_preview`、`config_apply` | 匹配 `targets`，保存需 `analysis` 或 `https` 域。按记录创建的未提交草稿仍在手机 |
-| 创建拦截、复制到日常防护、请求和响应断点、快速改包、用脚本试跑 | 用此记录分析 → 规则预览或脚本试跑，手机设置 → 对应域 | `rules_preview`、`scripts_check`、`scripts_test`、`config_preview`、`config_apply` | 临时规则和修改放行在手机，持久规则与脚本通过预览后保存 |
+| 创建拦截、请求和响应断点、快速改包、用脚本试跑 | 用此记录分析 → 规则预览或脚本试跑，手机设置 → 对应域 | `rules_preview`、`scripts_check`、`scripts_test`、`config_preview`、`config_apply` | 临时规则和修改放行在手机，断点与脚本通过预览后保存 |
 | 重放完整请求副本、与其他记录对比、重放对比、处理结果 | 记录详情 → 查看会话内关联、与 A 对比、重放或处置 | `records_analyze`、`records_compare`、`records_replay`、`pending_resolve`、`operations_get` | 处理日志、编辑与发送新副本在手机。同一台电脑的三个入口共用操作回执 |
 | 标记与备注、导出记录 | 记录详情、导出记录 | `records_annotate`、`session_export` | 更新工作集标注时复核行版本。导出可指定范围 |
 | [批量选择](../../app/src/main/java/dev/axiomcap/SelectRecords.kt) → 全选、剔除失效项、按顺序对比、标色、导出 | 选择本页、清空选择、选为 A、更新所选色标、仅勾选的记录 | `records_list`、`records_compare`、`records_annotate`、`session_export` | 选区由客户端维护。按顺序提交确定的 ID，旧版本须重选。整个来源忽略筛选 |
-| [通知](../../app/src/main/java/dev/axiomcap/CaptureService.kt) → 打点、停止、关闭防护，[待命通知](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) → 关闭远程 | 采集控制 → 打标记、停止抓包 | `capture_mark`、`capture_stop` | 当前抓包及对应控制。处理等待项、关闭防护或远程窗口回手机 |
+| [通知](../../app/src/main/java/dev/axiomcap/CaptureService.kt) → 打点、停止，[待命通知](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) → 关闭远程 | 采集控制 → 打标记、停止抓包 | `capture_mark`、`capture_stop` | 当前抓包及对应控制。处理等待项或关闭远程连接回手机 |
 | [磁贴](../../app/src/main/java/dev/axiomcap/CaptureShortcuts.kt)和[悬浮窗](../../app/src/main/java/dev/axiomcap/FloatingControls.kt) → 启停、暂停、继续、打点、返回 | 采集控制 → 对应按钮 | `capture_start`、`capture_stop`、`capture_pause`、`capture_resume`、`capture_mark` | 与新抓包相同。系统解锁、跳转、显示权限及快捷方式在手机 |
 
 #### 按动态插件贡献查找
@@ -257,7 +256,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 | 领域 | 基线中的命令名 | 迁移时需要做的判断 |
 | --- | --- | --- |
-| 实时状态与记录 | `health`、`traffic`、`captureView`、`snapshot`、`detail`、`guardHits` | 先限定调用者可见范围，区分采集、防护和会话状态。快照含全局顺序，详情按会话和记录共同校验 |
+| 实时状态与记录 | `health`、`traffic`、`captureView`、`snapshot`、`detail` | 先限定调用者可见范围，区分抓包和会话状态。快照含全局顺序，详情按会话和记录共同校验 |
 | 采集控制 | `switch`、`pauseCapture`、`resumeCapture`、`markMoment` | 宿主执行系统操作，控制绑定会话。暂停列表仍由客户端管理 |
 | 存档查询 | `recordList`、`recordStatus`、`recordMatch`、`recordPage`、`recordDetail`、`recordBodyInfo`、`recordSlice` | 允许只读分页和按需切片，分别处理活动、收尾、损坏和已关闭状态 |
 | 变更回执 | `operations_get`、`sessionImportPreview` / `sessionImport`、`sessionExportPreview` / `sessionExport`、`sessionDeletePreview` / `sessionDelete`、`schemaChangePreview` / `schemaChange` | 仅同一手机进程可消费本机预览。选择器 URI 留在 Android，已提交的操作只查状态 |
@@ -276,9 +275,9 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 | 迁移内容 | 现有测试入口 |
 | --- | --- |
-| 记录与状态 | [阻断和交付状态](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L701)、[快照顺序](../../engine/engine_test.go#L525)、[淘汰按会话计数](../../engine/https_policy_test.go#L67)、[超出内存的历史会话](../../engine/recording_history_test.go#L117) |
+| 记录与状态 | [阻断和交付状态](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L712)、[快照顺序](../../engine/engine_test.go#L431)、[淘汰按会话计数](../../engine/https_policy_test.go#L67)、[超出内存的历史会话](../../engine/recording_history_test.go#L117) |
 | 范围与查询 | [转义路径与端口](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L107)、[负向查询和预设](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L200)、[标签失败](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L434)、[容量上限时的搜索](../../engine/history_test.go#L241)、[消息分页](../../engine/message_history_test.go#L12) |
 | 时间与对比 | [打点区间](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L27)、[分位数与等待](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L318)、[同路由候选](../../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt#L518)、[重名键、长文本和字节](../../app/src/androidTest/java/dev/axiomcap/AnalysisTest.kt#L630) |
-| 采集控制 | [暂停与待处理项](../../engine/capture_pause_test.go#L30)、[调试与防护切换](../../engine/engine_test.go#L290)、[分组、会话与防护独立](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt#L184) |
+| 采集控制 | [暂停与待处理项](../../engine/capture_pause_test.go#L30)、[分组与会话独立](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt#L181) |
 | 配置与改写 | [损坏的 HTTPS 偏好](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L48)、[Kotlin 顺序与覆盖提示](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L668)、[Go 混合改写顺序](../../engine/plugin_test.go#L459) |
 | 变更与文件 | [重放关系](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L401)、[重发列表隔离](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L421)、[批量标注](../../engine/history_test.go#L52)、[文件替换](../../app/src/androidTest/java/dev/axiomcap/SessionFileTest.kt#L223)、[确认绑定与淘汰](../../engine/json_import_test.go#L150) |

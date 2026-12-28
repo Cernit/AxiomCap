@@ -508,13 +508,10 @@ private fun RecordDetail(
                 Item("导出记录", Glyph.Share) { sheet = DetailSheet.EXPORT }
                 if (http && offline && canReplay)
                     Item("重放完整请求副本", Glyph.Repeat2) { replay = true }
-                if (editable) Item(
-                    if (live) "创建拦截规则" else "复制规则到日常防护",
-                    if (live) Glyph.ShieldBan else Glyph.ShieldPlus,
-                ) {
+                if (live && editable) Item("创建拦截规则", Glyph.ShieldBan) {
                     val draft = x.draft("block", app.number(x))
                     if (draft.str("App").isBlank()) draft.put("UnknownApp", true)
-                    create(if (live) draft.put("CaptureSession", app.session) else draft.guardCopy(""))
+                    create(draft.put("CaptureSession", app.session))
                 }
                 if (http && editable) {
                     Item("请求断点", Glyph.ArrowUp) { addBreakpoint("request") }
@@ -661,10 +658,7 @@ private fun HitInfo(app: CapApp, x: Json, create: (Json) -> Unit) {
             InfoRow("原会话命中规则", h.str("Name"))
             return@forEach
         }
-        val rule =
-            app.allRules.find {
-                it.str("ID") == h.str("ID") && (it.isBreakpoint() || it.has("CaptureSession"))
-            }
+        val rule = app.allRules.find { it.str("ID") == h.str("ID") }
         InfoRow(
             "命中规则",
             h.str("Name"),
@@ -785,7 +779,7 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
     HitInfo(app, x, create)
     if (x.str("Note") != "" && x.str("Source") !in listOf("离线明文", HAR_SOURCE)) Note(x.str("Note"))
     if (!x.optBoolean("ReadOnly") && x.str("Source") !in listOf("离线明文", HAR_SOURCE) &&
-        x.optInt("Code") != 101 && app.targetBackend("debug").controlsTraffic)
+        x.optInt("Code") != 101 && app.methodSetup.capabilities.controlsTraffic)
         Note("设置断点将作用于后续新请求。")
 }
 

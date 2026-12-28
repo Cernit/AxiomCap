@@ -23,7 +23,6 @@ type configFields struct {
 	workspace.Patch
 	remote.DisplayOptions
 	remote.ObserverOptions
-	remote.GuardOptions
 	remote.StandbyOptions
 	Backend *string         `json:"backend,omitempty"`
 	HTTPS   *savedHTTPS     `json:"httpsPolicy,omitempty"`
@@ -94,6 +93,12 @@ func validAppearance(value string) bool {
 }
 
 func validBackend(id string) bool { return id == "vpn" || id == "tproxy" || id == "ecapture" }
+
+// Only breakpoints persist. Allow and block belong to a single capture
+// and are also valid in standalone rule previews.
+func validBreakpoint(r savedRule) bool {
+	return (r.Action == "request" || r.Action == "response") && validRule(r)
+}
 
 func validRule(r savedRule) bool {
 	if r.ID == "" || !safeLabel(r.ID, 128) || !safeLabel(r.Name, 256) || r.ChangedAt < 0 ||
@@ -206,11 +211,6 @@ func importDomains(v, revisions map[string]string) (workspaceStore, []cachedCata
 		port = 28257
 	}
 	add("observer", configFields{ObserverOptions: remote.ObserverOptions{AutoObserver: boolValue("autoObserver", !hasPort), ObserverPort: &port}})
-	guard := v["guardTarget"]
-	if guard != "" && !workspace.ValidPackage(guard) {
-		guard = "!"
-	}
-	add("guard", configFields{GuardOptions: remote.GuardOptions{GuardTarget: &guard}})
 	backend := v["backend"]
 	if !validBackend(backend) {
 		backend = "vpn"
@@ -226,7 +226,7 @@ func importDomains(v, revisions map[string]string) (workspaceStore, []cachedCata
 	seen := map[string]bool{}
 	for _, raw := range legacyList(v["rules"]) {
 		var r savedRule
-		if decodeRequest(raw, &r, maxLocalQuery) && validRule(r) && !seen[r.ID] {
+		if decodeRequest(raw, &r, maxLocalQuery) && validBreakpoint(r) && !seen[r.ID] {
 			rules = append(rules, r)
 			seen[r.ID] = true
 		}
@@ -327,11 +327,6 @@ func (plan *workspaceWrite) build(remote bool) error {
 			s.ObserverPort = p.ObserverPort
 		}
 		accepted.ObserverOptions = p.ObserverOptions
-	case "guard":
-		if p.GuardTarget == nil || *p.GuardTarget != "" && !workspace.ValidPackage(*p.GuardTarget) {
-			return errReadInvalid
-		}
-		accepted.GuardTarget, s.GuardTarget = p.GuardTarget, p.GuardTarget
 	case "backend":
 		if p.Backend == nil || !validBackend(*p.Backend) {
 			return errReadInvalid
@@ -354,7 +349,7 @@ func (plan *workspaceWrite) build(remote bool) error {
 		}
 		seen := map[string]bool{}
 		for i, r := range *p.Rules {
-			if seen[r.ID] || !validRule(r) {
+			if seen[r.ID] || !validBreakpoint(r) {
 				return errReadInvalid
 			}
 			seen[r.ID] = true

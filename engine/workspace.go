@@ -107,8 +107,6 @@ func (e *Engine) writableLocked(domain, expected string) error {
 		return errNeedsDevice
 	case expected != s.revision:
 		return errReadRevision
-	case domain == "guard" && (e.cfg.Mode == "guard" || e.control.resumeGuard):
-		return errReadBusy
 	case e.workspace.writing != nil || e.control.active != nil:
 		return errReadBusy
 	}
@@ -280,14 +278,10 @@ func (e *Engine) workspaceCommand(cmd command) (any, error) {
 		if json.Unmarshal(cmd.Read, &legacy) != nil {
 			return nil, errReadInvalid
 		}
-		settings, guard := legacy.Import()
+		settings := legacy.Import()
 		if !recordID.MatchString(legacy.Revision) {
 			legacy.Revision = uid()
 		}
-		if legacy.Values == nil {
-			legacy.Values = map[string]string{}
-		}
-		legacy.Values["guardTarget"] = guard
 		state, cache := importDomains(legacy.Values, legacy.Revisions)
 		state.configSlot = newConfigSlot("", captureFields(settings), legacy.Revision)
 		views := map[string]configView{}
@@ -302,7 +296,7 @@ func (e *Engine) workspaceCommand(cmd command) (any, error) {
 			}
 			*w = state
 		}
-		return map[string]any{"Config": settings, "GuardTarget": guard, "Revision": legacy.Revision, "Domains": views, "Catalogs": cache}, nil
+		return map[string]any{"Config": settings, "Revision": legacy.Revision, "Domains": views, "Catalogs": cache}, nil
 	case "workspaceRuntime":
 		return e.workspaceRuntime(cmd)
 	case "workspaceRulePreview":
@@ -344,7 +338,7 @@ func (e *Engine) workspaceCommand(cmd command) (any, error) {
 		}
 		plan := c.plan
 		if err := e.reserveConfigLocked(plan, c.Expected); err != nil {
-			if err == errReadRevision || plan.Domain == "guard" && (e.cfg.Mode == "guard" || e.control.resumeGuard) {
+			if err == errReadRevision {
 				p.change.State = "conflict"
 			}
 			return nil, err

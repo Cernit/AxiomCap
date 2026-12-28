@@ -19,9 +19,6 @@ import (
 // This backend observes completed messages. It never opens a tunnel, installs
 // routing rules, signs a certificate or takes ownership of the collector.
 func (e *Engine) startObserver(c Config) (any, error) {
-	if c.Mode != "debug" {
-		return nil, errors.New("只读旁路不支持日常防护")
-	}
 	if c.HTTPS || len(c.Rules) != 0 || len(c.Scripts) != 0 {
 		return nil, errors.New("旁路观察不能使用代理证书、拦截规则或脚本")
 	}

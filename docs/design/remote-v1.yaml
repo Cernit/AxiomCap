@@ -273,10 +273,6 @@ paths:
                     patch: {$ref: '#/components/schemas/ObserverPatch'}
                 - required: [domain]
                   properties:
-                    domain: {const: guard}
-                    patch: {$ref: '#/components/schemas/GuardPatch'}
-                - required: [domain]
-                  properties:
                     domain: {const: standby}
                     patch: {$ref: '#/components/schemas/StandbyPatch'}
       responses:
@@ -371,7 +367,7 @@ paths:
       operationId: capture_stop
       parameters:
         - {$ref: '#/components/parameters/CaptureWait'}
-      summary: 停止调试采集，按原意图恢复防护。先处置等待中的断点
+      summary: 停止抓包。请先处理等待中的断点
       requestBody:
         required: true
         content:
@@ -1165,23 +1161,6 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ScriptOutcome'}
         default: {$ref: '#/components/responses/Failure'}
-  /v1/guard_events:
-    post:
-      operationId: guard_events
-      summary: 从新到旧读取手机防护日志
-      description: 与客户端共用最近 500 条命中事件。无报文、路径或会话引用。超过保留窗口的游标失效。
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/ToolPageRequest'}
-      responses:
-        '200':
-          description: 请求成功
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/GuardPage'}
-        default: {$ref: '#/components/responses/Failure'}
   /v1/plugins_list:
     post:
       operationId: plugins_list
@@ -1405,7 +1384,7 @@ components:
         bodyKiB: {type: integer, enum: [64, 256, 1024, 2048, 4096, 8192]}
     ConfigDomain:
       type: string
-      enum: [backend, https, rules, analysis, extensions, sources, display, observer, guard, standby]
+      enum: [backend, https, rules, analysis, extensions, sources, display, observer, standby]
       description: 需在 configDomains 中。省略时访问原下次抓包目标、分组及配额。
     Strings:
       type: array
@@ -1417,7 +1396,7 @@ components:
       properties:
         ID: {type: string, minLength: 1, maxLength: 128}
         Name: {type: string}
-        Action: {enum: [request, response, allow, block]}
+        Action: {enum: [request, response]}
         Enabled: {type: boolean, default: false}
         App: {type: string}
         Host: {type: string}
@@ -1618,12 +1597,6 @@ components:
       properties:
         autoObserver: {type: boolean}
         observerPort: {type: integer, minimum: 1, maximum: 65535}
-    GuardPatch:
-      type: object
-      additionalProperties: false
-      required: [guardTarget]
-      properties:
-        guardTarget: {type: string, description: 单个应用包名。空字符串选择全部应用。防护中或待恢复时不可修改。}
     StandbyPatch:
       type: object
       additionalProperties: false
@@ -1640,7 +1613,6 @@ components:
         - {$ref: '#/components/schemas/SourcesPatch'}
         - {$ref: '#/components/schemas/DisplayPatch'}
         - {$ref: '#/components/schemas/ObserverPatch'}
-        - {$ref: '#/components/schemas/GuardPatch'}
         - {$ref: '#/components/schemas/StandbyPatch'}
     WorkspacePatch:
       type: object
@@ -1890,7 +1862,7 @@ components:
       description: 可选的服务端先发 TCP 端口，须同时指定 packets=true。端口 53 保留给 DNS
     CaptureBlocker:
       type: string
-      enum: [background_restricted, target_unavailable, packets_require_single_app, packets_require_exclusive_uid, packets_require_root_tun, root_required, root_unavailable, managed_observer, observer_unconfigured, vpn_in_use, vpn_permission_required, storage_low, plugins_busy, device_busy, capture_running, guard_active, pending_breakpoints]
+      enum: [background_restricted, target_unavailable, packets_require_single_app, packets_require_exclusive_uid, packets_require_root_tun, root_required, root_unavailable, managed_observer, observer_unconfigured, vpn_in_use, vpn_permission_required, storage_low, plugins_busy, device_busy, capture_running, pending_breakpoints]
     CaptureTarget:
       type: object
       additionalProperties: false
@@ -1908,9 +1880,9 @@ components:
         label: {type: string, maxLength: 60, description: 单行标记名，省略或留空则自动编号}
     CaptureStatus:
       type: object
-      required: [mode, capturePaused, running, switching, resumeGuard, restoreFailed, controlsTraffic, workspaceVisible, standby, startRequiresWorkspace, pendingBreakpoints]
+      required: [mode, capturePaused, running, switching, controlsTraffic, workspaceVisible, standby, startRequiresWorkspace, pendingBreakpoints]
       properties:
-        mode: {enum: ['off', guard, debug]}
+        mode: {enum: ['off', debug]}
         upBytes: {type: integer, format: int64}
         downBytes: {type: integer, format: int64}
         skipped: {type: integer}
@@ -1929,8 +1901,6 @@ components:
         capturePaused: {type: boolean}
         running: {type: boolean}
         switching: {type: boolean, description: 有在途操作，展示上次生效状态}
-        resumeGuard: {type: boolean, description: 调试结束时应恢复防护}
-        restoreFailed: {type: boolean, description: 日常防护未恢复}
         controlsTraffic: {type: boolean, description: 当前后端能否控制流量}
         workspaceVisible: {type: boolean, description: 手机工作区处于前台}
         standby: {type: boolean, description: 独立待命服务当前生效}
@@ -2323,37 +2293,6 @@ components:
         actionRef: {$ref: '#/components/schemas/Revision', description: 绑定当前电脑、监听实例、插件状态和动作，只能交给匹配的操作}
         fields: {type: array, maxItems: 16, items: {$ref: '#/components/schemas/PluginField'}}
         extension: {type: string}
-    GuardPage:
-      type: object
-      allOf: [{$ref: '#/components/schemas/Page'}]
-      required: [evicted, incomplete]
-      properties:
-        evicted: {type: integer, format: int64}
-        incomplete: {type: boolean}
-        items:
-          type: array
-          items:
-            type: object
-            required: [id, atMs, hits]
-            properties:
-              id: {type: string}
-              atMs: {type: integer, format: int64}
-              app: {type: string}
-              ip: {type: string}
-              port: {type: integer}
-              host: {type: string}
-              protocol: {type: string}
-              state: {type: string}
-              ruleName: {type: string}
-              clientCode: {type: integer}
-              hits:
-                type: array
-                items:
-                  type: object
-                  properties:
-                    ID: {type: string}
-                    Name: {type: string}
-                    Action: {type: string}
     InstalledQuery:
       type: object
       allOf: [{$ref: '#/components/schemas/PageRequest'}]

@@ -256,8 +256,6 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			}
 		}
 		return result, nil
-	case "guardHits":
-		return e.guardSnapshot(cmd.Rev), nil
 	case "detail":
 		if x, ok := e.lookup(cmd.ID); ok {
 			if x.Application == "WebSocket" {

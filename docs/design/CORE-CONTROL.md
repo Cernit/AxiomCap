@@ -10,7 +10,7 @@
 2. 用 `capture_preflight` 检查已保存的后端、应用范围和设备条件。`ready=true` 且确认授权范围一致时，用 `capture_start` 启动。预检不保留启动名额，执行时还会复核。需要修改范围时，先保存配置，再预检。
 3. 启动成功后用 `status.sessionId` 和 `source=liveHistory` 调用 `records_list` 取得[抓包中快照](CORE-MCP.md)。只看近期记录或处理当前等待项时用 `workingSet`。停采并写完归档后可用 `source=closedHistory`。新建会话或改变 IP 无需重新配对。
 4. 网页「采集控制」始终指向状态栏显示的当前抓包，与下方查询的历史会话无关。测试暂停、添加标记、继续和停止。手机上的「暂停列表」只冻结本机视图。暂停采集保留已等待的断点，打点沿用单行 60 字符、每次最多 128 个的限制。旁路后端只观察，不接受改写。
-5. 若手机从防护切到调试，停止时按原意图恢复防护。仍有等待断点时先处置等待项。停止抓包和关闭远程互相独立。完成后可关闭远程并移除本次 ADB 转发。
+5. 仍有等待断点时先处置等待项。停止抓包和关闭远程互相独立。完成后可关闭远程并移除本次 ADB 转发。
 
 ### 配置和采集控制
 
@@ -20,11 +20,11 @@
 
 修改抓包范围时，用 `config_get` 取得 `savedRevision`，用 `config_preview` 预览目标，例如 `{"target":{"mode":"include","packages":["dev.netlab"]}}`。核对后通过 `config_apply` 提交，等待 `config_get` 确认同一个 `confirmationId` 已进入 `saved` 状态。后端在 `backend` 域单独配置。详见[配置协议](CORE-CONFIG.md)。配置写入和开始抓包互斥，查询、开始和停止都不会修改已保存版本。
 
-Root 透明代理的预检返回 `rootCheckOnStart=true`。预检不会执行 `su`，也不会把防护转发检测、二进制文件存在或过去的授权当成本次授权。应用在实际启动时通过原有 Root 会话握手确认。Root 管理器是否需要在手机上询问取决于其已有授权。设备增强和 VPN 授权分别处理。未授权、切换其他 VPN、暂停防护或确认扩大采集范围的操作仍由用户在手机处理。
+Root 透明代理的预检返回 `rootCheckOnStart=true`。预检不会执行 `su`，也不会把二进制文件存在或过去的授权当成本次授权。应用在实际启动时通过原有 Root 会话握手确认。Root 管理器是否需要在手机上询问取决于其已有授权。设备增强和 VPN 授权分别处理。未授权、切换其他 VPN或确认扩大采集范围的操作仍由用户在手机处理。
 
 ## 接口和断线处理
 
-`capabilities.operations` 列出可用操作。`capture_status` 返回已生效的 `mode`、`running` 和 `capturePaused`，另列 `switching`、`resumeGuard`、`restoreFailed`、`controlsTraffic`、`pendingBreakpoints` 及 `workspaceVisible`。`standby` 表示待命服务已生效，`startRequiresWorkspace` 表示需要手机工作区可见，与 `capabilities` 同义。兼容旧端时缺失值依次按假、真处理。当前调试会话提供 `sessionId`、`backend` 和范围摘要。预检顶层范围表示将要使用的配置，内层 `status` 表示当前状态。`targetMode` 可为 `all`、`include`、`exclude`。有选择时返回 `packageCount`，仅单包包含时返回 `packageName`。完整保存范围用 `config_get` 读取。
+`capabilities.operations` 列出可用操作。`capture_status` 返回已生效的 `mode`（`off` 或 `debug`）、`running` 和 `capturePaused`，另列 `switching`、`controlsTraffic`、`pendingBreakpoints` 及 `workspaceVisible`。`standby` 表示待命服务已生效，`startRequiresWorkspace` 表示需要手机工作区可见，与 `capabilities` 同义。兼容旧端时缺失值依次按假、真处理。当前调试会话提供 `sessionId`、`backend` 和范围摘要。预检顶层范围表示将要使用的配置，内层 `status` 表示当前状态。`targetMode` 可为 `all`、`include`、`exclude`。有选择时返回 `packageCount`，仅单包包含时返回 `packageName`。完整保存范围用 `config_get` 读取。
 
 每个操作对应一个 `POST /v1/<操作名>` 和同名 MCP 工具。原始 HTTP 的五个采集控制操作必须提供 16–64 位随机 `operationId`，仅使用英文字母、数字、下划线和短横线。CLI、MCP 可以省略，由电脑自动生成。需要跨进程恢复时建议事先生成并保存。下面的会话 ID 为示意值，请使用本次 `capture_status` 返回的完整 ID。
 
@@ -39,7 +39,7 @@ Root 透明代理的预检返回 `rootCheckOnStart=true`。预检不会执行 `s
 | `capture_stop` | `{"operationId":"a212e26378f741af","sessionId":"111111111111111111111111"}` |
 | `operations_get` | `{"operationId":"a212e26378f741ad"}` |
 
-已受理的控制操作返回 `operationId`、`action`、`state` 和 `status`。`pending` 表示等待手机执行，`succeeded` 和 `failed` 都是终态。电脑端发送 `Prefer: wait=3`，最多等三秒接收采集控制结果。超时仍可能返回 `pending`，此时用同一 ID 调用 `operations_get`。成功打点还返回 `moment` 的 `ID`、`Label`、`At`。终态的 `status` 是当时的实际状态，最新状态须重新查询。示例为停止后恢复了防护。
+已受理的控制操作返回 `operationId`、`action`、`state` 和 `status`。`pending` 表示等待手机执行，`succeeded` 和 `failed` 都是终态。电脑端发送 `Prefer: wait=3`，最多等三秒接收采集控制结果。超时仍可能返回 `pending`，此时用同一 ID 调用 `operations_get`。成功打点还返回 `moment` 的 `ID`、`Label`、`At`。终态的 `status` 是当时的实际状态，最新状态须重新查询。以下示例中，抓包已经停止，远程仍在待命。
 
 ```json
 {
@@ -47,9 +47,9 @@ Root 透明代理的预检返回 `rootCheckOnStart=true`。预检不会执行 `s
   "action": "capture_stop",
   "state": "succeeded",
   "status": {
-    "mode": "guard", "running": true, "capturePaused": false,
-    "switching": false, "resumeGuard": false, "restoreFailed": false,
-    "controlsTraffic": true, "workspaceVisible": false, "pendingBreakpoints": 0,
+    "mode": "off", "running": false, "capturePaused": false,
+    "switching": false,
+    "controlsTraffic": false, "workspaceVisible": false, "pendingBreakpoints": 0,
     "standby": true, "startRequiresWorkspace": false
   }
 }
@@ -57,7 +57,7 @@ Root 透明代理的预检返回 `rootCheckOnStart=true`。预检不会执行 `s
 
 - 同一电脑的三个入口共用回执。同一 ID、动作和参数只执行一次，更换动作、会话 ID 或标记名返回 `revision_conflict`。断线后先用 `operations_get` 查原 ID。若结果已清理，先核对 `capture_status` 和会话列表，避免重发。每台电脑最多保留 256 个采集控制操作，最后一个名额留给停止。终态回执在 30 分钟后可被回收。解除配对、关闭监听或进程退出会清除临时回执。
 - `busy` 表示有其他操作在执行或已达到回执上限。`stale_session` 表示目标已失效。找不到该电脑的回执时返回 `not_found`。`needs_device_action` 可在提交时返回，也可在最终复核时成为失败原因。手机在 10 秒内未开始执行远程操作时，计划失效。
-- `switch_failed` 表示切换未完成，`service_stopped` 表示服务在操作中被回收，`mark_limit` 表示本次标记已满。停止调试和恢复防护要分别核对，特别留意 `mode: off` 与 `restoreFailed: true`。撤销会取消尚未开始的计划。已经执行的资源切换继续完成清理，已解除配对的电脑无法再取结果。
+- `switch_failed` 表示切换未完成，`service_stopped` 表示服务在操作中被回收，`mark_limit` 表示本次标记已满。撤销会取消尚未开始的计划。已经执行的资源切换继续完成清理，已解除配对的电脑无法再取结果。
 - [Go 控制逻辑](../../engine/capture_control.go)在引擎锁内检查会话、等待项、配对及串行条件。释放锁后通过 JNI 通知[宿主协调器](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt)。[手机授权界面](../../app/src/main/java/dev/axiomcap/CaptureActions.kt)负责系统对话框，[采集服务](../../app/src/main/java/dev/axiomcap/CaptureService.kt)申请并释放平台资源。切换期间展示上次生效状态，完成后才公布结果。HTTP 和 MCP 只映射明确定义的操作，内部计划 ID 不对外提供。
 
 ## 预检与失败原因
@@ -66,7 +66,7 @@ Root 透明代理的预检返回 `rootCheckOnStart=true`。预检不会执行 `s
 
 | `blocker` | 处理 |
 | --- | --- |
-| `capture_running`、`guard_active` | 先核对现有会话或防护。远程开始不会替换防护 |
+| `capture_running` | 先核对当前正在进行的抓包会话 |
 | `background_restricted` | 系统限制后台启动，回到手机工作区检查待命和系统设置 |
 | `target_unavailable` | 核对包名、安装状态和保存的范围。无效的范围不会自动扩大 |
 | `packets_require_single_app` | 录制原始包需要本地 VPN 或 Root 透明代理和单个目标应用 |
@@ -91,17 +91,17 @@ Root 透明代理的预检返回 `rootCheckOnStart=true`。预检不会执行 `s
 adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e class \
-  'dev.axiomcap.RemoteReadTest,dev.axiomcap.CaptureControlsTest,dev.axiomcap.ObserverTest#readOnlySubscriptionAndStop,dev.axiomcap.ObserverTest#unavailableSubscriptionDoesNotStartVpnOrReplaceSession,dev.axiomcap.ObserverTest#managedProcessClosesOnFailedStartAndOnStop,dev.axiomcap.CaptureAppsTest#unavailableMembersCannotSilentlyWidenCapture,dev.axiomcap.CaptureAppsTest#rulesAndSessionScopeStayIndependentFromGuardAndGroupEdits,dev.axiomcap.WorkspaceTest#stopKeepsTrafficAndFiltersUntilNewCapture,dev.axiomcap.WorkspaceTest#captureAndGuardHaveIndependentScopesAndRules,dev.axiomcap.CoreReadTest' \
+  'dev.axiomcap.RemoteReadTest,dev.axiomcap.CaptureControlsTest,dev.axiomcap.ObserverTest#readOnlySubscriptionAndStop,dev.axiomcap.ObserverTest#unavailableSubscriptionDoesNotStartVpnOrReplaceSession,dev.axiomcap.ObserverTest#managedProcessClosesOnFailedStartAndOnStop,dev.axiomcap.CaptureAppsTest#unavailableMembersCannotSilentlyWidenCapture,dev.axiomcap.CaptureAppsTest#rulesAndSessionScopeStayIndependentFromGroupEdits,dev.axiomcap.WorkspaceTest#stopKeepsTrafficAndFiltersUntilNewCapture,dev.axiomcap.CoreReadTest' \
   dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-只在隔离的测试设备运行插桩。部分用例临时修改抓包设置并恢复，需保证没有正在使用的采集和防护。另有四项[启动用例](../../app/src/androidTest/java/dev/axiomcap/CaptureVpnTest.kt)只在指定参数时运行。安装 NetLab 后，在未授予 VPN 权限时运行第一条。第二条仅用于没有 Root 运行环境的隔离模拟器。后两条需要 VPN 授权、通知权限，且未使用其他 VPN 和设备增强。
+只在隔离的测试设备运行插桩。部分用例临时修改抓包设置并恢复，需保证没有正在使用的采集。另有四项[启动用例](../../app/src/androidTest/java/dev/axiomcap/CaptureVpnTest.kt)只在指定参数时运行。安装 NetLab 后，在未授予 VPN 权限时运行第一条。第二条仅用于没有 Root 运行环境的隔离模拟器。后两条需要 VPN 授权、通知权限，且未使用其他 VPN 和设备增强。
 
 ```sh
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e controlVpn denied -e class 'dev.axiomcap.CaptureVpnTest#cannotStartWithoutPermission' dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e controlVpn missingRoot -e class 'dev.axiomcap.CaptureVpnTest#missingRootRuntimeIsNotAGrantDenial' dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e controlVpn allowed -e class 'dev.axiomcap.CaptureVpnTest#savedVpnStartsWithWorkspaceClosed' dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
-adb -s "$ANDROID_SERIAL" shell am instrument -w -e controlVpn allowed -e class 'dev.axiomcap.CaptureVpnTest#guardSurvivesFailureAndReturnsAfterNotificationStop' dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e controlVpn allowed -e class 'dev.axiomcap.CaptureVpnTest#notificationActionsStayBoundToTheirCapture' dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 ## 后台启动与开销复验
@@ -167,10 +167,10 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e controlVpn allowed -e class '
 
 | 环境 | 实测结果 |
 | --- | --- |
-| macOS arm64，Go 1.26.5 | 引擎与 MCP 模块通过 vet 和竞态测试。[控制测试](../../engine/capture_control_test.go)覆盖同一会话的竞争、重复 ID、撤销、二次检查等待项、未授权配置、切换期间的可见状态和防护回退。 |
+| macOS arm64，Go 1.26.5 | 引擎与 MCP 模块通过 vet 和竞态测试。[控制测试](../../engine/capture_control_test.go)覆盖同一会话的竞争、重复 ID、撤销、二次检查等待项、未授权配置、切换期间的可见状态。 |
 | Android 构建 | Debug、Release、测试 APK 及 5 个单元测试通过。Debug Lint 无错误，5 条依赖版本提示。跳过独立的 `buildZygisk`。 |
-| Android 15 API 35 真机、Android 12 API 31 arm64 模拟器 | 上述 24 项插桩各通过一轮。[回环用例](../../app/src/androidTest/java/dev/axiomcap/RemoteReadTest.kt)使用本机观察样例。验证前台两次启动、退到后台后暂停和继续、冻结列表、打点去重、停采、后台启动被拒、配置变更、启动失败、关闭远程以及单独停止服务。真机系统限制测试进程从后台拉起 Activity 时，使用 ADB 显式启动同一主界面。 |
-| Android 12 隔离模拟器，NetLab 单应用范围 | 两项 VPN 用例均通过。缺少系统授权时未开始。已授权时建立防护，旁路连接失败仍保留防护。切入调试后通过通知打点和停止，恢复防护。旧通知未操作后续会话。直接触发 `onRevoke` 回调验证资源释放和恢复失败报告。 |
+| Android 15 API 35 真机、Android 12 API 31 arm64 模拟器 | 当时的 24 项插桩各通过一轮。[回环用例](../../app/src/androidTest/java/dev/axiomcap/RemoteReadTest.kt)使用本机观察样例。验证前台两次启动、退到后台后暂停和继续、冻结列表、打点去重、停采、后台启动被拒、配置变更、启动失败、关闭远程以及单独停止服务。真机系统限制测试进程从后台拉起 Activity 时，使用 ADB 显式启动同一主界面。 |
+| Android 12 隔离模拟器，NetLab 单应用范围 | 两项 VPN 用例均通过。缺少系统授权时未开始。已授权时通过通知打点和停止抓包。旧通知未操作后续会话。直接触发 `onRevoke` 回调验证资源释放。 |
 | macOS Edge 159 无头浏览器与本机 MCP stdio，经 ADB 连接 Android 15 | 临时测试驱动在手机界面分别批准网页和 MCP。网页开始抓包、暂停、打点。丢弃成功打点的 HTTP 响应，重连按原 ID 查回结果，手机只有一个同名标记。MCP 继续同一会话、打点并停止。核对了两条标记、两个客户端的状态和旁路连接关闭。使用本机 SDK 协议客户端，未连接云端模型。 |
 
 本轮未在真机改变系统 VPN 授权，未验证系统设置中撤权的完整流程、Root 后端的实际切换、长时锁屏、进程回收后重新连接或功耗。服务销毁测试只停止采集服务，保留应用进程。前台二次启动不计入独立待命验收。

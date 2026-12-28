@@ -192,13 +192,11 @@ class CertificateTest {
             val installed = ca?.let { CertificateStatus(it, it.deviceLocation()).usable() } == true
             assertEquals(installed, app.config("debug").getBoolean("HTTPS"))
             assertFalse(app.config("debug").has("TLSHost"))
-            assertFalse(app.config("guard").getBoolean("HTTPS"))
             val hint = app.httpsHint()
             ui.runOnIdle { app.configure(Setup(https = !installed)) }
             assertEquals("", app.setup.target)
             assertEquals(installed, app.config("debug").getBoolean("HTTPS"))
             assertEquals(hint, app.httpsHint())
-            assertFalse(app.config("guard").getBoolean("HTTPS"))
         } finally {
             ui.runOnIdle { app.configure(previous) }
         }

@@ -17,13 +17,13 @@ var (
 // Only Android supplies these facts, including the actual single-app target.
 // The one-shot recording preference cannot change the backend or the scope.
 type captureDevice struct {
-	Backend                                                                       string
-	PacketTarget                                                                  string
-	Packets, PacketUIDUnavailable                                                 bool
-	ServerFirstPort                                                               int
-	RemoteReady, PluginsBusy, StorageLow, InvalidPort                             bool
-	Visible, VPNReady, OtherVPN, Managed, Extended, GuardCoverageReady, AppsReady bool
-	Standby, BackgroundStart                                                      bool
+	Backend                                                   string
+	PacketTarget                                              string
+	Packets, PacketUIDUnavailable                             bool
+	ServerFirstPort                                           int
+	RemoteReady, PluginsBusy, StorageLow, InvalidPort         bool
+	Visible, VPNReady, OtherVPN, Managed, Extended, AppsReady bool
+	Standby, BackgroundStart                                  bool
 }
 
 type controlRequest struct {
@@ -49,7 +49,7 @@ type controlResult struct {
 // own the service, including during asynchronous resource acquisition.
 type controlPlan struct {
 	ID, Action, Session, Mode string
-	Remote, Restore, Fallback bool
+	Remote                    bool
 }
 
 type captureJob struct {
@@ -69,11 +69,11 @@ type captureJob struct {
 // Protected by Engine.mu, including each peer's operation history.
 // The callback only posts a wakeup and is always invoked outside that lock.
 type captureControl struct {
-	active                              *captureJob
-	inspection                          *captureInspection
-	wake                                func()
-	visible, resumeGuard, restoreFailed bool
-	standby, backgroundStart            bool
+	active                   *captureJob
+	inspection               *captureInspection
+	wake                     func()
+	visible                  bool
+	standby, backgroundStart bool
 }
 
 func (c *captureControl) requiresWorkspace() bool {
@@ -82,8 +82,7 @@ func (c *captureControl) requiresWorkspace() bool {
 
 func (e *Engine) captureLocked() captureStatus {
 	s := captureStatus{Mode: e.cfg.Mode, Paused: e.cfg.capturePaused,
-		Running:     e.current != nil && e.current.Err() == nil,
-		ResumeGuard: e.control.resumeGuard, RestoreFailed: e.control.restoreFailed,
+		Running:         e.current != nil && e.current.Err() == nil,
 		ControlsTraffic: e.cfg.Mode != "off" && (e.cfg.Backend == "vpn" || e.cfg.Backend == "tproxy")}
 	if s.Mode != "off" && e.traffic != nil {
 		s.UpBytes, s.DownBytes, s.Skipped = e.traffic.up.Load(), e.traffic.down.Load(), e.skipped
@@ -120,35 +119,20 @@ func (e *Engine) publishedLocked() captureStatus {
 	return s
 }
 
-// Only a debug session may be stopped remotely. A suspended guard is
-// restored by the same stop plan, never by a second client request.
 func (e *Engine) planLocked(action string, session string, confirmed, remote bool) (controlPlan, error) {
-	if e.control.active != nil || (action == "capture_start" || action == "guard_start") && e.workspace.writing != nil {
+	if e.control.active != nil || action == "capture_start" && e.workspace.writing != nil {
 		return controlPlan{}, errReadBusy
 	}
 	plan := controlPlan{Action: action, Session: session, Remote: remote}
 	switch action {
 	case "capture_start":
-		if e.cfg.Mode == "debug" {
+		if e.cfg.Mode != "off" {
 			return plan, errReadBusy
-		}
-		if e.cfg.Mode == "guard" && (remote || !confirmed) {
-			return plan, errNeedsDevice
 		}
 		if remote && !e.control.visible && e.control.requiresWorkspace() {
 			return plan, errNeedsDevice
 		}
-		plan.Mode, plan.Fallback = "debug", e.cfg.Mode == "guard"
-	case "guard_start":
-		if remote || e.cfg.Mode != "off" {
-			return plan, errReadBusy
-		}
-		plan.Mode = "guard"
-	case "guard_stop":
-		if remote || e.cfg.Mode != "guard" {
-			return plan, errStaleSession
-		}
-		plan.Mode = "off"
+		plan.Mode = "debug"
 	case "capture_stop", "capture_pause", "capture_resume", "capture_mark":
 		if e.cfg.Mode != "debug" || session == "" || session != e.session {
 			return plan, errStaleSession
@@ -158,9 +142,6 @@ func (e *Engine) planLocked(action string, session string, confirmed, remote boo
 				return plan, errNeedsDevice
 			}
 			plan.Mode = "off"
-			if e.control.resumeGuard {
-				plan.Mode, plan.Restore = "guard", true
-			}
 		} else if e.current == nil || e.current.Err() != nil {
 			return plan, errStaleSession
 		}
@@ -177,30 +158,18 @@ func (e *Engine) controlPreview(cmd command) string {
 	if cmd.Action == "capture_start" && !d.AppsReady {
 		return "target"
 	}
-	if cmd.Action == "guard_start" && d.Backend == "ecapture" {
-		return "unsupported"
-	}
-	if cmd.Action == "guard_stop" && !cmd.Confirmed {
-		return "disable"
-	}
 	_, err := e.planLocked(cmd.Action, cmd.Session, cmd.Confirmed, false)
 	if err == errNeedsDevice {
-		if cmd.Action == "capture_stop" {
-			return "pending"
-		}
-		return "switch"
+		return "pending"
 	}
 	if err != nil {
 		return err.Error()
 	}
-	if cmd.Action == "capture_start" || cmd.Action == "guard_start" {
-		if d.Backend == "vpn" && d.OtherVPN && e.cfg.Mode == "off" {
+	if cmd.Action == "capture_start" {
+		if d.Backend == "vpn" && d.OtherVPN {
 			return "vpn"
 		}
-		if cmd.Action == "guard_start" && d.Backend == "tproxy" && !d.GuardCoverageReady {
-			return "rootGuard"
-		}
-		if d.Managed && d.Extended && cmd.Action == "capture_start" {
+		if d.Managed && d.Extended {
 			return "observer"
 		}
 	}
@@ -353,22 +322,9 @@ func (e *Engine) finishControlLocked(job *captureJob, failure string) controlRes
 	}
 	e.control.active = nil
 	plan := job.plan
-	if job.executing && plan.Mode != "" {
-		if failure == "" && (e.cfg.Mode != plan.Mode || plan.Mode != "off" && !e.captureLocked().Running) {
-			failure = "switch_failed"
-		}
-		if e.cfg.Mode == "debug" && plan.Mode == "debug" && failure == "" {
-			e.control.resumeGuard = plan.Fallback
-		}
-		if e.cfg.Mode != "debug" {
-			e.control.resumeGuard = false
-		}
-		switch {
-		case e.cfg.Mode == "guard":
-			e.control.restoreFailed = !e.captureLocked().Running
-		case plan.Restore, plan.Fallback && failure != "":
-			e.control.restoreFailed = true
-		}
+	if job.executing && plan.Mode != "" && failure == "" &&
+		(e.cfg.Mode != plan.Mode || plan.Mode != "off" && !e.captureLocked().Running) {
+		failure = "switch_failed"
 	}
 	job.result.State = "succeeded"
 	if failure != "" {
@@ -423,10 +379,6 @@ func (e *Engine) beginControlLocked(job *captureJob, d captureDevice) controlRes
 	if plan.Mode == "debug" {
 		if r := e.checkStartLocked(job, d); r.State != "pending" {
 			return r
-		}
-	} else if plan.Mode == "guard" && !plan.Restore {
-		if !d.AppsReady || d.Backend == "ecapture" || d.Backend == "vpn" && !d.VPNReady || !validBackend(d.Backend) {
-			return e.finishControlLocked(job, "needs_device_action")
 		}
 	}
 	job.executing = true
@@ -484,10 +436,6 @@ func (e *Engine) controlCommand(cmd command) (any, error) {
 	case "controlReport":
 		return nil, e.reportInspectionLocked(cmd)
 	case "controlReset":
-		if e.control.resumeGuard {
-			e.control.restoreFailed = true
-		}
-		e.control.resumeGuard = false
 		if job != nil {
 			return e.finishControlLocked(job, "service_stopped"), nil
 		}
@@ -512,7 +460,7 @@ func (e *Engine) controlCommand(cmd command) (any, error) {
 		case "root_required", "root_unavailable", "packets_require_root_tun":
 			// Only the host's actual Root backend startup can attest to
 			// a denied grant or missing runtime. Never infer either from a
-			// backend name, a guard coverage probe, or a client parameter.
+			// backend name or a client parameter.
 			if !job.executing || job.plan.Action != "capture_start" || job.startBackend != "tproxy" ||
 				cmd.Action == "packets_require_root_tun" && job.startPackets.Target == "" {
 				return nil, errReadInvalid

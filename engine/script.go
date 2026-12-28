@@ -17,7 +17,7 @@ import (
 )
 
 // Scripts reuse the exact matching semantics of HTTP breakpoints but are
-// kept out of the breakpoint queue, guard rules and session archives.
+// kept out of the breakpoint queue and session archives.
 type Script struct {
 	Rule
 	Source string
@@ -42,7 +42,7 @@ func (c Config) matchScript(f flow, req *http.Request, code int, stage string) *
 	rank := len(order) + 1
 	for i := range c.Scripts {
 		s := &c.Scripts[i]
-		if s.Action == stage && s.matches(f, req, code, true) {
+		if s.Action == stage && s.matches(f, req, code) {
 			if n := rewriteRank(order, "script:"+s.ID); n < rank {
 				best, rank = s, n
 				if rank == 0 {
@@ -386,7 +386,7 @@ func (x Exchange) previewScript(ctx context.Context, s Script) (scriptPreview, e
 		req, parseErr := http.NewRequest(x.Request.Method, x.Request.URL, nil)
 		if parseErr == nil {
 			req.Header = x.Request.Headers
-			result.Matches = s.matches(flow{App: x.App, Host: x.Host, IP: x.IP}, req, result.Before.Status, true)
+			result.Matches = s.matches(flow{App: x.App, Host: x.Host, IP: x.IP}, req, result.Before.Status)
 		}
 	}
 	return result, err

@@ -14,7 +14,6 @@ internal fun CapApp.ruleSnapshot(): Json {
     val enabled = buildList {
         if (control) {
             for (r in allRules) {
-                if (!r.isBreakpoint() && !r.has("CaptureSession")) continue
                 if (!r.optBoolean("Enabled") || !apps.appliesTo(r.str("App"))) continue
                 val scope = if (r.str("Header").isEmpty()) r.conditions()
                     else r.copy().put("Header", "含头部条件").conditions()

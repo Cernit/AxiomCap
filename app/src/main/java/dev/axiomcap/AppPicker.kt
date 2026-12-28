@@ -49,7 +49,7 @@ internal fun UnpinTargetPicker(
     }
 }
 
-// Rules and guard have a single application condition, independent of capture groups.
+// Rules have a single application condition, independent of capture groups.
 @Composable
 fun AppPicker(
     app: CapApp, initial: String, close: () -> Unit, title: String = "选择目标应用", pick: (String) -> Unit,

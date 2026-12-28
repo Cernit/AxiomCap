@@ -43,10 +43,9 @@ class CaptureService : VpnService() {
     private var lastReport = ""
     private var lastMarks = 0
     private var lastPaused = false
-    private val markCount get() = if (app.debug) app.moments[app.session]?.size ?: 0 else 0
+    private val markCount get() = app.moments[app.session]?.size ?: 0
     private var active = false
     private var preparing: Job? = null
-    private var serviceSession = ""
     @Volatile private var destroyed = false
     private var verifyTicks = 0
     @Volatile private var verifyingRoot = false
@@ -57,7 +56,6 @@ class CaptureService : VpnService() {
         val jump =
             Intent(this, MainActivity::class.java)
                 .putExtra("pending", n > 0)
-                .putExtra("guard", app.guarding)
                 .putExtra("capture", app.debug)
                 .putExtra("checks", n == 0 && report.isNotEmpty())
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -65,7 +63,6 @@ class CaptureService : VpnService() {
             when {
                 n > 0 -> "点按处理，超时将终止"
                 report.isNotEmpty() -> report
-                app.guarding -> app.guardTarget.ifBlank { "全部应用（不含自身）" }
                 else -> "${app.captureSetup.backendLabel} · ${app.captureSetup.scope}"
             }
         return Notification.Builder(this, "vpn")
@@ -73,25 +70,24 @@ class CaptureService : VpnService() {
             .setContentTitle(
                 when {
                     n > 0 -> "$n 个断点等待处理"
-                    app.debug -> "AxiomCap · ${app.captureStatus}" + if (markCount > 0) " · $markCount 个标记" else ""
-                    else -> "AxiomCap · 日常防护"
+                    else -> "AxiomCap · ${app.captureStatus}" + if (markCount > 0) " · $markCount 个标记" else ""
                 }
             )
             .setContentText(subtitle)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(PendingIntent.getActivity(this, 1, jump, flags))
-            .apply {
-                if (app.debug) addAction(Notification.Action.Builder(null, "打标记",
-                    PendingIntent.getService(this@CaptureService, 5,
-                        Intent(this@CaptureService, CaptureService::class.java).setAction("mark")
+            .addAction(
+                Notification.Action.Builder(null, "打标记",
+                    PendingIntent.getService(this, 5,
+                        Intent(this, CaptureService::class.java).setAction("mark")
                             .setData("axiomcap://mark/${app.session}".toUri())
-                            .putExtra("session", app.session), flags)).build())
-            }
+                            .putExtra("session", app.session), flags)).build()
+            )
             .addAction(
                 Notification.Action.Builder(
                         null,
-                        if (app.debug) "停止抓包" else "关闭防护",
+                        "停止抓包",
                         if (waiting)
                             PendingIntent.getActivity(
                                 this,
@@ -105,9 +101,9 @@ class CaptureService : VpnService() {
                                 this,
                                 2,
                                 Intent(this, CaptureService::class.java)
-                                    .setAction(if (app.debug) "end" else "off")
-                                    .setData("axiomcap://stop/$serviceSession".toUri())
-                                    .putExtra("session", serviceSession),
+                                    .setAction("end")
+                                    .setData("axiomcap://stop/${app.session}".toUri())
+                                    .putExtra("session", app.session),
                                 flags,
                             ),
                     )
@@ -129,7 +125,7 @@ class CaptureService : VpnService() {
     private val monitor: Runnable =
         object : Runnable {
             override fun run() {
-                if (!active || !app.running) return
+                if (!active || !app.debug) return
                 if (app.busy) {
                     handler.postDelayed(this, 650L)
                     return
@@ -137,7 +133,7 @@ class CaptureService : VpnService() {
                 val health = Bridge.invoke("health")
                 val backend = app.activeBackend
                 app.skippedEvents = health.optInt("Skipped")
-                if (app.debug) app.recordingStatus = health.optJSONObject("Recording")?.asRecordingStatus()
+                app.recordingStatus = health.optJSONObject("Recording")?.asRecordingStatus()
                 if (!health.optBoolean("Healthy")) {
                     app.message = health.str("Issue").ifEmpty {
                         "${Backend.from(backend).label}已断开，停止处理流量"
@@ -152,8 +148,7 @@ class CaptureService : VpnService() {
                         return
                     }
                     verifyTicks++
-                    val shouldPing = if (app.debug) verifyTicks >= 8 else true
-                    if (shouldPing && !verifyingRoot) {
+                    if (verifyTicks >= 8 && !verifyingRoot) {
                         verifyTicks = 0
                         verifyingRoot = true
                         worker.execute {
@@ -170,7 +165,7 @@ class CaptureService : VpnService() {
                         }
                     }
                 }
-                if (app.debug && app.captureSetup.capabilities.controlsTraffic && app.unpin.config.enabled) {
+                if (app.captureSetup.capabilities.controlsTraffic && app.unpin.config.enabled) {
                     val nowMs = android.os.SystemClock.elapsedRealtime()
                     if (!unpinHeartbeatBusy &&
                         (unpinHeartbeatAtMs == 0L || nowMs - unpinHeartbeatAtMs >= 30_000L) &&
@@ -193,7 +188,7 @@ class CaptureService : VpnService() {
                 val n = if (app.pendingAlerts) count else 0
                 val flagged = health.optInt("Flagged")
                 val high = health.optInt("High")
-                val disk = app.recordingStatus?.takeIf { app.debug && it.id == app.session }
+                val disk = app.recordingStatus?.takeIf { it.id == app.session }
                 val report = when {
                     disk != null && disk.warning.isNotEmpty() -> "保存不完整 · ${disk.warning}"
                     disk != null && (disk.high > high || disk.flagged > flagged && disk.high >= high) ->
@@ -210,7 +205,7 @@ class CaptureService : VpnService() {
                     lastReport = report
                     lastPending = n
                 }
-                handler.postDelayed(this, if (app.debug) 650L else 15000L)
+                handler.postDelayed(this, 650L)
             }
         }
 
@@ -221,26 +216,23 @@ class CaptureService : VpnService() {
             "mark" -> if (app.debug && session == app.session)
                 app.capture.mark("", session)?.let { floating.feedback("已标记") }
             "end" -> if (app.debug && session == app.session) app.capture.stop(session = session)
-            "off" -> if (app.guarding && session == serviceSession) app.capture.stop()
         }
         if (!active && !app.busy) stopSelf(startId)
         return START_NOT_STICKY
     }
 
-    internal fun applyPlan(plan: CapturePlan) {
+    private fun applyPlan(plan: CapturePlan) {
         // Main.immediate promotes the service before any suspending work.
         preparing = app.tasks.launch {
             try {
                 launchBackend(plan)
             } catch (ex: Exception) {
                 if (destroyed) return@launch
-                val launchFailed = !active && app.capture.service !== this@CaptureService
+                val launchFailed = app.capture.service !== this@CaptureService
                 app.message = ex.message ?: "网络服务启动失败"
-                if (!active) {
-                    detach()
-                    app.capture.service = null
-                    stopSelf()
-                }
+                detach()
+                app.capture.service = null
+                stopSelf()
                 if (launchFailed && plan.remote && plan.action == "capture_start") {
                     app.capture.launchDenied(plan)
                     app.capture.finish(plan, "needs_device_action")
@@ -250,53 +242,36 @@ class CaptureService : VpnService() {
     }
 
     private suspend fun launchBackend(plan: CapturePlan) {
-        val mode = plan.mode
-        val restoring = plan.restoring
-        val wasGuard = plan.fallback
-        if (!active) {
-            notifications.createNotificationChannel(
-                NotificationChannel("vpn", "网络服务", NotificationManager.IMPORTANCE_LOW)
-            )
-            startForeground(
-                41,
-                Notification.Builder(this, "vpn")
-                    .setSmallIcon(R.drawable.notify)
-                    .setContentTitle("AxiomCap · 正在启动")
-                    .build(),
-            )
-        }
+        notifications.createNotificationChannel(
+            NotificationChannel("vpn", "网络服务", NotificationManager.IMPORTANCE_LOW)
+        )
+        startForeground(
+            41,
+            Notification.Builder(this, "vpn")
+                .setSmallIcon(R.drawable.notify)
+                .setContentTitle("AxiomCap · 正在启动")
+                .build(),
+        )
         val approval = app.capture.begin(plan)
         if (approval == null) {
-            if (!active) {
-                detach()
-                stopSelf()
-            }
+            detach()
+            stopSelf()
             return
         }
         app.capture.service = this
         val setup = app.capture.prepare(plan)
         if (destroyed) return
-        val targetConfig = app.config(mode, setup)
+        val targetConfig = app.config("debug", setup)
         targetConfig.applyPacketOptions(approval.optJSONObject("launchPackets"))
-        // Protection checks its preview. Raw capture separately requires all TUN paths at setup.
-        val expected = if (mode == "guard" && !restoring && targetConfig.str("Backend") == "tproxy")
-            app.rootCheckFor(mode)?.coverage else null
-        val fallbackGuardConfig = if (wasGuard && mode == "debug") app.config("guard") else null
         val ca = if (targetConfig.optBoolean("HTTPS")) app.certificate?.ca?.encoded else null
         worker.execute {
             try {
-                // Stop collecting before waiting for guard authorization.
-                if (restoring && app.activeBackend == Backend.ECAPTURE.id) app.closeRootSession()
-                if (mode == "debug") app.recordings.checkSpace()
-                val (session, backend) = activateConfig(targetConfig, ca, expected)
+                app.recordings.checkSpace()
+                val (session, backend) = activateConfig(targetConfig, ca)
                 check(Bridge.invoke("health").optBoolean("Healthy")) { "抓包方式已断开" }
                 handler.post {
                     if (destroyed) return@post
-                    if (mode != "debug") floating.hide()
-                    serviceSession = session
-                    app.activated(mode, session, backend, setup, plan.previous, plan.remote)
-                    if (mode == "guard") app.restoreFailed = false
-                    if (restoring) app.message = "日常防护已恢复"
+                    app.activated(session, backend, setup, plan.previous, plan.remote)
                     startForeground(41, notice(0))
                     active = true
                     lastPending = 0
@@ -315,7 +290,7 @@ class CaptureService : VpnService() {
                 val reason =
                     ex.message
                         ?: "${Backend.from(targetConfig.str("Backend")).label}启动失败"
-                val failure = if (mode == "debug" && targetConfig.str("Backend") == Backend.ROOT_PROXY.id) {
+                val failure = if (targetConfig.str("Backend") == Backend.ROOT_PROXY.id) {
                     when (ex) {
                         is RootAccessDenied -> "root_required"
                         is RootUnavailable -> "root_unavailable"
@@ -323,47 +298,16 @@ class CaptureService : VpnService() {
                         else -> "switch_failed"
                     }
                 } else "switch_failed"
-                // The observer verifies its local connection before switching sessions.
-                // A failed handshake leaves the original guard and its sockets intact.
-                if (fallbackGuardConfig != null && targetConfig.str("Backend") == Backend.ECAPTURE.id &&
-                    app.activeBackend == fallbackGuardConfig.str("Backend") && Bridge.invoke("health").optBoolean("Healthy")
-                ) {
-                    handler.post {
-                        if (destroyed) return@post
-                        app.message = "日常防护仍在运行 · $reason"
-                        app.capture.finish(plan, failure)
-                    }
-                    return@execute
-                }
-                val restored =
-                    if (fallbackGuardConfig != null) {
-                        runCatching { activateConfig(fallbackGuardConfig, null) }.getOrNull()
-                    } else null
                 handler.post {
                     if (destroyed) return@post
-                    if (restored != null) {
-                        serviceSession = restored.first
-                        app.activated("guard", restored.first, restored.second)
-                        startForeground(41, notice(0))
-                        active = true
-                        lastPending = 0
-                        lastWaiting = false
-                        verifyTicks = 0
-                        handler.removeCallbacks(monitor)
-                        handler.post(monitor)
-                        app.message = "抓包启动失败，已恢复防护 · $reason"
-                        app.capture.finish(plan, failure)
-                    } else {
-                        app.restoreFailed = restoring || wasGuard
-                        app.message = if (app.restoreFailed) "日常防护未恢复 · $reason" else reason
-                        app.capture.shutdown(plan, failure)
-                    }
+                    app.message = reason
+                    app.capture.shutdown(plan, failure)
                 }
             }
         }
     }
 
-    private fun activateConfig(config: Json, ca: String?, expected: RootCoverage? = null): Pair<String, String> {
+    private fun activateConfig(config: Json, ca: String?): Pair<String, String> {
         val backend = Backend.from(config.str("Backend"))
         val apps = CaptureApps.from(config)
         require(apps.ready) { "请重新选择目标应用" }
@@ -374,7 +318,7 @@ class CaptureService : VpnService() {
             }
         }
         return when (backend) {
-            Backend.ROOT_PROXY -> activateTProxy(config, ca, apps, uids, expected)
+            Backend.ROOT_PROXY -> activateTProxy(config, ca, apps, uids)
             Backend.VPN -> activateVpn(config, ca, apps)
             Backend.ECAPTURE -> activateObserver(config, apps, uids)
         }
@@ -413,9 +357,8 @@ class CaptureService : VpnService() {
     }
 
     private fun activateTProxy(
-        config: Json, ca: String?, apps: CaptureApps, uids: Map<String, Int>, expected: RootCoverage?,
+        config: Json, ca: String?, apps: CaptureApps, uids: Map<String, Int>,
     ): Pair<String, String> {
-        // Acquire Root before disrupting any running guard tunnel or engine state.
         val packets = config.optJSONObject("Recording")?.optBoolean("Packets") == true
         val proxy = RootProxy.open(this)
         var switched = false
@@ -436,7 +379,7 @@ class CaptureService : VpnService() {
                 "录制原始包需要选择一个独占 UID 的应用"
             }
             app.attachBackend(proxy, "tproxy", exclusive?.takeIf { it == apps.single }.orEmpty())
-            proxy.setup(Process.myUid(), apps.mode, uids.values.toSet(), port4, port6, result.optBoolean("TUN"), expected, packets)
+            proxy.setup(Process.myUid(), apps.mode, uids.values.toSet(), port4, port6, result.optBoolean("TUN"), packets = packets)
             check(!destroyed) { "抓包服务已关闭" }
             return session to "tproxy"
         } catch (ex: Exception) {
@@ -497,9 +440,7 @@ class CaptureService : VpnService() {
         handler.post {
             if (app.capture.service !== this || app.activeBackend != "vpn") return@post
             app.message = "VPN 权限已被收回"
-            if (active && !app.busy && app.debug && app.resumeGuard && app.guardBackend != "vpn") {
-                lostBackend()
-            } else app.capture.shutdown()
+            app.capture.shutdown()
         }
     }
 

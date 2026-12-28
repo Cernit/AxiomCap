@@ -89,9 +89,7 @@ fun CapApp.number(x: Json) = "#" + x.str("ID").take(5)
 
 fun CapApp.ruleNo(id: String): String {
     val rule = allRules.firstOrNull { it.str("ID") == id } ?: return "#" + id.take(5)
-    val group =
-        if (rule.has("CaptureSession")) sessionRules
-        else rules.filter { it.isBreakpoint() == rule.isBreakpoint() }
+    val group = if (rule.has("CaptureSession")) sessionRules else rules
     val i = group.indexOf(rule)
     return "#" + if (i < 0) id.take(5) else (i + 1).toString().padStart(2, '0')
 }
@@ -125,11 +123,6 @@ internal fun Traffic(nav: WorkspaceNavigator, change: (String) -> Unit) {
                     }
                 }
                 Link("取消", Active) { app.book.cancelContinuation() }
-            }
-            if (app.restoreFailed) HLine(Modifier.fillMaxWidth().background(Amber).gutter()) {
-                Label("日常防护未恢复", Modifier.weight(1f), color = Gold)
-                if (!app.debug) Link("重试", Gold) { change("guard") }
-                TinyButton(Glyph.X, "关闭提示", Gold, 40) { app.restoreFailed = false }
             }
             if (!nav.hasCapture) {
                 if (app.debug) {
@@ -228,14 +221,14 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
         }), tall = !compact, onClick = ::method)
         DividerLine()
         if (backend == Backend.ROOT_PROXY && setup.apps.ready) {
-            val check = app.rootCheckFor("debug")
+            val check = app.rootCheck
             Setting(
                 "Root 转发检测", Glyph.MonitorCheck, check?.summary ?: "检测中…",
                 when {
                     check == null || check.checking -> "后台检测中，可直接抓包"
                     check.coverage == null -> check.issue
                     !check.coverage.complete -> check.coverage.status
-                    !check.network?.note.isNullOrEmpty() -> check.network.note
+                    !check.networkNote.isNullOrEmpty() -> check.networkNote
                     else -> "IPv4、IPv6 均可转发 TCP 和 UDP"
                 },
                 valueColor = when {
@@ -300,7 +293,6 @@ private fun StartNotices(nav: WorkspaceNavigator) {
         }
         Notice(hint, Tone.GOLD, Glyph.TriangleAlert) { nav.push(WorkspacePage.METHOD) }
     } else CaptureEffects(nav)
-    if (app.guarding) Notice("日常防护正在运行，抓包时将暂时停用。", Tone.GOLD)
 }
 
 @Composable
@@ -342,7 +334,7 @@ private fun CaptureEffects(nav: WorkspaceNavigator) {
     val app = nav.app
     val apps = app.setup.apps
     fun applies(id: String) = apps.appliesTo(id)
-    val breaks = app.rules.count { it.isBreakpoint() && it.optBoolean("Enabled") && applies(it.str("App")) }
+    val breaks = app.rules.count { it.optBoolean("Enabled") && applies(it.str("App")) }
     val scripts = app.enabledScripts.count { applies(it.appId) }
     val plugins = app.plugins.enabled.filter { !it.pkg.shapesNetwork && it.pkg.usesRecords && applies(it.scope.str("app")) }
     val effects = buildList {

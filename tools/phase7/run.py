@@ -465,7 +465,7 @@ def execute(args):
                 web, mcp = clients(device, stack, ready, args.mode == "headless", args.packets)
             if not args.sleep:
                 device.command("begin")
-            if args.mode in ("live", "history", "slow", "guard"):
+            if args.mode in ("live", "history", "slow"):
                 tasks = [pool.submit(query, c, ready["session"], args.history, stop, expected) for c in (web, mcp)]
                 if args.mode == "slow":
                     tasks.append(pool.submit(slow, ready, disconnect))
@@ -567,7 +567,7 @@ if __name__ == "__main__":
     parser.add_argument("--host", required=True, type=lambda s: str(ipaddress.IPv4Address(s)))
     parser.add_argument("--log", required=True, type=pathlib.Path)
     parser.add_argument(
-        "--mode", choices=["off", "standby", "live", "history", "slow", "guard", "mutate", "headless"], required=True
+        "--mode", choices=["off", "standby", "live", "history", "slow", "mutate", "headless"], required=True
     )
     history = parser.add_mutually_exclusive_group()
     history.add_argument("--history")
@@ -585,10 +585,10 @@ if __name__ == "__main__":
     if args.emulator_peer:
         require(
             args.lan
-            and args.mode in ("live", "history", "guard", "headless")
+            and args.mode in ("live", "history", "headless")
             and args.serial != args.emulator_peer
             and all(re.fullmatch(r"emulator-[0-9]+", s) for s in (args.serial, args.emulator_peer)),
-            "use two emulators with --lan and live, history, guard or headless",
+            "use two emulators with --lan and live, history or headless",
         )
     require(
         (args.mode == "history") == bool(args.history or args.history_file)

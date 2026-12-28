@@ -22,7 +22,7 @@ func (c Config) validateApps() error {
 	if a == nil {
 		return nil
 	}
-	if c.Target != "" || c.Mode == "guard" || len(a.Packages) == 0 || (a.Mode != "include" && a.Mode != "exclude") {
+	if c.Target != "" || len(a.Packages) == 0 || (a.Mode != "include" && a.Mode != "exclude") {
 		return errors.New("请重新选择抓包应用")
 	}
 	selection := workspace.Selection{Mode: a.Mode, Packages: a.Packages}

@@ -25,13 +25,11 @@ class RootProxyTest {
         assertTrue(RootCoverage.parse("OK tun tun 1 1").allTun)
         assertFalse(RootCoverage.parse("OK tun tun 0 1").allTun)
         assertFalse(RootCoverage.parse("OK tun direct 1 1").allTun)
-        assertTrue(full.covers(RootCoverage.parse("OK tun redirect 1 1")))
         assertEquals("IPv6 TCP 直连", RootCoverage.parse("OK redirect direct 1 1").status)
         assertTrue(RootCoverage.parse("OK direct tun 1 0").status.contains("HTTP/3 仅 IPv4"))
         assertTrue(RootCoverage.parse("OK tun tun 0 1").status.contains("HTTP/3 仅 IPv6"))
         assertFalse(RootCoverage.parse("OK redirect direct 0 0").udp)
         assertFalse(RootCoverage.parse("OK direct direct 0 0").usable)
-        assertFalse(RootCoverage.parse("OK direct tun 1 1").covers(full))
         assertThrows(IllegalStateException::class.java) { RootCoverage.parse("OK tun unknown 0 1") }
         assertThrows(IllegalStateException::class.java) { RootCoverage.parse("OK tun tun 0 2") }
         assertThrows(IllegalStateException::class.java) { RootCoverage.parse("OK 1 1") }
@@ -379,15 +377,6 @@ class RootProxyTest {
             }
         }
         clean()
-        // A guard with a confirmed scope rejects a loss of coverage.
-        proxy(shell()).use { p ->
-            assertThrows(IllegalStateException::class.java) {
-                p.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, false, preview)
-            }
-            assertNull(p.coverage)
-            assertFalse(run("su 0 iptables -t nat -S OUTPUT").contains("AXIOMCAP_"))
-        }
-        clean()
         // Capture may proceed with the remaining path. Keep that result after stop.
         val original = app.setup
         val session = app.session
@@ -396,12 +385,12 @@ class RootProxyTest {
             proxy(shell()).use { p ->
                 p.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, false)
                 app.attachBackend(p, "tproxy", apps.single)
-                app.activated("debug", "root_fixture")
+                app.activated("root_fixture")
                 val actual = RootCoverage(TcpPath.REDIRECT, TcpPath.DIRECT, false, false)
                 assertEquals(actual, app.rootCoverage)
                 shutdown()
                 assertNull(app.rootCoverage)
-                assertEquals(actual, app.rootCheckFor("debug")?.coverage)
+                assertEquals(actual, app.rootCheck?.coverage)
             }
         } finally {
             if (app.running) shutdown()

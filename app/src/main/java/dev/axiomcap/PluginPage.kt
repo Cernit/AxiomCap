@@ -222,7 +222,7 @@ internal fun PluginDetail(
                         }
                     if (pkg.shapesNetwork) {
                         plugin.network?.let { Note(it.networkSummary(), true) }
-                        if (!app.targetBackend("debug").controlsTraffic)
+                        if (!app.methodSetup.capabilities.controlsTraffic)
                             Note("eBPF 旁路只读。请先选择本地 VPN 或 Root 透明代理。", true)
                         else if (!plugin.enabled) Note("在「设置与范围」选择场景或自定义参数。打开开关后可预览，确认后生效。")
                     }
@@ -231,7 +231,7 @@ internal fun PluginDetail(
                         val canRun = plugin.enabled && (a.kind == "tools" || a.needsSession && app.viewedSession.isNotEmpty())
                         InfoRow(a.title, pluginKinds.getValue(a.kind), click = if (canRun) ({ page = a.key }) else null)
                     }
-                    if (pkg.rewrites && !app.targetBackend("debug").controlsTraffic)
+                    if (pkg.rewrites && !app.methodSetup.capabilities.controlsTraffic)
                         Note("eBPF 旁路只读。报文改写仅在本地 VPN 或 Root 透明代理抓包时生效。", true)
                     if ("passive" in pkg.kinds) {
                         val issues = pkg.entries("passive").flatMap { it.optJSONArray("issues")?.objects().orEmpty() }

@@ -132,34 +132,6 @@ func TestQUICSelection(t *testing.T) {
 	}
 }
 
-func TestQUICGuardBlocksBySNI(t *testing.T) {
-	e, ca := testAuthority(t, "probe")
-	ctx := e.switchMode(Config{Mode: "guard", Rules: []Rule{rule("block", "")}})
-	defer e.switchMode(Config{Mode: "off"})
-	origin := listenUDP(t)
-	front := listenUDP(t)
-	f := flow{App: "probe", IP: "127.0.0.1", Port: origin.LocalAddr().(*net.UDPAddr).Port, Connection: uid()}
-	go e.udp(ctx, f, &udpPeer{UDPConn: front}, ca)
-	cli := e.h3Transport(front.LocalAddr().String(), quic.Version1)
-	defer cli.Close()
-	httpClient := http.Client{Transport: cli, Timeout: 500 * time.Millisecond}
-	if resp, err := httpClient.Get("https://api.test/private"); err == nil {
-		resp.Body.Close()
-		t.Fatal("guard allowed HTTP/3")
-	}
-	origin.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
-	if n, _, err := origin.ReadFromUDP(make([]byte, 2048)); err == nil || n != 0 {
-		t.Fatal("guard forwarded initial datagram", n)
-	}
-	hits := e.guardSnapshot(0).(map[string]any)["Hits"].([]guardEvent)
-	if len(hits) != 1 || hits[0].Protocol != "QUIC" || hits[0].Host != "api.test" || hits[0].State != "已阻断" {
-		t.Fatal(hits)
-	}
-	if len(e.snapshot(0).(map[string]any)["Order"].([]string)) != 0 {
-		t.Fatal("created capture in guard")
-	}
-}
-
 func TestNonHTTPQUICRoundTrip(t *testing.T) {
 	e, ca := testAuthority(t, "probe")
 	_, _, ctx := e.config()

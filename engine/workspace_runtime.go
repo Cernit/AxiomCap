@@ -9,24 +9,21 @@ import (
 	"strings"
 )
 
-func projectRules(rules []savedRule, mode string) []Rule {
-	result := []Rule{}
-	for _, r := range rules {
-		if mode == "debug" && (r.Action == "request" || r.Action == "response") ||
-			mode == "guard" && (r.Action == "allow" || r.Action == "block") && !r.deep() {
-			result = append(result, r.Rule)
-		}
+func breakpoints(rules []savedRule) []Rule {
+	result := make([]Rule, len(rules))
+	for i, r := range rules {
+		result[i] = r.Rule
 	}
 	return result
 }
 
 // The local host supplies transient rules separately. Never serialize these
-// along with saved settings, or carry them across a mode change.
+// along with saved settings, or carry them into a new session.
 func (e *Engine) workspaceRuntime(cmd command) (any, error) {
 	var q struct {
 		Temporary []Rule
 	}
-	if json.Unmarshal(cmd.Read, &q) != nil {
+	if cmd.Action != "debug" || json.Unmarshal(cmd.Read, &q) != nil {
 		return nil, errReadInvalid
 	}
 	e.mu.Lock()
@@ -38,10 +35,7 @@ func (e *Engine) workspaceRuntime(cmd command) (any, error) {
 	f := e.workspace.slot("extensions").saved
 	policy := e.workspace.slot("https").saved.HTTPS
 	e.mu.Unlock()
-	rules := projectRules(*persistent, cmd.Action)
-	if cmd.Action != "debug" {
-		return map[string]any{"Rules": rules}, nil
-	}
+	rules := breakpoints(*persistent)
 	return map[string]any{"Rules": append(rules, q.Temporary...), "Scripts": f.activeScripts(), "RewriteOrder": f.Order, "TLS": policy}, nil
 }
 
@@ -49,14 +43,11 @@ func (s *configSlot) applied(domain string, c Config) bool {
 	if immediateDomain(domain) {
 		return true
 	}
-	if c.Mode != "debug" && c.Mode != "guard" {
+	if c.Mode != "debug" {
 		return false
 	}
-	if domain == "guard" {
-		return c.Mode == "guard" && c.Target == *s.saved.GuardTarget
-	}
 	if domain == "observer" {
-		return c.Mode == "debug" && c.Backend == "ecapture" && c.AutoObserver == *s.saved.AutoObserver &&
+		return c.Backend == "ecapture" && c.AutoObserver == *s.saved.AutoObserver &&
 			(c.AutoObserver || c.ObserverPort == *s.saved.ObserverPort)
 	}
 	if domain == "backend" {
@@ -66,10 +57,7 @@ func (s *configSlot) applied(domain string, c Config) bool {
 		return false
 	}
 	if domain == "rules" {
-		return slices.Equal(c.Rules, projectRules(*s.saved.Rules, c.Mode))
-	}
-	if c.Mode != "debug" {
-		return false
+		return slices.Equal(c.Rules, breakpoints(*s.saved.Rules))
 	}
 	switch domain {
 	case "https":
@@ -89,29 +77,21 @@ func (e *Engine) activateLocked(domain string, s *configSlot) {
 		return
 	}
 	c := &e.cfg
-	if c.Backend == "ecapture" || c.Mode != "debug" && c.Mode != "guard" {
+	if c.Backend == "ecapture" || c.Mode != "debug" {
 		return
 	}
 	switch domain {
 	case "rules":
-		rules := projectRules(*s.saved.Rules, c.Mode)
-		if c.Mode == "debug" {
-			for _, r := range c.Rules {
-				if r.Action == "block" || r.Action == "allow" {
-					rules = append(rules, r)
-				}
+		rules := breakpoints(*s.saved.Rules)
+		for _, r := range c.Rules {
+			if r.Action == "block" || r.Action == "allow" {
+				rules = append(rules, r)
 			}
 		}
 		c.Rules = rules
 	case "https":
-		if c.Mode != "debug" {
-			return
-		}
 		c.TLS = s.saved.HTTPS.policy()
 	case "extensions":
-		if c.Mode != "debug" {
-			return
-		}
 		c.Scripts = s.saved.activeScripts()
 		c.RewriteOrder = s.saved.Order.stages()
 	default:
@@ -147,7 +127,7 @@ func (x ruleSample) preview(r Rule, request *Message) string {
 		}
 	}
 	r.Enabled = true
-	if r.matches(flow{App: x.App, Host: x.Host, IP: x.IP}, req, x.Code, true) {
+	if r.matches(flow{App: x.App, Host: x.Host, IP: x.IP}, req, x.Code) {
 		return "match"
 	}
 	return "miss"

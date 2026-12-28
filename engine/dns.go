@@ -138,7 +138,7 @@ func (d *dnsTracker) query(e *Engine, c Config, session string, f flow, b []byte
 	}
 	r := c.match(f, nil, 0, "block", "allow")
 	blocked := r != nil && r.Action == "block"
-	if !c.capturePaused && (c.Mode == "debug" || r != nil) {
+	if !c.capturePaused {
 		x := e.record(f, session)
 		x.DNS = info
 		x.State, x.Size = "DNS 查询", int64(len(b))
@@ -148,7 +148,7 @@ func (d *dnsTracker) query(e *Engine, c Config, session string, f flow, b []byte
 		}
 		x.hit(r)
 		e.put(x)
-		if info != nil && !blocked && c.Mode == "debug" {
+		if info != nil && !blocked {
 			d.mu.Lock()
 			if d.pending == nil {
 				d.pending = make(map[dnsKey]string)

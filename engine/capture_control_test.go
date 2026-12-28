@@ -211,53 +211,6 @@ func TestControlRequiresReadyDeviceAndCommit(t *testing.T) {
 	}
 }
 
-func TestControlGuardPlansAndFailureResults(t *testing.T) {
-	e := newEngine()
-	defer e.switchMode(Config{Mode: "off"})
-	guard := Config{Mode: "guard", Backend: "vpn"}
-	device := captureDevice{AppsReady: true, Backend: "vpn", VPNReady: true}
-	e.switchMode(guard)
-	start := command{Op: "controlSubmit", Action: "capture_start"}
-	if _, err := e.execute(start, nil); err != errNeedsDevice {
-		t.Fatal("guard replaced without confirmation")
-	}
-	start.Confirmed = true
-	for _, scenario := range []string{"fallback", "restored", "lost"} {
-		plan := controlCall[controlPlan](t, e, start)
-		if !plan.Fallback || plan.Mode != "debug" {
-			t.Fatal(plan)
-		}
-		beginControl(t, e, plan, device)
-		if scenario == "fallback" {
-			r := finishControl(t, e, plan, "switch_failed")
-			if r.Status.Mode != "guard" || r.Status.RestoreFailed || r.State != "failed" {
-				t.Fatal(r)
-			}
-			continue
-		}
-		e.switchMode(Config{Mode: "debug", Backend: "vpn"})
-		if r := finishControl(t, e, plan, ""); !r.Status.ResumeGuard {
-			t.Fatal(r)
-		}
-		stop := controlCall[controlPlan](t, e, command{Op: "controlSubmit", Action: "capture_stop", Session: e.session})
-		if !stop.Restore || stop.Mode != "guard" {
-			t.Fatal(stop)
-		}
-		beginControl(t, e, stop, device)
-		if scenario == "restored" {
-			e.switchMode(guard)
-			if r := finishControl(t, e, stop, ""); r.Status.Mode != "guard" || r.Status.ResumeGuard || r.Status.RestoreFailed {
-				t.Fatal(r)
-			}
-		} else {
-			e.switchMode(Config{Mode: "off"})
-			if r := finishControl(t, e, stop, "switch_failed"); r.Status.Mode != "off" || !r.Status.RestoreFailed || r.Status.Running {
-				t.Fatal(r)
-			}
-		}
-	}
-}
-
 func TestControlConcurrentSubmissionsHaveOneOwner(t *testing.T) {
 	d := startRemoteTest(t)
 	e := d.e

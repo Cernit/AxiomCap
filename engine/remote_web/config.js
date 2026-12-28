@@ -22,12 +22,11 @@ const workspaceConfig = (() => {
     "": ["下次抓包设置", "使用已保存的设置开始下次抓包。"],
     backend: ["采集后端", "下次启动生效。不会申请权限或重新连接。"],
     https: ["HTTPS 解析范围", "仅影响 VPN 或 Root 代理的后续连接。每行一个域名，可使用 *.example.test，排除优先。"],
-    rules: ["断点与日常防护规则", "按列表顺序替换持久规则。保存可能立即影响防护或断点，临时拦截不变。"],
+    rules: ["断点规则", "按列表顺序替换断点规则。保存后立即影响后续请求和响应，本次拦截不变。"],
     analysis: ["分析范围与预设", "只保存条件。应用预设时使用当前会话重新搜索。"],
     extensions: ["脚本与改写顺序", "新建或修改脚本请先停用并保存，再单独启用。顺序按阶段排列，首个匹配项生效。"],
     display: ["显示与通知", "外观和列表设置立即保存。开启悬浮控件或断点提醒前，请在手机授予对应权限。"],
     observer: ["旁路订阅", "下次旁路采集使用。手动订阅仅连接手机本机端口，范围为 1 至 65535。"],
-    guard: ["日常防护目标", "只影响日常防护。清空包名表示全部应用，正在防护或等待恢复时不可更改。"],
     standby: ["远程待命", "开启时需要手机允许通知。只在手机已打开远程连接时维持前台服务。"],
     sources: ["插件订阅源", "新增、换公钥或勾选刷新后，手机将联网校验签名。安装和授权需在手机另行确认。"]
   };
@@ -110,10 +109,6 @@ const workspaceConfig = (() => {
         const port = input(fields, "订阅端口", config.observerPort);
         return () => ({autoObserver: auto(), observerPort: port()});
       }
-      case "guard": {
-        const target = input(fields, "防护应用包名", config.guardTarget);
-        return () => ({guardTarget: target().trim()});
-      }
       case "standby": {
         const value = input(fields, "启用远程待命", config.standby);
         return () => ({standby: value()});
@@ -164,8 +159,8 @@ const workspaceConfig = (() => {
         const scripts = kind === "extensions";
         const items = scripts ? config.scripts : config.rules;
         const actions = scripts ? {request: "请求", response: "响应"} :
-          {request: "请求断点", response: "响应断点", allow: "防护放行", block: "防护阻断"};
-        const read = list(scripts ? "改写脚本" : "持久规则", items, () => ({ID: id(), Action: "request", Enabled: false}), (row, item) => {
+          {request: "请求断点", response: "响应断点"};
+        const read = list(scripts ? "改写脚本" : "断点规则", items, () => ({ID: id(), Action: "request", Enabled: false}), (row, item) => {
           const controls = element(row, "div", "", "conditions");
           const attrs = {Name: "名称", App: "应用包名", Host: "主机", Method: "方法", Path: "路径"};
           if (!scripts) Object.assign(attrs, {IP: "IP 地址", Header: "请求头", Code: "响应状态（0 为不限）"});

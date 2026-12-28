@@ -91,16 +91,14 @@ class MainActivity : ComponentActivity() {
             app.confirmStop = true
             return
         }
-        val guard = intent.getBooleanExtra("guard", false) && app.guarding
         val pending = intent.getBooleanExtra("pending", false)
-        if (!guard && !pending && !(app.debug && intent.getBooleanExtra("capture", false))) return
+        if (!pending && !(app.debug && intent.getBooleanExtra("capture", false))) return
         app.selected = ""
-        if (!guard && !pending) app.book.followCapture()
+        if (!pending) app.book.followCapture()
         when {
-            guard || pending -> {
+            pending -> {
                 app.tab = WorkspaceTab.RULES
-                app.ruleTab = if (guard) RuleTab.GUARD else RuleTab.BREAKPOINTS
-                app.guardTab = 0
+                app.ruleTab = RuleTab.BREAKPOINTS
             }
             intent.getBooleanExtra("checks", false) -> {
                 app.tab = WorkspaceTab.ANALYSIS
@@ -117,9 +115,9 @@ fun Workspace(app: CapApp) {
     val nav = rememberWorkspaceNavigator(app)
     // Keep the check independent of the current tab, sheet and start action.
     if (!app.debug && !app.busy && app.setup.capabilities == Backend.ROOT_PROXY &&
-        app.setup.apps.ready && app.rootCheckFor("debug") == null
+        app.setup.apps.ready && app.rootCheck == null
     ) {
-        LaunchedEffect(app.setup.apps) { app.checkRoot("debug") }
+        LaunchedEffect(app.setup.apps) { app.checkRoot() }
     }
     var rule by remember { mutableStateOf<Json?>(null) }
     var handledQueue by rememberSaveable { mutableIntStateOf(0) }
@@ -135,7 +133,6 @@ fun Workspace(app: CapApp) {
                 nav.push(WorkspacePage.CHECKS)
             }
             rule = null
-            app.verifying = null
         }
     }
     val snack = remember { SnackbarHostState() }
@@ -167,20 +164,18 @@ fun Workspace(app: CapApp) {
     BackHandler(enabled = app.book.continuing.isNotEmpty() && app.tab == WorkspaceTab.CAPTURE && !nav.active) {
         app.book.cancelContinuation()
     }
-    val primary = rule == null && app.verifying == null && !nav.active
+    val primary = rule == null && !nav.active
     BackHandler(enabled = primary && app.tab != WorkspaceTab.CAPTURE) {
         if (app.tab == WorkspaceTab.HISTORY) nav.closeSessions()
         else if (app.tab == WorkspaceTab.REPEATER && app.repeater.active != null) app.repeater.overview()
         else nav.navigate(WorkspaceTab.CAPTURE)
     }
     Box(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        val editing = rule != null || app.verifying != null
-        Box(if (editing) Modifier.clearAndSetSemantics {} else Modifier) {
+        Box(if (rule != null) Modifier.clearAndSetSemantics {} else Modifier) {
             WorkspacePages(nav, change, ::add)
         }
         when {
-            rule != null -> key(rule) { RuleEditor(app, rule!!, ::add) { rule = null } }
-            app.verifying != null -> RuleDetail(app, ::add) { app.verifying = null }
+            rule != null -> key(rule) { RuleEditor(app, rule!!) { rule = null } }
             !nav.extensions.active -> WorkspaceSheets(nav)
         }
         RemotePairingSheet(app.remote)

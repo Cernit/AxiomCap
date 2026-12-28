@@ -817,7 +817,7 @@ SOFTWARE.
   const backends=['本地 VPN','Root 透明代理','eBPF 旁路']
   const navs=[['抓包','Activity'],['分析','ChartNoAxesColumn'],['规则','SlidersHorizontal'],['工具','LayoutGrid'],['历史','History']]
   const analysisTabs=['概览','耗时','站点','检查']
-  const ruleTabs=['断点','改写','本次拦截','日常防护']
+  const ruleTabs=['断点','改写','本次拦截']
   const blankFilter=()=>({q:'',category:0,method:'不限',order:'最新优先',tagged:false,slow:false,scope:false,domain:'',clear:0,from:0})
   const session=(id,title,rows,options={})=>({
     id,title,rows:rows.map(r=>({...r})),target:0,backend:0,live:false,readonly:false,
@@ -837,10 +837,10 @@ SOFTWARE.
       tab:0,stack:[],roots:['capture','analysis','rules','tools','history'].map(kind=>({kind,scroll:0})),
       current,saved,source:current,nextSession:7,nextRecord:13,opts:{target:0,backend:0,https:true,budget:'1 GiB',bodyLimit:'8 MiB',bubble:false,rate:true,autoObserver:true,observerPort:'28257'},
       device:{hasVpn:false,lan:false,collector:true},
-      analysis:0,chart:'耗时排行',rules:0,history:'全部',hq:'',paused:false,pauseId:0,weak:false,weakPreset:'高延迟',guard:false,
+      analysis:0,chart:'耗时排行',rules:0,history:'全部',hq:'',paused:false,pauseId:0,weak:false,weakPreset:'高延迟',
       chain:[{title:'商品列表',path:'/v2/items',host,method:'GET',stage:'响应交付前',enabled:false}],
       rewrite:[{title:'库存字段替换',path:'/v2/items',host,method:'GET',stage:'响应',enabled:false,type:'快速改包'}],
-      blocks:[],protect:[{title:'静态资源',host:'static.example.test',enabled:false,stage:'阻断'}],
+      blocks:[],
       scope:host,plugins:['被动安全检查','JSON 工具箱','弱网模拟'],enabled:['被动安全检查','JSON 工具箱'],
       recents:[],pending:null,handled:[],
       preset:null,notice:false
@@ -1231,22 +1231,18 @@ SOFTWARE.
     render({reset:true})
   }
   function startCapture(){
-    if(S.guard)return confirmAction('抓包期间暂停日常防护','现有连接将断开。停止抓包后，会自动恢复原来的日常防护。','暂停防护并抓包',start)
-    start()
-    function start(){
-      const o=S.opts
-      const rows=o.backend===2?sampleRows:samples()
-      const s=session(S.nextSession++,targets[o.target].name,rows,{live:true,at:Date.now(),duration:138,target:o.target,backend:o.backend,https:o.https,readonly:o.backend===2})
-      if(o.backend===1)s.coverage=sampleCoverage()
-      S.current=s;S.source=s;S.analysis=0
-      if(o.backend!==2){
-        const rule=S.chain.find(x=>x.enabled)
-        const match=rule&&s.rows.find(x=>x.host===rule.host&&x.m===rule.method&&qBase(x)===rule.path)
-        if(match)makePending(s,match,rule)
-      }
-      navigate(0,{reset:true})
-      toast('已载入本次抓包的示例记录')
+    const o=S.opts
+    const rows=o.backend===2?sampleRows:samples()
+    const s=session(S.nextSession++,targets[o.target].name,rows,{live:true,at:Date.now(),duration:138,target:o.target,backend:o.backend,https:o.https,readonly:o.backend===2})
+    if(o.backend===1)s.coverage=sampleCoverage()
+    S.current=s;S.source=s;S.analysis=0
+    if(o.backend!==2){
+      const rule=S.chain.find(x=>x.enabled)
+      const match=rule&&s.rows.find(x=>x.host===rule.host&&x.m===rule.method&&qBase(x)===rule.path)
+      if(match)makePending(s,match,rule)
     }
+    navigate(0,{reset:true})
+    toast('已载入本次抓包的示例记录')
   }
   const storedRecords=s=>link('全部记录',()=>go('stored',{s}),'Database')
   pageMap.stored=({s})=>content(subbar('全部记录'),group(s.rows.length+' 条记录')+
@@ -1335,7 +1331,7 @@ SOFTWARE.
         ["按应用抓包","支持","支持","支持"],
         ["断点与改包","支持","支持","不支持"],
         ["脚本改写","支持","支持","不支持"],
-        ["拦截与防护","支持","支持","不支持"],
+        ["本次拦截","支持","支持","不支持"],
         ["独立重放","支持","支持","支持"],
         "三种方式都能选单个或全部应用。手动订阅只筛选收到的消息。断点和改写要求可解析的 HTTP 交换，流式或过大的正文可能跳过。",
         "通过完整性校验的请求可以编辑副本并独立重放。重放会另发请求，不会修改原连接。",
@@ -1518,10 +1514,7 @@ SOFTWARE.
         row('HTTPS 解析',()=>show('https'),'LockKeyhole',o.https?'<span class="good">证书就绪</span>':'加密透传',
           o.https?'仅适用于信任证书的应用':'仅记录加密连接信息'))+
       row('抓包选项',()=>show('options'),'Settings2',storage,'自动保存到本机'))
-    const tips=[
-      o.backend===2?note(observerError()||'旁路抓包只读，断点、拦截和改写不生效。','caution'):captureEffects(),
-      S.guard?note('日常防护正在运行，抓包时将暂时停用。','caution'):''
-    ].join('')
+    const tips=o.backend===2?note(observerError()||'旁路抓包只读，断点、拦截和改写不生效。','caution'):captureEffects()
     const next=o.target===3?'切到要测试的应用':'去「'+t.name+'」'
     const footer=`<p class="setup-help gutter center">开始后，${esc(next)}操作，再回来查看请求。</p>`+
       dock(observerError()?primary('检查抓包方式',showObserver,'Settings2'):primary('开始抓包',startCapture,'Play'),'launch')
@@ -1680,7 +1673,7 @@ SOFTWARE.
       (r.m==='TLS'?note('未取得明文，当前仅显示连接信息。','caution','LockKeyhole'):'')+
       (r.m==='WSS'?row('查看消息',()=>go('messages',{s}),'MessagesSquare'):'')+
       (http(r)?linkedRecord(p):'')+
-      (editable(s,r)?row('创建拦截规则',()=>openBlock(s,r),'ShieldBan',s.live?'本次抓包':'日常防护'):'')+
+      (s.live&&editable(s,r)?row('创建拦截规则',()=>openBlock(r),'ShieldBan','本次抓包'):'')+
       (http(r)?row('标记与备注',()=>annotate(s,[r]),'Bookmark',r.mark?'已标记':''):'')
   }
   pageMap.detail=p=>{
@@ -2111,57 +2104,36 @@ SOFTWARE.
       return `<div class="list-row"><span class="mono muted">${two(i+1)}</span>${titleLine(esc(x.title),x.stage)}${tap('ChevronUp','上移',i?()=>move(-1):null)}${tap('ChevronDown','下移',i<S.rewrite.length-1?()=>move(1):null)}</div>`
     }).join(''),dock(primary('完成',pop)))
 
-  function openBlock(s,r,existing=null,protect=!s?.live){
-    const rule=existing?{...existing}:{title:protect?'防护规则':'本次拦截',host:r?.host||host,path:protect?'':r?qBase(r):'/v2/items',stage:'阻断',enabled:!protect}
-    show('blockRule',{rule,protect,existing})
+  function openBlock(r,existing=null){
+    const rule=existing?{...existing}:{title:'本次拦截',host:r?.host||host,path:r?qBase(r):'/v2/items',stage:'阻断',enabled:true}
+    show('blockRule',{rule,existing})
   }
   sheetMap.blockRule=p=>{
-    const x=p.rule,list=p.protect?S.protect:S.blocks
+    const x=p.rule,list=S.blocks
     const save=()=>{
       if(!x.host.trim())return toast('请填写主机')
       if(p.existing)Object.assign(p.existing,x)
       else list.unshift(x)
       pop()
-      toast(p.protect?'已保留防护规则':'已保留本次规则','管理',()=>navigate(2,{index:p.protect?3:2}))
+      toast('已保留本次规则','管理',()=>navigate(2,{index:2}))
     }
-    return sheet(p.protect?'日常防护规则':'本次拦截规则',
+    return sheet('本次拦截规则',
       field('block-name','规则名称',x.title,v=>{x.title=v},{max:32})+
       field('block-host','主机',x.host,v=>{x.host=v},{mono:true})+
-      (!p.protect?field('block-path','路径',x.path,v=>{x.path=v},{mono:true}):'')+
+      field('block-path','路径',x.path,v=>{x.path=v},{mono:true})+
       '<div class="pad">'+segment(['阻断','放行'],x.stage==='阻断'?0:1,i=>{x.stage=i?'放行':'阻断';render()})+'</div>'+
       switchRow('启用此规则',x.enabled,()=>{x.enabled=!x.enabled;render()})+
-      note(p.protect?'日常防护只按主机匹配，会影响该域名下所有路径。保存规则不会开启防护。':'仅对本次抓包的后续请求生效，停止后失效。','caution'),
+      note('仅对本次抓包的后续请求生效，停止后失效。','caution'),
       (p.existing?action('删除',()=>deleteRule(list,p.existing),'','alert fixed'):'')+primary('保存规则',save))
   }
   function interceptPage(){
     if(!active()||!controlled())return empty('ShieldBan','本次拦截暂不可用','使用本地 VPN 或 Root 透明代理抓包时，可临时阻断或放行匹配请求。',action('前往抓包',()=>navigate(0),'Activity','sm'))
-    return note('停止抓包后，本页规则自动失效。')+group('临时规则',link('添加',()=>openBlock(S.current),'Plus','hot'))+
-      (S.blocks.length?panel(S.blocks.map(x=>ruleRow(x,()=>openBlock(S.current,null,x),null,'拦截')).join('')):empty('ShieldBan','没有临时规则','可从请求详情的概览页带入匹配条件。'))+
-      row('从日常防护复制',()=>show('copyBlock'),'Copy')
+    return note('停止抓包后，本页规则自动失效。')+group('临时规则',link('添加',()=>openBlock(),'Plus','hot'))+
+      (S.blocks.length?panel(S.blocks.map(x=>ruleRow(x,()=>openBlock(null,x),null,'拦截')).join('')):empty('ShieldBan','没有临时规则','可从请求详情的概览页带入匹配条件。'))
   }
-  sheetMap.copyBlock=()=>sheet('选择防护规则',S.protect.map(item=>row(esc(item.title),()=>{
-    S.blocks.push({...item,enabled:false})
-    pop()
-    toast('已复制，默认关闭')
-  },'Shield',esc(item.host))).join('')||note('尚未添加防护规则。'))
-  function protectionPage(){
-    const paused=active()&&S.guard
-    const change=()=>{
-      confirmAction(S.guard?'关闭日常防护？':'开启日常防护？',paused?'停止抓包后不会自动恢复防护。':S.guard?'已有的防护规则会停止生效。':'将使用独立的应用范围与防护规则。此处只演示状态变化。',S.guard?'确认关闭':'确认开启',()=>{S.guard=!S.guard;render()})
-    }
-    return '<div class="space"></div>'+panel(
-      switchRow('日常防护',S.guard,active()&&!S.guard?null:change,'ShieldCheck',paused?'已暂停，抓包结束后自动恢复':S.guard?'运行中':'未开启')+
-      row('适用应用',()=>show('guardTarget',{idx:S.guardTarget||0}),'Smartphone',targets[S.guardTarget||0].name))+
-      (active()?note(paused?'关闭开关可以取消自动恢复。':'抓包期间可编辑规则，停止后才能开启日常防护。'):'')+
-      group('防护规则',link('添加',()=>openBlock(null,null,null,true),'Plus','hot'))+
-      (S.protect.length?panel(S.protect.map(x=>ruleRow(x,()=>openBlock(null,null,x,true),null,'防护')).join('')):note('目前没有防护规则。'))+
-      group('命中记录')+'<p class="sub gutter">本次预览没有新的防护命中。</p>'
-  }
-  sheetMap.guardTarget=p=>sheet('防护适用应用',targets.map((t,i)=>option(t.name,t.pkg,p.idx===i,()=>{p.idx=i;render()},appIcon(i))).join(''),
-    primary('确认选择',()=>{S.guardTarget=p.idx;pop()}))
   pageMap.rules=()=>content(appbar('规则',tap('Bell','断点通知',()=>show('notification')))+
     tabs(ruleTabs,S.rules,i=>{S.rules=i;render({reset:true})}),
-    [breakpointPage,rewritesPage,interceptPage,protectionPage][S.rules]())
+    [breakpointPage,rewritesPage,interceptPage][S.rules]())
   sheetMap.notification=()=>sheet('断点通知',switchRow('后台命中通知',S.notice,()=>{S.notice=!S.notice;render()},'Bell','切到目标应用后也能知道断点已命中')+
     note('本预览不会申请系统权限或发出真实通知。'),primary('完成',pop))
   const tick=()=>{
@@ -2189,7 +2161,6 @@ SOFTWARE.
     ['rewrite','改写规则','ListFilter','规则 · 改写','按规则改写 替换 管理脚本 我的扩展',()=>navigate(2,{index:1,reset:true}),'cold'],
     ['ordering','改写顺序','ArrowUpDown','规则 · 改写','优先级 顺序 排序 冲突',()=>go('order')],
     ['intercept','本次拦截','ShieldBan','规则 · 本次拦截','阻断 域名 临时 屏蔽 放行 拦截规则 lanjie',()=>navigate(2,{index:2,reset:true}),'warm'],
-    ['guard','日常防护','ShieldCheck','规则 · 日常防护','长期 常驻 防火墙 拦截 黑名单 保护 guard fanghu',()=>navigate(2,{index:3,reset:true}),'sea'],
     ['plugins','插件库','PackagePlus','工具 · 插件库','扩展中心 安装插件 chajian plugin',()=>toolsAt(1),'grape'],
     ['installed','我的插件','Puzzle','工具 · 已安装','扩展中心 已安装 管理插件 设置与范围 我的扩展',()=>toolsAt(2),'cold'],
     ['pluginin','导入插件','PackageOpen','工具 · 导入插件','axplugin 本地插件 安装包',()=>show('importPlugin')],

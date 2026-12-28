@@ -34,7 +34,7 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 			inScope = c.Apps == nil || c.Apps.allows("", f.App)
 		}
 		packets := [][]byte{buf[:n]}
-		if inScope && first && c.inspect() {
+		if inScope && first {
 			if version := initialVersion(buf[:n]); version != 0 {
 				f, packets = e.inspectQUIC(ctx, f, conn, buf[:n], version, ca)
 				if len(packets) == 0 {
@@ -53,7 +53,7 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 				continue
 			}
 		} else if inScope {
-			if f.Protocol != "QUIC" && c.Mode == "debug" {
+			if f.Protocol != "QUIC" {
 				if proto := datagramProtocol(packets[0], f.Port); proto != "" {
 					f.Protocol = proto
 				}
@@ -63,7 +63,7 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 				reportedProtocol = f.Protocol
 			}
 			// A flow opened while paused can still carry new datagrams after resume.
-			if !c.capturePaused && (f.Protocol != reportedProtocol || r != previousRule) && (r != nil || c.Mode == "debug") {
+			if !c.capturePaused && (f.Protocol != reportedProtocol || r != previousRule) {
 				x := e.record(f, s)
 				x.State = "数据报"
 				x.Note = f.addr() + " · 未解析正文"
