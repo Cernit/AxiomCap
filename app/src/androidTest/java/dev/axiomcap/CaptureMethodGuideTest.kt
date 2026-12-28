@@ -37,6 +37,7 @@ class CaptureMethodGuideTest {
             ui.runOnIdle {
                 app.stop()
                 app.session = ""
+                app.book.followCapture()
                 app.tab = WorkspaceTab.CAPTURE
                 app.configure(manual)
             }
@@ -85,6 +86,7 @@ class CaptureMethodGuideTest {
             ui.runOnIdle {
                 app.stop()
                 app.session = session
+                app.book.followCapture()
                 app.configure(original)
             }
         }

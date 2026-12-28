@@ -470,6 +470,7 @@ class WorkspaceTest {
             ui.runOnIdle {
                 app.stop()
                 app.session = ""
+                app.book.followCapture()
                 app.tab = WorkspaceTab.CAPTURE
                 app.configure(Setup("vpn", target = "dev.netlab"))
                 app.setPacketRecording(false)
