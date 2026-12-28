@@ -118,6 +118,13 @@ func requestFrom(ctx context.Context, m *Message) (*http.Request, error) {
 	return r, nil
 }
 func (e *Engine) transport(dest string, major int, secure bool) *http.Transport {
+	return e.transportWithProxy(dest, major, secure, nil)
+}
+
+func (e *Engine) transportWithProxy(dest string, major int, secure bool, proxy *proxyUpstream) *http.Transport {
+	if proxy != nil && proxy.addr != "" && proxy.target == "" && !secure {
+		return e.httpProxyTransport(proxy.addr)
+	}
 	protos := new(http.Protocols)
 	protos.SetHTTP1(secure || major != 2)
 	protos.SetHTTP2(secure && major == 2)
@@ -130,6 +137,9 @@ func (e *Engine) transport(dest string, major int, secure bool) *http.Transport 
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			if dest != "" {
 				address = dest
+			}
+			if proxy != nil && proxy.addr != "" {
+				return dialViaHTTPProxy(ctx, proxy.addr, address, proxy.auth, 12*time.Second)
 			}
 			d := net.Dialer{Timeout: 12 * time.Second}
 			return d.DialContext(ctx, network, address)
@@ -214,7 +224,52 @@ func captureBody(m *Message, body io.Reader, length int64) (bool, error) {
 	return true, nil
 }
 func (e *Engine) handler(f flow, dest string, secure bool, session string) http.HandlerFunc {
-	return e.proxy(f, secure, session, e.transport(dest, 1, secure))
+	return e.proxy(f, secure, session, e.transportWithProxy(dest, 1, secure, f.upstream))
+}
+
+func (e *Engine) explicitProxyHandler(ctx context.Context, f flow, ca *axiomCapCA, session string) http.HandlerFunc {
+	inner := e.proxy(f, false, session, e.httpProxyTransport(f.upstream.addr))
+	return func(w http.ResponseWriter, in *http.Request) {
+		if in.Method == http.MethodConnect {
+			authority := in.Host
+			if authority == "" && in.URL != nil {
+				authority = in.URL.Host
+			}
+			host, ip, port, targetAddr, err := parseConnectAuthority(authority)
+			if err != nil {
+				http.Error(w, "Bad Request", http.StatusBadRequest)
+				return
+			}
+			conn, rw, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				http.Error(w, "Tunnel hijack failed", http.StatusBadGateway)
+				return
+			}
+			defer conn.Close()
+			if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+				return
+			}
+			if err := rw.Flush(); err != nil {
+				return
+			}
+			tunnel := flow{
+				Connection: uid(),
+				App:        f.App,
+				Source:     f.Source,
+				IP:         ip,
+				Host:       host,
+				Port:       port,
+				upstream: &proxyUpstream{
+					addr:   f.upstream.addr,
+					target: targetAddr,
+					auth:   strings.TrimSpace(in.Header.Get("Proxy-Authorization")),
+				},
+			}
+			e.tcpWithReader(ctx, tunnel, conn, rw.Reader, ca)
+			return
+		}
+		inner(w, in)
+	}
 }
 
 func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTripper) http.HandlerFunc {
@@ -228,8 +283,24 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		// must not interrupt in-flight work or bypass blocks, rewrites or mocks.
 		capture := !c.capturePaused
 		meta := f
-		meta.Host = hostname(in.Host)
+		explicitHTTPProxy := !secure && f.upstream != nil && f.upstream.addr != "" && f.upstream.target == ""
+		authority := in.Host
+		if explicitHTTPProxy && in.URL != nil && in.URL.Host != "" {
+			authority = in.URL.Host
+		}
 		scheme := "http"
+		if explicitHTTPProxy {
+			if in.URL != nil && strings.EqualFold(in.URL.Scheme, "https") {
+				scheme = "https"
+			}
+			defaultPort := 80
+			if scheme == "https" {
+				defaultPort = 443
+			}
+			meta.Host, meta.IP, meta.Port = parseAuthorityHostPort(authority, defaultPort)
+		} else {
+			meta.Host = hostname(in.Host)
+		}
 		if secure {
 			if meta.Host != f.Host {
 				http.Error(w, "Host does not match TLS server name", 421)
@@ -279,7 +350,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		}
 		rule := c.match(meta, in, 0, "block", "allow")
 		x.Method, x.Path = in.Method, in.URL.RequestURI()
-		x.Request = &Message{Method: in.Method, URL: scheme + "://" + in.Host + x.Path, Headers: in.Header.Clone(), Size: in.ContentLength, Partial: in.ContentLength != 0}
+		x.Request = &Message{Method: in.Method, URL: scheme + "://" + authority + x.Path, Headers: in.Header.Clone(), Size: in.ContentLength, Partial: in.ContentLength != 0}
 		x.hit(rule)
 		if rule != nil && rule.Action == "block" {
 			fail("已阻断", 403, "请求未发送")
@@ -343,8 +414,14 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		}
 		up := in.Clone(in.Context())
 		up.RequestURI = ""
-		up.URL.Scheme, up.URL.Host = scheme, in.Host
+		up.URL.Scheme, up.URL.Host = scheme, authority
+		up.Host = authority
 		up.Header = requestHeaders(in.Header)
+		if explicitHTTPProxy {
+			if auth := strings.TrimSpace(in.Header.Get("Proxy-Authorization")); auth != "" {
+				up.Header.Set("Proxy-Authorization", auth)
+			}
+		}
 		up.Close = false
 		upgrade := in.ProtoMajor == 1 && in.Header.Get("Upgrade") != "" && httpguts.HeaderValuesContainsToken(in.Header.Values("Connection"), "upgrade")
 		if upgrade {
@@ -437,11 +514,22 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 				fail("请求无效", 400, err.Error())
 				return
 			}
-			if up.URL.Host != in.Host || up.URL.Scheme != scheme {
+			if up.URL.Host != authority || up.URL.Scheme != scheme {
 				// An edited target must not inherit the original pinned address.
 				var closeTransport func()
-				rt, closeTransport = e.independentTransport(meta.Protocol, meta.Transport, up.URL)
+				proxyCtx := f.upstream
+				if explicitHTTPProxy && proxyCtx != nil {
+					if auth := strings.TrimSpace(in.Header.Get("Proxy-Authorization")); auth != "" {
+						proxyCtx = &proxyUpstream{addr: proxyCtx.addr, auth: auth}
+					}
+				}
+				rt, closeTransport = e.independentTransportWithProxy(meta.Protocol, meta.Transport, up.URL, proxyCtx)
 				defer closeTransport()
+			}
+			if explicitHTTPProxy && up.URL.Scheme == "http" {
+				if auth := strings.TrimSpace(in.Header.Get("Proxy-Authorization")); auth != "" {
+					up.Header.Set("Proxy-Authorization", auth)
+				}
 			}
 		}
 		x.State = "等待上游"
@@ -530,7 +618,7 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 					skip = "流式、大正文或协议升级，已跳过"
 				case respRule != nil:
 					skip = "手动断点优先，已跳过"
-				case up.URL.Host != in.Host || up.URL.Scheme != scheme:
+				case up.URL.Host != authority || up.URL.Scheme != scheme:
 					skip = "请求目标已改变，已跳过"
 				}
 				x.Delivered = x.applyScript(in.Context(), respScript, skip)

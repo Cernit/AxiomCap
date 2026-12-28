@@ -92,8 +92,8 @@ func socketOriginalDst(conn *net.TCPConn) (net.IP, int, error) {
 	if sockErr != nil {
 		return nil, 0, sockErr
 	}
-	if dstIP == nil || dstPort <= 0 || dstIP.IsLoopback() || dstIP.IsUnspecified() {
-		return nil, 0, errors.New("忽略回环或无效原始目标")
+	if dstIP == nil || dstPort <= 0 || dstIP.IsUnspecified() {
+		return nil, 0, errors.New("忽略无效原始目标")
 	}
 	return dstIP, dstPort, nil
 }

@@ -221,6 +221,31 @@ func TestProtocolSignatures(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
+		line    string
+		connect bool
+		proxy   bool
+	}{
+		{"CONNECT api.example.test:443 HTTP/1.1\r\n", true, false},
+		{"CONNECT [2001:db8::1]:443 HTTP/1.0\r\n", true, false},
+		{"CONNECT api.example.test HTTP/1.1\r\n", false, false},
+		{"CONNECT\naccept-version:1.2\n", false, false},
+		{"GET http://example.test/a?b=1 HTTP/1.1\r\n", false, true},
+		{"POST HTTP://example.test:8080/b HTTP/1.0\r\n", false, true},
+		{"GET /origin HTTP/1.1\r\n", false, false},
+		{"OPTIONS * HTTP/1.1\r\n", false, false},
+	} {
+		r := bufio.NewReader(iotest.OneByteReader(strings.NewReader(tc.line)))
+		if got := isHTTPConnect(r); got != tc.connect {
+			t.Fatalf("%q: connect = %v, want %v", tc.line, got, tc.connect)
+		}
+		if got := isHTTPProxyForm(r); got != tc.proxy {
+			t.Fatalf("%q: proxyForm = %v, want %v", tc.line, got, tc.proxy)
+		}
+		if data, err := io.ReadAll(r); err != nil || string(data) != tc.line {
+			t.Fatal("proxy sniff changed payload", err)
+		}
+	}
+	for _, tc := range []struct {
 		port           int
 		payload, proto string
 	}{

@@ -87,4 +87,13 @@ internal fun RootPaths(app: CapApp, c: RootCoverage) {
     )
     if (listOf(c.tcp4, c.tcp6).any { it == TcpPath.TUN || it == TcpPath.TPROXY })
         Note("TUN 和 TPROXY 不占用系统 VPN。启动抓包时，已有的 TCP 连接可能需要重连。")
+    val proxySnapshot = remember(c) { app.localProxySnapshot() }
+    val blockedV4Proxy = proxySnapshot.endpoints.any { it.family == 4 } && c.tcp4 != TcpPath.REDIRECT
+    val blockedV6Proxy = proxySnapshot.endpoints.any { it.family == 6 } && c.tcp6 != TcpPath.REDIRECT &&
+        proxySnapshot.endpoints.none { it.family == 4 && c.tcp4 == TcpPath.REDIRECT }
+    if (blockedV4Proxy || blockedV6Proxy) {
+        Note("检测到 VPN/系统本机 HTTP 代理，但当前系统不支持对应协议族的 nat REDIRECT，无法接管回环代理流量；请先关闭代理软件中的「系统代理」。", true)
+    } else if (proxySnapshot.hasPac) {
+        Note("检测到系统代理使用 PAC 脚本，若应用走本机回环代理，请关闭代理软件中的「系统代理」或改用纯 TUN 模式。")
+    }
 }

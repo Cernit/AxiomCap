@@ -99,8 +99,9 @@ type Config struct {
 	AutoObserver          bool
 	UIDFiltered           bool
 	HTTPS                 bool
-	UnpinMacKey           []byte `json:",omitempty"`
-	UnpinMacGen           uint64 `json:",omitempty"`
+	UnpinMacKey           []byte   `json:",omitempty"`
+	UnpinMacGen           uint64   `json:",omitempty"`
+	LocalProxies          []string `json:",omitempty"`
 	Rules                 []Rule
 	Scripts               []Script
 	RewriteOrder          map[string][]string
@@ -110,6 +111,8 @@ type flow struct {
 	App, IP, Host, Protocol, Source, Connection string
 	Transport, Application, ALPN                string
 	Port                                        int
+	upstream                                    *proxyUpstream
+	localProxy                                  bool
 }
 type decision struct {
 	Action string
@@ -160,6 +163,7 @@ type Engine struct {
 	traffic        *trafficCounters
 	mu             sync.Mutex
 	cfg            Config
+	localProxies   map[string]struct{}
 	ca             *axiomCapCA
 	session        string
 	current        context.Context
@@ -246,6 +250,10 @@ func (e *Engine) switchMode(c Config) context.Context {
 	}
 	e.stopRecordingLocked()
 	e.ca = nil
+	e.localProxies = nil
+	if c.Mode != "off" && c.Backend == "tproxy" {
+		e.localProxies = buildLocalProxySet(c.LocalProxies)
+	}
 	e.traffic = &trafficCounters{}
 	e.backendIssue, e.skipped = "", 0
 	c.plugins = nil

@@ -28,13 +28,23 @@ func (t *trafficCounters) tcpStats(v4 bool) *rootTCPStats {
 }
 
 func (e *Engine) serveRootTCP(ctx context.Context, c net.Conn, client *net.TCPAddr, ip net.IP, port int, traffic *trafficCounters, owner ownerLookup, ca *axiomCapCA) {
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
 	stats := traffic.tcpStats(ip.To4() != nil)
 	stats.accepted.Add(1)
 	var app string
 	if owner != nil && client != nil {
 		app = owner(6, client.IP.String(), client.Port, ip.String(), port)
 	}
-	f := flow{Connection: uid(), IP: ip.String(), Port: port, App: app, Source: "Root 透明代理"}
+	f := flow{
+		Connection: uid(),
+		IP:         ip.String(),
+		Port:       port,
+		App:        app,
+		Source:     "Root 透明代理",
+		localProxy: e.isLocalProxy(ip, port),
+	}
 	e.tcp(ctx, f, &countingConn{Conn: c, traffic: traffic, stats: stats}, ca)
 }
 

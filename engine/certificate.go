@@ -152,11 +152,18 @@ func validServerName(host string) bool {
 }
 
 func (ca *axiomCapCA) certificateForFlow(ctx context.Context, destAddr string, hello *tls.ClientHelloInfo, allowQUIC bool) (*tls.Certificate, error) {
+	return ca.certificateForFlowViaProxy(ctx, destAddr, hello, allowQUIC, nil)
+}
+
+func (ca *axiomCapCA) certificateForFlowViaProxy(ctx context.Context, destAddr string, hello *tls.ClientHelloInfo, allowQUIC bool, proxy *proxyUpstream) (*tls.Certificate, error) {
 	host := domain(hello.ServerName)
 	if !validServerName(host) {
 		return nil, errors.New("无效的 TLS 服务器名称")
 	}
 	cacheKey := destAddr + "|" + host
+	if proxy != nil && proxy.addr != "" {
+		cacheKey = proxy.addr + "|" + cacheKey
+	}
 
 	ca.mu.Lock()
 	now := ca.now()
@@ -183,7 +190,7 @@ func (ca *axiomCapCA) certificateForFlow(ctx context.Context, destAddr string, h
 	degraded := false
 	if len(macKey) == 32 {
 		if destAddr != "" && upstream != nil {
-			bundle = upstream.lookup(ctx, destAddr, host, allowQUIC)
+			bundle = upstream.lookupViaProxy(ctx, destAddr, host, allowQUIC, proxy)
 		} else {
 			bundle = upstreamBundle{failed: true}
 		}

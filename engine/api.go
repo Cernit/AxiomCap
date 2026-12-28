@@ -188,6 +188,11 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 			return nil, errors.New("Unpin 会话密钥长度无效")
 		}
 		e.updateUnpinMac(cmd.Config.UnpinMacKey, cmd.Config.UnpinMacGen)
+	case "localProxies":
+		if err := validateLocalProxies(cmd.Config.LocalProxies); err != nil {
+			return nil, err
+		}
+		e.updateLocalProxies(cmd.Config.LocalProxies)
 	case "plugin":
 		return e.pluginCommand(cmd)
 	case "recheck":

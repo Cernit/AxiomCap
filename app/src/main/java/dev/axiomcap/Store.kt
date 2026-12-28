@@ -188,6 +188,9 @@ class CapApp : Application() {
     internal fun checkRootProxy(): RootTraffic? =
         synchronized(rootLock) { rootSession as? RootProxy }?.checkHealth()
 
+    internal fun updateRootLocalProxies(localProxies: List<LocalProxyEndpoint>): Boolean =
+        synchronized(rootLock) { rootSession as? RootProxy }?.updateLocalProxies(localProxies) == true
+
     internal fun lookupRootUid(protocol: Int, local: String, lp: Int, remote: String, rp: Int): Int =
         synchronized(rootLock) { rootSession as? RootProxy }?.lookupUid(protocol, local, lp, remote, rp) ?: -1
 

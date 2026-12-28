@@ -4,6 +4,11 @@ import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +17,7 @@ import androidx.core.net.toUri
 import java.util.concurrent.Executors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 
 internal fun Context.targetUids(apps: CaptureApps): Map<String, Int> = apps.packages.associateWith { name ->
     val uid = try {
@@ -49,6 +55,11 @@ class CaptureService : VpnService() {
     @Volatile private var destroyed = false
     private var verifyTicks = 0
     @Volatile private var verifyingRoot = false
+    @Volatile private var lastLocalProxies: List<LocalProxyEndpoint> = emptyList()
+    @Volatile private var tproxyPackets = false
+    private val localProxySyncRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val localProxySyncPending = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var localProxyCallbacks: List<ConnectivityManager.NetworkCallback> = emptyList()
     private var unpinHeartbeatAtMs = 0L
     @Volatile private var unpinHeartbeatBusy = false
 
@@ -165,6 +176,7 @@ class CaptureService : VpnService() {
                                         app.message = report.warning
                                     }
                                     app.rootTraffic = report
+                                    scheduleLocalProxySync()
                                 }
                             }
                         }
@@ -287,6 +299,7 @@ class CaptureService : VpnService() {
                     lastPaused = false
                     lastWaiting = false
                     verifyTicks = 0
+                    if (backend == "tproxy" && !tproxyPackets) startLocalProxyWatch() else stopLocalProxyWatch()
                     unpinHeartbeatAtMs = android.os.SystemClock.elapsedRealtime()
                     handler.removeCallbacks(monitor)
                     handler.post(monitor)
@@ -363,6 +376,95 @@ class CaptureService : VpnService() {
         }
     }
 
+    private fun unregisterLocalProxyCallbacks() {
+        val callbacks = localProxyCallbacks
+        localProxyCallbacks = emptyList()
+        callbacks.forEach { cb -> runCatching { app.connectivity.unregisterNetworkCallback(cb) } }
+    }
+
+    private fun startLocalProxyWatch() {
+        unregisterLocalProxyCallbacks()
+        val makeCallback = {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = scheduleLocalProxySync()
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                    scheduleLocalProxySync()
+                override fun onLost(network: Network) = scheduleLocalProxySync()
+            }
+        }
+        val registered = mutableListOf<ConnectivityManager.NetworkCallback>()
+        runCatching {
+            val cb = makeCallback()
+            app.connectivity.registerNetworkCallback(
+                NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),
+                cb,
+            )
+            registered += cb
+        }
+        runCatching {
+            val cb = makeCallback()
+            app.connectivity.registerDefaultNetworkCallback(cb)
+            registered += cb
+        }
+        localProxyCallbacks = registered
+        scheduleLocalProxySync()
+    }
+
+    private fun stopLocalProxyWatch() {
+        unregisterLocalProxyCallbacks()
+        lastLocalProxies = emptyList()
+        tproxyPackets = false
+        localProxySyncPending.set(false)
+    }
+
+    private fun scheduleLocalProxySync() {
+        if (destroyed || !active || tproxyPackets || app.activeBackend != "tproxy") return
+        if (!localProxySyncRunning.compareAndSet(false, true)) {
+            localProxySyncPending.set(true)
+            return
+        }
+        runCatching {
+            worker.execute {
+                try {
+                    do {
+                        localProxySyncPending.set(false)
+                        if (destroyed || !active || tproxyPackets || !app.running || app.activeBackend != "tproxy" || !app.rootProxyAlive()) {
+                            return@execute
+                        }
+                        val current = lastLocalProxies
+                        val next = app.localProxySnapshot().endpoints
+                        if (next == current) continue
+                        val union = normalizeLocalProxies(current + next)
+                        if (union.size > current.size) {
+                            Bridge.invoke(
+                                "localProxies",
+                                "Config" to json("LocalProxies" to JSONArray(union.map { it.authority })),
+                            )
+                        }
+                        if (!app.updateRootLocalProxies(next)) return@execute
+                        if (union.size > next.size) {
+                            Bridge.invoke(
+                                "localProxies",
+                                "Config" to json("LocalProxies" to JSONArray(next.map { it.authority })),
+                            )
+                        }
+                        lastLocalProxies = next
+                    } while (localProxySyncPending.get())
+                } catch (_: Exception) {
+                    // Health monitor handles a broken Root session cleanly.
+                } finally {
+                    localProxySyncRunning.set(false)
+                    if (localProxySyncPending.getAndSet(false)) {
+                        scheduleLocalProxySync()
+                    }
+                }
+            }
+        }.onFailure {
+            localProxySyncRunning.set(false)
+            localProxySyncPending.set(false)
+        }
+    }
+
     private fun activateTProxy(
         config: Json, ca: String?, apps: CaptureApps, uids: Map<String, Int>,
     ): Pair<String, String> {
@@ -372,9 +474,11 @@ class CaptureService : VpnService() {
         try {
             check(!destroyed && uids == targetUids(apps)) { "抓包服务或目标应用已变更，请重试" }
             app.closeRootSession()
+            val localProxies = if (packets) emptyList() else app.localProxySnapshot().endpoints
+            val launchConfig = config.copy().put("LocalProxies", JSONArray(localProxies.map { it.authority }))
             val result = proxy.openTun(this).use { tun ->
                 if (packets && tun == null) throw RootPacketPathUnavailable()
-                Bridge.invoke("switch", "Config" to config, "Data" to ca, "FD" to (tun?.detachFd() ?: 0))
+                Bridge.invoke("switch", "Config" to launchConfig, "Data" to ca, "FD" to (tun?.detachFd() ?: 0))
             }
             switched = true
             val session = result.getString("Session")
@@ -387,10 +491,23 @@ class CaptureService : VpnService() {
             }
             app.attachBackend(proxy, "tproxy", exclusive?.takeIf { it == apps.single }.orEmpty())
             if (!packets) proxy.registerRelay(this, result.str("Relay"))
-            proxy.setup(Process.myUid(), apps.mode, uids.values.toSet(), port4, port6, result.optBoolean("TUN"), packets = packets)
+            proxy.setup(
+                Process.myUid(),
+                apps.mode,
+                uids.values.toSet(),
+                port4,
+                port6,
+                result.optBoolean("TUN"),
+                packets = packets,
+                localProxies = localProxies,
+            )
+            tproxyPackets = packets
+            lastLocalProxies = localProxies
             check(!destroyed) { "抓包服务已关闭" }
             return session to "tproxy"
         } catch (ex: Exception) {
+            tproxyPackets = false
+            lastLocalProxies = emptyList()
             app.closeRootSession()
             proxy.close()
             if (switched) {
@@ -430,6 +547,7 @@ class CaptureService : VpnService() {
     internal fun detach() {
         destroyed = true
         preparing?.cancel()
+        stopLocalProxyWatch()
         worker.shutdownNow()
         floating.hide()
         active = false
@@ -454,6 +572,7 @@ class CaptureService : VpnService() {
 
     override fun onDestroy() {
         destroyed = true
+        stopLocalProxyWatch()
         floating.hide()
         active = false
         worker.shutdownNow()

@@ -55,7 +55,7 @@ func listenerPort(ln net.Listener) int {
 func (e *Engine) connectTProxy(ctx context.Context, ln4, ln6 net.Listener, owner ownerLookup, ca *axiomCapCA) (int, int) {
 	traffic := e.counters()
 	port4, port6 := listenerPort(ln4), listenerPort(ln6)
-	acceptLoop := func(ln net.Listener, listenPort int) {
+	acceptLoop := func(ln net.Listener) {
 		defer e.stopIngress(ctx)
 		for {
 			conn, err := ln.Accept()
@@ -70,27 +70,28 @@ func (e *Engine) connectTProxy(ctx context.Context, ln4, ln6 net.Listener, owner
 				}
 				return
 			}
-			go e.handleTProxyConn(ctx, conn, listenPort, traffic, owner, ca)
+			go e.handleTProxyConn(ctx, conn, port4, port6, traffic, owner, ca)
 		}
 	}
 	if ln4 != nil {
 		e.ownIngress(ctx, ln4)
-		go acceptLoop(ln4, port4)
+		go acceptLoop(ln4)
 	}
 	if ln6 != nil {
 		e.ownIngress(ctx, ln6)
-		go acceptLoop(ln6, port6)
+		go acceptLoop(ln6)
 	}
 	return port4, port6
 }
 
-func (e *Engine) handleTProxyConn(ctx context.Context, conn net.Conn, listenPort int, traffic *trafficCounters, owner ownerLookup, ca *axiomCapCA) {
+func (e *Engine) handleTProxyConn(ctx context.Context, conn net.Conn, port4, port6 int, traffic *trafficCounters, owner ownerLookup, ca *axiomCapCA) {
 	tc, ok := conn.(*net.TCPConn)
 	if !ok {
 		_ = conn.Close()
 		return
 	}
 	resolve := e.originalDst
+	customResolve := resolve != nil
 	if resolve == nil {
 		resolve = socketOriginalDst
 	}
@@ -99,7 +100,19 @@ func (e *Engine) handleTProxyConn(ctx context.Context, conn net.Conn, listenPort
 		_ = conn.Close()
 		return
 	}
-	if local, ok := conn.LocalAddr().(*net.TCPAddr); ok && dstPort == listenPort && dstIP.Equal(local.IP) {
+	if v4 := dstIP.To4(); v4 != nil {
+		dstIP = v4
+	}
+	if dstIP.IsLoopback() && (dstPort == port4 || dstPort == port6) {
+		_ = conn.Close()
+		return
+	}
+	if local, ok := conn.LocalAddr().(*net.TCPAddr); ok && dstPort == local.Port && dstIP.Equal(local.IP) {
+		_ = conn.Close()
+		return
+	}
+	localProxy := e.isLocalProxy(dstIP, dstPort)
+	if !customResolve && dstIP.IsLoopback() && !localProxy {
 		_ = conn.Close()
 		return
 	}

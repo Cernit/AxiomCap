@@ -62,7 +62,24 @@ func replayQUICVersion(transport string) quic.Version {
 }
 
 func (e *Engine) independentTransport(proto, transport string, u *url.URL) (http.RoundTripper, func()) {
+	return e.independentTransportWithProxy(proto, transport, u, nil)
+}
+
+func (e *Engine) independentTransportWithProxy(proto, transport string, u *url.URL, proxy *proxyUpstream) (http.RoundTripper, func()) {
 	secure := u.Scheme == "https"
+	if proxy != nil && proxy.addr != "" {
+		major := 1
+		if (strings.HasSuffix(proto, "/2") || strings.HasSuffix(proto, "/2.0")) &&
+			(secure || !strings.HasPrefix(proto, "HTTPS")) {
+			major = 2
+		}
+		if secure {
+			tr := e.transportWithProxy("", major, true, &proxyUpstream{addr: proxy.addr, target: "dynamic", auth: proxy.auth})
+			return tr, tr.CloseIdleConnections
+		}
+		tr := e.httpProxyTransport(proxy.addr)
+		return tr, tr.CloseIdleConnections
+	}
 	if secure && (strings.HasSuffix(proto, "/3") || strings.HasSuffix(proto, "/3.0")) {
 		// Keep the transport's DNS resolution for hostnames. An IP literal
 		// already determines the socket family and needs no lookup.
