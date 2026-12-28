@@ -84,6 +84,6 @@ internal fun RootPaths(app: CapApp, c: RootCoverage) {
         if (https) "HTTP/3 支持 QUIC v1、v2。应用需信任抓包证书，新连接需提供范围内的服务器名并协商 h3。"
         else "当前 HTTPS 加密透传。HTTP/3 可查看加密数据报和可识别的握手信息。"
     )
-    if (c.tcp4 == TcpPath.TUN || c.tcp6 == TcpPath.TUN)
-        Note("TUN 不占用系统 VPN。部分设备上的已有 TCP 连接可能需要重连。")
+    if (listOf(c.tcp4, c.tcp6).any { it == TcpPath.TUN || it == TcpPath.TPROXY })
+        Note("TUN 和 TPROXY 不占用系统 VPN。启动抓包时，已有的 TCP 连接可能需要重连。")
 }

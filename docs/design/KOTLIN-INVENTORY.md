@@ -267,7 +267,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | 内容与类型 | `preview`、`transform`、`smartDecode`、`protoSchema`、`protoDecode` | 限制输入输出，区分临时解码和类型库变更 |
 | 会话交换 | `import`、`inspectHAR`、`importHAR`、`inspectJSON`、`importJSON`、`previewHAR`、`exportHAR`、`previewJSON`、`exportJSON` | 离线 HTTP、HAR、JSON 的输入和确认流程不同，分别绑定目标和影响范围 |
 | 归档与内存管理 | `open`、`meta`、`archive`、`delete` | 保留现有内部调用边界，避免将本机文件路径或内存删除操作直接作为远程接口 |
-| 设备与宿主 | `cert`、`rootPorts`、`observerPackage`、`observerInstall`、`observerImport`、`unpinMac` | 仅提供必要的可用性和本机接续状态，系统资源、模块管理与凭据留在设备 |
+| 设备与宿主 | `cert`、`rootPorts`、`rootTraffic`、`observerPackage`、`observerInstall`、`observerImport`、`unpinMac` | 仅提供必要的可用性和本机接续状态，系统资源、模块管理与凭据留在设备 |
 
 ## 10. 可直接复用的回归测试
 

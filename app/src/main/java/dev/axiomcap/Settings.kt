@@ -61,7 +61,7 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
         }
         Mode(
             Backend.ROOT_PROXY.label,
-            "不占用系统 VPN。TCP 优先用系统重定向，不可用时尝试 TUN。HTTP/3 需要对应 IP 版本的 UDP 转发。",
+            "不占用系统 VPN。TCP 依次尝试 REDIRECT、TPROXY 和 TUN。HTTP/3 需要对应 IP 版本的 UDP 转发。",
             on = selected == "tproxy",
             enabled = editable,
         ) {

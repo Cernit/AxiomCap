@@ -105,24 +105,29 @@ func (e *Engine) switchCapture(cmd command, owner ownerLookup) (any, error) {
 		if !raw {
 			ln4, ln6 = listenTProxy()
 		}
-		if ln4 == nil && ln6 == nil && tun == nil {
-			return nil, errors.New("Root 透明代理的 TCP 监听和 TUN 均不可用")
-		}
 		ctx := e.switchMode(c)
 		e.setCA(ctx, ca)
 		port4, port6 := e.connectTProxy(ctx, ln4, ln6, owner, ca)
+		relay := ""
+		if !raw {
+			relay = e.listenRelay(ctx, owner, ca)
+		}
+		if ln4 == nil && ln6 == nil && relay == "" && tun == nil {
+			e.switchMode(Config{Mode: "off"})
+			return nil, errors.New("Root 透明代理的 TCP 监听和 TUN 均不可用")
+		}
 		tunReady := false
 		if tun != nil {
 			err = e.connectTun(ctx, tun, owner, ca)
 			tun = nil // connectTun owns it, including on error
-			if err != nil && ln4 == nil && ln6 == nil {
+			if err != nil && (raw || (ln4 == nil && ln6 == nil && relay == "")) {
 				e.switchMode(Config{Mode: "off"})
 				return nil, err
 			}
 			tunReady = err == nil
 		}
 		_, session, _ := e.config()
-		return map[string]any{"Session": session, "Port4": port4, "Port6": port6, "TUN": tunReady, "UDP": tunReady}, nil
+		return map[string]any{"Session": session, "Port4": port4, "Port6": port6, "Relay": relay, "TUN": tunReady, "UDP": tunReady}, nil
 	default:
 		return nil, errors.New("不支持的抓包方式")
 	}

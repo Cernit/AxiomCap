@@ -119,6 +119,7 @@ class CapApp : Application() {
     var captureSetup by mutableStateOf(Setup())
     internal var rootCoverage by mutableStateOf<RootCoverage?>(null)
         private set
+    internal var rootTraffic by mutableStateOf<RootTraffic?>(null)
     private var rootPreview by mutableStateOf<RootCheck?>(null)
     private val previewLock = Mutex()
 
@@ -184,8 +185,8 @@ class CapApp : Application() {
 
     internal fun rootProxyAlive(): Boolean = synchronized(rootLock) { (rootSession as? RootProxy)?.alive == true }
 
-    internal fun verifyRootProxy(): Boolean =
-        synchronized(rootLock) { rootSession as? RootProxy }?.verifyHealthy() == true
+    internal fun checkRootProxy(): RootTraffic? =
+        synchronized(rootLock) { rootSession as? RootProxy }?.checkHealth()
 
     internal fun lookupRootUid(protocol: Int, local: String, lp: Int, remote: String, rp: Int): Int =
         synchronized(rootLock) { rootSession as? RootProxy }?.lookupUid(protocol, local, lp, remote, rp) ?: -1
@@ -591,6 +592,7 @@ class CapApp : Application() {
     // Only a successfully established capture replaces the session under inspection.
     fun activated(id: String, backend: String = setup.backend, applied: Setup = setup,
         previous: String = "", remoteStart: Boolean = false) {
+        rootTraffic = null
         rootCoverage = (rootSession as? RootProxy)?.coverage
         clearPacketOptions()
         capturePaused = false
@@ -667,6 +669,7 @@ class CapApp : Application() {
     }
 
     internal fun deactivated() {
+        rootTraffic = null
         rootCoverage = null
         activeBackend = "vpn"
         activeTarget = ""

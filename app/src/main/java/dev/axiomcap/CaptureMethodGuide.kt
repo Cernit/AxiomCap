@@ -99,7 +99,7 @@ private fun NetworkSupport(stacked: Boolean, coverage: RootCoverage?, live: Bool
     ComparisonRow(stacked, "TCP 字节流和 UDP 数据报", supported, Cell("已转发连接"), unsupported)
     ComparisonRow(stacked, "原始包和 PCAPNG", Cell("指定单应用"), Cell("单应用 · 需 TUN"), unsupported)
     Note("普通抓包可从连接详情查看双向内容。选择独占 UID 的单个应用后，可在「其他设置」另存完整 IP 包。Root 录制原始包需双栈 TCP 和 UDP 都走 TUN。加密流量保留密文。")
-    Note("本地 VPN 可能替换现有 VPN。选择 Root 代理后会自动检测转发能力，无需等待即可抓包。TCP 在系统重定向不可用时尝试 TUN。未接管的流量保持直连。受 VPN 保护的连接可能抓不到。")
+    Note("本地 VPN 可能替换现有 VPN。选择 Root 代理后会自动检测转发能力，无需等待即可抓包。IPv4 和 IPv6 的 TCP 分别尝试 REDIRECT、TPROXY 和 TUN。未接管的流量保持直连。受 VPN 保护的连接可能抓不到。")
     Note("旁路不转发流量，只显示 eCapture 上报的 HTTP 消息。自动启停需要 Root 和兼容内核。手动订阅时，AxiomCap 不申请 Root。")
 }
 

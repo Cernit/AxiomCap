@@ -56,16 +56,39 @@ internal class RootProxy private constructor(
     val alive: Boolean
         get() = !closed && process.isAlive
 
-    // The Root shell replies after its one-shot helper has sent the fd and exited.
-    // Without a TUN, each family can still use its own REDIRECT listener.
-    fun openTun(context: Context): ParcelFileDescriptor? = runCatching {
+    private val monitor4 = RootHandshakeMonitor()
+    private val monitor6 = RootHandshakeMonitor()
+
+    private data class Helper(val apk: String, val abi: String, val digest: String)
+
+    private fun helper(context: Context, name: String): Helper {
         val apk = context.applicationInfo.sourceDir
         require(apk.matches(Regex("/[a-zA-Z0-9/._+=~-]+")))
         val abi = Build.SUPPORTED_ABIS.first { it == "arm64-v8a" || it == "x86_64" }
-        val digest = context.assets.open("root-tun/$abi").use {
-            MessageDigest.getInstance("SHA-256").digest(it.readBytes())
-                .joinToString("") { b -> "%02x".format(b) }
+        val hash = MessageDigest.getInstance("SHA-256")
+        context.assets.open("root-$name/$abi").use { input ->
+            val buf = ByteArray(32768)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                hash.update(buf, 0, n)
+            }
         }
+        return Helper(apk, abi, hash.digest().joinToString("") { "%02x".format(it) })
+    }
+
+    // Registration alone does not start a privileged listener. The shell
+    // tries it only where REDIRECT failed, never for raw packet captures.
+    fun registerRelay(context: Context, socket: String) {
+        if (socket.isEmpty()) return
+        require(socket.matches(Regex("axiomcap-tcp-(?:[a-f0-9]{24}|probe)")))
+        val (apk, abi, digest) = runCatching { helper(context, "relay") }.getOrNull() ?: return
+        check(command("RELAY $apk $abi $digest $socket", 3_000L) == "OK")
+    }
+
+    // The one-shot TUN helper exits after the descriptor handoff.
+    fun openTun(context: Context): ParcelFileDescriptor? = runCatching {
+        val (apk, abi, digest) = helper(context, "tun")
         val token = UUID.randomUUID().toString().replace("-", "")
         val socket = "axiomcap-$token"
         val iface = "acudp${token.take(8)}"
@@ -95,6 +118,7 @@ internal class RootProxy private constructor(
     fun probe(context: Context, apps: CaptureApps): RootCoverage {
         val uids = context.targetUids(apps).values.toSet()
         val ports = Bridge.invoke("rootPorts")
+        registerRelay(context, "axiomcap-tcp-probe")
         return openTun(context).use { tun ->
             prepare("PROBE", OsProcess.myUid(), apps.mode, uids, ports.getInt("Port4"), ports.getInt("Port6"), tun != null)
         }
@@ -102,13 +126,14 @@ internal class RootProxy private constructor(
 
     private fun prepare(
         commandName: String, myUid: Int, mode: AppMode, uids: Set<Int>, port4: Int, port6: Int, tunReady: Boolean,
+        packets: Boolean = false,
     ): RootCoverage {
         require(myUid > 0 && uids.all { it >= 0 && it != myUid }) { "无效的目标 UID" }
         require((mode == AppMode.ALL) == uids.isEmpty()) { "请重新选择目标应用" }
         require(port4 in 0..65535 && port6 in 0..65535) { "无效的监听端口" }
         val target = if (uids.isEmpty()) "all" else mode.name.lowercase() + ":" + uids.sorted().joinToString(",")
-        val line = "$commandName $myUid $target $port4 $port6 ${if (tunReady) 1 else 0}"
-        return RootCoverage.parse(command(line, 12_000L + 200L * uids.size))
+        val line = "$commandName $myUid $target $port4 $port6 ${if (tunReady) 1 else 0}" + if (packets) " packets" else ""
+        return RootCoverage.parse(command(line, 22_000L + 200L * uids.size))
     }
 
     fun setup(
@@ -117,7 +142,7 @@ internal class RootProxy private constructor(
     ) {
         if (packets) require(mode == AppMode.INCLUDE && uids.size == 1) { "录制原始包需要选择一个独占 UID 的应用" }
         if (packets && (!tunReady || port4 != 0 || port6 != 0)) throw RootPacketPathUnavailable()
-        val actual = prepare("SETUP", myUid, mode, uids, port4, port6, tunReady)
+        val actual = prepare("SETUP", myUid, mode, uids, port4, port6, tunReady, packets)
         // SETUP has not linked OUTPUT yet. Never commit a partial packet recording.
         if (packets && !actual.allTun) throw RootPacketPathUnavailable()
         check(actual.usable) { "Root 无可用的 TCP 或 UDP 转发路径，请检查系统支持或使用本地 VPN" }
@@ -138,9 +163,29 @@ internal class RootProxy private constructor(
         }.getOrDefault(-1)
     }
 
-    fun verifyHealthy(): Boolean {
-        if (!alive) return false
-        return runCatching { command("PING", 3_000L) == "PONG" }.getOrDefault(false)
+    fun verifyHealthy() = checkHealth() != null
+
+    fun checkHealth(): RootTraffic? {
+        if (!alive) return null
+        return runCatching {
+            val fields = command("PING", 4_000L).split(' ')
+            check(fields.size == 3 && fields[0] == "PONG")
+            val stats = Bridge.invoke("rootTraffic")
+            fun sample(key: String, syn: String): RootTcpSample {
+                val item = stats.optJSONObject(key)
+                return RootTcpSample(syn.takeUnless { it == "-" }?.toLong(), item?.optLong("Accepted") ?: 0,
+                    item?.optLong("Read") ?: 0, item?.optLong("Written") ?: 0)
+            }
+            val v4 = sample("IPv4", fields[1])
+            val v6 = sample("IPv6", fields[2])
+            val stalled = listOfNotNull(
+                "IPv4".takeIf { monitor4.stalled(v4) },
+                "IPv6".takeIf { monitor6.stalled(v6) },
+            )
+            val warning = if (stalled.isEmpty()) "" else
+                stalled.joinToString("、") + " TCP 已多次发起握手，但代理未收到新连接。请停止抓包并检查转发路径，或切换到本地 VPN。"
+            RootTraffic(v4, v6, warning)
+        }.getOrNull()
     }
 
     override fun close() {

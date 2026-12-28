@@ -3,11 +3,14 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"net"
 	"syscall"
 	"unsafe"
+
+	"dev.axiomcap/engine/internal/rootrelay"
 )
 
 const (
@@ -93,4 +96,31 @@ func socketOriginalDst(conn *net.TCPConn) (net.IP, int, error) {
 		return nil, 0, errors.New("忽略回环或无效原始目标")
 	}
 	return dstIP, dstPort, nil
+}
+
+// The Root helper holds the transparent TCP sockets. The app owns the
+// random abstract socket and accepts streams only from a Root peer.
+func (e *Engine) listenRelay(ctx context.Context, owner ownerLookup, ca *axiomCapCA) string {
+	name := rootrelay.Prefix + uid()
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: "@" + name, Net: "unix"})
+	if err != nil {
+		return ""
+	}
+	traffic := e.counters()
+	e.ownIngress(ctx, ln)
+	go func() {
+		for {
+			c, err := ln.AcceptUnix()
+			if err != nil {
+				e.stopIngress(ctx)
+				return
+			}
+			if !rootrelay.Peer(c, 0) {
+				_ = c.Close()
+				continue
+			}
+			go e.handleRelay(ctx, c, traffic, owner, ca)
+		}
+	}()
+	return name
 }

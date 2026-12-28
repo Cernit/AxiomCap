@@ -139,6 +139,11 @@ class CaptureMethodGuideTest {
         }
         ui.onNodeWithText("UDP 直连，HTTP/3 不可用", substring = true).assertIsDisplayed()
         ui.onNodeWithText("TUN").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle {
+            check.value = RootCheck(CaptureApps.All, RootCoverage(TcpPath.REDIRECT, TcpPath.TPROXY, true, true))
+        }
+        ui.onNodeWithText("TPROXY").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("已有的 TCP 连接可能需要重连", substring = true).performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("HTTP/3").performScrollTo().assertIsDisplayed()
         ui.runOnIdle {
             check.value = RootCheck(CaptureApps.All, RootCoverage(TcpPath.DIRECT, TcpPath.DIRECT, false, false))
