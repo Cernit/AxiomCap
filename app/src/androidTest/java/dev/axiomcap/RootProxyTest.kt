@@ -21,6 +21,11 @@ class RootProxyTest {
         val full = RootCoverage.parse("OK redirect tun 1 1")
         assertEquals("", full.status)
         assertTrue(full.complete)
+        val native = RootCoverage.parse("OK redirect tproxy 1 1")
+        assertTrue(native.complete)
+        assertFalse(native.allTun)
+        assertEquals(TcpPath.TPROXY, native.tcp6)
+        assertTrue(RootCoverage.parse("OK tproxy tproxy 0 0").tcp)
         assertFalse(full.allTun)
         assertTrue(RootCoverage.parse("OK tun tun 1 1").allTun)
         assertFalse(RootCoverage.parse("OK tun tun 0 1").allTun)
@@ -95,6 +100,7 @@ class RootProxyTest {
                 val cfg = json("Mode" to "debug", "Backend" to "tproxy")
                 val reply = Bridge.invoke("switch", "Config" to cfg, "FD" to tun.detachFd())
                 app.attachBackend(proxy, "tproxy", "")
+                proxy.registerRelay(app, reply.str("Relay"))
                 proxy.setup(OsProcess.myUid(), mode, uids, reply.getInt("Port4"), reply.getInt("Port6"), true)
                 val coverage = checkNotNull(proxy.coverage)
                 assertTrue(coverage.udp4 && coverage.udp6)
@@ -108,13 +114,17 @@ class RootProxyTest {
                         val rules = run("su 0 $cmd -t $chain").lines().filter { it.startsWith("-A ") }
                         assertTrue(rules.first().contains("--uid-owner ${OsProcess.myUid()} -j RETURN"))
                         for (uid in uids) {
-                            val owner = rules.single { it.contains("--uid-owner $uid ") && !it.contains("-j CONNMARK") }
+                            val owner = rules.single { it.contains("--uid-owner $uid ") }
                             val jump = if (mode == AppMode.INCLUDE) action else "RETURN"
                             assertTrue(owner, owner.contains("-j $jump"))
                         }
                         val routed = rules.filter { it.contains("-j $action") }
                         assertEquals(if (mode == AppMode.INCLUDE) uids.size else 1, routed.size)
-                        assertEquals(routed.last(), rules.last())
+                        if (chain == "mangle -S AXIOMCAP_TCP") {
+                            assertFalse(rules.any { it.contains("connmark", ignoreCase = true) })
+                            assertTrue(routed.all { !it.contains("--syn") && !it.contains("--tcp-flags") })
+                            assertTrue(rules.last().contains("-j RETURN"))
+                        } else assertEquals(routed.last(), rules.last())
                         if (mode == AppMode.EXCLUDE) assertFalse(routed.single().contains("--uid-owner"))
                     }
                 }
@@ -131,14 +141,113 @@ class RootProxyTest {
         }
     }
 
-    @Test
-    fun emulatorUdp() = checkTraffic(forceTun = false)
+    private enum class PathTest { AUTO, RAW, TUN, NATIVE, FAILED_HANDOFF, MARK_CONFLICT }
 
     @Test
-    fun emulatorTunOnly() = checkTraffic(forceTun = true)
+    fun emulatorUdp() = checkTraffic()
 
     @Test
-    fun emulatorTcpContinuity() {
+    fun emulatorTunOnly() = checkTraffic(PathTest.RAW)
+
+    @Test
+    fun emulatorNativeBothFamilies() = checkTraffic(PathTest.NATIVE)
+
+    @Test
+    fun emulatorFailedNativeHandoff() = checkTraffic(PathTest.FAILED_HANDOFF)
+
+    @Test
+    fun emulatorHalfHandshakeWarning() = checkTraffic(PathTest.TUN, tcpOnly = true) { proxy ->
+        // Recreate the original symptom without leaking ACK or payload to
+        // the uplink. Leave all production chains, policies and counters intact.
+        val ipt = "su 0 ip6tables -t mangle"
+        val loss = "OUTPUT -p tcp ! --syn -d 2001:db8::7/128 --dport 8443 -m owner --uid-owner 2000 -j DROP"
+        assertEquals("", run("$ipt -A $loss"))
+        try {
+            repeat(3) { run("nc -6 -q 1 -w 2 -W 1 2001:db8::7 8443") }
+            val drops = run("$ipt -nvxL OUTPUT").lines().single { it.contains("DROP") && it.contains("2001:db8::7") }
+            assertTrue(drops, drops.trim().substringBefore(' ').toInt() >= 3)
+            val first = checkNotNull(proxy.checkHealth())
+            assertTrue(first.toString(), (first.ipv6.syn ?: 0) >= 3)
+            assertEquals(0L, first.ipv6.accepted)
+            assertEquals("", first.warning)
+            val next = checkNotNull(proxy.checkHealth())
+            assertTrue(next.toString(), next.warning.contains("IPv6") && !next.warning.contains("IPv4"))
+        } finally {
+            run("$ipt -D $loss")
+        }
+        // checkTraffic now retries both families, verifies records and
+        // checks that a successful connection clears the warning.
+    }
+
+    @Test
+    fun emulatorNativeMarkConflict() {
+        // A more specific selector that shares just one bit with the native
+        // mark must disable that path only. The OEM field must not affect TUN.
+        val conflict = "pref 9984 from 2001:db8::33/128 fwmark 0x2000000/0x2000000 lookup 45947"
+        val oem = "pref 9985 from 2001:db8::33/128 fwmark 0xca00000/0xce00000 lookup 45947"
+        assumeTrue(InstrumentationRegistry.getArguments().getString("rootUdp") == "yes")
+        assertFalse(run("su 0 ip -6 rule show").contains("lookup 45947"))
+        try {
+            for (rule in listOf(conflict, oem)) assertEquals("", run("su 0 ip -6 rule add $rule"))
+            checkTraffic(PathTest.MARK_CONFLICT)
+            assertEquals(2, run("su 0 ip -6 rule show").lines().count { it.contains("lookup 45947") })
+        } finally {
+            for (rule in listOf(conflict, oem)) run("su 0 ip -6 rule del $rule")
+        }
+    }
+
+    private fun expectRecordedEcho(reply: Json, host: String) {
+        val next = automation.executeShellCommandRw("nc -w 4 -W 5 $host 18881")
+        ParcelFileDescriptor.AutoCloseInputStream(next[0]).bufferedReader().use { input ->
+            ParcelFileDescriptor.AutoCloseOutputStream(next[1]).use { output ->
+                output.write("new-stream\n".toByteArray())
+                assertEquals("new-stream", input.readLine())
+            }
+        }
+        val rows = Bridge.invoke("snapshot", "Rev" to 0).getJSONArray("Rows").objects()
+        val stream = rows.single {
+            it.str("Session") == reply.str("Session") && it.str("IP") == host && it.optInt("Port") == 18881
+        }
+        assertEquals("TCP", stream.str("Transport"))
+        assertEquals("Root 透明代理", stream.str("Source"))
+        assertTrue(stream.str("App").isNotBlank())
+    }
+
+    @Test
+    fun emulatorNativeWithoutTun() {
+        val process = shell()
+        // Terminate only this test session's own IPv6 listener on PING.
+        val script = app.assets.open("root_proxy.sh").bufferedReader().use { it.readText() }
+            .replace("PING)", "PING)\n            stop_relay \"\$native6\"")
+        val proxy = RootProxy.start(process, script)
+        try {
+            val reply = Bridge.invoke("switch", "Config" to json("Mode" to "debug", "Backend" to "tproxy"))
+            app.attachBackend(proxy, "tproxy", "")
+            assertFalse(reply.optBoolean("TUN"))
+            proxy.registerRelay(app, reply.str("Relay"))
+            proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 0, 0, false)
+            assertEquals(RootCoverage(TcpPath.TPROXY, TcpPath.TPROXY, false, false), proxy.coverage)
+            expectRecordedEcho(reply, "fec0::2")
+            assertFalse("dead listener reported healthy", proxy.verifyHealthy())
+            process.outputStream.close()
+            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (System.nanoTime() < end && run("su 0 iptables -t mangle -S").contains("AXIOMCAP_")) Thread.sleep(40)
+            for (family in listOf(4, 6)) assertNoNative(family)
+        } finally {
+            proxy.close()
+            shutdown()
+        }
+    }
+
+    private fun assertNoNative(family: Int) {
+        val cmd = if (family == 4) "iptables" else "ip6tables"
+        assertFalse(run("su 0 $cmd -t mangle -S").contains("AXIOMCAP_TPROXY"))
+        assertFalse(run("su 0 ip -$family rule show").contains("lookup 45946"))
+        assertFalse(run("su 0 ip -$family route show table 45946").contains("dev lo"))
+    }
+
+    @Test
+    fun emulatorRedirectContinuity() {
         val proxy = proxy(shell())
         val client = automation.executeShellCommandRw("nc -w 4 -W 10 10.0.2.2 18881")
         val reader = ParcelFileDescriptor.AutoCloseInputStream(client[0]).bufferedReader()
@@ -150,31 +259,11 @@ class RootProxyTest {
         }
         try {
             exchange("before")
-            val tun = checkNotNull(proxy.openTun(app))
-            val cfg = json("Mode" to "debug", "Backend" to "tproxy")
-            val reply = Bridge.invoke("switch", "Config" to cfg, "FD" to tun.detachFd())
+            val reply = Bridge.invoke("switch", "Config" to json("Mode" to "debug", "Backend" to "tproxy"))
             app.attachBackend(proxy, "tproxy", "")
-            proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 0, 0, reply.getBoolean("TUN"))
-            assertTrue(run("su 0 iptables -t mangle -S AXIOMCAP_TCP").contains("-j CONNMARK"))
+            proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), reply.getInt("Port4"), 0, false)
+            assertEquals(TcpPath.REDIRECT, proxy.coverage?.tcp4)
             exchange("during")
-            // A fresh connection to the same origin must go through the TUN.
-            val next = automation.executeShellCommandRw("nc -w 4 -W 5 10.0.2.2 18881")
-            ParcelFileDescriptor.AutoCloseInputStream(next[0]).bufferedReader().use { input ->
-                ParcelFileDescriptor.AutoCloseOutputStream(next[1]).use { output ->
-                    output.write("new-stream\n".toByteArray())
-                    assertEquals("new-stream", input.readLine())
-                }
-            }
-            val rows = Bridge.invoke("snapshot", "Rev" to 0).getJSONArray("Rows").objects()
-            val stream = rows.single {
-                it.str("Session") == reply.str("Session") && it.str("IP") == "10.0.2.2" && it.optInt("Port") == 18881
-            }
-            assertEquals("TCP", stream.str("Transport"))
-            assertEquals("Root 透明代理", stream.str("Source"))
-            assertTrue(stream.str("App").isNotBlank())
-            assertTrue(proxy.verifyHealthy())
-            run("su 0 iptables -t mangle -D OUTPUT -p tcp -j AXIOMCAP_TCP")
-            assertFalse(proxy.verifyHealthy())
             proxy.close()
             exchange("after")
         } finally {
@@ -185,6 +274,38 @@ class RootProxyTest {
         }
     }
 
+    @Test
+    fun emulatorTunNewConnections() {
+        // A build without the optional TCP flag matcher can still mark every packet.
+        val script = app.assets.open("root_proxy.sh").bufferedReader().use { it.readText() }
+            .replace("-p tcp --syn ", "-p tcp --unsupported-syn-option ")
+        val proxy = RootProxy.start(shell(), script)
+        try {
+            val tun = checkNotNull(proxy.openTun(app))
+            val cfg = json("Mode" to "debug", "Backend" to "tproxy")
+            val reply = Bridge.invoke("switch", "Config" to cfg, "FD" to tun.detachFd())
+            app.attachBackend(proxy, "tproxy", "")
+            proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 0, 0, reply.getBoolean("TUN"))
+            for (bin in listOf("iptables", "ip6tables")) {
+                val rules = run("su 0 $bin -t mangle -S AXIOMCAP_TCP")
+                assertFalse(rules, rules.contains("connmark", ignoreCase = true))
+                val mark = rules.lines().single { it.contains("-j MARK ") }
+                assertTrue(mark, mark.contains("0x11000000/0x13000000"))
+                assertFalse(mark, mark.contains("--syn") || mark.contains("--tcp-flags"))
+            }
+            // A fresh connection must go through the TUN independently of conntrack.
+            expectRecordedEcho(reply, "10.0.2.2")
+            val stats = checkNotNull(proxy.checkHealth())
+            assertNull(stats.ipv4.syn)
+            assertTrue(stats.ipv4.accepted > 0)
+            run("su 0 iptables -t mangle -D OUTPUT -p tcp -j AXIOMCAP_TCP")
+            assertFalse(proxy.verifyHealthy())
+        } finally {
+            proxy.close()
+            shutdown()
+        }
+    }
+
     // On a dedicated phone the app owns the Root grant. The test client
     // runs as shell and only talks to documentation IPs answered locally.
     @Test
@@ -192,7 +313,7 @@ class RootProxyTest {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("rootTraffic") == "yes")
         if (args.getString("dummyRoute") != "yes") {
-            checkTraffic(forceTun = false, device = true)
+            checkTraffic(device = true)
             return
         }
         // An IPv4-only Wi-Fi network cannot originate a TCP SYN for an
@@ -217,7 +338,7 @@ class RootProxyTest {
             val ready = network.inputStream.bufferedReader().readLine()
             check(ready == "READY") { network.errorStream.bufferedReader().readText() }
             assertTrue(run("ip -6 route get 2001:db8::7").contains("dev actest6"))
-            checkTraffic(forceTun = false, device = true)
+            checkTraffic(device = true)
         } finally {
             network.outputStream.close()
             assertTrue(network.waitFor(5, TimeUnit.SECONDS))
@@ -227,10 +348,75 @@ class RootProxyTest {
         }
     }
 
-    private fun checkTraffic(forceTun: Boolean, device: Boolean = false) {
-        val proxy = if (device) RootProxy.open(app) else proxy(shell())
-        val archive = if (device) null else File(app.cacheDir, "test-root-${System.nanoTime()}")
+    // This test cannot silently use the dummy route fixture. Specify the
+    // expected uplink on a dedicated dual-stack device, e.g. wlan0.
+    @Test
+    fun deviceDualStackTcp() {
+        val args = InstrumentationRegistry.getArguments()
+        val iface = args.getString("rootDualStack").orEmpty()
+        assumeTrue(iface.isNotEmpty())
+        require(args.getString("dummyRoute") != "yes")
+        require(iface.matches(Regex("(wlan|eth|rmnet_data|rmnet)[0-9]+")))
+        val useAppSu = args.getString("rootUdp") != "yes"
+        for (mode in listOf(PathTest.AUTO, PathTest.TUN)) {
+            assertDualStack(iface)
+            checkTraffic(mode, device = useAppSu, tcpOnly = true)
+        }
+    }
+
+    private fun assertDualStack(expected: String? = null) {
+        val devices = listOf(4 to "192.0.2.7", 6 to "2001:db8::7").map { (family, ip) ->
+            val route = run("ip -$family route get $ip")
+            assertTrue(route, route.contains(" src "))
+            val dev = checkNotNull(Regex(" dev ([^ ]+)").find(route)) { route }.groupValues[1]
+            assertFalse(route, dev == "lo" || listOf("actest", "acudp", "dummy", "tun").any { dev.startsWith(it) })
+            if (expected != null) assertEquals(route, expected, dev)
+            dev
+        }
+        assertEquals(devices.first(), devices.last())
+    }
+
+    // On the disposable emulator, reproduce an OEM clearing ct->mark and
+    // writing its own skb mark before every packet of this one test flow.
+    // Count non-SYNs only if the path and OEM fields both survive OUTPUT.
+    private fun withVendorMarks(tcp6: TcpPath, send: () -> String): String {
+        val ipt = "su 0 ip6tables -t mangle"
+        val scope = "-p tcp -d 2001:db8::7/128 --dport 8443 -m owner --uid-owner 2000"
+        val wanted = if (tcp6 == TcpPath.TPROXY) "0x1ea00000" else "0x1da00000"
+        val added = mutableListOf<String>()
+        fun install(action: String, rule: String) {
+            val spec = "$scope $rule"
+            assertEquals("", run("$ipt $action $spec"))
+            added += spec
+        }
         try {
+            install("-I OUTPUT 1", "-j MARK --set-xmark 0xca00000/0xce00000")
+            if (run("su 0 cat /proc/net/ip6_tables_targets").lines().contains("CONNMARK"))
+                install("-I OUTPUT 1", "-j CONNMARK --set-xmark 0/0xffe00000")
+            install("-A OUTPUT", "! --syn -m mark --mark $wanted/0x1fe00000")
+            val result = send()
+            val list = run("$ipt -nvxL OUTPUT")
+            val line = list.lines().singleOrNull { it.contains("$wanted/0x1fe00000") }
+            assertTrue(list, (line?.trim()?.substringBefore(' ')?.toLongOrNull() ?: 0) >= 3)
+            return result
+        } finally {
+            for (spec in added.asReversed()) run("$ipt -D OUTPUT $spec")
+        }
+    }
+
+    private fun checkTraffic(
+        mode: PathTest = PathTest.AUTO, device: Boolean = false, tcpOnly: Boolean = false,
+        beforeClient: (RootProxy) -> Unit = {},
+    ) {
+        val forceTun = mode == PathTest.RAW
+        val proxy = if (device) RootProxy.open(app) else proxy(shell())
+        val archive = if (device || tcpOnly) null else File(app.cacheDir, "test-root-${System.nanoTime()}")
+        try {
+            if (!device) assertDualStack()
+            if (!device && !tcpOnly) {
+                val host = run("ip -6 route get fec0::2")
+                assertTrue(host, host.contains(" dev ") && !host.contains(" via "))
+            }
             val ca = AxiomCapCa.export { it.encoded }
             val cfg = json("Backend" to "tproxy", "Mode" to "debug", "HTTPS" to true,
                 "Rules" to JSONArray()
@@ -245,27 +431,61 @@ class RootProxyTest {
                 cfg.put("Recording", app.recordings.config(RecordingOptions(32, 64))
                     .put("Dir", archive.path).put("Packets", forceTun))
             }
-            val tun = checkNotNull(proxy.openTun(app)) { "TUN handoff failed" }
-            val reply = Bridge.invoke("switch", "Config" to cfg, "FD" to tun.detachFd(), "Data" to ca)
-            assertTrue(reply.optBoolean("TUN"))
+            val reply = proxy.openTun(app).use { tun ->
+                Bridge.invoke("switch", "Config" to cfg, "FD" to (tun?.detachFd() ?: 0), "Data" to ca)
+            }
+            val tunReady = reply.optBoolean("TUN")
+            if (!tcpOnly || mode == PathTest.TUN) assertTrue("TUN handoff failed", tunReady)
             // Raw mode uses the verified exclusive UID just like CaptureService.
             // Retain the per-socket lookup test on the ordinary REDIRECT path.
             app.attachBackend(proxy, "tproxy", if (forceTun) cfg.str("Target") else "")
+            when (mode) {
+                PathTest.RAW -> assertEquals("", reply.str("Relay"))
+                PathTest.TUN -> Unit
+                PathTest.FAILED_HANDOFF -> proxy.registerRelay(app, "axiomcap-tcp-" + "0".repeat(24))
+                else -> proxy.registerRelay(app, reply.str("Relay"))
+            }
+            val skipNat = mode == PathTest.NATIVE || mode == PathTest.TUN
+            val skipNat6 = skipNat || mode == PathTest.FAILED_HANDOFF || mode == PathTest.MARK_CONFLICT
             proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000),
-                reply.getInt("Port4"), reply.getInt("Port6"), true, packets = forceTun)
+                if (skipNat) 0 else reply.getInt("Port4"), if (skipNat6) 0 else reply.getInt("Port6"),
+                tunReady, packets = forceTun)
             val coverage = checkNotNull(proxy.coverage)
-            assertTrue("incomplete setup: $coverage", coverage.complete)
-            if (forceTun) assertEquals(RootCoverage(TcpPath.TUN, TcpPath.TUN, true, true), coverage)
-            else if (!device) assertEquals(TcpPath.REDIRECT, coverage.tcp4)
-            assertTrue(proxy.verifyHealthy())
+            if (tcpOnly) assertTrue(coverage.toString(), coverage.tcp4.forwarded && coverage.tcp6.forwarded)
+            else assertTrue("incomplete setup: $coverage", coverage.complete)
+            when (mode) {
+                PathTest.RAW -> assertTrue(coverage.allTun)
+                PathTest.TUN -> assertTrue(coverage.tcp4 == TcpPath.TUN && coverage.tcp6 == TcpPath.TUN)
+                PathTest.NATIVE -> assertEquals(RootCoverage(TcpPath.TPROXY, TcpPath.TPROXY, true, true), coverage)
+                PathTest.FAILED_HANDOFF, PathTest.MARK_CONFLICT -> {
+                    assertEquals(RootCoverage(TcpPath.REDIRECT, TcpPath.TUN, true, true), coverage)
+                    assertNoNative(6)
+                }
+                PathTest.AUTO -> if (!device) {
+                    assertEquals(TcpPath.REDIRECT, coverage.tcp4)
+                    val nat6 = run("su 0 cat /proc/net/ip6_tables_names").lines().contains("nat")
+                    assertEquals("IPv6 path: $coverage", if (nat6) TcpPath.REDIRECT else TcpPath.TPROXY, coverage.tcp6)
+                }
+            }
+            val before = checkNotNull(proxy.checkHealth())
+            assertEquals("", before.warning)
+            for (sample in listOf(before.ipv4, before.ipv6)) {
+                assertEquals(RootTcpSample(), sample.copy(syn = null))
+                assertEquals(0L, sample.syn ?: 0L)
+            }
             assertTrue(Bridge.invoke("health").optBoolean("Healthy"))
-            val result = if (device) run("/data/local/tmp/axiomcap-root-check-h3 $ca local")
-                else run("su 2000 /data/local/tmp/axiomcap-h3 $ca")
+            beforeClient(proxy)
+            val binary = if (device) "/data/local/tmp/axiomcap-root-check-h3" else "su 2000 /data/local/tmp/axiomcap-h3"
+            val option = if (tcpOnly) " tcp" else if (device) " local" else ""
+            fun client() = run("$binary $ca$option")
+            val result = if (!device && (mode == PathTest.NATIVE || mode == PathTest.FAILED_HANDOFF))
+                withVendorMarks(coverage.tcp6, ::client) else client()
             val rows = Bridge.invoke("snapshot", "Rev" to 0).getJSONArray("Rows").objects()
             val summary = rows.joinToString { "${it.str("IP")} ${it.str("Protocol")} ${it.str("State")}" }
             if (device && result != "OK") {
                 val diag = RootProxy.spawnSu("-c",
-                    "ip6tables -t mangle -nvL AXIOMCAP_UDP; ip6tables -t mangle -nvL AXIOMCAP_TCP; ip -6 rule show | grep ^9971:")
+                    "ip6tables -t mangle -nvL AXIOMCAP_TCP; ip6tables -t mangle -nvL AXIOMCAP_TPROXY; " +
+                        "ip6tables -t mangle -nvL AXIOMCAP_UDP; ip -6 rule show | grep -E '^997[13]:'")
                 android.util.Log.i("AxiomRootTest", diag.inputStream.bufferedReader().readText())
                 diag.waitFor()
             }
@@ -283,14 +503,41 @@ class RootProxyTest {
                     it.optInt("DeliveredCode") == 403 && it.str("ALPN") == "h3"
             }
             for (ip in listOf("192.0.2.7", "2001:db8::7")) {
-                assertEquals(setOf("QUIC v1", "QUIC v2"), https.filter { it.str("IP") == ip }.map { it.str("Transport") }.toSet())
+                val reused = h2.filter { it.str("IP") == ip }
+                assertEquals(summary, 3, reused.size)
+                assertEquals(summary, 1, reused.map { it.str("Connection") }.distinct().size)
+                if (!tcpOnly) assertEquals(setOf("QUIC v1", "QUIC v2"), https.filter { it.str("IP") == ip }.map { it.str("Transport") }.toSet())
             }
-            if (!device) {
+            if (tcpOnly) assertTrue(https.isEmpty())
+            if (!device && !tcpOnly) {
                 assertTrue(captured.any { it.str("Protocol") == "DNS" && it.str("Host") == "blocked.axiom.test" && it.str("State") == "已阻断" })
                 val echo = captured.filter { it.str("IP") == "10.0.2.2" && it.str("Source") == "Root 透明代理" }
                 assertEquals(setOf(18881, 18882), echo.map { it.optInt("Port") }.toSet())
             }
-            assertTrue(proxy.verifyHealthy())
+            val root = checkNotNull(proxy.checkHealth())
+            assertEquals("", root.warning)
+            for (tcp in listOf(root.ipv4, root.ipv6)) {
+                assertTrue(root.toString(), tcp.accepted > 0 && tcp.read > 0 && tcp.written > 0)
+            }
+            if (coverage.tcp4 != TcpPath.REDIRECT) assertTrue(root.toString(), (root.ipv4.syn ?: 0) > 0)
+            if (coverage.tcp6 != TcpPath.REDIRECT) assertTrue(root.toString(), (root.ipv6.syn ?: 0) > 0)
+            if (mode == PathTest.NATIVE) {
+                // Shadow only the documentation address. The original rule,
+                // route, hook, listener and all chain texts are still present.
+                val lookup = run("ip -6 route get 2001:db8::7")
+                val table = checkNotNull(Regex(" table ([0-9]+)").find(lookup)) { lookup }.groupValues[1]
+                val shadow = "pref 9969 to 2001:db8::7/128 lookup $table"
+                assertFalse(run("su 0 ip -6 rule show").contains("9969:"))
+                assertEquals("", run("su 0 ip -6 rule add $shadow"))
+                try {
+                    assertFalse("shadowed native policy reported healthy", proxy.verifyHealthy())
+                } finally {
+                    run("su 0 ip -6 rule del $shadow")
+                }
+                assertTrue(proxy.verifyHealthy())
+                run("su 0 ip6tables -t mangle -F AXIOMCAP_TPROXY")
+                assertFalse("changed PREROUTING target reported healthy", proxy.verifyHealthy())
+            }
             val traffic = Bridge.invoke("traffic")
             assertTrue(traffic.optLong("Up") > 0 && traffic.optLong("Down") > 0)
             if (archive != null) {
@@ -332,11 +579,16 @@ class RootProxyTest {
         fun Json.read(op: String, vararg args: Pair<String, Any?>) =
             Bridge.invoke(op, "Path" to archive.path, "Session" to str("Session"), "ID" to str("Connection"), *args)
         val echo = rows.filter { it.str("IP") == "10.0.2.2" }
-        val tcp = echo.single { it.str("Transport") == "TCP" }
-        for (direction in listOf("up", "down")) {
-            val stream = tcp.read("payloadStream", "Action" to direction)
-            assertFalse(stream.getBoolean("HasGap"))
-            assertEquals("axiom-stream-2026", String(Base64.decode(stream.str("Data"), Base64.DEFAULT)))
+        for (host in listOf("10.0.2.2", "fec0::2")) {
+            val tcp = rows.single { it.str("IP") == host && it.str("Transport") == "TCP" }
+            assertEquals(18881, tcp.optInt("Port"))
+            assertEquals("Root 透明代理", tcp.str("Source"))
+            val expected = "axiom-stream-2026" + if (host == "fec0::2") "6".repeat(8192) else ""
+            for (direction in listOf("up", "down")) {
+                val stream = tcp.read("payloadStream", "Action" to direction)
+                assertFalse(stream.getBoolean("HasGap"))
+                assertArrayEquals("$host $direction", expected.toByteArray(), Base64.decode(stream.str("Data"), Base64.DEFAULT))
+            }
         }
         for (port in listOf(18881, 18882)) {
             val udp = echo.single { it.str("Transport") == "UDP" && it.optInt("Port") == port }
@@ -364,15 +616,15 @@ class RootProxyTest {
         assertTrue(preview.toString(), preview.complete)
         assertEquals(TcpPath.REDIRECT, preview.tcp4)
         if (!run("su 0 cat /proc/net/ip6_tables_names").lines().contains("nat"))
-            assertEquals(TcpPath.TUN, preview.tcp6)
+            assertEquals(TcpPath.TPROXY, preview.tcp6)
         fun clean() {
             for (family in listOf(4, 6)) {
                 val cmd = if (family == 4) "iptables" else "ip6tables"
                 for (table in listOf("mangle", "nat"))
                     assertFalse(run("su 0 $cmd -t $table -S").contains("AXIOMCAP_"))
-                for (table in listOf(45941, 45942)) {
+                for (table in listOf(45941, 45942, 45945, 45946)) {
                     assertFalse(run("su 0 ip -$family rule show").contains("lookup $table"))
-                    assertFalse(run("su 0 ip -$family route show table $table").contains("acudp"))
+                    assertFalse(run("su 0 ip -$family route show table $table").contains("dev "))
                 }
             }
         }
@@ -380,6 +632,8 @@ class RootProxyTest {
         // Capture may proceed with the remaining path. Keep that result after stop.
         val original = app.setup
         val session = app.session
+        val selected = app.personalSession
+        val tab = app.tab
         try {
             app.configure(Setup("tproxy", apps))
             proxy(shell()).use { p ->
@@ -395,6 +649,8 @@ class RootProxyTest {
         } finally {
             if (app.running) shutdown()
             app.session = session
+            if (selected == session) app.book.followCapture() else app.book.select(selected)
+            app.tab = tab
             app.configure(original)
         }
         clean()
@@ -487,7 +743,7 @@ class RootProxyTest {
                 assertEquals(RootCoverage(TcpPath.REDIRECT, TcpPath.TUN, false, true), proxy.coverage)
                 assertTrue(proxy.verifyHealthy())
                 // Losing an active policy must not be reported as healthy.
-                run("su 0 ip -6 rule del pref 9971 iif lo fwmark 0xaca00000/0xffe00000 lookup 45942")
+                run("su 0 ip -6 rule del pref 9971 iif lo fwmark 0x11000000/0x13000000 lookup 45942")
                 assertFalse(proxy.verifyHealthy())
                 // Simulate an app exit without a STOP command.
                 process.outputStream.close()

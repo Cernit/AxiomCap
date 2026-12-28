@@ -43,18 +43,11 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 	}
 	e.mu.Unlock()
 	const nic = 1
-	var options tcpip.Error
-	if c.Backend == "vpn" {
-		// This half of a VPN flow is entirely local, over the kernel's TUN
-		// queue. Android can reuse a client port after the forwarder closed
-		// first. A gVisor TIME_WAIT socket shadows the forwarder (there is
-		// no listening endpoint to receive a new SYN) for 60s by default.
-		// Keep a short drain interval here only. Upstream sockets and
-		// transparent proxy traffic retain their normal TCP lifetimes.
-		tw := tcpip.TCPTimeWaitTimeoutOption(time.Second)
-		options = s.SetTransportProtocolOption(tcp.ProtocolNumber, &tw)
-	}
-	for _, err := range []tcpip.Error{options, s.CreateNIC(nic, device), s.SetPromiscuousMode(nic, true), s.SetSpoofing(nic, true)} {
+	// Both TUN backends terminate the local leg in a forwarder, not a
+	// listening endpoint. A stale TIME_WAIT otherwise swallows fresh SYNs
+	// for the same tuple for 60s. This never changes upstream TCP sockets.
+	tw := tcpip.TCPTimeWaitTimeoutOption(time.Second)
+	for _, err := range []tcpip.Error{s.SetTransportProtocolOption(tcp.ProtocolNumber, &tw), s.CreateNIC(nic, device), s.SetPromiscuousMode(nic, true), s.SetSpoofing(nic, true)} {
 		if err != nil {
 			s.Destroy()
 			file.Close()
@@ -78,7 +71,15 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 		if err != nil {
 			return
 		}
-		go e.tcp(ctx, meta(6, id), gonet.NewTCPConn(&w, ep), ca)
+		conn := gonet.NewTCPConn(&w, ep)
+		if c.Backend == "tproxy" {
+			stats := traffic.tcpStats(id.LocalAddress.Len() == 4)
+			stats.accepted.Add(1)
+			// The TUN reader and writer already account for bytes.
+			go e.tcp(ctx, meta(6, id), &countingConn{Conn: conn, stats: stats}, ca)
+		} else {
+			go e.tcp(ctx, meta(6, id), conn, ca)
+		}
 	})
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, th.HandlePacket)
 	uh := udp.NewForwarder(s, func(r *udp.ForwarderRequest) bool {
@@ -92,16 +93,9 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 		return true
 	})
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, uh.HandlePacket)
-	stop := func() {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if e.current == ctx && ctx.Err() == nil {
-			e.cancel()
-		}
-	}
 	e.ownIngress(ctx, file)
 	go func() {
-		defer stop()
+		defer e.stopIngress(ctx)
 		buf := make([]byte, 65535)
 		for {
 			n, err := file.Read(buf)
@@ -130,7 +124,7 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 		}
 	}()
 	go func() {
-		defer stop()
+		defer e.stopIngress(ctx)
 		for {
 			p := device.ReadContext(ctx)
 			if p == nil {

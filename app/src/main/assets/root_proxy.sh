@@ -11,9 +11,22 @@ esac
 CHAIN=AXIOMCAP_OUT
 TCP_CHAIN=AXIOMCAP_TCP
 UDP_CHAIN=AXIOMCAP_UDP
-LIVE_MARK=0xaca00000/0xffe00000
+NATIVE_CHAIN=AXIOMCAP_TPROXY
+# Bits 24, 25 and 28 avoid netd, vendor/wakeup bits 29..31 and the
+# 0x0ce00000 OEM routing mask. Match and write only our three bits.
+MASK=0x13000000
+LIVE_MARK=0x11000000/$MASK
+LIVE_NATIVE=0x12000000/$MASK
 LIVE_PREF=9971
 LIVE_TABLE=45942
+LIVE_NPREF=9973
+LIVE_NTABLE=45946
+relay_socket=
+native4=
+native6=
+pending_family=
+pending_pid=
+pending_steps=0
 tun=
 stage=
 phase=idle
@@ -26,20 +39,22 @@ tcp6=direct
 udp4=0
 udp6=0
 
-# Keep the helper in a Root-only directory for the duration of the handoff.
-# It creates a non-persistent interface, sends its fd to the app and exits.
-make_tun() {
+# Extract only an APK-bundled helper verified by the application. The
+# temporary executable and handshake files are accessible only to Root.
+extract_helper() {
     [ "$(stat -c %u /data/local)" = 0 ] || return 1
     case "$3" in arm64-v8a|x86_64) ;; *) return 1 ;; esac
     stage=$(mktemp -d /data/local/axiomcap.XXXXXXXX) || return 1
-    unzip -p "$2" "assets/root-tun/$3" > "$stage/tun" || return 1
-    sum=$(sha256sum "$stage/tun") || return 1
-    [ "${sum%% *}" = "$6" ] || return 1
-    chmod 700 "$stage/tun" && "$stage/tun" "$1" "$4" "$5"
+    unzip -p "$2" "assets/root-$1/$3" > "$stage/helper" || return 1
+    sum=$(sha256sum "$stage/helper") || return 1
+    [ "${sum%% *}" = "$4" ] && chmod 700 "$stage/helper"
+}
+make_tun() {
+    extract_helper tun "$2" "$3" "$6" && "$stage/helper" "$1" "$4" "$5"
 }
 remove_helper() {
     if [ -n "$stage" ]; then
-        rm -f "$stage/tun"
+        rm -f "$stage/helper" "$stage/status" "$stage/check"
         rmdir "$stage"
         stage=
     fi
@@ -86,6 +101,9 @@ cleanup() {
         rest=${rest#*:}
         ipt "$family" -t "$table" -D OUTPUT -p "${rest%%:*}" -j "${rest#*:}"
     done
+    rollback_native
+    if [ -n "$native4" ]; then release_native 4 "$native4" 3; native4=; fi
+    if [ -n "$native6" ]; then release_native 6 "$native6" 3; native6=; fi
     for family in $policies; do policy "$family" del; done
     for family in $routes; do ip "-$family" route del default dev "$tun" table "$TABLE"; done
     for entry in $chains; do
@@ -122,9 +140,9 @@ exclusions() {
         ipt "$1" -t "$2" -A "$3" -d "$addr" -j RETURN || return 1
     done
     if [ "$2" = mangle ]; then
-        # Leave Android's network ID and permission bits intact. Do not
-        # replace high marks from other routing software.
-        ipt "$1" -t mangle -A "$3" -m mark ! --mark 0/0xffe20000 -j RETURN || return 1
+        # Do not steal protected sockets or marks in our own field. Marks
+        # outside it survive --set-xmark, even if they vary between packets.
+        ipt "$1" -t mangle -A "$3" -m mark ! --mark 0/0x13020000 -j RETURN || return 1
     else
         ipt "$1" -t nat -A "$3" -m mark --mark 0x20000/0x20000 -j RETURN || true
     fi
@@ -147,6 +165,8 @@ remember_chain() {
     case "$1:$3" in
         4:$CHAIN|4:$TCP_CHAIN) tcp4_rules=$chain ;;
         6:$CHAIN|6:$TCP_CHAIN) tcp6_rules=$chain ;;
+        4:$NATIVE_CHAIN) native4_rules=$chain ;;
+        6:$NATIVE_CHAIN) native6_rules=$chain ;;
         4:$UDP_CHAIN) udp4_rules=$chain ;;
         6:$UDP_CHAIN) udp6_rules=$chain ;;
     esac
@@ -162,12 +182,22 @@ prepare_redirect() {
         target_rule "$1" -t nat -A "$CHAIN" -p tcp -j REDIRECT --to-ports "$2" &&
         remember_chain "$1" nat "$CHAIN"
 }
+# Reject a matching selector even if the other program used a different
+# mask or an unmasked mark. Disjoint fields (e.g. netd) are independent.
 route_available() {
-    if echo "$rules" | grep -Eq "^$2:|lookup $3( |$)|fwmark $4"; then return 1; fi
+    if echo "$rules" | grep -Eq "^$2:|lookup $3( |$)"; then return 1; fi
+    wanted=${4%/*}
+    for selector in $(echo "$rules" | sed -n 's/.*fwmark \([^ ]*\).*/\1/p'); do
+        value=${selector%/*}
+        case "$selector" in */*) mask=${selector#*/} ;; *) mask=0xffffffff ;; esac
+        case "$value$mask" in *[!0-9a-fA-Fx]*) return 1 ;; esac
+        shared=$((mask & MASK))
+        if [ "$shared" != 0 ] && [ "$(((value ^ wanted) & shared))" = 0 ]; then return 1; fi
+    done
     [ -z "$(ip "-$1" route show table "$3")" ]
 }
 prepare_route() {
-    # Each family has one policy shared by TCP and UDP. Refuse collisions.
+    # A TUN policy is shared by UDP and any TCP that fell back to TUN.
     rules=$(ip "-$1" rule show) || return 1
     route_available "$1" "$LIVE_PREF" "$LIVE_TABLE" "$LIVE_MARK" || return 1
     if [ "$cmd" = PROBE ]; then
@@ -185,23 +215,150 @@ prepare_route() {
     routes=${routes#* }
     return 1
 }
+# A higher-priority policy can shadow an intact rule and table. Ask the
+# kernel to resolve a documentation address without sending any packets.
+# Some Android ip builds lack 'route get ... mark'. Only a positive lookup
+# on a different device is evidence of diversion.
+check_marked_route() {
+    [ "$cmd" = PROBE ] && return 0
+    if [ "$1" = 4 ]; then query=192.0.2.7; else query=2001:db8::7; fi
+    resolved=$(ip "-$1" route get "$query" mark "${2%/*}") || return 0
+    case " $resolved " in *" dev $3 "*) return 0 ;; *" dev "*) return 1 ;; esac
+    return 0
+}
 check_route() {
     ip "-$1" rule show | grep "^$PREF:" | grep -F "iif $ingress " | grep -F "fwmark $MARK" | grep -Eq "lookup $TABLE( |$)" &&
-        ip "-$1" route show table "$TABLE" | grep -v linkdown | grep -Eq "^default dev $tun( |$)"
+        ip "-$1" route show table "$TABLE" | grep -v linkdown | grep -Eq "^default dev $tun( |$)" &&
+        check_marked_route "$1" "$MARK" "$tun"
 }
-prepare_tcp_tun() {
-    new_chain "$1" mangle "$TCP_CHAIN" && exclusions "$1" mangle "$TCP_CHAIN" || return 1
-    # When connection marks are available, leave already-established TCP
-    # connections on their old path. Recheck UID scope on every packet.
-    if ! { target_rule "$1" -t mangle -A "$TCP_CHAIN" -p tcp --syn -m connmark --mark 0/0xffe00000 -j CONNMARK --set-xmark "$MARK" &&
-           target_rule "$1" -t mangle -A "$TCP_CHAIN" -p tcp -m connmark --mark "$MARK" -j MARK --set-xmark "$MARK"; }; then
-        # Some kernels support only packet marks. Rebuild the detached chain
-        # from scratch, including every exclusion, before using that path.
-        ipt "$1" -t mangle -F "$TCP_CHAIN" &&
-            exclusions "$1" mangle "$TCP_CHAIN" &&
-            target_rule "$1" -t mangle -A "$TCP_CHAIN" -p tcp -j MARK --set-xmark "$MARK" || return 1
+# The native TCP path has its own mark and local route. Never route
+# TUN-bound UDP through the transparent listener's loopback table.
+native_policy() {
+    # If TUN creation failed, keep the detached preview local even in
+    # the presence of pre-marked packets from another program.
+    if [ "$ingress" = lo ] && [ "$NMARK" != "$LIVE_NATIVE" ]; then
+        if [ "$1" = 6 ]; then dest=::1; else dest=127.0.0.1; fi
+        ip "-$1" rule "$2" pref "$NPREF" to "$dest" iif lo fwmark "$NMARK" lookup "$NTABLE"
+    else
+        ip "-$1" rule "$2" pref "$NPREF" iif "$ingress" fwmark "$NMARK" lookup "$NTABLE"
     fi
-    remember_chain "$1" mangle "$TCP_CHAIN"
+}
+native_hook() {
+    # Restrict PREROUTING to our own local, marked TCP packets.
+    ipt "$1" -t mangle "$2" PREROUTING -i lo -p tcp -m mark --mark "$NMARK" -j "$NATIVE_CHAIN"
+}
+relay_alive() {
+    # Never signal a recycled PID after a helper exits on its own.
+    [ -n "$1" ] && [ "$1" != probe ] && kill -0 "$1" 2>/dev/null &&
+        grep -Eq "^PPid:[[:space:]]+$$\$" "/proc/$1/status"
+}
+stop_relay() {
+    if relay_alive "$1"; then
+        kill "$1" 2>/dev/null
+        wait "$1" 2>/dev/null
+    fi
+}
+release_native() {
+    if [ "$3" -ge 3 ] && [ "$2" != probe ]; then native_hook "$1" -D; fi
+    if [ "$3" -ge 2 ]; then native_policy "$1" del; fi
+    if [ "$3" -ge 1 ]; then ip "-$1" route del local default dev lo table "$NTABLE"; fi
+    stop_relay "$2"
+}
+rollback_native() {
+    if [ -n "$pending_family" ]; then
+        release_native "$pending_family" "$pending_pid" "$pending_steps"
+        # The native chain is detached again. Keep it on the ownership
+        # list only if a failed delete needs another attempt during STOP.
+        if ipt "$pending_family" -t mangle -F "$NATIVE_CHAIN" &&
+           ipt "$pending_family" -t mangle -X "$NATIVE_CHAIN"; then
+            chains=${chains#* }
+        fi
+        pending_family=
+        pending_pid=
+        pending_steps=0
+    fi
+}
+wait_relay() {
+    tries=$1
+    while [ "$tries" -gt 0 ] && kill -0 "$pending_pid" 2>/dev/null; do
+        if [ -s "$stage/status" ] && grep -q "$2" "$stage/status"; then return 0; fi
+        sleep 0.04
+        tries=$((tries - 1))
+    done
+    return 1
+}
+check_native_route() {
+    ip "-$1" rule show | grep "^$NPREF:" | grep -F "iif $ingress " | grep -F "fwmark $NMARK" | grep -Eq "lookup $NTABLE( |$)" &&
+        ip "-$1" route show table "$NTABLE" | grep -Eq '^local (default|0.0.0.0/0|::/0) dev lo( |$)' &&
+        check_marked_route "$1" "$NMARK" lo
+}
+prepare_native() {
+    [ -n "$relay_socket" ] || return 1
+    rules=$(ip "-$1" rule show) || return 1
+    route_available "$1" "$LIVE_NPREF" "$LIVE_NTABLE" "$LIVE_NATIVE" || return 1
+    if [ "$cmd" = PROBE ]; then
+        route_available "$1" "$NPREF" "$NTABLE" "$NMARK" || return 1
+    fi
+    new_chain "$1" mangle "$NATIVE_CHAIN" || return 1
+    pending_family=$1
+    extract_helper relay "$relay_apk" "$relay_abi" "$relay_digest" || return 1
+    if [ "$cmd" = PROBE ]; then
+        pending_pid=probe
+        port=$("$stage/helper" "$1" "$my_uid" "$relay_socket" 0) || return 1
+    else
+        (cd "$stage" && exec ./helper "$1" "$my_uid" "$relay_socket" "${NMARK%/*}") < /dev/null > "$stage/status" 2>/dev/null &
+        pending_pid=$!
+        wait_relay 50 '^[0-9][0-9]*$' || return 1
+        read -r port < "$stage/status" || return 1
+    fi
+    case "$port" in ''|*[!0-9]*) return 1 ;; esac
+    if [ "$1" = 6 ]; then local_ip=::1; else local_ip=127.0.0.1; fi
+    ipt "$1" -t mangle -A "$NATIVE_CHAIN" -p tcp -j TPROXY --on-ip "$local_ip" --on-port "$port" --tproxy-mark "$NMARK" &&
+        remember_chain "$1" mangle "$NATIVE_CHAIN" || return 1
+    ip "-$1" route add local default dev lo table "$NTABLE" || return 1
+    pending_steps=1
+    native_policy "$1" add || return 1
+    pending_steps=2
+    check_native_route "$1" || return 1
+    if [ "$cmd" != PROBE ]; then
+        native_hook "$1" -I || return 1
+        pending_steps=3
+        # No application OUTPUT hook is live yet. Exercise a marked local
+        # handshake, original destination and a round trip through the app.
+        : > "$stage/check" && wait_relay 70 '^READY$' && relay_alive "$pending_pid" || return 1
+    fi
+}
+prepare_tcp() {
+    new_chain "$1" mangle "$TCP_CHAIN" && exclusions "$1" mangle "$TCP_CHAIN" || return 1
+    if prepare_native "$1"; then
+        tcp_mark=$NMARK
+    else
+        rollback_native
+        tcp_mark=$MARK
+    fi
+    remove_helper
+    if [ -z "$pending_family" ] && [ "$tun_ready" != 1 ]; then return 1; fi
+    # No cross-packet state: the third ACK, payload and FIN take the same
+    # path as SYN. The last, non-mutating rule only counts marked SYNs.
+    if ! target_rule "$1" -t mangle -A "$TCP_CHAIN" -p tcp -j MARK --set-xmark "$tcp_mark"; then
+        rollback_native
+        return 1
+    fi
+    # A missing TCP flag matcher must never disable a working data path.
+    ipt "$1" -t mangle -A "$TCP_CHAIN" -p tcp --syn -m mark --mark "$tcp_mark" -j RETURN || true
+    if ! remember_chain "$1" mangle "$TCP_CHAIN"; then
+        rollback_native
+        return 1
+    fi
+    if [ -n "$pending_family" ]; then
+        if [ "$1" = 4 ]; then native4=$pending_pid; else native6=$pending_pid; fi
+        pending_family=
+        pending_pid=
+        pending_steps=0
+        tcp=tproxy
+    else
+        tcp=tun
+    fi
 }
 prepare_udp() {
     new_chain "$1" mangle "$UDP_CHAIN" &&
@@ -224,9 +381,12 @@ parse_selection() {
 prepare_family() {
     tcp=direct
     udp=0
-    if prepare_redirect "$1" "$2"; then tcp=redirect; fi
+    if prepare_redirect "$1" "$2"; then
+        tcp=redirect
+    elif [ "$tun_ready" = 1 ] || [ -n "$relay_socket" ]; then
+        prepare_tcp "$1"
+    fi
     if [ "$tun_ready" = 1 ]; then
-        if [ "$tcp" = direct ] && prepare_tcp_tun "$1"; then tcp=tun; fi
         if prepare_udp "$1"; then udp=1; fi
         if [ "$tcp" = tun ] || [ "$udp" = 1 ]; then
             if ! prepare_route "$1"; then
@@ -240,21 +400,29 @@ prepare_family() {
 prepare_rules() {
     if [ "$phase" != idle ]; then echo "ERR 重复配置转发规则"; return 1; fi
     my_uid=$1
+    if [ "$6" = packets ]; then relay_socket=; fi
     if ! parse_selection "$2"; then echo "ERR 无效的应用范围"; return 1; fi
     tun_ready=0
     if [ "$5" = 1 ] && [ -n "$tun" ] && ip link set dev "$tun" mtu 1500 up; then tun_ready=1; fi
     # SETUP may start before PROBE finishes. Keep every temporary resource
-    # separate, never link OUTPUT and match only the private, unused TUN.
+    # separate, never link OUTPUT or PREROUTING during a probe.
     if [ "$cmd" = PROBE ]; then
-        ingress=$tun
+        ingress=${tun:-lo}
         CHAIN=${CHAIN}_PROBE
         TCP_CHAIN=${TCP_CHAIN}_PROBE
         UDP_CHAIN=${UDP_CHAIN}_PROBE
-        MARK=0xac800000/0xffe00000
+        NATIVE_CHAIN=${NATIVE_CHAIN}_PROBE
+        MARK=0x3000000/$MASK
+        NMARK=0x10000000/$MASK
+        NPREF=9972
+        NTABLE=45945
         PREF=9970
         TABLE=45941
     else
         ingress=lo
+        NMARK=$LIVE_NATIVE
+        NPREF=$LIVE_NPREF
+        NTABLE=$LIVE_NTABLE
         MARK=$LIVE_MARK
         PREF=$LIVE_PREF
         TABLE=$LIVE_TABLE
@@ -272,7 +440,7 @@ prepare_rules() {
 enable_family() {
     case "$2" in
         redirect) hook "$1" nat tcp "$CHAIN" || return 1 ;;
-        tun) hook "$1" mangle tcp "$TCP_CHAIN" || return 1 ;;
+        tun|tproxy) hook "$1" mangle tcp "$TCP_CHAIN" || return 1 ;;
     esac
     if [ "$3" = 1 ]; then hook "$1" mangle udp "$UDP_CHAIN" || return 1; fi
     return 0
@@ -280,11 +448,30 @@ enable_family() {
 check_family() {
     case "$2" in
         redirect) check_chain "$1" nat tcp "$CHAIN" "$4" || return 1 ;;
-        tun) check_chain "$1" mangle tcp "$TCP_CHAIN" "$4" || return 1 ;;
+        tun|tproxy) check_chain "$1" mangle tcp "$TCP_CHAIN" "$4" || return 1 ;;
     esac
+    if [ "$2" = tproxy ]; then
+        if [ "$1" = 4 ]; then pid=$native4; expected=$native4_rules; else pid=$native6; expected=$native6_rules; fi
+        relay_alive "$pid" && native_hook "$1" -C &&
+            chain=$(ipt "$1" -t mangle -S "$NATIVE_CHAIN") && [ "$chain" = "$expected" ] &&
+            check_native_route "$1" || return 1
+    fi
     if [ "$3" = 1 ]; then check_chain "$1" mangle udp "$UDP_CHAIN" "$5" || return 1; fi
     if [ "$2" = tun ] || [ "$3" = 1 ]; then check_route "$1" || return 1; fi
     return 0
+}
+syn_count() {
+    case "$2" in
+        tun|tproxy)
+            last=$(ipt "$1" -t mangle -n -v -x -L "$TCP_CHAIN" | tail -n 1)
+            # No counter extension means the last rule is MARK, not RETURN.
+            # Never mistake the number of marked packets for handshake attempts.
+            set -f
+            set -- $last
+            [ "$3" = RETURN ] || { echo -; return; }
+            case "$1" in ''|*[!0-9]*) echo - ;; *) echo "$1" ;; esac ;;
+        *) echo - ;;
+    esac
 }
 healthy() {
     [ "$phase" = active ] &&
@@ -335,8 +522,19 @@ while read -r cmd a1 a2 a3 a4 a5 a6; do
             fi
             remove_helper
             ;;
+        RELAY)
+            if [ "$phase" = idle ]; then
+                relay_apk=$a1
+                relay_abi=$a2
+                relay_digest=$a3
+                relay_socket=$a4
+                echo OK
+            else
+                echo "ERR 重复配置转发规则"
+            fi
+            ;;
         PROBE|SETUP)
-            prepare_rules "$a1" "$a2" "$a3" "$a4" "$a5" 2>/dev/null
+            prepare_rules "$a1" "$a2" "$a3" "$a4" "$a5" "$a6" 2>/dev/null
             ;;
         COMMIT)
             commit_rules 2>/dev/null
@@ -354,7 +552,11 @@ while read -r cmd a1 a2 a3 a4 a5 a6; do
             echo "UID ${exact:-${found:--1}}"
             ;;
         PING)
-            if healthy >/dev/null 2>&1; then echo PONG; else echo "ERR 透明代理规则已失效"; fi
+            if healthy >/dev/null 2>&1; then
+                echo "PONG $(syn_count 4 "$tcp4" 2>/dev/null) $(syn_count 6 "$tcp6" 2>/dev/null)"
+            else
+                echo "ERR 透明代理规则已失效"
+            fi
             ;;
         STOP)
             cleanup >/dev/null 2>&1

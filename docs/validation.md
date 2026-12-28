@@ -89,24 +89,40 @@ Android 12（4 KiB 页）通过 130 项工作区、记录和会话回归。Andro
 
 ## Root 双栈转发和后台检测
 
-2026-12-23。选择「Root 透明代理」、以该模式打开应用或更换抓包范围后，后台自动检测转发能力。检测需要 Root 授权，不建立抓包会话，不把应用流量导入代理。从首页或快捷磁贴开始抓包都无需等待检测或再次确认检测结果。切换页面保留结果，停止抓包后显示最近一次实际生效的转发范围。可在「抓包方式」中点「重新检测」。
+选择「Root 透明代理」、以该模式打开应用或更换抓包范围后，后台自动检测转发能力。预检需要 Root 授权，使用独立的临时链、标记和路由表，不挂接 OUTPUT 或 PREROUTING，不接管应用流量。从首页或快捷磁贴开始抓包，无需等待预检。切换页面保留结果，停止后显示最近一次实际转发范围。「抓包方式」支持重新检测。
 
-[界面测试](../app/src/androidTest/java/dev/axiomcap/CaptureMethodGuideTest.kt)覆盖自动检测、切换页面、重建界面、更换目标和检测失败后的启动。[转发测试](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)在 Android 12 模拟器上延后清理临时规则，验证抓包仍可启动，清理后抓包规则仍有效。后台检测使用独立的临时网卡、未挂到 OUTPUT 的链、标记和路由表，策略只匹配该网卡的入站流量。
+**TCP 路径**　[Root 脚本](../app/src/main/assets/root_proxy.sh)分别为 IPv4 和 IPv6 选择第一条可用路径。单个地址族缺少 NAT 表不影响另一个地址族。原始包录制单独要求双栈 TCP 和 UDP 全走 TUN，条件不足时在挂接 OUTPUT 前退出。
 
-- **TCP**。IPv4、IPv6 分别优先使用 REDIRECT。某一侧无法建立监听或配置重定向时，该侧可通过临时 TUN 转发。支持 CONNMARK 的设备只接管新建连接，缺少连接标记时使用包标记，已有连接可能需要重连。
-- **UDP 和 HTTP/3**。UDP 与回退到 TUN 的 TCP 共用同一地址族的策略路由，各自检查转发链。HTTP/3 需要对应地址族的 UDP 转发。应用未信任抓包证书或缺少有效的服务器名时，不能保证解析 HTTPS 正文。
-- **转发范围**。检测结果、当前会话、默认网络路由分别显示。抓包启动时按实际可用路径转发，范围缩小时提示哪些流量直连。未获得 Root 授权、没有可用路径或规则未生效时仍会报错。
+| 路径 | 启动条件与行为 |
+| --- | --- |
+| REDIRECT | 回环监听与该地址族的 NAT 重定向可用。原有连接通常不受启停影响。 |
+| [内核 TPROXY](https://docs.kernel.org/networking/tproxy.html) | 透明监听、策略路由、PREROUTING 和本机中继自检通过。TCP 经回环交给内核，不需要 IPv6 NAT。 |
+| TUN | 通过临时的 `acudp*` 网卡交给 gVisor。TCP 和 UDP 各用独立的转发链，共用该地址族的 TUN 策略路由。 |
+| 直连 | 该地址族无可用 TCP 入口。界面标明未接管的范围。所有协议都无可用路径时，抓包不会启动。 |
 
-[引擎测试](../engine/tun_protocol_test.go)覆盖 VPN 与 Root 的双栈 HTTP/2 和 HTTP/3。[Android 12 模拟器](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)没有 IPv6 NAT 表，IPv4 TCP 使用 REDIRECT，IPv6 TCP 通过 TUN。另测双栈 TCP 全走 TUN、多 UID 指定和排除、无 TUN、策略路由冲突、外部同名链、预检后能力下降、停止和异常退出。用本机 TCP 回显服务验证已建立连接在启停前后继续通信，新连接进入代理。复验使用下文的[模拟器命令](#root-透明代理的-udp-和-http3)，启动模拟器时应确保其能直接访问宿主机回环服务。
+TPROXY 和 TUN 均对匹配应用的每个 TCP 包写入路由标记。第三次握手的 ACK、请求正文、重传和关闭包无需依赖 `CONNMARK`。启用时已有连接可能重连。按 [AOSP 的 Fwmark 定义](https://android.googlesource.com/platform/system/netd/+/refs/heads/main/include/Fwmark.h)避开低 21 位和最高 3 位，并避开实测 OEM 掩码 `0x0ce00000`。仅使用 `0x13000000` 中的三位，保留其余位。TUN 使用 `0x11000000` 和表 `45942`，TPROXY 使用 `0x12000000` 和表 `45946`。预检分别用表 `45941`、`45945`。这些位在其他 ROM 上仍可能被占用，启动时检查现有标记、优先级与路由表冲突。
 
-2026-12-22 的真机记录。Android 15 ARM64 测试机由 KernelSU 向应用授权。抓包前显示 IPv4 TCP 使用 REDIRECT、IPv6 TCP 使用 TUN、双栈 UDP 均可转发。设备当前网络缺少 IPv6 默认路由，测试单独为 shell UID 到 `2001:db8::7/128` 添加临时测试路由，结束后清理。双栈 HTTP/2 和 HTTP/3（QUIC v1、v2）六个请求都由应用内的路径规则返回 403。该测试只验证设备上的接管、协议协商和本地响应，不验证公网 IPv6 可达性、运营商兼容性或长期吞吐。
+**监听与清理**　预检只尝试透明绑定和未挂接的规则。实际启动时，[Root 辅助进程](../engine/cmd/rootrelay/main_linux.go)持有回环透明监听，应用和辅助进程通过随机命名的本机 Unix 套接字互验 UID。中继只交付原始两端地址与 TCP 字节流，应用引擎继续负责归属、解析、录制和上游连接。启用应用的 OUTPUT 规则前，辅助进程向另一个预留回环端口发起带标记的 TCP 握手，核对原始目标和来源并通过应用回送随机数据。自检不会生成抓包记录。失败时撤销该地址族的临时监听、钩子和路由，再尝试 TUN。停止和控制管道关闭时只清理本次会话创建的资源。
 
-**真机复验**。只在专用测试机运行，设置 `ANDROID_SERIAL` 指向该设备。先安装下文的调试 APK、测试包并构建独立客户端。预检用例不接管流量。收发用例需要应用取得 Root 授权，会临时接管 shell UID 的流量，生成或复用调试 CA。仅 IPv4 网络可在收发用例中添加 `-e dummyRoute yes`，使用临时网卡和独立路由表。
+**抓包诊断**　约每 5 秒检查监听进程、转发链、钩子和策略路由。系统命令支持按标记查路时，还通过 `ip route get` 确认实际命中接口，不发送外部探测包。确定转发失效时停止抓包。HTTP/3 仍依赖对应地址族的 UDP 路径。
+
+- SYN 数包含重传，只有 TPROXY 或 TUN 且内核支持 TCP 标志匹配时显示。统计规则放在逐包 MARK 之后，不参与选路。
+- 已建立、收到数据和回送数据各按连接计一次。至少出现 3 个 SYN、再经一次检查仍未建立新连接时，诊断页与通知提示检查该地址族。请求取消也可能出现同样现象，单凭此信号不会中断会话。有新连接、计数重置或持续空闲后解除提示。
+- 已建立但无数据时先看应用是否实际发送了内容。已有收发记录但无法解析 HTTPS 时，再检查证书信任、服务器名和解析范围。
+
+**2026-12-28 回归**　[Android 12 ARM64 模拟器](../app/src/androidTest/java/dev/axiomcap/RootProxyTest.kt)保持 SELinux enforcing，无 IPv6 NAT 表。双栈虚拟 `wlan0` 上 IPv4 自动选 REDIRECT、IPv6 自动选 TPROXY。另测双栈强制 TPROXY、TUN、原始包、无 TUN、监听进程退出、预检与启动重叠、策略冲突、路由遮蔽、同名链保护和控制管道关闭。
+
+模拟厂商在 OUTPUT 内为测试地址逐包清除连接标记并修改 `0x0ce00000` 字段，核对 TPROXY 与自检失败后回退的 TUN 均保留 OEM 位，且非 SYN 包仍带正确的路由标记。每个地址族复用一条 TCP 连接完成 3 次 HTTP/2 请求，核对本地 403、会话、连接、应用归属和双向数据。再向宿主机双栈 TCP 回显服务发送多段数据，IPv6 另发 8 KiB 跨包载荷，逐字节核对客户端收包与抓包存档的两个方向。主动丢弃测试连接的非 SYN 包时，第二次检查只对 IPv6 提示握手停滞，恢复收发后提示解除。另测 QUIC v1、v2、UDP 回显与 [Root 界面](../app/src/androidTest/java/dev/axiomcap/CaptureMethodGuideTest.kt)。[引擎回归](../engine/tun_protocol_test.go)覆盖两种 TUN 在 1.5 秒后重用源端口。复验见下文[模拟器命令](#root-透明代理的-udp-和-http3)。本轮没有在实体设备上运行，虚拟 Wi-Fi 无法覆盖具体厂商的内核模块。
+
+**历史记录，2026-12-22，加入原生 TPROXY 之前**　Android 15 ARM64 测试机由 KernelSU 向应用授权。抓包前显示 IPv4 TCP 使用 REDIRECT、IPv6 TCP 使用 TUN、双栈 UDP 均可转发。设备当前网络缺少 IPv6 默认路由，测试单独为 shell UID 到 `2001:db8::7/128` 添加临时测试路由，结束后清理。双栈 HTTP/2 和 HTTP/3（QUIC v1、v2）六个请求都由应用内的路径规则返回 403。该测试只验证设备上的接管、协议协商和本地响应，不验证公网 IPv6 可达性、运营商兼容性或长期吞吐。
+
+**真机复验**。只在专用测试机运行，设置 `ANDROID_SERIAL` 指向该设备。先安装下文的调试 APK、测试包并构建独立客户端。预检用例不接管流量。收发用例需要应用取得 Root 授权，会临时接管 shell UID 的流量，生成或复用调试 CA。`deviceDualStackTcp` 要求两个测试目标都经指定的双栈接口选路，例如 `wlan0`。该用例分别验证自动路径和强制 TUN，无需 UDP，也不允许 `dummyRoute`。`deviceTraffic` 同时检查 TCP 和 UDP。在只有 IPv4 的环境中，仅 `deviceTraffic` 可加 `-e dummyRoute yes` 补充临时测试路由，这不能替代正常双栈接口的测试。
 
 ```sh
 adb shell am instrument -w -e rootProbe yes -e class dev.axiomcap.RootProxyTest#devicePreflight dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 adb push app/build/axiomcap-h3 /data/local/tmp/axiomcap-root-check-h3
 adb shell chmod 755 /data/local/tmp/axiomcap-root-check-h3
+adb shell am instrument -w -e rootDualStack wlan0 -e class dev.axiomcap.RootProxyTest#deviceDualStackTcp dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 adb shell am instrument -w -e rootTraffic yes -e class dev.axiomcap.RootProxyTest#deviceTraffic dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 adb shell rm -f /data/local/tmp/axiomcap-root-check-h3
 ```
@@ -448,7 +464,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.AnalysisTe
 (cd engine && go run ../tools/root_udp_client.go serve)
 ```
 
-另一个终端运行以下命令。
+另一个终端运行以下命令。确保模拟器能通过 `10.0.2.2` 和 `fec0::2` 直接访问宿主机的回环服务。若已确认 IPv4 与 IPv6 都走虚拟 Wi-Fi，可在 `-e rootUdp yes` 后加 `-e rootDualStack wlan0` 同时复验 TCP 专项。
 
 ```sh
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest

@@ -125,7 +125,8 @@ type waiting struct {
 // Each capture owns its counters so callbacks from a closing tunnel cannot
 // affect the next session's rate display.
 type trafficCounters struct {
-	up, down atomic.Int64
+	up, down   atomic.Int64
+	tcp4, tcp6 rootTCPStats
 }
 type Engine struct {
 	practice       atomic.Pointer[Engine] // Android's temporary, isolated analysis workspace
@@ -207,6 +208,14 @@ func (e *Engine) ownIngress(ctx context.Context, fd io.Closer) {
 		cancel()
 		_ = fd.Close()
 	})
+}
+
+func (e *Engine) stopIngress(ctx context.Context) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.current == ctx && ctx.Err() == nil {
+		e.cancel()
+	}
 }
 
 func (e *Engine) switchMode(c Config) context.Context {

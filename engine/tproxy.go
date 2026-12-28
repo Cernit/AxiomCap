@@ -4,18 +4,24 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync/atomic"
 	"time"
 )
 
 type countingConn struct {
 	net.Conn
-	traffic *trafficCounters
+	traffic       *trafficCounters
+	stats         *rootTCPStats
+	read, written atomic.Bool
 }
 
 func (c *countingConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if n > 0 && c.traffic != nil {
 		c.traffic.up.Add(int64(n))
+	}
+	if n > 0 && c.stats != nil && c.read.CompareAndSwap(false, true) {
+		c.stats.read.Add(1)
 	}
 	return n, err
 }
@@ -25,11 +31,14 @@ func (c *countingConn) Write(b []byte) (int, error) {
 	if n > 0 && c.traffic != nil {
 		c.traffic.down.Add(int64(n))
 	}
+	if n > 0 && c.stats != nil && c.written.CompareAndSwap(false, true) {
+		c.stats.written.Add(1)
+	}
 	return n, err
 }
 
 // Neither loopback listener is mandatory. A zero port tells the Root shell
-// to try the TUN path for that family even if REDIRECT is available.
+// to skip REDIRECT for this family.
 func listenTProxy() (net.Listener, net.Listener) {
 	ln4, _ := net.Listen("tcp4", "127.0.0.1:0")
 	ln6, _ := net.Listen("tcp6", "[::1]:0")
@@ -46,15 +55,8 @@ func listenerPort(ln net.Listener) int {
 func (e *Engine) connectTProxy(ctx context.Context, ln4, ln6 net.Listener, owner ownerLookup, ca *axiomCapCA) (int, int) {
 	traffic := e.counters()
 	port4, port6 := listenerPort(ln4), listenerPort(ln6)
-	stop := func() {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if e.current == ctx && ctx.Err() == nil {
-			e.cancel()
-		}
-	}
 	acceptLoop := func(ln net.Listener, listenPort int) {
-		defer stop()
+		defer e.stopIngress(ctx)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
@@ -101,18 +103,6 @@ func (e *Engine) handleTProxyConn(ctx context.Context, conn net.Conn, listenPort
 		_ = conn.Close()
 		return
 	}
-	var app string
-	if owner != nil {
-		if remote, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
-			app = owner(6, remote.IP.String(), remote.Port, dstIP.String(), dstPort)
-		}
-	}
-	f := flow{
-		Connection: uid(),
-		IP:         dstIP.String(),
-		Port:       dstPort,
-		App:        app,
-		Source:     "Root 透明代理",
-	}
-	e.tcp(ctx, f, &countingConn{Conn: conn, traffic: traffic}, ca)
+	remote, _ := conn.RemoteAddr().(*net.TCPAddr)
+	e.serveRootTCP(ctx, conn, remote, dstIP, dstPort, traffic, owner, ca)
 }

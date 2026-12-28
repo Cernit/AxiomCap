@@ -159,7 +159,15 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                 if (setup.capabilities.controlsTraffic) {
                     InfoRow("开始时的证书", if (setup.https) "就绪，按范围尝试解析" else "未就绪", icon = Glyph.LockKeyhole) { nav.push(WorkspacePage.CERTIFICATE) }
                     InfoRow("当前 HTTPS 范围", app.httpsPolicy.summary, color = Active) { nav.push(WorkspacePage.CERTIFICATE) }
-                    if (live) app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
+                    if (live) app.rootCoverage?.let { paths ->
+                        if (paths.status.isNotBlank()) Note(paths.status, true)
+                        app.rootTraffic?.let { traffic ->
+                            if (paths.tcp4.forwarded) InfoRow("IPv4 TCP · ${paths.tcp4.label}", traffic.ipv4.summary)
+                            if (paths.tcp6.forwarded) InfoRow("IPv6 TCP · ${paths.tcp6.label}", traffic.ipv6.summary)
+                            if (paths.tcp) Note("按应用与代理之间的连接计数，SYN 包含重传。收到和回送数据按连接各计一次。")
+                            if (traffic.warning.isNotBlank()) Note(traffic.warning, true)
+                        }
+                    }
                 } else {
                     Note("旁路仅能显示成功还原的 HTTP。跳过 ${app.skippedEvents} 个范围外、无法识别或未配对的事件。")
                 }

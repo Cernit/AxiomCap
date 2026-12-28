@@ -151,15 +151,20 @@ class CaptureService : VpnService() {
                     if (verifyTicks >= 8 && !verifyingRoot) {
                         verifyTicks = 0
                         verifyingRoot = true
+                        val session = app.session
                         worker.execute {
-                            val ok = app.verifyRootProxy()
-                            verifyingRoot = false
-                            if (!ok) {
-                                handler.post {
-                                    if (active && app.running && app.activeBackend == "tproxy") {
-                                        app.message = "Root 透明代理规则已失效，停止处理流量"
-                                        lostBackend()
+                            val report = app.checkRootProxy()
+                            handler.post {
+                                verifyingRoot = false
+                                if (!active || !app.running || app.activeBackend != "tproxy" || app.session != session) return@post
+                                if (report == null) {
+                                    app.message = "Root 透明代理规则或监听已失效，停止处理流量"
+                                    lostBackend()
+                                } else {
+                                    if (report.warning.isNotEmpty() && report.warning != app.rootTraffic?.warning) {
+                                        app.message = report.warning
                                     }
+                                    app.rootTraffic = report
                                 }
                             }
                         }
@@ -189,7 +194,9 @@ class CaptureService : VpnService() {
                 val flagged = health.optInt("Flagged")
                 val high = health.optInt("High")
                 val disk = app.recordingStatus?.takeIf { it.id == app.session }
+                val rootWarning = app.rootTraffic?.warning.orEmpty()
                 val report = when {
+                    rootWarning.isNotEmpty() -> rootWarning
                     disk != null && disk.warning.isNotEmpty() -> "保存不完整 · ${disk.warning}"
                     disk != null && (disk.high > high || disk.flagged > flagged && disk.high >= high) ->
                         "已保存 · ${disk.flagged} 条有发现 · 含高风险 ${disk.high} 条"
@@ -379,6 +386,7 @@ class CaptureService : VpnService() {
                 "录制原始包需要选择一个独占 UID 的应用"
             }
             app.attachBackend(proxy, "tproxy", exclusive?.takeIf { it == apps.single }.orEmpty())
+            if (!packets) proxy.registerRelay(this, result.str("Relay"))
             proxy.setup(Process.myUid(), apps.mode, uids.values.toSet(), port4, port6, result.optBoolean("TUN"), packets = packets)
             check(!destroyed) { "抓包服务已关闭" }
             return session to "tproxy"

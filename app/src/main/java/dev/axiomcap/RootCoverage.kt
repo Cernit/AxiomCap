@@ -6,6 +6,7 @@ internal class RootPacketPathUnavailable : IllegalStateException(
 
 internal enum class TcpPath(val label: String) {
     REDIRECT("REDIRECT"),
+    TPROXY("TPROXY"),
     TUN("TUN"),
     DIRECT("直连");
 
@@ -57,6 +58,7 @@ internal data class RootCoverage(
             check(parts.size == 5 && parts[0] == "OK") { invalid }
             fun path(s: String) = when (s) {
                 "redirect" -> TcpPath.REDIRECT
+                "tproxy" -> TcpPath.TPROXY
                 "tun" -> TcpPath.TUN
                 "direct" -> TcpPath.DIRECT
                 else -> error(invalid)

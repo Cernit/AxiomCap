@@ -174,35 +174,33 @@ func TestTUNProtocols(t *testing.T) {
 				if tcpFlows.Load() != 1 || udpFlows.Load() != 1 || e.traffic.up.Load() == 0 || e.traffic.down.Load() == 0 {
 					t.Fatal(tcpFlows.Load(), udpFlows.Load())
 				}
-				if backend == "vpn" {
-					t.Run("reuse", func(t *testing.T) {
-						// A short, server-closed HTTP connection lets the app
-						// immediately use its old source port for a new request.
-						client := tcpip.FullAddress{Addr: local.AddressWithPrefix.Address, Port: 38761}
-						for i := range 2 {
-							if i > 0 {
-								time.Sleep(1500 * time.Millisecond)
-							}
-							ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-							conn, err := gonet.DialTCPWithBind(ctx, s, client, dest, addr.proto)
-							cancel()
-							if err != nil {
-								t.Fatalf("connection %d: %v", i+1, err)
-							}
-							conn.SetDeadline(time.Now().Add(3 * time.Second))
-							_, err = io.WriteString(conn, "GET /local HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\n\r\n")
-							if err != nil {
-								conn.Close()
-								t.Fatal(err)
-							}
-							body, err := io.ReadAll(conn)
-							conn.Close()
-							if err != nil || !strings.HasPrefix(string(body), "HTTP/1.1 403 ") {
-								t.Fatalf("connection %d: %v, %q", i+1, err, body)
-							}
+				t.Run("reuse", func(t *testing.T) {
+					// A short, server-closed HTTP connection lets the app
+					// immediately use its old source port for a new request.
+					client := tcpip.FullAddress{Addr: local.AddressWithPrefix.Address, Port: 38761}
+					for i := range 2 {
+						if i > 0 {
+							time.Sleep(1500 * time.Millisecond)
 						}
-					})
-				}
+						ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+						conn, err := gonet.DialTCPWithBind(ctx, s, client, dest, addr.proto)
+						cancel()
+						if err != nil {
+							t.Fatalf("connection %d: %v", i+1, err)
+						}
+						conn.SetDeadline(time.Now().Add(3 * time.Second))
+						_, err = io.WriteString(conn, "GET /local HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\n\r\n")
+						if err != nil {
+							conn.Close()
+							t.Fatal(err)
+						}
+						body, err := io.ReadAll(conn)
+						conn.Close()
+						if err != nil || !strings.HasPrefix(string(body), "HTTP/1.1 403 ") {
+							t.Fatalf("connection %d: %v, %q", i+1, err, body)
+						}
+					}
+				})
 				m := stopDisk(t, e)
 				for i, key := range connections {
 					page := readPayloadCommand[packets.PayloadPage](t, e, command{
@@ -223,7 +221,7 @@ func TestTUNProtocols(t *testing.T) {
 					}
 					count[f.Transport]++
 				}
-				if count["TCP"] < 1 || backend == "vpn" && count["TCP"] < 3 || count["UDP"] < 1 {
+				if count["TCP"] < 3 || count["UDP"] < 1 {
 					t.Fatal(count)
 				}
 			})
