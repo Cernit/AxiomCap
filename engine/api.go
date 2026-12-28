@@ -206,7 +206,10 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return e.scriptSample(cmd.ID)
 	case "rootTraffic":
 		if t := e.counters(); t != nil {
-			return map[string]any{"IPv4": t.tcp4.snapshot(), "IPv6": t.tcp6.snapshot()}, nil
+			return map[string]any{
+				"IPv4": t.tcp4.snapshot(), "IPv6": t.tcp6.snapshot(),
+				"UDP4": t.udp4.snapshot(), "UDP6": t.udp6.snapshot(),
+			}, nil
 		}
 		return nil, nil
 	case "traffic":

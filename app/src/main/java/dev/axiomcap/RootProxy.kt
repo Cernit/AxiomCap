@@ -78,7 +78,7 @@ internal class RootProxy private constructor(
     }
 
     // Registration alone does not start a privileged listener. The shell
-    // tries it only where REDIRECT failed, never for raw packet captures.
+    // tries it for UDP and for TCP without REDIRECT, never for raw packets.
     fun registerRelay(context: Context, socket: String) {
         if (socket.isEmpty()) return
         require(socket.matches(Regex("axiomcap-tcp-(?:[a-f0-9]{24}|probe)")))
@@ -133,7 +133,7 @@ internal class RootProxy private constructor(
         require(port4 in 0..65535 && port6 in 0..65535) { "无效的监听端口" }
         val target = if (uids.isEmpty()) "all" else mode.name.lowercase() + ":" + uids.sorted().joinToString(",")
         val line = "$commandName $myUid $target $port4 $port6 ${if (tunReady) 1 else 0}" + if (packets) " packets" else ""
-        return RootCoverage.parse(command(line, 22_000L + 200L * uids.size))
+        return RootCoverage.parse(command(line, 32_000L + 200L * uids.size))
     }
 
     fun setup(
@@ -184,7 +184,11 @@ internal class RootProxy private constructor(
             )
             val warning = if (stalled.isEmpty()) "" else
                 stalled.joinToString("、") + " TCP 已多次发起握手，但代理未收到新连接。请停止抓包并检查转发路径，或切换到本地 VPN。"
-            RootTraffic(v4, v6, warning)
+            fun udp(key: String): RootUdpSample {
+                val item = stats.optJSONObject(key)
+                return RootUdpSample(item?.optLong("Read") ?: 0, item?.optLong("Written") ?: 0)
+            }
+            RootTraffic(v4, v6, udp("UDP4"), udp("UDP6"), warning)
         }.getOrNull()
     }
 

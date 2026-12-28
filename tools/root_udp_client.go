@@ -85,23 +85,25 @@ func serve() {
 	}
 	defer v6.Close()
 	go serveTCP(v6)
-	for _, port := range echoPorts {
-		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
-		if err != nil {
-			panic(err)
-		}
-		go func() {
-			buf := make([]byte, 65535)
-			for {
-				n, peer, err := c.ReadFromUDP(buf)
-				if err != nil {
-					return
-				}
-				c.WriteToUDP(buf[:n], peer)
+	for network, addr := range map[string]string{"udp4": "127.0.0.1", "udp6": "::1"} {
+		for _, port := range echoPorts {
+			c, err := net.ListenUDP(network, &net.UDPAddr{IP: net.ParseIP(addr), Port: port})
+			if err != nil {
+				panic(err)
 			}
-		}()
+			go func() {
+				buf := make([]byte, 65535)
+				for {
+					n, peer, err := c.ReadFromUDP(buf)
+					if err != nil {
+						return
+					}
+					c.WriteToUDP(buf[:n], peer)
+				}
+			}()
+		}
 	}
-	fmt.Println("Dual-stack TCP and IPv4 UDP echo ready")
+	fmt.Println("Dual-stack TCP and UDP echo ready")
 	serveTCP(listener)
 }
 
@@ -119,18 +121,18 @@ func serveTCP(listener net.Listener) {
 	}
 }
 
-func datagrams() error {
+func datagrams(network, host string, sizes ...int) error {
 	// Send to two destinations from one unconnected socket. Replies must
 	// retain their original source, payload and datagram boundary.
-	c, err := net.ListenUDP("udp4", nil)
+	c, err := net.ListenUDP(network, nil)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(4 * time.Second))
-	for _, size := range []int{17, 1350, 4096} {
+	for _, size := range sizes {
 		for _, port := range echoPorts {
-			dest := &net.UDPAddr{IP: net.IPv4(10, 0, 2, 2), Port: port}
+			dest := &net.UDPAddr{IP: net.ParseIP(host), Port: port}
 			msg := bytes.Repeat([]byte{byte(port)}, size)
 			if _, err := c.WriteToUDP(msg, dest); err != nil {
 				return err
@@ -138,7 +140,7 @@ func datagrams() error {
 			buf := make([]byte, 65535)
 			n, peer, err := c.ReadFromUDP(buf)
 			if err != nil {
-				return fmt.Errorf("echo port %d size %d: %w", port, size, err)
+				return fmt.Errorf("echo %s size %d: %w", dest, size, err)
 			}
 			if !bytes.Equal(msg, buf[:n]) || peer.String() != dest.String() {
 				return fmt.Errorf("bad %d byte reply from %v, want %d from %v", n, peer, size, dest)
@@ -178,7 +180,12 @@ func echoTraffic() error {
 	if err := echoStream("tcp4", "10.0.2.2:18881"); err != nil {
 		return err
 	}
-	return datagrams()
+	if err := datagrams("udp4", "10.0.2.2", 17, 1350, 4096); err != nil {
+		return err
+	}
+	// Some emulator networks drop IPv6 fragments even without a proxy.
+	// Keep a separate direct baseline for that case.
+	return datagrams("udp6", "fec0::2", 17, 1200, 1350)
 }
 
 func blockedDNS() error {
@@ -207,6 +214,14 @@ func blockedDNS() error {
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "serve" {
 		serve()
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "echo6-large" {
+		if err := datagrams("udp6", "fec0::2", 4096); err != nil {
+			fmt.Println(err)
+			return
+		}
+		fmt.Println("OK")
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "echo" {

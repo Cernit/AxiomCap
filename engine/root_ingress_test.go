@@ -118,3 +118,29 @@ func TestRootRelayOwnerOriginalDestinationAndCounters(t *testing.T) {
 		})
 	}
 }
+
+func TestRootUDPRelayPrivateCheck(t *testing.T) {
+	e := newEngine()
+	ctx := e.switchMode(Config{Mode: "debug", Backend: "tproxy"})
+	defer e.switchMode(Config{Mode: "off"})
+	counters := e.counters()
+	client, server := net.Pipe()
+	defer client.Close()
+	_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+	go e.handleRelay(ctx, server, counters, func(int, string, int, string, int) string { t.Error("probe resolved an owner"); return "" }, nil)
+	if err := (rootrelay.Endpoints{UDP: true}).Write(client); err != nil {
+		t.Fatal(err)
+	}
+	d := rootrelay.NewDatagrams(client, 0)
+	want := bytes.Repeat([]byte{0xa5}, rootrelay.UDPCheckSize)
+	if _, err := d.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	var got [rootrelay.UDPCheckSize]byte
+	if n, err := d.Read(got[:]); err != nil || !bytes.Equal(got[:n], want) {
+		t.Fatal(n, err)
+	}
+	if counters.up.Load() != 0 || counters.down.Load() != 0 || counters.udp4.read.Load() != 0 || counters.udp6.read.Load() != 0 || len(e.rows) != 0 {
+		t.Fatal("UDP probe polluted session")
+	}
+}

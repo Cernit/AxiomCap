@@ -278,3 +278,70 @@ func TestHTTPSPolicyRejectsInvalidStartBeforeSwitch(t *testing.T) {
 		}
 	}
 }
+
+// The same client socket must be able to continue a conversation with
+// another server port. Verify IP fragmentation and UDP checksums with a
+// second stack, including IPv6 where a zero UDP checksum is invalid.
+func TestTUNChangedUDPPort(t *testing.T) {
+	for _, tc := range []struct {
+		client, server string
+		proto          tcpip.NetworkProtocolNumber
+	}{{"10.0.0.2", "192.0.2.7", ipv4.ProtocolNumber}, {"fd42::2", "2001:db8::7", ipv6.ProtocolNumber}} {
+		t.Run(tc.client, func(t *testing.T) {
+			makeStack := func() (*stack.Stack, *channel.Endpoint) {
+				s := stack.New(stack.Options{
+					NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
+					TransportProtocols: []stack.TransportProtocolFactory{udp.NewProtocol},
+				})
+				dev := channel.New(32, 1500, "")
+				t.Cleanup(func() { dev.Close(); s.Destroy() })
+				if err := s.CreateNIC(1, dev); err != nil {
+					t.Fatal(err)
+				}
+				s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}, {Destination: header.IPv6EmptySubnet, NIC: 1}})
+				return s, dev
+			}
+			peer, link := makeStack()
+			app, receive := makeStack()
+			addr := func(host string) tcpip.Address {
+				ip := net.ParseIP(host)
+				if ip.To4() != nil {
+					ip = ip.To4()
+				}
+				return tcpip.AddrFromSlice(ip)
+			}
+			if err := peer.SetSpoofing(1, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := app.AddProtocolAddress(1, tcpip.ProtocolAddress{Protocol: tc.proto, AddressWithPrefix: addr(tc.client).WithPrefix()}, stack.AddressProperties{}); err != nil {
+				t.Fatal(err)
+			}
+			client, err := gonet.DialUDP(app, &tcpip.FullAddress{Addr: addr(tc.client), Port: 50001}, nil, tc.proto)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			conn := tunUDPConn{stack: peer, id: stack.TransportEndpointID{LocalAddress: addr(tc.server), LocalPort: 1234, RemoteAddress: addr(tc.client), RemotePort: 50001}}
+			for _, size := range []int{0, 17, 4096} {
+				msg := strings.Repeat("x", size)
+				if _, err := conn.WriteFrom([]byte(msg), 9000); err != nil {
+					t.Fatal(err)
+				}
+				for p := link.Read(); p != nil; p = link.Read() {
+					v := p.ToView()
+					p.DecRef()
+					incoming := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), v.AsSlice()...))})
+					v.Release()
+					receive.InjectInbound(tc.proto, incoming)
+					incoming.DecRef()
+				}
+				_ = client.SetReadDeadline(time.Now().Add(time.Second))
+				buf := make([]byte, 8192)
+				n, remote, err := client.ReadFrom(buf)
+				if err != nil || remote.String() != net.JoinHostPort(tc.server, "9000") || string(buf[:n]) != msg {
+					t.Fatalf("size %d: got %d from %v: %v", size, n, remote, err)
+				}
+			}
+		})
+	}
+}

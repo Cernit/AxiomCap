@@ -2,11 +2,15 @@ package dev.axiomcap
 
 import android.os.ParcelFileDescriptor
 import android.os.Process as OsProcess
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.junit.Assert.*
@@ -26,6 +30,10 @@ class RootProxyTest {
         assertFalse(native.allTun)
         assertEquals(TcpPath.TPROXY, native.tcp6)
         assertTrue(RootCoverage.parse("OK tproxy tproxy 0 0").tcp)
+        assertTrue(RootCoverage.parse("OK tun tun tun tun").allTun)
+        assertFalse(RootCoverage.parse("OK tun tun tun tproxy").allTun)
+        assertTrue(RootCoverage.parse("OK direct direct direct tproxy").usable)
+        assertThrows(IllegalStateException::class.java) { RootCoverage.parse("OK tun tun redirect tun") }
         assertFalse(full.allTun)
         assertTrue(RootCoverage.parse("OK tun tun 1 1").allTun)
         assertFalse(RootCoverage.parse("OK tun tun 0 1").allTun)
@@ -66,6 +74,21 @@ class RootProxyTest {
         ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
             .bufferedReader().use { it.readText().trim() }
 
+    // The emulator Process adapter has no real waitFor. The shell closes
+    // stdout after its EXIT trap, once both families have been cleaned up.
+    // Polling iptables during cleanup can lose the xtables lock and return
+    // empty output while the chains still exist.
+    private fun disconnectAndAwaitCleanup(process: Process) {
+        process.outputStream.close()
+        val output = process.inputStream as FileInputStream
+        val poll = StructPollfd().apply {
+            fd = output.fd
+            events = OsConstants.POLLIN.toShort()
+        }
+        assertEquals("Root shell did not exit", 1, Os.poll(arrayOf(poll), 5_000))
+        assertEquals("unexpected Root shell output", -1, output.read())
+    }
+
     private fun proxy(process: Process) =
         RootProxy.start(process, app.assets.open("root_proxy.sh").bufferedReader().use { it.readText() })
 
@@ -103,7 +126,7 @@ class RootProxyTest {
                 proxy.registerRelay(app, reply.str("Relay"))
                 proxy.setup(OsProcess.myUid(), mode, uids, reply.getInt("Port4"), reply.getInt("Port6"), true)
                 val coverage = checkNotNull(proxy.coverage)
-                assertTrue(coverage.udp4 && coverage.udp6)
+                assertTrue(coverage.udp4.forwarded && coverage.udp6.forwarded)
                 assertTrue(proxy.verifyHealthy())
                 for (cmd in listOf("iptables", "ip6tables")) {
                     val tcp = if (cmd == "ip6tables") coverage.tcp6 else coverage.tcp4
@@ -226,12 +249,11 @@ class RootProxyTest {
             assertFalse(reply.optBoolean("TUN"))
             proxy.registerRelay(app, reply.str("Relay"))
             proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 0, 0, false)
-            assertEquals(RootCoverage(TcpPath.TPROXY, TcpPath.TPROXY, false, false), proxy.coverage)
+            assertEquals(RootCoverage(TcpPath.TPROXY, TcpPath.TPROXY, UdpPath.TPROXY, UdpPath.TPROXY), proxy.coverage)
             expectRecordedEcho(reply, "fec0::2")
+            assertEquals("OK", run("su 2000 /data/local/tmp/axiomcap-h3 echo"))
             assertFalse("dead listener reported healthy", proxy.verifyHealthy())
-            process.outputStream.close()
-            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (System.nanoTime() < end && run("su 0 iptables -t mangle -S").contains("AXIOMCAP_")) Thread.sleep(40)
+            disconnectAndAwaitCleanup(process)
             for (family in listOf(4, 6)) assertNoNative(family)
         } finally {
             proxy.close()
@@ -241,9 +263,41 @@ class RootProxyTest {
 
     private fun assertNoNative(family: Int) {
         val cmd = if (family == 4) "iptables" else "ip6tables"
-        assertFalse(run("su 0 $cmd -t mangle -S").contains("AXIOMCAP_TPROXY"))
+        val rules = run("su 0 $cmd -w 5 -t mangle -S")
+        assertTrue(rules, rules.contains("-P OUTPUT"))
+        assertFalse(rules, rules.contains("AXIOMCAP_TPROXY"))
         assertFalse(run("su 0 ip -$family rule show").contains("lookup 45946"))
         assertFalse(run("su 0 ip -$family route show table 45946").contains("dev lo"))
+    }
+
+    @Test
+    fun emulatorUdpIndependentFallback() {
+        // Fail the IPv6 UDP self-check after both native hooks are installed.
+        // TCP must retain its shared local route. Then kill only UDP4 to
+        // verify that the health check tracks this helper independently.
+        val script = app.assets.open("root_proxy.sh").bufferedReader().use { it.readText() }
+            .replace("pending_steps=3", "pending_steps=3\n        if [ \"\$1:\$2\" = 6:udp ]; then return 1; fi")
+            .replace("PING)", "PING)\n            if [ -n \"\$checked\" ]; then stop_relay \"\$udp_native4\"; fi; checked=1")
+        val proxy = RootProxy.start(shell(), script)
+        try {
+            val tun = checkNotNull(proxy.openTun(app))
+            val reply = Bridge.invoke("switch", "Config" to json("Mode" to "debug", "Backend" to "tproxy"), "FD" to tun.detachFd())
+            app.attachBackend(proxy, "tproxy", "")
+            proxy.registerRelay(app, reply.str("Relay"))
+            proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 0, 0, true)
+            assertEquals(RootCoverage(TcpPath.TPROXY, TcpPath.TPROXY, UdpPath.TPROXY, UdpPath.TUN), proxy.coverage)
+            assertFalse(run("su 0 ip6tables -t mangle -S").contains("AXIOMCAP_TPROXY_UDP"))
+            expectRecordedEcho(reply, "fec0::2")
+            assertEquals("OK", run("su 2000 /data/local/tmp/axiomcap-h3 echo"))
+            val report = checkNotNull(proxy.checkHealth())
+            assertTrue(report.udp4.read > 0 && report.udp4.written > 0)
+            assertTrue(report.udp6.read > 0 && report.udp6.written > 0)
+            assertFalse("dead UDP listener reported healthy", proxy.verifyHealthy())
+        } finally {
+            proxy.close()
+            shutdown()
+        }
+        for (family in listOf(4, 6)) assertNoNative(family)
     }
 
     @Test
@@ -456,9 +510,10 @@ class RootProxyTest {
             when (mode) {
                 PathTest.RAW -> assertTrue(coverage.allTun)
                 PathTest.TUN -> assertTrue(coverage.tcp4 == TcpPath.TUN && coverage.tcp6 == TcpPath.TUN)
-                PathTest.NATIVE -> assertEquals(RootCoverage(TcpPath.TPROXY, TcpPath.TPROXY, true, true), coverage)
+                PathTest.NATIVE -> assertEquals(RootCoverage(TcpPath.TPROXY, TcpPath.TPROXY, UdpPath.TPROXY, UdpPath.TPROXY), coverage)
                 PathTest.FAILED_HANDOFF, PathTest.MARK_CONFLICT -> {
-                    assertEquals(RootCoverage(TcpPath.REDIRECT, TcpPath.TUN, true, true), coverage)
+                    val udp4 = if (mode == PathTest.MARK_CONFLICT) UdpPath.TPROXY else UdpPath.TUN
+                    assertEquals(RootCoverage(TcpPath.REDIRECT, TcpPath.TUN, udp4, UdpPath.TUN), coverage)
                     assertNoNative(6)
                 }
                 PathTest.AUTO -> if (!device) {
@@ -469,6 +524,8 @@ class RootProxyTest {
             }
             val before = checkNotNull(proxy.checkHealth())
             assertEquals("", before.warning)
+            assertEquals(RootUdpSample(), before.udp4)
+            assertEquals(RootUdpSample(), before.udp6)
             for (sample in listOf(before.ipv4, before.ipv6)) {
                 assertEquals(RootTcpSample(), sample.copy(syn = null))
                 assertEquals(0L, sample.syn ?: 0L)
@@ -516,6 +573,9 @@ class RootProxyTest {
             }
             val root = checkNotNull(proxy.checkHealth())
             assertEquals("", root.warning)
+            if (!tcpOnly) for (udp in listOf(root.udp4, root.udp6)) {
+                assertTrue(root.toString(), udp.read > 0 && udp.written > 0)
+            }
             for (tcp in listOf(root.ipv4, root.ipv6)) {
                 assertTrue(root.toString(), tcp.accepted > 0 && tcp.read > 0 && tcp.written > 0)
             }
@@ -578,7 +638,6 @@ class RootProxyTest {
     private fun checkEchoContent(archive: File, rows: List<Json>) {
         fun Json.read(op: String, vararg args: Pair<String, Any?>) =
             Bridge.invoke(op, "Path" to archive.path, "Session" to str("Session"), "ID" to str("Connection"), *args)
-        val echo = rows.filter { it.str("IP") == "10.0.2.2" }
         for (host in listOf("10.0.2.2", "fec0::2")) {
             val tcp = rows.single { it.str("IP") == host && it.str("Transport") == "TCP" }
             assertEquals(18881, tcp.optInt("Port"))
@@ -589,17 +648,18 @@ class RootProxyTest {
                 assertFalse(stream.getBoolean("HasGap"))
                 assertArrayEquals("$host $direction", expected.toByteArray(), Base64.decode(stream.str("Data"), Base64.DEFAULT))
             }
-        }
-        for (port in listOf(18881, 18882)) {
-            val udp = echo.single { it.str("Transport") == "UDP" && it.optInt("Port") == port }
-            val page = udp.read("payloadPage")
-            assertTrue(page.getBoolean("Datagram"))
-            assertEquals(6, page.getInt("Count"))
-            for (number in 1..6) {
-                val item = udp.read("payloadItem", "Offset" to number).getJSONArray("Items").getJSONObject(0)
-                assertEquals(number % 2 == 1, item.getBoolean("Up"))
-                val size = listOf(17, 1350, 4096)[(number - 1) / 2]
-                assertArrayEquals(ByteArray(size) { port.toByte() }, Base64.decode(item.str("Data"), Base64.DEFAULT))
+            val sizes = if (host == "fec0::2") listOf(17, 1200, 1350) else listOf(17, 1350, 4096)
+            for (port in listOf(18881, 18882)) {
+                val udp = rows.single { it.str("IP") == host && it.str("Transport") == "UDP" && it.optInt("Port") == port }
+                val page = udp.read("payloadPage")
+                assertTrue(page.getBoolean("Datagram"))
+                assertEquals(6, page.getInt("Count"))
+                for (number in 1..6) {
+                    val item = udp.read("payloadItem", "Offset" to number).getJSONArray("Items").getJSONObject(0)
+                    assertEquals(number % 2 == 1, item.getBoolean("Up"))
+                    val size = sizes[(number - 1) / 2]
+                    assertArrayEquals(ByteArray(size) { port.toByte() }, Base64.decode(item.str("Data"), Base64.DEFAULT))
+                }
             }
         }
     }
@@ -615,6 +675,8 @@ class RootProxyTest {
         }
         assertTrue(preview.toString(), preview.complete)
         assertEquals(TcpPath.REDIRECT, preview.tcp4)
+        assertEquals(UdpPath.TPROXY, preview.udp4)
+        assertEquals(UdpPath.TPROXY, preview.udp6)
         if (!run("su 0 cat /proc/net/ip6_tables_names").lines().contains("nat"))
             assertEquals(TcpPath.TPROXY, preview.tcp6)
         fun clean() {
@@ -640,7 +702,7 @@ class RootProxyTest {
                 p.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, false)
                 app.attachBackend(p, "tproxy", apps.single)
                 app.activated("root_fixture")
-                val actual = RootCoverage(TcpPath.REDIRECT, TcpPath.DIRECT, false, false)
+                val actual = RootCoverage(TcpPath.REDIRECT, TcpPath.DIRECT, UdpPath.DIRECT, UdpPath.DIRECT)
                 assertEquals(actual, app.rootCoverage)
                 shutdown()
                 assertNull(app.rootCoverage)
@@ -710,7 +772,7 @@ class RootProxyTest {
             }
             checkNotNull(proxy.openTun(app)).use {
                 proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2001), 0, 0, true)
-                assertEquals(RootCoverage(TcpPath.TUN, TcpPath.DIRECT, false, true), proxy.coverage)
+                assertEquals(RootCoverage(TcpPath.TUN, TcpPath.DIRECT, UdpPath.DIRECT, UdpPath.TUN), proxy.coverage)
                 assertTrue(proxy.verifyHealthy())
                 // The second shell must not erase the live rules during a probe.
                 proxy(shell()).use { it.probe(app, CaptureApps.forTarget("com.android.shell")) }
@@ -740,18 +802,13 @@ class RootProxyTest {
             assertTrue(run("su 0 ip -4 rule show").contains("lookup 45943"))
             checkNotNull(proxy.openTun(app)).use {
                 proxy.setup(OsProcess.myUid(), AppMode.INCLUDE, setOf(2000), 38010, 0, true)
-                assertEquals(RootCoverage(TcpPath.REDIRECT, TcpPath.TUN, false, true), proxy.coverage)
+                assertEquals(RootCoverage(TcpPath.REDIRECT, TcpPath.TUN, UdpPath.DIRECT, UdpPath.TUN), proxy.coverage)
                 assertTrue(proxy.verifyHealthy())
                 // Losing an active policy must not be reported as healthy.
                 run("su 0 ip -6 rule del pref 9971 iif lo fwmark 0x11000000/0x13000000 lookup 45942")
                 assertFalse(proxy.verifyHealthy())
                 // Simulate an app exit without a STOP command.
-                process.outputStream.close()
-                val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-                while (System.nanoTime() < end &&
-                    (run("su 0 iptables -t nat -S").contains("AXIOMCAP_OUT") ||
-                        run("su 0 ip -6 route show table 45942").contains("acudp"))
-                ) Thread.sleep(40)
+                disconnectAndAwaitCleanup(process)
                 assertFalse(run("su 0 iptables -t nat -S").contains("AXIOMCAP_OUT"))
                 assertFalse(run("su 0 ip6tables -t mangle -S").contains("AXIOMCAP_UDP"))
                 assertFalse(run("su 0 ip -6 route show table 45942").contains("acudp"))

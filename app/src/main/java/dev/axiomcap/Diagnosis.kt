@@ -165,6 +165,9 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                             if (paths.tcp4.forwarded) InfoRow("IPv4 TCP · ${paths.tcp4.label}", traffic.ipv4.summary)
                             if (paths.tcp6.forwarded) InfoRow("IPv6 TCP · ${paths.tcp6.label}", traffic.ipv6.summary)
                             if (paths.tcp) Note("按应用与代理之间的连接计数，SYN 包含重传。收到和回送数据按连接各计一次。")
+                            if (paths.udp4.forwarded) InfoRow("IPv4 UDP · ${paths.udp4.label}", traffic.udp4.summary)
+                            if (paths.udp6.forwarded) InfoRow("IPv6 UDP · ${paths.udp6.label}", traffic.udp6.summary)
+                            if (paths.udp) Note("UDP 按引擎与本机转发入口之间的数据报计数，包含 QUIC。单向流量也可能是正常的。")
                             if (traffic.warning.isNotBlank()) Note(traffic.warning, true)
                         }
                     }
