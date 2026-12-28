@@ -159,17 +159,22 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 		return f, [][]byte{first}
 	}
 	var ch clientHello
+	gotHello := false
 	select {
 	case ch = <-offer:
+		gotHello = true
 		f.Protocol, f.Transport = "QUIC", "QUIC "+version.String()
 		f.Host, f.ALPN, f.Application = ch.host, visibleALPN(ch.protos), tlsApplication(ch)
 	case <-ctx.Done():
 	case <-time.After(300 * time.Millisecond):
 	}
 	c, session, active := e.config()
-	f.TLSReason = c.tlsDecision(f, ca, ch.offers(http3.NextProtoH3))
-	if active == ctx && ctx.Err() == nil && f.TLSReason == "" &&
+	if gotHello {
+		f.TLSReason = c.tlsDecision(f, ca, ch.offers(http3.NextProtoH3))
+	}
+	if gotHello && active == ctx && ctx.Err() == nil && f.TLSReason == "" &&
 		c.match(f, nil, 0, "block") == nil {
+		f.noSNI = !validServerName(ch.host)
 		selected = f
 		endpoint.committed.Store(true)
 	}
@@ -230,7 +235,11 @@ func (e *Engine) serveHTTP3(client *quic.Conn, f flow, session string) {
 	defer client.CloseWithError(0, "")
 	version := client.ConnectionState().Version
 	f.Transport = "QUIC " + version.String()
-	up := e.h3Transport(f.addr(), version)
+	noSNIIP := ""
+	if f.noSNI {
+		noSNIIP = f.IP
+	}
+	up := e.h3TransportWithOptions(f.addr(), version, noSNIIP)
 	defer up.Close()
 	srv := http3.Server{
 		Handler: e.proxy(f, true, session, up), MaxHeaderBytes: 128 << 10,

@@ -350,3 +350,45 @@ func TestQUICSharedTuple(t *testing.T) {
 		})
 	}
 }
+
+func TestQUICNoSNIIPDecryption(t *testing.T) {
+	e, ca := testAuthority(t, "probe")
+	macKey := bytes.Repeat([]byte{0x66}, 32)
+	ca.setShadowMac(macKey, 41)
+	_, _, ctx := e.config()
+	_, srvCA := testAuthority(t, "server")
+	originCert, err := srvCA.certificateForFlow(t.Context(), "127.0.0.1:443", &tls.ClientHelloInfo{ServerName: ""}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.ProtoMajor != 3 {
+			t.Errorf("not HTTP/3: %s", req.Proto)
+		}
+		_, _ = io.WriteString(w, "h3-ip:"+req.Host)
+	})
+	r := &multiplexRig{Engine: e, url: "https://127.0.0.1"}
+	r.setupQUIC(t, ctx, origin, originCert, ca, quic.Version1, "probe")
+	// Client trusts AxiomCapCa and connects to 127.0.0.1 without SNI.
+	tr := r.client.Transport.(*http3.Transport)
+	roots := x509.NewCertPool()
+	roots.AddCert(ca.root)
+	tr.TLSClientConfig = &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    roots,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			assertValidIPShadowExt(t, cs.PeerCertificates[0], macKey, 41, "127.0.0.1", originCert.Leaf.Raw)
+			return nil
+		},
+	}
+
+	if got := <-r.fetch(t.Context(), "/h3ip"); got != (result{200, "h3-ip:127.0.0.1"}) {
+		t.Fatalf("unexpected HTTP/3 IP result: %+v", got)
+	}
+	x := waitFor(t, e, func(x Exchange) bool {
+		return x.Protocol == "HTTPS/3" && x.Path == "/h3ip" && x.State == "已完成"
+	})
+	if x.Host != "127.0.0.1" || x.IP != "127.0.0.1" || x.Code != 200 {
+		t.Fatalf("unexpected HTTP/3 IP exchange: %+v", x.Summary)
+	}
+}

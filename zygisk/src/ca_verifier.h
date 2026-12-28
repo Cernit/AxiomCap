@@ -11,6 +11,7 @@ namespace axiom {
 inline constexpr uint8_t kShadowFlagHasChain = 1u << 0;
 inline constexpr uint8_t kShadowFlagHasScts = 1u << 1;
 inline constexpr uint8_t kShadowFlagHasOcsp = 1u << 2;
+inline constexpr uint8_t kShadowFlagIpTarget = 1u << 3;
 
 enum class VerifyResult {
   kVerified = 0,

@@ -1,5 +1,7 @@
 #include "ca_verifier.h"
 
+#include <arpa/inet.h>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -211,6 +213,7 @@ constexpr uint8_t kTagSequence = 0x30;
 constexpr uint8_t kTagContext0Constructed = 0xA0;
 constexpr uint8_t kTagContext1Primitive = 0x81;
 constexpr uint8_t kTagContext2Primitive = 0x82;
+constexpr uint8_t kTagContext7Primitive = 0x87;
 constexpr uint8_t kTagContext3Constructed = 0xA3;
 
 // OID 2.5.29.17 (subjectAltName)
@@ -382,10 +385,153 @@ struct ParsedLeaf {
   int64_t not_before = 0;
   int64_t not_after = 0;
   std::vector<std::string_view> dns_sans;
+  std::vector<DerSlice> ip_sans;
   bool has_shadow_ext = false;
   bool shadow_ext_critical = false;
   DerSlice shadow_ext_val;
 };
+
+bool is_ipv4_mapped_ipv6(const uint8_t* p, size_t len) {
+  if (p == nullptr || len != 16) return false;
+  for (size_t i = 0; i < 10; ++i) {
+    if (p[i] != 0) return false;
+  }
+  return p[10] == 0xFF && p[11] == 0xFF;
+}
+
+std::string format_canonical_ip(DerSlice ip) {
+  if (ip.data == nullptr) return {};
+  if (ip.len == 4) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%u.%u.%u.%u", ip.data[0], ip.data[1], ip.data[2], ip.data[3]);
+    return std::string(buf);
+  }
+  if (ip.len != 16) return {};
+  if (is_ipv4_mapped_ipv6(ip.data, ip.len)) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%u.%u.%u.%u", ip.data[12], ip.data[13], ip.data[14],
+                  ip.data[15]);
+    return std::string(buf);
+  }
+  uint16_t w[8];
+  for (int i = 0; i < 8; ++i) {
+    w[i] = static_cast<uint16_t>((static_cast<uint16_t>(ip.data[i * 2]) << 8) |
+                                 static_cast<uint16_t>(ip.data[i * 2 + 1]));
+  }
+  int best_start = -1;
+  int best_len = 0;
+  for (int i = 0; i < 8;) {
+    if (w[i] != 0) {
+      ++i;
+      continue;
+    }
+    int j = i;
+    while (j < 8 && w[j] == 0) ++j;
+    int run = j - i;
+    if (run >= 2 && run > best_len) {
+      best_start = i;
+      best_len = run;
+    }
+    i = j;
+  }
+  std::string out;
+  out.reserve(39);
+  for (int i = 0; i < 8;) {
+    if (i == best_start) {
+      out += "::";
+      i += best_len;
+      continue;
+    }
+    if (i > 0 && !(best_start >= 0 && i == best_start + best_len)) {
+      out.push_back(':');
+    }
+    char hex[8];
+    std::snprintf(hex, sizeof(hex), "%x", static_cast<unsigned>(w[i]));
+    out += hex;
+    ++i;
+  }
+  return out;
+}
+
+bool parse_ip_string(std::string_view s, uint8_t out[16], size_t* out_len) {
+  if (s.size() >= 2 && s.front() == '[' && s.back() == ']') {
+    s.remove_prefix(1);
+    s.remove_suffix(1);
+  }
+  if (size_t pct = s.find('%'); pct != std::string_view::npos) {
+    s = s.substr(0, pct);
+  }
+  if (s.empty() || s.size() >= 64) return false;
+  char buf[64];
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '\0') return false;
+    buf[i] = s[i];
+  }
+  buf[s.size()] = '\0';
+  if (inet_pton(AF_INET, buf, out) == 1) {
+    *out_len = 4;
+    return true;
+  }
+  if (inet_pton(AF_INET6, buf, out) == 1) {
+    if (is_ipv4_mapped_ipv6(out, 16)) {
+      std::memmove(out, out + 12, 4);
+      *out_len = 4;
+    } else {
+      *out_len = 16;
+    }
+    return true;
+  }
+  return false;
+}
+
+bool ip_slice_equals(DerSlice san, const uint8_t* bytes, size_t len) {
+  const uint8_t* san_data = san.data;
+  size_t san_len = san.len;
+  if (is_ipv4_mapped_ipv6(san_data, san_len)) {
+    san_data += 12;
+    san_len = 4;
+  }
+  return san_len == len && std::memcmp(san_data, bytes, len) == 0;
+}
+
+bool wildcard_dns_match(std::string_view pattern, std::string_view host) {
+  if (ascii_iequals(pattern, host)) return true;
+  if (pattern.size() > 2 && pattern[0] == '*' && pattern[1] == '.') {
+    std::string_view suffix = pattern.substr(1);
+    if (host.size() > suffix.size()) {
+      size_t prefix_len = host.size() - suffix.size();
+      std::string_view prefix = host.substr(0, prefix_len);
+      if (prefix.find('.') == std::string_view::npos &&
+          ascii_iequals(host.substr(prefix_len), suffix)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool expected_sni_matches_ip_leaf(std::string_view expected_sni, const ParsedLeaf& leaf) {
+  uint8_t ip_bytes[16];
+  size_t ip_len = 0;
+  if (parse_ip_string(expected_sni, ip_bytes, &ip_len)) {
+    for (const DerSlice& san : leaf.ip_sans) {
+      if (ip_slice_equals(san, ip_bytes, ip_len)) return true;
+    }
+    return false;
+  }
+  std::string_view sni = expected_sni;
+  if (!sni.empty() && sni.back() == '.') sni.remove_suffix(1);
+  if (sni.empty()) return false;
+  if (leaf.dns_sans.empty()) {
+    // Pure IP / probe-degraded leaf with no copied DNS SANs: allow HTTPDNS
+    // domain checks after session HMAC authentication succeeds.
+    return true;
+  }
+  for (std::string_view dns : leaf.dns_sans) {
+    if (wildcard_dns_match(dns, sni)) return true;
+  }
+  return false;
+}
 
 bool parse_extensions(DerSlice exts_explicit, ParsedLeaf* out) {
   DerSlice exts_seq;
@@ -435,6 +581,10 @@ bool parse_extensions(DerSlice exts_explicit, ParsedLeaf* out) {
           }
           if (valid_chars) {
             out->dns_sans.emplace_back(reinterpret_cast<const char*>(gn_val.data), gn_val.len);
+          }
+        } else if (gn_tag == kTagContext7Primitive) {
+          if (gn_val.len == 4 || gn_val.len == 16) {
+            out->ip_sans.push_back(gn_val);
           }
         }
       }
@@ -531,7 +681,7 @@ bool parse_shadow_ext(DerSlice ext, ParsedShadowExt* out) {
   if (p[0] != 'A' || p[1] != 'X' || p[2] != 'S' || p[3] != 'H') return false;
   if (p[4] != 1) return false;
   uint8_t flags = p[5];
-  if ((flags & ~0x07u) != 0) return false;
+  if ((flags & ~0x0Fu) != 0) return false;
   if (p[6] != 0 || p[7] != 0) return false;
 
   out->flags = flags;
@@ -686,16 +836,30 @@ VerifyResult ShadowVerifier::verify_leaf(const uint8_t* leaf_der,
     return VerifyResult::kExpired;
   }
 
-  // AxiomCap MITM leaf certs always carry a single exact dNSName SAN.
-  if (leaf.dns_sans.size() != 1) {
-    return VerifyResult::kSanMismatch;
-  }
-  std::string canonical_sni = ascii_lower(leaf.dns_sans[0]);
-  if (!expected_sni.empty()) {
-    std::string_view sni = expected_sni;
-    if (sni.back() == '.') sni.remove_suffix(1);
-    if (sni.empty() || !ascii_iequals(canonical_sni, sni)) {
+  std::string canonical_target;
+  if ((ext.flags & kShadowFlagIpTarget) != 0) {
+    if (leaf.ip_sans.empty()) {
       return VerifyResult::kSanMismatch;
+    }
+    canonical_target = format_canonical_ip(leaf.ip_sans[0]);
+    if (canonical_target.empty()) {
+      return VerifyResult::kSanMismatch;
+    }
+    if (!expected_sni.empty() && !expected_sni_matches_ip_leaf(expected_sni, leaf)) {
+      return VerifyResult::kSanMismatch;
+    }
+  } else {
+    // Domain-targeted AxiomCap MITM leaf certs always carry a single exact dNSName SAN.
+    if (leaf.dns_sans.size() != 1 || !leaf.ip_sans.empty()) {
+      return VerifyResult::kSanMismatch;
+    }
+    canonical_target = ascii_lower(leaf.dns_sans[0]);
+    if (!expected_sni.empty()) {
+      std::string_view sni = expected_sni;
+      if (sni.back() == '.') sni.remove_suffix(1);
+      if (sni.empty() || !ascii_iequals(canonical_target, sni)) {
+        return VerifyResult::kSanMismatch;
+      }
     }
   }
 
@@ -705,8 +869,8 @@ VerifyResult ShadowVerifier::verify_leaf(const uint8_t* leaf_der,
   hmac_sha256_update(&mac, reinterpret_cast<const uint8_t*>(kTranscriptPrefix), sizeof(kTranscriptPrefix));
   hmac_sha256_update_u32_le(&mac, static_cast<uint32_t>(leaf.spki_raw.len));
   hmac_sha256_update(&mac, leaf.spki_raw.data, leaf.spki_raw.len);
-  hmac_sha256_update_u32_le(&mac, static_cast<uint32_t>(canonical_sni.size()));
-  hmac_sha256_update(&mac, reinterpret_cast<const uint8_t*>(canonical_sni.data()), canonical_sni.size());
+  hmac_sha256_update_u32_le(&mac, static_cast<uint32_t>(canonical_target.size()));
+  hmac_sha256_update(&mac, reinterpret_cast<const uint8_t*>(canonical_target.data()), canonical_target.size());
   hmac_sha256_update_u64_le(&mac, static_cast<uint64_t>(leaf.not_before));
   hmac_sha256_update_u64_le(&mac, static_cast<uint64_t>(leaf.not_after));
   hmac_sha256_update_u64_le(&mac, ext.session_mac_gen);

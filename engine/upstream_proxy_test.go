@@ -624,3 +624,89 @@ func TestTProxyLocalProxyDynamicUpdateAndBlockRule(t *testing.T) {
 		t.Fatal("expected local proxy to be cleared")
 	}
 }
+
+func TestTProxyLocalHTTPProxyConnectIPNoSNIDecrypts(t *testing.T) {
+	originAddr, originCert, _, closeOrigin := startSelfSignedIPHTTPServer(
+		t, "tcp4", "127.0.0.1:0", []net.IP{net.IPv4(127, 0, 0, 1)}, nil,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "connect-ip-ok:"+r.URL.Path)
+		}),
+	)
+	defer closeOrigin()
+
+	proxy := startMockLocalProxy(t, map[string]string{
+		originAddr: originAddr,
+	})
+	defer proxy.ln.Close()
+
+	e := newEngine()
+	der, caCert := testIssueEngineCA(t, e)
+	e.originalDst = func(*net.TCPConn) (net.IP, int, error) {
+		return net.IPv4(127, 0, 0, 1), proxy.port, nil
+	}
+	macKey := bytes.Repeat([]byte{0x44}, 32)
+	out, err := e.execute(command{
+		Op:   "switch",
+		Data: der,
+		Config: Config{
+			Mode:         "debug",
+			Backend:      "tproxy",
+			HTTPS:        true,
+			UnpinMacKey:  macKey,
+			UnpinMacGen:  31,
+			LocalProxies: []string{fmt.Sprintf("127.0.0.1:%d", proxy.port)},
+		},
+	}, func(int, string, int, string, int) string { return "dev.netlab" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.execute(command{Op: "switch", Config: Config{Mode: "off"}}, nil)
+
+	port4 := out.(map[string]any)["Port4"].(int)
+	raw, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", port4), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := fmt.Fprintf(raw, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", originAddr, originAddr); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(raw)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("CONNECT failed: resp=%v err=%v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(caCert)
+	tc := tls.Client(&prefixConn{Conn: raw, r: br}, &tls.Config{
+		ServerName: "127.0.0.1",
+		RootCAs:    roots,
+		NextProtos: []string{"http/1.1"},
+	})
+	if err := tc.Handshake(); err != nil {
+		t.Fatalf("CONNECT IP TLS handshake failed: %v", err)
+	}
+	assertValidIPShadowExt(t, tc.ConnectionState().PeerCertificates[0], macKey, 31, "127.0.0.1", originCert.Raw)
+
+	if _, err := fmt.Fprintf(tc, "GET /ip-proxy HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", originAddr); err != nil {
+		t.Fatal(err)
+	}
+	hr, err := http.ReadResponse(bufio.NewReader(tc), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(hr.Body)
+	hr.Body.Close()
+	if hr.StatusCode != 200 || string(body) != "connect-ip-ok:/ip-proxy" {
+		t.Fatalf("resp=%d body=%q", hr.StatusCode, string(body))
+	}
+	x := waitFor(t, e, func(x Exchange) bool {
+		return x.Protocol == "HTTPS/1.1" && x.Path == "/ip-proxy" && x.State == "已完成"
+	})
+	if x.Host != "127.0.0.1" || x.IP != "127.0.0.1" || x.Code != 200 {
+		t.Fatalf("unexpected CONNECT IP exchange: %+v", x.Summary)
+	}
+}

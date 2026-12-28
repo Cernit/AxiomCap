@@ -320,6 +320,7 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 		x.TLSReason = c.tlsDecision(sniFlow, ca, ch.offers("h2") || ch.offers("http/1.1") || len(ch.protos) == 0 && inspectPort(f.Port) && f.Port != 853)
 	}
 	if f.Protocol == "TLS" && x.TLSReason == "" {
+		f.noSNI = !validServerName(ch.host)
 		destAddr := f.addr()
 		t := tls.Server(client, &tls.Config{
 			GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -429,7 +430,11 @@ func (e *Engine) serve(ctx context.Context, client net.Conn, closed <-chan struc
 // Each downstream connection owns one upstream pool. Streams share a transport,
 // never decisions, request contexts or mutable exchange data.
 func (e *Engine) serveH2(ctx context.Context, conn net.Conn, closed <-chan struct{}, f flow, secure bool, session string) {
-	tr := e.transportWithProxy(f.addr(), 2, secure, f.upstream)
+	noSNIIP := ""
+	if secure && f.noSNI {
+		noSNIIP = f.IP
+	}
+	tr := e.transportWithOptions(f.addr(), 2, secure, f.upstream, noSNIIP)
 	defer tr.CloseIdleConnections()
 	e.serve(ctx, conn, closed, e.proxy(f, secure, session, tr))
 }

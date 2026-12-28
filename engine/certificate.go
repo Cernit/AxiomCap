@@ -151,16 +151,104 @@ func validServerName(host string) bool {
 	return true
 }
 
+func copyUpstreamSANs(bundle upstreamBundle, primaryIP, extraIP net.IP) (ips []net.IP, dnsNames []string) {
+	const (
+		maxIPs = 16
+		maxDNS = 32
+	)
+	ips = []net.IP{primaryIP}
+	seenIP := map[string]bool{primaryIP.String(): true}
+	addIP := func(raw net.IP) {
+		if len(ips) >= maxIPs {
+			return
+		}
+		ip := canonicalIP(raw.String())
+		if ip == nil {
+			return
+		}
+		s := ip.String()
+		if seenIP[s] {
+			return
+		}
+		seenIP[s] = true
+		ips = append(ips, ip)
+	}
+	if extraIP != nil {
+		addIP(extraIP)
+	}
+	if bundle.failed || len(bundle.certs) == 0 {
+		return ips, nil
+	}
+	leaf, err := x509.ParseCertificate(bundle.certs[0])
+	if err != nil {
+		return ips, nil
+	}
+	for _, rawIP := range leaf.IPAddresses {
+		addIP(rawIP)
+	}
+	seenDNS := map[string]bool{}
+	addDNS := func(rawName string) {
+		if len(dnsNames) >= maxDNS {
+			return
+		}
+		name := domain(rawName)
+		if name == "" || seenDNS[name] {
+			return
+		}
+		valid := validServerName(name)
+		if !valid && strings.HasPrefix(name, "*.") {
+			rest := strings.TrimPrefix(name, "*.")
+			valid = validServerName(rest) && strings.Contains(rest, ".")
+		}
+		if !valid {
+			return
+		}
+		seenDNS[name] = true
+		dnsNames = append(dnsNames, name)
+	}
+	for _, rawName := range leaf.DNSNames {
+		addDNS(rawName)
+	}
+	if len(dnsNames) == 0 {
+		if cn := domain(leaf.Subject.CommonName); validServerName(cn) && strings.Contains(cn, ".") {
+			addDNS(cn)
+		}
+	}
+	return ips, dnsNames
+}
+
 func (ca *axiomCapCA) certificateForFlow(ctx context.Context, destAddr string, hello *tls.ClientHelloInfo, allowQUIC bool) (*tls.Certificate, error) {
 	return ca.certificateForFlowViaProxy(ctx, destAddr, hello, allowQUIC, nil)
 }
 
 func (ca *axiomCapCA) certificateForFlowViaProxy(ctx context.Context, destAddr string, hello *tls.ClientHelloInfo, allowQUIC bool, proxy *proxyUpstream) (*tls.Certificate, error) {
-	host := domain(hello.ServerName)
-	if !validServerName(host) {
+	rawHost := domain(hello.ServerName)
+	isIPTarget := false
+	var destIP, sniIP net.IP
+	target := rawHost
+	cacheKey := ""
+	if validServerName(rawHost) {
+		cacheKey = destAddr + "|" + rawHost
+	} else if rawHost == "" || canonicalIP(rawHost) != nil {
+		sniIP = canonicalIP(rawHost)
+		if destHost, _, err := net.SplitHostPort(destAddr); err == nil {
+			destIP = canonicalIP(destHost)
+		}
+		if destIP == nil {
+			destIP = sniIP
+		}
+		if destIP == nil {
+			return nil, errors.New("无效的 TLS 服务器名称")
+		}
+		isIPTarget = true
+		target = destIP.String()
+		cacheKey = destAddr + "|ip|" + target
+		if sniIP != nil && !sniIP.Equal(destIP) {
+			cacheKey += "|" + sniIP.String()
+		}
+	} else {
 		return nil, errors.New("无效的 TLS 服务器名称")
 	}
-	cacheKey := destAddr + "|" + host
 	if proxy != nil && proxy.addr != "" {
 		cacheKey = proxy.addr + "|" + cacheKey
 	}
@@ -183,14 +271,21 @@ func (ca *axiomCapCA) certificateForFlowViaProxy(ctx context.Context, destAddr s
 		macKey = append([]byte(nil), ca.macKey...)
 	}
 	macGen := ca.macGen
+	if isIPTarget && ca.upstream == nil {
+		ca.upstream = newUpstreamCertCache()
+	}
 	upstream := ca.upstream
 	ca.mu.Unlock()
 
 	var bundle upstreamBundle
 	degraded := false
-	if len(macKey) == 32 {
+	if len(macKey) == 32 || isIPTarget {
 		if destAddr != "" && upstream != nil {
-			bundle = upstream.lookupViaProxy(ctx, destAddr, host, allowQUIC, proxy)
+			probeSNI := target
+			if isIPTarget {
+				probeSNI = ""
+			}
+			bundle = upstream.lookupViaProxy(ctx, destAddr, probeSNI, allowQUIC, proxy)
 		} else {
 			bundle = upstreamBundle{failed: true}
 		}
@@ -206,8 +301,15 @@ func (ca *axiomCapCA) certificateForFlowViaProxy(ctx context.Context, destAddr s
 	if notAfter.After(ca.root.NotAfter) {
 		notAfter = ca.root.NotAfter.UTC().Truncate(time.Second)
 	}
+	var dnsNames []string
+	var ipAddrs []net.IP
+	if isIPTarget {
+		ipAddrs, dnsNames = copyUpstreamSANs(bundle, destIP, sniIP)
+	} else {
+		dnsNames = []string{target}
+	}
 	leaf := &x509.Certificate{
-		SerialNumber: big.NewInt(now.UnixNano()), DNSNames: []string{host},
+		SerialNumber: big.NewInt(now.UnixNano()), DNSNames: dnsNames, IPAddresses: ipAddrs,
 		NotBefore: notBefore, NotAfter: notAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
@@ -216,11 +318,12 @@ func (ca *axiomCapCA) certificateForFlowViaProxy(ctx context.Context, destAddr s
 		if err != nil {
 			return nil, err
 		}
-		ext, err := buildAxiomShadowExtension(
+		ext, err := buildAxiomShadowExtensionWithFlags(
 			macKey,
 			macGen,
 			spkiRaw,
-			host,
+			target,
+			isIPTarget,
 			notBefore.Unix(),
 			notAfter.Unix(),
 			bundle,

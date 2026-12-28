@@ -113,6 +113,7 @@ type flow struct {
 	Port                                        int
 	upstream                                    *proxyUpstream
 	localProxy                                  bool
+	noSNI                                       bool
 }
 type decision struct {
 	Action string
