@@ -3,6 +3,8 @@ package dev.axiomcap
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Process
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -15,30 +17,57 @@ internal fun Context.launcherApps() =
         .filter { CaptureApps.validPackage(it.activityInfo.packageName) }
         .distinctBy { it.activityInfo.packageName }
 
-// loadLabel can map another APK's resources into this process. Match package
-// names first and only scan localized labels on a miss or an explicit request.
-internal suspend fun Context.captureMatches(query: String, byLabel: Boolean): Json {
-    val context = currentCoroutineContext()
-    val apps = launcherApps().filter { it.activityInfo.packageName.length <= 255 }
-    val packages = if (byLabel) emptyList() else apps.filter {
-        it.activityInfo.packageName.contains(query, ignoreCase = true)
-    }.take(21).toList()
-    val labels = packages.isEmpty()
-    val items = JSONArray()
-    var truncated = false
-    for (info in if (labels) apps else packages.asSequence()) {
-        context.ensureActive()
-        val id = info.activityInfo.packageName
-        val label = runCatching { info.loadLabel(packageManager).toString().trim().take(128) }
-            .getOrDefault(id).ifEmpty { id }
-        if (labels && !label.contains(query, ignoreCase = true)) continue
-        if (items.length() == 20) {
-            truncated = true
-            break
-        }
-        items.put(json("packageName" to id, "label" to label))
+internal data class CaptureMatch(val id: String, val label: String, val installed: Boolean?, val launchable: Boolean)
+
+// Try a visible exact package even without a launcher. Keep saved IDs ahead
+// of other substring matches, including when Android hides the package.
+internal fun searchCaptureApps(
+    query: String,
+    byLabel: Boolean,
+    configured: Set<String>,
+    launchers: Set<String>,
+    resolve: (String) -> CaptureMatch?,
+): Pair<String, List<CaptureMatch>> {
+    val known = (configured + launchers).filter { it.length <= 255 }
+    if (!byLabel) {
+        val exact = listOf(query).filter(CaptureApps::validPackage) + known.filter { it.equals(query, ignoreCase = true) }
+        val packages = (exact.asSequence() + known.asSequence().filter { it.contains(query, ignoreCase = true) })
+            .distinct().mapNotNull(resolve).take(21).toList()
+        if (packages.isNotEmpty()) return "packageName" to packages
     }
-    return json("items" to items, "truncated" to truncated, "matchedBy" to if (labels) "label" else "packageName")
+    // Loading localized labels can map resources from another APK.
+    val labels = known.asSequence().mapNotNull(resolve)
+        .filter { it.label.contains(query, ignoreCase = true) }.take(21).toList()
+    return "label" to labels
+}
+
+internal suspend fun Context.captureMatches(query: String, byLabel: Boolean, configured: Set<String>): Json {
+    val context = currentCoroutineContext()
+    val launchers = launcherApps().associateBy { it.activityInfo.packageName }
+    val (matchedBy, matches) = searchCaptureApps(query, byLabel, configured, launchers.keys) { id ->
+        context.ensureActive()
+        val launcher = launchers[id]
+        val info = launcher?.activityInfo?.applicationInfo ?: runCatching {
+            packageManager.getApplicationInfo(id, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+        }.getOrNull()
+        if (info == null) {
+            // NameNotFound also covers packages invisible to this user/profile.
+            if (id in configured) CaptureMatch(id, id, null, false) else null
+        } else if (info.uid == Process.myUid()) {
+            null
+        } else {
+            val label = runCatching {
+                (launcher?.loadLabel(packageManager) ?: info.loadLabel(packageManager)).toString().trim().take(128)
+            }.getOrDefault(id).ifEmpty { id }
+            CaptureMatch(id, label, launcher != null || (info.flags and ApplicationInfo.FLAG_INSTALLED) != 0, launcher != null)
+        }
+    }
+    val items = JSONArray()
+    for (item in matches.take(20)) {
+        items.put(json("packageName" to item.id, "label" to item.label,
+            "installed" to item.installed, "launchable" to item.launchable))
+    }
+    return json("items" to items, "truncated" to (matches.size > 20), "matchedBy" to matchedBy)
 }
 
 enum class AppMode(val label: String) {

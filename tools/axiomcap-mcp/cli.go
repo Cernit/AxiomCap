@@ -2,20 +2,24 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const (
-	executableName    = "axiomcap-mcp"
-	executableVersion = "2.6.0"
-)
+const executableName = "axiomcap-mcp"
+
+//go:embed VERSION
+var versionFile string
+
+var executableVersion = strings.TrimSpace(versionFile)
 
 const usage = `axiomcap-mcp · AxiomCap 电脑连接程序
 
@@ -26,8 +30,8 @@ const usage = `axiomcap-mcp · AxiomCap 电脑连接程序
   forget --local 设备ID           只清理已无法联系的手机在本机的记录
   web [--no-open]                 启动本机网页
   serve                           启动 MCP stdio，无需填写地址
-  --version                       显示电脑程序和 MCP 服务版本
-  call 操作名 [JSON | -]          调用手机 API，- 从标准输入读取
+  --version                       显示本次执行的电脑程序版本
+  call 操作名 [JSON | -]          调用手机 API 或本机 server_info，- 从标准输入读取
 
 默认端口 9527。示例
   axiomcap-mcp connect 192.168.1.103
@@ -61,16 +65,9 @@ func main() {
 		err = d.run(ctx, args, os.Stdin, os.Stdout)
 	}
 	if err != nil {
-		switch err {
-		case errPair:
-			fmt.Fprintln(os.Stderr, "请先运行 axiomcap-mcp connect 手机IP")
-		case errUnauthorized:
-			fmt.Fprintln(os.Stderr, "手机未信任这台电脑，请运行 axiomcap-mcp connect 手机IP 重新配对。")
-		case errIdentity:
-			fmt.Fprintln(os.Stderr, "手机身份不匹配，已停止连接。请核对地址及已配对设备。")
-		case unavailable:
-			fmt.Fprintln(os.Stderr, "连接失败，请检查手机远程开关和网络，或运行 axiomcap-mcp connect 新地址。")
-		default:
+		if detail, ok := describeError(err, false); ok {
+			fmt.Fprintln(os.Stderr, detail)
+		} else {
 			fmt.Fprintln(os.Stderr, err)
 		}
 		os.Exit(1)
@@ -152,6 +149,20 @@ func (d *desktop) run(ctx context.Context, args []string, in io.Reader, out io.W
 		}
 		if len(data) > inputLimit(argument) || !json.Valid(data) {
 			return errors.New("invalid_argument")
+		}
+		if argument == "server_info" {
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(data, &fields) != nil || fields == nil || len(fields) != 0 {
+				return errors.New("invalid_argument")
+			}
+			return json.NewEncoder(out).Encode(running.info())
+		}
+		if argument == "capabilities" {
+			caps, err := d.phone("").capabilities(ctx, json.RawMessage(data))
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(out).Encode(caps)
 		}
 		var raw json.RawMessage
 		if err := d.phone("").post(ctx, argument, json.RawMessage(data), &raw); err != nil {

@@ -53,20 +53,21 @@ private fun smartDecode(bytes: ByteArray, remaining: Int): List<Step> =
     }
 
 @Composable
-fun CopyTextButton(label: String, value: String?) {
+fun CopyTextButton(label: String, value: String?, showLabel: Boolean = false) {
     val clipboard = LocalClipboard.current
     val app = LocalContext.current.applicationContext as CapApp
     val scope = rememberCoroutineScope()
-    TinyButton(Glyph.Copy, label, Body, 44, 18, enabled = value != null) {
-        if (value == null) return@TinyButton
+    fun copy() {
+        if (value == null) return
         if (value.length > 384 * 1024) {
             app.message = "文本超过剪贴板上限，请选中片段复制"
-            return@TinyButton
+            return
         }
         scope.launch {
             val clip = ClipData.newPlainText(label, value)
             try {
                 clipboard.setClipEntry(ClipEntry(clip))
+                if (showLabel && android.os.Build.VERSION.SDK_INT < 33) app.message = "已复制"
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -74,6 +75,8 @@ fun CopyTextButton(label: String, value: String?) {
             }
         }
     }
+    if (showLabel && value != null) Link(label, Active, Glyph.Copy, ::copy)
+    else TinyButton(Glyph.Copy, label, Body, 44, 18, enabled = value != null, onClick = ::copy)
 }
 
 @Composable

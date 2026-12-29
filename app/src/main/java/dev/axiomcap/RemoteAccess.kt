@@ -8,6 +8,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import java.util.Locale
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -20,8 +21,12 @@ internal data class RemotePeer(
 
 internal data class RemoteState(
     val port: Int = 0, val peers: List<RemotePeer> = emptyList(), val window: String = "",
-    val audit: List<Json> = emptyList(), val lan: String = "",
+    val audit: List<Json> = emptyList(), val lan: String = "", val setup: RemoteSetup? = null,
 )
+
+internal data class RemoteSetup(val url: String, val sha256: String) {
+    val prompt = "访问 $url 并根据指引配对抓包程序"
+}
 
 internal class RemoteAccess(private val app: CapApp) {
     val standby by lazy { RemoteStandby(app) }
@@ -110,6 +115,7 @@ internal class RemoteAccess(private val app: CapApp) {
             } else null
             val result = withContext(Dispatchers.IO) {
                 Bridge.invoke(op, "LAN" to link?.cidr.orEmpty(), "Path" to app.recordings.root,
+                    "APK" to if (link != null) app.applicationInfo.sourceDir else null,
                     "ID" to id, "Out" to app.noBackupFilesDir.absolutePath,
                     "Device" to if (opening) json("BackgroundStart" to standby.canStartInBackground()) else null,
                     "Data" to if (opening) RemoteIdentity.encoded else null)
@@ -118,7 +124,8 @@ internal class RemoteAccess(private val app: CapApp) {
                 RemotePeer(it.getString("id"), it.getString("client"), it.str("address"), it.str("code"), it.optLong("expiresMs"))
             }
             state = RemoteState(result.getInt("port"), peers, result.str("window"),
-                result.optJSONArray("audit")?.objects().orEmpty(), result.str("lan"))
+                result.optJSONArray("audit")?.objects().orEmpty(), result.str("lan"),
+                result.optJSONObject("setup")?.let { RemoteSetup(it.getString("url"), it.getString("sha256")) })
             if (opening) issue = ""
             if (watch?.window != state.window) {
                 watch?.close()
@@ -210,19 +217,29 @@ internal fun RemoteIndicator(nav: WorkspaceNavigator) {
 @Composable
 internal fun RemotePairingSheet(remote: RemoteAccess) {
     val peer = remote.state.peers.firstOrNull { it.pending } ?: return
-    key(peer.id) {
-        LaunchedEffect(peer.id) {
-            delay((peer.expiresMs - System.currentTimeMillis()).coerceAtLeast(0))
+    key(peer.id, peer.expiresMs) {
+        var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        val remaining = (peer.expiresMs - now).coerceAtLeast(0)
+        val seconds = (remaining + 999) / 1000
+        LaunchedEffect(Unit) {
+            // Align ticks to the phone's deadline, including after a background pause.
+            while (now < peer.expiresMs) {
+                delay((peer.expiresMs - now - 1) % 1000 + 1)
+                now = System.currentTimeMillis()
+            }
             remote.refresh()
         }
         Sheet("确认电脑配对", { remote.revoke(peer) }, footer = {
-            Footer("确认配对", "拒绝", { remote.revoke(peer) }, !remote.busy) { remote.approve(peer) }
+            Footer("确认配对", "拒绝", { remote.revoke(peer) }, seconds > 0 && !remote.busy) { remote.approve(peer) }
         }) {
             InfoRow("电脑", peer.client)
             InfoRow("地址", peer.address, true)
-            Label(peer.code.chunked(3).joinToString(" "), Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            Label(peer.code.chunked(3).joinToString(" "), Modifier.fillMaxWidth().padding(top = 12.dp),
                 32, Active, mono = true, align = TextAlign.Center)
-            Note("请确认是你刚发起的连接，且电脑上的六位码完全一致。${stamp(peer.expiresMs)} 前有效。")
+            val countdown = "剩余时间 %02d:%02d".format(Locale.ROOT, seconds / 60, seconds % 60)
+            Label(if (seconds > 0) countdown else "配对码已过期", Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                14, if (seconds <= 30) Danger else Muted, mono = true, align = TextAlign.Center)
+            Note("请确认是你刚发起的连接，且电脑上的六位码完全一致。")
             Note("远程开启时，这台电脑可查询可启动的应用、在后台开始或停止抓包、查看所有抓包内容、修改配置、删除会话和重放请求，无需再次确认。", true)
             if (remote.issue.isNotBlank()) Note(remote.issue, true)
         }
@@ -259,7 +276,7 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
                     Box(Modifier.gutter()) {
                         Segments(listOf("局域网", "ADB 转发"), if (lan) 0 else 1) { lan = it == 0 }
                     }
-                    Note(if (lan) "电脑与手机需在同一可信局域网。切换网络后可用新地址重连，配对关系保留。"
+                    Note(if (lan) "请连接同一可信局域网。开启后，局域网内的电脑可下载连接程序和 AI 使用说明。访问手机数据仍需配对。"
                         else "仅监听手机回环地址。在可信电脑上使用 ADB 转发端口。")
                 }
                 else -> ConnectionInstructions(state)

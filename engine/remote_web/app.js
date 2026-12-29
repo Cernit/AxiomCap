@@ -423,7 +423,7 @@ async function query(signal, cursor, job) {
     if (page.streamsLimited) info.push("流式正文快照达到上限");
     if (!page.scanComplete) info.push("扫描未完成");
     if (page.incomplete) info.push("覆盖不完整");
-    for (const [key, label] of Object.entries({evicted:"淘汰", recordingMissed:"漏记更新", bodyMisses:"正文缺失", unreadable:"不可读", unknownFailures:"异常未知", partialRecords:"记录不完整"})) {
+    for (const [key, label] of Object.entries({evicted:"淘汰", recordingMissed:"漏记更新", bodyMisses:"正文缺失", unreadable:"不可读", unknownFailures:"结果未知", partialRecords:"内容不完整"})) {
       if (page[key]) info.push(label + " " + page[key]);
     }
     text("coverage", info.join("  ·  "));
@@ -540,7 +540,7 @@ function showReport(result, anchor) {
   const metrics = element("div");
   metrics.className = "metrics";
   const values = [
-    ["HTTP 请求", http], ["异常", failures], ["P50", duration(latency.p50Ms)], ["P95", duration(latency.p95Ms)],
+    ["HTTP 请求", http], ["已确认异常", failures], ["P50", duration(latency.p50Ms)], ["P95", duration(latency.p95Ms)],
     ["最长耗时", duration(latency.longestMs)], ["时间跨度", duration(spanMs)]
   ];
   if (sites) values.push(["站点", sites.origins], ["路由", sites.routes]);
@@ -550,6 +550,14 @@ function showReport(result, anchor) {
     metrics.append(metric);
   }
   report.append(metrics);
+  const outcomes = result.report.outcomes;
+  if (outcomes) {
+    const coverage = element("p", "命中记录中，" + outcomes.unknown + " 条无法判断是否异常，" +
+      outcomes.partialRecords + " 条内容不完整，" + outcomes.encryptedConnections +
+      " 条为未解析的加密连接。这些情况可能重叠，不单独计为异常。");
+    coverage.className = "note";
+    report.append(coverage);
+  }
   const note = element("p", latency.count + " 条计入分位数和排行，排除断点等待、模拟和缺失计时。时间跨度包含等待。");
   note.className = "note";
   report.append(note);
@@ -646,7 +654,7 @@ async function analyze(signal, ref) {
       cursor = result.nextCursor;
       const info = ["命中 " + result.matched, "已扫描 " + result.scanned + " / " + result.total];
       if (result.incomplete) info.push("覆盖不完整");
-      if (result.unknownFailures) info.push("异常未知 " + result.unknownFailures);
+      if (result.unknownFailures) info.push("已扫描记录中结果未知 " + result.unknownFailures);
       if (result.unreadable) info.push("不可读 " + result.unreadable);
       if (cursor) info.push("继续扫描中…");
       else if (!result.scanComplete) info.push("仅统计可读记录");

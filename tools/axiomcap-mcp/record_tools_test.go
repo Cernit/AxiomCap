@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -87,6 +88,50 @@ func TestMCPRecordPageSizes(t *testing.T) {
 	if err := p.post(t.Context(), "records_list", listInput{}, &direct); err != nil || direct["limit"] != nil {
 		t.Fatal(err, direct)
 	}
+	if err := p.post(t.Context(), "records_list", toolJSON{"limit": 80, "includeContext": true}, &direct); err != nil || direct["limit"] != float64(80) {
+		t.Fatal("CLI page size", err, direct)
+	}
+	// A cached 2.6 tool declaration can send 80. Only the limit may change.
+	args := toolJSON{"source": "workingSet", "sessionId": "s", "limit": 80, "filter": toolJSON{"scope": []any{}, "isFailure": false}}
+	out := recordCall(t, c, "records_list", args)
+	if out["limit"] != float64(10) || !reflect.DeepEqual(out["filter"], args["filter"]) {
+		t.Fatal("legacy page altered query", out)
+	}
+}
+
+func TestMCPAdvertisedLimits(t *testing.T) {
+	c := connectTestClient(t, recordPhone(t, func(_ string, args toolJSON) toolJSON { return args }))
+	list, err := c.ListTools(t.Context(), &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"records_list": 20, "records_analyze": 20, "records_body": 2048, "sessions_list": 10, "records_fields": 10}
+	for _, tool := range list.Tools {
+		maximum, ok := want[tool.Name]
+		if !ok {
+			continue
+		}
+		var schema jsonschema.Schema
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil || json.Unmarshal(raw, &schema) != nil {
+			t.Fatal("invalid schema", tool.Name)
+		}
+		checkLimit := func(s *jsonschema.Schema, limit int) {
+			t.Helper()
+			if s == nil || s.Properties["limit"] == nil || s.Properties["limit"].Maximum == nil ||
+				*s.Properties["limit"].Maximum != float64(limit) {
+				t.Fatalf("%s: expected limit %d", tool.Name, limit)
+			}
+		}
+		checkLimit(&schema, maximum)
+		if tool.Name == "records_list" {
+			checkLimit(schema.Then, 10)
+		}
+		delete(want, tool.Name)
+	}
+	if len(want) != 0 {
+		t.Fatal("tools missing", want)
+	}
 }
 
 func TestMCPRecordScanPreservesArgumentsAndStopsAtFirstData(t *testing.T) {
@@ -119,6 +164,9 @@ func TestMCPRecordScanPreservesArgumentsAndStopsAtFirstData(t *testing.T) {
 
 func TestMCPAnalysisAndExtensionScans(t *testing.T) {
 	p := recordPhone(t, func(name string, args toolJSON) toolJSON {
+		if name == "records_analyze" && args["includeContext"] != true {
+			t.Error("dropped analysis context flag", args)
+		}
 		out := toolJSON{"instanceId": "i", "sessionId": "s", "source": "closedHistory", "version": "v", "total": 3000, "scanned": 1024, "scanComplete": false, "nextCursor": "a"}
 		if args["cursor"] == nil {
 			return out
@@ -141,6 +189,9 @@ func TestMCPAnalysisAndExtensionScans(t *testing.T) {
 	c := connectTestClient(t, p)
 	for _, key := range []string{"analyze", "checks", "fields", "tags", "messages"} {
 		q := toolJSON{"source": "closedHistory", "sessionId": "s", "version": "v"}
+		if key == "analyze" {
+			q["includeContext"] = true
+		}
 		out := recordCall(t, c, "records_"+key, q)
 		if key == "analyze" {
 			key = "report"

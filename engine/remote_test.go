@@ -173,8 +173,10 @@ func (d *remoteTest) request(name string) testPeer {
 	code := remote.Code(binding, p.key, d.pin, nonce, offer.Nonce)
 	p.id = offer.Request
 	var result remote.PairResponse
+	earliest := time.Now().Add(5 * time.Minute).UnixMilli()
 	body := d.post(p, "pair", remote.PairRequest{Request: p.id, Nonce: nonce}, 200, &result)
-	if bytes.Contains([]byte(body), []byte(`"code"`)) || result.Paired || result.ExpiresMs == 0 {
+	if bytes.Contains([]byte(body), []byte(`"code"`)) || result.Paired ||
+		result.ExpiresMs < earliest || result.ExpiresMs > time.Now().Add(5*time.Minute).UnixMilli() {
 		d.t.Fatal("unexpected response", body)
 	}
 	state := d.host(command{Op: "remoteStatus"})

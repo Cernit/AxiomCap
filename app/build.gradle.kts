@@ -1,4 +1,6 @@
+import groovy.json.JsonOutput
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 
 plugins {
@@ -68,6 +70,7 @@ android {
         compose = true
         buildConfig = true
     }
+    androidResources.noCompress.add("zip")
     sourceSets["main"].assets.directories.add(tunAssets.get().asFile.path)
     sourceSets["main"].assets.directories.add(zygiskAssets.get().asFile.path)
     // The Go and instrumented Android tests share expectations, never ship them in the app.
@@ -136,7 +139,79 @@ val bundleAnalysisSample = tasks.register<Sync>("bundleAnalysisSample") {
 android.sourceSets["main"].assets.directories.add(sampleAssets.get().asFile.path)
 tasks.named("preBuild") { dependsOn(bundleAnalysisSample) }
 
-// Use the resolved Android artifacts and the modules linked into libaxiom.
+// Desktop targets are independent of the phone ABIs. Keep one copy of each
+// archive in assets, even when the APK contains multiple libaxiom builds.
+val desktopSource = rootProject.file("tools/axiomcap-mcp")
+val desktopSkills = fileTree(desktopSource) {
+    include("skills/axiomcap/SKILL.md", "skills/axiomcap/references/*.md")
+}
+val desktopNotices = fileTree("src/main/assets/notices") {
+    include("Go.txt", "golang-x-sync.txt", "golang-x-net@*.txt", "golang-x-sys@*.txt",
+        "golang-x-time@*.txt", "golang-x-oauth2@*.txt")
+    include("flock@*.txt", "jsonschema-go@*.txt", "zeroconf@*.txt", "dns@*.txt", "mcp-go-sdk@*.txt",
+        "asm@*.txt", "encoding@*.txt", "uritemplate@*.txt")
+}
+val desktopVersion = desktopSource.resolve("VERSION").readText().trim()
+val desktopPrograms = listOf("darwin-arm64", "windows-amd64", "linux-amd64").associateWith { target ->
+    val (os, arch) = target.split("-")
+    val name = if (os == "windows") "axiomcap-mcp.exe" else "axiomcap-mcp"
+    val program = layout.buildDirectory.file("desktop/$target/$name")
+    tasks.register<Exec>("buildDesktop-$target") {
+        workingDir(desktopSource)
+        inputs.files(fileTree(desktopSource) {
+            include("**/*.go", "go.mod", "go.sum", "VERSION")
+            exclude("**/*_test.go")
+        }, fileTree(rootProject.file("remote")) {
+            include("*.go", "go.mod")
+            exclude("*_test.go")
+        })
+        outputs.file(program)
+        environment("GOOS", os)
+        environment("GOARCH", arch)
+        environment("CGO_ENABLED", "0")
+        commandLine("go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -X main.releaseStamp=AxiomCapMCP/$desktopVersion!",
+            "-o", program.get().asFile, ".")
+    }
+}
+val desktopArchives = desktopPrograms.map { (target, build) ->
+    tasks.register<Zip>("zipDesktop-$target") {
+        from(build) { filePermissions { unix("755") } }
+        from(desktopSkills)
+        from(rootProject.file("LICENSE"))
+        from(desktopNotices) { into("notices") }
+        archiveFileName.set("axiomcap-mcp-$target.zip")
+        destinationDirectory.set(layout.buildDirectory.dir("desktopArchives/$target"))
+        isPreserveFileTimestamps = false
+        isReproducibleFileOrder = true
+    }
+}
+val desktopAssets = layout.buildDirectory.dir("generated/desktopAssets")
+val bundleDesktop = tasks.register<Sync>("bundleDesktop") {
+    val version = desktopSource.resolve("VERSION")
+    val programs = desktopPrograms.mapValues { it.value.get().outputs.files.singleFile }
+    inputs.file(version)
+    from(desktopArchives) { into("downloads") }
+    from(desktopSource.resolve("index.md"))
+    from(desktopSkills)
+    into(desktopAssets.map { it.dir("ai") })
+    doLast {
+        fun File.sha256() = MessageDigest.getInstance("SHA-256").digest(readBytes()).joinToString("") { "%02x".format(it) }
+        fun entry(file: File) = mapOf("path" to "/" + file.relativeTo(destinationDir).invariantSeparatorsPath,
+            "size" to file.length(), "sha256" to file.sha256())
+        val packages = programs.mapValues { (target, program) ->
+            entry(destinationDir.resolve("downloads/axiomcap-mcp-$target.zip")) +
+                mapOf("executable" to program.name, "executableSha256" to program.sha256())
+        }
+        val skills = destinationDir.resolve("skills").walk().filter { it.isFile }.sortedBy { it.path }.map(::entry).toList()
+        check(destinationDir.resolve("index.md").isFile && destinationDir.resolve("skills/axiomcap/SKILL.md").isFile)
+        val manifest = mapOf("version" to desktopVersion, "packages" to packages, "skills" to skills)
+        destinationDir.resolve("manifest.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
+    }
+}
+android.sourceSets["main"].assets.directories.add(desktopAssets.get().asFile.path)
+tasks.named("preBuild") { dependsOn(bundleDesktop) }
+
+// Use the resolved Android artifacts and the modules linked into libaxiom and the desktop programs.
 // Keep build paths, compiler flags and test-only dependencies out of the APK.
 abstract class WriteOpenSourceModules : DefaultTask() {
     @get:Input abstract val libraries: ListProperty<String>
@@ -171,6 +246,7 @@ androidComponents.onVariants { variant ->
         })
         dependsOn(buildEngine)
         engines.from(nativeDir.map { it.asFileTree.matching { include("*/libaxiom.so") } })
+        engines.from(desktopPrograms.values)
     }
     variant.sources.assets?.addGeneratedSourceDirectory(modules, WriteOpenSourceModules::assets)
 }

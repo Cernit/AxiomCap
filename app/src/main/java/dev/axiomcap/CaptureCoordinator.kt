@@ -91,7 +91,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
             val apps = data.str("Action") == "capture_apps"
             val result = runCatching {
                 if (apps) withContext(Dispatchers.IO) {
-                    app.captureMatches(data.getString("Query"), data.optBoolean("ByLabel"))
+                    app.captureMatches(data.getString("Query"), data.optBoolean("ByLabel"), data.optJSONArray("Configured").strings())
                 }
                 else startFacts(remote = true).device
             }.getOrNull()

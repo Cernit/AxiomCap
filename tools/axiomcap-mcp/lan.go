@@ -8,7 +8,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -26,6 +25,7 @@ import (
 var (
 	errIdentity     = remote.ErrIdentity
 	errLocalKey     = errors.New("本机密钥不可用")
+	errVersion      = errors.New("version_mismatch")
 	errUnauthorized = errors.New("unauthorized")
 	errNeedsDevice  = errors.New("needs_device_action")
 	errPair         = errors.New("pair_required")
@@ -177,8 +177,16 @@ func (p *phone) post(ctx context.Context, name string, args, output any) error {
 	if err == nil {
 		err = decode(resp, name, output)
 	}
-	if id != "" && err != nil && (errors.Is(err, unavailable) || err.Error() == "timeout") {
-		return fmt.Errorf("%w (operationId=%s, check operations_get before retrying)", err, id)
+	if err != nil && (errors.Is(err, unavailable) || err.Error() == "timeout" || err.Error() == "outcome_unknown") {
+		if id == "" && captureWrite(name) {
+			var op captureOperation
+			if json.Unmarshal(data, &op) == nil && operationID.MatchString(op.ID) {
+				id = op.ID
+			}
+		}
+		if id != "" {
+			return &recoveryError{err, id}
+		}
 	}
 	return err
 }
@@ -200,12 +208,23 @@ func decode(resp *http.Response, name string, output any) error {
 			return errUnauthorized
 		case "needs_device_action":
 			return errNeedsDevice
-		case "forbidden", "not_found", "invalid_argument",
+		case "internal_error", "forbidden", "not_found", "invalid_argument",
 			"busy", "cursor_expired", "history_active", "history_closing", "history_damaged",
 			"revision_conflict", "confirmation_expired", "storage_failed", "outcome_unknown", "stale_session", "unsupported_scope", "output_limit", "timeout":
 			return errors.New(failure.Error)
 		}
 		return unavailable
+	}
+	if name == "capabilities" {
+		var caps struct {
+			Version string `json:"apiVersion"`
+		}
+		if json.Unmarshal(body, &caps) != nil || caps.Version == "" {
+			return unavailable
+		}
+		if caps.Version != apiVersion {
+			return errVersion
+		}
 	}
 	if json.Unmarshal(body, output) != nil {
 		return unavailable

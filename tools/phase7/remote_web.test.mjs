@@ -480,3 +480,18 @@ test("live updates use a first page request and never replace a new selection", 
   run('page.source = "closedHistory"; liveList.sync()');
   assert.equal(run('$("followLabel").hidden'), true);
 });
+
+test("analysis separates matched outcomes from scan coverage and supports older phones", () => {
+  const run = tab();
+  run(`const analysisResult = {matched:5, unknownFailures:12, partialRecords:9,
+    report:{http:4, failures:1, ranked:[], findings:0, latency:{count:3}, diagnosis:{},
+            outcomes:{unknown:2, partialRecords:3, encryptedConnections:1}}};
+    showReport(analysisResult);`);
+  assert.equal(run('$("report").children[0].children[1].children[0].textContent'), "已确认异常");
+  const note = run('$("report").children[1].textContent');
+  assert.match(note, /2 条无法判断/);
+  assert.match(note, /3 条内容不完整/);
+  assert.match(note, /1 条为未解析/);
+  run('delete analysisResult.report.outcomes; $("report").replaceChildren(); showReport(analysisResult)');
+  assert.match(run('$("report").children[1].textContent'), /3 条计入分位数/);
+});

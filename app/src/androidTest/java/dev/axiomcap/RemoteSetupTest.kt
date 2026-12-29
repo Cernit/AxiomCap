@@ -1,0 +1,150 @@
+package dev.axiomcap
+
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URI
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class RemoteSetupTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    private val app get() = ui.activity.application as CapApp
+
+    private fun ByteArray.sha256() = MessageDigest.getInstance("SHA-256").digest(this)
+        .joinToString("") { "%02x".format(it) }
+
+    @Test fun bundledProgramsAndSkillsMatchManifest() {
+        val assets = app.assets
+        val manifest = Json(assets.open("ai/manifest.json").bufferedReader().use { it.readText() })
+        val packages = manifest.getJSONObject("packages")
+        assertEquals(setOf("darwin-arm64", "linux-amd64", "windows-amd64"), packages.keys().asSequence().toSet())
+        assertEquals(3, assets.list("ai/downloads")!!.size)
+        fun read(file: Json): ByteArray {
+            val bytes = assets.open("ai" + file.getString("path")).use { it.readBytes() }
+            assertEquals(file.getInt("size"), bytes.size)
+            assertEquals(file.getString("sha256"), bytes.sha256())
+            return bytes
+        }
+        val skills = manifest.getJSONArray("skills").objects().associate {
+            it.getString("path").removePrefix("/") to read(it).sha256()
+        }
+        assertTrue("skills/axiomcap/SKILL.md" in skills)
+        for (target in packages.keys()) {
+            val pkg = packages.getJSONObject(target)
+            val executable = if (target == "windows-amd64") "axiomcap-mcp.exe" else "axiomcap-mcp"
+            assertEquals(executable, pkg.getString("executable"))
+            val expected = (skills + (executable to pkg.getString("executableSha256"))).toMutableMap()
+            ZipInputStream(read(pkg).inputStream()).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    if (entry.isDirectory || entry.name == "LICENSE" || entry.name.startsWith("notices/")) continue
+                    assertEquals(entry.name, expected.remove(entry.name), zip.readBytes().sha256())
+                }
+            }
+            assertTrue(expected.keys.toString(), expected.isEmpty())
+        }
+    }
+
+    @Test fun copyGuideAndManualCommandsStaySeparate() {
+        val setup = RemoteSetup("http://192.168.1.9:42000/", "ab".repeat(32))
+        val lan = RemoteState(port = 41000, lan = "192.168.1.9/24", setup = setup)
+        val state = mutableStateOf(lan)
+        var copied: String? = null
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                val clipboard = object : Clipboard by LocalClipboard.current {
+                    override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+                        copied = clipEntry?.clipData?.getItemAt(0)?.text?.toString()
+                    }
+                }
+                CompositionLocalProvider(LocalClipboard provides clipboard) {
+                    WorkspaceTheme(Appearance.LIGHT) { Column { ConnectionInstructions(state.value) } }
+                }
+            }
+        }
+        val prompt = "访问 http://192.168.1.9:42000/ 并根据指引配对抓包程序"
+        ui.onNodeWithText(prompt).assertIsDisplayed()
+        ui.onNodeWithText("HTTPS（自签名证书）", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("复制给 AI").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(prompt, copied) }
+        ui.onNodeWithText(setup.sha256).assertIsDisplayed()
+        ui.onNodeWithContentDescription("复制引导页校验值").performClick()
+        ui.runOnIdle { assertEquals(setup.sha256, copied) }
+        ui.onNodeWithText("复制给 AI").performClick()
+        ui.runOnIdle { assertEquals(prompt, copied) }
+        ui.onNodeWithContentDescription("复制").performClick()
+        ui.runOnIdle {
+            assertEquals("axiomcap-mcp connect 192.168.1.9:41000", copied)
+            state.value = lan.copy(setup = null)
+        }
+        ui.onNodeWithText("复制给 AI").assertDoesNotExist()
+        ui.onNodeWithText("axiomcap-mcp connect 192.168.1.9:41000").assertExists()
+        ui.runOnIdle { state.value = RemoteState(port = 9527) }
+        ui.onNodeWithText("复制给 AI").assertDoesNotExist()
+        ui.onNodeWithText("adb forward --no-rebind tcp:9527 tcp:9527").assertExists()
+        ui.onNodeWithText("axiomcap-mcp connect 127.0.0.1").assertExists()
+    }
+
+    // Explicit opt-in on an isolated LAN, as in RemoteLanTest.
+    @Test fun guideUsesActualPortsAndClosesWithRemote() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("testLan") == "true")
+        val host = checkNotNull(app.lanLink()).cidr.substringBefore('/')
+        val remote = app.remote
+        assertEquals(0, Bridge.invoke("remoteStatus").getInt("port"))
+        // Reserve both defaults without accepting any connections.
+        Socket().use { control ->
+            Socket().use { download ->
+                control.bind(InetSocketAddress(host, 9527))
+                download.bind(InetSocketAddress(host, 9528))
+                val address = try {
+                    ui.runOnIdle { remote.startLan() }
+                    ui.waitUntil(8000) { !remote.busy }
+                    val state = remote.state
+                    assertTrue(remote.issue, state.port > 0 && state.port != 9527)
+                    val setup = checkNotNull(state.setup)
+                    val uri = URI(setup.url)
+                    assertEquals(host, uri.host)
+                    assertNotEquals(9528, uri.port)
+                    fun get(path: String) = Socket(host, uri.port).use { socket ->
+                        socket.soTimeout = 5000
+                        val request = "GET $path HTTP/1.1\r\nHost: ${uri.authority}\r\nConnection: close\r\n\r\n"
+                        socket.getOutputStream().write(request.toByteArray())
+                        val response = socket.getInputStream().bufferedReader().readText()
+                        assertTrue(response.startsWith("HTTP/1.1 200 "))
+                        response.substringAfter("\r\n\r\n")
+                    }
+                    val index = get("/")
+                    assertEquals(setup.sha256, index.toByteArray().sha256())
+                    assertTrue("axiomcap-mcp connect $host:${state.port}" in index)
+                    val manifest = get("/manifest.json")
+                    assertTrue(manifest in index)
+                    val skill = Json(manifest).getJSONArray("skills").objects().single { it.str("path").endsWith("/SKILL.md") }
+                    assertEquals(skill.str("sha256"), get(skill.str("path")).toByteArray().sha256())
+                    InetSocketAddress(host, uri.port)
+                } finally {
+                    ui.runOnIdle { remote.stop() }
+                    ui.waitUntil(5000) { remote.state.port == 0 }
+                }
+                assertNull(remote.state.setup)
+                Socket().use { socket -> assertTrue(runCatching { socket.connect(address, 1000) }.isFailure) }
+            }
+        }
+    }
+}

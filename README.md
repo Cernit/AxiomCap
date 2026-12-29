@@ -73,7 +73,7 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 
 感谢为 AxiomCap 提供代码、字体和图标的开源项目及其贡献者。在手机任一主页面点右上角的「更多操作 → 开源许可与致谢」，可以按项目、作者或许可证搜索，离线查看和复制许可原文。
 
-构建时会从 Android 运行时依赖和 Go 引擎中提取模块与版本。新增或升级组件时，请同步核对[项目署名和用途](app/src/main/java/dev/axiomcap/OpenSourceCatalog.kt)与[许可文件](app/src/main/assets/notices/)。
+构建时会从 Android 运行时依赖、Go 引擎和内置电脑程序中提取模块与版本。新增或升级组件时，请同步核对[项目署名和用途](app/src/main/java/dev/axiomcap/OpenSourceCatalog.kt)与[许可文件](app/src/main/assets/notices/)。
 
 ## 游戏和自定义协议
 
@@ -87,15 +87,20 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 
 ## 电脑连接
 
-1. 手机上打开「工具 → 远程连接 → 开启局域网连接」。让电脑和手机连到同一可信局域网。
-2. 在电脑上运行手机显示的命令，例如 `axiomcap-mcp connect 192.168.1.103`。默认端口是 9527。
-3. 核对电脑和手机上的六位码，一致时在手机点「确认配对」。运行 `axiomcap-mcp web` 打开网页，或用 `axiomcap-mcp call sessions_list` 查看会话。
+让电脑和手机连到同一可信局域网，在手机上打开「工具 → 远程连接 → 开启局域网连接」。任选一种连接方式。
+
+- **用 AI 连接**时，点「复制给 AI」，或手动输入手机显示的网址，让能访问电脑终端和该局域网的 AI 按指引连接。它可以直接从手机下载并校验对应的 `axiomcap-mcp` 和 [Skill](tools/axiomcap-mcp/skills/axiomcap/SKILL.md)。APK 内置 Apple 芯片 Mac、Windows x86_64 和 Linux x86_64 三种版本。
+- **手动连接**时，在电脑上运行手机显示的命令，例如 `axiomcap-mcp connect 192.168.1.103`。默认控制端口是 9527。[ADB 转发](docs/design/CORE-REMOTE.md#使用-adb)仍可单独使用。
+
+首次连接时，请在手机的五分钟倒计时内核对电脑和手机上的六位码，一致时点「确认配对」。之后可以通过 AI 工作，也可运行 `axiomcap-mcp web` 打开网页，或用 `axiomcap-mcp call sessions_list` 查看会话。
+
+局域网开启时，同一网段的电脑可从[独立下载入口](docs/design/CORE-REMOTE.md#从手机下载电脑程序)取得安装包和说明。引导页默认使用 HTTP 9528 端口。「复制给 AI」只复制显示的那句话。手机单独显示引导页的 SHA-256，供需要时核对。请只在可信局域网下载。换网、重开连接或更新应用后，请使用手机显示的最新地址。
 
 **只配对自己信任的电脑。** 远程开启期间，已配对电脑上的网页、CLI 和 MCP 都能查询可启动的应用、后台启停采集、读取全部会话、修改配置、删除记录及重放请求。手机可以随时关闭远程，或单独解除某台电脑的配对。
 
 电脑配对私钥保存在本地文件中，请勿分享。使用旧版 macOS 或 Windows 系统密钥的电脑需[重新配对一次](docs/design/CORE-REMOTE.md#从系统密钥存储升级)。
 
-AI 客户端使用固定的 stdio 命令 `axiomcap-mcp serve`。换 IP 后程序会在局域网查找原手机。如果网络禁止组播，运行 `axiomcap-mcp connect 新IP` 即可更新地址，原配对继续有效。
+AI 客户端使用固定的 stdio 命令 `axiomcap-mcp serve`。按[安装指引](tools/axiomcap-mcp/skills/axiomcap/references/setup.md)使用不含版本号的程序路径，升级后重启当前宿主的 MCP 服务并刷新工具列表。桌面端 2.7.1 起，可用 MCP `server_info` 离线核对运行版本与 `restartRequired`。CLI 的 `--version` 只显示本次启动的程序版本。换 IP 后程序会在局域网查找原手机。如果网络禁止组播，运行 `axiomcap-mcp connect 新IP` 即可更新地址，原配对继续有效。
 
 [边抓边分析](docs/design/CORE-MCP.md) · [构建、ADB 和 MCP 配置](docs/design/CORE-REMOTE.md) · [设备身份和换网重连](docs/design/CORE-LAN.md) · [接口契约](docs/design/remote-v1.yaml)
 
@@ -113,12 +118,14 @@ axiomcap-mcp call config_get
 axiomcap-mcp call capture_preflight
 axiomcap-mcp call capture_start
 axiomcap-mcp call records_list '{"sessionId":"本次会话ID","source":"liveHistory","includeContext":true}'
-axiomcap-mcp call records_analyze '{"sessionId":"本次会话ID","source":"liveHistory","version":"列表版本"}'
+axiomcap-mcp call records_analyze '{"sessionId":"本次会话ID","source":"liveHistory","version":"列表版本","includeContext":true}'
 ```
 
-要在本次启动时[录制 TCP / UDP 原始包](docs/packets.md#从-axiomcap-mcp-启动)，给 `capture_preflight` 和 `capture_start` 都传入 `{"packets":true}`。省略时沿用手机的下次抓包选项，显式传入 `{"packets":false}` 可关闭本次录制。
+**请求记录、连接内容和原始包是独立的。** 即使透明代理已采集 HTTP 请求，`packets=false` 时也不会生成本次原始包。手机的 `capabilities.packetRecording` 表示是否支持这项功能。要在本次启动时[录制 TCP / UDP 原始包](docs/packets.md#从-axiomcap-mcp-启动)，给 `capture_preflight` 和 `capture_start` 都传入 `{"packets":true}`。省略时沿用手机的下次抓包选项，显式传入 `{"packets":false}` 可关闭本次录制。
 
-**通过 MCP 分析大批记录时，先调用 `records_analyze`。** 从桌面端 2.5.0 起，手机统计全部匹配记录，MCP 默认只返回每组 3 个样本。再按返回的 `version` 调用 `records_list` 查看 10 条摘要，选中记录后用 `records_body` 读取需要的字节。桌面端会自动跳过只有扫描进度的页面，详见[大数据量下的 MCP 调用](docs/design/CORE-MCP.md#通过-mcp-分析大批记录)。
+**通过 MCP 分析大批记录时，先调用 `records_analyze`。** 从桌面端 2.5.0 起，手机统计全部匹配记录，MCP 默认只返回每组 3 个样本。再按返回的 `version` 调用 `records_list` 查看 10 条摘要，查看压缩文本或 JSON 可用 `records_inspect`，查看 gRPC 数据帧可用 `records_protobuf`。需要读取字节时再用 `records_body`。桌面端会自动跳过只有扫描进度的页面，详见[大数据量下的 MCP 调用](docs/design/CORE-MCP.md#通过-mcp-分析大批记录)。
+
+分析报告的 `report.outcomes` 分开统计命中记录中已确认异常、可判定且未发现异常、结果未知的数量。内容不完整和未解析的加密连接另计。`incomplete` 提示分析有缺口，查看 `incompleteReasons` 了解原因。
 
 **抓包期间可以直接分析，不需要暂停或停采。** 先确认 `capabilities.sources` 包含 `liveHistory`。它会合并已保存的记录和正在传输的记录。继续翻页用 `nextCursor`，查看详情、分析和导出沿用同一份 `version`。读取超过 64 KiB 的已保存正文用 `records_body`，按 `nextOffset` 继续。查看新流量时重新取首页。请检查 `incomplete`、`partial` 和漏记计数，详见[快照与正文示例](docs/design/CORE-MCP.md)。
 

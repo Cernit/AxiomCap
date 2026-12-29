@@ -41,6 +41,7 @@ type remoteServer struct {
 	root, schemaRoot, host, link, window string
 	port                                 int
 	http                                 *http.Server
+	setup                                *setupServer
 	// All protected by e.remote.mu. At most one outstanding comparison.
 	pairing *pairing
 	peers   map[string]*remotePeer // client SPKI fingerprint
@@ -80,6 +81,7 @@ type remoteTask struct {
 }
 
 type remoteStatus struct {
+	Setup  *setupInfo      `json:"setup,omitempty"`
 	LAN    string          `json:"lan,omitempty"`
 	Audit  []mutationAudit `json:"audit,omitempty"`
 	Window string          `json:"window"`
@@ -140,6 +142,9 @@ func (e *Engine) remoteCommand(cmd command) (remoteStatus, error) {
 	var status remoteStatus
 	if s != nil {
 		status.Window, status.Port, status.LAN = s.window, s.port, s.link
+		if s.setup != nil {
+			status.Setup = &s.setup.info
+		}
 		if p := s.pendingLocked(); p != nil && p.info.Code != "" {
 			status.Peers = append(status.Peers, p.info)
 		}
@@ -186,12 +191,9 @@ func (e *Engine) startRemoteLocked(cmd command) (*remoteServer, error) {
 			return nil, err
 		}
 	}
-	ln, err := net.Listen("tcp4", netip.AddrPortFrom(prefix.Addr(), remote.Port).String())
+	ln, err := listenRemote(prefix.Addr(), remote.Port)
 	if err != nil {
-		ln, err = net.Listen("tcp4", netip.AddrPortFrom(prefix.Addr(), 0).String())
-		if err != nil {
-			return nil, errors.New("无法监听指定地址，请检查网络和权限")
-		}
+		return nil, errors.New("无法监听指定地址，请检查网络和权限")
 	}
 	s := &remoteServer{e: e, root: cmd.Path, schemaRoot: cmd.Out, host: ln.Addr().String(), link: cmd.LAN, port: ln.Addr().(*net.TCPAddr).Port,
 		window: uid(), peers: make(map[string]*remotePeer), active: make(map[net.Conn]*remotePeer)}
@@ -226,6 +228,9 @@ func (e *Engine) startRemoteLocked(cmd command) (*remoteServer, error) {
 		},
 	}
 	c.current = s
+	if cmd.LAN != "" {
+		s.startSetupLocked(prefix, cmd.APK)
+	}
 	s.standbyLocked(captureDevice{BackgroundStart: cmd.Device.BackgroundStart})
 	go func() {
 		_ = s.http.Serve(ln)
@@ -258,6 +263,9 @@ func (s *remoteServer) standbyLocked(d captureDevice) {
 
 func (s *remoteServer) stopLocked() {
 	s.e.remote.current = nil
+	if s.setup != nil {
+		_ = s.setup.http.Close()
+	}
 	s.standbyLocked(captureDevice{})
 	for _, p := range s.peers {
 		p.revokeControl()

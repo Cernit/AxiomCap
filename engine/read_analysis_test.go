@@ -157,6 +157,11 @@ func TestAnalysisContinuationAndCoverage(t *testing.T) {
 			}
 			q.Cursor = first.Next
 			wrong := q
+			wrong.IncludeContext = true
+			if _, err := c.analyzeRecords(t.Context(), wrong); err != errReadCursor {
+				t.Fatal("cursor accepted a context change", err)
+			}
+			wrong = q
 			wrong.Filter.Status = 2
 			if _, err := c.analyzeRecords(t.Context(), wrong); err != errReadCursor {
 				t.Fatal(err)
@@ -173,6 +178,7 @@ func TestAnalysisContinuationAndCoverage(t *testing.T) {
 			}
 			end := mustAnalyze(t, c, q)
 			if !end.ScanComplete || end.Incomplete || end.Next != "" || end.Version != first.Version || end.Matched != tc.count ||
+				end.Report.Outcomes.KnownNonFailures != tc.count-1 || end.Report.Outcomes.ConfirmedFailures != 1 ||
 				end.Report.Latency.Count != tc.count || end.Report.Failures != 1 || end.Report.Diagnosis["failure"].IDs[0] != rows[0].ID {
 				t.Fatal(end)
 			}
@@ -195,8 +201,21 @@ func TestAnalysisRemoteGrants(t *testing.T) {
 		q := analysisQuery{recordsQuery: recordsQuery{SessionID: id, Source: source}}
 		var basic analysisPage
 		raw := d.post(ai, "records_analyze", q, 200, &basic)
-		if basic.Report.Sites == nil || basic.Report.Messages == nil || basic.Report.HTTP != 6 {
+		if basic.Report.Sites == nil || basic.Report.Messages == nil || basic.Report.HTTP != 6 ||
+			strings.Contains(raw, "shop.example.test") || strings.Contains(raw, "/v2/items") {
 			t.Fatal(raw)
+		}
+		display := q
+		display.IncludeContext, display.Version = true, basic.Version
+		var labeled analysisPage
+		raw = d.post(ai, "records_analyze", display, 200, &labeled)
+		sites := labeled.Report.Sites
+		first := sites.TopRoutes[0]
+		if sites.TopSites[0].Host != "shop.example.test" || first.Host != "shop.example.test" ||
+			first.Method != "GET" || first.Path != "/v2/items" || first.Count != 4 || first.Masked ||
+			first.ID != basic.Report.Sites.TopRoutes[0].ID || first.OriginID != basic.Report.Sites.TopRoutes[0].OriginID ||
+			labeled.Version != basic.Version || labeled.Matched != basic.Matched || strings.Contains(raw, "page=") {
+			t.Fatal(source, raw)
 		}
 		q.Ref = &recordRef{d.e.reads.instance, id, d.e.order[2]}
 		d.post(ai, "records_analyze", q, 200, nil)
@@ -221,6 +240,43 @@ func TestAnalysisRemoteGrants(t *testing.T) {
 	d.post(web, "records_analyze", `{"sessionId":"`+id+`","source":"workingSet","ref":null}`, 400, nil)
 	d.host(command{Op: "remoteRevoke", ID: web.id})
 	d.post(web, "records_analyze", "{}", 401, nil)
+}
+
+func TestAnalysisPathLabels(t *testing.T) {
+	for _, tc := range []struct {
+		raw, want         string
+		masked, truncated bool
+	}{
+		{"/v1/a%2Fb//items/?q=private", "/v1/a%2Fb//items/", false, false},
+		{"/v1/users/42/7a931783-8cc5-49b8-b51c-bb5b74f30ab2#private", "/v1/users/{id}/{id}", true, false},
+		{"/token/short/%61uth/abc?password=private", "/token/{hidden}/%61uth/{hidden}", true, false},
+		{"/token//value", "/token//{hidden}", true, false},
+		{"/id/" + strings.Repeat("a", 48), "/id/{hidden}", true, false},
+		{"/email/name%40example.org", "/email/{hidden}", true, false},
+		{"/v1/" + strings.Repeat("x", 300), "/v1/…", false, true},
+	} {
+		path, masked, truncated := analysisPath(tc.raw)
+		if path != tc.want || masked != tc.masked || truncated != tc.truncated {
+			t.Errorf("%q: %q, masked=%v truncated=%v", tc.raw, path, masked, truncated)
+		}
+	}
+}
+
+func TestLiveAnalysisContextUsesPinnedSnapshot(t *testing.T) {
+	c := liveReader(t)
+	e := c.e
+	first := liveRow(e, 0)
+	e.put(first)
+	q := analysisQuery{recordsQuery: recordsQuery{SessionID: e.session, Source: liveHistory}, IncludeContext: true}
+	page := mustAnalyze(t, c, q)
+	q.Version = page.Version
+	e.put(liveRow(e, 1))
+	again := mustAnalyze(t, c, q)
+	route := again.Report.Sites.TopRoutes[0]
+	if !reflect.DeepEqual(again.Report, page.Report) || again.Matched != 1 ||
+		route.Host != "local.test" || route.ID != first.ID || route.Path != "/test/{id}" || !route.Masked {
+		t.Fatalf("unexpected label or snapshot: %+v", route)
+	}
 }
 
 func TestAnalysisEvictionAndAbandonedScan(t *testing.T) {
@@ -425,5 +481,59 @@ func TestAnalysisRevokeDiscardsOnlyThatPeer(t *testing.T) {
 	d.post(ai, "records_analyze", q, 200, &end)
 	if !end.ScanComplete || end.Matched != len(rows) || end.Report == nil {
 		t.Fatal(end)
+	}
+}
+
+func TestAnalysisOutcomesUseMatchesAndReasonsUseScan(t *testing.T) {
+	e, root, session := newEngine(), t.TempDir(), uid()
+	rows := []Exchange{
+		{Summary: Summary{Method: "GET", Code: 200, Partial: true}},
+		{Summary: Summary{Method: "GET", Code: 301}},
+		{Summary: Summary{Method: "POST", Code: 200, Application: "gRPC"}},
+		{Summary: Summary{Method: "POST", Code: 200, Application: "gRPC", GRPCStatus: "7"}},
+		{Summary: Summary{Protocol: "TLS"}},
+	}
+	for i := range rows {
+		x := &rows[i]
+		x.ID, x.At, x.Session = uid(), int64(i+1), session
+		if x.Method != "" {
+			x.Request = &Message{Method: x.Method, URL: "https://example.test/items"}
+			x.Response = &Message{Code: x.Code, Partial: x.Partial}
+		}
+		x.describeHistory()
+	}
+	if err := e.importRows(root, rows, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{workingSet, closedHistory} {
+		q := analysisQuery{recordsQuery: recordsQuery{SessionID: session, Source: source}}
+		c := e.localReader(root)
+		for _, filtered := range []bool{false, true} {
+			want := analysisOutcomes{ConfirmedFailures: 1, KnownNonFailures: 2, Unknown: 2, PartialRecords: 1, EncryptedConnections: 1}
+			if filtered {
+				q.Filter.Methods = []string{"GET"}
+				want = analysisOutcomes{KnownNonFailures: 2, PartialRecords: 1}
+			}
+			page := mustAnalyze(t, c, q)
+			if !page.Incomplete || !slices.Equal(page.IncompleteReasons, []string{"unknownOutcome"}) ||
+				page.PartialRecords != 1 || page.UnknownFailures != 2 || page.Report.Outcomes != want || page.Report.Failures != want.ConfirmedFailures {
+				t.Fatal(source, filtered, page, page.Report.Outcomes)
+			}
+		}
+	}
+}
+
+func TestAnalysisIncompleteReasons(t *testing.T) {
+	p := analysisProgress{recordCoverage: recordCoverage{PartialRecords: 3}}
+	if len(p.incompleteReasons(false)) != 0 || !slices.Equal(p.incompleteReasons(true), []string{"partialSearch"}) {
+		t.Fatal(p)
+	}
+	p.Incomplete = true
+	if !slices.Equal(p.incompleteReasons(false), []string{"sourceGap"}) {
+		t.Fatal(p)
+	}
+	p.Missed, p.BodyMisses, p.Unreadable, p.StreamsLimited = new(1), new(2), 3, true
+	if !slices.Equal(p.incompleteReasons(false), []string{"recordingMissed", "bodyMisses", "streamsLimited", "unreadable"}) {
+		t.Fatal(p)
 	}
 }

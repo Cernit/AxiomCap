@@ -172,5 +172,5 @@ func fitRecordResult(name string, out map[string]any) (map[string]any, error) {
 	}
 	// Never cut JSON, fabricate continuation offsets or forward a cursor
 	// past discarded data. This is a read-only error, not an empty result.
-	return nil, errors.New("MCP result exceeds the context budget. Narrow the query, restart with a smaller limit where supported, or use the CLI for full output")
+	return nil, errors.New("mcp_output_limit")
 }

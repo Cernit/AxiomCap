@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
+
+	"dev.axiomcap/remote"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // These limits belong to the MCP adapter. The browser, CLI and phone keep
@@ -23,6 +27,55 @@ const (
 func (p *page) toolPage() *page                { return p }
 func (e *extension) toolExtension() *extension { return e }
 
+func listLimit(source string, withContext bool) int {
+	if withContext || source == "workingSet" {
+		return defaultRows
+	}
+	return maxRows
+}
+
+// Pre-2.7 tool lists advertised the phone's larger request limits. Keep
+// accepting those requests while publishing the actual MCP limits. Only
+// normalize limit, leaving all other arguments to the SDK's usual validation.
+func legacyRecordLimits(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		call, ok := req.(*mcp.CallToolRequest)
+		if !ok || call.Params == nil {
+			return next(ctx, method, req)
+		}
+		p := call.Params
+		maximum, legacy := defaultRows, 80
+		switch p.Name {
+		case "records_body":
+			maximum, legacy = maxBodyBytes, remote.BodyPageBytes
+		case "records_list", "sessions_list", "records_explore", "records_fields", "records_messages",
+			"records_checks", "records_tags", "records_inspect", "records_compare":
+		default:
+			return next(ctx, method, req)
+		}
+		var page struct {
+			Limit          int    `json:"limit"`
+			Source         string `json:"source"`
+			IncludeContext bool   `json:"includeContext"`
+		}
+		if json.Unmarshal(p.Arguments, &page) != nil {
+			return next(ctx, method, req)
+		}
+		if p.Name == "records_list" {
+			maximum = listLimit(page.Source, page.IncludeContext)
+		}
+		if page.Limit > maximum && page.Limit <= legacy {
+			var args map[string]json.RawMessage
+			if err := json.Unmarshal(p.Arguments, &args); err != nil {
+				return nil, err
+			}
+			args["limit"], _ = json.Marshal(maximum)
+			p.Arguments, _ = json.Marshal(args)
+		}
+		return next(ctx, method, req)
+	}
+}
+
 // MCP arguments are private to one SDK call. Only the cursor changes
 // between reads. In particular, do not reconstruct the filter from a map.
 type recordScan struct {
@@ -38,11 +91,11 @@ func prepareRecords(name string, args any) *recordScan {
 			p.Limit = defaultRows
 		}
 		// Large display/preview fields need more room than plain summaries.
-		if list, ok := args.(*listInput); ok && !list.IncludeContext && list.Source != "workingSet" {
-			p.Limit = min(p.Limit, maxRows)
-		} else {
-			p.Limit = min(p.Limit, defaultRows)
+		maximum := defaultRows
+		if list, ok := args.(*listInput); ok {
+			maximum = listLimit(list.Source, list.IncludeContext)
 		}
+		p.Limit = min(p.Limit, maximum)
 	}
 	switch q := args.(type) {
 	case *listInput:

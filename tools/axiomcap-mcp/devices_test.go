@@ -122,6 +122,10 @@ func TestCLIConnectShareRediscoverAndForget(t *testing.T) {
 		t.Fatal("no comparison on phone")
 	}
 	mcpRead(false)
+	var caps toolJSON
+	if err := json.Unmarshal([]byte(run("call", "capabilities")), &caps); err != nil || caps["serverVersion"] != executableVersion || caps["restartRequired"] != false || caps["apiVersion"] != "v1" {
+		t.Fatal(err, caps)
+	}
 	for _, arg := range []string{"identity", "devices.json"} {
 		raw, _ := os.ReadFile(filepath.Join(d.dir, arg))
 		if bytes.Contains(raw, []byte(request)) || bytes.Contains(raw, client.Certificate[0]) || bytes.Contains(raw, []byte("nonce")) {
