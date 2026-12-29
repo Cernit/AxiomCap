@@ -221,6 +221,8 @@ struct TlsLibSyms {
   FnX509StoreCtxGet0Param x509_store_ctx_get0_param = nullptr;
   FnX509VerifyParamInherit x509_verify_param_inherit = nullptr;
   FnSslGetExDataIdx ssl_get_ex_data_idx = nullptr;
+  FnSslSessionGet0Peer ssl_session_get0_peer = nullptr;
+  FnSslSessionGet0PeerCerts ssl_session_get0_peer_certs = nullptr;
 
   // Native WolfSSL helpers (work even without --enable-opensslextra)
   FnSslGetSslCtx wolfssl_get_ssl_ctx = nullptr;
@@ -531,6 +533,34 @@ void free_cached_session_handles(CachedSessionShadow& entry) {
   entry.retired.clear();
 }
 
+void release_session_bundle_ref_locked(RuntimeState& st, const void* session) {
+  if (session == nullptr) return;
+  auto it = st.session_bundles.find(session);
+  if (it == st.session_bundles.end()) return;
+  it->second.ref_hint -= 1;
+  if (it->second.ref_hint <= 0) {
+    free_cached_session_handles(it->second);
+    st.session_bundles.erase(it);
+    if (st.session_bundle_lru.size() > kMaxTrackedPointers * 2) {
+      std::deque<const void*> compacted;
+      for (const void* p : st.session_bundle_lru) {
+        if (st.session_bundles.find(p) != st.session_bundles.end()) compacted.push_back(p);
+      }
+      st.session_bundle_lru = std::move(compacted);
+    }
+  }
+}
+
+bool lookup_shadow_bundle_for_session(const void* session, ShadowCertBundle* out) {
+  if (session == nullptr || out == nullptr) return false;
+  auto& st = rt();
+  std::lock_guard<std::mutex> lock(st.bundle_mu);
+  auto it = st.session_bundles.find(session);
+  if (it == st.session_bundles.end()) return false;
+  *out = it->second.bundle;
+  return true;
+}
+
 void cache_shadow_bundle_for_session(const void* session,
                                      const void* ssl,
                                      const ShadowCertBundle& bundle,
@@ -538,11 +568,22 @@ void cache_shadow_bundle_for_session(const void* session,
   if (session == nullptr || bundle.upstream_certs.empty()) return;
   auto& st = rt();
   std::lock_guard<std::mutex> lock(st.bundle_mu);
+  bool linked_new_ssl = false;
   if (ssl != nullptr) {
-    st.ssl_to_session[ssl] = session;
+    auto sit = st.ssl_to_session.find(ssl);
+    if (sit == st.ssl_to_session.end()) {
+      st.ssl_to_session.emplace(ssl, session);
+      linked_new_ssl = true;
+    } else if (sit->second != session) {
+      const void* prev_session = sit->second;
+      sit->second = session;
+      linked_new_ssl = true;
+      release_session_bundle_ref_locked(st, prev_session);
+    }
   }
   auto it = st.session_bundles.find(session);
   if (it != st.session_bundles.end()) {
+    if (linked_new_ssl) it->second.ref_hint += 1;
     if (add_ref) it->second.ref_hint += 1;
     if (it->second.bundle.upstream_certs != bundle.upstream_certs) {
       if (it->second.openssl_leaf_x509 != nullptr) {
@@ -574,7 +615,8 @@ void cache_shadow_bundle_for_session(const void* session,
   }
   CachedSessionShadow entry;
   entry.bundle = bundle;
-  entry.ref_hint = add_ref ? 2 : 1;
+  entry.ref_hint = (linked_new_ssl ? 1 : 0) + (add_ref ? 1 : 0);
+  if (entry.ref_hint == 0) entry.ref_hint = 1;
   st.session_bundles.emplace(session, std::move(entry));
   st.session_bundle_lru.push_back(session);
 }
@@ -583,20 +625,7 @@ void release_session_bundle_ref(const void* session) {
   if (session == nullptr) return;
   auto& st = rt();
   std::lock_guard<std::mutex> lock(st.bundle_mu);
-  auto it = st.session_bundles.find(session);
-  if (it == st.session_bundles.end()) return;
-  it->second.ref_hint -= 1;
-  if (it->second.ref_hint <= 0) {
-    free_cached_session_handles(it->second);
-    st.session_bundles.erase(it);
-    if (st.session_bundle_lru.size() > kMaxTrackedPointers * 2) {
-      std::deque<const void*> compacted;
-      for (const void* p : st.session_bundle_lru) {
-        if (st.session_bundles.find(p) != st.session_bundles.end()) compacted.push_back(p);
-      }
-      st.session_bundle_lru = std::move(compacted);
-    }
-  }
+  release_session_bundle_ref_locked(st, session);
 }
 
 void flush_events_now() {
@@ -879,6 +908,10 @@ size_t get_or_register_tls_slot(void* callee_addr) {
       resolve_sym_with_fallback(h_primary, h_crypto, "X509_VERIFY_PARAM_inherit"));
   syms.ssl_get_ex_data_idx = reinterpret_cast<FnSslGetExDataIdx>(
       resolve_sym_with_fallback(h_primary, h_crypto, "SSL_get_ex_data_X509_STORE_CTX_idx"));
+  syms.ssl_session_get0_peer = reinterpret_cast<FnSslSessionGet0Peer>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "SSL_SESSION_get0_peer"));
+  syms.ssl_session_get0_peer_certs = reinterpret_cast<FnSslSessionGet0PeerCerts>(
+      resolve_sym_with_fallback(h_primary, h_crypto, "SSL_SESSION_get0_peer_certificates"));
 
   // Native WolfSSL helpers (work without --enable-opensslextra)
   syms.wolfssl_get_ssl_ctx = reinterpret_cast<FnSslGetSslCtx>(
@@ -995,9 +1028,62 @@ bool extract_leaf_der_from_x509(const TlsLibSyms& syms, void* x509, std::vector<
   return syms.i2d_x509(x509, &ptr) == len;
 }
 
+thread_local const void* g_tls_extract_ssl = nullptr;
+thread_local const void* g_freeing_ssl_session = nullptr;
+
+struct ScopedTlsPtr {
+  const void*& slot;
+  const void* previous;
+  ScopedTlsPtr(const void*& s, const void* value) : slot(s), previous(s) { s = value; }
+  ~ScopedTlsPtr() { slot = previous; }
+};
+
+bool extract_leaf_der_from_session(const TlsLibSyms& syms,
+                                   const void* session,
+                                   std::vector<uint8_t>* out) {
+  out->clear();
+  if (session == nullptr) return false;
+
+  FnSslSessionGet0PeerCerts get0_certs = syms.orig_ssl_session_get0_peer_certs
+                                             ? syms.orig_ssl_session_get0_peer_certs
+                                             : syms.ssl_session_get0_peer_certs;
+  if (get0_certs != nullptr && syms.sk_num != nullptr && syms.sk_value != nullptr &&
+      syms.crypto_buffer_data != nullptr && syms.crypto_buffer_len != nullptr) {
+    const void* stack = get0_certs(session);
+    if (stack != nullptr && syms.sk_num(stack) > 0) {
+      void* leaf_buf = syms.sk_value(stack, 0);
+      if (leaf_buf != nullptr) {
+        const uint8_t* data = syms.crypto_buffer_data(leaf_buf);
+        size_t len = syms.crypto_buffer_len(leaf_buf);
+        if (data != nullptr && len > 0 && len <= kMaxLeafDerSize) {
+          out->assign(data, data + len);
+          return true;
+        }
+      }
+    }
+  }
+
+  FnSslSessionGet0Peer get0_peer = syms.orig_ssl_session_get0_peer
+                                       ? syms.orig_ssl_session_get0_peer
+                                       : syms.ssl_session_get0_peer;
+  if (get0_peer != nullptr) {
+    void* leaf_x509 = get0_peer(session);
+    if (leaf_x509 != nullptr && extract_leaf_der_from_x509(syms, leaf_x509, out)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool extract_leaf_der_from_ssl(const TlsLibSyms& syms, const void* ssl, std::vector<uint8_t>* out) {
   out->clear();
   if (ssl == nullptr) return false;
+
+  // Defense-in-depth re-entrancy guard: even though standalone TLS libraries skip self-PLT
+  // hooks and proxy_SSL_get_session_impl reads SSL_SESSION* unidirectionally, monolithic
+  // single-SO libraries can still re-enter hooked getters on the same thread/SSL pair.
+  if (g_tls_extract_ssl == ssl) return false;
+  ScopedTlsPtr extract_scope(g_tls_extract_ssl, ssl);
 
   FnSslGet0PeerCerts get0 = syms.orig_ssl_get0_peer_certs ? syms.orig_ssl_get0_peer_certs
                                                           : syms.ssl_get0_peer_certs;
@@ -1566,7 +1652,9 @@ void proxy_SSL_CTX_set_custom_verify(void* ctx, int mode, BoringCustomVerifyCb c
     set_ex_data = st.lib_slots[Slot].ssl_ctx_set_ex_data;
     ex_data_idx = st.lib_slots[Slot].ctx_ex_data_idx;
     if (ctx != nullptr) {
-      if (cb != nullptr) {
+      if (cb == &custom_verify_trampoline<Slot>) {
+        // Already wrapped; do not overwrite the original callback with our trampoline.
+      } else if (cb != nullptr) {
         st.ctx_custom_cbs.put(ctx, cb);
         cb = &custom_verify_trampoline<Slot>;
         attach_ctx_ex_data_guard(ctx, set_ex_data, ex_data_idx);
@@ -1586,7 +1674,9 @@ void proxy_SSL_set_custom_verify(void* ssl, int mode, BoringCustomVerifyCb cb) {
     std::lock_guard<std::mutex> lock(st.tls_mu);
     orig = st.lib_slots[Slot].orig_ssl_set_custom_verify;
     if (ssl != nullptr) {
-      if (cb != nullptr) {
+      if (cb == &custom_verify_trampoline<Slot>) {
+        // Already wrapped; preserve original callback mapping.
+      } else if (cb != nullptr) {
         st.ssl_custom_cbs.put(ssl, cb);
         cb = &custom_verify_trampoline<Slot>;
       } else {
@@ -1609,7 +1699,9 @@ void proxy_SSL_CTX_set_verify(void* ctx, int mode, OpenSslVerifyCb cb) {
     set_ex_data = st.lib_slots[Slot].ssl_ctx_set_ex_data;
     ex_data_idx = st.lib_slots[Slot].ctx_ex_data_idx;
     if (ctx != nullptr) {
-      if (cb != nullptr) {
+      if (cb == &openssl_verify_cb_trampoline<Slot>) {
+        // Already wrapped; preserve original callback mapping.
+      } else if (cb != nullptr) {
         st.ctx_verify_cbs.put(ctx, cb);
         cb = &openssl_verify_cb_trampoline<Slot>;
         attach_ctx_ex_data_guard(ctx, set_ex_data, ex_data_idx);
@@ -1633,7 +1725,9 @@ void proxy_SSL_set_verify(void* ssl, int mode, OpenSslVerifyCb cb) {
     std::lock_guard<std::mutex> lock(st.tls_mu);
     orig = st.lib_slots[Slot].orig_ssl_set_verify;
     if (ssl != nullptr) {
-      if (cb != nullptr) {
+      if (cb == &openssl_verify_cb_trampoline<Slot>) {
+        // Already wrapped; preserve original callback mapping.
+      } else if (cb != nullptr) {
         st.ssl_verify_cbs.put(ssl, cb);
         cb = &openssl_verify_cb_trampoline<Slot>;
       } else if (mode != 0) {
@@ -1659,7 +1753,9 @@ void proxy_SSL_CTX_set_cert_verify_callback(void* ctx, OpenSslCertVerifyCb cb, v
     set_ex_data = st.lib_slots[Slot].ssl_ctx_set_ex_data;
     ex_data_idx = st.lib_slots[Slot].ctx_ex_data_idx;
     if (ctx != nullptr) {
-      if (cb != nullptr) {
+      if (cb == &cert_verify_cb_trampoline<Slot>) {
+        // Already wrapped; preserve original callback mapping.
+      } else if (cb != nullptr) {
         st.ctx_cert_verify_cbs.put(ctx, CertVerifyCbEntry{cb, arg});
         cb = &cert_verify_cb_trampoline<Slot>;
         pass_arg = ctx;
@@ -1770,13 +1866,13 @@ template <size_t Slot>
 void proxy_SSL_free(void* ssl) {
   auto& st = rt();
   FnSslFree orig = nullptr;
+  const void* linked_session = nullptr;
   if (ssl != nullptr) {
     {
       std::lock_guard<std::mutex> lock(st.dedup_mu);
       st.store_ctx_dedup.erase_by_ssl(ssl);
     }
     st.verified_ssls.erase(ssl);
-    const void* linked_session = nullptr;
     {
       std::lock_guard<std::mutex> lock(st.bundle_mu);
       auto sit = st.ssl_to_session.find(ssl);
@@ -1797,7 +1893,10 @@ void proxy_SSL_free(void* ssl) {
     std::lock_guard<std::mutex> lock(st.tls_mu);
     orig = st.lib_slots[Slot].orig_ssl_free;
   }
-  if (orig != nullptr) orig(ssl);
+  if (orig != nullptr) {
+    ScopedTlsPtr free_session_guard(g_freeing_ssl_session, linked_session);
+    orig(ssl);
+  }
 }
 
 template <size_t Slot>
@@ -2174,17 +2273,27 @@ void* proxy_SSL_get_session_impl(const void* ssl) {
   }
   FnSslGetSession orig = IsGet1 ? syms.orig_ssl_get1_session : syms.orig_ssl_get_session;
   void* sess = orig ? orig(ssl) : nullptr;
-  if (ssl != nullptr && sess != nullptr) {
+  if (ssl != nullptr && sess != nullptr && g_tls_extract_ssl != ssl) {
     ShadowCertBundle bundle;
-    if (!lookup_shadow_bundle_for_ssl(ssl, &bundle)) {
+    bool have_bundle = lookup_shadow_bundle_for_ssl(ssl, &bundle);
+    if (!have_bundle && lookup_shadow_bundle_for_session(sess, &bundle) &&
+        !bundle.upstream_certs.empty()) {
+      // Session resumption: backfill the resumed SSL* from the already-verified SSL_SESSION*.
+      cache_shadow_bundle_for_ssl(ssl, bundle);
+      have_bundle = true;
+    }
+    if (!have_bundle) {
+      // Unidirectional leaf extraction directly from SSL_SESSION* (never calls SSL_* getters,
+      // eliminating any SSL_get0_peer_certificates <-> SSL_get_session recursion cycle).
       std::vector<uint8_t> leaf_der;
-      if (extract_leaf_der_from_ssl(syms, ssl, &leaf_der) &&
+      if (extract_leaf_der_from_session(syms, sess, &leaf_der) &&
           verify_and_extract_shadow_bundle(leaf_der.data(), leaf_der.size(), "", &bundle) &&
           !bundle.upstream_certs.empty()) {
         cache_shadow_bundle_for_ssl(ssl, bundle);
+        have_bundle = true;
       }
     }
-    if (!bundle.upstream_certs.empty()) {
+    if (have_bundle && !bundle.upstream_certs.empty()) {
       cache_shadow_bundle_for_session(sess, ssl, bundle, IsGet1);
     }
   }
@@ -2205,7 +2314,13 @@ template <size_t Slot>
 void proxy_SSL_SESSION_free(void* session) {
   auto& st = rt();
   if (session != nullptr) {
-    release_session_bundle_ref(session);
+    if (g_freeing_ssl_session == session) {
+      // Already decremented by proxy_SSL_free for ssl_to_session[ssl]; consume once so
+      // an internal SSL_free -> SSL_SESSION_free@plt call does not double-decrement ref_hint.
+      g_freeing_ssl_session = nullptr;
+    } else {
+      release_session_bundle_ref(session);
+    }
   }
   FnSslSessionFree orig = nullptr;
   {
@@ -2612,7 +2727,9 @@ void proxy_wolfSSL_CTX_set_verify(void* ctx, int mode, OpenSslVerifyCb cb) {
     set_ex_data = st.lib_slots[Slot].wolfssl_ctx_set_ex_data;
     ex_data_idx = st.lib_slots[Slot].wolf_ctx_ex_data_idx;
     if (ctx != nullptr) {
-      if (cb != nullptr) {
+      if (cb == &wolfssl_verify_cb_trampoline<Slot>) {
+        // Already wrapped; preserve original callback mapping.
+      } else if (cb != nullptr) {
         st.wolf_ctx_verify_cbs.put(ctx, cb);
         cb = &wolfssl_verify_cb_trampoline<Slot>;
         attach_ctx_ex_data_guard(ctx, set_ex_data, ex_data_idx);
@@ -2635,7 +2752,9 @@ void proxy_wolfSSL_set_verify(void* ssl, int mode, OpenSslVerifyCb cb) {
     std::lock_guard<std::mutex> lock(st.tls_mu);
     orig = st.lib_slots[Slot].orig_wolfssl_set_verify;
     if (ssl != nullptr) {
-      if (cb != nullptr) {
+      if (cb == &wolfssl_verify_cb_trampoline<Slot>) {
+        // Already wrapped; preserve original callback mapping.
+      } else if (cb != nullptr) {
         st.wolf_ssl_verify_cbs.put(ssl, cb);
         cb = &wolfssl_verify_cb_trampoline<Slot>;
       } else if (mode != 0) {
@@ -2841,6 +2960,16 @@ void on_plt_slot_patched(const char* caller_path, const char* symbol_name, void*
   }
 }
 
+bool should_patch_native_tls_plt_slot(const char* caller_path,
+                                      const char* symbol_name,
+                                      bool is_self_dso,
+                                      void* /*user_data*/) {
+  return plt_logic::should_patch_tls_plt_slot(
+      caller_path ? std::string_view(caller_path) : std::string_view{},
+      symbol_name ? std::string_view(symbol_name) : std::string_view{},
+      is_self_dso);
+}
+
 void apply_native_tls_plt_hooks() {
   auto& st = rt();
   std::lock_guard<std::mutex> lock(st.plt_mu);
@@ -2886,7 +3015,7 @@ void apply_native_tls_plt_hooks() {
       {"wolfSSL_new", &resolve_wolfSSL_new, nullptr},
   };
   apply_plt_hooks_incremental(kTargets, &st.plt_patched_bases, false, &on_plt_slot_patched,
-                              nullptr);
+                              nullptr, &should_patch_native_tls_plt_slot, nullptr);
 }
 
 void on_dlopen_new_library() {

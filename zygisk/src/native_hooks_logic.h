@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <iterator>
 #include <list>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -234,6 +235,84 @@ struct StoreCtxDedupCache {
 };
 
 }  // namespace verify_logic
+
+namespace plt_logic {
+
+inline std::string_view extract_library_basename(std::string_view path) {
+  const size_t sep = path.find_last_of("/!");
+  return (sep == std::string_view::npos) ? path : path.substr(sep + 1);
+}
+
+inline bool matches_standalone_so_stem(std::string_view basename, std::string_view stem) {
+  if (basename.size() < stem.size() + 3) return false;
+  if (basename.compare(0, stem.size(), stem) != 0) return false;
+  const std::string_view rest = basename.substr(stem.size());
+  if (rest == ".so" || (rest.size() > 4 && rest.compare(0, 4, ".so.") == 0)) {
+    return true;
+  }
+  // Versioned stem before ".so", e.g. libssl_1_1.so or libssl-3.so.
+  // Require version-like characters only so app wrappers (e.g. libssl_wrapper.so)
+  // are never mistaken for standalone TLS libraries.
+  if (rest.size() >= 5 && (rest[0] == '-' || rest[0] == '_') &&
+      rest[1] >= '0' && rest[1] <= '9') {
+    const size_t so_pos = rest.find(".so");
+    if (so_pos != std::string_view::npos &&
+        (so_pos + 3 == rest.size() || rest[so_pos + 3] == '.')) {
+      bool version_only = true;
+      for (size_t i = 1; i < so_pos; ++i) {
+        const char c = rest[i];
+        if (!((c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) {
+          version_only = false;
+          break;
+        }
+      }
+      if (version_only) return true;
+    }
+  }
+  return false;
+}
+
+inline bool is_standalone_tls_library_path(std::string_view caller_path) {
+  if (caller_path.empty()) return false;
+  const std::string_view base = extract_library_basename(caller_path);
+  constexpr std::string_view kStems[] = {
+      "libssl",
+      "libcrypto",
+      "libboringssl",
+      "libopenssl",
+      "libwolfssl",
+      "libmbedtls",
+      "libmbedx509",
+      "libmbedcrypto",
+  };
+  for (std::string_view stem : kStems) {
+    if (matches_standalone_so_stem(base, stem)) return true;
+  }
+  return false;
+}
+
+inline bool is_intra_library_verify_seam(std::string_view symbol_name) {
+  return symbol_name == "X509_verify_cert" ||
+         symbol_name == "mbedtls_x509_crt_verify" ||
+         symbol_name == "mbedtls_x509_crt_verify_with_profile" ||
+         symbol_name == "mbedtls_x509_crt_verify_restartable";
+}
+
+// Decides whether a PLT/GOT slot in `caller_path` targeting `symbol_name` should be patched.
+// Cross-DSO calls (is_self_dso == false) are always patched, including libssl.so -> libcrypto.so.
+// Self-PLT calls inside standalone TLS/crypto libraries are skipped except for intra-library
+// verification seams (single-SO OpenSSL X509_verify_cert and MbedTLS mbedtls_x509_crt_verify*),
+// avoiding libssl.so internal cross-function recursion, session refcount double-decrements, and
+// unnecessary GOT dirty pages.
+inline bool should_patch_tls_plt_slot(std::string_view caller_path,
+                                      std::string_view symbol_name,
+                                      bool is_self_dso) {
+  if (!is_self_dso) return true;
+  if (is_intra_library_verify_seam(symbol_name)) return true;
+  return !is_standalone_tls_library_path(caller_path);
+}
+
+}  // namespace plt_logic
 }  // namespace axiom
 
 #endif  // AXIOM_NATIVE_HOOKS_LOGIC_H
