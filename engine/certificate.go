@@ -10,10 +10,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"math/big"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,21 +53,29 @@ func (e *Engine) issueCA(public []byte) ([]byte, error) {
 }
 
 type cachedLeaf struct {
-	cert      *tls.Certificate
-	expiresAt time.Time
-	degraded  bool
+	cert          *tls.Certificate
+	expiresAt     time.Time
+	degraded      bool
+	shmSerial     [16]byte
+	shmFlags      uint8
+	shmTag        [sha256.Size]byte
+	shmTail       []byte
+	shmWrittenPkg map[string]bool
 }
 
 // Each capture owns a bounded cache. Leaf keys never outlive the session.
 type axiomCapCA struct {
-	root     *x509.Certificate
-	signer   caSigner
-	macKey   []byte
-	macGen   uint64
-	upstream *upstreamCertCache
-	epoch    uint64
-	mu       sync.Mutex
-	leaves   map[string]cachedLeaf
+	root            *x509.Certificate
+	signer          caSigner
+	macKey          []byte
+	macGen          uint64
+	bundleTransport string
+	bundleDir       string
+	upstream        *upstreamCertCache
+	onKeystoreSign  func()
+	epoch           uint64
+	mu              sync.Mutex
+	leaves          map[string]*cachedLeaf
 }
 
 func (ca *axiomCapCA) now() time.Time {
@@ -83,15 +94,29 @@ func (ca *axiomCapCA) hasShadowMac() bool {
 	return len(ca.macKey) == 32
 }
 
-// setShadowMac updates or clears the active session MAC key for an in-progress
-// capture and invalidates cached MITM leaves so subsequent handshakes immediately
-// pick up the new AxiomShadowExt state.
-func (ca *axiomCapCA) setShadowMac(macKey []byte, macGen uint64) {
+func (ca *axiomCapCA) setBundleTransport(transport, dir string) {
 	if ca == nil {
 		return
 	}
 	ca.mu.Lock()
 	defer ca.mu.Unlock()
+	if transport == "shm" && dir != "" {
+		ca.bundleTransport = "shm"
+		ca.bundleDir = dir
+	} else {
+		ca.bundleTransport = "ext"
+		ca.bundleDir = dir
+	}
+}
+
+// setShadowMac updates or clears the active session MAC key for an in-progress
+// capture and invalidates cached MITM leaves so subsequent handshakes immediately
+// pick up the new shadow state.
+func (ca *axiomCapCA) setShadowMac(macKey []byte, macGen uint64) {
+	if ca == nil {
+		return
+	}
+	ca.mu.Lock()
 	for i := range ca.macKey {
 		ca.macKey[i] = 0
 	}
@@ -107,6 +132,12 @@ func (ca *axiomCapCA) setShadowMac(macKey []byte, macGen uint64) {
 	}
 	ca.epoch++
 	clear(ca.leaves)
+	dir := ca.bundleDir
+	keepGen := ca.macGen
+	ca.mu.Unlock()
+	if dir != "" {
+		cleanupOldBundleDirs(dir, keepGen)
+	}
 }
 
 func (e *Engine) captureCA(c Config, der []byte) (*axiomCapCA, error) {
@@ -122,9 +153,12 @@ func (e *Engine) captureCA(c Config, der []byte) (*axiomCapCA, error) {
 		return nil, errors.New("HTTPS 抓包证书不在有效期内，请检查时间或重新导出并安装")
 	}
 	ca := &axiomCapCA{
-		root:   root,
-		signer: caSigner{root.PublicKey, sha256.Sum256(root.RawSubjectPublicKeyInfo), e.signDigest},
-		leaves: make(map[string]cachedLeaf),
+		root:            root,
+		signer:          caSigner{root.PublicKey, sha256.Sum256(root.RawSubjectPublicKeyInfo), e.signDigest},
+		bundleTransport: c.bundleTransportMode(),
+		bundleDir:       c.BundleDir,
+		onKeystoreSign:  func() { e.metrics.leafKeystoreSignCount.Add(1) },
+		leaves:          make(map[string]*cachedLeaf),
 	}
 	if len(c.UnpinMacKey) == 32 {
 		ca.macKey = append([]byte(nil), c.UnpinMacKey...)
@@ -217,40 +251,79 @@ func copyUpstreamSANs(bundle upstreamBundle, primaryIP, extraIP net.IP) (ips []n
 	return ips, dnsNames
 }
 
+func hashUpstreamBundle(bundle upstreamBundle) string {
+	h := sha256.New()
+	var u32 [4]byte
+	if bundle.failed {
+		h.Write([]byte{1})
+	} else {
+		h.Write([]byte{0})
+	}
+	binary.LittleEndian.PutUint32(u32[:], uint32(len(bundle.certs)))
+	h.Write(u32[:])
+	for _, c := range bundle.certs {
+		binary.LittleEndian.PutUint32(u32[:], uint32(len(c)))
+		h.Write(u32[:])
+		h.Write(c)
+	}
+	binary.LittleEndian.PutUint32(u32[:], uint32(len(bundle.sctList)))
+	h.Write(u32[:])
+	h.Write(bundle.sctList)
+	binary.LittleEndian.PutUint32(u32[:], uint32(len(bundle.ocsp)))
+	h.Write(u32[:])
+	h.Write(bundle.ocsp)
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:16])
+}
+
+type leafTargetInfo struct {
+	target     string
+	isIPTarget bool
+	destIP     net.IP
+	sniIP      net.IP
+	baseKey    string
+}
+
+func resolveLeafTarget(destAddr string, serverName string, proxy *proxyUpstream) (leafTargetInfo, error) {
+	rawHost := domain(serverName)
+	var info leafTargetInfo
+	if validServerName(rawHost) {
+		info.target = rawHost
+		info.baseKey = destAddr + "|" + rawHost
+	} else if rawHost == "" || canonicalIP(rawHost) != nil {
+		info.sniIP = canonicalIP(rawHost)
+		if destHost, _, err := net.SplitHostPort(destAddr); err == nil {
+			info.destIP = canonicalIP(destHost)
+		}
+		if info.destIP == nil {
+			info.destIP = info.sniIP
+		}
+		if info.destIP == nil {
+			return leafTargetInfo{}, errors.New("无效的 TLS 服务器名称")
+		}
+		info.isIPTarget = true
+		info.target = info.destIP.String()
+		info.baseKey = destAddr + "|ip|" + info.target
+		if info.sniIP != nil && !info.sniIP.Equal(info.destIP) {
+			info.baseKey += "|" + info.sniIP.String()
+		}
+	} else {
+		return leafTargetInfo{}, errors.New("无效的 TLS 服务器名称")
+	}
+	if proxy != nil && proxy.addr != "" {
+		info.baseKey = proxy.addr + "|" + info.baseKey
+	}
+	return info, nil
+}
+
 func (ca *axiomCapCA) certificateForFlow(ctx context.Context, destAddr string, hello *tls.ClientHelloInfo, allowQUIC bool) (*tls.Certificate, error) {
 	return ca.certificateForFlowViaProxy(ctx, destAddr, hello, allowQUIC, nil)
 }
 
 func (ca *axiomCapCA) certificateForFlowViaProxy(ctx context.Context, destAddr string, hello *tls.ClientHelloInfo, allowQUIC bool, proxy *proxyUpstream) (*tls.Certificate, error) {
-	rawHost := domain(hello.ServerName)
-	isIPTarget := false
-	var destIP, sniIP net.IP
-	target := rawHost
-	cacheKey := ""
-	if validServerName(rawHost) {
-		cacheKey = destAddr + "|" + rawHost
-	} else if rawHost == "" || canonicalIP(rawHost) != nil {
-		sniIP = canonicalIP(rawHost)
-		if destHost, _, err := net.SplitHostPort(destAddr); err == nil {
-			destIP = canonicalIP(destHost)
-		}
-		if destIP == nil {
-			destIP = sniIP
-		}
-		if destIP == nil {
-			return nil, errors.New("无效的 TLS 服务器名称")
-		}
-		isIPTarget = true
-		target = destIP.String()
-		cacheKey = destAddr + "|ip|" + target
-		if sniIP != nil && !sniIP.Equal(destIP) {
-			cacheKey += "|" + sniIP.String()
-		}
-	} else {
-		return nil, errors.New("无效的 TLS 服务器名称")
-	}
-	if proxy != nil && proxy.addr != "" {
-		cacheKey = proxy.addr + "|" + cacheKey
+	info, err := resolveLeafTarget(destAddr, hello.ServerName, proxy)
+	if err != nil {
+		return nil, err
 	}
 
 	ca.mu.Lock()
@@ -259,11 +332,69 @@ func (ca *axiomCapCA) certificateForFlowViaProxy(ctx context.Context, destAddr s
 		ca.mu.Unlock()
 		return nil, errors.New("HTTPS 抓包证书不在有效期内")
 	}
-	if cached, ok := ca.leaves[cacheKey]; ok && cached.cert != nil &&
+	// Legacy probe path fast cache (keyed by baseKey when not bound to a fresh preconnect bundle).
+	if cached, ok := ca.leaves[info.baseKey]; ok && cached != nil && cached.cert != nil &&
 		!now.Before(cached.cert.Leaf.NotBefore) && now.Before(cached.cert.Leaf.NotAfter) &&
 		now.Before(cached.expiresAt) {
 		ca.mu.Unlock()
 		return cached.cert, nil
+	}
+	hasMac := len(ca.macKey) == 32
+	if info.isIPTarget && ca.upstream == nil {
+		ca.upstream = newUpstreamCertCache()
+	}
+	upstream := ca.upstream
+	ca.mu.Unlock()
+
+	var bundle upstreamBundle
+	if hasMac || info.isIPTarget {
+		if destAddr != "" && upstream != nil {
+			probeSNI := info.target
+			if info.isIPTarget {
+				probeSNI = ""
+			}
+			bundle = upstream.lookupViaProxy(ctx, destAddr, probeSNI, allowQUIC, proxy)
+		} else {
+			bundle = upstreamBundle{failed: true}
+		}
+	}
+
+	cert, err := ca.issueLeafWithBundle(info, bundle, "", true)
+	if err != nil {
+		return nil, err
+	}
+	return cert, nil
+}
+
+// issueLeafForPreconnect issues or reuses a cached MITM leaf bound to the exact
+// upstreamBundle captured on this connection's preconnect handshake (§6.3).
+// Reusing by (baseKey, macGen, bundleHash) avoids redundant Android Keystore TEE
+// signatures while guaranteeing 100% consistency when upstream rotates certificates.
+func (ca *axiomCapCA) issueLeafForPreconnect(
+	destAddr string,
+	serverName string,
+	proxy *proxyUpstream,
+	bundle upstreamBundle,
+	pkgName string,
+) (*tls.Certificate, error) {
+	info, err := resolveLeafTarget(destAddr, serverName, proxy)
+	if err != nil {
+		return nil, err
+	}
+	return ca.issueLeafWithBundle(info, bundle, pkgName, false)
+}
+
+func (ca *axiomCapCA) issueLeafWithBundle(
+	info leafTargetInfo,
+	bundle upstreamBundle,
+	pkgName string,
+	storeUnderBaseKey bool,
+) (*tls.Certificate, error) {
+	ca.mu.Lock()
+	now := ca.now()
+	if now.Before(ca.root.NotBefore) || !now.Before(ca.root.NotAfter) {
+		ca.mu.Unlock()
+		return nil, errors.New("HTTPS 抓包证书不在有效期内")
 	}
 	epoch := ca.epoch
 	var macKey []byte
@@ -271,28 +402,50 @@ func (ca *axiomCapCA) certificateForFlowViaProxy(ctx context.Context, destAddr s
 		macKey = append([]byte(nil), ca.macKey...)
 	}
 	macGen := ca.macGen
-	if isIPTarget && ca.upstream == nil {
-		ca.upstream = newUpstreamCertCache()
+	transport := ca.bundleTransport
+	bundleDir := ca.bundleDir
+	useShm := len(macKey) == 32 && transport == "shm" && bundleDir != "" && validBundlePackageSegment(pkgName)
+	modeTag := "ext"
+	if useShm {
+		modeTag = "shm"
 	}
-	upstream := ca.upstream
+	cacheKey := info.baseKey
+	if !storeUnderBaseKey {
+		cacheKey = info.baseKey + "|" + strconv.FormatUint(macGen, 10) + "|" + modeTag + "|" + hashUpstreamBundle(bundle)
+	}
+	if cached, ok := ca.leaves[cacheKey]; ok && cached != nil && cached.cert != nil &&
+		!now.Before(cached.cert.Leaf.NotBefore) && now.Before(cached.cert.Leaf.NotAfter) &&
+		now.Before(cached.expiresAt) {
+		needShmWrite := useShm && !cached.shmWrittenPkg[pkgName]
+		serial16 := cached.shmSerial
+		shmFlags := cached.shmFlags
+		shmTag := cached.shmTag
+		shmTail := cached.shmTail
+		cert := cached.cert
+		ca.mu.Unlock()
+		if needShmWrite {
+			if err := writeBundleShmFile(bundleDir, macGen, pkgName, serial16, shmFlags, shmTag, shmTail); err == nil {
+				ca.mu.Lock()
+				if cur := ca.leaves[cacheKey]; cur == cached {
+					if cur.shmWrittenPkg == nil {
+						cur.shmWrittenPkg = make(map[string]bool)
+					}
+					cur.shmWrittenPkg[pkgName] = true
+				}
+				ca.mu.Unlock()
+			}
+		}
+		return cert, nil
+	}
 	ca.mu.Unlock()
 
-	var bundle upstreamBundle
-	degraded := false
-	if len(macKey) == 32 || isIPTarget {
-		if destAddr != "" && upstream != nil {
-			probeSNI := target
-			if isIPTarget {
-				probeSNI = ""
-			}
-			bundle = upstream.lookupViaProxy(ctx, destAddr, probeSNI, allowQUIC, proxy)
-		} else {
-			bundle = upstreamBundle{failed: true}
-		}
-		degraded = bundle.failed
-	}
+	degraded := (len(macKey) == 32 || info.isIPTarget) && bundle.failed
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	serial16, serialBig, err := generateCanonicalSerial16()
 	if err != nil {
 		return nil, err
 	}
@@ -303,35 +456,74 @@ func (ca *axiomCapCA) certificateForFlowViaProxy(ctx context.Context, destAddr s
 	}
 	var dnsNames []string
 	var ipAddrs []net.IP
-	if isIPTarget {
-		ipAddrs, dnsNames = copyUpstreamSANs(bundle, destIP, sniIP)
+	if info.isIPTarget {
+		ipAddrs, dnsNames = copyUpstreamSANs(bundle, info.destIP, info.sniIP)
 	} else {
-		dnsNames = []string{target}
+		dnsNames = []string{info.target}
 	}
 	leaf := &x509.Certificate{
-		SerialNumber: big.NewInt(now.UnixNano()), DNSNames: dnsNames, IPAddresses: ipAddrs,
+		SerialNumber: serialBig, DNSNames: dnsNames, IPAddresses: ipAddrs,
 		NotBefore: notBefore, NotAfter: notAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
+
+	var shmFlags uint8
+	var shmTag [sha256.Size]byte
+	var shmTail []byte
+	wroteShm := false
+
 	if len(macKey) == 32 {
 		spkiRaw, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 		if err != nil {
 			return nil, err
 		}
-		ext, err := buildAxiomShadowExtensionWithFlags(
-			macKey,
-			macGen,
-			spkiRaw,
-			target,
-			isIPTarget,
-			notBefore.Unix(),
-			notAfter.Unix(),
-			bundle,
-		)
-		if err != nil {
-			return nil, err
+		if useShm {
+			shmFlags, shmTail = packShadowBundleTail(bundle, info.isIPTarget, axiomShadowMaxBundleTailSize)
+			shmTag = computeAxiomShadowHMACV2(
+				macKey,
+				spkiRaw,
+				info.target,
+				notBefore.Unix(),
+				notAfter.Unix(),
+				macGen,
+				serial16,
+				shmFlags,
+				shmTail,
+			)
+			if err := writeBundleShmFile(bundleDir, macGen, pkgName, serial16, shmFlags, shmTag, shmTail); err == nil {
+				wroteShm = true
+			} else {
+				// Graceful fallback to embedded extension if disk write fails.
+				useShm = false
+				ext, extErr := buildAxiomShadowExtensionWithFlags(
+					macKey, macGen, spkiRaw, info.target, info.isIPTarget,
+					notBefore.Unix(), notAfter.Unix(), bundle,
+				)
+				if extErr != nil {
+					return nil, extErr
+				}
+				leaf.ExtraExtensions = append(leaf.ExtraExtensions, ext)
+			}
+		} else {
+			ext, err := buildAxiomShadowExtensionWithFlags(
+				macKey,
+				macGen,
+				spkiRaw,
+				info.target,
+				info.isIPTarget,
+				notBefore.Unix(),
+				notAfter.Unix(),
+				bundle,
+			)
+			if err != nil {
+				return nil, err
+			}
+			leaf.ExtraExtensions = append(leaf.ExtraExtensions, ext)
 		}
-		leaf.ExtraExtensions = append(leaf.ExtraExtensions, ext)
+	}
+
+	if ca.onKeystoreSign != nil {
+		ca.onKeystoreSign()
 	}
 	der, err := x509.CreateCertificate(rand.Reader, leaf, ca.root, &key.PublicKey, ca.signer)
 	if err != nil {
@@ -361,7 +553,7 @@ func (ca *axiomCapCA) certificateForFlowViaProxy(ctx context.Context, destAddr s
 		return cert, nil
 	}
 	now = ca.now()
-	if existing, ok := ca.leaves[cacheKey]; ok && existing.cert != nil &&
+	if existing, ok := ca.leaves[cacheKey]; ok && existing != nil && existing.cert != nil &&
 		!now.Before(existing.cert.Leaf.NotBefore) && now.Before(existing.cert.Leaf.NotAfter) &&
 		now.Before(existing.expiresAt) {
 		if !existing.degraded || degraded {
@@ -375,11 +567,19 @@ func (ca *axiomCapCA) certificateForFlowViaProxy(ctx context.Context, destAddr s
 				break
 			}
 		}
-		ca.leaves[cacheKey] = cachedLeaf{
+		entry := &cachedLeaf{
 			cert:      cert,
 			expiresAt: expiresAt,
 			degraded:  degraded,
+			shmSerial: serial16,
+			shmFlags:  shmFlags,
+			shmTag:    shmTag,
+			shmTail:   shmTail,
 		}
+		if wroteShm {
+			entry.shmWrittenPkg = map[string]bool{pkgName: true}
+		}
+		ca.leaves[cacheKey] = entry
 	}
 	return cert, nil
 }

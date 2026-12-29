@@ -64,6 +64,8 @@ internal fun openSourceProjects(notices: List<String>, modules: List<String>) = 
     githubModule(network, "qpack", "HTTP/3 头部压缩与解压", "Marten Seemann", "quic-go/qpack", "MIT")
     githubModule(network, "Gorilla WebSocket", "WebSocket 消息收发", "The Gorilla WebSocket Authors",
         "gorilla/websocket", "BSD-2-Clause")
+    githubModule(network, "uTLS", "镜像客户端 TLS 握手特征", "The Go Authors · Refraction Networking",
+        "refraction-networking/utls", "BSD-3-Clause")
 
     val data = "数据解析与脚本"
     githubModule(data, "Brotli", "解压 Brotli 编码的报文正文", "The Brotli Authors · Andy Balholm",

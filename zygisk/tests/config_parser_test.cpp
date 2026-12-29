@@ -74,6 +74,31 @@ void test_valid_config_and_scopes() {
   EXPECT_TRUE(idle_res.ok);
   EXPECT_TRUE(!idle_res.config.has_session_mac_key);
 
+  // New v304 hardening config keys.
+  std::string v304 = make_valid_config(
+      "replay_delegate_fallback=1\n"
+      "java_provider_mode=minimal\n"
+      "bundle_transport=shm\n"
+      "bundle_dir=/data/user/0/dev.axiomcap/no_backup/unpin/bundles\n");
+  auto v304_res = axiom::parse_config_v1(v304);
+  EXPECT_TRUE(v304_res.ok);
+  EXPECT_TRUE(v304_res.config.replay_delegate_fallback);
+  EXPECT_TRUE(v304_res.config.java_provider_mode == axiom::JavaProviderMode::kMinimal);
+  EXPECT_TRUE(v304_res.config.bundle_transport == axiom::BundleTransport::kShm);
+  EXPECT_TRUE(v304_res.config.bundle_dir == "/data/user/0/dev.axiomcap/no_backup/unpin/bundles");
+
+  // Defaults when v304 keys are omitted.
+  EXPECT_TRUE(!res.config.replay_delegate_fallback);
+  EXPECT_TRUE(res.config.java_provider_mode == axiom::JavaProviderMode::kAuto);
+  EXPECT_TRUE(res.config.bundle_transport == axiom::BundleTransport::kExt);
+  EXPECT_TRUE(res.config.bundle_dir.empty());
+
+  // Legacy /data/data/dev.axiomcap/ prefix accepted.
+  auto legacy_dir = axiom::parse_config_v1(
+      make_valid_config("bundle_dir=/data/data/dev.axiomcap/no_backup/unpin/bundles/\n"));
+  EXPECT_TRUE(legacy_dir.ok);
+  EXPECT_TRUE(legacy_dir.config.bundle_dir == "/data/data/dev.axiomcap/no_backup/unpin/bundles");
+
   // Include scope matches listed user apps only
   EXPECT_TRUE(axiom::matches_target_scope(res.config, 10234, "dev.netlab"));
   EXPECT_TRUE(axiom::matches_target_scope(res.config, 10234, "dev.netlab:remote"));
@@ -133,6 +158,17 @@ void test_rejects_invalid_configs() {
   // Bad ca_subject_hash
   EXPECT_TRUE(!axiom::parse_config_v1(
       "version=1\ngeneration=1\nenabled=1\nscope=all\nca_subject_hash=ZZZZZZZZ\n").ok);
+
+  // Invalid v304 keys and unknown keys must fail-closed.
+  EXPECT_TRUE(!axiom::parse_config_v1(make_valid_config("replay_delegate_fallback=2\n")).ok);
+  EXPECT_TRUE(!axiom::parse_config_v1(make_valid_config("java_provider_mode=legacy\n")).ok);
+  EXPECT_TRUE(!axiom::parse_config_v1(make_valid_config("bundle_transport=socket\n")).ok);
+  EXPECT_TRUE(!axiom::parse_config_v1(make_valid_config("bundle_dir=/data/local/tmp/bundles\n")).ok);
+  EXPECT_TRUE(!axiom::parse_config_v1(
+      make_valid_config("bundle_dir=/data/user/0/dev.axiomcap/../other/bundles\n")).ok);
+  EXPECT_TRUE(!axiom::parse_config_v1(
+      make_valid_config("bundle_dir=/data/user/0/dev.axiomcap//bundles\n")).ok);
+  EXPECT_TRUE(!axiom::parse_config_v1(make_valid_config("unknown_future_key=1\n")).ok);
 
   // Oversized config (> 32 KiB)
   std::string huge(40000, 'a');

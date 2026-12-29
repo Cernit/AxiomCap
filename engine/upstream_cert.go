@@ -3,38 +3,50 @@ package main
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"math/big"
 	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	utls "github.com/refraction-networking/utls"
 )
 
 const (
-	axiomShadowExtMagic         = "AXSH"
-	axiomShadowExtVersion       = 1
-	axiomShadowFlagHasChain     = 1 << 0
-	axiomShadowFlagHasSCTs      = 1 << 1
-	axiomShadowFlagHasOCSP      = 1 << 2
-	axiomShadowFlagIPTarget     = 1 << 3
-	axiomShadowHeaderSize       = 48
-	axiomShadowMaxExtSize       = 16384
-	axiomShadowMaxChainBudget   = 12288
-	axiomShadowMaxCertCount     = 6
-	axiomShadowMaxSCTListSize   = 4096
-	axiomShadowMaxOCSPSize      = 8192
-	axiomShadowTranscriptPrefix = "axiomcap-shadow-v1\x00"
+	axiomShadowExtMagic           = "AXSH"
+	axiomShadowExtVersion         = 1
+	axiomBundleFileMagic          = "AXB2"
+	axiomBundleFileVersion        = 2
+	axiomBundleFileHeaderSize     = 68
+	axiomShadowFlagHasChain       = 1 << 0
+	axiomShadowFlagHasSCTs        = 1 << 1
+	axiomShadowFlagHasOCSP        = 1 << 2
+	axiomShadowFlagIPTarget       = 1 << 3
+	axiomShadowHeaderSize         = 48
+	axiomShadowMaxExtSize         = 16384
+	axiomShadowMaxBundleTailSize  = 16000
+	axiomShadowMaxChainBudget     = 12288
+	axiomShadowMaxCertCount       = 6
+	axiomShadowMaxSCTListSize     = 4096
+	axiomShadowMaxOCSPSize        = 8192
+	axiomShadowTranscriptPrefix   = "axiomcap-shadow-v1\x00"
+	axiomShadowTranscriptPrefixV2 = "axiomcap-shadow-v2\x00"
 
 	upstreamCacheMaxEntries = 256
-	upstreamCacheTTL        = 15 * time.Minute
+	upstreamCacheTTL        = 60 * time.Second
 	upstreamNegativeTTL     = 30 * time.Second
 	upstreamTCPProbeTimeout = 2500 * time.Millisecond
 	upstreamQUICTimeout     = 2 * time.Second
@@ -363,6 +375,190 @@ func buildAxiomShadowExtension(
 	)
 }
 
+type upstreamDialPlan struct {
+	destAddr       string
+	serverName     string
+	noSNIIP        string
+	proxy          *proxyUpstream
+	rawClientHello []byte
+	mirror         bool
+	alpnOffer      []string
+	timeout        time.Duration
+}
+
+type upstreamDialResult struct {
+	conn   net.Conn
+	isUTLS bool
+	alpn   string
+	bundle upstreamBundle
+}
+
+func (e *Engine) dialRawUpstream(ctx context.Context, plan upstreamDialPlan) (net.Conn, error) {
+	timeout := plan.timeout
+	if timeout <= 0 {
+		timeout = 12 * time.Second
+	}
+	if plan.proxy != nil && plan.proxy.addr != "" {
+		return dialViaHTTPProxy(ctx, plan.proxy.addr, plan.destAddr, plan.proxy.auth, timeout)
+	}
+	d := net.Dialer{Timeout: timeout}
+	return d.DialContext(ctx, "tcp", plan.destAddr)
+}
+
+// dialUpstreamTLS opens a single upstream TLS connection for both certificate bundle
+// capture and actual request forwarding. When plan.mirror is enabled and rawClientHello
+// is available, it mirrors the client's ClientHello using uTLS (strict extension whitelist)
+// and automatically falls back to standard crypto/tls on handshake/spec failure.
+func (e *Engine) dialUpstreamTLS(ctx context.Context, plan upstreamDialPlan) (upstreamDialResult, error) {
+	timeout := plan.timeout
+	if timeout <= 0 {
+		timeout = 12 * time.Second
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	skipVerify := plan.noSNIIP != ""
+	sni := plan.serverName
+	if skipVerify {
+		sni = plan.noSNIIP
+	}
+	alpnOffer := plan.alpnOffer
+	if len(alpnOffer) == 0 {
+		alpnOffer = []string{"h2", "http/1.1"}
+	}
+
+	// Attempt uTLS ClientHello mirroring first when enabled.
+	if plan.mirror && len(plan.rawClientHello) > 0 {
+		if chBody, ok := extractClientHelloRecord(plan.rawClientHello); ok {
+			if parsed, ok := parseClientHelloBytes(chBody); ok {
+				spec, _, specErr := buildMirroredUTLSSpec(parsed, sni, skipVerify, plan.alpnOffer)
+				if specErr == nil {
+					res, err, fallback := e.dialUpstreamUTLS(dialCtx, plan, spec, sni, skipVerify)
+					if err == nil {
+						e.metrics.helloMirrorOK.Add(1)
+						return res, nil
+					}
+					if !fallback {
+						// Certificate verification error (e.g. private CA/self-signed) or
+						// TCP dial failure: do not mask with a second handshake.
+						e.metrics.upstreamHandshakeFailed.Add(1)
+						return res, err
+					}
+					e.metrics.helloMirrorFallback.Add(1)
+				} else {
+					e.metrics.helloMirrorFallback.Add(1)
+				}
+			} else {
+				e.metrics.helloMirrorFallback.Add(1)
+			}
+		} else {
+			e.metrics.helloMirrorFallback.Add(1)
+		}
+	}
+
+	rawConn, err := e.dialRawUpstream(dialCtx, plan)
+	if err != nil {
+		e.metrics.upstreamHandshakeFailed.Add(1)
+		return upstreamDialResult{bundle: upstreamBundle{failed: true}}, err
+	}
+
+	var captured upstreamBundle
+	var capturedOK bool
+	tlsCfg := &tls.Config{
+		ServerName:         sni,
+		MinVersion:         tls.VersionTLS12,
+		NextProtos:         alpnOffer,
+		InsecureSkipVerify: true, // Always run VerifyConnection so bundle is captured first.
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			captured, capturedOK = captureConnectionState(cs)
+			if skipVerify {
+				return nil
+			}
+			return verifyUpstreamCertificates(cs.PeerCertificates, sni, e.originRoots)
+		},
+	}
+	tlsConn := tls.Client(rawConn, tlsCfg)
+	if err := tlsConn.HandshakeContext(dialCtx); err != nil {
+		_ = tlsConn.Close()
+		e.metrics.upstreamHandshakeFailed.Add(1)
+		if !capturedOK {
+			captured = upstreamBundle{failed: true}
+		}
+		return upstreamDialResult{bundle: captured}, err
+	}
+	cs := tlsConn.ConnectionState()
+	if !capturedOK {
+		captured, capturedOK = captureConnectionState(cs)
+		if !capturedOK {
+			captured = upstreamBundle{failed: true}
+		}
+	}
+	return upstreamDialResult{
+		conn:   tlsConn,
+		isUTLS: false,
+		alpn:   cs.NegotiatedProtocol,
+		bundle: captured,
+	}, nil
+}
+
+func (e *Engine) dialUpstreamUTLS(
+	ctx context.Context,
+	plan upstreamDialPlan,
+	spec *utls.ClientHelloSpec,
+	sni string,
+	skipVerify bool,
+) (upstreamDialResult, error, bool) {
+	rawConn, err := e.dialRawUpstream(ctx, plan)
+	if err != nil {
+		return upstreamDialResult{bundle: upstreamBundle{failed: true}}, err, false
+	}
+
+	var captured upstreamBundle
+	var capturedOK bool
+	uCfg := &utls.Config{
+		ServerName:         sni,
+		MinVersion:         utls.VersionTLS12,
+		InsecureSkipVerify: true, // Always capture bundle first, then enforce originRoots below.
+		VerifyConnection: func(cs utls.ConnectionState) error {
+			captured, capturedOK = captureUTLSConnectionState(cs)
+			if skipVerify {
+				return nil
+			}
+			return verifyUpstreamCertificates(cs.PeerCertificates, sni, e.originRoots)
+		},
+	}
+	uconn := utls.UClient(rawConn, uCfg, utls.HelloCustom)
+	if err := uconn.ApplyPreset(spec); err != nil {
+		_ = rawConn.Close()
+		return upstreamDialResult{bundle: upstreamBundle{failed: true}}, err, true
+	}
+	if err := uconn.HandshakeContext(ctx); err != nil {
+		_ = uconn.Close()
+		if !capturedOK {
+			captured = upstreamBundle{failed: true}
+		}
+		// Never retry with standard crypto/tls if the upstream certificate failed verification
+		// (e.g. private CA / self-signed server) or the context was canceled.
+		if isCertVerifyError(err) || ctx.Err() != nil {
+			return upstreamDialResult{bundle: captured}, err, false
+		}
+		return upstreamDialResult{bundle: captured}, err, true
+	}
+	cs := uconn.ConnectionState()
+	if !capturedOK {
+		captured, capturedOK = captureUTLSConnectionState(cs)
+		if !capturedOK {
+			captured = upstreamBundle{failed: true}
+		}
+	}
+	return upstreamDialResult{
+		conn:   uconn,
+		isUTLS: true,
+		alpn:   cs.NegotiatedProtocol,
+		bundle: captured,
+	}, nil, false
+}
+
 func buildAxiomShadowExtensionWithFlags(
 	macKey []byte,
 	macGen uint64,
@@ -378,6 +574,29 @@ func buildAxiomShadowExtensionWithFlags(
 	}
 	canonicalTarget = strings.ToLower(strings.TrimSuffix(canonicalTarget, "."))
 
+	flags, tail := packShadowBundleTail(bundle, ipTarget, axiomShadowMaxExtSize-axiomShadowHeaderSize)
+
+	totalLen := axiomShadowHeaderSize + len(tail)
+	extVal := make([]byte, totalLen)
+	copy(extVal[0:4], axiomShadowExtMagic)
+	extVal[4] = axiomShadowExtVersion
+	extVal[5] = flags
+	extVal[6] = 0
+	extVal[7] = 0
+	binary.LittleEndian.PutUint64(extVal[8:16], macGen)
+	copy(extVal[axiomShadowHeaderSize:], tail)
+
+	tag := computeAxiomShadowHMAC(macKey, leafSPKIRaw, canonicalTarget, notBeforeUnix, notAfterUnix, macGen, flags, tail)
+	copy(extVal[16:48], tag[:])
+
+	return pkix.Extension{
+		Id:       oidAxiomShadowExt,
+		Critical: false,
+		Value:    extVal,
+	}, nil
+}
+
+func packShadowBundleTail(bundle upstreamBundle, ipTarget bool, maxTailBytes int) (uint8, []byte) {
 	// Select upstream certificates respecting count (<=6) and chain budget (<=12 KiB).
 	var certs [][]byte
 	if !bundle.failed && len(bundle.certs) > 0 {
@@ -387,10 +606,6 @@ func buildAxiomShadowExtensionWithFlags(
 				break
 			}
 			if len(der) == 0 || len(der) > axiomShadowMaxChainBudget {
-				if len(certs) == 0 {
-					// Even leaf exceeds 12 KiB: skip embedding upstream chain.
-					break
-				}
 				break
 			}
 			if chainBytes+2+len(der) > axiomShadowMaxChainBudget {
@@ -410,7 +625,6 @@ func buildAxiomShadowExtensionWithFlags(
 		ocsp = bundle.ocsp
 	}
 
-	// Enforce hard 16 KiB cap on total extnValue size.
 	tailSize := func() int {
 		sz := 2 // chain_count + reserved2
 		for _, der := range certs {
@@ -420,13 +634,13 @@ func buildAxiomShadowExtensionWithFlags(
 		sz += 2 + len(ocsp)
 		return sz
 	}
-	if axiomShadowHeaderSize+tailSize() > axiomShadowMaxExtSize {
+	if tailSize() > maxTailBytes {
 		ocsp = nil
 	}
-	if axiomShadowHeaderSize+tailSize() > axiomShadowMaxExtSize {
+	if tailSize() > maxTailBytes {
 		sctList = nil
 	}
-	for len(certs) > 0 && axiomShadowHeaderSize+tailSize() > axiomShadowMaxExtSize {
+	for len(certs) > 0 && tailSize() > maxTailBytes {
 		certs = certs[:len(certs)-1]
 	}
 
@@ -444,43 +658,179 @@ func buildAxiomShadowExtensionWithFlags(
 		flags |= axiomShadowFlagIPTarget
 	}
 
-	totalLen := axiomShadowHeaderSize + tailSize()
-	extVal := make([]byte, totalLen)
-	copy(extVal[0:4], axiomShadowExtMagic)
-	extVal[4] = axiomShadowExtVersion
-	extVal[5] = flags
-	extVal[6] = 0
-	extVal[7] = 0
-	binary.LittleEndian.PutUint64(extVal[8:16], macGen)
-
-	off := axiomShadowHeaderSize
-	extVal[off] = uint8(len(certs))
-	extVal[off+1] = 0 // reserved2
+	tail := make([]byte, tailSize())
+	off := 0
+	tail[off] = uint8(len(certs))
+	tail[off+1] = 0 // reserved2
 	off += 2
 	for _, der := range certs {
-		binary.LittleEndian.PutUint16(extVal[off:off+2], uint16(len(der)))
+		binary.LittleEndian.PutUint16(tail[off:off+2], uint16(len(der)))
 		off += 2
-		copy(extVal[off:off+len(der)], der)
+		copy(tail[off:off+len(der)], der)
 		off += len(der)
 	}
-	binary.LittleEndian.PutUint16(extVal[off:off+2], uint16(len(sctList)))
+	binary.LittleEndian.PutUint16(tail[off:off+2], uint16(len(sctList)))
 	off += 2
-	copy(extVal[off:off+len(sctList)], sctList)
+	copy(tail[off:off+len(sctList)], sctList)
 	off += len(sctList)
-	binary.LittleEndian.PutUint16(extVal[off:off+2], uint16(len(ocsp)))
+	binary.LittleEndian.PutUint16(tail[off:off+2], uint16(len(ocsp)))
 	off += 2
-	copy(extVal[off:off+len(ocsp)], ocsp)
-	off += len(ocsp)
+	copy(tail[off:off+len(ocsp)], ocsp)
+	return flags, tail
+}
 
-	tail := extVal[axiomShadowHeaderSize:off]
-	tag := computeAxiomShadowHMAC(macKey, leafSPKIRaw, canonicalTarget, notBeforeUnix, notAfterUnix, macGen, flags, tail)
-	copy(extVal[16:48], tag[:])
+// generateCanonicalSerial16 produces a 16-byte CSPRNG serial number with
+// b[0] = (b[0] & 0x3F) | 0x40 so Go big.Int.Bytes() and ASN.1 DER INTEGER
+// content bytes are strictly identical 16-byte positive integers with no sign-padding ambiguity.
+func generateCanonicalSerial16() ([16]byte, *big.Int, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return raw, nil, err
+	}
+	raw[0] = (raw[0] & 0x3F) | 0x40
+	return raw, new(big.Int).SetBytes(raw[:]), nil
+}
 
-	return pkix.Extension{
-		Id:       oidAxiomShadowExt,
-		Critical: false,
-		Value:    extVal,
-	}, nil
+func computeAxiomShadowHMACV2(
+	macKey []byte,
+	leafSPKIRaw []byte,
+	canonicalTarget string,
+	notBeforeUnix int64,
+	notAfterUnix int64,
+	macGen uint64,
+	serial16 [16]byte,
+	flags uint8,
+	tail []byte,
+) [sha256.Size]byte {
+	mac := hmac.New(sha256.New, macKey)
+	var u32 [4]byte
+	var u64 [8]byte
+
+	mac.Write([]byte(axiomShadowTranscriptPrefixV2))
+
+	binary.LittleEndian.PutUint32(u32[:], uint32(len(leafSPKIRaw)))
+	mac.Write(u32[:])
+	mac.Write(leafSPKIRaw)
+
+	binary.LittleEndian.PutUint32(u32[:], uint32(len(canonicalTarget)))
+	mac.Write(u32[:])
+	mac.Write([]byte(canonicalTarget))
+
+	binary.LittleEndian.PutUint64(u64[:], uint64(notBeforeUnix))
+	mac.Write(u64[:])
+	binary.LittleEndian.PutUint64(u64[:], uint64(notAfterUnix))
+	mac.Write(u64[:])
+
+	binary.LittleEndian.PutUint64(u64[:], macGen)
+	mac.Write(u64[:])
+
+	mac.Write(serial16[:])
+	mac.Write([]byte{flags})
+
+	binary.LittleEndian.PutUint32(u32[:], uint32(len(tail)))
+	mac.Write(u32[:])
+	mac.Write(tail)
+
+	var out [sha256.Size]byte
+	mac.Sum(out[:0])
+	return out
+}
+
+func validBundlePackageSegment(pkg string) bool {
+	if pkg == "" || len(pkg) > 128 || strings.Contains(pkg, "/") || strings.Contains(pkg, "..") {
+		return false
+	}
+	for i := 0; i < len(pkg); i++ {
+		c := pkg[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_') {
+			return false
+		}
+	}
+	return strings.Contains(pkg, ".")
+}
+
+// writeBundleShmFile atomically writes an out-of-band v2 shadow bundle to
+// <bundleDir>/<macGen>/<pkg>/<serial_hex>.bin for Companion pickup into BundleShm.
+func writeBundleShmFile(
+	bundleDir string,
+	macGen uint64,
+	pkgName string,
+	serial16 [16]byte,
+	flags uint8,
+	hmacTag [sha256.Size]byte,
+	tail []byte,
+) error {
+	if bundleDir == "" || macGen == 0 || !validBundlePackageSegment(pkgName) {
+		return errors.New("invalid bundle shm write parameters")
+	}
+	if len(tail) > axiomShadowMaxBundleTailSize {
+		return errors.New("bundle tail exceeds shm slot budget")
+	}
+	dir := filepath.Join(bundleDir, strconv.FormatUint(macGen, 10), pkgName)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	buf := make([]byte, axiomBundleFileHeaderSize+len(tail))
+	copy(buf[0:4], axiomBundleFileMagic)
+	buf[4] = axiomBundleFileVersion
+	buf[5] = flags
+	buf[6] = 0
+	buf[7] = 0
+	binary.LittleEndian.PutUint64(buf[8:16], macGen)
+	copy(buf[16:32], serial16[:])
+	copy(buf[32:64], hmacTag[:])
+	binary.LittleEndian.PutUint32(buf[64:68], uint32(len(tail)))
+	copy(buf[68:], tail)
+
+	serialHex := hex.EncodeToString(serial16[:])
+	finalPath := filepath.Join(dir, serialHex+".bin")
+	tmpFile, err := os.CreateTemp(dir, ".tmp-"+serialHex+"-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	if err := tmpFile.Chmod(0600); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if _, err := tmpFile.Write(buf); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func cleanupOldBundleDirs(bundleDir string, keepGen uint64) {
+	if bundleDir == "" {
+		return
+	}
+	entries, err := os.ReadDir(bundleDir)
+	if err != nil {
+		return
+	}
+	keepName := ""
+	if keepGen > 0 {
+		keepName = strconv.FormatUint(keepGen, 10)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if keepName != "" && entry.Name() == keepName {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(bundleDir, entry.Name()))
+	}
 }
 
 func computeAxiomShadowHMAC(

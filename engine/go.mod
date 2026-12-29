@@ -10,6 +10,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/klauspost/compress v1.21.0
 	github.com/quic-go/quic-go v0.66.0
+	github.com/refraction-networking/utls v1.8.2
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	google.golang.org/protobuf v1.36.11

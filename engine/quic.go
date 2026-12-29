@@ -118,10 +118,12 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	// Published by closing decision. A second handshake never inherits
 	// permission from the first and cannot change the approved authority.
 	var selected flow
+	var selectedSession string
+	preconnQ := newQuicPreconnectQueue()
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{http3.NextProtoH3},
 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-			hello := clientHello{domain(h.ServerName), h.SupportedProtos}
+			hello := clientHello{host: domain(h.ServerName), protos: h.SupportedProtos}
 			primary := claimed.CompareAndSwap(false, true)
 			if primary {
 				offer <- hello
@@ -130,22 +132,83 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 			if !endpoint.committed.Load() {
 				return nil, errors.New("QUIC passthrough")
 			}
+			cfg, curSession, current := e.config()
 			if !primary {
-				cfg, _, current := e.config()
 				if current != ctx || ctx.Err() != nil || hello.host != selected.Host ||
 					cfg.tlsDecision(selected, ca, hello.offers(http3.NextProtoH3)) != "" ||
 					cfg.match(selected, nil, 0, "block") != nil {
 					return nil, errors.New("QUIC connection outside active policy")
 				}
 			}
-			return nil, nil
+			if ca == nil {
+				return nil, nil
+			}
+			destAddr := selected.addr()
+			skipPreconnect := cfg.shouldSkipPreconnect(selected, curSession)
+			usePreconnect := cfg.upstreamPreconnectEnabled(ca.hasShadowMac()) && !skipPreconnect
+			if skipPreconnect {
+				cert, err := ca.issueLeafForPreconnect(destAddr, h.ServerName, nil, upstreamBundle{failed: true}, selected.App)
+				if err != nil {
+					return nil, err
+				}
+				return &tls.Config{
+					Certificates:           []tls.Certificate{*cert},
+					NextProtos:             []string{http3.NextProtoH3},
+					MinVersion:             tls.VersionTLS13,
+					SessionTicketsDisabled: ca.hasShadowMac(),
+				}, nil
+			}
+			if !usePreconnect {
+				cert, err := ca.certificateForFlow(ctx, destAddr, h, true)
+				if err != nil {
+					return nil, err
+				}
+				return &tls.Config{
+					Certificates:           []tls.Certificate{*cert},
+					NextProtos:             []string{http3.NextProtoH3},
+					MinVersion:             tls.VersionTLS13,
+					SessionTicketsDisabled: ca.hasShadowMac(),
+				}, nil
+			}
+			info, err := resolveLeafTarget(destAddr, h.ServerName, nil)
+			if err != nil {
+				return nil, err
+			}
+			upConn, bundle, dialErr := e.dialPreconnectQUIC(ctx, destAddr, info.target, info.isIPTarget, version)
+			if dialErr != nil {
+				e.metrics.quicProbeFallback.Add(1)
+				if bundle.failed {
+					cert, ferr := ca.certificateForFlow(ctx, destAddr, h, true)
+					if ferr != nil {
+						return nil, ferr
+					}
+					return &tls.Config{
+						Certificates:           []tls.Certificate{*cert},
+						NextProtos:             []string{http3.NextProtoH3},
+						MinVersion:             tls.VersionTLS13,
+						SessionTicketsDisabled: ca.hasShadowMac(),
+					}, nil
+				}
+			}
+			cert, certErr := ca.issueLeafForPreconnect(destAddr, h.ServerName, nil, bundle, selected.App)
+			if certErr != nil {
+				if upConn != nil {
+					_ = upConn.CloseWithError(0, "")
+				}
+				return nil, certErr
+			}
+			if dialErr == nil && upConn != nil {
+				preconnQ.push(upConn)
+			}
+			return &tls.Config{
+				Certificates:           []tls.Certificate{*cert},
+				NextProtos:             []string{http3.NextProtoH3},
+				MinVersion:             tls.VersionTLS13,
+				SessionTicketsDisabled: ca.hasShadowMac(),
+			}, nil
 		},
 	}
 	if ca != nil {
-		destAddr := f.addr()
-		tlsCfg.GetCertificate = func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			return ca.certificateForFlow(ctx, destAddr, h, true)
-		}
 		tlsCfg.SessionTicketsDisabled = ca.hasShadowMac()
 	}
 	_ = conn.SetReadDeadline(time.Time{})
@@ -176,10 +239,13 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 		c.match(f, nil, 0, "block") == nil {
 		f.noSNI = !validServerName(ch.host)
 		selected = f
+		selectedSession = session
+		_ = selectedSession
 		endpoint.committed.Store(true)
 	}
 	close(decision)
 	if !endpoint.committed.Load() {
+		preconnQ.closeAll()
 		_ = tr.Close()
 		if len(endpoint.pending) == 0 {
 			return f, [][]byte{first}
@@ -188,6 +254,7 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	}
 	var workers sync.WaitGroup
 	defer workers.Wait()
+	defer preconnQ.closeAll()
 	defer tr.Close()
 	defer ln.Close()
 	f.Source, f.ALPN = c.httpsSource(), http3.NextProtoH3
@@ -220,7 +287,7 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 						stop()
 					}
 				}()
-				e.serveHTTP3(c, f, session)
+				e.serveHTTP3(c, f, session, preconnQ.pop())
 			})
 		}
 		client, err = ln.Accept(acceptCtx)
@@ -231,7 +298,7 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	return f, nil
 }
 
-func (e *Engine) serveHTTP3(client *quic.Conn, f flow, session string) {
+func (e *Engine) serveHTTP3(client *quic.Conn, f flow, session string, preconn *quic.Conn) {
 	defer client.CloseWithError(0, "")
 	version := client.ConnectionState().Version
 	f.Transport = "QUIC " + version.String()
@@ -239,7 +306,8 @@ func (e *Engine) serveHTTP3(client *quic.Conn, f flow, session string) {
 	if f.noSNI {
 		noSNIIP = f.IP
 	}
-	up := e.h3TransportWithOptions(f.addr(), version, noSNIIP)
+	up, closePre := e.h3TransportWithPreconnect(f.addr(), version, noSNIIP, preconn)
+	defer closePre()
 	defer up.Close()
 	srv := http3.Server{
 		Handler: e.proxy(f, true, session, up), MaxHeaderBytes: 128 << 10,

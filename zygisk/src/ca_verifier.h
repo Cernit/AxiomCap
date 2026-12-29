@@ -74,6 +74,26 @@ class ShadowVerifier {
                            ShadowCertBundle* bundle_out = nullptr,
                            uint64_t* ext_gen_out = nullptr) const;
 
+  // Verifies a MITM leaf certificate without AxiomShadowExt against an out-of-band
+  // BundleShm slot using the v2 HMAC transcript ("axiomcap-shadow-v2\0") bound to
+  // the leaf's 16-byte canonical serial number, SPKI, canonical SAN, and validity.
+  VerifyResult verify_leaf_from_shm(const uint8_t* leaf_der,
+                                    size_t leaf_len,
+                                    std::string_view expected_sni,
+                                    int64_t now_sec,
+                                    uint64_t shm_mac_gen,
+                                    uint8_t shm_flags,
+                                    const uint8_t shm_serial[16],
+                                    const uint8_t shm_hmac_tag[32],
+                                    const uint8_t* shm_tail,
+                                    size_t shm_tail_len,
+                                    ShadowCertBundle* bundle_out = nullptr) const;
+
+  // Extracts the 16-byte canonical serial number ((b[0] & 0xC0) == 0x40) from `leaf_der`.
+  static bool extract_canonical_serial(const uint8_t* leaf_der,
+                                       size_t leaf_len,
+                                       uint8_t serial_out[16]);
+
   // Lightweight inspection: extracts session_mac_gen from AxiomShadowExt without
   // checking MAC (useful to detect whether hot key refresh is warranted).
   static bool peek_shadow_gen(const uint8_t* leaf_der, size_t leaf_len, uint64_t* gen_out);

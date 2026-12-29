@@ -20,8 +20,6 @@ import java.security.cert.CertificateException;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.Locale;
-import javax.net.ssl.HostnameVerifier;
-import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.ManagerFactoryParameters;
 import javax.net.ssl.SSLContext;
@@ -35,24 +33,31 @@ import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.TrustManagerFactorySpi;
 
 /**
- * Standard public java.security.Provider registered at priority 1 (zero ART private APIs):
- * 1. SSLContext (TLS/TLSv1.2/TLSv1.3/SSL/Default): wraps custom TrustManagers with AxiomTrustManager.
- * 2. KeyStore.AndroidCAStore: hides AxiomCapCa from Chromium/Cronet/WebView X509Util.isKnownRoot
- *    direct lookups while keeping it fully visible when TrustManagerFactory enumerates aliases().
+ * Layer 3 JCA provider manager supporting two stealth modes:
+ * - minimal (default on dynamic Conscrypt): leaves Priority-1 AndroidNSSP / AndroidOpenSSL
+ *   completely untouched and never wraps HttpsURLConnection.defaultHostnameVerifier; optionally
+ *   replaces only the single-service AndroidCAStore provider in-place (preserving its exact name
+ *   and Security.getProviders() position) to hide the local CA from X509Util.isKnownRoot.
+ * - full (fallback for static libjavacrypto / BCJSSE): installs a sanitized priority-1 SSLContext
+ *   and TrustManagerFactory provider in addition to the in-place AndroidCAStore proxy.
  */
 public final class AxiomProvider extends Provider {
-  public static final String PROVIDER_NAME = "AxiomCapUnpin";
+  public static final String PROVIDER_NAME = "PlatformTLS";
+  private static final String ANDROID_CA_STORE = "AndroidCAStore";
   private static final long serialVersionUID = 1L;
   private static final String[] SSL_ALGORITHMS = {"TLS", "TLSv1.2", "TLSv1.3", "SSL", "Default"};
   private static final String[] TMF_ALGORITHMS = {"PKIX", "X509"};
-  private static volatile boolean sAppConfigWrapped = false;
 
-  private static volatile String sAxiomCapCaSha256 = "";
-  private static volatile String sAxiomCapCaSubjectHash = "";
+  private static volatile boolean sAppConfigWrapped = false;
+  private static volatile boolean sFullModeActive = false;
+  private static volatile Provider sOrigAndroidCaStoreProvider = null;
+
+  private static volatile String sLocalCaSha256 = "";
+  private static volatile String sLocalCaSubjectHash = "";
 
   @SuppressWarnings("deprecation")
   private AxiomProvider() {
-    super(PROVIDER_NAME, 3.0, "AxiomCap V3 TLS & AndroidCAStore Provider");
+    super(PROVIDER_NAME, 1.0, "Platform TLS Provider");
     for (final String alg : SSL_ALGORITHMS) {
       putService(
           new Service(this, "SSLContext", alg, AxiomSslContextSpi.class.getName(), null, null) {
@@ -77,30 +82,82 @@ public final class AxiomProvider extends Provider {
             }
           });
     }
-    putService(
-        new Service(
-            this, "KeyStore", "AndroidCAStore", AxiomAndroidCaStoreSpi.class.getName(), null, null) {
-          @Override
-          public Object newInstance(Object constructorParameter) throws NoSuchAlgorithmException {
-            return new AxiomAndroidCaStoreSpi();
-          }
-        });
+  }
+
+  /**
+   * Single-service in-place proxy for KeyStore.AndroidCAStore keeping the original provider name
+   * and position in Security.getProviders() while delegating to the saved original provider.
+   */
+  public static final class CaStoreProxyProvider extends Provider {
+    private static final long serialVersionUID = 1L;
+
+    @SuppressWarnings("deprecation")
+    CaStoreProxyProvider(Provider orig) {
+      super(
+          ANDROID_CA_STORE,
+          orig != null ? orig.getVersion() : 1.0,
+          orig != null ? orig.getInfo() : "Android CA Store");
+      putService(
+          new Service(
+              this, "KeyStore", ANDROID_CA_STORE, AxiomAndroidCaStoreSpi.class.getName(), null, null) {
+            @Override
+            public Object newInstance(Object constructorParameter) throws NoSuchAlgorithmException {
+              return new AxiomAndroidCaStoreSpi();
+            }
+          });
+    }
+  }
+
+  public static void installMode(
+      String caSha256, String caSubjectHash, boolean minimal, boolean installCaStoreProxy) {
+    sLocalCaSha256 = caSha256 != null ? caSha256.toLowerCase(Locale.US) : "";
+    sLocalCaSubjectHash = caSubjectHash != null ? caSubjectHash.toLowerCase(Locale.US) : "";
+    synchronized (AxiomProvider.class) {
+      if (minimal) {
+        sFullModeActive = false;
+        Security.removeProvider(PROVIDER_NAME);
+      } else {
+        sFullModeActive = true;
+        Security.removeProvider(PROVIDER_NAME);
+        Security.insertProviderAt(new AxiomProvider(), 1);
+      }
+      if (installCaStoreProxy && !sLocalCaSha256.isEmpty() && !sLocalCaSubjectHash.isEmpty()) {
+        installAndroidCaStoreProxyLocked();
+      }
+    }
   }
 
   public static void install(String caSha256, String caSubjectHash) {
-    sAxiomCapCaSha256 = caSha256 != null ? caSha256.toLowerCase(Locale.US) : "";
-    sAxiomCapCaSubjectHash = caSubjectHash != null ? caSubjectHash.toLowerCase(Locale.US) : "";
-    synchronized (AxiomProvider.class) {
-      Security.removeProvider(PROVIDER_NAME);
-      Security.insertProviderAt(new AxiomProvider(), 1);
+    installMode(caSha256, caSubjectHash, false, true);
+  }
+
+  private static void installAndroidCaStoreProxyLocked() {
+    Provider[] providers = Security.getProviders();
+    if (providers == null) return;
+    int pos = -1;
+    Provider existing = null;
+    for (int i = 0; i < providers.length; i++) {
+      if (ANDROID_CA_STORE.equals(providers[i].getName())) {
+        pos = i + 1;  // Security.insertProviderAt uses 1-based position.
+        existing = providers[i];
+        break;
+      }
     }
-    ensureDefaultHostnameVerifierWrapped();
+    if (existing == null) return;
+    if (existing instanceof CaStoreProxyProvider) return;
+    if (sOrigAndroidCaStoreProvider == null) {
+      sOrigAndroidCaStoreProvider = existing;
+    }
+    Security.removeProvider(ANDROID_CA_STORE);
+    Security.insertProviderAt(new CaStoreProxyProvider(sOrigAndroidCaStoreProvider), pos);
   }
 
   public static void ensureTopPriority() {
+    if (!sFullModeActive) return;
     Provider[] providers = Security.getProviders();
     if (providers != null && providers.length > 0 && !PROVIDER_NAME.equals(providers[0].getName())) {
       synchronized (AxiomProvider.class) {
+        if (!sFullModeActive) return;
         providers = Security.getProviders();
         if (providers != null
             && providers.length > 0
@@ -114,14 +171,6 @@ public final class AxiomProvider extends Provider {
           }
         }
       }
-    }
-    ensureDefaultHostnameVerifierWrapped();
-  }
-
-  private static void ensureDefaultHostnameVerifierWrapped() {
-    HostnameVerifier current = HttpsURLConnection.getDefaultHostnameVerifier();
-    if (!(current instanceof AxiomHostnameVerifier)) {
-      HttpsURLConnection.setDefaultHostnameVerifier(new AxiomHostnameVerifier(current));
     }
   }
 
@@ -140,12 +189,12 @@ public final class AxiomProvider extends Provider {
       String live = NativeBridge.nativeGetCaSha256();
       if (live != null && !live.isEmpty()) {
         String lower = live.toLowerCase(Locale.US);
-        sAxiomCapCaSha256 = lower;
+        sLocalCaSha256 = lower;
         return lower;
       }
     } catch (Throwable ignored) {
     }
-    return sAxiomCapCaSha256;
+    return sLocalCaSha256;
   }
 
   private static String currentCaSubjectHash() {
@@ -153,12 +202,12 @@ public final class AxiomProvider extends Provider {
       String live = NativeBridge.nativeGetCaSubjectHash();
       if (live != null && !live.isEmpty()) {
         String lower = live.toLowerCase(Locale.US);
-        sAxiomCapCaSubjectHash = lower;
+        sLocalCaSubjectHash = lower;
         return lower;
       }
     } catch (Throwable ignored) {
     }
-    return sAxiomCapCaSubjectHash;
+    return sLocalCaSubjectHash;
   }
 
   private static boolean isX509UtilKnownRootCaller() {
@@ -176,8 +225,12 @@ public final class AxiomProvider extends Provider {
 
   private static Provider findDelegateProvider(String type, String algorithm)
       throws NoSuchAlgorithmException {
+    if ("KeyStore".equals(type) && ANDROID_CA_STORE.equals(algorithm)) {
+      Provider orig = sOrigAndroidCaStoreProvider;
+      if (orig != null) return orig;
+    }
     for (Provider p : Security.getProviders()) {
-      if (PROVIDER_NAME.equals(p.getName())) continue;
+      if (PROVIDER_NAME.equals(p.getName()) || p instanceof CaStoreProxyProvider) continue;
       if (p.getService(type, algorithm) != null) return p;
     }
     throw new NoSuchAlgorithmException("No delegate provider for " + type + "." + algorithm);
@@ -209,8 +262,6 @@ public final class AxiomProvider extends Provider {
       ensureAppConfigWrappedSync();
       SSLContext ctx;
       if ("Default".equalsIgnoreCase(algorithm)) {
-        // Back "Default" with a delegate "TLS" context so we can initialize it with wrapped
-        // TrustManagers while preserving Default's immutable engineInit contract.
         try {
           Provider p = findDelegateProvider("SSLContext", "TLS");
           ctx = SSLContext.getInstance("TLS", p);
@@ -331,8 +382,8 @@ public final class AxiomProvider extends Provider {
 
     AxiomAndroidCaStoreSpi() throws NoSuchAlgorithmException {
       try {
-        Provider p = findDelegateProvider("KeyStore", "AndroidCAStore");
-        this.delegate = KeyStore.getInstance("AndroidCAStore", p);
+        Provider p = findDelegateProvider("KeyStore", ANDROID_CA_STORE);
+        this.delegate = KeyStore.getInstance(ANDROID_CA_STORE, p);
       } catch (KeyStoreException e) {
         throw new NoSuchAlgorithmException("AndroidCAStore unavailable", e);
       }

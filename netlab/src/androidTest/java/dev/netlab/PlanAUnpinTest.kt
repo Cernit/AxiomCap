@@ -12,7 +12,9 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
+import java.security.Provider
 import java.security.SecureRandom
+import java.security.Security
 import java.security.Signature
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
@@ -23,9 +25,11 @@ import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLHandshakeException
@@ -55,6 +59,15 @@ object PlanANativeHarness {
         caSubjectHash: String,
     ): Int
 
+    external fun initPlanAWithMode(
+        macGen: Long,
+        macKey: ByteArray,
+        caSha256: String,
+        caSubjectHash: String,
+        providerMode: Int,
+    ): Int
+
+    external fun setReplayDelegateFallback(enabled: Boolean)
     external fun setSessionKey(macGen: Long, macKey: ByteArray)
     external fun clearSessionKey()
 
@@ -93,8 +106,23 @@ class PlanAUnpinTest {
         val targetSha256 = sha256Hex(targetCert.encoded)
         val targetSubHash = targetAlias.removePrefix("system:").substringBefore('.')
 
+        val origHostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+        val origProviders = Security.getProviders().map { it.name }
+        val origAndroidCaStorePos = origProviders.indexOf("AndroidCAStore")
+
         val initRc = PlanANativeHarness.initPlanA(macGen, macKey, targetSha256, targetSubHash)
-        assertEquals("Plan A Layer 3 AxiomProvider init must succeed", 1, initRc)
+        assertEquals("Plan A Layer 3 provider init must succeed", 1, initRc)
+
+        // D2: No Axiom/Unpin strings in Security.getProviders(); HostnameVerifier untouched.
+        for (p: Provider in Security.getProviders()) {
+            val lower = "${p.name} ${p.info} ${p.javaClass.name}".lowercase(Locale.US)
+            assertFalse("Provider leaks axiom/unpin: $lower", lower.contains("axiom") || lower.contains("unpin"))
+        }
+        assertSame(
+            "Default HostnameVerifier must never be replaced",
+            origHostnameVerifier,
+            HttpsURLConnection.getDefaultHostnameVerifier(),
+        )
 
         // Generate real upstream server cert + AxiomCap MITM leaf certs with AxiomShadowExt.
         val axiomCapCa = ShadowCertGen.createCa("AxiomCapCa", nowSec - 3600L, nowSec + 86400L * 365L)
@@ -160,27 +188,37 @@ class PlanAUnpinTest {
             macKey = macKey,
         )
 
-        // 2. Layer 3 AxiomProvider SSLContext wrapping (X509TrustManager + X509ExtendedTrustManager)
+        // 2. Layer 3 SSLContext input replay + Canary Pin rejection + fallback override
         verifyAxiomProviderSslContext(
             axiomCapCa = axiomCapCa,
             validShadowLeaf = validShadowLeaf,
             tamperedMacLeaf = tamperedMacLeaf,
             rogueCa = rogueCa,
             roguePlainLeaf = roguePlainLeaf,
+            upstreamLeaf = upstreamLeaf.cert,
             macGen = macGen,
             macKey = macKey,
         )
 
-        // 3. Layer 3 AxiomAndroidCaStoreSpi dual check (isKnownRoot=false vs aliases() enumeration)
-        verifyAndroidCaStoreDualBehavior(targetAlias, otherAlias, targetCert)
+        // 3. Layer 3 in-place AndroidCAStore proxy dual check (isKnownRoot=false vs aliases())
+        verifyAndroidCaStoreDualBehavior(targetAlias, otherAlias, targetCert, origAndroidCaStorePos)
 
-        // 4. Layer 3 ApplicationConfig.mTrustManager wrapping + X509TrustManagerExtensions + ca_bound
+        // 4. Layer 3 ApplicationConfig.mTrustManager wrapping + X509TrustManagerExtensions returns upstream chain
         verifyAppConfigTrustManagerWrapping(
             validShadowLeaf = validShadowLeaf.cert,
             tamperedMacLeaf = tamperedMacLeaf.cert,
             wrongSanShadowLeaf = wrongSanShadowLeaf.cert,
             roguePlainLeaf = roguePlainLeaf.cert,
+            upstreamLeaf = upstreamLeaf.cert,
         )
+
+        // 5. D2: minimal mode leaves stock Priority-1 SSLContext untouched while preserving AndroidCAStore proxy
+        val minRc = PlanANativeHarness.initPlanAWithMode(macGen, macKey, targetSha256, targetSubHash, 1)
+        assertEquals("minimal mode init must succeed", 1, minRc)
+        assertNull("minimal mode must not keep PlatformTLS provider installed", Security.getProvider("PlatformTLS"))
+        val minimalCtx = SSLContext.getInstance("TLS")
+        assertNotEquals("PlatformTLS", minimalCtx.provider.name)
+        verifyAndroidCaStoreDualBehavior(targetAlias, otherAlias, targetCert, origAndroidCaStorePos)
     }
 
     private fun verifyConscryptReplayAndOkHttpPinning(
@@ -260,34 +298,37 @@ class PlanAUnpinTest {
         tamperedMacLeaf: ShadowCertGen.CertWithKey,
         rogueCa: ShadowCertGen.CertWithKey,
         roguePlainLeaf: ShadowCertGen.CertWithKey,
+        upstreamLeaf: X509Certificate,
         macGen: Long,
         macKey: ByteArray,
     ) {
-        val pinningTm = object : X509ExtendedTrustManager() {
+        // D1-Java positive: real pinning TrustManager executes and receives exact upstream leaf!
+        val realPinInvocations = AtomicInteger(0)
+        val realPinTm = object : X509ExtendedTrustManager() {
+            private fun checkRealPin(chain: Array<out X509Certificate>?) {
+                realPinInvocations.incrementAndGet()
+                if (chain.isNullOrEmpty() || !chain[0].encoded.contentEquals(upstreamLeaf.encoded)) {
+                    throw CertificateException("expected real upstream leaf, got MITM or mismatch")
+                }
+            }
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: java.net.Socket?) = Unit
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: javax.net.ssl.SSLEngine?) = Unit
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                throw CertificateException("custom pin check rejected")
-            }
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: java.net.Socket?) {
-                throw CertificateException("custom pin check rejected")
-            }
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: javax.net.ssl.SSLEngine?) {
-                throw CertificateException("custom pin check rejected")
-            }
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = checkRealPin(chain)
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: java.net.Socket?) = checkRealPin(chain)
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: javax.net.ssl.SSLEngine?) = checkRealPin(chain)
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         }
 
         val ctx = SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf<TrustManager>(pinningTm), SecureRandom())
+            init(null, arrayOf<TrustManager>(realPinTm), SecureRandom())
         }
-        assertEquals("AxiomCapUnpin", ctx.provider.name)
+        assertEquals("PlatformTLS", ctx.provider.name)
 
-        // Valid authenticated AxiomShadowExt -> HTTP 200 succeeds!
+        // Valid authenticated AxiomShadowExt -> realPinTm receives upstreamLeaf and returns HTTP 200!
         withTlsMockServer(validShadowLeaf, axiomCapCa) { server ->
             val client = OkHttpClient.Builder()
-                .sslSocketFactory(ctx.socketFactory, pinningTm)
+                .sslSocketFactory(ctx.socketFactory, realPinTm)
                 .hostnameVerifier(HostnameVerifier { _, _ -> true })
                 .build()
             client.newCall(Request.Builder().url(server.url("/provider-ok")).build()).execute().use { resp ->
@@ -295,16 +336,67 @@ class PlanAUnpinTest {
                 assertEquals("ok", resp.body?.string())
             }
         }
+        assertTrue("Custom TrustManager delegate must actually execute", realPinInvocations.get() >= 1)
+
+        // D1-Canary negative: a Canary Pin TrustManager that rejects real upstream cert MUST FAIL
+        // in default ca_bound mode (replay_delegate_fallback = false)!
+        val canaryPinTm = object : X509ExtendedTrustManager() {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: java.net.Socket?) = Unit
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: javax.net.ssl.SSLEngine?) = Unit
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                throw CertificateException("canary fake pin rejected")
+            }
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: java.net.Socket?) {
+                throw CertificateException("canary fake pin rejected")
+            }
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: javax.net.ssl.SSLEngine?) {
+                throw CertificateException("canary fake pin rejected")
+            }
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val canaryCtx = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(canaryPinTm), SecureRandom())
+        }
+        PlanANativeHarness.setReplayDelegateFallback(false)
+        withTlsMockServer(validShadowLeaf, axiomCapCa) { server ->
+            val client = OkHttpClient.Builder()
+                .sslSocketFactory(canaryCtx.socketFactory, canaryPinTm)
+                .hostnameVerifier(HostnameVerifier { _, _ -> true })
+                .build()
+            try {
+                client.newCall(Request.Builder().url(server.url("/canary-reject")).build()).execute().close()
+                fail("Canary Pin must be rejected when replay_delegate_fallback=0")
+            } catch (_: SSLHandshakeException) {
+                // Expected anti-Canary Pin behavior
+            }
+        }
+
+        // Enabling explicit replay_delegate_fallback=1 allows troubleshooting override on authenticated leaf.
+        PlanANativeHarness.setReplayDelegateFallback(true)
+        try {
+            withTlsMockServer(validShadowLeaf, axiomCapCa) { server ->
+                val client = OkHttpClient.Builder()
+                    .sslSocketFactory(canaryCtx.socketFactory, canaryPinTm)
+                    .hostnameVerifier(HostnameVerifier { _, _ -> true })
+                    .build()
+                client.newCall(Request.Builder().url(server.url("/canary-fallback")).build()).execute().use { resp ->
+                    assertEquals(200, resp.code)
+                }
+            }
+        } finally {
+            PlanANativeHarness.setReplayDelegateFallback(false)
+        }
 
         // Tampered MAC -> MUST fail handshake!
         withTlsMockServer(tamperedMacLeaf, axiomCapCa) { server ->
             val client = OkHttpClient.Builder()
-                .sslSocketFactory(ctx.socketFactory, pinningTm)
+                .sslSocketFactory(ctx.socketFactory, realPinTm)
                 .hostnameVerifier(HostnameVerifier { _, _ -> true })
                 .build()
             try {
                 client.newCall(Request.Builder().url(server.url("/tampered")).build()).execute().close()
-                fail("AxiomProvider must reject tampered MAC leaf")
+                fail("Provider must reject tampered MAC leaf")
             } catch (_: SSLHandshakeException) {
                 // Expected
             }
@@ -313,12 +405,12 @@ class PlanAUnpinTest {
         // Rogue CA plain leaf -> MUST fail handshake!
         withTlsMockServer(roguePlainLeaf, rogueCa) { server ->
             val client = OkHttpClient.Builder()
-                .sslSocketFactory(ctx.socketFactory, pinningTm)
+                .sslSocketFactory(ctx.socketFactory, realPinTm)
                 .hostnameVerifier(HostnameVerifier { _, _ -> true })
                 .build()
             try {
                 client.newCall(Request.Builder().url(server.url("/rogue")).build()).execute().close()
-                fail("AxiomProvider must reject rogue CA leaf")
+                fail("Provider must reject rogue CA leaf")
             } catch (_: SSLHandshakeException) {
                 // Expected
             }
@@ -329,12 +421,12 @@ class PlanAUnpinTest {
         try {
             withTlsMockServer(validShadowLeaf, axiomCapCa) { server ->
                 val client = OkHttpClient.Builder()
-                    .sslSocketFactory(ctx.socketFactory, pinningTm)
+                    .sslSocketFactory(ctx.socketFactory, realPinTm)
                     .hostnameVerifier(HostnameVerifier { _, _ -> true })
                     .build()
                 try {
                     client.newCall(Request.Builder().url(server.url("/revoked")).build()).execute().close()
-                    fail("AxiomProvider must reject valid leaf once capture session key is cleared")
+                    fail("Provider must reject valid leaf once capture session key is cleared")
                 } catch (_: SSLHandshakeException) {
                     // Expected
                 }
@@ -348,11 +440,18 @@ class PlanAUnpinTest {
         targetAlias: String,
         otherAlias: String,
         expectedTargetCert: X509Certificate,
+        expectedPos: Int,
     ) {
         // 1. Direct lookup WITHOUT aliases() (Chromium/Cronet/WebView X509Util.isKnownRoot pattern):
         //    designated AxiomCapCa alias MUST return null (isKnownRoot == false), while other CAs remain visible.
+        //    Provider name MUST remain exact "AndroidCAStore" (in-place proxy).
         val directStore = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
-        assertEquals("AxiomCapUnpin", directStore.provider.name)
+        assertEquals("AndroidCAStore", directStore.provider.name)
+        if (expectedPos >= 0) {
+            val curNames = Security.getProviders().map { it.name }
+            val delta = if (Security.getProvider("PlatformTLS") != null) 1 else 0
+            assertEquals(expectedPos + delta, curNames.indexOf("AndroidCAStore"))
+        }
         assertNull(
             "Direct AndroidCAStore.getCertificate($targetAlias) must return null for X509Util.isKnownRoot",
             directStore.getCertificate(targetAlias),
@@ -377,6 +476,7 @@ class PlanAUnpinTest {
         tamperedMacLeaf: X509Certificate,
         wrongSanShadowLeaf: X509Certificate,
         roguePlainLeaf: X509Certificate,
+        upstreamLeaf: X509Certificate,
     ) {
         val wrappedOk = PlanANativeHarness.ensureAppConfigWrapped()
         assertTrue("ApplicationConfig.mTrustManager must be wrapped via clean native thread", wrappedOk)
@@ -385,9 +485,26 @@ class PlanAUnpinTest {
         assertNotNull("ApplicationConfig.getTrustManager() must be non-null", tm)
 
         // Must remain compatible with android.net.http.X509TrustManagerExtensions (Cronet/WebView).
+        // Because upstreamRoot in this unit test is self-signed (not in system trust store), enable
+        // fallback briefly to verify that X509TrustManagerExtensions returns the UPSTREAM chain
+        // (never the MITM leaf!).
         val ext = X509TrustManagerExtensions(tm!!)
-        val accepted = ext.checkServerTrusted(arrayOf(validShadowLeaf), "ECDHE_ECDSA", "localhost")
-        assertEquals(1, accepted.size)
+        PlanANativeHarness.setReplayDelegateFallback(true)
+        try {
+            val accepted = ext.checkServerTrusted(arrayOf(validShadowLeaf), "ECDHE_ECDSA", "localhost")
+            assertTrue("Returned cleaned chain must be non-empty", accepted.isNotEmpty())
+            assertArrayEquals(
+                "X509TrustManagerExtensions must return upstream leaf, never MITM leaf",
+                upstreamLeaf.encoded,
+                accepted[0].encoded,
+            )
+            assertFalse(
+                "MITM leaf must never leak into cleaned chain",
+                accepted.any { it.encoded.contentEquals(validShadowLeaf.encoded) },
+            )
+        } finally {
+            PlanANativeHarness.setReplayDelegateFallback(false)
+        }
 
         // Wrong SAN must be rejected!
         try {

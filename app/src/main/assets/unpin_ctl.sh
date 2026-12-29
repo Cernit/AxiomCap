@@ -197,7 +197,7 @@ case "$cmd" in
         if [ -r "$CONFIG_FILE" ]; then
             while IFS= read -r line || [ -n "$line" ]; do
                 case "$line" in
-                    generation=*|enabled=*|mode=*|enable_native=*|enable_java=*|enable_static_tls=*|capture_active=*|capture_expires_at=*|ca_sha256=*|scope=*|package=*)
+                    generation=*|enabled=*|mode=*|enable_native=*|enable_java=*|enable_static_tls=*|replay_delegate_fallback=*|java_provider_mode=*|bundle_transport=*|bundle_dir=*|capture_active=*|capture_expires_at=*|ca_sha256=*|scope=*|package=*)
                         printf '%s\n' "$line" ;;
                 esac
             done < "$CONFIG_FILE"

@@ -20,9 +20,14 @@
 #include "static_tls_scanner.h"
 #include "xdl.h"
 
-#define JC_TAG "AxiomConscryptJni"
+#ifdef AXIOM_DEBUG_LOGS
+#define JC_TAG "tls_jni"
 #define JC_LOGI(...) __android_log_print(ANDROID_LOG_INFO, JC_TAG, __VA_ARGS__)
 #define JC_LOGW(...) __android_log_print(ANDROID_LOG_WARN, JC_TAG, __VA_ARGS__)
+#else
+#define JC_LOGI(...) ((void)0)
+#define JC_LOGW(...) ((void)0)
+#endif
 
 namespace axiom {
 
@@ -64,6 +69,48 @@ jobjectArray JNICALL dyn_hook_SSL_get0_peer_certificates(JNIEnv* env,
   return conscrypt_replay_peer_certificates(env, ssl_addr, orig_chain);
 }
 
+bool ensure_conscrypt_bundle_for_ssl(JNIEnv* env,
+                                     jclass clazz,
+                                     jlong ssl_addr,
+                                     jobject native_ssl,
+                                     FnGet0PeerCerts orig_get0,
+                                     ShadowCertBundle* bundle_out) {
+  if (env == nullptr || ssl_addr == 0 || bundle_out == nullptr) return false;
+  const void* ssl_ptr = reinterpret_cast<const void*>(static_cast<uintptr_t>(ssl_addr));
+  if (lookup_shadow_bundle_for_ssl(ssl_ptr, bundle_out)) {
+    return true;
+  }
+  if (orig_get0 == nullptr || native_ssl == nullptr) {
+    return false;
+  }
+  jobjectArray orig_chain = orig_get0(env, clazz, ssl_addr, native_ssl);
+  if (orig_chain == nullptr || env->ExceptionCheck()) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return false;
+  }
+  bool ok = false;
+  jsize len = env->GetArrayLength(orig_chain);
+  if (len > 0) {
+    auto leaf_arr = static_cast<jbyteArray>(env->GetObjectArrayElement(orig_chain, 0));
+    if (leaf_arr != nullptr && !env->ExceptionCheck()) {
+      jsize leaf_len = env->GetArrayLength(leaf_arr);
+      if (leaf_len > 0 && static_cast<size_t>(leaf_len) <= kMaxLeafDerSize) {
+        std::vector<uint8_t> leaf_der(static_cast<size_t>(leaf_len));
+        env->GetByteArrayRegion(leaf_arr, 0, leaf_len, reinterpret_cast<jbyte*>(leaf_der.data()));
+        if (!env->ExceptionCheck() &&
+            verify_and_extract_shadow_bundle(leaf_der.data(), leaf_der.size(), "", bundle_out)) {
+          cache_shadow_bundle_for_ssl(ssl_ptr, *bundle_out);
+          ok = true;
+        }
+      }
+      env->DeleteLocalRef(leaf_arr);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+  }
+  env->DeleteLocalRef(orig_chain);
+  return ok;
+}
+
 template <size_t Slot>
 jbyteArray JNICALL dyn_hook_SSL_get_signed_cert_timestamp_list(JNIEnv* env,
                                                                jclass clazz,
@@ -72,6 +119,19 @@ jbyteArray JNICALL dyn_hook_SSL_get_signed_cert_timestamp_list(JNIEnv* env,
   FnGetSctList orig = g_dyn_slots[Slot].orig_get_sct_list.load(std::memory_order_acquire);
   jbyteArray orig_scts = (orig != nullptr) ? orig(env, clazz, ssl_addr, native_ssl) : nullptr;
   if (env->ExceptionCheck()) return orig_scts;
+  ShadowCertBundle bundle;
+  FnGet0PeerCerts orig_get0 =
+      g_dyn_slots[Slot].orig_get0_peer_certs.load(std::memory_order_acquire);
+  if (ensure_conscrypt_bundle_for_ssl(env, clazz, ssl_addr, native_ssl, orig_get0, &bundle) &&
+      !bundle.sct_list.empty()) {
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(bundle.sct_list.size()));
+    if (out != nullptr && !env->ExceptionCheck()) {
+      env->SetByteArrayRegion(out, 0, static_cast<jsize>(bundle.sct_list.size()),
+                              reinterpret_cast<const jbyte*>(bundle.sct_list.data()));
+      return out;
+    }
+    env->ExceptionClear();
+  }
   return conscrypt_replay_sct_list(env, ssl_addr, orig_scts);
 }
 
@@ -83,6 +143,19 @@ jbyteArray JNICALL dyn_hook_SSL_get_ocsp_response(JNIEnv* env,
   FnGetOcspResp orig = g_dyn_slots[Slot].orig_get_ocsp_resp.load(std::memory_order_acquire);
   jbyteArray orig_ocsp = (orig != nullptr) ? orig(env, clazz, ssl_addr, native_ssl) : nullptr;
   if (env->ExceptionCheck()) return orig_ocsp;
+  ShadowCertBundle bundle;
+  FnGet0PeerCerts orig_get0 =
+      g_dyn_slots[Slot].orig_get0_peer_certs.load(std::memory_order_acquire);
+  if (ensure_conscrypt_bundle_for_ssl(env, clazz, ssl_addr, native_ssl, orig_get0, &bundle) &&
+      !bundle.ocsp_resp.empty()) {
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(bundle.ocsp_resp.size()));
+    if (out != nullptr && !env->ExceptionCheck()) {
+      env->SetByteArrayRegion(out, 0, static_cast<jsize>(bundle.ocsp_resp.size()),
+                              reinterpret_cast<const jbyte*>(bundle.ocsp_resp.data()));
+      return out;
+    }
+    env->ExceptionClear();
+  }
   return conscrypt_replay_ocsp_response(env, ssl_addr, orig_ocsp);
 }
 
@@ -157,9 +230,7 @@ bool contains_ascii_ci(std::string_view haystack, std::string_view needle) {
 
 bool should_scan_conscrypt_jni_path(std::string_view path) {
   if (path.empty()) return false;
-  if (path.find("axiom_unpin") != std::string_view::npos ||
-      path.find("axiomcap") != std::string_view::npos ||
-      path.find("libjavacrypto.so") != std::string_view::npos) {
+  if (path.find("libjavacrypto.so") != std::string_view::npos) {
     return false;
   }
   if (path.rfind("/system/", 0) == 0 || path.rfind("/apex/", 0) == 0 ||
@@ -191,6 +262,15 @@ int collect_conscrypt_candidates_cb(struct dl_phdr_info* info, size_t /*size*/, 
 
   uintptr_t fbase = static_cast<uintptr_t>(info->dlpi_addr);
   if (fbase == 0) return 0;
+
+  const uintptr_t self_addr = reinterpret_cast<uintptr_t>(&collect_conscrypt_candidates_cb);
+  for (size_t i = 0; i < info->dlpi_phnum; ++i) {
+    const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+    if (ph.p_type != PT_LOAD || ph.p_memsz == 0) continue;
+    uintptr_t seg_start = fbase + static_cast<uintptr_t>(ph.p_vaddr);
+    uintptr_t seg_end = seg_start + static_cast<uintptr_t>(ph.p_memsz);
+    if (seg_end > seg_start && self_addr >= seg_start && self_addr < seg_end) return 0;
+  }
 
   auto* out = static_cast<std::vector<ConscryptPhdrCandidate>*>(data);
   ConscryptPhdrCandidate cand;
@@ -240,6 +320,18 @@ jbyteArray JNICALL hook_SSL_get_signed_cert_timestamp_list(JNIEnv* env,
   FnGetSctList orig = g_orig_get_sct_list.load(std::memory_order_acquire);
   jbyteArray orig_scts = (orig != nullptr) ? orig(env, clazz, ssl_addr, native_ssl) : nullptr;
   if (env->ExceptionCheck()) return orig_scts;
+  ShadowCertBundle bundle;
+  FnGet0PeerCerts orig_get0 = g_orig_get0_peer_certs.load(std::memory_order_acquire);
+  if (ensure_conscrypt_bundle_for_ssl(env, clazz, ssl_addr, native_ssl, orig_get0, &bundle) &&
+      !bundle.sct_list.empty()) {
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(bundle.sct_list.size()));
+    if (out != nullptr && !env->ExceptionCheck()) {
+      env->SetByteArrayRegion(out, 0, static_cast<jsize>(bundle.sct_list.size()),
+                              reinterpret_cast<const jbyte*>(bundle.sct_list.data()));
+      return out;
+    }
+    env->ExceptionClear();
+  }
   return conscrypt_replay_sct_list(env, ssl_addr, orig_scts);
 }
 
@@ -250,6 +342,18 @@ jbyteArray JNICALL hook_SSL_get_ocsp_response(JNIEnv* env,
   FnGetOcspResp orig = g_orig_get_ocsp_resp.load(std::memory_order_acquire);
   jbyteArray orig_ocsp = (orig != nullptr) ? orig(env, clazz, ssl_addr, native_ssl) : nullptr;
   if (env->ExceptionCheck()) return orig_ocsp;
+  ShadowCertBundle bundle;
+  FnGet0PeerCerts orig_get0 = g_orig_get0_peer_certs.load(std::memory_order_acquire);
+  if (ensure_conscrypt_bundle_for_ssl(env, clazz, ssl_addr, native_ssl, orig_get0, &bundle) &&
+      !bundle.ocsp_resp.empty()) {
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(bundle.ocsp_resp.size()));
+    if (out != nullptr && !env->ExceptionCheck()) {
+      env->SetByteArrayRegion(out, 0, static_cast<jsize>(bundle.ocsp_resp.size()),
+                              reinterpret_cast<const jbyte*>(bundle.ocsp_resp.data()));
+      return out;
+    }
+    env->ExceptionClear();
+  }
   return conscrypt_replay_ocsp_response(env, ssl_addr, orig_ocsp);
 }
 
@@ -444,6 +548,7 @@ bool install_conscrypt_jni_hooks(zygisk::Api* api, JNIEnv* env) {
     JC_LOGW("NativeCrypto.SSL_get_ocsp_response JNI hook not matched");
   }
 
+  (void)hooked;
   JC_LOGI("Installed %d/3 Conscrypt NativeCrypto JNI replay hooks", hooked);
   return g_orig_get0_peer_certs.load(std::memory_order_acquire) != nullptr;
 }

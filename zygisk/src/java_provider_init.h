@@ -3,27 +3,29 @@
 #include <jni.h>
 #include <string>
 
+#include "config_parser.h"
 #include "native_hooks.h"
 
 namespace axiom {
 
-// Layer 3: Loads the embedded minimal Java helper DEX via InMemoryDexClassLoader,
-// registers NativeBridge JNI methods, installs AxiomProvider at priority 1,
-// and wraps android.security.net.config.ApplicationConfig.mTrustManager on a native thread.
+// Layer 3: Loads the embedded sanitized Java helper DEX via InMemoryDexClassLoader,
+// registers JNI bridge methods, installs either minimal mode (no Priority-1 SSLContext/TMF
+// provider; in-place AndroidCAStore proxy only) or full fallback mode depending on
+// `provider_mode` and `javacrypto_plt_ready`, and wraps ApplicationConfig.mTrustManager.
 bool install_java_provider(JNIEnv* env,
                            const std::string& ca_sha256,
                            const std::string& ca_subject_hash,
+                           JavaProviderMode provider_mode,
+                           bool javacrypto_plt_ready,
                            InitOutcome* outcome);
 
 // Triggers synchronous wrapping of ApplicationConfig.mTrustManager on a clean native thread.
-// Exposed so instrumentation tests and AxiomProvider can invoke and verify it synchronously.
 bool ensure_app_config_trust_manager_wrapped_sync();
 
-// Re-promotes AxiomProvider back to Security priority 1 if displaced by GMS ProviderInstaller
-// or embedded org.conscrypt.
+// Re-promotes fallback provider back to Security priority 1 when full mode is active.
 void ensure_axiom_provider_top_priority(JNIEnv* env);
 
-// Schedules delayed background re-promotion checks after dynamic Conscrypt dlopen.
+// Schedules delayed background re-promotion checks after dynamic Conscrypt dlopen (full mode only).
 void schedule_axiom_provider_repromote();
 
 }  // namespace axiom

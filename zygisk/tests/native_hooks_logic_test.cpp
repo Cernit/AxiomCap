@@ -39,6 +39,61 @@ void test_async_retry_does_not_publish_success() {
 void test_permissive_mode_overrides_invalid_but_marks_accepted() {
   expect_outcome(resolve_custom_verify(true, true, 1, true), 0, true, false);
   expect_outcome(resolve_custom_verify(true, false, 0, true), 0, true, false);
+  // Explicit replay_delegate_fallback=1 also overrides rejection and flags fallback_override.
+  auto fb = resolve_custom_verify(true, true, 1, false, true);
+  EXPECT_TRUE(fb.return_value == 0 && fb.accepted && fb.fallback_override && !fb.delegate_ok);
+  // Default ca_bound (delegate_fallback=false) rejects Canary Pin!
+  auto canary = resolve_custom_verify(true, true, 1, false, false);
+  EXPECT_TRUE(canary.return_value == 1 && !canary.accepted && canary.clear_verified);
+}
+
+void test_openssl_shadow_verify_policy() {
+  using axiom::verify_logic::resolve_openssl_shadow_verify;
+  // Shadow ran on upstream chain and delegate accepted -> accept + delegate_ok.
+  auto ok = resolve_openssl_shadow_verify(true, true, 1, false, false);
+  EXPECT_TRUE(ok.return_value == 1 && ok.accepted && ok.delegate_ok && !ok.fallback_override);
+
+  // Canary Pin: shadow ran on upstream chain and delegate rejected -> strict ca_bound rejects!
+  auto rej = resolve_openssl_shadow_verify(true, true, 0, false, false);
+  EXPECT_TRUE(rej.return_value == 0 && !rej.accepted && !rej.delegate_ok && !rej.fallback_override);
+
+  // Explicit delegate_fallback=1 or permissive overrides rejection and flags fallback_override.
+  auto fb = resolve_openssl_shadow_verify(true, true, 0, false, true);
+  EXPECT_TRUE(fb.return_value == 1 && fb.accepted && fb.fallback_override);
+  auto perm = resolve_openssl_shadow_verify(true, true, 0, true, false);
+  EXPECT_TRUE(perm.return_value == 1 && perm.accepted && perm.fallback_override);
+
+  // Missing upstream chain or unavailable shadow symbols -> graceful legacy accept.
+  auto no_chain = resolve_openssl_shadow_verify(false, false, 0, false, false);
+  EXPECT_TRUE(no_chain.return_value == 1 && no_chain.accepted && !no_chain.delegate_ok);
+  auto no_syms = resolve_openssl_shadow_verify(true, false, 0, false, false);
+  EXPECT_TRUE(no_syms.return_value == 1 && no_syms.accepted && !no_syms.delegate_ok);
+}
+
+void test_store_ctx_dedup_cache() {
+  axiom::verify_logic::StoreCtxDedupCache<4> cache;
+  int ctx1 = 1, ctx2 = 2, ssl1 = 10, ssl2 = 20, leaf1 = 100, leaf2 = 200;
+  int res = -1, err = -1;
+
+  EXPECT_TRUE(!cache.lookup(&ctx1, &ssl1, &leaf1, &res, &err));
+  cache.put(&ctx1, &ssl1, &leaf1, 1, 0);
+  EXPECT_TRUE(cache.lookup(&ctx1, &ssl1, &leaf1, &res, &err));
+  EXPECT_TRUE(res == 1 && err == 0);
+
+  // Heap address reuse of ctx1 with a different ssl or leaf MUST NOT collide!
+  EXPECT_TRUE(!cache.lookup(&ctx1, &ssl2, &leaf1, &res, &err));
+  EXPECT_TRUE(!cache.lookup(&ctx1, &ssl1, &leaf2, &res, &err));
+
+  // Explicit erase clears entry (e.g. at depth == 0).
+  cache.erase(&ctx1);
+  EXPECT_TRUE(!cache.lookup(&ctx1, &ssl1, &leaf1, &res, &err));
+
+  // erase_by_ssl clears all contexts linked to that SSL*.
+  cache.put(&ctx1, &ssl1, &leaf1, 1, 0);
+  cache.put(&ctx2, &ssl1, &leaf2, 0, 19);
+  EXPECT_TRUE(cache.active_count() == 2);
+  cache.erase_by_ssl(&ssl1);
+  EXPECT_TRUE(cache.active_count() == 0);
 }
 
 void test_missing_original_callback_fails_closed() {
@@ -101,6 +156,8 @@ int main() {
   test_missing_original_callback_fails_closed();
   test_tracked_map_is_lru_not_fifo();
   test_tracked_map_put_refreshes_and_erase_frees_capacity();
+  test_openssl_shadow_verify_policy();
+  test_store_ctx_dedup_cache();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", g_failures);

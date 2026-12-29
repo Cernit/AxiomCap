@@ -270,6 +270,155 @@ void test_valid_go_issued_ip_shadow_leaves() {
             axiom::VerifyResult::kSanMismatch);
 }
 
+// Helper: minimal DER TLV builder for constructing a synthetic OID-free v2 leaf with a
+// canonical 16-byte serial number and validating verify_leaf_from_shm.
+std::vector<uint8_t> der_tlv(uint8_t tag, const std::vector<uint8_t>& content) {
+  std::vector<uint8_t> out;
+  out.push_back(tag);
+  if (content.size() < 128) {
+    out.push_back(static_cast<uint8_t>(content.size()));
+  } else if (content.size() < 256) {
+    out.push_back(0x81);
+    out.push_back(static_cast<uint8_t>(content.size()));
+  } else {
+    out.push_back(0x82);
+    out.push_back(static_cast<uint8_t>((content.size() >> 8) & 0xFF));
+    out.push_back(static_cast<uint8_t>(content.size() & 0xFF));
+  }
+  out.insert(out.end(), content.begin(), content.end());
+  return out;
+}
+
+std::vector<uint8_t> der_concat(std::initializer_list<std::vector<uint8_t>> parts) {
+  std::vector<uint8_t> out;
+  for (const auto& p : parts) out.insert(out.end(), p.begin(), p.end());
+  return out;
+}
+
+void append_u32_le(std::vector<uint8_t>& buf, uint32_t v) {
+  buf.push_back(static_cast<uint8_t>(v & 0xFFu));
+  buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+  buf.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+  buf.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+}
+
+void append_u64_le(std::vector<uint8_t>& buf, uint64_t v) {
+  for (int i = 0; i < 8; ++i) buf.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFFu));
+}
+
+void test_canonical_serial_and_v2_shm_transcript() {
+  uint8_t serial16[16];
+  for (int i = 0; i < 16; ++i) serial16[i] = static_cast<uint8_t>(0x10 + i);
+  serial16[0] = (serial16[0] & 0x3Fu) | 0x40u;  // Canonical 16B positive serial
+
+  std::vector<uint8_t> version = der_tlv(0xA0, der_tlv(0x02, {0x02}));
+  std::vector<uint8_t> serial =
+      der_tlv(0x02, std::vector<uint8_t>(serial16, serial16 + sizeof(serial16)));
+  std::vector<uint8_t> sig_alg = der_tlv(0x30, der_tlv(0x06, {0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02}));
+  std::vector<uint8_t> name = der_tlv(0x30, {});
+  // Validity: 2023-11-14 22:13:20Z (1700000000) to 2023-11-15 22:13:20Z (1700086400)
+  std::string nb = "231114221320Z";
+  std::string na = "231115221320Z";
+  std::vector<uint8_t> validity = der_tlv(
+      0x30, der_concat({der_tlv(0x17, {nb.begin(), nb.end()}), der_tlv(0x17, {na.begin(), na.end()})}));
+  std::vector<uint8_t> spki = der_tlv(0x30, {0x05, 0x00});
+  std::string dns = "shm.example.test";
+  std::vector<uint8_t> san_ext = der_tlv(
+      0x30,
+      der_concat({der_tlv(0x06, {0x55, 0x1D, 0x11}),
+                  der_tlv(0x04, der_tlv(0x30, der_tlv(0x82, {dns.begin(), dns.end()})))}));
+  std::vector<uint8_t> exts = der_tlv(0xA3, der_tlv(0x30, san_ext));
+  std::vector<uint8_t> tbs = der_tlv(0x30, der_concat({version, serial, sig_alg, name, validity, name, spki, exts}));
+  std::vector<uint8_t> leaf_der = der_tlv(0x30, der_concat({tbs, sig_alg, der_tlv(0x03, {0x00, 0x01})}));
+
+  // Leaf has NO AxiomShadowExt OID -> v1 verify_leaf returns kMissingShadowExt.
+  axiom::ShadowVerifier verifier;
+  verifier.set_session_key(77, kTestMacKey);
+  EXPECT_EQ(verifier.verify_leaf(leaf_der.data(), leaf_der.size(), "shm.example.test", 1700001000),
+            axiom::VerifyResult::kMissingShadowExt);
+
+  // Extract canonical 16-byte serial cleanly.
+  uint8_t extracted[16] = {};
+  EXPECT_TRUE(axiom::ShadowVerifier::extract_canonical_serial(leaf_der.data(), leaf_der.size(), extracted));
+  EXPECT_TRUE(std::memcmp(extracted, serial16, 16) == 0);
+
+  // Build tail containing kTestUpstreamCert + SCT + OCSP.
+  const uint8_t sct[] = {0x00, 0x06, 0x00, 0x04, 0x11, 0x22, 0x33, 0x44};
+  const uint8_t ocsp[] = {0x30, 0x03, 0x0A, 0x01, 0x00};
+  std::vector<uint8_t> tail;
+  tail.push_back(1);
+  tail.push_back(0);
+  uint16_t clen = static_cast<uint16_t>(sizeof(kTestUpstreamCert));
+  tail.push_back(static_cast<uint8_t>(clen & 0xFF));
+  tail.push_back(static_cast<uint8_t>((clen >> 8) & 0xFF));
+  tail.insert(tail.end(), kTestUpstreamCert, kTestUpstreamCert + sizeof(kTestUpstreamCert));
+  tail.push_back(static_cast<uint8_t>(sizeof(sct)));
+  tail.push_back(0);
+  tail.insert(tail.end(), sct, sct + sizeof(sct));
+  tail.push_back(static_cast<uint8_t>(sizeof(ocsp)));
+  tail.push_back(0);
+  tail.insert(tail.end(), ocsp, ocsp + sizeof(ocsp));
+
+  uint8_t flags = axiom::kShadowFlagHasChain | axiom::kShadowFlagHasScts | axiom::kShadowFlagHasOcsp;
+  std::vector<uint8_t> transcript;
+  const char prefix_v2[19] = "axiomcap-shadow-v2";
+  transcript.insert(transcript.end(), prefix_v2, prefix_v2 + sizeof(prefix_v2));
+  append_u32_le(transcript, static_cast<uint32_t>(spki.size()));
+  transcript.insert(transcript.end(), spki.begin(), spki.end());
+  append_u32_le(transcript, static_cast<uint32_t>(dns.size()));
+  transcript.insert(transcript.end(), dns.begin(), dns.end());
+  append_u64_le(transcript, 1700000000ULL);
+  append_u64_le(transcript, 1700086400ULL);
+  append_u64_le(transcript, 77ULL);
+  transcript.insert(transcript.end(), serial16, serial16 + 16);
+  transcript.push_back(flags);
+  append_u32_le(transcript, static_cast<uint32_t>(tail.size()));
+  transcript.insert(transcript.end(), tail.begin(), tail.end());
+
+  uint8_t tag[32];
+  axiom::hmac_sha256(kTestMacKey, 32, transcript.data(), transcript.size(), tag);
+
+  // Valid v2 SHM verification succeeds and populates full bundle.
+  axiom::ShadowCertBundle bundle;
+  EXPECT_EQ(verifier.verify_leaf_from_shm(leaf_der.data(), leaf_der.size(), "SHM.EXAMPLE.TEST.",
+                                          1700001000, 77, flags, serial16, tag, tail.data(),
+                                          tail.size(), &bundle),
+            axiom::VerifyResult::kVerified);
+  EXPECT_EQ(bundle.upstream_certs.size(), 1U);
+  EXPECT_EQ(bundle.sct_list.size(), sizeof(sct));
+  EXPECT_EQ(bundle.ocsp_resp.size(), sizeof(ocsp));
+
+  // Serial mismatch rejected.
+  uint8_t wrong_serial[16];
+  std::memcpy(wrong_serial, serial16, 16);
+  wrong_serial[15] ^= 0x01;
+  EXPECT_EQ(verifier.verify_leaf_from_shm(leaf_der.data(), leaf_der.size(), "shm.example.test",
+                                          1700001000, 77, flags, wrong_serial, tag, tail.data(),
+                                          tail.size()),
+            axiom::VerifyResult::kBadMac);
+
+  // Tampered tag rejected.
+  uint8_t bad_tag[32];
+  std::memcpy(bad_tag, tag, 32);
+  bad_tag[0] ^= 0xFF;
+  EXPECT_EQ(verifier.verify_leaf_from_shm(leaf_der.data(), leaf_der.size(), "shm.example.test",
+                                          1700001000, 77, flags, serial16, bad_tag, tail.data(),
+                                          tail.size()),
+            axiom::VerifyResult::kBadMac);
+
+  // Wrong SNI rejected.
+  EXPECT_EQ(verifier.verify_leaf_from_shm(leaf_der.data(), leaf_der.size(), "evil.example.test",
+                                          1700001000, 77, flags, serial16, tag, tail.data(),
+                                          tail.size()),
+            axiom::VerifyResult::kSanMismatch);
+
+  // Wrong mac_gen rejected.
+  EXPECT_EQ(verifier.verify_leaf_from_shm(leaf_der.data(), leaf_der.size(), "shm.example.test",
+                                          1700001000, 78, flags, serial16, tag, tail.data(),
+                                          tail.size()),
+            axiom::VerifyResult::kGenMismatch);
+}
+
 }  // namespace
 
 int main() {
@@ -277,6 +426,7 @@ int main() {
   test_valid_go_issued_shadow_leaf();
   test_valid_go_issued_ip_shadow_leaves();
   test_negative_security_cases();
+  test_canonical_serial_and_v2_shm_transcript();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "ca_verifier_test FAILED (%d failures)\n", g_failures);

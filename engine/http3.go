@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -45,6 +46,11 @@ func (e *Engine) h3Transport(dest string, version quic.Version) *http3.Transport
 }
 
 func (e *Engine) h3TransportWithOptions(dest string, version quic.Version, noSNIIP string) *http3.Transport {
+	tr, _ := e.h3TransportWithPreconnect(dest, version, noSNIIP, nil)
+	return tr
+}
+
+func (e *Engine) h3TransportWithPreconnect(dest string, version quic.Version, noSNIIP string, preconn *quic.Conn) (*http3.Transport, func()) {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: e.originRoots}
 	if noSNIIP != "" {
 		tlsCfg.ServerName = noSNIIP
@@ -55,12 +61,38 @@ func (e *Engine) h3TransportWithOptions(dest string, version quic.Version, noSNI
 		QUICConfig:         &quic.Config{Versions: []quic.Version{version}, HandshakeIdleTimeout: 12 * time.Second, MaxIdleTimeout: 90 * time.Second},
 		DisableCompression: true, MaxResponseHeaderBytes: 128 << 10,
 	}
-	if dest != "" {
-		tr.Dial = func(ctx context.Context, _ string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
-			return dialQUIC(ctx, dest, tlsCfg, cfg)
+	var mu sync.Mutex
+	avail := preconn
+	if dest != "" || avail != nil {
+		tr.Dial = func(ctx context.Context, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+			mu.Lock()
+			c := avail
+			avail = nil
+			mu.Unlock()
+			if c != nil && c.Context().Err() == nil {
+				e.metrics.preconnectHit.Add(1)
+				return c, nil
+			}
+			if preconn != nil {
+				e.metrics.preconnectMiss.Add(1)
+			}
+			target := dest
+			if target == "" {
+				target = addr
+			}
+			return dialQUIC(ctx, target, tlsCfg, cfg)
 		}
 	}
-	return tr
+	closeUnused := func() {
+		mu.Lock()
+		c := avail
+		avail = nil
+		mu.Unlock()
+		if c != nil {
+			_ = c.CloseWithError(0, "")
+		}
+	}
+	return tr, closeUnused
 }
 
 func replayQUICVersion(transport string) quic.Version {
