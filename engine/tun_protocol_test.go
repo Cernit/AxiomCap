@@ -74,11 +74,33 @@ func TestTUNProtocols(t *testing.T) {
 					}
 					return target
 				}
-				out, err := e.execute(command{Op: "switch", Config: cfg, Data: ca.root.Raw, FD: pair[0]}, owner)
+				fd := pair[0]
+				if backend == "vpn" {
+					// Start on a different interface. The original stack and
+					// recorder must handle both protocols after handover.
+					old, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer unix.Close(old[1])
+					if err = unix.SetNonblock(old[0], true); err != nil {
+						t.Fatal(err)
+					}
+					fd = old[0]
+				}
+				out, err := e.execute(command{Op: "switch", Config: cfg, Data: ca.root.Raw, FD: fd}, owner)
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, _, ctx := e.config()
+				_, session, ctx := e.config()
+				if backend == "vpn" {
+					if _, err := e.execute(command{Op: "replaceVpnTun", Session: session, FD: pair[0]}, nil); err != nil {
+						t.Fatal(err)
+					}
+					if _, id, current := e.config(); id != session || current != ctx || ctx.Err() != nil {
+						t.Fatal("VPN interface change replaced the session")
+					}
+				}
 				wantSource := "VPN · HTTPS 抓包"
 				if backend == "tproxy" {
 					if reply := out.(map[string]any); reply["TUN"] != true || reply["Port4"] != 0 || reply["Port6"] != 0 {
@@ -225,6 +247,42 @@ func TestTUNProtocols(t *testing.T) {
 					t.Fatal(count)
 				}
 			})
+		}
+	}
+}
+
+func TestVPNHandoverRejectsStaleSession(t *testing.T) {
+	e := newEngine()
+	defer e.switchMode(Config{Mode: "off"})
+	for _, backend := range []string{"vpn", "tproxy"} {
+		socket := func() [2]int {
+			pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { unix.Close(pair[1]) })
+			if err = unix.SetNonblock(pair[0], true); err != nil {
+				t.Fatal(err)
+			}
+			return pair
+		}
+		old := socket()
+		if _, err := e.execute(command{Op: "switch", Config: Config{Mode: "debug", Backend: backend}, FD: old[0]}, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, session, ctx := e.config()
+		if backend == "vpn" {
+			session = "stale"
+		}
+		next := socket()
+		if _, err := e.execute(command{Op: "replaceVpnTun", Session: session, FD: next[0]}, nil); err == nil {
+			t.Fatal("accepted unrelated interface")
+		}
+		if _, err := unix.Write(next[1], []byte{0}); err == nil {
+			t.Fatal("rejected interface still open")
+		}
+		if _, err := unix.Write(old[1], []byte{0}); err != nil || ctx.Err() != nil {
+			t.Fatal("original capture stopped", err, ctx.Err())
 		}
 	}
 }

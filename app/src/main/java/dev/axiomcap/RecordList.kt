@@ -516,6 +516,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
             when {
                 blocked -> Tag(state, Tone.RED)
                 x.ticket() -> Tag(state, Tone.ORANGE)
+                state == "请求已取消" -> Label(state, size = 13, color = Muted, lines = 1)
                 state.contains("失败") || state.contains("终止") || state.contains("中断") ||
                     state.contains("取消") -> Label(state, size = 13, color = Danger, lines = 1)
                 tls -> HLine(space = 3) {

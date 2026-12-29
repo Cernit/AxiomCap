@@ -12,9 +12,9 @@ import (
 )
 
 func BenchmarkPayloadTap(b *testing.B) {
-	for _, n := range []int{96, 1350, 32 << 10} {
+	for _, n := range []int{96, 1350, 16406, 32 << 10} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
-			t := NewTap()
+			t := NewPayloadQueue()
 			p := t.Payload(ConnectionID{1}, n < 1500)
 			buf := make([]byte, n)
 			b.ReportAllocs()
@@ -34,7 +34,7 @@ func BenchmarkPayloadTap(b *testing.B) {
 
 func BenchmarkPayloadIndex(b *testing.B) {
 	dir := b.TempDir()
-	w, tap := NewPayloadWriter(dir), NewTap()
+	w, tap := NewPayloadWriter(dir), NewPayloadQueue()
 	defer w.Close()
 	var id ConnectionID
 	for i := 1; i <= 100000; i++ {
@@ -93,7 +93,7 @@ func readPayload(t *testing.T, dir string, id ConnectionID) *PayloadReader {
 
 func TestPayloadStreamPaging(t *testing.T) {
 	dir := t.TempDir()
-	w, tap := NewPayloadWriter(dir), NewTap()
+	w, tap := NewPayloadWriter(dir), NewPayloadQueue()
 	defer w.Close()
 	conn, other := ConnectionID{1}, ConnectionID{2}
 	stream, datagrams := tap.Payload(conn, false), tap.Payload(other, true)
@@ -176,7 +176,7 @@ func TestPayloadStreamPaging(t *testing.T) {
 // of the whole connection in memory.
 func TestPayloadLargeStream(t *testing.T) {
 	dir := t.TempDir()
-	w, tap := NewPayloadWriter(dir), NewTap()
+	w, tap := NewPayloadWriter(dir), NewPayloadQueue()
 	defer w.Close()
 	id := ConnectionID{201}
 	flow := tap.Payload(id, false)
@@ -207,7 +207,7 @@ func TestPayloadLargeStream(t *testing.T) {
 
 func TestDatagramBoundariesAndLiveCheckpoint(t *testing.T) {
 	dir := t.TempDir()
-	w, tap := NewPayloadWriter(dir), NewTap()
+	w, tap := NewPayloadWriter(dir), NewPayloadQueue()
 	defer w.Close()
 	id := ConnectionID{22}
 	flow := tap.Payload(id, true)
@@ -243,7 +243,7 @@ func TestDatagramBoundariesAndLiveCheckpoint(t *testing.T) {
 
 func TestPayloadGapAndStorage(t *testing.T) {
 	dir := t.TempDir()
-	w, tap := NewPayloadWriter(dir), NewTap()
+	w, tap := NewPayloadWriter(dir), NewPayloadQueue()
 	defer w.Close()
 	id := ConnectionID{37}
 	flow := tap.Payload(id, false)
@@ -287,23 +287,64 @@ func TestPayloadGapAndStorage(t *testing.T) {
 	}
 }
 
+// Stall the consumer for a burst of full TLS writes, then repeat with the
+// same queue. A burst must fit four writes per batch without eager growth.
+func TestPayloadBurst(t *testing.T) {
+	tap := NewPayloadQueue()
+	defer tap.Dispose()
+	if len(tap.free) != slabs {
+		t.Fatal("initial pool", len(tap.free))
+	}
+	flow := tap.Payload(ConnectionID{1}, false)
+	buf := make([]byte, 16406)
+	const records = 4 * payloadSlabs
+	for round := range 2 {
+		for i := range records {
+			le.PutUint32(buf, uint32(i))
+			if !flow.Record(false, buf) {
+				t.Fatalf("burst %d dropped write %d", round, i)
+			}
+			if round == 0 && i == 4*slabs-1 && tap.unallocated != payloadSlabs-slabs {
+				t.Fatal("grew before the initial pool filled")
+			}
+		}
+		tap.Flush(false)
+		if len(tap.ready) != payloadSlabs || tap.Lost() != 0 {
+			t.Fatal(len(tap.ready), tap.Lost())
+		}
+		for i := range payloadSlabs {
+			b := <-tap.Ready()
+			if b.count != 4 {
+				t.Fatal("writes per batch", b.count)
+			}
+			for j := range b.count {
+				if le.Uint32(b.data[j*(header+len(buf))+header:]) != uint32(4*i+j) {
+					t.Fatal("out of order", i, j)
+				}
+			}
+			tap.Release(b)
+		}
+	}
+}
+
 func TestPayloadDamageAndQueue(t *testing.T) {
 	dir := t.TempDir()
-	w, tap := NewPayloadWriter(dir), NewTap()
+	w, tap := NewPayloadWriter(dir), NewPayloadQueue()
 	defer w.Close()
 	id := ConnectionID{3}
 	flow := tap.Payload(id, false)
-	for range slabs + 3 {
-		flow.Record(true, make([]byte, maxIP))
+	buf := make([]byte, maxIP)
+	for range payloadSlabs + 3 {
+		flow.Record(true, buf)
 	}
-	_, s := flushPayload(t, tap, w, 8<<20)
-	if s.QueueDrops != 3 || s.Count != slabs {
+	_, s := flushPayload(t, tap, w, 32<<20)
+	if s.QueueDrops != 3 || s.Count != payloadSlabs || s.StorageDrops != 0 {
 		t.Fatal(s)
 	}
 	flow.Record(true, []byte("tail"))
-	flushPayload(t, tap, w, 8<<20)
+	flushPayload(t, tap, w, 32<<20)
 	r := readPayload(t, dir, id)
-	if p, err := r.Page(0, false); err != nil || !p.UpGap || !p.Items[slabs].Gap {
+	if p, err := r.Page(payloadSlabs+1, true); err != nil || !p.UpGap || !p.Items[0].Gap {
 		t.Fatal(err)
 	}
 	for _, name := range []string{PayloadDataName, PayloadIndexName} {
@@ -327,7 +368,7 @@ func TestPayloadDamageAndQueue(t *testing.T) {
 
 func TestPayloadGapIsPerSocketAndDirection(t *testing.T) {
 	dir := t.TempDir()
-	w, tap := NewPayloadWriter(dir), NewTap()
+	w, tap := NewPayloadWriter(dir), NewPayloadQueue()
 	defer w.Close()
 	a, b := ConnectionID{17}, ConnectionID{18}
 	active, idle := tap.Payload(a, false), tap.Payload(b, false)

@@ -12,8 +12,11 @@ import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.system.OsConstants
 import androidx.core.net.toUri
+import java.net.Inet6Address
 import java.util.concurrent.Executors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -33,6 +36,20 @@ internal fun Context.exclusiveTarget(apps: CaptureApps, uids: Map<String, Int>):
     val uid = uids[apps.single] ?: return false
     return packageManager.getPackagesForUid(uid)?.singleOrNull() == apps.single
 }
+
+// A Wi-Fi interface often has a link-local IPv6 address even on IPv4-only
+// networks. Require both a source address and a unicast default route.
+internal fun LinkProperties.supportsVpnIpv6() =
+    routes.any { it.isDefaultRoute && it.destination.address is Inet6Address } &&
+        linkAddresses.any {
+            val ip = it.address
+            // Android permits optimistic addresses during duplicate address detection.
+            val flags = it.flags
+            ip is Inet6Address && !ip.isLinkLocalAddress && !ip.isLoopbackAddress &&
+                !ip.isAnyLocalAddress && !ip.isMulticastAddress &&
+                flags and (OsConstants.IFA_F_DADFAILED or OsConstants.IFA_F_DEPRECATED) == 0 &&
+                (flags and OsConstants.IFA_F_TENTATIVE == 0 || flags and OsConstants.IFA_F_OPTIMISTIC != 0)
+        }
 
 class CaptureService : VpnService() {
     private val app
@@ -60,6 +77,12 @@ class CaptureService : VpnService() {
     private val localProxySyncRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private val localProxySyncPending = java.util.concurrent.atomic.AtomicBoolean(false)
     private var localProxyCallbacks: List<ConnectivityManager.NetworkCallback> = emptyList()
+    private var vpnCallback: ConnectivityManager.NetworkCallback? = null
+    // Only accessed on the single capture worker. Never rebuild from UI drafts.
+    private data class VpnSession(
+        val id: String, val apps: CaptureApps, val uids: Map<String, Int>, val packets: Boolean, val ipv6: Boolean,
+    )
+    private var vpnSession: VpnSession? = null
     private var unpinHeartbeatAtMs = 0L
     @Volatile private var unpinHeartbeatBusy = false
 
@@ -151,6 +174,10 @@ class CaptureService : VpnService() {
                     }
                     lostBackend()
                     return
+                }
+                if (backend == "vpn" && ++verifyTicks >= 8) {
+                    verifyTicks = 0
+                    scheduleVpnRefresh()
                 }
                 if (backend == "tproxy") {
                     if (!app.rootProxyAlive()) {
@@ -300,6 +327,7 @@ class CaptureService : VpnService() {
                     lastWaiting = false
                     verifyTicks = 0
                     if (backend == "tproxy" && !tproxyPackets) startLocalProxyWatch() else stopLocalProxyWatch()
+                    if (backend == "vpn") startVpnWatch() else stopVpnWatch()
                     unpinHeartbeatAtMs = android.os.SystemClock.elapsedRealtime()
                     handler.removeCallbacks(monitor)
                     handler.post(monitor)
@@ -339,7 +367,7 @@ class CaptureService : VpnService() {
         }
         return when (backend) {
             Backend.ROOT_PROXY -> activateTProxy(config, ca, apps, uids)
-            Backend.VPN -> activateVpn(config, ca, apps)
+            Backend.VPN -> activateVpn(config, ca, apps, uids)
             Backend.ECAPTURE -> activateObserver(config, apps, uids)
         }
     }
@@ -517,19 +545,25 @@ class CaptureService : VpnService() {
         }
     }
 
-    private fun activateVpn(config: Json, ca: String?, apps: CaptureApps): Pair<String, String> {
-        check(prepare(this) == null) { "缺少 VPN 授权" }
-        app.closeRootSession()
+    // The capture app itself is outside the selected UIDs. Never infer
+    // upstream connectivity from our own tunnel or a previous VPN.
+    private fun upstreamIpv6(): Boolean {
+        val cm = app.connectivity
+        val network = cm.activeNetwork ?: return false
+        if (cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != false) return false
+        return cm.getLinkProperties(network)?.supportsVpnIpv6() == true
+    }
+
+    private fun establishVpn(apps: CaptureApps, ipv6: Boolean): ParcelFileDescriptor {
         val builder =
             Builder()
                 .setSession("AxiomCap")
                 .setMtu(1500)
                 .addAddress("10.193.0.1", 32)
                 .addRoute("0.0.0.0", 0)
-                .addAddress("fd21:ac::1", 128)
-                .addRoute("::", 0)
                 .setBlocking(false)
                 .setMetered(false)
+        if (ipv6) builder.addAddress("fd21:ac::1", 128).addRoute("::", 0)
         if (apps.mode == AppMode.INCLUDE) {
             apps.packages.forEach { builder.addAllowedApplication(it) }
         } else {
@@ -537,16 +571,89 @@ class CaptureService : VpnService() {
             apps.packages.forEach { builder.addDisallowedApplication(it) }
         }
         check(!destroyed) { "抓包服务已关闭" }
-        val tun = checkNotNull(builder.establish()) { "VPN 建立失败" }
+        return checkNotNull(builder.establish()) { "VPN 建立失败" }
+    }
+
+    private fun activateVpn(
+        config: Json, ca: String?, apps: CaptureApps, uids: Map<String, Int>,
+    ): Pair<String, String> {
+        check(prepare(this) == null) { "缺少 VPN 授权" }
+        app.closeRootSession()
+        val ipv6 = upstreamIpv6()
+        val tun = establishVpn(apps, ipv6)
         app.attachBackend(null, "vpn", apps.single)
         val result =
             Bridge.invoke("switch", "Config" to config, "Data" to ca, "FD" to tun.detachFd())
-        return result.getString("Session") to "vpn"
+        val id = result.getString("Session")
+        vpnSession = VpnSession(id, apps, uids, config.optJSONObject("Recording")?.optBoolean("Packets") == true, ipv6)
+        return id to "vpn"
+    }
+
+    private fun startVpnWatch() {
+        stopVpnWatch()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = scheduleVpnRefresh()
+            override fun onLost(network: Network) = scheduleVpnRefresh()
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = scheduleVpnRefresh()
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = scheduleVpnRefresh()
+        }
+        // On some Android versions a default callback follows our VPN, even
+        // when activeNetwork returns the physical upstream. Watch non-VPN
+        // links and periodically recheck switches between two existing links.
+        runCatching {
+            val networks = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            app.connectivity.registerNetworkCallback(networks, callback, handler)
+            vpnCallback = callback
+        }
+        scheduleVpnRefresh()
+    }
+
+    private fun stopVpnWatch() {
+        vpnCallback?.let { runCatching { app.connectivity.unregisterNetworkCallback(it) } }
+        vpnCallback = null
+        handler.removeCallbacks(refreshVpn)
+    }
+
+    private fun scheduleVpnRefresh() {
+        if (destroyed || !active || app.activeBackend != "vpn") return
+        if (!handler.hasCallbacks(refreshVpn)) handler.postDelayed(refreshVpn, 250L)
+    }
+
+    private val refreshVpn = Runnable {
+        if (destroyed || !active || app.activeBackend != "vpn") return@Runnable
+        val id = app.session
+        worker.execute {
+            val current = vpnSession ?: return@execute
+            if (destroyed || current.id != id) return@execute
+            try {
+                val ipv6 = upstreamIpv6()
+                if (current.ipv6 == ipv6) return@execute
+                check(targetUids(current.apps) == current.uids &&
+                    (!current.packets || exclusiveTarget(current.apps, current.uids))) {
+                    "目标应用范围已变更"
+                }
+                establishVpn(current.apps, ipv6).use { tun ->
+                    if (destroyed) return@execute
+                    Bridge.invoke("replaceVpnTun", "Session" to id, "FD" to tun.detachFd())
+                }
+                vpnSession = current.copy(ipv6 = ipv6)
+            } catch (ex: Exception) {
+                handler.post {
+                    if (destroyed || !active || app.session != id || app.activeBackend != "vpn") return@post
+                    app.message = "更新 VPN 路由失败，已停止抓包" + (ex.message?.let { " · $it" } ?: "")
+                    app.capture.shutdown()
+                }
+            }
+        }
     }
 
     internal fun detach() {
         destroyed = true
         preparing?.cancel()
+        stopVpnWatch()
         stopLocalProxyWatch()
         worker.shutdownNow()
         floating.hide()
@@ -572,6 +679,7 @@ class CaptureService : VpnService() {
 
     override fun onDestroy() {
         destroyed = true
+        stopVpnWatch()
         stopLocalProxyWatch()
         floating.hide()
         active = false

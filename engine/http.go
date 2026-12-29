@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -377,6 +378,15 @@ func (e *Engine) proxyWithPreconnect(f flow, secure bool, session string, origin
 			record()
 			http.Error(w, "AxiomCap: "+state, code)
 		}
+		cancelRequest := func(reason string) {
+			x.State, x.Note = "请求已取消", reason
+			record()
+			// If only the transport was canceled, returning normally would
+			// manufacture a successful empty response on the still-live stream.
+			if in.Context().Err() == nil {
+				panic(http.ErrAbortHandler)
+			}
+		}
 		rule := c.match(meta, in, 0, "block", "allow")
 		x.Method, x.Path = in.Method, in.URL.RequestURI()
 		x.Request = &Message{Method: in.Method, URL: scheme + "://" + authority + x.Path, Headers: in.Header.Clone(), Size: in.ContentLength, Partial: in.ContentLength != 0}
@@ -491,6 +501,10 @@ func (e *Engine) proxyWithPreconnect(f flow, secure bool, session string, origin
 		}
 		complete, err := captureBody(x.Request, body, up.ContentLength)
 		if err != nil {
+			if errors.Is(in.Context().Err(), context.Canceled) {
+				cancelRequest("读取请求时已取消，未发往上游")
+				return
+			}
 			fail("请求不完整", 400, err.Error())
 			return
 		}
@@ -565,8 +579,12 @@ func (e *Engine) proxyWithPreconnect(f flow, secure bool, session string, origin
 		}
 		x.State = "等待上游"
 		record()
-		if in.Context().Err() != nil {
-			fail("连接已取消", 502, "请求未发送")
+		if err := in.Context().Err(); err != nil {
+			if errors.Is(err, context.Canceled) {
+				cancelRequest("请求已取消，未发往上游")
+			} else {
+				fail("发送失败", 504, "请求超时，未发往上游")
+			}
 			return
 		}
 		x.PreparationMs = (time.Since(start) - waited).Milliseconds()
@@ -582,6 +600,10 @@ func (e *Engine) proxyWithPreconnect(f flow, secure bool, session string, origin
 		}
 		finishUpload()
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(in.Context().Err(), context.Canceled) {
+				cancelRequest("等待上游响应时请求已取消，服务端可能已收到请求")
+				return
+			}
 			fail("发送失败", 502, err.Error())
 			return
 		}

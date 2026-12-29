@@ -297,6 +297,82 @@ func TestMultiplexedLargeBodies(t *testing.T) {
 	}
 }
 
+type canceledTransport func(*http.Request) (*http.Response, error)
+
+func (f canceledTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestRequestCanceledBeforeSend(t *testing.T) {
+	for _, shortBody := range []bool{true, false} {
+		e := newEngine()
+		e.switchMode(Config{Mode: "debug"})
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		req := httptest.NewRequestWithContext(ctx, "POST", "http://example.test/submit", strings.NewReader("data"))
+		if shortBody {
+			req.ContentLength++
+		}
+		rec := httptest.NewRecorder()
+		tr := canceledTransport(func(*http.Request) (*http.Response, error) {
+			t.Fatal("canceled request reached upstream")
+			return nil, nil
+		})
+		e.proxy(flow{Transport: "TCP"}, false, e.session, tr).ServeHTTP(rec, req)
+		x := waitFor(t, e, func(x Exchange) bool { return x.Path == "/submit" })
+		if x.State != "请求已取消" || !strings.Contains(x.Note, "未发往上游") || rec.Body.Len() != 0 ||
+			x.DeliveredCode != 0 || listFieldsOf(&x).Failure {
+			t.Fatal(x)
+		}
+		e.switchMode(Config{Mode: "off"})
+	}
+}
+
+func TestRequestCancellationDuringSend(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		cancel, abort bool
+		err           error
+	}{
+		{"client", true, false, context.Canceled},
+		{"reset after cancellation", true, false, io.EOF},
+		{"transport", false, true, context.Canceled},
+		{"deadline", false, false, context.DeadlineExceeded},
+		{"network", false, false, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEngine()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			e.switchMode(Config{Mode: "debug"})
+			defer e.switchMode(Config{Mode: "off"})
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(ctx, "GET", "http://example.test/send", nil)
+			tr := canceledTransport(func(*http.Request) (*http.Response, error) {
+				if tc.cancel {
+					cancel()
+				}
+				return nil, fmt.Errorf("upstream: %w", tc.err)
+			})
+			func() {
+				defer func() {
+					if p := recover(); p != nil && p != http.ErrAbortHandler || (p != nil) != tc.abort {
+						t.Fatalf("unexpected abort: %v", p)
+					}
+				}()
+				e.proxy(flow{Transport: "TCP"}, false, e.session, tr).ServeHTTP(rec, req)
+			}()
+			x := waitFor(t, e, func(x Exchange) bool { return x.Path == "/send" })
+			if tc.cancel || tc.abort {
+				if x.State != "请求已取消" || x.DeliveredCode != 0 || x.Delivered != nil ||
+					rec.Body.Len() != 0 || listFieldsOf(&x).Failure || !strings.Contains(x.Note, "可能已收到") {
+					t.Fatal(x)
+				}
+			} else if x.State != "发送失败" || x.DeliveredCode != 502 || rec.Code != 502 || !listFieldsOf(&x).Failure {
+				t.Fatal(x)
+			}
+		})
+	}
+}
+
 func TestHTTP2NegotiatesHTTP1Origin(t *testing.T) {
 	var count atomic.Int32
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

@@ -74,9 +74,16 @@ private fun Json.packetStatus() = optJSONObject("Packets")?.let {
 }
 
 private fun Json.payloadWarning() = optJSONObject("Payloads")?.let {
-    val missed = it.optLong("QueueDrops") + it.optLong("StorageDrops")
-    listOfNotNull(it.str("Issue").ifBlank { null }, "本机会话漏记 $missed 段连接内容".takeIf { missed > 0 })
-        .joinToString(" · ")
+    val queue = it.optLong("QueueDrops")
+    val storage = it.optLong("StorageDrops")
+    val issue = it.str("Issue").ifBlank { null }
+    val reason = when {
+        queue > 0 && storage > 0 -> "（录制队列满 $queue 段，未能存盘 $storage 段）"
+        queue > 0 -> "（录制队列已满）"
+        storage > 0 -> if (issue == null) "（达到存储上限或写入失败）" else ""
+        else -> return@let issue.orEmpty()
+    }
+    listOfNotNull("本机会话漏记 ${queue + storage} 段连接内容$reason", issue).joinToString(" · ")
 }.orEmpty()
 
 internal fun Json.recordingWarning() = listOfNotNull(
