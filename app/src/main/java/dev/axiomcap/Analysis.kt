@@ -222,7 +222,7 @@ private fun AnalysisHeader(nav: WorkspaceNavigator, session: Session?) {
         }
         GroupCard {
             if (!practice && app.book.current.snapshots.isNotEmpty()) {
-                Setting("本轮规则记录", Glyph.SlidersHorizontal) { open(WorkspacePage.RULE_SNAPSHOT) }
+                Setting("会话规则记录", Glyph.SlidersHorizontal) { open(WorkspacePage.RULE_SNAPSHOT) }
                 DividerLine()
             }
             Setting("详细站点地图", Glyph.Network, "按目录浏览") { open(WorkspacePage.SITES) }

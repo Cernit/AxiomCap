@@ -12,9 +12,9 @@ const workspaceConfig = (() => {
   const groups = $("appGroups");
   let saved, preview, editing, timer, request;
   const packages = field => field.value.split(/\s+/).filter(Boolean);
-  const limit = (n, unit) => n + " " + unit;
-  for (const n of [32, 128, 256, 512, 1024, 2048, 4096]) $("appBudget").add(new Option(limit(n, "MiB"), n));
-  for (const n of [64, 256, 1024, 2048, 4096, 8192]) $("appBody").add(new Option(limit(n, "KiB"), n));
+  const bodyLabel = n => n >= 1024 ? n / 1024 + " MiB" : n + " KiB";
+  for (const n of [32, 128, 256, 512, 1024, 2048, 4096]) $("appBudget").add(new Option(n + " MiB", n));
+  for (const n of [64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536]) $("appBody").add(new Option(bodyLabel(n), n));
 
   const domain = $("configDomain");
   const fields = $("domainFields");
@@ -242,7 +242,7 @@ const workspaceConfig = (() => {
     const {target, groups, recording} = change.patch;
     if (target) lines.push([modes[target.mode], ...target.packages].join("  "));
     if (groups) lines.push("替换全部分组（" + groups.length + "）", ...groups.map(g => "「" + g.name + "」 " + g.packages.join("  ")));
-    if (recording) lines.push("存储上限 " + recording.budgetMiB + " MiB · 单侧正文 " + recording.bodyKiB + " KiB");
+    if (recording) lines.push("存储上限 " + recording.budgetMiB + " MiB · 单侧正文 " + bodyLabel(recording.bodyKiB));
     return lines.join("\n");
   }
 

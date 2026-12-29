@@ -71,7 +71,7 @@ func (g Group) valid() bool {
 }
 
 var budgets = []int{32, 128, 256, 512, 1024, 2048, 4096}
-var bodies = []int{64, 256, 1024, 2048, 4096, 8192}
+var bodies = []int{64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536}
 
 // Apply is shared by local edits, remote previews and commits. Preserve
 // group order and member order, normalize only the unordered capture set.
@@ -114,7 +114,7 @@ type Legacy struct {
 }
 
 func (l Legacy) Import() Settings {
-	s := Settings{Target: Selection{"include", []string{}}, Groups: []Group{}, Recording: Limits{1024, 8192}}
+	s := Settings{Target: Selection{"include", []string{}}, Groups: []Group{}, Recording: Limits{1024, 64 << 10}}
 	if l.CaptureApps == nil {
 		if l.Target == "" {
 			s.Target.Mode = "all"

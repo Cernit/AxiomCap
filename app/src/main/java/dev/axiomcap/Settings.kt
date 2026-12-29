@@ -53,7 +53,7 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
         Section("底层方式") { Link("对比与建议", Muted, Glyph.Columns2, compare) }
         Mode(
             Backend.VPN.label,
-            "无需 Root，占用系统 VPN。支持 HTTP/1.x、HTTP/2 和 HTTP/3。",
+            "无需Root，占用系统VPN，兼容性最好。",
             on = selected == "vpn",
             enabled = editable,
         ) {
@@ -61,7 +61,7 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
         }
         Mode(
             Backend.ROOT_PROXY.label,
-            "不占用系统 VPN。TCP 依次尝试 REDIRECT、TPROXY 和 TUN，UDP 依次尝试 TPROXY 和 TUN。HTTP/3 需要对应 IP 版本的 UDP 转发。",
+            "需要Root，不占用系统VPN，更加隐蔽。",
             on = selected == "tproxy",
             enabled = editable,
         ) {

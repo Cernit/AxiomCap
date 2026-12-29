@@ -110,7 +110,7 @@ internal fun SessionIcon(session: Session, size: Int) {
 }
 
 @Composable
-private fun SessionRow(app: CapApp, s: Session, previous: Session?, action: (String) -> Unit) {
+private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
     val menu = remember { OverflowMenu() }
     val state = app.sessionStatus(s.id)
     val writing = s.active || state == "正在写入"
@@ -131,16 +131,16 @@ private fun SessionRow(app: CapApp, s: Session, previous: Session?, action: (Str
                 .filter { it.first > 0 }.joinToString(" · ") { "${it.first} 次${it.second}" }
             val detail = "${maxOf(s.count, disk?.count ?: 0)} 条 · ${s.summary()}"
             val size = disk?.bytesWritten?.takeIf { it > 0 }?.let { " · " + bytes(it) }.orEmpty()
-            val time = stamp(s.at, if (previous != null || app.book.round(s.id) > 1) "MM-dd HH:mm" else "HH:mm")
+            val time = stamp(s.at)
             Label("$time · $detail$size", size = 13, color = Muted, lines = 2)
             disk?.packets?.let { Label("原始包 · ${it.summary}", size = 13, color = Active) }
             if (disk != null && disk.warning.isNotEmpty()) Label(disk.warning, size = 12, color = Gold)
             if (disk != null && (disk.flagged > 0 || disk.unchecked > 0))
                 Label("发现 ${disk.flagged} 条 · 未完成 ${disk.unchecked} 条", size = 12, color = Gold)
             val drafts = app.book.draftCount(if (s.temporary) "" else s.id)
-            val summary = listOfNotNull("第 ${app.book.round(s.id)} 轮", changes.ifEmpty { null },
+            val summary = listOfNotNull(changes.ifEmpty { null },
                 if (drafts > 0) "$drafts 份草稿" else null).joinToString(" · ")
-            Label(summary, size = 12, color = Body, lines = 2)
+            if (summary.isNotEmpty()) Label(summary, size = 12, color = Body, lines = 2)
         }
         HLine(space = 0) {
             Tag(state, when (state) {
@@ -153,7 +153,6 @@ private fun SessionRow(app: CapApp, s: Session, previous: Session?, action: (Str
                 if (!s.temporary) Item("重命名", Glyph.SquarePen) { action("重命名") }
                 Item("打开重发器", Glyph.Repeat2) { action("重发") }
                 Item("会话分析", Glyph.ChartNoAxesColumn) { action("分析") }
-                if (previous != null) Item("对比上一轮", Glyph.Columns2) { action("对比") }
                 if (!writing) {
                     Item("导出", Glyph.Share) { action("导出") }
                     Item("删除", Glyph.CircleMinus, destructive = true) { action("删除") }
@@ -162,26 +161,6 @@ private fun SessionRow(app: CapApp, s: Session, previous: Session?, action: (Str
         }
     }
     DividerLine()
-}
-
-@Composable
-private fun RoundHeader(app: CapApp, rounds: List<Session>, expanded: Boolean, toggle: () -> Unit) {
-    val latest = rounds.first()
-    val count = rounds.sumOf { maxOf(it.count, app.storedStatus(it.id)?.count ?: 0) }
-    val replays = rounds.sumOf { it.replays }
-    val selected = rounds.find { it.id == app.personalSession }
-    HLine(Modifier.fillMaxWidth().clickable(onClick = toggle).gutter().padding(vertical = 14.dp), 10) {
-        SessionIcon(latest, 37)
-        Column(Modifier.weight(1f)) {
-            Label(latest.displayTitle(app::label), bold = true, lines = 1)
-            Gap(3)
-            Label("${rounds.size} 轮 · 原始 ${count - replays} 条 · 重发 $replays 条", size = 13, color = Body)
-            if (selected != null) Label("正在查看第 ${app.book.round(selected.id)} 轮", size = 12, color = Active)
-        }
-        if (latest.active) Tag(app.captureStatus, Tone.ORANGE)
-        Link(if (expanded) "收起" else "查看轮次", Active, click = toggle)
-    }
-    DividerLine(false)
 }
 
 @Composable
@@ -226,13 +205,6 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             }
         }
     }
-    val previousRounds = remember(groups) {
-        // A search can hide the preceding round. A comparison still refers
-        // to that round, not to the preceding search result.
-        groups.groupBy { app.book.family(it.id) }.values.flatMap { family ->
-            family.sortedBy { app.book.round(it.id) }.zipWithNext { a, b -> b.id to a }
-        }.toMap()
-    }
     val shown = remember(groups, index, filtered, annotated, q, savedMatches) {
         groups.filter { s ->
             val type = when (index) {
@@ -244,17 +216,12 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                 (s.id in savedMatches.orEmpty() || s.matches(q, app::label))
         }
     }
-    val families = remember(shown, sort) {
-        val order = historyOrder(oldestFirst = sort)
-        shown.groupBy { app.book.family(it.id) }.values.map { rounds ->
-            rounds.sortedByDescending { app.book.round(it.id) }
-        }.sortedWith { a, b -> order.compare(a.first(), b.first()) }
-            .groupBy { rounds -> stamp(rounds.first().at, "yyyyMMdd") }
+    val days = remember(shown, sort) {
+        shown.sortedWith(historyOrder(oldestFirst = sort)).groupBy { stamp(it.at, "yyyyMMdd") }
     }
-    var expanded by rememberSaveable { mutableStateOf("") }
     val list = rememberLazyListState()
     Column {
-        AppBar("会话管理", nav::closeSessions) {
+        AppBar(Feature.HISTORY.title, nav::closeSessions) {
             if (!app.debug) TinyButton(Glyph.Plus, "新建会话") { nav.launch(Feature.NEW) }
             Link("导入", Active, Glyph.FileInput) { nav.launch(Feature.IMPORT) }
             MoreButton { nav.push(WorkspacePage.MORE) }
@@ -300,7 +267,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                     }
                 }
             }
-            families.forEach { (day, group) ->
+            days.forEach { (day, group) ->
                 item(key = "date-$day") {
                     val date = java.util.Calendar.getInstance()
                     val today = stamp(date.timeInMillis, "yyyyMMdd")
@@ -308,33 +275,19 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                     val title = when (day) {
                         today -> "今天"
                         stamp(date.timeInMillis, "yyyyMMdd") -> "昨天"
-                        else -> stamp(group.first().first().at, if (day.take(4) == today.take(4)) "M 月 d 日" else "yyyy 年 M 月 d 日")
+                        else -> stamp(group.first().at, if (day.take(4) == today.take(4)) "M 月 d 日" else "yyyy 年 M 月 d 日")
                     }
                     Label(title, Modifier.gutter().padding(top = 16.dp, bottom = 5.dp), 13, Muted, bold = true)
                 }
-                for (rounds in group) {
-                    val latest = rounds.first()
-                    val key = app.book.family(latest.id)
-                    if (rounds.size > 1) {
-                        item(key = "rounds-$key") {
-                            RoundHeader(app, rounds, expanded == key) {
-                                expanded = if (expanded == key) "" else key
-                            }
-                        }
-                        if (expanded != key) continue
-                    }
-                    items(rounds, key = { it.id }) { session ->
-                        val previous = previousRounds[session.id]
-                        SessionRow(app, session, previous) { op ->
-                            id = session.id
-                            when (op) {
-                                "切换" -> nav.switchSession(id, if (session.temporary) WorkspaceTab.REPEATER else null)
-                                "记录" -> nav.switchSession(id, WorkspaceTab.CAPTURE)
-                                "重发" -> nav.openRepeaterSession(id)
-                                "分析" -> nav.switchSession(id, WorkspaceTab.ANALYSIS)
-                                "对比" -> if (previous != null) nav.compareRounds(previous.id, id)
-                                else -> want = op
-                            }
+                items(group, key = { it.id }) { session ->
+                    SessionRow(app, session) { op ->
+                        id = session.id
+                        when (op) {
+                            "切换" -> nav.switchSession(id, if (session.temporary) WorkspaceTab.REPEATER else null)
+                            "记录" -> nav.switchSession(id, WorkspaceTab.CAPTURE)
+                            "重发" -> nav.openRepeaterSession(id)
+                            "分析" -> nav.switchSession(id, WorkspaceTab.ANALYSIS)
+                            else -> want = op
                         }
                     }
                 }
@@ -353,7 +306,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                 Entry(name, Modifier.gutter().fillMaxWidth(), "会话名称", mono = false) {
                     if (it.length <= 48) name = it
                 }
-                Note("所有轮次使用同一个名称。留空恢复默认名称。")
+                Note("留空恢复默认名称。")
             }
         }
         "选项" -> Sheet("会话选项", { want = "" }) {
@@ -380,8 +333,8 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             preview?.let { target ->
                 val counts = "工作集 ${target.optInt("workingSetCount")} 条，存档 ${target.optInt("historyCount")} 条。"
                 val warning = if (target.optBoolean("damaged")) "存档可能损坏或未完成，数量可能不准确。" else ""
-                val impact = "将删除本轮的全部记录、正文、标记、重发草稿和历史，无法撤销。"
-                Confirm(if (app.book.siblings(id).size > 1) "删除本轮记录？" else "删除会话？", counts + warning + impact, "删除", { want = "" }) {
+                val impact = "将删除此会话的全部记录、正文、标记、重发草稿和历史，无法撤销。"
+                Confirm("删除会话？", counts + warning + impact, "删除", { want = "" }) {
                     app.remove(id, target.getString("operationId"))
                 }
             }

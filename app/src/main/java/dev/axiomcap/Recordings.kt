@@ -152,7 +152,7 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
     var inspect by remember { mutableIntStateOf(-1) }
     var packetTerm by rememberSaveable { mutableStateOf("") }
     var payload by rememberSaveable { mutableStateOf(false) }
-    var reader by remember { mutableStateOf<Triple<String, Json, Int>?>(null) }
+    var reader by remember { mutableStateOf<Triple<String, Json, BodyMode?>?>(null) }
     var side by rememberSaveable { mutableStateOf("") }
     var input by remember { mutableStateOf<ByteArray?>(null) }
     val decode: (ByteArray) -> Unit = { input = it }
@@ -203,7 +203,7 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
                         ProtocolInfo(x)
                         x.hits().forEach { InfoRow("命中规则", it.str("Name")) }
                         if (x.has("Messages")) StreamMessages(x, 0, decode) { i, m ->
-                            reader = Triple("消息 #$i", m, if (m.body().text() == null) 2 else 0)
+                            reader = Triple("消息 #$i", m, BodyMode.HEX.takeIf { m.str("Encoding").isNotEmpty() })
                         }
                         Note("只读 · 这里是会话存档，展示已保存的请求、响应、检查结果和标注。")
                     } else if (message == null || display == null) {
@@ -323,7 +323,7 @@ internal fun RecordingSlices(
                 "Action" to side, "Offset" to offset)
         }) { result ->
             val m = remember(result) { json("Body" to result.str("Data"), "Size" to minOf(size - offset, chunkSize)) }
-            BodyReader("字节 $offset–${minOf(size, offset + chunkSize) - 1}", m, if (m.body().text() == null) 2 else 1, "", false, decode, close = close)
+            BodyReader("字节 $offset–${minOf(size, offset + chunkSize) - 1}", m, BodyMode.RAW, "", false, decode, close = close)
         }
     }
 }

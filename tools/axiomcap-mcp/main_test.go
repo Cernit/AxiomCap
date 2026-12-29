@@ -196,8 +196,11 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 	} {
 		call("config_preview", "{"+rev+","+change+"}", "validating", true)
 	}
-	call("config_preview", "{"+rev+`,"patch":{"target":{"mode":"all","packages":[]},"groups":[],"recording":{"budgetMiB":512,"bodyKiB":64}}}`, "pending", false)
-	for _, patch := range []string{`{}`, `{"target":null}`, `{"groups":null}`, `{"recording":{"budgetMiB":7,"bodyKiB":64}}`} {
+	for _, kib := range []string{"64", "16384", "32768", "65536"} {
+		call("config_preview", "{"+rev+`,"patch":{"target":{"mode":"all","packages":[]},"groups":[],"recording":{"budgetMiB":512,"bodyKiB":`+kib+`}}}`, "pending", false)
+	}
+	for _, patch := range []string{`{}`, `{"target":null}`, `{"groups":null}`, `{"recording":{"budgetMiB":7,"bodyKiB":64}}`,
+		`{"recording":{"budgetMiB":1024,"bodyKiB":65537}}`} {
 		call("config_preview", "{"+rev+`,"patch":`+patch+"}", "validating", true)
 	}
 	call("config_apply", "{"+rev+`,"confirmationId":"123456789012345678901234"}`, "pending", false)

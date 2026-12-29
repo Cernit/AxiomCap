@@ -54,6 +54,15 @@ function tab(fetch, globals = {}) {
 const failure = error => ({ok: false, json: async () => ({error})});
 const success = body => ({ok: true, json: async () => body});
 
+test("body limits display MiB while keeping KiB values for saved settings", () => {
+  const run = tab();
+  const options = run('$("appBody").options');
+  assert.deepEqual(Array.from(options, option => [option.text, option.value]), [
+    ["64 KiB", 64], ["256 KiB", 256], ["1 MiB", 1024], ["2 MiB", 2048],
+    ["4 MiB", 4096], ["8 MiB", 8192], ["16 MiB", 16384], ["32 MiB", 32768], ["64 MiB", 65536]
+  ]);
+});
+
 function repeaterTab(fetch) {
   const run = tab(fetch);
   run('repeater.configure({operations:["records_get","records_inspect","records_compare","records_analyze"],' +

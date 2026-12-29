@@ -31,7 +31,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             val key = if (app.tab.inSession) "${app.personalSession}/${app.tab.name}" else app.tab.name
             pages.SaveableStateProvider(key) {
                 when (app.tab) {
-                    WorkspaceTab.CAPTURE -> if (nav.history && app.book.continuing.isEmpty()) HistoryRecords(nav)
+                    WorkspaceTab.CAPTURE -> if (nav.history) HistoryRecords(nav)
                         else Traffic(nav, change)
                     WorkspaceTab.ANALYSIS -> SessionAnalysis(nav)
                     WorkspaceTab.REPEATER -> RepeaterPage(nav)
@@ -147,14 +147,14 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         WorkspacePage.NOTIFICATIONS -> NotificationSheet(app, close)
         WorkspacePage.NO_SESSION -> Sheet("选择会话", close) {
             Notice("打开已有会话，或导入本地文件。")
-            Setting("会话管理", Glyph.History) { nav.navigate(WorkspaceTab.HISTORY) }
+            Setting(Feature.HISTORY.title, Feature.HISTORY.icon) { nav.navigate(WorkspaceTab.HISTORY) }
             Setting("导入记录", Glyph.FileInput, "HAR · JSON · HTTP") { nav.launch(Feature.IMPORT) }
             Gap(10)
             Act("前往抓包", Modifier.fillMaxWidth().gutter(), icon = Glyph.Activity) { nav.navigate(WorkspaceTab.CAPTURE) }
         }
         WorkspacePage.NEW_CAPTURE -> Confirm(
             "结束当前抓包？",
-            "已写入的记录可从「会话管理」继续查看。" +
+            "已写入的记录可从「历史会话」继续查看。" +
                 if (app.pending.isNotEmpty()) "仍在等待的 ${app.pending.size} 个断点将终止。" else "",
             "停止并新建", close,
         ) {

@@ -56,61 +56,60 @@ internal fun textMatches(text: String, term: String, caseSensitive: Boolean = fa
 internal fun BodyReader(
     title: String,
     m: Json,
-    initialTab: Int,
+    initialMode: BodyMode?,
     initialFind: String,
     caseSensitive: Boolean,
     decode: (ByteArray) -> Unit,
     display: BodyDisplay = rememberBodyDisplay(m),
     close: () -> Unit,
 ) {
-    var tab by remember { mutableIntStateOf(initialTab) }
+    var selected by remember(m) { mutableStateOf(initialMode) }
     var term by remember { mutableStateOf(initialFind) }
     var sensitive by remember { mutableStateOf(caseSensitive) }
-    var locate by remember { mutableStateOf(initialTab == 0 && initialFind.isNotEmpty()) }
+    var locate by remember { mutableStateOf(initialMode == BodyMode.FORMATTED && initialFind.isNotEmpty()) }
     val bytes = display.raw
     val preview = display.preview
     val decoded = preview?.decoded
     val image = preview?.image
-    val text = preview.displayText(bytes, tab, bytes.size)
+    val modes = remember(preview) { preview?.modes(full = true).orEmpty() }
+    val mode = selected?.takeIf { it in modes } ?: modes.firstOrNull()
+    val text = preview.displayText(bytes, mode, Int.MAX_VALUE)
     // Formatting can change a literal or hide markup matched in history.
     // Only choose a different view on first open.
-    LaunchedEffect(text, tab, term, sensitive) {
+    LaunchedEffect(text, mode, term, sensitive) {
         if (text == null || !locate) return@LaunchedEffect
         locate = false
-        if (tab != 0 || term != initialFind) return@LaunchedEffect
-        val useRaw = withContext(Dispatchers.Default) {
-            !text.contains(term, ignoreCase = !sensitive) &&
-                (decoded ?: bytes).text()?.contains(term, ignoreCase = !sensitive) == true
+        if (mode != BodyMode.FORMATTED || term != initialFind) return@LaunchedEffect
+        val raw = if (decoded == null) preview?.rawText else preview?.decodedText
+        val useRaw = raw != null && withContext(Dispatchers.Default) {
+            !text.contains(term, ignoreCase = !sensitive) && raw.contains(term, ignoreCase = !sensitive)
         }
-        if (useRaw) tab = if (decoded == null) 1 else 3
+        if (useRaw) selected = if (decoded == null) BodyMode.RAW else BodyMode.DECODED_TEXT
     }
     Page(
         title,
         close,
         action = {
-            TinyButton(Glyph.Code, "发送正文到编解码", enabled = preview != null) {
-                decode(if (tab == 0 || tab == 3) decoded ?: bytes else bytes)
+            TinyButton(Glyph.Code, "发送正文到编解码", enabled = mode != null) {
+                if (mode != null) decode(mode.bytes(bytes, decoded))
             }
             text?.let { CopyTextButton("复制正文", it) }
         },
     ) {
         Gap(8)
-        val modes = buildList {
-            add(preview?.firstTab ?: "格式化")
-            add("原始")
-            add("十六进制")
-            if (decoded != null) add(if (image == null) "解压原文" else "解压字节")
+        if (preview == null || mode == null) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            return@Page
         }
-        Box(Modifier.gutter()) { Segments(modes, tab, 40) { tab = it } }
+        if (modes.size > 1) BodyModes(modes, mode) { selected = it }
+        else Label(mode.title, Modifier.gutter(), size = 13, color = Muted)
         Gap(10)
-        if (tab == 0 && image?.archived == true) Note(archiveImageNotice)
+        if (mode == BodyMode.IMAGE && image?.archived == true) Note(archiveImageNotice)
         else if (m.optBoolean("Partial")) Note("正文不完整，仅查找已采集部分。", true)
-        if (tab == 0 && preview != null) {
-            preview.view.str("Notice").takeIf { it.isNotEmpty() }?.let { Note(it, true) }
-            if (preview.imageIssue.isNotEmpty()) Note(preview.imageIssue, true)
-        }
+        preview.view.str("Notice").takeIf { it.isNotEmpty() }?.let { Note(it, true) }
+        if (preview.imageIssue.isNotEmpty()) Note(preview.imageIssue, true)
         when {
-            tab == 0 && image != null -> {
+            mode == BodyMode.IMAGE && image != null -> {
                 ImagePreview(image, Modifier.weight(1f), zoomable = true)
                 HLine(Modifier.gutter().padding(vertical = 12.dp)) {
                     Label(image.description, Modifier.weight(1f), size = 13, color = Muted, mono = true)
@@ -118,8 +117,8 @@ internal fun BodyReader(
                 }
             }
             text == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            else -> key(text, tab) {
-                SearchableText(text, tab == 2 || tab == 3 && image != null, term, sensitive, { sensitive = it }) { term = it }
+            else -> key(text, mode) {
+                SearchableText(text, mode.hex, term, sensitive, { sensitive = it }) { term = it }
             }
         }
     }

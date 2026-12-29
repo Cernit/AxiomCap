@@ -365,6 +365,66 @@ class AnalysisTest {
     }
 
     @Test
+    fun bodyModesStayAvailableAfterReturningToFormattedText() {
+        seed()
+        tap(pathA)
+        waitText("格式化")
+        ui.onNodeWithText("查看原始").assertDoesNotExist()
+        ui.onNodeWithText("格式化").assertIsSelected()
+        for (title in listOf("原始", "十六进制", "格式化", "原始")) {
+            ui.onNodeWithText(title).performScrollTo().performClick().assertIsSelected()
+            ui.onNodeWithText("十六进制").assertExists()
+            ui.onNodeWithText("格式化").assertExists()
+            ui.onNodeWithText("原始").assertExists()
+        }
+        ui.onNodeWithContentDescription("全屏").performScrollTo().performClick()
+        ui.onNodeWithText("原始").assertIsSelected()
+        tap("格式化")
+        ui.onNodeWithText("十六进制").assertExists()
+        ui.onNodeWithText("原始").assertExists()
+    }
+
+    @Test
+    fun unreadableCompressedBodyOnlyShowsWireHex() {
+        val row = row(4, "/invalid-gzip", "")
+        val binary = byteArrayOf(0x1f, 0x8b.toByte(), 0x08, 0)
+        val response = row.getJSONObject("Response")
+        response.put("Body", Base64.encodeToString(binary, Base64.NO_WRAP)).put("Size", binary.size)
+        response.getJSONObject("Headers").put("Content-Encoding", JSONArray().put("gzip"))
+        seed(listOf(row))
+        tap("/invalid-gzip")
+        fun assertHexOnly() {
+            waitText("0000  1f 8b 08 00", true)
+            ui.onNodeWithText("查看原始").assertDoesNotExist()
+            ui.onNodeWithText("格式化").assertDoesNotExist()
+            ui.onNodeWithText("原始").assertDoesNotExist()
+            ui.onNodeWithText(binaryHint).assertDoesNotExist()
+        }
+        assertHexOnly()
+        ui.onNodeWithContentDescription("全屏").performScrollTo().performClick()
+        assertHexOnly()
+    }
+
+    @Test
+    fun bodyModesFollowTheAvailableRepresentations() {
+        val textModes = listOf(BodyMode.RAW, BodyMode.HEX)
+        for (value in listOf("plain text", "{invalid")) {
+            val m = msg(value)
+            assertEquals(textModes, m.buildPreview(m.body()).modes())
+        }
+        val data = byteArrayOf(1, 2, 3)
+        val binary = msg("", "application/octet-stream")
+        val onlyHex = listOf(BodyMode.HEX)
+        assertEquals(onlyHex, binary.buildPreview(data).modes())
+        val gzip = transformBytes("gzip.encode", data)
+        binary.put("Body", Base64.encodeToString(gzip, Base64.NO_WRAP)).put("Size", gzip.size)
+        binary.getJSONObject("Headers").put("Content-Encoding", JSONArray().put("gzip"))
+        val preview = binary.buildPreview(gzip)
+        assertEquals(onlyHex, preview.modes())
+        assertEquals(onlyHex + BodyMode.DECODED_HEX, preview.modes(full = true))
+    }
+
+    @Test
     fun bodyPreviewHandlesTextTypesAndBrokenImages() {
         fun formatted(body: String, type: String): String? {
             val m = msg(body, type)

@@ -455,6 +455,12 @@ type recordWriter struct {
 	pos  int64
 	seen map[string]diskChecks
 	meta recordingStatus
+
+	// A 64 MiB body has 1,023 suffix blocks. Reuse one file and scratch
+	// buffer on the writer goroutine, even with many concurrent streams.
+	tailName string
+	tailFile *os.File
+	tailBuf  []byte
 }
 
 func (w *recordWriter) appendRow(x Exchange) error {
@@ -513,8 +519,15 @@ func (w *recordWriter) appendRow(x Exchange) error {
 	return nil
 }
 
+func (w *recordWriter) closeTail() {
+	if w.tailFile != nil {
+		w.tailFile.Close()
+		w.tailFile = nil
+	}
+}
+
 func (w *recordWriter) appendChunk(ev recordEvent) error {
-	if len(ev.chunk) == 0 || len(ev.chunk) > tailChunk || !validSideName(ev.tail) {
+	if len(ev.chunk) == 0 || len(ev.chunk) > tailChunk {
 		return errRecording
 	}
 	size := len(ev.chunk)
@@ -522,16 +535,25 @@ func (w *recordWriter) appendChunk(ev recordEvent) error {
 	if w.meta.Bytes+int64(size+chunkHeader)+maxFrame > w.meta.Limit {
 		return errRecordFull
 	}
-	f, err := os.OpenFile(filepath.Join(w.dir, ev.tail), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
+	if w.tailFile == nil || w.tailName != ev.tail {
+		if !validSideName(ev.tail) {
+			return errRecording
+		}
+		w.closeTail()
+		f, err := os.OpenFile(filepath.Join(w.dir, ev.tail), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		w.tailFile, w.tailName = f, ev.tail
 	}
-	defer f.Close()
-	b := make([]byte, chunkHeader+size)
+	if w.tailBuf == nil {
+		w.tailBuf = make([]byte, chunkHeader+tailChunk)
+	}
+	b := w.tailBuf[:chunkHeader+size]
 	binary.BigEndian.PutUint32(b, uint32(size))
 	binary.BigEndian.PutUint32(b[4:], crc32.ChecksumIEEE(ev.chunk))
 	copy(b[chunkHeader:], ev.chunk)
-	if _, err = f.Write(b); err != nil {
+	if _, err := w.tailFile.Write(b); err != nil {
 		return err
 	}
 	w.meta.Bytes += int64(len(b))
@@ -587,6 +609,7 @@ func (r *recorder) run(o recordingOptions) {
 	}
 	var marks *[]moment
 	flush := func(done bool) {
+		w.closeTail()
 		if raw != nil {
 			r.tap.Flush(done)
 			// Drain this checkpoint's prefix only. New traffic cannot

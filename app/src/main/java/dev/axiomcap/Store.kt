@@ -594,7 +594,7 @@ class CapApp : Application() {
 
     // Only a successfully established capture replaces the session under inspection.
     fun activated(id: String, backend: String = setup.backend, applied: Setup = setup,
-        previous: String = "", remoteStart: Boolean = false) {
+        remoteStart: Boolean = false) {
         rootTraffic = null
         rootCoverage = (rootSession as? RootProxy)?.coverage
         clearPacketOptions()
@@ -608,7 +608,7 @@ class CapApp : Application() {
         stopped = 0L
         session = id
         recordingStatus = Bridge.invoke("recordStatus").asRecordingStatus()?.takeIf { it.id == id }
-        book.started(id, previous, remoteStart)
+        book.started(id, remoteStart)
         dropped = 0
         if (captureSetup.capabilities.controlsTraffic && unpin.config.enabled) {
             work {

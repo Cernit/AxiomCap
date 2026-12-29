@@ -251,8 +251,8 @@ internal fun Detail(
             comparing?.let { (a, b) -> RecordComparer(app, a, b) { comparing = null } }
             frame?.let { (index, message) ->
                 Surface(Modifier.fillMaxSize().then(if (input == null) Modifier else Modifier.clearAndSetSemantics {})) {
-                    val binary = remember(message) { message.str("Encoding").isNotEmpty() || message.body().text() == null }
-                    BodyReader("消息 #$index", message, if (binary) 2 else 0, "", false, decode) { frame = null }
+                    val mode = BodyMode.HEX.takeIf { message.str("Encoding").isNotEmpty() }
+                    BodyReader("消息 #$index", message, mode, "", false, decode) { frame = null }
                 }
             }
             input?.let { bytes ->
@@ -293,7 +293,7 @@ private fun RecordDetail(
     var pluginView by rememberSaveable { mutableStateOf(false) }
     var inspecting by remember { mutableIntStateOf(-1) }
     var scripts by rememberSaveable { mutableStateOf<ScriptAction?>(null) }
-    var full by remember { mutableIntStateOf(-1) }
+    var full by remember { mutableStateOf<BodyMode?>(null) }
     var savedBody by remember { mutableStateOf<SavedBody?>(null) }
     var packetTerm by rememberSaveable { mutableStateOf("") }
     var payload by rememberSaveable { mutableStateOf(false) }
@@ -441,7 +441,7 @@ private fun RecordDetail(
         rememberBodyInfo(app, x, message) else null
     val stored = remember(info?.value, tab) { info?.value?.savedBody(x, if (tab == 2) "res" else "req") }
     val display = if (http && tab in 1..2 && message != null) rememberBodyDisplay(message, stored) else null
-    if (full >= 0 && message != null && display != null) {
+    if (full != null && message != null && display != null) {
         val find = when {
             matching?.field != "body" -> ""
             search?.query?.regex == false -> search.query.term
@@ -461,7 +461,7 @@ private fun RecordDetail(
             search?.query?.caseSensitive == true,
             decode,
             display,
-            { full = -1 },
+            { full = null },
         )
         return
     }
@@ -879,7 +879,13 @@ private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit)
                     display.raw.isEmpty() -> BodyText(if (m.optBoolean("Partial")) "正文已省略或未采集" else "正文为空  ·  0 B")
                     preview == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     preview.image != null -> ImagePreview(preview.image, Modifier.height(220.dp))
-                    else -> BodyText(preview.formatted ?: preview.imageIssue.ifEmpty { binaryHint })
+                    preview.formatted != null -> BodyText(preview.formatted)
+                    else -> {
+                        if (preview.imageIssue.isNotEmpty()) Note(preview.imageIssue, true)
+                        val hex = preview.displayText(display.raw, BodyMode.HEX)
+                        if (hex == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else BodyText(hex, hex = true)
+                    }
                 }
             }
             Note("修改仅作用于这次交换。")

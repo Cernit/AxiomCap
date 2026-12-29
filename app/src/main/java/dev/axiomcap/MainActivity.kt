@@ -161,9 +161,6 @@ fun Workspace(app: CapApp) {
     fun add(draft: Json) {
         rule = draft
     }
-    BackHandler(enabled = app.book.continuing.isNotEmpty() && app.tab == WorkspaceTab.CAPTURE && !nav.active) {
-        app.book.cancelContinuation()
-    }
     val primary = rule == null && !nav.active
     BackHandler(enabled = primary && app.tab != WorkspaceTab.CAPTURE) {
         if (app.tab == WorkspaceTab.HISTORY) nav.closeSessions()

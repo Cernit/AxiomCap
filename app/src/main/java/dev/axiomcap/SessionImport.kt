@@ -176,7 +176,7 @@ internal fun EvictionWarning(report: Json?) {
     val count = report?.optInt("Evictions") ?: 0
     if (count == 0) return
     val affected = report?.optJSONArray("EvictedSessions").strings().joinToString("、") { it.take(8) }
-    Note("将从内存移出较早的 $count 条记录。涉及会话 $affected。已保存的记录仍可从「会话管理」打开。", true)
+    Note("将从内存移出较早的 $count 条记录。涉及会话 $affected。已保存的记录仍可从「历史会话」打开。", true)
 }
 
 // An offline HTTP exchange has a transport choice of its own. Changing it
@@ -248,6 +248,6 @@ private fun PlainHttpImport(app: CapApp, close: () -> Unit, back: () -> Unit) {
             if (preview.str("Method").isNotEmpty()) InfoRow("请求", preview.str("Method") + " · " + preview.str("Host"))
             Note(preview.str("Note"))
         }
-        Notice("确认后保存到本机，不发送请求。可在「会话管理 → 已导入」查看或删除。")
+        Notice("确认后保存到本机，不发送请求。可在「历史会话 → 已导入」查看或删除。")
     }
 }

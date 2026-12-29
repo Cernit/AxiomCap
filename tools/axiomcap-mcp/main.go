@@ -411,7 +411,7 @@ func addOperation[Args any](s *mcp.Server, p *phone, name, description string, r
 			patch.Properties["target"].Properties["mode"].Enum = []any{"all", "include", "exclude"}
 			limits := patch.Properties["recording"].Properties
 			limits["budgetMiB"].Enum = []any{32, 128, 256, 512, 1024, 2048, 4096}
-			limits["bodyKiB"].Enum = []any{64, 256, 1024, 2048, 4096, 8192}
+			limits["bodyKiB"].Enum = []any{64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536}
 		}
 	}
 	if name == "records_messages" || name == "records_tags" || name == "records_checks" || name == "records_fields" {

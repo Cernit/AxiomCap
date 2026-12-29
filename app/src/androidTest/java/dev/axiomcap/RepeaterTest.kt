@@ -130,7 +130,7 @@ class RepeaterTest {
 
     private fun switchTo(title: String) {
         icon("切换会话")
-        waitLabel("会话管理")
+        waitLabel("历史会话")
         tap(title)
         ui.waitUntil(5_000) { app.tab != WorkspaceTab.HISTORY }
     }

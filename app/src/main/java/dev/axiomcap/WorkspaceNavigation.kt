@@ -26,7 +26,7 @@ internal class WorkspaceNavigator(
     val page get() = stack.lastOrNull()
     val practicing get() = WorkspacePage.PRACTICE in stack
     val history get() = app.browsingArchive
-    val hasCapture get() = app.book.continuing.isEmpty() && app.book.viewingCapture && (app.debug || app.reviewing || app.storedStatus(app.session) != null)
+    val hasCapture get() = app.book.viewingCapture && (app.debug || app.reviewing || app.storedStatus(app.session) != null)
     val active get() = page != null || extensions.active || app.selected.isNotEmpty()
 
     fun push(next: WorkspacePage) {
@@ -61,24 +61,6 @@ internal class WorkspaceNavigator(
 
     fun switchSession(id: String, tab: WorkspaceTab? = null) {
         app.work { app.book.open(id, tab, ::reset) }
-    }
-
-    fun compareRounds(previous: String, id: String) {
-        app.work {
-            app.book.open(id, WorkspaceTab.ANALYSIS) {
-                reset()
-                val view = app.book.view(id)
-                view.analysisTab = AnalysisTab.COMPARE
-                with(view.analysis) {
-                    archived = null
-                    route = null
-                    trace = null
-                    visiting = null
-                    compareMode = 2
-                    sessions = previous to id
-                }
-            }
-        }
     }
 
     fun openRepeater(record: Json, initial: RepeaterRequest? = null) {

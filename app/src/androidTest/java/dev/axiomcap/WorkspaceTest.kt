@@ -512,9 +512,13 @@ class WorkspaceTest {
             ui.onNodeWithText("记录存储").performClick()
             ui.onNodeWithText("恢复默认").performClick()
             ui.onNode(hasText("1 GiB") and isSelectable()).assertIsSelected()
-            ui.onNode(hasText("8 MiB") and isSelectable()).assertIsSelected()
-            ui.onNode(hasText("512 MiB") and isSelectable()).performClick()
-            ui.onNode(hasText("2 MiB") and isSelectable()).performClick()
+            ui.onNode(hasText("64 MiB") and isSelectable()).assertIsSelected()
+            for (size in listOf("16 MiB", "32 MiB", "64 MiB")) {
+                ui.onAllNodes(hasText(size) and isSelectable()).onLast().performScrollTo().performClick().assertIsSelected()
+                ui.onNode(hasText("1 GiB") and isSelectable()).assertIsSelected()
+            }
+            ui.onNode(hasText("512 MiB") and isSelectable()).performScrollTo().performClick()
+            ui.onNode(hasText("2 MiB") and isSelectable()).performScrollTo().performClick()
             ui.onNodeWithText("应用").performClick()
             ui.waitUntil(5000) { !app.workspace.saving }
             ui.runOnIdle {
@@ -1096,6 +1100,7 @@ class WorkspaceTest {
             ui.onNodeWithText("/trace").assertIsDisplayed()
             ui.onNodeWithText("保存会话").assertDoesNotExist()
             ui.onNodeWithText("新建会话").assertExists()
+            ui.onNodeWithText("继续抓包").assertDoesNotExist()
             assertEquals("api.test", app.filter.host)
             assertEquals(1, app.category)
             ui.runOnIdle {
@@ -1113,6 +1118,8 @@ class WorkspaceTest {
             waitText("开始抓包")
             ui.onNodeWithText("开始抓包").assertIsDisplayed()
             ui.onNodeWithText("最近会话").assertDoesNotExist()
+            ui.onNodeWithText("历史会话").assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithText("核对本轮应用和抓包方式").assertDoesNotExist()
             assertTrue(app.rows.any { it.str("Session") == sessionId })
             assertFalse(app.running)
         } finally {

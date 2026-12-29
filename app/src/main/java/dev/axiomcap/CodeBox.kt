@@ -277,13 +277,19 @@ private fun Json.declaredText(data: ByteArray): String? {
         .getOrNull()?.takeUnless { '\u0000' in it }
 }
 
-internal fun Json.formattedText(data: ByteArray): String? {
+internal fun Json.readableText(data: ByteArray): String? =
+    (data.text() ?: declaredText(data))?.takeUnless { text ->
+        text.any { it.isISOControl() && it !in "\n\r\t" }
+    }
+
+// A failed or inapplicable transform must not create a second raw-text tab.
+internal fun Json.formattedText(data: ByteArray, text: String?): String? {
     val media = type().lowercase()
     if (data.size >= 4 && data[0] == 0x50.toByte() && data[1] == 0x4b.toByte() &&
         (data[2] == 3.toByte() && data[3] == 4.toByte() || data[2] == 5.toByte() && data[3] == 6.toByte())) {
         return runCatching { transformBytes("zip.list", data).decodeToString() }.getOrNull()
     }
-    val raw = (data.text() ?: declaredText(data))?.removePrefix("\uFEFF") ?: return null
+    val raw = text?.removePrefix("\uFEFF") ?: return null
     val start = raw.trimStart()
     val action = when {
         media == FORM_TYPE -> "form.pretty"
@@ -293,9 +299,9 @@ internal fun Json.formattedText(data: ByteArray): String? {
         media.endsWith("+xml") || media == "text/xml" || media == "application/xml" ||
             start.startsWith("<?xml") || start.startsWith("<svg") -> "xml.pretty"
         start.startsWith('{') || start.startsWith('[') -> "json.pretty"
-        else -> return raw
+        else -> return null
     }
-    return runCatching { transformBytes(action, raw.toByteArray()).decodeToString() }.getOrDefault(raw)
+    return runCatching { transformBytes(action, raw.toByteArray()).decodeToString() }.getOrNull()
 }
 
 fun ByteArray.text(): String? =

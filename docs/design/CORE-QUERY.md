@@ -6,7 +6,7 @@
 
 ## 从商城样例复验
 
-按[连接步骤](CORE-REMOTE.md)配对一次，在「会话管理 → 导入」选择 [shop.har](../../tools/shop.har) 并确认导入。网页选择「已关闭存档」和「耗时最长」，在「更多筛选」中填入方法 `GET`、全文搜索词 `try again`、范围「响应正文」。在 MCP 上先查 `capabilities` 和 `sessions_list`，再把相同条件交给 `records_list`。
+按[连接步骤](CORE-REMOTE.md)配对一次，在「历史会话 → 导入」选择 [shop.har](../../tools/shop.har) 并确认导入。网页选择「已关闭存档」和「耗时最长」，在「更多筛选」中填入方法 `GET`、全文搜索词 `try again`、范围「响应正文」。在 MCP 上先查 `capabilities` 和 `sessions_list`，再把相同条件交给 `records_list`。
 
 ```json
 {

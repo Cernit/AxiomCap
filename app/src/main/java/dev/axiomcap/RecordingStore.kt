@@ -13,12 +13,12 @@ import kotlinx.coroutines.withContext
 internal fun budgetLabel(mib: Int) = if (mib >= 1024) "${mib / 1024} GiB" else "$mib MiB"
 internal fun bodyLabel(kib: Int) = if (kib >= 1024) "${kib / 1024} MiB" else "$kib KiB"
 
-internal data class RecordingOptions(val budgetMiB: Int = 1024, val bodyKiB: Int = 8192) {
+internal data class RecordingOptions(val budgetMiB: Int = 1024, val bodyKiB: Int = 64 * 1024) {
     val label get() = "${budgetLabel(budgetMiB)} · 单侧 ${bodyLabel(bodyKiB)}"
 
     companion object {
         val budgets = listOf(32, 128, 256, 512, 1024, 2048, 4096)
-        val bodies = listOf(64, 256, 1024, 2048, 4096, 8192)
+        val bodies = listOf(64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536)
     }
 }
 
@@ -125,7 +125,7 @@ internal class RecordingStore(private val context: Context) {
 
     fun checkSpace() {
         check(StatFs(context.noBackupFilesDir.path).availableBytes > (16L shl 20)) {
-            "可用空间不足，请在「会话管理」删除不需要的会话或清理手机存储"
+            "可用空间不足，请在「历史会话」删除不需要的会话或清理手机存储"
         }
     }
 

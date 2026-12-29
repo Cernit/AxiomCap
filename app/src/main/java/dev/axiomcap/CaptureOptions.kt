@@ -192,7 +192,7 @@ private fun RecordingSettings(app: CapApp, close: () -> Unit) {
             app.setRecordingLimits(RecordingOptions(budget, body), revision, close)
         }
     }) {
-        Note("抓包时自动保存到应用私有目录。停止后可在「会话管理」查看或删除。")
+        Note("抓包时自动保存到应用私有目录。停止后可在「历史会话」查看或删除。")
         Note("本地 VPN 和 Root 透明代理会保存应用侧双向 TCP 字节流和 UDP 数据报，共用单次存储上限。下方的 HTTP 正文上限只影响 HTTP 记录。")
         Section("单次抓包上限") {
             Link("恢复默认", Active) {
