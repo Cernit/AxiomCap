@@ -2,7 +2,6 @@ package dev.axiomcap
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -62,7 +61,7 @@ internal fun PracticeLoading(nav: WorkspaceNavigator) {
     Column(Modifier.fillMaxSize().background(Paper)) {
         AppBar("分析", nav::back)
         if (failed) Notice("无法载入练习记录，点击重试", Tone.GOLD) { failed = false }
-        else LinearProgressIndicator(Modifier.fillMaxWidth())
+        else LoadingProgress()
     }
 }
 

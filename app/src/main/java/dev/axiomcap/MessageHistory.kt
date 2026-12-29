@@ -3,7 +3,6 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
@@ -131,7 +130,7 @@ internal fun MessageHistoryPage(app: CapApp, close: () -> Unit) {
         if (issue.isNotEmpty()) Note(issue, true)
         else if (current == null) {
             Gap(14)
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            LoadingProgress()
         } else {
             val count = current.optInt("Count")
             val evicted = current.optInt("Total") - current.optInt("Retained")

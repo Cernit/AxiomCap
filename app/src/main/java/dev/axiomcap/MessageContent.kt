@@ -3,7 +3,6 @@ package dev.axiomcap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,7 +105,7 @@ private fun Payload(
         return
     }
     if (preview == null) {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
+        LoadingProgress()
         return
     }
     val modes = remember(preview, structured) { preview.modes(structured) }
@@ -154,7 +153,7 @@ private fun Payload(
         when {
             mode == BodyMode.IMAGE && image != null -> ImagePreview(image, Modifier.height(260.dp)) { full(mode) }
             text != null -> BodyText(text, hex = mode.hex)
-            else -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            else -> LoadingProgress()
         }
     }
     if (modes.size > 1) {

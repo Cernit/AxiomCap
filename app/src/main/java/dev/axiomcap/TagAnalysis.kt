@@ -6,7 +6,6 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.semantics.Role
@@ -111,8 +110,7 @@ internal fun TagLoading(app: CapApp, rows: List<Json>, progress: @Composable () 
 @Composable
 private fun TagProgress(app: CapApp, rows: List<Json>, stats: TagStats) {
     if (stats.processed < stats.total) TagLoading(app, rows) {
-        Note("正在读取插件标签 · ${stats.processed} / ${stats.total}")
-        LinearProgressIndicator(Modifier.fillMaxWidth())
+        LoadingProgress { Note("正在读取插件标签 · ${stats.processed} / ${stats.total}") }
     }
     if (stats.failed > 0) Note("${stats.failed} 条记录的标签计算未全部成功，统计可能不完整。可在插件运行记录中检查。", true)
 }
@@ -166,9 +164,8 @@ internal fun TagPage(
                 else if (complete == null) TagProgress(app, rows, stats)
                 else if (complete.second.isNotEmpty()) Note(complete.second, true)
                 else {
-                    if (stats.processed < stats.total) {
+                    if (stats.processed < stats.total) LoadingProgress {
                         Note("正在读取插件标签 · ${stats.processed} / ${stats.total}")
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                     if (stats.failed > 0) Note("${stats.failed} 条记录的标签读取失败，统计可能不完整。", true)
                 }

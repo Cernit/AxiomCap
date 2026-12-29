@@ -345,7 +345,7 @@ private fun RecordDetail(
     if (x == null) {
         PreviewPage(app, "记录预览", ::back, backEnabled = !covered) {
             if (issue.isNotEmpty()) Empty(Glyph.Info, issue, "")
-            else LinearProgressIndicator(Modifier.fillMaxWidth())
+            else LoadingProgress()
         }
         return
     }
@@ -877,13 +877,13 @@ private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit)
                 val preview = display.preview
                 when {
                     display.raw.isEmpty() -> BodyText(if (m.optBoolean("Partial")) "正文已省略或未采集" else "正文为空  ·  0 B")
-                    preview == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    preview == null -> LoadingProgress()
                     preview.image != null -> ImagePreview(preview.image, Modifier.height(220.dp))
                     preview.formatted != null -> BodyText(preview.formatted)
                     else -> {
                         if (preview.imageIssue.isNotEmpty()) Note(preview.imageIssue, true)
                         val hex = preview.displayText(display.raw, BodyMode.HEX)
-                        if (hex == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (hex == null) LoadingProgress()
                         else BodyText(hex, hex = true)
                     }
                 }

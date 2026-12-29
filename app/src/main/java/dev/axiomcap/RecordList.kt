@@ -223,10 +223,11 @@ internal fun RecordList(nav: WorkspaceNavigator) {
         if (app.filter.filtersActive) FilterSummary(nav, count)
         else if (query.isNotBlank() && !loading && !searching && !tagging && count > 0)
             Label("已匹配 $count 条", Modifier.gutter().padding(vertical = 5.dp), 12, Muted)
-        if (tagging) TagLoading(app, source) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        if (loading) {
+        if (tagging) TagLoading(app, source) { LoadingProgress() }
+        val awaitingPage = window != null && page == null && snapshot.isEmpty()
+        if (loading) LoadingProgress {
             if (page != null) Label("正在检索 ${page.scanned} / ${page.total} 条 · 已匹配 $count 条", Modifier.gutter(), 12, Muted)
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            else if (awaitingPage) repeat(6) { LoadingRow(app.compactRows) }
         }
         if (window != null && issue.isNotEmpty()) HLine(Modifier.gutter()) {
             Label(issue, Modifier.weight(1f), 13, Danger)
@@ -240,9 +241,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
         Box(Modifier.fillMaxWidth().weight(1f)) {
             // Measuring a header-only list would clamp a restored scroll
             // position to zero before the first disk page can be read.
-            if (window != null && page == null && snapshot.isEmpty()) {
-                if (loading) Column { repeat(6) { LoadingRow(app.compactRows) } }
-            } else LazyColumn(Modifier.fillMaxSize(), state = list) {
+            if (!awaitingPage) LazyColumn(Modifier.fillMaxSize(), state = list) {
                 item(key = "notices") {
                     // Keep the leading key measurable even when no banner is shown.
                     // LazyColumn can then follow live insertions at the top.
@@ -259,7 +258,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                     }
                 }
                 if (count == 0 && !tagging && !loading && issue.isEmpty()) item {
-                    if (searching) LinearProgressIndicator(Modifier.fillMaxWidth()) else NoRecords(nav)
+                    if (searching) LoadingProgress() else NoRecords(nav)
                 }
                 items(count, key = { matches.getOrNull(it - start)?.str("ID") ?: "loading-$it" },
                     contentType = { if (it - start in matches.indices) "traffic" else "loading" }) { i ->
@@ -296,9 +295,9 @@ internal fun RecordList(nav: WorkspaceNavigator) {
 @Composable
 internal fun LoadingRow(compact: Boolean = false) {
     HLine(Modifier.fillMaxWidth().height(if (compact) 50.dp else 64.dp).gutter()) {
-        Box(Modifier.width(42.dp).height(12.dp).background(Wash, Soft))
-        Box(Modifier.weight(1f).height(12.dp).background(Wash, Soft))
-        Box(Modifier.width(34.dp).height(12.dp).background(Wash, Soft))
+        Box(Modifier.width(42.dp).height(12.dp).background(Shade, Soft))
+        Box(Modifier.weight(1f).height(12.dp).background(Shade, Soft))
+        Box(Modifier.width(34.dp).height(12.dp).background(Shade, Soft))
     }
     DividerLine()
 }

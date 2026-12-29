@@ -3,7 +3,6 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
@@ -57,7 +56,7 @@ internal fun SessionComparison(nav: WorkspaceNavigator, view: AnalysisView, curr
             val left = comparisonSide(app, a, current, view.merge)
             val right = comparisonSide(app, b, current, view.merge)
             when {
-                left == null || right == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                left == null || right == null -> LoadingProgress()
                 left.isFailure || right.isFailure -> Notice("暂时无法读取会话，可切换会话或点击重试。", Tone.GOLD) { attempt++ }
                 else -> SessionDeltaList(a to left.getOrThrow(), b to right.getOrThrow()) { side, event, rows ->
                     if (side.second.archive) view.archived = ArchivePosition(side.first.id, event.id, event.offset)
@@ -96,7 +95,7 @@ private fun SessionDeltaList(
     }
     val all = changes
     if (all == null) {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
+        LoadingProgress()
         return
     }
     val added = all.filter { it.a == null }

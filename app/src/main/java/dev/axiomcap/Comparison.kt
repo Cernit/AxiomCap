@@ -60,7 +60,7 @@ internal fun WithRecordComparison(
         Box(if (records == null) Modifier else Modifier.clearAndSetSemantics {}) {
             content { a, b -> if (requested == null) requested = a to b }
         }
-        if (requested != null && records == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (requested != null && records == null) LoadingProgress()
         records?.let { (a, b) ->
             RecordComparer(app, a, b, showTiming, action) {
                 records = null
@@ -246,7 +246,7 @@ private fun ComparePicker(
                     Note(if (laterOnly) "含查询串的目标相同且开始时间更晚，不能据此认定为业务重试。"
                         else "同一会话、站点、方法和路径，忽略查询参数。")
                 } else Note("选择一条 HTTP 记录进行本地对比。可先在历史中打开其他会话。")
-                if (loading || window?.busy == true) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (loading || window?.busy == true) LoadingProgress()
                 if (issue.isNotEmpty()) Note(issue, true)
                 if (window != null && window.issue.isNotEmpty()) Note(window.issue, true)
             }
@@ -409,7 +409,7 @@ internal fun ComparisonTable(
         val result = data
         val error = readError
         if (error != null) item { Note(error, true) }
-        else if (result == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        else if (result == null) item { LoadingProgress() }
         else {
             val byteMode = result.byteChanges != null
             val fields = summary + result.fields

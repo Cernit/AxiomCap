@@ -8,7 +8,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
@@ -47,7 +46,7 @@ internal fun PluginLibrary(app: CapApp, sources: () -> Unit, choose: (PluginCand
     Scroll {
         InfoRow("订阅源", "添加与刷新", icon = Glyph.Package, click = sources)
         if (error.isNotEmpty()) Note(error, true) else if (packages == null)
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            LoadingProgress()
         packages?.forEach { (group, candidates) ->
             Section(group.title)
             candidates.forEach { candidate ->
@@ -384,7 +383,7 @@ private fun PluginInfoPage(pkg: PluginPackage, page: String, close: () -> Unit) 
     Page(if (source) "查看源码" else "运行记录", close) {
         Scroll {
             if (error.isNotEmpty()) Note(error, true)
-            else if (result == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else if (result == null) LoadingProgress()
             result?.let { reply ->
                 if (source) {
                     val files = reply.getJSONObject("Files")

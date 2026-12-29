@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -171,7 +170,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator) {
                         retry++
                     }
                     if (index == null) {
-                        if (issue.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (issue.isEmpty()) LoadingProgress()
                     } else pages.SaveableStateProvider(tab.name) {
                         when (tab) {
                             AnalysisTab.SITES -> InterfaceList(nav, index, view) { select(AnalysisTab.OPERATIONS) }

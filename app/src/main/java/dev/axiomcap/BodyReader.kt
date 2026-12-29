@@ -3,7 +3,6 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalFocusManager
@@ -98,7 +97,7 @@ internal fun BodyReader(
     ) {
         Gap(8)
         if (preview == null || mode == null) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            LoadingProgress()
             return@Page
         }
         if (modes.size > 1) BodyModes(modes, mode) { selected = it }
@@ -116,7 +115,7 @@ internal fun BodyReader(
                     Label("双击或双指缩放", size = 13, color = Muted)
                 }
             }
-            text == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            text == null -> LoadingProgress()
             else -> key(text, mode) {
                 SearchableText(text, mode.hex, term, sensitive, { sensitive = it }) { term = it }
             }

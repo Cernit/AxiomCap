@@ -3,7 +3,6 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
@@ -67,7 +66,7 @@ private fun MessageComparison(nav: WorkspaceNavigator, view: AnalysisView, index
     }
     val detail = data?.getOrNull()
     when {
-        data == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        data == null -> LoadingProgress()
         detail == null -> Notice("无法读取所选报文，点击手动选择。", Tone.GOLD) { nav.push(WorkspacePage.COMPARE) }
         else -> ComparisonTable(detail.first, detail.second, replay = false, showTiming = false) {
             CompareHeader(app, detail.first, detail.second, { slot = "A" }, { slot = "B" }, showTiming = false) {

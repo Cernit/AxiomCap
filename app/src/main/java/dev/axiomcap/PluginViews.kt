@@ -183,7 +183,7 @@ internal fun PluginActionPage(app: CapApp, action: PluginAction, row: Json? = nu
                 Act(if (exporting) "预览" else "运行", Modifier.fillMaxWidth().gutter(), enabled = !busy) { run() }
                 Gap(10)
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (busy) LoadingProgress()
             if (issue.isNotEmpty()) Note(issue, true)
             output?.let { result ->
                 if (exporting) {
@@ -267,7 +267,7 @@ private fun JsonBrowser(text: String, close: () -> Unit) {
         }
         val count = names?.size ?: (node as? JSONArray)?.length() ?: 0
         when {
-            node == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            node == null -> LoadingProgress()
             node === Json.NULL -> Note("无法展开，请查看原文。")
             count == 0 -> Note("当前节点为空。")
             else -> key(node) {

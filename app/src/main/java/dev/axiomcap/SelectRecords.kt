@@ -119,7 +119,7 @@ private fun RecordSelection(app: CapApp, close: () -> Unit, compare: (String, St
             else -> Note("选择两条 HTTP 记录即可对比。新到的记录不会加入本次选择。")
         }
         DividerLine(false)
-        if (selecting || window?.busy == true) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (selecting || window?.busy == true) LoadingProgress()
         if (window != null && window.issue.isNotEmpty()) Note(window.issue, true)
         if (window == null || page != null) LazyColumn(Modifier.fillMaxSize(), state = list) {
             if (count == 0 && window?.busy != true && window?.issue.isNullOrEmpty()) item {

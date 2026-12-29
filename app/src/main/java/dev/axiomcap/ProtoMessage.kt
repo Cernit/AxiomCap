@@ -4,7 +4,6 @@ import android.util.Base64
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -53,7 +52,7 @@ internal fun ProtoMessage(
         Link("类型库", Active, Glyph.Database) { manage = true }
     }
     if (result == null) {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
+        LoadingProgress()
         return
     }
     val type = result.str("Type")
