@@ -175,6 +175,7 @@ type Engine struct {
 	session        string
 	current        context.Context
 	cancel         context.CancelFunc
+	vpnTun         *tunLink
 	backendIssue   string
 	skipped        int
 	rev            int64
@@ -256,6 +257,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 		}
 	}
 	e.stopRecordingLocked()
+	e.vpnTun = nil
 	e.ca = nil
 	e.localProxies = nil
 	if c.Mode != "off" && c.Backend == "tproxy" {

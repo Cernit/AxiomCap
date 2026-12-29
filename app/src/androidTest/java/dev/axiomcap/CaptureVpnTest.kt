@@ -1,7 +1,9 @@
 package dev.axiomcap
 
 import android.app.NotificationManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +31,72 @@ class CaptureVpnTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("controlVpn") == mode)
         check(!app.running && !app.hasVpn && !app.unpin.config.enabled)
         app.targetUids(target.apps)
+    }
+
+    // Opt in on a disposable emulator with dual-stack Wi-Fi and IPv4 mobile
+    // data. Only the isolated NetLab UID is in scope. No traffic is generated.
+    @Test fun vpnTracksIpv6AcrossNetworkChanges() {
+        isolated("routes")
+        check(Build.HARDWARE == "ranchu" && VpnService.prepare(app) == null)
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun shell(command: String) =
+            ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
+                .bufferedReader().use { it.readText() }
+        fun wifi(enabled: Boolean) {
+            shell(if (enabled) "svc wifi enable" else "svc wifi disable")
+            // An offline emulator may decline to auto-join its virtual AP.
+            if (enabled) {
+                ui.waitUntil(8000) { shell("cmd wifi status").contains("Wifi is enabled") }
+                shell("cmd wifi connect-network AndroidWifi open")
+            }
+        }
+        val cm = app.connectivity
+        fun upstream(ipv6: Boolean): Boolean {
+            val network = cm.activeNetwork ?: return false
+            val transport = if (ipv6) NetworkCapabilities.TRANSPORT_WIFI else NetworkCapabilities.TRANSPORT_CELLULAR
+            return cm.getNetworkCapabilities(network)?.hasTransport(transport) == true &&
+                cm.getLinkProperties(network)?.supportsVpnIpv6() == ipv6
+        }
+        @Suppress("DEPRECATION")
+        fun vpnMatches(ipv6: Boolean) = cm.allNetworks.any { network ->
+            val link = cm.getLinkProperties(network) ?: return@any false
+            link.linkAddresses.any { it.address.hostAddress == "10.193.0.1" } &&
+                link.linkAddresses.any { it.address is java.net.Inet6Address && !it.address.isLinkLocalAddress } == ipv6 &&
+                link.routes.any { it.isDefaultRoute && it.destination.address is java.net.Inet6Address } == ipv6
+        }
+        ui.waitUntil(15000) { app.plugins.loaded && !app.busy && upstream(true) }
+        val original = app.setup
+        val previous = app.session
+        var session = ""
+        try {
+            wifi(false)
+            ui.waitUntil(20000) { upstream(false) }
+            ui.runOnIdle {
+                app.configure(target)
+                app.capture.start()
+            }
+            ui.waitUntil(10000) { !app.busy }
+            assertTrue(app.message, app.debug)
+            session = app.session
+            ui.waitUntil(10000) { vpnMatches(false) }
+            for (ipv6 in listOf(true, false)) {
+                wifi(ipv6)
+                ui.waitUntil(30000) { upstream(ipv6) && vpnMatches(ipv6) }
+                assertEquals(session, app.session)
+                val health = Bridge.invoke("health")
+                assertTrue(health.getBoolean("Healthy"))
+                assertEquals(session, health.getJSONObject("Recording").str("ID"))
+            }
+        } finally {
+            ui.runOnIdle { if (app.running) app.capture.shutdown() }
+            wifi(true)
+            ui.waitUntil(8000) { !app.busy && !Bridge.invoke("recordStatus").optBoolean("Closing") }
+            ui.runOnIdle {
+                app.configure(original)
+                app.session = previous
+                if (session.isNotEmpty()) app.remove(session)
+            }
+        }
     }
 
     // Isolated emulator only. The test helper talks exclusively to the

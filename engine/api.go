@@ -155,6 +155,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return map[string]int{"Port4": listenerPort(v4), "Port6": listenerPort(v6)}, nil
 	case "switch":
 		return e.switchCapture(cmd, owner)
+	case "replaceVpnTun":
+		return nil, e.replaceVpnTun(cmd.Session, cmd.FD)
 	case "observerPackage", "observerInstall", "observerImport":
 		p, err := androidObserver(runtime.GOARCH)
 		if err != nil {

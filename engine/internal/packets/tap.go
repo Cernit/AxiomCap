@@ -10,18 +10,18 @@ import (
 )
 
 const (
-	// About 2 MiB of packet buffers, independent of the size of a session.
-	slabs  = 32
-	header = 32
-	maxIP  = 65535
+	slabs        = 32  // initial pool for each queue, also the raw IP limit
+	payloadSlabs = 256 // up to ~16 MiB for bursts while the writer syncs
+	header       = 32
+	maxIP        = 65535
 )
 
 var le = binary.LittleEndian
 
 type Batch struct {
-	// Fit four 16 KiB TLS records or two 32 KiB io.Copy reads, including
-	// headers. Losing a few bytes here would halve effective TCP capacity.
-	data        [64<<10 + 4*header]byte
+	// Leave room for wire overhead in addition to our own header. A
+	// 16 KiB TLS fragment can arrive as a 16,406-byte socket write.
+	data        [4 * (16<<10 + 256 + header)]byte
 	used, count int
 }
 
@@ -29,6 +29,7 @@ type Tap struct {
 	mu              sync.Mutex
 	free, ready     chan *Batch
 	current         *Batch
+	unallocated     int // remaining burst capacity, protected by mu
 	stopped, paused bool
 	generation      uint64
 	lost            atomic.Int64
@@ -37,7 +38,21 @@ type Tap struct {
 // Each format has a separate ring shared by its two directions. The network
 // path never waits for the disk or the engine lock, even during fsync.
 func NewTap() *Tap {
-	t := &Tap{free: make(chan *Batch, slabs), ready: make(chan *Batch, slabs)}
+	return newTap(slabs)
+}
+
+// NewPayloadQueue starts with the same pool as raw IP. Reuse extra batches
+// across bursts in this session and release them all on Dispose.
+func NewPayloadQueue() *Tap {
+	return newTap(payloadSlabs)
+}
+
+func newTap(limit int) *Tap {
+	t := &Tap{
+		free:        make(chan *Batch, limit),
+		ready:       make(chan *Batch, limit),
+		unallocated: limit - slabs,
+	}
 	for range slabs {
 		t.free <- new(Batch)
 	}
@@ -123,8 +138,12 @@ func (t *Tap) add(data []byte, up bool, payload *PayloadTap) bool {
 		select {
 		case t.current = <-t.free:
 		default:
-			t.lose()
-			return false
+			if t.unallocated == 0 {
+				t.lose()
+				return false
+			}
+			t.unallocated--
+			t.current = new(Batch)
 		}
 	}
 	b := t.current
@@ -175,7 +194,7 @@ func (t *Tap) Pause(paused bool) {
 
 func (t *Tap) seal() {
 	if t.current != nil {
-		// Every queued item owns one of slabs slots, so this cannot block.
+		// Each allocated batch owns a slot, so this cannot block.
 		t.ready <- t.current
 		t.current = nil
 	}

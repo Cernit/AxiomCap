@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"dev.axiomcap/engine/internal/packets"
@@ -22,6 +23,48 @@ import (
 )
 
 type ownerLookup func(int, string, int, string, int) string
+
+// Android can replace a VPN interface when the underlying network gains
+// or loses IPv6. Keep the stack, sockets and recorder of the same session.
+type tunLink struct {
+	file atomic.Pointer[os.File]
+}
+
+func (l *tunLink) Close() error { return l.file.Load().Close() }
+
+// The detached descriptor belongs to the engine even on a stale callback.
+func (e *Engine) replaceVpnTun(session string, fd int) error {
+	if fd <= 0 {
+		return fmt.Errorf("VPN 接口无效")
+	}
+	next := os.NewFile(uintptr(fd), "tun")
+	e.mu.Lock()
+	if e.vpnTun == nil || e.session != session || e.cfg.Backend != "vpn" || e.current.Err() != nil {
+		e.mu.Unlock()
+		next.Close()
+		return fmt.Errorf("VPN 会话已结束")
+	}
+	old := e.vpnTun.file.Swap(next)
+	e.mu.Unlock()
+	// Publish first. Closing wakes a blocked read on the previous interface.
+	old.Close()
+	return nil
+}
+
+// Only an error on the current descriptor should stop the capture. Decide
+// under the same lock as replacement so closing the old interface is safe.
+func (e *Engine) retryTun(ctx context.Context, link *tunLink, file *os.File) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.current != ctx || ctx.Err() != nil {
+		return false
+	}
+	if file != link.file.Load() {
+		return true
+	}
+	e.cancel()
+	return false
+}
 
 func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLookup, ca *axiomCapCA) error {
 	c, _, _ := e.config()
@@ -98,13 +141,25 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 		return true
 	})
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, uh.HandlePacket)
-	e.ownIngress(ctx, file)
+	link := new(tunLink)
+	link.file.Store(file)
+	e.ownIngress(ctx, link)
+	if c.Backend == "vpn" {
+		e.mu.Lock()
+		if e.current == ctx && ctx.Err() == nil {
+			e.vpnTun = link
+		}
+		e.mu.Unlock()
+	}
 	go func() {
-		defer e.stopIngress(ctx)
 		buf := make([]byte, 65535)
 		for {
+			file := link.file.Load()
 			n, err := file.Read(buf)
 			if err != nil {
+				if e.retryTun(ctx, link, file) {
+					continue
+				}
 				return
 			}
 			if n < 1 {
@@ -129,23 +184,33 @@ func (e *Engine) connectTun(ctx context.Context, file *os.File, owner ownerLooku
 		}
 	}()
 	go func() {
-		defer e.stopIngress(ctx)
 		for {
 			p := device.ReadContext(ctx)
 			if p == nil {
+				e.stopIngress(ctx)
 				return
 			}
 			v := p.ToView()
 			p.DecRef()
-			n, err := file.Write(v.AsSlice())
-			if tap != nil && err == nil && n == v.Size() {
-				tap.Record(v.AsSlice(), false)
+			for {
+				file := link.file.Load()
+				n, err := file.Write(v.AsSlice())
+				traffic.down.Add(int64(n))
+				if err == nil {
+					if tap != nil && n == v.Size() {
+						tap.Record(v.AsSlice(), false)
+					}
+					break
+				}
+				if !e.retryTun(ctx, link, file) {
+					v.Release()
+					return
+				}
+				if n > 0 {
+					break // never duplicate a partially sent packet
+				}
 			}
-			traffic.down.Add(int64(n))
 			v.Release()
-			if err != nil {
-				return
-			}
 		}
 	}()
 	context.AfterFunc(ctx, func() { device.Close(); s.Destroy() })

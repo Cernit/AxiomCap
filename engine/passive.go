@@ -176,7 +176,7 @@ func (e *Engine) enqueueChecksLocked(x *Exchange, manual bool) bool {
 			phase = 1
 		case "传输中":
 			phase = 2
-		case "已完成", "已修改", "交付中断", "响应不完整", "发送失败", "协议升级":
+		case "已完成", "已修改", "交付中断", "响应不完整", "发送失败", "请求已取消", "协议升级":
 		default:
 			return false
 		}

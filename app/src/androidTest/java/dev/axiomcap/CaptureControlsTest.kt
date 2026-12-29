@@ -63,8 +63,19 @@ class CaptureControlsTest {
         m.put("Payloads", json("Count" to 181L, "QueueDrops" to 1, "StorageDrops" to 2))
         val contents = m.asRecordingStatus()!!
         assertEquals(181L, contents.payloadCount)
-        assertEquals("本机会话漏记 3 段连接内容", contents.payloadWarning)
-        assertEquals("本机会话漏记 3 段连接内容 · 本机漏记 9 个包", contents.warning)
+        val mixed = "本机会话漏记 3 段连接内容（录制队列满 1 段，未能存盘 2 段）"
+        assertEquals(mixed, contents.payloadWarning)
+        assertEquals("$mixed · 本机漏记 9 个包", contents.warning)
+        m.put("Payloads", json("QueueDrops" to 495))
+        assertEquals("本机会话漏记 495 段连接内容（录制队列已满）", m.asRecordingStatus()!!.payloadWarning)
+        m.put("Payloads", json("StorageDrops" to 2, "Issue" to "连接内容已达存储上限"))
+        assertEquals("本机会话漏记 2 段连接内容 · 连接内容已达存储上限", m.asRecordingStatus()!!.payloadWarning)
+        m.put("Payloads", json("StorageDrops" to 1))
+        assertEquals("本机会话漏记 1 段连接内容（达到存储上限或写入失败）", m.asRecordingStatus()!!.payloadWarning)
+        m.put("Payloads", json("Issue" to "连接内容写入失败"))
+        assertEquals("连接内容写入失败", m.asRecordingStatus()!!.payloadWarning)
+        m.put("Payloads", json("Count" to 17))
+        assertEquals("", m.asRecordingStatus()!!.payloadWarning)
         assertEquals("记录中断", json("Gap" to true, "Interval" to 7).packetInterval())
     }
 

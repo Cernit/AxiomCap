@@ -165,7 +165,7 @@ func (e *Engine) startRecordingLocked(o recordingOptions, c Config) {
 	m := recordingStatus{ID: e.session, Target: c.Target, Apps: c.Apps, Backend: c.Backend,
 		Started: time.Now().UnixMilli(), Limit: int64(o.BudgetMiB) << 20, BodyKiB: o.BodyKiB}
 	if c.Mode == "debug" && packetBackend(c.Backend) {
-		r.payloads = packets.NewTap()
+		r.payloads = packets.NewPayloadQueue()
 		m.Payloads = &packets.PayloadStatus{}
 	}
 	if o.Packets && c.packetScope() {
