@@ -402,3 +402,38 @@ func TestCaptureWaitDoesNotRepeatOrHoldLock(t *testing.T) {
 		t.Fatal("duplicate mark")
 	}
 }
+
+func TestCaptureAppsUsesSavedSelectionAndPreservesUnknownInstall(t *testing.T) {
+	d := setupWorkspace(t)
+	e := d.e
+	pc := d.pair("mcp")
+	e.mu.Lock()
+	e.workspace.saved.Target.Mode = "exclude"
+	e.mu.Unlock()
+	e.control.wake = func() {
+		read := controlCall[inspectionPlan](t, e, command{Op: "controlTake"})
+		if len(read.Configured) != 1 || read.Configured[0] != "dev.original" {
+			t.Error(read)
+		}
+		data := json.RawMessage(`{"items":[{"packageName":"dev.original","label":"dev.original"},{"packageName":"dev.other","label":"Other","launchable":true,"installed":true}],"truncated":false,"matchedBy":"packageName"}`)
+		if _, err := e.controlCommand(command{Op: "controlReport", ID: read.ID, Read: data}); err != nil {
+			t.Error(err)
+		}
+	}
+	var matches captureMatches
+	d.post(pc, "capture_apps", `{"query":"dev"}`, 200, &matches)
+	if len(matches.Items) != 2 || matches.TargetMode != "exclude" || !matches.Items[0].Configured || matches.Items[0].Installed != nil ||
+		matches.Items[1].Configured || matches.Items[1].Installed == nil || !*matches.Items[1].Installed || !matches.Items[1].Launchable {
+		t.Fatal(matches)
+	}
+	e.control.wake = func() {
+		read := controlCall[inspectionPlan](t, e, command{Op: "controlTake"})
+		e.mu.Lock()
+		e.workspace.revision = uid()
+		e.mu.Unlock()
+		if _, err := e.controlCommand(command{Op: "controlReport", ID: read.ID}); err != nil {
+			t.Error(err)
+		}
+	}
+	d.post(pc, "capture_apps", `{"query":"dev"}`, 409, nil)
+}

@@ -20,12 +20,24 @@ type analysisQuery struct {
 
 type analysisPage struct {
 	recordCoverage
-	InstanceID string          `json:"instanceId"`
-	SessionID  string          `json:"sessionId"`
-	Report     *analysisReport `json:"report,omitempty"`
+	InstanceID        string          `json:"instanceId"`
+	SessionID         string          `json:"sessionId"`
+	Report            *analysisReport `json:"report,omitempty"`
+	IncompleteReasons []string        `json:"incompleteReasons,omitempty"`
+}
+
+// Outcomes cover only matches. Partial content and encrypted connections
+// can overlap any of the three outcome groups.
+type analysisOutcomes struct {
+	ConfirmedFailures    int `json:"confirmedFailures"`
+	KnownNonFailures     int `json:"knownNonFailures"`
+	Unknown              int `json:"unknown"`
+	PartialRecords       int `json:"partialRecords"`
+	EncryptedConnections int `json:"encryptedConnections"`
 }
 
 type analysisReport struct {
+	Outcomes  analysisOutcomes   `json:"outcomes"`
 	HTTP      int                `json:"http"`
 	Failures  int                `json:"failures"`
 	Messages  *int               `json:"messages,omitempty"`
@@ -41,8 +53,9 @@ type analysisReport struct {
 
 type analysisProgress struct {
 	recordCoverage
-	samples []*query.Sample
-	links   []*query.Link
+	outcomes analysisOutcomes
+	samples  []*query.Sample
+	links    []*query.Link
 }
 
 func (c readClient) analyzeRecords(ctx context.Context, q analysisQuery) (analysisPage, error) {
@@ -124,12 +137,55 @@ func (p *analysisProgress) add(row *query.Row, plan recordPlan, search func(*que
 	if plan.Match(row, outcome, search) {
 		p.samples = append(p.samples, row.AnonymousSample(true))
 		p.Matched++
+		if !outcome.Known {
+			p.outcomes.Unknown++
+		}
+		if row.Partial {
+			p.outcomes.PartialRecords++
+		}
+		if row.Encrypted() {
+			p.outcomes.EncryptedConnections++
+		}
 	}
 }
 
+// Preserve the original scan-wide coverage semantics, including the
+// distinction between a partial preview and an incomplete text search.
+func (p *analysisProgress) incompleteReasons(search bool) []string {
+	var reasons []string
+	if p.Incomplete {
+		if p.Evicted != nil && *p.Evicted > 0 {
+			reasons = append(reasons, "evicted")
+		}
+		if p.Missed != nil && *p.Missed > 0 {
+			reasons = append(reasons, "recordingMissed")
+		}
+		if p.BodyMisses != nil && *p.BodyMisses > 0 {
+			reasons = append(reasons, "bodyMisses")
+		}
+		if p.StreamsLimited {
+			reasons = append(reasons, "streamsLimited")
+		}
+		if len(reasons) == 0 {
+			reasons = append(reasons, "sourceGap")
+		}
+	}
+	if p.Unreadable > 0 {
+		reasons = append(reasons, "unreadable")
+	}
+	if p.UnknownFailures > 0 {
+		reasons = append(reasons, "unknownOutcome")
+	}
+	if search && p.PartialRecords > 0 {
+		reasons = append(reasons, "partialSearch")
+	}
+	return reasons
+}
+
 func (c readClient) report(ctx context.Context, q analysisQuery, p analysisProgress, search bool) (analysisPage, error) {
-	p.Incomplete = p.Incomplete || p.Unreadable > 0 || p.UnknownFailures > 0 || search && p.PartialRecords > 0
-	page := analysisPage{p.recordCoverage, c.e.reads.instance, q.SessionID, nil}
+	page := analysisPage{recordCoverage: p.recordCoverage, InstanceID: c.e.reads.instance, SessionID: q.SessionID}
+	page.IncompleteReasons = p.incompleteReasons(search)
+	page.Incomplete = len(page.IncompleteReasons) != 0
 	if p.Scanned < p.Total {
 		return page, nil
 	}
@@ -138,7 +194,9 @@ func (c readClient) report(ctx context.Context, q analysisQuery, p analysisProgr
 		return analysisPage{}, err
 	}
 	overview := query.Summarize(rows, false, false, q.Limit)
-	out := &analysisReport{HTTP: overview.HTTP, Failures: overview.Failures, Findings: overview.Findings,
+	p.outcomes.ConfirmedFailures = overview.Failures
+	p.outcomes.KnownNonFailures = p.Matched - overview.Failures - p.outcomes.Unknown
+	out := &analysisReport{Outcomes: p.outcomes, HTTP: overview.HTTP, Failures: overview.Failures, Findings: overview.Findings,
 		Start: overview.Start, Span: overview.Span, Latency: overview.Latency, Ranked: overview.Ranked, Diagnosis: query.Diagnose(rows, q.Limit)}
 	out.Messages = &overview.Messages
 	sites, err := query.GroupSites(ctx, rows, q.Limit)

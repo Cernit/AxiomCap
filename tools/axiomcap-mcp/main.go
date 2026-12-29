@@ -295,8 +295,8 @@ type captureStart struct {
 }
 
 type captureApps struct {
-	Query   string `json:"query" jsonschema:"Package or launcher label fragment"`
-	ByLabel bool   `json:"byLabel,omitempty" jsonschema:"Search by launcher label"`
+	Query   string `json:"query" jsonschema:"Package or label fragment up to 80 characters, full package name up to 255"`
+	ByLabel bool   `json:"byLabel,omitempty" jsonschema:"Search by label only"`
 }
 
 type captureTarget struct {
@@ -356,7 +356,12 @@ func addOperation[Args any](s *mcp.Server, p *phone, name, description string, r
 	}
 	if name == "capture_apps" {
 		field := in.Properties["query"]
-		field.MinLength, field.MaxLength = new(1), new(80)
+		field.MinLength, field.MaxLength = new(1), new(255)
+		in.If = &jsonschema.Schema{Properties: map[string]*jsonschema.Schema{"query": {MinLength: new(81)}}}
+		in.Then = &jsonschema.Schema{Properties: map[string]*jsonschema.Schema{
+			"query":   {Pattern: `^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$`},
+			"byLabel": {Enum: []any{false}},
+		}}
 	}
 	if name == "capture_preflight" || name == "capture_start" {
 		port := in.Properties["serverFirstPort"]
@@ -426,13 +431,20 @@ func addOperation[Args any](s *mcp.Server, p *phone, name, description string, r
 	}
 	mcp.AddTool(s, &mcp.Tool{Name: name, Description: description, InputSchema: in, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly}},
 		func(ctx context.Context, _ *mcp.CallToolRequest, args Args) (*mcp.CallToolResult, map[string]any, error) {
-			if bounded {
-				out, err := p.readRecords(ctx, name, &args)
-				return nil, out, err
-			}
 			var out map[string]any
-			if err := p.post(ctx, name, args, &out); err != nil {
-				return nil, nil, err
+			var err error
+			switch {
+			case name == "server_info":
+				out = running.info()
+			case name == "capabilities":
+				out, err = p.capabilities(ctx, args)
+			case bounded:
+				out, err = p.readRecords(ctx, name, &args)
+			default:
+				err = p.post(ctx, name, args, &out)
+			}
+			if err != nil {
+				return toolFailure(err, readOnly), nil, nil
 			}
 			return nil, out, nil
 		})
@@ -447,10 +459,11 @@ func server(p *phone) *mcp.Server {
 			"Reuse source and version. Follow scanPending using each nextCursor once with other arguments unchanged. Report incomplete data and mcpOmitted.",
 	})
 	s.AddReceivingMiddleware(legacyRecordLimits)
-	addRead[struct{}](s, p, "capabilities", "Discover phone operations, sources, query and detail fields, and limits. MCP pages are smaller.")
+	addRead[struct{}](s, p, "server_info", "Check the running desktop version and restartRequired without contacting a phone. Refresh host tools after upgrades.")
+	addRead[struct{}](s, p, "capabilities", "Check desktop serverVersion, restartRequired and phone apiVersion, operations, sources, fields and limits. MCP pages are smaller.")
 	addRead[struct{}](s, p, "capture_status", "Check active session, scope, pending breakpoints and packet counts or warnings.")
-	addRead[captureApps](s, p, "capture_apps", "Find launcher apps by package or label. Confirm the package before changing targets.")
-	addRead[remote.PacketOptions](s, p, "capture_preflight", "Check saved scope, one-shot options and readiness without starting capture. Root grants are checked at start.")
+	addRead[captureApps](s, p, "capture_apps", "Find launcher apps and saved packages. Check targetMode and configured. Null installed means unknown.")
+	addRead[remote.PacketOptions](s, p, "capture_preflight", "Check saved scope and readiness. Raw packets require packets=true here and at start or a pending phone choice.")
 	addRead[configGet](s, p, "config_get", "Read saved settings and revision for one domain. Omit domain for targets, groups and limits.")
 	addOperation[configPreview](s, p, "config_preview", "Preview one domain at savedRevision. Arrays replace lists. Disable new or edited scripts. Replaces prior preview.", false)
 	addOperation[configApply](s, p, "config_apply", "Save only the reviewed preview. Verify confirmationId in config_get. Never auto-retry conflicts.", false)
@@ -464,14 +477,14 @@ func server(p *phone) *mcp.Server {
 	addRead[sessionInput](s, p, "session_get", "Read session timeline, retention, storage coverage and snapshot version.")
 	addRead[fieldsInput](s, p, "records_explore", "Browse interface patterns and retained fields for one record. Never correlate hidden values.")
 	addRead[listInput](s, p, "records_list", "Sample filtered summaries. Use records_analyze for totals or the CLI for bulk pages.")
-	addRead[analysis](s, p, "records_analyze", "Aggregate all matches on the phone. Enable includeContext for hosts and masked route labels.")
+	addRead[analysis](s, p, "records_analyze", "Aggregate matches. includeContext adds hosts and masked paths. Check report.outcomes and incompleteReasons. Keep unknown outcomes separate from failures.")
 	addRead[lookup](s, p, "records_get", "Read one exact record. Enable includeContext for endpoint, protocol and timing.")
 	addRead[streams](s, p, "records_messages", "Page retained WebSocket or MQTT previews by time. Cite the connection and message index.")
 	addRead[fieldGroups](s, p, "records_fields", "Count field names, directions and types across matched previews, up to 2048 groups.")
 	addRead[extension](s, p, "records_checks", "Group existing passive findings by plugin, rule and target. Distinguish unchecked, failed and clean.")
 	addRead[tags](s, p, "records_tags", "Evaluate enabled annotation plugins. Tag filters affect selected counts, not overall status.")
-	addRead[bodyInput](s, p, "records_body", "Read a needed byte range by reference. Follow nextOffset and check encoding and partial on every page.")
-	addRead[inspection](s, p, "records_inspect", "Inspect selected fields of a retained message preview. Check capabilities.detailFields.")
+	addRead[bodyInput](s, p, "records_body", "Raw range. Prefer records_inspect for JSON or records_protobuf for gRPC. Check encoding, partial and nextOffset.")
+	addRead[inspection](s, p, "records_inspect", "Inspect retained fields. part=body decodes compressed text and JSON previews. Check capabilities.detailFields.")
 	addRead[comparison](s, p, "records_compare", "Compare two records on this phone. Duration delta is right minus left. Check detailFields for content.")
 	addMutations(s, p)
 	addAnalysisTools(s, p)

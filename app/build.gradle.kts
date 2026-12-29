@@ -151,6 +151,7 @@ val desktopNotices = fileTree("src/main/assets/notices") {
     include("flock@*.txt", "jsonschema-go@*.txt", "zeroconf@*.txt", "dns@*.txt", "mcp-go-sdk@*.txt",
         "asm@*.txt", "encoding@*.txt", "uritemplate@*.txt")
 }
+val desktopVersion = desktopSource.resolve("VERSION").readText().trim()
 val desktopPrograms = listOf("darwin-arm64", "windows-amd64", "linux-amd64").associateWith { target ->
     val (os, arch) = target.split("-")
     val name = if (os == "windows") "axiomcap-mcp.exe" else "axiomcap-mcp"
@@ -168,7 +169,7 @@ val desktopPrograms = listOf("darwin-arm64", "windows-amd64", "linux-amd64").ass
         environment("GOOS", os)
         environment("GOARCH", arch)
         environment("CGO_ENABLED", "0")
-        commandLine("go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=-s -w",
+        commandLine("go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -X main.releaseStamp=AxiomCapMCP/$desktopVersion!",
             "-o", program.get().asFile, ".")
     }
 }
@@ -203,7 +204,7 @@ val bundleDesktop = tasks.register<Sync>("bundleDesktop") {
         }
         val skills = destinationDir.resolve("skills").walk().filter { it.isFile }.sortedBy { it.path }.map(::entry).toList()
         check(destinationDir.resolve("index.md").isFile && destinationDir.resolve("skills/axiomcap/SKILL.md").isFile)
-        val manifest = mapOf("version" to version.readText().trim(), "packages" to packages, "skills" to skills)
+        val manifest = mapOf("version" to desktopVersion, "packages" to packages, "skills" to skills)
         destinationDir.resolve("manifest.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)))
     }
 }

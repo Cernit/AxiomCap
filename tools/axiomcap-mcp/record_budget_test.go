@@ -66,16 +66,19 @@ func TestMCPBudgetKeepsAnalysisCountsAndExamples(t *testing.T) {
 		groups[fmt.Sprint(i)] = toolJSON{"count": 25000, "ids": ids}
 	}
 	latency := toolJSON{"p95Ms": 1234}
+	outcomes := toolJSON{"confirmedFailures": 25000, "knownNonFailures": 74993, "unknown": 7, "partialRecords": 16, "encryptedConnections": 3}
+	reasons := []any{"unknownOutcome"}
 	result, err := fitRecordResult("records_analyze", toolJSON{
 		"version": "v", "scanned": 100000, "matched": 100000, "incomplete": true, "unknownFailures": 7,
-		"report": toolJSON{"http": 100000, "failures": 25000, "latency": latency, "diagnosis": groups, "ranked": ids},
+		"incompleteReasons": reasons,
+		"report":            toolJSON{"outcomes": outcomes, "http": 100000, "failures": 25000, "latency": latency, "diagnosis": groups, "ranked": ids},
 	})
 	if err != nil || !fitsRecordBudget(result) || result["mcpOmitted"] == nil || result["scanned"] != 100000 || result["unknownFailures"] != 7 || result["incomplete"] != true {
 		t.Fatal(err, result)
 	}
 	report := result["report"].(toolJSON)
 	diagnosis := report["diagnosis"].(toolJSON)
-	if report["failures"] != 25000 || len(diagnosis) != 15 || !reflect.DeepEqual(report["latency"], latency) {
+	if !reflect.DeepEqual(report["outcomes"], outcomes) || !reflect.DeepEqual(result["incompleteReasons"], reasons) || report["failures"] != 25000 || len(diagnosis) != 15 || !reflect.DeepEqual(report["latency"], latency) {
 		t.Fatal(report)
 	}
 	for _, group := range diagnosis {

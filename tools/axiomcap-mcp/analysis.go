@@ -153,7 +153,7 @@ func addAnalysisTools(s *mcp.Server, p *phone) {
 	addRead[byteTransform](s, p, "bytes_transform", "Transform supplied bytes once, up to 256 KiB decoded. Empty steps indicate failure.")
 	addRead[smartDecode](s, p, "bytes_smart_decode", "Try up to six decoding steps on supplied bytes. Check notices and the 256 KiB per-step limit.")
 	addRead[page](s, p, "protobuf_types", "List active Protobuf types and schema version for records_protobuf.")
-	addRead[protobufSample](s, p, "records_protobuf", "Decode one retained message or data frame using a pinned Protobuf schema version.")
+	addRead[protobufSample](s, p, "records_protobuf", "Decode a retained Protobuf message or compressed gRPC frame. Get schemaVersion from protobuf_types even without a schema.")
 	addRead[ruleSample](s, p, "rules_preview", "Preview an unsaved rule on one record. Unknown means insufficient evidence.")
 	addRead[scriptCheck](s, p, "scripts_check", "Validate a draft script without saving or running it.")
 	addRead[scriptSample](s, p, "scripts_test", "Only on explicit request, test a draft against one retained sample in isolation.")

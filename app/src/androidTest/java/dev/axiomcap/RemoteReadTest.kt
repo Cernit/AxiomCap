@@ -97,6 +97,10 @@ class RemoteReadTest {
             assertEquals(expected, matched.getJSONArray("items").objects().single().getJSONObject("ref").str("recordId"))
             assertFalse(matched.toString().contains("try again"))
             val report = pc.post(port, "records_analyze", query).getJSONObject("report")
+            val outcomes = report.getJSONObject("outcomes")
+            assertEquals(1, outcomes.getInt("confirmedFailures"))
+            assertEquals(0, outcomes.getInt("knownNonFailures"))
+            assertEquals(0, outcomes.getInt("unknown"))
             assertEquals(910L, report.getJSONObject("latency").getLong("p95Ms"))
             assertEquals(expected, report.getJSONArray("ranked").getJSONObject(0).getString("id"))
             assertTrue(report.has("sites") && report.has("messages"))
@@ -379,7 +383,9 @@ class RemoteReadTest {
                 val search = call("capture_apps", json("query" to pkg))
                 assertEquals("packageName", search.str("matchedBy"))
                 val matches = search.getJSONArray("items").objects()
-                assertTrue(matches.any { it.str("packageName") == pkg && !it.has("uid") })
+                assertEquals("all", search.str("targetMode"))
+                assertTrue(matches.any { it.str("packageName") == pkg && !it.has("uid") &&
+                    it.getBoolean("installed") && it.getBoolean("launchable") && !it.getBoolean("configured") })
                 val label = matches.first { it.str("packageName") == pkg }.str("label")
                 val labels = call("capture_apps", json("query" to label.take(80), "byLabel" to true))
                 assertEquals("label", labels.str("matchedBy"))
@@ -390,6 +396,12 @@ class RemoteReadTest {
                     assertEquals("invalid_argument", call("capture_start", request().put(obsolete.first, obsolete.second), 400).str("error"))
                 }
                 runBlocking(Dispatchers.Main) { app.configure(setup.copy(apps = CaptureApps.forTarget(missing))) }
+                val saved = call("capture_apps", json("query" to "Uninstalled"))
+                assertEquals("include", saved.str("targetMode"))
+                val configured = saved.getJSONArray("items").objects().single { it.str("packageName") == missing }
+                assertTrue(configured.getBoolean("configured"))
+                assertFalse(configured.getBoolean("launchable"))
+                assertTrue(configured.has("installed") && configured.isNull("installed"))
                 assertEquals("target_unavailable", call("capture_preflight").str("blocker"))
                 assertEquals("target_unavailable", run("capture_start", request(), "needs_device_action").str("blocker"))
                 assertNull(app.capture.service)

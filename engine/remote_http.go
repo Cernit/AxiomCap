@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"dev.axiomcap/engine/internal/workspace"
 	"dev.axiomcap/remote"
 )
 
@@ -219,7 +220,7 @@ func (p *remotePeer) remoteOperation(ctx context.Context, path string, raw []byt
 			Query   string `json:"query"`
 			ByLabel bool   `json:"byLabel"`
 		}
-		if !decodeRead(raw, &q) || q.Query == "" || !safeLabel(q.Query, 80) {
+		if !decodeRead(raw, &q) || q.Query == "" || !safeLabel(q.Query, 80) && (q.ByLabel || len(q.Query) > 255 || !workspace.ValidPackage(q.Query)) {
 			return nil, errReadInvalid
 		}
 		return p.inspectCapture(ctx, inspectionPlan{Action: "capture_apps", Query: q.Query, ByLabel: q.ByLabel})

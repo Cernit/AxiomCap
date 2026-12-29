@@ -47,6 +47,16 @@ mkdir -p build
 
 在 macOS 和 Linux 使用 `~/.local/bin/axiomcap-mcp`，在 Windows 使用 `%LOCALAPPDATA%\AxiomCap\bin\axiomcap-mcp.exe`。在 MCP 配置中填入展开后的绝对路径。旧版配置如果指向版本目录，只需迁移一次。升级时保留原配对文件和用户配置目录，替换程序前关闭旧版 `web` 和 `serve` 进程，更新后重新启动。
 
+## 升级后核对运行版本
+
+桌面端 2.7.1 起，在当前宿主调用 MCP `server_info` 可离线查看运行中的 `serverVersion`、启动路径下的 `installedVersion` 和 `restartRequired`。它只在电脑端运行，无对应手机接口。`apiVersion` 在这里表示电脑端支持的手机协议。MCP 和 CLI 的 `capabilities` 成功时也提供这三个桌面字段，`apiVersion` 来自手机。
+
+- 启动文件被替换、移除或软链接切换目标时，`restartRequired` 为真。随 APK 分发的新版程序包含可读取的版本标记。旧版、手动构建或文件不可读时，替换后的版本可能为 `null`。检测不会执行替换文件。仍须按下载清单核对摘要。
+- 用下载清单和固定路径的 `--version` 对照宿主实际返回的 `serverVersion`。若缺少 `server_info`、返回旧版本或拒绝 `includeContext`，检查宿主是否仍指向旧版本目录，重启该宿主的 MCP 服务并刷新工具列表。其他宿主的进程可独立运行。
+- 只有 CLI 可用时，`axiomcap-mcp call server_info` 显示的是新启动的进程。应另行核对 MCP 的运行版本和连接。
+
+MCP 的操作错误通过 `isError=true` 返回，文本与结构化结果均保留 `code`、`message`、`suggestion`、`retryable`。工具参数校验错误由 SDK 提供。CLI 向标准错误输出相同的操作错误码和建议。遇到 `unauthorized` 先核对所选手机和信任关系，`device_unavailable` 时核对网络和控制地址，`version_mismatch` 表示手机明确返回了不兼容的 API 版本。采集控制中断时用返回的 `operationId` 查询回执，禁止自动重发写操作。
+
 ## MCP 只配置一次
 
 运行 `axiomcap-mcp --version` 核对版本。2.4.0 开始支持[抓包中快照和分段正文](CORE-MCP.md)。桌面端 2.5.0 为 [MCP 会话查询](CORE-MCP.md#通过-mcp-分析大批记录)增加自动扫描和单次返回大小限制。2.6.0 支持[本次原始包录制](../packets.md#从-axiomcap-mcp-启动)，需要手机返回 `capabilities.packetRecording=true`。2.7.0 精简了工具描述，支持为站点和路由附带展示信息。MCP 使用 stdio。配置文件中只写可执行文件和 `serve`。以下为支持 `mcpServers` 的客户端示例。

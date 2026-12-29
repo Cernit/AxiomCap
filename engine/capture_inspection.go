@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"dev.axiomcap/engine/internal/workspace"
 	"dev.axiomcap/remote"
@@ -45,17 +46,22 @@ type captureMatches struct {
 	Items []struct {
 		PackageName string `json:"packageName"`
 		Label       string `json:"label"`
+		Installed   *bool  `json:"installed"`
+		Launchable  bool   `json:"launchable"`
+		Configured  bool   `json:"configured"`
 	} `json:"items"`
-	Truncated bool   `json:"truncated"`
-	MatchedBy string `json:"matchedBy"`
+	Truncated  bool   `json:"truncated"`
+	MatchedBy  string `json:"matchedBy"`
+	TargetMode string `json:"targetMode"`
 }
 
 // One short-lived read slot, independent of the service reservation and
 // operation history. It only exists while an authenticated caller is waiting.
 type inspectionPlan struct {
 	ID, Action string
-	Query      string `json:",omitempty"`
-	ByLabel    bool   `json:",omitempty"`
+	Query      string   `json:",omitempty"`
+	ByLabel    bool     `json:",omitempty"`
+	Configured []string `json:",omitempty"`
 	packets    packetChoice
 }
 
@@ -203,6 +209,11 @@ func (p *remotePeer) inspectCapture(ctx context.Context, plan inspectionPlan) (a
 		e.mu.Unlock()
 		return nil, errReadBusy
 	}
+	// The private Android lookup and the response use the same saved selection.
+	mode := "all"
+	if t := e.workspace.saved.Target; plan.Action == "capture_apps" && t != nil {
+		mode, plan.Configured = t.Mode, slices.Clone(t.Packages)
+	}
 	plan.ID = uid()
 	q := &captureInspection{plan: plan, peer: p, done: make(chan struct{})}
 	e.control.inspection = q
@@ -230,11 +241,12 @@ func (p *remotePeer) inspectCapture(ctx context.Context, plan inspectionPlan) (a
 		e.mu.Unlock()
 		return nil, err
 	}
+	if saved != e.workspace.revision || plan.Action == "capture_preflight" && backend != nil && revision != backend.revision {
+		e.mu.Unlock()
+		return nil, errReadRevision
+	}
 	if plan.Action == "capture_preflight" {
 		defer e.mu.Unlock()
-		if saved != e.workspace.revision || backend != nil && revision != backend.revision {
-			return nil, errReadRevision
-		}
 		return e.preflightLocked(plan.packets.apply(q.device)), nil
 	}
 	e.mu.Unlock()
@@ -243,11 +255,13 @@ func (p *remotePeer) inspectCapture(ctx context.Context, plan inspectionPlan) (a
 		matches.MatchedBy != "label" && (matches.MatchedBy != "packageName" || plan.ByLabel) {
 		return nil, errNeedsDevice
 	}
+	matches.TargetMode = mode
 	for i, item := range matches.Items {
+		matches.Items[i].Configured = slices.Contains(plan.Configured, item.PackageName)
 		if len(item.PackageName) > 255 || !workspace.ValidPackage(item.PackageName) {
 			return nil, errReadInvalid
 		}
-		if !safeLabel(item.Label, 128) {
+		if item.Label == "" || !safeLabel(item.Label, 128) {
 			matches.Items[i].Label = item.PackageName
 		}
 	}

@@ -6,7 +6,7 @@
 2. 检查已有安装。macOS 和 Linux 使用 `~/.local/bin/axiomcap-mcp`，Windows 使用 `%LOCALAPPDATA%\AxiomCap\bin\axiomcap-mcp.exe`。把用户目录和环境变量展开成绝对路径，不在启动路径中写版本号。程序与 `executableSha256` 一致时直接复用，按 `skills` 只补齐缺失或变动的说明。
 3. 需要安装或更新时，下载对应 ZIP，核对 `size` 和 `sha256` 后解压到用户临时目录。按清单核对程序和 `skills/axiomcap` 文件，文件不一致时停止。保留随附许可、配对文件和用户改动。阅读 `skills/axiomcap/SKILL.md` 和 `skills/axiomcap/references/setup.md`，按说明安装，运行 `--version` 核对版本。
 4. 用程序的绝对路径运行 `axiomcap-mcp connect {{address}}`。有六位码时立即展示给用户，保持命令运行，让用户在手机倒计时结束前核对并确认。已配对时直接重连。
-5. 为当前 AI 客户端配置 stdio MCP 和 Skill，调用 `capabilities` 验证。当前会话无法加载 MCP 时用 `axiomcap-mcp call capabilities`。说明安装位置、配对和验证结果。仅请求连接时到此结束。
+5. 为当前 AI 客户端配置 stdio MCP 和 Skill。升级后重启该宿主的 MCP 服务并刷新工具，调用 MCP `server_info` 核对 `serverVersion` 与清单版本，再用 `capabilities` 验证手机连接。若仅能运行 `axiomcap-mcp call capabilities`，说明只验证了 CLI。说明安装位置、配对和验证结果。仅请求连接时到此结束。
 
 ## 此版本的下载清单
 

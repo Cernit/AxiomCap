@@ -247,17 +247,8 @@ func (d *desktop) rediscover(ctx context.Context, dev device) (device, error) {
 }
 
 func checkPhone(ctx context.Context, e *endpoint) error {
-	var caps struct {
-		APIVersion string `json:"apiVersion"`
-	}
 	p := phone{request: e.request}
-	if err := p.post(ctx, "capabilities", struct{}{}, &caps); err != nil {
-		return err
-	}
-	if caps.APIVersion != "v1" {
-		return unavailable
-	}
-	return nil
+	return p.post(ctx, "capabilities", struct{}{}, &struct{}{})
 }
 
 // Probe only the displayed addresses. Discovery can update the device store.
@@ -300,6 +291,8 @@ func deviceStatus(ctx context.Context, e *endpoint) string {
 		return "可连接"
 	case errUnauthorized:
 		return "未授权，请重新配对"
+	case errVersion:
+		return "手机 API 版本不兼容，请更新手机和电脑程序"
 	case errNeedsDevice:
 		return "等待手机确认配对"
 	case errIdentity:
@@ -436,7 +429,10 @@ func (d *desktop) pair(ctx context.Context, addr string, known devices, progress
 	for {
 		select {
 		case <-wait.Done():
-			return device{}, errors.New("配对已取消或超时")
+			if ctx.Err() != nil {
+				return device{}, ctx.Err()
+			}
+			return device{}, errors.New("pairing_expired")
 		case <-time.After(700 * time.Millisecond):
 		}
 		err = checkPhone(wait, e)

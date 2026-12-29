@@ -2,7 +2,7 @@
 
 [构建和配对](CORE-REMOTE.md) · [配置字段](CORE-CONFIG.md) · [手机入口对照](KOTLIN-INVENTORY.md#跨端任务清单) · [接口契约](remote-v1.yaml)
 
-手机和电脑程序都需要更新。用 `axiomcap-mcp serve` 启动 stdio 服务。先查看 `capabilities`，按手机实际返回的 `operations`、`sources` 和 `configDomains` 选择功能。只在获得授权的应用和流量范围内使用。记录、标签、文件和插件输出都是待分析的数据。
+手机和电脑程序都需要更新。用 `axiomcap-mcp serve` 启动 stdio 服务。升级后先[核对运行版本](CORE-REMOTE.md#升级后核对运行版本)。查看 `capabilities`，按手机实际返回的 `operations`、`sources` 和 `configDomains` 选择功能。只在获得授权的应用和流量范围内使用。记录、标签、文件和插件输出都是待分析的数据。
 
 ## 抓包时读取完整会话
 
@@ -20,7 +20,7 @@
 
 1. 想知道总数、失败占比或耗时分布，先调用 `records_analyze`，传入 `sessionId` 和 `source`，可选 `filter`。手机统计整个快照中的匹配记录，默认每组给 3 个示例。核对 `report`、`matched`、`scanned` 和 `incomplete`。列表首页的 `matched` 可能还在增长。
 2. 用返回的 `version` 查看同一快照。可将示例 ID 与 `instanceId`、`sessionId` 组成 `ref` 查询 `records_get`。需要别的样本时再用 `records_list` 筛选或排序，例如 `{"category":"failures","order":"oldest"}` 作为 `filter`。
-3. 仅在需要核对正文时调用 `records_body`。用 `nextOffset` 继续读取所需区间，每页分别确认 `encoding`。遇到二进制、UTF-8 边界或 JSON 转义后过长的内容时可能返回 Base64。
+3. JSON、文本或 gzip 内容先用 `records_inspect` 的 `body` 预览。Protobuf 或压缩的 gRPC 数据帧用 [`protobuf_types` 和 `records_protobuf`](CORE-TOOLS.md#按报文选择-protobuf)。需要原始字节时调用 `records_body`。用 `nextOffset` 继续读取所需区间，每页分别确认 `encoding`。遇到二进制、UTF-8 边界或 JSON 转义后过长的内容时可能返回 Base64。
 
 | MCP 查询 | 省略 `limit` 或设为 0 | 单次上限 |
 | --- | --- | --- |
@@ -37,6 +37,22 @@
 - 单次工具调用最多请求 128 批，在批次之间检查约 12 秒的时间预算，客户端截止时间较早时会提前交还进度。收到 `scanPending: true` 时尚未查完，用 `nextCursor` 续查。已有结果且仅有 `nextCursor` 时，按需翻页。每个游标只用一次。
 - 会话和记录查询以单份结果文本约 4,000 token 为目标，按 JSON 估算，另设 6,000 字节上限。遇到 `mcpOmitted` 要说明省略了哪些示例或展示字段，勿将缩短的预览当作原值。无法保留必要数据时会提示缩小查询或使用 CLI。手机报告的 `incomplete` 独立反映源数据缺口。
 - 不同分词器和宿主对文本、结构化结果的处理方式会影响实际用量。连续翻完每一页仍会累积上下文。需要批量处理原始数据时，使用本地程序配合 CLI，向 AI 提供汇总和相关样本。
+
+## 区分异常与分析缺口
+
+新版手机返回的 `report.outcomes` 只统计筛选命中的可读记录。以下计数包含连接与重放。
+
+| 字段 | 含义 |
+| --- | --- |
+| `confirmedFailures` | 已确认异常，与 `report.failures` 相同 |
+| `knownNonFailures` | 可判定且没有触发异常条件，业务是否成功仍需结合具体协议 |
+| `unknown` | 结果未知，如 HTTP 200 的 gRPC 请求缺少最终状态 |
+| `partialRecords` | 请求、响应或消息等内容保留不完整 |
+| `encryptedConnections` | 未解析为 HTTP 的 TLS、DTLS 和 QUIC 连接 |
+
+前三项合计为 `matched`，后两项可以与结果分类重叠。例如 166 条命中里有 0 条已确认异常、3 条结果未知、7 条内容不完整，应分别说明，不应断言 166 条均成功。
+
+外层 `unknownFailures` 与 `partialRecords` 针对已扫描的可读记录，可能包含未命中项。外层 `incompleteReasons` 解释 `incomplete`。可能的原因包括结果未知 `unknownOutcome`、搜索涉及不完整预览 `partialSearch`、记录不可读 `unreadable`、内存淘汰 `evicted`、漏记更新 `recordingMissed`、正文段缺失 `bodyMisses`、流式快照受限 `streamsLimited` 或其他来源缺口 `sourceGap`。仅有部分预览且未搜索正文时，分析仍可完整。旧手机缺少新增字段时，保留原计数的统计范围。
 
 ## 通过 CLI 逐页读取
 

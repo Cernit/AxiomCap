@@ -178,6 +178,7 @@ func TestAnalysisContinuationAndCoverage(t *testing.T) {
 			}
 			end := mustAnalyze(t, c, q)
 			if !end.ScanComplete || end.Incomplete || end.Next != "" || end.Version != first.Version || end.Matched != tc.count ||
+				end.Report.Outcomes.KnownNonFailures != tc.count-1 || end.Report.Outcomes.ConfirmedFailures != 1 ||
 				end.Report.Latency.Count != tc.count || end.Report.Failures != 1 || end.Report.Diagnosis["failure"].IDs[0] != rows[0].ID {
 				t.Fatal(end)
 			}
@@ -480,5 +481,59 @@ func TestAnalysisRevokeDiscardsOnlyThatPeer(t *testing.T) {
 	d.post(ai, "records_analyze", q, 200, &end)
 	if !end.ScanComplete || end.Matched != len(rows) || end.Report == nil {
 		t.Fatal(end)
+	}
+}
+
+func TestAnalysisOutcomesUseMatchesAndReasonsUseScan(t *testing.T) {
+	e, root, session := newEngine(), t.TempDir(), uid()
+	rows := []Exchange{
+		{Summary: Summary{Method: "GET", Code: 200, Partial: true}},
+		{Summary: Summary{Method: "GET", Code: 301}},
+		{Summary: Summary{Method: "POST", Code: 200, Application: "gRPC"}},
+		{Summary: Summary{Method: "POST", Code: 200, Application: "gRPC", GRPCStatus: "7"}},
+		{Summary: Summary{Protocol: "TLS"}},
+	}
+	for i := range rows {
+		x := &rows[i]
+		x.ID, x.At, x.Session = uid(), int64(i+1), session
+		if x.Method != "" {
+			x.Request = &Message{Method: x.Method, URL: "https://example.test/items"}
+			x.Response = &Message{Code: x.Code, Partial: x.Partial}
+		}
+		x.describeHistory()
+	}
+	if err := e.importRows(root, rows, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{workingSet, closedHistory} {
+		q := analysisQuery{recordsQuery: recordsQuery{SessionID: session, Source: source}}
+		c := e.localReader(root)
+		for _, filtered := range []bool{false, true} {
+			want := analysisOutcomes{ConfirmedFailures: 1, KnownNonFailures: 2, Unknown: 2, PartialRecords: 1, EncryptedConnections: 1}
+			if filtered {
+				q.Filter.Methods = []string{"GET"}
+				want = analysisOutcomes{KnownNonFailures: 2, PartialRecords: 1}
+			}
+			page := mustAnalyze(t, c, q)
+			if !page.Incomplete || !slices.Equal(page.IncompleteReasons, []string{"unknownOutcome"}) ||
+				page.PartialRecords != 1 || page.UnknownFailures != 2 || page.Report.Outcomes != want || page.Report.Failures != want.ConfirmedFailures {
+				t.Fatal(source, filtered, page, page.Report.Outcomes)
+			}
+		}
+	}
+}
+
+func TestAnalysisIncompleteReasons(t *testing.T) {
+	p := analysisProgress{recordCoverage: recordCoverage{PartialRecords: 3}}
+	if len(p.incompleteReasons(false)) != 0 || !slices.Equal(p.incompleteReasons(true), []string{"partialSearch"}) {
+		t.Fatal(p)
+	}
+	p.Incomplete = true
+	if !slices.Equal(p.incompleteReasons(false), []string{"sourceGap"}) {
+		t.Fatal(p)
+	}
+	p.Missed, p.BodyMisses, p.Unreadable, p.StreamsLimited = new(1), new(2), 3, true
+	if !slices.Equal(p.incompleteReasons(false), []string{"recordingMissed", "bodyMisses", "streamsLimited", "unreadable"}) {
+		t.Fatal(p)
 	}
 }

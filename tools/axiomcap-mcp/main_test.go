@@ -134,7 +134,9 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 	}
 	names := make([]string, 0, len(list.Tools))
 	for _, tool := range list.Tools {
-		names = append(names, tool.Name)
+		if tool.Name != "server_info" { // Desktop-only. No phone route or permission.
+			names = append(names, tool.Name)
+		}
 	}
 	contracttest.Operations(t, "../../docs/design/remote-v1.yaml", names)
 	call := func(name, args, want string, failed bool) {
@@ -344,6 +346,11 @@ func TestLiveAndSettingsToolContract(t *testing.T) {
 		tool, args string
 		valid      bool
 	}{
+		{"capture_apps", `"query":"dev.` + strings.Repeat("a", 251) + `"`, true},
+		{"capture_apps", `"query":"dev.` + strings.Repeat("a", 252) + `"`, false},
+		{"capture_apps", `"query":"dev.` + strings.Repeat("a", 85) + `","byLabel":true`, false},
+		{"capture_apps", `"query":"` + strings.Repeat("a", 81) + `"`, false},
+		{"records_analyze", `"source":"liveHistory","sessionId":"s","includeContext":true,"limit":3`, true},
 		{"records_list", `"source":"liveHistory","sessionId":"s","version":"v","includeContext":true,"limit":10`, true},
 		{"records_get", sample + `,"includeContext":true`, true},
 		{"records_body", body + `,"encoding":"utf8","offset":65536,"limit":2048`, true},
