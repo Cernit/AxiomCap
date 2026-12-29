@@ -164,6 +164,7 @@ type Engine struct {
 	// Nil in production, so every upstream TLS connection uses system trust.
 	originRoots    *x509.CertPool
 	metrics        unpinMetrics
+	recentH2       recentH2Tracker
 	signDigest     func(keyHash, digest []byte) ([]byte, error)
 	openExport     func(operation string) int
 	originalDst    func(*net.TCPConn) (net.IP, int, error)

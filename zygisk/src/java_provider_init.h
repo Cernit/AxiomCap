@@ -19,8 +19,13 @@ bool install_java_provider(JNIEnv* env,
                            bool javacrypto_plt_ready,
                            InitOutcome* outcome);
 
-// Triggers synchronous wrapping of ApplicationConfig.mTrustManager on a clean native thread.
-bool ensure_app_config_trust_manager_wrapped_sync();
+// Ensures the current ApplicationConfig.getDefaultInstance().mTrustManager is wrapped.
+// Fast-paths on JVM-attached threads (~1 us, zero thread creation) when the current
+// ApplicationConfig instance is already wrapped or not yet installed; spawns a clean
+// native thread (for Android Hidden API exemption) only when a new unwrapped instance
+// needs wrapping. When `allow_unattached_spawn` is false, non-JVM native threads skip
+// spawning a thread if they cannot inspect the current instance via GetEnv().
+bool ensure_app_config_trust_manager_wrapped_sync(bool allow_unattached_spawn = true);
 
 // Re-promotes fallback provider back to Security priority 1 when full mode is active.
 void ensure_axiom_provider_top_priority(JNIEnv* env);

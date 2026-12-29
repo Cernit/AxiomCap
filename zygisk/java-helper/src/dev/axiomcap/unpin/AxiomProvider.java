@@ -48,7 +48,6 @@ public final class AxiomProvider extends Provider {
   private static final String[] SSL_ALGORITHMS = {"TLS", "TLSv1.2", "TLSv1.3", "SSL", "Default"};
   private static final String[] TMF_ALGORITHMS = {"PKIX", "X509"};
 
-  private static volatile boolean sAppConfigWrapped = false;
   private static volatile boolean sFullModeActive = false;
   private static volatile Provider sOrigAndroidCaStoreProvider = null;
 
@@ -182,11 +181,10 @@ public final class AxiomProvider extends Provider {
   }
 
   private static void ensureAppConfigWrappedSync() {
-    if (sAppConfigWrapped) return;
+    // Always verify the current ApplicationConfig instance via JNI (the native side
+    // fast-paths in ~1us when unchanged and re-wraps if handleNewApplication() replaced it).
     try {
-      if (NativeBridge.nativeEnsureAppConfigWrapped()) {
-        sAppConfigWrapped = true;
-      }
+      NativeBridge.nativeEnsureAppConfigWrapped();
     } catch (Throwable ignored) {
     }
   }

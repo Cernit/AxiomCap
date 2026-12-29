@@ -6,13 +6,17 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/qlog"
+	"github.com/quic-go/quic-go/qlogwriter"
 	"github.com/quic-go/quic-go/quicvarint"
 )
 
@@ -101,6 +105,134 @@ func (p *quicEndpoint) WriteTo(b []byte, _ net.Addr) (int, error) {
 		return len(b), nil
 	}
 	return p.Write(b)
+}
+
+// Tracks incoming QUIC connections before the first connection is accepted on a
+// per-tuple listener. Because quic-go's Listener.Accept silently discards a failed
+// client handshake (e.g. peer CONNECTION_CLOSE with CRYPTO_ERROR) and keeps waiting
+// until the Accept context expires, cancelling Accept once all pending handshakes
+// close avoids a misleading 12s "context deadline exceeded" delay and surfaces the
+// peer's actual QUIC close reason.
+type quicHandshakeTracker struct {
+	mu       sync.Mutex
+	pending  int
+	accepted bool
+	armed    bool
+	closed   bool
+	reason   string
+	cancel   context.CancelFunc
+}
+
+type quicHandshakeTrace struct {
+	tracker *quicHandshakeTracker
+	done    sync.Once
+}
+
+type quicHandshakeRecorder struct {
+	trace *quicHandshakeTrace
+}
+
+func (t *quicHandshakeTracker) tracer(_ context.Context, isClient bool, _ quic.ConnectionID) qlogwriter.Trace {
+	if isClient {
+		return nil
+	}
+	t.mu.Lock()
+	if t.accepted {
+		t.mu.Unlock()
+		return nil
+	}
+	t.pending++
+	t.closed = false
+	t.mu.Unlock()
+	return &quicHandshakeTrace{tracker: t}
+}
+
+func (tr *quicHandshakeTrace) AddProducer() qlogwriter.Recorder {
+	return &quicHandshakeRecorder{trace: tr}
+}
+
+func (r *quicHandshakeRecorder) RecordEvent(ev qlogwriter.Event) {
+	closed, ok := ev.(qlog.ConnectionClosed)
+	if !ok {
+		return
+	}
+	reason := formatQuicClose(closed)
+	r.trace.done.Do(func() {
+		r.trace.tracker.onConnClosed(reason)
+	})
+}
+
+func (r *quicHandshakeRecorder) Close() error { return nil }
+
+func (t *quicHandshakeTracker) onConnClosed(reason string) {
+	t.mu.Lock()
+	if t.accepted {
+		t.mu.Unlock()
+		return
+	}
+	if reason != "" {
+		t.reason = reason
+	}
+	if t.pending > 0 {
+		t.pending--
+	}
+	var cancel context.CancelFunc
+	if t.pending == 0 {
+		t.closed = true
+		if t.armed && t.cancel != nil {
+			cancel = t.cancel
+			t.cancel = nil
+		}
+	}
+	t.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (t *quicHandshakeTracker) arm(cancel context.CancelFunc) {
+	t.mu.Lock()
+	t.armed = true
+	if t.closed && !t.accepted {
+		t.mu.Unlock()
+		cancel()
+		return
+	}
+	t.cancel = cancel
+	t.mu.Unlock()
+}
+
+func (t *quicHandshakeTracker) markAccepted() {
+	t.mu.Lock()
+	t.accepted = true
+	t.cancel = nil
+	t.mu.Unlock()
+}
+
+func (t *quicHandshakeTracker) failureReason() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.reason
+}
+
+func formatQuicClose(ev qlog.ConnectionClosed) string {
+	reason := strings.TrimSpace(ev.Reason)
+	var code string
+	if ev.ConnectionError != nil {
+		code = ev.ConnectionError.String()
+	} else if ev.ApplicationError != nil {
+		code = fmt.Sprintf("APP_ERROR (0x%x)", uint64(*ev.ApplicationError))
+	} else if ev.Trigger != "" {
+		code = string(ev.Trigger)
+	}
+	switch {
+	case code != "" && reason != "":
+		return code + ": " + reason
+	case reason != "":
+		return reason
+	default:
+		return code
+	}
 }
 
 // inspectQUIC either serves authenticated HTTP/3 connections, or returns
@@ -223,9 +355,11 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 		tlsCfg.SessionTicketsDisabled = ca.hasShadowMac()
 	}
 	_ = conn.SetReadDeadline(time.Time{})
+	tracker := &quicHandshakeTracker{}
 	ln, err := tr.Listen(tlsCfg, &quic.Config{
 		Versions: []quic.Version{quic.Version1, quic.Version2}, HandshakeIdleTimeout: 12 * time.Second,
 		MaxIdleTimeout: 90 * time.Second, MaxIncomingStreams: 128,
+		Tracer: tracker.tracer,
 	})
 	if err != nil {
 		close(decision)
@@ -268,17 +402,23 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	defer ln.Close()
 	f.Source, f.ALPN = c.httpsSource(), http3.NextProtoH3
 	handshake, cancel := context.WithTimeout(ctx, 12*time.Second)
+	tracker.arm(cancel)
 	client, err := ln.Accept(handshake)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil && !c.capturePaused {
 			x := e.record(f, session)
 			x.TLSReason = "handshake"
-			x.State, x.Note = "握手失败", "检查测试应用证书信任与 HTTP/3 协商 · "+err.Error()
+			detail := err.Error()
+			if reason := tracker.failureReason(); reason != "" {
+				detail = reason
+			}
+			x.State, x.Note = "握手失败", "检查测试应用证书信任与 HTTP/3 协商 · "+detail
 			e.put(x)
 		}
 		return f, nil
 	}
+	tracker.markAccepted()
 	// quic-go demultiplexes connection IDs on one UDP tuple. Keep the
 	// listener alive while any request connection is still in use.
 	acceptCtx, stop := context.WithCancel(ctx)

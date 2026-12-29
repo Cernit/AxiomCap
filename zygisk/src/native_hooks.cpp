@@ -2970,9 +2970,10 @@ bool should_patch_native_tls_plt_slot(const char* caller_path,
       is_self_dso);
 }
 
-void apply_native_tls_plt_hooks() {
+bool apply_native_tls_plt_hooks() {
   auto& st = rt();
   std::lock_guard<std::mutex> lock(st.plt_mu);
+  const size_t before_bases = st.plt_patched_bases.size();
   static const std::vector<PltHookTarget> kTargets = {
       // Group A: Handshake verification
       {"SSL_CTX_set_custom_verify", &resolve_SSL_CTX_set_custom_verify, nullptr},
@@ -3016,18 +3017,35 @@ void apply_native_tls_plt_hooks() {
   };
   apply_plt_hooks_incremental(kTargets, &st.plt_patched_bases, false, &on_plt_slot_patched,
                               nullptr, &should_patch_native_tls_plt_slot, nullptr);
+  return st.plt_patched_bases.size() > before_bases;
 }
 
 void on_dlopen_new_library() {
   auto& st = rt();
+  bool new_elf_loaded = false;
   if (st.policy.enable_native()) {
-    apply_native_tls_plt_hooks();
+    new_elf_loaded = apply_native_tls_plt_hooks();
     if (st.policy.enable_java() && is_javacrypto_plt_ready()) {
       maybe_downgrade_auto_provider_to_minimal();
+    }
+  } else if (st.policy.enable_java()) {
+    std::unordered_set<uintptr_t> live = collect_loaded_elf_bases();
+    std::lock_guard<std::mutex> lock(st.plt_mu);
+    for (uintptr_t base : live) {
+      if (st.plt_patched_bases.insert(base).second) {
+        new_elf_loaded = true;
+      }
     }
   }
   if (st.policy.enable_java()) {
     scan_and_hook_dynamic_conscrypt_jni();
+    // Always verify the current ApplicationConfig.getDefaultInstance() before dlopen()
+    // returns: NetworkSecurityConfigProvider.handleNewApplication() replaces sInstance
+    // during LoadedApk.makeApplicationInner() (and secondary APK loads), discarding any
+    // wrap applied to the earlier install() instance. JVM-attached callers hit a ~1us
+    // zero-thread fast path when unchanged; unattached native threads only spawn when a
+    // genuinely new ELF was mapped.
+    (void)ensure_app_config_trust_manager_wrapped_sync(new_elf_loaded);
   }
   if (st.policy.enable_static_tls()) {
     scan_and_hook_static_boringssl();

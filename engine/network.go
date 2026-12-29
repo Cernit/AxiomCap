@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -12,10 +13,182 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/http2"
 )
+
+const (
+	recentH2Window      = 2 * time.Second
+	recentH2StartSkew   = 250 * time.Millisecond
+	recentH2PruneAge    = 10 * time.Second
+	recentH2MaxEntries  = 256
+	recentH2SiblingWait = 30 * time.Millisecond
+)
+
+type recentH2Key struct {
+	session, app, host string
+}
+
+// Tracks recent successful HTTP/2 TLS handshakes per (session, app, host) so
+// speculative parallel handshakes aborted cleanly by clients like Cronet/Chromium
+// right after a sibling negotiates h2 are not misclassified as cert/ALPN failures.
+type recentH2Tracker struct {
+	mu       sync.Mutex
+	lastH2   map[recentH2Key]time.Time
+	inflight map[recentH2Key]int
+	waiters  map[recentH2Key][]chan struct{}
+}
+
+func (t *recentH2Tracker) begin(session, app, host string) func() {
+	if t == nil || session == "" || host == "" {
+		return nil
+	}
+	key := recentH2Key{session: session, app: app, host: host}
+	t.mu.Lock()
+	if t.inflight == nil {
+		t.inflight = make(map[recentH2Key]int)
+	}
+	t.inflight[key]++
+	t.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			t.mu.Lock()
+			if n := t.inflight[key] - 1; n > 0 {
+				t.inflight[key] = n
+			} else {
+				delete(t.inflight, key)
+				t.wakeLocked(key)
+			}
+			t.mu.Unlock()
+		})
+	}
+}
+
+func (t *recentH2Tracker) recordH2(session, app, host string, at time.Time) {
+	if t == nil || session == "" || host == "" {
+		return
+	}
+	key := recentH2Key{session: session, app: app, host: host}
+	t.mu.Lock()
+	if t.lastH2 == nil {
+		t.lastH2 = make(map[recentH2Key]time.Time)
+	}
+	if len(t.lastH2) >= recentH2MaxEntries {
+		cutoff := at.Add(-recentH2PruneAge)
+		for k, ts := range t.lastH2 {
+			if ts.Before(cutoff) {
+				delete(t.lastH2, k)
+			}
+		}
+		if len(t.lastH2) >= recentH2MaxEntries {
+			var oldestKey recentH2Key
+			var oldestAt time.Time
+			for k, ts := range t.lastH2 {
+				if oldestAt.IsZero() || ts.Before(oldestAt) {
+					oldestKey, oldestAt = k, ts
+				}
+			}
+			if !oldestAt.IsZero() {
+				delete(t.lastH2, oldestKey)
+			}
+		}
+	}
+	if prev, ok := t.lastH2[key]; !ok || at.After(prev) {
+		t.lastH2[key] = at
+	}
+	t.wakeLocked(key)
+	t.mu.Unlock()
+}
+
+func (t *recentH2Tracker) wakeLocked(key recentH2Key) {
+	ws := t.waiters[key]
+	if len(ws) == 0 {
+		return
+	}
+	delete(t.waiters, key)
+	for _, ch := range ws {
+		close(ch)
+	}
+}
+
+func (t *recentH2Tracker) hadRecentH2Locked(key recentH2Key, started, now time.Time) bool {
+	at, ok := t.lastH2[key]
+	if !ok {
+		return false
+	}
+	return !at.Before(started.Add(-recentH2StartSkew)) && now.Sub(at) <= recentH2Window
+}
+
+func (t *recentH2Tracker) isCanceledH2Race(session, app, host string, started time.Time) bool {
+	if t == nil || session == "" || host == "" {
+		return false
+	}
+	key := recentH2Key{session: session, app: app, host: host}
+	t.mu.Lock()
+	if t.hadRecentH2Locked(key, started, time.Now()) {
+		t.mu.Unlock()
+		return true
+	}
+	if t.inflight[key] <= 0 {
+		t.mu.Unlock()
+		return false
+	}
+	ch := make(chan struct{})
+	if t.waiters == nil {
+		t.waiters = make(map[recentH2Key][]chan struct{})
+	}
+	t.waiters[key] = append(t.waiters[key], ch)
+	t.mu.Unlock()
+
+	timer := time.NewTimer(recentH2SiblingWait)
+	select {
+	case <-ch:
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	case <-timer.C:
+	}
+
+	t.mu.Lock()
+	if ws := t.waiters[key]; len(ws) > 0 {
+		for i, w := range ws {
+			if w == ch {
+				ws = slices.Delete(ws, i, i+1)
+				break
+			}
+		}
+		if len(ws) == 0 {
+			delete(t.waiters, key)
+		} else {
+			t.waiters[key] = ws
+		}
+	}
+	matched := t.hadRecentH2Locked(key, started, time.Now())
+	t.mu.Unlock()
+	return matched
+}
+
+func isClientAbortedHandshake(err error) bool {
+	if err == nil {
+		return false
+	}
+	// Any explicit peer TLS alert (e.g. bad certificate / unknown CA) is a real
+	// handshake rejection rather than a client-side speculative socket cancel.
+	var alert tls.AlertError
+	if errors.As(err, &alert) || strings.Contains(err.Error(), "remote error: tls:") {
+		return false
+	}
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE)
+}
 
 type bufferedConn struct {
 	net.Conn
@@ -415,11 +588,31 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 			MinVersion:             tls.VersionTLS12,
 			SessionTicketsDisabled: ca.hasShadowMac(),
 		})
+		h2Host := domain(ch.host)
+		handshakeStarted := time.Now()
+		var endHandshake func()
+		if ch.offers("h2") && h2Host != "" {
+			endHandshake = e.recentH2.begin(session, f.App, h2Host)
+		}
 		_ = t.SetDeadline(time.Now().Add(12 * time.Second))
-		if err := t.HandshakeContext(ctx); err != nil {
-			x.State = "握手失败"
-			x.TLSReason = "handshake"
-			x.Note = "检查测试应用证书信任与 ALPN · " + err.Error()
+		err := t.HandshakeContext(ctx)
+		if err == nil && t.ConnectionState().NegotiatedProtocol == "h2" && h2Host != "" {
+			e.recentH2.recordH2(session, f.App, h2Host, time.Now())
+		}
+		if endHandshake != nil {
+			endHandshake()
+		}
+		if err != nil {
+			if ch.offers("h2") && isClientAbortedHandshake(err) &&
+				e.recentH2.isCanceledH2Race(session, f.App, h2Host, handshakeStarted) {
+				x.State = "握手已取消"
+				x.TLSReason = ""
+				x.Note = "客户端已有同域名 HTTP/2 连接，取消冗余握手 · " + err.Error()
+			} else {
+				x.State = "握手失败"
+				x.TLSReason = "handshake"
+				x.Note = "检查测试应用证书信任与 ALPN · " + err.Error()
+			}
 			if !c.capturePaused {
 				e.put(x)
 			}
