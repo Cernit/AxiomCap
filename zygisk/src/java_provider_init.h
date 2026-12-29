@@ -28,4 +28,8 @@ void ensure_axiom_provider_top_priority(JNIEnv* env);
 // Schedules delayed background re-promotion checks after dynamic Conscrypt dlopen (full mode only).
 void schedule_axiom_provider_repromote();
 
+// When java_provider_mode=auto initially fell back to full mode because libjavacrypto.so was not
+// yet loaded, removes the fallback Priority-1 provider once libjavacrypto PLT hooks become ready.
+void maybe_downgrade_auto_provider_to_minimal();
+
 }  // namespace axiom

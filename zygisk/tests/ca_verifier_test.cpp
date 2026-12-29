@@ -419,6 +419,61 @@ void test_canonical_serial_and_v2_shm_transcript() {
             axiom::VerifyResult::kGenMismatch);
 }
 
+void test_leaf_issuer_subject_hash_matching() {
+  auto make_leaf_with_cn = [](const std::string& issuer_cn) {
+    uint8_t serial16[16];
+    for (int i = 0; i < 16; ++i) serial16[i] = static_cast<uint8_t>(0x20 + i);
+    serial16[0] = 0x55;
+    std::vector<uint8_t> version = der_tlv(0xA0, der_tlv(0x02, {0x02}));
+    std::vector<uint8_t> serial =
+        der_tlv(0x02, std::vector<uint8_t>(serial16, serial16 + sizeof(serial16)));
+    std::vector<uint8_t> sig_alg =
+        der_tlv(0x30, der_tlv(0x06, {0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02}));
+    // Issuer: SEQUENCE { SET { SEQUENCE { OID(2.5.4.3), PrintableString(issuer_cn) } } }
+    std::vector<uint8_t> issuer = der_tlv(
+        0x30,
+        der_tlv(0x31,
+                der_tlv(0x30, der_concat({der_tlv(0x06, {0x55, 0x04, 0x03}),
+                                          der_tlv(0x13, {issuer_cn.begin(), issuer_cn.end()})}))));
+    std::string nb = "231114221320Z";
+    std::string na = "231115221320Z";
+    std::vector<uint8_t> validity = der_tlv(
+        0x30,
+        der_concat({der_tlv(0x17, {nb.begin(), nb.end()}), der_tlv(0x17, {na.begin(), na.end()})}));
+    std::vector<uint8_t> spki = der_tlv(0x30, {0x05, 0x00});
+    std::vector<uint8_t> tbs =
+        der_tlv(0x30, der_concat({version, serial, sig_alg, issuer, validity, issuer, spki}));
+    return der_tlv(0x30, der_concat({tbs, sig_alg, der_tlv(0x03, {0x00, 0x01})}));
+  };
+
+  // X509_NAME_hash_old (LE uint32 of MD5(issuer DER TLV)):
+  // CN=AxiomCapCa     -> 1821605e
+  // CN=Public Root CA -> 8b1ffe6a
+  auto axiom_leaf = make_leaf_with_cn("AxiomCapCa");
+  auto public_leaf = make_leaf_with_cn("Public Root CA");
+
+  EXPECT_TRUE(axiom::ShadowVerifier::leaf_issuer_matches_subject_hash(
+      axiom_leaf.data(), axiom_leaf.size(), "1821605e"));
+  EXPECT_TRUE(axiom::ShadowVerifier::leaf_issuer_matches_subject_hash(
+      axiom_leaf.data(), axiom_leaf.size(), "1821605E"));
+  EXPECT_TRUE(!axiom::ShadowVerifier::leaf_issuer_matches_subject_hash(
+      axiom_leaf.data(), axiom_leaf.size(), "8b1ffe6a"));
+
+  EXPECT_TRUE(axiom::ShadowVerifier::leaf_issuer_matches_subject_hash(
+      public_leaf.data(), public_leaf.size(), "8b1ffe6a"));
+  EXPECT_TRUE(!axiom::ShadowVerifier::leaf_issuer_matches_subject_hash(
+      public_leaf.data(), public_leaf.size(), "1821605e"));
+
+  // Invalid / empty hash or malformed DER must return false.
+  EXPECT_TRUE(!axiom::ShadowVerifier::leaf_issuer_matches_subject_hash(
+      axiom_leaf.data(), axiom_leaf.size(), ""));
+  EXPECT_TRUE(!axiom::ShadowVerifier::leaf_issuer_matches_subject_hash(
+      axiom_leaf.data(), axiom_leaf.size(), "1821605"));
+  const uint8_t junk[] = {0x30, 0x02, 0xFF, 0xFF};
+  EXPECT_TRUE(!axiom::ShadowVerifier::leaf_issuer_matches_subject_hash(
+      junk, sizeof(junk), "1821605e"));
+}
+
 }  // namespace
 
 int main() {
@@ -427,6 +482,7 @@ int main() {
   test_valid_go_issued_ip_shadow_leaves();
   test_negative_security_cases();
   test_canonical_serial_and_v2_shm_transcript();
+  test_leaf_issuer_subject_hash_matching();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "ca_verifier_test FAILED (%d failures)\n", g_failures);

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <dirent.h>
 #include <fcntl.h>
 #include <map>
@@ -74,6 +75,14 @@ struct ConfigStatStamp {
   bool operator!=(const ConfigStatStamp& o) const { return !(*this == o); }
 };
 
+struct CachedBundleRecord {
+  uint64_t mac_gen = 0;
+  uint8_t serial[16] = {};
+  uint8_t flags = 0;
+  uint8_t hmac_tag[32] = {};
+  std::vector<uint8_t> payload;
+};
+
 struct CompanionState {
   std::mutex mu;
   CrashBreaker breaker;
@@ -92,6 +101,11 @@ struct CompanionState {
   uint64_t total_java_provider_fallback = 0;
   std::map<std::string, ProcRecord> procs;
   std::map<std::string, ShmSlot> shm_slots;
+  // In-memory per-package recent bundle cache for the active session_mac_gen so
+  // restarted processes and late-attached multi-process workers receive active
+  // bundles immediately upon handle_attach_shm().
+  uint64_t bundle_cache_gen = 0;
+  std::unordered_map<std::string, std::deque<CachedBundleRecord>> bundle_cache;
   int wake_efd = -1;
   std::once_flag watcher_once;
 };
@@ -701,6 +715,61 @@ uint64_t read_u64_le_buf(const uint8_t* p) {
   return v;
 }
 
+void record_cached_bundle_locked(CompanionState& st,
+                                 const std::string& pkg,
+                                 uint64_t mac_gen,
+                                 const uint8_t serial16[16],
+                                 uint8_t flags,
+                                 const uint8_t hmac_tag[32],
+                                 const uint8_t* payload,
+                                 uint32_t payload_len) {
+  if (mac_gen == 0 || payload == nullptr || payload_len == 0 || payload_len > kBundleShmMaxPayload) {
+    return;
+  }
+  if (st.bundle_cache_gen != mac_gen) {
+    st.bundle_cache.clear();
+    st.bundle_cache_gen = mac_gen;
+  }
+  auto& ring = st.bundle_cache[pkg];
+  for (auto it = ring.begin(); it != ring.end(); ++it) {
+    if (std::memcmp(it->serial, serial16, 16) == 0) {
+      ring.erase(it);
+      break;
+    }
+  }
+  while (ring.size() >= kBundleShmSlotCount) {
+    ring.pop_front();
+  }
+  CachedBundleRecord rec;
+  rec.mac_gen = mac_gen;
+  std::memcpy(rec.serial, serial16, 16);
+  rec.flags = flags;
+  std::memcpy(rec.hmac_tag, hmac_tag, 32);
+  rec.payload.assign(payload, payload + payload_len);
+  ring.push_back(std::move(rec));
+}
+
+void replay_cached_bundles_to_slot_locked(const CompanionState& st,
+                                          const std::string& pkg,
+                                          BundleShm* bundle_ptr,
+                                          uint64_t active_gen) {
+  if (bundle_ptr == nullptr || active_gen == 0 || st.bundle_cache_gen != active_gen) return;
+  auto it = st.bundle_cache.find(pkg);
+  if (it == st.bundle_cache.end()) return;
+  for (const auto& rec : it->second) {
+    write_bundle_shm_slot(bundle_ptr, rec.mac_gen, rec.serial, rec.flags, rec.hmac_tag,
+                          rec.payload.data(), static_cast<uint32_t>(rec.payload.size()));
+  }
+}
+
+void unlink_if_same_inode(const std::string& file_path, const struct stat& opened_sb) {
+  struct stat cur_sb{};
+  if (lstat(file_path.c_str(), &cur_sb) == 0 &&
+      cur_sb.st_dev == opened_sb.st_dev && cur_sb.st_ino == opened_sb.st_ino) {
+    unlink(file_path.c_str());
+  }
+}
+
 bool ingest_bundle_file_into_slots_locked(CompanionState& st,
                                           const std::string& pkg,
                                           const std::string& file_path,
@@ -736,7 +805,7 @@ bool ingest_bundle_file_into_slots_locked(CompanionState& st,
   uint8_t flags = p[5];
   uint64_t mac_gen = read_u64_le_buf(p + 8);
   if (mac_gen == 0 || mac_gen != expected_gen) {
-    unlink(file_path.c_str());
+    unlink_if_same_inode(file_path, sb);
     return false;
   }
   const uint8_t* serial16 = p + 16;
@@ -746,6 +815,9 @@ bool ingest_bundle_file_into_slots_locked(CompanionState& st,
       kBundleFileHeaderSize + tail_len != raw.size()) {
     return false;
   }
+
+  record_cached_bundle_locked(st, pkg, mac_gen, serial16, flags, hmac_tag,
+                              p + kBundleFileHeaderSize, tail_len);
 
   bool delivered = false;
   for (auto& [k, slot] : st.shm_slots) {
@@ -757,7 +829,7 @@ bool ingest_bundle_file_into_slots_locked(CompanionState& st,
     }
   }
   if (delivered) {
-    unlink(file_path.c_str());
+    unlink_if_same_inode(file_path, sb);
   }
   return delivered;
 }
@@ -927,6 +999,8 @@ void shm_watcher_loop() {
       for (auto& [k, slot] : st.shm_slots) {
         if (slot.bundle_ptr != nullptr) clear_bundle_shm(slot.bundle_ptr);
       }
+      st.bundle_cache.clear();
+      st.bundle_cache_gen = active_gen;
       reset_bundle_watches();
       last_bundle_gen = active_gen;
     }
@@ -1055,6 +1129,12 @@ bool handle_attach_shm(int client,
     slot.live_ptr = live_ptr;
     slot.telem_ptr = telem_ptr;
     slot.bundle_ptr = bundle_ptr;
+    if (bundle_ptr != nullptr && parsed.ok && parsed.config.enabled &&
+        parsed.config.is_capture_live(now) &&
+        parsed.config.bundle_transport == BundleTransport::kShm &&
+        parsed.config.session_mac_gen > 0) {
+      replay_cached_bundles_to_slot_locked(st, pkg, bundle_ptr, parsed.config.session_mac_gen);
+    }
     st.shm_slots.emplace(std::move(key), std::move(slot));
   }
   ensure_shm_watcher_started(st);

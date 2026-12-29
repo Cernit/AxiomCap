@@ -437,68 +437,105 @@ func narrowDownstreamALPN(upALPN string, clientProtos []string) []string {
 	return []string{"http/1.1"}
 }
 
-// quicPreconnectQueue stores per-handshake preconnected upstream *quic.Conn instances
-// for a UDP 4-tuple so concurrent QUIC handshakes on one tuple never overwrite each other.
-type quicPreconnectEntry struct {
-	conn      *quic.Conn
-	createdAt time.Time
+// quicPreconnectCtxKey binds a per-connection quicPreconnectSlot into the
+// context created by quic.Transport.ConnContext, guaranteeing strict 1:1 pairing
+// between GetConfigForClient (via ClientHelloInfo.Context) and ln.Accept (via
+// quic.Conn.Context) plus automatic cleanup when a downstream handshake fails.
+type quicPreconnectCtxKey struct{}
+
+type quicPreconnectSlot struct {
+	mu          sync.Mutex
+	conn        *quic.Conn
+	idleTimeout time.Duration
+	timer       *time.Timer
+	taken       bool
+	closed      bool
 }
 
-type quicPreconnectQueue struct {
-	mu      sync.Mutex
-	entries []quicPreconnectEntry
-	closed  bool
+func newQuicPreconnectSlot(idleTimeout time.Duration) *quicPreconnectSlot {
+	if idleTimeout <= 0 {
+		idleTimeout = defaultPreconnectIdleTimeout
+	}
+	return &quicPreconnectSlot{idleTimeout: idleTimeout}
 }
 
-func newQuicPreconnectQueue() *quicPreconnectQueue {
-	return &quicPreconnectQueue{}
+func quicPreconnectSlotFromContext(ctx context.Context) *quicPreconnectSlot {
+	if ctx == nil {
+		return nil
+	}
+	slot, _ := ctx.Value(quicPreconnectCtxKey{}).(*quicPreconnectSlot)
+	return slot
 }
 
-func (q *quicPreconnectQueue) push(conn *quic.Conn) {
-	if q == nil || conn == nil {
+func (s *quicPreconnectSlot) set(conn *quic.Conn) {
+	if s == nil || conn == nil {
+		if conn != nil {
+			_ = conn.CloseWithError(0, "")
+		}
 		return
 	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.closed {
+	s.mu.Lock()
+	if s.closed || s.taken {
+		s.mu.Unlock()
 		_ = conn.CloseWithError(0, "")
 		return
 	}
-	q.entries = append(q.entries, quicPreconnectEntry{
-		conn:      conn,
-		createdAt: time.Now(),
-	})
+	prev := s.conn
+	s.conn = conn
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	s.timer = time.AfterFunc(s.idleTimeout, s.closeUnused)
+	s.mu.Unlock()
+	if prev != nil {
+		_ = prev.CloseWithError(0, "")
+	}
 }
 
-func (q *quicPreconnectQueue) pop() *quic.Conn {
-	if q == nil {
+func (s *quicPreconnectSlot) take() *quic.Conn {
+	if s == nil {
 		return nil
 	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for len(q.entries) > 0 {
-		e := q.entries[0]
-		q.entries = q.entries[1:]
-		if e.conn != nil && e.conn.Context().Err() == nil {
-			return e.conn
-		}
+	s.mu.Lock()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
 	}
-	return nil
+	if s.taken || s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.taken = true
+	c := s.conn
+	s.conn = nil
+	s.mu.Unlock()
+	if c != nil && c.Context().Err() != nil {
+		_ = c.CloseWithError(0, "")
+		return nil
+	}
+	return c
 }
 
-func (q *quicPreconnectQueue) closeAll() {
-	if q == nil {
+func (s *quicPreconnectSlot) closeUnused() {
+	if s == nil {
 		return
 	}
-	q.mu.Lock()
-	q.closed = true
-	entries := q.entries
-	q.entries = nil
-	q.mu.Unlock()
-	for _, e := range entries {
-		if e.conn != nil {
-			_ = e.conn.CloseWithError(0, "")
-		}
+	s.mu.Lock()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	if s.taken || s.closed {
+		s.closed = true
+		s.mu.Unlock()
+		return
+	}
+	c := s.conn
+	s.conn = nil
+	s.closed = true
+	s.mu.Unlock()
+	if c != nil {
+		_ = c.CloseWithError(0, "")
 	}
 }
 

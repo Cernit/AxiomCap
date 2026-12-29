@@ -94,6 +94,12 @@ class ShadowVerifier {
                                        size_t leaf_len,
                                        uint8_t serial_out[16]);
 
+  // Returns true when `leaf_der`'s X.509 Issuer Name matches `expected_ca_subject_hash`
+  // using Android's X509_NAME_hash_old (8 hex chars: LE uint32 of MD5(issuer DER TLV)).
+  static bool leaf_issuer_matches_subject_hash(const uint8_t* leaf_der,
+                                               size_t leaf_len,
+                                               std::string_view expected_ca_subject_hash);
+
   // Lightweight inspection: extracts session_mac_gen from AxiomShadowExt without
   // checking MAC (useful to detect whether hot key refresh is warranted).
   static bool peek_shadow_gen(const uint8_t* leaf_der, size_t leaf_len, uint64_t* gen_out);

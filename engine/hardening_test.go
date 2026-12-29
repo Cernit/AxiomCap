@@ -564,33 +564,41 @@ func TestHardeningConcurrent30ConnectionsKeystoreReuse(t *testing.T) {
 		return nil
 	}
 
-	// Warm the bundleHash cache with 1 connection, then fire 30 concurrent connections.
-	if err := doOne(); err != nil {
-		t.Fatalf("warmup failed: %v", err)
+	// Wrap signer with a small delay so all 30 cold-start connections genuinely collide
+	// on the empty cache and exercise per-cacheKey singleflight (zero TEE amplification).
+	origSign := ca.signer.sign
+	ca.signer.sign = func(keyHash, digest []byte) ([]byte, error) {
+		time.Sleep(15 * time.Millisecond)
+		return origSign(keyHash, digest)
 	}
+
+	// Cold cache: fire 30 concurrent connections immediately WITHOUT pre-warming!
 	const N = 30
 	var wg sync.WaitGroup
+	start := make(chan struct{})
 	errCh := make(chan error, N)
 	for range N {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			<-start
 			if err := doOne(); err != nil {
 				errCh <- err
 			}
 		}()
 	}
+	close(start)
 	wg.Wait()
 	close(errCh)
 	for err := range errCh {
 		t.Fatal(err)
 	}
 
-	if got := countingLn.accepts.Load(); got != N+1 {
-		t.Fatalf("origin accepts = %d, want %d (1:1 without probe overhead)", got, N+1)
+	if got := countingLn.accepts.Load(); got != N {
+		t.Fatalf("origin accepts = %d, want %d (1:1 without probe overhead)", got, N)
 	}
 	if signs := e.metrics.snapshot().LeafKeystoreSignCount; signs != 1 {
-		t.Fatalf("leafKeystoreSignCount = %d, want 1 across %d connections", signs, N+1)
+		t.Fatalf("leafKeystoreSignCount = %d, want 1 across %d cold-start concurrent connections", signs, N)
 	}
 }
 
@@ -1016,5 +1024,281 @@ func TestHardeningBundleShmTransportOIDFree(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 || string(body) != "shm-ok" {
 		t.Fatalf("got %d %q, want 200 shm-ok", resp.StatusCode, string(body))
+	}
+}
+
+// Phase 4 regression: SHM cache hits must always re-spool after Companion unlinks the file
+// (process restart, multi-process late attach, or 32-slot ring eviction), and concurrent cold
+// misses across different packages share 1 Keystore signature while writing spools for both.
+func TestHardeningBundleShmCacheHitRespoolsAndMultiPkgSingleflight(t *testing.T) {
+	upCerts, serverCert := makeTestUpstreamChain(t, "shm-reuse.example.test")
+
+	rawLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	originTLS := tls.NewListener(rawLn, &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		NextProtos:   []string{"http/1.1"},
+		MinVersion:   tls.VersionTLS12,
+	})
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})}
+	go func() { _ = srv.Serve(originTLS) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	bundleDir := t.TempDir()
+	macKey := bytes.Repeat([]byte{0x78}, 32)
+	const macGen uint64 = 78
+	e, ca, caRoots := newHardeningEngineWithCA(t, Config{
+		Mode:            "debug",
+		Backend:         "vpn",
+		HTTPS:           true,
+		UnpinMacKey:     macKey,
+		UnpinMacGen:     macGen,
+		BundleTransport: "shm",
+		BundleDir:       bundleDir,
+	})
+	e.originRoots = x509.NewCertPool()
+	e.originRoots.AddCert(upCerts[1])
+
+	origSign := ca.signer.sign
+	ca.signer.sign = func(keyHash, digest []byte) ([]byte, error) {
+		time.Sleep(15 * time.Millisecond)
+		return origSign(keyHash, digest)
+	}
+
+	destPort := rawLn.Addr().(*net.TCPAddr).Port
+	frontA := startHardeningMITMFront(t, e, ca, destPort, "com.demo.alpha")
+	frontB := startHardeningMITMFront(t, e, ca, destPort, "com.demo.beta")
+
+	dialOnce := func(front string) ([16]byte, error) {
+		var ser [16]byte
+		c, err := net.DialTimeout("tcp4", front, 3*time.Second)
+		if err != nil {
+			return ser, err
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(6 * time.Second))
+		tc := tls.Client(c, &tls.Config{
+			ServerName: "shm-reuse.example.test",
+			RootCAs:    caRoots,
+			NextProtos: []string{"http/1.1"},
+		})
+		if err := tc.Handshake(); err != nil {
+			return ser, err
+		}
+		sb := tc.ConnectionState().PeerCertificates[0].SerialNumber.Bytes()
+		if len(sb) != 16 {
+			return ser, fmt.Errorf("serial len = %d", len(sb))
+		}
+		copy(ser[:], sb)
+		_, _ = fmt.Fprint(tc, "GET / HTTP/1.1\r\nHost: shm-reuse.example.test\r\nConnection: close\r\n\r\n")
+		resp, err := http.ReadResponse(bufio.NewReader(tc), nil)
+		if err != nil {
+			return ser, err
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return ser, nil
+	}
+
+	// 1. Concurrent cold start across two different packages shares 1 Keystore signature
+	//    and writes valid spool files for BOTH packages.
+	var serA, serB [16]byte
+	var errA, errB error
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		serA, errA = dialOnce(frontA)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		serB, errB = dialOnce(frontB)
+	}()
+	close(start)
+	wg.Wait()
+	if errA != nil || errB != nil {
+		t.Fatalf("concurrent multi-pkg handshakes failed: A=%v B=%v", errA, errB)
+	}
+	if serA != serB {
+		t.Fatalf("expected singleflight shared leaf serial, got %x vs %x", serA, serB)
+	}
+	if signs := e.metrics.snapshot().LeafKeystoreSignCount; signs != 1 {
+		t.Fatalf("leafKeystoreSignCount = %d, want 1", signs)
+	}
+	serialHex := hex.EncodeToString(serA[:])
+	pathA := filepath.Join(bundleDir, "78", "com.demo.alpha", serialHex+".bin")
+	pathB := filepath.Join(bundleDir, "78", "com.demo.beta", serialHex+".bin")
+	if _, err := os.Stat(pathA); err != nil {
+		t.Fatalf("missing spool for com.demo.alpha: %v", err)
+	}
+	if _, err := os.Stat(pathB); err != nil {
+		t.Fatalf("missing spool for com.demo.beta: %v", err)
+	}
+
+	// 2. Simulate Companion delivering and unlinking pathA (e.g. before app restart or ring eviction).
+	if err := os.Remove(pathA); err != nil {
+		t.Fatal(err)
+	}
+	serA2, err := dialOnce(frontA)
+	if err != nil {
+		t.Fatalf("second handshake for com.demo.alpha failed: %v", err)
+	}
+	if serA2 != serA {
+		t.Fatalf("expected cached leaf reuse, serial changed %x -> %x", serA, serA2)
+	}
+	if signs := e.metrics.snapshot().LeafKeystoreSignCount; signs != 1 {
+		t.Fatalf("cache hit should not re-sign leaf, got %d", signs)
+	}
+	if _, err := os.Stat(pathA); err != nil {
+		t.Fatalf("SHM cache hit must re-spool after Companion unlink, but %s missing: %v", pathA, err)
+	}
+}
+
+// D4-QUIC: Per-connection ConnContext binding isolates failed downstream handshakes and
+// expires unused preconnect slots cleanly without FIFO desynchronization.
+func TestHardeningQUICPreconnectSlotBindingAndFailureCleanup(t *testing.T) {
+	// 1. Unit test quicPreconnectSlot idle timeout and single-take semantics.
+	slot := newQuicPreconnectSlot(20 * time.Millisecond)
+	if got := slot.take(); got != nil {
+		t.Fatalf("empty slot take = %v, want nil", got)
+	}
+	// Closing a fresh slot before set() prevents late connections from being retained.
+	closedSlot := newQuicPreconnectSlot(time.Second)
+	closedSlot.closeUnused()
+	if got := closedSlot.take(); got != nil {
+		t.Fatalf("closed slot take = %v, want nil", got)
+	}
+
+	// 2. End-to-end: a failed downstream QUIC handshake on a single UDP 4-tuple must
+	//    never shift or poison a subsequent valid connection's preconnect slot.
+	macKey := bytes.Repeat([]byte{0x27}, 32)
+	e, ca, _ := newHardeningEngineWithCA(t, Config{
+		Mode:        "debug",
+		Backend:     "vpn",
+		Target:      "com.test.h3slot",
+		HTTPS:       true,
+		UnpinMacKey: macKey,
+		UnpinMacGen: 16,
+	})
+	_, _, ctx := e.config()
+	upCerts, originCert := makeTestUpstreamChain(t, "h3slot.test")
+	e.originRoots = x509.NewCertPool()
+	e.originRoots.AddCert(ca.root)
+	e.originRoots.AddCert(upCerts[1])
+
+	serverUDP := listenUDP(t)
+	srv := &http3.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			_, _ = io.WriteString(w, "slot-ok")
+		}),
+		TLSConfig:  &tls.Config{Certificates: []tls.Certificate{originCert}},
+		QUICConfig: &quic.Config{Versions: []quic.Version{quic.Version1}},
+	}
+	go func() { _ = srv.Serve(serverUDP) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	frontUDP := listenUDP(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f := flow{
+			App:        "com.test.h3slot",
+			IP:         "127.0.0.1",
+			Port:       serverUDP.LocalAddr().(*net.UDPAddr).Port,
+			Connection: uid(),
+			Source:     "本地 VPN",
+		}
+		e.udp(ctx, f, &udpPeer{UDPConn: frontUDP}, ca)
+	}()
+	t.Cleanup(func() {
+		e.switchMode(Config{Mode: "off"})
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("QUIC listener survived session shutdown")
+		}
+	})
+
+	// Single client UDP socket so all 3 handshakes share the exact same UDP 4-tuple.
+	clientUDP := listenUDP(t)
+	clientTr := &quic.Transport{Conn: clientUDP}
+	t.Cleanup(func() { _ = clientTr.Close() })
+	frontAddr := frontUDP.LocalAddr().(*net.UDPAddr)
+
+	// Handshake #1 (valid): keep connection open while testing failed handshake #2.
+	h3Tr1 := &http3.Transport{
+		TLSClientConfig: &tls.Config{
+			ServerName: "h3slot.test",
+			RootCAs:    e.originRoots,
+			NextProtos: []string{http3.NextProtoH3},
+		},
+		QUICConfig: &quic.Config{Versions: []quic.Version{quic.Version1}, HandshakeIdleTimeout: 5 * time.Second},
+		Dial: func(dctx context.Context, _ string, tlsCfg *tls.Config, qCfg *quic.Config) (*quic.Conn, error) {
+			return clientTr.Dial(dctx, frontAddr, tlsCfg, qCfg)
+		},
+	}
+	defer h3Tr1.Close()
+	req1, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://h3slot.test/first", nil)
+	resp1, err := h3Tr1.RoundTrip(req1)
+	if err != nil {
+		t.Fatalf("first H3 request failed: %v", err)
+	}
+	body1, _ := io.ReadAll(resp1.Body)
+	resp1.Body.Close()
+	if resp1.StatusCode != 200 || string(body1) != "slot-ok" {
+		t.Fatalf("first H3 = %d %q, want 200 slot-ok", resp1.StatusCode, string(body1))
+	}
+
+	// Handshake #2 (fails downstream verification after GetConfigForClient):
+	// must NOT leave an orphaned upstream preconnect blocking handshake #3.
+	badCtx, badCancel := context.WithTimeout(t.Context(), 3*time.Second)
+	badConn, badErr := clientTr.Dial(badCtx, frontAddr, &tls.Config{
+		ServerName: "h3slot.test",
+		RootCAs:    x509.NewCertPool(), // Rejects MITM CA
+		NextProtos: []string{http3.NextProtoH3},
+	}, &quic.Config{Versions: []quic.Version{quic.Version1}, HandshakeIdleTimeout: 3 * time.Second})
+	badCancel()
+	if badErr == nil {
+		_ = badConn.CloseWithError(0, "")
+		t.Fatal("expected bad-CA QUIC handshake to fail")
+	}
+
+	// Handshake #3 (valid) on the same UDP 4-tuple must reuse its own preconnect slot.
+	h3Tr3 := &http3.Transport{
+		TLSClientConfig: &tls.Config{
+			ServerName: "h3slot.test",
+			RootCAs:    e.originRoots,
+			NextProtos: []string{http3.NextProtoH3},
+		},
+		QUICConfig: &quic.Config{Versions: []quic.Version{quic.Version1}, HandshakeIdleTimeout: 5 * time.Second},
+		Dial: func(dctx context.Context, _ string, tlsCfg *tls.Config, qCfg *quic.Config) (*quic.Conn, error) {
+			return clientTr.Dial(dctx, frontAddr, tlsCfg, qCfg)
+		},
+	}
+	defer h3Tr3.Close()
+	req3, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://h3slot.test/after-fail", nil)
+	resp3, err := h3Tr3.RoundTrip(req3)
+	if err != nil {
+		t.Fatalf("third H3 request failed after aborted handshake: %v", err)
+	}
+	body3, _ := io.ReadAll(resp3.Body)
+	resp3.Body.Close()
+	if resp3.StatusCode != 200 || string(body3) != "slot-ok" {
+		t.Fatalf("after-fail H3 = %d %q, want 200 slot-ok", resp3.StatusCode, string(body3))
+	}
+
+	snap := e.metrics.snapshot()
+	if snap.PreconnectHit < 2 {
+		t.Fatalf("expected PreconnectHit >= 2 across two valid H3 connections, got %+v", snap)
+	}
+	if snap.QUICProbeFallback != 0 {
+		t.Fatalf("expected QUICProbeFallback == 0, got %+v", snap)
 	}
 }

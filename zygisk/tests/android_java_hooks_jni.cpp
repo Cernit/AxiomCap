@@ -58,6 +58,9 @@ Java_dev_netlab_PlanANativeHarness_initPlanAWithMode(JNIEnv* env,
   pol.uid = 10100;
   pol.generation = 1;
   pol.flags = axiom::kFlagEnableJava;
+  if (mode == axiom::JavaProviderMode::kAuto) {
+    pol.flags |= axiom::kFlagEnableNative;
+  }
   pol.session_mac_gen = static_cast<uint64_t>(mac_gen);
   if (key.size() == 32) {
     pol.has_mac_key = true;
@@ -68,10 +71,18 @@ Java_dev_netlab_PlanANativeHarness_initPlanAWithMode(JNIEnv* env,
   pol.companion_fd = -1;
 
   axiom::InitOutcome outcome = axiom::install_native_hooks(std::move(pol));
+  if (mode == axiom::JavaProviderMode::kAuto) {
+    axiom::refresh_native_tls_plt_hooks();
+  }
   bool ok = axiom::install_java_provider(
       env, ca_sha, ca_sub, mode, axiom::is_javacrypto_plt_ready(), &outcome);
   return ok ? static_cast<jint>(axiom::LayerStatus::kOk)
             : static_cast<jint>(axiom::LayerStatus::kFailed);
+}
+
+[[gnu::visibility("default")]] JNIEXPORT jboolean JNICALL
+Java_dev_netlab_PlanANativeHarness_isJavacryptoPltReady(JNIEnv*, jclass) {
+  return axiom::is_javacrypto_plt_ready() ? JNI_TRUE : JNI_FALSE;
 }
 
 [[gnu::visibility("default")]] JNIEXPORT jint JNICALL
