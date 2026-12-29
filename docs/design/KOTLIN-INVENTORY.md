@@ -176,7 +176,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | Android 入口与任务 | Web 入口 | MCP 工具 | 操作条件及手机接续 |
 | --- | --- | --- | --- |
 | `REMOTE` 工具 → 远程连接 | 顶部连接状态 | `capabilities` | CLI 独立处理 `pair` 与 `unpair`。手机核对六位码，`standby` 域可设置普通待命 |
-| `HISTORY` 会话历史 | 会话 → 实时工作集、抓包中快照或已关闭存档，删除会话 | `sessions_list`、`session_get`、`records_list`、`records_get`、`session_delete` | 抓包时用 `liveHistory` 固定快照，已有存档和正在传输的记录可一起分页。临时练习记录不进入历史。删除会清除整个会话 |
+| `HISTORY` 历史会话 | 会话 → 实时工作集、抓包中快照或已关闭存档，删除会话 | `sessions_list`、`session_get`、`records_list`、`records_get`、`session_delete` | 抓包时用 `liveHistory` 固定快照，已有存档和正在传输的记录可一起分页。临时练习记录不进入历史。删除会清除整个会话 |
 | `FILTER` 筛选记录 | 查询、更多筛选、手机设置 → 分析范围与预设 | `records_list`、`config_get` | 筛选时按条件匹配目标和标注。用 `analysis` 域保存预设 |
 | `SEARCH` 全文搜索 | 更多筛选 → 全文搜索 | `records_list` 的 `filter.text` | 会话。按搜索域匹配 `targets`、`headers`、`bodies`、`messages` 或 `annotations` |
 | `SCOPE` 目标范围 | 更多筛选 → 添加范围规则，手机设置 → 分析范围与预设 | `records_list` 的 `filter.scope`、`config_get` | 用 `analysis` 域保存目标范围 |
@@ -215,7 +215,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `LIBRARY` 插件库 | 手机设置 → 插件订阅源 | `config_get`、`config_preview`、`config_apply` | `sources` 域。可刷新、修改源。浏览包、安装与更新在手机 |
 | `INSTALLED` 我的插件 | 分析工具 → 插件动作 | `plugin_actions`、`plugins_list`、`plugin_configure` | 读取表单、修改设置和范围、停用或上移。启用、授权、更新、回滚和移除在手机 |
 | `IMPORT_PLUGIN` 导入插件 | 回手机「工具 → 导入插件」 | 无远程操作 | 仅手机选择安装包并核对权限。文件暂存不能安装插件 |
-| `OPEN_SOURCE` 开源许可与致谢 | 手机「工具 → 更多操作」 | 仅本机 | 查看随应用分发的开源组件、版权信息和许可文本 |
+| `OPEN_SOURCE` 开源许可 | 手机「工具 → 更多操作」 | 仅本机 | 查看随应用分发的开源组件、版权信息和许可文本 |
 | `IMPORT` 导入记录 | 导入会话 → 上传并导入 | `files_stage`、`session_import` | 新会话直接可见。单条离线 HTTP 报文可用 .http 或 .https 文件 |
 | `EXPORT` 导出记录 | 导出记录 → 导出 → 下载文件 | `session_export`、`files_read` | 文件有下载时限，详见[文件契约](CORE-MUTATIONS.md) |
 

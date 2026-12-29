@@ -25,6 +25,7 @@ func BenchmarkRecording(b *testing.B) {
 	}
 	defer f.Close()
 	w := recordWriter{recordStore: s, f: f, seen: map[string]diskChecks{}, meta: recordingStatus{ID: id, Limit: 1 << 30}}
+	defer w.closeTail()
 	const count = 20000
 	for i := range count {
 		path := "/api/items/" + strconv.Itoa(i)

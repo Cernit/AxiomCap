@@ -22,7 +22,7 @@ internal fun MessageContent(
     display: BodyDisplay,
     related: @Composable () -> Unit = {},
     bodyActions: @Composable () -> Unit = {},
-    full: (Int) -> Unit,
+    full: (BodyMode) -> Unit,
 ) {
     val target = (if (response) x.optJSONObject("Sent") else m)?.str("URL").orEmpty()
         .ifEmpty { x.str("Path") }.ifEmpty { x.optJSONObject("Request")?.str("URL").orEmpty() }
@@ -81,7 +81,7 @@ internal fun MessageContent(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Payload(
-    m: Json, response: Boolean, target: String, full: (Int) -> Unit, decode: (ByteArray) -> Unit,
+    m: Json, response: Boolean, target: String, full: (BodyMode) -> Unit, decode: (ByteArray) -> Unit,
     display: BodyDisplay, actions: @Composable () -> Unit,
 ) {
     val data = display.raw
@@ -93,23 +93,10 @@ private fun Payload(
     val frames = view?.optJSONArray("Frames")
     val protobuf = m.protobuf() && !partial && view != null && view.str("Notice").isEmpty()
     val structured = frames != null || protobuf
-    var selected by remember(m) { mutableIntStateOf(-1) }
-    val tab = when {
-        selected >= 0 -> selected
-        !structured && preview != null && image == null && preview.formatted == null && !m.encoded() && !m.protobuf() -> 2
-        else -> 0
-    }
-    val showingArchive = tab == 0 && image?.archived == true
-    val text = preview.displayText(data, tab)
     FlowRow(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp), horizontalArrangement = Arrangement.End,
         itemVerticalAlignment = Alignment.CenterVertically) {
         Label(title, Modifier.padding(vertical = 14.dp), size = 16, bold = true)
         Spacer(Modifier.weight(1f))
-        if (data.isNotEmpty() && structured) {
-            Link(if (tab == 0) "查看字节" else "查看消息", Muted, Glyph.Binary) { selected = if (tab == 0) 2 else 0 }
-        } else if (data.isNotEmpty() && image == null) {
-            Link(if (tab == 0) "查看原始" else "格式化", Muted, Glyph.Code) { selected = if (tab == 0) 1 else 0 }
-        }
         actions()
     }
     val total = m.optLong("Size")
@@ -118,32 +105,31 @@ private fun Payload(
         else Note(if (total > 0) "${title}共 ${bytes(total)}，没有可预览的内容。" else "未取得完整的$title。", true)
         return
     }
-    if (image != null) {
-        Box(Modifier.gutter()) { Segments(listOf("图片", "原始", "十六进制"), tab, 40) { selected = it } }
-        Gap(10)
+    if (preview == null) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        return
     }
-    preview?.imageIssue?.takeIf { it.isNotEmpty() }?.let { Note(it, true) }
+    val modes = remember(preview, structured) { preview.modes(structured) }
+    var selected by remember(m) { mutableStateOf<BodyMode?>(null) }
+    val mode = selected?.takeIf { it in modes } ?: modes.first()
+    val showingArchive = mode == BodyMode.IMAGE && image?.archived == true
+    val text = preview.displayText(data, mode)
+    if (preview.imageIssue.isNotEmpty()) Note(preview.imageIssue, true)
     if (showingArchive) Note(archiveImageNotice)
-    if (view != null) {
-        if (view.str("Notice").isNotEmpty()) Note(view.str("Notice"), true)
-        if (!view.isNull("Body") && tab == 0)
-            Note("已解压 " + view.str("Encoding") + " · 原始和十六进制保留传输内容")
-        if (structured) {
-            val selection = remember(target, response) { ProtoSelection() }
-            if (tab == 0) {
-                if (frames != null) {
-                    if (partial) Note("正文不完整，仅显示已采集的 RPC 消息。", true)
-                    RpcMessages(frames.objects(), target, response, selection, decode)
-                } else ProtoMessage(preview.decoded ?: data, target, response, selection)
-                return
-            }
-        }
-    }
-    Column(Modifier.fillMaxWidth().gutter().clip(Soft).background(Base)) {
+    preview.view.str("Notice").takeIf { it.isNotEmpty() }?.let { Note(it, true) }
+    if (!mode.wire && preview.decoded != null)
+        Note("已解压 " + preview.view.str("Encoding") + " · 十六进制保留传输内容")
+    val selection = remember(target, response) { ProtoSelection() }
+    if (mode == BodyMode.MESSAGE) {
+        if (frames != null) {
+            if (partial) Note("正文不完整，仅显示已采集的 RPC 消息。", true)
+            RpcMessages(frames.objects(), target, response, selection, decode)
+        } else ProtoMessage(preview.decoded ?: data, target, response, selection)
+    } else Column(Modifier.fillMaxWidth().gutter().clip(Soft).background(Base)) {
         HLine(Modifier.fillMaxWidth().padding(start = 14.dp, end = 3.dp).heightIn(min = 42.dp), 1) {
             val kind = when {
-                tab == 2 -> "HEX"
-                tab == 0 && image != null -> image.description
+                mode.hex -> if (modes.size == 1) "十六进制" else "HEX"
+                mode == BodyMode.IMAGE && image != null -> image.description
                 m.lineJson() -> "NDJSON"
                 m.type().contains("json", true) -> "JSON"
                 else -> m.type().ifBlank { "文本" }
@@ -157,23 +143,23 @@ private fun Payload(
             }
             Label("$kind · $size", Modifier.weight(1f), 12, if (partial && !showingArchive) Gold else Muted,
                 mono = true, lines = if (partial) 3 else 2)
-            TinyButton(Glyph.Binary, "发送正文到编解码", Muted, 40, 17, enabled = view != null) {
-                decode(if (tab == 0) preview?.decoded ?: data else data)
+            TinyButton(Glyph.Binary, "发送正文到编解码", Muted, 40, 17) {
+                decode(mode.bytes(data, preview.decoded))
             }
-            if (tab != 0 || image == null)
-                CopyTextButton(if (tab == 2 && data.size > 4096) "复制十六进制预览" else "复制正文", text)
-            TinyButton(Glyph.Maximize2, "全屏", Muted, 40, 17) { full(tab) }
+            if (mode != BodyMode.IMAGE)
+                CopyTextButton(if (mode.hex && data.size > 4096) "复制十六进制预览" else "复制正文", text)
+            TinyButton(Glyph.Maximize2, "全屏", Muted, 40, 17) { full(mode) }
         }
         DividerLine(false)
         when {
-            tab == 0 && image != null -> ImagePreview(image, Modifier.height(260.dp)) { full(0) }
-            text != null -> BodyText(text, hex = tab == 2)
+            mode == BodyMode.IMAGE && image != null -> ImagePreview(image, Modifier.height(260.dp)) { full(mode) }
+            text != null -> BodyText(text, hex = mode.hex)
             else -> LinearProgressIndicator(Modifier.fillMaxWidth())
         }
     }
-    if (tab != 0 && image == null) {
+    if (modes.size > 1) {
         Gap(10)
-        Box(Modifier.gutter()) { Segments(listOf(if (structured) "消息" else "格式化", "原始", "十六进制"), tab, 40) { selected = it } }
+        BodyModes(modes, mode) { selected = it }
     }
-    if (tab == 2 && data.size > 4096) Note("预览和复制限前 4096 字节，全屏可查看和复制全部已采集字节。")
+    if (mode.hex && data.size > 4096) Note("预览和复制限前 4096 字节，全屏可查看和复制全部已采集字节。")
 }

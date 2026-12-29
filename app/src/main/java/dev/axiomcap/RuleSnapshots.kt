@@ -43,9 +43,9 @@ internal fun CapApp.ruleSnapshot(): Json {
 @Composable
 internal fun RuleSnapshotSheet(app: CapApp, close: () -> Unit) {
     val view = app.book.current
-    Sheet("本轮规则记录", close) {
+    Sheet("会话规则记录", close) {
         Note("下列配置仅供回看。实际命中以每条记录的详情为准。")
-        if (view.snapshots.isEmpty()) Note("本轮没有保存规则版本。")
+        if (view.snapshots.isEmpty()) Note("此会话没有保存规则版本。")
         for ((index, snapshot) in view.snapshots.withIndex()) {
             val title = if (index == 0) "开始抓包" else "配置变更"
             Section("$title · ${stamp(snapshot.getLong("time"), "HH:mm:ss")}")

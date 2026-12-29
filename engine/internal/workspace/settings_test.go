@@ -11,7 +11,7 @@ func TestImportScope(t *testing.T) {
 		BudgetMiB: 128, BodyKiB: 7}
 	s := old.Import()
 	if !reflect.DeepEqual(s.Target, Selection{"include", []string{"dev.old"}}) ||
-		s.Recording != (Limits{128, 8192}) || !reflect.DeepEqual(s.Groups, []Group{{"保留", []string{"dev.b", "dev.a"}}}) {
+		s.Recording != (Limits{128, 65536}) || !reflect.DeepEqual(s.Groups, []Group{{"保留", []string{"dev.b", "dev.a"}}}) {
 		t.Fatal(s)
 	}
 	old.CaptureApps = new(`{"Mode":"exclude","Packages":["dev.b","dev.a"]}`)
@@ -56,5 +56,22 @@ func TestPatchValidationAndIsolation(t *testing.T) {
 		if _, ok := s.Apply(p); ok {
 			t.Fatal(p)
 		}
+	}
+}
+
+func TestBodyLimits(t *testing.T) {
+	s := (Legacy{}).Import()
+	if s.Recording != (Limits{1024, 65536}) {
+		t.Fatal(s.Recording)
+	}
+	for _, kib := range []int{64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536} {
+		limits := Limits{1024, kib}
+		next, ok := s.Apply(Patch{Recording: &limits})
+		if !ok || next.Recording != limits || (Legacy{BodyKiB: kib}).Import().Recording != limits {
+			t.Fatal(kib, next.Recording)
+		}
+	}
+	if _, ok := s.Apply(Patch{Recording: &Limits{1024, 65537}}); ok {
+		t.Fatal("allowed more than 64 MiB per body")
 	}
 }

@@ -217,7 +217,7 @@ class WorkspaceRedesignTest {
         for (name in listOf("抓包", "分析", "重发", "规则", "工具")) {
             tab(name).performClick().assertIsSelected()
             icon("更多操作").performClick()
-            label("开源许可与致谢").assertHasClickAction()
+            label("开源许可").assertHasClickAction()
             label("主题").assertIsDisplayed()
             if (name == "工具") {
                 tap("深色")
@@ -259,7 +259,7 @@ class WorkspaceRedesignTest {
         icon("更多操作").performClick()
         tap("找功能")
         icon("搜索功能").performTextReplacement("开源组件")
-        tap("开源许可与致谢")
+        tap("开源许可")
         icon("搜索开源组件").performTextReplacement("no-such-project")
         label("没有匹配的项目")
         tap("查看全部项目")
@@ -278,12 +278,13 @@ class WorkspaceRedesignTest {
         waitFor(hasText("androidx.compose.ui:ui-android:", substring = true))
         icon("返回").performClick()
         Espresso.pressBack()
-        label("会话管理").assertIsDisplayed()
+        label("历史会话").assertIsDisplayed()
     }
 
     @Test fun openSourceListKeepsItsPlaceWhenReturningFromAProject() {
         icon("更多操作").performClick()
-        tap("开源许可与致谢")
+        tap("开源许可")
+        ui.onNodeWithText("感谢每一位开源贡献者").assertDoesNotExist()
         waitFor(hasScrollToIndexAction()).performScrollToNode(hasText("eCapture"))
         label("eCapture").performScrollTo().performClick()
         label("许可原文")
@@ -807,7 +808,7 @@ class WorkspaceRedesignTest {
         ui.runOnIdle { app.book.followCapture() }
         tab("分析").performClick()
         icon("切换会话").performClick()
-        label("会话管理")
+        label("历史会话")
         waitFor(hasText("HAR · 2 个主机") and hasClickAction()).performClick()
         tab("分析").performClick()
         label("2 个站点 · 3 个接口 · 6 条记录")

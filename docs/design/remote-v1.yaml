@@ -1394,7 +1394,7 @@ components:
       required: [budgetMiB, bodyKiB]
       properties:
         budgetMiB: {type: integer, enum: [32, 128, 256, 512, 1024, 2048, 4096]}
-        bodyKiB: {type: integer, enum: [64, 256, 1024, 2048, 4096, 8192]}
+        bodyKiB: {type: integer, enum: [64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536]}
     ConfigDomain:
       type: string
       enum: [backend, https, rules, analysis, extensions, sources, display, observer, standby]
@@ -2521,7 +2521,7 @@ components:
       properties:
         direction: {enum: [request, response]}
         actual: {type: boolean, default: false}
-        offset: {type: integer, minimum: 0, maximum: 8388608}
+        offset: {type: integer, minimum: 0, maximum: 67108864}
         limit: {type: integer, minimum: 0, maximum: 65536, description: 0 或省略时取 65536}
         encoding: {enum: [base64, utf8], default: base64}
     BodyPage:

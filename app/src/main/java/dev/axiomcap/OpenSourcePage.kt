@@ -62,7 +62,7 @@ internal fun OpenSourcePage(back: () -> Unit) {
                         Link("查看全部项目", Active) { query = "" }
                     }
                 }
-                else -> ProjectList(matches, state, compact, query.isBlank()) { selected = it.name }
+                else -> ProjectList(matches, state, compact) { selected = it.name }
             }
         }
     }
@@ -70,20 +70,10 @@ internal fun OpenSourcePage(back: () -> Unit) {
 
 @Composable
 private fun ProjectList(
-    projects: List<OpenSourceProject>, state: LazyListState, compact: Boolean, showThanks: Boolean,
+    projects: List<OpenSourceProject>, state: LazyListState, compact: Boolean,
     open: (OpenSourceProject) -> Unit,
 ) {
     LazyColumn(state = state, contentPadding = PaddingValues(bottom = 24.dp)) {
-        if (showThanks) item {
-            HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 12.dp), 12) {
-                if (!compact) Symbol(Glyph.Code, Tone.ORANGE, 42)
-                Column(Modifier.weight(1f)) {
-                    Label("感谢每一位开源贡献者", size = 16, bold = true)
-                    Gap(2)
-                    Label("点开项目可离线查看署名和许可原文。", size = 13, color = Muted)
-                }
-            }
-        }
         projects.groupBy { it.section }.forEach { (section, entries) ->
             item(key = section) {
                 Label(section, Modifier.fillMaxWidth().background(Subtle).gutter().padding(vertical = 8.dp)

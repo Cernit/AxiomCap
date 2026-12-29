@@ -108,22 +108,6 @@ internal fun Traffic(nav: WorkspaceNavigator, change: (String) -> Unit) {
                 if (nav.hasCapture) TinyButton(Glyph.Settings2, Feature.OPTIONS.title) { nav.push(WorkspacePage.OPTIONS) }
                 MoreButton { nav.push(WorkspacePage.MORE) }
             }
-            if (app.book.continuing.isNotEmpty()) HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
-                val previous = app.book.current.setup
-                val different = previous != null && (app.setup.apps != previous.apps || app.setup.backend != previous.backend)
-                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                    Label("核对本轮应用和抓包方式", size = 13, color = Active)
-                    if (different && previous != null) {
-                        Label("上轮 · ${previous.displayName()} · ${previous.backendLabel}", size = 12, color = Body)
-                    }
-                }
-                if (different && previous != null && previous.apps.ready && !app.busy) {
-                    Link("沿用上轮", Active) {
-                        app.configure(app.setup.copy(apps = previous.apps, backend = previous.backend))
-                    }
-                }
-                Link("取消", Active) { app.book.cancelContinuation() }
-            }
             if (!nav.hasCapture) {
                 if (app.debug) {
                     Empty(Glyph.Activity, "已有会话正在抓包", "可以返回该会话查看实时记录。") {

@@ -42,6 +42,8 @@ class CaptureMethodGuideTest {
                 app.configure(manual)
             }
             ui.onNodeWithText("抓包方式").performClick()
+            ui.onNodeWithText("无需Root，占用系统VPN，兼容性最好。").assertExists()
+            ui.onNodeWithText("需要Root，不占用系统VPN，更加隐蔽。").assertExists()
             ui.onNodeWithText("设备信息").performScrollTo().performClick()
             ui.onNodeWithText("可用抓包方式").assertExists()
             ui.onNodeWithText("对比与建议").performScrollTo().performClick()

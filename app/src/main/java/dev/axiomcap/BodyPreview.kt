@@ -20,7 +20,7 @@ import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal const val archiveImageNotice = "图片来自完整存档。原始、十六进制和编解码只使用前 64 KiB。"
+internal const val archiveImageNotice = "图片来自完整存档。十六进制和编解码只使用前 64 KiB。"
 
 internal class BodyImage(
     val bitmap: Bitmap,
@@ -28,14 +28,47 @@ internal class BodyImage(
     val archived: Boolean,
 )
 
+internal enum class BodyMode(val title: String) {
+    FORMATTED("格式化"), IMAGE("图片"), MESSAGE("消息"), RAW("原始"), HEX("十六进制"),
+    DECODED_TEXT("解压原文"), DECODED_HEX("解压字节");
+
+    val hex get() = this == HEX || this == DECODED_HEX
+    val wire get() = this == RAW || this == HEX
+
+    fun bytes(raw: ByteArray, decoded: ByteArray?) = if (wire) raw else decoded ?: raw
+}
+
 internal class BodyPreview(
     val view: Json,
     val decoded: ByteArray?,
-    val formatted: String?,
+    val rawText: String?,
+    val decodedText: String?,
+    private val pretty: String?,
     val image: BodyImage?,
     val imageIssue: String,
 ) {
-    val firstTab get() = if (image == null) "格式化" else "图片"
+    val formatted = pretty ?: if (decoded == null) rawText else decodedText
+
+    fun modes(structured: Boolean = false, full: Boolean = false) = buildList {
+        when {
+            structured -> add(BodyMode.MESSAGE)
+            image != null -> add(BodyMode.IMAGE)
+            pretty != null -> add(BodyMode.FORMATTED)
+            decodedText != null -> add(BodyMode.DECODED_TEXT)
+        }
+        if (rawText != null) add(BodyMode.RAW)
+        add(BodyMode.HEX)
+        if (full && decoded != null && BodyMode.DECODED_TEXT !in this) {
+            add(if (decodedText != null) BodyMode.DECODED_TEXT else BodyMode.DECODED_HEX)
+        }
+    }
+}
+
+@Composable
+internal fun BodyModes(modes: List<BodyMode>, mode: BodyMode, select: (BodyMode) -> Unit) {
+    Box(Modifier.gutter()) {
+        Segments(modes.map { it.title }, modes.indexOf(mode), 40) { select(modes[it]) }
+    }
 }
 
 // Some CDNs and imported exchanges have no usable Content-Type. Only route
@@ -90,12 +123,18 @@ internal fun Json.buildPreview(raw: ByteArray, saved: SavedBody? = null): BodyPr
         } catch (_: OutOfMemoryError) {
             null
         }
-        if (image != null) return BodyPreview(view, decoded, null, image, "")
+        if (image != null) return BodyPreview(view, decoded, null, null, null, image, "")
         issue = if (partial && archive == null) "图片数据不完整，无法预览。"
             else "图片损坏、尺寸过大或此设备不支持该格式。"
     }
-    val text = fields.takeIf { it.isNotEmpty() } ?: formattedText(data)
-    return BodyPreview(view, decoded, text, null, issue)
+    val rawText = readableText(raw)
+    val decodedText = decoded?.let { readableText(it) }
+    val pretty = when {
+        fields.isNotEmpty() -> fields
+        view.str("Notice").isNotEmpty() || str("Encoding").isNotEmpty() -> null
+        else -> formattedText(data, if (decoded == null) rawText else decodedText)
+    }
+    return BodyPreview(view, decoded, rawText, decodedText, pretty, null, issue)
 }
 
 // The detail and reader share the same decode, scoped to this message only.
@@ -116,22 +155,20 @@ internal fun rememberBodyDisplay(m: Json, saved: SavedBody? = null): BodyDisplay
     }
 
 @Composable
-internal fun BodyPreview?.displayText(raw: ByteArray, tab: Int, hexLimit: Int = 4096): String? {
+internal fun BodyPreview?.displayText(raw: ByteArray, mode: BodyMode?, hexLimit: Int = 4096): String? {
     val preview = this ?: return null
-    if (tab == 0) return if (image == null) formatted ?: binaryHint else null
-    return key(preview, tab, raw, hexLimit) {
-        produceState<String?>(null) {
-            value = withContext(Dispatchers.Default) {
-                when (tab) {
-                    1 -> renderBody(raw, 0)
-                    3 -> {
-                        val data = preview.decoded ?: raw
-                        renderBody(data, if (preview.image == null) 0 else 2, data.size)
-                    }
-                    else -> renderBody(raw, 2, hexLimit)
+    return when (mode) {
+        BodyMode.FORMATTED -> formatted
+        BodyMode.RAW -> rawText
+        BodyMode.DECODED_TEXT -> decodedText
+        BodyMode.HEX, BodyMode.DECODED_HEX -> key(preview, mode, raw, hexLimit) {
+            produceState<String?>(null) {
+                value = withContext(Dispatchers.Default) {
+                    renderBody(mode.bytes(raw, preview.decoded), 2, hexLimit)
                 }
-            }
-        }.value
+            }.value
+        }
+        else -> null
     }
 }
 

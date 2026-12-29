@@ -263,7 +263,7 @@ internal fun MoreSheet(
                 DividerLine()
             }
             if (app.tab != WorkspaceTab.HISTORY) {
-                Setting("会话管理", Glyph.History) { open(Feature.HISTORY) }
+                Setting(Feature.HISTORY.title, Feature.HISTORY.icon) { open(Feature.HISTORY) }
                 DividerLine()
             }
             Setting("找功能", Glyph.Search, onClick = find)

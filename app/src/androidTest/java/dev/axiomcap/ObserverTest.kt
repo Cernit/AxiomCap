@@ -285,7 +285,7 @@ class ObserverTest {
                 ui.runOnIdle {
                     val storage = app.config("debug").getJSONObject("Recording")
                     assertEquals(1024, storage.getInt("BudgetMiB"))
-                    assertEquals(8192, storage.getInt("BodyKiB"))
+                    assertEquals(65536, storage.getInt("BodyKiB"))
                     assertFalse(storage.has("Key"))
                     app.capture.start()
                 }
@@ -450,7 +450,8 @@ class ObserverTest {
                 ui.waitUntil(5000) { app.personalSession == session && app.viewedRows.size == 1 }
                 ui.onNodeWithText("全部记录").assertDoesNotExist()
                 ui.onNodeWithText("/observed?page=1").assertExists()
-                ui.onNodeWithText("继续抓包").assertExists()
+                ui.onNodeWithText("继续抓包").assertDoesNotExist()
+                ui.onNodeWithText("新建会话").assertExists()
                 ui.onNodeWithText("/observed?page=1").performClick()
                 ui.waitUntil(5000) { ui.onAllNodesWithText("导出正文").fetchSemanticsNodes().isNotEmpty() }
             } finally {

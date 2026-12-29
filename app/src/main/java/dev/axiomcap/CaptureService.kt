@@ -290,7 +290,7 @@ class CaptureService : VpnService() {
                 check(Bridge.invoke("health").optBoolean("Healthy")) { "抓包方式已断开" }
                 handler.post {
                     if (destroyed) return@post
-                    app.activated(session, backend, setup, plan.previous, plan.remote)
+                    app.activated(session, backend, setup, remoteStart = plan.remote)
                     startForeground(41, notice(0))
                     active = true
                     lastPending = 0

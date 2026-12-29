@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 )
@@ -169,6 +170,7 @@ func TestStreamPrefixRespectsStorageGapsAndOverlap(t *testing.T) {
 
 func TestLiveBodyStorageCeilingAndBinaryPaging(t *testing.T) {
 	e, options := newEngine(), diskTestOptions(t)
+	options.BudgetMiB = 128
 	options.BodyKiB = maxStoredBody >> 10
 	e.switchMode(Config{Mode: "debug", Backend: "vpn", Recording: options})
 	defer stopDisk(t, e)
@@ -176,7 +178,20 @@ func TestLiveBodyStorageCeilingAndBinaryPaging(t *testing.T) {
 	x := liveRow(e, 0)
 	b := bytes.Repeat([]byte{0xff, 0, 0xfc, 0x00}, maxStoredBody/4+1)
 	tail := e.bodyTail(e.session, x.ID, "res")
-	tail.add(b[bodyLimit:])
+	// Feed the synthetic body in batches smaller than the writer queue.
+	// This test covers the storage limit, independent of disk throughput.
+	for batch := range slices.Chunk(b[bodyLimit:], recordQueueBytes/2) {
+		tail.add(batch)
+		done := make(chan recordingCheckpoint, 1)
+		if !tail.writer.checkpoint(done) {
+			t.Fatal("cannot drain body batch")
+		}
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("body batch did not drain")
+		}
+	}
 	tail.flush()
 	x.Response = &Message{Code: 200, Body: b[:bodyLimit], Size: int64(len(b)), Partial: true}
 	e.put(x)

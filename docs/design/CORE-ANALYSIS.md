@@ -35,7 +35,7 @@
 
 ## 在商城样例里核对一次 503
 
-按[连接步骤](CORE-REMOTE.md)配对后，在「会话管理 → 导入」选择 [shop.har](../../tools/shop.har) 并确认导入。网页和 MCP 可查询同一个会话。
+按[连接步骤](CORE-REMOTE.md)配对后，在「历史会话 → 导入」选择 [shop.har](../../tools/shop.har) 并确认导入。网页和 MCP 可查询同一个会话。
 
 1. 在 Android「分析 → 接口」查看站点，在「分析工具 → 请求时间线」查看分位数和排行。在网页选「已关闭存档」，不加筛选，点「分析全部命中」。MCP 先用 `capabilities` 确认 `records_analyze` 和 `targets`，再用 `sessions_list` 取得会话 ID。向 `records_analyze` 传入下例。
 

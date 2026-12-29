@@ -125,7 +125,7 @@ axiom.registerInspector("info", ctx => ({
 
 ### 被动检查
 
-[被动安全检查示例](../examples/plugins/passive)实现了抓包时的自动检查。交互参考 [Burp 的实时被动任务](https://portswigger.net/burp/documentation/desktop/running-scans/live-tasks)。可对照 OWASP 的[查询字符串信息暴露](https://community.owasp.org/vulnerabilities/Information_exposure_through_query_strings_in_url)和[会话管理指南](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)核实 URL 与 Cookie 线索。
+[被动安全检查示例](../examples/plugins/passive)实现了抓包时的自动检查。交互参考 [Burp 的实时被动任务](https://portswigger.net/burp/documentation/desktop/running-scans/live-tasks)。可对照 OWASP 的[查询字符串信息暴露](https://community.owasp.org/vulnerabilities/Information_exposure_through_query_strings_in_url)和[历史会话指南](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)核实 URL 与 Cookie 线索。
 
 下面的清单片段声明一项只需要摘要信息的检查。规则和识别逻辑都随插件安装，卸载不改变引擎的网络行为。
 

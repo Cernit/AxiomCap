@@ -196,7 +196,7 @@ class SessionBookTest {
                 app.mode = "debug"
                 app.frozenIds = app.rows.filter { it.str("Session") == a }
                     .take(1).map { it.str("ID") }.toSet()
-                app.book.started(a, "", remote = true)
+                app.book.started(a, remote = true)
                 assertEquals(b, app.personalSession)
                 assertEquals(WorkspaceTab.ANALYSIS, app.tab)
                 assertEquals(6, app.visibleSource.size)
@@ -258,37 +258,49 @@ class SessionBookTest {
         }
     }
 
-    @Test fun roundsShareNamesButHaveIndependentViewsAndStableNumbers() {
+    @Test fun newCapturesHaveIndependentNamesAndViews() {
         val first = sample()
         val next = sample()
         open(first)
         ui.runOnIdle {
-            app.book.rename(first, "轮次样本")
+            app.book.rename(first, "第一次抓包")
             app.filter = RecordFilter(query = "preview")
-            app.book.continueFrom(first)
-            assertEquals(first, app.book.continuing)
-            app.book.started(next, first, remote = false)
+            app.book.started(next, remote = false)
             assertEquals(next, app.personalSession)
-            assertEquals("轮次样本", app.book.name(next))
-            assertEquals(2, app.book.round(next))
+            assertEquals("", app.book.name(next))
             assertEquals("", app.filter.query)
             assertEquals(1, app.book.current.snapshots.size)
+            app.book.rename(next, "第二次抓包")
         }
-        switch()
-        tap("查看轮次")
-        ui.onAllNodesWithContentDescription("会话操作").onFirst().performClick()
-        tap("对比上一轮")
-        node(hasText("交换会话", substring = true) or hasContentDescription("交换会话"))
-        ui.runOnIdle {
-            assertEquals(AnalysisTab.COMPARE, app.analysisTab)
-            assertEquals(first to next, app.book.current.analysis.sessions)
-        }
+        node(hasText("历史会话")).assertHasClickAction().performClick()
+        node(hasText("第一次抓包")).assertExists()
+        node(hasText("第二次抓包")).assertExists()
+        ui.onNodeWithText("查看轮次").assertDoesNotExist()
+        ui.onNodeWithText("轮", substring = true).assertDoesNotExist()
+        tap("第二次抓包")
+        node(hasContentDescription("切换会话"))
         delete(first)
         ui.runOnIdle {
             assertEquals(next, app.personalSession)
-            assertEquals(2, app.book.round(next))
-            assertEquals("轮次样本", app.book.name(next))
+            assertEquals("第二次抓包", app.book.name(next))
         }
+    }
+
+    @Test fun oldSharedNamesSurviveRenamingAndDeletingTheOriginal() {
+        val first = sample()
+        val next = sample()
+        val prefs = app.getSharedPreferences("session_book", 0)
+        prefs.edit().putString("name.$first", "原名称").putString("family.$next", first)
+            .putInt("round.$next", 2).putInt("last.$first", 2).apply()
+        val migrated = SessionBook(app)
+        assertEquals("原名称", migrated.name(next))
+        assertFalse(prefs.contains("family.$next"))
+        assertFalse(prefs.contains("round.$next"))
+        assertFalse(prefs.contains("last.$first"))
+        ui.runOnIdle { app.book.rename(first, "改名后") }
+        assertEquals("原名称", app.book.name(next))
+        delete(first)
+        assertEquals("原名称", SessionBook(app).name(next))
     }
 
     @Test fun ruleGroupEditorConfirmsChangesAndRemovingItLeavesOriginalRulesInPlace() {

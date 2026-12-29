@@ -8,22 +8,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 
 // Prompts and launchers belong to the visible workspace. A cancelled
 // permission prompt leaves no reservation or background start behind.
 @Composable
 internal fun captureActions(nav: WorkspaceNavigator): (String) -> Unit {
     val app = nav.app
-    var previous by rememberSaveable { mutableStateOf("") }
     var ask by remember(app.openQueue) { mutableStateOf("") }
     fun submit() {
         if (app.busy || app.debug) return
-        if (previous.isNotEmpty() && previous != app.book.continuing) {
-            app.message = "会话已切换，请重新确认抓包。"
-            return
-        }
-        app.capture.start(previous = previous)
+        app.capture.start()
     }
     val vpn =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -66,7 +60,6 @@ internal fun captureActions(nav: WorkspaceNavigator): (String) -> Unit {
     LaunchedEffect(app.quickAction) {
         val action = app.quickAction.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         app.quickAction = ""
-        previous = ""
         when {
             action == "off" && app.debug -> change("off")
             action != "debug" || app.debug -> Unit
@@ -77,7 +70,7 @@ internal fun captureActions(nav: WorkspaceNavigator): (String) -> Unit {
         }
     }
     if (ask == "restart")
-        Confirm("开始新抓包？", "已写入的记录可从「会话管理」继续查看。", "开始抓包", { ask = "" }) {
+        Confirm("开始新抓包？", "已写入的记录可从「历史会话」继续查看。", "开始抓包", { ask = "" }) {
             change("debug")
         }
     if (ask == "vpn")
@@ -100,8 +93,5 @@ internal fun captureActions(nav: WorkspaceNavigator): (String) -> Unit {
         ) {
             app.stopCapture(confirmed = true)
         }
-    return {
-        previous = if (it == "debug") app.book.continuing else ""
-        change(it)
-    }
+    return ::change
 }

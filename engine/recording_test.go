@@ -146,13 +146,15 @@ func TestRecordingSurvivesEvictionAndRestart(t *testing.T) {
 }
 
 func TestRecordingBigBodiesForwardAndExport(t *testing.T) {
-	for _, size := range []int{bodyLimit + 1, 265123, 1100000, 8<<20 + 17} {
+	for _, tc := range []struct{ size, bodyKiB int }{
+		{bodyLimit + 1, 1024}, {265123, 1024}, {1100000, 1024},
+		{8<<20 + 17, 8192}, {10<<20 + 17, 65536},
+	} {
+		size := tc.size
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			e := newEngine()
 			o := diskTestOptions(t)
-			if size > 8<<20 {
-				o.BudgetMiB, o.BodyKiB = 1024, 8192
-			}
+			o.BudgetMiB, o.BodyKiB = 1024, tc.bodyKiB
 			e.switchMode(Config{Mode: "debug", Backend: "vpn", Recording: o})
 			data := make([]byte, size)
 			rand.Read(data)

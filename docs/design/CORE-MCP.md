@@ -91,7 +91,7 @@ axiomcap-mcp call records_analyze '{"sessionId":"SESSION","source":"liveHistory"
 
 用 `records_get` 并指定 `includeContext: true` 可查看连接、传输协议、响应类型和手机已测得的准备请求、等待上游、传输正文三段耗时。没有分段计时时会省略 `context.timing`。
 
-调用 `records_body`，把返回的 `nextOffset` 作为下一次的 `offset`，按需继续读取。偏移按字节计算，CLI 每页最多 65,536 字节，MCP 每页最多 2,048 字节。默认返回 Base64。请求 UTF-8 时也要检查每页的 `encoding`。二进制页应逐页解码再拼接。读取原始保存内容可超过 64 KiB 的列表预览，每侧最多保留手机配置的上限，最高 8 MiB。`actual` 优先选择实际发送或交付的版本，核对返回的 `message`。
+调用 `records_body`，把返回的 `nextOffset` 作为下一次的 `offset`，按需继续读取。偏移按字节计算，CLI 每页最多 65,536 字节，MCP 每页最多 2,048 字节。默认返回 Base64。请求 UTF-8 时也要检查每页的 `encoding`。二进制页应逐页解码再拼接。读取原始保存内容可超过 64 KiB 的列表预览，每侧最多保留手机配置的上限，最高 64 MiB。`actual` 优先选择实际发送或交付的版本，核对返回的 `message`。
 
 `retainedBytes` 表示可读取的总量，`size` 是记录报告的长度。仍在传输、只保留部分正文或达到预算时，请同时检查 `partial` 和 `incomplete`。后续字节在新快照里查看。`records_inspect`、搜索和结构化对比仍按保留预览工作。
 

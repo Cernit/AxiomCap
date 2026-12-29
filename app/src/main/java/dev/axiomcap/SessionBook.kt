@@ -11,7 +11,26 @@ import org.json.JSONArray
 // A physical recording remains the unit of reads, writes, deletion and export.
 internal class SessionBook(private val app: CapApp) {
     private val journal by lazy { SessionJournal(app) }
-    private val prefs by lazy { app.getSharedPreferences("session_book", 0) }
+    private val prefs by lazy {
+        app.getSharedPreferences("session_book", 0).apply {
+            // Older recordings shared a name. Copy it before removing the links
+            // so renaming or deleting any one session leaves the others intact.
+            val saved = all
+            if (saved.keys.any { it.startsWith("family.") }) edit {
+                for ((key, value) in saved) {
+                    when {
+                        key.startsWith("family.") -> {
+                            val name = saved["name.$value"] as? String
+                            val target = "name.${key.removePrefix("family.")}"
+                            if (name != null && target !in saved) putString(target, name)
+                            remove(key)
+                        }
+                        key.startsWith("round.") || key.startsWith("last.") -> remove(key)
+                    }
+                }
+            }
+        }
+    }
     private val views = mutableMapOf<String, SessionView>()
     var nameRevision by mutableIntStateOf(0)
         private set
@@ -21,8 +40,6 @@ internal class SessionBook(private val app: CapApp) {
         private set
     var issue by mutableStateOf("")
         private set
-    var continuing by mutableStateOf("")
-        private set
     val id get() = choice ?: app.session
     val viewingCapture get() = id.isNotEmpty() && id == app.session
     val backgroundCapture get() = app.debug && !viewingCapture
@@ -31,24 +48,15 @@ internal class SessionBook(private val app: CapApp) {
     fun view(id: String) = views.getOrPut(id) { SessionView() }
 
     fun name(id: String): String {
-        // Compose observes the revision, including renames of sibling rounds.
+        // Subscribe to changes made through rename and forget.
         nameRevision
-        return prefs.getString("name.${family(id)}", "").orEmpty()
+        return prefs.getString("name.$id", "").orEmpty()
     }
 
     fun rename(id: String, title: String) {
-        val key = family(id)
         val value = title.trim().take(48)
-        prefs.edit { putString("name.$key", value) }
+        prefs.edit { putString("name.$id", value) }
         nameRevision++
-    }
-
-    fun family(id: String) = prefs.getString("family.$id", null) ?: id
-    fun round(id: String) = prefs.getInt("round.$id", 1)
-    fun siblings(id: String): List<String> {
-        val key = family(id)
-        return (app.saved.map { it.session } + app.rows.map { it.str("Session") } + app.session + id).distinct()
-            .filter { it.isNotEmpty() && family(it) == key }.sortedBy(::round)
     }
 
     // The manager can show a draft badge without opening every encrypted
@@ -60,14 +68,6 @@ internal class SessionBook(private val app: CapApp) {
             view?.waiting.orEmpty().count { it.optBoolean("dirty") }
     }
 
-    fun continueFrom(id: String) {
-        if (id.isEmpty() || id != this.id || app.debug || app.busy) return
-        continuing = id
-        app.tab = WorkspaceTab.CAPTURE
-    }
-
-    fun cancelContinuation() { continuing = "" }
-
     // The engine assigns a real, memory-only ID to the temporary workspace
     // when it first has a record. Make it visible in the other local tabs too.
     fun bindTemporary() {
@@ -76,19 +76,7 @@ internal class SessionBook(private val app: CapApp) {
         if (temp.isNotEmpty()) select(temp, WorkspaceTab.REPEATER)
     }
 
-    fun started(id: String, previous: String, remote: Boolean) {
-        if (previous.isNotEmpty()) {
-            val key = family(previous)
-            val next = maxOf(prefs.getInt("last.$key", 1), round(previous)) + 1
-            prefs.edit {
-                putString("family.$id", key)
-                putInt("round.$id", next)
-                putInt("last.$key", next)
-            }
-            nameRevision++
-        }
-        continuing = ""
-        view(id).setup = app.captureSetup
+    fun started(id: String, remote: Boolean) {
         recordRules(id)
         watch(id)
         // Background launches should not pull the reader out of another session.
@@ -101,7 +89,6 @@ internal class SessionBook(private val app: CapApp) {
         generation++
         loading = false
         issue = ""
-        continuing = ""
         val changed = id != this.id
         if (changed) {
             app.selected = ""
@@ -246,25 +233,17 @@ internal class SessionBook(private val app: CapApp) {
     }
 
     suspend fun forget(id: String) {
-        val key = family(id)
-        val others = siblings(id) - id
         cancelOpen()
         nameRevision++
         views.remove(id)?.writer?.cancelAndJoin()
         journal.delete(id)
         prefs.edit {
             remove("drafts.$id")
-            remove("family.$id")
-            remove("round.$id")
-            if (others.isEmpty()) {
-                remove("name.$key")
-                remove("last.$key")
-            }
+            remove("name.$id")
             if (prefs.getString("selected", null) == id) remove("selected")
         }
         if (this.id == id) select(app.session.takeUnless { it == id }.orEmpty(),
             if (app.tab == WorkspaceTab.HISTORY) WorkspaceTab.HISTORY else WorkspaceTab.CAPTURE)
-        if (continuing == id) continuing = ""
     }
 }
 
@@ -273,7 +252,6 @@ internal class SessionView {
     var writer: Job? = null
     var writeFailed by mutableStateOf(false)
     var unreadable by mutableStateOf(false)
-    var setup by mutableStateOf<Setup?>(null)
     var snapshots by mutableStateOf(emptyList<Json>())
     var scroll by mutableStateOf(0 to 0)
     var waiting by mutableStateOf(emptyList<Json>())
@@ -288,7 +266,6 @@ internal class SessionView {
             "version" to 1, "tab" to page.name, "analysis" to analysis.snapshot(),
             "analysisTab" to analysisTab.name, "timeline" to timeline,
             "filter" to app.personalLists.snapshot(id), "row" to scroll.first, "offset" to scroll.second,
-            "setup" to setup?.let { json("apps" to it.apps.selection(), "backend" to it.backend, "https" to it.https) },
             "rules" to JSONArray(snapshots), "tabs" to JSONArray(tabs.map { it.draft() } + waiting),
             "focus" to (app.repeater.focusedGroup(id) ?: focus.takeIf { waiting.isNotEmpty() }),
         )
@@ -299,9 +276,6 @@ internal class SessionView {
         analysisTab = AnalysisTab.entries.find { it.name == data.str("analysisTab") } ?: AnalysisTab.SITES
         timeline = data.optBoolean("timeline", true)
         scroll = data.optInt("row").coerceAtLeast(0) to data.optInt("offset").coerceAtLeast(0)
-        setup = data.optJSONObject("setup")?.let {
-            Setup(it.getString("backend"), it.getJSONObject("apps").selection(), it.optBoolean("https"))
-        }
         snapshots = data.optJSONArray("rules")?.objects().orEmpty()
         analysis.restore(data.getJSONObject("analysis"))
         waiting = data.optJSONArray("tabs")?.objects().orEmpty()

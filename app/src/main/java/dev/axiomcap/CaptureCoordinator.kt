@@ -8,7 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class CapturePlan(data: Json, val previous: String = "") {
+internal class CapturePlan(data: Json) {
     val id = data.getString("ID")
     val action = data.getString("Action")
     val mode = data.str("Mode")
@@ -106,8 +106,8 @@ internal class CaptureCoordinator(private val app: CapApp) {
         else -> error("无效的抓包操作")
     }.str("Prompt")
 
-    fun start(previous: String = "") {
-        submit("capture_start", previous = previous)
+    fun start() {
+        submit("capture_start")
     }
 
     fun stop(confirmed: Boolean = false, session: String = app.session) {
@@ -124,7 +124,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
     fun togglePause() =
         submit(if (app.capturePaused) "capture_resume" else "capture_pause", app.session)?.str("state") == "succeeded"
 
-    private fun submit(action: String, session: String = "", confirmed: Boolean = false, label: String = "", previous: String = ""): Json? {
+    private fun submit(action: String, session: String = "", confirmed: Boolean = false, label: String = ""): Json? {
         if (app.busy) return null
         val data = runCatching {
             Bridge.invoke("controlSubmit", "Action" to action, "Session" to session,
@@ -136,7 +136,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
             } else report(it.message)
             return null
         }
-        return accept(CapturePlan(data, previous))
+        return accept(CapturePlan(data))
     }
 
     fun takeRemote() {

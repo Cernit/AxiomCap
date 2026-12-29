@@ -242,7 +242,7 @@ private fun ResponsePane(
     var restore by remember { mutableStateOf(false) }
     var showRequest by remember { mutableStateOf(false) }
     var actual by remember(showRequest) { mutableStateOf(false) }
-    var read by remember { mutableIntStateOf(-1) }
+    var read by remember { mutableStateOf<BodyMode?>(null) }
     var inspect by remember { mutableStateOf(false) }
     var decoded by remember { mutableStateOf<ByteArray?>(null) }
     LaunchedEffect(row) {
@@ -271,8 +271,8 @@ private fun ResponsePane(
         decoded != null -> DecoderPage(decoded) { decoded = null }
         inspect && x != null -> InspectorPage(x.viewedMessage(false, actual) ?: x.getJSONObject("Request"),
             x.viewedMessage(true, actual), decode, if (showRequest) 0 else 2) { inspect = false }
-        read >= 0 && message != null -> BodyReader(if (showRequest) "请求正文" else "响应正文",
-            message, read, "", false, decode) { read = -1 }
+        read != null && message != null -> BodyReader(if (showRequest) "请求正文" else "响应正文",
+            message, read, "", false, decode) { read = null }
         id == null && tab.sending -> Note("正在发送…")
         id == null -> Scroll { Empty(Glyph.Send, "尚未发送", "确认发送后，响应会显示在这里。") }
         row == null && app.repeater.archive.loading -> Note("正在读取存档…")
@@ -305,7 +305,7 @@ private fun ResponsePane(
                         else -> "已发请求"
                     }
                     DockAction(title, Glyph.FileText, Modifier.weight(1f)) {
-                        read = -1
+                        read = null
                         showRequest = !showRequest
                     }
                     val source = tab.source?.id

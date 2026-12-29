@@ -7,7 +7,7 @@ const (
 	ClosedHistory      = "closedHistory"
 	LiveHistory        = "liveHistory"
 	BodyPageBytes      = 64 << 10
-	MaxStoredBodyBytes = 8 << 20
+	MaxStoredBodyBytes = 64 << 20
 )
 
 func ReadSources() []string { return []string{WorkingSet, ClosedHistory, LiveHistory} }

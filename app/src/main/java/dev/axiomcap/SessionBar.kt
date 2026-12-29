@@ -16,6 +16,7 @@ internal fun SessionBar(
     val id = app.personalSession
     val book = app.book
     val empty = id.isEmpty()
+    val capturePage = app.tab == WorkspaceTab.CAPTURE
     val live = book.viewingCapture && app.debug
     val title = when {
         empty && app.tab == WorkspaceTab.REPEATER -> "临时工作区"
@@ -26,11 +27,12 @@ internal fun SessionBar(
             ?: if (book.viewingCapture) app.captureSetup.displayName() else "会话 #${id.take(6)}"
     }
     val subtitle = when {
-        empty -> if (app.tab == WorkspaceTab.REPEATER) "仅内存" else "会话管理"
+        empty && capturePage -> ""
+        empty -> if (app.tab == WorkspaceTab.REPEATER) "仅内存" else Feature.HISTORY.title
         book.current.unreadable -> "工作现场不可读"
         book.current.writeFailed -> "工作现场未保存"
-        book.continuing.isNotEmpty() -> "准备下一轮抓包"
-        else -> listOf("第 ${book.round(id)} 轮", app.sessionStatus(id), detail)
+        capturePage && book.viewingCapture && app.started > 0 -> stamp(app.started, "MM-dd HH:mm:ss")
+        else -> listOf(app.sessionStatus(id), detail)
             .filter(String::isNotEmpty).joinToString(" · ")
     }
     HLine(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = if (back == null) 14.dp else 4.dp, end = 5.dp), 2) {
@@ -38,11 +40,16 @@ internal fun SessionBar(
         HLine(Modifier.weight(1f).clickable(role = Role.Button, onClick = nav::sessions)
             .semantics { contentDescription = "切换会话" }.heightIn(min = 50.dp), 6) {
             if (empty && back == null) BrandIcon()
-            Column(Modifier.weight(1f, false)) {
+            Column(Modifier.weight(1f, fill = capturePage)) {
                 Label(title, size = if (empty) 20 else 17, bold = true, lines = 1)
-                Label(subtitle, size = 12, color = if (live) Active else Muted, lines = 1)
+                if (subtitle.isNotEmpty()) Label(subtitle, size = 12, color = if (live) Active else Muted, lines = 1)
             }
-            IconLine(Glyph.ChevronDown, Muted, 17)
+            if (capturePage) {
+                HLine(Modifier.background(Wash, Soft).padding(horizontal = 10.dp, vertical = 7.dp), 5) {
+                    IconLine(Glyph.History, Active, 16)
+                    Label(Feature.HISTORY.title, size = 14, color = Active, bold = true, lines = 1)
+                }
+            } else IconLine(Glyph.ChevronDown, Muted, 17)
         }
         actions()
     }
@@ -62,15 +69,13 @@ internal fun BackgroundCapture(nav: WorkspaceNavigator) {
 }
 
 @Composable
-internal fun StoppedActions(nav: WorkspaceNavigator, canContinue: Boolean = true) {
+internal fun StoppedActions(nav: WorkspaceNavigator, canCreate: Boolean = true) {
     val app = nav.app
     Dock {
         DockAction("导出", Glyph.Share, Modifier.weight(.8f)) { nav.push(WorkspacePage.EXPORT) }
-        if (canContinue && !app.debug) {
-            DockAction("新建会话", Glyph.Plus, Modifier.weight(1f), enabled = !app.busy, click = app::newCapture)
-            Act("继续抓包", Modifier.weight(1.2f), enabled = !app.busy, height = 42, size = 14) {
-                app.book.continueFrom(app.personalSession)
-            }
+        if (canCreate && !app.debug) {
+            Act("新建会话", Modifier.weight(1.3f), enabled = !app.busy, icon = Glyph.Plus,
+                height = 42, size = 14, click = app::newCapture)
         } else {
             Act("分析此会话", Modifier.weight(1.3f), icon = Glyph.ChartNoAxesColumn,
                 height = 42, size = 14) { nav.navigate(WorkspaceTab.ANALYSIS) }
