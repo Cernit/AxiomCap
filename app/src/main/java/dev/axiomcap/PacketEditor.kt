@@ -187,7 +187,7 @@ internal fun PacketEditor(
         }
         when {
             missing -> Note("记录已移出内存，请重新选择报文。", true)
-            id != null && sample == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            id != null && sample == null -> LoadingProgress()
             sample?.isFailure == true -> Note(sample?.exceptionOrNull()?.message ?: "无法读取报文", true)
             id != null && message == null -> Note("此阶段没有完整报文，或正文超过 64 KiB。")
             id == null -> Note("仅显示已保存的修改。点「原始报文」选择样本即可预览和试跑。")

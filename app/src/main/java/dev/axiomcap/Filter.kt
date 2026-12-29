@@ -144,7 +144,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             val loading = query == null && f.usesTags && app.plugins.tagIndex.enabled && rows.any { it !in indexed }
             if (loading) TagLoading(app, rows) { Note("正在读取插件标签…") }
             if (issue.isNotEmpty()) Note(issue, true)
-            else if (count == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else if (count == null) LoadingProgress()
             Footer(if (count == null) "查看匹配记录" else "查看 $count 条匹配记录", "取消", close) {
                 app.filter = f
                 app.category = category

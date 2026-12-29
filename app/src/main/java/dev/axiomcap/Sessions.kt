@@ -226,7 +226,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             Link("导入", Active, Glyph.FileInput) { nav.launch(Feature.IMPORT) }
             MoreButton { nav.push(WorkspacePage.MORE) }
         }
-        if (app.book.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (app.book.loading) LoadingProgress()
         if (app.book.issue.isNotEmpty()) Notice(app.book.issue, Tone.GOLD)
         HLine(Modifier.padding(start = 18.dp, end = 7.dp, top = 5.dp, bottom = 6.dp), 4) {
             Search(query, "搜索会话、主机或备注", Modifier.weight(1f)) {
@@ -258,7 +258,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             }
             if (shown.isEmpty()) item {
                 when {
-                    savedMatches == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    savedMatches == null -> LoadingProgress()
                     q.isNotEmpty() || filtered || annotated -> Empty(Glyph.Search, "没有匹配的会话", "换个关键词或调整筛选条件。") {
                         Link("清除搜索和筛选", Active) { query = ""; filtered = false; annotated = false }
                     }

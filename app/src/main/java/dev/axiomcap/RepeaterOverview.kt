@@ -3,7 +3,6 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
@@ -45,8 +44,7 @@ internal fun RepeaterOverview(
                     SelectRequest()
                 }
             }
-            if (state.archive.loading) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (state.archive.loading) LoadingProgress {
                 Note("正在读取此会话的重发记录…")
             }
             if (state.archive.issue.isNotEmpty()) {
@@ -155,7 +153,7 @@ internal fun requestOpener(app: CapApp, close: () -> Unit = {}): (RepeaterEntry)
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf("") }
-    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (loading) LoadingProgress()
     if (issue.isNotBlank()) Note(issue, true)
     if (state.full) Note("已打开 $REPEATER_LIMIT 个标签，请先关闭一个。", true)
     return { entry ->

@@ -8,8 +8,10 @@ import android.content.IntentFilter
 import android.net.Uri
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
@@ -17,6 +19,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -210,6 +213,43 @@ class WorkspaceRedesignTest {
                 app.started = started
                 app.dropped = dropped
             }
+        }
+    }
+
+    @Test fun quickLoadsSkipProgressAndEachNewLoadGetsItsOwnDelay() {
+        val loading = mutableStateOf(false)
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                WorkspaceTheme(Appearance.LIGHT) {
+                    Column { if (loading.value) LoadingProgress { Label("正在加载") } }
+                }
+            }
+        }
+        ui.waitForIdle()
+        val bar = ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
+        val label = ui.onNodeWithText("正在加载")
+        fun setLoading(value: Boolean) {
+            ui.runOnUiThread { loading.value = value }
+            ui.mainClock.advanceTimeByFrame()
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            setLoading(true)
+            ui.mainClock.advanceTimeBy(100)
+            bar.assertDoesNotExist()
+            label.assertDoesNotExist()
+            setLoading(false)
+            setLoading(true)
+            ui.mainClock.advanceTimeBy(100)
+            bar.assertDoesNotExist()
+            ui.mainClock.advanceTimeBy(150)
+            bar.assertIsDisplayed()
+            label.assertIsDisplayed()
+            setLoading(false)
+            bar.assertDoesNotExist()
+            label.assertDoesNotExist()
+        } finally {
+            ui.mainClock.autoAdvance = true
         }
     }
 

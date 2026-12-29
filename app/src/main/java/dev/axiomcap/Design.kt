@@ -31,6 +31,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
 
 val Soft = RoundedCornerShape(11.dp)
 val Mono =
@@ -101,6 +102,20 @@ fun HLine(modifier: Modifier = Modifier, space: Int = 9, content: @Composable Ro
 @Composable
 fun DividerLine(inset: Boolean = true) =
     HorizontalDivider(if (inset) Modifier.gutter() else Modifier, color = Hair)
+
+// Compose this only while loading. A quick read or navigation away cancels
+// the delay before the bar and any placeholders take up space.
+@Composable
+internal fun LoadingProgress(content: @Composable () -> Unit = {}) {
+    val visible by produceState(false) {
+        delay(200)
+        value = true
+    }
+    if (visible) {
+        LinearProgressIndicator(Modifier.fillMaxWidth(), color = Muted, trackColor = Shade)
+        content()
+    }
+}
 
 @Composable
 fun TinyButton(
