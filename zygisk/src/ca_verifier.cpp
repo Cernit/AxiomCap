@@ -220,8 +220,9 @@ constexpr uint8_t kTagContext3Constructed = 0xA3;
 constexpr uint8_t kOidSan[] = {0x55, 0x1D, 0x11};
 // OID 1.3.6.1.3.4158.1 (AxiomShadowExt)
 constexpr uint8_t kOidAxiomShadowExt[] = {0x2B, 0x06, 0x01, 0x03, 0xA0, 0x3E, 0x01};
-// Domain-separation prefix for HMAC-SHA256 transcript (19 bytes including NUL).
+// Domain-separation prefixes for HMAC-SHA256 transcripts (19 bytes including NUL).
 constexpr char kTranscriptPrefix[19] = "axiomcap-shadow-v1";
+constexpr char kTranscriptPrefixV2[19] = "axiomcap-shadow-v2";
 constexpr size_t kShadowHeaderSize = 48;
 
 struct DerSlice {
@@ -381,6 +382,7 @@ uint64_t read_u64_le(const uint8_t* p) {
 }
 
 struct ParsedLeaf {
+  DerSlice serial_raw;
   DerSlice spki_raw;
   int64_t not_before = 0;
   int64_t not_after = 0;
@@ -621,6 +623,7 @@ bool parse_x509_leaf(const uint8_t* der, size_t len, ParsedLeaf* out) {
   } else if (tag != kTagInteger) {
     return false;
   }
+  out->serial_raw = val;
 
   // signature AlgorithmIdentifier
   if (!read_expect(&tbs, kTagSequence, &val)) return false;
@@ -673,6 +676,53 @@ struct ParsedShadowExt {
   DerSlice ocsp_resp;
 };
 
+bool parse_shadow_tail(DerSlice tail, uint8_t flags, ParsedShadowExt* out) {
+  if ((flags & ~0x0Fu) != 0) return false;
+  if (tail.len < 6 || tail.len > ShadowVerifier::kMaxShadowExtSize) return false;
+  const uint8_t* p = tail.data;
+  size_t off = 0;
+  uint8_t chain_count = p[off];
+  uint8_t reserved2 = p[off + 1];
+  off += 2;
+  if (chain_count > ShadowVerifier::kMaxUpstreamCertCount || reserved2 != 0) return false;
+  out->flags = flags;
+  out->tail = tail;
+  out->chain_count = chain_count;
+
+  for (uint8_t i = 0; i < chain_count; ++i) {
+    if (off + 2 > tail.len) return false;
+    uint16_t clen = read_u16_le(p + off);
+    off += 2;
+    if (clen == 0 || clen > ShadowVerifier::kMaxUpstreamCertSize || off + clen > tail.len) {
+      return false;
+    }
+    out->certs[i] = DerSlice{p + off, clen};
+    off += clen;
+  }
+
+  if (off + 2 > tail.len) return false;
+  uint16_t sct_len = read_u16_le(p + off);
+  off += 2;
+  if (sct_len > ShadowVerifier::kMaxSctListSize || off + sct_len > tail.len) return false;
+  out->sct_list = DerSlice{p + off, sct_len};
+  off += sct_len;
+
+  if (off + 2 > tail.len) return false;
+  uint16_t ocsp_len = read_u16_le(p + off);
+  off += 2;
+  if (ocsp_len > ShadowVerifier::kMaxOcspSize || off + ocsp_len > tail.len) return false;
+  out->ocsp_resp = DerSlice{p + off, ocsp_len};
+  off += ocsp_len;
+
+  if (off != tail.len) return false;
+
+  // Enforce flag/content consistency.
+  if (((flags & kShadowFlagHasChain) != 0) != (chain_count > 0)) return false;
+  if (((flags & kShadowFlagHasScts) != 0) != (sct_len > 0)) return false;
+  if (((flags & kShadowFlagHasOcsp) != 0) != (ocsp_len > 0)) return false;
+  return true;
+}
+
 bool parse_shadow_ext(DerSlice ext, ParsedShadowExt* out) {
   if (ext.len < kShadowHeaderSize + 6 || ext.len > ShadowVerifier::kMaxShadowExtSize) {
     return false;
@@ -681,53 +731,62 @@ bool parse_shadow_ext(DerSlice ext, ParsedShadowExt* out) {
   if (p[0] != 'A' || p[1] != 'X' || p[2] != 'S' || p[3] != 'H') return false;
   if (p[4] != 1) return false;
   uint8_t flags = p[5];
-  if ((flags & ~0x0Fu) != 0) return false;
   if (p[6] != 0 || p[7] != 0) return false;
 
-  out->flags = flags;
   out->session_mac_gen = read_u64_le(p + 8);
   out->hmac_tag = p + 16;
-  out->tail = DerSlice{p + kShadowHeaderSize, ext.len - kShadowHeaderSize};
+  return parse_shadow_tail(DerSlice{p + kShadowHeaderSize, ext.len - kShadowHeaderSize}, flags,
+                           out);
+}
 
-  size_t off = kShadowHeaderSize;
-  uint8_t chain_count = p[off];
-  uint8_t reserved2 = p[off + 1];
-  off += 2;
-  if (chain_count > ShadowVerifier::kMaxUpstreamCertCount || reserved2 != 0) return false;
-  out->chain_count = chain_count;
+bool is_canonical_serial_16(DerSlice serial) {
+  return serial.data != nullptr && serial.len == 16 && (serial.data[0] & 0xC0u) == 0x40u;
+}
 
-  for (uint8_t i = 0; i < chain_count; ++i) {
-    if (off + 2 > ext.len) return false;
-    uint16_t clen = read_u16_le(p + off);
-    off += 2;
-    if (clen == 0 || clen > ShadowVerifier::kMaxUpstreamCertSize || off + clen > ext.len) {
-      return false;
-    }
-    out->certs[i] = DerSlice{p + off, clen};
-    off += clen;
+VerifyResult check_leaf_validity_and_san(const ParsedLeaf& leaf,
+                                         uint8_t flags,
+                                         std::string_view expected_sni,
+                                         int64_t now_sec,
+                                         std::string* canonical_target_out) {
+  if (now_sec < leaf.not_before - ShadowVerifier::kClockSkewToleranceSec ||
+      now_sec >= leaf.not_after + ShadowVerifier::kClockSkewToleranceSec) {
+    return VerifyResult::kExpired;
   }
+  if ((flags & kShadowFlagIpTarget) != 0) {
+    if (leaf.ip_sans.empty()) return VerifyResult::kSanMismatch;
+    *canonical_target_out = format_canonical_ip(leaf.ip_sans[0]);
+    if (canonical_target_out->empty()) return VerifyResult::kSanMismatch;
+    if (!expected_sni.empty() && !expected_sni_matches_ip_leaf(expected_sni, leaf)) {
+      return VerifyResult::kSanMismatch;
+    }
+  } else {
+    if (leaf.dns_sans.size() != 1 || !leaf.ip_sans.empty()) return VerifyResult::kSanMismatch;
+    *canonical_target_out = ascii_lower(leaf.dns_sans[0]);
+    if (!expected_sni.empty()) {
+      std::string_view sni = expected_sni;
+      if (sni.back() == '.') sni.remove_suffix(1);
+      if (sni.empty() || !ascii_iequals(*canonical_target_out, sni)) {
+        return VerifyResult::kSanMismatch;
+      }
+    }
+  }
+  return VerifyResult::kVerified;
+}
 
-  if (off + 2 > ext.len) return false;
-  uint16_t sct_len = read_u16_le(p + off);
-  off += 2;
-  if (sct_len > ShadowVerifier::kMaxSctListSize || off + sct_len > ext.len) return false;
-  out->sct_list = DerSlice{p + off, sct_len};
-  off += sct_len;
-
-  if (off + 2 > ext.len) return false;
-  uint16_t ocsp_len = read_u16_le(p + off);
-  off += 2;
-  if (ocsp_len > ShadowVerifier::kMaxOcspSize || off + ocsp_len > ext.len) return false;
-  out->ocsp_resp = DerSlice{p + off, ocsp_len};
-  off += ocsp_len;
-
-  if (off != ext.len) return false;
-
-  // Enforce flag/content consistency.
-  if (((flags & kShadowFlagHasChain) != 0) != (chain_count > 0)) return false;
-  if (((flags & kShadowFlagHasScts) != 0) != (sct_len > 0)) return false;
-  if (((flags & kShadowFlagHasOcsp) != 0) != (ocsp_len > 0)) return false;
-  return true;
+void populate_shadow_bundle(const ParsedShadowExt& ext,
+                            uint64_t mac_gen,
+                            ShadowCertBundle* bundle_out) {
+  if (bundle_out == nullptr) return;
+  bundle_out->session_mac_gen = mac_gen;
+  bundle_out->flags = ext.flags;
+  bundle_out->upstream_certs.clear();
+  bundle_out->upstream_certs.reserve(ext.chain_count);
+  for (uint8_t i = 0; i < ext.chain_count; ++i) {
+    bundle_out->upstream_certs.emplace_back(ext.certs[i].data,
+                                            ext.certs[i].data + ext.certs[i].len);
+  }
+  bundle_out->sct_list.assign(ext.sct_list.data, ext.sct_list.data + ext.sct_list.len);
+  bundle_out->ocsp_resp.assign(ext.ocsp_resp.data, ext.ocsp_resp.data + ext.ocsp_resp.len);
 }
 
 }  // namespace
@@ -788,6 +847,17 @@ void ShadowVerifier::clear_session_key() {
   }
 }
 
+bool ShadowVerifier::extract_canonical_serial(const uint8_t* leaf_der,
+                                              size_t leaf_len,
+                                              uint8_t serial_out[16]) {
+  if (serial_out == nullptr) return false;
+  ParsedLeaf leaf;
+  if (!parse_x509_leaf(leaf_der, leaf_len, &leaf)) return false;
+  if (!is_canonical_serial_16(leaf.serial_raw)) return false;
+  std::memcpy(serial_out, leaf.serial_raw.data, 16);
+  return true;
+}
+
 bool ShadowVerifier::peek_shadow_gen(const uint8_t* leaf_der, size_t leaf_len, uint64_t* gen_out) {
   ParsedLeaf leaf;
   if (!parse_x509_leaf(leaf_der, leaf_len, &leaf)) return false;
@@ -830,37 +900,11 @@ VerifyResult ShadowVerifier::verify_leaf(const uint8_t* leaf_der,
     return VerifyResult::kGenMismatch;
   }
 
-  // Validity window check (±5 minutes clock skew tolerance).
-  if (now_sec < leaf.not_before - kClockSkewToleranceSec ||
-      now_sec >= leaf.not_after + kClockSkewToleranceSec) {
-    return VerifyResult::kExpired;
-  }
-
   std::string canonical_target;
-  if ((ext.flags & kShadowFlagIpTarget) != 0) {
-    if (leaf.ip_sans.empty()) {
-      return VerifyResult::kSanMismatch;
-    }
-    canonical_target = format_canonical_ip(leaf.ip_sans[0]);
-    if (canonical_target.empty()) {
-      return VerifyResult::kSanMismatch;
-    }
-    if (!expected_sni.empty() && !expected_sni_matches_ip_leaf(expected_sni, leaf)) {
-      return VerifyResult::kSanMismatch;
-    }
-  } else {
-    // Domain-targeted AxiomCap MITM leaf certs always carry a single exact dNSName SAN.
-    if (leaf.dns_sans.size() != 1 || !leaf.ip_sans.empty()) {
-      return VerifyResult::kSanMismatch;
-    }
-    canonical_target = ascii_lower(leaf.dns_sans[0]);
-    if (!expected_sni.empty()) {
-      std::string_view sni = expected_sni;
-      if (sni.back() == '.') sni.remove_suffix(1);
-      if (sni.empty() || !ascii_iequals(canonical_target, sni)) {
-        return VerifyResult::kSanMismatch;
-      }
-    }
+  VerifyResult san_vr =
+      check_leaf_validity_and_san(leaf, ext.flags, expected_sni, now_sec, &canonical_target);
+  if (san_vr != VerifyResult::kVerified) {
+    return san_vr;
   }
 
   // Recompute HMAC-SHA256 transcript and verify in constant time.
@@ -884,17 +928,73 @@ VerifyResult ShadowVerifier::verify_leaf(const uint8_t* leaf_der,
     return VerifyResult::kBadMac;
   }
 
-  if (bundle_out != nullptr) {
-    bundle_out->session_mac_gen = ext.session_mac_gen;
-    bundle_out->flags = ext.flags;
-    bundle_out->upstream_certs.clear();
-    bundle_out->upstream_certs.reserve(ext.chain_count);
-    for (uint8_t i = 0; i < ext.chain_count; ++i) {
-      bundle_out->upstream_certs.emplace_back(ext.certs[i].data, ext.certs[i].data + ext.certs[i].len);
-    }
-    bundle_out->sct_list.assign(ext.sct_list.data, ext.sct_list.data + ext.sct_list.len);
-    bundle_out->ocsp_resp.assign(ext.ocsp_resp.data, ext.ocsp_resp.data + ext.ocsp_resp.len);
+  populate_shadow_bundle(ext, ext.session_mac_gen, bundle_out);
+  return VerifyResult::kVerified;
+}
+
+VerifyResult ShadowVerifier::verify_leaf_from_shm(const uint8_t* leaf_der,
+                                                  size_t leaf_len,
+                                                  std::string_view expected_sni,
+                                                  int64_t now_sec,
+                                                  uint64_t shm_mac_gen,
+                                                  uint8_t shm_flags,
+                                                  const uint8_t shm_serial[16],
+                                                  const uint8_t shm_hmac_tag[32],
+                                                  const uint8_t* shm_tail,
+                                                  size_t shm_tail_len,
+                                                  ShadowCertBundle* bundle_out) const {
+  if (shm_serial == nullptr || shm_hmac_tag == nullptr || shm_tail == nullptr) {
+    return VerifyResult::kInvalidInput;
   }
+  ParsedLeaf leaf;
+  if (!parse_x509_leaf(leaf_der, leaf_len, &leaf)) {
+    return VerifyResult::kInvalidInput;
+  }
+  if (!is_canonical_serial_16(leaf.serial_raw) ||
+      !constant_time_eq(leaf.serial_raw.data, shm_serial, 16)) {
+    return VerifyResult::kBadMac;
+  }
+  ParsedShadowExt parsed;
+  if (!parse_shadow_tail(DerSlice{shm_tail, shm_tail_len}, shm_flags, &parsed)) {
+    return VerifyResult::kInvalidInput;
+  }
+  if (!has_key_) {
+    return VerifyResult::kKeyNotLoaded;
+  }
+  if (shm_mac_gen != session_mac_gen_) {
+    return VerifyResult::kGenMismatch;
+  }
+  std::string canonical_target;
+  VerifyResult san_vr =
+      check_leaf_validity_and_san(leaf, shm_flags, expected_sni, now_sec, &canonical_target);
+  if (san_vr != VerifyResult::kVerified) {
+    return san_vr;
+  }
+
+  HmacSha256State mac;
+  hmac_sha256_init(&mac, session_mac_key_.data(), session_mac_key_.size());
+  hmac_sha256_update(&mac, reinterpret_cast<const uint8_t*>(kTranscriptPrefixV2),
+                     sizeof(kTranscriptPrefixV2));
+  hmac_sha256_update_u32_le(&mac, static_cast<uint32_t>(leaf.spki_raw.len));
+  hmac_sha256_update(&mac, leaf.spki_raw.data, leaf.spki_raw.len);
+  hmac_sha256_update_u32_le(&mac, static_cast<uint32_t>(canonical_target.size()));
+  hmac_sha256_update(&mac, reinterpret_cast<const uint8_t*>(canonical_target.data()),
+                     canonical_target.size());
+  hmac_sha256_update_u64_le(&mac, static_cast<uint64_t>(leaf.not_before));
+  hmac_sha256_update_u64_le(&mac, static_cast<uint64_t>(leaf.not_after));
+  hmac_sha256_update_u64_le(&mac, shm_mac_gen);
+  hmac_sha256_update(&mac, leaf.serial_raw.data, 16);
+  hmac_sha256_update_u8(&mac, shm_flags);
+  hmac_sha256_update_u32_le(&mac, static_cast<uint32_t>(parsed.tail.len));
+  hmac_sha256_update(&mac, parsed.tail.data, parsed.tail.len);
+
+  uint8_t expected_tag[32];
+  hmac_sha256_final(&mac, expected_tag);
+  if (!constant_time_eq(expected_tag, shm_hmac_tag, 32)) {
+    return VerifyResult::kBadMac;
+  }
+
+  populate_shadow_bundle(parsed, shm_mac_gen, bundle_out);
   return VerifyResult::kVerified;
 }
 

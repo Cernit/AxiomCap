@@ -37,22 +37,27 @@ std::vector<uint8_t> jbytes_to_vec(JNIEnv* env, jbyteArray arr) {
 extern "C" {
 
 [[gnu::visibility("default")]] JNIEXPORT jint JNICALL
-Java_dev_netlab_PlanANativeHarness_initPlanA(JNIEnv* env,
-                                             jclass /*cls*/,
-                                             jlong mac_gen,
-                                             jbyteArray mac_key_arr,
-                                             jstring ca_sha256_j,
-                                             jstring ca_subject_hash_j) {
+Java_dev_netlab_PlanANativeHarness_initPlanAWithMode(JNIEnv* env,
+                                                     jclass /*cls*/,
+                                                     jlong mac_gen,
+                                                     jbyteArray mac_key_arr,
+                                                     jstring ca_sha256_j,
+                                                     jstring ca_subject_hash_j,
+                                                     jint provider_mode_int) {
   std::vector<uint8_t> key = jbytes_to_vec(env, mac_key_arr);
   std::string ca_sha = jstr_to_std(env, ca_sha256_j);
   std::string ca_sub = jstr_to_std(env, ca_subject_hash_j);
+
+  axiom::JavaProviderMode mode = axiom::JavaProviderMode::kFull;
+  if (provider_mode_int == 1) mode = axiom::JavaProviderMode::kMinimal;
+  if (provider_mode_int == 0) mode = axiom::JavaProviderMode::kAuto;
 
   axiom::RuntimePolicy pol;
   pol.package_name = "dev.netlab";
   pol.pid = 1;
   pol.uid = 10100;
   pol.generation = 1;
-  pol.flags = axiom::kFlagEnableJava;  // Isolate Layer 2/3 verification; Layer 1 PLT optional
+  pol.flags = axiom::kFlagEnableJava;
   pol.session_mac_gen = static_cast<uint64_t>(mac_gen);
   if (key.size() == 32) {
     pol.has_mac_key = true;
@@ -63,9 +68,26 @@ Java_dev_netlab_PlanANativeHarness_initPlanA(JNIEnv* env,
   pol.companion_fd = -1;
 
   axiom::InitOutcome outcome = axiom::install_native_hooks(std::move(pol));
-  bool ok = axiom::install_java_provider(env, ca_sha, ca_sub, &outcome);
+  bool ok = axiom::install_java_provider(
+      env, ca_sha, ca_sub, mode, axiom::is_javacrypto_plt_ready(), &outcome);
   return ok ? static_cast<jint>(axiom::LayerStatus::kOk)
             : static_cast<jint>(axiom::LayerStatus::kFailed);
+}
+
+[[gnu::visibility("default")]] JNIEXPORT jint JNICALL
+Java_dev_netlab_PlanANativeHarness_initPlanA(JNIEnv* env,
+                                             jclass cls,
+                                             jlong mac_gen,
+                                             jbyteArray mac_key_arr,
+                                             jstring ca_sha256_j,
+                                             jstring ca_subject_hash_j) {
+  return Java_dev_netlab_PlanANativeHarness_initPlanAWithMode(
+      env, cls, mac_gen, mac_key_arr, ca_sha256_j, ca_subject_hash_j, 2);
+}
+
+[[gnu::visibility("default")]] JNIEXPORT void JNICALL
+Java_dev_netlab_PlanANativeHarness_setReplayDelegateFallback(JNIEnv*, jclass, jboolean enabled) {
+  axiom::set_runtime_replay_delegate_fallback(enabled == JNI_TRUE);
 }
 
 [[gnu::visibility("default")]] JNIEXPORT void JNICALL

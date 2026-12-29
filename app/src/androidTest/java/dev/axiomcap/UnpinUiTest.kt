@@ -82,19 +82,19 @@ class UnpinUiTest {
         ui.runOnIdle {
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.ZYGISK_MISSING,
-                installedVersion = "3.0.3",
-                installedVersionCode = 303,
+                installedVersion = "3.0.4",
+                installedVersionCode = 304,
                 unpinInstalled = true,
             )
         }
         ui.onNodeWithText("已安装绕过模块，但未检测到 Zygisk", substring = true).assertExists()
 
-        // 4. OUTDATED (v3.0.2 -> v3.0.3)
+        // 4. OUTDATED (v3.0.3 -> v3.0.4)
         ui.runOnIdle {
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.OUTDATED,
-                installedVersion = "3.0.2",
-                installedVersionCode = 302,
+                installedVersion = "3.0.3",
+                installedVersionCode = 303,
                 unpinInstalled = true,
             )
         }
@@ -105,8 +105,8 @@ class UnpinUiTest {
             configState.value = UnpinConfig(enabled = true, enableJava = true, generation = 5)
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.READY,
-                installedVersion = "3.0.3",
-                installedVersionCode = 303,
+                installedVersion = "3.0.4",
+                installedVersionCode = 304,
                 unpinInstalled = true,
                 zygiskAlive = true,
                 configGeneration = 5,
@@ -119,7 +119,7 @@ class UnpinUiTest {
                 ),
             )
         }
-        ui.onNodeWithText("绕过模块已就绪 · 3.0.3", substring = true).assertExists()
+        ui.onNodeWithText("绕过模块已就绪 · 3.0.4", substring = true).assertExists()
         ui.onNodeWithContentDescription("绕过证书固定").assertExists()
         ui.onNodeWithText("当前系统仅启用底层绕过，应用层暂不可用", substring = true).assertExists()
         ui.onNodeWithText("目标应用需要重启后生效", substring = true).assertExists()
@@ -210,8 +210,8 @@ class UnpinUiTest {
                 app.unpin.setPreviewState(
                     previewStatus = UnpinStatus(
                         state = UnpinModuleState.READY,
-                        installedVersion = "3.0.3",
-                        installedVersionCode = 303,
+                        installedVersion = "3.0.4",
+                        installedVersionCode = 304,
                         zygiskAlive = true,
                         configGeneration = 3,
                         totalNativeBypass = 2,

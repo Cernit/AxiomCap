@@ -20,6 +20,17 @@ enum class PolicyMode {
   kPermissive,
 };
 
+enum class JavaProviderMode {
+  kAuto,
+  kMinimal,
+  kFull,
+};
+
+enum class BundleTransport {
+  kExt,
+  kShm,
+};
+
 struct UnpinConfig {
   uint32_t version = 0;
   uint64_t generation = 0;
@@ -34,6 +45,10 @@ struct UnpinConfig {
   bool enable_native = true;
   bool enable_java = true;
   bool enable_static_tls = true;
+  bool replay_delegate_fallback = false;
+  JavaProviderMode java_provider_mode = JavaProviderMode::kAuto;
+  BundleTransport bundle_transport = BundleTransport::kExt;
+  std::string bundle_dir;
   std::string ca_sha256;
   std::string ca_subject_hash;
   ScopeMode scope = ScopeMode::kInclude;
@@ -67,6 +82,9 @@ bool matches_target_scope(const UnpinConfig& cfg, uint32_t uid, std::string_view
 
 // Strict lowercase hex decode for 32-byte keys.
 bool decode_hex_32(std::string_view hex, std::array<uint8_t, 32>* out);
+
+// Strict bundle_dir path validation: must reside under dev.axiomcap private app data.
+bool is_valid_bundle_dir(std::string_view dir);
 
 // Strict config.v1 parser. Rejects malformed/oversized/invalid configs.
 ConfigParseResult parse_config_v1(std::string_view text);

@@ -22,9 +22,14 @@
 #define MFD_CLOEXEC 0x0001U
 #endif
 
-#define LOG_TAG "AxiomUnpinModule"
+#ifdef AXIOM_DEBUG_LOGS
+#define LOG_TAG "tls_mod"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+#else
+#define LOGI(...) ((void)0)
+#define LOGW(...) ((void)0)
+#endif
 
 namespace axiom {
 
@@ -78,57 +83,71 @@ std::string read_local_boot_id() {
   return out;
 }
 
-int create_memfd_page(const char* name) {
+int create_memfd_sized(const char* name, size_t size) {
 #ifdef __NR_memfd_create
   int fd = static_cast<int>(syscall(__NR_memfd_create, name, static_cast<unsigned int>(MFD_CLOEXEC)));
   if (fd < 0) return -1;
-  if (ftruncate(fd, static_cast<off_t>(kShmPageSize)) != 0) {
+  if (ftruncate(fd, static_cast<off_t>(size)) != 0) {
     close(fd);
     return -1;
   }
   return fd;
 #else
   (void)name;
+  (void)size;
   return -1;
 #endif
 }
 
-// Establishes zero-FD shared-memory channels (live policy RO + telemetry RW) during
-// preAppSpecialize so no file descriptors need exemptFd() across Zygote specialization.
+void* mmap_ro_memfd(int fd, size_t size) {
+  void* ptr = MAP_FAILED;
+  char proc_fd_path[64];
+  std::snprintf(proc_fd_path, sizeof(proc_fd_path), "/proc/self/fd/%d", fd);
+  int ro_fd = open(proc_fd_path, O_RDONLY | O_CLOEXEC);
+  if (ro_fd >= 0) {
+    ptr = mmap(nullptr, size, PROT_READ, MAP_SHARED, ro_fd, 0);
+    close(ro_fd);
+  }
+  if (ptr == MAP_FAILED) {
+    ptr = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
+  }
+  return ptr;
+}
+
+// Establishes zero-FD shared-memory channels (live policy RO + telemetry RW + optional
+// BundleShm RO) during preAppSpecialize so no file descriptors need exemptFd().
 bool try_attach_shm(int comp_fd,
                     int32_t pid,
                     uint64_t generation,
+                    bool want_bundle_shm,
                     const LivePolicyShm** live_out,
-                    TelemetryShm** telem_out) {
+                    TelemetryShm** telem_out,
+                    const BundleShm** bundle_out) {
   *live_out = nullptr;
   *telem_out = nullptr;
+  *bundle_out = nullptr;
 
-  int live_fd = create_memfd_page("axiom_live");
-  int telem_fd = create_memfd_page("axiom_telem");
-  if (live_fd < 0 || telem_fd < 0) {
+  int live_fd = create_memfd_sized("m0", kShmPageSize);
+  int telem_fd = create_memfd_sized("m1", kShmPageSize);
+  int bundle_fd = want_bundle_shm ? create_memfd_sized("m2", kBundleShmSize) : -1;
+  if (live_fd < 0 || telem_fd < 0 || (want_bundle_shm && bundle_fd < 0)) {
     if (live_fd >= 0) close(live_fd);
     if (telem_fd >= 0) close(telem_fd);
+    if (bundle_fd >= 0) close(bundle_fd);
     return false;
   }
 
-  void* live_map = MAP_FAILED;
-  char proc_fd_path[64];
-  std::snprintf(proc_fd_path, sizeof(proc_fd_path), "/proc/self/fd/%d", live_fd);
-  int live_ro_fd = open(proc_fd_path, O_RDONLY | O_CLOEXEC);
-  if (live_ro_fd >= 0) {
-    live_map = mmap(nullptr, kShmPageSize, PROT_READ, MAP_SHARED, live_ro_fd, 0);
-    close(live_ro_fd);
-  }
-  if (live_map == MAP_FAILED) {
-    live_map = mmap(nullptr, kShmPageSize, PROT_READ, MAP_SHARED, live_fd, 0);
-  }
-
+  void* live_map = mmap_ro_memfd(live_fd, kShmPageSize);
   void* telem_map = mmap(nullptr, kShmPageSize, PROT_READ | PROT_WRITE, MAP_SHARED, telem_fd, 0);
-  if (live_map == MAP_FAILED || telem_map == MAP_FAILED) {
+  void* bundle_map = want_bundle_shm ? mmap_ro_memfd(bundle_fd, kBundleShmSize) : nullptr;
+  if (live_map == MAP_FAILED || telem_map == MAP_FAILED ||
+      (want_bundle_shm && bundle_map == MAP_FAILED)) {
     if (live_map != MAP_FAILED) munmap(live_map, kShmPageSize);
     if (telem_map != MAP_FAILED) munmap(telem_map, kShmPageSize);
+    if (want_bundle_shm && bundle_map != MAP_FAILED) munmap(bundle_map, kBundleShmSize);
     close(live_fd);
     close(telem_fd);
+    if (bundle_fd >= 0) close(bundle_fd);
     return false;
   }
 
@@ -137,11 +156,14 @@ bool try_attach_shm(int comp_fd,
 
   AttachShmReq req{};
   req.pid = pid;
+  req.flags = want_bundle_shm ? kAttachShmHasBundle : 0;
   bool sent = send_ipc_frame(comp_fd, IpcOp::kAttachShm, &req, sizeof(req)) &&
               send_fd_msg(comp_fd, 1, live_fd) &&
-              send_fd_msg(comp_fd, 2, telem_fd);
+              send_fd_msg(comp_fd, 2, telem_fd) &&
+              (!want_bundle_shm || send_fd_msg(comp_fd, 3, bundle_fd));
   close(live_fd);
   close(telem_fd);
+  if (bundle_fd >= 0) close(bundle_fd);
 
   AxiomIpcHeader hdr{};
   std::vector<uint8_t> resp_bytes;
@@ -158,11 +180,15 @@ bool try_attach_shm(int comp_fd,
   if (!ok) {
     munmap(live_map, kShmPageSize);
     munmap(telem_map, kShmPageSize);
+    if (want_bundle_shm && bundle_map != nullptr) munmap(bundle_map, kBundleShmSize);
     return false;
   }
 
   *live_out = static_cast<const LivePolicyShm*>(live_map);
   *telem_out = telem_shm;
+  if (want_bundle_shm) {
+    *bundle_out = static_cast<const BundleShm*>(bundle_map);
+  }
   return true;
 }
 
@@ -237,12 +263,14 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
 
     const LivePolicyShm* live_shm = nullptr;
     TelemetryShm* telem_shm = nullptr;
-    if (try_attach_shm(fd, req.pid, resp.generation, &live_shm, &telem_shm)) {
+    const BundleShm* bundle_shm = nullptr;
+    const bool want_bundle_shm = (resp.flags & kFlagBundleTransportShm) != 0;
+    if (try_attach_shm(fd, req.pid, resp.generation, want_bundle_shm,
+                       &live_shm, &telem_shm, &bundle_shm)) {
       close(fd);
       fd = -1;
     } else if (!api_->exemptFd(fd)) {
-      LOGW("exemptFd failed for %s (and shm attach unavailable); closing companion socket",
-           pkg.c_str());
+      LOGW("exemptFd failed for %s; closing companion socket", pkg.c_str());
       close(fd);
       fd = -1;
     }
@@ -264,24 +292,26 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
     policy_.companion_fd = fd;
     policy_.live_shm = live_shm;
     policy_.telem_shm = telem_shm;
+    policy_.bundle_shm = bundle_shm;
   }
 
   void postAppSpecialize(const zygisk::AppSpecializeArgs* /*args*/) override {
     if (!should_hook_) return;
     policy_.pid = getpid();
     bool want_java = policy_.enable_java();
+    JavaProviderMode provider_mode = policy_.java_provider_mode();
     std::string ca_sha256 = policy_.ca_sha256;
     std::string ca_subject_hash = policy_.ca_subject_hash;
     std::string pkg = policy_.package_name;
 
-    LOGI("Installing V3 hooks for %s (pid=%d, gen=%llu, native=%d, static_tls=%d, java=%d)",
-         pkg.c_str(), policy_.pid, static_cast<unsigned long long>(policy_.generation),
-         policy_.enable_native() ? 1 : 0, policy_.enable_static_tls() ? 1 : 0, want_java ? 1 : 0);
+    LOGI("Installing hooks for %s (pid=%d, gen=%llu)",
+         pkg.c_str(), policy_.pid, static_cast<unsigned long long>(policy_.generation));
 
     InitOutcome outcome = install_native_hooks(std::move(policy_));
     if (want_java) {
       bool jni_ok = install_conscrypt_jni_hooks(api_, env_);
-      bool prov_ok = install_java_provider(env_, ca_sha256, ca_subject_hash, &outcome);
+      bool prov_ok = install_java_provider(
+          env_, ca_sha256, ca_subject_hash, provider_mode, is_javacrypto_plt_ready(), &outcome);
       if (jni_ok && prov_ok) {
         outcome.java_status = LayerStatus::kOk;
       } else if (jni_ok || prov_ok) {

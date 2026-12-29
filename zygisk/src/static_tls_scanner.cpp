@@ -18,9 +18,14 @@
 #include "native_hooks.h"
 #include "xdl.h"
 
-#define ST_TAG "AxiomStaticTls"
+#ifdef AXIOM_DEBUG_LOGS
+#define ST_TAG "tls_st"
 #define ST_LOGI(...) __android_log_print(ANDROID_LOG_INFO, ST_TAG, __VA_ARGS__)
 #define ST_LOGW(...) __android_log_print(ANDROID_LOG_WARN, ST_TAG, __VA_ARGS__)
+#else
+#define ST_LOGI(...) ((void)0)
+#define ST_LOGW(...) ((void)0)
+#endif
 #endif
 
 namespace axiom {
@@ -583,10 +588,6 @@ bool path_has_conscrypt_marker(std::string_view path) {
 
 bool should_scan_library_path(std::string_view path) {
   if (path.empty()) return false;
-  if (path.find("axiom_unpin") != std::string_view::npos ||
-      path.find("axiomcap") != std::string_view::npos) {
-    return false;
-  }
   // Never scan core OS / apex / vendor libraries.
   if (path.rfind("/system/", 0) == 0 || path.rfind("/apex/", 0) == 0 ||
       path.rfind("/vendor/", 0) == 0) {
@@ -622,6 +623,15 @@ int collect_candidates_cb(struct dl_phdr_info* info, size_t /*size*/, void* data
 
   uintptr_t fbase = static_cast<uintptr_t>(info->dlpi_addr);
   if (fbase == 0) return 0;
+
+  const uintptr_t self_addr = reinterpret_cast<uintptr_t>(&collect_candidates_cb);
+  for (size_t i = 0; i < info->dlpi_phnum; ++i) {
+    const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+    if (ph.p_type != PT_LOAD || ph.p_memsz == 0) continue;
+    uintptr_t seg_start = fbase + static_cast<uintptr_t>(ph.p_vaddr);
+    uintptr_t seg_end = seg_start + static_cast<uintptr_t>(ph.p_memsz);
+    if (seg_end > seg_start && self_addr >= seg_start && self_addr < seg_end) return 0;
+  }
 
   auto* out = static_cast<std::vector<PhdrCandidate>*>(data);
   PhdrCandidate cand;

@@ -165,8 +165,16 @@ internal class AxiomCapCa(val certificate: X509Certificate) {
         @Volatile private var alias = DEFAULT_ALIAS
         @Volatile private var legacyAlias = DEFAULT_LEGACY_ALIAS
         @Volatile private var issuingPair: KeyPair? = null
+        private val signingKeyLock = Any()
+        @Volatile private var cachedKeyHash: ByteArray? = null
+        @Volatile private var cachedSigningKey: PrivateKey? = null
 
         private fun store() = KeyStore.getInstance(STORE).apply { load(null) }
+
+        private fun clearSigningKeyCache() = synchronized(signingKeyLock) {
+            cachedKeyHash = null
+            cachedSigningKey = null
+        }
 
         @Synchronized
         internal fun <T> withAliasesForTest(alias: String, legacyAlias: String, block: () -> T): T {
@@ -174,11 +182,13 @@ internal class AxiomCapCa(val certificate: X509Certificate) {
             val prevLegacyAlias = this.legacyAlias
             this.alias = alias
             this.legacyAlias = legacyAlias
+            clearSigningKeyCache()
             return try {
                 block()
             } finally {
                 this.alias = prevAlias
                 this.legacyAlias = prevLegacyAlias
+                clearSigningKeyCache()
             }
         }
 
@@ -212,6 +222,7 @@ internal class AxiomCapCa(val certificate: X509Certificate) {
             // A failed write must leave any previously working certificate in place.
             val result = write(ca)
             keys.setKeyEntry(targetAlias, pair.private, null, arrayOf(ca.certificate))
+            clearSigningKeyCache()
             return result
         }
 
@@ -244,18 +255,38 @@ internal class AxiomCapCa(val certificate: X509Certificate) {
             }
         }
 
-        private fun signingKey(publicKeyHash: ByteArray): PrivateKey {
+        private fun signingKey(publicKeyHash: ByteArray, bypassCache: Boolean = false): PrivateKey {
             issuingPair?.let { pair ->
                 if (pair.public.encoded.sha256Bytes().contentEquals(publicKeyHash)) {
                     return pair.private
                 }
             }
-            val keys = store()
-            for (candidate in listOf(alias, legacyAlias)) {
-                val ca = keys.caAt(candidate) ?: continue
-                if (ca.certificate.publicKey.encoded.sha256Bytes().contentEquals(publicKeyHash)) {
-                    val key = keys.getKey(candidate, null) as? PrivateKey
-                    if (key != null) return key
+            if (!bypassCache) {
+                val h = cachedKeyHash
+                val k = cachedSigningKey
+                if (h != null && k != null && h.contentEquals(publicKeyHash)) {
+                    return k
+                }
+            }
+            synchronized(signingKeyLock) {
+                if (!bypassCache) {
+                    val h = cachedKeyHash
+                    val k = cachedSigningKey
+                    if (h != null && k != null && h.contentEquals(publicKeyHash)) {
+                        return k
+                    }
+                }
+                val keys = store()
+                for (candidate in listOf(alias, legacyAlias)) {
+                    val ca = keys.caAt(candidate) ?: continue
+                    if (ca.certificate.publicKey.encoded.sha256Bytes().contentEquals(publicKeyHash)) {
+                        val key = keys.getKey(candidate, null) as? PrivateKey
+                        if (key != null) {
+                            cachedKeyHash = publicKeyHash.copyOf()
+                            cachedSigningKey = key
+                            return key
+                        }
+                    }
                 }
             }
             error("HTTPS 抓包证书签名不可用")
@@ -263,11 +294,24 @@ internal class AxiomCapCa(val certificate: X509Certificate) {
 
         fun signDigest(publicKeyHash: ByteArray, digest: ByteArray): ByteArray {
             require(publicKeyHash.size == 32 && digest.size == 32)
+            fun signWith(key: PrivateKey): ByteArray =
+                Signature.getInstance("NONEwithECDSA").run {
+                    initSign(key)
+                    update(digest)
+                    sign()
+                }
             val key = signingKey(publicKeyHash)
-            return Signature.getInstance("NONEwithECDSA").run {
-                initSign(key)
-                update(digest)
-                sign()
+            return try {
+                signWith(key)
+            } catch (first: Exception) {
+                // Reload from AndroidKeyStore once in case the cached handle was invalidated.
+                clearSigningKeyCache()
+                val refreshed = try {
+                    signingKey(publicKeyHash, bypassCache = true)
+                } catch (_: Exception) {
+                    throw first
+                }
+                signWith(refreshed)
             }
         }
     }

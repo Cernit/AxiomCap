@@ -116,6 +116,34 @@ bool decode_hex_32(std::string_view hex, std::array<uint8_t, 32>* out) {
   return any_nonzero;
 }
 
+bool is_valid_bundle_dir(std::string_view dir) {
+  if (dir.empty()) return true;
+  if (dir.size() > 256) return false;
+  constexpr std::string_view kPrefixUser0 = "/data/user/0/dev.axiomcap/";
+  constexpr std::string_view kPrefixLegacy = "/data/data/dev.axiomcap/";
+  bool ok_prefix =
+      (dir.size() > kPrefixUser0.size() && dir.substr(0, kPrefixUser0.size()) == kPrefixUser0) ||
+      (dir.size() > kPrefixLegacy.size() && dir.substr(0, kPrefixLegacy.size()) == kPrefixLegacy);
+  if (!ok_prefix) return false;
+  for (char c : dir) {
+    if (!(is_ascii_alnum_or_underscore(c) || c == '/' || c == '.' || c == '-')) {
+      return false;
+    }
+  }
+  // Disallow parent traversal segments ("..") or double slashes.
+  size_t i = 0;
+  while (i < dir.size()) {
+    size_t slash = dir.find('/', i);
+    std::string_view seg =
+        (slash == std::string_view::npos) ? dir.substr(i) : dir.substr(i, slash - i);
+    if (seg == "..") return false;
+    if (i > 0 && seg.empty() && slash != std::string_view::npos) return false;
+    if (slash == std::string_view::npos) break;
+    i = slash + 1;
+  }
+  return true;
+}
+
 bool is_valid_package_name(std::string_view pkg) {
   if (pkg.empty() || pkg.size() > kMaxPackageLen) return false;
   size_t segments = 0;
@@ -206,6 +234,10 @@ ConfigParseResult parse_config_v1(std::string_view text) {
   bool seen_enable_native = false;
   bool seen_enable_java = false;
   bool seen_enable_static_tls = false;
+  bool seen_replay_delegate_fallback = false;
+  bool seen_java_provider_mode = false;
+  bool seen_bundle_transport = false;
+  bool seen_bundle_dir = false;
   bool seen_ca_sha256 = false;
   bool seen_ca_subject_hash = false;
   bool seen_ca_der_b64 = false;
@@ -320,6 +352,44 @@ ConfigParseResult parse_config_v1(std::string_view text) {
       if (!parse_bool_01(val, &res.config.enable_static_tls)) {
         res.error = "invalid enable_static_tls";
         return res;
+      }
+    } else if (key == "replay_delegate_fallback") {
+      if (!mark_once(seen_replay_delegate_fallback)) return res;
+      if (!parse_bool_01(val, &res.config.replay_delegate_fallback)) {
+        res.error = "invalid replay_delegate_fallback";
+        return res;
+      }
+    } else if (key == "java_provider_mode") {
+      if (!mark_once(seen_java_provider_mode)) return res;
+      if (val == "auto") {
+        res.config.java_provider_mode = JavaProviderMode::kAuto;
+      } else if (val == "minimal") {
+        res.config.java_provider_mode = JavaProviderMode::kMinimal;
+      } else if (val == "full") {
+        res.config.java_provider_mode = JavaProviderMode::kFull;
+      } else {
+        res.error = "invalid java_provider_mode";
+        return res;
+      }
+    } else if (key == "bundle_transport") {
+      if (!mark_once(seen_bundle_transport)) return res;
+      if (val == "ext") {
+        res.config.bundle_transport = BundleTransport::kExt;
+      } else if (val == "shm") {
+        res.config.bundle_transport = BundleTransport::kShm;
+      } else {
+        res.error = "invalid bundle_transport";
+        return res;
+      }
+    } else if (key == "bundle_dir") {
+      if (!mark_once(seen_bundle_dir)) return res;
+      if (!is_valid_bundle_dir(val)) {
+        res.error = "invalid bundle_dir";
+        return res;
+      }
+      res.config.bundle_dir.assign(val.data(), val.size());
+      while (res.config.bundle_dir.size() > 1 && res.config.bundle_dir.back() == '/') {
+        res.config.bundle_dir.pop_back();
       }
     } else if (key == "ca_sha256") {
       if (!mark_once(seen_ca_sha256)) return res;

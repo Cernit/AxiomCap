@@ -330,9 +330,9 @@ func TestTProxyLocalHTTPProxyConnectHTTPSAndUnpinShadowReplay(t *testing.T) {
 	if x.Host != "pinned.example.test" || x.Port != 443 || x.App != "dev.netlab" || x.Source != "Root 透明代理 · HTTPS 抓包" {
 		t.Fatalf("unexpected exchange: %+v", x)
 	}
-	// Proxy should have handled both the shadow cert probe CONNECT and the upstream HTTPS CONNECT.
-	if got := proxy.connectCalls.Load(); got < 2 {
-		t.Fatalf("proxy CONNECT count = %d, want >= 2 (probe + request)", got)
+	// Unified preconnect should reuse a single proxy CONNECT for both shadow cert capture and HTTPS forwarding.
+	if got := proxy.connectCalls.Load(); got != 1 {
+		t.Fatalf("proxy CONNECT count = %d, want 1 (unified preconnect)", got)
 	}
 	proxy.mu.Lock()
 	defer proxy.mu.Unlock()

@@ -54,13 +54,16 @@ void test_live_policy_roundtrip_and_expiry() {
   EXPECT_TRUE(!out.is_capture_live(1700000120));
   EXPECT_TRUE(!out.is_capture_live(1700000200));
 
-  // Switch live to permissive mode without app restart.
+  // Switch live to permissive mode + delegate fallback + bundle_shm without app restart.
   snap.permissive = 1;
+  snap.extra_flags = axiom::kLiveFlagReplayDelegateFallback | axiom::kLiveFlagBundleTransportShm;
   axiom::write_live_policy_shm(&shm, snap);
   EXPECT_TRUE(axiom::read_live_policy_shm(&shm, &out));
   EXPECT_TRUE(out.seq == 4);
   EXPECT_TRUE(out.is_capture_live(1700000000));
   EXPECT_TRUE(out.is_permissive_live(1700000000));
+  EXPECT_TRUE(out.replay_delegate_fallback());
+  EXPECT_TRUE(out.bundle_transport_shm());
 
   // Stop capture / remove from scope: key bytes must be wiped to zero.
   axiom::LivePolicySnapshot stopped{};
@@ -137,6 +140,10 @@ void test_telemetry_shm_harvest_and_sanitization() {
   axiom::record_telemetry_event(&telem, axiom::EventType::kJavaBypass);
   axiom::record_telemetry_event(&telem, axiom::EventType::kStaticTlsBypass);
   axiom::record_telemetry_event(&telem, axiom::EventType::kCaMismatchReject);
+  axiom::record_telemetry_event(&telem, axiom::EventType::kReplayDelegateOk);
+  axiom::record_telemetry_event(&telem, axiom::EventType::kReplayDelegateRejected);
+  axiom::record_telemetry_event(&telem, axiom::EventType::kBundleLookupMiss);
+  axiom::record_telemetry_event(&telem, axiom::EventType::kJavaProviderFallback);
 
   EXPECT_TRUE(axiom::harvest_telemetry_shm(&telem, &cursor, &delta));
   EXPECT_TRUE(delta.init_just_completed);
@@ -147,6 +154,10 @@ void test_telemetry_shm_harvest_and_sanitization() {
   EXPECT_TRUE(delta.java_hits == 1);
   EXPECT_TRUE(delta.static_tls_hits == 1);
   EXPECT_TRUE(delta.ca_mismatch == 1);
+  EXPECT_TRUE(delta.replay_delegate_ok == 1);
+  EXPECT_TRUE(delta.replay_delegate_rejected == 1);
+  EXPECT_TRUE(delta.bundle_lookup_miss == 1);
+  EXPECT_TRUE(delta.java_provider_fallback == 1);
   EXPECT_TRUE(!delta.java_degraded_newly_set);
 
   // Second harvest with no new events yields no changes and does NOT re-trigger init_just_completed.
@@ -174,12 +185,84 @@ void test_telemetry_shm_harvest_and_sanitization() {
   EXPECT_TRUE(delta.native_hits == 100000ULL);
 }
 
+void test_bundle_shm_seqlock_and_clear() {
+  auto* shm = new axiom::BundleShm();
+  std::memset(shm, 0, sizeof(*shm));
+  axiom::BundleShmEntry out{};
+
+  uint8_t serial1[16];
+  std::memset(serial1, 0x11, sizeof(serial1));
+  serial1[0] = 0x51;
+  uint8_t tag1[32];
+  std::memset(tag1, 0xA1, sizeof(tag1));
+  uint8_t payload1[128];
+  std::memset(payload1, 0x3C, sizeof(payload1));
+
+  // Uninitialized BundleShm must fail-closed.
+  EXPECT_TRUE(!axiom::find_bundle_shm_slot(shm, 7, serial1, &out));
+
+  axiom::init_bundle_shm(shm);
+  EXPECT_TRUE(!axiom::find_bundle_shm_slot(shm, 7, serial1, &out));
+
+  EXPECT_TRUE(axiom::write_bundle_shm_slot(shm, 7, serial1, 0x03, tag1, payload1, sizeof(payload1)));
+  EXPECT_TRUE(axiom::find_bundle_shm_slot(shm, 7, serial1, &out));
+  EXPECT_TRUE(out.session_mac_gen == 7);
+  EXPECT_TRUE(out.flags == 0x03);
+  EXPECT_TRUE(out.payload_len == sizeof(payload1));
+  EXPECT_TRUE(std::memcmp(out.hmac_tag, tag1, 32) == 0);
+  EXPECT_TRUE(std::memcmp(out.payload, payload1, sizeof(payload1)) == 0);
+
+  // Wrong generation must miss.
+  EXPECT_TRUE(!axiom::find_bundle_shm_slot(shm, 8, serial1, &out));
+
+  // Concurrent writer + reader seqlock consistency test.
+  std::atomic<bool> done{false};
+  std::thread writer([&]() {
+    for (uint32_t i = 1; i <= 400; ++i) {
+      uint8_t ser[16];
+      std::memset(ser, static_cast<int>(i & 0xFF), sizeof(ser));
+      ser[0] = 0x40 | static_cast<uint8_t>(i & 0x3F);
+      uint8_t tg[32];
+      std::memset(tg, static_cast<int>(i & 0xFF), sizeof(tg));
+      uint8_t pl[64];
+      std::memset(pl, static_cast<int>(i & 0xFF), sizeof(pl));
+      axiom::write_bundle_shm_slot(shm, 9, ser, 0x01, tg, pl, sizeof(pl));
+    }
+    done.store(true, std::memory_order_release);
+  });
+
+  size_t verified_reads = 0;
+  while (!done.load(std::memory_order_acquire)) {
+    uint8_t probe[16];
+    std::memset(probe, 0x20, sizeof(probe));
+    probe[0] = 0x60;
+    axiom::BundleShmEntry tmp{};
+    if (axiom::find_bundle_shm_slot(shm, 9, probe, &tmp)) {
+      EXPECT_TRUE(tmp.payload_len == 64);
+      for (uint32_t j = 0; j < tmp.payload_len; ++j) {
+        EXPECT_TRUE(tmp.payload[j] == 0x20);
+      }
+      ++verified_reads;
+    }
+  }
+  writer.join();
+  (void)verified_reads;
+
+  // Clear wipes all slots immediately (instant capture stop revocation).
+  axiom::clear_bundle_shm(shm);
+  EXPECT_TRUE(!axiom::find_bundle_shm_slot(shm, 7, serial1, &out));
+  EXPECT_TRUE(shm->active_mac_gen.load() == 0);
+
+  delete shm;
+}
+
 }  // namespace
 
 int main() {
   test_live_policy_roundtrip_and_expiry();
   test_live_policy_seqlock_concurrency();
   test_telemetry_shm_harvest_and_sanitization();
+  test_bundle_shm_seqlock_and_clear();
   std::printf("shm_ipc_test: ALL PASSED\n");
   return 0;
 }

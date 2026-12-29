@@ -101,6 +101,11 @@ type Config struct {
 	HTTPS                 bool
 	UnpinMacKey           []byte   `json:",omitempty"`
 	UnpinMacGen           uint64   `json:",omitempty"`
+	UpstreamPreconnect    *bool    `json:",omitempty"`
+	UpstreamMirror        *bool    `json:",omitempty"`
+	PreconnectIdleMs      int      `json:",omitempty"`
+	BundleTransport       string   `json:",omitempty"`
+	BundleDir             string   `json:",omitempty"`
 	LocalProxies          []string `json:",omitempty"`
 	Rules                 []Rule
 	Scripts               []Script
@@ -158,6 +163,7 @@ type Engine struct {
 	control        captureControl
 	// Nil in production, so every upstream TLS connection uses system trust.
 	originRoots    *x509.CertPool
+	metrics        unpinMetrics
 	signDigest     func(keyHash, digest []byte) ([]byte, error)
 	openExport     func(operation string) int
 	originalDst    func(*net.TCPConn) (net.IP, int, error)
@@ -308,7 +314,7 @@ func (e *Engine) setCA(ctx context.Context, ca *axiomCapCA) {
 		e.ca = ca
 	}
 }
-func (e *Engine) updateUnpinMac(macKey []byte, macGen uint64) {
+func (e *Engine) updateUnpinMac(macKey []byte, macGen uint64, bundleTransport, bundleDir string) {
 	e.mu.Lock()
 	if e.cfg.Mode != "debug" || e.cfg.Backend == "ecapture" {
 		e.mu.Unlock()
@@ -317,15 +323,106 @@ func (e *Engine) updateUnpinMac(macKey []byte, macGen uint64) {
 	if len(macKey) == 32 {
 		e.cfg.UnpinMacKey = append([]byte(nil), macKey...)
 		e.cfg.UnpinMacGen = macGen
+		if bundleTransport != "" {
+			e.cfg.BundleTransport = bundleTransport
+		}
+		if bundleDir != "" {
+			e.cfg.BundleDir = bundleDir
+		}
 	} else {
 		e.cfg.UnpinMacKey = nil
 		e.cfg.UnpinMacGen = 0
 	}
 	ca := e.ca
+	transport := e.cfg.bundleTransportMode()
+	dir := e.cfg.BundleDir
 	e.mu.Unlock()
 	if ca != nil {
+		ca.setBundleTransport(transport, dir)
 		ca.setShadowMac(macKey, macGen)
 	}
+}
+
+func (c Config) upstreamPreconnectEnabled(hasShadowMac bool) bool {
+	if c.UpstreamPreconnect != nil {
+		return *c.UpstreamPreconnect
+	}
+	return hasShadowMac
+}
+
+func (c Config) upstreamMirrorEnabled(hasShadowMac bool) bool {
+	if c.UpstreamMirror != nil {
+		return *c.UpstreamMirror
+	}
+	return hasShadowMac
+}
+
+func (c Config) preconnectIdleTimeout() time.Duration {
+	if c.PreconnectIdleMs > 0 {
+		return time.Duration(c.PreconnectIdleMs) * time.Millisecond
+	}
+	return defaultPreconnectIdleTimeout
+}
+
+func (c Config) bundleTransportMode() string {
+	if c.BundleTransport == "shm" && c.BundleDir != "" {
+		return "shm"
+	}
+	return "ext"
+}
+
+// shouldSkipPreconnect avoids opening an upstream TLS connection ahead of HTTP parsing
+// when the target host is covered by an enabled local responder/mock plugin, simulated
+// disconnect, or path-level block rule (preserving zero-upstream-connect guarantees).
+func (c Config) shouldSkipPreconnect(f flow, session string) bool {
+	if c.Mode != "debug" {
+		return false
+	}
+	for i := range c.Rules {
+		r := &c.Rules[i]
+		if !r.Enabled || r.Action != "block" {
+			continue
+		}
+		// Require an explicit host or IP scope so a path-only global block rule
+		// (e.g. block "/local" on any host) does not disable preconnect globally.
+		if r.Host == "" && r.IP == "" {
+			continue
+		}
+		if r.App != "" && r.App != f.App {
+			continue
+		}
+		if r.Host != "" && domain(r.Host) != domain(f.Host) {
+			continue
+		}
+		if r.IP != "" && !net.ParseIP(r.IP).Equal(net.ParseIP(f.IP)) {
+			continue
+		}
+		return true
+	}
+	if h := c.plugins; h != nil && session != "" {
+		h.mu.RLock()
+		defer h.mu.RUnlock()
+		if h.session != session {
+			return false
+		}
+		if g := h.network; g != nil && g.session == session && g.profile.DropPercent >= 100 {
+			if (g.scope.App == "" || g.scope.App == f.App) &&
+				(g.scope.Host == "" || domain(g.scope.Host) == domain(f.Host)) {
+				return true
+			}
+		}
+		for _, p := range h.list {
+			if !p.saved.Enabled || len(p.pkg.Manifest.Contributes["responders"]) == 0 || p.saved.Scope.Host == "" {
+				continue
+			}
+			sc := p.saved.Scope
+			if (sc.App == "" || sc.App == f.App) &&
+				domain(sc.Host) == domain(f.Host) {
+				return true
+			}
+		}
+	}
+	return false
 }
 func domain(s string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), ".")) }
 func hostname(s string) string {

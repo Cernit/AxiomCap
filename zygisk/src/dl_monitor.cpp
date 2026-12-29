@@ -12,9 +12,14 @@
 #include "plt_hook.h"
 #include "xdl.h"
 
-#define DL_TAG "AxiomDlMon"
+#ifdef AXIOM_DEBUG_LOGS
+#define DL_TAG "tls_dl"
 #define DL_LOGI(...) __android_log_print(ANDROID_LOG_INFO, DL_TAG, __VA_ARGS__)
 #define DL_LOGW(...) __android_log_print(ANDROID_LOG_WARN, DL_TAG, __VA_ARGS__)
+#else
+#define DL_LOGI(...) ((void)0)
+#define DL_LOGW(...) ((void)0)
+#endif
 
 namespace axiom {
 

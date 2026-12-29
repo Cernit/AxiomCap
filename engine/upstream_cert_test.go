@@ -245,11 +245,17 @@ func TestUpstreamCertCacheSingleflightAndNegativeCache(t *testing.T) {
 		t.Fatalf("singleflight probe calls = %d, want 1", got)
 	}
 
-	// Second lookup within 15m TTL hits cache.
-	now = now.Add(14 * time.Minute)
+	// Second lookup within 60s fallback TTL hits cache.
+	now = now.Add(45 * time.Second)
 	b := cache.lookup(context.Background(), "1.2.3.4:443", "sf.test", false)
 	if b.failed || calls.Load() != 1 {
-		t.Fatalf("expected cache hit, calls=%d", calls.Load())
+		t.Fatalf("expected cache hit within 60s, calls=%d", calls.Load())
+	}
+	// After 60s TTL expires, re-probes.
+	now = now.Add(20 * time.Second)
+	b = cache.lookup(context.Background(), "1.2.3.4:443", "sf.test", false)
+	if b.failed || calls.Load() != 2 {
+		t.Fatalf("expected cache expiry after 60s, calls=%d", calls.Load())
 	}
 
 	// Negative cache test.

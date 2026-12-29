@@ -291,6 +291,10 @@ func (e *Engine) explicitProxyHandler(ctx context.Context, f flow, ca *axiomCapC
 }
 
 func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTripper) http.HandlerFunc {
+	return e.proxyWithPreconnect(f, secure, session, origin, nil)
+}
+
+func (e *Engine) proxyWithPreconnect(f flow, secure bool, session string, origin http.RoundTripper, pre *upstreamPreconnect) http.HandlerFunc {
 	return func(w http.ResponseWriter, in *http.Request) {
 		c, s, _ := e.config()
 		if s != session || c.Mode != "debug" {
@@ -462,7 +466,9 @@ func (e *Engine) proxy(f flow, secure bool, session string, origin http.RoundTri
 		var requestPreview *upload
 		check := func(stage string, r *Rule) (decision, bool) {
 			before := time.Now()
+			pre.pauseIdle()
 			d := e.pause(in.Context(), &x, stage, r)
+			pre.resumeIdle()
 			waited += time.Since(before)
 			if d.Action != pass && d.Action != edit {
 				reason := "请求未发送"

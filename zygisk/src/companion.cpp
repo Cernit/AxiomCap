@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
 #include <fcntl.h>
 #include <map>
 #include <mutex>
@@ -14,6 +15,7 @@
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 #include "breaker.h"
@@ -23,7 +25,7 @@
 #include "shm_ipc.h"
 #include "zygisk.hpp"
 
-#define LOG_TAG "AxiomUnpinCompanion"
+#define LOG_TAG "tls_comp"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
@@ -53,6 +55,7 @@ struct ShmSlot {
   int32_t pid = 0;
   LivePolicyShm* live_ptr = nullptr;
   const TelemetryShm* telem_ptr = nullptr;
+  BundleShm* bundle_ptr = nullptr;
   TelemetryCursor cursor;
 };
 
@@ -83,6 +86,10 @@ struct CompanionState {
   uint64_t total_static_tls_bypass = 0;
   uint64_t total_ca_mismatch = 0;
   uint64_t total_static_tls_miss = 0;
+  uint64_t total_replay_delegate_ok = 0;
+  uint64_t total_replay_delegate_rejected = 0;
+  uint64_t total_bundle_lookup_miss = 0;
+  uint64_t total_java_provider_fallback = 0;
   std::map<std::string, ProcRecord> procs;
   std::map<std::string, ShmSlot> shm_slots;
   int wake_efd = -1;
@@ -255,6 +262,10 @@ void flush_status_locked(CompanionState& st, bool force) {
   out += "total_flutter_bypass=" + std::to_string(st.total_static_tls_bypass) + "\n";
   out += "total_ca_mismatch=" + std::to_string(st.total_ca_mismatch) + "\n";
   out += "total_flutter_miss=" + std::to_string(st.total_static_tls_miss) + "\n";
+  out += "total_replay_delegate_ok=" + std::to_string(st.total_replay_delegate_ok) + "\n";
+  out += "total_replay_delegate_rejected=" + std::to_string(st.total_replay_delegate_rejected) + "\n";
+  out += "total_bundle_lookup_miss=" + std::to_string(st.total_bundle_lookup_miss) + "\n";
+  out += "total_java_provider_fallback=" + std::to_string(st.total_java_provider_fallback) + "\n";
   for (const auto& [key, rec] : st.procs) {
     out += "proc=" + rec.package_name + "|" + std::to_string(rec.pid) + "|" +
            std::to_string(rec.generation) + "|" + std::to_string(rec.native_status) + "|" +
@@ -363,6 +374,21 @@ bool handle_query_policy(int client,
   if (cfg.enable_java) flags |= kFlagEnableJava;
   if (cfg.enable_static_tls) flags |= kFlagEnableStaticTls;
   if (capture_live) flags |= kFlagCaptureActive;
+  if (cfg.replay_delegate_fallback) flags |= kFlagReplayDelegateFallback;
+  switch (cfg.java_provider_mode) {
+    case JavaProviderMode::kAuto:
+      flags |= kFlagJavaProviderAuto;
+      break;
+    case JavaProviderMode::kMinimal:
+      flags |= kFlagJavaProviderMinimal;
+      break;
+    case JavaProviderMode::kFull:
+      flags |= kFlagJavaProviderFull;
+      break;
+  }
+  if (cfg.bundle_transport == BundleTransport::kShm && !cfg.bundle_dir.empty()) {
+    flags |= kFlagBundleTransportShm;
+  }
 
   resp.should_hook = 1;
   resp.skip_reason = static_cast<uint32_t>(SkipReason::kNone);
@@ -477,6 +503,18 @@ void handle_report_event(const std::vector<uint8_t>& payload) {
     case EventType::kJavaDegraded:
       rec.java_status = static_cast<uint32_t>(LayerStatus::kDegraded);
       break;
+    case EventType::kReplayDelegateOk:
+      st.total_replay_delegate_ok += delta;
+      break;
+    case EventType::kReplayDelegateRejected:
+      st.total_replay_delegate_rejected += delta;
+      break;
+    case EventType::kBundleLookupMiss:
+      st.total_bundle_lookup_miss += delta;
+      break;
+    case EventType::kJavaProviderFallback:
+      st.total_java_provider_fallback += delta;
+      break;
   }
   flush_status_locked(st, true);
 }
@@ -499,6 +537,12 @@ bool handle_query_live(int client) {
     }
     copy_cstr(resp.ca_sha256, sizeof(resp.ca_sha256), cfg.ca_sha256.c_str());
     copy_cstr(resp.ca_subject_hash, sizeof(resp.ca_subject_hash), cfg.ca_subject_hash.c_str());
+    uint8_t extra = 0;
+    if (cfg.replay_delegate_fallback) extra |= static_cast<uint8_t>(kLiveFlagReplayDelegateFallback);
+    if (cfg.bundle_transport == BundleTransport::kShm && !cfg.bundle_dir.empty()) {
+      extra |= static_cast<uint8_t>(kLiveFlagBundleTransportShm);
+    }
+    resp.extra_flags = extra;
   }
   return send_ipc_frame(client, IpcOp::kQueryLive, &resp, sizeof(resp));
 }
@@ -534,6 +578,12 @@ LivePolicySnapshot build_live_policy_snapshot(const ConfigParseResult& parsed,
   snap.permissive = (live && cfg.mode == PolicyMode::kPermissive) ? 1 : 0;
   snap.capture_expires_at = live ? cfg.capture_expires_at : 0;
   snap.session_mac_gen = cfg.session_mac_gen;
+  uint32_t extra = 0;
+  if (cfg.replay_delegate_fallback) extra |= kLiveFlagReplayDelegateFallback;
+  if (cfg.bundle_transport == BundleTransport::kShm && !cfg.bundle_dir.empty()) {
+    extra |= kLiveFlagBundleTransportShm;
+  }
+  snap.extra_flags = extra;
   if (live && cfg.has_session_mac_key) {
     snap.has_mac_key = 1;
     std::memcpy(snap.session_mac_key, cfg.session_mac_key.data(), sizeof(snap.session_mac_key));
@@ -551,6 +601,10 @@ void unmap_shm_slot(ShmSlot& slot) {
   if (slot.telem_ptr != nullptr) {
     munmap(const_cast<TelemetryShm*>(slot.telem_ptr), kShmPageSize);
     slot.telem_ptr = nullptr;
+  }
+  if (slot.bundle_ptr != nullptr) {
+    munmap(slot.bundle_ptr, kBundleShmSize);
+    slot.bundle_ptr = nullptr;
   }
 }
 
@@ -585,6 +639,10 @@ void apply_telemetry_delta_locked(CompanionState& st,
   st.total_static_tls_bypass += delta.static_tls_hits;
   st.total_ca_mismatch += delta.ca_mismatch;
   st.total_static_tls_miss += delta.static_tls_miss;
+  st.total_replay_delegate_ok += delta.replay_delegate_ok;
+  st.total_replay_delegate_rejected += delta.replay_delegate_rejected;
+  st.total_bundle_lookup_miss += delta.bundle_lookup_miss;
+  st.total_java_provider_fallback += delta.java_provider_fallback;
   if (delta.java_degraded_newly_set) {
     rec.java_status = static_cast<uint32_t>(LayerStatus::kDegraded);
   }
@@ -630,15 +688,107 @@ void wake_shm_watcher(CompanionState& st) {
   }
 }
 
+constexpr size_t kBundleFileHeaderSize = 68;
+
+uint32_t read_u32_le_buf(const uint8_t* p) {
+  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+         (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+uint64_t read_u64_le_buf(const uint8_t* p) {
+  uint64_t v = 0;
+  for (int i = 0; i < 8; ++i) v |= static_cast<uint64_t>(p[i]) << (i * 8);
+  return v;
+}
+
+bool ingest_bundle_file_into_slots_locked(CompanionState& st,
+                                          const std::string& pkg,
+                                          const std::string& file_path,
+                                          uint64_t expected_gen) {
+  int fd = open(file_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return false;
+  struct stat sb{};
+  if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+      sb.st_size < static_cast<off_t>(kBundleFileHeaderSize) ||
+      static_cast<size_t>(sb.st_size) > kBundleFileHeaderSize + kBundleShmMaxPayload) {
+    close(fd);
+    return false;
+  }
+  std::vector<uint8_t> raw(static_cast<size_t>(sb.st_size));
+  size_t off = 0;
+  while (off < raw.size()) {
+    ssize_t n = read(fd, raw.data() + off, raw.size() - off);
+    if (n > 0) {
+      off += static_cast<size_t>(n);
+    } else if (n < 0 && errno == EINTR) {
+      continue;
+    } else {
+      break;
+    }
+  }
+  close(fd);
+  if (off != raw.size()) return false;
+
+  const uint8_t* p = raw.data();
+  if (p[0] != 'A' || p[1] != 'X' || p[2] != 'B' || p[3] != '2' || p[4] != 2) {
+    return false;
+  }
+  uint8_t flags = p[5];
+  uint64_t mac_gen = read_u64_le_buf(p + 8);
+  if (mac_gen == 0 || mac_gen != expected_gen) {
+    unlink(file_path.c_str());
+    return false;
+  }
+  const uint8_t* serial16 = p + 16;
+  const uint8_t* hmac_tag = p + 32;
+  uint32_t tail_len = read_u32_le_buf(p + 64);
+  if (tail_len == 0 || tail_len > kBundleShmMaxPayload ||
+      kBundleFileHeaderSize + tail_len != raw.size()) {
+    return false;
+  }
+
+  bool delivered = false;
+  for (auto& [k, slot] : st.shm_slots) {
+    if (slot.bundle_ptr != nullptr && slot.package_name == pkg) {
+      if (write_bundle_shm_slot(slot.bundle_ptr, mac_gen, serial16, flags, hmac_tag,
+                                p + kBundleFileHeaderSize, tail_len)) {
+        delivered = true;
+      }
+    }
+  }
+  if (delivered) {
+    unlink(file_path.c_str());
+  }
+  return delivered;
+}
+
+void sweep_bundle_dir_for_pkg_locked(CompanionState& st,
+                                     const std::string& bundle_dir,
+                                     uint64_t mac_gen,
+                                     const std::string& pkg) {
+  if (bundle_dir.empty() || mac_gen == 0 || !is_valid_package_name(pkg)) return;
+  std::string pkg_dir = bundle_dir + "/" + std::to_string(mac_gen) + "/" + pkg;
+  DIR* d = opendir(pkg_dir.c_str());
+  if (d == nullptr) return;
+  struct dirent* ent = nullptr;
+  while ((ent = readdir(d)) != nullptr) {
+    if (ent->d_name[0] == '.') continue;
+    std::string name(ent->d_name);
+    if (name.size() < 5 || name.compare(name.size() - 4, 4, ".bin") != 0) continue;
+    ingest_bundle_file_into_slots_locked(st, pkg, pkg_dir + "/" + name, mac_gen);
+  }
+  closedir(d);
+}
+
 void shm_watcher_loop() {
   ensure_data_dir();
   int inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-  int watch_fd = -1;
+  int data_wd = -1;
   if (inotify_fd >= 0) {
-    watch_fd = inotify_add_watch(
+    data_wd = inotify_add_watch(
         inotify_fd, kDataDir,
         IN_MOVED_TO | IN_CLOSE_WRITE | IN_CREATE | IN_DELETE | IN_MOVED_FROM);
-    if (watch_fd < 0) {
+    if (data_wd < 0) {
       close(inotify_fd);
       inotify_fd = -1;
     }
@@ -647,6 +797,27 @@ void shm_watcher_loop() {
   auto& st = state();
   ConfigStatStamp last_stamp{};
   bool have_stamp = false;
+  ConfigParseResult cached_parsed{};
+  uint64_t last_bundle_gen = 0;
+  std::unordered_map<std::string, int> bundle_wds;
+
+  auto reset_bundle_watches = [&]() {
+    if (inotify_fd >= 0) {
+      for (const auto& [path, wd] : bundle_wds) {
+        if (wd >= 0) inotify_rm_watch(inotify_fd, wd);
+      }
+    }
+    bundle_wds.clear();
+  };
+
+  auto ensure_bundle_watch = [&](const std::string& dir) {
+    if (inotify_fd < 0 || dir.empty()) return;
+    if (bundle_wds.find(dir) != bundle_wds.end()) return;
+    int wd = inotify_add_watch(inotify_fd, dir.c_str(), IN_MOVED_TO | IN_CLOSE_WRITE | IN_CREATE);
+    if (wd >= 0) {
+      bundle_wds.emplace(dir, wd);
+    }
+  };
 
   while (true) {
     int timeout_ms = 1000;
@@ -656,13 +827,12 @@ void shm_watcher_loop() {
         timeout_ms = -1;
       } else {
         bool any_pending_init = false;
+        bool any_bundle_shm = false;
         for (const auto& [k, slot] : st.shm_slots) {
-          if (!slot.cursor.init_reported) {
-            any_pending_init = true;
-            break;
-          }
+          if (!slot.cursor.init_reported) any_pending_init = true;
+          if (slot.bundle_ptr != nullptr) any_bundle_shm = true;
         }
-        timeout_ms = any_pending_init ? 150 : 1000;
+        timeout_ms = any_pending_init ? 150 : (any_bundle_shm ? 250 : 1000);
       }
     }
 
@@ -706,13 +876,15 @@ void shm_watcher_loop() {
           const auto* ev = reinterpret_cast<const struct inotify_event*>(buf + off);
           if ((ev->mask & IN_Q_OVERFLOW) != 0) {
             woke_by_config_event = true;
-          } else if (ev->len > 0) {
-            size_t max_name = static_cast<size_t>(
-                std::min<ssize_t>(static_cast<ssize_t>(ev->len),
-                                  n - off - static_cast<ssize_t>(sizeof(struct inotify_event))));
-            std::string name = safe_fixed_string(ev->name, max_name);
-            if (name == "config.v1") {
-              woke_by_config_event = true;
+          } else if (ev->wd == data_wd) {
+            if (ev->len > 0) {
+              size_t max_name = static_cast<size_t>(
+                  std::min<ssize_t>(static_cast<ssize_t>(ev->len),
+                                    n - off - static_cast<ssize_t>(sizeof(struct inotify_event))));
+              std::string name = safe_fixed_string(ev->name, max_name);
+              if (name == "config.v1") {
+                woke_by_config_event = true;
+              }
             }
           }
           ssize_t step = static_cast<ssize_t>(sizeof(struct inotify_event) + ev->len);
@@ -724,9 +896,8 @@ void shm_watcher_loop() {
 
     ConfigStatStamp cur_stamp = stat_config_file();
     bool cfg_changed = !have_stamp || (cur_stamp != last_stamp) || woke_by_config_event;
-    ConfigParseResult parsed{};
     if (cfg_changed) {
-      parsed = load_live_config();
+      cached_parsed = load_live_config();
       last_stamp = cur_stamp;
       have_stamp = true;
     }
@@ -734,15 +905,43 @@ void shm_watcher_loop() {
     int64_t now = now_epoch_sec();
     std::lock_guard<std::mutex> lock(st.mu);
     if (cfg_changed) {
-      if (parsed.ok) {
-        st.last_config_gen = parsed.config.generation;
+      if (cached_parsed.ok) {
+        st.last_config_gen = cached_parsed.config.generation;
       }
       for (auto& [k, slot] : st.shm_slots) {
         write_live_policy_shm(
             slot.live_ptr,
-            build_live_policy_snapshot(parsed, slot.uid, slot.package_name, now));
+            build_live_policy_snapshot(cached_parsed, slot.uid, slot.package_name, now));
       }
     }
+
+    // Phase 4: Synchronize out-of-band BundleShm directories into per-package RO SHM slots.
+    bool bundle_active = cached_parsed.ok &&
+                         cached_parsed.config.enabled &&
+                         cached_parsed.config.is_capture_live(now) &&
+                         cached_parsed.config.bundle_transport == BundleTransport::kShm &&
+                         !cached_parsed.config.bundle_dir.empty() &&
+                         cached_parsed.config.session_mac_gen > 0;
+    uint64_t active_gen = bundle_active ? cached_parsed.config.session_mac_gen : 0;
+    if (active_gen != last_bundle_gen) {
+      for (auto& [k, slot] : st.shm_slots) {
+        if (slot.bundle_ptr != nullptr) clear_bundle_shm(slot.bundle_ptr);
+      }
+      reset_bundle_watches();
+      last_bundle_gen = active_gen;
+    }
+    if (bundle_active) {
+      const std::string& bdir = cached_parsed.config.bundle_dir;
+      std::string gen_dir = bdir + "/" + std::to_string(active_gen);
+      ensure_bundle_watch(bdir);
+      ensure_bundle_watch(gen_dir);
+      for (const auto& [k, slot] : st.shm_slots) {
+        if (slot.bundle_ptr == nullptr) continue;
+        ensure_bundle_watch(gen_dir + "/" + slot.package_name);
+        sweep_bundle_dir_for_pkg_locked(st, bdir, active_gen, slot.package_name);
+      }
+    }
+
     bool telem_changed = harvest_all_shm_telemetry_locked(st, now);
     if (cfg_changed || telem_changed) {
       flush_status_locked(st, true);
@@ -777,16 +976,22 @@ bool handle_attach_shm(int client,
     return false;
   }
 
+  const bool has_bundle = (req.flags & kAttachShmHasBundle) != 0;
   uint8_t tag1 = 0;
   uint8_t tag2 = 0;
+  uint8_t tag3 = 0;
   int live_fd = -1;
   int telem_fd = -1;
+  int bundle_fd = -1;
   bool got_fds = recv_fd_msg(client, &tag1, &live_fd) &&
                  recv_fd_msg(client, &tag2, &telem_fd) &&
-                 tag1 == 1 && tag2 == 2 && live_fd >= 0 && telem_fd >= 0;
+                 tag1 == 1 && tag2 == 2 && live_fd >= 0 && telem_fd >= 0 &&
+                 (!has_bundle ||
+                  (recv_fd_msg(client, &tag3, &bundle_fd) && tag3 == 3 && bundle_fd >= 0));
   if (!got_fds) {
     if (live_fd >= 0) close(live_fd);
     if (telem_fd >= 0) close(telem_fd);
+    if (bundle_fd >= 0) close(bundle_fd);
     resp.error_code = 3;
     send_ipc_frame(client, IpcOp::kAttachShm, &resp, sizeof(resp));
     return false;
@@ -794,21 +999,31 @@ bool handle_attach_shm(int client,
 
   struct stat st_live{};
   struct stat st_telem{};
+  struct stat st_bundle{};
   bool valid_stats = fstat(live_fd, &st_live) == 0 && fstat(telem_fd, &st_telem) == 0 &&
                      st_live.st_size >= static_cast<off_t>(kShmPageSize) &&
-                     st_telem.st_size >= static_cast<off_t>(kShmPageSize);
+                     st_telem.st_size >= static_cast<off_t>(kShmPageSize) &&
+                     (!has_bundle || (fstat(bundle_fd, &st_bundle) == 0 &&
+                                      st_bundle.st_size >= static_cast<off_t>(kBundleShmSize)));
   void* live_map = MAP_FAILED;
   void* telem_map = MAP_FAILED;
+  void* bundle_map = nullptr;
   if (valid_stats) {
     live_map = mmap(nullptr, kShmPageSize, PROT_READ | PROT_WRITE, MAP_SHARED, live_fd, 0);
     telem_map = mmap(nullptr, kShmPageSize, PROT_READ, MAP_SHARED, telem_fd, 0);
+    if (has_bundle) {
+      bundle_map = mmap(nullptr, kBundleShmSize, PROT_READ | PROT_WRITE, MAP_SHARED, bundle_fd, 0);
+    }
   }
   close(live_fd);
   close(telem_fd);
+  if (bundle_fd >= 0) close(bundle_fd);
 
-  if (live_map == MAP_FAILED || telem_map == MAP_FAILED) {
+  if (live_map == MAP_FAILED || telem_map == MAP_FAILED ||
+      (has_bundle && bundle_map == MAP_FAILED)) {
     if (live_map != MAP_FAILED) munmap(live_map, kShmPageSize);
     if (telem_map != MAP_FAILED) munmap(telem_map, kShmPageSize);
+    if (has_bundle && bundle_map != MAP_FAILED) munmap(bundle_map, kBundleShmSize);
     resp.error_code = 4;
     send_ipc_frame(client, IpcOp::kAttachShm, &resp, sizeof(resp));
     return false;
@@ -818,7 +1033,11 @@ bool handle_attach_shm(int client,
   ConfigParseResult parsed = load_live_config();
   auto* live_ptr = static_cast<LivePolicyShm*>(live_map);
   auto* telem_ptr = static_cast<const TelemetryShm*>(telem_map);
+  auto* bundle_ptr = has_bundle ? static_cast<BundleShm*>(bundle_map) : nullptr;
   write_live_policy_shm(live_ptr, build_live_policy_snapshot(parsed, uid, pkg, now));
+  if (bundle_ptr != nullptr) {
+    init_bundle_shm(bundle_ptr);
+  }
 
   auto& st = state();
   {
@@ -835,6 +1054,7 @@ bool handle_attach_shm(int client,
     slot.pid = pid;
     slot.live_ptr = live_ptr;
     slot.telem_ptr = telem_ptr;
+    slot.bundle_ptr = bundle_ptr;
     st.shm_slots.emplace(std::move(key), std::move(slot));
   }
   ensure_shm_watcher_started(st);

@@ -459,6 +459,9 @@ class CapApp : Application() {
         val unpinMac = if (next == "debug" && backend.controlsTraffic && capture.https) {
             unpin.currentEngineMac()
         } else null
+        val useBundleShm = unpinMac != null &&
+            unpin.config.bundleTransport == UnpinBundleTransport.SHM &&
+            (unpin.status?.installedVersionCode ?: 0) >= UnpinManager.HARDENING_CONFIG_MIN_VERSION_CODE
         return json(
             "Mode" to next,
             "Recording" to if (next == "debug") recordings.config(if (debug) activeLimits else recordingOptions) else null,
@@ -470,6 +473,11 @@ class CapApp : Application() {
             "HTTPS" to (next == "debug" && backend.controlsTraffic && capture.https),
             "UnpinMacKey" to unpinMac?.second,
             "UnpinMacGen" to unpinMac?.first,
+            "UpstreamPreconnect" to if (unpinMac != null) true else null,
+            "UpstreamMirror" to if (unpinMac != null) true else null,
+            "PreconnectIdleMs" to if (unpinMac != null) 30_000 else null,
+            "BundleTransport" to if (useBundleShm) "shm" else if (unpinMac != null) "ext" else null,
+            "BundleDir" to if (useBundleShm) unpin.bundleDirPath() else null,
             "TLS" to runtime.optJSONObject("TLS"),
             "Rules" to (runtime.optJSONArray("Rules") ?: JSONArray()),
             "RewriteOrder" to runtime.optJSONObject("RewriteOrder"),
@@ -571,10 +579,17 @@ class CapApp : Application() {
             if (needNewMac) {
                 val mac = unpin.currentEngineMac()
                 if (captureSetup.https && mac != null) {
+                    val useBundleShm = next.bundleTransport == UnpinBundleTransport.SHM &&
+                        (unpin.status?.installedVersionCode ?: 0) >= UnpinManager.HARDENING_CONFIG_MIN_VERSION_CODE
                     withContext(Dispatchers.Default) {
                         Bridge.invoke(
                             "unpinMac",
-                            "Config" to json("UnpinMacKey" to mac.second, "UnpinMacGen" to mac.first),
+                            "Config" to json(
+                                "UnpinMacKey" to mac.second,
+                                "UnpinMacGen" to mac.first,
+                                "BundleTransport" to if (useBundleShm) "shm" else "ext",
+                                "BundleDir" to if (useBundleShm) unpin.bundleDirPath() else null,
+                            ),
                         )
                     }
                 }

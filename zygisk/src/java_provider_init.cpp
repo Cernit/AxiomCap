@@ -12,9 +12,14 @@
 #include "native_hooks.h"
 #include "protocol.h"
 
-#define JP_TAG "AxiomJavaProvider"
+#ifdef AXIOM_DEBUG_LOGS
+#define JP_TAG "tls_prov"
 #define JP_LOGI(...) __android_log_print(ANDROID_LOG_INFO, JP_TAG, __VA_ARGS__)
 #define JP_LOGW(...) __android_log_print(ANDROID_LOG_WARN, JP_TAG, __VA_ARGS__)
+#else
+#define JP_LOGI(...) ((void)0)
+#define JP_LOGW(...) ((void)0)
+#endif
 
 namespace axiom {
 
@@ -28,6 +33,7 @@ jclass g_trust_manager_cls = nullptr;
 jmethodID g_tm_wrap_mid = nullptr;
 std::mutex g_wrap_mu;
 std::atomic<bool> g_app_config_wrapped{false};
+std::atomic<bool> g_full_provider_active{false};
 std::atomic<bool> g_repromote_scheduled{false};
 thread_local bool g_in_app_config_wrap_worker = false;
 
@@ -64,8 +70,64 @@ jint JNICALL jni_evaluate_leaf(JNIEnv* env, jclass, jbyteArray leaf_der_arr, jst
   return static_cast<jint>(evaluate_leaf_der_for_java(der.data(), der.size(), host));
 }
 
+jobjectArray JNICALL jni_replay_chain(JNIEnv* env,
+                                      jclass,
+                                      jbyteArray leaf_der_arr,
+                                      jstring host_jstr) {
+  if (env == nullptr || leaf_der_arr == nullptr) return nullptr;
+  jsize len = env->GetArrayLength(leaf_der_arr);
+  if (len <= 0 || static_cast<size_t>(len) > kMaxLeafDerSize) return nullptr;
+
+  std::vector<uint8_t> der(static_cast<size_t>(len));
+  env->GetByteArrayRegion(leaf_der_arr, 0, len, reinterpret_cast<jbyte*>(der.data()));
+  if (clear_exc(env)) return nullptr;
+
+  std::string host = jstring_to_utf8(env, host_jstr);
+  ShadowCertBundle bundle;
+  VerifyResult vr = VerifyResult::kInvalidInput;
+  if (!verify_and_extract_shadow_bundle(der.data(), der.size(), host, &bundle, &vr) ||
+      bundle.upstream_certs.empty()) {
+    return nullptr;
+  }
+
+  jclass byte_arr_cls = env->FindClass("[B");
+  if (byte_arr_cls == nullptr) {
+    clear_exc(env);
+    return nullptr;
+  }
+
+  jsize count = static_cast<jsize>(bundle.upstream_certs.size());
+  jobjectArray out = env->NewObjectArray(count, byte_arr_cls, nullptr);
+  env->DeleteLocalRef(byte_arr_cls);
+  if (out == nullptr || clear_exc(env)) {
+    return nullptr;
+  }
+
+  for (jsize i = 0; i < count; ++i) {
+    const auto& cert_der = bundle.upstream_certs[static_cast<size_t>(i)];
+    jbyteArray item = env->NewByteArray(static_cast<jsize>(cert_der.size()));
+    if (item == nullptr || clear_exc(env)) {
+      env->DeleteLocalRef(out);
+      return nullptr;
+    }
+    env->SetByteArrayRegion(item, 0, static_cast<jsize>(cert_der.size()),
+                            reinterpret_cast<const jbyte*>(cert_der.data()));
+    env->SetObjectArrayElement(out, i, item);
+    env->DeleteLocalRef(item);
+    if (clear_exc(env)) {
+      env->DeleteLocalRef(out);
+      return nullptr;
+    }
+  }
+  return out;
+}
+
+jboolean JNICALL jni_should_fallback_on_delegate_reject(JNIEnv*, jclass) {
+  return query_live_replay_delegate_fallback() ? JNI_TRUE : JNI_FALSE;
+}
+
 void JNICALL jni_report_event(JNIEnv*, jclass, jint event_type, jint detail_code) {
-  if (event_type >= 1 && event_type <= 6) {
+  if (event_type >= 1 && static_cast<size_t>(event_type) <= kMaxEventTypeIndex) {
     report_runtime_event(static_cast<EventType>(event_type), static_cast<uint32_t>(detail_code));
   }
 }
@@ -205,7 +267,6 @@ bool wrap_app_config_impl(JNIEnv* env) {
     return false;
   }
 
-  // Ensure mTrustManager is initialized by invoking getTrustManager() first if available.
   jmethodID get_tm_mid = env->GetMethodID(
       app_cfg_cls, "getTrustManager", "()Ljavax/net/ssl/X509TrustManager;");
   jobject current_tm = nullptr;
@@ -242,13 +303,13 @@ bool wrap_app_config_impl(JNIEnv* env) {
     } else if (tm_fid != nullptr) {
       env->SetObjectField(app_cfg, tm_fid, wrapped);
       if (!clear_exc(env)) {
-        JP_LOGI("Wrapped ApplicationConfig.mTrustManager with AxiomTrustManager");
+        JP_LOGI("Wrapped ApplicationConfig.mTrustManager");
         report_runtime_event(EventType::kJavaBypass, kDetailAppConfigWrap);
         ok = true;
       }
     }
     if (!ok && set_trust_manager_field_via_reflection(env, app_cfg_cls, app_cfg, current_tm, wrapped)) {
-      JP_LOGI("Wrapped ApplicationConfig trust manager field via reflection fallback");
+      JP_LOGI("Wrapped ApplicationConfig trust manager via reflection");
       report_runtime_event(EventType::kJavaBypass, kDetailAppConfigWrap);
       ok = true;
     }
@@ -288,18 +349,20 @@ bool ensure_app_config_trust_manager_wrapped_sync() {
 }
 
 void ensure_axiom_provider_top_priority(JNIEnv* env) {
+  if (!g_full_provider_active.load(std::memory_order_acquire)) return;
   if (env == nullptr || g_provider_cls == nullptr || g_ensure_top_mid == nullptr) return;
   env->CallStaticVoidMethod(g_provider_cls, g_ensure_top_mid);
   clear_exc(env);
 }
 
 void schedule_axiom_provider_repromote() {
+  if (!g_full_provider_active.load(std::memory_order_acquire)) return;
   if (g_jvm == nullptr || g_provider_cls == nullptr || g_ensure_top_mid == nullptr) return;
   if (g_repromote_scheduled.exchange(true, std::memory_order_acq_rel)) return;
   std::thread([]() {
     for (int delay_ms : {50, 250}) {
       std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
-      if (g_jvm == nullptr) break;
+      if (g_jvm == nullptr || !g_full_provider_active.load(std::memory_order_acquire)) break;
       JNIEnv* env = nullptr;
       if (g_jvm->AttachCurrentThread(&env, nullptr) == JNI_OK && env != nullptr) {
         ensure_axiom_provider_top_priority(env);
@@ -313,6 +376,8 @@ void schedule_axiom_provider_repromote() {
 bool install_java_provider(JNIEnv* env,
                            const std::string& ca_sha256,
                            const std::string& ca_subject_hash,
+                           JavaProviderMode provider_mode,
+                           bool javacrypto_plt_ready,
                            InitOutcome* outcome) {
   if (env == nullptr) return false;
   if (env->GetJavaVM(&g_jvm) != JNI_OK || g_jvm == nullptr) {
@@ -320,7 +385,26 @@ bool install_java_provider(JNIEnv* env,
     return false;
   }
 
-  // Load embedded DEX purely in memory via InMemoryDexClassLoader (API 26+).
+  // Decide minimal vs full mode.
+  bool use_minimal = false;
+  switch (provider_mode) {
+    case JavaProviderMode::kMinimal:
+      use_minimal = true;
+      break;
+    case JavaProviderMode::kFull:
+      use_minimal = false;
+      break;
+    case JavaProviderMode::kAuto:
+      if (javacrypto_plt_ready) {
+        use_minimal = true;
+      } else {
+        use_minimal = false;
+        report_runtime_event(EventType::kJavaProviderFallback, kDetailJavaProviderFallback);
+      }
+      break;
+  }
+
+  // Load embedded sanitized DEX purely in memory via InMemoryDexClassLoader (API 26+).
   jobject dex_buf = env->NewDirectByteBuffer(
       const_cast<uint8_t*>(kJavaHooksDex), static_cast<jlong>(kJavaHooksDexSize));
   if (dex_buf == nullptr || clear_exc(env)) {
@@ -355,18 +439,17 @@ bool install_java_provider(JNIEnv* env,
     return false;
   }
 
-  // Keep loader alive for the process lifetime so provider classes remain loaded.
   if (g_helper_loader == nullptr) {
     g_helper_loader = env->NewGlobalRef(loader);
   }
 
-  jclass bridge_cls = load_class_from_loader(env, loader, "dev.axiomcap.unpin.NativeBridge");
-  jclass provider_cls = load_class_from_loader(env, loader, "dev.axiomcap.unpin.AxiomProvider");
-  jclass tm_cls = load_class_from_loader(env, loader, "dev.axiomcap.unpin.AxiomTrustManager");
+  jclass bridge_cls = load_class_from_loader(env, loader, kHelperBridgeClassName);
+  jclass provider_cls = load_class_from_loader(env, loader, kHelperProviderClassName);
+  jclass tm_cls = load_class_from_loader(env, loader, kHelperTrustManagerClassName);
   env->DeleteLocalRef(loader);
 
   if (bridge_cls == nullptr || provider_cls == nullptr || tm_cls == nullptr) {
-    JP_LOGW("Failed to load helper classes from InMemoryDexClassLoader");
+    JP_LOGW("Failed to load helper classes");
     if (bridge_cls) env->DeleteLocalRef(bridge_cls);
     if (provider_cls) env->DeleteLocalRef(provider_cls);
     if (tm_cls) env->DeleteLocalRef(tm_cls);
@@ -375,6 +458,9 @@ bool install_java_provider(JNIEnv* env,
 
   JNINativeMethod bridge_methods[] = {
       {"nativeEvaluateLeaf", "([BLjava/lang/String;)I", reinterpret_cast<void*>(&jni_evaluate_leaf)},
+      {"nativeReplayChain", "([BLjava/lang/String;)[[B", reinterpret_cast<void*>(&jni_replay_chain)},
+      {"nativeShouldFallbackOnDelegateReject", "()Z",
+       reinterpret_cast<void*>(&jni_should_fallback_on_delegate_reject)},
       {"nativeReportEvent", "(II)V", reinterpret_cast<void*>(&jni_report_event)},
       {"nativeEnsureAppConfigWrapped", "()Z",
        reinterpret_cast<void*>(&jni_ensure_app_config_wrapped)},
@@ -382,8 +468,8 @@ bool install_java_provider(JNIEnv* env,
       {"nativeGetCaSubjectHash", "()Ljava/lang/String;",
        reinterpret_cast<void*>(&jni_get_ca_subject_hash)},
   };
-  if (env->RegisterNatives(bridge_cls, bridge_methods, 5) != JNI_OK || clear_exc(env)) {
-    JP_LOGW("RegisterNatives on NativeBridge failed");
+  if (env->RegisterNatives(bridge_cls, bridge_methods, 7) != JNI_OK || clear_exc(env)) {
+    JP_LOGW("RegisterNatives failed");
     env->DeleteLocalRef(bridge_cls);
     env->DeleteLocalRef(provider_cls);
     env->DeleteLocalRef(tm_cls);
@@ -406,25 +492,27 @@ bool install_java_provider(JNIEnv* env,
   env->DeleteLocalRef(tm_cls);
 
   jmethodID install_mid = env->GetStaticMethodID(
-      provider_cls, "install", "(Ljava/lang/String;Ljava/lang/String;)V");
+      provider_cls, "installMode", "(Ljava/lang/String;Ljava/lang/String;ZZ)V");
   if (install_mid == nullptr || clear_exc(env)) {
-    JP_LOGW("AxiomProvider.install method not found");
+    JP_LOGW("Provider installMode method not found");
     env->DeleteLocalRef(provider_cls);
     return false;
   }
 
+  const bool install_ca_store_proxy = !ca_sha256.empty() && !ca_subject_hash.empty();
   jstring j_sha = env->NewStringUTF(ca_sha256.c_str());
   jstring j_sub = env->NewStringUTF(ca_subject_hash.c_str());
-  env->CallStaticVoidMethod(provider_cls, install_mid, j_sha, j_sub);
+  env->CallStaticVoidMethod(provider_cls, install_mid, j_sha, j_sub,
+                            use_minimal ? JNI_TRUE : JNI_FALSE,
+                            install_ca_store_proxy ? JNI_TRUE : JNI_FALSE);
   bool ok = !clear_exc(env);
   if (j_sha) env->DeleteLocalRef(j_sha);
   if (j_sub) env->DeleteLocalRef(j_sub);
   env->DeleteLocalRef(provider_cls);
 
   if (ok) {
-    JP_LOGI("Installed Layer 3 AxiomProvider (priority 1)");
-    // Attempt immediate wrap if ApplicationConfig is already initialized; otherwise
-    // AxiomAndroidCaStoreSpi will also trigger it on first Cronet/WebView lookup.
+    g_full_provider_active.store(!use_minimal, std::memory_order_release);
+    JP_LOGI("Installed Layer 3 provider (minimal=%d)", use_minimal ? 1 : 0);
     std::thread([]() { (void)ensure_app_config_trust_manager_wrapped_sync(); }).detach();
     if (outcome != nullptr && outcome->java_status != LayerStatus::kOk) {
       outcome->java_status = LayerStatus::kOk;

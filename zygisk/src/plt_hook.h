@@ -20,6 +20,8 @@ struct PltHookTarget {
   void* user_data = nullptr;
 };
 
+using PltPatchObserver = void (*)(const char* caller_path, const char* symbol_name, void* user_data);
+
 #if defined(__ANDROID__)
 // Applies PLT/GOT hooks across all currently loaded ELF shared objects whose base
 // address is not in `already_patched` (and skips our own module).
@@ -27,7 +29,9 @@ struct PltHookTarget {
 // Returns the number of GOT slots patched.
 size_t apply_plt_hooks_incremental(const std::vector<PltHookTarget>& targets,
                                    std::unordered_set<uintptr_t>* already_patched,
-                                   bool include_system_linker_callers);
+                                   bool include_system_linker_callers,
+                                   PltPatchObserver observer = nullptr,
+                                   void* observer_user_data = nullptr);
 
 // Atomically patches a single pointer-sized slot (e.g., GOT or RELRO JNINativeMethod.fnPtr),
 // temporarily adding PROT_WRITE if needed and restoring original page protections.

@@ -188,7 +188,7 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		if len(cmd.Config.UnpinMacKey) != 0 && len(cmd.Config.UnpinMacKey) != 32 {
 			return nil, errors.New("Unpin 会话密钥长度无效")
 		}
-		e.updateUnpinMac(cmd.Config.UnpinMacKey, cmd.Config.UnpinMacGen)
+		e.updateUnpinMac(cmd.Config.UnpinMacKey, cmd.Config.UnpinMacGen, cmd.Config.BundleTransport, cmd.Config.BundleDir)
 	case "localProxies":
 		if err := validateLocalProxies(cmd.Config.LocalProxies); err != nil {
 			return nil, err

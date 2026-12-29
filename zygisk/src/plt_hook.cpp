@@ -15,8 +15,12 @@
 
 #include "xdl.h"
 
-#define PLT_TAG "AxiomPlt"
+#ifdef AXIOM_DEBUG_LOGS
+#define PLT_TAG "tls_plt"
 #define PLT_LOGW(...) __android_log_print(ANDROID_LOG_WARN, PLT_TAG, __VA_ARGS__)
+#else
+#define PLT_LOGW(...) ((void)0)
+#endif
 
 #ifndef DT_ANDROID_REL
 #define DT_ANDROID_REL 0x6000000F
@@ -194,11 +198,14 @@ struct SlebReader {
 
 struct ElfContext {
   uintptr_t load_bias = 0;
+  const char* caller_path = "";
   const ElfW(Sym)* symtab = nullptr;
   const char* strtab = nullptr;
   size_t strsz = 0;
   const std::vector<MapEntry>* maps = nullptr;
   const std::vector<PltHookTarget>* targets = nullptr;
+  PltPatchObserver observer = nullptr;
+  void* observer_user_data = nullptr;
   size_t patched_count = 0;
 
   void handle_reloc(uintptr_t r_offset, uint32_t r_type, uint32_t sym_idx) {
@@ -235,6 +242,9 @@ struct ElfContext {
       if (proxy == nullptr || proxy == current) return;
       if (patch_got_slot(slot_addr, proxy, *maps)) {
         ++patched_count;
+        if (observer != nullptr) {
+          observer(caller_path, name, observer_user_data);
+        }
       }
       return;
     }
@@ -306,6 +316,8 @@ struct IterArg {
   std::unordered_set<uintptr_t>* already_patched = nullptr;
   uintptr_t self_base = 0;
   bool include_system_linker_callers = false;
+  PltPatchObserver observer = nullptr;
+  void* observer_user_data = nullptr;
   size_t total_patched = 0;
 };
 
@@ -359,8 +371,11 @@ int iterate_elf_cb(struct dl_phdr_info* info, size_t /*size*/, void* data) {
 
   ElfContext ctx{};
   ctx.load_bias = load_bias;
+  ctx.caller_path = name;
   ctx.maps = arg->maps;
   ctx.targets = arg->targets;
+  ctx.observer = arg->observer;
+  ctx.observer_user_data = arg->observer_user_data;
 
   uintptr_t jmprel = 0;
   size_t pltrelsz = 0;
@@ -481,7 +496,9 @@ int iterate_elf_cb(struct dl_phdr_info* info, size_t /*size*/, void* data) {
 
 size_t apply_plt_hooks_incremental(const std::vector<PltHookTarget>& targets,
                                    std::unordered_set<uintptr_t>* already_patched,
-                                   bool include_system_linker_callers) {
+                                   bool include_system_linker_callers,
+                                   PltPatchObserver observer,
+                                   void* observer_user_data) {
   std::vector<MapEntry> maps = scan_proc_maps();
   if (maps.empty()) {
     PLT_LOGW("Failed to scan /proc/self/maps");
@@ -493,6 +510,8 @@ size_t apply_plt_hooks_incremental(const std::vector<PltHookTarget>& targets,
   arg.already_patched = already_patched;
   arg.self_base = self_module_base();
   arg.include_system_linker_callers = include_system_linker_callers;
+  arg.observer = observer;
+  arg.observer_user_data = observer_user_data;
 
   xdl_iterate_phdr(&iterate_elf_cb, &arg, XDL_DEFAULT);
   return arg.total_patched;

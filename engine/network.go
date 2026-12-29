@@ -59,6 +59,7 @@ func (s inspectConn) Write([]byte) (int, error)  { return 0, io.EOF }
 type clientHello struct {
 	host   string
 	protos []string
+	raw    []byte
 }
 
 func (ch clientHello) offers(proto string) bool { return slices.Contains(ch.protos, proto) }
@@ -81,9 +82,12 @@ func hello(conn net.Conn, r io.Reader) (clientHello, io.Reader) {
 	var ch clientHello
 	probe := inspectConn{conn, io.TeeReader(io.LimitReader(r, 65536), &saved)}
 	_ = tls.Server(probe, &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-		ch = clientHello{domain(h.ServerName), h.SupportedProtos}
+		ch = clientHello{host: domain(h.ServerName), protos: h.SupportedProtos}
 		return nil, io.EOF
 	}}).Handshake()
+	if saved.Len() > 0 {
+		ch.raw = bytes.Clone(saved.Bytes())
+	}
 	return ch, io.MultiReader(&saved, r)
 }
 func (f flow) addr() string {
@@ -292,7 +296,9 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 	client := &bufferedConn{Conn: conn, reader: data, closed: make(chan struct{})}
 	switch f.Protocol {
 	case "HTTP/1.1":
-		e.serve(ctx, client, client.closed, e.handler(f, f.addr(), false, session))
+		tr := e.transportWithOptions(f.addr(), 1, false, f.upstream, "")
+		defer tr.CloseIdleConnections()
+		e.serve(ctx, client, client.closed, e.proxy(f, false, session, tr))
 		return
 	case "HTTP/2":
 		e.serveH2(ctx, client, client.closed, f, false, session)
@@ -322,11 +328,90 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 	if f.Protocol == "TLS" && x.TLSReason == "" {
 		f.noSNI = !validServerName(ch.host)
 		destAddr := f.addr()
+		skipPreconnect := c.shouldSkipPreconnect(f, session)
+		usePreconnect := c.upstreamPreconnectEnabled(ca.hasShadowMac()) && !skipPreconnect
+		useMirror := c.upstreamMirrorEnabled(ca.hasShadowMac())
+		idleTimeout := c.preconnectIdleTimeout()
+
+		var preconn *upstreamPreconnect
+		defer func() {
+			if preconn != nil {
+				preconn.close()
+			}
+		}()
+
 		t := tls.Server(client, &tls.Config{
-			GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-				return ca.certificateForFlowViaProxy(ctx, destAddr, h, false, f.upstream)
+			GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+				if skipPreconnect {
+					// Zero-upstream-connect guarantee for local responders, path-level
+					// block rules, and 100% drop simulation: never dial or probe upstream
+					// during TLS handshake.
+					cert, err := ca.issueLeafForPreconnect(destAddr, h.ServerName, f.upstream, upstreamBundle{failed: true}, f.App)
+					if err != nil {
+						return nil, err
+					}
+					return &tls.Config{
+						Certificates:           []tls.Certificate{*cert},
+						NextProtos:             []string{"h2", "http/1.1"},
+						MinVersion:             tls.VersionTLS12,
+						SessionTicketsDisabled: ca.hasShadowMac(),
+					}, nil
+				}
+				if !usePreconnect {
+					cert, err := ca.certificateForFlowViaProxy(ctx, destAddr, h, false, f.upstream)
+					if err != nil {
+						return nil, err
+					}
+					return &tls.Config{
+						Certificates:           []tls.Certificate{*cert},
+						NextProtos:             []string{"h2", "http/1.1"},
+						MinVersion:             tls.VersionTLS12,
+						SessionTicketsDisabled: ca.hasShadowMac(),
+					}, nil
+				}
+
+				info, err := resolveLeafTarget(destAddr, h.ServerName, f.upstream)
+				if err != nil {
+					return nil, err
+				}
+				noSNIIP := ""
+				if info.isIPTarget {
+					noSNIIP = info.target
+				}
+				alpnOffer := filterHTTPALPNs(h.SupportedProtos, nil)
+				if len(alpnOffer) == 0 {
+					alpnOffer = []string{"h2", "http/1.1"}
+				}
+				plan := upstreamDialPlan{
+					destAddr:       destAddr,
+					serverName:     info.target,
+					noSNIIP:        noSNIIP,
+					proxy:          f.upstream,
+					rawClientHello: ch.raw,
+					mirror:         useMirror,
+					alpnOffer:      alpnOffer,
+					timeout:        12 * time.Second,
+				}
+				res, dialErr := e.dialUpstreamTLS(ctx, plan)
+				cert, certErr := ca.issueLeafForPreconnect(destAddr, h.ServerName, f.upstream, res.bundle, f.App)
+				if certErr != nil {
+					if res.conn != nil {
+						_ = res.conn.Close()
+					}
+					return nil, certErr
+				}
+				nextProtos := []string{"h2", "http/1.1"}
+				if dialErr == nil && res.conn != nil {
+					preconn = newUpstreamPreconnect(res, plan, idleTimeout)
+					nextProtos = narrowDownstreamALPN(res.alpn, h.SupportedProtos)
+				}
+				return &tls.Config{
+					Certificates:           []tls.Certificate{*cert},
+					NextProtos:             nextProtos,
+					MinVersion:             tls.VersionTLS12,
+					SessionTicketsDisabled: ca.hasShadowMac(),
+				}, nil
 			},
-			NextProtos:             []string{"h2", "http/1.1"},
 			MinVersion:             tls.VersionTLS12,
 			SessionTicketsDisabled: ca.hasShadowMac(),
 		})
@@ -343,11 +428,23 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 		_ = t.SetDeadline(time.Time{})
 		f.ALPN = t.ConnectionState().NegotiatedProtocol
 		f.Source = c.httpsSource()
+		if preconn != nil {
+			rt, closeRT := e.roundTripperForPreconnect(preconn)
+			defer closeRT()
+			e.serve(ctx, t, client.closed, e.proxyWithPreconnect(f, true, session, rt, preconn))
+			return
+		}
 		if f.ALPN == "h2" {
 			e.serveH2(ctx, t, client.closed, f, true, session)
 			return
 		}
-		e.serve(ctx, t, client.closed, e.handler(f, f.addr(), true, session))
+		noSNIIP := ""
+		if f.noSNI {
+			noSNIIP = f.IP
+		}
+		tr := e.transportWithOptions(f.addr(), 1, true, f.upstream, noSNIIP)
+		defer tr.CloseIdleConnections()
+		e.serve(ctx, t, client.closed, e.proxy(f, true, session, tr))
 		return
 	}
 	if c.capturePaused {

@@ -42,7 +42,66 @@ class UnpinUnitTest {
         assertTrue("enable_native=1" in lines)
         assertTrue("enable_java=1" in lines)
         assertTrue("enable_static_tls=1" in lines)
+        assertTrue("replay_delegate_fallback=0" in lines)
+        assertTrue("java_provider_mode=auto" in lines)
+        assertTrue("bundle_transport=ext" in lines)
         assertTrue("ca_sha256=$sampleSha" in lines)
+
+        // Version gating: old 303 module must NOT receive v304 keys (fail-closed unknown key).
+        val legacy303 = cfg.serialize(
+            effectiveApps = cfg.customApps,
+            caSha256 = sampleSha,
+            caSubjectHash = sampleSubHash,
+            captureActive = true,
+            captureExpiresAtSec = 1797676920L,
+            sessionId = "legacy303",
+            sessionMacGen = 12L,
+            sessionMacKeyHex = sampleMacKey,
+            targetModuleVersionCode = 303,
+            bundleDir = "/data/user/0/dev.axiomcap/no_backup/unpin/bundles",
+        )
+        assertFalse(legacy303.contains("replay_delegate_fallback="))
+        assertFalse(legacy303.contains("java_provider_mode="))
+        assertFalse(legacy303.contains("bundle_transport="))
+        assertFalse(legacy303.contains("bundle_dir="))
+
+        // Phase 4 bundle_transport=shm with valid bundle_dir.
+        val shmCfg = cfg.copy(
+            replayDelegateFallback = true,
+            javaProviderMode = UnpinJavaProviderMode.MINIMAL,
+            bundleTransport = UnpinBundleTransport.SHM,
+        ).serialize(
+            effectiveApps = cfg.customApps,
+            caSha256 = sampleSha,
+            caSubjectHash = sampleSubHash,
+            captureActive = true,
+            captureExpiresAtSec = 1797676920L,
+            sessionId = "shm1",
+            sessionMacGen = 12L,
+            sessionMacKeyHex = sampleMacKey,
+            targetModuleVersionCode = 304,
+            bundleDir = "/data/user/0/dev.axiomcap/no_backup/unpin/bundles",
+        )
+        assertTrue("replay_delegate_fallback=1" in shmCfg.lines())
+        assertTrue("java_provider_mode=minimal" in shmCfg.lines())
+        assertTrue("bundle_transport=shm" in shmCfg.lines())
+        assertTrue("bundle_dir=/data/user/0/dev.axiomcap/no_backup/unpin/bundles" in shmCfg.lines())
+
+        // Invalid bundle_dir outside dev.axiomcap private dir must be rejected.
+        assertThrows(IllegalArgumentException::class.java) {
+            cfg.copy(bundleTransport = UnpinBundleTransport.SHM).serialize(
+                effectiveApps = cfg.customApps,
+                caSha256 = sampleSha,
+                caSubjectHash = sampleSubHash,
+                captureActive = true,
+                captureExpiresAtSec = 1797676920L,
+                sessionId = "shm2",
+                sessionMacGen = 12L,
+                sessionMacKeyHex = sampleMacKey,
+                targetModuleVersionCode = 304,
+                bundleDir = "/data/local/tmp/evil",
+            )
+        }
         assertTrue("ca_subject_hash=$sampleSubHash" in lines)
         assertTrue("scope=include" in lines)
         assertTrue("package=com.example.demo" in lines)
@@ -140,14 +199,14 @@ class UnpinUnitTest {
             BEGIN_META
             module_installed=1
             module_disabled=0
-            prop_version=3.0.3
-            prop_versionCode=303
+            prop_version=3.0.4
+            prop_versionCode=304
             has_zygisk_dir=1
             zygisk_hint=0
             current_boot_id=boot-1
             END_META
             BEGIN_MODULE_STATE
-            module_version_code=303
+            module_version_code=304
             boot_id=boot-1
             END_MODULE_STATE
             OK
@@ -156,23 +215,8 @@ class UnpinUnitTest {
         assertEquals(UnpinModuleState.ZYGISK_MISSING, zygiskMissing.state)
         assertTrue(zygiskMissing.unpinInstalled)
 
-        // V3 v3.0.2 (302) must be flagged as OUTDATED when expecting V3 v3.0.3 (303)
-        val v302Outdated = UnpinStatus.parse(
-            """
-            BEGIN_META
-            module_installed=1
-            module_disabled=0
-            prop_version=3.0.2
-            prop_versionCode=302
-            has_zygisk_dir=1
-            zygisk_hint=1
-            END_META
-            OK
-            """.trimIndent()
-        )
-        assertEquals(UnpinModuleState.OUTDATED, v302Outdated.state)
-
-        val ready = UnpinStatus.parse(
+        // V3 v3.0.3 (303) must be flagged as OUTDATED when expecting V3 v3.0.4 (304)
+        val v303Outdated = UnpinStatus.parse(
             """
             BEGIN_META
             module_installed=1
@@ -181,11 +225,26 @@ class UnpinUnitTest {
             prop_versionCode=303
             has_zygisk_dir=1
             zygisk_hint=1
+            END_META
+            OK
+            """.trimIndent()
+        )
+        assertEquals(UnpinModuleState.OUTDATED, v303Outdated.state)
+
+        val ready = UnpinStatus.parse(
+            """
+            BEGIN_META
+            module_installed=1
+            module_disabled=0
+            prop_version=3.0.4
+            prop_versionCode=304
+            has_zygisk_dir=1
+            zygisk_hint=1
             current_boot_id=boot-1
             END_META
             BEGIN_STATUS
             version=1
-            module_version_code=303
+            module_version_code=304
             zygisk_alive=1
             boot_id=boot-1
             config_generation=7
@@ -194,6 +253,10 @@ class UnpinUnitTest {
             total_java_bypass=3
             total_ca_mismatch=1
             total_flutter_miss=0
+            total_replay_delegate_ok=4
+            total_replay_delegate_rejected=1
+            total_bundle_lookup_miss=0
+            total_java_provider_fallback=0
             proc=dev.netlab|1234|7|1|1|1|0|5|2|3|1|0|1797676800
             proc=com.old.app|4321|4|1|3|0|2005|0|0|0|0|0|1797676700
             proc=com.ipc.lost|5555|7|1|1|3|1001|0|0|0|0|0|1797676810

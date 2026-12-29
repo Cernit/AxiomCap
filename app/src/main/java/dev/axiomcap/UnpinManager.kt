@@ -51,6 +51,25 @@ internal enum class UnpinPolicyMode(val wire: String, val label: String) {
     }
 }
 
+internal enum class UnpinJavaProviderMode(val wire: String) {
+    AUTO("auto"),
+    MINIMAL("minimal"),
+    FULL("full");
+
+    companion object {
+        fun fromWire(value: String?) = entries.firstOrNull { it.wire == value } ?: AUTO
+    }
+}
+
+internal enum class UnpinBundleTransport(val wire: String) {
+    EXT("ext"),
+    SHM("shm");
+
+    companion object {
+        fun fromWire(value: String?) = entries.firstOrNull { it.wire == value } ?: EXT
+    }
+}
+
 internal enum class UnpinModuleState {
     NO_ROOT,
     PROBE_FAILED,
@@ -118,6 +137,10 @@ internal data class UnpinStatus(
     val totalJavaBypass: Long = 0,
     val totalCaMismatch: Long = 0,
     val totalFlutterMiss: Long = 0,
+    val totalReplayDelegateOk: Long = 0,
+    val totalReplayDelegateRejected: Long = 0,
+    val totalBundleLookupMiss: Long = 0,
+    val totalJavaProviderFallback: Long = 0,
     val procs: List<ProcUnpinStatus> = emptyList(),
     val breakers: List<BreakerRecord> = emptyList(),
     val runningPids: Map<String, List<Int>> = emptyMap(),
@@ -348,6 +371,10 @@ internal data class UnpinStatus(
                 totalJavaBypass = statusKv["total_java_bypass"]?.toLongOrNull() ?: 0L,
                 totalCaMismatch = statusKv["total_ca_mismatch"]?.toLongOrNull() ?: 0L,
                 totalFlutterMiss = statusKv["total_flutter_miss"]?.toLongOrNull() ?: 0L,
+                totalReplayDelegateOk = statusKv["total_replay_delegate_ok"]?.toLongOrNull() ?: 0L,
+                totalReplayDelegateRejected = statusKv["total_replay_delegate_rejected"]?.toLongOrNull() ?: 0L,
+                totalBundleLookupMiss = statusKv["total_bundle_lookup_miss"]?.toLongOrNull() ?: 0L,
+                totalJavaProviderFallback = statusKv["total_java_provider_fallback"]?.toLongOrNull() ?: 0L,
                 procs = procs,
                 breakers = breakers,
                 runningPids = runningPids,
@@ -364,6 +391,9 @@ internal data class UnpinConfig(
     val enableNative: Boolean = true,
     val enableJava: Boolean = true,
     val enableFlutter: Boolean = true,
+    val replayDelegateFallback: Boolean = false,
+    val javaProviderMode: UnpinJavaProviderMode = UnpinJavaProviderMode.AUTO,
+    val bundleTransport: UnpinBundleTransport = UnpinBundleTransport.EXT,
     val generation: Long = 0L,
 ) {
     fun effectiveApps(captureApps: CaptureApps): CaptureApps =
@@ -378,6 +408,8 @@ internal data class UnpinConfig(
         sessionId: String,
         sessionMacGen: Long = 0L,
         sessionMacKeyHex: String? = null,
+        targetModuleVersionCode: Int = UnpinManager.UNPIN_MODULE_VERSION_CODE,
+        bundleDir: String? = null,
     ): String {
         val safeSession = sessionId.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }.take(64)
         val scopeWire = when (effectiveApps.mode) {
@@ -426,6 +458,15 @@ internal data class UnpinConfig(
             appendLine("enable_native=${if (enableNative) 1 else 0}")
             appendLine("enable_java=${if (enableJava) 1 else 0}")
             appendLine("enable_static_tls=${if (enableFlutter) 1 else 0}")
+            if (targetModuleVersionCode >= UnpinManager.HARDENING_CONFIG_MIN_VERSION_CODE) {
+                appendLine("replay_delegate_fallback=${if (replayDelegateFallback) 1 else 0}")
+                appendLine("java_provider_mode=${javaProviderMode.wire}")
+                appendLine("bundle_transport=${bundleTransport.wire}")
+                if (bundleTransport == UnpinBundleTransport.SHM && !bundleDir.isNullOrEmpty()) {
+                    require(isValidBundleDir(bundleDir)) { "无效的 Bundle 目录路径" }
+                    appendLine("bundle_dir=$bundleDir")
+                }
+            }
             if (!caSha256.isNullOrEmpty()) {
                 appendLine("ca_sha256=$caSha256")
             }
@@ -449,6 +490,9 @@ internal data class UnpinConfig(
             putBoolean("unpin_native", enableNative)
             putBoolean("unpin_java", enableJava)
             putBoolean("unpin_flutter", enableFlutter)
+            putBoolean("unpin_replay_delegate_fallback", replayDelegateFallback)
+            putString("unpin_java_provider_mode", javaProviderMode.wire)
+            putString("unpin_bundle_transport", bundleTransport.wire)
             putLong("unpin_generation", generation)
             putString("unpin_custom_mode", customApps.mode.name.lowercase())
             putString("unpin_custom_pkgs", JSONArray(customApps.packages.sorted()).toString())
@@ -462,6 +506,13 @@ internal data class UnpinConfig(
         private val PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
         private val SUBJECT_HASH_REGEX = Regex("^[0-9a-f]{8}$")
+        private val BUNDLE_DIR_REGEX = Regex("^(/data/user/0/dev\\.axiomcap/|/data/data/dev\\.axiomcap/)[a-zA-Z0-9/._-]+$")
+
+        fun isValidBundleDir(path: String): Boolean =
+            path.length <= 256 &&
+                BUNDLE_DIR_REGEX.matches(path) &&
+                !path.split('/').any { it == ".." } &&
+                !path.contains("//")
 
         val BLOCKLIST = setOf(
             "dev.axiomcap",
@@ -504,6 +555,13 @@ internal data class UnpinConfig(
                 enableNative = prefs.getBoolean("unpin_native", true),
                 enableJava = prefs.getBoolean("unpin_java", true),
                 enableFlutter = prefs.getBoolean("unpin_flutter", true),
+                replayDelegateFallback = prefs.getBoolean("unpin_replay_delegate_fallback", false),
+                javaProviderMode = UnpinJavaProviderMode.fromWire(
+                    prefs.getString("unpin_java_provider_mode", UnpinJavaProviderMode.AUTO.wire),
+                ),
+                bundleTransport = UnpinBundleTransport.fromWire(
+                    prefs.getString("unpin_bundle_transport", UnpinBundleTransport.EXT.wire),
+                ),
                 generation = prefs.getLong("unpin_generation", 0L),
             )
         }
@@ -563,6 +621,9 @@ internal class UnpinManager(private val context: Context) {
         activeMacKey = null
         lastLeaseElapsedMs = 0L
     }
+
+    fun bundleDirPath(): String =
+        File(context.noBackupFilesDir, "unpin/bundles").apply { mkdirs() }.absolutePath
 
     fun currentEngineMac(): Pair<Long, String>? = synchronized(macLock) {
         if (!config.enabled) return@synchronized null
@@ -639,6 +700,14 @@ internal class UnpinManager(private val context: Context) {
         val payload = runCatching {
             val expires = if (captureActive) (System.currentTimeMillis() / 1000L) + UnpinConfig.LEASE_SECONDS else 0L
             val (macGen, macHex) = currentMacHex()
+            val targetVersion = status?.installedVersionCode ?: 0
+            val bundleDir = if (updated.bundleTransport == UnpinBundleTransport.SHM &&
+                targetVersion >= HARDENING_CONFIG_MIN_VERSION_CODE
+            ) {
+                bundleDirPath()
+            } else {
+                null
+            }
             updated.serialize(
                 effectiveApps = effective,
                 caSha256 = ca?.fingerprint,
@@ -648,6 +717,8 @@ internal class UnpinManager(private val context: Context) {
                 sessionId = sessionId,
                 sessionMacGen = macGen,
                 sessionMacKeyHex = if (captureActive) macHex else null,
+                targetModuleVersionCode = targetVersion,
+                bundleDir = bundleDir,
             )
         }.getOrElse { ex ->
             syncIssue = ex.message ?: "绕过配置无效"
@@ -843,8 +914,9 @@ internal class UnpinManager(private val context: Context) {
 
     companion object {
         const val UNPIN_MODULE_ID = "axiomcap_unpin"
-        const val UNPIN_MODULE_VERSION = "3.0.3"
-        const val UNPIN_MODULE_VERSION_CODE = 303
+        const val UNPIN_MODULE_VERSION = "3.0.4"
+        const val UNPIN_MODULE_VERSION_CODE = 304
+        const val HARDENING_CONFIG_MIN_VERSION_CODE = 304
         private val ALLOWED_MODULE_BIN_REGEX = Regex("^zygisk/[a-z0-9_-]+\\.so$")
         private val ALLOWED_SUBCOMMANDS = setOf("status", "write-config", "heartbeat", "reset-breaker", "restart-app")
         private val SAFE_PATH_REGEX = Regex("^/[a-zA-Z0-9/._+=~-]+$")

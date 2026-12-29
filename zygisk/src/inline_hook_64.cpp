@@ -13,9 +13,14 @@
 #define PROT_BTI 0x10
 #endif
 
-#define IH_TAG "AxiomInline64"
+#ifdef AXIOM_DEBUG_LOGS
+#define IH_TAG "tls_ih"
 #define IH_LOGI(...) __android_log_print(ANDROID_LOG_INFO, IH_TAG, __VA_ARGS__)
 #define IH_LOGW(...) __android_log_print(ANDROID_LOG_WARN, IH_TAG, __VA_ARGS__)
+#else
+#define IH_LOGI(...) ((void)0)
+#define IH_LOGW(...) ((void)0)
+#endif
 
 namespace axiom {
 
