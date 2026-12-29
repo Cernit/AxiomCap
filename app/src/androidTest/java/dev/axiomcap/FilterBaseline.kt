@@ -7,11 +7,11 @@ private val searchFields = listOf(
     "Comment", "ResponseType", "Origin",
 )
 
-internal fun RecordFilter.select(rows: List<Json>, category: Int, included: (Json) -> Boolean = { false },
+internal fun RecordFilter.select(rows: List<Json>, category: Int,
     inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap(),
     nowMs: Long = System.currentTimeMillis()): List<Json> {
     if (category == 0 && this == RecordFilter()) return rows
-    val selected = rows.filter { matches(it, category, included, inlineHits, indexed, nowMs) }
+    val selected = rows.filter { matches(it, category, inlineHits, indexed, nowMs) }
     return when (order) {
         RowOrder.NEWEST -> selected
         RowOrder.OLDEST -> selected.asReversed()
@@ -20,7 +20,7 @@ internal fun RecordFilter.select(rows: List<Json>, category: Int, included: (Jso
     }
 }
 
-internal fun RecordFilter.matches(x: Json, category: Int, included: (Json) -> Boolean = { false },
+internal fun RecordFilter.matches(x: Json, category: Int,
     inlineHits: Set<String> = emptySet(), indexed: Map<Json, RowTags> = emptyMap(),
     nowMs: Long = System.currentTimeMillis()): Boolean {
     val term = query.trim()
@@ -34,7 +34,7 @@ internal fun RecordFilter.matches(x: Json, category: Int, included: (Json) -> Bo
     if (tags?.matches(indexed[x]) == false) return false
     if (site?.matches(x) == false) return false
     text?.let { if (x.str("ID") !in it.ids) return false }
-    if (inScope && !included(x) || withResponse && x.clientCode() <= 0 ||
+    if (withResponse && x.clientCode() <= 0 ||
         withParameters && !x.optBoolean("HasParameters")) return false
     if (minMillis > 0 && x.optLong("Duration") < minMillis ||
         minBytes > 0 && x.optLong("Size") < minBytes) return false

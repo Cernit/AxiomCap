@@ -227,15 +227,14 @@ class InterfaceAnalysisTest {
         assertTrue(app.viewedRows.none { it.str("ID") == id || it.str("Comment") == note })
     }
 
-    @Test fun practiceHasItsOwnTargetScopeAndSavedFilters() {
+    @Test fun practiceHasItsOwnSavedFilters() {
         val personal = ui.runOnIdle { app.analysisSettings }
         val before = ui.runOnIdle { personal.revision }
         shop()
         ui.runOnIdle {
             val settings = app.analysisSettings
             assertTrue(settings.temporary)
-            assertTrue(settings.setTarget(TargetScope(listOf(ScopeRule("shop.example.test/v2/items")))))
-            val filter = RecordFilter(inScope = true)
+            val filter = RecordFilter(site = SiteScope("https://shop.example.test", "GET", "/v2/items"))
             settings.savePresets(listOf(FilterPreset("商品", 1, filter)))
             assertEquals(filter, settings.presets.single().criteria)
             assertEquals(4, app.selectRows(app.viewedRows, filter).size)
@@ -249,7 +248,6 @@ class InterfaceAnalysisTest {
         shop()
         ui.runOnIdle {
             assertTrue(app.analysisSettings.presets.isEmpty())
-            assertTrue(app.analysisSettings.scope.rules.isEmpty())
         }
     }
 

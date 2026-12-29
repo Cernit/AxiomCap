@@ -34,7 +34,7 @@ internal data class FilterPreset(
                 protocols = j.optJSONArray("Protocols").strings(), methods = j.optJSONArray("Methods").strings(),
                 status = j.optInt("Status"), content = j.optInt("Content"), breakpoint = j.optBoolean("Breakpoint"),
                 annotation = j.str("Annotation"), mime = j.str("Mime"),
-                order = RowOrder.valueOf(j.str("Order")), inScope = j.optBoolean("Scope"),
+                order = RowOrder.valueOf(j.str("Order")),
                 withResponse = j.optBoolean("Response"), withParameters = j.optBoolean("Parameters"),
                 hideStatic = j.optBoolean("Static"), minMillis = j.optLong("Millis"), minBytes = j.optLong("Bytes"),
                 tags = j.optJSONObject("Tags")?.let { t ->
@@ -52,9 +52,7 @@ internal data class FilterPreset(
 
 internal fun presetData(presets: List<FilterPreset>): JSONArray {
     val items = JSONArray(presets.map { preset ->
-        // Store only the fact that scope filtering was selected. Actual
-        // rules and the reference clock come from the next query.
-        val conditions = preset.criteria.conditions(preset.category, TargetScope(), 0)
+        val conditions = preset.criteria.conditions(preset.category, 0)
             .put("text", preset.search?.condition())
         json("name" to preset.name, "filter" to conditions)
     })
@@ -67,31 +65,24 @@ internal fun presetData(presets: List<FilterPreset>): JSONArray {
 
 internal class AnalysisSettings(private val app: CapApp, val temporary: Boolean = false) {
     private val workspace get() = app.workspace
-    private var local by mutableStateOf(if (temporary) json("scope" to JSONArray(), "presets" to JSONArray()) else null)
+    private var local by mutableStateOf(JSONArray())
     private var generation by mutableLongStateOf(0L)
     val revision get() = if (temporary) generation.toString() else workspace.revision("analysis")
-    private val config get() = local ?: workspace.config("analysis")
-    val scope by derivedStateOf { TargetScope(config.getJSONArray("scope").objects().map(ScopeRule::from)) }
-    val presets by derivedStateOf { config.getJSONArray("presets").objects().map(FilterPreset::from) }
-
-    private fun save(key: String, items: JSONArray, expected: String): Boolean {
-        if (!temporary) return workspace.saveDomain("analysis", json(key to items), expected)
-        if (expected != revision) {
-            app.message = "练习设置已变更，请重新打开。"
-            return false
-        }
-        local = config.copy().put(key, items)
-        generation++
-        return true
+    val presets by derivedStateOf {
+        val items = if (temporary) local else workspace.config("analysis").getJSONArray("presets")
+        items.objects().map(FilterPreset::from)
     }
-
-    fun setTarget(next: TargetScope, expected: String = revision) =
-        save("scope", JSONArray(next.rules.map { it.toJson() }), expected)
 
     fun savePresets(next: List<FilterPreset>, expected: String = revision) {
         require(next.size <= 20) { "最多保存 20 份预设" }
         val items = presetData(next)
-        require(save("presets", items, expected)) { app.message }
+        if (temporary) {
+            require(expected == revision) { "练习设置已变更，请重新打开。" }
+            local = items
+            generation++
+        } else {
+            require(workspace.saveDomain("analysis", json("presets" to items), expected)) { app.message }
+        }
     }
 }
 
@@ -127,7 +118,7 @@ internal fun PresetSheet(
         Entry(name, Modifier.fillMaxWidth().gutter(), "预设名称", mono = false) { if (it.length <= 32) name = it }
         if (duplicate) Note("已有同名预设，请换一个名称。", true)
         Note(if (settings.temporary) "预设仅在本次练习中可用，退出练习后清除。"
-            else "分类、条件、排序和搜索词会保存在本机。使用时在当前会话重新检索，目标范围沿用最新规则。")
+            else "分类、条件、排序和搜索词会保存在本机。使用时在当前会话重新检索。")
         if (criteria.tags?.keys?.isNotEmpty() == true) Note("预设会保存选中的标签文字和来源插件 ID。标签可能包含业务数据。")
         if (criteria.since > 0) Note("当前会话的时间标记范围不保存到预设。")
         if (presets.isNotEmpty()) Section("选择预设", "选择后可继续调整")

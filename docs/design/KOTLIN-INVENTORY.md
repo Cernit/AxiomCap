@@ -4,7 +4,7 @@
 
 **清点基线**　2026-12-23，`b5b8bbe`。范围是 [app 主程序](../../app/src/main/java/dev/axiomcap/) 的全部 75 个 Kotlin 文件，共 21,151 行，含界面、注释和空行。未计入测试、NetLab 和第三方模块。第 1–7 节按文件给出迁移建议，第 8–9 节从 UI 入口和引擎命令复核覆盖，第 10 节列出已有测试。
 
-**基线之后**　插桩测试使用 [CoreReader.kt](../../app/src/androidTest/java/dev/axiomcap/CoreReader.kt)，通过 JNI 调用 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。这五项[只读操作](CORE-READ.md)单独验收，未计入下表的 59 个基线命令。阶段 2A 增加 [CoreQuery.kt](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)，将列表和预览切到 Go，`snapshot_select`、`query_scope`、`query_presets` 仅供本机使用。[迁移范围与兼容路径](CORE-QUERY.md)单独记录。
+**基线之后**　插桩测试使用 [CoreReader.kt](../../app/src/androidTest/java/dev/axiomcap/CoreReader.kt)，通过 JNI 调用 `capabilities`、`capture_status`、`sessions_list`、`records_list`、`records_get`。这五项[只读操作](CORE-READ.md)单独验收，未计入下表的 59 个基线命令。阶段 2A 增加 [CoreQuery.kt](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)，将列表和预览切到 Go，`snapshot_select`、`query_presets` 仅供本机使用。[迁移范围与兼容路径](CORE-QUERY.md)单独记录。
 
 **阶段 2D**　[CoreTags.kt](../../app/src/main/java/dev/axiomcap/CoreTags.kt)合并标签请求，通过本机 `snapshot_tags` 和 `cancel_tags` 调度扫描。Go 按记录与插件版本缓存结果，`snapshot_analyze` 汇总被动检查和标签。CoreReader 增加 `records_messages`、`records_checks`、`records_tags`，详见[扩展分析](CORE-EXTENSIONS.md)。
 
@@ -85,7 +85,6 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | --- | --- | --- | --- |
 | [Filter.kt](../../app/src/main/java/dev/axiomcap/Filter.kt#L13) | 1、2 | Go 已统一异常、状态筛选、分类、组合条件与排序。区分实时关键词和固定搜索结果 | 输入草稿、筛选摘要、是否暂时停用条件 |
 | [FilterPresets.kt](../../app/src/main/java/dev/axiomcap/FilterPresets.kt#L15) | 2、4 | 保存条件的白名单、校验、序列化和重新查询。预设不保留行 ID、命中片段和本次固定时间区间 | 命名与替换确认，过渡期读取 analysis 偏好 |
-| [TargetScope.kt](../../app/src/main/java/dev/axiomcap/TargetScope.kt#L15) | 2、4 | TargetAddress、ScopeRule 和 TargetScope 的解析、去重、排除优先、子域、端口、精确与分段路径匹配 | 输入和预览。它只描述分析范围，与抓包应用名单、接口权限分别处理 |
 | [HistorySearch.kt](../../app/src/main/java/dev/axiomcap/HistorySearch.kt#L48) | 2 | 把标签收集、负向搜索、结果快照、失效与缩窄逻辑放到现有 search 前后。保留命中版本和消息序号 | 高亮、跳转、取消输入，按失效通知清旧摘录 |
 | [TagAnalysis.kt](../../app/src/main/java/dev/axiomcap/TagAnalysis.kt#L19) | 2 | TagFilter、TagStats、批量扫描时机和每条标签去重。未完成或失败不能记作无标签 | 进度、百分比展示、颜色与选项 |
 | [Protocols.kt](../../app/src/main/java/dev/axiomcap/Protocols.kt#L18) | 1、2 | protocolTags、多层协议关系、加密连接和证书建议的判定 | 协议简写、标识与提示文案 |
@@ -161,7 +160,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | [PluginSources.kt](../../app/src/main/java/dev/axiomcap/PluginSources.kt#L42) | 4 | 订阅源校验、目录版本与摘要、包身份及更新判定。复用 Go 校验，迁移 pluginCatalogs 中的业务配置 | 宿主按批准的来源获取受限输入，负责文件与确认交互 |
 | [PluginPage.kt](../../app/src/main/java/dev/axiomcap/PluginPage.kt#L273) | 4 | 统一配置字段、授权范围、保存和禁用约束。根据授权决定样本与数据可见性 | 设置表单、预览、设备确认 |
 | [PluginViews.kt](../../app/src/main/java/dev/axiomcap/PluginViews.kt#L123) | 4 | 将可调用动作、输入校验、结果与输入版本的关联纳入核心。复用插件运行时 | 原生面板和导出文件选择 |
-| [NetworkPlugin.kt](../../app/src/main/java/dev/axiomcap/NetworkPlugin.kt#L109) | 4 | 整理目标范围和模拟预览、确认及失效条件，生效前复核会话和配置 | 应用候选、本机确认、状态横幅 |
+| [NetworkPlugin.kt](../../app/src/main/java/dev/axiomcap/NetworkPlugin.kt#L109) | 4 | 整理插件范围和模拟预览、确认及失效条件，生效前复核会话和配置 | 应用候选、本机确认、状态横幅 |
 
 ## 8. 从功能入口反查遗漏
 
@@ -177,9 +176,8 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | --- | --- | --- | --- |
 | `REMOTE` 工具 → 远程连接 | 顶部连接状态 | `capabilities` | CLI 独立处理 `pair` 与 `unpair`。手机核对六位码，`standby` 域可设置普通待命 |
 | `HISTORY` 历史会话 | 会话 → 实时工作集、抓包中快照或已关闭存档，删除会话 | `sessions_list`、`session_get`、`records_list`、`records_get`、`session_delete` | 抓包时用 `liveHistory` 固定快照，已有存档和正在传输的记录可一起分页。临时练习记录不进入历史。删除会清除整个会话 |
-| `FILTER` 筛选记录 | 查询、更多筛选、手机设置 → 分析范围与预设 | `records_list`、`config_get` | 筛选时按条件匹配目标和标注。用 `analysis` 域保存预设 |
+| `FILTER` 筛选记录 | 查询、更多筛选、手机设置 → 筛选预设 | `records_list`、`config_get` | 筛选时按条件匹配目标和标注。用 `analysis` 域保存预设 |
 | `SEARCH` 全文搜索 | 更多筛选 → 全文搜索 | `records_list` 的 `filter.text` | 会话。按搜索域匹配 `targets`、`headers`、`bodies`、`messages` 或 `annotations` |
-| `SCOPE` 目标范围 | 更多筛选 → 添加范围规则，手机设置 → 分析范围与预设 | `records_list` 的 `filter.scope`、`config_get` | 用 `analysis` 域保存目标范围 |
 | `SELECT` 多选记录 | 勾选记录、选择本页、批量色标、导出记录 | `records_annotate`、`session_export` | 勾选状态由各端保管，见下表 |
 | `NEW` 新抓包 | 采集控制 → 开始、暂停、继续、打标记、停止 | `capture_status`、`capture_preflight`、`capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop` | 启动使用手机已保存的配置。MCP 和 CLI 支持[本次原始包选项](../packets.md#从-axiomcap-mcp-启动)，其余控制绑定当前抓包。系统授权和更换 VPN 回手机 |
 | `TARGET` 目标应用 | 手机设置 → 下次抓包设置 | `capture_apps`、`config_get`、`config_preview`、`config_apply` | 可按包名或显示名查找应用、查看或编辑下次配置。按包名维护目标和分组 |
@@ -224,7 +222,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | Android 操作 | Web 入口 | MCP 工具 | 范围和接续 |
 | --- | --- | --- | --- |
 | [详情](../../app/src/main/java/dev/axiomcap/Detail.kt) → 参数检查器、查看不同报文、复制、编解码 | 记录详情 → 查看报文、复制完整引用、用此记录分析 | `records_get`、`records_inspect`、`records_body`、`records_protobuf` | `records_body` 可分段读取已保存正文。手机剪贴板留在本机 |
-| 更多操作 → 添加到目标范围、筛选同域名、透传此域名 | 更多筛选 → 主机或添加范围规则，手机设置 → 分析范围与预设或 HTTPS 解析范围 | `records_list`、`config_get`、`config_preview`、`config_apply` | 匹配 `targets`，保存需 `analysis` 或 `https` 域。按记录创建的未提交草稿仍在手机 |
+| 更多操作 → 筛选同域名、透传此域名 | 更多筛选 → 主机，手机设置 → HTTPS 解析范围 | `records_list`、`config_get`、`config_preview`、`config_apply` | 匹配 `targets`，保存需 `https` 域。按记录创建的未提交草稿仍在手机 |
 | 创建拦截、请求和响应断点、快速改包、用脚本试跑 | 用此记录分析 → 规则预览或脚本试跑，手机设置 → 对应域 | `rules_preview`、`scripts_check`、`scripts_test`、`config_preview`、`config_apply` | 临时规则和修改放行在手机，断点与脚本通过预览后保存 |
 | 重放完整请求副本、与其他记录对比、重放对比、处理结果 | 记录详情 → 查看会话内关联、与 A 对比、重放或处置 | `records_analyze`、`records_compare`、`records_replay`、`pending_resolve`、`operations_get` | 处理日志、编辑与发送新副本在手机。同一台电脑的三个入口共用操作回执 |
 | 标记与备注、导出记录 | 记录详情、导出记录 | `records_annotate`、`session_export` | 更新工作集标注时复核行版本。导出可指定范围 |
@@ -276,7 +274,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | 迁移内容 | 现有测试入口 |
 | --- | --- |
 | 记录与状态 | [阻断和交付状态](../../app/src/androidTest/java/dev/axiomcap/WorkspaceTest.kt#L712)、[快照顺序](../../engine/engine_test.go#L431)、[淘汰按会话计数](../../engine/https_policy_test.go#L67)、[超出内存的历史会话](../../engine/recording_history_test.go#L117) |
-| 范围与查询 | [转义路径与端口](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L107)、[负向查询和预设](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L200)、[标签失败](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L434)、[容量上限时的搜索](../../engine/history_test.go#L241)、[消息分页](../../engine/message_history_test.go#L12) |
+| 站点与查询 | [目录筛选与预设](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt)、[负向查询和预设](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt)、[标签失败](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L434)、[容量上限时的搜索](../../engine/history_test.go#L241)、[消息分页](../../engine/message_history_test.go#L12) |
 | 时间与对比 | [打点区间](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L27)、[分位数与等待](../../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt#L318)、[同路由候选](../../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt#L518)、[重名键、长文本和字节](../../app/src/androidTest/java/dev/axiomcap/AnalysisTest.kt#L630) |
 | 采集控制 | [暂停与待处理项](../../engine/capture_pause_test.go#L30)、[分组与会话独立](../../app/src/androidTest/java/dev/axiomcap/CaptureAppsTest.kt#L181) |
 | 配置与改写 | [损坏的 HTTPS 偏好](../../app/src/androidTest/java/dev/axiomcap/CaptureControlsTest.kt#L48)、[Kotlin 顺序与覆盖提示](../../app/src/androidTest/java/dev/axiomcap/PluginTest.kt#L668)、[Go 混合改写顺序](../../engine/plugin_test.go#L459) |

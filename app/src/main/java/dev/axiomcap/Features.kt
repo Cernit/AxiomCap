@@ -50,7 +50,6 @@ internal enum class Feature(
     SEARCH("全文搜索", Glyph.Search, WorkspaceTab.CAPTURE, "搜索记录",
         "快速搜索 查找 正文 域名 路径 状态码 搜记录 搜索请求 正则表达式"),
     SELECT("多选记录", Glyph.SquareCheckBig, WorkspaceTab.CAPTURE, "多选", "批量 标记 备注"),
-    SCOPE("目标范围", Glyph.Scan, WorkspaceTab.CAPTURE, "筛选", "范围 主机 路径 域名 过滤 scope"),
     METHOD("抓包方式", Glyph.Network, WorkspaceTab.CAPTURE, "抓包设置",
         "本地 vpn 透明代理 root ebpf 旁路 ecapture 设备信息 采集方式"),
     GUIDE("抓包方式对比", Glyph.TableProperties, WorkspaceTab.CAPTURE, "抓包方式",

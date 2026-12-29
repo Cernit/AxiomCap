@@ -53,7 +53,7 @@ internal class WorkspaceSettings(private val app: CapApp) {
     }
     private val keys = mapOf(
         "backend" to listOf("backend"), "https" to listOf("httpsPolicy"), "rules" to listOf("rules"),
-        "analysis" to listOf("scope", "presets"), "extensions" to listOf("scripts", "rewriteOrder"),
+        "analysis" to listOf("presets"), "extensions" to listOf("scripts", "rewriteOrder"),
         "sources" to listOf("sources"),
         "display" to listOf("appearance", "compactRows", "showRate", "floatingControls", "pendingAlerts"),
         "observer" to listOf("autoObserver", "observerPort"),
@@ -135,10 +135,7 @@ internal class WorkspaceSettings(private val app: CapApp) {
                 throw PermissionRequired("请先在手机允许远程待命通知。")
         }
         when (domain) {
-            "analysis" -> {
-                config.getJSONArray("scope").objects().forEach { ScopeRule.from(it) }
-                config.getJSONArray("presets").objects().forEach { FilterPreset.from(it) }
-            }
+            "analysis" -> config.getJSONArray("presets").objects().forEach { FilterPreset.from(it) }
             "extensions" -> config.getJSONArray("scripts").objects().forEach { UserScript.from(it) }
         }
         for (key in keys.getValue(domain)) if (patch.has(key)) {

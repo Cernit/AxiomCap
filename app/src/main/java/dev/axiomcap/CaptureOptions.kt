@@ -99,8 +99,6 @@ internal fun CaptureOptions(nav: WorkspaceNavigator, close: () -> Unit) {
         Setting("紧凑列表", Glyph.Rows3, trailing = {
             Toggle(app.compactRows, "紧凑列表") { app.setListDisplay(compact = it) }
         })
-        DividerLine()
-        Setting("目标范围", Glyph.Scan, "仅影响列表显示") { nav.push(WorkspacePage.SCOPE) }
         if (app.viewedSession.isNotEmpty()) {
             DividerLine()
             Setting("抓包诊断", Glyph.Stethoscope) { nav.push(WorkspacePage.DIAGNOSIS) }

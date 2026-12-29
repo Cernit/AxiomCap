@@ -23,7 +23,7 @@
 
 应得到第 3 条记录，GET、上游 503、耗时 910 ms。两端用相同的 `instanceId`、`sessionId`、`recordId` 和该来源的列表版本核对详情。去掉 `text` 后，5 条 GET 按耗时依次为 910、254、164、135、42 ms。只授予正文匹配时，加上 `host` 应得到 `forbidden`。
 
-[共享样例](../../tools/fixtures/core/query-baseline.json)用导入序号表示随机 ID，固定 `nowMs`。其中 17 组期望包含四种顺序、协议和状态组合、时间标记、目标范围、标注、站点、行内及正反向全文搜索。工作集保留全部 6 条记录时才能直接和完整存档比较。
+[共享样例](../../tools/fixtures/core/query-baseline.json)用导入序号表示随机 ID，固定 `nowMs`。其中 15 组期望包含四种顺序、协议和状态组合、时间标记、标注、站点、行内及正反向全文搜索。工作集保留全部 6 条记录时才能直接和完整存档比较。
 
 Android 插桩测试可用 [CoreReader](../../app/src/androidTest/java/dev/axiomcap/CoreReader.kt) 的 `RecordFilter` 重载复验同一条记录。下例在协程中执行，`sessionId` 来自刚打开的商城 HAR 会话。
 
@@ -51,8 +51,7 @@ val detail = reader.record(item.ref, source, page.version)
 | 方法与协议 | 方法区分大小写。两个列表各自取任一项，不同条件同时成立才命中。HTTP/3 上的 DoH 同时匹配 HTTP、HTTP/3、QUIC、DoH、DNS。离线明文沿用 HTTP 分类，只有非 HTTP 的 TLS、DTLS、QUIC 连接属于加密连接。 |
 | 时间 | 固定范围为 `sinceMs ≤ At < untilMs`，0 表示该端不限。`minutes > 0` 要求显式传入 `nowMs`，增加下界 `At ≥ nowMs − minutes × 60000`。翻页沿用同一时刻。日期文本关键词采用 `timeZone`，默认 UTC，Android 和网页传本地时区。 |
 | 顺序 | `newest` 按开始时间倒序，相同时间后插入者在前。`oldest` 反转整个顺序。`duration`、`size` 按数值倒序，同值按 `newest` 排。更新旧记录不会改变首次插入位置。 |
-| 原始地址 | `host` 默认查域名或 IP 片段，精确时只比较域名。站点 `site` 要求原始 Origin 相同，指定方法时精确比较方法与编码路径，否则比较路径前缀。站点和目标范围都忽略路径中的查询串。 |
-| 目标范围 | `scope` 省略表示不限制，空数组或全停用表示无命中。仅有排除规则时包含其他有效 HTTP Origin。排除始终优先。主机按 IDN 或 IP 规范化，未写协议和端口时不限端口，写明协议时补默认端口。目录 `/v2` 不匹配 `/v20` 或 `/v2%2Fx`，不解码路径、不合并斜杠。 |
+| 原始地址 | `host` 默认查域名或 IP 片段，精确时只比较域名。站点 `site` 要求原始 Origin 相同，指定方法时精确比较方法与编码路径，否则比较路径前缀。站点匹配忽略路径中的查询串。 |
 | 其他条件 | 支持应用、交付响应的媒体类型、标色或备注、断点、参数、响应、静态资源后缀、耗时与大小下限及内容状态。精确定义和输入范围见 [RecordFilter](remote-v1.yaml)。 |
 | 关键词与全文 | `query` 匹配摘要，`inline` 把全文预览命中并入关键词结果。`text` 是额外的交集条件，支持作用域、大小写、RE2 和反向匹配。只查已保留的可读预览。反向命中不能证明未保存的内容里也没有搜索词。 |
 
@@ -61,8 +60,10 @@ val detail = reader.record(item.ref, source, page.version)
 - [增量刷新](../../app/src/main/java/dev/axiomcap/Store.kt)通过 `snapshot` 的 `Action=query` 取得完整顺序和变动摘要。Go 在采集锁内复制必要字段，保留最新视图和仍在合并的增量所对应的显示版本，在锁外排序和分类，不保留正文。其他快照调用不切换该视图。
 - [SnapshotSelector](../../app/src/main/java/dev/axiomcap/CoreQuery.kt)一次传入版本、会话、筛选条件和必要的结果集合。`snapshot_select` 一次返回同版本的有序 ID 和 `matched`。默认列表直接用刷新顺序。冻结列表、多选和比较候选可限制 ID 集合，候选选择器保留原有次序。应用内统计和导出继续使用完整筛选集合。
 - `withinIds` 和高级全文结果 `textIds` 取交集，缺省与空集不同。`inlineIds` 只能补充关键词命中。标签来自与当前摘要对象对应的本机插件索引。未扫描和失败均不计为无标签。分页接口不接收本机结果 ID 或插件标签。远程标签筛选使用[扩展分析](CORE-EXTENSIONS.md)的 `records_tags`，由核心按授权扫描。
-- 本机工作区用 `displayed` 显式指定正在显示的版本。合并期间由 Go 对该版摘要计算，下一次刷新确认新版本后旧版返回 `revision_conflict`。旧范围条件被拒绝时，Android 仅缩小候选 ID，其他条件和排序仍由 Go 执行。详见[阶段 9 验收](CORE-REFACTOR.md#阶段-9-旧实现清理与发布验收)。HTTP 和分页 JNI 直接返回错误，禁止跨版本拼接。
-- `query_scope` 校验规则。`query_presets` 批量投影[本机预设](../../app/src/main/java/dev/axiomcap/FilterPresets.kt)，兼容原有 `analysis` 偏好格式。保留相对时长、是否使用当前目标范围和搜索条件。固定打点区间、基准时钟、实际规则、记录 ID、命中结果及摘录不保存。应用预设时在当前会话重新检索。三项新增命令均限本机 JNI。
+- 本机工作区用 `displayed` 显式指定正在显示的版本。合并期间由 Go 对该版摘要计算，下一次刷新确认新版本后旧版返回 `revision_conflict`。详见[阶段 9 验收](CORE-REFACTOR.md#阶段-9-旧实现清理与发布验收)。HTTP 和分页 JNI 直接返回错误，禁止跨版本拼接。
+- `query_presets` 批量投影[本机预设](../../app/src/main/java/dev/axiomcap/FilterPresets.kt)，兼容原有 `analysis` 偏好格式。保留相对时长和搜索条件。固定打点区间、基准时钟、记录 ID、命中结果及摘录不保存。应用预设时在当前会话重新检索。该命令仅供本机 JNI 使用。
+
+升级后，手机读取旧会话和预设时忽略 `Scope`，保留其余筛选条件。使用旧版客户端时，请移除 `filter.scope`、`analysis` 配置中的 `scope` 和预设中的 `Scope`。远程接口会拒绝含有这些字段的请求。仍可使用 `host` 或 `site` 筛选，全文搜索的 `text.scope` 保持不变。
 
 ## 远程匹配字段
 
@@ -72,7 +73,7 @@ val detail = reader.record(item.ref, source, page.version)
 
 | 查询字段 | 可以使用的条件 |
 | --- | --- |
-| `targets` | 应用、主机、响应类型、参数、静态后缀、站点和目标范围 |
+| `targets` | 应用、主机、响应类型、参数、静态后缀、站点 |
 | `annotations` | `annotation` 和全文范围 `comment` |
 | `headers` | 请求和响应的头与尾部字段 |
 | `bodies` | `requestBody` 或 `responseBody` |
@@ -81,7 +82,7 @@ val detail = reader.record(item.ref, source, page.version)
 | `targets`、`headers`、`bodies` | 全文范围 `request` 或 `response` |
 | 全部五项 | `inline` 或全文范围 `all`，包括 DNS 信息 |
 
-[查询校验](../../engine/read_query.go)在扫描前执行。列表、分析、消息、检查和标签查询的 HTTP 请求上限为 256 KiB，查询不能提交授权、内部路径、选中行或搜索结果。可选条件用省略表示。显式传 `null` 时，HTTP 返回 `invalid_argument`，MCP 在工具参数校验时直接拒绝。两端均保留 `scope: []` 和 `isFailure: false` 的含义。仅本机的批量查询允许更大的参数，最多 8 MiB。
+[查询校验](../../engine/read_query.go)在扫描前执行。列表、分析、消息、检查和标签查询的 HTTP 请求上限为 256 KiB，查询不能提交授权、内部路径、选中行或搜索结果。可选条件用省略表示。显式传 `null` 时，HTTP 返回 `invalid_argument`，MCP 在工具参数校验时直接拒绝。两端均保留 `isFailure: false` 的含义。仅本机的批量查询允许更大的参数，最多 8 MiB。
 
 ## 存档和覆盖
 
@@ -113,7 +114,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w \
   dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-[CoreQueryTest](../../app/src/androidTest/java/dev/axiomcap/CoreQueryTest.kt)去掉新投影的分类字段，让[测试包内的 Kotlin 算法](../../app/src/androidTest/java/dev/axiomcap/FilterBaseline.kt)在相同摘要上独立计算。除商城样例外，还验证相同时间的乱序输入、IDN、含双连字符的子域、IPv6、保留编码的路径、空结果集、冻结筛选、预设跨会话应用和刷新竞争。1、80、500 条记录每次选择均只调用一次 JNI。这里单独计算快照筛选，全文检索与插件扫描各自生成输入结果。
+[CoreQueryTest](../../app/src/androidTest/java/dev/axiomcap/CoreQueryTest.kt)去掉新投影的分类字段，让[测试包内的 Kotlin 算法](../../app/src/androidTest/java/dev/axiomcap/FilterBaseline.kt)在相同摘要上独立计算。除商城样例外，还验证相同时间的乱序输入、旧会话筛选条件兼容性、空结果集、冻结筛选、预设跨会话应用和刷新竞争。1、80、500 条记录每次选择均只调用一次 JNI。这里单独计算快照筛选，全文检索与插件扫描各自生成输入结果。
 
 [Go 集成测试](../../engine/read_query_test.go)覆盖超过 1,024 条的乱序存档、跨页并列、取消后恢复、旧帧派生字段、8 个读者并发时的会话隔离和三组超过 8 MiB 的交替分页。另有[授权测试](../../engine/remote_query_test.go)和 [MCP 映射测试](../../tools/axiomcap-mcp/main_test.go)核对查询条件、权限与引用。
 
@@ -182,7 +183,7 @@ AndroidJUnitRunner 在用例失败时也可能让 adb 正常退出。核对末�
 | 阶段 1 按引用查详情 | 17.86 | 6,343 | 10 |
 | 2A 按引用查详情 | 18.28 | 6,344 | 10 |
 | 2A 快照筛异常 | 10.92 | 16,284 | 23 |
-| 2A 快照匹配目标范围、GET 和参数 | 41.20 | 36,271 | 39 |
+| 2A 旧版快照匹配地址规则、GET 和参数 | 41.20 | 36,271 | 39 |
 | 2A 快照检索未命中的关键词 | 160.79 | 12,575 | 23 |
 
 工作集基准命中 83 条，首页返回 80 条摘要。快照基准使用已发布的查询视图，包含条件解码和结果 JSON 编码，依次返回 83、500、0 个 ID。两项基准的返回内容不同。分配字节反映每次操作的累计分配，不能推算常驻内存。以上测量未包含 Android 跨 JNI、界面绘制或网络开销。

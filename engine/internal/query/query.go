@@ -1,3 +1,5 @@
+// Package query evaluates record queries on immutable summaries. It has no
+// engine, storage, network or Android state.
 package query
 
 import (
@@ -165,9 +167,8 @@ type TextQuery struct {
 	Negative      bool   `json:"negative,omitempty"`
 }
 
-// Filter is the common, serializable definition. Nil scope means no scope
-// filter, whereas an explicitly empty list has no active rules and matches
-// nothing. Relative windows require a caller-supplied, stable clock.
+// Filter is the common, serializable definition. Relative windows require
+// a caller-supplied, stable clock.
 type Filter struct {
 	UpstreamCode   *int       `json:"upstreamCode,omitempty"`
 	ClientCode     *int       `json:"clientCode,omitempty"`
@@ -192,7 +193,6 @@ type Filter struct {
 	Annotation     string     `json:"annotation,omitempty"`
 	Mime           string     `json:"mime,omitempty"`
 	Site           *Site      `json:"site,omitempty"`
-	Scope          *[]Rule    `json:"scope,omitempty"`
 	WithResponse   bool       `json:"withResponse,omitempty"`
 	WithParameters bool       `json:"withParameters,omitempty"`
 	HideStatic     bool       `json:"hideStatic,omitempty"`
@@ -217,7 +217,6 @@ type Results struct {
 // another client or retained as part of a cursor.
 type Plan struct {
 	filter               Filter
-	scope                *scope
 	term, host           string
 	clock                *time.Location
 	methods              map[string]bool
@@ -276,12 +275,6 @@ func Compile(f Filter, results Results) (*Plan, error) {
 	}
 	if f.Tags != nil {
 		p.keys = set(f.Tags.Keys)
-	}
-	if f.Scope != nil {
-		var err error
-		if p.scope, err = compileScope(*f.Scope); err != nil {
-			return nil, err
-		}
 	}
 	if p.term != "" && strings.Trim(p.term, "0123456789- :") == "" {
 		if len(f.TimeZone) > 128 || f.TimeZone == "Local" {
@@ -404,9 +397,9 @@ func (p *Plan) Match(r *Row, outcome Outcome, search func(*TextQuery) bool) bool
 			return false
 		}
 	}
-	if p.scope != nil || f.Site != nil || f.HideStatic {
+	if f.Site != nil || f.HideStatic {
 		path, _, _ := strings.Cut(r.Path, "?")
-		if p.scope != nil && !p.scope.contains(r.Origin, path) || f.Site != nil && !f.Site.matches(r, path) || f.HideStatic && static(path) {
+		if f.Site != nil && !f.Site.matches(r, path) || f.HideStatic && static(path) {
 			return false
 		}
 	}

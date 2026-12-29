@@ -8,7 +8,7 @@ internal enum class WorkspacePage(val modal: Boolean = false) {
     MORE(true), METHOD(true), TARGET(true), CERTIFICATE(true), UNPIN(true), OPTIONS(true), IMPORT(true),
     SEARCH(true), EXPORT(true), SESSION(true), MARKS(true), SOURCES(true), PRACTICE(true), QUESTIONS(true), NO_SESSION(true),
     RULE_SNAPSHOT(true), NOTIFICATIONS(true), NEW_CAPTURE(true), PROTOBUF(true),
-    RULE_GROUPS, FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, DIAGNOSIS, SCOPE, MESSAGES, TIMELINE,
+    RULE_GROUPS, FIND, GUIDE, FILTER, SELECT, TAGS, SITES, CHECKS, DIAGNOSIS, MESSAGES, TIMELINE,
     COMPARE, REPLAY_HISTORY, DECODER, RECORDED_REPLAYS, PRACTICE_RECORDS, REMOTE, OPEN_SOURCE, PACKETS,
 }
 
@@ -131,7 +131,6 @@ internal class WorkspaceNavigator(
                 reset()
                 app.newCapture()
             }
-            Feature.SCOPE -> push(WorkspacePage.SCOPE)
             Feature.SEARCH, Feature.FILTER, Feature.SELECT -> {
                 navigate(WorkspaceTab.CAPTURE)
                 sessionPage(when (feature) {

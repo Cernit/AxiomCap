@@ -92,7 +92,7 @@ func TestMCPRecordPageSizes(t *testing.T) {
 		t.Fatal("CLI page size", err, direct)
 	}
 	// A cached 2.6 tool declaration can send 80. Only the limit may change.
-	args := toolJSON{"source": "workingSet", "sessionId": "s", "limit": 80, "filter": toolJSON{"scope": []any{}, "isFailure": false}}
+	args := toolJSON{"source": "workingSet", "sessionId": "s", "limit": 80, "filter": toolJSON{"host": "test.local", "isFailure": false}}
 	out := recordCall(t, c, "records_list", args)
 	if out["limit"] != float64(10) || !reflect.DeepEqual(out["filter"], args["filter"]) {
 		t.Fatal("legacy page altered query", out)
@@ -136,7 +136,7 @@ func TestMCPAdvertisedLimits(t *testing.T) {
 
 func TestMCPRecordScanPreservesArgumentsAndStopsAtFirstData(t *testing.T) {
 	var calls atomic.Int32
-	filter := toolJSON{"scope": []any{}, "isFailure": false, "minutes": float64(5), "nowMs": float64(321), "order": "oldest"}
+	filter := toolJSON{"host": "test.local", "isFailure": false, "minutes": float64(5), "nowMs": float64(321), "order": "oldest"}
 	p := recordPhone(t, func(name string, args toolJSON) toolJSON {
 		n := calls.Add(1)
 		if name != "records_list" || args["source"] != "liveHistory" || args["version"] != "v" || args["sessionId"] != "s" ||

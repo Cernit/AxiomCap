@@ -50,7 +50,7 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/v1/records_list":
-			if strings.Contains(string(body), `"scope":[]`) {
+			if strings.Contains(string(body), `"host":"test.local"`) {
 				io.WriteString(w, `{"version":"v","items":[],"matched":0}`)
 				return
 			}
@@ -58,22 +58,22 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 				!strings.Contains(string(body), `"upstreamCode":503`) || !strings.Contains(string(body), `"isFailure":false`) {
 				t.Errorf("dropped selector: %s", body)
 			}
-			for _, part := range []string{`"order":"duration"`, `"nowMs":123456`, `"enabled":false`, `"protocols":["HTTP/2"]`, `"negative":true`, `"scope":"responseBody"`} {
+			for _, part := range []string{`"order":"duration"`, `"nowMs":123456`, `"exactHost":true`, `"protocols":["HTTP/2"]`, `"negative":true`, `"scope":"responseBody"`} {
 				if !strings.Contains(string(body), part) {
 					t.Errorf("dropped %s in %s", part, body)
 				}
 			}
 			io.WriteString(w, `{"version":"v","items":[{"ref":{"instanceId":"i","sessionId":"s","recordId":"r"},"upstreamCode":503}]}`)
 		case "/v1/records_analyze":
-			for _, want := range []string{`"ref":{"instanceId":"i","sessionId":"s","recordId":"r"}`, `"sessionId":"s"`, `"version":"v"`, `"isFailure":false`, `"scope":[]`, `"limit":2`, `"cursor":"scan"`} {
+			for _, want := range []string{`"ref":{"instanceId":"i","sessionId":"s","recordId":"r"}`, `"sessionId":"s"`, `"version":"v"`, `"isFailure":false`, `"host":"test.local"`, `"limit":2`, `"cursor":"scan"`} {
 				if !strings.Contains(string(body), want) {
 					t.Errorf("analysis dropped %s: %s", want, body)
 				}
 			}
 			io.WriteString(w, `{"report":{"latency":{"p95Ms":910}}}`)
 		case "/v1/records_messages", "/v1/records_checks", "/v1/records_tags":
-			if !strings.Contains(string(body), `"version":"v"`) || !strings.Contains(string(body), `"scope":[]`) {
-				t.Errorf("lost scope: %s", body)
+			if !strings.Contains(string(body), `"version":"v"`) || !strings.Contains(string(body), `"host":"test.local"`) {
+				t.Errorf("lost host: %s", body)
 			}
 			if r.URL.Path == "/v1/records_tags" && (!strings.Contains(string(body), `"tagged":false`) || !strings.Contains(string(body), `"negative":true`)) {
 				t.Errorf("lost exclusion: %s", body)
@@ -153,9 +153,9 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 	call("sessions_list", "{}", "pair_required", true)
 	checkAnalysisInputs(t, call)
 	// Optional fields must be omitted. The SDK must reject explicit nulls
-	// before binding turns them into a missing filter or an enabled rule.
+	// and retired filter fields instead of silently widening a query.
 	for _, filter := range []string{
-		`null`, `{"scope":null}`, `{"scope":[{"address":"example.test","enabled":null}]}`,
+		`null`, `{"scope":null}`, `{"scope":[]}`, `{"scope":[{"address":"example.test"}]}`,
 		`{"methods":null}`, `{"isFailure":null}`, `{"text":null}`, `{"site":null}`,
 	} {
 		call("records_list", `{"sessionId":"s","source":"workingSet","filter":`+filter+`}`, "validating", true)
@@ -182,7 +182,7 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 		`"domain":"backend","patch":{"backend":"ecapture"}`,
 		`"domain":"https","patch":{"httpsPolicy":{"Bypass":true,"Only":[],"Exclude":[]}}`,
 		`"domain":"rules","patch":{"rules":[{"ID":"r","Action":"request","Enabled":true}]}`,
-		`"domain":"analysis","patch":{"scope":[],"presets":[{"Name":"A","Text":{"Term":"error","Field":"all"}}]}`,
+		`"domain":"analysis","patch":{"presets":[{"Name":"A","Text":{"Term":"error","Field":"all"}}]}`,
 		`"domain":"extensions","patch":{"scripts":[{"ID":"s","Name":"x","Action":"request","Enabled":false,"Source":"` + strings.Repeat(" ", 5000) + `return"}]}`,
 		`"domain":"sources","patch":{"sources":[]}`,
 	} {
@@ -191,6 +191,7 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 	for _, change := range []string{
 		`"domain":"backend","patch":{"backend":"other"}`,
 		`"domain":"rules","patch":{"rules":null}`,
+		`"domain":"analysis","patch":{"scope":[]}`,
 		`"domain":"analysis","patch":{"presets":[{"Name":"A","IDs":["x"]}]}`,
 		`"domain":"sources","patch":{"sources":[{"url":"test","key":"key","digest":"a"}]}`,
 	} {
@@ -214,7 +215,7 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 	call("capture_resume", "{"+target+"}", "pending", false)
 	call("capture_stop", "{"+target+"}", "stale_session", true)
 	call("operations_get", "{"+op+"}", "pending", false)
-	const ext = `"sessionId":"s","source":"closedHistory","version":"v","filter":{"scope":[]}`
+	const ext = `"sessionId":"s","source":"closedHistory","version":"v","filter":{"host":"test.local"}`
 	call("records_messages", `{`+ext+`,"direction":"in","protocol":"MQTT","term":"x"}`, "scanComplete", false)
 	call("records_checks", `{`+ext+`}`, "scanComplete", false)
 	call("records_tags", `{`+ext+`,"tags":{"tagged":false},"term":"x","negative":true}`, "scanComplete", false)
@@ -238,15 +239,15 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 		call("records_compare", `{"left":`+left+`,"right":`+right+`,`+options+`}`, "validating", true)
 	}
 	call("records_inspect", `{"ref":`+left+`,`+strings.Replace(opts, "body", "summary", 1)+`}`, "validating", true)
-	call("records_analyze", `{"sessionId":"s","source":"closedHistory","version":"v","filter":{"scope":[],"isFailure":false},"ref":{"instanceId":"i","sessionId":"s","recordId":"r"},"limit":2,"cursor":"scan"}`, "p95Ms", false)
-	call("records_list", `{"sessionId":"s","source":"workingSet","filter":{"scope":[]}}`, `"matched":0`, false)
-	call("records_list", `{"sessionId":"s","source":"closedHistory","limit":1,"cursor":"page2","filter":{"upstreamCode":503,"isFailure":false,"order":"duration","minutes":5,"nowMs":123456,"protocols":["HTTP/2"],"scope":[{"address":"example.test","enabled":false}],"text":{"term":"t","scope":"responseBody","negative":true}}}`, "recordId", false)
+	call("records_analyze", `{"sessionId":"s","source":"closedHistory","version":"v","filter":{"host":"test.local","isFailure":false},"ref":{"instanceId":"i","sessionId":"s","recordId":"r"},"limit":2,"cursor":"scan"}`, "p95Ms", false)
+	call("records_list", `{"sessionId":"s","source":"workingSet","filter":{"host":"test.local"}}`, `"matched":0`, false)
+	call("records_list", `{"sessionId":"s","source":"closedHistory","limit":1,"cursor":"page2","filter":{"upstreamCode":503,"isFailure":false,"order":"duration","minutes":5,"nowMs":123456,"protocols":["HTTP/2"],"exactHost":true,"text":{"term":"t","scope":"responseBody","negative":true}}}`, "recordId", false)
 	call("records_get", `{"ref":{"instanceId":"i","sessionId":"s","recordId":"r"},"source":"closedHistory","version":"v"}`, "unauthorized", true)
 	call("capabilities", "{}", "device_unavailable", true)
 }
 
 // Every shared example must survive the MCP input binding. In particular,
-// dropping an empty scope or an explicit false can broaden the result.
+// dropping an explicit false can broaden the result.
 func TestQueryFixturesRoundTrip(t *testing.T) {
 	raw, err := os.ReadFile("../fixtures/core/query-baseline.json")
 	if err != nil {

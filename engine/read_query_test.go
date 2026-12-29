@@ -138,9 +138,9 @@ func TestQueryInvalidAndCanceled(t *testing.T) {
 	for _, filter := range []string{
 		`{"status":6}`, `{"category":"unknown"}`, `{"content":"missing"}`, `{"order":"random"}`,
 		`{"minutes":5}`, `{"minutes":-1,"nowMs":10}`, `{"minBytes":-1}`, `{"minMillis":-1}`,
-		`{"query":"12:23","timeZone":"../secrets"}`, `{"scope":[{"address":"https://a.test/#x"}]}`,
+		`{"query":"12:23","timeZone":"../secrets"}`, `{"scope":[]}`,
 		`{"text":{"term":"[","scope":"headers","regex":true}}`, `{"text":{"term":"x","scope":"tags"}}`,
-		`{"tags":{"tagged":false}}`, `{"textIds":[]}`, `{"inline":true}`, `{"scope":[{"address":"a.test","include":true}]}`,
+		`{"tags":{"tagged":false}}`, `{"textIds":[]}`, `{"inline":true}`, `{"scope":[{"address":"a.test"}]}`,
 	} {
 		input := []byte(`{"sessionId":"` + id + `","source":"workingSet","filter":` + filter + `}`)
 		if _, err := callRead(t.Context(), input, c.listRecords); err == nil {
@@ -156,18 +156,18 @@ func TestQueryInvalidAndCanceled(t *testing.T) {
 }
 
 func TestQueryPresetsKeepOnlyReusableConditions(t *testing.T) {
-	input := []byte(`{"items":[{"name":"demo","filter":{"minutes":5,"nowMs":12345,"sinceMs":123,"untilMs":456,"category":"http","order":"size","content":"encrypted","scope":[{"address":"secret.test"}],"tags":{"tagged":false},"text":{"term":"find","scope":"headers","negative":true}}}]}`)
+	input := []byte(`{"items":[{"name":"demo","filter":{"minutes":5,"nowMs":12345,"sinceMs":123,"untilMs":456,"category":"http","order":"size","content":"encrypted","tags":{"tagged":false},"text":{"term":"find","scope":"headers","negative":true}}}]}`)
 	out, err := queryPresets(input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(out)
-	for _, denied := range []string{"secret.test", "123", "456", "Ids", "Excerpt"} {
+	for _, denied := range []string{"Scope", "123", "456", "Ids", "Excerpt"} {
 		if strings.Contains(string(b), denied) {
 			t.Fatalf("retained %s: %s", denied, b)
 		}
 	}
-	for _, need := range []string{`"Category":1`, `"Minutes":5`, `"Order":"SIZE"`, `"Content":3`, `"Scope":true`, `"Tagged":false`, `"Term":"find"`, `"Field":"headers"`, `"Negative":true`} {
+	for _, need := range []string{`"Category":1`, `"Minutes":5`, `"Order":"SIZE"`, `"Content":3`, `"Tagged":false`, `"Term":"find"`, `"Field":"headers"`, `"Negative":true`} {
 		if !strings.Contains(string(b), need) {
 			t.Fatalf("missing %s: %s", need, b)
 		}
@@ -277,7 +277,7 @@ func TestQueryHistoryExactMetadataAndPartialSearch(t *testing.T) {
 	}
 	filter := recordFilter{Category: "failures", Methods: []string{"POST"}, Protocols: []string{"DNS"}, Status: 2,
 		Annotation: "red", Content: "modified", Breakpoint: true, WithParameters: true, Target: "demo",
-		Scope: &[]query.Rule{{Address: "https://example.test/a%2Fb", Exact: true}}, Order: "oldest"}
+		Site: &query.Site{Origin: "https://example.test", Method: "POST", Path: "/a%2Fb"}, Order: "oldest"}
 	for _, source := range []string{workingSet, closedHistory} {
 		q := recordsQuery{Source: source, SessionID: id, Filter: filter}
 		page := mustRecords(t, e.localReader(root), q)
@@ -328,7 +328,7 @@ func TestQueryLegacyFrameMissingDerivedHTTPFields(t *testing.T) {
 	reader := e.localReader(root)
 	for _, filter := range []recordFilter{
 		{Mime: "application/json"}, {WithParameters: true}, {Query: "https://app.example.test"},
-		{Scope: &[]query.Rule{{Address: "https://app.example.test/order"}}, Order: "newest"},
+		{Site: &query.Site{Origin: "https://app.example.test", Path: "/order"}, Order: "newest"},
 		{Site: &query.Site{Origin: "https://app.example.test"}, Mime: "application/json",
 			Text: &query.TextQuery{Term: "ok", Scope: "responseBody"}, WithParameters: true, Order: "size"},
 	} {
@@ -392,7 +392,7 @@ func BenchmarkQuerySnapshot(b *testing.B) {
 		matched int
 	}{
 		{"Failures", recordFilter{Category: "failures"}, 83},
-		{"Scope", recordFilter{Scope: &[]query.Rule{{Address: "example.test/v2", Subdomains: true}}, Methods: []string{"GET"}, WithParameters: true}, 500},
+		{"Site", recordFilter{Site: &query.Site{Origin: "https://api.example.test", Path: "/v2/"}, Methods: []string{"GET"}, WithParameters: true}, 500},
 		{"Keyword", recordFilter{Query: "absent", Order: "size"}, 0},
 	} {
 		b.Run(test.name, func(b *testing.B) {

@@ -39,7 +39,6 @@ type configPreset struct {
 	Breakpoint bool     `json:",omitempty"`
 	Annotation string   `json:",omitempty"`
 	Mime       string   `json:",omitempty"`
-	Scope      bool     `json:",omitempty"`
 	Response   bool     `json:",omitempty"`
 	Parameters bool     `json:",omitempty"`
 	Static     bool     `json:",omitempty"`
@@ -90,14 +89,7 @@ type configDocuments struct {
 		Bypass        bool
 		Only, Exclude []string
 	} `json:"httpsPolicy,omitempty"`
-	Rules *[]configRule `json:"rules,omitempty"`
-	Scope *[]struct {
-		Address  string
-		Exclude  bool  `json:",omitempty"`
-		Children bool  `json:",omitempty"`
-		Exact    bool  `json:",omitempty"`
-		Enabled  *bool `json:",omitempty"`
-	} `json:"scope,omitempty"`
+	Rules   *[]configRule   `json:"rules,omitempty"`
 	Presets *[]configPreset `json:"presets,omitempty"`
 	Scripts *[]configScript `json:"scripts,omitempty"`
 	Order   *struct {

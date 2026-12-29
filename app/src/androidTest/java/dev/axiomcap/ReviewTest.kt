@@ -22,7 +22,6 @@ class ReviewTest {
     private val app get() = ui.activity.application as CapApp
     private val session = fixtureId()
     private val now = System.currentTimeMillis()
-    private lateinit var previousScope: TargetScope
     private lateinit var previousPresets: List<FilterPreset>
     private val pathA = "/v1/orders/1?page=1"
     private val pathB = "/v1/orders/2?page=2"
@@ -85,9 +84,7 @@ class ReviewTest {
 
     @Before fun setup() {
         ui.runOnIdle {
-            previousScope = app.analysisSettings.scope
             previousPresets = app.analysisSettings.presets
-            app.analysisSettings.setTarget(TargetScope())
             app.analysisSettings.savePresets(emptyList())
         }
     }
@@ -98,50 +95,13 @@ class ReviewTest {
             app.selected = ""
             app.book.followCapture()
             app.tab = WorkspaceTab.CAPTURE
-            app.analysisSettings.setTarget(previousScope)
             app.analysisSettings.savePresets(previousPresets)
             app.remove(session)
         }
         ui.waitUntil(5000) { app.rows.none { it.str("Session") == session } }
     }
 
-    @Test fun scopeMatchesAuthorityAndEscapedSegmentsOnly() {
-        fun row(origin: String, path: String) = json("Origin" to origin, "Path" to path)
-        val target = TargetScope(listOf(
-            ScopeRule("https://Example.test/v1", subdomains = true),
-            ScopeRule("api.example.test/v1/orders", excluded = true),
-            ScopeRule("example.test/v1/new", excluded = true, enabled = false),
-            ScopeRule("http://[::1]:8080/orders", exact = true),
-        )).matcher()
-        assertTrue(target(row("https://example.test:443", "/v1/new")))
-        assertTrue(target(row("https://a.api.example.test", pathA)))
-        assertTrue(target(row("https://api.example.test", "/v1?key=x")))
-        assertTrue(target(row("http://[0:0:0:0:0:0:0:1]:8080", "/orders?a=1")))
-        assertFalse(target(row("http://[::1]:8080", "/orders/")))
-        assertFalse(target(row("https://api.example.test", pathA)))
-        assertFalse(target(row("https://example.test", pathC)))
-        assertFalse(target(row("https://example.test", "/v1%2Fnew")))
-        for (origin in listOf("", "https://badexample.test", "https://example.test.bad",
-            "http://example.test", "https://example.test:8080")) {
-            assertFalse(origin, target(row(origin, "/v1")))
-        }
-        for (bad in listOf("https://", "ftp://local", "x:0", "example.test:65536", "u:p@host",
-            "https://example.test/?token=demo", "*.example.test", "example.test#x")) {
-            assertThrows(Exception::class.java) { ScopeRule(bad) }
-        }
-        assertFalse(TargetScope().matcher()(row("https://example.test", "/")))
-        val negative = TargetScope(listOf(ScopeRule("other.example.test", excluded = true))).matcher()
-        assertTrue(negative(row("https://example.test", "/")))
-        assertFalse(negative(row("", "/")))
-        val international = ScopeRule("例子.test")
-        assertTrue(international.matches(TargetAddress.parse("https://xn--fsqu00a.test"), "/"))
-        val unicode = TargetScope(listOf(ScopeRule("例子.test/商品")))
-        val matcher = unicode.matcher()
-        assertTrue(matcher(row("https://xn--fsqu00a.test", "/%E5%95%86%E5%93%81/1")))
-        assertFalse(matcher(row("https://xn--fsqu00a.test", "/%E5%95%86%E5%93%81%2F1")))
-    }
-
-    @Test fun scopePresetsDirectoryAndPausePreserveSource() {
+    @Test fun sitePresetsDirectoryAndPausePreserveSource() {
         seed()
         tap("分析")
         ui.onNodeWithContentDescription("分析工具").performClick()
@@ -153,23 +113,14 @@ class ReviewTest {
         waitText("GET /v1/orders/1")
         ui.onNodeWithText("1 条").assertExists()
         tap("重置")
-        tap(pathA)
-        waitText("请求详情")
-        ui.onNodeWithContentDescription("更多操作").performClick()
-        tap("添加到目标范围")
-        tap("仅当前路径")
-        ui.onNodeWithContentDescription("主机或网址").assertTextContains("https://api.example.test/v1/orders/1")
-        ui.onNodeWithContentDescription("主机或网址").performTextReplacement("https://api.example.test/v1")
-        Espresso.closeSoftKeyboard()
-        ui.onNodeWithContentDescription("精确路径").performClick()
-        waitText("本会话匹配 2 条")
-        tap("保存规则")
-        ui.onNodeWithContentDescription("返回").performClick()
         tap("分析")
         ui.onNodeWithContentDescription("分析工具").performClick()
-        tap("目标范围")
-        tap("仅看范围内记录")
-        waitText("目标范围内")
+        tap("详细站点地图")
+        tap("按目录")
+        tap("v1/")
+        tap("筛选")
+        val orders = SiteScope("https://api.example.test", path = "/v1/orders/")
+        waitText(orders.label)
         ui.onNodeWithText("2 条").assertExists()
         ui.onNodeWithText(pathC).assertDoesNotExist()
         ui.onNodeWithContentDescription("暂停筛选").performClick()
@@ -189,11 +140,11 @@ class ReviewTest {
         tap("预设")
         tap("订单")
         tap("查看 2 条匹配记录")
-        waitText("目标范围内")
+        waitText(orders.label)
         ui.onNodeWithText("2 条").assertExists()
         val restored = app.workspace.readStored().getJSONObject("Domains").getJSONObject("analysis").getJSONObject("config")
-        assertTrue(FilterPreset.from(restored.getJSONArray("presets").objects().single()).criteria.inScope)
-        assertEquals("https://api.example.test/v1", ScopeRule.from(restored.getJSONArray("scope").objects().single()).address)
+        assertFalse(restored.has("scope"))
+        assertEquals(orders, FilterPreset.from(restored.getJSONArray("presets").objects().single()).criteria.site)
         assertEquals(3, app.viewedRows.size)
         assertFalse(app.config("debug").toString().contains("/v1/orders/1"))
     }

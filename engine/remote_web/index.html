@@ -277,7 +277,7 @@
                 <label data-fields="targets"><input type="checkbox" id="hideStatic">隐藏静态资源</label>
               </div>
               <p class="note">协议和方法可用逗号分隔。时间按本机时区填写，相对时间与固定区间取交集。</p>
-              <h3 data-fields="targets">目标与范围</h3>
+              <h3 data-fields="targets">应用与站点</h3>
               <div class="conditions" data-fields="targets">
                 <label>目标应用<input id="target" placeholder="应用包名"></label>
                 <label>域名或 IP<input id="host" placeholder="包含片段"></label>
@@ -288,11 +288,6 @@
                 <label>站点 Origin<input id="origin" placeholder="https://example.test"></label>
                 <label>路由方法<input id="siteMethod" placeholder="留空按路径前缀"></label>
                 <label>编码路径（不含查询串）<input id="sitePath" placeholder="/v2/items"></label>
-              </div>
-              <div data-fields="targets">
-                <div id="scopeRules"></div>
-                <button id="addScope">＋ 添加范围规则</button>
-                <span class="note">排除优先，只设排除时匹配其他 HTTP 地址。</span>
               </div>
               <h3 id="searchTitle">标注与搜索</h3>
               <div class="conditions">
@@ -707,15 +702,6 @@
     <label>分组名称<input maxlength="32" autocomplete="off"></label>
     <label>包名，每行一个<textarea rows="2" spellcheck="false" autocomplete="off"></textarea></label>
     <button>选用</button><button>上移</button><button>移除</button>
-  </div>
-</template>
-<template id="scopeTemplate">
-  <div class="checks rule">
-    <input aria-label="范围地址" placeholder="主机或网址，可带端口和路径" maxlength="2048" required>
-    <label><input type="checkbox" name="excluded">排除</label>
-    <label><input type="checkbox" name="subdomains">含子域名</label>
-    <label><input type="checkbox" name="exact">精确路径</label>
-    <button>移除</button>
   </div>
 </template>
 </body>

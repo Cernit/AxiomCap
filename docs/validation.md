@@ -330,7 +330,7 @@ go test -run '^$' -bench '^BenchmarkRecording$' -benchmem
 - 主动开启查询串和正文后，HAR 中 22 条记录的地址、状态码、耗时和响应内容均与抓包数据核对一致。64 KiB 的二进制响应通过 Base64 还原。Gzip 的传输长度为 183 B，解压后为 214 B，导回应用后可以查看 14 个 JSON 字段。文件通过 HAR 校验。重新导入时有 1 条二进制请求正文不完整，0 条跳过。时间线计入 19 条样本，`/delay/2` 排名第一，耗时约 2 秒。
 - 回显服务把 Cookie 原值写入响应正文。开启正文时，即使开启头部遮盖也能在预览看到 1 条重复值警告，预览本身不显示原值。每条交换最多检查 16 个长度至少为 4 字节的已遮盖值，范围限于本条记录将导出的文本正文。这个提示无法覆盖所有敏感内容。
 
-[Android 测试](../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt)覆盖目录边界、目标范围、预设、反向搜索、消息定位、分位数、多选、JSON 字段和命名副本。[HAR 测试](../engine/har_test.go)覆盖版本选择、遮盖、二进制、压缩与解压后的长度、预览与确认之间的数据变化及容量限制。[消息测试](../engine/message_history_test.go)覆盖分页、消息淘汰和并发更新。[解码测试](../engine/smart_decode_test.go)覆盖分层识别和输出边界。
+[Android 测试](../app/src/androidTest/java/dev/axiomcap/ReviewTest.kt)覆盖目录边界、预设、反向搜索、消息定位、分位数、多选、JSON 字段和命名副本。[HAR 测试](../engine/har_test.go)覆盖版本选择、遮盖、二进制、压缩与解压后的长度、预览与确认之间的数据变化及容量限制。[消息测试](../engine/message_history_test.go)覆盖分页、消息淘汰和并发更新。[解码测试](../engine/smart_decode_test.go)覆盖分层识别和输出边界。
 
 本次回归结果如下。
 

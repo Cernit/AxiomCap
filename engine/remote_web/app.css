@@ -511,9 +511,7 @@ dialog #error { border-radius: 0 }
 #advanced .actions, #settingsPanel .actions { justify-content: flex-end }
 #advanced .dialog-content h3, #settings h2 { font-size: 15px }
 #advanced .checks + .note { margin-bottom: 18px }
-#addScope { margin: 0 6px 5px 0 }
 .rule { padding: 12px; background: var(--subtle); margin: 12px 0; border-radius: 8px }
-.rule > input { flex: 1 1 230px }
 #textSearch .checks { grid-column: 1/-1 }
 fieldset { min-width: 0; padding: 0; border: none }
 #settingsMode { color: var(--muted); font-size: 12px; border-radius: 5px; background: var(--base); padding: 3px 7px }

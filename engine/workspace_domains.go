@@ -27,7 +27,6 @@ type configFields struct {
 	Backend *string         `json:"backend,omitempty"`
 	HTTPS   *savedHTTPS     `json:"httpsPolicy,omitempty"`
 	Rules   *[]savedRule    `json:"rules,omitempty"`
-	Scope   *[]savedScope   `json:"scope,omitempty"`
 	Presets *[]query.Preset `json:"presets,omitempty"`
 	Scripts *[]savedScript  `json:"scripts,omitempty"`
 	Order   *rewriteOrder   `json:"rewriteOrder,omitempty"`
@@ -49,11 +48,6 @@ func (p savedHTTPS) valid() bool {
 	return p.Bypass != nil && p.Only != nil && p.Exclude != nil && p.policy().validate() == nil
 }
 
-type savedScope struct {
-	Address                  string
-	Exclude, Children, Exact bool
-	Enabled                  *bool
-}
 type subscription struct {
 	URL     string `json:"url"`
 	Key     string `json:"key"`
@@ -122,18 +116,6 @@ func validRule(r savedRule) bool {
 		}
 	}
 	return (pluginScope{App: r.App, Host: r.Host, Method: r.Method, Path: r.Path}).validate() == nil
-}
-
-func validScope(items []savedScope) bool {
-	rules := make([]query.Rule, len(items))
-	for i, r := range items {
-		if r.Enabled == nil {
-			items[i].Enabled = new(true)
-		}
-		rules[i] = query.Rule{Address: r.Address, Excluded: r.Exclude, Subdomains: r.Children, Exact: r.Exact, Enabled: r.Enabled}
-	}
-	_, err := query.Compile(query.Filter{Scope: &rules}, query.Results{})
-	return err == nil
 }
 
 func validPresets(items []query.Preset) bool {
@@ -232,10 +214,6 @@ func importDomains(v, revisions map[string]string) (workspaceStore, []cachedCata
 		}
 	}
 	add("rules", configFields{Rules: &rules})
-	var scope []savedScope
-	if strictJSON([]byte(v["scope"]), &scope) != nil || scope == nil || !validScope(scope) {
-		scope = []savedScope{}
-	}
 	presets := []query.Preset{}
 	for _, raw := range legacyList(v["presets"]) {
 		var p query.Preset
@@ -245,7 +223,7 @@ func importDomains(v, revisions map[string]string) (workspaceStore, []cachedCata
 		}
 	}
 	_ = validPresets(presets)
-	add("analysis", configFields{Scope: &scope, Presets: &presets})
+	add("analysis", configFields{Presets: &presets})
 	add("extensions", importExtensions(v))
 	var sources = []subscription{}
 	cache := []cachedCatalog{}
@@ -363,20 +341,11 @@ func (plan *workspaceWrite) build(remote bool) error {
 		accepted.Rules = p.Rules
 		s.Rules = p.Rules
 	case "analysis":
-		if p.Scope != nil {
-			if !validScope(*p.Scope) {
-				return errReadInvalid
-			}
-			accepted.Scope = p.Scope
-			s.Scope = p.Scope
+		if p.Presets == nil || !validPresets(*p.Presets) {
+			return errReadInvalid
 		}
-		if p.Presets != nil {
-			if !validPresets(*p.Presets) {
-				return errReadInvalid
-			}
-			accepted.Presets = p.Presets
-			s.Presets = p.Presets
-		}
+		accepted.Presets = p.Presets
+		s.Presets = p.Presets
 	case "extensions":
 		accepted.Scripts, accepted.Order = p.Scripts, p.Order
 		if accepted != p {

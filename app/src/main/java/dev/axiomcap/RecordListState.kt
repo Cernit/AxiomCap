@@ -14,10 +14,13 @@ internal class RecordListState(private val app: CapApp) {
 
     fun restore(id: String, data: Json) {
         val preset = FilterPreset.from(data)
-        views[id] = View(preset.criteria.copy(
-            since = data.optLong("since"), until = data.optLong("until"), paused = data.optBoolean("paused"),
+        val criteria = preset.criteria.copy(
+            since = data.optLong("since"), until = data.optLong("until"),
             text = preset.search?.let { TextResults(it, emptyMap(), 0, 0, stale = true) },
-        ), preset.category)
+        )
+        // An old session may have paused a filter that no longer exists.
+        val paused = data.optBoolean("paused") && (criteria.filtersActive || criteria.query.isNotEmpty())
+        views[id] = View(criteria.copy(paused = paused), preset.category)
     }
 
     var filter: RecordFilter

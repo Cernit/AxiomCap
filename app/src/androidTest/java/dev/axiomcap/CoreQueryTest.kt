@@ -58,13 +58,13 @@ class CoreQueryTest {
 
     private suspend fun paged(
         session: String, source: CoreReader.Source, criteria: RecordFilter, category: Int = 0,
-        scope: TargetScope = TargetScope(), text: TextQuery? = null, inline: Boolean = false,
+        text: TextQuery? = null, inline: Boolean = false,
     ): List<String> {
         val ids = mutableListOf<String>()
         var cursor: String? = null
         var version: String? = null
         do {
-            val page = reader.records(session, source, criteria, category, scope, now, text, inline, 2, cursor)
+            val page = reader.records(session, source, criteria, category, now, text, inline, 2, cursor)
             if (version != null) assertEquals(version, page.version)
             version = page.version
             ids += page.items.map { it.ref.recordId }
@@ -83,15 +83,10 @@ class CoreQueryTest {
         val old = rows.reference()
         val rev = revision()
         val byOrdinal = rows.asReversed().ids()
-        val targets = TargetScope(listOf(
-            ScopeRule("shop.example.test/v2/cart", excluded = true),
-            ScopeRule("https://example.test/v2", subdomains = true),
-        ))
         for (sample in baseline.getJSONArray("shop").objects()) {
             val name = sample.getString("name")
             val expected = sample.getJSONArray("ids").let { ids -> List(ids.length()) { byOrdinal[ids.getInt(it) - 1] } }
             val category = when (name) { "failures" -> 3; "combined" -> 1; else -> 0 }
-            val scope = if (name == "scope") targets else TargetScope()
             val inline = name == "inline"
             val text = when (name) {
                 "text" -> TextQuery("Lime", "responseBody", caseSensitive = true)
@@ -109,7 +104,6 @@ class CoreQueryTest {
                 "markers" -> RecordFilter(since = 1797466326235, until = 1797466327530)
                 "relative" -> RecordFilter(minutes = 5, until = 1797466327530)
                 "annotation" -> RecordFilter(annotation = "note", query = "库存")
-                "scope", "emptyScope" -> RecordFilter(inScope = true)
                 "site" -> RecordFilter(query = "page=2", site = SiteScope("https://shop.example.test", "GET", "/v2/items"))
                 "exactHost" -> RecordFilter(host = "SHOP.EXAMPLE.TEST", exactHost = true, methods = setOf("POST"))
                 "ip" -> RecordFilter(host = "2.11")
@@ -120,18 +114,18 @@ class CoreQueryTest {
             }
             val fixed = criteria.copy(text = text?.search(session))
             val hits = if (inline) TextQuery(criteria.query).search(session).ids else emptySet()
-            assertEquals("$name Kotlin", expected, fixed.select(old, category, scope.matcher(), hits, nowMs = now).ids())
-            val selected = selector.select(rev, session, rows, fixed, category, scope, now, hits)
+            assertEquals("$name Kotlin", expected, fixed.select(old, category, hits, nowMs = now).ids())
+            val selected = selector.select(rev, session, rows, fixed, category, now, hits)
             assertEquals("$name snapshot", expected, selected.ids())
             assertTrue(selected.all { it in rows })
             for (source in CoreReader.Source.archived) {
-                assertEquals("$name $source", expected, paged(session, source, criteria, category, scope, text, inline))
+                assertEquals("$name $source", expected, paged(session, source, criteria, category, text, inline))
             }
         }
         assertEquals(baseline.getJSONArray("shop").length(), calls)
     }
 
-    @Test fun protocolScopeAndTimeTiesUseTheSameOrder() = runBlocking<Unit> {
+    @Test fun protocolAndTimeTiesUseTheSameOrder() = runBlocking<Unit> {
         fun request(origin: String, path: String, at: Long, size: Int) =
             json("At" to at, "Path" to path, "Size" to size, "Code" to 200, "Protocol" to "HTTPS/3",
                 "Duration" to 70, "Method" to "GET", "Application" to "DoH",
@@ -150,16 +144,6 @@ class CoreQueryTest {
         val old = rows.reference()
         val rev = revision()
         assertEquals(data.asReversed().sortedByDescending { it.getLong("At") }.ids(), rows.ids())
-        val scope = TargetScope(listOf(
-            ScopeRule("https://Example.test/v1", subdomains = true), ScopeRule("api.example.test/v1/orders", excluded = true),
-            ScopeRule("api.example.test/v1/new", excluded = true, enabled = false), ScopeRule("例子.test/商品"),
-            ScopeRule("http://[::1]:8080/orders", exact = true),
-        ))
-        val expected = listOf(data[6], data[3], data[4], data[2]).ids()
-        assertEquals(expected, rows.filter(scope.matcher()).ids())
-        val specific = TargetScope().updated(-1, ScopeRule("ab--gateway.example.test"))
-        assertEquals(listOf(data[6].getString("ID")),
-            selector.select(rev, session, rows, RecordFilter(inScope = true), 0, specific, now).ids())
         for (row in rows) {
             val original = old.single { it.str("ID") == row.str("ID") }
             assertEquals(original.protocolTags(), row.protocolTags())
@@ -167,16 +151,13 @@ class CoreQueryTest {
             assertEquals(original.encryptedConnection(), row.encryptedConnection())
             assertEquals(original.isFailure(), row.isFailure())
         }
-        val cases = RowOrder.entries.map { RecordFilter(inScope = true, protocols = setOf("DNS"), order = it) } +
+        val cases = RowOrder.entries.map { RecordFilter(protocols = setOf("DNS"), order = it) } +
             listOf(RecordFilter(content = 3, protocols = setOf("QUIC")), RecordFilter(since = 20, until = 40),
                 RecordFilter(query = "HTTP/3"), RecordFilter(query = stamp(40, "MM-dd HH:mm:ss")))
         for (criteria in cases) {
-            val wanted = criteria.select(old, 0, scope.matcher(), nowMs = now).ids()
-            assertEquals(wanted, selector.select(rev, session, rows, criteria, 0, scope, now).ids())
-            for (source in CoreReader.Source.archived) assertEquals(wanted, paged(session, source, criteria, scope = scope))
-        }
-        assertThrows(IllegalStateException::class.java) {
-            scope.updated(-1, ScopeRule("https://example.test:443/v1", subdomains = true))
+            val wanted = criteria.select(old, 0, nowMs = now).ids()
+            assertEquals(wanted, selector.select(rev, session, rows, criteria, 0, now).ids())
+            for (source in CoreReader.Source.archived) assertEquals(wanted, paged(session, source, criteria))
         }
     }
 
@@ -188,7 +169,7 @@ class CoreQueryTest {
         val indexed = mapOf(rows[0] to RowTags(listOf(PluginTag(label, "red", "来源"))),
             rows[1] to RowTags(emptyList(), failed = true), rows[2] to RowTags(emptyList()))
         fun selected(f: RecordFilter, source: List<Json> = rows, inline: Set<String> = emptySet()) =
-            selector.select(rev, session, source, f, 0, TargetScope(), now, inline, indexed, subset = true)
+            selector.select(rev, session, source, f, 0, now, inline, indexed, subset = true)
         assertEquals(listOf(rows[2]), selected(RecordFilter(tags = TagFilter(tagged = false))))
         assertEquals(listOf(rows[0]), selected(RecordFilter(tags = TagFilter(setOf(label)))))
         assertEquals(listOf(rows[0]), selected(RecordFilter(query = "来源")))
@@ -199,7 +180,7 @@ class CoreQueryTest {
         assertTrue(selected(fixed.copy(text = search.retained(emptySet())), inline = search.ids).isEmpty())
         assertTrue(selected(RecordFilter(), emptyList()).isEmpty())
         assertEquals(rows, selected(fixed.copy(paused = true).effective))
-        val preset = FilterPreset("标签", 1, RecordFilter(inScope = true, minutes = 5, since = 20, until = 40,
+        val preset = FilterPreset("标签", 1, RecordFilter(minutes = 5, since = 20, until = 40,
             tags = TagFilter(setOf(label))), search.query)
         val saved = presetData(listOf(preset)).getJSONObject(0)
         assertFalse(saved.has("Since") || saved.has("Until") || saved.toString().contains(session))
@@ -222,24 +203,25 @@ class CoreQueryTest {
         assertEquals("revision_conflict", runCatching { selected(fixed) }.exceptionOrNull()?.message)
     }
 
-    @Test fun legacyScopeStillIntersectsOtherFiltersAndKeepsOrdering() {
-        val session = shop()
-        val rows = refresh(session)
-        val rule = ScopeRule("shop.example.test/v2/items")
-        val scope = TargetScope(listOf(rule, rule))
-        val filter = RecordFilter(inScope = true, status = 2, order = RowOrder.DURATION)
-        val expected = filter.select(rows.reference(), 1, scope.matcher()).ids()
-        assertTrue(expected.size > 1)
-        runBlocking(Dispatchers.Main) {
-            val previous = app.personalSession
-            try {
-                app.book.select(session, WorkspaceTab.CAPTURE)
-                assertEquals(expected, app.selectRows(rows, filter, 1, scope).ids())
-                assertTrue(app.selectRows(rows, filter.copy(status = 4), 1, scope).isEmpty())
-            } finally {
-                app.book.select(previous)
-            }
-        }
+    @Test fun legacySessionAndPresetKeepOrdinaryFilters() {
+        val criteria = RecordFilter(host = "shop.example.test", status = 2, order = RowOrder.DURATION)
+        val legacy = criteria.snapshot(1).put("Scope", true)
+        val restored = FilterPreset.from(legacy)
+        assertEquals(criteria, restored.criteria)
+        assertEquals(1, restored.category)
+        assertFalse(restored.criteria.snapshot(1).has("Scope"))
+        assertFalse(presetData(listOf(restored)).getJSONObject(0).has("Scope"))
+        assertFalse(restored.criteria.conditions(1, now).has("scope"))
+
+        val state = RecordListState(app)
+        state.restore("mixed", legacy.put("paused", true))
+        val mixed = state.snapshot("mixed")
+        assertTrue(mixed.getBoolean("paused"))
+        assertEquals(criteria, FilterPreset.from(mixed).criteria)
+        state.restore("only", RecordFilter(paused = true).snapshot(0).put("Scope", true))
+        val only = state.snapshot("only")
+        assertFalse(only.getBoolean("paused"))
+        assertFalse(FilterPreset.from(only).criteria.filtersActive)
     }
 
     @Test fun concurrentRefreshUsesOnlyTheDisplayedRows() {
@@ -256,7 +238,7 @@ class CoreQueryTest {
         val next = shop()
         Bridge.invoke("snapshot", "Rev" to previous, "Action" to "query")
         assertEquals("revision_conflict", runCatching {
-            selector.select(previous, first, rows, criteria, 0, TargetScope(), now)
+            selector.select(previous, first, rows, criteria, 0, now)
         }.exceptionOrNull()?.message)
         assertEquals(legacyAnalysis(frozen, true), original.summary(waterfall = true))
         assertEquals(legacyDiagnosis(frozen), original.diagnosis())
@@ -292,7 +274,7 @@ class CoreQueryTest {
             val rows = refresh(session)
             val rev = revision()
             val before = calls
-            val result = selector.select(rev, session, rows, RecordFilter(), 3, TargetScope(), now)
+            val result = selector.select(rev, session, rows, RecordFilter(), 3, now)
             assertEquals(count, rows.size)
             assertEquals(1, calls - before)
             assertEquals(RecordFilter().select(rows.reference(), 3).ids(), result.ids())

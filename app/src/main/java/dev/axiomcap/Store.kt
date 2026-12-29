@@ -261,7 +261,7 @@ class CapApp : Application() {
 
     val filteredRows by derivedStateOf(structuralEqualityPolicy()) {
         val criteria = filter.effective
-        selectRows(visibleSource, criteria, category, analysisSettings.scope, inlineResults?.ids.orEmpty(),
+        selectRows(visibleSource, criteria, category, inlineResults?.ids.orEmpty(),
             if (criteria.usesTags) plugins.tagIndex.results else emptyMap())
     }
 

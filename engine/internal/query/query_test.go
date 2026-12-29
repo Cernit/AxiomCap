@@ -130,66 +130,6 @@ func TestPointInTimeSearchAndTags(t *testing.T) {
 	selected(t, rows, Filter{Query: "POST"}, input)
 }
 
-func TestScopeAddressAndSegments(t *testing.T) {
-	s, err := compileScope([]Rule{
-		{Address: "api.example.test/v1/orders", Excluded: true},
-		{Address: "HTTPS://Example.Test./v1", Subdomains: true},
-		{Address: "api.example.test/v1/new", Excluded: true, Enabled: new(false)},
-		{Address: "http://[::1]:8080/orders", Exact: true},
-		{Address: "例子.test/商品"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		origin, path string
-		want         bool
-	}{
-		{"https://api.example.test:443", "/v1", true},
-		{"https://ab--gateway.example.test", "/v1/items", true},
-		{"https://api.example.test", "/v1/new", true},
-		{"https://api.example.test", "/v1/orders/1", false},
-		{"https://api.example.test", "/v1/orders-old", true},
-		{"https://example.test", "/v10", false},
-		{"https://example.test", "/v1%2Fnew", false},
-		{"https://badexample.test", "/v1", false},
-		{"https://example.test.bad", "/v1", false},
-		{"http://example.test", "/v1", false},
-		{"https://example.test:80", "/v1", false},
-		{"http://[0:0:0:0:0:0:0:1]:8080", "/orders", true},
-		{"http://[::1]:8080", "/orders/", false},
-		{"https://xn--fsqu00a.test:8443", "/%E5%95%86%E5%93%81/1", true},
-		{"https://xn--fsqu00a.test", "/%E5%95%86%E5%93%81%2F1", false},
-		{"", "/v1", false},
-	} {
-		if s.contains(tc.origin, tc.path) != tc.want {
-			t.Errorf("%+v", tc)
-		}
-	}
-	s, err = compileScope([]Rule{{Address: "other.test", Excluded: true}})
-	if err != nil || !s.contains("https://example.test", "") || s.contains("", "") || s.contains("http://other.test", "/") {
-		t.Fatal("exclude-only scope", err)
-	}
-	if validHyphens("xn--aaa.test") || validHyphens("xn----lb7ap09a.test") {
-		t.Fatal("invalid ACE label or encoded leading hyphen")
-	}
-	for _, bad := range []string{"", "https://", "ftp://local", "x:0", "x:", "x:65536", "u:p@host", "https://x/?q",
-		"*.example.test", "example.test#x", "example.test/%", "[::1", "[fe80::1%25eth0]", "a b", "x:abc", "a..b", "abc/%FG",
-		"-foo.test", "a.foo-.test", "-例子.test", "例子-.test", "xn--aaa.test", strings.Repeat("a", 2049)} {
-		if _, err := ParseAddress(bad); err == nil {
-			t.Errorf("accepted %q", bad)
-		}
-	}
-	for _, rules := range [][]Rule{
-		{{Address: "127.0.0.1", Subdomains: true}}, {{Address: "[::1]", Subdomains: true}},
-		{{Address: "https://a.test"}, {Address: "HTTPS://A.TEST:443/", Enabled: new(false)}}, make([]Rule, 65),
-	} {
-		if _, err := compileScope(rules); err == nil {
-			t.Error("invalid rules", rules)
-		}
-	}
-}
-
 func TestCancelAndSkipUnneededText(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -223,10 +163,10 @@ func TestUnicodeAndPreset(t *testing.T) {
 	selected(t, rows, Filter{Query: "ab/end"}, Results{}, 0)
 	selected(t, rows, Filter{Query: "/endⱥ"}, Results{})
 	f := Filter{Category: "connections", Order: "oldest", Content: "blocked", SinceMs: 10, UntilMs: 11, Minutes: 15,
-		NowMs: 99, Scope: &[]Rule{{Address: "example.test"}}, Site: &Site{Origin: "https://example.test"},
+		NowMs: 99, Site: &Site{Origin: "https://example.test"},
 		Tags: &TagFilter{Keys: []TagKey{{"p", "本地标签"}}}, Text: &TextQuery{Term: "term", Scope: "tags", Negative: true}}
 	saved, err := f.Preset(strings.Repeat("🚀", 16))
-	if err != nil || saved.Category != 2 || saved.Content != 6 || saved.Order != "OLDEST" || saved.Minutes != 15 || !saved.Scope ||
+	if err != nil || saved.Category != 2 || saved.Content != 6 || saved.Order != "OLDEST" || saved.Minutes != 15 ||
 		saved.Site.Origin != f.Site.Origin || !saved.Text.Negative || saved.Tags.Keys[0].Plugin != "p" {
 		t.Fatal(saved, err)
 	}
@@ -239,15 +179,15 @@ func TestUnicodeAndPreset(t *testing.T) {
 		t.Fatal("invalid order")
 	}
 	base, err := (Filter{}).Preset("name")
-	if err != nil || base.Order != "NEWEST" || base.Category != 0 || base.Scope || base.Methods == nil || base.Protocols == nil {
+	if err != nil || base.Order != "NEWEST" || base.Category != 0 || base.Methods == nil || base.Protocols == nil {
 		t.Fatal(base, err)
 	}
 }
 
-func TestInvalidAndEmptyScopes(t *testing.T) {
+func TestInvalidFilters(t *testing.T) {
 	for _, f := range []Filter{
 		{Query: "12:23", TimeZone: "Local"}, {Query: "12:23", TimeZone: "../bad"},
-		{Scope: &[]Rule{{Address: "bad:0"}}}, {Content: "unknown"}, {Order: "random"},
+		{Content: "unknown"}, {Order: "random"},
 		{Status: 6}, {Annotation: "invalid"}, {Minutes: 5}, {NowMs: -1}, {Minutes: -5},
 		{Site: &Site{Origin: "https://example.test", Path: "/a?x"}}, {Inline: true, Query: " "},
 		{MinBytes: -1}, {MinMillis: -1}, {Category: "unknown"}, {Methods: []string{""}},
@@ -256,14 +196,9 @@ func TestInvalidAndEmptyScopes(t *testing.T) {
 			t.Fatalf("accepted %+v", f)
 		}
 	}
-	row := []Row{{Session: "demo", Origin: "https://api.example.test", Path: "/a/b"}}
-	selected(t, row, Filter{Scope: &[]Rule{}}, Results{})
-	selected(t, row, Filter{Scope: &[]Rule{{Address: "example.test", Excluded: true, Enabled: new(false)}}}, Results{})
-	selected(t, row, Filter{Scope: &[]Rule{{Address: "example.test/a/", Subdomains: true}}}, Results{}, 0)
-	selected(t, row, Filter{Scope: &[]Rule{{Address: "example.test/a/", Subdomains: true, Exact: true}}}, Results{})
 }
 
-func TestMissingFactsAreNotSuccessfulOrInScope(t *testing.T) {
+func TestMissingFactsAreNotSuccessful(t *testing.T) {
 	rows := []Row{
 		{Session: "demo", ID: "invalid", Origin: "ftp://example.test", Path: "/sample.json", At: 1},
 		{Session: "demo", ID: "rpc", Origin: "https://example.test", Application: "gRPC", Code: 200, At: 2},
@@ -276,7 +211,7 @@ func TestMissingFactsAreNotSuccessfulOrInScope(t *testing.T) {
 		want     []uint32
 	}{
 		{Filter{HideStatic: true}, false, []uint32{3, 2, 1, 0}},
-		{Filter{Scope: &[]Rule{{Address: "excluded.example.test", Excluded: true}}}, false, []uint32{3, 2, 1}},
+		{Filter{Site: &Site{Origin: "https://example.test"}}, false, []uint32{3, 2, 1}},
 		{Filter{IsFailure: new(false)}, true, []uint32{2}},
 		{Filter{Category: "failures"}, true, []uint32{3}},
 		{Filter{IsFailure: new(true)}, true, []uint32{3}},

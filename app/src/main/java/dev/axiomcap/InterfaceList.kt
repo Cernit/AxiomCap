@@ -39,7 +39,6 @@ internal fun AnalysisChoice(text: String, checked: Boolean, icon: Glyph? = null,
 @Composable
 internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: AnalysisView, operations: () -> Unit) {
     var filters by rememberSaveable { mutableStateOf(false) }
-    var adding by remember { mutableStateOf<SiteScope?>(null) }
     val term = view.search.trim()
     val protocol = view.protocol
     val compact = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() / fontScale < 350.dp }
@@ -100,16 +99,11 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
         for ((origin, routes) in sites) {
             val selected = if (term.isNotEmpty()) origin !in view.collapsed else open == origin
             val first = routes.first().route
-            val mqtt = first.protocol == "MQTT"
             item(key = origin) {
-                HLine(Modifier.fillMaxWidth().gutter().clip(Soft).background(Base).combinedClickable(
-                    onClick = {
-                        if (term.isEmpty()) view.expandedOrigin = if (selected) "" else origin
-                        else view.collapsed = if (selected) view.collapsed + origin else view.collapsed - origin
-                    },
-                    onLongClickLabel = "加入目标范围",
-                    onLongClick = if (mqtt) null else ({ adding = SiteScope(origin) }),
-                ).padding(horizontal = 13.dp, vertical = 14.dp), 8) {
+                HLine(Modifier.fillMaxWidth().gutter().clip(Soft).background(Base).clickable {
+                    if (term.isEmpty()) view.expandedOrigin = if (selected) "" else origin
+                    else view.collapsed = if (selected) view.collapsed + origin else view.collapsed - origin
+                }.padding(horizontal = 13.dp, vertical = 14.dp), 8) {
                     IconLine(when (first.protocol) {
                         "WebSocket", "MQTT" -> Glyph.MessagesSquare
                         "gRPC" -> Glyph.Network
@@ -133,11 +127,7 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
                 val key = group.route
                 val end = i == routes.lastIndex
                 val line = Line
-                val allowScope = !mqtt && group.records.all { it.path == key.path }
-                HLine(Modifier.fillMaxWidth().combinedClickable(
-                    onClick = { view.openProfile(key) }, onLongClickLabel = "加入目标范围",
-                    onLongClick = if (!allowScope) null else ({ adding = SiteScope(origin, key.method, key.path) }),
-                ).gutter().drawBehind {
+                HLine(Modifier.fillMaxWidth().clickable { view.openProfile(key) }.gutter().drawBehind {
                     val x = if (compact) 11.dp.toPx() else 21.dp.toPx()
                     val y = size.height / 2
                     val width = 1.dp.toPx()
@@ -159,7 +149,6 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
         if (index.incomplete) item { IndexCoverage(index) }
     }
     if (filters) InterfaceFilters(view, { filters = false }, ::reset)
-    adding?.let { ScopeEditor(nav.app, { adding = null }, initial = it.origin, path = it.path) }
 }
 
 @Composable

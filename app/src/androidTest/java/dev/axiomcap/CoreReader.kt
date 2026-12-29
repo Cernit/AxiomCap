@@ -130,17 +130,17 @@ internal class CoreReader(private val store: RecordingStore) {
     // results are meaningful only to the local snapshot which produced them.
     suspend fun records(
         sessionId: String, source: Source, criteria: RecordFilter, category: Int = 0,
-        scope: TargetScope = TargetScope(), nowMs: Long = 0L, text: TextQuery? = null,
+        nowMs: Long = 0L, text: TextQuery? = null,
         inline: Boolean = false, limit: Int = 0, cursor: String? = null,
     ): Records {
-        return page(sessionId, source, conditions(criteria, category, scope, nowMs, text, inline), limit, cursor)
+        return page(sessionId, source, conditions(criteria, category, nowMs, text, inline), limit, cursor)
     }
 
-    private fun conditions(criteria: RecordFilter, category: Int, scope: TargetScope, nowMs: Long,
+    private fun conditions(criteria: RecordFilter, category: Int, nowMs: Long,
         text: TextQuery?, inline: Boolean): Json {
         require(criteria.text == null && criteria.tags == null && !criteria.paused)
         require(criteria.minutes == 0 || nowMs > 0)
-        return criteria.conditions(category, scope, nowMs)
+        return criteria.conditions(category, nowMs)
             .put("text", text?.condition()).put("inline", inline)
     }
 
@@ -159,11 +159,11 @@ internal class CoreReader(private val store: RecordingStore) {
 
     suspend fun analyze(
         sessionId: String, source: Source, criteria: RecordFilter = RecordFilter(), category: Int = 0,
-        scope: TargetScope = TargetScope(), nowMs: Long = 0L, text: TextQuery? = null, inline: Boolean = false,
+        nowMs: Long = 0L, text: TextQuery? = null, inline: Boolean = false,
         ref: Ref? = null, version: String? = null, limit: Int = 0, cursor: String? = null,
     ): Analysis {
         val query = json("sessionId" to sessionId, "source" to source.wire, "ref" to ref?.wire(),
-            "filter" to conditions(criteria, category, scope, nowMs, text, inline),
+            "filter" to conditions(criteria, category, nowMs, text, inline),
             "version" to version, "limit" to limit, "cursor" to cursor)
         return read("records_analyze", query) { page ->
             check(page.getString("source") == source.wire && page.getString("sessionId") == sessionId)
@@ -222,7 +222,7 @@ internal class CoreReader(private val store: RecordingStore) {
     // report distinct from an empty final page during a multi-step scan.
     data class ExtensionRequest(
         val sessionId: String, val source: Source, val version: String, val criteria: RecordFilter = RecordFilter(),
-        val category: Int = 0, val scope: TargetScope = TargetScope(), val nowMs: Long = 0L,
+        val category: Int = 0, val nowMs: Long = 0L,
         val text: TextQuery? = null, val inline: Boolean = false, val limit: Int = 0, val cursor: String? = null,
     )
 
@@ -231,7 +231,7 @@ internal class CoreReader(private val store: RecordingStore) {
     ): ExtensionPage<T> {
         args.put("sessionId", q.sessionId).put("source", q.source.wire).put("version", q.version)
             .put("limit", q.limit).put("cursor", q.cursor)
-            .put("filter", conditions(q.criteria, q.category, q.scope, q.nowMs, q.text, q.inline))
+            .put("filter", conditions(q.criteria, q.category, q.nowMs, q.text, q.inline))
         return read("records_$kind", args) { page ->
             check(page.getString("sessionId") == q.sessionId && page.getString("version") == q.version &&
                 page.getString("source") == q.source.wire)
