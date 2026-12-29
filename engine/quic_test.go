@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -390,5 +391,64 @@ func TestQUICNoSNIIPDecryption(t *testing.T) {
 	})
 	if x.Host != "127.0.0.1" || x.IP != "127.0.0.1" || x.Code != 200 {
 		t.Fatalf("unexpected HTTP/3 IP exchange: %+v", x.Summary)
+	}
+}
+
+func TestQUICClientCertRejectFailsFastWithCloseReason(t *testing.T) {
+	e, ca := testAuthority(t, "probe")
+	_, _, ctx := e.config()
+	defer e.switchMode(Config{Mode: "off"})
+
+	// Deliberately trust a different CA so the QUIC client rejects AxiomCap's
+	// leaf certificate during handshake and sends CONNECTION_CLOSE (CRYPTO_ERROR).
+	_, otherCA := testAuthority(t, "other")
+	wrongRoots := x509.NewCertPool()
+	wrongRoots.AddCert(otherCA.root)
+
+	front := listenUDP(t)
+	f := flow{App: "probe", IP: "127.0.0.1", Port: 443, Connection: uid(), Source: "Root 透明代理"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.udp(ctx, f, &udpPeer{UDPConn: front}, ca)
+	}()
+
+	start := time.Now()
+	dialCtx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	conn, err := dialQUIC(dialCtx, front.LocalAddr().String(), &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		ServerName: "reject.test",
+		RootCAs:    wrongRoots,
+		NextProtos: []string{http3.NextProtoH3},
+	}, &quic.Config{
+		Versions:             []quic.Version{quic.Version1},
+		HandshakeIdleTimeout: 3 * time.Second,
+	})
+	if err == nil {
+		_ = conn.CloseWithError(0, "")
+		t.Fatal("expected client certificate rejection, got nil error")
+	}
+
+	// Must record handshake failure promptly instead of blocking for the 12s Accept timeout.
+	x := waitFor(t, e, func(x Exchange) bool {
+		return x.Connection == f.Connection && x.Protocol == "QUIC" && x.State == "握手失败"
+	})
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Fatalf("QUIC handshake failure took too long (%v), expected fast close detection", elapsed)
+	}
+	if x.TLSReason != "handshake" || x.Host != "reject.test" {
+		t.Fatalf("unexpected QUIC failure exchange: %+v", x.Summary)
+	}
+	if strings.Contains(x.Note, "context deadline exceeded") {
+		t.Fatalf("expected peer close reason instead of timeout, got Note=%q", x.Note)
+	}
+	if !strings.Contains(x.Note, "CRYPTO_ERROR") {
+		t.Fatalf("expected CRYPTO_ERROR in QUIC failure Note, got %q", x.Note)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("inspectQUIC goroutine did not exit after client close")
 	}
 }

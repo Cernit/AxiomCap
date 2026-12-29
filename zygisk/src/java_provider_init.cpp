@@ -34,6 +34,7 @@ jclass g_trust_manager_cls = nullptr;
 jmethodID g_tm_wrap_mid = nullptr;
 std::mutex g_wrap_mu;
 std::atomic<bool> g_app_config_wrapped{false};
+std::atomic<bool> g_app_config_monitor_started{false};
 std::atomic<bool> g_full_provider_active{false};
 std::atomic<bool> g_auto_fallback_full{false};
 std::atomic<bool> g_repromote_scheduled{false};
@@ -323,13 +324,65 @@ bool wrap_app_config_impl(JNIEnv* env) {
   return ok;
 }
 
-}  // namespace
-
-bool ensure_app_config_trust_manager_wrapped_sync() {
-  if (g_jvm == nullptr || g_in_app_config_wrap_worker) return false;
+bool try_wrap_app_config_with_env(JNIEnv* env) {
+  if (env == nullptr) return false;
   if (g_app_config_wrapped.load(std::memory_order_acquire)) return true;
   std::lock_guard<std::mutex> lock(g_wrap_mu);
   if (g_app_config_wrapped.load(std::memory_order_acquire)) return true;
+  if (wrap_app_config_impl(env)) {
+    g_app_config_wrapped.store(true, std::memory_order_release);
+    return true;
+  }
+  return false;
+}
+
+void start_app_config_wrap_monitor() {
+  if (g_jvm == nullptr || g_trust_manager_cls == nullptr) return;
+  if (g_app_config_wrapped.load(std::memory_order_acquire)) return;
+  if (g_app_config_monitor_started.exchange(true, std::memory_order_acq_rel)) return;
+
+  // At postAppSpecialize, NetworkSecurityConfigProvider.install(context) has not yet
+  // run so ApplicationConfig.getDefaultInstance() is still null. Keep a single clean
+  // native worker thread briefly polling until ApplicationConfig is installed (typically
+  // within ~20-150ms during handleBindApplication), so minimal mode wraps mTrustManager
+  // before Cronet/WebView's X509Util permanently caches sDefaultTrustManager.
+  std::thread([]() {
+    g_in_app_config_wrap_worker = true;
+    JNIEnv* env = nullptr;
+    if (g_jvm != nullptr && g_jvm->AttachCurrentThread(&env, nullptr) == JNI_OK && env != nullptr) {
+      constexpr int kMaxAttempts = 120;
+      for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        if (try_wrap_app_config_with_env(env)) {
+          break;
+        }
+        int delay_ms = 50;
+        if (attempt < 25) {
+          delay_ms = 2;
+        } else if (attempt < 70) {
+          delay_ms = 10;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+      }
+      g_jvm->DetachCurrentThread();
+    }
+    if (!g_app_config_wrapped.load(std::memory_order_acquire)) {
+      g_app_config_monitor_started.store(false, std::memory_order_release);
+    }
+    g_in_app_config_wrap_worker = false;
+  }).detach();
+}
+
+}  // namespace
+
+bool is_app_config_trust_manager_wrapped() {
+  return g_app_config_wrapped.load(std::memory_order_acquire);
+}
+
+bool ensure_app_config_trust_manager_wrapped_sync() {
+  if (g_app_config_wrapped.load(std::memory_order_acquire)) return true;
+  if (g_jvm == nullptr || g_trust_manager_cls == nullptr || g_in_app_config_wrap_worker) {
+    return false;
+  }
 
   bool wrapped = false;
   std::thread worker([&wrapped]() {
@@ -339,14 +392,11 @@ bool ensure_app_config_trust_manager_wrapped_sync() {
       g_in_app_config_wrap_worker = false;
       return;
     }
-    wrapped = wrap_app_config_impl(env);
+    wrapped = try_wrap_app_config_with_env(env);
     g_jvm->DetachCurrentThread();
     g_in_app_config_wrap_worker = false;
   });
   worker.join();
-  if (wrapped) {
-    g_app_config_wrapped.store(true, std::memory_order_release);
-  }
   return wrapped;
 }
 
@@ -536,7 +586,7 @@ bool install_java_provider(JNIEnv* env,
     g_full_provider_active.store(!use_minimal, std::memory_order_release);
     g_auto_fallback_full.store(auto_fell_back_to_full, std::memory_order_release);
     JP_LOGI("Installed Layer 3 provider (minimal=%d)", use_minimal ? 1 : 0);
-    std::thread([]() { (void)ensure_app_config_trust_manager_wrapped_sync(); }).detach();
+    start_app_config_wrap_monitor();
     if (outcome != nullptr && outcome->java_status != LayerStatus::kOk) {
       outcome->java_status = LayerStatus::kOk;
     }

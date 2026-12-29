@@ -3028,6 +3028,12 @@ void on_dlopen_new_library() {
   }
   if (st.policy.enable_java()) {
     scan_and_hook_dynamic_conscrypt_jni();
+    if (!is_app_config_trust_manager_wrapped()) {
+      // Synchronously wrap ApplicationConfig.mTrustManager before returning from
+      // dlopen() of libraries like libcronet*.so / libwebviewchromium.so so their
+      // X509Util initialization never caches an unwrapped RootTrustManager.
+      (void)ensure_app_config_trust_manager_wrapped_sync();
+    }
   }
   if (st.policy.enable_static_tls()) {
     scan_and_hook_static_boringssl();

@@ -19,6 +19,9 @@ bool install_java_provider(JNIEnv* env,
                            bool javacrypto_plt_ready,
                            InitOutcome* outcome);
 
+// Returns true once ApplicationConfig.mTrustManager has been wrapped in this process.
+bool is_app_config_trust_manager_wrapped();
+
 // Triggers synchronous wrapping of ApplicationConfig.mTrustManager on a clean native thread.
 bool ensure_app_config_trust_manager_wrapped_sync();
 
