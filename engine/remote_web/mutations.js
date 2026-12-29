@@ -14,7 +14,10 @@ const recordMutations = (() => {
     protocol_upgrade: "不支持协议升级请求。"
   };
   const selected = new Map();
-  let caps, timer, pending = "", busy = false, loadingSchemas = false, epoch = 0, file;
+  const MiB = 1024 * 1024, chunkSize = 192 * 1024;
+  const limits = new Map([["axcap", 8192 * MiB], ["json", 8192 * MiB], ["har", 512 * MiB],
+    ["http", MiB], ["https", MiB], ["proto", MiB / 2], ["protoset", 2 * MiB]]);
+  let caps, timer, pending = "", busy = false, loadingSchemas = false, epoch = 0, file, staged;
   const allowed = name => !!caps?.operations.includes(name);
   const field = name => !!caps?.detailFields.includes(name);
   const editable = () => allowed("records_annotate") && page?.source === "workingSet";
@@ -40,6 +43,8 @@ const recordMutations = (() => {
     $("batchSave").disabled = blocked || !selected.size;
     $("batchCompare").hidden = !allowed("records_compare") || selected.size !== 2;
     $("requestExport").disabled = blocked || ($("exportScope").value === "selected" && !selected.size);
+    $("sessionFile").disabled = blocked;
+    text("requestImport", staged ? "重试导入已上传的文件" : "上传并导入");
     $("requestImport").disabled = blocked || !$("sessionFile").files.length;
     $("schemaImport").disabled = blocked || !$("schemaFiles").files.length;
     text("selectionCount", "已选 " + selected.size + " 条");
@@ -55,6 +60,7 @@ const recordMutations = (() => {
     epoch++;
     clearTimeout(timer);
     caps = null;
+    staged = null;
     busy = loadingSchemas = false;
     if (!retry) {
       pending = "";
@@ -181,6 +187,19 @@ const recordMutations = (() => {
     update();
   }
 
+  // A complete upload still occupies its quota if creating the recording
+  // fails. Keep just its handle for an explicit retry of the same selection.
+  function failureMessage(action, code) {
+    if (action === "session_import" && staged) {
+      if (code === "storage_low") return "手机可用存储空间不足。腾出空间后，可在文件有效期内直接重试导入，无需重新上传。";
+      if (code !== "busy") staged = null;
+      if (code === "not_found") return "上传文件已过期或不可用，请重新上传。";
+    }
+    if (code === "busy" && ["session_import", "session_export"].includes(action))
+      return "手机正忙或暂存已满。每台电脑上传、下载各可暂存 32 个文件、合计各 8 GiB，闲置 30 分钟后释放。";
+    return messages[code];
+  }
+
   function result(r) {
     const parts = [names[r.action]];
     if (r.action === "records_annotate" && r.changed != null) parts.push("改动 " + r.changed + " 条");
@@ -193,26 +212,27 @@ const recordMutations = (() => {
     }
     if (r.action === "records_replay" && r.sourceRecordId && r.recordId) parts.push("新记录 " + r.recordId);
     if (["preparing", "pending", "executing"].includes(r.state)) {
-      parts.push("正在处理");
+      parts.push(r.state === "preparing" ? "正在校验会话文件" : "正在处理");
       const id = epoch;
       timer = setTimeout(() => poll(id), 1200);
     } else {
       pending = "";
       if (r.state === "succeeded") {
         parts.push("已完成");
+        if (r.action === "session_import") staged = null;
         if (r.fileId) file = r;
         if (r.action.startsWith("schema_")) loadSchemas();
         if (r.action === "session_delete" || r.action === "session_import") loadSessions(r.sessionId);
         else if (r.sessionId === page?.sessionId && r.action !== "session_export" && page) {
           run(signal => query(signal));
         }
-      } else parts.push(messages[r.error] || messages.outcome_unknown);
+      } else parts.push(failureMessage(r.action, r.error) || messages.outcome_unknown);
     }
     show([...parts, r.operationId].join(" · "), !pending && r.state !== "succeeded");
     update();
   }
 
-  function failed(e, querying = false) {
+  function failed(e, querying = false, action) {
     if (authorizationLost(e)) return disconnect(messages[e.message]);
     if (!messages[e.message] || ["timeout", "internal_error"].includes(e.message)) return offline();
     if (querying && e.message === "busy") {
@@ -220,7 +240,7 @@ const recordMutations = (() => {
       timer = setTimeout(() => poll(id), 2000);
       return;
     }
-    const reason = querying ? messages.outcome_unknown + " · " + pending : messages[e.message];
+    const reason = querying ? messages.outcome_unknown + " · " + pending : failureMessage(action, e.message);
     pending = "";
     show(reason, true);
     update();
@@ -246,16 +266,21 @@ const recordMutations = (() => {
     show(names[action] + " · 正在准备");
     $("mutationStatus").scrollIntoView({block: "nearest"});
     try {
-      if (files) {
+      if (action === "session_import" && staged && staged.source === files[0]) {
+        body.fileId = staged.id;
+      } else if (files) {
         const ids = await stage(files, id);
         if (id !== epoch) return;
         if (action === "schema_import") body.fileIds = ids;
-        else body.fileId = ids[0];
+        else {
+          body.fileId = ids[0];
+          staged = {source: files[0], id: body.fileId};
+        }
       }
       pending = crypto.randomUUID();
       const r = await api(action, {...body, operationId: pending});
       if (id === epoch) result(r);
-    } catch (e) { if (id === epoch) failed(e); }
+    } catch (e) { if (id === epoch) failed(e, false, action); }
     finally {
       if (id === epoch) {
         busy = false;
@@ -265,21 +290,31 @@ const recordMutations = (() => {
   }
 
   async function stage(files, id) {
-    if (!files.length || files.length > 32 || files.some(f => !f.size) ||
-        files.reduce((total, f) => total + f.size, 0) > 32 * 1024 * 1024) throw new Error("invalid_argument");
+    if (!files.length || files.length > 32) throw new Error("invalid_argument");
+    for (const f of files) {
+      const ext = f.name.toLowerCase().split(".").pop();
+      const limit = limits.get(ext);
+      if (!limit || !f.size) throw new Error("invalid_argument");
+      if (f.size > limit) throw new Error(["proto", "protoset"].includes(ext) ? "schema_too_large" : "file_too_large");
+    }
+    const total = files.reduce((sum, f) => sum + f.size, 0);
+    if (files.every(f => f.name.toLowerCase().endsWith(".proto")) && total > limits.get("proto"))
+      throw new Error("schema_too_large");
+    if (total > limits.get("axcap")) throw new Error("file_too_large");
     const ids = [];
     for (const f of files) {
       const uploadId = crypto.randomUUID();
       let offset = 0, fileId;
       while (offset < f.size) {
-        const bytes = new Uint8Array(await f.slice(offset, offset + 192 * 1024).arrayBuffer());
+        const bytes = new Uint8Array(await f.slice(offset, offset + chunkSize).arrayBuffer());
         if (id !== epoch) return;
+        if (bytes.length !== Math.min(chunkSize, f.size - offset)) throw new Error("file_changed");
         let chunk = "";
         for (let i = 0; i < bytes.length; i += 8192) chunk += String.fromCharCode(...bytes.subarray(i, i + 8192));
         const r = await api("files_stage", {uploadId, name: f.name, size: f.size, offset, data: btoa(chunk)});
         if (id !== epoch) return;
         if (r.size !== f.size || r.next !== offset + bytes.length || !r.fileId || fileId && fileId !== r.fileId)
-          throw new Error("revision_conflict");
+          throw new Error("file_changed");
         fileId = r.fileId;
         offset = r.next;
         show("上传 " + (ids.length + 1) + " / " + files.length + " · " + Math.floor(offset / f.size * 100) + "%");
@@ -289,35 +324,109 @@ const recordMutations = (() => {
     return ids;
   }
 
+  function offerDownload(blob, name, remove) {
+    const link = element("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    const release = () => {
+      clearTimeout(cleanup);
+      globalThis.removeEventListener?.("pagehide", release);
+      URL.revokeObjectURL(link.href);
+      remove?.();
+    };
+    const cleanup = setTimeout(release, 60000);
+    globalThis.addEventListener?.("pagehide", release, {once: true});
+    link.click();
+  }
+
+  // Open the picker while the click is still active. Write one verified
+  // chunk at a time and only commit the destination on complete success.
+  async function downloadTarget(name, size) {
+    if (globalThis.showSaveFilePicker) {
+      const handle = await showSaveFilePicker({suggestedName: name});
+      return handle.createWritable();
+    }
+    // Preserve ordinary downloads on browsers without a native picker.
+    // Only small documents can use a memory buffer.
+    if (size <= 8 * MiB) {
+      const buffer = new Uint8Array(size);
+      let next = 0;
+      return {
+        write(bytes) { buffer.set(bytes, next); next += bytes.length; },
+        close() { offerDownload(new Blob([buffer], {type: "application/octet-stream"}), name); },
+        abort() {}
+      };
+    }
+    const dir = await navigator.storage.getDirectory();
+    const tmp = "axiom-export-" + crypto.randomUUID();
+    const remove = () => dir.removeEntry(tmp).catch(() => {});
+    try {
+      const handle = await dir.getFileHandle(tmp, {create: true});
+      const stream = await handle.createWritable();
+      return {
+        write: bytes => stream.write(bytes),
+        async close() {
+          await stream.close();
+          offerDownload(await handle.getFile(), name, remove);
+        },
+        async abort() {
+          try { await stream.abort(); } finally { await remove(); }
+        }
+      };
+    } catch (e) {
+      await remove();
+      throw e;
+    }
+  }
+
   $("downloadFile").onclick = async () => {
     if (!file || busy || pending) return;
-    const id = epoch, {fileId, preview, sessionId} = file, chunks = [];
+    const id = epoch, {fileId, preview, sessionId} = file;
+    let target, local = true;
     busy = true;
     update();
     try {
+      const {format, bytes: size} = preview;
+      if (!["json", "har"].includes(format) || !Number.isSafeInteger(size) || size <= 0 || size > limits.get(format))
+        throw new Error("file_changed");
+      target = await downloadTarget("AxiomCap-" + sessionId + "." + format, size);
+      if (id !== epoch) return;
       let offset = 0;
-      while (offset < preview.bytes) {
+      while (offset < size) {
+        local = false;
         const r = await api("files_read", {fileId, offset});
         if (id !== epoch) return;
-        const bytes = Uint8Array.from(atob(r.data), c => c.charCodeAt(0));
-        if (!bytes.length || fileId !== r.fileId || preview.bytes !== r.size ||
-            r.next > r.size || r.next !== offset + bytes.length) throw new Error("revision_conflict");
-        chunks.push(bytes);
+        if (typeof r.data !== "string" || r.data.length > chunkSize * 4 / 3) throw new Error("file_changed");
+        let binary;
+        try { binary = atob(r.data); } catch { throw new Error("file_changed"); }
+        if (!binary.length || fileId !== r.fileId || size !== r.size ||
+            r.next > r.size || r.next !== offset + binary.length) throw new Error("file_changed");
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        local = true;
+        await target.write(bytes);
+        if (id !== epoch) return;
+        if (r.expiresMs) file.fileExpiresMs = r.expiresMs;
         offset = r.next;
         show("正在读取文件 · " + Math.floor(offset / r.size * 100) + "%");
       }
-      const link = element("a");
-      link.href = URL.createObjectURL(new Blob(chunks, {type: "application/octet-stream"}));
-      link.download = "AxiomCap-" + sessionId + "." + preview.format;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-      show("已交给浏览器下载 · 文件可能包含敏感数据，请妥善保存。");
+      await target.close();
+      target = null;
+      if (id === epoch) show("已交给浏览器保存 · 文件可能包含敏感数据，请妥善保存。");
     } catch (e) {
       if (id === epoch) {
-        if (e.message === "not_found") file = null;
-        failed(e);
+        if (e.name === "AbortError") show("已取消保存。");
+        else if (e.message === "not_found") {
+          file = null;
+          show("下载文件已过期或不可用，请重新导出。", true);
+        } else if (local && !messages[e.message]) {
+          show("无法写入电脑，请检查可用空间和保存权限，或改用支持直接保存文件的浏览器。", true);
+        } else failed(e);
       }
     } finally {
+      if (target) {
+        try { await target.abort(); } catch {}
+      }
       if (id === epoch) {
         busy = false;
         update();
@@ -387,11 +496,12 @@ const recordMutations = (() => {
   };
   $("batchSave").onclick = () => submit("records_annotate",
     {...scope(), targets: [...selected.values()], highlight: $("batchColor").value});
-  for (const id of ["exportScope", "exportFormat", "sessionFile", "schemaFiles"]) $(id).onchange = update;
+  for (const id of ["exportScope", "exportFormat", "schemaFiles"]) $(id).onchange = update;
+  $("sessionFile").onchange = () => { staged = null; update(); };
   $("requestExport").onclick = () => {
     const format = $("exportFormat").value;
     const selection = $("exportScope").value === "whole" ? {wholeSource: true} : {recordIds: [...selected.keys()]};
-    submit("session_export", {...scope(), ...selection, version: page.version, format,
+    return submit("session_export", {...scope(), ...selection, version: page.version, format,
       includeQuery: $("exportQuery").checked, includeBodies: $("exportBodies").checked,
       includeComments: $("exportComments").checked, actual: format === "har" && $("exportVersion").value === "actual"});
   };

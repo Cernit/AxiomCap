@@ -426,7 +426,7 @@ paths:
     post:
       operationId: files_stage
       summary: 分块暂存待导入文件
-      description: 按后缀检查对应的导入格式。名称只作显示，禁止路径。按 next 续传，next 等于 size 才可用于对应导入。
+      description: 按后缀检查格式和文件大小，禁止路径。每台电脑最多同时暂存 32 个上传文件，合计 8 GiB。手机按声明大小和其他传输的剩余写入量检查空间，另留 64 MiB。按 next 续传，next 等于 size 才可用于导入。
       requestBody:
         required: true
         content:
@@ -443,7 +443,7 @@ paths:
     post:
       operationId: files_read
       summary: 下载当前电脑的导出文件
-      description: 只接受同一电脑在当前监听期间生成的导出引用，按 next 分块读取，next 等于 size 时停止。
+      description: 只接受同一电脑在当前监听期间生成的导出引用。下载与上传各自最多 32 个引用、合计各 8 GiB。按 next 分块读取，next 等于 size 时停止。成功读取后以新的 expiresMs 为准。
       requestBody:
         required: true
         content:
@@ -460,7 +460,7 @@ paths:
     post:
       operationId: session_import
       summary: 导入已暂存的 HAR、AxiomCap JSON 或单条离线 HTTP 报文
-      description: 自动执行前复核文件内容及将被淘汰的记录和版本。新会话自动可见。
+      description: 按条解析并复核文件、可用空间及将被淘汰的记录和版本。读取期间保留上传文件，导入成功后释放。返回 preparing、pending 或 executing 时按原 operationId 查询 operations_get。
       requestBody:
         required: true
         content:
@@ -473,7 +473,7 @@ paths:
     post:
       operationId: session_export
       summary: 按选区或整个数据源导出
-      description: 按所选格式、范围和字段生成导出文件。执行成功后用 files_read 下载。
+      description: 按所选范围和字段生成 AxiomCap JSON（最多 8 GiB）或 HAR（最多 512 MiB）。返回 preparing、pending 或 executing 时按原 operationId 查询 operations_get，成功后用 files_read 下载。
       requestBody:
         required: true
         content:
@@ -1364,7 +1364,7 @@ components:
             required: [error]
             properties:
               error:
-                enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, cursor_expired, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_failed, output_limit, busy, timeout, internal_error]
+                enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, cursor_expired, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_low, storage_failed, output_limit, busy, timeout, internal_error]
   schemas:
     PairBytes:
       type: string
@@ -1683,16 +1683,25 @@ components:
           maxLength: 256
           pattern: '^[^/\\:\x00-\x1f]+$'
           description: 文件名最多 256 个 UTF-8 字节。仅限 .har、.axcap、.json、.http、.https、.proto 和 .protoset。离线 HTTP 报文最大 1 MiB，扩展名指定原传输方式。
-        size: {type: integer, minimum: 1, maximum: 33554432, description: 整份文件的原始字节数。HAR 最多 16 MiB，Protobuf 另有限制。}
-        offset: {type: integer, minimum: 0}
+        size: {type: integer, format: int64, minimum: 1, maximum: 8589934592, description: 原始文件字节数。AxiomCap JSON 最大 8 GiB，HAR 最大 512 MiB，单条 HTTP 最大 1 MiB，.proto 合计最大 512 KiB，.protoset 最大 2 MiB。}
+        offset: {type: integer, format: int64, minimum: 0, maximum: 8589934591}
         data: {$ref: '#/components/schemas/ChunkData'}
+      allOf:
+        - if: {properties: {name: {pattern: '\.[hH][aA][rR]$'}}}
+          then: {properties: {size: {maximum: 536870912}}}
+        - if: {properties: {name: {pattern: '\.[hH][tT][tT][pP][sS]?$'}}}
+          then: {properties: {size: {maximum: 1048576}}}
+        - if: {properties: {name: {pattern: '\.[pP][rR][oO][tT][oO]$'}}}
+          then: {properties: {size: {maximum: 524288}}}
+        - if: {properties: {name: {pattern: '\.[pP][rR][oO][tT][oO][sS][eE][tT]$'}}}
+          then: {properties: {size: {maximum: 2097152}}}
     ReadFile:
       type: object
       additionalProperties: false
       required: [fileId, offset]
       properties:
         fileId: {$ref: '#/components/schemas/ID'}
-        offset: {type: integer, minimum: 0}
+        offset: {type: integer, format: int64, minimum: 0, maximum: 8589934591}
     ChunkData:
       type: string
       contentEncoding: base64
@@ -1704,9 +1713,9 @@ components:
       required: [fileId, size, next, expiresMs]
       properties:
         fileId: {$ref: '#/components/schemas/ID'}
-        size: {type: integer, minimum: 1}
-        next: {type: integer, minimum: 1, description: 下一块的原始字节偏移}
-        expiresMs: {type: integer, format: int64}
+        size: {type: integer, format: int64, minimum: 1, maximum: 8589934592}
+        next: {type: integer, format: int64, minimum: 1, maximum: 8589934592, description: 下一块的原始字节偏移}
+        expiresMs: {type: integer, format: int64, description: 当前文件的闲置截止时间。每次成功传输后续期 30 分钟。}
     DownloadChunk:
       allOf:
         - {$ref: '#/components/schemas/FileChunk'}
@@ -1821,7 +1830,7 @@ components:
         operationId: {$ref: '#/components/schemas/OperationID'}
         action: {enum: [records_annotate, session_import, session_export, session_delete, schema_import, schema_select, schema_remove, pending_resolve, records_replay, plugin_configure]}
         state: {enum: [preparing, pending, executing, succeeded, failed, expired, outcome_unknown]}
-        error: {enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_failed, busy, timeout, outcome_unknown]}
+        error: {enum: [invalid_argument, unsupported_scope, unauthorized, needs_device_action, forbidden, not_found, stale_session, revision_conflict, confirmation_expired, history_active, history_closing, history_damaged, storage_low, storage_failed, busy, timeout, outcome_unknown]}
         expiresMs: {type: integer, format: int64, description: 排队任务的截止时间}
         sessionId: {$ref: '#/components/schemas/ID', description: 目标会话，或导入生成的新会话。新会话自动可见。}
         recordId: {$ref: '#/components/schemas/ID', description: 单条目标 ID。重放启动后为生成的子记录 ID。}
@@ -1829,14 +1838,14 @@ components:
         count: {type: integer, description: 记录数或变更后的类型分组数，零值可省略}
         changed: {type: integer, description: 实际更改标注的记录数}
         fileId: {$ref: '#/components/schemas/ID', description: 生成导出文件后返回}
-        fileExpiresMs: {type: integer, format: int64, description: 导出引用截止时间}
+        fileExpiresMs: {type: integer, format: int64, description: 导出引用的初始截止时间。下载后以 files_read 返回的 expiresMs 为准。}
         revision: {$ref: '#/components/schemas/Revision', description: 类型库或插件成功保存的版本}
         preview:
           type: object
           properties:
             format: {enum: [har, json, http, https]}
             source: {$ref: '#/components/schemas/Source'}
-            bytes: {type: integer}
+            bytes: {type: integer, format: int64, minimum: 0, maximum: 8589934592}
             partial: {type: integer}
             skipped: {type: integer}
             evictions: {type: integer}

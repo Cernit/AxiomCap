@@ -1,5 +1,7 @@
 package main
 
+import "bytes"
+
 // Parse the APK assets only on demand. A separate in-memory engine lets the
 // normal analysis, detail and comparison readers work without evicting a
 // capture, publishing history, or exposing practice rows to paired clients.
@@ -21,21 +23,20 @@ func (e *Engine) openPractice(raw []byte) (any, error) {
 	}
 	sources := make([]source, 0, len(request.Files))
 	for _, input := range request.Files {
-		file, err := readImportFile(input.Format, input.Data, 0)
-		if err != nil {
+		if input.Format != "har" && input.Format != "json" {
+			return nil, errReadInvalid
+		}
+		b := newSessionImport("")
+		if err := b.parse(p, input.Format, bytes.NewReader(input.Data)); err != nil {
 			return nil, err
 		}
-		a, err := file.parseArchive(&importReport{})
-		if err != nil {
-			return nil, err
-		}
-		if err := p.importRows("", a.Rows, a.Moments, nil); err != nil {
+		if err := p.importRows("", b.rows, b.marks, nil); err != nil {
 			return nil, err
 		}
 		if p.dropped != 0 {
 			return nil, errReadInvalid
 		}
-		sources = append(sources, source{a.Rows[0].Session, a.Moments})
+		sources = append(sources, source{b.session, b.marks})
 	}
 	snapshot := p.snapshotFor(0, true).(map[string]any)
 	snapshot["Practice"] = p.reads.instance

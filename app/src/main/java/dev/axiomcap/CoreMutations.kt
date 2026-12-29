@@ -15,6 +15,7 @@ internal fun mutationMessage(code: String) = when (code) {
     "invalid_argument" -> "请检查选区和提交内容。"
     "unsupported_scope" -> "当前数据源不支持此操作。"
     "storage_failed" -> "写入失败，请检查手机存储。"
+    "storage_low" -> "手机可用空间不足，请为传输文件和会话存档腾出空间。"
     "history_damaged" -> "存档已损坏，请核对本机文件。"
     "timeout" -> "处理超时，请先核对结果。"
     "outcome_unknown" -> "无法确认操作结果，请先核对，切勿重复提交。"

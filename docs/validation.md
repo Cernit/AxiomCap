@@ -2,6 +2,45 @@
 
 以下结果限于所列样本。当前工作区的设计与验收场景见[抓包工作区](design/CAPTURE-FIRST.md#实现与验收)。
 
+## 大会话导入和重新导出
+
+2026-12-29。[流式读写测试](../engine/import_stream_test.go)在宿主机按块生成合成文件，用尾部 JSON 空白补到精确的输入上限。预览和确认分别读取文件。导入后重开存档，导出整个会话，再用新引擎重新导入。
+
+| 样本 | 结果 |
+| --- | --- |
+| 8 GiB AxiomCap JSON，150,000 条，其中 47 条含大正文 | 导出 8,492,844,790 字节，再导入仍有 150,000 条。核对原始请求、响应的 SHA-256，包含单侧 64 MiB 的样本。重放关系、报文版本和时间标记保留，最近 500 条进入工作集 |
+| 512 MiB HAR，5 条 | 导出 448,773,143 字节，再导入仍有 5 条。核对跨 64 KiB 边界的 UTF-8 文本、转义字符和 Base64 二进制响应 |
+| 文件、记录条数或单侧正文超限 | 超出 1 字节或 1 条即拒绝。文件尾损坏、标记非法或预览后文件变化时清理临时存档，原有工作集不变 |
+| 工作集达到 500 条或 16 MiB | 等待中的记录保留。较早的导入记录仍可从磁盘分页读出 |
+
+在仓库根目录运行以下命令。第二条会同时占用原文件、导出文件、暂存文件和存档的磁盘空间，建议预留 35 GiB。只需要较小样本时可去掉 `AXIOM_LARGE_SESSION=full`。
+
+```sh
+(cd engine && go test -count=1 -run '^Test(Archive|Streamed|ImportRejectsOversized|ImportedPartial|StagedSession)' .)
+(cd engine && AXIOM_LARGE_SESSION=full GOMEMLIMIT=128MiB go test -count=1 -timeout 30m -v -run '^TestStreamed(SessionRoundTrip|HARTextAndBinary)$' .)
+```
+
+Android 12（4 KiB 页）和 Android 17（16 KiB 页）ARM64 模拟器各通过 20 项相关测试。[Android 文件测试](../app/src/androidTest/java/dev/axiomcap/SessionFileTest.kt)用本机文件描述符导入 520 条、超过 32 MiB 的会话，重新打开后读取首条响应末尾 3 字节，再导出、导入并重复核对。[导入面板测试](../app/src/androidTest/java/dev/axiomcap/WorkspaceRedesignTest.kt)核对 520 条保存、500 条缓存的预览，确认后按最早时间排序，打开缓存外的第一条记录。GiB 级压力测试只在宿主机上执行。
+
+## 配对电脑的大文件传输
+
+2026-12-29。[配对往返测试](../engine/transfer_roundtrip_test.go)用临时配对身份和本机回环 TLS 接口逐块上传以上两份上限样本。手机引擎导入并导出整个已关闭存档后，测试端按 `next` 读取每个分块，同一台电脑用新上传编号逐块传回并再次导入。两份文件的导出字节数、重新导入的条数与上表一致。两次导入都读取了首条记录并核对大正文的 SHA-256，缓存数量和字节数未超过原上限。
+
+[存储与过期测试](../engine/transfer_space_test.go)覆盖两台电脑的并发预留、重复分块、长时间读文件、上传和下载续期、闲置回收及中途丢失可用空间。首条记录落盘后模拟空间不足，临时目录被移除，原有工作集不变。恢复空间后可用原文件重试。导出失败时不会生成可下载的文件引用。
+
+[网页测试](../tools/phase7/remote_web.test.mjs)检查分块写入、过大文件、取消保存、异常偏移、电脑空间不足和长任务轮询。确认手机建档失败后，手动重试会复用同一上传文件并生成新的操作编号。更换文件或引用过期后重新上传。[MCP 测试](../tools/axiomcap-mcp/mutations_test.go)覆盖 8 GiB 文件最后一字节的偏移和超出上限的请求。
+
+在 Android 12 和 Android 17 ARM64 模拟器上，除上述 20 项本机测试外，另各通过 4 项[配对文件测试](../app/src/androidTest/java/dev/axiomcap/CoreMutationsTest.kt)。超过 32 MiB 的 JSON 由模拟器内的配对客户端按 192 KiB 分块上传、导入、导出并传回。两次导入均保存 520 条、缓存 500 条，磁盘内首条响应的末尾均为 `xyz`。两台模拟器另用声明大小为 8 GiB、首块仅 1 字节的上传检查额度，未在模拟器上生成 8 GiB 文件。
+
+执行最后一条命令前建议预留 35 GiB 磁盘空间。去掉 `AXIOM_LARGE_SESSION=full` 可使用小样本。去掉 `AXIOM_TRANSFER_HTTP=1` 时，首尾分块和跨 2 GiB、4 GiB 的分块仍经过 TLS，其余分块直接调用同一套传输函数。
+
+```sh
+node --test tools/phase7/remote_web.test.mjs
+(cd tools/axiomcap-mcp && go test -count=1 ./...)
+(cd engine && go test -race -count=1 -run '^Test(Paired|Transfer|SessionTransfer|StagedSession|FileChunk)' .)
+(cd engine && AXIOM_LARGE_SESSION=full AXIOM_TRANSFER_HTTP=1 GOMEMLIMIT=128MiB go test -count=1 -timeout 45m -v -run '^TestPairedSessionRoundTrip$' .)
+```
+
 ## 双向连接内容与 Root 原始包
 
 2026-12-28。在隔离的 Android 12 ARM64 userdebug 模拟器上，使用独占 UID 的测试客户端和宿主机回环回显服务，核对[连接内容和 IP 包](packets.md)。在 Android 17 ARM64 模拟器（16 KiB 内存页）上另行复测了 VPN 与查看界面。未使用个人手机、实际聊天或外部测试服。

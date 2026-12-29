@@ -81,6 +81,21 @@ internal fun exportCopy(
     }
 }
 
+// The first response ends in "xyz" and is outside the restored working set.
+// Keep both this fixture and the re-exported document off the JVM heap.
+internal fun writeLargeSession(file: File): Int {
+    val block = "YWJj".repeat(16384)
+    val size = 520 * 3 * 16384 + 3
+    file.bufferedWriter().use { out ->
+        out.write("""{"Version":1,"Rows":[{"Session":"s","ID":"first","At":1,"Protocol":"HTTPS","State":"已完成","Response":{"Code":200,"Size":$size,"Body":"""")
+        repeat(520) { out.write(block) }
+        out.write("""eHl6"}}""")
+        repeat(519) { i -> out.write(""",{"Session":"s","ID":"r$i","At":${i + 2},"Protocol":"TCP"}""") }
+        out.write("]}")
+    }
+    return size
+}
+
 @RunWith(AndroidJUnit4::class)
 class SessionFileTest {
     private val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CapApp
@@ -218,6 +233,44 @@ class SessionFileTest {
         assertEquals(1, one.getInt("Count"))
         assertEquals(1, one.getInt("Comments"))
         assertTrue(one.moments().isEmpty())
+    }
+
+    @Test fun largeDocumentRoundTripsBeyondTheCacheAndBodyPreview() {
+        val root = app.recordings.root
+        val original = File.createTempFile("large", ".axcap", app.cacheDir)
+        val copy = File.createTempFile("copy", ".axcap", app.cacheDir)
+        try {
+            val size = writeLargeSession(original)
+            fun reopen(file: File): String {
+                assertTrue(file.length() > (32L shl 20))
+                val uri = Uri.fromFile(file)
+                val preview = app.readSessionFile(SessionFormat.JSON, uri)
+                assertEquals(520, preview.getInt("Count"))
+                assertEquals(500, preview.getInt("Cached"))
+                assertEquals(0, preview.getInt("Partial"))
+                val id = app.readSessionFile(SessionFormat.JSON, uri, preview).getString("Session")
+                sessions += id
+                assertEquals(500, Bridge.invoke("archive", "Session" to id).getJSONArray("Rows").length())
+                Bridge.invoke("delete", "Session" to id)
+                assertEquals(520, Bridge.invoke("recordOpen", "Path" to root, "Session" to id).getInt("Count"))
+                val page = Bridge.invoke("recordPage", "Path" to root, "Session" to id, "Rev" to 519)
+                val first = page.getJSONArray("Rows").getJSONObject(0)
+                val tail = Bridge.invoke("recordSlice", "Path" to root, "Session" to id, "ID" to first.str("ID"),
+                    "Rev" to first.getLong("Offset"), "Action" to "res", "Offset" to size - 3)
+                assertEquals(size, tail.getInt("Bytes"))
+                assertEquals("eHl6", tail.getString("Data"))
+                return id
+            }
+            val id = reopen(original)
+            val request = json("sessionId" to id, "format" to "json", "wholeSource" to true, "includeBodies" to true)
+            val report = Bridge.invoke("sessionExportPreview", "Path" to root, "Action" to "selection", "Read" to request)
+            Bridge.exportDocument(report.getString("operationId"), Uri.fromFile(copy), root, "selection", request)
+            assertEquals(report.getLong("bytes"), copy.length())
+            assertNotEquals(id, reopen(copy))
+        } finally {
+            original.delete()
+            copy.delete()
+        }
     }
 
     @Test fun replacingPreviewedFileRequiresNewConfirmation() {

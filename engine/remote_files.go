@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,9 +19,10 @@ import (
 
 const (
 	maxTransfers  = 32
-	chunkLimit    = 192 << 10
+	transferLimit = sessionFileLimit // separate upload and download pools
+	chunkLimit    = remote.FileChunkBytes
 	maxChunkInput = remote.FileInput
-	fileLifetime  = 5 * time.Minute
+	fileLifetime  = 30 * time.Minute // idle time, renewed on successful chunks
 )
 
 // One pool per paired computer. Unlink on creation so that even process death leaves
@@ -37,6 +39,8 @@ type transfer struct {
 	size, written          int
 	expires                int64
 	timer                  *time.Timer
+	claim                  *diskClaim
+	reading                bool
 }
 
 type stageChunk struct {
@@ -78,12 +82,15 @@ type fileChunk struct {
 }
 
 func temporaryFile(root string) (*os.File, error) {
-	if !filepath.IsAbs(root) || os.MkdirAll(root, 0700) != nil {
+	if !filepath.IsAbs(root) {
 		return nil, errStorage
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, storageFailure(err)
 	}
 	f, err := os.CreateTemp(root, ".transfer-")
 	if err != nil {
-		return nil, errStorage
+		return nil, storageFailure(err)
 	}
 	if os.Remove(f.Name()) != nil {
 		f.Close()
@@ -95,6 +102,7 @@ func temporaryFile(root string) (*os.File, error) {
 func (b *transferPool) discardLocked(t *transfer) {
 	t.timer.Stop()
 	delete(b.files, t.id)
+	t.claim.release()
 	t.file.Close()
 }
 
@@ -106,14 +114,23 @@ func (b *transferPool) close() {
 	}
 }
 
-func (b *transferPool) usageLocked(uploads bool) (total, count int) {
+func (b *transferPool) admitLocked(uploads bool, size int) error {
+	total, count := 0, 0
+	now := time.Now().UnixMilli()
 	for _, t := range b.files {
+		if !t.reading && t.expires <= now {
+			b.discardLocked(t)
+			continue
+		}
 		if (t.upload != "") == uploads {
 			total += t.size
 			count++
 		}
 	}
-	return
+	if count >= maxTransfers || total+size > transferLimit {
+		return errReadBusy
+	}
+	return nil
 }
 
 func (p *remotePeer) keepFileLocked(t *transfer) {
@@ -123,12 +140,27 @@ func (p *remotePeer) keepFileLocked(t *transfer) {
 		context.AfterFunc(p.ctx, b.close)
 	}
 	t.id = uid()
-	t.expires = time.Now().Add(fileLifetime).UnixMilli()
 	b.files[t.id] = t
-	t.timer = time.AfterFunc(time.Until(time.UnixMilli(t.expires)), func() {
+	b.renewLocked(t)
+}
+
+func (b *transferPool) renewLocked(t *transfer) {
+	t.expires = time.Now().Add(fileLifetime).UnixMilli()
+	if t.timer != nil {
+		t.timer.Reset(fileLifetime)
+		return
+	}
+	t.timer = time.AfterFunc(fileLifetime, func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if b.files[t.id] == t {
+		// A callback queued just before Reset must not discard an active
+		// transfer. A reader pins its descriptor until the pass completes.
+		if b.files[t.id] != t || t.reading {
+			return
+		}
+		if wait := time.Until(time.UnixMilli(t.expires)); wait > 0 {
+			t.timer.Reset(wait)
+		} else {
 			b.discardLocked(t)
 		}
 	})
@@ -136,26 +168,27 @@ func (p *remotePeer) keepFileLocked(t *transfer) {
 
 func (p *remotePeer) stage(q stageChunk) (fileChunk, error) {
 	var empty fileChunk
-	if !operationID.MatchString(q.Upload) || q.Size < 1 || q.Size > sessionFileLimit || q.Offset < 0 || len(q.Data) < 1 || len(q.Data) > chunkLimit || q.Offset > q.Size-len(q.Data) ||
+	if !operationID.MatchString(q.Upload) || q.Size < 1 || q.Size > transferLimit || q.Offset < 0 || len(q.Data) < 1 || len(q.Data) > chunkLimit || q.Offset > q.Size-len(q.Data) ||
 		q.Name == "" || len(q.Name) > 256 || !utf8.ValidString(q.Name) || strings.ContainsAny(q.Name, "/\\:") ||
 		strings.TrimSpace(q.Name) != q.Name || strings.IndexFunc(q.Name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
 		return empty, errReadInvalid
 	}
-	kind := strings.ToLower(filepath.Ext(q.Name))
-
-	limit := sessionFileLimit
+	kind := strings.TrimPrefix(strings.ToLower(filepath.Ext(q.Name)), ".")
+	if kind == "axcap" {
+		kind = "json"
+	}
+	var limit int
 	switch kind {
-	case ".json", ".axcap":
-	case ".http", ".https":
-		limit = 1 << 20
-	case ".har":
-		limit = harLimit
-	case ".proto":
+	case "proto":
 		limit = protoSourceLimit
-	case ".protoset":
+	case "protoset":
 		limit = protoSetLimit
 	default:
-		return empty, errReadInvalid
+		var err error
+		limit, err = importLimit(kind)
+		if err != nil {
+			return empty, err
+		}
 	}
 	if q.Size > limit {
 		return empty, errReadInvalid
@@ -177,18 +210,22 @@ func (p *remotePeer) stage(q stageChunk) (fileChunk, error) {
 		if q.Offset != 0 {
 			return empty, errReadMissing
 		}
-		total, count := b.usageLocked(true)
-		if count >= maxTransfers || total+q.Size > sessionFileLimit {
-			return empty, errReadBusy
+		if err := b.admitLocked(true, q.Size); err != nil {
+			return empty, err
 		}
-		f, err := temporaryFile(p.reader.root)
+		claim, err := p.reader.e.remote.space.reserve(p.reader.root, int64(q.Size))
 		if err != nil {
 			return empty, err
 		}
-		t = &transfer{file: f, upload: q.Upload, name: q.Name, kind: kind, size: q.Size}
+		f, err := temporaryFile(p.reader.root)
+		if err != nil {
+			claim.release()
+			return empty, err
+		}
+		t = &transfer{file: f, upload: q.Upload, name: q.Name, kind: kind, size: q.Size, claim: claim}
 		p.keepFileLocked(t)
 	}
-	if t.name != q.Name || t.size != q.Size || q.Offset > t.written || time.Now().UnixMilli() >= t.expires {
+	if t.name != q.Name || t.size != q.Size || q.Offset > t.written || t.reading || time.Now().UnixMilli() >= t.expires {
 		return empty, errReadRevision
 	}
 	if q.Offset < t.written {
@@ -199,32 +236,71 @@ func (p *remotePeer) stage(q stageChunk) (fileChunk, error) {
 			return empty, errReadRevision
 		}
 	} else {
+		if err := t.claim.take(len(q.Data)); err != nil {
+			b.discardLocked(t)
+			return empty, err
+		}
 		if _, err := t.file.WriteAt(q.Data, int64(q.Offset)); err != nil {
 			b.discardLocked(t)
-			return empty, errStorage
+			return empty, storageFailure(err)
 		}
 		t.written += len(q.Data)
 	}
+	b.renewLocked(t)
 	return fileChunk{File: t.id, Size: t.size, Next: t.written, Expires: t.expires}, nil
 }
 
-// Re-read when executing the job. The staged transfer may have expired.
-func (p *remotePeer) uploaded(id string, schema bool) (schemaFile, int64, error) {
+type uploadView struct {
+	*io.SectionReader
+	pool *transferPool
+	file *transfer
+}
+
+func (v *uploadView) finish() int64 {
+	b, t := v.pool, v.file
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	t.reading = false
+	if b.files[t.id] == t {
+		b.renewLocked(t)
+	}
+	return t.expires
+}
+
+// Only completed, immutable uploads can be read. A new section reader
+// starts at byte zero for each pass and cannot escape the staged extent.
+// Revocation still closes the underlying file immediately.
+func (p *remotePeer) uploadReader(id string, schema bool) (*uploadView, error) {
 	b := &p.files
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	t := b.files[id]
-	if t == nil || t.upload == "" || t.size != t.written || time.Now().UnixMilli() >= t.expires || schema != (t.kind == ".proto" || t.kind == ".protoset") {
-		return schemaFile{}, 0, errReadMissing
+	if t == nil || t.upload == "" || t.size != t.written || time.Now().UnixMilli() >= t.expires || schema != (t.kind == "proto" || t.kind == "protoset") {
+		return nil, errReadMissing
 	}
 	if p.revoked() {
-		return schemaFile{}, 0, errUnauthorized
+		return nil, errUnauthorized
 	}
-	data := make([]byte, t.size)
-	if _, err := t.file.ReadAt(data, 0); err != nil {
+	if t.reading {
+		return nil, errReadBusy
+	}
+	t.reading = true
+	t.timer.Stop()
+	return &uploadView{io.NewSectionReader(t.file, 0, int64(t.size)), b, t}, nil
+}
+
+func (p *remotePeer) uploadedSchema(id string) (schemaFile, int64, error) {
+	r, err := p.uploadReader(id, true)
+	if err != nil {
+		return schemaFile{}, 0, err
+	}
+	data := make([]byte, r.Size())
+	_, err = io.ReadFull(r, data)
+	expires := r.finish()
+	if err != nil {
 		return schemaFile{}, 0, errStorage
 	}
-	return schemaFile{t.name, data}, t.expires, nil
+	return schemaFile{r.file.name, data}, expires, nil
 }
 
 func (p *remotePeer) releaseFiles(ids ...string) {
@@ -238,7 +314,7 @@ func (p *remotePeer) releaseFiles(ids ...string) {
 	}
 }
 
-// Only exports that passed phone review can be read. Upload handles cannot
+// Only completed exports can be read. Upload handles cannot
 // be used for download, nor can another peer guess its way into this pool.
 func (p *remotePeer) download(q readChunk) (fileChunk, error) {
 	b := &p.files
@@ -258,5 +334,6 @@ func (p *remotePeer) download(q readChunk) (fileChunk, error) {
 	if _, err := t.file.ReadAt(data, int64(q.Offset)); err != nil {
 		return fileChunk{}, errStorage
 	}
+	b.renewLocked(t)
 	return fileChunk{File: t.id, Size: t.size, Next: q.Offset + len(data), Expires: t.expires, Data: data}, nil
 }

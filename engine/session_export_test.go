@@ -77,7 +77,7 @@ func TestSessionListExportPinsSelection(t *testing.T) {
 		t.Fatal("paired selection limit changed")
 	}
 	cmd, review := reviewPhoneExport(t, f.Engine, phoneExport(t, f.root, "sessionList", q))
-	if review.Count != len(ids) || review.Source != "session" || !review.ExceedsImportLimits {
+	if review.Count != len(ids) || review.Source != "session" {
 		t.Fatal(review)
 	}
 	for i := 0; i < 580; i++ {

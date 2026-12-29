@@ -1,15 +1,15 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+
+	"dev.axiomcap/remote"
 )
 
 type importConfirmation struct {
@@ -19,13 +19,15 @@ type importConfirmation struct {
 
 type importReport struct {
 	importConfirmation
-	EvictedSessions                                           []string `json:",omitempty"`
-	Session                                                   string
-	Bytes, Count, Partial, Hosts, Failures, Comments, Skipped int
-	HTTP, Messages, Modified, MomentCount                     int
-	Export                                                    *jsonSharing `json:",omitempty"`
-	Method, Host, Note                                        string       `json:",omitempty"`
-	record                                                    string       // A plain HTTP sample has exactly one record.
+	EvictedSessions                                                   []string `json:",omitempty"`
+	Session                                                           string
+	Bytes, Count, Cached, Partial, Hosts, Failures, Comments, Skipped int
+	HTTP, Messages, Modified, MomentCount                             int
+	Export                                                            *jsonSharing `json:",omitempty"`
+	Method, Host, Note                                                string       `json:",omitempty"`
+	input                                                             string       // Digest of the original document.
+	record                                                            string       // A plain HTTP sample has exactly one record.
+	diskBytes                                                         int64        // Temporary recording space for a paired import.
 }
 
 func (r importReport) preview(format string) mutationPreview {
@@ -36,84 +38,118 @@ func fileDigest(data []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-type importFile struct {
-	format, digest string
-	data           []byte
-}
-
-// Read the document afresh for each preview or confirmation. A picker may
-// return a pipe. Always close the detached descriptor, even on a retry.
-func readImportFile(format string, data []byte, fd int) (importFile, error) {
-	var f *os.File
-	if fd > 0 {
-		f = os.NewFile(uintptr(fd), "input")
-		defer f.Close()
-	}
-	var limit int
+func importLimit(format string) (int, error) {
 	switch format {
 	case "http", "https":
-		limit = 1 << 20
+		return remote.HTTPFileBytes, nil
 	case "har":
-		limit = harLimit
+		return harLimit, nil
 	case "json":
-		limit = sessionFileLimit
-	default:
-		return importFile{}, errReadInvalid
+		return sessionFileLimit, nil
 	}
-	if f != nil {
-		var err error
-		data, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
-		if err != nil {
-			return importFile{}, errors.New("无法读取导入文件")
-		}
-	}
-	if len(data) == 0 || len(data) > limit {
-		return importFile{}, fmt.Errorf("导入文件不能为空或超过 %d MiB", limit>>20)
-	}
-	return importFile{format, fileDigest(data), data}, nil
+	return 0, errReadInvalid
 }
 
-func (file importFile) parseArchive(r *importReport) (archiveData, error) {
-	if !utf8.Valid(file.data) {
-		return archiveData{}, errors.New("请选择 UTF-8 编码的文件")
+func importSizeError(limit int) error {
+	if limit >= 1<<30 {
+		return fmt.Errorf("导入文件不能为空或超过 %d GiB", limit>>30)
 	}
-	data := bytes.TrimPrefix(file.data, []byte{0xef, 0xbb, 0xbf})
-	switch file.format {
-	case "har":
-		return r.parseHAR(data)
-	case "json":
-		return r.parseJSON(data)
-	default:
-		return archiveData{}, errReadInvalid
-	}
+	return fmt.Errorf("导入文件不能为空或超过 %d MiB", limit>>20)
 }
 
-// A nil confirmation only computes the impact. Local and remote commits
-// reparse the input and verify the exact set of evictions before publishing.
-func (e *Engine) importSession(root string, file importFile, expected *importConfirmation, peer *remotePeer) (importReport, error) {
-	r := importReport{Bytes: len(file.data), importConfirmation: importConfirmation{Digest: file.digest}}
-	var a archiveData
-	var err error
-	switch file.format {
+// Hash the original bytes, including BOM and trailing whitespace. Limit
+// even provider pipes with no advertised length. Only a single HTTP sample
+// (1 MiB) uses the complete input as its message parser's buffer.
+func (b *sessionImport) parse(e *Engine, format string, input io.Reader) error {
+	limit, err := importLimit(format)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	src := &io.LimitedReader{R: io.TeeReader(input, h), N: int64(limit) + 1}
+	switch format {
 	case "har", "json":
-		a, err = file.parseArchive(&r)
-	case "http", "https":
-		x, parseErr := e.parseHTTP(file.data, file.format)
-		if parseErr != nil {
-			return r, parseErr
+		in := newArchiveInput(src)
+		if format == "har" {
+			err = b.parseHAR(in)
+		} else {
+			err = b.parseJSON(in)
 		}
-		r.Method, r.Host, r.Note, r.record = x.Method, x.Host, x.Note, x.ID
-		if x.incomplete() {
-			r.Partial = 1
+		if err == nil {
+			if _, end := in.next(); end != io.EOF {
+				err = errArchiveJSON
+			}
 		}
-		a.Rows = []Exchange{x}
 	default:
-		return r, errReadInvalid
+		var data []byte
+		data, err = io.ReadAll(src)
+		if err == nil && src.N > 0 {
+			var x Exchange
+			x, err = e.parseHTTP(data, format)
+			if err == nil {
+				b.Method, b.Host, b.Note, b.record = x.Method, x.Host, x.Note, x.ID
+				x.Session = b.session
+				if x.incomplete() {
+					b.Partial = 1
+				}
+				err = b.add(x)
+			}
+		}
 	}
-	if err == nil {
-		err = e.applyImport(root, &r, a.Rows, a.Moments, expected, peer)
+	b.Bytes = limit + 1 - int(src.N)
+	if b.Bytes == 0 || b.Bytes > limit {
+		return importSizeError(limit)
 	}
-	return r, err
+	if err != nil {
+		return err
+	}
+	b.input = hex.EncodeToString(h.Sum(nil))
+	return b.finish()
+}
+
+func newSessionImport(root string) *sessionImport {
+	return &sessionImport{root: root, session: uid(), hosts: make(map[[32]byte]struct{})}
+}
+
+// Preview does not create a recording. On confirmation each validated row
+// is written while reading the file again. Nothing is published until the
+// whole envelope, parent graph, byte digest and exact eviction plan agree.
+func (e *Engine) importSession(root, format string, input io.Reader, expected *importConfirmation, paired *remoteImport) (importReport, error) {
+	b := newSessionImport(root)
+	defer b.close()
+	var peer *remotePeer
+	if paired != nil {
+		b.paired, peer = paired, paired.peer
+	}
+	if expected != nil && root != "" {
+		if err := b.stage(); err != nil {
+			return importReport{}, err
+		}
+	}
+	if err := b.parse(e, format, input); err != nil {
+		return importReport{}, err
+	}
+	var temp string
+	if w := b.writer; w != nil {
+		temp = w.dir
+		if err := w.f.Close(); err != nil {
+			return importReport{}, err
+		}
+		w.f = nil
+	}
+	validate := func() error { return b.validateLocked(e, expected, peer) }
+	e.mu.Lock()
+	err := validate()
+	e.mu.Unlock()
+	if err != nil || expected == nil {
+		return b.importReport, err
+	}
+	recent := b.rows[len(b.rows)-b.Cached:]
+	if err := e.publishImport(root, temp, b.session, recent, b.marks, validate); err != nil {
+		return b.importReport, err
+	}
+	b.Session = b.session
+	return b.importReport, nil
 }
 
 type evictionPlan struct {
@@ -158,43 +194,40 @@ func (e *Engine) evictionsLocked(extraRows, extraBytes int, peer *remotePeer) (e
 	return evictionPlan{}, errReadBusy
 }
 
-func (e *Engine) applyImport(root string, r *importReport, rows []Exchange, marks []moment, expected *importConfirmation, peer *remotePeer) error {
-	weight := 0
-	for i := range rows {
-		weight += rows[i].weight()
+func (b *sessionImport) validateLocked(e *Engine, expected *importConfirmation, peer *remotePeer) error {
+	if peer != nil && peer.revoked() {
+		return errUnauthorized
 	}
-	if weight > byteLimit {
-		return errors.New("记录超过 16 MiB 内存上限，请拆分后导入")
-	}
-	r.Count = len(rows)
-	validate := func() error {
-		if peer != nil && peer.revoked() {
-			return errUnauthorized
-		}
-		impact, err := e.evictionsLocked(len(rows), weight, peer)
-		if err != nil {
-			if peer == nil && err == errReadBusy {
-				return errors.New("等待中的断点占用内存，请先处理后再导入")
+	rows, capacity := rowLimit, byteLimit
+	// A saved session can page in older records later. Reserve space for
+	// waiting requests first so even a full-size import can coexist with
+	// them. Pure memory imports must still fit in their entirety.
+	if b.root != "" {
+		for _, x := range e.rows {
+			if x.Ticket != "" {
+				rows--
+				capacity -= x.weight()
 			}
-			return err
 		}
-		r.Evictions, r.EvictedSessions = impact.count, impact.sessions
-		if impact.count != 0 {
-			r.Digest = fileDigest([]byte(r.Digest + impact.digest))
-		}
-		if expected != nil && *expected != r.importConfirmation {
-			return errReadRevision
-		}
-		return nil
 	}
-	if expected == nil {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return validate()
+	count, weight := b.window(rows, capacity)
+	if count == 0 {
+		return errReadBusy
 	}
-	if err := e.importRows(root, rows, marks, validate); err != nil {
+	b.Cached = count
+	impact, err := e.evictionsLocked(count, weight, peer)
+	if err != nil {
+		if peer == nil && err == errReadBusy {
+			return errors.New("等待中的断点占用内存，请先处理后再导入")
+		}
 		return err
 	}
-	r.Session = rows[0].Session
+	b.Evictions, b.EvictedSessions, b.Digest = impact.count, impact.sessions, b.input
+	if impact.count != 0 || count != b.Count {
+		b.Digest = fileDigest([]byte(b.input + ":" + impact.digest + ":" + strconv.Itoa(count)))
+	}
+	if expected != nil && *expected != b.importConfirmation {
+		return errReadRevision
+	}
 	return nil
 }

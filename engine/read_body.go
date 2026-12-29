@@ -64,6 +64,14 @@ func (r *recordingView) lookup(id string) (Exchange, error) {
 	return x, nil
 }
 
+// For captured traffic Partial may refer only to the in-memory preview.
+// In imported files it also records omissions declared by the producer.
+func (x *Exchange) retainedPartial(m *Message, retained int) bool {
+	return int64(retained) < m.Size || m.Partial &&
+		(retained <= len(m.Body) || x.Source == jsonSource || x.Source == harSource ||
+			x.State != "已完成" && x.State != "已修改")
+}
+
 func (c readClient) body(ctx context.Context, q bodyQuery) (bodyPage, error) {
 	var out bodyPage
 	if q.Version == "" || q.Direction != "request" && q.Direction != "response" ||
@@ -132,8 +140,7 @@ func (c readClient) body(ctx context.Context, q bodyQuery) (bodyPage, error) {
 			return bodyPage{}, err
 		}
 	}
-	out.Partial = int64(out.Retained) < m.Size || m.Partial &&
-		(out.Retained <= len(m.Body) || x.State != "已完成" && x.State != "已修改")
+	out.Partial = x.retainedPartial(m, out.Retained)
 	out.Incomplete = out.Incomplete || out.Partial
 	out.Encoding = "base64"
 	if q.Encoding == "utf8" {

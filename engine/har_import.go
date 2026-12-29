@@ -2,14 +2,15 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"net/url"
-	"slices"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -18,59 +19,169 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-func (report *importReport) parseHAR(data []byte) (archiveData, error) {
-	var archive struct {
-		Log struct {
-			Version string
-			Entries json.RawMessage
+func (b *sessionImport) parseHAR(in *archiveInput) error {
+	var version string
+	err := in.fields('{', func(key string) error {
+		if !strings.EqualFold(key, "log") {
+			return in.metadata(nil)
+		}
+		return in.fields('{', func(key string) error {
+			switch strings.ToLower(key) {
+			case "version":
+				return in.metadata(&version)
+			case "entries":
+				return in.fields('[', func(string) error { return b.harRow(in) })
+			default:
+				return in.metadata(nil)
+			}
+		})
+	})
+	if err != nil {
+		return err
+	}
+	if version != "1.2" {
+		return errors.New("请选择 UTF-8 格式的 HAR 1.2 文件")
+	}
+	if b.Count == 0 {
+		return errors.New("没有有效的 HTTP 记录，请检查请求地址、时间和头部格式")
+	}
+	return nil
+}
+
+// The HAR encoding can follow text, even in our own exports. Retain at
+// most one small string per side and spill larger ones to an unlinked
+// private file. Both are released before reading the next entry.
+type harText struct {
+	io.Reader
+	file *os.File
+}
+
+func (h *harText) read(b *sessionImport, text io.Reader) error {
+	const memory = 128 << 10
+	var small bytes.Buffer
+	if _, err := io.Copy(&small, io.LimitReader(text, memory+1)); err != nil {
+		return err
+	}
+	if small.Len() <= memory {
+		h.Reader = &small
+		return nil
+	}
+	f, err := temporaryFile(b.root)
+	if err != nil {
+		return err
+	}
+	h.file = f
+	var dst io.Writer = f
+	if b.paired != nil {
+		// This scratch file exists alongside the upload and recording.
+		// Its length is unknown until the end of the HAR string.
+		claim, err := b.paired.peer.reader.e.remote.space.reserve(b.root, 0)
+		if err != nil {
+			return err
+		}
+		defer claim.release()
+		dst = transferWriter{f, claim}
+	}
+	n, err := io.Copy(dst, io.MultiReader(&small, text))
+	h.Reader = io.NewSectionReader(f, 0, n)
+	return err
+}
+
+func (h *harText) close() {
+	if h.file != nil {
+		h.file.Close()
+	}
+}
+
+func (b *sessionImport) harRow(in *archiveInput) error {
+	var request, response harText
+	defer request.close()
+	defer response.close()
+	if err := in.entry(true, func(side string, text io.Reader) error {
+		if side == "req" {
+			return request.read(b, text)
+		}
+		return response.read(b, text)
+	}); err != nil {
+		return err
+	}
+	if !utf8.Valid(in.raw) || !json.Valid(in.raw) {
+		return errArchiveJSON
+	}
+	var entry harEntry
+	if json.Unmarshal(in.raw, &entry) != nil {
+		b.Skipped++
+		return nil
+	}
+	x, ok := entry.asExchange(b.session)
+	if !ok {
+		b.Skipped++
+		return nil
+	}
+	if post := entry.Request.PostData; post != nil {
+		if err := b.harBody(x.ID, "req", x.Request, request.Reader, post.Encoding); err != nil {
+			return err
 		}
 	}
-	if json.Unmarshal(data, &archive) != nil || archive.Log.Version != "1.2" {
-		return archiveData{}, errors.New("请选择 UTF-8 格式的 HAR 1.2 文件")
+	x.Request.retainWireSize(entry.Request.BodySize)
+	if x.Response != nil {
+		if err := b.harBody(x.ID, "res", x.Response, response.Reader, entry.Response.Content.Encoding); err != nil {
+			return err
+		}
+		x.Response.retainWireSize(entry.Response.BodySize)
+		x.Size = x.Response.Size
+		x.describeResponse()
 	}
-	reader := json.NewDecoder(bytes.NewReader(archive.Log.Entries))
-	if token, err := reader.Token(); err != nil || token != json.Delim('[') {
-		return archiveData{}, errors.New("找不到 HAR 请求列表")
+	if x.incomplete() {
+		b.Partial++
 	}
-	session := uid()
-	rows := []Exchange{}
-	hosts := make(map[string]struct{})
-	for reader.More() {
-		if len(rows)+report.Skipped >= rowLimit {
-			return archiveData{}, errors.New("HAR 文件超过 500 条记录，请拆分后导入")
-		}
-		var raw json.RawMessage
-		if err := reader.Decode(&raw); err != nil {
-			return archiveData{}, errors.New("无法解析 HAR 记录")
-		}
-		var entry harEntry
-		if json.Unmarshal(raw, &entry) != nil {
-			report.Skipped++
-			continue
-		}
-		x, ok := entry.asExchange(session)
-		if !ok {
-			report.Skipped++
-			continue
-		}
-		if x.Request.Partial || x.Response != nil && x.Response.Partial {
-			report.Partial++
-		}
-		if x.Comment != "" {
-			report.Comments++
-		}
-		hosts[x.Host] = struct{}{}
-		if x.Code >= 400 && x.Code <= 599 {
-			report.Failures++
-		}
-		rows = append(rows, x)
+	if x.Comment != "" {
+		b.Comments++
 	}
-	if len(rows) == 0 {
-		return archiveData{}, errors.New("没有有效的 HTTP 记录，请检查请求地址、时间和头部格式")
+	if x.Code >= 400 && x.Code <= 599 {
+		b.Failures++
 	}
-	report.Hosts = len(hosts)
-	slices.SortStableFunc(rows, func(a, b Exchange) int { return cmp.Compare(a.At, b.At) })
-	return archiveData{Rows: rows}, nil
+	return b.add(x)
+}
+
+func (b *sessionImport) harBody(id, side string, m *Message, text io.Reader, encoding string) error {
+	if text == nil {
+		m.Partial = m.Partial || m.Size > 0
+		return nil
+	}
+	switch strings.ToLower(encoding) {
+	case "":
+	case "base64":
+		text = decodeBody(text)
+	default:
+		m.Partial = true
+		return nil
+	}
+	body, err := b.readBody(id, side, text)
+	if err != nil {
+		var corrupt base64.CorruptInputError
+		if !errors.As(err, &corrupt) && err != io.ErrUnexpectedEOF {
+			return err
+		}
+		// An invalid Base64 suffix invalidates the whole HAR body.
+		if w := b.writer; w != nil && w.tailFile != nil {
+			w.closeTail()
+			path := filepath.Join(w.dir, id+"."+side)
+			stat, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			w.meta.Bytes -= stat.Size()
+		}
+		m.Partial = true
+		return nil
+	}
+	m.Body, m.Size = body.preview, max(m.Size, int64(body.size))
+	m.Partial = m.Partial || m.Size > int64(body.size) || b.root == "" && body.size > bodyLimit
+	return nil
 }
 
 func harProtocol(raw, scheme string) string {
@@ -147,7 +258,7 @@ func (entry harEntry) asExchange(session string) (Exchange, bool) {
 		if enc := headers.Get("Content-Encoding"); post.Text != nil && enc != "" && !strings.EqualFold(enc, "identity") {
 			size = 0
 		}
-		x.Request.loadHARBody(post.Text, post.Encoding, post.MimeType, size)
+		x.Request.harBodyInfo(post.MimeType, size)
 		if post.Text == nil && len(post.Params) > 0 {
 			// Structured form fields are not a lossless copy of the original bytes.
 			x.Request.Partial = true
@@ -156,7 +267,6 @@ func (entry harEntry) asExchange(session string) (Exchange, bool) {
 	} else if req.BodySize > 0 {
 		x.Request.Size, x.Request.Partial = req.BodySize, true
 	}
-	x.Request.retainWireSize(req.BodySize)
 	x.Application = httpApplication(headers)
 	if resp.Status != 0 {
 		h, err := resp.Headers.headers()
@@ -169,10 +279,7 @@ func (entry harEntry) asExchange(session string) (Exchange, bool) {
 		if size <= 0 && resp.Content.Text == nil && req.Method != "HEAD" && resp.Status != 304 {
 			size = resp.BodySize
 		}
-		x.Response.loadHARBody(resp.Content.Text, resp.Content.Encoding, resp.Content.MimeType, size)
-		x.Response.retainWireSize(resp.BodySize)
-		x.Size = x.Response.Size
-		x.describeResponse()
+		x.Response.harBodyInfo(resp.Content.MimeType, size)
 		x.State = "已完成"
 		if x.Code == 101 && x.Application == "WebSocket" {
 			x.Note += " 仅有握手记录。"
@@ -191,31 +298,9 @@ func (m *Message) retainWireSize(size int64) {
 
 // HAR content.text is already HTTP-decoded, even if Content-Encoding is
 // present in the recorded headers. Keep those headers for inspection.
-func (m *Message) loadHARBody(text *string, encoding, mime string, size int64) {
+func (m *Message) harBodyInfo(mime string, size int64) {
 	if m.Headers.Get("Content-Type") == "" && mime != "" && len(mime) <= 1024 && httpguts.ValidHeaderFieldValue(mime) {
 		m.Headers.Set("Content-Type", mime)
 	}
-	m.Decoded = true
-	if text == nil {
-		m.Size = max(0, size)
-		m.Partial = m.Partial || size > 0
-		return
-	}
-	var data []byte
-	switch strings.ToLower(encoding) {
-	case "":
-		data = []byte(*text)
-	case "base64":
-		var err error
-		data, err = base64.StdEncoding.DecodeString(*text)
-		if err != nil {
-			m.Partial = true
-			data = nil
-		}
-	default:
-		m.Partial = true
-	}
-	m.Size = max(size, int64(len(data)))
-	m.Partial = m.Partial || m.Size > int64(len(data)) || len(data) > bodyLimit
-	m.Body = bytes.Clone(data[:min(len(data), bodyLimit)])
+	m.Decoded, m.Size = true, max(0, size)
 }

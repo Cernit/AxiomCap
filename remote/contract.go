@@ -8,6 +8,14 @@ const (
 	LiveHistory        = "liveHistory"
 	BodyPageBytes      = 64 << 10
 	MaxStoredBodyBytes = 64 << 20
+	// Limits apply to the original document. Each transport message
+	// remains bounded independently, including its Base64 framing.
+	SessionFileBytes = 8 << 30
+	HARFileBytes     = 512 << 20
+	HTTPFileBytes    = 1 << 20
+	ProtoSourceBytes = 512 << 10
+	ProtoSetBytes    = 2 << 20
+	FileChunkBytes   = 192 << 10
 )
 
 func ReadSources() []string { return []string{WorkingSet, ClosedHistory, LiveHistory} }

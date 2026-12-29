@@ -451,10 +451,11 @@ func (m *recordingStatus) countChecks(c diskChecks, delta int) {
 
 type recordWriter struct {
 	recordStore
-	f    *os.File
-	pos  int64
-	seen map[string]diskChecks
-	meta recordingStatus
+	f     *os.File
+	pos   int64
+	seen  map[string]diskChecks
+	meta  recordingStatus
+	space *diskClaim // paired imports only
 
 	// A 64 MiB body has 1,023 suffix blocks. Reuse one file and scratch
 	// buffer on the writer goroutine, even with many concurrent streams.
@@ -492,6 +493,9 @@ func (w *recordWriter) appendRow(x Exchange) error {
 	total := frameHeader + len(summary) + len(payload)
 	if w.meta.Bytes+int64(total) > w.meta.Limit {
 		return errRecordFull
+	}
+	if err := w.space.take(total); err != nil {
+		return err
 	}
 	b := make([]byte, 0, total)
 	b = append(b, header[:]...)
@@ -534,6 +538,9 @@ func (w *recordWriter) appendChunk(ev recordEvent) error {
 	// Always reserve room for the exchange referencing this suffix.
 	if w.meta.Bytes+int64(size+chunkHeader)+maxFrame > w.meta.Limit {
 		return errRecordFull
+	}
+	if err := w.space.take(size + chunkHeader); err != nil {
+		return err
 	}
 	if w.tailFile == nil || w.tailName != ev.tail {
 		if !validSideName(ev.tail) {

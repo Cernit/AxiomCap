@@ -89,6 +89,7 @@ func TestMCPDiagnostics(t *testing.T) {
 		{200, `{"apiVersion":"v2","debug":"never-return-me"}`, "version_mismatch", "server_info"},
 		{503, `{"error":"never-return-me"}`, "device_unavailable", "网络"},
 		{403, `{"error":"needs_device_action"}`, "needs_device_action", "手机"},
+		{422, `{"error":"storage_low","debug":"never-return-me"}`, "storage_low", "64 MiB"},
 	} {
 		client := connectTestClient(t, pinnedTestPhone(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(tc.status)

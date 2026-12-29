@@ -7,12 +7,13 @@ import (
 	"net/http"
 	"strings"
 
+	"dev.axiomcap/remote"
 	"golang.org/x/net/http/httpguts"
 )
 
 const (
 	harSource = "离线 HAR"
-	harLimit  = 16 << 20
+	harLimit  = remote.HARFileBytes
 )
 
 type harField struct {

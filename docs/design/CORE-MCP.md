@@ -101,7 +101,11 @@ axiomcap-mcp call records_analyze '{"sessionId":"SESSION","source":"liveHistory"
 | 时间线与操作标记 | `session_get.moments`，按时间区间筛选 `records_list` |
 | 两个会话或两个时刻的差异 | `records_compare` 分别传两条引用。右侧不同来源或版本时同时指定 `rightSource` 和 `rightVersion` |
 | 查询会话内的标签、检查、消息和延迟分布 | `records_tags`、`records_checks`、`records_messages`、`records_analyze` 沿用同一来源与版本 |
+| 导入会话 | 用 `files_stage` 分块上传，`next == size` 后调用 `session_import`。AxiomCap JSON 最多 8 GiB，HAR 最多 512 MiB |
+| 导出会话 | 用 `session_export` 指定数据源和版本，备份完整存档时选 `closedHistory` 和 `wholeSource: true`。成功后用 `files_read` 按 `next` 下载，大小上限与导入一致 |
 | 离线导入 HTTP | `files_stage` 暂存单条 `.http` 或 `.https`，再调用 `session_import`。最大 1 MiB，不会发出请求 |
+
+每块最多 192 KiB，大小和偏移使用 64 位整数。每次成功传输会把文件的闲置期限延至 30 分钟后。长任务返回 `preparing`、`pending` 或 `executing` 时，用原 `operationId` 查询 `operations_get`。详见[文件传输与手机存储](CORE-MUTATIONS.md#文件传输与手机存储)。
 
 ## 让手机和 MCP 使用同一份设置
 

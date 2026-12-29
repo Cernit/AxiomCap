@@ -45,7 +45,7 @@ internal fun SessionListExport(app: CapApp, all: Boolean, close: () -> Unit) {
         }
         return
     }
-    ExportSheet(app, snapshot.session, selection, startHar = snapshot.category == 1 && selection.size <= 500,
+    ExportSheet(app, snapshot.session, selection, startHar = snapshot.category == 1,
         currentList = true, fromSession = true, close = close)
 }
 
@@ -151,8 +151,6 @@ internal fun ExportSheet(
                 "session" -> "导出本次选择的记录，后续新增的请求不会加入。"
                 else -> "从工作集读取所选记录，仅含内存中保留的内容。"
             })
-        if (!har && r?.optBoolean("ExceedsImportLimits") == true)
-            Note("可保存完整副本，但已超过应用的导入上限。要重新导入，请分批导出或关闭正文。单次最多 500 条、文件 32 MiB、内容 16 MiB、每侧正文 64 KiB。", true)
         if (har) {
             Gap(6)
             Box(Modifier.gutter()) {
@@ -182,6 +180,7 @@ internal fun ExportSheet(
                 else "${r.optInt("partial")} 条记录存在省略或未抓取的内容。", true)
         if (bodies && r != null && r.optInt("OmittedBodies") > 0)
             Note("有 ${r.optInt("OmittedBodies")} 份正文无法导出，可能是二进制请求、缺少数据或无法解压。", true)
-        if (har) Note("HAR 1.2 仅导出 HTTP 交换，不含尾部字段、长连接消息或二进制请求正文。每份最多 16 MiB。")
+        if (har) Note("HAR 1.2 仅导出 HTTP 交换，不含尾部字段、长连接消息或二进制请求正文。每份最多 ${format.limit}。")
+        else Note("AxiomCap JSON 可重新导入本机，每份最多 ${format.limit}。")
     }
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"dev.axiomcap/remote"
 	"github.com/bufbuild/protocompile"
 	"github.com/bufbuild/protocompile/ast"
 	"github.com/bufbuild/protocompile/parser"
@@ -25,8 +26,8 @@ import (
 )
 
 const (
-	protoSourceLimit = 512 << 10
-	protoSetLimit    = 2 << 20
+	protoSourceLimit = remote.ProtoSourceBytes
+	protoSetLimit    = remote.ProtoSetBytes
 )
 
 type schemaFile struct {
