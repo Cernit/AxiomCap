@@ -23,7 +23,7 @@ const workspaceConfig = (() => {
     backend: ["采集后端", "下次启动生效。不会申请权限或重新连接。"],
     https: ["HTTPS 解析范围", "仅影响 VPN 或 Root 代理的后续连接。每行一个域名，可使用 *.example.test，排除优先。"],
     rules: ["断点规则", "按列表顺序替换断点规则。保存后立即影响后续请求和响应，本次拦截不变。"],
-    analysis: ["分析范围与预设", "只保存条件。应用预设时使用当前会话重新搜索。"],
+    analysis: ["筛选预设", "只保存条件。应用预设时使用当前会话重新搜索。"],
     extensions: ["脚本与改写顺序", "新建或修改脚本请先停用并保存，再单独启用。顺序按阶段排列，首个匹配项生效。"],
     display: ["显示与通知", "外观和列表设置立即保存。开启悬浮控件或断点提醒前，请在手机授予对应权限。"],
     observer: ["旁路订阅", "下次旁路采集使用。手动订阅仅连接手机本机端口，范围为 1 至 65535。"],
@@ -135,13 +135,6 @@ const workspaceConfig = (() => {
         return () => ({sources: sources()});
       }
       case "analysis": {
-        const scope = list("目标范围", config.scope, () => ({Address: "", Enabled: true}), (row, s) => {
-          const address = input(row, "主机或网址", s.Address);
-          const controls = element(row, "div", "", "conditions");
-          const flags = Object.entries({Exclude: "排除", Children: "包含子域名", Exact: "精确路径", Enabled: "启用"})
-            .map(([key, label]) => [key, input(controls, label, !!s[key])]);
-          return () => ({Address: address().trim(), ...Object.fromEntries(flags.map(([key, read]) => [key, read()]))});
-        });
         const presets = list("筛选预设", config.presets, () => ({Name: "", Category: 0, Order: "NEWEST", Query: ""}), (row, item) => {
           const {Name, Category, Order, Query, ...extra} = item;
           const controls = element(row, "div", "", "conditions");
@@ -152,7 +145,7 @@ const workspaceConfig = (() => {
           const more = area(row, "其他条件（JSON 对象）", JSON.stringify(extra, null, 2));
           return () => ({Name: name(), Category: category(), Order: sort(), Query: query(), ...JSON.parse(more())});
         });
-        return () => ({scope: scope(), presets: presets()});
+        return () => ({presets: presets()});
       }
       case "rules":
       case "extensions": {

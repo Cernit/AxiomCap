@@ -818,7 +818,7 @@ SOFTWARE.
   const navs=[['抓包','Activity'],['分析','ChartNoAxesColumn'],['规则','SlidersHorizontal'],['工具','LayoutGrid'],['历史','History']]
   const analysisTabs=['概览','耗时','站点','检查']
   const ruleTabs=['断点','改写','本次拦截']
-  const blankFilter=()=>({q:'',category:0,method:'不限',order:'最新优先',tagged:false,slow:false,scope:false,domain:'',clear:0,from:0})
+  const blankFilter=()=>({q:'',category:0,method:'不限',order:'最新优先',tagged:false,slow:false,domain:'',clear:0,from:0})
   const session=(id,title,rows,options={})=>({
     id,title,rows:rows.map(r=>({...r})),target:0,backend:0,live:false,readonly:false,
     duration:138,date:'今天',time:'14:29',marks:[],filters:blankFilter(),...options
@@ -841,7 +841,7 @@ SOFTWARE.
       chain:[{title:'商品列表',path:'/v2/items',host,method:'GET',stage:'响应交付前',enabled:false}],
       rewrite:[{title:'库存字段替换',path:'/v2/items',host,method:'GET',stage:'响应',enabled:false,type:'快速改包'}],
       blocks:[],
-      scope:host,plugins:['被动安全检查','JSON 工具箱','弱网模拟'],enabled:['被动安全检查','JSON 工具箱'],
+      plugins:['被动安全检查','JSON 工具箱','弱网模拟'],enabled:['被动安全检查','JSON 工具箱'],
       recents:[],pending:null,handled:[],
       preset:null,notice:false
     }
@@ -867,14 +867,14 @@ SOFTWARE.
   const samples=()=>[...sampleRows,...otherRows]
   const statusLabel=s=>s.live?'抓包中':'已保存'
   const stateLabel=s=>s.imported?s.imported+' 导入':s.backend===2?'只读旁路':backend(s)
-  const hasFilter=f=>Boolean(f.tagged||f.slow||f.scope||f.method!=='不限'||f.order!=='最新优先'||f.domain||f.clear||f.from)
+  const hasFilter=f=>Boolean(f.tagged||f.slow||f.method!=='不限'||f.order!=='最新优先'||f.domain||f.clear||f.from)
   function matches(s){
     const f=s.filters
     const needle=f.q.trim().toLowerCase()
     let list=s.rows.filter(r=>{
       if(s.live&&S.paused&&r.id>S.pauseId)return false
       if(f.category===1&&!http(r)||f.category===2&&http(r)||f.category===3&&!err(r))return false
-      if(f.method!=='不限'&&f.method!==r.m||f.slow&&r.ms<500||f.tagged&&!r.mark||f.scope&&r.host!==S.scope)return false
+      if(f.method!=='不限'&&f.method!==r.m||f.slow&&r.ms<500||f.tagged&&!r.mark)return false
       if(f.domain&&f.domain!==r.host||r.id<=f.clear||r.id<f.from)return false
       return !needle||[r.path,r.m,r.host,r.status,r.body,r.data,r.note,r.type,r.proto,r.replay?'重放':''].join(' ').toLowerCase().includes(needle)
     })
@@ -1163,7 +1163,7 @@ SOFTWARE.
     const errors=all.filter(err).length
     const categories=['全部 <small>'+all.length+'</small>','HTTP','连接','异常'+(errors?' <small class="err-count">'+errors+'</small>':'')]
     const tabLine=tabs(categories,f.category,i=>{f.category=i;render({reset:true})},link('多选',()=>{p.multi=[];render()},'SquareCheckBig'),'traffic-tabs')
-    const badges=[f.tagged?'已标记':'',f.slow?'≥ 500 ms':'',f.domain,f.scope?'目标范围':'',f.method!=='不限'?f.method:'',f.order!=='最新优先'?f.order:'',f.clear?'清屏后':'',f.from?'按打点':''].filter(Boolean)
+    const badges=[f.tagged?'已标记':'',f.slow?'≥ 500 ms':'',f.domain,f.method!=='不限'?f.method:'',f.order!=='最新优先'?f.order:'',f.clear?'清屏后':'',f.from?'按打点':''].filter(Boolean)
     const info=badges.length?`<div class="active-filters"><span class="grow cut">${esc(badges.join(' · '))} · ${list.length} 条</span>${link('重置',reset,'X')}</div>`:''
     const delayed=s.live&&S.paused?b('<span class="flex">'+icon('Pause',15)+'列表已暂停，抓包仍在继续</span><b>恢复列表</b>',togglePause,'bar-info'):''
     const network=s.live&&S.weak?b(`<span>弱网模拟 · ${S.weakPreset}</span><b>关闭模拟</b>`,()=>disableWeak(),'bar-info wait'):''
@@ -1260,7 +1260,6 @@ SOFTWARE.
       '<div class="space"></div>'+
       switchRow('只看已标记',f.tagged,()=>fieldChoice('tagged',!f.tagged))+
       switchRow('只看慢请求',f.slow,()=>fieldChoice('slow',!f.slow),'','耗时 ≥ 500 ms')+
-      switchRow('只看目标范围',f.scope,()=>fieldChoice('scope',!f.scope),'',esc(S.scope))+
       (s.marks.length?row('按时间标记筛选',()=>show('marks',{s,apply:id=>{f.from=id}}),'Flag',s.marks.length+' 个'):'')+
       `<div class="spread gutter">${link('保存预设',()=>{S.preset={...f,from:0,clear:0};toast('当前条件已存为预设')},'BookmarkPlus')}${S.preset?link('使用预设',()=>{p.f={...S.preset};render()},'Bookmark'):''}</div>`,
       action('重置',()=>{p.f=blankFilter();render()},'','fixed')+primary('查看 '+count+' 条记录',()=>{s.filters=f;S.stack.pop();render({reset:true})}))
@@ -1560,7 +1559,6 @@ SOFTWARE.
       switchRow('悬浮控制',o.bubble,()=>{o.bubble=!o.bubble;render()},'PanelsTopLeft','切到目标应用后也可以打点和停止')+
       (o.backend!==2?switchRow('显示速率图',o.rate,()=>{o.rate=!o.rate;render()},'Activity'):'')+
       switchRow('紧凑列表',productOptions.density==='紧凑',()=>{productOptions.density=productOptions.density==='紧凑'?'标准':'紧凑';render()},'Rows3')+
-      row('目标范围',()=>scopePage(),'Scan','仅影响列表显示')+
       (S.current?row('抓包诊断',()=>go('diagnosis',{s:S.current}),'Stethoscope'):''),
       primary('完成',pop))
   }
@@ -1584,12 +1582,6 @@ SOFTWARE.
       row('导入记录',()=>importPreview(),'FileInput','HAR / JSON'),
       action(s.live?'停止并新建抓包':'新抓包',newCapture,'Plus'))
   }
-  function scopePage(){show('scope',{domain:S.scope})}
-  sheetMap.scope=p=>sheet('目标范围',note('只影响列表和分析时的筛选，抓包范围与规则保持不变。')+
-    group('仅包含以下主机')+
-    [...new Set([host,'static.example.test',p.domain])].map(v=>option(esc(v),'',p.domain===v,()=>{p.domain=v;render()})).join(''),
-    action('保存',()=>{S.scope=p.domain;pop()})+(S.current?primary('应用到列表',()=>{S.scope=p.domain;S.current.filters={...blankFilter(),scope:true};navigate(0,{reset:true})}):''))
-
   // A request stays attached to the exact list and session that opened it.
   function openRow(s,r,list=s.rows,part=http(r)?2:0){
     go('detail',{s,r,list,part,raw:false})
@@ -1881,7 +1873,7 @@ SOFTWARE.
   }
   function sites(p,s){
     const hosts=[...new Set(s.rows.filter(http).map(r=>r.host))]
-    return group('站点地图',link('目标范围',scopePage,'Scan'))+hosts.map((h,index)=>{
+    return group('站点地图')+hosts.map((h,index)=>{
       const rows=s.rows.filter(r=>r.host===h&&http(r))
       const paths=[...new Set(rows.map(qBase))]
       const opened=(p.site??0)===index
@@ -2174,7 +2166,6 @@ SOFTWARE.
     ['compare','记录对比','Columns2','分析 · 概览','对照 比较 比对 请求差异 diff compare duibi',()=>withSource(s=>selectCompare(s)),'cold'],
     ['fulltext','全文搜索','Search','抓包 · 搜索记录','快速搜索 查找 正文 域名 路径 状态码 搜记录 搜索请求',()=>{if(!S.current)return needSession();S.roots[0].focus='traffic';navigate(0)}],
     ['select','多选记录','SquareCheckBig','抓包 · 多选','批量 标记 备注',()=>{if(!S.current)return needSession();S.roots[0].multi=[];navigate(0)}],
-    ['scope','目标范围','Scan','抓包 · 筛选','范围 主机 路径 域名 过滤 scope',scopePage],
     ['export','导出记录','Share','历史 · 会话导出','分享 保存 导出har 导出json axcap daochu',()=>withSource(s=>exportList(s,matches(s))),'sea'],
     ['capture','抓包方式','Network','抓包 · 抓包选项','本地 vpn 透明代理 root ebpf 旁路 ecapture 设备信息 采集方式',()=>show('method')],
     ['methodGuide','抓包方式对比','TableProperties','抓包 · 抓包方式','对比与建议 方式对比 怎么选 协议支持 转发范围 证书固定 HTTP/3 QUIC UDP IPv6',openMethodGuide],

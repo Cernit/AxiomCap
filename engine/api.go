@@ -129,8 +129,6 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return localRead(cmd.Read, maxLocalQuery, e.localReader(cmd.Path).explore)
 	case "query_presets":
 		return queryPresets(cmd.Read)
-	case "query_scope":
-		return validateQueryScope(cmd.Read)
 	case "snapshot_select":
 		return e.selectSnapshot(cmd.Read)
 	case "sessionTags":

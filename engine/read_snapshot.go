@@ -167,17 +167,6 @@ func queryPresets(raw []byte) (any, error) {
 	return map[string]any{"items": items}, nil
 }
 
-func validateQueryScope(raw []byte) (any, error) {
-	var q struct {
-		Rules []query.Rule `json:"rules"`
-	}
-	if !decodeBounded(raw, &q, maxLocalQuery) || q.Rules == nil {
-		return nil, errReadInvalid
-	}
-	_, err := query.Compile(query.Filter{Scope: &q.Rules}, query.Results{})
-	return nil, err
-}
-
 // The Android list already holds the ordered result of snapshot_select,
 // including frozen IDs, text hits and plugin tags. Analyze exactly that set.
 type snapshotAnalysis struct {

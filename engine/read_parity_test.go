@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"dev.axiomcap/engine/internal/query"
 )
 
 func TestRemoteTimelineFieldsAndSnapshots(t *testing.T) {
@@ -61,11 +59,12 @@ func TestRemoteTimelineFieldsAndSnapshots(t *testing.T) {
 	mark("finish")
 	e.put(liveRow(e, 2))
 	q := listRequest{recordsQuery: recordsQuery{Source: liveHistory, SessionID: session}, Version: snapshot.Version, IncludeContext: true}
-	rules := []query.Rule{{Address: "local.test"}}
-	for i := range 63 {
-		rules = append(rules, query.Rule{Address: strings.Repeat("a", 60) + ".example.test/" + strings.Repeat("b", i+1)})
+	// Keep the filter larger than the default 4 KiB request budget.
+	q.Filter.Methods = []string{"GET"}
+	for i := range 128 {
+		q.Filter.Methods = append(q.Filter.Methods, fmt.Sprintf("X-SAMPLE-METHOD-%032d", i))
 	}
-	q.Filter.Scope = &rules
+	q.Filter.Host, q.Filter.ExactHost = "local.test", true
 	var page recordsPage
 	raw := d.post(p, "records_list", q, 200, &page)
 	if strings.Contains(raw, "REDACTED_FIXTURE") || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Context.Path != "/orders/13" || page.Items[0].Context.Host != "local.test" {

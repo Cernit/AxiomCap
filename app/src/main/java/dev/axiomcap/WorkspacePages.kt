@@ -70,9 +70,6 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.PRACTICE_RECORDS -> Page("练习记录", nav::back) { RecordList(nav) }
             WorkspacePage.PACKETS -> PacketBrowser(app, nav.recording, nav::back)
             WorkspacePage.DIAGNOSIS -> DiagnosisPage(nav)
-            WorkspacePage.SCOPE -> TargetScopePage(app, nav::back) {
-                nav.list(app.filter.copy(inScope = true, paused = false), if (app.category == 2) 0 else app.category)
-            }
             WorkspacePage.MESSAGES -> MessageHistoryPage(app, nav::back)
             WorkspacePage.TIMELINE -> TimelinePage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.COMPARE -> RecordComparer(app, null, showTiming = app.tab != WorkspaceTab.ANALYSIS,

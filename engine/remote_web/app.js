@@ -317,7 +317,6 @@ function resetFilters() {
     else if (el.tagName === "SELECT") el.selectedIndex = 0;
     else el.value = "";
   }
-  $("scopeRules").replaceChildren();
   text("applied", "");
 }
 
@@ -361,12 +360,6 @@ function readFilter() {
   if (value("origin") || value("siteMethod") || value("sitePath")) {
     filter.site = {origin: value("origin"), method: value("siteMethod"), path: value("sitePath")};
   }
-  const rules = [...$("scopeRules").children].map(row => {
-    const rule = {address: row.querySelector("input").value.trim()};
-    for (const el of row.querySelectorAll(":checked")) rule[el.name] = true;
-    return rule;
-  });
-  if (rules.length) filter.scope = rules;
   if (value("keyword")) {
     filter.query = value("keyword");
     filter.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -511,13 +504,6 @@ $("reset").onclick = () => {
   resetFilters();
   desk.filterState();
   $("query").click();
-};
-$("addScope").onclick = () => {
-  if ($("scopeRules").children.length >= 64) return error("最多可添加 64 条范围规则。");
-  const rule = $("scopeTemplate").content.firstElementChild.cloneNode(true);
-  rule.querySelector("button").onclick = () => rule.remove();
-  $("scopeRules").append(rule);
-  rule.querySelector("input").focus();
 };
 
 const diagnoses = {

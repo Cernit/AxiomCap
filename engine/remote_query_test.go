@@ -19,7 +19,7 @@ func TestRemoteQuerySharedResults(t *testing.T) {
 		if !slices.Equal(caps.QueryFields, queryFields) {
 			t.Fatal(caps.QueryFields)
 		}
-		for _, op := range []string{"snapshot_select", "query_scope", "query_presets"} {
+		for _, op := range []string{"snapshot_select", "query_presets"} {
 			d.post(p, op, "{}", 404, nil)
 		}
 	}
@@ -60,7 +60,7 @@ func TestRemoteQuerySharedResults(t *testing.T) {
 	for _, input := range []string{
 		`"filter":{"methods":["not a method"]}`, `"queryFields":["bodies"]`, `"results":{"textIds":[]}`,
 		`"filter":{"textIds":[]}`, `"filter":{"grant":"android"}`, `"filter":null`, `"filter":{"scope":null}`,
-		`"filter":{"isFailure":null}`, `"filter":{"scope":[{"address":"example.test","enabled":null}]}`,
+		`"filter":{"isFailure":null}`, `"filter":{"scope":[{"address":"example.test"}]}`,
 	} {
 		d.post(ai, "records_list", `{"sessionId":"`+id+`","source":"workingSet",`+input+`}`, 400, nil)
 	}

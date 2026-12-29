@@ -1439,7 +1439,6 @@ components:
         Annotation: {type: string}
         Mime: {type: string}
         Order: {enum: [NEWEST, OLDEST, DURATION, SIZE]}
-        Scope: {type: boolean}
         Response: {type: boolean}
         Parameters: {type: boolean}
         Static: {type: boolean}
@@ -1548,21 +1547,8 @@ components:
     AnalysisPatch:
       type: object
       additionalProperties: false
-      minProperties: 1
+      required: [presets]
       properties:
-        scope:
-          type: array
-          maxItems: 64
-          items:
-            type: object
-            additionalProperties: false
-            required: [Address]
-            properties:
-              Address: {type: string, minLength: 1, maxLength: 2048}
-              Exclude: {type: boolean}
-              Children: {type: boolean}
-              Exact: {type: boolean}
-              Enabled: {type: boolean, default: true}
         presets: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/ConfigPreset'}}
     ExtensionsPatch:
       type: object
@@ -1992,11 +1978,6 @@ components:
             origin: {type: string, minLength: 1}
             method: {type: string}
             path: {type: string, pattern: '^[^?]*$', description: 保留编码的路径，不含查询串}
-        scope:
-          type: array
-          maxItems: 64
-          description: 需 targets。排除优先。省略表示不限制，空数组或全部停用表示无命中。
-          items: {$ref: '#/components/schemas/ScopeRule'}
         query: {type: string, description: 摘要关键词，同时需要 targets 和 annotations}
         inline: {type: boolean, description: 将预览全文命中并入摘要关键词结果}
         text: {$ref: '#/components/schemas/TextQuery'}
@@ -2013,16 +1994,6 @@ components:
           then:
             required: [query]
             properties: {query: {pattern: '\S'}}
-    ScopeRule:
-      type: object
-      additionalProperties: false
-      required: [address]
-      properties:
-        address: {type: string, minLength: 1, maxLength: 2048, description: 主机或 HTTP(S) 地址，可带端口和路径，不含用户信息、查询串和片段}
-        excluded: {type: boolean}
-        subdomains: {type: boolean, description: 同时包含子域名，IP 地址不支持}
-        exact: {type: boolean, description: 精确匹配路径，默认也匹配下级目录}
-        enabled: {type: boolean, default: true}
     TextQuery:
       type: object
       additionalProperties: false

@@ -8,7 +8,7 @@ internal fun RecordFilter.snapshot(category: Int) = json(
     "Name" to "current", "Category" to category, "Query" to query, "Target" to target,
     "Host" to host, "Exact" to exactHost, "Minutes" to minutes, "Protocols" to JSONArray(protocols),
     "Methods" to JSONArray(methods), "Status" to status, "Content" to content, "Breakpoint" to breakpoint,
-    "Annotation" to annotation, "Mime" to mime, "Order" to order.name, "Scope" to inScope,
+    "Annotation" to annotation, "Mime" to mime, "Order" to order.name,
     "Response" to withResponse, "Parameters" to withParameters, "Static" to hideStatic,
     "Millis" to minMillis, "Bytes" to minBytes, "paused" to paused, "since" to since, "until" to until,
     "Tags" to tags?.let { t -> json("Keys" to JSONArray(t.keys.map {

@@ -12,7 +12,7 @@
 | `backend` | `backend` 取 `vpn`、`tproxy`、`ecapture` | 下次启动时选择后端。不会调用 Root 或申请系统权限 |
 | `https` | `httpsPolicy` 含 `Bypass`、`Only`、`Exclude` | 只影响调试抓包中 VPN 或 Root 代理的后续连接。域名合计最多 128 条，排除优先。损坏的旧策略按全部透传处理 |
 | `rules` | `rules` 按顺序替换全部请求和响应断点 | 保存时保留本次抓包的临时拦截。旁路不应用规则 |
-| `analysis` | `scope`、`presets` | 范围立即用于显示筛选。预设仅保存条件，应用时重新搜索，不写命中 ID、时间标记、摘录或选中项 |
+| `analysis` | `presets` | 预设仅保存条件，应用时重新搜索，不写命中 ID、时间标记、摘录或选中项 |
 | `extensions` | `scripts`、`rewriteOrder` | 最多 16 个脚本或改包表单。对 VPN 或 Root 调试模式的后续匹配生效。停用项保留顺序。请求与响应各自按优先级选择首个匹配项 |
 | `sources` | `sources`，每项含 `url`、`key`，可加 `refresh: true` | 最多 8 个 HTTPS 目录。新增、更换公钥或刷新时，由手机联网并核验签名和版本。失败保留原目录。安装、替换与授权仍须在手机另行确认 |
 | `display` | `appearance` 取 `SYSTEM`、`LIGHT`、`DARK`，以及 `compactRows`、`showRate`、`floatingControls`、`pendingAlerts` | 保存后手机界面更新。开启悬浮窗、断点通知前需要对应 Android 权限 |
@@ -72,9 +72,9 @@
 ```sh
 cases='dev.axiomcap.WorkspaceSettingsTest,dev.axiomcap.WorkspaceDomainsTest,dev.axiomcap.CaptureAppsTest'
 cases="$cases,dev.axiomcap.WorkspaceTest#httpsAndRecordingOptionsAreScopedToDebugCapture"
-cases="$cases,dev.axiomcap.ReviewTest#scopeMatchesAuthorityAndEscapedSegmentsOnly"
+cases="$cases,dev.axiomcap.CoreQueryTest#legacySessionAndPresetKeepOrdinaryFilters"
 cases="$cases,dev.axiomcap.ReviewTest#negativeSearchAndFilterPresetsRetainOnlyCriteria"
-cases="$cases,dev.axiomcap.ReviewTest#scopePresetsDirectoryAndPausePreserveSource"
+cases="$cases,dev.axiomcap.ReviewTest#sitePresetsDirectoryAndPausePreserveSource"
 cases="$cases,dev.axiomcap.ScriptTest,dev.axiomcap.PluginTest#mixedRewriteOrderAndCoverage"
 cases="$cases,dev.axiomcap.PluginTest#signedSubscriptionValidatesBeforeInstall"
 cases="$cases,dev.axiomcap.PluginTest#packageSavedScriptKeepsOriginalAndRequiresPermission"

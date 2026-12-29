@@ -47,7 +47,7 @@ func ConfigFields(domain string) []string {
 	case "rules":
 		return []string{"rules"}
 	case "analysis":
-		return []string{"scope", "presets"}
+		return []string{"presets"}
 	case "extensions":
 		return []string{"scripts", "rewriteOrder"}
 	case "sources":
@@ -63,8 +63,7 @@ func ConfigFields(domain string) []string {
 }
 
 // Request bounds apply equally to the phone, stdio tools, CLI and web proxy.
-// A full Android scope can contain 64 long rules. A configuration may hold
-// 16 scripts, each up to 32 KiB before JSON escaping.
+// A configuration may hold 16 scripts, each up to 32 KiB before JSON escaping.
 const (
 	DefaultInput  = 4096
 	ConfigInput   = 1 << 20

@@ -103,10 +103,9 @@ type recordFilter struct {
 		Method string `json:"method,omitempty"`
 		Path   string `json:"path,omitempty" jsonschema:"Escaped path prefix, exact with method. No query"`
 	} `json:"site,omitempty"`
-	Scope      *[]scopeRule `json:"scope,omitempty" jsonschema:"Exclusions win. [] matches none"`
-	Annotation string       `json:"annotation,omitempty" jsonschema:"any|note|color|marker color"`
-	Query      string       `json:"query,omitempty" jsonschema:"Summary keyword"`
-	Inline     bool         `json:"inline,omitempty" jsonschema:"Search previews too"`
+	Annotation string `json:"annotation,omitempty" jsonschema:"any|note|color|marker color"`
+	Query      string `json:"query,omitempty" jsonschema:"Summary keyword"`
+	Inline     bool   `json:"inline,omitempty" jsonschema:"Search previews too"`
 	Text       *struct {
 		Term          string `json:"term"`
 		Scope         string `json:"scope" jsonschema:"all|request|response|headers|requestBody|responseBody|messages|comment"`
@@ -114,14 +113,6 @@ type recordFilter struct {
 		Regex         bool   `json:"regex,omitempty" jsonschema:"RE2 syntax"`
 		Negative      bool   `json:"negative,omitempty" jsonschema:"Select previews with no match"`
 	} `json:"text,omitempty" jsonschema:"Preview search"`
-}
-
-type scopeRule struct {
-	Address    string `json:"address" jsonschema:"Host or HTTP(S) origin[:port][/path]"`
-	Excluded   bool   `json:"excluded,omitempty"`
-	Subdomains bool   `json:"subdomains,omitempty"`
-	Exact      bool   `json:"exact,omitempty" jsonschema:"Exclude descendants"`
-	Enabled    *bool  `json:"enabled,omitempty" jsonschema:"Defaults to true"`
 }
 
 type reference struct {

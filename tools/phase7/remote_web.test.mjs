@@ -423,21 +423,17 @@ test("each session retains its own filters only while connected and still listed
     desk.switchSession(labels[0]);
     keyword.value = "alpha";
     flag.checked = true;
-    $("scopeRules").append({name:"first"});
     desk.switchSession(labels[1]);
   `);
   assert.equal(run('keyword.value'), "");
   assert.equal(run('flag.checked'), false);
-  assert.equal(run('$("scopeRules").children.length'), 0);
   run('keyword.value="beta"; desk.switchSession(labels[0])');
   assert.equal(run('keyword.value'), "alpha");
   assert.equal(run('flag.checked'), true);
-  assert.equal(run('$("scopeRules").children[0].name'), "first");
   run('desk.setSessions([labels[0]]); desk.setSessions(labels); desk.switchSession(labels[1])');
   assert.equal(run("keyword.value"), "");
   run('disconnect(""); desk.setSessions(labels); desk.switchSession(labels[0])');
   assert.equal(run('keyword.value'), "");
-  assert.equal(run('$("scopeRules").children.length'), 0);
 });
 
 test("the session selector traverses the full list and preserves a selection on a later page", async () => {

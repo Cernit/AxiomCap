@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
 private enum class ScriptAction { QUICK, TRY }
-private enum class DetailSheet { ANNOTATION, SCOPE, EXPORT, BREAKPOINT }
+private enum class DetailSheet { ANNOTATION, EXPORT, BREAKPOINT }
 
 fun statusText(code: Int): String {
     val reason =
@@ -371,7 +371,6 @@ private fun RecordDetail(
     when (sheet) {
         DetailSheet.ANNOTATION -> AnnotationSheet(app, x, ::dismiss)
         DetailSheet.EXPORT -> RecordExportSheet(app, x.str("Session"), listOf(x), close = ::dismiss)
-        DetailSheet.SCOPE -> ScopeEditor(app, ::dismiss, initial = x.str("Origin"), path = x.str("Path").substringBefore('?'))
         DetailSheet.BREAKPOINT -> Sheet("设置断点", ::dismiss) {
             Note("只暂停后续匹配的请求或响应。保存前可以修改匹配范围。")
             Setting("请求断点", Glyph.CirclePause, "发送前暂停", tone = Tone.ORANGE) { addBreakpoint("request") }
@@ -495,8 +494,6 @@ private fun RecordDetail(
                         Item("用脚本试跑", Glyph.Code) { editScript(ScriptAction.TRY) }
                     }
                 }
-                if (http && x.str("Origin").isNotEmpty())
-                    Item("添加到目标范围", Glyph.Scan) { sheet = DetailSheet.SCOPE }
                 if (x.str("Host").isNotEmpty())
                     Item("筛选同域名记录", Glyph.ListFilter) {
                         showRecords(x.str("Session"), RecordFilter(host = x.str("Host"), exactHost = true))

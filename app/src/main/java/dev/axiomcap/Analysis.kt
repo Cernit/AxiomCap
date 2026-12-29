@@ -226,8 +226,6 @@ private fun AnalysisHeader(nav: WorkspaceNavigator, session: Session?) {
             }
             Setting("详细站点地图", Glyph.Network, "按目录浏览") { open(WorkspacePage.SITES) }
             DividerLine()
-            Setting("目标范围", Glyph.Scan) { open(WorkspacePage.SCOPE) }
-            DividerLine()
             Setting("记录对比", Glyph.Columns2, "手动选择报文") { open(WorkspacePage.COMPARE) }
             DividerLine()
             Setting("消息历史", Glyph.MessagesSquare, "WebSocket · MQTT") { open(WorkspacePage.MESSAGES) }

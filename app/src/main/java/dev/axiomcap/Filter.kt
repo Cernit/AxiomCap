@@ -43,7 +43,6 @@ data class RecordFilter(
     val site: SiteScope? = null,
     val text: TextResults? = null,
     val order: RowOrder = RowOrder.NEWEST,
-    val inScope: Boolean = false,
     val withResponse: Boolean = false,
     val withParameters: Boolean = false,
     val hideStatic: Boolean = false,
@@ -66,7 +65,6 @@ data class RecordFilter(
             since > 0 -> stamp(since) + if (until > 0) " – " + stamp(until) else " 之后"
             text != null -> (if (text.query.negative) "排除" else "搜索") + "「${text.query.term}」"
             site != null -> site.label
-            inScope -> "目标范围内"
             host.isNotEmpty() -> host
             annotation.isNotEmpty() -> annotationChoices[annotation] ?: "已标记"
             mime.isNotEmpty() -> mime
@@ -79,7 +77,6 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
     var f by remember { mutableStateOf(app.filter.copy(paused = false)) }
     var category by remember { mutableIntStateOf(app.category) }
     val rows = app.visibleSource
-    val scope = app.analysisSettings.scope
     val inline = app.inlineResults?.takeIf { it.query.term == f.query.trim() }
     val query = if (app.pagedSession) app.sessionQuery(f, category) else null
     val indexed = sessionTags(app, rows, query == null && f.usesTags)
@@ -107,22 +104,14 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
         }
     }
     val count = if (query != null) preview?.takeUnless { it.more }?.count else
-        remember(rows, category, f, scope, inline, indexed) {
-            app.selectRows(rows, f, category, scope, inline?.ids.orEmpty(), indexed).size
+        remember(rows, category, f, inline, indexed) {
+            app.selectRows(rows, f, category, inline?.ids.orEmpty(), indexed).size
         }
     fun options(name: String) = choices?.optJSONArray(name).strings()
     var open by remember { mutableStateOf("") }
     if (open == "插件标签") {
         TagPage(app, rows, f.tags, { open = "" }) {
             f = f.copy(tags = it)
-            open = ""
-        }
-        return
-    }
-    if (open == "目标范围") {
-        TargetScopePage(app, { open = "" }) {
-            f = f.copy(inScope = true)
-            if (category == 2) category = 0
             open = ""
         }
         return
@@ -163,14 +152,6 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             }
             Gap(8)
             InfoRow("全文搜索", f.text?.query?.term ?: "不限", icon = Glyph.Search) { open = "全文搜索" }
-            HLine(Modifier.fillMaxWidth().clickable { open = "目标范围" }.gutter().heightIn(min = 55.dp)) {
-                Label("仅看目标范围", Modifier.weight(1f), 15, Body)
-                Link(if (scope.active.isEmpty()) "设置" else "管理 (${scope.active.size})", Active) { open = "目标范围" }
-                Toggle(f.inScope, "仅看目标范围") {
-                    if (it && scope.active.isEmpty()) open = "目标范围" else f = f.copy(inScope = it)
-                }
-            }
-            DividerLine()
             f.site?.let { site ->
                 HLine(Modifier.gutter().heightIn(min = 55.dp)) {
                     Label("站点地图", color = Muted)

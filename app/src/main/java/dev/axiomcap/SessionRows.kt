@@ -23,14 +23,14 @@ internal val CapApp.sessionSelection: Boolean
 
 internal data class SessionQuery(
     val session: String, val filter: RecordFilter, val category: Int,
-    val scope: TargetScope, val through: Long = 0,
+    val through: Long = 0,
     val picker: Boolean = false, val exclude: String = "", val within: String = "",
 ) {
     private val now = System.currentTimeMillis()
 
     fun args(focus: Int = 0, anchor: String = "", limit: Int = 0, options: Boolean = false): Json {
         check(filter.text?.stale != true) { "插件已变更，请重新搜索。" }
-        val conditions = filter.conditions(category, scope, now)
+        val conditions = filter.conditions(category, now)
         if (filter.query.isNotBlank()) conditions.put("inline", true)
         filter.text?.let { conditions.put("text", it.query.condition()) }
         return json("filter" to conditions, "through" to through, "focus" to focus.coerceAtLeast(0),
@@ -67,7 +67,7 @@ internal fun CapApp.sessionQuery(
         through == 0L -> textThrough
         else -> minOf(through, textThrough)
     }
-    return SessionQuery(viewedSession, criteria, kind, analysisSettings.scope, limit)
+    return SessionQuery(viewedSession, criteria, kind, limit)
 }
 
 // An explicit action (select all or export) has a fixed upper bound.

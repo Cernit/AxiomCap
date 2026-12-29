@@ -366,14 +366,11 @@ const desk = (() => {
     }
   }
 
-  // The sheet edits the same typed fields read by the query builder. Keep the
-  // original nodes (and rule handlers) until Apply, so Escape is a real cancel.
+  // Restore the typed fields if the user cancels the filter sheet.
   function snapshotFilters(root) {
-    const rules = [...$("scopeRules").children];
     const state = [...root.querySelectorAll("input,select")].filter(node =>
       node.id !== "session" && node.id !== "source").map(node => [node, node.value, node.checked]);
     return () => {
-      $("scopeRules").replaceChildren(...rules);
       for (const [node, value, checked] of state) {
         node.value = value;
         if (node.type === "checkbox") node.checked = checked;
@@ -469,9 +466,6 @@ const desk = (() => {
           else $(id).value = "";
         }
       });
-    }
-    if ($("scopeRules").children.length) {
-      chip("范围规则 " + $("scopeRules").children.length, () => $("scopeRules").replaceChildren());
     }
     const count = chips.childElementCount;
     text("applied", count || "");

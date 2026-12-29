@@ -38,7 +38,7 @@ func orderedHistory(f recordFilter) bool {
 	return f.Order != "" || f.Category != "" || f.Minutes != 0 || f.Query != "" ||
 		f.Target != "" || f.Host != "" || len(f.Methods) != 0 || len(f.Protocols) != 0 ||
 		f.Status != 0 || f.Content != "" || f.Breakpoint || f.Annotation != "" || f.Mime != "" ||
-		f.Site != nil || f.Scope != nil || f.WithResponse || f.WithParameters || f.HideStatic ||
+		f.Site != nil || f.WithResponse || f.WithParameters || f.HideStatic ||
 		f.MinMillis != 0 || f.MinBytes != 0 || f.Text != nil
 }
 
@@ -57,7 +57,7 @@ func (c readClient) compileFilter(f recordFilter) (recordPlan, error) {
 		return recordPlan{}, errReadInvalid
 	}
 	p := recordPlan{Plan: plan,
-		needsOrigin: f.Query != "" || f.WithParameters || f.Site != nil || f.Scope != nil,
+		needsOrigin: f.Query != "" || f.WithParameters || f.Site != nil,
 		needsMIME:   f.Query != "" || f.Mime != ""}
 	if f.Inline {
 		p.inline, err = (searchOptions{Term: strings.TrimSpace(f.Query), Scope: "all"}).compile()

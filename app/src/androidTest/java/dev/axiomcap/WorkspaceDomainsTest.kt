@@ -21,7 +21,8 @@ class WorkspaceDomainsTest {
             "rules" to """[{"ID":"bad","CaptureSession":"s","Action":"block"}]""",
             "scripts" to """[{"ID":"a","Name":"one","Action":"response","Source":"return","Enabled":true}]""",
             "rewriteOrder" to """{"response":["plugin:legacy.test","script:a"]}""",
-            "presets" to """[{"Name":"saved","Order":"SIZE","Selected":"SECRET","Text":{"Term":"err","Field":"all","IDs":["SECRET"]}}]""",
+            "scope" to """[{"Address":"legacy.test"}]""",
+            "presets" to """[{"Name":"saved","Order":"SIZE","Scope":true,"Selected":"SECRET","Text":{"Term":"err","Field":"all","IDs":["SECRET"]}}]""",
             "sources" to """[{"url":"file:///local","key":"test"}]""",
         )
         val docs = prefs.readWorkspace(extra = raw).getJSONObject("Domains")
@@ -31,7 +32,12 @@ class WorkspaceDomainsTest {
         assertEquals(0, config("rules").getJSONArray("rules").length())
         assertEquals(0, config("sources").getJSONArray("sources").length())
         assertFalse(docs.toString().contains("SECRET"))
-        assertEquals("err", FilterPreset.from(config("analysis").getJSONArray("presets").getJSONObject(0)).search?.term)
+        val analysis = config("analysis")
+        assertFalse(analysis.has("scope"))
+        val preset = analysis.getJSONArray("presets").getJSONObject(0)
+        assertFalse(preset.has("Scope"))
+        assertEquals(RowOrder.SIZE, FilterPreset.from(preset).criteria.order)
+        assertEquals("err", FilterPreset.from(preset).search?.term)
         assertEquals(listOf("plugin:legacy.test", "script:a"),
             config("extensions").getJSONObject("rewriteOrder").rewriteOrder()[RewriteStage.RESPONSE])
     }
@@ -110,9 +116,7 @@ class WorkspaceDomainsTest {
             val rules = JSONArray("""[{"ID":"r2","Action":"response","Code":503,"Enabled":true}]""")
             commit("rules", json("rules" to rules))
             assertEquals("r2", host.config("debug").getJSONArray("Rules").objects().single().str("ID"))
-            commit("analysis", json("scope" to JSONArray().put(ScopeRule("domain.test").toJson()),
-                "presets" to JSONArray("""[{"Name":"查找","Order":"NEWEST","Text":{"Term":"orders","Field":"all"}}]""")))
-            assertEquals("domain.test", host.analysisSettings.scope.rules.single().address)
+            commit("analysis", json("presets" to JSONArray("""[{"Name":"查找","Order":"NEWEST","Text":{"Term":"orders","Field":"all"}}]""")))
             assertEquals("orders", host.analysisSettings.presets.single().search?.term)
             val a = UserScript(id = "first", name = "第一", source = "response.status = 202")
             val b = UserScript(id = "second", name = "第二", changes = listOf(Rewrite(RewriteKind.BODY, value = "sample"))).generated()

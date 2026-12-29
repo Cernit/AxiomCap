@@ -8,23 +8,23 @@ import (
 )
 
 // Preset is the existing Android "analysis" preference format. Keep this
-// whitelist separate from Filter/Results: no clock, fixed interval, rules,
+// whitelist separate from Filter/Results: no clock, fixed interval,
 // record IDs, tag scan results, selection or excerpts belong in preferences.
 type Preset struct {
-	Name                                string
-	Category                            int
-	Query, Target, Host                 string
-	Exact                               bool
-	Minutes, Status                     int
-	Protocols, Methods                  []string
-	Content                             int
-	Breakpoint                          bool
-	Annotation, Mime, Order             string
-	Scope, Response, Parameters, Static bool
-	Millis, Bytes                       int64
-	Tags                                *presetTags `json:",omitempty"`
-	Site                                *presetSite `json:",omitempty"`
-	Text                                *presetText `json:",omitempty"`
+	Name                         string
+	Category                     int
+	Query, Target, Host          string
+	Exact                        bool
+	Minutes, Status              int
+	Protocols, Methods           []string
+	Content                      int
+	Breakpoint                   bool
+	Annotation, Mime, Order      string
+	Response, Parameters, Static bool
+	Millis, Bytes                int64
+	Tags                         *presetTags `json:",omitempty"`
+	Site                         *presetSite `json:",omitempty"`
+	Text                         *presetText `json:",omitempty"`
 }
 
 type presetTags struct {
@@ -55,10 +55,8 @@ func (f Filter) Preset(name string) (Preset, error) {
 		f.GRPCStatus != nil || f.IsFailure != nil || f.Inline {
 		return Preset{}, errors.New("请检查预设名称和条件")
 	}
-	// The active scope and relative clock are resolved afresh on each use.
-	inScope := f.Scope != nil
 	minutes := f.Minutes
-	f.SinceMs, f.UntilMs, f.Minutes, f.NowMs, f.TimeZone, f.Scope = 0, 0, 0, 0, "", nil
+	f.SinceMs, f.UntilMs, f.Minutes, f.NowMs, f.TimeZone = 0, 0, 0, 0, ""
 	if f.Category == "" {
 		f.Category = "all"
 	}
@@ -74,7 +72,7 @@ func (f Filter) Preset(name string) (Preset, error) {
 		Protocols: append([]string{}, f.Protocols...), Methods: append([]string{}, f.Methods...),
 		Content: slices.Index(contents, f.Content), Breakpoint: f.Breakpoint,
 		Annotation: f.Annotation, Mime: f.Mime, Order: strings.ToUpper(f.Order),
-		Scope: inScope, Response: f.WithResponse, Parameters: f.WithParameters, Static: f.HideStatic,
+		Response: f.WithResponse, Parameters: f.WithParameters, Static: f.HideStatic,
 		Millis: f.MinMillis, Bytes: f.MinBytes,
 	}
 	if t := f.Tags; t != nil {
@@ -101,9 +99,6 @@ func (p Preset) Normalize() (Preset, error) {
 	f := Filter{Category: categories[p.Category], Query: p.Query, Target: p.Target, Host: p.Host, ExactHost: p.Exact, Minutes: p.Minutes, Status: p.Status,
 		Protocols: p.Protocols, Methods: p.Methods, Content: contents[p.Content], Breakpoint: p.Breakpoint, Annotation: p.Annotation, Mime: p.Mime,
 		Order: strings.ToLower(p.Order), WithResponse: p.Response, WithParameters: p.Parameters, HideStatic: p.Static, MinMillis: p.Millis, MinBytes: p.Bytes}
-	if p.Scope {
-		f.Scope = &[]Rule{}
-	}
 	if s := p.Site; s != nil {
 		f.Site = &Site{Origin: s.Origin, Method: s.Method, Path: s.Path}
 	}

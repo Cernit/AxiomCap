@@ -48,16 +48,14 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
     val prefixes = remember(query) { mutableStateMapOf<String, String>() }
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
     val base = app.filter.effective.copy(site = null)
-    val targets = app.analysisSettings.scope
-    var adding by remember { mutableStateOf<SiteScope?>(null) }
     val narrowed = base != RecordFilter() || app.category != 0
     var all by remember { mutableStateOf(app.category == 2) }
     val source = app.viewedRows
     val inlineHits = app.inlineResults?.ids.orEmpty()
     val category = app.category
     val indexed = sessionTags(app, source, !all && base.usesTags)
-    val sites = remember(source, query, all, base, category, errorsFirst, targets, inlineHits, indexed) {
-        val rows = if (all) source else app.selectRows(source, base, category, targets, inlineHits, indexed)
+    val sites = remember(source, query, all, base, category, errorsFirst, inlineHits, indexed) {
+        val rows = if (all) source else app.selectRows(source, base, category, inlineHits, indexed)
         app.analysis(rows).sites(query, errorsFirst)
     }
         ?: return Page("站点地图", close) { Note(ANALYSIS_EXPIRED, true) }
@@ -66,7 +64,6 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
         app.category = if (all) 0 else category
         apply()
     }
-    adding?.let { ScopeEditor(app, { adding = null }, initial = it.origin, path = it.path) }
     Page("站点地图", close, action = {
         Link(if (directories) "平铺列表" else "按目录", Active, Glyph.LayoutGrid) { directories = !directories }
     }) {
@@ -118,7 +115,6 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
                             )
                         }
                         Link("整站", Active) { show(SiteScope(site.origin)) }
-                        TinyButton(Glyph.Plus, "添加站点到目标范围", box = 40) { adding = SiteScope(site.origin) }
                     }
                     DividerLine(false)
                 }
@@ -150,10 +146,7 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
                     }
                     items(level?.routes ?: site.routes, key = { it.scope.method + " " + it.scope.origin + " " + it.scope.path }) { route ->
                         HLine(
-                            Modifier.fillMaxWidth().combinedClickable(
-                                onLongClickLabel = "添加到目标范围", onLongClick = { adding = route.scope },
-                                onClick = { show(route.scope) },
-                            )
+                            Modifier.fillMaxWidth().clickable { show(route.scope) }
                                 .gutter().padding(vertical = 13.dp),
                             9,
                         ) {
@@ -182,7 +175,7 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
             if (sites.isNotEmpty())
                 item {
                     Gap(8)
-                    Note("按原始请求的站点、方法和路径汇总，忽略查询参数。状态码以客户端收到的版本为准。点击筛选记录，长按接口可添加到目标范围。")
+                    Note("按原始请求的站点、方法和路径汇总，忽略查询参数。状态码以客户端收到的版本为准。点击接口可筛选记录。")
                     Gap(16)
                 }
         }

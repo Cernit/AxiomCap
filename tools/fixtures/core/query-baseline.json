@@ -10,8 +10,6 @@
     { "name": "markers", "filter": { "sinceMs": 1797466326235, "untilMs": 1797466327530 }, "ids": [4, 3] },
     { "name": "relative", "filter": { "minutes": 5, "nowMs": 1797466626235, "untilMs": 1797466327530 }, "ids": [4, 3] },
     { "name": "annotation", "filter": { "annotation": "note", "query": "库存" }, "ids": [1] },
-    { "name": "scope", "filter": { "scope": [{"address":"shop.example.test/v2/cart","excluded":true},{"address":"https://example.test/v2","subdomains":true}] }, "ids": [6, 4, 3, 1] },
-    { "name": "emptyScope", "filter": { "scope": [] }, "ids": [] },
     { "name": "site", "filter": { "site": {"origin":"https://shop.example.test","method":"GET","path":"/v2/items"}, "query":"page=2" }, "ids": [4, 3] },
     { "name": "exactHost", "filter": { "host": "SHOP.EXAMPLE.TEST", "exactHost": true, "methods": ["POST"] }, "ids": [5] },
     { "name": "ip", "filter": { "host": "2.11" }, "ids": [2] },

@@ -17,7 +17,7 @@ func TestConfigDomainMigration(t *testing.T) {
 		"httpsPolicy":  `{"Bypass":false,"Only":["*.test"],"Exclude":null}`,
 		"rules":        `[null,{"Action":"request","ID":"a","Host":"A.Test.","Enabled":true},{"Action":"allow","ID":"b","Host":"b.test"},{"Action":"response","ID":"c","CaptureSession":"tmp"}]`,
 		"scope":        `[{"Address":"test","Children":true}]`,
-		"presets":      `[{},{"Name":"search","Minutes":15,"Order":"DURATION","Selected":"secret","Text":{"Term":"find","Field":"requestBody","IDs":["secret"]}}]`,
+		"presets":      `[{},{"Name":"search","Scope":true,"Minutes":15,"Order":"DURATION","Selected":"secret","Text":{"Term":"find","Field":"requestBody","IDs":["secret"]}}]`,
 		"scripts":      `[{"ID":"broken","Action":"request","Name":"broken","Source":"if(","Enabled":true},{"ID":"both","Action":"response","Name":"two","Enabled":true,"PacketPlugin":{"Request":{"Headers":[],"Body":"","Source":"hidden()"},"Response":{"Headers":[{"Kind":"headerLine","Key":"x-key","Index":2,"Value":"ok"}]}}}]`,
 		"rewriteOrder": `{"request":["plugin:old.catalog","script:both","script:both"],"response":["script:both","plugin:old.catalog"]}`,
 	}
@@ -30,7 +30,7 @@ func TestConfigDomainMigration(t *testing.T) {
 	}
 	a := w.slot("analysis").saved
 	raw, _ := json.Marshal(a)
-	if len(*a.Presets) != 1 || !*(*a.Scope)[0].Enabled || strings.Contains(string(raw), "secret") || (*a.Presets)[0].Text.Term != "find" {
+	if len(*a.Presets) != 1 || strings.Contains(strings.ToLower(string(raw)), "scope") || (*a.Presets)[0].Minutes != 15 || strings.Contains(string(raw), "secret") || (*a.Presets)[0].Text.Term != "find" {
 		t.Fatal(string(raw))
 	}
 	x := w.slot("extensions").saved
@@ -107,12 +107,12 @@ func TestConfigGrantsAndCrossDomainConflicts(t *testing.T) {
 	}
 	var view configView
 	d.post(ai, "config_get", `{"domain":"analysis"}`, 200, &view)
-	payload := `{"domain":"analysis","expectedRevision":"` + view.Saved + `","patch":{"scope":[{"Address":"https://a.test","Exclude":true}],"presets":[{"Name":"query","Order":"OLDEST","Text":{"Term":"ok","Field":"all"}}]}}`
+	payload := `{"domain":"analysis","expectedRevision":"` + view.Saved + `","patch":{"presets":[{"Name":"query","Order":"OLDEST","Text":{"Term":"ok","Field":"all"}}]}}`
 	d.post(web, "config_preview", payload, 200, &view)
 	d.post(web, "config_apply", view.Change.configApply, 200, &view)
 	var other configView
 	d.post(web, "config_get", "{}", 200, &other)
-	if other.Change != nil || other.Config.Scope != nil {
+	if other.Change != nil || other.Config.Presets != nil {
 		t.Fatal("cross domain disclosure")
 	}
 	saveDomain(t, d.e, "backend", `{"backend":"ecapture"}`, true)
@@ -140,7 +140,7 @@ func TestConfigRejectsMixedOrUnsafeEdits(t *testing.T) {
 		"https":      {`{"httpsPolicy":{"Only":[],"Exclude":[]}}`, `{"httpsPolicy":{"Only":["https://bad"],"Exclude":[],"Bypass":true}}`},
 		"rules":      {`{"rules":[{"ID":"x","Action":"allow","CaptureSession":"x"}]}`, `{"rules":[{"ID":"x","Action":"block","Host":"a.test"}]}`, `{"rules":[{"ID":"x","Action":"response","Code":605}]}`},
 		"extensions": {`{"scripts":[{"ID":"a","Name":"code","Enabled":true,"Source":"return","Action":"response"}]}`, `{"scripts":[{"ID":"a","Name":"code","Source":"if(","Action":"response"}]}`, `{"scripts":[{"ID":"a","Name":"code","Action":"request","Changes":[{"Kind":"header","Key":"Cookie"}]}]}`},
-		"analysis":   {`{"presets":[{"Name":"test","IDs":["x"]}]}`, `{"scope":[{"Address":"a.test"},{"Address":"A.test."}]}`, `{"presets":[{"Name":"a","Text":{"Term":"[","Field":"all","Regex":true}}]}`},
+		"analysis":   {`{"presets":[{"Name":"test","IDs":["x"]}]}`, `{"scope":[{"Address":"a.test"}]}`, `{"presets":[{"Name":"test","Scope":true}]}`, `{"presets":[{"Name":"a","Text":{"Term":"[","Field":"all","Regex":true}}]}`},
 		"sources":    {`{"sources":[{"url":"file:///dir","key":"a"}]}`, `{"sources":[{"url":"https://a.test/list","key":"x","catalog":{}}]}`},
 	} {
 		for _, patch := range invalid {
