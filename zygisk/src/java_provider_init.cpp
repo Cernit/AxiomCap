@@ -29,11 +29,13 @@ JavaVM* g_jvm = nullptr;
 jobject g_helper_loader = nullptr;
 jclass g_provider_cls = nullptr;
 jmethodID g_ensure_top_mid = nullptr;
+jmethodID g_downgrade_minimal_mid = nullptr;
 jclass g_trust_manager_cls = nullptr;
 jmethodID g_tm_wrap_mid = nullptr;
 std::mutex g_wrap_mu;
 std::atomic<bool> g_app_config_wrapped{false};
 std::atomic<bool> g_full_provider_active{false};
+std::atomic<bool> g_auto_fallback_full{false};
 std::atomic<bool> g_repromote_scheduled{false};
 thread_local bool g_in_app_config_wrap_worker = false;
 
@@ -373,6 +375,22 @@ void schedule_axiom_provider_repromote() {
   }).detach();
 }
 
+void maybe_downgrade_auto_provider_to_minimal() {
+  if (!g_auto_fallback_full.exchange(false, std::memory_order_acq_rel)) return;
+  g_full_provider_active.store(false, std::memory_order_release);
+  if (g_jvm == nullptr || g_provider_cls == nullptr || g_downgrade_minimal_mid == nullptr) return;
+  std::thread([]() {
+    if (g_jvm == nullptr || g_provider_cls == nullptr || g_downgrade_minimal_mid == nullptr) return;
+    JNIEnv* env = nullptr;
+    if (g_jvm->AttachCurrentThread(&env, nullptr) == JNI_OK && env != nullptr) {
+      env->CallStaticVoidMethod(g_provider_cls, g_downgrade_minimal_mid);
+      clear_exc(env);
+      g_jvm->DetachCurrentThread();
+      JP_LOGI("Downgraded auto provider from full fallback to minimal after libjavacrypto load");
+    }
+  }).detach();
+}
+
 bool install_java_provider(JNIEnv* env,
                            const std::string& ca_sha256,
                            const std::string& ca_subject_hash,
@@ -387,6 +405,7 @@ bool install_java_provider(JNIEnv* env,
 
   // Decide minimal vs full mode.
   bool use_minimal = false;
+  bool auto_fell_back_to_full = false;
   switch (provider_mode) {
     case JavaProviderMode::kMinimal:
       use_minimal = true;
@@ -399,6 +418,7 @@ bool install_java_provider(JNIEnv* env,
         use_minimal = true;
       } else {
         use_minimal = false;
+        auto_fell_back_to_full = true;
         report_runtime_event(EventType::kJavaProviderFallback, kDetailJavaProviderFallback);
       }
       break;
@@ -481,6 +501,8 @@ bool install_java_provider(JNIEnv* env,
     g_provider_cls = static_cast<jclass>(env->NewGlobalRef(provider_cls));
     g_ensure_top_mid = env->GetStaticMethodID(g_provider_cls, "ensureTopPriority", "()V");
     clear_exc(env);
+    g_downgrade_minimal_mid = env->GetStaticMethodID(g_provider_cls, "downgradeToMinimal", "()V");
+    clear_exc(env);
   }
 
   if (g_trust_manager_cls == nullptr) {
@@ -512,6 +534,7 @@ bool install_java_provider(JNIEnv* env,
 
   if (ok) {
     g_full_provider_active.store(!use_minimal, std::memory_order_release);
+    g_auto_fallback_full.store(auto_fell_back_to_full, std::memory_order_release);
     JP_LOGI("Installed Layer 3 provider (minimal=%d)", use_minimal ? 1 : 0);
     std::thread([]() { (void)ensure_app_config_trust_manager_wrapped_sync(); }).detach();
     if (outcome != nullptr && outcome->java_status != LayerStatus::kOk) {

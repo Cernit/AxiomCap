@@ -53,14 +53,21 @@ func (e *Engine) issueCA(public []byte) ([]byte, error) {
 }
 
 type cachedLeaf struct {
-	cert          *tls.Certificate
-	expiresAt     time.Time
-	degraded      bool
-	shmSerial     [16]byte
-	shmFlags      uint8
-	shmTag        [sha256.Size]byte
-	shmTail       []byte
-	shmWrittenPkg map[string]bool
+	cert      *tls.Certificate
+	expiresAt time.Time
+	degraded  bool
+	shmSerial [16]byte
+	shmFlags  uint8
+	shmTag    [sha256.Size]byte
+	shmTail   []byte
+}
+
+type inflightLeaf struct {
+	done      chan struct{}
+	leaderPkg string
+	entry     *cachedLeaf
+	cert      *tls.Certificate
+	err       error
 }
 
 // Each capture owns a bounded cache. Leaf keys never outlive the session.
@@ -76,6 +83,7 @@ type axiomCapCA struct {
 	epoch           uint64
 	mu              sync.Mutex
 	leaves          map[string]*cachedLeaf
+	inflight        map[string]*inflightLeaf
 }
 
 func (ca *axiomCapCA) now() time.Time {
@@ -132,6 +140,7 @@ func (ca *axiomCapCA) setShadowMac(macKey []byte, macGen uint64) {
 	}
 	ca.epoch++
 	clear(ca.leaves)
+	clear(ca.inflight)
 	dir := ca.bundleDir
 	keepGen := ca.macGen
 	ca.mu.Unlock()
@@ -159,6 +168,7 @@ func (e *Engine) captureCA(c Config, der []byte) (*axiomCapCA, error) {
 		bundleDir:       c.BundleDir,
 		onKeystoreSign:  func() { e.metrics.leafKeystoreSignCount.Add(1) },
 		leaves:          make(map[string]*cachedLeaf),
+		inflight:        make(map[string]*inflightLeaf),
 	}
 	if len(c.UnpinMacKey) == 32 {
 		ca.macKey = append([]byte(nil), c.UnpinMacKey...)
@@ -409,14 +419,15 @@ func (ca *axiomCapCA) issueLeafWithBundle(
 	if useShm {
 		modeTag = "shm"
 	}
+	degraded := (len(macKey) == 32 || info.isIPTarget) && bundle.failed
 	cacheKey := info.baseKey
 	if !storeUnderBaseKey {
 		cacheKey = info.baseKey + "|" + strconv.FormatUint(macGen, 10) + "|" + modeTag + "|" + hashUpstreamBundle(bundle)
 	}
 	if cached, ok := ca.leaves[cacheKey]; ok && cached != nil && cached.cert != nil &&
 		!now.Before(cached.cert.Leaf.NotBefore) && now.Before(cached.cert.Leaf.NotAfter) &&
-		now.Before(cached.expiresAt) {
-		needShmWrite := useShm && !cached.shmWrittenPkg[pkgName]
+		now.Before(cached.expiresAt) && (!cached.degraded || degraded) {
+		needShmWrite := useShm && len(cached.shmTail) > 0
 		serial16 := cached.shmSerial
 		shmFlags := cached.shmFlags
 		shmTag := cached.shmTag
@@ -424,30 +435,101 @@ func (ca *axiomCapCA) issueLeafWithBundle(
 		cert := cached.cert
 		ca.mu.Unlock()
 		if needShmWrite {
-			if err := writeBundleShmFile(bundleDir, macGen, pkgName, serial16, shmFlags, shmTag, shmTail); err == nil {
-				ca.mu.Lock()
-				if cur := ca.leaves[cacheKey]; cur == cached {
-					if cur.shmWrittenPkg == nil {
-						cur.shmWrittenPkg = make(map[string]bool)
-					}
-					cur.shmWrittenPkg[pkgName] = true
-				}
-				ca.mu.Unlock()
-			}
+			// Always re-spool on SHM cache hit so restarted processes, late-attached
+			// multi-process workers, and evicted 32-slot ring entries receive the bundle.
+			_ = writeBundleShmFile(bundleDir, macGen, pkgName, serial16, shmFlags, shmTag, shmTail)
 		}
 		return cert, nil
 	}
+	if ca.inflight == nil {
+		ca.inflight = make(map[string]*inflightLeaf)
+	}
+	if flight, ok := ca.inflight[cacheKey]; ok {
+		ca.mu.Unlock()
+		<-flight.done
+		if flight.err != nil {
+			return nil, flight.err
+		}
+		if useShm && flight.entry != nil && len(flight.entry.shmTail) > 0 && pkgName != flight.leaderPkg {
+			_ = writeBundleShmFile(
+				bundleDir, macGen, pkgName,
+				flight.entry.shmSerial, flight.entry.shmFlags, flight.entry.shmTag, flight.entry.shmTail,
+			)
+		}
+		return flight.cert, nil
+	}
+	flight := &inflightLeaf{
+		done:      make(chan struct{}),
+		leaderPkg: pkgName,
+	}
+	ca.inflight[cacheKey] = flight
 	ca.mu.Unlock()
 
-	degraded := (len(macKey) == 32 || info.isIPTarget) && bundle.failed
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		ca.mu.Lock()
+		if ca.inflight[cacheKey] == flight {
+			delete(ca.inflight, cacheKey)
+		}
+		ca.mu.Unlock()
+		close(flight.done)
+	}()
 
+	entry, cert, err := ca.signLeafWithBundle(
+		info, bundle, now, macKey, macGen, useShm, bundleDir, pkgName, degraded,
+	)
+
+	ca.mu.Lock()
+	if err == nil && ca.epoch == epoch {
+		now = ca.now()
+		if existing, ok := ca.leaves[cacheKey]; ok && existing != nil && existing.cert != nil &&
+			!now.Before(existing.cert.Leaf.NotBefore) && now.Before(existing.cert.Leaf.NotAfter) &&
+			now.Before(existing.expiresAt) && (!existing.degraded || degraded) {
+			entry = existing
+			cert = existing.cert
+		} else if now.Before(entry.expiresAt) {
+			if len(ca.leaves) >= 128 {
+				for name := range ca.leaves {
+					delete(ca.leaves, name)
+					break
+				}
+			}
+			ca.leaves[cacheKey] = entry
+		}
+	}
+	flight.entry = entry
+	flight.cert = cert
+	flight.err = err
+	if ca.inflight[cacheKey] == flight {
+		delete(ca.inflight, cacheKey)
+	}
+	completed = true
+	ca.mu.Unlock()
+	close(flight.done)
+	return cert, err
+}
+
+func (ca *axiomCapCA) signLeafWithBundle(
+	info leafTargetInfo,
+	bundle upstreamBundle,
+	now time.Time,
+	macKey []byte,
+	macGen uint64,
+	useShm bool,
+	bundleDir string,
+	pkgName string,
+	degraded bool,
+) (*cachedLeaf, *tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	serial16, serialBig, err := generateCanonicalSerial16()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	notBefore := now.Add(-time.Minute).UTC().Truncate(time.Second)
 	notAfter := now.Add(24 * time.Hour).UTC().Truncate(time.Second)
@@ -475,7 +557,7 @@ func (ca *axiomCapCA) issueLeafWithBundle(
 	if len(macKey) == 32 {
 		spkiRaw, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if useShm {
 			shmFlags, shmTail = packShadowBundleTail(bundle, info.isIPTarget, axiomShadowMaxBundleTailSize)
@@ -494,13 +576,13 @@ func (ca *axiomCapCA) issueLeafWithBundle(
 				wroteShm = true
 			} else {
 				// Graceful fallback to embedded extension if disk write fails.
-				useShm = false
+				shmTail = nil
 				ext, extErr := buildAxiomShadowExtensionWithFlags(
 					macKey, macGen, spkiRaw, info.target, info.isIPTarget,
 					notBefore.Unix(), notAfter.Unix(), bundle,
 				)
 				if extErr != nil {
-					return nil, extErr
+					return nil, nil, extErr
 				}
 				leaf.ExtraExtensions = append(leaf.ExtraExtensions, ext)
 			}
@@ -516,7 +598,7 @@ func (ca *axiomCapCA) issueLeafWithBundle(
 				bundle,
 			)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			leaf.ExtraExtensions = append(leaf.ExtraExtensions, ext)
 		}
@@ -527,11 +609,11 @@ func (ca *axiomCapCA) issueLeafWithBundle(
 	}
 	der, err := x509.CreateCertificate(rand.Reader, leaf, ca.root, &key.PublicKey, ca.signer)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	parsed, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cert := &tls.Certificate{Certificate: [][]byte{der, ca.root.Raw}, PrivateKey: key, Leaf: parsed}
 
@@ -547,39 +629,16 @@ func (ca *axiomCapCA) issueLeafWithBundle(
 		}
 	}
 
-	ca.mu.Lock()
-	defer ca.mu.Unlock()
-	if ca.epoch != epoch {
-		return cert, nil
+	entry := &cachedLeaf{
+		cert:      cert,
+		expiresAt: expiresAt,
+		degraded:  degraded,
 	}
-	now = ca.now()
-	if existing, ok := ca.leaves[cacheKey]; ok && existing != nil && existing.cert != nil &&
-		!now.Before(existing.cert.Leaf.NotBefore) && now.Before(existing.cert.Leaf.NotAfter) &&
-		now.Before(existing.expiresAt) {
-		if !existing.degraded || degraded {
-			return existing.cert, nil
-		}
+	if wroteShm {
+		entry.shmSerial = serial16
+		entry.shmFlags = shmFlags
+		entry.shmTag = shmTag
+		entry.shmTail = shmTail
 	}
-	if now.Before(expiresAt) {
-		if len(ca.leaves) >= 128 {
-			for name := range ca.leaves {
-				delete(ca.leaves, name)
-				break
-			}
-		}
-		entry := &cachedLeaf{
-			cert:      cert,
-			expiresAt: expiresAt,
-			degraded:  degraded,
-			shmSerial: serial16,
-			shmFlags:  shmFlags,
-			shmTag:    shmTag,
-			shmTail:   shmTail,
-		}
-		if wroteShm {
-			entry.shmWrittenPkg = map[string]bool{pkgName: true}
-		}
-		ca.leaves[cacheKey] = entry
-	}
-	return cert, nil
+	return entry, cert, nil
 }

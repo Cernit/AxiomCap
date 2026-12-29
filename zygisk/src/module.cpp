@@ -310,6 +310,9 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
     InitOutcome outcome = install_native_hooks(std::move(policy_));
     if (want_java) {
       bool jni_ok = install_conscrypt_jni_hooks(api_, env_);
+      // Re-scan native PLT hooks after NativeCrypto class init so libjavacrypto.so
+      // is discovered even if Zygote did not preload it or dl_monitor missed its load.
+      refresh_native_tls_plt_hooks();
       bool prov_ok = install_java_provider(
           env_, ca_sha256, ca_subject_hash, provider_mode, is_javacrypto_plt_ready(), &outcome);
       if (jni_ok && prov_ok) {

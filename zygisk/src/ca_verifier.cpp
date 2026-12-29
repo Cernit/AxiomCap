@@ -381,8 +381,108 @@ uint64_t read_u64_le(const uint8_t* p) {
   return v;
 }
 
+inline uint32_t rotl32(uint32_t x, unsigned n) {
+  return (x << n) | (x >> (32u - n));
+}
+
+// --- Self-contained RFC 1321 MD5 (for Android X509_NAME_hash_old issuer matching only) ---
+
+void md5_digest(const uint8_t* data, size_t len, uint8_t out[16]) {
+  static constexpr uint32_t kMd5K[64] = {
+      0xd76aa478u, 0xe8c7b756u, 0x242070dbu, 0xc1bdceeeu, 0xf57c0fafu, 0x4787c62au, 0xa8304613u, 0xfd469501u,
+      0x698098d8u, 0x8b44f7afu, 0xffff5bb1u, 0x895cd7beu, 0x6b901122u, 0xfd987193u, 0xa679438eu, 0x49b40821u,
+      0xf61e2562u, 0xc040b340u, 0x265e5a51u, 0xe9b6c7aau, 0xd62f105du, 0x02441453u, 0xd8a1e681u, 0xe7d3fbc8u,
+      0x21e1cde6u, 0xc33707d6u, 0xf4d50d87u, 0x455a14edu, 0xa9e3e905u, 0xfcefa3f8u, 0x676f02d9u, 0x8d2a4c8au,
+      0xfffa3942u, 0x8771f681u, 0x6d9d6122u, 0xfde5380cu, 0xa4beea44u, 0x4bdecfa9u, 0xf6bb4b60u, 0xbebfbc70u,
+      0x289b7ec6u, 0xeaa127fau, 0xd4ef3085u, 0x04881d05u, 0xd9d4d039u, 0xe6db99e5u, 0x1fa27cf8u, 0xc4ac5665u,
+      0xf4292244u, 0x432aff97u, 0xab9423a7u, 0xfc93a039u, 0x655b59c3u, 0x8f0ccc92u, 0xffeff47du, 0x85845dd1u,
+      0x6fa87e4fu, 0xfe2ce6e0u, 0xa3014314u, 0x4e0811a1u, 0xf7537e82u, 0xbd3af235u, 0x2ad7d2bbu, 0xeb86d391u,
+  };
+  static constexpr unsigned kMd5S[64] = {
+      7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+      5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
+      4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+      6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  };
+
+  uint32_t a0 = 0x67452301u;
+  uint32_t b0 = 0xefcdab89u;
+  uint32_t c0 = 0x98badcfeu;
+  uint32_t d0 = 0x10325476u;
+
+  auto compress = [&](const uint8_t block[64]) {
+    uint32_t m[16];
+    for (int i = 0; i < 16; ++i) {
+      m[i] = static_cast<uint32_t>(block[i * 4]) |
+             (static_cast<uint32_t>(block[i * 4 + 1]) << 8) |
+             (static_cast<uint32_t>(block[i * 4 + 2]) << 16) |
+             (static_cast<uint32_t>(block[i * 4 + 3]) << 24);
+    }
+    uint32_t a = a0, b = b0, c = c0, d = d0;
+    for (unsigned i = 0; i < 64; ++i) {
+      uint32_t f = 0;
+      unsigned g = 0;
+      if (i < 16) {
+        f = (b & c) | ((~b) & d);
+        g = i;
+      } else if (i < 32) {
+        f = (d & b) | ((~d) & c);
+        g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        f = b ^ c ^ d;
+        g = (3 * i + 5) % 16;
+      } else {
+        f = c ^ (b | (~d));
+        g = (7 * i) % 16;
+      }
+      uint32_t tmp = d;
+      d = c;
+      c = b;
+      b = b + rotl32(a + f + kMd5K[i] + m[g], kMd5S[i]);
+      a = tmp;
+    }
+    a0 += a;
+    b0 += b;
+    c0 += c;
+    d0 += d;
+  };
+
+  size_t off = 0;
+  while (off + 64 <= len) {
+    compress(data + off);
+    off += 64;
+  }
+
+  uint8_t tail[128];
+  std::memset(tail, 0, sizeof(tail));
+  size_t rem = len - off;
+  if (rem > 0 && data != nullptr) {
+    std::memcpy(tail, data + off, rem);
+  }
+  tail[rem] = 0x80u;
+  size_t pad_blocks = (rem >= 56) ? 2 : 1;
+  uint64_t total_bits = static_cast<uint64_t>(len) * 8u;
+  size_t len_off = pad_blocks * 64 - 8;
+  for (int i = 0; i < 8; ++i) {
+    tail[len_off + i] = static_cast<uint8_t>((total_bits >> (i * 8)) & 0xFFu);
+  }
+  compress(tail);
+  if (pad_blocks == 2) {
+    compress(tail + 64);
+  }
+
+  uint32_t words[4] = {a0, b0, c0, d0};
+  for (int i = 0; i < 4; ++i) {
+    out[i * 4] = static_cast<uint8_t>(words[i] & 0xFFu);
+    out[i * 4 + 1] = static_cast<uint8_t>((words[i] >> 8) & 0xFFu);
+    out[i * 4 + 2] = static_cast<uint8_t>((words[i] >> 16) & 0xFFu);
+    out[i * 4 + 3] = static_cast<uint8_t>((words[i] >> 24) & 0xFFu);
+  }
+}
+
 struct ParsedLeaf {
   DerSlice serial_raw;
+  DerSlice issuer_raw;
   DerSlice spki_raw;
   int64_t not_before = 0;
   int64_t not_after = 0;
@@ -627,8 +727,8 @@ bool parse_x509_leaf(const uint8_t* der, size_t len, ParsedLeaf* out) {
 
   // signature AlgorithmIdentifier
   if (!read_expect(&tbs, kTagSequence, &val)) return false;
-  // issuer Name
-  if (!read_expect(&tbs, kTagSequence, &val)) return false;
+  // issuer Name (retain full SEQUENCE TLV bytes for X509_NAME_hash_old comparison)
+  if (!read_expect(&tbs, kTagSequence, &val, &out->issuer_raw)) return false;
 
   // validity SEQUENCE { notBefore, notAfter }
   DerSlice validity;
@@ -856,6 +956,23 @@ bool ShadowVerifier::extract_canonical_serial(const uint8_t* leaf_der,
   if (!is_canonical_serial_16(leaf.serial_raw)) return false;
   std::memcpy(serial_out, leaf.serial_raw.data, 16);
   return true;
+}
+
+bool ShadowVerifier::leaf_issuer_matches_subject_hash(const uint8_t* leaf_der,
+                                                      size_t leaf_len,
+                                                      std::string_view expected_ca_subject_hash) {
+  if (expected_ca_subject_hash.size() != 8) return false;
+  ParsedLeaf leaf;
+  if (!parse_x509_leaf(leaf_der, leaf_len, &leaf) || leaf.issuer_raw.empty()) return false;
+  uint8_t digest[16] = {};
+  md5_digest(leaf.issuer_raw.data, leaf.issuer_raw.len, digest);
+  uint32_t hash_le = static_cast<uint32_t>(digest[0]) |
+                     (static_cast<uint32_t>(digest[1]) << 8) |
+                     (static_cast<uint32_t>(digest[2]) << 16) |
+                     (static_cast<uint32_t>(digest[3]) << 24);
+  char hex_buf[9] = {};
+  std::snprintf(hex_buf, sizeof(hex_buf), "%08x", hash_le);
+  return ascii_iequals(std::string_view(hex_buf, 8), expected_ca_subject_hash);
 }
 
 bool ShadowVerifier::peek_shadow_gen(const uint8_t* leaf_der, size_t leaf_len, uint64_t* gen_out) {

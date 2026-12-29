@@ -131,6 +131,13 @@ public final class AxiomProvider extends Provider {
     installMode(caSha256, caSubjectHash, false, true);
   }
 
+  public static void downgradeToMinimal() {
+    synchronized (AxiomProvider.class) {
+      sFullModeActive = false;
+      Security.removeProvider(PROVIDER_NAME);
+    }
+  }
+
   private static void installAndroidCaStoreProxyLocked() {
     Provider[] providers = Security.getProviders();
     if (providers == null) return;

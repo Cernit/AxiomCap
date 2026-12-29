@@ -19,6 +19,7 @@
 
 #include "dl_monitor.h"
 #include "ipc_io.h"
+#include "java_provider_init.h"
 #include "jni_conscrypt_hooks.h"
 #include "native_hooks_logic.h"
 #include "plt_hook.h"
@@ -368,6 +369,12 @@ struct RuntimeState {
   TrackedMap<const void*, OpenSslVerifyCb> wolf_ctx_verify_cbs;
   TrackedMap<const void*, OpenSslVerifyCb> wolf_ssl_verify_cbs;
   VerifiedSslRing verified_ssls;
+
+  // Process-wide bounded deduplication cache for OpenSSL verify callbacks so single-SO
+  // X509_verify_cert multi-depth / multi-pass invocations run shadow verification once
+  // per handshake and cross-thread SSL_free cleanly invalidates entries.
+  std::mutex dedup_mu;
+  verify_logic::StoreCtxDedupCache<64> store_ctx_dedup;
 
   // Per-SSL* ShadowCertBundle + native chain cache (FIFO-bounded at kMaxTrackedPointers)
   std::mutex bundle_mu;
@@ -1103,7 +1110,6 @@ struct ShadowVerifyResult {
 };
 
 thread_local bool g_in_shadow_verify = false;
-thread_local verify_logic::StoreCtxDedupCache<16> g_store_ctx_dedup;
 
 struct ScopedShadowVerifyGuard {
   bool prev;
@@ -1315,19 +1321,20 @@ int openssl_verify_cb_trampoline(int preverify_ok, void* store_ctx) {
 
   if (store_ctx != nullptr && syms.x509_store_ctx_get0_cert != nullptr) {
     void* leaf_x509 = syms.x509_store_ctx_get0_cert(store_ctx);
-    int depth = (syms.x509_store_ctx_get_error_depth != nullptr)
-                    ? syms.x509_store_ctx_get_error_depth(store_ctx)
-                    : -1;
 
-    // Deduplicate per-depth callbacks on the same X509_STORE_CTX to prevent N^2 storms.
+    // Deduplicate per-depth and multi-pass callbacks on the same X509_STORE_CTX to
+    // prevent N^2 shadow verifications; entries stay cached across all depth callbacks
+    // (including depth == 0) until SSL_free / SSL_new / proxy_X509_verify_cert.
     int cached_res = 0;
     int cached_err = 0;
-    if (g_store_ctx_dedup.lookup(store_ctx, ssl, leaf_x509, &cached_res, &cached_err)) {
+    bool dedup_hit = false;
+    {
+      std::lock_guard<std::mutex> lock(st.dedup_mu);
+      dedup_hit = st.store_ctx_dedup.lookup(store_ctx, ssl, leaf_x509, &cached_res, &cached_err);
+    }
+    if (dedup_hit) {
       if (syms.x509_store_ctx_set_error != nullptr) {
         syms.x509_store_ctx_set_error(store_ctx, cached_err);
-      }
-      if (depth == 0 || cached_res == 0) {
-        g_store_ctx_dedup.erase(store_ctx);
       }
       return cached_res;
     }
@@ -1374,8 +1381,9 @@ int openssl_verify_cb_trampoline(int preverify_ok, void* store_ctx) {
       } else {
         if (ssl != nullptr) st.verified_ssls.erase(ssl);
       }
-      if (depth != 0 && outcome.return_value != 0) {
-        g_store_ctx_dedup.put(store_ctx, ssl, leaf_x509, outcome.return_value, final_err);
+      {
+        std::lock_guard<std::mutex> lock(st.dedup_mu);
+        st.store_ctx_dedup.put(store_ctx, ssl, leaf_x509, outcome.return_value, final_err);
       }
       return outcome.return_value;
     }
@@ -1675,7 +1683,10 @@ int proxy_X509_verify_cert(void* store_ctx) {
   if (g_in_shadow_verify) {
     return syms.orig_x509_verify_cert ? syms.orig_x509_verify_cert(store_ctx) : 0;
   }
-  g_store_ctx_dedup.erase(store_ctx);
+  {
+    std::lock_guard<std::mutex> lock(st.dedup_mu);
+    st.store_ctx_dedup.erase(store_ctx);
+  }
   if (store_ctx != nullptr && syms.x509_store_ctx_get0_cert != nullptr) {
     void* leaf_x509 = syms.x509_store_ctx_get0_cert(store_ctx);
     std::vector<uint8_t> leaf_der;
@@ -1734,7 +1745,10 @@ int proxy_X509_verify_cert(void* store_ctx) {
     }
   }
   int ret = syms.orig_x509_verify_cert ? syms.orig_x509_verify_cert(store_ctx) : 0;
-  g_store_ctx_dedup.erase(store_ctx);
+  {
+    std::lock_guard<std::mutex> lock(st.dedup_mu);
+    st.store_ctx_dedup.erase(store_ctx);
+  }
   return ret;
 }
 
@@ -1757,7 +1771,10 @@ void proxy_SSL_free(void* ssl) {
   auto& st = rt();
   FnSslFree orig = nullptr;
   if (ssl != nullptr) {
-    g_store_ctx_dedup.erase_by_ssl(ssl);
+    {
+      std::lock_guard<std::mutex> lock(st.dedup_mu);
+      st.store_ctx_dedup.erase_by_ssl(ssl);
+    }
     st.verified_ssls.erase(ssl);
     const void* linked_session = nullptr;
     {
@@ -1818,6 +1835,10 @@ void* proxy_SSL_new(void* ctx) {
   }
   if (orig == nullptr) return nullptr;
   void* ssl = orig(ctx);
+  if (ssl != nullptr) {
+    std::lock_guard<std::mutex> lock(st.dedup_mu);
+    st.store_ctx_dedup.erase_by_ssl(ssl);
+  }
   if (ssl != nullptr && ctx != nullptr) {
     // Snapshot CTX-level callbacks onto the SSL object. This keeps the original
     // callback available even on TLS builds without the ex_data life-cycle guard.
@@ -2725,6 +2746,10 @@ void* proxy_wolfSSL_new(void* ctx) {
   }
   if (orig == nullptr) return nullptr;
   void* ssl = orig(ctx);
+  if (ssl != nullptr) {
+    std::lock_guard<std::mutex> lock(st.dedup_mu);
+    st.store_ctx_dedup.erase_by_ssl(ssl);
+  }
   if (ssl != nullptr && ctx != nullptr) {
     std::lock_guard<std::mutex> lock(st.tls_mu);
     OpenSslVerifyCb verify_cb = nullptr;
@@ -2808,6 +2833,7 @@ void on_plt_slot_patched(const char* caller_path, const char* symbol_name, void*
   if (std::strstr(caller_path, "libjavacrypto.so") == nullptr) return;
   auto& st = rt();
   if (std::strcmp(symbol_name, "SSL_CTX_set_custom_verify") == 0 ||
+      std::strcmp(symbol_name, "SSL_set_custom_verify") == 0 ||
       std::strcmp(symbol_name, "SSL_CTX_set_cert_verify_callback") == 0) {
     st.javacrypto_verify_plt_hooked.store(true, std::memory_order_release);
   } else if (std::strcmp(symbol_name, "SSL_get0_peer_certificates") == 0) {
@@ -2867,6 +2893,9 @@ void on_dlopen_new_library() {
   auto& st = rt();
   if (st.policy.enable_native()) {
     apply_native_tls_plt_hooks();
+    if (st.policy.enable_java() && is_javacrypto_plt_ready()) {
+      maybe_downgrade_auto_provider_to_minimal();
+    }
   }
   if (st.policy.enable_java()) {
     scan_and_hook_dynamic_conscrypt_jni();
@@ -2954,6 +2983,13 @@ bool is_javacrypto_plt_ready() {
          st.javacrypto_peer_certs_plt_hooked.load(std::memory_order_acquire);
 }
 
+void refresh_native_tls_plt_hooks() {
+  auto& st = rt();
+  if (st.policy.enable_native()) {
+    apply_native_tls_plt_hooks();
+  }
+}
+
 std::string get_runtime_ca_sha256() {
   auto& st = rt();
   if (st.policy.live_shm != nullptr) (void)sync_from_live_shm(st);
@@ -3031,22 +3067,31 @@ bool verify_and_extract_shadow_bundle(const uint8_t* leaf_der,
     uint8_t serial16[16] = {};
     uint64_t active_gen = 0;
     bool has_key = false;
+    std::string ca_sub_hash;
     {
       std::lock_guard<std::mutex> lock(st.verifier_mu);
       has_key = st.verifier.has_key();
       active_gen = st.verifier.session_mac_gen();
+      ca_sub_hash = st.ca_subject_hash;
     }
     if (has_key && active_gen > 0 &&
         ShadowVerifier::extract_canonical_serial(leaf_der, leaf_len, serial16)) {
       BundleShmEntry entry{};
-      bool found = false;
-      for (int attempt = 0; attempt < 4; ++attempt) {
-        if (find_bundle_shm_slot(st.policy.bundle_shm, active_gen, serial16, &entry)) {
-          found = true;
-          break;
-        }
-        if (attempt < 3) {
+      // Always perform a single zero-sleep memory scan (~1 us) first.
+      bool found = find_bundle_shm_slot(st.policy.bundle_shm, active_gen, serial16, &entry);
+      const bool is_local_ca_leaf =
+          !ca_sub_hash.empty() &&
+          ShadowVerifier::leaf_issuer_matches_subject_hash(leaf_der, leaf_len, ca_sub_hash);
+      if (!found && is_local_ca_leaf) {
+        // Only sleep/retry and report kBundleLookupMiss when the leaf's Issuer matches
+        // our configured MITM CA, avoiding 15-30ms stalls and noisy misses on real
+        // public CA certificates (passthrough or Layer-1-replayed chains).
+        for (int attempt = 0; attempt < 3; ++attempt) {
           std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          if (find_bundle_shm_slot(st.policy.bundle_shm, active_gen, serial16, &entry)) {
+            found = true;
+            break;
+          }
         }
       }
       if (found) {
@@ -3054,7 +3099,7 @@ bool verify_and_extract_shadow_bundle(const uint8_t* leaf_der,
         vr = st.verifier.verify_leaf_from_shm(
             leaf_der, leaf_len, expected_sni, now, entry.session_mac_gen, entry.flags,
             entry.leaf_serial, entry.hmac_tag, entry.payload, entry.payload_len, bundle_out);
-      } else {
+      } else if (is_local_ca_leaf) {
         report_runtime_event(EventType::kBundleLookupMiss, kDetailBundleLookupMiss);
       }
     }
@@ -3166,6 +3211,13 @@ int evaluate_leaf_der_for_java(const uint8_t* leaf_der,
     return 1;
   }
   if (is_reject_telemetry_reason(vr)) {
+    if (vr == VerifyResult::kMissingShadowExt) {
+      std::string ca_sub_hash = get_runtime_ca_subject_hash();
+      if (!ca_sub_hash.empty() &&
+          !ShadowVerifier::leaf_issuer_matches_subject_hash(leaf_der, leaf_len, ca_sub_hash)) {
+        return 0;
+      }
+    }
     report_runtime_event(EventType::kCaMismatchReject, static_cast<uint32_t>(vr));
     return -1;
   }

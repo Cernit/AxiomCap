@@ -77,23 +77,32 @@ void test_store_ctx_dedup_cache() {
 
   EXPECT_TRUE(!cache.lookup(&ctx1, &ssl1, &leaf1, &res, &err));
   cache.put(&ctx1, &ssl1, &leaf1, 1, 0);
-  EXPECT_TRUE(cache.lookup(&ctx1, &ssl1, &leaf1, &res, &err));
-  EXPECT_TRUE(res == 1 && err == 0);
+  // Multi-pass OpenSSL callbacks (e.g. check_id at depth=0 -> internal_verify depth=1 -> depth=0)
+  // must keep hitting the cached result without premature erasure.
+  for (int pass = 0; pass < 4; ++pass) {
+    res = -1;
+    err = -1;
+    EXPECT_TRUE(cache.lookup(&ctx1, &ssl1, &leaf1, &res, &err));
+    EXPECT_TRUE(res == 1 && err == 0);
+  }
 
   // Heap address reuse of ctx1 with a different ssl or leaf MUST NOT collide!
   EXPECT_TRUE(!cache.lookup(&ctx1, &ssl2, &leaf1, &res, &err));
   EXPECT_TRUE(!cache.lookup(&ctx1, &ssl1, &leaf2, &res, &err));
 
-  // Explicit erase clears entry (e.g. at depth == 0).
+  // Explicit erase clears entry (e.g. proxy_X509_verify_cert exit).
   cache.erase(&ctx1);
   EXPECT_TRUE(!cache.lookup(&ctx1, &ssl1, &leaf1, &res, &err));
 
-  // erase_by_ssl clears all contexts linked to that SSL*.
+  // Rejection outcomes (result == 0) are also cached until SSL_free / erase_by_ssl.
   cache.put(&ctx1, &ssl1, &leaf1, 1, 0);
   cache.put(&ctx2, &ssl1, &leaf2, 0, 19);
+  EXPECT_TRUE(cache.lookup(&ctx2, &ssl1, &leaf2, &res, &err));
+  EXPECT_TRUE(res == 0 && err == 19);
   EXPECT_TRUE(cache.active_count() == 2);
   cache.erase_by_ssl(&ssl1);
   EXPECT_TRUE(cache.active_count() == 0);
+  EXPECT_TRUE(!cache.lookup(&ctx2, &ssl1, &leaf2, &res, &err));
 }
 
 void test_missing_original_callback_fails_closed() {

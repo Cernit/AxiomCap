@@ -67,6 +67,8 @@ object PlanANativeHarness {
         providerMode: Int,
     ): Int
 
+    external fun isJavacryptoPltReady(): Boolean
+
     external fun setReplayDelegateFallback(enabled: Boolean)
     external fun setSessionKey(macGen: Long, macKey: ByteArray)
     external fun clearSessionKey()
@@ -218,6 +220,17 @@ class PlanAUnpinTest {
         assertNull("minimal mode must not keep PlatformTLS provider installed", Security.getProvider("PlatformTLS"))
         val minimalCtx = SSLContext.getInstance("TLS")
         assertNotEquals("PlatformTLS", minimalCtx.provider.name)
+        verifyAndroidCaStoreDualBehavior(targetAlias, otherAlias, targetCert, origAndroidCaStorePos)
+
+        // 6. D2: auto mode probes live libjavacrypto.so PLT hooks and selects minimal on dynamic Conscrypt
+        val autoRc = PlanANativeHarness.initPlanAWithMode(macGen, macKey, targetSha256, targetSubHash, 0)
+        assertEquals("auto mode init must succeed", 1, autoRc)
+        if (PlanANativeHarness.isJavacryptoPltReady()) {
+            assertNull("auto mode must choose minimal when libjavacrypto PLT is ready", Security.getProvider("PlatformTLS"))
+            assertNotEquals("PlatformTLS", SSLContext.getInstance("TLS").provider.name)
+        } else {
+            assertNotNull("auto mode must fall back to PlatformTLS when libjavacrypto PLT is unavailable", Security.getProvider("PlatformTLS"))
+        }
         verifyAndroidCaStoreDualBehavior(targetAlias, otherAlias, targetCert, origAndroidCaStorePos)
     }
 

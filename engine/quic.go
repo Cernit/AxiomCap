@@ -111,7 +111,15 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 		return f, [][]byte{first}
 	}
 	endpoint := &quicEndpoint{Conn: conn, peer: peer, scratch: first}
-	tr := &quic.Transport{Conn: endpoint}
+	tr := &quic.Transport{
+		Conn: endpoint,
+		ConnContext: func(connCtx context.Context, _ *quic.ClientInfo) (context.Context, error) {
+			cfg, _, _ := e.config()
+			slot := newQuicPreconnectSlot(cfg.preconnectIdleTimeout())
+			context.AfterFunc(connCtx, slot.closeUnused)
+			return context.WithValue(connCtx, quicPreconnectCtxKey{}, slot), nil
+		},
+	}
 	offer := make(chan clientHello, 1)
 	decision := make(chan struct{})
 	var claimed atomic.Bool
@@ -119,7 +127,6 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	// permission from the first and cannot change the approved authority.
 	var selected flow
 	var selectedSession string
-	preconnQ := newQuicPreconnectQueue()
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{http3.NextProtoH3},
 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
@@ -198,7 +205,11 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 				return nil, certErr
 			}
 			if dialErr == nil && upConn != nil {
-				preconnQ.push(upConn)
+				if slot := quicPreconnectSlotFromContext(h.Context()); slot != nil {
+					slot.set(upConn)
+				} else {
+					_ = upConn.CloseWithError(0, "")
+				}
 			}
 			return &tls.Config{
 				Certificates:           []tls.Certificate{*cert},
@@ -245,7 +256,6 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	}
 	close(decision)
 	if !endpoint.committed.Load() {
-		preconnQ.closeAll()
 		_ = tr.Close()
 		if len(endpoint.pending) == 0 {
 			return f, [][]byte{first}
@@ -254,7 +264,6 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	}
 	var workers sync.WaitGroup
 	defer workers.Wait()
-	defer preconnQ.closeAll()
 	defer tr.Close()
 	defer ln.Close()
 	f.Source, f.ALPN = c.httpsSource(), http3.NextProtoH3
@@ -277,17 +286,24 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	var live atomic.Int32
 	for {
 		if live.Load() >= 16 {
+			if slot := quicPreconnectSlotFromContext(client.Context()); slot != nil {
+				slot.closeUnused()
+			}
 			_ = client.CloseWithError(0x2, "connection limit")
 		} else {
 			live.Add(1)
 			c := client
+			var preconn *quic.Conn
+			if slot := quicPreconnectSlotFromContext(c.Context()); slot != nil {
+				preconn = slot.take()
+			}
 			workers.Go(func() {
 				defer func() {
 					if live.Add(-1) == 0 {
 						stop()
 					}
 				}()
-				e.serveHTTP3(c, f, session, preconnQ.pop())
+				e.serveHTTP3(c, f, session, preconn)
 			})
 		}
 		client, err = ln.Accept(acceptCtx)

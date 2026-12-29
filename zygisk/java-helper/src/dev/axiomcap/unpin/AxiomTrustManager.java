@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509ExtendedTrustManager;
@@ -204,14 +205,17 @@ public class AxiomTrustManager implements X509TrustManager {
   static String extractHost(Socket socket) {
     if (socket instanceof SSLSocket) {
       try {
-        String h = ((SSLSocket) socket).getHandshakeSession().getPeerHost();
-        if (h != null && !h.isEmpty()) return h;
+        SSLSession session = ((SSLSocket) socket).getHandshakeSession();
+        if (session != null) {
+          String h = session.getPeerHost();
+          if (h != null && !h.isEmpty()) return h;
+        }
       } catch (Throwable ignored) {
       }
     }
-    if (socket != null && socket.getInetAddress() != null) {
-      return socket.getInetAddress().getHostName();
-    }
+    // Never fall back to socket.getInetAddress().getHostName(): reverse DNS or IP literals
+    // can block the handshake thread or mismatch the DNS SAN in nativeReplayChain. Native
+    // verification accepts an empty expected_sni while still validating HMAC + leaf SAN.
     return "";
   }
 

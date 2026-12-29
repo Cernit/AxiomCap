@@ -159,7 +159,7 @@ try {
 
 关键细节：
 
-1. **`X509TrustManagerExtensions` 返回值不得泄漏 MITM 链**：无论 `delegate` 正常返回还是 fallback 放行，3 参数方法返回的 `List<X509Certificate>` 必须是 **`delegate` 清洗后的 `upstream` 链（或 `Arrays.asList(upstream)`）**，绝不能沿用现行 `return Arrays.asList(chain)` 把 MITM 链交给上层 `CertificateChainCleaner` / Cronet。
+1. **`X509TrustManagerExtensions` 返回值不得泄漏 MITM 链**：存在上游链时，无论 `delegate` 正常返回还是 fallback 放行，3 参数方法返回的 `List<X509Certificate>` 必须是 **`delegate` 清洗后的 `upstream` 链（或 `Arrays.asList(upstream)`）**，绝不能沿用现行 `return Arrays.asList(chain)` 把 MITM 链交给上层 `CertificateChainCleaner` / Cronet（仅当 `upstream == null` 无上游链的离线 Mock / 降级路径下，才按上述伪代码返回 `Arrays.asList(chain)` 以免破坏上层非空链契约）。
 2. **握手期 SCT / OCSP 一致性（解决 `TrustManagerImpl` CT 校验脱节）**：
    - 当 `delegate`（如 Android `TrustManagerImpl`）收到 `upstream` 后，内部会经 `socket.getHandshakeSession()` 调用 Conscrypt JNI `SSL_get_signed_cert_timestamp_list` / `SSL_get_ocsp_response` 做 Certificate Transparency / OCSP 校验；
    - 现行 `jni_conscrypt_hooks.cpp` 的 `conscrypt_replay_sct_list` / `conscrypt_replay_ocsp_response` 仅查 `lookup_shadow_bundle_for_ssl(ssl)`，未命中时直接返回空！若此前未经过 Layer 1 PLT 钩子，`ssl_bundles` 为空，导致 `delegate` 拿到真实上游链却读不到 SCT 而校验失败；
@@ -405,6 +405,7 @@ Go `crypto/tls` 服务端握手顺序为：`GetConfigForClient` → 协商 ALPN�
    - HTTP/1.1 与 HTTP/2 头部顺序/大小写（Go `http.Header` 是 map，不保留原始顺序与大小写，JA4H 存在差异；现行 `http.go:86-88` 已禁用默认 `User-Agent` 注入）；
    - HTTP/2 帧指纹（`SETTINGS`、`WINDOW_UPDATE`、优先级、HPACK）；
    - TLS 1.3 PSK / 会话恢复差异；
+   - HTTP/3 / QUIC 路径（`dialPreconnectQUIC` / `h3TransportWithPreconnect`）仍使用 Go 标准 `crypto/tls` 与 `quic-go` Transport Parameters，未做 uTLS/QUIC 指纹镜像；
    - uTLS 尚未实现的最新前沿扩展。
 
 ### 8.2 实现方案（含安全白名单与 H2 集成）
@@ -519,7 +520,7 @@ Go `crypto/tls` 服务端握手顺序为：`GetConfigForClient` → 协商 ALPN�
 2. **N2 私有 TLS 栈与静态去符号库**：Go `crypto/tls`、Rust `rustls`、Flutter Dart 层等静态 BoringSSL 内部自研 pinning 回调；
 3. **N4 原始握手字节与环境 CA 痕迹**：即使 Phase 4 去掉 OID 扩展，绕过 hook 读到 MITM 叶子仍能看到 `Issuer: CN=AxiomCapCa`；系统根证书库、Root/Zygisk 本身痕迹不在本文范围；
 4. **`InMemoryDexClassLoader` 类加载器残余**：`minimal` 模式下仅在 Cronet/WebView 的 `ApplicationConfig.mTrustManager` 包装类或 `AndroidCAStore` 代理类上存在，普通 Conscrypt 的 `SSLContext`/`TMF`/`HostnameVerifier` 无此残余；
-5. **服务端高阶指纹**：HTTP/2 帧指纹（`SETTINGS`/`WINDOW_UPDATE`/HPACK）、HTTP Header 顺序/大小写（JA4H，受限于 Go `http.Header` map）、TLS 1.3 PSK 会话恢复差异、多连接行为关联分析；
+5. **服务端高阶指纹**：HTTP/2 帧指纹（`SETTINGS`/`WINDOW_UPDATE`/HPACK）、HTTP Header 顺序/大小写（JA4H，受限于 Go `http.Header` map）、HTTP/3 / QUIC 路径（仍使用 Go `crypto/tls` + `quic-go` Transport Parameters，未做 uTLS 镜像）、TLS 1.3 PSK 会话恢复差异、多连接行为关联分析；
 6. **极端 OpenSSL 回调与长连接轮换**：依赖私有 `X509_STORE_CTX` `ex_data` 的回调、HTTP/1.1 上游中途断开重连且恰好遭遇 CDN 证书轮换、未预知路径级 `block` 产生的单次空握手。
 
 ---

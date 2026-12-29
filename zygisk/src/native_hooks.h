@@ -67,6 +67,8 @@ bool query_live_replay_delegate_fallback();
 bool query_live_bundle_transport_shm();
 // Returns true when system libjavacrypto.so was dynamically PLT-hooked for both verify & peer certs.
 bool is_javacrypto_plt_ready();
+// Incrementally re-scans loaded ELFs for native TLS PLT hooks (e.g. after NativeCrypto init).
+void refresh_native_tls_plt_hooks();
 
 // Updates runtime controls directly (used in instrumentation tests or after OP_QUERY_LIVE).
 void set_runtime_session_key(uint64_t session_mac_gen, const uint8_t key[32]);
