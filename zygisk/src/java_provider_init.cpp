@@ -32,13 +32,27 @@ jmethodID g_ensure_top_mid = nullptr;
 jmethodID g_downgrade_minimal_mid = nullptr;
 jclass g_trust_manager_cls = nullptr;
 jmethodID g_tm_wrap_mid = nullptr;
+
 std::mutex g_wrap_mu;
-std::atomic<bool> g_app_config_wrapped{false};
+jclass g_app_config_cls = nullptr;
+jmethodID g_app_config_get_def_mid = nullptr;
+jmethodID g_app_config_get_tm_mid = nullptr;
+jfieldID g_app_config_tm_fid = nullptr;
+jweak g_wrapped_app_config_weak = nullptr;
+uint32_t g_app_config_wrap_count = 0;
+
 std::atomic<bool> g_app_config_monitor_started{false};
 std::atomic<bool> g_full_provider_active{false};
 std::atomic<bool> g_auto_fallback_full{false};
 std::atomic<bool> g_repromote_scheduled{false};
 thread_local bool g_in_app_config_wrap_worker = false;
+
+enum class AppConfigWrapStatus {
+  kNotInstalled,
+  kAlreadyWrapped,
+  kNewlyWrapped,
+  kFailed,
+};
 
 bool clear_exc(JNIEnv* env) {
   if (env->ExceptionCheck()) {
@@ -136,8 +150,7 @@ void JNICALL jni_report_event(JNIEnv*, jclass, jint event_type, jint detail_code
 }
 
 jboolean JNICALL jni_ensure_app_config_wrapped(JNIEnv*, jclass) {
-  if (g_app_config_wrapped.load(std::memory_order_acquire)) return JNI_TRUE;
-  return ensure_app_config_trust_manager_wrapped_sync() ? JNI_TRUE : JNI_FALSE;
+  return ensure_app_config_trust_manager_wrapped_sync(true) ? JNI_TRUE : JNI_FALSE;
 }
 
 jstring JNICALL jni_get_ca_sha256(JNIEnv* env, jclass) {
@@ -249,124 +262,163 @@ bool set_trust_manager_field_via_reflection(JNIEnv* env,
   return ok;
 }
 
-bool wrap_app_config_impl(JNIEnv* env) {
-  if (env == nullptr || g_trust_manager_cls == nullptr || g_tm_wrap_mid == nullptr) return false;
-
-  jclass app_cfg_cls = env->FindClass("android/security/net/config/ApplicationConfig");
-  if (app_cfg_cls == nullptr) {
+bool ensure_app_config_ids_locked(JNIEnv* env) {
+  if (g_app_config_cls != nullptr && g_app_config_get_def_mid != nullptr) {
+    return true;
+  }
+  jclass local_cls = env->FindClass("android/security/net/config/ApplicationConfig");
+  if (local_cls == nullptr) {
     clear_exc(env);
     return false;
   }
   jmethodID get_def_mid = env->GetStaticMethodID(
-      app_cfg_cls, "getDefaultInstance", "()Landroid/security/net/config/ApplicationConfig;");
+      local_cls, "getDefaultInstance", "()Landroid/security/net/config/ApplicationConfig;");
   if (get_def_mid == nullptr) {
     clear_exc(env);
-    env->DeleteLocalRef(app_cfg_cls);
+    env->DeleteLocalRef(local_cls);
     return false;
   }
-  jobject app_cfg = env->CallStaticObjectMethod(app_cfg_cls, get_def_mid);
-  if (clear_exc(env) || app_cfg == nullptr) {
-    env->DeleteLocalRef(app_cfg_cls);
-    return false;
-  }
+  jmethodID get_tm_mid =
+      env->GetMethodID(local_cls, "getTrustManager", "()Ljavax/net/ssl/X509TrustManager;");
+  clear_exc(env);
 
-  jmethodID get_tm_mid = env->GetMethodID(
-      app_cfg_cls, "getTrustManager", "()Ljavax/net/ssl/X509TrustManager;");
-  jobject current_tm = nullptr;
-  if (get_tm_mid != nullptr) {
-    current_tm = env->CallObjectMethod(app_cfg, get_tm_mid);
-    clear_exc(env);
-  }
-
-  jfieldID tm_fid = env->GetFieldID(app_cfg_cls, "mTrustManager", "Ljavax/net/ssl/X509TrustManager;");
+  jfieldID tm_fid =
+      env->GetFieldID(local_cls, "mTrustManager", "Ljavax/net/ssl/X509TrustManager;");
   if (tm_fid == nullptr) {
     clear_exc(env);
-    tm_fid = env->GetFieldID(app_cfg_cls, "mTrustManager",
+    tm_fid = env->GetFieldID(local_cls, "mTrustManager",
                              "Landroid/security/net/config/RootTrustManager;");
-    if (tm_fid == nullptr) {
-      clear_exc(env);
-    }
+    clear_exc(env);
   }
 
-  if (current_tm == nullptr && tm_fid != nullptr) {
-    current_tm = env->GetObjectField(app_cfg, tm_fid);
+  jclass global_cls = static_cast<jclass>(env->NewGlobalRef(local_cls));
+  env->DeleteLocalRef(local_cls);
+  if (global_cls == nullptr || clear_exc(env)) {
+    return false;
+  }
+  g_app_config_cls = global_cls;
+  g_app_config_get_def_mid = get_def_mid;
+  g_app_config_get_tm_mid = get_tm_mid;
+  g_app_config_tm_fid = tm_fid;
+  return true;
+}
+
+AppConfigWrapStatus wrap_app_config_locked(JNIEnv* env) {
+  if (env == nullptr || g_trust_manager_cls == nullptr || g_tm_wrap_mid == nullptr) {
+    return AppConfigWrapStatus::kFailed;
+  }
+  if (!ensure_app_config_ids_locked(env)) {
+    return AppConfigWrapStatus::kFailed;
+  }
+
+  jobject app_cfg = env->CallStaticObjectMethod(g_app_config_cls, g_app_config_get_def_mid);
+  if (clear_exc(env) || app_cfg == nullptr) {
+    return AppConfigWrapStatus::kNotInstalled;
+  }
+
+  if (g_wrapped_app_config_weak != nullptr &&
+      env->IsSameObject(g_wrapped_app_config_weak, app_cfg)) {
+    env->DeleteLocalRef(app_cfg);
+    return AppConfigWrapStatus::kAlreadyWrapped;
+  }
+
+  jobject current_tm = nullptr;
+  if (g_app_config_get_tm_mid != nullptr) {
+    current_tm = env->CallObjectMethod(app_cfg, g_app_config_get_tm_mid);
+    clear_exc(env);
+  }
+  if (current_tm == nullptr && g_app_config_tm_fid != nullptr) {
+    current_tm = env->GetObjectField(app_cfg, g_app_config_tm_fid);
     clear_exc(env);
   }
   if (current_tm == nullptr) {
     env->DeleteLocalRef(app_cfg);
-    env->DeleteLocalRef(app_cfg_cls);
-    return false;
+    return AppConfigWrapStatus::kFailed;
   }
 
   jobject wrapped = env->CallStaticObjectMethod(g_trust_manager_cls, g_tm_wrap_mid, current_tm);
   bool ok = false;
+  bool did_replace = false;
   if (!clear_exc(env) && wrapped != nullptr) {
     if (env->IsSameObject(wrapped, current_tm)) {
       ok = true;
-    } else if (tm_fid != nullptr) {
-      env->SetObjectField(app_cfg, tm_fid, wrapped);
+    } else if (g_app_config_tm_fid != nullptr) {
+      env->SetObjectField(app_cfg, g_app_config_tm_fid, wrapped);
       if (!clear_exc(env)) {
-        JP_LOGI("Wrapped ApplicationConfig.mTrustManager");
-        report_runtime_event(EventType::kJavaBypass, kDetailAppConfigWrap);
         ok = true;
+        did_replace = true;
       }
     }
-    if (!ok && set_trust_manager_field_via_reflection(env, app_cfg_cls, app_cfg, current_tm, wrapped)) {
-      JP_LOGI("Wrapped ApplicationConfig trust manager via reflection");
-      report_runtime_event(EventType::kJavaBypass, kDetailAppConfigWrap);
+    if (!ok && set_trust_manager_field_via_reflection(env, g_app_config_cls, app_cfg, current_tm,
+                                                      wrapped)) {
       ok = true;
+      did_replace = true;
     }
   }
+
+  if (ok) {
+    if (g_wrapped_app_config_weak != nullptr) {
+      env->DeleteWeakGlobalRef(g_wrapped_app_config_weak);
+      g_wrapped_app_config_weak = nullptr;
+    }
+    g_wrapped_app_config_weak = env->NewWeakGlobalRef(app_cfg);
+    clear_exc(env);
+    if (did_replace) {
+      ++g_app_config_wrap_count;
+      JP_LOGI("Wrapped ApplicationConfig.mTrustManager (generation=%u)", g_app_config_wrap_count);
+      report_runtime_event(EventType::kJavaBypass, kDetailAppConfigWrap);
+    }
+  }
+
   if (wrapped != nullptr) env->DeleteLocalRef(wrapped);
   env->DeleteLocalRef(current_tm);
   env->DeleteLocalRef(app_cfg);
-  env->DeleteLocalRef(app_cfg_cls);
-  return ok;
-}
-
-bool try_wrap_app_config_with_env(JNIEnv* env) {
-  if (env == nullptr) return false;
-  if (g_app_config_wrapped.load(std::memory_order_acquire)) return true;
-  std::lock_guard<std::mutex> lock(g_wrap_mu);
-  if (g_app_config_wrapped.load(std::memory_order_acquire)) return true;
-  if (wrap_app_config_impl(env)) {
-    g_app_config_wrapped.store(true, std::memory_order_release);
-    return true;
-  }
-  return false;
+  if (!ok) return AppConfigWrapStatus::kFailed;
+  return did_replace ? AppConfigWrapStatus::kNewlyWrapped : AppConfigWrapStatus::kAlreadyWrapped;
 }
 
 void start_app_config_wrap_monitor() {
   if (g_jvm == nullptr || g_trust_manager_cls == nullptr) return;
-  if (g_app_config_wrapped.load(std::memory_order_acquire)) return;
   if (g_app_config_monitor_started.exchange(true, std::memory_order_acq_rel)) return;
 
   // At postAppSpecialize, NetworkSecurityConfigProvider.install(context) has not yet
-  // run so ApplicationConfig.getDefaultInstance() is still null. Keep a single clean
-  // native worker thread briefly polling until ApplicationConfig is installed (typically
-  // within ~20-150ms during handleBindApplication), so minimal mode wraps mTrustManager
-  // before Cronet/WebView's X509Util permanently caches sDefaultTrustManager.
+  // run so ApplicationConfig.getDefaultInstance() is still null. Even after install()
+  // creates ApplicationConfig #1, LoadedApk.makeApplicationInner() soon calls
+  // NetworkSecurityConfigProvider.handleNewApplication(appContext) which replaces
+  // ApplicationConfig.sInstance with a brand-new unwrapped ApplicationConfig #2 (and
+  // secondary APK loads can replace it again). Keep a single clean native worker thread
+  // monitoring across the startup window (~5s); unchanged ticks perform a ~2us
+  // IsSameObject check and immediately re-wrap whenever sInstance is replaced.
   std::thread([]() {
     g_in_app_config_wrap_worker = true;
     JNIEnv* env = nullptr;
     if (g_jvm != nullptr && g_jvm->AttachCurrentThread(&env, nullptr) == JNI_OK && env != nullptr) {
-      constexpr int kMaxAttempts = 120;
+      int post_wrap_fast_ticks = 0;
+      constexpr int kMaxAttempts = 450;
       for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
-        if (try_wrap_app_config_with_env(env)) {
-          break;
+        AppConfigWrapStatus status = AppConfigWrapStatus::kFailed;
+        {
+          std::lock_guard<std::mutex> lock(g_wrap_mu);
+          status = wrap_app_config_locked(env);
         }
-        int delay_ms = 50;
-        if (attempt < 25) {
+        if (status == AppConfigWrapStatus::kNewlyWrapped) {
+          // Right after install() creates ApplicationConfig #1, LoadedApk.makeApplicationInner
+          // typically calls handleNewApplication() within ~5-100ms to replace sInstance.
+          // Stay in a short 2ms burst after each wrap so replacements are caught promptly.
+          post_wrap_fast_ticks = 75;
+        }
+        int delay_ms = 20;
+        if (post_wrap_fast_ticks > 0) {
+          --post_wrap_fast_ticks;
           delay_ms = 2;
-        } else if (attempt < 70) {
-          delay_ms = 10;
+        } else if (attempt < 50) {
+          delay_ms = 2;
+        } else if (attempt < 250) {
+          delay_ms = 5;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
       }
       g_jvm->DetachCurrentThread();
-    }
-    if (!g_app_config_wrapped.load(std::memory_order_acquire)) {
-      g_app_config_monitor_started.store(false, std::memory_order_release);
     }
     g_in_app_config_wrap_worker = false;
   }).detach();
@@ -374,13 +426,35 @@ void start_app_config_wrap_monitor() {
 
 }  // namespace
 
-bool is_app_config_trust_manager_wrapped() {
-  return g_app_config_wrapped.load(std::memory_order_acquire);
-}
-
-bool ensure_app_config_trust_manager_wrapped_sync() {
-  if (g_app_config_wrapped.load(std::memory_order_acquire)) return true;
+bool ensure_app_config_trust_manager_wrapped_sync(bool allow_unattached_spawn) {
   if (g_jvm == nullptr || g_trust_manager_cls == nullptr || g_in_app_config_wrap_worker) {
+    return false;
+  }
+
+  // Zero-thread fast path for JVM-attached threads when ApplicationConfig IDs are already
+  // cached: invoking an already-resolved jmethodID does not trigger Hidden API member lookup.
+  JNIEnv* cur_env = nullptr;
+  jint env_rc = g_jvm->GetEnv(reinterpret_cast<void**>(&cur_env), JNI_VERSION_1_6);
+  if (env_rc == JNI_OK && cur_env != nullptr && !cur_env->ExceptionCheck()) {
+    std::lock_guard<std::mutex> lock(g_wrap_mu);
+    if (g_app_config_cls != nullptr && g_app_config_get_def_mid != nullptr) {
+      jobject app_cfg =
+          cur_env->CallStaticObjectMethod(g_app_config_cls, g_app_config_get_def_mid);
+      if (clear_exc(cur_env)) {
+        // Unexpected failure on caller's env; fall through to clean native worker.
+      } else if (app_cfg == nullptr) {
+        return false;
+      } else {
+        bool already_wrapped =
+            g_wrapped_app_config_weak != nullptr &&
+            cur_env->IsSameObject(g_wrapped_app_config_weak, app_cfg) == JNI_TRUE;
+        cur_env->DeleteLocalRef(app_cfg);
+        if (already_wrapped) {
+          return true;
+        }
+      }
+    }
+  } else if (!allow_unattached_spawn && env_rc == JNI_EDETACHED) {
     return false;
   }
 
@@ -392,7 +466,13 @@ bool ensure_app_config_trust_manager_wrapped_sync() {
       g_in_app_config_wrap_worker = false;
       return;
     }
-    wrapped = try_wrap_app_config_with_env(env);
+    AppConfigWrapStatus status = AppConfigWrapStatus::kFailed;
+    {
+      std::lock_guard<std::mutex> lock(g_wrap_mu);
+      status = wrap_app_config_locked(env);
+    }
+    wrapped = (status == AppConfigWrapStatus::kAlreadyWrapped ||
+               status == AppConfigWrapStatus::kNewlyWrapped);
     g_jvm->DetachCurrentThread();
     g_in_app_config_wrap_worker = false;
   });
