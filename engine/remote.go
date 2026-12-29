@@ -22,6 +22,7 @@ import (
 // Only Android may open a listener or accept a new computer. Pairings
 // survive listener shutdown. Runtime objects (jobs, cursors, files) do not.
 type remoteControl struct {
+	space   transferSpace // shared by all pairings using the phone's storage
 	mu      sync.Mutex
 	current *remoteServer
 	store   string

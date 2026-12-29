@@ -397,7 +397,7 @@ func TestPhoneExportRejectsSameSizeBodyReplacement(t *testing.T) {
 	writeSuffix("old!")
 	q := exportRequest{Session: x.Session, Format: "json", All: true, Bodies: true}
 	cmd, review := reviewPhoneExport(t, e, phoneExport(t, root, "", q))
-	if !review.ExceedsImportLimits || review.Source != closedHistory {
+	if review.Partial != 0 || review.Source != closedHistory {
 		t.Fatal(review)
 	}
 	writeSuffix("new!")

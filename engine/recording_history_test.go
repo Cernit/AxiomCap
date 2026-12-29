@@ -176,11 +176,13 @@ func TestHistoryReopenAnnotateAndExportBeyondMemory(t *testing.T) {
 		t.Fatal(item)
 	}
 	har := phoneExport(t, opt.Dir, "selection", exportRequest{Session: id, Format: "har", All: true})
-	if _, err := restarted.execute(har, nil); err == nil || !strings.Contains(err.Error(), "500") {
-		t.Fatal("HAR must report oversized session, not silently export RAM", err)
+	harCmd, harPreview := reviewPhoneExport(t, restarted, har)
+	harData := writeReviewedExport(t, restarted, harCmd, harPreview)
+	if result := commitImport(t, newEngine(), t.TempDir(), "har", harData); result.Count != 525 || result.Cached != rowLimit {
+		t.Fatal("HAR lost saved records", result)
 	}
 	got, p := exportFixture(t, restarted, opt.Dir, exportRequest{Session: id, Format: "json"})
-	if !p.ExceedsImportLimits || p.Count != 525 || p.Comments != 2 || p.Marks != 1 {
+	if p.Count != 525 || p.Comments != 2 || p.Marks != 1 {
 		t.Fatal(p)
 	}
 	for _, s := range []string{"token=private", "first step", "first comment", "last note", "aGVsbG8="} {
@@ -203,7 +205,7 @@ func TestHistoryReopenAnnotateAndExportBeyondMemory(t *testing.T) {
 	}
 	q.IDs = []string{last, first}
 	selected, report := exportFixture(t, restarted, opt.Dir, q)
-	if report.ExceedsImportLimits || report.Comments != 2 {
+	if report.Comments != 2 {
 		t.Fatal(report)
 	}
 	var subset archiveData
@@ -459,9 +461,13 @@ func TestHistoryObserverPersistsReportedBodies(t *testing.T) {
 		stopDisk(t, e)
 		fresh := newEngine()
 		data, reply := exportFixture(t, fresh, options.Dir, exportRequest{Session: x.Session, Format: "json", Bodies: true})
-		if !reply.ExceedsImportLimits {
-			t.Fatal("missing warning about large bodies")
+		if reply.Count != 1 {
+			t.Fatal(reply)
 		}
+		restored := newEngine()
+		root := t.TempDir()
+		r := commitImport(t, restored, root, "json", data)
+		data, _ = exportFixture(t, restored, root, exportRequest{Session: r.Session, Format: "json", Bodies: true})
 		var got archiveData
 		if err := json.Unmarshal(data, &got); err != nil || len(got.Rows) != 1 {
 			t.Fatal(err)
@@ -495,7 +501,7 @@ func TestPausedCaptureHistoryJSONRoundTrip(t *testing.T) {
 	}
 	cold := newEngine()
 	data, preview := exportFixture(t, cold, opt.Dir, exportRequest{Session: status.ID, Format: "json", Bodies: true, Comments: true})
-	if preview.Count != 2 || preview.Marks != 1 || preview.ExceedsImportLimits {
+	if preview.Count != 2 || preview.Marks != 1 {
 		t.Fatal(preview)
 	}
 	if len(data) != preview.Bytes || bytes.Contains(data, []byte("/paused")) || bytes.Contains(data, []byte("secret-query")) || !bytes.Contains(data, []byte("secret-header")) {

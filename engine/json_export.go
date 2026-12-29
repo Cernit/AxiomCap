@@ -23,22 +23,33 @@ func (o exportRequest) writeJSON(out io.Writer, s exportSource, report *exportRe
 	}
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
-	weight := 0
-	err = s.walk(o.Bodies, func(x *Exchange) error {
+	var links importLinks
+	// Inspect suffix lengths first. Large original bodies are written
+	// through a streaming Base64 encoder after the metadata is known.
+	err = s.walk(func(x *Exchange) error {
 		report.Count++
+		// Older response-only frames can lack a protocol or the original
+		// request. Preserve the available facts and mark omissions explicitly.
+		if x.Protocol == "" {
+			x.Protocol = "未知"
+		}
+		if x.Request == nil && x.Method != "" && x.Response != nil && x.Sent == nil {
+			x.Request = &Message{Method: x.Method, Partial: true}
+		}
 		o.shareExchange(x, report)
-		// Full disk archives may be bigger than a portable import. Warn in
-		// the preview instead of silently clipping bodies or dropping rows.
-		weight += x.weight()
-		if weight > byteLimit || report.Count > rowLimit ||
-			x.Request != nil && len(x.Request.Body) > bodyLimit ||
-			x.Response != nil && len(x.Response.Body) > bodyLimit {
-			report.ExceedsImportLimits = true
+		if report.Count > maxFrames {
+			return errors.New("超过 150000 条记录，请分批导出")
+		}
+		if _, err := links.add(x, x.ID, report.Count); err != nil {
+			return err
 		}
 		if report.Count > 1 {
 			if err := w.WriteByte(','); err != nil {
 				return err
 			}
+		}
+		if o.Bodies && s.history != nil && x.hasLargeBody() {
+			return s.history.writeLargeJSON(w, x)
 		}
 		return enc.Encode(x)
 	})
@@ -48,22 +59,16 @@ func (o exportRequest) writeJSON(out io.Writer, s exportSource, report *exportRe
 	if report.Count == 0 {
 		return errors.New("没有可导出的记录")
 	}
-	// Working sets must round-trip through the portable importer. Validate
-	// the shared rows while the output is still private to the preview or
-	// staged commit. Saved recordings may legitimately exceed these limits.
-	if s.history == nil {
-		if weight > byteLimit {
-			return errors.New("记录内容超过 16 MiB，请关闭正文或分批导出")
-		}
-		file := archiveData{Version: 1, Rows: s.rows}
-		if err := file.validateSession(); err != nil {
-			return err
-		}
+	if err := links.validate(); err != nil {
+		return err
 	}
 	if err := w.WriteByte(']'); err != nil {
 		return err
 	}
 	if o.Comments && len(s.marks) > 0 {
+		if err := validateMoments(s.marks); err != nil {
+			return err
+		}
 		raw, err := json.Marshal(s.marks)
 		if err != nil {
 			return err
@@ -76,6 +81,48 @@ func (o exportRequest) writeJSON(out io.Writer, s exportSource, report *exportRe
 		return err
 	}
 	return w.Flush()
+}
+
+func (r *recordingView) writeLargeJSON(w *bufio.Writer, x *Exchange) error {
+	if err := writeObjectPrefix(w, struct {
+		*Exchange
+		Request, Response *Message `json:",omitempty"`
+	}{Exchange: x}); err != nil {
+		return err
+	}
+	for _, original := range []struct {
+		key, side string
+		m         *Message
+	}{{"Request", "req", x.Request}, {"Response", "res", x.Response}} {
+		if _, err := fmt.Fprintf(w, `,"%s":`, original.key); err != nil {
+			return err
+		}
+		m := original.m
+		if m == nil || m.Size <= bodyLimit || len(m.Body) != bodyLimit {
+			enc := json.NewEncoder(w)
+			enc.SetEscapeHTML(false)
+			if err := enc.Encode(m); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := writeObjectPrefix(w, struct {
+			*Message
+			Body []byte `json:",omitempty"`
+		}{Message: m}); err != nil {
+			return err
+		}
+		if _, err := w.WriteString(`,"Body":"`); err != nil {
+			return err
+		}
+		if err := r.encodeBody(w, x.ID, original.side, m); err != nil {
+			return err
+		}
+		if _, err := w.WriteString(`"}`); err != nil {
+			return err
+		}
+	}
+	return w.WriteByte('}')
 }
 
 func (o exportRequest) shareMessage(original *Message) *Message {

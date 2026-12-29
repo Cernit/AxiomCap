@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
@@ -20,23 +21,31 @@ func (o exportRequest) writeHAR(out io.Writer, s exportSource, report *exportRep
 	if _, err := io.WriteString(out, `{"log":{"version":"1.2","creator":{"name":"AxiomCap","version":"0.1"},"entries":[`); err != nil {
 		return err
 	}
-	enc := json.NewEncoder(out)
+	w := bufio.NewWriterSize(out, 64<<10)
+	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
-	err := s.walk(o.Bodies, func(x *Exchange) error {
-		entry, ok := x.harEntry(o, report)
+	err := s.walk(func(x *Exchange) error {
+		stream, err := s.harStreams(x, o)
+		if err != nil {
+			return err
+		}
+		entry, ok := x.harEntry(o, report, stream)
 		if !ok {
 			report.Skipped++
 			return nil
 		}
-		if !o.sessionList && report.Count >= rowLimit {
-			return errors.New("超过 500 条 HTTP 记录，请筛选后再导出")
+		if report.Count >= maxFrames {
+			return errors.New("超过 150000 条 HTTP 记录，请筛选后再导出")
 		}
 		if report.Count > 0 {
-			if _, err := io.WriteString(out, ","); err != nil {
+			if _, err := w.WriteString(","); err != nil {
 				return err
 			}
 		}
 		report.Count++
+		if stream.request != nil || stream.response != nil {
+			return stream.write(w, &entry)
+		}
 		return enc.Encode(entry)
 	})
 	if err != nil {
@@ -45,8 +54,10 @@ func (o exportRequest) writeHAR(out io.Writer, s exportSource, report *exportRep
 	if report.Count == 0 {
 		return errors.New("没有可导出的 HTTP 请求")
 	}
-	_, err = io.WriteString(out, "]}}")
-	return err
+	if _, err := w.WriteString("]}}"); err != nil {
+		return err
+	}
+	return w.Flush()
 }
 
 func harVersion(protocol string) string {
@@ -60,7 +71,7 @@ func (m *Message) harWireSize() int64 {
 	return max(m.Size, int64(len(m.Body)))
 }
 
-func (x *Exchange) harEntry(o exportRequest, report *exportReport) (harEntry, bool) {
+func (x *Exchange) harEntry(o exportRequest, report *exportReport, stream harStreams) (harEntry, bool) {
 	req, resp := x.Request, x.Response
 	if o.Actual {
 		if x.Sent != nil {
@@ -114,7 +125,12 @@ func (x *Exchange) harEntry(o exportRequest, report *exportReport) (harEntry, bo
 		}
 	}
 	if req.Size > 0 || len(req.Body) > 0 {
-		if data, ok := o.harBody(req); ok && utf8.Valid(data) && !bytes.ContainsRune(data, 0) {
+		if stream.request != nil {
+			if stream.binaryRequest {
+				report.OmittedBodies++
+				entry.Request.Partial = true
+			}
+		} else if data, ok := o.harBody(req); ok && utf8.Valid(data) && !bytes.ContainsRune(data, 0) {
 			text := string(data)
 			entry.Request.PostData = &harPostData{MimeType: harMIME(req), Text: &text}
 		} else {
@@ -136,7 +152,11 @@ func (x *Exchange) harEntry(o exportRequest, report *exportReport) (harEntry, bo
 		r.Partial = resp.Partial
 		r.Content = harContent{Size: max(resp.Size, int64(len(resp.Body))), MimeType: harMIME(resp)}
 		if r.Content.Size > 0 {
-			if data, ok := o.harBody(resp); ok {
+			if stream.response != nil {
+				if stream.binaryResponse {
+					r.Content.Encoding = "base64"
+				}
+			} else if data, ok := o.harBody(resp); ok {
 				if !resp.Partial {
 					r.Content.Size = int64(len(data))
 				}
@@ -186,6 +206,9 @@ func (o exportRequest) harBody(m *Message) ([]byte, bool) {
 		return nil, false
 	}
 	if !m.Decoded && m.Headers.Get("Content-Encoding") != "" {
+		if m.Size > bodyLimit {
+			return nil, false
+		}
 		view := bodyPreview(m)
 		if view.Body != nil {
 			return view.Body, true

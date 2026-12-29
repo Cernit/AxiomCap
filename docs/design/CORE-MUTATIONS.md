@@ -27,7 +27,7 @@
 | 手机入口 | 提交内容与返回 | 执行前的检查 |
 | --- | --- | --- |
 | `records_annotate` | `Read` 提交本机生成的操作 ID、会话、来源和选区。工作集用 `workingSet`，本机长会话列表用 `session`。`revision` 使用本机 `RowVersion` 的十进制字符串。返回 `count`、`changed` | 每批最多 500 条。逐行校验同一会话、版本及重复项，再整批写入。已移出内存的记录直接追加存档版本。存档写入无法确认时保留工作集结果，回执为 `outcome_unknown` |
-| `sessionImportPreview` → `sessionImport` | `Action` 取 `json`、`har`、`http` 或 `https`。每次交付新读取句柄。预览返回 `Count`、`Bytes`、`Evictions`，成功返回 `sessionId`。单报文还有 `recordId` | 重新读取全部字节，复查原始协议、文件摘要和将移出工作集的记录及版本。单条 HTTP 上限 1 MiB，HAR 16 MiB，JSON 32 MiB |
+| `sessionImportPreview` → `sessionImport` | `Action` 取 `json`、`har`、`http` 或 `https`。每次交付新读取句柄。预览返回 `Count`、`Cached`、`Bytes`、`Evictions`，成功返回 `sessionId`。单报文还有 `recordId` | 流式复读并写入临时存档，复查原始协议、文件摘要和将移出工作集的记录及版本。单条 HTTP 上限 1 MiB，HAR 512 MiB，JSON 8 GiB |
 | `practiceOpen` → `practiceClose` | Android 在「分析 → 练习」从安装包载入三份离线记录。练习期间的本地读取和标注携带本次练习的 `Practice` 标识 | 在独立内存中解析，不发布到历史或真实工作集。退出时按标识释放本次数据，过期操作不能访问新练习 |
 | `sessionExportPreview` → `sessionExport` | `Read` 传会话、格式、有序 `recordIds` 或 `wholeSource: true` 和导出选项。预览返回 `source`、`Count`、`bytes`、`Marks`。成功后 `state` 为 `succeeded` | 本机 `sessionList` 和 `sessionSelection` 按有序编号读取完整列表或选区。抓包中固定已写入的位置和最新内存版本，停止后读取已关闭的存档。其他调用仍按存档或工作集选择单一来源。复核来源版本和文件全部字节后才打开目标 |
 | `schemaChangePreview` → `schemaChange` | `Action` 取 `import`、`select`、`remove`，带 `ExpectedRevision` 和 `Files` 或分组 `ID`。预览含 `BaseRevision`、`Groups`，成功返回 `revision` | 再读输入，核对文件、分组和库版本，提交前复核授权。预览不改变已启用的库 |
@@ -49,9 +49,9 @@
 | --- | --- | --- |
 | `records_annotate` | `targets` 中每条提供 `recordId`、`revision`。结果返回 `count` 和实际改动数 `changed` | 仅 `workingSet`，一次 1–500 条。遗漏字段保留，空串清除。色标可批量修改，备注限单条、最多 500 个 Unicode 码点。任一行缺失或过期都不改动整批 |
 | `files_stage` | 每个文件固定 `uploadId`、`name`、`size`，从 `offset: 0` 开始发送 Base64 `data`。返回 `fileId`、`next`、`size`、`expiresMs` | 只接受文件名。按 `next` 续传，已写字节不能替换。`next == size` 才可导入 |
-| `session_import` | 提交已完成的 `fileId`，成功后返回新 `sessionId` | 支持 HAR、AxiomCap JSON、.axcap 以及至多 1 MiB 的单条 .http 或 .https 离线报文。完成后新会话直接可见 |
-| `session_export` | 提交 `source`、列表 `version`、`format` 和范围。完成后返回 `fileId` 与 `fileExpiresMs` | 必须明确选用非空 `recordIds` 或 `wholeSource: true`，后者忽略筛选。支持工作集、抓包中快照和已关闭存档，导出内容见下文 |
-| `files_read` | 用导出返回的 `fileId`、`offset` 获取 Base64 `data`。按 `next` 读取至 `size` | 仅发起导出的电脑可以下载。不能读取上传文件、任意路径、其他电脑的文件或已过期文件。下载后的副本无法收回 |
+| `session_import` | 提交已完成的 `fileId`，成功后返回新 `sessionId` | 支持 AxiomCap JSON（`.axcap`、`.json`）8 GiB、HAR 512 MiB 和单条离线 HTTP（`.http`、`.https`）1 MiB。完成后新会话直接可见，释放上传文件 |
+| `session_export` | 提交 `source`、列表 `version`、`format` 和范围。完成后返回 `fileId` 与初始截止时间 `fileExpiresMs` | 必须明确选用非空 `recordIds` 或 `wholeSource: true`，后者忽略筛选。支持工作集、抓包中快照和已关闭存档，导出内容见下文 |
+| `files_read` | 用导出返回的 `fileId`、`offset` 获取 Base64 `data`。按 `next` 读取至 `size`，以最新的 `expiresMs` 为准 | 仅发起导出的电脑可以下载。不能读取上传文件、任意路径、其他电脑的文件或已过期文件。下载后的副本无法收回 |
 | `session_delete` | `instanceId` 和 `sessionId`，预览工作集及存档数量 | 删除整个会话及其本机正文、标注和重发列表。活动会话、写入收尾、等待或重放中不可删除。审批后目标变化须重新核对 |
 | `schema_list` | `{}` 返回 `revision`、`active` 和 `groups` | 只提供类型库摘要，不返回描述文件。以下三项变更需提交 `expectedRevision` |
 | `schema_import` | 提交 `fileIds`，成功后启用对应分组并返回新版本 | 1–32 个 .proto 合计最多 512 KiB，或一个 .protoset 最多 2 MiB。预览只编译和校验。最多保留 16 组、合计 8 MiB |
@@ -73,10 +73,17 @@
 手机和配对客户端共用[导入校验](../../engine/file_import.go)和[导出数据源选择](../../engine/file_export.go)。手机选区只要有一条记录尚未保存，就从工作集按原顺序重新取整组选区。配对客户端指定存档和版本后，缺少记录或版本变化都会返回错误。预览和提交使用同一个[导出实现](../../engine/mutation_export.go)，[手机端](../../engine/mutation_local_export.go)核对暂存内容后才打开目标文档。
 
 - **网址和头字段**。两种格式都包含网址和头字段。原始头字段可能含 Cookie 和凭据。关闭 `includeQuery` 仅移除请求地址的查询串，无法清除头字段、正文和其他业务数据中的敏感内容。
-- **可选内容**。默认不附查询串、正文或备注。用 `includeBodies` 和 `includeComments` 选择是否附加正文与备注。HAR 默认使用原始请求与上游响应，`actual: true` 优先实际发出与交付。HAR 只保留可表示的 HTTP 交换，最多 500 条、16 MiB。
-- **AxiomCap JSON**。保存所有已保留的报文版本、色标与检查结果。时间标记要求包含备注，且导出覆盖完整的已关闭存档。手机「导出当前列表」由 Go 核对是否覆盖完整存档。手工选区即使恰好选中全部记录也不附时间标记。存档可能包含大于正文预览的内容，导出文件也可能超过手机重新导入的记录或正文上限。
-- **引用与配额**。每块最多 192 KiB 原始数据。每台电脑的上传和下载各最多 32 个引用、合计各 32 MiB。文件引用最长存活五分钟，撤销或关闭时释放。输入由安卓文档选择器或客户端选择文件，远端只传字节和本次连接的文件引用。HTTP 不接受本机路径、FD、内部引擎命令、票据、`Original` 或任意重放目标。客户端不共享未提交的编辑。
+- **可选内容**。配对客户端默认不附查询串、正文或备注。用 `includeBodies` 和 `includeComments` 选择是否附加正文与备注。HAR 默认使用原始请求与上游响应，`actual: true` 优先实际发出与交付。HAR 只保留可表示的 HTTP 交换。
+- **AxiomCap JSON**。保存所有已保留的报文版本、色标与检查结果。时间标记要求包含备注，且导出覆盖完整的已关闭存档。手机「导出当前列表」由 Go 核对是否覆盖完整存档。手工选区即使恰好选中全部记录也不附时间标记。手机和配对电脑的导入、导出上限一致，JSON 为 8 GiB，HAR 为 512 MiB。两种格式均支持最多 15 万条、原始请求和响应正文各 64 MiB。工作集仍受 500 条和 16 MiB 限制。
 - **变更后的内存**。导入和重放均模拟工作集淘汰，执行前核对相同记录和版本。等待项不会被淘汰。重放响应到达时若空间不足，宁可让该子记录离开工作集，也不会扩大原计划的淘汰范围。记录能否从历史读回取决于该会话是否已启用并成功写入存档。
+
+### 文件传输与手机存储
+
+- **分块传输**　每块最多 192 KiB 原始数据，`size`、`offset`、`next` 和预览中的 `bytes` 使用 64 位字节数。每台电脑的上传、下载分开计算，每个方向最多同时暂存 32 个文件，合计 8 GiB。同一电脑的网页和 MCP 共用额度，上传按声明的整份文件大小计入。
+- **文件有效期**　每次成功上传或下载一块，手机把该文件的截止时间延至 30 分钟后。读取文件进行预览或导入期间暂停回收，读取结束后重新计时。成功导入后立即释放上传文件，导出文件可在到期前重复下载。解除配对或关闭监听时释放相关文件。配对码和排队任务各自的截止时间保持不变。
+- **手机存储**　[空间检查](../../engine/transfer_space.go)会扣除其他传输尚未写入的预留量，并留出 64 MiB。上传按声明大小检查，导出按预览的实际字节数检查，导入另算新存档的记录、索引、正文和必要的排序副本。已写入的上传文件已计入磁盘用量。长任务会在执行前和分块写入期间复查。空间不足时清理未完成的输出，保留原有会话。
+- **长任务**　会话预览超过一秒时可能先返回 `preparing`。继续用同一个 `operationId` 查询 `operations_get`，手机会自动处理。排队的两分钟从预览完成后计算。
+- **文件访问**　客户端只传字节和当前连接的文件引用，不传路径、文件描述符、内部引擎命令、票据、`Original` 或任意重放目标。客户端各自保留未提交的编辑。
 
 ## 失败与审计
 
@@ -86,6 +93,7 @@
 | `unauthorized`、`forbidden`、`needs_device_action` | 核对配对、请求来源和设备状态。重新配对后旧引用与回执失效 |
 | `revision_conflict`、`confirmation_expired`、`stale_session` | 重新读取版本、目标和影响范围，重新取得用户意图后用新 ID 提交 |
 | `not_found` | 目标已移除、不可见、文件尚未完成或引用失效。查不到操作结果时先在手机核实 |
+| `storage_low` | 手机的可用空间不足。请为暂存文件、新存档和 64 MiB 余量腾出空间。分块上传失败时重新上传。若已完成上传且确认导入失败，可在文件有效期内用原 `fileId` 和新的 `operationId` 重试导入 |
 | `history_active`、`history_closing`、`history_damaged`、`storage_failed` | 核对会话是否仍在采集、收尾或存储失败。查看本机记录，不能声称已经持久化 |
 | `busy`、`timeout`、`internal_error` 或连接中断 | 等待、检查配额和连接。对已发送的写操作先查询原 ID，不能重发来探测结果 |
 | `outcome_unknown` | 可能已发出请求，或工作集已修改但无法确认存档写入。检查子记录、目标系统或存档，由用户决定下一步 |

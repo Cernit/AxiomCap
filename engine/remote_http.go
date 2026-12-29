@@ -40,7 +40,7 @@ func remoteError(w http.ResponseWriter, err error) {
 		status = http.StatusConflict
 	case errReadBusy:
 		status = http.StatusTooManyRequests
-	case errReadDamaged, errStorage, errOutputLimit:
+	case errReadDamaged, errStorage, errStorageLow, errOutputLimit:
 		status = http.StatusUnprocessableEntity
 	case context.Canceled, context.DeadlineExceeded, errMutationTimeout:
 		status, err = http.StatusRequestTimeout, errMutationTimeout

@@ -82,12 +82,23 @@ func mutationStub(t *testing.T, path string, data []byte, w http.ResponseWriter)
 			t.Errorf("changed annotation patch: %s", body)
 		}
 	case "/v1/files_stage":
+		if strings.Contains(body, `"offset":8589934591`) {
+			if !strings.Contains(body, `"size":8589934592`) || !strings.Contains(body, `"data":"YQ=="`) {
+				t.Error("lost final upload byte")
+			}
+			io.WriteString(w, `{"fileId":"staged","next":8589934592}`)
+			return true
+		}
 		if !strings.Contains(body, `"offset":0`) || len(body) <= 4096 {
 			t.Error("lost staged bytes")
 		}
 		io.WriteString(w, `{"fileId":"staged","next":196608}`)
 		return true
 	case "/v1/files_read":
+		if strings.Contains(body, `"offset":8589934591`) {
+			io.WriteString(w, `{"data":"YQ==","next":8589934592}`)
+			return true
+		}
 		if !strings.Contains(body, `"offset":0`) {
 			t.Error("lost offset")
 		}
@@ -154,8 +165,18 @@ func checkMutationTools(t *testing.T, tools []*mcp.Tool, call func(string, strin
 	}
 	call("records_annotate", `{`+scope+`,"targets":[`+target+`,`+target+`],"comment":"both"}`, "validating", true)
 	call("files_stage", stage+`"demo.har","data":"`+strings.Repeat("A", 262144)+`"}`, "196608", false)
+	large := strings.Replace(stage, "196608", "8589934592", 1)
+	call("files_stage", large+`"large.axcap","data":"`+strings.Repeat("A", 262144)+`"}`, "196608", false)
+	last := strings.Replace(large, `"offset":0`, `"offset":8589934591`, 1)
+	call("files_stage", last+`"large.json","data":"YQ=="}`, "8589934592", false)
+	for _, ext := range []string{"HaR", "https", "http", "Proto", "protoset"} {
+		call("files_stage", large+`"large.`+ext+`","data":"YQ=="}`, "validating", true)
+	}
+	call("files_stage", strings.Replace(large, "8589934592", "8589934593", 1)+`"large.json","data":"YQ=="}`, "validating", true)
 	call("files_stage", stage+`"../demo.har","data":"YQ=="}`, "validating", true)
 	call("files_read", `{"offset":0,"fileId":`+id+`}`, "196608", false)
+	call("files_read", `{"offset":8589934591,"fileId":`+id+`}`, "8589934592", false)
+	call("files_read", `{"offset":8589934592,"fileId":`+id+`}`, "validating", true)
 	call("session_import", `{`+op+`,"fileId":`+id+`}`, "pending", false)
 	call("session_import", `{`+op+`,"path":"demo.har"}`, "validating", true)
 	call("session_delete", `{`+op+`,`+session+`}`, "pending", false)

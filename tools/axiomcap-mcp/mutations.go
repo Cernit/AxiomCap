@@ -28,14 +28,14 @@ type annotate struct {
 type stagedFile struct {
 	Upload string `json:"uploadId" jsonschema:"New random ID per file. Keep unchanged for its chunks."`
 	Name   string `json:"name" jsonschema:"Leaf name with .har, .axcap, .json, .http, .https, .proto or .protoset extension"`
-	Size   int    `json:"size" jsonschema:"Total bytes before base64 encoding"`
-	Offset int    `json:"offset" jsonschema:"Byte offset. Start at zero then use next."`
+	Size   int64  `json:"size" jsonschema:"Original bytes. AxiomCap JSON up to 8 GiB, HAR up to 512 MiB, single HTTP messages up to 1 MiB."`
+	Offset int64  `json:"offset" jsonschema:"Byte offset. Start at zero then use next."`
 	Data   string `json:"data" jsonschema:"Base64 of up to 196608 bytes from the exported file"`
 }
 
 type fileRead struct {
 	File   string `json:"fileId" jsonschema:"Issued only by a successful session_export on this connection"`
-	Offset int    `json:"offset" jsonschema:"Byte offset. Start at zero then use next until next equals size."`
+	Offset int64  `json:"offset" jsonschema:"Byte offset. Use next until it equals size. Each successful chunk renews the 30 minute idle expiry."`
 }
 
 type sessionImport struct {
@@ -129,14 +129,26 @@ func mutationSchema(name string, in *jsonschema.Schema) {
 		in.Else = &jsonschema.Schema{Not: change()}
 	case "files_stage":
 		fields["uploadId"].Pattern = "^[A-Za-z0-9_-]{16,64}$"
-		fields["size"].Minimum, fields["size"].Maximum = new(1.0), new(33554432.0)
-		fields["offset"].Minimum = new(0.0)
+		fields["size"].Minimum, fields["size"].Maximum = new(1.0), new(float64(remote.SessionFileBytes))
+		fields["offset"].Minimum, fields["offset"].Maximum = new(0.0), new(float64(remote.SessionFileBytes-1))
+		fileLimit := func(suffix string, size float64) *jsonschema.Schema {
+			return &jsonschema.Schema{
+				If:   &jsonschema.Schema{Properties: map[string]*jsonschema.Schema{"name": {Pattern: suffix}}},
+				Then: &jsonschema.Schema{Properties: map[string]*jsonschema.Schema{"size": {Maximum: &size}}},
+			}
+		}
+		in.AllOf = []*jsonschema.Schema{
+			fileLimit(`\.[hH][aA][rR]$`, remote.HARFileBytes),
+			fileLimit(`\.[hH][tT][tT][pP][sS]?$`, remote.HTTPFileBytes),
+			fileLimit(`\.[pP][rR][oO][tT][oO]$`, remote.ProtoSourceBytes),
+			fileLimit(`\.[pP][rR][oO][tT][oO][sS][eE][tT]$`, remote.ProtoSetBytes),
+		}
 		fields["data"].MinLength, fields["data"].MaxLength = new(4), new(262144)
 		fields["name"].Pattern = `^[^/\\:\x00-\x1f]+$`
 		fields["name"].MaxLength = new(256)
 	case "files_read":
 		fields["fileId"].Pattern = id
-		fields["offset"].Minimum = new(0.0)
+		fields["offset"].Minimum, fields["offset"].Maximum = new(0.0), new(float64(remote.SessionFileBytes-1))
 	case "session_import":
 		fields["fileId"].Pattern = id
 	case "session_export":
@@ -183,10 +195,10 @@ func mutationSchema(name string, in *jsonschema.Schema) {
 
 func addMutations(s *mcp.Server, p *phone) {
 	addOperation[annotate](s, p, "records_annotate", "Update highlights or one comment on explicit request. Verify working-set revisions first.", false)
-	addOperation[stagedFile](s, p, "files_stage", "Stage a user-provided file chunk on the phone. No local paths. Verify next equals size before import.", false)
+	addOperation[stagedFile](s, p, "files_stage", "Stage one file chunk on the phone. No local paths. Verify next equals size before import. Successful chunks renew the 30 minute idle timeout.", false)
 	addRead[fileRead](s, p, "files_read", "Read one sensitive export chunk only with explicit permission to disclose it to this client.")
-	addOperation[sessionImport](s, p, "session_import", "Import staged HAR, AxiomCap data or one offline HTTP message. Check preview.evictions.", false)
-	addOperation[sessionExport](s, p, "session_export", "Export original headers. Include bodies, comments or query strings only on explicit request.", false)
+	addOperation[sessionImport](s, p, "session_import", "Import staged HAR, AxiomCap data or one offline HTTP message. Check preview.evictions. Poll operations_get while preparing, pending or executing.", false)
+	addOperation[sessionExport](s, p, "session_export", "Export original headers. Include bodies, comments or query strings only on explicit request. Poll operations_get while preparing, pending or executing.", false)
 	addOperation[sessionOperation](s, p, "session_delete", "Irreversibly delete the entire session and its data. Require explicit consent for this session.", false)
 	addRead[installedInput](s, p, "plugins_list", "List installed plugins by priority. Use includeSettings for forms and save version for edits.")
 	addOperation[configurePlugin](s, p, "plugin_configure", "Disable, reprioritize or edit an installed plugin. Saving settings disables it and resets its runtime.", false)

@@ -9,11 +9,7 @@ import (
 )
 
 func (e *Engine) testImport(root, format string, data []byte, expected *importConfirmation) (importReport, error) {
-	file, err := readImportFile(format, data, 0)
-	if err != nil {
-		return importReport{}, err
-	}
-	return e.importSession(root, file, expected, nil)
+	return e.importSession(root, format, bytes.NewReader(data), expected, nil)
 }
 
 func commitImport(t *testing.T, e *Engine, root, format string, data []byte) importReport {
@@ -48,12 +44,12 @@ func TestImportOwnsDetachedDocumentOnEveryExit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		input, err := readImportFile(tc.format, []byte("ignored"), fd)
+		input, err := newEngine().localImport(command{Op: "sessionImportPreview", Path: root, Action: tc.format, Data: []byte("ignored"), FD: fd})
 		if syscall.Fstat(fd, &syscall.Stat_t{}) != syscall.EBADF {
 			t.Fatal("detached descriptor remained open", tc)
 		}
 		if tc.path == sample && tc.format == "har" {
-			if err != nil || !bytes.Equal(input.data, data) || input.digest != fileDigest(data) {
+			if err != nil || input.(localImportReport).Bytes != len(data) || input.(localImportReport).Digest != fileDigest(data) {
 				t.Fatal("preview did not bind the original document bytes", err)
 			}
 		} else if err == nil {

@@ -79,7 +79,7 @@ func (p *remotePeer) requestSchema(ctx context.Context, action string, q schemaR
 					return schemaList{}, errReadInvalid
 				}
 				seen[id] = true
-				f, until, err := p.uploaded(id, true)
+				f, until, err := p.uploadedSchema(id)
 				if err != nil {
 					return schemaList{}, err
 				}

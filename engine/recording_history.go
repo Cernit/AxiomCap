@@ -263,29 +263,46 @@ func (e *Engine) openHistory(s recordStore) (any, error) {
 	return map[string]any{"Moments": m.Moments, "Count": len(order), "Partial": partial}, nil
 }
 
-// Build a complete, private directory before changing the working set.
-// Recheck the approved file import evictions under the same lock as inserting rows.
-// A failed staging write or a stale preview leaves history and memory untouched.
-func (e *Engine) importRows(root string, rows []Exchange, marks []moment, validate func() error) (result error) {
+// The restore command and the in-memory practice workspace already have
+// bounded, trusted rows. External sessions instead feed the same writer
+// incrementally and publish just their most recent working set.
+func (e *Engine) importRows(root string, rows []Exchange, marks []moment, validate func() error) error {
 	if len(rows) == 0 || len(marks) > maxMoments {
 		return errRecording
 	}
-	var s recordStore
+	var temp string
 	if root != "" {
 		var err error
-		s, err = openStore(root, rows[0].Session)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(root, 0700); err != nil {
-			return err
-		}
-		temp, err := os.MkdirTemp(root, ".import-*")
+		temp, err = stageDirectory(root)
 		if err != nil {
 			return err
 		}
 		defer os.RemoveAll(temp)
 		if err := (recordStore{temp}).writeImport(rows, marks); err != nil {
+			return err
+		}
+	}
+	return e.publishImport(root, temp, rows[0].Session, rows, marks, validate)
+}
+
+func stageDirectory(root string) (string, error) {
+	if !filepath.IsAbs(root) {
+		return "", errRecording
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(root, ".import-*")
+}
+
+// Recheck the approved evictions under the same lock as inserting rows.
+// A failed staging write or a stale preview leaves history and memory untouched.
+func (e *Engine) publishImport(root, temp, id string, rows []Exchange, marks []moment, validate func() error) (result error) {
+	var s recordStore
+	if root != "" {
+		var err error
+		s, err = openStore(root, id)
+		if err != nil {
 			return err
 		}
 		e.history.publish.Lock()
@@ -320,7 +337,6 @@ func (e *Engine) importRows(root string, rows []Exchange, marks []moment, valida
 		e.historyChangedLocked()
 		e.bindHistoryLocked(s)
 	}
-	id := rows[0].Session
 	if len(marks) > 0 && len(e.moments[id]) == 0 && id != e.session {
 		e.moments[id] = marks
 	}
@@ -332,51 +348,61 @@ func (e *Engine) importRows(root string, rows []Exchange, marks []moment, valida
 	return nil
 }
 
+func (s recordStore) importWriter(session string) (*recordWriter, error) {
+	f, err := os.OpenFile(filepath.Join(s.dir, "traffic"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	return &recordWriter{recordStore: s, f: f, seen: make(map[string]diskChecks),
+		meta: recordingStatus{ID: session, Limit: sessionFileLimit, BodyKiB: maxStoredBody >> 10}}, nil
+}
+
+func (w *recordWriter) appendImport(x Exchange) error {
+	if x.Session != w.meta.ID {
+		return errRecording
+	}
+	if w.meta.Count == 0 || x.At < w.meta.Started {
+		w.meta.Started = x.At
+		switch x.Source {
+		case "离线明文", harSource, jsonSource:
+			w.meta.OfflineTitle = cmp.Or(x.Host, x.IP, "未知目标")
+		}
+	}
+	w.meta.Ended = max(w.meta.Ended, x.At+x.Duration+x.WaitMs)
+	x.describeRecord()
+	return w.appendRow(x)
+}
+
+func (w *recordWriter) finishImport(hosts int, marks []moment) error {
+	if err := w.f.Sync(); err != nil {
+		return err
+	}
+	w.meta.HostCount, w.meta.Moments = hosts, marks
+	if err := w.writeMeta(w.meta); err != nil {
+		return err
+	}
+	if err := syncImportPath(filepath.Join(w.dir, "info")); err != nil {
+		return err
+	}
+	return syncImportPath(w.dir)
+}
+
 func (s recordStore) writeImport(rows []Exchange, marks []moment) error {
-	f, err := os.OpenFile(filepath.Join(s.dir, "traffic"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	w, err := s.importWriter(rows[0].Session)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	first := &rows[0]
+	defer w.f.Close()
 	hosts := make(map[string]struct{})
-	w := recordWriter{recordStore: s, f: f, seen: make(map[string]diskChecks),
-		meta: recordingStatus{ID: first.Session, Moments: marks, Limit: 1 << 30, BodyKiB: bodyLimit >> 10}}
-	for i := range rows {
-		x := rows[i]
-		if x.Session != first.Session {
-			return errRecording
-		}
-		if x.At < first.At {
-			first = &rows[i]
-		}
-		w.meta.Ended = max(w.meta.Ended, x.At+x.Duration+x.WaitMs)
+	for _, x := range rows {
 		if x.Host != "" {
 			hosts[x.Host] = struct{}{}
 		}
-		x.describeRecord()
-		if err := w.appendRow(x); err != nil {
+		if err := w.appendImport(x); err != nil {
 			return err
 		}
 	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	// appendRow already tracks the app, source and all per-row counters.
-	w.meta.Started, w.meta.HostCount = first.At, len(hosts)
-	switch first.Source {
-	case "离线明文", harSource, jsonSource:
-		w.meta.OfflineTitle = cmp.Or(first.Host, first.IP, "未知目标")
-	}
-	// The directory is still private. Flush both the archive identity and
-	// the directory entries before publishing it alongside existing sessions.
-	if err := s.writeMeta(w.meta); err != nil {
-		return err
-	}
-	if err := syncImportPath(filepath.Join(s.dir, "info")); err != nil {
-		return err
-	}
-	return syncImportPath(s.dir)
+	return w.finishImport(len(hosts), marks)
 }
 
 func syncImportPath(path string) error {

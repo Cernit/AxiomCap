@@ -54,6 +54,215 @@ function tab(fetch, globals = {}) {
 const failure = error => ({ok: false, json: async () => ({error})});
 const success = body => ({ok: true, json: async () => body});
 
+function transferTab(fetch, globals) {
+  const run = tab((path, opts) => fetch(path.slice(4), JSON.parse(opts.body)), globals);
+  run('page = {sessionId:"session",source:"closedHistory",version:"list",items:[]};' +
+    'recordMutations.configure({instanceId:"instance",operations:["session_export","session_import"],' +
+    'detailFields:["url","headers","notes","bodies","checks","messages"]});' +
+    '$("exportScope").value = "whole"; $("exportFormat").value = "json";');
+  return run;
+}
+
+const transferChunk = 192 * 1024;
+const exportReceipt = bytes => success({action:"session_export", state:"succeeded", operationId:"op",
+  fileId:"archive", sessionId:"session", fileExpiresMs:1000, preview:{format:"json",bytes}});
+
+test("file picker enforces each phone limit before reading and uploads at most one chunk at a time", async () => {
+  const slices = [], calls = [];
+  const fixture = {
+    slice(start, end) {
+      slices.push([start,end]);
+      return {arrayBuffer: async () => new ArrayBuffer(end - start)};
+    }
+  };
+  const run = transferTab((op, q) => { calls.push([op,q.size,q.offset,q.data.length]); return failure("storage_low"); }, {fixture});
+  run('$("sessionFile").files = [fixture]');
+  for (const [name, limit] of [["a.AXCAP",2**33],["a.json",2**33],["a.HaR",2**29],["a.https",2**20]]) {
+    fixture.name = name;
+    fixture.size = limit + 1;
+    await run('$("requestImport").onclick()');
+    assert.match(run('$("mutationStatus").textContent'), /超出大小限制/);
+    fixture.size = limit;
+    await run('$("requestImport").onclick()');
+    assert.match(run('$("mutationStatus").textContent'), /手机可用存储空间不足/);
+    assert.deepEqual(slices.splice(0), [[0,transferChunk]]);
+    assert.deepEqual(calls.splice(0), [["files_stage",limit,0,262144]]);
+  }
+});
+
+test("an upload cannot submit a session until every chunk has a matching receipt", async () => {
+  for (const changesFile of [false,true]) {
+    const size = transferChunk + 1;
+    const calls = [], ids = new Set();
+    const run = transferTab((op, q) => {
+      if (op === "files_stage") {
+        ids.add(q.uploadId);
+        const n = atob(q.data).length;
+        calls.push([op,q.offset,n]);
+        return success({fileId:changesFile && q.offset ? "different" : "staged",size,next:q.offset + n});
+      }
+      calls.push([op,q.fileId]);
+      return failure("storage_low");
+    }, {fixture:{name:"session.json",size,slice:(a,b) => new Blob([new Uint8Array(Math.min(b,size) - a)])}});
+    await run('$("sessionFile").files = [fixture]; $("requestImport").onclick()');
+    const expected = [["files_stage",0,transferChunk],["files_stage",transferChunk,1]];
+    if (!changesFile) expected.push(["session_import","staged"]);
+    assert.deepEqual(calls, expected);
+    assert.equal(ids.size, 1);
+    assert.match(run('$("mutationStatus").textContent'), changesFile ? /传输已停止/ : /手机可用存储空间不足/);
+  }
+});
+
+test("retrying after the phone runs out of space reuses only the selected upload, with a new operation ID", async () => {
+  const calls = [], ids = [], fixture = {name:"one.json",size:1,slice:() => new Blob(["a"])};
+  let uploads = 0;
+  const run = transferTab((op, q) => {
+    if (op === "files_stage") {
+      calls.push([op,q.name]);
+      return success({fileId:"file" + ++uploads,size:1,next:1});
+    }
+    ids.push(q.operationId);
+    calls.push([op,q.fileId]);
+    if (ids.length === 1) return failure("storage_low");
+    if (ids.length === 2) return success({state:"failed",action:op,error:"storage_low",operationId:q.operationId});
+    return failure("not_found");
+  }, {fixture});
+  await run('$("sessionFile").files = [fixture]; $("requestImport").onclick()');
+  assert.match(run('$("requestImport").textContent'), /重试导入/);
+  await run('$("requestImport").onclick()');
+  assert.match(run('$("mutationStatus").textContent'), /无需重新上传/);
+  await run('$("sessionFile").files = [{...fixture,name:"two.json"}]; $("sessionFile").onchange(); $("requestImport").onclick()');
+  assert.match(run('$("mutationStatus").textContent'), /上传文件已过期/);
+  assert.equal(run('$("requestImport").textContent'), "上传并导入");
+  await run('$("requestImport").onclick()');
+  assert.equal(new Set(ids).size, 4);
+  assert.deepEqual(calls, [["files_stage","one.json"],["session_import","file1"],["session_import","file1"],
+    ["files_stage","two.json"],["session_import","file2"],["files_stage","two.json"],["session_import","file3"]]);
+});
+
+test("a slow export polls the same operation and waits for each disk write before downloading more", async () => {
+  const events = [], size = transferChunk + 3;
+  let operation;
+  const stream = {
+    async write(bytes) { await Promise.resolve(); events.push(["write",bytes.length,bytes[0]]); },
+    close() { events.push("close"); },
+    abort() { events.push("abort"); }
+  };
+  const run = transferTab((op, q) => {
+    if (op === "session_export") {
+      operation = q.operationId;
+      return success({action:op,operationId:operation,state:"preparing"});
+    }
+    if (op === "operations_get") {
+      events.push([op,q.operationId]);
+      return exportReceipt(size);
+    }
+    events.push([op,q.offset]);
+    const n = Math.min(transferChunk, size - q.offset);
+    return success({fileId:q.fileId,size,next:q.offset + n,expiresMs:90000,data:btoa("x".repeat(n))});
+  }, {showSaveFilePicker: async ({suggestedName}) => {
+    events.push(suggestedName);
+    return {createWritable: async () => stream};
+  }});
+  run("let resume; setTimeout = fn => { resume = fn; };");
+  await run('$("requestExport").onclick()');
+  assert.match(run('$("mutationStatus").textContent'), /正在校验/);
+  await run("resume()");
+  await run('$("downloadFile").onclick()');
+  assert.deepEqual(events, [["operations_get",operation],"AxiomCap-session.json",
+    ["files_read",0],["write",transferChunk,120],["files_read",transferChunk],["write",3,120],"close"]);
+  assert.ok(run('$("downloadFile").textContent.includes(clock(90000))'));
+  assert.equal(run('$("downloadFile").disabled'), false);
+});
+
+test("a mismatched chunk aborts an 8 GiB export without committing a partial file", async () => {
+  const events = [], size = 2**33;
+  const stream = {
+    write(bytes) { events.push(bytes.length); },
+    close() { events.push("close"); },
+    abort() { events.push("abort"); }
+  };
+  const run = transferTab((op, q) => {
+    if (op === "session_export") return exportReceipt(size);
+    return success({fileId:q.fileId,size,next:transferChunk,data:btoa("x".repeat(transferChunk))});
+  }, {showSaveFilePicker: async () => ({createWritable: async () => stream})});
+  await run('$("requestExport").onclick()');
+  await run('$("downloadFile").onclick()');
+  assert.deepEqual(events, [transferChunk,"abort"]);
+  assert.match(run('$("mutationStatus").textContent'), /分块位置不一致/);
+});
+
+test("a cancelled destination picker leaves the export available without requesting any bytes", async () => {
+  const calls = [];
+  const run = transferTab(op => { calls.push(op); return exportReceipt(2**33); },
+    {showSaveFilePicker: async () => { throw new DOMException("cancelled", "AbortError"); }});
+  await run('$("requestExport").onclick()');
+  await run('$("downloadFile").onclick()');
+  assert.deepEqual(calls, ["session_export"]);
+  assert.match(run('$("mutationStatus").textContent'), /已取消保存/);
+  assert.equal(run('$("downloadFile").hidden || $("downloadFile").disabled'), false);
+});
+
+test("browser scratch storage is removed if a large download runs out of disk space", async () => {
+  const events = [], size = 2**33;
+  const dir = {
+    async getFileHandle(name) {
+      events.push(["open",name]);
+      return {createWritable: async () => ({
+        write() { throw new Error("quota"); },
+        abort() { events.push("abort"); }
+      })};
+    },
+    async removeEntry(name) { events.push(["remove",name]); }
+  };
+  const run = transferTab((op, q) => op === "session_export" ? exportReceipt(size) :
+    success({fileId:q.fileId,size,next:3,data:"YWJj"}), {navigator:{storage:{getDirectory: async () => dir}}});
+  await run('$("requestExport").onclick()');
+  await run('$("downloadFile").onclick()');
+  const name = events[0][1];
+  assert.match(name, /^axiom-export-/);
+  assert.deepEqual(events, [["open",name],"abort",["remove",name]]);
+  assert.match(run('$("mutationStatus").textContent'), /无法写入电脑/);
+});
+
+test("large downloads without a native picker use a temporary file and release it after handoff", async () => {
+  const events = [], size = 8 * 1024 * 1024 + 1;
+  let written = 0, tmp;
+  const completedFile = {size};
+  const dir = {
+    async getFileHandle(name) {
+      tmp = name;
+      return {
+        createWritable: async () => ({
+          write(bytes) { written += bytes.length; },
+          close() { events.push(["close",written]); },
+          abort() { events.push("abort"); }
+        }),
+        getFile: async () => completedFile
+      };
+    },
+    async removeEntry(name) { events.push(["remove",name]); }
+  };
+  const run = transferTab((op, q) => {
+    if (op === "session_export") return exportReceipt(size);
+    const n = Math.min(transferChunk, size - q.offset);
+    return success({fileId:q.fileId,size,next:q.offset+n,data:btoa("a".repeat(n))});
+  }, {
+    navigator:{storage:{getDirectory: async () => dir}}, recordDownload:name => events.push(["download",name]),
+    URL:{
+      createObjectURL(file) { events.push(["link",file === completedFile]); return "blob:download"; },
+      revokeObjectURL(url) { events.push(["revoke",url]); }
+    }
+  });
+  run('let cleanup; setTimeout = fn => { cleanup = fn; };' +
+    'document.createElement = () => ({click() { recordDownload(this.download); }});');
+  await run('$("requestExport").onclick()');
+  await run('$("downloadFile").onclick()');
+  assert.deepEqual(events, [["close",size],["link",true],["download","AxiomCap-session.json"]]);
+  run("cleanup()");
+  assert.deepEqual(events.slice(-2), [["revoke","blob:download"],["remove",tmp]]);
+});
+
 test("body limits display MiB while keeping KiB values for saved settings", () => {
   const run = tab();
   const options = run('$("appBody").options');

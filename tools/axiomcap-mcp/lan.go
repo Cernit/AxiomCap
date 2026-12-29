@@ -210,7 +210,7 @@ func decode(resp *http.Response, name string, output any) error {
 			return errNeedsDevice
 		case "internal_error", "forbidden", "not_found", "invalid_argument",
 			"busy", "cursor_expired", "history_active", "history_closing", "history_damaged",
-			"revision_conflict", "confirmation_expired", "storage_failed", "outcome_unknown", "stale_session", "unsupported_scope", "output_limit", "timeout":
+			"revision_conflict", "confirmation_expired", "storage_failed", "storage_low", "outcome_unknown", "stale_session", "unsupported_scope", "output_limit", "timeout":
 			return errors.New(failure.Error)
 		}
 		return unavailable

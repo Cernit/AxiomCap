@@ -437,6 +437,37 @@ class WorkspaceRedesignTest {
         checkImported()
     }
 
+    @Test fun largeImportSeparatesSavedRowsFromTheWorkingSet() {
+        val file = File.createTempFile("picked", ".axcap", app.cacheDir)
+        documents += file
+        file.bufferedWriter().use { out ->
+            out.write("""{"Version":1,"Rows":[""")
+            repeat(520) { i ->
+                if (i > 0) out.write(",")
+                out.write("""{"ID":"r$i","Session":"s","At":${1700000000000L + i},"Host":"saved.test","Path":"/item/$i","Protocol":"HTTP/1.1","Method":"GET","Request":{"Method":"GET","URL":"http://saved.test/item/$i"}}""")
+            }
+            out.write("]}")
+        }
+        icon("切换会话").performClick()
+        tap("导入")
+        tab("JSON").performClick()
+        pickDocument("选择 JSON 文件", file)
+        waitFor(hasText("将保存全部 520 条记录，最近 500 条会载入内存", substring = true))
+        tap("导入 520 条记录")
+        ui.waitUntil(8000) { app.personalSession.isNotEmpty() }
+        imported.add(app.personalSession)
+        ui.waitUntil(15000) { app.currentWindow?.page?.count == 520 }
+        ui.runOnIdle {
+            assertEquals(500, app.viewedRows.size)
+            assertTrue(app.viewedRows.none { it.str("Path") == "/item/0" })
+        }
+        icon("排序").performClick()
+        tap("最早在前")
+        label("/item/0").performClick()
+        label("1/520")
+        icon("返回").performClick()
+    }
+
     @Test fun deleteRechecksTheReviewedSessionAndOnlyForgetsItOnSuccess() {
         sample()
         val session = imported.single()

@@ -15,6 +15,7 @@ var (
 )
 
 type mutationPreview struct {
+	input     string // Local import retry digest. Never serialized.
 	Format    string `json:"format,omitempty"`
 	Source    string `json:"source,omitempty"`
 	Bytes     int    `json:"bytes,omitempty"`
@@ -48,7 +49,7 @@ type mutationPlan struct {
 func mutationFailure(err error) error {
 	switch err {
 	case errReadInvalid, errReadForbidden, errReadMissing, errReadScope, errReadBusy, errReadActive, errReadClosing, errReadDamaged,
-		errReadRevision, errUnauthorized, errConfirmation, errStaleSession, errStorage, errUnknown, errNeedsDevice:
+		errReadRevision, errUnauthorized, errConfirmation, errStaleSession, errStorage, errStorageLow, errUnknown, errNeedsDevice:
 		return err
 	case context.Canceled, context.DeadlineExceeded:
 		return errMutationTimeout
@@ -86,6 +87,41 @@ func (p *remotePeer) propose(ctx context.Context, result mutationResult, args an
 	p.mutations[result.ID], p.proposal = job, job
 	e.mu.Unlock()
 
+	if result.Action == "session_import" || result.Action == "session_export" {
+		// Scanning a full archive can take longer than the HTTP request.
+		// Claim the operation ID first, then let Android pick it up even
+		// if the browser has already switched to operations_get.
+		type reply struct {
+			result mutationResult
+			err    error
+		}
+		ready := make(chan reply)
+		detached := make(chan struct{})
+		defer close(detached)
+		go func() {
+			r, err := p.prepareMutation(p.ctx, job, prepare)
+			select {
+			case ready <- reply{r, err}:
+			case <-detached:
+				if r.State == "pending" {
+					e.remote.notify()
+				}
+			}
+		}()
+		select {
+		case r := <-ready:
+			return r.result, r.err
+		case <-time.After(time.Second):
+			return result, nil
+		case <-ctx.Done():
+			return mutationResult{}, ctx.Err()
+		}
+	}
+	return p.prepareMutation(ctx, job, prepare)
+}
+
+func (p *remotePeer) prepareMutation(ctx context.Context, job *mutationJob, prepare func() (mutationPlan, error)) (mutationResult, error) {
+	e := p.reader.e
 	plan, err := prepare()
 	e.mu.Lock()
 	defer e.mu.Unlock()

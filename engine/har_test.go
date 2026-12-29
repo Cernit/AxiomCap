@@ -373,7 +373,7 @@ func TestHARStructuredFormAndInvalidResponseRemainDistinct(t *testing.T) {
 func TestHARImportLimitsAndMalformedEntries(t *testing.T) {
 	e := newEngine()
 	for _, data := range [][]byte{nil, {0xff}, []byte(`{"log":{"version":"1.2","entries":{}}}`), []byte(`{"log":{"version":"1.2","entries":[]}}`),
-		bytes.Repeat([]byte{'a'}, harLimit+1), []byte(`{"log":{"version":"1.2","entries":[` + strings.Repeat("null,", 500) + `null]}}`)} {
+		[]byte(`{"log":{"version":"1.2","entries":[` + strings.Repeat("null,", 500) + `null]}}`)} {
 		if _, err := e.testImport("", "har", data, nil); err == nil {
 			t.Fatal("accepted malformed or oversized HAR")
 		}
@@ -392,7 +392,10 @@ func TestHARImportLimitsAndMalformedEntries(t *testing.T) {
 	for _, enc := range []string{"base64", "weird"} {
 		m := Message{Headers: http.Header{}}
 		bad := "!not-base64!"
-		m.loadHARBody(&bad, enc, "", 120)
+		m.harBodyInfo("", 120)
+		if err := newSessionImport("").harBody("", "req", &m, strings.NewReader(bad), enc); err != nil {
+			t.Fatal(err)
+		}
 		if !m.Partial || len(m.Body) > 0 {
 			t.Fatal("corrupt body treated as valid")
 		}

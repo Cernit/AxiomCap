@@ -214,7 +214,7 @@ func TestJSONRejectsInvalidSessionsAtomically(t *testing.T) {
 		func(x *Exchange) { x.Parent = x.ID },
 		func(x *Exchange) { x.Request = nil },
 		func(x *Exchange) { x.Note = strings.Repeat("a", 17<<10) },
-		func(x *Exchange) { x.Request = &Message{Body: make([]byte, bodyLimit+1)} },
+		func(x *Exchange) { x.Sent = &Message{Body: make([]byte, bodyLimit+1)} },
 		func(x *Exchange) { x.Sent = &Message{Headers: http.Header{"X": {"a\nb"}}} },
 		func(x *Exchange) { x.Messages = make([]StreamMessage, 65) },
 		func(x *Exchange) { x.Highlight = "unknown" },

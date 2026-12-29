@@ -148,6 +148,28 @@ func TestSessionTransfersBoundToGrantContentAndSelection(t *testing.T) {
 	}
 }
 
+func TestStagedSessionUsesDiskWithinTheTransferQuota(t *testing.T) {
+	d := startRemoteTest(t)
+	web := d.pair("web")
+	for name, limit := range map[string]int{"large.har": 512 << 20, "large.axcap": 8 << 30, "large.json": 8 << 30} {
+		d.post(web, "files_stage", stageChunk{Upload: uid(), Name: name, Size: limit + 1, Data: []byte{1}}, 400, nil)
+	}
+	rows := make([]Exchange, rowLimit+1)
+	for i := range rows {
+		rows[i].Summary = Summary{ID: uid(), Session: "s", At: int64(i + 1), Protocol: "TCP"}
+	}
+	file := d.upload(web, "archive.axcap", encodeSession(t, archiveData{Version: 1, Rows: rows}))
+	d.post(web, "session_import", importRequest{uid(), file}, 200, nil)
+	r := d.runTask(web)
+	if r.State != "succeeded" || r.Count != len(rows) || len(d.e.workingArchive(r.Session).Rows) != rowLimit {
+		t.Fatal("expected the full recording and a bounded working set", r)
+	}
+	page := diskCall(t, d.e, command{Op: "recordPage", Path: d.root, Session: r.Session, Rev: rowLimit})
+	if page["Count"] != len(rows) || page["Rows"].([]diskIndex)[0].At != 1 {
+		t.Fatal("first uploaded record missing from disk")
+	}
+}
+
 func TestSessionTransferConflictAndRevocation(t *testing.T) {
 	d := startRemoteTest(t)
 	session := importShop(t, d.e, d.root)
@@ -262,7 +284,7 @@ func TestFileChunkValidationExpiryQuotaAndRepeatedFailure(t *testing.T) {
 	p.files.mu.Unlock()
 	req.ID = uid()
 	d.post(web, "session_import", req, 200, &state)
-	if state.State != "pending" || state.Expires != until {
+	if state.State != "pending" || state.Expires <= until {
 		t.Fatal(state)
 	}
 	p.files.mu.Lock()

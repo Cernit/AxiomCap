@@ -16,9 +16,11 @@ import kotlinx.coroutines.*
 internal const val HAR_SOURCE = "离线 HAR"
 internal const val JSON_SOURCE = "离线 JSON"
 
-internal enum class SessionFormat(val tab: String, val suffixes: String, val limit: Int) {
-    HAR("HAR 1.2", ".har", 16),
-    JSON("JSON", ".axcap 或 .json", 32),
+private val importDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+internal enum class SessionFormat(val tab: String, val suffixes: String, val limit: String) {
+    HAR("HAR 1.2", ".har", "512\u00a0MiB"),
+    JSON("JSON", ".axcap 或 .json", "8\u00a0GiB"),
 }
 
 @Composable
@@ -86,7 +88,7 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
         if (uri == null || report != null) return@LaunchedEffect
         try {
             name = withContext(Dispatchers.IO) { app.documentName(uri) }
-            previewText = withContext(Dispatchers.IO) { app.readSessionFile(format, uri).toString() }
+            previewText = withContext(importDispatcher) { app.readSessionFile(format, uri).toString() }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -108,7 +110,7 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
                 issue = ""
                 app.work {
                     try {
-                        val result = withContext(Dispatchers.IO) { app.readSessionFile(format, uri, report) }
+                        val result = withContext(importDispatcher) { app.readSessionFile(format, uri, report) }
                         app.refresh()
                         app.imported(result.getString("Session"), result.moments())
                         close()
@@ -125,11 +127,12 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
         FormatPicker(format, busy) { format = it }
         GroupCard {
             Setting(if (uri == null) "选择 ${format.name} 文件" else "重新选择文件", Glyph.FileInput,
-                subtitle = if (uri == null) "${format.suffixes} · ≤ ${format.limit}\u00a0MiB" else name, tone = Tone.BLUE) {
+                subtitle = if (uri == null) "${format.suffixes} · ≤ ${format.limit}" else name, tone = Tone.BLUE) {
                 if (!busy) picker.launch(arrayOf("*/*"))
             }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (uri == null) Note("每次最多导入 15 万条记录，单侧 HTTP 正文最多 64 MiB。大文件会分块保存到本机。")
         if (report != null) ImportPreview(format, report)
         Box(Modifier.gutter()) {
             Link("导入单条 HTTP 报文", Active) { if (!busy) plain = true }
@@ -168,6 +171,8 @@ private fun ImportPreview(format: SessionFormat, report: Json) {
         }
     }
     if (report.optInt("Partial") > 0) Note("有 ${report.optInt("Partial")} 条记录内容不完整。", true)
+    val cached = report.optInt("Cached", count)
+    if (cached < count) Note("将保存全部 $count 条记录，最近 $cached 条会载入内存。更早的记录可在列表中查看。")
     Notice("确认后会自动保存为本机只读会话，不会发送请求或覆盖原会话。")
 }
 

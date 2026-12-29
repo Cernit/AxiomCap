@@ -600,6 +600,7 @@
       </div>
       <div class="dialog-content">
         <p id="fileScope" class="note"></p>
+        <p class="note">AxiomCap JSON 最多 8 GiB，HAR 最多 512 MiB，单条 HTTP 报文最多 1 MiB。暂存文件闲置 30 分钟后清理。</p>
         <details id="exportPanel" hidden>
           <summary>导出记录</summary>
           <div class="conditions">
@@ -617,6 +618,7 @@
             <button id="requestExport" data-write>导出</button>
           </div>
           <p class="note">导出保留原始请求头、响应头和应用信息，可能含凭据。JSON 还会保留各报文版本、色标和检查结果。请核对导出范围。</p>
+          <p class="note">JSON 最多 8 GiB，HAR 最多 512 MiB。导出文件闲置 30 分钟后失效，下载时自动续期。</p>
         </details>
         <details id="importPanel" hidden>
           <summary>导入会话</summary>
@@ -624,7 +626,7 @@
             <label>HAR、AxiomCap JSON 或离线 HTTP 报文<input id="sessionFile" type="file" accept=".har,.json,.axcap,.http,.https"></label>
             <button id="requestImport" data-write>上传并导入</button>
           </div>
-          <p class="note">导入完成后可直接查看新会话。工作集空间不足时会淘汰较早的记录。</p>
+          <p class="note">JSON 最多 8 GiB，HAR 最多 512 MiB，单条 HTTP 最多 1 MiB。请为上传文件和新存档留出手机空间。导入后可从存档查看全部记录，工作集最多缓存最近 500 条、合计 16 MiB。</p>
         </details>
         <details id="schemaPanel" hidden>
           <summary>Protobuf 类型库</summary>

@@ -73,6 +73,8 @@ func describeError(err error, readOnly bool) (diagnostic, bool) {
 		d.Message, d.Suggestion = "结果超出返回上限", "缩小范围或用更小的 limit 重新查询。MCP 输出受限时可改用 CLI。"
 	case "internal_error":
 		d.Message, d.Suggestion = "手机处理请求时出错", "查看手机上的提示并核对当前状态。"
+	case "storage_low":
+		d.Message, d.Suggestion = "手机可用存储空间不足", "为暂存文件和新存档腾出空间，另留 64 MiB。确认导入已失败后，可在文件有效期内使用原 fileId 和新的 operationId 重试。"
 	case "storage_failed":
 		d.Message, d.Suggestion = "手机存储操作失败", "检查可用空间和保存结果。"
 	case "history_damaged":

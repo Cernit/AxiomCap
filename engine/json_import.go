@@ -1,23 +1,26 @@
 package main
 
 import (
-	"cmp"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"slices"
+	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
+	"dev.axiomcap/remote"
 	"golang.org/x/net/http/httpguts"
 )
 
 const (
 	jsonSource = "离线 JSON"
-	// The 16 MiB retained-content budget does not include Base64 overhead,
-	// JSON syntax or the metadata needed to describe the captured exchanges.
-	sessionFileLimit = 32 << 20
+	// A 4 GiB capture can grow by a third when encoded as Base64.
+	// The phone engine ships only on 64-bit ABIs.
+	sessionFileLimit = remote.SessionFileBytes
 	lastTimestamp    = 253402300799999 // End of year 9999, in milliseconds.
 )
 
@@ -34,103 +37,189 @@ type jsonSharing struct {
 	IncludeQuery, IncludeBodies, IncludeComments bool
 }
 
-func (report *importReport) parseJSON(data []byte) (archiveData, error) {
-	var file sessionFile
-	if checkJSON(data, 1024) != nil || json.Unmarshal(data, &file) != nil ||
-		(file.Format != "" && file.Format != "AxiomCap") || file.Version == 0 {
-		return archiveData{}, errors.New("请选择 AxiomCap 导出的 .axcap 或 .json 会话文件。HAR 文件请切换到 HAR 1.2")
-	}
-	if err := file.validateSession(); err != nil {
-		return archiveData{}, err
-	}
-	for i := range file.Moments {
-		file.Moments[i].ID = uid()
-	}
-
-	// External files never have authority over local sessions, record IDs,
-	// pending tickets, replay eligibility or background checks. A selection
-	// may include replays without their parent. Keep their shared ancestry
-	// under a fresh, unresolved ID, never a reference to a local record.
-	session := uid()
-	ids := make(map[string]string, len(file.Rows))
-	for i := range file.Rows {
-		ids[file.Rows[i].ID] = uid()
-	}
-	hosts := make(map[string]struct{})
-	for i := range file.Rows {
-		x := &file.Rows[i]
-		x.prepareJSON()
-		x.ID, x.Session = ids[x.ID], session
-		if x.Parent != "" {
-			if ids[x.Parent] == "" {
-				ids[x.Parent] = uid()
-			}
-			x.Parent = ids[x.Parent]
-		}
-		if x.Host != "" {
-			hosts[x.Host] = struct{}{}
-		}
-		if x.Method != "" {
-			report.HTTP++
-		}
-		if x.Partial {
-			report.Partial++
-		}
-		if x.Comment != "" {
-			report.Comments++
-		}
-		if x.RequestAction == "修改放行" || x.ResponseAction == "修改放行" {
-			report.Modified++
-		}
-		report.Messages += len(x.Messages)
-	}
-	report.Hosts, report.MomentCount, report.Export = len(hosts), len(file.Moments), file.Export
-	slices.SortStableFunc(file.Rows, func(a, b Exchange) int { return cmp.Compare(a.At, b.At) })
-	return file.archiveData, nil
+// External IDs identify relationships only inside this file. A child may
+// precede its parent, or reference a parent outside a partial export.
+type importLink struct {
+	id      string
+	parent  *importLink
+	defined bool
+	state   uint8
 }
 
-// Check both directions against the same schema. A selected replay may
-// have an absent parent. A cycle cannot represent a captured replay chain.
-func (file *archiveData) validateSession() error {
-	if file.Version != 1 {
-		return fmt.Errorf("不支持的 AxiomCap 会话版本 %d", file.Version)
+type importLinks struct {
+	session string
+	ids     map[string]*importLink
+}
+
+func (l *importLinks) link(key, id string) *importLink {
+	if node := l.ids[key]; node != nil {
+		return node
 	}
-	if len(file.Rows) == 0 || len(file.Rows) > rowLimit {
-		return errors.New("AxiomCap 会话应包含 1 至 500 条记录，请检查文件或分批导出")
+	if id == "" {
+		id = uid()
 	}
-	if len(file.Moments) > maxMoments {
+	node := &importLink{id: id}
+	l.ids[key] = node
+	return node
+}
+
+func (l *importLinks) add(x *Exchange, id string, index int) (*importLink, error) {
+	if l.ids == nil {
+		l.ids, l.session = make(map[string]*importLink), x.Session
+	}
+	if !validImportID(x.ID) || !validImportID(x.Session) || x.Session != l.session ||
+		x.Parent != "" && !validImportID(x.Parent) || l.ids[x.ID] != nil && l.ids[x.ID].defined {
+		return nil, fmt.Errorf("第 %d 条记录的标识无效、重复或不属于本次会话", index)
+	}
+	if err := x.validateJSON(); err != nil {
+		return nil, fmt.Errorf("第 %d 条记录%s", index, err)
+	}
+	node := l.link(x.ID, id)
+	node.defined = true
+	if x.Parent != "" {
+		node.parent = l.link(x.Parent, "")
+	}
+	return node, nil
+}
+
+// Iterative traversal bounds both time and stack usage for long chains.
+func (l *importLinks) validate() error {
+	for _, start := range l.ids {
+		n := start
+		for n != nil && n.state == 0 {
+			n.state = 1
+			n = n.parent
+		}
+		if n != nil && n.state == 1 {
+			return errors.New("会话中存在循环重放关系")
+		}
+		for n = start; n != nil && n.state == 1; n = n.parent {
+			n.state = 2
+		}
+	}
+	return nil
+}
+
+func (b *sessionImport) parseJSON(in *archiveInput) error {
+	var format string
+	var version int
+	var links importLinks
+	err := in.fields('{', func(key string) error {
+		switch strings.ToLower(key) {
+		case "format":
+			return in.metadata(&format)
+		case "version":
+			return in.metadata(&version)
+		case "export":
+			return in.metadata(&b.Export)
+		case "moments":
+			return in.metadata(&b.marks)
+		case "rows":
+			return in.fields('[', func(string) error { return b.jsonRow(in, &links) })
+		default:
+			return in.metadata(nil)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if format != "" && format != "AxiomCap" || version == 0 || b.Count == 0 {
+		return errors.New("请选择 AxiomCap 导出的 .axcap 或 .json 会话文件。HAR 文件请切换到 HAR 1.2")
+	}
+	if version != 1 {
+		return fmt.Errorf("不支持的 AxiomCap 会话版本 %d", version)
+	}
+	if err := validateMoments(b.marks); err != nil {
+		return err
+	}
+	for i := range b.marks {
+		b.marks[i].ID = uid()
+	}
+	return links.validate()
+}
+
+func (b *sessionImport) jsonRow(in *archiveInput, links *importLinks) error {
+	id := uid()
+	var request, response importedBody
+	err := in.entry(false, func(side string, text io.Reader) error {
+		body, err := b.readBody(id, side, decodeBody(text))
+		var corrupt base64.CorruptInputError
+		if errors.As(err, &corrupt) || err == io.ErrUnexpectedEOF {
+			return fmt.Errorf("第 %d 条记录正文的 Base64 无效", b.Count+1)
+		}
+		if side == "req" {
+			request = body
+		} else {
+			response = body
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var x Exchange
+	if checkJSON(in.raw, 1024) != nil || json.Unmarshal(in.raw, &x) != nil {
+		return fmt.Errorf("第 %d 条记录的 JSON 无效", b.Count+1)
+	}
+	node, err := links.add(&x, id, b.Count+1)
+	if err != nil {
+		return err
+	}
+	// A forward reference may have allocated the final ID before this
+	// record was seen. Neither filename is ever taken from the input.
+	for side, data := range map[string]importedBody{"req": request, "res": response} {
+		if data.preview == nil {
+			continue
+		}
+		m := x.Request
+		if side == "res" {
+			m = x.Response
+		}
+		if m == nil {
+			return errArchiveJSON
+		}
+		m.Body = data.preview
+		if data.size > bodyLimit {
+			if b.root == "" {
+				return errReadScope
+			}
+			m.Size = max(m.Size, int64(data.size))
+			if w := b.writer; w != nil && id != node.id {
+				if err := os.Rename(filepath.Join(w.dir, id+"."+side), filepath.Join(w.dir, node.id+"."+side)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	x.prepareJSON(request.size, response.size)
+	x.ID, x.Session = node.id, b.session
+	if node.parent != nil {
+		x.Parent = node.parent.id
+	}
+	if x.Method != "" {
+		b.HTTP++
+	}
+	if x.Partial {
+		b.Partial++
+	}
+	if x.Comment != "" {
+		b.Comments++
+	}
+	if x.RequestAction == "修改放行" || x.ResponseAction == "修改放行" {
+		b.Modified++
+	}
+	b.Messages += len(x.Messages)
+	return b.add(x)
+}
+
+func validateMoments(marks []moment) error {
+	if len(marks) > maxMoments {
 		return errors.New("会话时间标记超过 128 个")
 	}
-	for _, m := range file.Moments {
+	for _, m := range marks {
 		if m.At < 0 || m.At > lastTimestamp || strings.TrimSpace(m.Label) == "" ||
 			utf8.RuneCountInString(m.Label) > 60 || strings.ContainsAny(m.Label, "\r\n\x00") {
 			return errors.New("会话时间标记无效")
-		}
-	}
-
-	parents := make(map[string]string, len(file.Rows))
-	for i := range file.Rows {
-		x := &file.Rows[i]
-		_, duplicate := parents[x.ID]
-		if !validImportID(x.ID) || !validImportID(x.Session) || x.Session != file.Rows[0].Session ||
-			duplicate || x.Parent != "" && !validImportID(x.Parent) {
-			return fmt.Errorf("第 %d 条记录的标识无效、重复或不属于本次会话", i+1)
-		}
-		if err := x.validateJSON(); err != nil {
-			return fmt.Errorf("第 %d 条记录%s", i+1, err)
-		}
-		parents[x.ID] = x.Parent
-	}
-	visited := make(map[string]string, len(parents))
-	for start := range parents {
-		for id := start; id != ""; id = parents[id] {
-			if visited[id] == start {
-				return errors.New("会话中存在循环重放关系")
-			}
-			if visited[id] != "" {
-				break
-			}
-			visited[id] = start
 		}
 	}
 	return nil
@@ -169,9 +258,11 @@ func (x *Exchange) validateJSON() error {
 		if m == nil {
 			continue
 		}
+		// Original strings are validated separately by readBody. Every
+		// inline body, including byte arrays, must fit in a preview frame.
 		if len(m.Body) > bodyLimit || m.Size < -1 || len(m.URL) > 64<<10 || len(m.Method) > 1024 ||
 			!validJSONHeaders(m.Headers) || !validJSONHeaders(m.Trailers) {
-			return errors.New("的报文无效或单侧正文超过 64 KiB")
+			return errors.New("的报文无效或正文超过存储上限")
 		}
 	}
 	for i := range x.Messages {
@@ -183,11 +274,19 @@ func (x *Exchange) validateJSON() error {
 	return nil
 }
 
-func (x *Exchange) prepareJSON() {
+func (x *Exchange) prepareJSON(request, response int) {
 	for _, m := range []*Message{x.Request, x.Sent, x.Response, x.Delivered} {
-		if m != nil && m.Size > int64(len(m.Body)) {
-			m.Partial = true
+		if m == nil {
+			continue
 		}
+		size := len(m.Body)
+		switch m {
+		case x.Request:
+			size = max(size, request)
+		case x.Response:
+			size = max(size, response)
+		}
+		m.Partial = m.Partial || m.Size > int64(size)
 	}
 	for i := range x.Messages {
 		x.Messages[i].CloseInfo = ""

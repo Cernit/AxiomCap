@@ -1,5 +1,6 @@
 package dev.axiomcap
 
+import android.os.StatFs
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -58,7 +59,7 @@ class CoreMutationsTest {
     }
 
     private fun awaitResult(expected: String) =
-        pc.await(port, "operations_get", json("operationId" to expected)) { it.str("state") !in setOf("pending", "executing") }
+        pc.await(port, "operations_get", json("operationId" to expected)) { it.str("state") !in setOf("preparing", "pending", "executing") }
 
     private fun stage(name: String, data: ByteArray): String {
         val upload = operation()
@@ -130,6 +131,88 @@ class CoreMutationsTest {
         assertFalse(File(root, session).exists())
         assertTrue(File(root, imported).exists())
         assertEquals("succeeded", call("session_delete", deletion).str("state"))
+    }
+
+    @Test fun pairedUploadChecksTheDeclaredSizeBeforeWritingTheFirstByte() {
+        val limit = 8L shl 30
+        fun firstByte(name: String, size: Long, status: Int) = call("files_stage",
+            json("uploadId" to operation(), "name" to name, "size" to size, "offset" to 0, "data" to "YQ=="), status)
+        for ((name, maximum) in listOf("session.axcap" to limit, "session.json" to limit,
+            "session.HAR" to (512L shl 20), "sample.http" to (1L shl 20))) {
+            assertEquals("invalid_argument", firstByte(name, maximum + 1, 400).str("error"))
+        }
+        // Exercise 64-bit sizes without creating a multi-GiB fixture on the device.
+        // Leave margin for the system to consume space while this test runs.
+        val available = StatFs(root.path).availableBytes
+        if (available < limit) {
+            assertEquals("storage_low", firstByte("session.axcap", limit, 422).str("error"))
+        }
+        val size = minOf(limit, available - (256L shl 20))
+        if (size > 0) {
+            val receipt = firstByte("session.axcap", size, 200)
+            assertEquals(size, receipt.getLong("size"))
+            assertEquals(1L, receipt.getLong("next"))
+            assertTrue(receipt.getLong("expiresMs") > System.currentTimeMillis() + 29 * 60_000L)
+            if (size == limit) assertEquals("busy", firstByte("second.har", 1, 429).str("error"))
+        }
+    }
+
+    @Test fun largePairedSessionRoundTripsBeyondTheWorkingSet() {
+        val original = File(root, "test.axcap")
+        val bodySize = writeLargeSession(original)
+        fun run(action: String, args: Json): Json {
+            val id = operation()
+            call(action, args.put("operationId", id))
+            val reply = awaitResult(id)
+            assertEquals(reply.toString(), "succeeded", reply.str("state"))
+            assertEquals(520, reply.getInt("count"))
+            return reply
+        }
+        fun upload(size: Long, read: (Long) -> String): String {
+            assertTrue(size > (32L shl 20))
+            val id = operation()
+            var offset = 0L
+            var file = ""
+            while (offset < size) {
+                val data = read(offset)
+                val reply = call("files_stage", json("uploadId" to id, "size" to size, "name" to "test.axcap",
+                    "offset" to offset, "data" to data))
+                val next = reply.getLong("next")
+                assertTrue(next in (offset + 1)..size)
+                offset = next
+                file = reply.getString("fileId")
+            }
+            return file
+        }
+        fun load(file: String): String {
+            val session = run("session_import", json("fileId" to file)).getString("sessionId")
+            sessions += session
+            assertEquals(500, Bridge.invoke("archive", "Session" to session).getJSONArray("Rows").length())
+            val page = Bridge.invoke("recordPage", "Path" to root.path, "Session" to session, "Rev" to 519)
+            val first = page.getJSONArray("Rows").getJSONObject(0)
+            val tail = Bridge.invoke("recordSlice", "Path" to root.path, "Session" to session, "ID" to first.str("ID"),
+                "Rev" to first.getLong("Offset"), "Action" to "res", "Offset" to bodySize - 3)
+            assertEquals("eHl6", tail.getString("Data"))
+            return session
+        }
+        val file = original.inputStream().use { input ->
+            val chunk = ByteArray(192 * 1024)
+            upload(original.length()) {
+                val n = input.read(chunk)
+                check(n > 0)
+                Base64.encodeToString(chunk, 0, n, Base64.NO_WRAP)
+            }
+        }
+        val session = load(file)
+        val page = call("records_list", json("sessionId" to session, "source" to "closedHistory", "limit" to 1))
+        val ref = page.getJSONArray("items").getJSONObject(0).getJSONObject("ref")
+        val export = run("session_export", json("instanceId" to ref.str("instanceId"), "sessionId" to session,
+            "version" to page.str("version"), "source" to "closedHistory", "format" to "json",
+            "wholeSource" to true, "includeBodies" to true))
+        val second = upload(export.getJSONObject("preview").getLong("bytes")) { offset ->
+            call("files_read", json("fileId" to export.getString("fileId"), "offset" to offset)).getString("data")
+        }
+        assertNotEquals(session, load(second))
     }
 
     @Test fun schemaChangesRecheckTheCatalog() {

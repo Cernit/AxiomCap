@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"math"
 )
 
 type exportRequest struct {
@@ -58,12 +57,34 @@ func (p *remotePeer) requestExport(ctx context.Context, q exportRequest) (mutati
 		return mutationResult{}, err
 	}
 	return p.propose(ctx, r, q, func() (mutationPlan, error) {
-		report, digest, err := c.renderExport(ctx, q, io.Discard)
+		report, digest, err := c.renderExport(p.ctx, q, io.Discard)
 		if err != nil {
 			return mutationPlan{}, err
 		}
+		b := &p.files
+		reserve := func() (*diskClaim, error) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if p.revoked() {
+				return nil, errUnauthorized
+			}
+			if err := b.admitLocked(false, report.Bytes); err != nil {
+				return nil, err
+			}
+			return c.e.remote.space.reserve(c.root, int64(report.Bytes))
+		}
+		check, err := reserve()
+		if err != nil {
+			return mutationPlan{}, err
+		}
+		check.release()
 		plan := mutationPlan{preview: report.mutationPreview, count: report.Count}
 		plan.commit = func() (mutationOutcome, error) {
+			claim, err := reserve()
+			if err != nil {
+				return mutationOutcome{}, err
+			}
+			defer claim.release()
 			f, err := temporaryFile(c.root)
 			if err != nil {
 				return mutationOutcome{}, err
@@ -73,22 +94,20 @@ func (p *remotePeer) requestExport(ctx context.Context, q exportRequest) (mutati
 					f.Close()
 				}
 			}()
-			_, actual, err := c.renderExport(p.ctx, q, f)
+			_, actual, err := c.renderExport(p.ctx, q, transferWriter{f, claim})
 			if err != nil {
 				return mutationOutcome{}, err
 			}
 			if digest != actual {
 				return mutationOutcome{}, errReadRevision
 			}
-			b := &p.files
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			if p.revoked() {
 				return mutationOutcome{}, errUnauthorized
 			}
-			total, count := b.usageLocked(false)
-			if count >= maxTransfers || total+report.Bytes > sessionFileLimit {
-				return mutationOutcome{}, errReadBusy
+			if err := b.admitLocked(false, report.Bytes); err != nil {
+				return mutationOutcome{}, err
 			}
 			t := &transfer{file: f, kind: q.Format, size: report.Bytes}
 			p.keepFileLocked(t)
@@ -114,6 +133,9 @@ func (w *limitedExport) Write(b []byte) (int, error) {
 	}
 	w.remaining -= len(b)
 	n, err := w.out.Write(b)
+	if err == errStorageLow {
+		return n, err
+	}
 	if err != nil || n != len(b) {
 		return n, errStorage
 	}
@@ -125,7 +147,6 @@ func (w *limitedExport) Write(b []byte) (int, error) {
 type exportReport struct {
 	mutationPreview
 	Count, Comments, Marks, OmittedBodies int
-	ExceedsImportLimits                   bool
 }
 
 func (c readClient) exportVersion(q exportRequest) (string, error) {
@@ -168,9 +189,6 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 	limit := sessionFileLimit
 	if q.Format == "har" {
 		limit = harLimit
-	} else if c.local && source.history != nil {
-		// Local streamed backups can exceed the portable import limit.
-		limit = math.MaxInt
 	}
 	h := sha256.New()
 	w := &limitedExport{ctx, limit, io.MultiWriter(h, dest)}
@@ -182,12 +200,12 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 		}
 		err = q.writeHAR(w, source, &preview)
 		if err == errReadScope && c.local {
-			err = errors.New("HAR 超过 16 MiB，请关闭正文或筛选后再导出")
+			err = errors.New("HAR 超过 512 MiB，请关闭正文或筛选后再导出")
 		}
 	} else {
 		err = q.writeJSON(w, source, &preview)
 		if err == errReadScope && c.local {
-			err = errors.New("JSON 超过 32 MiB，请关闭正文或分批导出")
+			err = errors.New("JSON 超过 8 GiB，请关闭正文或分批导出")
 		}
 	}
 	if source.sessionWriter != nil {
@@ -213,13 +231,15 @@ func (c readClient) renderExport(ctx context.Context, q exportRequest, dest io.W
 		if c.local {
 			return empty, "", err
 		}
+		if errors.Is(err, errStorageLow) {
+			return empty, "", errStorageLow
+		}
 		if errors.Is(err, errStorage) {
 			return empty, "", errStorage
 		}
 		return empty, "", errReadScope
 	}
 	preview.Bytes = limit - w.remaining
-	preview.ExceedsImportLimits = preview.ExceedsImportLimits || preview.Bytes > sessionFileLimit
 	digest := hex.EncodeToString(h.Sum(nil))
 	if c.local {
 		digest = readDigest(q.Source, q.Version, digest)

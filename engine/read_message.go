@@ -18,6 +18,9 @@ func (x *Exchange) versions() inspect.Versions {
 // eviction. Send all four choices with the existing local detail lookup,
 // without adding derived fields to the exchange, replay or archive format.
 func (x Exchange) localDetail(action string) any {
+	// The archive can contain the full body while JNI receives its first
+	// page. Keep the preview flag local to this view.
+	x = x.retainedOriginals()
 	if action != "view" {
 		return x
 	}

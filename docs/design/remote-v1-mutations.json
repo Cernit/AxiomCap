@@ -12,7 +12,7 @@
   {
     "operation": "files_stage",
     "request": {"uploadId": "sample-file-shop-har", "name": "shop.har", "size": 8682, "offset": 0, "data": "ewogICJsb2ciOiB7"},
-    "response": {"fileId": "555555555555555555555555", "size": 8682, "next": 12, "expiresMs": 1798081565000}
+    "response": {"fileId": "555555555555555555555555", "size": 8682, "next": 12, "expiresMs": 1798083065000}
   },
   {
     "operation": "session_import",
@@ -32,12 +32,12 @@
   {
     "operation": "operations_get",
     "request": {"operationId": "sample-operation-06"},
-    "response": {"operationId": "sample-operation-06", "action": "session_export", "state": "succeeded", "expiresMs": 1798081385000, "preview": {"format": "har", "source": "workingSet", "bytes": 758, "variant": "original"}, "sessionId": "222222222222222222222222", "count": 1, "fileId": "666666666666666666666666", "fileExpiresMs": 1798081565000}
+    "response": {"operationId": "sample-operation-06", "action": "session_export", "state": "succeeded", "expiresMs": 1798081385000, "preview": {"format": "har", "source": "workingSet", "bytes": 758, "variant": "original"}, "sessionId": "222222222222222222222222", "count": 1, "fileId": "666666666666666666666666", "fileExpiresMs": 1798083065000}
   },
   {
     "operation": "files_read",
     "request": {"fileId": "666666666666666666666666", "offset": 755},
-    "response": {"fileId": "666666666666666666666666", "size": 758, "next": 758, "expiresMs": 1798081565000, "data": "XX19"}
+    "response": {"fileId": "666666666666666666666666", "size": 758, "next": 758, "expiresMs": 1798083075000, "data": "XX19"}
   },
   {
     "operation": "schema_list",

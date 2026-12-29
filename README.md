@@ -42,6 +42,10 @@ ssl pinning并非传统的hook修改逻辑让证书校验无条件通过，而�
 
 要导入自己的文件，点「历史会话 → 导入」，选择 HAR、AxiomCap JSON（`.axcap` 或 `.json`）或单条 HTTP 报文，预览后确认。
 
+完整备份和恢复会话建议用 AxiomCap JSON，导出时勾选查询串、正文和备注。手机和配对电脑的导入、导出上限一致，AxiomCap JSON 为 8 GiB，HAR 为 512 MiB。两种格式最多 15 万条，原始请求和响应的正文各最多 64 MiB。导入逐条保存到磁盘，内存仍只缓存最近最多 500 条、合计最多 16 MiB。单条 HTTP 明文上限为 1 MiB。
+
+[配对电脑传输文件](docs/design/CORE-MUTATIONS.md#文件传输与手机存储)时，每台电脑的上传和下载各可暂存 8 GiB。每个文件闲置 30 分钟后失效，传输过程中自动续期。请在手机上为上传文件和新存档同时留出空间，系统会额外保留 64 MiB 可用空间。
+
 [商城示例与分析口径](docs/design/CORE-ANALYSIS.md#android-会话分析) · [离线样例](tools/shop-actions.axcap)
 
 ## 重发器
