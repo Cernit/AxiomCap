@@ -157,6 +157,89 @@ void test_tracked_map_put_refreshes_and_erase_frees_capacity() {
   EXPECT_TRUE(m.get(4, &value) && value == 40);
 }
 
+void test_standalone_tls_library_path_matching() {
+  using axiom::plt_logic::is_standalone_tls_library_path;
+
+  // Standalone system / APEX / bundled / APK-mapped TLS & crypto libraries.
+  EXPECT_TRUE(is_standalone_tls_library_path("/apex/com.android.conscrypt/lib64/libssl.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/system/lib64/libssl.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/apex/com.android.conscrypt/lib64/libcrypto.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/base.apk!/lib/arm64-v8a/libssl.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libssl.so.1.1"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libssl.so.3"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libssl_1_1.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libssl-3.0.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libcrypto_3.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libboringssl.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libopenssl.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libwolfssl.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libmbedtls.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libmbedx509.so"));
+  EXPECT_TRUE(is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libmbedcrypto.so"));
+
+  // Caller / wrapper / app libraries MUST NOT be classified as standalone TLS libraries.
+  EXPECT_TRUE(!is_standalone_tls_library_path(""));
+  EXPECT_TRUE(!is_standalone_tls_library_path("/apex/com.android.conscrypt/lib64/libjavacrypto.so"));
+  EXPECT_TRUE(!is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libconscrypt_jni.so"));
+  EXPECT_TRUE(!is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libssl_wrapper.so"));
+  EXPECT_TRUE(!is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libssl_jni.so"));
+  EXPECT_TRUE(!is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libsslclient.so"));
+  EXPECT_TRUE(!is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libssl_1_1_wrapper.so"));
+  EXPECT_TRUE(!is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libssl.so."));
+  EXPECT_TRUE(!is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libcronet.so"));
+  EXPECT_TRUE(!is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libcurl.so"));
+  EXPECT_TRUE(!is_standalone_tls_library_path("/data/app/pkg/lib/arm64/libapp.so"));
+}
+
+void test_should_patch_tls_plt_slot_policy() {
+  using axiom::plt_logic::should_patch_tls_plt_slot;
+
+  // Cross-DSO calls are ALWAYS patched, including libjavacrypto -> libssl and libssl -> libcrypto.
+  EXPECT_TRUE(should_patch_tls_plt_slot(
+      "/apex/com.android.conscrypt/lib64/libjavacrypto.so", "SSL_get0_peer_certificates", false));
+  EXPECT_TRUE(should_patch_tls_plt_slot(
+      "/apex/com.android.conscrypt/lib64/libjavacrypto.so", "SSL_get_session", false));
+  EXPECT_TRUE(should_patch_tls_plt_slot(
+      "/apex/com.android.conscrypt/lib64/libssl.so", "X509_verify_cert", false));
+  EXPECT_TRUE(should_patch_tls_plt_slot(
+      "/data/app/pkg/lib/arm64/libcurl.so", "SSL_SESSION_free", false));
+
+  // Self-PLT inside standalone libssl.so / libwolfssl.so / libmbedtls.so is skipped for
+  // internal session/lifecycle/getter calls.
+  EXPECT_TRUE(!should_patch_tls_plt_slot(
+      "/apex/com.android.conscrypt/lib64/libssl.so", "SSL_get_session", true));
+  EXPECT_TRUE(!should_patch_tls_plt_slot(
+      "/apex/com.android.conscrypt/lib64/libssl.so", "SSL_get1_session", true));
+  EXPECT_TRUE(!should_patch_tls_plt_slot(
+      "/apex/com.android.conscrypt/lib64/libssl.so", "SSL_SESSION_free", true));
+  EXPECT_TRUE(!should_patch_tls_plt_slot(
+      "/apex/com.android.conscrypt/lib64/libssl.so", "SSL_CTX_free", true));
+  EXPECT_TRUE(!should_patch_tls_plt_slot(
+      "/apex/com.android.conscrypt/lib64/libssl.so", "SSL_free", true));
+  EXPECT_TRUE(!should_patch_tls_plt_slot(
+      "/apex/com.android.conscrypt/lib64/libssl.so", "SSL_get0_peer_certificates", true));
+  EXPECT_TRUE(!should_patch_tls_plt_slot(
+      "/data/app/pkg/lib/arm64/libwolfssl.so", "wolfSSL_free", true));
+  EXPECT_TRUE(!should_patch_tls_plt_slot(
+      "/data/app/pkg/lib/arm64/libmbedtls.so", "mbedtls_ssl_free", true));
+
+  // Intra-library verification seams stay enabled even on single-SO standalone TLS libraries.
+  EXPECT_TRUE(should_patch_tls_plt_slot(
+      "/data/app/pkg/lib/arm64/libopenssl.so", "X509_verify_cert", true));
+  EXPECT_TRUE(should_patch_tls_plt_slot(
+      "/data/app/pkg/lib/arm64/libmbedtls.so", "mbedtls_x509_crt_verify", true));
+  EXPECT_TRUE(should_patch_tls_plt_slot(
+      "/data/app/pkg/lib/arm64/libmbedtls.so", "mbedtls_x509_crt_verify_with_profile", true));
+  EXPECT_TRUE(should_patch_tls_plt_slot(
+      "/data/app/pkg/lib/arm64/libmbedtls.so", "mbedtls_x509_crt_verify_restartable", true));
+
+  // Monolithic business libraries statically embedding TLS symbols still allow self-PLT.
+  EXPECT_TRUE(should_patch_tls_plt_slot(
+      "/data/app/pkg/lib/arm64/libapp_net.so", "SSL_CTX_set_verify", true));
+  EXPECT_TRUE(should_patch_tls_plt_slot(
+      "/data/app/pkg/lib/arm64/libapp_net.so", "SSL_get_session", true));
+}
+
 }  // namespace
 
 int main() {
@@ -167,6 +250,8 @@ int main() {
   test_tracked_map_put_refreshes_and_erase_frees_capacity();
   test_openssl_shadow_verify_policy();
   test_store_ctx_dedup_cache();
+  test_standalone_tls_library_path_matching();
+  test_should_patch_tls_plt_slot_policy();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", g_failures);

@@ -196,6 +196,11 @@ struct SlebReader {
   }
 };
 
+struct LoadRange {
+  uintptr_t start = 0;
+  uintptr_t end = 0;
+};
+
 struct ElfContext {
   uintptr_t load_bias = 0;
   const char* caller_path = "";
@@ -203,10 +208,21 @@ struct ElfContext {
   const char* strtab = nullptr;
   size_t strsz = 0;
   const std::vector<MapEntry>* maps = nullptr;
+  const std::vector<LoadRange>* caller_load_ranges = nullptr;
   const std::vector<PltHookTarget>* targets = nullptr;
   PltPatchObserver observer = nullptr;
   void* observer_user_data = nullptr;
+  PltSlotFilter filter = nullptr;
+  void* filter_user_data = nullptr;
   size_t patched_count = 0;
+
+  bool is_in_caller_dso(uintptr_t addr) const {
+    if (caller_load_ranges == nullptr) return false;
+    for (const auto& r : *caller_load_ranges) {
+      if (addr >= r.start && addr < r.end) return true;
+    }
+    return false;
+  }
 
   void handle_reloc(uintptr_t r_offset, uint32_t r_type, uint32_t sym_idx) {
     if (sym_idx == 0 || !is_got_reloc_type(r_type)) return;
@@ -238,6 +254,12 @@ struct ElfContext {
       }
       void* current = __atomic_load_n(reinterpret_cast<void**>(slot_addr), __ATOMIC_ACQUIRE);
       if (current == nullptr) return;
+      if (filter != nullptr) {
+        const bool is_self_dso = is_in_caller_dso(reinterpret_cast<uintptr_t>(current));
+        if (!filter(caller_path, name, is_self_dso, filter_user_data)) {
+          return;
+        }
+      }
       void* proxy = t.resolve_proxy(current, t.user_data);
       if (proxy == nullptr || proxy == current) return;
       if (patch_got_slot(slot_addr, proxy, *maps)) {
@@ -318,6 +340,8 @@ struct IterArg {
   bool include_system_linker_callers = false;
   PltPatchObserver observer = nullptr;
   void* observer_user_data = nullptr;
+  PltSlotFilter filter = nullptr;
+  void* filter_user_data = nullptr;
   size_t total_patched = 0;
 };
 
@@ -332,13 +356,18 @@ int iterate_elf_cb(struct dl_phdr_info* info, size_t /*size*/, void* data) {
   const ElfW(Dyn)* dynamic = nullptr;
   uintptr_t elf_base = 0;
   bool has_load = false;
+  std::vector<LoadRange> caller_load_ranges;
+  caller_load_ranges.reserve(4);
   for (size_t i = 0; i < info->dlpi_phnum; ++i) {
     const ElfW(Phdr)& ph = info->dlpi_phdr[i];
     if (ph.p_type == PT_LOAD) {
       uintptr_t seg_start = load_bias + static_cast<uintptr_t>(ph.p_vaddr);
       uintptr_t seg_end = seg_start + static_cast<uintptr_t>(ph.p_memsz);
-      if (seg_end > seg_start && self_addr >= seg_start && self_addr < seg_end) {
-        return 0;
+      if (seg_end > seg_start) {
+        if (self_addr >= seg_start && self_addr < seg_end) {
+          return 0;
+        }
+        caller_load_ranges.push_back({seg_start, seg_end});
       }
       if (!has_load) {
         elf_base = seg_start;
@@ -373,9 +402,12 @@ int iterate_elf_cb(struct dl_phdr_info* info, size_t /*size*/, void* data) {
   ctx.load_bias = load_bias;
   ctx.caller_path = name;
   ctx.maps = arg->maps;
+  ctx.caller_load_ranges = &caller_load_ranges;
   ctx.targets = arg->targets;
   ctx.observer = arg->observer;
   ctx.observer_user_data = arg->observer_user_data;
+  ctx.filter = arg->filter;
+  ctx.filter_user_data = arg->filter_user_data;
 
   uintptr_t jmprel = 0;
   size_t pltrelsz = 0;
@@ -498,7 +530,9 @@ size_t apply_plt_hooks_incremental(const std::vector<PltHookTarget>& targets,
                                    std::unordered_set<uintptr_t>* already_patched,
                                    bool include_system_linker_callers,
                                    PltPatchObserver observer,
-                                   void* observer_user_data) {
+                                   void* observer_user_data,
+                                   PltSlotFilter filter,
+                                   void* filter_user_data) {
   std::vector<MapEntry> maps = scan_proc_maps();
   if (maps.empty()) {
     PLT_LOGW("Failed to scan /proc/self/maps");
@@ -512,6 +546,8 @@ size_t apply_plt_hooks_incremental(const std::vector<PltHookTarget>& targets,
   arg.include_system_linker_callers = include_system_linker_callers;
   arg.observer = observer;
   arg.observer_user_data = observer_user_data;
+  arg.filter = filter;
+  arg.filter_user_data = filter_user_data;
 
   xdl_iterate_phdr(&iterate_elf_cb, &arg, XDL_DEFAULT);
   return arg.total_patched;
