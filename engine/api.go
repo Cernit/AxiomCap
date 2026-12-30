@@ -181,11 +181,6 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return map[string][]byte{"DER": der}, err
 	case "validateTLS":
 		return nil, cmd.Config.TLS.validate()
-	case "rules":
-		if err := cmd.Config.validateCapture(); err != nil {
-			return nil, err
-		}
-		e.updateRules(cmd.Config)
 	case "unpinMac":
 		if len(cmd.Config.UnpinMacKey) != 0 && len(cmd.Config.UnpinMacKey) != 32 {
 			return nil, errors.New("Unpin 会话密钥长度无效")

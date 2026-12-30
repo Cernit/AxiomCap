@@ -46,12 +46,12 @@ internal class ScriptEditorState(
         }
     }
 
-    fun delete(close: () -> Unit) = operate {
-        check(app.updateScripts(app.scripts.filterNot { it.id == initial.id }, revision)) { app.message }
-        close()
+    fun delete(close: (UserScript?) -> Unit) = operate {
+        check(app.saveRewrite(initial, null, revision)) { app.message }
+        close(null)
     }
 
-    fun save(script: UserScript, close: () -> Unit) = operate {
+    fun save(script: UserScript, close: (UserScript?) -> Unit) = operate {
         val next = withContext(Dispatchers.Default) {
             val draft = script.normalized()
             val plugin = draft.plugin
@@ -64,10 +64,8 @@ internal class ScriptEditorState(
             saved.stages().forEach { Bridge.invoke("checkScript", "Script" to it.toJson()) }
             saved
         }
-        val entries = if (initial.id.isEmpty()) app.scripts + next
-            else app.scripts.map { if (it.id == next.id) next else it }
-        check(app.updateScripts(entries, revision)) { app.message }
-        close()
+        check(app.saveRewrite(initial, next, revision)) { app.message }
+        close(next)
         app.message = when {
             !next.enabled -> "已保存到「规则 → 改写」，启用后生效"
             next.plugin != null -> "已保存改包"

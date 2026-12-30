@@ -73,6 +73,8 @@ type configScript struct {
 	Enabled          bool
 	App              string                                    `json:",omitempty"`
 	Host             string                                    `json:",omitempty"`
+	IP               string                                    `json:",omitempty"`
+	Header           string                                    `json:",omitempty"`
 	Path             string                                    `json:",omitempty"`
 	Method           string                                    `json:",omitempty"`
 	Source           string                                    `json:",omitempty"`

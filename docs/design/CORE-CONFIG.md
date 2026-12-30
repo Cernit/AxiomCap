@@ -11,7 +11,7 @@
 | 省略 | `target`、`groups`、`recording` | 保持 4A 契约。目标和配额用于下次抓包，分组复制后互相独立 |
 | `backend` | `backend` 取 `vpn`、`tproxy`、`ecapture` | 下次启动时选择后端。不会调用 Root 或申请系统权限 |
 | `https` | `httpsPolicy` 含 `Bypass`、`Only`、`Exclude` | 只影响调试抓包中 VPN 或 Root 代理的后续连接。域名合计最多 128 条，排除优先。损坏的旧策略按全部透传处理 |
-| `rules` | `rules` 按顺序替换全部请求和响应断点 | 保存时保留本次抓包的临时拦截。旁路不应用规则 |
+| `rules` | `rules` 按顺序替换全部请求和响应断点 | 保存时保留所有改写。旁路不应用规则 |
 | `analysis` | `presets` | 预设仅保存条件，应用时重新搜索，不写命中 ID、时间标记、摘录或选中项 |
 | `extensions` | `scripts`、`rewriteOrder` | 最多 16 个脚本或改包表单。对 VPN 或 Root 调试模式的后续匹配生效。停用项保留顺序。请求与响应各自按优先级选择首个匹配项 |
 | `sources` | `sources`，每项含 `url`、`key`，可加 `refresh: true` | 最多 8 个 HTTPS 目录。新增、更换公钥或刷新时，由手机联网并核验签名和版本。失败保留原目录。安装、替换与授权仍须在手机另行确认 |
@@ -19,9 +19,11 @@
 | `observer` | `autoObserver`、`observerPort` | 下次旁路采集生效。手动订阅使用手机本机的 1 至 65535 端口 |
 | `standby` | `standby` | 控制已开启远程连接的普通前台待命。无法打开远程连接或授予通知权限 |
 
-保存失败时检查 `change.blocker`。`needs_device_action` 表示需要手机上的授权或设备处理。设备权限、系统证书与密钥、悬浮窗位置保留在手机。网络模拟及临时规则随会话结束而失效。
+保存失败时检查 `change.blocker`。`needs_device_action` 表示需要手机上的授权或设备处理。设备权限、系统证书与密钥、悬浮窗位置保留在手机。网络模拟随会话结束而失效。断点和改写保留各自的配置及启用状态。
 
 [已安装插件](CORE-MCP.md)按插件库版本单独保存。`plugins_list` 可选 `includeSettings`，`plugin_configure` 支持更改作用范围、表单设置、停用或上移。省略的设置值保留，提交 `scope` 时替换整个范围。修改设置会停用插件，重新启用时须在手机确认权限。
+
+阻断和放行属于 `extensions.scripts`。使用 `Action=request`，`Changes` 仅含一条 `{"Kind":"block"}` 或 `{"Kind":"allow"}`，不带脚本或其他修改。匹配条件为 `App`、`Host`、`IP`、`Method`、`Path`、`Header`，至少指定一项。这两种动作在断点之前判断，不参加 `rewriteOrder` 排序。从请求详情创建的改写也保存在同一配置中。
 
 ### 从网页保存脚本，再从 MCP 调序
 
@@ -44,7 +46,7 @@
 ```
 
 5. 核对返回的 `change.patch` 后，以 `change.expectedRevision` 和 `change.confirmationId` 两个字段调用 `config_apply`。再次读取同一域核对结果。只有 `change.state == "saved"` 表示写盘成功。用旧版本提交预览应返回 `revision_conflict`。
-6. 新增或改动脚本时须先保存停用版。再次读取该域，在完整脚本数组中仅切换 `Enabled`，再次预览并提交。快速改包表单的 `PacketPlugin` 和按规则改写的 `Changes` 由 Go 重新生成代码，不能附带不同的可执行内容。目录尚未加载时会保留未知插件位置，显式调序返回 `busy`。
+6. 新增或改动脚本时须先保存停用版。再次读取该域，在完整脚本数组中仅切换 `Enabled`，再次预览并提交。快速改包表单的 `PacketPlugin` 和用于修改报文的 `Changes` 由 Go 重新生成代码，不能附带不同的可执行内容。目录尚未加载时会保留未知插件位置，显式调序返回 `busy`。
 
 ### 配置边界与恢复
 
@@ -67,7 +69,7 @@
 | Go 和接口 | 引擎与 MCP 的 `go vet` 和竞态测试通过，MCP 构建成功。检查了 OpenAPI 的 21 个操作、引用和 7 类配置的请求及响应样例。 |
 | Android 构建 | Debug、测试 APK 和未签名 Release 构建成功，5 项单元测试通过。Lint 为 0 错误、6 项警告，其中 5 项提示版本更新，1 项建议使用 KTX。偏好回退需要检查 `commit()` 的返回值。 |
 
-[Go 测试](../../engine/workspace_domains_test.go)覆盖旧偏好、跨域隔离、授权与冲突、写失败、临时规则、旁路、插件加载与密钥更换。[Android 配置测试](../../app/src/androidTest/java/dev/axiomcap/WorkspaceDomainsTest.kt)经真实 JNI 和本机 HTTP 走完提交与旧格式重读。运行下方 4A 构建和安装命令后，可按以下列表复跑相关用例。
+[Go 测试](../../engine/workspace_domains_test.go)覆盖旧偏好、跨域隔离、授权与冲突、写失败、跨会话保留规则、旁路、插件加载与密钥更换。[Android 配置测试](../../app/src/androidTest/java/dev/axiomcap/WorkspaceDomainsTest.kt)经真实 JNI 和本机 HTTP 走完提交与旧格式重读。运行下方 4A 构建和安装命令后，可按以下列表复跑相关用例。
 
 ```sh
 cases='dev.axiomcap.WorkspaceSettingsTest,dev.axiomcap.WorkspaceDomainsTest,dev.axiomcap.CaptureAppsTest'

@@ -117,11 +117,11 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
             item { Note("规则组全局共用。同一条规则可加入多个组，开关同步。切换会话不改变开关。") }
             if (lib.groups.isEmpty()) item {
                 if (lib.members.isEmpty()) {
-                    Empty(Glyph.ListFilter, "还没有可分组的规则", "先添加断点或改写脚本，再来这里分组。") {
+                    Empty(Glyph.ListFilter, "还没有可分组的规则", "先添加断点或改写，再来这里分组。") {
                         Act("返回规则", Modifier.widthIn(min = 144.dp), click = back)
                     }
                 } else {
-                    Empty(Glyph.ListFilter, "还没有规则组", "选择常用的断点或改写脚本，集中管理。") {
+                    Empty(Glyph.ListFilter, "还没有规则组", "选择常用的断点或改写，集中管理。") {
                         Act("新建规则组", Modifier.widthIn(min = 144.dp), icon = Glyph.Plus) { editing = "new" }
                     }
                 }
@@ -172,7 +172,7 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
         }) {
             Entry(name, Modifier.fillMaxWidth().gutter(), "组名", mono = false) { if (it.length <= 40) name = it }
             if (collision) Note("此名称已使用。", true)
-            if (lib.members.isEmpty()) Note("请先在「规则」中创建断点或改写脚本。")
+            if (lib.members.isEmpty()) Note("请先在「规则」中创建断点或改写。")
             for ((kind, rows) in lib.members.groupBy { it.kind }) {
                 Section(kind)
                 for (row in rows) {
@@ -196,9 +196,12 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
     }
     pending?.let { change ->
         val action = if (change.enable) "启用" else "停用"
-        val scripts = change.enable && change.items.any { it.key.startsWith("script:") }
+        val enabling = app.scripts.filter { script -> change.enable && change.items.any { it.key == script.extensionKey } }
+        val scripts = enabling.any { it.decision == null }
+        val blocks = enabling.any { it.decision == RewriteKind.BLOCK }
         Confirm("$action「${change.group.name}」中的 ${change.items.size} 项？",
             "更改适用于当前及以后的匹配流量。" +
+                (if (blocks) "阻断请求会阻止匹配的流量发往服务器。" else "") +
                 if (scripts) "脚本可读取地址和正文并修改报文，请核对范围，仅启用可信代码。" else "",
             "确认$action", { pending = null }, preview = {
                 for (row in change.items) {

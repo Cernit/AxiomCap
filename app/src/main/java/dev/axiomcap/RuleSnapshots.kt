@@ -13,17 +13,12 @@ internal fun CapApp.ruleSnapshot(): Json {
     val control = captureSetup.capabilities.controlsTraffic
     val enabled = buildList {
         if (control) {
-            for (r in allRules) {
+            for (r in rules) {
                 if (!r.optBoolean("Enabled") || !apps.appliesTo(r.str("App"))) continue
                 val scope = if (r.str("Header").isEmpty()) r.conditions()
                     else r.copy().put("Header", "含头部条件").conditions()
                 add(json("id" to r.str("ID"), "name" to r.str("Name"), "scope" to scope,
-                    "type" to when (r.str("Action")) {
-                        "request" -> "请求断点"
-                        "response" -> "响应断点"
-                        "allow" -> "本次放行"
-                        else -> "本次拦截"
-                    }))
+                    "type" to if (r.str("Action") == "request") "请求断点" else "响应断点"))
             }
             for (s in enabledScripts.filter { apps.appliesTo(it.appId) }) {
                 add(json("id" to s.id, "name" to s.name, "type" to s.kindTitle, "scope" to s.phase + " · " + s.scope))

@@ -88,8 +88,7 @@ func validAppearance(value string) bool {
 
 func validBackend(id string) bool { return id == "vpn" || id == "tproxy" || id == "ecapture" }
 
-// Only breakpoints persist. Allow and block belong to a single capture
-// and are also valid in standalone rule previews.
+// The rules domain stores only breakpoints. Request decisions are rewrites.
 func validBreakpoint(r savedRule) bool {
 	return (r.Action == "request" || r.Action == "response") && validRule(r)
 }

@@ -396,6 +396,8 @@ class WorkspaceRedesignTest {
         assertEquals(Feature.WEAK, findFeatures("我想设置一下弱网").first())
         assertEquals(Feature.WEAK, findFeatures("RUOWANG").first())
         assertEquals(Feature.RANK, findFeatures("慢请求").first())
+        assertEquals(Feature.REWRITES, findFeatures("阻断").first())
+        assertEquals(Feature.REWRITES, findFeatures("本次拦截").first())
         assertEquals(Feature.HTTPS, findFeatures("证书安装").first())
         assertTrue(Feature.IMPORT in findFeatures("导入"))
         assertEquals(Feature.PRACTICE, findFeatures("商城分析练习").first())

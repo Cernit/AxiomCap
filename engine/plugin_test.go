@@ -499,9 +499,7 @@ func TestMixedRewriteOrder(t *testing.T) {
 	}}
 	check := func(path string, status int, body string) {
 		t.Helper()
-		if _, err := r.execute(command{Op: "rules", Config: cfg}, nil); err != nil {
-			t.Fatal(err)
-		}
+		r.updateRules(cfg)
 		got := <-r.fetch(t.Context(), "/items")
 		if origin := <-r.origin; origin != path || got.code != status || got.body != body {
 			t.Fatalf("origin %q, response %+v", origin, got)

@@ -126,6 +126,16 @@ class WorkspaceDomainsTest {
             assertEquals(listOf(b.extensionKey, a.extensionKey), host.readRewriteOrder()[RewriteStage.RESPONSE]?.take(2))
             assertEquals(b, host.readScripts().last())
             assertEquals("first", host.config("debug").getJSONArray("Scripts").objects().single().str("ID"))
+            val allow = UserScript(id = "permit", name = "放行", response = false, source = "",
+                host = "api.example.com", changes = listOf(Rewrite(RewriteKind.ALLOW)))
+            commit("extensions", json("scripts" to JSONArray(listOf(allow.toLocalJson()))))
+            assertEquals(allow, host.readScripts().single())
+            assertEquals(0, host.config("debug").getJSONArray("Scripts").length())
+            commit("extensions", json("scripts" to JSONArray(listOf(allow.copy(enabled = true).toLocalJson()))))
+            assertEquals(allow.copy(enabled = true), host.readScripts().single())
+            val runtime = host.config("debug")
+            assertEquals("allow", runtime.getJSONArray("Scripts").objects().single().str("Action"))
+            assertEquals("r2", runtime.getJSONArray("Rules").objects().single().str("ID"))
             assertEquals(target, store.saved)
             assertFalse(host.running)
         } finally {

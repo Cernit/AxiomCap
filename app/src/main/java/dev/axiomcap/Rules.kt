@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.runtime.*
-import org.json.JSONArray
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -52,7 +51,6 @@ internal fun Rules(nav: WorkspaceNavigator, edit: (Json) -> Unit) {
             when (app.ruleTab) {
                 RuleTab.BREAKPOINTS -> Breakpoints(app, edit)
                 RuleTab.REWRITES -> RewriteWorkspace(nav.extensions)
-                RuleTab.INTERCEPT -> SessionRules(nav, edit)
             }
         }
     }
@@ -188,11 +186,7 @@ private fun LazyListScope.ruleRows(app: CapApp, rules: List<Json>, hits: List<Js
                 Column(Modifier.weight(1f)) {
                     HLine(space = 6) {
                         Label(r.str("Name"), Modifier.weight(1f, false), 15, bold = true, lines = 2)
-                        Tag(when (r.str("Action")) {
-                            "request" -> "请求发出前"
-                            "response" -> "响应交付前"
-                            else -> actions[r.str("Action")].orEmpty()
-                        }, if (r.isBreakpoint()) Tone.ORANGE else Tone.NEUTRAL)
+                        Tag(if (r.str("Action") == "request") "请求发出前" else "响应交付前", Tone.ORANGE)
                     }
                     Gap(3)
                     Label(r.conditions(), color = Muted, size = 12, mono = true, lines = 2)
@@ -210,9 +204,6 @@ private fun LazyListScope.ruleRows(app: CapApp, rules: List<Json>, hits: List<Js
     }
 }
 
-val actions =
-    linkedMapOf("request" to "请求断点", "response" to "响应断点", "block" to "阻断", "allow" to "放行")
-
 fun Json.isBreakpoint() = str("Action") in listOf("request", "response")
 
 fun Json.conditions() =
@@ -225,10 +216,7 @@ fun Json.conditions() =
 @Composable
 fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
     val revision = remember { app.workspace.revision("rules") }
-    val temporary = initial.has("CaptureSession")
-    val expired = temporary && (!app.debug || app.session != initial.str("CaptureSession"))
-    val bp = initial.isBreakpoint()
-    val types = if (bp) listOf("request", "response") else listOf("block", "allow")
+    val types = listOf("request", "response")
     var action by remember { mutableStateOf(initial.str("Action")) }
     var name by remember { mutableStateOf(initial.str("Name")) }
     var target by remember { mutableStateOf(initial.str("App")) }
@@ -253,27 +241,23 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
             if (app.update(initial, true, revision)) close()
         }
     val code = if (action == "response") status.toIntOrNull() ?: 0 else 0
-    val rule =
-        json(
-                "App" to target,
-                "Host" to host,
-                "IP" to ip,
-                "Method" to method,
-                "Path" to path,
-                "Header" to header.trim(),
-                "Action" to action,
-                "Enabled" to initial.optBoolean("Enabled", true),
-                "Code" to code,
-            )
-            .apply { if (temporary) put("CaptureSession", initial.str("CaptureSession")) }
+    val rule = json(
+        "App" to target,
+        "Host" to host,
+        "IP" to ip,
+        "Method" to method,
+        "Path" to path,
+        "Header" to header.trim(),
+        "Action" to action,
+        "Enabled" to initial.optBoolean("Enabled", true),
+        "Code" to code,
+    )
     fun save() {
         error =
             when {
                 host != "" && !validDomain(host) -> "请填写完整域名，IP 请填入地址栏"
                 ip != "" && !InetAddresses.isNumericAddress(ip) -> "IP 地址无效"
                 path != "" && (!path.startsWith("/") || '?' in path) -> "请填写以 / 开头且不含查询参数的路径"
-                initial.optBoolean("UnknownApp") && target.isBlank() -> "未确认来源，请先指定一个应用"
-                !bp && rule.conditions() == "全部可解析请求" -> "请至少指定一项条件"
                 action == "response" && status != "" && code !in 100..599 -> "状态码无效"
                 else -> ""
             }
@@ -282,7 +266,7 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
             rule.put(
                 "Name",
                 name.trim().ifEmpty {
-                    actions.getValue(action) +
+                    (if (action == "request") "请求断点" else "响应断点") +
                         " · " +
                         listOf(host.ifEmpty { ip }, path)
                             .joinToString("")
@@ -295,8 +279,7 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
                 return
             }
             app.messageRule = rule.str("ID")
-            app.message = if (temporary) "本次拦截 · ${app.applicability(rule)}"
-                else "规则 ${app.ruleNo(rule.str("ID"))} 已保存 · ${app.applicability(rule)}"
+            app.message = "规则 ${app.ruleNo(rule.str("ID"))} 已保存 · ${app.applicability(rule)}"
             close()
         }
     }
@@ -337,38 +320,21 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
         }
     val editing = initial.has("ID")
     Page(
-        if (temporary) {
-            if (editing) "编辑本次拦截" else "创建拦截规则"
-        } else {
-            if (editing) "编辑断点" else "新建断点"
-        },
+        if (editing) "编辑断点" else "新建断点",
         close,
         action = { if (editing) Link("删除", Danger) { delete = true } },
         footer = {
             if (error != "") Note(error, true)
-            if (expired) Note("抓包已结束，临时规则已失效。", true)
-            val submit =
-                when {
-                    editing -> "保存规则"
-                    temporary -> "仅本次抓包启用"
-                    else -> "保存并启用"
-                }
-            Footer(
-                submit,
-                if (bp) "" else "取消",
-                close,
-                enabled = !expired,
-                click = ::save,
-            )
+            Footer(if (editing) "保存规则" else "保存并启用", "", close, click = ::save)
         },
     ) {
         Scroll {
             Gap(4)
-            Section(if (bp) "暂停阶段" else "执行动作")
+            Section("暂停阶段")
             Gap(6)
             Box(Modifier.gutter()) {
                 Segments(
-                    if (bp) listOf("请求发出前", "响应交付前") else listOf("阻断", "放行"),
+                    listOf("请求发出前", "响应交付前"),
                     types.indexOf(action),
                     46,
                 ) {
@@ -376,29 +342,15 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
                 }
             }
             Gap(12)
-            if (bp) {
-                Note(if (action == "response") "服务端已返回响应，应用还没有收到。" else "请求尚未发往服务端，修改将影响这次请求。")
-                Gap(14)
-                DividerLine(false)
-            }
+            Note(if (action == "response") "服务端已返回响应，应用还没有收到。" else "请求尚未发往服务端，修改将影响这次请求。")
+            Gap(14)
+            DividerLine(false)
             Gap(10)
-            Section(
-                if (bp) "匹配条件" else "作用范围",
-                if (!bp && initial.has("From")) "来自记录 " + initial.str("From") else "需全部满足",
-            )
-            InfoRow(
-                "应用",
-                if (initial.optBoolean("UnknownApp") && target.isBlank()) "请指定应用"
-                else if (temporary && target.isBlank() && app.captureSetup.apps.extended) "本次抓包范围"
-                else appName(target),
-            ) {
-                edit("应用包名", target)
-            }
-            if (bp || extra || method != "")
-                InfoRow("方法", method.ifEmpty { "不限" }, true) { edit("方法", method) }
+            Section("匹配条件", "需全部满足")
+            InfoRow("应用", appName(target)) { edit("应用包名", target) }
+            InfoRow("方法", method.ifEmpty { "不限" }, true) { edit("方法", method) }
             InfoRow("域名", host.ifEmpty { "不限" }, true) { edit("域名", host) }
-            if (bp || extra || path != "")
-                InfoRow("路径（忽略参数）", path.ifEmpty { "不限" }, true) { edit("路径", path) }
+            InfoRow("路径（忽略参数）", path.ifEmpty { "不限" }, true) { edit("路径", path) }
             if (action == "response")
                 InfoRow("响应状态", status.ifEmpty { "不限" }, true) { edit("响应状态", status) }
             if (extra || ip != "") InfoRow("IP 地址", ip.ifEmpty { "不限" }, true) { edit("IP 地址", ip) }
@@ -410,97 +362,11 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
                     Link("添加条件", icon = Glyph.Plus) { extra = true }
                 }
             Gap(16)
-            if (bp) Note(
+            Note(
                 if (app.methodSetup.capabilities.controlsTraffic)
                     "保存后，请在目标应用中重新发起请求。可暂停已完整取得的 HTTP/1.x、HTTP/2 和 HTTP/3 请求或响应。长连接消息仅供查看。"
                 else "可预先保存断点，旁路观察期间不生效。"
             )
-            else {
-                Section("范围预览", "仅本次抓包")
-                ScopePreview(app, rule)
-                Note("只影响后续匹配，停止抓包后自动失效。")
-            }
         }
-    }
-}
-
-@Composable
-private fun ScopePreview(app: CapApp, rule: Json) {
-    val candidates =
-        app.rows
-            .filter {
-                it.str("Session") == app.viewedSession &&
-                    !it.isReplay() &&
-                    it.str("Source") != "离线明文" && it.str("Source") != JSON_SOURCE &&
-                    it.str("Path") != ""
-            }
-            .distinctBy {
-                listOf(
-                    it.str("App"),
-                    it.title(),
-                    it.str("Path").substringBefore("?"),
-                    it.str("Method"),
-                )
-            }
-    if (candidates.isEmpty() || rule.conditions() == "全部可解析请求") {
-        Label(rule.conditions(), Modifier.gutter(), 14, mono = true)
-        return
-    }
-    val matched = remember(candidates, rule.toString()) {
-        val samples = JSONArray(candidates.take(500).map { x ->
-            json("App" to x.str("App"), "Host" to x.str("Host"), "IP" to x.str("IP"),
-                "Path" to x.str("Path"), "Method" to x.str("Method"), "Code" to x.optInt("Code"))
-        })
-        val draft = rule.copy().apply { remove("CaptureSession") }
-        val results = Bridge.invoke("workspaceRulePreview", "Read" to json("Rule" to draft, "Samples" to samples))
-            .getJSONArray("results")
-        candidates.take(results.length()).withIndex().groupBy({ results.getString(it.index) }, { it.value })
-    }
-    val block = rule.str("Action") == "block"
-    val samples = matched["match"].orEmpty().take(2) + matched["miss"].orEmpty().take(1)
-    if (!matched["unknown"].isNullOrEmpty()) Note("部分样本缺少匹配字段，无法判定。")
-    samples.forEach { x ->
-        val applies = matched["match"]?.contains(x) == true
-        val color = if (!applies) Muted else if (block) Danger else Green
-        HLine(Modifier.gutter().heightIn(min = 42.dp)) {
-            if (applies) IconLine(if (block) Glyph.Ban else Glyph.CircleCheck, color, 16)
-            else Label("—", color = Muted)
-            Label(
-                x.title() + x.str("Path").substringBefore("?"),
-                Modifier.weight(1f),
-                13,
-                Body,
-                mono = true,
-            )
-            Label(if (!applies) "不匹配" else if (block) "阻断" else "放行", size = 13, color = color)
-        }
-    }
-    Note("以上按已捕获请求预览本条规则，实际执行还取决于抓包方式及其他规则。")
-}
-
-@Composable
-private fun SessionRules(nav: WorkspaceNavigator, edit: (Json) -> Unit) {
-    val app = nav.app
-    if (!app.debug || !app.captureSetup.capabilities.controlsTraffic) {
-        Scroll {
-            Empty(Glyph.ShieldBan, "本次拦截暂不可用", "使用本地 VPN 或 Root 透明代理抓包时，可临时阻断或放行匹配请求。") {
-                Act("前往抓包", Modifier.widthIn(min = 144.dp), Style.Alt, icon = Glyph.Activity) {
-                    nav.navigate(WorkspaceTab.CAPTURE)
-                }
-            }
-        }
-        return
-    }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        item {
-            Notice("仅影响本次抓包的后续流量。停止后规则失效，命中原因随记录保留。")
-            Section("临时规则") {
-                Link("添加", Active, Glyph.Plus) {
-                    edit(json("Action" to "block", "CaptureSession" to app.session, "App" to app.captureSetup.target))
-                }
-            }
-            if (app.sessionRules.isEmpty()) Empty(Glyph.ShieldBan, "没有临时规则", "可从请求详情带入匹配条件。")
-        }
-        ruleRows(app, app.sessionRules, app.viewedRows, edit)
     }
 }

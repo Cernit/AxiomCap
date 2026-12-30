@@ -78,11 +78,11 @@ type configView struct {
 	Change    *configChange `json:"change,omitempty"`
 }
 
-func (w *workspaceStore) switched(c Config) {
+func (w *workspaceStore) switched(c *Config) {
 	w.effective = ""
 	for domain, s := range w.domains {
 		s.effective = ""
-		if s.applied(domain, c) {
+		if s.applyOnSwitch(domain, c) {
 			s.effective = s.revision
 		}
 	}

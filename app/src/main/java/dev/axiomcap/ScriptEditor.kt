@@ -1,5 +1,6 @@
 package dev.axiomcap
 
+import android.net.InetAddresses
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,7 +49,7 @@ internal fun highlightScript(text: String, colors: WorkspaceColors) = buildAnnot
 
 @Composable
 internal fun ScriptEditor(
-    app: CapApp, initial: UserScript, recordId: String, cancel: () -> Unit, close: () -> Unit,
+    app: CapApp, initial: UserScript, recordId: String, cancel: () -> Unit, close: (UserScript?) -> Unit,
     showPlugin: (PluginCandidate) -> Unit,
 ) {
     // Only retain the source, filters and record reference across recreation.
@@ -71,6 +72,8 @@ internal fun ScriptEditor(
         else -> app.number(sample) + "  " + sample.title()
     }
     val creating = initial.id.isEmpty()
+    val needsApp = rememberSaveable { creating && recordId.isNotEmpty() && initial.appId.isBlank() }
+    val decision = script.decision
 
     fun edit(next: UserScript) {
         if (editor.busy || next == script) return
@@ -102,7 +105,21 @@ internal fun ScriptEditor(
         }
         if (id == sampleId) result = output
     }
-    fun save() = editor.save(script, close)
+    fun save() {
+        if (decision != null) {
+            val draft = script.normalized()
+            editor.error = when {
+                needsApp && draft.appId.isBlank() -> "未确认来源，请先指定一个应用"
+                draft.host.isNotEmpty() && !validDomain(draft.host) -> "请填写完整域名，IP 请填入地址栏"
+                draft.ip.isNotEmpty() && !InetAddresses.isNumericAddress(draft.ip) -> "IP 地址无效"
+                draft.path.isNotEmpty() && (!draft.path.startsWith("/") || '?' in draft.path) -> "请填写以 / 开头且不含查询参数的路径"
+                !draft.hasScope -> "请至少指定一项匹配条件"
+                else -> ""
+            }
+            if (editor.error.isNotEmpty()) return
+        }
+        editor.save(script, close)
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) editor.operate {
             val (source, name) = withContext(Dispatchers.IO) {
@@ -174,8 +191,12 @@ internal fun ScriptEditor(
                     if (editor.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (editor.error.isNotEmpty()) Note(editor.error, true)
                     FooterRow {
-                        Act("离线试跑", Modifier.weight(1f), Style.Alt, ready, icon = Glyph.Code, size = 15, click = ::preview)
-                        Act(if (script.quick) "保存改包" else "保存脚本", Modifier.weight(1f),
+                        if (decision == null) Act("离线试跑", Modifier.weight(1f), Style.Alt, ready, icon = Glyph.Code, size = 15, click = ::preview)
+                        Act(when {
+                            decision != null -> "保存改写"
+                            script.quick -> "保存改包"
+                            else -> "保存脚本"
+                        }, Modifier.weight(1f),
                             enabled = ready && !app.busy, size = 15, click = ::save)
                     }
                 },
@@ -189,7 +210,8 @@ internal fun ScriptEditor(
                             edit(script.copy(name = it))
                         }
                         Gap(12)
-                        Box(Modifier.gutter()) {
+                        if (decision != null) Section("执行动作", "请求发送前")
+                        else Box(Modifier.gutter()) {
                             Segments(listOf("请求发送前", "响应交付前"), if (script.response) 1 else 0) {
                                 val source = if (script.source == scriptExample(script.response)) scriptExample(it == 1) else script.source
                                 edit(script.copy(response = it == 1, source = source))
@@ -197,8 +219,18 @@ internal fun ScriptEditor(
                         }
                     }
                     if (script.quick) {
-                        RewriteForm(script, sampleId.takeIf { it.isEmpty() || sample != null }, ::showSource) {
-                            edit(script.copy(changes = it))
+                        RewriteForm(script, sampleId.takeIf { it.isEmpty() || sample != null }, ::showSource) { changes ->
+                            val next = script.copy(changes = changes)
+                            edit(when {
+                                next.decision != null && decision == null -> {
+                                    val numeric = InetAddresses.isNumericAddress(script.host)
+                                    val example = creating && recordId.isEmpty() && script.host == initial.host
+                                    next.copy(response = false, source = "", ip = if (numeric) script.host else "",
+                                        host = if (numeric || example) "" else script.host)
+                                }
+                                next.decision == null && decision != null -> next.copy(ip = "", header = "")
+                                else -> next
+                            })
                         }
                     } else {
                         HLine(Modifier.fillMaxWidth().padding(start = 20.dp, end = 6.dp), 0) {
@@ -224,7 +256,22 @@ internal fun ScriptEditor(
                             Modifier.gutter(), 12, Muted,
                         )
                     }
-                    if (!full) {
+                    if (decision != null) {
+                        Note(when {
+                            !app.methodSetup.capabilities.controlsTraffic -> "旁路观察只读。可保存改写，在 VPN 或 Root 透明代理抓包时启用。"
+                            initial.enabled -> "更改后保存会停用此项，需重新启用。"
+                            else -> "保存后默认关闭。在「我的改写」启用后，对后续可控抓包持续生效。"
+                        })
+                        ScriptScope(script, ::edit)
+                        var picking by remember { mutableStateOf(false) }
+                        if (picking) AppPicker(app, script.appId, { picking = false }) {
+                            edit(script.copy(appId = it))
+                            picking = false
+                        }
+                        Link("从应用列表选择") { picking = true }
+                        Section("范围预览")
+                        RewriteScopePreview(app, script.normalized())
+                    } else if (!full) {
                         Gap(6)
                         InfoRow("试跑数据", sampleName, icon = Glyph.Code) {
                             if (!editor.busy) {
@@ -355,6 +402,8 @@ internal fun UserScript.scopeError(next: UserScript) = when {
     next.host.length > maxOf(255, this.host.length) -> "主机名或 IP 最多 255 个字符"
     next.appId.length > maxOf(255, this.appId.length) -> "应用包名最多 255 个字符"
     next.path.length > maxOf(2048, this.path.length) -> "匹配路径最多 2048 个字符"
+    next.header.length > maxOf(2048, this.header.length) -> "请求头条件最多 2048 个字符"
+    next.ip.length > maxOf(45, this.ip.length) -> "IP 地址过长"
     else -> ""
 }
 
@@ -364,12 +413,19 @@ internal fun ScriptScope(script: UserScript, edit: (UserScript) -> Unit) {
     Column(Modifier.gutter(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         HLine {
             Entry(script.method, Modifier.width(88.dp), "方法") { edit(script.copy(method = it)) }
-            Entry(script.host, Modifier.weight(1f), "主机名或 IP") { edit(script.copy(host = it)) }
+            Entry(script.host, Modifier.weight(1f), if (script.decision == null) "主机名或 IP" else "域名") { edit(script.copy(host = it)) }
         }
         Entry(script.path, Modifier.fillMaxWidth(), "路径，如 /v2/items", description = "匹配路径") {
             edit(script.copy(path = it))
         }
         Entry(script.appId, Modifier.fillMaxWidth(), "应用包名") { edit(script.copy(appId = it)) }
+        if (script.decision != null) {
+            Entry(script.ip, Modifier.fillMaxWidth(), "IP 地址") { edit(script.copy(ip = it)) }
+            Entry(script.header, Modifier.fillMaxWidth(), "请求头，如 Accept: application/json", description = "请求头") {
+                edit(script.copy(header = it))
+            }
+        }
     }
-    Note("所有条件同时满足才自动执行。路径精确匹配，忽略查询参数。试跑只使用所选数据的副本。")
+    Note("所有条件同时满足才自动执行。路径精确匹配，忽略查询参数。" +
+        if (script.decision == null) "试跑只使用所选数据的副本。" else "至少填写一项条件。")
 }

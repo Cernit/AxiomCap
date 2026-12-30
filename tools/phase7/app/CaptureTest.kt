@@ -29,6 +29,7 @@ class CaptureTest {
     private val keyguard = app.getSystemService(KeyguardManager::class.java)
     private val directory = File(app.cacheDir, run)
     private var computer: String? = null
+    private var breakpoint: Json? = null
 
     private fun sample(): Json {
         val status = Bridge.invoke("recordStatus")
@@ -63,7 +64,8 @@ class CaptureTest {
         if (mode == "mutate") {
             withContext(Dispatchers.Main) {
                 check(app.update(json("Action" to "request", "Enabled" to true, "Path" to "/phase7/$run/0",
-                    "Method" to "GET", "CaptureSession" to app.session)))
+                    "Method" to "GET")))
+                breakpoint = app.rules.single { it.str("Path") == "/phase7/$run/0" }
             }
         }
         if (mode != "off") {
@@ -175,6 +177,9 @@ class CaptureTest {
                 if (app.running) app.capture.stop(confirmed = true)
             }
             until { !app.running && !app.busy && !remote.standby.active && remote.state.port == 0 }
+            withContext(Dispatchers.Main) {
+                breakpoint?.let { check(app.update(it, delete = true)) }
+            }
         }
         Unit
     }
