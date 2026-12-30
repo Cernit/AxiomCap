@@ -2261,6 +2261,8 @@
     <string name="passthrough">" · 透传 %1$s 项"</string>
     <string name="https_inspection_scope">"HTTPS 解析范围"</string>
     <string name="inspect_by_domain">"按域名尝试解析"</string>
+    <string name="auto_passthrough_rejected_tls">"握手被拒时自动加密透传"</string>
+    <string name="auto_passthrough_rejected_tls_note">"当应用拒绝抓包证书（如静态编译 TLS 或证书固定）时，本次抓包中后续重连将自动加密透传，以保证目标应用正常运行，不会修改永久透传域名列表。"</string>
     <string name="one_domain_per_line_example_test">"每行一个域名。*.example.test 匹配下级域名，不包含 example.test。域名来自握手信息，不按 IP 猜测。"</string>
     <string name="inspect_only_these_domains">"仅尝试这些域名"</string>
     <string name="leave_blank_for_all">"留空表示全部"</string>
@@ -2273,6 +2275,12 @@
     <string name="check_domains">"请检查域名"</string>
     <string name="inspection_handshake_failed">"调试握手失败"</string>
     <string name="check_app_trust_and_protocol_support">"检查目标应用是否信任抓包证书，以及双方的协议支持。仅凭失败无法判断是否有证书固定。"</string>
+    <string name="auto_passthrough_reason">"自动加密透传"</string>
+    <string name="auto_passthrough_reason_detail">"应用曾拒绝抓包证书，后续同特征连接已自动加密透传以保证应用正常运行。"</string>
+    <string name="auto_passthrough_no_parsed_notice">"已为 %1$s 条证书被拒连接自动加密透传。当前尚未解析到明文请求，请检查是否已安装抓包证书或开启「证书固定绕过」。"</string>
+    <string name="auto_passthrough_mixed_notice">"已为 %1$s 条证书被拒连接自动加密透传。部分独立 TLS 栈或证书固定域名已自动降级透传，其余流量继续正常解析。"</string>
+    <string name="clear_auto_passthrough_and_retry">"清空本次自动透传并重试解密"</string>
+    <string name="auto_passthrough_cleared_retry_hint">"已清空本次自动透传记录，重新连接后将重试解密"</string>
     <string name="capture_certificate_unavailable">"抓包证书未就绪"</string>
     <string name="no_certificate_was_available_at_capture">"抓包开始时没有可用证书。请检查证书状态，安装后重新开始抓包。"</string>
     <string name="unknown_app_owner">"归属应用未知"</string>

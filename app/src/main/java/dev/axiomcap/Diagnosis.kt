@@ -14,6 +14,7 @@ internal data class HttpsPolicy(
     val bypass: Boolean = false,
     val only: List<String> = emptyList(),
     val exclude: List<String> = emptyList(),
+    val autoBypass: Boolean = true,
 ) {
     val summary get() = when {
         bypass -> uiText(R.string.pass_through_all)
@@ -21,12 +22,17 @@ internal data class HttpsPolicy(
         else -> (if (only.isEmpty()) uiText(R.string.diagnosis_automatic) else uiText(R.string.only, only.size)) + uiText(R.string.passthrough, exclude.size)
     }
 
-    fun toJson() = json("Bypass" to bypass, "Only" to JSONArray(only), "Exclude" to JSONArray(exclude))
+    fun toJson() = json("Bypass" to bypass, "AutoBypass" to autoBypass, "Only" to JSONArray(only), "Exclude" to JSONArray(exclude))
 
     companion object {
         fun read(raw: String?) = if (raw == null) HttpsPolicy() else runCatching {
             val data = Json(raw)
-            val policy = HttpsPolicy(data.getBoolean("Bypass"), data.getJSONArray("Only").pluginStrings(), data.getJSONArray("Exclude").pluginStrings())
+            val policy = HttpsPolicy(
+                bypass = data.getBoolean("Bypass"),
+                only = data.getJSONArray("Only").pluginStrings(),
+                exclude = data.getJSONArray("Exclude").pluginStrings(),
+                autoBypass = data.optBoolean("AutoBypass", true),
+            )
             Bridge.invoke("validateTLS", "Config" to json("TLS" to policy.toJson()))
             policy
         }.getOrElse { HttpsPolicy(bypass = true) }
@@ -46,11 +52,17 @@ internal fun HttpsScopeEditor(app: CapApp) {
     var only by remember(policy) { mutableStateOf(policy.only.joinToString("\n")) }
     var exclude by remember(policy) { mutableStateOf(policy.exclude.joinToString("\n")) }
     var bypass by remember(policy) { mutableStateOf(policy.bypass) }
+    var autoBypass by remember(policy) { mutableStateOf(policy.autoBypass) }
     var error by remember { mutableStateOf("") }
     Column(Modifier.gutter()) {
         Segments(listOf(uiText(R.string.inspect_by_domain), uiText(R.string.pass_through_all)), if (bypass) 1 else 0) { bypass = it == 1 }
     }
     if (!bypass) {
+        HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
+            Label(uiText(R.string.auto_passthrough_rejected_tls), Modifier.weight(1f), size = 14)
+            Toggle(autoBypass, uiText(R.string.auto_passthrough_rejected_tls)) { autoBypass = it }
+        }
+        Note(uiText(R.string.auto_passthrough_rejected_tls_note))
         Note(uiText(R.string.one_domain_per_line_example_test))
         Section(uiText(R.string.inspect_only_these_domains), uiText(R.string.leave_blank_for_all))
         Entry(only, Modifier.fillMaxWidth().gutter(), "api.example.test", true, description = uiText(R.string.domains_to_inspect), minRows = 2) {
@@ -68,7 +80,7 @@ internal fun HttpsScopeEditor(app: CapApp) {
         Act(uiText(R.string.save_scope), Modifier.weight(1.5f), enabled = !app.busy) {
             runCatching {
                 val next = if (bypass) policy.copy(bypass = true)
-                    else HttpsPolicy(false, HttpsPolicy.parseLines(only), HttpsPolicy.parseLines(exclude))
+                    else HttpsPolicy(false, HttpsPolicy.parseLines(only), HttpsPolicy.parseLines(exclude), autoBypass)
                 app.updateHttpsPolicy(next, revision)
             }.onSuccess { editing = false }.onFailure { error = it.message ?: uiText(R.string.check_domains) }
         }
@@ -77,6 +89,7 @@ internal fun HttpsScopeEditor(app: CapApp) {
 
 private val reasons get() = linkedMapOf(
     "handshake" to (uiText(R.string.inspection_handshake_failed) to uiText(R.string.check_app_trust_and_protocol_support)),
+    "auto_bypass" to (uiText(R.string.auto_passthrough_reason) to uiText(R.string.auto_passthrough_reason_detail)),
     "ca" to (uiText(R.string.capture_certificate_unavailable) to uiText(R.string.no_certificate_was_available_at_capture)),
     "owner" to (uiText(R.string.unknown_app_owner) to uiText(R.string.socket_owner_unavailable_encrypted_passthrough_retained)),
     "sni" to (uiText(R.string.no_valid_server_name) to uiText(R.string.handshake_lacked_a_usable_domain_for)),
@@ -93,6 +106,7 @@ internal fun HttpsResult(x: Json) {
     val reason = x.str("TLSReason")
     val (label, color) = when {
         reason == "handshake" -> uiText(R.string.handshake_failed) to Danger
+        reason == "auto_bypass" -> uiText(R.string.auto_passthrough_reason) to Gold
         reason in reasons || reason == "readonly" -> uiText(R.string.encrypted_passthrough) to Muted
         reason.isNotBlank() -> uiText(R.string.unparsed) to Muted
         !x.str("Protocol").startsWith("HTTPS/") || x.isNull("Request") -> return
@@ -139,11 +153,12 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
     val parsed = groups["parsed"].orEmpty()
     val tls = groups["tls"].orEmpty()
     val handshake = groups["handshake"].orEmpty().size
+    val autoBypass = groups["auto_bypass"].orEmpty()
     val incomplete = groups["partial"].orEmpty()
     val unpin = app.unpin
     val effectiveUnpinApps = unpin.config.effectiveApps(setup.apps)
-    LaunchedEffect(session, handshake) {
-        if (current && setup.capabilities.controlsTraffic && (unpin.config.enabled || handshake > 0)) {
+    LaunchedEffect(session, handshake, autoBypass.size) {
+        if (current && setup.capabilities.controlsTraffic && (unpin.config.enabled || handshake > 0 || autoBypass.isNotEmpty())) {
             unpin.probeStatus(effectiveUnpinApps.packages)
         }
     }
@@ -183,6 +198,40 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                     Note(uiText(R.string.check_the_target_and_network_then), true)
                 if (current && app.dropped > 0) Note(uiText(R.string.session_records_no_longer_in_memory, app.dropped), true)
                 if (app.filteredRows.size < loaded.size) Note(uiText(R.string.records_hidden_by_current_filters, loaded.size - app.filteredRows.size))
+            }
+            if (autoBypass.isNotEmpty()) item {
+                Section(uiText(R.string.auto_passthrough_reason), uiText(R.string.count_records, autoBypass.size))
+                Notice(
+                    text = if (parsed.isEmpty()) {
+                        uiText(R.string.auto_passthrough_no_parsed_notice, autoBypass.size)
+                    } else {
+                        uiText(R.string.auto_passthrough_mixed_notice, autoBypass.size)
+                    },
+                    tone = Tone.GOLD,
+                    icon = Glyph.ShieldAlert,
+                    click = { preview(autoBypass) },
+                )
+                if (live && setup.capabilities.controlsTraffic) {
+                    InfoRow(uiText(R.string.clear_auto_passthrough_and_retry), uiText(R.string.reset), color = Active, icon = Glyph.RotateCcw) {
+                        app.work {
+                            app.clearAutoBypass()
+                            app.message = uiText(R.string.auto_passthrough_cleared_retry_hint)
+                        }
+                    }
+                }
+                if (current && setup.capabilities.controlsTraffic) {
+                    InfoRow(uiText(R.string.https_inspection_scope), app.httpsPolicy.summary, color = Active, icon = Glyph.LockKeyhole) {
+                        nav.push(WorkspacePage.CERTIFICATE)
+                    }
+                    InfoRow(
+                        uiText(R.string.pinning_bypass),
+                        if (unpin.config.enabled) uiText(R.string.on, unpin.config.mode.label) else uiText(R.string.off),
+                        color = Active,
+                        icon = Glyph.ShieldCheck,
+                    ) {
+                        nav.push(WorkspacePage.UNPIN)
+                    }
+                }
             }
             if (current && setup.capabilities.controlsTraffic) {
                 val uStatus = unpin.status
@@ -283,7 +332,7 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                 val group = groups[key].orEmpty()
                 if (group.isNotEmpty()) {
                     val reason = reasons.getValue(key)
-                    InfoRow(reason.first, uiText(R.string.count_records, group.size), color = if (key == "handshake") Gold else Active) { preview(group) }
+                    InfoRow(reason.first, uiText(R.string.count_records, group.size), color = if (key == "handshake" || key == "auto_bypass") Gold else Active) { preview(group) }
                     Note(reason.second)
                 }
             }

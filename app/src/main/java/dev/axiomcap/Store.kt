@@ -107,12 +107,21 @@ class CapApp : Application() {
 
     internal val httpsPolicy by derivedStateOf {
         val policy = workspace.config("https").getJSONObject("httpsPolicy")
-        HttpsPolicy(policy.getBoolean("Bypass"), policy.getJSONArray("Only").pluginStrings(), policy.getJSONArray("Exclude").pluginStrings())
+        HttpsPolicy(
+            bypass = policy.getBoolean("Bypass"),
+            only = policy.getJSONArray("Only").pluginStrings(),
+            exclude = policy.getJSONArray("Exclude").pluginStrings(),
+            autoBypass = policy.optBoolean("AutoBypass", true),
+        )
     }
 
     internal fun updateHttpsPolicy(next: HttpsPolicy, expected: String = workspace.revision("https")) {
         check(!busy) { uiText(R.string.switching_capture_methods) }
         check(workspace.saveDomain("https", json("httpsPolicy" to next.toJson()), expected)) { message }
+    }
+
+    internal fun clearAutoBypass() {
+        Bridge.invoke("clearAutoBypass")
     }
 
     var started by mutableLongStateOf(0L)
@@ -612,6 +621,10 @@ class CapApp : Application() {
                     withContext(Dispatchers.Default) {
                         Bridge.invoke("unpinMac", "Config" to json())
                     }
+                }
+            } else if (captureSetup.https) {
+                withContext(Dispatchers.Default) {
+                    Bridge.invoke("clearAutoBypass")
                 }
             }
         } else if (!next.enabled) {

@@ -72,7 +72,7 @@ internal fun legacyDiagnosis(source: List<Json>): Map<String, List<Json>> {
             r.optJSONArray("ScriptRuns")?.objects()?.any { it.str("Result").contains("跳过") } == true },
     ).filterValues { it.isNotEmpty() } + tls.groupBy {
         it.str("TLSReason").takeIf { key -> key in setOf("handshake", "ca", "owner", "sni", "alpn",
-            "scope", "excluded", "bypass", "target", "readonly") } ?: "otherTLS"
+            "scope", "excluded", "bypass", "auto_bypass", "target", "readonly") } ?: "otherTLS"
     }
 }
 

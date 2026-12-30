@@ -513,7 +513,7 @@ const diagnoses = {
   captured: "采集记录", parsed: "HTTP 请求", https: "已解析 HTTPS", http: "已解析明文 HTTP",
   failure: "连接或上游异常", unknownApp: "未确认应用归属", partial: "截断或不完整", skipped: "断点或扩展跳过",
   tls: "握手与透传", handshake: "调试握手失败", ca: "证书未就绪", owner: "归属未知", sni: "缺少服务器名",
-  alpn: "未匹配协议", scope: "范围外", excluded: "已排除", bypass: "全部透传", target: "目标不符",
+  alpn: "未匹配协议", scope: "范围外", excluded: "已排除", bypass: "全部透传", auto_bypass: "自动加密透传", target: "目标不符",
   readonly: "只读", otherTLS: "其他 TLS 原因"
 };
 

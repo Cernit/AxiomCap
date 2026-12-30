@@ -34,6 +34,7 @@ func (e *Engine) updateRules(c Config) {
 	e.cfg.TLS = c.TLS
 	e.cfg.Scripts = c.Scripts
 	e.cfg.RewriteOrder = c.RewriteOrder
+	e.autoBypass.clear()
 	e.rev++
 }
 

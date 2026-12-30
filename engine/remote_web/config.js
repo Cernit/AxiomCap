@@ -119,10 +119,11 @@ const workspaceConfig = (() => {
       case "https": {
         const p = config.httpsPolicy;
         const bypass = input(fields, "全部透传", p.Bypass);
+        const autoBypass = input(fields, "握手被拒自动透传", p.AutoBypass ?? true);
         const only = area(fields, "仅解析这些域名，留空表示不限", p.Only.join("\n"));
         const exclude = area(fields, "始终透传", p.Exclude.join("\n"));
         const lines = read => [...new Set(read().split(/\s+/).filter(Boolean))];
-        return () => ({httpsPolicy: {Bypass: bypass(), Only: lines(only), Exclude: lines(exclude)}});
+        return () => ({httpsPolicy: {Bypass: bypass(), AutoBypass: autoBypass(), Only: lines(only), Exclude: lines(exclude)}});
       }
       case "analysis": {
         const presets = list("筛选预设", config.presets, () => ({Name: "", Category: 0, Order: "NEWEST", Query: ""}), (row, item) => {

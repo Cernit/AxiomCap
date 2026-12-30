@@ -35,10 +35,27 @@ type savedRule struct {
 
 type savedHTTPS struct {
 	Bypass        *bool
+	AutoBypass    *bool `json:"AutoBypass,omitempty"`
 	Only, Exclude []string
 }
 
-func (p savedHTTPS) policy() httpsPolicy { return httpsPolicy{*p.Bypass, p.Only, p.Exclude} }
+func (p savedHTTPS) autoBypassEnabled() bool {
+	return p.AutoBypass == nil || *p.AutoBypass
+}
+
+func (p savedHTTPS) normalized() savedHTTPS {
+	p.AutoBypass = new(p.autoBypassEnabled())
+	return p
+}
+
+func (p savedHTTPS) policy() httpsPolicy {
+	return httpsPolicy{
+		Bypass:     *p.Bypass,
+		AutoBypass: new(p.autoBypassEnabled()),
+		Only:       p.Only,
+		Exclude:    p.Exclude,
+	}
+}
 func (p savedHTTPS) valid() bool {
 	return p.Bypass != nil && p.Only != nil && p.Exclude != nil && p.policy().validate() == nil
 }
@@ -166,7 +183,9 @@ func importDomains(v, revisions map[string]string) workspaceStore {
 	raw, present := v["httpsPolicy"]
 	var policy savedHTTPS
 	if !decodeRequest([]byte(raw), &policy, maxLocalQuery) || !policy.valid() {
-		policy = savedHTTPS{new(present), []string{}, []string{}}
+		policy = savedHTTPS{Bypass: new(present), AutoBypass: new(true), Only: []string{}, Exclude: []string{}}
+	} else {
+		policy = policy.normalized()
 	}
 	add("https", configFields{HTTPS: &policy})
 	rules := []savedRule{}
@@ -268,8 +287,10 @@ func (plan *workspaceWrite) build(remote bool) error {
 		if p.HTTPS == nil || !p.HTTPS.valid() {
 			return errReadInvalid
 		}
+		normalized := p.HTTPS.normalized()
 		accepted.HTTPS = p.HTTPS
-		s.HTTPS = p.HTTPS
+		s.HTTPS = &normalized
+		plan.Patch.HTTPS = s.HTTPS
 	case "rules":
 		if p.Rules == nil {
 			return errReadInvalid

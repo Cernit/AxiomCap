@@ -65,7 +65,7 @@ func (s *configSlot) applyOnSwitch(domain string, c *Config) bool {
 		return false
 	}
 	if domain == "https" {
-		return reflect.DeepEqual(c.TLS, s.saved.HTTPS.policy())
+		return reflect.DeepEqual(c.TLS.normalized(), s.saved.HTTPS.policy().normalized())
 	}
 	return s.applyRules(domain, c)
 }
@@ -84,6 +84,7 @@ func (e *Engine) activateLocked(domain string, s *configSlot) {
 	}
 	if domain == "https" {
 		c.TLS = s.saved.HTTPS.policy()
+		e.autoBypass.clear()
 	} else if !s.applyRules(domain, c) {
 		return
 	}

@@ -24,7 +24,7 @@ type Sample struct {
 // imported record must never become a public field name.
 var recordGroups = [...]string{"captured", "parsed", "https", "http", "failure", "unknownApp", "partial", "skipped", "tls"}
 var tlsReasons = [...]string{
-	"handshake", "ca", "owner", "sni", "alpn", "scope", "excluded", "bypass", "target", "readonly", "otherTLS",
+	"handshake", "ca", "owner", "sni", "alpn", "scope", "excluded", "bypass", "auto_bypass", "target", "readonly", "otherTLS",
 }
 
 var groups = slices.Concat(recordGroups[:], tlsReasons[:])

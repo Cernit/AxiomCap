@@ -11,7 +11,21 @@ import (
 // IP-based decryption rather than guessing a domain from DNS caches.
 type httpsPolicy struct {
 	Bypass        bool
+	AutoBypass    *bool `json:"AutoBypass,omitempty"`
 	Only, Exclude []string
+}
+
+func (p httpsPolicy) autoBypassEnabled() bool {
+	return p.AutoBypass == nil || *p.AutoBypass
+}
+
+func (p httpsPolicy) normalized() httpsPolicy {
+	return httpsPolicy{
+		Bypass:     p.Bypass,
+		AutoBypass: new(p.autoBypassEnabled()),
+		Only:       p.Only,
+		Exclude:    p.Exclude,
+	}
 }
 
 func (p httpsPolicy) validate() error {
