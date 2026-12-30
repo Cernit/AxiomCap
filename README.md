@@ -139,9 +139,9 @@ git tag -a v0.1.0 -m "AxiomCap v0.1.0"
 git push origin v0.1.0
 ```
 
-[Release](.github/workflows/release.yml) 会对新 tag 对应的提交重新运行全部 CI。通过后，`v1.2.3` 这类 tag 会创建正式版，`v1.2.3-alpha.1`、`v1.2.3-beta.1` 和 `v1.2.3-rc.1` 会创建预发布版。其他格式的 tag 不触发发版。重跑工作流会保留已有的 Release。
+[Release](.github/workflows/release.yml) 会对新 tag 对应的提交重新运行全部 CI。通过后，工作流会使用 GitHub Environment `release` 中的签名密钥构建仅含 `arm64-v8a`（含 64 位 Zygisk 模块与内置桌面端）的正式签名 APK，完成签名与 16 KiB 对齐校验后发布到 GitHub Release。`v1.2.3` 这类 tag 会创建正式版，`v1.2.3-alpha.1`、`v1.2.3-beta.1` 和 `v1.2.3-rc.1` 会创建预发布版。其他格式的 tag 不触发发版。重跑工作流会保留已有的 Release。
 
-发布页包含自动生成的更新说明和源码归档。工作流不修改 Android 版本号，也不签名或上传 APK。
+APK 的 `versionName` 与单调递增的 `versionCode` 由 tag 自动推导（不改写仓库源码）。发布页包含自动生成的更新说明、源码归档、`AxiomCap-<tag>-arm64-v8a.apk` 及 `SHA256SUMS.txt`。内置电脑程序保留在 APK 内，不单独作为 Release 附件发布。
 
 ## 其他
 
