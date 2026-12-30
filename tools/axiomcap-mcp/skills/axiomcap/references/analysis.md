@@ -1,34 +1,34 @@
-# 会话分析
+# Session Analysis
 
-用 `sessions_list` 核对会话和 `recommendedSource`，当前采集的 ID 也可从 `capture_status.sessionId` 取得。抓包期间优先用 `liveHistory`，无需停采。结束且写盘完成后用 `closedHistory`。只有 `workingSet` 时说明这是近期窗口。
+Use `sessions_list` to verify sessions and `recommendedSource`; the active capture's ID is also available from `capture_status.sessionId`. Prefer `liveHistory` during active capture (no need to stop capture). Use `closedHistory` after capture ends and finishes flushing to disk. When only `workingSet` is available, it represents only a recent window.
 
-使用 `liveHistory` 时，先在操作前查一次。要看新流量，对同一 `sessionId` 重新调用 `records_analyze`，省略 `version` 和 `cursor` 获取新快照。结合操作时间和记录 ID 区分新增与更新的请求。快照覆盖此前的记录，不能把各次总数相加。
+When using `liveHistory`, query once before actions start. To see new traffic, call `records_analyze` again for the same `sessionId` omitting `version` and `cursor` to obtain a fresh snapshot. Use timestamps and record IDs to distinguish newly added and updated requests. Each snapshot includes prior records—never sum totals across snapshots.
 
-## 先汇总，再抽样
+## Summarize First, Then Sample
 
-1. 统计总量、失败分布、耗时或常用站点时，先用 `records_analyze`，传 `sessionId`、`source` 和需要的 `filter`。以最终 `report` 为准，核对 `matched`、`scanned` 和 `incomplete`。统计覆盖该快照的全部可读命中。MCP 默认每组 3 个示例，最多 20 个，`limit` 不改变统计范围。
-2. 需要域名和路由时，给 `records_analyze` 加 `includeContext: true`。查看 `report.sites.topSites[].host` 和 `topRoutes[]` 的 `host`、`method`、`path`。若 `sites.contextIncomplete` 为真，部分展示信息缺失，分组计数仍然有效。路径去掉查询串，`masked` 表示部分内容已遮盖，`truncated` 表示显示不全。不要把显示路径当作精确过滤条件。根据证据描述用途，区分推测和事实。若 MCP 校验报 `unexpected additional properties`，先按[连接说明](setup.md)核实运行版本和工具缓存。旧手机不支持时省略该参数，再按示例 ID 查询。
-3. 复用 `source`、`version` 和原筛选条件，用 `records_list` 定位少量相关记录。把示例 ID 和外层 `instanceId`、`sessionId` 组成完整 `ref`，调用 `records_get`。需要耗时分段时加 `includeContext: true`，检查 `context.timing`。关联查找覆盖整个会话，后续同目标请求不能单独证明发生过重试。
+1. For totals, failure breakdown, latency, or top sites, start with `records_analyze` passing `sessionId`, `source`, and any `filter`. Rely on the final `report` and check `matched`, `scanned`, and `incomplete`. Statistics cover all readable matches in that snapshot. MCP defaults to 3 sample IDs per group (max 20); `limit` does not change statistical coverage.
+2. When hostnames and routes are needed, pass `includeContext: true` to `records_analyze`. Inspect `report.sites.topSites[].host` and `topRoutes[]` (`host`, `method`, `path`). If `sites.contextIncomplete` is true, some display context is missing while group counts remain valid. Paths omit query strings; `masked` means parts were redacted and `truncated` means clipped. Do not treat display paths as exact filter values. Describe endpoint purposes from evidence and distinguish inference from fact. If MCP validation reports `unexpected additional properties`, check the running version and tool cache per [Setup & Updates](setup.md). If an older phone does not support this parameter, omit it and inspect sample IDs instead.
+3. Reuse `source`, `version`, and the original filter with `records_list` to locate a small set of relevant records. Combine sample IDs with outer `instanceId` and `sessionId` into a full `ref`, then call `records_get`. Add `includeContext: true` for latency breakdowns (`context.timing`). Related-request lookup covers the whole session; a later request to the same target does not alone prove a retry occurred.
 
-## 判断异常与覆盖范围
+## Interpreting Failures & Coverage
 
-- `report.outcomes` 只统计筛选命中。`confirmedFailures` 与 `report.failures` 相同，表示已确认异常。`knownNonFailures` 表示未触发异常条件，`unknown` 表示无法判定。三者之和等于 `matched`。HTTP 200 的 gRPC 请求仍需核对最终状态。不要把未知计为成功或失败。
-- `report.outcomes.partialRecords` 表示内容不完整，可能涉及请求、响应或消息。`encryptedConnections` 是未解析为 HTTP 的 TLS、DTLS、QUIC 连接。两项可与异常或未知重叠。
-- 外层 `unknownFailures`、`partialRecords` 覆盖已扫描记录，含未命中项。旧手机仅返回外层字段时，不要将其套到筛选命中上。`incomplete` 提示分析有缺口，结合 `incompleteReasons`、漏记和不可读计数说明影响。`unknownOutcome` 表示有结果未知，`partialSearch` 表示预览不全可能影响搜索。`mcpOmitted` 单独表示桌面端省略了部分展示内容。
+- `report.outcomes` counts only filtered matches. `confirmedFailures` equals `report.failures` (confirmed anomalies). `knownNonFailures` did not trigger failure conditions; `unknown` could not be determined. The three sum to `matched`. HTTP 200 gRPC requests still require checking final status. Never count `unknown` as success or failure.
+- `report.outcomes.partialRecords` indicates incomplete retained content (requests, responses, or messages). `encryptedConnections` are TLS, DTLS, or QUIC connections not parsed as HTTP. Both may overlap with failures or unknown outcomes.
+- Outer `unknownFailures` and `partialRecords` span all scanned records (including non-matches). When an older phone returns only outer fields, do not apply them to filtered matches. `incomplete` indicates coverage gaps—explain their impact using `incompleteReasons`, missed counts, and unreadable counts. `unknownOutcome` means some outcomes are unknown; `partialSearch` means incomplete previews may affect text search. `mcpOmitted` separately indicates display content omitted by the desktop server.
 
-## 按需解读正文
+## Inspecting Bodies on Demand
 
-先看 `capabilities.operations` 和 `detailFields`。对少量样本复用 `ref`、`source`、`version`，指定 `direction` 为 `request` 或 `response`。只报告必要字段，隐藏敏感值。
+Check `capabilities.operations` and `detailFields` first. Reuse `ref`, `source`, and `version` on a few samples, setting `direction` to `request` or `response`. Report only needed fields and redact sensitive values.
 
-| 内容 | 优先调用 |
+| Content | Preferred Call |
 | --- | --- |
-| JSON、文本、gzip 压缩的 HTTP 内容 | `records_inspect` 传 `part: "body"`，按报文编码解读保留预览。核对截断和解码提示 |
-| Protobuf 或 gRPC 压缩数据帧 | 先调用 `protobuf_types`，即使列表为空也把返回的 `version` 传给 `records_protobuf.schemaVersion`，记录的 `version` 保持不变。普通报文省略 `frame`，流式报文从第 0 帧开始。检查 `frames`、`unavailable`、`view.Type` 和 `view.Notice`。无类型定义时只能按字段号解释 |
-| 已有完整的小段字节 | `bytes_smart_decode` 接收标准 Base64 和 1–6 的 `maxSteps`，输入与每步结果最多 256 KiB。检查步骤和提示，不猜测加密内容 |
-| 需要原始字节或超出预览的部分 | `records_body` 按每页 `encoding` 解读，用 `nextOffset` 继续。Base64 只是传输编码。先分别还原每页字节再拼接，不要逐页解压压缩流。核对 `partial`、`retainedBytes` 和 `size` |
+| JSON, text, or gzip-compressed HTTP content | Call `records_inspect` with `part: "body"` to decode the retained preview using message encoding. Check truncation and decode notices |
+| Protobuf or compressed gRPC frames | Call `protobuf_types` first; pass its returned `version` as `records_protobuf.schemaVersion` even if the list is empty (keep the record's own `version` unchanged). Omit `frame` for non-streaming messages; start at frame `0` for streaming. Check `frames`, `unavailable`, `view.Type`, and `view.Notice`. Without schemas, interpret by field number only |
+| Complete small byte sequences already on hand | `bytes_smart_decode` accepts standard Base64 and `maxSteps` (1–6), max 256 KiB per input and per step output. Check steps and notices; do not guess encrypted content |
+| Raw bytes or content beyond the preview | Call `records_body`, decode each page according to its `encoding`, and continue via `nextOffset`. Base64 is transport encoding only. Decode each page to bytes before concatenating; never decompress compressed streams page by page. Check `partial`, `retainedBytes`, and `size` |
 
-## 批量处理
+## Batch Processing
 
-MCP 的 `records_list` 默认每页 10 条，普通历史摘要最多 20 条，带 `includeContext` 或使用 `workingSet` 时最多 10 条。需要逐条自定义聚合时，用本机程序分页调用 CLI，每页最多 80 条，在本地计算，向模型只提供汇总和必要样本。不要把整份数据逐页送进上下文。
+MCP `records_list` defaults to 10 items per page, max 20 for plain history summaries, and max 10 with `includeContext` or `workingSet`. For custom per-record aggregation over large sets, paginate locally via the CLI (up to 80 per page), compute results locally, and send only summaries and relevant samples to the model—never stream full datasets page by page into context.
 
-MCP 返回 `scanPending: true` 时，用 `nextCursor` 作为下次的 `cursor`。CLI 会返回单独的进度页，即使条目为空也要检查续页游标。每个游标只用一次，除游标外保持参数不变。切换 CLI 或 MCP 时从头查询，不能混用游标。游标过期或版本冲突时丢弃之前的统计并重新查询。
+When MCP returns `scanPending: true`, pass `nextCursor` as the next `cursor`. The CLI returns separate progress pages—check for `nextCursor` even when `items` is empty. Use each cursor once and keep all other arguments unchanged. Restart from the beginning when switching between CLI and MCP; never mix cursors. On expired cursors or revision conflicts, discard partial stats and restart the query.

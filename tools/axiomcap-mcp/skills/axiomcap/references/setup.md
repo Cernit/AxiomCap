@@ -1,42 +1,42 @@
-# 电脑连接与更新
+# Desktop Setup & Updates
 
-## 安装到固定位置
+## Install to a Fixed Path
 
-从手机安装或更新时，在可信局域网内或经已授权的 ADB 转发访问手机显示的下载地址。按清单自动核对 ZIP、程序和 Skill 文件的大小与摘要，发现不一致就停止。始终保留许可和用户修改过的文件。
+When installing or updating from the phone, access the phone's download URL over a trusted LAN or an authorized ADB forward. Verify the size and SHA-256 of the ZIP, executable, and skill files against the manifest; stop on any mismatch. Always preserve bundled licenses and user-modified files.
 
-| 平台 | 可执行文件 |
-|---|---|
-| macOS Apple Silicon、Linux x86_64 | `~/.local/bin/axiomcap-mcp` |
+| Platform | Executable Path |
+| --- | --- |
+| macOS Apple Silicon, Linux x86_64 | `~/.local/bin/axiomcap-mcp` |
 | Windows x86_64 | `%LOCALAPPDATA%\AxiomCap\bin\axiomcap-mcp.exe` |
 
-- 创建当前用户专用的目录，将路径展开成绝对路径。下文的 `axiomcap-mcp` 均指这个文件。macOS 和 Linux 给当前用户添加执行权限。Windows PowerShell 用调用运算符 `&` 运行带引号的路径。
-- 只更新已确认由本安装管理的文件。遇到不明同名文件或用户自定义路径，先核对用途，避免覆盖。CLI 和 MCP 使用同一个系统账户，保留原配对目录，已设置 `AXIOMCAP_MCP_HOME` 时保持一致。
-- 更新时将新程序放在同目录的临时文件中，核对 `--version`，保留上一版以便回退。先退出自己管理的旧版 `serve` 和 `web`，再替换固定路径的程序并更新 Skill，重启原服务。文件被占用时提示用户关闭对应服务，保留原安装。
-- 旧配置如指向版本目录，验证固定位置的程序后只迁移一次启动命令。后续升级沿用该命令，无需重新配对。
+- Create a directory dedicated to the current user and expand the path to an absolute path. References to `axiomcap-mcp` below mean this binary. Grant execute permission to the current user on macOS and Linux. In Windows PowerShell, run the quoted path with the call operator `&`.
+- Only update files confirmed to be managed by this installation. If an unfamiliar same-named binary or custom path exists, check its purpose before overwriting. Run CLI and MCP under the same OS user account, preserve the existing pairing directory, and keep `AXIOMCAP_MCP_HOME` consistent if set.
+- When updating, place the new binary in a temporary file in the same directory, check `--version`, and keep the previous binary for rollback. Stop older `serve` and `web` processes you manage, replace the binary at the fixed path, update the skill files, and restart the services. If the file is in use, ask the user to close the running process and keep the existing install intact.
+- If an older config points to a versioned directory, verify the binary at the fixed path and migrate the launch command once. Subsequent upgrades reuse that command without re-pairing.
 
-## 核对升级结果
+## Verify Upgrades
 
-- 更新后重启当前宿主管理的 MCP 服务并刷新工具列表。每个宿主可有独立的 `serve` 进程，不要批量结束其他会话。仅替换文件或软链接，已运行的进程仍会使用启动时的程序。
-- 在当前宿主调用 MCP `server_info`，无需连接手机。把运行中的 `serverVersion` 与下载清单、固定路径执行的 `--version` 比较。`installedVersion` 是启动路径当前指向的版本，无法识别时为 `null`。`restartRequired=true` 时检查启动路径、重启并复查。若宿主写死了旧版目录，即使返回 `false` 也要核对版本号。
-- 若缺少 `server_info`、`capabilities.serverVersion` 或工具拒绝文档中的参数，先检查旧进程和宿主缓存。CLI 的 `call server_info` 只检查新启动的 CLI。无法重载宿主时明确说明 MCP 尚未验证。
-- 读取失败时核对 `code` 和 `suggestion`。`pair_required` 先检查设备选择，`unauthorized` 核对手机信任并按需重新配对，`device_unavailable` 检查远程开关和网络，`version_mismatch` 核对手机 API 与桌面端兼容性。身份不匹配时停止操作并核对手机。不要仅凭连接失败就删除配对。
+- After updating, restart the MCP server managed by the current host and refresh its tool list. Each host may run its own `serve` process—do not kill processes belonging to other sessions. Replacing a file or symlink does not update an already-running process.
+- Call MCP `server_info` in the current host (does not contact the phone). Compare the running `serverVersion` against the download manifest and `--version` from the fixed path. `installedVersion` is the version currently at the launch path (`null` if unreadable). If `restartRequired=true`, check the launch path, restart, and verify again. If the host hardcodes an older versioned directory, check the version number even when `restartRequired` is `false`.
+- If `server_info` or `capabilities.serverVersion` is missing, or a tool rejects documented parameters, check for stale processes and host tool caches first. `axiomcap-mcp call server_info` only inspects a freshly started CLI process. If the host cannot be reloaded, state clearly that MCP has not been verified yet.
+- On read errors, inspect `code` and `suggestion`. For `pair_required`, check device selection; for `unauthorized`, verify phone trust and re-pair if needed; for `device_unavailable`, check the phone's remote toggle and network; for `version_mismatch`, check phone API vs. desktop compatibility. On identity mismatch, stop and verify the phone with the user. Never delete pairing solely because a connection failed.
 
-## 使用 ADB 转发
+## Using ADB Forwarding
 
-- 手机选择「ADB 转发」时，在电脑用 `adb devices` 确认目标已授权。多台设备时先向用户确认目标，在每条转发命令中用 `adb -s 序列号` 指定同一台设备。不要代替用户授权。
-- 先转发手机指令中网址的端口，访问引导页，再从页内控制地址读取并转发实际控制端口。两次转发都使用同一台设备，电脑端和手机端端口号保持一致。每次都先检查 `adb forward --list`，仅复用目标设备和两端端口都匹配的转发。缺少时执行 `adb forward --no-rebind tcp:端口 tcp:端口`，有冲突就停止，不访问冲突地址或覆盖原转发。
-- 下载和校验结束后，可用 `adb forward --remove tcp:下载端口` 移除本次创建的下载转发。连接期间保留控制转发。已有安装且无需更新时，只需控制转发。ADB 断线后重新检查转发，使用 `axiomcap-mcp connect 127.0.0.1:控制端口` 重连，沿用原配对。
+- When the phone uses ADB forwarding, run `adb devices` on the computer to confirm the target device is authorized. If multiple devices are attached, confirm the target with the user first and pass `adb -s <serial>` on every forward command for that same device. Never authorize ADB on the user's behalf.
+- First forward the port from the URL in the phone's prompt to read the guide page, then read and forward the actual control port from the guide's control address. Use the same device for both forwards and keep desktop and phone ports identical. Check `adb forward --list` each time and reuse an existing forward only when the device and both ports match. Otherwise run `adb forward --no-rebind tcp:<port> tcp:<port>`. Stop on any conflict—do not connect to a conflicting address or overwrite existing forwards.
+- After downloads and verification finish, remove the download forward created in this session with `adb forward --remove tcp:<downloadPort>`. Keep the control forward active while connected. If already installed and no update is needed, only the control forward is required. After an ADB disconnect, re-check forwards and reconnect with `axiomcap-mcp connect 127.0.0.1:<controlPort>` to reuse existing pairing.
 
-## 选择手机
+## Selecting a Phone
 
-- 使用手机显示的控制地址执行 `axiomcap-mcp connect IP:端口`。下载页的 HTTP 端口不能用于配对。已配对的电脑可用 `axiomcap-mcp devices` 查看当前选择和连接状态。
-- 首次配对要实时读取命令输出，看到六位码后立即展示，保持进程运行。请用户在手机显示的五分钟倒计时内核对并点「确认配对」。数字不同就拒绝。超时后再次运行同一条连接命令即可。不要代替用户确认。
-- 成功后执行 `axiomcap-mcp call capabilities` 验证。换网后可用 `connect` 重连。发现失败时用新控制地址。遇到身份不匹配先与用户核对设备，保留原配对。
+- Run `axiomcap-mcp connect <IP>:<port>` using the control address shown by the phone. The guide page's HTTP port cannot be used for pairing. On an already-paired computer, run `axiomcap-mcp devices` to inspect the active selection and connection status.
+- For first-time pairing, stream command output in real time, show the 6-digit code immediately, and keep the process running. Ask the user to compare the code and confirm pairing on the phone within the 5-minute countdown (reject if the digits differ). If it expires, run the same `connect` command again. Never confirm on the user's behalf.
+- After pairing succeeds, verify with `axiomcap-mcp call capabilities`. Reconnect with `connect` after network changes; if discovery fails, specify the new control address. On identity mismatch, verify the device with the user and preserve existing pairing.
 
-## 接入当前 AI 客户端
+## Configuring the Current AI Host
 
-MCP 服务名为 `axiomcap-mcp`，命令为上方展开后的固定绝对路径，参数为 `["serve"]`，传输为 stdio。不要把 `~` 或环境变量原样写进配置。检查已有条目，保留其他工具和用户自定义设置。
+Configure MCP server name `axiomcap-mcp` with the expanded absolute fixed path above as the command, `["serve"]` as args, and stdio transport. Do not write literal `~` or unexpanded environment variables in config files. Inspect existing entries and preserve other tools and user settings.
 
-- Codex 可先用 `codex mcp list` 检查。尚未配置时使用 `codex mcp add axiomcap-mcp -- "/absolute/path/to/axiomcap-mcp" serve`。将整个 `skills/axiomcap` 目录安装到用户的 `~/.agents/skills/axiomcap`，保留相对路径。如存在用户改动，先确认如何合并。
-- 对支持 `mcpServers` 的宿主，在该对象中合并 `"axiomcap-mcp": {"command": "/absolute/path/to/axiomcap-mcp", "args": ["serve"]}`，替换示例路径。按宿主支持的位置安装 Skill。宿主不支持时保留本地说明供直接阅读。
-- 可用时通过 MCP 再调用一次 `capabilities`，核对 `serverVersion` 和手机的 `apiVersion`。若需重新加载宿主，说明当前仅验证了 CLI。可先执行 `axiomcap-mcp call 操作名 'JSON'`，也可用 `call 操作名 -` 从标准输入提供 JSON。
+- For Codex, check with `codex mcp list`. If not configured, run `codex mcp add axiomcap-mcp -- "/absolute/path/to/axiomcap-mcp" serve`. Install the entire `skills/axiomcap` directory to `~/.agents/skills/axiomcap`, preserving relative paths. If user modifications exist, confirm how to merge first.
+- For hosts supporting `mcpServers`, merge `"axiomcap-mcp": {"command": "/absolute/path/to/axiomcap-mcp", "args": ["serve"]}` (replacing the placeholder path) and install the skill in the host's supported location. If the host does not support skills, keep the local reference docs available to read directly.
+- When available, call `capabilities` again over MCP to verify `serverVersion` and the phone's `apiVersion`. If the host must be reloaded, state that only the CLI is verified so far. You can run `axiomcap-mcp call <operation> '<JSON>'`, or supply JSON on stdin via `axiomcap-mcp call <operation> -`.
