@@ -1,6 +1,6 @@
 # 阶段 7 设备复验
 
-[验收记录](../../docs/design/CORE-DEVICE.md) · [NetLab](../../netlab/README.md) · [远程连接](../../docs/design/CORE-LAN.md)
+[NetLab](../../netlab/README.md) · [远程连接](../../docs/remote.md)
 
 使用专用测试设备和可信 Wi-Fi。电脑准备 JDK 21、Android SDK、Go、uv 和 Python 3.9 以上版本。网页回归测试另用 Node.js 22 以上版本。在仓库根目录执行。只对测试设备操作，先确认没有活动 VPN或其他测试任务。推荐用 USB 做 ADB 控制，业务请求始终走 Wi-Fi。测放电时需另记供电和无线调试状态。
 

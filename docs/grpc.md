@@ -1,5 +1,7 @@
 # 查看 gRPC 和 Protobuf
 
+[首页](../README.md) · [文档目录](README.md) · [协议支持](getting-started.md#协议支持) · [NetLab 样本](../netlab/README.md#protobuf-样本)
+
 在请求和响应里逐条查看 gRPC、gRPC-Web 和 Connect 消息。预览支持 gzip、deflate、gRPC-Web 二进制与 Base64 文本，以及 Connect 流式封装。每侧最多预览前 32 帧，包含结束帧。展开消息后可查看 Protobuf 字段树、枚举、数组和映射。gRPC 响应还会显示状态释义、解码后的错误消息和尾部字段。
 
 ## 离线体验
