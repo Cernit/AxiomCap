@@ -26,7 +26,7 @@ internal fun PacketEditor(
     initial: UserScript,
     recordId: String?,
     cancel: () -> Unit,
-    close: () -> Unit,
+    close: (UserScript?) -> Unit,
 ) {
     val creating = initial.id.isEmpty()
     // Save explicit edits only. Never retain the sample or a preview in saved state.

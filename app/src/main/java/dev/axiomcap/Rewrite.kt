@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import org.json.JSONArray
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -23,8 +24,11 @@ internal enum class RewriteKind(
     QUERY("query", "设置查询参数", "填写解码后的名称和值。更新全部同名参数，没有时添加。", false),
     PATH("path", "修改请求路径", "只改同站点路径，保留查询参数。", false),
     METHOD("method", "修改请求方法", "不能使用 CONNECT 或切换 HEAD 方法。", false),
+    BLOCK("block", "阻断请求", "匹配后不转发。可解析的 HTTP 请求在本地返回 403，按域名或 IP 也可阻断连接。阻断优先于断点和其他改写。", false),
+    ALLOW("allow", "放行请求", "记录命中并继续正常处理。放行不会覆盖阻断，也不会跳过断点或其他改写。", false),
     STATUS("status", "修改状态码", "可填 200 至 599。204、205、304 不能带正文。", true);
 
+    val decision get() = this == BLOCK || this == ALLOW
     fun supports(response: Boolean) = responseOnly == null || responseOnly == response
 }
 
@@ -94,7 +98,7 @@ internal fun RewriteForm(
                     RewriteKind.JSON -> "新值，如 9 或 \"Lime\""
                     RewriteKind.BODY -> "新正文"
                     RewriteKind.HEADER -> "头部值"
-                    RewriteKind.REMOVE_HEADER -> null
+                    RewriteKind.REMOVE_HEADER, RewriteKind.BLOCK, RewriteKind.ALLOW -> null
                     RewriteKind.QUERY -> "查询参数值"
                     RewriteKind.PATH -> "新路径，如 /v2/items"
                     RewriteKind.METHOD -> "新方法，如 POST"
@@ -110,19 +114,24 @@ internal fun RewriteForm(
         }
         DividerLine()
     }
-    HLine(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+    if (script.decision == null) HLine(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
         Link("添加修改", Active, Glyph.Plus) { choosing = changes.size }
         Spacer(Modifier.weight(1f))
         Link("查看脚本", icon = Glyph.Code, click = showSource)
     }
     if (choosing >= 0) Sheet("选择修改方式", { choosing = -1 }) {
-        RewriteKind.entries.filter { it.supports(script.response) }.forEach { kind ->
+        RewriteKind.entries.filter {
+            // A decision replaces the only step and selects the request phase.
+            if (it.decision) changes.size == 1 && choosing == 0
+            else it.supports(script.response)
+        }.forEach { kind ->
             HLine(Modifier.fillMaxWidth().clickable {
                 if (choosing == changes.size) update(changes + Rewrite(kind))
                 else if (changes[choosing].kind != kind) change(choosing, Rewrite(kind))
                 choosing = -1
             }.gutter().heightIn(min = 52.dp)) {
                 Label(kind.title, Modifier.weight(1f), 16)
+                if (kind.decision && script.response) Label("请求发送前", size = 12, color = Muted)
                 if (changes.getOrNull(choosing)?.kind == kind) IconLine(Glyph.Check, Active)
             }
             DividerLine()
@@ -186,4 +195,62 @@ private fun RewriteFields(
             }
         }
     }
+}
+
+@Composable
+internal fun RewriteScopePreview(app: CapApp, draft: UserScript) {
+    if (!draft.hasScope) {
+        Note("填写匹配条件后，可用已捕获的请求预览范围。")
+        return
+    }
+    val candidates = remember(app.viewedRows) {
+        app.viewedRows
+            .filter {
+                !it.isReplay() &&
+                    it.str("Source") != "离线明文" && it.str("Source") != JSON_SOURCE &&
+                    it.str("Path") != ""
+            }
+            .distinctBy {
+                listOf(
+                    it.str("App"),
+                    it.title(),
+                    it.str("IP"),
+                    it.str("Path").substringBefore("?"),
+                    it.str("Method"),
+                )
+            }
+    }
+    if (candidates.isEmpty()) {
+        Label(draft.scope, Modifier.gutter(), 14, mono = true)
+        return
+    }
+    val matched = remember(candidates, draft) {
+        val samples = JSONArray(candidates.take(500).map { x ->
+            json("App" to x.str("App"), "Host" to x.str("Host"), "IP" to x.str("IP"),
+                "Path" to x.str("Path"), "Method" to x.str("Method"), "Code" to x.optInt("Code"))
+        })
+        val results = Bridge.invoke("workspaceRulePreview", "Read" to json("Rule" to draft.decisionRule(), "Samples" to samples))
+            .getJSONArray("results")
+        candidates.take(results.length()).withIndex().groupBy({ results.getString(it.index) }, { it.value })
+    }
+    val block = draft.decision == RewriteKind.BLOCK
+    val samples = matched["match"].orEmpty().take(2) + matched["miss"].orEmpty().take(1)
+    if (!matched["unknown"].isNullOrEmpty()) Note("部分样本缺少匹配字段，无法判定。")
+    samples.forEach { x ->
+        val applies = matched["match"]?.contains(x) == true
+        val color = if (!applies) Muted else if (block) Danger else Green
+        HLine(Modifier.gutter().heightIn(min = 42.dp)) {
+            if (applies) IconLine(if (block) Glyph.Ban else Glyph.CircleCheck, color, 16)
+            else Label("—", color = Muted)
+            Label(
+                x.title() + x.str("Path").substringBefore("?"),
+                Modifier.weight(1f),
+                13,
+                Body,
+                mono = true,
+            )
+            Label(if (!applies) "不匹配" else if (block) "阻断" else "放行", size = 13, color = color)
+        }
+    }
+    Note("以上按已捕获请求预览本条规则，实际执行还取决于抓包方式及其他规则。")
 }

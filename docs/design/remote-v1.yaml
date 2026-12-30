@@ -1481,7 +1481,7 @@ components:
       required: [Kind]
       additionalProperties: false
       properties:
-        Kind: {enum: [replace, json, body, header, removeHeader, query, path, method, status, headerLine]}
+        Kind: {enum: [replace, json, body, header, removeHeader, query, path, method, status, headerLine, block, allow]}
         Key: {type: string}
         Value: {type: string}
         Index: {type: integer, minimum: 0}
@@ -1511,7 +1511,12 @@ components:
         Host: {type: string}
         Method: {type: string}
         Path: {type: string}
-        Changes: {type: array, items: {$ref: '#/components/schemas/ConfigRewrite'}}
+        IP: {type: string, description: 仅阻断和放行支持 IP 条件}
+        Header: {type: string, description: 仅阻断和放行支持请求头条件}
+        Changes:
+          type: array
+          description: block 和 allow 仅用于请求阶段，必须单独使用，至少有一项匹配条件，不附带代码或 PacketPlugin
+          items: {$ref: '#/components/schemas/ConfigRewrite'}
         PacketPlugin:
           type: object
           required: [Request, Response]

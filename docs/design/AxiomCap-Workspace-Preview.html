@@ -817,7 +817,7 @@ SOFTWARE.
   const backends=['本地 VPN','Root 透明代理','eBPF 旁路']
   const navs=[['抓包','Activity'],['分析','ChartNoAxesColumn'],['规则','SlidersHorizontal'],['工具','LayoutGrid'],['历史','History']]
   const analysisTabs=['概览','耗时','站点','检查']
-  const ruleTabs=['断点','改写','本次拦截']
+  const ruleTabs=['断点','改写']
   const blankFilter=()=>({q:'',category:0,method:'不限',order:'最新优先',tagged:false,slow:false,domain:'',clear:0,from:0})
   const session=(id,title,rows,options={})=>({
     id,title,rows:rows.map(r=>({...r})),target:0,backend:0,live:false,readonly:false,
@@ -840,7 +840,6 @@ SOFTWARE.
       analysis:0,chart:'耗时排行',rules:0,history:'全部',hq:'',paused:false,pauseId:0,weak:false,weakPreset:'高延迟',
       chain:[{title:'商品列表',path:'/v2/items',host,method:'GET',stage:'响应交付前',enabled:false}],
       rewrite:[{title:'库存字段替换',path:'/v2/items',host,method:'GET',stage:'响应',enabled:false,type:'快速改包'}],
-      blocks:[],
       plugins:['被动安全检查','JSON 工具箱','弱网模拟'],enabled:['被动安全检查','JSON 工具箱'],
       recents:[],pending:null,handled:[],
       preset:null,notice:false
@@ -1213,7 +1212,7 @@ SOFTWARE.
     const s=S.current
     if(!s?.live)return
     s.duration=seconds(s);s.live=false
-    S.pending=null;S.paused=false;S.weak=false;S.blocks=[]
+    S.pending=null;S.paused=false;S.weak=false
     if(!S.saved.includes(s))S.saved.unshift(s)
     S.stack=[]
     S.tab=0
@@ -1330,7 +1329,6 @@ SOFTWARE.
         ["按应用抓包","支持","支持","支持"],
         ["断点与改包","支持","支持","不支持"],
         ["脚本改写","支持","支持","不支持"],
-        ["本次拦截","支持","支持","不支持"],
         ["独立重放","支持","支持","支持"],
         "三种方式都能选单个或全部应用。手动订阅只筛选收到的消息。断点和改写要求可解析的 HTTP 交换，流式或过大的正文可能跳过。",
         "通过完整性校验的请求可以编辑副本并独立重放。重放会另发请求，不会修改原连接。",
@@ -1665,7 +1663,7 @@ SOFTWARE.
       (r.m==='TLS'?note('未取得明文，当前仅显示连接信息。','caution','LockKeyhole'):'')+
       (r.m==='WSS'?row('查看消息',()=>go('messages',{s}),'MessagesSquare'):'')+
       (http(r)?linkedRecord(p):'')+
-      (s.live&&editable(s,r)?row('创建拦截规则',()=>openBlock(r),'ShieldBan','本次抓包'):'')+
+      (editable(s,r)?row('阻断此请求',()=>editRewrite(r,null,'按规则改写','阻断请求'),'ShieldBan','按规则改写'):'')+
       (http(r)?row('标记与备注',()=>annotate(s,[r]),'Bookmark',r.mark?'已标记':''):'')
   }
   pageMap.detail=p=>{
@@ -2048,7 +2046,7 @@ SOFTWARE.
     return (controlled()?'':note('旁路抓包只读，改写规则不会生效。','caution'))+
       group('新建改写')+
       panel(row('快速改包',()=>quickRewrite(),'SquarePen','从记录填入','修改请求或响应','warm')+
-        row('按规则改写',()=>editRewrite(null,null,'按规则改写'),'ListFilter','匹配并替换')+
+        row('按规则改写',()=>editRewrite(null,null,'按规则改写'),'ListFilter','替换文本、修改字段或阻断请求')+
         row('新建脚本',()=>editRewrite(null,null,'脚本'),'FileCode2','JavaScript'))+
       group('我的改写',link('调整顺序',()=>go('order'),'ArrowUpDown','muted'))+
       (S.rewrite.length?panel(S.rewrite.map(x=>ruleRow(x,()=>editRewrite(null,x,x.type),null,'改写')).join('')):note('还没有已保存的改写。'))+
@@ -2061,16 +2059,19 @@ SOFTWARE.
   }
   sheetMap.rewriteFrom=()=>sheet('快速改包',row('从请求记录填入',()=>{S.stack.pop();chooseRecord('选择原始记录',(s,r)=>editRewrite(r),true)},'FileInput')+
     row('手动填写',()=>{S.stack.pop();editRewrite()},'SquarePen'))
-  function editRewrite(r=null,x=null,type='快速改包'){
+  function editRewrite(r=null,x=null,type='快速改包',decision=''){
     const init=type==='脚本'?'// 预览中的脚本仅用作草稿':r?.body||JSON.stringify({stock:9})
     const rule=x?{...x}:{title:type+(S.rewrite.length+1),type,host:r?.host||host,method:r?.m||'GET',path:r?qBase(r):'/v2/items',stage:'响应',enabled:false,body:init}
+    if(decision)Object.assign(rule,{title:decision+' · '+rule.path,stage:decision})
     go('editRewrite',{r,x,rule,text:rule.body||init})
   }
   pageMap.editRewrite=p=>{
     const rule=p.rule
+    const decision=isDecision(rule)
+    const methods=['修改报文','阻断请求','放行请求']
     const save=()=>{
       if(!rule.host.trim()||!rule.path.startsWith('/'))return toast('请填写主机和以 / 开头的路径')
-      const stored={...rule,body:p.text,enabled:false}
+      const stored={...rule,body:decision?'':p.text,enabled:false}
       if(p.x)Object.assign(p.x,stored)
       else S.rewrite.unshift(stored)
       pop()
@@ -2079,6 +2080,13 @@ SOFTWARE.
     return content(subbar(rule.type),field('name','名称',rule.title,v=>{rule.title=v},{max:40})+
       field('host','主机',rule.host,v=>{rule.host=v},{mono:true})+
       field('path',rule.method+' · 匹配路径',rule.path,v=>{rule.path=v},{mono:true})+
+      (rule.type==='按规则改写'?'<div class="pad">'+segment(methods,decision?methods.indexOf(rule.stage):0,i=>{
+        rule.stage=i?methods[i]:'请求'
+        render()
+      })+'</div>':'')+
+      (decision?
+        note(rule.stage==='阻断请求'?'命中后不转发请求，可解析的 HTTP 请求返回本地 403。':'放行后继续处理，不能覆盖阻断。')+
+        note('保存后默认关闭，启用后跨会话生效。'):
       '<div class="pad">'+segment(['请求','响应'],rule.stage==='响应'?1:0,i=>{
         if(p.r&&rule.type==='快速改包'){
           p[rule.stage]=p.text
@@ -2087,45 +2095,19 @@ SOFTWARE.
         rule.stage=i?'响应':'请求';render()
       })+'</div>'+
       field('rewrite',rule.type==='脚本'?'脚本草稿':rule.type==='按规则改写'?'替换值':rule.stage+'正文',p.text,v=>{p.text=v},{area:5,mono:true})+
-      note('这是界面预览。保存后默认关闭，不会运行脚本或修改真实流量。'),
+      note('这是界面预览。保存后默认关闭，不会运行脚本或修改真实流量。')),
       dock((p.x?action('删除',()=>deleteRule(S.rewrite,p.x),'','alert fixed'):'')+primary('保存改写',save,'Check')))
   }
-  pageMap.order=()=>content(subbar('改写顺序'),note('同一阶段只执行第一条已启用且匹配的改写。')+
-    S.rewrite.map((x,i)=>{
-      const move=d=>{S.rewrite.splice(i,1);S.rewrite.splice(i+d,0,x);render()}
-      return `<div class="list-row"><span class="mono muted">${two(i+1)}</span>${titleLine(esc(x.title),x.stage)}${tap('ChevronUp','上移',i?()=>move(-1):null)}${tap('ChevronDown','下移',i<S.rewrite.length-1?()=>move(1):null)}</div>`
+  const isDecision=x=>['阻断请求','放行请求'].includes(x.stage)
+  pageMap.order=()=>content(subbar('改写顺序'),note('阻断和放行在断点前判断，不参与排序。同一阶段只执行第一条已启用且匹配的改写。')+
+    S.rewrite.filter(x=>!isDecision(x)).map((x,i,items)=>{
+      const move=d=>{const a=S.rewrite.indexOf(x),b=S.rewrite.indexOf(items[i+d]);S.rewrite[a]=items[i+d];S.rewrite[b]=x;render()}
+      return `<div class="list-row"><span class="mono muted">${two(i+1)}</span>${titleLine(esc(x.title),x.stage)}${tap('ChevronUp','上移',i?()=>move(-1):null)}${tap('ChevronDown','下移',i<items.length-1?()=>move(1):null)}</div>`
     }).join(''),dock(primary('完成',pop)))
 
-  function openBlock(r,existing=null){
-    const rule=existing?{...existing}:{title:'本次拦截',host:r?.host||host,path:r?qBase(r):'/v2/items',stage:'阻断',enabled:true}
-    show('blockRule',{rule,existing})
-  }
-  sheetMap.blockRule=p=>{
-    const x=p.rule,list=S.blocks
-    const save=()=>{
-      if(!x.host.trim())return toast('请填写主机')
-      if(p.existing)Object.assign(p.existing,x)
-      else list.unshift(x)
-      pop()
-      toast('已保留本次规则','管理',()=>navigate(2,{index:2}))
-    }
-    return sheet('本次拦截规则',
-      field('block-name','规则名称',x.title,v=>{x.title=v},{max:32})+
-      field('block-host','主机',x.host,v=>{x.host=v},{mono:true})+
-      field('block-path','路径',x.path,v=>{x.path=v},{mono:true})+
-      '<div class="pad">'+segment(['阻断','放行'],x.stage==='阻断'?0:1,i=>{x.stage=i?'放行':'阻断';render()})+'</div>'+
-      switchRow('启用此规则',x.enabled,()=>{x.enabled=!x.enabled;render()})+
-      note('仅对本次抓包的后续请求生效，停止后失效。','caution'),
-      (p.existing?action('删除',()=>deleteRule(list,p.existing),'','alert fixed'):'')+primary('保存规则',save))
-  }
-  function interceptPage(){
-    if(!active()||!controlled())return empty('ShieldBan','本次拦截暂不可用','使用本地 VPN 或 Root 透明代理抓包时，可临时阻断或放行匹配请求。',action('前往抓包',()=>navigate(0),'Activity','sm'))
-    return note('停止抓包后，本页规则自动失效。')+group('临时规则',link('添加',()=>openBlock(),'Plus','hot'))+
-      (S.blocks.length?panel(S.blocks.map(x=>ruleRow(x,()=>openBlock(null,x),null,'拦截')).join('')):empty('ShieldBan','没有临时规则','可从请求详情的概览页带入匹配条件。'))
-  }
   pageMap.rules=()=>content(appbar('规则',tap('Bell','断点通知',()=>show('notification')))+
     tabs(ruleTabs,S.rules,i=>{S.rules=i;render({reset:true})}),
-    [breakpointPage,rewritesPage,interceptPage][S.rules]())
+    [breakpointPage,rewritesPage][S.rules]())
   sheetMap.notification=()=>sheet('断点通知',switchRow('后台命中通知',S.notice,()=>{S.notice=!S.notice;render()},'Bell','切到目标应用后也能知道断点已命中')+
     note('本预览不会申请系统权限或发出真实通知。'),primary('完成',pop))
   const tick=()=>{
@@ -2150,9 +2132,8 @@ SOFTWARE.
     ['replay','发送历史','History','工具 · 请求调试','独立重放 重发 发送历史 replay chongfang',()=>go('replayHistory'),'sea'],
     ['mock','本地 Mock','FlaskConical','工具 · 场景模拟','mock 拦截 返回 本地应答 模拟响应 503',()=>plugin('本地 Mock'),'grape'],
     ['script','新建脚本','FileCode2','规则 · 改写','js javascript 脚本 插件 jiaoben',()=>editRewrite(null,null,'脚本'),'grape'],
-    ['rewrite','改写规则','ListFilter','规则 · 改写','按规则改写 替换 管理脚本 我的扩展',()=>navigate(2,{index:1,reset:true}),'cold'],
+    ['rewrite','改写规则','ListFilter','规则 · 改写','按规则改写 替换 管理脚本 我的扩展 阻断 域名 屏蔽 放行 拦截 lanjie',()=>navigate(2,{index:1,reset:true}),'cold'],
     ['ordering','改写顺序','ArrowUpDown','规则 · 改写','优先级 顺序 排序 冲突',()=>go('order')],
-    ['intercept','本次拦截','ShieldBan','规则 · 本次拦截','阻断 域名 临时 屏蔽 放行 拦截规则 lanjie',()=>navigate(2,{index:2,reset:true}),'warm'],
     ['plugins','插件库','PackagePlus','工具 · 插件库','扩展中心 安装插件 chajian plugin',()=>toolsAt(1),'grape'],
     ['installed','我的插件','Puzzle','工具 · 已安装','扩展中心 已安装 管理插件 设置与范围 我的扩展',()=>toolsAt(2),'cold'],
     ['pluginin','导入插件','PackageOpen','工具 · 导入插件','axplugin 本地插件 安装包',()=>show('importPlugin')],

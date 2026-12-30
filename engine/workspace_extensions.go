@@ -11,6 +11,7 @@ type savedScript struct {
 	ID, Name, Action, Source string
 	Enabled                  bool
 	App, Host, Method, Path  string
+	IP, Header               string      `json:",omitempty"`
 	Changes                  []rewrite   `json:",omitempty"`
 	PacketPlugin             *packetForm `json:",omitempty"`
 }
@@ -49,8 +50,27 @@ func (h *pluginHost) rewriteKeys() *rewriteOrder {
 	return &o
 }
 
+func (s savedScript) rule() Rule {
+	return Rule{ID: s.ID, Name: s.Name, Action: s.Action, Enabled: s.Enabled, App: s.App, Host: s.Host,
+		Method: s.Method, Path: s.Path, IP: s.IP, Header: s.Header}
+}
+
+// A request decision is a single form action. It runs before forwarding, even
+// for connections without an HTTP body, and never enters the JS stage order.
+func (s savedScript) decision() (Rule, bool) {
+	if len(s.Changes) != 1 || (s.Changes[0].Kind != "block" && s.Changes[0].Kind != "allow") {
+		return Rule{}, false
+	}
+	r := s.rule()
+	r.Action = s.Changes[0].Kind
+	return r, true
+}
+
 func (s savedScript) stages() []Script {
-	rule := Rule{ID: s.ID, Name: s.Name, Action: s.Action, Enabled: s.Enabled, App: s.App, Host: s.Host, Method: s.Method, Path: s.Path}
+	if _, ok := s.decision(); ok {
+		return nil
+	}
+	rule := s.rule()
 	if s.PacketPlugin == nil {
 		return []Script{{Rule: rule, Source: s.Source}}
 	}
@@ -106,6 +126,13 @@ func (s *savedScript) normalize() bool {
 		(s.Action != "request" && s.Action != "response") || (pluginScope{App: s.App, Host: s.Host, Method: s.Method, Path: s.Path}).validate() != nil {
 		return false
 	}
+	if r, ok := s.decision(); ok {
+		return s.Action == "request" && s.PacketPlugin == nil && s.Source == "" &&
+			s.Changes[0] == (rewrite{Kind: r.Action}) && validRule(savedRule{Rule: r})
+	}
+	if s.IP != "" || s.Header != "" {
+		return false
+	}
 	switch {
 	case s.PacketPlugin != nil:
 		p := s.PacketPlugin
@@ -140,7 +167,11 @@ func (f configFields) activeScripts() []Script {
 	result := []Script{}
 	for _, s := range *f.Scripts {
 		if s.Enabled {
-			result = append(result, s.stages()...)
+			if r, ok := s.decision(); ok {
+				result = append(result, Script{Rule: r})
+			} else {
+				result = append(result, s.stages()...)
+			}
 		}
 	}
 	return result

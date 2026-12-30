@@ -157,7 +157,7 @@ fun Workspace(app: CapApp) {
                         duration = SnackbarDuration.Short,
                     ) == SnackbarResult.ActionPerformed
                 )
-                    rule = app.allRules.find { it.str("ID") == target }
+                    rule = app.rules.find { it.str("ID") == target }
             } finally {
                 // Do not show an already-consumed toast over a new activity.
                 if (app.message == message) app.message = ""

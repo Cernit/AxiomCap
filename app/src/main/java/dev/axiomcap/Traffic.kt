@@ -88,9 +88,8 @@ internal fun Json.hasTiming() = str("Source") != "离线明文" && !optBoolean("
 fun CapApp.number(x: Json) = "#" + x.str("ID").take(5)
 
 fun CapApp.ruleNo(id: String): String {
-    val rule = allRules.firstOrNull { it.str("ID") == id } ?: return "#" + id.take(5)
-    val group = if (rule.has("CaptureSession")) sessionRules else rules
-    val i = group.indexOf(rule)
+    val i = rules.indexOfFirst { it.str("ID") == id }.takeIf { it >= 0 }
+        ?: scripts.indexOfFirst { it.id == id }
     return "#" + if (i < 0) id.take(5) else (i + 1).toString().padStart(2, '0')
 }
 

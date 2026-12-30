@@ -68,6 +68,7 @@ internal data class PacketPlugin(
 }
 
 internal fun UserScript.stages(): List<UserScript> {
+    if (decision != null) return emptyList()
     val edits = plugin ?: return listOf(this)
     return buildList {
         if (edits.request.changed) add(copy(response = false, source = edits.request.source, plugin = null))

@@ -18,7 +18,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
-private enum class ScriptAction { QUICK, TRY }
 private enum class DetailSheet { ANNOTATION, EXPORT, BREAKPOINT }
 
 fun statusText(code: Int): String {
@@ -100,7 +99,6 @@ private fun Json.draft(action: String, number: String): Json {
     val host = str("Host")
     val pkg = str("App").takeUnless { it.startsWith("UID ") || it == "AxiomCap" }.orEmpty()
     val numeric = host.isEmpty() || InetAddresses.isNumericAddress(host)
-    val bp = action != "block"
     return json(
         "Action" to action,
         "From" to number,
@@ -108,7 +106,7 @@ private fun Json.draft(action: String, number: String): Json {
         "Host" to if (numeric) "" else host,
         "IP" to if (numeric) str("IP").ifBlank { host } else "",
         "Path" to str("Path").substringBefore("?"),
-        "Method" to if (bp) str("Method") else "",
+        "Method" to str("Method"),
         "Code" to if (action == "response") optInt("Code") else 0,
     )
 }
@@ -288,7 +286,7 @@ private fun RecordDetail(
     var passthrough by remember { mutableStateOf<String?>(null) }
     var pluginView by rememberSaveable { mutableStateOf(false) }
     var inspecting by remember { mutableIntStateOf(-1) }
-    var scripts by rememberSaveable { mutableStateOf<ScriptAction?>(null) }
+    var scripts by rememberSaveable { mutableStateOf("") }
     var full by remember { mutableStateOf<BodyMode?>(null) }
     var savedBody by remember { mutableStateOf<SavedBody?>(null) }
     var packetTerm by rememberSaveable { mutableStateOf("") }
@@ -331,10 +329,10 @@ private fun RecordDetail(
     }
     // A running capture may evict the selected row. Let the editor discard
     // the preview and keep its draft so the user can pick another sample.
-    if (scripts != null) {
+    if (scripts.isNotEmpty()) {
         val sample = record ?: summary ?: json("ID" to id)
         ExtensionCenter(app, sample, selectedTab.intValue != 1 && sample.optInt("Code") > 0,
-            startQuick = scripts == ScriptAction.QUICK) { scripts = null }
+            start = scripts) { scripts = "" }
         return
     }
     val x = record
@@ -461,9 +459,12 @@ private fun RecordDetail(
         return
     }
     val editable = !readOnly && !socket
-    fun editScript(action: ScriptAction) {
+    fun editScript(action: String) {
         selectedTab.intValue = tab
         scripts = action
+    }
+    fun editHit(rule: Json) {
+        if (rule.isBreakpoint()) create(rule) else editScript("script:" + rule.str("ID"))
     }
     fun leave() {
         if (connection) connection = false else back()
@@ -480,14 +481,13 @@ private fun RecordDetail(
         },
         action = {
             menu.Button {
-                val live = !readOnly && app.debug && x.str("Session") == app.session
                 Item("标记与备注", Glyph.Bookmark) { sheet = DetailSheet.ANNOTATION }
                 if (http) {
                     Item("参数检查器", Glyph.Braces) { inspecting = 0 }
                     Item("与其他记录对比", Glyph.Columns2) { openComparison(x, null) }
                     if (request.str("URL").isNotBlank() && !socket) {
-                        if (!imported && !observed) Item("快速改包", Glyph.SquarePen) { editScript(ScriptAction.QUICK) }
-                        Item("用脚本试跑", Glyph.Code) { editScript(ScriptAction.TRY) }
+                        if (!imported && !observed) Item("快速改包", Glyph.SquarePen) { editScript("quick") }
+                        Item("用脚本试跑", Glyph.Code) { editScript("trial") }
                     }
                 }
                 if (x.str("Host").isNotEmpty())
@@ -501,11 +501,7 @@ private fun RecordDetail(
                 Item("导出记录", Glyph.Share) { sheet = DetailSheet.EXPORT }
                 if (http && offline && canReplay)
                     Item("重放完整请求副本", Glyph.Repeat2) { replay = true }
-                if (live && editable) Item("创建拦截规则", Glyph.ShieldBan) {
-                    val draft = x.draft("block", app.number(x))
-                    if (draft.str("App").isBlank()) draft.put("UnknownApp", true)
-                    create(draft.put("CaptureSession", app.session))
-                }
+                if (editable) Item("阻断此请求", Glyph.ShieldBan) { editScript("block") }
                 if (http && editable) {
                     Item("请求断点", Glyph.ArrowUp) { addBreakpoint("request") }
                     Item("响应断点", Glyph.ArrowDown) { addBreakpoint("response") }
@@ -538,7 +534,7 @@ private fun RecordDetail(
                     if (editable) {
                         DockAction("断点", Glyph.CirclePause, Modifier.weight(1f)) { sheet = DetailSheet.BREAKPOINT }
                         DockAction("改包", Glyph.SquarePen, Modifier.weight(1f), enabled = request.str("URL").isNotBlank()) {
-                            editScript(ScriptAction.QUICK)
+                            editScript("quick")
                         }
                     } else DockAction("编解码", Glyph.Binary, Modifier.weight(1f)) {
                         val source = if (tab == 1) shownRequest else shownResponse ?: shownRequest
@@ -574,7 +570,7 @@ private fun RecordDetail(
                 if (x.annotated()) AnnotationSummary(x) { sheet = DetailSheet.ANNOTATION }
                 if (!http) {
                     DividerLine(false)
-                    Connection(app, x, create, hit?.messageIndex ?: messageIndex, decode, openMessage)
+                    Connection(app, x, ::editHit, hit?.messageIndex ?: messageIndex, decode, openMessage)
                 } else {
                     if (tab == 0 && har) Note(x.str("Note"))
                     else if (tab == 0 && observed) Note("旁路只读，无法暂停或修改原始请求。")
@@ -590,7 +586,7 @@ private fun RecordDetail(
                     }
                     when {
                         tab == 0 -> {
-                            Overview(app, x, create) { connection = true }
+                            Overview(app, x, ::editHit) { connection = true }
                             related()
                             InfoRow("标记与备注", if (x.annotated()) "已标记" else "", icon = Glyph.Bookmark) { sheet = DetailSheet.ANNOTATION }
                         }
@@ -651,7 +647,11 @@ private fun HitInfo(app: CapApp, x: Json, create: (Json) -> Unit) {
             InfoRow("原会话命中规则", h.str("Name"))
             return@forEach
         }
-        val rule = app.allRules.find { it.str("ID") == h.str("ID") }
+        val rewrite = if (h.isBreakpoint()) null else app.scripts.find {
+            it.id == h.str("ID") && it.decision?.id == h.str("Action")
+        }
+        val rule = if (h.isBreakpoint()) app.rules.find { it.str("ID") == h.str("ID") }
+            else rewrite?.decisionRule()
         InfoRow(
             "命中规则",
             h.str("Name"),
@@ -663,7 +663,10 @@ private fun HitInfo(app: CapApp, x: Json, create: (Json) -> Unit) {
         )
         if (rule == null) Note("该规则已失效或已删除")
         else if (rule.optBoolean("Enabled"))
-            Link("停用规则", Danger) { app.update(rule.copy().put("Enabled", false)) }
+            Link("停用规则", Danger) {
+                if (rewrite != null) app.saveRewrite(rewrite, rewrite.copy(enabled = false))
+                else app.update(rule.copy().put("Enabled", false))
+            }
     }
 }
 

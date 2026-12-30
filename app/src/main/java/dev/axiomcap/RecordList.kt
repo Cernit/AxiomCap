@@ -377,11 +377,12 @@ private fun ListNotices(nav: WorkspaceNavigator, rows: List<Json>) {
     RecordingBanner(nav)
     if (!nav.history && !nav.practicing) {
         if (app.debug) app.rootCoverage?.status?.takeIf { it.isNotBlank() }?.let { Note(it, true) }
-        val active = app.sessionRules.count { it.optBoolean("Enabled") }
-        if (active > 0) HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
-            IconLine(Glyph.Ban, Active, 16)
-            Label("本次拦截  $active 条", Modifier.weight(1f), color = Active)
-            Link("管理", Active) { nav.rules(RuleTab.INTERCEPT) }
+        val active = app.enabledScripts.filter { app.captureSetup.apps.appliesTo(it.appId) }
+        if (app.debug && app.captureSetup.capabilities.controlsTraffic && active.any { it.decision != null }) HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
+            IconLine(Glyph.ListFilter, Active, 16)
+            val blocks = active.count { it.decision == RewriteKind.BLOCK }
+            Label("已启用 ${active.size} 条改写" + if (blocks > 0) " · 阻断 $blocks 条" else "", Modifier.weight(1f), color = Active)
+            Link("管理", Active) { nav.rules(RuleTab.REWRITES) }
         }
         if (!app.currentSetup.capabilities.controlsTraffic && app.skippedEvents > 0)
             Note("已跳过 ${app.skippedEvents} 个范围外、无法识别或无法配对的事件。")

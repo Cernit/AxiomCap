@@ -24,6 +24,19 @@ type rig struct {
 	origin chan string
 }
 
+func (e *Engine) updateRules(c Config) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cfg.Mode != "debug" || e.cfg.Backend == "ecapture" {
+		return
+	}
+	e.cfg.Rules = c.Rules
+	e.cfg.TLS = c.TLS
+	e.cfg.Scripts = c.Scripts
+	e.cfg.RewriteOrder = c.RewriteOrder
+	e.rev++
+}
+
 func (e *Engine) rules(r []Rule, scripts ...Script) {
 	e.updateRules(Config{Rules: r, Scripts: scripts})
 }
@@ -188,7 +201,7 @@ func TestCancelTimeoutSwitch(t *testing.T) {
 	}
 }
 
-func TestSessionRuleScopeAndPriority(t *testing.T) {
+func TestDecisionScopeAndPriority(t *testing.T) {
 	path := rule("block", "/ads")
 	r := setup(t, path)
 	if (<-r.fetch(t.Context(), "/ads?x=1")).code != 403 {
