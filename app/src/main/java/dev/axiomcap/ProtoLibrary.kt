@@ -135,7 +135,7 @@ internal fun ProtoLibrarySheet(library: ProtoLibrary, close: () -> Unit) {
         }
         Section(uiText(R.string.file_requirements))
         Note(uiText(R.string.select_the_main_file_and_its))
-        Note(uiText(R.string.alternatively_select_a_protoset_with_dependencies))
+        Note(uiText(R.string.alternatively_select_a_protoset_with_dependencies, "--include_imports", "--descriptor_set_out"))
     }
     importing?.let { (uris, review) ->
         val group = review.getJSONArray("Groups").objects().single { it.str("ID") == review.str("Active") }

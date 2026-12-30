@@ -127,4 +127,4 @@ uv run netlab/test_echo.py
 NETLAB_ECHO_TEST=1 ./gradlew :netlab:testDebugUnitTest --tests dev.netlab.EchoIntegrationTest
 ```
 
-测试不需要访问公共回显站点。服务端测试模拟网卡选路，并在随机回环端口核对 `/health`。默认单元测试跳过需要另启服务的全量对照。为测试明文 HTTP 和 WS，NetLab 允许明文流量，Lint 会提示 `InsecureBaseConfiguration`。
+测试不需要访问公共回显站点。服务端测试模拟网卡选路，并在随机回环端口核对 `/health`。默认单元测试跳过需要另启服务的全量对照。NetLab 允许明文 HTTP 和 WS 样例访问自选的局域网地址，请只在可信网络中使用测试数据。

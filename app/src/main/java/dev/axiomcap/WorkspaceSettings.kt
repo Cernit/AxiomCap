@@ -241,6 +241,8 @@ private fun commitPreferences(
     prefs: SharedPreferences, old: Map<String, *>, keys: Collection<String>, edit: SharedPreferences.Editor,
 ): Boolean {
     if (runCatching { edit.commit() }.getOrDefault(false)) return true
+    // KTX edit discards the commit result we need to verify the rollback.
+    @Suppress("UseKtx")
     val rollback = prefs.edit()
     for (key in keys) when (val value = old[key]) {
         null -> rollback.remove(key)

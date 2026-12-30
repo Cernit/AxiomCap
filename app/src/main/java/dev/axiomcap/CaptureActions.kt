@@ -1,10 +1,10 @@
 package dev.axiomcap
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
@@ -21,7 +21,7 @@ internal fun captureActions(nav: WorkspaceNavigator): (String) -> Unit {
     }
     val vpn =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (it.resultCode == ComponentActivity.RESULT_OK) submit()
+            if (it.resultCode == Activity.RESULT_OK) submit()
             else app.message = uiText(R.string.vpn_permission_denied_capture_did_not)
         }
     fun prepare() {

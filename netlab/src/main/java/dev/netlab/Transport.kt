@@ -216,6 +216,8 @@ class Transport(
             PinningMode.NONE, PinningMode.NETWORK_SECURITY_CONFIG -> base
             PinningMode.CUSTOM_TRUST_MANAGER -> {
                 val systemTm = defaultSystemTrustManager()
+                // This sample checks the pin only after the system validates the chain.
+                @Suppress("CustomX509TrustManager")
                 val pinningTm = object : X509TrustManager {
                     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) =
                         systemTm.checkClientTrusted(chain, authType)

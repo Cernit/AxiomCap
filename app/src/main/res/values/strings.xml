@@ -2774,7 +2774,7 @@
     <string name="protolibrary_remove">"Remove "</string>
     <string name="file_requirements">"File requirements"</string>
     <string name="select_the_main_file_and_its">"Select the main file and its .proto imports together, up to 512 KiB total. Standard Google types are built in."</string>
-    <string name="alternatively_select_a_protoset_with_dependencies">"Alternatively, select a .protoset with dependencies up to 2 MiB. Generate with protoc using --include_imports and --descriptor_set_out."</string>
+    <string name="alternatively_select_a_protoset_with_dependencies">"Alternatively, select a .protoset with dependencies up to 2 MiB. Generate with protoc using %1$s and %2$s."</string>
     <string name="import_and_enable_types">"Import and enable types?"</string>
     <string name="enable_with_types_and_methods_files">"Enable “%1$s” with %2$s types and %3$s methods. Files will be read and verified again on confirmation."</string>
     <string name="protolibrary_confirm_import">"Confirm import"</string>
