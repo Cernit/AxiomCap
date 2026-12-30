@@ -22,7 +22,7 @@ class LanRejectionTest {
     @Test fun rejectWeb() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CapApp
         val run = InstrumentationRegistry.getArguments().getString("run").orEmpty()
-        check(app.packageName == "dev.axiomcap.phase7" && run.matches(Regex("[0-9a-f]{12}")))
+        check(app.packageName == "dev.axiomcap.devicetest" && run.matches(Regex("[0-9a-f]{12}")))
         val directory = File(app.cacheDir, run)
         check(directory.mkdir())
         val remote = app.remote

@@ -81,10 +81,10 @@ mkdir -p build
 **网页、回显服务与接口契约**使用 Node.js、Python 3 和 uv。CI 使用 Node.js 24。
 
 ```sh
-node --test tools/phase7/remote_web.test.mjs
-python3 -m unittest discover -s tools/phase7
+node --test tools/tests/web/remote_web.test.mjs
+python3 -m unittest discover -s tools/tests/device
 uv run netlab/test_echo.py
-uv run --with pyyaml --with jsonschema --with openapi-spec-validator python tools/phase8/check_contract.py
+uv run --with pyyaml --with jsonschema --with openapi-spec-validator python tools/tests/contract/check_contract.py
 ```
 
 新增或更新依赖时，请同步核对[项目署名和用途](../app/src/main/java/dev/axiomcap/OpenSourceCatalog.kt)与[许可原文](../app/src/main/assets/notices/)。

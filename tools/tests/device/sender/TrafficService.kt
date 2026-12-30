@@ -17,8 +17,8 @@ class TrafficService : Service() {
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        check(packageName == "dev.netlab.phase7")
-        val channel = "phase7"
+        check(packageName == "dev.netlab.devicetest")
+        val channel = "test-traffic"
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(channel, "NetLab 测试流量", NotificationManager.IMPORTANCE_LOW))
         startForeground(7, Notification.Builder(this, channel)

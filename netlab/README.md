@@ -79,11 +79,11 @@ adb reverse tcp:8767 tcp:8767
 
 ## Protobuf 样本
 
-**离线预览**。把 [netlab-protobuf.http](../tools/netlab-protobuf.http) 原样复制到手机，保留其中的二进制数据。在 AxiomCap 选择「工具 → 导入记录 → 导入单条 HTTP 报文」，原始协议选「HTTP」，打开文件。它包含一对完整的请求和响应，使用保留的测试域名，导入时无需启动服务。
+**离线预览**。把 [netlab-protobuf.http](../tools/fixtures/http/netlab-protobuf.http) 原样复制到手机，保留其中的二进制数据。在 AxiomCap 选择「工具 → 导入记录 → 导入单条 HTTP 报文」，原始协议选「HTTP」，打开文件。它包含一对完整的请求和响应，使用保留的测试域名，导入时无需启动服务。
 
 [netlab.v1.Item](inventory.proto) 的请求长 67 字节。应用直接发送固定的二进制消息，服务按类型定义解码，改动库存再编码。AxiomCap 默认按字段编号展示编码值，可展开带「推测」标记的嵌套字段。在「工具 → Protobuf 类型库」导入 [inventory.proto](inventory.proto)，打开正文后点「选类型」，选择 `netlab.v1.Item`，即可核对真实字段名和类型。
 
-要试用自动匹配，请选择「HTTPS」导入 [gRPC-Web 离线样例](../tools/netlab-grpc-web.http)。这份合成样例把两条库存消息、gzip 压缩和状态 7 放在同一条 Base64 响应中。展开第二条消息，检查 `store.city`、`bins` 和 `stock`。详见[查看 gRPC 和 Protobuf](../docs/grpc.md)。
+要试用自动匹配，请选择「HTTPS」导入 [gRPC-Web 离线样例](../tools/fixtures/http/netlab-grpc-web.http)。这份合成样例把两条库存消息、gzip 压缩和状态 7 放在同一条 Base64 响应中。展开第二条消息，检查 `store.city`、`bins` 和 `stock`。详见[查看 gRPC 和 Protobuf](../docs/grpc.md)。
 
 | 字段 | 样本内容 |
 | --- | --- |

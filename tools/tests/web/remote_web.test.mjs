@@ -43,7 +43,7 @@ function tab(fetch, globals = {}) {
     messageViews: {configure() {}, clearDetail() {}, unpin() {}}
   });
   for (const script of ["app", "config", "capture", "extensions", "mutations", "tools", "repeater", "workspace"]) {
-    const path = new URL("../../engine/remote_web/" + script + ".js", import.meta.url);
+    const path = new URL("../../../engine/remote_web/" + script + ".js", import.meta.url);
     vm.runInContext(readFileSync(path, "utf8"), context, {filename: script + ".js"});
   }
   const run = code => vm.runInContext(code, context);

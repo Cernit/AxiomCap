@@ -5,15 +5,15 @@ from run import DeviceUnavailable, outcome, query, working_refs
 from verify import LAB, percentiles, port_reuses, verify
 
 
-def fixture(count):
+def fixture(count, *, lab=LAB, prefix="/device-test"):
     sent = [
-        {"id": str(i), "path": f"/phase7/test/{i}", "code": 200, "ms": i, "offset": i * 10}
+        {"id": str(i), "path": f"{prefix}/test/{i}", "code": 200, "ms": i, "offset": i * 10}
         for i in range(count)
     ]
-    disk = [dict(row, record=row["id"], app=LAB, ip="10.0.2.2", parent="") for row in reversed(sent)]
+    disk = [dict(row, record=row["id"], app=lab, ip="10.0.2.2", parent="") for row in reversed(sent)]
     status = {
         "ID": "s",
-        "Target": LAB,
+        "Target": lab,
         "Backend": "vpn",
         "Count": count,
         "Active": False,
@@ -58,6 +58,16 @@ def fixture(count):
 
 
 class VerificationTest(unittest.TestCase):
+    def test_old_package_and_path_are_only_valid_together_in_saved_reports(self):
+        old = fixture(2, lab="dev.netlab.phase7", prefix="/phase7")
+        self.assertEqual(verify(old, saved_report=True)["count"], 2)
+        with self.assertRaises(RuntimeError):
+            verify(old)
+        with self.assertRaises(RuntimeError):
+            verify(fixture(2, lab="dev.netlab.phase7"), saved_report=True)
+        with self.assertRaises(RuntimeError):
+            verify(fixture(2, prefix="/phase7"), saved_report=True)
+
     def test_compare_working_set_across_mcp_page_limits(self):
         rows = [{"ref": {"sessionId": "s", "recordId": str(i)}} for i in range(90)]
         for count in (25, 90):

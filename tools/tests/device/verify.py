@@ -6,7 +6,8 @@ import pathlib
 import sys
 from collections import Counter
 
-LAB = "dev.netlab.phase7"
+LAB = "dev.netlab.devicetest"
+REQUEST_PREFIX = "/device-test"
 
 
 def require(ok, message):
@@ -34,11 +35,15 @@ def port_reuses(sent):
     return count
 
 
-def verify(data):
+def verify(data, *, saved_report=False):
     require(not data.get("clientFailure"), "incomplete client reads")
     run, mode = data["run"], data["mode"]
     result, sent = data["capture"], data["sent"]
     disk, live, status = result["rows"], result["live"], result["status"]
+    lab, prefix = LAB, REQUEST_PREFIX
+    # Only saved reports can use the original package and URL prefix together.
+    if saved_report and status["Target"] == "dev.netlab.phase7":
+        lab, prefix = status["Target"], "/phase7"
     copies = 2 if mode == "mutate" else 1
     require(
         len(sent) == data["count"] and all(s.get("code") == 200 and "error" not in s for s in sent),
@@ -50,7 +55,7 @@ def verify(data):
     )
     expected = Counter((s["id"], s["path"]) for s in sent * copies)
     require(
-        [s["path"] for s in sent] == [f"/phase7/{run}/{i}" for i in range(data["count"])],
+        [s["path"] for s in sent] == [f"{prefix}/{run}/{i}" for i in range(data["count"])],
         "unexpected schedule",
     )
     require(expected == Counter(map(tuple, data["received"])), "echo receipt mismatch")
@@ -68,7 +73,7 @@ def verify(data):
         "unexpected replay count",
     )
     require(
-        status["Target"] == LAB and status["Backend"] == "vpn" and not status["Issue"], "unexpected capture"
+        status["Target"] == lab and status["Backend"] == "vpn" and not status["Issue"], "unexpected capture"
     )
     require(
         not any(status[k] for k in ("Missed", "BodyMisses", "QueueRefused", "PendingBytes", "Closing")),
@@ -100,7 +105,7 @@ def verify(data):
         "working set mismatch",
     )
     require(
-        all(r["ip"] == data["host"] and r["app"] == LAB for r in disk if not r["parent"]), "unexpected origin"
+        all(r["ip"] == data["host"] and r["app"] == lab for r in disk if not r["parent"]), "unexpected origin"
     )
     if mode in ("live", "history", "slow"):
         readers = data["clients"][:2]
@@ -227,4 +232,4 @@ def verify(data):
 
 if __name__ == "__main__":
     for name in sys.argv[1:]:
-        print(json.dumps(verify(json.loads(pathlib.Path(name).read_text()))))
+        print(json.dumps(verify(json.loads(pathlib.Path(name).read_text()), saved_report=True)))

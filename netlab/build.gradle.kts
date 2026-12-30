@@ -44,7 +44,7 @@ tasks.matching { it.name == "mergeDebugAndroidTestJniLibFolders" }.configureEach
 }
 
 tasks.withType<Test>().configureEach {
-    inputs.file(rootProject.file("tools/netlab-protobuf.http"))
+    inputs.file(rootProject.file("tools/fixtures/http/netlab-protobuf.http"))
     // Opt-in tests exercise a running service outside Gradle's inputs.
     val liveEcho = providers.environmentVariable("NETLAB_ECHO_TEST").orNull == "1"
     inputs.property("liveEcho", liveEcho)

@@ -12,7 +12,7 @@ import (
 )
 
 func TestExploreShopActions(t *testing.T) {
-	data, err := os.ReadFile("../tools/shop-actions.axcap")
+	data, err := os.ReadFile("../tools/fixtures/sessions/shop-actions.axcap")
 	if err != nil {
 		t.Fatal(err)
 	}

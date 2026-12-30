@@ -8,7 +8,7 @@ import yaml
 from jsonschema import Draft202012Validator
 from openapi_spec_validator import validate
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 DESIGN = ROOT / "docs/design"
 OPERATIONS = {
     "bytes_transform", "bytes_smart_decode", "protobuf_types", "records_protobuf",
@@ -123,7 +123,7 @@ def comparable(examples):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", type=Path)
-    parser.add_argument("--live-snapshot", type=Path, help="Check the synthetic Android and Codex pairs produced by phase9")
+    parser.add_argument("--live-snapshot", type=Path, help="Check the synthetic Android and Codex pairs produced by integration/desktop.py")
     args = parser.parse_args()
     spec = yaml.safe_load((DESIGN / "remote-v1.yaml").read_text())
     validate(spec)

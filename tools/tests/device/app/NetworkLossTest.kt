@@ -24,7 +24,7 @@ class NetworkLossTest {
     private fun checkLoss(mode: String) = runBlocking {
         val args = InstrumentationRegistry.getArguments()
         val emulator = Build.HARDWARE in setOf("ranchu", "goldfish")
-        check(app.packageName == "dev.axiomcap.phase7" && !app.running && !app.hasVpn)
+        check(app.packageName == "dev.axiomcap.devicetest" && !app.running && !app.hasVpn)
         check(if (emulator) args.getString("isolatedWifi") == "true"
             else mode != "disconnect" && args.getString("isolatedDevice") == "true")
         val change = args.getString("linkChange")

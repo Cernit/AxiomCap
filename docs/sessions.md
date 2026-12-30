@@ -10,7 +10,7 @@ AxiomCap 将手机端 Go 核心的分析能力直接整合进「会话工作区�
 
 ## 找到失败后的重试
 
-用 [shop.har](../tools/shop.har) 复现首页左图。在手机上打开「历史会话 → 导入」，选择「HAR 1.2」，核对预览后点「导入 6 条记录」。如果只想在分析页看结果，也可以直接打开「分析 → 练习 → 商城练习」切换到「商城库存与重试」。
+用 [shop.har](../tools/fixtures/sessions/shop.har) 复现首页左图。在手机上打开「历史会话 → 导入」，选择「HAR 1.2」，核对预览后点「导入 6 条记录」。如果只想在分析页看结果，也可以直接打开「分析 → 练习 → 商城练习」切换到「商城库存与重试」。
 
 1. 在导入后的记录列表点「排序 → 最早在前」。第 3 条和第 4 条都是 `GET /v2/items?page=2`。
 2. 其中第 3 条耗时 910 ms，返回 503，响应中有 `"message":"try again"`；下一条耗时 254 ms，返回 200，正文返回第 2 页商品。
@@ -61,6 +61,6 @@ JSON 和 HAR 每份最多支持 **15 万条记录**，原始请求与响应正�
 
 ## 用两份 HTTP 明文对比
 
-1. 将 [items-before.http](../tools/items-before.http) 和 [items-after.http](../tools/items-after.http) 原样复制到手机。通过「工具 → 导入记录 → 导入单条 HTTP 报文」先后导入两份文件，原始协议都选「HTTP」。
+1. 将 [items-before.http](../tools/fixtures/http/items-before.http) 和 [items-after.http](../tools/fixtures/http/items-after.http) 原样复制到手机。通过「工具 → 导入记录 → 导入单条 HTTP 报文」先后导入两份文件，原始协议都选「HTTP」。
 2. 在第二份的「请求详情」底部点「对比」，切到「所有内存记录」，选择查询串含 `run=before` 的记录。找不到时，先从「历史会话」重新打开两份记录。
 3. 点中间交换按钮，让 A 为 `before`、B 为 `after`。在「响应 → 响应正文」中，`items[1].stock` 从 12 变为 9；切到「请求 → 请求参数」，可核对重复的 `tag`、无等号的 `flag` 和空值 `empty=`。

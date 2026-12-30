@@ -128,7 +128,7 @@ class CatalogTest {
     }
 
     @Test fun offlineExampleContainsTheSameCompleteRequestAndResponse() {
-        val wire = Buffer().write(File("../tools/netlab-protobuf.http").readBytes())
+        val wire = Buffer().write(File("../tools/fixtures/http/netlab-protobuf.http").readBytes())
         fun message(start: String): ByteString {
             assertEquals(start, wire.readUtf8LineStrict())
             val headers = generateSequence { wire.readUtf8LineStrict().ifEmpty { null } }

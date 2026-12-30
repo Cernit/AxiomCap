@@ -20,13 +20,13 @@ import org.json.JSONArray
 import org.junit.Test
 import org.junit.runner.RunWith
 
-// Built only with tools/phase8/isolated.gradle. No grant endpoint or controller
+// Built only with tools/tests/integration/isolated.gradle. No grant endpoint or controller
 // in the app. The desktop provides each code over the isolated APK's run-as.
 @RunWith(AndroidJUnit4::class)
 class AnalysisDeviceTest {
     private val instrument = InstrumentationRegistry.getInstrumentation()
     private val app = instrument.targetContext.applicationContext as CapApp
-    private val directory = File(app.cacheDir, "phase8")
+    private val directory = File(app.cacheDir, "integration")
     private val sessions = mutableListOf<String>()
     private var computer: String? = null
     private val desktop = InstrumentationRegistry.getArguments().getString("desktop")
@@ -209,7 +209,7 @@ class AnalysisDeviceTest {
     }
 
     @Test fun serve() = runBlocking {
-        check(app.packageName == "dev.axiomcap.phase8")
+        check(app.packageName == "dev.axiomcap.integrationtest")
         val run = checkNotNull(InstrumentationRegistry.getArguments().getString("run"))
         check(run.matches(Regex("[0-9a-f]{24}")))
         app.plugins.awaitReady()

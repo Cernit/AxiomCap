@@ -16,7 +16,7 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.junit.Test
 
-private const val TARGET = "dev.netlab.phase7"
+private const val TARGET = "dev.netlab.devicetest"
 
 class CaptureTest {
     private val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CapApp
@@ -63,9 +63,9 @@ class CaptureTest {
         }
         if (mode == "mutate") {
             withContext(Dispatchers.Main) {
-                check(app.update(json("Action" to "request", "Enabled" to true, "Path" to "/phase7/$run/0",
+                check(app.update(json("Action" to "request", "Enabled" to true, "Path" to "/device-test/$run/0",
                     "Method" to "GET")))
-                breakpoint = app.rules.single { it.str("Path") == "/phase7/$run/0" }
+                breakpoint = app.rules.single { it.str("Path") == "/device-test/$run/0" }
             }
         }
         if (mode != "off") {
@@ -163,7 +163,7 @@ class CaptureTest {
     }
 
     @Test fun capture() = runBlocking {
-        check(app.packageName == "dev.axiomcap.phase7" && run.matches(Regex("[0-9a-f]{12}")))
+        check(app.packageName == "dev.axiomcap.devicetest" && run.matches(Regex("[0-9a-f]{12}")))
         check(mode in setOf("off", "standby", "live", "history", "slow", "mutate", "headless"))
         check(directory.mkdir())
         try {

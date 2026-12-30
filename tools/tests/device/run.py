@@ -1,4 +1,4 @@
-"""Run one isolated NetLab/Android experiment. See docs/design/CORE-DEVICE.md."""
+"""Run one isolated NetLab/Android experiment. See tools/tests/device/README.md."""
 
 import argparse
 import concurrent.futures
@@ -18,11 +18,11 @@ import time
 import uuid
 from collections import Counter
 
-from verify import LAB, require, verify
+from verify import LAB, REQUEST_PREFIX, require, verify
 
-APP = "dev.axiomcap.phase7"
+APP = "dev.axiomcap.devicetest"
 RUNNER = "androidx.test.runner.AndroidJUnitRunner"
-BUILD = pathlib.Path("build/phase7")
+BUILD = pathlib.Path("build/tests/device")
 
 
 def wait_until(read, timeout=20):
@@ -52,7 +52,7 @@ class Device:
             "-w",
             "-e",
             "class",
-            package.removesuffix(".phase7") + "." + name,
+            package.removesuffix(".devicetest") + "." + name,
             "-e",
             "run",
             self.run,
@@ -155,7 +155,7 @@ class MCP:
             {
                 "protocolVersion": "2025-11-25",
                 "capabilities": {},
-                "clientInfo": {"name": "phase7", "version": "1"},
+                "clientInfo": {"name": "axiomcap-tests", "version": "1"},
             },
         )
         self.rpc("notifications/initialized", {}, notify=True)
@@ -211,7 +211,7 @@ def connector(device):
     if device.peer:
         # Only the disposable peer can access the isolated virtual LAN.
         return ["adb", "-s", device.peer, "shell", "-T",
-                "AXIOMCAP_MCP_HOME=/data/local/tmp/axiom7-profile", "/data/local/tmp/axiom7-mcp"]
+                "AXIOMCAP_MCP_HOME=/data/local/tmp/axiomcap-device-test-profile", "/data/local/tmp/axiomcap-device-test-mcp"]
     os.environ["AXIOMCAP_MCP_HOME"] = str((BUILD / "profile").resolve())
     return [str(BUILD / "axiomcap-mcp")]
 
@@ -423,7 +423,7 @@ def execute(args):
     expected = None
     if args.history_file:
         previous = json.loads(args.history_file.read_text())
-        args.history = verify(previous)["session"]
+        args.history = verify(previous, saved_report=True)["session"]
         expected = [row["record"] for row in previous["capture"]["rows"]]
         require(len(expected) > 80, "use a verified archive with multiple pages")
     run = secrets.token_hex(6)
@@ -526,7 +526,7 @@ def execute(args):
         receipts = [
             [fields[0], fields[2]]
             for line in args.log.read_text().splitlines()
-            if len(fields := line.split()) == 3 and fields[2].startswith(f"/phase7/{run}/")
+            if len(fields := line.split()) == 3 and fields[2].startswith(f"{REQUEST_PREFIX}/{run}/")
         ]
         data = {
             "run": run,

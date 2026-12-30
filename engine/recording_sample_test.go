@@ -12,7 +12,7 @@ func practiceFiles(t *testing.T) []byte {
 	t.Helper()
 	var files []map[string]any
 	for _, asset := range []string{"shop-actions.axcap", "shop.har", "netlab.axcap"} {
-		data, err := os.ReadFile("../tools/" + asset)
+		data, err := os.ReadFile("../tools/fixtures/sessions/" + asset)
 		if err != nil {
 			t.Fatal(err)
 		}

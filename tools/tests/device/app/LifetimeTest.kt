@@ -78,7 +78,7 @@ class LifetimeTest {
     // The test runner intentionally dies in the first invocation. A second
     // invocation checks a fresh process against the same closed HAR session.
     @Test fun processRestart() = runBlocking {
-        check(app.packageName == "dev.axiomcap.phase7" && !app.running && !app.hasVpn)
+        check(app.packageName == "dev.axiomcap.devicetest" && !app.running && !app.hasVpn)
         val args = InstrumentationRegistry.getArguments()
         val step = args.getString("restart")
         check(step in setOf("kill", "revoke", "verify"))
@@ -108,7 +108,7 @@ class LifetimeTest {
                 if (step == "kill") Process.killProcess(Process.myPid())
                 else {
                     check(Build.VERSION.SDK_INT >= 37)
-                    shell("pm revoke dev.axiomcap.phase7 android.permission.ACCESS_LOCAL_NETWORK")
+                    shell("pm revoke dev.axiomcap.devicetest android.permission.ACCESS_LOCAL_NETWORK")
                     delay(5000)
                 }
                 error("expected process termination")
@@ -121,7 +121,7 @@ class LifetimeTest {
     }
 
     @Test fun realDeadline() = runBlocking {
-        check(app.packageName == "dev.axiomcap.phase7" && !app.running && !app.hasVpn)
+        check(app.packageName == "dev.axiomcap.devicetest" && !app.running && !app.hasVpn)
         check(InstrumentationRegistry.getArguments().getString("lifetime") == "true")
         check(VpnService.prepare(app) == null)
         log.writeText("")
@@ -130,8 +130,8 @@ class LifetimeTest {
             val shop = app.importShopFixture()
             until { app.plugins.loaded && !app.plugins.busy }
             withContext(Dispatchers.Main) {
-                app.configure(Setup(target = "dev.netlab.phase7"))
-                check(app.setup.target == "dev.netlab.phase7")
+                app.configure(Setup(target = "dev.netlab.devicetest"))
+                check(app.setup.target == "dev.netlab.devicetest")
                 remote.standby.configure(true)
             }
             open()

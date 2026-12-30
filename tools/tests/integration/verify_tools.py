@@ -13,12 +13,12 @@ from contextlib import ExitStack, contextmanager
 
 from playwright.sync_api import expect, sync_playwright
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools/phase7"))
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools/tests/device"))
 from run import MCP, compare_code, web_url
 
-BUILD = ROOT / "build/phase8"
-APP = "dev.axiomcap.phase8"
+BUILD = ROOT / "build/tests/integration"
+APP = "dev.axiomcap.integrationtest"
 FIXTURE = json.loads((ROOT / "tools/fixtures/core/analysis-tools.json").read_text())
 OPS = {
     "bytes_transform", "bytes_smart_decode", "protobuf_types", "records_protobuf",
@@ -39,7 +39,7 @@ class Device:
     def read(self, name):
         end = time.monotonic() + 25
         while time.monotonic() < end and self.proc.poll() is None:
-            result = self.call("exec-out", "run-as", APP, "cat", "cache/phase8/" + name)
+            result = self.call("exec-out", "run-as", APP, "cat", "cache/integration/" + name)
             if result.stdout.startswith("{"):
                 data = json.loads(result.stdout)
                 if name != "ready" or data["run"] == self.run:
@@ -51,7 +51,7 @@ class Device:
         self.seq += 1
         body = json.dumps(dict(run=self.run, seq=self.seq, op=op, **kwargs))
         self.call("shell", "-T", "run-as", APP, "sh", "-c",
-                  "'cd cache/phase8 && cat > input && mv input command'", input=body, check=True)
+                  "'cd cache/integration && cat > input && mv input command'", input=body, check=True)
         if op != "stop":
             return self.read(f"reply-{self.seq}")
 
@@ -85,7 +85,7 @@ class Device:
                         self.proc.wait(timeout=12)
                 log.flush()
                 if "OK (1 test)" not in (BUILD / "instrument.log").read_text():
-                    raise RuntimeError("Device check failed. See build/phase8/instrument.log")
+                    raise RuntimeError("Device check failed. See build/tests/integration/instrument.log")
 
 
 def denied(mcp, op, args, reason="forbidden"):

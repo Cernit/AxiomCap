@@ -14,7 +14,7 @@ internal fun shell(command: String) {
 
 // The test device restricts launching the workspace from a background app.
 internal suspend fun workspace(app: CapApp): MainActivity {
-    check(app.packageName == "dev.axiomcap.phase7")
+    check(app.packageName == "dev.axiomcap.devicetest")
     shell("am start -W -n ${app.packageName}/dev.axiomcap.MainActivity")
     return withTimeout(10000) {
         var activity: MainActivity? = null

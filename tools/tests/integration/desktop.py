@@ -5,7 +5,6 @@ import json
 import os
 import platform
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import ExitStack, contextmanager
@@ -13,7 +12,6 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "phase8"))
 from verify_tools import BUILD, Device, choose_session, compare_code, web_url
 
 BINARY = BUILD / ("axiomcap-mcp.exe" if os.name == "nt" else "axiomcap-mcp")

@@ -41,7 +41,7 @@ class StandbyPowerTest {
         val system = app.getSystemService(PowerManager::class.java)
         val name = app.packageName
         assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish") ||
-            (name == "dev.axiomcap.phase7" && args.getString("isolatedDevice") == "true"))
+            (name == "dev.axiomcap.devicetest" && args.getString("isolatedDevice") == "true"))
         assumeTrue(!system.isIgnoringBatteryOptimizations(name))
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         fun shell(on: Boolean) {

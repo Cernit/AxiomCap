@@ -23,18 +23,18 @@
 
 ## 示例文件
 
-三份离线练习已内置在 APK 中，打开「分析 → 练习」即可免抓包体验。要在手机历史、网页或 MCP 中核对同一份数据，可下载原始文件，从「历史会话 → 导入」打开（练习模式中的临时记录只在手机可见）。
+三份离线练习已内置在 APK 中，打开「分析 → 练习」即可免抓包体验。要在手机历史、网页或 MCP 中核对同一份数据，可下载原始文件，从「历史会话 → 导入」打开（练习模式中的临时记录只在手机可见）。更多单条报文见[离线样例与测试数据](../tools/fixtures/README.md)。
 
 | 文件 | 可核对的结果 |
 | --- | --- |
-| [商城练习](../tools/shop-actions.axcap) | 6 站点、20 聚合接口、32 条记录。三次查询涉及两笔订单，订单 `8721` 状态从 `created` 变为 `paid`，可在 HTTP / gRPC / WebSocket 中跨协议追踪。 |
-| [商城库存与重试](../tools/shop.har) | 6 条记录中有 1 条 503，同一目标的下次请求返回 200（耗时缩短 656 ms）。 |
-| [多协议与改包](../tools/netlab.axcap) | `/updates` 上有一条订阅消息和一条库存回推。 |
-| [gRPC-Web 报文](../tools/netlab-grpc-web.http) 和 [类型定义](../netlab/inventory.proto) | HTTP 返回 200，gRPC 状态为 7。按[离线体验](grpc.md#离线体验)查看两帧库存。 |
+| [商城练习](../tools/fixtures/sessions/shop-actions.axcap) | 6 站点、20 聚合接口、32 条记录。三次查询涉及两笔订单，订单 `8721` 状态从 `created` 变为 `paid`，可在 HTTP / gRPC / WebSocket 中跨协议追踪。 |
+| [商城库存与重试](../tools/fixtures/sessions/shop.har) | 6 条记录中有 1 条 503，同一目标的下次请求返回 200（耗时缩短 656 ms）。 |
+| [多协议与改包](../tools/fixtures/sessions/netlab.axcap) | `/updates` 上有一条订阅消息和一条库存回推。 |
+| [gRPC-Web 报文](../tools/fixtures/http/netlab-grpc-web.http) 和 [类型定义](../netlab/inventory.proto) | HTTP 返回 200，gRPC 状态为 7。按[离线体验](grpc.md#离线体验)查看两帧库存。 |
 
 ## 开发、接口契约与构建
 
 - **源码构建与测试**：[构建、测试与发布](build.md) · [NetLab 与本地回显服务](../netlab/README.md) · [插件 API 与可运行示例](plugins.md)
 - **Zygisk 模块**：[SSL Unpinning 使用与原理](ssl-unpinning.md) · [`zygisk/` 模块源码](../zygisk/)
 - **远程接口契约**：[OpenAPI 3.1 契约](design/remote-v1.yaml) · [分析工具调用样例](design/remote-v1-tools.json) · [变更操作调用样例](design/remote-v1-mutations.json) · [跨端功能清单](design/KOTLIN-INVENTORY.md)
-- **复验脚本**：[隔离设备测试](../tools/phase7/README.md) · [契约校验脚本](../tools/phase8/README.md)
+- **[测试脚本](../tools/tests/README.md)**　[网页回归](../tools/tests/web/remote_web.test.mjs) · [接口契约校验](../tools/tests/contract/check_contract.py) · [隔离设备测试](../tools/tests/device/README.md) · [跨端集成测试](../tools/tests/integration/README.md)

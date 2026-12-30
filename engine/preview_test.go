@@ -184,18 +184,19 @@ func TestDecodedHTTPImport(t *testing.T) {
 func TestProtocolSamples(t *testing.T) {
 	e := newEngine()
 	for _, sample := range []struct {
-		name, protocol, app, grpc string
+		name, scheme, protocol, app, grpc string
 	}{
-		{"grpc-web-h2.http", "HTTPS/2", "gRPC-Web", "7"},
-		{"events-h3.http", "HTTPS/3", "SSE", ""},
-		{"items-before.http", "HTTPS/1.1", "", ""},
-		{"items-after.http", "HTTPS/1.1", "", ""},
+		{"items.http", "http", "HTTP/1.1", "", ""},
+		{"grpc-web-h2.http", "https", "HTTPS/2", "gRPC-Web", "7"},
+		{"events-h3.http", "https", "HTTPS/3", "SSE", ""},
+		{"items-before.http", "https", "HTTPS/1.1", "", ""},
+		{"items-after.http", "https", "HTTPS/1.1", "", ""},
 	} {
-		data, err := os.ReadFile("../tools/" + sample.name)
+		data, err := os.ReadFile("../tools/fixtures/http/" + sample.name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		x, err := e.parseHTTP(data, "https")
+		x, err := e.parseHTTP(data, sample.scheme)
 		if err != nil {
 			t.Fatal(err)
 		}

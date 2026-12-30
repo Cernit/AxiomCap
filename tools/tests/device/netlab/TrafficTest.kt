@@ -21,7 +21,7 @@ import org.junit.Test
 class TrafficTest {
     @Test fun send() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        check(app.packageName == "dev.netlab.phase7")
+        check(app.packageName == "dev.netlab.devicetest")
         val args = InstrumentationRegistry.getArguments()
         val run = args.getString("run")!!
         require(run.matches(Regex("[0-9a-f]{12}")))
@@ -70,12 +70,12 @@ class TrafficTest {
         val start = SystemClock.elapsedRealtime()
         output.bufferedWriter().use { out ->
             repeat(count) { i ->
-                val path = "/phase7/$run/$i"
+                val path = "/device-test/$run/$i"
                 val request = Request.Builder().url(base + path).header("Connection", "close").build()
                 delay(start + i * interval - SystemClock.elapsedRealtime())
                 val offset = SystemClock.elapsedRealtime() - start
                 ports.current = 0
-                val result = transport.send(HttpSample("Phase 7", request, waitForBreakpoints = count == 1), run)
+                val result = transport.send(HttpSample("Device test", request, waitForBreakpoints = count == 1), run)
                 out.write(JSONObject().put("path", path).put("id", result.id).put("ms", result.elapsedMs)
                     .put("port", ports.current)
                     .put("offset", offset).put("code", result.response?.code).put("error", result.error ?: result.difference).toString())
