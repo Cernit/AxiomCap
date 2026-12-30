@@ -24,8 +24,9 @@ import kotlinx.coroutines.*
 
 @Composable
 fun appName(id: String): String {
-    if (id.isEmpty()) return "全部应用"
-    if (id == "归属未知" || id.startsWith("UID ")) return id
+    if (id.isEmpty()) return uiText(R.string.all_apps)
+    if (id == "归属未知") return uiText(R.string.unknown_app)
+    if (id.startsWith("UID ")) return id
     val app = LocalContext.current.applicationContext as CapApp
     app.cachedLabel(id)?.let { return it }
     return key(id) {
@@ -46,13 +47,13 @@ internal val CapApp.canStartCapture get() = !busy && setup.apps.ready && when {
 
 @Composable
 internal fun memberNames(packages: Set<String>): String {
-    val names = packages.take(3).map { appName(it) }.joinToString("、")
-    return names + if (packages.size > 3) " 等" else ""
+    val names = packages.take(3).map { appName(it) }.joinToString(uiText(R.string.list_separator))
+    return names + if (packages.size > 3) uiText(R.string.and_others) else ""
 }
 
 @Composable
 private fun Setup.targetDetail(): String {
-    if (!apps.ready) return "上次的应用范围无效"
+    if (!apps.ready) return uiText(R.string.previous_app_selection_is_invalid)
     return if (apps.extended) memberNames(apps.packages) else scope
 }
 
@@ -72,7 +73,7 @@ fun Json.methodColor() =
     }
 
 fun Json.endpoint(): String {
-    val ip = str("IP").ifEmpty { "地址未知" }
+    val ip = str("IP").ifEmpty { uiText(R.string.unknown_address) }
     val port = optInt("Port")
     if (port <= 0) return ip
     return if (':' in ip) "[$ip]:$port" else "$ip:$port"
@@ -109,8 +110,8 @@ internal fun Traffic(nav: WorkspaceNavigator, change: (String) -> Unit) {
             }
             if (!nav.hasCapture) {
                 if (app.debug) {
-                    Empty(Glyph.Activity, "已有会话正在抓包", "可以返回该会话查看实时记录。") {
-                        Link("返回抓包", Active) { nav.switchSession(app.session, WorkspaceTab.CAPTURE) }
+                    Empty(Glyph.Activity, uiText(R.string.a_capture_is_running), uiText(R.string.return_to_the_active_session_to)) {
+                        Link(uiText(R.string.back_to_capture), Active) { nav.switchSession(app.session, WorkspaceTab.CAPTURE) }
                     }
                 } else Idle(nav) { change("debug") }
                 return@Column
@@ -164,7 +165,7 @@ private fun TargetCard(nav: WorkspaceNavigator, compact: Boolean) {
     val setup = app.setup
     val target = setup.displayName()
     val allApps = setup.apps.all && (setup.capabilities.controlsTraffic || setup.managed)
-    HomeTitle("目标应用", compact)
+    HomeTitle(uiText(R.string.target_apps), compact)
     GroupCard {
         HLine(
             Modifier.fillMaxWidth().clickable(!app.busy) { nav.push(WorkspacePage.TARGET) }
@@ -175,11 +176,11 @@ private fun TargetCard(nav: WorkspaceNavigator, compact: Boolean) {
             Column(Modifier.weight(1f)) {
                 Label(target, size = if (compact) 17 else 19, bold = true, lines = 1)
                 Gap(3)
-                Label(if (compact && allApps) "不含 AxiomCap" else setup.targetDetail(),
+                Label(if (compact && allApps) uiText(R.string.excludes_axiomcap) else setup.targetDetail(),
                     size = 13, color = Muted, lines = 2)
             }
             HLine(space = 3) {
-                Label("更换", color = Active, weight = FontWeight.Medium)
+                Label(uiText(R.string.change), color = Active, weight = FontWeight.Medium)
                 IconLine(Glyph.ChevronRight, Active, 17)
             }
         }
@@ -195,24 +196,24 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
     val https = setup.https && !app.httpsPolicy.bypass
     fun method() = nav.push(WorkspacePage.METHOD)
     fun hint(text: String) = if (compact) "" else text
-    HomeTitle("抓包设置", compact)
+    HomeTitle(uiText(R.string.capture_settings), compact)
     GroupCard {
-        Setting("抓包方式", Glyph.Network, setup.backendLabel, hint(when (backend) {
-            Backend.VPN -> "无需 Root"
-            Backend.ROOT_PROXY -> "需要 Root"
-            Backend.ECAPTURE -> "只读抓包"
+        Setting(uiText(R.string.capture_method), Glyph.Network, setup.backendLabel, hint(when (backend) {
+            Backend.VPN -> uiText(R.string.no_root_needed)
+            Backend.ROOT_PROXY -> uiText(R.string.requires_root)
+            Backend.ECAPTURE -> uiText(R.string.read_only_capture)
         }), tall = !compact, onClick = ::method)
         DividerLine()
         if (backend == Backend.ROOT_PROXY && setup.apps.ready) {
             val check = app.rootCheck
             Setting(
-                "Root 转发检测", Glyph.MonitorCheck, check?.summary ?: "检测中…",
+                uiText(R.string.root_forwarding_check), Glyph.MonitorCheck, check?.summary ?: uiText(R.string.checking),
                 when {
-                    check == null || check.checking -> "后台检测中，可直接抓包"
+                    check == null || check.checking -> uiText(R.string.checking_in_background_you_can_start)
                     check.coverage == null -> check.issue
                     !check.coverage.complete -> check.coverage.status
                     !check.networkNote.isNullOrEmpty() -> check.networkNote
-                    else -> "IPv4、IPv6 均可转发 TCP 和 UDP"
+                    else -> uiText(R.string.tcp_and_udp_available_over_ipv4)
                 },
                 valueColor = when {
                     check == null || check.checking -> Muted
@@ -227,12 +228,12 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
             Setting(
                 Feature.HTTPS.title, Feature.HTTPS.icon,
                 when {
-                    app.httpsPolicy.bypass -> "全部透传"
-                    https -> "证书就绪"
-                    app.certificate == null -> "检测中…"
-                    else -> "加密透传"
+                    app.httpsPolicy.bypass -> uiText(R.string.pass_through_all)
+                    https -> uiText(R.string.certificate_ready)
+                    app.certificate == null -> uiText(R.string.checking)
+                    else -> uiText(R.string.encrypted_passthrough)
                 },
-                hint(if (https) "仅适用于信任证书的应用" else "仅记录加密连接信息"),
+                hint(if (https) uiText(R.string.only_for_apps_that_trust_the) else uiText(R.string.encrypted_connection_details_only)),
                 valueColor = if (https) Green else Muted, tall = !compact,
             ) { nav.push(WorkspacePage.CERTIFICATE) }
             DividerLine()
@@ -242,19 +243,19 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
             Setting(
                 "eCapture", Glyph.MonitorCheck,
                 when {
-                    !setup.managed -> if (invalid) "检查端口" else "127.0.0.1:${setup.observerPort}"
-                    collector.installing -> "安装并校验中…"
-                    collector.installed -> "${collector.version} · 已安装"
-                    else -> "去安装"
+                    !setup.managed -> if (invalid) uiText(R.string.check_port) else "127.0.0.1:${setup.observerPort}"
+                    collector.installing -> uiText(R.string.installing_and_verifying)
+                    collector.installed -> uiText(R.string.traffic_installed, collector.version)
+                    else -> uiText(R.string.install)
                 },
-                hint(if (setup.managed) "自动启停" else "手动订阅"),
+                hint(if (setup.managed) uiText(R.string.automatic) else uiText(R.string.manual)),
                 valueColor = if (invalid) Active else Muted, tall = !compact, onClick = ::method,
             )
         }
         DividerLine()
         Setting(
             Feature.OPTIONS.title, Feature.OPTIONS.icon, app.optionsLabel,
-            hint("原始包、存储、悬浮控制与显示"), tall = !compact,
+            hint(uiText(R.string.packets_storage_floating_controls_and_display)), tall = !compact,
         ) { nav.push(WorkspacePage.OPTIONS) }
     }
 }
@@ -265,14 +266,14 @@ private fun StartNotices(nav: WorkspaceNavigator) {
     val setup = app.setup
     val invalid = !app.busy && !app.canStartCapture
     if (!setup.apps.ready) {
-        Notice("请选择有效的应用范围后再开始抓包。", Tone.GOLD) { nav.push(WorkspacePage.TARGET) }
+        Notice(uiText(R.string.select_a_valid_set_of_apps), Tone.GOLD) { nav.push(WorkspacePage.TARGET) }
     } else if (!setup.capabilities.controlsTraffic) {
         val hint = when {
-            invalid && setup.managed -> "自动启停需要 Root 和兼容内核，请先安装 eCapture。"
-            invalid -> "请在抓包方式中填写有效的订阅端口。"
-            setup.managed && setup.apps.extended -> "eCapture 会采集全局流量，再按进程名筛选。无法确认来源的消息会跳过。"
-            setup.managed -> "旁路抓包只读，断点、拦截和改写不生效。"
-            else -> "手动订阅只读，停止抓包仅断开订阅，采集器需单独停止。"
+            invalid && setup.managed -> uiText(R.string.automatic_mode_requires_root_and_a)
+            invalid -> uiText(R.string.enter_a_valid_subscription_port_under)
+            setup.managed && setup.apps.extended -> uiText(R.string.ecapture_collects_all_traffic_and_filters)
+            setup.managed -> uiText(R.string.passive_capture_is_read_only_breakpoints)
+            else -> uiText(R.string.manual_mode_is_read_only_stopping)
         }
         Notice(hint, Tone.GOLD, Glyph.TriangleAlert) { nav.push(WorkspacePage.METHOD) }
     } else CaptureEffects(nav)
@@ -283,17 +284,17 @@ private fun StartButton(nav: WorkspaceNavigator, compact: Boolean, showHint: Boo
     val app = nav.app
     val setup = app.setup
     val invalid = !app.busy && !app.canStartCapture
-    val next = if (setup.target.isBlank()) "切到要测试的应用" else "去「${setup.displayName()}」"
+    val next = if (setup.target.isBlank()) uiText(R.string.switch_to_the_app_you_want) else uiText(R.string.open, setup.displayName())
     if (showHint && setup.apps.ready) Label(
-        if (compact) "开始后，切到目标应用发起请求。" else "开始后，${next}操作，再回来查看请求。",
+        if (compact) uiText(R.string.after_starting_switch_to_the_target) else uiText(R.string.capture_tip, next),
         Modifier.fillMaxWidth().gutter().padding(vertical = 6.dp), 13, Muted, align = TextAlign.Center, lines = 2,
     )
     Act(
         when {
-            app.busy -> "正在切换…"
-            !setup.apps.ready -> "选择目标应用"
-            invalid -> "检查抓包方式"
-            else -> "开始抓包"
+            app.busy -> uiText(R.string.switching)
+            !setup.apps.ready -> uiText(R.string.select_target_apps)
+            invalid -> uiText(R.string.check_capture_method)
+            else -> uiText(R.string.start_capture)
         },
         Modifier.fillMaxWidth().gutter().padding(top = 6.dp, bottom = if (compact) 9.dp else 15.dp),
         enabled = !app.busy, icon = if (invalid) Glyph.Settings2 else Glyph.Play, height = 52, size = 16,
@@ -321,12 +322,12 @@ private fun CaptureEffects(nav: WorkspaceNavigator) {
     val scripts = app.enabledScripts.count { applies(it.appId) }
     val plugins = app.plugins.enabled.filter { !it.pkg.shapesNetwork && it.pkg.usesRecords && applies(it.scope.str("app")) }
     val effects = buildList {
-        if (breaks > 0) add("$breaks 条断点规则")
-        if (scripts > 0) add("$scripts 条改写规则")
-        addAll(plugins.take(3).map { it.pkg.name })
-        if (plugins.size > 3) add("另有 ${plugins.size - 3} 个插件")
+        if (breaks > 0) add(uiText(R.string.traffic_breakpoint_rules, breaks))
+        if (scripts > 0) add(uiText(R.string.traffic_rewrite_rules, scripts))
+        addAll(plugins.take(3).map { it.pkg.displayName })
+        if (plugins.size > 3) add(uiText(R.string.more_plugins, plugins.size - 3))
     }
-    if (effects.isNotEmpty()) Notice(effects.joinToString("、") + "已启用，将按各自范围匹配。", Tone.GOLD) {
+    if (effects.isNotEmpty()) Notice(effects.joinToString(uiText(R.string.list_separator)) + uiText(R.string.enabled_in_scope), Tone.GOLD) {
         when {
             breaks > 0 -> nav.rules(RuleTab.BREAKPOINTS)
             scripts > 0 -> nav.rules(RuleTab.REWRITES)
@@ -350,7 +351,7 @@ private fun MonitorTitle(app: CapApp) {
         else if (live) Box(Modifier.size(14.dp).background(Wash, CircleShape), contentAlignment = Alignment.Center) {
             Box(Modifier.size(7.dp).background(Accent, CircleShape))
         }
-        Label(if (live) app.captureStatus else "已停止", size = 13, color = Body)
+        Label(if (live) app.captureStatus else uiText(R.string.stopped), size = 13, color = Body)
         Label(elapsed(app.started, if (live) rememberNow() else app.stopped), size = 13, mono = true)
     }
 }
@@ -361,7 +362,7 @@ private fun CaptureMonitor(nav: WorkspaceNavigator) {
     val setup = app.captureSetup
     val live = app.debug
     Column(
-        Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "查看本次抓包") {
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = uiText(R.string.view_capture)) {
             nav.push(WorkspacePage.SESSION)
         }.gutter().padding(top = 12.dp, bottom = 20.dp),
     ) {
@@ -376,8 +377,8 @@ private fun CaptureMonitor(nav: WorkspaceNavigator) {
             }
             Gap(if (live) 10 else 14)
             HLine {
-                Label("${setup.backendLabel} · ${app.captureCount()} 条记录", Modifier.weight(1f), 13, Muted)
-                Label(if (live && !setup.capabilities.controlsTraffic) "只读模式" else app.sessionStatus(app.session),
+                Label(uiText(R.string.capture_method_count, setup.backendLabel, app.captureCount()), Modifier.weight(1f), 13, Muted)
+                Label(if (live && !setup.capabilities.controlsTraffic) uiText(R.string.read_only_mode) else app.sessionStatus(app.session),
                     size = 13, weight = FontWeight.Medium)
             }
         }
@@ -393,11 +394,11 @@ internal fun CapApp.sessionStatus(id: String): String {
     val status = storedStatus(id)
     return when {
         debug && session == id -> captureStatus
-        status?.closing == true -> "正在写入"
-        status != null && status.warning.isNotBlank() -> "保存不完整"
-        status != null -> "已保存"
-        rows.any { it.str("Session") == id && it.optBoolean("RepeaterTemporary") } -> "仅内存"
-        else -> "未写入"
+        status?.closing == true -> uiText(R.string.saving)
+        status != null && status.warning.isNotBlank() -> uiText(R.string.partially_saved)
+        status != null -> uiText(R.string.saved)
+        rows.any { it.str("Session") == id && it.optBoolean("RepeaterTemporary") } -> uiText(R.string.in_memory)
+        else -> uiText(R.string.not_saved)
     }
 }
 
@@ -405,7 +406,7 @@ internal fun CapApp.sessionStatus(id: String): String {
 internal fun CaptureSessionSheet(app: CapApp, close: () -> Unit) {
     val setup = app.captureSetup
     var showApps by rememberSaveable { mutableStateOf(false) }
-    Sheet("本次抓包", close) {
+    Sheet(uiText(R.string.current_capture), close) {
         HLine(Modifier.fillMaxWidth().tap(if (setup.apps.extended) ({ showApps = true }) else null)
             .gutter().padding(vertical = 12.dp), 12) {
             AppIdentity(setup.target, setup.displayName(), setup.targetDetail())
@@ -413,16 +414,16 @@ internal fun CaptureSessionSheet(app: CapApp, close: () -> Unit) {
             if (setup.apps.extended) IconLine(Glyph.ChevronRight, Muted, 17)
         }
         DividerLine()
-        InfoRow("抓包方式", setup.backendLabel)
+        InfoRow(uiText(R.string.capture_method), setup.backendLabel)
         InfoRow("HTTPS", when {
-            !setup.capabilities.controlsTraffic -> "eBPF 旁路"
-            !setup.https || app.httpsPolicy.bypass -> "加密透传"
-            else -> "尝试解析"
+            !setup.capabilities.controlsTraffic -> uiText(R.string.passive_ebpf)
+            !setup.https || app.httpsPolicy.bypass -> uiText(R.string.encrypted_passthrough)
+            else -> uiText(R.string.inspect_if_possible)
         })
-        InfoRow("抓包时长", elapsed(app.started, if (app.debug) rememberNow() else app.stopped), mono = true)
-        InfoRow("记录总数", "${app.captureCount()} 条")
+        InfoRow(uiText(R.string.duration), elapsed(app.started, if (app.debug) rememberNow() else app.stopped), mono = true)
+        InfoRow(uiText(R.string.total_records), uiText(R.string.count_records, app.captureCount()))
         app.storedStatus(app.session)?.let { status ->
-            InfoRow("本次已写入", status.label)
+            InfoRow(uiText(R.string.written_so_far), status.label)
             if (status.warning.isNotBlank()) Note(status.warning, true)
         }
     }
@@ -432,8 +433,8 @@ internal fun CaptureSessionSheet(app: CapApp, close: () -> Unit) {
 @Composable
 internal fun SessionAppsSheet(app: CapApp, apps: CaptureApps, live: Boolean, close: () -> Unit) {
     val launch = live && apps.mode == AppMode.INCLUDE
-    Sheet(if (launch) "打开目标应用" else apps.summary, close, scrollable = false) {
-        if (apps.mode == AppMode.EXCLUDE) Note("以下应用不在本次抓包范围内。")
+    Sheet(if (launch) uiText(R.string.open_target_app) else apps.summary, close, scrollable = false) {
+        if (apps.mode == AppMode.EXCLUDE) Note(uiText(R.string.excluded_apps_hint))
         LazyColumn(Modifier.weight(1f, fill = false)) {
             items(apps.packages.toList(), key = { it }) { id ->
                 HLine(Modifier.fillMaxWidth().then(if (launch) Modifier.clickable {

@@ -11,18 +11,18 @@ import androidx.compose.ui.unit.dp
 internal data class InspectedJson(val fields: List<JsonLeaf> = emptyList(), val notice: String = "")
 
 private val JsonLeaf.kind: String get() = when (type) {
-    JsonToken.STRING -> "字符串"
-    JsonToken.NUMBER -> "数字"
-    JsonToken.BOOLEAN -> "布尔值"
-    JsonToken.BEGIN_ARRAY -> "空数组"
-    JsonToken.BEGIN_OBJECT -> "空对象"
-    else -> "空值"
+    JsonToken.STRING -> uiText(R.string.string)
+    JsonToken.NUMBER -> uiText(R.string.number)
+    JsonToken.BOOLEAN -> uiText(R.string.label_boolean)
+    JsonToken.BEGIN_ARRAY -> uiText(R.string.empty_array)
+    JsonToken.BEGIN_OBJECT -> uiText(R.string.empty_object)
+    else -> uiText(R.string.label_null)
 }
 
 @Composable
 internal fun JsonInspector(document: InspectedJson, decode: (ByteArray) -> Unit) {
     if (document.notice.isNotBlank()) {
-        Empty(Glyph.Info, "无法显示 JSON 字段", document.notice)
+        Empty(Glyph.Info, uiText(R.string.cant_display_json_fields), document.notice)
         return
     }
     var query by remember { mutableStateOf("") }
@@ -31,12 +31,12 @@ internal fun JsonInspector(document: InspectedJson, decode: (ByteArray) -> Unit)
         document.fields.filter { it.path.contains(query, true) || it.value.contains(query, true) }
     }
     Gap(10)
-    Search(query, "搜索字段路径或值", Modifier.fillMaxWidth().gutter()) { query = it }
+    Search(query, uiText(R.string.search_field_path_or_value), Modifier.fillMaxWidth().gutter()) { query = it }
     Gap(4)
-    Note("${fields.size} / ${document.fields.size} 个字段 · 点开可复制路径或值。#2 表示同一对象内第二个同名字段。")
+    Note(uiText(R.string.fields_tap_to_copy_a_path, fields.size, document.fields.size))
     key(query) {
         LazyColumn(Modifier.fillMaxSize()) {
-            if (fields.isEmpty()) item { Note("没有匹配的字段。") }
+            if (fields.isEmpty()) item { Note(uiText(R.string.no_matching_fields)) }
             items(fields, key = { it.path }) { leaf ->
                 HLine(Modifier.fillMaxWidth().clickable { selected = leaf }.gutter().padding(vertical = 10.dp)) {
                     Column(Modifier.weight(1f)) {
@@ -45,10 +45,10 @@ internal fun JsonInspector(document: InspectedJson, decode: (ByteArray) -> Unit)
                             Label(leaf.kind, color = Muted, size = 12)
                         }
                         Gap(5)
-                        Label(leaf.value.preview(400).ifEmpty { "（空字符串）" }, mono = true, lines = 5)
+                        Label(leaf.value.preview(400).ifEmpty { uiText(R.string.empty_string) }, mono = true, lines = 5)
                     }
                     if (leaf.value.isNotEmpty()) {
-                        TinyButton(Glyph.Code, "转换字段 ${leaf.path.preview(120)}", Body, 44, 20) {
+                        TinyButton(Glyph.Code, uiText(R.string.convert_field, leaf.path.preview(120)), Body, 44, 20) {
                             decode(leaf.value.toByteArray())
                         }
                     }
@@ -58,12 +58,12 @@ internal fun JsonInspector(document: InspectedJson, decode: (ByteArray) -> Unit)
         }
     }
     selected?.let { field ->
-        Sheet("JSON 字段", { selected = null }) {
-            Section("路径") { CopyTextButton("复制字段路径", field.path) }
+        Sheet(uiText(R.string.json_fields), { selected = null }) {
+            Section(uiText(R.string.path)) { CopyTextButton(uiText(R.string.copy_field_path), field.path) }
             BodyText(field.path)
-            Section("字段值", field.kind) { CopyTextButton("复制字段值", field.value) }
-            if (field.value.isEmpty()) Note("空字符串") else BodyText(field.value)
-            if (field.type == JsonToken.STRING) Note("字符串按解码后的值显示，复制时不带外层引号。")
+            Section(uiText(R.string.field_value), field.kind) { CopyTextButton(uiText(R.string.copy_field_value), field.value) }
+            if (field.value.isEmpty()) Note(uiText(R.string.jsoninspector_empty_string)) else BodyText(field.value)
+            if (field.type == JsonToken.STRING) Note(uiText(R.string.strings_show_decoded_values_and_copy))
         }
     }
 }

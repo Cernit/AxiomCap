@@ -9,10 +9,10 @@ internal data class IndexedField(
     val name: String, val source: String, val kind: String, val value: String,
     val response: Boolean = false, val hidden: Boolean = false,
 ) {
-    val title get() = name.ifEmpty { "（空名称）" }
+    val title get() = name.ifEmpty { uiText(R.string.unnamed) }
     val display get() = when {
-        hidden -> "已隐藏"
-        kind == "flag" -> "无值"
+        hidden -> uiText(R.string.hidden)
+        kind == "flag" -> uiText(R.string.no_value)
         value.isEmpty() -> "\"\""
         else -> value
     }
@@ -26,7 +26,7 @@ internal data class IndexedField(
 }
 
 internal data class TraceValue(val text: String, val boolean: Boolean = false) {
-    val display get() = if (boolean) "$text · 布尔" else text.ifEmpty { "\"\"" }
+    val display get() = if (boolean) uiText(R.string.coreexplorer_label_boolean, text) else text.ifEmpty { "\"\"" }
 }
 
 internal data class InterfaceKey(val origin: String, val method: String, val path: String, val protocol: String) {
@@ -37,7 +37,7 @@ internal data class InterfaceKey(val origin: String, val method: String, val pat
         "MQTT" -> "MQTT"
         else -> method
     }
-    val type get() = if (protocol == "static") "静态" else protocol
+    val type get() = if (protocol == "static") uiText(R.string.label_static) else protocol
 }
 
 internal data class AnalysisEvent(
@@ -47,13 +47,13 @@ internal data class AnalysisEvent(
 ) {
     val message get() = index > 0
     val key get() = "$id:$index"
-    val number get() = "#" + id.take(5) + if (message) " · 消息 #$index" else ""
+    val number get() = "#" + id.take(5) + if (message) uiText(R.string.message, index) else ""
     val status get() = when {
-        message -> if (outgoing) "发送" else "接收"
+        message -> if (outgoing) uiText(R.string.send) else uiText(R.string.receive)
         grpc.isNotEmpty() -> "gRPC $grpc"
         code > 0 -> code.toString()
-        route.protocol == "MQTT" -> "连接"
-        else -> "无响应"
+        route.protocol == "MQTT" -> uiText(R.string.connections)
+        else -> uiText(R.string.no_response)
     }
 
     fun ref(tab: Int = -1) = PreviewRef(id, index, if (message) -1 else tab)
@@ -63,8 +63,8 @@ internal class Occurrence(val event: AnalysisEvent, val field: IndexedField) {
     fun ref() = event.ref(if (field.response) 2 else 1)
     val side get() = when {
         event.message -> event.status
-        field.response -> "响应"
-        else -> "请求"
+        field.response -> uiText(R.string.response)
+        else -> uiText(R.string.request)
     }
 }
 

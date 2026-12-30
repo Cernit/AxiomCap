@@ -29,7 +29,7 @@ internal data class SessionQuery(
     private val now = System.currentTimeMillis()
 
     fun args(focus: Int = 0, anchor: String = "", limit: Int = 0, options: Boolean = false): Json {
-        check(filter.text?.stale != true) { "插件已变更，请重新搜索。" }
+        check(filter.text?.stale != true) { uiText(R.string.sessionrows_plugins_changed_search_again) }
         val conditions = filter.conditions(category, now)
         if (filter.query.isNotBlank()) conditions.put("inline", true)
         filter.text?.let { conditions.put("text", it.query.condition()) }
@@ -51,7 +51,7 @@ internal data class SessionQuery(
             ensureActive()
             reply = app.recordings.read("sessionIDs", session, "Read" to request)
         } while (reply.optBoolean("More"))
-        check(reply.optInt("Unreadable") == 0) { "部分记录无法读取，请检查存档。" }
+        check(reply.optInt("Unreadable") == 0) { uiText(R.string.some_records_unreadable_check_the_archive) }
         val ids = reply.optJSONArray("IDs")
         List(ids?.length() ?: 0) { ids!!.getString(it) }
     }
@@ -105,8 +105,8 @@ internal suspend fun CapApp.markSessionRows(session: String, selected: Set<Strin
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        val reason = mutationMessage(e.message ?: "更新标记失败")
-        error(if (completed == 0) reason else "已处理 $completed 条，剩余记录请核对后再操作。$reason")
+        val reason = mutationMessage(e.message ?: uiText(R.string.couldnt_update_marks))
+        error(if (completed == 0) reason else uiText(R.string.processed_records_review_the_rest_before, completed, reason))
     } finally {
         if (changed > 0) refresh()
     }
@@ -205,7 +205,7 @@ internal fun rememberSessionWindow(
                         delay(90)
                         continue
                     }
-                    window.issue = mutationMessage(e.message ?: "读取记录失败")
+                    window.issue = mutationMessage(e.message ?: uiText(R.string.cant_read_record))
                     return@collect
                 }
                 ensureActive()

@@ -133,7 +133,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                app.message = e.message ?: "正文搜索失败"
+                app.message = e.message ?: uiText(R.string.body_search_failed)
             } finally {
                 searching = false
             }
@@ -163,16 +163,16 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                 Modifier.fillMaxWidth().background(Base).clickable { app.freezeList() }.gutter().heightIn(min = 40.dp)
             ) {
                 IconLine(Glyph.Pause, Body, 15)
-                Label(if (app.capturePaused) "列表已暂停" else "列表已暂停，抓包仍在继续", Modifier.weight(1f), 13, Body)
+                Label(if (app.capturePaused) uiText(R.string.list_paused) else uiText(R.string.list_paused_capture_continues), Modifier.weight(1f), 13, Body)
                 val added = rows.size + app.dropped - app.frozenCount
-                Label("恢复 +${added.coerceAtLeast(0)}", size = 13, color = Active, bold = true)
+                Label(uiText(R.string.resume, added.coerceAtLeast(0)), size = 13, color = Active, bold = true)
             }
         }
         val search: @Composable () -> Unit = {
             HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp), 5) {
                 Search(
-                    app.filter.query, "搜索域名、路径或正文", Modifier.weight(1f),
-                    description = "搜索当前会话记录", leadingAction = { nav.push(WorkspacePage.SEARCH) },
+                    app.filter.query, uiText(R.string.search_domain_path_or_body), Modifier.weight(1f),
+                    description = uiText(R.string.search_session_records), leadingAction = { nav.push(WorkspacePage.SEARCH) },
                 ) {
                     if (it.codePointCount(0, it.length) <= 256) {
                         app.filter = app.filter.copy(query = it, paused = false)
@@ -183,20 +183,20 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                 HLine(Modifier.clip(Soft).background(if (sorted) Wash else Paper)
                     .clickable(role = Role.Button) { sort = true }
                     .semantics {
-                        contentDescription = "排序"
+                        contentDescription = uiText(R.string.sort)
                         stateDescription = criteria.order.label
                     }
                     .heightIn(min = 44.dp).padding(horizontal = 6.dp), 4) {
                     IconLine(Glyph.ArrowUpDown, if (sorted) Active else Ink, 18)
-                    Label(if (sorted) criteria.order.label else "排序", color = if (sorted) Active else Ink,
+                    Label(if (sorted) criteria.order.label else uiText(R.string.sort), color = if (sorted) Active else Ink,
                         weight = FontWeight.Medium, lines = 1)
                 }
                 val active = app.filter.filtersActive
                 HLine(Modifier.clip(Soft).background(if (active) Wash else Paper)
                     .clickable(role = Role.Button) { nav.push(WorkspacePage.FILTER) }
-                    .semantics { contentDescription = "筛选记录" }.heightIn(min = 44.dp).padding(horizontal = 6.dp), 5) {
+                    .semantics { contentDescription = uiText(R.string.filter_records) }.heightIn(min = 44.dp).padding(horizontal = 6.dp), 5) {
                     IconLine(Glyph.ListFilter, if (active) Active else Ink, 18)
-                    Label("筛选", color = if (active) Active else Ink, weight = FontWeight.Medium)
+                    Label(uiText(R.string.filter), color = if (active) Active else Ink, weight = FontWeight.Medium)
                 }
             }
         }
@@ -222,16 +222,16 @@ internal fun RecordList(nav: WorkspaceNavigator) {
         }
         if (app.filter.filtersActive) FilterSummary(nav, count)
         else if (query.isNotBlank() && !loading && !searching && !tagging && count > 0)
-            Label("已匹配 $count 条", Modifier.gutter().padding(vertical = 5.dp), 12, Muted)
+            Label(uiText(R.string.recordlist_matches, count), Modifier.gutter().padding(vertical = 5.dp), 12, Muted)
         if (tagging) TagLoading(app, source) { LoadingProgress() }
         val awaitingPage = window != null && page == null && snapshot.isEmpty()
         if (loading) LoadingProgress {
-            if (page != null) Label("正在检索 ${page.scanned} / ${page.total} 条 · 已匹配 $count 条", Modifier.gutter(), 12, Muted)
+            if (page != null) Label(uiText(R.string.searching_matches, page.scanned, page.total, count), Modifier.gutter(), 12, Muted)
             else if (awaitingPage) repeat(6) { LoadingRow(app.compactRows) }
         }
         if (window != null && issue.isNotEmpty()) HLine(Modifier.gutter()) {
             Label(issue, Modifier.weight(1f), 13, Danger)
-            Link("重试", Active) { window.issue = ""; window.retry++ }
+            Link(uiText(R.string.retry), Active) { window.issue = ""; window.retry++ }
         }
         val multi = (!history && app.currentSetup.target.isEmpty()) || remember(rows) {
             val first = rows.firstOrNull { !it.isReplay() }?.str("App")
@@ -247,14 +247,14 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                     // LazyColumn can then follow live insertions at the top.
                     Spacer(Modifier.height(1.dp))
                     ListNotices(nav, rows)
-                    if (page != null && page.unreadable > 0) Note("部分记录损坏，仅显示可读取的内容。", true)
+                    if (page != null && page.unreadable > 0) Note(uiText(R.string.some_records_are_damaged_showing_readable), true)
                     if (window != null && window.labelIssue.isNotEmpty()) Note(window.labelIssue, true)
                     val search = criteria.text
                     val errors = maxOf(failedTags, search?.tagFailures ?: 0)
                     if (errors > 0) {
                         if (search != null && search.query.negative && search.tagFailures > 0)
-                            Note("排除搜索已跳过 ${search.tagFailures} 条标签读取失败的记录。", true)
-                        else Note("$errors 条记录的插件标签读取失败，结果可能不完整。", true)
+                            Note(uiText(R.string.exclusion_search_skipped_records_with_unreadable, search.tagFailures), true)
+                        else Note(uiText(R.string.plugin_tags_unavailable_for_records_results, errors), true)
                     }
                 }
                 if (count == 0 && !tagging && !loading && issue.isEmpty()) item {
@@ -282,7 +282,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                 val direction by remember(list, newest) {
                     derivedStateOf { if (newest + 1 > list.firstVisibleItemIndex) Glyph.ArrowDown else Glyph.ArrowUp }
                 }
-                Act("$added 条新记录", Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                Act(uiText(R.string.label_new, added), Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
                     icon = direction, height = 40, size = 13) {
                     seen = count
                     scope.launch { list.scrollToItem(if (newest == 0) 0 else newest + 1) }
@@ -304,7 +304,7 @@ internal fun LoadingRow(compact: Boolean = false) {
 
 @Composable
 internal fun RecordSortSheet(order: RowOrder, close: () -> Unit, select: (RowOrder) -> Unit) {
-    Sheet("排序", close) {
+    Sheet(uiText(R.string.sort), close) {
         RowOrder.entries.forEach { value ->
             HLine(Modifier.fillMaxWidth().selectable(order == value, role = Role.RadioButton) { select(value) }
                 .gutter().heightIn(min = 52.dp)) {
@@ -324,7 +324,7 @@ private fun RecordTabs(count: Int, errors: Int, selected: Int, select: (Int) -> 
         val font = if (small) 13 else 14
         HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = Hair)
         HLine(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(IntrinsicSize.Min), 0) {
-            listOf("全部", "HTTP", "连接", "异常").forEachIndexed { i, label ->
+            listOf(uiText(R.string.all), "HTTP", uiText(R.string.connections), uiText(R.string.errors)).forEachIndexed { i, label ->
                 val on = i == selected
                 val text = if (on) Ink else Muted
                 Box(
@@ -350,7 +350,7 @@ private fun RecordTabs(count: Int, errors: Int, selected: Int, select: (Int) -> 
             HLine(Modifier.clickable(role = Role.Button, onClick = multi).heightIn(min = 44.dp)
                 .padding(horizontal = if (small) 6.dp else 11.dp), 4) {
                 IconLine(Glyph.SquareCheckBig, Body, 16)
-                Label("多选", size = 13, color = Body, weight = FontWeight.Medium)
+                Label(uiText(R.string.select), size = 13, color = Body, weight = FontWeight.Medium)
             }
         }
     }
@@ -361,13 +361,13 @@ private fun FilterSummary(nav: WorkspaceNavigator, count: Int) {
     val app = nav.app
     HLine(Modifier.fillMaxWidth().background(Subtle).padding(start = 18.dp, end = 6.dp), 4) {
         Label(app.filter.label, Modifier.weight(1f), 13, Active, lines = 1)
-        Label("$count 条", size = 13, color = Active)
-        if (app.filter.effective.text != null) Link("重新搜索") { nav.push(WorkspacePage.SEARCH) }
+        Label(uiText(R.string.count_records, count), size = 13, color = Active)
+        if (app.filter.effective.text != null) Link(uiText(R.string.search_again)) { nav.push(WorkspacePage.SEARCH) }
         TinyButton(if (app.filter.paused) Glyph.EyeOff else Glyph.Eye,
-            if (app.filter.paused) "恢复筛选" else "暂停筛选", box = 40, size = 18) {
+            if (app.filter.paused) uiText(R.string.resume_filters) else uiText(R.string.pause_filters), box = 40, size = 18) {
             app.filter = app.filter.copy(paused = !app.filter.paused)
         }
-        Link("重置", Active) { app.filter = RecordFilter(order = app.filter.order) }
+        Link(uiText(R.string.reset), Active) { app.filter = RecordFilter(order = app.filter.order) }
     }
 }
 
@@ -381,16 +381,16 @@ private fun ListNotices(nav: WorkspaceNavigator, rows: List<Json>) {
         if (app.debug && app.captureSetup.capabilities.controlsTraffic && active.any { it.decision != null }) HLine(Modifier.fillMaxWidth().background(Wash).gutter()) {
             IconLine(Glyph.ListFilter, Active, 16)
             val blocks = active.count { it.decision == RewriteKind.BLOCK }
-            Label("已启用 ${active.size} 条改写" + if (blocks > 0) " · 阻断 $blocks 条" else "", Modifier.weight(1f), color = Active)
-            Link("管理", Active) { nav.rules(RuleTab.REWRITES) }
+            Label(uiText(R.string.active_rewrite_count, active.size) + if (blocks > 0) uiText(R.string.active_block_count, blocks) else "", Modifier.weight(1f), color = Active)
+            Link(uiText(R.string.manage), Active) { nav.rules(RuleTab.REWRITES) }
         }
         if (!app.currentSetup.capabilities.controlsTraffic && app.skippedEvents > 0)
-            Note("已跳过 ${app.skippedEvents} 个范围外、无法识别或无法配对的事件。")
+            Note(uiText(R.string.skipped_out_of_scope_unknown_or, app.skippedEvents))
     }
     if ((nav.history || nav.practicing || !app.debug) && app.viewedMoments.isNotEmpty()) {
         HLine(Modifier.fillMaxWidth().gutter()) {
-            Label("${app.viewedMoments.size} 个时间标记", Modifier.weight(1f), 13, Muted)
-            Link("按标记筛选", Active) { nav.push(WorkspacePage.MARKS) }
+            Label(uiText(R.string.time_markers, app.viewedMoments.size), Modifier.weight(1f), 13, Muted)
+            Link(uiText(R.string.filter_by_marker), Active) { nav.push(WorkspacePage.MARKS) }
         }
     }
     PassiveStatus(app, rows) { nav.push(WorkspacePage.CHECKS) }
@@ -402,7 +402,7 @@ private fun NoRecords(nav: WorkspaceNavigator) {
     val waiting = app.viewedRows.isEmpty() && !nav.history && !nav.practicing && app.debug &&
         app.category == 0 && app.filter.copy(order = RowOrder.NEWEST) == RecordFilter()
     if (waiting && app.capturePaused) {
-        Empty(Glyph.Pause, "暂无记录", "点下方「恢复抓包」后，新的请求才会出现在这里。")
+        Empty(Glyph.Pause, uiText(R.string.no_records_yet), uiText(R.string.tap_resume_capture_below_to_see))
         return
     }
     val setup = app.currentSetup
@@ -415,27 +415,27 @@ private fun NoRecords(nav: WorkspaceNavigator) {
     Empty(
         if (waiting) Glyph.Activity else Glyph.SearchX,
         when {
-            waiting -> "正在等待第一条记录"
-            cleared -> "当前时间范围内没有记录"
-            else -> "没有匹配的记录"
+            waiting -> uiText(R.string.waiting_for_the_first_record)
+            cleared -> uiText(R.string.no_records_in_this_time_range)
+            else -> uiText(R.string.no_matching_records)
         },
         when {
-            waiting && setup.managed -> "已启动 eCapture 旁路抓包。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原的请求，只读模式不触发断点。"
-            waiting && !setup.capabilities.controlsTraffic -> "已连接本机 eCapture。请在目标应用中发起新的 HTTPS 请求。\n仅显示可还原且符合应用范围的请求。"
-            waiting && setup.apps.extended -> "请在抓包范围内的应用中发起请求。\n切换应用后，抓包会在后台继续。"
-            waiting -> "在 ${setup.displayName()} 中发起请求即可。\n切换应用后，抓包会在后台继续。"
-            unavailable -> "请启用提供所选标签的插件，或清除标签筛选。"
-            cleared -> "之前的记录仍保留在本次会话中。"
-            else -> "试试其他关键词或清除筛选。"
+            waiting && setup.managed -> uiText(R.string.passive_ecapture_is_running_make_a)
+            waiting && !setup.capabilities.controlsTraffic -> uiText(R.string.connected_to_local_ecapture_make_a)
+            waiting && setup.apps.extended -> uiText(R.string.make_a_request_in_an_app)
+            waiting -> uiText(R.string.make_a_request_in_ncapture_continues, setup.displayName())
+            unavailable -> uiText(R.string.enable_the_plugin_that_provides_the)
+            cleared -> uiText(R.string.earlier_records_remain_in_this_session)
+            else -> uiText(R.string.try_another_keyword_or_clear_filters)
         },
     ) {
         if (waiting && setup.apps.mode == AppMode.INCLUDE) {
-            Act(if (setup.apps.extended) "打开目标应用" else "打开 ${setup.displayName()}", Modifier.widthIn(min = 188.dp), Style.Alt) {
+            Act(if (setup.apps.extended) uiText(R.string.open_target_app) else uiText(R.string.recordlist_open, setup.displayName()), Modifier.widthIn(min = 188.dp), Style.Alt) {
                 if (setup.apps.extended) showApps = true else app.launchTarget(setup.target)
             }
-        } else if (cleared) Link("恢复之前的记录") {
+        } else if (cleared) Link(uiText(R.string.restore_earlier_records)) {
             app.filter = app.filter.copy(since = 0, until = 0)
-        } else if (!waiting) Link("清除筛选") {
+        } else if (!waiting) Link(uiText(R.string.clear_filters)) {
             app.category = 0
             app.filter = RecordFilter(order = app.filter.order)
         }
@@ -449,13 +449,13 @@ fun TrafficRow(app: CapApp, x: Json, multi: Boolean = false, hit: TextHit? = nul
     Column(
         Modifier.fillMaxWidth().recordMark(x)
             .combinedClickable(
-                onLongClickLabel = "标记与备注",
+                onLongClickLabel = uiText(R.string.marks_and_notes),
                 onLongClick = { annotating = true },
                 onClick = { app.selected = x.str("ID") },
             )
     ) {
         TrafficData(app, x, multi)
-        if (x.has("Simulation")) Label("弱网模拟 · " + x.simulationLabel(), Modifier.gutter().padding(bottom = 6.dp), 12, Gold, lines = 2)
+        if (x.has("Simulation")) Label(uiText(R.string.simulation) + x.simulationLabel(), Modifier.gutter().padding(bottom = 6.dp), 12, Gold, lines = 2)
         FindingBadge(x)
         if (app.plugins.items.isNotEmpty()) PluginTags(app, x)
         if (x.str("Comment").isNotEmpty() && hit?.field != "comment")
@@ -480,18 +480,18 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
     val failure = x.isFailure()
     val compact = app.compactRows
     val secondary = when {
-        blocked -> appName(x.str("App").ifEmpty { "归属未知" })
+        blocked -> appName(x.str("App").ifEmpty { uiText(R.string.unknown_app) })
         http -> x.title()
         else -> x.endpoint()
     }
     val annotations = buildList {
-        if (x.has("ScriptRuns")) add(if (state.startsWith("本地应答")) "本地" else "扩展")
-        if (x.modified()) add("已修改")
-        if (x.isReplay()) add("重放")
+        if (x.has("ScriptRuns")) add(if (state.startsWith("本地应答")) uiText(R.string.local) else uiText(R.string.extensions))
+        if (x.modified()) add(uiText(R.string.modified))
+        if (x.isReplay()) add(uiText(R.string.replay))
         x.protocolHint().takeIf { it.isNotBlank() }?.let(::add)
     }
     val meta = (annotations + secondary).joinToString(" · ") +
-        if (multi && !blocked) " · " + appName(x.str("App").ifBlank { "归属未知" }) else ""
+        if (multi && !blocked) " · " + appName(x.str("App").ifBlank { uiText(R.string.unknown_app) }) else ""
     HLine(
         Modifier.fillMaxWidth().heightIn(min = if (compact) 49.dp else 61.dp)
             .gutter().padding(vertical = if (compact) 4.dp else 9.dp),
@@ -515,28 +515,28 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
         }
         Column(Modifier.widthIn(max = 106.dp), horizontalAlignment = Alignment.End) {
             when {
-                blocked -> Tag(state, Tone.RED)
-                x.ticket() -> Tag(state, Tone.ORANGE)
-                state == "请求已取消" || state == "握手已取消" -> Label(state, size = 13, color = Muted, lines = 1)
+                blocked -> Tag(state.recordLabel(), Tone.RED)
+                x.ticket() -> Tag(state.recordLabel(), Tone.ORANGE)
+                state == "请求已取消" || state == "握手已取消" -> Label(state.recordLabel(), size = 13, color = Muted, lines = 1)
                 state.contains("失败") || state.contains("终止") || state.contains("中断") ||
-                    state.contains("取消") -> Label(state, size = 13, color = Danger, lines = 1)
+                    state.contains("取消") -> Label(state.recordLabel(), size = 13, color = Danger, lines = 1)
                 tls -> HLine(space = 3) {
                     IconLine(Glyph.LockKeyhole, Muted, 13)
-                    Label("加密", size = 13, color = Muted)
+                    Label(uiText(R.string.encrypted), size = 13, color = Muted)
                 }
                 code > 0 -> StatusCode(code)
-                else -> Label(state, size = 13, color = Muted, lines = 1)
+                else -> Label(state.recordLabel(), size = 13, color = Muted, lines = 1)
             }
             if (!compact) Gap(3)
             Label(
                 when {
-                    blocked -> (if (deliveredCode > 0) "本地 $deliveredCode · " else "") +
-                        if (x.str("Source") == JSON_SOURCE) "原会话规则" else "规则 " + app.ruleNo(x.str("RuleID"))
-                    x.optInt("MessageCount") > 0 -> "${x.optInt("MessageCount")} 条消息"
+                    blocked -> (if (deliveredCode > 0) uiText(R.string.recordlist_local, deliveredCode) else "") +
+                        if (x.str("Source") == JSON_SOURCE) uiText(R.string.original_session_rules) else uiText(R.string.rule_prefix) + app.ruleNo(x.str("RuleID"))
+                    x.optInt("MessageCount") > 0 -> uiText(R.string.messages, x.optInt("MessageCount"))
                     x.str("GRPCStatus").isNotEmpty() -> "gRPC " + x.str("GRPCStatus")
-                    x.optBoolean("Partial") -> if (code == 206 && !failure) "部分内容" else "不完整"
-                    x.optBoolean("ReadOnly") && code == 0 -> "只读"
-                    !x.hasTiming() -> "无计时"
+                    x.optBoolean("Partial") -> if (code == 206 && !failure) uiText(R.string.partial_content) else uiText(R.string.incomplete)
+                    x.optBoolean("ReadOnly") && code == 0 -> uiText(R.string.read_only)
+                    !x.hasTiming() -> uiText(R.string.no_timing)
                     !http -> bytes(x.optLong("Size"))
                     else -> "${x.optLong("Duration")} ms"
                 },

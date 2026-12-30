@@ -16,9 +16,9 @@ internal data class HttpsPolicy(
     val exclude: List<String> = emptyList(),
 ) {
     val summary get() = when {
-        bypass -> "全部透传"
-        only.isEmpty() && exclude.isEmpty() -> "自动尝试"
-        else -> (if (only.isEmpty()) "自动尝试" else "仅 ${only.size} 项") + " · 透传 ${exclude.size} 项"
+        bypass -> uiText(R.string.pass_through_all)
+        only.isEmpty() && exclude.isEmpty() -> uiText(R.string.diagnosis_automatic)
+        else -> (if (only.isEmpty()) uiText(R.string.diagnosis_automatic) else uiText(R.string.only, only.size)) + uiText(R.string.passthrough, exclude.size)
     }
 
     fun toJson() = json("Bypass" to bypass, "Only" to JSONArray(only), "Exclude" to JSONArray(exclude))
@@ -40,7 +40,7 @@ internal data class HttpsPolicy(
 internal fun HttpsScopeEditor(app: CapApp) {
     val policy = app.httpsPolicy
     var editing by rememberSaveable { mutableStateOf(false) }
-    InfoRow("HTTPS 解析范围", policy.summary, color = Active, icon = Glyph.ListFilter) { editing = !editing }
+    InfoRow(uiText(R.string.https_inspection_scope), policy.summary, color = Active, icon = Glyph.ListFilter) { editing = !editing }
     if (!editing) return
     val revision = remember { app.workspace.revision("https") }
     var only by remember(policy) { mutableStateOf(policy.only.joinToString("\n")) }
@@ -48,43 +48,43 @@ internal fun HttpsScopeEditor(app: CapApp) {
     var bypass by remember(policy) { mutableStateOf(policy.bypass) }
     var error by remember { mutableStateOf("") }
     Column(Modifier.gutter()) {
-        Segments(listOf("按域名尝试解析", "全部透传"), if (bypass) 1 else 0) { bypass = it == 1 }
+        Segments(listOf(uiText(R.string.inspect_by_domain), uiText(R.string.pass_through_all)), if (bypass) 1 else 0) { bypass = it == 1 }
     }
     if (!bypass) {
-        Note("每行一个域名。*.example.test 匹配下级域名，不包含 example.test。域名来自握手信息，不按 IP 猜测。")
-        Section("仅尝试这些域名", "留空表示全部")
-        Entry(only, Modifier.fillMaxWidth().gutter(), "api.example.test", true, description = "仅尝试解析的域名", minRows = 2) {
+        Note(uiText(R.string.one_domain_per_line_example_test))
+        Section(uiText(R.string.inspect_only_these_domains), uiText(R.string.leave_blank_for_all))
+        Entry(only, Modifier.fillMaxWidth().gutter(), "api.example.test", true, description = uiText(R.string.domains_to_inspect), minRows = 2) {
             if (it.length <= 32768) only = it
         }
-        Section("始终加密透传", "排除优先")
-        Entry(exclude, Modifier.fillMaxWidth().gutter(), "*.example.test", true, description = "始终透传的域名", minRows = 2) {
+        Section(uiText(R.string.always_pass_through), uiText(R.string.exclusions_first))
+        Entry(exclude, Modifier.fillMaxWidth().gutter(), "*.example.test", true, description = uiText(R.string.passthrough_domains), minRows = 2) {
             if (it.length <= 32768) exclude = it
         }
     }
-    Note("所有抓包目标共用。保存后仅影响本地 VPN 和 Root 代理的新连接。透传时无法使用 HTTP 断点、改写和本地应答。")
+    Note(uiText(R.string.shared_by_all_targets_applies_only))
     if (error.isNotEmpty()) Note(error, true)
     HLine(Modifier.gutter().padding(bottom = 12.dp)) {
-        Act("取消", Modifier.weight(1f), Style.Alt) { editing = false }
-        Act("保存范围", Modifier.weight(1.5f), enabled = !app.busy) {
+        Act(uiText(R.string.cancel), Modifier.weight(1f), Style.Alt) { editing = false }
+        Act(uiText(R.string.save_scope), Modifier.weight(1.5f), enabled = !app.busy) {
             runCatching {
                 val next = if (bypass) policy.copy(bypass = true)
                     else HttpsPolicy(false, HttpsPolicy.parseLines(only), HttpsPolicy.parseLines(exclude))
                 app.updateHttpsPolicy(next, revision)
-            }.onSuccess { editing = false }.onFailure { error = it.message ?: "请检查域名" }
+            }.onSuccess { editing = false }.onFailure { error = it.message ?: uiText(R.string.check_domains) }
         }
     }
 }
 
-private val reasons = linkedMapOf(
-    "handshake" to ("调试握手失败" to "检查目标应用是否信任抓包证书，以及双方的协议支持。仅凭失败无法判断是否有证书固定。"),
-    "ca" to ("抓包证书未就绪" to "抓包开始时没有可用证书。请检查证书状态，安装后重新开始抓包。"),
-    "owner" to ("归属应用未知" to "系统未能确认套接字归属，已保持加密透传。"),
-    "sni" to ("未取得有效服务器名" to "握手中没有可用的域名，无法按域名解析。"),
-    "alpn" to ("未匹配支持的协议" to "客户端未提供可接管的 HTTP 协议，保留原始连接。"),
-    "scope" to ("不在解析范围" to "域名不在本次尝试解析的名单内。"),
-    "excluded" to ("域名已排除" to "按 HTTPS 解析范围保持加密透传。"),
-    "bypass" to ("已选择全部透传" to "本次连接未参与 HTTPS 解析。"),
-    "target" to ("不属于所选应用" to "套接字的可见归属和目标不匹配。"),
+private val reasons get() = linkedMapOf(
+    "handshake" to (uiText(R.string.inspection_handshake_failed) to uiText(R.string.check_app_trust_and_protocol_support)),
+    "ca" to (uiText(R.string.capture_certificate_unavailable) to uiText(R.string.no_certificate_was_available_at_capture)),
+    "owner" to (uiText(R.string.unknown_app_owner) to uiText(R.string.socket_owner_unavailable_encrypted_passthrough_retained)),
+    "sni" to (uiText(R.string.no_valid_server_name) to uiText(R.string.handshake_lacked_a_usable_domain_for)),
+    "alpn" to (uiText(R.string.no_supported_protocol) to uiText(R.string.no_supported_http_protocol_offered_original)),
+    "scope" to (uiText(R.string.outside_inspection_scope) to uiText(R.string.domain_outside_the_current_inspection_list)),
+    "excluded" to (uiText(R.string.excluded_domain) to uiText(R.string.encrypted_passthrough_per_https_settings)),
+    "bypass" to (uiText(R.string.all_traffic_set_to_passthrough) to uiText(R.string.https_inspection_skipped_for_this_connection)),
+    "target" to (uiText(R.string.outside_selected_apps) to uiText(R.string.socket_owner_differs_from_target)),
 )
 
 // A historical result describes this exchange, independently of today's policy.
@@ -92,16 +92,16 @@ private val reasons = linkedMapOf(
 internal fun HttpsResult(x: Json) {
     val reason = x.str("TLSReason")
     val (label, color) = when {
-        reason == "handshake" -> "握手失败" to Danger
-        reason in reasons || reason == "readonly" -> "加密透传" to Muted
-        reason.isNotBlank() -> "未解析" to Muted
+        reason == "handshake" -> uiText(R.string.handshake_failed) to Danger
+        reason in reasons || reason == "readonly" -> uiText(R.string.encrypted_passthrough) to Muted
+        reason.isNotBlank() -> uiText(R.string.unparsed) to Muted
         !x.str("Protocol").startsWith("HTTPS/") || x.isNull("Request") -> return
-        x.str("Source") in listOf(HAR_SOURCE, JSON_SOURCE, "离线明文") -> "已导入明文" to Body
+        x.str("Source") in listOf(HAR_SOURCE, JSON_SOURCE, "离线明文") -> uiText(R.string.plain_text_imported) to Body
         x.isReplay() -> return
-        x.optBoolean("ReadOnly") -> "旁路已还原" to Green
-        else -> "解析成功" to Green
+        x.optBoolean("ReadOnly") -> uiText(R.string.passive_reconstruction) to Green
+        else -> uiText(R.string.diagnosis_parsed) to Green
     }
-    InfoRow("HTTPS 解析", label, color = color)
+    InfoRow(uiText(R.string.https_inspection), label, color = color)
     reasons[reason]?.let { Note(it.first + " · " + it.second, reason == "handshake") }
 }
 
@@ -117,10 +117,10 @@ internal fun Json.passthroughHost(policy: HttpsPolicy): String? {
 
 @Composable
 internal fun ConfirmPassthrough(app: CapApp, host: String, close: () -> Unit) {
-    Confirm("透传此域名？", "所有应用到 $host 的新连接将保持加密，不再处理其中的 HTTP 断点、改写和本地应答。可在「HTTPS 解析范围」中移除。", "加入透传", close) {
+    Confirm(uiText(R.string.diagnosis_pass_through_this_domain), uiText(R.string.new_connections_from_all_apps_to, host), uiText(R.string.add_to_passthrough), close) {
         app.work {
             app.updateHttpsPolicy(app.httpsPolicy.copy(exclude = app.httpsPolicy.exclude + host))
-            app.message = "已加入透传，重新连接后生效"
+            app.message = uiText(R.string.added_applies_on_reconnect)
         }
     }
 }
@@ -131,7 +131,7 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
     val session = app.viewedSession
     val loaded = app.viewedRows
     val groups = remember(loaded) { app.analysis(loaded).diagnosis() }
-        ?: return Page("抓包诊断", nav::back) { Note(ANALYSIS_EXPIRED, true) }
+        ?: return Page(uiText(R.string.capture_diagnostics), nav::back) { Note(ANALYSIS_EXPIRED, true) }
     val rows = groups["captured"].orEmpty()
     val current = session.isNotEmpty() && app.session == session
     val live = current && app.debug
@@ -151,38 +151,38 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
         val refs = group.map { PreviewRef(it.str("ID"), initialTab = 0) }
         if (refs.isNotEmpty()) app.previewInOrder(refs.first(), refs)
     }
-    Page("抓包诊断", nav::back) {
+    Page(uiText(R.string.capture_diagnostics), nav::back) {
         LazyColumn {
             if (current) item {
-                Section(setup.backendLabel, if (live) "正在抓包" else "已停止")
-                InfoRow("抓包目标", setup.scope)
+                Section(setup.backendLabel, if (live) uiText(R.string.capturing) else uiText(R.string.stopped))
+                InfoRow(uiText(R.string.capture_target), setup.scope)
                 if (setup.capabilities.controlsTraffic) {
-                    InfoRow("开始时的证书", if (setup.https) "就绪，按范围尝试解析" else "未就绪", icon = Glyph.LockKeyhole) { nav.push(WorkspacePage.CERTIFICATE) }
-                    InfoRow("当前 HTTPS 范围", app.httpsPolicy.summary, color = Active) { nav.push(WorkspacePage.CERTIFICATE) }
+                    InfoRow(uiText(R.string.certificate_at_start), if (setup.https) uiText(R.string.ready_for_in_scope_inspection) else uiText(R.string.not_ready), icon = Glyph.LockKeyhole) { nav.push(WorkspacePage.CERTIFICATE) }
+                    InfoRow(uiText(R.string.current_https_scope), app.httpsPolicy.summary, color = Active) { nav.push(WorkspacePage.CERTIFICATE) }
                     if (live) app.rootCoverage?.let { paths ->
                         if (paths.status.isNotBlank()) Note(paths.status, true)
                         app.rootTraffic?.let { traffic ->
                             if (paths.tcp4.forwarded) InfoRow("IPv4 TCP · ${paths.tcp4.label}", traffic.ipv4.summary)
                             if (paths.tcp6.forwarded) InfoRow("IPv6 TCP · ${paths.tcp6.label}", traffic.ipv6.summary)
-                            if (paths.tcp) Note("按应用与代理之间的连接计数，SYN 包含重传。收到和回送数据按连接各计一次。")
+                            if (paths.tcp) Note(uiText(R.string.counts_app_to_proxy_connections_syn))
                             if (paths.udp4.forwarded) InfoRow("IPv4 UDP · ${paths.udp4.label}", traffic.udp4.summary)
                             if (paths.udp6.forwarded) InfoRow("IPv6 UDP · ${paths.udp6.label}", traffic.udp6.summary)
-                            if (paths.udp) Note("UDP 按引擎与本机转发入口之间的数据报计数，包含 QUIC。单向流量也可能是正常的。")
+                            if (paths.udp) Note(uiText(R.string.udp_counts_datagrams_between_the_engine))
                             if (traffic.warning.isNotBlank()) Note(traffic.warning, true)
                         }
                     }
                 } else {
-                    Note("旁路仅能显示成功还原的 HTTP。跳过 ${app.skippedEvents} 个范围外、无法识别或未配对的事件。")
+                    Note(uiText(R.string.passive_mode_shows_reconstructed_http_only, app.skippedEvents))
                 }
             }
             item {
-                Section("已加载的采集记录", "${rows.size} 条")
-                Metrics("HTTP 请求" to parsed.size.toString(), "加密透传" to (tls.size - handshake).toString(), "握手失败" to handshake.toString())
-                Note("按整个已加载会话统计，不含独立重放。HTTP 按请求计，握手和透传按连接记录计，不能据此计算解密率。")
+                Section(uiText(R.string.loaded_capture_records), uiText(R.string.count_records, rows.size))
+                Metrics(uiText(R.string.http_requests) to parsed.size.toString(), uiText(R.string.encrypted_passthrough) to (tls.size - handshake).toString(), uiText(R.string.handshake_failed) to handshake.toString())
+                Note(uiText(R.string.based_on_the_loaded_session_excluding))
                 if (live && rows.isEmpty())
-                    Note("请在目标应用新建连接，检查抓包目标和网络状态。缓存命中、已有长连接或未覆盖的协议可能不会产生新记录。", true)
-                if (current && app.dropped > 0) Note("内存已移出本会话 ${app.dropped} 条记录。", true)
-                if (app.filteredRows.size < loaded.size) Note("当前列表条件隐藏了 ${loaded.size - app.filteredRows.size} 条记录。")
+                    Note(uiText(R.string.check_the_target_and_network_then), true)
+                if (current && app.dropped > 0) Note(uiText(R.string.session_records_no_longer_in_memory, app.dropped), true)
+                if (app.filteredRows.size < loaded.size) Note(uiText(R.string.records_hidden_by_current_filters, loaded.size - app.filteredRows.size))
             }
             if (current && setup.capabilities.controlsTraffic) {
                 val uStatus = unpin.status
@@ -195,23 +195,23 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                 val hasPinningContext = handshake > 0 || (uStatus != null &&
                     (uStatus.totalBypassHits > 0 || tripped.isNotEmpty() || uStatus.totalFlutterMiss > 0 || uStatus.javaDegraded))
                 if (hasPinningContext) item {
-                    Section("证书固定绕过诊断")
+                    Section(uiText(R.string.pinning_diagnostics))
                     if (uStatus != null && uStatus.totalBypassHits > 0) {
                         Metrics(
-                            "底层放行" to uStatus.totalNativeBypass.toString(),
-                            "静态 TLS 放行" to uStatus.totalFlutterBypass.toString(),
-                            "应用层放行" to uStatus.totalJavaBypass.toString(),
+                            uiText(R.string.native_approvals) to uStatus.totalNativeBypass.toString(),
+                            uiText(R.string.static_tls_approvals) to uStatus.totalFlutterBypass.toString(),
+                            uiText(R.string.app_layer_approvals) to uStatus.totalJavaBypass.toString(),
                         )
                     }
                     when {
                         tripped.isNotEmpty() -> {
                             val first = tripped.first()
                             Notice(
-                                text = "目标应用 ${first.pkg} 已自动熔断（${first.reasonLabel}），本次未注入绕过。",
+                                text = uiText(R.string.circuit_breaker_triggered_for_module_skipped, first.pkg, first.reasonLabel),
                                 tone = Tone.RED,
                                 icon = Glyph.ShieldAlert,
                             )
-                            InfoRow("重置熔断并重试", first.pkg, color = Active) {
+                            InfoRow(uiText(R.string.reset_and_retry), first.pkg, color = Active) {
                                 app.work {
                                     unpin.resetBreaker(first.pkg)
                                     unpin.probeStatus(effectiveUnpinApps.packages)
@@ -220,9 +220,9 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                         }
                         handshake > 0 && (!unpin.config.enabled || uStatus?.state != UnpinModuleState.READY) -> {
                             val detail = if (uStatus?.state == UnpinModuleState.PROBE_FAILED && uStatus.error.isNotBlank()) {
-                                "检测到 $handshake 次握手失败，且绕过模块状态检测失败（${uStatus.error}）。请在「证书固定绕过」检查 Root 授权并重新检测。"
+                                uiText(R.string.handshake_failures_module_check_failed_review, handshake, uStatus.error)
                             } else {
-                                "检测到 $handshake 次握手失败。若目标应用使用了证书固定，可在「证书固定绕过」查看模块状态。"
+                                uiText(R.string.handshake_failures_for_apps_with_certificate, handshake)
                             }
                             Notice(
                                 text = detail,
@@ -234,21 +234,21 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                         handshake > 0 && stalePkgs.isNotEmpty() -> {
                             val pkg = stalePkgs.first()
                             Notice(
-                                text = "目标应用 $pkg 在开启绕过前已启动，尚未加载最新配置。请重启目标应用后重连。",
+                                text = uiText(R.string.target_started_before_activation_and_is, pkg),
                                 tone = Tone.GOLD,
                                 icon = Glyph.ListRestart,
                             )
-                            InfoRow("重启目标应用", pkg, color = Active) {
+                            InfoRow(uiText(R.string.diagnosis_restart_target_app), pkg, color = Active) {
                                 app.work {
                                     val r = unpin.restartApp(pkg)
-                                    if (r.isSuccess) app.message = "已停止 $pkg，请重新打开测试"
+                                    if (r.isSuccess) app.message = uiText(R.string.stopped_reopen_to_test, pkg)
                                     unpin.probeStatus(effectiveUnpinApps.packages)
                                 }
                             }
                         }
                         handshake > 0 && uStatus != null && uStatus.javaDegraded -> {
                             Notice(
-                                text = "当前系统仅启用底层绕过，应用层暂不可用。目标应用若使用 OkHttp CertificatePinner 或自定义 TrustManager，握手后可能被拒绝。",
+                                text = uiText(R.string.diagnosis_only_the_native_layer_is_available),
                                 tone = Tone.GOLD,
                                 icon = Glyph.ShieldAlert,
                                 click = { nav.push(WorkspacePage.UNPIN) },
@@ -256,9 +256,9 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                         }
                         handshake > 0 && uStatus != null && (uStatus.totalNativeBypass > 0 || uStatus.totalFlutterBypass > 0) -> {
                             val detail = if (!unpin.config.enableJava) {
-                                "底层校验已通过放行，但握手后仍断连。请在「证书固定绕过」高级选项中开启「应用层绕过」以覆盖 OkHttp CertificatePinner。"
+                                uiText(R.string.native_verification_passed_but_the_connection)
                             } else {
-                                "底层校验已通过放行，但握手后仍断连。目标应用可能存在自定义应用层固定、强混淆或自研加密库。"
+                                uiText(R.string.connection_closed_after_native_verification_possible)
                             }
                             Notice(
                                 text = detail,
@@ -269,13 +269,13 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                         }
                     }
                     if (uStatus != null && uStatus.javaDegraded && handshake == 0) {
-                        Note("当前系统仅启用底层绕过，应用层暂不可用。", true)
+                        Note(uiText(R.string.diagnosis_only_the_native_layer_is_available_value), true)
                     }
                     if (uStatus != null && uStatus.totalFlutterMiss > 0) {
-                        Note("检测到静态 BoringSSL（如 libflutter.so）特征未唯一匹配，已自动跳过打补丁以防闪退。可在「证书固定绕过」查看模块状态。", true)
+                        Note(uiText(R.string.static_boringssl_match_was_ambiguous_skipped), true)
                     }
                     if (uStatus != null && uStatus.totalCaMismatch > 0) {
-                        Note("已按本机证书绑定策略拒绝 ${uStatus.totalCaMismatch} 次非 AxiomCap 签发证书的放行请求。")
+                        Note(uiText(R.string.local_ca_policy_rejected_requests_involving, uStatus.totalCaMismatch))
                     }
                 }
             }
@@ -283,23 +283,23 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                 val group = groups[key].orEmpty()
                 if (group.isNotEmpty()) {
                     val reason = reasons.getValue(key)
-                    InfoRow(reason.first, "${group.size} 条", color = if (key == "handshake") Gold else Active) { preview(group) }
+                    InfoRow(reason.first, uiText(R.string.count_records, group.size), color = if (key == "handshake") Gold else Active) { preview(group) }
                     Note(reason.second)
                 }
             }
             item {
-                Section("记录明细", "点击逐条浏览")
+                Section(uiText(R.string.diagnosis_record_details), uiText(R.string.tap_to_browse))
                 for ((title, group) in listOf(
-                    "已解析 HTTPS" to groups["https"].orEmpty(),
-                    "已解析明文 HTTP" to groups["http"].orEmpty(),
-                    "连接或上游异常" to groups["failure"].orEmpty(),
-                    "未确认应用归属" to groups["unknownApp"].orEmpty(),
-                    "截断或不完整" to incomplete,
-                    "断点或扩展跳过" to groups["skipped"].orEmpty(),
+                    uiText(R.string.inspected_https) to groups["https"].orEmpty(),
+                    uiText(R.string.parsed_plain_http) to groups["http"].orEmpty(),
+                    uiText(R.string.connection_or_upstream_errors) to groups["failure"].orEmpty(),
+                    uiText(R.string.app_unconfirmed) to groups["unknownApp"].orEmpty(),
+                    uiText(R.string.truncated_or_incomplete) to incomplete,
+                    uiText(R.string.breakpoint_or_extension_skipped) to groups["skipped"].orEmpty(),
                 )) {
-                    if (group.isNotEmpty()) InfoRow(title, "${group.size} 条", color = Active) { preview(group) }
+                    if (group.isNotEmpty()) InfoRow(title, uiText(R.string.count_records, group.size), color = Active) { preview(group) }
                 }
-                if (incomplete.isNotEmpty()) Note("流式传输、正文预览上限或连接中断都可能导致内容不完整，点记录核对具体状态。")
+                if (incomplete.isNotEmpty()) Note(uiText(R.string.streaming_preview_limits_and_interrupted_connections))
             }
         }
     }

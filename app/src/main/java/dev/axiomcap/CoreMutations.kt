@@ -6,19 +6,19 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
 internal fun mutationMessage(code: String) = when (code) {
-    "revision_conflict" -> "记录或文件已变化，请重新核对后再提交。"
-    "confirmation_expired" -> "确认已过期，请重新申请。"
-    "not_found", "stale_session" -> "会话或记录已失效，请重新选择。"
-    "history_active", "history_closing" -> "请等待抓包和写入结束。"
-    "unauthorized", "forbidden" -> "授权已失效或未允许此操作。"
-    "busy" -> "有其他操作正在进行，请稍后再试。"
-    "invalid_argument" -> "请检查选区和提交内容。"
-    "unsupported_scope" -> "当前数据源不支持此操作。"
-    "storage_failed" -> "写入失败，请检查手机存储。"
-    "storage_low" -> "手机可用空间不足，请为传输文件和会话存档腾出空间。"
-    "history_damaged" -> "存档已损坏，请核对本机文件。"
-    "timeout" -> "处理超时，请先核对结果。"
-    "outcome_unknown" -> "无法确认操作结果，请先核对，切勿重复提交。"
+    "revision_conflict" -> uiText(R.string.records_or_files_changed_review_them)
+    "confirmation_expired" -> uiText(R.string.confirmation_expired_request_another)
+    "not_found", "stale_session" -> uiText(R.string.session_or_record_expired_select_again)
+    "history_active", "history_closing" -> uiText(R.string.wait_for_capture_and_writing_to)
+    "unauthorized", "forbidden" -> uiText(R.string.authorization_expired_or_action_denied)
+    "busy" -> uiText(R.string.another_action_is_running_try_again)
+    "invalid_argument" -> uiText(R.string.check_selection_and_submitted_content)
+    "unsupported_scope" -> uiText(R.string.this_source_does_not_support_the)
+    "storage_failed" -> uiText(R.string.write_failed_check_device_storage)
+    "storage_low" -> uiText(R.string.low_storage_free_space_for_transfers)
+    "history_damaged" -> uiText(R.string.archive_damaged_check_local_files)
+    "timeout" -> uiText(R.string.timed_out_check_the_result_first)
+    "outcome_unknown" -> uiText(R.string.unknown_result_verify_before_resubmitting)
     else -> code
 }
 
@@ -36,7 +36,7 @@ internal fun Json.mutationTarget() = json("recordId" to getString("ID"), "revisi
 internal suspend fun annotateSelection(session: String, rows: List<Json>, highlight: String, comment: String? = null): Int {
     val targets = JSONArray()
     for (row in rows) {
-        check(row.str("Session") == session) { "请在同一会话内选择记录。" }
+        check(row.str("Session") == session) { uiText(R.string.select_records_from_one_session) }
         targets.put(row.mutationTarget())
     }
     val app = Bridge.app
@@ -56,7 +56,7 @@ internal fun Json.trafficArgs() = arrayOf(
 private fun Json.waitingStage() = when (str("State")) {
     "等待请求" -> "request"
     "等待响应" -> "response"
-    else -> error("断点已失效")
+    else -> error(uiText(R.string.breakpoint_expired))
 }
 
 internal fun buildEdit(row: Json, replay: Boolean, fields: Json): Json =

@@ -17,7 +17,7 @@ internal fun AnalysisCompare(
 ) {
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.gutter().padding(top = 13.dp, bottom = 5.dp)) {
-            Segments(listOf("报文对比", "操作对比", "会话对比"), view.compareMode) { view.compareMode = it }
+            Segments(listOf(uiText(R.string.exchanges), uiText(R.string.analysiscompare_actions), uiText(R.string.analysiscompare_sessions)), view.compareMode) { view.compareMode = it }
         }
         when (view.compareMode) {
             0 -> MessageComparison(nav, view, index)
@@ -40,8 +40,8 @@ private fun MessageComparison(nav: WorkspaceNavigator, view: AnalysisView, index
     val pair = view.records ?: suggestion
     if (pair == null) {
         Scroll {
-            Empty(Glyph.Columns2, "需要两条可对比的记录", "收到更多 HTTP 请求后可在此对比，也可以从其他已加载的会话选择。") {
-                Link("手动选择记录", Active) { nav.push(WorkspacePage.COMPARE) }
+            Empty(Glyph.Columns2, uiText(R.string.two_comparable_records_required), uiText(R.string.capture_more_http_requests_or_choose)) {
+                Link(uiText(R.string.choose_records), Active) { nav.push(WorkspacePage.COMPARE) }
             }
         }
         return
@@ -51,7 +51,7 @@ private fun MessageComparison(nav: WorkspaceNavigator, view: AnalysisView, index
     val a = byId[pair.first]
     val b = byId[pair.second]
     if (a == null || b == null) {
-        Notice("选中的记录已移出，点击重新选择。", Tone.GOLD) { view.records = null }
+        Notice(uiText(R.string.selection_no_longer_available_tap_to), Tone.GOLD) { view.records = null }
         return
     }
     // Re-read only the selected pair, and only when one of their row
@@ -67,7 +67,7 @@ private fun MessageComparison(nav: WorkspaceNavigator, view: AnalysisView, index
     val detail = data?.getOrNull()
     when {
         data == null -> LoadingProgress()
-        detail == null -> Notice("无法读取所选报文，点击手动选择。", Tone.GOLD) { nav.push(WorkspacePage.COMPARE) }
+        detail == null -> Notice(uiText(R.string.cant_read_selected_exchanges_tap_to), Tone.GOLD) { nav.push(WorkspacePage.COMPARE) }
         else -> ComparisonTable(detail.first, detail.second, replay = false, showTiming = false) {
             CompareHeader(app, detail.first, detail.second, { slot = "A" }, { slot = "B" }, showTiming = false) {
                 view.records = pair.second to pair.first
@@ -83,12 +83,12 @@ private fun MessageComparison(nav: WorkspaceNavigator, view: AnalysisView, index
             candidates.filter { it.id != other && (it.route.origin.contains(term, true) ||
                 it.path.contains(term, true) || it.number.contains(term, true) || it.summary().contains(term, true)) }
         }
-        Sheet("选择记录 $slot", { slot = "" }, scrollable = false, headerAction = {
-            Link("手动对比", Active) { slot = ""; nav.push(WorkspacePage.COMPARE) }
+        Sheet(uiText(R.string.select_record, slot), { slot = "" }, scrollable = false, headerAction = {
+            Link(uiText(R.string.compare_manually), Active) { slot = ""; nav.push(WorkspacePage.COMPARE) }
         }) {
-            Search(query, "搜索域名、路径、编号或值", Modifier.fillMaxWidth().gutter()) { query = it }
+            Search(query, uiText(R.string.search_domain_path_id_or_value), Modifier.fillMaxWidth().gutter()) { query = it }
             LazyColumn(Modifier.weight(1f, fill = false)) {
-                if (shown.isEmpty()) item { Note("没有其他匹配的记录。") }
+                if (shown.isEmpty()) item { Note(uiText(R.string.no_other_matching_records)) }
                 items(shown, key = { it.id }) { event ->
                     EvidenceRow(event, listOf(event.route.host, event.summary()).filter { it.isNotEmpty() }.joinToString(" · ")) {
                         view.records = if (left) event.id to other else other to event.id
@@ -106,7 +106,7 @@ internal fun ComparisonChoices(
 ) {
     @Composable
     fun RowScope.Side(slot: String, item: Pair<String, String>) {
-        Column(Modifier.weight(1f).semantics { contentDescription = "选择$noun $slot" }.clickable { choose(slot) }
+        Column(Modifier.weight(1f).semantics { contentDescription = uiText(R.string.analysiscompare_select, noun, slot) }.clickable { choose(slot) }
             .padding(vertical = 11.dp)) {
             HLine(space = 4) {
                 Tag(slot, if (slot == "A") Tone.NEUTRAL else Tone.BLUE, code = true)
@@ -119,7 +119,7 @@ internal fun ComparisonChoices(
     }
     HLine(Modifier.fillMaxWidth().gutter(), 5) {
         Side("A", a)
-        TinyButton(Glyph.Compare, "交换$noun", box = 42, onClick = swap)
+        TinyButton(Glyph.Compare, uiText(R.string.swap, noun), box = 42, onClick = swap)
         Side("B", b)
     }
 }
@@ -142,8 +142,8 @@ private fun OperationComparison(
 ) {
     if (actions.size < 2) {
         Scroll {
-            Empty(Glyph.Flag, "需要两个操作标记", "在每次操作前打一个时间标记，即可按区间对比请求与消息。也可以直接对比两条报文。") {
-                Link("查看报文对比", Active) { view.compareMode = 0 }
+            Empty(Glyph.Flag, uiText(R.string.two_action_markers_required), uiText(R.string.add_a_time_marker_before_each)) {
+                Link(uiText(R.string.compare_exchanges), Active) { view.compareMode = 0 }
             }
         }
         return
@@ -152,16 +152,16 @@ private fun OperationComparison(
     val b = actions.find { it.moment.id == view.operations?.second && it != a } ?: actions.first { it != a }
     val aligned = remember(a, b) { alignOperations(a.events, b.events) }
     var slot by rememberSaveable { mutableStateOf("") }
-    fun OperationWindow.description() = moment.label to "${stamp(moment.at, "HH:mm:ss")} · ${events.size} 条"
+    fun OperationWindow.description() = moment.label to uiText(R.string.operation_count, stamp(moment.at, "HH:mm:ss"), events.size)
     key(a.moment.id, b.moment.id) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
             item {
-                ComparisonChoices("操作", a.description(), b.description(), { slot = it }) {
+                ComparisonChoices(uiText(R.string.actions), a.description(), b.description(), { slot = it }) {
                     view.operations = b.moment.id to a.moment.id
                 }
                 DividerLine(false)
-                if (aligned.pairs.isEmpty()) Note("两个区间没有可配对的记录。")
-                else Note("按接口、原始路径、标识字段和消息方向配对，优先匹配相同查询参数。")
+                if (aligned.pairs.isEmpty()) Note(uiText(R.string.no_matching_records_between_intervals))
+                else Note(uiText(R.string.paired_by_endpoint_original_path_id))
             }
             items(aligned.pairs) { (left, right) ->
                 val changes = remember(left, right) { sampleChanges(listOf(left), listOf(right)) }
@@ -177,27 +177,27 @@ private fun OperationComparison(
                             Label("${left.number} → ${right.number}", size = 12, color = Muted)
                         }
                         if (canCompare) {
-                            Label("报文对比", size = 13, color = Active)
+                            Label(uiText(R.string.exchanges), size = 13, color = Active)
                             IconLine(Glyph.ChevronRight, Active, 15)
                         }
                     }
-                    if (changes.isEmpty()) Note("可见字段没有变化。")
+                    if (changes.isEmpty()) Note(uiText(R.string.no_visible_field_changes))
                     else for (change in if (expanded) changes else changes.take(5)) {
                         DividerLine()
                         ChangeLine(change)
                     }
                     if (changes.size > 5) Box(Modifier.gutter()) {
-                        Link(if (expanded) "收起" else "展开全部 ${changes.size} 处变化", Active) { expanded = !expanded }
+                        Link(if (expanded) uiText(R.string.collapse) else uiText(R.string.show_all_changes, changes.size), Active) { expanded = !expanded }
                     }
                     if (!canCompare) HLine(Modifier.gutter()) {
-                        Link("查看 A", Active) { app.openAnalysisEvent(left, a.events) }
-                        Link("查看 B", Active) { app.openAnalysisEvent(right, b.events) }
+                        Link(uiText(R.string.view_a), Active) { app.openAnalysisEvent(left, a.events) }
+                        Link(uiText(R.string.view_b), Active) { app.openAnalysisEvent(right, b.events) }
                     }
                 }
             }
             for ((label, rows) in listOf("A" to aligned.left, "B" to aligned.right)) {
                 if (rows.isEmpty()) continue
-                item { Section("$label 中未配对的记录", "${rows.size} 条") }
+                item { Section(uiText(R.string.unpaired_records_in, label), uiText(R.string.count_records, rows.size)) }
                 items(rows) { event -> EvidenceRow(event) { app.openAnalysisEvent(event, rows) } }
             }
         }

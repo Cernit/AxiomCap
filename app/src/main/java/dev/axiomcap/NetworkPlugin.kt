@@ -15,7 +15,7 @@ private fun limits(delay: Int, up: Int, down: Int, jitter: Int = 0, drop: Int = 
         if (delay + jitter > 0) add("$delay" + if (jitter > 0) " ± $jitter ms" else " ms")
         if (up > 0) add("↑ $up KiB/s")
         if (down > 0) add("↓ $down KiB/s")
-        if (drop > 0) add("中断 $drop%" + if (stall > 0) "（等待 $stall ms）" else "")
+        if (drop > 0) add(uiText(R.string.drop, drop) + if (stall > 0) uiText(R.string.wait_ms, stall) else "")
     }.joinToString(" · ")
 
 internal fun Json.networkSummary() = limits(
@@ -25,8 +25,8 @@ internal fun Json.networkSummary() = limits(
 // Archived exchanges retain the actual per-request result independently of the plugin.
 internal fun Json.simulationLabel(): String {
     val s = optJSONObject("Simulation") ?: return ""
-    if (s.optBoolean("Disconnect")) return "上游前中断 · 等待 ${s.optInt("DelayMs")} ms"
-    return limits(s.optInt("DelayMs"), s.optInt("UpKiB"), s.optInt("DownKiB")).ifEmpty { "本次未中断" }
+    if (s.optBoolean("Disconnect")) return uiText(R.string.dropped_before_upstream_waited_ms, s.optInt("DelayMs"))
+    return limits(s.optInt("DelayMs"), s.optInt("UpKiB"), s.optInt("DownKiB")).ifEmpty { uiText(R.string.no_interruption) }
 }
 
 // Only used for the matching built-in package. The engine recalculates the
@@ -44,11 +44,11 @@ internal fun NetworkSettings(app: CapApp, plugin: AppPlugin, details: () -> Unit
     val outside = !setup.apps.appliesTo(target)
     val controllable = app.methodSetup.capabilities.controlsTraffic
     val active = plugin.enabled
-    Page("插件设置", close, action = {
-        Link("插件详情", click = details)
+    Page(uiText(R.string.plugin_settings), close, action = {
+        Link(uiText(R.string.plugin_details), click = details)
     }, footer = {
         FooterRow {
-            Act(if (active) "关闭模拟" else "开启模拟", Modifier.weight(1f),
+            Act(if (active) uiText(R.string.stop_simulation) else uiText(R.string.start_simulation), Modifier.weight(1f),
                 enabled = !manager.busy && !app.busy && (active || controllable && !needsTarget && !outside),
                 icon = Glyph.Power, height = 52) {
                 when {
@@ -60,25 +60,25 @@ internal fun NetworkSettings(app: CapApp, plugin: AppPlugin, details: () -> Unit
         }
     }) {
         Scroll {
-            Setting(plugin.pkg.name, Glyph.Gauge, subtitle = plugin.network?.networkSummary() ?: "延迟、抖动与限速",
-                tone = Tone.ORANGE, trailing = { Tag(if (active) "已开启" else "未开启", if (active) Tone.GREEN else Tone.NEUTRAL) })
+            Setting(plugin.pkg.displayName, Glyph.Gauge, subtitle = plugin.network?.networkSummary() ?: uiText(R.string.delay_jitter_and_rate_limits),
+                tone = Tone.ORANGE, trailing = { Tag(if (active) uiText(R.string.enabled) else uiText(R.string.disabled), if (active) Tone.GREEN else Tone.NEUTRAL) })
             DividerLine(false)
-            Section("模拟场景")
+            Section(uiText(R.string.scenarios))
             mode.getJSONArray("options").pluginStrings().forEach { option ->
                 val selected = option == current
                 HLine(Modifier.fillMaxWidth().selectable(selected, enabled = !active && !manager.busy, role = Role.RadioButton) {
                     values = values.copy().put("mode", option)
                 }.gutter().padding(vertical = 10.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Label(option, size = 15, bold = selected)
+                        Label(plugin.pkg.displayText(option), size = 15, bold = selected)
                         Gap(3)
                         Label(when (option) {
-                            "弱网" -> "延迟 400 ± 100 ms，上传 32、下载 128 KiB/s"
-                            "高延迟" -> "每个请求额外等待 1500 ± 300 ms"
-                            "上传受限" -> "上传限速 16 KiB/s"
-                            "间歇中断" -> "30% 的请求在连接上游前中断"
-                            "等待后断开" -> "等待 15 秒后中断每个请求"
-                            else -> "自行设置延迟、速率和中断概率"
+                            "弱网" -> uiText(R.string.delay_ms_upload_and_download_kib)
+                            "高延迟" -> uiText(R.string.extra_ms_per_request)
+                            "上传受限" -> uiText(R.string.upload_limited_to_kib_s)
+                            "间歇中断" -> uiText(R.string.of_requests_interrupted_before_connecting_upstream)
+                            "等待后断开" -> uiText(R.string.interrupt_each_request_after_seconds)
+                            else -> uiText(R.string.set_delay_speed_and_drop_probability)
                         }, size = 13, color = Muted)
                     }
                     if (selected) IconLine(Glyph.CircleCheck, Active, 21)
@@ -87,18 +87,18 @@ internal fun NetworkSettings(app: CapApp, plugin: AppPlugin, details: () -> Unit
                 DividerLine()
             }
             if (current == "自定义" && !active)
-                PluginFields(plugin.pkg.settings.filterNot { it === mode }, values) { values = it }
-            Section("生效范围")
-            InfoRow("目标应用", if (target.isEmpty()) setup.displayName() else appName(target))
+                PluginFields(plugin.pkg, plugin.pkg.settings.filterNot { it === mode }, values) { values = it }
+            Section(uiText(R.string.applies_to))
+            InfoRow(uiText(R.string.target_apps), if (target.isEmpty()) setup.displayName() else appName(target))
             if (listOf("host", "method", "path").any { plugin.scope.str(it).isNotEmpty() })
                 Note(plugin.scope.scopeTitle(setup.apps.summary))
-            InfoRow("有效期", if (app.debug) "本次抓包结束前" else "下一次抓包结束前")
+            InfoRow(uiText(R.string.networkplugin_duration), if (app.debug) uiText(R.string.until_this_capture_ends) else uiText(R.string.until_the_next_capture_ends))
             when {
-                !controllable -> Notice("eBPF 旁路只读。请先选择本地 VPN 或 Root 透明代理。", Tone.GOLD)
-                outside -> Notice("插件范围与目标应用不符，请修改设置与范围。", Tone.GOLD, click = details)
-                needsTarget -> Notice("请先选择单个应用，或在插件详情的「设置与范围」指定应用或精确主机。", Tone.GOLD, click = details)
-                active -> Notice("模拟已生效。要调整场景，请先关闭模拟。")
-                else -> Notice("只模拟可解析的 HTTP 请求。停止抓包或切换目标后自动关闭。")
+                !controllable -> Notice(uiText(R.string.passive_ebpf_is_read_only_choose), Tone.GOLD)
+                outside -> Notice(uiText(R.string.scope_doesnt_match_the_target_app), Tone.GOLD, click = details)
+                needsTarget -> Notice(uiText(R.string.select_one_app_or_specify_an), Tone.GOLD, click = details)
+                active -> Notice(uiText(R.string.simulation_active_turn_it_off_before))
+                else -> Notice(uiText(R.string.applies_to_readable_http_requests_only))
             }
         }
     }
@@ -112,7 +112,7 @@ internal fun NetworkConfirmation(app: CapApp, plugin: AppPlugin, close: () -> Un
     var preview by remember(plugin, session, setup) { mutableStateOf<Json?>(null) }
     LaunchedEffect(plugin, session, setup) {
         try {
-            check(!app.busy) { "正在切换抓包方式" }
+            check(!app.busy) { uiText(R.string.switching_capture_methods) }
             preview = withContext(Dispatchers.IO) {
                 plugin.pkg.call("previewNetwork", "Session" to session,
                     "Config" to setup.apps.config().put("Backend", setup.backend))
@@ -120,14 +120,14 @@ internal fun NetworkConfirmation(app: CapApp, plugin: AppPlugin, close: () -> Un
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            app.message = e.message ?: "无法生成模拟参数"
+            app.message = e.message ?: uiText(R.string.cant_generate_simulation_parameters)
             close()
         }
     }
     val grant = preview ?: return
-    val whenActive = if (app.debug) "本次抓包后续请求" else "下一次抓包"
-    Confirm("启用网络模拟？", "仅对${whenActive}生效。按请求分别限速，中断时客户端可能重试。模拟记录不计入耗时排行和分位数。",
-        "确认启用", close, preview = {
+    val whenActive = if (app.debug) uiText(R.string.new_requests_in_this_capture) else uiText(R.string.the_next_capture)
+    Confirm(uiText(R.string.enable_network_simulation), uiText(R.string.applies_only_to_rate_limits_apply, whenActive),
+        uiText(R.string.confirm_activation), close, preview = {
             PluginIdentity(plugin.pkg, Modifier.fillMaxWidth())
             Label(grant.getJSONObject("Profile").networkSummary(), bold = true, color = Gold)
             Column { PluginGrants(plugin.pkg, grant.getJSONObject("Scope").scopeTitle(setup.apps.summary)) }
@@ -140,9 +140,9 @@ internal fun NetworkConfirmation(app: CapApp, plugin: AppPlugin, close: () -> Un
 internal fun NetworkBanner(app: CapApp, open: () -> Unit) {
     val plugin = app.plugins.network ?: return
     val summary = plugin.network?.networkSummary() ?: return
-    val prefix = if (app.debug) "弱网模拟" else "下次抓包模拟"
+    val prefix = if (app.debug) uiText(R.string.network_simulation) else uiText(R.string.next_capture_simulation)
     HLine(Modifier.fillMaxWidth().background(Amber).gutter()) {
         Label("$prefix · $summary", Modifier.weight(1f).clickable(onClick = open), size = 13, color = Gold, lines = 2)
-        Link("关闭模拟", Gold) { app.plugins.clearNetwork() }
+        Link(uiText(R.string.stop_simulation), Gold) { app.plugins.clearNetwork() }
     }
 }

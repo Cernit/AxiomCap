@@ -47,13 +47,13 @@ internal fun DataIndex(index: AnalysisIndex, view: AnalysisView) {
     Column(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.gutter().padding(top = 13.dp)) {
             val modes: @Composable () -> Unit = {
-                Segments(listOf("字段索引", "值追踪"), if (byValue) 1 else 0) {
+                Segments(listOf(uiText(R.string.field_index), uiText(R.string.trace_value)), if (byValue) 1 else 0) {
                     view.byValue = it == 1
                     list.requestScrollToItem(0)
                 }
             }
             val input: @Composable () -> Unit = {
-                Search(query, if (byValue) "搜索值" else "搜索字段名或值", Modifier.fillMaxWidth(), onValue = ::search)
+                Search(query, if (byValue) uiText(R.string.search_values) else uiText(R.string.search_field_names_or_values), Modifier.fillMaxWidth(), onValue = ::search)
             }
             if (maxWidth / LocalDensity.current.fontScale >= 500.dp) HLine {
                 Box(Modifier.weight(1f)) { modes() }
@@ -64,15 +64,15 @@ internal fun DataIndex(index: AnalysisIndex, view: AnalysisView) {
             }
         }
         LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 20.dp)) {
-            val title = if (byValue) "值" else "字段"
+            val title = if (byValue) uiText(R.string.values) else uiText(R.string.fields)
             item {
-                Section("$title · ${shown.size}", "按当前会话统计")
+                Section("$title · ${shown.size}", uiText(R.string.current_session))
                 if (index.incomplete) IndexCoverage(index)
             }
             if (shown.isEmpty()) item {
-                if (query.isNotEmpty()) Empty(Glyph.SearchX, "没有匹配的$title", "可换个关键词试试。") {
-                    Link("清空搜索", Active) { search("") }
-                } else Empty(Glyph.Braces, "暂无可索引的$title", "完整的查询参数、表单、JSON 和已解码消息会出现在这里。")
+                if (query.isNotEmpty()) Empty(Glyph.SearchX, uiText(R.string.no_matches_in, title), uiText(R.string.try_a_different_keyword)) {
+                    Link(uiText(R.string.analysisdata_clear_search), Active) { search("") }
+                } else Empty(Glyph.Braces, uiText(R.string.nothing_indexed_in, title), uiText(R.string.complete_query_parameters_forms_json_and))
             }
             items(shown) { group ->
                 val icon = when {
@@ -99,15 +99,15 @@ internal fun DataIndex(index: AnalysisIndex, view: AnalysisView) {
                         Label(group.examples, size = 13, color = Muted, lines = 2)
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Label("${group.samples.size} 处", size = 13, color = Body)
-                        Label("${group.routes} 个接口", size = 12, color = Muted)
+                        Label(uiText(R.string.occurrences, group.samples.size), size = 13, color = Body)
+                        Label(uiText(R.string.analysisdata_endpoints, group.routes), size = 12, color = Muted)
                     }
                     IconLine(Glyph.ChevronRight, Faint, 16)
                 }
                 DividerLine()
             }
             if (lines.isNotEmpty()) item {
-                Note("按已加载记录的预览统计。隐藏值和不完整的正文不参与值追踪。")
+                Note(uiText(R.string.based_on_loaded_previews_hidden_values))
             }
         }
     }
@@ -134,11 +134,11 @@ internal fun TracePage(
     val shown = remember(matches, name, same) { if (same) matches.filter { it.field.name == name } else matches }
     val refs = remember(shown) { shown.map { it.ref() }.distinct() }
     val count = remember(shown) { shown.distinctBy { it.event.key }.size }
-    Page(name?.ifEmpty { "（空名称）" } ?: "值追踪", { select(null) }, action = { QuestionLink(nav) }) {
+    Page(name?.ifEmpty { uiText(R.string.unnamed) } ?: uiText(R.string.trace_value), { select(null) }, action = { QuestionLink(nav) }) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 18.dp)) {
             item {
                 if (name != null && values.isNotEmpty()) {
-                    Section("会话中出现的值", "${values.size} 种")
+                    Section(uiText(R.string.values_in_session), uiText(R.string.distinct, values.size))
                     val choices = rememberLazyListState(initialFirstVisibleItemIndex = values.indexOf(value).coerceAtLeast(0))
                     LazyRow(state = choices, contentPadding = PaddingValues(horizontal = 18.dp),
                         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -152,13 +152,13 @@ internal fun TracePage(
                     Label(value?.display.orEmpty(), Modifier.weight(1f), 15, bold = true, mono = true)
                 }
                 if (different) HLine(Modifier.gutter()) {
-                    Label("仅看同名字段", Modifier.weight(1f))
-                    Toggle(same, "仅看同名字段") { same = it }
+                    Label(uiText(R.string.same_field_name_only), Modifier.weight(1f))
+                    Toggle(same, uiText(R.string.same_field_name_only)) { same = it }
                 }
-                Section("出现顺序", "$count 条记录 · ${shown.size} 处")
-                if (value != null) Note("按相同值匹配，先后顺序不代表因果关系。")
-                else Note("此字段没有可追踪的值，以下仅按字段名列出位置。")
-                if (shown.isEmpty()) Note("相关记录已移出或更新。")
+                Section(uiText(R.string.order_of_occurrence), uiText(R.string.records_occurrences, count, shown.size))
+                if (value != null) Note(uiText(R.string.equal_values_are_grouped_together_order))
+                else Note(uiText(R.string.no_traceable_values_locations_below_match))
+                if (shown.isEmpty()) Note(uiText(R.string.related_records_changed_or_are_no))
             }
             items(shown) { sample ->
                 val field = sample.field

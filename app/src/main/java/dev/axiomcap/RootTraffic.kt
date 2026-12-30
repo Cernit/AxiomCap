@@ -9,12 +9,12 @@ internal data class RootTcpSample(
     val written: Long = 0,
 ) {
     val summary get() = listOfNotNull(
-        syn?.let { "SYN $it" }, "已建立 $accepted", "已收到数据 $read", "已回送数据 $written",
+        syn?.let { "SYN $it" }, uiText(R.string.established, accepted), uiText(R.string.received_data, read), uiText(R.string.returned_data, written),
     ).joinToString(" · ")
 }
 
 internal data class RootUdpSample(val read: Long = 0, val written: Long = 0) {
-    val summary get() = "收到 $read 个数据报 · 回送 $written 个"
+    val summary get() = uiText(R.string.datagrams_received_returned, read, written)
 }
 
 internal data class RootTraffic(

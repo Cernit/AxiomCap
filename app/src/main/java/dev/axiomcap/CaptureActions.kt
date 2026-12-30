@@ -22,7 +22,7 @@ internal fun captureActions(nav: WorkspaceNavigator): (String) -> Unit {
     val vpn =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             if (it.resultCode == ComponentActivity.RESULT_OK) submit()
-            else app.message = "未获得 VPN 授权，未启动"
+            else app.message = uiText(R.string.vpn_permission_denied_capture_did_not)
         }
     fun prepare() {
         if (!app.setup.capabilities.requiresVpn) {
@@ -52,8 +52,8 @@ internal fun captureActions(nav: WorkspaceNavigator): (String) -> Unit {
                 app.confirmStop = true
                 app.work { app.refresh() }
             }
-            "busy" -> app.message = "正在切换抓包方式"
-            "stale_session" -> if (mode == "off") app.capture.stop() else app.message = "本次抓包已结束"
+            "busy" -> app.message = uiText(R.string.switching_capture_methods)
+            "stale_session" -> if (mode == "off") app.capture.stop() else app.message = uiText(R.string.capture_ended)
             else -> ask = prompt
         }
     }
@@ -70,25 +70,25 @@ internal fun captureActions(nav: WorkspaceNavigator): (String) -> Unit {
         }
     }
     if (ask == "restart")
-        Confirm("开始新抓包？", "已写入的记录可从「历史会话」继续查看。", "开始抓包", { ask = "" }) {
+        Confirm(uiText(R.string.captureactions_start_a_new_capture), uiText(R.string.saved_records_will_remain_available_in), uiText(R.string.start_capture), { ask = "" }) {
             change("debug")
         }
     if (ask == "vpn")
-        Confirm("检测到其他 VPN", "继续授权可能替换现有 VPN，改变网络出口。取消可保留原连接。", "继续授权", { ask = "" }) {
+        Confirm(uiText(R.string.another_vpn_detected), uiText(R.string.continuing_may_replace_the_current_vpn), uiText(R.string.label_continue), { ask = "" }) {
             authorize()
         }
     if (ask == "observer")
         Confirm(
-            "确认 eCapture 采集范围",
-            "本次${app.setup.scope}。eCapture 探针会采集全局流量，AxiomCap 按进程名筛选后才记录，跳过未知来源。仅在获准全局采集的设备上继续。如需在采集前限定应用，请使用本地 VPN 或 Root 透明代理。",
-            "开始抓包", { ask = "" },
+            uiText(R.string.confirm_ecapture_scope),
+            uiText(R.string.selected_scope_ecapture_collects_global_traffic, app.setup.scope),
+            uiText(R.string.start_capture), { ask = "" },
         ) { authorize() }
     if (app.confirmStop && app.debug)
         Confirm(
-            "停止抓包",
-            if (app.pending.isEmpty()) "当前连接将断开，等待中的断点将终止。"
-            else "当前连接将断开，仍在等待的 ${app.pending.size} 个断点将终止。",
-            "停止抓包",
+            uiText(R.string.stop_capture),
+            if (app.pending.isEmpty()) uiText(R.string.current_connections_will_close_and_pending)
+            else uiText(R.string.captureactions_current_connections_will_close_and_pending, app.pending.size),
+            uiText(R.string.stop_capture),
             { app.confirmStop = false },
         ) {
             app.stopCapture(confirmed = true)

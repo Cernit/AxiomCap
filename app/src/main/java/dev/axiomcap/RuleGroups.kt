@@ -23,7 +23,7 @@ internal data class RuleMember(
 )
 
 private val Json.ruleKey get() = "rule:" + str("ID")
-private fun Json.member() = RuleMember(ruleKey, str("Name"), "断点", conditions(), optBoolean("Enabled"))
+private fun Json.member() = RuleMember(ruleKey, str("Name"), uiText(R.string.breakpoints), conditions(), optBoolean("Enabled"))
 
 private fun UserScript.member() = RuleMember(extensionKey, name, kindTitle, "$phase · $scope", enabled)
 
@@ -44,7 +44,7 @@ internal class RuleGroups(private val app: CapApp) {
     fun save(group: RuleGroup): Boolean {
         if (group.name.isBlank() || group.name.length > 40 || group.keys.isEmpty() ||
             groups.any { it.id != group.id && it.name == group.name }) {
-            app.message = "请填写不同的组名并选择规则。"
+            app.message = uiText(R.string.choose_a_unique_group_name_and)
             return false
         }
         val next = if (groups.any { it.id == group.id }) groups.map { if (it.id == group.id) group else it }
@@ -60,11 +60,11 @@ internal class RuleGroups(private val app: CapApp) {
         // memory map. Use the same rollback as the other workspace settings.
         try {
             if (!writeDocument(prefs, mapOf("groups" to data.toString()))) {
-                app.message = "保存规则组失败，已保留原分组。"
+                app.message = uiText(R.string.save_failed_the_original_group_was)
                 return false
             }
         } catch (e: IllegalStateException) {
-            app.message = e.message ?: "保存规则组失败。"
+            app.message = e.message ?: uiText(R.string.couldnt_save_rule_group)
             return false
         }
         state.value = next
@@ -80,7 +80,7 @@ internal class RuleGroups(private val app: CapApp) {
     fun apply(change: GroupChange): Boolean {
         if (app.busy || app.workspace.saving || app.plugins.busy ||
             change.group !in groups || change != preview(change.group, change.enable)) {
-            app.message = "配置已变更或正在保存，请重新核对。"
+            app.message = uiText(R.string.settings_changed_or_are_being_saved)
             return false
         }
         val keys = change.items.mapTo(mutableSetOf()) { it.key }
@@ -92,7 +92,7 @@ internal class RuleGroups(private val app: CapApp) {
         if (app.scripts.any { it.extensionKey in keys } && !app.updateScripts(app.scripts.map {
                 if (it.extensionKey in keys) it.copy(enabled = change.enable) else it
             }, change.scriptRevision)) {
-            if (native && !app.saveRules(before)) app.message = "更改仅部分完成，请核对组内开关。"
+            if (native && !app.saveRules(before)) app.message = uiText(R.string.some_changes_failed_check_the_switches)
             return false
         }
         return true
@@ -110,19 +110,19 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
     var editing by rememberSaveable { mutableStateOf("") }
     var removing by remember { mutableStateOf<RuleGroup?>(null) }
     var pending by remember { mutableStateOf<GroupChange?>(null) }
-    Page("规则组", back, action = {
-        if (lib.members.isNotEmpty()) Link("新建", Active, Glyph.Plus) { editing = "new" }
+    Page(uiText(R.string.rule_groups), back, action = {
+        if (lib.members.isNotEmpty()) Link(uiText(R.string.rulegroups_label_new), Active, Glyph.Plus) { editing = "new" }
     }) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
-            item { Note("规则组全局共用。同一条规则可加入多个组，开关同步。切换会话不改变开关。") }
+            item { Note(uiText(R.string.rule_groups_apply_across_sessions_rules)) }
             if (lib.groups.isEmpty()) item {
                 if (lib.members.isEmpty()) {
-                    Empty(Glyph.ListFilter, "还没有可分组的规则", "先添加断点或改写，再来这里分组。") {
-                        Act("返回规则", Modifier.widthIn(min = 144.dp), click = back)
+                    Empty(Glyph.ListFilter, uiText(R.string.no_rules_to_group), uiText(R.string.add_rules_before_grouping)) {
+                        Act(uiText(R.string.back_to_rules), Modifier.widthIn(min = 144.dp), click = back)
                     }
                 } else {
-                    Empty(Glyph.ListFilter, "还没有规则组", "选择常用的断点或改写，集中管理。") {
-                        Act("新建规则组", Modifier.widthIn(min = 144.dp), icon = Glyph.Plus) { editing = "new" }
+                    Empty(Glyph.ListFilter, uiText(R.string.no_rule_groups_yet), uiText(R.string.group_rules_description)) {
+                        Act(uiText(R.string.new_rule_group), Modifier.widthIn(min = 144.dp), icon = Glyph.Plus) { editing = "new" }
                     }
                 }
             }
@@ -133,26 +133,26 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
                 GroupCard {
                     HLine(Modifier.fillMaxWidth().padding(start = 15.dp, end = 5.dp, top = 6.dp)) {
                         Label(group.name, Modifier.weight(1f), 16, bold = true)
-                        Tag("已启用 $on / ${rows.size}", if (on > 0) Tone.ORANGE else Tone.NEUTRAL)
-                        menu.Button("规则组操作") {
-                            Item("编辑分组", Glyph.Pencil) { editing = group.id }
-                            Item("删除分组", Glyph.CircleMinus, destructive = true) { removing = group }
+                        Tag(uiText(R.string.rulegroups_enabled, on, rows.size), if (on > 0) Tone.ORANGE else Tone.NEUTRAL)
+                        menu.Button(uiText(R.string.rule_group_actions)) {
+                            Item(uiText(R.string.edit_group), Glyph.Pencil) { editing = group.id }
+                            Item(uiText(R.string.appgroups_delete_group), Glyph.CircleMinus, destructive = true) { removing = group }
                         }
                     }
                     Column(Modifier.padding(horizontal = 15.dp, vertical = 6.dp)) {
                         for (member in rows) HLine(Modifier.fillMaxWidth().heightIn(min = 30.dp)) {
                             Label(member.kind, size = 12, color = Muted)
                             Label(member.name, Modifier.weight(1f), 14, lines = 2)
-                            Label(if (member.enabled) "已启用" else "已停用", size = 12,
+                            Label(if (member.enabled) uiText(R.string.rulegroups_enabled_value) else uiText(R.string.rulegroups_disabled), size = 12,
                                 color = if (member.enabled) Active else Muted)
                         }
-                        if (rows.size < group.keys.size) Label("${group.keys.size - rows.size} 条规则已移除", size = 13, color = Gold)
+                        if (rows.size < group.keys.size) Label(uiText(R.string.removed_rules, group.keys.size - rows.size), size = 13, color = Gold)
                     }
                     DividerLine(false)
                     HLine(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
-                        DockAction("编辑", Glyph.Pencil, Modifier.weight(.8f)) { editing = group.id }
-                        DockAction("全部停用", null, Modifier.weight(1f), enabled = on > 0) { pending = lib.preview(group, false) }
-                        DockAction("全部启用", null, Modifier.weight(1f), Active, on < rows.size) { pending = lib.preview(group, true) }
+                        DockAction(uiText(R.string.rulegroups_edit), Glyph.Pencil, Modifier.weight(.8f)) { editing = group.id }
+                        DockAction(uiText(R.string.disable_all), null, Modifier.weight(1f), enabled = on > 0) { pending = lib.preview(group, false) }
+                        DockAction(uiText(R.string.enable_all), null, Modifier.weight(1f), Active, on < rows.size) { pending = lib.preview(group, true) }
                     }
                 }
                 Gap(12)
@@ -165,14 +165,14 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
         var chosen by rememberSaveable(editing) { mutableStateOf(current?.keys.orEmpty().toList()) }
         val keys = lib.members.filter { it.key in chosen }.mapTo(mutableSetOf()) { it.key }
         val collision = lib.groups.any { it.id != editing && it.name == name.trim() }
-        Sheet(if (current == null) "新建规则组" else "编辑规则组", { editing = "" }, footer = {
-            Footer("保存分组", "取消", { editing = "" }, !collision && name.isNotBlank() && keys.isNotEmpty()) {
+        Sheet(if (current == null) uiText(R.string.new_rule_group) else uiText(R.string.edit_rule_group), { editing = "" }, footer = {
+            Footer(uiText(R.string.save_group), uiText(R.string.cancel), { editing = "" }, !collision && name.isNotBlank() && keys.isNotEmpty()) {
                 if (lib.save(RuleGroup(current?.id ?: UUID.randomUUID().toString(), name.trim(), keys))) editing = ""
             }
         }) {
-            Entry(name, Modifier.fillMaxWidth().gutter(), "组名", mono = false) { if (it.length <= 40) name = it }
-            if (collision) Note("此名称已使用。", true)
-            if (lib.members.isEmpty()) Note("请先在「规则」中创建断点或改写。")
+            Entry(name, Modifier.fillMaxWidth().gutter(), uiText(R.string.rulegroups_group_name), mono = false) { if (it.length <= 40) name = it }
+            if (collision) Note(uiText(R.string.name_already_in_use), true)
+            if (lib.members.isEmpty()) Note(uiText(R.string.create_rules_first))
             for ((kind, rows) in lib.members.groupBy { it.kind }) {
                 Section(kind)
                 for (row in rows) {
@@ -190,20 +190,20 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
         }
     }
     removing?.let { group ->
-        Confirm("删除「${group.name}」？", "组内规则和启用状态会保留。", "删除分组", { removing = null }) {
+        Confirm(uiText(R.string.rulegroups_delete, group.name), uiText(R.string.rules_and_their_enabled_states_will), uiText(R.string.appgroups_delete_group), { removing = null }) {
             lib.remove(group.id)
         }
     }
     pending?.let { change ->
-        val action = if (change.enable) "启用" else "停用"
+        val action = if (change.enable) uiText(R.string.enable) else uiText(R.string.disable)
         val enabling = app.scripts.filter { script -> change.enable && change.items.any { it.key == script.extensionKey } }
         val scripts = enabling.any { it.decision == null }
         val blocks = enabling.any { it.decision == RewriteKind.BLOCK }
-        Confirm("$action「${change.group.name}」中的 ${change.items.size} 项？",
-            "更改适用于当前及以后的匹配流量。" +
-                (if (blocks) "阻断请求会阻止匹配的流量发往服务器。" else "") +
-                if (scripts) "脚本可读取地址和正文并修改报文，请核对范围，仅启用可信代码。" else "",
-            "确认$action", { pending = null }, preview = {
+        Confirm(uiText(R.string.all_items_in, action, change.group.name, change.items.size),
+            uiText(R.string.changes_apply_to_current_and_future) +
+                (if (blocks) uiText(R.string.group_block_warning) else "") +
+                if (scripts) uiText(R.string.scripts_can_read_urls_and_bodies) else "",
+            uiText(R.string.confirm, action), { pending = null }, preview = {
                 for (row in change.items) {
                     Label(row.kind + " · " + row.name, bold = true)
                     Label(row.scope, size = 13, color = Muted)

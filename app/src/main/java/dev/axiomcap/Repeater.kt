@@ -63,9 +63,9 @@ internal fun RepeaterPage(nav: WorkspaceNavigator) {
                     key(active.number) {
                         RepeaterEditor(app, active, destination, split, inline, typing, compare, { archivedDetail = it },
                             { dialog = RepeaterDialog.HISTORY }) {
-                            if (short) TinyButton(Glyph.ArrowLeft, "返回重发列表", box = 42, onClick = ::overview)
+                            if (short) TinyButton(Glyph.ArrowLeft, uiText(R.string.back_to_repeater_list), box = 42, onClick = ::overview)
                             TabStrip(state, active, Modifier.weight(1f)) { close(active) }
-                            if (short) TinyButton(Glyph.History, "切换会话", box = 40, onClick = nav::sessions)
+                            if (short) TinyButton(Glyph.History, uiText(R.string.switch_session), box = 40, onClick = nav::sessions)
                             if (short) TabMenu(nav, active, { archivedDetail = it }, { dialog = it }) { close(active) }
                         }
                     }
@@ -74,38 +74,38 @@ internal fun RepeaterPage(nav: WorkspaceNavigator) {
         }
     }
     when (dialog) {
-        RepeaterDialog.PICK -> Sheet("从记录选择", ::dismiss, scrollable = false) {
+        RepeaterDialog.PICK -> Sheet(uiText(R.string.choose_from_records), ::dismiss, scrollable = false) {
             RequestPicker(nav, destination, ::dismiss)
         }
         RepeaterDialog.RENAME -> if (active != null) {
             var name by remember { mutableStateOf(active.name) }
-            Sheet("重命名标签", ::dismiss, footer = {
-                Footer("保存名称", "取消", ::dismiss) {
+            Sheet(uiText(R.string.rename_tab), ::dismiss, footer = {
+                Footer(uiText(R.string.save_name), uiText(R.string.cancel), ::dismiss) {
                     active.name = name.trim()
                     dismiss()
                 }
             }) {
                 Gap(10)
-                Entry(name, Modifier.gutter().fillMaxWidth(), "标签名称", mono = false) {
+                Entry(name, Modifier.gutter().fillMaxWidth(), uiText(R.string.tab_name), mono = false) {
                     if (it.length <= 32) name = it
                 }
-                Note("留空时使用请求路径。")
+                Note(uiText(R.string.leave_blank_to_use_the_request))
             }
         }
         RepeaterDialog.CLOSE -> if (active != null) {
             val message = when {
-                active.sending -> "请求仍在发送。关闭标签不会中止请求，可在发送历史中查看结果。"
-                active.source == null -> "关闭后会丢弃这个未发送的请求。"
-                else -> "未发送的修改会丢失。原请求和发送历史会保留。"
+                active.sending -> uiText(R.string.closing_this_tab_wont_stop_the)
+                active.source == null -> uiText(R.string.closing_discards_this_unsent_request)
+                else -> uiText(R.string.unsent_edits_will_be_lost_the)
             }
-            Confirm("关闭标签？", message, "关闭标签", ::dismiss) {
+            Confirm(uiText(R.string.close_tab), message, uiText(R.string.repeater_close_tab), ::dismiss) {
                 state.close(active)
             }
         }
         RepeaterDialog.RESET -> if (active != null) {
-            val message = if (active.source == null) "放弃当前编辑，恢复初始内容。"
-                else "放弃当前编辑，恢复原记录的请求。发送历史会保留。"
-            Confirm("重置请求？", message, "重置", ::dismiss) {
+            val message = if (active.source == null) uiText(R.string.discard_edits_and_restore_initial_content)
+                else uiText(R.string.discard_edits_and_restore_the_original)
+            Confirm(uiText(R.string.reset_request), message, uiText(R.string.reset), ::dismiss) {
                 active.reset()
             }
         }
@@ -123,23 +123,23 @@ private fun TabMenu(
 ) {
     val menu = remember(tab) { OverflowMenu() }
     val app = nav.app
-    menu.Button("标签操作") {
-        Item("切换会话", Glyph.Database, onClick = nav::sessions)
-        Item("复制标签", Glyph.Copy) { app.repeater.duplicate(tab) }
-        Item("重命名标签", Glyph.Pencil) { open(RepeaterDialog.RENAME) }
+    menu.Button(uiText(R.string.tab_actions)) {
+        Item(uiText(R.string.switch_session), Glyph.Database, onClick = nav::sessions)
+        Item(uiText(R.string.duplicate_tab), Glyph.Copy) { app.repeater.duplicate(tab) }
+        Item(uiText(R.string.rename_tab), Glyph.Pencil) { open(RepeaterDialog.RENAME) }
         tab.source?.let { ref ->
             val record = app.repeater.records.find(ref::matches)
             if (record != null) {
-                Item("查看原记录", Glyph.FileCode2) {
+                Item(uiText(R.string.comparison_view_original), Glyph.FileCode2) {
                     if (record.archiveOnly) showArchive(record)
                     else app.previewInOrder(PreviewRef(record.str("ID"), initialTab = 1), emptyList())
                 }
             }
         }
-        Item("全部发送历史", Glyph.History) { nav.push(WorkspacePage.REPLAY_HISTORY) }
-        Item("重置请求", Glyph.RotateCcw) { open(RepeaterDialog.RESET) }
-        Item("更多操作", Glyph.Settings2) { nav.push(WorkspacePage.MORE) }
-        Item("关闭当前标签", Glyph.X, destructive = true, onClick = close)
+        Item(uiText(R.string.all_send_history), Glyph.History) { nav.push(WorkspacePage.REPLAY_HISTORY) }
+        Item(uiText(R.string.repeater_reset_request), Glyph.RotateCcw) { open(RepeaterDialog.RESET) }
+        Item(uiText(R.string.more_options), Glyph.Settings2) { nav.push(WorkspacePage.MORE) }
+        Item(uiText(R.string.close_current_tab), Glyph.X, destructive = true, onClick = close)
     }
 }
 
@@ -166,9 +166,9 @@ private fun TabStrip(state: RepeaterState, active: RepeaterTab, modifier: Modifi
                         lines = 1, mono = tab.name.isEmpty() && tab.request.url.isNotBlank())
                     if (tab.sending) IconLine(Glyph.Clock, Active, 15)
                     else if (tab.hasUnsentEdits) Box(Modifier.size(6.dp).background(Accent, CircleShape)
-                        .semantics { stateDescription = "有未发送的修改" })
+                        .semantics { stateDescription = uiText(R.string.unsent_changes) })
                 }
-                if (selected) TinyButton(Glyph.X, "关闭标签", color, box = 38, size = 16, onClick = close)
+                if (selected) TinyButton(Glyph.X, uiText(R.string.repeater_close_tab), color, box = 38, size = 16, onClick = close)
             }
         }
     }
@@ -180,18 +180,18 @@ private fun TabHistory(app: CapApp, tab: RepeaterTab, close: () -> Unit, history
     val byId = remember(records, tab.source) {
         records.filter { it.str("Session") == tab.source?.session }.associateBy { it.str("ID") }
     }
-    Sheet("本标签发送历史", close, scrollable = false, footer = {
-        Footer("全部发送历史", click = history)
+    Sheet(uiText(R.string.tab_history), close, scrollable = false, footer = {
+        Footer(uiText(R.string.all_send_history), click = history)
     }) {
-        Note("点选记录查看响应。选择「载入请求」才会替换编辑内容。")
+        Note(uiText(R.string.tap_a_record_to_view_its))
         LazyColumn(Modifier.fillMaxSize()) {
-            if (tab.runs.isEmpty()) item { Note("当前标签还没有发送过请求。") }
+            if (tab.runs.isEmpty()) item { Note(uiText(R.string.no_requests_sent_from_this_tab)) }
             items(tab.runs.indices.reversed().toList(), key = { tab.runs[it] }) { index ->
                 val row = byId[tab.runs[index]]
-                if (row == null) Note("第 ${index + 1} 次发送的记录已移出内存。")
+                if (row == null) Note(uiText(R.string.send_is_no_longer_in_memory, index + 1))
                 else ReplaySummary(app, row, { tab.show(index); close() }) {
                     val label = "${index + 1}"
-                    Tag(if (row.archiveOnly) "存档 · $label" else label,
+                    Tag(if (row.archiveOnly) uiText(R.string.archive, label) else label,
                         if (tab.position == index) Tone.ORANGE else Tone.NEUTRAL, true)
                 }
             }

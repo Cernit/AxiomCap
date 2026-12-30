@@ -12,12 +12,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 
-private val markers = linkedMapOf(
-    "orange" to "橙色",
-    "red" to "红色",
-    "green" to "绿色",
-    "blue" to "蓝色",
-    "purple" to "紫色",
+private val markers get() = linkedMapOf(
+    "orange" to uiText(R.string.orange),
+    "red" to uiText(R.string.red),
+    "green" to uiText(R.string.green),
+    "blue" to uiText(R.string.blue),
+    "purple" to uiText(R.string.purple),
 )
 
 @Composable
@@ -30,8 +30,8 @@ private fun markerColor(id: String) = when (id) {
     else -> Shade
 }
 
-val annotationChoices =
-    mapOf("" to "不限", "any" to "有标记或备注", "note" to "有备注", "color" to "有颜色标记") + markers
+val annotationChoices get() =
+    mapOf("" to uiText(R.string.any), "any" to uiText(R.string.marked_or_annotated), "note" to uiText(R.string.with_notes), "color" to uiText(R.string.color_marked)) + markers
 
 fun Json.annotated() = str("Highlight").isNotEmpty() || str("Comment").isNotEmpty()
 
@@ -39,7 +39,7 @@ fun Json.annotated() = str("Highlight").isNotEmpty() || str("Comment").isNotEmpt
 fun Modifier.recordMark(x: Json): Modifier {
     val marker = markers[x.str("Highlight")] ?: return this
     val color = markerColor(x.str("Highlight"))
-    return semantics { stateDescription = marker + "标记" }
+    return semantics { stateDescription = uiText(R.string.colored_mark, marker) }
         .drawBehind {
             val xPos = 7.dp.toPx()
             drawLine(
@@ -58,7 +58,7 @@ fun AnnotationSummary(x: Json, click: () -> Unit) {
     HLine(Modifier.fillMaxWidth().clickable(onClick = click).gutter().padding(bottom = 12.dp)) {
         if (marker != null) Box(Modifier.size(10.dp).background(markerColor(x.str("Highlight")), CircleShape))
         Label(
-            x.str("Comment").ifEmpty { marker.orEmpty() + "标记" },
+            x.str("Comment").ifEmpty { if (marker == null) uiText(R.string.mark) else uiText(R.string.colored_mark, marker) },
             Modifier.weight(1f),
             14,
             Body,
@@ -77,10 +77,10 @@ fun AnnotationSheet(app: CapApp, x: Json, close: () -> Unit) {
     val count = comment.codePointCount(0, comment.length)
     val changed = highlight != original.str("Highlight") || comment.trim() != original.str("Comment")
     Sheet(
-        "标记与备注",
+        uiText(R.string.marks_and_notes),
         close,
         footer = {
-            Footer("应用标记", "取消", close, !busy && changed && count <= 500) {
+            Footer(uiText(R.string.apply_mark), uiText(R.string.cancel), close, !busy && changed && count <= 500) {
                 busy = true
                 app.work {
                     try {
@@ -100,20 +100,20 @@ fun AnnotationSheet(app: CapApp, x: Json, close: () -> Unit) {
             mono = true,
             lines = 2,
         )
-        Section("标记颜色", markers[highlight] ?: "无颜色") {
+        Section(uiText(R.string.mark_color), markers[highlight] ?: uiText(R.string.no_color)) {
             if (highlight.isNotEmpty() || comment.isNotEmpty())
-                Link("清空") {
+                Link(uiText(R.string.clear)) {
                     highlight = ""
                     comment = ""
                 }
         }
         MarkerPicker(highlight) { highlight = it }
-        Section("备注", "$count / 500")
-        Entry(comment, Modifier.fillMaxWidth().gutter(), "填写备注", multi = true, mono = false) {
+        Section(uiText(R.string.notes), "$count / 500")
+        Entry(comment, Modifier.fillMaxWidth().gutter(), uiText(R.string.add_a_note), multi = true, mono = false) {
             comment = it
         }
-        if (count > 500) Note("备注超过 500 个字符，请精简后再保存。", true)
-        Note("标记和备注随会话保存，导出时默认包含备注。返回列表后可按颜色或备注筛选。")
+        if (count > 500) Note(uiText(R.string.shorten_the_note_to_characters_or), true)
+        Note(uiText(R.string.marks_and_notes_are_saved_with))
     }
 }
 
@@ -126,7 +126,7 @@ internal fun MarkerPicker(highlight: String?, change: (String) -> Unit) {
             Box(
                 Modifier.weight(1f).height(48.dp)
                     .selectable(selected, role = Role.RadioButton) { change(key) }
-                    .semantics { contentDescription = marker ?: "无颜色" },
+                    .semantics { contentDescription = marker ?: uiText(R.string.no_color) },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(

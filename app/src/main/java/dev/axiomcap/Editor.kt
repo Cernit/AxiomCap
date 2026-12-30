@@ -107,7 +107,7 @@ internal fun ExchangeEditor(
     if (history) ReplayVersionSheet(app, x, { history = false }) { previous ->
         val data = previous.body()
         require(if (raw == null) data.contentEquals(m.body()) else data.text() != null) {
-            "该版本的二进制正文不同，请直接打开对应的重放记录"
+            uiText(R.string.binary_body_differs_open_that_replay)
         }
         load(previous)
     }
@@ -115,9 +115,9 @@ internal fun ExchangeEditor(
         ReplayConfirmation(review, m.str("URL"), { confirm = null }) { commit("重放", review) }
     }
     if (full && !expired) {
-        Page("编辑正文", { full = false }, action = { Link("完成") { full = false } }) {
+        Page(uiText(R.string.edit_body), { full = false }, action = { Link(uiText(R.string.done)) { full = false } }) {
             Scroll {
-                if (isJson) Section(if (valid) "JSON 有效" else "JSON 无效")
+                if (isJson) Section(if (valid) uiText(R.string.valid_json) else uiText(R.string.invalid_json))
                 CodeBox(body, original = raw) { body = it }
             }
         }
@@ -125,30 +125,30 @@ internal fun ExchangeEditor(
     }
     val title =
         when {
-            replay -> "独立重放"
-            else -> "处理断点"
+            replay -> uiText(R.string.capturemethodguide_replay)
+            else -> uiText(R.string.review_breakpoint)
         }
     Page(
         title,
         close,
         action = {
             if (replay) {
-                TinyButton(Glyph.History, "发送历史", enabled = !submitting) { history = true }
-            } else Link("队列 (${app.pending.size})") { queue() }
+                TinyButton(Glyph.History, uiText(R.string.send_history), enabled = !submitting) { history = true }
+            } else Link(uiText(R.string.queue, app.pending.size)) { queue() }
         },
         footer = {
             if (error != "" && !expired) Note(error, true)
             when {
-                expired -> Footer("返回等待队列") { queue() }
+                expired -> Footer(uiText(R.string.back_to_queue)) { queue() }
                 replay -> Dock {
-                    Act("重置", Modifier.weight(1f), Style.Alt, enabled = !submitting,
+                    Act(uiText(R.string.reset), Modifier.weight(1f), Style.Alt, enabled = !submitting,
                         height = 46) { load(m) }
-                    Act("确认发送", Modifier.weight(1.4f), enabled = !submitting, icon = Glyph.Send, height = 46) { commit("预览重放") }
+                    Act(uiText(R.string.confirm_send), Modifier.weight(1.4f), enabled = !submitting, icon = Glyph.Send, height = 46) { commit("预览重放") }
                 }
                 else ->
                     FooterRow {
                         Act(
-                            if (request) "终止请求" else "终止交付",
+                            if (request) uiText(R.string.end_request) else uiText(R.string.end_delivery),
                             Modifier.weight(100f),
                             Style.DangerAlt,
                             !submitting,
@@ -156,11 +156,11 @@ internal fun ExchangeEditor(
                         ) {
                             commit("已终止")
                         }
-                        Act("原样放行", Modifier.weight(102f), Style.Alt, !submitting, size = 14) {
+                        Act(uiText(R.string.allow_as_is), Modifier.weight(102f), Style.Alt, !submitting, size = 14) {
                             commit("原样放行")
                         }
                         Act(
-                            "修改后放行",
+                            uiText(R.string.editor_edit_and_allow),
                             Modifier.weight(150f),
                             enabled = !submitting && changed,
                             size = 14,
@@ -174,16 +174,16 @@ internal fun ExchangeEditor(
         Scroll {
             if (replay) {
                 if (openRepeater != null) {
-                    InfoRow("发送到重发器", "带入当前编辑", icon = Glyph.Repeat2) {
+                    InfoRow(uiText(R.string.send_to_repeater), uiText(R.string.include_edits), icon = Glyph.Repeat2) {
                         if (!submitting) openRepeater(RepeaterRequest(method, url, headers, body.takeIf { raw != null }))
                     }
-                } else Notice("本次编辑不会更改原始请求。")
-                InfoRow("查看原记录", app.number(x) + " · " + x.str("Source").sourceLabel(), icon = Glyph.FileCode2, click = close)
+                } else Notice(uiText(R.string.the_original_request_will_stay_unchanged))
+                InfoRow(uiText(R.string.comparison_view_original), app.number(x) + " · " + x.str("Source").sourceLabel(), icon = Glyph.FileCode2, click = close)
                 Gap(12)
-                Section("请求地址")
+                Section(uiText(R.string.request_url))
                 HLine(Modifier.gutter()) {
-                    Entry(method, Modifier.width(86.dp), "方法") { method = it.uppercase().trim() }
-                    Entry(url, Modifier.weight(1f), "目标地址与参数", multi = true, minRows = 1) {
+                    Entry(method, Modifier.width(86.dp), uiText(R.string.repeatereditor_method)) { method = it.uppercase().trim() }
+                    Entry(url, Modifier.weight(1f), uiText(R.string.target_url_and_parameters), multi = true, minRows = 1) {
                         url = it.trim()
                     }
                 }
@@ -191,7 +191,7 @@ internal fun ExchangeEditor(
             } else {
                 if (!expired) {
                     HLine(Modifier.fillMaxWidth().background(Wash).gutter().heightIn(min = 42.dp)) {
-                        Label(if (request) "请求发出前" else "响应交付前", Modifier.weight(1f), 14, Active, bold = true)
+                        Label(if (request) uiText(R.string.before_sending) else uiText(R.string.before_delivery), Modifier.weight(1f), 14, Active, bold = true)
                         Label("$seconds s", color = Active, mono = true, bold = true)
                     }
                     Countdown(seconds)
@@ -206,18 +206,18 @@ internal fun ExchangeEditor(
                             latest
                                 ?.str(if (request) "RequestAction" else "ResponseAction")
                                 .orEmpty()
-                                .ifBlank { "等待已结束" },
+                                .ifBlank { uiText(R.string.wait_ended) },
                             Modifier.weight(1f),
                             16,
                             bold = true,
                         )
-                        Label("已失效", color = Muted)
+                        Label(uiText(R.string.expired), color = Muted)
                     }
-                    Note("编辑内容未发送，无法继续放行或终止。")
+                    Note(uiText(R.string.edits_were_not_sent_this_exchange))
                 } else {
                     HLine(Modifier.gutter().heightIn(min = 42.dp)) {
-                        Label(if (request) "请求尚未发送" else "响应尚未交付", Modifier.weight(1f), 13, Muted)
-                        Label("等待超时将终止" + if (request) "请求" else "交付", size = 13, color = Muted)
+                        Label(if (request) uiText(R.string.request_not_yet_sent) else uiText(R.string.response_not_yet_delivered), Modifier.weight(1f), 13, Muted)
+                        Label(uiText(R.string.timeout_ends) + if (request) uiText(R.string.request) else uiText(R.string.delivery), size = 13, color = Muted)
                     }
                 }
             }
@@ -227,13 +227,13 @@ internal fun ExchangeEditor(
                 it.substringBefore(':').trim().equals("Content-Type", true) &&
                     it.substringAfter(':').substringBefore(';').trim().equals(FORM_TYPE, true)
             }
-            val prefix = if (request) "请求" else "响应"
+            val prefix = if (request) uiText(R.string.request) else uiText(R.string.response)
             val count = headers.lines().count { it.isNotBlank() }
             Tabs(
                 listOf(
-                    if (request) "参数  $queryCount" else "状态码  $code",
-                    "${prefix}头  $count",
-                    "${prefix}正文",
+                    if (request) uiText(R.string.editor_parameters, queryCount) else uiText(R.string.editor_status, code),
+                    uiText(R.string.editor_headers, prefix, count),
+                    uiText(R.string.editor_body, prefix),
                 ),
                 tab,
             ) {
@@ -246,13 +246,13 @@ internal fun ExchangeEditor(
                     else if (request) {
                         if (!replay) {
                             HLine(Modifier.gutter()) {
-                                Entry(method, Modifier.width(86.dp), "方法") {
+                                Entry(method, Modifier.width(86.dp), uiText(R.string.repeatereditor_method)) {
                                     method = it.uppercase().trim()
                                 }
                                 Entry(
                                     url,
                                     Modifier.weight(1f),
-                                    "目标地址与参数",
+                                    uiText(R.string.target_url_and_parameters),
                                     multi = true,
                                     minRows = 1,
                                 ) {
@@ -260,91 +260,91 @@ internal fun ExchangeEditor(
                                 }
                             }
                         }
-                        Section("查询参数")
+                        Section(uiText(R.string.query_parameters))
                         ParameterEditor(query, false) { url = url.withQuery(it) }
                         if (form) {
                             Gap(10)
-                            Section("表单参数")
+                            Section(uiText(R.string.form_parameters))
                             ParameterEditor(body, true) { body = it }
-                            Note("表单参数和请求正文同步更新，加号按空格处理。")
+                            Note(uiText(R.string.form_parameters_and_body_stay_in))
                         }
                     } else
-                        Entry(code, Modifier.gutter().fillMaxWidth(), "响应状态") { code = it.trim() }
+                        Entry(code, Modifier.gutter().fillMaxWidth(), uiText(R.string.response_status)) { code = it.trim() }
                 }
                 1 -> {
                     Gap(14)
                     if (expired) BodyText(headers, dim = true)
                     else {
-                        Entry(headers, Modifier.gutter().fillMaxWidth(), "头部（每行一项）", true) {
+                        Entry(headers, Modifier.gutter().fillMaxWidth(), uiText(R.string.headers_one_per_line), true) {
                             headers = it
                         }
-                        Note("Host 与长度自动计算。编辑器显示真实字段，请留意认证信息。")
+                        Note(uiText(R.string.host_and_length_are_calculated_automatically))
                     }
                 }
                 2 -> {
-                    Section(if (!replay && !request) "上游响应正文" else "原始正文", m.type().take(18)) {
+                    Section(if (!replay && !request) uiText(R.string.upstream_response_body) else uiText(R.string.original_body), m.type().take(18)) {
                         Pill(
-                            if (expanded) "收起" else "展开",
+                            if (expanded) uiText(R.string.collapse) else uiText(R.string.expand),
                             if (expanded) Glyph.ChevronUp else Glyph.ChevronDown,
                         ) {
                             expanded = !expanded
                         }
                     }
-                    if (expanded) BodyText(raw?.ifEmpty { "正文为空  ·  0 B" } ?: "二进制或压缩内容")
+                    if (expanded) BodyText(raw?.ifEmpty { uiText(R.string.empty_body_b) } ?: uiText(R.string.binary_or_compressed_data))
                     Gap(6)
                     when {
-                        raw == null -> Note("将保留原二进制正文，不支持文本改写。", true)
+                        raw == null -> Note(uiText(R.string.original_binary_body_preserved_text_editing), true)
                         expired -> {
-                            Section("未发送的修改")
+                            Section(uiText(R.string.unsent_edits))
                             BodyText(body, dim = true)
                         }
                         else -> {
                             HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 50.dp), 5) {
-                                Label("编辑正文", Modifier.weight(1f), 15, bold = true)
+                                Label(uiText(R.string.edit_body), Modifier.weight(1f), 15, bold = true)
                                 if (isJson)
                                     Pill(
-                                        if (valid) "JSON 有效" else "JSON 无效",
+                                        if (valid) uiText(R.string.valid_json) else uiText(R.string.invalid_json),
                                         if (valid) Glyph.CircleCheck else Glyph.CircleX,
                                         if (valid) Green else Danger,
                                     )
-                                Pill("全屏", Glyph.Maximize2) { full = true }
-                                Pill("还原", Glyph.RotateCcw) { body = raw }
+                                Pill(uiText(R.string.full_screen), Glyph.Maximize2) { full = true }
+                                Pill(uiText(R.string.restore), Glyph.RotateCcw) { body = raw }
                             }
                             CodeBox(body, original = raw) { body = it }
-                            if (!replay) Notice("原文 ${raw.toByteArray().size} B · 修改后 ${body.toByteArray().size} B" +
-                                if (isJson) (if (valid) " · JSON 有效" else " · JSON 无效") else "",
+                            if (!replay) Notice(uiText(R.string.original_b_edited_b, raw.toByteArray().size, body.toByteArray().size) +
+                                if (isJson) (if (valid) uiText(R.string.editor_valid_json) else uiText(R.string.editor_invalid_json)) else "",
                                 if (valid) Tone.GREEN else Tone.GOLD, if (valid) Glyph.CircleCheck else Glyph.TriangleAlert)
                         }
                     }
                 }
             }
             Gap(20)
-            if (expired) Note("此交换已失效，仅保留修改内容供核对。")
+            if (expired) Note(uiText(R.string.exchange_expired_edits_remain_available_for))
             else {
                 if (replay) {
                     DividerLine(false)
                     Gap(12)
-                    Section("修改预览", if (changed) "已修改" else "无改动")
+                    Section(uiText(R.string.preview_edits), if (changed) uiText(R.string.modified) else uiText(R.string.unchanged))
                     val before = m.str("Method") + " " + m.str("URL")
                     val after = "$method $url"
-                    ChangePreview("原请求", before, after, true)
-                    ChangePreview("重放", after, before, false)
+                    ChangePreview(uiText(R.string.editor_original_request), before, after, true)
+                    ChangePreview(uiText(R.string.replay), after, before, false)
                 }
                 if (raw != null && body != raw) {
                     val first = raw.commonPrefixWith(body).count { it == '\n' } + 1
                     Label(
-                        "已修改正文（${raw.toByteArray().size} B 改为 ${body.toByteArray().size} B，第 $first 行起）。",
+                        uiText(R.string.body_changed_from_b_to_b, raw.toByteArray().size, body.toByteArray().size, first),
                         Modifier.gutter(),
                         14,
                         bold = true,
                     )
                 }
-                if (headers != originalHeaders) Note("已修改${prefix}头。")
+                if (headers != originalHeaders) Note(uiText(R.string.headers_changed, prefix))
                 Note(
                     when {
-                        replay -> "使用 AxiomCap 当前的网络出口。新响应只在重放记录中显示。"
-                        request -> "放行后将发往服务端，终止后服务端不会收到本次请求。"
-                        else -> "响应将交付原应用。终止交付无法撤销服务端已执行的操作。"
+                        replay -> uiText(R.string.uses_axiomcaps_current_network_connection_the)
+                        request -> uiText(R.string.allow_to_send_to_the_server)
+                        else -> uiText(R.string.the_response_goes_to_the_original)
                     }
                 )
             }
@@ -356,10 +356,10 @@ internal fun ExchangeEditor(
 internal fun ParameterEditor(input: String, form: Boolean, update: (String) -> Unit) {
     val pairs = remember(input, form) { parameters(input, form).take(65).toList() }
     if (pairs.size > 64) {
-        Note(if (form) "表单超过 64 项，请直接编辑正文。" else "查询参数超过 64 项，请直接编辑地址。")
+        Note(if (form) uiText(R.string.over_form_fields_edit_the_body) else uiText(R.string.over_query_parameters_edit_the_url))
         return
     }
-    val label = if (form) "表单" else "参数"
+    val label = if (form) uiText(R.string.form) else uiText(R.string.parameters)
     val keyboard = KeyboardOptions(autoCorrectEnabled = false)
     fun save(at: Int, replacement: String?) {
         val next = pairs.map { it.raw }.toMutableList()
@@ -370,19 +370,19 @@ internal fun ParameterEditor(input: String, form: Boolean, update: (String) -> U
     }
     pairs.forEachIndexed { i, pair ->
         HLine(Modifier.gutter().padding(vertical = 5.dp)) {
-            Entry(pair.decode(pair.name), Modifier.weight(1f), "${label}名", keyboardOptions = keyboard) {
+            Entry(pair.decode(pair.name), Modifier.weight(1f), uiText(R.string.name, label), keyboardOptions = keyboard) {
                 save(i, pair.rename(it))
             }
-            Entry(pair.decode(pair.value), Modifier.weight(1.1f), "${label}值", keyboardOptions = keyboard) {
+            Entry(pair.decode(pair.value), Modifier.weight(1.1f), uiText(R.string.value, label), keyboardOptions = keyboard) {
                 save(i, pair.replaceValue(it))
             }
-            TinyButton(Glyph.CircleMinus, "删除${label}", Muted, 36, 20) {
+            TinyButton(Glyph.CircleMinus, uiText(R.string.editor_delete, label), Muted, 36, 20) {
                 save(i, null)
             }
         }
     }
     Box(Modifier.padding(horizontal = 10.dp)) {
-        Link(if (form) "添加表单参数" else "添加参数", icon = Glyph.Plus) { save(pairs.size, "=") }
+        Link(if (form) uiText(R.string.add_form_parameter) else uiText(R.string.add_parameter), icon = Glyph.Plus) { save(pairs.size, "=") }
     }
 }
 
@@ -431,23 +431,23 @@ internal fun ReplayConfirmation(
     val changed = origin != null && (!origin.scheme.equals(target.scheme, true) ||
         !origin.encodedAuthority.equals(target.encodedAuthority, true))
     Confirm(
-        if (origin == null) "确认发送新请求？" else "确认独立重放？",
-        if (demo) "本次请求在本机处理，无需联网。"
-            else if (origin == null) "将从手机发送这条请求。"
-            else "服务端将再次收到请求，可能重复提交数据。原应用不会收到新响应。",
-        "发送新请求", close,
+        if (origin == null) uiText(R.string.send_new_request) else uiText(R.string.replay_request),
+        if (demo) uiText(R.string.processed_locally_without_network_access)
+            else if (origin == null) uiText(R.string.this_request_will_be_sent_from)
+            else uiText(R.string.the_server_will_receive_another_request),
+        uiText(R.string.editor_send_new_request), close,
         preview = {
             if (destination != null) {
-                Label("记录到「${destination.title}」", size = 15, bold = true, lines = 2)
+                Label(uiText(R.string.save_to, destination.title), size = 15, bold = true, lines = 2)
                 Label(destination.detail, size = 13, color = if (destination.warning) Gold else Muted)
             }
             Label("${target.scheme}://${target.encodedAuthority}", color = if (changed) Danger else Ink,
                 size = 16, mono = true, bold = true)
-            if (changed) Label("目标已更改，请核对 Cookie、认证头和正文是否适合发送到此地址。", color = Danger)
+            if (changed) Label(uiText(R.string.target_changed_check_that_cookies_authentication), color = Danger)
             val path = target.encodedPath.orEmpty().ifEmpty { "/" } +
                 target.encodedQuery?.let { "?$it" }.orEmpty()
             Label(review.report.getString("Method") + "  " + path, size = 15, mono = true)
-            Label("正文 ${review.report.getInt("Bytes")} B", size = 13, color = Muted)
+            Label(uiText(R.string.body_b, review.report.getInt("Bytes")), size = 13, color = Muted)
             EvictionWarning(review.report)
         }, accept = send,
     )

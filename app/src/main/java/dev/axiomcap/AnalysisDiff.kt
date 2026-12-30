@@ -92,7 +92,7 @@ internal fun sampleChanges(
     }
     val sa = statuses(a)
     val sb = statuses(b)
-    val statusChange = if (sa == sb) null else SampleChange("状态", format(sa), format(sb))
+    val statusChange = if (sa == sb) null else SampleChange(uiText(R.string.status), format(sa), format(sb))
     if (!aggregate && statusChange != null) add(statusChange)
     for (position in before.keys + after.keys) {
         val left = before[position].orEmpty()

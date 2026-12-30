@@ -41,9 +41,9 @@ internal fun Rules(nav: WorkspaceNavigator, edit: (Json) -> Unit) {
     val app = nav.app
     val tabs = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize()) {
-        AppBar("规则") {
-            Link("规则组", Active, Glyph.ListFilter) { nav.push(WorkspacePage.RULE_GROUPS) }
-            TinyButton(Glyph.Bell, "断点通知") { nav.push(WorkspacePage.NOTIFICATIONS) }
+        AppBar(uiText(R.string.rules)) {
+            Link(uiText(R.string.rule_groups), Active, Glyph.ListFilter) { nav.push(WorkspacePage.RULE_GROUPS) }
+            TinyButton(Glyph.Bell, uiText(R.string.breakpoint_alerts)) { nav.push(WorkspacePage.NOTIFICATIONS) }
             MoreButton { nav.push(WorkspacePage.MORE) }
         }
         Tabs(RuleTab.entries.map { it.title }, app.ruleTab.ordinal) { app.ruleTab = RuleTab.entries[it] }
@@ -64,9 +64,9 @@ internal fun PendingLink(app: CapApp, open: (String) -> Unit) {
             .gutter().heightIn(min = 44.dp), 7,
     ) {
         IconLine(Glyph.CirclePause, Active, 18)
-        Label("${app.pending.size} 个断点待处理", size = 13, bold = true, color = Active)
+        Label(uiText(R.string.rules_pending_breakpoints, app.pending.size), size = 13, bold = true, color = Active)
         Label("${entry.seconds(rememberNow())} s", Modifier.weight(1f), 13, Active, mono = true)
-        Label("立即处理", size = 13, color = Active, bold = true)
+        Label(uiText(R.string.review_now), size = 13, color = Active, bold = true)
         IconLine(Glyph.ChevronRight, Active, 16)
     }
 }
@@ -75,19 +75,19 @@ internal fun PendingLink(app: CapApp, open: (String) -> Unit) {
 internal fun NotificationSheet(app: CapApp, close: () -> Unit) {
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         app.setAlerts(it)
-        if (!it) app.message = "系统通知未授权"
+        if (!it) app.message = uiText(R.string.notifications_not_allowed)
     }
     val allowed = Build.VERSION.SDK_INT < 33 ||
         app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    Sheet("断点通知", close) {
-        Setting("后台命中通知", Glyph.Bell, subtitle = "切到目标应用后也能收到断点提醒", trailing = {
-            Toggle(app.pendingAlerts && allowed, "后台命中通知") {
+    Sheet(uiText(R.string.breakpoint_alerts), close) {
+        Setting(uiText(R.string.background_alerts), Glyph.Bell, subtitle = uiText(R.string.receive_breakpoint_alerts_while_using_the), trailing = {
+            Toggle(app.pendingAlerts && allowed, uiText(R.string.background_alerts)) {
                 if (it && !allowed) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 else app.setAlerts(it)
             }
         })
-        Notice("每条请求最多等待 60 秒，超时自动终止。关闭提醒不会改变断点规则。")
-        Act("完成", Modifier.fillMaxWidth().gutter(), click = close)
+        Notice(uiText(R.string.requests_time_out_after_seconds_turning))
+        Act(uiText(R.string.done), Modifier.fillMaxWidth().gutter(), click = close)
     }
 }
 
@@ -98,7 +98,7 @@ private fun CapApp.passUnmodified(entries: List<Json>) = work {
         }
     }
     refresh()
-    message = "已放行 $n 项" + if (n < entries.size) "，其余已失效" else ""
+    message = uiText(R.string.allowed, n) + if (n < entries.size) uiText(R.string.others_expired) else ""
 }
 
 @Composable
@@ -112,13 +112,13 @@ private fun Breakpoints(app: CapApp, edit: (Json) -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(bottom = 20.dp)) {
         item {
             if (!app.methodSetup.capabilities.controlsTraffic)
-                Notice("旁路观察期间断点不生效。已保存的规则可在下次使用 VPN 或透明代理时生效。", Tone.GOLD)
-            Section("等待处理") {
+                Notice(uiText(R.string.breakpoints_are_inactive_in_passive_mode), Tone.GOLD)
+            Section(uiText(R.string.pending)) {
                 Tag(pending.size.toString(), if (pending.isEmpty()) Tone.NEUTRAL else Tone.ORANGE)
             }
             if (pending.isEmpty()) GroupCard {
-                Setting("暂无等待中的断点", Glyph.CirclePause,
-                    subtitle = if (app.debug) "命中时可从任意主页进入处理" else "下一次可控抓包时生效",
+                Setting(uiText(R.string.no_pending_breakpoints), Glyph.CirclePause,
+                    subtitle = if (app.debug) uiText(R.string.review_hits_from_any_main_page) else uiText(R.string.applies_to_the_next_supported_capture),
                     trailing = { IconLine(Glyph.Check, Green, 19) })
             }
         }
@@ -127,7 +127,7 @@ private fun Breakpoints(app: CapApp, edit: (Json) -> Unit) {
                 Column(Modifier.fillMaxWidth().clickable { app.selected = x.str("ID") }.padding(16.dp)) {
                     val seconds = x.seconds(rememberNow())
                     HLine {
-                        Tag(if (x.str("State") == "等待请求") "请求发出前" else "响应交付前", Tone.ORANGE)
+                        Tag(if (x.str("State") == "等待请求") uiText(R.string.before_sending) else uiText(R.string.before_delivery), Tone.ORANGE)
                         Spacer(Modifier.weight(1f))
                         Label("$seconds s", color = Active, mono = true, bold = true)
                     }
@@ -139,14 +139,14 @@ private fun Breakpoints(app: CapApp, edit: (Json) -> Unit) {
                         Endpoint(x.str("Path"), Modifier.weight(1f), lines = 2)
                     }
                     Gap(4)
-                    Label(x.title() + " · " + appName(x.str("App").ifBlank { "归属未知" }),
+                    Label(x.title() + " · " + appName(x.str("App").ifBlank { uiText(R.string.unknown_app) }),
                         size = 13, color = Muted, lines = 2)
                     Gap(12)
                     HLine {
-                        Act("原样放行", Modifier.weight(1f), Style.Alt, seconds > 0, height = 42, size = 14) {
+                        Act(uiText(R.string.allow_as_is), Modifier.weight(1f), Style.Alt, seconds > 0, height = 42, size = 14) {
                             app.passUnmodified(listOf(x))
                         }
-                        Act("查看并处理", Modifier.weight(1f), enabled = seconds > 0,
+                        Act(uiText(R.string.review), Modifier.weight(1f), enabled = seconds > 0,
                             icon = Glyph.ArrowRight, height = 42, size = 14) { app.selected = x.str("ID") }
                     }
                 }
@@ -154,20 +154,20 @@ private fun Breakpoints(app: CapApp, edit: (Json) -> Unit) {
             Gap(9)
         }
         if (pending.size > 1) item {
-            Act("全部原样放行 (${pending.size})", Modifier.gutter().fillMaxWidth(), Style.Alt, icon = Glyph.CheckCheck) {
+            Act(uiText(R.string.allow_all_as_is, pending.size), Modifier.gutter().fillMaxWidth(), Style.Alt, icon = Glyph.CheckCheck) {
                 app.passUnmodified(pending)
             }
         }
         item {
             Gap(10)
-            Section("断点规则") { Link("添加", Active, Glyph.Plus) { edit(json("Action" to "request")) } }
-            if (app.rules.isEmpty()) Notice("从请求详情设置断点，可自动带入匹配条件。")
+            Section(uiText(R.string.breakpoint_rules)) { Link(uiText(R.string.add), Active, Glyph.Plus) { edit(json("Action" to "request")) } }
+            if (app.rules.isEmpty()) Notice(uiText(R.string.set_a_breakpoint_in_request_details))
         }
         ruleRows(app, app.rules, history, edit)
         item {
             Gap(8)
-            Section("处理记录")
-            if (history.isEmpty()) Label("还没有处理过断点。", Modifier.gutter(), 13, Muted)
+            Section(uiText(R.string.decision_history))
+            if (history.isEmpty()) Label(uiText(R.string.no_breakpoint_decisions_yet), Modifier.gutter(), 13, Muted)
         }
         items(history, key = { it.str("ID") }) { TrafficRow(app, it) }
     }
@@ -186,12 +186,12 @@ private fun LazyListScope.ruleRows(app: CapApp, rules: List<Json>, hits: List<Js
                 Column(Modifier.weight(1f)) {
                     HLine(space = 6) {
                         Label(r.str("Name"), Modifier.weight(1f, false), 15, bold = true, lines = 2)
-                        Tag(if (r.str("Action") == "request") "请求发出前" else "响应交付前", Tone.ORANGE)
+                        Tag(if (r.str("Action") == "request") uiText(R.string.before_sending) else uiText(R.string.before_delivery), Tone.ORANGE)
                     }
                     Gap(3)
                     Label(r.conditions(), color = Muted, size = 12, mono = true, lines = 2)
                     if (enabled || count > 0) {
-                        Label(app.applicability(r) + if (count > 0) " · 今日命中 $count 次" else "",
+                        Label(app.applicability(r) + if (count > 0) uiText(R.string.hits_today, count) else "",
                             size = 12, color = Muted)
                     }
                 }
@@ -211,7 +211,7 @@ fun Json.conditions() =
         .map { str(it) }
         .filter { it != "" && it != "0" }
         .joinToString("  ·  ")
-        .ifEmpty { "全部可解析请求" }
+        .ifEmpty { uiText(R.string.all_readable_requests) }
 
 @Composable
 fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
@@ -237,7 +237,7 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
             picker = false
         }
     if (delete)
-        Confirm("删除这条规则", "历史记录仍保留当时的命中原因。", "删除", { delete = false }) {
+        Confirm(uiText(R.string.delete_this_rule), uiText(R.string.past_records_retain_their_match_reasons), uiText(R.string.delete), { delete = false }) {
             if (app.update(initial, true, revision)) close()
         }
     val code = if (action == "response") status.toIntOrNull() ?: 0 else 0
@@ -255,10 +255,10 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
     fun save() {
         error =
             when {
-                host != "" && !validDomain(host) -> "请填写完整域名，IP 请填入地址栏"
-                ip != "" && !InetAddresses.isNumericAddress(ip) -> "IP 地址无效"
-                path != "" && (!path.startsWith("/") || '?' in path) -> "请填写以 / 开头且不含查询参数的路径"
-                action == "response" && status != "" && code !in 100..599 -> "状态码无效"
+                host != "" && !validDomain(host) -> uiText(R.string.enter_a_full_domain_use_the)
+                ip != "" && !InetAddresses.isNumericAddress(ip) -> uiText(R.string.invalid_ip_address)
+                path != "" && (!path.startsWith("/") || '?' in path) -> uiText(R.string.enter_a_path_starting_with_without)
+                action == "response" && status != "" && code !in 100..599 -> uiText(R.string.invalid_status_code)
                 else -> ""
             }
         if (error == "") {
@@ -266,7 +266,7 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
             rule.put(
                 "Name",
                 name.trim().ifEmpty {
-                    (if (action == "request") "请求断点" else "响应断点") +
+                    (if (action == "request") uiText(R.string.request_breakpoint) else uiText(R.string.response_breakpoint)) +
                         " · " +
                         listOf(host.ifEmpty { ip }, path)
                             .joinToString("")
@@ -279,7 +279,7 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
                 return
             }
             app.messageRule = rule.str("ID")
-            app.message = "规则 ${app.ruleNo(rule.str("ID"))} 已保存 · ${app.applicability(rule)}"
+            app.message = uiText(R.string.rule_saved, app.ruleNo(rule.str("ID")), app.applicability(rule))
             close()
         }
     }
@@ -292,49 +292,49 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
     }
     if (field != "")
         Sheet(field, { field = "" }) {
-            Entry(entry, Modifier.gutter().fillMaxWidth(), "留空表示不限", description = field) {
+            Entry(entry, Modifier.gutter().fillMaxWidth(), uiText(R.string.leave_blank_for_any), description = field) {
                 entry = it
             }
-            if (field == "应用包名")
-                Link("从应用列表选择") {
+            if (field == uiText(R.string.app_package))
+                Link(uiText(R.string.choose_from_apps)) {
                     field = ""
                     picker = true
                 }
-            if (field == "路径") Note("精确匹配路径，忽略查询参数。")
-            if (field == "请求头") Note("填写头名称，或名称与值，如 Accept: application/json 或 Host: api.test。")
+            if (field == uiText(R.string.path)) Note(uiText(R.string.match_the_exact_path_ignoring_query))
+            if (field == uiText(R.string.request_headers)) Note(uiText(R.string.enter_a_header_name_or_a))
             Gap(12)
-            Footer("确定", "取消", { field = "" }) {
+            Footer(uiText(R.string.ok), uiText(R.string.cancel), { field = "" }) {
                 val v = entry.trim()
                 when (field) {
-                    "规则名" -> name = v
-                    "方法" -> method = v.uppercase()
-                    "应用包名" -> target = v
-                    "域名" -> host = v.lowercase()
-                    "IP 地址" -> ip = v
-                    "路径" -> path = v
-                    "响应状态" -> status = v
-                    "请求头" -> header = v
+                    uiText(R.string.rule_name) -> name = v
+                    uiText(R.string.repeatereditor_method) -> method = v.uppercase()
+                    uiText(R.string.app_package) -> target = v
+                    uiText(R.string.domain) -> host = v.lowercase()
+                    uiText(R.string.ip_address) -> ip = v
+                    uiText(R.string.path) -> path = v
+                    uiText(R.string.response_status) -> status = v
+                    uiText(R.string.request_headers) -> header = v
                 }
                 field = ""
             }
         }
     val editing = initial.has("ID")
     Page(
-        if (editing) "编辑断点" else "新建断点",
+        if (editing) uiText(R.string.edit_breakpoint) else uiText(R.string.new_breakpoint),
         close,
-        action = { if (editing) Link("删除", Danger) { delete = true } },
+        action = { if (editing) Link(uiText(R.string.delete), Danger) { delete = true } },
         footer = {
             if (error != "") Note(error, true)
-            Footer(if (editing) "保存规则" else "保存并启用", "", close, click = ::save)
+            Footer(if (editing) uiText(R.string.save_rule) else uiText(R.string.save_and_enable), "", close, click = ::save)
         },
     ) {
         Scroll {
             Gap(4)
-            Section("暂停阶段")
+            Section(uiText(R.string.pause_at))
             Gap(6)
             Box(Modifier.gutter()) {
                 Segments(
-                    listOf("请求发出前", "响应交付前"),
+                    listOf(uiText(R.string.before_sending), uiText(R.string.before_delivery)),
                     types.indexOf(action),
                     46,
                 ) {
@@ -342,30 +342,30 @@ fun RuleEditor(app: CapApp, initial: Json, close: () -> Unit) {
                 }
             }
             Gap(12)
-            Note(if (action == "response") "服务端已返回响应，应用还没有收到。" else "请求尚未发往服务端，修改将影响这次请求。")
+            Note(if (action == "response") uiText(R.string.the_server_has_responded_the_app) else uiText(R.string.the_request_hasnt_been_sent_yet))
             Gap(14)
             DividerLine(false)
             Gap(10)
-            Section("匹配条件", "需全部满足")
-            InfoRow("应用", appName(target)) { edit("应用包名", target) }
-            InfoRow("方法", method.ifEmpty { "不限" }, true) { edit("方法", method) }
-            InfoRow("域名", host.ifEmpty { "不限" }, true) { edit("域名", host) }
-            InfoRow("路径（忽略参数）", path.ifEmpty { "不限" }, true) { edit("路径", path) }
+            Section(uiText(R.string.conditions), uiText(R.string.match_all))
+            InfoRow(uiText(R.string.apply), appName(target)) { edit(uiText(R.string.app_package), target) }
+            InfoRow(uiText(R.string.repeatereditor_method), method.ifEmpty { uiText(R.string.any) }, true) { edit(uiText(R.string.repeatereditor_method), method) }
+            InfoRow(uiText(R.string.domain), host.ifEmpty { uiText(R.string.any) }, true) { edit(uiText(R.string.domain), host) }
+            InfoRow(uiText(R.string.path_without_query), path.ifEmpty { uiText(R.string.any) }, true) { edit(uiText(R.string.path), path) }
             if (action == "response")
-                InfoRow("响应状态", status.ifEmpty { "不限" }, true) { edit("响应状态", status) }
-            if (extra || ip != "") InfoRow("IP 地址", ip.ifEmpty { "不限" }, true) { edit("IP 地址", ip) }
+                InfoRow(uiText(R.string.response_status), status.ifEmpty { uiText(R.string.any) }, true) { edit(uiText(R.string.response_status), status) }
+            if (extra || ip != "") InfoRow(uiText(R.string.ip_address), ip.ifEmpty { uiText(R.string.any) }, true) { edit(uiText(R.string.ip_address), ip) }
             if (extra || header != "")
-                InfoRow("请求头", header.ifEmpty { "不限" }, true) { edit("请求头", header) }
-            if (extra || editing) InfoRow("规则名", name.ifEmpty { "自动生成" }) { edit("规则名", name) }
+                InfoRow(uiText(R.string.request_headers), header.ifEmpty { uiText(R.string.any) }, true) { edit(uiText(R.string.request_headers), header) }
+            if (extra || editing) InfoRow(uiText(R.string.rule_name), name.ifEmpty { uiText(R.string.rules_automatic) }) { edit(uiText(R.string.rule_name), name) }
             if (!extra)
                 Box(Modifier.padding(horizontal = 10.dp)) {
-                    Link("添加条件", icon = Glyph.Plus) { extra = true }
+                    Link(uiText(R.string.add_condition), icon = Glyph.Plus) { extra = true }
                 }
             Gap(16)
             Note(
                 if (app.methodSetup.capabilities.controlsTraffic)
-                    "保存后，请在目标应用中重新发起请求。可暂停已完整取得的 HTTP/1.x、HTTP/2 和 HTTP/3 请求或响应。长连接消息仅供查看。"
-                else "可预先保存断点，旁路观察期间不生效。"
+                    uiText(R.string.after_saving_make_a_new_request)
+                else uiText(R.string.breakpoints_can_be_saved_ahead_of)
             )
         }
     }

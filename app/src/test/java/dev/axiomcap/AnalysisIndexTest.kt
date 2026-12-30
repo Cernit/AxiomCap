@@ -3,7 +3,7 @@ package dev.axiomcap
 import org.junit.Assert.*
 import org.junit.Test
 
-class AnalysisIndexTest {
+class AnalysisIndexTest : LocalizedTest() {
     private val route = InterfaceKey("https://shop.test", "GET", "/items/{id}", "HTTP")
 
     private fun row(id: Int, query: String, path: String = "/items/1") =

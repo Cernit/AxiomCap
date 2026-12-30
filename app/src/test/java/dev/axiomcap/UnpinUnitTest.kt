@@ -3,7 +3,7 @@ package dev.axiomcap
 import org.junit.Assert.*
 import org.junit.Test
 
-class UnpinUnitTest {
+class UnpinUnitTest : LocalizedTest() {
     private val sampleSha = "a".repeat(64)
     private val sampleSubHash = "1821605e"
     private val sampleMacKey = "b".repeat(64)

@@ -57,8 +57,10 @@ internal fun Json.repeaterRequest(archived: Boolean = false): RepeaterRequest {
     )
 }
 
-internal enum class RequestPart(val title: String) {
-    PARAMETERS("参数"), HEADERS("请求头"), BODY("正文"), RAW("原文"),
+internal enum class RequestPart(private val titleRes: Int) {
+    PARAMETERS(R.string.parameters), HEADERS(R.string.request_headers), BODY(R.string.body), RAW(R.string.repeaterstate_raw);
+
+    val title get() = uiText(titleRes)
 }
 
 internal class RepeaterTab(
@@ -111,7 +113,7 @@ internal class RepeaterTab(
         private set
     var canceling by mutableStateOf(false)
     val title get() = name.ifBlank {
-        if (request.url.isBlank()) "新请求" else request.path.substringBefore('?').takeUnless { it == "/" }
+        if (request.url.isBlank()) uiText(R.string.new_request) else request.path.substringBefore('?').takeUnless { it == "/" }
             ?: request.authority.substringAfterLast('@')
     }
 
@@ -121,7 +123,7 @@ internal class RepeaterTab(
         val chars = fields.sumOf { it.length.toLong() }
         if (chars <= MAX_EDITOR_BYTES / 3 ||
             chars <= MAX_EDITOR_BYTES && fields.sumOf { it.toByteArray().size } <= MAX_EDITOR_BYTES) return true
-        issue = "编辑内容超过 256 KiB，已保留上次输入。发送时请求头和正文各限 64 KiB。"
+        issue = uiText(R.string.edit_exceeds_kib_previous_input_kept)
         return false
     }
 
@@ -161,12 +163,12 @@ internal class RepeaterTab(
         issue = ""
         if (next == RequestPart.RAW) {
             if (request.body == null) {
-                issue = "二进制正文将按原始字节保留，请在参数和请求头中编辑。"
+                issue = uiText(R.string.original_binary_bytes_preserved_edit_parameters)
                 return
             }
             if (request.url.isNotEmpty() && (!request.url.startsWith("$scheme://", true) ||
                     request.authority.isBlank() || '#' in request.url)) {
-                issue = "请先填写完整的 HTTP(S) 网址，或清空地址后粘贴原文。"
+                issue = uiText(R.string.repeaterstate_enter_a_full_http_s_url)
                 return
             }
             val message = request.raw(version)
@@ -217,7 +219,7 @@ internal class RepeaterTab(
     }
 
     fun copyAs(next: Int) = RepeaterTab(next, source, version, original, request,
-        name = if (name.isBlank()) "" else name.take(28) + " 副本",
+        name = if (name.isBlank()) "" else name.take(28) + uiText(R.string.repeaterstate_copy),
         workspace = workspace, archivedSource = archivedSource).also {
         it.raw = raw
         it.scheme = scheme
@@ -326,7 +328,7 @@ internal class RepeaterState(private val app: CapApp) {
 
     private fun add(create: (Int) -> RepeaterTab): Boolean {
         if (full) {
-            app.message = "最多打开 $REPEATER_LIMIT 个重发标签，请先关闭一个。"
+            app.message = uiText(R.string.limit_of_tabs_reached_close_one, REPEATER_LIMIT)
             return false
         }
         val tab = create(next++)
@@ -344,7 +346,7 @@ internal class RepeaterState(private val app: CapApp) {
         val source = RepeaterSource(x.str("Session"), x.str("ID"))
         val archived = x.optLong("RowVersion") < 0 && app.storedStatus(source.session) != null
         if (!x.repeaterCandidate() || x.isNull("Request") || !archived && app.rows.none(source::matches)) {
-            app.message = "请求已移出或无法查看，请重新选择。"
+            app.message = uiText(R.string.request_unavailable_select_again)
             return false
         }
         val request = x.getJSONObject("Request")
@@ -360,7 +362,7 @@ internal class RepeaterState(private val app: CapApp) {
 
     suspend fun openArchived(row: Json, timeline: RepeaterTimeline? = null): Boolean {
         val ref = RepeaterSource(row.str("Session"), row.str("ID"))
-        check(row.archiveOnly && ref.session == workspace && records.any { it === row }) { "存档已变化，请重新选择。" }
+        check(row.archiveOnly && ref.session == workspace && records.any { it === row }) { uiText(R.string.archive_changed_select_again) }
         val group = timeline?.group ?: sources.links(workspace).first { it.id == ref.id }.group
         fun existing() = tabs.find { it.workspace == workspace && it.group == group }
         existing()?.let { select(it); return true }
@@ -378,7 +380,7 @@ internal class RepeaterState(private val app: CapApp) {
             origin to detail
         }
         check(ref.matches(last) && ref.session == workspace && records.any { it === row } && !last.isNull("Request")) {
-            "存档已变化，请重新选择。"
+            uiText(R.string.archive_changed_select_again)
         }
         existing()?.let { select(it); return true }
         val liveOrigin = sourceRow != null && !sourceRow.archiveOnly &&
@@ -415,7 +417,7 @@ internal class RepeaterState(private val app: CapApp) {
         }
         check(last.str("Session") == session && last.str("RepeaterID") == timeline.group &&
             last.repeaterWorkspace() == workspace && last.repeaterCandidate() &&
-            app.rows.any { it.str("ID") == latest && it.str("Session") == session }) { "发送记录已变化，请重新选择。" }
+            app.rows.any { it.str("ID") == latest && it.str("Session") == session }) { uiText(R.string.send_history_changed_select_again) }
         existing()?.let { select(it); return true }
         val history = timeline.rows.map { it.str("ID") }
         val archivedOrigin = archivedSource != null
@@ -449,7 +451,7 @@ internal class RepeaterState(private val app: CapApp) {
             rows.none(source::matches) && app.storedStatus(source.session) == null
         }
         if (active in removed && app.tab == WorkspaceTab.REPEATER) {
-            app.message = "原记录已移出，关联的重发标签已关闭。"
+            app.message = uiText(R.string.original_record_removed_linked_repeater_tabs)
         }
         removed.forEach(::close)
     }
@@ -464,11 +466,11 @@ internal class RepeaterState(private val app: CapApp) {
         val source = tab.source ?: return null
         app.rows.find(source::matches)?.let { return it }
         if (tab.archivedSource && app.storedStatus(source.session) != null) return null
-        error("原记录已移出内存，请重新选择。")
+        error(uiText(R.string.repeaterstate_original_record_no_longer_in_memory))
     }
 
     suspend fun review(tab: RepeaterTab): RepeaterReview {
-        check(tab in tabs && !tab.sending) { "此标签当前无法发送。" }
+        check(tab in tabs && !tab.sending) { uiText(R.string.this_tab_cant_send_right_now) }
         val row = row(tab)
         val source = tab.source
         val revision = tab.revision
@@ -484,7 +486,7 @@ internal class RepeaterState(private val app: CapApp) {
         if (tab !in tabs || tab.sending || review.submitted) return
         if (tab !== review.owner || tab.revision != review.revision || tab.source != review.source ||
             review.row != null && tab.source?.matches(review.row) != true) {
-            tab.issue = "请求已变化，请重新确认。"
+            tab.issue = uiText(R.string.request_changed_confirm_again)
             return
         }
         review.submitted = true
@@ -522,7 +524,7 @@ internal class RepeaterState(private val app: CapApp) {
                 throw e
             } catch (e: Exception) {
                 tab.issue = if (tab.operation.isNotBlank()) mutationMessage("outcome_unknown")
-                    else mutationMessage(e.message ?: "无法重发请求")
+                    else mutationMessage(e.message ?: uiText(R.string.cant_resend_request))
             } finally {
                 tab.finish()
             }

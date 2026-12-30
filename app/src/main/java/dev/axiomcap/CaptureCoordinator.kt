@@ -103,7 +103,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
     fun preview(next: String): String = when (next) {
         "debug" -> Bridge.invoke("controlPreview", "Action" to "capture_start", "Device" to device(preview = true))
         "off" -> Bridge.invoke("controlPreview", "Action" to "capture_stop", "Session" to app.session)
-        else -> error("无效的抓包操作")
+        else -> error(uiText(R.string.invalid_capture_action))
     }.str("Prompt")
 
     fun start() {
@@ -194,7 +194,7 @@ internal class CaptureCoordinator(private val app: CapApp) {
             } catch (ex: Exception) {
                 if (current === plan) {
                     if (launching === plan) launchDenied(plan)
-                    app.message = ex.message ?: "启动失败"
+                    app.message = ex.message ?: uiText(R.string.failed_to_start)
                     finish(plan, if (plan.remote) "needs_device_action" else "switch_failed")
                 }
             }
@@ -249,20 +249,20 @@ internal class CaptureCoordinator(private val app: CapApp) {
 
     private fun report(code: String?) {
         app.message = when (code) {
-            "target_unavailable" -> "未找到所选应用，请重新选择抓包范围"
-            "packets_require_single_app" -> "录制原始包需要选择本地 VPN 或 Root 透明代理，并指定单个应用"
-            "packets_require_root_tun" -> "Root 原始包录制需要 IPv4 和 IPv6 的 TCP、UDP 均可通过 TUN 转发"
-            "packets_require_exclusive_uid" -> "录制原始包需要选择一个独占 UID 的应用"
-            "vpn_permission_required" -> "未获得 VPN 授权，未启动"
-            "observer_unconfigured" -> "请检查旁路订阅端口"
-            "storage_low" -> "存储空间不足，未开始抓包"
-            "plugins_busy" -> "插件正在加载或更新，请稍后重试"
-            "needs_device_action" -> "请在手机核对抓包配置和权限后重试"
-            "stale_session" -> "本次抓包已结束"
-            "busy" -> "正在切换抓包方式"
-            "invalid_argument" -> "标记名称限一行、60 个字符"
-            "mark_limit" -> "每次抓包最多 128 个时间标记"
-            else -> "采集操作未完成"
+            "target_unavailable" -> uiText(R.string.selected_app_missing_select_apps_again)
+            "packets_require_single_app" -> uiText(R.string.raw_packets_require_local_vpn_or)
+            "packets_require_root_tun" -> uiText(R.string.root_packet_recording_requires_tcp_and)
+            "packets_require_exclusive_uid" -> uiText(R.string.raw_packets_require_one_app_with)
+            "vpn_permission_required" -> uiText(R.string.vpn_permission_denied_capture_did_not)
+            "observer_unconfigured" -> uiText(R.string.check_the_passive_subscription_port)
+            "storage_low" -> uiText(R.string.insufficient_storage_capture_did_not_start)
+            "plugins_busy" -> uiText(R.string.plugins_loading_or_updating_try_again)
+            "needs_device_action" -> uiText(R.string.check_capture_settings_and_permissions_on)
+            "stale_session" -> uiText(R.string.capture_ended)
+            "busy" -> uiText(R.string.switching_capture_methods)
+            "invalid_argument" -> uiText(R.string.marker_names_are_limited_to_one)
+            "mark_limit" -> uiText(R.string.up_to_time_markers_per_capture)
+            else -> uiText(R.string.capture_action_incomplete)
         }
     }
 

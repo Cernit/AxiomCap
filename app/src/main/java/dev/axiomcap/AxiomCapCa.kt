@@ -24,13 +24,15 @@ private fun ByteArray.sha256Bytes() = MessageDigest.getInstance("SHA-256").diges
 
 private fun ByteArray.sha256() = sha256Bytes().hex()
 
-internal enum class CaLocation(val title: String) {
-    SYSTEM("已安装到系统证书库"),
-    USER("仅安装到用户证书库"),
-    BOTH("系统和用户证书库均已安装"),
-    DIFFERENT("同名证书与当前证书不符"),
-    ABSENT("未在设备证书库中检测到"),
-    UNKNOWN("无法读取设备证书库"),
+internal enum class CaLocation(private val titleRes: Int) {
+    SYSTEM(R.string.installed_in_system_store),
+    USER(R.string.user_store_only),
+    BOTH(R.string.installed_in_system_and_user_stores),
+    DIFFERENT(R.string.same_name_different_certificate),
+    ABSENT(R.string.absent_from_device_stores),
+    UNKNOWN(R.string.cant_read_device_certificate_stores);
+
+    val title get() = uiText(titleRes)
 }
 
 internal data class CertificateStatus(val ca: AxiomCapCa?, val location: CaLocation) {
@@ -123,8 +125,7 @@ internal class AxiomCapCa(val certificate: X509Certificate) {
     fun caModule(context: Context): ByteArray {
         certificate.checkValidity()
         val description =
-            context
-                .getString(R.string.ca_module_description)
+            uiText(R.string.ca_module_description)
                 .replace(Regex("[\\r\\n]+"), " ")
                 .trim()
         val props =
@@ -248,7 +249,7 @@ internal class AxiomCapCa(val certificate: X509Certificate) {
                     CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream())
                         as X509Certificate
                 cert.verify(pair.public)
-                check(cert.basicConstraints >= 0) { "HTTPS 抓包证书无效" }
+                check(cert.basicConstraints >= 0) { uiText(R.string.invalid_https_capture_certificate) }
                 AxiomCapCa(cert)
             } finally {
                 issuingPair = null
@@ -289,7 +290,7 @@ internal class AxiomCapCa(val certificate: X509Certificate) {
                     }
                 }
             }
-            error("HTTPS 抓包证书签名不可用")
+            error(uiText(R.string.https_capture_certificate_signature_unavailable))
         }
 
         fun signDigest(publicKeyHash: ByteArray, digest: ByteArray): ByteArray {

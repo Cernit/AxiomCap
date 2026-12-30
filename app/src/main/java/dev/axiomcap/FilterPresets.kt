@@ -74,10 +74,10 @@ internal class AnalysisSettings(private val app: CapApp, val temporary: Boolean 
     }
 
     fun savePresets(next: List<FilterPreset>, expected: String = revision) {
-        require(next.size <= 20) { "最多保存 20 份预设" }
+        require(next.size <= 20) { uiText(R.string.up_to_presets) }
         val items = presetData(next)
         if (temporary) {
-            require(expected == revision) { "练习设置已变更，请重新打开。" }
+            require(expected == revision) { uiText(R.string.practice_settings_changed_reopen_to_continue) }
             local = items
             generation++
         } else {
@@ -100,9 +100,9 @@ internal fun PresetSheet(
     val session = app.viewedSession
     val scope = rememberCoroutineScope()
     val duplicate = presets.any { it.name == name.trim() }
-    Sheet("筛选预设", close, footer = {
+    Sheet(uiText(R.string.filter_presets), close, footer = {
         if (problem.isNotBlank()) Note(problem, true)
-        Footer(if (busy) "正在读取…" else "保存为预设", "取消", close, !busy && !duplicate && name.isNotBlank()) {
+        Footer(if (busy) uiText(R.string.reading) else uiText(R.string.save_as_preset), uiText(R.string.cancel), close, !busy && !duplicate && name.isNotBlank()) {
             try {
                 val preset = FilterPreset(name.trim(), category, criteria.copy(text = null), criteria.text?.query)
                 settings.savePresets(listOf(preset) + presets, revision)
@@ -114,14 +114,14 @@ internal fun PresetSheet(
             }
         }
     }) {
-        Section("保存当前条件", "${presets.size} / 20")
-        Entry(name, Modifier.fillMaxWidth().gutter(), "预设名称", mono = false) { if (it.length <= 32) name = it }
-        if (duplicate) Note("已有同名预设，请换一个名称。", true)
-        Note(if (settings.temporary) "预设仅在本次练习中可用，退出练习后清除。"
-            else "分类、条件、排序和搜索词会保存在本机。使用时在当前会话重新检索。")
-        if (criteria.tags?.keys?.isNotEmpty() == true) Note("预设会保存选中的标签文字和来源插件 ID。标签可能包含业务数据。")
-        if (criteria.since > 0) Note("当前会话的时间标记范围不保存到预设。")
-        if (presets.isNotEmpty()) Section("选择预设", "选择后可继续调整")
+        Section(uiText(R.string.save_current_filters), "${presets.size} / 20")
+        Entry(name, Modifier.fillMaxWidth().gutter(), uiText(R.string.preset_name), mono = false) { if (it.length <= 32) name = it }
+        if (duplicate) Note(uiText(R.string.filterpresets_name_already_in_use_choose_another), true)
+        Note(if (settings.temporary) uiText(R.string.practice_presets_are_cleared_when_you)
+            else uiText(R.string.categories_filters_sort_order_and_search))
+        if (criteria.tags?.keys?.isNotEmpty() == true) Note(uiText(R.string.presets_store_selected_tag_text_and))
+        if (criteria.since > 0) Note(uiText(R.string.time_marker_ranges_are_excluded_from))
+        if (presets.isNotEmpty()) Section(uiText(R.string.select_preset), uiText(R.string.adjust_after_selecting))
         presets.forEach { preset ->
             HLine(Modifier.fillMaxWidth().clickable(enabled = !busy) {
                 busy = true
@@ -133,7 +133,7 @@ internal fun PresetSheet(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        problem = e.message ?: "无法应用预设"
+                        problem = e.message ?: uiText(R.string.cant_apply_preset)
                     } finally {
                         busy = false
                     }
@@ -142,17 +142,17 @@ internal fun PresetSheet(
                 Column(Modifier.weight(1f)) {
                     Label(preset.name, bold = true)
                     Gap(4)
-                    val kind = listOf("全部", "HTTP", "连接", "异常")[preset.category]
-                    Label("$kind · ${preset.criteria.order.label}" + if (preset.search != null) " · 全文搜索" else "",
+                    val kind = listOf(uiText(R.string.all), "HTTP", uiText(R.string.connections), uiText(R.string.errors))[preset.category]
+                    Label("$kind · ${preset.criteria.order.label}" + if (preset.search != null) uiText(R.string.filterpresets_full_text_search) else "",
                         color = Muted, size = 13)
                 }
-                TinyButton(Glyph.CircleMinus, "删除预设 ${preset.name}", Danger, enabled = !busy) { removing = preset }
+                TinyButton(Glyph.CircleMinus, uiText(R.string.delete_preset, preset.name), Danger, enabled = !busy) { removing = preset }
             }
             DividerLine()
         }
     }
     removing?.let { preset ->
-        Confirm("删除预设", "将移除「${preset.name}」，当前筛选不变。", "删除", { removing = null }) {
+        Confirm(uiText(R.string.filterpresets_delete_preset), uiText(R.string.remove_current_filters_will_be_kept, preset.name), uiText(R.string.delete), { removing = null }) {
             try {
                 settings.savePresets(presets - preset, revision)
                 revision = settings.revision

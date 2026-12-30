@@ -27,24 +27,24 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
     var help by remember { mutableStateOf(false) }
     val rows = if (all) app.viewedRows else app.filteredRows
     val timeline = remember(rows) { app.analysis(rows).summary(waterfall = true) }
-        ?: return Page("请求时间线", close) { Note(ANALYSIS_EXPIRED, true) }
+        ?: return Page(uiText(R.string.request_timeline), close) { Note(ANALYSIS_EXPIRED, true) }
     val stats = timeline.latency
     var marking by remember { mutableStateOf(false) }
     if (marking) TimePicker(app) { marking = false; all = false }
-    Page("请求时间线", close, action = {
-        TinyButton(Glyph.Info, "统计说明") { help = true }
+    Page(uiText(R.string.request_timeline), close, action = {
+        TinyButton(Glyph.Info, uiText(R.string.how_statistics_work)) { help = true }
     }) {
         SessionSubset(app, all) { all = it }
         Metrics(
-            "HTTP / 异常" to "${timeline.rows.size} / ${timeline.failures}",
+            uiText(R.string.http_errors) to "${timeline.rows.size} / ${timeline.failures}",
             "P50" to (stats.p50?.durationLabel() ?: "—"),
             "P95" to (stats.p95?.durationLabel() ?: "—"),
         )
-        Tabs(listOf("时间瀑布", "耗时排行", "按接口"), tab) { tab = it }
+        Tabs(listOf(uiText(R.string.timeline_waterfall), uiText(R.string.slow_requests), uiText(R.string.by_endpoint)), tab) { tab = it }
         if (timeline.rows.isEmpty()) {
-            Empty(Glyph.Activity, "没有可展示的 HTTP 请求", "可切换到整个会话，或调整记录筛选条件。")
+            Empty(Glyph.Activity, uiText(R.string.no_http_requests_to_show), uiText(R.string.switch_to_the_entire_session_or))
         } else if (tab == 2) {
-            Note("按接口 P95 从高到低排列，点击查看该接口的记录。")
+            Note(uiText(R.string.sorted_by_descending_endpoint_p95_tap))
             LazyColumn(Modifier.fillMaxSize()) {
                 items(timeline.routes, key = { it.first.scope.let { s -> s.origin + " " + s.label } }) { (route, latency) ->
                     Column(Modifier.fillMaxWidth().clickable {
@@ -55,7 +55,7 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
                         HLine {
                             Label(route.scope.method, mono = true, color = route.records.first().methodColor())
                             Label(route.scope.path, Modifier.weight(1f), mono = true, bold = true, lines = 2)
-                            Label("${route.records.size} 次", color = Muted)
+                            Label(uiText(R.string.times, route.records.size), color = Muted)
                         }
                         Gap(4)
                         Label(route.scope.origin, color = Muted, size = 13, mono = true, lines = 1)
@@ -65,7 +65,7 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
                             val p95 = latency.p95?.durationLabel() ?: "—"
                             Label("P50  $p50", Modifier.weight(1f), size = 13)
                             Label("P95  $p95", Modifier.weight(1f), size = 13, color = Active)
-                            Label("异常 ${route.failures}", size = 13, color = if (route.failures > 0) Danger else Muted)
+                            Label(uiText(R.string.timeline_errors, route.failures), size = 13, color = if (route.failures > 0) Danger else Muted)
                         }
                     }
                     DividerLine()
@@ -86,13 +86,13 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
             HLine(Modifier.fillMaxWidth().background(Base).gutter().padding(vertical = 10.dp), 5) {
                 Label(if (ranked) "0 ms" else stamp(timeline.start, "HH:mm:ss.SSS"), mono = true, size = 12)
                 Spacer(Modifier.weight(1f))
-                Label("${stats.count} 条计入分位数", size = 12, color = Muted)
+                Label(uiText(R.string.percentile_samples, stats.count), size = 12, color = Muted)
                 Spacer(Modifier.weight(1f))
                 Label((if (ranked) "" else "+") + span.durationLabel(), mono = true, size = 12)
             }
             LazyColumn(Modifier.fillMaxSize()) {
                 if (order.isEmpty()) item {
-                    Empty(Glyph.Activity, "暂无可排名的请求", "只对已完成且有上游响应和耗时记录的请求进行排名。")
+                    Empty(Glyph.Activity, uiText(R.string.no_requests_to_rank), uiText(R.string.only_completed_requests_with_an_upstream))
                 }
                 itemsIndexed(order, key = { _, x -> x.str("ID") }) { index, row ->
                     marks[index]?.forEach { MomentLine(it) { marking = true } }
@@ -103,11 +103,11 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
             }
         }
     }
-    if (help) Sheet("统计说明", { help = false }) {
-        Note("瀑布图按原始开始时间对齐。条形覆盖已记录的总时长，包括断点等待。耗时排行和分位数均扣除断点等待。")
-        Note("蓝色表示常规记录，红色表示异常。橙色圆点表示有断点等待。没有真实计时的记录只显示开始位置。")
-        Note("P50 和 P95 取已完成或已修改、取得上游响应的 HTTP 请求。按耗时从小到大排列后取第 50% 和 95% 的位置，向上取整。无样本时显示 —。")
-        Note("未完成、仅本地响应、升级连接和无计时的离线样本和弱网模拟记录不计入分位数。统计与列表一样，只包含已加载的记录。")
+    if (help) Sheet(uiText(R.string.how_statistics_work), { help = false }) {
+        Note(uiText(R.string.the_waterfall_aligns_original_start_times))
+        Note(uiText(R.string.blue_indicates_normal_records_red_indicates))
+        Note(uiText(R.string.percentile_calculation))
+        Note(uiText(R.string.percentiles_exclude_unfinished_local_only_upgraded))
     }
 }
 
@@ -128,10 +128,10 @@ private fun TimelineRow(row: Json, start: Long, span: Long, ranked: Boolean, ope
         HLine {
             Label(row.title(), Modifier.weight(1f), size = 12, color = Muted, lines = 1)
             if (!ranked) Label("+" + start.durationLabel(), size = 12, color = Muted)
-            if (wait > 0) Label("等待 " + wait.durationLabel(), size = 12, color = Active)
+            if (wait > 0) Label(uiText(R.string.waiting_prefix) + wait.durationLabel(), size = 12, color = Active)
             val label = when {
-                !measured -> "无计时"
-                row.ticket() || row.str("State") in listOf("等待上游", "发送中", "传输中") -> row.str("State")
+                !measured -> uiText(R.string.no_timing)
+                row.ticket() || row.str("State") in listOf("等待上游", "发送中", "传输中") -> row.str("State").recordLabel()
                 else -> elapsed.durationLabel()
             }
             Label(label, size = 13, bold = true)

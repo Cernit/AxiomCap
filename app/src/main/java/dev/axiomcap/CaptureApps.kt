@@ -70,10 +70,12 @@ internal suspend fun Context.captureMatches(query: String, byLabel: Boolean, con
     return json("items" to items, "truncated" to (matches.size > 20), "matchedBy" to matchedBy)
 }
 
-enum class AppMode(val label: String) {
-    INCLUDE("指定应用"),
-    EXCLUDE("排除应用"),
-    ALL("全部应用"),
+enum class AppMode(private val labelRes: Int) {
+    INCLUDE(R.string.include_apps),
+    EXCLUDE(R.string.exclude_apps),
+    ALL(R.string.all_apps);
+
+    val label get() = uiText(labelRes)
 }
 
 private fun Json.packageSet(): Set<String> {
@@ -97,11 +99,11 @@ data class CaptureApps(val mode: AppMode, val packages: Set<String>) {
     val extended get() = !all && single.isEmpty()
 
     val summary get() = when {
-        !ready -> "请重新选择应用"
-        all -> "全部应用"
-        mode == AppMode.EXCLUDE -> "排除 ${packages.size} 个应用"
+        !ready -> uiText(R.string.select_apps_again)
+        all -> uiText(R.string.all_apps)
+        mode == AppMode.EXCLUDE -> uiText(R.string.excluded_apps, packages.size)
         single.isNotEmpty() -> single
-        else -> "指定 ${packages.size} 个应用"
+        else -> uiText(R.string.selected_apps, packages.size)
     }
 
     // An empty rule condition matches every application within the capture.
@@ -134,7 +136,7 @@ data class CaptureApps(val mode: AppMode, val packages: Set<String>) {
             val mode = when (apps.getString("Mode")) {
                 "include" -> AppMode.INCLUDE
                 "exclude" -> AppMode.EXCLUDE
-                else -> error("无效的应用范围")
+                else -> error(uiText(R.string.invalid_app_selection))
             }
             return CaptureApps(mode, apps.packageSet())
         }

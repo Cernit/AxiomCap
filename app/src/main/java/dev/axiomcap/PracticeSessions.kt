@@ -7,10 +7,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 
-internal enum class SessionSample(val asset: String, val format: SessionFormat, val title: String) {
-    SHOP("shop-actions.axcap", SessionFormat.JSON, "商城练习"),
-    STOCK("shop.har", SessionFormat.HAR, "商城库存与重试"),
-    NETLAB("netlab.axcap", SessionFormat.JSON, "多协议与改包"),
+internal enum class SessionSample(val asset: String, val format: SessionFormat, private val titleRes: Int) {
+    SHOP("shop-actions.axcap", SessionFormat.JSON, R.string.store_practice),
+    STOCK("shop.har", SessionFormat.HAR, R.string.inventory_and_retries),
+    NETLAB("netlab.axcap", SessionFormat.JSON, R.string.protocols_and_edits);
+
+    val title get() = uiText(titleRes)
 }
 
 // The temporary snapshot has its own revision, IDs, markers and list filters.

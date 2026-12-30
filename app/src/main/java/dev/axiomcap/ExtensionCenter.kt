@@ -59,7 +59,7 @@ internal class ExtensionState(val app: CapApp) {
     fun create(mode: String, recordId: String = "") {
         packetSource = null
         if (app.scripts.size >= MAX_SCRIPTS) {
-            app.message = "改包和脚本已达 $MAX_SCRIPTS 项，请先删除不需要的项目"
+            app.message = uiText(R.string.edit_and_script_limit_reached_remove, MAX_SCRIPTS)
         } else {
             sample = recordId
             selected = mode
@@ -121,8 +121,8 @@ internal fun Tools(nav: WorkspaceNavigator) {
     val state = nav.extensions
     val tabs = rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize()) {
-        AppBar("工具") {
-            TinyButton(Glyph.PackagePlus, "导入插件") { nav.launch(Feature.IMPORT_PLUGIN) }
+        AppBar(uiText(R.string.tools)) {
+            TinyButton(Glyph.PackagePlus, uiText(R.string.import_plugin)) { nav.launch(Feature.IMPORT_PLUGIN) }
             MoreButton { nav.push(WorkspacePage.MORE) }
         }
         Tabs(ToolsTab.entries.map { it.title }, app.toolsTab.ordinal) { app.toolsTab = ToolsTab.entries[it] }
@@ -166,7 +166,7 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
                 try {
                     candidate = withContext(Dispatchers.IO) {
                         val bytes = app.contentResolver.openInputStream(uri)?.use { it.boundedBytes() }
-                        inspectPlugin(bytes ?: error("无法读取插件包"))
+                        inspectPlugin(bytes ?: error(uiText(R.string.cant_read_plugin_package)))
                     }
                 } finally {
                     importing = false
@@ -187,16 +187,16 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
             if (installed == null || installed.pkg.digest == pkg.pkg.digest) shortcut = name
             if (installed == null) candidate = pkg else open(installed.extensionKey)
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { app.message = e.message ?: "无法读取内置插件" }
+        catch (e: Exception) { app.message = e.message ?: uiText(R.string.cant_read_built_in_plugin) }
         finally { if (bundle == name) bundle = "" }
     }
     when (packetSource) {
-        PacketSource.CHOOSE -> Sheet("快速改包", { packetSource = null }) {
-            Setting("从请求记录填入", Glyph.FileInput, "已加载的 HTTP 记录") { packetSource = PacketSource.RECORD }
+        PacketSource.CHOOSE -> Sheet(uiText(R.string.quick_edit), { packetSource = null }) {
+            Setting(uiText(R.string.fill_from_request), Glyph.FileInput, uiText(R.string.loaded_http_records)) { packetSource = PacketSource.RECORD }
             DividerLine()
-            Setting("手动填写", Glyph.SquarePen, "从内置样本开始") { create("quick") }
+            Setting(uiText(R.string.enter_manually), Glyph.SquarePen, uiText(R.string.start_with_built_in_sample)) { create("quick") }
         }
-        PacketSource.RECORD -> ScriptSamples(app, { packetSource = PacketSource.CHOOSE }, "选择原始记录") {
+        PacketSource.RECORD -> ScriptSamples(app, { packetSource = PacketSource.CHOOSE }, uiText(R.string.select_original_record)) {
             create("quick", it)
         }
         null -> Unit
@@ -259,32 +259,32 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
                 tool = ""
             }
         }
-        page == ExtensionPage.TRIAL && record != null -> Page("用脚本试跑", ::reset) {
+        page == ExtensionPage.TRIAL && record != null -> Page(uiText(R.string.test_with_script), ::reset) {
             Scroll {
-                InfoRow("试跑记录 " + app.number(record), record.title(), mono = true)
+                InfoRow(uiText(R.string.test_record) + app.number(record), record.title(), mono = true)
                 if (app.inspectionRows.none { it.str("ID") == record.str("ID") })
-                    Note("记录已移出内存，请在编辑器中重新选择试跑数据。", true)
-                else Note("使用原始报文的副本试跑，不会发送请求。")
+                    Note(uiText(R.string.record_no_longer_in_memory_choose), true)
+                else Note(uiText(R.string.test_a_copy_of_the_original))
                 CreateActions(::create)
                 val available = app.scripts.filter { it.decision == null }
-                if (available.isNotEmpty()) Section("使用已有改写")
+                if (available.isNotEmpty()) Section(uiText(R.string.use_existing_rewrite))
                 available.forEach { item -> InfoRow(item.name, item.phase) { open(item.extensionKey) } }
             }
         }
-        page == ExtensionPage.REWRITES -> Page("改写", ::reset) { RewriteWorkspace(state) }
-        page == ExtensionPage.ORDER -> Page("改写顺序", ::reset) {
+        page == ExtensionPage.REWRITES -> Page(uiText(R.string.rewrite), ::reset) { RewriteWorkspace(state) }
+        page == ExtensionPage.ORDER -> Page(uiText(R.string.rewrite_order), ::reset) {
             RewriteOrderView(app, stage, focus, { stage = it }, ::open)
         }
-        page == ExtensionPage.LIBRARY || page == ExtensionPage.INSTALLED -> Page("插件管理", ::reset, action = {
-            Link("导入", icon = Glyph.Import, click = ::importPlugin)
+        page == ExtensionPage.LIBRARY || page == ExtensionPage.INSTALLED -> Page(uiText(R.string.manage_plugins), ::reset, action = {
+            Link(uiText(R.string.label_import), icon = Glyph.Import, click = ::importPlugin)
         }) {
-            Tabs(listOf("插件库", "已安装"), if (page == ExtensionPage.LIBRARY) 0 else 1) {
+            Tabs(listOf(uiText(R.string.plugin_library), uiText(R.string.installed)), if (page == ExtensionPage.LIBRARY) 0 else 1) {
                 page = if (it == 0) ExtensionPage.LIBRARY else ExtensionPage.INSTALLED
             }
             if (page == ExtensionPage.LIBRARY) PluginLibrary(app, ::choose)
             else InstalledPlugins(state) { page = ExtensionPage.LIBRARY }
         }
-        page == ExtensionPage.TOOLS -> Page("插件工具", ::reset) { PluginTools(app) { tool = it.key } }
+        page == ExtensionPage.TOOLS -> Page(uiText(R.string.plugin_tools), ::reset) { PluginTools(app) { tool = it.key } }
     }
     val enablingRewrite = app.scripts.find { it.extensionKey == enabling }
     if (enabling.startsWith("script:") && enablingRewrite == null)
@@ -292,13 +292,13 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
     enablingRewrite?.let { item ->
         val visual = item.plugin != null || item.quick
         Confirm(
-            if (item.decision != null) "启用${item.decision.title}？" else if (visual) "启用改包？" else "启用脚本？",
+            if (item.decision != null) uiText(R.string.enable_named_rewrite, item.decision.title) else if (visual) uiText(R.string.enable_edit) else uiText(R.string.enable_script),
             when {
-                item.decision != null -> item.decision.hint + "持续生效，直到停用。"
-                visual -> "将自动修改匹配的 HTTP 报文。对当前及以后的可控抓包生效，直到停用。"
-                else -> "脚本可以读取地址和正文，改写匹配的 HTTP 报文。仅使用你信任的代码。对当前及以后的可控抓包生效，直到停用。"
+                item.decision != null -> item.decision.hint + uiText(R.string.rewrite_stays_enabled)
+                visual -> uiText(R.string.matching_http_exchanges_will_be_modified)
+                else -> uiText(R.string.script_persistence_notice)
             },
-            "确认启用", { enabling = "" },
+            uiText(R.string.confirm_activation), { enabling = "" },
             preview = {
                 Label(item.name, bold = true)
                 Label(item.phase + " · " + item.scope, color = Body)
@@ -311,8 +311,8 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
     manager.items.find { it.extensionKey == enabling }?.let { p ->
         if (p.pkg.shapesNetwork) NetworkConfirmation(app, p) { enabling = "" }
         else Confirm(
-            "启用插件？", "请核对权限和范围，仅启用你信任的代码。",
-            "确认启用", { enabling = "" },
+            uiText(R.string.enable_plugin), uiText(R.string.check_permissions_and_scope_enable_only),
+            uiText(R.string.confirm_activation), { enabling = "" },
             preview = {
                 PluginIdentity(p.pkg, Modifier.fillMaxWidth())
                 EnableWarnings(plan, p.extensionKey)
@@ -324,15 +324,15 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
 
 @Composable
 private fun CreateActions(create: (String) -> Unit) {
-    InfoRow("快速改包", "直接编辑请求和响应", icon = Glyph.Pencil) { create("quick") }
-    InfoRow("按规则改写", "替换文本、改 JSON", icon = Glyph.ListFilter) { create("rules") }
-    InfoRow("新建脚本", "编写或导入 JavaScript", icon = Glyph.Code) { create("js") }
+    InfoRow(uiText(R.string.quick_edit), uiText(R.string.edit_requests_and_responses), icon = Glyph.Pencil) { create("quick") }
+    InfoRow(uiText(R.string.rule_based_rewrite), uiText(R.string.replace_text_or_edit_json), icon = Glyph.ListFilter) { create("rules") }
+    InfoRow(uiText(R.string.new_script), uiText(R.string.write_or_import_javascript), icon = Glyph.Code) { create("js") }
 }
 
 @Composable
 internal fun EnableWarnings(plan: RewritePlan, key: String) {
     for (stage in RewriteStage.entries) plan.warning(stage, key, enabling = true)?.let {
-        Label("$it。可在「改写顺序」调整。", color = Gold)
+        Label(uiText(R.string.adjust_under_rewrite_order, it), color = Gold)
     }
 }
 
@@ -341,12 +341,12 @@ private fun InstalledPlugins(state: ExtensionState, library: () -> Unit) {
     val app = state.app
     val plugins = app.plugins.items
     Scroll {
-        Section("已安装插件", "已启用 ${app.plugins.enabled.size} / ${plugins.size}") {
-            Link("浏览插件库", Active, Glyph.PackagePlus, library)
+        Section(uiText(R.string.installed_plugins), uiText(R.string.rulegroups_enabled, app.plugins.enabled.size, plugins.size)) {
+            Link(uiText(R.string.browse_plugin_library), Active, Glyph.PackagePlus, library)
         }
-        if (plugins.isEmpty()) Note("还没有插件。可从插件库安装，也可导入本地 .axplugin 文件。")
+        if (plugins.isEmpty()) Note(uiText(R.string.no_plugins_yet_install_from_the))
         plugins.forEach { item ->
-            ExtensionRow(item.extensionKey, item.pkg.name, item.enabled, !app.plugins.busy, app.rewritePlan,
+            ExtensionRow(item.extensionKey, item.pkg.displayName, item.enabled, !app.plugins.busy, app.rewritePlan,
                 state.focus, state::open, state::order, { state.toggle(item) }) {
                 PluginIdentity(item.pkg, Modifier.fillMaxWidth(), item.enabled)
             }
@@ -363,7 +363,7 @@ private fun InstalledPlugins(state: ExtensionState, library: () -> Unit) {
                 }
             }
         }
-        if (app.plugins.tools.isNotEmpty()) InfoRow("插件工具", "${app.plugins.tools.size} 项", icon = Glyph.LayoutGrid, click = state::tools)
+        if (app.plugins.tools.isNotEmpty()) InfoRow(uiText(R.string.plugin_tools), uiText(R.string.item_count, app.plugins.tools.size), icon = Glyph.LayoutGrid, click = state::tools)
     }
 }
 
@@ -373,23 +373,23 @@ internal fun RewriteWorkspace(state: ExtensionState) {
     val plan = app.rewritePlan
     val plugins = app.plugins.items.filter { it.pkg.rewrites || "responders" in it.pkg.kinds }
     Scroll {
-        Section("新建改写")
+        Section(uiText(R.string.new_rewrite))
         GroupCard {
-            Setting("快速改包", Glyph.SquarePen, subtitle = "修改发往服务器的请求或服务器返回的响应", tone = Tone.ORANGE,
+            Setting(uiText(R.string.quick_edit), Glyph.SquarePen, subtitle = uiText(R.string.change_requests_sent_to_the_server), tone = Tone.ORANGE,
                 onClick = state::quickRewrite)
             DividerLine()
-            Setting("按规则改写", Glyph.ListFilter, "替换文本、修改字段或阻断请求") { state.create("rules") }
+            Setting(uiText(R.string.rule_based_rewrite), Glyph.ListFilter, uiText(R.string.rewrite_options)) { state.create("rules") }
             DividerLine()
-            Setting("新建脚本", Glyph.FileCode2, "JavaScript") { state.create("js") }
+            Setting(uiText(R.string.new_script), Glyph.FileCode2, "JavaScript") { state.create("js") }
         }
         val count = app.scripts.size
-        Section("我的改写", if (count > 0) "已启用 ${app.enabledScripts.size} / $count" else "") {
-            Link("调整顺序", icon = Glyph.ArrowUpDown) { state.order() }
+        Section(uiText(R.string.my_rewrites), if (count > 0) uiText(R.string.rulegroups_enabled, app.enabledScripts.size, count) else "") {
+            Link(uiText(R.string.reorder), icon = Glyph.ArrowUpDown) { state.order() }
         }
-        if (count >= MAX_SCRIPTS) Note("改写已达 $MAX_SCRIPTS 项，删除后可继续保存。", true)
+        if (count >= MAX_SCRIPTS) Note(uiText(R.string.rewrite_limit_reached, MAX_SCRIPTS), true)
         if (!app.methodSetup.capabilities.controlsTraffic && (count > 0 || plugins.isNotEmpty()))
-            Note("eBPF 旁路只读，自动改写仅在本地 VPN 或 Root 透明代理抓包时生效。", true)
-        if (count == 0) Note("还没有改写。新建改写默认关闭，启用后跨会话生效。")
+            Note(uiText(R.string.passive_ebpf_is_read_only_automatic), true)
+        if (count == 0) Note(uiText(R.string.rewrites_empty))
         else GroupCard {
             app.scripts.forEachIndexed { index, item ->
                 if (index > 0) DividerLine()
@@ -409,26 +409,26 @@ internal fun RewriteWorkspace(state: ExtensionState) {
                                     row.str("Source") != JSON_SOURCE && row.hits().any { it.str("ID") == item.id }
                                 }
                             }
-                            Label(app.applicability(item.decisionRule()) + if (hits > 0) " · 当前会话命中 $hits 次" else "",
+                            Label(app.applicability(item.decisionRule()) + if (hits > 0) uiText(R.string.rewrite_session_hits, hits) else "",
                                 size = 12, color = Muted)
                         }
                     }
-                    Toggle(item.enabled, "启用 ${item.name}", !app.busy) {
+                    Toggle(item.enabled, uiText(R.string.extensioncenter_enable, item.name), !app.busy) {
                         if (item.enabled) state.update(item, false) else state.enabling = item.extensionKey
                     }
                 }
                 RewriteWarnings(plan, item.extensionKey, state::order)
             }
         }
-        Section("相关插件")
+        Section(uiText(R.string.related_plugins))
         GroupCard {
-            Setting("本地 Mock", Glyph.FlaskConical, subtitle = "命中后由手机直接应答，请求不发往服务器", tone = Tone.VIOLET) {
+            Setting(uiText(R.string.local_mock), Glyph.FlaskConical, subtitle = uiText(R.string.the_phone_responds_to_matches_without), tone = Tone.VIOLET) {
                 state.bundled("local-mock")
             }
             plugins.forEach { plugin ->
                 if (plugin.pkg.id != "dev.axiomcap.local-mock") {
                     DividerLine()
-                    Setting(plugin.pkg.name, Glyph.Puzzle, if (plugin.enabled) "已启用" else "已停用") {
+                    Setting(plugin.pkg.displayName, Glyph.Puzzle, if (plugin.enabled) uiText(R.string.rulegroups_enabled_value) else uiText(R.string.rulegroups_disabled)) {
                         state.open(plugin.extensionKey)
                     }
                 }
@@ -461,7 +461,7 @@ private fun ExtensionRow(
             val entry = plan.stages.values.firstNotNullOfOrNull { rows -> rows.find { it.key == key } }
             if (entry != null) Label(entry.scope.title, Modifier.padding(start = 54.dp, top = 4.dp), 13, Muted, lines = 3)
         }
-        Toggle(enabled, "启用 $name", available) { toggle() }
+        Toggle(enabled, uiText(R.string.extensioncenter_enable, name), available) { toggle() }
     }
     RewriteWarnings(plan, key, order)
     DividerLine()
@@ -474,7 +474,7 @@ internal fun RewriteWarnings(plan: RewritePlan, key: String, order: (RewriteStag
             .padding(vertical = 8.dp)) {
             IconLine(Glyph.TriangleAlert, Gold, 17)
             Label(text, Modifier.weight(1f), 13, Gold)
-            Label("调整", size = 14, color = Gold, bold = true)
+            Label(uiText(R.string.adjust), size = 14, color = Gold, bold = true)
             IconLine(Glyph.ChevronRight, Gold, 16)
         }
     }
@@ -497,9 +497,9 @@ private fun RewriteOrderView(
     LaunchedEffect(stage) { scroll.scrollTo(0) }
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 16.dp)) {
         if (app.scripts.any { it.decision != null })
-            Note("阻断和放行在断点前判断，不参与排序。阻断优先，放行后继续处理。")
-        Note("以下改写从上到下只执行第一条已启用且匹配的规则。手动断点优先。")
-        if (items.isEmpty()) Note("还没有${stage.title}改写。新建改包、脚本或安装改写插件后会显示在这里。")
+            Note(uiText(R.string.rewrite_decision_order))
+        Note(uiText(R.string.rewrite_first_match))
+        if (items.isEmpty()) Note(uiText(R.string.no_rewrites_yet_create_an_edit, stage.title))
         items.forEachIndexed { index, item ->
             HLine(Modifier.rowAnchor(item.key == focus).fillMaxWidth().clickable { open(item.key) }.padding(start = 20.dp, end = 8.dp)
                 .padding(vertical = 12.dp), 2) {
@@ -507,22 +507,22 @@ private fun RewriteOrderView(
                 Column(Modifier.weight(1f)) {
                     Label(item.name, size = 16, bold = true, lines = 2)
                     Gap(3)
-                    Label(item.kind + if (item.enabled) " · 已启用" else " · 已停用",
+                    Label(item.kind + if (item.enabled) uiText(R.string.extensioncenter_enabled) else uiText(R.string.extensioncenter_disabled),
                         size = 13, color = if (item.enabled) Active else Muted)
                     Label(item.scope.title, size = 13, color = Muted)
                     plan.warning(stage, item.key)?.let { Label(it, size = 13, color = Gold) }
                 }
                 if (items.size > 1) {
-                    TinyButton(Glyph.ArrowUp, "上移 ${item.name}", Body, 44, 19, canMove && index > 0) {
+                    TinyButton(Glyph.ArrowUp, uiText(R.string.move_up, item.name), Body, 44, 19, canMove && index > 0) {
                         app.moveRewrite(stage, item.key, -1)
                     }
-                    TinyButton(Glyph.ArrowDown, "下移 ${item.name}", Body, 44, 19, canMove && index < items.lastIndex) {
+                    TinyButton(Glyph.ArrowDown, uiText(R.string.move_down, item.name), Body, 44, 19, canMove && index < items.lastIndex) {
                         app.moveRewrite(stage, item.key, 1)
                     }
                 }
             }
             DividerLine()
         }
-        if (items.size > 1) Note("顺序调整后立即生效。即使首项未修改报文或执行失败，也不会继续尝试下一项。")
+        if (items.size > 1) Note(uiText(R.string.order_changes_take_effect_immediately_no))
     }
 }

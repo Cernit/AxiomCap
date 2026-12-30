@@ -15,6 +15,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -203,7 +205,7 @@ internal fun BrandIcon() {
 }
 
 @Composable
-internal fun MoreButton(open: () -> Unit) = TinyButton(Glyph.EllipsisVertical, "更多操作", onClick = open)
+internal fun MoreButton(open: () -> Unit) = TinyButton(Glyph.EllipsisVertical, uiText(R.string.more_options), onClick = open)
 
 // Long presses and the icon open the same menu. Dismiss it before any
 // action navigates away or presents another sheet.
@@ -214,7 +216,7 @@ internal class OverflowMenu {
 
     @Composable
     fun Button(
-        title: String = "更多操作", color: Color = Ink, size: Int = 20,
+        title: String = uiText(R.string.more_options), color: Color = Ink, size: Int = 20,
         items: @Composable OverflowMenu.() -> Unit,
     ) {
         Box {
@@ -246,11 +248,12 @@ internal fun MoreSheet(
         SessionAppsSheet(app, setup.apps, live = true, close = close)
         return
     }
-    Sheet("更多", close) {
+    val activity = LocalContext.current.requireActivity()
+    Sheet(uiText(R.string.more), close) {
         Column(Modifier.padding(horizontal = 4.dp)) {
             if (app.tab == WorkspaceTab.CAPTURE && app.book.viewingCapture && (app.debug || app.reviewing)) {
                 if (app.debug && setup.apps.mode == AppMode.INCLUDE) {
-                    Setting("打开目标应用", Glyph.Smartphone, setup.displayName()) {
+                    Setting(uiText(R.string.open_target_app), Glyph.Smartphone, setup.displayName()) {
                         if (setup.apps.extended) showApps = true
                         else {
                             close()
@@ -259,26 +262,36 @@ internal fun MoreSheet(
                     }
                     DividerLine()
                 }
-                Setting("抓包方式", Glyph.Network, app.methodSetup.backendLabel) { open(Feature.METHOD) }
+                Setting(uiText(R.string.capture_method), Glyph.Network, app.methodSetup.backendLabel) { open(Feature.METHOD) }
                 DividerLine()
             }
             if (app.tab != WorkspaceTab.HISTORY) {
                 Setting(Feature.HISTORY.title, Feature.HISTORY.icon) { open(Feature.HISTORY) }
                 DividerLine()
             }
-            Setting("找功能", Glyph.Search, onClick = find)
+            Setting(uiText(R.string.find_a_feature), Glyph.Search, onClick = find)
             DividerLine()
             Setting(Feature.OPEN_SOURCE.title, Feature.OPEN_SOURCE.icon) { open(Feature.OPEN_SOURCE) }
         }
         Gap(6)
         DividerLine()
         Column(Modifier.gutter().padding(vertical = 14.dp)) {
-            Label("主题", bold = true)
+            Label(uiText(R.string.language), bold = true)
             Gap(10)
-            Segments(
-                Appearance.entries.map { it.label }, app.appearance.ordinal,
-                height = 52, icons = Appearance.entries.map { it.icon },
-            ) { app.setAppearance(Appearance.entries[it]) }
+            Box(Modifier.testTag("language")) {
+                Segments(AppLanguage.entries.map { it.label }, activity.appLanguage.ordinal, height = 48) {
+                    activity.setAppLanguage(AppLanguage.entries[it])
+                }
+            }
+            Gap(18)
+            Label(uiText(R.string.theme), bold = true)
+            Gap(10)
+            Box(Modifier.testTag("theme")) {
+                Segments(
+                    Appearance.entries.map { it.label }, app.appearance.ordinal,
+                    height = 52, icons = Appearance.entries.map { it.icon },
+                ) { app.setAppearance(Appearance.entries[it]) }
+            }
         }
     }
 }
@@ -300,8 +313,8 @@ internal fun WorkspaceNavigation(app: CapApp, select: (WorkspaceTab) -> Unit) {
             Column(
                 Modifier.weight(1f).selectable(selected, role = Role.Tab) { select(page) }
                     .semantics {
-                        if (running) stateDescription = if (page == WorkspaceTab.REPEATER) "正在发送请求" else "正在抓包"
-                        if (pending > 0) stateDescription = "$pending 个待处理断点"
+                        if (running) stateDescription = if (page == WorkspaceTab.REPEATER) uiText(R.string.sending_request) else uiText(R.string.capturing)
+                        if (pending > 0) stateDescription = uiText(R.string.pending_breakpoints, pending)
                     }
                     .heightIn(min = 57.dp).padding(top = 4.dp, bottom = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

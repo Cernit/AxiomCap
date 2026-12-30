@@ -2,14 +2,16 @@ package dev.axiomcap
 
 enum class Backend(
     val id: String,
-    val label: String,
+    private val labelRes: Int,
     val requiresVpn: Boolean = false,
     val controlsTraffic: Boolean = true,
     val supportsRate: Boolean = true,
 ) {
-    VPN("vpn", "本地 VPN", requiresVpn = true),
-    ROOT_PROXY("tproxy", "Root 透明代理"),
-    ECAPTURE("ecapture", "eBPF 旁路", controlsTraffic = false, supportsRate = false);
+    VPN("vpn", R.string.local_vpn, requiresVpn = true),
+    ROOT_PROXY("tproxy", R.string.root_proxy),
+    ECAPTURE("ecapture", R.string.passive_ebpf, controlsTraffic = false, supportsRate = false);
+
+    val label get() = uiText(labelRes)
 
     companion object {
         fun from(id: String?) = entries.firstOrNull { it.id == id } ?: VPN
@@ -42,7 +44,7 @@ data class Setup(
     val scope
         get() = when {
             !apps.all -> apps.summary
-            capabilities.controlsTraffic || managed -> "全部应用（不含自身）"
-            else -> "采集器上报范围"
+            capabilities.controlsTraffic || managed -> uiText(R.string.all_apps_except_self)
+            else -> uiText(R.string.collector_scope)
         }
 }

@@ -19,26 +19,26 @@ internal fun SessionBar(
     val capturePage = app.tab == WorkspaceTab.CAPTURE
     val live = book.viewingCapture && app.debug
     val title = when {
-        empty && app.tab == WorkspaceTab.REPEATER -> "临时工作区"
+        empty && app.tab == WorkspaceTab.REPEATER -> uiText(R.string.temporary_workspace)
         empty -> "AxiomCap"
         book.name(id).isNotEmpty() -> book.name(id)
         live -> app.captureSetup.displayName()
         else -> app.sessions().find { it.id == id }?.displayTitle(app::label)
-            ?: if (book.viewingCapture) app.captureSetup.displayName() else "会话 #${id.take(6)}"
+            ?: if (book.viewingCapture) app.captureSetup.displayName() else uiText(R.string.session_id, id.take(6))
     }
     val subtitle = when {
         empty && capturePage -> ""
-        empty -> if (app.tab == WorkspaceTab.REPEATER) "仅内存" else Feature.HISTORY.title
-        book.current.unreadable -> "工作现场不可读"
-        book.current.writeFailed -> "工作现场未保存"
+        empty -> if (app.tab == WorkspaceTab.REPEATER) uiText(R.string.in_memory) else Feature.HISTORY.title
+        book.current.unreadable -> uiText(R.string.cant_read_workspace)
+        book.current.writeFailed -> uiText(R.string.workspace_unsaved)
         capturePage && book.viewingCapture && app.started > 0 -> stamp(app.started, "MM-dd HH:mm:ss")
         else -> listOf(app.sessionStatus(id), detail)
             .filter(String::isNotEmpty).joinToString(" · ")
     }
     HLine(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = if (back == null) 14.dp else 4.dp, end = 5.dp), 2) {
-        if (back != null) TinyButton(Glyph.ArrowLeft, "返回重发列表", box = 44, onClick = back)
+        if (back != null) TinyButton(Glyph.ArrowLeft, uiText(R.string.back_to_repeater_list), box = 44, onClick = back)
         HLine(Modifier.weight(1f).clickable(role = Role.Button, onClick = nav::sessions)
-            .semantics { contentDescription = "切换会话" }.heightIn(min = 50.dp), 6) {
+            .semantics { contentDescription = uiText(R.string.switch_session) }.heightIn(min = 50.dp), 6) {
             if (empty && back == null) BrandIcon()
             Column(Modifier.weight(1f, fill = capturePage)) {
                 Label(title, size = if (empty) 20 else 17, bold = true, lines = 1)
@@ -64,7 +64,7 @@ internal fun BackgroundCapture(nav: WorkspaceNavigator) {
     }.heightIn(min = 44.dp).gutter(), 8) {
         IconLine(Glyph.Activity, Active, 18)
         Label("$name · ${app.captureStatus}", Modifier.weight(1f), 13, Active, lines = 1)
-        Label("返回抓包", size = 13, color = Active, bold = true)
+        Label(uiText(R.string.back_to_capture), size = 13, color = Active, bold = true)
     }
 }
 
@@ -72,12 +72,12 @@ internal fun BackgroundCapture(nav: WorkspaceNavigator) {
 internal fun StoppedActions(nav: WorkspaceNavigator, canCreate: Boolean = true) {
     val app = nav.app
     Dock {
-        DockAction("导出", Glyph.Share, Modifier.weight(.8f)) { nav.push(WorkspacePage.EXPORT) }
+        DockAction(uiText(R.string.export), Glyph.Share, Modifier.weight(.8f)) { nav.push(WorkspacePage.EXPORT) }
         if (canCreate && !app.debug) {
-            Act("新建会话", Modifier.weight(1.3f), enabled = !app.busy, icon = Glyph.Plus,
+            Act(uiText(R.string.new_session), Modifier.weight(1.3f), enabled = !app.busy, icon = Glyph.Plus,
                 height = 42, size = 14, click = app::newCapture)
         } else {
-            Act("分析此会话", Modifier.weight(1.3f), icon = Glyph.ChartNoAxesColumn,
+            Act(uiText(R.string.analyze_session), Modifier.weight(1.3f), icon = Glyph.ChartNoAxesColumn,
                 height = 42, size = 14) { nav.navigate(WorkspaceTab.ANALYSIS) }
         }
     }

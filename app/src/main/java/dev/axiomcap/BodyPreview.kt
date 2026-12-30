@@ -20,7 +20,7 @@ import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal const val archiveImageNotice = "图片来自完整存档。十六进制和编解码只使用前 64 KiB。"
+internal val archiveImageNotice get() = uiText(R.string.image_from_the_full_archive_hex)
 
 internal class BodyImage(
     val bitmap: Bitmap,
@@ -28,9 +28,11 @@ internal class BodyImage(
     val archived: Boolean,
 )
 
-internal enum class BodyMode(val title: String) {
-    FORMATTED("格式化"), IMAGE("图片"), MESSAGE("消息"), RAW("原始"), HEX("十六进制"),
-    DECODED_TEXT("解压原文"), DECODED_HEX("解压字节");
+internal enum class BodyMode(private val titleRes: Int) {
+    FORMATTED(R.string.formatted), IMAGE(R.string.image), MESSAGE(R.string.historysearch_messages), RAW(R.string.raw), HEX(R.string.hex),
+    DECODED_TEXT(R.string.decoded_text), DECODED_HEX(R.string.decoded_bytes);
+
+    val title get() = uiText(titleRes)
 
     val hex get() = this == HEX || this == DECODED_HEX
     val wire get() = this == RAW || this == HEX
@@ -96,7 +98,7 @@ internal fun decodeImage(source: ImageDecoder.Source, archived: Boolean = false)
             decoder.setTargetSize(maxOf(1, w * 1600 / longest), maxOf(1, h * 1600 / longest))
         }
         val format = info.mimeType.substringAfter('/').uppercase()
-        label = "$format · $w × $h" + if (info.isAnimated) " · 首帧" else ""
+        label = "$format · $w × $h" + if (info.isAnimated) uiText(R.string.first_frame) else ""
     }
     return BodyImage(bitmap, label, archived)
 }
@@ -124,8 +126,8 @@ internal fun Json.buildPreview(raw: ByteArray, saved: SavedBody? = null): BodyPr
             null
         }
         if (image != null) return BodyPreview(view, decoded, null, null, null, image, "")
-        issue = if (partial && archive == null) "图片数据不完整，无法预览。"
-            else "图片损坏、尺寸过大或此设备不支持该格式。"
+        issue = if (partial && archive == null) uiText(R.string.incomplete_image_preview_unavailable)
+            else uiText(R.string.image_damaged_too_large_or_unsupported)
     }
     val rawText = readableText(raw)
     val decodedText = decoded?.let { readableText(it) }
@@ -177,7 +179,7 @@ internal fun ImagePreview(image: BodyImage, modifier: Modifier = Modifier, zooma
     val bitmap = remember(image) { image.bitmap.asImageBitmap() }
     var scale by remember(image) { mutableFloatStateOf(1f) }
     var offset by remember(image) { mutableStateOf(Offset.Zero) }
-    val controls = if (open != null) Modifier.clickable(onClickLabel = "全屏查看图片", onClick = open)
+    val controls = if (open != null) Modifier.clickable(onClickLabel = uiText(R.string.view_full_screen_image), onClick = open)
     else if (!zoomable) Modifier
     else Modifier.pointerInput(image) {
         detectTapGestures(onDoubleTap = {
@@ -205,7 +207,7 @@ internal fun ImagePreview(image: BodyImage, modifier: Modifier = Modifier, zooma
             }
         }
     }.then(controls)) {
-        Image(bitmap, "图片预览 · ${image.description}", Modifier.fillMaxSize().graphicsLayer {
+        Image(bitmap, uiText(R.string.image_preview, image.description), Modifier.fillMaxSize().graphicsLayer {
             scaleX = scale
             scaleY = scale
             translationX = offset.x

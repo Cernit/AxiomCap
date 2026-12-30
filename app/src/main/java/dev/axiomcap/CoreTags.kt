@@ -58,7 +58,7 @@ internal class PluginTagIndex(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IllegalStateException) {
-                issue = if (e.message == "revision_conflict") "插件已变更，请刷新。" else "标签扫描中断，请重试。"
+                issue = if (e.message == "revision_conflict") uiText(R.string.plugins_changed_refresh) else uiText(R.string.tag_scan_interrupted_retry)
             }
         }
     }
@@ -80,7 +80,7 @@ internal class PluginTagIndex(
             val ids = json()
             for (row in rows) {
                 val revision = row.optLong("RowVersion")
-                check(revision > 0) { "记录已变更，请刷新后重试" }
+                check(revision > 0) { uiText(R.string.records_changed_refresh_and_retry) }
                 ids.put(row.getString("ID"), revision)
             }
             val args = json("rows" to ids, "version" to version, "sessionId" to session, "search" to query?.condition())
@@ -101,7 +101,7 @@ internal class PluginTagIndex(
         cache.putAll(labels.filterKeys { it in alive })
         issue = ""
         if (query != null) check(labels.size == rows.size && labels.keys.all { it in alive }) {
-            "搜索期间记录已变更，请重新搜索"
+            uiText(R.string.records_changed_during_search_search_again)
         }
         return reply
     }

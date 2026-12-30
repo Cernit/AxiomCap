@@ -50,9 +50,9 @@ internal fun CaptureActions(app: CapApp, open: () -> Unit, stop: () -> Unit) {
     val compact = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() / fontScale < 355.dp }
     fun icon(glyph: Glyph) = glyph.takeUnless { compact }
     val pauseAction = when {
-        app.capturePaused -> "恢复抓包"
-        frozen -> "恢复列表"
-        else -> "暂停列表"
+        app.capturePaused -> uiText(R.string.resume_capture)
+        frozen -> uiText(R.string.resume_list)
+        else -> uiText(R.string.pause_list)
     }
     val resume = app.capturePaused || frozen
     Dock {
@@ -60,10 +60,10 @@ internal fun CaptureActions(app: CapApp, open: () -> Unit, stop: () -> Unit) {
             Modifier.weight(1.3f), if (resume) Active else Ink, enabled = !app.busy) {
             if (app.capturePaused) app.capture.togglePause() else app.freezeList()
         }
-        DockAction("打标记", icon(Glyph.Flag), Modifier.weight(1f), enabled = !app.busy, click = open)
-        DockAction("清屏", icon(Glyph.Eraser), Modifier.weight(1f), enabled = !app.busy) {
+        DockAction(uiText(R.string.add_marker), icon(Glyph.Flag), Modifier.weight(1f), enabled = !app.busy, click = open)
+        DockAction(uiText(R.string.clear_screen), icon(Glyph.Eraser), Modifier.weight(1f), enabled = !app.busy) {
             app.clearView()
-            app.message = "仅清空显示，重置筛选可恢复记录"
+            app.message = uiText(R.string.hides_records_only_reset_filters_to)
         }
         HLine(
             Modifier.clip(Soft).background(Ink).clickable(!app.busy, role = Role.Button, onClick = stop)
@@ -71,7 +71,7 @@ internal fun CaptureActions(app: CapApp, open: () -> Unit, stop: () -> Unit) {
         ) {
             Box(Modifier.size(11.dp).background(if (LocalPalette.current.dark) androidx.compose.ui.graphics.Color(0xffc33d10)
                 else Accent, RoundedCornerShape(3.dp)))
-            Label("停止", color = Paper, bold = true)
+            Label(uiText(R.string.stop), color = Paper, bold = true)
         }
     }
 }
@@ -79,8 +79,8 @@ internal fun CaptureActions(app: CapApp, open: () -> Unit, stop: () -> Unit) {
 internal fun CapApp.launchTarget(id: String) {
     if (!debug || captureSetup.apps.mode != AppMode.INCLUDE || id !in captureSetup.apps.packages) return
     val intent = packageManager.getLaunchIntentForPackage(id)
-    if (intent != null) runCatching { startActivity(intent) }.onFailure { message = "无法打开目标应用" }
-    else message = "无法打开目标应用"
+    if (intent != null) runCatching { startActivity(intent) }.onFailure { message = uiText(R.string.cant_open_target_app) }
+    else message = uiText(R.string.cant_open_target_app)
 }
 
 @Composable
@@ -91,17 +91,17 @@ internal fun MomentPicker(
     choose: (Long, Long) -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf("") }
-    Sheet("时间标记", close) {
+    Sheet(uiText(R.string.recordings_time_markers), close) {
         if (add != null) {
             HLine(Modifier.gutter()) {
-                Entry(name, Modifier.weight(1f), "如「点击登录」", description = "时间标记名称") {
+                Entry(name, Modifier.weight(1f), uiText(R.string.e_g_tap_sign_in), description = uiText(R.string.time_marker_name)) {
                     if (it.length <= 60) name = it
                 }
-                Link("立即标记", Active) { add(name.trim()); close() }
+                Link(uiText(R.string.mark_now), Active) { add(name.trim()); close() }
             }
         }
-        Note("按请求开始时间筛选，包含所选标记，不含下一标记。清屏只隐藏之前的记录，重置筛选可恢复仍在内存中的内容。")
-        InfoRow("所有时间", "清除时间限制", color = Active) { choose(0, 0); close() }
+        Note(uiText(R.string.filter_by_request_start_time_from))
+        InfoRow(uiText(R.string.capturemoments_all_time), uiText(R.string.clear_time_range), color = Active) { choose(0, 0); close() }
         for (i in moments.indices.reversed()) {
             val m = moments[i]
             Column(Modifier.fillMaxWidth().gutter().padding(top = 8.dp)) {
@@ -110,9 +110,9 @@ internal fun MomentPicker(
                     Label(stamp(m.at, "HH:mm:ss.SSS"), color = Muted, mono = true, size = 13)
                 }
                 HLine {
-                    Link("从此处开始", Active) { choose(m.at, 0); close() }
+                    Link(uiText(R.string.start_here), Active) { choose(m.at, 0); close() }
                     val next = moments.getOrNull(i + 1)
-                    if (next != null && next.at > m.at) Link("到下一标记", Active) { choose(m.at, next.at); close() }
+                    if (next != null && next.at > m.at) Link(uiText(R.string.until_next_marker), Active) { choose(m.at, next.at); close() }
                 }
             }
             DividerLine()

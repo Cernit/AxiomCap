@@ -167,6 +167,8 @@ android {
         compose = true
         buildConfig = true
     }
+    // Both languages must be available for offline switching, including in split APKs.
+    bundle.language.enableSplit = false
     androidResources.noCompress.add("zip")
     sourceSets["main"].assets.directories.add(tunAssets.get().asFile.path)
     sourceSets["main"].assets.directories.add(zygiskAssets.get().asFile.path)

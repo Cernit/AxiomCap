@@ -35,8 +35,8 @@ internal fun SessionComparison(nav: WorkspaceNavigator, view: AnalysisView, curr
     val sessions = app.analysisSessions().filter { it.rows.isNotEmpty() || it.saved?.status?.closing == false }
     if (sessions.size < 2) {
         Scroll {
-            Empty(Glyph.History, "需要两个会话", "可以导入另一份 HAR 或 AxiomCap 记录，查看接口和字段的变化。") {
-                Link("导入记录", Active, Glyph.FileInput) { nav.launch(Feature.IMPORT) }
+            Empty(Glyph.History, uiText(R.string.two_sessions_required), uiText(R.string.import_another_har_or_axiomcap_session)) {
+                Link(uiText(R.string.import_records), Active, Glyph.FileInput) { nav.launch(Feature.IMPORT) }
             }
         }
         return
@@ -46,9 +46,9 @@ internal fun SessionComparison(nav: WorkspaceNavigator, view: AnalysisView, curr
     LaunchedEffect(a.id, b.id) { view.sessions = a.id to b.id }
     var slot by rememberSaveable { mutableStateOf("") }
     var attempt by remember { mutableIntStateOf(0) }
-    fun Session.description() = displayTitle(app::label) to "${stamp(at, "MM-dd HH:mm:ss")} · $count 条"
+    fun Session.description() = displayTitle(app::label) to uiText(R.string.operation_count, stamp(at, "MM-dd HH:mm:ss"), count)
     Column(Modifier.fillMaxSize()) {
-        ComparisonChoices("会话", a.description(), b.description(), { slot = it }) {
+        ComparisonChoices(uiText(R.string.sessions), a.description(), b.description(), { slot = it }) {
             view.sessions = b.id to a.id
         }
         DividerLine(false)
@@ -57,7 +57,7 @@ internal fun SessionComparison(nav: WorkspaceNavigator, view: AnalysisView, curr
             val right = comparisonSide(app, b, current, view.merge)
             when {
                 left == null || right == null -> LoadingProgress()
-                left.isFailure || right.isFailure -> Notice("暂时无法读取会话，可切换会话或点击重试。", Tone.GOLD) { attempt++ }
+                left.isFailure || right.isFailure -> Notice(uiText(R.string.cant_read_session_switch_sessions_or), Tone.GOLD) { attempt++ }
                 else -> SessionDeltaList(a to left.getOrThrow(), b to right.getOrThrow()) { side, event, rows ->
                     if (side.second.archive) view.archived = ArchivePosition(side.first.id, event.id, event.offset)
                     else app.openAnalysisEvent(event, rows)
@@ -68,7 +68,7 @@ internal fun SessionComparison(nav: WorkspaceNavigator, view: AnalysisView, curr
     if (slot.isNotEmpty()) {
         val left = slot == "A"
         val other = if (left) b else a
-        Sheet("选择会话 $slot", { slot = "" }, scrollable = false) {
+        Sheet(uiText(R.string.sessioncomparison_select_session, slot), { slot = "" }, scrollable = false) {
             LazyColumn(Modifier.weight(1f, fill = false)) {
                 items(sessions.filter { it.id != other.id }, key = { it.id }) { session ->
                     val (name, sub) = session.description()
@@ -105,15 +105,15 @@ private fun SessionDeltaList(
     val limited = left.incomplete || right.incomplete || a.first.count > left.total || b.first.count > right.total
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 18.dp)) {
         item {
-            Section("接口变化", "${left.routes.size} → ${right.routes.size} 个接口")
-            Label("新增 ${added.size} · 减少 ${removed.size} · 变化 ${changed.size}", Modifier.gutter(), 14, Body)
-            if (limited) Note("部分记录或字段未加载，增减仅代表可见样本的差异。", true)
-            Note("按接口比较记录数、状态和可见字段值。A 读取 ${left.records.size} 条，B 读取 ${right.records.size} 条。")
-            if (all.isEmpty()) Note("已读取的样本中没有接口变化。")
+            Section(uiText(R.string.endpoint_changes), uiText(R.string.sessioncomparison_endpoints, left.routes.size, right.routes.size))
+            Label(uiText(R.string.added_removed_changed, added.size, removed.size, changed.size), Modifier.gutter(), 14, Body)
+            if (limited) Note(uiText(R.string.some_records_or_fields_werent_loaded), true)
+            Note(uiText(R.string.comparing_record_counts_statuses_and_visible, left.records.size, right.records.size))
+            if (all.isEmpty()) Note(uiText(R.string.no_endpoint_changes_in_loaded_samples))
         }
-        for ((heading, group) in listOf("新增接口" to added, "减少的接口" to removed, "已有接口的变化" to changed)) {
+        for ((heading, group) in listOf(uiText(R.string.added_endpoints) to added, uiText(R.string.removed_endpoints) to removed, uiText(R.string.changed_endpoints) to changed)) {
             if (group.isEmpty()) continue
-            item { Section(heading, "${group.size} 个") }
+            item { Section(heading, uiText(R.string.count, group.size)) }
             items(group) { delta ->
                 HLine(Modifier.fillMaxWidth().clickable { selected = delta.route }.gutter().padding(vertical = 12.dp), 8) {
                     MethodBadge(delta.route)
@@ -134,11 +134,11 @@ private fun SessionDeltaList(
     val delta = all.find { it.route == selected } ?: return
     Sheet("${delta.route.badge} ${delta.route.path}", { selected = null }, scrollable = false) {
         LazyColumn(Modifier.weight(1f, fill = false)) {
-            if (delta.changes.isNotEmpty()) item { Section("样本变化", "A → B") }
+            if (delta.changes.isNotEmpty()) item { Section(uiText(R.string.sample_changes), "A → B") }
             items(delta.changes) { change -> ChangeLine(change) }
             for ((slot, side, samples) in listOf(Triple("A", a, delta.a), Triple("B", b, delta.b))) {
                 if (samples == null) continue
-                item { Section("$slot · " + if (side.second.archive) "存档记录" else "已加载记录", "${samples.records.size} 条") }
+                item { Section("$slot · " + if (side.second.archive) uiText(R.string.archived_records) else uiText(R.string.loaded_records), uiText(R.string.count_records, samples.records.size)) }
                 items(samples.records) { event ->
                     EvidenceRow(event) {
                         selected = null

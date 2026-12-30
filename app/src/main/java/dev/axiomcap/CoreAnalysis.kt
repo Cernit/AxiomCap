@@ -19,7 +19,7 @@ internal data class RowRelations(
     val sameRoute: List<Json>, val laterSameTarget: List<Json>, val replays: List<Json>,
 )
 
-internal const val ANALYSIS_EXPIRED = "记录已更新，请重新打开分析。"
+internal val ANALYSIS_EXPIRED get() = uiText(R.string.records_updated_reopen_analysis)
 
 // Bind the result to the actual objects in this composition. A concurrent
 // incremental refresh must never replace a displayed row during drill-down.

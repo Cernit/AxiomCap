@@ -20,11 +20,13 @@ fun Json.isFailure(): Boolean {
         state in listOf("请求不完整", "响应不完整", "交付中断", "请求无效")
 }
 
-enum class RowOrder(val label: String) {
-    NEWEST("最新在前"),
-    OLDEST("最早在前"),
-    DURATION("耗时最长"),
-    SIZE("内容最大"),
+enum class RowOrder(private val labelRes: Int) {
+    NEWEST(R.string.newest_first),
+    OLDEST(R.string.filter_oldest_first),
+    DURATION(R.string.longest_first),
+    SIZE(R.string.largest_first);
+
+    val label get() = uiText(labelRes)
 }
 
 data class RecordFilter(
@@ -59,16 +61,16 @@ data class RecordFilter(
 
     val label: String
         get() = when {
-            paused -> "筛选已暂停"
-            text?.stale == true -> "插件已变更，请重新搜索"
+            paused -> uiText(R.string.filters_paused)
+            text?.stale == true -> uiText(R.string.plugins_changed_search_again)
             tags != null -> tags.label
-            since > 0 -> stamp(since) + if (until > 0) " – " + stamp(until) else " 之后"
-            text != null -> (if (text.query.negative) "排除" else "搜索") + "「${text.query.term}」"
+            since > 0 -> stamp(since) + if (until > 0) " – " + stamp(until) else uiText(R.string.onward)
+            text != null -> (if (text.query.negative) uiText(R.string.exclude) else uiText(R.string.search)) + "「${text.query.term}」"
             site != null -> site.label
             host.isNotEmpty() -> host
-            annotation.isNotEmpty() -> annotationChoices[annotation] ?: "已标记"
+            annotation.isNotEmpty() -> annotationChoices[annotation] ?: uiText(R.string.marked)
             mime.isNotEmpty() -> mime
-            else -> "已筛选"
+            else -> uiText(R.string.filtered)
         }
 }
 
@@ -109,32 +111,32 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
         }
     fun options(name: String) = choices?.optJSONArray(name).strings()
     var open by remember { mutableStateOf("") }
-    if (open == "插件标签") {
+    if (open == uiText(R.string.plugin_tags)) {
         TagPage(app, rows, f.tags, { open = "" }) {
             f = f.copy(tags = it)
             open = ""
         }
         return
     }
-    val times = mapOf(0 to "不限", 5 to "最近 5 分钟", 15 to "最近 15 分钟", 60 to "最近 1 小时")
-    val statuses = mapOf(0 to "不限", 1 to "1xx", 2 to "2xx", 3 to "3xx", 4 to "4xx", 5 to "5xx")
-    val contents = listOf("不限", "可重放", "内容不完整", "加密连接", "已修改", "独立重放", "已阻断", "大正文", "有发现")
+    val times = mapOf(0 to uiText(R.string.any), 5 to uiText(R.string.last_5_min), 15 to uiText(R.string.last_15_min), 60 to uiText(R.string.last_hour))
+    val statuses = mapOf(0 to uiText(R.string.any), 1 to "1xx", 2 to "2xx", 3 to "3xx", 4 to "4xx", 5 to "5xx")
+    val contents = listOf(uiText(R.string.any), uiText(R.string.replayable), uiText(R.string.incomplete_content), uiText(R.string.encrypted_connection), uiText(R.string.modified), uiText(R.string.capturemethodguide_replay), uiText(R.string.blocked), uiText(R.string.large_body), uiText(R.string.findings))
     Page(
-        "筛选记录",
+        uiText(R.string.filter_records),
         close,
         action = {
-            Link("预设", Active) { open = "预设" }
-            Link("重置") {
+            Link(uiText(R.string.presets), Active) { open = uiText(R.string.presets) }
+            Link(uiText(R.string.reset)) {
                 f = RecordFilter(order = f.order)
                 category = 0
             }
         },
         footer = {
             val loading = query == null && f.usesTags && app.plugins.tagIndex.enabled && rows.any { it !in indexed }
-            if (loading) TagLoading(app, rows) { Note("正在读取插件标签…") }
+            if (loading) TagLoading(app, rows) { Note(uiText(R.string.reading_plugin_tags)) }
             if (issue.isNotEmpty()) Note(issue, true)
             else if (count == null) LoadingProgress()
-            Footer(if (count == null) "查看匹配记录" else "查看 $count 条匹配记录", "取消", close) {
+            Footer(if (count == null) uiText(R.string.view_matches) else uiText(R.string.filter_view_matches, count), uiText(R.string.cancel), close) {
                 app.filter = f
                 app.category = category
                 close()
@@ -143,33 +145,33 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
     ) {
         Scroll {
             Gap(10)
-            Search(f.query, "搜索域名、路径、应用、标签或备注", Modifier.fillMaxWidth().gutter()) {
+            Search(f.query, uiText(R.string.search_domain_path_app_tag_or), Modifier.fillMaxWidth().gutter()) {
                 f = f.copy(query = it)
             }
             Gap(14)
             Box(Modifier.gutter()) {
-                Segments(listOf("全部", "HTTP", "连接", "异常"), category, 40) { category = it }
+                Segments(listOf(uiText(R.string.all), "HTTP", uiText(R.string.connections), uiText(R.string.errors)), category, 40) { category = it }
             }
             Gap(8)
-            InfoRow("全文搜索", f.text?.query?.term ?: "不限", icon = Glyph.Search) { open = "全文搜索" }
+            InfoRow(uiText(R.string.full_text_search), f.text?.query?.term ?: uiText(R.string.any), icon = Glyph.Search) { open = uiText(R.string.full_text_search) }
             f.site?.let { site ->
                 HLine(Modifier.gutter().heightIn(min = 55.dp)) {
-                    Label("站点地图", color = Muted)
+                    Label(uiText(R.string.site_map), color = Muted)
                     Label(site.label, Modifier.weight(1f), mono = true, lines = 2)
-                    TinyButton(Glyph.X, "移除站点条件") { f = f.copy(site = null) }
+                    TinyButton(Glyph.X, uiText(R.string.remove_site_filter)) { f = f.copy(site = null) }
                 }
                 DividerLine()
             }
             if (app.plugins.tagIndex.enabled || f.tags != null)
-                InfoRow("插件标签", f.tags?.label ?: "不限", icon = Glyph.Puzzle) { open = "插件标签" }
-            InfoRow("标记与备注", annotationChoices.getValue(f.annotation)) { open = "标记与备注" }
-            InfoRow("排序", f.order.label) { open = "排序" }
-            InfoRow("目标应用", appName(f.target)) { open = "目标应用" }
-            InfoRow("域名或 IP", f.host.ifBlank { "不限" }, mono = f.host != "") { open = "域名或 IP" }
-            InfoRow("时间范围", times.getValue(f.minutes)) { open = "时间范围" }
+                InfoRow(uiText(R.string.plugin_tags), f.tags?.label ?: uiText(R.string.any), icon = Glyph.Puzzle) { open = uiText(R.string.plugin_tags) }
+            InfoRow(uiText(R.string.marks_and_notes), annotationChoices.getValue(f.annotation)) { open = uiText(R.string.marks_and_notes) }
+            InfoRow(uiText(R.string.sort), f.order.label) { open = uiText(R.string.sort) }
+            InfoRow(uiText(R.string.target_apps), appName(f.target)) { open = uiText(R.string.target_apps) }
+            InfoRow(uiText(R.string.domain_or_ip), f.host.ifBlank { uiText(R.string.any) }, mono = f.host != "") { open = uiText(R.string.domain_or_ip) }
+            InfoRow(uiText(R.string.time_range), times.getValue(f.minutes)) { open = uiText(R.string.time_range) }
             Gap(14)
             Chips(
-                "协议",
+                uiText(R.string.protocol),
                 (listOf("HTTP", "HTTP/2", "HTTP/3", "QUIC", "TLS", "DNS") +
                     rows.flatMap { it.protocolTags() } + options("protocols") + f.protocols).distinct(),
                 f.protocols,
@@ -178,7 +180,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             }
             Gap(14)
             Chips(
-                "请求方法",
+                uiText(R.string.request_method),
                 (listOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS") +
                         rows.map { it.str("Method") }.filter { it.isNotEmpty() } + options("methods") + f.methods)
                     .distinct(),
@@ -187,95 +189,95 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
                 f = f.copy(methods = it)
             }
             Gap(18)
-            InfoRow("响应状态", statuses.getValue(f.status)) { open = "响应状态" }
-            InfoRow("响应类型", f.mime.ifBlank { "不限" }) { open = "响应类型" }
-            InfoRow("内容状态", contents[f.content]) { open = "内容状态" }
-            InfoRow("耗时与大小", listOfNotNull(
+            InfoRow(uiText(R.string.response_status), statuses.getValue(f.status)) { open = uiText(R.string.response_status) }
+            InfoRow(uiText(R.string.response_type), f.mime.ifBlank { uiText(R.string.any) }) { open = uiText(R.string.response_type) }
+            InfoRow(uiText(R.string.content_status), contents[f.content]) { open = uiText(R.string.content_status) }
+            InfoRow(uiText(R.string.duration_and_size), listOfNotNull(
                 f.minMillis.takeIf { it > 0 }?.let { "≥ $it ms" },
                 f.minBytes.takeIf { it > 0 }?.let { "≥ $it B" }
-            ).joinToString(" · ").ifEmpty { "不限" }) { open = "耗时与大小" }
-            Section("只看有响应的请求") { Toggle(f.withResponse, "只看有响应的请求") { f = f.copy(withResponse = it) } }
-            Section("带查询或表单参数") { Toggle(f.withParameters, "带查询或表单参数") { f = f.copy(withParameters = it) } }
-            Section("隐藏静态资源") { Toggle(f.hideStatic, "隐藏静态资源") { f = f.copy(hideStatic = it) } }
-            if (f.hideStatic) Note("按路径后缀隐藏常见的图片、字体、JS、CSS 和源映射文件。")
+            ).joinToString(" · ").ifEmpty { uiText(R.string.any) }) { open = uiText(R.string.duration_and_size) }
+            Section(uiText(R.string.requests_with_responses_only)) { Toggle(f.withResponse, uiText(R.string.requests_with_responses_only)) { f = f.copy(withResponse = it) } }
+            Section(uiText(R.string.with_query_or_form_parameters)) { Toggle(f.withParameters, uiText(R.string.with_query_or_form_parameters)) { f = f.copy(withParameters = it) } }
+            Section(uiText(R.string.hide_static_assets)) { Toggle(f.hideStatic, uiText(R.string.hide_static_assets)) { f = f.copy(hideStatic = it) } }
+            if (f.hideStatic) Note(uiText(R.string.hide_common_images_fonts_js_css))
             Gap(12)
             HLine(Modifier.gutter()) {
-                Label("只看断点命中", Modifier.weight(1f), 15, Body)
-                Toggle(f.breakpoint, "只看断点命中") { f = f.copy(breakpoint = it) }
+                Label(uiText(R.string.breakpoint_hits_only), Modifier.weight(1f), 15, Body)
+                Toggle(f.breakpoint, uiText(R.string.breakpoint_hits_only)) { f = f.copy(breakpoint = it) }
             }
         }
     }
-    if (open == "预设")
+    if (open == uiText(R.string.presets))
         PresetSheet(app, f, category, { open = "" }) { next, tab ->
             f = next
             category = tab
             open = ""
         }
-    else if (open == "耗时与大小") {
+    else if (open == uiText(R.string.duration_and_size)) {
         var duration by remember { mutableStateOf(f.minMillis.takeIf { it > 0 }?.toString().orEmpty()) }
         var size by remember { mutableStateOf(f.minBytes.takeIf { it > 0 }?.toString().orEmpty()) }
         Sheet(open, { open = "" }, footer = {
-            Footer("应用下限", "取消", { open = "" }) {
+            Footer(uiText(R.string.apply_limits), uiText(R.string.cancel), { open = "" }) {
                 f = f.copy(minMillis = duration.toLongOrNull() ?: 0, minBytes = size.toLongOrNull() ?: 0)
                 open = ""
             }
         }) {
-            Section("最短耗时", "毫秒")
-            Entry(duration, Modifier.fillMaxWidth().gutter(), "最短耗时（ms）") {
+            Section(uiText(R.string.minimum_duration), uiText(R.string.ms))
+            Entry(duration, Modifier.fillMaxWidth().gutter(), uiText(R.string.minimum_duration_ms)) {
                 if (it.length <= 12 && it.all { c -> c in '0'..'9' }) duration = it
             }
-            Section("最小内容大小", "字节")
-            Entry(size, Modifier.fillMaxWidth().gutter(), "最小内容大小（B）") {
+            Section(uiText(R.string.minimum_size), uiText(R.string.filter_bytes))
+            Entry(size, Modifier.fillMaxWidth().gutter(), uiText(R.string.minimum_size_b)) {
                 if (it.length <= 12 && it.all { c -> c in '0'..'9' }) size = it
             }
-            Note("留空或填 0 表示不限。耗时不含断点等待，大小沿用列表中的内容大小。")
+            Note(uiText(R.string.leave_blank_or_enter_for_no))
         }
     }
-    else if (open == "排序")
+    else if (open == uiText(R.string.sort))
         RecordSortSheet(f.order, { open = "" }) {
             f = f.copy(order = it)
             open = ""
         }
-    else if (open == "全文搜索")
+    else if (open == uiText(R.string.full_text_search))
         TextSearchSheet(app, f.text, { open = "" }) {
             f = f.copy(text = it)
             open = ""
         }
     else if (open != "")
         Sheet(open, { open = "" }) {
-            if (open == "域名或 IP") {
+            if (open == uiText(R.string.domain_or_ip)) {
                 Entry(f.host, Modifier.fillMaxWidth().gutter(), open) {
                     f = f.copy(host = it.trim(), exactHost = false)
                 }
                 Gap(14)
-                Act("确定", Modifier.fillMaxWidth().gutter()) { open = "" }
+                Act(uiText(R.string.ok), Modifier.fillMaxWidth().gutter()) { open = "" }
             } else {
-                if (open == "内容状态") Note("大正文指单侧请求或响应正文超过 64 KiB。有发现指被动检查已报告问题。")
-                if (open == "响应状态") Note("按客户端实际收到的状态码筛选，含本地阻断或修改后返回的状态码。")
-                if (open == "响应类型") Note("按交付响应的 Content-Type 筛选，忽略字符集等附加参数。")
+                if (open == uiText(R.string.content_status)) Note(uiText(R.string.large_bodies_exceed_kib_for_either))
+                if (open == uiText(R.string.response_status)) Note(uiText(R.string.filter_by_the_status_received_by))
+                if (open == uiText(R.string.response_type)) Note(uiText(R.string.filter_by_delivered_content_type_ignoring))
                 val options =
                     when (open) {
-                        "标记与备注" -> annotationChoices
-                        "响应类型" -> mapOf("" to "不限") +
+                        uiText(R.string.marks_and_notes) -> annotationChoices
+                        uiText(R.string.response_type) -> mapOf("" to uiText(R.string.any)) +
                             (rows.map { it.str("ResponseType") } + options("mime") + f.mime)
                                 .filter { it.isNotEmpty() }.distinct().sorted().associateWith { it }
-                        "目标应用" ->
+                        uiText(R.string.target_apps) ->
                             (listOf("") + rows.map { it.str("App") } + options("apps") + f.target).distinct().associateWith {
                                 it
                             }
-                        "时间范围" -> times.mapKeys { it.key.toString() }
-                        "响应状态" -> statuses.mapKeys { it.key.toString() }
+                        uiText(R.string.time_range) -> times.mapKeys { it.key.toString() }
+                        uiText(R.string.response_status) -> statuses.mapKeys { it.key.toString() }
                         else -> contents.indices.associate { it.toString() to contents[it] }
                     }
                 options.forEach { (key, value) ->
-                    InfoRow(if (open == "目标应用") appName(key) else value, "") {
+                    InfoRow(if (open == uiText(R.string.target_apps)) appName(key) else value, "") {
                         f =
                             when (open) {
-                                "标记与备注" -> f.copy(annotation = key)
-                                "响应类型" -> f.copy(mime = key)
-                                "目标应用" -> f.copy(target = key)
-                                "时间范围" -> f.copy(minutes = key.toInt())
-                                "响应状态" -> f.copy(status = key.toInt())
+                                uiText(R.string.marks_and_notes) -> f.copy(annotation = key)
+                                uiText(R.string.response_type) -> f.copy(mime = key)
+                                uiText(R.string.target_apps) -> f.copy(target = key)
+                                uiText(R.string.time_range) -> f.copy(minutes = key.toInt())
+                                uiText(R.string.response_status) -> f.copy(status = key.toInt())
                                 else -> f.copy(content = key.toInt())
                             }
                         open = ""
@@ -293,18 +295,18 @@ private fun Chips(
     change: (Set<String>) -> Unit,
 ) {
     var more by remember { mutableStateOf(false) }
-    Section(title, "可多选")
+    Section(title, uiText(R.string.select_multiple))
     val choices = if (more || options.size <= 3) options else options.take(2)
     val all =
-        listOf("全部") + choices + if (choices.size == options.size) emptyList() else listOf("更多")
+        listOf(uiText(R.string.all)) + choices + if (choices.size == options.size) emptyList() else listOf(uiText(R.string.more))
     Column(Modifier.gutter(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         all.chunked(4).forEach { row ->
             HLine(space = 8) {
                 row.forEach { name ->
                     val on =
                         name in values ||
-                            name == "全部" && values.isEmpty() ||
-                            name == "更多" && values.any { it !in choices }
+                            name == uiText(R.string.all) && values.isEmpty() ||
+                            name == uiText(R.string.more) && values.any { it !in choices }
                     Act(
                         if (name == "WebSocket") "WS" else name,
                         Modifier.weight(1f),
@@ -313,8 +315,8 @@ private fun Chips(
                         size = if (name.length > 6) 12 else 14,
                     ) {
                         when (name) {
-                            "全部" -> change(emptySet())
-                            "更多" -> more = true
+                            uiText(R.string.all) -> change(emptySet())
+                            uiText(R.string.more) -> more = true
                             else -> change(if (on) values - name else values + name)
                         }
                     }

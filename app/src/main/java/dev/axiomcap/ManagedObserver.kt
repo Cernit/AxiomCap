@@ -58,7 +58,7 @@ internal class CollectorPackage(private val app: CapApp) {
                     }
                 }
             } catch (ex: Exception) {
-                issue = ex.message ?: "下载失败，请重试"
+                issue = ex.message ?: uiText(R.string.download_failed_retry)
             } finally {
                 installed = file.isFile
                 installing = false
@@ -70,7 +70,7 @@ internal class CollectorPackage(private val app: CapApp) {
         if (app.debug || app.busy || installing) return
         file.delete()
         installed = file.isFile
-        issue = if (installed) "无法移除 eCapture" else ""
+        issue = if (installed) uiText(R.string.cant_remove_ecapture) else ""
     }
 }
 
@@ -116,8 +116,8 @@ internal class ManagedObserver private constructor(private val process: Process)
 
         fun start(app: CapApp, uid: Int, exclusiveUid: Boolean, config: Json): ManagedObserver {
             val pkg = app.collector
-            check(pkg.file.isFile) { "请在抓包方式中安装 eCapture" }
-            require(uid >= 0) { "目标应用 UID 无效" }
+            check(pkg.file.isFile) { uiText(R.string.install_ecapture_under_capture_method) }
+            require(uid >= 0) { uiText(R.string.invalid_target_uid) }
             val kernel = Os.uname().release.split('.', '-')
             val major = kernel.getOrNull(0)?.toIntOrNull() ?: 0
             val minor = kernel.getOrNull(1)?.toIntOrNull() ?: 0
@@ -127,7 +127,7 @@ internal class ManagedObserver private constructor(private val process: Process)
                 else -> 4 to 18
             }
             check(major > minMajor || major == minMajor && minor >= minMinor) {
-                "eCapture 需要内核 $minMajor.$minMinor 或更高版本"
+                uiText(R.string.ecapture_requires_kernel_or_later, minMajor, minMinor)
             }
             val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
             val token = UUID.randomUUID().toString().replace("-", "")
@@ -154,14 +154,14 @@ internal class ManagedObserver private constructor(private val process: Process)
                 }
                 when (status.get(25, TimeUnit.SECONDS)) {
                     "READY" -> return session
-                    "DIGEST" -> error("eCapture 文件校验失败，请移除后重新安装")
-                    "STAGE" -> error("无法准备 eCapture，请检查 Root 权限和存储空间")
-                    "EXIT" -> error("eCapture 探针启动失败，请检查设备内核、网络接口和 TLS 支持")
-                    else -> error("未获得 Root 权限，请在 Root 管理器中授权")
+                    "DIGEST" -> error(uiText(R.string.ecapture_verification_failed_remove_and_reinstall))
+                    "STAGE" -> error(uiText(R.string.cant_prepare_ecapture_check_root_permission))
+                    "EXIT" -> error(uiText(R.string.ecapture_startup_failed_check_kernel_network))
+                    else -> error(uiText(R.string.root_access_denied_check_permissions_in))
                 }
             } catch (ex: Exception) {
                 session.close()
-                if (ex is TimeoutException) error("等待 Root 授权或 eCapture 启动超时")
+                if (ex is TimeoutException) error(uiText(R.string.timed_out_waiting_for_root_access))
                 throw ex
             }
         }

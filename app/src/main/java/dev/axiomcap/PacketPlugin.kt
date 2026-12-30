@@ -13,8 +13,8 @@ internal data class PacketEdits(
     val changed get() = body != null || headers.isNotEmpty()
 
     fun summary(label: String) = buildList {
-        if (body != null) add(if (body.isEmpty()) "清空${label}正文" else "替换整段${label}正文")
-        if (headers.isNotEmpty()) add("${label}头 ${headers.size} 条")
+        if (body != null) add(if (body.isEmpty()) uiText(R.string.clear_body, label) else uiText(R.string.packetplugin_replace_entire_body, label))
+        if (headers.isNotEmpty()) add(uiText(R.string.packetplugin_headers, label, headers.size))
     }.joinToString(" · ")
 
     fun editHeader(line: HeaderLine, value: String?) =
@@ -52,7 +52,7 @@ internal data class PacketPlugin(
     val response: PacketEdits = PacketEdits(),
 ) {
     val changed get() = request.changed || response.changed
-    val summary get() = listOf(request.summary("请求"), response.summary("响应"))
+    val summary get() = listOf(request.summary(uiText(R.string.request)), response.summary(uiText(R.string.response)))
         .filter { it.isNotEmpty() }.joinToString(" · ")
 
     fun toJson() = json("Request" to request.toJson(), "Response" to response.toJson())

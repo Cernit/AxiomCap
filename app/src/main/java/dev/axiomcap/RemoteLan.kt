@@ -149,7 +149,7 @@ internal fun StartRemoteButton(app: CapApp, lan: Boolean, modifier: Modifier) {
         else if (app.lanAllowed()) remote.startLan() else remote.permissionDenied()
     }
     val permit = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { open() }
-    Act(if (lan) "开启局域网连接" else "开启 ADB 连接", modifier, enabled = !remote.busy) {
+    Act(if (lan) uiText(R.string.enable_lan) else uiText(R.string.enable_adb), modifier, enabled = !remote.busy) {
         val permissions = buildList {
             if (Build.VERSION.SDK_INT >= 37 && lan && !app.lanAllowed()) add(Manifest.permission.ACCESS_LOCAL_NETWORK)
             if (Build.VERSION.SDK_INT >= 33 && remote.standby.enabled &&
@@ -181,20 +181,20 @@ internal fun ConnectionInstructions(state: RemoteState) {
     val host = if (adb) "127.0.0.1" else state.lan.substringBefore('/')
     val address = "$host:${state.port}"
     val connect = "axiomcap-mcp connect " + if (state.port == 9527) host else address
-    Section(if (adb) "ADB 转发" else "局域网连接", "已开启")
+    Section(if (adb) uiText(R.string.adb_forwarding) else uiText(R.string.lan_connection), uiText(R.string.enabled))
     val setup = state.setup
     if (setup != null) {
-        val prompt = if (adb) "请通过 ADB 端口转发访问 ${setup.url} 并按指引连接 AxiomCap"
-            else "访问 ${setup.url} 并根据指引配对抓包程序"
-        Section("AI 自动配置") {
-            CopyTextButton("复制给 AI", prompt, showLabel = true)
+        val prompt = if (adb) uiText(R.string.adb_setup_prompt, setup.url)
+            else uiText(R.string.visit_and_follow_the_instructions_to, setup.url)
+        Section(uiText(R.string.ai_setup)) {
+            CopyTextButton(uiText(R.string.copy_for_ai), prompt, showLabel = true)
         }
         ConnectionCode(prompt)
-        Note(if (adb) "把这句话发给能在电脑上运行 ADB 的 AI，它会自动转发端口并完成配置。"
-            else "请在可信局域网内使用。仅查看指引和下载文件使用 HTTP，配对及后续连接均使用 HTTPS（自签名证书）。")
+        Note(if (adb) uiText(R.string.adb_setup_note)
+            else uiText(R.string.use_a_trusted_lan_only_instructions))
         HLine(Modifier.fillMaxWidth().gutter()) {
-            Label("引导页 SHA-256（可选核对）", Modifier.weight(1f), 13, Muted)
-            CopyTextButton("复制引导页校验值", setup.sha256)
+            Label(uiText(R.string.setup_page_sha_optional_verification), Modifier.weight(1f), 13, Muted)
+            CopyTextButton(uiText(R.string.copy_setup_page_checksum), setup.sha256)
         }
         FlowRow(
             Modifier.fillMaxWidth().gutter().padding(bottom = 12.dp)
@@ -207,17 +207,17 @@ internal fun ConnectionInstructions(state: RemoteState) {
         DividerLine()
         if (adb) {
             var manual by remember(state.window) { mutableStateOf(false) }
-            Setting("手动连接", value = if (manual) "收起" else "展开") { manual = !manual }
+            Setting(uiText(R.string.manual_connection), value = if (manual) uiText(R.string.collapse) else uiText(R.string.expand)) { manual = !manual }
             if (!manual) return
         }
-    } else Note("AI 下载服务暂不可用，仍可使用下方命令连接。", true)
-    InfoRow("设备地址", address, true)
+    } else Note(uiText(R.string.ai_download_service_unavailable_the_command), true)
+    InfoRow(uiText(R.string.device_address), address, true)
     if (adb) {
         val forward = "adb forward --no-rebind tcp:${state.port} tcp:${state.port}"
-        Section("电脑上先转发端口") { CopyTextButton("复制", forward) }
+        Section(uiText(R.string.forward_the_port_on_your_computer)) { CopyTextButton(uiText(R.string.remotelan_copy), forward) }
         ConnectionCode(forward)
     }
-    Section("电脑连接命令") { CopyTextButton("复制", connect) }
+    Section(uiText(R.string.desktop_connection_command)) { CopyTextButton(uiText(R.string.remotelan_copy), connect) }
     ConnectionCode(connect)
-    Note("配对后运行 axiomcap-mcp web 打开网页。AI 客户端只需配置一次 axiomcap-mcp serve。")
+    Note(uiText(R.string.after_pairing_run_axiomcap_mcp_web))
 }

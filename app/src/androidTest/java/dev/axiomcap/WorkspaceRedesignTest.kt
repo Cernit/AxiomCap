@@ -283,7 +283,7 @@ class WorkspaceRedesignTest {
                 tab("深色").assertIsSelected()
                 assertEquals("DARK", app.getSharedPreferences("workspace", Context.MODE_PRIVATE)
                     .getString("appearance", ""))
-                tap("跟随系统")
+                waitFor(hasText("跟随系统") and hasAnyAncestor(hasTestTag("theme"))).performClick()
                 ui.runOnIdle { assertEquals(Appearance.SYSTEM, app.appearance) }
             }
             icon("关闭").performClick()

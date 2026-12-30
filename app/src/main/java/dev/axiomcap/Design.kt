@@ -325,7 +325,7 @@ fun Search(
         if (leadingAction == null) 8 else 0,
     ) {
         if (leadingAction == null) IconLine(Glyph.Search, Muted, 18)
-        else TinyButton(Glyph.Search, "全文搜索", Muted, 40, 18, onClick = leadingAction)
+        else TinyButton(Glyph.Search, uiText(R.string.full_text_search), Muted, 40, 18, onClick = leadingAction)
         BasicTextField(
             value,
             onValue,
@@ -342,7 +342,7 @@ fun Search(
                 }
             },
         )
-        if (value.isNotEmpty()) TinyButton(Glyph.X, "清除搜索", Muted, 40, 18) { onValue("") }
+        if (value.isNotEmpty()) TinyButton(Glyph.X, uiText(R.string.clear_search), Muted, 40, 18) { onValue("") }
     }
 }
 
@@ -501,7 +501,7 @@ fun Confirm(
     accept: () -> Unit,
 ) {
     Sheet(title, close, footer = {
-        Footer(yes, "取消", close) {
+        Footer(yes, uiText(R.string.cancel), close) {
             close()
             accept()
         }
@@ -548,7 +548,7 @@ fun Sheet(
             if (!inputOnly) HLine(Modifier.padding(start = 18.dp, end = 8.dp)) {
                 Label(title, Modifier.weight(1f), 18, bold = true, lines = 2)
                 headerAction()
-                TinyButton(Glyph.X, "关闭", Muted, onClick = close)
+                TinyButton(Glyph.X, uiText(R.string.close), Muted, onClick = close)
             }
             if (scrollable) {
                 Column(
@@ -573,7 +573,7 @@ fun AppBar(
     action: @Composable RowScope.() -> Unit = {},
 ) {
     HLine(Modifier.fillMaxWidth().heightIn(min = if (back == null) 60.dp else 56.dp).padding(end = 7.dp), 0) {
-        if (back != null) TinyButton(Glyph.ArrowLeft, "返回", box = 56, size = 24, onClick = back)
+        if (back != null) TinyButton(Glyph.ArrowLeft, uiText(R.string.back), box = 56, size = 24, onClick = back)
         Label(
             title,
             Modifier.weight(1f).padding(start = if (back == null) 18.dp else 4.dp),
@@ -620,7 +620,7 @@ fun Footer(
             Act(
                 alt,
                 Modifier.weight(133f),
-                if (alt == "取消") Style.Text else Style.Alt,
+                if (alt == uiText(R.string.cancel)) Style.Text else Style.Alt,
                 click = back,
             )
         Act(main, Modifier.weight(227f), enabled = enabled, click = click)
@@ -639,14 +639,14 @@ private val timestampFormats = ConcurrentHashMap<String, DateTimeFormatter>()
 
 fun stamp(time: Long, pattern: String = "HH:mm:ss"): String {
     val formatter = timestampFormats.computeIfAbsent(pattern) {
-        DateTimeFormatter.ofPattern(it, Locale.CHINA)
+        DateTimeFormatter.ofPattern(it, Locale.ENGLISH)
     }
     return formatter.format(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()))
 }
 
 fun bytes(n: Long) =
     when {
-        n < 0 -> "未知"
+        n < 0 -> uiText(R.string.unknown)
         n < 1024 -> "$n B"
         n < 1048576 -> "%.1f KiB".format(n / 1024.0)
         n < 1073741824 -> "%.1f MiB".format(n / 1048576.0)

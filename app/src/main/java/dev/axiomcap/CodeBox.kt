@@ -95,7 +95,7 @@ fun CodeBox(
     javascript: Boolean = false,
     scrollEditor: Boolean = javascript,
     acceptEdit: ((String) -> Boolean)? = null,
-    editorDescription: String = if (javascript) "脚本代码" else "编辑正文",
+    editorDescription: String = if (javascript) uiText(R.string.script_code) else uiText(R.string.edit_body),
     set: ((String) -> Unit)? = null,
 ) {
     val colors = LocalPalette.current
@@ -234,9 +234,9 @@ fun BodyText(text: String, hex: Boolean = false, dim: Boolean = false) {
     else {
         var page by remember(text) { mutableIntStateOf(0) }
         HLine(Modifier.gutter()) {
-            Act("上一页", Modifier.weight(1f), Style.Text, page > 0) { page-- }
+            Act(uiText(R.string.previous_page), Modifier.weight(1f), Style.Text, page > 0) { page-- }
             Label("${page+1} / ${pages.size}", color = Muted)
-            Act("下一页", Modifier.weight(1f), Style.Text, page < pages.lastIndex) { page++ }
+            Act(uiText(R.string.next_page), Modifier.weight(1f), Style.Text, page < pages.lastIndex) { page++ }
         }
         val range = pages[page]
         CodeBox(text.substring(range.start, range.end), hex = hex, dim = dim, firstLine = range.line)
@@ -259,10 +259,10 @@ fun Json.bodyPreview(): Json {
         isNull("Trailers") && firstHeader("Grpc-Status").isEmpty() && firstHeader("Grpc-Message").isEmpty())
         return Json()
     return runCatching { Bridge.invoke("preview", "Edit" to this) }
-        .getOrElse { json("Notice" to "正文预览失败，可查看原始字节") }
+        .getOrElse { json("Notice" to uiText(R.string.body_preview_failed_view_raw_bytes)) }
 }
 
-internal const val binaryHint = "二进制或压缩内容，可切换十六进制"
+internal val binaryHint get() = uiText(R.string.binary_or_compressed_data_switch_to)
 
 private val lineJsonTypes = setOf("application/x-ndjson", "application/ndjson", "application/jsonl", "application/jsonlines")
 internal fun Json.lineJson() = type().lowercase() in lineJsonTypes
@@ -324,7 +324,7 @@ fun renderBody(data: ByteArray, tab: Int, hexLimit: Int = 4096): String {
                 append(if (code in 32..126) code.toChar() else '.')
             }
         }
-        if (data.size > limit) append("\n仅预览前 $limit 字节")
+        if (data.size > limit) append(uiText(R.string.npreview_limited_to_the_first_bytes, limit))
     }
     val raw = data.text() ?: return binaryHint
     if (tab == 0 || raw.firstOrNull { !it.isWhitespace() } !in listOf('{', '[')) return raw
@@ -339,6 +339,6 @@ fun java.io.InputStream.readBytesLimited(limit: Int): ByteArray {
         if (read < 0) break
         n += read
     }
-    require(read() == -1) { "文件超过读取上限" }
+    require(read() == -1) { uiText(R.string.file_exceeds_read_limit) }
     return b.copyOf(n)
 }

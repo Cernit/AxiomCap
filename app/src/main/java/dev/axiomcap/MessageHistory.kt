@@ -39,7 +39,7 @@ internal fun SessionSubset(app: CapApp, all: Boolean, select: (Boolean) -> Unit)
     if (app.filter.effective != RecordFilter() || app.category != 0) {
         Gap(8)
         Box(Modifier.gutter()) {
-            Segments(listOf("当前筛选", "整个会话"), if (all) 1 else 0, 40) { select(it == 1) }
+            Segments(listOf(uiText(R.string.current_filter), uiText(R.string.entire_session)), if (all) 1 else 0, 40) { select(it == 1) }
         }
     }
 }
@@ -79,7 +79,7 @@ internal fun MessageHistoryPage(app: CapApp, close: () -> Unit) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            issue = e.message ?: "无法读取消息"
+            issue = e.message ?: uiText(R.string.cant_read_message)
             result = null
         }
     }
@@ -89,42 +89,42 @@ internal fun MessageHistoryPage(app: CapApp, close: () -> Unit) {
     val order = remember(entries) { entries.map { PreviewRef(it.str("ID"), it.optInt("Index")) } }
     val pages = result?.optInt("Pages") ?: 0
     Page(
-        "消息历史", close,
+        uiText(R.string.message_history), close,
         action = {
-            Link(if (filter.oldest) "最早在前" else "最新在前", icon = Glyph.ArrowDownWideNarrow) {
+            Link(if (filter.oldest) uiText(R.string.filter_oldest_first) else uiText(R.string.newest_first), icon = Glyph.ArrowDownWideNarrow) {
                 filter = filter.copy(oldest = !filter.oldest)
             }
         },
         footer = {
             if (pages > 1) FooterRow {
-                Act("上一页", Modifier.weight(1f), Style.Text, page > 0) { page-- }
+                Act(uiText(R.string.previous_page), Modifier.weight(1f), Style.Text, page > 0) { page-- }
                 Label("${page + 1} / $pages", mono = true)
-                Act("下一页", Modifier.weight(1f), Style.Text, page + 1 < pages) { page++ }
+                Act(uiText(R.string.next_page), Modifier.weight(1f), Style.Text, page + 1 < pages) { page++ }
             }
         },
     ) {
         SessionSubset(app, all) { all = it }
         HLine(Modifier.padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)) {
-            Search(filter.term, "搜索消息正文或主题", Modifier.weight(1f)) {
+            Search(filter.term, uiText(R.string.search_message_body_or_topic), Modifier.weight(1f)) {
                 if (it.codePointCount(0, it.length) <= 256) filter = filter.copy(term = it)
             }
-            TinyButton(Glyph.ListFilter, "筛选消息", if (filter == MessageFilter()) Body else Active) { options = true }
+            TinyButton(Glyph.ListFilter, uiText(R.string.filter_messages), if (filter == MessageFilter()) Body else Active) { options = true }
         }
         val directions = listOf("", "out", "in")
         Box(Modifier.gutter()) {
-            Segments(listOf("双向", "发送", "接收"), directions.indexOf(filter.direction), 40) {
+            Segments(listOf(uiText(R.string.both_ways), uiText(R.string.send), uiText(R.string.receive)), directions.indexOf(filter.direction), 40) {
                 filter = filter.copy(direction = directions[it])
             }
         }
         val selected = listOfNotNull(
             messageProtocols[filter.protocol].ifEmpty { null },
             filter.kind.ifEmpty { null },
-            if (filter.regex) "正则" else null,
-            if (filter.sensitive) "区分大小写" else null,
+            if (filter.regex) uiText(R.string.regex) else null,
+            if (filter.sensitive) uiText(R.string.case_sensitive) else null,
         )
         if (selected.isNotEmpty()) HLine(Modifier.gutter()) {
             Label(selected.joinToString(" · "), Modifier.weight(1f), color = Active, lines = 1)
-            Link("重置") { filter = MessageFilter() }
+            Link(uiText(R.string.reset)) { filter = MessageFilter() }
         }
         val current = result
         if (issue.isNotEmpty()) Note(issue, true)
@@ -135,14 +135,14 @@ internal fun MessageHistoryPage(app: CapApp, close: () -> Unit) {
             val count = current.optInt("Count")
             val evicted = current.optInt("Total") - current.optInt("Retained")
             HLine(Modifier.gutter().heightIn(min = 48.dp)) {
-                Label("$count 条消息", Modifier.weight(1f), bold = true)
-                Label("${current.optInt("Connections")} 条连接" + if (evicted > 0) " · 已移出 $evicted 条消息" else "",
+                Label(uiText(R.string.messages, count), Modifier.weight(1f), bold = true)
+                Label(uiText(R.string.messagehistory_connections, current.optInt("Connections")) + if (evicted > 0) uiText(R.string.messages_removed, evicted) else "",
                     color = Muted, size = 13)
             }
             DividerLine(false)
             LazyColumn(Modifier.fillMaxSize(), state = listState) {
                 if (entries.isEmpty()) item {
-                    Empty(Glyph.History, "暂无匹配消息", "显示当前会话中保留的 WebSocket 和 MQTT 消息。搜索只检查可读文本和主题。")
+                    Empty(Glyph.History, uiText(R.string.no_matching_messages), uiText(R.string.retained_websocket_and_mqtt_messages_from))
                 }
                 itemsIndexed(entries, key = { i, _ -> "${order[i].id}/${order[i].messageIndex}" }) { i, m ->
                     val row = byID.getValue(m.str("ID"))
@@ -152,7 +152,7 @@ internal fun MessageHistoryPage(app: CapApp, close: () -> Unit) {
                         HLine {
                             val color = if (outgoing) Blue else Green
                             IconLine(if (outgoing) Glyph.ArrowUp else Glyph.ArrowDown, color, 15)
-                            Label(m.str("Kind"), Modifier.weight(1f), color = color, bold = true, lines = 1)
+                            Label(m.str("Kind").recordLabel(), Modifier.weight(1f), color = color, bold = true, lines = 1)
                             Label(bytes(m.optLong("Size")), mono = true, size = 12, color = Muted)
                             Label(stamp(m.optLong("At"), "HH:mm:ss.SSS"), mono = true, size = 12, color = Muted)
                         }
@@ -172,24 +172,24 @@ internal fun MessageHistoryPage(app: CapApp, close: () -> Unit) {
     if (options) {
         var draft by remember { mutableStateOf(filter) }
         val choices = kinds?.optJSONArray(messageProtocols[draft.protocol]).strings() + draft.kind
-        Sheet("筛选消息", { options = false }, footer = {
-            Footer("应用筛选", "重置", { draft = MessageFilter() }) {
+        Sheet(uiText(R.string.filter_messages), { options = false }, footer = {
+            Footer(uiText(R.string.apply_filters), uiText(R.string.reset), { draft = MessageFilter() }) {
                 filter = draft
                 options = false
             }
         }) {
-            Section("协议")
+            Section(uiText(R.string.protocol))
             Box(Modifier.gutter()) {
-                Segments(listOf("全部", "WebSocket", "MQTT"), draft.protocol, 40) {
+                Segments(listOf(uiText(R.string.all), "WebSocket", "MQTT"), draft.protocol, 40) {
                     draft = draft.copy(protocol = it, kind = "")
                 }
             }
-            Section("区分大小写") { Toggle(draft.sensitive, "区分大小写") { draft = draft.copy(sensitive = it) } }
-            Section("正则表达式") { Toggle(draft.regex, "正则表达式") { draft = draft.copy(regex = it) } }
-            Section("消息类型")
+            Section(uiText(R.string.case_sensitive)) { Toggle(draft.sensitive, uiText(R.string.case_sensitive)) { draft = draft.copy(sensitive = it) } }
+            Section(uiText(R.string.regular_expression)) { Toggle(draft.regex, uiText(R.string.regular_expression)) { draft = draft.copy(regex = it) } }
+            Section(uiText(R.string.message_type))
             (listOf("") + choices.filter { it.isNotEmpty() }).forEach { kind ->
                 HLine(Modifier.fillMaxWidth().clickable { draft = draft.copy(kind = kind) }.gutter().heightIn(min = 46.dp)) {
-                    Label(kind.ifEmpty { "全部类型" }, Modifier.weight(1f))
+                    Label(kind.recordLabel().ifEmpty { uiText(R.string.all_types) }, Modifier.weight(1f))
                     if (draft.kind == kind) IconLine(Glyph.Check, Active)
                 }
             }

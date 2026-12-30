@@ -57,21 +57,21 @@ fun Json.protocolHint(): String = when {
 @Composable
 fun ProtocolInfo(x: Json) {
     val transport = x.str("Transport")
-    if (transport.isNotEmpty() && transport != x.str("Protocol")) InfoRow("传输层", transport, true)
-    if (x.str("Application").isNotEmpty()) InfoRow("应用协议", x.str("Application"), true)
+    if (transport.isNotEmpty() && transport != x.str("Protocol")) InfoRow(uiText(R.string.transport), transport, true)
+    if (x.str("Application").isNotEmpty()) InfoRow(uiText(R.string.application_protocol), x.str("Application"), true)
     if (x.str("ALPN").isNotEmpty())
-        InfoRow(if (x.encryptedConnection()) "客户端 ALPN" else "协商 ALPN", x.str("ALPN"), true)
-    if (x.str("UpstreamProtocol").isNotEmpty()) InfoRow("上游协议", x.str("UpstreamProtocol"), true)
-    if (x.str("StreamID").isNotEmpty()) InfoRow("流 ID", x.str("StreamID"), true)
+        InfoRow(if (x.encryptedConnection()) uiText(R.string.client_alpn) else uiText(R.string.negotiated_alpn), x.str("ALPN"), true)
+    if (x.str("UpstreamProtocol").isNotEmpty()) InfoRow(uiText(R.string.upstream_protocol), x.str("UpstreamProtocol"), true)
+    if (x.str("StreamID").isNotEmpty()) InfoRow(uiText(R.string.stream_id), x.str("StreamID"), true)
     if (x.str("GRPCStatus").isNotEmpty())
         GrpcStatus(x.str("GRPCStatus"))
     val dns = x.optJSONObject("DNS") ?: return
-    InfoRow("DNS 查询", dns.str("Type") + "  " + dns.str("Name"), true)
-    if (dns.str("Code").isNotEmpty()) InfoRow("DNS 结果", dns.str("Code"), true)
+    InfoRow(uiText(R.string.dns_query), dns.str("Type") + "  " + dns.str("Name"), true)
+    if (dns.str("Code").isNotEmpty()) InfoRow(uiText(R.string.dns_results), dns.str("Code"), true)
     val answers = dns.optJSONArray("Answers")
     if (answers != null)
-        for (i in 0 until answers.length()) InfoRow("记录 ${i+1}", answers.getString(i), true)
-    if (dns.optBoolean("Truncated")) Note("DNS 应答或预览不完整。", true)
+        for (i in 0 until answers.length()) InfoRow(uiText(R.string.record, i+1), answers.getString(i), true)
+    if (dns.optBoolean("Truncated")) Note(uiText(R.string.incomplete_dns_response_or_preview), true)
 }
 
 @Composable
@@ -85,19 +85,19 @@ fun StreamMessages(
     val retained = initialIndex in (count - messages.size + 1)..count
     val anchor = remember { BringIntoViewRequester() }
     val targetHeight = with(LocalDensity.current) { 124.dp.toPx() }
-    Section("消息", "共 $count 条") {
-        if (retained && messages.size > 1) Link(if (all) "仅当前消息" else "全部消息", Active) {
+    Section(uiText(R.string.historysearch_messages), uiText(R.string.total, count)) {
+        if (retained && messages.size > 1) Link(if (all) uiText(R.string.current_message_only) else uiText(R.string.all_messages), Active) {
             all = !all
             selected = initialIndex
         }
     }
     if (messages.isEmpty()) {
-        Note("尚未收到完整消息。")
+        Note(uiText(R.string.no_complete_messages_yet))
         return
     }
-    if (count > messages.size) Note("仅保留最近 ${messages.size} 条消息，较早的消息已移出。")
+    if (count > messages.size) Note(uiText(R.string.only_the_latest_messages_are_kept, messages.size))
     if (initialIndex > 0 && initialIndex <= count - messages.size)
-        Note("匹配的消息已移出预览，可重新搜索当前消息。", true)
+        Note(uiText(R.string.match_no_longer_in_preview_search), true)
     LaunchedEffect(initialIndex, all) {
         if (all && retained) {
             withFrameNanos { }
@@ -116,59 +116,59 @@ fun StreamMessages(
                 .clickable { selected = if (open) -1 else index }
                 .gutter().heightIn(min = 52.dp).padding(vertical = 6.dp)
         ) {
-            Label(if (outgoing) "发送" else "接收", size = 13, color = if (outgoing) Blue else Green)
+            Label(if (outgoing) uiText(R.string.send) else uiText(R.string.receive), size = 13, color = if (outgoing) Blue else Green)
             Column(Modifier.weight(1f)) {
-                Label("#$index  " + m.str("Kind"), mono = true)
+                Label("#$index  " + m.str("Kind").recordLabel(), mono = true)
                 Label(stamp(m.optLong("At"), "HH:mm:ss.SSS"), size = 12, color = Muted, mono = true)
             }
             Label(bytes(m.optLong("Size")), size = 13, color = Muted, mono = true)
             IconLine(if (open) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
         }
         if (open) {
-            if (m.str("Topic").isNotEmpty()) InfoRow("主题", m.str("Topic"), true)
-            if (m.str("CloseInfo").isNotEmpty()) InfoRow("关闭状态", m.str("CloseInfo"), true)
-            if (m.optBoolean("Partial")) Note("消息预览已截断。", true)
-            if (m.str("Encoding").isNotEmpty()) Note("保留压缩数据 · " + m.str("Encoding"))
+            if (m.str("Topic").isNotEmpty()) InfoRow(uiText(R.string.theme), m.str("Topic"), true)
+            if (m.str("CloseInfo").isNotEmpty()) InfoRow(uiText(R.string.close_status), m.str("CloseInfo"), true)
+            if (m.optBoolean("Partial")) Note(uiText(R.string.message_preview_truncated), true)
+            if (m.str("Encoding").isNotEmpty()) Note(uiText(R.string.compressed_data_retained) + m.str("Encoding"))
             if (m.str("Body").isNotEmpty()) {
                 val raw = remember(m) { m.body() }
                 val hex = remember(raw) { raw.text() == null || m.str("Encoding").isNotEmpty() }
                 HLine(Modifier.gutter()) {
-                    Link("发送消息到编解码", Active, Glyph.Code) { decode(raw) }
+                    Link(uiText(R.string.send_message_to_codec), Active, Glyph.Code) { decode(raw) }
                     Spacer(Modifier.weight(1f))
-                    TinyButton(Glyph.Maximize2, "全屏查看消息") { openMessage(index, m) }
+                    TinyButton(Glyph.Maximize2, uiText(R.string.view_full_screen_message)) { openMessage(index, m) }
                 }
-                val text by produceState("正在处理…", raw) {
+                val text by produceState(uiText(R.string.processing), raw) {
                     value = withContext(Dispatchers.Default) { renderBody(raw, if (hex) 2 else 0) }
                 }
                 BodyText(text, hex = hex)
-            } else Note(if (m.optLong("Size") == 0L) "空消息" else "仅记录控制包类型和长度。")
+            } else Note(if (m.optLong("Size") == 0L) uiText(R.string.empty_message) else uiText(R.string.only_control_packet_type_and_length))
         }
         DividerLine()
     }
 }
 
-private val grpcCodes = listOf(
-    "OK · 成功", "CANCELLED · 已取消", "UNKNOWN · 未知错误",
-    "INVALID_ARGUMENT · 参数无效", "DEADLINE_EXCEEDED · 超时", "NOT_FOUND · 未找到",
-    "ALREADY_EXISTS · 已存在", "PERMISSION_DENIED · 权限不足", "RESOURCE_EXHAUSTED · 资源耗尽",
-    "FAILED_PRECONDITION · 前提条件不满足", "ABORTED · 已中止", "OUT_OF_RANGE · 超出范围",
-    "UNIMPLEMENTED · 未实现", "INTERNAL · 内部错误", "UNAVAILABLE · 服务不可用",
-    "DATA_LOSS · 数据丢失", "UNAUTHENTICATED · 未通过身份验证",
+private val grpcCodes get() = listOf(
+    uiText(R.string.ok_success), uiText(R.string.cancelled_canceled), uiText(R.string.unknown_unknown_error),
+    uiText(R.string.invalid_argument_invalid_argument), uiText(R.string.deadline_exceeded_timed_out), uiText(R.string.not_found_not_found),
+    uiText(R.string.already_exists_already_exists), uiText(R.string.permission_denied_permission_denied), uiText(R.string.resource_exhausted_resources_exhausted),
+    uiText(R.string.failed_precondition_unmet_precondition), uiText(R.string.aborted_aborted), uiText(R.string.out_of_range_out_of_range),
+    uiText(R.string.unimplemented_unimplemented), uiText(R.string.internal_internal_error), uiText(R.string.unavailable_service_unavailable),
+    uiText(R.string.data_loss_data_loss), uiText(R.string.unauthenticated_authentication_failed),
 )
 
 @Composable
 internal fun GrpcStatus(code: String, message: String = "") {
     val description = code.toIntOrNull()?.let(grpcCodes::getOrNull)
-    if (code.isNotEmpty()) InfoRow("gRPC 状态", listOfNotNull(code, description).joinToString(" "),
+    if (code.isNotEmpty()) InfoRow(uiText(R.string.grpc_status), listOfNotNull(code, description).joinToString(" "),
         mono = true, color = if (code == "0") Green else Danger)
-    if (message.isNotEmpty()) InfoRow("gRPC 消息", message, true)
+    if (message.isNotEmpty()) InfoRow(uiText(R.string.grpc_message), message, true)
 }
 
 @Composable
 internal fun RpcMessages(
     frames: List<Json>, target: String, response: Boolean, selection: ProtoSelection, decode: (ByteArray) -> Unit,
 ) {
-    Section("RPC 消息", "已解析 ${frames.size} 条")
+    Section(uiText(R.string.rpc_messages), uiText(R.string.parsed, frames.size))
     frames.forEachIndexed { index, frame ->
         val open = selection.frame == index
         val encoding = frame.str("Encoding")
@@ -176,23 +176,23 @@ internal fun RpcMessages(
             Modifier.fillMaxWidth().clickable { selection.frame = if (open) -1 else index }
                 .gutter().heightIn(min = 44.dp).padding(vertical = 6.dp)
         ) {
-            Label("${index + 1} · " + frame.str("Kind"), Modifier.weight(1f))
+            Label("${index + 1} · " + frame.str("Kind").recordLabel(), Modifier.weight(1f))
             if (encoding.isNotEmpty()) Label(encoding.take(18), size = 12, color = Muted)
             Label(bytes(frame.optLong("Size")), size = 13, color = Muted, mono = true)
             IconLine(if (open) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
         }
         if (open) key(frame) {
-            if (frame.optBoolean("Partial")) Note("消息预览不完整或暂不支持该压缩编码。", true)
+            if (frame.optBoolean("Partial")) Note(uiText(R.string.message_preview_incomplete_or_compression_unsupported), true)
             if (frame.str("Kind") == "尾部字段") {
                 val headers = frame.optJSONObject("Trailers")
-                if (headers == null) Note("可在原始字节中查看尾部字段。")
-                else MessageFields("gRPC-Web 尾部字段", headers, true)
+                if (headers == null) Note(uiText(R.string.view_trailers_in_raw_bytes))
+                else MessageFields(uiText(R.string.grpc_web_trailers), headers, true)
             } else if (!frame.isNull("Body")) {
                 val data = remember(frame) { frame.body() }
                 if (frame.optBoolean("Protobuf")) ProtoMessage(data, target, response, selection, frame = true)
                 else ProtoRaw(data)
                 if (data.isNotEmpty()) Box(Modifier.gutter()) {
-                    Link("发送消息到编解码", Active, Glyph.Code) { decode(data) }
+                    Link(uiText(R.string.send_message_to_codec), Active, Glyph.Code) { decode(data) }
                 }
             }
         }
