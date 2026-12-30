@@ -12,7 +12,7 @@ import (
 
 func (d *remoteTest) loadHTTP(file string) string {
 	d.t.Helper()
-	data, err := os.ReadFile("../tools/" + file)
+	data, err := os.ReadFile("../tools/fixtures/http/" + file)
 	if err != nil {
 		d.t.Fatal(err)
 	}

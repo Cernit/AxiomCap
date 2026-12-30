@@ -12,7 +12,7 @@ import (
 
 func jsonExample(t *testing.T) []byte {
 	t.Helper()
-	raw, err := os.ReadFile("../tools/netlab.axcap")
+	raw, err := os.ReadFile("../tools/fixtures/sessions/netlab.axcap")
 	if err != nil {
 		t.Fatal(err)
 	}

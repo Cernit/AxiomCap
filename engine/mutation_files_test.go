@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -68,10 +67,7 @@ func TestSessionTransfersBoundToGrantContentAndSelection(t *testing.T) {
 	d := startRemoteTest(t)
 	web, ai := d.pair("web"), d.pair("mcp")
 	session := importShop(t, d.e, d.root)
-	shop, err := os.ReadFile("../tools/shop.har")
-	if err != nil {
-		t.Fatal(err)
-	}
+	shop := sampleHAR(t)
 	u := stageChunk{Upload: uid(), Name: "shop.har", Size: len(shop), Data: shop[:36]}
 	var file fileChunk
 	d.post(web, "files_stage", u, 200, &file)
@@ -177,7 +173,7 @@ func TestSessionTransferConflictAndRevocation(t *testing.T) {
 	for _, name := range []string{"../shop.har", "a\\shop.har", "shop.har\n", "/tmp/x.proto", "a.txt"} {
 		d.post(web, "files_stage", stageChunk{Upload: uid(), Name: name, Size: 1, Data: []byte{1}}, 400, nil)
 	}
-	shop, _ := os.ReadFile("../tools/shop.har")
+	shop := sampleHAR(t)
 	id := d.upload(web, "shop.har", shop)
 	d.post(web, "session_import", importRequest{uid(), id}, 200, nil)
 	p := d.e.remote.current.peers[web.key]

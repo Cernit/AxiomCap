@@ -2774,7 +2774,7 @@
     <string name="protolibrary_remove">"移除 "</string>
     <string name="file_requirements">"文件要求"</string>
     <string name="select_the_main_file_and_its">"同时选择主文件和它导入的 .proto 文件，合计最多 512 KiB。内置 Google 标准类型。"</string>
-    <string name="alternatively_select_a_protoset_with_dependencies">"也可选择一个包含依赖的 .protoset，最多 2 MiB。可用 protoc 加上 --include_imports 和 --descriptor_set_out 生成。"</string>
+    <string name="alternatively_select_a_protoset_with_dependencies">"也可选择一个包含依赖的 .protoset，最多 2 MiB。可用 protoc 加上 %1$s 和 %2$s 生成。"</string>
     <string name="import_and_enable_types">"导入并启用类型？"</string>
     <string name="enable_with_types_and_methods_files">"将启用「%1$s」，包含 %2$s 个类型、%3$s 个方法。确认时会重新读取并核对文件。"</string>
     <string name="protolibrary_confirm_import">"确认导入"</string>

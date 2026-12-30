@@ -1,7 +1,7 @@
-<network-security-config>
-    <!-- Allow HTTP and WS samples while keeping Android's default TLS trust settings. -->
-    <base-config cleartextTrafficPermitted="true" />
-    <!-- Real SSL Pinning acceptance host (V3 Plan A §7.2): trusts & pins tools/fixtures/netlab_pin. -->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <!-- HTTP and WS samples can target a user-selected LAN address. -->
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration" />
+    <!-- The test host uses the certificates in tools/fixtures/netlab_pin. -->
     <domain-config>
         <domain includeSubdomains="false">pin.netlab.test</domain>
         <trust-anchors>

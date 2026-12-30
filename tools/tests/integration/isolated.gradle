@@ -1,0 +1,22 @@
+// Test-only application ID and controller. No change to the installed
+// workspace, VPN, schema catalog, plugins or grants of the normal app.
+beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin("com.android.application") {
+            def assets = project.layout.buildDirectory.dir("generated/integrationTestAssets")
+            def fixtures = project.tasks.register("integrationTestFixtures", Sync) {
+                from(project.rootProject.file("netlab/inventory.proto"))
+                from(project.rootProject.file("tools/fixtures/http/netlab-grpc-web.http"))
+                into(assets)
+            }
+            project.tasks.matching { it.name == "mergeDebugAndroidTestAssets" }.configureEach {
+                dependsOn(fixtures)
+            }
+            project.androidComponents.finalizeDsl { android ->
+                android.defaultConfig.applicationId = android.namespace + ".integrationtest"
+                android.sourceSets.androidTest.kotlin.srcDir(project.rootProject.file("tools/tests/integration/app"))
+                android.sourceSets.androidTest.assets.directories.add(assets.get().asFile.path)
+            }
+        }
+    }
+}

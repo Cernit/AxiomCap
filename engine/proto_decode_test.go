@@ -23,7 +23,7 @@ func netlabSchema(t *testing.T) schemaFile {
 }
 
 func TestProtoInventoryPreview(t *testing.T) {
-	sample, err := os.ReadFile("../tools/netlab-protobuf.http")
+	sample, err := os.ReadFile("../tools/fixtures/http/netlab-protobuf.http")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestProtoFrameBoundaries(t *testing.T) {
 }
 
 func TestNetLabGRPCWebSample(t *testing.T) {
-	sample, err := os.ReadFile("../tools/netlab-grpc-web.http")
+	sample, err := os.ReadFile("../tools/fixtures/http/netlab-grpc-web.http")
 	if err != nil {
 		t.Fatal(err)
 	}

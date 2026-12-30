@@ -41,7 +41,7 @@ AxiomCap 不是传统「只占 VPN、只看 HTTP 流水账」的手机抓包工�
 
 | 抓包方式 | 系统 VPN | Root 权限 | 协议与调试能力 | 适用场景 |
 | --- | :---: | :---: | --- | --- |
-| **Root 透明代理** | **不占用** | 需要 | IPv4/IPv6 双栈 TCP/UDP、HTTPS + Unpinning、HTTP/3、断点/改包/脚本/Mock、TCP 字节流与 UDP 数据报、原始包 | **高阶主力模式**：与现有 VPN 共存、游戏低延迟抓包（实测额外延迟 **< 10 ms**） |
+| **Root 透明代理** | **不占用** | 需要 | IPv4/IPv6 双栈 TCP/UDP、HTTPS + Unpinning、HTTP/3、断点/改包/脚本/Mock、TCP 字节流与 UDP 数据报、原始包 | 适合已使用系统 VPN 的设备。额外延迟受设备、网络和流量影响 |
 | **eBPF 只读旁路** | **不占用** | 采集端需要 | 基于 eCapture 内核旁路读取 HTTP/1.x、HTTP/2（**无需安装 CA 证书**） | 不便装证书、无需改包的只读观察场景 |
 | **本地 VPN** | 占用 | **无需** | 完整 HTTP/1/2/3、HTTPS、断点/改包/脚本/Mock、TCP 字节流与 UDP 数据报、单应用原始包与 PCAPNG | **无 Root 设备**开箱即用 |
 
@@ -71,26 +71,23 @@ AxiomCap 许多核心交互参考了 **Burp Suite**，把桌面安全测试与�
 - **站点地图、接口画像与耗时分析**：自动合并动态路径（如将 `/v2/orders/8721`、`/v2/orders/8722` 聚合为 `GET /v2/orders/{id}`），按站点与接口汇总请求数、异常数、**P50 / P95 耗时**、慢请求排行与请求时间线。
 - **跨协议字段索引与值追踪**：无需人工翻查海量日志，搜索一个字段名或业务值（如订单号、优惠码），瞬间定位它在 **HTTP 路径/查询/表单/JSON、gRPC 与 WebSocket** 中出现的所有位置和变化过程。
 - **三维精准对比 & 失败关联**：除单条**报文对比**（请求头/参数/JSON 字段/原始字节差异）外，还支持**操作对比**（打时间标记后对比两次操作前后的全部请求差异）、**跨会话对比**，以及同路由/后续同目标与重放链自动关联、抓包诊断。
-- **长会话大数据量不卡顿**：本地磁盘流式存档支持高达 **15 万条记录 / 8 GiB**（单侧 HTTP 正文最高 64 MiB），内存缓存严格限制在 500 条 / 16 MiB；完整支持 **AxiomCap JSON（`.axcap`）** 与 **HAR 1.2** 导入导出。
+- **[长会话与大正文](docs/sessions.md#长会话与大正文)**　单次抓包的存储上限默认 1 GiB，最高 4 GiB，HTTP 正文每侧最多保存 64 MiB。实时工作集最多缓存 500 条、合计 16 MiB。[导入与导出](docs/sessions.md#导入与导出)每份最多 15 万条记录，AxiomCap JSON 文件上限 8 GiB，HAR 文件上限 512 MiB。
 
-| [定位失败与重试](docs/sessions.md#找到失败后的重试) | [跨协议追踪订单号](docs/getting-started.md#离线练习) | [业务码与响应正文对比](docs/sessions.md) |
+| [定位失败与重试](docs/sessions.md#找到失败后的重试) | [跨协议追踪订单号](docs/getting-started.md#离线练习) | [业务码与响应正文对比](docs/sessions.md#对比两次用券结果) |
 | :---: | :---: | :---: |
 | ![同一商品查询先返回 503，随后返回 200](docs/images/retry.png) | ![在 HTTP、gRPC 和 WebSocket 消息中追踪订单 8721](docs/images/order-trace.png) | ![两次响应都是 200，业务码和优惠门槛却不同](docs/images/coupon-diff.png) |
 
 ---
 
-### 5. 原生 AI / MCP 接入：先分析再喂数据，极致省 Token
+### 5. 用 MCP 边抓边分析
 
-把几千条抓包记录或整份 HAR 直接丢给大模型，不仅动辄消耗几十万 Token、瞬间撑爆上下文窗口，而且噪音极高、容易漏掉关键问题。
+手机在本地汇总匹配记录，AI 可以先看统计，再按需读取报文。例如，排查一次商城请求失败时，可以先找出耗时最长的失败请求，再对比同一地址的下一次响应。
 
-AxiomCap 将强大的 **Go 分析引擎直接开放给 AI（MCP）**，实现「**手机端全量计算 → AI 拿高密度摘要 → 按需精准下钻**」的省 Token 架构：
+- **会话统计**　`records_analyze` 返回异常统计、P50/P95 耗时和热门站点等信息，默认每组附带 3 个样本。抓包中可用 `liveHistory` 固定快照。
+- **查看细节**　用同一快照的 `version` 查询字段索引、对比报文或解码 Protobuf。需要原始正文时，再用 `records_body` 分段读取。
+- **控制返回量**　MCP 对会话和记录查询的单份结果按约 4,000 token 估算预算，另设 6,000 字节上限。若结果带有 `mcpOmitted`，请核对省略的内容。详见[查询限制](docs/mcp.md#通过-mcp-分析大批记录)。
 
-- **全量统计下沉手机端**：AI 先调用 `records_analyze`，由手机端本地扫描整份会话（哪怕上万条记录），一次返回异常统计、耗时 P50/P95、热门站点与路由、抓包诊断及失败关联，默认每组仅附带 **3 个代表样本**——用极少 Token 掌握全局态势。
-- **结构化按需下钻**：复用同一快照 `version`，仅针对异常或关键记录调用 `records_fields`（全会话字段索引）、`records_compare`（结构化差异）、`records_inspect`（解压预览 JSON/文本）、`records_protobuf`（Protobuf 逐帧解码）或 `bytes_smart_decode`（自动多步解码）；只有真正需要原始字节时才通过 `records_body` 分段拉取。
-- **硬性 Token 预算保护**：`axiomcap-mcp` 内置单次结果 **~4,000 Token / 6,000 字节** 上下文预算控制、自动折叠纯扫描进度页与分页上限，绝不会因单条大响应体意外打爆对话窗口。
-- **AI 端到端闭环 + 一句话自动配对**：支持**局域网**与 **ADB 转发**，在手机「工具 → 远程连接/AI」点「复制给 AI」即可自动从手机下载并校验 `axiomcap-mcp` 与内置 Skill（APK 自带 macOS Apple Silicon / Windows x64 / Linux x64 桌面端）。配对一次后，AI 可直接通过 MCP 完成选应用、预检、启停抓包、**`liveHistory` 边抓边分析（无需暂停/停采）**、改配置与重放；同时附带桌面 **Web 工作区**与 **CLI**。
-
-详见 [从电脑连接 AxiomCap](docs/remote.md) · [用 axiomcap-mcp 边抓边分析](docs/mcp.md)。
+APK 内置 macOS Apple Silicon、Windows x64 和 Linux x64 版电脑程序。通过局域网或 ADB 转发[配对一次](docs/remote.md#首次配对)，即可使用网页、CLI 和 MCP。也可以先用[商城样例](docs/remote.md#用商城样例核对网页和-mcp)核对结果。
 
 ---
 
@@ -100,7 +97,7 @@ AxiomCap 将强大的 **Go 分析引擎直接开放给 AI（MCP）**，实现「
 
 ### 方式一：0 门槛体验深度分析（无需抓包或证书）
 
-打开底栏「分析 → 练习」，内置 3 套离线会话（商城练习、库存与重试、多协议与改包）。在商城练习中搜索 `apply`，打开 `POST /v1/apply` 点「对比」，即可体验业务码与响应正文差异；或在「数据」中追踪 `orderId = 8721`，一眼看清它横跨 HTTP、gRPC 与 WebSocket 的完整轨迹。
+打开底栏「分析 → 练习」，内置 3 套离线会话（商城练习、库存与重试、多协议与改包）。在商城练习中[对比两次用券结果](docs/sessions.md#对比两次用券结果)，查看业务码与响应正文差异。也可以在「数据」中[追踪订单 8721](docs/getting-started.md#离线练习)，查看它在 HTTP、gRPC 和 WebSocket 中的记录。
 
 ### 方式二：开始抓包与 HTTPS / 证书固定绕过（常用）
 
@@ -125,7 +122,7 @@ AxiomCap 将强大的 **Go 分析引擎直接开放给 AI（MCP）**，实现「
 
 - **入门与抓包**：[安装与第一次抓包](docs/getting-started.md) · [SSL Unpinning 指南](docs/ssl-unpinning.md) · [gRPC 与 Protobuf](docs/grpc.md) · [连接字节流与原始包](docs/packets.md)
 - **分析与调试**：[分析与保存会话](docs/sessions.md) · [重发、规则、脚本与插件](docs/rules.md) · [插件 API](docs/plugins.md)
-- **电脑与 AI**：[电脑配对、Web 与 MCP 配置](docs/remote.md) · [用 MCP 边抓边分析（省 Token 工作流）](docs/mcp.md)
+- **电脑与 AI**：[电脑配对、Web 与 MCP 配置](docs/remote.md) · [手机、网页与 MCP 功能对照](docs/features.md) · [用 MCP 边抓边分析](docs/mcp.md)
 - **构建与架构**：[完整文档目录](docs/README.md) · [源码构建与发布](docs/build.md) · [反馈问题](https://github.com/Cernit/AxiomCap/issues) · [MIT 许可证](LICENSE)
 
 ---

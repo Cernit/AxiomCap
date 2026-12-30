@@ -169,6 +169,8 @@ android {
     }
     // Both languages must be available for offline switching, including in split APKs.
     bundle.language.enableSplit = false
+    androidResources.generateLocaleConfig = true
+    androidResources.localeFilters.addAll(listOf("en", "zh"))
     androidResources.noCompress.add("zip")
     sourceSets["main"].assets.directories.add(tunAssets.get().asFile.path)
     sourceSets["main"].assets.directories.add(zygiskAssets.get().asFile.path)
@@ -180,7 +182,7 @@ android {
 tasks.named("preBuild") { dependsOn(buildEngine, buildZygisk) }
 
 dependencies {
-    implementation("androidx.activity:activity-compose:1.8.2")
+    implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.material3:material3:1.4.0")
     implementation("androidx.compose.ui:ui:1.10.4")
     testImplementation("junit:junit:4.13.2")
@@ -230,9 +232,9 @@ tasks.matching {
 // Use the same offline exchanges in the app, the walkthrough and engine tests.
 val sampleAssets = layout.buildDirectory.dir("generated/sampleAssets")
 val bundleAnalysisSample = tasks.register<Sync>("bundleAnalysisSample") {
-    from(rootProject.file("tools/shop.har"))
-    from(rootProject.file("tools/shop-actions.axcap"))
-    from(rootProject.file("tools/netlab.axcap"))
+    from(rootProject.file("tools/fixtures/sessions")) {
+        include("shop.har", "shop-actions.axcap", "netlab.axcap")
+    }
     into(sampleAssets.map { it.dir("samples") })
 }
 android.sourceSets["main"].assets.directories.add(sampleAssets.get().asFile.path)

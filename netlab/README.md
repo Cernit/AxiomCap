@@ -4,7 +4,7 @@ NetLab 是独立的 Android 8.0+ 测试客户端，包名为 `dev.netlab`。点�
 
 ## 安装与抓包
 
-在仓库根目录使用 Android SDK 37、Build Tools 36.0.0 和 JDK 构建。
+使用 JDK 21 和 Android SDK 37，在仓库根目录运行以下命令。SDK 组件版本见[构建环境](../docs/build.md#准备环境)。
 
 ```sh
 ./gradlew :netlab:assembleDebug
@@ -20,11 +20,11 @@ adb install -r netlab/build/outputs/apk/debug/netlab-debug.apk
 
 | 目标 | 项数 | 用途 |
 | --- | ---: | --- |
-| 公共 | 26 | 直接向 `httpbin.org` 和 `ws.postman-echo.com` 发送示例。服务可能记录内容、拒绝明文或暂时不可用。Protobuf 只验证发出的请求。 |
+| 公共 | 31 | 直接向 `httpbin.org` 和 `ws.postman-echo.com` 发送示例。服务可能记录内容、拒绝明文或暂时不可用。Protobuf 只验证发出的请求。 |
 | 模拟器 | 53 | Android Emulator 通过 `10.0.2.2` 访问电脑上的回显服务，推荐用于本地 VPN 抓包。 |
 | USB | 53 | 通过 `adb reverse` 访问电脑。回环流量可能绕过 VPN，真机抓包可选「局域网」。 |
 | 局域网 | 50 | 真机和电脑连接同一可信网络。只访问指定 IPv4 地址的 8765 端口，省略原生 gRPC 和两个 MQTT 样本。 |
-| 验收 | 4 | 连接 `tools/origin.py`，复现[原有验收步骤](#在模拟器上验收-axiomcap)。 |
+| 验收 | 4 | 连接 `tools/origin.py`，按[模拟器验收步骤](#在模拟器上验收-axiomcap)操作。 |
 
 自建目标可填写兼容 httpbin 的 HTTP(S) 根地址和 WS(S) 回显地址。根地址可带路径前缀，WebSocket 留空即跳过。只有明确勾选「自建服务支持 NetLab 专用路径」才会增加商城、插件、RPC 等专用请求。自建 HTTPS 地址保持原协议。Debug 和 Release 均使用 Android 默认的 TLS 信任策略，不额外信任用户安装的 CA。
 
@@ -40,7 +40,7 @@ uv run netlab/echo.py
 
 **真机通过 Wi-Fi 抓包**
 
-1. 手机和电脑连接同一可信网络。假设终端显示 `192.168.1.8`，先用手机浏览器打开 `http://192.168.1.8:8765/health`。看到 `{"service": "NetLab", "ok": true}` 表示已连上新版回显服务。
+1. 手机和电脑连接同一可信网络。假设终端显示 `192.168.1.8`，先用手机浏览器打开 `http://192.168.1.8:8765/health`。看到 `{"service": "NetLab", "ok": true}` 表示已连上回显服务。
 2. 打开 NetLab 的「目标 → 局域网」，只填电脑的 IP `192.168.1.8`，点「保存目标」。应用自动配好 HTTP 和 WS。真机上的 `127.0.0.1` 指手机自身，`10.0.2.2` 是 Android Emulator 访问宿主机的专用地址。
 3. 先在前台发送「商城 · 库存与重试 → 库存 · 变动前」，在终端和记录页核对同一个请求 ID。若浏览器能连而应用超时，检查手机是否限制后台联网、局域网权限及 VPN 规则。若浏览器也不通，检查电脑选中的网卡、防火墙入站权限和 Wi-Fi 设备隔离。
 
@@ -79,11 +79,11 @@ adb reverse tcp:8767 tcp:8767
 
 ## Protobuf 样本
 
-**离线预览**。把 [netlab-protobuf.http](../tools/netlab-protobuf.http) 原样复制到手机，保留其中的二进制数据。在 AxiomCap 选择「工具 → 导入记录 → 导入单条 HTTP 报文」，原始协议选「HTTP」，打开文件。它包含一对完整的请求和响应，使用保留的测试域名，导入时无需启动服务。
+**离线预览**。把 [netlab-protobuf.http](../tools/fixtures/http/netlab-protobuf.http) 原样复制到手机，保留其中的二进制数据。在 AxiomCap 选择「工具 → 导入记录 → 导入单条 HTTP 报文」，原始协议选「HTTP」，打开文件。它包含一对完整的请求和响应，使用保留的测试域名，导入时无需启动服务。
 
 [netlab.v1.Item](inventory.proto) 的请求长 67 字节。应用直接发送固定的二进制消息，服务按类型定义解码，改动库存再编码。AxiomCap 默认按字段编号展示编码值，可展开带「推测」标记的嵌套字段。在「工具 → Protobuf 类型库」导入 [inventory.proto](inventory.proto)，打开正文后点「选类型」，选择 `netlab.v1.Item`，即可核对真实字段名和类型。
 
-要试用自动匹配，请选择「HTTPS」导入 [gRPC-Web 离线样例](../tools/netlab-grpc-web.http)。这份合成样例把两条库存消息、gzip 压缩和状态 7 放在同一条 Base64 响应中。展开第二条消息，检查 `store.city`、`bins` 和 `stock`。详见[查看 gRPC 和 Protobuf](../docs/grpc.md)。
+要试用自动匹配，请选择「HTTPS」导入 [gRPC-Web 离线样例](../tools/fixtures/http/netlab-grpc-web.http)。这份合成样例把两条库存消息、gzip 压缩和状态 7 放在同一条 Base64 响应中。展开第二条消息，检查 `store.city`、`bins` 和 `stock`。详见[查看 gRPC 和 Protobuf](../docs/grpc.md)。
 
 | 字段 | 样本内容 |
 | --- | --- |
@@ -127,4 +127,4 @@ uv run netlab/test_echo.py
 NETLAB_ECHO_TEST=1 ./gradlew :netlab:testDebugUnitTest --tests dev.netlab.EchoIntegrationTest
 ```
 
-测试不需要访问公共回显站点。服务端测试模拟网卡选路，并在随机回环端口核对 `/health`。默认单元测试跳过需要另启服务的全量对照。为测试明文 HTTP 和 WS，NetLab 允许明文流量，Lint 会提示 `InsecureBaseConfiguration`。
+测试不需要访问公共回显站点。服务端测试模拟网卡选路，并在随机回环端口核对 `/health`。默认单元测试跳过需要另启服务的全量对照。NetLab 允许明文 HTTP 和 WS 样例访问自选的局域网地址，请只在可信网络中使用测试数据。

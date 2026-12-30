@@ -12,7 +12,7 @@
             <category android:name="android.intent.category.LAUNCHER"/>
         </intent>
     </queries>
-    <application android:name=".CapApp" android:localeConfig="@xml/locales_config" android:label="AxiomCap" android:icon="@drawable/logo"
+    <application android:name=".CapApp" android:label="AxiomCap" android:icon="@drawable/logo"
         android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/extraction" android:theme="@style/AppTheme" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">

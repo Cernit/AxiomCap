@@ -6,7 +6,7 @@
 
 ## 离线体验
 
-1. 将 [inventory.proto](../netlab/inventory.proto) 和 [gRPC-Web 离线样例](../tools/netlab-grpc-web.http) 原样复制到手机。在 **工具 → 导入记录 → 导入单条 HTTP 报文** 选择 HTTPS，打开样例。导入不会发起网络请求。
+1. 将 [inventory.proto](../netlab/inventory.proto) 和 [gRPC-Web 离线样例](../tools/fixtures/http/netlab-grpc-web.http) 原样复制到手机。在 **工具 → 导入记录 → 导入单条 HTTP 报文** 选择 HTTPS，打开样例。导入不会发起网络请求。
 2. 在 **响应 → RPC 消息** 展开第二条消息。未导入类型时，数字代表字段编号，字节串同时保留编码值。点开标有「推测」的 `#7` 可查看可能的嵌套结构。打包数组或任意二进制也可能符合这种编码，需用类型定义确认。
 3. 点 **类型库**，或打开 **工具 → Protobuf 类型库**，导入 `inventory.proto` 后返回。引擎按 `/包名.服务名/方法名` 匹配方法，分别使用请求和响应类型。样例中的 `/netlab.v1.Inventory/Watch` 返回服务端流，两条消息的 `stock` 分别是 12 和 9。展开 `store` 可见 `city` 为「杭州」。HTTP 状态为 200，尾部的 gRPC 状态为 7，错误消息为 `permission denied`。
 4. 对于普通 Protobuf 正文或未匹配的方法，点 **选类型** 搜索完整消息名，例如 `netlab.v1.Item`。可切换字段树和 JSON，或在正文下方点 **十六进制** 检查原始报文。切换类型只影响查看，不改动抓包、导出或重放内容。

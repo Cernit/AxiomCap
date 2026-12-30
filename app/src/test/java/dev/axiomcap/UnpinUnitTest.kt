@@ -65,7 +65,7 @@ class UnpinUnitTest : LocalizedTest() {
         assertFalse(legacy303.contains("bundle_transport="))
         assertFalse(legacy303.contains("bundle_dir="))
 
-        // Phase 4 bundle_transport=shm with valid bundle_dir.
+        // bundle_transport=shm with valid bundle_dir.
         val shmCfg = cfg.copy(
             replayDelegateFallback = true,
             javaProviderMode = UnpinJavaProviderMode.MINIMAL,

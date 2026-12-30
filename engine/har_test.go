@@ -11,7 +11,7 @@ import (
 
 func sampleHAR(t *testing.T) []byte {
 	t.Helper()
-	b, err := os.ReadFile("../tools/shop.har")
+	b, err := os.ReadFile("../tools/fixtures/sessions/shop.har")
 	if err != nil {
 		t.Fatal(err)
 	}

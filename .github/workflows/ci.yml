@@ -85,8 +85,8 @@ jobs:
         with:
           version: '0.11.32'
           enable-cache: false
-      - run: node --test tools/phase7/remote_web.test.mjs
-      - run: python3 -m unittest discover -s tools/phase7
+      - run: node --test tools/tests/web/remote_web.test.mjs
+      - run: python3 -m unittest discover -s tools/tests/device
       - run: uv run netlab/test_echo.py
       - name: Validate OpenAPI and examples
-        run: uv run --with pyyaml --with jsonschema --with openapi-spec-validator python tools/phase8/check_contract.py
+        run: uv run --with pyyaml --with jsonschema --with openapi-spec-validator python tools/tests/contract/check_contract.py

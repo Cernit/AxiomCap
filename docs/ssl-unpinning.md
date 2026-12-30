@@ -103,5 +103,5 @@ Zygisk 轻量模块（zygisk/）
 为了保持架构清晰与长期可维护性，本模块明确划定以下边界：
 
 - **不做强反检测对抗**：不尝试绕过专门针对进程注入的 RASP、`/proc/self/maps` 扫描、GOT/PLT 或 `.text` 完整性校验、多信号综合风控。内核或挂载隐藏属于外部环境范畴（如 Shamiko / SUSFS），不在 AxiomCap 项目职责内。
-- **静态私有 TLS 栈**：Go `crypto/tls`、Rust `rustls` 以及高度裁剪去符号的私有 BoringSSL 内部回调尚未纳入通用自动覆盖（仍在探索不破坏现有路径的优雅实现）。
+- **静态私有 TLS 栈**：Go `crypto/tls`、Rust `rustls` 以及高度裁剪去符号的私有 BoringSSL 内部回调尚未纳入通用自动覆盖。
 - **完全开源透明**：完整实现均公开在 [`zygisk/`](../zygisk/) 与 [`engine/upstream_cert.go`](../engine/upstream_cert.go)、[`engine/upstream_hello.go`](../engine/upstream_hello.go) 中，欢迎查阅与审阅。

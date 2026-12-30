@@ -3,10 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val phase2TestJniLibs = layout.buildDirectory.dir("generated/phase2TestJniLibs")
+val androidTestJniLibs = layout.buildDirectory.dir("generated/androidTestJniLibs")
 val sdk = androidComponents.sdkComponents.sdkDirectory
-val buildPhase2TestNative =
-    tasks.register<Exec>("buildPhase2TestNative") {
+val buildAndroidTestNative =
+    tasks.register<Exec>("buildAndroidTestNative") {
         workingDir(rootProject.file("zygisk"))
         inputs.files(
             fileTree(workingDir) {
@@ -14,8 +14,8 @@ val buildPhase2TestNative =
                 exclude("build/**")
             }
         )
-        outputs.dir(phase2TestJniLibs)
-        commandLine("bash", "tests/build_android_test_lib.sh", sdk.get().asFile, phase2TestJniLibs.get().asFile)
+        outputs.dir(androidTestJniLibs)
+        commandLine("bash", "tests/build_android_test_lib.sh", sdk.get().asFile, androidTestJniLibs.get().asFile)
     }
 
 android {
@@ -35,16 +35,16 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    // Mount Phase 2 ART hook JNI test harness ONLY into androidTest (never production APK).
-    sourceSets["androidTest"].jniLibs.directories.add(phase2TestJniLibs.get().asFile.path)
+    // Only the instrumentation APK includes the native test library.
+    sourceSets["androidTest"].jniLibs.directories.add(androidTestJniLibs.get().asFile.path)
 }
 
 tasks.matching { it.name == "mergeDebugAndroidTestJniLibFolders" }.configureEach {
-    dependsOn(buildPhase2TestNative)
+    dependsOn(buildAndroidTestNative)
 }
 
 tasks.withType<Test>().configureEach {
-    inputs.file(rootProject.file("tools/netlab-protobuf.http"))
+    inputs.file(rootProject.file("tools/fixtures/http/netlab-protobuf.http"))
     // Opt-in tests exercise a running service outside Gradle's inputs.
     val liveEcho = providers.environmentVariable("NETLAB_ECHO_TEST").orNull == "1"
     inputs.property("liveEcho", liveEcho)
@@ -53,7 +53,7 @@ tasks.withType<Test>().configureEach {
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.02.01"))
-    implementation("androidx.activity:activity-compose:1.8.2")
+    implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
