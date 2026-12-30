@@ -32,7 +32,7 @@ class RemoteReadTest {
     private val pc = RemoteComputer()
 
     private fun pairInWorkspace(app: CapApp): Int {
-        tap(hasText("远程连接"))
+        tap(hasText("远程连接/AI"))
         tap(hasText("ADB 转发"))
         tap(hasText("开启 ADB 连接"))
         ui.waitUntil(8000) { app.remote.state.port != 0 }

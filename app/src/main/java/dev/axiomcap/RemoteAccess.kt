@@ -209,7 +209,7 @@ internal class RemoteAccess(private val app: CapApp) {
 
 @Composable
 internal fun RemoteIndicator(nav: WorkspaceNavigator) {
-    Notice("远程连接 · ${nav.app.remote.label}", Tone.BLUE, Glyph.Network) { nav.launch(Feature.REMOTE) }
+    Notice("${Feature.REMOTE.title} · ${nav.app.remote.label}", Tone.BLUE, Glyph.Network) { nav.launch(Feature.REMOTE) }
 }
 
 @Composable

@@ -2,7 +2,7 @@
 
 [重构方案](CORE-REFACTOR.md) · [配对与端口转发](CORE-REMOTE.md) · [OpenAPI 3.1](remote-v1.yaml) · [验收矩阵](CORE-VALIDATION.md)
 
-手机与电脑按[连接步骤](CORE-REMOTE.md)配对后，网页、CLI 和 MCP 都能操作采集。手机手动开启远程时默认请求[独立待命](CORE-STANDBY.md)，可以保留已有的关闭偏好。首次使用本地 VPN 可在「工具 → 远程连接 → 本地 VPN 授权」检查或申请[系统授权](https://developer.android.com/develop/connectivity/vpn)。无需先启动一轮抓包。远程连接可达且系统允许时，即使手机工作区已关闭也能启动和再次启动。
+手机与电脑按[连接步骤](CORE-REMOTE.md)配对后，网页、CLI 和 MCP 都能操作采集。手机手动开启远程时默认请求[独立待命](CORE-STANDBY.md)，可以保留已有的关闭偏好。首次使用本地 VPN 可在「工具 → 远程连接/AI → 环境检查 → 本地 VPN 授权」检查或申请[系统授权](https://developer.android.com/develop/connectivity/vpn)。无需先启动一轮抓包。远程连接可达且系统允许时，即使手机工作区已关闭也能启动和再次启动。
 
 ## 从电脑启动和停止抓包
 

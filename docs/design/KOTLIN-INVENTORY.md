@@ -174,7 +174,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 | Android 入口与任务 | Web 入口 | MCP 工具 | 操作条件及手机接续 |
 | --- | --- | --- | --- |
-| `REMOTE` 工具 → 远程连接 | 顶部连接状态 | `capabilities` | CLI 独立处理 `pair` 与 `unpair`。手机核对六位码，`standby` 域可设置普通待命 |
+| `REMOTE` 工具 → 远程连接/AI | 顶部连接状态 | `capabilities` | CLI 独立处理 `pair` 与 `unpair`。手机核对六位码，`standby` 域可设置普通待命 |
 | `HISTORY` 历史会话 | 会话 → 实时工作集、抓包中快照或已关闭存档，删除会话 | `sessions_list`、`session_get`、`records_list`、`records_get`、`session_delete` | 抓包时用 `liveHistory` 固定快照，已有存档和正在传输的记录可一起分页。临时练习记录不进入历史。删除会清除整个会话 |
 | `FILTER` 筛选记录 | 查询、更多筛选、手机设置 → 筛选预设 | `records_list`、`config_get` | 筛选时按条件匹配目标和标注。用 `analysis` 域保存预设 |
 | `SEARCH` 全文搜索 | 更多筛选 → 全文搜索 | `records_list` 的 `filter.text` | 会话。按搜索域匹配 `targets`、`headers`、`bodies`、`messages` 或 `annotations` |

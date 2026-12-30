@@ -6,7 +6,7 @@
 
 ## 连接和选择输入
 
-1. 在手机「工具 → 远程连接」开启 [ADB 回环](CORE-REMOTE.md) 或[局域网 HTTPS](CORE-LAN.md)，用 `axiomcap-mcp connect` 完成一次配对。
+1. 在手机「工具 → 远程连接/AI」开启 [ADB 回环](CORE-REMOTE.md) 或[局域网 HTTPS](CORE-LAN.md)，用 `axiomcap-mcp connect` 完成一次配对。
 2. 字节转换、智能解码、检查语法、插件发现、独立工具和插件编解码可不选会话。需要样本时选择记录。
 3. 网页展开「分析工具」，也可从「记录详情 → 用此记录分析」进入。MCP 先调用 `capabilities`，只使用 `operations` 中的操作。`tools/list` 仅列出适配器声明的全部接口，实际可用性以手机为准。
 4. 样本来自 `records_list`。原样保留 `ref` 中的实例、会话、记录 ID，以及同一页的 `source` 和 `version`。`workingSet` 是当前保留集合，`closedHistory` 是已关闭存档。两者版本不能混用。记录工具不接收文件名、路径、用户拼接的报文或手机当前选区。

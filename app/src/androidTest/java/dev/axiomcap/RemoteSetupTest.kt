@@ -30,6 +30,32 @@ class RemoteSetupTest {
     private fun ByteArray.sha256() = MessageDigest.getInstance("SHA-256").digest(this)
         .joinToString("") { "%02x".format(it) }
 
+    @Test fun environmentChecksAreOptionalAndReadOnlyOnExpand() {
+        assumeTrue(!app.running && app.remote.state.port == 0)
+        val standby = app.remote.standby.enabled
+        val vpn = app.hasVpn
+        val su = if (RootProxy.hasSuBinary()) "检测到 su" else "未检测到 su"
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                WorkspaceTheme(Appearance.LIGHT) { Scroll { StandbySettings(app) } }
+            }
+        }
+        ui.onNodeWithText("本地 VPN 授权").assertDoesNotExist()
+        ui.onNodeWithText("Root 检查").assertDoesNotExist()
+        ui.onNodeWithText("环境检查").performScrollTo().performClick()
+        ui.onNodeWithText("本地 VPN 授权").assertHasClickAction()
+        ui.onNodeWithText("Root 检查").assertHasNoClickAction()
+        ui.waitUntil(5000) { ui.onAllNodesWithText(su).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("电池优化").assertExists()
+        ui.onNodeWithText("环境检查").performScrollTo().performClick()
+        ui.onNodeWithText("本地 VPN 授权").assertDoesNotExist()
+        ui.onNodeWithText("Root 检查").assertDoesNotExist()
+        assertFalse(app.running)
+        assertEquals(0, app.remote.state.port)
+        assertEquals(vpn, app.hasVpn)
+        assertEquals(standby, app.remote.standby.enabled)
+    }
+
     @Test fun bundledProgramsAndSkillsMatchManifest() {
         val assets = app.assets
         val manifest = Json(assets.open("ai/manifest.json").bufferedReader().use { it.readText() })

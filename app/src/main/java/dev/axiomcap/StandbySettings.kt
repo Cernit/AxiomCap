@@ -9,9 +9,12 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun StandbySettings(app: CapApp) {
@@ -19,7 +22,7 @@ internal fun StandbySettings(app: CapApp) {
     val power = app.remote.power
     val state = power.state
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var showDetails by remember { mutableStateOf(false) }
+    var showDetails by rememberSaveable { mutableStateOf(false) }
     var confirmRoot by remember { mutableStateOf(false) }
     var notifications by remember { mutableStateOf(host.notificationsAllowed()) }
     LaunchedEffect(lifecycle) {
@@ -52,15 +55,6 @@ internal fun StandbySettings(app: CapApp) {
             else host.configure(on)
         }
     })
-    if (!app.running) {
-        val vpn = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            app.message = if (it.resultCode == android.app.Activity.RESULT_OK) "已授权本地 VPN，未启动抓包。" else "未获得 VPN 授权。"
-        }
-        Setting("本地 VPN 授权", subtitle = "允许已配对电脑启动本地 VPN。仅检查或申请授权，不开始抓包。", value = "检查") {
-            if (app.hasVpn) app.message = "已有 VPN 连接，未更改授权。"
-            else VpnService.prepare(app)?.let { vpn.launch(it) } ?: run { app.message = "已授权本地 VPN。" }
-        }
-    }
     if (host.issue.isNotEmpty()) Note(host.issue, true)
     if (!notifications) InfoRow("待命通知", "去系统设置") {
         settings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName))
@@ -77,10 +71,12 @@ internal fun StandbySettings(app: CapApp) {
         }
     })
     if (power.issue.isNotEmpty()) Note(power.issue, true)
-    Setting("待命环境", value = if (showDetails) "收起" else "检查") {
+    Setting("环境检查", value = if (showDetails) "收起" else "展开",
+        subtitle = if (showDetails) "" else "本地 VPN 授权、Root 和后台运行状态") {
         showDetails = !showDetails
         if (showDetails) power.refresh()
     }
+    if (showDetails) RemoteEnvironmentChecks(app)
     if (showDetails || external || power.issue.isNotEmpty()) {
         InfoRow("电池优化", when (state?.exempt) { true -> "已豁免" ; false -> "未豁免" ; null -> "系统设置" }) {
             settings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
@@ -100,4 +96,26 @@ internal fun StandbySettings(app: CapApp) {
         Note("仅为 AxiomCap 添加系统电池优化豁免。此设置可能增加耗电，关闭远程或重启后仍然生效，可在这里手动关闭。", true)
         Note("不会开启远程连接或允许电脑使用 Root。")
     }
+}
+
+@Composable
+private fun RemoteEnvironmentChecks(app: CapApp) {
+    if (!app.running) {
+        val vpn = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            app.message = if (it.resultCode == android.app.Activity.RESULT_OK) "已授权本地 VPN，未启动抓包。" else "未获得 VPN 授权。"
+        }
+        Setting("本地 VPN 授权", subtitle = "允许已配对电脑启动本地 VPN。仅检查或申请授权，不开始抓包。", value = "检查") {
+            if (app.hasVpn) app.message = "已有 VPN 连接，未更改授权。"
+            else VpnService.prepare(app)?.let { vpn.launch(it) } ?: run { app.message = "已授权本地 VPN。" }
+        }
+    }
+    // Check for the binary only. Running su could open a permission dialog.
+    val hasSu by produceState<Boolean?>(null) {
+        value = withContext(Dispatchers.IO) { RootProxy.hasSuBinary() }
+    }
+    Setting("Root 检查", value = when (hasSu) {
+        true -> "检测到 su"
+        false -> "未检测到 su"
+        null -> "检查中…"
+    }, subtitle = "仅检查 su 是否存在，不申请权限。普通远程连接和本地 VPN 无需 Root。")
 }
