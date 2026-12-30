@@ -112,7 +112,7 @@ class RemoteSetupTest {
                 }
             }
         }
-        val prompt = "访问 http://192.168.1.9:42000/ 并根据指引配对抓包程序"
+        val prompt = "请访问 http://192.168.1.9:42000/ 并按指引配对 AxiomCap"
         ui.onNodeWithText(prompt).assertIsDisplayed()
         ui.onNodeWithText("HTTPS（自签名证书）", substring = true).assertIsDisplayed()
         ui.onNodeWithText("复制给 AI").assertIsDisplayed().performClick()

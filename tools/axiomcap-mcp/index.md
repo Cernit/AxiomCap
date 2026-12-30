@@ -1,18 +1,27 @@
-# 将这台手机连接到 AxiomCap
+# Connect This Phone to AxiomCap
 
-在可信电脑上操作。手机控制地址为 `{{address}}`。根据引导页网址选择连接方式。
+Work only on a trusted computer. The phone's control address is `{{address}}`. Choose the connection method based on the guide URL:
 
-- 网址为 `127.0.0.1` 时，使用 ADB。用 `adb devices` 和 `adb forward --list` 核对引导页转发对应的已授权设备，多台设备时确认目标。使用同一台设备的序列号执行 `adb -s 序列号 forward --no-rebind tcp:{{controlPort}} tcp:{{controlPort}}`，再核对转发列表。已有转发仅在设备和两端端口都匹配时直接复用。端口冲突或设备不明确时停止，不覆盖已有转发。
-- 网址为局域网 IP 时，直接使用同一可信局域网，无需 ADB。
+- If the URL uses `127.0.0.1`, use ADB. Run `adb devices` and `adb forward --list` to verify the authorized device matching the guide-page forward; confirm the target with the user if multiple devices are attached. Using that same device's serial, run `adb -s <serial> forward --no-rebind tcp:{{controlPort}} tcp:{{controlPort}}`, then verify `adb forward --list` again. Reuse an existing forward only when both the device and both ports match. Stop on port conflicts or ambiguous devices; never overwrite an existing forward.
+- If the URL uses a LAN IP, connect directly over the same trusted LAN without ADB.
 
-仅从手机显示的网址按原协议、IP 和端口下载清单列出的文件，不跟随重定向。引导和下载使用 HTTP，配对与后续连接使用 HTTPS。下载清单用于检查文件完整性，无法单独证明来源。
+Download listed files only from the exact scheme, IP, and port shown by the phone, without following redirects. The guide and downloads use HTTP; pairing and all subsequent control traffic use HTTPS. The download manifest checks file integrity and cannot prove origin on its own.
 
-1. 根据电脑系统和处理器选择下方 `packages`。macOS Apple Silicon 用 `darwin-arm64`，Windows x86_64 用 `windows-amd64`，Linux x86_64 用 `linux-amd64`。其他平台没有预编译包。
-2. 检查已有安装。macOS 和 Linux 使用 `~/.local/bin/axiomcap-mcp`，Windows 使用 `%LOCALAPPDATA%\AxiomCap\bin\axiomcap-mcp.exe`。把用户目录和环境变量展开成绝对路径，不在启动路径中写版本号。程序与 `executableSha256` 一致时直接复用，按 `skills` 只补齐缺失或变动的说明。
-3. 需要安装或更新时，下载对应 ZIP，核对 `size` 和 `sha256` 后解压到用户临时目录。按清单核对程序和 `skills/axiomcap` 文件，文件不一致时停止。保留随附许可、配对文件和用户改动。阅读 `skills/axiomcap/SKILL.md` 和 `skills/axiomcap/references/setup.md`，按说明安装，运行 `--version` 核对版本。
-4. 用程序的绝对路径运行 `axiomcap-mcp connect {{address}}`。有六位码时立即展示给用户，保持命令运行，让用户在手机倒计时结束前核对并确认。已配对时直接重连。
-5. 为当前 AI 客户端配置 stdio MCP 和 Skill。升级后重启该宿主的 MCP 服务并刷新工具，调用 MCP `server_info` 核对 `serverVersion` 与清单版本，再用 `capabilities` 验证手机连接。若仅能运行 `axiomcap-mcp call capabilities`，说明只验证了 CLI。使用 ADB 时保留控制转发，下载完成后仅移除本次创建的下载转发。说明安装位置、配对和验证结果。仅请求连接时到此结束。
+1. Choose the matching entry under `packages` below for the computer's OS and CPU: `darwin-arm64` for macOS Apple Silicon, `windows-amd64` for Windows x86_64, `linux-amd64` for Linux x86_64. No prebuilt binaries are provided for other platforms.
+2. Check for an existing installation: `~/.local/bin/axiomcap-mcp` on macOS and Linux, or `%LOCALAPPDATA%\AxiomCap\bin\axiomcap-mcp.exe` on Windows. Expand the home directory and environment variables to an absolute path, and do not put a version number in the launch path. If the existing binary matches `executableSha256`, reuse it directly and only add or update missing or changed files listed in `skills`.
+3. When installing or updating, download the matching ZIP, verify its `size` and `sha256`, and extract it to a user temporary directory. Verify the binary and every `skills/axiomcap` file against the manifest; stop on any mismatch. Preserve bundled licenses, pairing files, and user modifications. Read `skills/axiomcap/SKILL.md` and `skills/axiomcap/references/setup.md`, install as instructed, and run `--version` to verify the installed version.
+4. Run `axiomcap-mcp connect {{address}}` using the binary's absolute path. If a 6-digit code appears, display it to the user immediately and keep the command running so the user can compare and confirm on the phone before the countdown expires. If already paired, it reconnects directly.
+5. Configure stdio MCP and the skill for the current AI host. After an upgrade, restart that host's MCP server and refresh tools, call MCP `server_info` to compare `serverVersion` against the manifest version, then call `capabilities` to verify the phone connection. If you can only run `axiomcap-mcp call capabilities`, state clearly that only the CLI was verified. When using ADB, keep the control forward active and remove only the download forward created during setup once downloads finish. Respond in the user's language, summarize the install path, pairing, and verification status, and follow **Post-Pairing Guidance** below to tell the user what they can do next.
 
-## 此版本的下载清单
+## Post-Pairing Guidance
 
-以下 JSON 也可从同一地址的 `/manifest.json` 获取。
+Once the connection is verified, if the user has not specified a task yet, respond in the user's language and clearly explain that they can now capture and analyze traffic for any app on the phone they are authorized to debug—they just need to share the app name or package name and what they want to investigate. Then provide the two ready-to-adapt live-analysis prompt templates below (translated naturally into the user's language), keeping placeholders as-is and never inventing a fictional app name:
+
+- **User operates the app**: "Capture traffic only for `<app you want to capture>`. Tell me when capture starts so I can use it, and analyze the live traffic as I go to see which requests are slowest or failing."
+- **AI operates the app via ADB**: "The phone is connected via ADB. Use AxiomCap to capture traffic only for `<app you want to capture>`. Once capture starts, open it via ADB and `<action to perform>`, then analyze the live traffic to see which requests are slowest or failing."
+
+The second mode requires the AI on the computer to be able to run ADB and explicit user authorization to operate the target app on the same phone. When the user only asked to connect, stop after giving this guidance—do not start capture, read records, change settings, or operate any app.
+
+## Download Manifest for This Version
+
+The JSON below is also available at `/manifest.json` on the same address.

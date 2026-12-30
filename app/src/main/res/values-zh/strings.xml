@@ -2109,7 +2109,7 @@
     <string name="check">"检查"</string>
 
     <!-- RemoteAccess -->
-    <string name="visit_and_follow_the_instructions_to">"访问 %1$s 并根据指引配对抓包程序"</string>
+    <string name="visit_and_follow_the_instructions_to">"请访问 %1$s 并按指引配对 AxiomCap"</string>
     <string name="waiting_for_lan">"等待局域网"</string>
     <string name="lan_adb">"局域网 · ADB"</string>
     <string name="adb_enabled">"ADB 已开启"</string>
