@@ -1,17 +1,25 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func setupFixture() fstest.MapFS {
 	return fstest.MapFS{
-		"index.md": {Data: []byte("connect {{address}}\n")},
+		"index.md": {Data: []byte("connect {{address}}\nforward --no-rebind tcp:{{controlPort}} tcp:{{controlPort}}\n")},
 		"manifest.json": {Data: []byte(`{"version":"test",
 			"packages":{"linux-amd64":{"path":"/downloads/linux.zip","size":3}},
 			"skills":[{"path":"/skills/axiomcap/SKILL.md","size":5}]}`)},
@@ -30,7 +38,7 @@ func TestSetupGuideOnlyServesListedFiles(t *testing.T) {
 	}
 	guide.host = "10.1.2.3:51760"
 	manifest := string(bundle["manifest.json"].Data)
-	index := "connect 10.1.2.3:41589\n\n```json\n" + manifest + "\n```\n"
+	index := "connect 10.1.2.3:41589\nforward --no-rebind tcp:41589 tcp:41589\n\n```json\n" + manifest + "\n```\n"
 	for _, test := range []struct{ path, mime, body string }{
 		{"/", "text/markdown", index}, {"/index.md", "text/markdown", index},
 		{"/manifest.json", "application/json", manifest},
@@ -96,10 +104,59 @@ func TestSetupIncompleteBundleStaysUnavailable(t *testing.T) {
 	}
 }
 
-func TestSetupNeverOfferedOnADB(t *testing.T) {
+func TestSetupMissingBundleKeepsADBAvailable(t *testing.T) {
 	d := startRemoteTest(t)
+	d.host(command{Op: "remoteStop"})
+	d.start.APK = filepath.Join(d.root, "missing.apk")
+	d.reopen()
 	if s := d.host(command{Op: "remoteStatus"}); s.Setup != nil || s.Port == 0 {
 		t.Fatalf("unexpected ADB status %+v", s)
 	}
 	d.post(d.pair("test"), "capabilities", "{}", http.StatusOK, nil)
+}
+
+func TestSetupOnADBUsesLoopbackAndStopsWithRemote(t *testing.T) {
+	d := startRemoteTest(t)
+	d.host(command{Op: "remoteStop"})
+	assets := fstest.MapFS{}
+	for name, file := range setupFixture() {
+		assets["assets/ai/"+name] = file
+	}
+	var apk bytes.Buffer
+	w := zip.NewWriter(&apk)
+	if err := w.AddFS(assets); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d.start.APK = filepath.Join(d.root, "app.apk")
+	if err := os.WriteFile(d.start.APK, apk.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d.reopen()
+	s := d.host(command{Op: "remoteStatus"})
+	if s.LAN != "" || s.Setup == nil || !strings.HasPrefix(s.Setup.URL, "http://127.0.0.1:") {
+		t.Fatalf("unexpected ADB status %+v", s)
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get(s.Setup.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != 200 || fmt.Sprintf("%x", sha256.Sum256(page)) != s.Setup.SHA256 ||
+		!strings.HasPrefix(string(page), fmt.Sprintf("connect 127.0.0.1:%d\nforward --no-rebind tcp:%d tcp:%d\n", s.Port, s.Port, s.Port)) {
+		t.Fatalf("invalid ADB guide %q: %v", page, err)
+	}
+	d.post(d.pair("test"), "capabilities", "{}", http.StatusOK, nil)
+	if stopped := d.host(command{Op: "remoteStop"}); stopped.Setup != nil {
+		t.Fatal("stale guide after stop")
+	}
+	if resp, err := client.Get(s.Setup.URL); err == nil {
+		resp.Body.Close()
+		t.Fatal("ADB guide still reachable after stop")
+	}
 }

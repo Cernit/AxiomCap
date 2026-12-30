@@ -50,7 +50,7 @@ func TestRemoteQuerySharedResults(t *testing.T) {
 			d.post(web, "records_list", q, 200, nil)
 		}
 	}
-	d.host(command{Op: "remoteRevoke", ID: web.id})
+	d.revoke(web)
 	d.post(web, "records_list", "{}", 401, nil)
 	again := d.pair("web")
 	for _, scope := range []string{"all", "messages", "headers", "comment", "request", "response", "requestBody", "responseBody"} {

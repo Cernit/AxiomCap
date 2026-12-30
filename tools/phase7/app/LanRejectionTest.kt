@@ -33,7 +33,7 @@ class LanRejectionTest {
                 app.tab = WorkspaceTab.TOOLS
                 app.toolsTab = ToolsTab.BOX
             }
-            click("远程连接")
+            click("远程连接/AI")
             click("开启局域网连接")
             ui.waitUntil(10_000) { !remote.busy && remote.state.lan.isNotEmpty() }
             val first = remote.state

@@ -182,29 +182,35 @@ internal fun ConnectionInstructions(state: RemoteState) {
     val address = "$host:${state.port}"
     val connect = "axiomcap-mcp connect " + if (state.port == 9527) host else address
     Section(if (adb) "ADB 转发" else "局域网连接", "已开启")
-    if (!adb) {
-        val setup = state.setup
-        if (setup != null) {
-            Section("AI 自动配置") {
-                CopyTextButton("复制给 AI", setup.prompt, showLabel = true)
-            }
-            ConnectionCode(setup.prompt)
-            Note("请在可信局域网内使用。仅查看指引和下载文件使用 HTTP，配对及后续连接均使用 HTTPS（自签名证书）。")
-            HLine(Modifier.fillMaxWidth().gutter()) {
-                Label("引导页 SHA-256（可选核对）", Modifier.weight(1f), 13, Muted)
-                CopyTextButton("复制引导页校验值", setup.sha256)
-            }
-            FlowRow(
-                Modifier.fillMaxWidth().gutter().padding(bottom = 12.dp)
-                    .clearAndSetSemantics { text = AnnotatedString(setup.sha256) },
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                maxItemsInEachRow = 4,
-            ) {
-                for (group in setup.sha256.chunked(8)) Label(group, size = 13, color = Muted, mono = true)
-            }
-            DividerLine()
-        } else Note("AI 下载服务暂不可用，仍可使用下方命令连接。", true)
-    }
+    val setup = state.setup
+    if (setup != null) {
+        val prompt = if (adb) "请通过 ADB 端口转发访问 ${setup.url} 并按指引连接 AxiomCap"
+            else "访问 ${setup.url} 并根据指引配对抓包程序"
+        Section("AI 自动配置") {
+            CopyTextButton("复制给 AI", prompt, showLabel = true)
+        }
+        ConnectionCode(prompt)
+        Note(if (adb) "把这句话发给能在电脑上运行 ADB 的 AI，它会自动转发端口并完成配置。"
+            else "请在可信局域网内使用。仅查看指引和下载文件使用 HTTP，配对及后续连接均使用 HTTPS（自签名证书）。")
+        HLine(Modifier.fillMaxWidth().gutter()) {
+            Label("引导页 SHA-256（可选核对）", Modifier.weight(1f), 13, Muted)
+            CopyTextButton("复制引导页校验值", setup.sha256)
+        }
+        FlowRow(
+            Modifier.fillMaxWidth().gutter().padding(bottom = 12.dp)
+                .clearAndSetSemantics { text = AnnotatedString(setup.sha256) },
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            maxItemsInEachRow = 4,
+        ) {
+            for (group in setup.sha256.chunked(8)) Label(group, size = 13, color = Muted, mono = true)
+        }
+        DividerLine()
+        if (adb) {
+            var manual by remember(state.window) { mutableStateOf(false) }
+            Setting("手动连接", value = if (manual) "收起" else "展开") { manual = !manual }
+            if (!manual) return
+        }
+    } else Note("AI 下载服务暂不可用，仍可使用下方命令连接。", true)
     InfoRow("设备地址", address, true)
     if (adb) {
         val forward = "adb forward --no-rebind tcp:${state.port} tcp:${state.port}"

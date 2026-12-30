@@ -248,7 +248,7 @@ func TestAnalysisPluginInvalidationAndGrants(t *testing.T) {
 	d.post(web, "plugin_tool", tool, 409, nil)
 	d.post(web, "plugin_tool", pluginToolQuery{newAction.Ref, nil}, 409, nil)
 	tool.Ref = d.actionList(web)["tools"].Ref
-	d.host(command{Op: "remoteRevoke", ID: web.id})
+	d.revoke(web)
 	d.post(web, "plugin_tool", tool, 401, nil)
 	again := d.pair("web")
 	d.post(again, "plugin_tool", tool, 409, nil)

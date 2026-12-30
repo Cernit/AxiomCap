@@ -323,7 +323,7 @@ func TestCompareGrantsAndRevocation(t *testing.T) {
 	}
 	d.post(ai, "snapshot_compare", "{}", 404, nil)
 	d.post(ai, "snapshot_inspect", "{}", 404, nil)
-	d.host(command{Op: "remoteRevoke", ID: ai.id})
+	d.revoke(ai)
 	d.post(ai, "records_compare", "{}", 401, nil)
 	d.post(ai, "records_inspect", "{}", 401, nil)
 	d.post(web, "capabilities", "{}", 200, nil)

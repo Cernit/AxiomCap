@@ -111,7 +111,7 @@ func TestAnnotationGrantsVersionsAtomicityAndRecovery(t *testing.T) {
 	d.post(web, "records_annotate", fresh, 400, nil)
 	fresh.Source = workingSet
 	d.post(web, "records_annotate", fresh, 200, nil)
-	d.host(command{Op: "remoteRevoke", ID: web.id})
+	d.revoke(web)
 	d.post(web, "operations_get", map[string]string{"operationId": one.ID}, 401, nil)
 	d.host(command{Op: "remoteStop"})
 	offline := d.host(command{Op: "remoteStatus"})

@@ -23,7 +23,7 @@ import (
 const setupPort = 9528
 
 // The phone displays the digest of the guide and its embedded manifest
-// separately from the one-line instruction copied for the desktop.
+// separately from the instructions copied for the desktop.
 type setupInfo struct {
 	URL    string `json:"url"`
 	SHA256 string `json:"sha256"`
@@ -35,7 +35,7 @@ type setupServer struct {
 }
 
 // A missing bundle or an unavailable download port must not break normal
-// paired access. Serve directly from the installed APK, once per LAN window.
+// paired access. Use the control listener's address (loopback for ADB).
 func (s *remoteServer) startSetupLocked(prefix netip.Prefix, apkPath string) {
 	apk, err := zip.OpenReader(apkPath)
 	if err != nil {
@@ -128,7 +128,12 @@ func loadSetup(bundle fs.FS, control string) (*setupGuide, error) {
 	if files["/skills/axiomcap/SKILL.md"] == 0 {
 		return nil, fs.ErrInvalid
 	}
-	index := strings.ReplaceAll(string(template), "{{address}}", control) + "\n```json\n" + string(raw) + "\n```\n"
+	endpoint, err := netip.ParseAddrPort(control)
+	if err != nil {
+		return nil, err
+	}
+	render := strings.NewReplacer("{{address}}", control, "{{controlPort}}", strconv.Itoa(int(endpoint.Port())))
+	index := render.Replace(string(template)) + "\n```json\n" + string(raw) + "\n```\n"
 	return &setupGuide{index: []byte(index), manifest: raw, bundle: bundle, files: files}, nil
 }
 

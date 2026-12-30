@@ -16,7 +16,7 @@ const messages = {
   managed_observer: "托管探针需要在手机上确认采集范围。",
   observer_unconfigured: "请检查手机的旁路订阅端口。",
   vpn_in_use: "已有 VPN 在运行，请先检查当前连接。",
-  vpn_permission_required: "请在手机「远程连接」中授权本地 VPN。",
+  vpn_permission_required: "请在手机上选择本地 VPN 并开始抓包，按系统提示授权。",
   storage_low: "手机可用存储空间不足。",
   file_too_large: "文件超出大小限制。JSON 最多 8 GiB，HAR 最多 512 MiB，单条 HTTP 最多 1 MiB。",
   schema_too_large: "类型库文件过大。.proto 合计最多 512 KiB，单个 .protoset 最多 2 MiB。",

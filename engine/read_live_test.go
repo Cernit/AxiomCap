@@ -308,7 +308,7 @@ func TestRemoteLiveHistoryWhileRecording(t *testing.T) {
 	if second.Version != page.Version || second.Total != 22 || second.Items[0].Ref == page.Items[4].Ref {
 		t.Fatal(second.recordCoverage)
 	}
-	d.host(command{Op: "remoteRevoke", ID: p.id})
+	d.revoke(p)
 	d.post(p, "records_body", b, 401, nil)
 }
 

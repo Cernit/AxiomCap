@@ -168,7 +168,7 @@ func TestConfigFailureConflictAndRevocation(t *testing.T) {
 	q.Expected = plan.(*workspaceWrite).Revision
 	q.Patch.Recording.BudgetMiB = 512
 	revoked := request()
-	d.host(command{Op: "remoteRevoke", ID: p.id})
+	d.revoke(p)
 	if _, err = e.workspaceCommand(revoked); err != errUnauthorized {
 		t.Fatal(err)
 	}

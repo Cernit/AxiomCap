@@ -79,14 +79,14 @@
 
 ## 电脑连接
 
-让电脑和手机连到同一可信局域网，在手机上打开「工具 → 远程连接 → 开启局域网连接」。任选一种连接方式。
+在手机「工具 → 远程连接/AI」选择「局域网」或「ADB 转发」并开启。局域网需要电脑和手机连到同一可信网络。使用 [ADB 转发](docs/design/CORE-REMOTE.md#使用-adb)时，先让电脑通过 ADB 连接手机并在手机上授权。两种方式都支持 AI 自动配置和手动连接。
 
-- **用 AI 连接**时，点「复制给 AI」，或手动输入手机显示的网址，让能访问电脑终端和该局域网的 AI 按指引连接。它可以直接从手机下载并校验对应的 `axiomcap-mcp` 和 [Skill](tools/axiomcap-mcp/skills/axiomcap/SKILL.md)。APK 内置 Apple 芯片 Mac、Windows x86_64 和 Linux x86_64 三种版本。
-- **手动连接**时，在电脑上运行手机显示的命令，例如 `axiomcap-mcp connect 192.168.1.103`。默认控制端口是 9527。[ADB 转发](docs/design/CORE-REMOTE.md#使用-adb)仍可单独使用。
+- **用 AI 连接**时，点「复制给 AI」，把显示的那句话发给能操作电脑终端的 AI。ADB 模式下，AI 会先转发引导页端口，再按页内指引转发控制端口。它可以从手机下载并校验对应的 `axiomcap-mcp` 和 [Skill](tools/axiomcap-mcp/skills/axiomcap/SKILL.md)。APK 内置 Apple 芯片 Mac、Windows x86_64 和 Linux x86_64 三种版本。
+- **手动连接**时，在已安装 `axiomcap-mcp` 的电脑上运行手机显示的命令。局域网可用 `axiomcap-mcp connect 192.168.1.103`，ADB 展开「手动连接」，先转发控制端口再用 `axiomcap-mcp connect 127.0.0.1`。默认控制端口是 9527。
 
 首次连接时，请在手机的五分钟倒计时内核对电脑和手机上的六位码，一致时点「确认配对」。之后可以通过 AI 工作，也可运行 `axiomcap-mcp web` 打开网页，或用 `axiomcap-mcp call sessions_list` 查看会话。
 
-局域网开启时，同一网段的电脑可从[独立下载入口](docs/design/CORE-REMOTE.md#从手机下载电脑程序)取得安装包和说明。引导页默认使用 HTTP 9528 端口。「复制给 AI」只复制显示的那句话。手机单独显示引导页的 SHA-256，供需要时核对。请只在可信局域网下载。换网、重开连接或更新应用后，请使用手机显示的最新地址。
+[独立下载入口](docs/design/CORE-REMOTE.md#从手机下载电脑程序)默认使用 HTTP 9528 端口。局域网模式允许同一网段的电脑下载，ADB 模式只监听手机本机地址。手机单独显示引导页的 SHA-256，供需要时核对。换网、重开连接或更新应用后，请使用手机显示的最新指令。
 
 **只配对自己信任的电脑。** 远程开启期间，已配对电脑上的网页、CLI 和 MCP 都能查询可启动的应用、后台启停采集、读取全部会话、修改配置、删除记录及重放请求。手机可以随时关闭远程，或单独解除某台电脑的配对。
 
@@ -100,7 +100,7 @@ AI 客户端使用固定的 stdio 命令 `axiomcap-mcp serve`。按[安装指引
 
 手机界面、网页、CLI 和 MCP 使用同一套抓包配置。启动时沿用已保存的后端、应用范围和 HTTPS 设置，设备增强由手机已有设置决定。手动开启远程时默认请求待命，已有关闭偏好会保留。允许通知并保持远程开启后，可以退出手机工作区。
 
-首次使用本地 VPN，可在「工具 → 远程连接 → 本地 VPN 授权」点「检查」。使用 Root 透明代理时由手机应用在启动时获取授权，预检不会运行 Root 命令。须在设备上处理首次授权。
+「工具 → 远程连接/AI → 环境检查」会显示本地 VPN 授权状态。未授权时，请在手机选择本地 VPN 并开始抓包，按系统提示授权。使用 Root 透明代理时由手机应用在启动时获取授权，预检不会运行 Root 命令。须在设备上处理首次授权。
 
 以下示例假设已把采集范围保存为测试应用 NetLab。先核对 `capture_preflight` 的 `ready`、`backend` 和 `packageName`。若范围不符，请先通过[配置接口](docs/design/CORE-CONFIG.md)修改并核对，避免误抓其他应用。将后两条命令中的会话 ID 替换为启动返回的 `status.sessionId`，再把列表返回的 `version` 填到分析命令中。
 
@@ -182,7 +182,7 @@ APK 的 `versionName` 与单调递增的 `versionCode` 由 tag 自动推导（�
 
 [扩展分析](docs/design/CORE-EXTENSIONS.md)说明如何分页查看长连接消息、汇总被动检查结果，并用商城样例核对插件标签、无标签和扫描失败的区别。
 
-[统一采集控制](docs/design/CORE-CONTROL.md)说明如何从网页或 MCP 启停、暂停、继续和打点，以及如何在断线后查询操作结果。「工具 → 远程连接」可管理[独立待命](docs/design/CORE-STANDBY.md)。普通待命无需 Root，Root 增强保活默认关闭。
+[统一采集控制](docs/design/CORE-CONTROL.md)说明如何从网页或 MCP 启停、暂停、继续和打点，以及如何在断线后查询操作结果。「工具 → 远程连接/AI」可管理[独立待命](docs/design/CORE-STANDBY.md)。普通待命无需 Root，Root 增强保活默认关闭。
 
 [跨端配置](docs/design/CORE-CONFIG.md)支持应用范围、分组、配额、后端、HTTPS、断点、筛选预设、脚本与改写顺序、插件订阅源、显示与通知、旁路订阅和普通待命。在电脑预览并提交修改后，手机自动保存。后端下次启动生效，规则和已启用改写可影响后续流量。
 

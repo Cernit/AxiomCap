@@ -164,7 +164,7 @@ Android 插桩测试用原 Kotlin 算法与 Go 读取同一快照对照。聚合
 
 ### 阶段 3.1　独立远程待命
 
-- 手机在「工具 → 远程连接」手动开启局域网或回环连接。选择待命保活后，独立的 [RemoteStandbyService](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) 显示通知，与采集服务共享主进程及 Go 核心。停采释放采集资源，远程关闭时结束待命。
+- 手机在「工具 → 远程连接/AI」手动开启局域网或回环连接。选择待命保活后，独立的 [RemoteStandbyService](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) 显示通知，与采集服务共享主进程及 Go 核心。停采释放采集资源，远程关闭时结束待命。
 - 另一个开关通过 [StandbyPowerManager](../../app/src/main/java/dev/axiomcap/StandbyPowerManager.kt) 管理本应用的系统电池优化豁免。只在手机明确操作时调用 Root，豁免独立于远程期限，已有系统豁免由用户在系统管理。没有开机自启、进程拉起或授权恢复。
 - 工作区可见性、实际待命、后台启动限制和操作授权分别判断。提交与执行前均复核。系统限制后台启动时仍允许授权查询，客户端按 `startRequiresWorkspace` 提示回到手机。参见[复验步骤及验证边界](CORE-STANDBY.md)。
 

@@ -118,7 +118,7 @@ func TestControlScopeIdempotencyAndRevocation(t *testing.T) {
 	}
 	d.post(ai, "capture_pause", pause, 200, nil)
 	plan = takeControl(t, e)
-	d.host(command{Op: "remoteRevoke", ID: ai.id})
+	d.revoke(ai)
 	if _, err := e.controlCommand(command{Op: "controlBegin", ID: plan.ID}); err != errStaleSession || e.cfg.capturePaused {
 		t.Fatal("executed revoked plan")
 	}

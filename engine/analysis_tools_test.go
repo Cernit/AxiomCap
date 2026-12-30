@@ -77,7 +77,7 @@ func TestPairedAnalysisToolsAndRevocation(t *testing.T) {
 		t.Fatal(page)
 	}
 	d.post(ai, "scripts_check", scriptCheck{analysisExamples(t).Script}, 200, nil)
-	d.host(command{Op: "remoteRevoke", ID: ai.id})
+	d.revoke(ai)
 	for _, op := range append(slices.Clone(analysisTools), "protobuf_types") {
 		d.post(ai, op, "{}", 401, nil)
 	}

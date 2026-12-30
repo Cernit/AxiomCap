@@ -101,7 +101,7 @@ const desk = (() => {
       pressed(adb, button === adb);
       $("adbStep").hidden = button !== adb;
       text("phoneStep", button === lan ? phone :
-        "用 USB 连接手机，在「工具 → 远程连接」中开启 ADB 转发。在电脑执行转发命令，端口以手机显示为准。");
+        "用 USB 连接手机，在「工具 → 远程连接/AI」中开启 ADB 转发。展开「手动连接」，在电脑执行手机显示的转发命令。");
       text("pairStep", button === lan ? pairing :
         "若端口有变，请使用 127.0.0.1:端口。核对两端的六位码，一致时在手机上点「确认配对」。");
       text("connectCommand", button === lan ? "axiomcap-mcp connect 手机IP" : "axiomcap-mcp connect 127.0.0.1");
