@@ -82,7 +82,7 @@ args = ["serve"]
 
 MCP 可以先启动。首次调用前，在同一个系统账户下运行 `connect` 并完成配对。运行中的 MCP 每次调用都读取当前设备。一次自动扫描期间切换设备会中止这次查询。`pair` 和 `unpair` 只在电脑连接程序中使用。调用 `capabilities` 查看当前支持的操作。插件的启用状态也会影响该列表。
 
-要让 Agent [直接抓包](CORE-CONTROL.md)，在手机「远程连接/AI」允许待命通知。使用本地 VPN 时可提前点「环境检查 → 本地 VPN 授权 → 检查」。之后在同一远程连接中，Agent 可按需用 `capture_apps` 查找应用，用 `capture_preflight` 检查，再用 `capture_start` 启动。两个操作都使用手机保存的配置。使用 `config_get` 核对保存的范围，需要调整时先完成[配置预览和保存](CORE-CONFIG.md)。使用 Root 透明代理时，实际授权由手机上的 AxiomCap 在启动时向 Root 管理器确认。
+要让 Agent [直接抓包](CORE-CONTROL.md)，在手机「远程连接/AI」允许待命通知。使用本地 VPN 时，可展开「环境检查」查看授权状态。未授权时，请先在手机上选择本地 VPN 并开始抓包，按系统提示授权。结束这次抓包后即可远程启动下一次。之后在同一远程连接中，Agent 可按需用 `capture_apps` 查找应用，用 `capture_preflight` 检查，再用 `capture_start` 启动。两个操作都使用手机保存的配置。使用 `config_get` 核对保存的范围，需要调整时先完成[配置预览和保存](CORE-CONFIG.md)。使用 Root 透明代理时，实际授权由手机上的 AxiomCap 在启动时向 Root 管理器确认。
 
 [边抓边分析](CORE-MCP.md)使用 `liveHistory` 固定当前抓包快照。`records_body` 可按字节读取已保存的长正文。`session_get` 可核对时间标记和保存量。桌面程序仍使用原 AxiomCap 配置目录，可通过 `AXIOMCAP_MCP_HOME` 指定绝对路径。未设置时兼容旧变量 `AXIOM_MCP_HOME`。
 

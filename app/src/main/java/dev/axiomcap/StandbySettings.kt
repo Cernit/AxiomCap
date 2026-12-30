@@ -1,10 +1,11 @@
 package dev.axiomcap
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.VpnService
 import android.os.Build
+import android.os.Process
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -98,17 +99,35 @@ internal fun StandbySettings(app: CapApp) {
     }
 }
 
+private enum class VpnConsent(val label: String, val hint: String = "") {
+    CHECKING("检查中…"),
+    GRANTED("已授权"),
+    MISSING("未授权", "首次使用时，在手机上选择本地 VPN 并开始抓包，按系统提示授权。"),
+    UNKNOWN("无法确认", "系统未返回授权状态，开始抓包时会再次检查。"),
+}
+
+// Read this app's VpnService consent without preparing or switching a VPN.
+// Android's OPSTR_ACTIVATE_VPN constant is not exported in the public SDK.
+private fun vpnConsent(app: CapApp): VpnConsent = try {
+    val ops = app.getSystemService(AppOpsManager::class.java)
+    when (ops.checkOpNoThrow("android:activate_vpn", Process.myUid(), app.packageName)) {
+        AppOpsManager.MODE_ALLOWED -> VpnConsent.GRANTED
+        AppOpsManager.MODE_IGNORED, AppOpsManager.MODE_ERRORED, AppOpsManager.MODE_DEFAULT -> VpnConsent.MISSING
+        else -> VpnConsent.UNKNOWN
+    }
+} catch (_: RuntimeException) {
+    VpnConsent.UNKNOWN
+}
+
 @Composable
 private fun RemoteEnvironmentChecks(app: CapApp) {
-    if (!app.running) {
-        val vpn = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            app.message = if (it.resultCode == android.app.Activity.RESULT_OK) "已授权本地 VPN，未启动抓包。" else "未获得 VPN 授权。"
-        }
-        Setting("本地 VPN 授权", subtitle = "允许已配对电脑启动本地 VPN。仅检查或申请授权，不开始抓包。", value = "检查") {
-            if (app.hasVpn) app.message = "已有 VPN 连接，未更改授权。"
-            else VpnService.prepare(app)?.let { vpn.launch(it) } ?: run { app.message = "已授权本地 VPN。" }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val consent by produceState(VpnConsent.CHECKING, app, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            value = withContext(Dispatchers.IO) { vpnConsent(app) }
         }
     }
+    Setting("本地 VPN 授权", value = consent.label, subtitle = consent.hint)
     // Check for the binary only. Running su could open a permission dialog.
     val hasSu by produceState<Boolean?>(null) {
         value = withContext(Dispatchers.IO) { RootProxy.hasSuBinary() }

@@ -43,7 +43,14 @@ class RemoteSetupTest {
         ui.onNodeWithText("本地 VPN 授权").assertDoesNotExist()
         ui.onNodeWithText("Root 检查").assertDoesNotExist()
         ui.onNodeWithText("环境检查").performScrollTo().performClick()
-        ui.onNodeWithText("本地 VPN 授权").assertHasClickAction()
+        ui.onNodeWithText("本地 VPN 授权").assertHasNoClickAction()
+        val consent = when (InstrumentationRegistry.getArguments().getString("vpnConsent")) {
+            "granted" -> hasText("已授权")
+            "missing" -> hasText("未授权")
+            else -> hasText("已授权") or hasText("未授权") or hasText("无法确认")
+        }
+        ui.waitUntil(5000) { ui.onAllNodes(consent).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(consent).assertHasNoClickAction()
         ui.onNodeWithText("Root 检查").assertHasNoClickAction()
         ui.waitUntil(5000) { ui.onAllNodesWithText(su).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("电池优化").assertExists()
