@@ -533,7 +533,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
                         if (x.str("Source") == JSON_SOURCE) "原会话规则" else "规则 " + app.ruleNo(x.str("RuleID"))
                     x.optInt("MessageCount") > 0 -> "${x.optInt("MessageCount")} 条消息"
                     x.str("GRPCStatus").isNotEmpty() -> "gRPC " + x.str("GRPCStatus")
-                    x.optBoolean("Partial") -> "不完整"
+                    x.optBoolean("Partial") -> if (code == 206 && !failure) "部分内容" else "不完整"
                     x.optBoolean("ReadOnly") && code == 0 -> "只读"
                     !x.hasTiming() -> "无计时"
                     !http -> bytes(x.optLong("Size"))

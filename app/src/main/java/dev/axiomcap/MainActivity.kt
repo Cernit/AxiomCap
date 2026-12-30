@@ -69,10 +69,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        jump(intent)
+        jump(intent, relaunch = true)
     }
 
-    private fun jump(intent: Intent) {
+    private fun jump(intent: Intent, relaunch: Boolean = false) {
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            app.selected = ""
+            app.tab = WorkspaceTab.CAPTURE
+            // Only an existing activity has pages to dismiss. A new launch must allow restoreLast().
+            if (relaunch) app.openQueue++
+            return
+        }
         if (intent.action == RemoteStandbyService.MANAGE) {
             app.openRemote = true
             app.openQueue++

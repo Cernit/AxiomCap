@@ -167,7 +167,7 @@ internal class SessionBook(private val app: CapApp) {
     suspend fun restoreLast() {
         if (generation != 0L || app.openQueue != 0 || app.debug || app.tab != WorkspaceTab.CAPTURE) return
         val last = prefs.getString("selected", null) ?: return
-        if (app.saved.any { it.session == last }) open(last)
+        if (app.saved.any { it.session == last }) open(last, WorkspaceTab.CAPTURE)
     }
 
     private suspend fun restoreSearch(id: String) {

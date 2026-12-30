@@ -1,8 +1,7 @@
 package dev.axiomcap
 
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.retain.retain
 
 internal enum class WorkspacePage(val modal: Boolean = false) {
     MORE(true), METHOD(true), TARGET(true), CERTIFICATE(true), UNPIN(true), OPTIONS(true), IMPORT(true),
@@ -16,11 +15,10 @@ internal enum class WorkspacePage(val modal: Boolean = false) {
 internal class WorkspaceNavigator(
     val app: CapApp,
     val extensions: ExtensionState,
-    restored: List<WorkspacePage> = emptyList(),
 ) {
     var previousTab = WorkspaceTab.CAPTURE
     var recording by mutableStateOf("")
-    var stack by mutableStateOf(restored)
+    var stack by mutableStateOf(emptyList<WorkspacePage>())
         private set
 
     val page get() = stack.lastOrNull()
@@ -63,7 +61,7 @@ internal class WorkspaceNavigator(
         app.work { app.book.open(id, tab, ::reset) }
     }
 
-    fun openRepeater(record: Json, initial: RepeaterRequest? = null) {
+    fun openRepeater(record: Json, initial: RepeaterRequest) {
         fun openTab() {
             if (!app.repeater.open(record, initial)) return
             app.selected = ""
@@ -181,20 +179,6 @@ internal class WorkspaceNavigator(
 }
 
 @Composable
-internal fun rememberWorkspaceNavigator(app: CapApp): WorkspaceNavigator {
-    val extensions = rememberExtensions(app)
-    return rememberSaveable(saver = listSaver(
-        save = { nav: WorkspaceNavigator -> listOf(nav.recording, nav.previousTab.name) + nav.stack.map { it.name } },
-        restore = { saved ->
-            val stack = saved.drop(2).mapNotNull { name ->
-                WorkspacePage.entries.find { it.name == name }
-            }
-            // A process restart has no temporary engine or underlying analysis.
-            WorkspaceNavigator(app, extensions, if (app.practice != null) stack
-                else stack.takeWhile { it != WorkspacePage.PRACTICE }).apply {
-                recording = saved[0]
-                previousTab = WorkspaceTab.entries.find { it.name == saved[1] } ?: app.book.current.page
-            }
-        },
-    )) { WorkspaceNavigator(app, extensions) }
-}
+internal fun rememberWorkspaceNavigator(app: CapApp): WorkspaceNavigator =
+    // Keep open pages across rotation, but start with a clean stack after process death.
+    retain { WorkspaceNavigator(app, ExtensionState(app)) }

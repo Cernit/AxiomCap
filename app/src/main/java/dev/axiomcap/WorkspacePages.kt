@@ -83,7 +83,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
     }
     ExtensionFlow(nav.extensions)
     if (preview) Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
-        Detail(app, { nav.push(WorkspacePage.CERTIFICATE) }, edit, { x, initial -> nav.openRepeater(x, initial) }) { id, criteria ->
+        Detail(app, { nav.push(WorkspacePage.CERTIFICATE) }, edit, nav::openRepeater) { id, criteria ->
             if (nav.practicing) {
                 app.practice?.let { visit ->
                     visit.sessions.firstOrNull { it.id == id }?.practice?.let(visit::select)

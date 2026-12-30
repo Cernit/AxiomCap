@@ -181,8 +181,7 @@ internal fun PreviewPage(
 }
 
 @Composable
-private fun RecordHeader(x: Json, allowRepeater: Boolean, openRepeater: () -> Unit) {
-    val canView = allowRepeater && x.repeaterCandidate()
+private fun RecordHeader(x: Json) {
     Column(Modifier.fillMaxWidth().gutter().padding(vertical = 13.dp)) {
         HLine(space = 9) {
             Label(x.str("Method").ifEmpty { x.str("Protocol") }, size = 14, mono = true,
@@ -190,7 +189,6 @@ private fun RecordHeader(x: Json, allowRepeater: Boolean, openRepeater: () -> Un
             SelectionContainer(Modifier.weight(1f)) {
                 Endpoint(x.str("Path").ifBlank { x.title() }, size = 16, lines = 3)
             }
-            if (canView) Label(stamp(x.optLong("At")), size = 12, color = Muted, mono = true)
         }
         Gap(6)
         HLine(space = 6) {
@@ -198,9 +196,7 @@ private fun RecordHeader(x: Json, allowRepeater: Boolean, openRepeater: () -> Un
                 IconLine(Glyph.LockKeyhole, Muted, 14)
             Label(x.title() + " · " + x.str("Protocol").replace("HTTPS/", "HTTP/"),
                 Modifier.weight(1f), 13, Muted, lines = 2)
-            if (canView)
-                Link("发送到重发器", Active, Glyph.Repeat2, openRepeater)
-            else Label(stamp(x.optLong("At")), size = 12, color = Muted, mono = true)
+            Label(stamp(x.optLong("At")), size = 12, color = Muted, mono = true)
         }
     }
 }
@@ -225,7 +221,7 @@ internal fun Detail(
     app: CapApp,
     openCertificate: () -> Unit,
     create: (Json) -> Unit,
-    openRepeater: (Json, RepeaterRequest?) -> Unit,
+    openRepeater: (Json, RepeaterRequest) -> Unit,
     showRecords: (String, RecordFilter) -> Unit,
 ) {
     val focus = LocalFocusManager.current
@@ -270,7 +266,7 @@ private fun RecordDetail(
     create: (Json) -> Unit,
     decode: (ByteArray) -> Unit,
     showRecords: (String, RecordFilter) -> Unit,
-    openRepeater: (Json, RepeaterRequest?) -> Unit,
+    openRepeater: (Json, RepeaterRequest) -> Unit,
     covered: Boolean,
     openComparison: (Json, Json?) -> Unit,
     openMessage: (Int, Json) -> Unit,
@@ -549,7 +545,7 @@ private fun RecordDetail(
                         decode(source?.body()?.takeIf { it.isNotEmpty() } ?: x.str("Path").toByteArray())
                     }
                     if (canReplay && !offline)
-                        Act("独立重放", Modifier.weight(1.55f), icon = Glyph.Repeat2, height = 42, size = 14) { replay = true }
+                        Act("重放", Modifier.weight(1.55f), icon = Glyph.Repeat2, height = 42, size = 14) { replay = true }
                     else Act("导出", Modifier.weight(1.15f), icon = Glyph.Share, height = 42, size = 14) { sheet = DetailSheet.EXPORT }
                 }
             }
@@ -558,7 +554,7 @@ private fun RecordDetail(
         key(tab, connection) {
             Scroll {
                 if (http) {
-                    RecordHeader(x, allowRepeater = app.practice == null) { openRepeater(x, null) }
+                    RecordHeader(x)
                     Tabs(tabs, tab) { selectedTab.intValue = it }
                 } else RequestTitle(app, x)
                 if (!http || tab == 0) {

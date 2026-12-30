@@ -253,6 +253,24 @@ class WorkspaceRedesignTest {
         }
     }
 
+    @Test fun relaunchFromIconDismissesRulesAndReturnsToTheCurrentRecords() {
+        sample()
+        val session = app.personalSession
+        tab("规则").performClick()
+        tap("改写")
+        icon("更多操作").performClick()
+        label("主题").assertIsDisplayed()
+        ui.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(
+                activity, Intent.makeMainActivity(activity.componentName),
+            )
+        }
+        label("分析此会话").assertIsDisplayed()
+        tab("抓包").assertIsSelected()
+        ui.onNodeWithText("主题").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(session, app.personalSession) }
+    }
+
     @Test fun everyWorkspaceHasThemeAndKeepsSelectedTabAcrossRecreation() {
         for (name in listOf("抓包", "分析", "重发", "规则", "工具")) {
             tab(name).performClick().assertIsSelected()
