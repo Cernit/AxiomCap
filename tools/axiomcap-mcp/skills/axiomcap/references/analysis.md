@@ -2,6 +2,8 @@
 
 用 `sessions_list` 核对会话和 `recommendedSource`，当前采集的 ID 也可从 `capture_status.sessionId` 取得。抓包期间优先用 `liveHistory`，无需停采。结束且写盘完成后用 `closedHistory`。只有 `workingSet` 时说明这是近期窗口。
 
+使用 `liveHistory` 时，先在操作前查一次。要看新流量，对同一 `sessionId` 重新调用 `records_analyze`，省略 `version` 和 `cursor` 获取新快照。结合操作时间和记录 ID 区分新增与更新的请求。快照覆盖此前的记录，不能把各次总数相加。
+
 ## 先汇总，再抽样
 
 1. 统计总量、失败分布、耗时或常用站点时，先用 `records_analyze`，传 `sessionId`、`source` 和需要的 `filter`。以最终 `report` 为准，核对 `matched`、`scanned` 和 `incomplete`。统计覆盖该快照的全部可读命中。MCP 默认每组 3 个示例，最多 20 个，`limit` 不改变统计范围。

@@ -2109,7 +2109,7 @@
     <string name="check">"Check"</string>
 
     <!-- RemoteAccess -->
-    <string name="visit_and_follow_the_instructions_to">"Visit %1$s and follow the instructions to pair with the capture app"</string>
+    <string name="visit_and_follow_the_instructions_to">"Visit %1$s and follow the guide to pair with AxiomCap. Once connected, suggest two prompts for live traffic analysis, one where I use the app and one where you operate it via ADB."</string>
     <string name="waiting_for_lan">"Waiting for LAN"</string>
     <string name="lan_adb">"LAN · ADB"</string>
     <string name="adb_enabled">"ADB enabled"</string>
@@ -3144,7 +3144,7 @@
     <string name="active_rewrite_count">"Enabled rewrites: %1$s"</string>
     <string name="active_block_count">" · Block rules: %1$s"</string>
     <string name="adb_connection_note">"Connect and authorize ADB on a trusted computer first. After enabling access, you can copy the setup instructions for your AI assistant. The phone listens only on localhost."</string>
-    <string name="adb_setup_prompt">"Open %1$s using ADB port forwarding and follow the instructions to connect to AxiomCap."</string>
+    <string name="adb_setup_prompt">"Open %1$s using ADB port forwarding and follow the guide to connect to AxiomCap. Once connected, suggest two prompts for live traffic analysis, one where I use the app and one where you operate it via ADB."</string>
     <string name="adb_setup_note">"Send this message to an AI assistant that can run ADB on your computer. It will forward the port and complete setup."</string>
     <string name="manual_connection">"Manual connection"</string>
     <string name="block_request_rule">"Block request"</string>

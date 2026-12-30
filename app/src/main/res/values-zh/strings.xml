@@ -2109,7 +2109,7 @@
     <string name="check">"检查"</string>
 
     <!-- RemoteAccess -->
-    <string name="visit_and_follow_the_instructions_to">"访问 %1$s 并根据指引配对抓包程序"</string>
+    <string name="visit_and_follow_the_instructions_to">"请访问 %1$s 并按指引配对 AxiomCap。验证成功后，请给我两条边抓边分析的示例指令（我操作应用，或你用 ADB 操作）。"</string>
     <string name="waiting_for_lan">"等待局域网"</string>
     <string name="lan_adb">"局域网 · ADB"</string>
     <string name="adb_enabled">"ADB 已开启"</string>
@@ -3144,7 +3144,7 @@
     <string name="active_rewrite_count">"已启用 %1$s 条改写"</string>
     <string name="active_block_count">" · 阻断 %1$s 条"</string>
     <string name="adb_connection_note">"请先在可信电脑上连接并授权 ADB。开启后可复制指令给 AI 自动配置。手机仅监听本机地址。"</string>
-    <string name="adb_setup_prompt">"请通过 ADB 端口转发访问 %1$s 并按指引连接 AxiomCap"</string>
+    <string name="adb_setup_prompt">"请通过 ADB 端口转发访问 %1$s 并按指引连接 AxiomCap。验证成功后，请给我两条边抓边分析的示例指令（我操作应用，或你用 ADB 操作）。"</string>
     <string name="adb_setup_note">"把这句话发给能在电脑上运行 ADB 的 AI，它会自动转发端口并完成配置。"</string>
     <string name="manual_connection">"手动连接"</string>
     <string name="block_request_rule">"阻断请求"</string>
