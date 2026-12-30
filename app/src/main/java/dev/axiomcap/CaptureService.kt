@@ -18,8 +18,12 @@ import android.system.OsConstants
 import androidx.core.net.toUri
 import java.net.Inet6Address
 import java.util.concurrent.Executors
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 
 internal fun Context.targetUids(apps: CaptureApps): Map<String, Int> = apps.packages.associateWith { name ->
@@ -305,19 +309,58 @@ class CaptureService : VpnService() {
             return
         }
         app.capture.service = this
-        val setup = app.capture.prepare(plan)
-        if (destroyed) return
+        // Pre-open the Root shell in parallel with certificate check for tproxy.
+        val preOpenedSlot = java.util.concurrent.atomic.AtomicReference<RootProxy?>(null)
+        val preOpenedCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val preOpenedProxy = if (app.setup.capabilities == Backend.ROOT_PROXY) {
+            app.tasks.async(Dispatchers.IO) {
+                runCatching {
+                    val opened = RootProxy.open(this@CaptureService)
+                    if (preOpenedCancelled.get()) {
+                        opened.close()
+                        error("抓包服务已关闭")
+                    }
+                    preOpenedSlot.set(opened)
+                    if (preOpenedCancelled.get()) {
+                        preOpenedSlot.getAndSet(null)?.close()
+                        error("抓包服务已关闭")
+                    }
+                    opened
+                }
+            }
+        } else null
+        fun releasePreOpened() {
+            preOpenedCancelled.set(true)
+            preOpenedSlot.getAndSet(null)?.let { leaked ->
+                app.tasks.launch(Dispatchers.IO) { runCatching { leaked.close() } }
+            }
+        }
+        val setup = try {
+            app.capture.prepare(plan, deferUnpinSync = preOpenedProxy != null)
+        } catch (ex: Throwable) {
+            releasePreOpened()
+            throw ex
+        }
+        if (destroyed) {
+            releasePreOpened()
+            return
+        }
         val targetConfig = app.config("debug", setup)
         targetConfig.applyPacketOptions(approval.optJSONObject("launchPackets"))
         val ca = if (targetConfig.optBoolean("HTTPS")) app.certificate?.ca?.encoded else null
+        val unpinDeferred = preOpenedProxy != null && setup.capabilities.controlsTraffic && app.unpin.config.enabled
+        val proxyHandle = if (setup.capabilities == Backend.ROOT_PROXY) preOpenedProxy else {
+            releasePreOpened()
+            null
+        }
         worker.execute {
             try {
                 app.recordings.checkSpace()
-                val (session, backend) = activateConfig(targetConfig, ca)
+                val (session, backend) = activateConfig(targetConfig, ca, proxyHandle, preOpenedSlot, unpinDeferred)
                 check(Bridge.invoke("health").optBoolean("Healthy")) { "抓包方式已断开" }
                 handler.post {
                     if (destroyed) return@post
-                    app.activated(session, backend, setup, remoteStart = plan.remote)
+                    app.activated(session, backend, setup, remoteStart = plan.remote, unpinSynced = unpinDeferred)
                     startForeground(41, notice(0))
                     active = true
                     lastPending = 0
@@ -334,6 +377,7 @@ class CaptureService : VpnService() {
                     app.capture.finish(plan)
                 }
             } catch (ex: Exception) {
+                releasePreOpened()
                 if (destroyed) return@execute
                 val reason =
                     ex.message
@@ -355,7 +399,13 @@ class CaptureService : VpnService() {
         }
     }
 
-    private fun activateConfig(config: Json, ca: String?): Pair<String, String> {
+    private fun activateConfig(
+        config: Json,
+        ca: String?,
+        preOpenedProxy: Deferred<Result<RootProxy>>? = null,
+        preOpenedSlot: java.util.concurrent.atomic.AtomicReference<RootProxy?>? = null,
+        syncUnpinDuringSetup: Boolean = false,
+    ): Pair<String, String> {
         val backend = Backend.from(config.str("Backend"))
         val apps = CaptureApps.from(config)
         require(apps.ready) { "请重新选择目标应用" }
@@ -366,7 +416,7 @@ class CaptureService : VpnService() {
             }
         }
         return when (backend) {
-            Backend.ROOT_PROXY -> activateTProxy(config, ca, apps, uids)
+            Backend.ROOT_PROXY -> activateTProxy(config, ca, apps, uids, preOpenedProxy, preOpenedSlot, syncUnpinDuringSetup)
             Backend.VPN -> activateVpn(config, ca, apps, uids)
             Backend.ECAPTURE -> activateObserver(config, apps, uids)
         }
@@ -494,24 +544,55 @@ class CaptureService : VpnService() {
     }
 
     private fun activateTProxy(
-        config: Json, ca: String?, apps: CaptureApps, uids: Map<String, Int>,
+        config: Json,
+        ca: String?,
+        apps: CaptureApps,
+        uids: Map<String, Int>,
+        preOpenedProxy: Deferred<Result<RootProxy>>? = null,
+        preOpenedSlot: java.util.concurrent.atomic.AtomicReference<RootProxy?>? = null,
+        syncUnpinDuringSetup: Boolean = false,
     ): Pair<String, String> {
         val packets = config.optJSONObject("Recording")?.optBoolean("Packets") == true
-        val proxy = RootProxy.open(this)
+        val proxy = if (preOpenedProxy != null) {
+            val opened = runBlocking { preOpenedProxy.await() }.getOrThrow()
+            preOpenedSlot?.compareAndSet(opened, null)
+            opened
+        } else {
+            RootProxy.open(this)
+        }
         var switched = false
+        var unpinSyncJob: Deferred<Result<Unit>>? = null
         try {
             check(!destroyed && uids == targetUids(apps)) { "抓包服务或目标应用已变更，请重试" }
             app.closeRootSession()
             val localProxies = if (packets) emptyList() else app.localProxySnapshot().endpoints
             val launchConfig = config.copy().put("LocalProxies", JSONArray(localProxies.map { it.authority }))
-            val result = proxy.openTun(this).use { tun ->
-                if (packets && tun == null) throw RootPacketPathUnavailable()
-                Bridge.invoke("switch", "Config" to launchConfig, "Data" to ca, "FD" to (tun?.detachFd() ?: 0))
+            // Only open TUN up front for raw packet recording; normal capture opens TUN lazily if TPROXY falls back.
+            val result = if (packets) {
+                proxy.openTun(this).use { tun ->
+                    if (tun == null) throw RootPacketPathUnavailable()
+                    Bridge.invoke("switch", "Config" to launchConfig, "Data" to ca, "FD" to tun.detachFd())
+                }
+            } else {
+                Bridge.invoke("switch", "Config" to launchConfig, "Data" to ca, "FD" to 0)
             }
             switched = true
             val session = result.getString("Session")
             val port4 = result.optInt("Port4")
             val port6 = result.optInt("Port6")
+            // Run unpin config write (with the real session ID) concurrently with iptables/relay setup,
+            // and join it strictly before COMMIT enables OUTPUT hooks.
+            if (syncUnpinDuringSetup) {
+                val caCert = app.certificate?.ca
+                unpinSyncJob = app.tasks.async {
+                    app.unpin.syncCaptureState(
+                        ca = caCert,
+                        captureApps = apps,
+                        captureActive = true,
+                        sessionId = session,
+                    )
+                }
+            }
             // Only an exclusive single UID can bypass per-socket owner lookups.
             val exclusive = uids[apps.single]?.let { packageManager.getPackagesForUid(it)?.singleOrNull() }
             if (packets) check(exclusive == apps.single && uids == targetUids(apps)) {
@@ -519,21 +600,51 @@ class CaptureService : VpnService() {
             }
             app.attachBackend(proxy, "tproxy", exclusive?.takeIf { it == apps.single }.orEmpty())
             if (!packets) proxy.registerRelay(this, result.str("Relay"))
-            proxy.setup(
+            val targetUidSet = uids.values.toSet()
+            var actual = proxy.prepareSetup(
                 Process.myUid(),
                 apps.mode,
-                uids.values.toSet(),
+                targetUidSet,
                 port4,
                 port6,
                 result.optBoolean("TUN"),
                 packets = packets,
                 localProxies = localProxies,
             )
+            if (!packets && !actual.complete) {
+                val lazyTun = proxy.openTun(this)
+                if (lazyTun != null) {
+                    val attached = lazyTun.use { tun ->
+                        runCatching {
+                            Bridge.invoke("attachRootTun", "Session" to session, "FD" to tun.detachFd())
+                        }.isSuccess
+                    }
+                    if (attached) {
+                        proxy.resetPrepared()
+                        actual = proxy.prepareSetup(
+                            Process.myUid(),
+                            apps.mode,
+                            targetUidSet,
+                            port4,
+                            port6,
+                            tunReady = true,
+                            packets = false,
+                            localProxies = localProxies,
+                        )
+                    }
+                }
+            }
+            if (unpinSyncJob != null) {
+                runBlocking { unpinSyncJob.await() }
+            }
+            check(!destroyed) { "抓包服务已关闭" }
+            proxy.commitSetup(actual)
             tproxyPackets = packets
             lastLocalProxies = localProxies
             check(!destroyed) { "抓包服务已关闭" }
             return session to "tproxy"
         } catch (ex: Exception) {
+            unpinSyncJob?.cancel()
             tproxyPackets = false
             lastLocalProxies = emptyList()
             app.closeRootSession()

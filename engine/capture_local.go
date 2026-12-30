@@ -136,6 +136,26 @@ func (e *Engine) switchCapture(cmd command, owner ownerLookup) (any, error) {
 	}
 }
 
+// Lazily attach a Root TUN descriptor to an already-started tproxy session
+// when one or more paths fall back from REDIRECT/TPROXY before COMMIT.
+func (e *Engine) attachRootTun(session string, fd int, owner ownerLookup) error {
+	if fd <= 0 {
+		return errors.New("Root TUN 接口无效")
+	}
+	file := os.NewFile(uintptr(fd), "root-tun")
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	e.mu.Lock()
+	if e.cfg.Mode != "debug" || e.cfg.Backend != "tproxy" || e.session != session || e.current == nil || e.current.Err() != nil {
+		e.mu.Unlock()
+		file.Close()
+		return errors.New("Root 透明代理会话已结束")
+	}
+	ctx, ca := e.current, e.ca
+	e.mu.Unlock()
+	return e.connectTun(ctx, file, owner, ca)
+}
+
 func (e *Engine) captureView(session string) (map[string]any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
