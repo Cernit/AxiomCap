@@ -14,7 +14,9 @@ node --test tools/tests/web/remote_web.test.mjs
 uv run --with pyyaml --with jsonschema --with openapi-spec-validator python tools/tests/contract/check_contract.py
 ```
 
-[检查器](../contract/check_contract.py)从 Android 和 Go 源码提取功能入口、插件贡献与分析接口，和[跨端任务清单](../../../docs/design/KOTLIN-INVENTORY.md#跨端任务清单)、[OpenAPI 3.1](../../../docs/design/remote-v1.yaml)及示例核对。还会检查双向 TLS 与配对接口的声明。
+[检查器](../contract/check_contract.py)从 Android 和 Go 源码提取功能入口、插件扩展点与分析接口，和[手机、网页与 MCP 功能对照](../../../docs/features.md)、[OpenAPI 3.1](../../../docs/design/remote-v1.yaml)及示例核对。还会检查双向 TLS 与配对接口的声明。
+
+新增手机功能时，在功能对照表第一列的名称后加上对应的枚举标识，例如 `<!-- feature REMOTE -->`。每个标识只出现一次。接口名和插件扩展点用行内代码标注。
 
 ## 构建隔离包
 

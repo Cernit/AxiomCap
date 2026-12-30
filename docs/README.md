@@ -17,6 +17,7 @@
 
 先在手机「工具 → 远程连接/AI」选择[可信局域网或 ADB 转发](remote.md)，支持「复制给 AI」一键自动下载校验与配置。电脑配对一次后，**AI（MCP）、Web 工作区与 CLI** 共用授权。
 
+- **[手机、网页与 MCP 功能对照](features.md)**　按手机上的功能名称查找网页入口、MCP 工具和需要在手机上完成的操作。
 - **为什么极其省 Token**　手机端 Go 分析引擎在本地完成全量统计、接口聚合、P50/P95、字段索引与结构化对比，MCP 内置 ~4,000 Token 单次预算控制，AI 先拿全量摘要再精准抽样，详见 [用 MCP 边抓边分析](mcp.md#通过-mcp-分析大批记录)。
 - **桌面网页与配对**　[连接方式与配对](remote.md) · [打开 Web 工作区](remote.md#网页工作区) · [切换手机与换网重连](remote.md#切换手机和重新连接) · [用商城样例核对结果](remote.md#用商城样例核对网页和-mcp)。
 - **命令行与 MCP**　[安装与更新](../tools/axiomcap-mcp/skills/axiomcap/references/setup.md) · [配置 MCP](remote.md#mcp-只配置一次) · [边抓边分析](mcp.md) · [AI 技能说明](../tools/axiomcap-mcp/skills/axiomcap/SKILL.md)。
@@ -36,5 +37,5 @@
 
 - **源码构建与测试**：[构建、测试与发布](build.md) · [NetLab 与本地回显服务](../netlab/README.md) · [插件 API 与可运行示例](plugins.md)
 - **Zygisk 模块**：[SSL Unpinning 使用与原理](ssl-unpinning.md) · [`zygisk/` 模块源码](../zygisk/)
-- **远程接口契约**：[OpenAPI 3.1 契约](design/remote-v1.yaml) · [分析工具调用样例](design/remote-v1-tools.json) · [变更操作调用样例](design/remote-v1-mutations.json) · [跨端功能清单](design/KOTLIN-INVENTORY.md)
+- **远程接口契约**　[OpenAPI 3.1 契约](design/remote-v1.yaml) · [分析工具调用样例](design/remote-v1-tools.json) · [变更操作调用样例](design/remote-v1-mutations.json)
 - **[测试脚本](../tools/tests/README.md)**　[网页回归](../tools/tests/web/remote_web.test.mjs) · [接口契约校验](../tools/tests/contract/check_contract.py) · [隔离设备测试](../tools/tests/device/README.md) · [跨端集成测试](../tools/tests/integration/README.md)

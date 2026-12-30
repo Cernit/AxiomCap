@@ -2,6 +2,7 @@
 import argparse
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 import yaml
@@ -52,11 +53,16 @@ def check_inventory(spec):
         raise ValueError("Phone API requires mTLS")
     if any("security" in path["post"] for path in spec["paths"].values()):
         raise ValueError("Routes must share the device identity requirement")
-    text = (DESIGN / "KOTLIN-INVENTORY.md").read_text().split("### 跨端任务清单")[1].split("## 9.")[0]
-    rows = re.findall(r'^\| `([A-Z_]+)`', text, re.MULTILINE)
-    if not features or set(rows) != features or len(rows) != len(features):
-        raise ValueError("Missing or duplicate Android entry", features.symmetric_difference(rows))
-    mentioned = set(re.findall(r"`([a-zA-Z_]+)`", text))
+    # The first column keeps stable IDs in comments so the displayed labels can change.
+    text = (ROOT / "docs/features.md").read_text()
+    rows = Counter(re.findall(r'^\|[^|\n]*<!-- feature ([A-Z][A-Z_0-9]*) -->[ \t]*\|', text, re.MULTILINE))
+    duplicates = {name for name, count in rows.items() if count > 1}
+    if not features or rows.keys() != features or duplicates:
+        raise ValueError("Android entries in docs/features.md", {
+            "missing": sorted(features - rows.keys()), "unknown": sorted(rows.keys() - features),
+            "duplicates": sorted(duplicates),
+        })
+    mentioned = set(re.findall(r"`([a-zA-Z_0-9]+)`", text))
     operations = {path["post"]["operationId"] for path in spec["paths"].values()}
     missing = (operations | contributions) - mentioned
     if missing or not contributions:

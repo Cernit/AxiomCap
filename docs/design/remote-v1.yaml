@@ -21,7 +21,7 @@ paths:
       description: |
         由 axiomcap-mcp connect 调用。未配对的电脑也须持有客户端证书的私钥。
         先提交名称和随机数承诺，收到 request 和手机随机数后，校验并固定同一手机公钥，提交 request 和电脑随机数。
-        两端利用第一次握手的 TLS 导出值、双方公钥指纹和两个随机数分别计算六位码。协议详见 CORE-LAN.md。
+        两端利用第一次握手的 TLS 导出值、双方公钥指纹和两个随机数分别计算六位码。
         电脑轮询 capabilities。等待确认时为 403 needs_device_action，拒绝或过期后为 401 unauthorized。
         已配对电脑第一步直接收到 paired。已配对公钥与保存在电脑中的手机身份不符时不得自动信任。
       requestBody:
