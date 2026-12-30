@@ -51,7 +51,7 @@
 | [setup 与设置](../../app/src/main/java/dev/axiomcap/Store.kt#L70)、[onCreate](../../app/src/main/java/dev/axiomcap/Store.kt#L334) | Go 根据配置、证书可用性和后端能力计算候选配置 | Kotlin 先负责读取旧偏好和设备事实，主题等一直本地保存 |
 | [rootCheck 到 lookupRootUid](../../app/src/main/java/dev/axiomcap/Store.kt#L125) | 宿主判定系统资源和探测结果，Go 只消费结构化能力 | Android 独占进程、连接、锁、网络对象与 UID 查询 |
 | [viewedSession 到 filteredRows](../../app/src/main/java/dev/axiomcap/Store.kt#L238) | 客户端选会话和条件，Go 计算匹配集合与排序 | 当前页、筛选草稿和冻结视图按客户端隔离 |
-| [config](../../app/src/main/java/dev/axiomcap/Store.kt#L446)、[update](../../app/src/main/java/dev/axiomcap/Store.kt#L495)、[applicability](../../app/src/main/java/dev/axiomcap/Store.kt#L515) | Go 生成生效计划、校验作用范围、应用版本化变更 | 持久断点与本次拦截分开管理 |
+| [config](../../app/src/main/java/dev/axiomcap/Store.kt#L446)、[update](../../app/src/main/java/dev/axiomcap/Store.kt#L495)、[applicability](../../app/src/main/java/dev/axiomcap/Store.kt#L515) | Go 生成生效计划、校验作用范围、应用版本化变更 | 断点与改写分别保存，均独立于会话 |
 | [start 到 shutdown](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt#L109) | 宿主串行调度，Go 验证业务前置条件、提交引擎状态 | Android 拥有系统资源，核心拥有已生效的会话和采集状态 |
 | [refresh](../../app/src/main/java/dev/axiomcap/Store.kt#L679)、[loadSession](../../app/src/main/java/dev/axiomcap/Store.kt#L778) | 核心管理数据版本、淘汰和存档读策略 | Kotlin 串行合并增量快照并保留页面缓存，远程读取不触发本机打开历史 |
 | [replay、标注](../../app/src/main/java/dev/axiomcap/Store.kt#L726)、[remove](../../app/src/main/java/dev/axiomcap/Store.kt#L827) | 核心返回变更及失效范围 | 客户端自行清理选中项、搜索摘录及重发标签，决定是否跳转 |
@@ -138,7 +138,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
-| [Rules.kt](../../app/src/main/java/dev/axiomcap/Rules.kt#L225) | 4、5 | 规则校验与规范化、样本预览、命中汇总。临时拦截的预览和执行共用匹配器。处理等待项时复核期限与可执行状态 | 表单、倒计时、确认和命中跳转 |
+| [Rules.kt](../../app/src/main/java/dev/axiomcap/Rules.kt#L225) | 4、5 | 规则校验与规范化、样本预览、命中汇总。阻断和放行改写的范围预览和执行共用匹配器。处理等待项时复核期限与可执行状态 | 表单、倒计时、确认和命中跳转 |
 | [Editor.kt](../../app/src/main/java/dev/axiomcap/Editor.kt#L21) | 5 | [Go 编辑校验](../../engine/mutation_local_traffic.go)按引用取源，处理重复头、正文和尾部字段。提交时复核断点阶段、期限或重放影响 | 未提交内容、光标和变更预览界面 |
 | [RepeaterEntries.kt](../../app/src/main/java/dev/axiomcap/RepeaterEntries.kt) | 5 | 已发送记录按会话和标签标识归组。手机只为已保存会话另记主动加入的原记录 ID 和标签 ID | [请求列表](../../app/src/main/java/dev/axiomcap/RepeaterOverview.kt)、切换标签和未发送的编辑保留在手机。关闭标签放弃未发送的修改 |
 | [ReplayHistory.kt](../../app/src/main/java/dev/axiomcap/ReplayHistory.kt#L15) | 2、5 | Go relations 按同会话的父子 ID 查重放历史，处理缺失祖先和环。replayFamily 兼容来源已淘汰或快照失效的详情 | 版本选择和原记录跳转 |
@@ -198,10 +198,9 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `DECODER` 编解码 | 分析工具 → 字节转换、智能解码 | `bytes_transform`、`bytes_smart_decode` | 只处理客户端输入，无需会话。插件编码和解码见下表 |
 | `PROTOBUF` 类型库及报文选类型 | Protobuf 类型库，记录详情 → 用此记录分析 → Protobuf 报文 | `schema_list`、`files_stage`、`schema_import`、`schema_select`、`schema_remove`、`protobuf_types`、`records_protobuf` | 管理类型库或根据保留的正文解码。自动匹配方法使用记录网址 |
 | `BREAKPOINTS` 断点规则 | 手机设置 → 断点规则，分析工具 → 规则预览，记录详情 → 等待项 | `config_get`、`rules_preview`、`pending_resolve` | 保存至 `rules` 域。可对当前等待项原样放行或终止，编辑放行回手机 |
-| `INTERCEPT` 本次拦截 | 分析工具 → 规则预览 | `rules_preview` | 按记录预览规则。建立、开关和移除临时拦截回手机 |
 | `QUICK` 快速改包 | 分析工具 → 脚本试跑，手机设置 → 脚本与改写顺序 | `scripts_test`、`config_get` | 试跑文本草稿。手机表单生成、手工编辑和发送副本在手机，保存使用 `extensions` 域 |
 | `SCRIPT` 新建脚本 | 分析工具 → 检查语法、试跑脚本 | `scripts_check`、`scripts_test` | 语法检查无需会话，试跑使用指定版本的记录样本 |
-| `REWRITES` 改写规则 | 手机设置 → 脚本与改写顺序 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。新增或修改后先保存停用版本，再启用 |
+| `REWRITES` 改写规则 | 手机设置 → 脚本与改写顺序，分析工具 → 规则预览 | `config_get`、`config_preview`、`config_apply`、`rules_preview` | `extensions` 域含阻断和放行。新增或修改后先保存停用版本，再启用。开关跨会话保留 |
 | `ORDER` 改写顺序 | 手机设置 → 脚本与改写顺序 → 请求或响应阶段 | `config_get`、`config_preview`、`config_apply` | `extensions` 域。各阶段分别排序，插件本身的授权回手机 |
 | `REPEATER` [重发器](REPEATER.md) | 重发 → 切换工作区，历史 → 打开重发器，或请求详情 → 重放 → 发送到重发器 | `records_get`、`records_inspect`、`records_analyze`、`records_compare` | 网页可并排回看报文、查找同源重放和对比。切换会话、恢复标签、编辑和发送 HTTP(S) 请求均在手机操作 |
 | `REPLAY_HISTORY` 发送历史 | 记录详情 → 独立重放、查看会话内关联 | `records_replay`、`records_analyze` | 重放仅限工作集中指定版本的完整请求。手机可按工作区浏览已发送记录、恢复版本和比较结果 |
@@ -223,7 +222,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | --- | --- | --- | --- |
 | [详情](../../app/src/main/java/dev/axiomcap/Detail.kt) → 参数检查器、查看不同报文、复制、编解码 | 记录详情 → 查看报文、复制完整引用、用此记录分析 | `records_get`、`records_inspect`、`records_body`、`records_protobuf` | `records_body` 可分段读取已保存正文。手机剪贴板留在本机 |
 | 更多操作 → 筛选同域名、透传此域名 | 更多筛选 → 主机，手机设置 → HTTPS 解析范围 | `records_list`、`config_get`、`config_preview`、`config_apply` | 匹配 `targets`，保存需 `https` 域。按记录创建的未提交草稿仍在手机 |
-| 创建拦截、请求和响应断点、快速改包、用脚本试跑 | 用此记录分析 → 规则预览或脚本试跑，手机设置 → 对应域 | `rules_preview`、`scripts_check`、`scripts_test`、`config_preview`、`config_apply` | 临时规则和修改放行在手机，断点与脚本通过预览后保存 |
+| 阻断此请求、请求和响应断点、快速改包、用脚本试跑 | 用此记录分析 → 规则预览或脚本试跑，手机设置 → 对应域 | `rules_preview`、`scripts_check`、`scripts_test`、`config_preview`、`config_apply` | 修改放行在手机操作，断点和改写通过预览后保存 |
 | 重放完整请求副本、与其他记录对比、重放对比、处理结果 | 记录详情 → 查看会话内关联、与 A 对比、重放或处置 | `records_analyze`、`records_compare`、`records_replay`、`pending_resolve`、`operations_get` | 处理日志、编辑与发送新副本在手机。同一台电脑的三个入口共用操作回执 |
 | 标记与备注、导出记录 | 记录详情、导出记录 | `records_annotate`、`session_export` | 更新工作集标注时复核行版本。导出可指定范围 |
 | [批量选择](../../app/src/main/java/dev/axiomcap/SelectRecords.kt) → 全选、剔除失效项、按顺序对比、标色、导出 | 选择本页、清空选择、选为 A、更新所选色标、仅勾选的记录 | `records_list`、`records_compare`、`records_annotate`、`session_export` | 选区由客户端维护。按顺序提交确定的 ID，旧版本须重选。整个来源忽略筛选 |

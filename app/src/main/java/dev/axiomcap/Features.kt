@@ -27,7 +27,7 @@ enum class WorkspaceTab(val title: String, val icon: Glyph) {
 }
 
 internal enum class RuleTab(val title: String) {
-    BREAKPOINTS("断点"), REWRITES("改写"), INTERCEPT("本次拦截"),
+    BREAKPOINTS("断点"), REWRITES("改写"),
 }
 
 internal enum class ToolsTab(val title: String) {
@@ -75,9 +75,8 @@ internal enum class Feature(
         "等待队列 请求暂停 处理 待处理 放行 breakpoint duandian", Tone.ORANGE),
     QUICK("快速改包", Glyph.SquarePen, WorkspaceTab.RULES, "改写", "改请求 修改响应 rewrite gaibao", Tone.BLUE),
     SCRIPT("新建脚本", Glyph.FileCode2, WorkspaceTab.RULES, "改写", "js javascript 脚本 插件 jiaoben", Tone.VIOLET),
-    REWRITES("改写规则", Glyph.ListFilter, WorkspaceTab.RULES, "改写", "按规则改写 替换 管理脚本 我的扩展", Tone.BLUE),
+    REWRITES("改写规则", Glyph.ListFilter, WorkspaceTab.RULES, "改写", "按规则改写 替换 管理脚本 我的扩展 阻断请求 域名 屏蔽 放行 本次拦截 拦截规则 lanjie zuduan", Tone.BLUE),
     ORDER("改写顺序", Glyph.ArrowUpDown, WorkspaceTab.RULES, "改写", "优先级 顺序 排序 冲突"),
-    INTERCEPT("本次拦截", Glyph.ShieldBan, WorkspaceTab.RULES, "本次拦截", "阻断 域名 临时 屏蔽 放行 拦截规则 lanjie", Tone.ORANGE),
 
     REPEATER("重发器", Glyph.Repeat2, WorkspaceTab.REPEATER, "请求调试",
         "重发 重放 独立重放 编辑请求 重试 多标签 原文 发送历史 repeater replay resend chongfa chongfang", Tone.ORANGE),

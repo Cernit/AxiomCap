@@ -22,9 +22,9 @@ const workspaceConfig = (() => {
     "": ["下次抓包设置", "使用已保存的设置开始下次抓包。"],
     backend: ["采集后端", "下次启动生效。不会申请权限或重新连接。"],
     https: ["HTTPS 解析范围", "仅影响 VPN 或 Root 代理的后续连接。每行一个域名，可使用 *.example.test，排除优先。"],
-    rules: ["断点规则", "按列表顺序替换断点规则。保存后立即影响后续请求和响应，本次拦截不变。"],
+    rules: ["断点规则", "按列表顺序替换断点规则。保存后立即影响后续请求和响应，改写规则保持不变。"],
     analysis: ["筛选预设", "只保存条件。应用预设时使用当前会话重新搜索。"],
-    extensions: ["脚本与改写顺序", "新建或修改脚本请先停用并保存，再单独启用。顺序按阶段排列，首个匹配项生效。"],
+    extensions: ["脚本与改写顺序", "新建或修改改写规则请先停用并保存，再单独启用。阻断和放行在断点前判断，不参与脚本排序。"],
     display: ["显示与通知", "外观和列表设置立即保存。开启悬浮控件或断点提醒前，请在手机授予对应权限。"],
     observer: ["旁路订阅", "下次旁路采集使用。手动订阅仅连接手机本机端口，范围为 1 至 65535。"],
     standby: ["远程待命", "开启时需要手机允许通知。只在手机已打开远程连接时维持前台服务。"],
@@ -153,20 +153,24 @@ const workspaceConfig = (() => {
         const items = scripts ? config.scripts : config.rules;
         const actions = scripts ? {request: "请求", response: "响应"} :
           {request: "请求断点", response: "响应断点"};
-        const read = list(scripts ? "改写脚本" : "断点规则", items, () => ({ID: id(), Action: "request", Enabled: false}), (row, item) => {
+        const read = list(scripts ? "改写规则" : "断点规则", items, () => ({ID: id(), Action: "request", Enabled: false}), (row, item) => {
           const controls = element(row, "div", "", "conditions");
           const attrs = {Name: "名称", App: "应用包名", Host: "主机", Method: "方法", Path: "路径"};
-          if (!scripts) Object.assign(attrs, {IP: "IP 地址", Header: "请求头", Code: "响应状态（0 为不限）"});
+          const decision = scripts && ["block", "allow"].includes(item.Changes?.[0]?.Kind);
+          if (!scripts || decision) Object.assign(attrs, {IP: "IP 地址", Header: "请求头"});
+          if (!scripts) attrs.Code = "响应状态（0 为不限）";
           const props = Object.entries(attrs).map(([key, label]) => [key, input(controls, label, item[key] ?? (key === "Code" ? 0 : ""))]);
-          const action = input(controls, "动作", item.Action, actions);
+          const action = decision ? input(controls, "动作", item.Changes[0].Kind, {block: "阻断请求", allow: "放行请求"})
+            : input(controls, "动作", item.Action, actions);
           const enabled = input(controls, "启用", item.Enabled);
           const form = item.PacketPlugin ? "PacketPlugin" : item.Changes ? "Changes" : "";
-          const source = scripts && (form ? area(row, "改写表单（JSON，代码由手机重新生成）", JSON.stringify(item[form], null, 2), 9)
+          const source = scripts && !decision && (form ? area(row, "改写表单（JSON，代码由手机重新生成）", JSON.stringify(item[form], null, 2), 9)
             : area(row, "JavaScript", item.Source || "", 8));
           return () => {
-            const entry = {...item, Action: action(), Enabled: enabled()};
+            const entry = {...item, Action: decision ? "request" : action(), Enabled: enabled()};
             for (const [key, value] of props) entry[key] = value();
-            if (form) entry[form] = JSON.parse(source());
+            if (decision) entry.Changes = [{Kind: action()}];
+            else if (form) entry[form] = JSON.parse(source());
             else if (scripts) entry.Source = source();
             return entry;
           };

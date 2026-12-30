@@ -209,6 +209,52 @@ class ScriptTest {
     }
 
     @Test
+    fun blockIsAnExclusiveRequestRewrite() {
+        tap("规则")
+        ui.onNodeWithText("本次拦截").assertDoesNotExist()
+        tap("改写")
+        tap("按规则改写")
+        tap("替换正文文本")
+        tap("阻断请求")
+        ui.onNodeWithText("添加修改").assertDoesNotExist()
+        ui.onNodeWithText("查看脚本").assertDoesNotExist()
+        ui.onNodeWithText("离线试跑").assertDoesNotExist()
+        tap("保存改写")
+        waitFor("请至少指定一项匹配条件")
+        ui.onNodeWithContentDescription("改包名称（可选）").performTextReplacement("测试阻断")
+        ui.onNodeWithContentDescription("域名").performTextReplacement("api.example.com")
+        ui.onNodeWithContentDescription("匹配路径").performTextReplacement("/ads")
+        ui.onNodeWithContentDescription("请求头").performTextReplacement("X-Example: test")
+        ui.activityRule.scenario.recreate()
+        waitFor("保存改写")
+        ui.onNodeWithContentDescription("匹配路径").assertTextEquals("/ads")
+        tap("保存改写")
+        waitFor("已启用 0 / 1")
+        ui.onNodeWithContentDescription("启用 测试阻断").assertIsOff().performScrollTo().performClick()
+        tap("确认启用")
+        waitFor("已启用 1 / 1")
+        ui.runOnIdle {
+            val item = app.readScripts().single()
+            assertEquals(RewriteKind.BLOCK, item.decision)
+            assertFalse(item.response)
+            assertTrue(item.source.isEmpty())
+            assertTrue(item.stages().isEmpty())
+            assertTrue(app.ruleGroups.members.any { it.key == item.extensionKey && it.enabled })
+            val live = app.config("debug").getJSONArray("Scripts").getJSONObject(0)
+            assertEquals("block", live.str("Action"))
+            assertEquals("X-Example: test", live.str("Header"))
+            assertEquals("/ads", live.str("Path"))
+            assertFalse(app.ruleSnapshot().toString().contains("X-Example"))
+        }
+        tap("测试阻断")
+        ui.onNodeWithContentDescription("请求头").assertTextEquals("X-Example: test")
+        tap("删除")
+        ui.onAllNodesWithText("删除").onLast().performClick()
+        waitFor("还没有改写")
+        ui.runOnIdle { assertTrue(app.readScripts().isEmpty()) }
+    }
+
+    @Test
     fun ruleRewritePicksFieldsAndPersistsEditableSteps() {
         tap("规则")
         tap("改写")

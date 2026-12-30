@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -132,7 +134,252 @@ func setOption(level, key, value int) func(string, string, syscall.RawConn) erro
 	}
 }
 
+func listenConfigFor(network string) (host string, conf net.ListenConfig, isUDP bool, err error) {
+	var level, key int
+	switch network {
+	case "tcp4":
+		host, level, key = "127.0.0.1", unix.SOL_IP, unix.IP_TRANSPARENT
+	case "udp4":
+		host, level, key, isUDP = "127.0.0.1", unix.SOL_IP, unix.IP_TRANSPARENT, true
+	case "tcp6":
+		host, level, key = "::1", unix.SOL_IPV6, unix.IPV6_TRANSPARENT
+	case "udp6":
+		host, level, key, isUDP = "::1", unix.SOL_IPV6, unix.IPV6_TRANSPARENT, true
+	default:
+		return "", net.ListenConfig{}, false, errors.New("invalid family")
+	}
+	conf = net.ListenConfig{Control: func(network, address string, raw syscall.RawConn) error {
+		if err := setOption(level, key, 1)(network, address, raw); err != nil {
+			return err
+		}
+		// With tcp_fwmark_accept enabled, a zero-mark listener can
+		// inherit the client's routing mark and intercept its own SYN-ACK.
+		// Protect only our local reply socket, as Android VPNs do.
+		return setOption(unix.SOL_SOCKET, unix.SO_MARK, 0x20000)(network, address, raw)
+	}}
+	return host, conf, isUDP, nil
+}
+
+func (r relay) serveTCP(ln *net.TCPListener) error {
+	slots := make(chan struct{}, 512)
+	for {
+		c, err := ln.AcceptTCP()
+		if err != nil {
+			return err
+		}
+		select {
+		case slots <- struct{}{}:
+			go func() { defer func() { <-slots }(); r.forward(c) }()
+		default:
+			_ = c.Close()
+		}
+	}
+}
+
+type relaySlot struct {
+	spec    string
+	network string
+	host    string
+	isUDP   bool
+	conf    net.ListenConfig
+	tcpLn   *net.TCPListener
+	udpLn   *net.UDPConn
+	port    int
+}
+
+func (s *relaySlot) close() {
+	if s.tcpLn != nil {
+		_ = s.tcpLn.Close()
+		s.tcpLn = nil
+	}
+	if s.udpLn != nil {
+		_ = s.udpLn.Close()
+		s.udpLn = nil
+	}
+	s.port = 0
+}
+
+func openSlot(spec string) *relaySlot {
+	host, conf, isUDP, err := listenConfigFor(spec)
+	if err != nil {
+		return &relaySlot{spec: spec}
+	}
+	slot := &relaySlot{spec: spec, network: spec, host: host, isUDP: isUDP, conf: conf}
+	if isUDP {
+		ln, err := openUDPListener(conf, spec, host)
+		if err != nil {
+			return slot
+		}
+		slot.udpLn = ln
+		slot.port = ln.LocalAddr().(*net.UDPAddr).Port
+		return slot
+	}
+	listener, err := conf.Listen(context.Background(), spec, net.JoinHostPort(host, "0"))
+	if err != nil {
+		return slot
+	}
+	ln := listener.(*net.TCPListener)
+	slot.tcpLn = ln
+	slot.port = ln.Addr().(*net.TCPAddr).Port
+	return slot
+}
+
+func runMulti() error {
+	if len(os.Args) < 6 || len(os.Args) > 9 || os.Geteuid() != 0 {
+		return errors.New("invalid launch")
+	}
+	uid, err := strconv.ParseUint(os.Args[2], 10, 32)
+	if err != nil || uid == 0 {
+		return errors.New("invalid uid")
+	}
+	r := relay{name: os.Args[3], uid: uint32(uid)}
+	if !strings.HasPrefix(r.name, rootrelay.Prefix) {
+		return errors.New("invalid socket")
+	}
+	mark, err := strconv.ParseUint(os.Args[4], 0, 32)
+	if err != nil {
+		return err
+	}
+	specs, err := parseMultiSpecs(os.Args[5:])
+	if err != nil {
+		return err
+	}
+
+	slots := make(map[string]*relaySlot, len(specs))
+	ports := make(map[string]int, len(specs))
+	bound := 0
+	defer func() {
+		for _, s := range slots {
+			s.close()
+		}
+	}()
+	for _, spec := range specs {
+		s := openSlot(spec)
+		slots[spec] = s
+		ports[spec] = s.port
+		if s.port > 0 {
+			bound++
+		}
+	}
+	fmt.Println(formatPortsLine(specs, ports))
+	if mark == 0 {
+		return nil
+	}
+	if bound == 0 {
+		return errors.New("no transparent listeners available")
+	}
+
+	type stdinResult struct {
+		line string
+		ok   bool
+	}
+	lineCh := make(chan stdinResult, 1)
+	go func() {
+		sc := bufio.NewScanner(os.Stdin)
+		if sc.Scan() {
+			lineCh <- stdinResult{line: sc.Text(), ok: true}
+			return
+		}
+		lineCh <- stdinResult{}
+	}()
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	var cmdLine string
+	select {
+	case res := <-lineCh:
+		if !res.ok {
+			return errors.New("relay setup cancelled")
+		}
+		cmdLine = res.line
+	case <-timer.C:
+		return errors.New("relay setup timed out")
+	}
+
+	checkSpecs, quit, err := parseCheckCommand(cmdLine)
+	if err != nil {
+		return err
+	}
+	if quit {
+		return nil
+	}
+	wanted := make(map[string]bool, len(checkSpecs))
+	for _, spec := range checkSpecs {
+		wanted[spec] = true
+	}
+	for spec, s := range slots {
+		if !wanted[spec] {
+			s.close()
+		}
+	}
+	if len(checkSpecs) == 0 {
+		fmt.Println("CHECKED")
+		return nil
+	}
+
+	results := make(map[string]bool, len(checkSpecs))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, spec := range checkSpecs {
+		s := slots[spec]
+		if s == nil || s.port == 0 {
+			continue
+		}
+		wg.Add(1)
+		go func(slot *relaySlot) {
+			defer wg.Done()
+			var checkErr error
+			if slot.isUDP {
+				checkErr = r.checkUDP(slot.udpLn, slot.conf, slot.network, slot.host, int(mark))
+			} else {
+				checkErr = r.check(slot.tcpLn, slot.network, slot.host, int(mark))
+			}
+			if checkErr == nil {
+				mu.Lock()
+				results[slot.spec] = true
+				mu.Unlock()
+			}
+		}(s)
+	}
+	wg.Wait()
+
+	active := make([]*relaySlot, 0, len(checkSpecs))
+	for _, spec := range specs {
+		s := slots[spec]
+		if s == nil {
+			continue
+		}
+		if results[spec] && s.port > 0 {
+			active = append(active, s)
+		} else {
+			s.close()
+		}
+	}
+	fmt.Println(formatCheckedLine(checkSpecs, results))
+	if len(active) == 0 {
+		return errors.New("relay check failed")
+	}
+
+	_ = os.Stdin.Close()
+	_ = os.Stdout.Close()
+	_ = os.Chdir("/")
+
+	errCh := make(chan error, len(active))
+	for _, slot := range active {
+		go func(s *relaySlot) {
+			if s.isUDP {
+				errCh <- r.serveUDPLoop(s.udpLn, s.conf, s.network)
+			} else {
+				errCh <- r.serveTCP(s.tcpLn)
+			}
+		}(slot)
+	}
+	return <-errCh
+}
+
 func run() error {
+	if len(os.Args) >= 2 && os.Args[1] == "multi" {
+		return runMulti()
+	}
 	if len(os.Args) != 6 || os.Geteuid() != 0 {
 		return errors.New("invalid launch")
 	}
@@ -149,24 +396,11 @@ func run() error {
 		return err
 	}
 	network := os.Args[5] + os.Args[1]
-	host, level, key := "127.0.0.1", unix.SOL_IP, unix.IP_TRANSPARENT
-	switch network {
-	case "tcp4", "udp4":
-	case "tcp6", "udp6":
-		host, level, key = "::1", unix.SOL_IPV6, unix.IPV6_TRANSPARENT
-	default:
-		return errors.New("invalid family")
+	host, conf, isUDP, err := listenConfigFor(network)
+	if err != nil {
+		return err
 	}
-	conf := net.ListenConfig{Control: func(network, address string, raw syscall.RawConn) error {
-		if err := setOption(level, key, 1)(network, address, raw); err != nil {
-			return err
-		}
-		// With tcp_fwmark_accept enabled, a zero-mark listener can
-		// inherit the client's routing mark and intercept its own SYN-ACK.
-		// Protect only our local reply socket, as Android VPNs do.
-		return setOption(unix.SOL_SOCKET, unix.SO_MARK, 0x20000)(network, address, raw)
-	}}
-	if os.Args[5] == "udp" {
+	if isUDP {
 		return r.serveUDP(conf, network, host, int(mark))
 	}
 	listener, err := conf.Listen(context.Background(), network, net.JoinHostPort(host, "0"))
@@ -186,19 +420,7 @@ func run() error {
 		return err
 	}
 	ready()
-	slots := make(chan struct{}, 512)
-	for {
-		c, err := ln.AcceptTCP()
-		if err != nil {
-			return err
-		}
-		select {
-		case slots <- struct{}{}:
-			go func() { defer func() { <-slots }(); r.forward(c) }()
-		default:
-			_ = c.Close()
-		}
-	}
+	return r.serveTCP(ln)
 }
 
 func main() {

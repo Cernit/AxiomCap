@@ -79,7 +79,8 @@ func TestObserverSubscription(t *testing.T) {
 	}
 	result := call(command{Op: "switch", Config: Config{Mode: "debug", Backend: "ecapture", ObserverPort: port, Target: "dev.sample"}})
 	session := result.(map[string]string)["Session"]
-	call(command{Op: "rules", Config: Config{Mode: "debug", Rules: []Rule{rule("request", "")}}})
+	call(command{Op: "workspaceLoad", Read: []byte("{}")})
+	saveDomain(t, e, "rules", `{"rules":[{"ID":"rule","Name":"rule","Action":"request","Enabled":true}]}`, true)
 	x := waitFor(t, e, func(x Exchange) bool { return x.Code == 200 })
 	if !x.ReadOnly || x.Ticket != "" || !x.CanReplay || x.App != "dev.sample" || x.Session != session || x.Duration != 54 ||
 		x.Request.URL != "https://example.test/observed?page=1" || string(x.Response.Body) != "pong" || x.IP != "192.0.2.2" || x.Port != 443 {

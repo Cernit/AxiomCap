@@ -80,11 +80,11 @@ func TestConfigLiveProjections(t *testing.T) {
 		e.workspace.slot("rules").effective != plan.Revision || e.workspace.slot("backend").effective == e.workspace.slot("backend").revision {
 		t.Fatal(e.cfg)
 	}
-	e.switchMode(Config{Mode: "debug", Backend: "vpn", Rules: []Rule{{ID: "tmp", Action: "allow"}}})
+	e.switchMode(Config{Mode: "debug", Backend: "vpn"})
 	saveDomain(t, e, "rules", rules, true)
 	saveDomain(t, e, "https", `{"httpsPolicy":{"Bypass":true,"Only":[],"Exclude":[]}}`, true)
 	saveDomain(t, e, "extensions", `{"scripts":[{"ID":"quick","Name":"form","Action":"request","Enabled":true,"Source":"hidden()","Changes":[{"Kind":"body","Value":"demo"}]}]}`, true)
-	if len(e.cfg.Rules) != 2 || e.cfg.Rules[0].ID != "break" || e.cfg.Rules[1].ID != "tmp" || !e.cfg.TLS.Bypass || len(e.cfg.Scripts) != 1 || !strings.Contains(e.cfg.Scripts[0].Source, "demo") {
+	if len(e.cfg.Rules) != 1 || e.cfg.Rules[0].ID != "break" || !e.cfg.TLS.Bypass || len(e.cfg.Scripts) != 1 || !strings.Contains(e.cfg.Scripts[0].Source, "demo") {
 		t.Fatal(e.cfg)
 	}
 	e.switchMode(Config{Mode: "debug", Backend: "ecapture"})
@@ -265,5 +265,113 @@ func TestConfigCanonicalScriptPreviewAndActivation(t *testing.T) {
 	(*q.Patch.Scripts)[0].Host = "other.test"
 	if _, err = e.prepareConfig(q, true); err != errReadInvalid {
 		t.Fatal("changed enabled script", err)
+	}
+}
+
+func TestRequestDecisionRewrite(t *testing.T) {
+	r := setup(t)
+	if _, err := r.workspaceCommand(command{Op: "workspaceLoad", Read: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	const block = `{"ID":"stop","Name":"Skip ads","Action":"request","App":"probe","Host":"api.test","IP":"127.0.0.1","Path":"/ads","Header":"Host: api.test","Enabled":true,"Changes":[{"Kind":"block"}]}`
+	const script = `{"ID":"log","Name":"Log","Action":"request","Source":"return","Enabled":true}`
+	const allow = `{"ID":"permit","Name":"Allow ads","Action":"request","Host":"api.test","Path":"/ads","Enabled":true,"Changes":[{"Kind":"allow"}]}`
+	const patch = `{"scripts":[` + allow + "," + block + "," + script + `]}`
+	plan := saveDomain(t, r.Engine, "extensions", patch, true)
+	if !slices.Equal(plan.Config.Order.Request, []string{"script:log"}) || len(plan.Config.Order.Response) != 0 {
+		t.Fatal("a native action entered the script execution order", plan.Config.Order)
+	}
+	saveDomain(t, r.Engine, "rules", `{"rules":[{"ID":"bp","Action":"request","Host":"api.test","Path":"/ads","Enabled":true}]}`, true)
+	cfg, _, _ := r.config()
+	if !cfg.shouldSkipPreconnect(flow{App: "probe", Host: "api.test", IP: "127.0.0.1"}, r.session) {
+		t.Fatal("block should suppress the upstream preconnect")
+	}
+	if got := <-r.fetch(t.Context(), "/ads?x=1"); got.code != 403 || r.count.Load() != 0 {
+		t.Fatal("expected local block before breakpoint, allow or origin", got)
+	}
+	x := waitFor(t, r.Engine, func(x Exchange) bool { return x.State == "已阻断" })
+	if x.RuleID != "stop" || x.Ticket != "" || len(x.ScriptRuns) > 0 || x.Sent != nil {
+		t.Fatal("unexpected block record", x)
+	}
+	if got := <-r.fetch(t.Context(), "/feed"); got.code != 200 || r.count.Load() != 1 {
+		t.Fatal("unrelated path was affected", got)
+	}
+	saved, _ := json.Marshal(plan.Config.Scripts)
+	reloaded := importExtensions(map[string]string{"scripts": string(saved)})
+	if !reflect.DeepEqual(reloaded.activeScripts(), cfg.Scripts) {
+		t.Fatal("decision did not survive reload")
+	}
+	saveDomain(t, r.Engine, "rules", `{"rules":[]}`, true)
+	saveDomain(t, r.Engine, "extensions", `{"scripts":[]}`, true)
+	if got := <-r.fetch(t.Context(), "/ads"); got.code != 200 || r.count.Load() != 2 {
+		t.Fatal("deleted block still active", got)
+	}
+}
+
+func TestDecisionRewriteValidationAndLifetime(t *testing.T) {
+	e := setupWorkspace(t).e
+	const item = `{"ID":"one","Name":"Decision","Enabled":true,"Action":"request","Host":"api.test","Changes":[{"Kind":"block"}]}`
+	if _, err := e.workspaceRuntime(command{Action: "debug", Read: []byte(`{"Temporary":[` + item + `]}`)}); err == nil {
+		t.Fatal("accepted a capture-specific override")
+	}
+	for _, invalid := range []string{
+		strings.Replace(item, "request", "response", 1),
+		strings.Replace(item, "api.test", "", 1),
+		strings.Replace(item, `"Host"`, `"Source":"hidden()","Host"`, 1),
+		strings.Replace(item, `"Host"`, `"IP":"invalid","Host"`, 1),
+		strings.Replace(item, `"Host"`, `"Header":"bad name","Host"`, 1),
+		strings.Replace(item, `"block"`, `"block","Value":"ignored"`, 1),
+		strings.Replace(item, `"block"}`, `"block"},{"Kind":"body"}`, 1),
+	} {
+		var s savedScript
+		if json.Unmarshal([]byte(invalid), &s) != nil || s.normalize() {
+			t.Fatal("accepted invalid request decision", invalid)
+		}
+	}
+	runtime := func() Config {
+		t.Helper()
+		out, err := e.workspaceRuntime(command{Action: "debug"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := Config{Mode: "debug", Backend: "vpn"}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	defer e.switchMode(Config{Mode: "off"})
+	for _, action := range []string{"block", "allow"} {
+		patch := `{"scripts":[` + strings.Replace(item, "block", action, 1) + `]}`
+		saveDomain(t, e, "extensions", patch, true)
+		cfg := runtime()
+		if len(cfg.Rules) != 0 || len(cfg.Scripts) != 1 || cfg.Scripts[0].Action != action {
+			t.Fatal("unexpected configuration returned to the app", cfg.Scripts, cfg.Rules)
+		}
+		for range 2 {
+			e.switchMode(cfg)
+			active, _, _ := e.config()
+			if len(active.Rules) != 0 || len(active.Scripts) != 1 || active.Scripts[0].Action != action || !active.Scripts[0].Enabled {
+				t.Fatal("capture did not inherit the saved rewrite", active.Scripts, active.Rules)
+			}
+			e.switchMode(Config{Mode: "off"})
+		}
+		saveDomain(t, e, "extensions", strings.Replace(patch, "true", "false", 1), true)
+		if len(runtime().Scripts) != 0 || len(*e.workspace.slot("extensions").saved.Scripts) != 1 {
+			t.Fatal("disabled rewrite should stay saved and inactive")
+		}
+		// A queued start with the earlier enabled snapshot cannot re-enable the rule.
+		cfg.Rules = []Rule{{ID: "override", Action: action, Enabled: true}}
+		e.switchMode(cfg)
+		active, _, _ := e.config()
+		if len(active.Rules) != 0 || len(active.Scripts) != 0 {
+			t.Fatal("capture replaced saved state with a stale configuration")
+		}
+		e.switchMode(Config{Mode: "off"})
+		saveDomain(t, e, "extensions", `{"scripts":[]}`, true)
 	}
 }

@@ -1,0 +1,238 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.event.created && !github.event.deleted
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: checks
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Verify tag and check existing release
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Resolve both lightweight and annotated tags to the commit tested above.
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          if [[ "$commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag no longer points to the tested commit"
+            exit 1
+          fi
+
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json url --jq .url 2>/dev/null; then
+            echo "Release already exists, leaving it unchanged."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.preflight.outputs.skip != 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.preflight.outputs.skip != 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Decode and validate signing keystore
+        if: steps.preflight.outputs.skip != 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!var}" ]]; then
+              echo "::error::Missing required secret $var in GitHub Environment 'release'"
+              exit 1
+            fi
+          done
+
+          keystore_path="$RUNNER_TEMP/axiomcap-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$keystore_path"
+          chmod 600 "$keystore_path"
+
+          # Verify keystore readability, password, and alias before spending time on the build.
+          keytool -list -keystore "$keystore_path" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -alias "$ANDROID_KEY_ALIAS" >/dev/null
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.preflight.outputs.skip != 'true'
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: |
+            engine/go.mod
+            engine/go.sum
+            remote/go.mod
+            tools/axiomcap-mcp/go.mod
+            tools/axiomcap-mcp/go.sum
+
+      - name: Install Android SDK and NDK components
+        if: steps.preflight.outputs.skip != 'true'
+        run: |
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [[ -z "$sdk_root" || ! -d "$sdk_root" ]]; then
+            echo "::error::Android SDK directory not found"
+            exit 1
+          fi
+
+          sdkmanager_bin="$(command -v sdkmanager || ls -1 "$sdk_root"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -z "$sdkmanager_bin" || ! -x "$sdkmanager_bin" ]]; then
+            echo "::error::sdkmanager not found under $sdk_root"
+            exit 1
+          fi
+
+          set +o pipefail
+          yes | "$sdkmanager_bin" --sdk_root="$sdk_root" --licenses >/dev/null
+          set -o pipefail
+
+          "$sdkmanager_bin" --sdk_root="$sdk_root" --install \
+            "platforms;android-37.0" \
+            "build-tools;36.1.0" \
+            "ndk;28.2.13676358" \
+            "cmake;3.31.6"
+
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk_root/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Build signed arm64-v8a release APK
+        if: steps.preflight.outputs.skip != 'true'
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/axiomcap-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon --max-workers=2 :app:assembleRelease \
+            -Paxiom.abis=arm64-v8a \
+            -Paxiom.zygisk32=false \
+            -Paxiom.versionTag="$GITHUB_REF_NAME" \
+            -Paxiom.requireReleaseSigning=true
+
+      - name: Verify APK and prepare release assets
+        if: steps.preflight.outputs.skip != 'true'
+        run: |
+          apk="app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -s "$apk" ]]; then
+            echo "::error::Expected signed release APK not found at $apk"
+            exit 1
+          fi
+
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          build_tools_dir="$(ls -1d "$sdk_root"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -z "$build_tools_dir" || ! -x "$build_tools_dir/apksigner" ]]; then
+            echo "::error::Android build-tools not found under $sdk_root/build-tools"
+            exit 1
+          fi
+
+          apksigner_out="$("$build_tools_dir/apksigner" verify --verbose --print-certs --min-sdk-version 29 "$apk")"
+          echo "$apksigner_out"
+          if ! grep -Fq "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$apksigner_out"; then
+            echo "::error::APK is not verified with APK Signature Scheme v2"
+            exit 1
+          fi
+          "$build_tools_dir/zipalign" -c -P 16 4 "$apk"
+
+          expected_version_name="${GITHUB_REF_NAME#v}"
+          badging="$("$build_tools_dir/aapt2" dump badging "$apk")"
+          echo "$badging" | head -n 5
+          if ! grep -Fq "versionName='$expected_version_name'" <<< "$badging"; then
+            echo "::error::APK versionName does not match tag $GITHUB_REF_NAME"
+            exit 1
+          fi
+
+          python3 - "$apk" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              names = set(zf.namelist())
+          required = [
+              "lib/arm64-v8a/libaxiom.so",
+              "assets/root-tun/arm64-v8a",
+              "assets/root-relay/arm64-v8a",
+              "assets/zygisk-unpin/arm64-v8a.so",
+              "assets/ai/manifest.json",
+          ]
+          forbidden = [
+              "lib/x86_64/libaxiom.so",
+              "assets/zygisk-unpin/x86_64.so",
+              "assets/zygisk-unpin/armeabi-v7a.so",
+          ]
+          missing = [p for p in required if p not in names]
+          unexpected = [p for p in forbidden if p in names]
+          if missing:
+              raise SystemExit(f"Missing expected APK entries: {missing}")
+          if unexpected:
+              raise SystemExit(f"Found unexpected APK entries: {unexpected}")
+          PY
+
+          stage_dir="$RUNNER_TEMP/release-assets"
+          mkdir -p "$stage_dir"
+          apk_name="AxiomCap-${GITHUB_REF_NAME}-arm64-v8a.apk"
+          cp "$apk" "$stage_dir/$apk_name"
+          (
+            cd "$stage_dir"
+            sha256sum "$apk_name" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/axiomcap-release.jks"
+
+      - name: Create GitHub Release
+        if: steps.preflight.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Re-verify that the tag still points to the tested and built commit.
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          if [[ "$commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag no longer points to the tested commit"
+            exit 1
+          fi
+
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json url --jq .url 2>/dev/null; then
+            echo "Release already exists, leaving it unchanged."
+            exit 0
+          fi
+
+          stage_dir="$RUNNER_TEMP/release-assets"
+          apk_file="$stage_dir/AxiomCap-${GITHUB_REF_NAME}-arm64-v8a.apk"
+          checksum_file="$stage_dir/SHA256SUMS.txt"
+
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes "${flags[@]}" \
+            "$apk_file" "$checksum_file"

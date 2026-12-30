@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"iter"
 	"net"
 	"net/http"
 	"strings"
@@ -275,7 +276,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 	if recording != nil && recording.Packets && c.packetScope() {
 		c.serverFirstPort = recording.ServerFirstPort
 	}
-	e.workspace.switched(c)
+	e.workspace.switched(&c)
 	c.Recording = nil
 	c.capturePaused = false
 	e.cfg = c
@@ -297,18 +298,6 @@ func (e *Engine) switchMode(c Config) context.Context {
 		e.cancel()
 	}
 	return e.current
-}
-func (e *Engine) updateRules(c Config) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.cfg.Mode != "debug" || e.cfg.Backend == "ecapture" {
-		return
-	}
-	e.cfg.Rules = c.Rules
-	e.cfg.TLS = c.TLS
-	e.cfg.Scripts = c.Scripts
-	e.cfg.RewriteOrder = c.RewriteOrder
-	e.rev++
 }
 func (e *Engine) setCA(ctx context.Context, ca *axiomCapCA) {
 	e.mu.Lock()
@@ -381,9 +370,8 @@ func (c Config) shouldSkipPreconnect(f flow, session string) bool {
 	if c.Mode != "debug" {
 		return false
 	}
-	for i := range c.Rules {
-		r := &c.Rules[i]
-		if !r.Enabled || r.Action != "block" {
+	for r := range c.rulesFor("block") {
+		if !r.Enabled {
 			continue
 		}
 		// Require an explicit host or IP scope so a path-only global block rule
@@ -483,14 +471,35 @@ func (r Rule) matches(f flow, req *http.Request, code int) bool {
 	}
 	return true
 }
+
+// Request decisions are stored as rewrites and use the same matching
+// conditions as breakpoints, including during preconnect checks.
+func (c *Config) rulesFor(action string) iter.Seq[*Rule] {
+	return func(yield func(*Rule) bool) {
+		for i := range c.Rules {
+			r := &c.Rules[i]
+			if r.Action == action && !yield(r) {
+				return
+			}
+		}
+		if action == "block" || action == "allow" {
+			for i := range c.Scripts {
+				r := &c.Scripts[i].Rule
+				if r.Action == action && !yield(r) {
+					return
+				}
+			}
+		}
+	}
+}
+
 func (c Config) match(f flow, req *http.Request, code int, actions ...string) *Rule {
 	if c.Mode != "debug" {
 		return nil
 	}
 	for _, action := range actions {
-		for i := range c.Rules {
-			r := &c.Rules[i]
-			if r.Action == action && r.matches(f, req, code) {
+		for r := range c.rulesFor(action) {
+			if r.matches(f, req, code) {
 				return r
 			}
 		}

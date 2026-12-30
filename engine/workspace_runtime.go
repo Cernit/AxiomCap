@@ -1,11 +1,9 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"reflect"
-	"slices"
 	"strings"
 )
 
@@ -17,13 +15,9 @@ func breakpoints(rules []savedRule) []Rule {
 	return result
 }
 
-// The local host supplies transient rules separately. Never serialize these
-// along with saved settings, or carry them into a new session.
+// Start every capture with the same saved breakpoints and rewrites used for live updates.
 func (e *Engine) workspaceRuntime(cmd command) (any, error) {
-	var q struct {
-		Temporary []Rule
-	}
-	if cmd.Action != "debug" || json.Unmarshal(cmd.Read, &q) != nil {
+	if cmd.Action != "debug" || len(cmd.Read) != 0 {
 		return nil, errReadInvalid
 	}
 	e.mu.Lock()
@@ -35,11 +29,25 @@ func (e *Engine) workspaceRuntime(cmd command) (any, error) {
 	f := e.workspace.slot("extensions").saved
 	policy := e.workspace.slot("https").saved.HTTPS
 	e.mu.Unlock()
-	rules := breakpoints(*persistent)
-	return map[string]any{"Rules": append(rules, q.Temporary...), "Scripts": f.activeScripts(), "RewriteOrder": f.Order, "TLS": policy}, nil
+	return map[string]any{"Rules": breakpoints(*persistent), "Scripts": f.activeScripts(), "RewriteOrder": f.Order, "TLS": policy}, nil
 }
 
-func (s *configSlot) applied(domain string, c Config) bool {
+// A capture can start with an outdated host snapshot. Use the same saved
+// rules at the point of activation as for an edit made during capture.
+func (s *configSlot) applyRules(domain string, c *Config) bool {
+	switch domain {
+	case "rules":
+		c.Rules = breakpoints(*s.saved.Rules)
+	case "extensions":
+		c.Scripts = s.saved.activeScripts()
+		c.RewriteOrder = s.saved.Order.stages()
+	default:
+		return false
+	}
+	return true
+}
+
+func (s *configSlot) applyOnSwitch(domain string, c *Config) bool {
 	if immediateDomain(domain) {
 		return true
 	}
@@ -56,21 +64,15 @@ func (s *configSlot) applied(domain string, c Config) bool {
 	if c.Backend == "ecapture" {
 		return false
 	}
-	if domain == "rules" {
-		return slices.Equal(c.Rules, breakpoints(*s.saved.Rules))
-	}
-	switch domain {
-	case "https":
+	if domain == "https" {
 		return reflect.DeepEqual(c.TLS, s.saved.HTTPS.policy())
-	case "extensions":
-		return reflect.DeepEqual(c.Scripts, s.saved.activeScripts()) && reflect.DeepEqual(c.RewriteOrder, s.saved.Order.stages())
 	}
-	return false
+	return s.applyRules(domain, c)
 }
 
 // No fallible engine operation follows the disk commit. Apply only the
 // currently relevant projection under Engine.mu, leaving session resources,
-// in-flight requests, temporary rules and network simulation untouched.
+// in-flight requests and network simulation untouched.
 func (e *Engine) activateLocked(domain string, s *configSlot) {
 	if immediateDomain(domain) {
 		s.effective = s.revision
@@ -80,21 +82,9 @@ func (e *Engine) activateLocked(domain string, s *configSlot) {
 	if c.Backend == "ecapture" || c.Mode != "debug" {
 		return
 	}
-	switch domain {
-	case "rules":
-		rules := breakpoints(*s.saved.Rules)
-		for _, r := range c.Rules {
-			if r.Action == "block" || r.Action == "allow" {
-				rules = append(rules, r)
-			}
-		}
-		c.Rules = rules
-	case "https":
+	if domain == "https" {
 		c.TLS = s.saved.HTTPS.policy()
-	case "extensions":
-		c.Scripts = s.saved.activeScripts()
-		c.RewriteOrder = s.saved.Order.stages()
-	default:
+	} else if !s.applyRules(domain, c) {
 		return
 	}
 	s.effective = s.revision

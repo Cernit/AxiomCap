@@ -53,7 +53,7 @@
 
 | 领域 | Kotlin 目前还决定什么 | 目标归属与迁移顺序 |
 | --- | --- | --- |
-| 运行状态与记录 | [CapApp](../../app/src/main/java/dev/axiomcap/Store.kt#L17) 合并快照，维护浏览会话、过滤集合、临时规则及配置信息。[Sessions](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) 合并内存和存档 | Go 统一数据范围、引用、版本、记录能力和完整性。每个客户端自己选会话、暂停列表、缓存页 |
+| 运行状态与记录 | [CapApp](../../app/src/main/java/dev/axiomcap/Store.kt#L17) 合并快照，维护浏览会话、过滤集合及配置信息。[Sessions](../../app/src/main/java/dev/axiomcap/Sessions.kt#L14) 合并内存和存档 | Go 统一数据范围、引用、版本、记录能力和完整性。每个客户端自己选会话、暂停列表、缓存页 |
 | 筛选与分析 | [Filter](../../app/src/main/java/dev/axiomcap/Filter.kt) 收集条件，[CoreQuery](../../app/src/main/java/dev/axiomcap/CoreQuery.kt) 和 [CoreAnalysis](../../app/src/main/java/dev/axiomcap/CoreAnalysis.kt) 按版本提交条件与选区，复用屏幕上的行对象 | [Go 查询包](../../engine/internal/query/)负责匹配、排序、站点、统计、诊断与关联。客户端负责选区、图表和跳转 |
 | 详情与对比 | [Detail](../../app/src/main/java/dev/axiomcap/Detail.kt) 和 [Comparison](../../app/src/main/java/dev/axiomcap/Comparison.kt) 保留版本偏好、左右选择、着色和折叠。[ComparisonData](../../app/src/main/java/dev/axiomcap/ComparisonData.kt) 保留展示类型及缺少版本映射时的本机选择 | [Go](../../engine/internal/inspect/) 负责版本回退、参数解析、JSON 路径和差异。客户端通过[快照或记录引用](CORE-COMPARE.md)取得结果 |
 | 采集生命周期 | [MainActivity](../../app/src/main/java/dev/axiomcap/MainActivity.kt#L173)、[CaptureService](../../app/src/main/java/dev/axiomcap/CaptureService.kt#L212)、[CaptureCoordinator](../../app/src/main/java/dev/axiomcap/CaptureCoordinator.kt#L109) 分担切换、授权及错误清理 | Go 判断业务前置条件，制定切换计划，管理会话。Android 串行调度，负责系统授权、前台服务及资源生命周期 |
@@ -180,13 +180,13 @@ Android 插桩测试用原 Kotlin 算法与 Go 读取同一快照对照。聚合
 | `analysis` 的 `presets` | 只存条件。恢复时重新执行搜索，不持久化命中 ID、摘录和选中状态 |
 | `javascript` 的 `scripts` 和 `rewriteOrder` | 一起迁移可编辑表单、脚本、启用状态及顺序。插件目录未加载完成时不得清除未知位置 |
 | `pluginCatalogs` 的来源、已有 Go 插件和类型库存储 | 迁移订阅及更新决策，沿用已有安装、授权、运行和类型库能力。安装与修改授权单独确认 |
-| 当前会话及手机本地状态 | 临时规则、网络模拟按会话失效。外观、悬浮窗位置、系统资源、密钥与设备专属配置留在手机 |
+| 当前会话及手机本地状态 | 网络模拟随会话结束而失效。外观、悬浮窗位置、系统资源、密钥与设备专属配置留在手机 |
 
 1. 先让 Kotlin 通过适配器读取旧偏好。Go 负责解析、校验、生成预览和版本化变更。每类配置只有一个写入口，过渡期可继续由宿主写原存储。写失败不得返回已持久化。
 2. 用 `expectedRevision` 防止覆盖其他客户端的新修改。确认绑定本次变更和基础版本。分别返回已保存版本及生效版本。执行失败应明确保留旧生效版本或回滚，不能让页面误报成功。
 3. 如需改存储格式，先备份并验证往返，再按配置域一次切换读写方。迁移标记可重入，保留可恢复的旧版本。无需同时重写全部偏好或长期写两份。
 
-**通过条件**为网页修改后手机重启仍能看到同一配置和顺序，过期编辑收到冲突。验证旧配置升级、损坏输入、磁盘写失败、插件加载中、断点与本次拦截的隔离。
+**通过条件**为网页修改后手机重启仍能看到同一配置和顺序，过期编辑收到冲突。验证旧配置升级、损坏输入、磁盘写失败、插件加载中、断点与改写的隔离。
 
 ### 阶段 5　补齐有副作用的操作
 

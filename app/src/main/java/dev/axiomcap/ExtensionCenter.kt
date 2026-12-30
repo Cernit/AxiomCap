@@ -86,7 +86,7 @@ internal class ExtensionState(val app: CapApp) {
         if (plugin.enabled) app.plugins.change(plugin.pkg, "disable") else enabling = plugin.extensionKey
     }
     fun update(script: UserScript, enabled: Boolean) {
-        if (!app.busy) app.updateScripts(app.scripts.map { if (it.id == script.id) it.copy(enabled = enabled) else it })
+        if (!app.busy) app.saveRewrite(script, script.copy(enabled = enabled))
     }
     fun choose(pkg: PluginCandidate) {
         val installed = app.plugins.items.find { it.pkg.digest == pkg.pkg.digest }
@@ -142,12 +142,13 @@ internal fun Tools(nav: WorkspaceNavigator) {
 // A detail can supply a specific exchange without changing the workspace's current page.
 @Composable
 internal fun ExtensionCenter(
-    app: CapApp, record: Json? = null, response: Boolean = true, startQuick: Boolean = false,
+    app: CapApp, record: Json? = null, response: Boolean = true, start: String = "",
     close: () -> Unit,
 ) {
     val state = rememberExtensions(app) {
         when {
-            startQuick -> create("quick")
+            start == "quick" || start == "block" -> create(start)
+            start.startsWith("script:") -> open(start)
             record != null -> page = ExtensionPage.TRIAL
             else -> page = ExtensionPage.INSTALLED
         }
@@ -207,6 +208,7 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
     }
     val script = when (selected) {
         "quick" -> packetDraft(source, response)
+        "block" -> source?.let { UserScript.blockDraft(it) }
         "rules" -> UserScript.draft(source, response).copy(source = "", changes = listOf(Rewrite()))
         "js" -> UserScript.draft(source, response)
         else -> app.scripts.find { it.extensionKey == selected }
@@ -241,9 +243,8 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
             }
         }
         script != null -> {
-            fun saved() {
-                focus = if (selected in listOf("js", "quick", "rules"))
-                    app.scripts.lastOrNull()?.extensionKey.orEmpty() else selected
+            fun saved(item: UserScript?) {
+                focus = item?.extensionKey.orEmpty()
                 back()
                 if (record != null) page = ExtensionPage.REWRITES
                 else if (page == ExtensionPage.NONE) {
@@ -269,8 +270,9 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
                     Note("记录已移出内存，请在编辑器中重新选择试跑数据。", true)
                 else Note("使用原始报文的副本试跑，不会发送请求。")
                 CreateActions(::create)
-                if (app.scripts.isNotEmpty()) Section("使用已有改写")
-                app.scripts.forEach { item -> InfoRow(item.name, item.phase) { open(item.extensionKey) } }
+                val available = app.scripts.filter { it.decision == null }
+                if (available.isNotEmpty()) Section("使用已有改写")
+                available.forEach { item -> InfoRow(item.name, item.phase) { open(item.extensionKey) } }
             }
         }
         page == ExtensionPage.REWRITES -> Page("改写", ::reset) { RewriteWorkspace(state) }
@@ -288,18 +290,24 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
         }
         page == ExtensionPage.TOOLS -> Page("插件工具", ::reset) { PluginTools(app) { tool = it.key } }
     }
-    app.scripts.find { it.extensionKey == enabling }?.let { item ->
+    val enablingRewrite = app.scripts.find { it.extensionKey == enabling }
+    if (enabling.startsWith("script:") && enablingRewrite == null)
+        LaunchedEffect(enabling) { enabling = "" }
+    enablingRewrite?.let { item ->
         val visual = item.plugin != null || item.quick
         Confirm(
-            if (visual) "启用改包？" else "启用脚本？",
-            if (visual) "将自动修改匹配的 HTTP 报文。对当前及以后的可控抓包生效，直到停用。"
-            else "脚本可以读取地址与正文，改写匹配的 HTTP 报文。仅使用你信任的代码。对当前及以后的可控抓包生效，直到停用。",
+            if (item.decision != null) "启用${item.decision.title}？" else if (visual) "启用改包？" else "启用脚本？",
+            when {
+                item.decision != null -> item.decision.hint + "持续生效，直到停用。"
+                visual -> "将自动修改匹配的 HTTP 报文。对当前及以后的可控抓包生效，直到停用。"
+                else -> "脚本可以读取地址和正文，改写匹配的 HTTP 报文。仅使用你信任的代码。对当前及以后的可控抓包生效，直到停用。"
+            },
             "确认启用", { enabling = "" },
             preview = {
                 Label(item.name, bold = true)
                 Label(item.phase + " · " + item.scope, color = Body)
                 if (item.plugin != null) Label(item.plugin.summary, color = Body)
-                if (item.quick) Label(item.changes.joinToString(" → ") { it.kind.title }, color = Body)
+                if (item.quick && item.decision == null) Label(item.changes.joinToString(" → ") { it.kind.title }, color = Body)
                 EnableWarnings(plan, item.extensionKey)
             },
         ) { update(item, true) }
@@ -374,18 +382,18 @@ internal fun RewriteWorkspace(state: ExtensionState) {
             Setting("快速改包", Glyph.SquarePen, subtitle = "修改发往服务器的请求或服务器返回的响应", tone = Tone.ORANGE,
                 onClick = state::quickRewrite)
             DividerLine()
-            Setting("按规则改写", Glyph.ListFilter, "匹配并替换") { state.create("rules") }
+            Setting("按规则改写", Glyph.ListFilter, "替换文本、修改字段或阻断请求") { state.create("rules") }
             DividerLine()
             Setting("新建脚本", Glyph.FileCode2, "JavaScript") { state.create("js") }
         }
         val count = app.scripts.size
-        Section("我的改写", if (count > 0) "已启用 ${app.scripts.count { it.enabled }} / $count" else "") {
+        Section("我的改写", if (count > 0) "已启用 ${app.enabledScripts.size} / $count" else "") {
             Link("调整顺序", icon = Glyph.ArrowUpDown) { state.order() }
         }
-        if (app.scripts.size >= MAX_SCRIPTS) Note("改包和脚本已达 $MAX_SCRIPTS 项，删除后可继续新建。", true)
-        if (!app.methodSetup.capabilities.controlsTraffic && plan.stages.values.any { it.isNotEmpty() })
+        if (count >= MAX_SCRIPTS) Note("改写已达 $MAX_SCRIPTS 项，删除后可继续保存。", true)
+        if (!app.methodSetup.capabilities.controlsTraffic && (count > 0 || plugins.isNotEmpty()))
             Note("eBPF 旁路只读，自动改写仅在本地 VPN 或 Root 透明代理抓包时生效。", true)
-        if (app.scripts.isEmpty()) Note("还没有改写。新建后默认关闭，可以先用报文副本试跑。")
+        if (count == 0) Note("还没有改写。新建改写默认关闭，启用后跨会话生效。")
         else GroupCard {
             app.scripts.forEachIndexed { index, item ->
                 if (index > 0) DividerLine()
@@ -399,6 +407,15 @@ internal fun RewriteWorkspace(state: ExtensionState) {
                         }
                         Gap(4)
                         Label(item.scope, size = 13, color = Muted, mono = true, lines = 2)
+                        if (item.decision != null) {
+                            val hits = remember(item.id, app.viewedRows) {
+                                app.viewedRows.count { row ->
+                                    row.str("Source") != JSON_SOURCE && row.hits().any { it.str("ID") == item.id }
+                                }
+                            }
+                            Label(app.applicability(item.decisionRule()) + if (hits > 0) " · 当前会话命中 $hits 次" else "",
+                                size = 12, color = Muted)
+                        }
                     }
                     Toggle(item.enabled, "启用 ${item.name}", !app.busy) {
                         if (item.enabled) state.update(item, false) else state.enabling = item.extensionKey
@@ -483,7 +500,9 @@ private fun RewriteOrderView(
     val scroll = rememberScrollState()
     LaunchedEffect(stage) { scroll.scrollTo(0) }
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 16.dp)) {
-        Note("从上到下，只执行第一条已启用且匹配的改写。手动断点优先。")
+        if (app.scripts.any { it.decision != null })
+            Note("阻断和放行在断点前判断，不参与排序。阻断优先，放行后继续处理。")
+        Note("以下改写从上到下只执行第一条已启用且匹配的规则。手动断点优先。")
         if (items.isEmpty()) Note("还没有${stage.title}改写。新建改包、脚本或安装改写插件后会显示在这里。")
         items.forEachIndexed { index, item ->
             HLine(Modifier.rowAnchor(item.key == focus).fillMaxWidth().clickable { open(item.key) }.padding(start = 20.dp, end = 8.dp)

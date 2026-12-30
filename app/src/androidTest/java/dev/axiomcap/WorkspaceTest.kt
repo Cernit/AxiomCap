@@ -1066,12 +1066,77 @@ class WorkspaceTest {
     }
 
     @Test
+    fun requestShortcutCreatesAPersistentRewrite() {
+        val app = ui.activity.application as CapApp
+        val before = app.scripts
+        val sessionId = fixtureId()
+        val row = json(
+            "ID" to fixtureId(), "Session" to sessionId,
+            "At" to System.currentTimeMillis(), "Source" to "本地 VPN", "App" to "dev.netlab",
+            "Host" to "api.example.com", "Method" to "GET", "Path" to "/ads?slot=1",
+            "State" to "已完成", "Code" to 200,
+            "Request" to json("URL" to "http://api.example.com/ads?slot=1", "Method" to "GET",
+                "Headers" to json(), "Body" to "", "Size" to 0),
+        )
+        val seed = seedSession(sessionId, listOf(row), persist = true)
+        try {
+            sync {
+                app.tab = WorkspaceTab.CAPTURE
+                app.activated(sessionId, backend = "vpn")
+                app.refresh()
+                app.stop()
+                app.selected = row.str("ID")
+            }
+            waitText("请求详情")
+            ui.onNodeWithContentDescription("更多操作").performClick()
+            ui.onNodeWithText("阻断此请求").performScrollTo().performClick()
+            waitText("保存改写")
+            ui.onNodeWithText("有效期").assertDoesNotExist()
+            ui.onNodeWithContentDescription("域名").assertTextEquals("api.example.com")
+            ui.onNodeWithContentDescription("匹配路径").assertTextEquals("/ads")
+            ui.onNodeWithContentDescription("应用包名").assertTextEquals("dev.netlab")
+            ui.onNodeWithText("保存改写").performClick()
+            waitText("我的改写")
+            val item = ui.runOnIdle { app.scripts.single { it !in before } }
+            assertFalse(item.enabled)
+            assertEquals(RewriteKind.BLOCK, item.decision)
+            assertTrue(item in app.readScripts())
+            assertFalse(app.rules.any { it.str("ID") == item.id })
+            ui.onNodeWithContentDescription("启用 ${item.name}").assertIsOff().performScrollTo().performClick()
+            waitText("确认启用")
+            ui.onNodeWithText("确认启用").performClick()
+            ui.runOnIdle {
+                assertTrue(item.copy(enabled = true) in app.readScripts())
+                assertTrue(app.ruleGroups.members.any { it.key == item.extensionKey && it.enabled })
+                app.selected = ""
+                app.session = ""
+                app.remove(sessionId)
+                assertTrue(app.config("debug", app.captureSetup).getJSONArray("Scripts").objects().any {
+                    it.str("ID") == item.id && it.str("Action") == "block"
+                })
+            }
+        } finally {
+            ui.runOnIdle {
+                app.selected = ""
+                app.ruleTab = RuleTab.BREAKPOINTS
+                app.tab = WorkspaceTab.CAPTURE
+                app.stop()
+                assertTrue(app.updateScripts(before))
+                app.session = ""
+                app.remove(sessionId)
+            }
+            seed.delete()
+        }
+    }
+
+    @Test
     fun stopKeepsTrafficAndFiltersUntilNewCapture() {
         val app = ui.activity.application as CapApp
-        val sessionId = "4b60a2fb10d637149ceff000"
+        val before = app.scripts
+        val sessionId = fixtureId()
         val row =
             json(
-                "ID" to "4b60a2fb10d637149ceff001",
+                "ID" to fixtureId(),
                 "Session" to sessionId,
                 "At" to System.currentTimeMillis(),
                 "Source" to "本地 VPN",
@@ -1082,14 +1147,21 @@ class WorkspaceTest {
                 "Code" to 200,
             )
         val seed = seedSession(sessionId, listOf(row), persist = true)
-        val temporary = json("Action" to "block", "Host" to "api.test", "Enabled" to true, "CaptureSession" to sessionId)
-        fun ruleIds() = app.config("debug", app.captureSetup).getJSONArray("Rules").objects().map { it.str("ID") }
+        val draft = UserScript.blockDraft(row.copy().put("App", "test.app"))
+        val saved = draft.normalized().copy(id = fixtureId(), enabled = true)
+        fun assertActive() {
+            assertTrue(saved in app.scripts)
+            assertTrue(saved in app.readScripts())
+            val config = app.config("debug", app.captureSetup)
+            assertTrue(config.getJSONArray("Scripts").objects().any { it.str("ID") == saved.id })
+            assertFalse(config.getJSONArray("Rules").objects().any { it.str("ID") == saved.id })
+        }
         try {
             sync {
                 app.tab = WorkspaceTab.CAPTURE
                 app.activated(sessionId, backend = "vpn")
-                assertTrue(app.update(temporary))
-                assertTrue(temporary.str("ID") in ruleIds())
+                assertTrue(app.saveRewrite(draft, saved))
+                assertActive()
                 app.refresh()
                 app.filter = RecordFilter(host = "api.test")
                 app.category = 1
@@ -1103,13 +1175,11 @@ class WorkspaceTest {
             ui.onNodeWithText("继续抓包").assertDoesNotExist()
             assertEquals("api.test", app.filter.host)
             assertEquals(1, app.category)
-            ui.runOnIdle {
-                assertTrue(app.sessionRules.isEmpty())
-                assertFalse(temporary.str("ID") in ruleIds())
-            }
+            ui.runOnIdle { assertActive() }
             ui.onNodeWithText("规则").performClick()
-            ui.onNode(hasText("本次拦截") and isSelectable()).performClick()
-            ui.onNodeWithText("本次拦截暂不可用").assertIsDisplayed()
+            ui.onNodeWithText("本次拦截").assertDoesNotExist()
+            ui.onNode(hasText("改写") and isSelectable()).performClick()
+            ui.onNodeWithText("按规则改写").assertIsDisplayed()
             ui.onNodeWithText("抓包").performClick()
             waitText("/trace")
             ui.onNodeWithText("已保存").assertExists()
@@ -1122,10 +1192,12 @@ class WorkspaceTest {
             ui.onNodeWithText("核对本轮应用和抓包方式").assertDoesNotExist()
             assertTrue(app.rows.any { it.str("Session") == sessionId })
             assertFalse(app.running)
+            ui.runOnIdle { assertActive() }
         } finally {
             ui.runOnIdle {
                 app.ruleTab = RuleTab.BREAKPOINTS
                 app.stop()
+                assertTrue(app.updateScripts(before))
                 app.filter = RecordFilter()
                 app.category = 0
                 app.session = ""

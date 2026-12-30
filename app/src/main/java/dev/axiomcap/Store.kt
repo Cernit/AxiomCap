@@ -194,12 +194,6 @@ class CapApp : Application() {
     internal fun lookupRootUid(protocol: Int, local: String, lp: Int, remote: String, rp: Int): Int =
         synchronized(rootLock) { rootSession as? RootProxy }?.lookupUid(protocol, local, lp, remote, rp) ?: -1
 
-    var sessionRules by mutableStateOf<List<Json>>(emptyList())
-        private set
-
-    val allRules
-        get() = rules + sessionRules
-
     val reviewing
         get() = !debug && session.isNotEmpty() && rows.any { it.str("Session") == session }
 
@@ -430,13 +424,13 @@ class CapApp : Application() {
         }
     }
 
-    suspend fun refreshCertificate() {
+    suspend fun refreshCertificate(syncUnpin: Boolean = true) {
         val status = certificateLock.withLock {
             val read = withContext(Dispatchers.IO) { CertificateStatus.read() }
             certificate = read
             read
         }
-        if (unpin.config.enabled && status.ca != null) {
+        if (syncUnpin && unpin.config.enabled && status.ca != null) {
             unpin.syncRenewedCaIfNeeded(
                 ca = status.ca,
                 captureApps = if (debug) captureSetup.apps else setup.apps,
@@ -454,7 +448,7 @@ class CapApp : Application() {
         require(next == "debug" || next == "off")
         val backend = capture.capabilities
         val runtime = if (backend.controlsTraffic && next == "debug") {
-            Bridge.invoke("workspaceRuntime", "Action" to next, "Read" to json("Temporary" to JSONArray(sessionRules)))
+            Bridge.invoke("workspaceRuntime", "Action" to next)
         } else json()
         val unpinMac = if (next == "debug" && backend.controlsTraffic && capture.https) {
             unpin.currentEngineMac()
@@ -507,16 +501,32 @@ class CapApp : Application() {
         return workspace.saveDomain("extensions", json("scripts" to JSONArray(next.map { it.toLocalJson() })), expected)
     }
 
+    internal fun saveRewrite(
+        initial: UserScript, next: UserScript?, expected: String = workspace.revision("extensions"),
+    ): Boolean {
+        val entries = scripts.toMutableList()
+        if (initial.id.isEmpty() && next != null) {
+            if (entries.size >= MAX_SCRIPTS) {
+                message = "改写已达 $MAX_SCRIPTS 项，请先删除不需要的项目"
+                return false
+            }
+            entries.add(next)
+        } else {
+            val index = entries.indexOf(initial)
+            if (index < 0) {
+                message = "改写已变更，请重新打开"
+                return false
+            }
+            if (next == null) entries.removeAt(index) else entries[index] = next
+        }
+        return updateScripts(entries, expected)
+    }
+
     internal fun saveRules(next: List<Json>, expected: String = workspace.revision("rules")) =
         workspace.saveDomain("rules", json("rules" to JSONArray(next)), expected)
 
     fun update(rule: Json, delete: Boolean = false, expected: String = workspace.revision("rules")): Boolean {
-        val temporary = rule.has("CaptureSession")
-        if (temporary && (!debug || !captureSetup.capabilities.controlsTraffic || rule.str("CaptureSession") != session)) {
-            message = "抓包已结束，临时规则未保存"
-            return false
-        }
-        val list = (if (temporary) sessionRules else rules).toMutableList()
+        val list = rules.toMutableList()
         val index = list.indexOfFirst { it.str("ID") == rule.str("ID") }
         when {
             index < 0 && (delete || rule.has("ID")) -> return false
@@ -524,18 +534,14 @@ class CapApp : Application() {
             delete -> list.removeAt(index)
             else -> list[index] = rule
         }
-        if (!temporary) return saveRules(list, expected)
-        sessionRules = list
-        Bridge.invoke("rules", "Config" to config(mode))
-        book.recordRules()
-        return true
+        return saveRules(list, expected)
     }
 
     fun applicability(r: Json): String {
         val id = r.str("App")
         return when {
             !r.optBoolean("Enabled") -> "已停用"
-            !methodSetup.capabilities.controlsTraffic -> "旁路只读，断点不生效"
+            !methodSetup.capabilities.controlsTraffic -> "旁路只读，规则不生效"
             !methodSetup.apps.appliesTo(id) -> "不在应用范围"
             !debug -> "等待抓包"
             r.deep() && rootCoverage?.tcp == false ->
@@ -609,7 +615,7 @@ class CapApp : Application() {
 
     // Only a successfully established capture replaces the session under inspection.
     fun activated(id: String, backend: String = setup.backend, applied: Setup = setup,
-        remoteStart: Boolean = false) {
+        remoteStart: Boolean = false, unpinSynced: Boolean = false) {
         rootTraffic = null
         rootCoverage = (rootSession as? RootProxy)?.coverage
         clearPacketOptions()
@@ -625,7 +631,7 @@ class CapApp : Application() {
         recordingStatus = Bridge.invoke("recordStatus").asRecordingStatus()?.takeIf { it.id == id }
         book.started(id, remoteStart)
         dropped = 0
-        if (captureSetup.capabilities.controlsTraffic && unpin.config.enabled) {
+        if (!unpinSynced && captureSetup.capabilities.controlsTraffic && unpin.config.enabled) {
             work {
                 unpin.syncCaptureState(
                     ca = certificate?.ca,
@@ -646,7 +652,6 @@ class CapApp : Application() {
         capturePaused = false
         frozenIds = null
         floatingControlsUnavailable = false
-        sessionRules = emptyList()
         if (unpin.config.enabled) {
             unpin.clearSessionMacKey()
             work { unpin.sendHeartbeat(active = false) }

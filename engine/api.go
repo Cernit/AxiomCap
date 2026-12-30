@@ -155,6 +155,8 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return map[string]int{"Port4": listenerPort(v4), "Port6": listenerPort(v6)}, nil
 	case "switch":
 		return e.switchCapture(cmd, owner)
+	case "attachRootTun":
+		return nil, e.attachRootTun(cmd.Session, cmd.FD, owner)
 	case "replaceVpnTun":
 		return nil, e.replaceVpnTun(cmd.Session, cmd.FD)
 	case "observerPackage", "observerInstall", "observerImport":
@@ -179,11 +181,6 @@ func (e *Engine) execute(cmd command, owner ownerLookup) (any, error) {
 		return map[string][]byte{"DER": der}, err
 	case "validateTLS":
 		return nil, cmd.Config.TLS.validate()
-	case "rules":
-		if err := cmd.Config.validateCapture(); err != nil {
-			return nil, err
-		}
-		e.updateRules(cmd.Config)
 	case "unpinMac":
 		if len(cmd.Config.UnpinMacKey) != 0 && len(cmd.Config.UnpinMacKey) != 32 {
 			return nil, errors.New("Unpin 会话密钥长度无效")

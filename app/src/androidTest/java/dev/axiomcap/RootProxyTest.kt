@@ -276,7 +276,7 @@ class RootProxyTest {
         // TCP must retain its shared local route. Then kill only UDP4 to
         // verify that the health check tracks this helper independently.
         val script = app.assets.open("root_proxy.sh").bufferedReader().use { it.readText() }
-            .replace("pending_steps=3", "pending_steps=3\n        if [ \"\$1:\$2\" = 6:udp ]; then return 1; fi")
+            .replace("# RELAY_CHECK_HOOK", "if [ \"\$k\" = udp6 ]; then v=fail; fi")
             .replace("PING)", "PING)\n            if [ -n \"\$checked\" ]; then stop_relay \"\$udp_native4\"; fi; checked=1")
         val proxy = RootProxy.start(shell(), script)
         try {

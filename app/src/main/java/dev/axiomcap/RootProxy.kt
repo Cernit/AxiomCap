@@ -65,16 +65,19 @@ internal class RootProxy private constructor(
         val apk = context.applicationInfo.sourceDir
         require(apk.matches(Regex("/[a-zA-Z0-9/._+=~-]+")))
         val abi = Build.SUPPORTED_ABIS.first { it == "arm64-v8a" || it == "x86_64" }
-        val hash = MessageDigest.getInstance("SHA-256")
-        context.assets.open("root-$name/$abi").use { input ->
-            val buf = ByteArray(32768)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                hash.update(buf, 0, n)
+        val cacheKey = "$apk:$abi:$name"
+        return helperCache.computeIfAbsent(cacheKey) {
+            val hash = MessageDigest.getInstance("SHA-256")
+            context.assets.open("root-$name/$abi").use { input ->
+                val buf = ByteArray(32768)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    hash.update(buf, 0, n)
+                }
             }
+            Helper(apk, abi, hash.digest().joinToString("") { "%02x".format(it) })
         }
-        return Helper(apk, abi, hash.digest().joinToString("") { "%02x".format(it) })
     }
 
     // Registration alone does not start a privileged listener. The shell
@@ -145,6 +148,34 @@ internal class RootProxy private constructor(
         return RootCoverage.parse(command(line, 32_000L + 200L * uids.size))
     }
 
+    fun prepareSetup(
+        myUid: Int,
+        mode: AppMode,
+        uids: Set<Int>,
+        port4: Int,
+        port6: Int,
+        tunReady: Boolean,
+        packets: Boolean = false,
+        localProxies: List<LocalProxyEndpoint> = emptyList(),
+    ): RootCoverage {
+        if (packets) require(mode == AppMode.INCLUDE && uids.size == 1) { "录制原始包需要选择一个独占 UID 的应用" }
+        if (packets && (!tunReady || port4 != 0 || port6 != 0)) throw RootPacketPathUnavailable()
+        val actual = prepare("SETUP", myUid, mode, uids, port4, port6, tunReady, packets, localProxies)
+        // SETUP has not linked OUTPUT yet. Never commit a partial packet recording.
+        if (packets && !actual.allTun) throw RootPacketPathUnavailable()
+        return actual
+    }
+
+    fun resetPrepared() {
+        check(command("RESET", 8_000L) == "OK") { "Root 转发重置失败" }
+    }
+
+    fun commitSetup(actual: RootCoverage) {
+        check(actual.usable) { "Root 无可用的 TCP 或 UDP 转发路径，请检查系统支持或使用本地 VPN" }
+        check(command("COMMIT", 8_000L) == "OK") { "Root 转发规则未生效，请重新检测" }
+        coverage = actual
+    }
+
     fun setup(
         myUid: Int,
         mode: AppMode,
@@ -155,14 +186,8 @@ internal class RootProxy private constructor(
         packets: Boolean = false,
         localProxies: List<LocalProxyEndpoint> = emptyList(),
     ) {
-        if (packets) require(mode == AppMode.INCLUDE && uids.size == 1) { "录制原始包需要选择一个独占 UID 的应用" }
-        if (packets && (!tunReady || port4 != 0 || port6 != 0)) throw RootPacketPathUnavailable()
-        val actual = prepare("SETUP", myUid, mode, uids, port4, port6, tunReady, packets, localProxies)
-        // SETUP has not linked OUTPUT yet. Never commit a partial packet recording.
-        if (packets && !actual.allTun) throw RootPacketPathUnavailable()
-        check(actual.usable) { "Root 无可用的 TCP 或 UDP 转发路径，请检查系统支持或使用本地 VPN" }
-        check(command("COMMIT", 8_000L) == "OK") { "Root 转发规则未生效，请重新检测" }
-        coverage = actual
+        val actual = prepareSetup(myUid, mode, uids, port4, port6, tunReady, packets, localProxies)
+        commitSetup(actual)
     }
 
     fun updateLocalProxies(localProxies: List<LocalProxyEndpoint>): Boolean {
@@ -263,6 +288,8 @@ internal class RootProxy private constructor(
     }
 
     companion object {
+        private val helperCache = java.util.concurrent.ConcurrentHashMap<String, Helper>()
+        @Volatile private var cachedScript: String? = null
         private val SU_PATHS =
             listOf(
                 "su",
@@ -287,7 +314,8 @@ internal class RootProxy private constructor(
         }
 
         fun open(context: Context): RootProxy {
-            val script = context.assets.open("root_proxy.sh").bufferedReader().use { it.readText() }
+            val script = cachedScript ?: context.assets.open("root_proxy.sh").bufferedReader().use { it.readText() }
+                .also { cachedScript = it }
             return start(spawnSu(), script)
         }
 

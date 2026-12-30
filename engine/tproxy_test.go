@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -237,5 +238,51 @@ func TestTProxyPassthroughSelfLoopRejectionAndTeardown(t *testing.T) {
 	if conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", port4), 300*time.Millisecond); err == nil {
 		conn.Close()
 		t.Fatal("listener remained open after switch off")
+	}
+}
+
+func TestAttachRootTunLifecycle(t *testing.T) {
+	e := newEngine()
+	out, err := e.execute(command{
+		Op:     "switch",
+		Config: Config{Mode: "debug", Backend: "tproxy"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.execute(command{Op: "switch", Config: Config{Mode: "off"}}, nil)
+	session := out.(map[string]any)["Session"].(string)
+
+	// Stale session must be rejected and close the handed-off descriptor.
+	stalePair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(stalePair[1])
+	if _, err := e.execute(command{Op: "attachRootTun", Session: "wrong-session", FD: stalePair[0]}, nil); err == nil {
+		t.Fatal("expected error for stale session")
+	}
+	var buf [1]byte
+	if n, err := syscall.Read(stalePair[1], buf[:]); n != 0 || err != nil {
+		t.Fatalf("expected peer EOF after rejected FD close, got n=%d err=%v", n, err)
+	}
+
+	// Active tproxy session accepts lazy TUN attachment and closes it on switch off.
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(pair[1])
+	if err := syscall.SetNonblock(pair[0], true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.execute(command{Op: "attachRootTun", Session: session, FD: pair[0]}, nil); err != nil {
+		t.Fatalf("attachRootTun failed: %v", err)
+	}
+	if _, err := e.execute(command{Op: "switch", Config: Config{Mode: "off"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := syscall.Read(pair[1], buf[:]); n != 0 || err != nil {
+		t.Fatalf("expected peer EOF after session teardown, got n=%d err=%v", n, err)
 	}
 }

@@ -29,15 +29,22 @@ internal data class UserScript(
     val appId: String = "",
     val changes: List<Rewrite> = emptyList(),
     val plugin: PacketPlugin? = null,
+    val ip: String = "",
+    val header: String = "",
 ) {
+    val decision = changes.singleOrNull()?.kind?.takeIf { it.decision }
+    val hasScope get() = listOf(appId, host, ip, method, path, header).any { it.isNotBlank() }
     val quick get() = changes.isNotEmpty()
     val phase get() = when {
+        decision != null -> decision.title
         plugin == null -> if (response) "响应交付前" else "请求发送前"
         plugin.request.changed && plugin.response.changed -> "请求和响应"
         plugin.request.changed -> "请求发送前"
         else -> "响应交付前"
     }
-    val scope get() = listOf(
+    val scope get() = if (decision != null) decisionRule().apply {
+        if (header.isNotEmpty()) put("Header", "含请求头条件")
+    }.conditions() else listOf(
         appId.ifEmpty { "抓包范围内的应用" },
         method.ifEmpty { "所有方法" },
         host.ifEmpty { "所有主机" } + path,
@@ -45,13 +52,16 @@ internal data class UserScript(
 
     fun normalized() = copy(
         name = name.trim().ifBlank {
-            if (plugin != null) "改包 · " + path.trim().ifEmpty { host.trim().ifEmpty { "HTTP" } }.preview(44)
+            if (decision != null) decision.title + " · " + (host.ifBlank { ip } + path).ifBlank { scope }.preview(42)
+            else if (plugin != null) "改包 · " + path.trim().ifEmpty { host.trim().ifEmpty { "HTTP" } }.preview(44)
             else (if (response) "响应" else "请求") + if (quick) " · " + changes.first().kind.title else "脚本"
         },
         method = method.trim().uppercase(),
         host = host.trim(),
         path = path.trim(),
         appId = appId.trim(),
+        ip = ip.trim(),
+        header = header.trim(),
     )
 
     fun toJson() = json(
@@ -66,14 +76,22 @@ internal data class UserScript(
         "App" to appId,
     )
 
-    // Keep form data local. Live capture receives only the saved JS and scope.
+    fun decisionRule() = toJson().apply {
+        remove("Source")
+        put("Action", requireNotNull(decision).id)
+        put("IP", ip)
+        put("Header", header)
+    }
+
     fun toLocalJson() = toJson().apply {
+        if (ip.isNotEmpty()) put("IP", ip)
+        if (header.isNotEmpty()) put("Header", header)
         if (quick) put("Changes", JSONArray(changes.map { it.toJson() }))
         if (plugin != null) put("PacketPlugin", plugin.toJson())
     }
 
     fun generated(): UserScript {
-        if (!quick) return this
+        if (!quick || decision != null) return this
         val result = Bridge.invoke(
             "generateScript",
             "Action" to if (response) "response" else "request",
@@ -93,9 +111,19 @@ internal data class UserScript(
             path = j.str("Path"),
             method = j.str("Method"),
             appId = j.str("App"),
+            ip = j.str("IP"),
+            header = j.str("Header"),
             changes = j.optJSONArray("Changes")?.objects()?.map { Rewrite.from(it) }.orEmpty(),
             plugin = j.optJSONObject("PacketPlugin")?.let { PacketPlugin.from(it) },
         )
+
+        fun blockDraft(x: Json): UserScript {
+            val draft = draft(x, false)
+            val numeric = draft.host.isBlank() || android.net.InetAddresses.isNumericAddress(draft.host)
+            return draft.copy(source = "", changes = listOf(Rewrite(RewriteKind.BLOCK)), method = "",
+                host = if (numeric) "" else draft.host,
+                ip = if (numeric) x.str("IP").ifBlank { draft.host } else "")
+        }
 
         fun draft(x: Json?, response: Boolean) = UserScript(
             response = response,

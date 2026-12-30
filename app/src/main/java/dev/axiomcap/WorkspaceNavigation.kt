@@ -154,7 +154,6 @@ internal class WorkspaceNavigator(
             Feature.COMPARE -> sessionPage(WorkspacePage.COMPARE)
             Feature.BREAKPOINTS -> rules(RuleTab.BREAKPOINTS)
             Feature.REWRITES -> rules(RuleTab.REWRITES)
-            Feature.INTERCEPT -> rules(RuleTab.INTERCEPT)
             Feature.QUICK -> extensions.quickRewrite()
             Feature.SCRIPT -> extensions.create("js")
             Feature.ORDER -> extensions.order()
