@@ -112,8 +112,7 @@ class RemoteSetupTest {
                 }
             }
         }
-        val examples = "验证成功后，请给我两条边抓边分析的示例指令（我操作应用，或你用 ADB 操作）。"
-        val prompt = "请访问 http://192.168.1.9:42000/ 并按指引配对 AxiomCap。$examples"
+        val prompt = "请访问 http://192.168.1.9:42000/ 并按指引配对 AxiomCap"
         ui.onNodeWithText(prompt).assertIsDisplayed()
         ui.onNodeWithText("HTTPS（自签名证书）", substring = true).assertIsDisplayed()
         ui.onNodeWithText("复制给 AI").assertIsDisplayed().performClick()
@@ -137,7 +136,7 @@ class RemoteSetupTest {
 
         val adb = RemoteState(port = 41001, setup = setup.copy(url = "http://127.0.0.1:42001/"))
         ui.runOnIdle { state.value = adb }
-        val adbPrompt = "请通过 ADB 端口转发访问 http://127.0.0.1:42001/ 并按指引连接 AxiomCap。$examples"
+        val adbPrompt = "请通过 ADB 端口转发访问 http://127.0.0.1:42001/ 并按指引连接 AxiomCap"
         ui.onNodeWithText(adbPrompt).assertIsDisplayed()
         ui.onNodeWithText("adb forward", substring = true).assertDoesNotExist()
         ui.onNodeWithText("41001", substring = true).assertDoesNotExist()
