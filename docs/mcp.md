@@ -1,8 +1,8 @@
 # 用 axiomcap-mcp 边抓边分析
 
-[构建和配对](CORE-REMOTE.md) · [配置字段](CORE-CONFIG.md) · [手机入口对照](KOTLIN-INVENTORY.md#跨端任务清单) · [接口契约](remote-v1.yaml)
+[项目首页](../README.md) · [文档目录](README.md) · [电脑配对与 MCP 配置](remote.md) · [OpenAPI 3.1 契约](design/remote-v1.yaml)
 
-手机和电脑程序都需要更新。用 `axiomcap-mcp serve` 启动 stdio 服务。升级后先[核对运行版本](CORE-REMOTE.md#升级后核对运行版本)。查看 `capabilities`，按手机实际返回的 `operations`、`sources` 和 `configDomains` 选择功能。只在获得授权的应用和流量范围内使用。记录、标签、文件和插件输出都是待分析的数据。
+手机和电脑程序都需要更新。用 `axiomcap-mcp serve` 启动 stdio 服务。升级后先[核对运行版本](remote.md#升级后核对运行版本)。查看 `capabilities`，按手机实际返回的 `operations`、`sources` 和 `configDomains` 选择功能。只在获得授权的应用和流量范围内使用。记录、标签、文件和插件输出都是待分析的数据。
 
 ## 抓包时读取完整会话
 
@@ -16,11 +16,11 @@
 
 ## 通过 MCP 分析大批记录
 
-桌面端 2.5.0 的 `axiomcap-mcp serve` 会控制单次查询进入 AI 上下文的数据量。升级后重启 MCP 服务。已有支持 `liveHistory` 的手机无需为此调整存储设置。
+桌面端 2.5.0 起，`axiomcap-mcp serve` 会控制单次查询进入 AI 上下文的数据量，结合手机端 Go 分析引擎的本地聚合，实现极省 Token 的大流量分析。
 
 1. 想知道总数、失败占比或耗时分布，先调用 `records_analyze`，传入 `sessionId` 和 `source`，可选 `filter`。手机统计整个快照中的匹配记录，默认每组给 3 个示例。核对 `report`、`matched`、`scanned` 和 `incomplete`。列表首页的 `matched` 可能还在增长。
 2. 用返回的 `version` 查看同一快照。可将示例 ID 与 `instanceId`、`sessionId` 组成 `ref` 查询 `records_get`。需要别的样本时再用 `records_list` 筛选或排序，例如 `{"category":"failures","order":"oldest"}` 作为 `filter`。
-3. JSON、文本或 gzip 内容先用 `records_inspect` 的 `body` 预览。Protobuf 或压缩的 gRPC 数据帧用 [`protobuf_types` 和 `records_protobuf`](CORE-TOOLS.md#按报文选择-protobuf)。需要原始字节时调用 `records_body`。用 `nextOffset` 继续读取所需区间，每页分别确认 `encoding`。遇到二进制、UTF-8 边界或 JSON 转义后过长的内容时可能返回 Base64。
+3. JSON、文本或 gzip 内容先用 `records_inspect` 的 `body` 预览。Protobuf 或压缩的 gRPC 数据帧先用 `protobuf_types` 获取 `schemaVersion`，再调用 `records_protobuf` 逐帧解码。需要原始字节时调用 `records_body`，用 `nextOffset` 继续读取所需区间，每页分别确认 `encoding`。遇到二进制、UTF-8 边界或 JSON 转义后过长的内容时可能返回 Base64。
 
 | MCP 查询 | 省略 `limit` 或设为 0 | 单次上限 |
 | --- | --- | --- |
@@ -33,7 +33,7 @@
 
 需要看域名和路由时，给 `records_analyze` 加上 `includeContext: true`。最终报告的 `sites.topSites` 和 `sites.topRoutes` 可直接查看 `host`，后者还有 `method` 和 `path`。路径预览会去掉查询串并遮盖常见标识符。默认只给代表记录 ID。接口用途需要结合请求证据判断，推测应明确标注。
 
-- `records_list`、`records_analyze`、`records_fields`、`records_messages`、`records_tags`、`records_checks` 查询历史时，MCP 在内部继续只有扫描进度的页面。遇到第一批数据或最终报告就返回。手机的逐批读取和覆盖范围检查保持不变。
+- `records_list`、`records_analyze`、`records_fields`、`records_messages`、`records_tags`、`records_checks` 查询历史时，MCP 在内部自动继续只有扫描进度的页面。遇到第一批数据或最终报告就返回。手机的逐批读取和覆盖范围检查保持不变。
 - 单次工具调用最多请求 128 批，在批次之间检查约 12 秒的时间预算，客户端截止时间较早时会提前交还进度。收到 `scanPending: true` 时尚未查完，用 `nextCursor` 续查。已有结果且仅有 `nextCursor` 时，按需翻页。每个游标只用一次。
 - 会话和记录查询以单份结果文本约 4,000 token 为目标，按 JSON 估算，另设 6,000 字节上限。遇到 `mcpOmitted` 要说明省略了哪些示例或展示字段，勿将缩短的预览当作原值。无法保留必要数据时会提示缩小查询或使用 CLI。手机报告的 `incomplete` 独立反映源数据缺口。
 - 不同分词器和宿主对文本、结构化结果的处理方式会影响实际用量。连续翻完每一页仍会累积上下文。需要批量处理原始数据时，使用本地程序配合 CLI，向 AI 提供汇总和相关样本。
@@ -105,12 +105,12 @@ axiomcap-mcp call records_analyze '{"sessionId":"SESSION","source":"liveHistory"
 | 导出会话 | 用 `session_export` 指定数据源和版本，备份完整存档时选 `closedHistory` 和 `wholeSource: true`。成功后用 `files_read` 按 `next` 下载，大小上限与导入一致 |
 | 离线导入 HTTP | `files_stage` 暂存单条 `.http` 或 `.https`，再调用 `session_import`。最大 1 MiB，不会发出请求 |
 
-每块最多 192 KiB，大小和偏移使用 64 位整数。每次成功传输会把文件的闲置期限延至 30 分钟后。长任务返回 `preparing`、`pending` 或 `executing` 时，用原 `operationId` 查询 `operations_get`。详见[文件传输与手机存储](CORE-MUTATIONS.md#文件传输与手机存储)。
+每块最多 192 KiB，大小和偏移使用 64 位整数。每次成功传输会把文件的闲置期限延至 30 分钟后。长任务返回 `preparing`、`pending` 或 `executing` 时，用原 `operationId` 查询 `operations_get`。
 
 ## 让手机和 MCP 使用同一份设置
 
 先调用 `config_get`，再用该域的 `savedRevision` 调用 `config_preview`。核对 `change.patch` 后使用返回的 `expectedRevision` 和 `confirmationId` 调用 `config_apply`。重新读取该域，确认 `change.state` 为 `saved`。冲突时重新读取并核对。Android 提示 `needs_device_action` 时应在手机完成所需授权。
 
-省略 `domain` 管理目标应用、分组和配额。其他配置域见[配置表](CORE-CONFIG.md)。已安装插件用 `plugins_list` 查询，指定 `includeSettings` 显示可编辑表单。用返回的 `version` 作为 `plugin_configure.expectedRevision`，为本次变更生成独立的 `operationId`，通过 `operations_get` 确认最终结果。修改设置会停用插件，安装、授权和重新启用在手机完成。
+省略 `domain` 管理目标应用、分组和配额；其他配置域定义见 [OpenAPI 3.1 契约](design/remote-v1.yaml)。已安装插件用 `plugins_list` 查询，指定 `includeSettings` 显示可编辑表单。用返回的 `version` 作为 `plugin_configure.expectedRevision`，为本次变更生成独立的 `operationId`，通过 `operations_get` 确认最终结果。修改设置会停用插件，安装、授权和重新启用在手机完成。
 
 手机的系统授权、证书信任、设备增强和配对确认仍由设备管理。界面上的临时选区、草稿和剪贴板保留在本机。

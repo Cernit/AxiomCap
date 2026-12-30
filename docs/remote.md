@@ -1,10 +1,31 @@
-# 从电脑连接 AxiomCap
+# 从电脑连接 AxiomCap 与 AI（MCP）
 
-[设备身份与局域网](CORE-LAN.md) · [OpenAPI 3.1](remote-v1.yaml) · [配置](CORE-CONFIG.md) · [记录与文件](CORE-MUTATIONS.md)
+[项目首页](../README.md) · [文档目录](README.md) · [省 Token 原理](#为什么-ai-接入极其省-token) · [首次配对](#首次配对) · [ADB 转发](#使用-adb) · [网页工作区](#网页工作区) · [MCP 配置](#mcp-只配置一次) · [换网重连](#切换手机和重新连接)
+
+手机端 Go 核心负责采集、保存与全量分析；电脑上只需一个 `axiomcap-mcp` 程序，就能同时打开**本机 Web 工作区**、运行 **CLI** 或接入 **AI（MCP）**。三种入口共用一次配对。
+
+> **只配对可信电脑。** 远程开启期间，持有配对私钥的电脑进程可以读取全部会话、启停抓包、改配置、删除记录和重放请求。不要分享电脑上的私钥文件。AI 客户端可能把工具结果发送给模型服务，请先确认允许分享的数据范围。
+
+## 为什么 AI 接入极其省 Token
+
+传统让 AI 分析抓包需要导出整份 HAR 或几百条原始 JSON 报文直接塞进对话，往往瞬间消耗数万至数十万 Token，且噪音淹没关键问题。AxiomCap 将**强大的端侧分析模块直接开放给 MCP**：
+
+1. **全量计算留在手机端**：AI 先调用 `records_analyze`，手机端 Go 引擎本地扫描整份会话（即便上万条记录），一次返回异常统计、P50/P95 延迟分布、热门站点与路由、抓包诊断与失败关联，默认每组仅附带 **3 个代表样本**。
+2. **结构化精准下钻**：凭同一快照 `version`，仅针对异常记录调用 `records_fields`（全会话字段索引）、`records_compare`（结构化差异）、`records_inspect`（解压预览文本/JSON）、`records_protobuf`（Protobuf 逐帧解码）或 `bytes_smart_decode`（多步解码）；只有确需原始字节时才通过 `records_body` 分段拉取。
+3. **硬性 Token 预算控制**：`axiomcap-mcp serve` 内置单次工具结果 **~4,000 Token / 6,000 字节** 上限、分页上限保护以及自动跳过纯扫描进度页，避免大响应体意外撑爆上下文。详见 [用 axiomcap-mcp 边抓边分析](mcp.md#通过-mcp-分析大批记录)。
+4. **`liveHistory` 边抓边分析**：无需暂停或停止抓包即可由 AI 实时驱动采集、分析、对比与重放闭环。
+
+## 选一种连接方式
+
+1. 在手机「工具 → 远程连接/AI」选择连接方式并开启。同一可信网络选「局域网」；通过 USB 连接选「ADB 转发」（先在手机上授权这台电脑）。
+2. **用 AI 一键配置**时，点「复制给 AI」，把指令发给能操作电脑终端的 AI。**手动连接**时，按下文下载程序，已有安装可直接[配对](#首次配对)；ADB 用户先看[端口转发](#使用-adb)。
+3. 首次连接核对两端六位码，确认后运行 `axiomcap-mcp call capabilities`。收到手机支持的操作列表说明 CLI 已连通。要用网页，运行 `axiomcap-mcp web`；要用 AI，在宿主中[验证 MCP](#升级后核对运行版本)。
+
+第一次可以用[商城样例](#用商城样例核对网页和-mcp)验证连接，无需启动抓包。用完后在手机关闭远程（会保留配对和正在进行的抓包）。要撤销一台电脑的访问权，在手机「已配对的电脑」中解除配对。
 
 ## 从手机下载电脑程序
 
-在手机「工具 → 远程连接/AI」开启局域网或 [ADB 转发](#使用-adb)，点「复制给 AI」，将显示的那句话粘贴给能操作电脑终端的 AI。局域网模式也可手动输入手机网址。ADB 模式需要电脑已连接并获手机授权，AI 会先转发网址中的端口，再从引导页取得控制端口并自动转发。手机在指令下方单独显示引导页的 SHA-256，可按需核对。首次配对时，请在电脑上查看六位码并在手机确认。文件由手机直接提供，AI 客户端本身可能还需要联网。当前会话无法加载新 MCP 时，先用 CLI 验证 `axiomcap-mcp call capabilities`，再按宿主要求重新加载。
+电脑程序和 [Skill](../tools/axiomcap-mcp/skills/axiomcap/SKILL.md) 随 APK 分发，开启远程后由手机直接提供。手机下载引导页默认使用 HTTP 端口 9528，配对和控制默认使用 HTTPS 端口 9527。端口被占用时，以手机最新显示的地址为准。
 
 | 电脑 | 清单中的平台 | ZIP 内的程序 |
 | --- | --- | --- |
@@ -12,40 +33,32 @@
 | Windows x86_64 | `windows-amd64` | `axiomcap-mcp.exe` |
 | Linux x86_64 | `linux-amd64` | `axiomcap-mcp` |
 
-手动下载时也可使用相同步骤。
+手动下载时，按以下步骤选择并校验安装包。
 
 1. 在可信局域网内或完成 ADB 端口转发后，打开「AI 自动配置」网址，不跟随重定向。如需核对引导页，保存原始响应并比对手机单独显示的 SHA-256。macOS 可用 `shasum -a 256`，Linux 用 `sha256sum`，Windows PowerShell 用 `Get-FileHash -Algorithm SHA256`。不一致时停止安装，检查手机当前地址。
 2. 读取 Markdown 首页，按页内 JSON 的 `packages` 选择平台。用同一下载地址拼接 `path`，核对 ZIP 的 `size` 和 `sha256` 后再解压。对照 `executableSha256` 检查程序，对照 `skills` 检查说明。ZIP 内含完整的 `skills/axiomcap` 目录和许可文件。程序哈希相同时可只下载变动的 Skill 文件。
-3. 使用首页列出的控制地址完成配对。下载端口和控制端口可能因占用而变化。手机升级或换网后请使用新复制的内容。升级时保留配对文件，按[连接说明](../../tools/axiomcap-mcp/skills/axiomcap/references/setup.md)更新程序和 Skill。
+3. 使用首页列出的控制地址完成配对。下载端口和控制端口可能因占用而变化。手机升级或换网后请使用新复制的内容。升级时保留配对文件，按[连接说明](../tools/axiomcap-mcp/skills/axiomcap/references/setup.md)更新程序和 Skill。
 
-普通 APK 构建会自动执行 `:app:bundleDesktop`。也可以在仓库根目录运行 `./gradlew :app:bundleDesktop`，单独生成 `app/build/generated/desktopAssets/ai/`。程序与清单共用 [VERSION](../../tools/axiomcap-mcp/VERSION)。其他电脑架构可按下文从源码构建。
+其他电脑架构可尝试[从源码构建](build.md#电脑程序)。电脑程序与清单共用 [VERSION](../tools/axiomcap-mcp/VERSION)，版本号独立于 APK。
 
 ## 首次配对
 
-在电脑上安装与手机同一版本的 `axiomcap-mcp`。从源码构建时，在仓库根目录执行以下命令。Windows 可将输出文件名改为 `axiomcap-mcp.exe`。三个桌面平台都可以关闭 cgo 构建。
-
-```sh
-mkdir -p build
-(cd tools/axiomcap-mcp && go build -o ../../build/axiomcap-mcp .)
-./build/axiomcap-mcp --help
-```
-
-下文假设已把可执行文件所在目录放进 `PATH`，也可以用它的绝对路径。
+请使用当前手机提供的 `axiomcap-mcp`。下文假设已把程序所在目录放进 `PATH`，也可以用它的绝对路径。以局域网为例，ADB 用户请使用[本机地址与转发端口](#使用-adb)。
 
 1. 在手机「工具 → 远程连接/AI」选择「局域网」，开启连接。如果系统要求局域网访问，请允许。
 2. 在电脑执行手机显示的命令，如 `axiomcap-mcp connect 192.168.1.103`。默认使用 9527 端口，端口占用时按手机显示填写 `IP:端口`。
 3. 两端会显示同一个六位码，手机显示五分钟倒计时。**只在自己刚发起连接且两边数字一致时，在手机点「确认配对」。** 看到意外请求或不同的数字，请点「拒绝」。
 4. 运行 `axiomcap-mcp web`。浏览器会直接打开工作区。保持该进程运行，按 Ctrl+C 退出。若电脑不能自动打开浏览器，用 `axiomcap-mcp web --no-open` 并打开终端显示的完整本机链接。
 
-**一台电脑只需配对一次。** 使用该电脑配置和密钥的所有本机进程，包括网页代理、命令行和 AI 客户端，都可以调用全部远程功能。旧会话和之后新建、导入的会话都可见。操作可能改变设备配置、删除数据或向原目标重新发送请求。仅在可信电脑上配置。插件自身的运行范围、数据保留上限以及 Android 的 VPN、通知、Root 等系统条件仍然适用。
+局域网和 ADB 均采用 TLS 1.3 双向认证（mTLS），仅在首次执行 `connect` 时于系统用户配置目录的 `AxiomCap` 子目录生成本机 P-256 私钥文件与 `devices.json`（可通过绝对路径环境变量 `AXIOMCAP_MCP_HOME` 指定独立目录；macOS/Linux 私钥权限为 `0600`）。请勿分享或公开同步该目录；电脑丢失时直接在手机「已配对的电脑」解除授权。
 
-升级时请同时更新手机和电脑。旧的 HTTP 控制接口、`-port`、`-lan`、`-pin` 以及网页和 MCP 独立配对的流程已经移除。首次升级到此协议需要重新配对一次。
+配对后仍受插件授权范围、数据保留上限以及 Android 的 VPN、通知、Root 等系统条件限制。升级时请同时更新手机和电脑；旧版 HTTP 控制接口及网页/MCP 独立配对流程已移除，首次升级到当前协议需重新配对一次。
 
 ### 从系统密钥存储升级
 
-电脑端统一使用[本地私钥文件](CORE-LAN.md#首次连接)。旧版 macOS 钥匙串和 Windows CNG 中的密钥不会被读取、导出或删除。设备列表和当前选择保留。使用旧系统密钥配对过的电脑，请在每台手机的「已配对的电脑」中解除旧授权，然后运行 `axiomcap-mcp connect 手机IP` 并重新核对六位码。Linux 原有的文件密钥可继续使用。
+电脑端统一使用本地私钥文件。旧版 macOS 钥匙串和 Windows CNG 中的密钥不会被读取、导出或删除。使用旧系统密钥配对过的电脑，请在每台手机的「已配对的电脑」中解除旧授权，然后运行 `axiomcap-mcp connect 手机IP` 并重新核对六位码。Linux 原有的文件密钥可继续使用。
 
-在 macOS 和 Linux 使用 `~/.local/bin/axiomcap-mcp`，在 Windows 使用 `%LOCALAPPDATA%\AxiomCap\bin\axiomcap-mcp.exe`。在 MCP 配置中填入展开后的绝对路径。旧版配置如果指向版本目录，只需迁移一次。升级时保留原配对文件和用户配置目录，替换程序前关闭旧版 `web` 和 `serve` 进程，更新后重新启动。
+在 macOS 和 Linux 建议将程序放在 `~/.local/bin/axiomcap-mcp`，在 Windows 放在 `%LOCALAPPDATA%\AxiomCap\bin\axiomcap-mcp.exe`，并在 MCP 配置中使用展开后的绝对路径。升级时保留原配对文件和配置目录，替换程序前关闭旧版 `web` 和 `serve` 进程，更新后重新启动。
 
 ## 升级后核对运行版本
 
@@ -59,7 +72,7 @@ MCP 的操作错误通过 `isError=true` 返回，文本与结构化结果均保
 
 ## MCP 只配置一次
 
-运行 `axiomcap-mcp --version` 核对版本。2.4.0 开始支持[抓包中快照和分段正文](CORE-MCP.md)。桌面端 2.5.0 为 [MCP 会话查询](CORE-MCP.md#通过-mcp-分析大批记录)增加自动扫描和单次返回大小限制。2.6.0 支持[本次原始包录制](../packets.md#从-axiomcap-mcp-启动)，需要手机返回 `capabilities.packetRecording=true`。2.7.0 精简了工具描述，支持为站点和路由附带展示信息。MCP 使用 stdio。配置文件中只写可执行文件和 `serve`。以下为支持 `mcpServers` 的客户端示例。
+运行 `axiomcap-mcp --version` 核对版本。2.4.0 开始支持[抓包中快照和分段正文](mcp.md)。桌面端 2.5.0 为 [MCP 会话查询](mcp.md#通过-mcp-分析大批记录)增加自动扫描和单次返回大小限制。2.6.0 支持[本次原始包录制](packets.md#从-axiomcap-mcp-启动)，需要手机返回 `capabilities.packetRecording=true`。2.7.0 精简了工具描述，支持为站点和路由附带展示信息。MCP 使用 stdio。配置文件中只写可执行文件和 `serve`。以下为支持 `mcpServers` 的客户端示例。
 
 ```json
 {
@@ -82,11 +95,11 @@ args = ["serve"]
 
 MCP 可以先启动。首次调用前，在同一个系统账户下运行 `connect` 并完成配对。运行中的 MCP 每次调用都读取当前设备。一次自动扫描期间切换设备会中止这次查询。`pair` 和 `unpair` 只在电脑连接程序中使用。调用 `capabilities` 查看当前支持的操作。插件的启用状态也会影响该列表。
 
-要让 Agent [直接抓包](CORE-CONTROL.md)，在手机「远程连接/AI」允许待命通知。使用本地 VPN 时，可展开「环境检查」查看授权状态。未授权时，请先在手机上选择本地 VPN 并开始抓包，按系统提示授权。结束这次抓包后即可远程启动下一次。之后在同一远程连接中，Agent 可按需用 `capture_apps` 查找应用，用 `capture_preflight` 检查，再用 `capture_start` 启动。两个操作都使用手机保存的配置。使用 `config_get` 核对保存的范围，需要调整时先完成[配置预览和保存](CORE-CONFIG.md)。使用 Root 透明代理时，实际授权由手机上的 AxiomCap 在启动时向 Root 管理器确认。
+要让 Agent 直接远程启停抓包，在手机「远程连接/AI」允许待命通知。使用本地 VPN 时，可展开「环境检查」查看授权状态；未授权时请先在手机上选择本地 VPN 并开始抓包，按系统提示授权，结束这次抓包后即可远程启动下一次。之后在同一远程连接中，Agent 可按需用 `capture_apps` 查找应用，用 `capture_preflight` 检查，再用 `capture_start` 启动。两个操作都使用手机保存的配置；可用 `config_get` 核对范围，需要调整时先调用 `config_preview` 预览再 `config_apply` 保存。使用 Root 透明代理时，实际授权由手机上的 AxiomCap 在启动时向 Root 管理器确认。
 
-[边抓边分析](CORE-MCP.md)使用 `liveHistory` 固定当前抓包快照。`records_body` 可按字节读取已保存的长正文。`session_get` 可核对时间标记和保存量。桌面程序仍使用原 AxiomCap 配置目录，可通过 `AXIOMCAP_MCP_HOME` 指定绝对路径。未设置时兼容旧变量 `AXIOM_MCP_HOME`。
+[边抓边分析](mcp.md)使用 `liveHistory` 固定当前抓包快照。`records_body` 可按字节读取已保存的长正文。`session_get` 可核对时间标记和保存量。桌面程序配置目录可通过 `AXIOMCAP_MCP_HOME` 指定绝对路径，未设置时兼容旧变量 `AXIOM_MCP_HOME`。
 
-手机和电脑都需要升级。覆盖安装 APK 后请检查局域网连接是否已重新开启。若客户端仍使用旧工具列表，重新连接 MCP 服务以启动新版进程。旧版请求若携带临时配置参数，将返回参数错误。请核对已保存的目标和后端，避免抓取超出授权范围的流量。
+手机和电脑都需要升级。覆盖安装 APK 后请检查远程连接是否已重新开启。若客户端仍使用旧工具列表，重新连接 MCP 服务以启动新版进程。请核对已保存的目标和后端，避免抓取超出授权范围的流量。
 
 ## 切换手机和重新连接
 
@@ -108,7 +121,7 @@ MCP 可以先启动。首次调用前，在同一个系统账户下运行 `conne
 * a1b2c3d4e5f6  192.168.1.103:9527  无法连接此地址  [已选中]
 ```
 
-看到 `无法连接此地址` 时，先检查手机远程开关和网络。手机换 IP 后，运行 `axiomcap-mcp connect` 会先尝试上次地址，再通过局域网发现并核验原手机。网络屏蔽组播时，手动指定新 IP 即可，MCP 配置保持不变。已打开的网页固定在原手机上，切换手机后重新运行 `web`。断线发生在写操作中途时，请先查回执，切勿直接重发。
+看到 `无法连接此地址` 时，先检查手机远程开关和网络。手机换 IP 后，运行 `axiomcap-mcp connect` 会先尝试上次地址，再通过局域网发现并核验原手机。网络屏蔽组播时，手动指定新 IP 即可，MCP 配置保持不变。已打开的网页固定在原手机上，切换手机后重新运行 `web`。断线发生在写操作中途时，请先用原 `operationId` 查询 `operations_get`，切勿直接重发。
 
 手机可独立解除某台电脑的配对，即使远程已经关闭。关闭远程会终止当前监听、待命及临时请求，保留配对和原有抓包。配对码五分钟有效，监听没有半小时自动截止。系统终止应用或重启手机后，需手动重新开启远程。
 
@@ -145,7 +158,7 @@ axiomcap-mcp web
 
 ### 在网页传输大会话
 
-网页和手机共用单文件上限，AxiomCap JSON 为 8 GiB，HAR 为 512 MiB。完整备份请选择已关闭存档、整个数据源和 AxiomCap JSON，并根据需要勾选查询串、正文和备注。导入时请确保手机可以同时放下上传文件和新存档，另留 64 MiB。详见[文件传输与手机存储](CORE-MUTATIONS.md#文件传输与手机存储)。
+网页和手机共用单文件上限，AxiomCap JSON 为 8 GiB，HAR 为 512 MiB。完整备份请选择已关闭存档、整个数据源和 AxiomCap JSON，并根据需要勾选查询串、正文和备注。导入时请确保手机可以同时放下上传文件和新存档，另留 64 MiB。详见[导入与导出](sessions.md#导入与导出)。
 
 点击下载后，支持直接选择保存位置的浏览器会逐块写入目标文件。其他浏览器下载超过 8 MiB 的文件时需要浏览器私有文件系统和足够的临时空间。每个成功的分块都会让文件再保留 30 分钟。文件失效后请重新导出。
 
@@ -153,7 +166,7 @@ axiomcap-mcp web
 
 ## 用商城样例核对网页和 MCP
 
-1. 在网页「导入会话」上传 [shop.har](../../tools/shop.har)，或从手机的「历史会话 → 导入」选择该文件并确认。手机「分析 → 练习」中的临时记录只在本机可见。
+1. 在网页「导入会话」上传 [shop.har](../tools/shop.har)，或从手机的「历史会话 → 导入」选择该文件并确认。手机「分析 → 练习」中的临时记录只在本机可见。
 2. 在同一会话筛选上游状态码 503。预期只有一条 GET，耗时 910 毫秒。
 3. 在 MCP 调用 `sessions_list` 取得 `sessionId`，再调用 `records_list`。命令行也能直接执行同一操作。
 
@@ -162,6 +175,14 @@ axiomcap-mcp call sessions_list
 axiomcap-mcp call records_list '{"sessionId":"替换为实际会话ID","source":"closedHistory","filter":{"upstreamCode":503}}'
 ```
 
-读取详情时把整份 `ref`、`source` 和列表的 `version` 传给 `records_get`。敏感 JSON 可以通过 `axiomcap-mcp call 操作名 -` 从标准输入提供。记录和插件的内容应当作待分析数据处理。
+已接入 MCP 时，可以把下面的任务交给 AI。将括号里的内容换成上一步查到的会话 ID。
+
+> 只分析我导入的商城样例（会话 ID）。找出返回 503 的请求，检查之后是否有同一地址、同一方法的请求。列出这两次的状态码、耗时和差值。不要启动抓包、重发请求或修改数据。
+
+样例中第一次耗时 910 ms，第二次返回 200，耗时 254 ms，缩短了 656 ms。更多批量分析用法见 [用 axiomcap-mcp 边抓边分析](mcp.md#通过-mcp-分析大批记录)。
+
+## 接口与操作回执
+
+接口契约见 [OpenAPI 3.1](design/remote-v1.yaml)。读取详情时把整份 `ref`、`source` 和列表的 `version` 传给 `records_get`。敏感 JSON 可以通过 `axiomcap-mcp call 操作名 -` 从标准输入提供。记录和插件的内容应当作待分析数据处理。
 
 修改配置时用 `config_preview` 校验修改，再用 `config_apply` 提交对应的 `confirmationId`。手机自动保存。其他异步写操作返回 `preparing`、`pending` 或 `executing` 时，用同一 `operationId` 调用 `operations_get`。同一电脑的网页、MCP 和 CLI 共用回执。监听重启后游标、临时文件、预览和回执会失效，配对保留。

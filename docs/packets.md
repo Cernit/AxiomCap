@@ -1,5 +1,7 @@
 # 查看连接内容与录制原始包
 
+[首页](../README.md) · [文档目录](README.md) · [选择抓包方式](getting-started.md#选择抓包方式) · [录制 IP 包](#额外录制-ip-包) · [TCP 分帧](#协议提示与-tcp-分帧) · [导出 PCAPNG](#存储与导出)
+
 ## 从一条连接开始
 
 在 **本地 VPN** 和 **Root 透明代理** 下开始调试抓包。即使关闭原始包，实时记录和历史会话的记录详情仍提供 **查看双向内容**。HTTP 等已解析请求的入口在 **概览**。同一条连接上的多个请求共用一份连接内容，同时连到同一地址的不同连接各自保存。旁路、重放以及旧会话不会补录这些数据。
@@ -23,7 +25,7 @@
 
 ## 从 axiomcap-mcp 启动
 
-从 `axiomcap-mcp 2.6.0` 起，已配对的电脑可以直接指定本次选项。先用 `capabilities` 确认手机返回 `packetRecording=true`。已保存的抓包方式须为本地 VPN 或 Root 透明代理，范围须为单个独占 UID 的测试应用。Root 的实际转发能力在启动时验证。满足[后台启动条件](design/CORE-STANDBY.md)时，手机工作区可以关闭。
+从 `axiomcap-mcp 2.6.0` 起，已配对的电脑可以直接指定本次选项。先用 `capabilities` 确认手机返回 `packetRecording=true`。已保存的抓包方式须为本地 VPN 或 Root 透明代理，范围须为单个独占 UID 的测试应用。Root 的实际转发能力在启动时验证。手机开启远程待命并允许通知后（见[远程连接](remote.md#mcp-只配置一次)），手机工作区可以关闭。
 
 ```sh
 axiomcap-mcp call capabilities

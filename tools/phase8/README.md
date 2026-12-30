@@ -1,6 +1,6 @@
 # 阶段 8 跨端分析复验
 
-[分析工具与结果](../../docs/design/CORE-TOOLS.md) · [同样本输入](../fixtures/core/analysis-tools.json) · [公开样例](../../docs/design/remote-v1-tools.json)
+[同样本输入](../fixtures/core/analysis-tools.json) · [公开样例](../../docs/design/remote-v1-tools.json) · [OpenAPI 3.1](../../docs/design/remote-v1.yaml)
 
 在仓库根目录执行。需要 Go、JDK 21、Android SDK、Node.js 22 以上、uv 和本机 Chromium 内核浏览器。仅第一节可不接手机。
 
