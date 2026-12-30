@@ -48,21 +48,15 @@ internal fun HttpsScopeEditor(app: CapApp) {
     var editing by rememberSaveable { mutableStateOf(false) }
     InfoRow(uiText(R.string.https_inspection_scope), policy.summary, color = Active, icon = Glyph.ListFilter) { editing = !editing }
     if (!editing) return
-    val revision = remember { app.workspace.revision("https") }
+    val revision = remember(policy) { app.workspace.revision("https") }
     var only by remember(policy) { mutableStateOf(policy.only.joinToString("\n")) }
     var exclude by remember(policy) { mutableStateOf(policy.exclude.joinToString("\n")) }
     var bypass by remember(policy) { mutableStateOf(policy.bypass) }
-    var autoBypass by remember(policy) { mutableStateOf(policy.autoBypass) }
     var error by remember { mutableStateOf("") }
     Column(Modifier.gutter()) {
         Segments(listOf(uiText(R.string.inspect_by_domain), uiText(R.string.pass_through_all)), if (bypass) 1 else 0) { bypass = it == 1 }
     }
     if (!bypass) {
-        HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
-            Label(uiText(R.string.auto_passthrough_rejected_tls), Modifier.weight(1f), size = 14)
-            Toggle(autoBypass, uiText(R.string.auto_passthrough_rejected_tls)) { autoBypass = it }
-        }
-        Note(uiText(R.string.auto_passthrough_rejected_tls_note))
         Note(uiText(R.string.one_domain_per_line_example_test))
         Section(uiText(R.string.inspect_only_these_domains), uiText(R.string.leave_blank_for_all))
         Entry(only, Modifier.fillMaxWidth().gutter(), "api.example.test", true, description = uiText(R.string.domains_to_inspect), minRows = 2) {
@@ -80,7 +74,7 @@ internal fun HttpsScopeEditor(app: CapApp) {
         Act(uiText(R.string.save_scope), Modifier.weight(1.5f), enabled = !app.busy) {
             runCatching {
                 val next = if (bypass) policy.copy(bypass = true)
-                    else HttpsPolicy(false, HttpsPolicy.parseLines(only), HttpsPolicy.parseLines(exclude), autoBypass)
+                    else policy.copy(bypass = false, only = HttpsPolicy.parseLines(only), exclude = HttpsPolicy.parseLines(exclude))
                 app.updateHttpsPolicy(next, revision)
             }.onSuccess { editing = false }.onFailure { error = it.message ?: uiText(R.string.check_domains) }
         }
