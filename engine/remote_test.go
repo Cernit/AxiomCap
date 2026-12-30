@@ -196,6 +196,15 @@ func (d *remoteTest) pair(name string) testPeer {
 	return p
 }
 
+func (d *remoteTest) revoke(p testPeer) {
+	d.t.Helper()
+	d.host(command{Op: "remoteRevoke", ID: p.id})
+	// The client can pool a connection before the server marks it idle.
+	// Revocation may close it in that window, so check the revoked
+	// identity on a fresh connection.
+	p.http.CloseIdleConnections()
+}
+
 func TestRemoteReadAndIndependentRevocation(t *testing.T) {
 	d := startRemoteTest(t)
 	e := d.e
@@ -266,7 +275,7 @@ func TestRemoteReadAndIndependentRevocation(t *testing.T) {
 	var page recordsPage
 	d.post(ai, "records_list", q, 200, &page)
 	q.Cursor = page.Next
-	d.host(command{Op: "remoteRevoke", ID: ai.id})
+	d.revoke(ai)
 	d.post(ai, "records_list", q, 401, nil)
 	d.post(ai, "records_get", recordLookup{Ref: ref, Source: closedHistory}, 401, nil)
 	d.post(web, "records_get", recordLookup{Ref: ref, Source: closedHistory}, 200, nil)

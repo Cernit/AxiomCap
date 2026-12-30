@@ -466,7 +466,7 @@ func TestRevocationDuringCommitPreventsDeleteAndCannotUndoASend(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("loopback send did not start")
 	}
-	d.host(command{Op: "remoteRevoke", ID: mcp.id})
+	d.revoke(mcp)
 	unblock()
 	if r := waitAudit(target.ID); r.State != "outcome_unknown" || r.Record != child.Record || r.SourceRecord != x.ID || sent.Load() != 1 {
 		t.Fatal(r)

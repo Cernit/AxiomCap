@@ -238,7 +238,7 @@ func TestAnalysisRemoteGrants(t *testing.T) {
 	}
 	d.post(web, "snapshot_analyze", "{}", 404, nil)
 	d.post(web, "records_analyze", `{"sessionId":"`+id+`","source":"workingSet","ref":null}`, 400, nil)
-	d.host(command{Op: "remoteRevoke", ID: web.id})
+	d.revoke(web)
 	d.post(web, "records_analyze", "{}", 401, nil)
 }
 
@@ -466,7 +466,7 @@ func TestAnalysisRevokeDiscardsOnlyThatPeer(t *testing.T) {
 		return page.Next
 	}
 	left, right := start(web), start(ai)
-	d.host(command{Op: "remoteRevoke", ID: web.id})
+	d.revoke(web)
 	d.e.reads.mu.Lock()
 	pending := len(d.e.reads.analyses)
 	d.e.reads.mu.Unlock()

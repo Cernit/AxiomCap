@@ -240,7 +240,7 @@ func TestExtensionsRemotePermissionsAndCursors(t *testing.T) {
 	plugin.Action = "disable"
 	pluginCall(t, d.e, plugin)
 	d.post(ai, "records_tags", q, 409, nil)
-	d.host(command{Op: "remoteRevoke", ID: ai.id})
+	d.revoke(ai)
 	d.post(ai, "records_tags", q, 401, nil)
 	d.host(command{Op: "remoteRevoke", ID: web.id})
 	if len(d.e.reads.extensions) != 0 {
