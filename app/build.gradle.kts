@@ -1,6 +1,8 @@
 import groovy.json.JsonOutput
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.security.MessageDigest
+import org.gradle.api.GradleException
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 
 plugins {
@@ -14,6 +16,84 @@ val zygiskAssets = layout.buildDirectory.dir("generated/zygiskAssets")
 val sdk = androidComponents.sdkComponents.sdkDirectory
 val abis = providers.gradleProperty("axiom.abis").orElse("arm64-v8a,x86_64")
 val zygisk32 = providers.gradleProperty("axiom.zygisk32").orElse("false")
+
+data class AppVersion(val code: Int, val name: String)
+
+fun deriveVersionFromTag(rawTag: String): AppVersion {
+    val tag = rawTag.trim()
+    val match = Regex("""^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$""")
+        .matchEntire(tag)
+        ?: throw GradleException("Invalid axiom.versionTag '$rawTag'; expected vX.Y.Z or vX.Y.Z-(alpha|beta|rc).N")
+
+    val major = match.groupValues[1].toInt()
+    val minor = match.groupValues[2].toInt()
+    val patch = match.groupValues[3].toInt()
+    val stage = match.groupValues[4]
+    val pre = match.groupValues[5].takeIf { it.isNotEmpty() }?.toInt()
+
+    if (major !in 0..209) throw GradleException("Major version out of supported range (0..209): $tag")
+    if (minor !in 0..99) throw GradleException("Minor version out of supported range (0..99): $tag")
+    if (patch !in 0..99) throw GradleException("Patch version out of supported range (0..99): $tag")
+
+    val stageOffset = when (stage) {
+        "" -> 999
+        "alpha" -> {
+            if (pre == null || pre !in 0..299) throw GradleException("Prerelease number out of supported range (0..299): $tag")
+            1 + pre
+        }
+        "beta" -> {
+            if (pre == null || pre !in 0..299) throw GradleException("Prerelease number out of supported range (0..299): $tag")
+            301 + pre
+        }
+        "rc" -> {
+            if (pre == null || pre !in 0..299) throw GradleException("Prerelease number out of supported range (0..299): $tag")
+            601 + pre
+        }
+        else -> throw GradleException("Unsupported release stage '$stage' in tag '$rawTag'")
+    }
+
+    val code = ((major * 100 + minor) * 100 + patch) * 1000 + stageOffset
+    return AppVersion(code = code, name = tag.removePrefix("v"))
+}
+
+val appVersion = providers.gradleProperty("axiom.versionTag").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.let(::deriveVersionFromTag)
+    ?: AppVersion(code = 1, name = "0.1.0")
+
+fun signingSetting(envName: String, propName: String): String? =
+    providers.environmentVariable(envName).orElse(providers.gradleProperty(propName)).orNull
+        ?.takeIf { it.isNotBlank() }
+
+val releaseStorePath = signingSetting("ANDROID_KEYSTORE_PATH", "axiom.signing.storeFile")
+val releaseStorePassword = signingSetting("ANDROID_KEYSTORE_PASSWORD", "axiom.signing.storePassword")
+val releaseKeyAlias = signingSetting("ANDROID_KEY_ALIAS", "axiom.signing.keyAlias")
+val releaseKeyPassword = signingSetting("ANDROID_KEY_PASSWORD", "axiom.signing.keyPassword")
+val requireReleaseSigning = providers.gradleProperty("axiom.requireReleaseSigning").orNull?.toBoolean() == true
+
+val signingValues = mapOf(
+    "ANDROID_KEYSTORE_PATH" to releaseStorePath,
+    "ANDROID_KEYSTORE_PASSWORD" to releaseStorePassword,
+    "ANDROID_KEY_ALIAS" to releaseKeyAlias,
+    "ANDROID_KEY_PASSWORD" to releaseKeyPassword,
+)
+val hasAnySigningValue = signingValues.values.any { it != null }
+val missingSigningValues = signingValues.filterValues { it == null }.keys
+
+if (requireReleaseSigning && missingSigningValues.isNotEmpty()) {
+    throw GradleException("Release signing is required but missing: ${missingSigningValues.joinToString(", ")}")
+}
+if (hasAnySigningValue && missingSigningValues.isNotEmpty()) {
+    throw GradleException("Incomplete release signing configuration; missing: ${missingSigningValues.joinToString(", ")}")
+}
+
+val releaseStoreFile = releaseStorePath?.let { path ->
+    val resolved = File(path).let { if (it.isAbsolute) it else rootProject.file(path) }
+    if (!resolved.isFile) {
+        throw GradleException("Release keystore file does not exist: ${resolved.path}")
+    }
+    resolved
+}
 val buildEngine =
     tasks.register<Exec>("buildEngine") {
         workingDir(rootProject.file("engine"))
@@ -56,11 +136,28 @@ android {
         applicationId = "dev.axiomcap"
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersion.code
+        versionName = appVersion.name
         // Package dependent native libraries only for ABIs that include libaxiom.
         ndk { abiFilters.addAll(abis.get().split(',')) }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    signingConfigs {
+        if (releaseStoreFile != null) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            if (releaseStoreFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -124,6 +124,25 @@ axiomcap-mcp call records_analyze '{"sessionId":"本次会话ID","source":"liveH
 
 预检 `ready=false` 时先看 `blocker`。控制结果为 `pending` 或连接中断时，用原 `operationId` 调用 `operations_get` 查询，避免重复启动。系统收回 VPN 授权、限制后台启动或终止应用后，可能需要回到手机处理。
 
+## 持续集成与发版
+
+新建、重新打开或更新 PR 时，[CI](.github/workflows/ci.yml) 会并行检查以下内容。同一 PR 推送新提交后，旧检查会自动取消。
+
+- **Android**　对 `app` 和 `netlab` 运行 Debug Lint 和 JVM 单元测试。跳过原生库和桌面程序打包，无需连接设备或启动回显服务。可在 Actions 运行页面下载 `android-reports`，报告保留 7 天。
+- **Go**　分别在 `engine`、`remote` 和 `tools/axiomcap-mcp` 运行 `go mod tidy -diff`、`go vet` 和开启竞态检测的测试。
+- **网页与接口**　运行网页、Python 和 NetLab 回显服务的单元测试，校验 OpenAPI 契约及示例。
+
+以发布 `v0.1.0` 为例，在要发布的提交上创建并推送版本 tag。
+
+```sh
+git tag -a v0.1.0 -m "AxiomCap v0.1.0"
+git push origin v0.1.0
+```
+
+[Release](.github/workflows/release.yml) 会对新 tag 对应的提交重新运行全部 CI。通过后，工作流会使用 GitHub Environment `release` 中的签名密钥构建仅含 `arm64-v8a`（含 64 位 Zygisk 模块与内置桌面端）的正式签名 APK，完成签名与 16 KiB 对齐校验后发布到 GitHub Release。`v1.2.3` 这类 tag 会创建正式版，`v1.2.3-alpha.1`、`v1.2.3-beta.1` 和 `v1.2.3-rc.1` 会创建预发布版。其他格式的 tag 不触发发版。重跑工作流会保留已有的 Release。
+
+APK 的 `versionName` 与单调递增的 `versionCode` 由 tag 自动推导（不改写仓库源码）。发布页包含自动生成的更新说明、源码归档、`AxiomCap-<tag>-arm64-v8a.apk` 及 `SHA256SUMS.txt`。内置电脑程序保留在 APK 内，不单独作为 Release 附件发布。
+
 ## 其他
 
 1. ssl unpinning
