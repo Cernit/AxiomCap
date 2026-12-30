@@ -13,12 +13,12 @@
 | 深度分析会话与长会话管理 | [接口画像、值追踪与对比](sessions.md) · [找到失败后的重试](sessions.md#找到失败后的重试) · [长会话与大正文](sessions.md#长会话与大正文) · [HAR 与 JSON 导入导出](sessions.md#导入与导出) |
 | 类 Burp Suite 主动调试、改包与插件 | [重发器与断点](rules.md) · [快速改包与 JS 脚本](rules.md#快速改包) · [本地 Mock 和弱网模拟](rules.md#插件) |
 
-## 连接电脑与 AI（省 Token 架构）
+## 连接电脑与 AI
 
 先在手机「工具 → 远程连接/AI」选择[可信局域网或 ADB 转发](remote.md)，支持「复制给 AI」一键自动下载校验与配置。电脑配对一次后，**AI（MCP）、Web 工作区与 CLI** 共用授权。
 
 - **[手机、网页与 MCP 功能对照](features.md)**　按手机上的功能名称查找网页入口、MCP 工具和需要在手机上完成的操作。
-- **为什么极其省 Token**　手机端 Go 分析引擎在本地完成全量统计、接口聚合、P50/P95、字段索引与结构化对比，MCP 内置 ~4,000 Token 单次预算控制，AI 先拿全量摘要再精准抽样，详见 [用 MCP 边抓边分析](mcp.md#通过-mcp-分析大批记录)。
+- **[大批记录分析](mcp.md#通过-mcp-分析大批记录)**　先在手机上统计耗时和失败次数，再按需读取样例。这里列出了各类查询的分页和返回大小限制。
 - **桌面网页与配对**　[连接方式与配对](remote.md) · [打开 Web 工作区](remote.md#网页工作区) · [切换手机与换网重连](remote.md#切换手机和重新连接) · [用商城样例核对结果](remote.md#用商城样例核对网页和-mcp)。
 - **命令行与 MCP**　[安装与更新](../tools/axiomcap-mcp/skills/axiomcap/references/setup.md) · [配置 MCP](remote.md#mcp-只配置一次) · [边抓边分析](mcp.md) · [AI 技能说明](../tools/axiomcap-mcp/skills/axiomcap/SKILL.md)。
 

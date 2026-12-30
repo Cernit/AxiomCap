@@ -16,7 +16,7 @@
 
 ## 通过 MCP 分析大批记录
 
-桌面端 2.5.0 起，`axiomcap-mcp serve` 会控制单次查询进入 AI 上下文的数据量，结合手机端 Go 分析引擎的本地聚合，实现极省 Token 的大流量分析。
+桌面端 2.5.0 起，MCP 会限制会话和记录查询的单次返回量。可以先让手机汇总统计，再按同一快照查样本。
 
 1. 想知道总数、失败占比或耗时分布，先调用 `records_analyze`，传入 `sessionId` 和 `source`，可选 `filter`。手机统计整个快照中的匹配记录，默认每组给 3 个示例。核对 `report`、`matched`、`scanned` 和 `incomplete`。列表首页的 `matched` 可能还在增长。
 2. 用返回的 `version` 查看同一快照。可将示例 ID 与 `instanceId`、`sessionId` 组成 `ref` 查询 `records_get`。需要别的样本时再用 `records_list` 筛选或排序，例如 `{"category":"failures","order":"oldest"}` 作为 `filter`。
@@ -29,7 +29,7 @@
 | `records_body` | 1,024 字节 | 2,048 字节 |
 | 其他分页记录查询、`sessions_list` | 10 条 | 10 条 |
 
-桌面端 2.7.0 的工具定义直接标明上表限制。旧客户端沿用原有的手机页大小时，服务仍会按上表调小。手机按实际页大小签发游标。后续请求保持原参数和时间基准，仅更新 `cursor`。不要在 MCP 和 CLI 之间混用游标。
+从桌面端 2.7.0 起，工具定义会列出上表限制。旧客户端沿用原有的手机页大小时，服务仍会按上表调小。手机按实际页大小签发游标。后续请求保持原参数和时间基准，仅更新 `cursor`。不要在 MCP 和 CLI 之间混用游标。
 
 需要看域名和路由时，给 `records_analyze` 加上 `includeContext: true`。最终报告的 `sites.topSites` 和 `sites.topRoutes` 可直接查看 `host`，后者还有 `method` 和 `path`。路径预览会去掉查询串并遮盖常见标识符。默认只给代表记录 ID。接口用途需要结合请求证据判断，推测应明确标注。
 

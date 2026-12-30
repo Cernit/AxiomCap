@@ -81,16 +81,8 @@ UDP 标签是按报文结构推测的候选协议。连接列表显示首次匹�
 - 连接列表右上角的 **PCAPNG** 导出该会话全部已保存包，搜索条件不影响导出。连接时间线右上角的 **PCAPNG** 仅导出当前连接。采用 [PCAPNG](https://datatracker.ietf.org/doc/draft-ietf-opsawg-pcapng/) 和 [LINKTYPE_RAW](https://www.iana.org/assignments/pcap) 存储应用侧 TUN 接口上的 IPv4 / IPv6 包，保留方向与时间戳。可用 Wireshark 或 `tcpdump -nn -r 文件名.pcapng` 检查。
 - 连接内容与原始包可能含敏感信息。手机端的 PCAPNG 与二进制文件由用户通过系统文件选择器单独保存。普通会话导出、远程读接口和自动插件回调不包含这两份额外存档的字节。已导出的独立文件由用户管理。
 
-## 回归验证
+## 评估录制对延迟的影响
 
-在仓库根目录运行以下命令。测试采用本机合成数据和虚拟网络栈，主机安装了 tcpdump 时还会独立读取导出文件。
+评估游戏时建议在同一设备、相同场景和网络条件下交替测试直连、普通抓包与开启原始包。分别统计冷启动首字节、稳态 P50/P95/P99、测试端收发序号、本机漏记、存储增量和游戏帧时间。可先用内部测试服的带序号回显消息核对方向与载荷，再做长局、切后台和重连测试。
 
-```sh
-cd engine
-go test ./...
-go test -race ./internal/packets
-go test -run '^$' -bench 'Benchmark(Payload)?Tap$' -benchmem ./internal/packets
-go test -run '^$' -bench BenchmarkPayloadIndex -benchmem ./internal/packets
-```
-
-Tap 微基准只测缓冲入队。PayloadIndex 使用 10 万条合成连接，分别测量发布索引和打开单个连接的成本。评估游戏时建议在同一设备、相同场景和网络条件下交替测试直连、普通抓包与开启原始包。分别统计冷启动首字节、稳态 P50/P95/P99、测试端收发序号、本机漏记、存储增量和游戏帧时间。可先用内部测试服的带序号回显消息核对方向与载荷，再做长局、切后台和重连测试。
+开发者可另行运行[数据包录制基准测试](build.md#数据包录制基准测试)。

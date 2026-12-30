@@ -76,7 +76,7 @@ class WorkspaceSettingsTest {
             call("capture_status")
             val view = call("config_get")
             assertEquals(original.revision, view.str("savedRevision"))
-            val groups = listOf(AppGroup("阶段 4 测试", setOf("dev.test.app"))) + original.groups
+            val groups = listOf(AppGroup("远程设置测试组", setOf("dev.test.app"))) + original.groups
             val preview = json("expectedRevision" to original.revision, "patch" to json("groups" to groups.groupsJson()))
             val change = call("config_preview", preview).getJSONObject("change")
             val apply = json("expectedRevision" to original.revision, "confirmationId" to change.str("confirmationId"))

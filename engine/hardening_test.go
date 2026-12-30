@@ -889,7 +889,7 @@ func TestHardeningQUICPreconnectSingleConnection(t *testing.T) {
 	_ = http3.NextProtoH3
 }
 
-// Phase 4 (Design D): OID-free bundle_transport=shm emits clean MITM leaf + valid AXB2 v2 bundle file.
+// OID-free bundle_transport=shm emits clean MITM leaf + valid AXB2 v2 bundle file.
 func TestHardeningBundleShmTransportOIDFree(t *testing.T) {
 	upCerts, serverCert := makeTestUpstreamChain(t, "shm.example.test")
 
@@ -1027,7 +1027,7 @@ func TestHardeningBundleShmTransportOIDFree(t *testing.T) {
 	}
 }
 
-// Phase 4 regression: SHM cache hits must always re-spool after Companion unlinks the file
+// SHM cache hits must always re-spool after Companion unlinks the file
 // (process restart, multi-process late attach, or 32-slot ring eviction), and concurrent cold
 // misses across different packages share 1 Keystore signature while writing spools for both.
 func TestHardeningBundleShmCacheHitRespoolsAndMultiPkgSingleflight(t *testing.T) {

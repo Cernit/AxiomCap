@@ -89,6 +89,20 @@ uv run --with pyyaml --with jsonschema --with openapi-spec-validator python tool
 
 新增或更新依赖时，请同步核对[项目署名和用途](../app/src/main/java/dev/axiomcap/OpenSourceCatalog.kt)与[许可原文](../app/src/main/assets/notices/)。
 
+## 数据包录制基准测试
+
+在仓库根目录运行以下命令。测试采用本机合成数据和虚拟网络栈，主机安装了 tcpdump 时还会独立读取导出文件。
+
+```sh
+cd engine
+go test ./...
+go test -race ./internal/packets
+go test -run '^$' -bench 'Benchmark(Payload)?Tap$' -benchmem ./internal/packets
+go test -run '^$' -bench BenchmarkPayloadIndex -benchmem ./internal/packets
+```
+
+Tap 微基准只测缓冲入队。PayloadIndex 使用 10 万条合成连接，分别测量发布索引和打开单个连接的成本。
+
 ## 发布到 GitHub Releases
 
 仅维护者发布新版本时需要以下步骤。**推送匹配的版本标签会启动发布工作流。**

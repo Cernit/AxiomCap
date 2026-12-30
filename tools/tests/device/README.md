@@ -2,7 +2,7 @@
 
 [NetLab](../../../netlab/README.md) · [远程连接](../../../docs/remote.md)
 
-使用专用测试设备和可信 Wi-Fi。电脑准备 JDK 21、Android SDK、Go、uv 和 Python 3.9 以上版本。网页回归测试另用 Node.js 22 以上版本。在仓库根目录执行。只对测试设备操作，先确认没有活动 VPN或其他测试任务。推荐用 USB 做 ADB 控制，业务请求始终走 Wi-Fi。测放电时需另记供电和无线调试状态。
+使用专用测试设备和可信 Wi-Fi。电脑准备 JDK 21、Android SDK、Go、uv 和 Python 3.9 以上版本。网页回归测试另用 Node.js 22 以上版本。在仓库根目录执行。只对测试设备操作，先确认没有活动 VPN 或其他测试任务。推荐用 USB 做 ADB 控制，业务请求始终走 Wi-Fi。测放电时需另记供电和无线调试状态。
 
 ## 隔离构建
 
@@ -16,7 +16,7 @@ mkdir -p build/tests/device
 (cd tools/axiomcap-mcp && go build -o ../../build/tests/device/axiomcap-mcp .)
 ./gradlew -I tools/tests/device/isolated.gradle -Paxiom.abis=arm64-v8a \
   :app:assembleDebug :app:assembleDebugAndroidTest :netlab:assembleDebug :netlab:assembleDebugAndroidTest \
-  -x :app:buildZygisk -x :netlab:buildPhase2TestNative
+  -x :app:buildZygisk -x :netlab:buildAndroidTestNative
 for module in app netlab; do
   adb install -t "$module/build/outputs/apk/debug/$module-debug.apk"
   adb install -t "$module/build/outputs/apk/androidTest/debug/$module-debug-androidTest.apk"

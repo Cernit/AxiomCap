@@ -33,7 +33,7 @@ AxiomCap 支持**无需 VPN**与**免 Root**三套抓包后端，按需切换，
 
 | 抓包方式 | 系统 VPN | Root 权限 | 核心特点与适用场景 |
 | --- | :---: | :---: | --- |
-| **Root 透明代理** | **不占用** | 需要 | **无需 VPN 的主力模式**。可与现有 VPN / 代理无缝共存；IPv4 与 IPv6 独立探测转发（TCP 依次尝试 `REDIRECT → 内核 TPROXY → TUN`，UDP/QUIC 优先通过双向自检的内核 `TPROXY` 再回退 `TUN`）；网络游戏实测额外延迟 **< 10 ms**。完整支持 HTTPS、SSL Unpinning、HTTP/3、断点、改包、脚本、TCP/UDP 双向内容与单应用原始包（原始包需双栈走 TUN）。 |
+| **Root 透明代理** | **不占用** | 需要 | **无需 VPN 的主力模式**。可以保留现有系统 VPN。IPv4 与 IPv6 独立探测转发（TCP 依次尝试 `REDIRECT → 内核 TPROXY → TUN`，UDP/QUIC 优先通过双向自检的内核 `TPROXY` 再回退 `TUN`）。实际延迟取决于设备、网络和流量。完整支持 HTTPS、SSL Unpinning、HTTP/3、断点、改包、脚本、TCP/UDP 双向内容与单应用原始包（原始包需双栈走 TUN）。 |
 | **eBPF 旁路** | **不占用** | 采集端需要 | **不占 VPN 且无需安装抓包证书**。基于 eCapture 内核旁路只读读取 HTTP/1.x、HTTP/2 消息（手动订阅时 AxiomCap 自身不申请 Root）。无断点、实时改写、HTTP/3 和原始包。 |
 | **本地 VPN** | 占用 | **无需** | **无 Root 设备开箱即用**。需要系统 VPN 授权（会替换当前系统 VPN）。完整支持按应用抓包、HTTP/1/2/3、HTTPS、断点、改包、脚本、TCP 字节流、UDP 数据报及单应用 PCAPNG 原始包。IPv6 随当前网络自动适配。 |
 
