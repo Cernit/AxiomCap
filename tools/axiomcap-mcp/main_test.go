@@ -134,7 +134,7 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 	}
 	names := make([]string, 0, len(list.Tools))
 	for _, tool := range list.Tools {
-		if tool.Name != "server_info" { // Desktop-only. No phone route or permission.
+		if tool.Name != "server_info" && tool.Name != "records_body_export" { // Desktop tools have no dedicated phone route.
 			names = append(names, tool.Name)
 		}
 	}

@@ -54,13 +54,17 @@ type fieldsInput struct {
 	page
 }
 
-type bodyInput struct {
+type bodySelection struct {
 	sample
 	Direction string `json:"direction"`
 	Actual    bool   `json:"actual,omitempty" jsonschema:"Prefer Sent or Delivered; verify the returned message"`
-	Offset    int    `json:"offset,omitempty" jsonschema:"Start at 0, then nextOffset"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"Bytes, default 1024"`
-	Encoding  string `json:"encoding,omitempty" jsonschema:"Default/fallback base64"`
+}
+
+type bodyInput struct {
+	bodySelection
+	Offset   int    `json:"offset,omitempty" jsonschema:"Start at 0, then nextOffset"`
+	Limit    int    `json:"limit,omitempty" jsonschema:"Bytes, default 1024"`
+	Encoding string `json:"encoding,omitempty" jsonschema:"Default/fallback base64"`
 }
 
 type records struct {
@@ -475,7 +479,8 @@ func server(p *phone) *mcp.Server {
 	addRead[fieldGroups](s, p, "records_fields", "Count field names, directions and types across matched previews, up to 2048 groups.")
 	addRead[extension](s, p, "records_checks", "Group existing passive findings by plugin, rule and target. Distinguish unchecked, failed and clean.")
 	addRead[tags](s, p, "records_tags", "Evaluate enabled annotation plugins. Tag filters affect selected counts, not overall status.")
-	addRead[bodyInput](s, p, "records_body", "Raw range. Prefer records_inspect for JSON or records_protobuf for gRPC. Check encoding, partial and nextOffset.")
+	addRead[bodyInput](s, p, "records_body", "Small raw range. Check encoding, partial and nextOffset. For a whole body in a local file, use records_body_export.")
+	addBodyExport(s, p)
 	addRead[inspection](s, p, "records_inspect", "Inspect retained fields. part=body decodes compressed text and JSON previews. Check capabilities.detailFields.")
 	addRead[comparison](s, p, "records_compare", "Compare two records on this phone. Duration delta is right minus left. Check detailFields for content.")
 	addMutations(s, p)

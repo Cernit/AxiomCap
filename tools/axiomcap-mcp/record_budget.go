@@ -96,7 +96,7 @@ func fitRecordResult(name string, out map[string]any) (map[string]any, error) {
 			}
 		}
 	case "records_messages", "records_compare", "records_inspect", "records_explore":
-		out["mcpOmitted"] = "Long previews shortened. Use a smaller page or records_body for retained bytes."
+		out["mcpOmitted"] = "Long previews shortened. Use a smaller page, records_body for a range or records_body_export for a local file."
 		rows, _ := out["fields"].([]any)
 		if name == "records_messages" {
 			messages, _ := out["messages"].(map[string]any)

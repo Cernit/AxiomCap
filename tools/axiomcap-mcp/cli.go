@@ -31,7 +31,8 @@ const usage = `axiomcap-mcp · AxiomCap 电脑连接程序
   web [--no-open]                 启动本机网页
   serve                           启动 MCP stdio，无需填写地址
   --version                       显示本次执行的电脑程序版本
-  call 操作名 [JSON | -]          调用手机 API 或本机 server_info，- 从标准输入读取
+  call 操作名 [JSON | -]          调用手机 API 或电脑端工具，- 从标准输入读取
+  call records_body_export JSON   将单条请求或响应正文保存到电脑临时文件
 
 默认端口 9527。示例
   axiomcap-mcp connect 192.168.1.103
@@ -156,6 +157,9 @@ func (d *desktop) run(ctx context.Context, args []string, in io.Reader, out io.W
 				return errors.New("invalid_argument")
 			}
 			return json.NewEncoder(out).Encode(running.info())
+		}
+		if argument == "records_body_export" {
+			return d.phone("").exportBodyCLI(ctx, data, out)
 		}
 		if argument == "capabilities" {
 			caps, err := d.phone("").capabilities(ctx, json.RawMessage(data))
