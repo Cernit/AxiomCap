@@ -430,13 +430,13 @@ class CapApp : Application() {
         }
     }
 
-    suspend fun refreshCertificate() {
+    suspend fun refreshCertificate(syncUnpin: Boolean = true) {
         val status = certificateLock.withLock {
             val read = withContext(Dispatchers.IO) { CertificateStatus.read() }
             certificate = read
             read
         }
-        if (unpin.config.enabled && status.ca != null) {
+        if (syncUnpin && unpin.config.enabled && status.ca != null) {
             unpin.syncRenewedCaIfNeeded(
                 ca = status.ca,
                 captureApps = if (debug) captureSetup.apps else setup.apps,
@@ -609,7 +609,7 @@ class CapApp : Application() {
 
     // Only a successfully established capture replaces the session under inspection.
     fun activated(id: String, backend: String = setup.backend, applied: Setup = setup,
-        remoteStart: Boolean = false) {
+        remoteStart: Boolean = false, unpinSynced: Boolean = false) {
         rootTraffic = null
         rootCoverage = (rootSession as? RootProxy)?.coverage
         clearPacketOptions()
@@ -625,7 +625,7 @@ class CapApp : Application() {
         recordingStatus = Bridge.invoke("recordStatus").asRecordingStatus()?.takeIf { it.id == id }
         book.started(id, remoteStart)
         dropped = 0
-        if (captureSetup.capabilities.controlsTraffic && unpin.config.enabled) {
+        if (!unpinSynced && captureSetup.capabilities.controlsTraffic && unpin.config.enabled) {
             work {
                 unpin.syncCaptureState(
                     ca = certificate?.ca,

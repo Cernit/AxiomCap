@@ -122,12 +122,11 @@ func (r relay) checkUDP(ln *net.UDPConn, conf net.ListenConfig, network, host st
 	return nil
 }
 
-func (r relay) serveUDP(conf net.ListenConfig, network, host string, mark int) error {
+func openUDPListener(conf net.ListenConfig, network, host string) (*net.UDPConn, error) {
 	ln, err := udpSocket(conf, network, net.JoinHostPort(host, "0"), true)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer ln.Close()
 	// Binding loopback alone can't verify that foreign reply addresses
 	// are permitted. Bind a documentation address without sending to it.
 	foreign := "192.0.2.7:0"
@@ -136,9 +135,19 @@ func (r relay) serveUDP(conf net.ListenConfig, network, host string, mark int) e
 	}
 	probe, err := udpSocket(conf, network, foreign, false)
 	if err != nil {
-		return err
+		_ = ln.Close()
+		return nil, err
 	}
 	_ = probe.Close()
+	return ln, nil
+}
+
+func (r relay) serveUDP(conf net.ListenConfig, network, host string, mark int) error {
+	ln, err := openUDPListener(conf, network, host)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 	fmt.Println(ln.LocalAddr().(*net.UDPAddr).Port)
 	if mark == 0 {
 		return nil
@@ -150,7 +159,10 @@ func (r relay) serveUDP(conf net.ListenConfig, network, host string, mark int) e
 		return err
 	}
 	ready()
+	return r.serveUDPLoop(ln, conf, network)
+}
 
+func (r relay) serveUDPLoop(ln *net.UDPConn, conf net.ListenConfig, network string) error {
 	// Bound queued data across all peers. Never let one backlogged flow
 	// block the shared socket or create an unbounded number of goroutines.
 	var mu sync.Mutex

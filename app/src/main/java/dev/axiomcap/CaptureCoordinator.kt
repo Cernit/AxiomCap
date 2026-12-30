@@ -227,19 +227,22 @@ internal class CaptureCoordinator(private val app: CapApp) {
 
     // The service calls this only after controlBegin has rechecked ownership
     // and committed the start. No request can supply or override the setup.
-    suspend fun prepare(plan: CapturePlan): Setup {
+    suspend fun prepare(plan: CapturePlan, deferUnpinSync: Boolean = false): Setup {
         check(current === plan && !closing)
+        val unpinEnabled = app.unpin.config.enabled
         if (app.setup.capabilities.controlsTraffic) {
-            app.refreshCertificate()
+            app.refreshCertificate(syncUnpin = !unpinEnabled)
             check(current === plan && !closing)
         }
         val setup = app.setup
-        if (setup.capabilities.controlsTraffic && app.unpin.config.enabled) {
+        if (setup.capabilities.controlsTraffic && unpinEnabled) {
             app.unpin.rotateSessionMacKey()
             preSynced = true
-            app.unpin.syncCaptureState(ca = app.certificate?.ca, captureApps = setup.apps,
-                captureActive = true, sessionId = "")
-            check(current === plan && !closing)
+            if (!deferUnpinSync) {
+                app.unpin.syncCaptureState(ca = app.certificate?.ca, captureApps = setup.apps,
+                    captureActive = true, sessionId = "")
+                check(current === plan && !closing)
+            }
         }
         return setup
     }
