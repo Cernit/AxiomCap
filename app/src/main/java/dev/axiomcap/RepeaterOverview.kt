@@ -60,7 +60,7 @@ internal fun RepeaterOverview(
         }
         if (state.archive.loading) return@LazyColumn
         if (entries.isEmpty() && state.archive.issue.isEmpty()) item {
-            Empty(Glyph.Repeat2, "暂无重发请求", "从记录详情选择「发送到重发器」，或在这里新建请求。")
+            Empty(Glyph.Repeat2, "暂无重发请求", "点「从记录选择」添加已有请求，或新建空白请求。")
         }
         items(entries, key = { it.key }) { entry ->
             RepeaterEntryRow(entry) { open(entry) }

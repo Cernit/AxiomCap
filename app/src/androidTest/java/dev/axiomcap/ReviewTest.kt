@@ -101,6 +101,29 @@ class ReviewTest {
         ui.waitUntil(5000) { app.rows.none { it.str("Session") == session } }
     }
 
+    @Test fun partialContentIsNeutralAndDetailHasOneReplayAction() {
+        fun partial(index: Int, path: String, code: Int) = record(index, path, code = code).apply {
+            getJSONObject("Response").put("Partial", true)
+        }
+        seed(
+            partial(4, "/range", 206),
+            partial(5, "/truncated", 200),
+            partial(6, "/interrupted", 206).put("State", "响应不完整"),
+            record(7, "/timed", code = 206),
+        )
+        ui.onNode(hasText("/range") and hasText("206") and hasText("部分内容")).assertExists()
+        ui.onNode(hasText("/truncated") and hasText("不完整")).assertExists()
+        ui.onNode(hasText("/interrupted") and hasText("不完整")).assertExists()
+        ui.onNode(hasText("/timed") and hasText("280 ms")).assertExists()
+        tap("/range")
+        waitText("请求详情")
+        ui.onNodeWithText("发送到重发器").assertDoesNotExist()
+        ui.onNodeWithText("独立重放").assertDoesNotExist()
+        ui.onNodeWithText("重放").assertIsDisplayed().performClick()
+        waitText("确认发送")
+        ui.onNodeWithText("带入当前编辑").assertExists()
+    }
+
     @Test fun sitePresetsDirectoryAndPausePreserveSource() {
         seed()
         tap("分析")
@@ -408,7 +431,7 @@ class ReviewTest {
             val original = record(4, path, base)
             seed(original)
             tap(path)
-            tap("独立重放")
+            tap("重放")
             fun page(number: String) {
                 ui.onNodeWithContentDescription("参数值").performTextReplacement(number)
                 Espresso.closeSoftKeyboard()
@@ -424,7 +447,7 @@ class ReviewTest {
             waitText("重放对比")
             ui.waitUntil(5000) { origin.requests.size == 1 && app.rows.any { it.str("Parent") == original.str("ID") && it.optInt("Code") == 200 } }
             tap("查看原记录")
-            tap("独立重放")
+            tap("重放")
             ui.onNodeWithContentDescription("参数值").assertTextContains("1")
             page("3")
             tap("确认发送")
@@ -583,7 +606,7 @@ class ReviewTest {
             waitText("导入记录只读", true)
             tap("概览")
             waitText("HAR 仅供离线分析", true)
-            ui.onNodeWithText("独立重放").assertDoesNotExist()
+            ui.onNodeWithText("重放").assertDoesNotExist()
             ui.onNodeWithText("设置断点").assertDoesNotExist()
             ui.onNodeWithText("旁路只读", substring = true).assertDoesNotExist()
         } finally {

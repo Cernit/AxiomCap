@@ -91,6 +91,7 @@ class RepeaterTest {
         }
         tap(path)
         if (openTab) {
+            tap("重放")
             tap("发送到重发器")
             waitLabel("请求")
         }
@@ -592,7 +593,7 @@ class RepeaterTest {
         type("目标地址与参数", "$REPEATER_DEMO/changed")
         val live = ui.runOnIdle { app.repeater.active!! }
         icon("返回重发列表")
-        waitLabel("未发送")
+        waitLabel("草稿")
         tap("/echo")
         ui.runOnIdle {
             assertSame(live, app.repeater.active)
@@ -725,8 +726,10 @@ class RepeaterTest {
         )
         app.openFixture(json("Rows" to JSONArray().put(row)))
         sync { app.refresh(); app.book.select(session, WorkspaceTab.CAPTURE) }
+        tap("重发")
+        tap("从记录选择")
         tap(path)
-        tap("发送到重发器")
+        waitLabel("请求")
         ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("https://shop.example.test$path")
         ui.onNodeWithText("发送").assertIsDisplayed()
         ui.onNodeWithText("只读", substring = true).assertDoesNotExist()
@@ -949,7 +952,7 @@ class RepeaterTest {
     @Test fun oneShotEditorCanMoveUnsentChangesIntoANewTab() {
         LocalOrigin().use { server ->
             seed(server.port, openTab = false)
-            tap("独立重放")
+            tap("重放")
             waitLabel("带入当前编辑")
             type("参数值", "2")
             tap("发送到重发器")

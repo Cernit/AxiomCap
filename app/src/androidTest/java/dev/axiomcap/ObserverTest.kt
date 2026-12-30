@@ -429,8 +429,8 @@ class ObserverTest {
                 assertTrue(row.optBoolean("CanReplay"))
                 assertFalse(row.ticket())
                 ui.onNodeWithText("/observed?page=1").performClick()
-                ui.waitUntil(5000) { ui.onAllNodesWithText("独立重放").fetchSemanticsNodes().isNotEmpty() }
-                ui.onNodeWithText("独立重放").assertIsEnabled()
+                ui.waitUntil(5000) { ui.onAllNodesWithText("重放").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithText("重放").assertIsEnabled()
                 ui.onNodeWithText("设置断点").assertDoesNotExist()
                 ui.onNodeWithContentDescription("返回").performClick()
                 ui.onNodeWithText("停止").performClick()

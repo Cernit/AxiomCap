@@ -63,6 +63,35 @@ class SessionBookTest {
         for (id in ids.toList()) delete(id)
     }
 
+    @Test fun startupOpensLastSessionOnCaptureAndKeepsItsFilters() {
+        val id = sample()
+        val data = ui.runOnIdle {
+            app.book.select(id, WorkspaceTab.CAPTURE)
+            app.filter = RecordFilter(query = "cart")
+            SessionView().apply { page = WorkspaceTab.ANALYSIS }.snapshot(app, id).toString()
+        }
+        runBlocking { SessionJournal(app).write(id, data) }
+        val fresh = SessionBook(app)
+        val queue = app.openQueue
+        try {
+            runBlocking(Dispatchers.Main) {
+                app.filter = RecordFilter()
+                app.openQueue = 0
+                fresh.restoreLast()
+            }
+            ui.runOnIdle {
+                assertEquals(id, fresh.id)
+                assertEquals(WorkspaceTab.CAPTURE, app.tab)
+                assertEquals("cart", app.filter.query)
+            }
+        } finally {
+            runBlocking(Dispatchers.Main) {
+                fresh.view(id).writer?.cancelAndJoin()
+                app.openQueue = queue
+            }
+        }
+    }
+
     @Test fun returningFromTheSessionManagerRestoresTheRightEditorAndAnalysis() {
         val a = sample()
         val b = sample()

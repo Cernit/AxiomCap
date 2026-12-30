@@ -305,7 +305,13 @@ class SessionRowsTest {
         action("排序")
         tap("最早在前")
         tap("/trace/0")
-        tap("发送到重发器")
+        text("请求详情")
+        ui.onNodeWithText("发送到重发器").assertDoesNotExist()
+        ui.onNodeWithText("重放").assertDoesNotExist()
+        val detail = runBlocking { app.readRecord(session, app.selected) }
+        action("返回")
+        ui.runOnIdle { assertTrue(app.repeater.open(detail)) }
+        tap("重发")
         text("请求")
         ui.onNodeWithContentDescription("目标地址与参数").assertTextContains("http://paged.example.test/trace/0")
         ui.runOnIdle {
@@ -382,7 +388,8 @@ class SessionRowsTest {
         ui.waitUntil(10000) { app.currentWindow?.page?.let { !it.more && it.count == 1 } == true }
         tap("/trace/0")
         text("请求详情")
-        text("发送到重发器")
+        text("导出")
+        ui.onNodeWithText("发送到重发器").assertDoesNotExist()
         action("返回")
         ui.onNodeWithContentDescription("搜索当前会话记录").performTextClearance()
         text("/trace/1")

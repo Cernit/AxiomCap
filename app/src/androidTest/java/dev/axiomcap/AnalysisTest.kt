@@ -843,7 +843,7 @@ class AnalysisTest {
             seed(listOf(record))
             tap(path)
             waitText("请求详情")
-            tap("独立重放")
+            tap("重放")
             ui.onNodeWithContentDescription("参数值").performTextReplacement("2")
             Espresso.closeSoftKeyboard()
             tap("发送到重发器")
@@ -908,7 +908,7 @@ class AnalysisTest {
         for ((path, value) in listOf(pathA to "new + first", pathB to "second")) {
             tap(path)
             waitText("请求详情")
-            tap("独立重放")
+            tap("重放")
             val entry = ui.onAllNodesWithContentDescription("表单值")[0]
             entry.performScrollTo().assertTextContains("old value").performTextReplacement(value)
             Espresso.closeSoftKeyboard()
@@ -919,7 +919,7 @@ class AnalysisTest {
             Espresso.closeSoftKeyboard()
             Espresso.pressBack()
             waitText("请求详情")
-            tap("独立重放")
+            tap("重放")
             entry.performScrollTo().assertTextContains("old value")
             Espresso.pressBack()
             waitText("请求详情")
