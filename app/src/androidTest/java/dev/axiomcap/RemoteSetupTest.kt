@@ -100,12 +100,35 @@ class RemoteSetupTest {
         ui.onNodeWithText("复制给 AI").assertDoesNotExist()
         ui.onNodeWithText("adb forward --no-rebind tcp:9527 tcp:9527").assertExists()
         ui.onNodeWithText("axiomcap-mcp connect 127.0.0.1").assertExists()
+
+        val adb = RemoteState(port = 41001, setup = setup.copy(url = "http://127.0.0.1:42001/"))
+        ui.runOnIdle { state.value = adb }
+        val adbPrompt = "请通过 ADB 端口转发访问 http://127.0.0.1:42001/ 并按指引连接 AxiomCap"
+        ui.onNodeWithText(adbPrompt).assertIsDisplayed()
+        ui.onNodeWithText("adb forward", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("41001", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("复制给 AI").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(adbPrompt, copied) }
+        ui.onNodeWithContentDescription("复制引导页校验值").performClick()
+        ui.runOnIdle { assertEquals(setup.sha256, copied) }
+        ui.onNodeWithText("手动连接").performClick()
+        ui.onNodeWithText("adb forward --no-rebind tcp:41001 tcp:41001").assertExists()
+        ui.onNodeWithText("axiomcap-mcp connect 127.0.0.1:41001").assertExists()
+        ui.onNodeWithText("手动连接").performClick()
+        ui.onNodeWithText("41001", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun adbGuideUsesActualPortsAndClosesWithRemote() {
+        verifyGuide("127.0.0.1", lan = false)
     }
 
     // Explicit opt-in on an isolated LAN, as in RemoteLanTest.
     @Test fun guideUsesActualPortsAndClosesWithRemote() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("testLan") == "true")
-        val host = checkNotNull(app.lanLink()).cidr.substringBefore('/')
+        verifyGuide(checkNotNull(app.lanLink()).cidr.substringBefore('/'), lan = true)
+    }
+
+    private fun verifyGuide(host: String, lan: Boolean) {
         val remote = app.remote
         assertEquals(0, Bridge.invoke("remoteStatus").getInt("port"))
         // Reserve both defaults without accepting any connections.
@@ -114,9 +137,10 @@ class RemoteSetupTest {
                 control.bind(InetSocketAddress(host, 9527))
                 download.bind(InetSocketAddress(host, 9528))
                 val address = try {
-                    ui.runOnIdle { remote.startLan() }
+                    ui.runOnIdle { if (lan) remote.startLan() else remote.start() }
                     ui.waitUntil(8000) { !remote.busy }
                     val state = remote.state
+                    assertEquals(lan, state.lan.isNotEmpty())
                     assertTrue(remote.issue, state.port > 0 && state.port != 9527)
                     val setup = checkNotNull(state.setup)
                     val uri = URI(setup.url)
@@ -133,6 +157,7 @@ class RemoteSetupTest {
                     val index = get("/")
                     assertEquals(setup.sha256, index.toByteArray().sha256())
                     assertTrue("axiomcap-mcp connect $host:${state.port}" in index)
+                    if (!lan) assertTrue("forward --no-rebind tcp:${state.port} tcp:${state.port}" in index)
                     val manifest = get("/manifest.json")
                     assertTrue(manifest in index)
                     val skill = Json(manifest).getJSONArray("skills").objects().single { it.str("path").endsWith("/SKILL.md") }

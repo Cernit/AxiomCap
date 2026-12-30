@@ -229,7 +229,7 @@ func (e *Engine) startRemoteLocked(cmd command) (*remoteServer, error) {
 		},
 	}
 	c.current = s
-	if cmd.LAN != "" {
+	if cmd.APK != "" {
 		s.startSetupLocked(prefix, cmd.APK)
 	}
 	s.standbyLocked(captureDevice{BackgroundStart: cmd.Device.BackgroundStart})
