@@ -14,7 +14,7 @@ internal fun budgetLabel(mib: Int) = if (mib >= 1024) "${mib / 1024} GiB" else "
 internal fun bodyLabel(kib: Int) = if (kib >= 1024) "${kib / 1024} MiB" else "$kib KiB"
 
 internal data class RecordingOptions(val budgetMiB: Int = 1024, val bodyKiB: Int = 64 * 1024) {
-    val label get() = "${budgetLabel(budgetMiB)} · 单侧 ${bodyLabel(bodyKiB)}"
+    val label get() = uiText(R.string.per_side, budgetLabel(budgetMiB), bodyLabel(bodyKiB))
 
     companion object {
         val budgets = listOf(32, 128, 256, 512, 1024, 2048, 4096)
@@ -36,7 +36,7 @@ internal data class RecordingStatus(
     val payloadCount: Long? = null,
     val payloadWarning: String = "",
 ) {
-    val label get() = "$count 条 · ${bytes(bytesWritten)} / ${budgetLabel((limit shr 20).toInt())}"
+    val label get() = uiText(R.string.records, count, bytes(bytesWritten), budgetLabel((limit shr 20).toInt()))
 }
 
 internal data class PacketStatus(
@@ -44,7 +44,7 @@ internal data class PacketStatus(
     val invalid: Long, val issue: String,
 ) {
     val missed get() = queue + storage + overflow + invalid
-    val summary get() = "$flows 个连接 · $count 个包"
+    val summary get() = uiText(R.string.connections_packets, flows, count)
 }
 
 internal fun String.validServerFirstPort() = toIntOrNull()?.takeIf { it in 1..65535 && it != 53 }
@@ -61,9 +61,9 @@ internal fun Json.applyPacketOptions(launch: Json?) {
     check(recording != null && target.isNotBlank() && str("Mode") == "debug" &&
         (backend == Backend.VPN.id || backend == Backend.ROOT_PROXY.id) && str("Backend") == backend &&
         !has("Apps") && str("Target") == target
-    ) { "原始包录制范围已变更，请重新开始抓包" }
+    ) { uiText(R.string.packet_scope_changed_restart_capture) }
     val port = launch.optInt("ServerFirstPort")
-    check(port == 0 || port in 1..65535 && port != 53) { "服务端先发端口无效" }
+    check(port == 0 || port in 1..65535 && port != 53) { uiText(R.string.invalid_server_first_port) }
     recording.put("Packets", true)
     if (port != 0) recording.put("ServerFirstPort", port)
 }
@@ -78,21 +78,21 @@ private fun Json.payloadWarning() = optJSONObject("Payloads")?.let {
     val storage = it.optLong("StorageDrops")
     val issue = it.str("Issue").ifBlank { null }
     val reason = when {
-        queue > 0 && storage > 0 -> "（录制队列满 $queue 段，未能存盘 $storage 段）"
-        queue > 0 -> "（录制队列已满）"
-        storage > 0 -> if (issue == null) "（达到存储上限或写入失败）" else ""
+        queue > 0 && storage > 0 -> uiText(R.string.segments_queued_out_write_failures, queue, storage)
+        queue > 0 -> uiText(R.string.recording_queue_full)
+        storage > 0 -> if (issue == null) uiText(R.string.storage_limit_or_write_failure) else ""
         else -> return@let issue.orEmpty()
     }
-    listOfNotNull("本机会话漏记 ${queue + storage} 段连接内容$reason", issue).joinToString(" · ")
+    listOfNotNull(uiText(R.string.local_session_missed_connection_segments, queue + storage, reason), issue).joinToString(" · ")
 }.orEmpty()
 
 internal fun Json.recordingWarning() = listOfNotNull(
     str("Issue").ifEmpty { null },
-    optInt("Missed").takeIf { it > 0 }?.let { "$it 次记录更新未写入" },
-    optInt("BodyMisses").takeIf { it > 0 }?.let { "$it 段正文未能完整保留" },
+    optInt("Missed").takeIf { it > 0 }?.let { uiText(R.string.record_updates_lost, it) },
+    optInt("BodyMisses").takeIf { it > 0 }?.let { uiText(R.string.incomplete_body_segments, it) },
     payloadWarning().ifEmpty { null },
     packetStatus()?.let { p ->
-        p.issue.ifEmpty { if (p.missed > 0) "本机漏记 ${p.missed} 个包" else null }
+        p.issue.ifEmpty { if (p.missed > 0) uiText(R.string.missed_packets, p.missed) else null }
     },
 ).joinToString(" · ")
 
@@ -132,7 +132,7 @@ internal class RecordingStore(private val context: Context) {
 
     fun checkSpace() {
         check(StatFs(context.noBackupFilesDir.path).availableBytes > (16L shl 20)) {
-            "可用空间不足，请在「历史会话」删除不需要的会话或清理手机存储"
+            uiText(R.string.low_storage_delete_unneeded_sessions_in)
         }
     }
 
@@ -163,12 +163,12 @@ internal class RecordingStore(private val context: Context) {
         }
 
     suspend fun export(uri: Uri, session: String, index: Json, side: String): Long = withContext(Dispatchers.IO) {
-        val dest = context.contentResolver.openFileDescriptor(uri, "wt") ?: error("无法创建文件")
+        val dest = context.contentResolver.openFileDescriptor(uri, "wt") ?: error(uiText(R.string.cant_create_file))
         dest.use { writeBody(it, session, index, side) }
     }
 
     suspend fun exportPackets(uri: Uri, session: String, flow: Int): Long = withContext(Dispatchers.IO) {
-        val dest = context.contentResolver.openFileDescriptor(uri, "wt") ?: error("无法创建文件")
+        val dest = context.contentResolver.openFileDescriptor(uri, "wt") ?: error(uiText(R.string.cant_create_file))
         dest.use {
             Bridge.invoke("packetExport", "Path" to root, "Session" to session,
                 "ID" to flow.takeIf { it > 0 }?.toString(), "FD" to it.detachFd()).getLong("Bytes")
@@ -177,7 +177,7 @@ internal class RecordingStore(private val context: Context) {
 
     suspend fun exportStream(uri: Uri, session: String, connection: String, direction: String): Long =
         withContext(Dispatchers.IO) {
-            val dest = context.contentResolver.openFileDescriptor(uri, "wt") ?: error("无法创建文件")
+            val dest = context.contentResolver.openFileDescriptor(uri, "wt") ?: error(uiText(R.string.cant_create_file))
             dest.use {
                 Bridge.invoke("payloadExport", "Path" to root, "Session" to session, "ID" to connection,
                     "Action" to direction, "FD" to it.detachFd()).getLong("Bytes")

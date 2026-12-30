@@ -8,7 +8,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import java.util.Locale
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -38,9 +37,9 @@ internal class RemoteAccess(private val app: CapApp) {
     var reconnecting by mutableStateOf(false)
         private set
     val label get() = when {
-        reconnecting -> "等待局域网"
-        state.port == 0 -> "局域网 · ADB"
-        state.lan.isEmpty() -> "ADB 已开启"
+        reconnecting -> uiText(R.string.waiting_for_lan)
+        state.port == 0 -> uiText(R.string.lan_adb)
+        state.lan.isEmpty() -> uiText(R.string.adb_enabled)
         else -> state.lan.substringBefore('/')
     }
     private val lock = Mutex()
@@ -56,7 +55,7 @@ internal class RemoteAccess(private val app: CapApp) {
     fun approve(peer: RemotePeer) = change("remoteApprove", peer.id)
 
     fun permissionDenied() {
-        issue = "未获得局域网访问权限，请在系统设置中允许后重试。"
+        issue = uiText(R.string.local_network_permission_missing_grant_it)
     }
 
     internal fun networkLost(window: String) {
@@ -106,9 +105,9 @@ internal class RemoteAccess(private val app: CapApp) {
         val opening = op == "remoteStart" || op == "remoteStartLAN"
         try {
             val link = if (op == "remoteStartLAN") {
-                check(app.lanAllowed()) { "请先允许局域网访问。" }
+                check(app.lanAllowed()) { uiText(R.string.allow_local_network_access_first) }
                 checkNotNull(withContext(Dispatchers.IO) { app.lanLink() }) {
-                    "请连接有私有 IPv4 地址的 Wi-Fi 或有线网络。"
+                    uiText(R.string.connect_to_wi_fi_or_ethernet)
                 }
             } else null
             val result = withContext(Dispatchers.IO) {
@@ -135,7 +134,7 @@ internal class RemoteAccess(private val app: CapApp) {
                     }
                     val monitor = LanWatch(app, link, state.window, ::networkLost)
                     if (!monitor.start()) {
-                        issue = "无法跟踪当前网络，已关闭局域网连接。"
+                        issue = uiText(R.string.cant_track_network_changes_lan_access)
                         stop(state.window)
                         return@withLock
                     }
@@ -150,9 +149,9 @@ internal class RemoteAccess(private val app: CapApp) {
             throw e
         } catch (e: Exception) {
             issue = when (e.message) {
-                "not_found" -> "请求已失效，请在电脑上重新连接。"
-                "storage_failed" -> "无法读写配对列表。"
-                else -> e.message ?: "无法更新远程状态"
+                "not_found" -> uiText(R.string.request_expired_reconnect_from_the_computer)
+                "storage_failed" -> uiText(R.string.cant_read_or_write_paired_devices)
+                else -> e.message ?: uiText(R.string.cant_update_remote_status)
             }
         }
     }
@@ -227,18 +226,18 @@ internal fun RemotePairingSheet(remote: RemoteAccess) {
             }
             remote.refresh()
         }
-        Sheet("确认电脑配对", { remote.revoke(peer) }, footer = {
-            Footer("确认配对", "拒绝", { remote.revoke(peer) }, seconds > 0 && !remote.busy) { remote.approve(peer) }
+        Sheet(uiText(R.string.confirm_computer_pairing), { remote.revoke(peer) }, footer = {
+            Footer(uiText(R.string.pair), uiText(R.string.reject), { remote.revoke(peer) }, seconds > 0 && !remote.busy) { remote.approve(peer) }
         }) {
-            InfoRow("电脑", peer.client)
-            InfoRow("地址", peer.address, true)
+            InfoRow(uiText(R.string.computer), peer.client)
+            InfoRow(uiText(R.string.address), peer.address, true)
             Label(peer.code.chunked(3).joinToString(" "), Modifier.fillMaxWidth().padding(top = 12.dp),
                 32, Active, mono = true, align = TextAlign.Center)
-            val countdown = "剩余时间 %02d:%02d".format(Locale.ROOT, seconds / 60, seconds % 60)
-            Label(if (seconds > 0) countdown else "配对码已过期", Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            val countdown = uiText(R.string.pairing_time_left, seconds / 60, seconds % 60)
+            Label(if (seconds > 0) countdown else uiText(R.string.pairing_code_expired), Modifier.fillMaxWidth().padding(vertical = 6.dp),
                 14, if (seconds <= 30) Danger else Muted, mono = true, align = TextAlign.Center)
-            Note("请确认是你刚发起的连接，且电脑上的六位码完全一致。")
-            Note("远程开启时，这台电脑可查询可启动的应用、在后台开始或停止抓包、查看所有抓包内容、修改配置、删除会话和重放请求，无需再次确认。", true)
+            Note(uiText(R.string.make_sure_you_initiated_the_connection))
+            Note(uiText(R.string.while_remote_access_is_on_this), true)
             if (remote.issue.isNotBlank()) Note(remote.issue, true)
         }
     }
@@ -262,32 +261,32 @@ internal fun RemotePage(app: CapApp, close: () -> Unit) {
     Page(Feature.REMOTE.title, close, footer = {
         FooterRow {
             if (!active) StartRemoteButton(app, lan, Modifier.weight(1f))
-            else Act("关闭远程", Modifier.weight(1f), Style.DangerAlt, enabled = !remote.busy) { remote.stop() }
+            else Act(uiText(R.string.turn_off_remote_access), Modifier.weight(1f), Style.DangerAlt, enabled = !remote.busy) { remote.stop() }
         }
     }) {
         Scroll {
             if (remote.issue.isNotBlank()) Note(remote.issue, true)
             when {
-                remote.reconnecting -> Note("等待可用的 Wi-Fi 或有线网络，恢复后会自动重新监听。")
+                remote.reconnecting -> Note(uiText(R.string.waiting_for_wi_fi_or_ethernet))
                 !active -> {
-                    Section("连接方式", "已关闭")
+                    Section(uiText(R.string.connection_method), uiText(R.string.off))
                     Box(Modifier.gutter()) {
-                        Segments(listOf("局域网", "ADB 转发"), if (lan) 0 else 1) { lan = it == 0 }
+                        Segments(listOf(uiText(R.string.lan), uiText(R.string.adb_forwarding)), if (lan) 0 else 1) { lan = it == 0 }
                     }
-                    Note(if (lan) "请连接同一可信局域网。开启后，局域网内的电脑可下载连接程序和 AI 使用说明。访问手机数据仍需配对。"
-                        else "请先在可信电脑上连接并授权 ADB。开启后可复制指令给 AI 自动配置。手机仅监听本机地址。")
+                    Note(if (lan) uiText(R.string.connect_to_the_same_trusted_lan)
+                        else uiText(R.string.adb_connection_note))
                 }
                 else -> ConnectionInstructions(state)
             }
             val paired = state.peers.filterNot { it.pending }
-            Section("已配对的电脑", "${paired.size} 台")
-            if (paired.isEmpty()) Note("首次连接时，在手机上核对电脑显示的六位配对码。")
+            Section(uiText(R.string.paired_computers), uiText(R.string.devices, paired.size))
+            if (paired.isEmpty()) Note(uiText(R.string.on_first_connection_verify_the_computers))
             for (peer in paired) {
                 Section(peer.client, peer.address.ifBlank { peer.id.take(8) }) {
-                    Link("解除配对", Danger) { remote.revoke(peer) }
+                    Link(uiText(R.string.unpair), Danger) { remote.revoke(peer) }
                 }
             }
-            Note("已配对电脑可访问全部远程功能。关闭远程会断开连接，保留配对和当前抓包。")
+            Note(uiText(R.string.paired_computers_have_full_remote_access))
             StandbySettings(app)
             MutationHistory(state.audit)
         }

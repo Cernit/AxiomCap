@@ -8,16 +8,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-private val levels = linkedMapOf("high" to "高", "medium" to "中", "low" to "低", "info" to "提示")
-private val confidence = mapOf("certain" to "确定", "firm" to "较可信", "tentative" to "待确认")
-private val locations = mapOf(
-    "request.url" to "请求地址", "request.headers" to "请求头", "request.body" to "请求正文",
-    "response.headers" to "响应头", "response.body" to "响应正文",
+private val levels get() = linkedMapOf("high" to uiText(R.string.high), "medium" to uiText(R.string.medium), "low" to uiText(R.string.low), "info" to uiText(R.string.hint))
+private val confidence get() = mapOf("certain" to uiText(R.string.ok), "firm" to uiText(R.string.likely), "tentative" to uiText(R.string.tentative))
+private val locations get() = mapOf(
+    "request.url" to uiText(R.string.request_url), "request.headers" to uiText(R.string.request_headers), "request.body" to uiText(R.string.request_body),
+    "response.headers" to uiText(R.string.response_headers), "response.body" to uiText(R.string.response_body),
 )
 
 private fun Json.findings() = optJSONArray("Findings")?.objects().orEmpty()
 private fun Json.evidenceTab() = if (str("location").startsWith("response.")) 2 else 1
-private fun Json.level() = levels[str("severity")] ?: "提示"
+private fun Json.level() = levels[str("severity")] ?: uiText(R.string.hint)
 @Composable
 private fun Json.tint() = when (str("severity")) {
     "high" -> Danger
@@ -63,13 +63,13 @@ internal fun PassiveStatus(app: CapApp, rows: List<Json>, open: () -> Unit) {
     }
     HLine(Modifier.fillMaxWidth().background(Base).clickable(onClick = open).gutter().heightIn(min = 40.dp), 8) {
         IconLine(Glyph.ShieldCheck, color, 16)
-        Label("被动检查", size = 13, color = Body, bold = true)
+        Label(uiText(R.string.passive_checks), size = 13, color = Body, bold = true)
         Label(buildList {
-            if (stats.flagged > 0) add("${stats.flagged} 条有发现")
-            else add("已检查 ${stats.checked} 条")
-            if (stats.high > 0) add("高 ${stats.high}")
-            if (stats.pending > 0) add("待查 ${stats.pending}")
-            if (stats.incomplete > 0) add("未完成 ${stats.incomplete}")
+            if (stats.flagged > 0) add(uiText(R.string.with_findings, stats.flagged))
+            else add(uiText(R.string.checked, stats.checked))
+            if (stats.high > 0) add(uiText(R.string.passive_high, stats.high))
+            if (stats.pending > 0) add(uiText(R.string.passive_pending, stats.pending))
+            if (stats.incomplete > 0) add(uiText(R.string.passive_incomplete, stats.incomplete))
         }.joinToString(" · "), Modifier.weight(1f), 13, color, lines = 2)
         IconLine(Glyph.ChevronRight, Faint, 16)
     }
@@ -94,11 +94,11 @@ internal fun FindingDescription(issue: Json) {
             Label(issue.str("title"), Modifier.weight(1f), 16, bold = true)
         }
         Gap(8)
-        Label("${locations[issue.str("location")]} · 置信度 ${confidence[issue.str("confidence")]}", color = Muted, size = 13)
+        Label(uiText(R.string.confidence, locations[issue.str("location")], confidence[issue.str("confidence")]), color = Muted, size = 13)
         Gap(10)
         Label(issue.str("evidence"), color = Body)
         Gap(8)
-        Label("建议", bold = true, size = 13)
+        Label(uiText(R.string.recommendation), bold = true, size = 13)
         Gap(4)
         Label(issue.str("advice"), color = Body)
         if (issue.has("plugin")) {
@@ -113,20 +113,20 @@ internal fun FindingDescription(issue: Json) {
 internal fun RecordFindings(x: Json, archived: Boolean = false, inspect: (Int) -> Unit) {
     val issues = remember(x) { x.findings() }
     if (issues.isEmpty()) {
-        if (x.str("Scan") in CheckSummary.incompleteStates) Note(if (archived) "归档时插件检查未完成。" else "插件检查未完成。可在停止后重新检查。", true)
+        if (x.str("Scan") in CheckSummary.incompleteStates) Note(if (archived) uiText(R.string.plugin_checks_were_incomplete_when_archived) else uiText(R.string.plugin_checks_incomplete_check_again_after), true)
         return
     }
     var visible by remember { mutableStateOf(false) }
     val first = issues.first()
-    InfoRow("被动检查 · ${issues.size} 项", first.str("title"), color = first.tint(), icon = Glyph.TriangleAlert) {
+    InfoRow(uiText(R.string.passive_passive_checks, issues.size), first.str("title"), color = first.tint(), icon = Glyph.TriangleAlert) {
         visible = true
     }
-    if (visible) Sheet("检查发现", { visible = false }) {
-        Note("检查使用原始请求和上游响应，请结合实际发送内容及应用场景核对。")
-        if (x.optBoolean("Partial")) Note("记录不完整，部分内容无法检查。", true)
+    if (visible) Sheet(uiText(R.string.passive_findings), { visible = false }) {
+        Note(uiText(R.string.checks_use_original_requests_and_upstream))
+        if (x.optBoolean("Partial")) Note(uiText(R.string.record_incomplete_some_content_could_not), true)
         issues.forEach { issue ->
             FindingDescription(issue)
-            InfoRow("查看证据", locations[issue.str("location")].orEmpty(), color = Active, icon = Glyph.Search) {
+            InfoRow(uiText(R.string.view_evidence), locations[issue.str("location")].orEmpty(), color = Active, icon = Glyph.Search) {
                 visible = false
                 inspect(issue.evidenceTab())
             }
@@ -175,15 +175,15 @@ internal fun PassivePage(app: CapApp, close: () -> Unit) {
     val focus = groups.find { it.key() == selected }
     if (focus != null) {
         val refs = focus.records.map { PreviewRef(it.str("ID"), initialTab = focus.issue.evidenceTab()) }
-        Page("检查结果", { selected = "" }, footer = {
+        Page(uiText(R.string.check_results), { selected = "" }, footer = {
             val response = focus.issue.evidenceTab() == 2
-            Footer(if (response) "查看原始响应" else "查看原始请求") { app.previewInOrder(refs.first(), refs) }
+            Footer(if (response) uiText(R.string.view_original_response) else uiText(R.string.view_original_request)) { app.previewInOrder(refs.first(), refs) }
         }) {
             LazyColumn {
                 item {
                     FindingDescription(focus.issue)
-                    Section(focus.host, "${focus.records.size} 条请求")
-                    Note("点记录查看对应原始报文。只显示路径，不显示查询参数。")
+                    Section(focus.host, uiText(R.string.requests, focus.records.size))
+                    Note(uiText(R.string.tap_a_record_for_the_original))
                 }
                 itemsIndexed(focus.records, key = { _, x -> x.str("ID") }) { n, row ->
                     Column(Modifier.fillMaxWidth().clickable { app.previewInOrder(refs[n], refs) }.gutter().padding(vertical = 12.dp)) {
@@ -197,49 +197,49 @@ internal fun PassivePage(app: CapApp, close: () -> Unit) {
         }
         return
     }
-    Page("被动检查", close, action = {
-        Link("管理插件", icon = Glyph.Package) { configure = true }
+    Page(uiText(R.string.passive_checks), close, action = {
+        Link(uiText(R.string.passive_manage_plugins), icon = Glyph.Package) { configure = true }
     }) {
         val shown = groups.filter { severity.isEmpty() || it.issue.str("severity") == severity }
         LazyColumn {
             if (session.isNotEmpty()) item {
-                Metrics("已检查" to stats.checked.toString(), "有发现的请求" to stats.flagged.toString(), "含高风险" to stats.high.toString())
-                if (stats.unscanned > 0) Note("${stats.unscanned} 条未检查。")
-                if (stats.failed > 0) Note("${stats.failed} 条检查失败。", true)
-                if (stats.incomplete > 0) Note("${stats.incomplete} 条未完整检查，其中队列满跳过 ${stats.skipped} 条。请核对插件运行记录。", true)
-                if (stats.limited > 0) Note("${stats.limited} 条内容不完整，插件只能检查可读部分。")
-                if (stats.pending > 0) Note("还有 ${stats.pending} 条正在检查…")
+                Metrics(uiText(R.string.passive_checked) to stats.checked.toString(), uiText(R.string.requests_with_findings) to stats.flagged.toString(), uiText(R.string.high_risk) to stats.high.toString())
+                if (stats.unscanned > 0) Note(uiText(R.string.unchecked, stats.unscanned))
+                if (stats.failed > 0) Note(uiText(R.string.failed_checks, stats.failed), true)
+                if (stats.incomplete > 0) Note(uiText(R.string.incomplete_checks_including_skipped_due_to, stats.incomplete, stats.skipped), true)
+                if (stats.limited > 0) Note(uiText(R.string.incomplete_content_plugins_can_check_only, stats.limited))
+                if (stats.pending > 0) Note(uiText(R.string.still_checking, stats.pending))
                 if (disk != null && (disk.flagged > 0 || disk.unchecked > 0)) {
-                    val label = "${disk.flagged} 条有发现 · 高风险 ${disk.high} 条"
+                    val label = uiText(R.string.with_findings_high_risk, disk.flagged, disk.high)
                     if (active || disk.closing) {
-                        InfoRow("已保存到本机", label, color = if (disk.high > 0) Danger else Body)
-                        Note("在记录列表中打开「筛选 → 内容状态 → 有发现」，可查看本次会话中有发现的请求。")
-                    } else InfoRow("查看全部发现", label, color = Active) { archived = true }
-                    if (disk.unchecked > 0) Note("本机记录中有 ${disk.unchecked} 条未完成检查。", true)
+                        InfoRow(uiText(R.string.saved_locally), label, color = if (disk.high > 0) Danger else Body)
+                        Note(uiText(R.string.in_the_record_list_choose_filter))
+                    } else InfoRow(uiText(R.string.view_all_findings), label, color = Active) { archived = true }
+                    if (disk.unchecked > 0) Note(uiText(R.string.incomplete_local_checks, disk.unchecked), true)
                 }
             }
             if (plugins.isNotEmpty() && enabled.isEmpty()) item {
-                Section("自动检查抓到的请求")
-                Note("启用插件后，离开抓包页也会继续检查新请求。插件按授权读取原始 HTTP 记录，无需逐条打开。")
-                Act("前往启用插件", Modifier.fillMaxWidth().gutter(), icon = Glyph.ShieldCheck) {
+                Section(uiText(R.string.automatically_check_requests))
+                Note(uiText(R.string.enabled_plugins_continue_checking_new_requests))
+                Act(uiText(R.string.enable_plugins), Modifier.fillMaxWidth().gutter(), icon = Glyph.ShieldCheck) {
                     configure = true
                 }
                 Gap(12)
             } else if (enabled.isNotEmpty()) item {
-                Section("自动检查", "${enabled.size} 个插件")
-                enabled.forEach { InfoRow(it.pkg.name, it.scope.scopeTitle(), icon = Glyph.ShieldCheck) { configure = true } }
+                Section(uiText(R.string.automatic_checks), uiText(R.string.plugins, enabled.size))
+                enabled.forEach { InfoRow(it.pkg.displayName, it.scope.scopeTitle(), icon = Glyph.ShieldCheck) { configure = true } }
                 if (session.isNotEmpty() && !active && rows.isNotEmpty() && stats.pending == 0)
-                    InfoRow("检查已加载的记录", "在本机重新检查", color = Active, icon = Glyph.RotateCcw) { confirm = true }
+                    InfoRow(uiText(R.string.check_loaded_records), uiText(R.string.recheck_locally), color = Active, icon = Glyph.RotateCcw) { confirm = true }
             }
             item {
-                Note("按插件规则与主机汇总当前加载的记录。发现需要核实，未命中也不能排除风险。")
+                Note(uiText(R.string.loaded_records_grouped_by_rule_and))
                 if (groups.isNotEmpty()) HLine(Modifier.horizontalScroll(rememberScrollState()).gutter().padding(vertical = 10.dp), 8) {
-                    for ((key, title) in mapOf("" to "全部") + levels) {
+                    for ((key, title) in mapOf("" to uiText(R.string.all)) + levels) {
                         val count = groups.count { key.isEmpty() || it.issue.str("severity") == key }
                         Pill("$title $count", color = if (severity == key) Active else Muted) { severity = key }
                     }
                 }
-                if (shown.isEmpty() && session.isNotEmpty()) Note("当前没有匹配的发现。")
+                if (shown.isEmpty() && session.isNotEmpty()) Note(uiText(R.string.no_matching_findings))
             }
             items(shown, key = { it.key() }) { group ->
                 val issue = group.issue
@@ -250,14 +250,14 @@ internal fun PassivePage(app: CapApp, close: () -> Unit) {
                         Gap(4)
                         Label(group.host + " · " + confidence[issue.str("confidence")], color = Muted, size = 13, lines = 2)
                     }
-                    Label("${group.records.size} 条", color = Muted, size = 13)
+                    Label(uiText(R.string.count_records, group.records.size), color = Muted, size = 13)
                     IconLine(Glyph.ChevronRight, Faint, 16)
                 }
                 DividerLine()
             }
         }
     }
-    if (confirm) Confirm("重新检查？", "已启用的检查插件将读取本会话已加载且符合范围的原始 HTTP 记录，替换这些记录的检查结果。不会发送请求。", "检查", { confirm = false }) {
+    if (confirm) Confirm(uiText(R.string.recheck), uiText(R.string.enabled_plugins_will_read_matching_original), uiText(R.string.check), { confirm = false }) {
         app.work { app.recheck(session) }
     }
 }

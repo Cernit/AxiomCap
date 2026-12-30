@@ -7,10 +7,12 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 
-internal enum class Appearance(val label: String, val icon: Glyph) {
-    SYSTEM("跟随系统", Glyph.Smartphone),
-    LIGHT("浅色", Glyph.Sun),
-    DARK("深色", Glyph.Moon),
+internal enum class Appearance(private val labelRes: Int, val icon: Glyph) {
+    SYSTEM(R.string.follow_system, Glyph.Smartphone),
+    LIGHT(R.string.light, Glyph.Sun),
+    DARK(R.string.dark, Glyph.Moon);
+
+    val label get() = uiText(labelRes)
 }
 
 @Immutable

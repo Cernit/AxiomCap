@@ -14,7 +14,7 @@ internal fun InterfaceProfile(
     nav: WorkspaceNavigator, group: InterfaceGroup?, view: AnalysisView, actions: List<OperationWindow>,
     compare: (String, String) -> Unit, close: () -> Unit,
 ) {
-    if (group == null) return Page("接口画像", close) { Note("这些记录已移出当前会话。") }
+    if (group == null) return Page(uiText(R.string.endpoint_profile), close) { Note(uiText(R.string.these_records_have_left_the_current)) }
     val app = nav.app
     val route = group.route
     val entries by remember(app, group) {
@@ -27,7 +27,7 @@ internal fun InterfaceProfile(
         }
     }
     var relatedOpen by rememberSaveable { mutableStateOf(false) }
-    if (relatedOpen) Sheet("关联重发", { relatedOpen = false }, scrollable = false) {
+    if (relatedOpen) Sheet(uiText(R.string.related_replays), { relatedOpen = false }, scrollable = false) {
         val open = requestOpener(app) {
             relatedOpen = false
             nav.navigate(WorkspaceTab.REPEATER)
@@ -39,7 +39,7 @@ internal fun InterfaceProfile(
     val messages = remember(group) { group.events.filter { it.message } }
     val stream = messages.isNotEmpty()
     val source = if (stream) messages else group.records
-    val unit = if (stream) "条消息" else "条记录"
+    val unit = if (stream) uiText(R.string.messages_unit) else uiText(R.string.records_unit)
     val states = remember(source) { source.groupingBy { it.status }.eachCount() }
     val status = view.profileStatus.takeIf { it in states }.orEmpty()
     val rows = remember(source, status) { if (status.isEmpty()) source else source.filter { it.status == status } }
@@ -56,12 +56,12 @@ internal fun InterfaceProfile(
     BackHandler(onBack = close)
     Column(Modifier.fillMaxSize().background(Paper)) {
         HLine(Modifier.fillMaxWidth().padding(end = 10.dp).heightIn(min = 56.dp), 6) {
-            TinyButton(Glyph.ArrowLeft, "返回", box = 46, size = 23, onClick = close)
+            TinyButton(Glyph.ArrowLeft, uiText(R.string.back), box = 46, size = 23, onClick = close)
             MethodBadge(route)
             Endpoint(route.path, Modifier.weight(1f), size = 15, lines = 3)
             QuestionLink(nav, compact = true)
             if (pair != null && route.protocol != "MQTT")
-                Link(if (stream) "对比握手" else "对比", Active, Glyph.Columns2) { compare(pair.first, pair.second) }
+                Link(if (stream) uiText(R.string.compare_handshakes) else uiText(R.string.compare), Active, Glyph.Columns2) { compare(pair.first, pair.second) }
         }
         DividerLine(false)
         val state = view.listState("profile")
@@ -73,20 +73,20 @@ internal fun InterfaceProfile(
                     Label("${route.type} · ${source.size} $unit", size = 13, color = Muted)
                 }
                 Box(Modifier.gutter()) {
-                    Segments(listOf("接口画像", (if (stream) "消息 " else "记录 ") + source.size), if (view.profileList) 1 else 0) {
+                    Segments(listOf(uiText(R.string.endpoint_profile), (if (stream) uiText(R.string.messages_prefix) else uiText(R.string.records_prefix)) + source.size), if (view.profileList) 1 else 0) {
                         view.profileList = it == 1
                     }
                 }
                 if (entries.isNotEmpty()) {
                     val drafts = entries.count { it.tab?.hasUnsentEdits == true || it.timeline == null && it.tab != null }
                     val sent = entries.sumOf { it.timeline?.rows?.size ?: 0 }
-                    val detail = listOfNotNull(if (drafts > 0) "$drafts 份草稿" else null,
-                        if (sent > 0) "$sent 次发送" else null).joinToString(" · ")
-                    InfoRow("关联重发", detail.ifEmpty { "查看请求" }, icon = Glyph.Repeat2) { relatedOpen = true }
+                    val detail = listOfNotNull(if (drafts > 0) uiText(R.string.drafts, drafts) else null,
+                        if (sent > 0) uiText(R.string.sends, sent) else null).joinToString(" · ")
+                    InfoRow(uiText(R.string.related_replays), detail.ifEmpty { uiText(R.string.view_request) }, icon = Glyph.Repeat2) { relatedOpen = true }
                 }
-                Section(if (stream) "消息方向" else "响应状态", "共 ${rows.size} $unit")
+                Section(if (stream) uiText(R.string.message_direction) else uiText(R.string.response_status), uiText(R.string.total_with_unit, rows.size, unit))
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    if (states.size > 1) item { AnalysisChoice("全部", status.isEmpty()) { view.profileStatus = "" } }
+                    if (states.size > 1) item { AnalysisChoice(uiText(R.string.all), status.isEmpty()) { view.profileStatus = "" } }
                     items(states.keys.toList()) { label ->
                         AnalysisChoice("$label × ${states.getValue(label)}", status == label) {
                             view.profileStatus = if (status == label) "" else label
@@ -100,19 +100,19 @@ internal fun InterfaceProfile(
                     EvidenceRow(event) { app.openAnalysisEvent(event, rows) }
                 }
                 if (stream) {
-                    item { Section("连接记录", "${group.records.size} 条") }
+                    item { Section(uiText(R.string.connection_record), uiText(R.string.count_records, group.records.size)) }
                     items(group.records, key = { it.key }) { event ->
                         EvidenceRow(event) { app.openAnalysisEvent(event, group.records) }
                     }
                 }
                 if (route.protocol != "MQTT" && group.records.all { it.path == route.path }) item {
-                    InfoRow("在列表中查看", "全部记录", icon = Glyph.Rows3) {
+                    InfoRow(uiText(R.string.view_in_list), uiText(R.string.all_records), icon = Glyph.Rows3) {
                         nav.list(RecordFilter(site = SiteScope(route.origin, route.method, route.path)))
                     }
                 }
             } else {
                 if (related.isNotEmpty()) item {
-                    Section("出现于", "${related.size} 个操作")
+                    Section(uiText(R.string.appears_in), uiText(R.string.interfaceprofile_actions, related.size))
                     LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         items(related) { action ->
                             AnalysisChoice(action.moment.label, false, Glyph.Flag) { view.visiting = action.moment.id }
@@ -124,11 +124,11 @@ internal fun InterfaceProfile(
                     val samples = fields[response] ?: continue
                     val grouped = samples.groupBy { it.field.source to it.field.name }.values.toList()
                     val title = when {
-                        stream -> if (response) "接收字段" else "发送字段"
-                        response -> "响应字段"
-                        else -> "请求参数"
+                        stream -> if (response) uiText(R.string.received_fields) else uiText(R.string.sent_fields)
+                        response -> uiText(R.string.response_fields)
+                        else -> uiText(R.string.request_parameters)
                     }
-                    item { Section(title, "出现记录 / 样本") }
+                    item { Section(title, uiText(R.string.records_samples)) }
                     items(grouped) { occurrences ->
                         ProfileField(occurrences, rows.size) {
                             view.trace = TraceSelection(occurrences.first().field.name, occurrences.firstNotNullOfOrNull { it.field.trace })
@@ -136,11 +136,11 @@ internal fun InterfaceProfile(
                     }
                 }
                 item {
-                    if (fields.isEmpty()) Note("当前样本没有可展开的字段。可打开原始记录查看正文。")
-                    if (rows.any { it.partial }) Note("部分预览不完整或缺少解码信息，仅统计已读取的字段。")
+                    if (fields.isEmpty()) Note(uiText(R.string.no_expandable_fields_in_this_sample))
+                    if (rows.any { it.partial }) Note(uiText(R.string.some_previews_are_incomplete_or_lack))
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         val only = rows.singleOrNull()
-                        Link(if (only == null) "查看 ${rows.size} $unit" else "查看 ${only.number} 原文", Active, Glyph.ChevronRight) {
+                        Link(if (only == null) uiText(R.string.interfaceprofile_view, rows.size, unit) else uiText(R.string.view_original, only.number), Active, Glyph.ChevronRight) {
                             if (only != null) app.openAnalysisEvent(only, rows)
                             else {
                                 view.profileList = true

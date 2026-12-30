@@ -19,9 +19,9 @@ fun Json.str(key: String) = if (isNull(key)) "" else optString(key)
 fun Json.copy() = Json(toString())
 
 // Present old archives with the current label without changing their stored content.
-fun String.sourceLabel() = if (this == "VPN · 调试证书") "VPN · HTTPS 抓包" else this
+fun String.sourceLabel() = (if (this == "VPN · 调试证书") "VPN · HTTPS 抓包" else this).recordLabel()
 
-fun Json.title() = str("Host").ifBlank { str("IP").ifBlank { "未知目标" } }
+fun Json.title() = str("Host").ifBlank { str("IP").ifBlank { uiText(R.string.unknown_target) } }
 
 fun Json.hits() = optJSONArray("Hits")?.objects().orEmpty()
 

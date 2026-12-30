@@ -16,10 +16,10 @@ import kotlin.math.roundToInt
 // A null filter imposes no restriction.
 data class TagFilter(val keys: Set<TagKey> = emptySet(), val tagged: Boolean = true) {
     val label get() = when {
-        keys.size == 1 -> "标签 · " + keys.first().text
-        keys.isNotEmpty() -> "任一插件标签 · ${keys.size} 项"
-        tagged -> "有插件标签"
-        else -> "无插件标签"
+        keys.size == 1 -> uiText(R.string.tag) + keys.first().text
+        keys.isNotEmpty() -> uiText(R.string.any_plugin_tag_selected, keys.size)
+        tagged -> uiText(R.string.with_plugin_tags)
+        else -> uiText(R.string.without_plugin_tags)
     }
 }
 
@@ -90,7 +90,7 @@ private fun TagCountRow(item: TagCount, total: Int, checked: Boolean? = null, cl
             Label(tag.source, size = 12, color = Muted, lines = 2)
         }
         Column(horizontalAlignment = Alignment.End) {
-            Label("${item.count} 条", bold = true)
+            Label(uiText(R.string.count_records, item.count), bold = true)
             Label(percent, size = 12, color = Muted)
         }
         if (checked == null) IconLine(Glyph.ChevronRight, Faint, 16)
@@ -103,27 +103,27 @@ internal fun TagLoading(app: CapApp, rows: List<Json>, progress: @Composable () 
     val index = app.plugins.tagIndex
     if (index.issue.isEmpty()) progress() else {
         Note(index.issue, true)
-        Link("重试") { index.request(rows) }
+        Link(uiText(R.string.retry)) { index.request(rows) }
     }
 }
 
 @Composable
 private fun TagProgress(app: CapApp, rows: List<Json>, stats: TagStats) {
     if (stats.processed < stats.total) TagLoading(app, rows) {
-        LoadingProgress { Note("正在读取插件标签 · ${stats.processed} / ${stats.total}") }
+        LoadingProgress { Note(uiText(R.string.taganalysis_reading_plugin_tags, stats.processed, stats.total)) }
     }
-    if (stats.failed > 0) Note("${stats.failed} 条记录的标签计算未全部成功，统计可能不完整。可在插件运行记录中检查。", true)
+    if (stats.failed > 0) Note(uiText(R.string.some_tags_failed_for_records_statistics, stats.failed), true)
 }
 
 @Composable
 internal fun TagOverview(nav: WorkspaceNavigator, rows: List<Json>, close: () -> Unit) {
     val indexed = sessionTags(nav.app, rows)
     val stats = remember(rows, indexed) { nav.app.tagStats(rows, indexed) }
-    Section("插件标签", "${stats.tagged} / ${stats.total} 条") {
-        Link("标签统计", icon = Glyph.ChevronRight) { close(); nav.push(WorkspacePage.TAGS) }
+    Section(uiText(R.string.plugin_tags), uiText(R.string.taganalysis_records, stats.tagged, stats.total)) {
+        Link(uiText(R.string.tag_statistics), icon = Glyph.ChevronRight) { close(); nav.push(WorkspacePage.TAGS) }
     }
     TagProgress(nav.app, rows, stats)
-    if (stats.counts.isEmpty() && stats.failed == 0 && stats.processed == stats.total) Note("当前会话还没有插件标签。")
+    if (stats.counts.isEmpty() && stats.failed == 0 && stats.processed == stats.total) Note(uiText(R.string.no_plugin_tags_in_this_session))
     stats.counts.take(3).forEach { item ->
         TagCountRow(item, stats.total) { close(); nav.list(RecordFilter(tags = TagFilter(setOf(item.tag.key)))) }
     }
@@ -148,40 +148,40 @@ internal fun TagPage(
         val term = query.trim()
         (extra + stats.counts).filter { it.tag.matches(term) }
     }
-    Page(if (statistics) "标签统计" else "插件标签", close, action = {
-        if (!statistics) Link("清空") { selected = null }
+    Page(if (statistics) uiText(R.string.tag_statistics) else uiText(R.string.plugin_tags), close, action = {
+        if (!statistics) Link(uiText(R.string.clear)) { selected = null }
     }, footer = {
-        if (!statistics) Footer(if (keys.isEmpty()) "应用标签筛选" else "应用 ${keys.size} 个标签", "取消", close) {
+        if (!statistics) Footer(if (keys.isEmpty()) uiText(R.string.apply_tag_filter) else uiText(R.string.apply_tags, keys.size), uiText(R.string.cancel), close) {
             apply(selected)
         }
     }) {
         Gap(10)
-        Search(query, "搜索标签或来源插件", Modifier.fillMaxWidth().gutter()) { query = it }
+        Search(query, uiText(R.string.search_tag_or_source_plugin), Modifier.fillMaxWidth().gutter()) { query = it }
         Gap(10)
         LazyColumn(Modifier.fillMaxSize()) {
             item {
-                if (!app.plugins.tagIndex.enabled) Note("没有已启用的标签插件。", true)
+                if (!app.plugins.tagIndex.enabled) Note(uiText(R.string.no_tag_plugins_enabled), true)
                 else if (complete == null) TagProgress(app, rows, stats)
                 else if (complete.second.isNotEmpty()) Note(complete.second, true)
                 else {
                     if (stats.processed < stats.total) LoadingProgress {
-                        Note("正在读取插件标签 · ${stats.processed} / ${stats.total}")
+                        Note(uiText(R.string.taganalysis_reading_plugin_tags, stats.processed, stats.total))
                     }
-                    if (stats.failed > 0) Note("${stats.failed} 条记录的标签读取失败，统计可能不完整。", true)
+                    if (stats.failed > 0) Note(uiText(R.string.couldnt_read_tags_for_records_statistics, stats.failed), true)
                 }
                 if (query.isBlank() && app.plugins.tagIndex.enabled) {
                     listOf(true, false).forEach { tagged ->
                         val filter = TagFilter(tagged = tagged)
                         val n = if (tagged) stats.tagged else stats.untagged
-                        InfoRow(filter.label, "$n 条", icon = if (selected == filter) Glyph.Check else null) {
+                        InfoRow(filter.label, uiText(R.string.count_records, n), icon = if (selected == filter) Glyph.Check else null) {
                             if (statistics) apply(filter)
                             else selected = filter.takeUnless { it == selected }
                         }
                     }
                 }
-                Section("标签明细", "共 ${stats.total} 条记录")
-                Note(if (statistics) "按记录数排序，占比以当前会话的记录为准。一条记录可有多个标签。点标签查看记录。"
-                    else "可多选，匹配任一选中标签即可。数量按当前列表筛选前的记录计算。")
+                Section(uiText(R.string.tag_details), uiText(R.string.taganalysis_total_records, stats.total))
+                Note(if (statistics) uiText(R.string.sorted_by_record_count_percentages_use)
+                    else uiText(R.string.any_selected_tag_matches_counts_are))
             }
             items(options, key = { it.tag.key.pluginId + "/" + it.tag.key.text }) { item ->
                 val key = item.tag.key
@@ -194,7 +194,7 @@ internal fun TagPage(
                 }
             }
             if (options.isEmpty() && stats.failed == 0 && stats.processed == stats.total) item {
-                Note(if (query.isBlank()) "当前会话还没有插件标签。" else "没有匹配的标签。")
+                Note(if (query.isBlank()) uiText(R.string.no_plugin_tags_in_this_session) else uiText(R.string.no_matching_tags))
             }
         }
     }

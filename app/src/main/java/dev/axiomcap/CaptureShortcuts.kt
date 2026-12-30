@@ -65,9 +65,9 @@ class CaptureTile : TileService() {
                     }
                     label = "AxiomCap"
                     subtitle = when {
-                        busy -> "正在切换"
-                        running -> "停止抓包"
-                        else -> "开始抓包"
+                        busy -> uiText(R.string.captureshortcuts_switching)
+                        running -> uiText(R.string.stop_capture)
+                        else -> uiText(R.string.start_capture)
                     }
                     contentDescription = "$label · $subtitle"
                     updateTile()
@@ -112,46 +112,46 @@ internal fun ShortcutOptions(app: CapApp) {
     var request by remember { mutableStateOf(false) }
     val handoff = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (Settings.canDrawOverlays(app)) app.configureFloatingControls(true)
-        else app.message = "未授权悬浮窗，仍可在通知栏打标记或停止抓包"
+        else app.message = uiText(R.string.overlay_permission_missing_use_the_notification)
     }
     fun configure(on: Boolean) {
         if (on && !Settings.canDrawOverlays(app)) request = true else app.configureFloatingControls(on)
     }
-    Setting("悬浮控制", Glyph.PanelsTopLeft, subtitle = "每次抓包自动显示", trailing = {
-        Toggle(app.floatingControls, "悬浮控制", !app.busy, ::configure)
+    Setting(uiText(R.string.floating_controls), Glyph.PanelsTopLeft, subtitle = uiText(R.string.show_automatically_during_capture), trailing = {
+        Toggle(app.floatingControls, uiText(R.string.floating_controls), !app.busy, ::configure)
     })
     if (app.floatingControls) {
         var authorized by remember { mutableStateOf(Settings.canDrawOverlays(app)) }
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { authorized = Settings.canDrawOverlays(app) }
         if (!authorized) {
-            InfoRow("缺少悬浮窗权限", "去授权", color = Active) { configure(true) }
+            InfoRow(uiText(R.string.overlay_permission_required), uiText(R.string.grant_access), color = Active) { configure(true) }
         } else if (app.floatingControlsUnavailable) {
-            InfoRow("悬浮窗未能显示", "重试", color = Active) { configure(true) }
+            InfoRow(uiText(R.string.couldnt_show_floating_controls), uiText(R.string.retry), color = Active) { configure(true) }
         }
-        Note("拖动计数条可移动，点按展开操作。收起时也会显示待处理的断点数量，点提醒可前往处理。")
+        Note(uiText(R.string.drag_the_counter_to_move_it))
     }
     if (Build.VERSION.SDK_INT >= 33) {
-        InfoRow("快速设置磁贴", "添加到通知栏", color = Active, icon = Glyph.LayoutGrid) {
+        InfoRow(uiText(R.string.quick_settings_tile), uiText(R.string.add_tile), color = Active, icon = Glyph.LayoutGrid) {
             runCatching {
                 context.getSystemService(StatusBarManager::class.java).requestAddTileService(
                     ComponentName(context, CaptureTile::class.java), "AxiomCap", Icon.createWithResource(context, R.drawable.notify),
                     context.mainExecutor,
                 ) { result ->
                     app.message = when (result) {
-                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "已添加抓包磁贴"
-                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "已在快速设置中"
-                        else -> "也可在快速设置面板中手动添加 AxiomCap"
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> uiText(R.string.capture_tile_added)
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> uiText(R.string.already_in_quick_settings)
+                        else -> uiText(R.string.you_can_also_add_axiomcap_manually)
                     }
                 }
-            }.onFailure { app.message = "请在快速设置面板中手动添加 AxiomCap" }
+            }.onFailure { app.message = uiText(R.string.add_axiomcap_manually_in_quick_settings) }
         }
-    } else Note("编辑系统快速设置面板，添加 AxiomCap 磁贴，可按当前配置快速启停抓包。")
+    } else Note(uiText(R.string.add_the_axiomcap_tile_in_quick))
     if (request) Confirm(
-        "允许悬浮控制？",
-        "开启「显示在其他应用上层」后，每次抓包都会显示悬浮窗。可打标记、暂停或恢复抓包、返回应用并查看断点提醒。悬浮窗不显示请求内容。",
-        "打开系统设置", { request = false },
+        uiText(R.string.allow_floating_controls),
+        uiText(R.string.allow_display_over_other_apps_to),
+        uiText(R.string.open_system_settings), { request = false },
     ) {
         val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${app.packageName}".toUri())
-        runCatching { handoff.launch(intent) }.onFailure { app.message = "请在系统设置中允许 AxiomCap 显示在其他应用上层" }
+        runCatching { handoff.launch(intent) }.onFailure { app.message = uiText(R.string.allow_axiomcap_to_display_over_other) }
     }
 }

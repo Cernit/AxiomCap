@@ -28,19 +28,19 @@ internal fun SessionListExport(app: CapApp, all: Boolean, close: () -> Unit) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = mutationMessage(e.message ?: "读取列表失败")
+            error = mutationMessage(e.message ?: uiText(R.string.cant_read_list))
         }
     }
     val selection = ids
     if (selection.isNullOrEmpty()) {
-        Sheet("导出记录", close) {
+        Sheet(uiText(R.string.export_records), close) {
             when {
                 error.isNotEmpty() -> Note(error, true)
                 selection == null -> {
-                    Note("正在整理当前列表…")
+                    Note(uiText(R.string.preparing_list))
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                else -> Note("当前没有可导出的记录。请调整筛选条件或选择其他会话。")
+                else -> Note(uiText(R.string.no_records_to_export_adjust_filters))
             }
         }
         return
@@ -98,10 +98,10 @@ internal fun ExportSheet(
                     val request = args.getJSONObject("request")
                     Bridge.exportDocument(operation, uri, root, args.str("scope"), request)
                 }
-                app.message = if (har) "已导出 HAR 文件" else "已导出 AxiomCap JSON 会话"
+                app.message = if (har) uiText(R.string.har_file_exported) else uiText(R.string.axiomcap_json_session_exported)
                 close()
             } catch (e: Exception) {
-                issue = mutationMessage(e.message ?: "导出失败，请重新预览")
+                issue = mutationMessage(e.message ?: uiText(R.string.export_failed_refresh_the_preview))
                 report = null
             } finally {
                 pending = null
@@ -109,9 +109,9 @@ internal fun ExportSheet(
         }
     }
     val r = report
-    Sheet(if (selectedIds != null) "导出记录" else "导出会话", close, previewHeight = 565.dp, footer = {
+    Sheet(if (selectedIds != null) uiText(R.string.export_records) else uiText(R.string.sessionexport_export_session), close, previewHeight = 565.dp, footer = {
         if (issue.isNotEmpty()) Note(issue, true)
-        Footer(if (busy) "正在导出…" else "选择保存位置", "取消", close, r != null && !busy) {
+        Footer(if (busy) uiText(R.string.exporting) else uiText(R.string.choose_save_location), uiText(R.string.cancel), close, r != null && !busy) {
             if (busy || r == null) return@Footer
             pending = json("operationId" to r.getString("operationId"), "request" to options, "scope" to scope)
             export.launch("AxiomCap-${id.take(8)}.$suffix")
@@ -125,62 +125,62 @@ internal fun ExportSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                issue = mutationMessage(e.message ?: "无法预览 ${format.name}")
+                issue = mutationMessage(e.message ?: uiText(R.string.cant_preview, format.name))
             }
         }
         FormatPicker(format, busy) { format = it }
         val source = when {
-            fromSession && currentList && selectedIds != null -> "当前列表 · ${selectedIds.size} 条"
-            selectedIds != null && (har || fromSession) -> "已选记录 · ${selectedIds.size} 条"
-            selectedIds != null -> "已选记录"
-            r?.str("source") == "closedHistory" -> "已关闭存档"
-            else -> "当前工作集"
+            fromSession && currentList && selectedIds != null -> uiText(R.string.current_list, selectedIds.size)
+            selectedIds != null && (har || fromSession) -> uiText(R.string.selected_records, selectedIds.size)
+            selectedIds != null -> uiText(R.string.sessionexport_selected_records)
+            r?.str("source") == "closedHistory" -> uiText(R.string.closed_archive)
+            else -> uiText(R.string.working_set)
         }
-        Section(source) { Link("重新预览", Active) { if (!busy) retry++ } }
+        Section(source) { Link(uiText(R.string.refresh_preview), Active) { if (!busy) retry++ } }
         if (r == null) {
             if (issue.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         } else if (har) {
-            Note("${r.optInt("Count")} 条 HTTP 记录 · 跳过 ${r.optInt("skipped")} 条 · ${bytes(r.optLong("bytes"))}")
+            Note(uiText(R.string.http_records_skipped, r.optInt("Count"), r.optInt("skipped"), bytes(r.optLong("bytes"))))
         } else HLine(Modifier.gutter().fillMaxWidth()) {
-            Label("${r.optInt("Count")} 条记录", Modifier.weight(1f), 14, Body)
+            Label(uiText(R.string.record_count, r.optInt("Count")), Modifier.weight(1f), 14, Body)
             Label(bytes(r.optLong("bytes")), size = 14, color = Muted)
         }
         if (r != null && selectedIds != null)
             Note(when (r.str("source")) {
-                "closedHistory" -> "从已关闭存档读取所选记录。"
-                "session" -> "导出本次选择的记录，后续新增的请求不会加入。"
-                else -> "从工作集读取所选记录，仅含内存中保留的内容。"
+                "closedHistory" -> uiText(R.string.read_selected_records_from_a_closed)
+                "session" -> uiText(R.string.only_the_current_selection_will_be)
+                else -> uiText(R.string.selected_records_come_from_the_working)
             })
         if (har) {
             Gap(6)
             Box(Modifier.gutter()) {
-                Segments(listOf("原始请求与上游", "实际发送与交付"), if (actual) 1 else 0, 40) {
+                Segments(listOf(uiText(R.string.original_and_upstream), uiText(R.string.sent_and_delivered)), if (actual) 1 else 0, 40) {
                     if (!busy) actual = it == 1
                 }
             }
-        } else Section("文件后缀") {
+        } else Section(uiText(R.string.file_extension)) {
             Box(Modifier.width(152.dp)) {
                 Segments(listOf(".axcap", ".json"), if (jsonSuffix) 1 else 0, 38) {
                     if (!busy) jsonSuffix = it == 1
                 }
             }
         }
-        Section("包含请求 URL 查询串") { Toggle(query, "包含请求 URL 查询串", !busy) { query = it } }
-        Section(if (har) "包含正文" else "包含正文、DNS 和长连接消息") {
-            Toggle(bodies, "包含正文", !busy) { bodies = it }
+        Section(uiText(R.string.include_request_url_query_strings)) { Toggle(query, uiText(R.string.include_request_url_query_strings), !busy) { query = it } }
+        Section(if (har) uiText(R.string.include_bodies) else uiText(R.string.include_bodies_dns_and_stream_messages)) {
+            Toggle(bodies, uiText(R.string.include_bodies), !busy) { bodies = it }
         }
         val marks = r?.optInt("Marks") ?: 0
         val annotations = (r?.optInt("Comments") ?: 0) + marks
-        Section(if (marks > 0) "包含备注和时间标记" else "包含备注",
-            if (!har && annotations > 0) "$annotations 条" else "") {
-            Toggle(comments, "包含备注", !busy) { comments = it }
+        Section(if (marks > 0) uiText(R.string.include_notes_and_time_markers) else uiText(R.string.include_notes),
+            if (!har && annotations > 0) uiText(R.string.count_records, annotations) else "") {
+            Toggle(comments, uiText(R.string.include_notes), !busy) { comments = it }
         }
         if (r != null && r.optInt("partial") > 0)
-            Note(if (har) "原记录中有 ${r.optInt("partial")} 条内容不完整。"
-                else "${r.optInt("partial")} 条记录存在省略或未抓取的内容。", true)
+            Note(if (har) uiText(R.string.incomplete_original_records, r.optInt("partial"))
+                else uiText(R.string.records_with_omitted_or_missing_content, r.optInt("partial")), true)
         if (bodies && r != null && r.optInt("OmittedBodies") > 0)
-            Note("有 ${r.optInt("OmittedBodies")} 份正文无法导出，可能是二进制请求、缺少数据或无法解压。", true)
-        if (har) Note("HAR 1.2 仅导出 HTTP 交换，不含尾部字段、长连接消息或二进制请求正文。每份最多 ${format.limit}。")
-        else Note("AxiomCap JSON 可重新导入本机，每份最多 ${format.limit}。")
+            Note(uiText(R.string.bodies_unavailable_for_export_possible_causes, r.optInt("OmittedBodies")), true)
+        if (har) Note(uiText(R.string.har_exports_http_exchanges_only_trailers, format.limit))
+        else Note(uiText(R.string.axiomcap_json_can_be_imported_back, format.limit))
     }
 }

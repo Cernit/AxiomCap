@@ -14,16 +14,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 
-private val scopes = linkedMapOf(
-    "all" to "全部",
-    "request" to "请求",
-    "response" to "响应",
-    "headers" to "头与尾部",
-    "requestBody" to "请求正文",
-    "responseBody" to "响应正文",
-    "messages" to "消息",
-    "comment" to "备注",
-    "tags" to "插件标签",
+private val scopes get() = linkedMapOf(
+    "all" to uiText(R.string.all),
+    "request" to uiText(R.string.request),
+    "response" to uiText(R.string.response),
+    "headers" to uiText(R.string.headers_and_trailers),
+    "requestBody" to uiText(R.string.request_body),
+    "responseBody" to uiText(R.string.response_body),
+    "messages" to uiText(R.string.historysearch_messages),
+    "comment" to uiText(R.string.notes),
+    "tags" to uiText(R.string.plugin_tags),
 )
 
 data class TextHit(
@@ -50,13 +50,13 @@ data class TextQuery(
         val through = if (app.debug && session == app.session && app.practice == null)
             app.frozenThrough.takeIf { app.frozenIds != null } ?: app.snapshotRevision else 0L
         val readTags = scope == "all" || scope == "tags"
-        if (scope == "tags") require(index.enabled) { "请先启用提供标签的插件" }
+        if (scope == "tags") require(index.enabled) { uiText(R.string.historysearch_enable_the_plugin_that_provides_the) }
         if (app.pagedSession) {
             // Validate with the same RE2 compiler. The paged query evaluates
             // the predicate on each record and returns only visible excerpts.
             val result = TextResults(this, emptyMap(), 0, 0, through = through)
             app.sessionQuery(RecordFilter(text = result), 0).page(app, 0, limit = 0)
-            check(session == app.viewedSession) { "会话已变更，请重新搜索" }
+            check(session == app.viewedSession) { uiText(R.string.session_changed_search_again) }
             return result
         }
         val rows = if (readTags && index.enabled) app.viewedRows else null
@@ -64,7 +64,7 @@ data class TextQuery(
             decode(index.search(session, rows, this))
         } else withContext(Dispatchers.Default) { search(session) }
         check(session == app.viewedSession && (!readTags || index === app.plugins.tagIndex)) {
-            "会话或插件已变更，请重新搜索"
+            uiText(R.string.session_or_plugins_changed_search_again)
         }
         return if (through == 0L) result else TextResults(this, result.hits, result.scanned, result.partial,
             result.ids, result.stale, result.tagFailures, through)
@@ -112,7 +112,7 @@ fun SearchExcerpt(hit: TextHit) {
     Text(
         buildAnnotatedString {
             withStyle(SpanStyle(color = Active, fontWeight = FontWeight.Medium)) {
-                append(hit.area + "   ")
+                append(hit.area.recordLabel() + "   ")
             }
             append(hit.before.singleLine())
             withStyle(SpanStyle(color = Ink, background = ColorMatch, fontWeight = FontWeight.SemiBold)) {
@@ -141,13 +141,13 @@ fun TextSearchSheet(
     var error by remember(q) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     Sheet(
-        "全文搜索",
+        uiText(R.string.full_text_search),
         close,
         footer = {
             if (error.isNotEmpty()) Note(error, true)
             Footer(
-                if (busy) "正在搜索…" else if (current?.query == q) "重新搜索" else "搜索并筛选",
-                if (current != null) "移除条件" else "取消",
+                if (busy) uiText(R.string.searching) else if (current?.query == q) uiText(R.string.search_again) else uiText(R.string.search_and_filter),
+                if (current != null) uiText(R.string.remove_filter) else uiText(R.string.cancel),
                 { if (current != null) apply(null) else close() },
                 !busy && q.term.isNotEmpty(),
             ) {
@@ -160,7 +160,7 @@ fun TextSearchSheet(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (query == q) error = e.message ?: "搜索失败"
+                        if (query == q) error = e.message ?: uiText(R.string.search_failed)
                     } finally {
                         busy = false
                     }
@@ -169,10 +169,10 @@ fun TextSearchSheet(
         },
     ) {
         Gap(12)
-        Search(q.term, "输入要查找的内容", Modifier.gutter().fillMaxWidth()) {
+        Search(q.term, uiText(R.string.enter_search_text), Modifier.gutter().fillMaxWidth()) {
             q = q.copy(term = it)
         }
-        Section("搜索范围")
+        Section(uiText(R.string.search_scope))
         Column(Modifier.gutter(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val showTags = app.plugins.tagIndex.enabled || q.scope == "tags"
             val choices = scopes.entries.filter { it.key != "tags" || showTags }
@@ -190,18 +190,18 @@ fun TextSearchSheet(
         }
         Gap(8)
         HLine(Modifier.gutter(), 10) {
-            Label("区分大小写", Modifier.weight(1f))
-            Toggle(q.caseSensitive, "区分大小写") { q = q.copy(caseSensitive = it) }
-            Label("正则表达式", Modifier.weight(1f))
-            Toggle(q.regex, "正则表达式") { q = q.copy(regex = it) }
+            Label(uiText(R.string.case_sensitive), Modifier.weight(1f))
+            Toggle(q.caseSensitive, uiText(R.string.case_sensitive)) { q = q.copy(caseSensitive = it) }
+            Label(uiText(R.string.regular_expression), Modifier.weight(1f))
+            Toggle(q.regex, uiText(R.string.regular_expression)) { q = q.copy(regex = it) }
         }
-        if (q.scope == "tags") Note("搜索已启用插件生成的标签文字和来源插件名称。")
-        if (q.regex) Note("使用 RE2 语法，不支持环视或反向引用。")
-        Section("排除匹配记录") { Toggle(q.negative, "排除匹配记录") { q = q.copy(negative = it) } }
-        if (q.negative) Note("只显示本次检索未命中的记录，也包含没有可读内容的记录。")
+        if (q.scope == "tags") Note(uiText(R.string.search_tag_text_and_source_plugin))
+        if (q.regex) Note(uiText(R.string.uses_re2_syntax_without_lookaround_or))
+        Section(uiText(R.string.exclude_matches)) { Toggle(q.negative, uiText(R.string.exclude_matches)) { q = q.copy(negative = it) } }
+        if (q.negative) Note(uiText(R.string.show_only_unmatched_records_including_records))
         if (current != null && !app.pagedSession)
-            Note("上次搜索了 ${current.scanned} 条记录（${current.partial} 条不完整），保留 ${current.ids.size} 条。")
-        Note("搜索当前会话，与列表筛选叠加。每条显示第一处匹配，正文检索范围为保留的预览。")
-        Note("查找头部、尾部字段和正文中的可读文本，支持解压预览，跳过二进制内容。")
+            Note(uiText(R.string.last_search_covered_records_incomplete_and, current.scanned, current.partial, current.ids.size))
+        Note(uiText(R.string.search_the_current_session_alongside_list))
+        Note(uiText(R.string.find_readable_text_in_headers_trailers))
     }
 }

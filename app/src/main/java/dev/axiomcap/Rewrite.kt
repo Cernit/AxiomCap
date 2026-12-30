@@ -12,22 +12,24 @@ import kotlinx.coroutines.withContext
 
 internal enum class RewriteKind(
     val id: String,
-    val title: String,
-    val hint: String,
+    private val titleRes: Int,
+    private val hintRes: Int,
     val responseOnly: Boolean? = null,
 ) {
-    REPLACE("replace", "替换正文文本", "区分大小写，替换全部相同文本。替换内容留空表示删除。"),
-    JSON("json", "修改 JSON 字段", "只改已有字段。新值可填数字、true、null 或带双引号的文字。"),
-    BODY("body", "重写整个正文", "替换完整的文本正文，留空会清空正文。"),
-    HEADER("header", "设置头部", "新增或覆盖同名头部。敏感头和传输相关头部受保护。"),
-    REMOVE_HEADER("removeHeader", "删除头部", "移除所有同名头部。敏感头和传输相关头部受保护。"),
-    QUERY("query", "设置查询参数", "填写解码后的名称和值。更新全部同名参数，没有时添加。", false),
-    PATH("path", "修改请求路径", "只改同站点路径，保留查询参数。", false),
-    METHOD("method", "修改请求方法", "不能使用 CONNECT 或切换 HEAD 方法。", false),
-    BLOCK("block", "阻断请求", "匹配后不转发。可解析的 HTTP 请求在本地返回 403，按域名或 IP 也可阻断连接。阻断优先于断点和其他改写。", false),
-    ALLOW("allow", "放行请求", "记录命中并继续正常处理。放行不会覆盖阻断，也不会跳过断点或其他改写。", false),
-    STATUS("status", "修改状态码", "可填 200 至 599。204、205、304 不能带正文。", true);
+    REPLACE("replace", R.string.replace_body_text, R.string.case_sensitive_replaces_every_match_leave),
+    JSON("json", R.string.edit_json_field, R.string.existing_fields_only_enter_a_number),
+    BODY("body", R.string.replace_entire_body, R.string.replaces_the_full_text_body_leave),
+    HEADER("header", R.string.set_header, R.string.add_or_overwrite_a_header_sensitive),
+    REMOVE_HEADER("removeHeader", R.string.remove_header, R.string.remove_all_headers_with_this_name),
+    QUERY("query", R.string.set_query_parameter, R.string.enter_a_decoded_name_and_value, false),
+    PATH("path", R.string.edit_request_path, R.string.same_site_only_query_parameters_are, false),
+    METHOD("method", R.string.edit_request_method, R.string.connect_and_changes_to_or_from, false),
+    BLOCK("block", R.string.block_request_rule, R.string.block_request_hint, false),
+    ALLOW("allow", R.string.allow_request_rule, R.string.allow_request_hint, false),
+    STATUS("status", R.string.edit_status_code, R.string.enter_codes_and_cannot_have_bodies, true);
 
+    val title get() = uiText(titleRes)
+    val hint get() = uiText(hintRes)
     val decision get() = this == BLOCK || this == ALLOW
     fun supports(response: Boolean) = responseOnly == null || responseOnly == response
 }
@@ -68,41 +70,41 @@ internal fun RewriteForm(
                 Label(kind.title, size = 16, bold = true)
                 IconLine(Glyph.ChevronDown, Muted, 18)
             }
-            if (index > 0) TinyButton(Glyph.ArrowUp, "上移第 ${index + 1} 项", Muted, 40, 18) {
+            if (index > 0) TinyButton(Glyph.ArrowUp, uiText(R.string.move_item_up, index + 1), Muted, 40, 18) {
                 update(changes.toMutableList().apply { add(index - 1, removeAt(index)) })
             }
-            if (changes.size > 1) TinyButton(Glyph.CircleMinus, "移除第 ${index + 1} 项", Muted, 40, 18) {
+            if (changes.size > 1) TinyButton(Glyph.CircleMinus, uiText(R.string.remove_item, index + 1), Muted, 40, 18) {
                 update(changes.toMutableList().apply { removeAt(index) })
             }
         }
         if (!kind.supports(script.response)) {
-            Note("此项不适用于当前阶段，请点上方名称更换修改方式。", true)
+            Note(uiText(R.string.unavailable_at_this_stage_tap_the), true)
         } else key(kind) {
             Column(Modifier.gutter(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val keyHint = when (kind) {
-                    RewriteKind.JSON -> "字段路径，如 items[1].stock"
-                    RewriteKind.HEADER, RewriteKind.REMOVE_HEADER -> "头部名称"
-                    RewriteKind.QUERY -> "查询参数名"
+                    RewriteKind.JSON -> uiText(R.string.field_path_e_g_items_stock)
+                    RewriteKind.HEADER, RewriteKind.REMOVE_HEADER -> uiText(R.string.header_name)
+                    RewriteKind.QUERY -> uiText(R.string.query_parameter_name)
                     else -> null
                 }
                 if (keyHint != null) HLine(space = 0) {
                     Entry(item.key, Modifier.weight(1f), keyHint) { change(index, item.copy(key = it)) }
-                    if (sampleId != null) Link("从报文选", Active) { picking = index }
+                    if (sampleId != null) Link(uiText(R.string.from_exchange), Active) { picking = index }
                 }
                 if (kind == RewriteKind.REPLACE)
-                    Entry(item.key, Modifier.fillMaxWidth(), "查找文本", multi = true, minRows = 1) {
+                    Entry(item.key, Modifier.fillMaxWidth(), uiText(R.string.find_text), multi = true, minRows = 1) {
                         change(index, item.copy(key = it))
                     }
                 val hint = when (kind) {
-                    RewriteKind.REPLACE -> "替换为"
-                    RewriteKind.JSON -> "新值，如 9 或 \"Lime\""
-                    RewriteKind.BODY -> "新正文"
-                    RewriteKind.HEADER -> "头部值"
+                    RewriteKind.REPLACE -> uiText(R.string.replace_with)
+                    RewriteKind.JSON -> uiText(R.string.new_value_e_g_or_lime)
+                    RewriteKind.BODY -> uiText(R.string.new_body)
+                    RewriteKind.HEADER -> uiText(R.string.header_value)
                     RewriteKind.REMOVE_HEADER, RewriteKind.BLOCK, RewriteKind.ALLOW -> null
-                    RewriteKind.QUERY -> "查询参数值"
-                    RewriteKind.PATH -> "新路径，如 /v2/items"
-                    RewriteKind.METHOD -> "新方法，如 POST"
-                    RewriteKind.STATUS -> "新状态码，如 201"
+                    RewriteKind.QUERY -> uiText(R.string.query_parameter_value)
+                    RewriteKind.PATH -> uiText(R.string.new_path_e_g_v2_items)
+                    RewriteKind.METHOD -> uiText(R.string.new_method_e_g_post)
+                    RewriteKind.STATUS -> uiText(R.string.new_status_e_g)
                 }
                 if (hint != null) Entry(
                     item.value, Modifier.fillMaxWidth(), hint,
@@ -115,11 +117,11 @@ internal fun RewriteForm(
         DividerLine()
     }
     if (script.decision == null) HLine(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
-        Link("添加修改", Active, Glyph.Plus) { choosing = changes.size }
+        Link(uiText(R.string.add_edit), Active, Glyph.Plus) { choosing = changes.size }
         Spacer(Modifier.weight(1f))
-        Link("查看脚本", icon = Glyph.Code, click = showSource)
+        Link(uiText(R.string.view_script), icon = Glyph.Code, click = showSource)
     }
-    if (choosing >= 0) Sheet("选择修改方式", { choosing = -1 }) {
+    if (choosing >= 0) Sheet(uiText(R.string.choose_edit_type), { choosing = -1 }) {
         RewriteKind.entries.filter {
             // A decision replaces the only step and selects the request phase.
             if (it.decision) changes.size == 1 && choosing == 0
@@ -131,7 +133,7 @@ internal fun RewriteForm(
                 choosing = -1
             }.gutter().heightIn(min = 52.dp)) {
                 Label(kind.title, Modifier.weight(1f), 16)
-                if (kind.decision && script.response) Label("请求发送前", size = 12, color = Muted)
+                if (kind.decision && script.response) Label(uiText(R.string.before_request), size = 12, color = Muted)
                 if (changes.getOrNull(choosing)?.kind == kind) IconLine(Glyph.Check, Active)
             }
             DividerLine()
@@ -151,7 +153,7 @@ internal fun RewriteForm(
 // Only the selected name, never the sample value, enters the saved draft.
 private fun rewriteFields(kind: RewriteKind, response: Boolean, id: String): Map<String, String> {
     val msg = Bridge.forRecord(id, "scriptSample", "ID" to id).optJSONObject(if (response) "response" else "request")
-        ?: error("没有可用的完整报文")
+        ?: error(uiText(R.string.no_complete_exchanges_available))
     return when (kind) {
         RewriteKind.JSON -> jsonFields(msg.str("body")).orEmpty().filterKeys { it != "$" }
         RewriteKind.QUERY -> parameters(msg.str("url").encodedQuery()).take(PARAMETER_LIMIT)
@@ -176,19 +178,19 @@ private fun RewriteFields(
         value = withContext(Dispatchers.Default) { runCatching { rewriteFields(kind, response, id) } }
     }
     val rows = fields?.getOrNull()?.filterKeys { it.contains(query.trim(), true) }.orEmpty().toList()
-    Sheet("从原始报文选择", close, scrollable = false) {
-        Search(query, "搜索名称", Modifier.gutter()) { query = it }
+    Sheet(uiText(R.string.choose_from_original_exchange), close, scrollable = false) {
+        Search(query, uiText(R.string.search_name), Modifier.gutter()) { query = it }
         Gap(8)
         when {
-            fields == null -> Note("正在读取报文…")
-            fields?.isFailure == true -> Note(fields?.exceptionOrNull()?.message ?: "读取报文失败", true)
-            rows.isEmpty() -> Note("没有可选字段，可返回手动填写。")
+            fields == null -> Note(uiText(R.string.reading_exchange))
+            fields?.isFailure == true -> Note(fields?.exceptionOrNull()?.message ?: uiText(R.string.cant_read_exchange), true)
+            rows.isEmpty() -> Note(uiText(R.string.no_selectable_fields_go_back_to))
             else -> LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 items(rows) { (name, value) ->
                     Column(Modifier.fillMaxWidth().clickable { select(name) }.gutter().padding(vertical = 10.dp)) {
                         Label(name.preview(160), color = Blue, mono = true)
                         Gap(4)
-                        Label(value.preview(160).ifEmpty { "（空值）" }, mono = true, lines = 3)
+                        Label(value.preview(160).ifEmpty { uiText(R.string.empty_value) }, mono = true, lines = 3)
                     }
                     DividerLine()
                 }
@@ -200,7 +202,7 @@ private fun RewriteFields(
 @Composable
 internal fun RewriteScopePreview(app: CapApp, draft: UserScript) {
     if (!draft.hasScope) {
-        Note("填写匹配条件后，可用已捕获的请求预览范围。")
+        Note(uiText(R.string.preview_matching_conditions))
         return
     }
     val candidates = remember(app.viewedRows) {
@@ -235,7 +237,7 @@ internal fun RewriteScopePreview(app: CapApp, draft: UserScript) {
     }
     val block = draft.decision == RewriteKind.BLOCK
     val samples = matched["match"].orEmpty().take(2) + matched["miss"].orEmpty().take(1)
-    if (!matched["unknown"].isNullOrEmpty()) Note("部分样本缺少匹配字段，无法判定。")
+    if (!matched["unknown"].isNullOrEmpty()) Note(uiText(R.string.missing_fields_prevent_matching_some_samples))
     samples.forEach { x ->
         val applies = matched["match"]?.contains(x) == true
         val color = if (!applies) Muted else if (block) Danger else Green
@@ -249,8 +251,8 @@ internal fun RewriteScopePreview(app: CapApp, draft: UserScript) {
                 Body,
                 mono = true,
             )
-            Label(if (!applies) "不匹配" else if (block) "阻断" else "放行", size = 13, color = color)
+            Label(if (!applies) uiText(R.string.no_match) else if (block) uiText(R.string.block) else uiText(R.string.allow), size = 13, color = color)
         }
     }
-    Note("以上按已捕获请求预览本条规则，实际执行还取决于抓包方式及其他规则。")
+    Note(uiText(R.string.preview_based_on_captured_requests_actual))
 }

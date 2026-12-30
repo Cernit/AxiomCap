@@ -67,7 +67,7 @@ internal fun WorkspacePages(nav: WorkspaceNavigator, change: (String) -> Unit, e
             WorkspacePage.SITES -> SiteMapPage(app, nav::back) { nav.list(app.filter, app.category) }
             WorkspacePage.CHECKS -> PassivePage(app, nav::back)
             WorkspacePage.RECORDED_REPLAYS -> RecordingRows(app, nav.recording, "replay", nav::back)
-            WorkspacePage.PRACTICE_RECORDS -> Page("练习记录", nav::back) { RecordList(nav) }
+            WorkspacePage.PRACTICE_RECORDS -> Page(uiText(R.string.practice_records), nav::back) { RecordList(nav) }
             WorkspacePage.PACKETS -> PacketBrowser(app, nav.recording, nav::back)
             WorkspacePage.DIAGNOSIS -> DiagnosisPage(nav)
             WorkspacePage.MESSAGES -> MessageHistoryPage(app, nav::back)
@@ -142,18 +142,18 @@ internal fun WorkspaceSheets(nav: WorkspaceNavigator) {
         WorkspacePage.QUESTIONS -> app.practice?.let { PracticeQuestions(it, close) }
         WorkspacePage.RULE_SNAPSHOT -> RuleSnapshotSheet(app, close)
         WorkspacePage.NOTIFICATIONS -> NotificationSheet(app, close)
-        WorkspacePage.NO_SESSION -> Sheet("选择会话", close) {
-            Notice("打开已有会话，或导入本地文件。")
+        WorkspacePage.NO_SESSION -> Sheet(uiText(R.string.select_session), close) {
+            Notice(uiText(R.string.open_a_session_or_import_a))
             Setting(Feature.HISTORY.title, Feature.HISTORY.icon) { nav.navigate(WorkspaceTab.HISTORY) }
-            Setting("导入记录", Glyph.FileInput, "HAR · JSON · HTTP") { nav.launch(Feature.IMPORT) }
+            Setting(uiText(R.string.import_records), Glyph.FileInput, "HAR · JSON · HTTP") { nav.launch(Feature.IMPORT) }
             Gap(10)
-            Act("前往抓包", Modifier.fillMaxWidth().gutter(), icon = Glyph.Activity) { nav.navigate(WorkspaceTab.CAPTURE) }
+            Act(uiText(R.string.go_to_capture), Modifier.fillMaxWidth().gutter(), icon = Glyph.Activity) { nav.navigate(WorkspaceTab.CAPTURE) }
         }
         WorkspacePage.NEW_CAPTURE -> Confirm(
-            "结束当前抓包？",
-            "已写入的记录可从「历史会话」继续查看。" +
-                if (app.pending.isNotEmpty()) "仍在等待的 ${app.pending.size} 个断点将终止。" else "",
-            "停止并新建", close,
+            uiText(R.string.end_this_capture),
+            uiText(R.string.saved_records_will_remain_available_in) +
+                if (app.pending.isNotEmpty()) uiText(R.string.pending_breakpoints_will_be_canceled, app.pending.size) else "",
+            uiText(R.string.stop_and_create), close,
         ) {
             if (!app.busy && app.debug) {
                 nav.navigate(WorkspaceTab.CAPTURE)

@@ -46,11 +46,11 @@ internal class RepeaterArchive(private val app: CapApp) {
                 val (rows, partial) = withContext(Dispatchers.IO) { read(id, next.originals) }
                 if (selection !== next) return@launch
                 archived = rows
-                if (partial) issue = "部分存档记录无法读取，已显示可恢复的内容。"
+                if (partial) issue = uiText(R.string.some_archived_records_were_unreadable_showing)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (selection === next) issue = "无法读取此会话的重发存档。"
+                if (selection === next) issue = uiText(R.string.cant_read_this_sessions_replay_archive)
             } finally {
                 if (selection === next) loading = false
             }

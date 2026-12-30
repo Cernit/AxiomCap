@@ -67,8 +67,8 @@ internal fun ScriptEditor(
     val size = remember(script.source) { script.source.toByteArray().size }
     val sample = if (sampleId.isEmpty()) null else app.inspectionRows.firstOrNull { it.str("ID") == sampleId }
     val sampleName = when {
-        sampleId.isEmpty() -> "内置样本  /v2/items"
-        sample == null -> "记录已移出内存"
+        sampleId.isEmpty() -> uiText(R.string.built_in_sample_v2_items)
+        sample == null -> uiText(R.string.record_no_longer_in_memory)
         else -> app.number(sample) + "  " + sample.title()
     }
     val creating = initial.id.isEmpty()
@@ -80,7 +80,7 @@ internal fun ScriptEditor(
         editor.error = when {
             next.changes != script.changes &&
                 next.changes.sumOf { it.key.toByteArray().size + it.value.toByteArray().size } > SOURCE_LIMIT ->
-                "修改内容超过 32 KiB，保留上一次输入"
+                uiText(R.string.edits_exceed_kib_previous_input_kept)
             else -> script.scopeError(next)
         }
         if (editor.error.isEmpty()) script = next
@@ -88,7 +88,7 @@ internal fun ScriptEditor(
     fun acceptSource(text: String): Boolean {
         if (editor.busy) return false
         if (text.toByteArray().size <= SOURCE_LIMIT) return true
-        editor.error = "脚本超过 32 KiB，保留上一次输入"
+        editor.error = uiText(R.string.script_exceeds_kib_previous_input_kept)
         return false
     }
     fun back() {
@@ -109,11 +109,11 @@ internal fun ScriptEditor(
         if (decision != null) {
             val draft = script.normalized()
             editor.error = when {
-                needsApp && draft.appId.isBlank() -> "未确认来源，请先指定一个应用"
-                draft.host.isNotEmpty() && !validDomain(draft.host) -> "请填写完整域名，IP 请填入地址栏"
-                draft.ip.isNotEmpty() && !InetAddresses.isNumericAddress(draft.ip) -> "IP 地址无效"
-                draft.path.isNotEmpty() && (!draft.path.startsWith("/") || '?' in draft.path) -> "请填写以 / 开头且不含查询参数的路径"
-                !draft.hasScope -> "请至少指定一项匹配条件"
+                needsApp && draft.appId.isBlank() -> uiText(R.string.unknown_source_select_an_app_first)
+                draft.host.isNotEmpty() && !validDomain(draft.host) -> uiText(R.string.enter_a_full_domain_use_the)
+                draft.ip.isNotEmpty() && !InetAddresses.isNumericAddress(draft.ip) -> uiText(R.string.invalid_ip_address)
+                draft.path.isNotEmpty() && (!draft.path.startsWith("/") || '?' in draft.path) -> uiText(R.string.enter_a_path_starting_with_without)
+                !draft.hasScope -> uiText(R.string.match_condition_required)
                 else -> ""
             }
             if (editor.error.isNotEmpty()) return
@@ -126,7 +126,7 @@ internal fun ScriptEditor(
                 val resolver = app.contentResolver
                 val source = checkNotNull(resolver.openInputStream(uri)).use {
                     it.readBytesLimited(SOURCE_LIMIT).text()?.removePrefix("\uFEFF")
-                        ?: error("请选择 UTF-8 文本脚本")
+                        ?: error(uiText(R.string.select_a_utf_text_script))
                 }
                 val name = runCatching {
                     resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -139,9 +139,9 @@ internal fun ScriptEditor(
     }
 
     generated?.let { source ->
-        Sheet("生成的 JavaScript", { generated = null }) {
-            Section("按表单顺序执行", bytes(source.toByteArray().size.toLong())) {
-                CopyTextButton("复制脚本", source)
+        Sheet(uiText(R.string.generated_javascript), { generated = null }) {
+            Section(uiText(R.string.runs_in_form_order), bytes(source.toByteArray().size.toLong())) {
+                CopyTextButton(uiText(R.string.copy_script), source)
             }
             CodeBox(source, javascript = true)
         }
@@ -153,11 +153,11 @@ internal fun ScriptEditor(
         choosing = false
     }
     when (confirm) {
-        "delete" -> Confirm(if (script.quick) "删除改包？" else "删除脚本？", "将停用并删除「${initial.name}」，已保存的抓包记录保持不变。", "删除", { confirm = "" }) {
+        "delete" -> Confirm(if (script.quick) uiText(R.string.delete_edit) else uiText(R.string.delete_script), uiText(R.string.disable_and_delete_saved_records_will, initial.name), uiText(R.string.delete), { confirm = "" }) {
             editor.delete(close)
         }
-        "discard" -> Confirm("放弃修改？", "离开后将丢失未保存的修改和匹配条件。", "放弃修改", { confirm = "" }, accept = cancel)
-        "load" -> Confirm("从文件替换代码？", "用所选文件替换编辑器中的代码，已有名称和匹配条件保持不变。", "选择文件", { confirm = "" }) {
+        "discard" -> Confirm(uiText(R.string.discard_changes), uiText(R.string.leaving_discards_unsaved_changes_and_conditions), uiText(R.string.scripteditor_discard_changes), { confirm = "" }, accept = cancel)
+        "load" -> Confirm(uiText(R.string.replace_code_from_file), uiText(R.string.replace_editor_code_with_the_selected), uiText(R.string.choose_file), { confirm = "" }) {
             picker.launch(arrayOf("*/*"))
         }
     }
@@ -167,7 +167,7 @@ internal fun ScriptEditor(
     if (output != null && sampleId.isNotEmpty() && sample == null) {
         LaunchedEffect(output) {
             result = null
-            editor.error = "记录已移出内存，请重新选择试跑数据"
+            editor.error = uiText(R.string.record_no_longer_in_memory_select)
         }
     }
     val ready = !editor.busy && (script.quick || size in 1..SOURCE_LIMIT && script.source.isNotBlank())
@@ -176,26 +176,26 @@ internal fun ScriptEditor(
         Box(if (output == null) Modifier else Modifier.clearAndSetSemantics {}) {
             Page(
                 when {
-                    script.quick -> "按规则改写"
-                    full -> "编辑 JavaScript"
-                    creating -> "新建脚本"
-                    else -> "编辑脚本"
+                    script.quick -> uiText(R.string.rule_based_rewrite)
+                    full -> uiText(R.string.edit_javascript)
+                    creating -> uiText(R.string.new_script)
+                    else -> uiText(R.string.edit_script)
                 },
                 if (full) ({ full = false }) else ::back,
                 action = {
-                    if (!script.quick) TinyButton(Glyph.Info, "脚本说明") { help = true }
-                    if (full) Link("完成") { full = false }
-                    else if (!creating) Link("删除", Danger) { confirm = "delete" }
+                    if (!script.quick) TinyButton(Glyph.Info, uiText(R.string.script_help)) { help = true }
+                    if (full) Link(uiText(R.string.done)) { full = false }
+                    else if (!creating) Link(uiText(R.string.delete), Danger) { confirm = "delete" }
                 },
                 footer = {
                     if (editor.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (editor.error.isNotEmpty()) Note(editor.error, true)
                     FooterRow {
-                        if (decision == null) Act("离线试跑", Modifier.weight(1f), Style.Alt, ready, icon = Glyph.Code, size = 15, click = ::preview)
+                        if (decision == null) Act(uiText(R.string.offline_test), Modifier.weight(1f), Style.Alt, ready, icon = Glyph.Code, size = 15, click = ::preview)
                         Act(when {
-                            decision != null -> "保存改写"
-                            script.quick -> "保存改包"
-                            else -> "保存脚本"
+                            decision != null -> uiText(R.string.save_rewrite)
+                            script.quick -> uiText(R.string.save_edit)
+                            else -> uiText(R.string.save_script)
                         }, Modifier.weight(1f),
                             enabled = ready && !app.busy, size = 15, click = ::save)
                     }
@@ -206,13 +206,13 @@ internal fun ScriptEditor(
                 Column(Modifier.fillMaxSize().then(form).padding(bottom = if (full) 8.dp else 16.dp)) {
                     if (!full) {
                         Gap(8)
-                        Entry(script.name, Modifier.fillMaxWidth().gutter(), if (script.quick) "改包名称（可选）" else "脚本名称", mono = false) {
+                        Entry(script.name, Modifier.fillMaxWidth().gutter(), if (script.quick) uiText(R.string.edit_name_optional) else uiText(R.string.script_name), mono = false) {
                             edit(script.copy(name = it))
                         }
                         Gap(12)
-                        if (decision != null) Section("执行动作", "请求发送前")
+                        if (decision != null) Section(uiText(R.string.action), uiText(R.string.before_request))
                         else Box(Modifier.gutter()) {
-                            Segments(listOf("请求发送前", "响应交付前"), if (script.response) 1 else 0) {
+                            Segments(listOf(uiText(R.string.before_request), uiText(R.string.before_delivery)), if (script.response) 1 else 0) {
                                 val source = if (script.source == scriptExample(script.response)) scriptExample(it == 1) else script.source
                                 edit(script.copy(response = it == 1, source = source))
                             }
@@ -235,13 +235,13 @@ internal fun ScriptEditor(
                     } else {
                         HLine(Modifier.fillMaxWidth().padding(start = 20.dp, end = 6.dp), 0) {
                             Label(if (full) script.phase else "JavaScript", Modifier.weight(1f), 16, bold = true)
-                            Link("导入") {
+                            Link(uiText(R.string.label_import)) {
                                 if (script.source.isBlank() || script.source == scriptExample(script.response))
                                     picker.launch(arrayOf("*/*"))
                                 else confirm = "load"
                             }
-                            CopyTextButton("复制脚本", script.source)
-                            if (!full) TinyButton(Glyph.Maximize2, "全屏编辑脚本", Body, 44, 18) { full = true }
+                            CopyTextButton(uiText(R.string.copy_script), script.source)
+                            if (!full) TinyButton(Glyph.Maximize2, uiText(R.string.full_screen_script_editor), Body, 44, 18) { full = true }
                         }
                         CodeBox(
                             script.source,
@@ -251,16 +251,16 @@ internal fun ScriptEditor(
                         ) { edit(script.copy(source = it)) }
                         Gap(8)
                         Label(
-                            (if (script.response) "response 可写，request 只读" else "request 可写，response 为 null") +
+                            (if (script.response) uiText(R.string.writable_response_read_only_request) else uiText(R.string.writable_request_null_response)) +
                                 "  ·  " + bytes(size.toLong()) + " / 32 KiB",
                             Modifier.gutter(), 12, Muted,
                         )
                     }
                     if (decision != null) {
                         Note(when {
-                            !app.methodSetup.capabilities.controlsTraffic -> "旁路观察只读。可保存改写，在 VPN 或 Root 透明代理抓包时启用。"
-                            initial.enabled -> "更改后保存会停用此项，需重新启用。"
-                            else -> "保存后默认关闭。在「我的改写」启用后，对后续可控抓包持续生效。"
+                            !app.methodSetup.capabilities.controlsTraffic -> uiText(R.string.passive_rewrite_notice)
+                            initial.enabled -> uiText(R.string.saving_changes_disables_this_item_enable)
+                            else -> uiText(R.string.rewrite_off_by_default)
                         })
                         ScriptScope(script, ::edit)
                         var picking by remember { mutableStateOf(false) }
@@ -268,22 +268,22 @@ internal fun ScriptEditor(
                             edit(script.copy(appId = it))
                             picking = false
                         }
-                        Link("从应用列表选择") { picking = true }
-                        Section("范围预览")
+                        Link(uiText(R.string.choose_from_apps)) { picking = true }
+                        Section(uiText(R.string.scope_preview))
                         RewriteScopePreview(app, script.normalized())
                     } else if (!full) {
                         Gap(6)
-                        InfoRow("试跑数据", sampleName, icon = Glyph.Code) {
+                        InfoRow(uiText(R.string.test_data), sampleName, icon = Glyph.Code) {
                             if (!editor.busy) {
                                 focus.clearFocus()
                                 choosing = true
                             }
                         }
                         ScriptScope(script, ::edit)
-                        if (initial.enabled) Note("更改后保存会停用此项，需重新启用。", true)
+                        if (initial.enabled) Note(uiText(R.string.saving_changes_disables_this_item_enable), true)
                         if (!creating && !script.quick) {
-                            InfoRow("生成插件", "安装或导出 .axplugin", icon = Glyph.Package) {
-                                if (script != initial) editor.error = "请先保存脚本修改，再生成插件"
+                            InfoRow(uiText(R.string.create_plugin), uiText(R.string.install_or_export_axplugin), icon = Glyph.Package) {
+                                if (script != initial) editor.error = uiText(R.string.save_script_changes_before_creating_a)
                                 else editor.operate {
                                     showPlugin(withContext(Dispatchers.Default) {
                                         val bytes = Bridge.invoke("packageScript", "Script" to initial.toJson()).pluginData()
@@ -302,19 +302,19 @@ internal fun ScriptEditor(
 }
 
 @Composable
-internal fun ScriptSamples(app: CapApp, close: () -> Unit, title: String = "试跑数据", select: (String) -> Unit) {
+internal fun ScriptSamples(app: CapApp, close: () -> Unit, title: String = uiText(R.string.test_data), select: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     val records = app.inspectionRows.filter { x ->
         x.str("Method").isNotBlank() &&
             listOf("Path", "Host", "Method", "App").any { x.str(it).contains(query.trim(), true) }
     }
     Sheet(title, close, scrollable = false) {
-        InfoRow("内置样本", "GET  /v2/items", mono = true) { select("") }
+        InfoRow(uiText(R.string.built_in_sample), "GET  /v2/items", mono = true) { select("") }
         Gap(10)
-        Search(query, "搜索内存中的 HTTP 记录", Modifier.gutter()) { query = it }
+        Search(query, uiText(R.string.search_http_records_in_memory), Modifier.gutter()) { query = it }
         Gap(6)
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-            if (records.isEmpty()) item { Note("暂无匹配的 HTTP 记录，可用内置样本试跑。") }
+            if (records.isEmpty()) item { Note(uiText(R.string.no_matching_http_records_try_the)) }
             items(records, key = { it.str("ID") }) { x ->
                 Column(
                     Modifier.fillMaxWidth().clickable { select(x.str("ID")) }.gutter().padding(vertical = 12.dp)
@@ -335,34 +335,34 @@ internal fun ScriptResult(output: Json, sample: String, close: () -> Unit) {
     var tab by remember { mutableIntStateOf(if (changed) 1 else 0) }
     val msg = output.getJSONObject(if (tab == 0) "Before" else "After")
     val log = output.str("Log")
-    Page("试跑结果", close, action = { Link("继续编辑", click = close) }) {
+    Page(uiText(R.string.test_results), close, action = { Link(uiText(R.string.keep_editing), click = close) }) {
         Scroll {
-            Section(if (changed) "有改动" else "无改动", "${output.optLong("Duration")} ms") {
-                Pill("离线", color = Green)
+            Section(if (changed) uiText(R.string.changed) else uiText(R.string.unchanged), "${output.optLong("Duration")} ms") {
+                Pill(uiText(R.string.offline), color = Green)
             }
             Label(sample, Modifier.gutter(), color = Body, mono = true, lines = 2)
-            if (!output.optBoolean("Matches")) Note("所选样本不符合匹配条件。试跑忽略这些条件，自动执行时会跳过。", true)
-            else Note("样本符合匹配条件。没有发送请求或修改原记录。")
+            if (!output.optBoolean("Matches")) Note(uiText(R.string.sample_outside_scope_tests_ignore_conditions), true)
+            else Note(uiText(R.string.sample_matches_no_request_sent_or))
             if (log.isNotEmpty()) {
-                Section("控制台") { CopyTextButton("复制输出", log) }
+                Section(uiText(R.string.console)) { CopyTextButton(uiText(R.string.copy_output), log) }
                 BodyText(log)
             }
             Gap(14)
-            Box(Modifier.gutter()) { Segments(listOf("原始", "试跑后"), tab) { tab = it } }
+            Box(Modifier.gutter()) { Segments(listOf(uiText(R.string.raw), uiText(R.string.after_test)), tab) { tab = it } }
             Gap(14)
             val status = msg.optInt("status")
-            if (status != 0) InfoRow("状态码", statusText(status), mono = true)
+            if (status != 0) InfoRow(uiText(R.string.status_code), statusText(status), mono = true)
             else Label(msg.str("method") + "  " + msg.str("url"), Modifier.gutter(), mono = true)
             val headers = remember(msg) { json("Headers" to msg.getJSONObject("headers")).headers() }
             if (headers.isNotEmpty()) {
-                Section("可编辑头部")
+                Section(uiText(R.string.editable_headers))
                 BodyText(headers)
             }
             val body = msg.str("body")
-            Section("正文") { if (body.isNotEmpty()) CopyTextButton("复制试跑正文", body) }
+            Section(uiText(R.string.body)) { if (body.isNotEmpty()) CopyTextButton(uiText(R.string.copy_test_body), body) }
             when {
-                msg.isNull("body") -> Note("二进制、压缩或不完整的正文只读，脚本中为 null。")
-                body.isEmpty() -> Note("正文为空")
+                msg.isNull("body") -> Note(uiText(R.string.binary_compressed_or_incomplete_bodies_are))
+                body.isEmpty() -> Note(uiText(R.string.empty_body))
                 else -> BodyText(body)
             }
         }
@@ -371,12 +371,12 @@ internal fun ScriptResult(output: Json, sample: String, close: () -> Unit) {
 
 @Composable
 private fun ScriptHelp(close: () -> Unit) {
-    Sheet("脚本说明", close) {
-        Note("直接写同步 JavaScript。请求阶段可修改 request，响应阶段可修改 response 并读取原始 request。修改对象即可，无需返回。")
-        Section("可用字段")
+    Sheet(uiText(R.string.script_help), close) {
+        Note(uiText(R.string.use_synchronous_javascript_the_request_phase))
+        Section(uiText(R.string.available_fields))
         BodyText("request.method  request.url\nresponse.status\nrequest.headers  request.body\nresponse.headers  response.body\ncontext.stage  context.app\ncontext.host  context.protocol")
-        Note("头部名称用小写，值为字符串或字符串数组。用 delete 移除字段。常见敏感头和传输相关字段由引擎保留。地址只能改同站点的路径和查询参数。")
-        Section("修改 JSON 响应")
+        Note(uiText(R.string.header_names_are_lowercase_values_are))
+        Section(uiText(R.string.edit_json_response))
         val example = """
             if (response.body) {
               const data = JSON.parse(response.body)
@@ -388,44 +388,44 @@ private fun ScriptHelp(close: () -> Unit) {
         """.trimIndent()
         CodeBox(example, javascript = true)
         HLine(Modifier.gutter()) {
-            Label("内置样本可用", Modifier.weight(1f), color = Muted)
-            CopyTextButton("复制响应示例", example)
+            Label(uiText(R.string.built_in_sample_available), Modifier.weight(1f), color = Muted)
+            CopyTextButton(uiText(R.string.copy_response_example), example)
         }
-        Note("正文为 UTF-8 文本，无法读取时为 null。修改解压后的响应将移除压缩编码。试跑会显示 console.log 和返回值，自动执行时不保留输出。")
-        Note("每次执行独立，限时 150 ms，内存限额 8 MiB。没有网络或文件接口。失败时保留原报文，跳过流式或超过 64 KiB 的报文。")
+        Note(uiText(R.string.bodies_are_utf_text_or_null))
+        Note(uiText(R.string.runs_are_isolated_with_limits_of))
     }
 }
 
 internal fun UserScript.scopeError(next: UserScript) = when {
-    next.name.length > maxOf(50, this.name.length) -> "脚本名称最多 50 个字符"
-    next.method.length > maxOf(32, this.method.length) -> "HTTP 方法最多 32 个字符"
-    next.host.length > maxOf(255, this.host.length) -> "主机名或 IP 最多 255 个字符"
-    next.appId.length > maxOf(255, this.appId.length) -> "应用包名最多 255 个字符"
-    next.path.length > maxOf(2048, this.path.length) -> "匹配路径最多 2048 个字符"
-    next.header.length > maxOf(2048, this.header.length) -> "请求头条件最多 2048 个字符"
-    next.ip.length > maxOf(45, this.ip.length) -> "IP 地址过长"
+    next.name.length > maxOf(50, this.name.length) -> uiText(R.string.script_name_limited_to_characters)
+    next.method.length > maxOf(32, this.method.length) -> uiText(R.string.http_method_limited_to_characters)
+    next.host.length > maxOf(255, this.host.length) -> uiText(R.string.hostname_or_ip_limited_to_characters)
+    next.appId.length > maxOf(255, this.appId.length) -> uiText(R.string.package_limited_to_characters)
+    next.path.length > maxOf(2048, this.path.length) -> uiText(R.string.path_limited_to_characters)
+    next.header.length > maxOf(2048, this.header.length) -> uiText(R.string.request_header_length_limit)
+    next.ip.length > maxOf(45, this.ip.length) -> uiText(R.string.ip_too_long)
     else -> ""
 }
 
 @Composable
 internal fun ScriptScope(script: UserScript, edit: (UserScript) -> Unit) {
-    Section("匹配范围", "留空表示不限")
+    Section(uiText(R.string.match_scope), uiText(R.string.leave_blank_for_any))
     Column(Modifier.gutter(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         HLine {
-            Entry(script.method, Modifier.width(88.dp), "方法") { edit(script.copy(method = it)) }
-            Entry(script.host, Modifier.weight(1f), if (script.decision == null) "主机名或 IP" else "域名") { edit(script.copy(host = it)) }
+            Entry(script.method, Modifier.width(88.dp), uiText(R.string.repeatereditor_method)) { edit(script.copy(method = it)) }
+            Entry(script.host, Modifier.weight(1f), if (script.decision == null) uiText(R.string.hostname_or_ip) else uiText(R.string.domain)) { edit(script.copy(host = it)) }
         }
-        Entry(script.path, Modifier.fillMaxWidth(), "路径，如 /v2/items", description = "匹配路径") {
+        Entry(script.path, Modifier.fillMaxWidth(), uiText(R.string.path_e_g_v2_items), description = uiText(R.string.match_path)) {
             edit(script.copy(path = it))
         }
-        Entry(script.appId, Modifier.fillMaxWidth(), "应用包名") { edit(script.copy(appId = it)) }
+        Entry(script.appId, Modifier.fillMaxWidth(), uiText(R.string.app_package)) { edit(script.copy(appId = it)) }
         if (script.decision != null) {
-            Entry(script.ip, Modifier.fillMaxWidth(), "IP 地址") { edit(script.copy(ip = it)) }
-            Entry(script.header, Modifier.fillMaxWidth(), "请求头，如 Accept: application/json", description = "请求头") {
+            Entry(script.ip, Modifier.fillMaxWidth(), uiText(R.string.ip_address)) { edit(script.copy(ip = it)) }
+            Entry(script.header, Modifier.fillMaxWidth(), uiText(R.string.request_header_example), description = uiText(R.string.request_headers)) {
                 edit(script.copy(header = it))
             }
         }
     }
-    Note("所有条件同时满足才自动执行。路径精确匹配，忽略查询参数。" +
-        if (script.decision == null) "试跑只使用所选数据的副本。" else "至少填写一项条件。")
+    Note(uiText(R.string.all_conditions_required) +
+        if (script.decision == null) uiText(R.string.test_run_copy_only) else uiText(R.string.one_condition_required))
 }

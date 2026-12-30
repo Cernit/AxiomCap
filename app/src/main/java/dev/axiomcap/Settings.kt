@@ -26,14 +26,14 @@ import kotlinx.coroutines.*
 internal val CapApp.methodSetup get() = if (debug) captureSetup else setup
 
 @Composable
-internal fun LanAccessSetting(app: CapApp, label: String = "局域网访问") {
+internal fun LanAccessSetting(app: CapApp, label: String = uiText(R.string.local_network_access)) {
     if (Build.VERSION.SDK_INT < 37) return
     var allowed by remember { mutableStateOf(app.lanAllowed()) }
     if (!allowed) {
         val permit = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             allowed = it
         }
-        InfoRow(label, "按需授权") { permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }
+        InfoRow(label, uiText(R.string.grant_as_needed)) { permit.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }
     }
 }
 
@@ -48,12 +48,12 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
             app.configure(app.setup.copy(backend = backend))
         }
     }
-    Sheet("抓包方式", close) {
-        if (app.debug) Note("正在抓包。当前会话使用${app.captureSetup.backendLabel}，停止抓包后可切换。")
-        Section("底层方式") { Link("对比与建议", Muted, Glyph.Columns2, compare) }
+    Sheet(uiText(R.string.capture_method), close) {
+        if (app.debug) Note(uiText(R.string.this_session_is_using_stop_capture, app.captureSetup.backendLabel))
+        Section(uiText(R.string.method)) { Link(uiText(R.string.compare_methods), Muted, Glyph.Columns2, compare) }
         Mode(
             Backend.VPN.label,
-            "无需Root，占用系统VPN，兼容性最好。",
+            uiText(R.string.best_compatibility_uses_the_system_vpn),
             on = selected == "vpn",
             enabled = editable,
         ) {
@@ -61,7 +61,7 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
         }
         Mode(
             Backend.ROOT_PROXY.label,
-            "需要Root，不占用系统VPN，更加隐蔽。",
+            uiText(R.string.requires_root_leaves_the_system_vpn),
             on = selected == "tproxy",
             enabled = editable,
         ) {
@@ -69,47 +69,47 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
         }
         Mode(
             Backend.ECAPTURE.label,
-            "通过 eCapture 免证书查看部分 HTTPS 内容，不占用系统 VPN。自动启停需要 Root 和兼容内核。只读，不支持断点、拦截和修改。",
+            uiText(R.string.ecapture_can_display_some_https_data),
             on = selected == Backend.ECAPTURE.id,
             enabled = editable,
         ) { select(Backend.ECAPTURE.id) }
         if (selected == Backend.ECAPTURE.id) {
             val pkg = app.collector
-            Section("采集方式", if (setup.managed) "需要 Root" else "本机 WebSocket")
+            Section(uiText(R.string.collection_mode), if (setup.managed) uiText(R.string.requires_root) else uiText(R.string.local_websocket))
             if (editable) {
                 Box(Modifier.gutter()) {
-                    Segments(listOf("自动启停", "手动订阅"), if (setup.managed) 0 else 1) {
+                    Segments(listOf(uiText(R.string.automatic), uiText(R.string.manual)), if (setup.managed) 0 else 1) {
                         app.configure(setup.copy(autoObserver = it == 0))
                     }
                 }
                 Gap(8)
             }
             if (setup.managed) {
-                Note("抓包时自动启停 eCapture。指定单个应用时按 UID 采集，多选或排除时从全局事件中筛选应用。")
+                Note(uiText(R.string.start_and_stop_ecapture_automatically_single))
                 Section("eCapture", "${pkg.version} · ${pkg.arch}")
                 if (pkg.installed) {
                     InfoRow(
-                        "已安装 eCapture",
-                        if (editable) "移除" else pkg.version,
+                        uiText(R.string.ecapture_installed),
+                        if (editable) uiText(R.string.remove) else pkg.version,
                         click = if (editable) pkg::remove else null,
                     )
                 } else {
                     val archive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
                         if (it != null) pkg.install(it)
                     }
-                    Note("从 GitHub 下载官方包（约 10 MB）或导入 ${pkg.file.name}.tar.gz。校验 SHA-256 后保存在应用私有目录。")
+                    Note(uiText(R.string.download_the_official_package_from_github, pkg.file.name))
                     Act(
-                        if (pkg.installing) "正在安装并校验…" else "下载并安装 eCapture",
+                        if (pkg.installing) uiText(R.string.settings_installing_and_verifying) else uiText(R.string.download_and_install_ecapture),
                         Modifier.gutter().fillMaxWidth(),
                         enabled = editable && !pkg.installing,
                     ) { pkg.install() }
                     if (pkg.installing) LinearProgressIndicator(Modifier.gutter().fillMaxWidth())
-                    else if (editable) Act("导入官方压缩包", Modifier.gutter().fillMaxWidth(), Style.Text) {
+                    else if (editable) Act(uiText(R.string.import_official_archive), Modifier.gutter().fillMaxWidth(), Style.Text) {
                         archive.launch(arrayOf("*/*"))
                     }
                 }
                 if (pkg.issue.isNotEmpty()) Note(pkg.issue, true)
-                Note("仅在可信测试设备上使用。本机订阅采用随机端口和路径，协议本身没有身份认证。")
+                Note(uiText(R.string.use_only_on_trusted_test_devices))
             } else {
                 HLine(Modifier.gutter().padding(vertical = 6.dp), 6) {
                     Label("ws://127.0.0.1:", mono = true)
@@ -117,8 +117,8 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
                         Entry(
                             setup.observerPort.takeIf { it != 0 }?.toString().orEmpty(),
                             Modifier.width(96.dp),
-                            hint = "端口",
-                            description = "eCapture 订阅端口",
+                            hint = uiText(R.string.port),
+                            description = uiText(R.string.ecapture_subscription_port),
                         ) { value ->
                             if (value.length <= 5 && value.all { it in '0'..'9' })
                                 app.configure(setup.copy(observerPort = value.toIntOrNull() ?: 0))
@@ -126,44 +126,44 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
                     } else Label(setup.observerPort.toString(), mono = true)
                     Label("/", mono = true)
                 }
-                if (setup.observerPort !in 1..65535) Note("端口应在 1 到 65535 之间", true)
-                Note("请先启动本机 eCapture 2.12，启用 ecapture.v2 订阅，使用 text 模式和 pcapng 来源。仅接收已还原的 HTTP 消息。")
-                Note("本机订阅没有身份认证。请在可信测试设备上使用，并在采集端限定授权范围。停止抓包只断开订阅，采集器需单独停止。", true)
+                if (setup.observerPort !in 1..65535) Note(uiText(R.string.enter_a_port_between_and), true)
+                Note(uiText(R.string.start_local_ecapture_with_ecapture_v2))
+                Note(uiText(R.string.local_subscriptions_have_no_authentication_use), true)
             }
         }
         if (selected == "vpn" && !app.running && remember(app.running) { app.hasVpn })
-            Note("当前有其他 VPN 在运行，授权后可能会断开。取消可保留原连接。", true)
+            Note(uiText(R.string.another_vpn_is_active_and_may), true)
         if (selected == "tproxy") {
             if (remember(app.running) { app.hasVpn })
-                Note("当前有其他 VPN 在运行。Root 透明代理不会要求切换 VPN。")
+                Note(uiText(R.string.another_vpn_is_active_root_proxy))
             if (app.debug) {
-                Section("本次转发范围")
+                Section(uiText(R.string.current_forwarding_scope))
                 app.rootCoverage?.let { RootPaths(app, it) }
             } else {
                 val check = app.rootCheck
-                Section("Root 转发检测") {
+                Section(uiText(R.string.root_forwarding_check)) {
                     if (editable && setup.apps.ready && check != null && !check.checking)
-                        Link("重新检测", Active) { app.checkRoot() }
+                        Link(uiText(R.string.check_again), Active) { app.checkRoot() }
                 }
                 if (setup.apps.ready) RootCheckDetails(app, check)
-                else Note("选择有效的应用范围后会自动检测。")
+                else Note(uiText(R.string.the_check_runs_automatically_after_a))
             }
         }
         LanAccessSetting(app)
         HLine(
             Modifier.fillMaxWidth().clickable { showInfo = !showInfo }.gutter().heightIn(min = 54.dp)
         ) {
-            Label("设备信息", Modifier.weight(1f), 15, Body)
+            Label(uiText(R.string.device_info), Modifier.weight(1f), 15, Body)
             IconLine(if (showInfo) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
         }
         if (showInfo) {
-            InfoRow("设备", Build.MODEL)
-            InfoRow("系统", "Android " + Build.VERSION.RELEASE)
+            InfoRow(uiText(R.string.device), Build.MODEL)
+            InfoRow(uiText(R.string.system), "Android " + Build.VERSION.RELEASE)
             InfoRow(
-                "可用抓包方式",
-                "本地 VPN、Root 透明代理（需授权）、eBPF 旁路",
+                uiText(R.string.available_methods),
+                uiText(R.string.local_vpn_root_proxy_permission_required),
             )
-            Note("请仅对已获授权的应用抓包。记录以明文自动保存到本机。抓包期间即可浏览已保存的记录，单侧正文预览 64 KiB。")
+            Note(uiText(R.string.only_capture_apps_you_are_authorized))
         }
     }
 }
@@ -236,7 +236,7 @@ fun AppIcon(id: String, size: Int = 41) {
 }
 
 @Composable
-fun RowScope.AppIdentity(id: String, name: String = appName(id), scope: String = "不含 AxiomCap 自身") {
+fun RowScope.AppIdentity(id: String, name: String = appName(id), scope: String = uiText(R.string.excludes_axiomcap_itself)) {
     AppIcon(id)
     Column(Modifier.weight(1f)) {
         Label(name, size = 16, bold = true, lines = 1)

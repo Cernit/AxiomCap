@@ -3,7 +3,7 @@ package dev.axiomcap
 import org.junit.Assert.*
 import org.junit.Test
 
-class RepeaterRequestTest {
+class RepeaterRequestTest : LocalizedTest() {
     private val version = "HTTP/1.1"
 
     @Test fun decodedRequestPreservesTargetRepeatedFieldsAndBodyBytes() {

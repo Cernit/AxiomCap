@@ -54,7 +54,7 @@ private fun Json.document() = InspectedJson(messageFields().map { field ->
         "object" -> JsonToken.BEGIN_OBJECT
         "array" -> JsonToken.BEGIN_ARRAY
         "null" -> JsonToken.NULL
-        else -> error("未知 JSON 字段类型")
+        else -> error(uiText(R.string.unknown_json_field_type))
     }
     JsonLeaf(field.name, field.value, type)
 }, str("notice"))
@@ -70,11 +70,11 @@ internal class SnapshotMessages(
         val groups = reply.optJSONArray("groups")?.objects().orEmpty().map {
             val kind = it.getString("kind")
             val title = when (kind) {
-                "query" -> "查询参数"
-                "form" -> "表单参数"
+                "query" -> uiText(R.string.query_parameters)
+                "form" -> uiText(R.string.form_parameters)
                 "cookie" -> "Cookie"
                 "setCookie" -> "Set-Cookie"
-                else -> error("未知参数类型")
+                else -> error(uiText(R.string.unknown_parameter_type))
             }
             ParameterGroup(title, it.messageFields(), it.str("notice"))
         }
@@ -100,7 +100,7 @@ internal class SnapshotMessages(
 }
 
 internal fun IllegalStateException.messageReadError() = when (message) {
-    "timeout" -> "分析超时，请重试或查看原始报文。"
-    "invalid_argument" -> "无法解析这份报文预览，请查看原始报文。"
+    "timeout" -> uiText(R.string.analysis_timed_out_retry_or_view)
+    "invalid_argument" -> uiText(R.string.cant_parse_this_preview_view_the)
     else -> throw this
 }

@@ -10,7 +10,7 @@ import org.junit.Test
 
 // A process with scripted streams exercises the production handshake. No
 // shell, Root manager, Android permission or network access is involved.
-class RootHandshakeTest {
+class RootHandshakeTest : LocalizedTest() {
     private class Reply(stdout: String, stderr: String, val brokenPipe: Boolean = false) : Process() {
         private val out = stdout.byteInputStream()
         private val err = stderr.byteInputStream()

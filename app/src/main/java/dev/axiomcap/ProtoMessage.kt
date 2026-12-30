@@ -42,14 +42,14 @@ internal fun ProtoMessage(
                 runCatching {
                     Bridge.invoke("protoDecode", "Data" to Base64.encodeToString(data, Base64.NO_WRAP),
                         "Path" to target, "Action" to if (response) "response" else "request", "ProtoType" to override)
-                }.getOrElse { json("Notice" to "无法解析消息，请查看原始内容。") }
+                }.getOrElse { json("Notice" to uiText(R.string.cant_parse_message_view_original_content)) }
             }
         }.value
     }
     HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp), 0) {
         Label("Protobuf", Modifier.weight(1f), 14, bold = true)
-        if (library.active.isNotEmpty()) Link("选类型", Active) { choosing = true }
-        Link("类型库", Active, Glyph.Database) { manage = true }
+        if (library.active.isNotEmpty()) Link(uiText(R.string.choose_type), Active) { choosing = true }
+        Link(uiText(R.string.type_library), Active, Glyph.Database) { manage = true }
     }
     if (result == null) {
         LoadingProgress()
@@ -68,16 +68,16 @@ internal fun ProtoMessage(
             SelectionContainer { Label(type, color = Blue, mono = true) }
         }
     } else if (fields.isNotEmpty() && notice.isEmpty()) {
-        Note("按字段编号显示。标有「推测」的字节串可能是嵌套消息。")
+        Note(uiText(R.string.shown_by_field_number_byte_strings))
     }
     if (notice.isNotEmpty()) Note(notice, fields.isEmpty() && data.isNotEmpty())
-    if (result.optBoolean("Unknown")) Note("未定义的字段按编号保留在树中，JSON 只含已知字段。")
-    if (result.optBoolean("Truncated")) Note("字段较多或嵌套过深，仅展示部分字段。", true)
+    if (result.optBoolean("Unknown")) Note(uiText(R.string.unknown_fields_stay_in_the_tree))
+    if (result.optBoolean("Truncated")) Note(uiText(R.string.large_or_deeply_nested_message_only), true)
     val pretty = result.str("JSON")
     val modes = buildList {
-        if (fields.isNotEmpty() || type.isNotEmpty()) add("字段树") else add("原始")
+        if (fields.isNotEmpty() || type.isNotEmpty()) add(uiText(R.string.field_tree)) else add(uiText(R.string.raw))
         if (pretty.isNotEmpty()) add("JSON")
-        if (frame && data.isNotEmpty()) add("十六进制")
+        if (frame && data.isNotEmpty()) add(uiText(R.string.hex))
     }
     var mode by remember(result) { mutableIntStateOf(0) }
     if (modes.size > 1) {
@@ -86,15 +86,15 @@ internal fun ProtoMessage(
     }
     key(result) {
         when (modes[mode]) {
-            "字段树" -> {
-                if (fields.isEmpty()) Note(if (data.isEmpty()) "空消息" else "没有显式设置的字段。")
+            uiText(R.string.field_tree) -> {
+                if (fields.isEmpty()) Note(if (data.isEmpty()) uiText(R.string.empty_message) else uiText(R.string.no_explicitly_set_fields))
                 else ProtoBranch(fields, 0)
             }
             "JSON" -> {
-                Section("消息 JSON") { CopyTextButton("复制消息 JSON", pretty) }
+                Section(uiText(R.string.message_json)) { CopyTextButton(uiText(R.string.copy_message_json), pretty) }
                 BodyText(pretty)
             }
-            else -> ProtoRaw(data, modes[mode] == "十六进制")
+            else -> ProtoRaw(data, modes[mode] == uiText(R.string.hex))
         }
     }
 }
@@ -102,7 +102,7 @@ internal fun ProtoMessage(
 @Composable
 internal fun ProtoRaw(data: ByteArray, hex: Boolean = false) {
     if (data.isEmpty()) {
-        Note("空消息")
+        Note(uiText(R.string.empty_message))
         return
     }
     val rendered by produceState<Pair<String, Boolean>?>(null, data, hex) {
@@ -140,7 +140,7 @@ private fun ProtoBranch(fields: List<Json>, depth: Int) {
                 HLine(Modifier.fillMaxWidth().heightIn(min = if (canOpen) 30.dp else 20.dp), 6) {
                     Label(label, Modifier.weight(1f), 14, Blue, mono = true)
                     Label(field.str("Type"), Modifier.widthIn(max = 138.dp), 12, Muted, mono = true, lines = 3)
-                    if (guess) Tag("推测", Tone.ORANGE)
+                    if (guess) Tag(uiText(R.string.inferred), Tone.ORANGE)
                     if (canOpen) IconLine(if (open) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
                 }
                 if (value.isNotEmpty()) {
@@ -153,6 +153,6 @@ private fun ProtoBranch(fields: List<Json>, depth: Int) {
         }
     }
     if (fields.size > limit) Box(Modifier.gutter()) {
-        Link("继续显示（剩余 ${fields.size - limit} 项）", Active) { limit += 24 }
+        Link(uiText(R.string.show_more_remaining, fields.size - limit), Active) { limit += 24 }
     }
 }

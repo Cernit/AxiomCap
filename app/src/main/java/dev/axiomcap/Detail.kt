@@ -55,8 +55,8 @@ fun Json.status(): String {
     val code = optInt("Code")
     if (code > 0) return statusText(code)
     val delivered = deliveredCode()
-    if (delivered > 0) return statusText(delivered) + "（本地）"
-    return str("State")
+    if (delivered > 0) return statusText(delivered) + uiText(R.string.detail_local)
+    return str("State").recordLabel()
 }
 
 @Composable
@@ -157,7 +157,7 @@ internal fun PreviewPage(
             val compact = maxWidth / androidx.compose.ui.platform.LocalDensity.current.fontScale < 360.dp
             val button = if (compact) 40 else 44
             HLine(Modifier.padding(end = 5.dp).heightIn(min = 56.dp), 0) {
-                TinyButton(Glyph.ArrowLeft, "返回", box = if (compact) 42 else 54, size = 23, onClick = back)
+                TinyButton(Glyph.ArrowLeft, uiText(R.string.back), box = if (compact) 42 else 54, size = 23, onClick = back)
                 HLine(Modifier.weight(1f), 5) {
                     Label(title, Modifier.weight(1f, false), if (compact) 16 else 18, bold = true)
                     if (index >= 0 && count > 1 && !compact)
@@ -165,9 +165,9 @@ internal fun PreviewPage(
                 }
                 bookmark?.invoke()
                 if (index >= 0 && count > 1) {
-                    val kind = if (app.preview.messageIndex > 0) "消息" else "记录"
-                    TinyButton(Glyph.ChevronUp, "上一条$kind", box = button, enabled = index > 0) { go(index - 1) }
-                    TinyButton(Glyph.ChevronDown, "下一条$kind", box = button, enabled = index < count - 1) { go(index + 1) }
+                    val kind = if (app.preview.messageIndex > 0) uiText(R.string.historysearch_messages) else uiText(R.string.sessions_records)
+                    TinyButton(Glyph.ChevronUp, uiText(R.string.detail_previous, kind), box = button, enabled = index > 0) { go(index - 1) }
+                    TinyButton(Glyph.ChevronDown, uiText(R.string.detail_next, kind), box = button, enabled = index < count - 1) { go(index + 1) }
                 }
                 action()
             }
@@ -205,10 +205,10 @@ private fun RelatedRequest(count: Int, original: Json?, onClick: () -> Unit) {
     Gap(12)
     GroupCard {
         if (original != null) {
-            Setting("与原记录对比", Glyph.Columns2, subtitle = "原请求 · " + stamp(original.optLong("At"), "HH:mm:ss.SSS"),
+            Setting(uiText(R.string.compare_with_original), Glyph.Columns2, subtitle = uiText(R.string.detail_original_request) + stamp(original.optLong("At"), "HH:mm:ss.SSS"),
                 tone = Tone.ORANGE, onClick = onClick)
         } else {
-            Setting("对比同类请求", Glyph.Columns2, value = "$count 条", subtitle = "同一站点、方法和路径",
+            Setting(uiText(R.string.compare_similar_requests), Glyph.Columns2, value = uiText(R.string.count_records, count), subtitle = uiText(R.string.same_site_method_and_path),
                 tone = Tone.ORANGE, onClick = onClick)
         }
     }
@@ -246,7 +246,7 @@ internal fun Detail(
             frame?.let { (index, message) ->
                 Surface(Modifier.fillMaxSize().then(if (input == null) Modifier else Modifier.clearAndSetSemantics {})) {
                     val mode = BodyMode.HEX.takeIf { message.str("Encoding").isNotEmpty() }
-                    BodyReader("消息 #$index", message, mode, "", false, decode) { frame = null }
+                    BodyReader(uiText(R.string.message_number, index), message, mode, "", false, decode) { frame = null }
                 }
             }
             input?.let { bytes ->
@@ -337,7 +337,7 @@ private fun RecordDetail(
     }
     val x = record
     if (x == null) {
-        PreviewPage(app, "记录预览", ::back, backEnabled = !covered) {
+        PreviewPage(app, uiText(R.string.record_preview), ::back, backEnabled = !covered) {
             if (issue.isNotEmpty()) Empty(Glyph.Info, issue, "")
             else LoadingProgress()
         }
@@ -365,10 +365,10 @@ private fun RecordDetail(
     when (sheet) {
         DetailSheet.ANNOTATION -> AnnotationSheet(app, x, ::dismiss)
         DetailSheet.EXPORT -> RecordExportSheet(app, x.str("Session"), listOf(x), close = ::dismiss)
-        DetailSheet.BREAKPOINT -> Sheet("设置断点", ::dismiss) {
-            Note("只暂停后续匹配的请求或响应。保存前可以修改匹配范围。")
-            Setting("请求断点", Glyph.CirclePause, "发送前暂停", tone = Tone.ORANGE) { addBreakpoint("request") }
-            Setting("响应断点", Glyph.CirclePause, "交付前暂停", tone = Tone.ORANGE) { addBreakpoint("response") }
+        DetailSheet.BREAKPOINT -> Sheet(uiText(R.string.set_breakpoint), ::dismiss) {
+            Note(uiText(R.string.only_future_matching_requests_or_responses))
+            Setting(uiText(R.string.request_breakpoint), Glyph.CirclePause, uiText(R.string.pause_before_sending), tone = Tone.ORANGE) { addBreakpoint("request") }
+            Setting(uiText(R.string.response_breakpoint), Glyph.CirclePause, uiText(R.string.pause_before_delivery), tone = Tone.ORANGE) { addBreakpoint("response") }
         }
         null -> Unit
     }
@@ -405,7 +405,7 @@ private fun RecordDetail(
             if (parent != null) openComparison(parent, x) else openComparison(x, null)
         }
     }
-    val tabs = if (socket) listOf("概览", "请求", "响应", "消息", "耗时") else listOf("概览", "请求", "响应", "耗时")
+    val tabs = if (socket) listOf(uiText(R.string.overview), uiText(R.string.request), uiText(R.string.response), uiText(R.string.historysearch_messages), uiText(R.string.comparison_duration)) else listOf(uiText(R.string.overview), uiText(R.string.request), uiText(R.string.response), uiText(R.string.comparison_duration))
     val tab = selectedTab.intValue.takeIf { it in tabs.indices } ?: hit?.tab?.takeIf { it in tabs.indices } ?: when {
         socket -> 3
         response != null -> 2
@@ -443,10 +443,10 @@ private fun RecordDetail(
         }
         BodyReader(
             when (version) {
-                "Sent" -> "实际发送正文"
-                "Delivered" -> if (response == null) "本地响应正文" else "交付响应正文"
-                "Response" -> "响应正文"
-                else -> "请求正文"
+                "Sent" -> uiText(R.string.sent_body)
+                "Delivered" -> if (response == null) uiText(R.string.local_response_body) else uiText(R.string.delivered_body)
+                "Response" -> uiText(R.string.response_body)
+                else -> uiText(R.string.request_body)
             },
             message,
             full,
@@ -471,78 +471,78 @@ private fun RecordDetail(
     }
     PreviewPage(
         app,
-        if (http) "请求详情" else "连接详情",
+        if (http) uiText(R.string.request_details) else uiText(R.string.connection_details),
         ::leave,
         // A detail reloaded after rotation must not intercept Back from the picker above it.
         backEnabled = !covered,
         bookmark = {
-            TinyButton(if (x.annotated()) Glyph.BookmarkCheck else Glyph.Bookmark, "标记与备注",
+            TinyButton(if (x.annotated()) Glyph.BookmarkCheck else Glyph.Bookmark, uiText(R.string.marks_and_notes),
                 if (x.annotated()) Active else Ink, box = 40, size = 20) { sheet = DetailSheet.ANNOTATION }
         },
         action = {
             menu.Button {
-                Item("标记与备注", Glyph.Bookmark) { sheet = DetailSheet.ANNOTATION }
+                Item(uiText(R.string.marks_and_notes), Glyph.Bookmark) { sheet = DetailSheet.ANNOTATION }
                 if (http) {
-                    Item("参数检查器", Glyph.Braces) { inspecting = 0 }
-                    Item("与其他记录对比", Glyph.Columns2) { openComparison(x, null) }
+                    Item(uiText(R.string.parameter_inspector), Glyph.Braces) { inspecting = 0 }
+                    Item(uiText(R.string.compare_with_another_record), Glyph.Columns2) { openComparison(x, null) }
                     if (request.str("URL").isNotBlank() && !socket) {
-                        if (!imported && !observed) Item("快速改包", Glyph.SquarePen) { editScript("quick") }
-                        Item("用脚本试跑", Glyph.Code) { editScript("trial") }
+                        if (!imported && !observed) Item(uiText(R.string.quick_edit), Glyph.SquarePen) { editScript("quick") }
+                        Item(uiText(R.string.test_with_script), Glyph.Code) { editScript("trial") }
                     }
                 }
                 if (x.str("Host").isNotEmpty())
-                    Item("筛选同域名记录", Glyph.ListFilter) {
+                    Item(uiText(R.string.filter_by_this_domain), Glyph.ListFilter) {
                         showRecords(x.str("Session"), RecordFilter(host = x.str("Host"), exactHost = true))
                         back()
                     }
                 x.passthroughHost(app.httpsPolicy)?.let { host ->
-                    Item("透传此域名", Glyph.LockKeyhole) { passthrough = host }
+                    Item(uiText(R.string.pass_through_this_domain), Glyph.LockKeyhole) { passthrough = host }
                 }
-                Item("导出记录", Glyph.Share) { sheet = DetailSheet.EXPORT }
+                Item(uiText(R.string.export_records), Glyph.Share) { sheet = DetailSheet.EXPORT }
                 if (http && offline && canReplay)
-                    Item("重放完整请求副本", Glyph.Repeat2) { replay = true }
-                if (editable) Item("阻断此请求", Glyph.ShieldBan) { editScript("block") }
+                    Item(uiText(R.string.replay_full_request_copy), Glyph.Repeat2) { replay = true }
+                if (editable) Item(uiText(R.string.block_this_request), Glyph.ShieldBan) { editScript("block") }
                 if (http && editable) {
-                    Item("请求断点", Glyph.ArrowUp) { addBreakpoint("request") }
-                    Item("响应断点", Glyph.ArrowDown) { addBreakpoint("response") }
+                    Item(uiText(R.string.request_breakpoint), Glyph.ArrowUp) { addBreakpoint("request") }
+                    Item(uiText(R.string.response_breakpoint), Glyph.ArrowDown) { addBreakpoint("response") }
                 }
                 if (x.str("Parent") != "")
-                    Item("重放对比", Glyph.Compare) { compare = true }
+                    Item(uiText(R.string.compare_replay), Glyph.Compare) { compare = true }
                 if (x.modified())
-                    Item("处理结果", Glyph.CheckCheck) { result = true }
+                    Item(uiText(R.string.result), Glyph.CheckCheck) { result = true }
             }
         },
         footer = {
             if (!http) {
-                val label = if (connection) "返回详情" else "返回列表"
-                if (x.canSuggestCertificate()) Footer("HTTPS 解析", label, ::leave, click = openCertificate)
+                val label = if (connection) uiText(R.string.back_to_details) else uiText(R.string.back_to_list)
+                if (x.canSuggestCertificate()) Footer(uiText(R.string.https_inspection), label, ::leave, click = openCertificate)
                 else Footer(label, click = ::leave)
             } else {
                 if (!editable) Label(
                     when {
-                        app.practice != null -> "临时练习记录，退出练习后不保留标记和备注"
-                        imported -> "导入记录只读，不支持重放或断点"
-                        offline -> "导入记录只读，仅可处理副本"
-                        socket -> "消息连接只读，不支持重放或断点"
-                        canReplay -> "原连接只读，可独立重放完整请求副本"
-                        else -> "原连接只读，不支持重放或断点"
+                        app.practice != null -> uiText(R.string.practice_marks_and_notes_are_cleared)
+                        imported -> uiText(R.string.read_only_import_replay_and_breakpoints)
+                        offline -> uiText(R.string.read_only_import_only_copies_can)
+                        socket -> uiText(R.string.read_only_message_stream_replay_and)
+                        canReplay -> uiText(R.string.read_only_connection_replay_a_complete)
+                        else -> uiText(R.string.read_only_connection_replay_and_breakpoints)
                     },
                     Modifier.fillMaxWidth().gutter().padding(vertical = 5.dp), 12, Muted, align = TextAlign.Center,
                 )
                 Dock {
-                    DockAction("对比", Glyph.Columns2, Modifier.weight(1f)) { openComparison(x, null) }
+                    DockAction(uiText(R.string.compare), Glyph.Columns2, Modifier.weight(1f)) { openComparison(x, null) }
                     if (editable) {
-                        DockAction("断点", Glyph.CirclePause, Modifier.weight(1f)) { sheet = DetailSheet.BREAKPOINT }
-                        DockAction("改包", Glyph.SquarePen, Modifier.weight(1f), enabled = request.str("URL").isNotBlank()) {
+                        DockAction(uiText(R.string.breakpoints), Glyph.CirclePause, Modifier.weight(1f)) { sheet = DetailSheet.BREAKPOINT }
+                        DockAction(uiText(R.string.detail_edit), Glyph.SquarePen, Modifier.weight(1f), enabled = request.str("URL").isNotBlank()) {
                             editScript("quick")
                         }
-                    } else DockAction("编解码", Glyph.Binary, Modifier.weight(1f)) {
+                    } else DockAction(uiText(R.string.codec), Glyph.Binary, Modifier.weight(1f)) {
                         val source = if (tab == 1) shownRequest else shownResponse ?: shownRequest
                         decode(source?.body()?.takeIf { it.isNotEmpty() } ?: x.str("Path").toByteArray())
                     }
                     if (canReplay && !offline)
-                        Act("重放", Modifier.weight(1.55f), icon = Glyph.Repeat2, height = 42, size = 14) { replay = true }
-                    else Act("导出", Modifier.weight(1.15f), icon = Glyph.Share, height = 42, size = 14) { sheet = DetailSheet.EXPORT }
+                        Act(uiText(R.string.replay), Modifier.weight(1.55f), icon = Glyph.Repeat2, height = 42, size = 14) { replay = true }
+                    else Act(uiText(R.string.export), Modifier.weight(1.15f), icon = Glyph.Share, height = 42, size = 14) { sheet = DetailSheet.EXPORT }
                 }
             }
         },
@@ -557,14 +557,14 @@ private fun RecordDetail(
                     ContentLink(app, x) { payload = true }
                     PacketLink(app, x) { packetTerm = it }
                 }
-                if (x.has("Simulation")) Note("弱网模拟 · " + x.simulationLabel(), true)
+                if (x.has("Simulation")) Note(uiText(R.string.simulation) + x.simulationLabel(), true)
                 RecordFindings(x) { evidenceTab ->
                     selectedTab.intValue = evidenceTab
                     showSent = false
                     showDelivered = false
                 }
                 if (inspectors.isNotEmpty())
-                    InfoRow("插件分析", inspectors.singleOrNull()?.title ?: "${inspectors.size} 项", icon = Glyph.Package) {
+                    InfoRow(uiText(R.string.plugin_analysis), inspectors.singleOrNull()?.title ?: uiText(R.string.item_count, inspectors.size), icon = Glyph.Package) {
                         pluginView = true
                     }
                 if (x.annotated()) AnnotationSummary(x) { sheet = DetailSheet.ANNOTATION }
@@ -572,32 +572,32 @@ private fun RecordDetail(
                     DividerLine(false)
                     Connection(app, x, ::editHit, hit?.messageIndex ?: messageIndex, decode, openMessage)
                 } else {
-                    if (tab == 0 && har) Note(x.str("Note"))
-                    else if (tab == 0 && observed) Note("旁路只读，无法暂停或修改原始请求。")
+                    if (tab == 0 && har) Note(x.str("Note").recordLabel())
+                    else if (tab == 0 && observed) Note(uiText(R.string.passive_mode_is_read_only_original))
                     if (tab == 1 && sent != null || tab == 2 && delivered != null && response != null) {
                         Gap(10)
                         Box(Modifier.gutter()) {
                             if (tab == 1)
-                                Segments(listOf("原始请求", "实际发送"), if (showSent) 1 else 0, 40) { showSent = it == 1 }
+                                Segments(listOf(uiText(R.string.original_request), uiText(R.string.sent)), if (showSent) 1 else 0, 40) { showSent = it == 1 }
                             else
-                                Segments(listOf("上游响应", "实际交付"), if (showDelivered) 1 else 0, 40) { showDelivered = it == 1 }
+                                Segments(listOf(uiText(R.string.upstream_response), uiText(R.string.delivered)), if (showDelivered) 1 else 0, 40) { showDelivered = it == 1 }
                         }
-                        if (tab == 1 && showSent && !imported) Note("当前显示发送版本。独立重放从原始请求开始。")
+                        if (tab == 1 && showSent && !imported) Note(uiText(R.string.showing_the_sent_version_replay_starts))
                     }
                     when {
                         tab == 0 -> {
                             Overview(app, x, ::editHit) { connection = true }
                             related()
-                            InfoRow("标记与备注", if (x.annotated()) "已标记" else "", icon = Glyph.Bookmark) { sheet = DetailSheet.ANNOTATION }
+                            InfoRow(uiText(R.string.marks_and_notes), if (x.annotated()) uiText(R.string.marked) else "", icon = Glyph.Bookmark) { sheet = DetailSheet.ANNOTATION }
                         }
                         tab == tabs.lastIndex -> RequestTiming(x)
                         socket && tab == 3 -> StreamMessages(x, hit?.messageIndex ?: messageIndex, decode, openMessage)
                         message == null || display == null ->
-                            Empty(Glyph.Info, x.str("State"), x.str("Note").ifBlank { "尚未取得响应。" })
+                            Empty(Glyph.Info, x.str("State").recordLabel(), x.str("Note").recordLabel().ifBlank { uiText(R.string.no_response_yet) })
                         tab == 2 && response == null && delivered != null -> {
                             Note(
-                                if (x.str("State") == "发送失败") "未取得上游响应。以下为本地交付给客户端的响应。"
-                                else "请求未发往服务端，无上游响应。以下为本地交付给客户端的响应。",
+                                if (x.str("State") == "发送失败") uiText(R.string.no_upstream_response_the_client_received)
+                                else uiText(R.string.the_request_never_reached_the_server),
                                 true,
                             )
                             key(tab) {
@@ -608,7 +608,7 @@ private fun RecordDetail(
                         else -> {
                             if (tab == 2 && response != null && delivered != null && !x.modified()) {
                                 Note(
-                                    "上游已返回 ${statusText(response.optInt("Code"))}，因「${x.str("State")}」实际向客户端本地返回了 ${statusText(delivered.optInt("Code"))}。",
+                                    uiText(R.string.upstream_returned_the_client_received_locally, statusText(response.optInt("Code")), x.str("State").recordLabel(), statusText(delivered.optInt("Code"))),
                                     true,
                                 )
                             }
@@ -622,17 +622,17 @@ private fun RecordDetail(
                     }
                     if (!imported && !socket && !canReplay && !x.optBoolean("CanReplay")) {
                         if (x.optJSONArray("ScriptRuns")?.objects()?.any { it.str("Action") == "responders" } == true)
-                            Note("本地应答不提供独立重放，以免误发到上游。")
+                            Note(uiText(R.string.replay_is_disabled_for_local_responses))
                         else Note(when (x.str("ReplayUnavailable")) {
-                            "closed_history" -> "请先将记录载入工作区，再检查能否重放。"
-                            "in_progress" -> "交换仍在进行，结束后可重新核对重放条件。"
-                            "protocol_upgrade" -> "升级协议的请求无法重放。"
-                            "incomplete_request" -> "请求正文不完整或超过 64 KiB，无法重放。"
-                            else -> "缺少可复用的完整请求，无法重放。"
+                            "closed_history" -> uiText(R.string.load_this_record_into_the_workspace)
+                            "in_progress" -> uiText(R.string.exchange_in_progress_check_replay_availability)
+                            "protocol_upgrade" -> uiText(R.string.upgraded_connections_cannot_be_replayed)
+                            "incomplete_request" -> uiText(R.string.replay_unavailable_request_body_incomplete_or)
+                            else -> uiText(R.string.replay_requires_a_complete_reusable_request)
                         }, true)
                     }
-                    if (x.str("Source") == "离线明文") Note(x.str("Note"))
-                    if (x.str("Parent") != "" && parent == null) Note("本次会话中找不到原记录。", true)
+                    if (x.str("Source") == "离线明文") Note(x.str("Note").recordLabel())
+                    if (x.str("Parent") != "" && parent == null) Note(uiText(R.string.original_record_missing_from_this_session), true)
                 }
             }
         }
@@ -644,7 +644,7 @@ private fun HitInfo(app: CapApp, x: Json, create: (Json) -> Unit) {
     x.hits().forEach { h ->
         if (x.str("Source") == JSON_SOURCE) {
             // The original rule may have the same ID as an unrelated local rule.
-            InfoRow("原会话命中规则", h.str("Name"))
+            InfoRow(uiText(R.string.rules_matched_in_original_session), h.str("Name"))
             return@forEach
         }
         val rewrite = if (h.isBreakpoint()) null else app.scripts.find {
@@ -653,7 +653,7 @@ private fun HitInfo(app: CapApp, x: Json, create: (Json) -> Unit) {
         val rule = if (h.isBreakpoint()) app.rules.find { it.str("ID") == h.str("ID") }
             else rewrite?.decisionRule()
         InfoRow(
-            "命中规则",
+            uiText(R.string.matched_rules),
             h.str("Name"),
             click =
                 if (rule == null) null
@@ -661,9 +661,9 @@ private fun HitInfo(app: CapApp, x: Json, create: (Json) -> Unit) {
                     { create(rule) }
                 },
         )
-        if (rule == null) Note("该规则已失效或已删除")
+        if (rule == null) Note(uiText(R.string.this_rule_has_expired_or_was))
         else if (rule.optBoolean("Enabled"))
-            Link("停用规则", Danger) {
+            Link(uiText(R.string.disable_rule), Danger) {
                 if (rewrite != null) app.saveRewrite(rewrite, rewrite.copy(enabled = false))
                 else app.update(rule.copy().put("Enabled", false))
             }
@@ -679,45 +679,45 @@ private fun Connection(
     val stream = !x.http() && x.has("Messages")
     if (stream && messageIndex > 0) StreamMessages(x, messageIndex, decode, openMessage)
     Gap(18)
-    Section(if (encrypted) "加密连接" else "连接信息") {
+    Section(if (encrypted) uiText(R.string.encrypted_connection) else uiText(R.string.connection_info)) {
         if (encrypted) IconLine(Glyph.LockKeyhole, Body, 20)
     }
-    if (encrypted) Note("未取得明文请求路径、请求头和正文，无法独立重放。传输时的加密数据仍是密文。")
-    if (x.str("Note") != "") Note(x.str("Note"))
-    if (x.has("OriginalSource")) InfoRow("原始来源", x.str("OriginalSource").sourceLabel())
-    InfoRow("归属应用", appName(x.str("App").ifBlank { "归属未知" }))
-    InfoRow("协议", x.str("Protocol"), true)
+    if (encrypted) Note(uiText(R.string.replay_requires_a_plain_text_path))
+    if (x.str("Note") != "") Note(x.str("Note").recordLabel())
+    if (x.has("OriginalSource")) InfoRow(uiText(R.string.original_source), x.str("OriginalSource").sourceLabel())
+    InfoRow(uiText(R.string.app), appName(x.str("App").ifBlank { uiText(R.string.unknown_app) }))
+    InfoRow(uiText(R.string.protocol), x.str("Protocol"), true)
     ProtocolInfo(x)
     HttpsResult(x)
     if (x.str("Host") != "")
         InfoRow(
-            "域名依据",
+            uiText(R.string.domain_source),
             when (x.str("Protocol")) {
                 "TLS" -> "TLS SNI"
-                "QUIC" -> "QUIC 握手中的 TLS SNI"
-                "DNS", "mDNS", "LLMNR" -> "DNS 查询"
+                "QUIC" -> uiText(R.string.tls_sni_in_quic_handshake)
+                "DNS", "mDNS", "LLMNR" -> uiText(R.string.dns_query)
                 else -> "HTTP Host"
             },
         )
-    InfoRow("连接时间", stamp(x.optLong("At"), "HH:mm:ss.SSS"), true)
-    InfoRow("状态", x.str("State"))
+    InfoRow(uiText(R.string.connection_time), stamp(x.optLong("At"), "HH:mm:ss.SSS"), true)
+    InfoRow(uiText(R.string.status), x.str("State").recordLabel())
     if (x.optInt("Code") == 0 && x.deliveredCode() > 0) {
-        InfoRow("上游响应", "未发送 · 无上游响应")
-        InfoRow("本地交付", statusText(x.deliveredCode()), true)
+        InfoRow(uiText(R.string.upstream_response), uiText(R.string.unsent_no_upstream_response))
+        InfoRow(uiText(R.string.local_delivery), statusText(x.deliveredCode()), true)
     }
-    if (x.str("Connection") != "") InfoRow("连接 ID", x.str("Connection"), true)
+    if (x.str("Connection") != "") InfoRow(uiText(R.string.connection_id), x.str("Connection"), true)
     if (x.optLong("Size") > 0)
         InfoRow(
-            if (x.has("DNS") && !x.http()) "查询大小"
-            else if (x.str("Transport") == "UDP" || x.str("Protocol") == "QUIC") "首个数据报"
-            else if (x.str("Protocol").startsWith("UDP") || x.str("Protocol") == "DNS") "数据报大小"
-            else "已接收",
+            if (x.has("DNS") && !x.http()) uiText(R.string.query_size)
+            else if (x.str("Transport") == "UDP" || x.str("Protocol") == "QUIC") uiText(R.string.first_datagram)
+            else if (x.str("Protocol").startsWith("UDP") || x.str("Protocol") == "DNS") uiText(R.string.datagram_size)
+            else uiText(R.string.received),
             bytes(x.optLong("Size")),
             true,
         )
     HitInfo(app, x, create)
     if (x.canSuggestCertificate())
-        Note("应用信任抓包证书后，重新开始抓包可解析受支持的新 HTTPS 连接。HTTP/3 还需要当前抓包方式支持 UDP 转发。")
+        Note(uiText(R.string.after_the_app_trusts_the_capture))
     if (stream && messageIndex == 0) StreamMessages(x, 0, decode, openMessage)
 }
 
@@ -728,28 +728,28 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
     HLine(Modifier.gutter().heightIn(min = 88.dp), 14) {
         if (id.isNotEmpty() && !id.startsWith("UID ")) {
             AppIdentity(id)
-            if (x.str("Source") == JSON_SOURCE) Label("导入记录", size = 13, color = Muted)
-            else if (x.optBoolean("ReadOnly")) Label("旁路只读", size = 13, color = Muted)
+            if (x.str("Source") == JSON_SOURCE) Label(uiText(R.string.import_records), size = 13, color = Muted)
+            else if (x.optBoolean("ReadOnly")) Label(uiText(R.string.read_only_passive_mode), size = 13, color = Muted)
             else {
                 IconLine(Glyph.CircleCheck, Green, 16)
-                Label("已确认", size = 13, color = Muted)
+                Label(uiText(R.string.confirmed), size = 13, color = Muted)
             }
-        } else Label(id.ifEmpty { "归属未知" }, color = Muted)
+        } else Label(id.ifEmpty { uiText(R.string.unknown_app) }, color = Muted)
     }
     DividerLine()
-    if (x.has("OriginalSource")) InfoRow("原始来源", x.str("OriginalSource").sourceLabel())
+    if (x.has("OriginalSource")) InfoRow(uiText(R.string.original_source), x.str("OriginalSource").sourceLabel())
     if (x.str("Connection") != "")
         InfoRow(
-            "连接",
+            uiText(R.string.connections),
             x.str("Connection").take(6) + "  ·  " + x.endpoint(),
             true,
             click = connection,
         )
-    InfoRow("协议", x.str("Protocol"), true)
+    InfoRow(uiText(R.string.protocol), x.str("Protocol"), true)
     ProtocolInfo(x)
     HttpsResult(x)
     InfoRow(
-        if (x.str("Source") == "离线明文") "导入时间" else "开始时间",
+        if (x.str("Source") == "离线明文") uiText(R.string.imported_at) else uiText(R.string.start_time),
         stamp(x.optLong("At"), "HH:mm:ss.SSS"),
         true,
     )
@@ -757,26 +757,26 @@ private fun Overview(app: CapApp, x: Json, create: (Json) -> Unit, connection: (
     val deliveredCode = x.deliveredCode()
     when {
         code > 0 && deliveredCode > 0 -> {
-            InfoRow("上游响应", statusText(code), true)
-            InfoRow(if (x.modified()) "修改后交付" else "本地交付", statusText(deliveredCode), true)
+            InfoRow(uiText(R.string.upstream_response), statusText(code), true)
+            InfoRow(if (x.modified()) uiText(R.string.edited_before_delivery) else uiText(R.string.local_delivery), statusText(deliveredCode), true)
         }
         code == 0 && deliveredCode > 0 -> {
-            InfoRow("上游响应", if (x.str("State") == "发送失败") "未取得上游响应" else "未发送 · 无上游响应")
-            InfoRow("本地交付", "${statusText(deliveredCode)} · ${x.str("State")}", true)
+            InfoRow(uiText(R.string.upstream_response), if (x.str("State") == "发送失败") uiText(R.string.no_upstream_response) else uiText(R.string.unsent_no_upstream_response))
+            InfoRow(uiText(R.string.local_delivery), "${statusText(deliveredCode)} · ${x.str("State").recordLabel()}", true)
         }
-        else -> InfoRow("响应状态", x.status(), true)
+        else -> InfoRow(uiText(R.string.response_status), x.status(), true)
     }
-    if (x.hasTiming()) InfoRow("总耗时", "${x.optLong("Duration")} ms", true)
-    if (code > 0) InfoRow("响应大小", bytes(x.optLong("Size")), true)
-    listOf("RequestAction" to "请求", "ResponseAction" to "响应").forEach { (k, label) ->
+    if (x.hasTiming()) InfoRow(uiText(R.string.total_duration), "${x.optLong("Duration")} ms", true)
+    if (code > 0) InfoRow(uiText(R.string.response_size), bytes(x.optLong("Size")), true)
+    listOf("RequestAction" to uiText(R.string.request), "ResponseAction" to uiText(R.string.response)).forEach { (k, label) ->
         if (x.str(k) != "") InfoRow(label, x.str(k))
     }
     ScriptRuns(x)
     HitInfo(app, x, create)
-    if (x.str("Note") != "" && x.str("Source") !in listOf("离线明文", HAR_SOURCE)) Note(x.str("Note"))
+    if (x.str("Note") != "" && x.str("Source") !in listOf("离线明文", HAR_SOURCE)) Note(x.str("Note").recordLabel())
     if (!x.optBoolean("ReadOnly") && x.str("Source") !in listOf("离线明文", HAR_SOURCE) &&
         x.optInt("Code") != 101 && app.methodSetup.capabilities.controlsTraffic)
-        Note("设置断点将作用于后续新请求。")
+        Note(uiText(R.string.breakpoints_apply_to_future_requests))
 }
 
 @Composable
@@ -787,7 +787,7 @@ private fun RequestTiming(x: Json) {
     val wait = x.optLong("WaitMs").coerceAtLeast(0)
     val available = x.hasTiming() && !x.ticket() &&
         !(x.optBoolean("ReadOnly") && x.str("Source") != JSON_SOURCE && x.optInt("Code") == 0)
-    Section("总耗时", if (available) "$total ms" else "—")
+    Section(uiText(R.string.total_duration), if (available) "$total ms" else "—")
     if (available && prep + upstream > 0L) {
         val times = listOf(prep, upstream, total - prep - upstream)
         val colors = listOf(Blue, Accent, Green)
@@ -800,18 +800,18 @@ private fun RequestTiming(x: Json) {
         times.forEachIndexed { index, time ->
             HLine(Modifier.gutter().heightIn(min = 36.dp)) {
                 Box(Modifier.size(9.dp).background(colors[index], CircleShape))
-                Label(listOf("准备请求", "等待上游", "传输正文")[index], Modifier.weight(1f), 14, Body)
+                Label(listOf(uiText(R.string.preparing_request), uiText(R.string.waiting_for_upstream), uiText(R.string.transferring_body))[index], Modifier.weight(1f), 14, Body)
                 Label("$time ms", size = 14, mono = true)
             }
         }
-    } else Notice(if (available) "这条记录没有分阶段计时数据。" else "这条记录没有可用的耗时数据。")
-    if (wait > 0) InfoRow("断点等待（不计入总耗时）", "$wait ms", true)
+    } else Notice(if (available) uiText(R.string.no_phase_timing_data_for_this) else uiText(R.string.no_timing_data_available_for_this))
+    if (wait > 0) InfoRow(uiText(R.string.breakpoint_wait_excluded_from_total), "$wait ms", true)
     Gap(10)
     DividerLine()
-    InfoRow(if (x.str("Source") == "离线明文") "导入时间" else "开始时间", stamp(x.optLong("At"), "HH:mm:ss.SSS"), true)
-    InfoRow("服务端地址", x.endpoint(), true)
-    InfoRow("协议", x.str("Protocol"), true)
-    if (x.has("Simulation")) Note("弱网模拟请求不计入耗时排行和分位数。")
+    InfoRow(if (x.str("Source") == "离线明文") uiText(R.string.imported_at) else uiText(R.string.start_time), stamp(x.optLong("At"), "HH:mm:ss.SSS"), true)
+    InfoRow(uiText(R.string.server_address), x.endpoint(), true)
+    InfoRow(uiText(R.string.protocol), x.str("Protocol"), true)
+    if (x.has("Simulation")) Note(uiText(R.string.simulated_network_requests_are_excluded_from))
 }
 
 @Composable
@@ -831,35 +831,35 @@ fun Metrics(vararg items: Pair<String, String>) {
 private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit) {
     val delivered = x.optJSONObject("Delivered")
     val sent = x.optJSONObject("Sent")
-    PreviewPage(app, "处理结果", back, footer = { Footer("返回列表", "记录详情", detail, click = back) }) {
+    PreviewPage(app, uiText(R.string.result), back, footer = { Footer(uiText(R.string.back_to_list), uiText(R.string.record_details), detail, click = back) }) {
         Scroll {
             RequestTitle(app, x)
             DividerLine(false)
             Section(
                 when {
-                    x.str("State") != "已修改" -> x.str("State")
-                    delivered != null -> "修改版已交付"
-                    else -> "修改版已发送"
+                    x.str("State") != "已修改" -> x.str("State").recordLabel()
+                    delivered != null -> uiText(R.string.modified_version_delivered)
+                    else -> uiText(R.string.modified_version_sent)
                 }
             ) {
                 if (x.str("State") == "已修改") IconLine(Glyph.CircleCheck, Green, 19)
             }
             DividerLine()
             Metrics(
-                "状态码" to (delivered ?: x).status(),
-                "传输耗时" to "${x.optLong("Duration")} ms",
-                "断点等待" to "${x.optLong("WaitMs")} ms",
+                uiText(R.string.status_code) to (delivered ?: x).status(),
+                uiText(R.string.transfer_time) to "${x.optLong("Duration")} ms",
+                uiText(R.string.breakpoint_wait) to "${x.optLong("WaitMs")} ms",
             )
             DividerLine(false)
             ScriptRuns(x)
             val messages = buildList {
                 if (sent != null) {
-                    x.optJSONObject("Request")?.let { add("原始请求" to it) }
-                    add("修改后的请求" to sent)
+                    x.optJSONObject("Request")?.let { add(uiText(R.string.original_request) to it) }
+                    add(uiText(R.string.modified_request) to sent)
                 }
                 if (delivered != null) {
-                    x.optJSONObject("Response")?.let { add("服务端原始响应" to it) }
-                    add((if (x.modified()) "修改后的响应" else "本地交付响应") to delivered)
+                    x.optJSONObject("Response")?.let { add(uiText(R.string.original_server_response) to it) }
+                    add((if (x.modified()) uiText(R.string.modified_response) else uiText(R.string.locally_delivered_response)) to delivered)
                 }
             }
             messages.forEach { (title, m) ->
@@ -867,12 +867,12 @@ private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit)
                 Section(title, bytes(m.optLong("Size")))
                 if (m.str("URL") != "")
                     Label(m.str("Method") + " " + m.str("URL"), Modifier.gutter(), mono = true)
-                m.optJSONObject("Headers")?.let { MessageFields("头部字段", it, false) }
-                m.optJSONObject("Trailers")?.let { MessageFields("尾部字段", it, false) }
+                m.optJSONObject("Headers")?.let { MessageFields(uiText(R.string.headers), it, false) }
+                m.optJSONObject("Trailers")?.let { MessageFields(uiText(R.string.trailers), it, false) }
                 val display = rememberBodyDisplay(m)
                 val preview = display.preview
                 when {
-                    display.raw.isEmpty() -> BodyText(if (m.optBoolean("Partial")) "正文已省略或未采集" else "正文为空  ·  0 B")
+                    display.raw.isEmpty() -> BodyText(if (m.optBoolean("Partial")) uiText(R.string.body_omitted_or_unavailable) else uiText(R.string.empty_body_b))
                     preview == null -> LoadingProgress()
                     preview.image != null -> ImagePreview(preview.image, Modifier.height(220.dp))
                     preview.formatted != null -> BodyText(preview.formatted)
@@ -884,7 +884,7 @@ private fun Delivery(app: CapApp, x: Json, back: () -> Unit, detail: () -> Unit)
                     }
                 }
             }
-            Note("修改仅作用于这次交换。")
+            Note(uiText(R.string.edits_apply_to_this_exchange_only))
         }
     }
 }

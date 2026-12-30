@@ -73,7 +73,7 @@ internal class FloatingControls(private val app: CapApp) {
     private fun unavailable() {
         app.floatingControlsUnavailable = true
         hide()
-        app.message = "无法显示悬浮窗，请检查系统权限。可使用抓包通知。"
+        app.message = uiText(R.string.cant_show_overlay_check_permissions_or)
     }
 
     fun hide() {
@@ -95,20 +95,20 @@ internal class FloatingControls(private val app: CapApp) {
         val paused = app.capturePaused
         if (SystemClock.elapsedRealtime() >= feedbackUntil) title?.apply {
             text = buildString {
-                append(if (paused) "已暂停  " else "●  ")
+                append(if (paused) uiText(R.string.floatingcontrols_paused) else "●  ")
                 append(count)
                 if (flagged > 0) append("  ! $flagged")
             }
-            contentDescription = "抓包悬浮控制，${app.captureStatus}，$count 条记录，点按展开或收起，拖动可移动"
+            contentDescription = uiText(R.string.floating_capture_controls_records_tap_to, app.captureStatus, count)
         }
-        pause?.text = if (paused) "恢复抓包" else "暂停抓包"
+        pause?.text = if (paused) uiText(R.string.resume_capture) else uiText(R.string.pause_capture)
         breakpoint?.apply {
             isVisible = pending > 0
             if (!isVisible) return@apply
-            val label = context.getString(R.string.floating_breakpoints, pending)
+            val label = uiText(R.string.floating_breakpoints, pending)
             if (text == label) return@apply
             text = label
-            contentDescription = context.getString(R.string.floating_breakpoints_description, pending)
+            contentDescription = uiText(R.string.floating_breakpoints_description, pending)
         }
     }
 
@@ -124,7 +124,7 @@ internal class FloatingControls(private val app: CapApp) {
             background = RippleDrawable(ColorStateList.valueOf(0x30ffffff), null,
                 GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.WHITE) })
             setOnClickListener {
-                if (app.debug && !app.busy) runCatching(action).onFailure { feedback("操作失败") }
+                if (app.debug && !app.busy) runCatching(action).onFailure { feedback(uiText(R.string.action_failed)) }
             }
         }
 
@@ -152,20 +152,20 @@ internal class FloatingControls(private val app: CapApp) {
         }
         header.addView(heading, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 1f))
         header.addView(alert)
-        val toggle = button("暂停抓包") {
+        val toggle = button(uiText(R.string.pause_capture)) {
             if (app.capture.togglePause()) {
                 feedbackUntil = 0
                 refresh()
-            } else feedback("切换失败")
+            } else feedback(uiText(R.string.switch_failed))
         }
         fun divider() = View(context).apply { setBackgroundColor(0xff414245.toInt()) }
-        controls.addView(button("打标记", accent) {
-            feedback(if (app.capture.mark() != null) "已标记" else "标记失败")
+        controls.addView(button(uiText(R.string.add_marker), accent) {
+            feedback(if (app.capture.mark() != null) uiText(R.string.marked) else uiText(R.string.marker_failed))
         })
         controls.addView(divider(), dp(1), dp(18))
         controls.addView(toggle)
         controls.addView(divider(), dp(1), dp(18))
-        controls.addView(button("返回") {
+        controls.addView(button(uiText(R.string.back)) {
             controls.isVisible = false
             openApp(false)
         })

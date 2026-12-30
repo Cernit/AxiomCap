@@ -121,11 +121,11 @@ internal class WorkspaceSettings(private val app: CapApp) {
         val values = mutableMapOf<String, Any>(domain + "Revision" to revision)
         if (remote) {
             if (patch.optBoolean("floatingControls") && !app.floatingControls && !Settings.canDrawOverlays(app))
-                throw PermissionRequired("请先在手机允许悬浮窗。")
+                throw PermissionRequired(uiText(R.string.allow_overlays_on_the_phone_first))
             if (patch.optBoolean("pendingAlerts") && !app.pendingAlerts && !app.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
-                throw PermissionRequired("请先在手机允许断点通知。")
+                throw PermissionRequired(uiText(R.string.allow_breakpoint_notifications_on_the_phone))
             if (patch.optBoolean("standby") && !app.remote.standby.enabled && !app.remote.standby.notificationsAllowed())
-                throw PermissionRequired("请先在手机允许远程待命通知。")
+                throw PermissionRequired(uiText(R.string.allow_remote_standby_notifications_on_the))
         }
         when (domain) {
             "analysis" -> config.getJSONArray("presets").objects().forEach { FilterPreset.from(it) }
@@ -141,7 +141,7 @@ internal class WorkspaceSettings(private val app: CapApp) {
         // Legacy profiles without an explicit mode infer it from the absence
         // of a port. A port-only patch must not switch mode after a restart.
         if (domain == "observer" && patch.has("observerPort")) values["autoObserver"] = config.getBoolean("autoObserver")
-        check(writeDocument(file, values)) { "保存配置失败，仍使用原设置。" }
+        check(writeDocument(file, values)) { uiText(R.string.settings_save_failed_previous_settings_retained) }
         return {
             documents[domain] = json("savedRevision" to revision, "config" to config)
             when (domain) {
@@ -165,7 +165,7 @@ internal class WorkspaceSettings(private val app: CapApp) {
             if (domain.isNotEmpty()) return persistDomain(domain, revision, patch, config, remote)
             val next = SavedWorkspace(config, revision)
             if (remote && patch.has("target")) app.targetUids(next.apps)
-            check(writeWorkspace(prefs, next, patch)) { "保存配置失败，仍使用原设置。" }
+            check(writeWorkspace(prefs, next, patch)) { uiText(R.string.settings_save_failed_previous_settings_retained) }
             return {
                 saved = next
                 if (previous.apps != next.apps) app.captureTargetChanged(remote)
@@ -176,7 +176,7 @@ internal class WorkspaceSettings(private val app: CapApp) {
             Bridge.invoke("workspaceFinish", "ID" to revision, "Confirmed" to result.isSuccess, "Action" to blocker)
             saving = false
             val publish = result.getOrElse {
-                app.message = it.message ?: "保存配置失败"
+                app.message = it.message ?: uiText(R.string.couldnt_save_settings)
                 return false
             }
             publish()
@@ -193,10 +193,10 @@ internal class WorkspaceSettings(private val app: CapApp) {
     }
 
     private fun configIssue(e: Throwable) = when (e.message) {
-        "revision_conflict" -> "设置已被修改，请重新打开后核对。"
-        "busy" -> "正在保存设置，请稍后重试。"
-        "invalid_argument" -> "设置无效，请检查输入内容。"
-        else -> "预览已失效，请重新预览。"
+        "revision_conflict" -> uiText(R.string.settings_changed_reopen_to_check)
+        "busy" -> uiText(R.string.saving_settings_try_again_shortly)
+        "invalid_argument" -> uiText(R.string.invalid_settings_check_input)
+        else -> uiText(R.string.preview_expired_refresh_it)
     }
 }
 
@@ -231,7 +231,7 @@ internal fun writeDocument(prefs: SharedPreferences, values: Map<String, Any>): 
             is Boolean -> edit.putBoolean(key, value)
             is Int -> edit.putInt(key, value)
             is String -> edit.putString(key, value)
-            else -> error("设置类型无效")
+            else -> error(uiText(R.string.invalid_setting_type))
         }
     }
     return commitPreferences(prefs, old, values.keys, edit)
@@ -251,6 +251,6 @@ private fun commitPreferences(
         is Long -> rollback.putLong(key, value)
         is Set<*> -> rollback.putStringSet(key, value.filterIsInstance<String>().toSet())
     }
-    check(rollback.commit()) { "配置写入失败，无法确认原设置已恢复。请检查存储空间并重启核对。" }
+    check(rollback.commit()) { uiText(R.string.write_failed_couldnt_confirm_restoration_of) }
     return false
 }

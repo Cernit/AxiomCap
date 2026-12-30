@@ -83,17 +83,17 @@ fun InspectorPage(
     val groups = inspection?.groups
     val parts = listOf(0) + documents.orEmpty().keys
     val active = part.takeIf { it in parts } ?: 0
-    Page("参数检查器", close) {
+    Page(uiText(R.string.parameter_inspector), close) {
         readError?.let {
             Note(it, true)
             return@Page
         }
         if (documents == null && part != 0) {
-            Note("正在读取 JSON 字段…")
+            Note(uiText(R.string.reading_json_fields))
             return@Page
         }
         if (parts.size > 1) {
-            val labels = listOf("参数", "请求 JSON", "响应 JSON")
+            val labels = listOf(uiText(R.string.parameters), uiText(R.string.request_json), uiText(R.string.response_json))
             Tabs(parts.map { labels[it] }, parts.indexOf(active)) { part = parts[it] }
         }
         documents?.get(active)?.let { document ->
@@ -102,22 +102,22 @@ fun InspectorPage(
         }
         Gap(8)
         Box(Modifier.gutter()) {
-            Segments(listOf("解码值", "原始值"), if (raw) 1 else 0, 40) { raw = it == 1 }
+            Segments(listOf(uiText(R.string.decoded_value), uiText(R.string.raw_value)), if (raw) 1 else 0, 40) { raw = it == 1 }
         }
         Gap(8)
         LazyColumn(Modifier.fillMaxSize(), state = state) {
-            if (groups == null) item { Note("正在读取参数…") }
+            if (groups == null) item { Note(uiText(R.string.reading_parameters)) }
             else if (groups.isNullOrEmpty())
-                item { Empty(Glyph.Info, "没有可查看的参数", "可查看 URL 查询、表单和 Cookie。") }
+                item { Empty(Glyph.Info, uiText(R.string.no_parameters_to_display), uiText(R.string.view_url_queries_forms_and_cookies)) }
             else {
                 item {
-                    Note("查询参数保留加号，表单把加号解为空格。Cookie 按原文显示。点代码图标可继续转换当前值。")
+                    Note(uiText(R.string.queries_preserve_plus_signs_forms_decode))
                 }
                 groups.orEmpty().forEach { group ->
                     item {
-                        Section(group.title, "${group.values.size} 项") {
-                            if (group.title == "查询参数")
-                                Link("查看原文") { expanded = "原始查询" to query }
+                        Section(group.title, uiText(R.string.item_count, group.values.size)) {
+                            if (group.title == uiText(R.string.query_parameters))
+                                Link(uiText(R.string.view_raw)) { expanded = uiText(R.string.raw_query) to query }
                         }
                         if (group.notice.isNotEmpty()) Note(group.notice)
                         DividerLine()
@@ -129,23 +129,23 @@ fun InspectorPage(
                             Label((index + 1).toString(), color = Muted, size = 12, mono = true)
                             SelectionContainer(Modifier.weight(1f)) {
                                 Column {
-                                    Label(name.preview(128).ifEmpty { "（空名称）" }, color = Blue, mono = true)
+                                    Label(name.preview(128).ifEmpty { uiText(R.string.unnamed) }, color = Blue, mono = true)
                                     Gap(4)
                                     Label(
                                         when {
-                                            p.flag -> "（无等号）"
-                                            value.isEmpty() -> "（空值）"
+                                            p.flag -> uiText(R.string.no_equals_sign)
+                                            value.isEmpty() -> uiText(R.string.empty_value)
                                             else -> value.preview(400)
                                         },
                                         mono = true,
                                         color = if (value.isEmpty()) Muted else Ink,
                                     )
-                                    if (name.length > 128) Link("完整名称") { expanded = "参数名" to name }
-                                    if (value.length > 400) Link("完整值") { expanded = "参数值" to value }
+                                    if (name.length > 128) Link(uiText(R.string.full_name)) { expanded = uiText(R.string.parameter_name) to name }
+                                    if (value.length > 400) Link(uiText(R.string.full_value)) { expanded = uiText(R.string.parameter_value) to value }
                                 }
                             }
                             if (value.isNotEmpty())
-                                TinyButton(Glyph.Code, "转换参数值 ${index+1}", Body, 44, 20) {
+                                TinyButton(Glyph.Code, uiText(R.string.convert_parameter_value, index+1), Body, 44, 20) {
                                     decode(value.toByteArray())
                                 }
                         }
@@ -157,7 +157,7 @@ fun InspectorPage(
     }
     expanded?.let { (label, text) ->
         Sheet(label, { expanded = null }) {
-            Section("内容", bytes(text.toByteArray().size.toLong())) { CopyTextButton("复制$label", text) }
+            Section(uiText(R.string.content), bytes(text.toByteArray().size.toLong())) { CopyTextButton(uiText(R.string.copy, label), text) }
             BodyText(text)
         }
     }

@@ -35,75 +35,78 @@ internal fun StandbySettings(app: CapApp) {
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         notifications = host.notificationsAllowed()
         host.configure(it && notifications)
-        if (!notifications) app.message = "待命需要通知权限，仍可使用普通远程连接。"
+        if (!notifications) app.message = uiText(R.string.standby_requires_notification_permission_regular_remote)
     }
     fun settings(intent: Intent) {
         runCatching { app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            .onFailure { app.message = "请在系统设置中打开 AxiomCap 的应用信息。" }
+            .onFailure { app.message = uiText(R.string.open_axiomcaps_app_info_in_system) }
     }
     val status = when {
-        host.active && host.backgroundStart -> "待命中"
-        host.active -> "开始需打开工作区"
-        !host.enabled -> "已关闭"
-        app.remote.state.port == 0 -> "随远程开启"
-        else -> "未生效"
+        host.active && host.backgroundStart -> uiText(R.string.on_standby)
+        host.active -> uiText(R.string.open_workspace_to_start)
+        !host.enabled -> uiText(R.string.off)
+        app.remote.state.port == 0 -> uiText(R.string.with_remote_access)
+        else -> uiText(R.string.inactive)
     }
-    Section("远程待命", status)
-    Setting("待命保活", subtitle = "仅在开启远程时显示通知，方便退出界面后连接。关闭保活后，系统可能冻结连接。", trailing = {
-        Toggle(host.enabled, "待命保活") { on ->
+    Section(uiText(R.string.remote_standby), status)
+    Setting(uiText(R.string.keep_standby_active), subtitle = uiText(R.string.shows_a_notification_while_remote_access), trailing = {
+        Toggle(host.enabled, uiText(R.string.keep_standby_active)) { on ->
             if (on && Build.VERSION.SDK_INT >= 33 && app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
             else host.configure(on)
         }
     })
     if (host.issue.isNotEmpty()) Note(host.issue, true)
-    if (!notifications) InfoRow("待命通知", "去系统设置") {
+    if (!notifications) InfoRow(uiText(R.string.standby_notification), uiText(R.string.open_settings)) {
         settings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName))
     }
     val external = state?.exempt == true && !state.managed
-    Setting("Root 增强保活", subtitle = when {
-        power.busy -> "正在核对系统电池设置…"
-        external -> "系统已有豁免，无需 Root。请在系统设置中管理。"
-        state?.managed == true -> "已豁免电池优化。关闭此开关可恢复，停采或关闭远程不会自动恢复。"
-        else -> "为本应用设置持续的电池优化豁免，可能增加耗电。"
+    Setting(uiText(R.string.root_keep_alive), subtitle = when {
+        power.busy -> uiText(R.string.checking_battery_settings)
+        external -> uiText(R.string.system_exemption_already_active_manage_it)
+        state?.managed == true -> uiText(R.string.battery_optimization_exemption_active_turn_off)
+        else -> uiText(R.string.exempt_this_app_from_battery_optimization)
     }, trailing = {
-        Toggle(state?.managed == true, "Root 增强保活", !power.busy && state != null && !external) {
+        Toggle(state?.managed == true, uiText(R.string.root_keep_alive), !power.busy && state != null && !external) {
             if (it) confirmRoot = true else power.configure(false)
         }
     })
     if (power.issue.isNotEmpty()) Note(power.issue, true)
-    Setting("环境检查", value = if (showDetails) "收起" else "展开",
-        subtitle = if (showDetails) "" else "本地 VPN 授权、Root 和后台运行状态") {
+    Setting(uiText(R.string.environment_check), value = if (showDetails) uiText(R.string.collapse) else uiText(R.string.expand),
+        subtitle = if (showDetails) "" else uiText(R.string.environment_check_details)) {
         showDetails = !showDetails
         if (showDetails) power.refresh()
     }
     if (showDetails) RemoteEnvironmentChecks(app)
     if (showDetails || external || power.issue.isNotEmpty()) {
-        InfoRow("电池优化", when (state?.exempt) { true -> "已豁免" ; false -> "未豁免" ; null -> "系统设置" }) {
+        InfoRow(uiText(R.string.battery_optimization), when (state?.exempt) { true -> uiText(R.string.exempt) ; false -> uiText(R.string.not_exempt) ; null -> uiText(R.string.system_settings) }) {
             settings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
         if (showDetails && state != null) {
-            InfoRow("后台运行", if (state.restricted) "受限制" else "未报告限制")
-            InfoRow("低功耗待机", state.lowPower)
-            if (state.lastExit.isNotEmpty()) InfoRow("上次进程退出", state.lastExit)
+            InfoRow(uiText(R.string.background_activity), if (state.restricted) uiText(R.string.restricted) else uiText(R.string.no_restriction_reported))
+            InfoRow(uiText(R.string.low_power_standby), state.lowPower)
+            if (state.lastExit.isNotEmpty()) InfoRow(uiText(R.string.last_exit), state.lastExit)
         }
     }
-    if (confirmRoot) Sheet("启用 Root 增强保活？", { confirmRoot = false }, footer = {
-        Footer("授权并开启", "取消", { confirmRoot = false }) {
+    if (confirmRoot) Sheet(uiText(R.string.enable_root_keep_alive), { confirmRoot = false }, footer = {
+        Footer(uiText(R.string.authorize_and_enable), uiText(R.string.cancel), { confirmRoot = false }) {
             confirmRoot = false
             power.configure(true)
         }
     }) {
-        Note("仅为 AxiomCap 添加系统电池优化豁免。此设置可能增加耗电，关闭远程或重启后仍然生效，可在这里手动关闭。", true)
-        Note("不会开启远程连接或允许电脑使用 Root。")
+        Note(uiText(R.string.exempts_only_axiomcap_from_battery_optimization), true)
+        Note(uiText(R.string.this_does_not_enable_remote_access))
     }
 }
 
-private enum class VpnConsent(val label: String, val hint: String = "") {
-    CHECKING("检查中…"),
-    GRANTED("已授权"),
-    MISSING("未授权", "首次使用时，在手机上选择本地 VPN 并开始抓包，按系统提示授权。"),
-    UNKNOWN("无法确认", "系统未返回授权状态，开始抓包时会再次检查。"),
+private enum class VpnConsent(private val labelRes: Int, private val hintRes: Int = 0) {
+    CHECKING(R.string.checking_environment),
+    GRANTED(R.string.permission_granted),
+    MISSING(R.string.permission_missing, R.string.vpn_prompt_on_first_use),
+    UNKNOWN(R.string.permission_unavailable, R.string.vpn_permission_unavailable);
+
+    val label get() = uiText(labelRes)
+    val hint get() = if (hintRes == 0) "" else uiText(hintRes)
 }
 
 // Read this app's VpnService consent without preparing or switching a VPN.
@@ -127,14 +130,14 @@ private fun RemoteEnvironmentChecks(app: CapApp) {
             value = withContext(Dispatchers.IO) { vpnConsent(app) }
         }
     }
-    Setting("本地 VPN 授权", value = consent.label, subtitle = consent.hint)
+    Setting(uiText(R.string.local_vpn_permission), value = consent.label, subtitle = consent.hint)
     // Check for the binary only. Running su could open a permission dialog.
     val hasSu by produceState<Boolean?>(null) {
         value = withContext(Dispatchers.IO) { RootProxy.hasSuBinary() }
     }
-    Setting("Root 检查", value = when (hasSu) {
-        true -> "检测到 su"
-        false -> "未检测到 su"
-        null -> "检查中…"
-    }, subtitle = "仅检查 su 是否存在，不申请权限。普通远程连接和本地 VPN 无需 Root。")
+    Setting(uiText(R.string.root_check), value = when (hasSu) {
+        true -> uiText(R.string.su_found)
+        false -> uiText(R.string.su_missing)
+        null -> uiText(R.string.checking_environment)
+    }, subtitle = uiText(R.string.root_check_description))
 }

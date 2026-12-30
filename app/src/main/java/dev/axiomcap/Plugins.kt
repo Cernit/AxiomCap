@@ -8,36 +8,36 @@ import java.io.InputStream
 import kotlinx.coroutines.*
 import org.json.JSONArray
 
-internal val pluginKinds = linkedMapOf(
-    "inspectors" to "详情分析",
-    "annotations" to "流量标签",
-    "decoders" to "解码",
-    "encoders" to "编码",
-    "tools" to "独立工具",
-    "analyzers" to "会话分析",
-    "exporters" to "会话导出",
-    "request" to "请求改写",
-    "response" to "响应改写",
-    "passive" to "被动检查",
-    "responders" to "本地应答",
-    "networkProfiles" to "网络模拟",
+internal val pluginKinds get() = linkedMapOf(
+    "inspectors" to uiText(R.string.record_analysis),
+    "annotations" to uiText(R.string.traffic_tags),
+    "decoders" to uiText(R.string.decode),
+    "encoders" to uiText(R.string.encode),
+    "tools" to uiText(R.string.standalone_tools),
+    "analyzers" to uiText(R.string.sessions_analyze_session),
+    "exporters" to uiText(R.string.export_session),
+    "request" to uiText(R.string.request_rewrite),
+    "response" to uiText(R.string.response_rewrite),
+    "passive" to uiText(R.string.passive_checks),
+    "responders" to uiText(R.string.local_response),
+    "networkProfiles" to uiText(R.string.plugins_network_simulation),
 )
 
-internal val pluginPermissions = mapOf(
-    "request.url.read" to "读取完整请求地址，含查询参数",
-    "request.headers.read" to "读取请求头，排除保留字段",
-    "response.headers.read" to "读取响应头，排除保留字段",
-    "request.body.read" to "读取请求正文",
-    "response.body.read" to "读取响应正文",
-    "request.write" to "自动改写请求",
-    "response.write" to "自动改写响应",
-    "passive.run" to "抓包时自动检查匹配的 HTTP 记录并报告发现",
-    "headers.metadata" to "读取敏感头是否存在和 Cookie 属性，不含原值",
-    "response.provide" to "直接返回本地响应，命中后不会发送到上游",
-    "network.shape" to "为匹配的 HTTP 请求增加延迟、限制传输速率或在发送前中断",
-    "session.read" to "读取当前会话范围内的记录摘要",
-    "storage" to "在本机保存插件私有数据",
-    "session.storage" to "在本次抓包中跨请求共享数据",
+internal val pluginPermissions get() = mapOf(
+    "request.url.read" to uiText(R.string.read_full_request_urls_including_query),
+    "request.headers.read" to uiText(R.string.read_request_headers_except_reserved_fields),
+    "response.headers.read" to uiText(R.string.read_response_headers_except_reserved_fields),
+    "request.body.read" to uiText(R.string.read_request_bodies),
+    "response.body.read" to uiText(R.string.read_response_bodies),
+    "request.write" to uiText(R.string.automatically_rewrite_requests),
+    "response.write" to uiText(R.string.automatically_rewrite_responses),
+    "passive.run" to uiText(R.string.automatically_check_matching_http_records_during),
+    "headers.metadata" to uiText(R.string.read_sensitive_header_presence_and_cookie),
+    "response.provide" to uiText(R.string.return_a_local_response_instead_of),
+    "network.shape" to uiText(R.string.delay_rate_limit_or_interrupt_matching),
+    "session.read" to uiText(R.string.read_record_summaries_in_this_session),
+    "storage" to uiText(R.string.store_private_plugin_data_locally),
+    "session.storage" to uiText(R.string.share_data_across_requests_during_this),
 )
 
 internal fun JSONArray?.pluginStrings() = if (this == null) emptyList() else List(length()) { getString(it) }
@@ -50,12 +50,13 @@ internal class PluginPackage(data: Json) {
     val name = manifest.str("name")
     val version = manifest.str("version")
     val author = manifest.str("author")
-    val description = manifest.str("description")
+    val displayName get() = displayText(name)
+    val description get() = displayText(manifest.str("description"))
     val permissions = manifest.optJSONArray("permissions").pluginStrings()
     val settings = manifest.optJSONArray("settings")?.objects().orEmpty()
     val initialScope = manifest.getJSONObject("scope")
     val kinds = pluginKinds.keys.filter { (manifest.getJSONObject("contributes").optJSONArray(it)?.length() ?: 0) > 0 }
-    val features = kinds.joinToString(" · ") { pluginKinds.getValue(it) }
+    val features get() = pluginKinds.let { labels -> kinds.joinToString(" · ") { labels.getValue(it) } }
     val rewrites = "request" in kinds || "response" in kinds || "responders" in kinds
     val shapesNetwork = "networkProfiles" in kinds
     val usesRecords = kinds.any { it !in listOf("encoders", "decoders", "tools", "networkProfiles") }
@@ -88,10 +89,10 @@ internal class AppPlugin(data: Json) {
     }
 }
 
-internal fun Json.scopeTitle(defaultApp: String = "全部应用") = listOf(
+internal fun Json.scopeTitle(defaultApp: String = uiText(R.string.all_apps)) = listOf(
     str("app").ifBlank { defaultApp },
-    str("method").ifBlank { "所有方法" },
-    str("host").ifBlank { "所有主机" } + str("path"),
+    str("method").ifBlank { uiText(R.string.all_methods) },
+    str("host").ifBlank { uiText(R.string.all_hosts) } + str("path"),
 ).joinToString(" · ")
 
 internal fun ByteArray.pluginData() = Base64.encodeToString(this, Base64.NO_WRAP)
@@ -103,7 +104,7 @@ internal fun InputStream.boundedBytes(limit: Int = 256 * 1024): ByteArray {
     while (true) {
         val n = read(chunk)
         if (n < 0) return output.toByteArray()
-        require(output.size() + n <= limit) { "文件超过 ${limit / 1024} KiB" }
+        require(output.size() + n <= limit) { uiText(R.string.file_exceeds_kib, limit / 1024) }
         output.write(chunk, 0, n)
     }
 }
@@ -117,7 +118,7 @@ internal fun PluginPackage.call(action: String, vararg args: Pair<String, Any?>)
     Bridge.invoke("plugin", "Action" to action, "ID" to id, "Plugin" to json("Digest" to digest), *args)
 
 internal class PluginAction(val plugin: AppPlugin, val kind: String, val item: Json) {
-    val title = item.str("title")
+    val title get() = plugin.pkg.displayText(item.str("title"))
     val fields = item.optJSONArray("fields")?.objects().orEmpty()
     val key = plugin.pkg.id + "/" + plugin.activation + "/" + kind + "/" + item.str("id")
     val needsSession = kind == "analyzers" || kind == "exporters"
@@ -149,9 +150,9 @@ internal class PluginManager(private val app: CapApp) {
     fun scopeLabel(pkg: PluginPackage, scope: Json): String {
         if (!pkg.shapesNetwork) return scope.scopeTitle()
         val apps = captureSetup.apps
-        if (!apps.appliesTo(scope.str("app"))) return "不在抓包应用范围内"
+        if (!apps.appliesTo(scope.str("app"))) return uiText(R.string.outside_capture_scope)
         if (apps.single.isEmpty() && scope.str("app").isEmpty() && scope.str("host").isEmpty())
-            return "需指定应用或精确主机"
+            return uiText(R.string.an_app_or_exact_host_is)
         return scope.scopeTitle(apps.summary)
     }
 
@@ -181,7 +182,7 @@ internal class PluginManager(private val app: CapApp) {
                 }
                 accept(list)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { app.message = e.message ?: "插件加载失败" }
+            catch (e: Exception) { app.message = e.message ?: uiText(R.string.plugin_load_failed) }
             finally { busy = false }
         }
     }

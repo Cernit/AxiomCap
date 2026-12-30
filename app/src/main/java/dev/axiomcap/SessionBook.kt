@@ -124,7 +124,7 @@ internal class SessionBook(private val app: CapApp) {
             if (id.isNotEmpty()) app.loadSession(id)
             if (ticket != generation) return
             check(id.isEmpty() || id == app.session || app.storedStatus(id) != null ||
-                app.rows.any { it.str("Session") == id }) { "会话已移除，请重新选择。" }
+                app.rows.any { it.str("Session") == id }) { uiText(R.string.session_removed_select_again) }
             val view = view(id)
             if (app.storedStatus(id) != null && view.writer == null) {
                 try {
@@ -140,7 +140,7 @@ internal class SessionBook(private val app: CapApp) {
                 } catch (_: Exception) {
                     if (ticket != generation) return
                     view.unreadable = true
-                    app.message = "无法读取工作现场，已保留原文件。"
+                    app.message = uiText(R.string.cant_read_workspace_original_file_kept)
                 }
             }
             if (view.waiting.isNotEmpty()) {
@@ -156,7 +156,7 @@ internal class SessionBook(private val app: CapApp) {
             throw e
         } catch (e: Exception) {
             if (ticket == generation) {
-                issue = e.message ?: "无法打开会话"
+                issue = e.message ?: uiText(R.string.cant_open_session)
                 app.message = issue
             }
         } finally {
@@ -178,7 +178,7 @@ internal class SessionBook(private val app: CapApp) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            if (this.id == id && app.filter.text === text) app.message = "全文搜索未恢复，请重新搜索。"
+            if (this.id == id && app.filter.text === text) app.message = uiText(R.string.full_text_search_wasnt_restored_search)
         }
     }
 
@@ -224,7 +224,7 @@ internal class SessionBook(private val app: CapApp) {
                     view.writeFailed = false
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) {
-                    if (!view.writeFailed) app.message = "工作现场保存失败，草稿暂存于内存。"
+                    if (!view.writeFailed) app.message = uiText(R.string.workspace_save_failed_drafts_remain_in)
                     view.writeFailed = true
                 }
                 delay(250)

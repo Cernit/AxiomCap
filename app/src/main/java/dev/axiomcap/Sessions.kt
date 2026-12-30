@@ -31,7 +31,7 @@ internal data class Session(
     val appId = captureApps?.single ?: saved?.appId ?: rows.asSequence().filterNot { it.isReplay() }
         .map { it.str("App") }.distinct().singleOrNull().orEmpty()
     val source = rows.lastOrNull { !it.isReplay() }?.str("Source")?.ifEmpty { null } ?:
-        saved?.source?.ifEmpty { null } ?: first?.str("Source")?.ifEmpty { null } ?: "本机记录"
+        saved?.source?.ifEmpty { null } ?: first?.str("Source")?.ifEmpty { null } ?: uiText(R.string.local_records)
     val temporary = first?.optBoolean("RepeaterTemporary") == true
     val offline = source == "离线明文" || source == HAR_SOURCE || source == JSON_SOURCE
     val readOnly = offline || rows.isNotEmpty() && rows.all { it.optBoolean("ReadOnly") }
@@ -50,15 +50,15 @@ internal data class Session(
 
     fun displayTitle(label: (String) -> String) =
         when {
-            temporary -> "临时工作区"
+            temporary -> uiText(R.string.temporary_workspace)
             practice != null -> practice.title
             customName.isNotEmpty() -> customName
-            source == HAR_SOURCE && hostCount > 1 -> "HAR · $hostCount 个主机"
+            source == HAR_SOURCE && hostCount > 1 -> uiText(R.string.har_hosts, hostCount)
             source == JSON_SOURCE && appId.isNotEmpty() -> label(appId)
-            source == JSON_SOURCE && hostCount > 1 -> "AxiomCap · $hostCount 个主机"
+            source == JSON_SOURCE && hostCount > 1 -> uiText(R.string.axiomcap_hosts, hostCount)
             offline -> offlineTitle
             captureApps?.extended == true -> captureApps.summary
-            rows.isEmpty() && at == 0L -> "本地记录 · " + id.take(6)
+            rows.isEmpty() && at == 0L -> uiText(R.string.sessions_local_records) + id.take(6)
             else -> label(appId)
         }
 
@@ -67,7 +67,7 @@ internal data class Session(
         if (q.isEmpty()) return true
         return id.contains(q, true) ||
             displayTitle(label).contains(q, true) ||
-            source.contains(q, true) || summary().contains(q, true) ||
+            source.sourceLabel().contains(q, true) || summary().contains(q, true) ||
             rows.any { it.str("Comment").contains(q, true) || it.str("Path").contains(q, true) } ||
             hosts.any { it.contains(q, true) } ||
             ips.any { it.contains(q, true) } ||
@@ -91,12 +91,12 @@ internal fun CapApp.sessions(): List<Session> =
             .sortedWith(historyOrder())
     }
 
-private val historyTabs = listOf("全部", "抓包记录", "已导入")
+private val historyTabs get() = listOf(uiText(R.string.all), uiText(R.string.captures), uiText(R.string.imported))
 
 internal fun Session.summary() = when {
-    source == HAR_SOURCE -> "HAR 导入"
-    source == JSON_SOURCE -> "JSON 导入"
-    offline -> "HTTP 导入"
+    source == HAR_SOURCE -> uiText(R.string.har_import)
+    source == JSON_SOURCE -> uiText(R.string.json_import)
+    offline -> uiText(R.string.http_import)
     endAt != null && endAt > at -> elapsed(at, endAt)
     else -> source.sourceLabel()
 }
@@ -113,9 +113,9 @@ internal fun SessionIcon(session: Session, size: Int) {
 private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
     val menu = remember { OverflowMenu() }
     val state = app.sessionStatus(s.id)
-    val writing = s.active || state == "正在写入"
+    val writing = s.active || state == uiText(R.string.saving)
     HLine(Modifier.fillMaxWidth().combinedClickable(
-        onClick = { action("切换") }, onLongClick = menu::open,
+        onClick = { action(uiText(R.string.label_switch)) }, onLongClick = menu::open,
     ).padding(start = 18.dp, end = 6.dp, top = 13.dp, bottom = 13.dp), 10) {
         SessionIcon(s, 37)
         Column(Modifier.weight(1f)) {
@@ -127,35 +127,35 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
             Gap(3)
             if (s.captureApps != null) Label(memberNames(s.captureApps.packages), size = 13, color = Body, lines = 1)
             val disk = app.storedStatus(s.id)
-            val changes = listOf(s.replays to "重放", s.modified to "修改", s.blocked to "阻断")
-                .filter { it.first > 0 }.joinToString(" · ") { "${it.first} 次${it.second}" }
-            val detail = "${maxOf(s.count, disk?.count ?: 0)} 条 · ${s.summary()}"
+            val changes = listOf(s.replays to uiText(R.string.replay), s.modified to uiText(R.string.edit), s.blocked to uiText(R.string.block))
+                .filter { it.first > 0 }.joinToString(" · ") { uiText(R.string.session_change_count, it.first, it.second) }
+            val detail = uiText(R.string.session_count_summary, maxOf(s.count, disk?.count ?: 0), s.summary())
             val size = disk?.bytesWritten?.takeIf { it > 0 }?.let { " · " + bytes(it) }.orEmpty()
             val time = stamp(s.at)
             Label("$time · $detail$size", size = 13, color = Muted, lines = 2)
-            disk?.packets?.let { Label("原始包 · ${it.summary}", size = 13, color = Active) }
+            disk?.packets?.let { Label(uiText(R.string.sessions_raw_packets, it.summary), size = 13, color = Active) }
             if (disk != null && disk.warning.isNotEmpty()) Label(disk.warning, size = 12, color = Gold)
             if (disk != null && (disk.flagged > 0 || disk.unchecked > 0))
-                Label("发现 ${disk.flagged} 条 · 未完成 ${disk.unchecked} 条", size = 12, color = Gold)
+                Label(uiText(R.string.findings_unfinished, disk.flagged, disk.unchecked), size = 12, color = Gold)
             val drafts = app.book.draftCount(if (s.temporary) "" else s.id)
             val summary = listOfNotNull(changes.ifEmpty { null },
-                if (drafts > 0) "$drafts 份草稿" else null).joinToString(" · ")
+                if (drafts > 0) uiText(R.string.drafts, drafts) else null).joinToString(" · ")
             if (summary.isNotEmpty()) Label(summary, size = 12, color = Body, lines = 2)
         }
         HLine(space = 0) {
             Tag(state, when (state) {
-                "已保存" -> Tone.GREEN
-                "抓包中", "抓包已暂停", "正在写入", "保存不完整", "未写入" -> Tone.ORANGE
+                uiText(R.string.saved) -> Tone.GREEN
+                uiText(R.string.sessions_capturing), uiText(R.string.capture_paused), uiText(R.string.saving), uiText(R.string.partially_saved), uiText(R.string.not_saved) -> Tone.ORANGE
                 else -> Tone.NEUTRAL
             })
-            menu.Button("会话操作", Muted, 18) {
-                Item("查看记录", Glyph.Activity) { action("记录") }
-                if (!s.temporary) Item("重命名", Glyph.SquarePen) { action("重命名") }
-                Item("打开重发器", Glyph.Repeat2) { action("重发") }
-                Item("会话分析", Glyph.ChartNoAxesColumn) { action("分析") }
+            menu.Button(uiText(R.string.session_actions), Muted, 18) {
+                Item(uiText(R.string.view_records), Glyph.Activity) { action(uiText(R.string.sessions_records)) }
+                if (!s.temporary) Item(uiText(R.string.rename), Glyph.SquarePen) { action(uiText(R.string.rename)) }
+                Item(uiText(R.string.open_repeater), Glyph.Repeat2) { action(uiText(R.string.repeater)) }
+                Item(uiText(R.string.sessions_analyze_session), Glyph.ChartNoAxesColumn) { action(uiText(R.string.analysis)) }
                 if (!writing) {
-                    Item("导出", Glyph.Share) { action("导出") }
-                    Item("删除", Glyph.CircleMinus, destructive = true) { action("删除") }
+                    Item(uiText(R.string.export), Glyph.Share) { action(uiText(R.string.export)) }
+                    Item(uiText(R.string.delete), Glyph.CircleMinus, destructive = true) { action(uiText(R.string.delete)) }
                 }
             }
         }
@@ -222,18 +222,18 @@ internal fun Sessions(nav: WorkspaceNavigator) {
     val list = rememberLazyListState()
     Column {
         AppBar(Feature.HISTORY.title, nav::closeSessions) {
-            if (!app.debug) TinyButton(Glyph.Plus, "新建会话") { nav.launch(Feature.NEW) }
-            Link("导入", Active, Glyph.FileInput) { nav.launch(Feature.IMPORT) }
+            if (!app.debug) TinyButton(Glyph.Plus, uiText(R.string.new_session)) { nav.launch(Feature.NEW) }
+            Link(uiText(R.string.label_import), Active, Glyph.FileInput) { nav.launch(Feature.IMPORT) }
             MoreButton { nav.push(WorkspacePage.MORE) }
         }
         if (app.book.loading) LoadingProgress()
         if (app.book.issue.isNotEmpty()) Notice(app.book.issue, Tone.GOLD)
         HLine(Modifier.padding(start = 18.dp, end = 7.dp, top = 5.dp, bottom = 6.dp), 4) {
-            Search(query, "搜索会话、主机或备注", Modifier.weight(1f)) {
+            Search(query, uiText(R.string.search_sessions_hosts_or_notes), Modifier.weight(1f)) {
                 query = it
                 list.requestScrollToItem(0)
             }
-            TinyButton(Glyph.ListFilter, "筛选会话", if (filtered || annotated || sort) Active else Ink) { want = "选项" }
+            TinyButton(Glyph.ListFilter, uiText(R.string.filter_sessions), if (filtered || annotated || sort) Active else Ink) { want = uiText(R.string.options) }
         }
         Tabs(historyTabs, index) {
             index = it
@@ -241,29 +241,29 @@ internal fun Sessions(nav: WorkspaceNavigator) {
         }
         LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
             if (app.debug && groups.none { it.active }) item {
-                Setting(app.captureSetup.displayName(), Glyph.Activity, app.captureStatus, "尚无记录", Tone.ORANGE) {
+                Setting(app.captureSetup.displayName(), Glyph.Activity, app.captureStatus, uiText(R.string.no_records), Tone.ORANGE) {
                     nav.switchSession(app.session, WorkspaceTab.CAPTURE)
                 }
             }
             if (index == 0 && q.isEmpty() && !filtered && !annotated && groups.none { it.temporary }) item {
-                Setting("临时工作区", Glyph.Clock, "仅内存", "打开临时重发标签") {
+                Setting(uiText(R.string.temporary_workspace), Glyph.Clock, uiText(R.string.in_memory), uiText(R.string.open_temporary_tabs)) {
                     nav.switchSession("", WorkspaceTab.REPEATER)
                 }
                 DividerLine()
             }
-            if (filtered) item { Link("仅看重放、修改或命中规则 · 清除") { filtered = false } }
-            if (annotated) item { Link("仅看有标记或备注的会话 · 清除") { annotated = false } }
+            if (filtered) item { Link(uiText(R.string.replays_edits_or_rule_matches_only)) { filtered = false } }
+            if (annotated) item { Link(uiText(R.string.marked_or_annotated_sessions_only_clear)) { annotated = false } }
             if (app.historyError.isNotEmpty()) item {
-                Notice("${app.historyError} · 重试", Tone.GOLD) { app.work { app.reloadFiles() } }
+                Notice(uiText(R.string.sessions_retry, app.historyError), Tone.GOLD) { app.work { app.reloadFiles() } }
             }
             if (shown.isEmpty()) item {
                 when {
                     savedMatches == null -> LoadingProgress()
-                    q.isNotEmpty() || filtered || annotated -> Empty(Glyph.Search, "没有匹配的会话", "换个关键词或调整筛选条件。") {
-                        Link("清除搜索和筛选", Active) { query = ""; filtered = false; annotated = false }
+                    q.isNotEmpty() || filtered || annotated -> Empty(Glyph.Search, uiText(R.string.no_matching_sessions), uiText(R.string.try_another_keyword_or_adjust_filters)) {
+                        Link(uiText(R.string.clear_search_and_filters), Active) { query = ""; filtered = false; annotated = false }
                     }
-                    else -> Empty(Glyph.History, "暂无会话", "开始抓包或导入记录后，可在这里回看。") {
-                        Act("导入记录", Modifier.widthIn(min = 168.dp), Style.Alt) { nav.launch(Feature.IMPORT) }
+                    else -> Empty(Glyph.History, uiText(R.string.no_sessions_yet), uiText(R.string.start_a_capture_or_import_records)) {
+                        Act(uiText(R.string.import_records), Modifier.widthIn(min = 168.dp), Style.Alt) { nav.launch(Feature.IMPORT) }
                     }
                 }
             }
@@ -273,9 +273,9 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                     val today = stamp(date.timeInMillis, "yyyyMMdd")
                     date.add(java.util.Calendar.DATE, -1)
                     val title = when (day) {
-                        today -> "今天"
-                        stamp(date.timeInMillis, "yyyyMMdd") -> "昨天"
-                        else -> stamp(group.first().at, if (day.take(4) == today.take(4)) "M 月 d 日" else "yyyy 年 M 月 d 日")
+                        today -> uiText(R.string.today)
+                        stamp(date.timeInMillis, "yyyyMMdd") -> uiText(R.string.yesterday)
+                        else -> stamp(group.first().at, if (day.take(4) == today.take(4)) uiText(R.string.month_day) else uiText(R.string.year_month_day))
                     }
                     Label(title, Modifier.gutter().padding(top = 16.dp, bottom = 5.dp), 13, Muted, bold = true)
                 }
@@ -283,10 +283,10 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                     SessionRow(app, session) { op ->
                         id = session.id
                         when (op) {
-                            "切换" -> nav.switchSession(id, if (session.temporary) WorkspaceTab.REPEATER else null)
-                            "记录" -> nav.switchSession(id, WorkspaceTab.CAPTURE)
-                            "重发" -> nav.openRepeaterSession(id)
-                            "分析" -> nav.switchSession(id, WorkspaceTab.ANALYSIS)
+                            uiText(R.string.label_switch) -> nav.switchSession(id, if (session.temporary) WorkspaceTab.REPEATER else null)
+                            uiText(R.string.sessions_records) -> nav.switchSession(id, WorkspaceTab.CAPTURE)
+                            uiText(R.string.repeater) -> nav.openRepeaterSession(id)
+                            uiText(R.string.analysis) -> nav.switchSession(id, WorkspaceTab.ANALYSIS)
                             else -> want = op
                         }
                     }
@@ -295,32 +295,32 @@ internal fun Sessions(nav: WorkspaceNavigator) {
         }
     }
     when (want) {
-        "重命名" -> {
+        uiText(R.string.rename) -> {
             var name by rememberSaveable(id) { mutableStateOf(app.book.name(id)) }
-            Sheet("重命名会话", { want = "" }, footer = {
-                Footer("保存", "取消", { want = "" }) {
+            Sheet(uiText(R.string.rename_session), { want = "" }, footer = {
+                Footer(uiText(R.string.save), uiText(R.string.cancel), { want = "" }) {
                     app.book.rename(id, name)
                     want = ""
                 }
             }) {
-                Entry(name, Modifier.gutter().fillMaxWidth(), "会话名称", mono = false) {
+                Entry(name, Modifier.gutter().fillMaxWidth(), uiText(R.string.session_name), mono = false) {
                     if (it.length <= 48) name = it
                 }
-                Note("留空恢复默认名称。")
+                Note(uiText(R.string.leave_blank_to_restore_the_default))
             }
         }
-        "选项" -> Sheet("会话选项", { want = "" }) {
-            Section("仅看重放、修改或命中规则") { Toggle(filtered, "筛选会话") { filtered = it } }
-            Section("仅看有标记或备注的会话") { Toggle(annotated, "仅看有标注的会话") { annotated = it } }
-            Section("按最早时间排序") { Toggle(sort, "按最早时间排序") { sort = it } }
-            Note("本机已保存 ${app.saved.size} 份会话，共 ${bytes(app.saved.sumOf { it.status.bytesWritten })}。")
+        uiText(R.string.options) -> Sheet(uiText(R.string.session_options), { want = "" }) {
+            Section(uiText(R.string.only_replays_edits_or_rule_matches)) { Toggle(filtered, uiText(R.string.filter_sessions)) { filtered = it } }
+            Section(uiText(R.string.only_sessions_with_marks_or_notes)) { Toggle(annotated, uiText(R.string.annotated_sessions_only)) { annotated = it } }
+            Section(uiText(R.string.oldest_first)) { Toggle(sort, uiText(R.string.oldest_first)) { sort = it } }
+            Note(uiText(R.string.saved_locally_sessions, app.saved.size, bytes(app.saved.sumOf { it.status.bytesWritten })))
         }
-        "导出" -> {
+        uiText(R.string.export) -> {
             val session = groups.find { it.id == id }
             ExportSheet(app, id, startHar = session?.source != JSON_SOURCE &&
                 session?.rows?.all(Json::http) != false) { want = "" }
         }
-        "删除" -> {
+        uiText(R.string.delete) -> {
             var preview by remember(id) { mutableStateOf<Json?>(null) }
             LaunchedEffect(id) {
                 try {
@@ -331,10 +331,10 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                 }
             }
             preview?.let { target ->
-                val counts = "工作集 ${target.optInt("workingSetCount")} 条，存档 ${target.optInt("historyCount")} 条。"
-                val warning = if (target.optBoolean("damaged")) "存档可能损坏或未完成，数量可能不准确。" else ""
-                val impact = "将删除此会话的全部记录、正文、标记、重发草稿和历史，无法撤销。"
-                Confirm("删除会话？", counts + warning + impact, "删除", { want = "" }) {
+                val counts = uiText(R.string.working_set_records_archive, target.optInt("workingSetCount"), target.optInt("historyCount"))
+                val warning = if (target.optBoolean("damaged")) uiText(R.string.archive_may_be_damaged_or_incomplete) else ""
+                val impact = uiText(R.string.this_permanently_deletes_all_records_bodies)
+                Confirm(uiText(R.string.delete_session), counts + warning + impact, uiText(R.string.delete), { want = "" }) {
                     app.remove(id, target.getString("operationId"))
                 }
             }
@@ -350,14 +350,14 @@ internal fun HistoryRecords(nav: WorkspaceNavigator) {
     var showApps by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         SessionBar(nav) {
-            if (s?.captureApps != null) TinyButton(Glyph.LayoutGrid, "查看应用范围") { showApps = true }
-            TinyButton(Glyph.Share, "导出") { nav.push(WorkspacePage.EXPORT) }
+            if (s?.captureApps != null) TinyButton(Glyph.LayoutGrid, uiText(R.string.view_app_scope)) { showApps = true }
+            TinyButton(Glyph.Share, uiText(R.string.export)) { nav.push(WorkspacePage.EXPORT) }
             MoreButton { nav.push(WorkspacePage.MORE) }
         }
         if (s != null && !WindowInsets.isImeVisible) HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 7.dp), 7) {
-            Label("${stamp(s.at, "MM-dd HH:mm")} · ${s.count} 条 · ${s.source.sourceLabel()}", Modifier.weight(1f), 13, Muted, lines = 2)
-            if (s.readOnly) Tag("只读")
-            TinyButton(Glyph.Repeat2, "打开重发器") { nav.openRepeaterSession(s.id) }
+            Label(uiText(R.string.session_metadata, stamp(s.at, "MM-dd HH:mm"), s.count, s.source.sourceLabel()), Modifier.weight(1f), 13, Muted, lines = 2)
+            if (s.readOnly) Tag(uiText(R.string.read_only))
+            TinyButton(Glyph.Repeat2, uiText(R.string.open_repeater)) { nav.openRepeaterSession(s.id) }
         }
         Box(Modifier.weight(1f)) { RecordList(nav) }
         if (!WindowInsets.isImeVisible) StoppedActions(nav, s != null && !s.offline && !s.temporary)
@@ -370,7 +370,7 @@ internal fun RecordExportSheet(app: CapApp, id: String, rows: List<Json>, curren
     // Both formats operate on the same snapshot even if the capture is still running.
     val ids = rememberSaveable(id) { rows.map { it.str("ID") }.toTypedArray() }
     if (ids.isEmpty()) {
-        Sheet("导出记录", close) { Note("当前没有可导出的记录。请调整筛选条件或选择其他会话。") }
+        Sheet(uiText(R.string.export_records), close) { Note(uiText(R.string.no_records_to_export_adjust_filters)) }
         return
     }
     ExportSheet(app, id, ids.toList(), rows.all { it.http() && it.str("Source") != JSON_SOURCE }, currentList,

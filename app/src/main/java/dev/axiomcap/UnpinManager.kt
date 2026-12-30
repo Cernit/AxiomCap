@@ -29,7 +29,7 @@ internal class BundledZygiskPayloadProvider(private val context: Context) : Zygi
         val entries = context.assets.list("zygisk-unpin").orEmpty()
             .filter { it in SUPPORTED_ZYGISK_FILES }
             .sorted()
-        check(entries.isNotEmpty()) { "缺少 Zygisk 模块组件" }
+        check(entries.isNotEmpty()) { uiText(R.string.zygisk_module_components_missing) }
         return linkedMapOf<String, ByteArray>().apply {
             for (name in entries) {
                 put("zygisk/$name", context.assets.open("zygisk-unpin/$name").use { it.readBytes() })
@@ -42,9 +42,11 @@ internal class BundledZygiskPayloadProvider(private val context: Context) : Zygi
     }
 }
 
-internal enum class UnpinPolicyMode(val wire: String, val label: String) {
-    CA_BOUND("ca_bound", "仅放行本机抓包证书（推荐）"),
-    PERMISSIVE("permissive", "宽容模式（仅抓包期间生效）");
+internal enum class UnpinPolicyMode(val wire: String, private val labelRes: Int) {
+    CA_BOUND("ca_bound", R.string.local_capture_ca_only_recommended),
+    PERMISSIVE("permissive", R.string.permissive_mode_during_capture_only);
+
+    val label get() = uiText(labelRes)
 
     companion object {
         fun fromWire(value: String?) = entries.firstOrNull { it.wire == value } ?: CA_BOUND
@@ -88,11 +90,11 @@ internal data class BreakerRecord(
 ) {
     val reasonLabel: String
         get() = when (reason) {
-            "init_crash" -> "初始化阶段连续异常退出"
-            "flutter_scan", "static_tls_scan" -> "静态 TLS 扫描阶段异常"
-            "java_init", "art_hook" -> "应用层初始化异常"
-            "ca_load" -> "证书加载异常"
-            else -> reason.ifBlank { "初始化异常" }
+            "init_crash" -> uiText(R.string.repeated_exits_during_initialization)
+            "flutter_scan", "static_tls_scan" -> uiText(R.string.static_tls_scan_error)
+            "java_init", "art_hook" -> uiText(R.string.app_layer_initialization_error)
+            "ca_load" -> uiText(R.string.certificate_load_error)
+            else -> reason.ifBlank { uiText(R.string.initialization_error) }
         }
 }
 
@@ -430,17 +432,17 @@ internal data class UnpinConfig(
         }
 
         if (!caSha256.isNullOrEmpty()) {
-            require(caSha256.matches(SHA256_REGEX)) { "无效的 CA 指纹" }
+            require(caSha256.matches(SHA256_REGEX)) { uiText(R.string.invalid_ca_fingerprint) }
         }
         if (!caSubjectHash.isNullOrEmpty()) {
-            require(caSubjectHash.matches(SUBJECT_HASH_REGEX)) { "无效的 CA Subject Hash" }
+            require(caSubjectHash.matches(SUBJECT_HASH_REGEX)) { uiText(R.string.invalid_ca_subject_hash) }
         }
         if (!sessionMacKeyHex.isNullOrEmpty()) {
-            require(sessionMacKeyHex.matches(SHA256_REGEX)) { "无效的会话 MAC 密钥" }
+            require(sessionMacKeyHex.matches(SHA256_REGEX)) { uiText(R.string.invalid_session_mac_key) }
         }
         if (enabled && mode == UnpinPolicyMode.CA_BOUND) {
             require(!caSha256.isNullOrEmpty()) {
-                "请先导出并生成 AxiomCapCa 抓包证书"
+                uiText(R.string.generate_and_export_the_axiomcapca_capture)
             }
         }
 
@@ -463,7 +465,7 @@ internal data class UnpinConfig(
                 appendLine("java_provider_mode=${javaProviderMode.wire}")
                 appendLine("bundle_transport=${bundleTransport.wire}")
                 if (bundleTransport == UnpinBundleTransport.SHM && !bundleDir.isNullOrEmpty()) {
-                    require(isValidBundleDir(bundleDir)) { "无效的 Bundle 目录路径" }
+                    require(isValidBundleDir(bundleDir)) { uiText(R.string.invalid_bundle_directory) }
                     appendLine("bundle_dir=$bundleDir")
                 }
             }
@@ -478,7 +480,7 @@ internal data class UnpinConfig(
                 appendLine("package=$pkg")
             }
         }
-        require(text.toByteArray(Charsets.UTF_8).size <= MAX_CONFIG_BYTES) { "绕过配置超出 32 KiB 上限" }
+        require(text.toByteArray(Charsets.UTF_8).size <= MAX_CONFIG_BYTES) { uiText(R.string.pinning_configuration_exceeds_kib) }
         return text
     }
 
@@ -674,7 +676,7 @@ internal class UnpinManager(private val context: Context) {
                     onFailure = { ex ->
                         UnpinStatus(
                             state = UnpinModuleState.PROBE_FAILED,
-                            error = ex.message.orEmpty().ifBlank { "未获得 Root 权限或执行失败" },
+                            error = ex.message.orEmpty().ifBlank { uiText(R.string.root_unavailable_or_operation_failed) },
                         )
                     },
                 )
@@ -721,14 +723,14 @@ internal class UnpinManager(private val context: Context) {
                 bundleDir = bundleDir,
             )
         }.getOrElse { ex ->
-            syncIssue = ex.message ?: "绕过配置无效"
+            syncIssue = ex.message ?: uiText(R.string.invalid_pinning_configuration)
             return Result.failure(ex)
         }
 
         if (!RootProxy.hasSuBinary()) {
             config = updated
             updated.save(prefs)
-            syncIssue = "未检测到 Root 权限，绕过配置未写入模块"
+            syncIssue = uiText(R.string.root_unavailable_module_configuration_not_written)
             return Result.failure(IllegalStateException(syncIssue))
         }
 
@@ -744,7 +746,7 @@ internal class UnpinManager(private val context: Context) {
                 Result.success(Unit)
             },
             onFailure = { ex ->
-                syncIssue = ex.message ?: "同步绕过配置失败"
+                syncIssue = ex.message ?: uiText(R.string.couldnt_sync_pinning_settings)
                 Result.failure(ex)
             },
         )
@@ -801,10 +803,10 @@ internal class UnpinManager(private val context: Context) {
 
     suspend fun resetBreaker(target: String): Result<Unit> = ioMutex.withLock {
         if (target != "ALL" && !UnpinConfig.isValidPackage(target)) {
-            return Result.failure(IllegalArgumentException("无效包名"))
+            return Result.failure(IllegalArgumentException(uiText(R.string.invalid_package_name)))
         }
         if (!RootProxy.hasSuBinary()) {
-            return Result.failure(IllegalStateException("未检测到 Root 权限"))
+            return Result.failure(IllegalStateException(uiText(R.string.root_permission_missing)))
         }
         val res = withContext(Dispatchers.IO) { runCtl(listOf("reset-breaker", target)) }
         res.map { }
@@ -812,10 +814,10 @@ internal class UnpinManager(private val context: Context) {
 
     suspend fun restartApp(pkg: String): Result<Unit> = ioMutex.withLock {
         if (!UnpinConfig.isAllowedRestartTarget(pkg)) {
-            return Result.failure(IllegalArgumentException("不允许重启该应用"))
+            return Result.failure(IllegalArgumentException(uiText(R.string.restart_not_permitted_for_this_app)))
         }
         if (!RootProxy.hasSuBinary()) {
-            return Result.failure(IllegalStateException("未检测到 Root 权限"))
+            return Result.failure(IllegalStateException(uiText(R.string.root_permission_missing)))
         }
         val res = withContext(Dispatchers.IO) { runCtl(listOf("restart-app", pkg)) }
         res.map { }
@@ -833,7 +835,7 @@ internal class UnpinManager(private val context: Context) {
                 tmp.setReadable(true, true)
                 tmp.setWritable(true, true)
                 tmp.setExecutable(false, false)
-                check(tmp.renameTo(scriptFile)) { "无法准备控制脚本" }
+                check(tmp.renameTo(scriptFile)) { uiText(R.string.cant_prepare_control_script) }
             } catch (ex: Throwable) {
                 runCatching { tmp.delete() }
                 throw ex
@@ -843,7 +845,7 @@ internal class UnpinManager(private val context: Context) {
         scriptFile.setWritable(true, true)
         scriptFile.setExecutable(false, false)
         val path = scriptFile.absolutePath
-        require(SAFE_PATH_REGEX.matches(path)) { "控制脚本路径异常" }
+        require(SAFE_PATH_REGEX.matches(path)) { uiText(R.string.invalid_control_script_path) }
         path
     }
 
@@ -852,9 +854,9 @@ internal class UnpinManager(private val context: Context) {
         stdinPayload: String? = null,
         timeoutMs: Long = 10_000L,
     ): Result<String> = runCatching {
-        require(args.isNotEmpty() && args.first() in ALLOWED_SUBCOMMANDS) { "不允许的控制命令" }
+        require(args.isNotEmpty() && args.first() in ALLOWED_SUBCOMMANDS) { uiText(R.string.control_command_not_allowed) }
         for (arg in args) {
-            require(SAFE_ARG_REGEX.matches(arg)) { "包含非法参数字符" }
+            require(SAFE_ARG_REGEX.matches(arg)) { uiText(R.string.invalid_argument_characters) }
         }
         val scriptPath = materializeScript()
         val commandLine = (listOf("sh", scriptPath) + args).joinToString(" ")
@@ -896,7 +898,7 @@ internal class UnpinManager(private val context: Context) {
             val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
                 process.destroyForcibly()
-                error("Root 控制命令超时")
+                error(uiText(R.string.root_control_command_timed_out))
             }
             outThread.join(1_000L)
             errThread.join(1_000L)
@@ -904,7 +906,7 @@ internal class UnpinManager(private val context: Context) {
             val errLine = output.lineSequence().firstOrNull { it.startsWith("ERR ") }?.removePrefix("ERR ")?.trim()
                 ?: stderrBuf.toString().trim().lineSequence().firstOrNull().orEmpty()
             check(process.exitValue() == 0 && output.lineSequence().any { it.trim() == "OK" }) {
-                errLine.ifBlank { "未获得 Root 权限或执行失败" }
+                errLine.ifBlank { uiText(R.string.root_unavailable_or_operation_failed) }
             }
             output
         } finally {
@@ -928,8 +930,7 @@ internal class UnpinManager(private val context: Context) {
             provider: ZygiskPayloadProvider = BundledZygiskPayloadProvider(context),
         ): ByteArray {
             val description =
-                context
-                    .getString(R.string.unpin_module_description)
+                uiText(R.string.unpin_module_description)
                     .replace(Regex("[\\r\\n]+"), " ")
                     .trim()
             val props =
@@ -945,7 +946,7 @@ internal class UnpinManager(private val context: Context) {
             val initScript = context.assets.open("unpin/init-unpin.sh").use { it.readBytes() }
             val uninstallScript = context.assets.open("unpin/uninstall-unpin.sh").use { it.readBytes() }
             val zygiskPayloads = provider.payloads()
-            check(zygiskPayloads.isNotEmpty()) { "缺少 Zygisk 模块组件" }
+            check(zygiskPayloads.isNotEmpty()) { uiText(R.string.zygisk_module_components_missing) }
             val output = ByteArrayOutputStream()
             ZipOutputStream(output).use { zip ->
                 fun add(name: String, bytes: ByteArray) {
@@ -959,7 +960,7 @@ internal class UnpinManager(private val context: Context) {
                 add("uninstall.sh", uninstallScript)
                 for ((file, bytes) in zygiskPayloads.toSortedMap()) {
                     val entryPath = if ('/' in file) file else "zygisk/$file"
-                    require(entryPath.matches(ALLOWED_MODULE_BIN_REGEX)) { "无效的模块组件名：$file" }
+                    require(entryPath.matches(ALLOWED_MODULE_BIN_REGEX)) { uiText(R.string.invalid_module_component_name, file) }
                     add(entryPath, bytes)
                 }
             }

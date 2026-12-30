@@ -26,10 +26,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
 internal class RootAccessDenied(cause: Throwable? = null) :
-    IllegalStateException("未获得 Root 权限，请在 Root 管理器中授权", cause)
+    IllegalStateException(uiText(R.string.root_access_denied_check_permissions_in), cause)
 
 internal class RootUnavailable(cause: Throwable) :
-    IllegalStateException("无法启动 su，请检查设备的 Root 环境", cause)
+    IllegalStateException(uiText(R.string.cant_start_su_check_the_devices), cause)
 
 internal data class ProcLookupKeys(
     val v4Local: String,
@@ -138,9 +138,9 @@ internal class RootProxy private constructor(
         packets: Boolean = false,
         localProxies: List<LocalProxyEndpoint> = emptyList(),
     ): RootCoverage {
-        require(myUid > 0 && uids.all { it >= 0 && it != myUid }) { "无效的目标 UID" }
-        require((mode == AppMode.ALL) == uids.isEmpty()) { "请重新选择目标应用" }
-        require(port4 in 0..65535 && port6 in 0..65535) { "无效的监听端口" }
+        require(myUid > 0 && uids.all { it >= 0 && it != myUid }) { uiText(R.string.rootproxy_invalid_target_uid) }
+        require((mode == AppMode.ALL) == uids.isEmpty()) { uiText(R.string.select_target_apps_again) }
+        require(port4 in 0..65535 && port6 in 0..65535) { uiText(R.string.invalid_listening_port) }
         val target = if (uids.isEmpty()) "all" else mode.name.lowercase() + ":" + uids.sorted().joinToString(",")
         val modeArg = if (packets) "packets" else "default"
         val proxies = if (packets) "none" else formatLocalProxiesWire(normalizeLocalProxies(localProxies))
@@ -158,7 +158,7 @@ internal class RootProxy private constructor(
         packets: Boolean = false,
         localProxies: List<LocalProxyEndpoint> = emptyList(),
     ): RootCoverage {
-        if (packets) require(mode == AppMode.INCLUDE && uids.size == 1) { "录制原始包需要选择一个独占 UID 的应用" }
+        if (packets) require(mode == AppMode.INCLUDE && uids.size == 1) { uiText(R.string.raw_packets_require_one_app_with) }
         if (packets && (!tunReady || port4 != 0 || port6 != 0)) throw RootPacketPathUnavailable()
         val actual = prepare("SETUP", myUid, mode, uids, port4, port6, tunReady, packets, localProxies)
         // SETUP has not linked OUTPUT yet. Never commit a partial packet recording.
@@ -167,12 +167,12 @@ internal class RootProxy private constructor(
     }
 
     fun resetPrepared() {
-        check(command("RESET", 8_000L) == "OK") { "Root 转发重置失败" }
+        check(command("RESET", 8_000L) == "OK") { uiText(R.string.root_forwarding_reset_failed) }
     }
 
     fun commitSetup(actual: RootCoverage) {
-        check(actual.usable) { "Root 无可用的 TCP 或 UDP 转发路径，请检查系统支持或使用本地 VPN" }
-        check(command("COMMIT", 8_000L) == "OK") { "Root 转发规则未生效，请重新检测" }
+        check(actual.usable) { uiText(R.string.no_tcp_or_udp_forwarding_available) }
+        check(command("COMMIT", 8_000L) == "OK") { uiText(R.string.root_forwarding_rules_inactive_check_again) }
         coverage = actual
     }
 
@@ -229,7 +229,7 @@ internal class RootProxy private constructor(
                 "IPv6".takeIf { monitor6.stalled(v6) },
             )
             val warning = if (stalled.isEmpty()) "" else
-                stalled.joinToString("、") + " TCP 已多次发起握手，但代理未收到新连接。请停止抓包并检查转发路径，或切换到本地 VPN。"
+                stalled.joinToString(uiText(R.string.list_separator)) + uiText(R.string.tcp_handshakes_repeated_without_new_connections)
             fun udp(key: String): RootUdpSample {
                 val item = stats.optJSONObject(key)
                 return RootUdpSample(item?.optLong("Read") ?: 0, item?.optLong("Written") ?: 0)
@@ -265,11 +265,11 @@ internal class RootProxy private constructor(
 
     private fun command(line: String, timeoutMs: Long): String =
         synchronized(ioLock) {
-            check(!closed && process.isAlive) { "Root 会话已断开" }
+            check(!closed && process.isAlive) { uiText(R.string.root_session_disconnected) }
             writer.write(line)
             writer.write("\n")
             writer.flush()
-            readLineTimed(timeoutMs) ?: error(errorDetail("Root 会话无响应或已退出"))
+            readLineTimed(timeoutMs) ?: error(errorDetail(uiText(R.string.root_session_unresponsive_or_closed)))
         }
 
     private fun readLineTimed(timeoutMs: Long): String? {
@@ -278,7 +278,7 @@ internal class RootProxy private constructor(
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             future.cancel(true)
-            error("Root 命令超时")
+            error(uiText(R.string.root_command_timed_out))
         }
     }
 
@@ -358,8 +358,8 @@ internal class RootProxy private constructor(
                     reply == "READY" -> return proxy
                     reply == "ERR ROOT_REQUIRED" -> throw RootAccessDenied()
                     reply != null && reply.startsWith("ERR") ->
-                        error(reply.removePrefix("ERR").trim().ifEmpty { "Root 服务启动失败" })
-                    else -> error(proxy.errorDetail("Root 服务未就绪"))
+                        error(reply.removePrefix("ERR").trim().ifEmpty { uiText(R.string.root_service_failed_to_start) })
+                    else -> error(proxy.errorDetail(uiText(R.string.root_service_not_ready)))
                 }
             } catch (ex: Exception) {
                 proxy.close()

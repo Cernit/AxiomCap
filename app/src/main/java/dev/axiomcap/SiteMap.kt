@@ -58,31 +58,31 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
         val rows = if (all) source else app.selectRows(source, base, category, inlineHits, indexed)
         app.analysis(rows).sites(query, errorsFirst)
     }
-        ?: return Page("站点地图", close) { Note(ANALYSIS_EXPIRED, true) }
+        ?: return Page(uiText(R.string.site_map), close) { Note(ANALYSIS_EXPIRED, true) }
     fun show(scope: SiteScope) {
         app.filter = (if (all) RecordFilter() else base).copy(site = scope)
         app.category = if (all) 0 else category
         apply()
     }
-    Page("站点地图", close, action = {
-        Link(if (directories) "平铺列表" else "按目录", Active, Glyph.LayoutGrid) { directories = !directories }
+    Page(uiText(R.string.site_map), close, action = {
+        Link(if (directories) uiText(R.string.flat_list) else uiText(R.string.by_folder), Active, Glyph.LayoutGrid) { directories = !directories }
     }) {
         Gap(8)
-        Search(query, "搜索站点、方法或路径", Modifier.gutter().fillMaxWidth()) { query = it }
+        Search(query, uiText(R.string.search_site_method_or_path), Modifier.gutter().fillMaxWidth()) { query = it }
         if (narrowed) {
             Gap(12)
             Box(Modifier.gutter()) {
-                Segments(listOf("当前筛选", "整个会话"), if (all) 1 else 0, 40) { all = it == 1 }
+                Segments(listOf(uiText(R.string.current_filter), uiText(R.string.entire_session)), if (all) 1 else 0, 40) { all = it == 1 }
             }
         }
         HLine(Modifier.gutter().heightIn(min = 54.dp)) {
             Label(
-                "${sites.size} 个站点 · ${sites.sumOf { it.routes.size }} 个接口",
+                uiText(R.string.sites_endpoints, sites.size, sites.sumOf { it.routes.size }),
                 Modifier.weight(1f),
                 color = Muted,
             )
-            Label("异常优先", size = 13)
-            Toggle(errorsFirst, "异常优先") { errorsFirst = it }
+            Label(uiText(R.string.errors_first), size = 13)
+            Toggle(errorsFirst, uiText(R.string.errors_first)) { errorsFirst = it }
         }
         DividerLine(false)
         LazyColumn(Modifier.fillMaxSize()) {
@@ -90,8 +90,8 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
                 item {
                     Empty(
                         Glyph.LayoutGrid,
-                        "没有匹配的站点",
-                        "只汇总已记录的 HTTP 请求。试试调整筛选条件或搜索词。",
+                        uiText(R.string.no_matching_sites),
+                        uiText(R.string.only_recorded_http_requests_are_counted),
                     )
                 }
             sites.forEach { site ->
@@ -108,13 +108,13 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
                             Label(site.origin, size = 15, bold = true, mono = true)
                             Gap(3)
                             Label(
-                                "${site.routes.size} 个接口  ·  ${site.count} 次请求" +
-                                    if (site.failures > 0) "  ·  ${site.failures} 次异常" else "",
+                                uiText(R.string.endpoints_requests, site.routes.size, site.count) +
+                                    if (site.failures > 0) uiText(R.string.sitemap_errors, site.failures) else "",
                                 size = 13,
                                 color = if (site.failures > 0) Danger else Muted,
                             )
                         }
-                        Link("整站", Active) { show(SiteScope(site.origin)) }
+                        Link(uiText(R.string.entire_site), Active) { show(SiteScope(site.origin)) }
                     }
                     DividerLine(false)
                 }
@@ -125,9 +125,9 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
                             HLine(Modifier.fillMaxWidth().clickable { prefixes[site.origin] = level.parent }
                                 .gutter().heightIn(min = 48.dp)) {
                                 IconLine(Glyph.ArrowUp, Active, 18)
-                                Label("上一级", color = Active)
+                                Label(uiText(R.string.up_one_level), color = Active)
                                 Label(level.prefix, Modifier.weight(1f), color = Muted, mono = true, lines = 2)
-                                Link("根目录") { prefixes.remove(site.origin) }
+                                Link(uiText(R.string.root_folder)) { prefixes.remove(site.origin) }
                             }
                             DividerLine()
                         }
@@ -137,8 +137,8 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
                                     .gutter().heightIn(min = 56.dp)) {
                                     IconLine(Glyph.ChevronRight, Muted, 18)
                                     Label(dir.removePrefix(level.prefix), Modifier.weight(1f), mono = true, lines = 2)
-                                    Label("${routes.size} 个接口", size = 13, color = Muted)
-                                    Link("筛选", Active) { show(SiteScope(site.origin, path = dir)) }
+                                    Label(uiText(R.string.analysisdata_endpoints, routes.size), size = 13, color = Muted)
+                                    Link(uiText(R.string.filter), Active) { show(SiteScope(site.origin, path = dir)) }
                                 }
                                 DividerLine()
                             }
@@ -156,16 +156,16 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
                                     Label(route.scope.path, Modifier.weight(1f), mono = true, lines = 3)
                                 }
                                 Gap(5)
-                                val code = route.codes.take(4).joinToString(" / ").ifEmpty { "无状态码" } +
+                                val code = route.codes.take(4).joinToString(" / ").ifEmpty { uiText(R.string.no_status_code) } +
                                     if (route.codes.size > 4) " …" else ""
-                                val timing = if (route.slowest > 0) "   最慢 ${route.slowest} ms" else ""
+                                val timing = if (route.slowest > 0) uiText(R.string.slowest_ms, route.slowest) else ""
                                 Label(
-                                    code + timing + if (route.failures > 0) "   异常 ${route.failures} 次" else "",
+                                    code + timing + if (route.failures > 0) uiText(R.string.sitemap_errors_value, route.failures) else "",
                                     size = 12,
                                     color = if (route.failures > 0) Danger else Muted,
                                 )
                             }
-                            Label("${route.records.size} 次", color = Body)
+                            Label(uiText(R.string.times, route.records.size), color = Body)
                             IconLine(Glyph.ChevronRight, Faint, 16)
                         }
                         DividerLine()
@@ -175,7 +175,7 @@ fun SiteMapPage(app: CapApp, close: () -> Unit, apply: () -> Unit = close) {
             if (sites.isNotEmpty())
                 item {
                     Gap(8)
-                    Note("按原始请求的站点、方法和路径汇总，忽略查询参数。状态码以客户端收到的版本为准。点击接口可筛选记录。")
+                    Note(uiText(R.string.grouped_by_original_site_method_and))
                     Gap(16)
                 }
         }

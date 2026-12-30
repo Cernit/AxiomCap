@@ -30,7 +30,7 @@ internal fun MessageContent(
         val color = if (status >= 400) Danger else Body
         HLine(Modifier.fillMaxWidth().gutter().padding(top = 15.dp, bottom = 4.dp), 7) {
             if (status > 0) StatusCode(status)
-            Label((if (local) "本地 · " else "") + statusText(status).substringAfter(' ', ""),
+            Label((if (local) uiText(R.string.messagecontent_local) else "") + statusText(status).substringAfter(' ', ""),
                 Modifier.weight(1f), 13, color, mono = true, lines = 2)
             if (x.hasTiming()) Label(x.optLong("Duration").durationLabel(), size = 13,
                 color = if (x.optLong("Duration") >= 500) Active else Muted, mono = true)
@@ -47,31 +47,31 @@ internal fun MessageContent(
         val count = query.count
         Gap(10)
         if (m.str("URL").isNotEmpty()) {
-            Section(if (m === x.optJSONObject("Sent")) "发送地址" else "请求地址")
+            Section(if (m === x.optJSONObject("Sent")) uiText(R.string.sent_url) else uiText(R.string.request_url))
             SelectionContainer { Label(m.str("URL"), Modifier.gutter(), size = 14, mono = true) }
         }
         if (count > 0) {
-            Section("查询参数", "$count 项") { Pill("检查参数", Glyph.Code, click = inspect) }
+            Section(uiText(R.string.query_parameters), uiText(R.string.item_count, count)) { Pill(uiText(R.string.inspect_parameters), Glyph.Code, click = inspect) }
             query.fields.forEach { p ->
-                val value = if (p.flag) "（无等号）" else p.value.preview(160).ifEmpty { "（空值）" }
-                InfoRow(p.name.preview(64).ifEmpty { "（空名称）" }, value, true)
+                val value = if (p.flag) uiText(R.string.no_equals_sign) else p.value.preview(160).ifEmpty { uiText(R.string.empty_value) }
+                InfoRow(p.name.preview(64).ifEmpty { uiText(R.string.unnamed) }, value, true)
             }
-            if (count > query.fields.size) InfoRow("查看更多参数", "$count 项", click = inspect)
+            if (count > query.fields.size) InfoRow(uiText(R.string.more_parameters), uiText(R.string.item_count, count), click = inspect)
         } else if (m.str("URL") != "") {
-            InfoRow("参数检查器", "表单、Cookie 与 JSON", click = inspect)
+            InfoRow(uiText(R.string.parameter_inspector), uiText(R.string.forms_cookies_and_json), click = inspect)
         }
     }
     val hitHeader = hit?.field == "headers" ||
         x.optJSONArray("Findings")?.objects()?.any { it.str("location") == "response.headers" } == true
-    MessageFields(if (response) "响应头" else "请求头", m.optJSONObject("Headers"), !response || hitHeader)
-    m.optJSONObject("Trailers")?.let { MessageFields("尾部字段", it, true) }
+    MessageFields(if (response) uiText(R.string.response_headers) else uiText(R.string.request_headers), m.optJSONObject("Headers"), !response || hitHeader)
+    m.optJSONObject("Trailers")?.let { MessageFields(uiText(R.string.trailers), it, true) }
     if (!response) Payload(m, false, target, full, decode, display, bodyActions)
     if (m.type().contains("json", true) && !m.lineJson() && m.str("Body").isNotEmpty() &&
         !m.type().startsWith("application/grpc", true) && !m.type().startsWith("application/connect+", true))
-        Setting("检查 JSON 字段", Glyph.Braces, onClick = inspect)
+        Setting(uiText(R.string.inspect_json_fields), Glyph.Braces, onClick = inspect)
     if (m.str("Body").isNotEmpty() || !response) {
         DividerLine()
-        Setting("发送到编解码", Glyph.Binary) {
+        Setting(uiText(R.string.send_to_codec), Glyph.Binary) {
             decode(m.body().takeIf { it.isNotEmpty() } ?: x.str("Path").toByteArray())
         }
     }
@@ -85,7 +85,7 @@ private fun Payload(
 ) {
     val data = display.raw
     val partial = m.optBoolean("Partial")
-    val title = if (response) "响应正文" else "请求正文"
+    val title = if (response) uiText(R.string.response_body) else uiText(R.string.request_body)
     val preview = display.preview
     val view = preview?.view
     val image = preview?.image
@@ -100,8 +100,8 @@ private fun Payload(
     }
     val total = m.optLong("Size")
     if (data.isEmpty()) {
-        if (!partial) Note("正文为空  ·  0 B")
-        else Note(if (total > 0) "${title}共 ${bytes(total)}，没有可预览的内容。" else "未取得完整的$title。", true)
+        if (!partial) Note(uiText(R.string.empty_body_b))
+        else Note(if (total > 0) uiText(R.string.total_no_preview_available, title, bytes(total)) else uiText(R.string.messagecontent_incomplete, title), true)
         return
     }
     if (preview == null) {
@@ -117,37 +117,37 @@ private fun Payload(
     if (showingArchive) Note(archiveImageNotice)
     preview.view.str("Notice").takeIf { it.isNotEmpty() }?.let { Note(it, true) }
     if (!mode.wire && preview.decoded != null)
-        Note("已解压 " + preview.view.str("Encoding") + " · 十六进制保留传输内容")
+        Note(uiText(R.string.decompressed) + preview.view.str("Encoding") + uiText(R.string.hex_shows_transmitted_bytes))
     val selection = remember(target, response) { ProtoSelection() }
     if (mode == BodyMode.MESSAGE) {
         if (frames != null) {
-            if (partial) Note("正文不完整，仅显示已采集的 RPC 消息。", true)
+            if (partial) Note(uiText(R.string.incomplete_body_showing_captured_rpc_messages), true)
             RpcMessages(frames.objects(), target, response, selection, decode)
         } else ProtoMessage(preview.decoded ?: data, target, response, selection)
     } else Column(Modifier.fillMaxWidth().gutter().clip(Soft).background(Base)) {
         HLine(Modifier.fillMaxWidth().padding(start = 14.dp, end = 3.dp).heightIn(min = 42.dp), 1) {
             val kind = when {
-                mode.hex -> if (modes.size == 1) "十六进制" else "HEX"
+                mode.hex -> if (modes.size == 1) uiText(R.string.hex) else "HEX"
                 mode == BodyMode.IMAGE && image != null -> image.description
                 m.lineJson() -> "NDJSON"
                 m.type().contains("json", true) -> "JSON"
-                else -> m.type().ifBlank { "文本" }
+                else -> m.type().ifBlank { uiText(R.string.text) }
             }
             // The preview can be shorter than the body available for export.
             val size = when {
                 showingArchive -> bytes(total)
                 !partial -> bytes(data.size.toLong())
-                total > data.size -> "预览 ${data.size} / $total B"
-                else -> "不完整 · ${bytes(data.size.toLong())}"
+                total > data.size -> uiText(R.string.preview_b, data.size, total)
+                else -> uiText(R.string.messagecontent_incomplete_value, bytes(data.size.toLong()))
             }
             Label("$kind · $size", Modifier.weight(1f), 12, if (partial && !showingArchive) Gold else Muted,
                 mono = true, lines = if (partial) 3 else 2)
-            TinyButton(Glyph.Binary, "发送正文到编解码", Muted, 40, 17) {
+            TinyButton(Glyph.Binary, uiText(R.string.send_body_to_codec), Muted, 40, 17) {
                 decode(mode.bytes(data, preview.decoded))
             }
             if (mode != BodyMode.IMAGE)
-                CopyTextButton(if (mode.hex && data.size > 4096) "复制十六进制预览" else "复制正文", text)
-            TinyButton(Glyph.Maximize2, "全屏", Muted, 40, 17) { full(mode) }
+                CopyTextButton(if (mode.hex && data.size > 4096) uiText(R.string.copy_hex_preview) else uiText(R.string.copy_body), text)
+            TinyButton(Glyph.Maximize2, uiText(R.string.full_screen), Muted, 40, 17) { full(mode) }
         }
         DividerLine(false)
         when {
@@ -160,5 +160,5 @@ private fun Payload(
         Gap(10)
         BodyModes(modes, mode) { selected = it }
     }
-    if (mode.hex && data.size > 4096) Note("预览和复制限前 4096 字节，全屏可查看和复制全部已采集字节。")
+    if (mode.hex && data.size > 4096) Note(uiText(R.string.preview_and_copy_limited_to_the))
 }

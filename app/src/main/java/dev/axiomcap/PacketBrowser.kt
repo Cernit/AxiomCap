@@ -22,8 +22,8 @@ internal fun Json.packetTime() = stamp(getLong("At") / 1000, "HH:mm:ss.SSS") +
 internal fun Json.packetInterval(): String {
     val us = optLong("Interval", -1)
     return when {
-        optBoolean("Gap") -> "记录中断"
-        us < 0 -> "首包"
+        optBoolean("Gap") -> uiText(R.string.recording_gap)
+        us < 0 -> uiText(R.string.first_packet)
         us < 1000 -> "+$us µs"
         us < 1_000_000 -> "+%.2f ms".format(us / 1000.0)
         else -> "+%.2f s".format(us / 1_000_000.0)
@@ -39,14 +39,14 @@ private fun ExportPackets(app: CapApp, session: String, flow: Int) {
             app.work {
                 try {
                     val n = app.recordings.exportPackets(uri, session, flow)
-                    app.message = "已导出 ${bytes(n)} PCAPNG"
+                    app.message = uiText(R.string.exported_pcapng, bytes(n))
                 } finally {
                     writing = false
                 }
             }
         }
     }
-    if (writing) Label("导出中…", color = Muted)
+    if (writing) Label(uiText(R.string.packetbrowser_exporting), color = Muted)
     else Link("PCAPNG", Active, Glyph.Share) {
         val suffix = if (flow == 0) "" else "-$flow"
         save.launch("axiom-${session.take(8)}$suffix.pcapng")
@@ -56,7 +56,7 @@ private fun ExportPackets(app: CapApp, session: String, flow: Int) {
 // Keep a visible page while a newer checkpoint is being read.
 @Composable
 internal fun CheckpointRead(
-    liveRevision: Any?, vararg keys: Any?, subject: String = "原始包", read: suspend () -> Json, render: @Composable (Json) -> Unit,
+    liveRevision: Any?, vararg keys: Any?, subject: String = uiText(R.string.raw_packets), read: suspend () -> Json, render: @Composable (Json) -> Unit,
 ) = key(keys.toList()) {
     var result by remember { mutableStateOf<Json?>(null) }
     var error by remember { mutableStateOf("") }
@@ -68,14 +68,14 @@ internal fun CheckpointRead(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message ?: "未能读取$subject"
+            error = e.message ?: uiText(R.string.couldnt_read, subject)
         }
     }
     when {
-        error.isNotEmpty() -> Empty(Glyph.TriangleAlert, "无法读取$subject", error) {
-            Link("重试", Active) { retry++ }
+        error.isNotEmpty() -> Empty(Glyph.TriangleAlert, uiText(R.string.cant_read, subject), error) {
+            Link(uiText(R.string.retry), Active) { retry++ }
         }
-        result == null -> Note("正在读取…")
+        result == null -> Note(uiText(R.string.reading))
         else -> render(result!!)
     }
 }
@@ -89,7 +89,7 @@ internal fun PacketLink(app: CapApp, x: Json, open: (String) -> Unit) {
     val port = x.optInt("Port")
     if (ip.isBlank() || port == 0) return
     val term = if (':' in ip) "[$ip]:$port" else "$ip:$port"
-    InfoRow("搜索原始包", term, mono = true, color = Active, icon = Glyph.Activity) { open(term) }
+    InfoRow(uiText(R.string.search_packets), term, mono = true, color = Active, icon = Glyph.Activity) { open(term) }
 }
 
 @Composable
@@ -116,7 +116,7 @@ internal fun PacketBrowser(app: CapApp, session: String, back: () -> Unit, initi
     val store = app.recordings
     when {
         packet > 0 -> PacketDetail(app, session, flow, packet) { packet = 0 }
-        flow > 0 -> Page("包时间线", { flow = 0 }, action = { ExportPackets(app, session, flow) }) {
+        flow > 0 -> Page(uiText(R.string.packet_timeline), { flow = 0 }, action = { ExportPackets(app, session, flow) }) {
             CheckpointRead(revision to (stats == 0), flow, number, read = {
                 store.read("packetPage", session, "ID" to flow.toString(), "Offset" to number,
                     "Action" to if (stats == 0) "rates" else "")
@@ -135,26 +135,26 @@ internal fun PacketBrowser(app: CapApp, session: String, back: () -> Unit, initi
                         item {
                             FlowHeading(f, true)
                             HLine(Modifier.gutter().fillMaxWidth()) {
-                                val rate = if (live && number == 0) "上秒 ${previousRate(f)} · " else ""
-                                Label("${rate}峰值 ${f.optInt("Peak")} 包/秒", Modifier.weight(1f), 13, Body)
-                                Link(if (stats >= 0) "收起统计" else "查看统计", Active) { stats = if (stats == -1) 0 else -1 }
+                                val rate = if (live && number == 0) uiText(R.string.last_second, previousRate(f)) else ""
+                                Label(uiText(R.string.label_1peak_packets_s, rate, f.optInt("Peak")), Modifier.weight(1f), 13, Body)
+                                Link(if (stats >= 0) uiText(R.string.hide_statistics) else uiText(R.string.view_statistics), Active) { stats = if (stats == -1) 0 else -1 }
                             }
                             if (stats >= 0) {
                                 Box(Modifier.gutter()) {
-                                    Segments(listOf("包速率", "包长", "到达间隔"), stats, 38) { stats = it }
+                                    Segments(listOf(uiText(R.string.packet_rate), uiText(R.string.packet_length), uiText(R.string.arrival_gap)), stats, 38) { stats = it }
                                 }
                                 when (stats) {
                                     0 -> RateChart(page, high, ::seek)
-                                    1 -> Distribution(f, "Sizes", "IP 包长 · B", listOf("<128", "128–255", "256–511", "512–1023", "1024–1279", "≥1280"))
+                                    1 -> Distribution(f, "Sizes", uiText(R.string.ip_packet_length_b), listOf("<128", "128–255", "256–511", "512–1023", "1024–1279", "≥1280"))
                                     2 -> {
-                                        Distribution(f, "Gaps", "相邻包到达间隔 · ms", listOf("<1", "1–5", "5–10", "10–20", "20–50", "≥50"))
-                                        Note("间隔按双向相邻包统计，区间含下限。记录中断处不计间隔。")
+                                        Distribution(f, "Gaps", uiText(R.string.packet_arrival_gap_ms), listOf("<1", "1–5", "5–10", "10–20", "20–50", "≥50"))
+                                        Note(uiText(R.string.gaps_use_adjacent_packets_in_both))
                                     }
                                 }
                             }
                             HLine(Modifier.fillMaxWidth().background(Subtle).gutter()) {
-                                Label("#$high – #$low · 最新在前", Modifier.weight(1f), 13, Muted)
-                                Link("跳转", Active) { jumping = true }
+                                Label(uiText(R.string.packetbrowser_newest_first, high, low), Modifier.weight(1f), 13, Muted)
+                                Link(uiText(R.string.jump), Active) { jumping = true }
                             }
                         }
                         items(items) { p ->
@@ -164,20 +164,20 @@ internal fun PacketBrowser(app: CapApp, session: String, back: () -> Unit, initi
                     }
                 }
                 if (low > 1 || number > 0) FooterRow {
-                    Act("上一页", Modifier.weight(1f), Style.Alt, enabled = number > 0, height = 40) {
+                    Act(uiText(R.string.previous_page), Modifier.weight(1f), Style.Alt, enabled = number > 0, height = 40) {
                         seek(if (high + 64 >= total) 0 else high + 64)
                     }
-                    if (number > 0) Link("回到最新", Active) { seek(0) }
-                    Act("下一页", Modifier.weight(1f), Style.Alt, enabled = low > 1, height = 40) {
+                    if (number > 0) Link(uiText(R.string.back_to_latest), Active) { seek(0) }
+                    Act(uiText(R.string.next_page), Modifier.weight(1f), Style.Alt, enabled = low > 1, height = 40) {
                         seek(low - 1)
                     }
                 }
             }
         }
-        else -> Page("原始包", back, action = {
+        else -> Page(uiText(R.string.raw_packets), back, action = {
             if ((status?.count ?: 0) > 0) ExportPackets(app, session, 0)
         }) {
-            Entry(term, Modifier.fillMaxWidth().gutter().padding(vertical = 8.dp), "搜索 IP、端口或协议", mono = false) {
+            Entry(term, Modifier.fillMaxWidth().gutter().padding(vertical = 8.dp), uiText(R.string.search_ip_port_or_protocol), mono = false) {
                 if (it.length <= 64) {
                     term = it
                     offset = 0
@@ -194,18 +194,18 @@ internal fun PacketBrowser(app: CapApp, session: String, back: () -> Unit, initi
                     item {
                         Column(Modifier.fillMaxWidth().background(Wash).gutter().padding(vertical = 12.dp)) {
                             HLine {
-                                Label("${page.optInt("Count")} 个连接 · ${page.optLong("Packets")} 个包", Modifier.weight(1f), 16, bold = true)
-                                if (live) Tag(if (app.capturePaused) "已暂停" else "录制中", Tone.ORANGE)
+                                Label(uiText(R.string.connections_packets, page.optInt("Count"), page.optLong("Packets")), Modifier.weight(1f), 16, bold = true)
+                                if (live) Tag(if (app.capturePaused) uiText(R.string.paused) else uiText(R.string.recording), Tone.ORANGE)
                             }
                             Gap(5)
                             Label(page.volume(), size = 14, color = Body, mono = true)
                         }
                         if (status != null && (status.missed > 0 || status.issue.isNotBlank())) {
-                            Note(listOf(status.issue, "本机漏记 ${status.missed} 个包 · 队列 ${status.queue} · 存储 ${status.storage} · 连接上限 ${status.overflow} · 无效 ${status.invalid}")
+                            Note(listOf(status.issue, uiText(R.string.missed_packets_queue_storage_connection_limit, status.missed, status.queue, status.storage, status.overflow, status.invalid))
                                 .filter(String::isNotBlank).joinToString("\n"), true)
                         }
-                        Note("应用侧 TUN · 按 IP 包数排序。协议标签为推测。导出包含${if (live) "当前已写入的" else ""}全部连接和原始载荷。")
-                        if (items.isEmpty()) Note(if (term.isEmpty()) "还没有已保存的 TCP 或 UDP 包" else "没有匹配的连接")
+                        Note(uiText(R.string.app_side_tun_sorted_by_ip, if (live) uiText(R.string.currently_saved) else ""))
+                        if (items.isEmpty()) Note(if (term.isEmpty()) uiText(R.string.no_saved_tcp_or_udp_packets) else uiText(R.string.no_matching_connections))
                     }
                     items(items, key = { it.getInt("ID") }) { f ->
                         Column(Modifier.fillMaxWidth().clickable(role = Role.Button) {
@@ -220,12 +220,12 @@ internal fun PacketBrowser(app: CapApp, session: String, back: () -> Unit, initi
                     }
                 }
                 if (offset > 0 || offset + items.size < matched) FooterRow {
-                    Act("上一页", Modifier.weight(1f), Style.Alt, enabled = offset > 0, height = 40) {
+                    Act(uiText(R.string.previous_page), Modifier.weight(1f), Style.Alt, enabled = offset > 0, height = 40) {
                         overview.requestScrollToItem(0)
                         offset = maxOf(0, offset - 64)
                     }
-                    Label("共 $matched 条", size = 13, color = Body)
-                    Act("下一页", Modifier.weight(1f), Style.Alt, enabled = offset + items.size < matched, height = 40) {
+                    Label(uiText(R.string.total, matched), size = 13, color = Body)
+                    Act(uiText(R.string.next_page), Modifier.weight(1f), Style.Alt, enabled = offset + items.size < matched, height = 40) {
                         overview.requestScrollToItem(0)
                         offset += items.size
                     }
@@ -260,22 +260,22 @@ private fun FlowHeading(f: Json, expanded: Boolean) {
         HLine(space = 6) {
             val protocol = f.str("Transport")
             Tag(protocol, if (protocol == "UDP") Tone.BLUE else Tone.VIOLET, code = true)
-            if (f.str("Hint").isNotEmpty()) Tag("疑似 " + f.str("Hint"), Tone.GREEN)
-            if (f.optBoolean("Fragment")) Tag("IP 分片")
+            if (f.str("Hint").isNotEmpty()) Tag(uiText(R.string.packetbrowser_likely) + f.str("Hint"), Tone.GREEN)
+            if (f.optBoolean("Fragment")) Tag(uiText(R.string.ip_fragment))
             Spacer(Modifier.weight(1f))
-            Label("${f.optInt("Count")} 包", size = 14, bold = true)
+            Label(uiText(R.string.packets, f.optInt("Count")), size = 14, bold = true)
             if (!expanded) IconLine(Glyph.ChevronRight, Muted, 16)
         }
         Gap(6)
         Label(f.str("Remote"), size = 15, mono = true)
         Gap(3)
-        Label("本机 " + f.str("Local"), size = 13, color = Muted, mono = true)
+        Label(uiText(R.string.packetbrowser_local) + f.str("Local"), size = 13, color = Muted, mono = true)
         Gap(4)
-        Label(if (expanded) "↑ ${f.optInt("Up")} 包 · ${bytes(f.optLong("UpBytes"))}    ↓ ${f.optInt("Down")} 包 · ${bytes(f.optLong("DownBytes"))}"
-            else f.volume() + "    峰值 ${f.optInt("Peak")} 包/秒", size = 13, color = Body)
+        Label(if (expanded) uiText(R.string.packets_packets, f.optInt("Up"), bytes(f.optLong("UpBytes")), f.optInt("Down"), bytes(f.optLong("DownBytes")))
+            else f.volume() + uiText(R.string.peak_packets_s, f.optInt("Peak")), size = 13, color = Body)
         if (expanded) {
             Gap(4)
-            Label("PCAPNG 仅导出此连接，包含完整 IP 包。", size = 12, color = Muted)
+            Label(uiText(R.string.pcapng_exports_full_ip_packets_for), size = 12, color = Muted)
         }
     }
 }
@@ -309,7 +309,7 @@ private fun PacketLine(p: Json, open: () -> Unit) {
             }
             Gap(3)
             HLine(space = 5) {
-                val line = listOf("#${p.optInt("Number")}", if (up) "上行" else "下行", p.str("Flags"), p.str("Hint"))
+                val line = listOf("#${p.optInt("Number")}", if (up) uiText(R.string.upload) else uiText(R.string.connectioncontents_download), p.str("Flags"), p.str("Hint"))
                 Label(line.filter(String::isNotEmpty).joinToString(" · "), Modifier.weight(1f), 13, color)
                 Label("${p.getInt("Length")} B", size = 14, bold = true)
             }
@@ -322,11 +322,11 @@ private fun PacketLine(p: Json, open: () -> Unit) {
 private fun JumpToPacket(total: Int, close: () -> Unit, seek: (Int) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     val n = text.toIntOrNull()?.takeIf { it in 1..total }
-    Sheet("按包序号跳转", close, footer = {
-        Footer("跳转", "取消", close, enabled = n != null) { n?.let(seek) }
+    Sheet(uiText(R.string.jump_to_packet_number), close, footer = {
+        Footer(uiText(R.string.jump), uiText(R.string.cancel), close, enabled = n != null) { n?.let(seek) }
     }) {
-        Note("输入 1 到 $total 之间的序号，目标包会排在本页首行。")
-        Entry(text, Modifier.fillMaxWidth().gutter(), "包序号") { next ->
+        Note(uiText(R.string.enter_a_number_from_to_the, total))
+        Entry(text, Modifier.fillMaxWidth().gutter(), uiText(R.string.packet_number)) { next ->
             if (next.length <= 9 && next.all { it in '0'..'9' }) text = next
         }
         Gap(12)
@@ -337,7 +337,7 @@ private fun JumpToPacket(total: Int, close: () -> Unit, seek: (Int) -> Unit) {
 private fun RateChart(page: Json, high: Int, seek: (Int) -> Unit) {
     val rows = remember(page) { page.optJSONArray("Rates")?.objects().orEmpty() }
     val peak = rows.maxOfOrNull { it.optInt("Count") } ?: return
-    Section("双向包数 · 截至 #$high")
+    Section(uiText(R.string.both_directions_through, high))
     rows.forEach { row ->
         val n = row.optInt("Count")
         HLine(Modifier.fillMaxWidth().clickable(enabled = n > 0, role = Role.Button) {
@@ -350,5 +350,5 @@ private fun RateChart(page: Json, high: Int, seek: (Int) -> Unit) {
             Label(n.toString(), Modifier.width(68.dp), 12, mono = true, align = TextAlign.End)
         }
     }
-    Note("显示至本页首包的最近 12 秒，首尾秒可能不完整。点按可跳转到该秒的最后一个已记录包。")
+    Note(uiText(R.string.last_seconds_up_to_the_first))
 }

@@ -54,7 +54,7 @@ internal fun jsonLeaves(text: String): List<JsonLeaf>? {
                         reader.nextNull()
                         fields += JsonLeaf(path, "null", type)
                     }
-                    else -> error("无效的 JSON")
+                    else -> error(uiText(R.string.jsonfields_invalid_json))
                 }
             }
             visit("", 0)

@@ -20,8 +20,8 @@ private fun changeBatterySetting(enable: Boolean) {
     val child = RootProxy.spawnSu("-c", batteryCommand(enable))
     try {
         child.outputStream.close()
-        check(child.waitFor(15, TimeUnit.SECONDS)) { "Root 授权超时，请检查系统电池设置。" }
-        check(child.exitValue() == 0) { "Root 未授权或系统不支持，请在系统电池设置中调整。" }
+        check(child.waitFor(15, TimeUnit.SECONDS)) { uiText(R.string.root_authorization_timed_out_check_battery) }
+        check(child.exitValue() == 0) { uiText(R.string.root_denied_or_unsupported_adjust_system) }
     } finally {
         if (child.isAlive) child.destroyForcibly()
         child.inputStream.close()
@@ -60,20 +60,20 @@ internal class StandbyPowerManager(
         val allowed = exempt()
         if (!allowed && managed()) prefs.edit { remove("managedExemption") }
         val lowPower = when {
-            Build.VERSION.SDK_INT < 33 -> "系统无此限制"
-            !power.isLowPowerStandbyEnabled -> "未开启"
-            Build.VERSION.SDK_INT >= 34 && power.isExemptFromLowPowerStandby -> "已豁免"
-            else -> "已开启，熄屏可能断网"
+            Build.VERSION.SDK_INT < 33 -> uiText(R.string.no_system_restriction)
+            !power.isLowPowerStandbyEnabled -> uiText(R.string.disabled)
+            Build.VERSION.SDK_INT >= 34 && power.isExemptFromLowPowerStandby -> uiText(R.string.exempt)
+            else -> uiText(R.string.on_screen_off_may_disconnect_the)
         }
         val exit = if (Build.VERSION.SDK_INT < 30) null else runCatching {
             activity.getHistoricalProcessExitReasons(app.packageName, 0, 5)
                 .firstOrNull { it.processName == app.packageName }?.let {
                     val reason = when (it.reason) {
-                        ApplicationExitInfo.REASON_LOW_MEMORY -> "内存不足"
-                        ApplicationExitInfo.REASON_USER_REQUESTED -> "用户操作"
-                        ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE -> "崩溃"
-                        ApplicationExitInfo.REASON_ANR -> "无响应"
-                        else -> "系统代码 ${it.reason}"
+                        ApplicationExitInfo.REASON_LOW_MEMORY -> uiText(R.string.low_memory)
+                        ApplicationExitInfo.REASON_USER_REQUESTED -> uiText(R.string.user_action)
+                        ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE -> uiText(R.string.crash)
+                        ApplicationExitInfo.REASON_ANR -> uiText(R.string.no_response)
+                        else -> uiText(R.string.system_code, it.reason)
                     }
                     "${stamp(it.timestamp, "MM-dd HH:mm")} · $reason"
                 }
@@ -93,22 +93,22 @@ internal class StandbyPowerManager(
             try {
                 withContext(Dispatchers.IO) {
                     if (enable != null && exempt() != enable) {
-                        check(enable || managed()) { "已有系统豁免请在电池设置中管理。" }
+                        check(enable || managed()) { uiText(R.string.manage_the_existing_exemption_in_battery) }
                         change(enable)
-                        check(exempt() == enable) { "系统未确认修改，请检查电池设置。" }
+                        check(exempt() == enable) { uiText(R.string.change_unconfirmed_check_battery_settings) }
                         // The KTX edit helper discards the result of commit().
                         @Suppress("UseKtx")
                         val saved = prefs.edit().putBoolean("managedExemption", enable).commit()
                         check(saved) {
-                            "无法保存修改记录，请在系统电池设置中核对。"
+                            uiText(R.string.couldnt_save_change_log_check_system)
                         }
                     }
                 }
             } catch (e: Exception) {
-                issue = if (e is IllegalStateException) e.message.orEmpty() else "未能使用 Root，请检查授权。"
+                issue = if (e is IllegalStateException) e.message.orEmpty() else uiText(R.string.root_unavailable_check_permission)
             } finally {
                 state = withContext(Dispatchers.IO) { runCatching { read() }.getOrNull() }
-                if (state == null) issue = "无法读取省电状态，请在系统设置中核对。"
+                if (state == null) issue = uiText(R.string.cant_read_power_status_check_system)
                 busy = false
             }
         }

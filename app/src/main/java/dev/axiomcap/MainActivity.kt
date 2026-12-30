@@ -1,5 +1,6 @@
 package dev.axiomcap
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -20,6 +21,10 @@ import kotlinx.coroutines.*
 class MainActivity : ComponentActivity() {
     private val app
         get() = application as CapApp
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase.withAppLanguage())
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -153,7 +158,7 @@ fun Workspace(app: CapApp) {
                 if (
                     snack.showSnackbar(
                         message,
-                        if (target != null) "查看" else null,
+                        if (target != null) uiText(R.string.view) else null,
                         duration = SnackbarDuration.Short,
                     ) == SnackbarResult.ActionPerformed
                 )

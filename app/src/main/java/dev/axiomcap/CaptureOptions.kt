@@ -14,28 +14,28 @@ import androidx.compose.ui.unit.dp
 
 internal val CapApp.optionsLabel: String get() = buildList {
     add(budgetLabel(recordingOptions.budgetMiB))
-    if (packetTarget.isNotEmpty()) add("原始包")
-    if (floatingControls) add("悬浮控制")
+    if (packetTarget.isNotEmpty()) add(uiText(R.string.raw_packets))
+    if (floatingControls) add(uiText(R.string.floating_controls))
 }.joinToString(" · ")
 
 @Composable
 internal fun UnpinSetting(nav: WorkspaceNavigator, tall: Boolean = false) {
     val unpin = nav.app.unpin
     val (status, color) = when {
-        unpin.checking -> "检测中…" to Muted
-        unpin.syncIssue.isNotBlank() -> "同步失败" to Gold
+        unpin.checking -> uiText(R.string.checking) to Muted
+        unpin.syncIssue.isNotBlank() -> uiText(R.string.sync_failed) to Gold
         else -> when (unpin.status?.state) {
-            UnpinModuleState.PROBE_FAILED -> "检测失败" to Gold
-            UnpinModuleState.NOT_INSTALLED -> "未安装" to Muted
-            UnpinModuleState.OUTDATED -> "需更新" to Gold
-            UnpinModuleState.ZYGISK_MISSING -> "未就绪" to Muted
-            UnpinModuleState.NO_ROOT -> "无 Root" to Muted
-            UnpinModuleState.READY, null -> if (unpin.config.enabled) "已开启" to Green else "未开启" to Muted
+            UnpinModuleState.PROBE_FAILED -> uiText(R.string.check_failed) to Gold
+            UnpinModuleState.NOT_INSTALLED -> uiText(R.string.not_installed) to Muted
+            UnpinModuleState.OUTDATED -> uiText(R.string.update_needed) to Gold
+            UnpinModuleState.ZYGISK_MISSING -> uiText(R.string.not_ready) to Muted
+            UnpinModuleState.NO_ROOT -> uiText(R.string.no_root) to Muted
+            UnpinModuleState.READY, null -> if (unpin.config.enabled) uiText(R.string.enabled) to Green else uiText(R.string.disabled) to Muted
         }
     }
     Setting(
         Feature.UNPIN.title, Feature.UNPIN.icon, status,
-        if (tall) "需要 Root 和 Zygisk" else "", tall = tall, valueColor = color,
+        if (tall) uiText(R.string.requires_root_and_zygisk) else "", tall = tall, valueColor = color,
     ) { nav.push(WorkspacePage.UNPIN) }
 }
 
@@ -46,62 +46,62 @@ internal fun CaptureOptions(nav: WorkspaceNavigator, close: () -> Unit) {
     if (recording) RecordingSettings(app) { recording = false }
     else Sheet(Feature.OPTIONS.title, close, footer = {
         Box(Modifier.gutter().padding(vertical = 10.dp)) {
-            Act("完成", Modifier.fillMaxWidth(), click = close)
+            Act(uiText(R.string.done), Modifier.fillMaxWidth(), click = close)
         }
     }) {
         val setup = app.methodSetup
         if (nav.hasCapture) {
-            Setting("抓包方式", Glyph.Network, setup.backendLabel, if (app.reviewing) "下次抓包生效" else "") {
+            Setting(uiText(R.string.capture_method), Glyph.Network, setup.backendLabel, if (app.reviewing) uiText(R.string.applies_to_the_next_capture) else "") {
                 nav.push(WorkspacePage.METHOD)
             }
             DividerLine()
             if (setup.capabilities.controlsTraffic) {
-                val https = if (setup.https && !app.httpsPolicy.bypass) "尝试解析" else "加密透传"
+                val https = if (setup.https && !app.httpsPolicy.bypass) uiText(R.string.inspect_if_possible) else uiText(R.string.encrypted_passthrough)
                 Setting(Feature.HTTPS.title, Feature.HTTPS.icon, https) { nav.push(WorkspacePage.CERTIFICATE) }
                 DividerLine()
                 UnpinSetting(nav)
                 DividerLine()
             }
         }
-        Setting("记录存储", Glyph.Database, app.recordingOptions.label,
-            if (app.debug) "调整后从下次抓包生效" else "自动保存到本机") { recording = true }
+        Setting(uiText(R.string.record_storage), Glyph.Database, app.recordingOptions.label,
+            if (app.debug) uiText(R.string.changes_apply_to_the_next_capture) else uiText(R.string.save_automatically_on_this_device)) { recording = true }
         if (!nav.hasCapture) {
             DividerLine()
             val eligible = app.setup.packetApp.isNotEmpty()
             val enabled = eligible && app.packetTarget == app.setup.target
-            val description = "主要用于游戏抓包，可能产生大量数据"
-            Setting("录制 TCP / UDP 原始包", Glyph.Activity,
-                subtitle = if (eligible) description else "$description\n请选择本地 VPN 或 Root 透明代理，并指定单个应用",
-                trailing = { Toggle(enabled, "录制原始包", eligible && !app.busy, app::setPacketRecording) })
+            val description = uiText(R.string.mainly_for_games_may_use_significant)
+            Setting(uiText(R.string.record_raw_tcp_udp_packets), Glyph.Activity,
+                subtitle = if (eligible) description else uiText(R.string.packet_requirement, description),
+                trailing = { Toggle(enabled, uiText(R.string.record_raw_packets), eligible && !app.busy, app::setPacketRecording) })
             if (app.setup.capabilities.controlsTraffic) {
-                Note("关闭此项仍会保存双向 TCP 字节流和 UDP 数据报，可在记录详情查看。开启后还会保存 IP 包头和分段，可导出 PCAPNG。")
+                Note(uiText(R.string.tcp_streams_and_udp_datagrams_are))
             }
             if (enabled) {
-                Note("仅对下次抓包生效")
+                Note(uiText(R.string.next_capture_only))
                 if (app.setup.capabilities == Backend.ROOT_PROXY) {
-                    Note("本次 TCP 和 UDP 都将走 Root TUN。若 IPv4 或 IPv6 无法完整转发，抓包不会启动。")
+                    Note(uiText(R.string.tcp_and_udp_will_use_root))
                 }
-                LanAccessSetting(app, "访问局域网测试服")
+                LanAccessSetting(app, uiText(R.string.access_local_test_servers))
                 ServerFirstPortSetting(app)
             }
         }
         if (app.debug) app.recordingStatus?.let { status ->
-            InfoRow("本次已写入", status.label)
+            InfoRow(uiText(R.string.written_so_far), status.label)
             if (status.warning.isNotBlank()) Note(status.warning, true)
         }
         ShortcutOptions(app)
         if (setup.capabilities.supportsRate) {
-            Setting("显示速率图", Glyph.Activity, trailing = {
-                Toggle(app.showRate, "显示速率图") { app.setListDisplay(rate = it) }
+            Setting(uiText(R.string.show_rate_chart), Glyph.Activity, trailing = {
+                Toggle(app.showRate, uiText(R.string.show_rate_chart)) { app.setListDisplay(rate = it) }
             })
             DividerLine()
         }
-        Setting("紧凑列表", Glyph.Rows3, trailing = {
-            Toggle(app.compactRows, "紧凑列表") { app.setListDisplay(compact = it) }
+        Setting(uiText(R.string.compact_list), Glyph.Rows3, trailing = {
+            Toggle(app.compactRows, uiText(R.string.compact_list)) { app.setListDisplay(compact = it) }
         })
         if (app.viewedSession.isNotEmpty()) {
             DividerLine()
-            Setting("抓包诊断", Glyph.Stethoscope) { nav.push(WorkspacePage.DIAGNOSIS) }
+            Setting(uiText(R.string.capture_diagnostics), Glyph.Stethoscope) { nav.push(WorkspacePage.DIAGNOSIS) }
         }
     }
 }
@@ -112,27 +112,27 @@ private fun ServerFirstPortSetting(app: CapApp) {
     val port = app.serverFirstPort
     val invalid = port.isNotEmpty() && port.validServerFirstPort() == null
     HLine(Modifier.fillMaxWidth().clickable(
-        role = Role.Button, onClickLabel = if (expanded) "收起" else "展开",
+        role = Role.Button, onClickLabel = if (expanded) uiText(R.string.collapse) else uiText(R.string.expand),
     ) { expanded = !expanded }.gutter().heightIn(min = 56.dp)) {
         Column(Modifier.weight(1f)) {
-            Label("服务端先发的 TCP 端口", size = 15)
+            Label(uiText(R.string.server_first_tcp_port), size = 15)
             Gap(2)
-            Label("可选，不确定请留空", size = 13, color = Muted)
+            Label(uiText(R.string.optional_leave_blank_if_unsure), size = 13, color = Muted)
         }
         if (!expanded && port.isNotEmpty()) {
-            if (invalid) Label("端口无效", color = Gold)
+            if (invalid) Label(uiText(R.string.invalid_port), color = Gold)
             else Label(port, color = Active, mono = true)
         }
         IconLine(if (expanded) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
     }
     if (expanded) {
-        Note("有些客户端要等服务器先发来欢迎包、协议版本或随机挑战值等数据，才会继续通信。仅在这种情况下填写服务器的 TCP 端口，可缩短首包等待时间。")
-        Entry(port, Modifier.fillMaxWidth().gutter(), "服务器 TCP 端口", mono = false,
+        Note(uiText(R.string.some_clients_wait_for_a_greeting))
+        Entry(port, Modifier.fillMaxWidth().gutter(), uiText(R.string.server_tcp_port), mono = false,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)) {
             if (it.length <= 5 && it.all { c -> c in '0'..'9' }) app.serverFirstPort = it
         }
-        if (invalid) Note("该端口无效，将按常规方式探测。支持 1–65535，保留 DNS 端口 53。", true)
-        else if (port.isNotEmpty()) Note("HTTPS 解析、规则、脚本或流量插件需要探测协议时，仍按常规方式处理。")
+        if (invalid) Note(uiText(R.string.invalid_port_using_normal_detection_enter), true)
+        else if (port.isNotEmpty()) Note(uiText(R.string.standard_protocol_detection_still_applies_when))
     }
 }
 
@@ -145,7 +145,7 @@ internal fun RecordingBanner(nav: WorkspaceNavigator) {
         HLine(Modifier.fillMaxWidth().background(Wash).gutter().heightIn(min = 44.dp)) {
             IconLine(Glyph.Activity, Active, 17)
             Label(p.summary, Modifier.weight(1f), 13, Body)
-            Link("原始包", Active, Glyph.ChevronRight) {
+            Link(uiText(R.string.raw_packets), Active, Glyph.ChevronRight) {
                 nav.recording = id
                 nav.push(WorkspacePage.PACKETS)
             }
@@ -155,9 +155,9 @@ internal fun RecordingBanner(nav: WorkspaceNavigator) {
     val warning = status.warning.isNotBlank()
     if (!warning && !status.closing) return
     HLine(Modifier.fillMaxWidth().background(if (warning) Amber else Wash).gutter().heightIn(min = 42.dp)) {
-        val label = if (warning) status.warning else "正在写入 · " + status.label
+        val label = if (warning) status.warning else uiText(R.string.writing_prefix) + status.label
         Label(label, Modifier.weight(1f), color = if (warning) Gold else Body, size = 13)
-        if (live) Link("存储详情", Active) { nav.push(WorkspacePage.OPTIONS) }
+        if (live) Link(uiText(R.string.storage_details), Active) { nav.push(WorkspacePage.OPTIONS) }
     }
 }
 
@@ -185,15 +185,15 @@ private fun RecordingSettings(app: CapApp, close: () -> Unit) {
     val revision = rememberSaveable { app.workspace.saved.revision }
     var budget by rememberSaveable { mutableIntStateOf(initial.budgetMiB) }
     var body by rememberSaveable { mutableIntStateOf(initial.bodyKiB) }
-    Sheet("记录存储", close, footer = {
-        Footer("应用", "取消", close, !app.busy && !app.workspace.saving) {
+    Sheet(uiText(R.string.record_storage), close, footer = {
+        Footer(uiText(R.string.apply), uiText(R.string.cancel), close, !app.busy && !app.workspace.saving) {
             app.setRecordingLimits(RecordingOptions(budget, body), revision, close)
         }
     }) {
-        Note("抓包时自动保存到应用私有目录。停止后可在「历史会话」查看或删除。")
-        Note("本地 VPN 和 Root 透明代理会保存应用侧双向 TCP 字节流和 UDP 数据报，共用单次存储上限。下方的 HTTP 正文上限只影响 HTTP 记录。")
-        Section("单次抓包上限") {
-            Link("恢复默认", Active) {
+        Note(uiText(R.string.records_are_saved_in_private_app))
+        Note(uiText(R.string.local_vpn_and_root_proxy_save))
+        Section(uiText(R.string.limit_per_capture)) {
+            Link(uiText(R.string.restore_defaults), Active) {
                 val defaults = RecordingOptions()
                 budget = defaults.budgetMiB
                 body = defaults.bodyKiB
@@ -201,12 +201,12 @@ private fun RecordingSettings(app: CapApp, close: () -> Unit) {
         }
         LimitChoices(RecordingOptions.budgets, budget, ::budgetLabel) { budget = it }
         Gap(8)
-        Note("按实际写入量占用空间。达到上限后，抓包继续，后续记录只在实时列表中显示。")
-        Section("单侧 HTTP 正文上限")
+        Note(uiText(R.string.only_written_data_takes_up_space))
+        Section(uiText(R.string.http_body_limit_per_side))
         LimitChoices(RecordingOptions.bodies, body, ::bodyLabel) { body = it }
         Gap(8)
-        Note("原始请求和上游响应分别计量，停止后可分段查看或导出。旁路以采集器提供的内容为准，改写版本只保留预览。")
-        if (app.debug) Note("当前抓包的上限不变，新设置从下次抓包开始生效。")
-        Note("记录以明文保存在本机，不随系统备份。")
+        Note(uiText(R.string.original_requests_and_upstream_responses_count))
+        if (app.debug) Note(uiText(R.string.the_current_limit_stays_in_effect))
+        Note(uiText(R.string.records_are_stored_locally_in_plain))
     }
 }

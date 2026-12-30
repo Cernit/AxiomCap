@@ -47,19 +47,19 @@ internal fun OpenSourcePage(back: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxWidth / LocalDensity.current.fontScale < 330.dp
         Page(Feature.OPEN_SOURCE.title, back, action = {
-            if (!compact && projects != null) Label("${matches.size} 项", Modifier.padding(end = 12.dp), 13, Muted)
+            if (!compact && projects != null) Label(uiText(R.string.item_count, matches.size), Modifier.padding(end = 12.dp), 13, Muted)
         }) {
             Gap(12)
-            Search(query, if (compact) "搜索开源组件" else "搜索项目、作者或许可证",
-                Modifier.fillMaxWidth().gutter(), description = "搜索开源组件") { query = it }
+            Search(query, if (compact) uiText(R.string.search_open_source_components) else uiText(R.string.search_projects_authors_or_licenses),
+                Modifier.fillMaxWidth().gutter(), description = uiText(R.string.search_open_source_components)) { query = it }
             Gap(6)
             // A temporary one-row list would reset a restored scroll position.
             when {
-                projects == null -> Note("正在读取开源组件…")
-                projects.isNullOrEmpty() -> Note("无法读取开源组件清单。", warning = true)
+                projects == null -> Note(uiText(R.string.loading_open_source_components))
+                projects.isNullOrEmpty() -> Note(uiText(R.string.cant_read_component_list), warning = true)
                 matches.isEmpty() -> Scroll {
-                    Empty(Glyph.SearchX, "没有匹配的项目", "试试项目名称、作者或许可证名称。") {
-                        Link("查看全部项目", Active) { query = "" }
+                    Empty(Glyph.SearchX, uiText(R.string.no_matching_projects), uiText(R.string.try_a_project_author_or_license)) {
+                        Link(uiText(R.string.all_projects), Active) { query = "" }
                     }
                 }
                 else -> ProjectList(matches, state, compact) { selected = it.name }
@@ -108,8 +108,8 @@ private fun ProjectDetails(project: OpenSourceProject, back: () -> Unit) {
     }
     var linkFailed by remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    Page(project.name, back, action = { CopyTextButton("复制许可原文", text?.takeIf { it.isNotEmpty() }) }) {
-        val original = text ?: return@Page Note("正在读取许可…")
+    Page(project.name, back, action = { CopyTextButton(uiText(R.string.copy_license_text), text?.takeIf { it.isNotEmpty() }) }) {
+        val original = text ?: return@Page Note(uiText(R.string.reading_license))
         Scroll {
             Column(Modifier.gutter().padding(top = 16.dp)) {
                 Label(project.purpose, size = 16, bold = true)
@@ -119,10 +119,10 @@ private fun ProjectDetails(project: OpenSourceProject, back: () -> Unit) {
                 Tag(project.license, Tone.BLUE)
                 if (project.version.isNotEmpty()) {
                     Gap(8)
-                    Label("版本 ${project.version}", size = 13, color = Muted)
+                    Label(uiText(R.string.version, project.version), size = 13, color = Muted)
                 }
             }
-            HLine(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "打开项目主页") {
+            HLine(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = uiText(R.string.open_project_website)) {
                 linkFailed = runCatching { handler.openUri("https://${project.site}") }.isFailure
             }.gutter().heightIn(min = 48.dp).padding(vertical = 8.dp)) {
                 IconLine(Glyph.Globe, Blue, 17)
@@ -130,15 +130,15 @@ private fun ProjectDetails(project: OpenSourceProject, back: () -> Unit) {
                 IconLine(Glyph.ChevronRight, Faint, 16)
             }
             if (linkFailed) HLine(Modifier.fillMaxWidth().gutter()) {
-                Label("无法打开浏览器，可复制项目地址。", Modifier.weight(1f), color = Muted)
-                CopyTextButton("复制项目地址", "https://${project.site}")
+                Label(uiText(R.string.cant_open_browser_copy_the_project), Modifier.weight(1f), color = Muted)
+                CopyTextButton(uiText(R.string.copy_project_url), "https://${project.site}")
             }
             DividerLine()
             if (project.modules.isNotEmpty()) {
                 HLine(Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }
                     .gutter().heightIn(min = 48.dp)) {
-                    Label("依赖模块", Modifier.weight(1f), bold = true)
-                    Label("${project.modules.size} 个", size = 13, color = Muted)
+                    Label(uiText(R.string.dependencies), Modifier.weight(1f), bold = true)
+                    Label(uiText(R.string.count, project.modules.size), size = 13, color = Muted)
                     IconLine(if (expanded) Glyph.ChevronUp else Glyph.ChevronDown, Faint, 16)
                 }
                 if (expanded) SelectionContainer {
@@ -146,8 +146,8 @@ private fun ProjectDetails(project: OpenSourceProject, back: () -> Unit) {
                 }
                 DividerLine()
             }
-            Section("许可原文")
-            if (original.isEmpty()) Note("无法读取许可文件 ${project.notice}。", warning = true)
+            Section(uiText(R.string.license_text))
+            if (original.isEmpty()) Note(uiText(R.string.cant_read_license_file, project.notice), warning = true)
             else SelectionContainer {
                 Label(remember(original) { reflowNotice(original) }, Modifier.fillMaxWidth().gutter(), color = Body)
             }

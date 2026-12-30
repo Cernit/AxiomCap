@@ -1,6 +1,7 @@
 package dev.axiomcap
 
 import android.app.Application
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.compose.runtime.*
@@ -110,7 +111,7 @@ class CapApp : Application() {
     }
 
     internal fun updateHttpsPolicy(next: HttpsPolicy, expected: String = workspace.revision("https")) {
-        check(!busy) { "正在切换抓包方式" }
+        check(!busy) { uiText(R.string.switching_capture_methods) }
         check(workspace.saveDomain("https", json("httpsPolicy" to next.toJson()), expected)) { message }
     }
 
@@ -143,7 +144,7 @@ class CapApp : Application() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                pending.copy(issue = e.message?.takeIf { it.isNotBlank() } ?: "未能确认 Root 转发能力")
+                pending.copy(issue = e.message?.takeIf { it.isNotBlank() } ?: uiText(R.string.cant_confirm_root_forwarding_capability))
             }
             if (rootPreview === pending) rootPreview = result
         }
@@ -269,7 +270,7 @@ class CapApp : Application() {
     internal val moments = mutableStateMapOf<String, List<CaptureMoment>>()
     internal val viewedMoments get() = practice?.moments ?: moments[viewedSession].orEmpty()
     internal var capturePaused by mutableStateOf(false)
-    internal val captureStatus get() = if (capturePaused) "抓包已暂停" else "抓包中"
+    internal val captureStatus get() = if (capturePaused) uiText(R.string.capture_paused) else uiText(R.string.sessions_capturing)
     internal var frozenIds by mutableStateOf<Set<String>?>(null)
     internal var frozenThrough by mutableLongStateOf(0L)
         private set
@@ -332,8 +333,14 @@ class CapApp : Application() {
                     ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
             }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateLanguageResources(this)
+    }
+
     override fun onCreate() {
         super.onCreate()
+        updateLanguageResources(this)
         Bridge.app = this
         workspace.load()
         plugins.initialize()
@@ -350,7 +357,7 @@ class CapApp : Application() {
 
     fun label(id: String): String =
         when (id) {
-            "" -> "全部应用"
+            "" -> uiText(R.string.all_apps)
             else ->
                 appLabels.computeIfAbsent(id) {
                     runCatching {
@@ -495,7 +502,7 @@ class CapApp : Application() {
 
     internal fun updateScripts(next: List<UserScript>, expected: String = workspace.revision("extensions")): Boolean {
         if (busy) {
-            message = "抓包方式正在切换，请稍后再试"
+            message = uiText(R.string.switching_capture_methods_try_again_shortly)
             return false
         }
         return workspace.saveDomain("extensions", json("scripts" to JSONArray(next.map { it.toLocalJson() })), expected)
@@ -507,14 +514,14 @@ class CapApp : Application() {
         val entries = scripts.toMutableList()
         if (initial.id.isEmpty() && next != null) {
             if (entries.size >= MAX_SCRIPTS) {
-                message = "改写已达 $MAX_SCRIPTS 项，请先删除不需要的项目"
+                message = uiText(R.string.delete_rewrite_first, MAX_SCRIPTS)
                 return false
             }
             entries.add(next)
         } else {
             val index = entries.indexOf(initial)
             if (index < 0) {
-                message = "改写已变更，请重新打开"
+                message = uiText(R.string.rewrite_changed)
                 return false
             }
             if (next == null) entries.removeAt(index) else entries[index] = next
@@ -540,17 +547,17 @@ class CapApp : Application() {
     fun applicability(r: Json): String {
         val id = r.str("App")
         return when {
-            !r.optBoolean("Enabled") -> "已停用"
-            !methodSetup.capabilities.controlsTraffic -> "旁路只读，规则不生效"
-            !methodSetup.apps.appliesTo(id) -> "不在应用范围"
-            !debug -> "等待抓包"
+            !r.optBoolean("Enabled") -> uiText(R.string.rulegroups_disabled)
+            !methodSetup.capabilities.controlsTraffic -> uiText(R.string.passive_rules_unavailable)
+            !methodSetup.apps.appliesTo(id) -> uiText(R.string.outside_app_scope)
+            !debug -> uiText(R.string.waiting_for_capture)
             r.deep() && rootCoverage?.tcp == false ->
-                if (captureSetup.https && !httpsPolicy.bypass) "仅可解析的 HTTP/3" else "TCP 直连，HTTPS 加密透传"
-            r.deep() && (!captureSetup.https || httpsPolicy.bypass) -> "明文 HTTP/1.x 和 h2c"
-            r.deep() && (captureSetup.capabilities == Backend.VPN || rootCoverage?.udp == true) -> "可解析的 HTTP/1.x、2、3"
-            r.deep() -> "可解析的 HTTP/1.x 和 HTTP/2"
-            r.str("Host").isNotEmpty() -> "仅已知域名"
-            else -> "生效中"
+                if (captureSetup.https && !httpsPolicy.bypass) uiText(R.string.readable_http_only) else uiText(R.string.direct_tcp_encrypted_https_passthrough)
+            r.deep() && (!captureSetup.https || httpsPolicy.bypass) -> uiText(R.string.plain_http_x_and_h2c)
+            r.deep() && (captureSetup.capabilities == Backend.VPN || rootCoverage?.udp == true) -> uiText(R.string.readable_http_x_and)
+            r.deep() -> uiText(R.string.readable_http_x_and_http)
+            r.str("Host").isNotEmpty() -> uiText(R.string.known_domains_only)
+            else -> uiText(R.string.store_active)
         }
     }
 
@@ -750,7 +757,7 @@ class CapApp : Application() {
             try {
                 job()
             } catch (ex: Exception) {
-                message = ex.message ?: "操作失败"
+                message = ex.message ?: uiText(R.string.action_failed)
             }
         }
     }
@@ -770,7 +777,7 @@ class CapApp : Application() {
             Bridge.invoke("recheck", "Session" to id).getInt("Count")
         }
         refresh()
-        message = "已提交 $count 条请求"
+        message = uiText(R.string.requests_submitted, count)
     }
 
     suspend fun markRecords(id: String, records: List<Json>, highlight: String): Int {
@@ -799,7 +806,7 @@ class CapApp : Application() {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            historyError = e.message ?: "无法读取历史记录"
+            historyError = e.message ?: uiText(R.string.cant_read_history)
         }
     }
 
@@ -813,7 +820,7 @@ class CapApp : Application() {
         val opened = recordings.read("recordOpen", id)
         val stored = opened.moments()
         if (stored.isNotEmpty()) moments[id] = stored
-        if (opened.optBoolean("Partial")) message = "部分记录损坏，已打开可读取的内容"
+        if (opened.optBoolean("Partial")) message = uiText(R.string.damaged_records_skipped_showing_readable_content)
         refresh()
     }
 

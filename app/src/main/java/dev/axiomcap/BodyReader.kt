@@ -89,10 +89,10 @@ internal fun BodyReader(
         title,
         close,
         action = {
-            TinyButton(Glyph.Code, "发送正文到编解码", enabled = mode != null) {
+            TinyButton(Glyph.Code, uiText(R.string.send_body_to_codec), enabled = mode != null) {
                 if (mode != null) decode(mode.bytes(bytes, decoded))
             }
-            text?.let { CopyTextButton("复制正文", it) }
+            text?.let { CopyTextButton(uiText(R.string.copy_body), it) }
         },
     ) {
         Gap(8)
@@ -104,7 +104,7 @@ internal fun BodyReader(
         else Label(mode.title, Modifier.gutter(), size = 13, color = Muted)
         Gap(10)
         if (mode == BodyMode.IMAGE && image?.archived == true) Note(archiveImageNotice)
-        else if (m.optBoolean("Partial")) Note("正文不完整，仅查找已采集部分。", true)
+        else if (m.optBoolean("Partial")) Note(uiText(R.string.incomplete_body_searching_captured_data_only), true)
         preview.view.str("Notice").takeIf { it.isNotEmpty() }?.let { Note(it, true) }
         if (preview.imageIssue.isNotEmpty()) Note(preview.imageIssue, true)
         when {
@@ -112,7 +112,7 @@ internal fun BodyReader(
                 ImagePreview(image, Modifier.weight(1f), zoomable = true)
                 HLine(Modifier.gutter().padding(vertical = 12.dp)) {
                     Label(image.description, Modifier.weight(1f), size = 13, color = Muted, mono = true)
-                    Label("双击或双指缩放", size = 13, color = Muted)
+                    Label(uiText(R.string.double_tap_or_pinch_to_zoom), size = 13, color = Muted)
                 }
             }
             text == null -> LoadingProgress()
@@ -154,28 +154,28 @@ private fun ColumnScope.SearchableText(
         index = pageFor(matches[cursor])
     }
     HLine(Modifier.padding(start = 20.dp, end = 8.dp), 3) {
-        Search(term, "在正文中查找", Modifier.weight(1f)) { if (it.codePointCount(0, it.length) <= 256) update(it) }
+        Search(term, uiText(R.string.find_in_body), Modifier.weight(1f)) { if (it.codePointCount(0, it.length) <= 256) update(it) }
         Box(
             Modifier.size(38.dp).background(if (sensitive) Wash else Base, Soft)
                 .toggleable(sensitive, role = Role.Checkbox, onValueChange = changeCase)
-                .semantics { contentDescription = "区分大小写" },
+                .semantics { contentDescription = uiText(R.string.case_sensitive) },
             contentAlignment = Alignment.Center,
         ) { Label("Aa", color = if (sensitive) Active else Body, bold = sensitive) }
         if (term.isNotEmpty()) {
             Label(
-                if (count == 0) "0 项" else "${cursor + 1} / $count" + if (matches.size > count) "+" else "",
+                if (count == 0) uiText(R.string.bodyreader_matches) else "${cursor + 1} / $count" + if (matches.size > count) "+" else "",
                 size = 12,
                 color = Muted,
             )
-            TinyButton(Glyph.ChevronUp, "上一处匹配", box = 40, enabled = count > 0) { move(-1) }
-            TinyButton(Glyph.ChevronDown, "下一处匹配", box = 40, enabled = count > 0) { move(1) }
+            TinyButton(Glyph.ChevronUp, uiText(R.string.previous_match), box = 40, enabled = count > 0) { move(-1) }
+            TinyButton(Glyph.ChevronDown, uiText(R.string.next_match), box = 40, enabled = count > 0) { move(1) }
         }
     }
     if (pages.size > 1)
         HLine(Modifier.gutter()) {
-            Act("上一页", Modifier.weight(1f), Style.Text, index > 0, height = 42) { index-- }
+            Act(uiText(R.string.previous_page), Modifier.weight(1f), Style.Text, index > 0, height = 42) { index-- }
             Label("${index + 1} / ${pages.size}", color = Body, mono = true)
-            Act("下一页", Modifier.weight(1f), Style.Text, index < pages.lastIndex, height = 42) { index++ }
+            Act(uiText(R.string.next_page), Modifier.weight(1f), Style.Text, index < pages.lastIndex, height = 42) { index++ }
         }
     else Gap(12)
     val page = pages[index]

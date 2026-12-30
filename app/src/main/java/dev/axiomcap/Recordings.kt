@@ -28,7 +28,7 @@ internal fun rememberRecording(vararg keys: Any?, read: suspend () -> Json): Rec
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message?.take(180).orEmpty().ifBlank { "请检查本机记录文件" }
+                error = e.message?.take(180).orEmpty().ifBlank { uiText(R.string.check_the_local_recording_file) }
             }
         }
         RecordingResult(value, error) { error = ""; attempt++ }
@@ -44,24 +44,24 @@ internal fun RecordingRead(
     val result = rememberRecording(*keys, read = read)
     when {
         result.error.isNotBlank() -> RecordingError(result, back)
-        result.value == null -> Note("正在读取…")
+        result.value == null -> Note(uiText(R.string.reading))
         else -> key(keys.toList()) { render(result.value) }
     }
 }
 
 @Composable
 internal fun RecordingError(result: RecordingResult, back: (() -> Unit)? = null) {
-    Empty(Glyph.TriangleAlert, "无法读取记录", result.error) {
+    Empty(Glyph.TriangleAlert, uiText(R.string.cant_read_records), result.error) {
         HLine {
-            if (back != null) Link("返回", click = back)
-            Link("重试", Active, click = result.retry)
+            if (back != null) Link(uiText(R.string.back), click = back)
+            Link(uiText(R.string.retry), Active, click = result.retry)
         }
     }
 }
 
-private val filters = linkedMapOf(
-    "" to "全部", "replay" to "重发", "issues" to "有发现", "large" to "大正文",
-    "errors" to "异常", "marked" to "已标记", "http" to "HTTP",
+private val filters get() = linkedMapOf(
+    "" to uiText(R.string.all), "replay" to uiText(R.string.repeater), "issues" to uiText(R.string.findings), "large" to uiText(R.string.large_body),
+    "errors" to uiText(R.string.errors), "marked" to uiText(R.string.marked), "http" to "HTTP",
 )
 
 @Composable
@@ -81,9 +81,9 @@ internal fun RecordingRows(app: CapApp, session: String, initialFilter: String =
         RecordingDetail(app, session, index) { id = "" }
         return
     }
-    Page("全部记录", back) {
+    Page(uiText(R.string.all_records), back) {
         Box(Modifier.gutter().padding(vertical = 8.dp)) {
-            Search(query, "主机、路径、应用、协议或状态码", Modifier.fillMaxWidth()) {
+            Search(query, uiText(R.string.host_path_app_protocol_or_status), Modifier.fillMaxWidth()) {
                 if (it.length <= 240) { query = it; start = 0 }
             }
         }
@@ -100,21 +100,21 @@ internal fun RecordingRows(app: CapApp, session: String, initialFilter: String =
             val moments = remember(page) { page.moments() }
             if (marking) MomentPicker(moments, { marking = false }) { a, b -> since = a; until = b; start = 0 }
             if (moments.isNotEmpty()) HLine(Modifier.gutter()) {
-                Label(if (since > 0) stamp(since) + if (until > 0) " – " + stamp(until) else " 之后" else "全部时间",
+                Label(if (since > 0) stamp(since) + if (until > 0) " – " + stamp(until) else uiText(R.string.onward) else uiText(R.string.all_time),
                     Modifier.weight(1f), size = 13, color = Muted)
-                Link("时间标记", Active) { marking = true }
+                Link(uiText(R.string.recordings_time_markers), Active) { marking = true }
             }
             val rows = page.getJSONArray("Rows").objects()
             val size = page.getInt("PageSize")
             val n = page.getInt("Matches")
-            if (page.optBoolean("Partial")) Note("文件尾部或部分记录受损，仅显示可读取的内容。", true)
+            if (page.optBoolean("Partial")) Note(uiText(R.string.the_file_end_or_some_records), true)
             HLine(Modifier.gutter()) {
-                Label("匹配 $n / ${page.optInt("Count")} 条", Modifier.weight(1f), size = 13, color = Muted)
-                if (start > 0) Link("上一页", Active) { start = maxOf(0, start - size) }
+                Label(uiText(R.string.matched, n, page.optInt("Count")), Modifier.weight(1f), size = 13, color = Muted)
+                if (start > 0) Link(uiText(R.string.previous_page), Active) { start = maxOf(0, start - size) }
                 if (n > size) Label("${start / size + 1} / ${(n + size - 1) / size}", size = 13, color = Body)
-                if (start + size < n) Link("下一页", Active) { start += size }
+                if (start + size < n) Link(uiText(R.string.next_page), Active) { start += size }
             }
-            if (rows.isEmpty()) Empty(Glyph.Search, "没有匹配的记录", "搜索范围包含主机与路径，不含查询参数和正文。")
+            if (rows.isEmpty()) Empty(Glyph.Search, uiText(R.string.no_matching_records), uiText(R.string.searches_hosts_and_paths_query_parameters))
             else LazyColumn(Modifier.fillMaxSize(), state = state) {
                 items(rows, key = { it.str("ID") }) { row ->
                     Column(Modifier.fillMaxWidth().clickable { id = row.str("ID"); position = row.getLong("Offset") }
@@ -123,16 +123,16 @@ internal fun RecordingRows(app: CapApp, session: String, initialFilter: String =
                             Label(row.str("Method").ifBlank { row.str("Protocol") }, size = 14, mono = true, color = Active)
                             Label(row.str("Host").ifBlank { row.str("App") }, Modifier.weight(1f), size = 15, bold = true, lines = 1)
                             val code = row.optInt("Code")
-                            Label(if (code > 0) "$code" else row.str("State"), size = 14, color = if (code >= 400) Danger else Body)
+                            Label(if (code > 0) "$code" else row.str("State").recordLabel(), size = 14, color = if (code >= 400) Danger else Body)
                         }
                         val path = row.str("Path")
                         if (path.isNotBlank()) Label(path, mono = true, size = 13, lines = 2)
                         HLine {
                             Label(listOfNotNull(stamp(row.optLong("At"), "HH:mm:ss.SSS"), bytes(row.optLong("Size")),
-                                "重发".takeIf { row.optBoolean("Replay") },
-                                "大正文".takeIf { row.optBoolean("Large") }, "已标记".takeIf { row.optBoolean("Marked") }).joinToString(" · "),
+                                uiText(R.string.repeater).takeIf { row.optBoolean("Replay") },
+                                uiText(R.string.large_body).takeIf { row.optBoolean("Large") }, uiText(R.string.marked).takeIf { row.optBoolean("Marked") }).joinToString(" · "),
                                 Modifier.weight(1f), size = 12, color = Muted)
-                            if (row.optInt("Issues") > 0) Label("${row.optInt("Issues")} 项发现", size = 13,
+                            if (row.optInt("Issues") > 0) Label(uiText(R.string.recordings_findings, row.optInt("Issues")), size = 13,
                                 color = if (row.str("Severity") == "high") Danger else Gold)
                         }
                     }
@@ -180,7 +180,7 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
             }
             side.isNotBlank() -> RecordingSlices(app, session, index, side, stored.optInt(side), decode) { side = "" }
             inspect >= 0 && req != null -> InspectorPage(req, res, decode, inspect) { inspect = -1 }
-            else -> Page("记录详情", back) {
+            else -> Page(uiText(R.string.record_details), back) {
                 Scroll {
                     RequestTitle(app, x)
                     if (tab == 0) {
@@ -188,41 +188,41 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
                         PacketLink(app, x) { packetTerm = it }
                     }
                     RecordFindings(x, archived = true) { tab = it; sent = false; delivered = false }
-                    if (result.optBoolean("Damaged")) Note("正文分段损坏，以下仅显示已验证的预览。", true)
-                    if (req != null) Tabs(listOf("概览", "请求", "响应"), tab) { tab = it }
+                    if (result.optBoolean("Damaged")) Note(uiText(R.string.some_body_segments_are_damaged_showing), true)
+                    if (req != null) Tabs(listOf(uiText(R.string.overview), uiText(R.string.request), uiText(R.string.response)), tab) { tab = it }
                     if (tab == 0 || req == null) {
-                        InfoRow("时间", stamp(x.getLong("At"), "yyyy-MM-dd HH:mm:ss.SSS"), true)
-                        InfoRow("状态", x.str("State"))
-                        if (x.str("Note").isNotBlank()) Note(x.str("Note"))
-                        if (x.str("Comment").isNotBlank()) InfoRow("备注", x.str("Comment"))
-                        InfoRow("归属应用", x.str("App").ifBlank { "未知" })
-                        InfoRow("协议", x.str("Protocol"), true)
-                        if (x.str("IP").isNotBlank()) InfoRow("远端地址", x.str("IP"), true)
-                        if (x.has("Simulation")) InfoRow("弱网模拟", x.simulationLabel())
+                        InfoRow(uiText(R.string.time), stamp(x.getLong("At"), "yyyy-MM-dd HH:mm:ss.SSS"), true)
+                        InfoRow(uiText(R.string.status), x.str("State").recordLabel())
+                        if (x.str("Note").isNotBlank()) Note(x.str("Note").recordLabel())
+                        if (x.str("Comment").isNotBlank()) InfoRow(uiText(R.string.notes), x.str("Comment"))
+                        InfoRow(uiText(R.string.app), x.str("App").ifBlank { uiText(R.string.unknown) })
+                        InfoRow(uiText(R.string.protocol), x.str("Protocol"), true)
+                        if (x.str("IP").isNotBlank()) InfoRow(uiText(R.string.remote_address), x.str("IP"), true)
+                        if (x.has("Simulation")) InfoRow(uiText(R.string.network_simulation), x.simulationLabel())
                         HttpsResult(x)
                         ProtocolInfo(x)
-                        x.hits().forEach { InfoRow("命中规则", it.str("Name")) }
+                        x.hits().forEach { InfoRow(uiText(R.string.matched_rules), it.str("Name")) }
                         if (x.has("Messages")) StreamMessages(x, 0, decode) { i, m ->
-                            reader = Triple("消息 #$i", m, BodyMode.HEX.takeIf { m.str("Encoding").isNotEmpty() })
+                            reader = Triple(uiText(R.string.message_number, i), m, BodyMode.HEX.takeIf { m.str("Encoding").isNotEmpty() })
                         }
-                        Note("只读 · 这里是会话存档，展示已保存的请求、响应、检查结果和标注。")
+                        Note(uiText(R.string.read_only_archive_of_saved_requests))
                     } else if (message == null || display == null) {
-                        Note("没有捕获到该侧内容。")
+                        Note(uiText(R.string.no_content_captured_for_this_side))
                     } else {
                         val local = response && x.isNull("Response")
                         if (!response && !x.isNull("Sent") || response && !x.isNull("Delivered") && !local) {
                             Box(Modifier.gutter().padding(vertical = 8.dp)) {
-                                if (response) Segments(listOf("上游响应", "实际交付"), if (delivered) 1 else 0) { delivered = it == 1 }
-                                else Segments(listOf("原始请求", "实际发送"), if (sent) 1 else 0) { sent = it == 1 }
+                                if (response) Segments(listOf(uiText(R.string.upstream_response), uiText(R.string.delivered)), if (delivered) 1 else 0) { delivered = it == 1 }
+                                else Segments(listOf(uiText(R.string.original_request), uiText(R.string.sent)), if (sent) 1 else 0) { sent = it == 1 }
                             }
                         }
-                        if (local) Note("本地交付，无上游响应。")
+                        if (local) Note(uiText(R.string.delivered_locally_without_an_upstream_response))
                         key(tab, message) {
                             MessageContent(x, message, response, null, { inspect = if (response) 2 else 0 }, decode, local,
                                 display = display, bodyActions = {
                                     if (saved != null) RecordingBodyActions(app, saved, message.optLong("Size")) { side = name }
                                 }) {
-                                reader = Triple(if (response) "响应预览" else "请求预览", message, it)
+                                reader = Triple(if (response) uiText(R.string.response_preview) else uiText(R.string.request_preview), message, it)
                             }
                         }
                     }
@@ -258,7 +258,7 @@ internal fun SavedBodyActions(app: CapApp, info: RecordingResult?, saved: SavedB
     when {
         info == null -> return
         info.error.isNotBlank() -> RecordingError(info)
-        info.value?.optBoolean("Damaged") == true -> Note("部分正文分段损坏，以下仅显示预览。", true)
+        info.value?.optBoolean("Damaged") == true -> Note(uiText(R.string.recordings_some_body_segments_are_damaged_showing), true)
         saved != null -> RecordingBodyActions(app, saved, size) { read(saved) }
     }
 }
@@ -277,29 +277,29 @@ private fun RecordingBodyActions(
             app.work {
                 try {
                     val n = app.recordings.export(uri, session, index, side)
-                    check(n == stored.toLong()) { "已保存的正文大小发生变化，请重新打开记录" }
-                    app.message = "已导出 ${bytes(n)} 原始正文"
+                    check(n == stored.toLong()) { uiText(R.string.saved_body_size_changed_reopen_the) }
+                    app.message = uiText(R.string.exported_of_raw_body_data, bytes(n))
                 } finally {
                     writing = false
                 }
             }
         }
     }
-    if (writing) Label("写入中", color = Muted)
-    else Link("导出正文", Active, Glyph.Share) {
+    if (writing) Label(uiText(R.string.writing), color = Muted)
+    else Link(uiText(R.string.export_body), Active, Glyph.Share) {
         export.launch("axiom-${index.str("ID").take(8)}-$side.bin")
     }
     if (stored < size || stored > chunkSize) {
-        val title = if (side == "req") "请求正文" else "响应正文"
+        val title = if (side == "req") uiText(R.string.request_body) else uiText(R.string.response_body)
         val hint = if (stored < size) {
             // Rounding to KiB must not make a truncated body look complete.
             val exact = bytes(size) == bytes(stored.toLong())
             fun length(n: Long) = if (exact) "$n B" else bytes(n)
-            "${title}共 ${length(size)}，仅保存前 ${length(stored.toLong())}"
-        } else "${title}共 ${bytes(stored.toLong())}"
+            uiText(R.string.body_saved_size, title, length(size), length(stored.toLong()))
+        } else uiText(R.string.body_size, title, bytes(stored.toLong()))
         HLine(Modifier.fillMaxWidth(), 4) {
             Label(hint, Modifier.weight(1f), size = 13, color = if (stored < size) Gold else Muted)
-            if (stored > chunkSize) Link("分段查看", Active, click = read)
+            if (stored > chunkSize) Link(uiText(R.string.view_sections), Active, click = read)
         }
     }
 }
@@ -314,16 +314,16 @@ internal fun RecordingSlices(
     androidx.activity.compose.BackHandler(onBack = close)
     Column(Modifier.fillMaxSize()) {
         HLine(Modifier.gutter()) {
-            Act("上一段", Modifier.weight(1f), Style.Text, page > 0, height = 42, size = 14) { page-- }
-            Label("${page + 1} / $pages 段", color = Active, size = 14)
-            Act("下一段", Modifier.weight(1f), Style.Text, page + 1 < pages, height = 42, size = 14) { page++ }
+            Act(uiText(R.string.previous), Modifier.weight(1f), Style.Text, page > 0, height = 42, size = 14) { page-- }
+            Label(uiText(R.string.section, page + 1, pages), color = Active, size = 14)
+            Act(uiText(R.string.next), Modifier.weight(1f), Style.Text, page + 1 < pages, height = 42, size = 14) { page++ }
         }
         RecordingRead(session, index, side, offset, back = close, read = {
             app.recordings.read("recordSlice", session, "ID" to index.str("ID"), "Rev" to index.getLong("Offset"),
                 "Action" to side, "Offset" to offset)
         }) { result ->
             val m = remember(result) { json("Body" to result.str("Data"), "Size" to minOf(size - offset, chunkSize)) }
-            BodyReader("字节 $offset–${minOf(size, offset + chunkSize) - 1}", m, BodyMode.RAW, "", false, decode, close = close)
+            BodyReader(uiText(R.string.bytes, offset, minOf(size, offset + chunkSize) - 1), m, BodyMode.RAW, "", false, decode, close = close)
         }
     }
 }

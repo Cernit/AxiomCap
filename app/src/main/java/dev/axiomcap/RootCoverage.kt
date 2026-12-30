@@ -1,23 +1,25 @@
 package dev.axiomcap
 
 internal class RootPacketPathUnavailable : IllegalStateException(
-    "Root 原始包录制需要 IPv4 和 IPv6 的 TCP、UDP 均可通过 TUN 转发。请改用本地 VPN 或关闭原始包录制。"
+    uiText(R.string.root_packet_recording_requires_dual_stack)
 )
 
-internal enum class TcpPath(val label: String) {
-    REDIRECT("REDIRECT"),
-    TPROXY("TPROXY"),
-    TUN("TUN"),
-    DIRECT("直连");
+internal enum class TcpPath {
+    REDIRECT,
+    TPROXY,
+    TUN,
+    DIRECT;
 
+    val label get() = if (this == DIRECT) uiText(R.string.direct) else name
     val forwarded get() = this != DIRECT
 }
 
-internal enum class UdpPath(val label: String) {
-    TPROXY("TPROXY"),
-    TUN("TUN"),
-    DIRECT("直连");
+internal enum class UdpPath {
+    TPROXY,
+    TUN,
+    DIRECT;
 
+    val label get() = if (this == DIRECT) uiText(R.string.direct) else name
     val forwarded get() = this != DIRECT
 }
 
@@ -38,31 +40,31 @@ internal data class RootCoverage(
     val udpLabel get() = families(udp4.forwarded, udp6.forwarded)
     val status get() = listOfNotNull(
         when {
-            !tcp -> "TCP 直连，HTTP/1.x 和 HTTP/2 不可用"
-            !tcp4.forwarded -> "IPv4 TCP 直连"
-            !tcp6.forwarded -> "IPv6 TCP 直连"
+            !tcp -> uiText(R.string.direct_tcp_http_x_and_http)
+            !tcp4.forwarded -> uiText(R.string.direct_ipv4_tcp)
+            !tcp6.forwarded -> uiText(R.string.direct_ipv6_tcp)
             else -> null
         },
         when {
-            !udp -> "UDP 直连，HTTP/3 不可用"
-            !udp4.forwarded -> "IPv4 UDP 直连，HTTP/3 仅 IPv6"
-            !udp6.forwarded -> "IPv6 UDP 直连，HTTP/3 仅 IPv4"
+            !udp -> uiText(R.string.direct_udp_http_unavailable)
+            !udp4.forwarded -> uiText(R.string.direct_ipv4_udp_http_over_ipv6)
+            !udp6.forwarded -> uiText(R.string.direct_ipv6_udp_http_over_ipv4)
             else -> null
         },
     ).joinToString(" · ")
 
     companion object {
         private fun families(v4: Boolean, v6: Boolean) = when {
-            v4 && v6 -> "IPv4 和 IPv6"
-            v4 -> "仅 IPv4"
-            v6 -> "仅 IPv6"
-            else -> "不可用"
+            v4 && v6 -> uiText(R.string.ipv4_and_ipv6)
+            v4 -> uiText(R.string.ipv4_only)
+            v6 -> uiText(R.string.ipv6_only)
+            else -> uiText(R.string.unavailable)
         }
 
         fun parse(reply: String): RootCoverage {
             if (reply.startsWith("ERR ")) error(reply.removePrefix("ERR "))
             val parts = reply.split(' ')
-            val invalid = "无法确认 Root 转发范围"
+            val invalid = uiText(R.string.cant_confirm_root_forwarding_scope)
             check(parts.size == 5 && parts[0] == "OK") { invalid }
             fun path(s: String) = when (s) {
                 "redirect" -> TcpPath.REDIRECT

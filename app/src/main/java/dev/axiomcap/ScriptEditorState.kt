@@ -39,7 +39,7 @@ internal class ScriptEditorState(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: if (initial.plugin == null) "未能处理脚本" else "未能处理改包"
+                error = e.message ?: if (initial.plugin == null) uiText(R.string.couldnt_process_script) else uiText(R.string.couldnt_process_edit)
             } finally {
                 busy = false
             }
@@ -67,9 +67,9 @@ internal class ScriptEditorState(
         check(app.saveRewrite(initial, next, revision)) { app.message }
         close(next)
         app.message = when {
-            !next.enabled -> "已保存到「规则 → 改写」，启用后生效"
-            next.plugin != null -> "已保存改包"
-            else -> "已保存"
+            !next.enabled -> uiText(R.string.saved_to_rules_rewrite_enable_to)
+            next.plugin != null -> uiText(R.string.edit_saved)
+            else -> uiText(R.string.saved)
         }
     }
 }

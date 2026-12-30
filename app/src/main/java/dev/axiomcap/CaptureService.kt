@@ -30,9 +30,9 @@ internal fun Context.targetUids(apps: CaptureApps): Map<String, Int> = apps.pack
     val uid = try {
         packageManager.getApplicationInfo(name, 0).uid
     } catch (_: PackageManager.NameNotFoundException) {
-        error("未找到应用 $name，请重新选择抓包范围")
+        error(uiText(R.string.app_missing_select_apps_again, name))
     }
-    require(uid >= 0 && uid != Process.myUid()) { "不能选择 AxiomCap 自身或与其共享 UID 的应用" }
+    require(uid >= 0 && uid != Process.myUid()) { uiText(R.string.cannot_select_axiomcap_or_apps_sharing) }
     uid
 }
 
@@ -99,7 +99,7 @@ class CaptureService : VpnService() {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val subtitle =
             when {
-                n > 0 -> "点按处理，超时将终止"
+                n > 0 -> uiText(R.string.tap_to_review_before_timeout)
                 report.isNotEmpty() -> report
                 else -> "${app.captureSetup.backendLabel} · ${app.captureSetup.scope}"
             }
@@ -107,8 +107,8 @@ class CaptureService : VpnService() {
             .setSmallIcon(R.drawable.notify)
             .setContentTitle(
                 when {
-                    n > 0 -> "$n 个断点等待处理"
-                    else -> "AxiomCap · ${app.captureStatus}" + if (markCount > 0) " · $markCount 个标记" else ""
+                    n > 0 -> uiText(R.string.breakpoints_waiting, n)
+                    else -> "AxiomCap · ${app.captureStatus}" + if (markCount > 0) uiText(R.string.markers, markCount) else ""
                 }
             )
             .setContentText(subtitle)
@@ -116,7 +116,7 @@ class CaptureService : VpnService() {
             .setOnlyAlertOnce(true)
             .setContentIntent(PendingIntent.getActivity(this, 1, jump, flags))
             .addAction(
-                Notification.Action.Builder(null, "打标记",
+                Notification.Action.Builder(null, uiText(R.string.add_marker),
                     PendingIntent.getService(this, 5,
                         Intent(this, CaptureService::class.java).setAction("mark")
                             .setData("axiomcap://mark/${app.session}".toUri())
@@ -125,7 +125,7 @@ class CaptureService : VpnService() {
             .addAction(
                 Notification.Action.Builder(
                         null,
-                        "停止抓包",
+                        uiText(R.string.stop_capture),
                         if (waiting)
                             PendingIntent.getActivity(
                                 this,
@@ -174,7 +174,7 @@ class CaptureService : VpnService() {
                 app.recordingStatus = health.optJSONObject("Recording")?.asRecordingStatus()
                 if (!health.optBoolean("Healthy")) {
                     app.message = health.str("Issue").ifEmpty {
-                        "${Backend.from(backend).label}已断开，停止处理流量"
+                        uiText(R.string.disconnected_traffic_processing_stopped, Backend.from(backend).label)
                     }
                     lostBackend()
                     return
@@ -185,7 +185,7 @@ class CaptureService : VpnService() {
                 }
                 if (backend == "tproxy") {
                     if (!app.rootProxyAlive()) {
-                        app.message = "Root 透明代理已断开，停止处理流量"
+                        app.message = uiText(R.string.root_proxy_disconnected_traffic_processing_stopped)
                         lostBackend()
                         return
                     }
@@ -200,7 +200,7 @@ class CaptureService : VpnService() {
                                 verifyingRoot = false
                                 if (!active || !app.running || app.activeBackend != "tproxy" || app.session != session) return@post
                                 if (report == null) {
-                                    app.message = "Root 透明代理规则或监听已失效，停止处理流量"
+                                    app.message = uiText(R.string.root_proxy_rules_or_listener_inactive)
                                     lostBackend()
                                 } else {
                                     if (report.warning.isNotEmpty() && report.warning != app.rootTraffic?.warning) {
@@ -240,10 +240,10 @@ class CaptureService : VpnService() {
                 val rootWarning = app.rootTraffic?.warning.orEmpty()
                 val report = when {
                     rootWarning.isNotEmpty() -> rootWarning
-                    disk != null && disk.warning.isNotEmpty() -> "保存不完整 · ${disk.warning}"
+                    disk != null && disk.warning.isNotEmpty() -> uiText(R.string.incomplete_save, disk.warning)
                     disk != null && (disk.high > high || disk.flagged > flagged && disk.high >= high) ->
-                        "已保存 · ${disk.flagged} 条有发现 · 含高风险 ${disk.high} 条"
-                    flagged > 0 -> "被动检查 · $flagged 条有发现" + if (high > 0) " · 含高风险 $high 条" else ""
+                        uiText(R.string.saved_with_findings_high_risk, disk.flagged, disk.high)
+                    flagged > 0 -> uiText(R.string.passive_checks_with_findings, flagged) + if (high > 0) uiText(R.string.captureservice_high_risk, high) else ""
                     else -> ""
                 }
                 if (n != lastPending || lastWaiting != waiting || lastReport != report || lastMarks != markCount ||
@@ -264,7 +264,7 @@ class CaptureService : VpnService() {
         when (intent?.action) {
             "apply" -> app.capture.consume(intent.getStringExtra("operation"))?.let { applyPlan(it) }
             "mark" -> if (app.debug && session == app.session)
-                app.capture.mark("", session)?.let { floating.feedback("已标记") }
+                app.capture.mark("", session)?.let { floating.feedback(uiText(R.string.marked)) }
             "end" -> if (app.debug && session == app.session) app.capture.stop(session = session)
         }
         if (!active && !app.busy) stopSelf(startId)
@@ -279,7 +279,7 @@ class CaptureService : VpnService() {
             } catch (ex: Exception) {
                 if (destroyed) return@launch
                 val launchFailed = app.capture.service !== this@CaptureService
-                app.message = ex.message ?: "网络服务启动失败"
+                app.message = ex.message ?: uiText(R.string.network_service_failed_to_start)
                 detach()
                 app.capture.service = null
                 stopSelf()
@@ -293,13 +293,13 @@ class CaptureService : VpnService() {
 
     private suspend fun launchBackend(plan: CapturePlan) {
         notifications.createNotificationChannel(
-            NotificationChannel("vpn", "网络服务", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel("vpn", uiText(R.string.network_service), NotificationManager.IMPORTANCE_LOW)
         )
         startForeground(
             41,
             Notification.Builder(this, "vpn")
                 .setSmallIcon(R.drawable.notify)
-                .setContentTitle("AxiomCap · 正在启动")
+                .setContentTitle(uiText(R.string.axiomcap_starting))
                 .build(),
         )
         val approval = app.capture.begin(plan)
@@ -318,12 +318,12 @@ class CaptureService : VpnService() {
                     val opened = RootProxy.open(this@CaptureService)
                     if (preOpenedCancelled.get()) {
                         opened.close()
-                        error("抓包服务已关闭")
+                        error(uiText(R.string.capture_service_stopped))
                     }
                     preOpenedSlot.set(opened)
                     if (preOpenedCancelled.get()) {
                         preOpenedSlot.getAndSet(null)?.close()
-                        error("抓包服务已关闭")
+                        error(uiText(R.string.capture_service_stopped))
                     }
                     opened
                 }
@@ -357,7 +357,7 @@ class CaptureService : VpnService() {
             try {
                 app.recordings.checkSpace()
                 val (session, backend) = activateConfig(targetConfig, ca, proxyHandle, preOpenedSlot, unpinDeferred)
-                check(Bridge.invoke("health").optBoolean("Healthy")) { "抓包方式已断开" }
+                check(Bridge.invoke("health").optBoolean("Healthy")) { uiText(R.string.capture_method_disconnected) }
                 handler.post {
                     if (destroyed) return@post
                     app.activated(session, backend, setup, remoteStart = plan.remote, unpinSynced = unpinDeferred)
@@ -381,7 +381,7 @@ class CaptureService : VpnService() {
                 if (destroyed) return@execute
                 val reason =
                     ex.message
-                        ?: "${Backend.from(targetConfig.str("Backend")).label}启动失败"
+                        ?: uiText(R.string.captureservice_failed_to_start, Backend.from(targetConfig.str("Backend")).label)
                 val failure = if (targetConfig.str("Backend") == Backend.ROOT_PROXY.id) {
                     when (ex) {
                         is RootAccessDenied -> "root_required"
@@ -408,11 +408,11 @@ class CaptureService : VpnService() {
     ): Pair<String, String> {
         val backend = Backend.from(config.str("Backend"))
         val apps = CaptureApps.from(config)
-        require(apps.ready) { "请重新选择目标应用" }
+        require(apps.ready) { uiText(R.string.select_target_apps_again) }
         val uids = targetUids(apps)
         if (config.optJSONObject("Recording")?.optBoolean("Packets") == true) {
             check(exclusiveTarget(apps, uids)) {
-                "录制原始包需要选择一个独占 UID 的应用"
+                uiText(R.string.raw_packets_require_one_app_with)
             }
         }
         return when (backend) {
@@ -428,7 +428,7 @@ class CaptureService : VpnService() {
         // filter events in the observer before any payload is stored.
         val target = apps.single
         val uid = uids[target]
-        require(!managed || uid != 0) { "eCapture 无法单独采集 UID 0 的应用" }
+        require(!managed || uid != 0) { uiText(R.string.ecapture_cannot_isolate_apps_with_uid) }
         val exclusiveUid =
             uid != null && uid > 0 &&
                 packageManager.getPackagesForUid(uid)?.singleOrNull() == target
@@ -437,15 +437,15 @@ class CaptureService : VpnService() {
             else null
         try {
             // The installed package may change while waiting for the Root prompt.
-            check(!destroyed) { "抓包服务已关闭" }
-            if (managed) check(targetUids(apps) == uids) { "目标应用已变更，请重试" }
+            check(!destroyed) { uiText(R.string.capture_service_stopped) }
+            if (managed) check(targetUids(apps) == uids) { uiText(R.string.target_app_changed_retry) }
             val result = Bridge.invoke("switch", "Config" to config)
             val id = result.getString("Session")
             app.attachBackend(collector, Backend.ECAPTURE.id, target)
             if (destroyed) {
                 app.closeRootSession()
                 Bridge.invoke("switch", "Config" to json("Mode" to "off"))
-                error("抓包服务已关闭")
+                error(uiText(R.string.capture_service_stopped))
             }
             return id to Backend.ECAPTURE.id
         } catch (ex: Exception) {
@@ -563,7 +563,7 @@ class CaptureService : VpnService() {
         var switched = false
         var unpinSyncJob: Deferred<Result<Unit>>? = null
         try {
-            check(!destroyed && uids == targetUids(apps)) { "抓包服务或目标应用已变更，请重试" }
+            check(!destroyed && uids == targetUids(apps)) { uiText(R.string.capture_service_or_target_app_changed) }
             app.closeRootSession()
             val localProxies = if (packets) emptyList() else app.localProxySnapshot().endpoints
             val launchConfig = config.copy().put("LocalProxies", JSONArray(localProxies.map { it.authority }))
@@ -596,7 +596,7 @@ class CaptureService : VpnService() {
             // Only an exclusive single UID can bypass per-socket owner lookups.
             val exclusive = uids[apps.single]?.let { packageManager.getPackagesForUid(it)?.singleOrNull() }
             if (packets) check(exclusive == apps.single && uids == targetUids(apps)) {
-                "录制原始包需要选择一个独占 UID 的应用"
+                uiText(R.string.raw_packets_require_one_app_with)
             }
             app.attachBackend(proxy, "tproxy", exclusive?.takeIf { it == apps.single }.orEmpty())
             if (!packets) proxy.registerRelay(this, result.str("Relay"))
@@ -637,11 +637,11 @@ class CaptureService : VpnService() {
             if (unpinSyncJob != null) {
                 runBlocking { unpinSyncJob.await() }
             }
-            check(!destroyed) { "抓包服务已关闭" }
+            check(!destroyed) { uiText(R.string.capture_service_stopped) }
             proxy.commitSetup(actual)
             tproxyPackets = packets
             lastLocalProxies = localProxies
-            check(!destroyed) { "抓包服务已关闭" }
+            check(!destroyed) { uiText(R.string.capture_service_stopped) }
             return session to "tproxy"
         } catch (ex: Exception) {
             unpinSyncJob?.cancel()
@@ -681,14 +681,14 @@ class CaptureService : VpnService() {
             builder.addDisallowedApplication(packageName)
             apps.packages.forEach { builder.addDisallowedApplication(it) }
         }
-        check(!destroyed) { "抓包服务已关闭" }
-        return checkNotNull(builder.establish()) { "VPN 建立失败" }
+        check(!destroyed) { uiText(R.string.capture_service_stopped) }
+        return checkNotNull(builder.establish()) { uiText(R.string.vpn_setup_failed) }
     }
 
     private fun activateVpn(
         config: Json, ca: String?, apps: CaptureApps, uids: Map<String, Int>,
     ): Pair<String, String> {
-        check(prepare(this) == null) { "缺少 VPN 授权" }
+        check(prepare(this) == null) { uiText(R.string.vpn_permission_required) }
         app.closeRootSession()
         val ipv6 = upstreamIpv6()
         val tun = establishVpn(apps, ipv6)
@@ -744,7 +744,7 @@ class CaptureService : VpnService() {
                 if (current.ipv6 == ipv6) return@execute
                 check(targetUids(current.apps) == current.uids &&
                     (!current.packets || exclusiveTarget(current.apps, current.uids))) {
-                    "目标应用范围已变更"
+                    uiText(R.string.target_app_selection_changed)
                 }
                 establishVpn(current.apps, ipv6).use { tun ->
                     if (destroyed) return@execute
@@ -754,7 +754,7 @@ class CaptureService : VpnService() {
             } catch (ex: Exception) {
                 handler.post {
                     if (destroyed || !active || app.session != id || app.activeBackend != "vpn") return@post
-                    app.message = "更新 VPN 路由失败，已停止抓包" + (ex.message?.let { " · $it" } ?: "")
+                    app.message = uiText(R.string.vpn_route_update_failed_capture_stopped) + (ex.message?.let { " · $it" } ?: "")
                     app.capture.shutdown()
                 }
             }
@@ -783,7 +783,7 @@ class CaptureService : VpnService() {
     override fun onRevoke() {
         handler.post {
             if (app.capture.service !== this || app.activeBackend != "vpn") return@post
-            app.message = "VPN 权限已被收回"
+            app.message = uiText(R.string.vpn_permission_revoked)
             app.capture.shutdown()
         }
     }

@@ -41,9 +41,9 @@ internal fun PacketEditor(
     val row = if (id.isNullOrEmpty()) null else app.inspectionRows.firstOrNull { it.str("ID") == id }
     val missing = !id.isNullOrEmpty() && row == null
     val sampleName = when {
-        id == null -> "选择试跑报文"
-        id.isEmpty() -> "内置样本  /v2/items"
-        row == null -> "记录已移出内存"
+        id == null -> uiText(R.string.choose_test_exchange)
+        id.isEmpty() -> uiText(R.string.built_in_sample_v2_items)
+        row == null -> uiText(R.string.record_no_longer_in_memory)
         else -> app.number(row) + "  " + row.title()
     }
     val sample by key(id, missing) {
@@ -91,7 +91,7 @@ internal fun PacketEditor(
     fun bodyEditor(modifier: Modifier) {
         CodeBox(body.orEmpty(), modifier, original = original, scrollEditor = true, acceptEdit = {
             if (it.toByteArray().size <= 64 * 1024) true else {
-                editor.error = "正文超过 64 KiB，保留上一次输入"
+                editor.error = uiText(R.string.body_exceeds_kib_previous_input_kept)
                 false
             }
         }) { update(edits.copy(body = it.takeUnless { text -> text == original })) }
@@ -101,7 +101,7 @@ internal fun PacketEditor(
             focus.clearFocus()
             full = false
         }
-        Page("编辑正文", ::finish, action = { Link("完成", click = ::finish) }) {
+        Page(uiText(R.string.edit_body), ::finish, action = { Link(uiText(R.string.done), click = ::finish) }) {
             bodyEditor(Modifier.weight(1f).padding(vertical = 8.dp))
             if (editor.error.isNotEmpty()) Note(editor.error, true)
         }
@@ -125,60 +125,60 @@ internal fun PacketEditor(
         }
     }
     when (confirm) {
-        "discard" -> Confirm("放弃修改？", "离开后将丢失未保存的改动。", "放弃修改", { confirm = "" }, accept = cancel)
-        "sample" -> Confirm("切换报文？", "选用其他报文会重置修改和匹配范围。", "选择报文", { confirm = "" }) {
+        "discard" -> Confirm(uiText(R.string.discard_changes), uiText(R.string.leaving_discards_unsaved_changes), uiText(R.string.scripteditor_discard_changes), { confirm = "" }, accept = cancel)
+        "sample" -> Confirm(uiText(R.string.switch_exchange), uiText(R.string.switching_resets_edits_and_match_scope), uiText(R.string.choose_exchange), { confirm = "" }) {
             choosing = true
         }
-        "delete" -> Confirm("删除改包？", "将停用并删除「${initial.name}」，已保存的抓包记录保持不变。", "删除", { confirm = "" }) {
+        "delete" -> Confirm(uiText(R.string.delete_edit), uiText(R.string.disable_and_delete_saved_records_will, initial.name), uiText(R.string.delete), { confirm = "" }) {
             editor.delete(close)
         }
     }
-    if (saving) Sheet("保存快速改包", { if (!editor.busy) saving = false }, footer = {
+    if (saving) Sheet(uiText(R.string.save_quick_edit), { if (!editor.busy) saving = false }, footer = {
         if (editor.error.isNotEmpty()) Note(editor.error, true)
-        Footer("确认保存", enabled = !editor.busy && !app.busy, click = ::save)
+        Footer(uiText(R.string.confirm_save), enabled = !editor.busy && !app.busy, click = ::save)
     }) {
         Label(plugin.summary, Modifier.gutter(), color = Active, bold = true)
         Gap(12)
-        Entry(script.name, Modifier.fillMaxWidth().gutter(), "改包名称（可选）", mono = false) {
+        Entry(script.name, Modifier.fillMaxWidth().gutter(), uiText(R.string.edit_name_optional), mono = false) {
             edit(script.copy(name = it))
         }
         ScriptScope(script, ::edit)
-        Note("修改的整段正文和头部值会保存在本机，并用于后续匹配的报文。")
-        if (initial.enabled) Note("修改后保存会停用改包，需重新启用。", true)
+        Note(uiText(R.string.the_entire_edited_body_and_header))
+        if (initial.enabled) Note(uiText(R.string.saving_changes_disables_the_edit_enable), true)
     }
     source?.let { code ->
-        Sheet("生成的 JavaScript", { source = null }) {
-            Section(if (response) "响应交付前" else "请求发送前") { CopyTextButton("复制脚本", code) }
+        Sheet(uiText(R.string.generated_javascript), { source = null }) {
+            Section(if (response) uiText(R.string.before_delivery) else uiText(R.string.before_request)) { CopyTextButton(uiText(R.string.copy_script), code) }
             CodeBox(code, javascript = true)
         }
     }
     val keyboard = WindowInsets.isImeVisible
-    Page("快速改包", ::back, action = {
-        if (edits.changed) Link("查看脚本") { editor.operate {
+    Page(uiText(R.string.quick_edit), ::back, action = {
+        if (edits.changed) Link(uiText(R.string.view_script)) { editor.operate {
             source = withContext(Dispatchers.Default) { edits.compile(stage).source }
         } }
-        if (!creating) Link("删除", Danger) { confirm = "delete" }
+        if (!creating) Link(uiText(R.string.delete), Danger) { confirm = "delete" }
     }, footer = {
         if (editor.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (editor.error.isNotEmpty() && !saving) Note(editor.error, true)
         if (plugin.changed && !keyboard) Label(plugin.summary, Modifier.gutter().padding(vertical = 6.dp), 13, Active)
         FooterRow {
-            Act("离线试跑", Modifier.weight(1f), Style.Alt, !editor.busy && edits.changed && message != null,
+            Act(uiText(R.string.offline_test), Modifier.weight(1f), Style.Alt, !editor.busy && edits.changed && message != null,
                 size = 15, click = ::preview)
-            Act("保存改包", Modifier.weight(1f), enabled = !editor.busy && plugin.changed, size = 15) {
+            Act(uiText(R.string.save_edit), Modifier.weight(1f), enabled = !editor.busy && plugin.changed, size = 15) {
                 focus.clearFocus()
                 editor.error = ""
                 saving = true
             }
         }
     }) {
-        if (!keyboard) InfoRow("原始报文", sampleName, mono = true) {
+        if (!keyboard) InfoRow(uiText(R.string.packeteditor_original_exchange), sampleName, mono = true) {
             if (!editor.busy) {
                 focus.clearFocus()
                 if (creating && plugin.changed) confirm = "sample" else choosing = true
             }
         }
-        Tabs(listOf("请求", "响应"), if (response) 1 else 0) {
+        Tabs(listOf(uiText(R.string.request), uiText(R.string.response)), if (response) 1 else 0) {
             if (!editor.busy) {
                 focus.clearFocus()
                 response = it == 1
@@ -186,11 +186,11 @@ internal fun PacketEditor(
             }
         }
         when {
-            missing -> Note("记录已移出内存，请重新选择报文。", true)
+            missing -> Note(uiText(R.string.packeteditor_record_no_longer_in_memory_choose), true)
             id != null && sample == null -> LoadingProgress()
-            sample?.isFailure == true -> Note(sample?.exceptionOrNull()?.message ?: "无法读取报文", true)
-            id != null && message == null -> Note("此阶段没有完整报文，或正文超过 64 KiB。")
-            id == null -> Note("仅显示已保存的修改。点「原始报文」选择样本即可预览和试跑。")
+            sample?.isFailure == true -> Note(sample?.exceptionOrNull()?.message ?: uiText(R.string.packeteditor_cant_read_exchange), true)
+            id != null && message == null -> Note(uiText(R.string.no_complete_exchange_at_this_stage))
+            id == null -> Note(uiText(R.string.showing_saved_changes_only_tap_original))
         }
         if (message != null || edits.changed) key(id, stage) {
             PacketFields(
@@ -198,14 +198,14 @@ internal fun PacketEditor(
                 { editor.error = it }, ::update,
             ) {
                 if (body != null || message != null) {
-                    Section("正文", if (edits.body != null) "已修改" else "") {
-                        if (edits.body != null) Link("还原") { update(edits.copy(body = null)) }
-                        if (body != null) TinyButton(Glyph.Maximize2, "全屏编辑正文", Body, 42, 18) {
+                    Section(uiText(R.string.body), if (edits.body != null) uiText(R.string.modified) else "") {
+                        if (edits.body != null) Link(uiText(R.string.restore)) { update(edits.copy(body = null)) }
+                        if (body != null) TinyButton(Glyph.Maximize2, uiText(R.string.full_screen_body_editor), Body, 42, 18) {
                             focus.clearFocus()
                             full = true
                         }
                     }
-                    if (body == null) Note("此正文不可编辑，仍可修改上方头部。")
+                    if (body == null) Note(uiText(R.string.this_body_is_read_only_headers))
                     else bodyEditor(Modifier.heightIn(min = 72.dp, max = 260.dp))
                 }
             }
@@ -234,7 +234,7 @@ private fun PacketFields(
             )
         }
         item {
-            Section("头部", "${lines.size} 条")
+            Section(uiText(R.string.packeteditor_headers), uiText(R.string.count_records, lines.size))
             DividerLine()
             Gap(4)
         }
@@ -251,19 +251,19 @@ private fun PacketFields(
                     )
                     if (repeated) Label("#${line.index + 1}", size = 12, color = Muted, mono = true, lines = 1)
                 }
-                Entry(value ?: before.orEmpty(), Modifier.weight(1f), "空值", description = "头部 $label") {
+                Entry(value ?: before.orEmpty(), Modifier.weight(1f), uiText(R.string.label_null), description = uiText(R.string.header, label)) {
                     when {
-                        '\r' in it || '\n' in it -> report("头部值不能包含换行")
-                        it.toByteArray().size > 32 * 1024 -> report("头部值超过 32 KiB")
+                        '\r' in it || '\n' in it -> report(uiText(R.string.header_values_cannot_contain_line_breaks))
+                        it.toByteArray().size > 32 * 1024 -> report(uiText(R.string.header_value_exceeds_kib))
                         else -> update(edits.editHeader(line, it.takeUnless { text -> text == before }))
                     }
                 }
-                if (value != null) TinyButton(Glyph.RotateCcw, "还原 $label", Active, 40, 18) {
+                if (value != null) TinyButton(Glyph.RotateCcw, uiText(R.string.packeteditor_restore, label), Active, 40, 18) {
                     update(edits.editHeader(line, null))
                 }
             }
         }
         item { body() }
-        item { Note("只替换修改过的头部。敏感头和传输相关字段由引擎保留。") }
+        item { Note(uiText(R.string.only_edited_headers_are_replaced_the)) }
     }
 }

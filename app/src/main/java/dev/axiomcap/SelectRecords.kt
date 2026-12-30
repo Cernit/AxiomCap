@@ -66,30 +66,30 @@ private fun RecordSelection(app: CapApp, close: () -> Unit, compare: (String, St
         selected = emptySet()
         selectedQuery = null
     }
-    Page("多选记录", close, action = {
-        if (selected.isNotEmpty() && !selecting) Link("取消选择") { clearSelection() }
+    Page(uiText(R.string.select_records), close, action = {
+        if (selected.isNotEmpty() && !selecting) Link(uiText(R.string.deselect)) { clearSelection() }
     }, footer = {
         FooterRow {
-            Act("标记颜色", Modifier.weight(1f), Style.Alt, ready, size = 14) { marking = true }
-            Act("对比", Modifier.weight(.8f), Style.Alt, canCompare, size = 14) {
+            Act(uiText(R.string.mark_color), Modifier.weight(1f), Style.Alt, ready, size = 14) { marking = true }
+            Act(uiText(R.string.compare), Modifier.weight(.8f), Style.Alt, canCompare, size = 14) {
                 compare(selected.first(), selected.last())
             }
-            Act("导出", Modifier.weight(1.2f), enabled = ready, size = 14) {
+            Act(uiText(R.string.export), Modifier.weight(1.2f), enabled = ready, size = 14) {
                 exporting = true
             }
         }
     }) {
         Gap(8)
-        Search(query, "在当前列表中搜索", Modifier.fillMaxWidth().gutter()) {
+        Search(query, uiText(R.string.search_current_list), Modifier.fillMaxWidth().gutter()) {
             query = it
             list.requestScrollToItem(0)
         }
         HLine(Modifier.gutter().heightIn(min = 48.dp)) {
-            Label("已选 ${selected.size} 条", Modifier.weight(1f), size = 16, bold = true)
+            Label(uiText(R.string.selection_count, selected.size), Modifier.weight(1f), size = 16, bold = true)
             if (count > 0 && window?.busy != true && !selecting && window?.issue.isNullOrEmpty()) {
                 val selectedAll = if (request != null) selectedQuery == request || query.isBlank() && selected.size == count
                     else shown.all { it.str("ID") in selected }
-                Link(if (selectedAll) "取消全选" else "全选结果 ($count)", Active) {
+                Link(if (selectedAll) uiText(R.string.deselect_all) else uiText(R.string.select_all_results, count), Active) {
                     selecting = true
                     scope.launch {
                         try {
@@ -102,28 +102,28 @@ private fun RecordSelection(app: CapApp, close: () -> Unit, compare: (String, St
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            app.message = mutationMessage(e.message ?: "无法读取所选记录")
+                            app.message = mutationMessage(e.message ?: uiText(R.string.cant_read_selected_records))
                         } finally { selecting = false }
                     }
                 }
             }
         }
         if (missing > 0) HLine(Modifier.gutter()) {
-            Label("$missing 条已选记录已移出内存", Modifier.weight(1f), color = Danger)
-            Link("从选择中移除") { selected = selected.filterTo(linkedSetOf()) { it in current } }
+            Label(uiText(R.string.selected_records_no_longer_in_memory, missing), Modifier.weight(1f), color = Danger)
+            Link(uiText(R.string.remove_from_selection)) { selected = selected.filterTo(linkedSetOf()) { it in current } }
         } else when {
-            hidden > 0 -> Note("还有 $hidden 条已选记录被搜索词隐藏。清除搜索可查看。", true)
+            hidden > 0 -> Note(uiText(R.string.search_hides_more_selected_records_clear, hidden), true)
             base != null && query.isNotBlank() && selected.isNotEmpty() ->
-                Note("标记和导出会包含所有已选记录。清除搜索可查看完整列表。")
-            canCompare -> Note("对比顺序为 A → B，取消后重新勾选可调整顺序。")
-            else -> Note("选择两条 HTTP 记录即可对比。新到的记录不会加入本次选择。")
+                Note(uiText(R.string.marks_and_exports_apply_to_all))
+            canCompare -> Note(uiText(R.string.comparison_follows_a_b_deselect_and))
+            else -> Note(uiText(R.string.select_two_http_records_to_compare))
         }
         DividerLine(false)
         if (selecting || window?.busy == true) LoadingProgress()
         if (window != null && window.issue.isNotEmpty()) Note(window.issue, true)
         if (window == null || page != null) LazyColumn(Modifier.fillMaxSize(), state = list) {
             if (count == 0 && window?.busy != true && window?.issue.isNullOrEmpty()) item {
-                Empty(Glyph.Search, "没有可选记录", "可更换搜索词或返回列表调整筛选条件。")
+                Empty(Glyph.Search, uiText(R.string.no_selectable_records), uiText(R.string.try_another_search_or_return_to))
             }
             items(count, key = { (page?.get(it) ?: shown.getOrNull(it))?.str("ID") ?: "loading-$it" }) { i ->
                 val row = page?.get(i) ?: shown.getOrNull(i)
@@ -146,32 +146,32 @@ private fun RecordSelection(app: CapApp, close: () -> Unit, compare: (String, St
         var color by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
-        Sheet("批量标记", { marking = false }, footer = {
+        Sheet(uiText(R.string.mark_multiple), { marking = false }, footer = {
             if (error.isNotEmpty()) Note(error, true)
-            Footer("应用标记", "取消", { marking = false }, !busy && ready && color != null) {
+            Footer(uiText(R.string.apply_mark), uiText(R.string.cancel), { marking = false }, !busy && ready && color != null) {
                 val highlight = color ?: return@Footer
                 busy = true
                 app.work {
                     try {
                         val count = if (base != null) app.markSessionRows(session, selected, highlight)
                             else app.markRecords(session, targets, highlight)
-                        app.message = if (count > 0) "已更新 $count 条记录的颜色" else "颜色没有变化"
+                        app.message = if (count > 0) uiText(R.string.updated_colors_for_records, count) else uiText(R.string.color_unchanged)
                         marking = false
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        error = e.message ?: "无法更新标记"
+                        error = e.message ?: uiText(R.string.cant_update_marks)
                     } finally {
                         busy = false
                     }
                 }
             }
         }) {
-            val colorName = color?.let { if (it.isEmpty()) "无颜色" else annotationChoices[it] }.orEmpty()
-            Section("已选 ${selected.size} 条", colorName)
+            val colorName = color?.let { if (it.isEmpty()) uiText(R.string.no_color) else annotationChoices[it] }.orEmpty()
+            Section(uiText(R.string.selection_count, selected.size), colorName)
             MarkerPicker(color) { color = it }
-            Note("替换所选记录的颜色，保留各自的备注。选择无颜色可批量清除标记。")
-            if (!ready) Note("部分记录已移出内存，请返回重新选择。", true)
+            Note(uiText(R.string.replace_colors_on_selected_records_and))
+            if (!ready) Note(uiText(R.string.some_records_left_memory_go_back), true)
         }
     }
     if (exporting) {
@@ -197,7 +197,7 @@ private fun SelectionRow(row: Json, selected: Boolean, slot: String, toggle: (Bo
         }
         Column(Modifier.weight(1f)) {
             val info = row.str("Method").ifBlank { row.str("Protocol").substringBefore('/') }
-            val status = row.clientCode().takeIf { it > 0 }?.toString() ?: row.str("State")
+            val status = row.clientCode().takeIf { it > 0 }?.toString() ?: row.str("State").recordLabel()
             HLine(space = 6) {
                 Label(info, color = row.methodColor(), mono = true, size = 13, lines = 1)
                 Label(row.str("Path").ifBlank { row.endpoint() }, Modifier.weight(1f), mono = true, lines = 3)

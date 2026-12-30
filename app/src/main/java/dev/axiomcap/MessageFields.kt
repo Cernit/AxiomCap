@@ -24,7 +24,7 @@ internal fun MessageFields(title: String, h: Json?, initiallyOpen: Boolean) {
             .gutter().heightIn(min = 56.dp)
     ) {
         Label(title, Modifier.weight(1f), 15, Body, bold = true)
-        Label("$count 项", color = Muted)
+        Label(uiText(R.string.item_count, count), color = Muted)
         if (count > 0) IconLine(if (expanded) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
     }
     DividerLine()
@@ -51,11 +51,11 @@ private fun HeaderField(name: String, value: String) {
             SelectionContainer(Modifier.weight(1f)) {
                 FlowRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Label(name, Modifier.padding(end = 8.dp), 13, Muted, mono = true)
-                    if (!stacked) Label(value.ifEmpty { "（空值）" }, size = 13, mono = true)
+                    if (!stacked) Label(value.ifEmpty { uiText(R.string.empty_value) }, size = 13, mono = true)
                 }
             }
             if (expanded || overflow || preview != value) {
-                val action = if (expanded) "收起" else "展开"
+                val action = if (expanded) uiText(R.string.collapse) else uiText(R.string.expand)
                 HLine(
                     Modifier.clickable(role = Role.Button) { expanded = !expanded }
                         .semantics { contentDescription = "$action $name" }
@@ -65,7 +65,7 @@ private fun HeaderField(name: String, value: String) {
                     IconLine(if (expanded) Glyph.ChevronUp else Glyph.ChevronDown, Active, 15)
                 }
             }
-            CopyTextButton("复制 $name", value)
+            CopyTextButton(uiText(R.string.pluginviews_copy, name), value)
         }
         if (stacked) {
             // Bound layout work for very large headers, including unbroken tokens.
@@ -73,7 +73,7 @@ private fun HeaderField(name: String, value: String) {
                 if (expanded && (value.length > 4096 || value.count { it == '\n' } >= 80)) BodyText(value)
                 else SelectionContainer {
                     Text(
-                        (if (expanded) value else preview).ifEmpty { "（空值）" },
+                        (if (expanded) value else preview).ifEmpty { uiText(R.string.empty_value) },
                         fontFamily = Mono, fontSize = 13.sp, lineHeight = 20.sp, color = Ink,
                         maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
                         onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow },

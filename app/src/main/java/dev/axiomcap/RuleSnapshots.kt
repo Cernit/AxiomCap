@@ -16,9 +16,9 @@ internal fun CapApp.ruleSnapshot(): Json {
             for (r in rules) {
                 if (!r.optBoolean("Enabled") || !apps.appliesTo(r.str("App"))) continue
                 val scope = if (r.str("Header").isEmpty()) r.conditions()
-                    else r.copy().put("Header", "含头部条件").conditions()
+                    else r.copy().put("Header", uiText(R.string.includes_header_conditions)).conditions()
                 add(json("id" to r.str("ID"), "name" to r.str("Name"), "scope" to scope,
-                    "type" to if (r.str("Action") == "request") "请求断点" else "响应断点"))
+                    "type" to if (r.str("Action") == "request") uiText(R.string.request_breakpoint) else uiText(R.string.response_breakpoint)))
             }
             for (s in enabledScripts.filter { apps.appliesTo(it.appId) }) {
                 add(json("id" to s.id, "name" to s.name, "type" to s.kindTitle, "scope" to s.phase + " · " + s.scope))
@@ -27,7 +27,7 @@ internal fun CapApp.ruleSnapshot(): Json {
         for (p in plugins.enabled) {
             if (!p.pkg.usesRecords && !p.pkg.shapesNetwork || !apps.appliesTo(p.effectiveScope.str("app"))) continue
             if (!control && (p.pkg.rewrites || p.pkg.shapesNetwork)) continue
-            add(json("id" to p.pkg.id, "name" to p.pkg.name, "type" to "插件 · ${p.pkg.version}",
+            add(json("id" to p.pkg.id, "name" to p.pkg.name, "type" to uiText(R.string.rulesnapshots_plugin, p.pkg.version),
                 "scope" to p.effectiveScope.scopeTitle()))
         }
     }
@@ -38,14 +38,14 @@ internal fun CapApp.ruleSnapshot(): Json {
 @Composable
 internal fun RuleSnapshotSheet(app: CapApp, close: () -> Unit) {
     val view = app.book.current
-    Sheet("会话规则记录", close) {
-        Note("下列配置仅供回看。实际命中以每条记录的详情为准。")
-        if (view.snapshots.isEmpty()) Note("此会话没有保存规则版本。")
+    Sheet(uiText(R.string.session_rule_log), close) {
+        Note(uiText(R.string.for_reference_only_open_each_record))
+        if (view.snapshots.isEmpty()) Note(uiText(R.string.no_rule_versions_saved_for_this))
         for ((index, snapshot) in view.snapshots.withIndex()) {
-            val title = if (index == 0) "开始抓包" else "配置变更"
+            val title = if (index == 0) uiText(R.string.start_capture) else uiText(R.string.configuration_changes)
             Section("$title · ${stamp(snapshot.getLong("time"), "HH:mm:ss")}")
             val items = snapshot.getJSONArray("items").objects()
-            if (items.isEmpty()) Note("没有适用的已启用规则。")
+            if (items.isEmpty()) Note(uiText(R.string.no_enabled_rules_apply))
             else GroupCard {
                 items.forEachIndexed { i, item ->
                     if (i > 0) DividerLine()
@@ -55,7 +55,7 @@ internal fun RuleSnapshotSheet(app: CapApp, close: () -> Unit) {
                     }
                 }
             }
-            Note("规则版本 ${snapshot.str("rules").take(8)} · 改写版本 ${snapshot.str("extensions").take(8)}")
+            Note(uiText(R.string.rule_version_rewrite_version, snapshot.str("rules").take(8), snapshot.str("extensions").take(8)))
         }
     }
 }

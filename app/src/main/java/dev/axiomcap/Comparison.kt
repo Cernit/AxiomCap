@@ -53,7 +53,7 @@ internal fun WithRecordComparison(
             throw e
         } catch (e: Exception) {
             requested = null
-            app.message = e.message ?: "无法读取所选记录"
+            app.message = e.message ?: uiText(R.string.cant_read_selected_records)
         }
     }
     Box(Modifier.fillMaxSize()) {
@@ -124,13 +124,13 @@ fun RecordComparer(
     }
     val before = a ?: return
     val after = b ?: return
-    Page("记录对比", close, action = action, footer = {
+    Page(uiText(R.string.compare_records), close, action = action, footer = {
         Dock {
-            Act("重选记录", Modifier.weight(1f), Style.Alt, icon = Glyph.ListFilter, height = 44) {
+            Act(uiText(R.string.reselect), Modifier.weight(1f), Style.Alt, icon = Glyph.ListFilter, height = 44) {
                 restart = true
                 choosing = 0
             }
-            Act("完成", Modifier.weight(1.3f), icon = Glyph.Check, height = 44, click = close)
+            Act(uiText(R.string.done), Modifier.weight(1.3f), icon = Glyph.Check, height = 44, click = close)
         }
     }) {
         ComparisonTable(before, after, replay = false, showTiming = showTiming) {
@@ -163,7 +163,7 @@ internal fun CompareHeader(
                 Label(row.str("Method") + " " + row.title(), size = 12, color = Muted, lines = 2, mono = true)
             Gap(4)
             HLine(space = 6) {
-                if (row.clientCode() > 0) StatusCode(row.clientCode()) else Label(row.str("State"), size = 12, color = Body)
+                if (row.clientCode() > 0) StatusCode(row.clientCode()) else Label(row.str("State").recordLabel(), size = 12, color = Body)
                 if (showTiming && row.hasTiming()) Label(row.optLong("Duration").durationLabel(), size = 12, mono = true,
                     color = if (row.optLong("Duration") >= 500) Active else Muted)
             }
@@ -171,7 +171,7 @@ internal fun CompareHeader(
     }
     HLine(Modifier.fillMaxWidth().gutter(), 6) {
         Side(a, "A", left)
-        TinyButton(Glyph.Compare, "交换", box = 42, onClick = swap)
+        TinyButton(Glyph.Compare, uiText(R.string.comparison_swap), box = 42, onClick = swap)
         Side(b, "B", right)
     }
 }
@@ -197,7 +197,7 @@ private fun ComparePicker(
     // Keep the selected scope stable if a live capture adds or evicts matches.
     val showRelated = retain { !related?.sameRoute.isNullOrEmpty() }
     var laterOnly by retain { mutableStateOf(false) }
-    val labels = if (showRelated) listOf("同类请求", "当前会话", "已加载记录") else listOf("当前会话", "所有内存记录")
+    val labels = if (showRelated) listOf(uiText(R.string.similar_requests), uiText(R.string.comparison_current_session), uiText(R.string.loaded_records)) else listOf(uiText(R.string.comparison_current_session), uiText(R.string.all_in_memory))
     val paged = current == app.viewedSession && app.pagedSession
     var selected by retain { mutableIntStateOf(if (session.isEmpty() && !paged) labels.lastIndex else 0) }
     val request = if (paged && selected == labels.lastIndex - 1)
@@ -213,7 +213,7 @@ private fun ComparePicker(
     var loading by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    Page("选择记录 $slot", back) {
+    Page(uiText(R.string.select_record, slot), back) {
         val list = rememberLazyListState()
         val window = rememberSessionWindow(app, request, list, if (other == null) 1 else 2)
         val page = window?.page
@@ -225,7 +225,7 @@ private fun ComparePicker(
             item {
                 BoxWithConstraints(Modifier.gutter().padding(top = 12.dp)) {
                     val search: @Composable () -> Unit = {
-                        Search(query, "搜索路径、域名或备注", Modifier.fillMaxWidth()) { query = it }
+                        Search(query, uiText(R.string.search_path_domain_or_note), Modifier.fillMaxWidth()) { query = it }
                     }
                     val tabs: @Composable () -> Unit = { Segments(labels, selected, 40) { selected = it } }
                     if (maxWidth / LocalDensity.current.fontScale >= 520.dp) {
@@ -240,19 +240,19 @@ private fun ComparePicker(
                 }
                 if (showRelated && selected == 0) {
                     HLine(Modifier.gutter()) {
-                        Label("仅看后续同目标请求 · ${related?.laterSameTarget.orEmpty().size} 条", Modifier.weight(1f), color = Body)
-                        Toggle(laterOnly, "仅看后续同目标请求") { laterOnly = it }
+                        Label(uiText(R.string.later_requests_to_the_same_target, related?.laterSameTarget.orEmpty().size), Modifier.weight(1f), color = Body)
+                        Toggle(laterOnly, uiText(R.string.comparison_later_requests_to_the_same_target)) { laterOnly = it }
                     }
-                    Note(if (laterOnly) "含查询串的目标相同且开始时间更晚，不能据此认定为业务重试。"
-                        else "同一会话、站点、方法和路径，忽略查询参数。")
-                } else Note("选择一条 HTTP 记录进行本地对比。可先在历史中打开其他会话。")
+                    Note(if (laterOnly) uiText(R.string.these_requests_started_later_and_have)
+                        else uiText(R.string.same_session_site_method_and_path))
+                } else Note(uiText(R.string.select_an_http_record_to_compare))
                 if (loading || window?.busy == true) LoadingProgress()
                 if (issue.isNotEmpty()) Note(issue, true)
                 if (window != null && window.issue.isNotEmpty()) Note(window.issue, true)
             }
             if (count == 0 && window?.busy != true && window?.issue.isNullOrEmpty()) item {
-                Empty(Glyph.Compare, "没有可选的记录", if (query.isNotBlank()) "请尝试其他关键词或切换范围。"
-                    else "需要两条不同的 HTTP 记录，等待处理的断点不参与对比。")
+                Empty(Glyph.Compare, uiText(R.string.no_records_available), if (query.isNotBlank()) uiText(R.string.try_another_keyword_or_scope)
+                    else uiText(R.string.select_two_different_http_records_pending))
             }
             items(count, key = { (page?.get(it) ?: choices.getOrNull(it))?.str("ID") ?: "loading-$it" }) { i ->
                 val row = page?.get(i) ?: choices.getOrNull(i)
@@ -266,7 +266,7 @@ private fun ComparePicker(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                issue = e.message ?: "读取记录失败"
+                                issue = e.message ?: uiText(R.string.cant_read_record)
                             } finally {
                                 loading = false
                             }
@@ -286,7 +286,7 @@ private fun CompareSource(app: CapApp, x: Json, slot: String, click: (() -> Unit
             HLine(space = 7) {
                 Label(x.str("Method").ifBlank { "HTTP" }, color = x.methodColor(), mono = true)
                 Label(x.str("Path").ifEmpty { x.title() }, Modifier.weight(1f), mono = true, lines = 2)
-                if (x.clientCode() > 0) StatusCode(x.clientCode()) else Label(x.str("State"), size = 12, color = Body)
+                if (x.clientCode() > 0) StatusCode(x.clientCode()) else Label(x.str("State").recordLabel(), size = 12, color = Body)
             }
             Gap(3)
             Label(x.str("Origin").ifEmpty { x.title() }, size = 12, color = Muted, lines = 1)
@@ -315,13 +315,13 @@ fun Comparison(
     var reversed by remember { mutableStateOf(false) }
     PreviewPage(
         app,
-        "重放对比",
+        uiText(R.string.compare_replay),
         back,
-        action = { TinyButton(Glyph.History, "重放记录详情", onClick = detail) },
+        action = { TinyButton(Glyph.History, uiText(R.string.replay_details), onClick = detail) },
         footer = {
             Footer(
-                "再次编辑",
-                if (parent == null) "返回列表" else "查看原记录",
+                uiText(R.string.edit_again),
+                if (parent == null) uiText(R.string.back_to_list) else uiText(R.string.comparison_view_original),
                 { if (parent != null) app.selected = parent.str("ID") else back() },
                 x.optBoolean("CanReplay"),
                 edit,
@@ -333,13 +333,13 @@ fun Comparison(
         ComparisonTable(before, after, replay = true, reversed = reversed, detail = detail) {
             if (before != null) {
                 CompareHeader(app, before, after) { reversed = !reversed }
-                Label(if (reversed) "A 重放 · B 原记录" else "A 原记录 · B 重放", Modifier.gutter(), 12, Muted)
+                Label(if (reversed) uiText(R.string.a_replay_b_original) else uiText(R.string.a_original_b_replay), Modifier.gutter(), 12, Muted)
             } else {
                 RequestTitle(app, x)
-                Note("原记录不在当前内存中。", true)
+                Note(uiText(R.string.original_record_no_longer_in_memory), true)
             }
-            if (x.str("State") != "已完成") Note(x.str("State") + "  " + x.str("Note"), true)
-            if (x.str("State") == "重放失败") Note("请求可能已到达服务端，请先核对处理结果，避免重复提交。", true)
+            if (x.str("State") != "已完成") Note(x.str("State").recordLabel() + "  " + x.str("Note").recordLabel(), true)
+            if (x.str("State") == "重放失败") Note(uiText(R.string.the_server_may_have_received_the), true)
         }
     }
 }
@@ -373,9 +373,9 @@ internal fun ComparisonTable(
             }
         }
     }
-    val labels = if (!replay) "A" to "B" else if (reversed) "重放" to "原记录" else "原记录" to "重放"
-    val tabs = if (response) listOf("响应头", "响应正文", "原始字节")
-        else listOf("请求参数", "请求头", "请求正文", "原始字节")
+    val labels = if (!replay) "A" to "B" else if (reversed) uiText(R.string.replay) to uiText(R.string.original) else uiText(R.string.original) to uiText(R.string.replay)
+    val tabs = if (response) listOf(uiText(R.string.response_headers), uiText(R.string.response_body), uiText(R.string.raw_bytes))
+        else listOf(uiText(R.string.request_parameters), uiText(R.string.request_headers), uiText(R.string.request_body), uiText(R.string.raw_bytes))
     val offset = if (response) 1 else 0
     val versionKey = if (response) "Delivered" else "Sent"
     val versions = listOfNotNull(a, b).any {
@@ -388,20 +388,20 @@ internal fun ComparisonTable(
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             heading()
-            Tabs(listOf("请求", "响应"), if (response) 1 else 0) {
+            Tabs(listOf(uiText(R.string.request), uiText(R.string.response)), if (response) 1 else 0) {
                 response = it == 1
                 if (response && part == ComparePart.PARAMETERS) part = ComparePart.BODY
                 edited = false
             }
             if (versions) {
-                val label = if (response) "比较实际交付版本" else "比较实际发送版本"
+                val label = if (response) uiText(R.string.compare_delivered_versions) else uiText(R.string.compare_sent_versions)
                 HLine(Modifier.gutter()) {
                     Label(label, Modifier.weight(1f), color = Body)
                     Toggle(edited, label) { edited = it }
                 }
             }
             if (response && listOfNotNull(a, b).any { it.isNull("Response") && !it.isNull("Delivered") })
-                Note("无上游响应的记录使用本地交付版本。")
+                Note(uiText(R.string.records_without_upstream_responses_use_local))
             Box(Modifier.gutter().padding(top = 10.dp)) {
                 Segments(tabs, part.ordinal - offset, 36) { part = ComparePart.entries[it + offset] }
             }
@@ -417,13 +417,13 @@ internal fun ComparisonTable(
             val visible = if (only) changed else fields
             item {
                 HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 48.dp), 7) {
-                    val count = if (byteMode) "${result.byteChanges} 字节不同" else "${visible.size} 个字段"
+                    val count = if (byteMode) uiText(R.string.different_bytes, result.byteChanges) else uiText(R.string.comparison_fields, visible.size)
                     Label(count, Modifier.weight(1f), 13, Muted)
-                    Label("只看差异", size = 13, color = Body)
-                    Toggle(only, "仅看差异") { only = it }
+                    Label(uiText(R.string.differences_only), size = 13, color = Body)
+                    Toggle(only, uiText(R.string.show_differences_only)) { only = it }
                 }
                 result.notices.forEach { Note(it) }
-                if (visible.isEmpty()) Note(if (fields.isEmpty()) "没有可比较的内容。" else "已比较的内容没有差异。")
+                if (visible.isEmpty()) Note(if (fields.isEmpty()) uiText(R.string.nothing_to_compare) else uiText(R.string.no_differences_found))
             }
             items(visible) { field ->
                 val delta = if (showTiming && summary.getOrNull(1) === field) result.durationDeltaMs ?: 0L else 0L
@@ -432,15 +432,15 @@ internal fun ComparisonTable(
         }
         item {
             Gap(12)
-            if (detail != null) InfoRow("查看重放请求与响应", "记录详情", click = detail)
+            if (detail != null) InfoRow(uiText(R.string.view_replay_request_and_response), uiText(R.string.record_details), click = detail)
             Gap(12)
         }
     }
     expanded?.let { f ->
-        Sheet("差异详情", { expanded = null }) {
+        Sheet(uiText(R.string.difference_details), { expanded = null }) {
             Label(f.name, Modifier.gutter(), mono = true)
             listOf(labels.first to f.a, labels.second to f.b).forEach { (label, value) ->
-                Section(label) { if (value != null) CopyTextButton("复制$label", value) }
+                Section(label) { if (value != null) CopyTextButton(uiText(R.string.copy, label), value) }
                 BodyText(value ?: "—")
             }
         }
@@ -449,12 +449,13 @@ internal fun ComparisonTable(
 
 internal fun Differences.formattedSummary(): List<FieldDiff> = summary.mapIndexed { index, f ->
     when (index) {
-        1 -> f.copy(name = "耗时", a = f.a?.let { "$it ms" }, b = f.b?.let { "$it ms" })
+        0 -> f.copy(name = f.name.recordLabel())
+        1 -> f.copy(name = uiText(R.string.comparison_duration), a = f.a?.let { "$it ms" }, b = f.b?.let { "$it ms" })
         2 -> {
             val left = f.a?.let { bytes(it.toLong()) }
             val right = f.b?.let { bytes(it.toLong()) }
-            if (f.changed && left == right) f.copy(name = "响应大小", a = "${f.a} B", b = "${f.b} B")
-            else f.copy(name = "响应大小", a = left, b = right)
+            if (f.changed && left == right) f.copy(name = uiText(R.string.response_size), a = "${f.a} B", b = "${f.b} B")
+            else f.copy(name = uiText(R.string.response_size), a = left, b = right)
         }
         else -> f
     }
@@ -469,9 +470,9 @@ private fun DifferenceRow(field: FieldDiff, delta: Long, expand: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = expand).gutter().padding(vertical = 6.dp)) {
         HLine {
             Label(field.name, Modifier.weight(1f), color = Body, mono = true, lines = 3)
-            if (delta != 0L) Label(if (delta < 0L) "减少 ${-delta} ms" else "增加 $delta ms",
+            if (delta != 0L) Label(if (delta < 0L) uiText(R.string.ms_faster, -delta) else uiText(R.string.ms_slower, delta),
                 size = 12, color = if (delta < 0) Green else Danger)
-            if (long) Label("展开", size = 12, color = Active)
+            if (long) Label(uiText(R.string.expand), size = 12, color = Active)
         }
         Gap(6)
         if (bytes || long) {
@@ -499,7 +500,7 @@ private fun DiffValue(
         buildAnnotatedString {
             val style = SpanStyle(color = color, fontWeight = FontWeight.SemiBold)
             if (value == null) append("—")
-            else if (value.isEmpty()) append("（空）")
+            else if (value.isEmpty()) append(uiText(R.string.empty))
             else if (bytes) {
                 append(value)
                 for (i in 0 until value.lastIndex step 3) {

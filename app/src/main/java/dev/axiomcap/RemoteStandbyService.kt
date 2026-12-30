@@ -38,7 +38,7 @@ internal class RemoteStandby(private val app: CapApp) {
     fun configure(on: Boolean) {
         issue = ""
         if (on && !notificationsAllowed()) {
-            issue = "需允许远程待命通知，请在系统设置中开启。"
+            issue = uiText(R.string.allow_remote_standby_notifications_in_system)
             return
         }
         app.workspace.saveDomain("standby", json("standby" to on))
@@ -60,7 +60,7 @@ internal class RemoteStandby(private val app: CapApp) {
             }
             if (opening) {
                 window = state.window
-                if (!publish()) failed("网络已变化，无法恢复远程待命。")
+                if (!publish()) failed(uiText(R.string.network_changed_cant_restore_remote_standby))
                 checkHost()
                 return
             }
@@ -76,19 +76,19 @@ internal class RemoteStandby(private val app: CapApp) {
             val token = request
             try {
                 notifications.createNotificationChannel(
-                    NotificationChannel(CHANNEL, "远程待命", NotificationManager.IMPORTANCE_LOW))
+                    NotificationChannel(CHANNEL, uiText(R.string.remote_standby), NotificationManager.IMPORTANCE_LOW))
                 if (!notificationsAllowed()) {
-                    failed("通知不可用，当前仅提供普通远程连接。")
+                    failed(uiText(R.string.notifications_unavailable_regular_remote_access_only))
                     return
                 }
                 checkNotNull(app.startForegroundService(Intent(app, RemoteStandbyService::class.java)
                     .setAction(START).putExtra("request", token)))
                 app.tasks.launch {
                     delay(10_000)
-                    if (request == token && !active) failed("待命服务启动超时，请重新开启保活。")
+                    if (request == token && !active) failed(uiText(R.string.standby_startup_timed_out_enable_keep))
                 }
             } catch (_: Exception) {
-                failed("系统未允许启动待命服务，请在工作区重新开启保活。")
+                failed(uiText(R.string.system_denied_standby_startup_enable_keep))
             }
         }
         checkHost()
@@ -96,7 +96,7 @@ internal class RemoteStandby(private val app: CapApp) {
 
     fun checkHost() {
         if (window.isEmpty()) return
-        if (active && !notificationsAllowed()) failed("通知已关闭，待命已停止。")
+        if (active && !notificationsAllowed()) failed(uiText(R.string.notifications_disabled_standby_stopped))
         if (!canStartInBackground()) restrictStart()
     }
 
@@ -111,7 +111,7 @@ internal class RemoteStandby(private val app: CapApp) {
     fun restrictStart() {
         if (!backgroundStart) return
         backgroundStart = false
-        issue = "系统限制后台启动。仍可查询，开始抓包请打开手机工作区。"
+        issue = uiText(R.string.system_restricts_background_starts_queries_remain)
         publish()
     }
 
@@ -129,16 +129,16 @@ internal class RemoteStandby(private val app: CapApp) {
         if (intent.action != START || active) return
         val state = app.remote.state
         if (window != state.window || !notificationsAllowed()) {
-            failed("待命条件已变化，请重新检查通知和远程连接。")
+            failed(uiText(R.string.standby_conditions_changed_check_notifications_and))
             return
         }
         try {
             service.promote(request)
             owner = service
             backgroundStart = canStartInBackground()
-            if (!publish()) failed("远程连接已结束。")
+            if (!publish()) failed(uiText(R.string.remote_connection_ended))
         } catch (_: Exception) {
-            failed("无法显示前台通知，未启用独立待命。")
+            failed(uiText(R.string.cant_show_a_foreground_notification_standalone))
         }
     }
 
@@ -170,7 +170,7 @@ internal class RemoteStandby(private val app: CapApp) {
         owner = null
         backgroundStart = false
         publish()
-        issue = "待命服务已中断，远程连接已关闭。"
+        issue = uiText(R.string.standby_service_interrupted_remote_access_turned)
         app.remote.stop()
     }
 }
@@ -194,7 +194,7 @@ class RemoteStandbyService : Service() {
                 try {
                     startForeground(NOTICE, Notification.Builder(this, CHANNEL)
                         .setSmallIcon(R.drawable.notify)
-                        .setContentTitle("AxiomCap · 正在结束待命")
+                        .setContentTitle(uiText(R.string.axiomcap_ending_standby))
                         .build())
                 } catch (_: RuntimeException) {
                     // Android may have withdrawn foreground eligibility too.
@@ -215,11 +215,11 @@ class RemoteStandbyService : Service() {
                 .setData("axiomcap://remote/$request".toUri()).putExtra("request", request), flags)
         val notice = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.notify)
-            .setContentTitle("AxiomCap · 远程待命")
-            .setContentText("点按管理已配对的电脑或关闭远程")
+            .setContentTitle(uiText(R.string.axiomcap_remote_standby))
+            .setContentText(uiText(R.string.tap_to_manage_paired_computers_or))
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(manage)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .addAction(Notification.Action.Builder(null, "关闭远程", stop).build())
+            .addAction(Notification.Action.Builder(null, uiText(R.string.turn_off_remote_access), stop).build())
             .apply {
                 if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             }

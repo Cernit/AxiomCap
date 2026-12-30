@@ -19,17 +19,17 @@ internal fun RepeaterOverview(
     val open = requestOpener(app)
     @Composable
     fun NewRequest() {
-        Setting("新建空白请求", Glyph.Plus, tone = Tone.ORANGE) { state.blank() }
+        Setting(uiText(R.string.new_blank_request), Glyph.Plus, tone = Tone.ORANGE) { state.blank() }
     }
     @Composable
-    fun SelectRequest() = Setting("从记录选择", Glyph.FileCode2, tone = Tone.BLUE, onClick = pick)
+    fun SelectRequest() = Setting(uiText(R.string.choose_from_records), Glyph.FileCode2, tone = Tone.BLUE, onClick = pick)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 14.dp)) {
         item {
             val waiting = app.book.current.waiting.size
-            if (waiting > 0) Notice("$waiting 个标签未恢复，请检查原记录或关闭其他标签后重试。", Tone.GOLD) {
+            if (waiting > 0) Notice(uiText(R.string.tabs_not_restored_check_the_original, waiting), Tone.GOLD) {
                 nav.switchSession(destination.id, WorkspaceTab.REPEATER)
             }
-            if (destination.temporary) Note("临时工作区仅保留在内存中。")
+            if (destination.temporary) Note(uiText(R.string.the_temporary_workspace_is_kept_in))
             Gap(if (compact) 6 else 12)
             GroupCard {
                 if (compact) {
@@ -45,14 +45,14 @@ internal fun RepeaterOverview(
                 }
             }
             if (state.archive.loading) LoadingProgress {
-                Note("正在读取此会话的重发记录…")
+                Note(uiText(R.string.reading_repeater_history_for_this_session))
             }
             if (state.archive.issue.isNotEmpty()) {
                 Note(state.archive.issue, true)
-                Box(Modifier.gutter()) { Link("重试", Active) { state.refreshArchive(retry = true) } }
+                Box(Modifier.gutter()) { Link(uiText(R.string.retry), Active) { state.refreshArchive(retry = true) } }
             }
-            if (entries.isNotEmpty() || archived > 0) Section("重发请求") {
-                if (archived > 0) Link("全部重发", Active, Glyph.Database) {
+            if (entries.isNotEmpty() || archived > 0) Section(uiText(R.string.resend_request)) {
+                if (archived > 0) Link(uiText(R.string.all_replays), Active, Glyph.Database) {
                     nav.recording = destination.id
                     nav.push(WorkspacePage.RECORDED_REPLAYS)
                 }
@@ -60,7 +60,7 @@ internal fun RepeaterOverview(
         }
         if (state.archive.loading) return@LazyColumn
         if (entries.isEmpty() && state.archive.issue.isEmpty()) item {
-            Empty(Glyph.Repeat2, "暂无重发请求", "点「从记录选择」添加已有请求，或新建空白请求。")
+            Empty(Glyph.Repeat2, uiText(R.string.no_requests_yet), uiText(R.string.tap_choose_from_records_to_add))
         }
         items(entries, key = { it.key }) { entry ->
             RepeaterEntryRow(entry) { open(entry) }
@@ -76,10 +76,10 @@ internal fun RepeaterEntryRow(entry: RepeaterEntry, open: () -> Unit) {
     val title = tab?.name?.ifBlank { null } ?: row?.str("Path") ?: tab?.title.orEmpty()
     val subtitle = row?.str("Origin") ?: tab?.request?.authority?.substringAfterLast('@').orEmpty()
     val status = when {
-        tab?.sending == true -> "发送中"
-        tab?.hasUnsentEdits == true -> "草稿"
-        count > 0 -> "$count 次发送"
-        else -> "未发送"
+        tab?.sending == true -> uiText(R.string.sending)
+        tab?.hasUnsentEdits == true -> uiText(R.string.draft)
+        count > 0 -> uiText(R.string.sends, count)
+        else -> uiText(R.string.unsent)
     }
     HLine(Modifier.fillMaxWidth().clickable(onClick = open).gutter().padding(vertical = 13.dp), 9) {
         Column(Modifier.weight(1f)) {
@@ -89,7 +89,7 @@ internal fun RepeaterEntryRow(entry: RepeaterEntry, open: () -> Unit) {
                     mono = true, bold = true, size = 14, lines = 1)
                 Label(title, Modifier.weight(1f), 14, mono = tab?.name.isNullOrEmpty(), lines = 2)
                 if (count > 0 && row != null) {
-                    Label(row.clientCode().takeIf { it > 0 }?.toString() ?: row.str("State"),
+                    Label(row.clientCode().takeIf { it > 0 }?.toString() ?: row.str("State").recordLabel(),
                         color = if (row.isFailure()) Danger else Body, mono = true, size = 13)
                 }
             }
@@ -101,7 +101,7 @@ internal fun RepeaterEntryRow(entry: RepeaterEntry, open: () -> Unit) {
         Column(horizontalAlignment = Alignment.End) {
             Label(status, color = if (count > 0) Active else Body, size = 13)
             Gap(4)
-            if (tab != null) Label("标签 ${tab.number} · 已打开", color = Active, size = 12)
+            if (tab != null) Label(uiText(R.string.tab_open, tab.number), color = Active, size = 12)
             else if (row != null) Label(stamp(row.optLong("At"), "HH:mm:ss"), color = Muted, size = 12, mono = true)
         }
         IconLine(Glyph.ChevronRight, Faint, 16)
@@ -122,17 +122,17 @@ internal fun RequestPicker(nav: WorkspaceNavigator, destination: RepeaterDestina
         app.selectRows(candidates, RecordFilter(query), preserveOrder = true)
     }
     Gap(8)
-    Search(query, "搜索主机、方法或路径", Modifier.fillMaxWidth().gutter()) {
+    Search(query, uiText(R.string.search_host_method_or_path), Modifier.fillMaxWidth().gutter()) {
         if (it.length <= 256) query = it
     }
     val open = requestOpener(app, close)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 14.dp)) {
         if (rows.isEmpty()) item {
-            if (query.isNotBlank()) Note("没有匹配的请求，请更换关键词。")
+            if (query.isNotBlank()) Note(uiText(R.string.no_matches_try_another_keyword))
             else {
-                Note("当前没有可选择的 HTTP 请求。可切换会话后再选择。")
+                Note(uiText(R.string.no_http_requests_available_try_switching))
                 Box(Modifier.gutter()) {
-                    Link("切换会话", Active, Glyph.History) {
+                    Link(uiText(R.string.switch_session), Active, Glyph.History) {
                         close()
                         nav.navigate(WorkspaceTab.HISTORY)
                     }
@@ -155,7 +155,7 @@ internal fun requestOpener(app: CapApp, close: () -> Unit = {}): (RepeaterEntry)
     var issue by remember { mutableStateOf("") }
     if (loading) LoadingProgress()
     if (issue.isNotBlank()) Note(issue, true)
-    if (state.full) Note("已打开 $REPEATER_LIMIT 个标签，请先关闭一个。", true)
+    if (state.full) Note(uiText(R.string.open_tabs_close_one_first, REPEATER_LIMIT), true)
     return { entry ->
         if (!loading) {
             loading = true
@@ -173,14 +173,14 @@ internal fun requestOpener(app: CapApp, close: () -> Unit = {}): (RepeaterEntry)
                             val row = requireNotNull(entry.row)
                             val source = RepeaterSource(row.str("Session"), row.str("ID"))
                             val detail = withContext(Dispatchers.Default) { localDetail(source.id) }
-                            check(source.matches(detail)) { "此请求已变化，请重新选择。" }
+                            check(source.matches(detail)) { uiText(R.string.request_changed_select_again) }
                             if (state.open(detail)) close()
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    issue = e.message ?: "无法载入请求"
+                    issue = e.message ?: uiText(R.string.cant_load_request)
                 } finally {
                     loading = false
                 }

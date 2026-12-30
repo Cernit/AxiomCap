@@ -74,19 +74,19 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator) {
     if (id.isEmpty() || !active && session == null) {
         Column(Modifier.fillMaxSize().background(Paper)) {
             SessionBar(nav) {
-                Link("练习", Active, Glyph.BookOpen) { nav.push(WorkspacePage.PRACTICE) }
+                Link(uiText(R.string.analysis_practice), Active, Glyph.BookOpen) { nav.push(WorkspacePage.PRACTICE) }
                 MoreButton { nav.push(WorkspacePage.MORE) }
             }
             Scroll {
-                Empty(Glyph.ChartNoAxesColumn, "选择要分析的会话", "打开已有会话，或点右上角「练习」体验离线分析。") {
-                    Act("选择会话", Modifier.widthIn(min = 164.dp), icon = Glyph.History) {
+                Empty(Glyph.ChartNoAxesColumn, uiText(R.string.select_a_session_to_analyze), uiText(R.string.open_a_session_or_tap_practice)) {
+                    Act(uiText(R.string.select_session), Modifier.widthIn(min = 164.dp), icon = Glyph.History) {
                         nav.sessions()
                     }
                 }
                 GroupCard {
-                    Setting("导入记录", Glyph.FileInput, subtitle = "HAR · JSON · HTTP") { nav.launch(Feature.IMPORT) }
+                    Setting(uiText(R.string.import_records), Glyph.FileInput, subtitle = "HAR · JSON · HTTP") { nav.launch(Feature.IMPORT) }
                     DividerLine()
-                    Setting("开始新抓包", Glyph.Activity) { nav.navigate(WorkspaceTab.CAPTURE) }
+                    Setting(uiText(R.string.start_a_new_capture), Glyph.Activity) { nav.navigate(WorkspaceTab.CAPTURE) }
                 }
             }
         }
@@ -119,9 +119,9 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator) {
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
                     issue = when (e.message) {
-                        "timeout" -> "读取超时"
-                        "revision_conflict" -> "记录或类型库已更新"
-                        else -> "暂时无法读取当前会话"
+                        "timeout" -> uiText(R.string.read_timed_out)
+                        "revision_conflict" -> uiText(R.string.records_or_type_library_changed)
+                        else -> uiText(R.string.session_temporarily_unavailable)
                     }
                 }
                 if (active) delay(750)
@@ -149,7 +149,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator) {
                 }) { view.archived = null }
                 index != null && trace != null -> TracePage(nav, index, trace) { view.trace = it }
                 index != null && visit != null -> pages.SaveableStateProvider("visit") {
-                    Page("操作", {
+                    Page(uiText(R.string.actions), {
                         pages.removeState("visit")
                         view.visiting = null
                     }, action = { QuestionLink(nav) }) {
@@ -165,7 +165,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator) {
                 else -> Column(Modifier.fillMaxSize().background(Paper)) {
                     AnalysisHeader(nav, session)
                     Tabs(AnalysisTab.entries.map { it.title }, tab.ordinal) { select(AnalysisTab.entries[it]) }
-                    if (issue.isNotEmpty()) Notice("无法更新分析 · $issue · 点击重试", Tone.GOLD) {
+                    if (issue.isNotEmpty()) Notice(uiText(R.string.cant_update_analysis_tap_to_retry, issue), Tone.GOLD) {
                         issue = ""
                         retry++
                     }
@@ -196,53 +196,53 @@ private fun AnalysisHeader(nav: WorkspaceNavigator, session: Session?) {
     val compact = width < 380.dp
     if (practice) {
         HLine(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = 16.dp, end = 6.dp), 0) {
-            HLine(Modifier.weight(1f).semantics { contentDescription = "切换练习记录" }
+            HLine(Modifier.weight(1f).semantics { contentDescription = uiText(R.string.switch_practice_data) }
                 .clickable { nav.push(WorkspacePage.SOURCES) }.heightIn(min = 48.dp), 5) {
                 Label(session?.displayTitle(app::label).orEmpty(), Modifier.weight(1f, false), 15, bold = true, lines = 2)
-                if (!compact) Tag("临时")
+                if (!compact) Tag(uiText(R.string.temporary))
                 IconLine(Glyph.ChevronDown, Muted, 15)
             }
             QuestionLink(nav, compact)
-            TinyButton(Glyph.LayoutGrid, "分析工具", box = 44) { tools = true }
+            TinyButton(Glyph.LayoutGrid, uiText(R.string.analysis_tools), box = 44) { tools = true }
             HLine(Modifier.clip(Soft).clickable(role = Role.Button, onClick = nav::back)
-                .semantics { contentDescription = "退出练习" }.heightIn(min = 46.dp).padding(horizontal = 9.dp)) {
-                Label("退出", size = 14, color = Body)
+                .semantics { contentDescription = uiText(R.string.exit_practice) }.heightIn(min = 46.dp).padding(horizontal = 9.dp)) {
+                Label(uiText(R.string.exit), size = 14, color = Body)
             }
         }
-    } else SessionBar(nav, detail = if (total > rows.size) "已加载 ${rows.size} / $total 条" else "") {
-        Link("练习", Active, if (compact) null else Glyph.BookOpen) { nav.push(WorkspacePage.PRACTICE) }
-        TinyButton(Glyph.LayoutGrid, "分析工具", box = 44) { tools = true }
+    } else SessionBar(nav, detail = if (total > rows.size) uiText(R.string.loaded, rows.size, total) else "") {
+        Link(uiText(R.string.analysis_practice), Active, if (compact) null else Glyph.BookOpen) { nav.push(WorkspacePage.PRACTICE) }
+        TinyButton(Glyph.LayoutGrid, uiText(R.string.analysis_tools), box = 44) { tools = true }
         MoreButton { nav.push(WorkspacePage.MORE) }
     }
-    if (tools) Sheet("分析工具", { tools = false }) {
+    if (tools) Sheet(uiText(R.string.analysis_tools), { tools = false }) {
         fun open(page: WorkspacePage) {
             tools = false
             nav.push(page)
         }
         GroupCard {
             if (!practice && app.book.current.snapshots.isNotEmpty()) {
-                Setting("会话规则记录", Glyph.SlidersHorizontal) { open(WorkspacePage.RULE_SNAPSHOT) }
+                Setting(uiText(R.string.session_rule_log), Glyph.SlidersHorizontal) { open(WorkspacePage.RULE_SNAPSHOT) }
                 DividerLine()
             }
-            Setting("详细站点地图", Glyph.Network, "按目录浏览") { open(WorkspacePage.SITES) }
+            Setting(uiText(R.string.detailed_site_map), Glyph.Network, uiText(R.string.browse_folders)) { open(WorkspacePage.SITES) }
             DividerLine()
-            Setting("记录对比", Glyph.Columns2, "手动选择报文") { open(WorkspacePage.COMPARE) }
+            Setting(uiText(R.string.compare_records), Glyph.Columns2, uiText(R.string.choose_exchanges)) { open(WorkspacePage.COMPARE) }
             DividerLine()
-            Setting("消息历史", Glyph.MessagesSquare, "WebSocket · MQTT") { open(WorkspacePage.MESSAGES) }
+            Setting(uiText(R.string.message_history), Glyph.MessagesSquare, "WebSocket · MQTT") { open(WorkspacePage.MESSAGES) }
             DividerLine()
-            Setting("抓包诊断", Glyph.Stethoscope) { open(WorkspacePage.DIAGNOSIS) }
+            Setting(uiText(R.string.capture_diagnostics), Glyph.Stethoscope) { open(WorkspacePage.DIAGNOSIS) }
             DividerLine()
-            Setting("请求时间线", Glyph.ChartGantt, "瀑布图 · 耗时排行") {
+            Setting(uiText(R.string.request_timeline), Glyph.ChartGantt, uiText(R.string.waterfall_slow_requests)) {
                 if (!practice) app.timelineMode = true
                 open(WorkspacePage.TIMELINE)
             }
             if (app.plugins.tools.any { it.needsSession }) {
                 DividerLine()
-                Setting("插件工具", Glyph.Puzzle) { tools = false; nav.extensions.tools() }
+                Setting(uiText(R.string.plugin_tools), Glyph.Puzzle) { tools = false; nav.extensions.tools() }
             }
             if (rows.isNotEmpty()) {
                 DividerLine()
-                Setting("导出会话", Glyph.Share) { open(WorkspacePage.EXPORT) }
+                Setting(uiText(R.string.sessionexport_export_session), Glyph.Share) { open(WorkspacePage.EXPORT) }
             }
         }
         if (app.plugins.tagIndex.enabled) TagOverview(nav, rows) { tools = false }
@@ -254,13 +254,13 @@ internal fun AnalysisSources(nav: WorkspaceNavigator) {
     val app = nav.app
     val practice = app.practice
     if (practice != null) {
-        Sheet("切换练习记录", nav::back) {
-            Note("临时记录不会写入历史。退出练习后，标记和备注也会清除。")
+        Sheet(uiText(R.string.switch_practice_data), nav::back) {
+            Note(uiText(R.string.practice_records_stay_out_of_history))
             GroupCard {
                 practice.sessions.forEachIndexed { index, session ->
                     val sample = checkNotNull(session.practice)
                     if (index > 0) DividerLine()
-                    Setting(sample.title, Glyph.FileJson, subtitle = "${session.count} 条 · ${sample.format.tab}",
+                    Setting(sample.title, Glyph.FileJson, subtitle = uiText(R.string.session_count_summary, session.count, sample.format.tab),
                         trailing = {
                             if (sample == practice.sample) IconLine(Glyph.CircleCheck, Active, 19)
                             else IconLine(Glyph.ChevronRight, Muted, 16)

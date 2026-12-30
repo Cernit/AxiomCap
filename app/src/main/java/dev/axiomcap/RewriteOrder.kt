@@ -2,16 +2,18 @@ package dev.axiomcap
 
 import org.json.JSONArray
 
-internal enum class RewriteStage(val key: String, val title: String) {
-    REQUEST("request", "请求"),
-    RESPONSE("response", "响应"),
+internal enum class RewriteStage(val key: String, private val titleRes: Int) {
+    REQUEST("request", R.string.request),
+    RESPONSE("response", R.string.response);
+
+    val title get() = uiText(titleRes)
 }
 
 internal val UserScript.extensionKey get() = "script:$id"
 internal val AppPlugin.extensionKey get() = "plugin:${pkg.id}"
 internal val UserScript.kindTitle get() = when {
-    plugin != null -> "快速改包"
-    quick -> "按规则改写"
+    plugin != null -> uiText(R.string.quick_edit)
+    quick -> uiText(R.string.rule_based_rewrite)
     else -> "JavaScript"
 }
 
@@ -24,8 +26,8 @@ internal data class RewriteScope(val app: String, val host: String, val method: 
         fields[it].isEmpty() || other.fields[it].isEmpty() || fields[it] == other.fields[it]
     }
 
-    val title get() = listOf(app.ifBlank { "全部应用" }, method.ifBlank { "所有方法" },
-        host.ifBlank { "所有主机" } + path).joinToString(" · ")
+    val title get() = listOf(app.ifBlank { uiText(R.string.all_apps) }, method.ifBlank { uiText(R.string.all_methods) },
+        host.ifBlank { uiText(R.string.all_hosts) } + path).joinToString(" · ")
 }
 
 internal data class RewriteEntry(
@@ -54,7 +56,7 @@ internal class RewritePlan(scripts: List<UserScript>, plugins: List<AppPlugin>, 
             for (plugin in plugins) {
                 if (stage.key !in plugin.pkg.kinds) continue
                 val scope = plugin.scope
-                add(RewriteEntry(plugin.extensionKey, plugin.pkg.name, "插件", plugin.enabled,
+                add(RewriteEntry(plugin.extensionKey, plugin.pkg.displayName, uiText(R.string.rewriteorder_plugin), plugin.enabled,
                     RewriteScope(scope.str("app"), scope.str("host"), scope.str("method"), scope.str("path"))))
             }
         }
@@ -72,11 +74,11 @@ internal class RewritePlan(scripts: List<UserScript>, plugins: List<AppPlugin>, 
         if (!item.enabled && !enabling) return null
         val earlier = items.take(index).filter { it.enabled && it.scope.overlaps(item.scope) }
         val blocker = earlier.find { it.scope.covers(item.scope) }
-        if (blocker != null) return "${stage.title}改写不会执行，已由「${blocker.name}」覆盖"
-        if (earlier.isNotEmpty()) return "${stage.title}范围部分重叠，重叠时优先执行「${earlier.first().name}」"
+        if (blocker != null) return uiText(R.string.rewrite_overridden_by, stage.title, blocker.name)
+        if (earlier.isNotEmpty()) return uiText(R.string.scope_overlaps_takes_priority_on_matches, stage.title, earlier.first().name)
         if (enabling) {
             val next = items.drop(index + 1).firstOrNull { it.enabled && it.scope.overlaps(item.scope) }
-            if (next != null) return "${stage.title}范围与「${next.name}」重叠，启用后本项优先"
+            if (next != null) return uiText(R.string.scope_overlaps_with_this_takes_priority, stage.title, next.name)
         }
         return null
     }

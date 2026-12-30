@@ -57,7 +57,7 @@ internal fun VisibleSessionTags(app: CapApp, window: SessionWindow, list: LazyLi
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                window.labelIssue = "部分插件标签未能读取。"
+                window.labelIssue = uiText(R.string.some_plugin_tags_were_unreadable)
             }
         }
     }
@@ -101,7 +101,7 @@ internal fun sessionTagStats(app: CapApp): Pair<TagStats, String> {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            issue = mutationMessage(e.message ?: "标签统计中断，请重新打开。")
+            issue = mutationMessage(e.message ?: uiText(R.string.tag_statistics_interrupted_reopen_to_retry))
         }
     }
     return stats to issue

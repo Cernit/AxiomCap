@@ -26,11 +26,11 @@ private data class Choice(val name: String, val id: String, val uid: Int) {
 @Composable
 fun CaptureTargetPicker(app: CapApp, close: () -> Unit) {
     val initial = remember { app.setup.apps }
-    AppPickerSheet(app, initial.mode, initial.packages, "选择目标应用", true, false, close) { mode, ids ->
+    AppPickerSheet(app, initial.mode, initial.packages, uiText(R.string.select_target_apps), true, false, close) { mode, ids ->
         val apps = CaptureApps(mode, ids)
         when {
             app.debug || app.busy || apps == app.setup.apps -> close()
-            initial != app.setup.apps -> app.message = "目标已变更，请重新打开后选择。"
+            initial != app.setup.apps -> app.message = uiText(R.string.target_changed_reopen_to_select_again)
             else -> app.workspace.save(json("target" to apps.selection()), done = close)
         }
     }
@@ -43,7 +43,7 @@ internal fun UnpinTargetPicker(
     close: () -> Unit,
     pick: (CaptureApps) -> Unit,
 ) {
-    AppPickerSheet(app, initial.mode, initial.packages, "自定义绕过范围", true, true, close) { mode, ids ->
+    AppPickerSheet(app, initial.mode, initial.packages, uiText(R.string.custom_bypass_scope), true, true, close) { mode, ids ->
         pick(CaptureApps(mode, ids))
         close()
     }
@@ -52,7 +52,7 @@ internal fun UnpinTargetPicker(
 // Rules have a single application condition, independent of capture groups.
 @Composable
 fun AppPicker(
-    app: CapApp, initial: String, close: () -> Unit, title: String = "选择目标应用", pick: (String) -> Unit,
+    app: CapApp, initial: String, close: () -> Unit, title: String = uiText(R.string.select_target_apps), pick: (String) -> Unit,
 ) {
     val mode = if (initial.isEmpty()) AppMode.ALL else AppMode.INCLUDE
     val initialIds = if (initial.isEmpty()) emptySet() else setOf(initial)
@@ -125,7 +125,7 @@ private fun AppPickerSheet(
         modifier = Modifier.fillMaxHeight(if (window.width > window.height) 1f else 0.9f),
         headerAction = { if (inlineActions) Box(Modifier.weight(1.7f)) { actions() } },
         footer = {
-            Footer("确认选择", "取消", close, ready && (allowDuringCapture || !multiple || !app.busy && !app.debug && !app.workspace.saving)) {
+            Footer(uiText(R.string.confirm_selection), uiText(R.string.cancel), close, ready && (allowDuringCapture || !multiple || !app.busy && !app.debug && !app.workspace.saving)) {
                 pick(mode, if (all) emptySet() else members)
             }
         },
@@ -143,7 +143,7 @@ private fun AppPickerSheet(
                 }
             }
             val searchBox = @Composable {
-                Search(search, "搜索应用名称、包名或 UID", Modifier.fillMaxWidth()) {
+                Search(search, uiText(R.string.search_app_name_package_or_uid), Modifier.fillMaxWidth()) {
                     search = it
                     selectedOnly = false
                     list.requestScrollToItem(0)
@@ -165,14 +165,14 @@ private fun AppPickerSheet(
                     Box(Modifier.gutter()) { searchBox() }
                 }
                 if (showActions && !compact) actions()
-                if (!multiple && !compact) Section(if (all) "已选全部应用" else "选择应用", if (all) "不含自身" else "单选")
+                if (!multiple && !compact) Section(if (all) uiText(R.string.all_apps_selected) else uiText(R.string.select_apps), if (all) uiText(R.string.excludes_this_app) else uiText(R.string.single_selection))
                 DividerLine()
                 LazyColumn(Modifier.weight(1f), state = list) {
                     // In short windows let the toolbar scroll with the results.
                     if (showActions && compact) item { actions() }
                     if (missing.isNotEmpty() && !all) item {
-                        Note("${missing.size} 个应用已卸载或不可见，请移除后再确认。", true)
-                        for (id in missing) InfoRow(id, "移除", color = Danger) {
+                        Note(uiText(R.string.remove_uninstalled_or_hidden_apps_before, missing.size), true)
+                        for (id in missing) InfoRow(id, uiText(R.string.remove), color = Danger) {
                             selected = selected - id
                             if (selected.isEmpty()) selectedOnly = false
                         }
@@ -181,9 +181,9 @@ private fun AppPickerSheet(
                         HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 12.dp), 14) {
                             AppIcon("")
                             Column(Modifier.weight(1f)) {
-                                Label("全部应用（不含自身）", size = 16, bold = true)
+                                Label(uiText(R.string.all_apps_except_self), size = 16, bold = true)
                                 Gap(3)
-                                Label("包含后台应用。点下方应用改为指定范围。", size = 13, color = Muted)
+                                Label(uiText(R.string.includes_background_apps_tap_an_app), size = 13, color = Muted)
                             }
                             IconLine(Glyph.CircleCheck, Ink, 20)
                         }
@@ -191,9 +191,9 @@ private fun AppPickerSheet(
                     }
                     if (matches.isEmpty() && missing.isEmpty()) item {
                         Note(when {
-                            loaded == null -> "正在读取应用列表…"
-                            choices.isEmpty() -> "系统未返回可选择的应用。"
-                            else -> "没有匹配的应用，请检查名称、包名或 UID。"
+                            loaded == null -> uiText(R.string.loading_apps)
+                            choices.isEmpty() -> uiText(R.string.the_system_returned_no_selectable_apps)
+                            else -> uiText(R.string.no_matches_check_the_name_package)
                         })
                     }
                     items(matches, key = { it.id }) { item ->
@@ -230,21 +230,21 @@ private fun SelectionBar(
 ) {
     HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp).heightIn(min = 50.dp), 2) {
         val summary = when (mode) {
-            AppMode.ALL -> "已选全部应用"
-            AppMode.EXCLUDE -> "已排除 $count 个"
-            AppMode.INCLUDE -> "已选 $count 个"
+            AppMode.ALL -> uiText(R.string.all_apps_selected)
+            AppMode.EXCLUDE -> uiText(R.string.excluded_count, count)
+            AppMode.INCLUDE -> uiText(R.string.selected_count, count)
         }
         if (mode == AppMode.ALL || count == 0) Label(summary, Modifier.weight(1f), bold = true)
         else {
             HLine(Modifier.weight(1f).heightIn(min = 46.dp)
                 .toggleable(selectedOnly, role = Role.Checkbox, onValueChange = filter)
-                .semantics { contentDescription = if (selectedOnly) "显示所有应用" else "只看已选应用" }, 4) {
-                Label(if (selectedOnly) "显示全部" else summary, color = if (selectedOnly) Active else Ink, bold = true)
+                .semantics { contentDescription = if (selectedOnly) uiText(R.string.show_all_apps) else uiText(R.string.show_selected_apps_only) }, 4) {
+                Label(if (selectedOnly) uiText(R.string.show_all) else summary, color = if (selectedOnly) Active else Ink, bold = true)
                 IconLine(Glyph.ListFilter, if (selectedOnly) Active else Muted, 16)
             }
-            Link("清空", Muted, click = clear)
+            Link(uiText(R.string.clear), Muted, click = clear)
         }
-        Link("常用分组", Active, Glyph.Bookmark, groups)
+        Link(uiText(R.string.saved_groups), Active, Glyph.Bookmark, groups)
     }
 }
 
@@ -273,16 +273,16 @@ private fun ChoiceRow(item: Choice, checked: Boolean, all: Boolean, multiple: Bo
 @Composable
 private fun PickerHint(setup: Setup, mode: AppMode, count: Int) {
     val text = when {
-        mode == AppMode.EXCLUDE -> "勾选要跳过的应用，其余应用都在抓包范围内。"
-        mode == AppMode.INCLUDE -> "可多选，只抓勾选的应用。"
-        else -> "点「确认选择」后生效。"
+        mode == AppMode.EXCLUDE -> uiText(R.string.select_apps_to_skip_all_other)
+        mode == AppMode.INCLUDE -> uiText(R.string.select_one_or_more_apps_to)
+        else -> uiText(R.string.tap_confirm_selection_to_apply)
     }
     val hint = when {
-        setup.capabilities.controlsTraffic -> if (mode == AppMode.ALL) "" else "共享 UID 的应用会一起分流。"
-        !setup.managed -> "手动订阅只筛选收到的消息，不改变采集器范围。"
-        mode == AppMode.INCLUDE && count == 1 -> "eCapture 按目标 UID 采集。"
-        mode == AppMode.ALL -> "eCapture 采集全局流量，保留未知来源。"
-        else -> "eCapture 从全局事件中按进程名筛选，跳过未知来源。"
+        setup.capabilities.controlsTraffic -> if (mode == AppMode.ALL) "" else uiText(R.string.apps_sharing_a_uid_are_routed)
+        !setup.managed -> uiText(R.string.manual_subscriptions_filter_incoming_messages_only)
+        mode == AppMode.INCLUDE && count == 1 -> uiText(R.string.ecapture_collects_by_target_uid)
+        mode == AppMode.ALL -> uiText(R.string.ecapture_collects_all_traffic_including_unknown)
+        else -> uiText(R.string.ecapture_filters_all_events_by_process)
     }
     Note(text + hint)
 }
