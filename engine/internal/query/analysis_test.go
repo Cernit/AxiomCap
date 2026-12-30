@@ -60,6 +60,7 @@ func TestRouteGroupingAndDiagnosis(t *testing.T) {
 		{ID: "d", Origin: "https://a:8443", Method: "POST", Path: "/one/two/", Code: 200, State: "已完成", Duration: 4, Parent: "c"},
 		{ID: "e", Origin: "https://a", Method: "GET", Path: "/one/two", Code: 0, State: "连接失败", TLSReason: "handshake"},
 		{ID: "f", Protocol: "TLS", TLSReason: "secret string", MessageCount: 3, FindingCount: 2},
+		{ID: "g", Protocol: "TLS", State: "连接结束", TLSReason: "auto_bypass"},
 	}
 	var samples, masked []*Sample
 	for i := range rows {
@@ -90,10 +91,10 @@ func TestRouteGroupingAndDiagnosis(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	d := Diagnose(samples, 1)
-	if d["captured"].Count != 5 || d["parsed"].Count != 4 || d["tls"].Count != 2 || len(d["tls"].IDs) != 1 || d["unknownApp"].Count != 4 {
+	if d["captured"].Count != 6 || d["parsed"].Count != 4 || d["tls"].Count != 3 || len(d["tls"].IDs) != 1 || d["unknownApp"].Count != 5 {
 		t.Fatal(d)
 	}
-	for name, id := range map[string]string{"https": "a", "http": "b", "failure": "a", "skipped": "b", "handshake": "e", "partial": "c", "otherTLS": "f"} {
+	for name, id := range map[string]string{"https": "a", "http": "b", "failure": "a", "skipped": "b", "handshake": "e", "auto_bypass": "g", "partial": "c", "otherTLS": "f"} {
 		if !reflect.DeepEqual(d[name], Group{1, []string{id}}) {
 			t.Error(name, d[name])
 		}

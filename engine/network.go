@@ -243,6 +243,7 @@ type clientHello struct {
 	host   string
 	protos []string
 	raw    []byte
+	fp     string
 }
 
 func (ch clientHello) offers(proto string) bool { return slices.Contains(ch.protos, proto) }
@@ -503,10 +504,20 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 		}
 		return
 	}
+	var autoBypassHostKey string
+	var autoBypassFP string
 	if f.Protocol == "TLS" {
 		sniFlow := f
 		sniFlow.Host = ch.host
 		x.TLSReason = c.tlsDecision(sniFlow, ca, ch.offers("h2") || ch.offers("http/1.1") || len(ch.protos) == 0 && inspectPort(f.Port) && f.Port != 853)
+		if x.TLSReason == "" {
+			autoBypassHostKey = autoBypassHost(sniFlow)
+			autoBypassFP = clientHelloFingerprint(ch.raw)
+			if c.TLS.autoBypassEnabled() && e.autoBypass.shouldBypass(session, f.App, autoBypassHostKey, autoBypassFP) {
+				x.TLSReason = "auto_bypass"
+				x.Note = "应用曾拒绝抓包证书，已自动加密透传 · " + f.addr()
+			}
+		}
 	}
 	if f.Protocol == "TLS" && x.TLSReason == "" {
 		f.noSNI = !validServerName(ch.host)
@@ -616,8 +627,11 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 		}
 		_ = t.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
 		err := t.HandshakeContext(ctx)
-		if err == nil && t.ConnectionState().NegotiatedProtocol == "h2" && h2Host != "" {
-			e.recentH2.recordH2(session, f.App, h2Host, time.Now())
+		if err == nil {
+			e.autoBypass.recordSuccess(session, f.App, autoBypassHostKey, autoBypassFP)
+			if t.ConnectionState().NegotiatedProtocol == "h2" && h2Host != "" {
+				e.recentH2.recordH2(session, f.App, h2Host, time.Now())
+			}
 		}
 		if endHandshake != nil {
 			endHandshake()
@@ -639,6 +653,11 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 					x.Note = "上游预连接失败，无法获取上游证书 · " + preconnectDialErr.Error() + " · " + err.Error()
 				} else {
 					x.Note = "检查测试应用证书信任与 ALPN · " + err.Error()
+				}
+				if preconnectDialErr == nil && c.TLS.autoBypassEnabled() {
+					if alert, ok := certRejectionAlert(err); ok {
+						e.autoBypass.recordCertReject(session, f.App, autoBypassHostKey, autoBypassFP, alert)
+					}
 				}
 			}
 			if !c.capturePaused {

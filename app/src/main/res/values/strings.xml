@@ -2261,6 +2261,8 @@
     <string name="passthrough">" · Passthrough · %1$s"</string>
     <string name="https_inspection_scope">"HTTPS inspection scope"</string>
     <string name="inspect_by_domain">"Inspect by domain"</string>
+    <string name="auto_passthrough_rejected_tls">"Auto-passthrough rejected TLS"</string>
+    <string name="auto_passthrough_rejected_tls_note">"When an app rejects the capture certificate (e.g. statically linked TLS or certificate pinning), reconnects in this session automatically pass through encrypted to keep the app working, without changing your permanent passthrough list."</string>
     <string name="one_domain_per_line_example_test">"One domain per line. *.example.test covers subdomains only. Domains come from the handshake, without IP-based guesses."</string>
     <string name="inspect_only_these_domains">"Inspect only these domains"</string>
     <string name="leave_blank_for_all">"Leave blank for all"</string>
@@ -2273,6 +2275,12 @@
     <string name="check_domains">"Check domains"</string>
     <string name="inspection_handshake_failed">"Inspection handshake failed"</string>
     <string name="check_app_trust_and_protocol_support">"Check app trust and protocol support on both sides. Failure alone does not establish pinning."</string>
+    <string name="auto_passthrough_reason">"Auto-passthrough"</string>
+    <string name="auto_passthrough_reason_detail">"The app previously rejected the capture certificate. Matching follow-up connections were automatically passed through encrypted to keep the app working."</string>
+    <string name="auto_passthrough_no_parsed_notice">"Auto-passed through %1$s rejected TLS connections. No plaintext requests parsed yet. Check capture certificate installation or enable Pinning bypass."</string>
+    <string name="auto_passthrough_mixed_notice">"Auto-passed through %1$s rejected TLS connections. Separate TLS stacks or pinned domains were downgraded to keep the app working while other HTTPS traffic remains inspected."</string>
+    <string name="clear_auto_passthrough_and_retry">"Clear auto-passthrough and retry decryption"</string>
+    <string name="auto_passthrough_cleared_retry_hint">"Cleared session auto-passthrough cache. Reconnect to retry decryption."</string>
     <string name="capture_certificate_unavailable">"Capture certificate unavailable"</string>
     <string name="no_certificate_was_available_at_capture">"No certificate was available at capture start. Check certificate status and restart capture after installation."</string>
     <string name="unknown_app_owner">"Unknown app owner"</string>

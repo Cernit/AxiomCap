@@ -89,6 +89,7 @@ type configDocuments struct {
 	Backend string `json:"backend,omitempty"`
 	HTTPS   *struct {
 		Bypass        bool
+		AutoBypass    *bool `json:"AutoBypass,omitempty"`
 		Only, Exclude []string
 	} `json:"httpsPolicy,omitempty"`
 	Rules   *[]configRule   `json:"rules,omitempty"`

@@ -166,6 +166,7 @@ type Engine struct {
 	originRoots    *x509.CertPool
 	metrics        unpinMetrics
 	recentH2       recentH2Tracker
+	autoBypass     tlsAutoBypassTracker
 	signDigest     func(keyHash, digest []byte) ([]byte, error)
 	openExport     func(operation string) int
 	originalDst    func(*net.TCPConn) (net.IP, int, error)
@@ -259,6 +260,7 @@ func (e *Engine) switchMode(c Config) context.Context {
 		}
 	}
 	e.stopRecordingLocked()
+	e.autoBypass.clear()
 	e.vpnTun = nil
 	e.ca = nil
 	e.localProxies = nil
@@ -304,6 +306,7 @@ func (e *Engine) setCA(ctx context.Context, ca *axiomCapCA) {
 	defer e.mu.Unlock()
 	if e.current == ctx {
 		e.ca = ca
+		e.autoBypass.clear()
 	}
 }
 func (e *Engine) updateUnpinMac(macKey []byte, macGen uint64, bundleTransport, bundleDir string) {
@@ -328,6 +331,7 @@ func (e *Engine) updateUnpinMac(macKey []byte, macGen uint64, bundleTransport, b
 	ca := e.ca
 	transport := e.cfg.bundleTransportMode()
 	dir := e.cfg.BundleDir
+	e.autoBypass.clear()
 	e.mu.Unlock()
 	if ca != nil {
 		ca.setBundleTransport(transport, dir)

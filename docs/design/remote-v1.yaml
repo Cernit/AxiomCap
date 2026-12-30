@@ -1537,6 +1537,7 @@ components:
           required: [Bypass, Only, Exclude]
           properties:
             Bypass: {type: boolean}
+            AutoBypass: {type: boolean, description: 握手证书被拒时在当前会话自动加密透传，缺省为 true}
             Only: {$ref: '#/components/schemas/Strings'}
             Exclude: {$ref: '#/components/schemas/Strings'}
     RulesPatch:
@@ -2825,7 +2826,7 @@ components:
           type: object
           description: 不含独立重放。各组可能重叠，省略空组。
           propertyNames:
-            enum: [captured, parsed, https, http, failure, unknownApp, partial, skipped, tls, handshake, ca, owner, sni, alpn, scope, excluded, bypass, target, readonly, otherTLS]
+            enum: [captured, parsed, https, http, failure, unknownApp, partial, skipped, tls, handshake, ca, owner, sni, alpn, scope, excluded, bypass, auto_bypass, target, readonly, otherTLS]
           additionalProperties: {$ref: '#/components/schemas/AnalysisGroup'}
         sites:
           type: object

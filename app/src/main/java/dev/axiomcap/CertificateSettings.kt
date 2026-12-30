@@ -116,6 +116,27 @@ private fun CertificateSettings(app: CapApp) {
 
     Note(app.httpsHint())
     HttpsScopeEditor(app)
+    val policy = app.httpsPolicy
+    if (!policy.bypass) {
+        DividerLine()
+        HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 52.dp)) {
+            Label(uiText(R.string.auto_passthrough_rejected_tls), Modifier.weight(1f), size = 15, bold = true)
+            Toggle(
+                checked = policy.autoBypass,
+                desc = uiText(R.string.auto_passthrough_rejected_tls),
+                enabled = !app.busy && !app.workspace.saving,
+            ) { enabled ->
+                app.work {
+                    runCatching {
+                        app.updateHttpsPolicy(app.httpsPolicy.copy(autoBypass = enabled))
+                    }.onFailure {
+                        app.message = it.message ?: uiText(R.string.couldnt_save_settings)
+                    }
+                }
+            }
+        }
+        Note(uiText(R.string.auto_passthrough_rejected_tls_note))
+    }
     DividerLine()
     Column(Modifier.heightIn(min = 124.dp)) {
         CertificateDetails(app.certificate, checking, ::recheck)

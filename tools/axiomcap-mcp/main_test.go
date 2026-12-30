@@ -181,6 +181,7 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 	for _, change := range []string{
 		`"domain":"backend","patch":{"backend":"ecapture"}`,
 		`"domain":"https","patch":{"httpsPolicy":{"Bypass":true,"Only":[],"Exclude":[]}}`,
+		`"domain":"https","patch":{"httpsPolicy":{"Bypass":false,"AutoBypass":false,"Only":[],"Exclude":[]}}`,
 		`"domain":"rules","patch":{"rules":[{"ID":"r","Action":"request","Enabled":true}]}`,
 		`"domain":"analysis","patch":{"presets":[{"Name":"A","Text":{"Term":"error","Field":"all"}}]}`,
 		`"domain":"extensions","patch":{"scripts":[{"ID":"s","Name":"x","Action":"request","Enabled":false,"Source":"` + strings.Repeat(" ", 5000) + `return"}]}`,

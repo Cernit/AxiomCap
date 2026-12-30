@@ -114,13 +114,15 @@ func (p *quicEndpoint) WriteTo(b []byte, _ net.Addr) (int, error) {
 // close avoids a misleading 12s "context deadline exceeded" delay and surfaces the
 // peer's actual QUIC close reason.
 type quicHandshakeTracker struct {
-	mu       sync.Mutex
-	pending  int
-	accepted bool
-	armed    bool
-	closed   bool
-	reason   string
-	cancel   context.CancelFunc
+	mu         sync.Mutex
+	pending    int
+	accepted   bool
+	armed      bool
+	closed     bool
+	reason     string
+	certAlert  tls.AlertError
+	certReject bool
+	cancel     context.CancelFunc
 }
 
 type quicHandshakeTrace struct {
@@ -157,14 +159,15 @@ func (r *quicHandshakeRecorder) RecordEvent(ev qlogwriter.Event) {
 		return
 	}
 	reason := formatQuicClose(closed)
+	alert, certReject := quicCloseCertRejectionAlert(closed)
 	r.trace.done.Do(func() {
-		r.trace.tracker.onConnClosed(reason)
+		r.trace.tracker.onConnClosed(reason, alert, certReject)
 	})
 }
 
 func (r *quicHandshakeRecorder) Close() error { return nil }
 
-func (t *quicHandshakeTracker) onConnClosed(reason string) {
+func (t *quicHandshakeTracker) onConnClosed(reason string, alert tls.AlertError, certReject bool) {
 	t.mu.Lock()
 	if t.accepted {
 		t.mu.Unlock()
@@ -172,6 +175,10 @@ func (t *quicHandshakeTracker) onConnClosed(reason string) {
 	}
 	if reason != "" {
 		t.reason = reason
+	}
+	if certReject {
+		t.certAlert = alert
+		t.certReject = true
 	}
 	if t.pending > 0 {
 		t.pending--
@@ -215,6 +222,12 @@ func (t *quicHandshakeTracker) failureReason() string {
 	return t.reason
 }
 
+func (t *quicHandshakeTracker) certRejection() (tls.AlertError, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.certAlert, t.certReject
+}
+
 func formatQuicClose(ev qlog.ConnectionClosed) string {
 	reason := strings.TrimSpace(ev.Reason)
 	var code string
@@ -255,6 +268,7 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	offer := make(chan clientHello, 1)
 	decision := make(chan struct{})
 	var claimed atomic.Bool
+	var preconnectFailed atomic.Bool
 	// Published by closing decision. A second handshake never inherits
 	// permission from the first and cannot change the approved authority.
 	var selected flow
@@ -262,7 +276,11 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{http3.NextProtoH3},
 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-			hello := clientHello{host: domain(h.ServerName), protos: h.SupportedProtos}
+			hello := clientHello{
+				host:   domain(h.ServerName),
+				protos: h.SupportedProtos,
+				fp:     quicClientHelloFingerprint(h),
+			}
 			primary := claimed.CompareAndSwap(false, true)
 			if primary {
 				offer <- hello
@@ -275,6 +293,7 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 			if !primary {
 				if current != ctx || ctx.Err() != nil || hello.host != selected.Host ||
 					cfg.tlsDecision(selected, ca, hello.offers(http3.NextProtoH3)) != "" ||
+					(cfg.TLS.autoBypassEnabled() && e.autoBypass.shouldBypass(curSession, selected.App, autoBypassHost(selected), hello.fp)) ||
 					cfg.match(selected, nil, 0, "block") != nil {
 					return nil, errors.New("QUIC connection outside active policy")
 				}
@@ -315,6 +334,7 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 			}
 			upConn, bundle, dialErr := e.dialPreconnectQUIC(ctx, destAddr, info.target, info.isIPTarget, version)
 			if dialErr != nil {
+				preconnectFailed.Store(true)
 				e.metrics.quicProbeFallback.Add(1)
 				if bundle.failed {
 					cert, ferr := ca.certificateForFlow(ctx, destAddr, h, true)
@@ -377,8 +397,15 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	case <-time.After(300 * time.Millisecond):
 	}
 	c, session, active := e.config()
+	var autoBypassHostKey string
 	if gotHello {
 		f.TLSReason = c.tlsDecision(f, ca, ch.offers(http3.NextProtoH3))
+		if f.TLSReason == "" {
+			autoBypassHostKey = autoBypassHost(f)
+			if c.TLS.autoBypassEnabled() && e.autoBypass.shouldBypass(session, f.App, autoBypassHostKey, ch.fp) {
+				f.TLSReason = "auto_bypass"
+			}
+		}
 	}
 	if gotHello && active == ctx && ctx.Err() == nil && f.TLSReason == "" &&
 		c.match(f, nil, 0, "block") == nil {
@@ -406,19 +433,27 @@ func (e *Engine) inspectQUIC(ctx context.Context, f flow, conn net.Conn, first [
 	client, err := ln.Accept(handshake)
 	cancel()
 	if err != nil {
-		if ctx.Err() == nil && !c.capturePaused {
-			x := e.record(f, session)
-			x.TLSReason = "handshake"
-			detail := err.Error()
-			if reason := tracker.failureReason(); reason != "" {
-				detail = reason
+		if ctx.Err() == nil {
+			if c.TLS.autoBypassEnabled() && !preconnectFailed.Load() {
+				if alert, ok := quicCertRejectionAlert(err, tracker); ok {
+					e.autoBypass.recordCertReject(session, f.App, autoBypassHostKey, ch.fp, alert)
+				}
 			}
-			x.State, x.Note = "握手失败", "检查测试应用证书信任与 HTTP/3 协商 · "+detail
-			e.put(x)
+			if !c.capturePaused {
+				x := e.record(f, session)
+				x.TLSReason = "handshake"
+				detail := err.Error()
+				if reason := tracker.failureReason(); reason != "" {
+					detail = reason
+				}
+				x.State, x.Note = "握手失败", "检查测试应用证书信任与 HTTP/3 协商 · "+detail
+				e.put(x)
+			}
 		}
 		return f, nil
 	}
 	tracker.markAccepted()
+	e.autoBypass.recordSuccess(session, f.App, autoBypassHostKey, ch.fp)
 	// quic-go demultiplexes connection IDs on one UDP tuple. Keep the
 	// listener alive while any request connection is still in use.
 	acceptCtx, stop := context.WithCancel(ctx)

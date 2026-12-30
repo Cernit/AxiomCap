@@ -74,7 +74,11 @@ func (e *Engine) udp(ctx context.Context, f flow, conn net.Conn, ca *axiomCapCA)
 				x.State = "数据报"
 				x.Note = f.addr() + " · 未解析正文"
 				if f.Protocol == "QUIC" {
-					x.Note = "QUIC 加密透传 · " + f.addr()
+					if f.TLSReason == "auto_bypass" {
+						x.Note = "应用曾拒绝抓包证书，已自动加密透传 · " + f.addr()
+					} else {
+						x.Note = "QUIC 加密透传 · " + f.addr()
+					}
 					if r != nil && r.Action == "block" {
 						x.TLSReason = ""
 					}
