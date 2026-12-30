@@ -273,10 +273,6 @@ paths:
                     patch: {$ref: '#/components/schemas/ExtensionsPatch'}
                 - required: [domain]
                   properties:
-                    domain: {const: sources}
-                    patch: {$ref: '#/components/schemas/SourcesPatch'}
-                - required: [domain]
-                  properties:
                     domain: {const: display}
                     patch: {$ref: '#/components/schemas/DisplayPatch'}
                 - required: [domain]
@@ -1316,7 +1312,7 @@ components:
               savedRevision: {$ref: '#/components/schemas/ID'}
               effectiveRevision:
                 $ref: '#/components/schemas/ID'
-                description: 分析、订阅、显示和待命偏好返回当前版本。采集运行时其他域返回实际生效的版本。
+                description: 分析、显示和待命偏好返回当前版本。采集运行时其他域返回实际生效的版本。
               domain: {$ref: '#/components/schemas/ConfigDomain'}
               config:
                 oneOf:
@@ -1397,7 +1393,7 @@ components:
         bodyKiB: {type: integer, enum: [64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536]}
     ConfigDomain:
       type: string
-      enum: [backend, https, rules, analysis, extensions, sources, display, observer, standby]
+      enum: [backend, https, rules, analysis, extensions, display, observer, standby]
       description: 需在 configDomains 中。省略时访问原下次抓包目标、分组及配额。
     Strings:
       type: array
@@ -1568,22 +1564,6 @@ components:
           properties:
             request: {$ref: '#/components/schemas/Strings', uniqueItems: true}
             response: {$ref: '#/components/schemas/Strings', uniqueItems: true}
-    SourcesPatch:
-      type: object
-      additionalProperties: false
-      required: [sources]
-      properties:
-        sources:
-          type: array
-          maxItems: 8
-          items:
-            type: object
-            additionalProperties: false
-            required: [url, key]
-            properties:
-              url: {type: string, pattern: '^https://', maxLength: 1024}
-              key: {type: string, description: Base64 编码的 Ed25519 公钥}
-              refresh: {type: boolean, description: 本次保存后刷新。新增或更换公钥时自动开启。}
     DisplayPatch:
       type: object
       additionalProperties: false
@@ -1614,7 +1594,6 @@ components:
         - {$ref: '#/components/schemas/RulesPatch'}
         - {$ref: '#/components/schemas/AnalysisPatch'}
         - {$ref: '#/components/schemas/ExtensionsPatch'}
-        - {$ref: '#/components/schemas/SourcesPatch'}
         - {$ref: '#/components/schemas/DisplayPatch'}
         - {$ref: '#/components/schemas/ObserverPatch'}
         - {$ref: '#/components/schemas/StandbyPatch'}

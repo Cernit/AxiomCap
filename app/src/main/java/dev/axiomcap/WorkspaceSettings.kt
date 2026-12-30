@@ -42,19 +42,16 @@ internal class WorkspaceSettings(private val app: CapApp) {
         private set
 
     private val documents = mutableStateMapOf<String, Json>()
-    var catalogs by mutableStateOf<List<Json>>(emptyList())
-        private set
+
     private fun storage(domain: String) = when (domain) {
         "analysis" -> app.getSharedPreferences("analysis", 0)
         "extensions" -> app.getSharedPreferences("javascript", 0)
-        "sources" -> app.getSharedPreferences("pluginCatalogs", 0)
         "standby" -> app.getSharedPreferences("remote", 0)
         else -> prefs
     }
     private val keys = mapOf(
         "backend" to listOf("backend"), "https" to listOf("httpsPolicy"), "rules" to listOf("rules"),
         "analysis" to listOf("presets"), "extensions" to listOf("scripts", "rewriteOrder"),
-        "sources" to listOf("sources"),
         "display" to listOf("appearance", "compactRows", "showRate", "floatingControls", "pendingAlerts"),
         "observer" to listOf("autoObserver", "observerPort"),
         "standby" to listOf("standby"),
@@ -90,7 +87,6 @@ internal class WorkspaceSettings(private val app: CapApp) {
             val key = domain + "Revision"
             if (file.all[key] != revision(domain)) file.edit { putString(key, revision(domain)) }
         }
-        catalogs = data.getJSONArray("Catalogs").objects()
         saved = SavedWorkspace(data.getJSONObject("Config"), data.getString("Revision"))
         if (prefs.all["workspaceRevision"] != saved.revision) {
             prefs.edit { putString("workspaceRevision", saved.revision) }
@@ -123,9 +119,6 @@ internal class WorkspaceSettings(private val app: CapApp) {
     private fun persistDomain(domain: String, revision: String, patch: Json, config: Json, remote: Boolean): () -> Unit {
         val file = storage(domain)
         val values = mutableMapOf<String, Any>(domain + "Revision" to revision)
-        val nextCatalogs = if (domain == "sources") {
-            verifiedCatalogs(patch.getJSONArray("sources"), catalogs)
-        } else emptyList()
         if (remote) {
             if (patch.optBoolean("floatingControls") && !app.floatingControls && !Settings.canDrawOverlays(app))
                 throw PermissionRequired("请先在手机允许悬浮窗。")
@@ -140,7 +133,6 @@ internal class WorkspaceSettings(private val app: CapApp) {
         }
         for (key in keys.getValue(domain)) if (patch.has(key)) {
             values[key] = when (key) {
-                "sources" -> JSONArray(nextCatalogs).toString()
                 "showRate", "compactRows", "pendingAlerts", "floatingControls", "autoObserver", "standby" -> config.getBoolean(key)
                 "observerPort" -> config.getInt(key)
                 else -> config.get(key).toString()
@@ -156,7 +148,6 @@ internal class WorkspaceSettings(private val app: CapApp) {
                 "backend" -> app.backendChanged()
                 "display" -> if (patch.has("floatingControls")) app.floatingControlsUnavailable = false
                 "standby" -> app.remote.standby.preferenceChanged()
-                "sources" -> catalogs = nextCatalogs
             }
         }
     }

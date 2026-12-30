@@ -74,7 +74,7 @@
 | 2 | `records_messages`、`records_checks`、`records_tags` | 分页查看长连接消息、被动检查和动态标签，分别授权。`tagRevision` 变化时清除旧扫描 |
 | 3 | `capture_start`、`capture_pause`、`capture_resume`、`capture_mark`、`capture_stop`、`operations_get` | 使用手机已批准的配置。切换返回操作 ID 和实际状态，按会话复核目标 |
 | 4A | `config_get`、`config_preview`、`config_apply` | 目标应用、常用分组和记录配额。查看与申请修改分开授权，每次保存需要在手机确认。已保存版本与启动版本分别返回 |
-| 4B | 同一组操作，通过 `configDomains` 发现额外授权 | 后端、HTTPS、断点规则、分析条件、脚本与改写顺序、订阅源按域提交。脚本新增或修改后须另行启用，插件安装和授权须在手机独立确认 |
+| 4B | 同一组操作，通过 `configDomains` 发现额外授权 | 后端、HTTPS、断点规则、分析条件、脚本与改写顺序按域提交。脚本新增或修改后须另行启用，插件安装和授权须在手机独立确认 |
 | 5 | `records_annotate`、`files_stage`、`files_read`、`session_export`、`session_import`、`session_delete` | 工作集标注按行校验并原子更新。文件引用按授权隔离，导入、导出、删除逐次由手机确认 |
 | 5 | `schema_list`、`schema_import`、`schema_select`、`schema_remove` | Protobuf 目录读取与变更分开授权，按版本申请导入、启停或移除 |
 | 5 | `pending_resolve`、`records_replay` | 按 `records_get` 返回的等待阶段或可用版本申请，缺失时查看 `pendingUnavailable` 或 `replayUnavailable`。断线后只查 `operations_get`，见[输入输出样例](remote-v1-mutations.json) |

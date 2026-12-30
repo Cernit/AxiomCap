@@ -410,21 +410,13 @@ func (e *Engine) pluginCommand(cmd command) (any, error) {
 	case "clearNetwork":
 		h.clearNetwork(nil)
 		return h.snapshot(), nil
-	case "catalogUpdates":
-		var c pluginCatalog
-		if !decodeRequest(cmd.Read, &c, maxLocalQuery) || !c.valid() {
-			return nil, errReadInvalid
-		}
-		return h.catalogUpdates(c), nil
-	case "verifyCatalog":
-		return verifyPluginCatalog(cmd.Data, cmd.Plugin.Key, cmd.Rev, cmd.Plugin.Digest)
 	case "inspect":
 		p, err := parsePlugin(cmd.Data)
 		if err != nil {
 			return nil, err
 		}
 		if cmd.Plugin.Digest != "" && cmd.Plugin.Digest != p.Digest {
-			return nil, errors.New("插件包与已签名的目录不匹配")
+			return nil, errors.New("插件包与预期摘要不匹配")
 		}
 		if err = p.check(false, nil); err != nil {
 			return nil, err

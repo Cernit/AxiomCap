@@ -184,7 +184,6 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 		`"domain":"rules","patch":{"rules":[{"ID":"r","Action":"request","Enabled":true}]}`,
 		`"domain":"analysis","patch":{"presets":[{"Name":"A","Text":{"Term":"error","Field":"all"}}]}`,
 		`"domain":"extensions","patch":{"scripts":[{"ID":"s","Name":"x","Action":"request","Enabled":false,"Source":"` + strings.Repeat(" ", 5000) + `return"}]}`,
-		`"domain":"sources","patch":{"sources":[]}`,
 	} {
 		call("config_preview", "{"+rev+","+change+"}", "pending", false)
 	}
@@ -193,7 +192,7 @@ func TestSelectedDeviceAndReadThroughMCP(t *testing.T) {
 		`"domain":"rules","patch":{"rules":null}`,
 		`"domain":"analysis","patch":{"scope":[]}`,
 		`"domain":"analysis","patch":{"presets":[{"Name":"A","IDs":["x"]}]}`,
-		`"domain":"sources","patch":{"sources":[{"url":"test","key":"key","digest":"a"}]}`,
+		`"domain":"sources","patch":{"sources":[]}`,
 	} {
 		call("config_preview", "{"+rev+","+change+"}", "validating", true)
 	}

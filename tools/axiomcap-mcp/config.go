@@ -3,7 +3,7 @@ package main
 import "dev.axiomcap/remote"
 
 // Deliberately mirrors the public document fields, never the JNI command,
-// running config, signed catalog cache, plugin grants or device resources.
+// running config, plugin grants or device resources.
 type configGet struct {
 	Domain string `json:"domain,omitempty" jsonschema:"Omit for next-capture apps/groups/limits."`
 }
@@ -98,9 +98,4 @@ type configDocuments struct {
 		Request  []string `json:"request"`
 		Response []string `json:"response"`
 	} `json:"rewriteOrder,omitempty"`
-	Sources *[]struct {
-		URL     string `json:"url"`
-		Key     string `json:"key"`
-		Refresh bool   `json:"refresh,omitempty"`
-	} `json:"sources,omitempty"`
 }

@@ -31,10 +31,9 @@ internal class ExtensionState(val app: CapApp) {
     var shortcut by mutableStateOf("")
     var candidate by mutableStateOf<PluginCandidate?>(null)
     var importing by mutableStateOf(false)
-    var sources by mutableStateOf(false)
     var tool by mutableStateOf("")
     val fullScreen get() = page != ExtensionPage.NONE || selected.isNotEmpty() ||
-        candidate != null || sources || tool.isNotEmpty()
+        candidate != null || tool.isNotEmpty()
     val active get() = fullScreen || packetSource != null || bundle.isNotEmpty() || importing || enabling.isNotEmpty()
 
     fun reset() {
@@ -49,7 +48,6 @@ internal class ExtensionState(val app: CapApp) {
         shortcut = ""
         candidate = null
         importing = false
-        sources = false
         tool = ""
     }
 
@@ -99,7 +97,7 @@ internal fun rememberExtensions(app: CapApp, initial: ExtensionState.() -> Unit 
     rememberSaveable(saver = listSaver(
         save = { s: ExtensionState ->
             listOf(s.page.name, s.selected, s.focus, s.stage?.name.orEmpty(), s.sample,
-                s.bundle, s.shortcut, s.sources.toString(), s.tool, s.packetSource?.name.orEmpty())
+                s.bundle, s.shortcut, s.tool, s.packetSource?.name.orEmpty())
         },
         restore = { saved ->
             ExtensionState(app).apply {
@@ -110,9 +108,9 @@ internal fun rememberExtensions(app: CapApp, initial: ExtensionState.() -> Unit 
                 sample = saved[4]
                 bundle = saved[5]
                 shortcut = saved[6]
-                sources = saved[7].toBoolean()
-                tool = saved[8]
-                packetSource = saved[9].takeIf { it.isNotEmpty() }?.let(PacketSource::valueOf)
+                // Older saved states have an extra flag before these two fields.
+                tool = saved[saved.lastIndex - 1]
+                packetSource = saved.last().takeIf { it.isNotEmpty() }?.let(PacketSource::valueOf)
             }
         },
     )) { ExtensionState(app).apply(initial) }
@@ -132,7 +130,7 @@ internal fun Tools(nav: WorkspaceNavigator) {
         tabs.SaveableStateProvider(app.toolsTab.name) {
             when (app.toolsTab) {
                 ToolsTab.BOX -> Toolbox(app, nav::launch)
-                ToolsTab.CATALOG -> PluginLibrary(app, { state.sources = true }, state::choose)
+                ToolsTab.CATALOG -> PluginLibrary(app, state::choose)
                 ToolsTab.INSTALLED -> InstalledPlugins(state) { app.toolsTab = ToolsTab.CATALOG }
             }
         }
@@ -228,13 +226,11 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
             val export = if (script != null) rememberPluginWriter(app, "application/octet-stream") { preview.data } else null
             InstallPreview(manager, preview, export, { candidate = null; shortcut = "" }) {
                 candidate = null
-                sources = false
                 if (page == ExtensionPage.LIBRARY) page = ExtensionPage.INSTALLED
                 else if (app.tab == WorkspaceTab.TOOLS && app.toolsTab == ToolsTab.CATALOG) app.toolsTab = ToolsTab.INSTALLED
                 open("plugin:${preview.pkg.id}")
             }
         }
-        sources -> PluginSources(app, { sources = false }, ::choose)
         detail != null -> key(detail.pkg.digest) {
             when (shortcut) {
                 "weak-network" -> NetworkSettings(app, detail, { shortcut = "" }, ::back)
@@ -285,7 +281,7 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
             Tabs(listOf("插件库", "已安装"), if (page == ExtensionPage.LIBRARY) 0 else 1) {
                 page = if (it == 0) ExtensionPage.LIBRARY else ExtensionPage.INSTALLED
             }
-            if (page == ExtensionPage.LIBRARY) PluginLibrary(app, { sources = true }, ::choose)
+            if (page == ExtensionPage.LIBRARY) PluginLibrary(app, ::choose)
             else InstalledPlugins(state) { page = ExtensionPage.LIBRARY }
         }
         page == ExtensionPage.TOOLS -> Page("插件工具", ::reset) { PluginTools(app) { tool = it.key } }

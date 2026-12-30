@@ -30,7 +30,7 @@ class WorkspaceDomainsTest {
         assertEquals("vpn", config("backend").str("backend"))
         assertTrue(config("https").getJSONObject("httpsPolicy").getBoolean("Bypass"))
         assertEquals(0, config("rules").getJSONArray("rules").length())
-        assertEquals(0, config("sources").getJSONArray("sources").length())
+        assertFalse(docs.has("sources"))
         assertFalse(docs.toString().contains("SECRET"))
         val analysis = config("analysis")
         assertFalse(analysis.has("scope"))
@@ -47,7 +47,7 @@ class WorkspaceDomainsTest {
         val store = host.workspace
         runBlocking { host.plugins.awaitReady() }
         check(!host.running && !host.busy && Bridge.invoke("remoteStatus").getInt("port") == 0)
-        val domains = setOf("backend", "https", "rules", "analysis", "extensions", "sources", "display", "observer", "standby")
+        val domains = setOf("backend", "https", "rules", "analysis", "extensions", "display", "observer", "standby")
         val original = domains.associateWith { store.config(it).copy() }
         val target = store.saved
         val port = startTestRemote(host)
@@ -143,7 +143,7 @@ class WorkspaceDomainsTest {
             Bridge.invoke("remoteStop")
             runBlocking(Dispatchers.Main) {
                 original.forEach { (domain, config) ->
-                    if (domain != "sources" && store.config(domain).toString() != config.toString())
+                    if (store.config(domain).toString() != config.toString())
                         assertTrue(store.saveDomain(domain, config))
                 }
                 host.remote.refresh()

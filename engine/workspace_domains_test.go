@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"reflect"
@@ -21,7 +20,7 @@ func TestConfigDomainMigration(t *testing.T) {
 		"scripts":      `[{"ID":"broken","Action":"request","Name":"broken","Source":"if(","Enabled":true},{"ID":"both","Action":"response","Name":"two","Enabled":true,"PacketPlugin":{"Request":{"Headers":[],"Body":"","Source":"hidden()"},"Response":{"Headers":[{"Kind":"headerLine","Key":"x-key","Index":2,"Value":"ok"}]}}}]`,
 		"rewriteOrder": `{"request":["plugin:old.catalog","script:both","script:both"],"response":["script:both","plugin:old.catalog"]}`,
 	}
-	w, _ := importDomains(legacy, nil)
+	w := importDomains(legacy, nil)
 	if *w.slot("backend").saved.Backend != "vpn" || !*w.slot("https").saved.HTTPS.Bypass {
 		t.Fatal("unsafe backend or TLS migration")
 	}
@@ -42,7 +41,7 @@ func TestConfigDomainMigration(t *testing.T) {
 		t.Fatal(x.Order)
 	}
 	for _, bad := range []string{"!", "null", "{}", `{"Bypass":false,"Only":[]}`, `{"Bypass":false,"Only":["bad/path"],"Exclude":[]}`} {
-		w, _ := importDomains(map[string]string{"httpsPolicy": bad}, nil)
+		w := importDomains(map[string]string{"httpsPolicy": bad}, nil)
 		if !*w.slot("https").saved.HTTPS.Bypass {
 			t.Fatal(bad)
 		}
@@ -102,7 +101,7 @@ func TestConfigGrantsAndCrossDomainConflicts(t *testing.T) {
 	d.post(ai, "config_preview", `{}`, 400, nil)
 	var caps remoteCapabilities
 	d.post(web, "capabilities", "{}", 200, &caps)
-	if !slices.Equal(caps.ConfigDomains, configDomains) {
+	if !slices.Equal(caps.ConfigDomains, configDomains) || slices.Contains(caps.ConfigDomains, "sources") {
 		t.Fatal(caps)
 	}
 	var view configView
@@ -135,13 +134,13 @@ func TestConfigGrantsAndCrossDomainConflicts(t *testing.T) {
 func TestConfigRejectsMixedOrUnsafeEdits(t *testing.T) {
 	d := setupWorkspace(t)
 	web := d.pair("web")
+	d.post(web, "config_get", `{"domain":"sources"}`, 400, nil)
 	for domain, invalid := range map[string][]string{
 		"backend":    {`{"backend":"tproxy","rules":[]}`, `{"backend":"vpn","observerPort":12}`, `{"backend":"bad"}`},
 		"https":      {`{"httpsPolicy":{"Only":[],"Exclude":[]}}`, `{"httpsPolicy":{"Only":["https://bad"],"Exclude":[],"Bypass":true}}`},
 		"rules":      {`{"rules":[{"ID":"x","Action":"allow","CaptureSession":"x"}]}`, `{"rules":[{"ID":"x","Action":"block","Host":"a.test"}]}`, `{"rules":[{"ID":"x","Action":"response","Code":605}]}`},
 		"extensions": {`{"scripts":[{"ID":"a","Name":"code","Enabled":true,"Source":"return","Action":"response"}]}`, `{"scripts":[{"ID":"a","Name":"code","Source":"if(","Action":"response"}]}`, `{"scripts":[{"ID":"a","Name":"code","Action":"request","Changes":[{"Kind":"header","Key":"Cookie"}]}]}`},
 		"analysis":   {`{"presets":[{"Name":"test","IDs":["x"]}]}`, `{"scope":[{"Address":"a.test"}]}`, `{"presets":[{"Name":"test","Scope":true}]}`, `{"presets":[{"Name":"a","Text":{"Term":"[","Field":"all","Regex":true}}]}`},
-		"sources":    {`{"sources":[{"url":"file:///dir","key":"a"}]}`, `{"sources":[{"url":"https://a.test/list","key":"x","catalog":{}}]}`},
 	} {
 		for _, patch := range invalid {
 			d.post(web, "config_preview", `{"domain":"`+domain+`","expectedRevision":"`+d.e.workspace.slot(domain).revision+`","patch":`+patch+`}`, 400, nil)
@@ -173,59 +172,11 @@ func TestConfigPluginOrderWhileLoading(t *testing.T) {
 	}
 }
 
-func TestConfigSourcesAndPreviewEvidence(t *testing.T) {
-	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
-	source := subscription{URL: "https://a.test/path/index.json", Key: key}
-	if !source.valid() {
-		t.Fatal(source)
-	}
-	for _, bad := range []string{"http://a.test/index", "https://a.test:65536/index", "https://a.test/../index", "https://user@a.test/index", "https://a.test/index?"} {
-		if (subscription{URL: bad, Key: key}).valid() {
-			t.Fatal(bad)
-		}
-	}
+func TestConfigPreviewEvidence(t *testing.T) {
 	raw := []byte(`{"Rule":{"Action":"block","Host":"A.TEST.","Method":"get","Path":"/path"},"Samples":[{"Host":"a.test","Method":"GET","Path":"/path?x=y"},{"Path":"/path"},{"Host":"a.test","Method":"GET","Path":"/other"}]}`)
 	got, err := previewRules(raw)
 	if err != nil || !slices.Equal(got.(map[string]any)["results"].([]string), []string{"match", "unknown", "miss"}) {
 		t.Fatal(got, err)
-	}
-}
-
-func TestConfigSubscriptionPlansRequireFreshTrust(t *testing.T) {
-	d := setupWorkspace(t)
-	e := d.e
-	p := d.pair("mcp")
-	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
-	patch := `{"sources":[{"url":"https://catalog.test/index.json","key":"` + key + `"}]}`
-	rev := e.workspace.slot("sources").revision
-	preview := `{"domain":"sources","expectedRevision":"` + rev + `","patch":` + patch + `}`
-	var view configView
-	d.post(p, "config_preview", preview, 200, &view)
-	if !view.Change.Patch.refreshing() {
-		t.Fatal("must fetch on first use")
-	}
-	d.post(p, "config_apply", view.Change.configApply, 200, &view)
-	raw, err := e.workspaceCommand(command{Op: "workspaceTake", ID: p.id, Token: view.Change.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = e.workspaceCommand(command{Op: "workspaceFinish", ID: raw.(*workspaceWrite).Revision, Confirmed: false}); err != nil {
-		t.Fatal(err)
-	}
-	d.post(p, "config_get", `{"domain":"sources"}`, 200, &view)
-	if view.Change.State != "failed" || view.Saved != rev || len(*view.Config.Sources) != 0 {
-		t.Fatal(view)
-	}
-	plan := saveDomain(t, e, "sources", patch, true)
-	if !plan.Patch.refreshing() || plan.Config.refreshing() {
-		t.Fatal("refresh persisted")
-	}
-	if saveDomain(t, e, "sources", patch, true).Patch.refreshing() {
-		t.Fatal("unchanged source fetched")
-	}
-	rotated := strings.Replace(patch, key, base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 32))), 1)
-	if !saveDomain(t, e, "sources", rotated, false).Patch.refreshing() {
-		t.Fatal("rotated key reused catalog")
 	}
 }
 

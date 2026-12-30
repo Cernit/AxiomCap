@@ -12,7 +12,7 @@
 
 **远程连接**　[RemoteAccess.kt](../../app/src/main/java/dev/axiomcap/RemoteAccess.kt) 提供 `REMOTE` 入口和配对确认。[RemoteIdentity.kt](../../app/src/main/java/dev/axiomcap/RemoteIdentity.kt) 通过 Android Keystore 签名。[Go 核心](../../engine/remote.go)管理监听、配对与解除，[RemoteStandbyService](../../app/src/main/java/dev/axiomcap/RemoteStandbyService.kt) 管理待命通知。[RemoteLan.kt](../../app/src/main/java/dev/axiomcap/RemoteLan.kt)跟踪局域网地址并发布发现服务。宿主命令仅供 JNI 使用。[Root 电池设置](../../app/src/main/java/dev/axiomcap/StandbyPowerManager.kt)由手机手动管理。
 
-**阶段 4**　[WorkspaceSettings.kt](../../app/src/main/java/dev/axiomcap/WorkspaceSettings.kt)适配旧偏好和实际提交结果，`RemoteAccess` 自动执行已提交的变更。目标、分组、配额和[其他六类配置](../../engine/workspace_domains.go)的校验与版本由 [Go](../../engine/workspace.go)管理。`workspaceRuntime` 生成当前模式的规则和改写，`workspaceRulePreview` 按样本判断单条规则，`plugin.catalogUpdates` 按已安装摘要判断更新。`workspaceLoad`、`workspaceDecode`、`workspacePrepare`、`workspaceTake`、`workspaceFinish` 仅供本机调用，外部仅提供[配置操作](CORE-CONFIG.md)。
+**阶段 4**　[WorkspaceSettings.kt](../../app/src/main/java/dev/axiomcap/WorkspaceSettings.kt)适配旧偏好和实际提交结果，`RemoteAccess` 自动执行已提交的变更。目标、分组、配额和[其他配置域](../../engine/workspace_domains.go)的校验与版本由 [Go](../../engine/workspace.go)管理。`workspaceRuntime` 生成当前模式的规则和改写，`workspaceRulePreview` 按样本判断单条规则。`workspaceLoad`、`workspaceDecode`、`workspacePrepare`、`workspaceTake`、`workspaceFinish` 仅供本机调用，外部仅提供[配置操作](CORE-CONFIG.md)。
 
 **阶段 5**　[CoreMutations.kt](../../app/src/main/java/dev/axiomcap/CoreMutations.kt)传递冻结的引用、版本和编辑表单。[本机操作回执](../../engine/mutation_local.go)与[远端变更计划](../../engine/mutation_plan.go)各自去重，共用来源、影响范围及提交校验。[RemoteMutations.kt](../../app/src/main/java/dev/axiomcap/RemoteMutations.kt)展示本机和远端的变更记录。文件选择器、编辑器和未提交草稿保留在 Android。[变更接口](CORE-MUTATIONS.md)说明了 JNI 与远端之间的边界。
 
@@ -151,13 +151,12 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 
 ## 7. 插件
 
-现有 Go [安装存储](../../engine/plugin_host.go)、[运行时](../../engine/plugin_runtime.go)、[目录验证](../../engine/plugin_catalog.go)和[网络模拟](../../engine/network_plugin.go)继续使用。将非界面的授权与适用性检查收口，客户端展示核心返回的动作及缺失条件。
+现有 Go [安装存储](../../engine/plugin_host.go)、[运行时](../../engine/plugin_runtime.go)和[网络模拟](../../engine/network_plugin.go)继续使用。将非界面的授权与适用性检查收口，客户端展示核心返回的动作及缺失条件。
 
 | Kotlin 入口 | 阶段 | 业务决策与 Go 复用 | Android 或客户端保留 |
 | --- | --- | --- | --- |
 | [ExtensionCenter.kt](../../app/src/main/java/dev/axiomcap/ExtensionCenter.kt#L85) | 4 | 将启停、更新、已安装项识别和改写冲突判断纳入同一变更流程 | 扩展中心导航和面板状态 |
 | [Plugins.kt](../../app/src/main/java/dev/axiomcap/Plugins.kt#L136) | 2、4 | 合并 AppPlugin.matches 与运行时的范围判定。迁移 PluginTagIndex 的分批调度、错误和缓存失效。记录版本、插件版本、配置与授权变化都要使旧结果失效 | 安装列表呈现、任务进度和重试交互 |
-| [PluginSources.kt](../../app/src/main/java/dev/axiomcap/PluginSources.kt#L42) | 4 | 订阅源校验、目录版本与摘要、包身份及更新判定。复用 Go 校验，迁移 pluginCatalogs 中的业务配置 | 宿主按批准的来源获取受限输入，负责文件与确认交互 |
 | [PluginPage.kt](../../app/src/main/java/dev/axiomcap/PluginPage.kt#L273) | 4 | 统一配置字段、授权范围、保存和禁用约束。根据授权决定样本与数据可见性 | 设置表单、预览、设备确认 |
 | [PluginViews.kt](../../app/src/main/java/dev/axiomcap/PluginViews.kt#L123) | 4 | 将可调用动作、输入校验、结果与输入版本的关联纳入核心。复用插件运行时 | 原生面板和导出文件选择 |
 | [NetworkPlugin.kt](../../app/src/main/java/dev/axiomcap/NetworkPlugin.kt#L109) | 4 | 整理插件范围和模拟预览、确认及失效条件，生效前复核会话和配置 | 应用候选、本机确认、状态横幅 |
@@ -209,7 +208,7 @@ Go 已有[历史摘要和标注](../../engine/history.go)、[全文搜索](../..
 | `WEAK` 弱网模拟 | 插件动作 → 网络配置 → 手机接续 | `plugin_actions` | 可用 `plugins_list` 查看表单。效果预览和启用确认在手机 |
 | `MOCK` 本地 Mock | 插件动作 → 模拟响应 → 手机接续 | `plugin_actions` | 可用 `plugin_configure` 保存已安装插件的设置和范围。启用与授权在手机 |
 | `PLUGIN_TOOLS` 插件工具 | 分析工具 → 插件动作 | `plugin_actions`、`plugin_tool`、`plugin_session` | 会话动作受插件自己的 `session.read` 声明和范围约束 |
-| `LIBRARY` 插件库 | 手机设置 → 插件订阅源 | `config_get`、`config_preview`、`config_apply` | `sources` 域。可刷新、修改源。浏览包、安装与更新在手机 |
+| `LIBRARY` 插件库 | 手机「工具 → 插件库」 | 无远程操作 | 浏览内置插件，确认安装或替换 |
 | `INSTALLED` 我的插件 | 分析工具 → 插件动作 | `plugin_actions`、`plugins_list`、`plugin_configure` | 读取表单、修改设置和范围、停用或上移。启用、授权、更新、回滚和移除在手机 |
 | `IMPORT_PLUGIN` 导入插件 | 回手机「工具 → 导入插件」 | 无远程操作 | 仅手机选择安装包并核对权限。文件暂存不能安装插件 |
 | `OPEN_SOURCE` 开源许可 | 手机「工具 → 更多操作」 | 仅本机 | 查看随应用分发的开源组件、版权信息和许可文本 |

@@ -123,6 +123,10 @@ func TestPluginPackageBoundaries(t *testing.T) {
 			t.Errorf("accepted %d bytes", len(raw))
 		}
 	}
+	inspect := command{Action: "inspect", Data: z(testManifest, testPluginJS), Plugin: pluginOptions{Digest: strings.Repeat("a", 64)}}
+	if _, err := newEngine().pluginCommand(inspect); err == nil {
+		t.Fatal("accepted a package with a different digest")
+	}
 	// Installation never evaluates the module. Registration happens after consent.
 	for _, code := range []string{`throw Error("no")`, `while(true) {}`, `require("/etc/hosts")`, `axiom.registerRequest("q",()=>{})`} {
 		e := newEngine()
