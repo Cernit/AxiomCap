@@ -27,6 +27,8 @@ const (
 	recentH2SiblingWait = 30 * time.Millisecond
 )
 
+var tlsHandshakeTimeout = 12 * time.Second
+
 type recentH2Key struct {
 	session, app, host string
 }
@@ -188,6 +190,14 @@ func isClientAbortedHandshake(err error) bool {
 		errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.EPIPE)
+}
+
+func isUpstreamDrivenHandshakeError(err error) bool {
+	if isClientAbortedHandshake(err) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 type bufferedConn struct {
@@ -507,6 +517,8 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 		idleTimeout := c.preconnectIdleTimeout()
 
 		var preconn *upstreamPreconnect
+		var preconnectDialErr error
+		var preconnectBundleFailed bool
 		defer func() {
 			if preconn != nil {
 				preconn.close()
@@ -535,6 +547,7 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 					if err != nil {
 						return nil, err
 					}
+					_ = client.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
 					return &tls.Config{
 						Certificates:           []tls.Certificate{*cert},
 						NextProtos:             []string{"h2", "http/1.1"},
@@ -551,10 +564,10 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 				if info.isIPTarget {
 					noSNIIP = info.target
 				}
+				// Preserve empty ALPN when the client omitted the ALPN extension (common
+				// for HTTP/1.1-only / WebSocket clients); offering h2 upstream would
+				// cause an H2/H1 mismatch and break HTTP/1.1 Upgrade requests.
 				alpnOffer := filterHTTPALPNs(h.SupportedProtos, nil)
-				if len(alpnOffer) == 0 {
-					alpnOffer = []string{"h2", "http/1.1"}
-				}
 				plan := upstreamDialPlan{
 					destAddr:       destAddr,
 					serverName:     info.target,
@@ -563,9 +576,13 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 					rawClientHello: ch.raw,
 					mirror:         useMirror,
 					alpnOffer:      alpnOffer,
-					timeout:        12 * time.Second,
+					timeout:        tlsHandshakeTimeout,
 				}
 				res, dialErr := e.dialUpstreamTLS(ctx, plan)
+				if dialErr != nil {
+					preconnectDialErr = dialErr
+					preconnectBundleFailed = res.bundle.failed
+				}
 				cert, certErr := ca.issueLeafForPreconnect(destAddr, h.ServerName, f.upstream, res.bundle, f.App)
 				if certErr != nil {
 					if res.conn != nil {
@@ -578,6 +595,9 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 					preconn = newUpstreamPreconnect(res, plan, idleTimeout)
 					nextProtos = narrowDownstreamALPN(res.alpn, h.SupportedProtos)
 				}
+				// Give the downstream TLS flight a fresh deadline so a slow or timed-out
+				// upstream preconnect cannot starve writing ServerHello back to the client.
+				_ = client.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
 				return &tls.Config{
 					Certificates:           []tls.Certificate{*cert},
 					NextProtos:             nextProtos,
@@ -594,7 +614,7 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 		if ch.offers("h2") && h2Host != "" {
 			endHandshake = e.recentH2.begin(session, f.App, h2Host)
 		}
-		_ = t.SetDeadline(time.Now().Add(12 * time.Second))
+		_ = t.SetDeadline(time.Now().Add(tlsHandshakeTimeout))
 		err := t.HandshakeContext(ctx)
 		if err == nil && t.ConnectionState().NegotiatedProtocol == "h2" && h2Host != "" {
 			e.recentH2.recordH2(session, f.App, h2Host, time.Now())
@@ -608,10 +628,18 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 				x.State = "握手已取消"
 				x.TLSReason = ""
 				x.Note = "客户端已有同域名 HTTP/2 连接，取消冗余握手 · " + err.Error()
+			} else if preconnectDialErr != nil && preconnectBundleFailed && isUpstreamDrivenHandshakeError(err) {
+				x.State = "连接失败"
+				x.TLSReason = ""
+				x.Note = "上游连接失败 · " + preconnectDialErr.Error()
 			} else {
 				x.State = "握手失败"
 				x.TLSReason = "handshake"
-				x.Note = "检查测试应用证书信任与 ALPN · " + err.Error()
+				if preconnectDialErr != nil && preconnectBundleFailed {
+					x.Note = "上游预连接失败，无法获取上游证书 · " + preconnectDialErr.Error() + " · " + err.Error()
+				} else {
+					x.Note = "检查测试应用证书信任与 ALPN · " + err.Error()
+				}
 			}
 			if !c.capturePaused {
 				e.put(x)
@@ -622,10 +650,15 @@ func (e *Engine) tcpWithReader(ctx context.Context, f flow, conn net.Conn, reade
 		f.ALPN = t.ConnectionState().NegotiatedProtocol
 		f.Source = c.httpsSource()
 		if preconn != nil {
-			rt, closeRT := e.roundTripperForPreconnect(preconn)
-			defer closeRT()
-			e.serve(ctx, t, client.closed, e.proxyWithPreconnect(f, true, session, rt, preconn))
-			return
+			if preconn.upALPN == "h2" && f.ALPN != "h2" {
+				preconn.close()
+				preconn = nil
+			} else {
+				rt, closeRT := e.roundTripperForPreconnect(preconn)
+				defer closeRT()
+				e.serve(ctx, t, client.closed, e.proxyWithPreconnect(f, true, session, rt, preconn))
+				return
+			}
 		}
 		if f.ALPN == "h2" {
 			e.serveH2(ctx, t, client.closed, f, true, session)

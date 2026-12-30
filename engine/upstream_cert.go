@@ -422,10 +422,9 @@ func (e *Engine) dialUpstreamTLS(ctx context.Context, plan upstreamDialPlan) (up
 	if skipVerify {
 		sni = plan.noSNIIP
 	}
+	// Respect plan.alpnOffer verbatim so clients that omitted ALPN (e.g.
+	// HTTP/1.1-only / WebSocket handshakes) do not negotiate h2 upstream.
 	alpnOffer := plan.alpnOffer
-	if len(alpnOffer) == 0 {
-		alpnOffer = []string{"h2", "http/1.1"}
-	}
 
 	// Attempt uTLS ClientHello mirroring first when enabled.
 	if plan.mirror && len(plan.rawClientHello) > 0 {
