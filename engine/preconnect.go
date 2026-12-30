@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"golang.org/x/net/http/httpguts"
 	"golang.org/x/net/http2"
 )
 
@@ -66,6 +67,7 @@ type upstreamPreconnect struct {
 	proxy       *proxyUpstream
 	rawHello    []byte
 	mirror      bool
+	hadALPN     bool
 	idleTimeout time.Duration
 	timer       *time.Timer
 	pausedCount int
@@ -93,6 +95,7 @@ func newUpstreamPreconnect(
 		proxy:       plan.proxy,
 		rawHello:    plan.rawClientHello,
 		mirror:      plan.mirror,
+		hadALPN:     len(plan.alpnOffer) > 0,
 		idleTimeout: idleTimeout,
 		createdAt:   time.Now(),
 	}
@@ -219,7 +222,17 @@ func newH2PreconnectRoundTripper(e *Engine, pre *upstreamPreconnect) *h2Preconne
 	}
 }
 
+func isHTTP1UpgradeRequest(req *http.Request) bool {
+	return req != nil && req.Header.Get("Upgrade") != "" &&
+		httpguts.HeaderValuesContainsToken(req.Header.Values("Connection"), "upgrade")
+}
+
 func (rt *h2PreconnectRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	// HTTP/2 forbids connection-level Upgrade headers (RFC 9113 §8.2.2).
+	// Route any HTTP/1.1 Upgrade (e.g. WebSocket) over a dedicated HTTP/1.1 dial.
+	if isHTTP1UpgradeRequest(req) {
+		return rt.roundTripHTTP1Upgrade(req)
+	}
 	cc, h1Fallback, err := rt.acquireClientConn(req.Context())
 	if err != nil {
 		return nil, err
@@ -228,6 +241,47 @@ func (rt *h2PreconnectRoundTripper) RoundTrip(req *http.Request) (*http.Response
 		return h1Fallback.RoundTrip(req)
 	}
 	return cc.RoundTrip(req)
+}
+
+func (rt *h2PreconnectRoundTripper) roundTripHTTP1Upgrade(req *http.Request) (*http.Response, error) {
+	rt.mu.Lock()
+	closed := rt.closed
+	rt.mu.Unlock()
+	if closed {
+		return nil, net.ErrClosed
+	}
+	protos := new(http.Protocols)
+	protos.SetHTTP1(true)
+	protos.SetHTTP2(false)
+	h1 := &http.Transport{
+		Protocols:              protos,
+		DisableCompression:     true,
+		DisableKeepAlives:      true,
+		TLSHandshakeTimeout:    15 * time.Second,
+		ResponseHeaderTimeout:  60 * time.Second,
+		MaxResponseHeaderBytes: 128 << 10,
+		DialTLSContext: func(dctx context.Context, network, address string) (net.Conn, error) {
+			alpn := []string{"http/1.1"}
+			if !rt.pre.hadALPN {
+				alpn = nil
+			}
+			res, err := rt.engine.dialUpstreamTLS(dctx, upstreamDialPlan{
+				destAddr:       rt.pre.destAddr,
+				serverName:     rt.pre.serverName,
+				noSNIIP:        rt.pre.noSNIIP,
+				proxy:          rt.pre.proxy,
+				rawClientHello: rt.pre.rawHello,
+				mirror:         rt.pre.mirror,
+				alpnOffer:      alpn,
+				timeout:        15 * time.Second,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return res.conn, nil
+		},
+	}
+	return h1.RoundTrip(req)
 }
 
 func (rt *h2PreconnectRoundTripper) acquireClientConn(ctx context.Context) (*http2.ClientConn, *http.Transport, error) {
@@ -392,6 +446,10 @@ func (e *Engine) roundTripperForPreconnect(pre *upstreamPreconnect) (http.RoundT
 				return conn, nil
 			}
 			e.metrics.preconnectMiss.Add(1)
+			alpn := []string{"http/1.1"}
+			if !pre.hadALPN {
+				alpn = nil
+			}
 			res, err := e.dialUpstreamTLS(ctx, upstreamDialPlan{
 				destAddr:       pre.destAddr,
 				serverName:     pre.serverName,
@@ -399,7 +457,7 @@ func (e *Engine) roundTripperForPreconnect(pre *upstreamPreconnect) (http.RoundT
 				proxy:          pre.proxy,
 				rawClientHello: pre.rawHello,
 				mirror:         pre.mirror,
-				alpnOffer:      []string{"http/1.1"},
+				alpnOffer:      alpn,
 				timeout:        15 * time.Second,
 			})
 			if err != nil {
