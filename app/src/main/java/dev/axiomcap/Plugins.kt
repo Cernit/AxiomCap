@@ -63,7 +63,7 @@ internal class PluginPackage(data: Json) {
     fun entries(kind: String) = manifest.getJSONObject("contributes").optJSONArray(kind)?.objects().orEmpty()
 }
 
-internal data class PluginCandidate(val pkg: PluginPackage, val data: ByteArray, val verifiedHost: String = "")
+internal data class PluginCandidate(val pkg: PluginPackage, val data: ByteArray)
 
 internal class AppPlugin(data: Json) {
     val pkg = PluginPackage(data.getJSONObject("Package"))

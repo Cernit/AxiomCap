@@ -8,7 +8,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -184,6 +183,7 @@ class PluginTest {
         tap("插件库")
         listOf("场景模拟", "本地 Mock", "弱网模拟", "流量分析", "业务状态码", "GraphQL 助手",
             "数据处理", "JSON 工具箱").forEach { waitFor(it) }
+        ui.onNodeWithText("订阅源").assertDoesNotExist()
         ui.onNodeWithText("被动安全检查").assertDoesNotExist()
         ui.onNodeWithText("Mock 响应").assertDoesNotExist()
         ui.onNodeWithText("会话报告").assertDoesNotExist()
@@ -746,61 +746,6 @@ class PluginTest {
         tap("撤销")
         assertEquals("items.0.name", tools.actions.single { it.kind == "tools" }
             .run().getJSONArray("Sections").getJSONObject(0).str("title"))
-    }
-
-    @Test
-    fun signedSubscriptionValidatesBeforeInstall() {
-        // Fixed Ed25519 test vector. No network access or private key required.
-        val source = json("url" to "https://catalog.example.test/v1/index.json", "key" to "1DdRCXSoJFJtBDO4OK7/Tq+bxFOF0cRQvEbrqWDjV70=")
-        val envelope = json(
-            "index" to ("eyJuYW1lIjoiRXhhbXBsZSIsInJldmlzaW9uIjoxLCJwYWNrYWdlcyI6W3siaWQiOiJ0ZXN0LnNpZ25lZCIsIm5hbWUiOiJE" +
-                "ZW1vIiwidmVyc2lvbiI6IjEuMC4wIiwiZmlsZSI6ImRlbW8uYXhwbHVnaW4iLCJzaGEyNTYiOiJlZmE0MzU3ZTM1ZmYyZjM1" +
-                "NTRlODAxYmJmNDA1MTM5MWJmNTU4NTRiOTBkOGViNDgxMGM0NDM2OWMwYjI0MDdiIn1dfQ=="),
-            "signature" to "5IG1ZUhLY40FGjWkm3mvkJ3MPbOyp/U373D4/1NxpDpg3ZQWdTUs6dQ+zZv7Xdi8TvKNp19qQFawv6jcUCEACw==",
-        ).toString().toByteArray()
-        val zip = json("Data" to ("UEsDBBQAAAAAADGTkV1QdMYrawAAAGsAAAANAAAAbWFuaWZlc3QuanNvbnsiYXBpVmVyc2lvbiI6MSwiaWQiOiJ0ZXN0LnNp" +
-                "Z25lZCIsIm5hbWUiOiJEZW1vIiwidmVyc2lvbiI6IjEuMC4wIiwiY29udHJpYnV0ZXMiOnsidG9vbHMiOlt7ImlkIjoidGVz" +
-                "dCJ9XX19UEsDBBQAAAAAADGTkV3hDfJSPwAAAD8AAAAHAAAAbWFpbi5qc2F4aW9tLnJlZ2lzdGVyVG9vbCgidGVzdCIsKCk9" +
-                "Pih7c2VjdGlvbnM6W3t0ZXh0OiJ2ZXJpZmllZCJ9XX0pKVBLAQIUAxQAAAAAADGTkV1QdMYrawAAAGsAAAANAAAAAAAAAAAA" +
-                "AACAAQAAAABtYW5pZmVzdC5qc29uUEsBAhQDFAAAAAAAMZORXeEN8lI/AAAAPwAAAAcAAAAAAAAAAAAAAIABlgAAAG1haW4u" +
-                "anNQSwUGAAAAAAIAAgBwAAAA+gAAAAAA")).pluginData()
-        val verified = signedCatalog(source) { uri, _ ->
-            assertEquals(source.str("url"), uri.toString())
-            envelope
-        }
-        val sourcePlan = JSONArray().put(source.copy().put("refresh", true))
-        val cached = verifiedCatalogs(sourcePlan, emptyList()) { _, _ -> envelope }
-        assertEquals(verified.toString(), cached.single().toString())
-        val storage = app.getSharedPreferences("catalogFixture", 0)
-        try {
-            val values = mapOf("sources" to JSONArray(cached).toString(), "sourcesRevision" to "ab".repeat(12))
-            assertTrue(writeDocument(storage, values))
-            val decoded = storage.readWorkspace(extra = json("sources" to storage.getString("sources", null)))
-            val saved = decoded.getJSONObject("Domains").getJSONObject("sources").getJSONObject("config")
-            assertFalse(saved.has("catalog"))
-            assertFalse(saved.toString().contains("sha256"))
-            val restored = verifiedCatalogs(saved.getJSONArray("sources"), decoded.getJSONArray("Catalogs").objects()) { _, _ ->
-                error("读取缓存不应联网")
-            }.single()
-            assertEquals(verified.str("digest"), restored.str("digest"))
-            val future = restored.copy().apply { getJSONObject("catalog").put("revision", 2) }
-            assertTrue(runCatching { verifiedCatalogs(sourcePlan, listOf(future)) { _, _ -> envelope } }.isFailure)
-            val decisions = Bridge.invoke("plugin", "Action" to "catalogUpdates", "Read" to restored.getJSONObject("catalog"))
-            assertEquals("download", decisions.getJSONObject("Updates").getJSONObject("test.signed").str("action"))
-        } finally {
-            storage.edit().clear().commit()
-        }
-        val item = verified.getJSONObject("catalog").getJSONArray("packages").getJSONObject(0)
-        val pkg = downloadPlugin(verified, item) { uri, _ ->
-            assertEquals("https://catalog.example.test/v1/demo.axplugin", uri.toString())
-            zip
-        }
-        assertEquals("test.signed", pkg.pkg.id)
-        assertTrue(app.plugins.items.isEmpty())
-        assertTrue(runCatching { downloadPlugin(verified, item) { _, _ -> zip + byteArrayOf(0) } }.isFailure)
-        assertTrue(runCatching { signedCatalog(source) { _, _ -> envelope.take(50).toByteArray() } }.isFailure)
-        for (url in listOf("http://example.test/repo","https://user@example.test/file","file:///secret","https://example.test/a?key=b"))
-            assertTrue(runCatching { sourceUri(url) }.isFailure)
     }
 
     @Test

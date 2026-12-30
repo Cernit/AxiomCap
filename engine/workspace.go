@@ -130,7 +130,7 @@ func (e *Engine) prepareConfig(q configPreview, remote bool) (*workspaceWrite, e
 	if err := plan.build(remote); err != nil {
 		return nil, err
 	}
-	if remote && reflect.DeepEqual(old, plan.Config) && !plan.Patch.refreshing() {
+	if remote && reflect.DeepEqual(old, plan.Config) {
 		return nil, errReadInvalid
 	}
 	plan.tooLarge = !shareable(plan.Config)
@@ -282,7 +282,7 @@ func (e *Engine) workspaceCommand(cmd command) (any, error) {
 		if !recordID.MatchString(legacy.Revision) {
 			legacy.Revision = uid()
 		}
-		state, cache := importDomains(legacy.Values, legacy.Revisions)
+		state := importDomains(legacy.Values, legacy.Revisions)
 		state.configSlot = newConfigSlot("", captureFields(settings), legacy.Revision)
 		views := map[string]configView{}
 		for name, s := range state.domains {
@@ -296,7 +296,7 @@ func (e *Engine) workspaceCommand(cmd command) (any, error) {
 			}
 			*w = state
 		}
-		return map[string]any{"Config": settings, "Revision": legacy.Revision, "Domains": views, "Catalogs": cache}, nil
+		return map[string]any{"Config": settings, "Revision": legacy.Revision, "Domains": views}, nil
 	case "workspaceRuntime":
 		return e.workspaceRuntime(cmd)
 	case "workspaceRulePreview":

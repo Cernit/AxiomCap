@@ -1,12 +1,8 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"net"
-	"net/url"
-	"path"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +26,6 @@ type configFields struct {
 	Presets *[]query.Preset `json:"presets,omitempty"`
 	Scripts *[]savedScript  `json:"scripts,omitempty"`
 	Order   *rewriteOrder   `json:"rewriteOrder,omitempty"`
-	Sources *[]subscription `json:"sources,omitempty"`
 }
 
 type savedRule struct {
@@ -46,17 +41,6 @@ type savedHTTPS struct {
 func (p savedHTTPS) policy() httpsPolicy { return httpsPolicy{*p.Bypass, p.Only, p.Exclude} }
 func (p savedHTTPS) valid() bool {
 	return p.Bypass != nil && p.Only != nil && p.Exclude != nil && p.policy().validate() == nil
-}
-
-type subscription struct {
-	URL     string `json:"url"`
-	Key     string `json:"key"`
-	Refresh bool   `json:"refresh,omitempty"`
-}
-type cachedCatalog struct {
-	subscription
-	Digest  string        `json:"digest"`
-	Catalog pluginCatalog `json:"catalog"`
 }
 
 func captureFields(s workspace.Settings) configFields {
@@ -76,7 +60,7 @@ func newConfigSlot(domain string, fields configFields, rev string) configSlot {
 
 func immediateDomain(domain string) bool {
 	switch domain {
-	case "analysis", "sources", "display", "standby":
+	case "analysis", "display", "standby":
 		return true
 	}
 	return false
@@ -142,27 +126,9 @@ func validPresets(items []query.Preset) bool {
 	return err == nil && len(b) <= 128<<10
 }
 
-func (s subscription) valid() bool {
-	u, err := url.Parse(s.URL)
-	if err != nil || len(s.URL) > 1024 || !strings.HasPrefix(s.URL, "https://") || u.Hostname() == "" || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || strings.Contains(s.URL, "#") || u.Path == "" || u.Path == "/" || path.Clean(u.Path) != u.Path {
-		return false
-	}
-	if u.Port() != "" {
-		if _, err := strconv.ParseUint(u.Port(), 10, 16); err != nil {
-			return false
-		}
-	}
-	key, err := base64.StdEncoding.Strict().DecodeString(s.Key)
-	return err == nil && len(key) == 32 && base64.StdEncoding.EncodeToString(key) == s.Key
-}
-func (f configFields) refreshing() bool {
-	return f.Sources != nil && slices.ContainsFunc(*f.Sources, func(v subscription) bool { return v.Refresh })
-}
-
 // Read each old preference independently. Never rewrite malformed preferences
 // as a side effect of merely opening the app or saving a different domain.
-func importDomains(v, revisions map[string]string) (workspaceStore, []cachedCatalog) {
+func importDomains(v, revisions map[string]string) workspaceStore {
 	w := workspaceStore{domains: map[string]*configSlot{}}
 	add := func(domain string, f configFields) {
 		s := newConfigSlot(domain, f, revisions[domain])
@@ -224,19 +190,7 @@ func importDomains(v, revisions map[string]string) (workspaceStore, []cachedCata
 	_ = validPresets(presets)
 	add("analysis", configFields{Presets: &presets})
 	add("extensions", importExtensions(v))
-	var sources = []subscription{}
-	cache := []cachedCatalog{}
-	seen = map[string]bool{}
-	for _, raw := range legacyList(v["sources"]) {
-		var c cachedCatalog
-		if len(cache) < 8 && decodeRequest(raw, &c, maxLocalQuery) && !seen[c.URL] && c.valid() && !c.Refresh && pluginDigest.MatchString(c.Digest) && c.Catalog.valid() {
-			sources = append(sources, c.subscription)
-			cache = append(cache, c)
-			seen[c.URL] = true
-		}
-	}
-	add("sources", configFields{Sources: &sources})
-	return w, cache
+	return w
 }
 
 func legacyList(raw string) []json.RawMessage {
@@ -351,26 +305,6 @@ func (plan *workspaceWrite) build(remote bool) error {
 			return errReadInvalid
 		}
 		return plan.buildExtensions(remote)
-	case "sources":
-		if p.Sources == nil || len(*p.Sources) > 8 {
-			return errReadInvalid
-		}
-		sources := slices.Clone(*p.Sources)
-		seen := map[string]bool{}
-		for i, v := range sources {
-			if !v.valid() || seen[v.URL] {
-				return errReadInvalid
-			}
-			seen[v.URL] = true
-			// Only the phone fetches a catalog, after approval. A new trust
-			// anchor can never inherit a previous key's verified directory.
-			sources[i].Refresh = false
-			if !slices.Contains(*s.Sources, sources[i]) {
-				(*p.Sources)[i].Refresh = true
-			}
-		}
-		accepted.Sources = p.Sources
-		s.Sources = &sources
 	default:
 		return errReadInvalid
 	}

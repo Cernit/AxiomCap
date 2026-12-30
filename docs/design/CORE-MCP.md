@@ -111,6 +111,6 @@ axiomcap-mcp call records_analyze '{"sessionId":"SESSION","source":"liveHistory"
 
 先调用 `config_get`，再用该域的 `savedRevision` 调用 `config_preview`。核对 `change.patch` 后使用返回的 `expectedRevision` 和 `confirmationId` 调用 `config_apply`。重新读取该域，确认 `change.state` 为 `saved`。冲突时重新读取并核对。Android 提示 `needs_device_action` 时应在手机完成所需授权。
 
-省略 `domain` 管理目标应用、分组和配额。其他九个域见[配置表](CORE-CONFIG.md)。已安装插件用 `plugins_list` 查询，指定 `includeSettings` 显示可编辑表单。用返回的 `version` 作为 `plugin_configure.expectedRevision`，为本次变更生成独立的 `operationId`，通过 `operations_get` 确认最终结果。修改设置会停用插件，安装、授权和重新启用在手机完成。
+省略 `domain` 管理目标应用、分组和配额。其他配置域见[配置表](CORE-CONFIG.md)。已安装插件用 `plugins_list` 查询，指定 `includeSettings` 显示可编辑表单。用返回的 `version` 作为 `plugin_configure.expectedRevision`，为本次变更生成独立的 `operationId`，通过 `operations_get` 确认最终结果。修改设置会停用插件，安装、授权和重新启用在手机完成。
 
 手机的系统授权、证书信任、设备增强和配对确认仍由设备管理。界面上的临时选区、草稿和剪贴板保留在本机。

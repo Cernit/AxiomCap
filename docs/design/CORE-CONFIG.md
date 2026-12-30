@@ -14,7 +14,6 @@
 | `rules` | `rules` 按顺序替换全部请求和响应断点 | 保存时保留所有改写。旁路不应用规则 |
 | `analysis` | `presets` | 预设仅保存条件，应用时重新搜索，不写命中 ID、时间标记、摘录或选中项 |
 | `extensions` | `scripts`、`rewriteOrder` | 最多 16 个脚本或改包表单。对 VPN 或 Root 调试模式的后续匹配生效。停用项保留顺序。请求与响应各自按优先级选择首个匹配项 |
-| `sources` | `sources`，每项含 `url`、`key`，可加 `refresh: true` | 最多 8 个 HTTPS 目录。新增、更换公钥或刷新时，由手机联网并核验签名和版本。失败保留原目录。安装、替换与授权仍须在手机另行确认 |
 | `display` | `appearance` 取 `SYSTEM`、`LIGHT`、`DARK`，以及 `compactRows`、`showRate`、`floatingControls`、`pendingAlerts` | 保存后手机界面更新。开启悬浮窗、断点通知前需要对应 Android 权限 |
 | `observer` | `autoObserver`、`observerPort` | 下次旁路采集生效。手动订阅使用手机本机的 1 至 65535 端口 |
 | `standby` | `standby` | 控制已开启远程连接的普通前台待命。无法打开远程连接或授予通知权限 |
@@ -51,9 +50,9 @@
 ### 配置边界与恢复
 
 - 每个域独立核对版本。一次只提交一个域，数组整体替换。每台电脑同时保留一份预览，新预览替换未提交的预览。写入过程中不能替换。断线后在原域用 `config_get` 查询。预览过期、配对解除或版本冲突时，未开始的写入将失效。
-- 所有域的 `config_preview` 请求和可远程编辑的单域配置各限 1 MiB。超大配置留在本机管理。MCP 只转发有类型的公开字段。签名目录的缓存、摘要、文件位置与原始引擎命令不对外共享。
-- [Go](../../engine/workspace.go) 在锁外完成[条件验证](../../engine/workspace_domains.go)和[脚本检查](../../engine/workspace_extensions.go)，再次核对版本后保留不可变计划。Android 使用原 `workspace`、`analysis`、`javascript`、`pluginCatalogs`，把变动键和对应的 `<domain>Revision` 一次提交。读取时不批量重写旧偏好。提交失败只恢复涉及的键，恢复也失败时提示检查存储并重启核对。
-- 成功后在引擎锁内更新[当前模式所需字段](../../engine/workspace_runtime.go)。`savedRevision` 反映落盘结果，`effectiveRevision` 反映该域在当前模式实际采用的版本。分析及订阅可直接核对，其他域仅在可以确定当前版本时提供。缺少该字段不能推断停采。下次启动默认使用最新已保存配置。[`capture_start`](CORE-CONTROL.md) 只使用已保存的设置。调整范围需先保存目标并核对版本，再用 `capture_preflight` 检查。当前会话的实际范围用 `capture_status` 核对。
+- 所有域的 `config_preview` 请求和可远程编辑的单域配置各限 1 MiB。超大配置留在本机管理。MCP 只转发有类型的公开字段。文件位置与原始引擎命令不对外共享。
+- [Go](../../engine/workspace.go) 在锁外完成[条件验证](../../engine/workspace_domains.go)和[脚本检查](../../engine/workspace_extensions.go)，再次核对版本后保留不可变计划。Android 使用原 `workspace`、`analysis`、`javascript`、`remote`，把变动键和对应的 `<domain>Revision` 一次提交。读取时不批量重写旧偏好。提交失败只恢复涉及的键，恢复也失败时提示检查存储并重启核对。
+- 成功后在引擎锁内更新[当前模式所需字段](../../engine/workspace_runtime.go)。`savedRevision` 反映落盘结果，`effectiveRevision` 反映该域在当前模式实际采用的版本。分析预设、显示与通知、普通待命可直接核对，其他域仅在可以确定当前版本时提供。缺少该字段不能推断停采。下次启动默认使用最新已保存配置。[`capture_start`](CORE-CONTROL.md) 只使用已保存的设置。调整范围需先保存目标并核对版本，再用 `capture_preflight` 检查。当前会话的实际范围用 `capture_status` 核对。
 - 规则预览在手机批量提交最多 500 个样本，使用执行匹配器规范化域名、方法、IP 和路径。缺少必要字段时显示无法判定。样本不保存在远程预览中。
 
 ### 复验记录
@@ -69,7 +68,7 @@
 | Go 和接口 | 引擎与 MCP 的 `go vet` 和竞态测试通过，MCP 构建成功。检查了 OpenAPI 的 21 个操作、引用和 7 类配置的请求及响应样例。 |
 | Android 构建 | Debug、测试 APK 和未签名 Release 构建成功，5 项单元测试通过。Lint 为 0 错误、6 项警告，其中 5 项提示版本更新，1 项建议使用 KTX。偏好回退需要检查 `commit()` 的返回值。 |
 
-[Go 测试](../../engine/workspace_domains_test.go)覆盖旧偏好、跨域隔离、授权与冲突、写失败、跨会话保留规则、旁路、插件加载与密钥更换。[Android 配置测试](../../app/src/androidTest/java/dev/axiomcap/WorkspaceDomainsTest.kt)经真实 JNI 和本机 HTTP 走完提交与旧格式重读。运行下方 4A 构建和安装命令后，可按以下列表复跑相关用例。
+[Go 测试](../../engine/workspace_domains_test.go)覆盖旧偏好、跨域隔离、授权与冲突、写失败、跨会话保留规则、旁路和插件加载。[Android 配置测试](../../app/src/androidTest/java/dev/axiomcap/WorkspaceDomainsTest.kt)经真实 JNI 和本机 HTTP 走完提交与旧格式重读。运行下方 4A 构建和安装命令后，可按以下列表复跑相关用例。
 
 ```sh
 cases='dev.axiomcap.WorkspaceSettingsTest,dev.axiomcap.WorkspaceDomainsTest,dev.axiomcap.CaptureAppsTest'
@@ -78,13 +77,12 @@ cases="$cases,dev.axiomcap.CoreQueryTest#legacySessionAndPresetKeepOrdinaryFilte
 cases="$cases,dev.axiomcap.ReviewTest#negativeSearchAndFilterPresetsRetainOnlyCriteria"
 cases="$cases,dev.axiomcap.ReviewTest#sitePresetsDirectoryAndPausePreserveSource"
 cases="$cases,dev.axiomcap.ScriptTest,dev.axiomcap.PluginTest#mixedRewriteOrderAndCoverage"
-cases="$cases,dev.axiomcap.PluginTest#signedSubscriptionValidatesBeforeInstall"
 cases="$cases,dev.axiomcap.PluginTest#packageSavedScriptKeepsOriginalAndRequiresPermission"
 cases="$cases,dev.axiomcap.RemoteReadTest,dev.axiomcap.CaptureControlsTest,dev.axiomcap.CoreReadTest"
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e class "$cases" dev.axiomcap.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-签名订阅使用固定签名样例和替代下载函数，未连接第三方目录。磁盘故障由测试替身模拟。真机系统限制插桩直接启动 Activity，界面回归使用 Android 12 API 31 模拟器。整机重启仅在模拟器上进行。独立 Zygisk 构建不在本轮范围。
+磁盘故障由测试替身模拟。真机系统限制插桩直接启动 Activity，界面回归使用 Android 12 API 31 模拟器。整机重启仅在模拟器上进行。独立 Zygisk 构建不在本轮范围。
 
 ## 阶段 4A · 下次抓包设置（原验证记录）
 

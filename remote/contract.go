@@ -20,7 +20,7 @@ const (
 
 func ReadSources() []string { return []string{WorkingSet, ClosedHistory, LiveHistory} }
 func ConfigDomains() []string {
-	return []string{"backend", "https", "rules", "analysis", "extensions", "sources", "display", "observer", "standby"}
+	return []string{"backend", "https", "rules", "analysis", "extensions", "display", "observer", "standby"}
 }
 
 // Nil means "leave this field unchanged". These fields preserve explicit
@@ -58,8 +58,6 @@ func ConfigFields(domain string) []string {
 		return []string{"presets"}
 	case "extensions":
 		return []string{"scripts", "rewriteOrder"}
-	case "sources":
-		return []string{"sources"}
 	case "display":
 		return []string{"appearance", "compactRows", "showRate", "floatingControls", "pendingAlerts"}
 	case "observer":

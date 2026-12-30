@@ -397,7 +397,6 @@ func addOperation[Args any](s *mcp.Server, p *phone, name, description string, r
 			patch.Properties["backend"].Enum = []any{"vpn", "tproxy", "ecapture"}
 			patch.Properties["rules"].Items.Properties["Action"].Enum = []any{"request", "response"}
 			patch.Properties["scripts"].MaxItems = new(16)
-			patch.Properties["sources"].MaxItems = new(8)
 			patch.Properties["presets"].MaxItems = new(20)
 			patch.Properties["target"].Properties["mode"].Enum = []any{"all", "include", "exclude"}
 			limits := patch.Properties["recording"].Properties

@@ -92,7 +92,7 @@ internal enum class Feature(
         "电脑 网页 配对 设备 远程 采集控制 待命 待机 保活 环境检查 本地 VPN 授权 Root 电池 USB ADB 局域网 Wi-Fi HTTPS Web AI MCP", Tone.BLUE),
     PROTOBUF("Protobuf 类型库", Glyph.Database, WorkspaceTab.TOOLS, "记录与数据",
         "grpc grpc-web protobuf proto protoset schema 描述符 导入类型 服务 方法 消息 字段", Tone.BLUE),
-    LIBRARY("插件库", Glyph.PackagePlus, WorkspaceTab.TOOLS, "插件库", "扩展中心 安装插件 订阅源 chajian plugin", Tone.VIOLET),
+    LIBRARY("插件库", Glyph.PackagePlus, WorkspaceTab.TOOLS, "插件库", "扩展中心 安装插件 chajian plugin", Tone.VIOLET),
     INSTALLED("我的插件", Glyph.Puzzle, WorkspaceTab.TOOLS, "已安装", "扩展中心 管理插件 设置与范围 我的扩展", Tone.BLUE),
     IMPORT_PLUGIN("导入插件", Glyph.Package, WorkspaceTab.TOOLS, "导入插件", "axplugin 本地插件 安装包"),
     PLUGIN_TOOLS("插件工具", Glyph.LayoutGrid, WorkspaceTab.TOOLS, "工具箱", "独立工具 会话分析 会话导出"),

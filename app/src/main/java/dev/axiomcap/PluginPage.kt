@@ -27,7 +27,7 @@ private fun PluginPackage.group() = when {
 }
 
 @Composable
-internal fun PluginLibrary(app: CapApp, sources: () -> Unit, choose: (PluginCandidate) -> Unit) {
+internal fun PluginLibrary(app: CapApp, choose: (PluginCandidate) -> Unit) {
     var packages by remember { mutableStateOf<Map<PluginGroup, List<PluginCandidate>>?>(null) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -44,7 +44,6 @@ internal fun PluginLibrary(app: CapApp, sources: () -> Unit, choose: (PluginCand
         }
     }
     Scroll {
-        InfoRow("订阅源", "添加与刷新", icon = Glyph.Package, click = sources)
         if (error.isNotEmpty()) Note(error, true) else if (packages == null)
             LoadingProgress()
         packages?.forEach { (group, candidates) ->
@@ -93,7 +92,6 @@ internal fun InstallPreview(
                     Label(pkg.description, color = Body)
                 }
             }
-            if (candidate.verifiedHost.isNotEmpty()) Note("已验证订阅目录签名和安装包摘要 · " + candidate.verifiedHost)
             if (export != null) {
                 Note("原脚本会保留。插件包含脚本源码和匹配范围。")
                 InfoRow("导出插件", ".axplugin", icon = Glyph.Upload) { export("${pkg.id}-${pkg.version}.axplugin") }

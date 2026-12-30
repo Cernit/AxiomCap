@@ -415,8 +415,8 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e class dev.axiomcap.ReviewTest
 
 导出包和导入包的 SHA-256 一致。卸载后应用插件目录只剩索引。另从[接口文档](plugins.md)的示例直接生成安装包，用引擎验证 GET 记录的耗时标签与详情结果。
 
-- [引擎测试](../engine/plugin_test.go)和[签名测试](../engine/plugin_catalog_test.go)覆盖 ZIP 路径与大小、检查期间不执行入口、权限裁剪、改写顺序、断点、超时、并发撤销、数据隔离、升级回退、输出限制、订阅签名、目录版本和包摘要。Android 12（4 KiB 页）与 Android 17（16 KiB 页）各通过 3 轮 ARM64 插件测试，每轮 9 项。macOS 通过 `go mod verify`、`go mod tidy -diff`、`go vet ./...` 以及 `go test -race -count=5 -shuffle=on ./...`。
-- [Android 插件测试](../app/src/androidTest/java/dev/axiomcap/PluginTest.kt)覆盖授权、设置、界面重建、卸载、多个分析与标签同时运行、JSON 结构浏览、工具输入、编解码撤销、会话报告预览和签名目录。公钥、签名、索引与下载数据使用本地测试向量，未连接外部仓库。测试需要插件列表为空的专用模拟器。
+- [引擎测试](../engine/plugin_test.go)覆盖 ZIP 路径与大小、检查期间不执行入口、权限裁剪、改写顺序、断点、超时、并发撤销、数据隔离、升级回退、输出限制和包摘要。Android 12（4 KiB 页）与 Android 17（16 KiB 页）各通过 3 轮 ARM64 插件测试，每轮 9 项。macOS 通过 `go mod verify`、`go mod tidy -diff`、`go vet ./...` 以及 `go test -race -count=5 -shuffle=on ./...`。
+- [Android 插件测试](../app/src/androidTest/java/dev/axiomcap/PluginTest.kt)覆盖授权、设置、界面重建、卸载、多个分析与标签同时运行、JSON 结构浏览、工具输入、编解码撤销和会话报告预览。测试需要插件列表为空的专用模拟器。
 - Android 12 和 Android 17 在默认尺寸下各通过 60 项，另有 2 项专用 Root 测试按条件跳过。Android 17 首轮模拟器在工作区测试期间因图形缓冲区错误退出，切换到主机图形后端后完整通过。
 - 全量回归后补充了空表格行的校验和反例，防止插件返回 `rows: [null]` 时界面尝试读取空行。重新构建后，两版 Android 各重新通过 3 轮引擎插件测试及 4 项插件界面测试。其间 Android 12 模拟器的共享网络连接中断，重启测试实例后完成界面测试。
 - Android 12 在 360dp 宽、字体倍率 1.15 下也通过了插件专项测试。原有应用选择器测试 `observerPickerSupportsAnyAppAndAllAppsWithoutManualSubscription` 在该尺寸下找不到「确认选择」。同环境下用改动前的 `e5455de` 构建也复现这一问题。此问题已在后续[会话分析验收](#会话分析重放与-har)中修复并回归。

@@ -27,8 +27,7 @@ const workspaceConfig = (() => {
     extensions: ["脚本与改写顺序", "新建或修改改写规则请先停用并保存，再单独启用。阻断和放行在断点前判断，不参与脚本排序。"],
     display: ["显示与通知", "外观和列表设置立即保存。开启悬浮控件或断点提醒前，请在手机授予对应权限。"],
     observer: ["旁路订阅", "下次旁路采集使用。手动订阅仅连接手机本机端口，范围为 1 至 65535。"],
-    standby: ["远程待命", "开启时需要手机允许通知。只在手机已打开远程连接时维持前台服务。"],
-    sources: ["插件订阅源", "新增、换公钥或勾选刷新后，手机将联网校验签名。安装和授权需在手机另行确认。"]
+    standby: ["远程待命", "开启时需要手机允许通知。只在手机已打开远程连接时维持前台服务。"]
   };
   let readDomain, currentDomain = "";
 
@@ -73,7 +72,7 @@ const workspaceConfig = (() => {
     function append(item, open) {
       const row = element(container, "details");
       row.open = open;
-      const summary = item.Name || item.Address || item.url || "新增";
+      const summary = item.Name || item.Address || "新增";
       element(row, "summary", summary + (item.Enabled == null ? "" : item.Enabled ? " · 已启用" : " · 已停用"));
       readers.set(row, editor(row, item));
       const controls = element(row, "div", "", "actions");
@@ -124,15 +123,6 @@ const workspaceConfig = (() => {
         const exclude = area(fields, "始终透传", p.Exclude.join("\n"));
         const lines = read => [...new Set(read().split(/\s+/).filter(Boolean))];
         return () => ({httpsPolicy: {Bypass: bypass(), Only: lines(only), Exclude: lines(exclude)}});
-      }
-      case "sources": {
-        const sources = list("已信任的目录", config.sources, () => ({url: "", key: ""}), (row, s) => {
-          const url = input(row, "HTTPS 目录文件地址", s.url);
-          const key = input(row, "Ed25519 公钥（Base64）", s.key);
-          const refresh = input(row, "刷新目录", false);
-          return () => ({url: url().trim(), key: key().trim(), ...(refresh() && {refresh: true})});
-        });
-        return () => ({sources: sources()});
       }
       case "analysis": {
         const presets = list("筛选预设", config.presets, () => ({Name: "", Category: 0, Order: "NEWEST", Query: ""}), (row, item) => {
