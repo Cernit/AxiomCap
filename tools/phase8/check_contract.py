@@ -25,12 +25,26 @@ def resolve(spec, data):
     return data
 
 
+def android_inventory(kotlin):
+    # Only identifiers belong to the contract. Labels may be literals, resource
+    # IDs or calls such as uiText(...), whose closing parenthesis is inside the map.
+    enum = re.search(r"\benum\s+class\s+Feature\b[^{]*\{(.*?);", (kotlin / "Features.kt").read_text(), re.DOTALL)
+    if not enum:
+        raise ValueError("Cannot locate the Feature enum in Features.kt")
+    features = set(re.findall(r"^\s*([A-Z][A-Z_0-9]*)\s*\(", enum[1], re.MULTILINE))
+    kinds = re.search(
+        r"\bval\s+pluginKinds\s*(?:get\(\)\s*)?=\s*linkedMapOf\s*\((.*?)^\)",
+        (kotlin / "Plugins.kt").read_text(), re.MULTILINE | re.DOTALL,
+    )
+    if not kinds:
+        raise ValueError("Cannot locate the pluginKinds map in Plugins.kt")
+    contributions = set(re.findall(r'"(\w+)"\s+to\b', kinds[1]))
+    return features, contributions
+
+
 def check_inventory(spec):
     kotlin = ROOT / "app/src/main/java/dev/axiomcap"
-    feature_source = (kotlin / "Features.kt").read_text().split("internal enum class Feature(")[1].split(";")[0]
-    features = set(re.findall(r'^    ([A-Z_]+)\("', feature_source, re.MULTILINE))
-    kinds = (kotlin / "Plugins.kt").read_text().split("val pluginKinds = linkedMapOf(")[1].split(")")[0]
-    contributions = set(re.findall(r'"(\w+)" to ', kinds))
+    features, contributions = android_inventory(kotlin)
     tools = (ROOT / "engine/analysis_tools.go").read_text().split("var analysisTools = []string{")[1].split("}")[0]
     if set(re.findall(r'"(\w+)"', tools)) != OPERATIONS - {"protobuf_types"}:
         raise ValueError("Update the engine tool list and cases together")
