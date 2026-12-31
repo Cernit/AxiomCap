@@ -29,7 +29,7 @@ const usage = `axiomcap-mcp · AxiomCap 电脑连接程序
   forget [设备 ID]                通知手机解除配对并删除本机记录
   forget --local 设备ID           只清理已无法联系的手机在本机的记录
   web [--no-open]                 启动本机网页
-  serve                           启动 MCP stdio，无需填写地址
+  serve [--profile full|capture]  启动 MCP stdio，默认全部工具，capture 仅抓包和基础分析
   --version                       显示本次执行的电脑程序版本
   call 操作名 [JSON | -]          调用手机 API 或电脑端工具，- 从标准输入读取
   call records_body_export JSON   将单条请求或响应正文保存到电脑临时文件
@@ -75,14 +75,31 @@ func main() {
 	}
 }
 
+func parseServeProfile(args []string) (toolProfile, error) {
+	if len(args) == 0 {
+		return fullProfile, nil
+	}
+	if len(args) == 2 && args[0] == "--profile" {
+		switch profile := toolProfile(args[1]); profile {
+		case fullProfile, captureProfile:
+			return profile, nil
+		}
+	}
+	return "", errors.New(usage)
+}
+
 func (d *desktop) run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	argument := ""
 	if len(args) > 1 {
 		argument = args[1]
 	}
 	switch {
-	case args[0] == "serve" && len(args) == 1:
-		return server(d.phone("")).Run(ctx, &mcp.StdioTransport{})
+	case args[0] == "serve":
+		profile, err := parseServeProfile(args[1:])
+		if err != nil {
+			return err
+		}
+		return server(d.phone(""), profile).Run(ctx, &mcp.StdioTransport{})
 	case args[0] == "devices" && len(args) == 1:
 		state, err := d.load()
 		if err != nil {

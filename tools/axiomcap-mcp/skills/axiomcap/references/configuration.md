@@ -11,6 +11,8 @@ Use `capture_apps` to search by full package name or fragment. It searches packa
 
 ## Modifying Settings & Starting Capture
 
+In the `capture` profile, `config_get` can read all domains, but `config_preview` accepts only `target`, `groups`, and `recording`. Omit `domain` for these settings. Other configuration changes require the full profile.
+
 Modify settings only when the user asks. Change one domain at a time: pass `savedRevision` from `config_get` as `config_preview.expectedRevision` along with the desired `patch`. Arrays replace wholesale. Verify the returned `change.patch`, then call `config_apply` with `change.expectedRevision` and `change.confirmationId`. Re-read the domain and verify that the same confirmation ID has state `saved`. On version conflict, re-read and preview again.
 
 Only when the user requests capture and all targets are authorized, call `capture_preflight` to verify the saved backend, targets, and device readiness. Call `capture_start` only when `ready=true` and the scope matches. If per-session recording options are specified, pass the exact same options to both preflight and start. On `needs_device_action`, ask the user to complete the corresponding system authorization on the phone.

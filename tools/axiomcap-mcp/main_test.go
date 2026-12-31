@@ -19,9 +19,14 @@ import (
 
 func connectTestClient(t *testing.T, p *phone) *mcp.ClientSession {
 	t.Helper()
+	return connectTestProfile(t, p, fullProfile)
+}
+
+func connectTestProfile(t *testing.T, p *phone, profile toolProfile) *mcp.ClientSession {
+	t.Helper()
 	ctx := t.Context()
 	a, b := mcp.NewInMemoryTransports()
-	s, err := server(p).Connect(ctx, a, nil)
+	s, err := server(p, profile).Connect(ctx, a, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
