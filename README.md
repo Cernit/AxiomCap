@@ -84,7 +84,7 @@ AxiomCap 许多核心交互参考了 **Burp Suite**，把桌面安全测试与�
 手机在本地汇总匹配记录，AI 可以先看统计，再按需读取报文。例如，排查一次商城请求失败时，可以先找出耗时最长的失败请求，再对比同一地址的下一次响应。
 
 - **会话统计**　`records_analyze` 返回异常统计、P50/P95 耗时和热门站点等信息，默认每组附带 3 个样本。抓包中可用 `liveHistory` 固定快照。
-- **查看细节**　用同一快照的 `version` 查询字段索引、对比报文或解码 Protobuf。需要原始正文时，再用 `records_body` 分段读取。
+- **查看细节**　用同一快照的 `version` 查询字段索引、对比报文或解码 Protobuf。用 `records_body` 读取一小段原始字节，或用 [`records_body_export`](docs/mcp.md#将单条正文保存到电脑) 将已保留的正文直接存到电脑，工具只返回文件路径和元数据。
 - **控制返回量**　MCP 对会话和记录查询的单份结果按约 4,000 token 估算预算，另设 6,000 字节上限。若结果带有 `mcpOmitted`，请核对省略的内容。详见[查询限制](docs/mcp.md#通过-mcp-分析大批记录)。
 
 APK 内置 macOS Apple Silicon、Windows x64 和 Linux x64 版电脑程序。通过局域网或 ADB 转发[配对一次](docs/remote.md#首次配对)，即可使用网页、CLI 和 MCP。也可以先用[商城样例](docs/remote.md#用商城样例核对网页和-mcp)核对结果。

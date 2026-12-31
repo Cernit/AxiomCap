@@ -77,6 +77,12 @@ func describeError(err error, readOnly bool) (diagnostic, bool) {
 		d.Message, d.Suggestion = "手机可用存储空间不足", "为暂存文件和新存档腾出空间，另留 64 MiB。确认导入已失败后，可在文件有效期内使用原 fileId 和新的 operationId 重试。"
 	case "storage_failed":
 		d.Message, d.Suggestion = "手机存储操作失败", "检查可用空间和保存结果。"
+	case "body_export_failed":
+		d.Message, d.Suggestion = "无法在电脑上保存正文", "检查电脑临时目录的写入权限和可用空间。"
+	case "body_decode_failed":
+		d.Message, d.Suggestion = "无法解压 gzip 正文", "检查压缩流是否完整，或省略 decompress 导出原始字节。"
+	case "body_decode_limit":
+		d.Message, d.Suggestion = "解压后的正文超过 64 MiB", "省略 decompress 导出原始字节。"
 	case "history_damaged":
 		d.Message, d.Suggestion = "会话存档损坏", "在手机核对存档状态，说明缺失内容对分析的影响。"
 	case "not_found":

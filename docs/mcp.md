@@ -20,7 +20,7 @@
 
 1. 想知道总数、失败占比或耗时分布，先调用 `records_analyze`，传入 `sessionId` 和 `source`，可选 `filter`。手机统计整个快照中的匹配记录，默认每组给 3 个示例。核对 `report`、`matched`、`scanned` 和 `incomplete`。列表首页的 `matched` 可能还在增长。
 2. 用返回的 `version` 查看同一快照。可将示例 ID 与 `instanceId`、`sessionId` 组成 `ref` 查询 `records_get`。需要别的样本时再用 `records_list` 筛选或排序，例如 `{"category":"failures","order":"oldest"}` 作为 `filter`。
-3. JSON、文本或 gzip 内容先用 `records_inspect` 的 `body` 预览。Protobuf 或压缩的 gRPC 数据帧先用 `protobuf_types` 获取 `schemaVersion`，再调用 `records_protobuf` 逐帧解码。需要原始字节时调用 `records_body`，用 `nextOffset` 继续读取所需区间，每页分别确认 `encoding`。遇到二进制、UTF-8 边界或 JSON 转义后过长的内容时可能返回 Base64。
+3. JSON、文本或 gzip 内容先用 `records_inspect` 的 `body` 预览。需要整条正文时，用 [`records_body_export` 保存到电脑](#将单条正文保存到电脑)。只看一段原始字节时调用 `records_body`，按 `nextOffset` 续读并核对每页的 `encoding`。Protobuf 或压缩的 gRPC 数据帧先用 `protobuf_types` 获取 `schemaVersion`，再调用 `records_protobuf` 逐帧解码。
 
 | MCP 查询 | 省略 `limit` 或设为 0 | 单次上限 |
 | --- | --- | --- |
@@ -37,6 +37,22 @@
 - 单次工具调用最多请求 128 批，在批次之间检查约 12 秒的时间预算，客户端截止时间较早时会提前交还进度。收到 `scanPending: true` 时尚未查完，用 `nextCursor` 续查。已有结果且仅有 `nextCursor` 时，按需翻页。每个游标只用一次。
 - 会话和记录查询以单份结果文本约 4,000 token 为目标，按 JSON 估算，另设 6,000 字节上限。遇到 `mcpOmitted` 要说明省略了哪些示例或展示字段，勿将缩短的预览当作原值。无法保留必要数据时会提示缩小查询或使用 CLI。手机报告的 `incomplete` 独立反映源数据缺口。
 - 不同分词器和宿主对文本、结构化结果的处理方式会影响实际用量。连续翻完每一页仍会累积上下文。需要批量处理原始数据时，使用本地程序配合 CLI，向 AI 提供汇总和相关样本。
+
+## 将单条正文保存到电脑
+
+桌面端 2.8.0 起，获得用户同意后，调用一次 `records_body_export` 即可保存一条请求或响应的已保留正文。电脑端会固定设备和快照，按每页最多 64 KiB 读取手机的 `records_body`。MCP 和 CLI 只返回文件路径和元数据，正文和 Base64 都不会进入工具结果。这个工具由电脑端提供，手机的 `capabilities.operations` 里只需有 `records_body`。
+
+以下示例从 `liveHistory` 导出响应并尝试解压 gzip。把占位符换成同一快照的 `version` 和 `ref`。MCP 直接传入命令中的 JSON 参数即可。
+
+```sh
+axiomcap-mcp call records_body_export '{"source":"liveHistory","version":"VERSION","ref":{"instanceId":"INSTANCE","sessionId":"SESSION","recordId":"RECORD"},"direction":"response","decompress":true}'
+```
+
+- 默认原样保存。传 `decompress: true` 时，电脑端按文件头识别 gzip，只对完整且手机尚未解码的正文解压一层。其他内容原样保存。gzip 校验失败或解压后超过 64 MiB 时导出失败，可省略 `decompress` 保存原始字节。
+- `direction` 也可选 `request`。传 `actual: true` 优先选择实际发送或交付的版本，检查 `message` 确认。改写版本可能只有预览。
+- `path` 是电脑系统临时目录中新建文件的绝对路径。文件名随机生成，无法指定覆盖路径。正文可能含敏感信息，请按需移走或删除。用本地程序处理大文件时，只把必要的统计或字段提供给模型。
+- `bytes` 是写入文件的字节数，`retainedBytes` 是手机保留的字节数，`size` 是记录报告的长度。`decoded` 表示手机是否已解码，`decompressed` 表示电脑本次是否解压了 gzip。
+- `partial: true` 表示本条正文未完整保留，文件只包含已保存的原始片段。`incomplete` 还会反映快照中其他数据缺口。传输中断或快照失效时会清理未写完的文件。
 
 ## 区分异常与分析缺口
 

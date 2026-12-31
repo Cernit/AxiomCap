@@ -40,7 +40,7 @@
 | 筛选记录 <!-- feature FILTER --> | 抓包 → 筛选、手机设置 → 筛选预设 | `records_list` 按条件查询，预设保存在 `analysis` 设置中 |
 | 全文搜索 <!-- feature SEARCH --> | 筛选 → 全文搜索 | `records_list` 的 `filter.text` 可搜索已保留的可读预览 |
 | 多选记录 <!-- feature SELECT --> | 勾选记录或选择本页 | `records_annotate` 批量标色，`session_export` 导出所选记录。勾选状态由各端分别保存 |
-| 记录详情、正文和备注 | 记录详情 → 请求、响应、操作 | `records_get` 查详情，`records_inspect` 检查报文，`records_body` 分段读正文，`records_annotate` 修改标注 |
+| 记录详情、正文和备注 | 记录详情 → 请求、响应、操作 | `records_get` 查详情，`records_inspect` 检查报文，`records_body` 分段读正文，`records_body_export` 保存单条正文到电脑，`records_annotate` 修改标注 |
 | 耗时排行 <!-- feature RANK --> | 分析 → 筛选统计 | `records_analyze` 汇总命中记录的耗时。网页抓包页的概览只统计本页 |
 | 请求时间线 <!-- feature TIMELINE --> | 抓包 → 瀑布图 | `records_list` 和 `records_get` 提供时间和耗时。网页按当前页绘图 |
 | 站点地图 <!-- feature SITES --> | 分析 → 筛选统计 | `records_analyze` 汇总站点和路由，`records_list` 按条件查明细 |
