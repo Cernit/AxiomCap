@@ -42,6 +42,25 @@ func describeError(err error, readOnly bool) (diagnostic, bool) {
 		d.Message, d.Suggestion = "手机身份不匹配", "停止操作，核对地址和已配对的手机，保留原配对。"
 	case "device_unavailable":
 		d.Message, d.Suggestion = "无法连接手机或未收到有效响应", "检查手机远程开关、网络和控制地址，换网后运行 axiomcap-mcp connect 新地址。"
+		if failure, ok := errors.AsType[*transportFailure](err); ok {
+			switch {
+			case failure.reused:
+				d.Message = "复用已有连接时，发送请求或等待手机响应"
+			case failure.connected:
+				d.Message = "连接已建立，发送请求或等待手机响应"
+			case failure.handshake:
+				d.Message = "与手机进行 TLS 握手"
+			case failure.dial:
+				d.Message = "与手机控制端口建立 TCP 连接"
+			default:
+				d.Message = "等待可用连接"
+			}
+			if failure.timeout {
+				d.Message += "超时"
+			} else {
+				d.Message += "失败"
+			}
+		}
 	case "version_mismatch":
 		d.Message, d.Suggestion = "手机 API 与电脑程序版本不兼容", "核对手机版本与 server_info，更新后重启宿主的 MCP 服务并刷新工具。"
 	case "needs_device_action":

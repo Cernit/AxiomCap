@@ -211,9 +211,8 @@ func (d *desktop) rediscover(ctx context.Context, dev device) (device, error) {
 		if ctx.Err() != nil {
 			return true
 		}
-		if address == dev.Address {
-			return false
-		}
+		// Android can reopen the listener on the same IP and port after
+		// a link change. Verify that announcement just like a new address.
 		candidate := device{ID: dev.ID, Address: address}
 		e, err := d.endpoint(candidate)
 		if err != nil {
@@ -229,6 +228,9 @@ func (d *desktop) rediscover(ctx context.Context, dev device) (device, error) {
 	})
 	if found.ID == "" {
 		return device{}, unavailable
+	}
+	if found == dev {
+		return found, nil
 	}
 	err := d.update(func(s *devices) error {
 		for i, p := range s.Phones {
@@ -286,7 +288,15 @@ func (d *desktop) deviceStatuses(ctx context.Context, phones []device) []string 
 }
 
 func deviceStatus(ctx context.Context, e *endpoint) string {
-	switch checkPhone(ctx, e) {
+	err := checkPhone(ctx, e)
+	if errors.Is(err, unavailable) {
+		failure, ok := errors.AsType[*transportFailure](err)
+		if ctx.Err() == context.DeadlineExceeded || ok && failure.timeout {
+			return "检测超时"
+		}
+		return "无法连接此地址"
+	}
+	switch err {
 	case nil:
 		return "可连接"
 	case errUnauthorized:
@@ -301,11 +311,6 @@ func deviceStatus(ctx context.Context, e *endpoint) string {
 		return "在线（请运行 axiomcap-mcp connect 手机IP 重新配对）"
 	case errLocalKey:
 		return "未检测（本机密钥不可用）"
-	case unavailable:
-		if ctx.Err() == context.DeadlineExceeded {
-			return "检测超时"
-		}
-		return "无法连接此地址"
 	default:
 		return "检测失败"
 	}
@@ -321,7 +326,7 @@ func (d *desktop) resolve(ctx context.Context, dev device) (device, error) {
 	if err = checkPhone(ctx, e); err == nil {
 		return dev, nil
 	}
-	if (err == unavailable || err == errIdentity) && ctx.Err() == nil && !strings.HasPrefix(dev.Address, "127.") {
+	if (errors.Is(err, unavailable) || err == errIdentity) && ctx.Err() == nil && !strings.HasPrefix(dev.Address, "127.") {
 		if moved, findErr := d.rediscover(ctx, dev); findErr == nil {
 			return moved, nil
 		}
@@ -472,7 +477,7 @@ func (d *desktop) forget(ctx context.Context, id string, localOnly bool) error {
 			err = decode(resp, "unpair", &struct{}{})
 		}
 	}
-	if err == unavailable || err == errIdentity {
+	if errors.Is(err, unavailable) || err == errIdentity {
 		return fmt.Errorf("未能连接到原手机，请核对地址或在手机上解除配对。仅清理本机记录可用 axiomcap-mcp forget --local %s", dev.ID[:12])
 	}
 	// An authenticated 401 means the phone already removed this PC.

@@ -30,6 +30,7 @@ When installing or updating from the phone, access the phone's download URL over
 ## Selecting a Phone
 
 - Run `axiomcap-mcp connect <IP>:<port>` using the control address shown by the phone. The guide page's HTTP port cannot be used for pairing. On an already-paired computer, run `axiomcap-mcp devices` to inspect the active selection and connection status.
+- `devices` checks only saved addresses with fresh connections and a 2-second timeout. If CLI and MCP disagree, compare `axiomcap-mcp call capabilities` and MCP `capabilities` close together. Check `server_info` and the failure stage in `message`. A successful guide page load only tests the download port. Keep the pairing and avoid replaying writes or single-use cursors.
 - For first-time pairing, stream command output in real time, show the 6-digit code immediately, and keep the process running. Ask the user to compare the code and confirm pairing on the phone within the 5-minute countdown (reject if the digits differ). If it expires, run the same `connect` command again. Never confirm on the user's behalf.
 - After pairing succeeds, verify with `axiomcap-mcp call capabilities`. Reconnect with `connect` after network changes; if discovery fails, specify the new control address. On identity mismatch, verify the device with the user and preserve existing pairing.
 

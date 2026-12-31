@@ -79,8 +79,26 @@ func newEndpoint(address, pin string, config *tls.Config) *endpoint {
 	}
 }
 
+// Keep only the stage of a failed exchange. Socket errors can contain
+// private addresses and URLs and must not reach the agent.
+type transportFailure struct {
+	dial, handshake, connected, reused, timeout bool
+}
+
+func (*transportFailure) Error() string { return unavailable.Error() }
+func (*transportFailure) Unwrap() error { return unavailable }
+
 func (e *endpoint) request(ctx context.Context, method, path string, data []byte) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, e.origin+path, bytes.NewReader(data))
+	var dial, handshake, connected, reused atomic.Bool
+	trace := &httptrace.ClientTrace{
+		ConnectStart:      func(_, _ string) { dial.Store(true) },
+		TLSHandshakeStart: func() { handshake.Store(true) },
+		GotConn: func(info httptrace.GotConnInfo) {
+			connected.Store(true)
+			reused.Store(info.Reused)
+		},
+	}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), method, e.origin+path, bytes.NewReader(data))
 	if err != nil {
 		return nil, unavailable
 	}
@@ -102,7 +120,11 @@ func (e *endpoint) request(ctx context.Context, method, path string, data []byte
 		return nil, errLocalKey
 	}
 	if err != nil {
-		return nil, unavailable
+		netErr, ok := errors.AsType[net.Error](err)
+		return nil, &transportFailure{
+			dial: dial.Load(), handshake: handshake.Load(), connected: connected.Load(), reused: reused.Load(),
+			timeout: ok && netErr.Timeout(),
+		}
 	}
 	return resp, nil
 }
@@ -236,6 +258,21 @@ func operationName(name string) bool {
 	return name != "" && name != "pair" && name != "unpair" && strings.IndexFunc(name, func(r rune) bool { return r != '_' && (r < 'a' || r > 'z') }) < 0
 }
 
+// A dropped keep-alive can leave the outcome unknown. Only these reads
+// can be repeated even if the phone received the entire request. Some
+// other reads consume a single-use cursor or execute a plugin.
+func repeatableRead(method, path string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	switch path {
+	case "/v1/capabilities", "/v1/capture_status", "/v1/capture_apps", "/v1/capture_preflight",
+		"/v1/operations_get", "/v1/config_get", "/v1/session_get", "/v1/records_get", "/v1/records_body":
+		return true
+	}
+	return false
+}
+
 // Read the active selection on each call, including in a running stdio
 // server. A web process remains scoped to the device that supplied its UI.
 func (d *desktop) phone(bound string) *phone {
@@ -248,19 +285,30 @@ func (d *desktop) phone(bound string) *phone {
 		if err != nil {
 			return nil, err
 		}
-		var connected atomic.Bool
-		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
-		resp, err := e.request(httptrace.WithClientTrace(ctx, trace), method, path, body)
-		// Rediscover only if no connection was handed to HTTP. After any
-		// possible write, leave recovery to operations_get, never replay it.
-		if err == nil || connected.Load() || ctx.Err() != nil || strings.HasPrefix(dev.Address, "127.") {
+		resp, err := e.request(ctx, method, path, body)
+		if err == nil || ctx.Err() != nil {
 			return resp, err
 		}
-		if _, findErr := d.rediscover(ctx, dev); findErr != nil {
+		failure, failed := errors.AsType[*transportFailure](err)
+		var findErr error
+		switch {
+		case failed && failure.connected:
+			if !failure.reused || failure.timeout || !repeatableRead(method, path) {
+				return nil, err
+			}
+			e.client.CloseIdleConnections()
+		case (failed || err == errIdentity) && !strings.HasPrefix(dev.Address, "127."):
+			// Only discover before HTTP had a connection. A CLI connect
+			// may have updated the address even if multicast failed.
+			_, findErr = d.rediscover(ctx, dev)
+		default:
 			return nil, err
 		}
-		current, err := d.selected(dev.ID)
-		if err != nil {
+		current, selectErr := d.selected(dev.ID)
+		if selectErr != nil {
+			return nil, selectErr
+		}
+		if findErr != nil && current == dev {
 			return nil, err
 		}
 		e, err = d.endpoint(current)
