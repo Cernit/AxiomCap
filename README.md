@@ -4,74 +4,74 @@
 <h1 align="center">AxiomCap</h1>
 
 <p align="center">
-  <strong>Android 全协议抓包、深度分析与 AI 调试工具 · 类 Burp Suite 工作流体验</strong><br>
-  自带证书链重放 SSL Unpinning · 支持无需 VPN 透明抓包 · 全栈协议解析 · 手机端深度分析引擎 · 原生 MCP 省 Token 接入 AI
+  <strong>Android 全协议抓包、深度分析与 AI 联动调试工具</strong><br>
+  免 Frida 绕过 SSL Pinning · 不占 VPN 也能抓 · 类 Burp Suite 手机端调试体验 · 一键连电脑大屏与 AI
 </p>
 
 <p align="center">
   <a href="https://github.com/Cernit/AxiomCap/releases"><strong>下载 APK</strong></a> ·
-  <a href="#核心优势">核心优势</a> ·
-  <a href="docs/ssl-unpinning.md">SSL Unpinning</a> ·
+  <a href="#核心亮点">核心亮点</a> ·
   <a href="#快速上手">快速上手</a> ·
+  <a href="docs/ssl-unpinning.md">SSL Unpinning</a> ·
   <a href="docs/remote.md">电脑与 AI</a> ·
-  <a href="docs/README.md">文档目录</a>
+  <a href="docs/README.md">完整文档</a>
 </p>
 
 ---
 
-## 核心优势
+大多数手机抓包工具只能占着系统 VPN 看一长串 HTTP 流水账。AxiomCap 把**抓包、HTTPS 解密、接口分析、主动改包**与**电脑 / AI 协作**整合在一起，无论手机有没有 Root，都能顺手查清一次请求从发起到返回的全过程。
 
-AxiomCap 不是传统「只占 VPN、只看 HTTP 流水账」的手机抓包工具。它由手机端 Go 核心引擎、可选轻量 Zygisk 模块与跨平台桌面 MCP/Web 客户端构成，围绕五个核心能力从底层重新设计：
+## 核心亮点
 
-### 1. 下一代 SSL Unpinning：证书链重放
+### 1. 更干净的 SSL Unpinning：证书链重放
 
-区别于传统 Frida / Xposed 在上层逐个 Hook 类名强行跳过校验，AxiomCap 通过 **MITM 代理与极轻量 Zygisk 模块双向协同**，在 TLS 层直接重放真实上游证书链，从根源解决 SSL Pinning：
+传统方案（如 Frida、Xposed）通常需要在 App 里逐个找类名、强行跳过证书校验，不仅部署繁琐，遇到代码混淆也容易失效。AxiomCap 采用**证书链重放**思路：通过一个轻量 Zygisk 模块与代理配合，在连接握手时把真实服务器的证书链原样呈给 App，让 App 自身的校验逻辑自然通过。
 
-- **零重型框架、抗混淆、不破安全边界**：不依赖 Frida / Xposed / LSPlant，无需适配混淆类名；默认 `ca_bound` 模式让 App 自身的证书校验逻辑照常执行，停止抓包即失效。
-- **全栈覆盖与低特征**：覆盖 Java / Conscrypt、OkHttp / 自研校验、Native OpenSSL / BoringSSL、Cronet / WebView、HTTP/3 QUIC、Flutter / 静态 BoringSSL 及无 SNI / 纯 IP TLS；支持上游指纹镜像、未选中应用零残留卸载与自动熔断，且完整保留断点、改包、脚本与 HTTP/3。
-- **模块解耦、应用内一键导出**：纯系统 CA 模块（`axiomcap-ca.zip`，不依赖 Zygisk）与绕过模块（`axiomcap-unpin.zip`）相互独立，按需刷入 Magisk / KernelSU / APatch。
+- **免重型框架、不怕混淆**：不依赖 Frida 或 Xposed，无需针对不同 App 找类名适配；默认仅在抓包期间生效，停止抓包即恢复正常校验，不削弱日常安全。
+- **主流技术栈基本全覆盖**：支持原生 Android（OkHttp / WebView / Cronet）、Flutter、常见 C/C++ 网络库、HTTP/3 及纯 IP 连接；断点、改包、脚本等功能照常可用，未选中应用不残留，遇到异常自动熔断防闪退。
+- **按需刷入，应用内一键导出**：系统证书模块（`axiomcap-ca.zip`，不依赖 Zygisk）与证书绕过模块（`axiomcap-unpin.zip`）彼此独立，支持 Magisk / KernelSU / APatch。
 
-详细原理与配置步骤见 [SSL Unpinning 指南](docs/ssl-unpinning.md) · [Zygisk 模块源码](zygisk/)。
-
----
-
-### 2. 支持无需 VPN 抓包，三模式覆盖全场景
-
-不愿顶掉现有 VPN / 代理，或担心目标应用检测系统 VPN？AxiomCap 提供三种按应用抓包方式，可在不占系统 VPN 的前提下完成全协议调试：
-
-| 抓包方式 | 系统 VPN | Root 权限 | 协议与调试能力 | 适用场景 |
-| --- | :---: | :---: | --- | --- |
-| **Root 透明代理** | **不占用** | 需要 | IPv4/IPv6 双栈 TCP/UDP、HTTPS + Unpinning、HTTP/3、断点/改包/脚本/Mock、TCP 字节流与 UDP 数据报、原始包 | 适合已使用系统 VPN 的设备。额外延迟受设备、网络和流量影响 |
-| **eBPF 只读旁路** | **不占用** | 采集端需要 | 基于 eCapture 内核旁路读取 HTTP/1.x、HTTP/2（**无需安装 CA 证书**） | 不便装证书、无需改包的只读观察场景 |
-| **本地 VPN** | 占用 | **无需** | 完整 HTTP/1/2/3、HTTPS、断点/改包/脚本/Mock、TCP 字节流与 UDP 数据报、单应用原始包与 PCAPNG | **无 Root 设备**开箱即用 |
-
-Root 透明代理对 IPv4 与 IPv6 独立选路：TCP 自动依次探测 `REDIRECT → 内核 TPROXY → TUN`，UDP / QUIC 优先通过双向自检的内核 `TPROXY`，失败自动回退 `TUN`，兼顾转发性能与兼容性。详见 [选择抓包方式](docs/getting-started.md#选择抓包方式)。
+详细原理、覆盖范围与配置步骤见 [SSL Unpinning 指南](docs/ssl-unpinning.md) · [模块源码](zygisk/)。
 
 ---
 
-### 3. 全栈协议支持：从 HTTP/3、gRPC 到游戏 TCP / UDP
+### 2. 不占 VPN 也能抓，无 Root 也能用
 
-不止覆盖常规 HTTP，应用层与传输层协议统一纳入同一工作区：
+不想顶掉手机上正在用的 VPN，或者手头只有一台未 Root 的测试机？AxiomCap 提供三种按应用抓包的方式，按设备情况选即可，分析、改包与 AI 能力全部共用：
 
-| 协议层级 | 支持范围与核心能力 |
+| 抓包方式 | 占用系统 VPN | 需要 Root | 适合场景与主要能力 |
+| --- | :---: | :---: | --- |
+| **Root 透明代理** | **不占用** | 需要 | 有 Root 且想保留现有 VPN 的主力方式；完整支持 HTTPS、证书绕过、HTTP/3、改包/断点与 TCP/UDP |
+| **eBPF 只读旁路** | **不占用** | 仅采集端需要 | **无需安装证书**即可只读查看 HTTP/1.x、HTTP/2，适合不便装证书、只想观察流量的场景 |
+| **本地 VPN** | 占用 | **无需** | **无 Root 手机开箱即用**；同样支持 HTTPS、HTTP/3、改包/断点、TCP/UDP 与原始包导出 |
+
+Root 模式会自动适配设备的转发链路，无需手动配置网络规则。详细差异与探测说明见 [选择抓包方式](docs/getting-started.md#选择抓包方式)。
+
+---
+
+### 3. 不止看 HTTP：覆盖常见接口到游戏 TCP / UDP
+
+常见接口、实时推送和底层连接都在同一个会话里统一查看：
+
+| 场景 | 支持范围 |
 | --- | --- |
-| **Web / API** | HTTP/1.x、HTTP/2（含明文 h2c）、**HTTP/3（QUIC v1 / v2）**、HTTPS（含无 SNI / 纯 IP TLS） |
-| **实时与消息** | WebSocket / WSS、SSE 实时事件流、明文 MQTT |
-| **RPC 与二进制** | **gRPC、gRPC-Web、Connect、Protobuf** — 支持导入 `.proto` 类型库，逐帧解码、还原压缩帧并解析状态与尾部字段（[详情](docs/grpc.md)） |
-| **网络与握手** | DNS（TCP / UDP）、DoH、TLS / QUIC 握手详情 |
-| **游戏与自定义协议** | 无需开启原始包即可查看 **TCP 双向字节流**（含协议提示与自定义分帧）和 **UDP 保留边界数据报**；支持按单应用额外录制完整 IP 原始包并**导出 PCAPNG**（[详情](docs/packets.md)） |
+| **网页与常见接口** | HTTP/1.x、HTTP/2、**HTTP/3（QUIC）**、HTTPS（含纯 IP 连接） |
+| **实时消息与长连接** | WebSocket / WSS、SSE 事件流、明文 MQTT |
+| **gRPC 与 Protobuf** | 支持 gRPC、gRPC-Web、Connect；导入 `.proto` 文件即可自动还原字段结构（[详情](docs/grpc.md)） |
+| **网络与握手详情** | DNS、DoH，以及 TLS / QUIC 握手信息 |
+| **游戏与自定义协议** | 直接查看 **TCP 双向内容**（支持自定义分帧）和 **UDP 收发数据**；也可按单个应用额外录制原始包并**导出 PCAPNG**（[详情](docs/packets.md)） |
 
 ---
 
-### 4. 类 Burp Suite 体验 + 强大的本地分析引擎
+### 4. 类 Burp Suite 调试体验，手机上直接定位问题
 
-AxiomCap 许多核心交互参考了 **Burp Suite**，把桌面安全测试与接口调试顺手的工作流搬到手机端——同时不止局限于 HTTP，由手机内置的 Go 核心引擎统一驱动「抓包 · 分析 · 重发 · 规则 · 工具」：
+AxiomCap 借鉴了 **Burp Suite** 的顺手工作流，把桌面端常用的改包与排查能力搬到手机上，不再只能对着海量列表肉眼翻找：
 
-- **类 Burp Suite 主动调试工作流**：内置多标签**重发器（Repeater）**（与接口画像双向关联、支持逐次对比）、请求/响应**断点拦截**、**快速改包**、**QuickJS JavaScript 改写脚本**（支持离线试跑）、**报文对比（Comparer）**、**字节转换与智能解码（Decoder）**、**本地 Mock**（支持按序返回如 503 → 200）、**弱网模拟**与可扩展插件体系。
-- **站点地图、接口画像与耗时分析**：自动合并动态路径（如将 `/v2/orders/8721`、`/v2/orders/8722` 聚合为 `GET /v2/orders/{id}`），按站点与接口汇总请求数、异常数、**P50 / P95 耗时**、慢请求排行与请求时间线。
-- **跨协议字段索引与值追踪**：无需人工翻查海量日志，搜索一个字段名或业务值（如订单号、优惠码），瞬间定位它在 **HTTP 路径/查询/表单/JSON、gRPC 与 WebSocket** 中出现的所有位置和变化过程。
-- **三维精准对比 & 失败关联**：除单条**报文对比**（请求头/参数/JSON 字段/原始字节差异）外，还支持**操作对比**（打时间标记后对比两次操作前后的全部请求差异）、**跨会话对比**，以及同路由/后续同目标与重放链自动关联、抓包诊断。
-- **[长会话与大正文](docs/sessions.md#长会话与大正文)**　单次抓包的存储上限默认 1 GiB，最高 4 GiB，HTTP 正文每侧最多保存 64 MiB。实时工作集最多缓存 500 条、合计 16 MiB。[导入与导出](docs/sessions.md#导入与导出)每份最多 15 万条记录，AxiomCap JSON 文件上限 8 GiB，HAR 文件上限 512 MiB。
+- **顺手的主动调试工具**：内置多标签**重发器（Repeater）**、请求/响应**断点拦截**、**快速改包**、**JavaScript 改写脚本**（支持离线试跑）、**报文对比**、**编码/解码工具**、**本地 Mock**（如模拟先 503 再 200）、**弱网模拟**与可扩展插件。
+- **自动归类接口与耗时统计**：自动合并动态路径（例如把 `/v2/orders/8721` 和 `/v2/orders/8722` 归为 `GET /v2/orders/{id}`），按站点和接口汇总请求量、异常数、慢请求排行及耗时分布（P50 / P95）。
+- **跨协议追踪一个业务值**：搜索订单号、优惠码或任意字段名，立刻列出它在 **HTTP、gRPC 和 WebSocket** 中出现过的所有位置与变化过程。
+- **多维对比与失败串联**：除了对比两条报文的字段差异，还支持打时间标记对比两次操作前后的全部请求变化、对比不同会话，并自动关联失败与后续重试。
+- **长时间抓包也能流畅回看**：支持大体积会话与大正文保存，同时支持导入导出 HAR 和会话文件（具体容量上限见 [长会话与大正文](docs/sessions.md#长会话与大正文)）。
 
 | [定位失败与重试](docs/sessions.md#找到失败后的重试) | [跨协议追踪订单号](docs/getting-started.md#离线练习) | [业务码与响应正文对比](docs/sessions.md#对比两次用券结果) |
 | :---: | :---: | :---: |
@@ -79,51 +79,53 @@ AxiomCap 许多核心交互参考了 **Burp Suite**，把桌面安全测试与�
 
 ---
 
-### 5. 用 MCP 边抓边分析
+### 5. 连上电脑大屏，还能让 AI 边抓边分析
 
-手机在本地汇总匹配记录，AI 可以先看统计，再按需读取报文。例如，排查一次商城请求失败时，可以先找出耗时最长的失败请求，再对比同一地址的下一次响应。
+在手机小屏上看长报文不够方便，或者想让 AI 直接帮着查 Bug？AxiomCap 原生支持**电脑网页工作区**、**命令行（CLI）**和 **AI（MCP）** 联动：
 
-- **会话统计**　`records_analyze` 返回异常统计、P50/P95 耗时和热门站点等信息，默认每组附带 3 个样本。抓包中可用 `liveHistory` 固定快照。
-- **查看细节**　用同一快照的 `version` 查询字段索引、对比报文或解码 Protobuf。用 `records_body` 读取一小段原始字节，或用 [`records_body_export`](docs/mcp.md#将单条正文保存到电脑) 将已保留的正文直接存到电脑，工具只返回文件路径和元数据。
-- **控制返回量**　MCP 对会话和记录查询的单份结果按约 4,000 token 估算预算，另设 6,000 字节上限。若结果带有 `mcpOmitted`，请核对省略的内容。详见[查询限制](docs/mcp.md#通过-mcp-分析大批记录)。
+- **先看统计再查细节，省 Token 不爆上下文**：筛选、聚合统计和报文对比都在手机本地完成。AI 可以先查看接口异常和耗时概览，再按需读取关键请求或对比两次响应；遇到大体积正文还能直接保存到电脑本地文件，避免把海量原始流量塞进对话。
+- **开箱即用，配对一次多端通用**：APK 已内置 macOS（Apple Silicon）、Windows x64 和 Linux x64 电脑程序，无需另找下载；通过局域网或 USB（ADB）[配对一次](docs/remote.md#首次配对)，即可同时使用网页大屏、CLI 和 MCP。
 
-APK 内置 macOS Apple Silicon、Windows x64 和 Linux x64 版电脑程序。通过局域网或 ADB 转发[配对一次](docs/remote.md#首次配对)，即可使用网页、CLI 和 MCP。也可以先用[商城样例](docs/remote.md#用商城样例核对网页和-mcp)核对结果。
+想先看实际效果，可以用内置的[商城样例](docs/remote.md#用商城样例核对网页和-mcp)体验网页与 AI 联动；MCP 用法与查询限制见 [用 MCP 边抓边分析](docs/mcp.md)。
 
 ---
 
 ## 快速上手
 
-从 [GitHub Releases](https://github.com/Cernit/AxiomCap/releases) 下载并安装 APK（支持 **Android 10 及以上的 arm64-v8a 设备**）。
+从 [GitHub Releases](https://github.com/Cernit/AxiomCap/releases) 下载并安装 APK（支持 **Android 10 及以上、arm64-v8a 设备**）。
 
-### 方式一：0 门槛体验深度分析（无需抓包或证书）
+### 方式一：免抓包、免证书，先用内置练习上手
 
-打开底栏「分析 → 练习」，内置 3 套离线会话（商城练习、库存与重试、多协议与改包）。在商城练习中[对比两次用券结果](docs/sessions.md#对比两次用券结果)，查看业务码与响应正文差异。也可以在「数据」中[追踪订单 8721](docs/getting-started.md#离线练习)，查看它在 HTTP、gRPC 和 WebSocket 中的记录。
+打开底栏「分析 → 练习」，内置了 3 套离线演示会话（商城练习、库存与重试、多协议与改包）。你可以直接体验[对比两次用券结果](docs/sessions.md#对比两次用券结果)，或在「数据」里[跨协议追踪订单 8721](docs/getting-started.md#离线练习)。
 
-### 方式二：开始抓包与 HTTPS / 证书固定绕过（常用）
+### 方式二：在手机上开始抓包
 
-1. **选择目标应用**：在「抓包 → 目标应用 → 指定应用」勾选要调试的应用并确认。
-2. **选择抓包方式**：日常快速上手或无 Root 设备选 **本地 VPN**（首次按系统提示授权）；有 Root 且不想占用现有 VPN 时，选 **Root 透明代理**（自动探测 IPv4/IPv6 的 REDIRECT / TPROXY / TUN）。
-3. **解析 HTTPS 与绕过 SSL Pinning**：
-   - **抓包证书**：在「抓包 → HTTPS 解析」导出 `.crt`（无 Root 调试版信任）或 `axiomcap-ca.zip`（Root 设备刷入 Magisk / KernelSU / APatch 后重启，不依赖 Zygisk）。
-   - **证书固定绕过**：遇到 SSL Pinning 时，在「抓包 → 证书固定绕过」导出独立的 `axiomcap-unpin.zip` 刷入并重启，开启开关即可配合 **本地 VPN** 或 **Root 透明代理** 直接解析明文。详见 [SSL Unpinning 指南](docs/ssl-unpinning.md)。
-4. **开始与回看**：点「开始抓包」，切到目标应用操作后返回 AxiomCap 查看实时记录、接口画像、对比与重发；点「停止」自动保存会话。
+1. **选择目标应用**：在「抓包 → 目标应用 → 指定应用」勾选要调试的 App 并确认。
+2. **选择抓包方式**：无 Root 设备选 **本地 VPN**（首次按系统提示授权即可）；有 Root 且不想断开现有 VPN 时，选 **Root 透明代理**。
+3. **按需配置 HTTPS 解密与证书绕过**：
+   - **普通 HTTPS**：在「抓包 → HTTPS 解析」导出证书——无 Root 导出 `.crt` 安装为用户证书（需目标测试包信任用户证书）；Root 设备推荐导出 `axiomcap-ca.zip` 刷入 Magisk / KernelSU / APatch 后重启（不依赖 Zygisk）。
+   - **遇到 SSL Pinning**：在「抓包 → 证书固定绕过」导出独立的 `axiomcap-unpin.zip` 刷入并重启，开启开关即可直接解析明文。详见 [SSL Unpinning 指南](docs/ssl-unpinning.md)。
+4. **开始抓包与回看**：点击「开始抓包」，切到目标 App 操作后返回 AxiomCap 即可实时查看记录、对比和重发；点击「停止」自动保存会话。
 
-### 方式三：一句话接入 AI 或电脑网页
+### 方式三：连接电脑网页或接入 AI
 
-在手机「工具 → 远程连接/AI」选择「局域网」或「ADB 转发」并开启，点击「复制给 AI」发送给支持终端的 AI 客户端（如 Claude Code、Codex 等），核对手机六位配对码后即可让 AI 边抓边分析；也可以在电脑运行 `axiomcap-mcp web` 打开大屏工作区。
+在手机「工具 → 远程连接/AI」选择「局域网」或「ADB 转发」并开启：
+
+- **接入 AI**：点击「复制给 AI」发送给支持终端的 AI 客户端（如 Claude Code、Codex 等），核对手机上的 6 位配对码即可让 AI 边抓边分析。
+- **打开电脑网页大屏**：配对后在电脑运行 `axiomcap-mcp web`，即可在浏览器里查看和调试。
 
 ---
 
-> **合规与安全提示**：仅用于调试已获授权的应用与服务。配对电脑在远程开启期间可读取全部会话、启停抓包、修改配置及重放请求，请仅配对可信电脑并妥善保管本地私钥。
+> **合规与安全提示**：仅用于调试已获授权的应用与服务。远程连接开启期间，已配对的电脑可读取会话、启停抓包、修改配置及重放请求，请仅配对可信设备并妥善保管本地私钥。
 
 ---
 
 ## 文档导航
 
-- **入门与抓包**：[安装与第一次抓包](docs/getting-started.md) · [SSL Unpinning 指南](docs/ssl-unpinning.md) · [gRPC 与 Protobuf](docs/grpc.md) · [连接字节流与原始包](docs/packets.md)
+- **入门与抓包**：[安装与第一次抓包](docs/getting-started.md) · [SSL Unpinning 指南](docs/ssl-unpinning.md) · [gRPC 与 Protobuf](docs/grpc.md) · [连接内容与原始包](docs/packets.md)
 - **分析与调试**：[分析与保存会话](docs/sessions.md) · [重发、规则、脚本与插件](docs/rules.md) · [插件 API](docs/plugins.md)
 - **电脑与 AI**：[电脑配对、Web 与 MCP 配置](docs/remote.md) · [手机、网页与 MCP 功能对照](docs/features.md) · [用 MCP 边抓边分析](docs/mcp.md)
-- **构建与架构**：[完整文档目录](docs/README.md) · [源码构建与发布](docs/build.md) · [反馈问题](https://github.com/Cernit/AxiomCap/issues) · [MIT 许可证](LICENSE)
+- **构建与更多**：[完整文档目录](docs/README.md) · [源码构建与发布](docs/build.md) · [反馈问题](https://github.com/Cernit/AxiomCap/issues) · [MIT 许可证](LICENSE)
 
 ---
 
