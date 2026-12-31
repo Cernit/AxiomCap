@@ -1,72 +1,72 @@
-# 分析与保存会话
+# Analyzing and Saving Sessions
 
-[首页](../README.md) · [文档目录](README.md) · [第一次抓包](getting-started.md#第一次抓包) · [重发与规则](rules.md) · [电脑网页与 AI](remote.md#网页工作区)
+[Home](../README.md) · [中文](sessions_CN.md) · [Docs Index](README.md) · [First Capture](getting-started.md#first-capture) · [Repeater & Rules](rules.md) · [Web Workspace & AI](remote.md#web-workspace)
 
-AxiomCap 将手机端 Go 核心的分析能力直接整合进「会话工作区」——「抓包」「分析」「重发」共享当前会话，不用导到电脑就能完成接口聚合、跨协议字段追踪、耗时 P50/P95 统计以及报文/操作/会话三维对比；同一套分析引擎也直接驱动电脑 Web 与 AI（MCP），让远程分析同样高效省 Token。
+AxiomCap integrates its on-device Go analysis engine straight into the session workspace: **Capture**, **Analysis**, and **Repeater** all share the active session. Without exporting to a computer, you can run endpoint grouping, cross-protocol field tracing, P50/P95 latency breakdowns, and three-way comparisons (exchanges, actions, and sessions). The exact same engine powers the desktop Web UI and AI (MCP) so remote analysis stays fast and token-efficient.
 
-点抓包页顶部「历史会话」或另外两页的会话名，即可搜索、重命名、导入或切换会话。查看旧会话时，顶部会提示仍在进行的抓包，点「返回抓包」就能随时切回现场。
+Tap **History** at the top of Capture (or the session title on Analysis/Repeater) to search, rename, import, or switch sessions. While inspecting an older session, a banner indicates if a live capture is still running—tap **Go to capture** to jump straight back.
 
-重新打开应用会进入「抓包」。上次选中的会话仍在本机时，会自动恢复筛选、排序、阅读位置、分析进度和重发标签。打开应用本身不会开始抓包或发送请求。
+Reopening AxiomCap lands on **Capture**. If the previously selected session is still on the device, filters, sort order, scroll position, analysis state, and repeater tabs are restored automatically. Opening the app never starts capturing or sends requests on its own.
 
-## 找到失败后的重试
+## Finding Retries After a Failure
 
-用 [shop.har](../tools/fixtures/sessions/shop.har) 复现首页左图。在手机上打开「历史会话 → 导入」，选择「HAR 1.2」，核对预览后点「导入 6 条记录」。如果只想在分析页看结果，也可以直接打开「分析 → 练习 → 商城练习」切换到「商城库存与重试」。
+Reproduce the left screenshot on the homepage using [shop.har](../tools/fixtures/sessions/shop.har). On your phone, open **History → Import**, choose **HAR 1.2**, check the preview, and confirm importing the 6 records. If you only want to browse the results in Analysis, open **Analysis → Practice → Store practice** and switch to **Inventory and retries**.
 
-1. 在导入后的记录列表点「排序 → 最早在前」。第 3 条和第 4 条都是 `GET /v2/items?page=2`。
-2. 其中第 3 条耗时 910 ms，返回 503，响应中有 `"message":"try again"`；下一条耗时 254 ms，返回 200，正文返回第 2 页商品。
-3. 点「多选」，依次勾选这两条记录并对比。将失败请求放在 A、成功请求放在 B，响应耗时缩短了 656 ms。交换 A、B 会改变差值方向。
+1. In the imported record list, tap **Sort → Oldest first**. Records 3 and 4 are both `GET /v2/items?page=2`.
+2. Record 3 takes 910 ms and returns HTTP 503 with `"message":"try again"`; the next record takes 254 ms and returns HTTP 200 with page 2 of items.
+3. Tap **Select**, check both records in order, and compare them. Placing the failed request as A and the successful one as B shows latency dropped by 656 ms (swapping A and B flips the sign).
 
-样例设定了重试。在实际调试中，地址相同且时间相邻也可能来自两次独立操作，可结合操作标记、业务编号和测试服务日志确认。也可以[在网页和 MCP 中核对同一份商城样例](remote.md#用商城样例核对网页和-mcp)。
+This fixture models an explicit retry. In real debugging, two adjacent requests to the same URL might also come from separate user actions—corroborate with action markers, business IDs, and server logs. You can also [verify this exact store sample in Web and MCP](remote.md#verifying-web-and-mcp-with-the-store-sample).
 
-## 对比两次用券结果
+## Comparing Two Coupon Attempts
 
-首页右图里的两次请求都返回 HTTP 200，只有第二次成功抵扣。打开「分析 → 练习 → 商城练习」，可以用同一组数据复现。
+Both requests in the right screenshot on the homepage return HTTP 200, yet only the second coupon applies. Open **Analysis → Practice → Store practice** to reproduce this dataset.
 
-1. 在「对比 → 报文对比」分别点 A 和 B，按时间先后选择两条 `POST /v1/apply`。
-2. 选择「响应 → 响应正文」，打开「只看差异」。业务码 `code` 从 `1203` 变为 `0`，最低消费 `minSpend` 从 50 元变为 30 元。
-3. 切回「请求」，对照 `voucher`。订单金额是 34 元，第一张券 `SAVE15` 未达到门槛，第二张券 `SAVE8` 生效后应付 26 元。
+1. Under **Compare → Exchanges**, tap A and B and select the two `POST /v1/apply` records in chronological order.
+2. Choose **Response → Response body** and toggle **Differences only**. The business code `code` changes from `1203` to `0`, and `minSpend` changes from 50 to 30.
+3. Switch back to **Request** and compare `voucher`. The order total is 34: the first voucher `SAVE15` misses the minimum spend, while `SAVE8` applies and lowers the total to 26.
 
-## 接口画像、跨协议追踪与按操作回看
+## Endpoints, Cross-Protocol Tracing, and Action Markers
 
-- **接口画像与耗时分析**　在「分析 → 接口」按站点和聚合路由（自动合并数字/UUID 路径段为 `{id}`）浏览请求次数与异常数；在「分析工具 → 请求时间线」查看 P50 / P95 分位数、耗时排行与瀑布图。
-- **跨协议字段索引与值追踪**　在「分析 → 数据」浏览全会话提取的路径、查询、表单、JSON 与可解码消息字段；在「值追踪」搜索一个业务值（如 `SAVE8` 或 `8721`），即可看到它依次出现在 `offers[].ref`、`voucher`、`applied[].code` 或横跨 HTTP / gRPC / WebSocket 的完整轨迹。
-- **按操作区间回看**　操作前先在抓包页、通知栏或悬浮窗点「打标记」（例如先标记「普通配送」，修改配送方式前再标记「改为次日达」）。悬浮控制默认开启，可在「抓包 → 其他设置」授予悬浮窗权限或关闭开关。在「分析 → 操作」按区间查看期间的全部请求与长连接消息。
-- **三维精准对比**　在「分析 → 对比」中可分别进行 **报文对比**（请求头/参数/JSON 字段/原始字节差异）、**操作对比**（对比两个时间标记区间的全部接口与字段变化，如 `shippingFee` 从 0 变为 6）以及 **会话对比**（比较两份会话的新增/缺失接口与状态变化，留意另一份已关闭存档的样本覆盖提示）。
+- **Endpoint profiles & latency analysis**: Open **Analysis → Endpoints** to browse request and error counts by site and grouped route (numeric/UUID segments merge automatically into `{id}`). Open **Analysis tools → Request timeline** for P50/P95 percentiles, slow-request rankings, and waterfall views.
+- **Cross-protocol field index & value tracing**: Open **Analysis → Data** to browse path, query, form, JSON, and decoded message fields across the entire session. Search a business value (such as `SAVE8` or `8721`) to follow it across `offers[].ref`, `voucher`, `applied[].code`, or across HTTP, gRPC, and WebSocket.
+- **Action-interval review**: Before performing a UI step, tap **Add marker** on the Capture screen, notification shade, or floating controls (for example, mark "Standard shipping" and then "Switch to next-day" before changing delivery). Floating controls are enabled by default and can be authorized or disabled under **Capture → More settings**. Review every request and stream message in each interval under **Analysis → Actions**.
+- **Three-dimensional comparison**: Under **Analysis → Compare**, run **Exchanges** comparison (headers, query params, JSON fields, and raw bytes), **Actions** comparison (all endpoint and field changes between two marked intervals, such as `shippingFee` changing from 0 to 6), and **Sessions** comparison (added/missing endpoints and status changes between two sessions—note any coverage notices on closed archives).
 
-长按任意记录可添加颜色标记和备注；右上角「分析工具」还提供详细站点地图、消息历史、抓包诊断、会话规则记录、插件与导出入口。
+Long-press any record to add color tags and notes. **Analysis tools** in the top right also houses the detailed site map, message history, capture diagnostics, session rule log, plugins, and export shortcuts.
 
-## 长会话与大正文
+## Long Sessions and Large Bodies
 
-列表按需从磁盘存档读取记录。往回翻阅时，新请求不会挤走当前阅读行；点「新记录」即可回到最新位置。搜索与筛选覆盖当前会话可读记录，正文搜索查保留预览。
+The record list streams from the on-disk archive on demand. While scrolling back through earlier traffic, incoming requests never push your reading position away; tap the new-records indicator to jump back to live traffic. Search and filtering cover all readable records in the session, with body search scanning retained previews.
 
-「暂停列表」和「清屏」只改变界面显示，后台继续抓包；前者用「恢复列表」恢复滚动，后者可重置筛选找回记录。
+**Pause list** and **Clear screen** affect only the UI while capture continues in the background—tap **Resume list** to resume live scrolling, or reset filters to bring cleared entries back.
 
-「暂停抓包」期间新发起的请求不记入会话，恢复后不会补录。已等待的断点仍需处理，改写和本地 Mock 仍可能生效。点「停止」结束本次抓包时，确认停止会终止等待中的断点。
+While **Pause capture** is active, new requests are not recorded and will not be backfilled on resume. Pending breakpoints still need resolution, and rewrites or local mock may still apply. Confirming **Stop** ends the capture and cancels any pending breakpoints.
 
-**在「抓包 → 其他设置 → 记录存储」调整上限，新设置从下一次抓包生效：**
+**Adjust limits under Capture → More settings → Record storage (changes take effect on the next capture):**
 
-- **会话存档**：默认每次 1 GiB，可设为 32 MiB 到 4 GiB（连接内容共用此空间）。达到上限后实时列表仍可能有未写入存档的记录，请留意存储告警。
-- **HTTP 正文**：默认单侧最多保存 64 MiB，原始请求与上游响应分别计算。详情默认预览前 64 KiB，更大的已保存正文可分段查看或导出；改写版本保留预览。
-- **实时工作集**最多缓存 **500 条、合计 16 MiB**，已落盘的早期记录仍可在列表中随时回翻。电脑或 AI 分析长会话时，优先选择[`liveHistory` 或 `closedHistory`](mcp.md#抓包时读取完整会话)。
+- **Session archive**: Defaults to 1 GiB per capture, configurable from 32 MiB to 4 GiB (connection streams share this budget). Once full, the live list may still show records not yet written to the archive—watch for storage warnings.
+- **HTTP body**: Retains up to 64 MiB per side by default (original request and upstream response counted separately). Detail views preview the first 64 KiB by default; larger retained bodies can be read in pages or exported. Rewritten versions keep previews.
+- **Live working set**: Keeps up to **500 records / 16 MiB** in memory; older persisted records remain scrollable directly from disk. When analyzing long captures from desktop or AI, prefer [`liveHistory` or `closedHistory`](mcp.md#reading-full-sessions-during-live-capture).
 
-## 导入与导出
+## Import and Export
 
-在「历史会话 → 导入」选择格式，预览后确认。导入会在本机创建独立会话，不会向样例地址发请求。整份会话从「历史会话」对应行的「⋮ → 导出」保存；只分享几条记录时，先筛选或多选，核对导出预览中的来源与条数。
+Open **History → Import**, pick a format, verify the preview, and confirm. Importing creates an independent local session without sending any network requests. Export an entire session via **⋮ → Export** on its History row; to share only specific records, filter or multi-select first and confirm the source and count in the export preview.
 
-| 文件与上限 | 适用场景 |
+| Format & Size Limit | Best Used For |
 | --- | --- |
-| **AxiomCap JSON（8 GiB）** | 完整备份与迁移，保留报文版本、长连接消息、颜色标记和备注。支持 `.axcap` 和 `.json` 后缀。 |
-| **HAR 1.2（512 MiB）** | 与其他抓包或浏览器工具交换 HTTP 记录。可选「原始请求与上游」或「实际发送与交付」。不含尾部字段、长连接消息和二进制请求正文。 |
-| **HTTP 明文（1 MiB）** | 导入单条请求，可附对应响应；原始协议可选 HTTP 或 HTTPS。 |
+| **AxiomCap JSON (8 GiB)** | Complete backup and migration, preserving exchange versions, stream messages, color tags, and notes. Supports `.axcap` and `.json`. |
+| **HAR 1.2 (512 MiB)** | Exchanging HTTP logs with browsers or other capture tools. Choose between "Original request & upstream" or "Actual sent & delivered". Excludes trailers, stream messages, and binary request bodies. |
+| **Plaintext HTTP (1 MiB)** | Importing a single request (optionally paired with its response) as HTTP or HTTPS. |
 
-JSON 和 HAR 每份最多支持 **15 万条记录**，原始请求与响应正文各最多 64 MiB。要保留操作时间标记，等存档写完后导出整个会话，选 JSON 并勾选备注（按需勾选查询串与正文；手动多选全部行不附时间标记）。未发送的重发草稿留在本机，IP 原始包需[单独导出 PCAPNG](packets.md#存储与导出)。
+Both JSON and HAR support up to **150,000 records** per file, with up to 64 MiB each for original request and response bodies. To preserve action markers, wait for the archive to finish closing, export the entire session as JSON, and include notes (plus query strings and bodies as needed; manually selecting all rows does not include action markers). Unsent Repeater drafts stay local to the phone, and raw IP packets must be [exported separately as PCAPNG](packets.md#storage-and-export).
 
-配对电脑与手机使用相同的单文件上限。通过网页传输大文件时，每台电脑的上传和下载各可暂存 8 GiB，闲置 30 分钟后失效（传输中自动续期）。导入时手机需能同时容纳上传文件与新存档，并额外预留 64 MiB，详见[在网页传输大会话](remote.md#在网页传输大会话)。
+Paired computers and the phone enforce the same per-file limits. For large web transfers, each computer can stage up to 8 GiB each for uploads and downloads, expiring after 30 minutes of inactivity (extended automatically during active transfers). During import, the phone needs room for both the uploaded file and the new archive plus 64 MiB of headroom—see [Transferring Large Sessions on Web](remote.md#transferring-large-sessions-on-web).
 
-> **分享前检查原文。** 抓包记录以明文保存在应用私有目录，不随系统备份。即使取消勾选查询串、正文和备注，导出文件仍可能在路径或请求头中包含个人信息、Cookie 或认证凭据。删除手机会话不会清除已导出的副本。
+> **Review exports before sharing.** Capture data is stored in plaintext inside app-private storage excluded from system backups. Even with query strings, bodies, and notes unchecked, exported files can still expose PII, cookies, or credentials in URL paths or headers. Deleting a session on the phone does not delete previously exported copies.
 
-## 用两份 HTTP 明文对比
+## Comparing Two Plaintext HTTP Files
 
-1. 将 [items-before.http](../tools/fixtures/http/items-before.http) 和 [items-after.http](../tools/fixtures/http/items-after.http) 原样复制到手机。通过「工具 → 导入记录 → 导入单条 HTTP 报文」先后导入两份文件，原始协议都选「HTTP」。
-2. 在第二份的「请求详情」底部点「对比」，切到「所有内存记录」，选择查询串含 `run=before` 的记录。找不到时，先从「历史会话」重新打开两份记录。
-3. 点中间交换按钮，让 A 为 `before`、B 为 `after`。在「响应 → 响应正文」中，`items[1].stock` 从 12 变为 9；切到「请求 → 请求参数」，可核对重复的 `tag`、无等号的 `flag` 和空值 `empty=`。
+1. Copy [items-before.http](../tools/fixtures/http/items-before.http) and [items-after.http](../tools/fixtures/http/items-after.http) verbatim to your phone. Import both via **Tools → Import records → Import a single HTTP exchange**, selecting **HTTP** as the original protocol.
+2. At the bottom of the second record's detail screen, tap **Compare**, switch to **All in-memory records**, and pick the record whose query contains `run=before`. If it isn't listed, reopen both records from **History** first.
+3. Tap the swap button so A is `before` and B is `after`. Under **Response → Response body**, `items[1].stock` changes from 12 to 9; under **Request → Query parameters**, verify repeated `tag` keys, valueless `flag`, and empty `empty=`.

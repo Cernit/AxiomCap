@@ -1,41 +1,41 @@
-# AxiomCap 文档
+# AxiomCap Documentation
 
-[项目首页](../README.md) · [下载 APK](https://github.com/Cernit/AxiomCap/releases) · [SSL Unpinning](ssl-unpinning.md) · [电脑与 AI](remote.md) · [构建与发布](build.md)
+[Home](../README.md) · [中文](README_CN.md) · [Download APK](https://github.com/Cernit/AxiomCap/releases) · [SSL Unpinning](ssl-unpinning.md) · [Desktop & AI](remote.md) · [Build & Release](build.md)
 
-## 核心能力与手机使用
+## Core Features & Mobile Usage
 
-| 想做什么 | 使用说明 |
+| What You Want to Do | Guide |
 | --- | --- |
-| 第一次打开 AxiomCap | [安装与校验](getting-started.md#安装与校验) · [用内置数据体验分析](getting-started.md#离线练习) · [第一次抓包](getting-started.md#第一次抓包) |
-| 无需 VPN 抓包 / 选抓包方式 | [三种抓包方式（Root 透明代理 · eBPF 旁路 · 本地 VPN）](getting-started.md#选择抓包方式) |
-| 解密 HTTPS 与绕过 SSL Pinning | [SSL Unpinning（证书链重放）指南](ssl-unpinning.md) · [HTTPS 解析条件](getting-started.md#https-解析与证书固定绕过) · [常见问题](getting-started.md#常见问题) |
-| 全栈协议、RPC 与游戏流量 | [协议支持总览](getting-started.md#协议支持) · [gRPC 与 Protobuf](grpc.md) · [TCP 字节流、UDP 数据报与 PCAPNG](packets.md) |
-| 深度分析会话与长会话管理 | [接口画像、值追踪与对比](sessions.md) · [找到失败后的重试](sessions.md#找到失败后的重试) · [长会话与大正文](sessions.md#长会话与大正文) · [HAR 与 JSON 导入导出](sessions.md#导入与导出) |
-| 类 Burp Suite 主动调试、改包与插件 | [重发器与断点](rules.md) · [快速改包与 JS 脚本](rules.md#快速改包) · [本地 Mock 和弱网模拟](rules.md#插件) |
+| First time opening AxiomCap | [Install & Verify](getting-started.md#install-and-verify) · [Try Built-In Practice](getting-started.md#offline-practice) · [First Capture](getting-started.md#first-capture) |
+| Capture without VPN / pick a backend | [Three Capture Methods (Root Proxy · Passive eBPF · Local VPN)](getting-started.md#choosing-a-capture-method) |
+| Decrypt HTTPS & bypass SSL Pinning | [SSL Unpinning (Certificate Replay) Guide](ssl-unpinning.md) · [HTTPS Inspection Requirements](getting-started.md#https-inspection-and-pinning-bypass) · [Troubleshooting](getting-started.md#troubleshooting) |
+| Full-stack protocols, RPC & game traffic | [Protocol Support Overview](getting-started.md#protocol-support) · [gRPC & Protobuf](grpc.md) · [TCP Streams, UDP Datagrams & PCAPNG](packets.md) |
+| Deep session analysis & long sessions | [Endpoints, Value Tracing & Diffs](sessions.md) · [Finding Retries After a Failure](sessions.md#finding-retries-after-a-failure) · [Long Sessions & Large Bodies](sessions.md#long-sessions-and-large-bodies) · [HAR & JSON Import/Export](sessions.md#import-and-export) |
+| Burp-style active debugging, rewrites & plugins | [Repeater & Breakpoints](rules.md) · [Quick Edit & JS Scripts](rules.md#quick-edit) · [Local Mock & Network Simulation](rules.md#plugins) |
 
-## 连接电脑与 AI
+## Desktop & AI Integration
 
-先在手机「工具 → 远程连接/AI」选择[可信局域网或 ADB 转发](remote.md)，支持「复制给 AI」一键自动下载校验与配置。电脑配对一次后，**AI（MCP）、Web 工作区与 CLI** 共用授权。
+Open **Tools → Remote access / AI** on your phone and choose [Trusted LAN or ADB Forwarding](remote.md), or tap **Copy for AI** to download, verify, and configure automatically. After pairing once, **AI (MCP), Web Workspace, and CLI** all share the same trust relationship.
 
-- **[手机、网页与 MCP 功能对照](features.md)**　按手机上的功能名称查找网页入口、MCP 工具和需要在手机上完成的操作。
-- **[大批记录分析](mcp.md#通过-mcp-分析大批记录)**　先在手机上统计耗时和失败次数，再按需读取样例。这里列出了各类查询的分页和返回大小限制。
-- **桌面网页与配对**　[连接方式与配对](remote.md) · [打开 Web 工作区](remote.md#网页工作区) · [切换手机与换网重连](remote.md#切换手机和重新连接) · [用商城样例核对结果](remote.md#用商城样例核对网页和-mcp)。
-- **命令行与 MCP**　[安装与更新](../tools/axiomcap-mcp/skills/axiomcap/references/setup.md) · [配置 MCP](remote.md#mcp-只配置一次) · [边抓边分析](mcp.md) · [AI 技能说明](../tools/axiomcap-mcp/skills/axiomcap/SKILL.md)。
+- **[Mobile, Web & MCP Feature Matrix](features.md)** — Look up the web entry point, MCP tool, or phone-only requirement for every mobile feature.
+- **[Analyzing Large Captures via MCP](mcp.md#analyzing-large-captures-with-mcp)** — Aggregate latencies and failures on the phone first, then fetch representative samples on demand. Includes pagination and payload limits.
+- **Desktop Web & Pairing** — [Connection Modes & Pairing](remote.md) · [Web Workspace](remote.md#web-workspace) · [Switching Phones & Reconnecting](remote.md#switching-phones-and-reconnecting) · [Verifying with the Store Sample](remote.md#verifying-web-and-mcp-with-the-store-sample).
+- **CLI & MCP** — [Setup & Updates](../tools/axiomcap-mcp/skills/axiomcap/references/setup.md) · [Configure MCP Once](remote.md#configure-mcp-once) · [Live Analysis with MCP](mcp.md) · [AI Skill Reference](../tools/axiomcap-mcp/skills/axiomcap/SKILL.md).
 
-## 示例文件
+## Sample Files
 
-三份离线练习已内置在 APK 中，打开「分析 → 练习」即可免抓包体验。要在手机历史、网页或 MCP 中核对同一份数据，可下载原始文件，从「历史会话 → 导入」打开（练习模式中的临时记录只在手机可见）。更多单条报文见[离线样例与测试数据](../tools/fixtures/README.md)。
+Three offline practice sessions are bundled in the APK—open **Analysis → Practice** to try them without capturing traffic. To inspect the same datasets in phone History, Web Workspace, or MCP, download the raw files below and import them via **History → Import** (temporary practice data stays local to the phone). See [Offline Fixtures & Test Data](../tools/fixtures/README.md) for more single-exchange samples.
 
-| 文件 | 可核对的结果 |
+| File | Expected Verification Results |
 | --- | --- |
-| [商城练习](../tools/fixtures/sessions/shop-actions.axcap) | 6 站点、20 聚合接口、32 条记录。三次查询涉及两笔订单，订单 `8721` 状态从 `created` 变为 `paid`，可在 HTTP / gRPC / WebSocket 中跨协议追踪。 |
-| [商城库存与重试](../tools/fixtures/sessions/shop.har) | 6 条记录中有 1 条 503，同一目标的下次请求返回 200（耗时缩短 656 ms）。 |
-| [多协议与改包](../tools/fixtures/sessions/netlab.axcap) | `/updates` 上有一条订阅消息和一条库存回推。 |
-| [gRPC-Web 报文](../tools/fixtures/http/netlab-grpc-web.http) 和 [类型定义](../netlab/inventory.proto) | HTTP 返回 200，gRPC 状态为 7。按[离线体验](grpc.md#离线体验)查看两帧库存。 |
+| [Store practice](../tools/fixtures/sessions/shop-actions.axcap) | 6 sites, 20 grouped endpoints, 32 records. Three queries cover two orders; order `8721` transitions from `created` to `paid` and can be traced across HTTP, gRPC, and WebSocket. |
+| [Inventory and retries](../tools/fixtures/sessions/shop.har) | 1 HTTP 503 among 6 records; the next request to the same target returns 200 (656 ms faster). |
+| [Protocols and edits](../tools/fixtures/sessions/netlab.axcap) | `/updates` contains one subscription message and one inventory push. |
+| [gRPC-Web sample](../tools/fixtures/http/netlab-grpc-web.http) & [schema](../netlab/inventory.proto) | HTTP 200 with gRPC status 7. Follow [Offline Walkthrough](grpc.md#offline-walkthrough) to inspect both inventory frames. |
 
-## 开发、接口契约与构建
+## Development, Contracts & Building
 
-- **源码构建与测试**：[构建、测试与发布](build.md) · [NetLab 与本地回显服务](../netlab/README.md) · [插件 API 与可运行示例](plugins.md)
-- **Zygisk 模块**：[SSL Unpinning 使用与原理](ssl-unpinning.md) · [`zygisk/` 模块源码](../zygisk/)
-- **远程接口契约**　[OpenAPI 3.1 契约](design/remote-v1.yaml) · [分析工具调用样例](design/remote-v1-tools.json) · [变更操作调用样例](design/remote-v1-mutations.json)
-- **[测试脚本](../tools/tests/README.md)**　[网页回归](../tools/tests/web/remote_web.test.mjs) · [接口契约校验](../tools/tests/contract/check_contract.py) · [隔离设备测试](../tools/tests/device/README.md) · [跨端集成测试](../tools/tests/integration/README.md)
+- **Build & Test**: [Building, Testing & Releases](build.md) · [NetLab & Local Echo Server](../netlab/README.md) · [Plugin API & Runnable Examples](plugins.md)
+- **Zygisk Module**: [SSL Unpinning Guide](ssl-unpinning.md) · [`zygisk/` Source](../zygisk/)
+- **Remote API Contract**: [OpenAPI 3.1 Spec](design/remote-v1.yaml) · [Analysis Tool Examples](design/remote-v1-tools.json) · [Mutation Examples](design/remote-v1-mutations.json)
+- **[Test Suites](../tools/tests/README.md)**: [Web Regression](../tools/tests/web/remote_web.test.mjs) · [Contract Validator](../tools/tests/contract/check_contract.py) · [Isolated Device Tests](../tools/tests/device/README.md) · [Cross-Platform Integration Tests](../tools/tests/integration/README.md)

@@ -1,101 +1,101 @@
-# 从安装到第一次抓包
+# From Install to Your First Capture
 
-[首页](../README.md) · [文档目录](README.md) · [SSL Unpinning](ssl-unpinning.md) · [分析与保存会话](sessions.md)
+[Home](../README.md) · [中文](getting-started_CN.md) · [Docs Index](README.md) · [SSL Unpinning](ssl-unpinning.md) · [Analyzing & Saving Sessions](sessions.md)
 
-只想体验强大的分析模块，可直接打开[内置离线练习](#离线练习)。已有 HAR / `.axcap` 文件，可直接[导入会话](sessions.md#导入与导出)。要采集新流量，请先确认目标应用已获授权调试。
+If you just want to try AxiomCap's analysis features right away, jump straight into the [built-in offline practice](#offline-practice). If you already have a HAR or `.axcap` file, you can [import a session](sessions.md#import-and-export) directly. Before capturing live traffic, make sure you are authorized to debug the target app.
 
-## 安装与校验
+## Install and Verify
 
-1. 确认设备运行 **Android 10（API 29）或更高版本**，支持 **arm64-v8a**。使用 ADB 时，可运行 `adb shell getprop ro.product.cpu.abilist` 核对架构。x86_64 模拟器请使用[源码构建的调试包](build.md#构建调试包)。
-2. 在 [GitHub Releases](https://github.com/Cernit/AxiomCap/releases) 选择版本，展开 **Assets**，下载 `AxiomCap-<tag>-arm64-v8a.apk` 和同一版本的 `SHA256SUMS.txt`。标有 **Pre-release** 的版本供提前试用。
-3. 将两个文件放在同一目录、保留原文件名并校验哈希：
-   - **Linux**：`sha256sum -c SHA256SUMS.txt`（确认 APK 显示 `OK`）
-   - **macOS**：`shasum -a 256 -c SHA256SUMS.txt`（确认 APK 显示 `OK`）
-   - **Windows PowerShell**：`Get-FileHash .\AxiomCap-*-arm64-v8a.apk -Algorithm SHA256`，与 `SHA256SUMS.txt` 第一列对照（忽略大小写）
-4. 在手机上安装 APK。首次打开进入「抓包」页；只体验离线练习或导入会话时无需授予 VPN 或 Root 权限。
-5. **界面语言**：Android 应用默认跟随系统（中文环境显示简体中文，其他语言显示英文），也可在右上角「更多（⋮）→ 语言」中切换「跟随系统」「简体中文」或「English」（Android 13 及以上也可在系统「应用语言」设置中切换）。
+1. Confirm your device runs **Android 10 (API 29) or higher** on **arm64-v8a**. With ADB, you can check via `adb shell getprop ro.product.cpu.abilist`. For `x86_64` emulators, build a [debug APK from source](build.md#build-a-debug-apk).
+2. Open [GitHub Releases](https://github.com/Cernit/AxiomCap/releases), pick a version, expand **Assets**, and download both `AxiomCap-<tag>-arm64-v8a.apk` and `SHA256SUMS.txt` from the same release. Releases marked **Pre-release** are early previews.
+3. Put both files in the same directory with their original filenames and verify the SHA-256 checksum:
+   - **Linux**: `sha256sum -c SHA256SUMS.txt` (verify the APK line reports `OK`)
+   - **macOS**: `shasum -a 256 -c SHA256SUMS.txt` (verify the APK line reports `OK`)
+   - **Windows PowerShell**: `Get-FileHash .\AxiomCap-*-arm64-v8a.apk -Algorithm SHA256` and compare against the first column of `SHA256SUMS.txt` (case-insensitive)
+4. Install the APK on your phone. AxiomCap opens to the **Capture** tab; trying offline practice or importing sessions does not require VPN or Root permissions.
+5. **App language**: AxiomCap follows the system language by default (Simplified Chinese on Chinese locales, English elsewhere). You can also switch between **Follow system**, **简体中文**, and **English** under **More (⋮) → Language** (or in Android 13+ system **App languages** settings).
 
-手机端可完全独立使用；需要电脑网页或接入 AI 时，APK 已内置 macOS / Windows / Linux 桌面程序和 Skill，详见[从手机下载电脑程序](remote.md#从手机下载电脑程序)。[NetLab](../netlab/README.md) 是独立测试客户端，仅在复现其测试场景时需要另行构建。
+The mobile app works completely standalone. When you want the desktop Web UI or AI (MCP), the APK already bundles macOS, Windows, and Linux desktop binaries and the AI skill—see [Downloading the Desktop Binary from Your Phone](remote.md#downloading-the-desktop-binary-from-your-phone). [NetLab](../netlab/README.md) is a standalone test client only needed if you want to reproduce its test scenarios.
 
-## 离线练习
+## Offline Practice
 
-点底栏「分析」，再点右上角「练习」。默认的「商城练习」包含 6 个站点、20 个聚合接口、32 条记录、5 条长连接消息和 12 个时间标记。试着查清一笔订单从创建到付款的全过程：
+Tap **Analysis** in the bottom bar, then tap **Practice** in the top right. The default **Store practice** session contains 6 sites, 20 grouped endpoints, 32 records, 5 stream messages, and 12 action markers. Try tracing an order from creation through payment:
 
-1. 在「接口」搜索 `orders`，打开 `GET /v2/orders/{id}`，点「记录 3」。前两次查订单 `8721`，最后一次查 `8722`——默认开启的「合并动态路径」已将不同 ID 归入同一接口画像。
-2. 点右上角「对比」，核对 A 和 B 都是 `/v2/orders/8721`。在「响应正文」中可以直接看到 `state` 从 `created` 变为 `paid`。
-3. 切到「数据」，打开 `orderId` 并选 `8721`。五处同名字段横跨 **HTTP、gRPC 和 WebSocket**；关闭「仅看同名字段」后，URL 路径里的两处编号也会一并列出。
+1. Under **Endpoints**, search for `orders`, open `GET /v2/orders/{id}`, and tap the 3 records. The first two query order `8721` and the last queries `8722`—dynamic path grouping merges different IDs into one endpoint profile automatically.
+2. Tap **Compare** in the top right and verify both A and B are `/v2/orders/8721`. Under **Response body**, you can immediately see `state` change from `created` to `paid`.
+3. Switch to **Data**, open `orderId`, and select `8721`. Five occurrences with the same field name span **HTTP, gRPC, and WebSocket**; turning off **Same field name only** also includes the two occurrences inside URL paths.
 
-点「题目」可按 8 道场景题查看提示与答案；点顶部会话名可切换到「商城库存与重试」或「多协议与改包」。点「退出」会清除练习中的临时标记、备注与筛选预设，恢复原来的工作会话。
+Tap **Tasks** to step through 8 guided scenarios with hints and answers, or tap the session title at the top to switch to **Inventory and retries** or **Protocols and edits**. Tapping **Exit** clears temporary practice markers, notes, and filter presets and returns to your active workspace session.
 
-## 选择抓包方式
+## Choosing a Capture Method
 
-AxiomCap 支持**无需 VPN**与**免 Root**三套抓包后端，按需切换，共用同一套协议解析、分析引擎、规则与 AI 接口：
+AxiomCap provides three capture backends—supporting both **VPN-free** and **root-free** workflows—all sharing the same protocol decoders, analysis engine, rules, and AI interface:
 
-| 抓包方式 | 系统 VPN | Root 权限 | 核心特点与适用场景 |
+| Capture Method | Uses System VPN | Root Required | Key Characteristics & Use Cases |
 | --- | :---: | :---: | --- |
-| **Root 透明代理** | **不占用** | 需要 | **无需 VPN 的主力模式**。可以保留现有系统 VPN。IPv4 与 IPv6 独立探测转发（TCP 依次尝试 `REDIRECT → 内核 TPROXY → TUN`，UDP/QUIC 优先通过双向自检的内核 `TPROXY` 再回退 `TUN`）。实际延迟取决于设备、网络和流量。完整支持 HTTPS、SSL Unpinning、HTTP/3、断点、改包、脚本、TCP/UDP 双向内容与单应用原始包（原始包需双栈走 TUN）。 |
-| **eBPF 旁路** | **不占用** | 采集端需要 | **不占 VPN 且无需安装抓包证书**。基于 eCapture 内核旁路只读读取 HTTP/1.x、HTTP/2 消息（手动订阅时 AxiomCap 自身不申请 Root）。无断点、实时改写、HTTP/3 和原始包。 |
-| **本地 VPN** | 占用 | **无需** | **无 Root 设备开箱即用**。需要系统 VPN 授权（会替换当前系统 VPN）。完整支持按应用抓包、HTTP/1/2/3、HTTPS、断点、改包、脚本、TCP 字节流、UDP 数据报及单应用 PCAPNG 原始包。IPv6 随当前网络自动适配。 |
+| **Root Proxy** | **No** | Yes | **Primary VPN-free mode.** Keeps your existing system VPN intact. Independently probes IPv4 and IPv6 forwarding (TCP tries `REDIRECT → kernel TPROXY → TUN`; UDP/QUIC prefers bidirectional-verified kernel `TPROXY` with `TUN` fallback). Actual latency overhead depends on device, network, and traffic. Full support for HTTPS, SSL Unpinning, HTTP/3, breakpoints, rewrites, scripts, TCP/UDP streams, and single-app raw packets (raw packets require both IP families on `TUN`). |
+| **Passive eBPF** | **No** | Collector only | **No VPN and no CA certificate required.** Uses eCapture kernel uprobes to passively read HTTP/1.x and HTTP/2 messages (in manual subscription mode, AxiomCap itself does not request Root). Does not support breakpoints, live rewrites, HTTP/3, or raw packets. |
+| **Local VPN** | Yes | **No** | **Ready to use without Root.** Requests system VPN authorization (replaces any active system VPN). Full per-app capture for HTTP/1/2/3, HTTPS, breakpoints, rewrites, scripts, TCP byte streams, UDP datagrams, and single-app PCAPNG raw packets. IPv6 adapts automatically to the active network. |
 
-在应用内「⋮ → 找功能」搜索「抓包方式对比」，可实时查看本机各方式及 Root 双栈转发的探测结果；抓包后也可在「分析 → 分析工具 → 抓包诊断」核对 TCP 建连与 UDP 双向数据报状态。
+Search for **Compare capture methods** under **⋮ → Find a feature** inside the app to view live probe results for each backend and dual-stack Root forwarding on your device. After capturing, open **Analysis → Analysis tools → Capture diagnostics** to verify TCP connections and bidirectional UDP datagrams.
 
-## 第一次抓包
+## First Capture
 
-点「开始抓包」时，如果所选方式缺少 VPN 授权，或首次使用时还有可选项待授权，会显示「抓包权限」。也可在「抓包 → 其他设置」中随时调整。
+When you tap **Start capture**, if the selected method lacks VPN permission or optional permissions haven't been reviewed on first launch, AxiomCap shows the **Capture permissions** sheet. You can also adjust these anytime under **Capture → More settings**.
 
-- **本地 VPN** 仅在选择此方式时必需。点「本地 VPN 授权」或「授权本地 VPN」并在系统弹窗中确认。授权后会回到面板，需再点一次启动按钮才会开始抓包。
-- **抓包通知** 可在通知栏查看状态、打标记或停止抓包。关闭通知后仍可回到应用内停止抓包。
-- **悬浮窗权限** 点「去授权」，在系统列表中选择对应的应用并允许显示在其他应用上层。是否在抓包时显示悬浮窗，由「抓包 → 其他设置 → 悬浮控制」开关决定。开关默认开启，关闭后启动时不再提示悬浮窗授权。
+- **Local VPN** is required only when using the Local VPN method. Tap **Local VPN permission** / **Authorize local VPN** and confirm the system prompt. After granting permission, return to the sheet and tap Start again to begin capturing.
+- **Capture notification** lets you check capture status, drop markers, or stop capturing from the notification shade. Even if disabled, you can always stop capture inside the app.
+- **Floating controls** — Tap **Authorize**, pick AxiomCap in the system list, and allow drawing over other apps. Whether floating controls appear during capture is controlled by **Capture → More settings → Floating controls** (enabled by default; turning it off skips this prompt on start).
 
-通知和悬浮窗均可选。还有可选权限未授予时，可点「跳过并启动」。以后启动时不会反复提示这些可选项。
+Notifications and floating controls are optional. Tap **Skip and start** if you prefer not to grant optional permissions; AxiomCap will not keep prompting for them on subsequent launches.
 
-### 路径 A：使用 Root 透明代理（无需 VPN）
+### Path A: Using Root Proxy (No VPN)
 
-1. 在「抓包 → 目标应用 → 指定应用」勾选要调试的应用并点「确认选择」。
-2. 在「抓包 → 抓包方式」选择 **Root 透明代理**。应用会自动检测 IPv4 / IPv6 的 TCP 与 UDP 转发路径，不会断开你正在使用的系统 VPN。
-3. 点「开始抓包」，切到目标应用触发请求，回到 AxiomCap 即可查看实时记录、耗时与分析统计；点「停止」自动保存会话。
+1. Go to **Capture → Target apps → Include apps**, select the app you want to debug, and tap **Confirm**.
+2. Go to **Capture → Capture method** and select **Root proxy**. AxiomCap automatically probes IPv4/IPv6 TCP and UDP forwarding without disconnecting your active system VPN.
+3. Tap **Start capture**, switch to the target app to trigger traffic, then return to AxiomCap to view live records, latencies, and analytics. Tap **Stop** to save the session automatically.
 
-### 路径 B：使用本地 VPN（无需 Root）
+### Path B: Using Local VPN (No Root)
 
-1. 在「抓包 → 目标应用 → 指定应用」只勾选目标测试应用并点「确认选择」。**首次打开可能显示「全部应用」**，开始前先核对首页显示的应用名和包名。
-2. 在「抓包 → 抓包方式」选择 **本地 VPN**，点「开始抓包」，首次使用按系统提示确认 VPN 授权。允许通知后，可在通知栏直接打时间标记或停止抓包。
-3. 切到目标应用产生请求，回到 AxiomCap 查看详情、耗时、接口画像或对比；点「停止」保存会话。需要把界面操作与请求一一对应时，试试[按操作打时间标记](sessions.md#接口画像跨协议追踪与按操作回看)。
+1. Go to **Capture → Target apps → Include apps**, select only your test app, and tap **Confirm**. **First launch may default to "All apps"**—verify the app name and package name on the home screen before starting.
+2. Go to **Capture → Capture method** and select **Local VPN**, then tap **Start capture** and approve the system VPN dialog on first run. With notifications enabled, you can add action markers or stop capture straight from the notification shade.
+3. Switch to the target app to generate traffic, then return to AxiomCap to inspect details, latencies, endpoint profiles, or diffs. Tap **Stop** to save. To align UI actions with network requests, try [action markers](sessions.md#endpoints-cross-protocol-tracing-and-action-markers).
 
-| 练习时在「分析」里浏览聚合接口 | 抓包前在首页核对范围与设置 |
+| Browsing grouped endpoints in Analysis during practice | Checking scope and capture settings before starting |
 | :---: | :---: |
-| <img src="images/practice.png" width="280" alt="商城练习的接口列表"> | <img src="images/capture.png" width="280" alt="仅选择 NetLab 并使用本地 VPN"> |
+| <img src="images/practice.png" width="280" alt="Grouped endpoints list in Store practice"> | <img src="images/capture.png" width="280" alt="Capture home targeting NetLab with Local VPN"> |
 
-**想在本地复现一次失败和重试？** 按 [NetLab 说明](../netlab/README.md#使用本地回显服务)启动回显服务并选择目标，在 AxiomCap 只选 `dev.netlab`。开始抓包后发送「商城 · 库存与重试」整组请求，即可看到四条商品查询：中间两次依次返回 503 和 200，首尾两次的 `items[0].stock` 从 12 变为 9。
+**Want to reproduce a failure and retry locally?** Start the local echo server per the [NetLab guide](../netlab/README.md#使用本地回显服务), select only `dev.netlab` in AxiomCap, start capture, and run the **Store · Inventory & Retries** batch in NetLab. You will see four item requests: the middle two return 503 then 200, and `items[0].stock` drops from 12 to 9 between the first and last response.
 
-## HTTPS 解析与证书固定绕过
+## HTTPS Inspection and Pinning Bypass
 
-未安装证书时，本地 VPN 与 Root 透明代理仍会记录加密连接与握手信息；要解析 HTTPS / HTTP/3 明文正文，请在「抓包 → HTTPS 解析」核对以下条件：
+Without a certificate installed, Local VPN and Root Proxy still record encrypted connections and handshake metadata. To inspect plaintext HTTPS and HTTP/3 payloads, check these settings under **Capture → HTTPS inspection**:
 
-- **证书安装**：
-  - **无 Root 设备**：点「导出抓包证书」保存 `axiomcap-ca.crt` 并在系统设置安装为用户 CA，同时确保目标测试应用的调试配置信任用户证书。
-  - **Root 设备（推荐）**：点「导出系统证书模块」保存 `axiomcap-ca.zip`，在 Magisk / KernelSU / APatch 中刷入并重启。该模块纯 Shell 挂载 `AxiomCapCa` 到系统证书库，**不依赖 Zygisk**。
-- **绕过 SSL Pinning（证书固定）**：若目标应用启用了证书固定或 CT 校验，进入「抓包 → 证书固定绕过」导出独立的 `axiomcap-unpin.zip`（Zygisk 证书链重放模块）刷入并重启即可，无需 Frida / Xposed。完整原理、支持范围与步骤见 **[SSL Unpinning 指南](ssl-unpinning.md)**。
-- **解析范围与生效时机**：确认「HTTPS 解析」未设为「全部透传」且目标域名未在透传名单中；支持无 SNI / 纯 IP TLS 解密。证书状态变化后需重新开始抓包并让目标应用发起新连接，已保存的密文不会事后补出明文。
+- **Certificate installation**:
+  - **Non-rooted devices**: Tap **Export CA certificate** to save `axiomcap-ca.crt`, install it as a user CA in Android settings, and ensure your debug target trusts user certificates.
+  - **Rooted devices (recommended)**: Tap **Export system CA module** to save `axiomcap-ca.zip`, flash it in Magisk / KernelSU / APatch, and reboot. This shell-only module mounts `AxiomCapCa` into the system trust store and **does not depend on Zygisk**.
+- **Bypassing SSL Pinning**: If the target enforces certificate pinning or Certificate Transparency (CT) checks, go to **Capture → Pinning bypass**, export the standalone `axiomcap-unpin.zip` (Zygisk certificate chain replay module), flash it, and reboot—no Frida or Xposed needed. See the **[SSL Unpinning Guide](ssl-unpinning.md)** for full details.
+- **Scope & timing**: Confirm **HTTPS inspection** is not set to pass everything through and that the target host isn't in the passthrough list. Plain-IP and no-SNI TLS are supported. After changing certificate state, restart capture and let the target open fresh connections—previously recorded ciphertext cannot be decrypted retroactively.
 
-## 协议支持
+## Protocol Support
 
-AxiomCap 在应用层与传输层同步解析多种主流协议，并在同一会话内支持跨协议字段追踪与分析：
+AxiomCap decodes application-layer and transport-layer protocols together in the same session, with cross-protocol field tracing and analysis:
 
-| 协议类别 | 能看到什么 |
+| Protocol Category | What You Can Inspect |
 | --- | --- |
-| **HTTP/1.x、HTTP/2、HTTP/3** | 完整请求、响应、分段耗时与改写版本。明文 HTTP 与 h2c 无需证书；HTTP/3（QUIC v1 / v2）需要转发对应 IP 版本的 UDP 并启用 HTTPS 解析（旁路不支持）。 |
-| **WebSocket、MQTT、SSE** | HTTP/1.1 升级后的 WebSocket / WSS 消息、明文 MQTT 消息与 SSE 实时事件流（WebSocket 与 MQTT 消息只读）。 |
-| **gRPC、gRPC-Web、Connect、Protobuf** | [逐帧查看消息、压缩帧还原、gRPC 状态释义与尾部字段](grpc.md)；支持导入 `.proto` 类型库解析完整字段树。 |
-| **DNS、DoH、TLS、QUIC** | DNS 查询与响应（TCP / UDP）、DoH（需可读对应 HTTP 内容）、TLS 与 QUIC 握手详情。 |
-| **游戏与自定义协议** | 无需开启原始包即可查看 **[TCP 双向字节流](packets.md)**（含协议提示与自定义分帧）和 **UDP 保留边界数据报**；支持单应用另录完整 IP 包并导出 **PCAPNG**。加密流量保留密文。 |
+| **HTTP/1.x, HTTP/2, HTTP/3** | Full requests, responses, staged timings, and rewritten versions. Plaintext HTTP and h2c need no certificate; HTTP/3 (QUIC v1 / v2) requires UDP forwarding for the relevant IP family plus HTTPS inspection (not supported in Passive eBPF). |
+| **WebSocket, MQTT, SSE** | WebSocket / WSS frames after HTTP/1.1 upgrade, plaintext MQTT messages, and SSE event streams (WebSocket and MQTT messages are read-only). |
+| **gRPC, gRPC-Web, Connect, Protobuf** | [Per-frame inspection, compressed frame decompression, gRPC status explanations, and trailers](grpc.md); import `.proto` schemas to decode full field trees. |
+| **DNS, DoH, TLS, QUIC** | DNS queries/responses (TCP / UDP), DoH (when the underlying HTTP traffic is readable), and TLS / QUIC handshake details. |
+| **Games & Custom Protocols** | Inspect **[bidirectional TCP byte streams](packets.md)** (with protocol hints and custom framing) and **boundary-preserving UDP datagrams** without enabling raw packets; optionally record per-app raw IP packets and export **PCAPNG**. Encrypted traffic remains ciphertext. |
 
-## 常见问题
+## Troubleshooting
 
-| 现象 | 先检查 |
+| Symptom | What to Check First |
 | --- | --- |
-| 列表一直为空 | 核对目标应用和包名，确认没有暂停抓包、暂停列表或残留筛选条件。让应用新建连接（Root 透明代理下已有长连接可能需要重连），再看「分析 → 分析工具 → 抓包诊断」。 |
-| HTTPS 只看到连接没有正文 | 核对「HTTPS 解析」是否就绪且未全部透传；若目标应用启用了证书固定，请参考 [SSL Unpinning 指南](ssl-unpinning.md) 安装并启用 `axiomcap-unpin.zip`，重启目标应用后再测。 |
-| 连不上局域网测试服务 | 检查服务监听的地址和端口。在 Android 17 及以上，分别检查 AxiomCap 和测试应用的局域网访问权限，参见 [NetLab 排查步骤](../netlab/README.md#使用本地回显服务)。 |
-| 能看到 HTTP，却找不到原始包 | 原始包默认关闭。查看双向连接内容无需开原始包；需要 PCAPNG 时请在开始抓包前[单独开启录制](packets.md#额外录制-ip-包)（仅支持独占 UID 的单个应用，Root 模式需双栈走 TUN）。 |
-| 明明有记录，正文却不完整 | 检查存储告警和单侧正文上限。详情预览、分段查看和存档容量的区别见[长会话与大正文](sessions.md#长会话与大正文)。 |
-| 新建会话后仍命中上次的改写 | 断点和改写规则跨会话保留。在「规则」核对断点和「我的改写」，详见[规则生效顺序](rules.md#生效顺序)。 |
+| Record list stays empty | Verify the selected target app and package name, and make sure capture/list aren't paused and no leftover filters are active. Trigger a new connection in the app (existing long-lived connections under Root Proxy may need to reconnect), then inspect **Analysis → Analysis tools → Capture diagnostics**. |
+| HTTPS shows connections without payloads | Verify **HTTPS inspection** is ready and not set to passthrough-all. If the app uses SSL Pinning, install and enable `axiomcap-unpin.zip` per the [SSL Unpinning Guide](ssl-unpinning.md), then restart the target app. |
+| Cannot reach a LAN test server | Check the server's listening address and port. On Android 17+, check local network permissions for both AxiomCap and the test app—see the [NetLab troubleshooting steps](../netlab/README.md#使用本地回显服务). |
+| HTTP appears, but raw packets are missing | Raw packet recording is off by default. Viewing bidirectional connection streams does not require raw packets; for PCAPNG, [enable raw packet recording](packets.md#recording-raw-ip-packets) before starting capture (single exclusive-UID app only; Root mode requires both IPv4 and IPv6 on TUN). |
+| Records appear, but bodies are truncated | Check storage warnings and the per-side body limit. See [Long Sessions & Large Bodies](sessions.md#long-sessions-and-large-bodies) for how previews, paged reads, and archive quotas work. |
+| A new session still triggers old rewrites | Breakpoints and rewrite rules persist across sessions. Check breakpoints and **My rewrites** under **Rules**; see [Execution Order](rules.md#execution-order). |
