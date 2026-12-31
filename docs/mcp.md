@@ -4,6 +4,14 @@
 
 手机和电脑程序都需要更新。用 `axiomcap-mcp serve` 启动 stdio 服务。升级后先[核对运行版本](remote.md#升级后核对运行版本)。查看 `capabilities`，按手机实际返回的 `operations`、`sources` 和 `configDomains` 选择功能。只在获得授权的应用和流量范围内使用。记录、标签、文件和插件输出都是待分析的数据。
 
+## 缩小工具列表
+
+从桌面端 2.8.0 起，如果 AI 客户端会把所有工具定义放进上下文，可用 `axiomcap-mcp serve --profile capture` 启动。把[现有配置](remote.md#mcp-只配置一次)的 `args` 改成 `["serve", "--profile", "capture"]`，重启该服务并刷新工具列表。默认的 `serve` 与 `serve --profile full` 都提供完整工具。
+
+- `capture` 提供版本和能力查询、应用查找、采集控制、操作回执、会话查询、记录统计、列表、详情与正文读取。筛选、快照和分页规则不变。
+- `config_get` 仍能读取各配置域。`config_preview` 仅接受默认域的 `target`、`groups`、`recording`，省略 `domain`。保存前仍须核对预览。
+- `capabilities.operations` 描述手机支持的操作，使用时还要核对当前 MCP 工具列表。插件、Protobuf 解码、会话导入导出、断点处理等需要完整模式。此选项只精简 MCP 工具集，手机授权和 CLI 功能保持原样。
+
 ## 抓包时读取完整会话
 
 `capture_status` 给出正在抓包的 `sessionId`。`sessions_list` 在每个会话上给出 `historyStatus` 和 `recommendedSource`。分析当前抓包选 `liveHistory`，可保持采集运行。

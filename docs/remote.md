@@ -72,7 +72,11 @@ MCP 的操作错误通过 `isError=true` 返回，文本与结构化结果均保
 
 ## MCP 只配置一次
 
-运行 `axiomcap-mcp --version` 核对版本。2.4.0 开始支持[抓包中快照和分段正文](mcp.md)。桌面端 2.5.0 为 [MCP 会话查询](mcp.md#通过-mcp-分析大批记录)增加自动扫描和单次返回大小限制。2.6.0 支持[本次原始包录制](packets.md#从-axiomcap-mcp-启动)，需要手机返回 `capabilities.packetRecording=true`。2.7.0 精简了工具描述，支持为站点和路由附带展示信息。MCP 使用 stdio。配置文件中只写可执行文件和 `serve`。以下为支持 `mcpServers` 的客户端示例。
+运行 `axiomcap-mcp --version` 核对版本。2.4.0 开始支持[抓包中快照和分段正文](mcp.md)。桌面端 2.5.0 为 [MCP 会话查询](mcp.md#通过-mcp-分析大批记录)增加自动扫描和单次返回大小限制。2.6.0 支持[本次原始包录制](packets.md#从-axiomcap-mcp-启动)，需要手机返回 `capabilities.packetRecording=true`。2.7.0 精简了工具描述，支持为站点和路由附带展示信息。
+
+MCP 使用 stdio。`serve` 默认提供完整工具集。桌面端 2.8.0 起，如只需抓包和基础分析，可将下方任一示例中的 `args` 改为 `["serve", "--profile", "capture"]` 以[缩小工具列表](mcp.md#缩小工具列表)。修改后重启当前宿主的 MCP 服务并刷新工具列表。
+
+支持 `mcpServers` 的客户端可用以下配置。
 
 ```json
 {
@@ -93,7 +97,7 @@ command = "/absolute/path/to/axiomcap-mcp"
 args = ["serve"]
 ```
 
-MCP 可以先启动。首次调用前，在同一个系统账户下运行 `connect` 并完成配对。运行中的 MCP 每次调用都读取当前设备。一次自动扫描期间切换设备会中止这次查询。`pair` 和 `unpair` 只在电脑连接程序中使用。调用 `capabilities` 查看当前支持的操作。插件的启用状态也会影响该列表。
+MCP 可以先启动。首次调用前，在同一个系统账户下运行 `connect` 并完成配对。运行中的 MCP 每次调用都读取当前设备。一次自动扫描期间切换设备会中止这次查询。`pair` 和 `unpair` 只在电脑连接程序中使用。调用 `capabilities` 查看手机支持的操作，再核对当前 MCP 工具列表。插件的启用状态也会影响手机返回的操作列表。
 
 要让 Agent 直接远程启停抓包，在手机「远程连接/AI」允许待命通知。使用本地 VPN 时，可展开「环境检查」查看授权状态；未授权时请先在手机上选择本地 VPN 并开始抓包，按系统提示授权，结束这次抓包后即可远程启动下一次。之后在同一远程连接中，Agent 可按需用 `capture_apps` 查找应用，用 `capture_preflight` 检查，再用 `capture_start` 启动。两个操作都使用手机保存的配置；可用 `config_get` 核对范围，需要调整时先调用 `config_preview` 预览再 `config_apply` 保存。使用 Root 透明代理时，实际授权由手机上的 AxiomCap 在启动时向 Root 管理器确认。
 
