@@ -1,8 +1,5 @@
 package dev.axiomcap
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
@@ -214,9 +211,7 @@ class CaptureMethodGuideTest {
     @Test
     fun failedOrPendingProbeDoesNotInterceptCaptureStart() {
         val app = ui.activity.application as CapApp
-        // The system notification dialog is outside the Compose test surface.
-        assumeTrue(Build.VERSION.SDK_INT < 33 ||
-            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        val reviewed = app.reviewedCapturePermissions
         val original = app.setup
         val session = app.session
         val tab = app.tab
@@ -232,7 +227,14 @@ class CaptureMethodGuideTest {
             }
             ui.waitUntil(30_000) { app.rootCheck?.issue?.isNotBlank() == true }
             val failed = app.rootCheck
+            val review = app.needsCapturePermissionReview()
             ui.onNodeWithText("开始抓包").assertIsEnabled().performClick()
+            if (review) {
+                ui.waitUntil(5000) { ui.onAllNodesWithText("跳过并启动").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithText("本地 VPN 授权").assertDoesNotExist()
+                ui.onNodeWithText("跳过并启动").performClick()
+                assertTrue(app.reviewedCapturePermissions)
+            }
             ui.onNodeWithText("抓包前检测").assertDoesNotExist()
             ui.waitUntil(8_000) { !app.busy && app.message.contains(missing) }
             ui.runOnIdle {
@@ -242,10 +244,12 @@ class CaptureMethodGuideTest {
                 app.quickAction = "debug"
             }
             ui.waitUntil(8_000) { !app.busy && app.message.contains("$missing.tile") }
+            ui.onNodeWithText("抓包权限").assertDoesNotExist()
             ui.onNodeWithText("抓包前检测").assertDoesNotExist()
             assertFalse(app.running)
         } finally {
             ui.runOnIdle {
+                app.reviewedCapturePermissions = reviewed
                 app.message = ""
                 app.session = session
                 app.tab = tab

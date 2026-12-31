@@ -53,12 +53,10 @@ internal class FloatingControls(private val app: CapApp) {
     private var pending = 0
 
     fun update(health: Json) {
-        if (!app.shouldShowFloatingControls) {
+        // A saved preference is not Android consent. Skipping permission is
+        // normal, and granting it later should work in this session too.
+        if (!app.shouldShowFloatingControls || !Settings.canDrawOverlays(app)) {
             hide()
-            return
-        }
-        if (!Settings.canDrawOverlays(app)) {
-            unavailable()
             return
         }
         count = health.optInt("Count")

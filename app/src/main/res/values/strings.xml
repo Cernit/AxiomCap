@@ -146,7 +146,7 @@
     <string name="install">"Install"</string>
     <string name="automatic">"Automatic"</string>
     <string name="manual">"Manual"</string>
-    <string name="packets_storage_floating_controls_and_display">"Packets, storage, floating controls and display"</string>
+    <string name="packets_storage_floating_controls_and_display">"Capture permissions, packets, storage and display"</string>
     <string name="select_a_valid_set_of_apps">"Select a valid set of apps before starting."</string>
     <string name="automatic_mode_requires_root_and_a">"Automatic mode requires root and a compatible kernel. Install eCapture first."</string>
     <string name="enter_a_valid_subscription_port_under">"Enter a valid subscription port under Capture method."</string>
@@ -247,12 +247,31 @@
     <string name="the_current_limit_stays_in_effect">"The current limit stays in effect. Changes apply to the next capture."</string>
     <string name="records_are_stored_locally_in_plain">"Records are stored locally in plain text and excluded from system backups."</string>
 
+    <!-- CapturePermissions -->
+    <string name="capture_permissions">"Capture permissions"</string>
+    <string name="capture_authorize_vpn">"Authorize local VPN"</string>
+    <string name="capture_enable_notifications">"Allow notifications"</string>
+    <string name="capture_notification_settings">"Notification settings"</string>
+    <string name="capture_authorize_overlay">"Allow overlays"</string>
+    <string name="capture_skip_and_start">"Skip and start"</string>
+    <string name="capture_vpn_first">"Authorize the local VPN first. You’ll still need to start capture yourself."</string>
+    <string name="capture_vpn_required">"This method uses a local VPN to read traffic from the selected apps."</string>
+    <string name="capture_skip_both">"If you skip these permissions, return to the app to check capture status or stop capture."</string>
+    <string name="capture_skip_overlay">"If you skip this permission, the counter and pause button won’t appear over other apps."</string>
+    <string name="capture_permissions_ready">"Permissions are ready. You can start capture."</string>
+    <string name="capture_vpn_unavailable">"Android couldn’t open VPN authorization. Check VPN settings and try again."</string>
+    <string name="capture_notifications">"Capture notifications"</string>
+    <string name="allow_capture_notifications">"Allow"</string>
+    <string name="capture_notifications_off">"Notifications are off. Return to the app to stop capture."</string>
+    <string name="overlay_permission">"Overlay permission"</string>
+    <string name="capture_overlay_hint">"Select %1$s in Settings to show the counter and pause button over other apps."</string>
+    <string name="capture_notifications_hint">"Check status, add markers or stop capture from the notification."</string>
+
     <!-- CaptureShortcuts -->
     <string name="captureshortcuts_switching">"Switching"</string>
     <string name="stop_capture">"Stop capture"</string>
-    <string name="overlay_permission_missing_use_the_notification">"Overlay permission missing. Use the notification to add markers or stop capture."</string>
-    <string name="show_automatically_during_capture">"Show automatically during capture"</string>
-    <string name="overlay_permission_required">"Overlay permission required"</string>
+    <string name="show_automatically_during_capture">"Show a counter and pause control over other apps during capture. Request contents stay hidden."</string>
+    <string name="overlay_permission_required">"Overlay access needed"</string>
     <string name="grant_access">"Grant access"</string>
     <string name="couldnt_show_floating_controls">"Couldn’t show floating controls"</string>
     <string name="retry">"Retry"</string>
@@ -264,10 +283,6 @@
     <string name="you_can_also_add_axiomcap_manually">"You can also add AxiomCap manually in Quick Settings"</string>
     <string name="add_axiomcap_manually_in_quick_settings">"Add AxiomCap manually in Quick Settings"</string>
     <string name="add_the_axiomcap_tile_in_quick">"Add the AxiomCap tile in Quick Settings to start or stop capture with the current settings."</string>
-    <string name="allow_floating_controls">"Allow floating controls?"</string>
-    <string name="allow_display_over_other_apps_to">"Allow “Display over other apps” to show controls during capture. Add markers, pause or resume, open the app and see breakpoint alerts. Request content stays hidden."</string>
-    <string name="open_system_settings">"Open system settings"</string>
-    <string name="allow_axiomcap_to_display_over_other">"Allow AxiomCap to display over other apps in system settings"</string>
 
     <!-- Settings -->
     <string name="local_network_access">"Local network access"</string>
@@ -2521,7 +2536,7 @@
     <string name="records_changed_during_search_search_again">"Records changed during search. Search again."</string>
 
     <!-- FloatingControls -->
-    <string name="cant_show_overlay_check_permissions_or">"Can’t show overlay. Check permissions or use the capture notification."</string>
+    <string name="cant_show_overlay_check_permissions_or">"Couldn’t show floating controls. Retry in More settings."</string>
     <string name="floatingcontrols_paused">"Paused  "</string>
     <string name="floating_capture_controls_records_tap_to">"Floating capture controls, %1$s, %2$s records. Tap to expand or collapse. Drag to move."</string>
     <string name="pause_capture">"Pause capture"</string>

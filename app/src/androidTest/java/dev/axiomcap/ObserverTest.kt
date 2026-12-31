@@ -1,7 +1,6 @@
 package dev.axiomcap
 
 import android.content.Intent
-import android.os.Build
 import android.util.Base64
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -390,6 +389,7 @@ class ObserverTest {
     fun readOnlySubscriptionAndStop() {
         val app = ui.activity.application as CapApp
         val original = app.setup
+        val reviewed = app.reviewedCapturePermissions
         val disconnected = CountDownLatch(1)
         var session = ""
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
@@ -416,10 +416,14 @@ class ObserverTest {
                     assertFalse(cfg.optBoolean("HTTPS"))
                     assertEquals(0, cfg.getJSONArray("Rules").length())
                     assertFalse(app.methodSetup.capabilities.requiresVpn)
-                    // Do not require a system notification prompt on newer emulators.
-                    if (Build.VERSION.SDK_INT >= 33) app.capture.start()
                 }
-                if (Build.VERSION.SDK_INT < 33) ui.onNodeWithText("开始抓包").performClick()
+                val review = app.needsCapturePermissionReview()
+                ui.onNodeWithText("开始抓包").performClick()
+                if (review) {
+                    ui.waitUntil(5000) { ui.onAllNodesWithText("跳过并启动").fetchSemanticsNodes().isNotEmpty() }
+                    ui.onNodeWithText("本地 VPN 授权").assertDoesNotExist()
+                    ui.onNodeWithText("跳过并启动").performClick()
+                }
                 ui.waitUntil(10000) { app.debug && app.viewedRows.any { it.optInt("Code") == 200 } }
                 session = app.session
                 val row = app.viewedRows.single()
@@ -457,6 +461,7 @@ class ObserverTest {
             } finally {
                 ui.runOnIdle {
                     app.stop()
+                    app.reviewedCapturePermissions = reviewed
                     app.configure(original)
                     app.selected = ""
                     app.session = ""

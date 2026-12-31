@@ -55,6 +55,8 @@ internal fun LinkProperties.supportsVpnIpv6() =
                 (flags and OsConstants.IFA_F_TENTATIVE == 0 || flags and OsConstants.IFA_F_OPTIMISTIC != 0)
         }
 
+internal const val CAPTURE_CHANNEL = "vpn"
+
 class CaptureService : VpnService() {
     private val app
         get() = application as CapApp
@@ -103,7 +105,7 @@ class CaptureService : VpnService() {
                 report.isNotEmpty() -> report
                 else -> "${app.captureSetup.backendLabel} · ${app.captureSetup.scope}"
             }
-        return Notification.Builder(this, "vpn")
+        return Notification.Builder(this, CAPTURE_CHANNEL)
             .setSmallIcon(R.drawable.notify)
             .setContentTitle(
                 when {
@@ -293,11 +295,11 @@ class CaptureService : VpnService() {
 
     private suspend fun launchBackend(plan: CapturePlan) {
         notifications.createNotificationChannel(
-            NotificationChannel("vpn", uiText(R.string.network_service), NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CAPTURE_CHANNEL, uiText(R.string.network_service), NotificationManager.IMPORTANCE_LOW)
         )
         startForeground(
             41,
-            Notification.Builder(this, "vpn")
+            Notification.Builder(this, CAPTURE_CHANNEL)
                 .setSmallIcon(R.drawable.notify)
                 .setContentTitle(uiText(R.string.axiomcap_starting))
                 .build(),

@@ -12,10 +12,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 
-internal val CapApp.optionsLabel: String get() = buildList {
+@Composable
+internal fun CapApp.optionsLabel(): String = buildList {
     add(budgetLabel(recordingOptions.budgetMiB))
     if (packetTarget.isNotEmpty()) add(uiText(R.string.raw_packets))
-    if (floatingControls) add(uiText(R.string.floating_controls))
+    if (floatingControls && rememberOverlayAccess(this@optionsLabel)) add(uiText(R.string.floating_controls))
 }.joinToString(" · ")
 
 @Composable
@@ -89,6 +90,9 @@ internal fun CaptureOptions(nav: WorkspaceNavigator, close: () -> Unit) {
             InfoRow(uiText(R.string.written_so_far), status.label)
             if (status.warning.isNotBlank()) Note(status.warning, true)
         }
+        Section(uiText(R.string.capture_permissions))
+        CapturePermissionSettings(app)
+        DividerLine()
         ShortcutOptions(app)
         if (setup.capabilities.supportsRate) {
             Setting(uiText(R.string.show_rate_chart), Glyph.Activity, trailing = {

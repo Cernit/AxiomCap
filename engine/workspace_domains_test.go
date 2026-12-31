@@ -10,6 +10,23 @@ import (
 	"testing"
 )
 
+func TestFloatingControlsPreference(t *testing.T) {
+	for _, tc := range []struct {
+		values map[string]string
+		want   bool
+	}{
+		{nil, true},
+		{map[string]string{"floatingControls": "true"}, true},
+		{map[string]string{"floatingControls": "false"}, false},
+		{map[string]string{"floatingControls": "!"}, false},
+	} {
+		w := importDomains(tc.values, nil)
+		if got := *w.slot("display").saved.FloatingControls; got != tc.want {
+			t.Errorf("preferences %v: floatingControls = %v, want %v", tc.values, got, tc.want)
+		}
+	}
+}
+
 func TestConfigDomainMigration(t *testing.T) {
 	legacy := map[string]string{
 		"backend":      "unrecognized",
