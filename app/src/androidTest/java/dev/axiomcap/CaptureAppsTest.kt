@@ -55,6 +55,29 @@ class CaptureAppsTest {
         ui.waitUntil(5000) { ui.onAllNodes(hasText(id) and isToggleable()).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    @Test fun flingingPastLastAppKeepsPickerStill() {
+        tap(uiText(R.string.change))
+        tap(AppMode.INCLUDE.label)
+        val rows = ui.onAllNodes(isToggleable() and hasAnyAncestor(hasScrollToIndexAction()))
+        ui.waitUntil(5000) { rows.fetchSemanticsNodes().isNotEmpty() }
+        val list = ui.onNode(hasScrollToIndexAction())
+        list.performScrollToIndex(app.launcherApps().count() - 1)
+        val last = rows.onLast()
+        val top = last.getUnclippedBoundsInRoot().top
+
+        // Waiting for idle would miss a sheet that bounces back into place.
+        ui.mainClock.autoAdvance = false
+        try {
+            list.performTouchInput { swipeUp(durationMillis = 100) }
+            repeat(10) {
+                ui.mainClock.advanceTimeByFrame()
+                assertEquals(top, last.getUnclippedBoundsInRoot().top)
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
     @Test fun pickerCombinesSearchesAndReusesAGroupForExclusion() {
         assertEquals(2, installed.size)
         tap("更换")

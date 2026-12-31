@@ -11,16 +11,31 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private data class Choice(val name: String, val id: String, val uid: Int) {
     fun matches(q: String) = name.contains(q, true) || id.contains(q, true) || uid.toString().contains(q)
+}
+
+// Consume only the upward motion left over at the end of the list. Otherwise the
+// expanded sheet can bounce on a fling. Downward drags at the top still dismiss it.
+private object AppListScrollBoundary : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        Offset(0f, available.y.coerceAtMost(0f))
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) =
+        Velocity(0f, available.y.coerceAtMost(0f))
 }
 
 @Composable
@@ -167,7 +182,7 @@ private fun AppPickerSheet(
                 if (showActions && !compact) actions()
                 if (!multiple && !compact) Section(if (all) uiText(R.string.all_apps_selected) else uiText(R.string.select_apps), if (all) uiText(R.string.excludes_this_app) else uiText(R.string.single_selection))
                 DividerLine()
-                LazyColumn(Modifier.weight(1f), state = list) {
+                LazyColumn(Modifier.weight(1f).nestedScroll(AppListScrollBoundary), state = list) {
                     // In short windows let the toolbar scroll with the results.
                     if (showActions && compact) item { actions() }
                     if (missing.isNotEmpty() && !all) item {
