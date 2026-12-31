@@ -7,13 +7,17 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"dev.axiomcap/remote"
 )
@@ -86,6 +90,47 @@ func TestDevicesRequiresProofOfPhoneIdentity(t *testing.T) {
 	}
 }
 
+func TestDeviceProbeTimesOutOnSlowDial(t *testing.T) {
+	t.Parallel()
+	cert := testCert(t, x509.ExtKeyUsageServerAuth)
+	s := testServer(t, cert, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"apiVersion":"v1"}`)
+	})
+	dev := device{ID: remote.ID(cert.Leaf), Address: s.Listener.Addr().String()}
+	d := &desktop{dir: t.TempDir(), cert: testCert(t, x509.ExtKeyUsageClientAuth)}
+	// Delay the real dial past the two-second probe limit, before TLS.
+	var dials atomic.Int32
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		ConnectStart: func(_, _ string) {
+			dials.Add(1)
+			time.Sleep(2200 * time.Millisecond)
+		},
+	})
+	if got := d.deviceStatuses(ctx, []device{dev}); got[0] != "检测超时" || dials.Load() != 1 {
+		t.Fatal("slow dial", got, dials.Load())
+	}
+}
+
+func TestTransportFailureDiagnostics(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	e := target(ln.Addr().String(), strings.Repeat("1", 64), testCert(t, x509.ExtKeyUsageClientAuth))
+	defer e.client.CloseIdleConnections()
+	e.client.Transport.(*http.Transport).TLSHandshakeTimeout = 100 * time.Millisecond
+	for _, stage := range []string{"TLS 握手超时", "TCP 连接失败"} {
+		err := checkPhone(t.Context(), e)
+		d, ok := describeError(err, true)
+		if !ok || d.Code != "device_unavailable" || !strings.Contains(d.Message, stage) ||
+			strings.Contains(d.String(), ln.Addr().String()) || d.Retryable {
+			t.Fatal(stage, err, d)
+		}
+		ln.Close()
+	}
+}
+
 func TestWriteNotRetriedAfterConnect(t *testing.T) {
 	var received atomic.Int32
 	cert := testCert(t, x509.ExtKeyUsageServerAuth)
@@ -105,8 +150,139 @@ func TestWriteNotRetriedAfterConnect(t *testing.T) {
 	}
 	d.current, d.cached = dev, target(s.Listener.Addr().String(), dev.ID, d.cert)
 	err := d.phone("").post(t.Context(), "session_delete", struct{}{}, &struct{}{})
-	if err != unavailable || received.Load() != 1 {
+	if !errors.Is(err, unavailable) || received.Load() != 1 {
 		t.Fatal("repeated request", err, received.Load())
+	}
+}
+
+func TestRecoveryDuringDiscovery(t *testing.T) {
+	for _, mode := range []string{"same address announced", "CLI updated address", "disconnected"} {
+		t.Run(mode, func(t *testing.T) {
+			var reads atomic.Int32
+			cert := testCert(t, x509.ExtKeyUsageServerAuth)
+			s := testServer(t, cert, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/capabilities":
+					io.WriteString(w, `{"apiVersion":"v1"}`)
+				case "/v1/capture_status":
+					reads.Add(1)
+					io.WriteString(w, "{}")
+				default:
+					t.Error(r.URL.Path)
+				}
+			})
+			dev := device{ID: remote.ID(cert.Leaf), Address: "192.168.1.1:9527"}
+			d := &desktop{dir: t.TempDir(), cert: testCert(t, x509.ExtKeyUsageClientAuth)}
+			if err := d.update(func(s *devices) error { s.Active, s.Phones = dev.ID, []device{dev}; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			// Fail the first dial before HTTP can send anything. The phone
+			// comes back while the desktop is waiting for DNS-SD replies.
+			d.current, d.cached = dev, target(s.Listener.Addr().String(), dev.ID, d.cert)
+			tr := d.cached.client.Transport.(*http.Transport)
+			dial := tr.DialContext
+			var online atomic.Bool
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if !online.Load() {
+					return nil, errors.New("offline")
+				}
+				return dial(ctx, network, addr)
+			}
+			d.discover = func(ctx context.Context, visit func(string) bool) {
+				online.Store(true)
+				if mode == "same address announced" {
+					visit(dev.Address)
+					return
+				}
+				cli := &desktop{dir: d.dir}
+				if err := cli.update(func(state *devices) error {
+					state.Phones[0].Address = s.Listener.Addr().String()
+					if mode == "disconnected" {
+						state.Active = ""
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := d.phone("").post(t.Context(), "capture_status", struct{}{}, &struct{}{})
+			if mode == "disconnected" {
+				if err != errPair || reads.Load() != 0 {
+					t.Fatal("ignored disconnect", err, reads.Load())
+				}
+			} else if err != nil || reads.Load() != 1 {
+				t.Fatal("missed recovery", err, reads.Load())
+			}
+		})
+	}
+}
+
+func TestInterruptedReusedConnection(t *testing.T) {
+	for _, op := range []string{"capabilities", "capture_status", "capture_start", "session_delete", "records_analyze", "plugin_tool"} {
+		t.Run(op, func(t *testing.T) {
+			cert := testCert(t, x509.ExtKeyUsageServerAuth)
+			var requests atomic.Int32
+			var first atomic.Value
+			s := testServer(t, cert, func(w http.ResponseWriter, r *http.Request) {
+				switch requests.Add(1) {
+				case 1:
+					first.Store(r.RemoteAddr)
+				case 2:
+					if first.Load() == r.RemoteAddr {
+						t.Error("devices must open its own connection")
+					}
+				case 3:
+					if first.Load() != r.RemoteAddr {
+						t.Error("expected a pooled connection")
+					}
+					// Lose the connection before any response headers arrive.
+					c, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					c.Close()
+					return
+				case 4:
+					if first.Load() == r.RemoteAddr || r.URL.Path != "/v1/"+op {
+						t.Error("expected the same read over a new connection")
+					}
+				default:
+					t.Error("too many attempts")
+				}
+				io.WriteString(w, `{"apiVersion":"v1"}`)
+			})
+			dev := device{ID: remote.ID(cert.Leaf), Address: s.Listener.Addr().String()}
+			d := &desktop{dir: t.TempDir(), cert: testCert(t, x509.ExtKeyUsageClientAuth)}
+			if err := d.update(func(s *devices) error { s.Active, s.Phones = dev.ID, []device{dev}; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			p := d.phone("")
+			if _, err := p.capabilities(t.Context(), struct{}{}); err != nil {
+				t.Fatal(err)
+			}
+			if status := d.deviceStatuses(t.Context(), []device{dev}); status[0] != "可连接" {
+				t.Fatal(status)
+			}
+			args := toolJSON{}
+			if op == "records_analyze" {
+				args["cursor"] = "single-use"
+			}
+			err := p.post(t.Context(), op, args, &struct{}{})
+			if op == "capabilities" || op == "capture_status" {
+				if err != nil || requests.Load() != 4 {
+					t.Fatal("failed to recover read", err, requests.Load())
+				}
+			} else if !errors.Is(err, unavailable) || requests.Load() != 3 {
+				t.Fatal("replayed unsafe request", err, requests.Load())
+			} else if op == "capture_start" {
+				detail, ok := describeError(err, false)
+				if !ok || detail.OperationID == "" || !strings.Contains(detail.Message, "复用") ||
+					!strings.Contains(detail.Suggestion, "operations_get") || detail.Retryable {
+					t.Fatal("missing recovery instructions", detail)
+				}
+			}
+		})
 	}
 }
 
