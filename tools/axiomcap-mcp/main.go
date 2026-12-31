@@ -491,24 +491,25 @@ func server(p *phone, profile toolProfile) *mcp.Server {
 	addRead[listInput](s, p, "records_list", "Sample filtered summaries. Use records_analyze for totals or the CLI for bulk pages.")
 	addRead[analysis](s, p, "records_analyze", "Aggregate matches. includeContext adds hosts and masked paths. Check report.outcomes and incompleteReasons. Keep unknown outcomes separate from failures.")
 	addRead[lookup](s, p, "records_get", "Read one exact record. Enable includeContext for endpoint, protocol and timing.")
-	addRead[inspection](s, p, "records_inspect", "Inspect retained fields. part=body decodes compressed text and JSON previews. Check capabilities.detailFields.")
 
 	// Register only the selected tools so calls and discovery use the same schemas.
 	if profile == captureProfile {
 		addRead[struct{}](s, p, "capabilities", "Check phone capabilities. This capture profile exposes only a subset of phone operations. MCP pages are smaller.")
 		addRead[bodyInput](s, p, "records_body", "Raw range. Prefer records_inspect for JSON. Check encoding, partial and nextOffset.")
+		addRead[inspection](s, p, "records_inspect", "Inspect retained fields. Use part=body for compressed text and JSON. Check capabilities.detailFields.")
 		addOperation[capturePreview](s, p, "config_preview", "Preview capture targets, groups or quotas at savedRevision. Arrays replace lists. Replaces prior preview.", false)
 		return s
 	}
 
 	addRead[struct{}](s, p, "capabilities", "Check desktop serverVersion, restartRequired and phone apiVersion, operations, sources, fields and limits. MCP pages are smaller.")
-	addRead[bodyInput](s, p, "records_body", "Raw range. Prefer records_inspect for JSON or records_protobuf for gRPC. Check encoding, partial and nextOffset.")
 	addOperation[configPreview](s, p, "config_preview", "Preview one domain at savedRevision. Arrays replace lists. Disable new or edited scripts. Replaces prior preview.", false)
 	addRead[fieldsInput](s, p, "records_explore", "Browse interface patterns and retained fields for one record. Never correlate hidden values.")
 	addRead[streams](s, p, "records_messages", "Page retained WebSocket or MQTT previews by time. Cite the connection and message index.")
 	addRead[fieldGroups](s, p, "records_fields", "Count field names, directions and types across matched previews, up to 2048 groups.")
 	addRead[extension](s, p, "records_checks", "Group existing passive findings by plugin, rule and target. Distinguish unchecked, failed and clean.")
 	addRead[tags](s, p, "records_tags", "Evaluate enabled annotation plugins. Tag filters affect selected counts, not overall status.")
+	addRead[bodyInput](s, p, "records_body", "Raw range. Prefer records_inspect for JSON or records_protobuf for gRPC. Check encoding, partial and nextOffset.")
+	addRead[inspection](s, p, "records_inspect", "Inspect retained fields. part=body decodes compressed text and JSON previews. Check capabilities.detailFields.")
 	addRead[comparison](s, p, "records_compare", "Compare two records on this phone. Duration delta is right minus left. Check detailFields for content.")
 	addMutations(s, p)
 	addAnalysisTools(s, p)
