@@ -254,7 +254,7 @@ private fun CaptureSettings(nav: WorkspaceNavigator, compact: Boolean) {
         }
         DividerLine()
         Setting(
-            Feature.OPTIONS.title, Feature.OPTIONS.icon, app.optionsLabel,
+            Feature.OPTIONS.title, Feature.OPTIONS.icon, app.optionsLabel(),
             hint(uiText(R.string.packets_storage_floating_controls_and_display)), tall = !compact,
         ) { nav.push(WorkspacePage.OPTIONS) }
     }

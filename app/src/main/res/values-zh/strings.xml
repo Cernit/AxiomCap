@@ -146,7 +146,7 @@
     <string name="install">"去安装"</string>
     <string name="automatic">"自动启停"</string>
     <string name="manual">"手动订阅"</string>
-    <string name="packets_storage_floating_controls_and_display">"原始包、存储、悬浮控制与显示"</string>
+    <string name="packets_storage_floating_controls_and_display">"抓包权限、原始包、存储与显示"</string>
     <string name="select_a_valid_set_of_apps">"请选择有效的应用范围后再开始抓包。"</string>
     <string name="automatic_mode_requires_root_and_a">"自动启停需要 Root 和兼容内核，请先安装 eCapture。"</string>
     <string name="enter_a_valid_subscription_port_under">"请在抓包方式中填写有效的订阅端口。"</string>
@@ -247,11 +247,30 @@
     <string name="the_current_limit_stays_in_effect">"当前抓包的上限不变，新设置从下次抓包开始生效。"</string>
     <string name="records_are_stored_locally_in_plain">"记录以明文保存在本机，不随系统备份。"</string>
 
+    <!-- CapturePermissions -->
+    <string name="capture_permissions">"抓包权限"</string>
+    <string name="capture_authorize_vpn">"授权本地 VPN"</string>
+    <string name="capture_enable_notifications">"开启抓包通知"</string>
+    <string name="capture_notification_settings">"打开通知设置"</string>
+    <string name="capture_authorize_overlay">"授权悬浮窗"</string>
+    <string name="capture_skip_and_start">"跳过并启动"</string>
+    <string name="capture_vpn_first">"请先授权本地 VPN。授权后还需手动开始抓包。"</string>
+    <string name="capture_vpn_required">"当前方式需要通过本地 VPN 读取所选应用的流量。"</string>
+    <string name="capture_skip_both">"跳过后，通知栏和悬浮窗都不会显示抓包状态，需返回应用查看或停止抓包。"</string>
+    <string name="capture_skip_overlay">"跳过悬浮窗授权后，在其他应用中将看不到抓包计数和暂停按钮。"</string>
+    <string name="capture_permissions_ready">"权限已就绪，可以开始抓包。"</string>
+    <string name="capture_vpn_unavailable">"无法打开系统 VPN 授权，未启动抓包。请检查设备的 VPN 设置。"</string>
+    <string name="capture_notifications">"抓包通知"</string>
+    <string name="allow_capture_notifications">"允许通知"</string>
+    <string name="capture_notifications_off">"通知已关闭，可回到应用内停止抓包。"</string>
+    <string name="overlay_permission">"悬浮窗权限"</string>
+    <string name="capture_overlay_hint">"在系统列表中选择 %1$s，允许在其他应用上层显示计数和暂停按钮。"</string>
+    <string name="capture_notifications_hint">"从通知栏查看状态、打标记或停止抓包。"</string>
+
     <!-- CaptureShortcuts -->
     <string name="captureshortcuts_switching">"正在切换"</string>
     <string name="stop_capture">"停止抓包"</string>
-    <string name="overlay_permission_missing_use_the_notification">"未授权悬浮窗，仍可在通知栏打标记或停止抓包"</string>
-    <string name="show_automatically_during_capture">"每次抓包自动显示"</string>
+    <string name="show_automatically_during_capture">"抓包时在其他应用上层显示计数和暂停按钮，不显示请求内容。"</string>
     <string name="overlay_permission_required">"缺少悬浮窗权限"</string>
     <string name="grant_access">"去授权"</string>
     <string name="couldnt_show_floating_controls">"悬浮窗未能显示"</string>
@@ -264,10 +283,6 @@
     <string name="you_can_also_add_axiomcap_manually">"也可在快速设置面板中手动添加 AxiomCap"</string>
     <string name="add_axiomcap_manually_in_quick_settings">"请在快速设置面板中手动添加 AxiomCap"</string>
     <string name="add_the_axiomcap_tile_in_quick">"编辑系统快速设置面板，添加 AxiomCap 磁贴，可按当前配置快速启停抓包。"</string>
-    <string name="allow_floating_controls">"允许悬浮控制？"</string>
-    <string name="allow_display_over_other_apps_to">"开启「显示在其他应用上层」后，每次抓包都会显示悬浮窗。可打标记、暂停或恢复抓包、返回应用并查看断点提醒。悬浮窗不显示请求内容。"</string>
-    <string name="open_system_settings">"打开系统设置"</string>
-    <string name="allow_axiomcap_to_display_over_other">"请在系统设置中允许 AxiomCap 显示在其他应用上层"</string>
 
     <!-- Settings -->
     <string name="local_network_access">"局域网访问"</string>
@@ -2521,7 +2536,7 @@
     <string name="records_changed_during_search_search_again">"搜索期间记录已变更，请重新搜索"</string>
 
     <!-- FloatingControls -->
-    <string name="cant_show_overlay_check_permissions_or">"无法显示悬浮窗，请检查系统权限。可使用抓包通知。"</string>
+    <string name="cant_show_overlay_check_permissions_or">"无法显示悬浮窗，可在「其他设置」中重试。"</string>
     <string name="floatingcontrols_paused">"已暂停  "</string>
     <string name="floating_capture_controls_records_tap_to">"抓包悬浮控制，%1$s，%2$s 条记录，点按展开或收起，拖动可移动"</string>
     <string name="pause_capture">"暂停抓包"</string>

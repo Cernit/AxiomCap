@@ -5,18 +5,12 @@ import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.drawable.Icon
-import androidx.core.net.toUri
 import android.os.Build
 import android.os.SystemClock
-import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
@@ -109,27 +103,6 @@ class CaptureTile : TileService() {
 @Composable
 internal fun ShortcutOptions(app: CapApp) {
     val context = LocalContext.current
-    var request by remember { mutableStateOf(false) }
-    val handoff = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (Settings.canDrawOverlays(app)) app.configureFloatingControls(true)
-        else app.message = uiText(R.string.overlay_permission_missing_use_the_notification)
-    }
-    fun configure(on: Boolean) {
-        if (on && !Settings.canDrawOverlays(app)) request = true else app.configureFloatingControls(on)
-    }
-    Setting(uiText(R.string.floating_controls), Glyph.PanelsTopLeft, subtitle = uiText(R.string.show_automatically_during_capture), trailing = {
-        Toggle(app.floatingControls, uiText(R.string.floating_controls), !app.busy, ::configure)
-    })
-    if (app.floatingControls) {
-        var authorized by remember { mutableStateOf(Settings.canDrawOverlays(app)) }
-        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { authorized = Settings.canDrawOverlays(app) }
-        if (!authorized) {
-            InfoRow(uiText(R.string.overlay_permission_required), uiText(R.string.grant_access), color = Active) { configure(true) }
-        } else if (app.floatingControlsUnavailable) {
-            InfoRow(uiText(R.string.couldnt_show_floating_controls), uiText(R.string.retry), color = Active) { configure(true) }
-        }
-        Note(uiText(R.string.drag_the_counter_to_move_it))
-    }
     if (Build.VERSION.SDK_INT >= 33) {
         InfoRow(uiText(R.string.quick_settings_tile), uiText(R.string.add_tile), color = Active, icon = Glyph.LayoutGrid) {
             runCatching {
@@ -146,12 +119,4 @@ internal fun ShortcutOptions(app: CapApp) {
             }.onFailure { app.message = uiText(R.string.add_axiomcap_manually_in_quick_settings) }
         }
     } else Note(uiText(R.string.add_the_axiomcap_tile_in_quick))
-    if (request) Confirm(
-        uiText(R.string.allow_floating_controls),
-        uiText(R.string.allow_display_over_other_apps_to),
-        uiText(R.string.open_system_settings), { request = false },
-    ) {
-        val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${app.packageName}".toUri())
-        runCatching { handoff.launch(intent) }.onFailure { app.message = uiText(R.string.allow_axiomcap_to_display_over_other) }
-    }
 }

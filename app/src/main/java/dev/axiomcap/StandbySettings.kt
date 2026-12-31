@@ -99,7 +99,7 @@ internal fun StandbySettings(app: CapApp) {
     }
 }
 
-private enum class VpnConsent(private val labelRes: Int, private val hintRes: Int = 0) {
+internal enum class VpnConsent(private val labelRes: Int, private val hintRes: Int = 0) {
     CHECKING(R.string.checking_environment),
     GRANTED(R.string.permission_granted),
     MISSING(R.string.permission_missing, R.string.vpn_prompt_on_first_use),
@@ -111,7 +111,7 @@ private enum class VpnConsent(private val labelRes: Int, private val hintRes: In
 
 // Read this app's VpnService consent without preparing or switching a VPN.
 // Android's OPSTR_ACTIVATE_VPN constant is not exported in the public SDK.
-private fun vpnConsent(app: CapApp): VpnConsent = try {
+internal fun vpnConsent(app: CapApp): VpnConsent = try {
     val ops = app.getSystemService(AppOpsManager::class.java)
     when (ops.checkOpNoThrow("android:activate_vpn", Process.myUid(), app.packageName)) {
         AppOpsManager.MODE_ALLOWED -> VpnConsent.GRANTED

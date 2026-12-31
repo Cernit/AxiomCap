@@ -1,52 +1,42 @@
 package dev.axiomcap
 
-import android.Manifest
-import android.app.Activity
-import android.content.pm.PackageManager
 import android.net.VpnService
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 
 // Prompts and launchers belong to the visible workspace. A cancelled
 // permission prompt leaves no reservation or background start behind.
 @Composable
 internal fun captureActions(nav: WorkspaceNavigator): (String) -> Unit {
     val app = nav.app
-    var ask by remember(app.openQueue) { mutableStateOf("") }
+    var ask by rememberSaveable(app.openQueue, app.setup.backend, app.setup.apps, app.debug) { mutableStateOf("") }
     fun submit() {
-        if (app.busy || app.debug) return
+        if (!app.canStartCapture || app.debug) return
+        // A device status check is advisory. If consent changed, return to
+        // the panel rather than launching capture from a permission callback.
+        if (app.setup.capabilities.requiresVpn) {
+            val prepared = try {
+                VpnService.prepare(app) == null
+            } catch (_: RuntimeException) {
+                app.message = uiText(R.string.capture_vpn_unavailable)
+                return
+            }
+            if (!prepared) {
+                ask = "vpnRequired"
+                return
+            }
+        }
         app.capture.start()
     }
-    val vpn =
-        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (it.resultCode == Activity.RESULT_OK) submit()
-            else app.message = uiText(R.string.vpn_permission_denied_capture_did_not)
-        }
-    fun prepare() {
-        if (!app.setup.capabilities.requiresVpn) {
-            submit()
+    fun change(mode: String, afterReview: Boolean = false) {
+        if (app.busy) return
+        val prompt = app.capture.preview(mode)
+        if (!afterReview && mode == "debug" && prompt in listOf("", "vpn", "observer") && app.needsCapturePermissionReview()) {
+            ask = "permissions"
             return
         }
-        val intent = VpnService.prepare(app)
-        if (intent == null) submit() else vpn.launch(intent)
-    }
-    val notify =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { prepare() }
-    fun authorize() {
-        if (
-            Build.VERSION.SDK_INT >= 33 &&
-                app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                    PackageManager.PERMISSION_GRANTED
-        )
-            notify.launch(Manifest.permission.POST_NOTIFICATIONS)
-        else prepare()
-    }
-    fun change(mode: String) {
-        if (app.busy) return
-        when (val prompt = app.capture.preview(mode)) {
-            "" -> if (mode == "off") app.stopCapture() else authorize()
+        when (prompt) {
+            "" -> if (mode == "off") app.stopCapture() else submit()
             "target" -> nav.push(WorkspacePage.TARGET)
             "pending" -> {
                 app.confirmStop = true
@@ -69,20 +59,25 @@ internal fun captureActions(nav: WorkspaceNavigator): (String) -> Unit {
             else -> change("debug")
         }
     }
+    if (ask == "permissions" || ask == "vpnRequired")
+        CapturePermissionSheet(app, { ask = "" }, forceVpn = ask == "vpnRequired") {
+            // The user may have switched VPNs while visiting Android settings.
+            change("debug", afterReview = true)
+        }
     if (ask == "restart")
         Confirm(uiText(R.string.captureactions_start_a_new_capture), uiText(R.string.saved_records_will_remain_available_in), uiText(R.string.start_capture), { ask = "" }) {
             change("debug")
         }
     if (ask == "vpn")
         Confirm(uiText(R.string.another_vpn_detected), uiText(R.string.continuing_may_replace_the_current_vpn), uiText(R.string.label_continue), { ask = "" }) {
-            authorize()
+            submit()
         }
     if (ask == "observer")
         Confirm(
             uiText(R.string.confirm_ecapture_scope),
             uiText(R.string.selected_scope_ecapture_collects_global_traffic, app.setup.scope),
             uiText(R.string.start_capture), { ask = "" },
-        ) { authorize() }
+        ) { submit() }
     if (app.confirmStop && app.debug)
         Confirm(
             uiText(R.string.stop_capture),
@@ -93,5 +88,7 @@ internal fun captureActions(nav: WorkspaceNavigator): (String) -> Unit {
         ) {
             app.stopCapture(confirmed = true)
         }
-    return ::change
+    // A local function reference compares equal across recompositions, even
+    // when changing the target or method replaced the prompt state it uses.
+    return { change(it) }
 }

@@ -164,9 +164,12 @@ func importDomains(v, revisions map[string]string) workspaceStore {
 	if !validAppearance(appearance) {
 		appearance = "SYSTEM"
 	}
+	// Only an absent preference defaults on. Keep explicit opt-outs and
+	// malformed legacy values off, even if Android already allows overlays.
+	_, hasFloatingPreference := v["floatingControls"]
 	add("display", configFields{DisplayOptions: remote.DisplayOptions{
 		Appearance: &appearance, CompactRows: boolValue("compactRows", false), ShowRate: boolValue("showRate", true),
-		PendingAlerts: boolValue("pendingAlerts", true), FloatingControls: boolValue("floatingControls", false),
+		PendingAlerts: boolValue("pendingAlerts", true), FloatingControls: boolValue("floatingControls", !hasFloatingPreference),
 	}})
 	add("standby", configFields{StandbyOptions: remote.StandbyOptions{Standby: boolValue("standby", true)}})
 	rawPort, hasPort := v["observerPort"]

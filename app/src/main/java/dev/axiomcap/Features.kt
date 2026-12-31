@@ -63,7 +63,7 @@ internal enum class Feature(
     GUIDE(R.string.compare_capture_methods, Glyph.TableProperties, WorkspaceTab.CAPTURE, R.string.capture_method,
         "对比与建议 方式对比 怎么选 协议支持 转发范围 证书固定 HTTP/3 QUIC UDP IPv6 guide recommendations protocol support forwarding pinning"),
     OPTIONS(R.string.more_settings, Glyph.Settings2, WorkspaceTab.CAPTURE, R.string.capture_settings,
-        "抓包选项 悬浮控制 悬浮窗 磁贴 设置 记录存储 单次上限 大正文 速率图 紧凑列表 options floating controls overlay tile storage limit body size rate chart compact list"),
+        "抓包选项 授权 权限 抓包通知 悬浮控制 悬浮窗 磁贴 设置 记录存储 单次上限 大正文 速率图 紧凑列表 options permissions notifications floating controls overlay tile storage limit body size rate chart compact list"),
     TARGET(R.string.target_apps, Glyph.Smartphone, WorkspaceTab.CAPTURE, R.string.before_capture, "选择应用 包名 切换 目标 全部应用 指定应用 多选 排除应用 常用分组 select package switch include exclude all groups"),
     FILTER(R.string.filter_records, Glyph.ListFilter, WorkspaceTab.CAPTURE, R.string.filter, "预设 保存预设 标记 备注 筛选 排序 打点 presets save mark note sort"),
     NEW(R.string.new_session, Glyph.Plus, WorkspaceTab.CAPTURE, R.string.before_capture, "新抓包 开始抓包 停止 选择目标 启动 start stop capture choose target"),
