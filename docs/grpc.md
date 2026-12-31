@@ -1,22 +1,22 @@
-# 查看 gRPC 和 Protobuf
+# Inspecting gRPC and Protobuf
 
-[首页](../README.md) · [文档目录](README.md) · [协议支持](getting-started.md#协议支持) · [NetLab 样本](../netlab/README.md#protobuf-样本)
+[Home](../README.md) · [中文](grpc_CN.md) · [Docs Index](README.md) · [Protocol Support](getting-started.md#protocol-support) · [NetLab Samples](../netlab/README.md#protobuf-样本)
 
-在请求和响应里逐条查看 gRPC、gRPC-Web 和 Connect 消息。预览支持 gzip、deflate、gRPC-Web 二进制与 Base64 文本，以及 Connect 流式封装。每侧最多预览前 32 帧，包含结束帧。展开消息后可查看 Protobuf 字段树、枚举、数组和映射。gRPC 响应还会显示状态释义、解码后的错误消息和尾部字段。
+Inspect gRPC, gRPC-Web, and Connect messages frame by frame in both requests and responses. Previews support gzip, deflate, binary and Base64-text gRPC-Web, and Connect streaming envelopes, displaying up to the first 32 frames per side (including end frames). Expand any message to browse the Protobuf field tree, enums, repeated fields, and maps. gRPC responses also decode status descriptions, error messages, and trailers.
 
-## 离线体验
+## Offline Walkthrough
 
-1. 将 [inventory.proto](../netlab/inventory.proto) 和 [gRPC-Web 离线样例](../tools/fixtures/http/netlab-grpc-web.http) 原样复制到手机。在 **工具 → 导入记录 → 导入单条 HTTP 报文** 选择 HTTPS，打开样例。导入不会发起网络请求。
-2. 在 **响应 → RPC 消息** 展开第二条消息。未导入类型时，数字代表字段编号，字节串同时保留编码值。点开标有「推测」的 `#7` 可查看可能的嵌套结构。打包数组或任意二进制也可能符合这种编码，需用类型定义确认。
-3. 点 **类型库**，或打开 **工具 → Protobuf 类型库**，导入 `inventory.proto` 后返回。引擎按 `/包名.服务名/方法名` 匹配方法，分别使用请求和响应类型。样例中的 `/netlab.v1.Inventory/Watch` 返回服务端流，两条消息的 `stock` 分别是 12 和 9。展开 `store` 可见 `city` 为「杭州」。HTTP 状态为 200，尾部的 gRPC 状态为 7，错误消息为 `permission denied`。
-4. 对于普通 Protobuf 正文或未匹配的方法，点 **选类型** 搜索完整消息名，例如 `netlab.v1.Item`。可切换字段树和 JSON，或在正文下方点 **十六进制** 检查原始报文。切换类型只影响查看，不改动抓包、导出或重放内容。
+1. Copy [inventory.proto](../netlab/inventory.proto) and the [offline gRPC-Web fixture](../tools/fixtures/http/netlab-grpc-web.http) verbatim to your phone. Open **Tools → Import records → Import a single HTTP exchange**, choose **HTTPS**, and open the fixture. Importing sends no network requests.
+2. Under **Response → RPC messages**, expand the second message. Without a loaded schema, numeric field tags are shown alongside raw encodings for byte strings. Tap `#7` (marked *inferred*) to inspect a likely nested message—since packed arrays or arbitrary binary data can match the same wire format, load a schema to confirm.
+3. Tap **Protobuf types** (or open **Tools → Protobuf types**), import `inventory.proto`, and go back. The engine matches methods by `/package.Service/Method` and applies the request and response types automatically. In this fixture, `/netlab.v1.Inventory/Watch` returns a server stream whose two messages report `stock` values `12` and `9`; expanding `store` shows `city` is `杭州`. The HTTP status is 200, while the trailing gRPC status is `7` (`permission denied`).
+4. For plain Protobuf bodies or unmatched methods, tap **Choose type** and search by full message name (such as `netlab.v1.Item`). Toggle between the field tree and JSON, or tap **Hex** beneath the body to inspect raw bytes. Switching types affects only display—it never alters captured, exported, or replayed data.
 
-## 导入类型定义
+## Importing Schemas
 
-每次导入并启用一组定义。可同时选择主文件和所有依赖的 UTF-8 `.proto` 文件（最多 32 个，合计 512 KiB），Google 标准类型可直接引用。文件选择器只提供文件名，依赖重名时请在电脑上生成包含依赖的 `.protoset`（单个文件不超过 2 MiB）。例如在仓库根目录执行以下命令。
+Each import creates and activates one schema bundle. You can select the primary `.proto` file together with all imported UTF-8 `.proto` dependencies (up to 32 files, 512 KiB total); standard Google well-known types can be referenced directly. Because Android's file picker exposes only filenames, if multiple dependencies share a filename, compile a self-contained `.protoset` on your computer (up to 2 MiB per file). For example, from the repository root:
 
 ```sh
 protoc -I netlab --include_imports --descriptor_set_out=inventory.protoset netlab/inventory.proto
 ```
 
-类型库仅在本机保存编译后的描述符，最多 16 组、合计 8 MiB。一次启用一组，可停用、切换或移除。消息树按需解析，每条最多 256 个节点、8 层嵌套，长值会缩略。未知字段按编号保留在树中。JSON 只包含已知字段，树超限、包含 `Any` 或无法生成完整 JSON 时仅展示字段树。解码失败仍可查看原始字节。
+AxiomCap stores only compiled descriptors locally—up to 16 bundles totaling 8 MiB. One bundle is active at a time and can be disabled, switched, or removed. Message trees decode on demand up to 256 nodes and 8 nesting levels per message, abbreviating very long values. Unknown fields stay in the tree by field number. JSON view includes only known fields and falls back to the field tree if limits are exceeded, `Any` is present, or complete JSON cannot be produced. Raw bytes remain viewable even if decoding fails.

@@ -4,7 +4,7 @@ NetLab 是独立的 Android 8.0+ 测试客户端，包名为 `dev.netlab`。点�
 
 ## 安装与抓包
 
-使用 JDK 21 和 Android SDK 37，在仓库根目录运行以下命令。SDK 组件版本见[构建环境](../docs/build.md#准备环境)。
+使用 JDK 21 和 Android SDK 37，在仓库根目录运行以下命令。SDK 组件版本见[构建环境](../docs/build_CN.md#准备环境)。
 
 ```sh
 ./gradlew :netlab:assembleDebug
@@ -67,7 +67,7 @@ adb reverse tcp:8767 tcp:8767
 | 组 | 项数 | 核对方法 |
 | --- | ---: | --- |
 | 商城 · 库存与重试 | 4 | 对比首尾响应的 `items[0].stock`，从 12 到 9。中间两条地址相同，按 `X-NetLab-Attempt` 固定返回慢 503 和正常 200，可单发或整组重跑。 |
-| 插件与改写 | 6 | 启用「GraphQL 助手」和「业务状态码」，核对 FindItem 和 errors、业务码 0 和 1001。可另行导入[被动安全检查示例](../docs/plugins.md#可选示例)，启用后对比虚构凭据与普通响应。重放下单请求，把 count 改为 1，服务还会返回两个 X-Tag 值。 |
+| 插件与改写 | 6 | 启用「GraphQL 助手」和「业务状态码」，核对 FindItem 和 errors、业务码 0 和 1001。可另行导入[被动安全检查示例](../docs/plugins_CN.md#可选示例)，启用后对比虚构凭据与普通响应。重放下单请求，把 count 改为 1，服务还会返回两个 X-Tag 值。 |
 | Protobuf | 3 | 对照[字段表](#protobuf-样本)检查未压缩、Gzip 和长度不符的消息。 |
 | RPC 消息 | 4 | 比较 gRPC-Web 二进制与 Base64、Connect 服务端流、原生 gRPC 的帧和尾部字段。 |
 | HTTP 基础 | 10 | 查看查询参数、JSON、表单、multipart、二进制、PATCH、DELETE、HEAD、OPTIONS、Cookie 和自定义头。 |
@@ -83,7 +83,7 @@ adb reverse tcp:8767 tcp:8767
 
 [netlab.v1.Item](inventory.proto) 的请求长 67 字节。应用直接发送固定的二进制消息，服务按类型定义解码，改动库存再编码。AxiomCap 默认按字段编号展示编码值，可展开带「推测」标记的嵌套字段。在「工具 → Protobuf 类型库」导入 [inventory.proto](inventory.proto)，打开正文后点「选类型」，选择 `netlab.v1.Item`，即可核对真实字段名和类型。
 
-要试用自动匹配，请选择「HTTPS」导入 [gRPC-Web 离线样例](../tools/fixtures/http/netlab-grpc-web.http)。这份合成样例把两条库存消息、gzip 压缩和状态 7 放在同一条 Base64 响应中。展开第二条消息，检查 `store.city`、`bins` 和 `stock`。详见[查看 gRPC 和 Protobuf](../docs/grpc.md)。
+要试用自动匹配，请选择「HTTPS」导入 [gRPC-Web 离线样例](../tools/fixtures/http/netlab-grpc-web.http)。这份合成样例把两条库存消息、gzip 压缩和状态 7 放在同一条 Base64 响应中。展开第二条消息，检查 `store.city`、`bins` 和 `stock`。详见[查看 gRPC 和 Protobuf](../docs/grpc_CN.md)。
 
 | 字段 | 样本内容 |
 | --- | --- |

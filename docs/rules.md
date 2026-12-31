@@ -1,67 +1,67 @@
-# 重发、规则与插件
+# Repeater, Rules, Scripts, and Plugins
 
-[首页](../README.md) · [文档目录](README.md) · [会话与导出](sessions.md) · [插件 API](plugins.md)
+[Home](../README.md) · [中文](rules_CN.md) · [Docs Index](README.md) · [Sessions & Export](sessions.md) · [Plugin API](plugins.md)
 
-先确定这次测试是否应该访问服务器。保存草稿、查看差异和离线试跑都不会发请求。重发器确认发送后会产生新的网络请求，可能重复下单、付款或写入数据。请使用获准调试的测试服务和测试数据。
+First decide whether your test should hit a real server. Saving drafts, inspecting diffs, and running offline tests never send network traffic. Sending from Repeater creates a new real request—which can duplicate orders, payments, or writes—so always use authorized test servers and test data.
 
-| 想做什么 | 入口 | 对服务器的影响 |
+| What You Want to Do | Entry Point | Server Impact |
 | --- | --- | --- |
-| 改一个参数，再单独发一次 | [重发器](#重发器) | 另发一个请求，原应用不会收到这次响应 |
-| 暂停下一次 HTTP 交换，人工检查 | 「规则 → 断点」 | 请求断点在发送前等待，响应断点触发时服务器已收到请求 |
-| 每次都返回同一份修改后的内容 | [快速改包](#快速改包) | 只改响应时，服务器仍然会处理原请求 |
-| 只修改某个字段，保留其他动态值 | 「规则 → 改写 → 按规则改写」或 [JavaScript 脚本](#javascript-脚本) | 取决于修改的是请求还是响应 |
-| 不访问服务器，直接返回测试数据 | [本地 Mock](#插件) | 命中后由手机直接应答 |
-| 阻止匹配的请求发出 | 「规则 → 改写 → 按规则改写 → 阻断请求」 | 阻断命中后不转发 |
+| Tweak a parameter and resend once | [Repeater](#repeater) | Sends a new request; the original app does not receive this response |
+| Pause the next HTTP exchange to inspect manually | **Rules → Breakpoints** | Request breakpoints wait before sending; response breakpoints trigger after the server already handled the request |
+| Always return the same edited payload | [Quick Edit](#quick-edit) | Editing only the response still lets the server process the original request |
+| Modify one field while keeping other dynamic values | **Rules → Rewrite → Rule-based rewrite** or [JavaScript Scripts](#javascript-scripts) | Depends on whether you modify the request or response |
+| Return test data without contacting the server | [Local Mock](#plugins) | Answered directly by the phone on match |
+| Prevent matching requests from going out | **Rules → Rewrite → Rule-based rewrite → Block request** | Dropped locally without forwarding |
 
-## 重发器
+## Repeater
 
-1. 点底栏「重发 → 从记录选择」或「新建空白请求」。在有「重放」入口的请求详情中，也可点「重放 → 发送到重发器」，带入当前编辑。
-2. 在标签里编辑请求。确认发送前核对地址、请求头、正文和结果归属。尤其是改变目标时，检查是否仍携带原请求的 Cookie 或认证信息。
-3. 查看结果，调整一个字段再发，比较两次响应。回到「分析」的接口画像，可从「关联重发」找回标签或发送历史。
+1. Open **Repeater → Pick from records** or **New blank request** in the bottom bar. From any record detail view with a **Replay** button, you can also tap **Replay → Send to repeater** to carry over your edits.
+2. Edit the request inside its tab. Before confirming send, verify the URL, headers, body, and target session—especially if changing hosts while original cookies or authorization headers are still attached.
+3. Inspect the response, tweak another field, resend, and compare responses side-by-side. Back in **Analysis**, endpoint profiles show **Related replays** so you can jump back to your tab or send history.
 
-返回列表会保留编辑，**关闭标签会丢弃未发送的修改**。已打开标签始终属于创建时的会话。切换会话不会移动已有标签，也不会自动发送请求。
+Navigating back to the list preserves your edits; **closing a tab discards unsent changes**. Open tabs stay tied to the session they were created in—switching sessions never moves open tabs or auto-sends requests.
 
-已保存会话的草稿和检索条件加密保存在应用私有目录，随会话删除，导出文件不含草稿。临时工作区只存在内存中。配对网页支持回看和对比。
+Drafts and search criteria for saved sessions are stored encrypted in app-private storage, deleted along with their session, and excluded from exports. Temporary workspaces exist only in memory. The paired Web UI supports viewing and comparing sent replays.
 
-## 快速改包
+## Quick Edit
 
-用内置样本先做一次离线试跑，观察整段替换对响应的影响。
+Run an offline test on the built-in sample first to see how full-body replacement behaves:
 
-1. 打开「规则 → 改写 → 快速改包」。如需选择来源，点「手动填写」使用内置样本。
-2. 切到「响应」，将 Lime 的库存从 `12` 改为 `9`。点「离线试跑」，对照「原始」和「试跑后」。只想体验时，到这里即可返回。
-3. 如果用于自己的测试接口，点「保存改包」，检查名称、匹配范围和即将保存的内容，再点「确认保存」。在「我的改写」启用。修改后重新保存会自动停用。
+1. Open **Rules → Rewrite → Quick edit**. If asked for a source, choose **Manual entry** to load the built-in sample.
+2. Switch to **Response**, change Lime's stock from `12` to `9`, and tap **Offline test** to compare **Original** vs. **After test**. If you're only exploring, you can stop and go back here.
+3. To apply to your own test endpoint, tap **Save edit**, verify the name, match scope, and replacement content, then tap **Confirm save** and enable it under **My rewrites**. Re-saving after editing automatically disables the rule until you re-enable it.
 
-改动正文会替换**整个正文**。例如只改库存，商品列表里其他字段也会固定成样本里的值。头部按名称和同名序号逐条替换。要保留动态值，请选「按规则改写」中的字段操作。
+Editing a body replaces the **entire body**—changing just stock also pins every other field in the response to the sample's values. Headers are replaced by name and occurrence index. To preserve dynamic fields, use field operations in **Rule-based rewrite** instead.
 
-## JavaScript 脚本
+## JavaScript Scripts
 
-在「规则 → 改写 → 新建脚本」选择「响应交付前」。编辑器的「脚本说明」提供库存示例。点「离线试跑」可使用内置报文，也可以导入[响应列表样例](../tools/scripts/items.js)，检查「试跑后」是否只剩第一件商品。试跑处理报文副本，不代表实际流量一定匹配当前规则。
+Open **Rules → Rewrite → New script** and pick **Before response delivery**. Check the editor's **Script guide** for an inventory example. Tap **Offline test** to run against the built-in exchange, or import [the response list sample](../tools/scripts/items.js) to verify only the first item remains after testing. Offline testing runs against a copy of the exchange and does not guarantee live traffic matches the rule's scope.
 
-脚本使用同步 JavaScript。请求阶段修改 `request`，响应阶段读取原始请求并修改 `response`。`context` 提供阶段、应用、主机和协议。正文无法作为文本读取时为 `null`。试跑可查看 `console.log` 输出。
+Scripts execute synchronous JavaScript. In the request phase you edit `request`; in the response phase you can read the original request and edit `response`. `context` provides the phase, app, host, and protocol. Non-text bodies appear as `null`. `console.log` output is shown during offline tests.
 
-- 单个阶段的脚本最多 32 KiB，每次执行使用独立的 QuickJS 运行时，限时 150 ms，JS 堆上限 8 MiB。
-- 流式、协议升级或正文超过 64 KiB 时可能跳过相应阶段。执行失败或超时时保留原报文。
-- 只运行可信来源的代码。脚本可以读取匹配范围内的地址和正文。要分享「生成插件」导出的文件，请先检查源码、匹配条件和示例数据。
+- Each phase script is limited to 32 KiB and executes in a fresh QuickJS runtime capped at 150 ms and an 8 MiB JS heap.
+- Streaming transfers, protocol upgrades, or bodies over 64 KiB may skip the corresponding phase. Script errors or timeouts leave the original message intact.
+- Run code only from trusted sources—scripts can read URLs and bodies within their matching scope. Review the source code, scope, and sample data before sharing files exported via **Generate plugin**.
 
-## 插件
+## Plugins
 
-打开「工具 → 插件库」安装。插件默认停用，在「工具 → 已安装」核对权限、设置和范围后启用。
+Install built-in plugins from **Tools → Plugin library**. Newly installed plugins start disabled; review permissions, settings, and scope under **Tools → Installed** before enabling.
 
-| 内置插件 | 试用方法 |
+| Built-In Plugin | How to Try It |
 | --- | --- |
-| 本地 Mock | 将范围限定到测试接口，返回方式选「按顺序，最后一项重复」。默认序列先返回 503，之后返回 200，适合检查重试提示。 |
-| 弱网模拟 | 选择高延迟或限速预设，确认应用范围和参数。与正常网络下的同一操作对照，测试完关闭模拟。 |
-| 业务状态码、GraphQL 助手 | 查看 HTTP 200 响应中的业务码或 GraphQL 错误，用标签筛选同类记录。 |
-| JSON 工具箱 | 从插件工具处理 JSON 样本。 |
+| Local mock | Scope it to a test endpoint and pick "Sequential, repeat last". The default sequence returns 503 first and then 200—handy for verifying retry UX. |
+| Network simulation | Choose a high-latency or bandwidth-throttling preset, confirm app scope and parameters, compare against a normal network, and turn it off when done. |
+| Business status codes, GraphQL helper | Surface application-level error codes or GraphQL errors hidden inside HTTP 200 responses, and filter matching records by tag. |
+| JSON toolbox | Format and inspect JSON snippets from Plugin tools. |
 
-「被动安全检查」「Mock 响应」和「会话报告」是[可选开发示例](plugins.md#可选示例)。其中「Mock 响应」会在服务器返回结果后修改响应。需要完全在本地应答时，选内置的「本地 Mock」。
+**Passive security checks**, **Mock response**, and **Session report** are [optional developer examples](plugins.md#optional-examples). Note that **Mock response** rewrites a response *after* the server replies; when you want the phone to answer locally without contacting the server, use the built-in **Local mock**.
 
-## 生效顺序
+## Execution Order
 
-断点和自动改写适用于本地 VPN 或 Root 透明代理中可解析的 HTTP 交换。旁路只读，独立重发不经过这套实时改写流程。
+Breakpoints and automatic rewrites apply to parseable HTTP exchanges captured via Local VPN or Root Proxy. Passive eBPF is read-only, and standalone replays bypass this live rewrite pipeline.
 
-1. **阻断优先**。命中「放行请求」后仍会继续正常处理。
-2. **本地 Mock** 命中后直接应答，跳过转发、断点和改写。
-3. **手动断点** 在对应阶段优先。若未命中，按「规则 → 改写 → 调整顺序」分别选择请求阶段和响应阶段的第一条匹配改写。即使它未修改报文或执行失败，也不会再尝试下一条。
+1. **Block rules run first.** Matching an **Allow request** rule lets normal processing continue.
+2. **Local mock** answers immediately on match, skipping upstream forwarding, breakpoints, and rewrites.
+3. **Manual breakpoints** take priority for their phase. If no breakpoint matches, AxiomCap follows the order in **Rules → Rewrite → Reorder** and runs only the first matching rewrite for the request phase and the first matching rewrite for the response phase. Even if that rule makes no change or fails, subsequent rules are not tried.
 
-断点、改写及其开关保存在本机。停止抓包、新建、切换或删除会话都不会重置它们。可在「规则 → 规则组」批量管理。复查历史会话时，点「分析 → 分析工具 → 会话规则记录」查看当时的配置摘要，具体命中结果以记录详情为准。
+Breakpoints, rewrites, and their enabled toggles are stored locally on the device—stopping capture, creating/switching sessions, or deleting sessions never resets them. Manage them in bulk under **Rules → Rule groups**. When reviewing past sessions, check **Analysis → Analysis tools → Session rule log** for the active configuration snapshot at that time, and inspect individual record details for exact rule hits.
