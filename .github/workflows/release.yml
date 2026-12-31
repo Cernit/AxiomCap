@@ -34,7 +34,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Resolve both lightweight and annotated tags to the commit tested above.
-          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
           if [[ "$commit" != "$GITHUB_SHA" ]]; then
             echo "::error::Tag no longer points to the tested commit"
             exit 1
@@ -214,7 +214,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Re-verify that the tag still points to the tested and built commit.
-          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
           if [[ "$commit" != "$GITHUB_SHA" ]]; then
             echo "::error::Tag no longer points to the tested commit"
             exit 1
