@@ -17,6 +17,7 @@
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "breaker.h"
@@ -243,23 +244,35 @@ void reload_breaker_locked(CompanionState& st) {
 }
 
 void persist_breaker_locked(const CompanionState& st) {
-  write_file_atomic(kBreakerPath, st.breaker.serialize());
+  // Atomic temp+rename without synchronous fsync under st.mu so concurrent app
+  // cold starts never stall preAppSpecialize past kIpcTimeoutMs.
+  write_file_atomic(kBreakerPath, st.breaker.serialize(), /*do_fsync=*/false);
 }
 
 void prune_procs_locked(CompanionState& st) {
-  constexpr size_t kMaxProcs = 32;
+  constexpr size_t kMaxProcs = 64;
   while (st.procs.size() > kMaxProcs) {
-    auto oldest = st.procs.begin();
+    auto victim = st.procs.end();
     for (auto it = st.procs.begin(); it != st.procs.end(); ++it) {
-      if (it->second.last_seen < oldest->second.last_seen) oldest = it;
+      if (!is_pid_alive_linux(it->second.pid)) {
+        if (victim == st.procs.end() || it->second.last_seen < victim->second.last_seen) {
+          victim = it;
+        }
+      }
     }
-    st.procs.erase(oldest);
+    if (victim == st.procs.end()) {
+      victim = st.procs.begin();
+      for (auto it = st.procs.begin(); it != st.procs.end(); ++it) {
+        if (it->second.last_seen < victim->second.last_seen) victim = it;
+      }
+    }
+    st.procs.erase(victim);
   }
 }
 
-void flush_status_locked(CompanionState& st, bool force) {
+void flush_status_locked(CompanionState& st, bool force, int64_t min_interval_sec = 10) {
   int64_t now = now_epoch_sec();
-  if (!force && (now - st.last_status_flush_ts) < 10) return;
+  if (!force && (now - st.last_status_flush_ts) < min_interval_sec) return;
   st.last_status_flush_ts = now;
   if (st.boot_id.empty()) st.boot_id = read_boot_id();
 
@@ -360,11 +373,38 @@ bool handle_query_policy(int client,
     return false;
   }
 
+  if (!is_scope_within_limit(cfg)) {
+    resp.skip_reason = static_cast<uint32_t>(SkipReason::kScopeLimitExceeded);
+    flush_status_locked(st, false);
+    send_ipc_frame(client, IpcOp::kQueryPolicy, &resp, sizeof(resp));
+    return false;
+  }
+
   if (!matches_target_scope(cfg, req.uid, base_pkg)) {
     resp.skip_reason = static_cast<uint32_t>(SkipReason::kOutOfScope);
     flush_status_locked(st, false);
     send_ipc_frame(client, IpcOp::kQueryPolicy, &resp, sizeof(resp));
     return false;
+  }
+
+  // Defense-in-depth runtime cap: never allow more than kMaxUnpinTargetApps distinct live
+  // packages to remain hooked concurrently even across rapid config switches.
+  {
+    std::unordered_set<std::string> live_pkgs;
+    for (const auto& [k, slot] : st.shm_slots) {
+      if (is_pid_alive_linux(slot.pid)) {
+        live_pkgs.insert(slot.package_name);
+      }
+    }
+    if (live_pkgs.find(base_pkg) == live_pkgs.end() &&
+        live_pkgs.size() >= kMaxUnpinTargetApps) {
+      LOGW("Active unpin app limit (%zu) reached; skipping %s (pid=%d)",
+           kMaxUnpinTargetApps, base_pkg.c_str(), req.pid);
+      resp.skip_reason = static_cast<uint32_t>(SkipReason::kScopeLimitExceeded);
+      flush_status_locked(st, false);
+      send_ipc_frame(client, IpcOp::kQueryPolicy, &resp, sizeof(resp));
+      return false;
+    }
   }
 
   // Crash circuit breaker check & registration (PID-aware for multi-process cold starts)
@@ -533,16 +573,17 @@ void handle_report_event(const std::vector<uint8_t>& payload) {
   flush_status_locked(st, true);
 }
 
-bool handle_query_live(int client) {
+bool handle_query_live(int client, uint32_t uid, const std::string& pkg) {
   QueryLiveResp resp{};
   int64_t now = now_epoch_sec();
   ConfigParseResult parsed = load_live_config();
   if (parsed.ok) {
     const UnpinConfig& cfg = parsed.config;
-    bool live = cfg.is_capture_live(now);
-    resp.enabled = cfg.enabled ? 1 : 0;
-    resp.capture_active = (cfg.enabled && live) ? 1 : 0;
-    resp.permissive = (cfg.enabled && live && cfg.mode == PolicyMode::kPermissive) ? 1 : 0;
+    const bool in_scope = matches_target_scope(cfg, uid, pkg);
+    const bool live = in_scope && cfg.is_capture_live(now);
+    resp.enabled = in_scope ? 1 : 0;
+    resp.capture_active = live ? 1 : 0;
+    resp.permissive = (live && cfg.mode == PolicyMode::kPermissive) ? 1 : 0;
     resp.generation = cfg.generation;
     resp.session_mac_gen = cfg.session_mac_gen;
     if (resp.capture_active != 0 && cfg.has_session_mac_key) {
@@ -552,9 +593,13 @@ bool handle_query_live(int client) {
     copy_cstr(resp.ca_sha256, sizeof(resp.ca_sha256), cfg.ca_sha256.c_str());
     copy_cstr(resp.ca_subject_hash, sizeof(resp.ca_subject_hash), cfg.ca_subject_hash.c_str());
     uint8_t extra = 0;
-    if (cfg.replay_delegate_fallback) extra |= static_cast<uint8_t>(kLiveFlagReplayDelegateFallback);
-    if (cfg.bundle_transport == BundleTransport::kShm && !cfg.bundle_dir.empty()) {
-      extra |= static_cast<uint8_t>(kLiveFlagBundleTransportShm);
+    if (in_scope) {
+      if (cfg.replay_delegate_fallback) {
+        extra |= static_cast<uint8_t>(kLiveFlagReplayDelegateFallback);
+      }
+      if (cfg.bundle_transport == BundleTransport::kShm && !cfg.bundle_dir.empty()) {
+        extra |= static_cast<uint8_t>(kLiveFlagBundleTransportShm);
+      }
     }
     resp.extra_flags = extra;
   }
@@ -667,20 +712,33 @@ void apply_telemetry_delta_locked(CompanionState& st,
   st.last_heartbeat_ts = now;
 }
 
-bool harvest_all_shm_telemetry_locked(CompanionState& st, int64_t now) {
-  bool changed = false;
+struct HarvestSummary {
+  bool any_change = false;
+  bool urgent = false;
+};
+
+HarvestSummary harvest_all_shm_telemetry_locked(CompanionState& st, int64_t now) {
+  HarvestSummary summary{};
   for (auto it = st.shm_slots.begin(); it != st.shm_slots.end();) {
     ShmSlot& slot = it->second;
     TelemetryDelta delta{};
     if (harvest_telemetry_shm(slot.telem_ptr, &slot.cursor, &delta)) {
       apply_telemetry_delta_locked(st, slot, delta, now);
-      changed = true;
+      summary.any_change = true;
+      if (delta.init_just_completed || delta.java_degraded_newly_set ||
+          delta.static_tls_degraded_newly_set) {
+        summary.urgent = true;
+      }
     }
     if (!is_pid_alive_linux(slot.pid)) {
       TelemetryDelta final_delta{};
       if (harvest_telemetry_shm(slot.telem_ptr, &slot.cursor, &final_delta)) {
         apply_telemetry_delta_locked(st, slot, final_delta, now);
-        changed = true;
+        summary.any_change = true;
+        if (final_delta.init_just_completed || final_delta.java_degraded_newly_set ||
+            final_delta.static_tls_degraded_newly_set) {
+          summary.urgent = true;
+        }
       }
       unmap_shm_slot(slot);
       it = st.shm_slots.erase(it);
@@ -688,10 +746,10 @@ bool harvest_all_shm_telemetry_locked(CompanionState& st, int64_t now) {
       ++it;
     }
   }
-  if (changed) {
+  if (summary.any_change) {
     prune_procs_locked(st);
   }
-  return changed;
+  return summary;
 }
 
 void wake_shm_watcher(CompanionState& st) {
@@ -990,6 +1048,7 @@ void shm_watcher_loop() {
     // Phase 4: Synchronize out-of-band BundleShm directories into per-package RO SHM slots.
     bool bundle_active = cached_parsed.ok &&
                          cached_parsed.config.enabled &&
+                         is_scope_within_limit(cached_parsed.config) &&
                          cached_parsed.config.is_capture_live(now) &&
                          cached_parsed.config.bundle_transport == BundleTransport::kShm &&
                          !cached_parsed.config.bundle_dir.empty() &&
@@ -1009,16 +1068,20 @@ void shm_watcher_loop() {
       std::string gen_dir = bdir + "/" + std::to_string(active_gen);
       ensure_bundle_watch(bdir);
       ensure_bundle_watch(gen_dir);
+      std::unordered_set<std::string> swept_pkgs;
       for (const auto& [k, slot] : st.shm_slots) {
         if (slot.bundle_ptr == nullptr) continue;
+        if (!swept_pkgs.insert(slot.package_name).second) continue;
         ensure_bundle_watch(gen_dir + "/" + slot.package_name);
         sweep_bundle_dir_for_pkg_locked(st, bdir, active_gen, slot.package_name);
       }
     }
 
-    bool telem_changed = harvest_all_shm_telemetry_locked(st, now);
-    if (cfg_changed || telem_changed) {
+    HarvestSummary harvested = harvest_all_shm_telemetry_locked(st, now);
+    if (cfg_changed || harvested.urgent) {
       flush_status_locked(st, true);
+    } else if (harvested.any_change) {
+      flush_status_locked(st, false, /*min_interval_sec=*/2);
     }
   }
 }
@@ -1130,6 +1193,7 @@ bool handle_attach_shm(int client,
     slot.telem_ptr = telem_ptr;
     slot.bundle_ptr = bundle_ptr;
     if (bundle_ptr != nullptr && parsed.ok && parsed.config.enabled &&
+        is_scope_within_limit(parsed.config) &&
         parsed.config.is_capture_live(now) &&
         parsed.config.bundle_transport == BundleTransport::kShm &&
         parsed.config.session_mac_gen > 0) {
@@ -1205,7 +1269,7 @@ void companion_handler(int client) {
         handle_report_event(payload);
         break;
       case IpcOp::kQueryLive:
-        if (!handle_query_live(client)) {
+        if (!handle_query_live(client, connected_uid, connected_pkg)) {
           close(client);
           mark_ipc_disconnected_if_alive(connected_pkg, connected_pid);
           return;

@@ -23,6 +23,7 @@ class UnpinUiTest {
     fun rendersAllFiveModuleStatesAndBreakerAndRestartControls() {
         val statusState = mutableStateOf(UnpinStatus(state = UnpinModuleState.NO_ROOT))
         val configState = mutableStateOf(UnpinConfig(enabled = false))
+        val captureAppsState = mutableStateOf(CaptureApps(AppMode.INCLUDE, setOf("dev.netlab")))
         var restarted = ""
         var resetTarget = ""
         var javaToggled: Boolean? = null
@@ -34,7 +35,7 @@ class UnpinUiTest {
                         UnpinModuleSection(
                             status = statusState.value,
                             config = configState.value,
-                            captureApps = CaptureApps(AppMode.INCLUDE, setOf("dev.netlab")),
+                            captureApps = captureAppsState.value,
                             checking = false,
                             saving = false,
                             syncIssue = "",
@@ -82,19 +83,19 @@ class UnpinUiTest {
         ui.runOnIdle {
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.ZYGISK_MISSING,
-                installedVersion = "3.0.4",
-                installedVersionCode = 304,
+                installedVersion = "3.0.5",
+                installedVersionCode = 305,
                 unpinInstalled = true,
             )
         }
         ui.onNodeWithText("已安装绕过模块，但未检测到 Zygisk", substring = true).assertExists()
 
-        // 4. OUTDATED (v3.0.3 -> v3.0.4)
+        // 4. OUTDATED (v3.0.4 -> v3.0.5)
         ui.runOnIdle {
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.OUTDATED,
-                installedVersion = "3.0.3",
-                installedVersionCode = 303,
+                installedVersion = "3.0.4",
+                installedVersionCode = 304,
                 unpinInstalled = true,
             )
         }
@@ -105,8 +106,8 @@ class UnpinUiTest {
             configState.value = UnpinConfig(enabled = true, enableJava = true, generation = 5)
             statusState.value = UnpinStatus(
                 state = UnpinModuleState.READY,
-                installedVersion = "3.0.4",
-                installedVersionCode = 304,
+                installedVersion = "3.0.5",
+                installedVersionCode = 305,
                 unpinInstalled = true,
                 zygiskAlive = true,
                 configGeneration = 5,
@@ -119,7 +120,7 @@ class UnpinUiTest {
                 ),
             )
         }
-        ui.onNodeWithText("绕过模块已就绪 · 3.0.4", substring = true).assertExists()
+        ui.onNodeWithText("绕过模块已就绪 · 3.0.5", substring = true).assertExists()
         ui.onNodeWithContentDescription("绕过证书固定").assertExists()
         ui.onNodeWithText("当前系统仅启用底层绕过，应用层暂不可用", substring = true).assertExists()
         ui.onNodeWithText("目标应用需要重启后生效", substring = true).assertExists()
@@ -182,6 +183,21 @@ class UnpinUiTest {
         ui.onNodeWithText("应用层绕过（Conscrypt 回放 / Provider / Cronet / WebView）").performScrollTo().assertExists()
         ui.onNodeWithContentDescription("应用层绕过").performScrollTo().performClick()
         assertEquals(false, javaToggled)
+
+        // 6. All apps and > 3 apps trigger the 3-app limit banner and suppress stale restart CTA
+        ui.runOnIdle {
+            captureAppsState.value = CaptureApps.All
+        }
+        ui.onNodeWithText("当前范围为全部应用，绕过不会生效", substring = true).performScrollTo().assertExists()
+        ui.onNodeWithText("重启目标应用", substring = true).assertDoesNotExist()
+
+        ui.runOnIdle {
+            captureAppsState.value = CaptureApps(
+                AppMode.INCLUDE,
+                setOf("com.a.one", "com.b.two", "com.c.three", "com.d.four"),
+            )
+        }
+        ui.onNodeWithText("当前已选 4 个应用（超出上限），绕过不会生效", substring = true).performScrollTo().assertExists()
     }
 
     @Test
@@ -210,8 +226,8 @@ class UnpinUiTest {
                 app.unpin.setPreviewState(
                     previewStatus = UnpinStatus(
                         state = UnpinModuleState.READY,
-                        installedVersion = "3.0.4",
-                        installedVersionCode = 304,
+                        installedVersion = "3.0.5",
+                        installedVersionCode = 305,
                         zygiskAlive = true,
                         configGeneration = 3,
                         totalNativeBypass = 2,

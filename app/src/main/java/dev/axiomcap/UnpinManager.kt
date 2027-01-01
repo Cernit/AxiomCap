@@ -72,6 +72,14 @@ internal enum class UnpinBundleTransport(val wire: String) {
     }
 }
 
+internal enum class UnpinScopeState {
+    ACTIVE,
+    EMPTY,
+    ALL_BLOCKED,
+    EXCLUDE_BLOCKED,
+    TOO_MANY,
+}
+
 internal enum class UnpinModuleState {
     NO_ROOT,
     PROBE_FAILED,
@@ -180,7 +188,8 @@ internal data class UnpinStatus(
 
     fun configMatchesDesired(config: UnpinConfig, effectiveApps: CaptureApps): Boolean {
         if (configGeneration <= 0L) return false
-        if (configEnabled != null && configEnabled != config.enabled) return false
+        val expectedEnabled = config.isEffectivelyEnabled(effectiveApps)
+        if (configEnabled != null && configEnabled != expectedEnabled) return false
         if (configScope == null || configScope != effectiveApps.mode) return false
         if (effectiveApps.mode == AppMode.ALL) return true
         val expectedPkgs = effectiveApps.packages
@@ -401,6 +410,35 @@ internal data class UnpinConfig(
     fun effectiveApps(captureApps: CaptureApps): CaptureApps =
         if (followCaptureApps) captureApps else customApps
 
+    fun validTargetPackages(effectiveApps: CaptureApps): List<String> {
+        if (effectiveApps.mode != AppMode.INCLUDE) return emptyList()
+        return effectiveApps.packages
+            .asSequence()
+            .filter { isValidPackage(it) && it !in BLOCKLIST }
+            .distinct()
+            .sorted()
+            .toList()
+    }
+
+    fun scopeState(effectiveApps: CaptureApps): UnpinScopeState = when (effectiveApps.mode) {
+        AppMode.ALL -> UnpinScopeState.ALL_BLOCKED
+        AppMode.EXCLUDE -> UnpinScopeState.EXCLUDE_BLOCKED
+        AppMode.INCLUDE -> {
+            val count = validTargetPackages(effectiveApps).size
+            when {
+                count == 0 -> UnpinScopeState.EMPTY
+                count > MAX_ACTIVE_APPS -> UnpinScopeState.TOO_MANY
+                else -> UnpinScopeState.ACTIVE
+            }
+        }
+    }
+
+    fun isScopeAllowed(effectiveApps: CaptureApps): Boolean =
+        scopeState(effectiveApps) == UnpinScopeState.ACTIVE
+
+    fun isEffectivelyEnabled(effectiveApps: CaptureApps): Boolean =
+        enabled && isScopeAllowed(effectiveApps)
+
     fun serialize(
         effectiveApps: CaptureApps,
         caSha256: String?,
@@ -446,13 +484,14 @@ internal data class UnpinConfig(
             }
         }
 
-        val effectiveMacKey = if (enabled && captureActive && !sessionMacKeyHex.isNullOrEmpty()) sessionMacKeyHex else ""
+        val effectiveEnabled = isEffectivelyEnabled(effectiveApps)
+        val effectiveMacKey = if (effectiveEnabled && captureActive && !sessionMacKeyHex.isNullOrEmpty()) sessionMacKeyHex else ""
         val text = buildString {
             appendLine("version=1")
             appendLine("generation=${generation.coerceAtLeast(1L)}")
-            appendLine("enabled=${if (enabled) 1 else 0}")
-            appendLine("capture_active=${if (captureActive) 1 else 0}")
-            appendLine("capture_expires_at=${if (captureActive) captureExpiresAtSec.coerceAtLeast(0L) else 0L}")
+            appendLine("enabled=${if (effectiveEnabled) 1 else 0}")
+            appendLine("capture_active=${if (effectiveEnabled && captureActive) 1 else 0}")
+            appendLine("capture_expires_at=${if (effectiveEnabled && captureActive) captureExpiresAtSec.coerceAtLeast(0L) else 0L}")
             if (safeSession.isNotEmpty()) appendLine("session_id=$safeSession")
             appendLine("session_mac_gen=${sessionMacGen.coerceAtLeast(0L)}")
             appendLine("session_mac_key=$effectiveMacKey")
@@ -504,6 +543,7 @@ internal data class UnpinConfig(
     companion object {
         const val MAX_CONFIG_BYTES = 32768
         const val MAX_PACKAGES = 64
+        const val MAX_ACTIVE_APPS = 3
         const val LEASE_SECONDS = 120L
         private val PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
@@ -525,6 +565,22 @@ internal data class UnpinConfig(
             "me.weishu.kernelsu",
             "me.bmax.apatch",
             "org.lsposed.manager",
+            "com.android.launcher",
+            "com.android.launcher3",
+            "com.google.android.apps.nexuslauncher",
+            "com.miui.home",
+            "com.sec.android.app.launcher",
+            "com.oppo.launcher",
+            "com.bbk.launcher2",
+            "com.huawei.android.launcher",
+            "com.hihonor.android.launcher",
+            "com.oneplus.launcher",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.android.webview",
+            "com.google.android.webview",
         )
 
         fun isValidPackage(pkg: String): Boolean = pkg.length <= 128 && PACKAGE_REGEX.matches(pkg)
@@ -627,8 +683,11 @@ internal class UnpinManager(private val context: Context) {
     fun bundleDirPath(): String =
         File(context.noBackupFilesDir, "unpin/bundles").apply { mkdirs() }.absolutePath
 
-    fun currentEngineMac(): Pair<Long, String>? = synchronized(macLock) {
+    fun currentEngineMac(captureApps: CaptureApps? = null): Pair<Long, String>? = synchronized(macLock) {
         if (!config.enabled) return@synchronized null
+        if (captureApps != null && !config.isScopeAllowed(config.effectiveApps(captureApps))) {
+            return@synchronized null
+        }
         val key = activeMacKey ?: return@synchronized null
         activeMacGen to Base64.getEncoder().encodeToString(key)
     }
@@ -742,7 +801,7 @@ internal class UnpinManager(private val context: Context) {
                 config = updated
                 updated.save(prefs)
                 syncIssue = ""
-                lastLeaseElapsedMs = if (captureActive && updated.enabled) nowElapsedMs() else 0L
+                lastLeaseElapsedMs = if (captureActive && updated.isEffectivelyEnabled(effective)) nowElapsedMs() else 0L
                 Result.success(Unit)
             },
             onFailure = { ex ->
@@ -916,8 +975,8 @@ internal class UnpinManager(private val context: Context) {
 
     companion object {
         const val UNPIN_MODULE_ID = "axiomcap_unpin"
-        const val UNPIN_MODULE_VERSION = "3.0.4"
-        const val UNPIN_MODULE_VERSION_CODE = 304
+        const val UNPIN_MODULE_VERSION = "3.0.5"
+        const val UNPIN_MODULE_VERSION_CODE = 305
         const val HARDENING_CONFIG_MIN_VERSION_CODE = 304
         private val ALLOWED_MODULE_BIN_REGEX = Regex("^zygisk/[a-z0-9_-]+\\.so$")
         private val ALLOWED_SUBCOMMANDS = setOf("status", "write-config", "heartbeat", "reset-breaker", "restart-app")

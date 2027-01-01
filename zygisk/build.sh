@@ -105,6 +105,11 @@ verify_elf_16k_and_exports() {
     done
   fi
 
+  if "$llvm_readelf" -lW "$so_path" | awk '$1 == "TLS" { found=1 } END { exit !found }'; then
+    echo "ELF $so_path ($abi) must not contain a PT_TLS segment (unsafe across DLCLOSE_MODULE_LIBRARY)" >&2
+    exit 1
+  fi
+
   local exports
   exports=$("$llvm_readelf" --dyn-syms -W "$so_path" | awk '
     NR > 3 && ($5 == "GLOBAL" || $5 == "WEAK") && $7 != "UND" && $8 != "" { print $8 }

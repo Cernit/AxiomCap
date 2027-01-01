@@ -22,6 +22,8 @@ internal fun CapApp.optionsLabel(): String = buildList {
 @Composable
 internal fun UnpinSetting(nav: WorkspaceNavigator, tall: Boolean = false) {
     val unpin = nav.app.unpin
+    val activeApps = if (nav.app.debug) nav.app.captureSetup.apps else nav.app.methodSetup.apps
+    val effective = unpin.config.effectiveApps(activeApps)
     val (status, color) = when {
         unpin.checking -> uiText(R.string.checking) to Muted
         unpin.syncIssue.isNotBlank() -> uiText(R.string.sync_failed) to Gold
@@ -31,7 +33,11 @@ internal fun UnpinSetting(nav: WorkspaceNavigator, tall: Boolean = false) {
             UnpinModuleState.OUTDATED -> uiText(R.string.update_needed) to Gold
             UnpinModuleState.ZYGISK_MISSING -> uiText(R.string.not_ready) to Muted
             UnpinModuleState.NO_ROOT -> uiText(R.string.no_root) to Muted
-            UnpinModuleState.READY, null -> if (unpin.config.enabled) uiText(R.string.enabled) to Green else uiText(R.string.disabled) to Muted
+            UnpinModuleState.READY, null -> when {
+                !unpin.config.enabled -> uiText(R.string.disabled) to Muted
+                !unpin.config.isScopeAllowed(effective) -> uiText(R.string.over_app_limit) to Gold
+                else -> uiText(R.string.enabled) to Green
+            }
         }
     }
     Setting(

@@ -24,6 +24,7 @@
 #include "native_hooks_logic.h"
 #include "plt_hook.h"
 #include "protocol.h"
+#include "pthread_tls_slot.h"
 #include "static_tls_scanner.h"
 #include "xdl.h"
 
@@ -1028,14 +1029,17 @@ bool extract_leaf_der_from_x509(const TlsLibSyms& syms, void* x509, std::vector<
   return syms.i2d_x509(x509, &ptr) == len;
 }
 
-thread_local const void* g_tls_extract_ssl = nullptr;
-thread_local const void* g_freeing_ssl_session = nullptr;
+LazyPthreadTlsSlot g_tls_extract_ssl;
+LazyPthreadTlsSlot g_freeing_ssl_session;
 
 struct ScopedTlsPtr {
-  const void*& slot;
+  LazyPthreadTlsSlot& slot;
   const void* previous;
-  ScopedTlsPtr(const void*& s, const void* value) : slot(s), previous(s) { s = value; }
-  ~ScopedTlsPtr() { slot = previous; }
+  ScopedTlsPtr(LazyPthreadTlsSlot& s, const void* value)
+      : slot(s), previous(s.get_ptr()) {
+    slot.set_ptr(value);
+  }
+  ~ScopedTlsPtr() { slot.set_ptr(previous); }
 };
 
 bool extract_leaf_der_from_session(const TlsLibSyms& syms,
@@ -1082,7 +1086,7 @@ bool extract_leaf_der_from_ssl(const TlsLibSyms& syms, const void* ssl, std::vec
   // Defense-in-depth re-entrancy guard: even though standalone TLS libraries skip self-PLT
   // hooks and proxy_SSL_get_session_impl reads SSL_SESSION* unidirectionally, monolithic
   // single-SO libraries can still re-enter hooked getters on the same thread/SSL pair.
-  if (g_tls_extract_ssl == ssl) return false;
+  if (g_tls_extract_ssl.get_ptr() == ssl) return false;
   ScopedTlsPtr extract_scope(g_tls_extract_ssl, ssl);
 
   FnSslGet0PeerCerts get0 = syms.orig_ssl_get0_peer_certs ? syms.orig_ssl_get0_peer_certs
@@ -1195,12 +1199,14 @@ struct ShadowVerifyResult {
   int x509_err = 0;
 };
 
-thread_local bool g_in_shadow_verify = false;
+LazyPthreadTlsSlot g_in_shadow_verify;
 
 struct ScopedShadowVerifyGuard {
   bool prev;
-  ScopedShadowVerifyGuard() : prev(g_in_shadow_verify) { g_in_shadow_verify = true; }
-  ~ScopedShadowVerifyGuard() { g_in_shadow_verify = prev; }
+  ScopedShadowVerifyGuard() : prev(g_in_shadow_verify.get_bool()) {
+    g_in_shadow_verify.set_bool(true);
+  }
+  ~ScopedShadowVerifyGuard() { g_in_shadow_verify.set_bool(prev); }
 };
 
 ShadowVerifyResult run_openssl_shadow_verify(const TlsLibSyms& syms,
@@ -1401,7 +1407,7 @@ int openssl_verify_cb_trampoline(int preverify_ok, void* store_ctx) {
   }
 
   // Re-entry from shadow X509_verify_cert: invoke original callback directly.
-  if (g_in_shadow_verify) {
+  if (g_in_shadow_verify.get_bool()) {
     return (orig_cb != nullptr) ? orig_cb(preverify_ok, store_ctx) : preverify_ok;
   }
 
@@ -1776,7 +1782,7 @@ int proxy_X509_verify_cert(void* store_ctx) {
     std::lock_guard<std::mutex> lock(st.tls_mu);
     syms = st.lib_slots[Slot];
   }
-  if (g_in_shadow_verify) {
+  if (g_in_shadow_verify.get_bool()) {
     return syms.orig_x509_verify_cert ? syms.orig_x509_verify_cert(store_ctx) : 0;
   }
   {
@@ -2273,7 +2279,7 @@ void* proxy_SSL_get_session_impl(const void* ssl) {
   }
   FnSslGetSession orig = IsGet1 ? syms.orig_ssl_get1_session : syms.orig_ssl_get_session;
   void* sess = orig ? orig(ssl) : nullptr;
-  if (ssl != nullptr && sess != nullptr && g_tls_extract_ssl != ssl) {
+  if (ssl != nullptr && sess != nullptr && g_tls_extract_ssl.get_ptr() != ssl) {
     ShadowCertBundle bundle;
     bool have_bundle = lookup_shadow_bundle_for_ssl(ssl, &bundle);
     if (!have_bundle && lookup_shadow_bundle_for_session(sess, &bundle) &&
@@ -2314,10 +2320,10 @@ template <size_t Slot>
 void proxy_SSL_SESSION_free(void* session) {
   auto& st = rt();
   if (session != nullptr) {
-    if (g_freeing_ssl_session == session) {
+    if (g_freeing_ssl_session.get_ptr() == session) {
       // Already decremented by proxy_SSL_free for ssl_to_session[ssl]; consume once so
       // an internal SSL_free -> SSL_SESSION_free@plt call does not double-decrement ref_hint.
-      g_freeing_ssl_session = nullptr;
+      g_freeing_ssl_session.set_ptr(nullptr);
     } else {
       release_session_bundle_ref(session);
     }
@@ -2974,7 +2980,7 @@ bool apply_native_tls_plt_hooks() {
   auto& st = rt();
   std::lock_guard<std::mutex> lock(st.plt_mu);
   const size_t before_bases = st.plt_patched_bases.size();
-  static const std::vector<PltHookTarget> kTargets = {
+  static const auto* kTargets = new std::vector<PltHookTarget>{
       // Group A: Handshake verification
       {"SSL_CTX_set_custom_verify", &resolve_SSL_CTX_set_custom_verify, nullptr},
       {"SSL_set_custom_verify", &resolve_SSL_set_custom_verify, nullptr},
@@ -3015,7 +3021,7 @@ bool apply_native_tls_plt_hooks() {
       {"wolfSSL_CTX_free", &resolve_wolfSSL_CTX_free, nullptr},
       {"wolfSSL_new", &resolve_wolfSSL_new, nullptr},
   };
-  apply_plt_hooks_incremental(kTargets, &st.plt_patched_bases, false, &on_plt_slot_patched,
+  apply_plt_hooks_incremental(*kTargets, &st.plt_patched_bases, false, &on_plt_slot_patched,
                               nullptr, &should_patch_native_tls_plt_slot, nullptr);
   return st.plt_patched_bases.size() > before_bases;
 }

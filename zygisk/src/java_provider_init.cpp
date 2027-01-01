@@ -11,6 +11,7 @@
 #include "java_hooks_dex.h"
 #include "native_hooks.h"
 #include "protocol.h"
+#include "pthread_tls_slot.h"
 
 #ifdef AXIOM_DEBUG_LOGS
 #define JP_TAG "tls_prov"
@@ -33,7 +34,10 @@ jmethodID g_downgrade_minimal_mid = nullptr;
 jclass g_trust_manager_cls = nullptr;
 jmethodID g_tm_wrap_mid = nullptr;
 
-std::mutex g_wrap_mu;
+std::mutex& wrap_mu() {
+  static std::mutex* mu = new std::mutex();
+  return *mu;
+}
 jclass g_app_config_cls = nullptr;
 jmethodID g_app_config_get_def_mid = nullptr;
 jmethodID g_app_config_get_tm_mid = nullptr;
@@ -45,7 +49,7 @@ std::atomic<bool> g_app_config_monitor_started{false};
 std::atomic<bool> g_full_provider_active{false};
 std::atomic<bool> g_auto_fallback_full{false};
 std::atomic<bool> g_repromote_scheduled{false};
-thread_local bool g_in_app_config_wrap_worker = false;
+LazyPthreadTlsSlot g_in_app_config_wrap_worker;
 
 enum class AppConfigWrapStatus {
   kNotInstalled,
@@ -390,7 +394,7 @@ void start_app_config_wrap_monitor() {
   // monitoring across the startup window (~5s); unchanged ticks perform a ~2us
   // IsSameObject check and immediately re-wrap whenever sInstance is replaced.
   std::thread([]() {
-    g_in_app_config_wrap_worker = true;
+    g_in_app_config_wrap_worker.set_bool(true);
     JNIEnv* env = nullptr;
     if (g_jvm != nullptr && g_jvm->AttachCurrentThread(&env, nullptr) == JNI_OK && env != nullptr) {
       int post_wrap_fast_ticks = 0;
@@ -398,7 +402,7 @@ void start_app_config_wrap_monitor() {
       for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
         AppConfigWrapStatus status = AppConfigWrapStatus::kFailed;
         {
-          std::lock_guard<std::mutex> lock(g_wrap_mu);
+          std::lock_guard<std::mutex> lock(wrap_mu());
           status = wrap_app_config_locked(env);
         }
         if (status == AppConfigWrapStatus::kNewlyWrapped) {
@@ -420,14 +424,15 @@ void start_app_config_wrap_monitor() {
       }
       g_jvm->DetachCurrentThread();
     }
-    g_in_app_config_wrap_worker = false;
+    g_in_app_config_wrap_worker.set_bool(false);
   }).detach();
 }
 
 }  // namespace
 
 bool ensure_app_config_trust_manager_wrapped_sync(bool allow_unattached_spawn) {
-  if (g_jvm == nullptr || g_trust_manager_cls == nullptr || g_in_app_config_wrap_worker) {
+  if (g_jvm == nullptr || g_trust_manager_cls == nullptr ||
+      g_in_app_config_wrap_worker.get_bool()) {
     return false;
   }
 
@@ -436,7 +441,7 @@ bool ensure_app_config_trust_manager_wrapped_sync(bool allow_unattached_spawn) {
   JNIEnv* cur_env = nullptr;
   jint env_rc = g_jvm->GetEnv(reinterpret_cast<void**>(&cur_env), JNI_VERSION_1_6);
   if (env_rc == JNI_OK && cur_env != nullptr && !cur_env->ExceptionCheck()) {
-    std::lock_guard<std::mutex> lock(g_wrap_mu);
+    std::lock_guard<std::mutex> lock(wrap_mu());
     if (g_app_config_cls != nullptr && g_app_config_get_def_mid != nullptr) {
       jobject app_cfg =
           cur_env->CallStaticObjectMethod(g_app_config_cls, g_app_config_get_def_mid);
@@ -460,21 +465,21 @@ bool ensure_app_config_trust_manager_wrapped_sync(bool allow_unattached_spawn) {
 
   bool wrapped = false;
   std::thread worker([&wrapped]() {
-    g_in_app_config_wrap_worker = true;
+    g_in_app_config_wrap_worker.set_bool(true);
     JNIEnv* env = nullptr;
     if (g_jvm->AttachCurrentThread(&env, nullptr) != JNI_OK || env == nullptr) {
-      g_in_app_config_wrap_worker = false;
+      g_in_app_config_wrap_worker.set_bool(false);
       return;
     }
     AppConfigWrapStatus status = AppConfigWrapStatus::kFailed;
     {
-      std::lock_guard<std::mutex> lock(g_wrap_mu);
+      std::lock_guard<std::mutex> lock(wrap_mu());
       status = wrap_app_config_locked(env);
     }
     wrapped = (status == AppConfigWrapStatus::kAlreadyWrapped ||
                status == AppConfigWrapStatus::kNewlyWrapped);
     g_jvm->DetachCurrentThread();
-    g_in_app_config_wrap_worker = false;
+    g_in_app_config_wrap_worker.set_bool(false);
   });
   worker.join();
   return wrapped;

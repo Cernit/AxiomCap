@@ -341,11 +341,13 @@ internal fun UnpinModuleSection(
 
     if (state == UnpinModuleState.READY) {
         val effective = config.effectiveApps(captureApps)
+        val scopeState = config.scopeState(effective)
+        val effectiveEnabled = config.isEffectivelyEnabled(effective)
         val currentGen = maxOf(config.generation, status?.configGeneration ?: 0L)
         val staleByReason = status?.classifyStalePackages(
             targetPackages = effective.packages,
             currentGen = currentGen,
-            enabled = config.enabled,
+            enabled = effectiveEnabled,
         ).orEmpty()
         val unhookedPkgs = staleByReason[StaleReason.UNHOOKED].orEmpty()
         val configChangedPkgs = staleByReason[StaleReason.CONFIG_CHANGED].orEmpty()
@@ -356,9 +358,13 @@ internal fun UnpinModuleSection(
                 Label(uiText(R.string.certificate_pinning_bypass), size = 15, bold = true)
                 Gap(2)
                 Label(
-                    if (config.enabled) uiText(R.string.on, config.mode.label) else uiText(R.string.off_by_default_unloaded_for_unselected),
+                    when {
+                        !config.enabled -> uiText(R.string.off_by_default_unloaded_for_unselected)
+                        effectiveEnabled -> uiText(R.string.on, config.mode.label)
+                        else -> uiText(R.string.on_over_app_limit, UnpinConfig.MAX_ACTIVE_APPS)
+                    },
                     size = 13,
-                    color = Muted,
+                    color = if (config.enabled && !effectiveEnabled) Gold else Muted,
                 )
             }
             Toggle(config.enabled, uiText(R.string.certificate_pinning_bypass), enabled = !saving, change = onToggleEnabled)
@@ -381,8 +387,34 @@ internal fun UnpinModuleSection(
             if (!config.followCaptureApps) {
                 InfoRow(uiText(R.string.custom_scope), config.customApps.summary, color = Active, click = onPickCustomScope)
             }
-            if (effective.mode == AppMode.INCLUDE && effective.packages.isEmpty()) {
-                Note(uiText(R.string.no_apps_selected_this_setting_has), true)
+            when (scopeState) {
+                UnpinScopeState.ACTIVE -> Unit
+                UnpinScopeState.EMPTY -> Note(uiText(R.string.no_apps_selected_this_setting_has), true)
+                UnpinScopeState.ALL_BLOCKED, UnpinScopeState.EXCLUDE_BLOCKED, UnpinScopeState.TOO_MANY -> {
+                    val limitText = when (scopeState) {
+                        UnpinScopeState.ALL_BLOCKED -> uiText(R.string.unpin_limit_all_blocked, UnpinConfig.MAX_ACTIVE_APPS)
+                        UnpinScopeState.EXCLUDE_BLOCKED -> uiText(R.string.unpin_limit_exclude_blocked, UnpinConfig.MAX_ACTIVE_APPS)
+                        else -> uiText(
+                            R.string.unpin_limit_too_many,
+                            UnpinConfig.MAX_ACTIVE_APPS,
+                            config.validTargetPackages(effective).size,
+                        )
+                    }
+                    Notice(
+                        text = limitText,
+                        tone = Tone.GOLD,
+                        icon = Glyph.ShieldAlert,
+                        click = onPickCustomScope,
+                    )
+                    if (config.followCaptureApps) {
+                        Act(
+                            uiText(R.string.choose_up_to_unpin_apps, UnpinConfig.MAX_ACTIVE_APPS),
+                            Modifier.gutter().fillMaxWidth(),
+                            Style.Alt,
+                        ) { onPickCustomScope() }
+                        Gap(6)
+                    }
+                }
             }
 
             if (stalePkgs.isNotEmpty()) {
@@ -418,7 +450,7 @@ internal fun UnpinModuleSection(
             }
 
             val ipcDegradedPkgs = status
-                ?.ipcDegradedPackages(effective, config.enabled)
+                ?.ipcDegradedPackages(effective, effectiveEnabled)
                 .orEmpty()
                 .filterNot { it in stalePkgs }
             if (ipcDegradedPkgs.isNotEmpty()) {

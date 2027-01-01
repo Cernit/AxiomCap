@@ -56,7 +56,11 @@ struct MapEntry {
 // Strict leaf mutex serializing /proc/self/maps snapshots with temporary RELRO
 // mprotect(RW)->store->mprotect(orig) transitions across apply_plt_hooks_incremental
 // and patch_pointer_slot so concurrent threads never race on page protections.
-std::mutex g_patch_slot_mu;
+// Heap-allocated on first use to avoid .init_array / __cxa_atexit registrations.
+std::mutex& patch_slot_mu() {
+  static std::mutex* mu = new std::mutex();
+  return *mu;
+}
 
 std::vector<MapEntry> scan_proc_maps_locked() {
   std::vector<MapEntry> entries;
@@ -82,7 +86,7 @@ std::vector<MapEntry> scan_proc_maps_locked() {
 }
 
 std::vector<MapEntry> scan_proc_maps() {
-  std::lock_guard<std::mutex> lock(g_patch_slot_mu);
+  std::lock_guard<std::mutex> lock(patch_slot_mu());
   return scan_proc_maps_locked();
 }
 
@@ -170,7 +174,7 @@ bool patch_got_slot_locked(uintptr_t slot_addr,
 bool patch_got_slot(uintptr_t slot_addr,
                     void* proxy,
                     const std::vector<MapEntry>& maps) {
-  std::lock_guard<std::mutex> lock(g_patch_slot_mu);
+  std::lock_guard<std::mutex> lock(patch_slot_mu());
   return patch_got_slot_locked(slot_addr, proxy, maps);
 }
 
@@ -554,7 +558,7 @@ size_t apply_plt_hooks_incremental(const std::vector<PltHookTarget>& targets,
 }
 
 bool patch_pointer_slot(uintptr_t slot_addr, void* new_value) {
-  std::lock_guard<std::mutex> lock(g_patch_slot_mu);
+  std::lock_guard<std::mutex> lock(patch_slot_mu());
   std::vector<MapEntry> maps = scan_proc_maps_locked();
   if (maps.empty()) return false;
   return patch_got_slot_locked(slot_addr, new_value, maps);

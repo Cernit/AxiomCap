@@ -2231,6 +2231,16 @@
     <string name="custom_app_selection">"自定义应用范围"</string>
     <string name="custom_scope">"自定义范围"</string>
     <string name="no_apps_selected_this_setting_has">"当前指定应用为空，不会对任何应用生效。"</string>
+    <string name="selected_count_limited">"已选 %1$s / %2$s 个"</string>
+    <string name="over_app_limit">"超出上限"</string>
+    <string name="on_over_app_limit">"已开启 · 未生效（最多 %1$s 个应用）"</string>
+    <string name="unpin_limit_all_blocked">"证书固定绕过最多支持同时指定 %1$s 个应用。当前范围为全部应用，绕过不会生效，请切换为自定义应用范围并选择最多 %1$s 个应用。"</string>
+    <string name="unpin_limit_exclude_blocked">"证书固定绕过最多支持同时指定 %1$s 个应用。当前为排除模式，绕过不会生效，请切换为自定义应用范围并选择最多 %1$s 个应用。"</string>
+    <string name="unpin_limit_too_many">"证书固定绕过最多支持同时指定 %1$s 个应用。当前已选 %2$s 个应用（超出上限），绕过不会生效，请缩减目标或切换为自定义应用范围。"</string>
+    <string name="choose_up_to_unpin_apps">"选择自定义绕过应用（最多 %1$s 个）"</string>
+    <string name="unpin_picker_hint">"最多同时指定 %1$s 个应用。超过上限或选择全部应用时，证书固定绕过不会生效。"</string>
+    <string name="unpin_picker_over_limit">"已选 %1$s 个应用，超出 %2$s 个上限，请先取消多余应用。"</string>
+    <string name="handshake_failures_unpin_over_limit">"有 %1$s 条 TLS 握手失败：证书固定绕过最多支持 %2$s 个应用，当前范围超出上限（未生效），点此调整绕过范围。"</string>
     <string name="target_apps_need_a_restart_started">"目标应用需要重启后生效（%1$s 在开启或选中前已启动；%2$s 绕过层配置已变更）。"</string>
     <string name="certificatesettings_target_apps_need_a_restart_started">"目标应用需要重启后生效（%1$s 在开启或选中前已启动）。"</string>
     <string name="layer_settings_changed_restart_required_for">"绕过层配置已变更，需重启目标应用后生效（%1$s）。"</string>

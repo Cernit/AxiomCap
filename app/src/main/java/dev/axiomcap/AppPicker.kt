@@ -58,8 +58,20 @@ internal fun UnpinTargetPicker(
     close: () -> Unit,
     pick: (CaptureApps) -> Unit,
 ) {
-    AppPickerSheet(app, initial.mode, initial.packages, uiText(R.string.custom_bypass_scope), true, true, close) { mode, ids ->
-        pick(CaptureApps(mode, ids))
+    val initialIds = if (initial.mode == AppMode.INCLUDE) initial.packages else emptySet()
+    AppPickerSheet(
+        app = app,
+        initialMode = AppMode.INCLUDE,
+        initial = initialIds,
+        title = uiText(R.string.custom_bypass_scope),
+        multiple = true,
+        allowDuringCapture = true,
+        close = close,
+        includeOnly = true,
+        maxSelection = UnpinConfig.MAX_ACTIVE_APPS,
+        excludePackages = UnpinConfig.BLOCKLIST,
+    ) { _, ids ->
+        pick(CaptureApps(AppMode.INCLUDE, ids))
         close()
     }
 }
@@ -80,9 +92,13 @@ fun AppPicker(
 @Composable
 private fun AppPickerSheet(
     app: CapApp, initialMode: AppMode, initial: Set<String>, title: String, multiple: Boolean,
-    allowDuringCapture: Boolean, close: () -> Unit, pick: (AppMode, Set<String>) -> Unit,
+    allowDuringCapture: Boolean, close: () -> Unit,
+    includeOnly: Boolean = false,
+    maxSelection: Int? = null,
+    excludePackages: Set<String> = emptySet(),
+    pick: (AppMode, Set<String>) -> Unit,
 ) {
-    var mode by rememberSaveable { mutableStateOf(initialMode) }
+    var mode by rememberSaveable { mutableStateOf(if (includeOnly) AppMode.INCLUDE else initialMode) }
     var selected by rememberSaveable { mutableStateOf(initial.toList()) }
     var search by rememberSaveable { mutableStateOf("") }
     var selectedOnly by rememberSaveable { mutableStateOf(false) }
@@ -94,6 +110,7 @@ private fun AppPickerSheet(
                 .map {
                     Choice(it.loadLabel(pm).toString(), it.activityInfo.packageName, it.activityInfo.applicationInfo.uid)
                 }
+                .filter { it.id !in excludePackages }
                 .sortedWith(compareBy({ it.id !in initial }, { it.name.lowercase() }))
                 .toList()
         }
@@ -107,10 +124,15 @@ private fun AppPickerSheet(
         val query = search.trim()
         choices.filter { (!selectedOnly || it.id in members) && it.matches(query) }
     }
-    val all = mode == AppMode.ALL
-    val excluding = mode == AppMode.EXCLUDE
-    val ready = all || members.isNotEmpty() && (!multiple || loaded != null && missing.isEmpty())
-    val modes = if (multiple) AppMode.entries else listOf(AppMode.INCLUDE, AppMode.ALL)
+    val all = !includeOnly && mode == AppMode.ALL
+    val excluding = !includeOnly && mode == AppMode.EXCLUDE
+    val overLimit = maxSelection != null && !all && members.size > maxSelection
+    val ready = (all || members.isNotEmpty() && (!multiple || loaded != null && missing.isEmpty())) && !overLimit
+    val modes = when {
+        includeOnly -> listOf(AppMode.INCLUDE)
+        multiple -> AppMode.entries
+        else -> listOf(AppMode.INCLUDE, AppMode.ALL)
+    }
     // Switching to All inserts a scope summary above the first keyed app.
     // Start at the summary instead of anchoring the previous mode's first app.
     val list = key(mode) { rememberLazyListState() }
@@ -122,6 +144,7 @@ private fun AppPickerSheet(
     val actions = @Composable {
         SelectionBar(
             mode, members.size, selectedOnly,
+            maxSelection = maxSelection,
             filter = {
                 search = ""
                 selectedOnly = it
@@ -169,11 +192,11 @@ private fun AppPickerSheet(
                 Gap(6)
                 if (wide) {
                     HLine(Modifier.gutter(), 12) {
-                        Box(Modifier.weight(1f)) { modeSelector() }
+                        if (!includeOnly) Box(Modifier.weight(1f)) { modeSelector() }
                         Box(Modifier.weight(1f)) { searchBox() }
                     }
                 } else {
-                    if (!keyboard) {
+                    if (!keyboard && !includeOnly) {
                         Box(Modifier.gutter()) { modeSelector() }
                         Gap(12)
                     }
@@ -185,6 +208,9 @@ private fun AppPickerSheet(
                 LazyColumn(Modifier.weight(1f).nestedScroll(AppListScrollBoundary), state = list) {
                     // In short windows let the toolbar scroll with the results.
                     if (showActions && compact) item { actions() }
+                    if (overLimit) item {
+                        Note(uiText(R.string.unpin_picker_over_limit, members.size, maxSelection!!), true)
+                    }
                     if (missing.isNotEmpty() && !all) item {
                         Note(uiText(R.string.remove_uninstalled_or_hidden_apps_before, missing.size), true)
                         for (id in missing) InfoRow(id, uiText(R.string.remove), color = Danger) {
@@ -213,7 +239,9 @@ private fun AppPickerSheet(
                     }
                     items(matches, key = { it.id }) { item ->
                         val checked = !all && item.id in members
-                        ChoiceRow(item, checked, all, multiple, excluding) {
+                        val canPick = all || !multiple || checked || maxSelection == null || members.size < maxSelection
+                        ChoiceRow(item, checked, all, multiple, excluding, enabled = canPick) {
+                            if (!canPick) return@ChoiceRow
                             selected = when {
                                 all || !multiple -> listOf(item.id)
                                 checked -> selected - item.id
@@ -225,15 +253,21 @@ private fun AppPickerSheet(
                         }
                     }
                 }
-                if (multiple && !compact) PickerHint(app.setup, mode, members.size)
+                if (multiple && !compact) {
+                    if (includeOnly && maxSelection != null) {
+                        Note(uiText(R.string.unpin_picker_hint, maxSelection))
+                    } else {
+                        PickerHint(app.setup, mode, members.size)
+                    }
+                }
             }
         }
     }
     if (groups) AppGroupSheet(app, if (all) emptySet() else members, excluding, { groups = false }) { group ->
         if (all) mode = AppMode.INCLUDE
-        selected = group.packages.toList()
+        selected = group.packages.filter { it !in excludePackages }
         resetFilter()
-        selectedOnly = true
+        selectedOnly = selected.isNotEmpty()
         groups = false
     }
 }
@@ -241,13 +275,14 @@ private fun AppPickerSheet(
 @Composable
 private fun SelectionBar(
     mode: AppMode, count: Int, selectedOnly: Boolean,
+    maxSelection: Int? = null,
     filter: (Boolean) -> Unit, clear: () -> Unit, groups: () -> Unit,
 ) {
     HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp).heightIn(min = 50.dp), 2) {
         val summary = when (mode) {
             AppMode.ALL -> uiText(R.string.all_apps_selected)
             AppMode.EXCLUDE -> uiText(R.string.excluded_count, count)
-            AppMode.INCLUDE -> uiText(R.string.selected_count, count)
+            AppMode.INCLUDE -> if (maxSelection != null) uiText(R.string.selected_count_limited, count, maxSelection) else uiText(R.string.selected_count, count)
         }
         if (mode == AppMode.ALL || count == 0) Label(summary, Modifier.weight(1f), bold = true)
         else {
@@ -264,11 +299,14 @@ private fun SelectionBar(
 }
 
 @Composable
-private fun ChoiceRow(item: Choice, checked: Boolean, all: Boolean, multiple: Boolean, excluding: Boolean, click: () -> Unit) {
+private fun ChoiceRow(
+    item: Choice, checked: Boolean, all: Boolean, multiple: Boolean, excluding: Boolean,
+    enabled: Boolean = true, click: () -> Unit,
+) {
     val selection = when {
-        all -> Modifier.selectable(false, role = Role.Button, onClick = click)
-        multiple -> Modifier.toggleable(checked, role = Role.Checkbox) { click() }
-        else -> Modifier.selectable(checked, role = Role.RadioButton, onClick = click)
+        all -> Modifier.selectable(false, enabled = enabled, role = Role.Button, onClick = click)
+        multiple -> Modifier.toggleable(checked, enabled = enabled, role = Role.Checkbox) { click() }
+        else -> Modifier.selectable(checked, enabled = enabled, role = Role.RadioButton, onClick = click)
     }
     HLine(
         Modifier.fillMaxWidth().background(if (checked) if (excluding) Amber else Wash else Paper)
@@ -278,8 +316,8 @@ private fun ChoiceRow(item: Choice, checked: Boolean, all: Boolean, multiple: Bo
         AppIdentity(item.id, item.name)
         when {
             all -> IconLine(Glyph.Plus, Muted, 19)
-            multiple -> Checkbox(checked, null)
-            else -> RadioButton(checked, null)
+            multiple -> Checkbox(checked, null, enabled = enabled)
+            else -> RadioButton(checked, null, enabled = enabled)
         }
     }
     HorizontalDivider(Modifier.padding(start = 75.dp, end = 18.dp), color = Hair)
