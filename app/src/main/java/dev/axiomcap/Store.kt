@@ -467,7 +467,7 @@ class CapApp : Application() {
             Bridge.invoke("workspaceRuntime", "Action" to next)
         } else json()
         val unpinMac = if (next == "debug" && backend.controlsTraffic && capture.https) {
-            unpin.currentEngineMac()
+            unpin.currentEngineMac(capture.apps)
         } else null
         val useBundleShm = unpinMac != null &&
             unpin.config.bundleTransport == UnpinBundleTransport.SHM &&
@@ -573,9 +573,10 @@ class CapApp : Application() {
     internal suspend fun updateUnpinConfig(next: UnpinConfig, captureApps: CaptureApps): Result<Unit> {
         if (next.enabled && certificate?.ca == null) refreshCertificate()
         val captureActive = debug && captureSetup.capabilities.controlsTraffic
-        val wasEnabled = unpin.config.enabled
-        val needNewMac = captureActive && next.enabled && (!wasEnabled || unpin.currentEngineMac() == null)
-        val disabling = captureActive && !next.enabled && wasEnabled
+        val wasEffective = unpin.config.isEffectivelyEnabled(unpin.config.effectiveApps(captureApps))
+        val nextEffective = next.isEffectivelyEnabled(next.effectiveApps(captureApps))
+        val needNewMac = captureActive && nextEffective && (!wasEffective || unpin.currentEngineMac(captureApps) == null)
+        val disabling = captureActive && !nextEffective && wasEffective
         val layersChanged = next.enableNative != unpin.config.enableNative ||
             next.enableJava != unpin.config.enableJava ||
             next.enableFlutter != unpin.config.enableFlutter
@@ -599,7 +600,7 @@ class CapApp : Application() {
 
         if (captureActive) {
             if (needNewMac) {
-                val mac = unpin.currentEngineMac()
+                val mac = unpin.currentEngineMac(captureApps)
                 if (captureSetup.https && mac != null) {
                     val useBundleShm = next.bundleTransport == UnpinBundleTransport.SHM &&
                         (unpin.status?.installedVersionCode ?: 0) >= UnpinManager.HARDENING_CONFIG_MIN_VERSION_CODE
@@ -627,7 +628,7 @@ class CapApp : Application() {
                     Bridge.invoke("clearAutoBypass")
                 }
             }
-        } else if (!next.enabled) {
+        } else if (!nextEffective) {
             unpin.clearSessionMacKey()
         }
         return res

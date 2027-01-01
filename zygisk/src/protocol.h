@@ -5,7 +5,7 @@
 
 namespace axiom {
 
-inline constexpr uint32_t kModuleVersionCode = 304;
+inline constexpr uint32_t kModuleVersionCode = 305;
 inline constexpr uint32_t kIpcMagic = 0x41585550U;  // 'AXUP'
 inline constexpr uint16_t kIpcVersion = 2;
 inline constexpr uint32_t kIpcMaxPayload = 16384;
@@ -15,6 +15,7 @@ inline constexpr uint32_t kErrorIpcDisconnected = 1001;
 inline constexpr size_t kMaxConfigSize = 32768;
 inline constexpr size_t kMaxLeafDerSize = 65536;
 inline constexpr size_t kMaxPackages = 64;
+inline constexpr size_t kMaxUnpinTargetApps = 3;
 inline constexpr size_t kMaxPackageLen = 128;
 
 inline constexpr const char* kModuleDir = "/data/adb/modules/axiomcap_unpin";
@@ -40,6 +41,7 @@ enum class SkipReason : uint32_t {
   kTripped = 4,
   kBadConfig = 5,
   kBadCa = 6,
+  kScopeLimitExceeded = 7,
 };
 
 enum PolicyFlags : uint32_t {

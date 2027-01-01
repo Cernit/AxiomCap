@@ -45,7 +45,13 @@ valid_pkg() {
 is_blocklisted() {
     case "$1" in
         dev.axiomcap|com.android.systemui|com.android.keychain|com.android.settings|\
-        com.topjohnwu.magisk|me.weishu.kernelsu|me.bmax.apatch|org.lsposed.manager)
+        com.topjohnwu.magisk|me.weishu.kernelsu|me.bmax.apatch|org.lsposed.manager|\
+        com.android.launcher|com.android.launcher3|com.google.android.apps.nexuslauncher|\
+        com.miui.home|com.sec.android.app.launcher|com.oppo.launcher|com.bbk.launcher2|\
+        com.huawei.android.launcher|com.hihonor.android.launcher|com.oneplus.launcher|\
+        com.android.permissioncontroller|com.google.android.permissioncontroller|\
+        com.android.packageinstaller|com.google.android.packageinstaller|\
+        com.android.webview|com.google.android.webview)
             return 0 ;;
         *)
             return 1 ;;

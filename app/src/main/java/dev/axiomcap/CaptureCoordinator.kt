@@ -236,7 +236,12 @@ internal class CaptureCoordinator(private val app: CapApp) {
         }
         val setup = app.setup
         if (setup.capabilities.controlsTraffic && unpinEnabled) {
-            app.unpin.rotateSessionMacKey()
+            val effectiveApps = app.unpin.config.effectiveApps(setup.apps)
+            if (app.unpin.config.isScopeAllowed(effectiveApps)) {
+                app.unpin.rotateSessionMacKey()
+            } else {
+                app.unpin.clearSessionMacKey()
+            }
             preSynced = true
             if (!deferUnpinSync) {
                 app.unpin.syncCaptureState(ca = app.certificate?.ca, captureApps = setup.apps,

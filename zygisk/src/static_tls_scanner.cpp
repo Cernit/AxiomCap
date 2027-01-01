@@ -530,8 +530,15 @@ std::vector<ConscryptJniMethodHit> scan_conscrypt_jni_method_table(
 
 namespace {
 
-std::mutex g_static_tls_mu;
-std::unordered_set<uintptr_t> g_scanned_fbases;
+struct StaticTlsState {
+  std::mutex mu;
+  std::unordered_set<uintptr_t> scanned_fbases;
+};
+
+StaticTlsState& static_tls_state() {
+  static StaticTlsState* instance = new StaticTlsState();
+  return *instance;
+}
 
 #if defined(__aarch64__) || defined(__x86_64__)
 constexpr size_t kMaxStaticTlsSlots = 16;
@@ -674,12 +681,13 @@ int scan_and_hook_static_boringssl() {
   std::vector<PhdrCandidate> candidates;
   xdl_iterate_phdr(&collect_candidates_cb, &candidates, XDL_DEFAULT);
 
+  auto& st = static_tls_state();
   int newly_hooked = 0;
   for (const auto& cand : candidates) {
     {
-      std::lock_guard<std::mutex> lock(g_static_tls_mu);
-      if (g_scanned_fbases.find(cand.fbase) != g_scanned_fbases.end()) continue;
-      g_scanned_fbases.insert(cand.fbase);
+      std::lock_guard<std::mutex> lock(st.mu);
+      if (st.scanned_fbases.find(cand.fbase) != st.scanned_fbases.end()) continue;
+      st.scanned_fbases.insert(cand.fbase);
     }
 
     // Fast pre-filter: check dynamic symbol first, then string markers in rodata.
@@ -710,7 +718,7 @@ int scan_and_hook_static_boringssl() {
       }
     }
 
-    std::lock_guard<std::mutex> lock(g_static_tls_mu);
+    std::lock_guard<std::mutex> lock(st.mu);
     if (g_hooked_slot_count >= kMaxStaticTlsSlots) {
       ST_LOGW("Static TLS hook slot table full; skipping %s", cand.path.c_str());
       continue;
@@ -733,10 +741,11 @@ int scan_and_hook_static_boringssl() {
 }
 
 void prune_unloaded_static_tls_fbases(const std::unordered_set<uintptr_t>& live_bases) {
-  std::lock_guard<std::mutex> lock(g_static_tls_mu);
-  for (auto it = g_scanned_fbases.begin(); it != g_scanned_fbases.end();) {
+  auto& st = static_tls_state();
+  std::lock_guard<std::mutex> lock(st.mu);
+  for (auto it = st.scanned_fbases.begin(); it != st.scanned_fbases.end();) {
     if (live_bases.find(*it) == live_bases.end()) {
-      it = g_scanned_fbases.erase(it);
+      it = st.scanned_fbases.erase(it);
     } else {
       ++it;
     }

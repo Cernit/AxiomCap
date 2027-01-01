@@ -53,9 +53,16 @@ struct DynConscryptSlot {
 };
 
 std::array<DynConscryptSlot, kMaxDynConscryptSlots> g_dyn_slots{};
-std::mutex g_dyn_conscrypt_mu;
-std::unordered_set<uintptr_t> g_scanned_conscrypt_fbases;
-size_t g_dyn_slot_count = 0;
+struct DynConscryptState {
+  std::mutex mu;
+  std::unordered_set<uintptr_t> scanned_fbases;
+  size_t slot_count = 0;
+};
+
+DynConscryptState& dyn_state() {
+  static DynConscryptState* instance = new DynConscryptState();
+  return *instance;
+}
 
 template <size_t Slot>
 jobjectArray JNICALL dyn_hook_SSL_get0_peer_certificates(JNIEnv* env,
@@ -557,14 +564,15 @@ int scan_and_hook_dynamic_conscrypt_jni() {
   std::vector<ConscryptPhdrCandidate> candidates;
   xdl_iterate_phdr(&collect_conscrypt_candidates_cb, &candidates, XDL_DEFAULT);
 
+  auto& st = dyn_state();
   int newly_hooked = 0;
   for (const auto& cand : candidates) {
     {
-      std::lock_guard<std::mutex> lock(g_dyn_conscrypt_mu);
-      if (g_scanned_conscrypt_fbases.find(cand.fbase) != g_scanned_conscrypt_fbases.end()) {
+      std::lock_guard<std::mutex> lock(st.mu);
+      if (st.scanned_fbases.find(cand.fbase) != st.scanned_fbases.end()) {
         continue;
       }
-      g_scanned_conscrypt_fbases.insert(cand.fbase);
+      st.scanned_fbases.insert(cand.fbase);
     }
 
     auto hits = scan_conscrypt_jni_method_table(
@@ -573,12 +581,12 @@ int scan_and_hook_dynamic_conscrypt_jni() {
 
     size_t slot = kMaxDynConscryptSlots;
     {
-      std::lock_guard<std::mutex> lock(g_dyn_conscrypt_mu);
-      if (g_dyn_slot_count >= kMaxDynConscryptSlots) {
+      std::lock_guard<std::mutex> lock(st.mu);
+      if (st.slot_count >= kMaxDynConscryptSlots) {
         JC_LOGW("Dynamic Conscrypt JNI slot table full; skipping %s", cand.path.c_str());
         continue;
       }
-      slot = g_dyn_slot_count++;
+      slot = st.slot_count++;
     }
 
     int patched_methods = 0;
@@ -622,10 +630,11 @@ int scan_and_hook_dynamic_conscrypt_jni() {
 }
 
 void prune_unloaded_conscrypt_fbases(const std::unordered_set<uintptr_t>& live_bases) {
-  std::lock_guard<std::mutex> lock(g_dyn_conscrypt_mu);
-  for (auto it = g_scanned_conscrypt_fbases.begin(); it != g_scanned_conscrypt_fbases.end();) {
+  auto& st = dyn_state();
+  std::lock_guard<std::mutex> lock(st.mu);
+  for (auto it = st.scanned_fbases.begin(); it != st.scanned_fbases.end();) {
     if (live_bases.find(*it) == live_bases.end()) {
-      it = g_scanned_conscrypt_fbases.erase(it);
+      it = st.scanned_fbases.erase(it);
     } else {
       ++it;
     }

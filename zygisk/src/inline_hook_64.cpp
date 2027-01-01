@@ -26,7 +26,10 @@ namespace axiom {
 
 namespace {
 
-std::mutex g_inline_mu;
+std::mutex& inline_mu() {
+  static std::mutex* mu = new std::mutex();
+  return *mu;
+}
 
 size_t get_page_size() {
   long ps = sysconf(_SC_PAGESIZE);
@@ -70,7 +73,7 @@ bool install_inline_hook_64(void* target_addr, void* proxy_addr, void** orig_out
   }
   *orig_out = nullptr;
 
-  std::lock_guard<std::mutex> lock(g_inline_mu);
+  std::lock_guard<std::mutex> lock(inline_mu());
 
   const uint64_t target_u64 = reinterpret_cast<uint64_t>(target_addr);
   const uint64_t proxy_u64 = reinterpret_cast<uint64_t>(proxy_addr);

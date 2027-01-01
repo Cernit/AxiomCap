@@ -152,10 +152,77 @@ class UnpinUnitTest : LocalizedTest() {
         assertThrows(IllegalArgumentException::class.java) {
             cfg.serialize(CaptureApps.All, sampleSha, sampleSubHash, true, 100, "abc", 1L, "bad-mac")
         }
-        // Session ID injection characters must be stripped
-        val out = cfg.serialize(CaptureApps.All, sampleSha, sampleSubHash, false, 0, "abc;rm -rf /\n")
+        // Session ID injection characters must be stripped; ALL scope exceeds the 3-app limit
+        // so serialized config disables hooking and strips session_mac_key.
+        val out = cfg.serialize(CaptureApps.All, sampleSha, sampleSubHash, true, 100, "abc;rm -rf /\n", 1L, sampleMacKey)
         assertTrue(out.contains("session_id=abcrm-rf\n"))
         assertFalse(out.contains(";"))
+        assertTrue("enabled=0" in out.lines())
+        assertTrue("capture_active=0" in out.lines())
+        assertTrue("session_mac_key=" in out.lines())
+        assertFalse(out.contains(sampleMacKey))
+    }
+
+    @Test
+    fun enforcesThreeAppUnpinLimitAcrossIncludeExcludeAndAllScopes() {
+        val base = UnpinConfig(
+            enabled = true,
+            followCaptureApps = false,
+            mode = UnpinPolicyMode.CA_BOUND,
+            generation = 9,
+        )
+
+        // 1..3 apps in INCLUDE mode are allowed and serialized as enabled=1.
+        val threeApps = CaptureApps(AppMode.INCLUDE, setOf("com.app.one", "com.app.two", "com.app.three"))
+        assertEquals(UnpinScopeState.ACTIVE, base.scopeState(threeApps))
+        assertTrue(base.isScopeAllowed(threeApps))
+        assertTrue(base.isEffectivelyEnabled(threeApps))
+        val threeRaw = base.serialize(threeApps, sampleSha, sampleSubHash, true, 1797676920L, "s3", 5L, sampleMacKey)
+        assertTrue("enabled=1" in threeRaw.lines())
+        assertTrue("capture_active=1" in threeRaw.lines())
+        assertTrue("session_mac_key=$sampleMacKey" in threeRaw.lines())
+
+        // 4 apps in INCLUDE mode exceed the limit and must NOT take effect.
+        val fourApps = CaptureApps(AppMode.INCLUDE, setOf("com.app.one", "com.app.two", "com.app.three", "com.app.four"))
+        assertEquals(UnpinScopeState.TOO_MANY, base.scopeState(fourApps))
+        assertFalse(base.isScopeAllowed(fourApps))
+        assertFalse(base.isEffectivelyEnabled(fourApps))
+        val fourRaw = base.serialize(fourApps, sampleSha, sampleSubHash, true, 1797676920L, "s4", 5L, sampleMacKey)
+        assertTrue("enabled=0" in fourRaw.lines())
+        assertTrue("capture_active=0" in fourRaw.lines())
+        assertTrue("session_mac_key=" in fourRaw.lines())
+        assertFalse(fourRaw.contains(sampleMacKey))
+
+        // ALL apps and EXCLUDE mode are likewise subject to the 3-app limit and must NOT take effect.
+        assertEquals(UnpinScopeState.ALL_BLOCKED, base.scopeState(CaptureApps.All))
+        assertFalse(base.isScopeAllowed(CaptureApps.All))
+        assertFalse(base.isEffectivelyEnabled(CaptureApps.All))
+        val allRaw = base.serialize(CaptureApps.All, sampleSha, sampleSubHash, true, 1797676920L, "sall", 5L, sampleMacKey)
+        assertTrue("enabled=0" in allRaw.lines())
+        assertFalse(allRaw.contains(sampleMacKey))
+
+        val excludeApps = CaptureApps(AppMode.EXCLUDE, setOf("com.skip.app"))
+        assertEquals(UnpinScopeState.EXCLUDE_BLOCKED, base.scopeState(excludeApps))
+        assertFalse(base.isScopeAllowed(excludeApps))
+        assertFalse(base.isEffectivelyEnabled(excludeApps))
+        val excludeRaw = base.serialize(excludeApps, sampleSha, sampleSubHash, true, 1797676920L, "sexcl", 5L, sampleMacKey)
+        assertTrue("enabled=0" in excludeRaw.lines())
+        assertFalse(excludeRaw.contains(sampleMacKey))
+
+        // Blocklisted packages are ignored when counting valid INCLUDE targets.
+        val threePlusBlocked = CaptureApps(AppMode.INCLUDE, setOf("com.app.one", "com.app.two", "com.app.three", "com.miui.home"))
+        assertEquals(UnpinScopeState.ACTIVE, base.scopeState(threePlusBlocked))
+        assertEquals(listOf("com.app.one", "com.app.three", "com.app.two"), base.validTargetPackages(threePlusBlocked))
+
+        // configMatchesDesired expects enabled=0 on disk when scope exceeds limit.
+        val diskAllDisabled = UnpinStatus(
+            configGeneration = 9L,
+            configEnabled = false,
+            configScope = AppMode.ALL,
+            configPackages = emptySet(),
+        )
+        assertTrue(diskAllDisabled.configMatchesDesired(base, CaptureApps.All))
+        assertFalse(diskAllDisabled.copy(configEnabled = true).configMatchesDesired(base, CaptureApps.All))
     }
 
     @Test
@@ -199,14 +266,14 @@ class UnpinUnitTest : LocalizedTest() {
             BEGIN_META
             module_installed=1
             module_disabled=0
-            prop_version=3.0.4
-            prop_versionCode=304
+            prop_version=3.0.5
+            prop_versionCode=305
             has_zygisk_dir=1
             zygisk_hint=0
             current_boot_id=boot-1
             END_META
             BEGIN_MODULE_STATE
-            module_version_code=304
+            module_version_code=305
             boot_id=boot-1
             END_MODULE_STATE
             OK
@@ -215,23 +282,8 @@ class UnpinUnitTest : LocalizedTest() {
         assertEquals(UnpinModuleState.ZYGISK_MISSING, zygiskMissing.state)
         assertTrue(zygiskMissing.unpinInstalled)
 
-        // V3 v3.0.3 (303) must be flagged as OUTDATED when expecting V3 v3.0.4 (304)
-        val v303Outdated = UnpinStatus.parse(
-            """
-            BEGIN_META
-            module_installed=1
-            module_disabled=0
-            prop_version=3.0.3
-            prop_versionCode=303
-            has_zygisk_dir=1
-            zygisk_hint=1
-            END_META
-            OK
-            """.trimIndent()
-        )
-        assertEquals(UnpinModuleState.OUTDATED, v303Outdated.state)
-
-        val ready = UnpinStatus.parse(
+        // V3 v3.0.4 (304) must be flagged as OUTDATED when expecting V3 v3.0.5 (305)
+        val v304Outdated = UnpinStatus.parse(
             """
             BEGIN_META
             module_installed=1
@@ -240,11 +292,26 @@ class UnpinUnitTest : LocalizedTest() {
             prop_versionCode=304
             has_zygisk_dir=1
             zygisk_hint=1
+            END_META
+            OK
+            """.trimIndent()
+        )
+        assertEquals(UnpinModuleState.OUTDATED, v304Outdated.state)
+
+        val ready = UnpinStatus.parse(
+            """
+            BEGIN_META
+            module_installed=1
+            module_disabled=0
+            prop_version=3.0.5
+            prop_versionCode=305
+            has_zygisk_dir=1
+            zygisk_hint=1
             current_boot_id=boot-1
             END_META
             BEGIN_STATUS
             version=1
-            module_version_code=304
+            module_version_code=305
             zygisk_alive=1
             boot_id=boot-1
             config_generation=7

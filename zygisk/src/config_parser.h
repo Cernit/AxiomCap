@@ -77,7 +77,12 @@ bool is_blocklisted_package(std::string_view pkg);
 bool is_blocklisted_uid(uint32_t uid);
 bool is_blocklisted_process(uint32_t uid, std::string_view process_or_pkg);
 
-// Evaluates scope + hardcoded blocklist.
+// Returns true iff the configured scope explicitly targets 1..kMaxUnpinTargetApps apps.
+// Broad scopes (all/exclude), empty lists, and include lists exceeding kMaxUnpinTargetApps
+// are strictly disallowed and will not take effect.
+bool is_scope_within_limit(const UnpinConfig& cfg);
+
+// Evaluates scope limit + explicit target scope + hardcoded blocklist.
 bool matches_target_scope(const UnpinConfig& cfg, uint32_t uid, std::string_view package_name);
 
 // Strict lowercase hex decode for 32-byte keys.

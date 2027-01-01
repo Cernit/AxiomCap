@@ -215,7 +215,9 @@ class CaptureService : VpnService() {
                         }
                     }
                 }
-                if (app.captureSetup.capabilities.controlsTraffic && app.unpin.config.enabled) {
+                if (app.captureSetup.capabilities.controlsTraffic &&
+                    app.unpin.config.isEffectivelyEnabled(app.unpin.config.effectiveApps(app.captureSetup.apps))
+                ) {
                     val nowMs = android.os.SystemClock.elapsedRealtime()
                     if (!unpinHeartbeatBusy &&
                         (unpinHeartbeatAtMs == 0L || nowMs - unpinHeartbeatAtMs >= 30_000L) &&

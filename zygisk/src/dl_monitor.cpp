@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "plt_hook.h"
+#include "pthread_tls_slot.h"
 #include "xdl.h"
 
 #ifdef AXIOM_DEBUG_LOGS
@@ -53,10 +54,17 @@ std::atomic<FnLoaderDlclose> g_fallback_loader_dlclose{nullptr};
 std::atomic<DlopenNotifyCb> g_notify_cb{nullptr};
 std::atomic<DlcloseNotifyCb> g_close_cb{nullptr};
 
-thread_local int g_reentry_depth = 0;
+LazyPthreadTlsSlot g_reentry_depth;
 
-std::mutex g_dl_mu;
-std::unordered_set<uintptr_t> g_dl_patched;
+struct DlMonitorState {
+  std::mutex mu;
+  std::unordered_set<uintptr_t> patched;
+};
+
+DlMonitorState& dl_state() {
+  static DlMonitorState* instance = new DlMonitorState();
+  return *instance;
+}
 
 size_t hook_dlopen_callers();
 
@@ -90,7 +98,7 @@ void preresolve_linker_symbols() {
 }
 
 void notify_if_top_level(void* handle) {
-  if (handle == nullptr || g_reentry_depth > 1) return;
+  if (handle == nullptr || g_reentry_depth.get_int() > 1) return;
   (void)hook_dlopen_callers();
   DlopenNotifyCb cb = g_notify_cb.load(std::memory_order_acquire);
   if (cb != nullptr) {
@@ -99,13 +107,14 @@ void notify_if_top_level(void* handle) {
 }
 
 void notify_close_if_top_level(int rc) {
-  if (rc != 0 || g_reentry_depth > 1) return;
+  if (rc != 0 || g_reentry_depth.get_int() > 1) return;
   std::unordered_set<uintptr_t> live = collect_loaded_elf_bases();
   {
-    std::lock_guard<std::mutex> lock(g_dl_mu);
-    for (auto it = g_dl_patched.begin(); it != g_dl_patched.end();) {
+    auto& st = dl_state();
+    std::lock_guard<std::mutex> lock(st.mu);
+    for (auto it = st.patched.begin(); it != st.patched.end();) {
       if (live.find(*it) == live.end()) {
-        it = g_dl_patched.erase(it);
+        it = st.patched.erase(it);
       } else {
         ++it;
       }
@@ -123,12 +132,13 @@ void* proxy_loader_dlopen(const char* filename, int flags, const void* caller_ad
     orig = g_fallback_loader_dlopen.load(std::memory_order_acquire);
   }
   if (orig == nullptr) return nullptr;
-  ++g_reentry_depth;
+  int depth = g_reentry_depth.get_int() + 1;
+  g_reentry_depth.set_int(depth);
   void* h = orig(filename, flags, caller_addr);
   if (filename != nullptr) {
     notify_if_top_level(h);
   }
-  --g_reentry_depth;
+  g_reentry_depth.set_int(depth - 1);
   return h;
 }
 
@@ -141,10 +151,11 @@ void* proxy_loader_android_dlopen_ext(const char* filename,
     orig = g_fallback_loader_android_dlopen_ext.load(std::memory_order_acquire);
   }
   if (orig == nullptr) return nullptr;
-  ++g_reentry_depth;
+  int depth = g_reentry_depth.get_int() + 1;
+  g_reentry_depth.set_int(depth);
   void* h = orig(filename, flags, extinfo, caller_addr);
   notify_if_top_level(h);
-  --g_reentry_depth;
+  g_reentry_depth.set_int(depth - 1);
   return h;
 }
 
@@ -154,10 +165,11 @@ int proxy_loader_dlclose(void* handle) {
     orig = g_fallback_loader_dlclose.load(std::memory_order_acquire);
   }
   if (orig == nullptr) return -1;
-  ++g_reentry_depth;
+  int depth = g_reentry_depth.get_int() + 1;
+  g_reentry_depth.set_int(depth);
   int rc = orig(handle);
   notify_close_if_top_level(rc);
-  --g_reentry_depth;
+  g_reentry_depth.set_int(depth - 1);
   return rc;
 }
 
@@ -171,7 +183,8 @@ void* resolve_single_orig(void* orig_fn, void* user_data) {
 }
 
 size_t hook_dlopen_callers() {
-  std::lock_guard<std::mutex> lock(g_dl_mu);
+  auto& st = dl_state();
+  std::lock_guard<std::mutex> lock(st.mu);
   // On Android 10+ (minSdk 29), bionic's libdl.so implements dlopen(), android_dlopen_ext(),
   // and dlclose() as thin wrappers that capture __builtin_return_address(0) from the real
   // caller and invoke linker's __loader_dlopen / __loader_android_dlopen_ext / __loader_dlclose
@@ -189,7 +202,7 @@ size_t hook_dlopen_callers() {
        &resolve_single_orig<FnLoaderDlclose, &proxy_loader_dlclose>,
        &g_orig_loader_dlclose},
   };
-  size_t n = apply_plt_hooks_incremental(targets, &g_dl_patched, true);
+  size_t n = apply_plt_hooks_incremental(targets, &st.patched, true);
   if (n > 0) {
     DL_LOGI("Installed %zu __loader_dlopen/dlclose PLT monitor hooks", n);
   }

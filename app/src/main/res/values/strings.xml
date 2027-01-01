@@ -2231,6 +2231,16 @@
     <string name="custom_app_selection">"Custom app selection"</string>
     <string name="custom_scope">"Custom scope"</string>
     <string name="no_apps_selected_this_setting_has">"No apps selected. This setting has no effect."</string>
+    <string name="selected_count_limited">"%1$s / %2$s selected"</string>
+    <string name="over_app_limit">"Over limit"</string>
+    <string name="on_over_app_limit">"On · Inactive (limit %1$s apps)"</string>
+    <string name="unpin_limit_all_blocked">"Pinning bypass supports at most %1$s specified apps. All apps exceeds this limit, so bypass is inactive. Switch to custom selection and pick up to %1$s apps."</string>
+    <string name="unpin_limit_exclude_blocked">"Pinning bypass supports at most %1$s specified apps. Exclude mode exceeds this limit, so bypass is inactive. Switch to custom selection and pick up to %1$s apps."</string>
+    <string name="unpin_limit_too_many">"Pinning bypass supports at most %1$s specified apps. %2$s apps are currently selected, so bypass is inactive. Reduce targets or switch to custom selection."</string>
+    <string name="choose_up_to_unpin_apps">"Choose custom bypass apps (up to %1$s)"</string>
+    <string name="unpin_picker_hint">"Select up to %1$s apps. Pinning bypass does not take effect when more apps or all apps are targeted."</string>
+    <string name="unpin_picker_over_limit">"%1$s apps selected, exceeding the %2$s-app limit. Deselect extra apps to continue."</string>
+    <string name="handshake_failures_unpin_over_limit">"%1$s TLS handshake failures. Pinning bypass supports up to %2$s apps and is inactive for the current scope. Tap to adjust."</string>
     <string name="target_apps_need_a_restart_started">"Target apps need a restart. %1$s started before activation or selection. Layer settings changed for %2$s."</string>
     <string name="certificatesettings_target_apps_need_a_restart_started">"Target apps need a restart. %1$s started before activation or selection."</string>
     <string name="layer_settings_changed_restart_required_for">"Layer settings changed. Restart required for %1$s."</string>

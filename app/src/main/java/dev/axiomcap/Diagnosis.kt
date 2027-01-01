@@ -219,7 +219,11 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                     }
                     InfoRow(
                         uiText(R.string.pinning_bypass),
-                        if (unpin.config.enabled) uiText(R.string.on, unpin.config.mode.label) else uiText(R.string.off),
+                        when {
+                            !unpin.config.enabled -> uiText(R.string.off)
+                            unpin.config.isScopeAllowed(effectiveUnpinApps) -> uiText(R.string.on, unpin.config.mode.label)
+                            else -> uiText(R.string.on_over_app_limit, UnpinConfig.MAX_ACTIVE_APPS)
+                        },
                         color = Active,
                         icon = Glyph.ShieldCheck,
                     ) {
@@ -229,11 +233,12 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
             }
             if (current && setup.capabilities.controlsTraffic) {
                 val uStatus = unpin.status
+                val effectiveUnpinEnabled = unpin.config.isEffectivelyEnabled(effectiveUnpinApps)
                 val tripped = uStatus?.trippedBreakers.orEmpty()
                 val stalePkgs = uStatus?.staleRunningPackages(
                     effectiveUnpinApps.packages,
                     maxOf(unpin.config.generation, uStatus.configGeneration),
-                    unpin.config.enabled,
+                    effectiveUnpinEnabled,
                 ).orEmpty()
                 val hasPinningContext = handshake > 0 || (uStatus != null &&
                     (uStatus.totalBypassHits > 0 || tripped.isNotEmpty() || uStatus.totalFlutterMiss > 0 || uStatus.javaDegraded))
@@ -269,6 +274,14 @@ internal fun DiagnosisPage(nav: WorkspaceNavigator) {
                             }
                             Notice(
                                 text = detail,
+                                tone = Tone.GOLD,
+                                icon = Glyph.ShieldAlert,
+                                click = { nav.push(WorkspacePage.UNPIN) },
+                            )
+                        }
+                        handshake > 0 && unpin.config.enabled && uStatus?.state == UnpinModuleState.READY && !effectiveUnpinEnabled -> {
+                            Notice(
+                                text = uiText(R.string.handshake_failures_unpin_over_limit, handshake, UnpinConfig.MAX_ACTIVE_APPS),
                                 tone = Tone.GOLD,
                                 icon = Glyph.ShieldAlert,
                                 click = { nav.push(WorkspacePage.UNPIN) },

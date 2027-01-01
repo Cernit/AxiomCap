@@ -99,7 +99,8 @@ void test_valid_config_and_scopes() {
   EXPECT_TRUE(legacy_dir.ok);
   EXPECT_TRUE(legacy_dir.config.bundle_dir == "/data/data/dev.axiomcap/no_backup/unpin/bundles");
 
-  // Include scope matches listed user apps only
+  // Include scope matches listed user apps only (1..kMaxUnpinTargetApps)
+  EXPECT_TRUE(axiom::is_scope_within_limit(res.config));
   EXPECT_TRUE(axiom::matches_target_scope(res.config, 10234, "dev.netlab"));
   EXPECT_TRUE(axiom::matches_target_scope(res.config, 10234, "dev.netlab:remote"));
   EXPECT_TRUE(axiom::matches_target_scope(res.config, 110234, "dev.netlab"));
@@ -109,27 +110,49 @@ void test_valid_config_and_scopes() {
   EXPECT_TRUE(!axiom::matches_target_scope(res.config, 99001, "dev.netlab"));
   EXPECT_TRUE(!axiom::matches_target_scope(res.config, 199001, "dev.netlab"));
 
+  // Exactly 3 apps is the maximum allowed and takes effect for all 3.
+  res.config.packages = {"dev.netlab", "com.example.demo", "com.example.third"};
+  EXPECT_TRUE(axiom::is_scope_within_limit(res.config));
+  EXPECT_TRUE(axiom::matches_target_scope(res.config, 10234, "com.example.third"));
+
+  // More than 3 apps exceeds the unpinning app limit and MUST NOT take effect for any app.
+  res.config.packages = {
+      "dev.netlab", "com.example.demo", "com.example.third", "com.example.fourth"};
+  EXPECT_TRUE(!axiom::is_scope_within_limit(res.config));
+  EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "dev.netlab"));
+  EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "com.example.fourth"));
+
   // Empty include list must NEVER match any app
   res.config.packages.clear();
+  EXPECT_TRUE(!axiom::is_scope_within_limit(res.config));
   EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "dev.netlab"));
 
-  // Exclude scope enforces hardcoded blocklist
+  // Exclude scope exceeds the 3-app limit and must NEVER match any app
   res.config.scope = axiom::ScopeMode::kExclude;
   res.config.packages = {"com.skip.app"};
-  EXPECT_TRUE(axiom::matches_target_scope(res.config, 10234, "dev.netlab"));
+  EXPECT_TRUE(!axiom::is_scope_within_limit(res.config));
+  EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "dev.netlab"));
   EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "com.skip.app"));
-  EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "dev.axiomcap"));
-  EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "com.topjohnwu.magisk"));
-  EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "me.weishu.kernelsu"));
-  EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "me.bmax.apatch"));
-  EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "org.lsposed.manager"));
-  EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "com.android.systemui"));
 
-  // All scope still enforces hardcoded blocklist
+  // All scope is also subject to the 3-app limit and must NEVER match any app
   res.config.scope = axiom::ScopeMode::kAll;
   res.config.packages.clear();
-  EXPECT_TRUE(axiom::matches_target_scope(res.config, 10234, "dev.netlab"));
-  EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "dev.axiomcap"));
+  EXPECT_TRUE(!axiom::is_scope_within_limit(res.config));
+  EXPECT_TRUE(!axiom::matches_target_scope(res.config, 10234, "dev.netlab"));
+
+  // Hardcoded blocklist covers launchers, permission/package installers, webviews, and root managers.
+  EXPECT_TRUE(axiom::is_blocklisted_package("dev.axiomcap"));
+  EXPECT_TRUE(axiom::is_blocklisted_package("com.topjohnwu.magisk"));
+  EXPECT_TRUE(axiom::is_blocklisted_package("me.weishu.kernelsu"));
+  EXPECT_TRUE(axiom::is_blocklisted_package("me.bmax.apatch"));
+  EXPECT_TRUE(axiom::is_blocklisted_package("org.lsposed.manager"));
+  EXPECT_TRUE(axiom::is_blocklisted_package("com.android.systemui"));
+  EXPECT_TRUE(axiom::is_blocklisted_package("com.miui.home"));
+  EXPECT_TRUE(axiom::is_blocklisted_package("com.google.android.apps.nexuslauncher"));
+  EXPECT_TRUE(axiom::is_blocklisted_package("com.android.launcher3"));
+  EXPECT_TRUE(axiom::is_blocklisted_package("com.google.android.permissioncontroller"));
+  EXPECT_TRUE(axiom::is_blocklisted_package("com.google.android.webview"));
+  EXPECT_TRUE(!axiom::is_blocklisted_package("dev.netlab"));
 }
 
 void test_rejects_invalid_configs() {

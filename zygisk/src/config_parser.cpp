@@ -14,7 +14,7 @@ namespace axiom {
 
 namespace {
 
-constexpr std::array<std::string_view, 8> kHardcodedBlocklist = {
+constexpr std::array<std::string_view, 24> kHardcodedBlocklist = {
     "dev.axiomcap",
     "com.android.systemui",
     "com.android.keychain",
@@ -23,6 +23,22 @@ constexpr std::array<std::string_view, 8> kHardcodedBlocklist = {
     "me.weishu.kernelsu",
     "me.bmax.apatch",
     "org.lsposed.manager",
+    "com.android.launcher",
+    "com.android.launcher3",
+    "com.google.android.apps.nexuslauncher",
+    "com.miui.home",
+    "com.sec.android.app.launcher",
+    "com.oppo.launcher",
+    "com.bbk.launcher2",
+    "com.huawei.android.launcher",
+    "com.hihonor.android.launcher",
+    "com.oneplus.launcher",
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+    "com.android.packageinstaller",
+    "com.google.android.packageinstaller",
+    "com.android.webview",
+    "com.google.android.webview",
 };
 
 bool is_ascii_alpha(char c) {
@@ -189,24 +205,18 @@ bool is_blocklisted_process(uint32_t uid, std::string_view process_or_pkg) {
   return is_blocklisted_uid(uid) || is_blocklisted_package(process_or_pkg);
 }
 
+bool is_scope_within_limit(const UnpinConfig& cfg) {
+  return cfg.scope == ScopeMode::kInclude && !cfg.packages.empty() &&
+         cfg.packages.size() <= kMaxUnpinTargetApps;
+}
+
 bool matches_target_scope(const UnpinConfig& cfg, uint32_t uid, std::string_view package_name) {
   if (!cfg.enabled) return false;
+  if (!is_scope_within_limit(cfg)) return false;
   if (is_blocklisted_process(uid, package_name)) return false;
   std::string_view base = extract_base_package(package_name);
-  bool listed = false;
   for (const std::string& p : cfg.packages) {
-    if (p == base) {
-      listed = true;
-      break;
-    }
-  }
-  switch (cfg.scope) {
-    case ScopeMode::kInclude:
-      return !cfg.packages.empty() && listed;
-    case ScopeMode::kExclude:
-      return !listed;
-    case ScopeMode::kAll:
-      return true;
+    if (p == base) return true;
   }
   return false;
 }

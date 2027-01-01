@@ -51,7 +51,8 @@ Lightweight Zygisk Module (zygisk/)
 - **Low footprint & low latency**: The proxy supports **uTLS mirroring of the app's original ClientHello fingerprint** and **single-connection preconnect** (avoiding a separate probe handshake to cut first-connect latency); supports passing upstream certificate bundles over shared memory (SHM) to avoid custom certificate OIDs; uses SHM for live hot-sync of settings.
 - **Safety & stability**:
   - **System CA and bypass modules are decoupled**: For regular HTTPS without pinning, install only `axiomcap-ca.zip` (pure shell mount, **no Zygisk needed**). Install `axiomcap-unpin.zip` only when SSL Pinning is present.
-  - **Zero-residue unload for unselected apps**: Processes outside the target scope unload the module immediately.
+  - **Zero-residue unload for unselected apps**: Processes outside the target scope unload the module immediately; the compiled `.so` ships without `PT_TLS` or user global destructors for safe `DLCLOSE` teardown.
+  - **Strict 3-app limit**: Pinning bypass targets at most **3 explicitly selected apps** at a time. Exceeding 3 apps—or selecting All apps / Exclude mode—keeps bypass inactive (enforced in both the app and the Zygisk companion) to prevent system-wide injection overhead or unintended impact on launchers and protected apps.
   - **Automatic crash circuit breaker**: If a target app crashes repeatedly during initialization, the breaker trips for that app to prevent crash loops; inspect the reason and reset in one tap inside settings.
 
 ---
@@ -81,7 +82,7 @@ Lightweight Zygisk Module (zygisk/)
 ### Step 3: Enable Bypass and Choose Scope
 
 1. Turn on **Certificate pinning bypass** (off by default).
-2. **Scope**: Keeping **Follow current targets** is recommended (or switch to a custom app list).
+2. **Scope**: Keeping **Follow current targets** is recommended (or switch to a custom app list). Pinning bypass supports at most **3 specified apps**; if your capture target is All apps or exceeds 3 apps, switch to custom selection and pick up to 3 apps, otherwise bypass will not take effect.
 3. **Policy mode**: Keep the default **Local capture CA only (`ca_bound`)**; switch to **Permissive mode** only for special compatibility debugging.
 4. If the target app was already running before you toggled bypass or changed settings, AxiomCap displays a **Restart target app** button—tap it to cold-start the app with the latest configuration.
 5. Return to **Capture**, pick **Root proxy** (VPN-free) or **Local VPN**, ensure **HTTPS inspection** is enabled, and tap **Start capture**.

@@ -50,7 +50,10 @@ uint32_t current_abi_id() {
 std::string read_jstring(JNIEnv* env, jstring jstr) {
   if (env == nullptr || jstr == nullptr) return "";
   const char* chars = env->GetStringUTFChars(jstr, nullptr);
-  if (chars == nullptr) return "";
+  if (chars == nullptr) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return "";
+  }
   std::string out(chars);
   env->ReleaseStringUTFChars(jstr, chars);
   return out;
@@ -276,38 +279,43 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
     }
 
     should_hook_ = true;
-    policy_.package_name = std::move(pkg);
-    policy_.pid = getpid();
-    policy_.uid = uid;
-    policy_.generation = resp.generation;
-    policy_.flags = resp.flags;
-    policy_.session_mac_gen = resp.session_mac_gen;
-    policy_.has_mac_key = (resp.has_mac_key != 0);
-    if (policy_.has_mac_key) {
-      std::memcpy(policy_.session_mac_key.data(), resp.session_mac_key, 32);
+    auto* p = (policy_ != nullptr) ? policy_ : (policy_ = new RuntimePolicy());
+    p->package_name = std::move(pkg);
+    p->pid = getpid();
+    p->uid = uid;
+    p->generation = resp.generation;
+    p->flags = resp.flags;
+    p->session_mac_gen = resp.session_mac_gen;
+    p->has_mac_key = (resp.has_mac_key != 0);
+    if (p->has_mac_key) {
+      std::memcpy(p->session_mac_key.data(), resp.session_mac_key, 32);
     }
-    policy_.ca_sha256 = safe_fixed_string(resp.ca_sha256, sizeof(resp.ca_sha256));
-    policy_.ca_subject_hash =
+    p->ca_sha256 = safe_fixed_string(resp.ca_sha256, sizeof(resp.ca_sha256));
+    p->ca_subject_hash =
         safe_fixed_string(resp.ca_subject_hash, sizeof(resp.ca_subject_hash));
-    policy_.companion_fd = fd;
-    policy_.live_shm = live_shm;
-    policy_.telem_shm = telem_shm;
-    policy_.bundle_shm = bundle_shm;
+    p->companion_fd = fd;
+    p->live_shm = live_shm;
+    p->telem_shm = telem_shm;
+    p->bundle_shm = bundle_shm;
   }
 
   void postAppSpecialize(const zygisk::AppSpecializeArgs* /*args*/) override {
-    if (!should_hook_) return;
-    policy_.pid = getpid();
-    bool want_java = policy_.enable_java();
-    JavaProviderMode provider_mode = policy_.java_provider_mode();
-    std::string ca_sha256 = policy_.ca_sha256;
-    std::string ca_subject_hash = policy_.ca_subject_hash;
-    std::string pkg = policy_.package_name;
+    if (!should_hook_ || policy_ == nullptr) return;
+    RuntimePolicy policy = std::move(*policy_);
+    delete policy_;
+    policy_ = nullptr;
+
+    policy.pid = getpid();
+    bool want_java = policy.enable_java();
+    JavaProviderMode provider_mode = policy.java_provider_mode();
+    std::string ca_sha256 = policy.ca_sha256;
+    std::string ca_subject_hash = policy.ca_subject_hash;
+    std::string pkg = policy.package_name;
 
     LOGI("Installing hooks for %s (pid=%d, gen=%llu)",
-         pkg.c_str(), policy_.pid, static_cast<unsigned long long>(policy_.generation));
+         pkg.c_str(), policy.pid, static_cast<unsigned long long>(policy.generation));
 
-    InitOutcome outcome = install_native_hooks(std::move(policy_));
+    InitOutcome outcome = install_native_hooks(std::move(policy));
     if (want_java) {
       bool jni_ok = install_conscrypt_jni_hooks(api_, env_);
       // Re-scan native PLT hooks after NativeCrypto class init so libjavacrypto.so
@@ -332,7 +340,9 @@ class AxiomUnpinModule : public zygisk::ModuleBase {
   zygisk::Api* api_ = nullptr;
   JNIEnv* env_ = nullptr;
   bool should_hook_ = false;
-  RuntimePolicy policy_;
+  // Kept as a raw pointer so AxiomUnpinModule remains trivially destructible and
+  // REGISTER_ZYGISK_MODULE's static instance never registers a __cxa_atexit callback.
+  RuntimePolicy* policy_ = nullptr;
 };
 
 }  // namespace
