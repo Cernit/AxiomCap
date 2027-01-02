@@ -6,12 +6,12 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import kotlinx.coroutines.*
 
 internal enum class ExtensionPage { NONE, TRIAL, REWRITES, INSTALLED, LIBRARY, TOOLS, ORDER }
@@ -127,11 +127,13 @@ internal fun Tools(nav: WorkspaceNavigator) {
         }
         Tabs(ToolsTab.entries.map { it.title }, app.toolsTab.ordinal) { app.toolsTab = ToolsTab.entries[it] }
         if (app.plugins.busy || state.importing || state.bundle.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-        tabs.SaveableStateProvider(app.toolsTab.name) {
-            when (app.toolsTab) {
-                ToolsTab.BOX -> Toolbox(app, nav::launch)
-                ToolsTab.CATALOG -> PluginLibrary(app, state::choose)
-                ToolsTab.INSTALLED -> InstalledPlugins(state) { app.toolsTab = ToolsTab.CATALOG }
+        WorkspaceTabs(target = app.toolsTab, modifier = Modifier.weight(1f)) { tab ->
+            tabs.SaveableStateProvider(tab.name) {
+                when (tab) {
+                    ToolsTab.BOX -> Toolbox(app, nav::launch)
+                    ToolsTab.CATALOG -> PluginLibrary(app, state::choose)
+                    ToolsTab.INSTALLED -> InstalledPlugins(state) { app.toolsTab = ToolsTab.CATALOG }
+                }
             }
         }
     }
@@ -192,9 +194,11 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
     }
     when (packetSource) {
         PacketSource.CHOOSE -> Sheet(uiText(R.string.quick_edit), { packetSource = null }) {
-            Setting(uiText(R.string.fill_from_request), Glyph.FileInput, uiText(R.string.loaded_http_records)) { packetSource = PacketSource.RECORD }
-            DividerLine()
-            Setting(uiText(R.string.enter_manually), Glyph.SquarePen, uiText(R.string.start_with_built_in_sample)) { create("quick") }
+            GroupCard {
+                Setting(uiText(R.string.fill_from_request), Glyph.FileInput, uiText(R.string.loaded_http_records)) { packetSource = PacketSource.RECORD }
+                DividerLine()
+                Setting(uiText(R.string.enter_manually), Glyph.SquarePen, uiText(R.string.start_with_built_in_sample)) { create("quick") }
+            }
         }
         PacketSource.RECORD -> ScriptSamples(app, { packetSource = PacketSource.CHOOSE }, uiText(R.string.select_original_record)) {
             create("quick", it)
@@ -281,8 +285,10 @@ internal fun ExtensionFlow(state: ExtensionState, record: Json? = null, response
             Tabs(listOf(uiText(R.string.plugin_library), uiText(R.string.installed)), if (page == ExtensionPage.LIBRARY) 0 else 1) {
                 page = if (it == 0) ExtensionPage.LIBRARY else ExtensionPage.INSTALLED
             }
-            if (page == ExtensionPage.LIBRARY) PluginLibrary(app, ::choose)
-            else InstalledPlugins(state) { page = ExtensionPage.LIBRARY }
+            WorkspaceTabs(page, Modifier.fillMaxWidth().weight(1f)) { tab ->
+                if (tab == ExtensionPage.LIBRARY) PluginLibrary(app, ::choose)
+                else InstalledPlugins(state) { page = ExtensionPage.LIBRARY }
+            }
         }
         page == ExtensionPage.TOOLS -> Page(uiText(R.string.plugin_tools), ::reset) { PluginTools(app) { tool = it.key } }
     }
@@ -345,10 +351,13 @@ private fun InstalledPlugins(state: ExtensionState, library: () -> Unit) {
             Link(uiText(R.string.browse_plugin_library), Active, Glyph.PackagePlus, library)
         }
         if (plugins.isEmpty()) Note(uiText(R.string.no_plugins_yet_install_from_the))
-        plugins.forEach { item ->
-            ExtensionRow(item.extensionKey, item.pkg.displayName, item.enabled, !app.plugins.busy, app.rewritePlan,
-                state.focus, state::open, state::order, { state.toggle(item) }) {
-                PluginIdentity(item.pkg, Modifier.fillMaxWidth(), item.enabled)
+        else GroupCard {
+            plugins.forEachIndexed { index, item ->
+                if (index > 0) DividerLine()
+                ExtensionRow(item.extensionKey, item.pkg.displayName, item.enabled, !app.plugins.busy, app.rewritePlan,
+                    state.focus, state::open, state::order, { state.toggle(item) }) {
+                    PluginIdentity(item.pkg, Modifier.fillMaxWidth(), item.enabled)
+                }
             }
         }
         // A plugin earlier in the order can shadow a script shown on the Rules tab.
@@ -363,7 +372,13 @@ private fun InstalledPlugins(state: ExtensionState, library: () -> Unit) {
                 }
             }
         }
-        if (app.plugins.tools.isNotEmpty()) InfoRow(uiText(R.string.plugin_tools), uiText(R.string.item_count, app.plugins.tools.size), icon = Glyph.LayoutGrid, click = state::tools)
+        if (app.plugins.tools.isNotEmpty()) {
+            Gap(10)
+            GroupCard {
+                Setting(uiText(R.string.plugin_tools), Glyph.LayoutGrid, uiText(R.string.item_count, app.plugins.tools.size),
+                    onClick = state::tools)
+            }
+        }
     }
 }
 
@@ -378,7 +393,7 @@ internal fun RewriteWorkspace(state: ExtensionState) {
             Setting(uiText(R.string.quick_edit), Glyph.SquarePen, subtitle = uiText(R.string.change_requests_sent_to_the_server), tone = Tone.ORANGE,
                 onClick = state::quickRewrite)
             DividerLine()
-            Setting(uiText(R.string.rule_based_rewrite), Glyph.ListFilter, uiText(R.string.rewrite_options)) { state.create("rules") }
+            Setting(uiText(R.string.rule_based_rewrite), Glyph.ListFilter, subtitle = uiText(R.string.rewrite_options)) { state.create("rules") }
             DividerLine()
             Setting(uiText(R.string.new_script), Glyph.FileCode2, "JavaScript") { state.create("js") }
         }
@@ -455,16 +470,15 @@ private fun ExtensionRow(
     key: String, name: String, enabled: Boolean, available: Boolean, plan: RewritePlan,
     focus: String, select: (String) -> Unit, order: (RewriteStage, String) -> Unit, toggle: () -> Unit, identity: @Composable () -> Unit,
 ) {
-    HLine(Modifier.rowAnchor(key == focus).fillMaxWidth().clickable { select(key) }.gutter().padding(vertical = 12.dp)) {
+    HLine(Modifier.rowAnchor(key == focus).fillMaxWidth().clickable { select(key) }.padding(14.dp)) {
         Column(Modifier.weight(1f)) {
             identity()
             val entry = plan.stages.values.firstNotNullOfOrNull { rows -> rows.find { it.key == key } }
-            if (entry != null) Label(entry.scope.title, Modifier.padding(start = 54.dp, top = 4.dp), 13, Muted, lines = 3)
+            if (entry != null) Label(entry.scope.title, Modifier.padding(start = 54.dp, top = 6.dp), 13, Muted, lines = 3)
         }
         Toggle(enabled, uiText(R.string.extensioncenter_enable, name), available) { toggle() }
     }
     RewriteWarnings(plan, key, order)
-    DividerLine()
 }
 
 @Composable

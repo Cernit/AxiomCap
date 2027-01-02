@@ -119,25 +119,27 @@ fun AnnotationSheet(app: CapApp, x: Json, close: () -> Unit) {
 
 @Composable
 internal fun MarkerPicker(highlight: String?, change: (String) -> Unit) {
-    HLine(Modifier.fillMaxWidth().gutter(), 2) {
-        (listOf("") + markers.keys).forEach { key ->
-            val marker = markers[key]
-            val selected = key == highlight
-            Box(
-                Modifier.weight(1f).height(48.dp)
-                    .selectable(selected, role = Role.RadioButton) { change(key) }
-                    .semantics { contentDescription = marker ?: uiText(R.string.no_color) },
-                contentAlignment = Alignment.Center,
-            ) {
+    GroupCard {
+        HLine(Modifier.fillMaxWidth().padding(8.dp), 2) {
+            (listOf("") + markers.keys).forEach { key ->
+                val marker = markers[key]
+                val selected = key == highlight
                 Box(
-                    Modifier.size(38.dp)
-                        .then(if (selected) Modifier.border(1.5.dp, Ink, CircleShape) else Modifier)
-                        .padding(5.dp)
-                        .background(markerColor(key), CircleShape),
+                    Modifier.weight(1f).height(48.dp)
+                        .selectable(selected, role = Role.RadioButton) { change(key) }
+                        .semantics { contentDescription = marker ?: uiText(R.string.no_color) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (marker == null) IconLine(Glyph.Ban, Muted, 18)
-                    else if (selected) IconLine(Glyph.Check, Paper, 17, 2.5f)
+                    Box(
+                        Modifier.size(38.dp)
+                            .then(if (selected) Modifier.border(1.5.dp, Ink, CircleShape) else Modifier)
+                            .padding(5.dp)
+                            .background(markerColor(key), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (marker == null) IconLine(Glyph.Ban, Muted, 18)
+                        else if (selected) IconLine(Glyph.Check, Paper, 17, 2.5f)
+                    }
                 }
             }
         }

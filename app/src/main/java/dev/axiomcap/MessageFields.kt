@@ -1,15 +1,18 @@
 package dev.axiomcap
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.suqi8.coui.kmp.basic.Text
 import org.json.JSONArray
 
 // Values such as Set-Cookie must keep their order and individual lines.
@@ -23,9 +26,10 @@ internal fun MessageFields(title: String, h: Json?, initiallyOpen: Boolean) {
         Modifier.fillMaxWidth().clickable(enabled = count > 0, role = Role.Button) { expanded = !expanded }
             .gutter().heightIn(min = 56.dp)
     ) {
-        Label(title, Modifier.weight(1f), 15, Body, bold = true)
-        Label(uiText(R.string.item_count, count), color = Muted)
-        if (count > 0) IconLine(if (expanded) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
+        Label(title, Modifier.weight(1f), 16, Ink, bold = true)
+        Label(uiText(R.string.item_count, count), Modifier.background(Base, CircleShape).padding(horizontal = 9.dp, vertical = 3.dp),
+            size = 13, color = Body)
+        if (count > 0) DisclosureChevron(expanded)
     }
     DividerLine()
     if (!expanded || h == null) return
@@ -47,7 +51,7 @@ private fun HeaderField(name: String, value: String) {
     val stacked = name.length + value.length > 32 || '\n' in value
     val preview = remember(value) { value.preview(192) }
     Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 7.dp)) {
-        HLine(Modifier.fillMaxWidth().heightIn(min = 46.dp), 5) {
+        HLine(Modifier.fillMaxWidth().heightIn(min = 48.dp), 5) {
             SelectionContainer(Modifier.weight(1f)) {
                 FlowRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Label(name, Modifier.padding(end = 8.dp), 13, Muted, mono = true)
@@ -57,12 +61,13 @@ private fun HeaderField(name: String, value: String) {
             if (expanded || overflow || preview != value) {
                 val action = if (expanded) uiText(R.string.collapse) else uiText(R.string.expand)
                 HLine(
-                    Modifier.clickable(role = Role.Button) { expanded = !expanded }
+                    Modifier.clip(CircleShape).clickable(role = Role.Button) { expanded = !expanded }
                         .semantics { contentDescription = "$action $name" }
-                        .heightIn(min = 44.dp).padding(horizontal = 6.dp), 4,
+                        .padding(vertical = 5.dp).background(Wash, CircleShape)
+                        .heightIn(min = 34.dp).padding(horizontal = 10.dp), 4,
                 ) {
                     Label(action, size = 13, color = Active)
-                    IconLine(if (expanded) Glyph.ChevronUp else Glyph.ChevronDown, Active, 15)
+                    DisclosureChevron(expanded, Active, 15)
                 }
             }
             CopyTextButton(uiText(R.string.pluginviews_copy, name), value)

@@ -3,13 +3,13 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.VerticalDivider
 import kotlinx.coroutines.*
 
 @Composable
@@ -94,8 +94,8 @@ internal fun ColumnScope.RepeaterEditor(
             tab.response = it == 1
         }
     }
-    if (preparing || tab.sending) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent)
-    Row(Modifier.fillMaxWidth().weight(1f)) {
+    if (preparing || tab.sending) LinearProgressIndicator(Modifier.fillMaxWidth())
+    Row(Modifier.fillMaxWidth().weight(1f).pageEntrance(!split && tab.response)) {
         if (split || !tab.response) {
             Box(Modifier.weight(1f)) { RequestPane(tab) }
         }

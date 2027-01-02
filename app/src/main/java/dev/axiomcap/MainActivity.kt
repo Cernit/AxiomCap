@@ -4,18 +4,20 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.core.view.WindowCompat
 import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.*
+import io.github.suqi8.coui.kmp.basic.SnackbarDuration
+import io.github.suqi8.coui.kmp.basic.SnackbarHost
+import io.github.suqi8.coui.kmp.basic.SnackbarHostState
+import io.github.suqi8.coui.kmp.basic.SnackbarResult
 import kotlinx.coroutines.*
 
 class MainActivity : ComponentActivity() {
@@ -29,6 +31,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        window.isNavigationBarContrastEnforced = false
         if (savedInstanceState == null) jump(intent)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -150,7 +153,7 @@ fun Workspace(app: CapApp) {
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(app.message) {
         if (app.message.isNotEmpty()) {
-            snack.currentSnackbarData?.dismiss()
+            snack.newestSnackbarData()?.dismiss()
             val target = app.messageRule
             val message = app.message
             app.messageRule = null
@@ -179,12 +182,16 @@ fun Workspace(app: CapApp) {
         else if (app.tab == WorkspaceTab.REPEATER && app.repeater.active != null) app.repeater.overview()
         else nav.navigate(WorkspaceTab.CAPTURE)
     }
-    Box(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Box(if (rule != null) Modifier.clearAndSetSemantics {} else Modifier) {
+    Box(Modifier.fillMaxSize().background(CanvasColor)) {
+        Box(Modifier.fillMaxSize().behindPage(rule != null).retiring(rule != null)) {
             WorkspacePages(nav, change, ::add)
         }
         when {
-            rule != null -> key(rule) { RuleEditor(app, rule!!) { rule = null } }
+            rule != null -> key(rule) {
+                Box(Modifier.fillMaxSize().pageEntrance(distance = 0.65f).background(CanvasColor).safeDrawingPadding()) {
+                    RuleEditor(app, rule!!) { rule = null }
+                }
+            }
             !nav.extensions.active -> WorkspaceSheets(nav)
         }
         RemotePairingSheet(app.remote)
@@ -197,15 +204,7 @@ fun Workspace(app: CapApp) {
         }
         SnackbarHost(
             snack,
-            Modifier.align(Alignment.BottomCenter).padding(bottom = bottomInset.dp),
-        ) {
-            Snackbar(
-                it,
-                containerColor = Ink,
-                contentColor = Paper,
-                actionColor = Paper,
-                shape = Soft,
-            )
-        }
+            Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = bottomInset.dp),
+        )
     }
 }

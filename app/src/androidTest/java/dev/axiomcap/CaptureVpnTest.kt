@@ -6,7 +6,6 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -154,7 +153,7 @@ class CaptureVpnTest {
             val index = runBlocking { app.recordings.read("recordPage", session) }
                 .getJSONArray("Rows").objects().single { it.str("ID") == udp.str("ID") }
             ui.runOnIdle {
-                ui.activity.setContent { MaterialTheme { RecordingDetail(app, session, index) {} } }
+                ui.activity.setContent { WorkspaceTheme(Appearance.LIGHT) { RecordingDetail(app, session, index) {} } }
             }
             show("查看双向内容").performScrollTo().performClick()
             show("UDP 数据报").assertExists()

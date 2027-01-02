@@ -3,29 +3,60 @@ package dev.axiomcap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.material3.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.DialogWindowProvider
+import io.github.suqi8.coui.kmp.basic.BasicComponent
+import io.github.suqi8.coui.kmp.basic.Button
+import io.github.suqi8.coui.kmp.basic.ButtonDefaults
+import io.github.suqi8.coui.kmp.basic.ButtonMaterial
+import io.github.suqi8.coui.kmp.basic.Chip
+import io.github.suqi8.coui.kmp.basic.ChipDefaults
+import io.github.suqi8.coui.kmp.basic.EmptyState
+import io.github.suqi8.coui.kmp.basic.HorizontalDivider
+import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.basic.IconButton
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.SegmentButton
+import io.github.suqi8.coui.kmp.basic.SmallTitle
+import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
+import io.github.suqi8.coui.kmp.basic.Switch
+import io.github.suqi8.coui.kmp.basic.TabRow
+import io.github.suqi8.coui.kmp.basic.TagView
+import io.github.suqi8.coui.kmp.basic.TagViewColors
+import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.basic.TextField
+import io.github.suqi8.coui.kmp.basic.TextFieldMode
+import io.github.suqi8.coui.kmp.basic.TopAppBar
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.*
+import io.github.suqi8.coui.kmp.layout.DialogButtonBar
+import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
+import io.github.suqi8.coui.kmp.squircle.SquircleShape
+import io.github.suqi8.coui.kmp.theme.COUITheme
+import io.github.suqi8.coui.kmp.theme.LocalContentColor
+import io.github.suqi8.coui.kmp.utils.CouiHapticEffect
+import io.github.suqi8.coui.kmp.utils.rememberCouiHaptic
+import io.github.suqi8.coui.kmp.window.WindowBottomSheet
+import io.github.suqi8.coui.kmp.window.WindowDialog
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -33,7 +64,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
 
-val Soft = RoundedCornerShape(11.dp)
+val Soft = SquircleShape(16.dp)
 val Mono =
     FontFamily(
         Font(R.font.jetbrains_regular),
@@ -47,6 +78,40 @@ fun Modifier.tap(click: (() -> Unit)?) = if (click != null) clickable(onClick = 
 
 @Composable
 fun IconLine(kind: Glyph, color: Color = Body, dp: Int = 22, stroke: Float = 1.85f) {
+    val vector = when (kind) {
+        Glyph.ArrowLeft -> COUIIcons.Back
+        Glyph.ChevronRight -> COUIIcons.ChevronForward
+        Glyph.ChevronUp -> COUIIcons.ExpandLess
+        Glyph.ChevronDown -> COUIIcons.ExpandMore
+        Glyph.Copy -> COUIIcons.Copy
+        Glyph.EllipsisVertical -> COUIIcons.More
+        Glyph.LayoutGrid -> COUIIcons.GridView
+        Glyph.ListFilter -> COUIIcons.Filter
+        Glyph.Plus -> COUIIcons.Add
+        Glyph.Search -> COUIIcons.Search
+        Glyph.Upload -> COUIIcons.UploadCloud
+        Glyph.Import -> COUIIcons.Import
+        Glyph.History -> COUIIcons.Recent
+        Glyph.Settings -> COUIIcons.Settings
+        Glyph.X -> COUIIcons.Close
+        Glyph.EyeOff -> COUIIcons.Hide
+        Glyph.Eye -> COUIIcons.Show
+        Glyph.Check -> COUIIcons.Ok
+        Glyph.Pencil -> COUIIcons.Edit
+        Glyph.Info -> COUIIcons.Info
+        Glyph.Pause -> COUIIcons.Pause
+        Glyph.Play -> COUIIcons.Play
+        Glyph.Send -> COUIIcons.Send
+        Glyph.Share -> COUIIcons.Share
+        Glyph.SlidersHorizontal -> COUIIcons.Tune
+        Glyph.LockKeyhole -> COUIIcons.Lock
+        Glyph.Clock -> COUIIcons.Timer
+        else -> null
+    }
+    if (vector != null) {
+        Icon(vector, null, Modifier.size(dp.dp), color)
+        return
+    }
     val path = remember(kind) { PathParser().parsePathString(kind.d).toPath() }
     Canvas(Modifier.size(dp.dp)) {
         scale(size.width / 24f, pivot = Offset.Zero) {
@@ -112,7 +177,7 @@ internal fun LoadingProgress(content: @Composable () -> Unit = {}) {
         value = true
     }
     if (visible) {
-        LinearProgressIndicator(Modifier.fillMaxWidth(), color = Muted, trackColor = Shade)
+        LinearProgressIndicator(Modifier.fillMaxWidth(), height = 3.dp)
         content()
     }
 }
@@ -127,27 +192,37 @@ fun TinyButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    Box(
-        Modifier.size(box.dp)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = desc },
-        contentAlignment = Alignment.Center,
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(box.dp).semantics {
+            contentDescription = desc
+            role = Role.Button
+            if (!enabled) disabled()
+        },
+        enabled = enabled,
+        material = false,
+        minHeight = box.dp,
+        minWidth = box.dp,
+        backgroundColor = Color.Transparent,
     ) {
-        IconLine(icon, if (enabled) color else Line, size, 1.9f)
+        IconLine(icon, if (enabled) color else Dim, size, 1.9f)
     }
 }
 
 @Composable
 fun Link(text: String, color: Color = Body, icon: Glyph? = null, click: () -> Unit) {
-    HLine(
-        Modifier.clip(Soft)
-            .clickable(role = Role.Button, onClick = click)
-            .heightIn(min = 46.dp)
-            .padding(horizontal = 10.dp),
-        5,
+    Button(
+        onClick = click,
+        colors = ButtonDefaults.buttonColors(color = Color.Transparent, contentColor = color),
+        minWidth = 0.dp,
+        material = ButtonMaterial.None,
+        minHeight = 46.dp,
+        insideMargin = PaddingValues(horizontal = 10.dp),
     ) {
-        if (icon != null) IconLine(icon, color, 17)
+        if (icon != null) {
+            IconLine(icon, color, 17)
+            Spacer(Modifier.width(5.dp))
+        }
         Label(text, size = 14, color = color, weight = FontWeight.Medium)
     }
 }
@@ -170,44 +245,32 @@ fun Act(
     size: Int = 15,
     click: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(when {
-        height >= 52 -> 15.dp
-        height >= 48 -> 13.dp
-        else -> 11.dp
-    })
-    val color =
-        when {
-            !enabled -> Dim
-            style == Style.Main -> Paper
-            style == Style.DangerAlt -> Danger
-            style == Style.Text -> Body
-            else -> Ink
-        }
-    Row(
-        modifier
-            .heightIn(min = height.dp)
-            .clip(shape)
-            .background(
-                if (style == Style.Main) (if (enabled) Ink else Shade) else Color.Transparent
-            )
-            .then(
-                if (style == Style.Alt || style == Style.DangerAlt)
-                    Modifier.border(1.dp, if (style == Style.DangerAlt) RedLine else Line, shape)
-                else Modifier
-            )
-            .clickable(enabled = enabled, role = Role.Button, onClick = click)
-            .padding(horizontal = 5.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+    val haptic = rememberCouiHaptic()
+    val colors = when (style) {
+        Style.Main -> ButtonDefaults.buttonColorsPrimary()
+        Style.Alt -> ButtonDefaults.buttonColors()
+        Style.DangerAlt -> ButtonDefaults.buttonColors(color = Rose, contentColor = Danger)
+        Style.Text -> ButtonDefaults.buttonColors(color = Color.Transparent, contentColor = Active)
+    }
+    Button(
+        onClick = {
+            if (style == Style.Main) haptic(CouiHapticEffect.KeyboardTouch)
+            click()
+        },
+        modifier = modifier,
+        enabled = enabled,
+        colors = colors,
+        material = if (style == Style.Text) ButtonMaterial.None else ButtonMaterial.Auto,
+        minWidth = 0.dp,
+        minHeight = height.dp,
+        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
     ) {
-        if (icon != null) IconLine(icon, color, 18)
-        Label(
-            text,
-            size = size,
-            color = color,
-            weight = FontWeight.Medium,
-            align = TextAlign.Center,
-        )
+        val color = LocalContentColor.current
+        if (icon != null) {
+            IconLine(icon, color, 18)
+            Spacer(Modifier.width(6.dp))
+        }
+        Label(text, size = size, color = color, weight = FontWeight.Medium, align = TextAlign.Center)
     }
 }
 
@@ -218,47 +281,38 @@ fun Pill(text: String, icon: Glyph? = null, color: Color = Body, click: (() -> U
             Green -> Pale
             Gold -> Amber
             Danger -> Rose
-            else -> Paper
+            else -> Base
         }
-    val line =
-        when (color) {
-            Green -> GreenLine
-            Gold -> AmberLine
-            Danger -> RedLine
-            else -> Line
-        }
-    HLine(
-        Modifier.clip(Soft)
-            .background(bg)
-            .border(1.dp, line, Soft)
-            .tap(click)
-            .padding(horizontal = 7.dp, vertical = 3.dp),
-        4,
-    ) {
-        if (icon != null) IconLine(icon, color, 14)
-        Label(text, size = 12, color = color, weight = FontWeight.Medium)
+    if (click == null && icon == null) {
+        TagView(
+            text = text,
+            modifier = Modifier,
+            shape = CircleShape,
+            colors = TagViewColors(bg, color, Color.Transparent),
+            strokeWidth = 0.dp,
+            textSize = 12.dp,
+            insideMargin = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+        )
+        return
     }
+    Chip(
+        selected = false,
+        onClick = click ?: {},
+        label = text,
+        icon = icon?.let { { IconLine(it, color, 14) } },
+        minWidth = 0.dp,
+        minHeight = 28.dp,
+        maxWidth = 300.dp,
+        cornerRadius = 14.dp,
+        colors = ChipDefaults.chipColors(containerColor = bg, contentColor = color),
+        insideMargin = PaddingValues(horizontal = 10.dp),
+    )
 }
 
 @Composable
 fun Toggle(checked: Boolean, desc: String, enabled: Boolean = true, change: (Boolean) -> Unit) {
-    Box(
-        Modifier.size(42.dp, 48.dp)
-            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change)
-            .semantics { contentDescription = desc },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier.size(42.dp, 24.dp)
-                .background(if (!enabled) Dim else if (checked) Active else Line, CircleShape)
-                .padding(3.dp)
-        ) {
-            Box(
-                Modifier.align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
-                    .size(18.dp)
-                    .background(if (checked) Paper else Color.White, CircleShape)
-            )
-        }
+    Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+        Switch(checked, change, Modifier.semantics { contentDescription = desc }, enabled = enabled)
     }
 }
 
@@ -274,35 +328,26 @@ fun Entry(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     set: (String) -> Unit,
 ) {
-    var focus by remember { mutableStateOf(false) }
-    BasicTextField(
-        value,
-        set,
-        modifier
-            .onFocusChanged { focus = it.isFocused }
-            .semantics { contentDescription = description }
-            .heightIn(min = 48.dp)
-            .background(Subtle, Soft)
-            .border(if (focus) 1.35.dp else 1.dp, if (focus) Ink else Line, Soft)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+    TextField(
+        value = value,
+        onValueChange = set,
+        modifier = modifier.semantics { contentDescription = description }
+            .background(Base, Soft),
+        backgroundMode = TextFieldMode.None,
+        insideMargin = DpSize(14.dp, 11.dp),
+        minHeight = 48.dp,
+        label = hint,
         singleLine = !multi,
         keyboardOptions = keyboardOptions,
         minLines = minRows,
         maxLines = if (multi) 12 else 1,
         cursorBrush = SolidColor(Accent),
-        textStyle =
-            TextStyle(
-                color = Ink,
-                fontSize = 15.sp,
-                fontFamily = if (mono) Mono else FontFamily.SansSerif,
-                lineHeight = 23.sp,
-            ),
-        decorationBox = { field ->
-            Box(contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty()) Label(hint, color = Muted, lines = 1)
-                field()
-            }
-        },
+        textStyle = TextStyle(
+            color = Ink,
+            fontSize = 15.sp,
+            fontFamily = if (mono) Mono else FontFamily.SansSerif,
+            lineHeight = 23.sp,
+        ),
     )
 }
 
@@ -316,34 +361,27 @@ fun Search(
     leadingAction: (() -> Unit)? = null,
     onValue: (String) -> Unit,
 ) {
-    HLine(
-        modifier
-            .clip(Soft)
-            .background(Base)
-            .heightIn(min = 42.dp)
-            .padding(start = if (leadingAction == null) 12.dp else 0.dp, end = 4.dp),
-        if (leadingAction == null) 8 else 0,
-    ) {
-        if (leadingAction == null) IconLine(Glyph.Search, Muted, 18)
-        else TinyButton(Glyph.Search, uiText(R.string.full_text_search), Muted, 40, 18, onClick = leadingAction)
-        BasicTextField(
-            value,
-            onValue,
-            Modifier.weight(1f).semantics { contentDescription = description }.padding(vertical = 9.dp),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { submit?.invoke() ?: defaultKeyboardAction(ImeAction.Done) }),
-            cursorBrush = SolidColor(Accent),
-            textStyle = TextStyle(fontSize = 14.sp, color = Ink),
-            decorationBox = { field ->
-                Box(contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) Label(hint, color = Muted, lines = 1)
-                    field()
-                }
-            },
-        )
-        if (value.isNotEmpty()) TinyButton(Glyph.X, uiText(R.string.clear_search), Muted, 40, 18) { onValue("") }
-    }
+    val focus = LocalFocusManager.current
+    TextField(
+        value = value,
+        onValueChange = onValue,
+        modifier = modifier.semantics { contentDescription = description }.background(Paper, CircleShape),
+        backgroundMode = TextFieldMode.None,
+        insideMargin = DpSize(8.dp, 0.dp),
+        minHeight = 44.dp,
+        singleLine = true,
+        label = hint,
+        textStyle = TextStyle(color = Ink, fontSize = 15.sp, lineHeight = 21.sp),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { submit?.invoke() ?: focus.clearFocus() }),
+        leadingIcon = {
+            if (leadingAction == null) IconLine(Glyph.Search, Muted, 18)
+            else TinyButton(Glyph.Search, uiText(R.string.full_text_search), Muted, 40, 18, onClick = leadingAction)
+        },
+        trailingIcon = if (value.isEmpty()) null else ({
+            TinyButton(Glyph.X, uiText(R.string.clear_search), Muted, 40, 18) { onValue("") }
+        }),
+    )
 }
 
 @Composable
@@ -353,78 +391,28 @@ fun Tabs(
     action: @Composable () -> Unit = {},
     select: (Int) -> Unit,
 ) {
-    Box {
-        HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = Hair)
-        HLine(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(IntrinsicSize.Min), 0) {
-            options.forEachIndexed { i, name ->
-                val on = index == i
-                Box(
-                    Modifier.weight(if (options.size >= 5) name.length.coerceIn(2, 4).toFloat() + 0.8f else 1f)
-                        .fillMaxHeight().heightIn(min = 48.dp)
-                        .selectable(on, role = Role.Tab) { select(i) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Label(
-                        name,
-                        Modifier.padding(vertical = 10.dp),
-                        14,
-                        if (on) Ink else Muted,
-                        on,
-                        align = TextAlign.Center,
-                    )
-                    if (on)
-                        Box(
-                            Modifier.align(Alignment.BottomCenter)
-                                .size(24.dp, 3.dp)
-                                .background(Accent, CircleShape)
-                        )
-                }
-            }
-            action()
-        }
+    HLine(Modifier.fillMaxWidth(), 0) {
+        TabRow(
+            tabs = options,
+            selectedTabIndex = index,
+            onTabSelected = select,
+            modifier = Modifier.weight(1f),
+            horizontalMargin = 12.dp,
+            height = 48.dp,
+        )
+        action()
     }
 }
 
 @Composable
-fun Segments(
-    options: List<String>, index: Int, height: Int = 42,
-    icons: List<Glyph> = emptyList(), select: (Int) -> Unit,
-) {
-    HLine(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(Soft).background(Base).padding(3.dp),
-        2,
-    ) {
-        options.forEachIndexed { i, name ->
-            val selected = i == index
-            HLine(
-                Modifier.weight(1f)
-                    .fillMaxHeight()
-                    .heightIn(min = (height - 6).dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (selected) Paper else Color.Transparent)
-                    .selectable(selected, role = Role.RadioButton) { select(i) }
-                    .padding(horizontal = 2.dp, vertical = 6.dp),
-                5,
-            ) {
-                Spacer(Modifier.weight(1f))
-                icons.getOrNull(i)?.let { IconLine(it, if (selected) Active else Muted, 17, if (selected) 2.3f else 1.8f) }
-                Label(
-                    name,
-                    size = if (icons.isEmpty()) 13 else 14,
-                    color = if (selected) Ink else Muted,
-                    weight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    align = TextAlign.Center,
-                )
-                Spacer(Modifier.weight(1f))
-            }
-        }
-    }
+fun Segments(options: List<String>, index: Int, height: Int = 42, select: (Int) -> Unit) {
+    SegmentButton(options, index, select, Modifier.fillMaxWidth(), responsiveWidthEnabled = false, height = height.dp)
 }
 
 @Composable
 fun Section(title: String, sub: String = "", action: @Composable () -> Unit = {}) {
     HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 46.dp)) {
-        Label(title, Modifier.weight(1f), 15, bold = true)
+        SmallTitle(title, Modifier.weight(1f), textColor = Muted, insideMargin = PaddingValues(vertical = 8.dp))
         if (sub.isNotEmpty())
             Label(sub, Modifier.widthIn(max = 158.dp), size = 13, color = Muted, lines = 2)
         action()
@@ -440,28 +428,22 @@ fun InfoRow(
     icon: Glyph? = null,
     click: (() -> Unit)? = null,
 ) {
-    HLine(
-        Modifier.fillMaxWidth().tap(click).gutter().heightIn(min = 55.dp).padding(vertical = 8.dp)
+    BasicComponent(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 55.dp),
+        startAction = icon?.let { { IconLine(it, Body, 19) } },
+        endIcon = if (click != null) ({ IconLine(Glyph.ChevronRight, Faint, 17) }) else null,
+        insideMargin = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+        onClick = click,
     ) {
-        if (icon != null) IconLine(icon, Body, 19)
-        Label(
-            title,
-            Modifier.widthIn(max = 148.dp),
-            size = 15,
-            color = if (click != null) Body else Muted,
-        )
-        Label(
-            value,
-            Modifier.weight(1f),
-            size = if (mono) 14 else 15,
-            color = color,
-            mono = mono,
-            weight = FontWeight.Medium,
-            align = TextAlign.End,
-        )
-        if (click != null) IconLine(Glyph.ChevronRight, Faint, 17)
+        HLine(Modifier.fillMaxWidth()) {
+            Label(title, Modifier.widthIn(max = 148.dp), size = 15, color = if (click != null) Body else Muted)
+            Label(
+                value, Modifier.weight(1f), size = if (mono) 14 else 15, color = color, mono = mono,
+                weight = FontWeight.Medium, align = TextAlign.End,
+            )
+        }
     }
-    DividerLine()
+    if (!LocalGroupedRows.current) DividerLine()
 }
 
 @Composable
@@ -478,15 +460,18 @@ fun Note(text: String, warning: Boolean = false) {
 @Composable
 fun Empty(icon: Glyph, title: String, hint: String, action: @Composable () -> Unit = {}) {
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 54.dp, horizontal = 28.dp),
+        Modifier.fillMaxWidth().pageEntrance(distance = 0.035f).padding(vertical = 34.dp, horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        IconLine(icon, Muted, 36, 1.7f)
-        Gap(26)
-        Label(title, size = 18, bold = true, align = TextAlign.Center)
-        Gap(14)
-        Label(hint, color = Muted, align = TextAlign.Center)
-        Gap(30)
+        EmptyState(
+            title = title,
+            subtitle = hint,
+            modifier = Modifier.fillMaxWidth(),
+            illustrationWidth = 36.dp,
+            illustrationHeight = 62.dp,
+            illustration = { IconLine(icon, Muted, 36, 1.7f) },
+        )
+        Gap(20)
         action()
     }
 }
@@ -500,20 +485,23 @@ fun Confirm(
     preview: @Composable () -> Unit = {},
     accept: () -> Unit,
 ) {
-    Sheet(title, close, footer = {
-        Footer(yes, uiText(R.string.cancel), close) {
-            close()
-            accept()
-        }
-    }) {
-        Column(Modifier.gutter().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Label(detail, size = 15, color = Body)
-            preview()
-        }
+    WindowDialog(
+        show = true,
+        title = title,
+        summary = detail,
+        onDismissRequest = close,
+        customContent = preview,
+    ) {
+        DialogButtonBar(
+            negative = DialogButtonBarAction(uiText(R.string.cancel), onClick = close),
+            positive = DialogButtonBarAction(yes, recommended = true) {
+                close()
+                accept()
+            },
+        )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Sheet(
     title: String,
@@ -526,16 +514,29 @@ fun Sheet(
     footer: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    ModalBottomSheet(
+    val blur = android.os.Build.VERSION.SDK_INT >= 31 && LocalView.current.isHardwareAccelerated &&
+        LocalView.current.context.getSystemService(android.view.WindowManager::class.java).isCrossWindowBlurEnabled
+    WindowBottomSheet(
+        show = true,
         onDismissRequest = close,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Paper,
-        scrimColor = LocalPalette.current.veil,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = {
-            Box(Modifier.padding(top = 9.dp, bottom = 3.dp).size(34.dp, 4.dp).background(Line, CircleShape))
-        },
+        showDragHandle = true,
+        backgroundColor = COUITheme.colorScheme.surface.copy(alpha = if (blur) 0.86f else 1f),
+        materialStroke = true,
+        insideMargin = DpSize.Zero,
     ) {
+        if (blur && android.os.Build.VERSION.SDK_INT >= 31) {
+            val view = LocalView.current
+            val window = remember(view) {
+                generateSequence(view.parent) { it.parent }.filterIsInstance<DialogWindowProvider>().firstOrNull()?.window
+            }
+            val radius = with(LocalDensity.current) { 24.dp.roundToPx() }
+            if (window != null) DisposableEffect(window, radius) {
+                val flags = android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                window.addFlags(flags)
+                window.attributes = window.attributes.apply { blurBehindRadius = radius }
+                onDispose { window.clearFlags(flags) }
+            }
+        }
         // Keep both anchors stable while an asynchronous file preview is loading.
         // On short displays the sheet still respects the available height and scrolls.
         val frame = if (previewHeight.isSpecified) modifier.height(previewHeight) else modifier
@@ -544,8 +545,13 @@ fun Sheet(
             val ime = WindowInsets.ime.getBottom(this)
             ime > 0 && LocalWindowInfo.current.containerSize.height - ime < 240.dp.roundToPx()
         }
-        Column(frame.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-            if (!inputOnly) HLine(Modifier.padding(start = 18.dp, end = 8.dp)) {
+        // COUI consumes the IME lift. Apply only the remaining safe space inside the panel.
+        Column(
+            frame.fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                .padding(bottom = if (inputOnly) 0.dp else 8.dp),
+        ) {
+            if (!inputOnly) HLine(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 18.dp, end = 8.dp)) {
                 Label(title, Modifier.weight(1f), 18, bold = true, lines = 2)
                 headerAction()
                 TinyButton(Glyph.X, uiText(R.string.close), Muted, onClick = close)
@@ -555,7 +561,7 @@ fun Sheet(
                     Modifier.fillMaxWidth()
                         .weight(1f, fill = previewHeight.isSpecified)
                         .verticalScroll(rememberScrollState())
-                        .padding(bottom = 12.dp),
+                        .padding(top = 4.dp, bottom = 12.dp),
                     content = content,
                 )
             } else {
@@ -572,16 +578,20 @@ fun AppBar(
     back: (() -> Unit)? = null,
     action: @Composable RowScope.() -> Unit = {},
 ) {
-    HLine(Modifier.fillMaxWidth().heightIn(min = if (back == null) 60.dp else 56.dp).padding(end = 7.dp), 0) {
-        if (back != null) TinyButton(Glyph.ArrowLeft, uiText(R.string.back), box = 56, size = 24, onClick = back)
-        Label(
-            title,
-            Modifier.weight(1f).padding(start = if (back == null) 18.dp else 4.dp),
-            if (back == null) 24 else 18,
-            bold = true, lines = 2,
+    if (back == null) {
+        TopAppBar(
+            title = title, actions = action, defaultWindowInsetsPadding = false,
+            showDivider = false, expandedHeight = 92.dp,
         )
-        action()
+        return
     }
+    SmallTopAppBar(
+        title = title,
+        navigationIcon = { TinyButton(Glyph.ArrowLeft, uiText(R.string.back), onClick = back) },
+        actions = action,
+        defaultWindowInsetsPadding = false,
+        showDivider = false,
+    )
 }
 
 @Composable
@@ -592,19 +602,20 @@ fun Page(
     footer: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    BackHandler(onBack = back)
-    Column(Modifier.fillMaxSize().background(Paper)) {
+    BackHandler(enabled = LocalPageActive.current, onBack = back)
+    val motion = if (LocalStackTransition.current) Modifier else Modifier.pageEntrance(distance = 0.42f)
+    Column(motion.fillMaxSize().background(CanvasColor).padding(bottom = LocalWorkspaceBottom.current)) {
         AppBar(title, back, action)
-        DividerLine(false)
-        Column(Modifier.fillMaxWidth().weight(1f), content = content)
-        footer()
+        CompositionLocalProvider(LocalWorkspaceBottom provides 0.dp) {
+            Column(Modifier.fillMaxWidth().weight(1f), content = content)
+            footer()
+        }
     }
 }
 
 @Composable
 fun FooterRow(content: @Composable RowScope.() -> Unit) {
-    DividerLine(false)
-    HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 10.dp), 10, content)
+    HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 10.dp), 12, content)
 }
 
 @Composable
@@ -619,18 +630,18 @@ fun Footer(
         if (alt.isNotEmpty())
             Act(
                 alt,
-                Modifier.weight(133f),
+                Modifier.weight(1f),
                 if (alt == uiText(R.string.cancel)) Style.Text else Style.Alt,
                 click = back,
             )
-        Act(main, Modifier.weight(227f), enabled = enabled, click = click)
+        Act(main, Modifier.weight(1f), enabled = enabled, click = click)
     }
 }
 
 @Composable
-fun Scroll(content: @Composable ColumnScope.() -> Unit) {
+fun Scroll(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = LocalWorkspaceBottom.current + 16.dp),
         content = content,
     )
 }

@@ -122,33 +122,35 @@ internal fun PresetSheet(
         if (criteria.tags?.keys?.isNotEmpty() == true) Note(uiText(R.string.presets_store_selected_tag_text_and))
         if (criteria.since > 0) Note(uiText(R.string.time_marker_ranges_are_excluded_from))
         if (presets.isNotEmpty()) Section(uiText(R.string.select_preset), uiText(R.string.adjust_after_selecting))
-        presets.forEach { preset ->
-            HLine(Modifier.fillMaxWidth().clickable(enabled = !busy) {
-                busy = true
-                scope.launch {
-                    try {
-                        val filter = preset.applyTo(app)
-                        if (app.viewedSession != session) return@launch
-                        apply(filter, preset.category)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        problem = e.message ?: uiText(R.string.cant_apply_preset)
-                    } finally {
-                        busy = false
+        if (presets.isNotEmpty()) GroupCard {
+            presets.forEachIndexed { index, preset ->
+                if (index > 0) DividerLine()
+                HLine(Modifier.fillMaxWidth().clickable(enabled = !busy) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            val filter = preset.applyTo(app)
+                            if (app.viewedSession != session) return@launch
+                            apply(filter, preset.category)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            problem = e.message ?: uiText(R.string.cant_apply_preset)
+                        } finally {
+                            busy = false
+                        }
                     }
+                }.gutter().padding(vertical = 8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Label(preset.name, bold = true)
+                        Gap(4)
+                        val kind = listOf(uiText(R.string.all), "HTTP", uiText(R.string.connections), uiText(R.string.errors))[preset.category]
+                        Label("$kind · ${preset.criteria.order.label}" + if (preset.search != null) uiText(R.string.filterpresets_full_text_search) else "",
+                            color = Muted, size = 13)
+                    }
+                    TinyButton(Glyph.CircleMinus, uiText(R.string.delete_preset, preset.name), Danger, enabled = !busy) { removing = preset }
                 }
-            }.gutter().padding(vertical = 8.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Label(preset.name, bold = true)
-                    Gap(4)
-                    val kind = listOf(uiText(R.string.all), "HTTP", uiText(R.string.connections), uiText(R.string.errors))[preset.category]
-                    Label("$kind · ${preset.criteria.order.label}" + if (preset.search != null) uiText(R.string.filterpresets_full_text_search) else "",
-                        color = Muted, size = 13)
-                }
-                TinyButton(Glyph.CircleMinus, uiText(R.string.delete_preset, preset.name), Danger, enabled = !busy) { removing = preset }
             }
-            DividerLine()
         }
     }
     removing?.let { preset ->

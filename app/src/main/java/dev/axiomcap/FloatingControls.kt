@@ -131,13 +131,13 @@ internal class FloatingControls(private val app: CapApp) {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
-                setColor(0xff191a1c.toInt())
+                cornerRadius = dp(22).toFloat()
+                setColor(0xff1e1e1e.toInt())
             }
         }
         val controls = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
         val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-        val accent = 0xffffaa83.toInt()
+        val accent = 0xff83baff.toInt()
         val heading = button("●  0", accent, Grip()) {
             controls.isVisible = !controls.isVisible
             box.post { reposition() }
@@ -156,7 +156,7 @@ internal class FloatingControls(private val app: CapApp) {
                 refresh()
             } else feedback(uiText(R.string.switch_failed))
         }
-        fun divider() = View(context).apply { setBackgroundColor(0xff414245.toInt()) }
+        fun divider() = View(context).apply { setBackgroundColor(0xff3a3a3c.toInt()) }
         controls.addView(button(uiText(R.string.add_marker), accent) {
             feedback(if (app.capture.mark() != null) uiText(R.string.marked) else uiText(R.string.marker_failed))
         })

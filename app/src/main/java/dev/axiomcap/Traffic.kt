@@ -5,19 +5,20 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.FloatingActionButton
+import io.github.suqi8.coui.kmp.theme.LocalContentColor
 import java.util.Locale
 import kotlin.math.*
 import kotlinx.coroutines.*
@@ -128,34 +129,29 @@ internal fun Traffic(nav: WorkspaceNavigator, change: (String) -> Unit) {
 private fun ColumnScope.Idle(nav: WorkspaceNavigator, start: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
         val compact = maxHeight < 560.dp || maxWidth / LocalDensity.current.fontScale < 320.dp
+        val bottom = LocalWorkspaceBottom.current
+        val clearance = bottom + 88.dp
         if (maxWidth >= 620.dp && maxHeight < 560.dp) {
-            // Keep the target and start action together on short landscape displays.
             Row(Modifier.fillMaxSize()) {
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                        TargetCard(nav, compact = true)
-                        StartNotices(nav)
-                    }
-                    StartButton(nav, compact = true, showHint = false, start)
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = bottom + 12.dp)) {
+                    TargetCard(nav, compact = true)
+                    StartNotices(nav)
                 }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = clearance)) {
                     CaptureSettings(nav, compact = true)
                 }
             }
         } else {
-            val showHint = maxHeight >= 380.dp
-            Column(Modifier.fillMaxSize()) {
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
-                    if (!compact) Gap(12)
-                    TargetCard(nav, compact)
-                    Gap(if (compact) 6 else 14)
-                    CaptureSettings(nav, compact)
-                    StartNotices(nav)
-                    Gap(12)
-                }
-                StartButton(nav, compact, showHint, start)
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = clearance)) {
+                if (!compact) Gap(6)
+                TargetCard(nav, compact)
+                Gap(if (compact) 6 else 10)
+                CaptureSettings(nav, compact)
+                Gap(if (compact) 6 else 10)
+                StartNotices(nav)
             }
         }
+        StartButton(nav, Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = bottom + 12.dp), start)
     }
 }
 
@@ -175,12 +171,12 @@ private fun TargetCard(nav: WorkspaceNavigator, compact: Boolean) {
             AppIcon(setup.target, if (compact) 40 else 52)
             Column(Modifier.weight(1f)) {
                 Label(target, size = if (compact) 17 else 19, bold = true, lines = 1)
-                Gap(3)
+                Gap(if (compact) 3 else 5)
                 Label(if (compact && allApps) uiText(R.string.excludes_axiomcap) else setup.targetDetail(),
                     size = 13, color = Muted, lines = 2)
             }
             HLine(space = 3) {
-                Label(uiText(R.string.change), color = Active, weight = FontWeight.Medium)
+                Label(uiText(R.string.change), Modifier.widthIn(max = 72.dp), color = Active, weight = FontWeight.Medium, lines = 1)
                 IconLine(Glyph.ChevronRight, Active, 17)
             }
         }
@@ -280,36 +276,38 @@ private fun StartNotices(nav: WorkspaceNavigator) {
 }
 
 @Composable
-private fun StartButton(nav: WorkspaceNavigator, compact: Boolean, showHint: Boolean, start: () -> Unit) {
+private fun StartButton(nav: WorkspaceNavigator, modifier: Modifier, start: () -> Unit) {
     val app = nav.app
     val setup = app.setup
     val invalid = !app.busy && !app.canStartCapture
-    val next = if (setup.target.isBlank()) uiText(R.string.switch_to_the_app_you_want) else uiText(R.string.open, setup.displayName())
-    if (showHint && setup.apps.ready) Label(
-        if (compact) uiText(R.string.after_starting_switch_to_the_target) else uiText(R.string.capture_tip, next),
-        Modifier.fillMaxWidth().gutter().padding(vertical = 6.dp), 13, Muted, align = TextAlign.Center, lines = 2,
-    )
-    Act(
-        when {
-            app.busy -> uiText(R.string.switching)
-            !setup.apps.ready -> uiText(R.string.select_target_apps)
-            invalid -> uiText(R.string.check_capture_method)
-            else -> uiText(R.string.start_capture)
+    val label = when {
+        app.busy -> uiText(R.string.switching)
+        !setup.apps.ready -> uiText(R.string.select_target_apps)
+        invalid -> uiText(R.string.check_capture_method)
+        else -> uiText(R.string.start_capture)
+    }
+    FloatingActionButton(
+        modifier = modifier.size(60.dp).semantics {
+            text = AnnotatedString(label)
+            if (app.busy) disabled()
         },
-        Modifier.fillMaxWidth().gutter().padding(top = 6.dp, bottom = if (compact) 9.dp else 15.dp),
-        enabled = !app.busy, icon = if (invalid) Glyph.Settings2 else Glyph.Play, height = 52, size = 16,
+        enabled = !app.busy,
+        onClick = {
+            when {
+                !setup.apps.ready -> nav.push(WorkspacePage.TARGET)
+                invalid -> nav.push(WorkspacePage.METHOD)
+                else -> start()
+            }
+        },
     ) {
-        when {
-            !setup.apps.ready -> nav.push(WorkspacePage.TARGET)
-            invalid -> nav.push(WorkspacePage.METHOD)
-            else -> start()
-        }
+        if (app.busy) IconLine(Glyph.Clock, LocalContentColor.current, 24)
+        else IconLine(if (invalid) Glyph.Settings2 else Glyph.Play, LocalContentColor.current, 26)
     }
 }
 
 @Composable
 private fun HomeTitle(title: String, compact: Boolean) {
-    Label(title, Modifier.gutter().padding(top = if (compact) 6.dp else 14.dp, bottom = if (compact) 6.dp else 10.dp),
+    Label(title, Modifier.gutter().padding(top = if (compact) 6.dp else 10.dp, bottom = if (compact) 6.dp else 8.dp),
         if (compact) 14 else 16, bold = true)
 }
 
@@ -341,9 +339,9 @@ private fun CaptureEffects(nav: WorkspaceNavigator) {
 private fun MonitorTitle(app: CapApp) {
     val setup = app.captureSetup
     val live = app.debug
-    HLine(Modifier.fillMaxWidth(), 8) {
+    HLine(Modifier.fillMaxWidth(), 6) {
         AppIcon(setup.target, 30)
-        HLine(Modifier.weight(1f), 6) {
+        HLine(Modifier.weight(1f), 5) {
             Label(setup.displayName(), Modifier.weight(1f, false), 17, bold = true, lines = 1)
             IconLine(Glyph.Info, Muted, 16)
         }
@@ -351,8 +349,9 @@ private fun MonitorTitle(app: CapApp) {
         else if (live) Box(Modifier.size(14.dp).background(Wash, CircleShape), contentAlignment = Alignment.Center) {
             Box(Modifier.size(7.dp).background(Accent, CircleShape))
         }
-        Label(if (live) app.captureStatus else uiText(R.string.stopped), size = 13, color = Body)
-        Label(elapsed(app.started, if (live) rememberNow() else app.stopped), size = 13, mono = true)
+        Label(if (live) app.captureStatus else uiText(R.string.stopped), Modifier.widthIn(max = 90.dp),
+            size = 13, color = Body, lines = 2)
+        Label(elapsed(app.started, if (live) rememberNow() else app.stopped), size = 13, mono = true, lines = 1)
     }
 }
 
@@ -364,7 +363,7 @@ private fun CaptureMonitor(nav: WorkspaceNavigator) {
     Column(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = uiText(R.string.view_capture)) {
             nav.push(WorkspacePage.SESSION)
-        }.gutter().padding(top = 12.dp, bottom = 20.dp),
+        }.gutter().padding(top = 10.dp, bottom = 14.dp),
     ) {
         MonitorTitle(app)
         if (live && app.showRate && setup.capabilities.supportsRate) {
@@ -372,14 +371,14 @@ private fun CaptureMonitor(nav: WorkspaceNavigator) {
             RateChart(app)
         } else {
             if (!live) {
-                Gap(16)
+                Gap(12)
                 DividerLine(false)
             }
-            Gap(if (live) 10 else 14)
+            Gap(if (live) 10 else 12)
             HLine {
-                Label(uiText(R.string.capture_method_count, setup.backendLabel, app.captureCount()), Modifier.weight(1f), 13, Muted)
+                Label(uiText(R.string.capture_method_count, setup.backendLabel, app.captureCount()), Modifier.weight(1f), 13, Muted, lines = 2)
                 Label(if (live && !setup.capabilities.controlsTraffic) uiText(R.string.read_only_mode) else app.sessionStatus(app.session),
-                    size = 13, weight = FontWeight.Medium)
+                    Modifier.widthIn(max = 128.dp), size = 13, weight = FontWeight.Medium, lines = 2)
             }
         }
     }
@@ -407,24 +406,30 @@ internal fun CaptureSessionSheet(app: CapApp, close: () -> Unit) {
     val setup = app.captureSetup
     var showApps by rememberSaveable { mutableStateOf(false) }
     Sheet(uiText(R.string.current_capture), close) {
-        HLine(Modifier.fillMaxWidth().tap(if (setup.apps.extended) ({ showApps = true }) else null)
-            .gutter().padding(vertical = 12.dp), 12) {
-            AppIdentity(setup.target, setup.displayName(), setup.targetDetail())
-            Tag(if (app.debug) app.captureStatus else app.sessionStatus(app.session), if (app.debug) Tone.ORANGE else Tone.NEUTRAL)
-            if (setup.apps.extended) IconLine(Glyph.ChevronRight, Muted, 17)
-        }
-        DividerLine()
-        InfoRow(uiText(R.string.capture_method), setup.backendLabel)
-        InfoRow("HTTPS", when {
-            !setup.capabilities.controlsTraffic -> uiText(R.string.passive_ebpf)
-            !setup.https || app.httpsPolicy.bypass -> uiText(R.string.encrypted_passthrough)
-            else -> uiText(R.string.inspect_if_possible)
-        })
-        InfoRow(uiText(R.string.duration), elapsed(app.started, if (app.debug) rememberNow() else app.stopped), mono = true)
-        InfoRow(uiText(R.string.total_records), uiText(R.string.count_records, app.captureCount()))
-        app.storedStatus(app.session)?.let { status ->
-            InfoRow(uiText(R.string.written_so_far), status.label)
-            if (status.warning.isNotBlank()) Note(status.warning, true)
+        GroupCard {
+            HLine(Modifier.fillMaxWidth().tap(if (setup.apps.extended) ({ showApps = true }) else null)
+                .gutter().padding(vertical = 12.dp), 12) {
+                AppIdentity(setup.target, setup.displayName(), setup.targetDetail())
+                Tag(if (app.debug) app.captureStatus else app.sessionStatus(app.session), if (app.debug) Tone.ORANGE else Tone.NEUTRAL)
+                if (setup.apps.extended) IconLine(Glyph.ChevronRight, Muted, 17)
+            }
+            DividerLine()
+            InfoRow(uiText(R.string.capture_method), setup.backendLabel)
+            DividerLine()
+            InfoRow("HTTPS", when {
+                !setup.capabilities.controlsTraffic -> uiText(R.string.passive_ebpf)
+                !setup.https || app.httpsPolicy.bypass -> uiText(R.string.encrypted_passthrough)
+                else -> uiText(R.string.inspect_if_possible)
+            })
+            DividerLine()
+            InfoRow(uiText(R.string.duration), elapsed(app.started, if (app.debug) rememberNow() else app.stopped), mono = true)
+            DividerLine()
+            InfoRow(uiText(R.string.total_records), uiText(R.string.count_records, app.captureCount()))
+            app.storedStatus(app.session)?.let { status ->
+                DividerLine()
+                InfoRow(uiText(R.string.written_so_far), status.label)
+                if (status.warning.isNotBlank()) Note(status.warning, true)
+            }
         }
     }
     if (showApps) SessionAppsSheet(app, setup.apps, live = false) { showApps = false }

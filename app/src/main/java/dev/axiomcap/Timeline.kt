@@ -45,7 +45,7 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
             Empty(Glyph.Activity, uiText(R.string.no_http_requests_to_show), uiText(R.string.switch_to_the_entire_session_or))
         } else if (tab == 2) {
             Note(uiText(R.string.sorted_by_descending_endpoint_p95_tap))
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize().pageEntrance(tab)) {
                 items(timeline.routes, key = { it.first.scope.let { s -> s.origin + " " + s.label } }) { (route, latency) ->
                     Column(Modifier.fillMaxWidth().clickable {
                         app.filter = (if (all) RecordFilter() else app.filter.effective).copy(site = route.scope)
@@ -90,7 +90,7 @@ internal fun TimelinePage(app: CapApp, close: () -> Unit, apply: () -> Unit = cl
                 Spacer(Modifier.weight(1f))
                 Label((if (ranked) "" else "+") + span.durationLabel(), mono = true, size = 12)
             }
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize().pageEntrance(tab)) {
                 if (order.isEmpty()) item {
                     Empty(Glyph.Activity, uiText(R.string.no_requests_to_rank), uiText(R.string.only_completed_requests_with_an_upstream))
                 }

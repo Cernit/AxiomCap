@@ -1,13 +1,13 @@
 package dev.axiomcap
 
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.suqi8.coui.kmp.theme.COUITheme
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -98,7 +98,7 @@ class CaptureMethodGuideTest {
         val preview = mutableStateOf<RootCoverage?>(null)
         ui.runOnUiThread {
             ui.activity.setContent {
-                MaterialTheme(colorScheme = theme) {
+                COUITheme(colors = theme) {
                     CaptureMethodGuide(Backend.ROOT_PROXY, live.value, coverage.value, preview.value) {}
                 }
             }
@@ -126,7 +126,7 @@ class CaptureMethodGuideTest {
         val check = mutableStateOf(RootCheck(CaptureApps.All, issue = "未获得 Root 权限"))
         ui.runOnUiThread {
             ui.activity.setContent {
-                MaterialTheme(colorScheme = theme) {
+                COUITheme(colors = theme) {
                     Sheet("Root 转发检测", {}) { RootCheckDetails(app, check.value) }
                 }
             }

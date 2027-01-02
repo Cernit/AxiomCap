@@ -2,12 +2,7 @@ package dev.axiomcap
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
@@ -25,6 +20,35 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.*
+import io.github.suqi8.coui.kmp.basic.BasicComponent
+import io.github.suqi8.coui.kmp.basic.Button
+import io.github.suqi8.coui.kmp.basic.ButtonDefaults
+import io.github.suqi8.coui.kmp.basic.ButtonMaterial
+import io.github.suqi8.coui.kmp.basic.Card
+import io.github.suqi8.coui.kmp.basic.CardDefaults
+import io.github.suqi8.coui.kmp.basic.CardListGroup
+import io.github.suqi8.coui.kmp.basic.DropdownImpl
+import io.github.suqi8.coui.kmp.basic.DropdownItem
+import io.github.suqi8.coui.kmp.basic.FloatingNavigationBar
+import io.github.suqi8.coui.kmp.basic.FloatingNavigationBarItem
+import io.github.suqi8.coui.kmp.basic.FloatingToolbar
+import io.github.suqi8.coui.kmp.basic.ListPopupColumn
+import io.github.suqi8.coui.kmp.basic.TagView
+import io.github.suqi8.coui.kmp.basic.TagViewColors
+import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.basic.TopTips
+import io.github.suqi8.coui.kmp.basic.TopTipsColors
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.AppRecording
+import io.github.suqi8.coui.kmp.icon.extended.GridView
+import io.github.suqi8.coui.kmp.icon.extended.ListView
+import io.github.suqi8.coui.kmp.icon.extended.Recent
+import io.github.suqi8.coui.kmp.icon.extended.Replace
+import io.github.suqi8.coui.kmp.icon.extended.Tune
+import io.github.suqi8.coui.kmp.preference.ArrowPreference
+import io.github.suqi8.coui.kmp.utils.CouiHapticEffect
+import io.github.suqi8.coui.kmp.utils.rememberCouiHaptic
+import io.github.suqi8.coui.kmp.window.WindowListPopup
 
 internal enum class Tone {
     NEUTRAL, ORANGE, BLUE, GREEN, VIOLET, RED, GOLD;
@@ -50,23 +74,27 @@ internal enum class Tone {
     }
 }
 
+internal val LocalGroupedRows = staticCompositionLocalOf { false }
+
 @Composable
 internal fun GroupCard(
     modifier: Modifier = Modifier,
     background: Color = Paper,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        modifier.fillMaxWidth().gutter().clip(shape).background(background).border(1.dp, Hair, shape),
-        content = content,
-    )
+    Card(
+        modifier = modifier.fillMaxWidth().gutter(),
+        cornerRadius = 22.dp,
+        colors = CardDefaults.defaultColors(color = background),
+    ) {
+        CompositionLocalProvider(LocalGroupedRows provides true) { content() }
+    }
 }
 
 @Composable
 internal fun Symbol(glyph: Glyph, tone: Tone = Tone.NEUTRAL, size: Int = 35) {
     Box(
-        Modifier.size(size.dp).background(tone.background, RoundedCornerShape(31)),
+        Modifier.size(size.dp).background(tone.background, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         IconLine(glyph, tone.ink, if (size >= 44) 23 else 18)
@@ -85,54 +113,57 @@ internal fun Setting(
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
-    HLine(
-        Modifier.fillMaxWidth().tap(onClick)
-            .heightIn(min = if (tall) 74.dp else 57.dp)
-            .padding(horizontal = 14.dp, vertical = if (trailing == null) 11.dp else 5.dp),
-        11,
-    ) {
-        if (icon != null) Symbol(icon, tone)
-        Column(Modifier.weight(1f)) {
-            Label(title, size = 15, weight = FontWeight.Medium)
-            if (subtitle.isNotEmpty()) {
-                Gap(2)
-                Label(subtitle, size = 13, color = Muted)
-            }
-        }
+    val row = Modifier.fillMaxWidth().heightIn(min = if (tall) 74.dp else 56.dp)
+    val start: (@Composable () -> Unit)? = icon?.let { glyph -> { Symbol(glyph, tone) } }
+    val end: @Composable RowScope.() -> Unit = {
         if (trailing != null) trailing()
-        else HLine(space = 4) {
-            if (value.isNotEmpty())
-                Label(value, Modifier.widthIn(max = 122.dp), size = 13, color = valueColor, align = TextAlign.End)
-            if (onClick != null) IconLine(Glyph.ChevronRight, Faint, 16)
+        else if (value.isNotEmpty()) {
+            Label(value, Modifier.widthIn(max = 122.dp), size = 14, color = valueColor, align = TextAlign.End)
         }
     }
+    val summary = subtitle.ifEmpty { null }
+    if (onClick != null && trailing == null) {
+        ArrowPreference(
+            title = title, modifier = row, summary = summary,
+            startAction = start, endActions = end, onClick = onClick,
+        )
+        return
+    }
+    BasicComponent(
+        modifier = row, title = title, summary = summary,
+        startAction = start, endActions = end, onClick = onClick,
+    )
 }
 
 @Composable
 internal fun Notice(
     text: String, tone: Tone = Tone.NEUTRAL, icon: Glyph = Glyph.Info, click: (() -> Unit)? = null,
 ) {
-    Row(
-        Modifier.fillMaxWidth().gutter().padding(vertical = 9.dp)
-            .clip(Soft).background(tone.background).tap(click).padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(Modifier.padding(top = 2.dp)) { IconLine(icon, tone.ink, 16) }
-        Label(text, Modifier.weight(1f), 13, tone.ink)
-        if (click != null) IconLine(Glyph.ChevronRight, tone.ink, 16)
-    }
+    TopTips(
+        text = text,
+        modifier = Modifier.fillMaxWidth().gutter().tap(click),
+        startIcon = { IconLine(icon, tone.ink, 16) },
+        colors = TopTipsColors(
+            containerColor = tone.background,
+            titleColor = tone.ink,
+            contentColor = tone.ink,
+            actionColor = Color.Transparent,
+            actionContentColor = tone.ink,
+            closeButtonColor = Color.Transparent,
+            closeIconColor = tone.ink,
+        ),
+    )
 }
 
 @Composable
 internal fun Tag(text: String, tone: Tone = Tone.NEUTRAL, code: Boolean = false) {
-    Label(
-        text,
-        Modifier.background(tone.background, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp),
-        if (code) 13 else 12,
-        tone.ink,
-        bold = code,
-        mono = code,
-        weight = if (code) FontWeight.SemiBold else FontWeight.Medium,
+    TagView(
+        text = text,
+        shape = CircleShape,
+        colors = TagViewColors(tone.background, tone.ink, Color.Transparent),
+        strokeWidth = 0.dp,
+        textSize = if (code) 13.dp else 12.dp,
+        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
     )
 }
 
@@ -170,8 +201,19 @@ internal fun Endpoint(path: String, modifier: Modifier = Modifier, size: Int = 1
 
 @Composable
 internal fun Dock(content: @Composable RowScope.() -> Unit) {
-    androidx.compose.material3.HorizontalDivider(color = Hair)
-    HLine(Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 6.dp), 3, content)
+    FloatingToolbar(
+        modifier = Modifier.fillMaxWidth(),
+        color = Paper,
+        outSidePadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -179,13 +221,16 @@ internal fun DockAction(
     title: String, icon: Glyph?, modifier: Modifier = Modifier, color: Color = Ink, enabled: Boolean = true,
     click: () -> Unit,
 ) {
-    Row(
-        modifier.clip(Soft).clickable(enabled = enabled, role = Role.Button, onClick = click)
-            .heightIn(min = 44.dp).padding(horizontal = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+    Button(
+        modifier = modifier, onClick = click, enabled = enabled,
+        minHeight = 44.dp, minWidth = 0.dp, insideMargin = PaddingValues(horizontal = 3.dp),
+        colors = ButtonDefaults.buttonColors(color = Color.Transparent, contentColor = color),
+        material = ButtonMaterial.None,
     ) {
-        if (icon != null) IconLine(icon, if (enabled) color else Dim, 17)
+        if (icon != null) {
+            IconLine(icon, if (enabled) color else Dim, 17)
+            Spacer(Modifier.width(5.dp))
+        }
         Label(title, size = 13, color = if (enabled) color else Dim, weight = FontWeight.Medium, align = TextAlign.Center)
     }
 }
@@ -221,20 +266,23 @@ internal class OverflowMenu {
     ) {
         Box {
             TinyButton(Glyph.EllipsisVertical, title, color, 40, size, onClick = ::open)
-            DropdownMenu(expanded, { expanded = false }) { this@OverflowMenu.items() }
+            WindowListPopup(show = expanded, onDismissRequest = { expanded = false }) {
+                ListPopupColumn { this@OverflowMenu.items() }
+            }
         }
     }
 
     @Composable
     fun Item(title: String, icon: Glyph, destructive: Boolean = false, onClick: () -> Unit) {
-        DropdownMenuItem(
-            text = { Label(title, color = if (destructive) Danger else Ink) },
-            leadingIcon = { IconLine(icon, if (destructive) Danger else Body, 20) },
-            onClick = {
-                expanded = false
-                onClick()
-            },
-        )
+        DropdownImpl(
+            item = DropdownItem(title, alert = destructive, leadingContent = {
+                IconLine(icon, if (destructive) Danger else Body, 20)
+            }),
+            optionSize = 1, isSelected = false, index = 0,
+        ) {
+            expanded = false
+            onClick()
+        }
     }
 }
 
@@ -250,47 +298,39 @@ internal fun MoreSheet(
     }
     val activity = LocalContext.current.requireActivity()
     Sheet(uiText(R.string.more), close) {
-        Column(Modifier.padding(horizontal = 4.dp)) {
-            if (app.tab == WorkspaceTab.CAPTURE && app.book.viewingCapture && (app.debug || app.reviewing)) {
-                if (app.debug && setup.apps.mode == AppMode.INCLUDE) {
-                    Setting(uiText(R.string.open_target_app), Glyph.Smartphone, setup.displayName()) {
-                        if (setup.apps.extended) showApps = true
-                        else {
-                            close()
-                            app.launchTarget(setup.target)
+        GroupCard {
+            CardListGroup {
+                if (app.tab == WorkspaceTab.CAPTURE && app.book.viewingCapture && (app.debug || app.reviewing)) {
+                    if (app.debug && setup.apps.mode == AppMode.INCLUDE) item {
+                        Setting(uiText(R.string.open_target_app), Glyph.Smartphone, setup.displayName()) {
+                            if (setup.apps.extended) showApps = true
+                            else {
+                                close()
+                                app.launchTarget(setup.target)
+                            }
                         }
                     }
-                    DividerLine()
+                    item {
+                        Setting(uiText(R.string.capture_method), Glyph.Network, app.methodSetup.backendLabel) { open(Feature.METHOD) }
+                    }
                 }
-                Setting(uiText(R.string.capture_method), Glyph.Network, app.methodSetup.backendLabel) { open(Feature.METHOD) }
-                DividerLine()
+                if (app.tab != WorkspaceTab.HISTORY) item {
+                    Setting(Feature.HISTORY.title, Feature.HISTORY.icon) { open(Feature.HISTORY) }
+                }
+                item { Setting(uiText(R.string.find_a_feature), Glyph.Search, onClick = find) }
+                item { Setting(Feature.OPEN_SOURCE.title, Feature.OPEN_SOURCE.icon) { open(Feature.OPEN_SOURCE) } }
             }
-            if (app.tab != WorkspaceTab.HISTORY) {
-                Setting(Feature.HISTORY.title, Feature.HISTORY.icon) { open(Feature.HISTORY) }
-                DividerLine()
-            }
-            Setting(uiText(R.string.find_a_feature), Glyph.Search, onClick = find)
-            DividerLine()
-            Setting(Feature.OPEN_SOURCE.title, Feature.OPEN_SOURCE.icon) { open(Feature.OPEN_SOURCE) }
         }
-        Gap(6)
-        DividerLine()
-        Column(Modifier.gutter().padding(vertical = 14.dp)) {
-            Label(uiText(R.string.language), bold = true)
-            Gap(10)
-            Box(Modifier.testTag("language")) {
-                Segments(AppLanguage.entries.map { it.label }, activity.appLanguage.ordinal, height = 48) {
-                    activity.setAppLanguage(AppLanguage.entries[it])
-                }
+        Section(uiText(R.string.language))
+        Box(Modifier.gutter().testTag("language")) {
+            Segments(AppLanguage.entries.map { it.label }, activity.appLanguage.ordinal, height = 48) {
+                activity.setAppLanguage(AppLanguage.entries[it])
             }
-            Gap(18)
-            Label(uiText(R.string.theme), bold = true)
-            Gap(10)
-            Box(Modifier.testTag("theme")) {
-                Segments(
-                    Appearance.entries.map { it.label }, app.appearance.ordinal,
-                    height = 52, icons = Appearance.entries.map { it.icon },
-                ) { app.setAppearance(Appearance.entries[it]) }
+        }
+        Section(uiText(R.string.theme))
+        Box(Modifier.gutter().testTag("theme")) {
+            Segments(Appearance.entries.map { it.label }, app.appearance.ordinal, height = 48) {
+                app.setAppearance(Appearance.entries[it])
             }
         }
     }
@@ -298,45 +338,41 @@ internal fun MoreSheet(
 
 @Composable
 internal fun WorkspaceNavigation(app: CapApp, select: (WorkspaceTab) -> Unit) {
-    DividerLine(false)
-    HLine(Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 3.dp), 0) {
+    val haptic = rememberCouiHaptic()
+    FloatingNavigationBar(defaultWindowInsetsPadding = false, showDivider = false, color = Paper) {
         WorkspaceTab.entries.filterNot { it == WorkspaceTab.HISTORY }.forEach { page ->
-            if (page == WorkspaceTab.RULES) Box(Modifier.width(1.dp).height(25.dp).background(Hair))
             val selected = app.tab == page
-            val color = if (selected) Active else Muted
             val pending = if (page == WorkspaceTab.RULES) app.pending.size else 0
             val running = !selected && when (page) {
                 WorkspaceTab.CAPTURE -> app.debug
                 WorkspaceTab.REPEATER -> app.repeater.tabs.any { it.sending }
                 else -> false
             }
-            Column(
-                Modifier.weight(1f).selectable(selected, role = Role.Tab) { select(page) }
-                    .semantics {
-                        if (running) stateDescription = if (page == WorkspaceTab.REPEATER) uiText(R.string.sending_request) else uiText(R.string.capturing)
-                        if (pending > 0) stateDescription = uiText(R.string.pending_breakpoints, pending)
-                    }
-                    .heightIn(min = 57.dp).padding(top = 4.dp, bottom = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(
-                    Modifier.size(49.dp, 28.dp).background(if (selected) Wash else Paper, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    IconLine(page.icon, color, 22, if (selected) 2.2f else 1.85f)
-                    if (pending > 0) Label(
-                        pending.toString(),
-                        Modifier.align(Alignment.TopEnd).offset(1.dp, (-3).dp).background(Danger, CircleShape)
-                            .widthIn(min = 16.dp).padding(horizontal = 3.dp),
-                        11, Paper, bold = true, align = TextAlign.Center,
-                    )
-                    if (running) Box(
-                        Modifier.align(Alignment.TopEnd).offset((-4).dp, 2.dp).size(7.dp).background(Accent, CircleShape)
-                    )
-                }
-                Gap(2)
-                Label(page.title, size = 12, color = color, bold = selected)
-            }
+            FloatingNavigationBarItem(
+                selected = selected,
+                onClick = {
+                    if (!selected) haptic(CouiHapticEffect.Switch)
+                    select(page)
+                },
+                icon = when (page) {
+                    WorkspaceTab.CAPTURE -> COUIIcons.AppRecording
+                    WorkspaceTab.ANALYSIS -> COUIIcons.ListView
+                    WorkspaceTab.REPEATER -> COUIIcons.Replace
+                    WorkspaceTab.RULES -> COUIIcons.Tune
+                    WorkspaceTab.TOOLS -> COUIIcons.GridView
+                    WorkspaceTab.HISTORY -> COUIIcons.Recent
+                },
+                label = page.title,
+                badge = when {
+                    pending > 0 -> pending
+                    running -> 0
+                    else -> null
+                },
+                modifier = Modifier.semantics {
+                    if (running) stateDescription = if (page == WorkspaceTab.REPEATER) uiText(R.string.sending_request) else uiText(R.string.capturing)
+                    if (pending > 0) stateDescription = uiText(R.string.pending_breakpoints, pending)
+                },
+            )
         }
     }
 }

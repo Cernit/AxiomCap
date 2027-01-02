@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -53,8 +54,8 @@ internal fun InterfaceProfile(
     }
     val compareRows = if (stream) group.records else rows
     val pair = remember(compareRows) { suggestedPair(compareRows) }
-    BackHandler(onBack = close)
-    Column(Modifier.fillMaxSize().background(Paper)) {
+    BackHandler(enabled = LocalPageActive.current, onBack = close)
+    Column(Modifier.fillMaxSize().pageEntrance(distance = 0.58f).background(CanvasColor)) {
         HLine(Modifier.fillMaxWidth().padding(end = 10.dp).heightIn(min = 56.dp), 6) {
             TinyButton(Glyph.ArrowLeft, uiText(R.string.back), box = 46, size = 23, onClick = close)
             MethodBadge(route)
@@ -67,10 +68,10 @@ internal fun InterfaceProfile(
         val state = view.listState("profile")
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 18.dp)) {
             item {
-                HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 13.dp), 7) {
-                    IconLine(Glyph.Globe, Muted, 16)
-                    Label(route.origin.removePrefix("https://"), Modifier.weight(1f), 13, Body, mono = true, lines = 2)
-                    Label("${route.type} · ${source.size} $unit", size = 13, color = Muted)
+                HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 14.dp), 8) {
+                    IconLine(Glyph.Globe, Muted, 17)
+                    Label(route.origin.removePrefix("https://"), Modifier.weight(1f), 13, Body, mono = true)
+                    Label("${route.type} · ${source.size} $unit", Modifier.widthIn(max = 116.dp), 13, Muted, align = TextAlign.End)
                 }
                 Box(Modifier.gutter()) {
                     Segments(listOf(uiText(R.string.endpoint_profile), (if (stream) uiText(R.string.messages_prefix) else uiText(R.string.records_prefix)) + source.size), if (view.profileList) 1 else 0) {
@@ -82,7 +83,9 @@ internal fun InterfaceProfile(
                     val sent = entries.sumOf { it.timeline?.rows?.size ?: 0 }
                     val detail = listOfNotNull(if (drafts > 0) uiText(R.string.drafts, drafts) else null,
                         if (sent > 0) uiText(R.string.sends, sent) else null).joinToString(" · ")
-                    InfoRow(uiText(R.string.related_replays), detail.ifEmpty { uiText(R.string.view_request) }, icon = Glyph.Repeat2) { relatedOpen = true }
+                    GroupCard(Modifier.padding(top = 12.dp)) {
+                        Setting(uiText(R.string.related_replays), Glyph.Repeat2, detail.ifEmpty { uiText(R.string.view_request) }) { relatedOpen = true }
+                    }
                 }
                 Section(if (stream) uiText(R.string.message_direction) else uiText(R.string.response_status), uiText(R.string.total_with_unit, rows.size, unit))
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -96,12 +99,12 @@ internal fun InterfaceProfile(
                 Gap(8)
             }
             if (view.profileList) {
-                items(rows, key = { it.key }) { event ->
+                items(rows, key = { it.key }, contentType = { "evidence" }) { event ->
                     EvidenceRow(event) { app.openAnalysisEvent(event, rows) }
                 }
                 if (stream) {
                     item { Section(uiText(R.string.connection_record), uiText(R.string.count_records, group.records.size)) }
-                    items(group.records, key = { it.key }) { event ->
+                    items(group.records, key = { it.key }, contentType = { "evidence" }) { event ->
                         EvidenceRow(event) { app.openAnalysisEvent(event, group.records) }
                     }
                 }
@@ -129,7 +132,7 @@ internal fun InterfaceProfile(
                         else -> uiText(R.string.request_parameters)
                     }
                     item { Section(title, uiText(R.string.records_samples)) }
-                    items(grouped) { occurrences ->
+                    items(grouped, contentType = { "field" }) { occurrences ->
                         ProfileField(occurrences, rows.size) {
                             view.trace = TraceSelection(occurrences.first().field.name, occurrences.firstNotNullOfOrNull { it.field.trace })
                         }
@@ -162,6 +165,7 @@ private fun ProfileField(samples: List<Occurrence>, total: Int, click: () -> Uni
     HLine(Modifier.fillMaxWidth().clickable(onClick = click).gutter().padding(vertical = 12.dp), 7) {
         Column(Modifier.weight(1.15f)) {
             Label(field.title, size = 13, mono = true, bold = true, lines = 3)
+            Gap(3)
             Label("${field.source} · $types", size = 12, color = Muted, lines = 2)
         }
         Label(samples.snippets(), Modifier.weight(1f), 13, Body, mono = true, lines = 3)

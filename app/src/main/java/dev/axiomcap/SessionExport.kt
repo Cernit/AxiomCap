@@ -3,12 +3,12 @@ package dev.axiomcap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import kotlinx.coroutines.*
 import org.json.JSONArray
 
@@ -38,7 +38,7 @@ internal fun SessionListExport(app: CapApp, all: Boolean, close: () -> Unit) {
                 error.isNotEmpty() -> Note(error, true)
                 selection == null -> {
                     Note(uiText(R.string.preparing_list))
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    LinearProgressIndicator(Modifier.fillMaxWidth().gutter())
                 }
                 else -> Note(uiText(R.string.no_records_to_export_adjust_filters))
             }
@@ -138,12 +138,14 @@ internal fun ExportSheet(
         }
         Section(source) { Link(uiText(R.string.refresh_preview), Active) { if (!busy) retry++ } }
         if (r == null) {
-            if (issue.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-        } else if (har) {
-            Note(uiText(R.string.http_records_skipped, r.optInt("Count"), r.optInt("skipped"), bytes(r.optLong("bytes"))))
-        } else HLine(Modifier.gutter().fillMaxWidth()) {
-            Label(uiText(R.string.record_count, r.optInt("Count")), Modifier.weight(1f), 14, Body)
-            Label(bytes(r.optLong("bytes")), size = 14, color = Muted)
+            if (issue.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().gutter())
+        } else GroupCard {
+            if (har) {
+                Note(uiText(R.string.http_records_skipped, r.optInt("Count"), r.optInt("skipped"), bytes(r.optLong("bytes"))))
+            } else HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 48.dp)) {
+                Label(uiText(R.string.record_count, r.optInt("Count")), Modifier.weight(1f), 14, Body)
+                Label(bytes(r.optLong("bytes")), size = 14, color = Muted)
+            }
         }
         if (r != null && selectedIds != null)
             Note(when (r.str("source")) {
@@ -151,8 +153,8 @@ internal fun ExportSheet(
                 "session" -> uiText(R.string.only_the_current_selection_will_be)
                 else -> uiText(R.string.selected_records_come_from_the_working)
             })
+        Gap(8)
         if (har) {
-            Gap(6)
             Box(Modifier.gutter()) {
                 Segments(listOf(uiText(R.string.original_and_upstream), uiText(R.string.sent_and_delivered)), if (actual) 1 else 0, 40) {
                     if (!busy) actual = it == 1
@@ -165,15 +167,24 @@ internal fun ExportSheet(
                 }
             }
         }
-        Section(uiText(R.string.include_request_url_query_strings)) { Toggle(query, uiText(R.string.include_request_url_query_strings), !busy) { query = it } }
-        Section(if (har) uiText(R.string.include_bodies) else uiText(R.string.include_bodies_dns_and_stream_messages)) {
-            Toggle(bodies, uiText(R.string.include_bodies), !busy) { bodies = it }
-        }
-        val marks = r?.optInt("Marks") ?: 0
-        val annotations = (r?.optInt("Comments") ?: 0) + marks
-        Section(if (marks > 0) uiText(R.string.include_notes_and_time_markers) else uiText(R.string.include_notes),
-            if (!har && annotations > 0) uiText(R.string.count_records, annotations) else "") {
-            Toggle(comments, uiText(R.string.include_notes), !busy) { comments = it }
+        Gap(12)
+        GroupCard {
+            Setting(uiText(R.string.include_request_url_query_strings), trailing = {
+                Toggle(query, uiText(R.string.include_request_url_query_strings), !busy) { query = it }
+            })
+            DividerLine()
+            Setting(if (har) uiText(R.string.include_bodies) else uiText(R.string.include_bodies_dns_and_stream_messages), trailing = {
+                Toggle(bodies, uiText(R.string.include_bodies), !busy) { bodies = it }
+            })
+            DividerLine()
+            val marks = r?.optInt("Marks") ?: 0
+            val annotations = (r?.optInt("Comments") ?: 0) + marks
+            Setting(if (marks > 0) uiText(R.string.include_notes_and_time_markers) else uiText(R.string.include_notes), trailing = {
+                HLine {
+                    if (!har && annotations > 0) Label(uiText(R.string.count_records, annotations), size = 13, color = Muted)
+                    Toggle(comments, uiText(R.string.include_notes), !busy) { comments = it }
+                }
+            })
         }
         if (r != null && r.optInt("partial") > 0)
             Note(if (har) uiText(R.string.incomplete_original_records, r.optInt("partial"))

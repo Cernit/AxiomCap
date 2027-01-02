@@ -1,16 +1,16 @@
 package dev.axiomcap
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -19,8 +19,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.Checkbox
+import io.github.suqi8.coui.kmp.basic.HorizontalDivider
+import io.github.suqi8.coui.kmp.basic.RadioButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -188,24 +192,29 @@ private fun AppPickerSheet(
                 }
             }
             val showActions = multiple && !inlineActions && !keyboard
+            val scrollHeader = maxHeight < 164.dp
             Column {
-                Gap(6)
-                if (wide) {
-                    HLine(Modifier.gutter(), 12) {
-                        if (!includeOnly) Box(Modifier.weight(1f)) { modeSelector() }
-                        Box(Modifier.weight(1f)) { searchBox() }
+                val header = @Composable {
+                    Gap(6)
+                    if (wide) {
+                        HLine(Modifier.gutter(), 12) {
+                            if (!includeOnly) Box(Modifier.weight(1f)) { modeSelector() }
+                            Box(Modifier.weight(1f)) { searchBox() }
+                        }
+                    } else {
+                        if (!keyboard && !includeOnly) {
+                            Box(Modifier.gutter()) { modeSelector() }
+                            Gap(12)
+                        }
+                        Box(Modifier.gutter()) { searchBox() }
                     }
-                } else {
-                    if (!keyboard && !includeOnly) {
-                        Box(Modifier.gutter()) { modeSelector() }
-                        Gap(12)
-                    }
-                    Box(Modifier.gutter()) { searchBox() }
                 }
+                if (!scrollHeader) header()
                 if (showActions && !compact) actions()
                 if (!multiple && !compact) Section(if (all) uiText(R.string.all_apps_selected) else uiText(R.string.select_apps), if (all) uiText(R.string.excludes_this_app) else uiText(R.string.single_selection))
-                DividerLine()
+                if (!scrollHeader) DividerLine()
                 LazyColumn(Modifier.weight(1f).nestedScroll(AppListScrollBoundary), state = list) {
+                    if (scrollHeader) item { header(); DividerLine() }
                     // In short windows let the toolbar scroll with the results.
                     if (showActions && compact) item { actions() }
                     if (overLimit) item {
@@ -219,14 +228,14 @@ private fun AppPickerSheet(
                         }
                     }
                     if (all && search.isEmpty() && !compact) item {
-                        HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 12.dp), 14) {
+                        HLine(Modifier.fillMaxWidth().background(Paper).gutter().padding(vertical = 12.dp), 14) {
                             AppIcon("")
                             Column(Modifier.weight(1f)) {
                                 Label(uiText(R.string.all_apps_except_self), size = 16, bold = true)
                                 Gap(3)
                                 Label(uiText(R.string.includes_background_apps_tap_an_app), size = 13, color = Muted)
                             }
-                            IconLine(Glyph.CircleCheck, Ink, 20)
+                            IconLine(Glyph.CircleCheck, Active, 20)
                         }
                         DividerLine()
                     }
@@ -308,15 +317,16 @@ private fun ChoiceRow(
         multiple -> Modifier.toggleable(checked, enabled = enabled, role = Role.Checkbox) { click() }
         else -> Modifier.selectable(checked, enabled = enabled, role = Role.RadioButton, onClick = click)
     }
+    val background = animateColorAsState(if (!checked) Paper else if (excluding) Amber else Wash, tween(180), label = "app selection")
     HLine(
-        Modifier.fillMaxWidth().background(if (checked) if (excluding) Amber else Wash else Paper)
+        Modifier.fillMaxWidth().drawBehind { drawRect(background.value) }
             .then(selection).gutter().heightIn(min = 72.dp).padding(vertical = 8.dp),
         14,
     ) {
         AppIdentity(item.id, item.name)
         when {
             all -> IconLine(Glyph.Plus, Muted, 19)
-            multiple -> Checkbox(checked, null, enabled = enabled)
+            multiple -> Checkbox(ToggleableState(checked), null, enabled = enabled)
             else -> RadioButton(checked, null, enabled = enabled)
         }
     }

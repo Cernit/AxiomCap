@@ -12,6 +12,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.Chip
+import io.github.suqi8.coui.kmp.theme.LocalContentColor
 
 private enum class RepeaterDialog { PICK, RENAME, RESET, CLOSE, HISTORY }
 
@@ -51,7 +53,7 @@ internal fun RepeaterPage(nav: WorkspaceNavigator) {
             val inline = width >= 620.dp
             val short = maxHeight < (if (inline) 580.dp else 360.dp)
             val typing = WindowInsets.isImeVisible && maxHeight < 200.dp
-            Column(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().pageEntrance(active?.number ?: -1)) {
                 if (active == null) {
                     SessionBar(nav) { MoreButton { nav.push(WorkspacePage.MORE) } }
                     DividerLine(false)
@@ -79,7 +81,7 @@ internal fun RepeaterPage(nav: WorkspaceNavigator) {
         }
         RepeaterDialog.RENAME -> if (active != null) {
             var name by remember { mutableStateOf(active.name) }
-            Sheet(uiText(R.string.rename_tab), ::dismiss, footer = {
+            Sheet(uiText(R.string.rename_tab), ::dismiss, prioritizeInput = true, footer = {
                 Footer(uiText(R.string.save_name), uiText(R.string.cancel), ::dismiss) {
                     active.name = name.trim()
                     dismiss()
@@ -153,23 +155,19 @@ private fun TabStrip(state: RepeaterState, active: RepeaterTab, modifier: Modifi
         val index = tabs.indexOf(active)
         if (index >= 0) scroll.scrollToItem(index)
     }
-    LazyRow(modifier, state = scroll, horizontalArrangement = Arrangement.spacedBy(6.dp),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 3.dp, bottom = 7.dp)) {
+    LazyRow(modifier, state = scroll, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
         items(tabs, key = { it.number }) { tab ->
-            val selected = active == tab
-            val color = if (selected) Active else Body
-            HLine(Modifier.clip(Soft).background(if (selected) Wash else Base), 0) {
-                HLine(Modifier.selectable(selected, role = Role.Tab) { state.select(tab) }
-                    .heightIn(min = 40.dp).padding(start = 11.dp, end = if (selected) 0.dp else 12.dp), 6) {
-                    Label(tab.number.toString(), size = 12, color = color, mono = true, bold = true)
-                    Label(tab.title, Modifier.widthIn(max = 148.dp), size = 14, color = color, bold = selected,
-                        lines = 1, mono = tab.name.isEmpty() && tab.request.url.isNotBlank())
-                    if (tab.sending) IconLine(Glyph.Clock, Active, 15)
-                    else if (tab.hasUnsentEdits) Box(Modifier.size(6.dp).background(Accent, CircleShape)
-                        .semantics { stateDescription = uiText(R.string.unsent_changes) })
-                }
-                if (selected) TinyButton(Glyph.X, uiText(R.string.repeater_close_tab), color, box = 38, size = 16, onClick = close)
-            }
+            Chip(
+                selected = active == tab,
+                onClick = { state.select(tab) },
+                label = "${tab.number}  ${tab.title}",
+                icon = if (tab.sending) ({ IconLine(Glyph.Clock, LocalContentColor.current, 15) }) else null,
+                onClose = if (active == tab) ({ close() }) else null,
+                showRedDot = tab.hasUnsentEdits,
+                minHeight = 40.dp,
+                maxWidth = 220.dp,
+            )
         }
     }
 }
@@ -185,7 +183,9 @@ private fun TabHistory(app: CapApp, tab: RepeaterTab, close: () -> Unit, history
     }) {
         Note(uiText(R.string.tap_a_record_to_view_its))
         LazyColumn(Modifier.fillMaxSize()) {
-            if (tab.runs.isEmpty()) item { Note(uiText(R.string.no_requests_sent_from_this_tab)) }
+            if (tab.runs.isEmpty()) item {
+                Empty(Glyph.History, uiText(R.string.no_requests_sent_from_this_tab), "")
+            }
             items(tab.runs.indices.reversed().toList(), key = { tab.runs[it] }) { index ->
                 val row = byId[tab.runs[index]]
                 if (row == null) Note(uiText(R.string.send_is_no_longer_in_memory, index + 1))

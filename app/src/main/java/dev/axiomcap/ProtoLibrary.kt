@@ -7,11 +7,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -114,23 +114,25 @@ internal fun ProtoLibrarySheet(library: ProtoLibrary, close: () -> Unit) {
         val groups = library.groups
         if (groups.isNotEmpty()) {
             Section(uiText(R.string.imported), uiText(R.string.protolibrary_groups, groups.size))
-            groups.asReversed().forEach { group ->
-                val active = library.active == group.str("ID")
-                HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp).heightIn(min = 64.dp), 4) {
-                    Column(Modifier.weight(1f)) {
-                        Label(group.str("Name"), size = 15, lines = 2)
-                        Label(uiText(R.string.types_methods, group.optInt("Messages"), group.optInt("Methods")),
-                            size = 13, color = Muted)
-                    }
-                    if (active) Tag(uiText(R.string.active), Tone.GREEN)
-                    Link(if (active) uiText(R.string.disable) else uiText(R.string.enable), if (library.busy) Muted else Active) {
-                        library.update("select", if (active) "" else group.str("ID"))
-                    }
-                    TinyButton(Glyph.X, uiText(R.string.protolibrary_remove) + group.str("Name"), Muted, enabled = !library.busy) {
-                        library.update("remove", group.str("ID")) { removing = group to it }
+            GroupCard {
+                groups.asReversed().forEachIndexed { index, group ->
+                    if (index > 0) DividerLine()
+                    val active = library.active == group.str("ID")
+                    HLine(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp).heightIn(min = 68.dp).padding(vertical = 6.dp), 4) {
+                        Column(Modifier.weight(1f)) {
+                            Label(group.str("Name"), size = 15, lines = 2)
+                            Label(uiText(R.string.types_methods, group.optInt("Messages"), group.optInt("Methods")),
+                                size = 13, color = Muted)
+                        }
+                        if (active) Tag(uiText(R.string.active), Tone.GREEN)
+                        Link(if (active) uiText(R.string.disable) else uiText(R.string.enable), if (library.busy) Muted else Active) {
+                            library.update("select", if (active) "" else group.str("ID"))
+                        }
+                        TinyButton(Glyph.X, uiText(R.string.protolibrary_remove) + group.str("Name"), Muted, enabled = !library.busy) {
+                            library.update("remove", group.str("ID")) { removing = group to it }
+                        }
                     }
                 }
-                DividerLine()
             }
         }
         Section(uiText(R.string.file_requirements))
@@ -158,15 +160,19 @@ internal fun ProtoTypeSheet(library: ProtoLibrary, selected: String, close: () -
         library.catalog.optJSONArray("Types").strings().filter { it.contains(query.trim(), true) }
     }
     Sheet(uiText(R.string.choose_message_type), close, scrollable = false) {
+        Gap(8)
         Search(query, uiText(R.string.search_message_types), Modifier.fillMaxWidth().gutter()) { query = it }
-        Setting(uiText(R.string.auto_match), subtitle = uiText(R.string.parse_by_current_method_and_direction), trailing = {
-            if (selected.isEmpty()) IconLine(Glyph.Check, Active, 18)
-        }) { choose("") }
-        DividerLine(false)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+        Gap(12)
+        GroupCard {
+            Setting(uiText(R.string.auto_match), subtitle = uiText(R.string.parse_by_current_method_and_direction), trailing = {
+                if (selected.isEmpty()) IconLine(Glyph.Check, Active, 18)
+            }) { choose("") }
+        }
+        Gap(8)
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).background(Paper)) {
             if (matches.isEmpty()) item { Note(uiText(R.string.no_matching_message_types)) }
             items(matches, key = { it }) { type ->
-                HLine(Modifier.fillMaxWidth().clickable { choose(type) }.gutter().heightIn(min = 48.dp)) {
+                HLine(Modifier.fillMaxWidth().clickable { choose(type) }.gutter().heightIn(min = 52.dp).padding(vertical = 8.dp)) {
                     Label(type, Modifier.weight(1f), mono = true, color = if (type == selected) Active else Body)
                     if (type == selected) IconLine(Glyph.Check, Active, 18)
                 }

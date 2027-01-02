@@ -69,20 +69,22 @@ internal fun AppGroupSheet(
         if (groups.isNotEmpty() && current == null) {
             Section(if (excluding) uiText(R.string.choose_group_to_exclude) else uiText(R.string.choose_group_to_capture), uiText(R.string.groups, groups.size))
             Note(uiText(R.string.tap_a_group_to_replace_your))
-            for (group in groups) {
-                HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp), 0) {
-                    Column(Modifier.weight(1f).clickable(role = Role.Button) { apply(group) }.padding(vertical = 12.dp)) {
-                        Label(group.name, size = 16, bold = true, lines = 1)
-                        Gap(3)
-                        Label(uiText(R.string.group_size_label, group.packages.size, memberNames(group.packages)), size = 13, color = Muted, lines = 2)
+            GroupCard {
+                groups.forEachIndexed { index, group ->
+                    if (index > 0) DividerLine()
+                    HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp), 0) {
+                        Column(Modifier.weight(1f).clickable(role = Role.Button) { apply(group) }.padding(vertical = 12.dp)) {
+                            Label(group.name, size = 16, bold = true, lines = 1)
+                            Gap(3)
+                            Label(uiText(R.string.group_size_label, group.packages.size, memberNames(group.packages)), size = 13, color = Muted, lines = 2)
+                        }
+                        TinyButton(Glyph.Pencil, uiText(R.string.appgroups_edit_group, group.name), Muted, 44, 18) {
+                            renaming = group.name
+                            name = group.name
+                        }
+                        TinyButton(Glyph.CircleMinus, uiText(R.string.delete_group, group.name), Danger, 44, 18) { removing = group }
                     }
-                    TinyButton(Glyph.Pencil, uiText(R.string.appgroups_edit_group, group.name), Muted, 44, 18) {
-                        renaming = group.name
-                        name = group.name
-                    }
-                    TinyButton(Glyph.CircleMinus, uiText(R.string.delete_group, group.name), Danger, 44, 18) { removing = group }
                 }
-                DividerLine()
             }
         }
     }

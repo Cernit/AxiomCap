@@ -50,20 +50,22 @@ internal fun PluginLibrary(app: CapApp, choose: (PluginCandidate) -> Unit) {
             LoadingProgress()
         packages?.forEach { (group, candidates) ->
             Section(group.title)
-            candidates.forEach { candidate ->
-                val pkg = candidate.pkg
-                val old = app.plugins.items.find { it.pkg.id == pkg.id }
-                val same = old?.pkg?.digest == pkg.digest
-                Column(Modifier.fillMaxWidth().clickable { choose(candidate) }.gutter().padding(vertical = 14.dp)) {
-                    HLine {
-                        PluginIdentity(pkg, Modifier.weight(1f))
-                        if (same) Pill(uiText(R.string.installed), Glyph.Check, Green)
-                        else Pill(if (old == null) uiText(R.string.pluginpage_install) else uiText(R.string.replace), color = Active)
+            GroupCard {
+                candidates.forEachIndexed { index, candidate ->
+                    if (index > 0) DividerLine()
+                    val pkg = candidate.pkg
+                    val old = app.plugins.items.find { it.pkg.id == pkg.id }
+                    val same = old?.pkg?.digest == pkg.digest
+                    Column(Modifier.fillMaxWidth().clickable { choose(candidate) }.padding(16.dp)) {
+                        HLine {
+                            PluginIdentity(pkg, Modifier.weight(1f))
+                            if (same) Pill(uiText(R.string.installed), Glyph.Check, Green)
+                            else Pill(if (old == null) uiText(R.string.pluginpage_install) else uiText(R.string.replace), color = Active)
+                        }
+                        Gap(10)
+                        Label(pkg.description, size = 14, color = Body)
                     }
-                    Gap(9)
-                    Label(pkg.description, size = 14, color = Body)
                 }
-                DividerLine()
             }
         }
         Note(uiText(R.string.built_in_plugins_install_offline_you))
@@ -87,12 +89,11 @@ internal fun InstallPreview(
         },
     ) {
         Scroll {
-            Column(Modifier.gutter().padding(vertical = 16.dp)) {
-                PluginIdentity(pkg, Modifier.fillMaxWidth())
-                if (pkg.description.isNotEmpty()) {
-                    Gap(14)
-                    Label(pkg.description, color = Body)
-                }
+            Gap(12)
+            GroupCard {
+                PluginIdentity(pkg, Modifier.fillMaxWidth().padding(16.dp))
+                if (pkg.description.isNotEmpty())
+                    Label(pkg.description, Modifier.padding(16.dp, 0.dp, 16.dp, 16.dp), size = 15, color = Body)
             }
             if (export != null) {
                 Note(uiText(R.string.the_original_script_is_kept_the))
@@ -208,12 +209,17 @@ internal fun PluginDetail(
             }
             Page(uiText(R.string.plugin_details), close) {
                 Scroll {
-                    HLine(Modifier.gutter().padding(vertical = 14.dp)) {
-                        PluginIdentity(pkg, Modifier.weight(1f), plugin.enabled)
-                        Toggle(plugin.enabled, uiText(R.string.extensioncenter_enable, pkg.displayName), !manager.busy) { toggle() }
+                    Gap(12)
+                    GroupCard {
+                        HLine(Modifier.padding(16.dp)) {
+                            PluginIdentity(pkg, Modifier.weight(1f), plugin.enabled)
+                            Toggle(plugin.enabled, uiText(R.string.extensioncenter_enable, pkg.displayName), !manager.busy) { toggle() }
+                        }
+                        RewriteWarnings(app.rewritePlan, plugin.extensionKey, order)
+                        if (pkg.description.isNotEmpty())
+                            Label(pkg.description, Modifier.padding(16.dp, 8.dp, 16.dp, 16.dp), size = 15, color = Body)
                     }
-                    RewriteWarnings(app.rewritePlan, plugin.extensionKey, order)
-                    if (pkg.description.isNotEmpty()) Note(pkg.description)
+                    Gap(8)
                     val scopeLabel = manager.scopeLabel(pkg, plugin.effectiveScope)
                     if (pkg.settings.isNotEmpty() || pkg.hasScope)
                         InfoRow(uiText(R.string.settings_and_scope), if (pkg.hasScope) scopeLabel else uiText(R.string.configure), icon = Glyph.Settings) {

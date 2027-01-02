@@ -184,13 +184,23 @@ internal fun MessageHistoryPage(app: CapApp, close: () -> Unit) {
                     draft = draft.copy(protocol = it, kind = "")
                 }
             }
-            Section(uiText(R.string.case_sensitive)) { Toggle(draft.sensitive, uiText(R.string.case_sensitive)) { draft = draft.copy(sensitive = it) } }
-            Section(uiText(R.string.regular_expression)) { Toggle(draft.regex, uiText(R.string.regular_expression)) { draft = draft.copy(regex = it) } }
+            Gap(12)
+            GroupCard {
+                Setting(uiText(R.string.case_sensitive), trailing = {
+                    Toggle(draft.sensitive, uiText(R.string.case_sensitive)) { draft = draft.copy(sensitive = it) }
+                })
+                DividerLine()
+                Setting(uiText(R.string.regular_expression), trailing = {
+                    Toggle(draft.regex, uiText(R.string.regular_expression)) { draft = draft.copy(regex = it) }
+                })
+            }
             Section(uiText(R.string.message_type))
-            (listOf("") + choices.filter { it.isNotEmpty() }).forEach { kind ->
-                HLine(Modifier.fillMaxWidth().clickable { draft = draft.copy(kind = kind) }.gutter().heightIn(min = 46.dp)) {
-                    Label(kind.recordLabel().ifEmpty { uiText(R.string.all_types) }, Modifier.weight(1f))
-                    if (draft.kind == kind) IconLine(Glyph.Check, Active)
+            GroupCard {
+                (listOf("") + choices.filter { it.isNotEmpty() }).forEach { kind ->
+                    HLine(Modifier.fillMaxWidth().clickable { draft = draft.copy(kind = kind) }.gutter().heightIn(min = 46.dp)) {
+                        Label(kind.recordLabel().ifEmpty { uiText(R.string.all_types) }, Modifier.weight(1f))
+                        if (draft.kind == kind) IconLine(Glyph.Check, Active)
+                    }
                 }
             }
         }
