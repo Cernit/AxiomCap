@@ -96,3 +96,81 @@ func TestCaptureProfilePreview(t *testing.T) {
 		t.Fatalf("unexpected phone call count: %d", n)
 	}
 }
+
+func TestUnpinScopeWarning(t *testing.T) {
+	const rev = "1234567890abcdef12345678"
+	three := toolJSON{"target": toolJSON{"mode": "include", "packages": []any{"dev.a", "dev.b", "dev.c"}}}
+	four := toolJSON{"target": toolJSON{"mode": "include", "packages": []any{"dev.a", "dev.b", "dev.c", "dev.d"}}}
+	preview := toolJSON{"expectedRevision": rev, "patch": four}
+	view := toolJSON{"savedRevision": rev, "config": three, "change": toolJSON{
+		"state": "preview", "confirmationId": "fedcba9876543210fedcba98", "patch": four,
+	}}
+	for _, profile := range []toolProfile{fullProfile, captureProfile} {
+		t.Run(string(profile), func(t *testing.T) {
+			var calls atomic.Int32
+			c := connectTestProfile(t, recordPhone(t, func(name string, args toolJSON) toolJSON {
+				calls.Add(1)
+				switch name {
+				case "config_get":
+					return view
+				case "config_preview":
+					if !reflect.DeepEqual(args, preview) {
+						t.Errorf("changed preview: %v", args)
+					}
+					return view
+				case "capture_preflight":
+					return toolJSON{"targetMode": "include", "packageCount": 4, "ready": true, "backend": "vpn"}
+				default:
+					t.Errorf("unexpected phone call: %s", name)
+					return nil
+				}
+			}), profile)
+			if got := recordCall(t, c, "config_get", toolJSON{}); !reflect.DeepEqual(got, view) {
+				t.Fatalf("saved selection confused with preview: %v", got)
+			}
+			got := recordCall(t, c, "config_preview", preview)
+			warning, _ := got["mcpUnpinWarning"].(toolJSON)
+			if warning["code"] != "package_count_over_limit" || warning["maxApps"] != float64(3) || warning["message"] == nil {
+				t.Fatalf("missing scope warning: %v", got)
+			}
+			delete(got, "mcpUnpinWarning")
+			if !reflect.DeepEqual(got, view) {
+				t.Fatalf("changed phone response: %v", got)
+			}
+			check := recordCall(t, c, "capture_preflight", toolJSON{})
+			if !reflect.DeepEqual(check["mcpUnpinWarning"], warning) || check["ready"] != true || check["blocker"] != nil || calls.Load() != 3 {
+				t.Fatalf("unexpected preflight or extra calls: %v, calls=%d", check, calls.Load())
+			}
+		})
+	}
+}
+
+func TestUnpinWarningScopeSources(t *testing.T) {
+	all := toolJSON{"target": toolJSON{"mode": "all", "packages": []any{}}}
+	for _, tc := range []struct {
+		name string
+		out  toolJSON
+		code string
+	}{
+		{"config_get", toolJSON{"config": all}, "all_apps"},
+		{"config_preview", toolJSON{"config": all, "change": toolJSON{"patch": toolJSON{"groups": []any{}}}}, ""},
+		{"capture_preflight", toolJSON{"targetMode": "include", "packageCount": 3.0, "status": toolJSON{"targetMode": "all"}}, ""},
+		{"capture_preflight", toolJSON{"targetMode": "exclude", "ready": false, "blocker": "packets_require_single_app"}, "exclude_mode"},
+		{"capture_preflight", toolJSON{"targetMode": "all", "backend": "ecapture"}, ""},
+		{"capture_preflight", toolJSON{"ready": true}, ""},
+		{"capture_status", toolJSON{"targetMode": "all", "backend": "tproxy"}, "all_apps"},
+		{"capture_status", toolJSON{"targetMode": "include", "packageCount": 1.0}, ""},
+		{"capture_apps", toolJSON{"targetMode": "all"}, ""},
+	} {
+		before, _ := json.Marshal(tc.out)
+		addUnpinScopeWarning(tc.name, tc.out)
+		warning, exists := tc.out["mcpUnpinWarning"].(toolJSON)
+		if exists != (tc.code != "") || exists && warning["code"] != tc.code {
+			t.Errorf("%s %s: want %q, got %v", tc.name, before, tc.code, warning)
+		}
+		delete(tc.out, "mcpUnpinWarning")
+		if after, _ := json.Marshal(tc.out); string(after) != string(before) {
+			t.Errorf("%s changed response: %s -> %s", tc.name, before, after)
+		}
+	}
+}

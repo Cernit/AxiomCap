@@ -1,6 +1,59 @@
 package main
 
-import "dev.axiomcap/remote"
+import (
+	"fmt"
+
+	"dev.axiomcap/remote"
+)
+
+// Zygisk 3.0.5 limits unpinning only. The phone API exposes the capture
+// selection, but neither the independent unpin settings nor the filtered
+// package count. Never turn this advisory into a capture blocker.
+const maxUnpinApps = 3
+
+func addUnpinScopeWarning(name string, out map[string]any) {
+	var mode string
+	var count int
+	switch name {
+	case "config_get", "config_preview":
+		config, _ := out["config"].(map[string]any)
+		if name == "config_preview" {
+			// The saved config still describes the old selection.
+			change, _ := out["change"].(map[string]any)
+			config, _ = change["patch"].(map[string]any)
+		}
+		target, _ := config["target"].(map[string]any)
+		mode, _ = target["mode"].(string)
+		packages, _ := target["packages"].([]any)
+		count = len(packages)
+	case "capture_preflight", "capture_status":
+		if out["backend"] == "ecapture" {
+			return
+		}
+		mode, _ = out["targetMode"].(string)
+		n, _ := out["packageCount"].(float64)
+		count = int(n)
+	default:
+		return
+	}
+
+	var code, message string
+	switch {
+	case mode == "all":
+		code, message = "all_apps", "已选择全部应用。若 Zygisk 证书固定绕过跟随抓包目标，绕过将不生效。"
+	case mode == "exclude":
+		code, message = "exclude_mode", "已选择排除模式。若 Zygisk 证书固定绕过跟随抓包目标，绕过将不生效。"
+	case mode == "include" && count > maxUnpinApps:
+		code = "package_count_over_limit"
+		message = fmt.Sprintf("已选 %d 个应用。若 Zygisk 证书固定绕过跟随抓包目标，且过滤后有效应用超过 %d 个，绕过将对所有目标失效。", count, maxUnpinApps)
+	default:
+		return
+	}
+	out["mcpUnpinWarning"] = map[string]any{
+		"code": code, "maxApps": maxUnpinApps,
+		"message": message + "普通抓包不受此限制。",
+	}
+}
 
 // Deliberately mirrors the public document fields, never the JNI command,
 // running config, plugin grants or device resources.
