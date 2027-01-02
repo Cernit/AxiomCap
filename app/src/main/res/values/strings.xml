@@ -3168,9 +3168,9 @@
     <string name="rewrite_first_match">"Only the first enabled matching rewrite runs, from top to bottom. Manual breakpoints take priority."</string>
     <string name="active_rewrite_count">"Enabled rewrites: %1$s"</string>
     <string name="active_block_count">" · Block rules: %1$s"</string>
-    <string name="adb_connection_note">"Connect and authorize ADB on a trusted computer first. After enabling access, you can copy the setup instructions for your AI assistant. The phone listens only on localhost."</string>
-    <string name="adb_setup_prompt">"Open %1$s using ADB port forwarding and follow the guide to connect to AxiomCap."</string>
-    <string name="adb_setup_note">"Send this message to an AI assistant that can run ADB on your computer. It will forward the port and complete setup."</string>
+    <string name="adb_connection_note">"The phone listens only on localhost. An AI assistant running on this phone can connect directly. To connect from a trusted computer, authorize ADB first."</string>
+    <string name="adb_setup_prompt">"Open %1$s and follow the guide to connect to AxiomCap. On this phone, open the URL directly. On a computer, forward the port with ADB first."</string>
+    <string name="adb_setup_note">"Send this to an AI assistant that can run commands on this phone or use ADB on your computer."</string>
     <string name="manual_connection">"Manual connection"</string>
     <string name="block_request_rule">"Block request"</string>
     <string name="block_request_hint">"Matching requests are not forwarded. Readable HTTP requests receive a local 403 response. Connections can also be blocked by domain or IP address. Blocking takes priority over breakpoints and other rewrites."</string>

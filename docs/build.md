@@ -53,7 +53,7 @@ mkdir -p build
 ./build/axiomcap-mcp --help
 ```
 
-To produce the three platform ZIPs, Skill files, and manifest bundled into the APK, run `./gradlew :app:bundleDesktop` (outputs to `app/build/generated/desktopAssets/ai/`). Desktop versioning comes from [VERSION](../tools/axiomcap-mcp/VERSION), independent of the APK version. See [First-Time Pairing](remote.md#first-time-pairing) for usage.
+Run `./gradlew :app:bundleDesktop` to generate the [platform ZIPs](remote.md#downloading-the-desktop-binary-from-your-phone), Skill files, and manifest in `app/build/generated/desktopAssets/ai/`. Gradle builds the Linux executables with `CGO_ENABLED=0` so they run without glibc. Desktop versioning comes from [VERSION](../tools/axiomcap-mcp/VERSION), independent of the APK version. See [First-Time Pairing](remote.md#first-time-pairing) for usage.
 
 ## Local Checks
 

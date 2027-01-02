@@ -89,7 +89,7 @@ AxiomCap 借鉴了 **Burp Suite** 的顺手工作流，把桌面端常用的改�
 在手机小屏上看长报文不够方便，或者想让 AI 直接帮着查 Bug？AxiomCap 原生支持**电脑网页工作区**、**命令行（CLI）**和 **AI（MCP）** 联动：
 
 - **先看统计再查细节，省 Token 不爆上下文**：筛选、聚合统计和报文对比都在手机本地完成。AI 可以先查看接口异常和耗时概览，再按需读取关键请求或对比两次响应；遇到大体积正文还能直接保存到电脑本地文件，避免把海量原始流量塞进对话。
-- **开箱即用，配对一次多端通用**：APK 已内置 macOS（Apple Silicon）、Windows x64 和 Linux x64 电脑程序，无需另找下载；通过局域网或 USB（ADB）[配对一次](docs/remote_CN.md#首次配对)，即可同时使用网页大屏、CLI 和 MCP。
+- **开箱即用，配对一次多端通用**　APK 已内置 macOS（Apple 芯片和 Intel）、Windows x64 和 Linux（x64 和 ARM64）客户端。Linux 版无需 glibc。通过局域网、USB（ADB）或在手机本机[配对一次](docs/remote_CN.md#首次配对)即可同时使用网页大屏、CLI 和 MCP。
 
 想先看实际效果，可以用内置的[商城样例](docs/remote_CN.md#用商城样例核对网页和-mcp)体验网页与 AI 联动；MCP 用法与查询限制见 [用 MCP 边抓边分析](docs/mcp_CN.md)。
 

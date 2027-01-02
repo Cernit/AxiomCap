@@ -67,8 +67,10 @@ class RemoteSetupTest {
         val assets = app.assets
         val manifest = Json(assets.open("ai/manifest.json").bufferedReader().use { it.readText() })
         val packages = manifest.getJSONObject("packages")
-        assertEquals(setOf("darwin-arm64", "linux-amd64", "windows-amd64"), packages.keys().asSequence().toSet())
-        assertEquals(3, assets.list("ai/downloads")!!.size)
+        val targets = setOf("darwin-arm64", "darwin-amd64", "windows-amd64", "linux-amd64", "linux-arm64")
+        assertEquals(targets, packages.keys().asSequence().toSet())
+        assertEquals(targets.size, assets.list("ai/downloads")!!.size)
+        val guide = assets.open("ai/index.md").bufferedReader().use { it.readText() }
         fun read(file: Json): ByteArray {
             val bytes = assets.open("ai" + file.getString("path")).use { it.readBytes() }
             assertEquals(file.getInt("size"), bytes.size)
@@ -79,8 +81,10 @@ class RemoteSetupTest {
             it.getString("path").removePrefix("/") to read(it).sha256()
         }
         assertTrue("skills/axiomcap/SKILL.md" in skills)
-        for (target in packages.keys()) {
+        for (target in targets) {
+            assertTrue(target, "`$target`" in guide)
             val pkg = packages.getJSONObject(target)
+            assertEquals("/downloads/axiomcap-mcp-$target.zip", pkg.getString("path"))
             val executable = if (target == "windows-amd64") "axiomcap-mcp.exe" else "axiomcap-mcp"
             assertEquals(executable, pkg.getString("executable"))
             val expected = (skills + (executable to pkg.getString("executableSha256"))).toMutableMap()
@@ -136,7 +140,7 @@ class RemoteSetupTest {
 
         val adb = RemoteState(port = 41001, setup = setup.copy(url = "http://127.0.0.1:42001/"))
         ui.runOnIdle { state.value = adb }
-        val adbPrompt = "请通过 ADB 端口转发访问 http://127.0.0.1:42001/ 并按指引连接 AxiomCap"
+        val adbPrompt = "请访问 http://127.0.0.1:42001/ 并按指引连接 AxiomCap。在这台手机上可直接访问，在电脑上请先通过 ADB 转发端口。"
         ui.onNodeWithText(adbPrompt).assertIsDisplayed()
         ui.onNodeWithText("adb forward", substring = true).assertDoesNotExist()
         ui.onNodeWithText("41001", substring = true).assertDoesNotExist()

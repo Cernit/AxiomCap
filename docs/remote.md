@@ -10,8 +10,8 @@ When analyzing large captures with AI, aggregate matching requests and latencies
 
 ## Choose a Connection Method
 
-1. On your phone, open **Tools → Remote access / AI**, pick a mode, and enable it: choose **LAN** on a trusted local network, or **ADB forwarding** over USB (authorize this computer on the phone first).
-2. **One-click AI setup**: Tap **Copy for AI** and paste the instructions into an AI client that can run terminal commands. **Manual setup**: download the binary below (or jump straight to [pairing](#first-time-pairing) if already installed; ADB users should check [port forwarding](#using-adb) first).
+1. On your phone, open **Tools → Remote access / AI**. Enable **LAN** on a trusted local network or **ADB forwarding** for USB (authorize the computer first). If the agent runs on the same phone and shares its loopback network, choose **ADB forwarding** and use the displayed `127.0.0.1` addresses directly. No USB cable or ADB commands are needed in that case.
+2. For **one-click AI setup**, tap **Copy for AI** and paste the instructions into an AI client that can run terminal commands. For **manual setup**, download the binary below or go straight to [pairing](#first-time-pairing) if already installed. For USB, check [port forwarding](#using-adb) first.
 3. On first connection, verify the 6-digit code on both sides and confirm, then run `axiomcap-mcp call capabilities`—receiving the list of phone operations confirms the CLI works. Run `axiomcap-mcp web` for the Web Workspace, or [verify MCP](#verifying-the-running-version-after-upgrades) inside your AI host.
 
 You can validate your connection right away using the [store sample](#verifying-web-and-mcp-with-the-store-sample) without starting a capture. Turn off remote access on your phone when finished (your pairing and any active capture remain intact). To revoke a computer's access, unpair it under **Paired computers** on the phone.
@@ -27,15 +27,19 @@ Once connected, tell your AI assistant which app you want to inspect (app name o
 
 The desktop binary and [Skill](../tools/axiomcap-mcp/skills/axiomcap/SKILL.md) ship inside the APK and are served directly by your phone once remote access is turned on. The onboarding page defaults to HTTP port `9528`, while pairing and control default to HTTPS port `9527` (if occupied, use the exact address currently shown on the phone).
 
-| Computer | Manifest Platform | Binary Inside ZIP |
+| MCP host | Manifest Platform | Binary Inside ZIP |
 | --- | --- | --- |
 | macOS (Apple Silicon) | `darwin-arm64` | `axiomcap-mcp` |
+| macOS (Intel) | `darwin-amd64` | `axiomcap-mcp` |
 | Windows x86_64 | `windows-amd64` | `axiomcap-mcp.exe` |
 | Linux x86_64 | `linux-amd64` | `axiomcap-mcp` |
+| Linux ARM64 (aarch64) | `linux-arm64` | `axiomcap-mcp` |
 
-To download and verify manually:
+Both Linux builds are static and run without glibc. On an ARM64 phone, the agent needs permission to run native Linux executables. Install in a private directory that allows execution, such as `~/.local/bin`, and check `axiomcap-mcp --version` before pairing.
 
-1. On your trusted LAN (or after setting up ADB forwarding), open the AI setup URL without following redirects. To verify the guide page itself, save the raw response and compare against the SHA-256 displayed on the phone (`shasum -a 256` on macOS, `sha256sum` on Linux, or `Get-FileHash -Algorithm SHA256` in Windows PowerShell). Stop immediately on any mismatch.
+### Manual download and verification
+
+1. Open the AI setup URL using the connection method chosen above without following redirects. To verify the guide page itself, save the raw response and compare against the SHA-256 displayed on the phone (`shasum -a 256` on macOS, `sha256sum` on Linux, or `Get-FileHash -Algorithm SHA256` in Windows PowerShell). Stop immediately on any mismatch.
 2. Read the Markdown guide and pick your platform under `packages` in the embedded JSON manifest. Combine the download origin with `path`, verify the ZIP's `size` and `sha256` before extracting, and check `executableSha256` plus every entry in `skills`. The ZIP bundles the full `skills/axiomcap` directory and license notices. If the executable hash is unchanged on upgrade, you only need changed skill files.
 3. Pair using the control address listed on that page. Both ports can change if occupied, and upgrading or switching networks changes the guide—always copy fresh details from the phone. Keep existing pairing files when upgrading and follow the [setup reference](../tools/axiomcap-mcp/skills/axiomcap/references/setup.md).
 

@@ -10,8 +10,8 @@
 
 ## 选一种连接方式
 
-1. 在手机「工具 → 远程连接/AI」选择连接方式并开启。同一可信网络选「局域网」；通过 USB 连接选「ADB 转发」（先在手机上授权这台电脑）。
-2. **用 AI 一键配置**时，点「复制给 AI」，把指令发给能操作电脑终端的 AI。**手动连接**时，按下文下载程序，已有安装可直接[配对](#首次配对)；ADB 用户先看[端口转发](#使用-adb)。
+1. 在手机「工具 → 远程连接/AI」选择连接方式并开启。同一可信网络选「局域网」。通过 USB 连接选「ADB 转发」，先在手机上授权这台电脑。如果 Agent 就在这台手机上运行且能访问本机回环地址，也选「ADB 转发」，直接使用页面显示的 `127.0.0.1` 地址，无需 USB 或 ADB 命令。
+2. **用 AI 一键配置**时，点「复制给 AI」，把指令发给能在终端执行命令的 AI。**手动连接**时，按下文下载程序，已有安装可直接[配对](#首次配对)。通过 USB 连接时先看[端口转发](#使用-adb)。
 3. 首次连接核对两端六位码，确认后运行 `axiomcap-mcp call capabilities`。收到手机支持的操作列表说明 CLI 已连通。要用网页，运行 `axiomcap-mcp web`；要用 AI，在宿主中[验证 MCP](#升级后核对运行版本)。
 
 第一次可以用[商城样例](#用商城样例核对网页和-mcp)验证连接，无需启动抓包。用完后在手机关闭远程（会保留配对和正在进行的抓包）。要撤销一台电脑的访问权，在手机「已配对的电脑」中解除配对。
@@ -27,15 +27,19 @@
 
 电脑程序和 [Skill](../tools/axiomcap-mcp/skills/axiomcap/SKILL.md) 随 APK 分发，开启远程后由手机直接提供。手机下载引导页默认使用 HTTP 端口 9528，配对和控制默认使用 HTTPS 端口 9527。端口被占用时，以手机最新显示的地址为准。
 
-| 电脑 | 清单中的平台 | ZIP 内的程序 |
+| MCP 运行环境 | 清单中的平台 | ZIP 内的程序 |
 | --- | --- | --- |
 | macOS，Apple 芯片 | `darwin-arm64` | `axiomcap-mcp` |
+| macOS，Intel | `darwin-amd64` | `axiomcap-mcp` |
 | Windows x86_64 | `windows-amd64` | `axiomcap-mcp.exe` |
 | Linux x86_64 | `linux-amd64` | `axiomcap-mcp` |
+| Linux ARM64（aarch64） | `linux-arm64` | `axiomcap-mcp` |
 
-手动下载时，按以下步骤选择并校验安装包。
+两个 Linux 版本均为静态链接，无需 glibc。在 ARM64 手机上使用时，Agent 所在环境须允许运行 Linux 原生程序。请安装到 `~/.local/bin` 等允许执行程序的私有目录，配对前用 `axiomcap-mcp --version` 验证。
 
-1. 在可信局域网内或完成 ADB 端口转发后，打开「AI 自动配置」网址，不跟随重定向。如需核对引导页，保存原始响应并比对手机单独显示的 SHA-256。macOS 可用 `shasum -a 256`，Linux 用 `sha256sum`，Windows PowerShell 用 `Get-FileHash -Algorithm SHA256`。不一致时停止安装，检查手机当前地址。
+### 手动下载与校验
+
+1. 按上面选定的连接方式打开「AI 自动配置」网址，不跟随重定向。如需核对引导页，保存原始响应并比对手机单独显示的 SHA-256。macOS 可用 `shasum -a 256`，Linux 用 `sha256sum`，Windows PowerShell 用 `Get-FileHash -Algorithm SHA256`。不一致时停止安装，检查手机当前地址。
 2. 读取 Markdown 首页，按页内 JSON 的 `packages` 选择平台。用同一下载地址拼接 `path`，核对 ZIP 的 `size` 和 `sha256` 后再解压。对照 `executableSha256` 检查程序，对照 `skills` 检查说明。ZIP 内含完整的 `skills/axiomcap` 目录和许可文件。程序哈希相同时可只下载变动的 Skill 文件。
 3. 使用首页列出的控制地址完成配对。下载端口和控制端口可能因占用而变化。手机升级或换网后请使用新复制的内容。升级时保留配对文件，按[连接说明](../tools/axiomcap-mcp/skills/axiomcap/references/setup.md)更新程序和 Skill。
 

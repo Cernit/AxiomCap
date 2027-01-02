@@ -3168,9 +3168,9 @@
     <string name="rewrite_first_match">"以下改写从上到下只执行第一条已启用且匹配的规则。手动断点优先。"</string>
     <string name="active_rewrite_count">"已启用 %1$s 条改写"</string>
     <string name="active_block_count">" · 阻断 %1$s 条"</string>
-    <string name="adb_connection_note">"请先在可信电脑上连接并授权 ADB。开启后可复制指令给 AI 自动配置。手机仅监听本机地址。"</string>
-    <string name="adb_setup_prompt">"请通过 ADB 端口转发访问 %1$s 并按指引连接 AxiomCap"</string>
-    <string name="adb_setup_note">"把这句话发给能在电脑上运行 ADB 的 AI，它会自动转发端口并完成配置。"</string>
+    <string name="adb_connection_note">"手机仅监听本机地址。在这台手机上运行的 AI 可直接连接。使用电脑时，请先在手机上为可信电脑授权 ADB。"</string>
+    <string name="adb_setup_prompt">"请访问 %1$s 并按指引连接 AxiomCap。在这台手机上可直接访问，在电脑上请先通过 ADB 转发端口。"</string>
+    <string name="adb_setup_note">"把这句话发给能在这台手机上运行命令或在电脑上运行 ADB 的 AI。"</string>
     <string name="manual_connection">"手动连接"</string>
     <string name="block_request_rule">"阻断请求"</string>
     <string name="block_request_hint">"匹配后不转发。可解析的 HTTP 请求在本地返回 403，按域名或 IP 也可阻断连接。阻断优先于断点和其他改写。"</string>

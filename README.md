@@ -89,7 +89,7 @@ Inspired by **Burp Suite**, AxiomCap brings practical desktop debugging and traf
 Need a bigger screen for long payloads, or want an AI assistant to help diagnose a bug while you test? AxiomCap natively connects to a **desktop web workspace**, **CLI**, and **AI via MCP**:
 
 - **Overview first, details on demand—token-friendly by design**: Filtering, aggregation, and comparison happen directly on the phone. Your AI assistant inspects error and latency summaries first, then pulls only the relevant requests or exports large bodies straight to local files—without flooding the context window with raw traffic.
-- **Batteries included—pair once, use everywhere**: The APK bundles desktop binaries for macOS (Apple Silicon), Windows x64, and Linux x64—no separate downloads to hunt down. [Pair once](docs/remote.md#first-time-pairing) over LAN or USB (ADB) to unlock Web, CLI, and MCP together.
+- **Pair once, use everywhere** — The APK includes clients for macOS (Apple Silicon and Intel), Windows x64, and Linux (x64 and ARM64). The Linux builds work without glibc. [Pair once](docs/remote.md#first-time-pairing) over LAN, USB (ADB), or on the phone itself to use Web, CLI, and MCP together.
 
 Try the bundled [store sample](docs/remote.md#verifying-web-and-mcp-with-the-store-sample) to preview Web and AI collaboration right away, or read [Live Analysis with MCP](docs/mcp.md) for workflows and query limits.
 
