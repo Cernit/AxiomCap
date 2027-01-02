@@ -186,16 +186,19 @@ internal fun CapturePermissionSheet(app: CapApp, close: () -> Unit, forceVpn: Bo
         if (access.vpnError.isNotBlank()) Notice(access.vpnError, Tone.GOLD, Glyph.TriangleAlert)
         else if (canSkip || access.needsVpn) Notice(uiText(message), Tone.GOLD, Glyph.TriangleAlert)
         else Notice(uiText(message), Tone.GREEN, Glyph.CircleCheck)
-        CapturePermissionRows(app, access)
-        if (app.floatingControls) {
-            DividerLine()
-            Setting(uiText(R.string.overlay_permission), Glyph.PanelsTopLeft,
-                uiText(if (access.needsOverlay) R.string.grant_access else R.string.permission_granted),
-                overlayDescription(app, access),
-                tone = if (access.needsOverlay) Tone.ORANGE else Tone.GREEN,
-                valueColor = if (access.needsOverlay) Active else Green,
-                onClick = if (access.needsOverlay) access.requestOverlay else null,
-            )
+        Gap(10)
+        GroupCard {
+            CapturePermissionRows(app, access)
+            if (app.floatingControls) {
+                DividerLine()
+                Setting(uiText(R.string.overlay_permission), Glyph.PanelsTopLeft,
+                    uiText(if (access.needsOverlay) R.string.grant_access else R.string.permission_granted),
+                    overlayDescription(app, access),
+                    tone = if (access.needsOverlay) Tone.ORANGE else Tone.GREEN,
+                    valueColor = if (access.needsOverlay) Active else Green,
+                    onClick = if (access.needsOverlay) access.requestOverlay else null,
+                )
+            }
         }
     }
 }

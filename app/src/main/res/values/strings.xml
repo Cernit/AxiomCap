@@ -2607,6 +2607,8 @@
     <string name="interface_icons_some_derived_from_feather">"Interface icons, some derived from Feather"</string>
     <string name="monospaced_font_for_code_and_exchanges">"Monospaced font for code and exchanges"</string>
     <string name="type_design_philipp_nurullin_konstantin_bulenkov">"Type design · Philipp Nurullin, Konstantin Bulenkov"</string>
+    <string name="theme_palette_utilities">"Theme color palettes"</string>
+    <string name="kotlin_data_class_annotations">"Kotlin data class annotations"</string>
     <string name="buttons_menus_dialogs_and_other_controls">"Buttons, menus, dialogs and other controls"</string>
     <string name="layout_rendering_and_interaction">"Layout, rendering and interaction"</string>
     <string name="app_windows_and_back_navigation">"App windows and back navigation"</string>

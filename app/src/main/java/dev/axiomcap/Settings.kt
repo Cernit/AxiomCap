@@ -6,20 +6,25 @@ import android.os.Build
 import android.util.Patterns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.RadioButton
 import kotlinx.coroutines.*
 
 // After capture stops, the picker and guide both describe the next capture.
@@ -50,29 +55,33 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
     }
     Sheet(uiText(R.string.capture_method), close) {
         if (app.debug) Note(uiText(R.string.this_session_is_using_stop_capture, app.captureSetup.backendLabel))
-        Section(uiText(R.string.method)) { Link(uiText(R.string.compare_methods), Muted, Glyph.Columns2, compare) }
-        Mode(
-            Backend.VPN.label,
-            uiText(R.string.best_compatibility_uses_the_system_vpn),
-            on = selected == "vpn",
-            enabled = editable,
-        ) {
-            select("vpn")
+        Section(uiText(R.string.method)) { Link(uiText(R.string.compare_methods), Active, Glyph.Columns2, compare) }
+        GroupCard {
+            Mode(
+                Backend.VPN.label,
+                uiText(R.string.best_compatibility_uses_the_system_vpn),
+                on = selected == "vpn",
+                enabled = editable,
+            ) {
+                select("vpn")
+            }
+            DividerLine()
+            Mode(
+                Backend.ROOT_PROXY.label,
+                uiText(R.string.requires_root_leaves_the_system_vpn),
+                on = selected == "tproxy",
+                enabled = editable,
+            ) {
+                select("tproxy")
+            }
+            DividerLine()
+            Mode(
+                Backend.ECAPTURE.label,
+                uiText(R.string.ecapture_can_display_some_https_data),
+                on = selected == Backend.ECAPTURE.id,
+                enabled = editable,
+            ) { select(Backend.ECAPTURE.id) }
         }
-        Mode(
-            Backend.ROOT_PROXY.label,
-            uiText(R.string.requires_root_leaves_the_system_vpn),
-            on = selected == "tproxy",
-            enabled = editable,
-        ) {
-            select("tproxy")
-        }
-        Mode(
-            Backend.ECAPTURE.label,
-            uiText(R.string.ecapture_can_display_some_https_data),
-            on = selected == Backend.ECAPTURE.id,
-            enabled = editable,
-        ) { select(Backend.ECAPTURE.id) }
         if (selected == Backend.ECAPTURE.id) {
             val pkg = app.collector
             Section(uiText(R.string.collection_mode), if (setup.managed) uiText(R.string.requires_root) else uiText(R.string.local_websocket))
@@ -88,11 +97,13 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
                 Note(uiText(R.string.start_and_stop_ecapture_automatically_single))
                 Section("eCapture", "${pkg.version} · ${pkg.arch}")
                 if (pkg.installed) {
-                    InfoRow(
-                        uiText(R.string.ecapture_installed),
-                        if (editable) uiText(R.string.remove) else pkg.version,
-                        click = if (editable) pkg::remove else null,
-                    )
+                    GroupCard {
+                        InfoRow(
+                            uiText(R.string.ecapture_installed),
+                            if (editable) uiText(R.string.remove) else pkg.version,
+                            click = if (editable) pkg::remove else null,
+                        )
+                    }
                 } else {
                     val archive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
                         if (it != null) pkg.install(it)
@@ -104,7 +115,7 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
                         enabled = editable && !pkg.installing,
                     ) { pkg.install() }
                     if (pkg.installing) LinearProgressIndicator(Modifier.gutter().fillMaxWidth())
-                    else if (editable) Act(uiText(R.string.import_official_archive), Modifier.gutter().fillMaxWidth(), Style.Text) {
+                    else if (editable) Act(uiText(R.string.import_official_archive), Modifier.gutter().padding(top = 8.dp).fillMaxWidth(), Style.Alt) {
                         archive.launch(arrayOf("*/*"))
                     }
                 }
@@ -149,21 +160,26 @@ fun CaptureMethodSheet(app: CapApp, compare: () -> Unit, close: () -> Unit) {
                 else Note(uiText(R.string.the_check_runs_automatically_after_a))
             }
         }
-        LanAccessSetting(app)
-        HLine(
-            Modifier.fillMaxWidth().clickable { showInfo = !showInfo }.gutter().heightIn(min = 54.dp)
-        ) {
-            Label(uiText(R.string.device_info), Modifier.weight(1f), 15, Body)
-            IconLine(if (showInfo) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
-        }
-        if (showInfo) {
-            InfoRow(uiText(R.string.device), Build.MODEL)
-            InfoRow(uiText(R.string.system), "Android " + Build.VERSION.RELEASE)
-            InfoRow(
-                uiText(R.string.available_methods),
-                uiText(R.string.local_vpn_root_proxy_permission_required),
-            )
-            Note(uiText(R.string.only_capture_apps_you_are_authorized))
+        GroupCard(Modifier.padding(top = 12.dp)) {
+            LanAccessSetting(app)
+            HLine(
+                Modifier.fillMaxWidth().clickable { showInfo = !showInfo }.gutter().heightIn(min = 56.dp)
+            ) {
+                Label(uiText(R.string.device_info), Modifier.weight(1f), 16, Ink)
+                DisclosureChevron(showInfo)
+            }
+            if (showInfo) {
+                DividerLine()
+                InfoRow(uiText(R.string.device), Build.MODEL)
+                DividerLine()
+                InfoRow(uiText(R.string.system), "Android " + Build.VERSION.RELEASE)
+                DividerLine()
+                InfoRow(
+                    uiText(R.string.available_methods),
+                    uiText(R.string.local_vpn_root_proxy_permission_required),
+                )
+                Note(uiText(R.string.only_capture_apps_you_are_authorized))
+            }
         }
     }
 }
@@ -185,28 +201,28 @@ private fun Mode(
             )
             .gutter()
             .heightIn(min = 76.dp)
-            .padding(vertical = 10.dp)
+            .padding(vertical = 12.dp)
     ) {
         Column(Modifier.weight(1f)) {
             Label(
                 title,
                 size = 16,
-                color = Ink,
+                color = if (on) Active else Ink,
                 bold = on,
             )
             Gap(3)
             Label(description, size = 13, color = Muted)
         }
-        when {
-            on -> IconLine(Glyph.CircleCheck, Ink, 20)
-            else ->
-                Box(
-                    Modifier.size(20.dp)
-                        .border(1.5.dp, if (enabled) Faint else Line, CircleShape)
-                )
-        }
+        RadioButton(on, onClick = null, enabled = enabled)
     }
-    DividerLine()
+}
+
+@Composable
+internal fun DisclosureChevron(expanded: Boolean, color: Color = Muted, size: Int = 18) {
+    val rotation = animateFloatAsState(if (expanded) 180f else 0f, tween(200), label = "disclosure")
+    Box(Modifier.graphicsLayer { rotationZ = rotation.value }) {
+        IconLine(Glyph.ChevronDown, color, size)
+    }
 }
 
 fun validDomain(s: String) =

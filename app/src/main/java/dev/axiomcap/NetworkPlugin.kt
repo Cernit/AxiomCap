@@ -3,11 +3,11 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.RadioButton
 import kotlinx.coroutines.*
 
 private fun limits(delay: Int, up: Int, down: Int, jitter: Int = 0, drop: Int = 0, stall: Int = 0) =
@@ -81,8 +81,7 @@ internal fun NetworkSettings(app: CapApp, plugin: AppPlugin, details: () -> Unit
                             else -> uiText(R.string.set_delay_speed_and_drop_probability)
                         }, size = 13, color = Muted)
                     }
-                    if (selected) IconLine(Glyph.CircleCheck, Active, 21)
-                    else Box(Modifier.size(19.dp).border(1.dp, Muted, CircleShape))
+                    RadioButton(selected, onClick = null, enabled = !active && !manager.busy)
                 }
                 DividerLine()
             }

@@ -156,7 +156,7 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
     var side by rememberSaveable { mutableStateOf("") }
     var input by remember { mutableStateOf<ByteArray?>(null) }
     val decode: (ByteArray) -> Unit = { input = it }
-    androidx.activity.compose.BackHandler(onBack = back)
+    androidx.activity.compose.BackHandler(enabled = LocalPageActive.current, onBack = back)
     RecordingRead(session, index, back = back, read = { app.recordings.read("recordDetail", session, *args, "Action" to "view") }) { result ->
         val x = result.getJSONObject("Row")
         val req = x.viewedMessage(response = false, actual = sent)
@@ -181,7 +181,7 @@ internal fun RecordingDetail(app: CapApp, session: String, index: Json, back: ()
             side.isNotBlank() -> RecordingSlices(app, session, index, side, stored.optInt(side), decode) { side = "" }
             inspect >= 0 && req != null -> InspectorPage(req, res, decode, inspect) { inspect = -1 }
             else -> Page(uiText(R.string.record_details), back) {
-                Scroll {
+                Scroll(Modifier.pageEntrance(tab)) {
                     RequestTitle(app, x)
                     if (tab == 0) {
                         ContentLink(app, x) { payload = true }
@@ -311,7 +311,7 @@ internal fun RecordingSlices(
     var page by rememberSaveable { mutableIntStateOf(0) }
     val offset = page * chunkSize
     val pages = (size + chunkSize - 1) / chunkSize
-    androidx.activity.compose.BackHandler(onBack = close)
+    androidx.activity.compose.BackHandler(enabled = LocalPageActive.current, onBack = close)
     Column(Modifier.fillMaxSize()) {
         HLine(Modifier.gutter()) {
             Act(uiText(R.string.previous), Modifier.weight(1f), Style.Text, page > 0, height = 42, size = 14) { page-- }

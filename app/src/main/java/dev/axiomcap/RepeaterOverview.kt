@@ -23,14 +23,14 @@ internal fun RepeaterOverview(
     }
     @Composable
     fun SelectRequest() = Setting(uiText(R.string.choose_from_records), Glyph.FileCode2, tone = Tone.BLUE, onClick = pick)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 14.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalWorkspaceBottom.current + 18.dp)) {
         item {
             val waiting = app.book.current.waiting.size
             if (waiting > 0) Notice(uiText(R.string.tabs_not_restored_check_the_original, waiting), Tone.GOLD) {
                 nav.switchSession(destination.id, WorkspaceTab.REPEATER)
             }
             if (destination.temporary) Note(uiText(R.string.the_temporary_workspace_is_kept_in))
-            Gap(if (compact) 6 else 12)
+            Gap(if (compact) 8 else 14)
             GroupCard {
                 if (compact) {
                     HLine(Modifier.fillMaxWidth(), 0) {
@@ -48,6 +48,7 @@ internal fun RepeaterOverview(
                 Note(uiText(R.string.reading_repeater_history_for_this_session))
             }
             if (state.archive.issue.isNotEmpty()) {
+                Gap(8)
                 Note(state.archive.issue, true)
                 Box(Modifier.gutter()) { Link(uiText(R.string.retry), Active) { state.refreshArchive(retry = true) } }
             }
@@ -81,28 +82,29 @@ internal fun RepeaterEntryRow(entry: RepeaterEntry, open: () -> Unit) {
         count > 0 -> uiText(R.string.sends, count)
         else -> uiText(R.string.unsent)
     }
-    HLine(Modifier.fillMaxWidth().clickable(onClick = open).gutter().padding(vertical = 13.dp), 9) {
+    HLine(Modifier.fillMaxWidth().clickable(onClick = open).gutter().padding(vertical = 14.dp), 8) {
         Column(Modifier.weight(1f)) {
-            HLine(space = 7) {
-                Label(row?.str("Method") ?: tab?.request?.method.orEmpty(), Modifier.widthIn(max = 80.dp),
+            HLine(space = 6) {
+                Label(row?.str("Method") ?: tab?.request?.method.orEmpty(), Modifier.widthIn(max = 68.dp),
                     color = row?.methodColor() ?: Body,
                     mono = true, bold = true, size = 14, lines = 1)
                 Label(title, Modifier.weight(1f), 14, mono = tab?.name.isNullOrEmpty(), lines = 2)
                 if (count > 0 && row != null) {
                     Label(row.clientCode().takeIf { it > 0 }?.toString() ?: row.str("State").recordLabel(),
-                        color = if (row.isFailure()) Danger else Body, mono = true, size = 13)
+                        Modifier.widthIn(max = 64.dp), color = if (row.isFailure()) Danger else Body,
+                        mono = true, size = 13, lines = 2)
                 }
             }
             if (subtitle.isNotEmpty()) {
-                Gap(4)
+                Gap(5)
                 Label(subtitle, size = 12, mono = true, color = Muted, lines = 1)
             }
         }
-        Column(horizontalAlignment = Alignment.End) {
-            Label(status, color = if (count > 0) Active else Body, size = 13)
-            Gap(4)
-            if (tab != null) Label(uiText(R.string.tab_open, tab.number), color = Active, size = 12)
-            else if (row != null) Label(stamp(row.optLong("At"), "HH:mm:ss"), color = Muted, size = 12, mono = true)
+        Column(Modifier.widthIn(max = 96.dp), horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Label(status, color = if (count > 0) Active else Body, size = 13, lines = 2)
+            if (tab != null) Label(uiText(R.string.tab_open, tab.number), color = Active, size = 12, lines = 2)
+            else if (row != null) Label(stamp(row.optLong("At"), "HH:mm:ss"), color = Muted, size = 12, mono = true, lines = 1)
         }
         IconLine(Glyph.ChevronRight, Faint, 16)
     }
@@ -126,16 +128,13 @@ internal fun RequestPicker(nav: WorkspaceNavigator, destination: RepeaterDestina
         if (it.length <= 256) query = it
     }
     val open = requestOpener(app, close)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 14.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 14.dp)) {
         if (rows.isEmpty()) item {
-            if (query.isNotBlank()) Note(uiText(R.string.no_matches_try_another_keyword))
-            else {
-                Note(uiText(R.string.no_http_requests_available_try_switching))
-                Box(Modifier.gutter()) {
-                    Link(uiText(R.string.switch_session), Active, Glyph.History) {
-                        close()
-                        nav.navigate(WorkspaceTab.HISTORY)
-                    }
+            if (query.isNotBlank()) Empty(Glyph.SearchX, uiText(R.string.no_matches_try_another_keyword), "")
+            else Empty(Glyph.FileCode2, uiText(R.string.no_http_requests_available_try_switching), "") {
+                Link(uiText(R.string.switch_session), Active, Glyph.History) {
+                    close()
+                    nav.navigate(WorkspaceTab.HISTORY)
                 }
             }
         }

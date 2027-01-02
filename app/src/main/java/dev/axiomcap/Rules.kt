@@ -47,10 +47,12 @@ internal fun Rules(nav: WorkspaceNavigator, edit: (Json) -> Unit) {
             MoreButton { nav.push(WorkspacePage.MORE) }
         }
         Tabs(RuleTab.entries.map { it.title }, app.ruleTab.ordinal) { app.ruleTab = RuleTab.entries[it] }
-        tabs.SaveableStateProvider(app.ruleTab.name) {
-            when (app.ruleTab) {
-                RuleTab.BREAKPOINTS -> Breakpoints(app, edit)
-                RuleTab.REWRITES -> RewriteWorkspace(nav.extensions)
+        WorkspaceTabs(target = app.ruleTab, modifier = Modifier.weight(1f)) { tab ->
+            tabs.SaveableStateProvider(tab.name) {
+                when (tab) {
+                    RuleTab.BREAKPOINTS -> Breakpoints(app, edit)
+                    RuleTab.REWRITES -> RewriteWorkspace(nav.extensions)
+                }
             }
         }
     }
@@ -79,15 +81,18 @@ internal fun NotificationSheet(app: CapApp, close: () -> Unit) {
     }
     val allowed = Build.VERSION.SDK_INT < 33 ||
         app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    Sheet(uiText(R.string.breakpoint_alerts), close) {
-        Setting(uiText(R.string.background_alerts), Glyph.Bell, subtitle = uiText(R.string.receive_breakpoint_alerts_while_using_the), trailing = {
-            Toggle(app.pendingAlerts && allowed, uiText(R.string.background_alerts)) {
-                if (it && !allowed) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                else app.setAlerts(it)
-            }
-        })
+    Sheet(uiText(R.string.breakpoint_alerts), close, footer = {
+        Footer(uiText(R.string.done), click = close)
+    }) {
+        GroupCard {
+            Setting(uiText(R.string.background_alerts), Glyph.Bell, subtitle = uiText(R.string.receive_breakpoint_alerts_while_using_the), trailing = {
+                Toggle(app.pendingAlerts && allowed, uiText(R.string.background_alerts)) {
+                    if (it && !allowed) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    else app.setAlerts(it)
+                }
+            })
+        }
         Notice(uiText(R.string.requests_time_out_after_seconds_turning))
-        Act(uiText(R.string.done), Modifier.fillMaxWidth().gutter(), click = close)
     }
 }
 
@@ -109,7 +114,7 @@ private fun Breakpoints(app: CapApp, edit: (Json) -> Unit) {
     LaunchedEffect(pending.firstOrNull()?.str("Ticket")) {
         if (pending.isNotEmpty()) state.scrollToItem(0)
     }
-    LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(bottom = 20.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(bottom = LocalWorkspaceBottom.current + 20.dp)) {
         item {
             if (!app.methodSetup.capabilities.controlsTraffic)
                 Notice(uiText(R.string.breakpoints_are_inactive_in_passive_mode), Tone.GOLD)

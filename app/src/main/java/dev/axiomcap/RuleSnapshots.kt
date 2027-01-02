@@ -49,7 +49,10 @@ internal fun RuleSnapshotSheet(app: CapApp, close: () -> Unit) {
             else GroupCard {
                 items.forEachIndexed { i, item ->
                     if (i > 0) DividerLine()
-                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Label(item.str("type") + " · " + item.str("name"), bold = true)
                         Label(item.str("scope"), size = 13, color = Muted)
                     }

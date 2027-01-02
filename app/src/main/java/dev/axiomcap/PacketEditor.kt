@@ -3,12 +3,12 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import kotlinx.coroutines.*
 
 private fun Json.headerLines(): Map<HeaderLine, String> = buildMap {
@@ -225,7 +225,7 @@ private fun PacketFields(
     val headers = remember(message) { message?.headerLines().orEmpty() }
     val lines = remember(headers, edits.headers.keys) { (headers.keys + edits.headers.keys).toList() }
     val counts = remember(lines) { lines.groupingBy { it.name }.eachCount() }
-    LazyColumn(Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = 16.dp)) {
+    LazyColumn(Modifier.fillMaxSize().pageEntrance(scroll), state = scroll, contentPadding = PaddingValues(bottom = 16.dp)) {
         if (message != null) item {
             val status = message.optInt("status")
             Label(

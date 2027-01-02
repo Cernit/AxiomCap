@@ -6,7 +6,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -16,6 +15,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.Surface
 import kotlinx.coroutines.*
 
 private enum class DetailSheet { ANNOTATION, EXPORT, BREAKPOINT }
@@ -122,7 +122,7 @@ internal fun PreviewPage(
     backEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    BackHandler(enabled = backEnabled, onBack = back)
+    BackHandler(enabled = LocalPageActive.current && backEnabled, onBack = back)
     val explicit = app.previewOrder
     val rules = app.tab == WorkspaceTab.RULES
     val window = app.currentWindow?.takeIf { !rules && explicit.isEmpty() }
@@ -152,7 +152,7 @@ internal fun PreviewPage(
             }
         } else if (explicit.isEmpty()) app.selected = order[position].id else app.previewInOrder(order[position], order)
     }
-    Column(Modifier.fillMaxSize().background(Paper).semantics { paneTitle = title }) {
+    Column(Modifier.fillMaxSize().background(CanvasColor).semantics { paneTitle = title }) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val compact = maxWidth / androidx.compose.ui.platform.LocalDensity.current.fontScale < 360.dp
             val button = if (compact) 40 else 44
@@ -236,7 +236,7 @@ internal fun Detail(
         var comparing by retain { mutableStateOf<Pair<Json, Json?>?>(null) }
         Box(Modifier.fillMaxSize()) {
             val covered = input != null || frame != null || comparing != null
-            Box(if (covered) Modifier.clearAndSetSemantics {} else Modifier) {
+            Box(Modifier.behindPage(covered).then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
                 RecordDetail(
                     app, tab, openCertificate, create, decode, showRecords, openRepeater,
                     covered = covered, openComparison = { a, b -> comparing = a to b },
@@ -548,7 +548,7 @@ private fun RecordDetail(
         },
     ) {
         key(tab, connection) {
-            Scroll {
+            Scroll(Modifier.pageEntrance(tab)) {
                 if (http) {
                     RecordHeader(x)
                     Tabs(tabs, tab) { selectedTab.intValue = it }

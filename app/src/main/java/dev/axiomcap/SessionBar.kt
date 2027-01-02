@@ -35,17 +35,17 @@ internal fun SessionBar(
         else -> listOf(app.sessionStatus(id), detail)
             .filter(String::isNotEmpty).joinToString(" · ")
     }
-    HLine(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = if (back == null) 14.dp else 4.dp, end = 5.dp), 2) {
+    HLine(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = if (back == null) 16.dp else 4.dp, end = 6.dp), 2) {
         if (back != null) TinyButton(Glyph.ArrowLeft, uiText(R.string.back_to_repeater_list), box = 44, onClick = back)
         HLine(Modifier.weight(1f).clickable(role = Role.Button, onClick = nav::sessions)
             .semantics { contentDescription = uiText(R.string.switch_session) }.heightIn(min = 50.dp), 6) {
             if (empty && back == null) BrandIcon()
-            Column(Modifier.weight(1f, fill = capturePage)) {
+            Column(Modifier.weight(1f, fill = capturePage), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Label(title, size = if (empty) 20 else 17, bold = true, lines = 1)
                 if (subtitle.isNotEmpty()) Label(subtitle, size = 12, color = if (live) Active else Muted, lines = 1)
             }
             if (capturePage) {
-                HLine(Modifier.background(Wash, Soft).padding(horizontal = 10.dp, vertical = 7.dp), 5) {
+                HLine(Modifier.widthIn(max = 104.dp).background(Wash, Soft).padding(horizontal = 8.dp, vertical = 7.dp), 4) {
                     IconLine(Glyph.History, Active, 16)
                     Label(Feature.HISTORY.title, size = 14, color = Active, bold = true, lines = 1)
                 }
@@ -63,22 +63,24 @@ internal fun BackgroundCapture(nav: WorkspaceNavigator) {
         nav.switchSession(app.session, WorkspaceTab.CAPTURE)
     }.heightIn(min = 44.dp).gutter(), 8) {
         IconLine(Glyph.Activity, Active, 18)
-        Label("$name · ${app.captureStatus}", Modifier.weight(1f), 13, Active, lines = 1)
-        Label(uiText(R.string.back_to_capture), size = 13, color = Active, bold = true)
+        Label("$name · ${app.captureStatus}", Modifier.weight(1f), 13, Active, lines = 2)
+        Label(uiText(R.string.back_to_capture), Modifier.widthIn(max = 136.dp), size = 13, color = Active, bold = true, lines = 2)
     }
 }
 
 @Composable
 internal fun StoppedActions(nav: WorkspaceNavigator, canCreate: Boolean = true) {
     val app = nav.app
-    Dock {
-        DockAction(uiText(R.string.export), Glyph.Share, Modifier.weight(.8f)) { nav.push(WorkspacePage.EXPORT) }
+    HLine(Modifier.fillMaxWidth().gutter().padding(vertical = 8.dp), 12) {
+        Act(uiText(R.string.export), Modifier.weight(.8f), Style.Alt, icon = Glyph.Share, size = 14) {
+            nav.push(WorkspacePage.EXPORT)
+        }
         if (canCreate && !app.debug) {
             Act(uiText(R.string.new_session), Modifier.weight(1.3f), enabled = !app.busy, icon = Glyph.Plus,
-                height = 42, size = 14, click = app::newCapture)
+                size = 14, click = app::newCapture)
         } else {
             Act(uiText(R.string.analyze_session), Modifier.weight(1.3f), icon = Glyph.ChartNoAxesColumn,
-                height = 42, size = 14) { nav.navigate(WorkspaceTab.ANALYSIS) }
+                size = 14) { nav.navigate(WorkspaceTab.ANALYSIS) }
         }
     }
 }

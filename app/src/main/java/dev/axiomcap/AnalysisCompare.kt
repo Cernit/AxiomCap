@@ -19,10 +19,14 @@ internal fun AnalysisCompare(
         Box(Modifier.gutter().padding(top = 13.dp, bottom = 5.dp)) {
             Segments(listOf(uiText(R.string.exchanges), uiText(R.string.analysiscompare_actions), uiText(R.string.analysiscompare_sessions)), view.compareMode) { view.compareMode = it }
         }
-        when (view.compareMode) {
-            0 -> MessageComparison(nav, view, index)
-            1 -> OperationComparison(nav.app, actions, view, compare)
-            2 -> SessionComparison(nav, view, index)
+        WorkspaceTabs(view.compareMode, Modifier.fillMaxWidth().weight(1f)) { mode ->
+            Column(Modifier.fillMaxSize()) {
+                when (mode) {
+                    0 -> MessageComparison(nav, view, index)
+                    1 -> OperationComparison(nav.app, actions, view, compare)
+                    2 -> SessionComparison(nav, view, index)
+                }
+            }
         }
     }
 }

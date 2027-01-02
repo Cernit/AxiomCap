@@ -182,16 +182,18 @@ android {
 tasks.named("preBuild") { dependsOn(buildEngine, buildZygisk) }
 
 dependencies {
-    implementation("androidx.activity:activity-compose:1.10.1")
-    implementation("androidx.compose.material3:material3:1.4.0")
-    implementation("androidx.compose.ui:ui:1.10.4")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.compose.ui:ui:1.11.2")
+    implementation("io.github.suqi8.coui.kmp:coui-ui:2.3.0")
+    implementation("io.github.suqi8.coui.kmp:coui-preference:2.3.0")
+    implementation("io.github.suqi8.coui.kmp:coui-icons:2.3.0")
     testImplementation("junit:junit:4.13.2")
     // Issue a fresh mTLS client certificate for each instrumented test.
     androidTestImplementation("org.bouncycastle:bcpkix-jdk18on:1.80.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
-    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.10.4")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.11.2")
 }
 
 // Only plugins/ ships with the app. Package optional examples separately for import tests.

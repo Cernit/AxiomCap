@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.util.Base64
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.ClipEntry
@@ -12,6 +11,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import kotlinx.coroutines.*
 
 internal fun transformBytes(action: String, input: ByteArray): ByteArray {

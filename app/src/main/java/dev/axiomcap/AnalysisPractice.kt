@@ -1,5 +1,7 @@
 package dev.axiomcap
 
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -8,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.anim.COUIMoveEaseEasing
 import kotlinx.coroutines.CancellationException
 
 internal enum class PracticeQuestion(
@@ -63,7 +66,7 @@ internal fun PracticeLoading(nav: WorkspaceNavigator) {
             failed = true
         }
     }
-    Column(Modifier.fillMaxSize().background(Paper)) {
+    Column(Modifier.fillMaxSize().background(CanvasColor)) {
         AppBar(uiText(R.string.analysis), nav::back)
         if (failed) Notice(uiText(R.string.cant_load_practice_records_tap_to), Tone.GOLD) { failed = false }
         else LoadingProgress()
@@ -89,8 +92,8 @@ internal fun PracticeQuestions(visit: PracticeSessions, close: () -> Unit) {
                 questions.forEachIndexed { index, item ->
                     if (index > 0) DividerLine()
                     HLine(Modifier.fillMaxWidth().clickable { visit.question = item }
-                        .heightIn(min = 54.dp).padding(horizontal = 13.dp, vertical = 9.dp), 8) {
-                        Label((index + 1).toString(), size = 13, color = Muted, mono = true)
+                        .heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = 12.dp), 8) {
+                        Label((index + 1).toString(), size = 14, color = Active, mono = true, bold = true)
                         Label(item.question, Modifier.weight(1f), 14, bold = true)
                         Tag(item.tool)
                         IconLine(Glyph.ChevronRight, Faint, 15)
@@ -123,10 +126,16 @@ internal fun PracticeQuestions(visit: PracticeSessions, close: () -> Unit) {
                 }
             }
         }) {
-            Box(Modifier.gutter()) { Tag(selected.tool) }
-            Label(selected.question, Modifier.gutter().padding(vertical = 10.dp), 17, bold = true)
-            if (hint) Label(selected.hint, Modifier.gutter(), 15, Body)
-            if (answer) Notice(selected.answer, Tone.GREEN, Glyph.CircleCheck)
+            Box(Modifier.gutter().padding(top = 6.dp)) { Tag(selected.tool) }
+            Label(selected.question, Modifier.gutter().padding(vertical = 12.dp), 17, bold = true)
+            val reveal = expandVertically(tween(240, easing = COUIMoveEaseEasing), expandFrom = Alignment.Top) + fadeIn(tween(180))
+            val hide = shrinkVertically(tween(200, easing = COUIMoveEaseEasing), shrinkTowards = Alignment.Top) + fadeOut(tween(150))
+            AnimatedVisibility(visible = hint, enter = reveal, exit = hide) {
+                Label(selected.hint, Modifier.gutter().padding(bottom = 12.dp), 15, Body)
+            }
+            AnimatedVisibility(visible = answer, enter = reveal, exit = hide) {
+                Notice(selected.answer, Tone.GREEN, Glyph.CircleCheck)
+            }
         }
     }
 }

@@ -1,40 +1,51 @@
 package dev.axiomcap
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import io.github.suqi8.coui.kmp.effect.LocalCOUIMaterialEffectEnabled
+import io.github.suqi8.coui.kmp.squircle.LocalSquircleEnabled
+import io.github.suqi8.coui.kmp.theme.COUITheme
+import io.github.suqi8.coui.kmp.theme.ColorSchemeMode
+import io.github.suqi8.coui.kmp.theme.Colors
+import io.github.suqi8.coui.kmp.theme.ThemeController
+import io.github.suqi8.coui.kmp.theme.darkColorScheme
+import io.github.suqi8.coui.kmp.theme.lightColorScheme
 
-internal enum class Appearance(private val labelRes: Int, val icon: Glyph) {
-    SYSTEM(R.string.follow_system, Glyph.Smartphone),
-    LIGHT(R.string.light, Glyph.Sun),
-    DARK(R.string.dark, Glyph.Moon);
+internal enum class Appearance(private val labelRes: Int) {
+    SYSTEM(R.string.follow_system),
+    LIGHT(R.string.light),
+    DARK(R.string.dark);
 
     val label get() = uiText(labelRes)
 }
 
 @Immutable
-internal class WorkspaceColors(val dark: Boolean) {
+internal class WorkspaceColors(
+    val dark: Boolean,
+    val scheme: Colors = if (dark) darkColorScheme() else lightColorScheme(),
+) {
     private fun tone(light: Long, night: Long) = Color(if (dark) night else light)
 
-    val ink = tone(0xff191a1c, 0xfff5f6f8)
-    val body = tone(0xff3f4145, 0xffdbdde2)
-    val muted = tone(0xff666e78, 0xffaab1bc)
-    val faint = tone(0xff676e78, 0xff9ca3ae)
-    val dim = tone(0xffa2a4a8, 0xff686d75)
-    val hair = tone(0xffe6e8eb, 0xff31343a)
-    val line = tone(0xffd5d9de, 0xff43464d)
-    val paper = tone(0xffffffff, 0xff151618)
-    val base = tone(0xfff3f5f7, 0xff212327)
-    val subtle = tone(0xfff8f9fb, 0xff1b1d20)
-    val shade = tone(0xffeff1f4, 0xff272a30)
-    val accent = tone(0xffff5523, 0xffff7649)
-    val active = tone(0xffc33d10, 0xffff946b)
-    val wash = tone(0xffffede5, 0xff462919)
-    val colorMatch = tone(0xffffd1b8, 0xff754128)
-    val danger = tone(0xffbf3431, 0xffff8d83)
+    val canvas = scheme.backgroundWithCard
+    val paper = scheme.cardBackground.compositeOver(canvas)
+    val ink = scheme.labelPrimary.compositeOver(paper)
+    val body = tone(0xff363639, 0xffdddddf)
+    val muted = scheme.labelSecondary.compositeOver(paper)
+    val faint = tone(0xff76767a, 0xff98989e)
+    val dim = scheme.labelTertiary.compositeOver(paper)
+    val hair = scheme.divider
+    val line = scheme.outline.compositeOver(paper)
+    val base = tone(0xffe9ebee, 0xff2c2c2e)
+    val subtle = tone(0xfff5f6f7, 0xff252527)
+    val shade = scheme.secondaryButton
+    val accent = scheme.primary
+    val active = scheme.primaryText
+    val wash = accent.copy(alpha = 0.12f).compositeOver(paper)
+    val colorMatch = accent.copy(alpha = 0.28f).compositeOver(paper)
+    val danger = scheme.error
     val rose = tone(0xffffebe9, 0xff492628)
     val redLine = tone(0xffe5b4b0, 0xff814541)
     val green = tone(0xff087657, 0xff69ddbc)
@@ -47,29 +58,9 @@ internal class WorkspaceColors(val dark: Boolean) {
     val amberLine = tone(0xffead1a7, 0xff82582c)
     val violet = tone(0xff7852bc, 0xffc5a8fc)
     val lilac = tone(0xfff0ebfd, 0xff3d2c58)
-    val veil = tone(0x62111821, 0x99000000)
-    val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
-        primary = ink,
-        onPrimary = paper,
-        surface = paper,
-        background = paper,
-        onBackground = ink,
-        onSurface = ink,
-        onSurfaceVariant = muted,
-        surfaceContainer = paper,
-        surfaceContainerHigh = paper,
-        surfaceVariant = base,
-        secondaryContainer = wash,
-        onSecondaryContainer = active,
-        outline = line,
-        outlineVariant = hair,
-        error = danger,
-        onError = paper,
-    )
 }
 
 private val lightPalette = WorkspaceColors(false)
-private val darkPalette = WorkspaceColors(true)
 internal val LocalPalette = staticCompositionLocalOf { lightPalette }
 
 @Composable
@@ -79,12 +70,26 @@ internal fun WorkspaceTheme(appearance: Appearance, content: @Composable (Boolea
         Appearance.LIGHT -> false
         Appearance.DARK -> true
     }
-    val colors = if (dark) darkPalette else lightPalette
-    CompositionLocalProvider(LocalPalette provides colors) {
-        MaterialTheme(colorScheme = colors.scheme) { content(dark) }
+    val controller = remember(dark) {
+        val mode = when {
+            Build.VERSION.SDK_INT < 31 -> ColorSchemeMode.System
+            dark -> ColorSchemeMode.MonetDark
+            else -> ColorSchemeMode.MonetLight
+        }
+        ThemeController(colorSchemeMode = mode, isDark = dark)
+    }
+    COUITheme(controller = controller) {
+        val scheme = COUITheme.colorScheme
+        val colors by remember(dark, scheme) { derivedStateOf { WorkspaceColors(dark, scheme) } }
+        CompositionLocalProvider(
+            LocalPalette provides colors,
+            LocalSquircleEnabled provides true,
+            LocalCOUIMaterialEffectEnabled provides true,
+        ) { content(dark) }
     }
 }
 
+val CanvasColor @Composable @ReadOnlyComposable get() = LocalPalette.current.canvas
 val Ink @Composable @ReadOnlyComposable get() = LocalPalette.current.ink
 val Body @Composable @ReadOnlyComposable get() = LocalPalette.current.body
 val Muted @Composable @ReadOnlyComposable get() = LocalPalette.current.muted

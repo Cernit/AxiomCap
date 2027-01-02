@@ -105,7 +105,7 @@ fun InspectorPage(
             Segments(listOf(uiText(R.string.decoded_value), uiText(R.string.raw_value)), if (raw) 1 else 0, 40) { raw = it == 1 }
         }
         Gap(8)
-        LazyColumn(Modifier.fillMaxSize(), state = state) {
+        LazyColumn(Modifier.fillMaxSize().pageEntrance(active), state = state) {
             if (groups == null) item { Note(uiText(R.string.reading_parameters)) }
             else if (groups.isNullOrEmpty())
                 item { Empty(Glyph.Info, uiText(R.string.no_parameters_to_display), uiText(R.string.view_url_queries_forms_and_cookies)) }

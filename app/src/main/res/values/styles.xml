@@ -4,7 +4,7 @@
         <item name="android:forceDarkAllowed">false</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:windowBackground">#FFFFFF</item>
-        <item name="android:colorAccent">#191A1C</item>
+        <item name="android:windowBackground">#F0F1F2</item>
+        <item name="android:colorAccent">#0080FF</item>
     </style>
 </resources>

@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalFocusManager
@@ -14,6 +13,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import io.github.suqi8.coui.kmp.basic.Text
 import kotlinx.coroutines.*
 
 @Composable
@@ -239,81 +239,83 @@ internal fun ExchangeEditor(
             ) {
                 tab = it
             }
-            when (tab) {
-                0 -> {
-                    Gap(12)
-                    if (expired) BodyText(if (request) "$method $url" else code, dim = true)
-                    else if (request) {
-                        if (!replay) {
-                            HLine(Modifier.gutter()) {
-                                Entry(method, Modifier.width(86.dp), uiText(R.string.repeatereditor_method)) {
-                                    method = it.uppercase().trim()
-                                }
-                                Entry(
-                                    url,
-                                    Modifier.weight(1f),
-                                    uiText(R.string.target_url_and_parameters),
-                                    multi = true,
-                                    minRows = 1,
-                                ) {
-                                    url = it.trim()
+            Column(Modifier.fillMaxWidth().pageEntrance(tab)) {
+                when (tab) {
+                    0 -> {
+                        Gap(12)
+                        if (expired) BodyText(if (request) "$method $url" else code, dim = true)
+                        else if (request) {
+                            if (!replay) {
+                                HLine(Modifier.gutter()) {
+                                    Entry(method, Modifier.width(86.dp), uiText(R.string.repeatereditor_method)) {
+                                        method = it.uppercase().trim()
+                                    }
+                                    Entry(
+                                        url,
+                                        Modifier.weight(1f),
+                                        uiText(R.string.target_url_and_parameters),
+                                        multi = true,
+                                        minRows = 1,
+                                    ) {
+                                        url = it.trim()
+                                    }
                                 }
                             }
-                        }
-                        Section(uiText(R.string.query_parameters))
-                        ParameterEditor(query, false) { url = url.withQuery(it) }
-                        if (form) {
-                            Gap(10)
-                            Section(uiText(R.string.form_parameters))
-                            ParameterEditor(body, true) { body = it }
-                            Note(uiText(R.string.form_parameters_and_body_stay_in))
-                        }
-                    } else
-                        Entry(code, Modifier.gutter().fillMaxWidth(), uiText(R.string.response_status)) { code = it.trim() }
-                }
-                1 -> {
-                    Gap(14)
-                    if (expired) BodyText(headers, dim = true)
-                    else {
-                        Entry(headers, Modifier.gutter().fillMaxWidth(), uiText(R.string.headers_one_per_line), true) {
-                            headers = it
-                        }
-                        Note(uiText(R.string.host_and_length_are_calculated_automatically))
-                    }
-                }
-                2 -> {
-                    Section(if (!replay && !request) uiText(R.string.upstream_response_body) else uiText(R.string.original_body), m.type().take(18)) {
-                        Pill(
-                            if (expanded) uiText(R.string.collapse) else uiText(R.string.expand),
-                            if (expanded) Glyph.ChevronUp else Glyph.ChevronDown,
-                        ) {
-                            expanded = !expanded
-                        }
-                    }
-                    if (expanded) BodyText(raw?.ifEmpty { uiText(R.string.empty_body_b) } ?: uiText(R.string.binary_or_compressed_data))
-                    Gap(6)
-                    when {
-                        raw == null -> Note(uiText(R.string.original_binary_body_preserved_text_editing), true)
-                        expired -> {
-                            Section(uiText(R.string.unsent_edits))
-                            BodyText(body, dim = true)
-                        }
-                        else -> {
-                            HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 50.dp), 5) {
-                                Label(uiText(R.string.edit_body), Modifier.weight(1f), 15, bold = true)
-                                if (isJson)
-                                    Pill(
-                                        if (valid) uiText(R.string.valid_json) else uiText(R.string.invalid_json),
-                                        if (valid) Glyph.CircleCheck else Glyph.CircleX,
-                                        if (valid) Green else Danger,
-                                    )
-                                Pill(uiText(R.string.full_screen), Glyph.Maximize2) { full = true }
-                                Pill(uiText(R.string.restore), Glyph.RotateCcw) { body = raw }
+                            Section(uiText(R.string.query_parameters))
+                            ParameterEditor(query, false) { url = url.withQuery(it) }
+                            if (form) {
+                                Gap(10)
+                                Section(uiText(R.string.form_parameters))
+                                ParameterEditor(body, true) { body = it }
+                                Note(uiText(R.string.form_parameters_and_body_stay_in))
                             }
-                            CodeBox(body, original = raw) { body = it }
-                            if (!replay) Notice(uiText(R.string.original_b_edited_b, raw.toByteArray().size, body.toByteArray().size) +
-                                if (isJson) (if (valid) uiText(R.string.editor_valid_json) else uiText(R.string.editor_invalid_json)) else "",
-                                if (valid) Tone.GREEN else Tone.GOLD, if (valid) Glyph.CircleCheck else Glyph.TriangleAlert)
+                        } else
+                            Entry(code, Modifier.gutter().fillMaxWidth(), uiText(R.string.response_status)) { code = it.trim() }
+                    }
+                    1 -> {
+                        Gap(14)
+                        if (expired) BodyText(headers, dim = true)
+                        else {
+                            Entry(headers, Modifier.gutter().fillMaxWidth(), uiText(R.string.headers_one_per_line), true) {
+                                headers = it
+                            }
+                            Note(uiText(R.string.host_and_length_are_calculated_automatically))
+                        }
+                    }
+                    2 -> {
+                        Section(if (!replay && !request) uiText(R.string.upstream_response_body) else uiText(R.string.original_body), m.type().take(18)) {
+                            Pill(
+                                if (expanded) uiText(R.string.collapse) else uiText(R.string.expand),
+                                if (expanded) Glyph.ChevronUp else Glyph.ChevronDown,
+                            ) {
+                                expanded = !expanded
+                            }
+                        }
+                        if (expanded) BodyText(raw?.ifEmpty { uiText(R.string.empty_body_b) } ?: uiText(R.string.binary_or_compressed_data))
+                        Gap(6)
+                        when {
+                            raw == null -> Note(uiText(R.string.original_binary_body_preserved_text_editing), true)
+                            expired -> {
+                                Section(uiText(R.string.unsent_edits))
+                                BodyText(body, dim = true)
+                            }
+                            else -> {
+                                HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 50.dp), 5) {
+                                    Label(uiText(R.string.edit_body), Modifier.weight(1f), 15, bold = true)
+                                    if (isJson)
+                                        Pill(
+                                            if (valid) uiText(R.string.valid_json) else uiText(R.string.invalid_json),
+                                            if (valid) Glyph.CircleCheck else Glyph.CircleX,
+                                            if (valid) Green else Danger,
+                                        )
+                                    Pill(uiText(R.string.full_screen), Glyph.Maximize2) { full = true }
+                                    Pill(uiText(R.string.restore), Glyph.RotateCcw) { body = raw }
+                                }
+                                CodeBox(body, original = raw) { body = it }
+                                if (!replay) Notice(uiText(R.string.original_b_edited_b, raw.toByteArray().size, body.toByteArray().size) +
+                                    if (isJson) (if (valid) uiText(R.string.editor_valid_json) else uiText(R.string.editor_invalid_json)) else "",
+                                    if (valid) Tone.GREEN else Tone.GOLD, if (valid) Glyph.CircleCheck else Glyph.TriangleAlert)
+                            }
                         }
                     }
                 }

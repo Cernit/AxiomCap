@@ -5,12 +5,12 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import kotlinx.coroutines.*
 
 internal const val HAR_SOURCE = "离线 HAR"
@@ -133,10 +133,10 @@ internal fun ImportSheet(app: CapApp, close: () -> Unit) {
                 if (!busy) picker.launch(arrayOf("*/*"))
             }
         }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().gutter().padding(top = 8.dp))
         if (uri == null) Note(uiText(R.string.up_to_records_per_import_and))
         if (report != null) ImportPreview(format, report)
-        Box(Modifier.gutter()) {
+        Box(Modifier.gutter().padding(top = 4.dp)) {
             Link(uiText(R.string.import_a_single_http_exchange), Active) { if (!busy) plain = true }
         }
     }
@@ -147,20 +147,31 @@ private fun ImportPreview(format: SessionFormat, report: Json) {
     val count = report.optInt("Count")
     Section(uiText(R.string.import_preview), bytes(report.optLong("Bytes")))
     if (format == SessionFormat.HAR) {
-        InfoRow(uiText(R.string.http_records), uiText(R.string.count_records, count))
-        InfoRow(uiText(R.string.hosts), uiText(R.string.count, report.optInt("Hosts")))
-        HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 48.dp)) {
-            Label(uiText(R.string.sessionimport_errors), Modifier.weight(1f), 15, Body)
-            val failures = report.optInt("Failures")
-            Tag(failures.toString(), if (failures > 0) Tone.RED else Tone.NEUTRAL)
+        GroupCard {
+            InfoRow(uiText(R.string.http_records), uiText(R.string.count_records, count))
+            DividerLine()
+            InfoRow(uiText(R.string.hosts), uiText(R.string.count, report.optInt("Hosts")))
+            DividerLine()
+            HLine(Modifier.fillMaxWidth().gutter().heightIn(min = 48.dp)) {
+                Label(uiText(R.string.sessionimport_errors), Modifier.weight(1f), 15, Body)
+                val failures = report.optInt("Failures")
+                Tag(failures.toString(), if (failures > 0) Tone.RED else Tone.NEUTRAL)
+            }
         }
         if (report.optInt("Skipped") > 0) Note(uiText(R.string.skipped_records_with_unsupported_addresses_start, report.optInt("Skipped")), true)
     } else {
         val http = report.optInt("HTTP")
-        InfoRow(uiText(R.string.session_records), uiText(R.string.http_other, http, count - http))
-        InfoRow(uiText(R.string.stream_messages), uiText(R.string.count_records, report.optInt("Messages")))
-        InfoRow(uiText(R.string.recordings_time_markers), uiText(R.string.count, report.optInt("MomentCount")))
-        if (report.optInt("Modified") > 0) InfoRow(uiText(R.string.edited_records), uiText(R.string.count_records, report.optInt("Modified")))
+        GroupCard {
+            InfoRow(uiText(R.string.session_records), uiText(R.string.http_other, http, count - http))
+            DividerLine()
+            InfoRow(uiText(R.string.stream_messages), uiText(R.string.count_records, report.optInt("Messages")))
+            DividerLine()
+            InfoRow(uiText(R.string.recordings_time_markers), uiText(R.string.count, report.optInt("MomentCount")))
+            if (report.optInt("Modified") > 0) {
+                DividerLine()
+                InfoRow(uiText(R.string.edited_records), uiText(R.string.count_records, report.optInt("Modified")))
+            }
+        }
         val sharing = report.optJSONObject("Export")
         if (sharing != null) {
             val missing = buildList {
@@ -175,6 +186,7 @@ private fun ImportPreview(format: SessionFormat, report: Json) {
     if (report.optInt("Partial") > 0) Note(uiText(R.string.incomplete_records, report.optInt("Partial")), true)
     val cached = report.optInt("Cached", count)
     if (cached < count) Note(uiText(R.string.all_records_will_be_saved_the, count, cached))
+    Gap(8)
     Notice(uiText(R.string.confirm_to_save_a_read_only))
 }
 
@@ -246,13 +258,20 @@ private fun PlainHttpImport(app: CapApp, close: () -> Unit, back: () -> Unit) {
         Box(Modifier.gutter()) { Segments(listOf("HTTPS", "HTTP"), scheme) { if (!busy) scheme = it } }
         Note(uiText(R.string.select_an_authorized_plain_text_http))
         if (uri != null) {
-            Setting(uiText(R.string.choose_another_file), Glyph.FileInput, name) { if (!busy) picker.launch(arrayOf("*/*")) }
+            GroupCard {
+                Setting(uiText(R.string.choose_another_file), Glyph.FileInput, name) { if (!busy) picker.launch(arrayOf("*/*")) }
+            }
             Section(uiText(R.string.import_preview)) { Link(uiText(R.string.refresh_preview), Active) { if (!busy) retry++ } }
         }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().gutter())
         if (preview != null) {
-            InfoRow(uiText(R.string.file_size), bytes(preview.optLong("Bytes")))
-            if (preview.str("Method").isNotEmpty()) InfoRow(uiText(R.string.request), preview.str("Method") + " · " + preview.str("Host"))
+            GroupCard {
+                InfoRow(uiText(R.string.file_size), bytes(preview.optLong("Bytes")))
+                if (preview.str("Method").isNotEmpty()) {
+                    DividerLine()
+                    InfoRow(uiText(R.string.request), preview.str("Method") + " · " + preview.str("Host"))
+                }
+            }
             Note(preview.str("Note"))
         }
         Notice(uiText(R.string.confirm_to_save_locally_without_sending))

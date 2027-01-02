@@ -2607,6 +2607,8 @@
     <string name="interface_icons_some_derived_from_feather">"界面图标，部分源自 Feather"</string>
     <string name="monospaced_font_for_code_and_exchanges">"代码和报文使用的等宽字体"</string>
     <string name="type_design_philipp_nurullin_konstantin_bulenkov">"字体设计 · Philipp Nurullin、Konstantin Bulenkov"</string>
+    <string name="theme_palette_utilities">"主题配色工具"</string>
+    <string name="kotlin_data_class_annotations">"Kotlin 数据类注解"</string>
     <string name="buttons_menus_dialogs_and_other_controls">"按钮、菜单和对话框等界面组件"</string>
     <string name="layout_rendering_and_interaction">"界面布局、绘制和交互"</string>
     <string name="app_windows_and_back_navigation">"应用窗口和返回导航"</string>

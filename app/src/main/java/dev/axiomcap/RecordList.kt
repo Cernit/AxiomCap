@@ -1,11 +1,12 @@
 package dev.axiomcap
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
@@ -14,6 +15,9 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.TabRow
+import io.github.suqi8.coui.kmp.basic.TabRowItem
+import io.github.suqi8.coui.kmp.basic.VerticalDivider
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.conflate
 
@@ -168,8 +172,8 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                 Label(uiText(R.string.resume, added.coerceAtLeast(0)), size = 13, color = Active, bold = true)
             }
         }
-        val search: @Composable () -> Unit = {
-            HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp), 5) {
+        val search: @Composable (Boolean) -> Unit = { narrow ->
+            HLine(Modifier.fillMaxWidth().padding(start = if (narrow) 12.dp else 18.dp, end = 10.dp), 6) {
                 Search(
                     app.filter.query, uiText(R.string.search_domain_path_or_body), Modifier.weight(1f),
                     description = uiText(R.string.search_session_records), leadingAction = { nav.push(WorkspacePage.SEARCH) },
@@ -180,23 +184,27 @@ internal fun RecordList(nav: WorkspaceNavigator) {
                     }
                 }
                 val sorted = criteria.order != RowOrder.NEWEST
-                HLine(Modifier.clip(Soft).background(if (sorted) Wash else Paper)
+                val sortColor by animateColorAsState(if (sorted) Wash else Paper, tween(180), label = "sortBackground")
+                HLine(Modifier.widthIn(max = if (narrow) 84.dp else 112.dp).clip(Soft).background(sortColor)
                     .clickable(role = Role.Button) { sort = true }
                     .semantics {
                         contentDescription = uiText(R.string.sort)
                         stateDescription = criteria.order.label
                     }
-                    .heightIn(min = 44.dp).padding(horizontal = 6.dp), 4) {
+                    .heightIn(min = 44.dp).padding(horizontal = if (narrow) 4.dp else 7.dp), 4) {
                     IconLine(Glyph.ArrowUpDown, if (sorted) Active else Ink, 18)
-                    Label(if (sorted) criteria.order.label else uiText(R.string.sort), color = if (sorted) Active else Ink,
-                        weight = FontWeight.Medium, lines = 1)
+                    Label(if (sorted) criteria.order.label else uiText(R.string.sort), size = 13,
+                        color = if (sorted) Active else Ink, weight = FontWeight.Medium, lines = 1)
                 }
                 val active = app.filter.filtersActive
-                HLine(Modifier.clip(Soft).background(if (active) Wash else Paper)
+                val filterColor by animateColorAsState(if (active) Wash else Paper, tween(180), label = "filterBackground")
+                HLine(Modifier.widthIn(max = if (narrow) 62.dp else 80.dp).clip(Soft).background(filterColor)
                     .clickable(role = Role.Button) { nav.push(WorkspacePage.FILTER) }
-                    .semantics { contentDescription = uiText(R.string.filter_records) }.heightIn(min = 44.dp).padding(horizontal = 6.dp), 5) {
+                    .semantics { contentDescription = uiText(R.string.filter_records) }
+                    .heightIn(min = 44.dp).padding(horizontal = if (narrow) 4.dp else 7.dp), 4) {
                     IconLine(Glyph.ListFilter, if (active) Active else Ink, 18)
-                    Label(uiText(R.string.filter), color = if (active) Active else Ink, weight = FontWeight.Medium)
+                    Label(uiText(R.string.filter), size = 13, color = if (active) Active else Ink,
+                        weight = FontWeight.Medium, lines = 1)
                 }
             }
         }
@@ -210,13 +218,15 @@ internal fun RecordList(nav: WorkspaceNavigator) {
             )
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            if (maxWidth / LocalDensity.current.fontScale >= 660.dp) {
+            val width = maxWidth / LocalDensity.current.fontScale
+            if (width >= 660.dp || (maxHeight < 180.dp && maxWidth >= 560.dp)) {
+                val tabsWeight = 1.16f
                 HLine(Modifier.fillMaxWidth(), 0) {
-                    Box(Modifier.weight(1f)) { search() }
-                    Box(Modifier.weight(1.16f)) { tabs() }
+                    Box(Modifier.weight(1f)) { search(width / (1f + tabsWeight) < 360.dp) }
+                    Box(Modifier.weight(tabsWeight)) { tabs() }
                 }
             } else Column {
-                search()
+                search(width < 360.dp)
                 tabs()
             }
         }
@@ -241,7 +251,7 @@ internal fun RecordList(nav: WorkspaceNavigator) {
         Box(Modifier.fillMaxWidth().weight(1f)) {
             // Measuring a header-only list would clamp a restored scroll
             // position to zero before the first disk page can be read.
-            if (!awaitingPage) LazyColumn(Modifier.fillMaxSize(), state = list) {
+            if (!awaitingPage) LazyColumn(Modifier.fillMaxSize().pageEntrance(app.category), state = list, contentPadding = PaddingValues(bottom = 12.dp)) {
                 item(key = "notices") {
                     // Keep the leading key measurable even when no banner is shown.
                     // LazyColumn can then follow live insertions at the top.
@@ -305,11 +315,13 @@ internal fun LoadingRow(compact: Boolean = false) {
 @Composable
 internal fun RecordSortSheet(order: RowOrder, close: () -> Unit, select: (RowOrder) -> Unit) {
     Sheet(uiText(R.string.sort), close) {
-        RowOrder.entries.forEach { value ->
-            HLine(Modifier.fillMaxWidth().selectable(order == value, role = Role.RadioButton) { select(value) }
-                .gutter().heightIn(min = 52.dp)) {
-                Label(value.label, Modifier.weight(1f), 16, if (order == value) Active else Ink)
-                if (order == value) IconLine(Glyph.Check, Active, 19)
+        GroupCard {
+            RowOrder.entries.forEach { value ->
+                HLine(Modifier.fillMaxWidth().selectable(order == value, role = Role.RadioButton) { select(value) }
+                    .gutter().heightIn(min = 52.dp)) {
+                    Label(value.label, Modifier.weight(1f), 16, if (order == value) Active else Ink)
+                    if (order == value) IconLine(Glyph.Check, Active, 19)
+                }
             }
         }
     }
@@ -317,52 +329,35 @@ internal fun RecordSortSheet(order: RowOrder, close: () -> Unit, select: (RowOrd
 
 @Composable
 private fun RecordTabs(count: Int, errors: Int, selected: Int, select: (Int) -> Unit, multi: () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val scaledWidth = maxWidth / LocalDensity.current.fontScale
-        val small = scaledWidth < 365.dp
-        val stack = scaledWidth < 300.dp || (small && count >= 1_000) || scaledWidth < 415.dp && count >= 10_000
-        val font = if (small) 13 else 14
-        HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = Hair)
-        HLine(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(IntrinsicSize.Min), 0) {
-            listOf(uiText(R.string.all), "HTTP", uiText(R.string.connections), uiText(R.string.errors)).forEachIndexed { i, label ->
-                val on = i == selected
-                val text = if (on) Ink else Muted
-                Box(
-                    Modifier.weight(if (i == 0 || i == 3) 1.3f else 1f).fillMaxHeight().heightIn(min = 47.dp)
-                        .selectable(on, role = Role.Tab) { select(i) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val content: @Composable () -> Unit = {
-                        Label(label, size = font, color = text, bold = on, lines = 1)
-                        if (i == 0) Label("$count", size = 12, color = text, bold = on, lines = 1)
-                        if (i == 3 && errors > 0) Label(
-                            "$errors", Modifier.background(Rose, RoundedCornerShape(5.dp)).padding(horizontal = 4.dp),
-                            11, Danger, bold = true, lines = 1,
-                        )
-                    }
-                    if (stack) Column(Modifier.padding(vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        content()
-                    } else HLine(space = 4) { content() }
-                    if (on) Box(Modifier.align(Alignment.BottomCenter).size(24.dp, 3.dp).background(Accent, CircleShape))
-                }
-            }
-            VerticalDivider(Modifier.height(15.dp), color = Hair)
-            HLine(Modifier.clickable(role = Role.Button, onClick = multi).heightIn(min = 44.dp)
-                .padding(horizontal = if (small) 6.dp else 11.dp), 4) {
-                IconLine(Glyph.SquareCheckBig, Body, 16)
-                Label(uiText(R.string.select), size = 13, color = Body, weight = FontWeight.Medium)
-            }
-        }
+    HLine(Modifier.fillMaxWidth(), 0) {
+        TabRow(
+            items = listOf(
+                TabRowItem(uiText(R.string.all), badge = count.takeIf { it > 0 }),
+                TabRowItem("HTTP"),
+                TabRowItem(uiText(R.string.connections)),
+                TabRowItem(uiText(R.string.errors), badge = errors.takeIf { it > 0 }),
+            ),
+            selectedTabIndex = selected,
+            onTabSelected = select,
+            modifier = Modifier.weight(1f),
+            itemSpacing = 12.dp,
+            horizontalMargin = 10.dp,
+            height = 48.dp,
+        )
+        VerticalDivider(Modifier.height(18.dp), color = Hair)
+        DockAction(uiText(R.string.select), Glyph.SquareCheckBig, Modifier.padding(horizontal = 7.dp), click = multi)
     }
 }
 
 @Composable
 private fun FilterSummary(nav: WorkspaceNavigator, count: Int) {
     val app = nav.app
-    HLine(Modifier.fillMaxWidth().background(Subtle).padding(start = 18.dp, end = 6.dp), 4) {
-        Label(app.filter.label, Modifier.weight(1f), 13, Active, lines = 1)
-        Label(uiText(R.string.count_records, count), size = 13, color = Active)
-        if (app.filter.effective.text != null) Link(uiText(R.string.search_again)) { nav.push(WorkspacePage.SEARCH) }
+    HLine(Modifier.fillMaxWidth().background(Subtle).padding(start = 16.dp, end = 6.dp), 4) {
+        Label(app.filter.label, Modifier.weight(1f), 13, Active, lines = 2)
+        Label(uiText(R.string.count_records, count), Modifier.widthIn(max = 68.dp), 13, Active, lines = 2)
+        if (app.filter.effective.text != null) Box(Modifier.widthIn(max = 92.dp)) {
+            Link(uiText(R.string.search_again)) { nav.push(WorkspacePage.SEARCH) }
+        }
         TinyButton(if (app.filter.paused) Glyph.EyeOff else Glyph.Eye,
             if (app.filter.paused) uiText(R.string.resume_filters) else uiText(R.string.pause_filters), box = 40, size = 18) {
             app.filter = app.filter.copy(paused = !app.filter.paused)
@@ -522,7 +517,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
                     state.contains("取消") -> Label(state.recordLabel(), size = 13, color = Danger, lines = 1)
                 tls -> HLine(space = 3) {
                     IconLine(Glyph.LockKeyhole, Muted, 13)
-                    Label(uiText(R.string.encrypted), size = 13, color = Muted)
+                    Label(uiText(R.string.encrypted), size = 13, color = Muted, lines = 1)
                 }
                 code > 0 -> StatusCode(code)
                 else -> Label(state.recordLabel(), size = 13, color = Muted, lines = 1)
@@ -541,6 +536,7 @@ private fun TrafficData(app: CapApp, x: Json, multi: Boolean) {
                     else -> "${x.optLong("Duration")} ms"
                 },
                 size = 12, color = if (failure) Danger else Muted, mono = true, align = TextAlign.End,
+                lines = if (compact) 1 else 2,
                 weight = if (failure) FontWeight.SemiBold else FontWeight.Normal,
             )
         }

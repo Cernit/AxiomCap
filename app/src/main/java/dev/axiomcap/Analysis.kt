@@ -63,7 +63,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator) {
     val personalView = app.book.current.analysis
     val personalPages = key(app.personalSession) { rememberSaveableStateHolder() }
     val practice = app.practice
-    BackHandler(enabled = nav.practicing, onBack = nav::back)
+    BackHandler(enabled = LocalPageActive.current && nav.practicing, onBack = nav::back)
     if (nav.practicing && practice == null) {
         PracticeLoading(nav)
         return
@@ -72,7 +72,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator) {
     val session = app.analysisSessions().firstOrNull { it.id == id }
     val active = app.debug && id == app.session
     if (id.isEmpty() || !active && session == null) {
-        Column(Modifier.fillMaxSize().background(Paper)) {
+        Column(Modifier.fillMaxSize().background(CanvasColor)) {
             SessionBar(nav) {
                 Link(uiText(R.string.analysis_practice), Active, Glyph.BookOpen) { nav.push(WorkspacePage.PRACTICE) }
                 MoreButton { nav.push(WorkspacePage.MORE) }
@@ -162,7 +162,7 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator) {
                         view.route = null
                     }
                 }
-                else -> Column(Modifier.fillMaxSize().background(Paper)) {
+                else -> Column(Modifier.fillMaxSize().background(CanvasColor)) {
                     AnalysisHeader(nav, session)
                     Tabs(AnalysisTab.entries.map { it.title }, tab.ordinal) { select(AnalysisTab.entries[it]) }
                     if (issue.isNotEmpty()) Notice(uiText(R.string.cant_update_analysis_tap_to_retry, issue), Tone.GOLD) {
@@ -171,12 +171,16 @@ internal fun SessionAnalysis(nav: WorkspaceNavigator) {
                     }
                     if (index == null) {
                         if (issue.isEmpty()) LoadingProgress()
-                    } else pages.SaveableStateProvider(tab.name) {
-                        when (tab) {
-                            AnalysisTab.SITES -> InterfaceList(nav, index, view) { select(AnalysisTab.OPERATIONS) }
-                            AnalysisTab.DATA -> DataIndex(index, view)
-                            AnalysisTab.COMPARE -> AnalysisCompare(nav, index, actions, view, compare)
-                            AnalysisTab.OPERATIONS -> OperationList(app, index, actions, view, false, ::compareOperations)
+                    } else WorkspaceTabs(target = tab, modifier = Modifier.weight(1f)) { current ->
+                        pages.SaveableStateProvider(current.name) {
+                            when (current) {
+                                AnalysisTab.SITES -> Column(Modifier.fillMaxSize()) {
+                                    InterfaceList(nav, index, view) { select(AnalysisTab.OPERATIONS) }
+                                }
+                                AnalysisTab.DATA -> DataIndex(index, view)
+                                AnalysisTab.COMPARE -> AnalysisCompare(nav, index, actions, view, compare)
+                                AnalysisTab.OPERATIONS -> OperationList(app, index, actions, view, false, ::compareOperations)
+                            }
                         }
                     }
                 }

@@ -4,14 +4,15 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
-import org.json.JSONArray
+import io.github.suqi8.coui.kmp.basic.Checkbox
 import java.util.UUID
+import org.json.JSONArray
 
 // Only membership lives here. Always resolve names, scopes and effective
 // switches from the existing configuration, including changes from the desktop.
@@ -130,17 +131,17 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
                 val rows = lib.members.filter { it.key in group.keys }
                 val on = rows.count { it.enabled }
                 val menu = remember { OverflowMenu() }
-                GroupCard {
-                    HLine(Modifier.fillMaxWidth().padding(start = 15.dp, end = 5.dp, top = 6.dp)) {
-                        Label(group.name, Modifier.weight(1f), 16, bold = true)
-                        Tag(uiText(R.string.rulegroups_enabled, on, rows.size), if (on > 0) Tone.ORANGE else Tone.NEUTRAL)
-                        menu.Button(uiText(R.string.rule_group_actions)) {
-                            Item(uiText(R.string.edit_group), Glyph.Pencil) { editing = group.id }
-                            Item(uiText(R.string.appgroups_delete_group), Glyph.CircleMinus, destructive = true) { removing = group }
-                        }
+                HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp).heightIn(min = 48.dp)) {
+                    Label(group.name, Modifier.weight(1f), 16, bold = true)
+                    Tag(uiText(R.string.rulegroups_enabled, on, rows.size), if (on > 0) Tone.ORANGE else Tone.NEUTRAL)
+                    menu.Button(uiText(R.string.rule_group_actions)) {
+                        Item(uiText(R.string.edit_group), Glyph.Pencil) { editing = group.id }
+                        Item(uiText(R.string.appgroups_delete_group), Glyph.CircleMinus, destructive = true) { removing = group }
                     }
-                    Column(Modifier.padding(horizontal = 15.dp, vertical = 6.dp)) {
-                        for (member in rows) HLine(Modifier.fillMaxWidth().heightIn(min = 30.dp)) {
+                }
+                GroupCard {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        for (member in rows) HLine(Modifier.fillMaxWidth().heightIn(min = 34.dp)) {
                             Label(member.kind, size = 12, color = Muted)
                             Label(member.name, Modifier.weight(1f), 14, lines = 2)
                             Label(if (member.enabled) uiText(R.string.rulegroups_enabled_value) else uiText(R.string.rulegroups_disabled), size = 12,
@@ -149,13 +150,13 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
                         if (rows.size < group.keys.size) Label(uiText(R.string.removed_rules, group.keys.size - rows.size), size = 13, color = Gold)
                     }
                     DividerLine(false)
-                    HLine(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                    HLine(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
                         DockAction(uiText(R.string.rulegroups_edit), Glyph.Pencil, Modifier.weight(.8f)) { editing = group.id }
                         DockAction(uiText(R.string.disable_all), null, Modifier.weight(1f), enabled = on > 0) { pending = lib.preview(group, false) }
                         DockAction(uiText(R.string.enable_all), null, Modifier.weight(1f), Active, on < rows.size) { pending = lib.preview(group, true) }
                     }
                 }
-                Gap(12)
+                Gap(8)
             }
         }
     }
@@ -170,19 +171,23 @@ internal fun RuleGroupPage(app: CapApp, back: () -> Unit) {
                 if (lib.save(RuleGroup(current?.id ?: UUID.randomUUID().toString(), name.trim(), keys))) editing = ""
             }
         }) {
+            Gap(8)
             Entry(name, Modifier.fillMaxWidth().gutter(), uiText(R.string.rulegroups_group_name), mono = false) { if (it.length <= 40) name = it }
             if (collision) Note(uiText(R.string.name_already_in_use), true)
             if (lib.members.isEmpty()) Note(uiText(R.string.create_rules_first))
             for ((kind, rows) in lib.members.groupBy { it.kind }) {
                 Section(kind)
-                for (row in rows) {
-                    HLine(Modifier.fillMaxWidth().toggleable(row.key in chosen, role = Role.Checkbox) { checked ->
-                        chosen = if (checked) chosen + row.key else chosen - row.key
-                    }.gutter().padding(vertical = 8.dp)) {
-                        Checkbox(row.key in chosen, onCheckedChange = null)
-                        Column(Modifier.weight(1f)) {
-                            Label(row.name, bold = true)
-                            Label(row.scope, size = 13, color = Muted, lines = 2)
+                GroupCard {
+                    rows.forEachIndexed { index, row ->
+                        if (index > 0) DividerLine()
+                        HLine(Modifier.fillMaxWidth().toggleable(row.key in chosen, role = Role.Checkbox) { checked ->
+                            chosen = if (checked) chosen + row.key else chosen - row.key
+                        }.heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp), 12) {
+                            Checkbox(ToggleableState(row.key in chosen), null)
+                            Column(Modifier.weight(1f)) {
+                                Label(row.name, bold = true)
+                                Label(row.scope, size = 13, color = Muted, lines = 2)
+                            }
                         }
                     }
                 }

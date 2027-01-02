@@ -2,13 +2,13 @@ package dev.axiomcap
 
 import android.util.Base64
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.suqi8.coui.kmp.theme.COUITheme
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -46,7 +46,7 @@ class WorkspaceTest {
         val request = json("Protocol" to "HTTPS/2", "Request" to json(), "Host" to "api.example.test")
         var record by mutableStateOf(tls.copy().put("TLSReason", "handshake"))
         ui.runOnUiThread {
-            ui.activity.setContent { MaterialTheme(colorScheme = theme) { HttpsResult(record) } }
+            ui.activity.setContent { COUITheme(colors = theme) { HttpsResult(record) } }
         }
         ui.onNodeWithText("握手失败").assertHasNoClickAction()
         ui.runOnIdle { record = tls.copy().put("TLSReason", "excluded") }
@@ -185,7 +185,7 @@ class WorkspaceTest {
         try {
             ui.runOnUiThread {
                 ui.activity.setContent {
-                    MaterialTheme(colorScheme = theme) {
+                    COUITheme(colors = theme) {
                         if (closed) Workspace(app)
                         else
                             ExchangeEditor(app, hold, replay = false, live = live) { closed = true }
@@ -408,7 +408,7 @@ class WorkspaceTest {
         var sample by mutableStateOf("abc")
         ui.runOnIdle {
             ui.activity.setContent {
-                MaterialTheme { Scroll { PacketBytes(app, sample.toByteArray(), false, "test-data") {} } }
+                WorkspaceTheme(Appearance.LIGHT) { Scroll { PacketBytes(app, sample.toByteArray(), false, "test-data") {} } }
             }
         }
         ui.onNodeWithText("文本").performClick()

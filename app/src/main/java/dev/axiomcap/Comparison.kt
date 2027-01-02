@@ -3,7 +3,6 @@ package dev.axiomcap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.*
@@ -15,6 +14,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.suqi8.coui.kmp.basic.Text
 import kotlinx.coroutines.*
 
 // Use the session's loaded rows, even when the list is showing only failures.
@@ -57,7 +57,7 @@ internal fun WithRecordComparison(
         }
     }
     Box(Modifier.fillMaxSize()) {
-        Box(if (records == null) Modifier else Modifier.clearAndSetSemantics {}) {
+        Box(Modifier.behindPage(records != null).then(if (records == null) Modifier else Modifier.clearAndSetSemantics {})) {
             content { a, b -> if (requested == null) requested = a to b }
         }
         if (requested != null && records == null) LoadingProgress()
@@ -385,7 +385,7 @@ internal fun ComparisonTable(
     val summary = remember(data, showTiming) {
         data?.formattedSummary().orEmpty().filterIndexed { i, _ -> showTiming || i != 1 }
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize().pageEntrance(response to part)) {
         item {
             heading()
             Tabs(listOf(uiText(R.string.request), uiText(R.string.response)), if (response) 1 else 0) {

@@ -6,11 +6,9 @@ import android.util.JsonToken
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
@@ -23,6 +21,7 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.suqi8.coui.kmp.basic.Text
 import java.nio.ByteBuffer
 import kotlinx.coroutines.*
 
@@ -127,8 +126,8 @@ fun CodeBox(
     val outer =
         if (editable)
             Modifier.padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .border(1.35.dp, Ink, RoundedCornerShape(8.dp))
+                .clip(Soft)
+                .border(1.dp, Accent, Soft)
         else Modifier.background(Base)
     val content =
         Modifier.fillMaxWidth()

@@ -37,7 +37,7 @@ internal fun momentPositions(
 
 @Composable
 internal fun MomentLine(m: CaptureMoment, select: () -> Unit) {
-    HLine(Modifier.fillMaxWidth().background(Wash).clickable(onClick = select).gutter().heightIn(min = 40.dp), 8) {
+    HLine(Modifier.fillMaxWidth().background(Wash).clickable(onClick = select).gutter().heightIn(min = 44.dp), 8) {
         IconLine(Glyph.Flag, Active, 15)
         Label(m.label, Modifier.weight(1f), size = 13, bold = true, color = Active, lines = 1)
         Label(stamp(m.at, "HH:mm:ss.SSS"), color = Active, mono = true, size = 13)
@@ -65,13 +65,13 @@ internal fun CaptureActions(app: CapApp, open: () -> Unit, stop: () -> Unit) {
             app.clearView()
             app.message = uiText(R.string.hides_records_only_reset_filters_to)
         }
+        val stopColor = if (app.busy) Dim else Danger
         HLine(
-            Modifier.clip(Soft).background(Ink).clickable(!app.busy, role = Role.Button, onClick = stop)
-                .heightIn(min = 42.dp).padding(horizontal = 15.dp), 8,
+            Modifier.clip(RoundedCornerShape(50)).background(if (app.busy) Base else Rose).clickable(!app.busy, role = Role.Button, onClick = stop)
+                .heightIn(min = 44.dp).padding(horizontal = 15.dp), 8,
         ) {
-            Box(Modifier.size(11.dp).background(if (LocalPalette.current.dark) androidx.compose.ui.graphics.Color(0xffc33d10)
-                else Accent, RoundedCornerShape(3.dp)))
-            Label(uiText(R.string.stop), color = Paper, bold = true)
+            Box(Modifier.size(11.dp).background(stopColor, RoundedCornerShape(3.dp)))
+            Label(uiText(R.string.stop), color = stopColor, bold = true)
         }
     }
 }
@@ -93,29 +93,32 @@ internal fun MomentPicker(
     var name by rememberSaveable { mutableStateOf("") }
     Sheet(uiText(R.string.recordings_time_markers), close) {
         if (add != null) {
-            HLine(Modifier.gutter()) {
+            HLine(Modifier.gutter().padding(vertical = 4.dp)) {
                 Entry(name, Modifier.weight(1f), uiText(R.string.e_g_tap_sign_in), description = uiText(R.string.time_marker_name)) {
                     if (it.length <= 60) name = it
                 }
-                Link(uiText(R.string.mark_now), Active) { add(name.trim()); close() }
+                Act(uiText(R.string.mark_now), height = 46, size = 14) { add(name.trim()); close() }
             }
         }
         Note(uiText(R.string.filter_by_request_start_time_from))
-        InfoRow(uiText(R.string.capturemoments_all_time), uiText(R.string.clear_time_range), color = Active) { choose(0, 0); close() }
-        for (i in moments.indices.reversed()) {
-            val m = moments[i]
-            Column(Modifier.fillMaxWidth().gutter().padding(top = 8.dp)) {
-                HLine {
-                    Label(m.label, Modifier.weight(1f), 15, bold = true)
-                    Label(stamp(m.at, "HH:mm:ss.SSS"), color = Muted, mono = true, size = 13)
-                }
-                HLine {
-                    Link(uiText(R.string.start_here), Active) { choose(m.at, 0); close() }
-                    val next = moments.getOrNull(i + 1)
-                    if (next != null && next.at > m.at) Link(uiText(R.string.until_next_marker), Active) { choose(m.at, next.at); close() }
+        GroupCard {
+            InfoRow(uiText(R.string.capturemoments_all_time), uiText(R.string.clear_time_range), color = Active) { choose(0, 0); close() }
+            for (i in moments.indices.reversed()) {
+                DividerLine()
+                val m = moments[i]
+                Column(Modifier.fillMaxWidth().gutter().padding(top = 12.dp, bottom = 6.dp)) {
+                    HLine {
+                        Label(m.label, Modifier.weight(1f), 16, bold = true)
+                        Label(stamp(m.at, "HH:mm:ss.SSS"), color = Muted, mono = true, size = 13)
+                    }
+                    Gap(4)
+                    HLine {
+                        Act(uiText(R.string.start_here), style = Style.Alt, height = 44, size = 14) { choose(m.at, 0); close() }
+                        val next = moments.getOrNull(i + 1)
+                        if (next != null && next.at > m.at) Link(uiText(R.string.until_next_marker), Active) { choose(m.at, next.at); close() }
+                    }
                 }
             }
-            DividerLine()
         }
     }
 }

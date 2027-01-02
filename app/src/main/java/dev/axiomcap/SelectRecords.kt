@@ -1,16 +1,20 @@
 package dev.axiomcap
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.Checkbox
 import kotlinx.coroutines.*
 
 @Composable
@@ -183,14 +187,15 @@ private fun RecordSelection(app: CapApp, close: () -> Unit, compare: (String, St
 
 @Composable
 private fun SelectionRow(row: Json, selected: Boolean, slot: String, toggle: (Boolean) -> Unit) {
+    val background = animateColorAsState(if (selected) Wash else Paper, tween(180), label = "record selection")
     HLine(
-        Modifier.fillMaxWidth().background(if (selected) Wash else Paper).recordMark(row)
+        Modifier.fillMaxWidth().drawBehind { drawRect(background.value) }.recordMark(row)
             .toggleable(selected, role = Role.Checkbox, onValueChange = toggle)
-            .gutter().padding(vertical = 10.dp),
+            .gutter().padding(vertical = 12.dp),
         space = 12,
     ) {
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            if (slot.isEmpty()) Checkbox(selected, null)
+            if (slot.isEmpty()) Checkbox(ToggleableState(selected), null)
             else Box(Modifier.fillMaxSize().background(Ink, Soft), contentAlignment = Alignment.Center) {
                 Label(slot, color = Paper, bold = true, mono = true)
             }

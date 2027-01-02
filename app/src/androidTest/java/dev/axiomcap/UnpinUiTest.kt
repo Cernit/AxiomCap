@@ -4,12 +4,12 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.suqi8.coui.kmp.theme.COUITheme
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -30,7 +30,7 @@ class UnpinUiTest {
 
         ui.runOnUiThread {
             ui.activity.setContent {
-                MaterialTheme(colorScheme = theme) {
+                COUITheme(colors = theme) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         UnpinModuleSection(
                             status = statusState.value,
@@ -240,7 +240,7 @@ class UnpinUiTest {
                     previewConfig = UnpinConfig(enabled = true, enableJava = true, generation = 3),
                 )
                 ui.activity.setContent {
-                    MaterialTheme(colorScheme = theme) {
+                    COUITheme(colors = theme) {
                         val nav = rememberWorkspaceNavigator(app)
                         DiagnosisPage(nav)
                         WorkspaceSheets(nav)

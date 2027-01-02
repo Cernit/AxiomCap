@@ -1,5 +1,7 @@
 package dev.axiomcap
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -9,10 +11,12 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.anim.COUIMoveEaseEasing
 
 @Composable
 internal fun MethodBadge(route: InterfaceKey) {
@@ -61,7 +65,7 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
         TinyButton(Glyph.SlidersHorizontal, uiText(R.string.filter_endpoints),
             if (protocol.isNotEmpty() || !view.merge) Active else Body, 42, 20) { filters = true }
     }
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 20.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = LocalWorkspaceBottom.current + 20.dp)) {
         item {
             if (protocol.isNotEmpty() || !view.merge) HLine(Modifier.gutter().padding(top = 10.dp)) {
                 if (protocol.isNotEmpty()) Pill(protocolLabels.getValue(protocol), Glyph.X, Active) {
@@ -99,31 +103,40 @@ internal fun InterfaceList(nav: WorkspaceNavigator, index: AnalysisIndex, view: 
         for ((origin, routes) in sites) {
             val selected = if (term.isNotEmpty()) origin !in view.collapsed else open == origin
             val first = routes.first().route
-            item(key = origin) {
-                HLine(Modifier.fillMaxWidth().gutter().clip(Soft).background(Base).clickable {
-                    if (term.isEmpty()) view.expandedOrigin = if (selected) "" else origin
-                    else view.collapsed = if (selected) view.collapsed + origin else view.collapsed - origin
-                }.padding(horizontal = 13.dp, vertical = 14.dp), 8) {
-                    IconLine(when (first.protocol) {
-                        "WebSocket", "MQTT" -> Glyph.MessagesSquare
-                        "gRPC" -> Glyph.Network
-                        "static" -> Glyph.FileCode2
-                        else -> Glyph.Globe
-                    }, Body, 18)
-                    Label(first.host, Modifier.weight(1f), if (compact) 13 else 14, bold = true, lines = 2, mono = true)
-                    if (origin.startsWith("http://")) Tag("HTTP")
-                    if (first.protocol != "HTTP" && routes.all { it.route.protocol == first.protocol })
-                        Tag(if (compact && first.protocol == "WebSocket") "WS" else first.type, when (first.protocol) {
-                            "gRPC" -> Tone.GOLD
-                            "WebSocket", "MQTT" -> Tone.VIOLET
-                            else -> Tone.NEUTRAL
-                        })
-                    else if (!compact) Label(uiText(R.string.analysisdata_endpoints, routes.size), size = 13, color = Muted)
-                    IconLine(if (selected) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 17)
+            item(key = origin, contentType = "origin") {
+                val rotation = animateFloatAsState(
+                    if (selected) 180f else 0f, tween(240, easing = COUIMoveEaseEasing), label = "Origin chevron",
+                )
+                GroupCard(background = if (selected) Wash else Paper) {
+                    HLine(Modifier.fillMaxWidth().clickable {
+                        if (term.isEmpty()) view.expandedOrigin = if (selected) "" else origin
+                        else view.collapsed = if (selected) view.collapsed + origin else view.collapsed - origin
+                    }.heightIn(min = 56.dp).padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 12.dp),
+                        space = if (compact) 6 else 8) {
+                        IconLine(when (first.protocol) {
+                            "WebSocket", "MQTT" -> Glyph.MessagesSquare
+                            "gRPC" -> Glyph.Network
+                            "static" -> Glyph.FileCode2
+                            else -> Glyph.Globe
+                        }, if (selected) Active else Body, 18)
+                        Label(first.host, Modifier.weight(1f), if (compact) 13 else 14, bold = true,
+                            lines = if (selected) Int.MAX_VALUE else 3, mono = true)
+                        if (origin.startsWith("http://")) Tag("HTTP")
+                        if (first.protocol != "HTTP" && routes.all { it.route.protocol == first.protocol })
+                            Tag(if (compact && first.protocol == "WebSocket") "WS" else first.type, when (first.protocol) {
+                                "gRPC" -> Tone.GOLD
+                                "WebSocket", "MQTT" -> Tone.VIOLET
+                                else -> Tone.NEUTRAL
+                            })
+                        else if (!compact) Label(uiText(R.string.analysisdata_endpoints, routes.size), size = 13, color = Muted)
+                        Box(Modifier.graphicsLayer { rotationZ = rotation.value }) {
+                            IconLine(Glyph.ChevronDown, if (selected) Active else Muted, 17)
+                        }
+                    }
                 }
-                if (!selected) Gap(11)
+                if (!selected) Gap(10)
             }
-            if (selected) itemsIndexed(routes) { i, group ->
+            if (selected) itemsIndexed(routes, contentType = { _, _ -> "route" }) { i, group ->
                 val key = group.route
                 val end = i == routes.lastIndex
                 val line = Line
@@ -183,8 +196,10 @@ private fun InterfaceFilters(view: AnalysisView, close: () -> Unit, reset: () ->
             protocolLabels.forEach { (key, label) -> AnalysisChoice(label, key == protocol) { protocol = key } }
         }
         Gap(14)
-        Setting(uiText(R.string.merge_dynamic_paths), subtitle = uiText(R.string.replace_numeric_and_uuid_path_segments), trailing = {
-            Toggle(merge, uiText(R.string.merge_dynamic_paths)) { merge = it }
-        })
+        GroupCard {
+            Setting(uiText(R.string.merge_dynamic_paths), subtitle = uiText(R.string.replace_numeric_and_uuid_path_segments), trailing = {
+                Toggle(merge, uiText(R.string.merge_dynamic_paths)) { merge = it }
+            })
+        }
     }
 }

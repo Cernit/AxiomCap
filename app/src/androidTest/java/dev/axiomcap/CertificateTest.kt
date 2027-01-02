@@ -1,10 +1,10 @@
 package dev.axiomcap
 
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.suqi8.coui.kmp.theme.COUITheme
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -174,7 +174,7 @@ class CertificateTest {
             ui.runOnUiThread {
                 app.configure(Setup(target = "dev.netlab"))
                 ui.activity.setContent {
-                    MaterialTheme(colorScheme = theme) { CertificateSheet(app) {} }
+                    COUITheme(colors = theme) { CertificateSheet(app) {} }
                 }
             }
             ui.onNodeWithContentDescription("测试域名，留空关闭").assertDoesNotExist()

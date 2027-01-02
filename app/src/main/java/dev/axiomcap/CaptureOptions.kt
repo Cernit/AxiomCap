@@ -2,15 +2,14 @@ package dev.axiomcap
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.Chip
 
 @Composable
 internal fun CapApp.optionsLabel(): String = buildList {
@@ -57,61 +56,68 @@ internal fun CaptureOptions(nav: WorkspaceNavigator, close: () -> Unit) {
         }
     }) {
         val setup = app.methodSetup
-        if (nav.hasCapture) {
-            Setting(uiText(R.string.capture_method), Glyph.Network, setup.backendLabel, if (app.reviewing) uiText(R.string.applies_to_the_next_capture) else "") {
-                nav.push(WorkspacePage.METHOD)
-            }
-            DividerLine()
-            if (setup.capabilities.controlsTraffic) {
-                val https = if (setup.https && !app.httpsPolicy.bypass) uiText(R.string.inspect_if_possible) else uiText(R.string.encrypted_passthrough)
-                Setting(Feature.HTTPS.title, Feature.HTTPS.icon, https) { nav.push(WorkspacePage.CERTIFICATE) }
-                DividerLine()
-                UnpinSetting(nav)
-                DividerLine()
-            }
-        }
-        Setting(uiText(R.string.record_storage), Glyph.Database, app.recordingOptions.label,
-            if (app.debug) uiText(R.string.changes_apply_to_the_next_capture) else uiText(R.string.save_automatically_on_this_device)) { recording = true }
-        if (!nav.hasCapture) {
-            DividerLine()
-            val eligible = app.setup.packetApp.isNotEmpty()
-            val enabled = eligible && app.packetTarget == app.setup.target
-            val description = uiText(R.string.mainly_for_games_may_use_significant)
-            Setting(uiText(R.string.record_raw_tcp_udp_packets), Glyph.Activity,
-                subtitle = if (eligible) description else uiText(R.string.packet_requirement, description),
-                trailing = { Toggle(enabled, uiText(R.string.record_raw_packets), eligible && !app.busy, app::setPacketRecording) })
-            if (app.setup.capabilities.controlsTraffic) {
-                Note(uiText(R.string.tcp_streams_and_udp_datagrams_are))
-            }
-            if (enabled) {
-                Note(uiText(R.string.next_capture_only))
-                if (app.setup.capabilities == Backend.ROOT_PROXY) {
-                    Note(uiText(R.string.tcp_and_udp_will_use_root))
+        GroupCard {
+            if (nav.hasCapture) {
+                Setting(uiText(R.string.capture_method), Glyph.Network, setup.backendLabel, if (app.reviewing) uiText(R.string.applies_to_the_next_capture) else "") {
+                    nav.push(WorkspacePage.METHOD)
                 }
-                LanAccessSetting(app, uiText(R.string.access_local_test_servers))
-                ServerFirstPortSetting(app)
+                DividerLine()
+                if (setup.capabilities.controlsTraffic) {
+                    val https = if (setup.https && !app.httpsPolicy.bypass) uiText(R.string.inspect_if_possible) else uiText(R.string.encrypted_passthrough)
+                    Setting(Feature.HTTPS.title, Feature.HTTPS.icon, https) { nav.push(WorkspacePage.CERTIFICATE) }
+                    DividerLine()
+                    UnpinSetting(nav)
+                    DividerLine()
+                }
             }
-        }
-        if (app.debug) app.recordingStatus?.let { status ->
-            InfoRow(uiText(R.string.written_so_far), status.label)
-            if (status.warning.isNotBlank()) Note(status.warning, true)
+            Setting(uiText(R.string.record_storage), Glyph.Database, app.recordingOptions.label,
+                if (app.debug) uiText(R.string.changes_apply_to_the_next_capture) else uiText(R.string.save_automatically_on_this_device)) { recording = true }
+            if (!nav.hasCapture) {
+                DividerLine()
+                val eligible = app.setup.packetApp.isNotEmpty()
+                val enabled = eligible && app.packetTarget == app.setup.target
+                val description = uiText(R.string.mainly_for_games_may_use_significant)
+                Setting(uiText(R.string.record_raw_tcp_udp_packets), Glyph.Activity,
+                    subtitle = if (eligible) description else uiText(R.string.packet_requirement, description),
+                    trailing = { Toggle(enabled, uiText(R.string.record_raw_packets), eligible && !app.busy, app::setPacketRecording) })
+                if (app.setup.capabilities.controlsTraffic) {
+                    Note(uiText(R.string.tcp_streams_and_udp_datagrams_are))
+                }
+                if (enabled) {
+                    Note(uiText(R.string.next_capture_only))
+                    if (app.setup.capabilities == Backend.ROOT_PROXY) {
+                        Note(uiText(R.string.tcp_and_udp_will_use_root))
+                    }
+                    LanAccessSetting(app, uiText(R.string.access_local_test_servers))
+                    ServerFirstPortSetting(app)
+                }
+            }
+            if (app.debug) app.recordingStatus?.let { status ->
+                DividerLine()
+                InfoRow(uiText(R.string.written_so_far), status.label)
+                if (status.warning.isNotBlank()) Note(status.warning, true)
+            }
         }
         Section(uiText(R.string.capture_permissions))
-        CapturePermissionSettings(app)
-        DividerLine()
-        ShortcutOptions(app)
-        if (setup.capabilities.supportsRate) {
-            Setting(uiText(R.string.show_rate_chart), Glyph.Activity, trailing = {
-                Toggle(app.showRate, uiText(R.string.show_rate_chart)) { app.setListDisplay(rate = it) }
-            })
+        GroupCard {
+            CapturePermissionSettings(app)
             DividerLine()
+            ShortcutOptions(app)
         }
-        Setting(uiText(R.string.compact_list), Glyph.Rows3, trailing = {
-            Toggle(app.compactRows, uiText(R.string.compact_list)) { app.setListDisplay(compact = it) }
-        })
-        if (app.viewedSession.isNotEmpty()) {
-            DividerLine()
-            Setting(uiText(R.string.capture_diagnostics), Glyph.Stethoscope) { nav.push(WorkspacePage.DIAGNOSIS) }
+        GroupCard(Modifier.padding(top = 12.dp)) {
+            if (setup.capabilities.supportsRate) {
+                Setting(uiText(R.string.show_rate_chart), Glyph.Activity, trailing = {
+                    Toggle(app.showRate, uiText(R.string.show_rate_chart)) { app.setListDisplay(rate = it) }
+                })
+                DividerLine()
+            }
+            Setting(uiText(R.string.compact_list), Glyph.Rows3, trailing = {
+                Toggle(app.compactRows, uiText(R.string.compact_list)) { app.setListDisplay(compact = it) }
+            })
+            if (app.viewedSession.isNotEmpty()) {
+                DividerLine()
+                Setting(uiText(R.string.capture_diagnostics), Glyph.Stethoscope) { nav.push(WorkspacePage.DIAGNOSIS) }
+            }
         }
     }
 }
@@ -123,9 +129,9 @@ private fun ServerFirstPortSetting(app: CapApp) {
     val invalid = port.isNotEmpty() && port.validServerFirstPort() == null
     HLine(Modifier.fillMaxWidth().clickable(
         role = Role.Button, onClickLabel = if (expanded) uiText(R.string.collapse) else uiText(R.string.expand),
-    ) { expanded = !expanded }.gutter().heightIn(min = 56.dp)) {
+    ) { expanded = !expanded }.gutter().heightIn(min = 64.dp).padding(vertical = 8.dp)) {
         Column(Modifier.weight(1f)) {
-            Label(uiText(R.string.server_first_tcp_port), size = 15)
+            Label(uiText(R.string.server_first_tcp_port), size = 16)
             Gap(2)
             Label(uiText(R.string.optional_leave_blank_if_unsure), size = 13, color = Muted)
         }
@@ -133,7 +139,7 @@ private fun ServerFirstPortSetting(app: CapApp) {
             if (invalid) Label(uiText(R.string.invalid_port), color = Gold)
             else Label(port, color = Active, mono = true)
         }
-        IconLine(if (expanded) Glyph.ChevronUp else Glyph.ChevronDown, Muted, 16)
+        DisclosureChevron(expanded)
     }
     if (expanded) {
         Note(uiText(R.string.some_clients_wait_for_a_greeting))
@@ -174,16 +180,11 @@ internal fun RecordingBanner(nav: WorkspaceNavigator) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LimitChoices(options: List<Int>, selected: Int, label: (Int) -> String, select: (Int) -> Unit) {
-    FlowRow(Modifier.fillMaxWidth().gutter(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        options.forEach { value ->
-            val checked = value == selected
-            HLine(Modifier.clip(Soft).background(if (checked) Wash else Base)
-                .border(1.dp, if (checked) Active else Hair, Soft)
-                .selectable(checked, role = Role.RadioButton) { select(value) }
-                .heightIn(min = 42.dp).padding(horizontal = 12.dp), 5) {
-                if (checked) IconLine(Glyph.Check, Active, 15)
-                Label(label(value), size = 14, color = if (checked) Active else Body, bold = checked)
+    GroupCard {
+        FlowRow(Modifier.fillMaxWidth().gutter().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { value ->
+                Chip(selected = value == selected, onClick = { select(value) }, label = label(value))
             }
         }
     }
@@ -210,11 +211,9 @@ private fun RecordingSettings(app: CapApp, close: () -> Unit) {
             }
         }
         LimitChoices(RecordingOptions.budgets, budget, ::budgetLabel) { budget = it }
-        Gap(8)
         Note(uiText(R.string.only_written_data_takes_up_space))
         Section(uiText(R.string.http_body_limit_per_side))
         LimitChoices(RecordingOptions.bodies, body, ::bodyLabel) { body = it }
-        Gap(8)
         Note(uiText(R.string.original_requests_and_upstream_responses_count))
         if (app.debug) Note(uiText(R.string.the_current_limit_stays_in_effect))
         Note(uiText(R.string.records_are_stored_locally_in_plain))

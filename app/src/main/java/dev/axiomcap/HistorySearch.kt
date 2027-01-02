@@ -2,7 +2,6 @@ package dev.axiomcap
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.text.SpanStyle
@@ -12,6 +11,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.suqi8.coui.kmp.basic.Text
 import kotlinx.coroutines.*
 
 private val scopes get() = linkedMapOf(
@@ -188,17 +188,22 @@ fun TextSearchSheet(
                 }
             }
         }
-        Gap(8)
-        HLine(Modifier.gutter(), 10) {
-            Label(uiText(R.string.case_sensitive), Modifier.weight(1f))
-            Toggle(q.caseSensitive, uiText(R.string.case_sensitive)) { q = q.copy(caseSensitive = it) }
-            Label(uiText(R.string.regular_expression), Modifier.weight(1f))
-            Toggle(q.regex, uiText(R.string.regular_expression)) { q = q.copy(regex = it) }
+        Gap(12)
+        GroupCard {
+            HLine(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 56.dp), 8) {
+                Label(uiText(R.string.case_sensitive), Modifier.weight(1f))
+                Toggle(q.caseSensitive, uiText(R.string.case_sensitive)) { q = q.copy(caseSensitive = it) }
+                Label(uiText(R.string.regular_expression), Modifier.weight(1f))
+                Toggle(q.regex, uiText(R.string.regular_expression)) { q = q.copy(regex = it) }
+            }
+            if (q.scope == "tags") Note(uiText(R.string.search_tag_text_and_source_plugin))
+            if (q.regex) Note(uiText(R.string.uses_re2_syntax_without_lookaround_or))
+            DividerLine()
+            Setting(uiText(R.string.exclude_matches), trailing = {
+                Toggle(q.negative, uiText(R.string.exclude_matches)) { q = q.copy(negative = it) }
+            })
+            if (q.negative) Note(uiText(R.string.show_only_unmatched_records_including_records))
         }
-        if (q.scope == "tags") Note(uiText(R.string.search_tag_text_and_source_plugin))
-        if (q.regex) Note(uiText(R.string.uses_re2_syntax_without_lookaround_or))
-        Section(uiText(R.string.exclude_matches)) { Toggle(q.negative, uiText(R.string.exclude_matches)) { q = q.copy(negative = it) } }
-        if (q.negative) Note(uiText(R.string.show_only_unmatched_records_including_records))
         if (current != null && !app.pagedSession)
             Note(uiText(R.string.last_search_covered_records_incomplete_and, current.scanned, current.partial, current.ids.size))
         Note(uiText(R.string.search_the_current_session_alongside_list))

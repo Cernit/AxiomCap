@@ -86,7 +86,7 @@ internal fun OperationList(
         picking = false
         list.requestScrollToItem(0)
     }
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 18.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = LocalWorkspaceBottom.current + 18.dp)) {
         item {
             if (actions.isEmpty()) {
                 Section(uiText(R.string.all_records), uiText(R.string.count_records, events.size)) {

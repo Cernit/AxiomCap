@@ -4,7 +4,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.dp
@@ -152,24 +151,35 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             Box(Modifier.gutter()) {
                 Segments(listOf(uiText(R.string.all), "HTTP", uiText(R.string.connections), uiText(R.string.errors)), category, 40) { category = it }
             }
-            Gap(8)
-            InfoRow(uiText(R.string.full_text_search), f.text?.query?.term ?: uiText(R.string.any), icon = Glyph.Search) { open = uiText(R.string.full_text_search) }
-            f.site?.let { site ->
-                HLine(Modifier.gutter().heightIn(min = 55.dp)) {
-                    Label(uiText(R.string.site_map), color = Muted)
-                    Label(site.label, Modifier.weight(1f), mono = true, lines = 2)
-                    TinyButton(Glyph.X, uiText(R.string.remove_site_filter)) { f = f.copy(site = null) }
-                }
+            Gap(12)
+            GroupCard {
+                InfoRow(uiText(R.string.full_text_search), f.text?.query?.term ?: uiText(R.string.any), icon = Glyph.Search) { open = uiText(R.string.full_text_search) }
                 DividerLine()
+                f.site?.let { site ->
+                    HLine(Modifier.gutter().heightIn(min = 55.dp)) {
+                        Label(uiText(R.string.site_map), color = Muted)
+                        Label(site.label, Modifier.weight(1f), mono = true, lines = 2)
+                        TinyButton(Glyph.X, uiText(R.string.remove_site_filter)) { f = f.copy(site = null) }
+                    }
+                    DividerLine()
+                }
+                if (app.plugins.tagIndex.enabled || f.tags != null) {
+                    InfoRow(uiText(R.string.plugin_tags), f.tags?.label ?: uiText(R.string.any), icon = Glyph.Puzzle) { open = uiText(R.string.plugin_tags) }
+                    DividerLine()
+                }
+                InfoRow(uiText(R.string.marks_and_notes), annotationChoices.getValue(f.annotation)) { open = uiText(R.string.marks_and_notes) }
+                DividerLine()
+                InfoRow(uiText(R.string.sort), f.order.label) { open = uiText(R.string.sort) }
             }
-            if (app.plugins.tagIndex.enabled || f.tags != null)
-                InfoRow(uiText(R.string.plugin_tags), f.tags?.label ?: uiText(R.string.any), icon = Glyph.Puzzle) { open = uiText(R.string.plugin_tags) }
-            InfoRow(uiText(R.string.marks_and_notes), annotationChoices.getValue(f.annotation)) { open = uiText(R.string.marks_and_notes) }
-            InfoRow(uiText(R.string.sort), f.order.label) { open = uiText(R.string.sort) }
-            InfoRow(uiText(R.string.target_apps), appName(f.target)) { open = uiText(R.string.target_apps) }
-            InfoRow(uiText(R.string.domain_or_ip), f.host.ifBlank { uiText(R.string.any) }, mono = f.host != "") { open = uiText(R.string.domain_or_ip) }
-            InfoRow(uiText(R.string.time_range), times.getValue(f.minutes)) { open = uiText(R.string.time_range) }
-            Gap(14)
+            Gap(12)
+            GroupCard {
+                InfoRow(uiText(R.string.target_apps), appName(f.target)) { open = uiText(R.string.target_apps) }
+                DividerLine()
+                InfoRow(uiText(R.string.domain_or_ip), f.host.ifBlank { uiText(R.string.any) }, mono = f.host != "") { open = uiText(R.string.domain_or_ip) }
+                DividerLine()
+                InfoRow(uiText(R.string.time_range), times.getValue(f.minutes)) { open = uiText(R.string.time_range) }
+            }
+            Gap(6)
             Chips(
                 uiText(R.string.protocol),
                 (listOf("HTTP", "HTTP/2", "HTTP/3", "QUIC", "TLS", "DNS") +
@@ -178,7 +188,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             ) {
                 f = f.copy(protocols = it)
             }
-            Gap(14)
+            Gap(6)
             Chips(
                 uiText(R.string.request_method),
                 (listOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS") +
@@ -188,22 +198,37 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
             ) {
                 f = f.copy(methods = it)
             }
-            Gap(18)
-            InfoRow(uiText(R.string.response_status), statuses.getValue(f.status)) { open = uiText(R.string.response_status) }
-            InfoRow(uiText(R.string.response_type), f.mime.ifBlank { uiText(R.string.any) }) { open = uiText(R.string.response_type) }
-            InfoRow(uiText(R.string.content_status), contents[f.content]) { open = uiText(R.string.content_status) }
-            InfoRow(uiText(R.string.duration_and_size), listOfNotNull(
-                f.minMillis.takeIf { it > 0 }?.let { "≥ $it ms" },
-                f.minBytes.takeIf { it > 0 }?.let { "≥ $it B" }
-            ).joinToString(" · ").ifEmpty { uiText(R.string.any) }) { open = uiText(R.string.duration_and_size) }
-            Section(uiText(R.string.requests_with_responses_only)) { Toggle(f.withResponse, uiText(R.string.requests_with_responses_only)) { f = f.copy(withResponse = it) } }
-            Section(uiText(R.string.with_query_or_form_parameters)) { Toggle(f.withParameters, uiText(R.string.with_query_or_form_parameters)) { f = f.copy(withParameters = it) } }
-            Section(uiText(R.string.hide_static_assets)) { Toggle(f.hideStatic, uiText(R.string.hide_static_assets)) { f = f.copy(hideStatic = it) } }
-            if (f.hideStatic) Note(uiText(R.string.hide_common_images_fonts_js_css))
+            Gap(16)
+            GroupCard {
+                InfoRow(uiText(R.string.response_status), statuses.getValue(f.status)) { open = uiText(R.string.response_status) }
+                DividerLine()
+                InfoRow(uiText(R.string.response_type), f.mime.ifBlank { uiText(R.string.any) }) { open = uiText(R.string.response_type) }
+                DividerLine()
+                InfoRow(uiText(R.string.content_status), contents[f.content]) { open = uiText(R.string.content_status) }
+                DividerLine()
+                InfoRow(uiText(R.string.duration_and_size), listOfNotNull(
+                    f.minMillis.takeIf { it > 0 }?.let { "≥ $it ms" },
+                    f.minBytes.takeIf { it > 0 }?.let { "≥ $it B" }
+                ).joinToString(" · ").ifEmpty { uiText(R.string.any) }) { open = uiText(R.string.duration_and_size) }
+            }
             Gap(12)
-            HLine(Modifier.gutter()) {
-                Label(uiText(R.string.breakpoint_hits_only), Modifier.weight(1f), 15, Body)
-                Toggle(f.breakpoint, uiText(R.string.breakpoint_hits_only)) { f = f.copy(breakpoint = it) }
+            GroupCard {
+                Setting(uiText(R.string.requests_with_responses_only), trailing = {
+                    Toggle(f.withResponse, uiText(R.string.requests_with_responses_only)) { f = f.copy(withResponse = it) }
+                })
+                DividerLine()
+                Setting(uiText(R.string.with_query_or_form_parameters), trailing = {
+                    Toggle(f.withParameters, uiText(R.string.with_query_or_form_parameters)) { f = f.copy(withParameters = it) }
+                })
+                DividerLine()
+                Setting(uiText(R.string.hide_static_assets), trailing = {
+                    Toggle(f.hideStatic, uiText(R.string.hide_static_assets)) { f = f.copy(hideStatic = it) }
+                })
+                if (f.hideStatic) Note(uiText(R.string.hide_common_images_fonts_js_css))
+                DividerLine()
+                Setting(uiText(R.string.breakpoint_hits_only), trailing = {
+                    Toggle(f.breakpoint, uiText(R.string.breakpoint_hits_only)) { f = f.copy(breakpoint = it) }
+                })
             }
         }
     }
@@ -246,6 +271,7 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
     else if (open != "")
         Sheet(open, { open = "" }) {
             if (open == uiText(R.string.domain_or_ip)) {
+                Gap(8)
                 Entry(f.host, Modifier.fillMaxWidth().gutter(), open) {
                     f = f.copy(host = it.trim(), exactHost = false)
                 }
@@ -269,18 +295,21 @@ fun FilterPage(app: CapApp, close: () -> Unit) {
                         uiText(R.string.response_status) -> statuses.mapKeys { it.key.toString() }
                         else -> contents.indices.associate { it.toString() to contents[it] }
                     }
-                options.forEach { (key, value) ->
-                    InfoRow(if (open == uiText(R.string.target_apps)) appName(key) else value, "") {
-                        f =
-                            when (open) {
-                                uiText(R.string.marks_and_notes) -> f.copy(annotation = key)
-                                uiText(R.string.response_type) -> f.copy(mime = key)
-                                uiText(R.string.target_apps) -> f.copy(target = key)
-                                uiText(R.string.time_range) -> f.copy(minutes = key.toInt())
-                                uiText(R.string.response_status) -> f.copy(status = key.toInt())
-                                else -> f.copy(content = key.toInt())
-                            }
-                        open = ""
+                GroupCard {
+                    options.entries.forEachIndexed { index, (key, value) ->
+                        if (index > 0) DividerLine()
+                        Setting(if (open == uiText(R.string.target_apps)) appName(key) else value) {
+                            f =
+                                when (open) {
+                                    uiText(R.string.marks_and_notes) -> f.copy(annotation = key)
+                                    uiText(R.string.response_type) -> f.copy(mime = key)
+                                    uiText(R.string.target_apps) -> f.copy(target = key)
+                                    uiText(R.string.time_range) -> f.copy(minutes = key.toInt())
+                                    uiText(R.string.response_status) -> f.copy(status = key.toInt())
+                                    else -> f.copy(content = key.toInt())
+                                }
+                            open = ""
+                        }
                     }
                 }
             }

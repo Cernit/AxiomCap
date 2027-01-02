@@ -63,7 +63,7 @@ internal fun DataIndex(index: AnalysisIndex, view: AnalysisView) {
                 input()
             }
         }
-        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 20.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = LocalWorkspaceBottom.current + 20.dp)) {
             val title = if (byValue) uiText(R.string.values) else uiText(R.string.fields)
             item {
                 Section("$title · ${shown.size}", uiText(R.string.current_session))

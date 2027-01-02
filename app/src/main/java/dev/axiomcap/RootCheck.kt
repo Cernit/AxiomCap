@@ -3,10 +3,10 @@ package dev.axiomcap
 import android.net.Network
 import android.net.RouteInfo
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import java.net.Inet4Address
 import java.net.Inet6Address
 

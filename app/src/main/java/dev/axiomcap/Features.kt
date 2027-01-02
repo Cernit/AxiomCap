@@ -156,35 +156,43 @@ internal fun Toolbox(app: CapApp, open: (Feature) -> Unit) {
     val tools = app.plugins.tools
     Scroll {
         Section(uiText(R.string.request_tools))
-        FeatureGrid(listOf(Feature.REPLAY_HISTORY, Feature.QUICK, Feature.SCRIPT, Feature.COMPARE), open)
-        DividerLine(false)
-        Section(uiText(R.string.records_and_data))
-        FeatureGrid(listOf(Feature.DECODER, Feature.DIAGNOSIS, Feature.IMPORT, Feature.EXPORT), open)
-        InfoRow(Feature.PROTOBUF.title, app.protoLibrary.activeName.ifEmpty { uiText(R.string.import_types) }, icon = Glyph.Database) {
-            open(Feature.PROTOBUF)
+        GroupCard {
+            FeatureGrid(listOf(Feature.REPLAY_HISTORY, Feature.QUICK, Feature.SCRIPT, Feature.COMPARE), open)
         }
-        InfoRow(Feature.REMOTE.title, app.remote.label, icon = Feature.REMOTE.icon) { open(Feature.REMOTE) }
+        Section(uiText(R.string.records_and_data))
+        GroupCard {
+            FeatureGrid(listOf(Feature.DECODER, Feature.DIAGNOSIS, Feature.IMPORT, Feature.EXPORT), open)
+            DividerLine()
+            Setting(Feature.PROTOBUF.title, Glyph.Database, app.protoLibrary.activeName.ifEmpty { uiText(R.string.import_types) }) {
+                open(Feature.PROTOBUF)
+            }
+            DividerLine()
+            Setting(Feature.REMOTE.title, Feature.REMOTE.icon, app.remote.label) { open(Feature.REMOTE) }
+        }
         if (shortcuts.isNotEmpty()) {
             Section(uiText(R.string.plugin_shortcuts))
-            FeatureGrid(shortcuts, open)
+            GroupCard { FeatureGrid(shortcuts, open) }
         }
         if (tools.isNotEmpty()) {
-            InfoRow(uiText(R.string.plugin_tools), uiText(R.string.item_count, tools.size), icon = Glyph.Puzzle) { open(Feature.PLUGIN_TOOLS) }
+            Gap(10)
+            GroupCard {
+                Setting(uiText(R.string.plugin_tools), Glyph.Puzzle, uiText(R.string.item_count, tools.size)) { open(Feature.PLUGIN_TOOLS) }
+            }
         }
     }
 }
 
 @Composable
 private fun FeatureGrid(items: List<Feature>, open: (Feature) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(6.dp)) {
         val columns = if (maxWidth / LocalDensity.current.fontScale < 268.dp) 2 else 4
         Column {
             items.chunked(columns).forEach { group ->
-                HLine(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 20.dp), 4) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     group.forEach { feature ->
                         Column(
                             Modifier.weight(1f).clip(Soft)
-                                .clickable(role = Role.Button) { open(feature) }.padding(vertical = 3.dp),
+                                .clickable(role = Role.Button) { open(feature) }.padding(vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Symbol(feature.icon, feature.tone, 45)
@@ -231,7 +239,7 @@ internal fun FindFeature(app: CapApp, close: () -> Unit, open: (Feature) -> Unit
                     query.isBlank() -> {
                         if (recent.isNotEmpty()) item {
                             Section(uiText(R.string.recently_used))
-                            FeatureGrid(recent, open)
+                            GroupCard { FeatureGrid(recent, open) }
                         }
                         item {
                             Section(uiText(R.string.popular_searches))

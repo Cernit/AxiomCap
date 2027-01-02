@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
@@ -13,6 +12,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.DropdownImpl
+import io.github.suqi8.coui.kmp.basic.ListPopupColumn
+import io.github.suqi8.coui.kmp.window.WindowListPopup
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONTokener
@@ -55,15 +57,15 @@ internal fun PluginFields(pkg: PluginPackage, fields: List<Json>, values: Json, 
                 var expanded by remember { mutableStateOf(false) }
                 Box {
                     InfoRow(title, pkg.displayText(value.toString())) { expanded = true }
-                    DropdownMenu(expanded, { expanded = false }) {
-                        field.getJSONArray("options").pluginStrings().forEach { option ->
-                            DropdownMenuItem(
-                                text = { Label(pkg.displayText(option)) },
-                                onClick = {
+                    WindowListPopup(show = expanded, onDismissRequest = { expanded = false }) {
+                        ListPopupColumn {
+                            val options = field.getJSONArray("options").pluginStrings()
+                            options.forEachIndexed { index, option ->
+                                DropdownImpl(pkg.displayText(option), options.size, value == option, index) {
                                     expanded = false
                                     update(option)
-                                },
-                            )
+                                }
+                            }
                         }
                     }
                 }

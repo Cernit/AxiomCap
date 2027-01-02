@@ -49,6 +49,10 @@ internal fun openSourceProjects(notices: List<String>, modules: List<String>) = 
     project(ui, "JetBrains Mono", uiText(R.string.monospaced_font_for_code_and_exchanges),
         uiText(R.string.type_design_philipp_nurullin_konstantin_bulenkov),
         "github.com/JetBrains/JetBrainsMono", "OFL-1.1", "JetBrainsMono", version = "2.304")
+    project(ui, "COUI", uiText(R.string.buttons_menus_dialogs_and_other_controls), "suqi8 · compose-coui-ui contributors",
+        "github.com/suqi8/coui", prefix = "io.github.suqi8.coui.kmp:")
+    project(ui, "MaterialKolor", uiText(R.string.theme_palette_utilities), "Jordon de Hoog · Google",
+        "github.com/jordond/materialkolor", "MIT · Apache-2.0", "MaterialKolor", prefix = "com.materialkolor:")
     project(ui, "Material 3", uiText(R.string.buttons_menus_dialogs_and_other_controls), android,
         "$androidx/tree/androidx-main/compose/material3", prefix = "androidx.compose.material3:")
     project(ui, "Jetpack Compose", uiText(R.string.layout_rendering_and_interaction), android,
@@ -124,6 +128,8 @@ internal fun openSourceProjects(notices: List<String>, modules: List<String>) = 
         "github.com/Kotlin/kotlinx.coroutines", prefix = "org.jetbrains.kotlinx:kotlinx-coroutines-")
     project(platform, "kotlinx.serialization", uiText(R.string.serialization), uiText(R.string.jetbrains_and_kotlin_contributors),
         "github.com/Kotlin/kotlinx.serialization", prefix = "org.jetbrains.kotlinx:kotlinx-serialization-")
+    project(platform, "Poko", uiText(R.string.kotlin_data_class_annotations), "Drew Hamilton",
+        "github.com/drewhamilton/Poko", prefix = "dev.drewhamilton.poko:")
     project(platform, "JetBrains Annotations", uiText(R.string.java_and_kotlin_type_annotations), "JetBrains",
         "github.com/JetBrains/java-annotations", prefix = "org.jetbrains:annotations:")
     project(platform, "Guava ListenableFuture", uiText(R.string.async_result_notifications), uiText(R.string.google_and_guava_contributors),

@@ -1,10 +1,16 @@
 package dev.axiomcap
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
@@ -121,11 +127,18 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
         Column(Modifier.weight(1f)) {
             HLine(space = 5) {
                 Label(s.displayTitle(app::label), Modifier.weight(1f, false), 15, bold = true, lines = 1)
-                if (s.id == app.personalSession) IconLine(Glyph.CircleCheck, Active, 16)
+                AnimatedVisibility(
+                    visible = s.id == app.personalSession,
+                    enter = fadeIn(tween(180)) + expandHorizontally(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkHorizontally(tween(140)),
+                ) { IconLine(Glyph.CircleCheck, Active, 16) }
                 if (s.annotated) IconLine(Glyph.BookmarkCheck, Active, 15)
             }
-            Gap(3)
-            if (s.captureApps != null) Label(memberNames(s.captureApps.packages), size = 13, color = Body, lines = 1)
+            Gap(4)
+            if (s.captureApps != null) {
+                Label(memberNames(s.captureApps.packages), size = 13, color = Body, lines = 1)
+                Gap(2)
+            }
             val disk = app.storedStatus(s.id)
             val changes = listOf(s.replays to uiText(R.string.replay), s.modified to uiText(R.string.edit), s.blocked to uiText(R.string.block))
                 .filter { it.first > 0 }.joinToString(" · ") { uiText(R.string.session_change_count, it.first, it.second) }
@@ -133,21 +146,26 @@ private fun SessionRow(app: CapApp, s: Session, action: (String) -> Unit) {
             val size = disk?.bytesWritten?.takeIf { it > 0 }?.let { " · " + bytes(it) }.orEmpty()
             val time = stamp(s.at)
             Label("$time · $detail$size", size = 13, color = Muted, lines = 2)
-            disk?.packets?.let { Label(uiText(R.string.sessions_raw_packets, it.summary), size = 13, color = Active) }
+            disk?.packets?.let { Label(uiText(R.string.sessions_raw_packets, it.summary), size = 13, color = Active, lines = 2) }
             if (disk != null && disk.warning.isNotEmpty()) Label(disk.warning, size = 12, color = Gold)
             if (disk != null && (disk.flagged > 0 || disk.unchecked > 0))
                 Label(uiText(R.string.findings_unfinished, disk.flagged, disk.unchecked), size = 12, color = Gold)
             val drafts = app.book.draftCount(if (s.temporary) "" else s.id)
             val summary = listOfNotNull(changes.ifEmpty { null },
                 if (drafts > 0) uiText(R.string.drafts, drafts) else null).joinToString(" · ")
-            if (summary.isNotEmpty()) Label(summary, size = 12, color = Body, lines = 2)
+            if (summary.isNotEmpty()) {
+                Gap(3)
+                Label(summary, size = 12, color = Body, lines = 2)
+            }
         }
         HLine(space = 0) {
-            Tag(state, when (state) {
-                uiText(R.string.saved) -> Tone.GREEN
-                uiText(R.string.sessions_capturing), uiText(R.string.capture_paused), uiText(R.string.saving), uiText(R.string.partially_saved), uiText(R.string.not_saved) -> Tone.ORANGE
-                else -> Tone.NEUTRAL
-            })
+            Box(Modifier.widthIn(max = 96.dp)) {
+                Tag(state, when (state) {
+                    uiText(R.string.saved) -> Tone.GREEN
+                    uiText(R.string.sessions_capturing), uiText(R.string.capture_paused), uiText(R.string.saving), uiText(R.string.partially_saved), uiText(R.string.not_saved) -> Tone.ORANGE
+                    else -> Tone.NEUTRAL
+                })
+            }
             menu.Button(uiText(R.string.session_actions), Muted, 18) {
                 Item(uiText(R.string.view_records), Glyph.Activity) { action(uiText(R.string.sessions_records)) }
                 if (!s.temporary) Item(uiText(R.string.rename), Glyph.SquarePen) { action(uiText(R.string.rename)) }
@@ -228,28 +246,33 @@ internal fun Sessions(nav: WorkspaceNavigator) {
         }
         if (app.book.loading) LoadingProgress()
         if (app.book.issue.isNotEmpty()) Notice(app.book.issue, Tone.GOLD)
-        HLine(Modifier.padding(start = 18.dp, end = 7.dp, top = 5.dp, bottom = 6.dp), 4) {
+        HLine(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), 6) {
             Search(query, uiText(R.string.search_sessions_hosts_or_notes), Modifier.weight(1f)) {
                 query = it
                 list.requestScrollToItem(0)
             }
-            TinyButton(Glyph.ListFilter, uiText(R.string.filter_sessions), if (filtered || annotated || sort) Active else Ink) { want = uiText(R.string.options) }
+            val filterColor by animateColorAsState(if (filtered || annotated || sort) Active else Ink,
+                tween(180), label = "sessionFilter")
+            TinyButton(Glyph.ListFilter, uiText(R.string.filter_sessions), filterColor) { want = uiText(R.string.options) }
         }
         Tabs(historyTabs, index) {
             index = it
             list.requestScrollToItem(0)
         }
-        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
+        LazyColumn(Modifier.fillMaxSize().pageEntrance(index), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
             if (app.debug && groups.none { it.active }) item {
-                Setting(app.captureSetup.displayName(), Glyph.Activity, app.captureStatus, uiText(R.string.no_records), Tone.ORANGE) {
-                    nav.switchSession(app.session, WorkspaceTab.CAPTURE)
+                GroupCard(Modifier.padding(top = 8.dp)) {
+                    Setting(app.captureSetup.displayName(), Glyph.Activity, app.captureStatus, uiText(R.string.no_records), Tone.ORANGE) {
+                        nav.switchSession(app.session, WorkspaceTab.CAPTURE)
+                    }
                 }
             }
             if (index == 0 && q.isEmpty() && !filtered && !annotated && groups.none { it.temporary }) item {
-                Setting(uiText(R.string.temporary_workspace), Glyph.Clock, uiText(R.string.in_memory), uiText(R.string.open_temporary_tabs)) {
-                    nav.switchSession("", WorkspaceTab.REPEATER)
+                GroupCard(Modifier.padding(top = 8.dp)) {
+                    Setting(uiText(R.string.temporary_workspace), Glyph.Clock, uiText(R.string.in_memory), uiText(R.string.open_temporary_tabs)) {
+                        nav.switchSession("", WorkspaceTab.REPEATER)
+                    }
                 }
-                DividerLine()
             }
             if (filtered) item { Link(uiText(R.string.replays_edits_or_rule_matches_only)) { filtered = false } }
             if (annotated) item { Link(uiText(R.string.marked_or_annotated_sessions_only_clear)) { annotated = false } }
@@ -277,7 +300,7 @@ internal fun Sessions(nav: WorkspaceNavigator) {
                         stamp(date.timeInMillis, "yyyyMMdd") -> uiText(R.string.yesterday)
                         else -> stamp(group.first().at, if (day.take(4) == today.take(4)) uiText(R.string.month_day) else uiText(R.string.year_month_day))
                     }
-                    Label(title, Modifier.gutter().padding(top = 16.dp, bottom = 5.dp), 13, Muted, bold = true)
+                    Section(title)
                 }
                 items(group, key = { it.id }) { session ->
                     SessionRow(app, session) { op ->
@@ -310,9 +333,11 @@ internal fun Sessions(nav: WorkspaceNavigator) {
             }
         }
         uiText(R.string.options) -> Sheet(uiText(R.string.session_options), { want = "" }) {
-            Section(uiText(R.string.only_replays_edits_or_rule_matches)) { Toggle(filtered, uiText(R.string.filter_sessions)) { filtered = it } }
-            Section(uiText(R.string.only_sessions_with_marks_or_notes)) { Toggle(annotated, uiText(R.string.annotated_sessions_only)) { annotated = it } }
-            Section(uiText(R.string.oldest_first)) { Toggle(sort, uiText(R.string.oldest_first)) { sort = it } }
+            GroupCard {
+                Section(uiText(R.string.only_replays_edits_or_rule_matches)) { Toggle(filtered, uiText(R.string.filter_sessions)) { filtered = it } }
+                Section(uiText(R.string.only_sessions_with_marks_or_notes)) { Toggle(annotated, uiText(R.string.annotated_sessions_only)) { annotated = it } }
+                Section(uiText(R.string.oldest_first)) { Toggle(sort, uiText(R.string.oldest_first)) { sort = it } }
+            }
             Note(uiText(R.string.saved_locally_sessions, app.saved.size, bytes(app.saved.sumOf { it.status.bytesWritten })))
         }
         uiText(R.string.export) -> {

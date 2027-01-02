@@ -5,11 +5,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.basic.Checkbox
 import kotlin.math.roundToInt
 
 // An empty selection means any tag (or no tags when tagged is false).
@@ -82,20 +84,21 @@ private fun TagCountRow(item: TagCount, total: Int, checked: Boolean? = null, cl
     val percent = if (tenths % 10 == 0) "${tenths / 10}%" else "${tenths / 10}.${tenths % 10}%"
     val modifier = if (checked == null) Modifier.clickable(onClick = click)
         else Modifier.toggleable(checked, role = Role.Checkbox) { click() }
-    HLine(Modifier.fillMaxWidth().then(modifier).gutter().padding(vertical = 10.dp)) {
-        if (checked != null) Checkbox(checked, null)
+    HLine(Modifier.fillMaxWidth().background(if (checked == true) Wash else Paper)
+        .then(modifier).gutter().heightIn(min = 66.dp).padding(vertical = 11.dp), 8) {
+        if (checked != null) Checkbox(ToggleableState(checked), null)
         Box(Modifier.size(9.dp).background(tag.tint(), CircleShape))
         Column(Modifier.weight(1f)) {
             Label(tag.key.text, size = 15, bold = true)
+            Gap(2)
             Label(tag.source, size = 12, color = Muted, lines = 2)
         }
-        Column(horizontalAlignment = Alignment.End) {
-            Label(uiText(R.string.count_records, item.count), bold = true)
+        Column(Modifier.widthIn(max = 104.dp), horizontalAlignment = Alignment.End) {
+            Label(uiText(R.string.count_records, item.count), bold = true, align = TextAlign.End)
             Label(percent, size = 12, color = Muted)
         }
         if (checked == null) IconLine(Glyph.ChevronRight, Faint, 16)
     }
-    DividerLine()
 }
 
 @Composable
@@ -124,8 +127,11 @@ internal fun TagOverview(nav: WorkspaceNavigator, rows: List<Json>, close: () ->
     }
     TagProgress(nav.app, rows, stats)
     if (stats.counts.isEmpty() && stats.failed == 0 && stats.processed == stats.total) Note(uiText(R.string.no_plugin_tags_in_this_session))
-    stats.counts.take(3).forEach { item ->
-        TagCountRow(item, stats.total) { close(); nav.list(RecordFilter(tags = TagFilter(setOf(item.tag.key)))) }
+    if (stats.counts.isNotEmpty()) GroupCard {
+        stats.counts.take(3).forEachIndexed { i, item ->
+            if (i > 0) DividerLine()
+            TagCountRow(item, stats.total) { close(); nav.list(RecordFilter(tags = TagFilter(setOf(item.tag.key)))) }
+        }
     }
 }
 
@@ -158,7 +164,7 @@ internal fun TagPage(
         Gap(10)
         Search(query, uiText(R.string.search_tag_or_source_plugin), Modifier.fillMaxWidth().gutter()) { query = it }
         Gap(10)
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 18.dp)) {
             item {
                 if (!app.plugins.tagIndex.enabled) Note(uiText(R.string.no_tag_plugins_enabled), true)
                 else if (complete == null) TagProgress(app, rows, stats)
@@ -170,12 +176,15 @@ internal fun TagPage(
                     if (stats.failed > 0) Note(uiText(R.string.couldnt_read_tags_for_records_statistics, stats.failed), true)
                 }
                 if (query.isBlank() && app.plugins.tagIndex.enabled) {
-                    listOf(true, false).forEach { tagged ->
-                        val filter = TagFilter(tagged = tagged)
-                        val n = if (tagged) stats.tagged else stats.untagged
-                        InfoRow(filter.label, uiText(R.string.count_records, n), icon = if (selected == filter) Glyph.Check else null) {
-                            if (statistics) apply(filter)
-                            else selected = filter.takeUnless { it == selected }
+                    GroupCard(Modifier.padding(top = 6.dp)) {
+                        listOf(true, false).forEach { tagged ->
+                            if (!tagged) DividerLine()
+                            val filter = TagFilter(tagged = tagged)
+                            val n = if (tagged) stats.tagged else stats.untagged
+                            Setting(filter.label, if (selected == filter) Glyph.Check else null, uiText(R.string.count_records, n)) {
+                                if (statistics) apply(filter)
+                                else selected = filter.takeUnless { it == selected }
+                            }
                         }
                     }
                 }
@@ -192,6 +201,7 @@ internal fun TagPage(
                         selected = if (next.isEmpty()) null else TagFilter(next)
                     }
                 }
+                DividerLine()
             }
             if (options.isEmpty() && stats.failed == 0 && stats.processed == stats.total) item {
                 Note(if (query.isBlank()) uiText(R.string.no_plugin_tags_in_this_session) else uiText(R.string.no_matching_tags))
