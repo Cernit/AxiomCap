@@ -248,7 +248,7 @@ func messageSchema(s *jsonschema.Schema, compare bool) {
 
 // No device paths or approval flags are accepted.
 type captureSelection struct {
-	Mode     string   `json:"mode" jsonschema:"all, include or exclude"`
+	Mode     string   `json:"mode" jsonschema:"all, include or exclude. Zygisk unpinning that follows capture requires 1–3 eligible apps in include mode."`
 	Packages []string `json:"packages" jsonschema:"Empty only for all. Unique Android package names."`
 }
 
@@ -456,6 +456,7 @@ func addOperation[Args any](s *mcp.Server, p *phone, name, description string, r
 			if err != nil {
 				return toolFailure(err, readOnly), nil, nil
 			}
+			addUnpinScopeWarning(name, out)
 			return nil, out, nil
 		})
 }
@@ -481,7 +482,7 @@ func server(p *phone, profile toolProfile) *mcp.Server {
 	addRead[struct{}](s, p, "server_info", "Check the running desktop version and restartRequired without contacting a phone. Refresh host tools after upgrades.")
 	addRead[struct{}](s, p, "capture_status", "Check active session, scope, pending breakpoints and packet counts or warnings.")
 	addRead[captureApps](s, p, "capture_apps", "Find launcher apps and saved packages. Check targetMode and configured. Null installed means unknown.")
-	addRead[remote.PacketOptions](s, p, "capture_preflight", "Check saved scope and readiness. Raw packets require packets=true here and at start or a pending phone choice.")
+	addRead[remote.PacketOptions](s, p, "capture_preflight", "Check saved scope and mcpUnpinWarning. ready covers capture only and cannot confirm Zygisk unpinning. Raw packets require packets=true here and at start or a pending phone choice.")
 	addRead[configGet](s, p, "config_get", "Read saved settings and revision for one domain. Omit domain for targets, groups and limits.")
 	addOperation[configApply](s, p, "config_apply", "Save only the reviewed preview. Verify confirmationId in config_get. Never auto-retry conflicts.", false)
 	addOperation[captureStart](s, p, "capture_start", "Start only an authorized saved scope after capture_preflight with identical packet options. Check blocker on failure.", false)
@@ -501,12 +502,12 @@ func server(p *phone, profile toolProfile) *mcp.Server {
 		addRead[struct{}](s, p, "capabilities", "Check phone capabilities. This capture profile exposes only a subset of phone operations. MCP pages are smaller.")
 		addRead[bodyInput](s, p, "records_body", "Raw range. Prefer records_inspect for JSON. Check encoding, partial and nextOffset.")
 		addRead[inspection](s, p, "records_inspect", "Inspect retained fields. Use part=body for compressed text and JSON. Check capabilities.detailFields.")
-		addOperation[capturePreview](s, p, "config_preview", "Preview capture targets, groups or quotas at savedRevision. Arrays replace lists. Replaces prior preview.", false)
+		addOperation[capturePreview](s, p, "config_preview", "Preview capture targets, groups or quotas at savedRevision. Check mcpUnpinWarning on target changes. Arrays replace lists. Replaces prior preview.", false)
 		return s
 	}
 
 	addRead[struct{}](s, p, "capabilities", "Check desktop serverVersion, restartRequired and phone apiVersion, operations, sources, fields and limits. MCP pages are smaller.")
-	addOperation[configPreview](s, p, "config_preview", "Preview one domain at savedRevision. Arrays replace lists. Disable new or edited scripts. Replaces prior preview.", false)
+	addOperation[configPreview](s, p, "config_preview", "Preview one domain at savedRevision. Check mcpUnpinWarning on target changes. Arrays replace lists. Disable new or edited scripts. Replaces prior preview.", false)
 	addRead[fieldsInput](s, p, "records_explore", "Browse interface patterns and retained fields for one record. Never correlate hidden values.")
 	addRead[streams](s, p, "records_messages", "Page retained WebSocket or MQTT previews by time. Cite the connection and message index.")
 	addRead[fieldGroups](s, p, "records_fields", "Count field names, directions and types across matched previews, up to 2048 groups.")

@@ -19,6 +19,12 @@ Only when the user requests capture and all targets are authorized, call `captur
 
 If a control operation returns `pending` or disconnects mid-flight, query the outcome via `operations_get` using the original `operationId`. If the receipt cannot be found, check current status to avoid duplicate submissions. To stop a specific capture, pass its `sessionId` to `capture_stop`.
 
+## Zygisk Scope Warnings
+
+Ordinary capture has no three-app limit. When Zygisk 3.0.5 certificate unpinning follows capture targets, it requires an explicit `include` list of 1–3 eligible apps. With `all`, `exclude`, or more than three eligible apps, unpinning is inactive for the entire selection.
+
+Check `mcpUnpinWarning` in `config_preview` for the proposed target, `config_get` and `capture_preflight` for the saved target, and `capture_status` for the active session. The desktop sees the selected package count before phone filtering. It cannot verify the module state or a custom unpinning scope. Neither `ready=true` nor an absent warning confirms unpinning. Explain the limitation when relevant and keep the user's requested scope intact.
+
 ## Raw Packets vs. Request Records
 
 `debug` means debug mode; `tproxy` means Root transparent proxy. HTTP request records, connection streams, and raw IP packets are counted separately. Even when `packets=false` and `packetCount=0`, a session may still contain request records and connection content.
