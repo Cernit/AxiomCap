@@ -2,13 +2,14 @@
 
 ## Install to a Fixed Path
 
-When installing or updating from the phone, access the phone's download URL over a trusted LAN or an authorized ADB forward. Verify the size and SHA-256 of the ZIP, executable, and skill files against the manifest; stop on any mismatch. Always preserve bundled licenses and user-modified files.
+When installing or updating from the phone, use a trusted LAN or an authorized ADB forward. If the agent runs on the same phone and shares its loopback network, open the phone's `127.0.0.1` URL and connect to the control port directly without ADB. Verify the size and SHA-256 of the ZIP, executable, and skill files against the manifest. Stop on any mismatch. Always preserve bundled licenses and user-modified files.
 
 | Platform | Executable Path |
 | --- | --- |
-| macOS Apple Silicon, Linux x86_64 | `~/.local/bin/axiomcap-mcp` |
+| macOS (Apple Silicon or Intel), Linux (x86_64 or ARM64) | `~/.local/bin/axiomcap-mcp` |
 | Windows x86_64 | `%LOCALAPPDATA%\AxiomCap\bin\axiomcap-mcp.exe` |
 
+- On ARM64 phones, choose `linux-arm64` (aarch64). This static binary needs no glibc. Use a private directory where the agent can execute native Linux programs. Verify with `axiomcap-mcp --version` before configuring MCP.
 - Create a directory dedicated to the current user and expand the path to an absolute path. References to `axiomcap-mcp` below mean this binary. Grant execute permission to the current user on macOS and Linux. In Windows PowerShell, run the quoted path with the call operator `&`.
 - Only update files confirmed to be managed by this installation. If an unfamiliar same-named binary or custom path exists, check its purpose before overwriting. Run CLI and MCP under the same OS user account, preserve the existing pairing directory, and keep `AXIOMCAP_MCP_HOME` consistent if set.
 - When updating, place the new binary in a temporary file in the same directory, check `--version`, and keep the previous binary for rollback. Stop older `serve` and `web` processes you manage, replace the binary at the fixed path, update the skill files, and restart the services. If the file is in use, ask the user to close the running process and keep the existing install intact.

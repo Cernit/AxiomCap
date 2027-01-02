@@ -253,7 +253,9 @@ val desktopNotices = fileTree("src/main/assets/notices") {
         "asm@*.txt", "encoding@*.txt", "uritemplate@*.txt")
 }
 val desktopVersion = desktopSource.resolve("VERSION").readText().trim()
-val desktopPrograms = listOf("darwin-arm64", "windows-amd64", "linux-amd64").associateWith { target ->
+val desktopPrograms = listOf(
+    "darwin-arm64", "darwin-amd64", "windows-amd64", "linux-amd64", "linux-arm64",
+).associateWith { target ->
     val (os, arch) = target.split("-")
     val name = if (os == "windows") "axiomcap-mcp.exe" else "axiomcap-mcp"
     val program = layout.buildDirectory.file("desktop/$target/$name")
@@ -269,6 +271,7 @@ val desktopPrograms = listOf("darwin-arm64", "windows-amd64", "linux-amd64").ass
         outputs.file(program)
         environment("GOOS", os)
         environment("GOARCH", arch)
+        // Keep Linux binaries static for hosts without glibc, including ARM64 phones.
         environment("CGO_ENABLED", "0")
         commandLine("go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -X main.releaseStamp=AxiomCapMCP/$desktopVersion!",
             "-o", program.get().asFile, ".")

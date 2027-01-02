@@ -53,7 +53,7 @@ mkdir -p build
 ./build/axiomcap-mcp --help
 ```
 
-要生成 APK 使用的三个 ZIP、Skill 和校验清单，运行 `./gradlew :app:bundleDesktop`，输出在 `app/build/generated/desktopAssets/ai/`。电脑程序的版本来自 [VERSION](../tools/axiomcap-mcp/VERSION)，与 APK 版本独立。使用步骤见[首次配对](remote_CN.md#首次配对)。
+运行 `./gradlew :app:bundleDesktop`，在 `app/build/generated/desktopAssets/ai/` 生成 APK 使用的[各平台 ZIP](remote_CN.md#从手机下载电脑程序)、Skill 和校验清单。Gradle 使用 `CGO_ENABLED=0` 构建 Linux 程序，运行时无需 glibc。电脑程序的版本来自 [VERSION](../tools/axiomcap-mcp/VERSION)，与 APK 版本独立。使用步骤见[首次配对](remote_CN.md#首次配对)。
 
 ## 本地检查
 
